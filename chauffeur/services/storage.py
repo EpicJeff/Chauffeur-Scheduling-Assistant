@@ -539,6 +539,8 @@ with db_lock:
     mind_noticings_table = db.table('mind_noticings')
     mind_insights_table = db.table('mind_insights')
     lookups_table = db.table('lookups')
+    finds_table = db.table('finds')
+    page_checks_table = db.table('page_checks')
     boards_table = db.table('boards')
     missions_table = db.table('missions')
     mission_steps_table = db.table('mission_steps')
@@ -3348,6 +3350,7 @@ def prune_missions(before_ts: float) -> int:
                   and (r.get('finished_at') or r.get('created_at') or 0) < before_ts]
         for mid in doomed:
             deletion.check()
+            page_checks_table.remove(Query().mission_id == mid)
             missions_table.remove(Query().id == mid)
             deletion.check()
             mission_steps_table.remove(Query().mission_id == mid)

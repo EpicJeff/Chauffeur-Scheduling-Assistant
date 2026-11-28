@@ -94,15 +94,16 @@ def proposable_tools() -> frozenset:
         | frozenset(chat_actions.ADMIN_ACTIONS)
 
 
-def _bump_call(kind: str, cap: int) -> bool:
+def _bump_call(kind: str, cap: int | None) -> bool:
     """Day-keyed counter, mind's idiom; True = allowed (and counted)."""
     day = datetime.date.today().isoformat()
     key = f'mission_calls:{day}'
-    counts = dict(storage.get_app_state(key) or {})
-    if int(counts.get(kind, 0)) >= cap:
-        return False
-    counts[kind] = int(counts.get(kind, 0)) + 1
-    storage.set_app_state(key, counts)
+    with storage.db_lock:
+        counts = dict(storage.get_app_state(key) or {})
+        if cap is not None and int(counts.get(kind, 0)) >= cap:
+            return False
+        counts[kind] = int(counts.get(kind, 0)) + 1
+        storage.set_app_state(key, counts)
     return True
 
 
@@ -181,8 +182,9 @@ def _system_prompt(now: datetime.datetime, settings: dict = None, mission: dict 
         '{"action":"subject","kind":"<kind>","id":"<id from find_in_chauffeur>"}\n'
         '{"action":"propose","tool":"<PROPOSE tool>","args":{...},'
         '"summary":"<one line a parent reads>","why":"<reason>"}\n'
-        '{"action":"look_up","url":"<a product or listing page you found>"}\n'
-        '{"action":"present","title":"<title>","layout":"options|compare|list","noun":"<plural, e.g. looks>","slots":[{"role":"<slot>"}],"options":[{"title":"<title>","note":"<one line>","items":[{"slot":0,"lookup":"<lookup id>","facts":[{"label":"<label>","value":"<value>"}]}]}],"commit":"buy|book|contact|none","summary":"<one line>","next_action":"<optional>"}\n'
+        '{"action":"look_up","url":"<a page you already have>","facts":["<optional fact names to read>"]}\n'
+        '{"action":"find_options","what":"<one kind of thing>","facts":["price","sizes","shipping"],"count":6}\n'
+        '{"action":"present","title":"<title>","layout":"options|compare|list","noun":"<plural, e.g. looks>","slots":[{"role":"<slot>"}],"options":[{"title":"<title>","note":"<one line>","items":[{"slot":0,"record":"<record id>","show":["sizes","shipping"]}]}],"commit":"buy|book|contact|none","summary":"<one line>","next_action":"<optional>"}\n'
         '{"action":"research","question":"<web question>"}\n'
         '{"action":"browse","goal":"<what to learn or do on the site, in words>","site":"<the site, e.g. bodewell.com>",'
         '"start_url":"<optional: to RESUME a capped browse, its stopped_at>"}\n'
@@ -194,8 +196,9 @@ def _system_prompt(now: datetime.datetime, settings: dict = None, mission: dict 
         'short, imperative; optional>","next_action_at":"<YYYY-MM-DD, optional>"}\n'
         '{"action":"give_up","reason":"<honest blocker>"}\n\n'
         "When the goal is to find, choose or compare things, end with present, not finish. "
-        "Look up every item you will show. Never type a URL or price you did not get from a tool. "
-        "A look_up whose missing lists price or image shows without it; prefer stores whose pages give both, and when a store blocks automated readers, try another store. "
+        "To find things to choose among, use find_options, once per kind of thing (a multi-slot board needs one per slot). Name the facts that matter for the choice. Use research to answer a question, and look_up only for a page you already have. "
+        "Never type a URL or price you did not get from a tool. "
+        "Show record fact keys, never typed values; price has its own line and is skipped in show. Search-only records still belong on the board. "
         "options: alternatives a person chooses among; with several slots an option is a set that goes together and the total shows; with one slot each option is one thing. "
         "compare: a few things judged on the same attributes, as a table with an item per column. "
         "list: things to gather or do, not to choose among, as a checklist. "
@@ -298,7 +301,7 @@ def _user_prompt(mission: dict) -> str:
                   'attempt': {'outcome': (rj.get('attempt') or {}).get('outcome')} if rj.get('attempt') else None}
         lines.append(f"[{s['idx']}] {s['kind']} {s.get('name') or ''} "
                      f"args={_compact(s.get('args_json'), 200)} "
-                     f"result={json.dumps(rj, ensure_ascii=False) if s.get('name') == 'look_up' else _compact(rj)}")
+                     f"result={json.dumps(rj, ensure_ascii=False) if s.get('name') in ('look_up', 'find_options') else _compact(rj)}")
     if not steps:
         lines.append("(none yet — plan your first move)")
     lookup = _last_lookups.pop(mission['id'], None)
@@ -308,14 +311,16 @@ def _user_prompt(mission: dict) -> str:
     from services import page_lookup
     lookups = page_lookup.for_mission(mission['id'])
     if lookups:
-        cap = (storage.get_settings() or {}).get('mission_cap_lookups', 30)
-        cap = 30 if cap is None else max(0, int(cap))
         lines.append('LOOKUPS:')
-        for record in sorted(lookups, key=lambda r: r.get('fetched_at') or 0)[:cap]:
+        for record in sorted(lookups, key=lambda r: r.get('fetched_at') or 0):
             title = ' '.join(str(record.get('title') or '').split())[:60]
             store = ' '.join(str(record.get('store') or '').split())
             price = f"{record['price']:g} {record.get('currency') or ''}" if record.get('price') is not None else 'no price'
-            lines.append(f"{record['id']} | {title} | {store} | {price}")
+            facts = '; '.join(f"{f['key']}={f['value']}({f.get('source') or 'page'})" for f in record.get('facts', []))
+            if 'facts' not in record:
+                facts = price
+            missing = ', '.join(record.get('missing') or [])
+            lines.append(f"{record['id']} | {title} | {store} | {record.get('checked') or 'page'} | facts {facts} | missing {missing}")
     lines.append("Reply with your ONE next action as JSON.")
     return '\n'.join(lines)
 
@@ -1238,9 +1243,10 @@ def _finish_browse_locked(mission_id: str, step_id: str, report: dict) -> None:
     # Cancelled work still spent these turns; dropping its answer must not
     # refund the daily browse allowance.
     day = datetime.date.today().isoformat()
-    counts = dict(storage.get_app_state(f'mission_calls:{day}') or {})
-    counts['browse_turns'] = int(counts.get('browse_turns', 0)) + int(report.get('turns') or 0)
-    storage.set_app_state(f'mission_calls:{day}', counts)
+    with storage.db_lock:
+        counts = dict(storage.get_app_state(f'mission_calls:{day}') or {})
+        counts['browse_turns'] = int(counts.get('browse_turns', 0)) + int(report.get('turns') or 0)
+        storage.set_app_state(f'mission_calls:{day}', counts)
     from services import planned
     if (mission.get('paused_by_project')
             or int(mission.get('project_pause_rev') or 0) != int(args.get('project_pause_rev') or 0)):
@@ -1481,6 +1487,19 @@ def _finish_too_early(mission: dict, res: dict):
             "scheduling or pricing page you know, or ask the person. Finish only after that.")
 
 
+def _board_count_summary(summary, mission):
+    from services import boards
+    lines = []
+    seen = set()
+    for step in storage.get_mission_steps(mission['id']):
+        bid = (step.get('result_json') or {}).get('board_id') if step.get('name') == 'present' else None
+        if bid and bid not in seen and (board := boards.get(bid)):
+            seen.add(bid)
+            if line := boards.count_line(board):
+                lines.append(line)
+    return ' '.join([summary] + lines)
+
+
 def _land_finish(mission: dict, res: dict, *, next_action_rev=None, card=None) -> None:
     """A finish reaches the thread (a `mission` history entry and a
     pre-filled next step) and the person (a DM). A `submitted` note is said
@@ -1488,7 +1507,7 @@ def _land_finish(mission: dict, res: dict, *, next_action_rev=None, card=None) -
     booked" whenever a browse touched a site. The `mission` entry is
     appended AFTER the advance so it is the newest real entry the card's
     lead reads (situations._reply_option)."""
-    summary = (res.get('summary') or '').strip()
+    summary = _board_count_summary((res.get('summary') or '').strip(), mission)
     nxt = (res.get('next_action') or '').strip() or "Read Argyle's summary"
     when = res.get('next_action_at')
     steps = storage.get_mission_steps(mission['id'])
@@ -1607,7 +1626,7 @@ def _step_once(mission: dict) -> dict:
     try:
         # The planner was charged above. Only its chosen work action is guarded;
         # browse starts its own thread and retains its independent caps.
-        with budget_guard.guard() if work and action in ('tool', 'research', 'look_up') else nullcontext():
+        with budget_guard.guard() if work and action in ('tool', 'research', 'look_up', 'find_options') else nullcontext():
             return _run_planner_action(mission, res, settings, action)
     except budget_guard.BudgetExhausted:
         with storage.db_lock:
@@ -1623,7 +1642,7 @@ def _run_planner_action(mission, res, settings, action):
     with storage.db_lock:
         if not planned.work_is_current(mission['id'], stage_id, int(mission.get('project_pause_rev') or 0)):
             return storage.get_mission(mission['id'])
-        if action not in ('research', 'browse', 'tool', 'look_up'):
+        if action not in ('research', 'browse', 'tool', 'look_up', 'find_options'):
             # These transitions can emit asks or write proposals. Apply them
             # atomically with the cancellation check; never hold the lock over
             # an external research/browser/read call.
@@ -1767,15 +1786,25 @@ def _apply_planner_action(mission, res, settings, action, stage_id):
         _sit.touched('mission', mid)
         return storage.get_mission(mid)
 
+    if action == 'find_options':
+        from services import find_options
+        out = find_options.run(mission, res)
+        with storage.db_lock:
+            if not planned.work_is_current(mid, stage_id, int(mission.get('project_pause_rev') or 0)):
+                return storage.get_mission(mid)
+            storage.add_mission_step(mid, {'kind': 'tool', 'name': 'find_options',
+                'args_json': {k: res[k] for k in ('what', 'facts', 'count') if k in res}, 'result_json': out})
+        return storage.get_mission(mid)
+
     if action == 'look_up':
         from services import page_lookup
         url = res.get('url') or ''
-        out = page_lookup.look_up_page(url, mid)
+        out = page_lookup.look_up_page(url, mid, facts=res.get('facts'))
         with storage.db_lock:
             if not planned.work_is_current(mid, stage_id, int(mission.get('project_pause_rev') or 0)):
                 return storage.get_mission(mid)
             storage.add_mission_step(mid, {'kind': 'tool', 'name': 'look_up',
-                                           'args_json': {'url': url}, 'result_json': out})
+                                           'args_json': {'url': url, **({'facts': res['facts']} if 'facts' in res else {})}, 'result_json': out})
         return storage.get_mission(mid)
 
     if action == 'research':
@@ -1894,7 +1923,7 @@ def _apply_planner_action(mission, res, settings, action, stage_id):
                 return storage.get_mission(mid)
             storage.add_mission_step(mid, {'kind': 'llm', 'name': 'present', 'result_json': {**res, 'stage_id': present_stage_id, 'board_id': board['id']}})
             missions_row = storage.get_mission(mid)
-            _dm_person(missions_row, (res.get('summary') or '').strip(), card=boards.card(board))
+            _dm_person(missions_row, _board_count_summary((res.get('summary') or '').strip(), missions_row), card=boards.card(board))
             return missions_row
         storage.add_mission_step(mid, {'kind': 'llm', 'name': 'present', 'result_json': {**res, 'stage_id': present_stage_id, 'board_id': board['id']}})
         if plan: plan['state'] = 'done'

@@ -1,4 +1,4 @@
-"""Provenance-checked, read-only presentation boards (schema v1)."""
+"""Provenance-checked, read-only presentation boards (search-first schema)."""
 import copy
 import io
 import math
@@ -8,7 +8,60 @@ import shutil
 import time
 from uuid import uuid4
 from tinydb import Query
-from services import storage, page_lookup, boards_contract as C
+from services import storage, page_lookup, page_facts, boards_contract as C
+
+_URL = re.compile(r'(?:[a-z][a-z0-9+.-]*://|www\.)', re.I)
+_CURRENCIES = {'dollar':'USD','dollars':'USD','euro':'EUR','euros':'EUR','pound':'GBP','pounds':'GBP',
+               'us dollars':'USD','u.s. dollars':'USD','british pounds':'GBP','pounds sterling':'GBP',
+               'canadian dollars':'CAD','hong kong dollars':'HKD','australian dollars':'AUD',
+               'new zealand dollars':'NZD','singapore dollars':'SGD','taiwan dollars':'TWD',
+               'yen':'JPY','yuan':'CNY','renminbi':'CNY','rupees':'INR','indian rupees':'INR',
+               'swiss francs':'CHF','mexican pesos':'MXN','brazilian reais':'BRL','rand':'ZAR',
+               'south african rand':'ZAR','swedish kronor':'SEK','norwegian kroner':'NOK',
+               'danish kroner':'DKK','korean won':'KRW','south korean won':'KRW','rubles':'RUB',
+               'turkish lira':'TRY','zloty':'PLN','baht':'THB','dirhams':'AED','shekels':'ILS'}
+# Recognize ISO codes, not arbitrary three-letter words such as API. Codes that
+# are also ordinary English words require capitals; named currencies ignore case.
+_CURRENCY_CODES = '''AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD
+CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD
+HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD
+MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG
+QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD
+TWD TZS UAH UGX USD UYU UZS VED VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW ZWG'''.split()
+_CODE_WORDS = {'ALL','BAM','CUP','GEL','MAD','MOP','PEN','SOS','TOP','TRY'}
+_CURRENCY = (r'(?i:' + '|'.join(re.escape(name) for name in sorted(_CURRENCIES,key=len,reverse=True)) +
+             '|' + '|'.join(code for code in _CURRENCY_CODES if code not in _CODE_WORDS) +
+             ')|' + '|'.join(_CODE_WORDS))
+_CURRENCIES.update({code.lower():code for code in _CURRENCY_CODES})
+_AMOUNT = r'[-+]?\d+(?:,\d{3})*(?:\.\d+)?(?!\d|[,.]\d)'
+_SYMBOLS = {'$':'USD','\u20ac':'EUR','\u00a3':'GBP','\u00a5':'JPY','\u20b9':'INR','\u20a9':'KRW','\u20bd':'RUB'}
+_MONEY = re.compile(r'(?<![\w.])(?:(?P<prefix>'+_CURRENCY+r')\s*)?'
+                    r'(?P<symbol>['+''.join(_SYMBOLS)+r'])?\s*(?P<amount>'+_AMOUNT+r')'
+                    r'(?:\s*(?P<currency>'+_CURRENCY+r')\b)?')
+
+def _money_claims(text):
+    for match in _MONEY.finditer(text):
+        symbol=match.group('symbol')
+        qualifiers={_CURRENCIES[value.lower()] for value in (match.group('prefix'),match.group('currency')) if value}
+        if not symbol and not qualifiers: continue
+        currency=next(iter(qualifiers)) if len(qualifiers)==1 else _SYMBOLS.get(symbol) if not qualifiers else None
+        # A dollar sign is used by several currencies; an explicit qualifier
+        # supplies its identity. Other symbols must agree with the qualifier.
+        if symbol and qualifiers and (len(qualifiers)!=1 or (symbol!='$' and currency!=_SYMBOLS[symbol])):
+            currency=None
+        yield float(match.group('amount').replace(',','')),currency
+
+def _plain_text(text, *, totals=None):
+    if _URL.search(text):
+        raise ValueError('Keep URLs out of option notes and summary; use the record link.')
+    claims=list(_money_claims(text))
+    # A stray symbol is still a money claim, rather than an escape from validation.
+    remainder=_MONEY.sub('',text)
+    if any(symbol in remainder for symbol in _SYMBOLS) or (claims and totals is None):
+        raise ValueError('Keep money amounts out of option notes; prices come from records.')
+    if totals is not None and any(not any(currency==total['currency'] and math.isclose(amount,total['amount'],abs_tol=0.000001)
+                                         for total in totals) for amount,currency in claims):
+        raise ValueError('Every money amount in summary must match a computed board total and currency.')
 
 def build_from_present(action: dict, mission: dict):
     if not mission.get('project_id'):
@@ -41,34 +94,49 @@ def build_from_present(action: dict, mission: dict):
                 slot = item.get('slot')
                 if type(slot) is not int or not 0 <= slot < len(slots):
                     continue
-                facts = item.get('facts', [])
-                if facts is None: facts = []
-                if not isinstance(facts, list) or len(facts) > C.MAX_FACTS or any(
-                    not isinstance(f, dict) or set(f) != C.FACT_KEYS_V1 or any(
-                        not isinstance(f[k], str) or len(f[k]) > 40 for k in ('label', 'value')) for f in facts):
+                legacy_facts = item.get('facts')
+                if isinstance(legacy_facts, list) and legacy_facts:
+                    raise ValueError('Use show with fact keys from the record; do not type label/value facts.')
+                if legacy_facts is not None and not isinstance(legacy_facts, list):
                     continue
-                lookup_id = item.get('lookup')
+                show = item.get('show') or []
+                if not isinstance(show, list) or any(not isinstance(key, str) for key in show):
+                    continue
+                # Price has its own line; it never consumes a shown-fact slot.
+                show = [key for key in show if key != 'price']
+                if len(show) > C.MAX_FACTS:
+                    continue
+                lookup_id = item.get('record', item.get('lookup'))
                 record = lookups.get(lookup_id) if isinstance(lookup_id, str) else None
                 if not record or not page_lookup.http_url(record.get('final_url') or record.get('url')):
                     missing.append(str(lookup_id)); continue
+                available = {f['key']: f for f in record.get('facts') or []}
+                facts = [dict(label=available[key]['label'], value=str(available[key]['value'])[:C.MAX_FACT_VALUE],
+                              source=available[key].get('source')) for key in show if key in available]
                 amount = record.get('price'); currency = record.get('currency')
-                price = {'amount': amount, 'currency': currency} if (
+                price = {'amount': amount, 'currency': currency, 'source': record.get('price_source')} if (
                     isinstance(amount, (int, float)) and not isinstance(amount, bool)
                     and math.isfinite(amount) and amount >= 0 and currency) else None
                 kept.append(dict(id=uuid4().hex, slot_id=slots[slot]['id'], title=record.get('title') or '',
                     url=record.get('final_url') or record['url'], store=record.get('store') or '',
-                    image=lookup_id if page_lookup.http_url(record.get('image_url')) else None,
-                    price=price, facts=copy.deepcopy(facts), lookup_id=lookup_id))
+                    image=lookup_id if record.get('checked') != 'search' and page_lookup.http_url(record.get('image_url')) else None,
+                    price=price, facts=facts, lookup_id=lookup_id, checked=record.get('checked'),
+                    missing=[page_facts.LABELS.get(key) or (record.get('requested_labels') or {}).get(key) or key
+                             for key in record.get('missing') or []],
+                    check_note=C.check_line(record.get('check_note')) if record.get('checked') == 'search' else None))
             if not kept or (len(slots) > 1 and layout == 'options' and
                             {i['slot_id'] for i in kept} != {s['id'] for s in slots}):
                 continue
+            _plain_text(str(option.get('note') or ''))
+            _plain_text(str(option.get('title') or ''))
             built.append(dict(id=uuid4().hex, title=str(option.get('title') or '')[:140],
                               note=str(option.get('note') or '')[:300] or None, round=0, items=kept))
         if len(built) < minimum:
             if missing:
                 raise ValueError('Look up every item you show. Items ' + ', '.join(dict.fromkeys(missing)) +
                                  ' are not lookups from this mission; too few complete options remain.')
-            raise ValueError('Too few complete options remain. Check each item\'s slot and facts.')
+            raise ValueError('Too few complete options remain. Check each item\'s slot and show.')
+        _plain_text(str(action.get('summary') or ''), totals=[total for option in built if (total := _total(option)) is not None])
         return dict(project_id=mission['project_id'], thread_id=mission.get('thread_id') or (
                     mission.get('origin_ref') if mission.get('origin_kind') == 'thread' else None),
                     title=title.strip(), ask=mission.get('goal') or '', layout=layout, noun=noun.strip(),
@@ -118,6 +186,20 @@ def surviving_lookup_ids():
     with storage.db_lock:
         return {lid for board in storage.boards_table.all() for lid in lookup_ids(board)}
 
+
+def _source_mission_ids(board):
+    mids = {r['mission_id'] for r in board.get('rounds', [])}
+    mids.update(r['mission_id'] for lid in lookup_ids(board) if (r := page_lookup.get(lid)))
+    return mids
+
+
+def surviving_find_mission_ids(*, excluding_project=None):
+    """Board ancestry retains search footers after its source mission is gone."""
+    with storage.db_lock:
+        return {mid for board in storage.boards_table.all()
+                if board.get('project_id') != excluding_project
+                for mid in _source_mission_ids(board)}
+
 def image_dir(board_id):
     if not re.fullmatch('[0-9a-f]{32}', board_id): raise ValueError('Invalid board id.')
     return os.path.join(os.path.dirname(storage.DB_PATH), 'board_images', board_id)
@@ -126,12 +208,17 @@ def delete_for_project(project_id):
     with storage.db_lock:
         removed = for_project(project_id)
         keep = {lid for board in storage.boards_table.all() if board['project_id'] != project_id for lid in lookup_ids(board)}
+        keep_find_mids = surviving_find_mission_ids(excluding_project=project_id)
+        mids = {m['id'] for m in storage.missions_table.search(Query().project_id == project_id)}
+        mids.update(f['mission_id'] for f in storage.finds_table.search(Query().project_id == project_id))
         for board in removed:
-            mids = {r['mission_id'] for r in board.get('rounds', [])}
-            mids.update(r['mission_id'] for lid in lookup_ids(board) if (r := page_lookup.get(lid)))
-            for mid in mids: page_lookup.delete_for_mission(mid, keep)
+            mids.update(_source_mission_ids(board))
             try: shutil.rmtree(image_dir(board['id']))
             except FileNotFoundError: pass
+        for mid in mids:
+            page_lookup.delete_for_mission(mid, keep)
+        storage.finds_table.remove(lambda f: (f.get('project_id') == project_id or f.get('mission_id') in mids)
+                                  and f.get('mission_id') not in keep_find_mids)
         storage.boards_table.remove(Query().project_id == project_id)
         return [b['id'] for b in removed]
 
@@ -179,7 +266,7 @@ def _total(option):
 
 def _prices(board):
     if board['layout'] == 'list': return []
-    prices = ([_total(o) for o in board['options']] if board['layout'] == 'options' and len(board['slots']) > 1
+    prices = ([dict(total, source=_total_source(o)) if (total := _total(o)) is not None else None for o in board['options']] if board['layout'] == 'options' and len(board['slots']) > 1
               else [i.get('price') for o in board['options'] for i in o['items']])
     prices = [p for p in prices if p is not None]
     return prices if len({p['currency'] for p in prices}) == 1 else []
@@ -193,8 +280,8 @@ def _count(board):
 def summary_line(board):
     text = f"{_count(board)} {board['noun']}"; prices = _prices(board)
     if prices:
-        lo = min(p['amount'] for p in prices); currency = prices[0]['currency']
-        text += C.SEPARATOR + 'from ' + ('$' + _number(lo) if currency == 'USD' else _number(lo) + ' ' + currency)
+        minimum = min(prices, key=lambda p: p['amount']); lo = minimum['amount']; currency = minimum['currency']
+        text += C.SEPARATOR + 'from ' + (C.ABOUT_WORD + ' ' if minimum.get('source') == 'search' else '') + ('$' + _number(lo) if currency == 'USD' else _number(lo) + ' ' + currency)
     return text
 
 def spoken(board):
@@ -203,9 +290,25 @@ def spoken(board):
     prices = _prices(board)
     if prices:
         lo, hi = min(p['amount'] for p in prices), max(p['amount'] for p in prices)
-        text += (f', at {_number(lo)}' if lo == hi else f', from {_number(lo)} to {_number(hi)}')
+        about = C.ABOUT_WORD + ' ' if any(p.get('source') == 'search' for p in prices) else ''
+        text += (f', at {about}{_number(lo)}' if lo == hi else f', from {about}{_number(lo)} to {_number(hi)}')
         text += ' ' + ('dollars' if prices[0]['currency'] == 'USD' else prices[0]['currency'])
-    return text + '. Open the board on your phone to pick.'
+    checked, unchecked = counts(board)
+    text += '.'
+    if unchecked:
+        text += f' {checked} checked on the store page, {unchecked} from search only.'
+    return text + ' Open the board on your phone to pick.'
+
+def counts(board):
+    items = [item for option in board.get('options', []) for item in option.get('items', [])]
+    return sum(i.get('checked') == 'page' for i in items), sum(i.get('checked') == 'search' for i in items)
+
+def count_line(board):
+    checked, unchecked = counts(board)
+    if not checked and not unchecked:
+        return ''
+    noun = 'items' if len(board.get('slots', [])) > 1 else board['noun']
+    return f'{checked + unchecked} {noun} found; {checked} checked on the store page, {unchecked} from search only.'
 
 def _total_source(option):
     # Contract v2: 'search' when any item price is from search, 'page' when all are, None for slice 1.
@@ -215,6 +318,11 @@ def _total_source(option):
 def view(board, viewer):
     out = {k: copy.deepcopy(board[k]) for k in C.VIEW_KEYS_V1 - {'summary_line', 'can'}}
     out.update(summary_line=summary_line(board), can={k: False for k in C.CAN_KEYS}, search_footers=[])
+    for round in board.get('rounds') or []:
+        with storage.db_lock:
+            finds = storage.finds_table.search(Query().mission_id == round.get('mission_id'))
+        out['search_footers'].extend(find['suggestions_html'] for find in sorted(finds, key=lambda f: f.get('at') or 0)
+                                     if find.get('suggestions_html'))
     for option in out['options']:
         option['total'] = _total(option)
         if option['total'] is not None:

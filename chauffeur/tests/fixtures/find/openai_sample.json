@@ -1,0 +1,61 @@
+{
+  "id": "resp_demo",
+  "status": "completed",
+  "output": [
+    {
+      "type": "web_search_call",
+      "id": "ws_demo",
+      "status": "completed",
+      "action": {
+        "type": "search",
+        "query": "Springfield summer camps",
+        "sources": [
+          {
+            "type": "url",
+            "url": "https://unused.example/list"
+          }
+        ]
+      }
+    },
+    {
+      "type": "message",
+      "id": "msg_demo",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "Demo Art Camp | Springfield Arts | Ages: 6 to 11\n",
+          "annotations": [
+            {
+              "type": "url_citation",
+              "start_index": 0,
+              "end_index": 48,
+              "url": "https://springfieldarts.example/camp",
+              "title": "Demo Art Camp"
+            }
+          ]
+        },
+        {
+          "type": "output_text",
+          "text": "Demo Science Camp | Springfield Science | Ages: 8 to 12\n",
+          "annotations": [
+            {
+              "type": "url_citation",
+              "start_index": 0,
+              "end_index": 55,
+              "url": "https://springfieldscience.example/camp",
+              "title": "Demo Science Camp"
+            }
+          ]
+        },
+        {
+          "type": "output_text",
+          "text": "Uncited Camp | Unknown | Ages: 7",
+          "annotations": []
+        }
+      ]
+    }
+  ],
+  "usage": {}
+}

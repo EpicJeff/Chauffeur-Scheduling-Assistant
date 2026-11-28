@@ -2,9 +2,10 @@
 import copy
 import datetime
 import traceback
+from pathlib import Path
 from unittest.mock import patch
 from harness import check
-from services import storage, missions, boards, page_lookup, net_guard, browse, web, agent_tools_v2, planned
+from services import storage, missions, boards, page_lookup, page_facts, net_guard, browse, web, agent_tools_v2, planned, budget_guard
 from test_subjects import _fresh as fresh_subjects, MOM, KID
 from test_projects import _make
 from test_page_lookup import HTML, Response, public
@@ -12,7 +13,7 @@ from test_page_lookup import HTML, Response, public
 POSTS = []
 def fresh(audience='household'):
     fresh_subjects()
-    for table in (storage.projects_table, storage.boards_table, storage.lookups_table): table.truncate()
+    for table in (storage.projects_table, storage.boards_table, storage.lookups_table, storage.page_checks_table): table.truncate()
     storage.get_settings = lambda: {'mission_cap_pro_calls': 1000, 'mission_step_cap': 60}
     project = _make('mom', MOM, audience=audience)
     mid = storage.add_mission(dict(goal='Find concert looks', origin_kind='manual', created_by='mom', tier='flash', project_id=project['id']))
@@ -49,6 +50,64 @@ def scenario_plain_mission_end_to_end():
     check(sum(s['kind']=='tool' and s['name']=='look_up' and set(s['args_json'])=={'url'} for s in steps)==3, steps)
     check(any(s['name']=='present' and s['result_json']['board_id']==bb[0]['id'] for s in steps), steps)
     check(bb[0]['options'][0]['items'][0]['price']['amount']==79, 'server fields')
+
+def scenario_known_page_lookup_requests_generic_facts():
+    mid,p=fresh()
+    html=(Path(__file__).parent/'fixtures/pages/camp_noschema.html').read_text(encoding='utf-8')
+    with patch.object(page_lookup,'read_page',return_value=('https://demo.test/camp',html)), \
+         patch.object(page_facts,'default_call',return_value={'ages':dict(value='6 to 11',quote='We welcome ages 6 to 11.')}) as call:
+        run(mid,dict(action='look_up',url='https://demo.test/camp',facts=['ages','hours']))
+    records=page_lookup.for_mission(mid)
+    check(call.call_count==1 and len(records)==1,(call.call_count,records))
+    record=records[0]
+    check(record['requested']==['ages','hours'] and record['missing']==['hours'],record)
+    check(record['facts']==[dict(key='ages',label='Ages',value='6 to 11',source='page',
+                                url='https://demo.test/camp',quote='We welcome ages 6 to 11.')],record)
+    check(storage.get_mission_steps(mid)[-1]['args_json']==dict(url='https://demo.test/camp',facts=['ages','hours']),'facts in transcript')
+    line=next(line for line in missions._system_prompt(datetime.datetime.now()).splitlines() if line.startswith('{"action":"look_up"'))
+    check('"facts"' in line,line)
+
+def scenario_option_title_refuses_money_and_url():
+    mid, project = fresh(); lookups(mid)
+    for title in ('Look 1 - $49 at target.com', 'Look at https://demo.example/item', 'Buy for 49 USD'):
+        action = present(mid)
+        action['options'][0]['title'] = title
+        board, note = boards.build_from_present(action, storage.get_mission(mid))
+        check(board is None and note, (title, board, note))
+    board, note = boards.build_from_present(present(mid), storage.get_mission(mid))
+    check(board is not None and note is None, 'normal titles preserved')
+
+
+def scenario_lookup_fact_count_bound_and_empty_legacy_path():
+    mid, project = fresh()
+    html = (Path(__file__).parent / 'fixtures/pages/product_variants.html').read_text(encoding='utf-8')
+    with patch.object(page_lookup, 'read_page', return_value=('https://demo.test/item', html)) as read, \
+         patch.object(page_facts, 'default_call', side_effect=AssertionError('empty facts must be model free')):
+        run(mid, dict(action='look_up', url='https://demo.test/item', facts=['a'] * 7))
+        check(not read.called and not page_lookup.for_mission(mid), 'more than six refused before external work')
+        check(storage.get_mission_steps(mid)[-1]['result_json']['note'], 'real action keeps refusal note')
+        for facts in ([''], ['!!!'], [42], 'price'):
+            run(mid, dict(action='look_up', url='https://demo.test/item', facts=facts))
+        check(not read.called, 'malformed names still refuse before external work')
+        run(mid, dict(action='look_up', url='https://demo.test/item', facts=[]))
+        check(read.call_count == 1 and page_lookup.for_mission(mid)[0]['price'] == 49, 'empty follows legacy model-free read')
+        check(any(f['key'] == 'sizes' for f in page_lookup.for_mission(mid)[0]['facts']), 'empty keeps legacy structured facts')
+
+
+def scenario_lookup_budget_stops_planned_work():
+    mid,p=fresh()
+    stage=dict(id='s',kind='work',state='running',title='Camp',goal='Find ages',step_budget=12,steps_used=0,
+               subject=list(missions.subject_of(storage.get_mission(mid))))
+    stage['snapshot']=planned.snapshot(stage,stage['subject'],1)
+    storage.update_mission(mid,{'plan':dict(state='approved',rev=1,stages=[stage])})
+    html=(Path(__file__).parent/'fixtures/pages/camp_noschema.html').read_text(encoding='utf-8')
+    with patch.object(page_lookup,'read_page',return_value=('https://demo.test/camp',html)), \
+         patch.object(page_facts,'default_call',side_effect=budget_guard.BudgetExhausted('probe budget')):
+        run(mid,dict(action='look_up',url='https://demo.test/camp',facts=['ages']))
+    row=storage.get_mission(mid)
+    check(row['plan']['stages'][0]['state']=='partial' and row['status']=='waiting_user',row)
+    check(POSTS and 'Partly done; carry on?' in POSTS[-1][1],POSTS)
+    check(not page_lookup.for_mission(mid) and not any(s['name']=='look_up' for s in storage.get_mission_steps(mid)), 'no lookup success/error record after budget stop')
 
 def scenario_present_bad_url_drops_item():
     mid, p = fresh(); lookups(mid); a = present(mid)
@@ -172,6 +231,42 @@ def scenario_stage_refusal_discards_board_and_sends_nothing():
     steps=storage.get_mission_steps(mid)
     check(steps[-1]['name']=='refused' and steps[-1]['result_json']=={'note':'Stage moved.'},steps)
     check(not any(s['name']=='present' for s in steps),'no successful present step for refused stage')
+
+
+def checked_records(mid):
+    lookups(mid)
+    for n,record in enumerate(page_lookup.for_mission(mid)):
+        storage.lookups_table.update(dict(checked='search' if n else 'page',price_source='search' if n else 'page',
+            check_note='Not checked in time.' if n else None),lambda row:row['id']==record['id'])
+    action=present(mid)
+    for option in action['options']:
+        item=option['items'][0]; item['record']=item.pop('lookup');item['show']=[]
+    return action
+
+def scenario_present_counts_in_plain_dm_and_thread():
+    mid,p=fresh();action=checked_records(mid)
+    tid=storage.add_thread(dict(title='Concert',state='open',next_action='Choose',created_by='mom',audience='household'))
+    storage.update_mission(mid,dict(origin_kind='thread',origin_ref=tid))
+    run(mid,action)
+    line='3 looks found; 1 checked on the store page, 2 from search only.'
+    check(line in POSTS[-1][1],POSTS)
+    check(line in storage.get_thread(tid)['history'][-1]['text'],storage.get_thread(tid))
+
+def scenario_present_counts_in_planned_work_and_final_dm():
+    mid,p=fresh();action=checked_records(mid)
+    stage=dict(id='s',kind='work',state='running',title='Find looks',goal='Find looks',step_budget=12,steps_used=0,
+               subject=list(missions.subject_of(storage.get_mission(mid))))
+    storage.update_mission(mid,{'plan':dict(state='approved',rev=1,stages=[stage])})
+    run(mid,action)
+    line='3 looks found; 1 checked on the store page, 2 from search only.'
+    check(line in POSTS[-1][1],POSTS)
+    run(mid,dict(action='finish',summary='Done.'))
+    check(line in POSTS[-1][1] and POSTS[-1][2]['kind']=='mission_done',POSTS)
+
+def scenario_prompt_present_uses_record_show():
+    text=missions._system_prompt(datetime.datetime.now())
+    actionline=next(line for line in text.splitlines() if line.startswith('{"action":"present"'))
+    check('"record"' in actionline and '"show"' in actionline and '"value"' not in actionline,actionline)
 
 if __name__=='__main__':
     old=missions._llm, missions._post, web.research, page_lookup.requests.get, browse.render_page, net_guard._resolve

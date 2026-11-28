@@ -1,0 +1,59 @@
+{
+  "id": "msg_demo",
+  "type": "message",
+  "role": "assistant",
+  "content": [
+    {
+      "type": "server_tool_use",
+      "id": "srv_demo",
+      "name": "web_search",
+      "input": {
+        "query": "Springfield summer camps"
+      }
+    },
+    {
+      "type": "web_search_tool_result",
+      "tool_use_id": "srv_demo",
+      "content": [
+        {
+          "type": "web_search_result",
+          "url": "https://springfieldarts.example/camp",
+          "title": "Demo Art Camp",
+          "encrypted_content": "demo"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Demo Art Camp | Springfield Arts | Ages: 6 to 11\n",
+      "citations": [
+        {
+          "type": "web_search_result_location",
+          "url": "https://springfieldarts.example/camp",
+          "title": "Demo Art Camp",
+          "encrypted_index": "demo-a",
+          "cited_text": "Ages 6 to 11"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Demo Science Camp | Springfield Science | Ages: 8 to 12\n",
+      "citations": [
+        {
+          "type": "web_search_result_location",
+          "url": "https://springfieldscience.example/camp",
+          "title": "Demo Science Camp",
+          "encrypted_index": "demo-b",
+          "cited_text": "Ages 8 to 12"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Uncited Camp | Unknown | Ages: 7"
+    }
+  ],
+  "stop_reason": "end_turn",
+  "usage": {}
+}
