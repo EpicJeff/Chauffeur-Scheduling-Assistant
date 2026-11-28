@@ -52,6 +52,16 @@ Rules:
 - **The count line names options first:** "4 looks · 8 pieces: 6 checked on the store page, 2 from search only." Single-slot boards keep "3 dresses: 2 checked on the store page, 1 from search only." The option noun is the board's own (from the present's `noun`, else "options").
 - One board per mission (section 2) leaves one count line and one board row on the done card. Where a message must name more than one board (Combine's toast), each line starts with the board's title.
 
+## 6a. Tap a photo
+
+Owner (2026-11-28): "I also found myself wanting to tap on the images at the top of the board to either view the image larger or open the store page directly."
+
+- Tapping a photo in an option's hero collage opens a full-screen photo viewer on that item: the photo at full sheet width, then the item title, store, price and its "page" or "search" mark, an "Open at <store>" button (the same link as the item row, new tab), and the Keep toggle.
+- Swipe left and right moves through that option's photos; tap outside, the close button or Back (one history entry, as the sheet does) returns to the same option.
+- The photo is the cached proxy image (boards spec 9) at its 800 px size; no second fetch and no hot-linking.
+- The board card's hero in chat keeps opening the board, not the viewer.
+- Demo shot `board_photo_viewer`.
+
 ## 7. Also in slice 2
 
 - **Buy checklist** moves from boards slice 3 into slice 2 (the owner's slice 2 list). Book and contact stay in slice 3.
@@ -80,4 +90,5 @@ Rules:
 - Where both boards keep the same slot, the target's keep wins and the toast names the other.
 - The single-item check applies only to rounds on multi-slot boards, not to a first present.
 - A round may add slot roles; slots are never removed by a round.
+- Tapping a collage photo opens a viewer with an "Open at <store>" button, rather than jumping straight to the store (it covers both of the owner's wishes; the store is one more tap away).
 - A summary sentence with a wrong count is removed, not sent back to the model; the count line says "looks · pieces".
