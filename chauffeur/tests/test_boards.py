@@ -295,6 +295,38 @@ def scenario_round4_unusable_parsed_price_keeps_text():
         check(item['price'] is None and item['facts'] == [dict(label='Price', value='$118', source='search')], item)
 
 
+def scenario_round6_detailed_refusal_notes():
+    action = seed()
+    action['options'][1].update(title='Satin Set', note='Costs $150')
+    action['options'][2].update(note='Costs $170')
+    fields, note = b.build_from_present(action, MISSION)
+    check(fields is None and 'Option 2' in note and 'Satin Set' in note and '"$150"' in note, note)
+    check('Option 3' in note and '"$170"' in note and len(note) <= 601, note)
+    action = seed()
+    storage.lookups_table.insert(dict(id='lk_ab12cd34ef', mission_id='other', url='https://demo.test/foreign'))
+    for option in action['options'][:2]: option['items'][0]['lookup'] = 'lk_ab12cd34ef'
+    fields, note = b.build_from_present(action, MISSION)
+    check(fields is None and 'Option 1' in note and 'slot 1 (Shoes)' in note and 'lk_ab12cd34ef' in note
+          and 'not from this mission' in note, note)
+    action = seed()
+    action['slots'].append({'role': 'Heels'})
+    action['options'][1]['items'].append(dict(slot=1, lookup='lk_1111111111'))
+    fields, note = b.build_from_present(action, MISSION)
+    check(fields is None and 'Only 1 complete option remains (need 2)' in note, note)
+    check('Option 1' in note and 'Option 3' in note and 'slot 2 (Heels)' in note, note)
+    # Existing rules still allow a valid item with no displayed facts.
+    action = seed(); action['options'][0]['items'][0]['show'] = ['absent']
+    check(len(build(action)['options']) == 3, 'diagnostics must not create a new fact requirement')
+    action = seed(); action['summary'] = 'From $118 to $99'
+    fields, note = b.build_from_present(action, MISSION)
+    check(fields is None and 'Board summary contains "$99"' in note, note)
+    action = seed(); action['options'] *= 2
+    for index, option in enumerate(action['options']):
+        option.update(title='Long look name ' + 'x' * 45, note='Costs $150')
+    fields, note = b.build_from_present(action, MISSION)
+    check(fields is None and len(note) <= 600 and note.endswith('…'), note)
+
+
 if __name__ == '__main__':
     failed = 0
     for name, fn in list(globals().items()):

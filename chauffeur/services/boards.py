@@ -1,6 +1,7 @@
 """Provenance-checked, read-only presentation boards (search-first schema)."""
 import copy
 import io
+import json
 import math
 import os
 import re
@@ -80,32 +81,57 @@ def build_from_present(action: dict, mission: dict):
             raise ValueError('Use 1 to 6 slots.')
         if not isinstance(options, list) or not minimum <= len(options) <= 8:
             raise ValueError(f'Use {minimum} to 8 options.')
+        for index, slot in enumerate(slots, 1):
+            if not isinstance(slot, dict) or 'role' not in slot:
+                raise ValueError(f'Slot {index} needs a role.')
         slots = [dict(id=uuid4().hex, role=str(s['role'])[:80]) for s in slots]
         lookups = {r['id']: r for r in page_lookup.for_mission(mission['id'])}
-        built, missing = [], []
-        for option in options:
+        built, dropped, fatal = [], [], []
+        def text_check(text, context, *, totals=None):
+            try: _plain_text(text, totals=totals)
+            except ValueError as error:
+                link = re.search(r'(?:[a-z][a-z0-9+.-]*://|www\.)\S*', text, re.I)
+                money = None
+                for match in _MONEY.finditer(text):
+                    try: _plain_text(match.group(0), totals=totals)
+                    except ValueError:
+                        money = match.group(0).strip(); break
+                remainder = _MONEY.sub('', text)
+                claim = link.group(0) if link else money or next((s for s in remainder if s in _SYMBOLS), text)
+                fatal.append(f'{context} contains {json.dumps(claim, ensure_ascii=False)}: {error}')
+        for option_index, option in enumerate(options, 1):
+            context = f'Option {option_index}'
+            if not isinstance(option, dict):
+                fatal.append(f'{context} must be an object with 1 to 6 items.'); continue
+            if option.get('title'):
+                context += ' (' + json.dumps(str(option['title'])[:60], ensure_ascii=False) + ')'
             items = option.get('items')
             if not isinstance(items, list) or not 1 <= len(items) <= 6:
-                raise ValueError('Use 1 to 6 items per option.')
-            kept = []
-            for item in items:
+                fatal.append(f'{context} needs 1 to 6 items; got {len(items) if isinstance(items, list) else "no item list"}.')
+                continue
+            kept, item_errors = [], []
+            for item_index, item in enumerate(items, 1):
                 if not isinstance(item, dict):
-                    continue
+                    item_errors.append(f'{context}, item {item_index} must be an object.'); continue
                 slot = item.get('slot')
                 if type(slot) is not int or not 0 <= slot < len(slots):
-                    continue
+                    item_errors.append(f'{context}, item {item_index} has invalid slot {slot!r}; use 0 to {len(slots)-1}.'); continue
+                item_context = f'{context}, slot {slot + 1} ({slots[slot]["role"]})'
                 legacy_facts = item.get('facts')
                 if isinstance(legacy_facts, list) and legacy_facts:
-                    raise ValueError('Use show with fact keys from the record; do not type label/value facts.')
-                if legacy_facts is not None and not isinstance(legacy_facts, list):
+                    fatal.append(f'{item_context}: Use show with fact keys from the record; do not type label/value facts.')
                     continue
+                if legacy_facts is not None and not isinstance(legacy_facts, list):
+                    item_errors.append(f'{item_context}: facts must be an empty list or omitted; use show for keys.'); continue
                 show = item.get('show') or []
                 if not isinstance(show, list) or any(not isinstance(key, str) for key in show):
-                    continue
+                    item_errors.append(f'{item_context}: show must be a list of fact-key strings.'); continue
                 lookup_id = item.get('record', item.get('lookup'))
                 record = lookups.get(lookup_id) if isinstance(lookup_id, str) else None
-                if not record or not page_lookup.http_url(record.get('final_url') or record.get('url')):
-                    missing.append(str(lookup_id)); continue
+                if not record:
+                    item_errors.append(f'{item_context}: record {lookup_id} is not from this mission; use a lookup from this mission.'); continue
+                if not page_lookup.http_url(record.get('final_url') or record.get('url')):
+                    item_errors.append(f'{item_context}: record {lookup_id} has no usable HTTP(S) page URL.'); continue
                 available = {f['key']: f for f in record.get('facts') or []}
                 amount = record.get('price'); currency = record.get('currency')
                 price = {'amount': amount, 'currency': currency, 'source': record.get('price_source')} if (
@@ -114,7 +140,7 @@ def build_from_present(action: dict, mission: dict):
                 # A parsed price owns its line. Ambiguous price text must remain visible.
                 show = [key for key in show if key != 'price' and key in available]
                 if len(show) > C.MAX_FACTS:
-                    continue
+                    item_errors.append(f'{item_context}: show selects {len(show)} available facts (maximum {C.MAX_FACTS}): {", ".join(show)}.'); continue
                 if price is None and 'price' in available:
                     show = (['price'] + show)[:C.MAX_FACTS]
                 facts = [dict(label=available[key]['label'], value=page_facts.fact_value(key, available[key]['value']),
@@ -128,17 +154,27 @@ def build_from_present(action: dict, mission: dict):
                     check_note=C.check_line(record.get('check_note')) if record.get('checked') == 'search' else None))
             if not kept or (len(slots) > 1 and layout == 'options' and
                             {i['slot_id'] for i in kept} != {s['id'] for s in slots}):
+                absent = [f'slot {index} ({s["role"]})' for index, s in enumerate(slots, 1)
+                          if s['id'] not in {i['slot_id'] for i in kept}]
+                if len(slots) > 1 and layout == 'options':
+                    dropped.append(f'{context} is missing ' + ', '.join(absent) + '.')
+                elif not kept:
+                    dropped.append(f'{context} has no usable items.')
+                dropped.extend(item_errors)
                 continue
-            _plain_text(str(option.get('note') or ''))
-            _plain_text(str(option.get('title') or ''))
+            dropped.extend(item_errors)
+            text_check(str(option.get('note') or ''), context + ' note')
+            text_check(str(option.get('title') or ''), context + ' title')
             built.append(dict(id=uuid4().hex, title=str(option.get('title') or '')[:140],
                               note=str(option.get('note') or '')[:300] or None, round=0, items=kept))
         if len(built) < minimum:
-            if missing:
-                raise ValueError('Look up every item you show. Items ' + ', '.join(dict.fromkeys(missing)) +
-                                 ' are not lookups from this mission; too few complete options remain.')
-            raise ValueError('Too few complete options remain. Check each item\'s slot and show.')
-        _plain_text(str(action.get('summary') or ''), totals=[total for option in built if (total := _total(option)) is not None])
+            count = len(built)
+            why = f'Only {count} complete option' + (' remains' if count == 1 else 's remain') + f' (need {minimum}): '
+            return None, page_facts.short_value(why + '; '.join(dropped + fatal), 600)
+        text_check(str(action.get('summary') or ''), 'Board summary',
+                   totals=[total for option in built if (total := _total(option)) is not None])
+        if fatal:
+            return None, page_facts.short_value('; '.join(fatal + dropped), 600)
         return dict(project_id=mission['project_id'], thread_id=mission.get('thread_id') or (
                     mission.get('origin_ref') if mission.get('origin_kind') == 'thread' else None),
                     title=title.strip(), ask=mission.get('goal') or '', layout=layout, noun=noun.strip(),

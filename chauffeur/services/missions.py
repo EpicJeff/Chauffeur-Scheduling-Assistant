@@ -292,6 +292,8 @@ def _user_prompt(mission: dict) -> str:
     lines.append("TRANSCRIPT SO FAR (oldest first):")
     for s in steps[-25:]:
         rj = s.get('result_json')
+        if s.get('name') == 'present_refused' and isinstance(rj, dict):
+            rj = {'note': rj.get('note')}
         if s['kind'] == 'browse' and isinstance(rj, dict):
             # The planner reads the outcome, where it stopped and what was
             # learned before the model's prose; the turn ledger is for people.
@@ -1899,11 +1901,11 @@ def _apply_planner_action(mission, res, settings, action, stage_id):
             steps = storage.get_mission_steps(mid)
             boundary = max((i for i, s in enumerate(steps) if s.get('name') == 'present'
                 and (s.get('result_json') or {}).get('stage_id') == present_stage_id), default=-1)
-            failed_before = any(s.get('name') == 'present_refused'
+            failed_before = sum(s.get('name') == 'present_refused'
                 and (s.get('result_json') or {}).get('stage_id') == present_stage_id for s in steps[boundary + 1:])
             storage.add_mission_step(mid, {'kind': 'note', 'name': 'present_refused',
-                'result_json': {'note': note, 'stage_id': present_stage_id}})
-            if not failed_before:
+                'result_json': {'note': note, 'stage_id': present_stage_id, 'present': _compact(res, 4000)}})
+            if failed_before < 2:
                 return storage.get_mission(mid)
             if work:
                 result = planned.finish_work(mid, {**res, 'stage_id': work['id']})

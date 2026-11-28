@@ -330,7 +330,59 @@ def scenario_paid_429_pauses_two_minutes_only():
     check(0 < until - time.time() <= 121, 'a paid 429 with "per day" text is still a two-minute pause')
 
 
+def scenario_paid_gemini_has_no_free_model_allowance():
+    from services import storage
+    settings = {'llm_gemini_paid_api_key': 'round6-paid', 'llm_gemini_api_key': 'round6-free'}
+    with patch.object(storage, 'get_settings', return_value=settings), patch('urllib.request.urlopen', ok):
+        for _ in range(25):
+            with budget.urlopen(request(key='round6-paid')): pass
+        for _ in range(20):
+            with budget.urlopen(request(key='round6-free')): pass
+        try: budget.urlopen(request(key='round6-free'))
+        except budget.Deferred as error:
+            check(error.scope == 'allowance' and 'daily request allowance (20)' in str(error), str(error))
+        else: raise AssertionError('different free key must still defer on request 21')
+        settings['llm_gemini_api_key'] = settings['llm_gemini_paid_api_key']
+        with budget.urlopen(request(key='round6-paid')): pass
+    with contextlib_closing(budget._connect()) as db:
+        count = db.execute('SELECT COUNT(*) FROM attempts WHERE account=? AND outcome=?',
+                           (budget._account('round6-paid'), 'http_200')).fetchone()[0]
+    check(count == 26, 'paid attempts recorded, including identical free/paid strings')
+
+
+def scenario_paid_gemini_keeps_pauses_and_background_cap():
+    from services import storage
+    settings = {'llm_gemini_paid_api_key': 'round6-paused'}
+    def throttled(*a, **kw):
+        raise urllib.error.HTTPError('u', 429, 'rate', {}, io.BytesIO(b'try later'))
+    with patch.object(storage, 'get_settings', return_value=settings), patch('urllib.request.urlopen', throttled):
+        try: budget.urlopen(request(key='round6-paused'))
+        except urllib.error.HTTPError: pass
+        else: raise AssertionError('provider failure must propagate')
+        try: budget.urlopen(request(key='round6-paused'))
+        except budget.Deferred as error:
+            check(error.scope == 'model' and 'provider failure' in str(error), str(error))
+        else: raise AssertionError('paid key must respect provider pause')
+    settings['llm_gemini_paid_api_key'] = 'round6-background'
+    with patch.object(storage, 'get_settings', return_value=settings), patch('urllib.request.urlopen', ok), \
+         budget.request_scope('round6-auto', True):
+        for _ in range(budget.BACKGROUND_FLASH_LIMIT):
+            with budget.urlopen(request(key='round6-background')): pass
+        try: budget.urlopen(request(key='round6-background'))
+        except budget.Deferred as error: check('Automated Flash allowance' in str(error), str(error))
+        else: raise AssertionError('background allowance still applies to paid key')
+    settings['llm_gemini_paid_api_key'] = 'round6-workflow'
+    with patch.object(storage, 'get_settings', return_value=settings), budget.request_scope('round6-auto', True):
+        reservation = budget._reserve('round6-workflow', 'gemini-3.8-flash')
+        budget._finish(reservation, 'gemini-3.8-flash', 'transport_error', failed=True)
+        try: budget._reserve('round6-workflow', 'gemini-3.7-flash')
+        except budget.Deferred as error: check(error.scope == 'workflow', str(error))
+        else: raise AssertionError('workflow pause still applies to paid key')
+
+
 if __name__=='__main__':
+    scenario_paid_gemini_has_no_free_model_allowance()
+    scenario_paid_gemini_keeps_pauses_and_background_cap()
     scenario_paid_hosts_are_metered_by_body_model()
     scenario_provider_cap_counts_the_local_day()
     scenario_paid_429_pauses_two_minutes_only()

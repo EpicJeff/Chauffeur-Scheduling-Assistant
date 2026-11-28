@@ -1,6 +1,7 @@
 """Drive the real mission entry point and registry with offline page data."""
 import copy
 import datetime
+import json
 import traceback
 from pathlib import Path
 from unittest.mock import patch
@@ -115,11 +116,13 @@ def scenario_present_bad_url_drops_item():
     run(mid, a)
     check(len(boards.for_project(p['id'])[0]['options']) == 2, 'bad item gone')
 
-def scenario_two_invalid_presents_fall_back_to_text():
+def scenario_three_invalid_presents_fall_back_to_text():
     mid, p = fresh(); bad = dict(action='present',title='Nothing',summary='No valid options.',options=[])
     run(mid, bad)
     refusals = [s for s in storage.get_mission_steps(mid) if s['name']=='present_refused']
     check(refusals and 'stage_id' in refusals[0]['result_json'] and refusals[0]['result_json']['stage_id'] is None, 'plain refusal names the null stage')
+    row = run(mid, bad)
+    check(row['status'] != 'done' and not POSTS, 'second refusal still allows repair')
     row = run(mid, bad)
     check(row['status']=='done' and row['summary']=='No valid options.' and not boards.for_project(p['id']), row)
     check(POSTS and 'No valid options.' in POSTS[-1][1] and not POSTS[-1][2], POSTS)
@@ -203,7 +206,9 @@ def scenario_successful_present_resets_only_its_stage_attempt():
     run(mid, bad)
     check(storage.get_mission(mid)['plan']['stages'][0]['state'] == 'running', 'earlier attempt and other stage do not count')
     run(mid, bad)
-    check(storage.get_mission(mid)['plan']['stages'][0]['state'] == 'done', 'second failure in this attempt falls back')
+    check(storage.get_mission(mid)['plan']['stages'][0]['state'] == 'running', 'second failure still permits repair')
+    run(mid, bad)
+    check(storage.get_mission(mid)['plan']['stages'][0]['state'] == 'done', 'third failure in this attempt falls back')
 
 def scenario_planned_without_present_matches_main_transcript():
     mid, p = fresh()
@@ -267,6 +272,37 @@ def scenario_prompt_present_uses_record_show():
     text=missions._system_prompt(datetime.datetime.now())
     actionline=next(line for line in text.splitlines() if line.startswith('{"action":"present"'))
     check('"record"' in actionline and '"show"' in actionline and '"value"' not in actionline,actionline)
+
+def scenario_round6_two_refusals_then_present_creates_board():
+    for staged in (False, True):
+        mid, project = fresh(); lookups(mid)
+        if staged:
+            stage = dict(id='s', kind='work', state='running', title='Research', goal='Research',
+                         step_budget=12, steps_used=0, subject=list(missions.subject_of(storage.get_mission(mid))))
+            storage.update_mission(mid, {'plan': dict(state='approved', rev=1, stages=[stage])})
+        bad = dict(action='present', title='Bad', summary='Fallback', options=[])
+        run(mid, bad, bad)
+        check(not boards.for_project(project['id']) and not POSTS, 'two refusals do not finish')
+        row = run(mid, present(mid))
+        check(len(boards.for_project(project['id'])) == 1, row)
+        check(sum((card or {}).get('kind') == 'board' for _, _, card in POSTS) == 1, POSTS)
+
+
+def scenario_round6_refused_payload_is_bounded_and_hidden_from_planner():
+    mid, project = fresh()
+    bad = dict(action='present', title='Bad', summary='Fallback', options=[], diagnostic='PAYLOAD_MARKER')
+    run(mid, bad)
+    step = next(s for s in storage.get_mission_steps(mid) if s['name'] == 'present_refused')
+    result = step['result_json']
+    check(json.loads(result['present']) == bad, result)
+    prompt = missions._user_prompt(storage.get_mission(mid))
+    line = next(line for line in prompt.splitlines() if 'present_refused' in line)
+    check('PAYLOAD_MARKER' not in prompt and json.dumps({'note': result['note']}) in line, line)
+    bad['diagnostic'] = 'PAYLOAD_MARKER' * 1000
+    run(mid, bad)
+    result = storage.get_mission_steps(mid)[-1]['result_json']
+    check(3900 <= len(result['present']) <= 4001 and result['present'].endswith('…'), result)
+
 
 if __name__=='__main__':
     old=missions._llm, missions._post, web.research, page_lookup.requests.get, browse.render_page, net_guard._resolve

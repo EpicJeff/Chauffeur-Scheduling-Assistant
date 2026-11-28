@@ -250,7 +250,9 @@ def _reserve(key, model):
                 if used >= cap:
                     raise Deferred(f"{PROVIDER_LABEL[prov]}'s daily request cap ({cap}) is used up",
                                    _local_midnight(now), 'allowance')
-        limit = _limit(model)
+        from services import model_pools, storage
+        paid_gemini = prov == 'gemini' and bool(key) and key == model_pools.api_key_for('', 'pro', storage.get_settings())
+        limit = None if paid_gemini else _limit(model)
         count = db.execute('SELECT COUNT(*) FROM attempts WHERE account=? AND day=? AND model=?',
                            (account, day, model)).fetchone()[0]
         if limit is not None and count >= limit:
