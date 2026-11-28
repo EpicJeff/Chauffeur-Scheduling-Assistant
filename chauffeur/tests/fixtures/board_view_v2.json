@@ -1,0 +1,824 @@
+{
+ "_about": "Presentation-board contract sample, version 2 (search first). Keys are held by services/boards_contract.py; regenerate with python tests/fixtures/make_board_view_v2.py.",
+ "views": {
+  "options": {
+   "id": "b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e",
+   "project_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+   "title": "Concert outfit",
+   "ask": "Find an outfit for a band concert: black dress, or black button-down and skirt, black tights, black 2-inch heels.",
+   "layout": "options",
+   "noun": "looks",
+   "commit": "buy",
+   "version": 1,
+   "copied_from": null,
+   "summary_line": "3 looks · from about $118",
+   "slots": [
+    {
+     "id": "s0",
+     "role": "Dress or top"
+    },
+    {
+     "id": "s1",
+     "role": "Skirt"
+    },
+    {
+     "id": "s2",
+     "role": "Tights"
+    },
+    {
+     "id": "s3",
+     "role": "Heels 2\""
+    }
+   ],
+   "options": [
+    {
+     "id": "o1",
+     "title": "Look 1",
+     "note": "Midi dress, opaque tights, block heel",
+     "round": 0,
+     "total": {
+      "amount": 124,
+      "currency": "USD",
+      "source": "page"
+     },
+     "items": [
+      {
+       "id": "i1",
+       "slot_id": "s0",
+       "title": "Black midi dress",
+       "url": "https://demo.invalid/demo-dresses/1",
+       "store": "Demo Dresses",
+       "image": "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e/image/lk_0000000001",
+       "price": {
+        "amount": 79,
+        "currency": "USD",
+        "source": "page"
+       },
+       "facts": [
+        {
+         "label": "Sizes",
+         "value": "XS to XL",
+         "source": "page"
+        },
+        {
+         "label": "Ships",
+         "value": "Free, 3 to 5 days",
+         "source": "page"
+        }
+       ],
+       "checked": "page",
+       "missing": [],
+       "check_note": null
+      },
+      {
+       "id": "i2",
+       "slot_id": "s2",
+       "title": "Opaque tights, 80 denier",
+       "url": "https://demo.invalid/demo-hosiery/2",
+       "store": "Demo Hosiery",
+       "image": "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e/image/lk_0000000002",
+       "price": {
+        "amount": 12,
+        "currency": "USD",
+        "source": "page"
+       },
+       "facts": [
+        {
+         "label": "Sizes",
+         "value": "S to L",
+         "source": "page"
+        }
+       ],
+       "checked": "page",
+       "missing": [
+        "Ships"
+       ],
+       "check_note": null
+      },
+      {
+       "id": "i3",
+       "slot_id": "s3",
+       "title": "Block heel pump, 2 in",
+       "url": "https://demo.invalid/demo-shoes/3",
+       "store": "Demo Shoes",
+       "image": "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e/image/lk_0000000003",
+       "price": {
+        "amount": 33,
+        "currency": "USD",
+        "source": "page"
+       },
+       "facts": [
+        {
+         "label": "Sizes",
+         "value": "6 to 11",
+         "source": "page"
+        },
+        {
+         "label": "Ships",
+         "value": "Free, 2 to 4 days",
+         "source": "page"
+        }
+       ],
+       "checked": "page",
+       "missing": [],
+       "check_note": null
+      }
+     ]
+    },
+    {
+     "id": "o2",
+     "title": "Look 2",
+     "note": "Button-down and skirt with a pointed pump",
+     "round": 0,
+     "total": {
+      "amount": 118,
+      "currency": "USD",
+      "source": "search"
+     },
+     "items": [
+      {
+       "id": "i4",
+       "slot_id": "s0",
+       "title": "Black button-down shirt",
+       "url": "https://demo.invalid/demo-shirts/4",
+       "store": "Demo Shirts",
+       "image": "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e/image/lk_0000000004",
+       "price": {
+        "amount": 34,
+        "currency": "USD",
+        "source": "page"
+       },
+       "facts": [
+        {
+         "label": "Sizes",
+         "value": "XS to XXL",
+         "source": "page"
+        }
+       ],
+       "checked": "page",
+       "missing": [],
+       "check_note": null
+      },
+      {
+       "id": "i5",
+       "slot_id": "s1",
+       "title": "Black A-line skirt",
+       "url": "https://demo.invalid/demo-skirts/5",
+       "store": "Demo Skirts",
+       "image": "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e/image/lk_0000000005",
+       "price": {
+        "amount": 41,
+        "currency": "USD",
+        "source": "page"
+       },
+       "facts": [
+        {
+         "label": "Sizes",
+         "value": "0 to 16",
+         "source": "page"
+        },
+        {
+         "label": "Ships",
+         "value": "Free over $50",
+         "source": "search"
+        }
+       ],
+       "checked": "page",
+       "missing": [],
+       "check_note": null
+      },
+      {
+       "id": "i6",
+       "slot_id": "s2",
+       "title": "Sheer black tights",
+       "url": "https://demo.invalid/demo-hosiery/6",
+       "store": "Demo Hosiery",
+       "image": "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e/image/lk_0000000006",
+       "price": {
+        "amount": 9,
+        "currency": "USD",
+        "source": "page"
+       },
+       "facts": [],
+       "checked": "page",
+       "missing": [],
+       "check_note": null
+      },
+      {
+       "id": "i7",
+       "slot_id": "s3",
+       "title": "Pointed pump, 2 in",
+       "url": "https://demo.invalid/big-demo-store/7",
+       "store": "Big Demo Store",
+       "image": null,
+       "price": {
+        "amount": 34,
+        "currency": "USD",
+        "source": "search"
+       },
+       "facts": [
+        {
+         "label": "Sizes",
+         "value": "5 to 12",
+         "source": "search"
+        }
+       ],
+       "checked": "search",
+       "missing": [
+        "Ships"
+       ],
+       "check_note": "Couldn't open the page (that store blocks automated readers). Shown from search."
+      }
+     ]
+    },
+    {
+     "id": "o3",
+     "title": "Look \"3\" <script>x</script> it's",
+     "note": "<img src=x onerror=alert(1)>",
+     "round": 0,
+     "total": null,
+     "items": [
+      {
+       "id": "i8",
+       "slot_id": "s0",
+       "title": "Wrap dress",
+       "url": "https://demo.invalid/oneil-\"&\"-<b>/8",
+       "store": "O'Neil \"&\" <b>",
+       "image": "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e/image/lk_0000000008",
+       "price": {
+        "amount": 98,
+        "currency": "USD",
+        "source": "page"
+       },
+       "facts": [
+        {
+         "label": "Sizes",
+         "value": "\"<script>x</script> it's",
+         "source": "page"
+        }
+       ],
+       "checked": "page",
+       "missing": [],
+       "check_note": null
+      },
+      {
+       "id": "i9",
+       "slot_id": "s2",
+       "title": "Fleece-lined tights",
+       "url": "https://demo.invalid/demo-hosiery/9",
+       "store": "Demo Hosiery",
+       "image": null,
+       "price": null,
+       "facts": [
+        {
+         "label": "Sizes",
+         "value": "One size",
+         "source": "search"
+        }
+       ],
+       "checked": "search",
+       "missing": [
+        "Price",
+        "Ships"
+       ],
+       "check_note": "Not checked in time. Shown from search."
+      },
+      {
+       "id": "i10",
+       "slot_id": "s3",
+       "title": "Strap heel, 2 in",
+       "url": "https://demo.invalid/demo-shoes/10",
+       "store": "Demo Shoes",
+       "image": null,
+       "price": {
+        "amount": 55,
+        "currency": "USD",
+        "source": "search"
+       },
+       "facts": [],
+       "checked": "search",
+       "missing": [
+        "Sizes",
+        "Ships"
+       ],
+       "check_note": "Couldn't open the page (<img src=x onerror=alert(1)> it's \"odd\"). Shown from search."
+      }
+     ]
+    }
+   ],
+   "keeps": {},
+   "shortlist": [],
+   "reactions": {},
+   "can": {
+    "react": false,
+    "keep": false,
+    "find_more": false,
+    "copy": false,
+    "commit": false
+   },
+   "search_footers": [
+    "<style>.container{align-items:center;border-radius:8px;display:flex;font-family:Google Sans,Roboto,sans-serif;font-size:14px;line-height:20px;padding:8px 12px}.chip{display:inline-block;border:solid 1px;border-radius:16px;min-width:14px;padding:5px 16px;text-align:center;user-select:none;margin:0 8px;background-color:#fff;border-color:#d2d2d2;color:#5e5e5e;text-decoration:none}.carousel{overflow:auto;scrollbar-width:none;white-space:nowrap;margin-right:-12px}.headline{display:flex;margin-right:4px}</style><div class=\"container\"><div class=\"headline\"><svg class=\"logo-light\" width=\"18\" height=\"18\" viewBox=\"9 9 35 35\"><path fill=\"#4285F4\" d=\"M42 26.4c0-1.1-.1-2.2-.3-3.2H26v6.1h9a7.7 7.7 0 0 1-3.3 5v4.2h5.4c3.1-2.9 4.9-7.1 4.9-12.1z\"></path></svg></div><div class=\"carousel\"><a class=\"chip\" href=\"https://www.google.com/search?q=black+2+inch+block+heel+pumps&amp;client=app-vertex-grounding\">black 2 inch block heel pumps</a><a class=\"chip\" href=\"https://www.google.com/search?q=women%27s+black+dress+heels+under+%2460&amp;client=app-vertex-grounding\">women's black dress heels under $60</a></div></div>"
+   ]
+  },
+  "compare": {
+   "id": "c1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f",
+   "project_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+   "title": "Summer day camps",
+   "ask": "Compare day camps for a 9-year-old, a week in July, under $400.",
+   "layout": "compare",
+   "noun": "camps",
+   "commit": "book",
+   "version": 1,
+   "copied_from": null,
+   "summary_line": "3 camps · from $310",
+   "slots": [
+    {
+     "id": "s0",
+     "role": "Camp"
+    }
+   ],
+   "options": [
+    {
+     "id": "o1",
+     "title": "Lakeside Day Camp",
+     "note": null,
+     "round": 0,
+     "total": {
+      "amount": 310,
+      "currency": "USD",
+      "source": "page"
+     },
+     "items": [
+      {
+       "id": "i1",
+       "slot_id": "s0",
+       "title": "Lakeside Day Camp",
+       "url": "https://demo.invalid/demo-parks/21",
+       "store": "Demo Parks",
+       "image": "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/c1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f/image/lk_0000000015",
+       "price": {
+        "amount": 310,
+        "currency": "USD",
+        "source": "page"
+       },
+       "facts": [
+        {
+         "label": "Dates",
+         "value": "Jul 13 to 17",
+         "source": "page"
+        },
+        {
+         "label": "Ages",
+         "value": "6 to 12",
+         "source": "page"
+        },
+        {
+         "label": "Price",
+         "value": "$310/wk",
+         "source": "page"
+        },
+        {
+         "label": "Hours",
+         "value": "9:00 to 3:00",
+         "source": "page"
+        }
+       ],
+       "checked": "page",
+       "missing": [],
+       "check_note": null
+      }
+     ]
+    },
+    {
+     "id": "o2",
+     "title": "Maker Camp",
+     "note": null,
+     "round": 0,
+     "total": {
+      "amount": 395,
+      "currency": "USD",
+      "source": "page"
+     },
+     "items": [
+      {
+       "id": "i2",
+       "slot_id": "s0",
+       "title": "Maker Camp",
+       "url": "https://demo.invalid/demo-makerspace/22",
+       "store": "Demo Makerspace",
+       "image": "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/c1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f/image/lk_0000000016",
+       "price": {
+        "amount": 395,
+        "currency": "USD",
+        "source": "page"
+       },
+       "facts": [
+        {
+         "label": "Dates",
+         "value": "Jul 13 to 17",
+         "source": "page"
+        },
+        {
+         "label": "Ages",
+         "value": "8 to 13",
+         "source": "page"
+        },
+        {
+         "label": "Price",
+         "value": "$395/wk",
+         "source": "page"
+        }
+       ],
+       "checked": "page",
+       "missing": [
+        "Hours"
+       ],
+       "check_note": null
+      }
+     ]
+    },
+    {
+     "id": "o3",
+     "title": "Nature Explorers",
+     "note": null,
+     "round": 0,
+     "total": {
+      "amount": 340,
+      "currency": "USD",
+      "source": "search"
+     },
+     "items": [
+      {
+       "id": "i3",
+       "slot_id": "s0",
+       "title": "Nature Explorers",
+       "url": "https://demo.invalid/demo-reviews/23",
+       "store": "Demo Reviews",
+       "image": null,
+       "price": {
+        "amount": 340,
+        "currency": "USD",
+        "source": "search"
+       },
+       "facts": [
+        {
+         "label": "Dates",
+         "value": "Jul 13 to 17",
+         "source": "search"
+        },
+        {
+         "label": "Price",
+         "value": "$340/wk",
+         "source": "search"
+        }
+       ],
+       "checked": "search",
+       "missing": [
+        "Ages",
+        "Hours"
+       ],
+       "check_note": "Couldn't open the page (that store blocks automated readers). Shown from search."
+      }
+     ]
+    }
+   ],
+   "keeps": {},
+   "shortlist": [],
+   "reactions": {},
+   "can": {
+    "react": false,
+    "keep": false,
+    "find_more": false,
+    "copy": false,
+    "commit": false
+   },
+   "search_footers": []
+  },
+  "contact": {
+   "id": "e1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f",
+   "project_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+   "title": "Water heater plumber",
+   "ask": "A plumber for a leaking water heater, available this week.",
+   "layout": "options",
+   "noun": "plumbers",
+   "commit": "contact",
+   "version": 1,
+   "copied_from": null,
+   "summary_line": "3 plumbers",
+   "slots": [
+    {
+     "id": "s0",
+     "role": "Plumber"
+    }
+   ],
+   "options": [
+    {
+     "id": "o1",
+     "title": "Demo Plumbing Co",
+     "note": null,
+     "round": 0,
+     "total": null,
+     "items": [
+      {
+       "id": "i1",
+       "slot_id": "s0",
+       "title": "Demo Plumbing Co",
+       "url": "https://demo.invalid/demo-plumbing-co/41",
+       "store": "Demo Plumbing Co",
+       "image": null,
+       "price": null,
+       "facts": [
+        {
+         "label": "Phone",
+         "value": "(555) 010-0141",
+         "source": "page"
+        },
+        {
+         "label": "Hours",
+         "value": "Mon to Sat 7 to 7",
+         "source": "page"
+        },
+        {
+         "label": "Serves",
+         "value": "Springfield",
+         "source": "page"
+        }
+       ],
+       "checked": "page",
+       "missing": [
+        "Rating"
+       ],
+       "check_note": null
+      }
+     ]
+    },
+    {
+     "id": "o2",
+     "title": "Riverside Rooter",
+     "note": null,
+     "round": 0,
+     "total": null,
+     "items": [
+      {
+       "id": "i2",
+       "slot_id": "s0",
+       "title": "Riverside Rooter",
+       "url": "https://demo.invalid/demo-directory/42",
+       "store": "Demo Directory",
+       "image": null,
+       "price": null,
+       "facts": [
+        {
+         "label": "Phone",
+         "value": "(555) 010-0142",
+         "source": "search"
+        },
+        {
+         "label": "Rating",
+         "value": "4.7 (212 reviews)",
+         "source": "search"
+        }
+       ],
+       "checked": "search",
+       "missing": [
+        "Hours"
+       ],
+       "check_note": "Couldn't open the page (that store blocks automated readers). Shown from search."
+      }
+     ]
+    },
+    {
+     "id": "o3",
+     "title": "Ace Demo Drains",
+     "note": null,
+     "round": 0,
+     "total": null,
+     "items": [
+      {
+       "id": "i3",
+       "slot_id": "s0",
+       "title": "Ace Demo Drains",
+       "url": "https://demo.invalid/demo-drains/43",
+       "store": "Demo Drains",
+       "image": null,
+       "price": null,
+       "facts": [
+        {
+         "label": "Phone",
+         "value": "(555) 010-0143",
+         "source": "search"
+        }
+       ],
+       "checked": "search",
+       "missing": [
+        "Rating",
+        "Hours"
+       ],
+       "check_note": "The page did not show this item. Shown from search."
+      }
+     ]
+    }
+   ],
+   "keeps": {},
+   "shortlist": [],
+   "reactions": {},
+   "can": {
+    "react": false,
+    "keep": false,
+    "find_more": false,
+    "copy": false,
+    "commit": false
+   },
+   "search_footers": []
+  },
+  "list": {
+   "id": "d1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f",
+   "project_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+   "title": "Camp packing list",
+   "ask": "What to buy for sleepaway camp.",
+   "layout": "list",
+   "noun": "things",
+   "commit": "none",
+   "version": 1,
+   "copied_from": null,
+   "summary_line": "3 things",
+   "slots": [
+    {
+     "id": "s0",
+     "role": "Thing"
+    }
+   ],
+   "options": [
+    {
+     "id": "o1",
+     "title": "Packing list",
+     "note": null,
+     "round": 0,
+     "total": null,
+     "items": [
+      {
+       "id": "i1",
+       "slot_id": "s0",
+       "title": "Water bottle, 24 oz",
+       "url": "https://demo.invalid/demo-outdoors/31",
+       "store": "Demo Outdoors",
+       "image": "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/d1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f/image/lk_000000001f",
+       "price": {
+        "amount": 18,
+        "currency": "USD",
+        "source": "page"
+       },
+       "facts": [],
+       "checked": "page",
+       "missing": [],
+       "check_note": null
+      },
+      {
+       "id": "i2",
+       "slot_id": "s0",
+       "title": "Headlamp",
+       "url": "https://demo.invalid/demo-outdoors/32",
+       "store": "Demo Outdoors",
+       "image": "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/d1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f/image/lk_0000000020",
+       "price": null,
+       "facts": [],
+       "checked": "page",
+       "missing": [
+        "Price"
+       ],
+       "check_note": null
+      },
+      {
+       "id": "i3",
+       "slot_id": "s0",
+       "title": "Name labels, 100",
+       "url": "https://demo.invalid/demo-labels/33",
+       "store": "Demo Labels",
+       "image": null,
+       "price": {
+        "amount": 8.5,
+        "currency": "USD",
+        "source": "search"
+       },
+       "facts": [],
+       "checked": "search",
+       "missing": [],
+       "check_note": "Couldn't open the page (that store blocks automated readers). Shown from search."
+      }
+     ]
+    }
+   ],
+   "keeps": {},
+   "shortlist": [],
+   "reactions": {},
+   "can": {
+    "react": false,
+    "keep": false,
+    "find_more": false,
+    "copy": false,
+    "commit": false
+   },
+   "search_footers": []
+  }
+ },
+ "cards": [
+  {
+   "kind": "board",
+   "board_id": "b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e",
+   "project_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+   "title": "Concert outfit",
+   "summary_line": "3 looks · from about $118",
+   "kept": 0,
+   "hero": [
+    "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e/image/lk_0000000001",
+    "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e/image/lk_0000000002",
+    "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e/image/lk_0000000003"
+   ],
+   "note": null
+  },
+  {
+   "kind": "board",
+   "board_id": "c1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f",
+   "project_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+   "title": "Summer day camps",
+   "summary_line": "3 camps · from $310",
+   "kept": 0,
+   "hero": [
+    "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/c1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f/image/lk_0000000015"
+   ],
+   "note": null
+  },
+  {
+   "kind": "board",
+   "board_id": "e1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f",
+   "project_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+   "title": "Water heater plumber",
+   "summary_line": "3 plumbers",
+   "kept": 0,
+   "hero": [],
+   "note": null
+  },
+  {
+   "kind": "board",
+   "board_id": "d1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f",
+   "project_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+   "title": "Camp packing list",
+   "summary_line": "3 things",
+   "kept": 2,
+   "hero": [
+    "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/d1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f/image/lk_000000001f",
+    "api/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0/boards/d1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f/image/lk_0000000020"
+   ],
+   "note": "3 more looks around your kept dress and heels"
+  }
+ ],
+ "rows": [
+  {
+   "kind": "board",
+   "group": "now",
+   "title": "Concert outfit",
+   "subtitle": "3 looks · from about $118",
+   "sheet": {
+    "kind": "board",
+    "id": "b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e",
+    "project_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+   },
+   "actions": []
+  },
+  {
+   "kind": "board",
+   "group": "now",
+   "title": "Camp packing list",
+   "subtitle": "3 things · 2 kept",
+   "sheet": {
+    "kind": "board",
+    "id": "d1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f",
+    "project_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+   },
+   "actions": []
+  }
+ ],
+ "mission_done": {
+  "kind": "mission_done",
+  "mission_id": "e1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f",
+  "summary": "Three looks from about $118.",
+  "drafts": [],
+  "open": [],
+  "boards": [
+   {
+    "board_id": "b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e",
+    "project_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+    "title": "Concert outfit"
+   }
+  ]
+ },
+ "deep_links": {
+  "good": "#board-0f1e2d3c4b5a69788796a5b4c3d2e1f0-b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e",
+  "bad": [
+   "#board-",
+   "#board-xyz-123",
+   "#board-abc",
+   "#board-0f1e2d3c4b5a69788796a5b4c3d2e1f0-b1a7d1e2f3a4b5c6d7e8f90a1b2c3d4e-x"
+  ]
+ }
+}

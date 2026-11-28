@@ -44,7 +44,7 @@ def build_from_present(action: dict, mission: dict):
                 facts = item.get('facts', [])
                 if facts is None: facts = []
                 if not isinstance(facts, list) or len(facts) > C.MAX_FACTS or any(
-                    not isinstance(f, dict) or set(f) != C.FACT_KEYS or any(
+                    not isinstance(f, dict) or set(f) != C.FACT_KEYS_V1 or any(
                         not isinstance(f[k], str) or len(f[k]) > 40 for k in ('label', 'value')) for f in facts):
                     continue
                 lookup_id = item.get('lookup')
@@ -207,14 +207,26 @@ def spoken(board):
         text += ' ' + ('dollars' if prices[0]['currency'] == 'USD' else prices[0]['currency'])
     return text + '. Open the board on your phone to pick.'
 
+def _total_source(option):
+    # Contract v2: 'search' when any item price is from search, 'page' when all are, None for slice 1.
+    sources = {(i.get('price') or {}).get('source') for i in option['items']}
+    return 'search' if 'search' in sources else ('page' if sources == {'page'} else None)
+
 def view(board, viewer):
-    out = {k: copy.deepcopy(board[k]) for k in C.VIEW_KEYS - {'summary_line', 'can'}}
-    out.update(summary_line=summary_line(board), can={k: False for k in C.CAN_KEYS})
+    out = {k: copy.deepcopy(board[k]) for k in C.VIEW_KEYS_V1 - {'summary_line', 'can'}}
+    out.update(summary_line=summary_line(board), can={k: False for k in C.CAN_KEYS}, search_footers=[])
     for option in out['options']:
         option['total'] = _total(option)
+        if option['total'] is not None:
+            option['total']['source'] = _total_source(option)
         for item in option['items']:
             lid = item.get('image')
             item['image'] = f"api/projects/{board['project_id']}/boards/{board['id']}/image/{lid}" if lid else None
+            # Slice-1 items carry no sources: the v2 keys are null or empty, drawn exactly as before.
+            if item.get('price') is not None:
+                item['price'].setdefault('source', None)
+            item['facts'] = [dict(label=f['label'], value=f['value'], source=f.get('source')) for f in item.get('facts') or []]
+            item.setdefault('checked', None); item.setdefault('missing', []); item.setdefault('check_note', None)
             for key in list(item):
                 if key not in C.ITEM_KEYS: del item[key]
     return out
