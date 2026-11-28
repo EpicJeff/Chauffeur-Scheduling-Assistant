@@ -40,13 +40,31 @@ Supersedes boards spec call 13.2 ("a mission presents once"): a planned mission 
 - **Compact.** One footer block under a small "Searched on Google" label, frames sized to their content, no extra margins. Never `allow-scripts`.
 - **Known risk, no change (owner, 2026-11-28).** The terms also say grounded results go only to the end user who submitted the prompt and restrict caching. A household board shows them to the project's audience and keeps them with the board. Recorded here; revisit if Google tightens enforcement or the app reaches outside one household.
 
-## 6. Also in slice 2
+## 6. Counts come from the board
+
+The owner's screenshots of the same run (2026-11-28) show three more faults:
+- The dresses DM said "Found six black concert-appropriate dresses" over a card reading "3 dresses". The model wrote the summary and counted what search returned, not what the board kept.
+- The outfit DM repeated "8 items found; 6 checked on the store page, 2 from search only." twice, one line per board (`missions._board_count_summary`), with nothing saying which board is which.
+- The done card listed two boards whose titles truncate to the same "Band Concert Outfit, Tights, and S…".
+
+Rules:
+- **A summary never states a count the board does not show.** In a `present` summary, a sentence that gives a number (digits or number words) for the board's options or items, and disagrees with the board, is removed before the DM is sent. The server's count line carries the true numbers. A board is never refused for its prose. Tests: "Found six dresses" over a 3-option board loses that sentence; "Three looks from $108" over 3 options keeps it.
+- **The count line names options first:** "4 looks · 8 pieces: 6 checked on the store page, 2 from search only." Single-slot boards keep "3 dresses: 2 checked on the store page, 1 from search only." The option noun is the board's own (from the present's `noun`, else "options").
+- One board per mission (section 2) leaves one count line and one board row on the done card. Where a message must name more than one board (Combine's toast), each line starts with the board's title.
+
+## 7. Also in slice 2
 
 - **Buy checklist** moves from boards slice 3 into slice 2 (the owner's slice 2 list). Book and contact stay in slice 3.
 - **Demo shot** `board_search_only` (hub request chauffeur-board-from-search-shot-1): a board where at least one option is shown from search, with its "Couldn't open the page" note and a "Couldn't find" line visible. Seeded in `tools/demo_seed.py`, shot in `tools/demo_capture.py`.
 - **Single-flight image fetch.** One upstream fetch per (board, lookup) even when the card hero and the sheet request an uncached image at the same moment (seen once in slice 1: 5 fetches for 4 photos).
 
-## 7. Tests that must exist (beyond boards spec 12)
+## 8. Shipped separately
+
+- v2.499.1018: the "Noted for the developer ... Tell the person plainly ..." reply. `report_gap` now returns a person-facing message and keeps the model's instruction in `next`. It was a router fallback (a tool's message becomes the reply when the model writes no closing line), not a boards fault.
+
+## 9. Tests that must exist (beyond boards spec 12)
+
+- The summary count rule and the count line wording from section 6, through a real `present` on a faked mission.
 
 - A planned mission with two WORK stages that each `present`: one board, two rounds, one card rewritten plus one new-round card.
 - A focused board plus "show me dress options" (scripted model): `board_find_more` called, the round's composed goal names the option shape and the kept items, one board.
@@ -56,9 +74,10 @@ Supersedes boards spec call 13.2 ("a mission presents once"): a planned mission 
 - A node run of the footer HTML: sandbox carries both popup tokens, never `allow-scripts`, srcdoc starts with the base target.
 - Two concurrent image requests for one uncached lookup: one upstream fetch.
 
-## 8. Calls made by Claude (owner did not decide these; check them)
+## 10. Calls made by Claude (owner did not decide these; check them)
 
 - Combine is open to anyone who can keep on both boards, kids included, with an in-page confirm; it removes the source board after moving everything.
 - Where both boards keep the same slot, the target's keep wins and the toast names the other.
 - The single-item check applies only to rounds on multi-slot boards, not to a first present.
 - A round may add slot roles; slots are never removed by a round.
+- A summary sentence with a wrong count is removed, not sent back to the model; the count line says "looks · pieces".
