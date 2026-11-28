@@ -1581,12 +1581,8 @@ def scenario_v2_compare_missing_cell():
     check(price_cells[0]['text'] == '$310' and not price_cells[0]['isSearch'], f"Lakeside price: {price_cells[0]}")
     check(price_cells[2]['text'] == '$340 \u00b7 from search' and price_cells[2]['isSearch'],
           f"Nature price search tag: {price_cells[2]}")
-    # Fact Price row ($310/wk, $395/wk, $340/wk · from search)
-    fact_price_cells = rows['Price']
-    check(fact_price_cells[0]['text'] == '$310/wk' and not fact_price_cells[0]['isSearch'],
-          f"Lakeside Price fact: {fact_price_cells[0]}")
-    check(fact_price_cells[2]['text'] == '$340/wk \u00b7 from search' and fact_price_cells[2]['isSearch'],
-          f"Nature Price fact search tag: {fact_price_cells[2]}")
+    # The item price is the only Price row; the server never shows price as a fact.
+    check([r['label'] for r in tbody_rows].count('Price') == 1, f"one Price row: {[r['label'] for r in tbody_rows]}")
     # Fact rows: Ages & Hours missing cells read "not found", search cells have is-search + suffix
     ages = rows['Ages']
     check(ages[0]['text'] == '6 to 12' and not ages[0]['isSearch'] and not ages[0]['isMissing'], f"Lakeside ages: {ages[0]}")

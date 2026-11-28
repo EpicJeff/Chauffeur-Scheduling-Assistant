@@ -373,11 +373,6 @@
          "source": "page"
         },
         {
-         "label": "Price",
-         "value": "$310/wk",
-         "source": "page"
-        },
-        {
          "label": "Hours",
          "value": "9:00 to 3:00",
          "source": "page"
@@ -422,11 +417,6 @@
          "label": "Ages",
          "value": "8 to 13",
          "source": "page"
-        },
-        {
-         "label": "Price",
-         "value": "$395/wk",
-         "source": "page"
         }
        ],
        "checked": "page",
@@ -464,11 +454,6 @@
         {
          "label": "Dates",
          "value": "Jul 13 to 17",
-         "source": "search"
-        },
-        {
-         "label": "Price",
-         "value": "$340/wk",
          "source": "search"
         }
        ],

@@ -123,11 +123,11 @@ assert [o['total'] for o in outfit['options']] == [money(124, 'page'), money(118
 
 camp_rows = [
     ('Lakeside Day Camp', 'Demo Parks', money(310, 'page'),
-     [page('Dates', 'Jul 13 to 17'), page('Ages', '6 to 12'), page('Price', '$310/wk'), page('Hours', '9:00 to 3:00')], 'page', [], None),
+     [page('Dates', 'Jul 13 to 17'), page('Ages', '6 to 12'), page('Hours', '9:00 to 3:00')], 'page', [], None),
     ('Maker Camp', 'Demo Makerspace', money(395, 'page'),
-     [page('Dates', 'Jul 13 to 17'), page('Ages', '8 to 13'), page('Price', '$395/wk')], 'page', ['Hours'], None),
+     [page('Dates', 'Jul 13 to 17'), page('Ages', '8 to 13')], 'page', ['Hours'], None),
     ('Nature Explorers', 'Demo Reviews', money(340, 'search'),
-     [search('Dates', 'Jul 13 to 17'), search('Price', '$340/wk')], 'search', ['Ages', 'Hours'], BLOCKED),
+     [search('Dates', 'Jul 13 to 17')], 'search', ['Ages', 'Hours'], BLOCKED),
 ]
 camps = board(CAMPS, 'Summer day camps', 'Compare day camps for a 9-year-old, a week in July, under $400.', 'compare',
               'camps', 'book', f'3 camps{SEP}from $310', [{'id': 's0', 'role': 'Camp'}], [
