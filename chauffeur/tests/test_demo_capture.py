@@ -15,7 +15,7 @@ SCRIPT = ROOT / 'tools' / 'demo_capture.py'
 NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-gutters',
          'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts',
          'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
-         'library-models', 'twin-post-card', 'board']
+         'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer']
 
 
 class DemoCaptureTests(unittest.TestCase):
@@ -95,6 +95,24 @@ for (const shot of input.shots) {
     nodes.set('[data-board-screen="0"]', screen);
     nodes.set('[data-board-screen="0"] .chf-board-hero img', heroImg);
   }
+  if(shot==='board_search_only') {
+    const sheet = {...node, hidden:false, getAttribute:a=>a==='data-active-index'?'1':null};
+    const screen = {...node, hidden:false};
+    const checkNote = {...node, textContent:"Couldn't open the page (that store blocks automated readers). Shown from search."};
+    const missingNote = {...node, textContent:"Couldn't find: Ships."};
+    nodes.set('[data-board-sheet]', sheet);
+    nodes.set('[data-board-screen="1"]', screen);
+    nodes.set('[data-board-screen="1"] [data-board-check-note]', checkNote);
+    nodes.set('[data-board-screen="1"] [data-board-missing]', missingNote);
+  }
+  if(shot==='board_photo_viewer') {
+    const sheet = {...node, hidden:false, getAttribute:a=>a==='data-active-index'?'0':null};
+    const viewer = {...node, hidden:false};
+    const viewerImg = {...node, complete:true, naturalWidth:480};
+    nodes.set('[data-board-sheet]', sheet);
+    nodes.set('[data-board-viewer]', viewer);
+    nodes.set('[data-board-viewer] img', viewerImg);
+  }
   assert.equal(check({shot,final:true}).ready, true, shot);
   if(shot==='library-models') {
     for(const selector of [modelTab, preview, '[data-model-part="Seat"]', '[data-model-progress]']) {
@@ -173,6 +191,28 @@ for (const shot of input.shots) {
     nodes.set('[data-board-screen="0"] [data-board-img-placeholder]', node);
     assert.equal(check({shot,final:true}).ready,false,'broken image placeholder is not ready');
     nodes.delete('[data-board-screen="0"] [data-board-img-placeholder]');
+  }
+  if(shot==='board_search_only') {
+    const checkNote = nodes.get('[data-board-screen="1"] [data-board-check-note]');
+    const missingNote = nodes.get('[data-board-screen="1"] [data-board-missing]');
+    nodes.delete('[data-board-screen="1"] [data-board-check-note]');
+    assert.equal(check({shot,final:true}).ready,false,'search-only shot requires check note');
+    nodes.set('[data-board-screen="1"] [data-board-check-note]', {...checkNote, textContent:'Other note'});
+    assert.equal(check({shot,final:true}).ready,false,'search-only check note must say Couldn\'t open the page');
+    nodes.set('[data-board-screen="1"] [data-board-check-note]', checkNote);
+    nodes.delete('[data-board-screen="1"] [data-board-missing]');
+    assert.equal(check({shot,final:true}).ready,false,'search-only shot requires missing line');
+    nodes.set('[data-board-screen="1"] [data-board-missing]', missingNote);
+  }
+  if(shot==='board_photo_viewer') {
+    const viewer = nodes.get('[data-board-viewer]');
+    const viewerImg = nodes.get('[data-board-viewer] img');
+    nodes.delete('[data-board-viewer]');
+    assert.equal(check({shot,final:true}).ready,false,'photo viewer must be open');
+    nodes.set('[data-board-viewer]', viewer);
+    nodes.set('[data-board-viewer] img', {...viewerImg, naturalWidth:0});
+    assert.equal(check({shot,final:true}).ready,false,'photo viewer image must load');
+    nodes.set('[data-board-viewer] img', viewerImg);
   }
   if(shot==='twin-posts') {
     nodes.delete('#piece-card button');
@@ -387,6 +427,8 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')
         self.assertEqual(demo.SURFACE_LABELS['board'], 'presentation board')
+        self.assertEqual(demo.SURFACE_LABELS['board_search_only'], 'board from search')
+        self.assertEqual(demo.SURFACE_LABELS['board_photo_viewer'], 'board photo viewer')
         expected = [*demo.SHOTS, *(f'{name} (opt-in)' for name in demo.OPT_IN_SHOTS)]
         result = self.cli('--list')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -396,7 +438,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
     def test_opt_in_shots_excluded_from_default(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
-        opt_in = ('twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus', 'library-models', 'twin-post-card', 'board')
+        opt_in = ('twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus', 'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer')
         for name in opt_in:
             self.assertNotIn(name, demo.SHOTS)
             self.assertIn(name, demo.OPT_IN_SHOTS)
@@ -1130,6 +1172,31 @@ print('furniture GLBs, gutters-off variant and furnish isolation passed')
         self.assertIs(navigate.call_args.args[0], page)
         save.assert_called_once_with(page, 'board', Path('unused'), data, False, before_shot=None)
 
+    def test_board_slice2_opt_in_shots_use_phone_context(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        import live_app
+        now = demo_seed.demo_morning()
+        data = dict(demo_seed.household(now.date()), capture_time=now.isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())
+        desktop, page, context = Mock(), Mock(), Mock()
+        page.locator.return_value.is_visible.return_value = False
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served = Mock(port=12345)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(demo_seed, 'seed_board', return_value={'project_id': 'aa11', 'board_id': 'bb22'}) as seed, \
+             patch.object(live_app, 'goto_retry'), \
+             patch.object(demo, '_wait_surface'), patch.object(demo, '_assert_surface'), \
+             patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'),
+                                ['board_search_only', 'board_photo_viewer'])
+        seed.assert_called_once_with()
+        self.assertEqual(desktop.context.browser.new_context.call_args.kwargs['viewport'],
+                         dict(width=390, height=844))
+        saved_names = [call.args[1] for call in save.call_args_list]
+        self.assertEqual(saved_names, ['board_search_only', 'board_photo_viewer'])
+
     def test_board_seed_guards_and_contents(self):
         code = r'''
 import io, os, pathlib, re, sys, tempfile
@@ -1174,16 +1241,22 @@ with isolated_data() as data:
     assert project and project['title'] == 'Demo concert outfit' and project['audience'] == 'household'
     board = boards.get(ids['board_id'])
     assert board and board['layout'] == 'options' and board['noun'] == 'looks'
-    assert len(board['slots']) == 4 and len(board['options']) == 3
+    assert len(board['slots']) == 5 and board['slots'][-1]['role'] == 'Dress'
+    assert len(board['rounds']) == 2 and len(board['options']) == 4
+    assert len(board['keeps']) == 2
+    look1, _look2, look3, look4 = board['options']
+    assert look4['round'] == 1 and any(i['slot_id'] == board['slots'][-1]['id'] for i in look4['items'])
+    assert sum(1 for r in (board['reactions'].get(look1['id']) or {}).values() if r == 'like') == 2
+    assert sum(1 for r in (board['reactions'].get(look3['id']) or {}).values() if r == 'drop') == 1
     lookups = storage.lookups_table.all()
-    assert len(lookups) == 12, len(lookups)
+    assert len(lookups) == 13, len(lookups)
     assert all(re.fullmatch(r'lk_[0-9a-f]{10}', r['id']) for r in lookups)
     assert all(r['url'].startswith('https://demo.invalid/') for r in lookups)
     assert all(r['store'] in INVENTED_TEXT and r['title'] in INVENTED_TEXT for r in lookups)
     img_dir = pathlib.Path(boards.image_dir(board['id']))
-    imaged_ids = [i['lookup_id'] for o in board['options'] for i in o['items'] if i.get('image')]
-    unimaged_ids = [i['lookup_id'] for o in board['options'] for i in o['items'] if not i.get('image')]
-    assert len(imaged_ids) == 11 and len(unimaged_ids) == 1, (len(imaged_ids), len(unimaged_ids))
+    imaged_ids = list(dict.fromkeys(i['lookup_id'] for o in board['options'] for i in o['items'] if i.get('image')))
+    unimaged_ids = list(dict.fromkeys(i['lookup_id'] for o in board['options'] for i in o['items'] if not i.get('image')))
+    assert len(imaged_ids) == 12 and len(unimaged_ids) == 1, (len(imaged_ids), len(unimaged_ids))
     for lid in imaged_ids:
         p = img_dir / f'{lid}.jpg'
         assert p.is_file(), p
@@ -1195,7 +1268,7 @@ with isolated_data() as data:
         for lid in imaged_ids:
             assert len(boards.image_bytes(board, lid)) > 1000
     view = boards.view(board, storage.get_member('avery'))
-    assert set(view) == C.VIEW_KEYS and view['summary_line'] == f'3 looks{C.SEPARATOR}from $148'
+    assert set(view) == C.VIEW_KEYS and view['summary_line'] == f'4 looks{C.SEPARATOR}from $148'
     # Verify both v2 item states are present in the seeded view (search-only in a non-cheapest look, plus missing list)
     blocked = C.check_line('That store blocks automated readers.')
     all_items = [(opt, item) for opt in view['options'] for item in opt['items']]

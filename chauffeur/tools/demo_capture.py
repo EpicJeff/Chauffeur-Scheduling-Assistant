@@ -37,7 +37,7 @@ SHOTS = ('my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 # Adding twin-eave-streams pushes the full default run over 145 s, and
 # twin-lit-models (lighting bake + model warmup) needs --timeout 240 on its own,
 # so both new shots are opt-in by name (--shot <name>) rather than in SHOTS.
-OPT_IN_SHOTS = ('twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus', 'library-models', 'twin-post-card', 'board')
+OPT_IN_SHOTS = ('twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus', 'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer')
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 READY_TIMEOUT = 12000
@@ -47,7 +47,8 @@ MODEL_READY_TIMEOUT = 60000
 SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor', 'gutters',
                                       'awning editor', 'awning ends and ceiling', 'patio posts',
                                       'eave streams', 'lit models', 'awning garden', 'hand downspout', 'room focus',
-                                      'model library', 'patio post card', 'presentation board')))
+                                      'model library', 'patio post card', 'presentation board',
+                                      'board from search', 'board photo viewer')))
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -198,6 +199,27 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && sheet.getAttribute?.('data-active-index') === '0'
       && imgs.length > 0 && placeholders.length === 0
       && imgs.every(img => img.complete && img.naturalWidth > 0);
+  }
+  if (shot === 'board_search_only') {
+    const sheet = document.querySelector('[data-board-sheet]');
+    const screen = document.querySelector('[data-board-screen="1"]');
+    const checkNotes = [...document.querySelectorAll('[data-board-screen="1"] [data-board-check-note]')];
+    const missingNotes = [...document.querySelectorAll('[data-board-screen="1"] [data-board-missing]')];
+    ready = path.endsWith('/app')
+      && visible(sheet) && !sheet.hidden
+      && visible(screen) && !screen.hidden
+      && sheet.getAttribute?.('data-active-index') === '1'
+      && checkNotes.some(el => visible(el) && (el.textContent || '').includes("Couldn't open the page"))
+      && missingNotes.some(el => visible(el) && (el.textContent || '').includes("Couldn't find"));
+  }
+  if (shot === 'board_photo_viewer') {
+    const sheet = document.querySelector('[data-board-sheet]');
+    const viewer = document.querySelector('[data-board-viewer]');
+    const img = document.querySelector('[data-board-viewer] img');
+    ready = path.endsWith('/app')
+      && visible(sheet) && !sheet.hidden
+      && visible(viewer) && !viewer.hidden
+      && visible(img) && img.complete && img.naturalWidth > 0;
   }
   return {blocked, ready: !!ready};
 }"""
@@ -961,9 +983,10 @@ def _capture_pages(served, data, token, out, shots):
                 # The Library preview has its own RAF loop, not window.__twin.
                 # Non-twin settle waits for fonts, spinners and two rendered frames.
                 save(page, 'library-models', False)
-        if 'board' in shots:
+        board_shots = [name for name in ('board', 'board_search_only', 'board_photo_viewer') if name in shots]
+        if board_shots:
             from tools.demo_seed import seed_board
-            with _shot_stage('board', 'board seed'):
+            with _shot_stage(board_shots[0], 'board seed'):
                 seeded = seed_board()
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
@@ -971,8 +994,27 @@ def _capture_pages(served, data, token, out, shots):
                 page = phone.new_page()
                 prepare(page)
                 navigate(page, 'board', f"app#board-{seeded['project_id']}-{seeded['board_id']}")
-                _assert_surface(page, 'board', final=True)
-                save(page, 'board')
+                if 'board' in board_shots:
+                    _assert_surface(page, 'board', final=True)
+                    save(page, 'board')
+                if 'board_search_only' in board_shots:
+                    page.evaluate("""() => {
+                      if (window.boardSheetSetActive) window.boardSheetSetActive(1);
+                      const note = document.querySelector('[data-board-screen="1"] [data-board-check-note]');
+                      if (note) note.scrollIntoView({ block: 'center', behavior: 'instant' });
+                    }""")
+                    _wait_surface(page, 'board_search_only')
+                    _assert_surface(page, 'board_search_only', final=True)
+                    save(page, 'board_search_only')
+                if 'board_photo_viewer' in board_shots:
+                    page.evaluate("""() => {
+                      if (window.boardSheetSetActive) window.boardSheetSetActive(0);
+                      const tile = document.querySelector('[data-board-screen="0"] [data-board-photo-open]');
+                      if (tile) tile.click();
+                    }""")
+                    _wait_surface(page, 'board_photo_viewer')
+                    _assert_surface(page, 'board_photo_viewer', final=True)
+                    save(page, 'board_photo_viewer')
         if 'twin-lit-models' in shots:
             from tools.demo_seed import DEMO_LAMP_ENTITY, furnish_demo_room
             browser = desktop.context.browser

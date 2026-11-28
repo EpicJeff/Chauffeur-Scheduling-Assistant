@@ -159,6 +159,11 @@
                                                     class="block w-full text-left text-xs font-semibold text-gray-200"
                                                     :class="r.box === 'done' ? 'line-through text-gray-500' : ''" x-text="r.title"></button>
                                             <div class="text-[11px] text-gray-500" x-text="subtitle(r)"></div>
+                                            <template x-if="r.kind === 'step' && safeStepLink(r.link)">
+                                                <a :href="safeStepLink(r.link)" target="_blank" rel="noopener noreferrer" data-step-link
+                                                   class="inline-flex items-center gap-0.5 text-[11px] font-semibold text-teal-400 hover:underline mt-0.5"
+                                                   x-text="linkHost(r.link) + ' \u2197\uFE0E'"></a>
+                                            </template>
                                             <template x-if="r.kind !== 'link' && r.actions.length && r.box !== 'done'">
                                                 <div class="flex flex-wrap gap-1.5 mt-1">
                                                     <template x-for="(a, i) in r.actions" :key="a.id">
@@ -199,6 +204,11 @@
                         </div>
                         <p class="text-sm text-gray-300"><span class="text-gray-500">Who: </span><span x-text="stepSheet.step.owner_label"></span><span x-text="stepSheet.step.due_date ? ' · due ' + stepSheet.step.due_date : ''"></span></p>
                         <p class="text-sm text-gray-400" x-text="stepState(stepSheet.step.state)"></p>
+                        <template x-if="safeStepLink(stepSheet.step.link)">
+                            <p class="text-sm"><a :href="safeStepLink(stepSheet.step.link)" target="_blank" rel="noopener noreferrer" data-step-sheet-link
+                               class="inline-flex items-center gap-1 font-semibold text-teal-300 hover:underline"
+                               x-text="linkHost(stepSheet.step.link) + ' \u2197\uFE0E'"></a></p>
+                        </template>
                         <template x-if="stepSheet.step.owner === 'argyle'">
                             <div class="space-y-1 text-sm">
                                 <template x-for="(line, i) in foundLines(stepSheet.step.found)" :key="i"><p class="text-gray-300" x-text="line"></p></template>
@@ -473,6 +483,20 @@ function projectsPage(host = 'admin') {
             return defs.map(([key, label, cls]) => ({key, label, cls, rows: all.filter(r => r.group === key)})).filter(g => g.rows.length);
         },
         subtitle(r) { return r.reason ? (r.subtitle ? r.subtitle + ' · ' : '') + r.reason : r.subtitle; },
+        safeStepLink(url) {
+            if (typeof url !== 'string') return '';
+            const u = url.trim();
+            if (!u || /[\x00-\x1f\x7f\\]/.test(u)) return '';
+            try {
+                const parsed = new URL(u);
+                return parsed.protocol === 'https:' ? u : '';
+            } catch (e) { return ''; }
+        },
+        linkHost(url) {
+            const safe = this.safeStepLink(url);
+            if (!safe) return '';
+            try { return new URL(safe).hostname.replace(/^www\./i, ''); } catch (e) { return ''; }
+        },
         whenLabel(r) {
             if (r.when === 'running') return 'running';
             if (r.when === 'now' || !r.when) return '';
