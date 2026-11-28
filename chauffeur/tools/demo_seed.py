@@ -28,19 +28,20 @@ INVENTED_TEXT = frozenset((
     # Presentation board demo seed (Task 7)
     'Demo concert outfit', 'Demo outfit ideas for an evening band concert', 'Pick one demo look', 'looks',
     'Dress or top', 'Skirt or layer', 'Tights', 'Heels', 'Dress', 'Dress options',
-    'Look 1', 'Look 2', 'Look 3', 'Look 4',
+    'Look 1', 'Look 2', 'Look 3', 'Look 4', 'Look 5',
     'Velvet midi dress, knit cardigan, opaque tights, block heel',
     'Pleated blouse, satin A-line skirt, sheer tights, strap heel',
     'Wrap midi dress, cropped jacket, ribbed tights, low pump',
     'Black sheath dress, opaque tights, block heel',
+    'Navy shift dress, opaque tights, block heel',
     'Demo Atelier', 'Demo Loom', 'Demo Hosiery', 'Demo Footwear', 'Demo Studio', 'Demo Emporium',
     'Velvet midi dress', 'Knit stage cardigan', 'Opaque black tights', 'Block heel pump',
     'Pleated black blouse', 'Satin A-line skirt', 'Sheer concert tights', 'Ankle strap heel',
     'Wrap concert dress', 'Cropped crepe jacket', 'Fleece-lined tights', 'Low pointed pump',
-    'Black sheath dress',
+    'Black sheath dress', 'Navy shift dress',
     'MIDI DRESS', 'CARDIGAN', 'OPAQUE TIGHTS', 'BLOCK HEEL',
     'BLOUSE', 'A-LINE SKIRT', 'SHEER TIGHTS', 'STRAP HEEL',
-    'WRAP DRESS', 'JACKET', 'WARM TIGHTS', 'LOW PUMP', 'SHEATH DRESS',
+    'WRAP DRESS', 'JACKET', 'WARM TIGHTS', 'LOW PUMP', 'SHEATH DRESS', 'SHIFT DRESS',
     'Length', 'Midi', 'Knee', 'Sleeve', 'Long', 'Pack', '2 pairs', 'Heel', '2 in', '1.5 in', 'Width', 'Regular',
     'Ships', "Couldn't open the page (that store blocks automated readers). Shown from search.",
     'Here are three concert outfit looks to compare.', 'I put together three concert outfit looks.'))
@@ -1049,7 +1050,8 @@ def seed_board():
 
     words = {project_title, goal, done_when, noun, dm_intro, dm_card_body, blocked_note,
              'Dress', 'Dress options', 'Look 4', 'Black sheath dress, opaque tights, block heel',
-             'Black sheath dress', 'SHEATH DRESS'}
+             'Black sheath dress', 'SHEATH DRESS', 'Look 5', 'Navy shift dress, opaque tights, block heel',
+             'Navy shift dress', 'SHIFT DRESS'}
     words.update(s['role'] for s in slots)
     for keys in missing_by_id.values():
         words.update(page_facts.LABELS[k] for k in keys)
@@ -1144,90 +1146,91 @@ def seed_board():
         raise RuntimeError(f'demo board build failed: {note}')
     board = boards.create(fields)
 
-    # Slice 2 demo state: written directly until boards.react/keep/append_round merge from the server worktree.
-    from uuid import uuid4
-    from tinydb import Query
-    r1_lid = 'lk_000000000d'
-    r1_url = f'https://demo.invalid/demo-atelier/{r1_lid}'
-    r1_named = page_facts.normalize(['Length'])
-    r1_sourced = [{'key': r1_named[0]['key'], 'label': r1_named[0]['label'], 'value': 'Midi', 'source': 'page', 'url': r1_url}]
-    r1_record = {
-        'id': r1_lid,
-        'mission_id': mission_id,
-        'origin': 'page',
-        'url': r1_url,
-        'final_url': r1_url,
-        'title': 'Black sheath dress',
-        'store': 'Demo Atelier',
-        'image_url': f'https://demo.invalid/images/{r1_lid}.jpg',
-        'price': 118.0,
-        'currency': 'USD',
-        'price_source': 'page',
-        'available': True,
-        'facts': r1_sourced,
-        'requested': [r1_named[0]['key']],
-        'requested_labels': {r1_named[0]['key']: r1_named[0]['label']},
-        'missing': [],
-        'checked': 'page',
-        'check_note': None,
-        'find_id': None,
-        'fetched_at': now + 60,
-    }
-    with storage.db_lock:
-        storage.lookups_table.insert(r1_record)
-    tiles.append((r1_lid, 'dress', (40, 48, 72), 'SHEATH DRESS'))
-
-    dress_slot_id = f's{len(board["slots"])}'
-    updated_slots = list(board['slots']) + [{'id': dress_slot_id, 'role': 'Dress'}]
-    tights_slot_id = board['slots'][2]['id']
-    heels_slot_id = board['slots'][3]['id']
+    # Slice 2 demo state runs through the real board writers: the poll, the Kept tray,
+    # then a second round built and appended exactly as a finished Find more mission does.
+    members = {mid: storage.get_member(mid) for mid in ('avery', 'pip', 'milo')}
+    if not all(members.values()):
+        raise RuntimeError('demo board seed needs the demo household')
+    for option_index, member_id, reaction in ((0, 'avery', 'like'), (0, 'pip', 'like'), (2, 'milo', 'drop')):
+        board = boards.react(board, members[member_id], board['options'][option_index]['id'], reaction,
+                             board['version'])
     look1_items = board['options'][0]['items']
-    tights_item = next(i for i in look1_items if i['slot_id'] == tights_slot_id)
-    heels_item = next(i for i in look1_items if i['slot_id'] == heels_slot_id)
-    keeps = {tights_slot_id: tights_item['id'], heels_slot_id: heels_item['id']}
-    reactions = {
-        board['options'][0]['id']: {'avery': 'like', 'pip': 'like'},
-        board['options'][2]['id']: {'milo': 'drop'},
+    for slot_index in (2, 3):  # Tights and Heels from Look 1
+        slot_id = board['slots'][slot_index]['id']
+        item = next(i for i in look1_items if i['slot_id'] == slot_id)
+        board = boards.keep(board, members['pip'], item['id'], True, board['version'])
+
+    round_note = 'Dress options'
+    round_mission_id = storage.add_mission({
+        'goal': boards.round_goal(board, round_note),
+        'origin_kind': 'manual',
+        'created_by': 'pip',
+        'project_id': project['id'],
+        'board_id': board['id'],
+        'board_note': round_note,
+        'board_kept_at_start': copy.deepcopy(board['keeps']),
+        'status': 'done',
+        'summary': round_note,
+        'finished_at': now + 60,
+    })
+    if not round_mission_id:
+        raise RuntimeError('demo board round mission create failed')
+    round_spec = [
+        ('Look 4', 'Black sheath dress, opaque tights, block heel',
+         ('lk_000000000d', 'Black sheath dress', 118, (40, 48, 72), 'SHEATH DRESS')),
+        ('Look 5', 'Navy shift dress, opaque tights, block heel',
+         ('lk_000000000e', 'Navy shift dress', 126, (36, 44, 80), 'SHIFT DRESS')),
+    ]
+    kept_lookups = [i['lookup_id'] for i in look1_items if i['id'] in board['keeps'].values()]
+    round_options = []
+    for opt_title, opt_note, (lid, title, price, bg, tile_label) in round_spec:
+        url = f'https://demo.invalid/demo-atelier/{lid}'
+        named = page_facts.normalize(['Length'])
+        with storage.db_lock:
+            storage.lookups_table.insert({
+                'id': lid,
+                'mission_id': round_mission_id,
+                'origin': 'page',
+                'url': url,
+                'final_url': url,
+                'title': title,
+                'store': 'Demo Atelier',
+                'image_url': f'https://demo.invalid/images/{lid}.jpg',
+                'price': float(price),
+                'currency': 'USD',
+                'price_source': 'page',
+                'available': True,
+                'facts': [{'key': named[0]['key'], 'label': named[0]['label'], 'value': 'Midi',
+                           'source': 'page', 'url': url}],
+                'requested': [named[0]['key']],
+                'requested_labels': {named[0]['key']: named[0]['label']},
+                'missing': [],
+                'checked': 'page',
+                'check_note': None,
+                'find_id': None,
+                'fetched_at': now + 60,
+            })
+        tiles.append((lid, 'dress', bg, tile_label))
+        round_options.append({'title': opt_title, 'note': opt_note, 'items': [
+            {'slot': 0, 'record': lid, 'show': [named[0]['key']]},
+            {'slot': 1, 'record': kept_lookups[0], 'show': []},
+            {'slot': 2, 'record': kept_lookups[1], 'show': []},
+        ]})
+    round_action = {
+        'action': 'present',
+        'title': project_title,
+        'layout': 'options',
+        'noun': noun,
+        'slots': [{'role': 'Dress'}, {'role': 'Tights'}, {'role': 'Heels'}],
+        'options': round_options,
+        'commit': 'buy',
+        'summary': round_note,
     }
-    r1_dress_item = {
-        'id': uuid4().hex[:10],
-        'slot_id': dress_slot_id,
-        'title': 'Black sheath dress',
-        'url': r1_url,
-        'store': 'Demo Atelier',
-        'image': r1_lid,
-        'price': {'amount': 118.0, 'currency': 'USD', 'source': 'page'},
-        'facts': [{'label': 'Length', 'value': 'Midi', 'source': 'page'}],
-        'lookup_id': r1_lid,
-        'checked': 'page',
-        'missing': [],
-        'check_note': None,
-    }
-    look4 = {
-        'id': uuid4().hex,
-        'title': 'Look 4',
-        'note': 'Black sheath dress, opaque tights, block heel',
-        'round': 1,
-        'items': [r1_dress_item, copy.deepcopy(tights_item), copy.deepcopy(heels_item)],
-    }
-    updated_options = list(board['options']) + [look4]
-    updated_rounds = list(board['rounds']) + [{
-        'mission_id': mission_id,
-        'started_by': 'pip',
-        'started_at': now + 60,
-        'note': 'Dress options',
-        'kept_at_start': dict(keeps),
-    }]
-    with storage.db_lock:
-        storage.boards_table.update({
-            'slots': updated_slots,
-            'options': updated_options,
-            'keeps': keeps,
-            'reactions': reactions,
-            'rounds': updated_rounds,
-            'updated_at': now + 60,
-        }, Query().id == board['id'])
-    board = boards.get(board['id'])
+    round_mission = storage.get_mission(round_mission_id)
+    fields, note = boards.build_from_present(round_action, round_mission, board)
+    if note or not fields:
+        raise RuntimeError(f'demo board round build failed: {note}')
+    board = boards.append_round(board['id'], fields, round_mission)
 
     img_dir = Path(boards.image_dir(board['id'])).resolve()
     if not img_dir.is_relative_to(root):

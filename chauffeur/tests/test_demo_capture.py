@@ -1242,21 +1242,26 @@ with isolated_data() as data:
     board = boards.get(ids['board_id'])
     assert board and board['layout'] == 'options' and board['noun'] == 'looks'
     assert len(board['slots']) == 5 and board['slots'][-1]['role'] == 'Dress'
-    assert len(board['rounds']) == 2 and len(board['options']) == 4
+    assert len(board['rounds']) == 2 and len(board['options']) == 5
     assert len(board['keeps']) == 2
-    look1, _look2, look3, look4 = board['options']
-    assert look4['round'] == 1 and any(i['slot_id'] == board['slots'][-1]['id'] for i in look4['items'])
+    look1, _look2, look3, look4, look5 = board['options']
+    for look in (look4, look5):
+        assert look['round'] == 1 and any(i['slot_id'] == board['slots'][-1]['id'] for i in look['items'])
+        # Kept items keep their identity in the new round (real build_from_present reuse).
+        assert set(board['keeps'].values()) <= {i['id'] for i in look['items']}
+    assert board['rounds'][1]['note'] == 'Dress options' and board['rounds'][1]['started_by'] == 'pip'
+    assert board['rounds'][1]['kept_at_start'] == board['keeps']
     assert sum(1 for r in (board['reactions'].get(look1['id']) or {}).values() if r == 'like') == 2
     assert sum(1 for r in (board['reactions'].get(look3['id']) or {}).values() if r == 'drop') == 1
     lookups = storage.lookups_table.all()
-    assert len(lookups) == 13, len(lookups)
+    assert len(lookups) == 14, len(lookups)
     assert all(re.fullmatch(r'lk_[0-9a-f]{10}', r['id']) for r in lookups)
     assert all(r['url'].startswith('https://demo.invalid/') for r in lookups)
     assert all(r['store'] in INVENTED_TEXT and r['title'] in INVENTED_TEXT for r in lookups)
     img_dir = pathlib.Path(boards.image_dir(board['id']))
     imaged_ids = list(dict.fromkeys(i['lookup_id'] for o in board['options'] for i in o['items'] if i.get('image')))
     unimaged_ids = list(dict.fromkeys(i['lookup_id'] for o in board['options'] for i in o['items'] if not i.get('image')))
-    assert len(imaged_ids) == 12 and len(unimaged_ids) == 1, (len(imaged_ids), len(unimaged_ids))
+    assert len(imaged_ids) == 13 and len(unimaged_ids) == 1, (len(imaged_ids), len(unimaged_ids))
     for lid in imaged_ids:
         p = img_dir / f'{lid}.jpg'
         assert p.is_file(), p
@@ -1268,7 +1273,7 @@ with isolated_data() as data:
         for lid in imaged_ids:
             assert len(boards.image_bytes(board, lid)) > 1000
     view = boards.view(board, storage.get_member('avery'))
-    assert set(view) == C.VIEW_KEYS and view['summary_line'] == f'4 looks{C.SEPARATOR}from $148'
+    assert set(view) == C.VIEW_KEYS and view['summary_line'] == f'5 looks{C.SEPARATOR}from $148'
     # Verify both v2 item states are present in the seeded view (search-only in a non-cheapest look, plus missing list)
     blocked = C.check_line('That store blocks automated readers.')
     all_items = [(opt, item) for opt in view['options'] for item in opt['items']]
