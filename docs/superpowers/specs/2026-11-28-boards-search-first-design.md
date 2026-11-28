@@ -1,6 +1,7 @@
 # Presentation boards, search first: find the options, check the pages, say what could not be checked
 
 Status: DRAFT for the owner's review, 2026-11-28. The direction is approved; this document is the detail. Branch `search-first`.
+Owner rulings 2026-11-28: photos come only from pages we opened; `find_options` does not use Brave or SerpApi.
 Extends: `docs/superpowers/specs/2026-11-27-presentation-boards-design.md` (the boards spec). Where this document and the boards spec disagree, this document wins; the sections it replaces are named in section 3.
 
 ## 1. Why
@@ -80,14 +81,13 @@ present(options -> record ids, fact keys) -> board
 
 ### 4.2 Search and the link rule
 
-One adapter per research route the household already picked (`web_research_via`). The household's route is used; research never wanders onto another (the `services/web.py` rule).
+Search is the main model's own grounded search, one adapter per provider (owner ruling 2026-11-28: no Brave or SerpApi for this). When the household's research route is not `model` (it picked Brave or SerpApi for research), or the provider cannot search (Ollama), `find_options` is refused with a note naming the setting, and the planner falls back to `research` plus `look_up`. That keeps the `services/web.py` rule that research never wanders onto a route the household did not pick.
 
 | Route | What search gives | How a candidate gets its link |
 |---|---|---|
 | Gemini grounding (`model`, Gemini) | answer text, `groundingChunks` (cited URLs, resolved from Google's redirect links), `groundingSupports` (text spans to chunks) | the chunk that supports the candidate's line |
 | Claude web search (`model`, Anthropic) | text blocks with `citations` (url, cited_text) | the citation on the candidate's text block |
 | OpenAI web search (`model`, OpenAI) | `output_text` with `url_citation` start/end spans | the citation span over the candidate's line |
-| Brave / SerpApi | result list (title, url, snippet) | the result itself; the snippet is the search text |
 
 The search prompt asks for one candidate per line in a fixed plain format: title, store, then `label: value` pairs for the named facts. It does not ask for JSON, because grounded answers carry their citations on text spans.
 
@@ -95,7 +95,6 @@ The search prompt asks for one candidate per line in a fixed plain format: title
 - A candidate's link is the cited URL its line is supported by.
 - When the model's line names a URL that equals a cited URL (after normalising scheme, `www.`, trailing slash and tracking parameters), that URL wins. A URL the model typed that matches no citation is ignored.
 - A line with no support, or support from more than one distinct URL that no named URL breaks, is dropped and counted in `dropped`.
-- For Brave and SerpApi, each result is a candidate. A cheap-model pass picks the ones that match `what`; it can only choose among the results, never add one.
 
 **Search facts.** A `label: value` pair on a supported line becomes a fact with `source: search` and the cited URL. A value that names a different store's price ("$49 at Kohl's" on a Target line) is not caught by this check. Section 10 notes that.
 
@@ -289,7 +288,7 @@ Same concept, same builder (`docs/ui_design_guide.md`):
 
 ## 8. Tests that must exist (beyond unit tests)
 
-- **Search adapters on recorded responses.** Each of the four routes, from fixtures captured during the spike (Gemini) or built from documented shapes (Claude, OpenAI, Brave, SerpApi):
+- **Search adapters on recorded responses.** Each of the three providers, from fixtures captured during the spike (Gemini) or built from documented shapes (Claude, OpenAI); a non-`model` research route refuses `find_options`:
   - a supported line attaches to its cited URL;
   - an unsupported line is dropped and counted;
   - a URL the model typed with no citation is ignored;
@@ -323,7 +322,7 @@ Same concept, same builder (`docs/ui_design_guide.md`):
 1. Page checks run inside `find_options` on the server, not as planner steps. This saves pro calls and keeps each check deterministic.
 2. A candidate's link must be a URL the search cited. A typed URL that matches no citation is ignored, and a line with no citation is dropped (and counted), not shown.
 3. Search facts show with a visible "from search" tag. Page facts show plain.
-4. Photos come only from pages we opened. A search-only item shows the store's initial, never a search thumbnail. Thumbnails from Google Shopping or SerpApi are a possible later source (section 11).
+4. (Decided by the owner 2026-11-28.) Photos come only from pages we opened. A search-only item shows the store's initial. Grounded search returns no images, and Brave and SerpApi are not used for this.
 5. The planner picks which facts to show by key. It can no longer type fact values (this closes a slice-1 gap: facts were model-typed and unchecked).
 6. Option notes may not hold prices or URLs.
 7. A total with any search price reads "about".
@@ -352,7 +351,7 @@ Decision rule:
   - a cheap structuring pass that may only use the cited URLs and the supported spans.
 
   This is the same link rule with a different extraction, and the plan's interfaces do not change.
-- **If even that leaves category pages as most links,** the owner decides whether shopping goals may use the SerpApi Shopping route (product links, prices and thumbnails, within the shared 250-a-month allowance and its reserve).
+- **If even that leaves category pages as most links,** Claude brings the numbers to the owner before building. Brave and SerpApi are not options (owner ruling); a category link still shows honestly, with its search facts.
 
 Smaller risks, accepted for v1:
 - A search fact can be right about a different store or an old price. The tag says "from search" for exactly this reason.
@@ -361,6 +360,5 @@ Smaller risks, accepted for v1:
 ## 11. Later
 
 - **Computed facts** (distance and drive time from home, from the item's address through the existing geocoding), tagged "Chauffeur" as a third source.
-- **Shopping thumbnails** as a photo source, if the owner allows the SerpApi Shopping route.
 - **"Check again"** on an unread item, once some retry path has a real chance (for example the remote hand).
 - **Price watching** re-checks records (boards spec section 10). Search-only records re-run their find.

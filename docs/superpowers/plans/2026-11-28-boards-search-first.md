@@ -100,7 +100,7 @@
   - search facts per attached line;
   - pages read (plain, Chromium, wall);
   - wall-clock time and token counts.
-- [ ] **Step 3:** Apply the spec 10 decision rule and write the verdict in the report: "proceed", or "two-pass". If the verdict is two-pass, edit Task 3 Step 3 here before any brief is written. If category pages dominate, add a hub `needs-you` note about the SerpApi Shopping route and stop.
+- [ ] **Step 3:** Apply the spec 10 decision rule and write the verdict in the report: "proceed", or "two-pass". If the verdict is two-pass, edit Task 3 Step 3 here before any brief is written. If category pages dominate, add a hub `needs-you` note with the numbers and stop (Brave and SerpApi are not options, owner ruling 2026-11-28).
 - [ ] **Step 4:** Commit the fixtures and the report on `search-first`.
 
 ### Task 1: Contract v2 — Claude
@@ -176,7 +176,7 @@
 
 **Files:**
 - Create: `chauffeur/services/find_search.py`
-- Create: `chauffeur/tests/test_find_search.py`; fixtures `tests/fixtures/find/anthropic_sample.json`, `openai_sample.json`, `brave_sample.json`, built from each API's documented response shape
+- Create: `chauffeur/tests/test_find_search.py`; fixtures `tests/fixtures/find/anthropic_sample.json`, `openai_sample.json`, built from each API's documented response shape
 
 **Interfaces:**
 - **Consumes:** `web._resolve_url`, `web._month_count`, `web.budget_guard`, the `web_research_via` / `web_research_enabled` / `web_research_cap` settings, and `page_facts.normalize`.
@@ -186,8 +186,7 @@
   - `norm_url(url: str) -> str`: lowercase host, no `www.`, no trailing slash, `utm_*`, `gclid` and `fbclid` stripped.
   - `attach(lines, spans: list[dict], allowed_urls: set[str]) -> tuple[list[dict], int]`. A span is `{start, end, url}`. Rule per spec 4.2: a named URL wins when `norm_url` matches an allowed one; otherwise the line attaches to the single distinct URL of overlapping spans; otherwise it is dropped. Dedupes by `norm_url`. Returns `(candidates, dropped)`, and each candidate is `{title, store, url, facts: [{key, label, value, source: 'search', url}]}`.
   - Span builders: `gemini_spans(data) -> (text, spans, urls, queries, suggestions_html)`, `anthropic_spans(data)` and `openai_spans(data)`, each with the same return shape.
-  - `results_candidates(results: list[dict], pick: list[int]) -> list[dict]` for Brave and SerpApi. The snippet is the search text, and facts are kept only where the value appears in the snippet.
-  - `search_candidates(what: str, facts: list[dict], count: int, api_key: str | None) -> dict` returns `{status: 'ok', candidates, dropped, queries, provider, suggestions_html}` or `{status: 'disabled'|'capped'|'no_key'|'error', message}`. It counts 1 against `web_research_cap`. The cheap-model pick for Brave and SerpApi is injectable.
+  - `search_candidates(what: str, facts: list[dict], count: int, api_key: str | None) -> dict` returns `{status: 'ok', candidates, dropped, queries, provider, suggestions_html}` or `{status: 'disabled'|'capped'|'no_key'|'unsupported'|'error', message}`. `unsupported` when `web_research_via` is not `model` or the provider is Ollama; its message names the setting. It counts 1 against `web_research_cap`. It never calls Brave or SerpApi.
 
 - [ ] **Step 1: Write failing tests on the Task 0 fixtures and the documented samples:**
   - `scenario_gemini_supported_line_attaches`;
@@ -197,7 +196,7 @@
   - `scenario_parses_markdown_shaped_lines`;
   - `scenario_dedupes_same_url`;
   - `scenario_anthropic_and_openai_spans`;
-  - `scenario_brave_pick_cannot_add_results`;
+  - `scenario_non_model_route_unsupported` (`web_research_via` `brave` or `serpapi`, or provider Ollama, gives `unsupported` and makes no network call);
   - `scenario_disabled_and_capped_statuses`.
 - [ ] **Step 2:** Run `tests/test_find_search.py` and confirm it fails.
 - [ ] **Step 3:** Implement `find_search.py` (single grounded pass, unless Task 0 rewrote this step).
