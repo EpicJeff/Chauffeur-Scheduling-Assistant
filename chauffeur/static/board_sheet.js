@@ -28,6 +28,12 @@ function boardSafeHttpUrl(url) {
 }
 
 const BOARD_IMAGE_PATH_RE = /^api\/projects\/[0-9a-f]+\/boards\/[0-9a-f]+\/image\/lk_[0-9a-f]{10}$/;
+const BOARD_SEPARATOR = ' \u00b7 ';
+const BOARD_FROM_SEARCH = 'from search';
+const BOARD_ABOUT_WORD = 'about';
+const BOARD_MISSING_PREFIX = "Couldn't find: ";
+const BOARD_NOT_FOUND = 'not found';
+const BOARD_PHONE_LABEL = 'Phone';
 
 function boardImgUrl(path) {
     if (typeof path !== 'string') return '';
@@ -53,17 +59,69 @@ function boardFormatMoney(money) {
     return cur === 'USD' ? '$' + numStr : numStr + ' ' + cur;
 }
 
-function boardPlaceholderHtml(title, store, compact) {
+function boardSearchSuffixHtml() {
+    return '<span class="chf-board-src">' + boardEscape(BOARD_SEPARATOR + BOARD_FROM_SEARCH) + '</span>';
+}
+
+function boardFormatTotal(total) {
+    const base = boardFormatMoney(total);
+    if (!base) return '';
+    return (total && total.source === 'search') ? (BOARD_ABOUT_WORD + ' ' + base) : base;
+}
+
+function boardItemPriceHtml(price) {
+    const priceStr = boardFormatMoney(price);
+    if (!priceStr) return '';
+    if (price && price.source === 'search') {
+        return '<div class="chf-board-item-price is-search">' + boardEscape(priceStr) + boardSearchSuffixHtml() + '</div>';
+    }
+    return '<div class="chf-board-item-price">' + boardEscape(priceStr) + '</div>';
+}
+
+function boardTelHref(value) {
+    if (typeof value !== 'string') return '';
+    const trimmed = value.trim();
+    const leadPlus = trimmed.startsWith('+') ? '+' : '';
+    const digits = trimmed.replace(/[^0-9]/g, '');
+    return digits ? ('tel:' + leadPlus + digits) : '';
+}
+
+function boardFactValueHtml(fact) {
+    const raw = fact && fact.value;
+    if (fact && fact.label === BOARD_PHONE_LABEL && fact.source === 'page') {
+        const href = boardTelHref(raw);
+        if (href) {
+            return '<a href="' + boardEscape(href) + '" class="chf-board-tel">' + boardEscape(raw) + '</a>';
+        }
+    }
+    return boardEscape(raw);
+}
+
+function boardInitial(store, title) {
+    const sources = [store, title];
+    for (let i = 0; i < sources.length; i++) {
+        const s = typeof sources[i] === 'string' ? sources[i].trim() : '';
+        const m = s.match(/\p{L}/u);
+        if (m) return m[0].toUpperCase();
+    }
+    return '';
+}
+
+function boardPlaceholderHtml(title, store, compact, useInitial) {
     const label = title || store || 'No photo';
     const cls = compact
         ? 'chf-board-placeholder chf-board-placeholder-sm'
         : 'chf-board-placeholder';
+    const initial = useInitial ? boardInitial(store, title) : '';
+    const mark = initial
+        ? '<span class="chf-board-placeholder-initial" aria-hidden="true">' + boardEscape(initial) + '</span>'
+        : '<svg class="chf-board-placeholder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">'
+          + '<rect x="3" y="4" width="18" height="16" rx="3"></rect>'
+          + '<circle cx="8.5" cy="9.5" r="1.5"></circle>'
+          + '<path d="M21 16l-5-5-4.5 4.5L9 13l-6 6"></path>'
+          + '</svg>';
     return '<div class="' + cls + '" data-board-img-placeholder="1">'
-        + '<svg class="chf-board-placeholder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">'
-        + '<rect x="3" y="4" width="18" height="16" rx="3"></rect>'
-        + '<circle cx="8.5" cy="9.5" r="1.5"></circle>'
-        + '<path d="M21 16l-5-5-4.5 4.5L9 13l-6 6"></path>'
-        + '</svg>'
+        + mark
         + (compact ? '' : '<span class="chf-board-placeholder-label">' + boardEscape(label) + '</span>')
         + '</div>';
 }
@@ -84,7 +142,7 @@ function boardHeroHtml(option, opts) {
         const store = (item && item.store) || '';
         if (!src) {
             return '<div class="chf-board-hero-tile">'
-                + boardPlaceholderHtml(title, store, false)
+                + boardPlaceholderHtml(title, store, false, !!(item && item.checked != null))
                 + '</div>';
         }
         return '<div class="chf-board-hero-tile" data-board-tile-title="' + boardEscape(title) + '">'
@@ -110,11 +168,35 @@ function boardItemFactsHtml(item) {
     const facts = (item && Array.isArray(item.facts)) ? item.facts : [];
     if (!facts.length) return '';
     return '<div class="chf-board-facts">' + facts.map(function (f) {
-        return '<span class="chf-board-fact">'
+        const isSearch = !!(f && f.source === 'search');
+        return '<span class="chf-board-fact' + (isSearch ? ' is-search' : '') + '">'
             + '<span class="chf-board-fact-k">' + boardEscape(f && f.label) + '</span> '
-            + '<span class="chf-board-fact-v">' + boardEscape(f && f.value) + '</span>'
+            + '<span class="chf-board-fact-v">' + boardFactValueHtml(f) + '</span>'
+            + (isSearch ? boardSearchSuffixHtml() : '')
             + '</span>';
     }).join('') + '</div>';
+}
+
+function boardItemNotesHtml(item) {
+    if (!item || typeof item !== 'object') return '';
+    const missing = Array.isArray(item.missing)
+        ? item.missing.filter(function (m) { return typeof m === 'string' && m.length > 0; })
+        : [];
+    const checkNote = (typeof item.check_note === 'string' && item.check_note.length > 0)
+        ? item.check_note
+        : '';
+    let out = '';
+    if (missing.length) {
+        out += '<p class="chf-board-option-note chf-board-item-note chf-board-missing" data-board-missing="1">'
+            + boardEscape(BOARD_MISSING_PREFIX + missing.join(', ') + '.')
+            + '</p>';
+    }
+    if (checkNote) {
+        out += '<p class="chf-board-option-note chf-board-item-note chf-board-check-note" data-board-check-note="1">'
+            + boardEscape(checkNote)
+            + '</p>';
+    }
+    return out;
 }
 
 function boardStoreLinkHtml(item) {
@@ -132,7 +214,8 @@ function boardStoreLinkHtml(item) {
 function boardOptionScreenHtml(option, index, totalCount, slotMap) {
     const isOffscreen = index > 0;
     const loadAttr = isOffscreen ? 'lazy' : 'eager';
-    const totalStr = boardFormatMoney(option && option.total);
+    const totalStr = boardFormatTotal(option && option.total);
+    const totalIsSearch = !!(option && option.total && option.total.source === 'search');
     const items = (option && Array.isArray(option.items)) ? option.items : [];
     const showSlot = Object.keys(slotMap).length > 1;
 
@@ -140,14 +223,13 @@ function boardOptionScreenHtml(option, index, totalCount, slotMap) {
         const src = boardImgUrl(item && item.image);
         const title = (item && item.title) || '';
         const store = (item && item.store) || '';
-        const priceStr = boardFormatMoney(item && item.price);
         const role = showSlot && item && item.slot_id ? (slotMap[item.slot_id] || '') : '';
         const thumb = src
             ? '<div class="chf-board-thumb" data-board-tile-title="' + boardEscape(title) + '">'
               + '<img src="' + boardEscape(src) + '" alt="' + boardEscape(title) + '"'
               + ' loading="' + loadAttr + '" decoding="async" data-board-img="thumb" class="chf-board-thumb-img">'
               + '</div>'
-            : '<div class="chf-board-thumb">' + boardPlaceholderHtml(title, store, true) + '</div>';
+            : '<div class="chf-board-thumb">' + boardPlaceholderHtml(title, store, true, !!(item && item.checked != null)) + '</div>';
         return '<div class="chf-board-item" data-board-item-id="' + boardEscape(item && item.id) + '">'
             + thumb
             + '<div class="chf-board-item-body">'
@@ -155,8 +237,9 @@ function boardOptionScreenHtml(option, index, totalCount, slotMap) {
             + '<div class="chf-board-item-title">' + boardEscape(title) + '</div>'
             + '<div class="chf-board-item-meta">' + boardStoreLinkHtml(item) + '</div>'
             + boardItemFactsHtml(item)
+            + boardItemNotesHtml(item)
             + '</div>'
-            + (priceStr ? '<div class="chf-board-item-price">' + boardEscape(priceStr) + '</div>' : '')
+            + boardItemPriceHtml(item && item.price)
             + '</div>';
     }).join('');
 
@@ -170,7 +253,7 @@ function boardOptionScreenHtml(option, index, totalCount, slotMap) {
         + '<h3 class="chf-board-option-title">' + boardEscape((option && option.title) || ('Option ' + (index + 1))) + '</h3>'
         + (option && option.note ? '<p class="chf-board-option-note">' + boardEscape(option.note) + '</p>' : '')
         + '</div>'
-        + (totalStr ? '<div class="chf-board-option-total" data-board-total="1">' + boardEscape(totalStr) + '</div>' : '')
+        + (totalStr ? '<div class="chf-board-option-total' + (totalIsSearch ? ' is-search' : '') + '" data-board-total="1">' + boardEscape(totalStr) + '</div>' : '')
         + '</div>'
         + '<div class="chf-board-items">' + rowsHtml + '</div>'
         + '</section>';
@@ -203,6 +286,10 @@ function boardOptionsHtml(view) {
             + '</div>';
     }
     return '<div class="chf-board-options" data-board-layout="options">' + pager + screens + '</div>';
+}
+
+function boardItemMisses(item, label) {
+    return !!(item && Array.isArray(item.missing) && item.missing.indexOf(label) >= 0);
 }
 
 function boardCompareHtml(view) {
@@ -242,7 +329,7 @@ function boardCompareHtml(view) {
               + '<img src="' + boardEscape(src) + '" alt="' + boardEscape(title) + '"'
               + ' loading="eager" decoding="async" data-board-img="compare" class="chf-board-cmp-img">'
               + '</div>'
-            : '<div class="chf-board-cmp-thumb">' + boardPlaceholderHtml(title, item.store || '', true) + '</div>';
+            : '<div class="chf-board-cmp-thumb">' + boardPlaceholderHtml(title, item.store || '', true, item.checked != null) + '</div>';
         const titleHtml = href
             ? '<a href="' + boardEscape(href) + '" target="_blank" rel="noopener noreferrer" class="chf-board-cmp-link">'
               + '<span>' + boardEscape(title) + '</span>'
@@ -254,7 +341,14 @@ function boardCompareHtml(view) {
 
     const priceRow = '<tr><th scope="row" class="chf-board-cmp-rowlbl">Price</th>'
         + cols.map(function (c) {
-            const p = boardFormatMoney(c.item && c.item.price);
+            const price = c.item && c.item.price;
+            const p = boardFormatMoney(price);
+            if (p && price && price.source === 'search') {
+                return '<td class="chf-board-cmp-cell chf-board-cmp-price is-search">' + boardEscape(p) + boardSearchSuffixHtml() + '</td>';
+            }
+            if (!p && boardItemMisses(c.item, 'Price')) {
+                return '<td class="chf-board-cmp-cell chf-board-cmp-price chf-board-cmp-missing">' + boardEscape(BOARD_NOT_FOUND) + '</td>';
+            }
             return '<td class="chf-board-cmp-cell chf-board-cmp-price">' + (p ? boardEscape(p) : '&mdash;') + '</td>';
         }).join('') + '</tr>';
 
@@ -267,11 +361,21 @@ function boardCompareHtml(view) {
         return '<tr><th scope="row" class="chf-board-cmp-rowlbl">' + boardEscape(lbl) + '</th>'
             + cols.map(function (c) {
                 const facts = (c.item && Array.isArray(c.item.facts)) ? c.item.facts : [];
-                let val = '';
+                let fact = null;
                 for (let k = 0; k < facts.length; k++) {
-                    if (facts[k] && facts[k].label === lbl) { val = facts[k].value || ''; break; }
+                    if (facts[k] && facts[k].label === lbl) { fact = facts[k]; break; }
                 }
-                return '<td class="chf-board-cmp-cell">' + (val ? boardEscape(val) : '&mdash;') + '</td>';
+                if (fact && fact.value) {
+                    const isSearch = fact.source === 'search';
+                    return '<td class="chf-board-cmp-cell' + (isSearch ? ' is-search' : '') + '">'
+                        + boardFactValueHtml(fact)
+                        + (isSearch ? boardSearchSuffixHtml() : '')
+                        + '</td>';
+                }
+                if (boardItemMisses(c.item, lbl)) {
+                    return '<td class="chf-board-cmp-cell chf-board-cmp-missing">' + boardEscape(BOARD_NOT_FOUND) + '</td>';
+                }
+                return '<td class="chf-board-cmp-cell">&mdash;</td>';
             }).join('') + '</tr>';
     }).join('');
 
@@ -282,6 +386,15 @@ function boardCompareHtml(view) {
               const n = c.option && c.option.note;
               return '<td class="chf-board-cmp-cell">' + (n ? boardEscape(n) : '&mdash;') + '</td>';
           }).join('') + '</tr>'
+        : '';
+
+    const colNotes = cols.map(function (c) { return boardItemNotesHtml(c.item); });
+    const hasColNotes = colNotes.some(function (h) { return h.length > 0; });
+    const footerRow = hasColNotes
+        ? '<tfoot><tr><th scope="row" class="chf-board-cmp-rowlbl">Notes</th>'
+          + colNotes.map(function (h) {
+              return '<td class="chf-board-cmp-cell chf-board-cmp-notes">' + (h || '&mdash;') + '</td>';
+          }).join('') + '</tr></tfoot>'
         : '';
 
     const scrollHint = cols.length > 1
@@ -295,6 +408,7 @@ function boardCompareHtml(view) {
         + '<table class="chf-board-table">'
         + '<thead><tr><th scope="col" class="chf-board-cmp-corner"></th>' + headerCells + '</tr></thead>'
         + '<tbody>' + priceRow + storeRow + factRows + noteRow + '</tbody>'
+        + footerRow
         + '</table>'
         + '</div>'
         + '</div>'
@@ -313,13 +427,12 @@ function boardListHtml(view) {
             const src = boardImgUrl(item && item.image);
             const title = (item && item.title) || '';
             const store = (item && item.store) || '';
-            const priceStr = boardFormatMoney(item && item.price);
             const thumb = src
                 ? '<div class="chf-board-list-thumb" data-board-tile-title="' + boardEscape(title) + '">'
                   + '<img src="' + boardEscape(src) + '" alt="' + boardEscape(title) + '"'
                   + ' loading="eager" decoding="async" data-board-img="list" class="chf-board-thumb-img">'
                   + '</div>'
-                : '<div class="chf-board-list-thumb">' + boardPlaceholderHtml(title, store, true) + '</div>';
+                : '<div class="chf-board-list-thumb">' + boardPlaceholderHtml(title, store, true, !!(item && item.checked != null)) + '</div>';
             return '<div class="chf-board-list-item" data-board-list-item="1" data-board-item-id="' + boardEscape(item && item.id) + '">'
                 + '<span class="chf-board-check" aria-hidden="true"></span>'
                 + thumb
@@ -327,8 +440,9 @@ function boardListHtml(view) {
                 + '<div class="chf-board-item-title">' + boardEscape(title) + '</div>'
                 + '<div class="chf-board-item-meta">' + boardStoreLinkHtml(item) + '</div>'
                 + boardItemFactsHtml(item)
+                + boardItemNotesHtml(item)
                 + '</div>'
-                + (priceStr ? '<div class="chf-board-item-price">' + boardEscape(priceStr) + '</div>' : '')
+                + boardItemPriceHtml(item && item.price)
                 + '</div>';
         }).join('');
         sections.push(
@@ -343,6 +457,21 @@ function boardListHtml(view) {
         return '<div class="chf-board-empty">Nothing on this list yet.</div>';
     }
     return '<div class="chf-board-list" data-board-layout="list">' + sections.join('') + '</div>';
+}
+
+function boardSearchFootersHtml(view) {
+    const list = (view && Array.isArray(view.search_footers))
+        ? view.search_footers.filter(function (s) { return typeof s === 'string' && s.trim().length > 0; })
+        : [];
+    if (!list.length) return '';
+    const frames = list.map(function (raw, idx) {
+        return '<iframe class="chf-board-footer-frame" data-board-search-footer="' + idx + '"'
+            + ' title="Search suggestions"'
+            + ' sandbox="allow-popups"'
+            + ' referrerpolicy="no-referrer"'
+            + ' srcdoc="' + boardEscape(raw) + '"></iframe>';
+    }).join('');
+    return '<div class="chf-board-footers" data-board-search-footers="1">' + frames + '</div>';
 }
 
 function boardSheetHtml(view) {
@@ -368,7 +497,7 @@ function boardSheetHtml(view) {
         + '</div>'
         + '<button type="button" class="chf-board-close" data-board-close="1" aria-label="Close board" title="Close">&#10005;</button>'
         + '</div>'
-        + '<div class="chf-board-body" data-board-body="1">' + bodyHtml + '</div>'
+        + '<div class="chf-board-body" data-board-body="1">' + bodyHtml + boardSearchFootersHtml(view) + '</div>'
         + '<div class="chf-board-tray-slot" data-board-tray-slot="1"></div>'
         + '</div>';
 }

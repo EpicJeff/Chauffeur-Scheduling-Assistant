@@ -32,7 +32,7 @@ INVENTED_TEXT = frozenset((
     'Velvet midi dress, knit cardigan, opaque tights, block heel',
     'Pleated blouse, satin A-line skirt, sheer tights, strap heel',
     'Wrap midi dress, cropped jacket, ribbed tights, low pump',
-    'Demo Atelier', 'Demo Loom', 'Demo Hosiery', 'Demo Footwear', 'Demo Studio',
+    'Demo Atelier', 'Demo Loom', 'Demo Hosiery', 'Demo Footwear', 'Demo Studio', 'Demo Emporium',
     'Velvet midi dress', 'Knit stage cardigan', 'Opaque black tights', 'Block heel pump',
     'Pleated black blouse', 'Satin A-line skirt', 'Sheer concert tights', 'Ankle strap heel',
     'Wrap concert dress', 'Cropped crepe jacket', 'Fleece-lined tights', 'Low pointed pump',
@@ -40,6 +40,7 @@ INVENTED_TEXT = frozenset((
     'BLOUSE', 'A-LINE SKIRT', 'SHEER TIGHTS', 'STRAP HEEL',
     'WRAP DRESS', 'JACKET', 'WARM TIGHTS', 'LOW PUMP',
     'Length', 'Midi', 'Knee', 'Sleeve', 'Long', 'Pack', '2 pairs', 'Heel', '2 in', '1.5 in', 'Width', 'Regular',
+    'Ships', "Couldn't open the page (that store blocks automated readers). Shown from search.",
     'Here are three concert outfit looks to compare.', 'I put together three concert outfit looks.'))
 
 
@@ -989,7 +990,7 @@ def seed_board():
     if not root.name.startswith('chauffeur_demo_') or not root.is_dir():
         raise RuntimeError('demo board seed refused non-demo folder')
     from models.schemas import ChatMessage
-    from services import boards, projects, storage
+    from services import boards, boards_contract as C, projects, storage
     if not Path(storage.DB_PATH).resolve().is_relative_to(root):
         raise RuntimeError('demo board seed refused non-demo storage')
 
@@ -1005,8 +1006,15 @@ def seed_board():
     ]
     dm_intro = 'Here are three concert outfit looks to compare.'
     dm_card_body = 'I put together three concert outfit looks.'
+    blocked_note = C.check_line('That store blocks automated readers.')
+    search_only_id = 'lk_0000000008'
+    missing_by_id = {
+        'lk_0000000003': ['Ships'],
+        'lk_0000000008': ['Ships'],
+    }
 
-    # 3 looks x 4 slots = 12 invented lookups; Look 1 ($148) is lowest so summary is "3 looks · from $148".
+    # 3 looks x 4 slots = 12 invented lookups; Look 1 ($148, all page-checked) is lowest so
+    # summary stays "3 looks · from $148". Look 2 ($154) holds the search-only heels item.
     spec = [
         ('Look 1', 'Velvet midi dress, knit cardigan, opaque tights, block heel', [
             ('lk_0000000001', 0, 'Velvet midi dress', 'Demo Atelier', 74, 'dress', (34, 46, 66), 'MIDI DRESS',
@@ -1023,7 +1031,7 @@ def seed_board():
             ('lk_0000000006', 1, 'Satin A-line skirt', 'Demo Atelier', 54, 'skirt', (68, 44, 66), 'A-LINE SKIRT',
              [{'label': 'Length', 'value': 'Knee'}]),
             ('lk_0000000007', 2, 'Sheer concert tights', 'Demo Hosiery', 10, 'tights', (56, 48, 96), 'SHEER TIGHTS', []),
-            ('lk_0000000008', 3, 'Ankle strap heel', 'Demo Footwear', 52, 'heels', (58, 56, 62), 'STRAP HEEL',
+            ('lk_0000000008', 3, 'Ankle strap heel', 'Demo Emporium', 52, 'heels', (58, 56, 62), 'STRAP HEEL',
              [{'label': 'Heel', 'value': '2 in'}]),
         ]),
         ('Look 3', 'Wrap midi dress, cropped jacket, ribbed tights, low pump', [
@@ -1035,8 +1043,10 @@ def seed_board():
         ]),
     ]
 
-    words = {project_title, goal, done_when, noun, dm_intro, dm_card_body}
+    words = {project_title, goal, done_when, noun, dm_intro, dm_card_body, blocked_note}
     words.update(s['role'] for s in slots)
+    for labels in missing_by_id.values():
+        words.update(labels)
     for opt_title, opt_note, items in spec:
         words.update((opt_title, opt_note))
         for _lid, _slot, title, store, _price, _shape, _bg, tile_label, facts in items:
@@ -1078,14 +1088,15 @@ def seed_board():
         for lid, slot_idx, title, store, price, shape, bg, tile_label, facts in items:
             slug = store.lower().replace(' ', '-')
             url = f'https://demo.invalid/{slug}/{lid}'
+            is_search = lid == search_only_id
             record = {
                 'id': lid,
                 'mission_id': mission_id,
                 'url': url,
-                'final_url': url,
+                'final_url': None if is_search else url,
                 'title': title,
                 'store': store,
-                'image_url': f'https://demo.invalid/images/{lid}.jpg',
+                'image_url': None if is_search else f'https://demo.invalid/images/{lid}.jpg',
                 'price': float(price),
                 'currency': 'USD',
                 'available': True,
@@ -1094,7 +1105,8 @@ def seed_board():
             with storage.db_lock:
                 storage.lookups_table.insert(record)
             action_items.append({'slot': slot_idx, 'lookup': lid, 'facts': facts})
-            tiles.append((lid, shape, bg, tile_label))
+            if not is_search:
+                tiles.append((lid, shape, bg, tile_label))
         options_action.append({'title': opt_title, 'note': opt_note, 'items': action_items})
 
     action = {
@@ -1110,6 +1122,20 @@ def seed_board():
     fields, note = boards.build_from_present(action, storage.get_mission(mission_id))
     if note or not fields:
         raise RuntimeError(f'demo board build failed: {note}')
+    for opt in fields['options']:
+        for item in opt['items']:
+            lid = item['lookup_id']
+            is_search = lid == search_only_id
+            src = 'search' if is_search else 'page'
+            item['checked'] = src
+            item['missing'] = list(missing_by_id.get(lid, []))
+            item['check_note'] = blocked_note if is_search else None
+            if is_search:
+                item['image'] = None
+            if item.get('price') is not None:
+                item['price']['source'] = src
+            for fact in item.get('facts') or []:
+                fact['source'] = src
     board = boards.create(fields)
 
     img_dir = Path(boards.image_dir(board['id'])).resolve()

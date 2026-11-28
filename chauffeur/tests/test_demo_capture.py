@@ -1181,16 +1181,34 @@ with isolated_data() as data:
     assert all(r['url'].startswith('https://demo.invalid/') for r in lookups)
     assert all(r['store'] in INVENTED_TEXT and r['title'] in INVENTED_TEXT for r in lookups)
     img_dir = pathlib.Path(boards.image_dir(board['id']))
-    for lid in boards.lookup_ids(board):
+    imaged_ids = [i['lookup_id'] for o in board['options'] for i in o['items'] if i.get('image')]
+    unimaged_ids = [i['lookup_id'] for o in board['options'] for i in o['items'] if not i.get('image')]
+    assert len(imaged_ids) == 11 and len(unimaged_ids) == 1, (len(imaged_ids), len(unimaged_ids))
+    for lid in imaged_ids:
         p = img_dir / f'{lid}.jpg'
         assert p.is_file(), p
         with Image.open(p) as im:
             assert im.format == 'JPEG' and im.size == (480, 480)
+    for lid in unimaged_ids:
+        assert not (img_dir / f'{lid}.jpg').exists(), lid
     with patch.object(page_lookup, 'fetch', side_effect=AssertionError('must serve from cache')):
-        for lid in boards.lookup_ids(board):
+        for lid in imaged_ids:
             assert len(boards.image_bytes(board, lid)) > 1000
     view = boards.view(board, storage.get_member('avery'))
     assert set(view) == C.VIEW_KEYS and view['summary_line'] == f'3 looks{C.SEPARATOR}from $148'
+    # Verify both v2 item states are present in the seeded view (search-only in a non-cheapest look, plus missing list)
+    blocked = C.check_line('That store blocks automated readers.')
+    all_items = [(opt, item) for opt in view['options'] for item in opt['items']]
+    search_items = [(opt, item) for opt, item in all_items if item['checked'] == 'search']
+    assert len(search_items) == 1, search_items
+    search_opt, search_item = search_items[0]
+    assert search_opt['total']['amount'] > 148 and search_opt['total']['source'] == 'search', search_opt['total']
+    assert search_item['image'] is None and search_item['check_note'] == blocked, search_item
+    assert search_item['price'] and search_item['price']['source'] == 'search', search_item['price']
+    assert search_item['store'] in INVENTED_TEXT, search_item['store']
+    missing_items = [item for _opt, item in all_items if item['missing']]
+    assert len(missing_items) >= 2 and any(item['checked'] == 'page' for item in missing_items), missing_items
+    assert all(lbl in INVENTED_TEXT for item in missing_items for lbl in item['missing'])
     dm = storage.get_or_create_dm(storage.ARGYLE_MEMBER_ID, 'avery')
     msgs = storage.get_channel_messages(dm['id'], limit=10)
     assert len(msgs) == 2 and msgs[0]['card'] is None and msgs[1]['card']['kind'] == 'board'

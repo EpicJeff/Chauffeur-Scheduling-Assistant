@@ -12,6 +12,7 @@ belongs to the wall home board (`home.html`).
 Run from chauffeur/ with HA_BASE_URL unset:
     python tests/test_board_sheet_render.py
 """
+import hashlib
 import json
 import os
 import re
@@ -22,11 +23,24 @@ import tempfile
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pwa_pure import ROOT, STATIC, TEMPLATES, check, pure_source, read, run_node  # noqa: E402
+from services import boards_contract as C  # noqa: E402
 
 FIXTURE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'board_view_v1.json')
+FIXTURE_V2_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'board_view_v2.json')
 FIXTURE = json.load(open(FIXTURE_PATH, encoding='utf-8'))
+FIXTURE_V2 = json.load(open(FIXTURE_V2_PATH, encoding='utf-8'))
 SCRATCH = tempfile.mkdtemp(prefix='chauffeur_board_sheet_render_')
+
+# Byte-for-byte SHA-256 digests of slice-1 renders (board_view_v1.json) before v2 edits.
+V1_RENDER_SHA256 = {
+    'optionsHtml': '30a59f382093a4cc2abf7c6e2faca61db6b1211d7324011405c42b1a846b588f',
+    'compareHtml': 'd8d4386fa3ae99e542cea6e4c9dbe58f959884af7794246048a57895fbe04728',
+    'listHtml': 'ed22c2bb909027a18f28fc7e8c3c2f531f71a9de9c27eab2a4112ac2d8f1f67d',
+    'hero1': '5b1ffb96225b2f1bba76c2afb0641dba2e87dbaf2e586f46d9b842eb7f7c9ad9',
+    'hero2': '209032295e92dc8260b137994ccacdf025885d825df53d0d29e0d8e21f1bbbee',
+}
 
 
 def _app_card_chunk():
@@ -106,6 +120,8 @@ def _run_cards():
         'card0': FIXTURE['cards'][0],
         'card1': FIXTURE['cards'][1],
         'card2': FIXTURE['cards'][2],
+        'v2_card0': FIXTURE_V2['cards'][0],
+        'v2_card2': FIXTURE_V2['cards'][2],
         'many_hero': {
             **FIXTURE['cards'][0],
             'hero': [
@@ -1213,6 +1229,471 @@ def scenario_fix2_hash_navigation_into_running_page():
           f"single Back after closing must reach prior entry, never a duplicate /app: {hn}")
 
 
+V2_PROBE = r"""
+const v1 = %(v1)s;
+const v2 = %(v2)s;
+
+function v1WithNullV2Fields(view) {
+  const copy = JSON.parse(JSON.stringify(view));
+  copy.search_footers = [];
+  for (const opt of copy.options || []) {
+    if (opt.total) opt.total.source = null;
+    for (const item of opt.items || []) {
+      if (item.price) item.price.source = null;
+      for (const f of item.facts || []) f.source = null;
+      item.checked = null;
+      item.missing = [];
+      item.check_note = null;
+    }
+  }
+  return copy;
+}
+
+const eurTotalView = JSON.parse(JSON.stringify(v2.views.options));
+eurTotalView.options = [eurTotalView.options[1]];
+eurTotalView.options[0].total = { amount: 95.5, currency: 'EUR', source: 'search' };
+
+const fallbackPlaceholderView = JSON.parse(JSON.stringify(v2.views.options));
+fallbackPlaceholderView.options = [{
+  id: 'fb1',
+  title: 'Fallback test',
+  note: null,
+  round: 0,
+  total: null,
+  items: [
+    { id: 'fb_title', slot_id: 's0', title: 'velvet dress', url: 'https://demo.invalid/1', store: '', image: null, price: null, facts: [], checked: 'search', missing: [], check_note: null },
+    { id: 'fb_icon', slot_id: 's1', title: '123 ---', url: 'https://demo.invalid/2', store: '   ', image: null, price: null, facts: [], checked: 'search', missing: [], check_note: null },
+  ],
+}];
+
+const hostileFooterView = JSON.parse(JSON.stringify(v2.views.options));
+hostileFooterView.search_footers = [
+  '"><script>alert(1)</script><div onclick="alert(2)">hi</div>',
+];
+
+const phoneEdgeView = JSON.parse(JSON.stringify(v2.views.contact));
+phoneEdgeView.options = [{
+  id: 'pe1',
+  title: 'Phone edge cases',
+  note: null,
+  round: 0,
+  total: null,
+  items: [
+    {
+      id: 'p_plus', slot_id: 's0', title: 'Plus Phone', url: 'https://demo.invalid/p1', store: 'Plus Co',
+      image: null, price: null, checked: 'page', missing: [], check_note: null,
+      facts: [{ label: 'Phone', value: '+1 (555) 010-0199', source: 'page' }],
+    },
+    {
+      id: 'p_midplus', slot_id: 's0', title: 'Dirty Phone', url: 'https://demo.invalid/p2', store: 'Dirty Co',
+      image: null, price: null, checked: 'page', missing: [], check_note: null,
+      facts: [{ label: 'Phone', value: '555+010-0199" onclick=x', source: 'page' }],
+    },
+    {
+      id: 'p_nullsrc', slot_id: 's0', title: 'V1 Phone', url: 'https://demo.invalid/p3', store: 'Old Co',
+      image: null, price: null, checked: null, missing: [], check_note: null,
+      facts: [{ label: 'Phone', value: '(555) 010-0100', source: null }],
+    },
+  ],
+}];
+
+const compareExtraView = JSON.parse(JSON.stringify(v2.views.compare));
+compareExtraView.options[0].items[0].facts.push({ label: 'Phone', value: '+1 (555) 010-0141', source: 'page' });
+compareExtraView.options[1].items[0].facts.push({ label: 'Phone', value: '(555) 010-0142', source: 'search' });
+// option 2 has neither Phone fact nor 'Phone' in missing -> should stay em-dash
+
+const out = {
+  optionsHtml: boardSheetHtml(v2.views.options),
+  compareHtml: boardSheetHtml(v2.views.compare),
+  contactHtml: boardSheetHtml(v2.views.contact),
+  listHtml: boardSheetHtml(v2.views.list),
+  eurTotalHtml: boardSheetHtml(eurTotalView),
+  fallbackPlaceholderHtml: boardSheetHtml(fallbackPlaceholderView),
+  hostileFooterHtml: boardSheetHtml(hostileFooterView),
+  phoneEdgeHtml: boardSheetHtml(phoneEdgeView),
+  compareExtraHtml: boardSheetHtml(compareExtraView),
+  v1NullOptionsHtml: boardSheetHtml(v1WithNullV2Fields(v1.views.options)),
+  v1NullCompareHtml: boardSheetHtml(v1WithNullV2Fields(v1.views.compare)),
+  v1NullListHtml: boardSheetHtml(v1WithNullV2Fields(v1.views.list)),
+};
+console.log(JSON.stringify(out));
+"""
+
+V2_JSDOM_INSPECT = r"""
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+const [,, inputPath] = process.argv;
+const inputs = JSON.parse(fs.readFileSync(inputPath, 'utf8'));
+const out = {};
+for (const [key, html] of Object.entries(inputs)) {
+  const dom = new JSDOM('<!doctype html><body>' + html + '</body>');
+  const doc = dom.window.document;
+  const inlineHandlers = [];
+  for (const el of Array.from(doc.querySelectorAll('*'))) {
+    for (const attr of Array.from(el.attributes)) {
+      if (/^on/i.test(attr.name)) inlineHandlers.push(el.tagName + ':' + attr.name);
+    }
+  }
+  const items = Array.from(doc.querySelectorAll('[data-board-item-id]')).map(el => ({
+    id: el.getAttribute('data-board-item-id'),
+    text: el.textContent,
+    priceText: el.querySelector('.chf-board-item-price') ? el.querySelector('.chf-board-item-price').textContent : null,
+    priceIsSearch: !!(el.querySelector('.chf-board-item-price') && el.querySelector('.chf-board-item-price').classList.contains('is-search')),
+    facts: Array.from(el.querySelectorAll('.chf-board-fact')).map(f => ({
+      text: f.textContent,
+      isSearch: f.classList.contains('is-search'),
+      label: f.querySelector('.chf-board-fact-k') ? f.querySelector('.chf-board-fact-k').textContent : null,
+      value: f.querySelector('.chf-board-fact-v') ? f.querySelector('.chf-board-fact-v').textContent : null,
+      srcText: f.querySelector('.chf-board-src') ? f.querySelector('.chf-board-src').textContent : null,
+      telLinks: Array.from(f.querySelectorAll('a[href^="tel:"]')).map(a => ({
+        href: a.getAttribute('href'),
+        text: a.textContent,
+      })),
+    })),
+    missingText: el.querySelector('[data-board-missing]') ? el.querySelector('[data-board-missing]').textContent : null,
+    checkNoteText: el.querySelector('[data-board-check-note]') ? el.querySelector('[data-board-check-note]').textContent : null,
+    placeholderInitial: el.querySelector('.chf-board-placeholder-initial') ? el.querySelector('.chf-board-placeholder-initial').textContent : null,
+    placeholderHasSvg: !!el.querySelector('.chf-board-placeholder-icon'),
+  }));
+  const screens = Array.from(doc.querySelectorAll('[data-board-screen]')).map(s => ({
+    optionId: s.getAttribute('data-option-id'),
+    totalText: s.querySelector('[data-board-total]') ? s.querySelector('[data-board-total]').textContent.trim() : null,
+    heroInitials: Array.from(s.querySelectorAll('.chf-board-hero .chf-board-placeholder-initial')).map(x => x.textContent),
+    heroSvgs: s.querySelectorAll('.chf-board-hero .chf-board-placeholder-icon').length,
+    text: s.textContent,
+  }));
+  const iframes = Array.from(doc.querySelectorAll('iframe')).map(f => ({
+    sandbox: f.getAttribute('sandbox'),
+    srcdoc: f.getAttribute('srcdoc'),
+    dataFooter: f.getAttribute('data-board-search-footer'),
+  }));
+  const tableRows = Array.from(doc.querySelectorAll('table tbody tr, table tfoot tr')).map(tr => ({
+    section: tr.parentElement ? tr.parentElement.tagName.toLowerCase() : '',
+    label: tr.querySelector('th') ? tr.querySelector('th').textContent.trim() : '',
+    cells: Array.from(tr.querySelectorAll('td')).map(td => ({
+      text: td.textContent.trim(),
+      isSearch: td.classList.contains('is-search'),
+      isMissing: td.classList.contains('chf-board-cmp-missing'),
+      telLinks: Array.from(td.querySelectorAll('a[href^="tel:"]')).map(a => ({
+        href: a.getAttribute('href'),
+        text: a.textContent,
+      })),
+    })),
+  }));
+  const tableHeaderInitials = Array.from(doc.querySelectorAll('table thead th')).map(th =>
+    th.querySelector('.chf-board-placeholder-initial') ? th.querySelector('.chf-board-placeholder-initial').textContent : null
+  );
+  out[key] = {
+    text: doc.body.textContent,
+    scripts: doc.querySelectorAll('script').length,
+    inlineHandlers,
+    items,
+    screens,
+    iframes,
+    hasFooterWrap: !!doc.querySelector('[data-board-search-footers]'),
+    tableRows,
+    tableHeaderInitials,
+  };
+}
+console.log(JSON.stringify(out));
+"""
+
+_V2_CACHE = {}
+
+
+def _run_v2():
+    if 'v' in _V2_CACHE:
+        return _V2_CACHE['v']
+    src = pure_source('board_sheet.js', PURE_WANTED)
+    script = src + '\n' + (V2_PROBE % {'v1': json.dumps(FIXTURE), 'v2': json.dumps(FIXTURE_V2)})
+    raw = run_node(script)
+    if raw is None:
+        _V2_CACHE['v'] = None
+        return None
+    node = shutil.which('node')
+    inp = os.path.join(SCRATCH, 'v2_inspect_in.json')
+    js = os.path.join(SCRATCH, 'v2_inspect.js')
+    with open(inp, 'w', encoding='utf-8') as f:
+        json.dump(raw, f)
+    with open(js, 'w', encoding='utf-8') as f:
+        f.write(V2_JSDOM_INSPECT)
+    proc = subprocess.run([node, js, inp], capture_output=True, text=True,
+                          encoding='utf-8', errors='replace', cwd=SCRATCH, timeout=60)
+    check(proc.returncode == 0, f"v2 jsdom inspect failed:\n{proc.stderr[-1500:]}")
+    _V2_CACHE['v'] = {'raw': raw, 'dom': json.loads(proc.stdout.strip().splitlines()[-1])}
+    return _V2_CACHE['v']
+
+
+def _item_by_id(dom_entry, item_id):
+    for it in dom_entry['items']:
+        if it['id'] == item_id:
+            return it
+    raise AssertionError(f"item {item_id} not found in {[i['id'] for i in dom_entry['items']]}")
+
+
+def scenario_v2_search_tag_and_missing_line():
+    v2 = _run_v2()
+    if v2 is None:
+        return
+    opt = v2['dom']['optionsHtml']
+    # Option 1: page facts/prices carry no search class or suffix; i2 has missing=['Ships']
+    i1 = _item_by_id(opt, 'i1')
+    check(not i1['priceIsSearch'] and i1['priceText'] == '$79', f"page price must stay plain: {i1}")
+    check(all(not f['isSearch'] and f['srcText'] is None for f in i1['facts']), f"page facts must stay plain: {i1['facts']}")
+    check(i1['missingText'] is None and i1['checkNoteText'] is None, f"complete page item has no notes: {i1}")
+
+    i2 = _item_by_id(opt, 'i2')
+    check(i2['missingText'] == "Couldn't find: Ships.", f"i2 missing line wrong: {i2['missingText']!r}")
+    check(i2['checkNoteText'] is None, f"page-checked i2 has no check note: {i2['checkNoteText']!r}")
+
+    # Option 2: i5 mixes page and search facts; i7 is search-only
+    i5 = _item_by_id(opt, 'i5')
+    check(len(i5['facts']) == 2, f"i5 facts: {i5['facts']}")
+    check(not i5['facts'][0]['isSearch'] and i5['facts'][0]['srcText'] is None, f"i5 page fact: {i5['facts'][0]}")
+    check(i5['facts'][1]['isSearch'] and i5['facts'][1]['srcText'] == ' \u00b7 from search',
+          f"i5 search fact must have is-search and suffix: {i5['facts'][1]}")
+
+    i7 = _item_by_id(opt, 'i7')
+    check(i7['priceIsSearch'] and i7['priceText'] == '$34 \u00b7 from search', f"i7 search price wrong: {i7}")
+    check(len(i7['facts']) == 1 and i7['facts'][0]['isSearch'] and i7['facts'][0]['srcText'] == ' \u00b7 from search',
+          f"i7 search fact wrong: {i7['facts']}")
+    check(i7['missingText'] == "Couldn't find: Ships.", f"i7 missing line wrong: {i7['missingText']!r}")
+
+    # Option 3: multi-item missing preserves label casing verbatim
+    i9 = _item_by_id(opt, 'i9')
+    check(i9['missingText'] == "Couldn't find: Price, Ships.", f"i9 missing line wrong: {i9['missingText']!r}")
+
+    # List layout also draws search price, missing line and check note
+    lst = v2['dom']['listHtml']
+    li2 = _item_by_id(lst, 'i2')
+    check(li2['missingText'] == "Couldn't find: Price.", f"list i2 missing wrong: {li2['missingText']!r}")
+    li3 = _item_by_id(lst, 'i3')
+    check(li3['priceIsSearch'] and li3['priceText'] == '$8.50 \u00b7 from search', f"list i3 search price wrong: {li3}")
+    check(li3['checkNoteText'] == "Couldn't open the page (that store blocks automated readers). Shown from search.",
+          f"list i3 check note wrong: {li3['checkNoteText']!r}")
+
+    # Board card renders v2 summary_line ("from about") and empty hero cleanly
+    cards = _run_cards()
+    if cards is not None:
+        vc0 = cards['v2_card0']
+        check('error' not in vc0 and '3 looks \u00b7 from about $118' in vc0['text'], f"v2 card 0 wrong: {vc0}")
+        vc2 = cards['v2_card2']
+        check('error' not in vc2 and '3 plumbers' in vc2['text'] and vc2['imgs'] == [] and len(vc2['openBtns']) == 1,
+              f"v2 card 2 (empty hero) wrong: {vc2}")
+
+
+def scenario_v2_open_page_note_and_placeholder_initial():
+    v2 = _run_v2()
+    if v2 is None:
+        return
+    opt = v2['dom']['optionsHtml']
+    i7 = _item_by_id(opt, 'i7')
+    want_note = "Couldn't open the page (that store blocks automated readers). Shown from search."
+    check(i7['checkNoteText'] == want_note, f"i7 check_note must render verbatim: {i7['checkNoteText']!r}")
+    check(i7['placeholderInitial'] == 'B' and not i7['placeholderHasSvg'],
+          f"Big Demo Store placeholder must show initial 'B': {i7}")
+    check('B' in opt['screens'][1]['heroInitials'],
+          f"Option 2 hero placeholder must show store initial 'B': {opt['screens'][1]}")
+
+    i9 = _item_by_id(opt, 'i9')
+    check(i9['checkNoteText'] == 'Not checked in time. Shown from search.',
+          f"i9 check_note verbatim: {i9['checkNoteText']!r}")
+    check(i9['placeholderInitial'] == 'D', f"Demo Hosiery placeholder initial 'D': {i9}")
+
+    fb = v2['dom']['fallbackPlaceholderHtml']
+    fb_title = _item_by_id(fb, 'fb_title')
+    check(fb_title['placeholderInitial'] == 'V' and not fb_title['placeholderHasSvg'],
+          f"empty store falls back to uppercase title initial 'V': {fb_title}")
+    fb_icon = _item_by_id(fb, 'fb_icon')
+    check(fb_icon['placeholderInitial'] is None and fb_icon['placeholderHasSvg'],
+          f"non-letter store and title fall back to SVG icon: {fb_icon}")
+
+
+def scenario_v2_total_about():
+    v2 = _run_v2()
+    if v2 is None:
+        return
+    screens = v2['dom']['optionsHtml']['screens']
+    check(screens[0]['totalText'] == '$124', f"page total must stay plain '$124': {screens[0]['totalText']!r}")
+    check(screens[1]['totalText'] == 'about $118', f"search total must read 'about $118': {screens[1]['totalText']!r}")
+    check(screens[2]['totalText'] is None and 'null' not in screens[2]['text'].lower(),
+          f"null total must stay absent: {screens[2]['totalText']!r}")
+    eur = v2['dom']['eurTotalHtml']['screens'][0]
+    check(eur['totalText'] == 'about 95.50 EUR', f"non-USD search total wrong: {eur['totalText']!r}")
+
+
+def scenario_v2_footer_iframe_sandboxed():
+    v2 = _run_v2()
+    if v2 is None:
+        return
+    opt = v2['dom']['optionsHtml']
+    check(opt['hasFooterWrap'] and len(opt['iframes']) == 1, f"expected 1 search footer iframe: {opt['iframes']}")
+    fr = opt['iframes'][0]
+    tokens = (fr['sandbox'] or '').split()
+    check('allow-popups' in tokens, f"footer iframe sandbox must include allow-popups: {fr['sandbox']!r}")
+    check('allow-scripts' not in tokens and 'allow-same-origin' not in tokens,
+          f"footer iframe sandbox must never allow scripts or same-origin: {fr['sandbox']!r}")
+    check(fr['srcdoc'] == FIXTURE_V2['views']['options']['search_footers'][0],
+          f"footer srcdoc must match search_footers[0] verbatim")
+    check(opt['scripts'] == 0 and not opt['inlineHandlers'],
+          f"footer must not inject scripts or inline handlers into outer DOM")
+
+    for empty_key in ('compareHtml', 'contactHtml', 'listHtml'):
+        d = v2['dom'][empty_key]
+        check(not d['iframes'] and not d['hasFooterWrap'], f"{empty_key} with empty search_footers must emit no iframe")
+
+    hostile = v2['dom']['hostileFooterHtml']
+    check(hostile['scripts'] == 0 and not hostile['inlineHandlers'],
+          f"hostile footer escaped srcdoc boundary: scripts={hostile['scripts']} handlers={hostile['inlineHandlers']}")
+    check(len(hostile['iframes']) == 1 and hostile['iframes'][0]['sandbox'] == 'allow-popups',
+          f"hostile footer must stay sandboxed: {hostile['iframes']}")
+    check('<script>alert(1)</script>' in (hostile['iframes'][0]['srcdoc'] or ''),
+          "hostile footer string stays inside srcdoc attribute")
+
+
+def scenario_v2_hostile_fact_and_note_render_as_text():
+    v2 = _run_v2()
+    if v2 is None:
+        return
+    opt = v2['dom']['optionsHtml']
+    raw = v2['raw']['optionsHtml']
+    check(opt['scripts'] == 0, f"no <script> elements allowed in v2 sheet: {opt['scripts']}")
+    check(not opt['inlineHandlers'], f"no inline handlers allowed in v2 sheet: {opt['inlineHandlers']}")
+    i8 = _item_by_id(opt, 'i8')
+    check(i8['facts'][0]['value'] == '"<script>x</script> it\'s',
+          f"hostile fact value must render as literal text: {i8['facts']}")
+    i10 = _item_by_id(opt, 'i10')
+    check(i10['checkNoteText'] == 'Couldn\'t open the page (<img src=x onerror=alert(1)> it\'s "odd"). Shown from search.',
+          f"hostile check_note must render as literal text: {i10['checkNoteText']!r}")
+    check('&#39;' in raw, "single quotes must be escaped in v2 sheet HTML")
+
+
+def scenario_v2_compare_missing_cell():
+    v2 = _run_v2()
+    if v2 is None:
+        return
+    cmp_ = v2['dom']['compareHtml']
+    tbody_rows = [r for r in cmp_['tableRows'] if r['section'] == 'tbody']
+    rows = {r['label']: r['cells'] for r in tbody_rows}
+    # Top Price row (from item.price): Lakeside $310 (page), Maker $395 (page), Nature $340 · from search (search)
+    price_cells = tbody_rows[0]['cells']
+    check(tbody_rows[0]['label'] == 'Price', f"first tbody row must be Price: {tbody_rows[0]}")
+    check(price_cells[0]['text'] == '$310' and not price_cells[0]['isSearch'], f"Lakeside price: {price_cells[0]}")
+    check(price_cells[2]['text'] == '$340 \u00b7 from search' and price_cells[2]['isSearch'],
+          f"Nature price search tag: {price_cells[2]}")
+    # Fact Price row ($310/wk, $395/wk, $340/wk · from search)
+    fact_price_cells = rows['Price']
+    check(fact_price_cells[0]['text'] == '$310/wk' and not fact_price_cells[0]['isSearch'],
+          f"Lakeside Price fact: {fact_price_cells[0]}")
+    check(fact_price_cells[2]['text'] == '$340/wk \u00b7 from search' and fact_price_cells[2]['isSearch'],
+          f"Nature Price fact search tag: {fact_price_cells[2]}")
+    # Fact rows: Ages & Hours missing cells read "not found", search cells have is-search + suffix
+    ages = rows['Ages']
+    check(ages[0]['text'] == '6 to 12' and not ages[0]['isSearch'] and not ages[0]['isMissing'], f"Lakeside ages: {ages[0]}")
+    check(ages[2]['text'] == 'not found' and ages[2]['isMissing'], f"Nature missing Ages cell must read 'not found': {ages[2]}")
+    hours = rows['Hours']
+    check(hours[0]['text'] == '9:00 to 3:00', f"Lakeside hours: {hours[0]}")
+    check(hours[1]['text'] == 'not found' and hours[1]['isMissing'], f"Maker missing Hours cell must read 'not found': {hours[1]}")
+    check(hours[2]['text'] == 'not found' and hours[2]['isMissing'], f"Nature missing Hours cell must read 'not found': {hours[2]}")
+    dates = rows['Dates']
+    check(not dates[0]['isSearch'] and dates[2]['isSearch'] and dates[2]['text'] == 'Jul 13 to 17 \u00b7 from search',
+          f"Nature search Dates cell wrong: {dates}")
+    # Column header placeholder initial for Nature Explorers (Demo Reviews -> D)
+    check(cmp_['tableHeaderInitials'][3] == 'D', f"Compare search-only thumb initial 'D': {cmp_['tableHeaderInitials']}")
+    # Column footer carries missing line & check note
+    foot_rows = [r for r in cmp_['tableRows'] if r['section'] == 'tfoot']
+    check(len(foot_rows) == 1, f"expected compare footer row for missing/check notes: {foot_rows}")
+    check("Couldn't find: Hours." in foot_rows[0]['cells'][1]['text'], f"Maker footer: {foot_rows[0]['cells'][1]}")
+    check("Couldn't find: Ages, Hours." in foot_rows[0]['cells'][2]['text']
+          and "Couldn't open the page (that store blocks automated readers). Shown from search." in foot_rows[0]['cells'][2]['text'],
+          f"Nature footer: {foot_rows[0]['cells'][2]}")
+    # Absent cell NOT listed in missing still renders em-dash (and compare phone follows page-only tel: rule)
+    extra_rows = {r['label']: r['cells'] for r in v2['dom']['compareExtraHtml']['tableRows'] if r['section'] == 'tbody'}
+    phone_cells = extra_rows['Phone']
+    check(phone_cells[0]['telLinks'] == [{'href': 'tel:+15550100141', 'text': '+1 (555) 010-0141'}],
+          f"compare page Phone must be tel: link: {phone_cells[0]}")
+    check(not phone_cells[1]['telLinks'] and phone_cells[1]['isSearch'] and 'from search' in phone_cells[1]['text'],
+          f"compare search Phone must be plain text with suffix: {phone_cells[1]}")
+    check(phone_cells[2]['text'] == '\u2014' and not phone_cells[2]['isMissing'],
+          f"compare absent non-missing cell stays em-dash: {phone_cells[2]}")
+
+
+def scenario_v2_phone_tel_only_from_page():
+    v2 = _run_v2()
+    if v2 is None:
+        return
+    contact = v2['dom']['contactHtml']
+    # i1: page phone -> tel: link
+    i1 = _item_by_id(contact, 'i1')
+    p1 = [f for f in i1['facts'] if f['label'] == 'Phone'][0]
+    check(not p1['isSearch'] and p1['srcText'] is None, f"page phone has no search tag: {p1}")
+    check(p1['telLinks'] == [{'href': 'tel:5550100141', 'text': '(555) 010-0141'}],
+          f"page phone must be tel: link with digits only: {p1}")
+    # i2, i3: search phone -> plain text with search suffix, NO tel: link
+    for iid, num in (('i2', '(555) 010-0142'), ('i3', '(555) 010-0143')):
+        it = _item_by_id(contact, iid)
+        pf = [f for f in it['facts'] if f['label'] == 'Phone'][0]
+        check(pf['telLinks'] == [], f"search phone {iid} must NOT be a tel: link: {pf}")
+        check(pf['isSearch'] and pf['srcText'] == ' \u00b7 from search' and pf['value'] == num,
+              f"search phone {iid} must render as plain text with suffix: {pf}")
+
+    # Edge cases: leading '+', embedded '+', hostile chars, null source
+    edge = v2['dom']['phoneEdgeHtml']
+    check(edge['scripts'] == 0 and not edge['inlineHandlers'], f"phone edge cases leaked handlers: {edge}")
+    p_plus = _item_by_id(edge, 'p_plus')['facts'][0]
+    check(p_plus['telLinks'] == [{'href': 'tel:+15550100199', 'text': '+1 (555) 010-0199'}],
+          f"leading '+' preserved in tel href: {p_plus}")
+    p_mid = _item_by_id(edge, 'p_midplus')['facts'][0]
+    check(p_mid['telLinks'] == [{'href': 'tel:5550100199', 'text': '555+010-0199" onclick=x'}],
+          f"only leading '+' and digits allowed in tel href: {p_mid}")
+    p_null = _item_by_id(edge, 'p_nullsrc')['facts'][0]
+    check(p_null['telLinks'] == [] and not p_null['isSearch'],
+          f"slice-1 phone with source=null must not link: {p_null}")
+
+
+def scenario_v1_fixture_renders_as_before():
+    pure = _run_pure()
+    v2 = _run_v2()
+    if pure is None or v2 is None:
+        return
+    for key, want_sha in V1_RENDER_SHA256.items():
+        got_sha = hashlib.sha256(pure[key].encode('utf-8')).hexdigest()
+        check(got_sha == want_sha,
+              f"v1 {key} drifted from slice-1 byte-for-byte render: got {got_sha}, want {want_sha}")
+    # Also verify v1 views carrying explicit null/empty v2 keys (boards.view() output for stored v1 boards)
+    for v1_key, null_key in (
+        ('optionsHtml', 'v1NullOptionsHtml'),
+        ('compareHtml', 'v1NullCompareHtml'),
+        ('listHtml', 'v1NullListHtml'),
+    ):
+        check(v2['raw'][null_key] == pure[v1_key],
+              f"stored v1 view ({null_key}) must render byte-for-byte identically to slice-1 {v1_key}")
+
+
+def scenario_v2_copy_matches_contract_constants():
+    v2 = _run_v2()
+    if v2 is None:
+        return
+    opt_text = v2['dom']['optionsHtml']['text']
+    cmp_text = v2['dom']['compareHtml']['text']
+    contact = v2['dom']['contactHtml']
+    # Hold rendered output to every Python copy constant in services/boards_contract.py
+    check(f'5 to 12{C.SEPARATOR}{C.FROM_SEARCH}' in opt_text,
+          f"search fact must use contract SEPARATOR + FROM_SEARCH ({C.SEPARATOR!r}, {C.FROM_SEARCH!r})")
+    check(f'$34{C.SEPARATOR}{C.FROM_SEARCH}' in opt_text,
+          "search price must use contract SEPARATOR + FROM_SEARCH")
+    check(f'{C.ABOUT_WORD} $118' in opt_text,
+          f"search total must use contract ABOUT_WORD ({C.ABOUT_WORD!r})")
+    check(f'{C.MISSING_PREFIX}Ships.' in opt_text and f'{C.MISSING_PREFIX}Price, Ships.' in opt_text,
+          f"missing line must use contract MISSING_PREFIX ({C.MISSING_PREFIX!r})")
+    check(C.NOT_FOUND in cmp_text,
+          f"compare missing cell must use contract NOT_FOUND ({C.NOT_FOUND!r})")
+    i1 = _item_by_id(contact, 'i1')
+    phone_facts = [f for f in i1['facts'] if f['label'] == C.PHONE_LABEL]
+    check(len(phone_facts) == 1 and len(phone_facts[0]['telLinks']) == 1,
+          f"page fact labeled contract PHONE_LABEL ({C.PHONE_LABEL!r}) must render as tel: link")
+
+
 SCENARIOS = [
     scenario_card_renders,
     scenario_card_hostile_strings,
@@ -1231,6 +1712,15 @@ SCENARIOS = [
     scenario_fix2_stale_board_state_after_reload,
     scenario_fix2_fast_reopen_survives_late_popstate,
     scenario_fix2_hash_navigation_into_running_page,
+    scenario_v2_search_tag_and_missing_line,
+    scenario_v2_open_page_note_and_placeholder_initial,
+    scenario_v2_total_about,
+    scenario_v2_footer_iframe_sandboxed,
+    scenario_v2_hostile_fact_and_note_render_as_text,
+    scenario_v2_compare_missing_cell,
+    scenario_v2_phone_tel_only_from_page,
+    scenario_v1_fixture_renders_as_before,
+    scenario_v2_copy_matches_contract_constants,
 ]
 
 if __name__ == '__main__':
