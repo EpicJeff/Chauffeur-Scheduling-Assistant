@@ -203,6 +203,7 @@ def _system_prompt(now: datetime.datetime, settings: dict = None, mission: dict 
         "compare: a few things judged on the same attributes, as a table with an item per column. "
         "list: things to gather or do, not to choose among, as a checklist. "
         "A running work stage may end with present in place of stage_done; omit stage_id for a mission final action.\n"
+        "A board belongs to the whole mission: a later present adds its options to the same board.\n"
         "Prefer finishing with a small set of strong proposals over endless "
         "research.\n"
         "For a goal needing a plan, interview first (at most two rounds of five), record answers on the mission, then propose stages for approval. "
@@ -532,10 +533,12 @@ def _done_card(mission: dict) -> dict:
                 result = row.get('result') or {}
                 drafts.append({'to': result.get('to', (row.get('args') or {}).get('to')),
                                'words': result.get('words', (row.get('args') or {}).get('words'))})
+    board_ids = dict.fromkeys((s.get('result_json') or {}).get('board_id')
+                             for s in storage.get_mission_steps(mission['id']) if s.get('name') == 'present')
+    board_ids = dict.fromkeys(bid if boards.get(bid) else mission.get('board_id') for bid in board_ids if bid)
     return {'kind': 'mission_done', 'mission_id': mission['id'],
             'boards': [{'board_id': b['id'], 'project_id': b['project_id'], 'title': b['title']}
-                       for s in storage.get_mission_steps(mission['id'])
-                       if s.get('name') == 'present' and (b := boards.get((s.get('result_json') or {}).get('board_id')))],
+                       for bid in board_ids if bid and (b := boards.get(bid))],
             'summary': mission.get('summary') or '', 'drafts': drafts,
             'open': checks + ([str(g['label']) for g in occasions.gap_report(sid).get('gaps', [])]
                               if kind == 'occasion' else [])}
@@ -589,23 +592,46 @@ def _dm_person(mission: dict, text: str, card=None) -> None:
             return bool(card and card.get('ask') == 'program_choice' and any(
                 planned.may_answer_program_choice(mission, (o.get('payload') or {}).get('choice_id'), member)
                 for o in card.get('options') or []))
+        from services import boards
+        delivered_board = boards.get(card.get('board_id')) if card and card.get('kind') == 'board' else None
+        def sees_board(member):
+            return bool(delivered_board and boards.can_see(delivered_board,member))
         from services import planned
-        if who and owns_choice(who) and not any(m and m['id'] == who['id'] for m in people):
+        if who and (owns_choice(who) or sees_board(who)) and not any(m and m['id'] == who['id'] for m in people):
             people.append(who)
+        requester = storage.get_member(mission.get('board_requester_id')) if mission.get('board_requester_id') else None
+        if requester and sees_board(requester) and not any(m and m['id']==requester['id'] for m in people):
+            people.append(requester)
         people = [m for m in people if m and access._active(m)
-                  and (access.record_visible('mission', mission, m) or owns_choice(m))]
+                  and (access.record_visible('mission', mission, m) or owns_choice(m) or sees_board(m))]
         for m in people:
             from services import planned
             keeper = planned.is_keeper(mission, m)
             choice_card = owns_choice(m)
-            recipient_card = None if keeper and not choice_card else card
+            board_only = sees_board(m) and not access.record_visible('mission',mission,m)
+            recipient_card = None if keeper and not choice_card and not board_only else card
             if recipient_card and recipient_card.get('project'):
                 project = recipient_card['project']
                 project = storage.get_project(project.get('id')) or project
                 if not access.project_visible(project, m):
                     recipient_card = None
             body = 'Argyle needs a parent to look at your mission.' if keeper and not choice_card else text
-            message = _post(storage.get_or_create_dm(argyle['id'], m['id']), argyle, body, card=recipient_card)
+            if board_only: body = boards.spoken(delivered_board)
+            with storage.db_lock:
+                channel = storage.get_or_create_dm(argyle['id'], m['id'])
+                carries_board = card and (card.get('kind') == 'board' or card.get('boards'))
+                if carries_board and not boards.card_readable(card,channel['id']):
+                    body = 'Your mission is done.' if mission.get('status') == 'done' else 'Your mission has an update.'
+                    recipient_card = None
+                message = _post(channel, argyle, body, card=recipient_card)
+                if recipient_card and message and message.get('id'):
+                    ids = ([recipient_card['board_id']] if recipient_card.get('kind') == 'board' else
+                           [line['board_id'] for line in recipient_card.get('boards') or []])
+                    for bid in dict.fromkeys(ids):
+                        board = boards.get(bid)
+                        if board:
+                            ref = dict(id=message['id'],kind=recipient_card['kind'],note=recipient_card.get('note'))
+                            boards.update(board['id'],board['version'],lambda b:b.setdefault('card_messages',[]).append(ref))
             if recipient_card and card.get('ask_id') and message and message.get('id'):
                 with storage.db_lock:
                     asked = next(s for s in storage.get_mission_steps(mission['id']) if s['id'] == card['ask_id'])
@@ -1497,6 +1523,7 @@ def _board_count_summary(summary, mission):
         bid = (step.get('result_json') or {}).get('board_id') if step.get('name') == 'present' else None
         if bid and bid not in seen and (board := boards.get(bid)):
             seen.add(bid)
+            summary = boards.drop_wrong_counts(summary, board)
             if line := boards.count_line(board):
                 lines.append(line)
     return ' '.join([summary] + lines)
@@ -1886,51 +1913,75 @@ def _apply_planner_action(mission, res, settings, action, stage_id):
         return row
 
     if action == 'present':
-        from services import boards
-        mission = storage.get_mission(mid)
-        work = planned.running_work(mission)
-        plan = mission.get('plan')
-        if plan and not work and any(s.get('state') in ('proposed', 'running')
-                or (s.get('kind') == 'work' and s.get('state') == 'pending') for s in plan.get('stages', [])):
-            storage.add_mission_step(mid, {'kind': 'note', 'name': 'refused',
-                'result_json': {'note': 'Finish the open stages before finishing the plan.'}})
-            return storage.get_mission(mid)
-        fields, note = boards.build_from_present(res, mission)
-        present_stage_id = work['id'] if work else None
-        if note:
-            steps = storage.get_mission_steps(mid)
-            boundary = max((i for i, s in enumerate(steps) if s.get('name') == 'present'
-                and (s.get('result_json') or {}).get('stage_id') == present_stage_id), default=-1)
-            failed_before = sum(s.get('name') == 'present_refused'
-                and (s.get('result_json') or {}).get('stage_id') == present_stage_id for s in steps[boundary + 1:])
-            storage.add_mission_step(mid, {'kind': 'note', 'name': 'present_refused',
-                'result_json': {'note': note, 'stage_id': present_stage_id, 'present': _compact(res, 4000)}})
-            if failed_before < 2:
+        with storage.db_lock:
+            from services import boards
+            mission = storage.get_mission(mid)
+            work = planned.running_work(mission)
+            plan = mission.get('plan')
+            if plan and not work and any(s.get('state') in ('proposed', 'running')
+                    or (s.get('kind') == 'work' and s.get('state') == 'pending') for s in plan.get('stages', [])):
+                storage.add_mission_step(mid, {'kind': 'note', 'name': 'refused',
+                    'result_json': {'note': 'Finish the open stages before finishing the plan.'}})
                 return storage.get_mission(mid)
+            existing = boards.get(mission.get('board_id')) if mission.get('board_id') else None
+            if not mission.get('board_id') and mission.get('project_id'):
+                existing = next((b for b in boards.for_project(mission['project_id'])
+                                 if b.get('rounds') and b['rounds'][0].get('mission_id') == mid),None)
+                if existing:
+                    storage.update_mission(mid,{'board_id':existing['id']})
+                    mission = storage.get_mission(mid)
+            fields, note = boards.build_from_present(res, mission, existing)
+            present_stage_id = work['id'] if work else None
+            if note:
+                steps = storage.get_mission_steps(mid)
+                boundary = max((i for i, s in enumerate(steps) if s.get('name') == 'present'
+                    and (s.get('result_json') or {}).get('stage_id') == present_stage_id), default=-1)
+                failed_before = sum(s.get('name') == 'present_refused'
+                    and (s.get('result_json') or {}).get('stage_id') == present_stage_id for s in steps[boundary + 1:])
+                storage.add_mission_step(mid, {'kind': 'note', 'name': 'present_refused',
+                    'result_json': {'note': note, 'stage_id': present_stage_id, 'present': _compact(res, 4000)}})
+                if failed_before < 2:
+                    return storage.get_mission(mid)
+                if work:
+                    result = planned.finish_work(mid, {**res, 'stage_id': work['id']})
+                    storage.add_mission_step(mid, {'kind': 'note', 'name': 'stage_done' if result.get('status') == 'success' else 'refused',
+                        'result_json': {'note': result.get('message')}})
+                    return storage.get_mission(mid)
+                storage.add_mission_step(mid, {'kind': 'llm', 'name': 'finish', 'result_json': res})
+                if plan: plan['state'] = 'done'
+                _close(mid, 'done', summary=(res.get('summary') or '').strip(), **({'plan': plan} if plan else {}))
+                return _finish_tail(mission, res)
+            board = existing or boards.create(fields)
+            summary_board = {**board, 'options': board['options'] + fields['options']} if existing else board
+            res = {**res, 'summary': boards.drop_wrong_counts((res.get('summary') or '').strip(), summary_board)}
             if work:
-                result = planned.finish_work(mid, {**res, 'stage_id': work['id']})
-                storage.add_mission_step(mid, {'kind': 'note', 'name': 'stage_done' if result.get('status') == 'success' else 'refused',
-                    'result_json': {'note': result.get('message')}})
-                return storage.get_mission(mid)
-            storage.add_mission_step(mid, {'kind': 'llm', 'name': 'finish', 'result_json': res})
+                result = planned.planner_action(mid, {**res, 'stage_id': work['id'], 'board_id': board['id']})
+                if result.get('status') != 'success':
+                    if not existing: boards.discard(board['id'])
+                    storage.add_mission_step(mid, {'kind': 'note', 'name': 'refused', 'result_json': {'note': result.get('message')}})
+                    return storage.get_mission(mid)
+                if existing: board = boards.append_round(board['id'], fields, mission)
+                storage.update_mission(mid, {'board_id': board['id']})
+                storage.add_mission_step(mid, {'kind': 'llm', 'name': 'present', 'result_json': {**res, 'stage_id': present_stage_id, 'board_id': board['id']}})
+                missions_row = storage.get_mission(mid)
+                shown = boards.card(board)
+                if existing:
+                    kept = board['rounds'][-1]['kept_at_start']
+                    shown['note'] = boards.C.round_note(len(fields['options']), board['noun'],
+                        [s['role'] for s in board['slots'] if s['id'] in kept])
+                _dm_person(missions_row, _board_count_summary((res.get('summary') or '').strip(), missions_row), card=shown)
+                return missions_row
+            if existing: board = boards.append_round(board['id'], fields, mission)
+            storage.update_mission(mid, {'board_id': board['id']})
+            storage.add_mission_step(mid, {'kind': 'llm', 'name': 'present', 'result_json': {**res, 'stage_id': present_stage_id, 'board_id': board['id']}})
             if plan: plan['state'] = 'done'
             _close(mid, 'done', summary=(res.get('summary') or '').strip(), **({'plan': plan} if plan else {}))
-            return _finish_tail(mission, res)
-        board = boards.create(fields)
-        if work:
-            result = planned.planner_action(mid, {**res, 'stage_id': work['id'], 'board_id': board['id']})
-            if result.get('status') != 'success':
-                boards.discard(board['id'])
-                storage.add_mission_step(mid, {'kind': 'note', 'name': 'refused', 'result_json': {'note': result.get('message')}})
-                return storage.get_mission(mid)
-            storage.add_mission_step(mid, {'kind': 'llm', 'name': 'present', 'result_json': {**res, 'stage_id': present_stage_id, 'board_id': board['id']}})
-            missions_row = storage.get_mission(mid)
-            _dm_person(missions_row, _board_count_summary((res.get('summary') or '').strip(), missions_row), card=boards.card(board))
-            return missions_row
-        storage.add_mission_step(mid, {'kind': 'llm', 'name': 'present', 'result_json': {**res, 'stage_id': present_stage_id, 'board_id': board['id']}})
-        if plan: plan['state'] = 'done'
-        _close(mid, 'done', summary=(res.get('summary') or '').strip(), **({'plan': plan} if plan else {}))
-        return _finish_tail(mission, res, card=None if plan else boards.card(board))
+            shown = None if plan else boards.card(board)
+            if existing and shown:
+                kept = board['rounds'][-1]['kept_at_start']
+                shown['note'] = boards.C.round_note(len(fields['options']), board['noun'],
+                    [s['role'] for s in board['slots'] if s['id'] in kept])
+            return _finish_tail(mission, res, card=shown)
 
     if action == 'finish':
         with storage.db_lock:
@@ -2025,7 +2076,8 @@ def _seed_thread_context(mission_id: str, thread: dict) -> None:
 
 def launch(goal: str, origin_kind: str = 'manual', origin_ref=None,
            created_by=None, tier: str = 'mission', project_id: str = None,
-           subject: tuple = None, interaction: str = None) -> dict:
+           subject: tuple = None, interaction: str = None, board_id: str = None,
+           count_launch: bool = True) -> dict:
     settings = storage.get_settings() or {}
     if not settings.get('missions_enabled', False):
         return {'status': 'disabled',
@@ -2037,7 +2089,7 @@ def launch(goal: str, origin_kind: str = 'manual', origin_ref=None,
         return {'status': 'no_key',
                 'message': 'Missions need the paid Gemini key (Config → Missions).'}
     cap = int(settings.get('mission_cap_launch', CAPS_DEFAULT['launch']))
-    if not _bump_call('launch', cap):
+    if count_launch and not _bump_call('launch', cap):
         return {'status': 'capped',
                 'message': f"That's {cap} missions today — the cap resets tomorrow."}
     from services import projects
@@ -2055,6 +2107,7 @@ def launch(goal: str, origin_kind: str = 'manual', origin_ref=None,
         fields = {'goal': goal, 'origin_kind': origin_kind,
                   'origin_ref': origin_ref, 'created_by': created_by,
                   'tier': tier, 'project_id': project_id}
+        if board_id: fields['board_id'] = board_id
         if thread:
             # The thread's next-step revision at launch: a finish with no
             # drafted revision of its own compares against this, so a

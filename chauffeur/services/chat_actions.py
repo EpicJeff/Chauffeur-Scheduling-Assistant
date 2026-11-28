@@ -14,7 +14,7 @@ import re
 from typing import Dict, Any, Optional
 from contextlib import nullcontext
 from functools import wraps
-from services import deletion
+from services import deletion, boards_contract as C
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,7 @@ ADMIN_ACTIONS = {
 
 # Human-friendly label shown as the card's action badge.
 ACTION_LABELS = {
+    'board_round': C.SEARCH_LABELS['room'],
     "reassign_driver": "Reassign driver",
     "clear_assignment": "Clear assignment",
     "add_routing_rule": "Add rule",
@@ -277,6 +278,34 @@ def _skip_occurrence(payload: dict) -> dict:
 def _execute(action_type: str, payload: dict, approver=None) -> dict:
     """Run an approved action through the tested handlers."""
     from services import agent_tools_v2
+    if action_type == 'board_round':
+        from services import boards, storage, projects
+        with storage.db_lock:
+            pid = payload.get('proposal_id')
+            prop = storage.get_action_proposal(pid) if pid else None
+            if not prop or prop.get('action_type') != 'board_round':
+                return {'status':'error','message':'That request is no longer available.'}
+            if prop.get('result'): return prop['result']
+            if prop.get('status') != 'proposed':
+                return {'status':'error','message':'That request is already being handled.'}
+            payload = dict(prop.get('payload') or {})
+            board = boards.get(payload.get('board_id'))
+            requester = storage.get_member(payload.get('requester_id'))
+            if not projects._parent(approver or {}) or not boards.can_see(board,approver) or not boards.can_see(board,requester):
+                return {'status':'error','message':'That request is no longer available.'}
+            storage.update_action_proposal(pid, {'status':'executing'})
+        try:
+            outcome = boards.start_round(board, approver, note=payload.get('note') or '',
+                anchor_option_id=payload.get('anchor_option_id'), over_limit=True)
+        except (ValueError, PermissionError, boards.Stale) as exc:
+            storage.update_action_proposal(pid, {'status':'proposed'})
+            return {'status':'error','message':str(exc)}
+        with storage.db_lock:
+            if outcome.get('mission_id'):
+                storage.update_mission(outcome['mission_id'], {'board_requester_id':payload['requester_id']})
+            result = {**outcome,'status':'success','message':boards.C.SEARCH_LABELS['live']}
+            storage.update_action_proposal(pid, {'result':result,'status':'approved','approved_by_member_id':approver['id']})
+            return result
     if action_type == "add_car_stop":
         return _add_car_stop(payload)
     if action_type == "reassign_driver":
@@ -368,6 +397,10 @@ def build_card(proposal_id: str, action_type: str, summary: str, status: str) ->
             {"label": "Approve", "style": "primary", "proposal_id": proposal_id, "act": "approve"},
             {"label": "Dismiss", "style": "default", "proposal_id": proposal_id, "act": "dismiss"},
         ]
+        if action_type == 'board_round':
+            from services import boards_contract as C
+            actions[0]['label'] = C.ASK_APPROVE
+            actions[1]['label'] = C.ASK_DISMISS
     # ACTION_LABELS only names the ~15 chat-native actions; the mission
     # engine can propose any of the ~77 registry tools on top of those
     # (services/missions.py: proposable_tools()), and a raw action_type like
@@ -531,6 +564,7 @@ def act_on_proposal(proposal_id: str, act: str, approver_member: Optional[dict])
     # parent who tapped never hears it. The approver is only ever added, never
     # allowed to overwrite a member the payload named on purpose.
     payload = dict(prop.get("payload") or {})
+    if a_type == 'board_round': payload['proposal_id'] = proposal_id
     approver_id = (approver_member or {}).get("id")
     if approver_id and not payload.get("member_id"):
         payload["member_id"] = approver_id

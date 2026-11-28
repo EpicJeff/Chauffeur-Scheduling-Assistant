@@ -230,6 +230,13 @@ CRITICAL INSTRUCTIONS FOR TRIP PLANNING:
     # surface's prompt, and the model is told to remember a parent's correction unasked.
     from services import argyle_memory
     system_prompt += argyle_memory.prompt_block()
+    system_prompt += ('\nWhen the person asks for more, other or different options for a board in this chat, '
+                      'call board_find_more with their words as the note.\n')
+    from services import boards as _boards, access as _board_access
+    _chat_board, _board_shown_at = _boards.for_conversation(focus_key, acting_member or _board_access.HOUSE)
+    if _chat_board and _board_shown_at and _board_shown_at >= time.time() - 7 * 86400:
+        system_prompt += (f'\nBoard in this chat: "{_chat_board["title"]}" ({len(_chat_board["options"])} {_chat_board["noun"]}). '
+                          'For more or different options on it use board_find_more.\n')
     system_prompt += ("WHEN YOU CANNOT: before you tell anyone you cannot do something, that nothing covers it, or "
                       "that you do not know how, call report_gap(kind='cannot') with their words and what was "
                       "missing, then say plainly that you cannot do it yet and that it is noted. When a person says "
@@ -1164,6 +1171,9 @@ sending or claiming, and never pass from_member/member_name for them.
                         else:
                             res = _atv2.dismiss_insight(iid, member_role=role)
                     if res.get("message"): agent_message = res["message"]
+                elif func_name in ('board_view', 'board_find_more', 'board_keep', 'board_combine'):
+                    res = execute_tool(func_name, args, actor=acting_member, focus_key=focus_key)
+                    if res.get('message'): agent_message = res['message']
                 elif func_name in ("list_situations", "next_situation", "explain_situation", "act_on_situation",
                                    "start_ask", "mark_ask_sent", "answer_ask", "search_mail", "read_mail",
                                    "start_mission_for", "start_project", "find_in_chauffeur",

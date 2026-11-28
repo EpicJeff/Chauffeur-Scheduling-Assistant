@@ -6860,6 +6860,75 @@ def project_board(project_id: str, board_id: str, request: Request = None):
         return boards.view(_board_for_actor(project_id, board_id, actor), actor)
 
 
+def _board_write(project_id, board_id, body, request, action):
+    from services import boards, access, deletion
+    with access.batch(), deletion.acting_for('project', project_id):
+        actor = _piece_viewer(request)
+        board = _board_for_actor(project_id, board_id, actor)
+        try:
+            if action == 'react': result = boards.react(board, actor, body.get('option_id'), body.get('reaction'), body.get('version'))
+            elif action == 'keep': result = boards.keep(board, actor, body.get('item_id'), body.get('keep'), body.get('version'))
+            elif action == 'restore': result = boards.restore(board, actor, body.get('option_id'), body.get('version'))
+            elif action == 'find_more':
+                if type(body.get('version')) is not int or board['version'] != body.get('version'): raise boards.Stale(board)
+                outcome = boards.start_round(board, actor, note=body.get('note') or '',
+                    anchor_option_id=body.get('anchor_option_id'), over_limit=body.get('over_limit') is True)
+                return {'status':outcome['status'], 'board': boards.view(boards.get(board_id), actor)}
+            elif action == 'copy':
+                # Older callers send {}; newer sheets also send the version.
+                version = body.get('version',board['version'])
+                if type(version) is not int or version != board['version']: raise boards.Stale(board)
+                result = boards.copy_to_private(board,actor)
+            elif action == 'combine':
+                source = _board_for_actor(project_id,body.get('source_id'),actor)
+                outcome = boards.combine(board,source,actor,body.get('version'),body.get('source_version'))
+                return {'status':'success','board':boards.view(outcome['board'],actor),'left_behind':outcome['left_behind']}
+            elif action == 'buy': result = boards.buy(board,actor,body.get('option_id'),body.get('version'))
+            return {'status': 'success', 'board': boards.view(result, actor)}
+        except boards.Stale as exc:
+            from services import boards_contract as C
+            with storage.db_lock:
+                try:
+                    boards._visible(boards.get(board_id),actor)
+                    if action == 'combine': boards._visible(boards.get(body.get('source_id')),actor)
+                    current = boards.get(exc.board['id'])
+                    boards._visible(current,actor)
+                except boards.Unavailable:
+                    raise HTTPException(status_code=404, detail='This board is no longer available.')
+                return JSONResponse(status_code=409, content={'message': C.STALE, 'board': boards.view(current, actor)})
+        except boards.Unavailable as exc: raise HTTPException(status_code=404, detail=str(exc))
+        except PermissionError as exc: raise HTTPException(status_code=403, detail=str(exc))
+        except ValueError as exc: raise HTTPException(status_code=400, detail=str(exc))
+        except KeyError: raise HTTPException(status_code=404, detail='This board is no longer available.')
+
+@app.post("/api/projects/{project_id}/boards/{board_id}/react")
+def project_board_react(project_id: str, board_id: str, body: dict, request: Request = None):
+    return _board_write(project_id, board_id, body, request, 'react')
+
+@app.post("/api/projects/{project_id}/boards/{board_id}/keep")
+def project_board_keep(project_id: str, board_id: str, body: dict, request: Request = None):
+    return _board_write(project_id, board_id, body, request, 'keep')
+
+@app.post("/api/projects/{project_id}/boards/{board_id}/restore")
+def project_board_restore(project_id: str, board_id: str, body: dict, request: Request = None):
+    return _board_write(project_id, board_id, body, request, 'restore')
+
+@app.post("/api/projects/{project_id}/boards/{board_id}/find_more")
+def project_board_find_more(project_id: str, board_id: str, body: dict, request: Request = None):
+    return _board_write(project_id, board_id, body, request, 'find_more')
+
+@app.post("/api/projects/{project_id}/boards/{board_id}/copy")
+def project_board_copy(project_id: str, board_id: str, body: dict, request: Request = None):
+    return _board_write(project_id, board_id, body, request, 'copy')
+
+@app.post("/api/projects/{project_id}/boards/{board_id}/combine")
+def project_board_combine(project_id: str, board_id: str, body: dict, request: Request = None):
+    return _board_write(project_id, board_id, body, request, 'combine')
+
+@app.post("/api/projects/{project_id}/boards/{board_id}/buy")
+def project_board_buy(project_id: str, board_id: str, body: dict, request: Request = None):
+    return _board_write(project_id, board_id, body, request, 'buy')
+
 @app.get("/api/projects/{project_id}/boards/{board_id}/image/{lookup_id}")
 def project_board_image(project_id: str, board_id: str, lookup_id: str, request: Request = None):
     from services import boards, deletion, access

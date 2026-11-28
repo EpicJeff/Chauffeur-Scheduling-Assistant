@@ -167,7 +167,7 @@
                 s: {
                     missions_enabled: false,
                     model_pool_pro: '', mission_cap_launch: 3, mission_cap_lookups: 30,
-                    mission_cap_finds: 6, find_check_seconds: 90,
+                    mission_cap_finds: 6, find_check_seconds: 90, board_rounds_per_day: 6,
                     mission_step_cap: 40, mission_cap_pro_calls: 120,
                     thread_cap_photo_reads: 20,
                     contact_first_name: '', contact_last_name: '', contact_email: '', contact_phone: '',
@@ -212,6 +212,7 @@
                                 mission_cap_launch: Math.max(0, parseInt(this.s.mission_cap_launch, 10) || 0),
                                 mission_cap_lookups: Math.max(0, parseInt(this.s.mission_cap_lookups, 10) || 0),
                                 mission_cap_finds: Math.max(0, parseInt(this.s.mission_cap_finds, 10) || 0),
+                                board_rounds_per_day: Math.max(0, parseInt(this.s.board_rounds_per_day, 10) || 0),
                                 find_check_seconds: Math.max(0, parseInt(this.s.find_check_seconds, 10) || 0),
                                 mission_step_cap: Math.max(0, parseInt(this.s.mission_step_cap, 10) || 0),
                                 mission_cap_pro_calls: Math.max(0, parseInt(this.s.mission_cap_pro_calls, 10) || 0),

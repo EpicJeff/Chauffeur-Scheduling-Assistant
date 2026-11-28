@@ -28,6 +28,54 @@ def scenario_present_builds_from_lookups():
     check(item['url'] == 'https://store.test/final' and item['price']['amount'] == 118 and item['store'] == 'Store', item)
     a.pop('noun'); check(build(a)['noun'] == 'options', 'default noun')
 
+def scenario_slot_growth_moves_shortlist_into_keeps():
+    board=build(seed()); ids=[o['items'][0]['id'] for o in board['options'][:2]]
+    board=b.update(board['id'],board['version'],lambda row:row.update(shortlist=ids))
+    action=seed()  # seed resets the table; restore our existing board below
+    storage.boards_table.insert(board)
+    action['slots'][0]['role']='Top'
+    fields,error=b.build_from_present(action,MISSION,board);check(not error,error)
+    grown=b.append_round(board['id'],fields,MISSION)
+    slot=board['slots'][0]['id']
+    check(len(grown['slots'])==2 and grown['keeps']=={slot:ids[-1]} and not grown['shortlist'],grown)
+    check(grown['rounds'][-1]['kept_at_start'][slot]==ids[-1],'winning selection recorded')
+    check(ids[0] in str(grown['rounds'][-1]['kept_at_start']),'displaced selection recorded')
+
+def scenario_round_adds_dress_slot_and_keeps_existing_slots():
+    action=seed(); action['slots'].append({'role':'Tights'})
+    for o in action['options']: o['items'].append(dict(slot=1, lookup='lk_1111111111'))
+    board=build(action); kept=board['options'][0]['items'][1]
+    board=b.update(board['id'],board['version'],lambda row:row['keeps'].update({kept['slot_id']:kept['id']}))
+    mid='second';storage.lookups_table.update({'mission_id':mid},lambda r:r['id']!='lk_1111111111')
+    action['slots'][0]['role']='Dress';action['slots'][1]['role']='tights'
+    fields,error=b.build_from_present(action,{**MISSION,'id':mid},board)
+    check(error is None,error)
+    board=b.append_round(board['id'],fields,{**MISSION,'id':mid})
+    check([s['role'] for s in board['slots']]==['Shoes','Tights','Dress'],board['slots'])
+    check(board['options'][-1]['items'][1]['id']==kept['id'],'reuse kept identity')
+    check(board['options'][-1]['round']==1 and len(board['rounds'])==2,board)
+
+def scenario_summary_wrong_count_sentence_removed():
+    board=build();board['noun']='dresses'
+    check(b.drop_wrong_counts('Found six black dresses. Pair with tights.',board)=='Pair with tights.','only wrong sentence')
+    board['noun']='looks'
+    check(b.drop_wrong_counts('Three looks from $108.',board)=='Three looks from $108.','correct count')
+    check(b.drop_wrong_counts('Found 9 items! Try these.',board)=='Try these.','digits and pieces')
+
+def scenario_count_line_sets_and_single_slot_wording():
+    board=build(seed_v2())
+    check(b.count_line(board)==C.COUNT_LINE_ONE.format(n=3,noun='looks',c=2,u=1),b.count_line(board))
+    board['slots'].append({'id':'other','role':'Top'})
+    check(b.count_line(board)==C.COUNT_LINE_SETS.format(n=3,noun='looks',m=3,c=2,u=1),b.count_line(board))
+    board['options'][0]['items'].append(copy.deepcopy(board['options'][1]['items'][0]))
+    check(b.counts(board)==(2,1),'distinct pieces')
+
+def scenario_slice1_board_without_card_messages_still_appends():
+    board=build(); action=seed(); storage.boards_table.insert(board)
+    fields,error=b.build_from_present(action,MISSION,board);check(not error,error)
+    result=b.append_round(board['id'],fields,MISSION)
+    check(len(result['options'])==6 and len(result['rounds'])==2,result)
+
 def scenario_unknown_lookup_drops_item_and_option():
     a = seed(); a['options'][0]['items'][0]['lookup'] = 'lk_fake'
     check(len(build(a)['options']) == 2, 'invalid option dropped')
@@ -246,7 +294,7 @@ def scenario_v1_board_view_unchanged():
         expected=copy.deepcopy(old); expected['search_footers']=[]
         # Contract v3 keys arrive with their empty defaults; a stored slice-1 board draws as before.
         expected['can']={k:False for k in C.CAN_KEYS}
-        expected.update(search=dict(state='off',label=None,used=0,cap=0,note=None,link=None),rounds=[],
+        expected.update(search=dict(state='off',label=None,used=0,cap=6,note=None,link=None),rounds=[],
                         combine_with=[],purchase=None,dropped_count=0)
         for option in expected['options']:
             option.update(poll=dict(like=[],drop=[]),mine=None,dropped=False)

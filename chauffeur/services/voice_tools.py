@@ -3,7 +3,7 @@ import re
 from services import storage, scope, access
 from services.voice_identity import VoiceContext, _revision, voice_names
 
-TOOLS = frozenset({'board_view', 'get_calendar_events', 'get_travel_time', 'get_weather', 'assign_driver_to_event_fuzzy',
+TOOLS = frozenset({'board_view', 'board_find_more', 'board_keep', 'board_combine', 'get_calendar_events', 'get_travel_time', 'get_weather', 'assign_driver_to_event_fuzzy',
                    'remove_override_for_event_fuzzy', 'get_shopping_list_items',
                    'add_shopping_items', 'check_off_shopping_item', 'send_family_message', 'send_direct_message',
                    'find_in_chauffeur', 'start_project', 'prepare_voice_approval', 'house', 'music', 'memory',
@@ -18,7 +18,7 @@ MUTATIONS = frozenset({'assign_driver_to_event_fuzzy', 'remove_override_for_even
 # rows too. Reads with unchecked calendar/program titles stay private, and
 # house locate is checked per action.
 SPEAKABLE = frozenset({
-    'board_view',
+    'board_view', 'board_find_more', 'board_keep', 'board_combine',
     'get_calendar_events', 'get_travel_time', 'get_weather', 'get_shopping_list_items',
     'assign_driver_to_event_fuzzy', 'remove_override_for_event_fuzzy',
     'house', 'music', 'memory', 'style', 'report_gap', 'prepare_voice_approval',
@@ -91,12 +91,25 @@ def row_checks_before(name, args, member):
 
 
 def row_checks_after(name, result, *, check_drive_digest=True):
-    if name == 'board_view':
+    if name in ('board_view', 'board_find_more', 'board_keep', 'board_combine'):
         from services import boards
-        board = boards.get(result.get('board_id')) if isinstance(result, dict) else None
-        project = storage.get_project(board['project_id']) if board else None
-        return bool(project and project.get('id') == result.get('project_id')
-                    and project.get('audience') == 'household' and boards.can_see(board, access.HOUSE))
+        if not isinstance(result, dict):
+            return False
+        # Each candidate identifies its own source; checking only the result's
+        # board would let another board's private title through a clarification.
+        for row in [result, *(result.get('candidates') or [])]:
+            if not isinstance(row, dict) or not isinstance(row.get('board_id'), str):
+                return False
+            try:
+                board = boards.get(row['board_id'])
+            except ValueError:
+                return False
+            project = storage.get_project(board['project_id']) if board else None
+            if (not project or project.get('audience') != 'household'
+                    or ('project_id' in row and row['project_id'] != project['id'])
+                    or not boards.can_see(board, access.HOUSE)):
+                return False
+        return True
     if name == 'get_calendar_events' and isinstance(result, dict):
         # Match the audible HOUSE projection, including hashed Busy ids.
         sources = {r.get('id'): r for r in access.cached_schedule().get('events', [])}
@@ -204,6 +217,8 @@ def dispatch(name, args, ctx: VoiceContext, focus_key=None):
         return prepare(ctx, args.get('mission_ref') or '', args.get('kind') or 'submit')
     if name == 'board_view':
         result = tools.board_view(args.get('board_id'), acting_member=principal or ctx.member(), focus_key=focus_key)
+    elif name in ('board_find_more', 'board_keep', 'board_combine'):
+        result = tools.execute_tool(name,args,actor=principal or ctx.member(),focus_key=focus_key)
     elif name == 'get_calendar_events':
         result = tools.get_calendar_events(args.get('start_date'), args.get('end_date'), spoken=True,
                                            member_name=args.get('member_name') or '')

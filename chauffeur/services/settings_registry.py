@@ -754,6 +754,8 @@ ENTRIES: List[dict] = [
        'Option searches one mission may run (default 6).', page='work?tab=projects', anchor='missions-settings'),
     _e('find_check_seconds', 'missions', 'Seconds to check option pages',
        'Wall-clock page-check allowance after each option search (default 90).', page='work?tab=projects', anchor='missions-settings'),
+    _e('board_rounds_per_day', 'missions', 'Board rounds per day',
+       'Household allowance for more options on boards (default 6). Children can ask a parent for another round.', page='work?tab=projects', anchor='missions-settings'),
     _e('mission_cap_launch', 'missions', 'Daily launch cap',
        'Missions that may be started per day (default 3).', page='work?tab=projects', anchor='missions-settings'),
     _e('mission_step_cap', 'missions', 'Steps per mission',

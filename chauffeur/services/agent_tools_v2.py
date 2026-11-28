@@ -2136,7 +2136,7 @@ def _intent_words(goal, subject_title):
 
 
 def start_mission_for(goal: str, title: str = None, acting_member: dict = None, focus_key: str = None,
-                      voice_context=None, subject_kind: str = None, subject_id: str = None) -> Dict[str, Any]:
+                      voice_context=None, subject_kind: str = None, subject_id: str = None, new_goal: bool = False) -> Dict[str, Any]:
     """'Get the dishwasher fixed': open a thread and a mission on it, and
     make the thread the thing we are talking about. Parents and adults
     (voice as the parent of record). One of each: a live mission on an open
@@ -2145,6 +2145,12 @@ def start_mission_for(goal: str, title: str = None, acting_member: dict = None, 
     spoken = isinstance(voice_context, VoiceContext)
     from services import subjects, situations
     viewer = voice_context.verified_member() if spoken else _conversation_reader(acting_member)
+    from services import boards
+    import time
+    board, shown_at = boards.for_conversation(focus_key, viewer or access.HOUSE)
+    if board and shown_at and shown_at >= time.time() - 7 * 86400 and not new_goal:
+        return {'status':'board','board_id':board['id'],
+                'message':f'"{board["title"]}" is on a board in this chat. For more or different options on it call board_find_more with their words as the note; for an unrelated goal call start_mission_for again with new_goal=true.'}
     subject = subjects.load(subject_kind, subject_id) if subject_kind in subjects.KINDS and subject_id else None
     if subject is None or not subjects.visible(subject_kind, subject, viewer, spoken):
         subject_kind = subject_id = None
@@ -4164,16 +4170,11 @@ def get_project(project_id, acting_member=None, focus_key=None, spoken=False):
 
 def board_view(board_id: str = None, acting_member=None, focus_key=None):
     """Read an existing board, or the newest board on the focused thread."""
-    from services import boards, subjects, triage, storage
+    from services import boards, subjects, storage
     actor = acting_member or access.HOUSE
     board = boards.get(board_id) if board_id else None
     if not board_id:
-        focus = triage.get_focus(focus_key, viewer=actor)
-        tid = focus['id'] if focus and focus.get('kind') == 'thread' else None
-        if tid:
-            thread = storage.get_thread(tid)
-            candidates = boards.for_project((thread or {}).get('project_id'))
-            board = next((b for b in candidates if b.get('thread_id') == tid), None)
+        board, _ = boards.for_conversation(focus_key, actor)
     project = storage.get_project(board['project_id']) if board else None
     humans = subjects.channel_humans(focus_key)
     if (not boards.can_see(board, actor) or not _project_readable(project, actor, focus_key)
@@ -4181,6 +4182,63 @@ def board_view(board_id: str = None, acting_member=None, focus_key=None):
         return {'status': 'error', 'message': 'This board is no longer available.'}
     return dict(status='success', spoken=boards.spoken(board), title=board['title'],
                 summary_line=boards.summary_line(board), project_id=board['project_id'], board_id=board['id'])
+
+def _board_for_tool(board_id, acting_member, focus_key):
+    from services import boards, subjects
+    board = boards.get(board_id) if board_id else boards.for_conversation(focus_key, acting_member)[0]
+    humans = subjects.channel_humans(focus_key)
+    if not boards.can_see(board, acting_member) or (humans is not None and not all(boards.can_see(board,m) for m in humans)):
+        return None
+    return board
+
+def board_find_more(board_id=None, note='', anchor_option_id=None, acting_member=None, focus_key=None):
+    """More, other or different options for this board are a round on it."""
+    from services import boards
+    board = _board_for_tool(board_id, acting_member, focus_key)
+    if not board: return {'status':'error','message':'This board is no longer available.'}
+    try:
+        result = boards.start_round(board, acting_member, note, anchor_option_id)
+        return {**result, 'board_id':board['id'], 'project_id':board['project_id'],
+                'message':boards.C.SEARCH_LABELS['asked' if result['status']=='asked' else 'live']}
+    except (ValueError, PermissionError, boards.Stale) as error:
+        return {'status':'error','message':str(error)}
+
+def board_keep(board_id=None, item='', acting_member=None, focus_key=None):
+    from services import boards
+    board = _board_for_tool(board_id, acting_member, focus_key)
+    if not board: return {'status':'error','message':'This board is no longer available.'}
+    items = boards._items(board)
+    words = str(item).lower().split()
+    matches = [i for iid,i in items.items() if iid == item or words and all(w in i['title'].lower() for w in words)]
+    if len(matches) != 1:
+        return {'status':'ambiguous','message':'Which piece?', 'board_id':board['id'], 'project_id':board['project_id'],
+                'candidates':[dict(id=i['id'],title=i['title'],board_id=board['id']) for i in matches]}
+    try:
+        board = boards.keep(board, acting_member, matches[0]['id'], True, board['version'])
+        return {'status':'success','board_id':board['id'],'project_id':board['project_id'],'message':'Kept ' + matches[0]['title'] + '.'}
+    except (ValueError, PermissionError, boards.Stale) as error:
+        return {'status':'error','message':str(error)}
+
+def board_combine(board_id=None, into='', acting_member=None, focus_key=None):
+    from services import boards
+    source = _board_for_tool(board_id,acting_member,focus_key)
+    if not source: return {'status':'error','message':'This board is no longer available.'}
+    words = str(into).lower().split()
+    matches = [b for b in boards.for_project(source['project_id'])
+               if b['id'] != source['id'] and b['layout'] == source['layout']
+               and boards.same_audience(source,b)
+               and _board_for_tool(b['id'],acting_member,focus_key)
+               and (b['id'] == into or words and all(w in b['title'].lower() for w in words))]
+    if len(matches) != 1:
+        return {'status':'ambiguous','message':'Which board?', 'board_id':source['id'], 'project_id':source['project_id'],
+                'candidates':[dict(id=b['id'],title=b['title'],board_id=b['id']) for b in matches]}
+    target = matches[0]
+    try:
+        result = boards.combine(target,source,acting_member,target['version'],source['version'])
+        return {'status':'success','board_id':target['id'],'project_id':target['project_id'],
+                'left_behind':result['left_behind'],'message':boards.C.COMBINED_INTO.format(title=target['title'])}
+    except (ValueError,PermissionError,boards.Stale) as error:
+        return {'status':'error','message':str(error)}
 
 
 def _project_write_refusal(project_id, focus_key):
@@ -4992,6 +5050,9 @@ def get_available_tools() -> List[Dict]:
         _flat_tool("list_projects"),
         _flat_tool("get_project"),
         _flat_tool("board_view"),
+        _flat_tool("board_find_more"),
+        _flat_tool("board_keep"),
+        _flat_tool("board_combine"),
         _flat_tool("add_project_step"),
         _flat_tool("add_to_project"),
         _flat_tool("set_project_state"),
@@ -7158,6 +7219,22 @@ class BoardViewTool(BaseModel):
     """Read a presentation board; omit the id for the newest board on the thread in focus."""
     board_id: Optional[str] = None
 
+class BoardFindMoreTool(BaseModel):
+    """Find more, other or different options on the board in this chat. Pass the person's words as note; this appends a round on the same board."""
+    board_id: Optional[str] = None
+    note: str = ''
+    anchor_option_id: Optional[str] = None
+
+class BoardKeepTool(BaseModel):
+    """Keep a piece in the shared board tray. Item is its id or title words; omit board_id for this chat's board."""
+    board_id: Optional[str] = None
+    item: str = ''
+
+class BoardCombineTool(BaseModel):
+    """Combine this chat's board into another board of the same layout in its project. Into is a board id or title words."""
+    board_id: Optional[str] = None
+    into: str = ''
+
 
 class GetProjectTool(BaseModel):
     """Read a project's goal, done-when, steps with ids and visible pieces."""
@@ -7236,6 +7313,7 @@ class StartMissionForTool(BaseModel):
     title: Optional[str] = Field(None, description="A short name for the thread, if given.")
     subject_kind: Optional[str] = Field(None, description="The subject kind from find_in_chauffeur.")
     subject_id: Optional[str] = Field(None, description="The subject id from find_in_chauffeur.")
+    new_goal: bool = Field(False, description="True only for an unrelated goal when this chat already has a board.")
 
 class StartProjectTool(BaseModel):
     """Start a project for anything that takes steps, time or people outside the family; Argyle plans inside it."""
@@ -7880,6 +7958,9 @@ TOOL_SCHEMAS = {
     "list_projects": ListProjectsTool.model_json_schema(),
     "get_project": GetProjectTool.model_json_schema(),
     "board_view": BoardViewTool.model_json_schema(),
+    "board_find_more": BoardFindMoreTool.model_json_schema(),
+    "board_keep": BoardKeepTool.model_json_schema(),
+    "board_combine": BoardCombineTool.model_json_schema(),
     "add_project_step": AddProjectStepTool.model_json_schema(),
     "add_to_project": AddToProjectTool.model_json_schema(),
     "set_project_state": SetProjectStateTool.model_json_schema(),
@@ -9241,6 +9322,15 @@ def handle_get_project(args: dict, actor=None, focus_key=None) -> dict:
 def handle_board_view(args: dict, actor=None, focus_key=None) -> dict:
     return board_view(args.get('board_id'), acting_member=actor, focus_key=focus_key)
 
+def handle_board_find_more(args: dict, actor=None, focus_key=None) -> dict:
+    return board_find_more(args.get('board_id'),args.get('note') or '',args.get('anchor_option_id'),acting_member=actor,focus_key=focus_key)
+
+def handle_board_keep(args: dict, actor=None, focus_key=None) -> dict:
+    return board_keep(args.get('board_id'),args.get('item') or '',acting_member=actor,focus_key=focus_key)
+
+def handle_board_combine(args: dict, actor=None, focus_key=None) -> dict:
+    return board_combine(args.get('board_id'),args.get('into') or '',acting_member=actor,focus_key=focus_key)
+
 
 def handle_add_project_step(args: dict, actor=None, focus_key=None) -> dict:
     return add_project_step(args.get('project_id'), args.get('title'),
@@ -9295,7 +9385,8 @@ def handle_read_mail(args: dict) -> dict:
 
 def handle_start_mission_for(args: dict, actor=None, focus_key=None) -> dict:
     return start_mission_for(args.get('goal') or '', title=args.get('title'), acting_member=actor if actor is not None else access.HOUSE_PARENT,
-                             subject_kind=args.get('subject_kind'), subject_id=args.get('subject_id'), focus_key=focus_key)
+                             subject_kind=args.get('subject_kind'), subject_id=args.get('subject_id'), focus_key=focus_key,
+                             new_goal=args.get('new_goal') is True)
 
 def handle_start_project(args: dict, actor=None, focus_key=None) -> dict:
     return start_project(args.get('goal') or '', title=args.get('title'), for_member_name=args.get('for_member_name'),
@@ -10160,6 +10251,9 @@ TOOL_HANDLERS = {
     "list_projects": handle_list_projects,
     "get_project": handle_get_project,
     "board_view": handle_board_view,
+    "board_find_more": handle_board_find_more,
+    "board_keep": handle_board_keep,
+    "board_combine": handle_board_combine,
     "add_project_step": handle_add_project_step,
     "add_to_project": handle_add_to_project,
     "set_project_state": handle_set_project_state,

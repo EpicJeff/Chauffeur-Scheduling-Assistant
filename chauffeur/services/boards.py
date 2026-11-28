@@ -1,4 +1,4 @@
-"""Provenance-checked, read-only presentation boards (search-first schema)."""
+"""Provenance-checked presentation boards, shared answers and search rounds."""
 import copy
 import io
 import json
@@ -7,9 +7,495 @@ import os
 import re
 import shutil
 import time
+import threading
 from uuid import uuid4
 from tinydb import Query
-from services import storage, page_lookup, page_facts, boards_contract as C
+from services import storage, page_lookup, page_facts, access, boards_contract as C
+
+class Unavailable(PermissionError):
+    pass
+
+class Stale(Exception):
+    def __init__(self, board):
+        super().__init__(C.STALE)
+        self.board = board
+
+def update(board_id, version, change):
+    """The sole version-checked writer; the callback never sees the stored object."""
+    from services import deletion
+    with storage.db_lock, storage.db.transaction():
+        deletion.check()
+        current = get(board_id)
+        if current is None: raise KeyError(board_id)
+        if type(version) is not int or version != current['version']: raise Stale(current)
+        board = copy.deepcopy(current)
+        change(board)
+        board.update(version=current['version'] + 1, updated_at=time.time())
+        storage.boards_table.update(board, Query().id == board_id)
+        return board
+
+def _visible(board, viewer):
+    if not viewer or not viewer.get('id') or not can_see(board, viewer):
+        raise Unavailable('This board is no longer available.')
+
+def _option(board, option_id):
+    return next((o for o in board['options'] if o['id'] == option_id), None)
+
+def _items(board):
+    return {i['id']: i for o in board['options'] for i in o['items']}
+
+def react(board, viewer, option_id, reaction, version):
+    _visible(board, viewer)
+    if reaction not in (*C.REACTIONS, None): raise ValueError('Choose Like or Drop.')
+    def change(row):
+        _visible(row, viewer)
+        if not _option(row, option_id): raise ValueError('No such option.')
+        poll = row.setdefault('reactions', {}).setdefault(option_id, {})
+        mid = viewer['id']
+        if reaction is None or poll.get(mid) == reaction: poll.pop(mid, None)
+        else: poll[mid] = reaction
+    return update(board['id'], version, change)
+
+def restore(board, viewer, option_id, version):
+    _visible(board, viewer)
+    def change(row):
+        _visible(row, viewer)
+        if not _option(row, option_id): raise ValueError('No such option.')
+        row.setdefault('reactions', {})[option_id] = {mid:r for mid,r in row.get('reactions', {}).get(option_id, {}).items() if r != 'drop'}
+    return update(board['id'], version, change)
+
+def keep(board, viewer, item_id, keep, version):
+    _visible(board, viewer)
+    if type(keep) is not bool: raise ValueError('Keep must be true or false.')
+    def change(row):
+        _visible(row, viewer)
+        item = _items(row).get(item_id)
+        if not item: raise ValueError('No such item.')
+        if row['layout'] == 'options' and len(row['slots']) > 1:
+            tray = row.setdefault('keeps', {})
+            if keep: tray[item['slot_id']] = item_id
+            elif tray.get(item['slot_id']) == item_id: tray.pop(item['slot_id'])
+        else:
+            tray = row.setdefault('shortlist', [])
+            if keep and item_id not in tray: tray.append(item_id)
+            elif not keep and item_id in tray: tray.remove(item_id)
+    result = update(board['id'], version, change)
+    refresh_cards(result)
+    return result
+
+def refresh_cards(board):
+    with storage.db_lock:
+        board = get(board['id'])
+        if not board: return
+        for ref in board.get('card_messages') or []:
+            ref = {'id':ref} if isinstance(ref,str) else ref
+            mid = ref['id']; message = storage.get_chat_message(mid)
+            if not message: continue
+            shown = message.get('card') or {}
+            if not shown: continue  # An unavailable message stays plain text.
+            if shown.get('kind') == 'mission_done':
+                shown = copy.deepcopy(shown)
+                ids = {board['id']} | set(ref.get('replaces') or [])
+                shown['boards'] = [dict(board_id=board['id'],project_id=board['project_id'],title=board['title'])
+                                   if line.get('board_id') in ids else line for line in shown.get('boards') or []]
+                shown['boards'] = list({line['board_id']:line for line in shown['boards']}.values())
+            else:
+                shown = card(board)
+                shown['note'] = C.COMBINED_INTO.format(title=board['title']) if ref.get('combined') else ref.get('note')
+            if card_readable(shown, message.get('channel_id')):
+                storage.update_chat_message_card(mid,shown)
+            else:
+                storage.update_chat_message_card(mid,None)
+                storage.chat_messages_table.update({'body':'This board is no longer available.'},Query().id == mid)
+
+def card_readable(shown, channel_id):
+    """Every human who can read the message must see every named board."""
+    from services import subjects
+    ids = ([shown.get('board_id')] if shown.get('kind') == 'board' else
+           [line.get('board_id') for line in shown.get('boards') or []])
+    humans = subjects.channel_humans('channel:' + channel_id) if channel_id else None
+    return humans is not None and all(can_see(get(bid),human) for bid in ids for human in humans)
+
+def same_audience(a, b):
+    return all(can_see(a,member) == can_see(b,member) for member in storage.get_all_members() if not member.get('system'))
+
+def _round_key():
+    import datetime
+    return 'board_rounds:' + datetime.date.today().isoformat()
+
+def _pending_round(board, viewer):
+    return next((p for p in storage.agent_action_proposals_table.all()
+                 if p.get('action_type') == 'board_round' and p.get('status') in ('proposed','executing')
+                 and (p.get('payload') or {}).get('board_id') == board['id']
+                 and (p.get('payload') or {}).get('requester_id') == (viewer or {}).get('id')), None)
+
+def search_state(board, viewer):
+    from services import missions, model_pools, projects, web, settings_registry
+    settings = storage.get_settings() or {}
+    used = int(storage.get_app_state(_round_key(), 0) or 0)
+    cap = max(0, int(settings.get('board_rounds_per_day') if settings.get('board_rounds_per_day') is not None else 6))
+    switch = None
+    if not settings.get('missions_enabled', False): switch = 'missions_enabled'
+    elif not model_pools.api_key_for_pool('pro', settings): switch = 'llm_gemini_paid_api_key'
+    elif web._month_count() >= int(settings.get('web_research_cap') or web.DEFAULT_MONTHLY_CAP): switch = 'web_research_cap'
+    note = link = None
+    if switch:
+        state = 'off'
+        if viewer and projects._parent(viewer):
+            entry = settings_registry.owner(switch)
+            note = {'missions_enabled':'Turn on Missions to find more.',
+                    'llm_gemini_paid_api_key':'Set the Paid Gemini API key to find more.',
+                    'web_research_cap':'Raise the Monthly research cap to find more.'}[switch]
+            link = entry['page'] + '#' + entry['anchor']
+    elif any(m.get('board_id') == board['id'] for m in storage.get_missions(status=missions.LIVE)): state = 'live'
+    elif _pending_round(board, viewer): state = 'asked'
+    elif used < cap: state = 'room'
+    elif viewer and projects._child(viewer): state = 'over_child'
+    else: state = 'over_adult'
+    return dict(state=state, label=C.SEARCH_LABELS[state], used=used, cap=cap, note=note, link=link)
+
+def round_goal(board, note='', anchor_option_id=None):
+    shape = ('a complete set: ' + ', '.join(s['role'] for s in board['slots'])
+             if len(board['slots']) > 1 else 'one ' + _singular(board['noun']))
+    lines = [board['ask'], 'Each option on this board is ' + shape + '.', 'Layout: ' + board['layout'] + '.']
+    items = _items(board)
+    kept = set(board.get('keeps', {}).values()) | set(board.get('shortlist', []))
+    def describe(item):
+        price = item.get('price')
+        return ' | '.join([item['title'], item['store'],
+                          (_number(price['amount']) + ' ' + price['currency']) if price else 'price unknown', item['url']])
+    if kept: lines.extend(['Locked kept items:'] + [describe(i) for iid,i in items.items() if iid in kept])
+    lines.append('Open slots: ' + ', '.join(s['role'] for s in board['slots'] if s['id'] not in board.get('keeps', {})))
+    for reaction, label in [('like','Liked'), ('drop','Dropped')]:
+        titles = [o['title'] for o in board['options'] if reaction in board.get('reactions', {}).get(o['id'], {}).values()]
+        if titles: lines.append(label + ': ' + ', '.join(titles))
+    if anchor_option_id:
+        anchor = _option(board, anchor_option_id)
+        if not anchor: raise ValueError('No such option.')
+        lines.extend(['Style anchor: ' + anchor['title']] + [describe(i) for i in anchor['items']])
+    if note: lines.append(str(note).strip())
+    return '\n'.join(lines)
+
+def _refresh_kept(board):
+    """Recheck each stale page once; preserve the shared item identity."""
+    from services.find_search import norm_url
+    kept = set(board.get('keeps', {}).values()) | set(board.get('shortlist', []))
+    records = {i['lookup_id']:page_lookup.get(i['lookup_id']) for iid,i in _items(board).items() if iid in kept and i.get('lookup_id')}
+    refreshed, pages = {}, {}
+    def renewed(old, new):
+        facts = {f['key']:copy.deepcopy(f) for f in old.get('facts') or []}
+        facts.update({f['key']:copy.deepcopy(f) for f in new.get('facts') or []})
+        wanted = list(dict.fromkeys((old.get('requested') or []) + ['price','availability']))
+        return {**old, **{k:new[k] for k in ('price','currency','available','fetched_at','price_source') if k in new},
+                'checked':'page','check_note':None,'facts':list(facts.values()),'requested':wanted,
+                'missing':[key for key in wanted if key not in facts and not (key=='price' and new.get('price') is not None)]}
+    for lid, record in records.items():
+        if not record or (record.get('fetched_at') or 0) >= time.time() - 86400: continue
+        mid = record['mission_id']
+        url = record.get('final_url') or record['url']
+        if norm_url(url) in pages:
+            refreshed[lid] = renewed(record,pages[norm_url(url)])
+            continue
+        cached = page_lookup.cached_pages(mid).get(norm_url(url))
+        if cached and not cached.get('note'):
+            data = cached.get('data') or {}
+            record = {**record, **{k:v for k,v in data.items() if k in ('price','currency','available')},
+                      'fetched_at':cached['at'], 'price_source':'page',
+                      'facts':[dict(key=k,label=page_facts.LABELS.get(k,k),value=v,source='page',url=url)
+                               for k,v in (cached.get('values') or {}).items() if k in ('price','availability')]}
+        else:
+            result = page_lookup.look_up_page(url, mid, facts=['price','availability'])
+            lookup = (result.get('lookup') or {}).get('lookup')
+            if result.get('status') != 'ok' or not lookup: continue
+            record = page_lookup.get(lookup)
+        if record:
+            refreshed[lid] = renewed(records[lid],record)
+            pages[norm_url(url)] = record
+    def change(row):
+        for item in (i for o in row['options'] for i in o['items']):
+            record = refreshed.get(item.get('lookup_id'))
+            if not record: continue
+            price = record.get('price')
+            item['price'] = dict(amount=price,currency=record['currency'],source=record.get('price_source')) if price is not None and price > 0 and record.get('currency') else None
+            item['checked'] = record['checked']; item['check_note'] = None
+            item['missing'] = [page_facts.LABELS.get(k) or (record.get('requested_labels') or {}).get(k) or page_facts.humanize(k)
+                               for k in record.get('missing') or []]
+            # Keep provenance anchored to the original id; later rounds may use it.
+            original = item['lookup_id']
+            storage.lookups_table.update({k:copy.deepcopy(v) for k,v in record.items() if k not in ('id','mission_id')}, Query().id == original)
+            if record.get('facts'):
+                by_label = {f['label']:f for f in record['facts']}
+                item['facts'] = [dict(label=f['label'],value=by_label[f['label']]['value'],source=by_label[f['label']].get('source'))
+                                 if f['label'] in by_label else f for f in item.get('facts', [])]
+    return change
+
+def start_round(board, viewer, note='', anchor_option_id=None, over_limit=False):
+    from services import missions
+    if not isinstance(note,str): raise ValueError('The note must be text.')
+    _visible(board, viewer)
+    with storage.db_lock:
+        current = get(board['id'])
+        if not current: raise KeyError(board['id'])
+        _visible(current, viewer)
+        if current['version'] != board['version']: raise Stale(current)
+        state = search_state(current, viewer)
+        if state['state'] in ('off','live'): raise ValueError(state['note'] or 'A round cannot start now.')
+        if state['state'] == 'over_adult' and not over_limit: raise ValueError(C.FIND_MORE_CONFIRM.format(n=state['used']))
+        round_goal(current, note, anchor_option_id)  # validate anchor before any effects
+        if state['state'] in ('over_child','asked'):
+            return _ask_round(current,viewer,note,anchor_option_id)
+    # Page checks can take seconds and may themselves use storage on a worker.
+    # Revalidate the version, audience and shared allowance after they return.
+    refresh = _refresh_kept(current)
+    with storage.db_lock, storage.db.transaction():
+        latest = get(current['id'])
+        if not latest: raise KeyError(current['id'])
+        _visible(latest, viewer)
+        if latest['version'] != current['version']: raise Stale(latest)
+        state = search_state(latest,viewer)
+        if state['state'] in ('off','live'): raise ValueError(state['note'] or 'A round cannot start now.')
+        if state['state'] in ('over_child','asked'): return _ask_round(latest,viewer,note,anchor_option_id)
+        if state['state'] == 'over_adult' and not over_limit: raise ValueError(C.FIND_MORE_CONFIRM.format(n=state['used']))
+        def change(row):
+            _visible(row,viewer)
+            refresh(row)
+            _ensure_thread(row,viewer)
+        current = update(current['id'],current['version'],change)
+        outcome = missions.launch(round_goal(current,note,anchor_option_id), origin_kind='thread',
+            origin_ref=current['thread_id'], created_by=viewer['id'],board_id=current['id'],count_launch=False)
+        if outcome.get('status') != 'launched': raise ValueError(outcome.get('message') or 'The round could not start.')
+        storage.update_mission(outcome['mission_id'],dict(board_note=note or None,board_kept_at_start=copy.deepcopy(current.get('keeps', {}))))
+        storage.set_app_state(_round_key(),state['used'] + 1)
+        refresh_cards(current)
+        return {'status':'started','mission_id':outcome['mission_id']}
+
+def _ask_round(board, viewer, note, anchor_option_id):
+    """Caller holds db_lock, so two taps share one request."""
+    from services import missions, projects, chat_actions
+    with storage.db.transaction():
+        _visible(get(board['id']), viewer)
+        if not _pending_round(board, viewer):
+            proposal = chat_actions.create_action_proposal('board_round',
+                C.ASK_CARD.format(name=_first_name(viewer['id']) or viewer.get('name','Someone'), noun=board['noun'],title=board['title']),
+                dict(board_id=board['id'],note=note,anchor_option_id=anchor_option_id,requester_id=viewer['id']),
+                created_by_member_id=viewer['id'],extra_allowed=frozenset({'board_round'}),
+                extra={'origin_kind':'project','origin_id':board['project_id']})
+            argyle = storage.ensure_argyle_member()
+            for member in storage.get_all_members():
+                if projects._parent(member) and can_see(board, member):
+                    missions._post(storage.get_or_create_dm(argyle['id'],member['id']), argyle, proposal['message'], card=proposal['card'])
+        update(board['id'],board['version'],lambda row:None)
+    return {'status':'asked'}
+
+def for_conversation(focus_key, viewer, hint=''):
+    """Resolve only boards readable by every human hearing this conversation."""
+    from services import subjects, triage
+    humans = subjects.channel_humans(focus_key)
+    def allowed(board):
+        return can_see(board, viewer) and (humans is None or all(can_see(board,m) for m in humans))
+    with storage.db_lock:
+        candidates = sorted((b for b in storage.boards_table.all() if allowed(b)),key=lambda b:b.get('updated_at',0),reverse=True)
+    by_id = {b['id']:b for b in candidates}
+    messages = []
+    if (focus_key or '').startswith('channel:'):
+        messages = storage.get_channel_messages(focus_key[len('channel:'):],limit=0)
+    elif (focus_key or '').startswith('conv:'):
+        messages = (storage.get_conversation(focus_key[len('conv:'):]) or {}).get('messages', [])
+    shown = []
+    for message in sorted(messages,key=lambda m:m.get('ts',m.get('timestamp',0)) or 0,reverse=True):
+        card = message.get('card') or {}
+        ids = [card.get('board_id')] if card.get('kind') == 'board' else [b.get('board_id') for b in card.get('boards') or []] if card.get('kind') == 'mission_done' else []
+        shown.extend((by_id[bid],message.get('ts',message.get('timestamp'))) for bid in ids if bid in by_id)
+    if hint:
+        words = set(re.findall(r'\w+',hint.lower()))
+        matches = [b for b in candidates if words and (
+            set(re.findall(r'\w+',b['title'].lower())) <= words
+            or words <= set(re.findall(r'\w+',b['title'].lower())))]
+        if len(matches) == 1:
+            board = matches[0]
+            return board,next((ts for b,ts in shown if b['id']==board['id']),None)
+    if shown: return shown[0]
+    focus = triage.get_focus(focus_key,viewer=viewer) if focus_key else None
+    if focus and focus.get('kind') == 'thread':
+        board = next((b for b in candidates if b.get('thread_id') == focus['id']),None)
+        if board: return board,focus.get('set_at')
+    return None,None
+
+def _ensure_thread(row, viewer):
+    if not row.get('thread_id'):
+        from services import threads
+        row['thread_id'] = threads.create(title=row['title'],goal=row['ask'],kind='project',
+            owner_member_id=viewer['id'],created_by=viewer['id'],project_id=row['project_id'])
+    return row['thread_id']
+
+def copy_to_private(board, viewer):
+    from services import projects
+    _visible(board, viewer)
+    copied = None
+    def change(row):
+        nonlocal copied
+        _visible(row,viewer)
+        project = storage.get_project(row['project_id'])
+        if project.get('audience') == 'private': raise ValueError('This project is already private.')
+        result = projects.create(dict(title=row['title'],goal=row['ask'],done_when='Choose from the board.',
+            owner_member_id=viewer['id'],audience='private'), viewer)
+        if result.get('status') != 'success': raise ValueError(result.get('message'))
+        fields = copy.deepcopy(row)
+        fields.update(project_id=result['project']['id'],thread_id=None,card_messages=[],purchase=None)
+        fields.pop('purchased_options',None)
+        copied = create(fields)
+        def fill(new):
+            for key in ('keeps','shortlist','reactions','rounds'): new[key] = copy.deepcopy(row[key])
+            new['copied_from'] = dict(board_id=row['id'],project_id=row['project_id'],title=row['title'])
+            # These rounds are an authorised snapshot, independent of later
+            # source audience edits. New rounds keep their own source gates.
+            new['snapshot_mission_ids'] = sorted(_source_mission_ids(row))
+        copied = update(copied['id'],copied['version'],fill)
+        if os.path.isdir(image_dir(row['id'])):
+            shutil.copytree(image_dir(row['id']),image_dir(copied['id']),dirs_exist_ok=True)
+    update(board['id'],board['version'],change)
+    return copied
+
+def combine(into_board, source_board, viewer, into_version, source_version):
+    from services import deletion
+    _visible(into_board, viewer); _visible(source_board, viewer)
+    if into_board['id'] == source_board['id']: raise ValueError('Choose another board.')
+    if into_board['project_id'] != source_board['project_id'] or into_board['layout'] != source_board['layout']:
+        raise ValueError('Combine boards of the same layout in the same project.')
+    left_behind = []
+    with storage.db_lock, storage.db.transaction():
+        deletion.check()
+        source = get(source_board['id']); target = get(into_board['id'])
+        if not source or not target: raise KeyError('This board is no longer available.')
+        _visible(target,viewer); _visible(source,viewer)
+        if not same_audience(target,source): raise PermissionError('These boards have different audiences.')
+        if target['version'] != into_version or type(into_version) is not int: raise Stale(target)
+        if source['version'] != source_version or type(source_version) is not int: raise Stale(source)
+        if source['project_id'] != target['project_id'] or source['layout'] != target['layout']:
+            raise ValueError('Combine boards of the same layout in the same project.')
+        def change(row):
+            nonlocal source
+            source = get(source_board['id'])
+            _visible(row,viewer); _visible(source,viewer)
+            if not same_audience(row,source): raise PermissionError('These boards have different audiences.')
+            refs = {ref if isinstance(ref,str) else ref['id']: {'id':ref} if isinstance(ref,str) else copy.deepcopy(ref)
+                    for ref in row.get('card_messages') or []}
+            source_refs = list(source.get('card_messages') or [])
+            known = {ref if isinstance(ref,str) else ref['id'] for ref in source_refs}
+            # Upgrade already-delivered done cards as well as tracked cards.
+            for message in storage.chat_messages_table.all():
+                shown = message.get('card') or {}
+                if shown.get('kind') == 'mission_done' and message['id'] not in known and any(
+                        line.get('board_id') == source['id'] for line in shown.get('boards') or []):
+                    source_refs.append(dict(id=message['id'],kind='mission_done'))
+            for ref in source_refs:
+                ref = {'id':ref} if isinstance(ref,str) else copy.deepcopy(ref)
+                ref.update(combined=True,replaces=list(dict.fromkeys((ref.get('replaces') or []) + [source['id']])))
+                previous = refs.get(ref['id'],{})
+                ref['replaces'] = list(dict.fromkeys((previous.get('replaces') or []) + ref['replaces']))
+                refs[ref['id']] = {**previous,**ref}
+            row['card_messages'] = list(refs.values())
+            row['snapshot_mission_ids'] = sorted(set(row.get('snapshot_mission_ids',[])) | set(source.get('snapshot_mission_ids',[])))
+            slot_map = {}
+            roles = {s['role'].casefold():s['id'] for s in row['slots']}
+            for slot in source['slots']:
+                role = slot['role'].casefold()
+                if role not in roles:
+                    new = {**slot,'id':uuid4().hex}; row['slots'].append(new); roles[role] = new['id']
+                slot_map[slot['id']] = roles[role]
+            item_map = {iid:uuid4().hex for iid in _items(source)}
+            option_map = {o['id']:uuid4().hex for o in source['options']}
+            offset = len(row['rounds'])
+            for option in source['options']:
+                new = copy.deepcopy(option);new['id'] = option_map[option['id']]
+                new['round'] = offset + option.get('round',0)
+                for item in new['items']:
+                    item['id'] = item_map[item['id']]; item['slot_id'] = slot_map[item['slot_id']]
+                row['options'].append(new)
+            for rnd in source.get('rounds') or []:
+                new = copy.deepcopy(rnd);new['note'] = C.COMBINE_ROUND_NOTE.format(title=source['title'])
+                new['kept_at_start'] = {slot_map.get(s,s):item_map.get(i,i) if isinstance(i,str) else copy.deepcopy(i)
+                                        for s,i in new.get('kept_at_start',{}).items()}
+                for item in new['kept_at_start'].get('left_behind',[]):
+                    item['id'] = item_map.get(item['id'],item['id'])
+                    item['option_id'] = option_map.get(item['option_id'],item['option_id'])
+                row['rounds'].append(new)
+            if row['layout'] == 'options' and len(row['slots']) > 1:
+                # Combining one-slot boards can grow them into a shared tray.
+                # Keep target selections first and name every selection that
+                # cannot fit; its piece remains in its option on this board.
+                items = _items(row)
+                def carry(iid):
+                    item = items[iid]; sid = item['slot_id']
+                    if sid not in row['keeps']: row['keeps'][sid] = iid
+                    elif row['keeps'][sid] != iid:
+                        option = next(o for o in row['options'] if any(i['id']==iid for i in o['items']))
+                        left_behind.append(dict(id=iid,title=item['title'],option_id=option['id'],option_title=option['title']))
+                for iid in row['shortlist']: carry(iid)
+                row['shortlist'] = []
+                for iid in dict.fromkeys(list(source.get('keeps',{}).values()) + source.get('shortlist',[])):
+                    if iid in item_map: carry(item_map[iid])
+            else:
+                row['shortlist'].extend(item_map[iid] for iid in source.get('shortlist',[]) if iid in item_map)
+            row['reactions'].update({option_map[oid]:copy.deepcopy(poll) for oid,poll in source.get('reactions',{}).items() if oid in option_map})
+            if os.path.isdir(image_dir(source['id'])):
+                shutil.copytree(image_dir(source['id']),image_dir(row['id']),dirs_exist_ok=True)
+        result = update(target['id'],into_version,change)
+        for mission in storage.get_missions():
+            if mission.get('board_id') == source['id']: storage.update_mission(mission['id'],{'board_id':target['id']})
+            for step in storage.get_mission_steps(mission['id']):
+                result_json = step.get('result_json') or {}
+                if step.get('name') == 'present' and result_json.get('board_id') == source['id']:
+                    storage.update_mission_step(step['id'],{'result_json':{**result_json,'board_id':target['id']}})
+            plan = copy.deepcopy(mission.get('plan'))
+            if plan:
+                for stage in plan.get('stages') or []:
+                    if (stage.get('found') or {}).get('board_id') == source['id']: stage['found']['board_id'] = target['id']
+                if plan != mission.get('plan'): storage.update_mission(mission['id'],{'plan':plan})
+        update(source['id'],source_version,lambda row:row.update(combined_into=target['id']))
+        storage.boards_table.remove(Query().id == source['id'])
+        refresh_cards(result)
+    try: shutil.rmtree(image_dir(source['id']))
+    except FileNotFoundError: pass
+    return {'board':result,'left_behind':left_behind}
+
+def buy(board, viewer, option_id, version):
+    from services import projects
+    _visible(board, viewer)
+    if not projects._parent(viewer) or board['commit'] != 'buy': raise PermissionError('Only a parent can choose this to buy.')
+    with storage.db_lock:
+        current = get(board['id'])
+        if not current: raise KeyError(board['id'])
+        _visible(current,viewer)
+        if current['version'] != version or type(version) is not int: raise Stale(current)
+        purchased = set(current.get('purchased_options', []))
+        if current.get('purchase'): purchased.add(current['purchase']['option_id'])
+        if option_id in purchased: return current
+        def change(row):
+            _visible(row,viewer)
+            if not projects._parent(viewer) or row['commit'] != 'buy': raise PermissionError('Only a parent can choose this to buy.')
+            option = _option(row,option_id)
+            if not option: raise ValueError('No such option.')
+            if not projects.can_act(storage.get_project(row['project_id']),viewer): raise PermissionError('You cannot edit this project.')
+            for item in option['items']:
+                price = item.get('price')
+                money = ('$' + _number(price['amount']) if price['currency']=='USD' else _number(price['amount'])+' '+price['currency']) if price else 'price unknown'
+                result = projects.add_step(row['project_id'],dict(title='Buy '+item['title'],
+                    link=item['url'] if item['url'].startswith('https://') else None,
+                    purchase_note=item['store'] + C.SEPARATOR + money),viewer)
+                if result.get('status') != 'success': raise ValueError(result.get('message'))
+            row['purchase'] = dict(option_id=option_id,by=viewer['id'],at=time.time())
+            row['purchased_options'] = list(row.get('purchased_options',[])) + [option_id]
+            storage.append_thread_history(_ensure_thread(row,viewer),dict(kind='note',who=viewer['id'],
+                text=C.BUY_LINE.format(name=_first_name(viewer['id']) or viewer.get('name','Someone'),option=option['title'])))
+        return update(current['id'],version,change)
+
+def _first_name(member_id):
+    member = storage.get_member(member_id) if member_id else None
+    return ((member or {}).get('name') or '').split(' ')[0] or None
+
+_image_flights = {}
+_image_lock = threading.Lock()
 
 _URL = re.compile(r'(?:[a-z][a-z0-9+.-]*://|www\.)', re.I)
 _CURRENCIES = {'dollar':'USD','dollars':'USD','euro':'EUR','euros':'EUR','pound':'GBP','pounds':'GBP',
@@ -64,7 +550,7 @@ def _plain_text(text, *, totals=None):
                                          for total in totals) for amount,currency in claims):
         raise ValueError('Every money amount in summary must match a computed board total and currency.')
 
-def build_from_present(action: dict, mission: dict):
+def build_from_present(action: dict, mission: dict, board: dict = None):
     if not mission.get('project_id'):
         return None, 'This mission has no project to hold a board.'
     try:
@@ -75,6 +561,8 @@ def build_from_present(action: dict, mission: dict):
         if not isinstance(noun, str) or not re.fullmatch(r'[A-Za-z][A-Za-z ]{0,19}', noun):
             raise ValueError('Use a plural noun of at most 20 letters and spaces.')
         layout = action.get('layout') if action.get('layout') in C.LAYOUTS else 'list'
+        if board and layout != board['layout']:
+            raise ValueError('Keep the board layout for this round.')
         slots, options = action.get('slots'), action.get('options')
         minimum = 1 if layout == 'list' else 2
         if not isinstance(slots, list) or not 1 <= len(slots) <= 6:
@@ -85,7 +573,16 @@ def build_from_present(action: dict, mission: dict):
             if not isinstance(slot, dict) or 'role' not in slot:
                 raise ValueError(f'Slot {index} needs a role.')
         slots = [dict(id=uuid4().hex, role=str(s['role'])[:80]) for s in slots]
+        if board:
+            roles = {s['role'].casefold(): s for s in board['slots']}
+            for slot in slots:
+                if slot['role'].casefold() in roles: slot['id'] = roles[slot['role'].casefold()]['id']
         lookups = {r['id']: r for r in page_lookup.for_mission(mission['id'])}
+        reused = {}
+        if board:
+            ids = set(board.get('keeps', {}).values()) | set(board.get('shortlist', []))
+            reused = {i['lookup_id']:i for iid,i in _items(board).items() if iid in ids and i.get('lookup_id')}
+            lookups.update({lid:r for lid in reused if (r := page_lookup.get(lid))})
         built, dropped, fatal = [], [], []
         def text_check(text, context, *, totals=None):
             try: _plain_text(text, totals=totals)
@@ -108,6 +605,9 @@ def build_from_present(action: dict, mission: dict):
             items = option.get('items')
             if not isinstance(items, list) or not 1 <= len(items) <= 6:
                 fatal.append(f'{context} needs 1 to 6 items; got {len(items) if isinstance(items, list) else "no item list"}.')
+                continue
+            if board and board['layout'] == 'options' and len(board['slots']) > 1 and len(items) == 1:
+                fatal.append(C.SINGLE_ITEM_REFUSAL)
                 continue
             kept, item_errors = [], []
             for item_index, item in enumerate(items, 1):
@@ -145,14 +645,16 @@ def build_from_present(action: dict, mission: dict):
                     show = (['price'] + show)[:C.MAX_FACTS]
                 facts = [dict(label=available[key]['label'], value=page_facts.fact_value(key, available[key]['value']),
                               source=available[key].get('source')) for key in show if key in available]
-                kept.append(dict(id=uuid4().hex, slot_id=slots[slot]['id'], title=record.get('title') or '',
+                prior = reused.get(lookup_id)
+                kept.append(dict(id=prior['id'] if prior else uuid4().hex,
+                    slot_id=prior['slot_id'] if prior else slots[slot]['id'], title=record.get('title') or '',
                     url=record.get('final_url') or record['url'], store=record.get('store') or '',
                     image=lookup_id if record.get('checked') != 'search' and not record.get('image_failed') and page_lookup.http_url(record.get('image_url')) else None,
                     price=price, facts=facts, lookup_id=lookup_id, checked=record.get('checked'),
                     missing=[page_facts.LABELS.get(key) or (record.get('requested_labels') or {}).get(key) or page_facts.humanize(key)
                              for key in record.get('missing') or []],
                     check_note=C.check_line(record.get('check_note')) if record.get('checked') == 'search' else None))
-            if not kept or (len(slots) > 1 and layout == 'options' and
+            if not kept or (not board and len(slots) > 1 and layout == 'options' and
                             {i['slot_id'] for i in kept} != {s['id'] for s in slots}):
                 absent = [f'slot {index} ({s["role"]})' for index, s in enumerate(slots, 1)
                           if s['id'] not in {i['slot_id'] for i in kept}]
@@ -162,11 +664,15 @@ def build_from_present(action: dict, mission: dict):
                     dropped.append(f'{context} has no usable items.')
                 dropped.extend(item_errors)
                 continue
+            if board and board['layout'] == 'options' and len(board['slots']) > 1 and len(kept) < 2:
+                fatal.append(C.SINGLE_ITEM_REFUSAL)
+                continue
             dropped.extend(item_errors)
             text_check(str(option.get('note') or ''), context + ' note')
             text_check(str(option.get('title') or ''), context + ' title')
             built.append(dict(id=uuid4().hex, title=str(option.get('title') or '')[:140],
-                              note=str(option.get('note') or '')[:300] or None, round=0, items=kept))
+                              note=str(option.get('note') or '')[:300] or None,
+                              round=len(board.get('rounds', [])) if board else 0, items=kept))
         if len(built) < minimum:
             count = len(built)
             why = f'Only {count} complete option' + (' remains' if count == 1 else 's remain') + f' (need {minimum}): '
@@ -184,16 +690,60 @@ def build_from_present(action: dict, mission: dict):
         return None, str(exc) or 'Check the board structure and look up every item.'
 
 def create(fields):
-    now = time.time(); board = copy.deepcopy(fields)
+    now = time.time(); board = copy.deepcopy(dict(fields))
     board.update(id=uuid4().hex, version=1, keeps={}, shortlist=[], reactions={}, copied_from=None,
                  rounds=[dict(mission_id=fields['mission_id'], started_by=fields.get('started_by'),
                               started_at=now, note=None, kept_at_start={})], created_at=now, updated_at=now)
     with storage.db_lock: storage.boards_table.insert(board)
     return board
 
+def append_round(board_id, fields, mission):
+    for attempt in range(2):
+        board = get(board_id)
+        if board is None: raise KeyError(board_id)
+        def change(row):
+            by_role = {s['role'].casefold():s['id'] for s in row['slots']}
+            remap = {}
+            for slot in fields['slots']:
+                role = slot['role'].casefold()
+                if role not in by_role:
+                    row['slots'].append(copy.deepcopy(slot)); by_role[role] = slot['id']
+                remap[slot['id']] = by_role[role]
+            options = copy.deepcopy(fields['options'])
+            for option in options:
+                option['round'] = len(row['rounds'])
+                for item in option['items']:
+                    item['slot_id'] = remap.get(item['slot_id'], item['slot_id'])
+            row['options'].extend(options)
+            displaced = []
+            converted = row['layout'] == 'options' and len(row['slots']) > 1 and bool(row.get('shortlist'))
+            if converted:
+                items = _items(row)
+                for iid in reversed(row['shortlist']):
+                    item = items[iid]; sid = item['slot_id']
+                    if sid not in row['keeps']: row['keeps'][sid] = iid
+                    elif row['keeps'][sid] != iid:
+                        option = next(o for o in row['options'] if any(i['id']==iid for i in o['items']))
+                        displaced.append(dict(id=iid,title=item['title'],option_id=option['id'],option_title=option['title']))
+                row['shortlist'] = []
+            kept = copy.deepcopy(mission.get('board_kept_at_start', row.get('keeps', {})))
+            if converted: kept.update(row['keeps'])
+            if displaced:
+                kept['left_behind'] = displaced
+            row['rounds'].append(dict(mission_id=mission['id'], started_by=mission.get('created_by'),
+                started_at=time.time(), note=mission.get('board_note'),
+                kept_at_start=kept))
+        try:
+            result = update(board_id, board['version'], change)
+            refresh_cards(result)
+            return result
+        except Stale:
+            if attempt: raise
+
 def get(board_id):
     with storage.db_lock: return storage.boards_table.get(Query().id == board_id)
 
+@access.batch(fresh=True)
 def can_see(board, viewer):
     """A board may expose only what its project and source mission expose."""
     from services import access, projects, planned
@@ -202,10 +752,18 @@ def can_see(board, viewer):
     if not (access.project_visible(project, viewer) if access.is_house(viewer) else projects.can_see(project, viewer)):
         return False
     rounds = board.get('rounds') or []
-    mission_id = rounds[0].get('mission_id') if rounds else board.get('mission_id')
-    source = storage.get_mission(mission_id) if mission_id else None
-    # _dm_person withholds the card's words from a keeper-only projection.
-    return source is None or (access.record_visible('mission', source, viewer) and not planned.is_keeper(source, viewer))
+    mission_ids = {r.get('mission_id') for r in rounds} | {board.get('mission_id')}
+    for mid in mission_ids - {None} - set(board.get('snapshot_mission_ids',[])):
+        source = storage.get_mission(mid)
+        if source is None: continue
+        # Board answers are open to children; mission transcripts are not.
+        # Preserve every round's subject audience after a combine as well.
+        if projects._child(viewer):
+            if access.gone('mission', source) or not access._subjects_full('mission', source, viewer, project, {('mission', source['id'])}):
+                return False
+        elif not access.record_visible('mission', source, viewer) or planned.is_keeper(source, viewer):
+            return False
+    return True
 
 def discard(board_id):
     """Roll back a presentation refused by its work stage; retain its lookups."""
@@ -261,6 +819,27 @@ def delete_for_project(project_id):
         return [b['id'] for b in removed]
 
 def image_bytes(board, lookup_id):
+    key = (board['id'], lookup_id)
+    with _image_lock:
+        event = _image_flights.get(key)
+        first = event is None
+        if first:
+            event = _image_flights[key] = threading.Event()
+    if not first:
+        event.wait(20)
+        if lookup_id not in lookup_ids(board): raise ValueError('No image on this board.')
+        path = os.path.join(image_dir(board['id']), lookup_id + '.jpg')
+        if os.path.isfile(path):
+            with open(path, 'rb') as f: return f.read()
+        raise ValueError('The image could not be read.')
+    try:
+        return _image_bytes(board, lookup_id)
+    finally:
+        with _image_lock:
+            event.set()
+            _image_flights.pop(key, None)
+
+def _image_bytes(board, lookup_id):
     """Only a member lookup's stored image, normalized once and cached locally."""
     from PIL import Image
     from services import deletion
@@ -348,15 +927,31 @@ def spoken(board):
     return text + ' Open the board on your phone to pick.'
 
 def counts(board):
-    items = [item for option in board.get('options', []) for item in option.get('items', [])]
+    items = _items(board).values()
     return sum(i.get('checked') == 'page' for i in items), sum(i.get('checked') == 'search' for i in items)
 
 def count_line(board):
     checked, unchecked = counts(board)
     if not checked and not unchecked:
         return ''
-    noun = 'items' if len(board.get('slots', [])) > 1 else board['noun']
-    return f'{checked + unchecked} {noun} found; {checked} checked on the store page, {unchecked} from search only.'
+    template = C.COUNT_LINE_SETS if board['layout'] == 'options' and len(board.get('slots', [])) > 1 else C.COUNT_LINE_ONE
+    return template.format(n=len(_items(board)) if board['layout']=='list' else len(board['options']), noun=board['noun'], m=len(_items(board)), c=checked, u=unchecked)
+
+def _singular(noun):
+    return noun[:-3] + 'y' if noun.endswith('ies') else noun[:-2] if noun.endswith(('sses', 'shes', 'ches', 'xes')) else noun[:-1] if noun.endswith('s') else noun
+
+def drop_wrong_counts(summary, board):
+    words = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split()
+    numbers = {word:n for n,word in enumerate(words,1)}
+    nouns = {board['noun'].lower(), _singular(board['noun'].lower()), 'options', 'items', 'pieces'}
+    pattern = re.compile(r'\b(\d+|' + '|'.join(words) + r')\b(?:\s+[\w-]+){0,3}?\s+(' + '|'.join(re.escape(n) for n in sorted(nouns,key=len,reverse=True)) + r')\b', re.I)
+    def wrong(sentence):
+        for match in pattern.finditer(sentence):
+            raw,noun = match.group(1).lower(),match.group(2).lower()
+            count = int(raw) if raw.isdigit() else numbers[raw]
+            if count != (len(_items(board)) if noun in ('items','pieces') else len(board['options'])): return True
+        return False
+    return ' '.join(s for s in re.split(r'(?<=[.!?])\s+', summary.strip()) if not wrong(s))
 
 def _total_source(option):
     # Contract v2: 'search' when any item price is from search, 'page' when all are, None for slice 1.
@@ -364,20 +959,30 @@ def _total_source(option):
     return 'search' if 'search' in sources else ('page' if sources == {'page'} else None)
 
 def view(board, viewer):
+    from services import missions
     out = {k: copy.deepcopy(board[k]) for k in C.VIEW_KEYS_V1 - {'summary_line', 'can'}}
     out.update(summary_line=summary_line(board), can={k: False for k in C.CAN_KEYS}, search_footers=[])
-    # Contract v3 bridge (slice 2 Task 1): the new keys with read-only defaults until Tasks 2-5 fill them.
-    out.update(search=dict(state='off', label=None, used=0, cap=0, note=None, link=None),
-               rounds=[dict(index=n, note=r.get('note'), started_at=r.get('started_at'), by_name=None, live=False)
+    out.update(search=search_state(board, viewer),
+               rounds=[dict(index=n, note=r.get('note'), started_at=r.get('started_at'), by_name=_first_name(r.get('started_by')),
+                            live=(storage.get_mission(r.get('mission_id')) or {}).get('status') in missions.LIVE)
                        for n, r in enumerate(board.get('rounds') or [])],
                combine_with=[], purchase=board.get('purchase'), dropped_count=0)
+    if board.get('purchase'):
+        purchase = board['purchase']
+        out['purchase'] = dict(option_id=purchase['option_id'],by_name=_first_name(purchase.get('by')),at=purchase['at'])
+    if board.get('copied_from'):
+        source = get(board['copied_from'].get('board_id'))
+        if not source or not can_see(source,viewer):
+            out['copied_from'].update(board_id=None,project_id=None)
     for round in board.get('rounds') or []:
         with storage.db_lock:
             finds = storage.finds_table.search(Query().mission_id == round.get('mission_id'))
         out['search_footers'].extend(find['suggestions_html'] for find in sorted(finds, key=lambda f: f.get('at') or 0)
                                      if find.get('suggestions_html'))
     for option in out['options']:
-        option.update(poll=dict(like=[], drop=[]), mine=None, dropped=False)
+        reactions = board.get('reactions', {}).get(option['id'], {})
+        option.update(poll={r: [_first_name(mid) or 'Someone' for mid, value in reactions.items() if value == r] for r in C.REACTIONS},
+                      mine=reactions.get((viewer or {}).get('id')), dropped='drop' in reactions.values())
         option['total'] = _total(option)
         if option['total'] is not None:
             option['total']['source'] = _total_source(option)
@@ -392,16 +997,26 @@ def view(board, viewer):
             item.setdefault('checked', None); item.setdefault('missing', []); item.setdefault('check_note', None)
             for key in list(item):
                 if key not in C.ITEM_KEYS: del item[key]
+    out['dropped_count'] = sum(o['dropped'] for o in out['options'])
+    if viewer and viewer.get('id') and can_see(board, viewer):
+        from services import projects
+        project = storage.get_project(board['project_id']) or {}
+        out['combine_with'] = [dict(id=b['id'],title=b['title']) for b in for_project(board['project_id'])
+                               if b['id'] != board['id'] and b['layout'] == board['layout'] and can_see(b,viewer) and same_audience(board,b)]
+        out['can'].update(react=True, keep=True, copy=project.get('audience') != 'private',
+                          find_more=out['search']['state'] != 'off',
+                          combine=bool(out['combine_with']),
+                          commit=projects._parent(viewer) and board['commit'] == 'buy')
     return out
 
 def card(board):
     v = view(board, None)
     return dict(kind='board', board_id=board['id'], project_id=board['project_id'], title=board['title'],
-                summary_line=v['summary_line'], kept=len(board['keeps']) + len(board['shortlist']),
+                summary_line=v['summary_line'], kept=len(set(board['keeps'].values()) | set(board['shortlist'])),
                 hero=[i['image'] for i in v['options'][0]['items'] if i['image']][:C.MAX_HERO], note=None)
 
 def row(board):
-    kept = len(board['keeps']) + len(board['shortlist'])
+    kept = len(set(board['keeps'].values()) | set(board['shortlist']))
     return dict(kind='board', group='now', title=board['title'],
                 subtitle=summary_line(board) + (C.SEPARATOR + f'{kept} kept' if kept else ''),
                 sheet=dict(kind='board', id=board['id'], project_id=board['project_id']), actions=[])

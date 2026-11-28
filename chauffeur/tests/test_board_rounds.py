@@ -1,0 +1,314 @@
+"""Offline rounds, approvals and conversation resolution through real entry points."""
+import copy
+import datetime
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+from harness import check
+from services import boards, storage, missions, model_pools, chat_actions, page_lookup, triage, agent_tools_v2 as tools, web, ha_api
+from test_board_routes import fresh as route_fresh, url, CLIENT, HEADERS
+from test_board_answers import post
+from test_subjects import MOM, KID, DAD
+from test_argyle_gaps import _route
+
+SETTINGS={}
+def fresh():
+    p,b=route_fresh()
+    for table in (storage.agent_action_proposals_table, storage.chat_messages_table, storage.chat_channels_table): table.truncate()
+    SETTINGS.clear();SETTINGS.update(auth_enforce=True, missions_enabled=True, board_rounds_per_day=6, web_research_cap=100,
+                                   mission_cap_launch=0, llm_gemini_paid_api_key='fake')
+    storage.get_settings=lambda:dict(SETTINGS)
+    storage.update_mission(b['mission_id'], {'status':'done'})
+    return p,b
+
+def day_key(): return 'board_rounds:'+datetime.date.today().isoformat()
+
+def satellite_ambiguity(name, private):
+    """Real Assist/router/tool path; only recognition, model and delivery stubbed."""
+    import json
+    import re
+    from contextlib import ExitStack
+    import main
+    from services import access, agent_router, voice_identity, voice_private, voice_fingerprint, voice_setup, voice_approval, voice_conversation
+    from test_board_copy_combine import second, restrict
+    p,b=fresh()
+    if private:b=restrict(b)
+    check(boards.can_see(b,access.HOUSE) is (not private),'fixture audience')
+    titles=('Block heels','Strap heels')
+    if name=='board_keep':
+        def rename(row):
+            for i,o in enumerate(row['options']):o['items'][0]['title']=titles[i%2]
+        b=boards.update(b['id'],b['version'],rename)
+        args=dict(board_id=b['id'],item='heels')
+    else:
+        for title in titles:second(b,title=title)
+        args=dict(board_id=b['id'],into='heels')
+    ctx=voice_identity.VoiceContext('fake-ha','fake-satellite',name,'generation',level='named',member_id='mom',paired=True,recognized_this_turn=True)
+    seen=[];results=[]
+    def llm(prompt,*unused,**kwargs):
+        seen.append(prompt)
+        if len(seen)==1:return dict(message='',tool_calls=[dict(name=name,arguments=args)])
+        results.extend(json.loads(m.group(1)) for m in re.finditer(r'Tool Result: (.*)',prompt))
+        check(results[-1]['status']=='ambiguous',results)
+        candidates=results[-1]['candidates']
+        check(len(candidates)>=2,candidates)
+        check(all(c['title'] in titles for c in candidates),candidates)
+        return dict(message='Do you mean the block heels or the strap heels?',tool_calls=[])
+    with ExitStack() as stack:
+        for obj,attr,value in [
+            (voice_identity,'context',ctx),(voice_identity.VoiceContext,'actor',MOM),(voice_identity.VoiceContext,'member',MOM),
+            (voice_identity,'intercept',None),(voice_identity,'expects_reply',False),
+            (voice_fingerprint,'consume',None),(voice_fingerprint,'apply',ctx),(voice_setup,'intercept',None),
+            (voice_approval,'intercept',None),(voice_approval,'current_readback',None),
+            (voice_private,'intercept',None),(voice_conversation,'continue_conversation',False),
+        ]:stack.enter_context(patch.object(obj,attr,return_value=value))
+        stack.enter_context(patch.object(voice_identity,'once',side_effect=lambda c,fn:fn()))
+        stack.enter_context(patch.object(main,'_answer_in_room',side_effect=lambda result,req:result))
+        stack.enter_context(patch.object(agent_router,'call_gemma_with_fallback',side_effect=llm))
+        held=stack.enter_context(patch.object(voice_private,'hold',return_value=voice_private.QUESTION))
+        result=main.converse_ha_assist(main.ConverseRequest(text='Keep or combine the heels',voice={'satellite_id':'fake-satellite'}))
+    speech=result['response']['speech']['plain']['speech']
+    check(len(seen)==2 and len(results)==1,'real tool clarification reached model')
+    return speech,results[0],held
+
+def scenario_satellite_private_ambiguity_stays_private():
+    from services import voice_private
+    outcomes=[(name,*satellite_ambiguity(name,True)) for name in ('board_keep','board_combine')]
+    for name,speech,result,held in outcomes:
+        check(speech==voice_private.QUESTION,(name,speech))
+        check(held.call_count==1 and 'block heels' in held.call_args.args[2],(name,held.call_args))
+        check(all(c.get('board_id') for c in result['candidates']),(name,result))
+
+def scenario_satellite_household_ambiguity_speaks():
+    outcomes=[(name,*satellite_ambiguity(name,False)) for name in ('board_keep','board_combine')]
+    for name,speech,result,held in outcomes:
+        check(speech=='Do you mean the block heels or the strap heels?',(name,speech))
+        check(not held.called,(name,'household clarification held'))
+        check(all(c.get('board_id') for c in result['candidates']),(name,result))
+
+def scenario_satellite_checks_every_board_on_every_status():
+    from services import voice_private
+    from test_board_copy_combine import second, restrict
+    p,household=fresh();private=restrict(second(household))
+    for name in ('board_keep','board_combine','board_find_more','board_view'):
+        for status in ('success','ok','started','asked','board','ambiguous','error','refused','other'):
+            for candidate,safe in [(household['id'],True),(private['id'],False),(None,False),('missing',False)]:
+                result=dict(status=status,board_id=household['id'],project_id=p['id'],
+                            candidates=[dict(title='Block heels',board_id=household['id']),dict(title='Strap heels',board_id=candidate)])
+                if status=='error':result['error']='Clarify these pieces'
+                gate=voice_private.SatelliteTurn(MOM);gate.before_tool(name,{})
+                gate.tool_result(result)
+                check(gate.safe is safe,(name,status,candidate,gate.safe))
+            gate=voice_private.SatelliteTurn(MOM);gate.before_tool(name,{})
+            gate.tool_result(dict(status=status,message='Block heels',candidates=[dict(title='Block heels')]))
+            check(not gate.safe,(name,status,'facts with no board identity'))
+
+def scenario_satellite_speaks_board_keep_on_household_board():
+    from services import voice_private
+    from test_board_copy_combine import second, restrict
+    for private in (False,True):
+        for name,asked in [('board_keep',False),('board_find_more',False),('board_find_more',True),('board_combine',False)]:
+            p,b=fresh()
+            if private:b=restrict(b)
+            args = {'item':b['options'][0]['items'][0]['id']} if name=='board_keep' else (
+                {'into':second(b,title='Target')['id']} if name=='board_combine' else {})
+            if asked:storage.set_app_state(day_key(),6)
+            actor=KID if asked and not private else MOM
+            # A parent-only board's requester is a parent, so use a pending
+            # request to exercise the actual 'asked' status for that audience.
+            if asked and private:
+                chat_actions.create_action_proposal('board_round','More options',
+                    dict(board_id=b['id'],requester_id='mom'),created_by_member_id='mom',extra_allowed=frozenset({'board_round'}))
+            gate=voice_private.SatelliteTurn(actor)
+            gate.before_tool(name,{'board_id':b['id'],**args})
+            result=tools.execute_tool(name,{'board_id':b['id'],**args},actor=actor)
+            check(result['status']==('asked' if asked else 'started' if name=='board_find_more' else 'success'),result)
+            gate.tool_result(result)
+            check(gate.safe is (not private),(private,name,result,gate.safe))
+        p,b=fresh()
+        if private:b=restrict(b)
+        gate=voice_private.SatelliteTurn(MOM);gate.before_tool('board_view',{})
+        gate.tool_result(dict(status='board',board_id=b['id'],project_id=p['id']))
+        check(gate.safe is (not private),'board status applies the same audience gate')
+
+def shown(b, *, done=False, at=None):
+    argyle=storage.ensure_argyle_member();dm=storage.get_or_create_dm(argyle['id'],'mom')
+    card=boards.card(b) if not done else dict(kind='mission_done',boards=[dict(board_id=b['id'],project_id=b['project_id'],title=b['title'])])
+    storage.chat_messages_table.insert(dict(id='msg'+str(time.time_ns()), channel_id=dm['id'],ts=at or time.time(),card=card,body='Options'))
+    return 'channel:'+dm['id']
+
+def scenario_find_more_appends_round_and_leaves_launch_cap_untouched():
+    p,b=fresh(); before=storage.get_app_state('mission_calls:'+datetime.date.today().isoformat())
+    r=post(p,b,'find_more',{'note':'other shoes'})
+    check(r.status_code==200 and r.json()['status']=='started',r.text)
+    m=next(m for m in storage.get_missions() if m.get('board_id')==b['id'] and m['id']!=b['mission_id'])
+    records=page_lookup.for_mission(b['mission_id'])
+    for record in records:storage.lookups_table.update({'mission_id':m['id']},lambda row:row['id']==record['id'])
+    action=dict(action='present',title='Concert outfit',layout='options',noun='looks',slots=[dict(role='Shoes')],
+                options=[dict(title='New look',items=[dict(slot=0,record=r['id'])]) for r in records],summary='Other options.')
+    with patch.object(missions,'_llm',return_value=action),patch.object(missions,'_post',return_value={'id':'round-card'}) as posted:
+        missions.step(storage.get_mission(m['id']))
+    check(any('kid' in call.args[0].get('member_ids',[]) and call.kwargs.get('card',{}).get('kind')=='board' for call in posted.call_args_list),
+          'child receives the new round card without reading a mission transcript')
+    check(len(boards.get(b['id'])['rounds'])==2 and len(boards.for_project(p['id']))==1,'append on original')
+    after=storage.get_app_state('mission_calls:'+datetime.date.today().isoformat())
+    check((after or {}).get('launch',0)==(before or {}).get('launch',0),'launch count untouched; planner calls still counted')
+    check(storage.get_app_state(day_key())==1,'round counted')
+
+def multi(b):
+    return boards.update(b['id'],b['version'],lambda row:row['slots'].append(dict(id='top',role='Top')))
+
+def scenario_round_goal_names_shape_keeps_and_note():
+    p,b=fresh(); b=multi(b);b=boards.keep(b,KID,b['options'][0]['items'][0]['id'],True,b['version'])
+    goal=boards.round_goal(b,'dress options',None)
+    check('a complete set' in goal and 'Shoes' in goal and 'dress options' in goal and 'Store' in goal,goal)
+    check('https://store.test/final' in goal and 'Top' in goal,goal)
+
+def scenario_search_states_each_reachable():
+    p,b=fresh();check(boards.search_state(b,KID)['state']=='room','room')
+    storage.set_app_state(day_key(),6)
+    check(boards.search_state(b,KID)['state']=='over_child','child')
+    check(boards.search_state(b,MOM)['state']=='over_adult','adult')
+    try:boards.start_round(b,MOM)
+    except ValueError:pass
+    else:raise AssertionError('confirm required')
+    check(boards.start_round(b,KID)['status']=='asked','asked')
+    check(boards.search_state(boards.get(b['id']),KID)['state']=='asked','pending')
+    out=boards.start_round(boards.get(b['id']),MOM,over_limit=True)
+    check(out['status']=='started' and boards.search_state(boards.get(b['id']),KID)['state']=='live',out)
+    SETTINGS['missions_enabled']=False
+    parent=boards.search_state(b,MOM);child=boards.search_state(b,KID)
+    check(parent['state']=='off' and parent['link']=='work?tab=projects#missions-settings' and 'Missions' in parent['note'],parent)
+    check(child['note'] is None and child['link'] is None,child)
+
+def scenario_ask_a_parent_is_one_proposal_and_one_round():
+    p,b=fresh();storage.set_app_state(day_key(),6)
+    first=post(p,b,'find_more',{'note':'dress options'});check(first.status_code==200,first.text)
+    b=boards.get(b['id']);second=post(p,b,'find_more',{})
+    check(second.status_code==200 and len(storage.agent_action_proposals_table.all())==1,second.text)
+    prop=storage.agent_action_proposals_table.all()[0]
+    with ThreadPoolExecutor(2) as pool:
+        results=list(pool.map(lambda actor:chat_actions.act_on_proposal(prop['id'],'approve',actor),(MOM,DAD)))
+    launched=[m for m in storage.get_missions() if m.get('board_id')==b['id']]
+    check(len(launched)==1 and storage.get_app_state(day_key())==7,(launched,results))
+    check(chat_actions.build_card(prop['id'],'board_round',prop['summary'],'proposed')['actions'][1]['label']=='Not now','copy')
+
+def scenario_stale_kept_item_rechecked_once():
+    p,b=fresh();b=multi(b);iid=b['options'][0]['items'][0]['id'];b=boards.keep(b,KID,iid,True,b['version'])
+    b=boards.update(b['id'],b['version'],lambda row:boards._items(row)[iid].update(facts=[dict(label='Sizes',value='6 to 11',source='search')]))
+    lid=boards._items(b)[iid]['lookup_id'];storage.lookups_table.update({'fetched_at':time.time()-90000,'find_id':'find-source',
+        'facts':[dict(key='sizes',label='Sizes',value='6 to 11',source='search')]},lambda r:r['id']==lid)
+    old=page_lookup.get(lid)
+    def lookup(*args,**kw):
+        record={**old,'id':'lk_9999999999','price':42,'fetched_at':time.time(),'find_id':None,
+                'facts':[dict(key='availability',label='Availability',value='In stock',source='page')]}
+        storage.lookups_table.insert(record);return {'status':'ok','lookup':{'lookup':record['id']}}
+    with patch.object(page_lookup,'look_up_page',side_effect=lookup) as call:
+        boards.start_round(b,KID)
+    check(call.call_count==1,'one check per lookup')
+    check(boards._items(boards.get(b['id']))[iid]['price']['amount']==42,'tray refreshed')
+    check(boards._items(boards.get(b['id']))[iid]['facts'][0]['source']=='search','unrechecked fact keeps its source')
+    check(page_lookup.get(lid)['find_id']=='find-source','search ancestry survives a price recheck')
+
+def scenario_kept_page_cache_is_reused_without_network_and_without_db_lock():
+    p,b=fresh();b=multi(b);iid=b['options'][0]['items'][0]['id'];b=boards.keep(b,KID,iid,True,b['version'])
+    lid=boards._items(b)[iid]['lookup_id'];record=page_lookup.get(lid)
+    storage.lookups_table.update({'fetched_at':time.time()-90000},lambda r:r['id']==lid)
+    with storage.db_lock:
+        page_lookup.cache_page(record['mission_id'],[record['final_url']],dict(final_url=record['final_url'],at=time.time(),
+            data={'price':35,'currency':'USD','available':True},text='',values={}))
+    with patch.object(page_lookup,'look_up_page',side_effect=AssertionError('cached page must be reused')):
+        boards.start_round(b,MOM)
+    check(boards._items(boards.get(b['id']))[iid]['price']['amount']==35,'cached price refreshed')
+
+def scenario_round_page_check_does_not_hold_db_lock_and_racing_keep_is_stale():
+    import threading
+    p,b=fresh();b=multi(b);iid=b['options'][0]['items'][0]['id'];b=boards.keep(b,KID,iid,True,b['version'])
+    lid=boards._items(b)[iid]['lookup_id'];storage.lookups_table.update({'fetched_at':time.time()-90000},lambda r:r['id']==lid)
+    def lookup(*args,**kwargs):
+        done=threading.Event()
+        def answer():
+            boards.keep(b,KID,b['options'][1]['items'][0]['id'],True,b['version']);done.set()
+        thread=threading.Thread(target=answer);thread.start()
+        check(done.wait(3),'page check held db_lock');thread.join()
+        return {'status':'error','note':'not available'}
+    with patch.object(page_lookup,'look_up_page',side_effect=lookup):
+        try:boards.start_round(b,MOM)
+        except boards.Stale:pass
+        else:raise AssertionError('changed tray must be re-read before launch')
+    check(not any(m.get('board_id')==b['id'] for m in storage.get_missions()),'no round for stale tray')
+
+def scenario_find_other_options_same_in_argyle_dm_and_project_thread():
+    for focused in (False,True):
+        p,b=fresh();key=shown(b)
+        if focused:
+            tid=storage.add_thread(dict(title='Concert',project_id=p['id'],created_by='mom',owner_member_id='mom',state='open',next_action='Choose'))
+            b=boards.update(b['id'],b['version'],lambda row:row.update(thread_id=tid));triage.set_focus(key,'thread',tid,'Concert')
+        before=len(storage.get_missions())
+        out,seen=_route('find other options',[{'tool_calls':[{'name':'board_find_more','arguments':{'note':'find other options'}}],'message':''},
+                                            {'tool_calls':[],'message':'Finding more.'}],acting_member=MOM,focus_key=key)
+        check(out['status']=='success' and len(boards.for_project(p['id']))==1,(out,seen))
+        check(len(storage.get_missions())==before+1,'one round mission, no unrelated mission')
+        check(sum(m.get('board_id')==b['id'] for m in storage.get_missions())==1,'round bound to board')
+
+def scenario_for_conversation_order_hint_then_newest_card_then_focus():
+    p,b=fresh();key=shown(b,done=True)
+    other=copy.deepcopy(b);other.pop('id');other=boards.create(other)
+    other=boards.update(other['id'],other['version'],lambda row:row.update(title='Summer camps'))
+    check(boards.for_conversation(key,MOM,'summer camps')[0]['id']==other['id'],'hint')
+    check(boards.for_conversation(key,MOM)[0]['id']==b['id'],'done card without focus')
+    shown(other);check(boards.for_conversation(key,MOM)[0]['id']==other['id'],'newest card')
+    storage.chat_messages_table.truncate()
+    tid=storage.add_thread(dict(title='Concert',project_id=p['id'],owner_member_id='mom',created_by='mom',state='open',next_action='Choose'))
+    b=boards.update(b['id'],b['version'],lambda row:row.update(thread_id=tid));triage.set_focus(key,'thread',tid,'Concert')
+    check(boards.for_conversation(key,MOM)[0]['id']==b['id'],'focus fallback')
+    value=storage.get_app_state(triage.FOCUS_KEY);value[key]['set_at']-=90000;storage.set_app_state(triage.FOCUS_KEY,value)
+    check(boards.for_conversation(key,MOM)==(None,None),'expired focus')
+
+def scenario_start_mission_for_with_recent_board_points_to_find_more_unless_new_goal():
+    for key_type in ('dm','thread'):
+        p,b=fresh();key=shown(b)
+        if key_type=='thread':
+            tid=storage.add_thread(dict(title='Concert',project_id=p['id'],owner_member_id='mom',created_by='mom',state='open',next_action='Choose'))
+            boards.update(b['id'],b['version'],lambda row:row.update(thread_id=tid));triage.set_focus(key,'thread',tid,'Concert')
+        out=tools.execute_tool('start_mission_for',{'goal':'other options'},actor=MOM,focus_key=key)
+        check(out['status']=='board' and out['board_id']==b['id'],out)
+        SETTINGS['mission_cap_launch']=20
+        with patch.object(missions,'launch',return_value={'status':'launched','mission_id':'new'}) as launch:
+            out=tools.execute_tool('start_mission_for',{'goal':'new goal','new_goal':True},actor=MOM,focus_key=key)
+            check(launch.called and out['status']=='success',out)
+        storage.chat_messages_table.update({'ts':time.time()-8*86400});triage.clear_focus(key)
+        with patch.object(missions,'launch',return_value={'status':'launched','mission_id':'new'}) as launch:
+            tools.execute_tool('start_mission_for',{'goal':'old board'},actor=MOM,focus_key=key)
+            check(launch.called,'8-day-old card does not guard')
+
+def scenario_router_context_line_names_the_chat_board():
+    p,b=fresh();key=shown(b)
+    out,seen=_route('what is here',[dict(tool_calls=[],message='Your board.')],acting_member=MOM,focus_key=key)
+    check('Board in this chat: "Concert outfit" (3 looks).' in seen['systems'][0],seen['systems'][0])
+
+def scenario_board_keep_tool_matches_title_words_and_lists_ambiguity():
+    p,b=fresh();key=shown(b)
+    out=tools.execute_tool('board_keep',{'item':'shoes'},actor=KID,focus_key=key)
+    check(len(out.get('candidates',[]))==3,out)
+    iid=b['options'][0]['items'][0]['id']
+    out=tools.execute_tool('board_keep',{'board_id':b['id'],'item':iid},actor=KID,focus_key=None)
+    check(out['status']=='success' and boards.get(b['id'])['shortlist']==[iid],out)
+
+def scenario_more_like_this_uses_anchor_items():
+    p,b=fresh();oid=b['options'][0]['id']
+    goal=boards.round_goal(b,'cheaper',oid)
+    check('Style anchor' in goal and b['options'][0]['items'][0]['url'] in goal and 'cheaper' in goal,goal)
+
+if __name__=='__main__':
+    failed=0
+    with patch.object(model_pools,'api_key_for_pool',return_value='fake'), \
+         patch.object(ha_api,'get_states',return_value=[]),patch.object(ha_api,'get_entity_registry',return_value=[]), \
+         patch.object(ha_api,'get_area_map',return_value=[]),patch.object(ha_api,'get_device_registry',return_value=[]), \
+         patch.object(ha_api,'get_exposed',return_value={}),patch.object(page_lookup.requests,'get',side_effect=AssertionError('unexpected network')):
+        for name,fn in list(globals().items()):
+            if name.startswith('scenario_'):
+                try:fn();print('PASS',name)
+                except Exception:failed+=1;print('FAIL',name);traceback.print_exc()
+    raise SystemExit(bool(failed))

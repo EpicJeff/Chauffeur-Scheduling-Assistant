@@ -40,9 +40,15 @@ class SatelliteTurn:
                               and voice_tools.row_checks_before(name, args, self.member))
 
     def tool_result(self, result=None):
-        # Speakable errors/refusals (such as a PIN request) remain audible.
+        # Board facts can occur on any status, including a clarification or
+        # refusal. Never let a status bypass their household audience check.
+        if self._name in ('board_view','board_find_more','board_keep','board_combine'):
+            if not self._pending_safe or not voice_tools.row_checks_after(self._name, result):
+                self._safe = False
+            return
+        # Other speakable errors/refusals (such as a PIN request) remain audible.
         if not isinstance(result, dict) or result.get('error') \
-                or result.get('status') not in ('success', 'ok'):
+                or result.get('status') not in ('success','ok'):
             return
         if not self._pending_safe or not voice_tools.row_checks_after(self._name, result):
             self._safe = False

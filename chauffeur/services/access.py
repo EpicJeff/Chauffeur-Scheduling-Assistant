@@ -37,12 +37,13 @@ def gone(kind, row, *, rid=None):
 
 
 @contextmanager
-def batch():
+def batch(*, fresh=False):
     """Memoise project/member lookups and live origins for one read-only call.
 
     Explicit, not request-wide: a write route that changes a project and then
-    reads it back must never see the old row."""
-    if _cache.get() is not None:
+    reads it back must never see the old row. fresh=True isolates a write-time
+    authorization check from any surrounding read-only batch."""
+    if _cache.get() is not None and not fresh:
         yield
         return
     token = _cache.set({})

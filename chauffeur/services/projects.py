@@ -13,7 +13,7 @@ STATES = ('active', 'paused', 'done', 'dropped')
 EDITABLE = ('title', 'goal', 'done_when', 'owner_member_id', 'audience', 'shared_with', 'target_date')
 AUDIENCE_KEYS = ('audience', 'shared_with', 'owner_member_id')
 STEP_STATES = ('todo', 'doing', 'done', 'skipped', 'blocked')
-STEP_EDITABLE = ('title', 'owner', 'needs', 'due_date', 'order', 'goal')
+STEP_EDITABLE = ('title', 'owner', 'needs', 'due_date', 'order', 'goal', 'link', 'purchase_note')
 PIECE_HOME_KINDS = ('thread', 'mission', 'program')   # live in a project through project_id only
 
 
@@ -496,6 +496,13 @@ def resume_waiting(project_id):
 
 
 def _validate_step(project, step, steps):
+    link = step.get('link')
+    if link is not None:
+        from urllib.parse import urlsplit
+        if not isinstance(link,str) or urlsplit(link).scheme != 'https' or not urlsplit(link).hostname:
+            return 'A step link must be an HTTPS URL'
+    if step.get('purchase_note') is not None and not isinstance(step['purchase_note'],str):
+        return 'Purchase details must be text'
     if not isinstance(step.get('title'), str) or not step['title'].strip():
         return 'A step title is required'
     if body_goal.is_body_goal(step['title']):
@@ -1437,6 +1444,8 @@ def _step_rows(project, project_view, viewer, cards_by_mission):
                     row['_hint'] = 'next'
         row['moment'] = {'step_id': sid}
         row['sheet'] = {'kind': 'step', 'id': sid}
+        if s.get('link'): row['link'] = s['link']
+        if s.get('purchase_note'): row['subtitle'] = (row.get('subtitle') + ' · ' if row.get('subtitle') else '') + s['purchase_note']
         out.append(row)
     return out
 

@@ -4,6 +4,7 @@ import datetime
 import json
 import traceback
 from pathlib import Path
+from uuid import uuid4
 from unittest.mock import patch
 from harness import check
 from services import storage, missions, boards, page_lookup, page_facts, net_guard, browse, web, agent_tools_v2, planned, budget_guard
@@ -36,6 +37,46 @@ def present(mid, **extra):
 def lookups(mid):
     run(mid, *[dict(action='look_up',url=f'https://store.test/{i}') for i in range(3)])
 
+def scenario_legacy_mission_without_board_id_appends():
+    mid,p=fresh();lookups(mid)
+    fields,error=boards.build_from_present(present(mid),storage.get_mission(mid));check(not error,error)
+    original=boards.create(fields)
+    check(not storage.get_mission(mid).get('board_id'),'legacy mission has no binding')
+    run(mid,present(mid))
+    rows=boards.for_project(p['id'])
+    check(len(rows)==1 and rows[0]['id']==original['id'] and len(rows[0]['rounds'])==2,rows)
+    check(storage.get_mission(mid)['board_id']==original['id'],'binding recovered')
+
+def scenario_round_landing_on_restricted_board_skips_excluded_recipient():
+    from test_subjects import AUNT
+    from test_board_copy_combine import second, restrict
+    for done in (False,True):
+        mid,p=fresh();lookups(mid)
+        fields,error=boards.build_from_present(present(mid),storage.get_mission(mid));check(not error,error)
+        source=boards.create(fields); target=second(source,title='Hidden target')
+        storage.update_mission(mid,{'created_by':'aunt','board_id':source['id']})
+        # The combine is valid at write time. A later subject audience edit
+        # while its round is live excludes the original requester.
+        target=boards.combine(target,source,MOM,target['version'],source['version'])['board']
+        hidden=storage.add_mission(dict(goal='Secret',created_by='mom',project_id=p['id'],subject_kind='occasion',subject_id='o1',status='done'))
+        target=boards.update(target['id'],target['version'],lambda row:row['rounds'].append(dict(mission_id=hidden)))
+        if done:
+            storage.update_mission(mid,dict(plan={'state':'approved','rev':1,'stages':[]}))
+        run(mid,present(mid))
+        check(not boards.can_see(boards.get(target['id']),AUNT),'requester excluded from board')
+        deliveries=[(dm,body,card) for dm,body,card in POSTS if 'aunt' in dm.get('member_ids',[])]
+        check(deliveries,'ordinary mission notice still delivered')
+        for dm,body,card in deliveries:
+            check(card is None and 'Hidden target' not in body and 'looks:' not in body and 'Found three' not in body,(body,card))
+        # First-card delivery checks all humans, even on an unexpectedly
+        # shared DM; the same rule applies to mission_done.boards.
+        argyle=storage.ensure_argyle_member(); dm=storage.get_or_create_dm(argyle['id'],'mom')
+        storage.chat_channels_table.update({'member_ids':dm['member_ids']+['kid']},lambda row:row['id']==dm['id'])
+        before=len(POSTS); storage.update_mission(mid,{'created_by':'mom'})
+        mission=storage.get_mission(mid)
+        missions._dm_person(mission,'Hidden target details',card=missions._done_card(mission) if done else boards.card(boards.get(target['id'])))
+        check(len(POSTS)>before and POSTS[-1][2] is None and 'Hidden target' not in POSTS[-1][1],POSTS[-1])
+
 def scenario_plain_mission_end_to_end():
     mid, p = fresh()
     check('get_current_state' in agent_tools_v2.TOOL_HANDLERS, 'real registry')
@@ -51,6 +92,35 @@ def scenario_plain_mission_end_to_end():
     check(sum(s['kind']=='tool' and s['name']=='look_up' and set(s['args_json'])=={'url'} for s in steps)==3, steps)
     check(any(s['name']=='present' and s['result_json']['board_id']==bb[0]['id'] for s in steps), steps)
     check(bb[0]['options'][0]['items'][0]['price']['amount']==79, 'server fields')
+
+def scenario_two_work_stages_one_board_two_rounds():
+    mid,p=fresh();lookups(mid)
+    stage=lambda sid,state:dict(id=sid,kind='work',state=state,title=sid,goal='Find looks',step_budget=12,steps_used=0,
+                               subject=list(missions.subject_of(storage.get_mission(mid))))
+    storage.update_mission(mid,{'plan':dict(state='approved',rev=1,stages=[stage('s1','running'),stage('s2','pending')])})
+    with patch.object(storage,'update_chat_message_card',wraps=storage.update_chat_message_card) as rewrite:
+        run(mid,present(mid)); missions.step(storage.get_mission(mid)); run(mid,present(mid))
+    all_boards=boards.for_project(p['id']);check(len(all_boards)==1,all_boards)
+    board=all_boards[0];stages=storage.get_mission(mid)['plan']['stages']
+    check(len(board['rounds'])==2 and len(board['options'])==6,board)
+    check([s['found']['board_id'] for s in stages]==[board['id']]*2,stages)
+    check(rewrite.called and len(board['card_messages'])==2,'original card rewritten; round card tracked')
+    check(POSTS[-1][2]['note']=='3 more looks',POSTS)
+    run(mid,{'action':'finish','summary':'Done.'})
+    check(len(POSTS[-1][2]['boards'])==1,'done card deduplicates board')
+
+def scenario_single_item_round_option_refused_then_text_on_third():
+    mid,p=fresh();lookups(mid);action=present(mid)
+    action['slots'].append({'role':'Tights'})
+    for o in action['options']:o['items'].append(dict(slot=1,record=page_lookup.for_mission(mid)[0]['id']))
+    fields,note=boards.build_from_present(action,storage.get_mission(mid));check(not note,note)
+    board=boards.create(fields);storage.update_mission(mid,{'board_id':board['id']})
+    bad=present(mid)
+    run(mid,bad,bad,bad)
+    check(storage.get_mission(mid)['status']=='done','third refusal falls back')
+    check(len(boards.get(board['id'])['rounds'])==1,'refused rounds never appended')
+    notes=[s['result_json']['note'] for s in storage.get_mission_steps(mid) if s['name']=='present_refused']
+    check(len(notes)==3 and all(boards.C.SINGLE_ITEM_REFUSAL in n for n in notes),notes)
 
 def scenario_known_page_lookup_requests_generic_facts():
     mid,p=fresh()
@@ -253,9 +323,17 @@ def scenario_present_counts_in_plain_dm_and_thread():
     tid=storage.add_thread(dict(title='Concert',state='open',next_action='Choose',created_by='mom',audience='household'))
     storage.update_mission(mid,dict(origin_kind='thread',origin_ref=tid))
     run(mid,action)
-    line='3 looks found; 1 checked on the store page, 2 from search only.'
+    line='3 looks: 1 checked on the store page, 2 from search only.'
     check(line in POSTS[-1][1],POSTS)
     check(line in storage.get_thread(tid)['history'][-1]['text'],storage.get_thread(tid))
+
+def scenario_present_removes_only_wrong_count_sentence():
+    mid,p=fresh();action=checked_records(mid)
+    action.update(noun='dresses',summary='Found six black dresses. Pair with tights.')
+    run(mid,action)
+    check('Found six' not in POSTS[-1][1] and 'Pair with tights.' in POSTS[-1][1],POSTS)
+    check(POSTS[-1][1].count('3 dresses:')==1,POSTS)
+    check(storage.get_mission(mid)['summary']=='Pair with tights.','stored summary is honest too')
 
 def scenario_present_counts_in_planned_work_and_final_dm():
     mid,p=fresh();action=checked_records(mid)
@@ -263,7 +341,7 @@ def scenario_present_counts_in_planned_work_and_final_dm():
                subject=list(missions.subject_of(storage.get_mission(mid))))
     storage.update_mission(mid,{'plan':dict(state='approved',rev=1,stages=[stage])})
     run(mid,action)
-    line='3 looks found; 1 checked on the store page, 2 from search only.'
+    line='3 looks: 1 checked on the store page, 2 from search only.'
     check(line in POSTS[-1][1],POSTS)
     run(mid,dict(action='finish',summary='Done.'))
     check(line in POSTS[-1][1] and POSTS[-1][2]['kind']=='mission_done',POSTS)
@@ -306,7 +384,11 @@ def scenario_round6_refused_payload_is_bounded_and_hidden_from_planner():
 
 if __name__=='__main__':
     old=missions._llm, missions._post, web.research, page_lookup.requests.get, browse.render_page, net_guard._resolve
-    missions._post=lambda dm,argyle,body,card=None: POSTS.append((dm,body,card)) or {'id':str(len(POSTS))}
+    def fake_post(dm,argyle,body,card=None):
+        POSTS.append((dm,body,card))
+        return storage.add_chat_message(dict(id='posted-'+uuid4().hex,channel_id=dm['id'],
+            sender_id=argyle['id'],ts=len(POSTS),body=body,card=card))
+    missions._post=fake_post
     web.research=lambda *a,**k: {'status':'success','facts':[],'sources':[]}
     page_lookup.requests.get=lambda *a,**k: Response()
     browse.render_page=lambda *a,**k: (_ for _ in ()).throw(AssertionError('unexpected fallback'))
