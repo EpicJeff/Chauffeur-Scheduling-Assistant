@@ -2,6 +2,7 @@
 
 Status: design APPROVED by the owner 2026-11-27. Branch `presentation-boards`.
 Mockups the owner reacted to: https://claude.ai/artifact/Aq5iMBLwGdMc3ZDopSUtt6 (version 1 = layouts A/B/C, version 2 = B with Keep).
+Extended 2026-11-28 by `2026-11-28-boards-search-first-design.md` (search finds the options, page checks improve them, every fact carries its source). That document replaces sections 6.1, 6.2 and the `facts` field of 6.3.
 
 ## 1. Intent
 
