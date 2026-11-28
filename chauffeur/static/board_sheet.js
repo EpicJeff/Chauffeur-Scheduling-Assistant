@@ -300,6 +300,24 @@ function boardItemMisses(item, label) {
     return !!(item && Array.isArray(item.missing) && item.missing.indexOf(label) >= 0);
 }
 
+function boardIsPriceFact(fact) {
+    if (!fact || typeof fact !== 'object') return false;
+    if (typeof fact.key === 'string' && fact.key.length > 0) {
+        return fact.key === 'price';
+    }
+    return fact.label === 'Price';
+}
+
+function boardPriceFact(item) {
+    const facts = (item && Array.isArray(item.facts)) ? item.facts : [];
+    for (let k = 0; k < facts.length; k++) {
+        if (boardIsPriceFact(facts[k]) && facts[k].value) {
+            return facts[k];
+        }
+    }
+    return null;
+}
+
 function boardCompareHtml(view) {
     const options = (view && Array.isArray(view.options)) ? view.options : [];
     const cols = [];
@@ -319,6 +337,7 @@ function boardCompareHtml(view) {
     for (let i = 0; i < cols.length; i++) {
         const facts = (cols[i].item && Array.isArray(cols[i].item.facts)) ? cols[i].item.facts : [];
         for (let k = 0; k < facts.length; k++) {
+            if (boardIsPriceFact(facts[k])) continue;
             const lbl = facts[k] && facts[k].label;
             if (lbl && !seen[lbl]) {
                 seen[lbl] = true;
@@ -355,10 +374,21 @@ function boardCompareHtml(view) {
             if (p && price && price.source === 'search') {
                 return '<td class="chf-board-cmp-cell chf-board-cmp-price is-search">' + boardEscape(p) + boardSearchSuffixHtml() + '</td>';
             }
-            if (!p && boardItemMisses(c.item, 'Price')) {
+            if (p) {
+                return '<td class="chf-board-cmp-cell chf-board-cmp-price">' + boardEscape(p) + '</td>';
+            }
+            const pf = boardPriceFact(c.item);
+            if (pf) {
+                const isSearch = pf.source === 'search';
+                return '<td class="chf-board-cmp-cell chf-board-cmp-price' + (isSearch ? ' is-search' : '') + '">'
+                    + boardFactValueHtml(pf)
+                    + (isSearch ? boardSearchSuffixHtml() : '')
+                    + '</td>';
+            }
+            if (boardItemMisses(c.item, 'Price')) {
                 return '<td class="chf-board-cmp-cell chf-board-cmp-price chf-board-cmp-missing">' + boardEscape(BOARD_NOT_FOUND) + '</td>';
             }
-            return '<td class="chf-board-cmp-cell chf-board-cmp-price">' + (p ? boardEscape(p) : '&mdash;') + '</td>';
+            return '<td class="chf-board-cmp-cell chf-board-cmp-price">&mdash;</td>';
         }).join('') + '</tr>';
 
     const storeRow = '<tr><th scope="row" class="chf-board-cmp-rowlbl">Store</th>'
@@ -372,7 +402,7 @@ function boardCompareHtml(view) {
                 const facts = (c.item && Array.isArray(c.item.facts)) ? c.item.facts : [];
                 let fact = null;
                 for (let k = 0; k < facts.length; k++) {
-                    if (facts[k] && facts[k].label === lbl) { fact = facts[k]; break; }
+                    if (facts[k] && !boardIsPriceFact(facts[k]) && facts[k].label === lbl) { fact = facts[k]; break; }
                 }
                 if (fact && fact.value) {
                     const isSearch = fact.source === 'search';

@@ -1302,6 +1302,26 @@ compareExtraView.options[0].items[0].facts.push({ label: 'Phone', value: '+1 (55
 compareExtraView.options[1].items[0].facts.push({ label: 'Phone', value: '(555) 010-0142', source: 'search' });
 // option 2 has neither Phone fact nor 'Phone' in missing -> should stay em-dash
 
+const comparePriceFactView = JSON.parse(JSON.stringify(v2.views.compare));
+comparePriceFactView.options[1].items[0].price = null;
+comparePriceFactView.options[1].items[0].facts.unshift({
+  key: 'price', label: 'Price', value: '$250 resident; $315 nonresident', source: 'page',
+});
+comparePriceFactView.options[2].items[0].price = null;
+comparePriceFactView.options[2].items[0].facts.unshift({
+  key: 'price', label: 'Price', value: '$70 / day', source: 'search',
+});
+
+const comparePriceLabelFallbackView = JSON.parse(JSON.stringify(v2.views.compare));
+comparePriceLabelFallbackView.options[0].items[0].price = null;
+comparePriceLabelFallbackView.options[0].items[0].facts.unshift({
+  label: 'Price', value: 'Free', source: 'page',
+});
+comparePriceLabelFallbackView.options[1].items[0].price = null;
+comparePriceLabelFallbackView.options[1].items[0].missing = ['Price'];
+comparePriceLabelFallbackView.options[2].items[0].price = null;
+comparePriceLabelFallbackView.options[2].items[0].missing = [];
+
 const out = {
   optionsHtml: boardSheetHtml(v2.views.options),
   compareHtml: boardSheetHtml(v2.views.compare),
@@ -1312,6 +1332,8 @@ const out = {
   hostileFooterHtml: boardSheetHtml(hostileFooterView),
   phoneEdgeHtml: boardSheetHtml(phoneEdgeView),
   compareExtraHtml: boardSheetHtml(compareExtraView),
+  comparePriceFactHtml: boardSheetHtml(comparePriceFactView),
+  comparePriceLabelFallbackHtml: boardSheetHtml(comparePriceLabelFallbackView),
   v1NullOptionsHtml: boardSheetHtml(v1WithNullV2Fields(v1.views.options)),
   v1NullCompareHtml: boardSheetHtml(v1WithNullV2Fields(v1.views.compare)),
   v1NullListHtml: boardSheetHtml(v1WithNullV2Fields(v1.views.list)),
@@ -1796,6 +1818,30 @@ def scenario_v2_img_error_falls_back_to_initial():
           f"v1 hero img error must keep generic photo icon: {v1_hero}")
 
 
+def scenario_v2_compare_single_price_row_with_price_fact():
+    v2 = _run_v2()
+    if v2 is None:
+        return
+    tbody = [r for r in v2['dom']['comparePriceFactHtml']['tableRows'] if r['section'] == 'tbody']
+    price_rows = [r for r in tbody if r['label'] == 'Price']
+    check(len(price_rows) == 1, f"expected exactly one Price row, got {[r['label'] for r in tbody]}")
+    cells = price_rows[0]['cells']
+    check(cells[0]['text'] == '$310' and not cells[0]['isSearch'], f"col 0 parsed page price: {cells[0]}")
+    check(cells[1]['text'] == '$250 resident; $315 nonresident' and not cells[1]['isSearch'],
+          f"col 1 page Price fact must render in Price row: {cells[1]}")
+    check(cells[2]['text'] == f'$70 / day{C.SEPARATOR}{C.FROM_SEARCH}' and cells[2]['isSearch'],
+          f"col 2 search Price fact must render with search tag: {cells[2]}")
+
+    # Label-only fallback (no key) + missing ('not found') + neither (em-dash)
+    fb_tbody = [r for r in v2['dom']['comparePriceLabelFallbackHtml']['tableRows'] if r['section'] == 'tbody']
+    fb_price = [r for r in fb_tbody if r['label'] == 'Price']
+    check(len(fb_price) == 1, f"label-only Price fact must not add second Price row: {[r['label'] for r in fb_tbody]}")
+    fb_cells = fb_price[0]['cells']
+    check(fb_cells[0]['text'] == 'Free' and not fb_cells[0]['isSearch'], f"label-only Price fact: {fb_cells[0]}")
+    check(fb_cells[1]['text'] == C.NOT_FOUND and fb_cells[1]['isMissing'], f"missing Price stays 'not found': {fb_cells[1]}")
+    check(fb_cells[2]['text'] == '\u2014' and not fb_cells[2]['isMissing'], f"absent Price stays em-dash: {fb_cells[2]}")
+
+
 SCENARIOS = [
     scenario_card_renders,
     scenario_card_hostile_strings,
@@ -1824,6 +1870,7 @@ SCENARIOS = [
     scenario_v1_fixture_renders_as_before,
     scenario_v2_copy_matches_contract_constants,
     scenario_v2_img_error_falls_back_to_initial,
+    scenario_v2_compare_single_price_row_with_price_fact,
 ]
 
 if __name__ == '__main__':
