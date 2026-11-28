@@ -91,10 +91,20 @@ Search is the main model's own grounded search, one adapter per provider (owner 
 
 The search prompt asks for one candidate per line in a fixed plain format: title, store, then `label: value` pairs for the named facts. It does not ask for JSON, because grounded answers carry their citations on text spans.
 
-**Link rule.**
-- A candidate's link is the cited URL its line is supported by.
+**Link rule** (revised by the Task 0 spike, `docs/superpowers/reports/search-first-spike.md`).
+- A grounding redirect is resolved by its first hop only: the `Location` header, with redirects off. The destination site's own redirects are never followed, because Walmart sends an automated `HEAD` to its bot wall and that wall URL would become the link.
+- A candidate's link comes from the cited URLs that support its line. Gemini usually supports one line with several pages of the same site (product page, category page, reviews page), so the URLs are grouped by host:
+  - one host: that host;
+  - several hosts: the host whose name matches the line's store or title;
+  - otherwise the host with strictly the most supporting citations (a business's own pages beat one directory page);
+  - otherwise the line is dropped and counted.
+- Within the chosen host, the link is the URL whose path shares the most words with the line's title (ties: the earliest citation).
 - When the model's line names a URL that equals a cited URL (after normalising scheme, `www.`, trailing slash and tracking parameters), that URL wins. A URL the model typed that matches no citation is ignored.
-- A line with no support, or support from more than one distinct URL that no named URL breaks, is dropped and counted in `dropped`.
+- A line with no support is dropped and counted in `dropped`.
+- Candidates are deduplicated by normalised URL plus title, not by URL alone: one camp page can list three sessions, and each session is its own option.
+- Gemini's support segment offsets are UTF-8 byte offsets; the answer text routinely holds non-ASCII characters (`–`, `’`).
+
+The search prompt asks for one specific thing per line with its own page (never a category page, a search results page or a list article) and asks to spread the options across different stores or providers. In the spike, that one sentence turned five Walmart items out of six into six different stores. The find search uses the model's default thinking level: low thinking was three to five times faster but chose category pages for two of six heels.
 
 **Search facts.** A `label: value` pair on a supported line becomes a fact with `source: search` and the cited URL. A value that names a different store's price ("$49 at Kohl's" on a Target line) is not caught by this check. Section 10 notes that.
 
@@ -104,8 +114,10 @@ Google requires grounded results to be shown with its Search Suggestions. `searc
 
 For each candidate, in parallel, with no planner step:
 - Fetch through the existing `page_lookup.fetch` guards (public addresses only, every redirect hop checked, size cap, time cap).
-- Chromium fallback on the same triggers as today: a refusal status, a wall, or no structured data.
-- Walls are detected exactly as v2.499.1016 does. A wall is never read as content.
+- Chromium fallback on a refusal status, a wall, or a plain page with under 1,000 characters of text and no JSON-LD of a type in the table below. "No product data" alone does not trigger it any more: camp and plumber pages never carry product data, and in the spike that sent 27 of 29 pages through Chromium.
+- Walls are detected as v2.499.1016 does, plus the title "Robot or human?" and the path segment `blocked` (Walmart). The spike found that wall stored as a product title by today's look-up.
+- **The page must show the item.** When fewer than half of the candidate title's words of four or more letters (minus a short stop list) appear in the page's title or text, the page counts as not read: the item keeps its search facts with `check_note` "The page did not show this item." This catches app shells that serve a site-wide title to every reader (DSW) and most category pages.
+- A wall is never read as content.
 
 Then the readers run on whatever page arrived.
 
@@ -141,7 +153,8 @@ The known fact names the planner may use are exactly the keys above. Synonyms ma
 
 **Bounds.**
 - Up to 4 plain fetches at once; Chromium one page at a time, at most 3 renders per `find_options`.
-- A wall-clock limit of 90 seconds per `find_options`. A page still pending at the limit keeps its search facts with `check_note` "Not checked in time."
+- The search call has its own 120-second timeout; the spike measured 23 to 94 seconds at the default thinking level.
+- The page checks have a wall-clock limit of 90 seconds, counted from the end of the search. A page still pending at the limit keeps its search facts with `check_note` "Not checked in time."
 - Each page check counts against `mission_cap_lookups` (default 30), as look-ups do today. Past the cap, candidates are returned search-only with `check_note` "This mission has used its page checks."
 
 ### 4.4 Records: one record per candidate, facts with sources
@@ -266,7 +279,7 @@ Goal: "A plumber for a leaking water heater, available this week."
 
 New settings, in `services/settings_registry.py` beside the mission caps:
 - `mission_cap_finds`: find_options calls per mission, default 6.
-- `find_check_seconds`: the wall-clock limit per find, default 90.
+- `find_check_seconds`: the wall-clock limit on a find's page checks, counted from the end of its search, default 90. The search call itself times out at 120 seconds.
 
 `mission_cap_lookups` keeps counting page checks.
 
@@ -292,7 +305,8 @@ Same concept, same builder (`docs/ui_design_guide.md`):
   - a supported line attaches to its cited URL;
   - an unsupported line is dropped and counted;
   - a URL the model typed with no citation is ignored;
-  - a line supported by two URLs with no named URL is dropped.
+  - a line supported by pages of one site attaches to the page that best matches its title; a store-named host beats a directory; a tie between hosts drops the line;
+  - one page listing several sessions yields one candidate per session.
 - **Page readers on saved pages.** `Product` with variants and `shippingDetails`; `Event` and `Course`; `Plumber`; `Hotel`; `Recipe`; a page with no schema.
 - **Generic reader honesty.**
   - A fact whose quote is not in the page text is dropped.
@@ -329,6 +343,9 @@ Same concept, same builder (`docs/ui_design_guide.md`):
 8. A search-sourced phone is not tap-to-call. A page-sourced phone is.
 9. Google Search Suggestions are drawn in a sandboxed frame in the sheet footer, as Google's grounding terms require.
 10. This lands before slice 2 (Keep, Find more), because Find more rounds call `find_options` for the open slots.
+11. (From the spike.) The link rule groups a line's citations by site instead of requiring exactly one URL, and resolves Google's redirect by its first hop only.
+12. (From the spike.) A page that does not name the item counts as not read ("The page did not show this item.").
+13. (From the spike.) The find search keeps the model's default thinking level: slower (up to about 95 s) but fewer category pages. Missions run in the background.
 
 ## 10. Risks and the spike that settles them
 
@@ -356,6 +373,8 @@ Decision rule:
 Smaller risks, accepted for v1:
 - A search fact can be right about a different store or an old price. The tag says "from search" for exactly this reason.
 - The generic reader can quote the wrong sentence (a sale price for a different item on the same page). The quote check proves the words are on the page, not that they are about this item.
+
+**Spike result (2026-11-28).** Verdict: proceed single-pass with the revised link rule in 4.2. Under the original rule, 10 of 24 lines attached (42 percent). The cause was the link rule, not extraction, so two passes would not have helped. The revised rule attached 23 of 24 lines (96 percent), and every goal yielded at least 5 candidates. Category pages: 0 of 19 at the default thinking level. Page reads: most large-store pages stay search-only (Walmart wall, DSW shell, Avenue 433). Target reads through Chromium with no JSON-LD; plumber and camp sites read in plain fetches and need the generic reader. Numbers and fixtures are in `docs/superpowers/reports/search-first-spike.md`.
 
 ## 11. Later
 

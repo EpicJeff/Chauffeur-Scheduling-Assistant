@@ -61,11 +61,12 @@
   - `"Couldn't find: "` + keys joined by `", "` + `"."`
   - `"Couldn't open the page ("` + note without its final period + `"). Shown from search."`
   - `"Not checked in time."`
+  - `"The page did not show this item."`
   - `"This mission has used its page checks."`
   - `"about $118"`
   - card line `"3 looks · from about $118"` (the `·` is U+00B7)
 - **Fact values** are at most 40 characters. An item shows at most 4 facts (`boards_contract.MAX_FACTS`). `find_options` takes 1 to 6 facts and a `count` of 3 to 8 (default 6).
-- **Bounds:** 4 plain fetches at once; Chromium one at a time, at most 3 renders per find; `find_check_seconds` default 90; `mission_cap_finds` default 6; page checks count against `mission_cap_lookups` (30).
+- **Bounds:** 4 plain fetches at once; Chromium one at a time, at most 3 renders per find; the search call times out at 120 s; `find_check_seconds` default 90, counted from the end of the search; `mission_cap_finds` default 6; page checks count against `mission_cap_lookups` (30).
 - **Settings** go in `services/settings_registry.py` and `models/schemas.py`, never `config.html`.
 - **UI.** New UI uses data attributes only; no `onclick` with interpolated ids. No `alert`, `confirm` or `prompt`. After template class changes, run `python tools/build_tailwind.py`.
 - **Slice-1 compatibility.** A stored slice-1 board (facts without `source`, items without `checked`) renders exactly as before.
@@ -75,7 +76,7 @@
 
 1. **The grounded answer is formatted** (numbered list, markdown bullets, `**bold**` titles, a markdown link `[Target](https://...)`). Expected: lines still parse; the markdown URL counts as a named URL only if it matches a citation. Test: Task 3 `scenario_parses_markdown_shaped_lines`.
 2. **A citation is still Google's redirect link because the resolve failed.** Expected: the candidate keeps the redirect URL as its link. The page check follows it through the guarded fetch, and the record's `final_url` (the real page) becomes the shown link once read. Test: Task 4 `scenario_unresolved_redirect_link_becomes_final_url`.
-3. **The same page is cited twice in one answer, or by two finds in one mission.** Expected: one candidate per normalised URL within a find. Across finds the records stay separate, but the page is fetched once per mission (reused within 24 hours). Tests: Task 3 `scenario_dedupes_same_url`; Task 4 `scenario_second_find_reuses_page_check`.
+3. **The same page is cited twice in one answer, or by two finds in one mission.** Expected: within a find, one candidate per normalised URL and title (a page listing three camp sessions gives three candidates, an identical line twice gives one). Across finds the records stay separate, but the page is fetched once per mission (reused within 24 hours). Tests: Task 3 `scenario_dedupes_same_url_and_title`; Task 4 `scenario_second_find_reuses_page_check`.
 4. **Prices written differently on the page and in the value** ("$1,299.00" vs "1299", "1.299,00 €"). Expected: the number check compares digit runs with separators removed, so a true quote passes and a quote without the number fails. Test: Task 2 `scenario_quote_number_check_ignores_separators`.
 5. **The person steers or stops the mission while a find is running (up to 90 s).** Expected: the find's step is not added when `planned.work_is_current` fails or the mission was stopped. A steer note is read on the next turn, and no board is built from a stale find. Test: Task 4 `scenario_stop_during_find_adds_no_step`.
 
@@ -88,20 +89,22 @@
 - Create: `chauffeur/tests/fixtures/find/gemini_heels.json`, `gemini_camp.json`, `gemini_plumber.json` (raw `generateContent` responses, API key stripped, home town replaced by `Springfield`)
 - Create: `docs/superpowers/reports/search-first-spike.md`
 
-- [ ] **Step 1:** Write the spike script. For each goal in spec 5.1 (heels), 5.2 and 5.3:
+**Done 2026-11-28.** Verdict: proceed single-pass with a revised link rule (Tasks 2 to 4 updated). Report: `docs/superpowers/reports/search-first-spike.md`.
+
+- [x] **Step 1:** Write the spike script. For each goal in spec 5.1 (heels), 5.2 and 5.3:
   - make one grounded call with `_gemini_grounded`'s payload, using the candidate-line prompt from Task 3 Step 3 and the paid key (`model_pools.api_key_for_pool('pro')`);
   - save the raw response;
   - resolve the chunk URLs;
   - run the existing `page_lookup.fetch` and `browse.render_page` on each attached URL.
-- [ ] **Step 2:** Run it and record these measures in the report, per goal:
+- [x] **Step 2:** Run it and record these measures in the report, per goal:
   - lines;
   - lines attached to exactly one citation;
   - attached URLs that are product or listing pages versus category pages (judged by hand and noted);
   - search facts per attached line;
   - pages read (plain, Chromium, wall);
   - wall-clock time and token counts.
-- [ ] **Step 3:** Apply the spec 10 decision rule and write the verdict in the report: "proceed", or "two-pass". If the verdict is two-pass, edit Task 3 Step 3 here before any brief is written. If category pages dominate, add a hub `needs-you` note with the numbers and stop (Brave and SerpApi are not options for v1, owner ruling 2026-11-28).
-- [ ] **Step 4:** Commit the fixtures and the report on `search-first`.
+- [x] **Step 3:** Apply the spec 10 decision rule and write the verdict in the report: "proceed", or "two-pass". If the verdict is two-pass, edit Task 3 Step 3 here before any brief is written. If category pages dominate, add a hub `needs-you` note with the numbers and stop (Brave and SerpApi are not options for v1, owner ruling 2026-11-28).
+- [x] **Step 4:** Commit the fixtures and the report on `search-first`.
 
 ### Task 1: Contract v2 — Claude
 
@@ -149,11 +152,13 @@
   - `normalize(names: list[str]) -> list[dict]`: each entry is `{key, label, known: bool}`. An unknown name gets key = lowercase slug (`[a-z0-9_]`, at most 24 characters) and label = the name trimmed to 24 characters.
   - `structured(html: str, base_url: str) -> dict[str, str]`: key to value of at most 40 characters, from JSON-LD types per spec 4.3. Sizes and colors are joined ranges or lists ("6 to 11", "Black, Navy"). A price is a number string; the currency goes to `structured_price`.
   - `structured_price(html, base_url) -> tuple[float|None, str|None]`.
+  - `shows_item(title: str, page_title: str, text: str) -> bool`: True when at least half of `title`'s words of 4 or more letters, minus the stop list `{with, women, womens, black, shoes, shoe, that, this, from, your}`, appear in `page_title` plus the whole `text`. A title with no such words returns True. Spike calibration: real item pages score 1.0, the DSW app shell 0.0, the Walmart wall 0.0.
   - `quote_ok(quote: str, value: str, text: str) -> bool`: whitespace- and case-normalised containment, plus the digit-run check with `,` `.` and spaces removed inside numbers.
   - `generic(text: str, wanted: list[dict], call) -> dict[str, dict]`: `call(system, prompt) -> dict` is the cheap-model function. Returns `{key: {value, quote}}` for the facts passing `quote_ok`.
   - `GENERIC_SYSTEM` (the prompt; page text is data, answer only from it, JSON `{key: {value, quote}}`).
 - **Produces in `page_lookup.py`:**
-  - `read_page(url: str, *, chromium: bool = True) -> tuple[str, str]` returns `(final_url, html)`. It holds today's fetch, Chromium fallback and wall logic, but accepts pages with no product data. It raises `ValueError(note)` with today's notes.
+  - `read_page(url: str, *, chromium: bool = True) -> tuple[str, str]` returns `(final_url, html)`. It holds today's fetch and wall logic and accepts pages with no product data. Chromium runs on a refusal status, a wall, or plain text under 1,000 characters with no JSON-LD of a spec 4.3 type; it no longer runs on "no product data" alone. It raises `ValueError(note)` with today's notes.
+  - Walls: add `'robot or human'` to `CHALLENGE_TITLES` and `'blocked'` to the wall path segments. Walmart serves this page at `/blocked?url=<base64>`; the spike found it stored as a product title by today's `look_up_page`.
   - `look_up_page(url, mission_id, facts: list[str] | None = None)` stores the spec 4.4 record (`origin 'page'`, `facts`, `requested`, `missing`, `checked 'page'`, `price_source`).
 
 - [ ] **Step 1: Write failing tests in `test_page_facts.py`:**
@@ -167,6 +172,9 @@
 - [ ] **Step 2: Add to `test_page_lookup.py`:**
   - `scenario_non_product_page_is_readable`: a camp page with no product data is stored, not refused with "That page shows no product."
   - `scenario_lookup_record_has_sources`: the record holds `origin 'page'`, `checked 'page'` and facts with `source 'page'`.
+  - `scenario_walmart_robot_page_is_a_wall`: a saved page titled "Robot or human?" at `https://www.walmart.com/blocked?url=L2lwL3g=` is refused with the blocked note by `look_up_page`.
+  - `scenario_chromium_not_used_for_text_rich_page`: a 3,000-character plain page with no JSON-LD returns without a render (the render stub fails the test if called).
+  - In `test_page_facts.py`: `scenario_shows_item_calibration` (real title 1.0 passes; a site-wide shell title with 56 characters of text fails; a session deep in a long page passes).
   - Keep every existing scenario green, including the wall and private-address ones.
 - [ ] **Step 3:** Run both files and confirm the new scenarios fail.
 - [ ] **Step 4:** Implement `page_facts.py` and the `page_lookup.py` changes.
@@ -177,15 +185,33 @@
 **Files:**
 - Create: `chauffeur/services/find_search.py`
 - Create: `chauffeur/tests/test_find_search.py`; fixtures `tests/fixtures/find/anthropic_sample.json`, `openai_sample.json`, built from each API's documented response shape
+- Use (committed by Task 0): `tests/fixtures/find/gemini_heels.json`, `gemini_heels_one_store.json`, `gemini_camp.json`, `gemini_plumber.json`, each with a `<name>.resolved.json` map from grounding redirect to first-hop URL (tests patch `resolve_first_hop` with it)
 
 **Interfaces:**
 - **Consumes:** `web._resolve_url`, `web._month_count`, `web.budget_guard`, the `web_research_via` / `web_research_enabled` / `web_research_cap` settings, and `page_facts.normalize`.
 - **Produces:**
-  - `CANDIDATE_SYSTEM`: the search prompt. It asks for one candidate per line: `title | store | key: value; key: value`, using the given fact labels, plain text, no JSON.
+  - `CANDIDATE_SYSTEM`: the search prompt. The spike's text, verbatim:
+
+    ```
+    Use Google Search to find specific options a household can choose among. Each option must be one specific thing with its own page: a product page, a business's own site or listing, a session or event page. Never a category page, a search results page, or a list article. Spread the options across different stores or providers where the web allows.
+    Write one option per line, in exactly this format and nothing else:
+    Title | Store or provider | Label: value; Label: value
+    Use only the labels you are given, with short values copied from the page or search result. Leave a label out when you could not find it. Plain text only: no intro, no numbering, no markdown, no JSON.
+    ```
+
+    The user part is `FIND: <what>\nLABELS: <labels joined by ", ">\nHOW MANY: <count>`. For the Claude and OpenAI routes, "Google Search" reads "web search". The Gemini call keeps the model's default thinking level (no `thinkingConfig`) and times out at 120 seconds.
+  - `resolve_first_hop(url: str) -> str`: for a grounding redirect, a `HEAD` with redirects off, returning the `Location` header; any other URL, or a failure, returns the input unchanged. It never follows the destination's own redirects (`web._resolve_url` does, and Walmart turns that into its wall URL).
   - `parse_lines(text: str) -> list[dict]`: each entry is `{start, end, title, store, named_url, pairs: {key: value}}`. Tolerates numbering, bullets, `**` and markdown links.
   - `norm_url(url: str) -> str`: lowercase host, no `www.`, no trailing slash, `utm_*`, `gclid` and `fbclid` stripped.
-  - `attach(lines, spans: list[dict], allowed_urls: set[str]) -> tuple[list[dict], int]`. A span is `{start, end, url}`. Rule per spec 4.2: a named URL wins when `norm_url` matches an allowed one; otherwise the line attaches to the single distinct URL of overlapping spans; otherwise it is dropped. Dedupes by `norm_url`. Returns `(candidates, dropped)`, and each candidate is `{title, store, url, facts: [{key, label, value, source: 'search', url}]}`.
-  - Span builders: `gemini_spans(data) -> (text, spans, urls, queries, suggestions_html)`, `anthropic_spans(data)` and `openai_spans(data)`, each with the same return shape.
+  - `attach(lines, spans: list[dict], allowed_urls: set[str]) -> tuple[list[dict], int]`. A span is `{start, end, url}` with resolved URLs. Rule per spec 4.2 (revised by the spike):
+    - a named URL wins when `norm_url` matches an allowed one;
+    - otherwise group the overlapping spans' URLs by host (lowercase, no `www.`), keeping first-seen order;
+    - one host: use it. Several: the host whose second-level label (alphanumerics, at least 4 characters) appears in the line's store or title, when exactly one does. Else the host with strictly the most URLs. Else drop;
+    - within the host, the URL whose path (URL-decoded) shares the most words of 3 or more letters with the title; ties go to first seen;
+    - dedupe by `(norm_url, casefolded title)`.
+
+    Returns `(candidates, dropped)`; each candidate is `{title, store, url, facts: [{key, label, value, source: 'search', url}]}`.
+  - Span builders: `gemini_spans(data) -> (text, spans, urls, queries, suggestions_html)`, `anthropic_spans(data)` and `openai_spans(data)`, each with the same return shape. Spans are in character offsets of `text`. Gemini's `segment.startIndex/endIndex` are UTF-8 byte offsets and must be converted.
   - `search_candidates(what: str, facts: list[dict], count: int, api_key: str | None) -> dict` returns `{status: 'ok', candidates, dropped, queries, provider, suggestions_html}` or `{status: 'disabled'|'capped'|'no_key'|'unsupported'|'error', message}`. `unsupported` when `web_research_via` is not `model` or the provider is Ollama; its message names the setting. It counts 1 against `web_research_cap`. It never calls Brave or SerpApi.
 
 - [ ] **Step 1: Write failing tests on the Task 0 fixtures and the documented samples:**
@@ -194,7 +220,11 @@
   - `scenario_typed_url_without_citation_ignored`;
   - `scenario_two_url_support_without_named_url_dropped`;
   - `scenario_parses_markdown_shaped_lines`;
-  - `scenario_dedupes_same_url`;
+  - `scenario_dedupes_same_url_and_title`;
+  - `scenario_spike_fixture_attach_counts`: under the revised rule, `gemini_heels` attaches 5 of 6 (the SHEIN line ties across 3 hosts and drops), `gemini_heels_one_store` 6 of 6 (all Walmart `/ip/` pages, one by plurality), `gemini_camp` 6 of 6 (6 candidates on 2 pages), `gemini_plumber` 6 of 6 (Mike Williams by store-host match over a directory; two by plurality);
+  - `scenario_same_site_support_picks_title_path` (a Walmart line supported by a `/browse/` page and an `/ip/<title words>` page attaches to the `/ip/` page);
+  - `scenario_byte_offsets_with_non_ascii` (a line after an en dash still attaches to its own support);
+  - `scenario_first_hop_resolve_never_follows_store_redirect` (a stub where the redirect points to `/ip/x` and `/ip/x` points to `/blocked` returns `/ip/x`);
   - `scenario_anthropic_and_openai_spans`;
   - `scenario_non_model_route_unsupported` (`web_research_via` `brave` or `serpapi`, or provider Ollama, gives `unsupported` and makes no network call);
   - `scenario_disabled_and_capped_statuses`.
@@ -219,6 +249,8 @@
   - The default `call` for the generic reader is one `flash`-tier model call on the paid key (`model_pools.api_key_for_pool('pro')`, else the free key), with a 30-second timeout and no retry.
   - `find_options.compact(record) -> dict` returns `{record, title, store, checked, facts: [{key, value, source}], missing, check_note}`.
   - Page reuse: a page fetched by this mission within 24 hours (same `norm_url`) is not fetched again; its facts are reused.
+  - After `read_page`, `page_facts.shows_item(candidate title, page title, page text)` must hold. Otherwise the candidate stays search-only with `check_note` `"The page did not show this item."`.
+  - Bounds: the search call times out at 120 s; `find_check_seconds` starts when the search returns.
   - Planner action `{"action":"find_options","what":...,"facts":[...],"count":6}`. Its step is `{'kind':'tool','name':'find_options'}`, and `result_json` is shown whole in the transcript, like `look_up`. The LOOKUPS block shows `id | title | store | checked | facts key=value(source) | missing`.
 
 - [ ] **Step 1: Write failing tests (real registry, faked search and pages):**
@@ -226,6 +258,7 @@
   - `scenario_cap_finds_and_lookups`: the 7th find is refused. Past `mission_cap_lookups`, candidates come back search-only with `"This mission has used its page checks."`
   - `scenario_unresolved_redirect_link_becomes_final_url`.
   - `scenario_second_find_reuses_page_check`.
+  - `scenario_page_without_item_stays_search` (a readable page whose title and text do not name the candidate gives `checked 'search'` and `"The page did not show this item."`).
   - `scenario_stop_during_find_adds_no_step`.
   - `scenario_project_delete_removes_finds`.
   - `scenario_prompt_names_find_options`.
