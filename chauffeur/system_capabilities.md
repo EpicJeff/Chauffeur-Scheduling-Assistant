@@ -1,6 +1,13 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1017 (2026-11-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1018 (2026-11-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1018 (2026-11-28): a noted gap never shows Argyle's instruction to the person.**
+
+Device report: asked to put every option on one board, Argyle replied "Noted for the developer: ... Tell the person plainly that you cannot do that yet and that it is noted." The model called `report_gap` and wrote no closing line, and the router shows a tool's `message` as the reply in that case.
+
+- `argyle_gaps.report` returns a person-facing `message` ("I cannot do that yet, and I've noted it for the developer." / "Noted that my last answer was wrong; I'll check again.") and the model's instruction in `next`, which only the scratchpad carries. Invariant: a tool `message` is always text a person may read.
+- Test: `test_argyle_gaps.py` runs a report_gap turn with no closing line for both kinds.
 
 **v2.499.1017 (2026-11-28): boards search first. Argyle finds options with one grounded search, checks each page, and shows every option with each fact marked as read from the page or from search.**
 

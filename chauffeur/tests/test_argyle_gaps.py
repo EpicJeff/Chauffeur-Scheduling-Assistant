@@ -226,6 +226,24 @@ class ArgyleGapsTests(unittest.TestCase):
                       'the prompt never tells the model to note a gap before saying it cannot')
         self.assertIn("report_gap(kind='wrong')", seen['systems'][0])
 
+    def test_a_report_gap_turn_with_no_closing_line_never_shows_the_model_instruction(self):
+        """Device 2026-11-28: the model called report_gap and wrote no closing line, so the
+        router showed the tool's message, which was an instruction to the model."""
+        for kind in ('cannot', 'wrong'):
+            with storage.db_lock:
+                storage.argyle_gaps_table.truncate()
+            res, seen = _route('can you build a board with all the options', [
+                {'tool_calls': [{'name': 'report_gap', 'arguments': {
+                    'kind': kind, 'what_was_missing': 'tool to generate presentation boards from project items'}}], 'message': ''},
+                {'tool_calls': [], 'message': ''}], acting_member=PARENT, source='pwa')
+            reply = res['message']
+            for leak in ('Tell the person', 'Answer again from the tools', 'tool to generate'):
+                self.assertNotIn(leak, reply, (kind, reply))
+            self.assertIn("noted" if kind == 'cannot' else 'wrong', reply.lower(), (kind, reply))
+            self.assertIn('Tell the person' if kind == 'cannot' else 'Answer again', ' '.join(seen['prompts']),
+                          'the model still reads its instruction in the tool result')
+            self.assertEqual(len(argyle_gaps.list_gaps()), 1, kind)
+
     def test_report_gap_is_declared_once_and_reaches_voice(self):
         tools = [t for t in agent_tools_v2.get_available_tools() if t['name'] == 'report_gap']
         self.assertEqual(len(tools), 1)
