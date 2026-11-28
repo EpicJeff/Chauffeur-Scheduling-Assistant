@@ -1,7 +1,7 @@
 # Presentation boards, search first: find the options, check the pages, say what could not be checked
 
 Status: DRAFT for the owner's review, 2026-11-28. The direction is approved; this document is the detail. Branch `search-first`.
-Owner rulings 2026-11-28: photos come only from pages we opened; `find_options` does not use Brave or SerpApi.
+Owner rulings 2026-11-28: photos come only from pages we opened; `find_options` v1 does not use Brave or SerpApi (fine later for households whose research route is set to them, but no build time or quota spent on it now).
 Extends: `docs/superpowers/specs/2026-11-27-presentation-boards-design.md` (the boards spec). Where this document and the boards spec disagree, this document wins; the sections it replaces are named in section 3.
 
 ## 1. Why
@@ -81,7 +81,7 @@ present(options -> record ids, fact keys) -> board
 
 ### 4.2 Search and the link rule
 
-Search is the main model's own grounded search, one adapter per provider (owner ruling 2026-11-28: no Brave or SerpApi for this). When the household's research route is not `model` (it picked Brave or SerpApi for research), or the provider cannot search (Ollama), `find_options` is refused with a note naming the setting, and the planner falls back to `research` plus `look_up`. That keeps the `services/web.py` rule that research never wanders onto a route the household did not pick.
+Search is the main model's own grounded search, one adapter per provider (owner ruling 2026-11-28: no Brave or SerpApi in v1). When the household's research route is not `model` (it picked Brave or SerpApi for research), or the provider cannot search (Ollama), `find_options` is refused with a note naming the setting, and the planner falls back to `research` plus `look_up`. That keeps the `services/web.py` rule that research never wanders onto a route the household did not pick.
 
 | Route | What search gives | How a candidate gets its link |
 |---|---|---|
@@ -322,7 +322,7 @@ Same concept, same builder (`docs/ui_design_guide.md`):
 1. Page checks run inside `find_options` on the server, not as planner steps. This saves pro calls and keeps each check deterministic.
 2. A candidate's link must be a URL the search cited. A typed URL that matches no citation is ignored, and a line with no citation is dropped (and counted), not shown.
 3. Search facts show with a visible "from search" tag. Page facts show plain.
-4. (Decided by the owner 2026-11-28.) Photos come only from pages we opened. A search-only item shows the store's initial. Grounded search returns no images, and Brave and SerpApi are not used for this.
+4. (Decided by the owner 2026-11-28.) Photos come only from pages we opened. A search-only item shows the store's initial. Grounded search returns no images, and Brave and SerpApi are not used in v1.
 5. The planner picks which facts to show by key. It can no longer type fact values (this closes a slice-1 gap: facts were model-typed and unchecked).
 6. Option notes may not hold prices or URLs.
 7. A total with any search price reads "about".
@@ -351,7 +351,7 @@ Decision rule:
   - a cheap structuring pass that may only use the cited URLs and the supported spans.
 
   This is the same link rule with a different extraction, and the plan's interfaces do not change.
-- **If even that leaves category pages as most links,** Claude brings the numbers to the owner before building. Brave and SerpApi are not options (owner ruling); a category link still shows honestly, with its search facts.
+- **If even that leaves category pages as most links,** Claude brings the numbers to the owner before building. Brave and SerpApi are not options for v1 (owner ruling); a category link still shows honestly, with its search facts.
 
 Smaller risks, accepted for v1:
 - A search fact can be right about a different store or an old price. The tag says "from search" for exactly this reason.
@@ -359,6 +359,7 @@ Smaller risks, accepted for v1:
 
 ## 11. Later
 
+- **Brave and SerpApi adapters** for households whose research route is set to them (owner 2026-11-28: not opposed, not now). Each result is a candidate, and a cheap-model pass may only pick among results; facts come from the snippet. Tested on recorded responses only, so no quota is spent. Until then such a household gets the refusal note and the research plus look_up fallback.
 - **Computed facts** (distance and drive time from home, from the item's address through the existing geocoding), tagged "Chauffeur" as a third source.
 - **"Check again"** on an unread item, once some retry path has a real chance (for example the remote hand).
 - **Price watching** re-checks records (boards spec section 10). Search-only records re-run their find.

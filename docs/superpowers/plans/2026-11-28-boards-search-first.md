@@ -100,7 +100,7 @@
   - search facts per attached line;
   - pages read (plain, Chromium, wall);
   - wall-clock time and token counts.
-- [ ] **Step 3:** Apply the spec 10 decision rule and write the verdict in the report: "proceed", or "two-pass". If the verdict is two-pass, edit Task 3 Step 3 here before any brief is written. If category pages dominate, add a hub `needs-you` note with the numbers and stop (Brave and SerpApi are not options, owner ruling 2026-11-28).
+- [ ] **Step 3:** Apply the spec 10 decision rule and write the verdict in the report: "proceed", or "two-pass". If the verdict is two-pass, edit Task 3 Step 3 here before any brief is written. If category pages dominate, add a hub `needs-you` note with the numbers and stop (Brave and SerpApi are not options for v1, owner ruling 2026-11-28).
 - [ ] **Step 4:** Commit the fixtures and the report on `search-first`.
 
 ### Task 1: Contract v2 — Claude
