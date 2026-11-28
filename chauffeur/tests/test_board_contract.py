@@ -1,9 +1,10 @@
 """The presentation-board contract: the shared fixtures keep the agreed shapes.
 
-Server and renderers both build against tests/fixtures/board_view_v2.json; this
+Server and renderers both build against tests/fixtures/board_view_v3.json; this
 test holds that fixture to services/boards_contract.py so neither side drifts.
-tests/fixtures/board_view_v1.json stays as the slice-1 sample (the *_V1 key
-sets): a stored slice-1 board must still render unchanged.
+tests/fixtures/board_view_v2.json (search first, the *_V2 key sets) and
+tests/fixtures/board_view_v1.json (slice 1, the *_V1 key sets) stay as earlier
+samples: a stored slice-1 or v2 board must still render unchanged.
 Run from chauffeur/: python tests/test_board_contract.py
 """
 import json
@@ -18,8 +19,13 @@ from services import boards_contract as C  # noqa: E402
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures')
 DATA = json.load(open(os.path.join(FIXTURES, 'board_view_v1.json'), encoding='utf-8'))
 V2 = json.load(open(os.path.join(FIXTURES, 'board_view_v2.json'), encoding='utf-8'))
-V1_SETS = dict(view=C.VIEW_KEYS_V1, item=C.ITEM_KEYS_V1, money=C.MONEY_KEYS_V1, fact=C.FACT_KEYS_V1)
-V2_SETS = dict(view=C.VIEW_KEYS, item=C.ITEM_KEYS, money=C.MONEY_KEYS, fact=C.FACT_KEYS)
+V3 = json.load(open(os.path.join(FIXTURES, 'board_view_v3.json'), encoding='utf-8'))
+V1_SETS = dict(view=C.VIEW_KEYS_V1, item=C.ITEM_KEYS_V1, money=C.MONEY_KEYS_V1, fact=C.FACT_KEYS_V1,
+               option=C.OPTION_KEYS_V2, can=C.CAN_KEYS_V2, controls=False)
+V2_SETS = dict(view=C.VIEW_KEYS_V2, item=C.ITEM_KEYS, money=C.MONEY_KEYS, fact=C.FACT_KEYS,
+               option=C.OPTION_KEYS_V2, can=C.CAN_KEYS_V2, controls=False)
+V3_SETS = dict(view=C.VIEW_KEYS, item=C.ITEM_KEYS, money=C.MONEY_KEYS, fact=C.FACT_KEYS,
+               option=C.OPTION_KEYS, can=C.CAN_KEYS, controls=True)
 
 
 def check(cond, msg):
@@ -45,14 +51,16 @@ def _check_shapes(data, sets):
         _keys(view, sets['view'], f'view {name}')
         check(view['layout'] in C.LAYOUTS, f'{name}: layout')
         check(view['commit'] in C.COMMITS, f'{name}: commit')
-        _keys(view['can'], C.CAN_KEYS, f'{name}.can')
-        check(not any(view['can'].values()), f'{name}: slice 1 draws no controls, can must be all false')
+        _keys(view['can'], sets['can'], f'{name}.can')
+        check(all(isinstance(x, bool) for x in view['can'].values()), f'{name}: can flags are booleans')
+        if not sets['controls']:
+            check(not any(view['can'].values()), f'{name}: slice 1 draws no controls, can must be all false')
         slot_ids = set()
         for s in view['slots']:
             _keys(s, C.SLOT_KEYS, f'{name} slot')
             slot_ids.add(s['id'])
         for o in view['options']:
-            _keys(o, C.OPTION_KEYS, f'{name} option {o.get("id")}')
+            _keys(o, sets['option'], f'{name} option {o.get("id")}')
             _money(o['total'], f'{name} option total', sets['money'])
             for i in o['items']:
                 _keys(i, sets['item'], f'{name} item {i.get("id")}')
@@ -63,7 +71,8 @@ def _check_shapes(data, sets):
                     _keys(fact, sets['fact'], f'{name} fact')
                     check(len(fact['value']) <= C.MAX_FACT_VALUE, f'{name} fact value over {C.MAX_FACT_VALUE}')
                 check(i['url'].startswith(('http://', 'https://')), f'{name} item {i["id"]}: url scheme')
-    for card in data['cards']:
+    cards = data['cards'].values() if isinstance(data['cards'], dict) else data['cards']
+    for card in cards:
         _keys(card, C.CARD_KEYS, 'card')
         check(card['kind'] == 'board', 'card kind')
         check(len(card['hero']) <= C.MAX_HERO and None not in card['hero'], 'card hero')
@@ -86,9 +95,9 @@ def scenario_v1_fixture_still_valid():
     _check_shapes(DATA, V1_SETS)
 
 
-def scenario_v2_fixture_matches_keys():
+def scenario_v2_fixture_still_valid():
     _check_shapes(V2, V2_SETS)
-    check(C.VIEW_KEYS - C.VIEW_KEYS_V1 == {'search_footers'}, 'view adds search_footers only')
+    check(C.VIEW_KEYS_V2 - C.VIEW_KEYS_V1 == {'search_footers'}, 'v2 view adds search_footers only')
     check(C.ITEM_KEYS - C.ITEM_KEYS_V1 == {'checked', 'missing', 'check_note'}, 'item additions')
     check(C.MONEY_KEYS - C.MONEY_KEYS_V1 == {'source'} and C.FACT_KEYS - C.FACT_KEYS_V1 == {'source'}, 'source added')
     for name, view in V2['views'].items():
@@ -162,6 +171,8 @@ def scenario_check_and_missing_lines():
 def scenario_image_paths_relative():
     paths = [i['image'] for d in (DATA, V2) for v in d['views'].values() for o in v['options'] for i in o['items'] if i['image']]
     paths += [p for d in (DATA, V2) for c in d['cards'] for p in c['hero']]
+    paths += [i['image'] for v in V3['views'].values() for o in v['options'] for i in o['items'] if i['image']]
+    paths += [p for c in V3['cards'].values() for p in c['hero']]
     check(paths, 'fixture has images')
     for p in paths:
         check(not p.startswith('/'), f'{p}: image paths are relative (ingress)')
@@ -184,7 +195,7 @@ def scenario_summary_lines_follow_the_rule():
 
 
 def scenario_deep_links():
-    for d in (DATA, V2):
+    for d in (DATA, V2, V3):
         links = d['deep_links']
         m = C.DEEP_LINK.match(links['good'])
         check(m and m.group(1) == d['views']['options']['project_id'] and m.group(2) == d['views']['options']['id'],
@@ -199,6 +210,160 @@ def scenario_fixture_carries_hostile_strings():
         check('<script>' in o3['title'] and "'" in o3['title'] and '"' in o3['title'], 'option 3 title is hostile')
         check(any("'" in i['store'] and '<b>' in i['store'] for i in o3['items']), 'a hostile store name')
 
+
+# ---- version 3 (slice 2: boards you answer) ----
+
+def scenario_v3_fixture_matches_keys():
+    _check_shapes(V3, V3_SETS)
+    check(C.VIEW_KEYS - C.VIEW_KEYS_V2 == {'search', 'rounds', 'combine_with', 'purchase', 'dropped_count'}, 'v3 view keys')
+    check(C.OPTION_KEYS - C.OPTION_KEYS_V2 == {'poll', 'mine', 'dropped'}, 'v3 option keys')
+    check(C.CAN_KEYS - C.CAN_KEYS_V2 == {'combine'}, 'v3 can adds combine')
+    check(C.POLL_KEYS == {'like', 'drop'} and C.REACTIONS == ('like', 'drop'), 'reactions')
+    for name, v in V3['views'].items():
+        _keys(v['search'], C.SEARCH_KEYS, f'{name}.search')
+        check(isinstance(v['search']['used'], int) and isinstance(v['search']['cap'], int), f'{name}: used/cap ints')
+        slot_ids = {s['id'] for s in v['slots']}
+        item_ids = {i['id'] for o in v['options'] for i in o['items']}
+        option_ids = {o['id'] for o in v['options']}
+        indexes = [r['index'] for r in v['rounds']]
+        check(indexes and indexes == list(range(len(indexes))), f'{name}: rounds indexed from 0')
+        for r in v['rounds']:
+            _keys(r, C.ROUND_KEYS, f'{name} round')
+            check(isinstance(r['started_at'], (int, float)) and isinstance(r['live'], bool), f'{name}: round types')
+        for o in v['options']:
+            _keys(o['poll'], C.POLL_KEYS, f'{name} {o["id"]} poll')
+            check(o['round'] in indexes, f'{name} {o["id"]}: round index exists')
+            check(o['mine'] in (None,) + C.REACTIONS, f'{name} {o["id"]}: mine')
+            check(o['dropped'] == bool(o['poll']['drop']), f'{name} {o["id"]}: dropped follows the drops')
+        check(v['dropped_count'] == sum(o['dropped'] for o in v['options']), f'{name}: dropped_count')
+        for c in v['combine_with']:
+            _keys(c, C.COMBINE_KEYS, f'{name} combine_with')
+            check(c['id'] != v['id'], f'{name}: combine_with excludes itself')
+        if v['purchase'] is not None:
+            _keys(v['purchase'], C.PURCHASE_KEYS, f'{name} purchase')
+            check(v['purchase']['option_id'] in option_ids, f'{name}: purchase names an option')
+        if v['copied_from'] is not None:
+            _keys(v['copied_from'], C.COPIED_KEYS, f'{name} copied_from')
+        if v['layout'] == 'options' and len(v['slots']) > 1:
+            check(not v['shortlist'] and set(v['keeps']) <= slot_ids, f'{name}: multi-slot boards keep per slot')
+            for sid, iid in v['keeps'].items():
+                check(any(i['id'] == iid and i['slot_id'] == sid for o in v['options'] for i in o['items']),
+                      f'{name}: kept {iid} sits in slot {sid}')
+        else:
+            check(not v['keeps'] and set(v['shortlist']) <= item_ids, f'{name}: single-slot boards shortlist')
+        for oid, by in v['reactions'].items():
+            check(oid in option_ids and all(r in C.REACTIONS for r in by.values()), f'{name}: reactions')
+        can = v['can']
+        check(can['find_more'] == (v['search']['state'] != 'off'), f'{name}: can.find_more follows search')
+        check(can['combine'] == bool(v['combine_with']), f'{name}: can.combine follows combine_with')
+        check(not can['commit'] or v['commit'] == 'buy', f'{name}: commit only on buy boards')
+    outfit = V3['views']['options']
+    for c in V3['cards'].values():
+        if c['board_id'] == outfit['id']:
+            check(c['kept'] == len(outfit['keeps']) + len(outfit['shortlist']), 'card kept counts the tray')
+
+
+def scenario_v3_search_states_have_labels():
+    check(set(C.SEARCH_LABELS) == set(C.SEARCH_STATES), 'every state has a label entry')
+    check(C.SEARCH_LABELS == {'room': 'Find more', 'over_child': 'Ask a parent for more',
+                              'over_adult': "Find more (over today's limit)", 'live': 'Finding more…',
+                              'asked': 'Asked a parent', 'off': None}, C.SEARCH_LABELS)
+    samples = V3['search_samples']
+    check(set(samples) == set(C.SEARCH_STATES), 'one sample per state')
+    for state, s in samples.items():
+        _keys(s, C.SEARCH_KEYS, f'sample {state}')
+        check(s['state'] == state and s['label'] == C.SEARCH_LABELS[state], f'sample {state} label')
+        check((s['note'] is not None) == (state == 'off') and (s['link'] is not None) == (state == 'off'),
+              f'sample {state}: note and link only when off (parent viewer)')
+    views = V3['views']
+    states = {name: v['search']['state'] for name, v in views.items()}
+    check(states == {'options': 'over_child', 'options_parent': 'over_adult', 'compare': 'off',
+                     'contact': 'room', 'list': 'live'}, states)
+    off = views['compare']['search']
+    check(off['label'] is None and off['note'] and not off['link'].startswith('/') and '#' in off['link'],
+          'off for a parent: no label, a note and a relative page#anchor link')
+    for name, v in views.items():
+        if v['search']['state'] != 'off':
+            check(v['search']['note'] is None and v['search']['link'] is None, f'{name}: no note unless off')
+    check(any(r['live'] for r in views['list']['rounds']), 'live state comes with a live round')
+
+
+def scenario_v3_copy_constants_format():
+    sep = C.SEPARATOR
+    check(C.STALE == 'The board changed; look again.', 'stale')
+    check(C.FIND_MORE_CONFIRM.format(n=6) == "Today's 6 rounds are used. Run one more?", 'confirm')
+    check(C.ASK_CARD.format(name='Avery', noun='looks', title='Concert outfit') ==
+          'Avery wants more looks for Concert outfit', 'ask card')
+    check((C.ASK_APPROVE, C.ASK_DISMISS) == ('Approve', 'Not now'), 'ask buttons')
+    check(C.round_note(2, 'looks') == '2 more looks', 'round card')
+    check(C.round_note(3, 'looks', ['Dress or top', 'Heels 2"']) ==
+          '3 more looks around your kept dress or top and heels 2"', 'round card with kept roles')
+    check(C.round_note(3, 'looks', ['Top', 'Skirt', 'Heels']) ==
+          '3 more looks around your kept top, skirt and heels', 'three roles')
+    check(C.join_and([]) == '' and C.join_and(['a']) == 'a' and C.join_and(['a', 'b']) == 'a and b', 'join_and')
+    check(C.DROPPED_FOLD.format(n=2) == 'Dropped (2)' and C.BRING_BACK == 'Bring back', 'dropped fold')
+    check(C.COPY_LABEL == 'Make my own copy', 'copy label')
+    check(C.COPIED_FROM.format(title='Concert outfit') == 'Copied from: Concert outfit', 'copied from')
+    check(C.COMBINE_LABEL == 'Combine with…', 'combine label')
+    check(C.COMBINE_ROUND_NOTE.format(title='Concert shoes') == 'From Concert shoes', 'combine round note')
+    check(C.COMBINED_INTO.format(title='Concert outfit') == 'Combined into Concert outfit', 'combined into')
+    check('{source}' in C.COMBINE_CONFIRM and '{target}' in C.COMBINE_CONFIRM, 'combine confirm names both boards')
+    check(C.SINGLE_ITEM_REFUSAL == 'Each option on this board is a full set; add the pieces that go with it.', 'refusal')
+    check((C.BUY_LOOK, C.BUY_ONE) == ('Buy this look', 'Buy this'), 'buy labels')
+    check(C.BUY_LINE.format(name='Sam', option='Look 1') == 'Sam chose Look 1 to buy.', 'buy line')
+    check(C.OPEN_AT.format(store='Demo Shoes') == 'Open at Demo Shoes', 'open at')
+    check(C.SEARCHED_ON_GOOGLE == 'Searched on Google', 'footer label')
+    check(C.FOOTER_SANDBOX == 'allow-popups allow-popups-to-escape-sandbox' and 'allow-scripts' not in C.FOOTER_SANDBOX,
+          'footer sandbox')
+    check(C.FOOTER_BASE == '<base target="_blank">', 'footer base')
+    check(C.COUNT_LINE_SETS.format(n=4, noun='looks', m=8, c=6, u=2) ==
+          f'4 looks{sep}8 pieces: 6 checked on the store page, 2 from search only.', 'count line sets')
+    check(C.COUNT_LINE_ONE.format(n=3, noun='dresses', c=2, u=1) ==
+          '3 dresses: 2 checked on the store page, 1 from search only.', 'count line one')
+    check(C.poll_line({'like': ['Avery', 'Sam'], 'drop': ['Riley']}) == f'♥ Avery{sep}♥ Sam', 'poll line')
+    check(C.poll_line({'like': [], 'drop': []}) == '', 'empty poll')
+    lines = V3['count_lines']
+    check(lines['sets'] == f'5 looks{sep}12 pieces: 8 checked on the store page, 4 from search only.', lines['sets'])
+    check(lines['one'] == '3 plumbers: 1 checked on the store page, 2 from search only.', lines['one'])
+    for name in ('STALE', 'FIND_MORE_CONFIRM', 'ASK_CARD', 'ROUND_CARD', 'ROUND_CARD_KEPT', 'DROPPED_FOLD', 'BRING_BACK',
+                 'COPY_LABEL', 'COPIED_FROM', 'COMBINE_LABEL', 'COMBINE_ROUND_NOTE', 'COMBINED_INTO',
+                 'SINGLE_ITEM_REFUSAL', 'BUY_LOOK', 'BUY_ONE', 'BUY_LINE', 'OPEN_AT', 'SEARCHED_ON_GOOGLE',
+                 'COUNT_LINE_SETS', 'COUNT_LINE_ONE'):
+        check(isinstance(getattr(C, name), str), f'{name} is a copy constant')
+
+
+def scenario_v3_fixture_covers_the_cases():
+    views = V3['views']
+    kid, parent = views['options'], views['options_parent']
+    check(kid['id'] == parent['id'] and kid['options'] == parent['options'], 'one board, two viewers')
+    check(kid['slots'][-1]['role'] == 'Dress' and len(kid['rounds']) == 2, 'second round adds a Dress slot')
+    check(any(o['round'] == 1 and any(i['slot_id'] == 's4' for i in o['items']) for o in kid['options']),
+          'a round-1 option fills the new slot')
+    check(any(len(o['poll']['like']) == 2 for o in kid['options']), 'an option liked by two people')
+    check(kid['dropped_count'] == 1, 'one dropped option')
+    check(len(kid['keeps']) == 2, 'a keep on two slots')
+    kept = set(kid['keeps'].values())
+    check(sum(1 for o in kid['options'] for i in o['items'] if i['id'] in kept) > len(kept),
+          'a round reuses kept items by id')
+    check(kid['combine_with'] and kid['purchase'], 'a combine target and a purchase')
+    check(kid['can'] == {'react': True, 'keep': True, 'find_more': True, 'copy': True, 'combine': True, 'commit': False},
+          kid['can'])
+    check(parent['can']['commit'] is True, 'a parent on a buy board can commit')
+    check(views['compare']['copied_from'] == {'title': 'Summer day camps', 'board_id': None, 'project_id': None},
+          'a copy whose source the viewer cannot see')
+    check(views['compare']['can']['copy'] is False, 'no copy of a private copy')
+    check(len(views['compare']['shortlist']) == 2, 'a compare shortlist')
+    check(any(i['checked'] == 'search' and i['image'] is None and i['missing'] and i['check_note']
+              for _, _, i in _items(V3)), 'a v2 search-only item')
+    check(len(kid['search_footers']) == 2, 'one footer per round')
+    check(any(r['note'] and '<img' in r['note'] and "'" in r['note'] and '"' in r['note'] for r in kid['rounds']),
+          'a hostile round note')
+    names = [n for o in kid['options'] for k in C.REACTIONS for n in o['poll'][k]]
+    check(any('<b>' in n and "'" in n and '"' in n for n in names), 'a hostile poll name')
+    cards = V3['cards']
+    check(cards['round']['note'] == C.round_note(2, 'looks', ['Tights', 'Heels 2"']), cards['round']['note'])
+    check(cards['combined']['note'] == C.COMBINED_INTO.format(title=kid['title']), 'combined card note')
+    check(kid['summary_line'] == f'5 looks{C.SEPARATOR}from {C.ABOUT_WORD} $90', kid['summary_line'])
 
 SCENARIOS = [v for k, v in list(globals().items()) if k.startswith('scenario_')]
 if __name__ == '__main__':

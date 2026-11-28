@@ -366,12 +366,18 @@ def _total_source(option):
 def view(board, viewer):
     out = {k: copy.deepcopy(board[k]) for k in C.VIEW_KEYS_V1 - {'summary_line', 'can'}}
     out.update(summary_line=summary_line(board), can={k: False for k in C.CAN_KEYS}, search_footers=[])
+    # Contract v3 bridge (slice 2 Task 1): the new keys with read-only defaults until Tasks 2-5 fill them.
+    out.update(search=dict(state='off', label=None, used=0, cap=0, note=None, link=None),
+               rounds=[dict(index=n, note=r.get('note'), started_at=r.get('started_at'), by_name=None, live=False)
+                       for n, r in enumerate(board.get('rounds') or [])],
+               combine_with=[], purchase=board.get('purchase'), dropped_count=0)
     for round in board.get('rounds') or []:
         with storage.db_lock:
             finds = storage.finds_table.search(Query().mission_id == round.get('mission_id'))
         out['search_footers'].extend(find['suggestions_html'] for find in sorted(finds, key=lambda f: f.get('at') or 0)
                                      if find.get('suggestions_html'))
     for option in out['options']:
+        option.update(poll=dict(like=[], drop=[]), mine=None, dropped=False)
         option['total'] = _total(option)
         if option['total'] is not None:
             option['total']['source'] = _total_source(option)

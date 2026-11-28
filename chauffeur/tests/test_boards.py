@@ -244,7 +244,12 @@ def scenario_v1_board_view_unchanged():
             for item in option['items']:
                 if item['image']: item['image']=item['image'].rsplit('/',1)[-1]
         expected=copy.deepcopy(old); expected['search_footers']=[]
+        # Contract v3 keys arrive with their empty defaults; a stored slice-1 board draws as before.
+        expected['can']={k:False for k in C.CAN_KEYS}
+        expected.update(search=dict(state='off',label=None,used=0,cap=0,note=None,link=None),rounds=[],
+                        combine_with=[],purchase=None,dropped_count=0)
         for option in expected['options']:
+            option.update(poll=dict(like=[],drop=[]),mine=None,dropped=False)
             if option['total']: option['total']['source']=None
             for item in option['items']:
                 item.update(checked=None,missing=[],check_note=None)
