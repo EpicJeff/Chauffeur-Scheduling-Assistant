@@ -990,7 +990,7 @@ def seed_board():
     if not root.name.startswith('chauffeur_demo_') or not root.is_dir():
         raise RuntimeError('demo board seed refused non-demo folder')
     from models.schemas import ChatMessage
-    from services import boards, boards_contract as C, projects, storage
+    from services import boards, boards_contract as C, page_facts, projects, storage
     if not Path(storage.DB_PATH).resolve().is_relative_to(root):
         raise RuntimeError('demo board seed refused non-demo storage')
 
@@ -1008,9 +1008,11 @@ def seed_board():
     dm_card_body = 'I put together three concert outfit looks.'
     blocked_note = C.check_line('That store blocks automated readers.')
     search_only_id = 'lk_0000000008'
+    blocked_reason = 'That store blocks automated readers.'
+    # Missing fact keys per record; the board shows their labels ('shipping' reads 'Ships').
     missing_by_id = {
-        'lk_0000000003': ['Ships'],
-        'lk_0000000008': ['Ships'],
+        'lk_0000000003': ['shipping'],
+        'lk_0000000008': ['shipping'],
     }
 
     # 3 looks x 4 slots = 12 invented lookups; Look 1 ($148, all page-checked) is lowest so
@@ -1045,8 +1047,8 @@ def seed_board():
 
     words = {project_title, goal, done_when, noun, dm_intro, dm_card_body, blocked_note}
     words.update(s['role'] for s in slots)
-    for labels in missing_by_id.values():
-        words.update(labels)
+    for keys in missing_by_id.values():
+        words.update(page_facts.LABELS[k] for k in keys)
     for opt_title, opt_note, items in spec:
         words.update((opt_title, opt_note))
         for _lid, _slot, title, store, _price, _shape, _bg, tile_label, facts in items:
@@ -1089,9 +1091,15 @@ def seed_board():
             slug = store.lower().replace(' ', '-')
             url = f'https://demo.invalid/{slug}/{lid}'
             is_search = lid == search_only_id
+            src = 'search' if is_search else 'page'
+            named = page_facts.normalize([f['label'] for f in facts])
+            sourced = [{'key': n['key'], 'label': n['label'], 'value': f['value'], 'source': src, 'url': url}
+                       for n, f in zip(named, facts)]
+            missing = list(missing_by_id.get(lid, []))
             record = {
                 'id': lid,
                 'mission_id': mission_id,
+                'origin': 'search' if is_search else 'page',
                 'url': url,
                 'final_url': None if is_search else url,
                 'title': title,
@@ -1099,12 +1107,20 @@ def seed_board():
                 'image_url': None if is_search else f'https://demo.invalid/images/{lid}.jpg',
                 'price': float(price),
                 'currency': 'USD',
+                'price_source': src,
                 'available': True,
+                'facts': sourced,
+                'requested': [n['key'] for n in named] + missing,
+                'requested_labels': {n['key']: n['label'] for n in named},
+                'missing': missing,
+                'checked': src,
+                'check_note': blocked_reason if is_search else None,
+                'find_id': None,
                 'fetched_at': now,
             }
             with storage.db_lock:
                 storage.lookups_table.insert(record)
-            action_items.append({'slot': slot_idx, 'lookup': lid, 'facts': facts})
+            action_items.append({'slot': slot_idx, 'record': lid, 'show': [n['key'] for n in named]})
             if not is_search:
                 tiles.append((lid, shape, bg, tile_label))
         options_action.append({'title': opt_title, 'note': opt_note, 'items': action_items})
@@ -1122,20 +1138,6 @@ def seed_board():
     fields, note = boards.build_from_present(action, storage.get_mission(mission_id))
     if note or not fields:
         raise RuntimeError(f'demo board build failed: {note}')
-    for opt in fields['options']:
-        for item in opt['items']:
-            lid = item['lookup_id']
-            is_search = lid == search_only_id
-            src = 'search' if is_search else 'page'
-            item['checked'] = src
-            item['missing'] = list(missing_by_id.get(lid, []))
-            item['check_note'] = blocked_note if is_search else None
-            if is_search:
-                item['image'] = None
-            if item.get('price') is not None:
-                item['price']['source'] = src
-            for fact in item.get('facts') or []:
-                fact['source'] = src
     board = boards.create(fields)
 
     img_dir = Path(boards.image_dir(board['id'])).resolve()
