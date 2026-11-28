@@ -1,5 +1,6 @@
 """One grounded search, with options linked only to the provider's citations."""
 import json
+import datetime
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -10,7 +11,7 @@ from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit
 
 from services import page_facts, storage, web
 
-SEARCH_SECONDS = 120
+SEARCH_SECONDS = 180
 _search_deadline = ContextVar('find_search_deadline', default=None)
 
 
@@ -21,6 +22,7 @@ def _remaining():
     return seconds
 
 CANDIDATE_SYSTEM = '''Use Google Search to find specific options a household can choose among. Each option must be one specific thing with its own page: a product page, a business's own site or listing, a session or event page. Never a category page, a search results page, or a list article. Spread the options across different stores or providers where the web allows.
+Prefer options for upcoming dates; when a provider has only posted a past season, still list it but give its dates with the year.
 Write one option per line, in exactly this format and nothing else:
 Title | Store or provider | Label: value; Label: value
 Use only the labels you are given, with short values copied from the page or search result. Leave a label out when you could not find it. Plain text only: no intro, no numbering, no markdown, no JSON.'''
@@ -88,15 +90,16 @@ def parse_lines(text: str) -> list[dict]:
             named_url = (named.group(1) or named.group(0)).rstrip('.,;') if named else None
             def plain(value):
                 return re.sub(r'\[([^\]]+)\]\(https?://[^\s)]+\)', r'\1', value).strip()
-            pairs = {}
+            pairs, labels = {}, {}
             for pair in pieces[2].split(';'):
                 label, sep, value = pair.partition(':')
                 if sep and label.strip() and value.strip() and not label.strip().lower().startswith('http'):
                     key = _fact_name(label.strip())['key']
                     if key:
-                        pairs[key] = plain(value)[:40]
+                        pairs[key] = page_facts.fact_value(key, plain(value))
+                        labels[key] = label.strip()
             out.append({'start': start, 'end': start + len(line), 'title': plain(pieces[0]),
-                        'store': plain(pieces[1]), 'named_url': named_url, 'pairs': pairs})
+                        'store': plain(pieces[1]), 'named_url': named_url, 'pairs': pairs, 'labels': labels})
         start += len(raw)
     return out
 
@@ -146,7 +149,7 @@ def attach(lines, spans: list[dict], allowed_urls: set[str]) -> tuple[list[dict]
         if identity in seen:
             continue
         seen.add(identity)
-        facts = [{'key': key, 'label': page_facts.LABELS.get(key, key.replace('_', ' ').capitalize()),
+        facts = [{'key': key, 'label': page_facts.LABELS.get(key, page_facts.humanize(line.get('labels', {}).get(key, key))),
                   'value': value, 'source': 'search', 'url': url} for key, value in line['pairs'].items()]
         candidates.append({'title': line['title'], 'store': line['store'], 'url': url, 'facts': facts})
     return candidates, dropped
@@ -253,7 +256,7 @@ def _grounded(provider, model, key, prompt):
                    'tools': [{'type': 'web_search', 'search_context_size': 'low'}], 'include': ['web_search_call.action.sources']}
         url, headers = llm.OPENAI_URL, {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key}
     request = urllib.request.Request(url, data=json.dumps(payload).encode('utf-8'), headers=headers, method='POST')
-    with llm_budget.urlopen(request, timeout=120) as response:
+    with llm_budget.urlopen(request, timeout=SEARCH_SECONDS) as response:
         data = json.loads(response.read().decode('utf-8'))
     if provider == 'anthropic':
         for block in data.get('content') or []:
@@ -283,7 +286,7 @@ def search_candidates(what: str, facts: list[dict], count: int, api_key: str | N
               if prov == provider and not model_pools.is_gemma(bare) and 'haiku' not in bare]
     if not models:
         return {'status': 'error', 'message': 'No model in the configured pool can search the web.'}
-    prompt = f"FIND: {what}\nLABELS: {', '.join(fact['label'] for fact in facts)}\nHOW MANY: {count}"
+    prompt = f"TODAY: {datetime.datetime.now().date().isoformat()}\nFIND: {what}\nLABELS: {', '.join(fact['label'] for fact in facts)}\nHOW MANY: {count}"
     web.budget_guard.charge()
     web._month_count(bump=True)
     token = _search_deadline.set(time.monotonic() + SEARCH_SECONDS)

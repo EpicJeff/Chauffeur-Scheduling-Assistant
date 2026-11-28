@@ -35,6 +35,65 @@ def scenario_get_board_view():
     p,b=fresh(); r=get(url(p,b))
     check(r.status_code==200 and set(r.json())==C.VIEW_KEYS, (r.status_code,r.text))
 
+
+def scenario_realweb_bad_image_falls_back_on_next_view():
+    for response in (Response(200, b'not an image', {'Content-Type': 'application/octet-stream'}),
+                     Response(200, b'not an image', {'Content-Type': 'image/png'})):
+        p,b=fresh(); lid=b['options'][0]['items'][0]['lookup_id']
+        with patch.object(page_lookup.requests, 'get', return_value=response) as fetch:
+            check(get(url(p,b)+'/image/'+lid).status_code == 404, 'existing image error')
+            view = get(url(p,b)).json()
+            check(view['options'][0]['items'][0]['image'] is None, view)
+            check(boards.card(boards.get(b['id']))['hero'] == [], 'failed image absent from card')
+            check(get(url(p,b)+'/image/'+lid).status_code == 404 and fetch.call_count == 1, 'failed image is not fetched again')
+
+
+def scenario_round4_transient_image_errors_retry_and_cache():
+    import requests
+    import socket
+    buf = io.BytesIO(); Image.new('RGB', (4, 4), 'blue').save(buf, format='PNG')
+    good = Response(200, buf.getvalue(), {'Content-Type': 'image/png'})
+    failures = [requests.ConnectionError('offline'), requests.Timeout('timeout'), socket.gaierror('DNS'),
+                ValueError('The image took too long to read.'), Response(429), Response(500), Response(503)]
+    for failure in failures:
+        p,b = fresh(); lid = b['options'][0]['items'][0]['lookup_id']
+        with patch.object(page_lookup.requests, 'get', side_effect=[failure, good]) as fetch:
+            check(get(url(p,b)+'/image/'+lid).status_code == 404, str(failure))
+            check(not page_lookup.get(lid).get('image_failed'), str(failure))
+            check(get(url(p,b)).json()['options'][0]['items'][0]['image'] is not None, 'transient keeps photo')
+            check(get(url(p,b)+'/image/'+lid).status_code == 200, 'retry succeeds')
+            check(get(url(p,b)+'/image/'+lid).status_code == 200 and fetch.call_count == 2, 'success cached')
+            check(os.path.isfile(os.path.join(boards.image_dir(b['id']), lid+'.jpg')), 'JPEG cache')
+            check(get(url(p,b)).json()['options'][0]['items'][0]['image'] is not None, 'successful image visible')
+
+
+def scenario_round4_permanent_image_failures_and_cancellation():
+    for response in (Response(404), Response(410),
+                     Response(200, b'x' * (5 * 1024 * 1024 + 1), {'Content-Type': 'image/png'})):
+        p,b = fresh(); lid = b['options'][0]['items'][0]['lookup_id']
+        with patch.object(page_lookup.requests, 'get', return_value=response) as fetch:
+            check(get(url(p,b)+'/image/'+lid).status_code == 404, 'permanent error response')
+            check(page_lookup.get(lid).get('image_failed') is True, 'permanent failure recorded')
+            check(get(url(p,b)+'/image/'+lid).status_code == 404 and fetch.call_count == 1, 'permanent not retried')
+    p,b = fresh(); lid = b['options'][0]['items'][0]['lookup_id']
+    with patch.object(page_lookup, 'fetch', side_effect=deletion.Cancelled('cancelled')):
+        try: boards.image_bytes(b, lid)
+        except deletion.Cancelled: pass
+        else: raise AssertionError('cancellation swallowed')
+    check(not page_lookup.get(lid).get('image_failed'), 'cancellation is not a content failure')
+
+
+def scenario_round4_image_pixel_and_pil_limits_are_permanent():
+    from unittest.mock import MagicMock
+    source = MagicMock(); source.__enter__.return_value = source
+    source.width, source.height = 40_000_001, 1
+    for outcome in (source, Image.DecompressionBombError('large image'), OSError('broken PNG')):
+        p,b = fresh(); lid = b['options'][0]['items'][0]['lookup_id']
+        with patch.object(page_lookup, 'fetch', return_value=('https://demo.test/photo', 200, b'image')), \
+             patch.object(Image, 'open', **({'side_effect': outcome} if isinstance(outcome, Exception) else {'return_value': outcome})):
+            check(get(url(p,b)+'/image/'+lid).status_code == 404, 'image limit or decode failure')
+        check(page_lookup.get(lid).get('image_failed') is True, 'PIL/size failure recorded')
+
 def scenario_board_in_other_project_404():
     p,b=fresh(); other=_make('mom',MOM)
     r=get(url(other,b)); check(r.status_code==404 and r.json()['detail']=='This board is no longer available.',r.text)

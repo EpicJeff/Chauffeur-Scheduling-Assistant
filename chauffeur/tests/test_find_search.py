@@ -1,5 +1,6 @@
 """Offline citation attachment, provider envelopes, and search admission."""
 import io
+import datetime
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -163,13 +164,20 @@ def scenario_provider_requests_are_single_grounded_pass():
             return io.BytesIO(json.dumps(_load(fixture)).encode('utf-8'))
         settings = {**SETTINGS, 'llm_provider': provider, f'llm_{provider}_api_key': 'demo-key'}
         mapping = _load('gemini_camp.resolved.json')
-        with patch.object(storage, 'get_settings', return_value=settings), patch.object(web, '_month_count', return_value=0) as month, \
+        class LocalDateTime(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None): return cls(2026, 11, 28, 23, 30)
+        with patch.object(datetime, 'datetime', LocalDateTime), \
+                patch.object(storage, 'get_settings', return_value=settings), patch.object(web, '_month_count', return_value=0) as month, \
                 patch.object(web.budget_guard, 'charge') as charge, patch.object(llm_budget, 'urlopen', side_effect=respond), \
                 patch.object(f, 'resolve_first_hop', side_effect=lambda u: mapping.get(u, u)):
             out = f.search_candidates('Springfield summer camps', page_facts.normalize(['ages']), 6, 'paid-demo')
         check(out['status'] == 'ok' and out['provider'] == provider and len(sent) == 1, out)
         body, timeout = sent[0]
-        check(timeout == 120 and charge.call_count == 1 and month.call_args.kwargs == {'bump': True}, (timeout, month.call_args))
+        check(timeout == 180 and charge.call_count == 1 and month.call_args.kwargs == {'bump': True}, (timeout, month.call_args))
+        sent_text = json.dumps(body)
+        check('TODAY: 2026-11-28' in sent_text and
+              'Prefer options for upcoming dates; when a provider has only posted a past season, still list it but give its dates with the year.' in sent_text, sent_text)
         if provider == 'gemini':
             check('thinkingConfig' not in body['generationConfig'] and body['tools'] == [{'google_search': {}}], body)
             prompt = body['contents'][0]['parts'][0]['text']
@@ -182,7 +190,7 @@ def scenario_grounded_and_redirects_share_search_deadline():
     from services import page_facts
     now = [100.0]
     def grounded(*args):
-        now[0] = 221.0
+        now[0] = 281.0
         return _load('gemini_camp.json')
     with patch.object(storage, 'get_settings', return_value=SETTINGS), \
          patch.object(web, '_month_count', return_value=0), patch.object(web.budget_guard, 'charge'), \
@@ -230,7 +238,7 @@ def scenario_deadline_prevents_queued_redirect_requests():
     def resolve(url):
         seen.append(url)
         barrier.wait(2)
-        now[0] = 221.0
+        now[0] = 281.0
         return url
     with patch.object(storage, 'get_settings', return_value=SETTINGS), \
          patch.object(web, '_month_count', return_value=0), patch.object(web.budget_guard, 'charge'), \
@@ -239,6 +247,17 @@ def scenario_deadline_prevents_queued_redirect_requests():
          patch.object(f, 'resolve_first_hop', side_effect=resolve):
         result = f.search_candidates('camps', page_facts.normalize(['ages']), 6, 'paid-demo')
     check(result['status'] == 'error' and len(seen) == 4, (result, seen))
+
+
+def scenario_realweb_search_values_and_free_labels():
+    text = ('Demo Plumber | Demo | water_heater_repair: Traditional and tankless water heater repair; '
+            'service_fee: Call for quote; Phone: +17349739194; Wi-Fi: Yes')
+    out, dropped = _attach(text, [{'start': 0, 'end': len(text), 'url': 'https://demo.test/item'}])
+    facts = {fact['key']: fact for fact in out[0]['facts']}
+    check(not dropped and facts['water_heater_repair']['label'] == 'Water heater repair', facts)
+    check(facts['service_fee']['label'] == 'Service fee' and facts['wi_fi']['label'] == 'Wi-Fi', facts)
+    check(facts['water_heater_repair']['value'] == 'Traditional and tankless water heater…', facts)
+    check(facts['phone']['value'] == '(734) 973-9194', facts)
 
 
 SCENARIOS = [value for name, value in list(globals().items()) if name.startswith('scenario_')]

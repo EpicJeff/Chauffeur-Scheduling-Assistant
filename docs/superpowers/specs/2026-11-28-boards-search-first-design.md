@@ -153,7 +153,7 @@ The known fact names the planner may use are exactly the keys above. Synonyms ma
 
 **Bounds.**
 - Up to 4 plain fetches at once; Chromium one page at a time, at most 3 renders per `find_options`.
-- The search call has its own 120-second timeout; the spike measured 23 to 94 seconds at the default thinking level.
+- The search call has its own 180-second timeout; the spike measured 23 to 94 seconds at the default thinking level.
 - The page checks have a wall-clock limit of 90 seconds, counted from the end of the search. A page still pending at the limit keeps its search facts with `check_note` "Not checked in time."
 - Each page check counts against `mission_cap_lookups` (default 30), as look-ups do today. Past the cap, candidates are returned search-only with `check_note` "This mission has used its page checks."
 
@@ -279,7 +279,7 @@ Goal: "A plumber for a leaking water heater, available this week."
 
 New settings, in `services/settings_registry.py` beside the mission caps:
 - `mission_cap_finds`: find_options calls per mission, default 6.
-- `find_check_seconds`: the wall-clock limit on a find's page checks, counted from the end of its search, default 90. The search call itself times out at 120 seconds.
+- `find_check_seconds`: the wall-clock limit on a find's page checks, counted from the end of its search, default 90. The search call itself times out at 180 seconds.
 
 `mission_cap_lookups` keeps counting page checks.
 

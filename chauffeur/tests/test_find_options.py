@@ -29,6 +29,28 @@ def candidates():
                 suggestions_html=html, provider='openai')
 
 
+def scenario_realweb_record_caps_and_zero_prices():
+    value = 'Water heater repair, replacement, and leak diagnosis'
+    wanted = page_facts.normalize(['water_heater_repair', 'phone', 'price'])
+    for price in ('$0.00', '-$10', '$250 resident; $315 nonresident'):
+        candidate = dict(title='Demo', store='Demo', url='https://demo.test', facts=[
+            dict(key='water_heater_repair', value=value), dict(key='phone', value='+17349739194'),
+            dict(key='price', value=price)])
+        record = f._record(candidate, wanted, {}, 'find', 'mission', False)
+        facts = {fact['key']: fact['value'] for fact in record['facts']}
+        check(facts['water_heater_repair'] == 'Water heater repair, replacement, and…', facts)
+        check(facts['phone'] == '(734) 973-9194', facts)
+        check(record['price'] is None and record['price_source'] is None, record)
+        check(('price' in facts) == (price.startswith('$250')), facts)
+    for amount in (0, -5):
+        candidate = dict(title='Demo', store='Demo', url='https://demo.test')
+        payload = dict(final_url=candidate['url'], data={'title': 'Demo'}, text='Demo',
+                       values={'price': str(amount)}, price=amount, currency='USD')
+        record = f._record(candidate, page_facts.normalize(['price']), payload, 'find', 'mission', True)
+        check(record['price'] is None and record['price_source'] is None and record['facts'] == [], record)
+    check(f.SEARCH_SECONDS == find_search.SEARCH_SECONDS == 180, 'outer and inner search deadlines agree')
+
+
 @contextmanager
 def offline(settings=None, result=None, reader=None, generic=None):
     old = storage.get_settings, missions._llm, missions._post, find_search.search_candidates, page_lookup.read_page, page_facts.default_call
@@ -215,7 +237,7 @@ def scenario_page_facts_override_search_and_generic():
         row = page_lookup.get(result['records'][0]['record'])
         check(row['price'] == 49 and row['price_source'] == 'page' and row['image_url'].endswith('/heel.jpg'), row)
         check([x['source'] for x in row['facts']] == ['page', 'page'] and row['missing'] == ['license'], row)
-        check(row['requested_labels']['license'] == 'license', row)
+        check(row['requested_labels']['license'] == 'License', row)
 
 
 def scenario_same_url_reuse_still_checks_distinct_item_identity():
@@ -329,7 +351,8 @@ def scenario_search_has_its_own_timeout():
     release = threading.Event()
     with offline() as (mid, _):
         old_timeout = f.SEARCH_SECONDS
-        f.SEARCH_SECONDS = .05
+        # Preserve the fast timeout proof while exercising the +10 grace.
+        f.SEARCH_SECONDS = -9.95
         find_search.search_candidates = lambda *a, **k: release.wait(2) or candidates()
         try:
             started = time.monotonic()
@@ -340,6 +363,64 @@ def scenario_search_has_its_own_timeout():
         finally:
             f.SEARCH_SECONDS = old_timeout
             release.set()
+
+
+def scenario_round4_outer_search_wait_has_grace():
+    observed = []
+    from concurrent.futures import Future
+    original = Future.result
+    def result(future, timeout=None):
+        observed.append(timeout)
+        return original(future, timeout=timeout)
+    with offline() as (mid, _), patch.object(Future, 'result', result):
+        check(run(mid)['status'] == 'ok', 'find succeeds')
+    check(observed[0] == 190, observed)
+
+
+def scenario_round4_search_separator_prices_survive():
+    for value in ('Adults - $15', 'Suggested donation - $20', 'Free - $10'):
+        line = find_search.parse_lines('Demo Camp | Demo | Price: ' + value)
+        rows, _ = find_search.attach(line, [{'start': 0, 'end': 200, 'url': 'https://demo.test'}], {'https://demo.test'})
+        record = f._record(rows[0], page_facts.normalize(['price']), {}, 'find', 'mission', False)
+        check(record['facts'][0]['value'] == value and record['price'] is None, record)
+
+
+def scenario_round4_free_event_find_reaches_board():
+    html = '''<title>Demo Free Camp</title><script type="application/ld+json">{"@type":"EducationEvent",
+    "offers":{"@type":"Offer","price":0,"priceCurrency":"USD"}}</script>'''
+    response = dict(status='ok', candidates=[dict(title='Demo Free Camp', store='Demo', url='https://demo.test/camp', facts=[])])
+    with offline(result=response, reader=lambda url, **kw: (url, html)) as (mid, project):
+        result = run(mid, {**ACTION, 'facts': ['price']})
+        row = page_lookup.get(result['records'][0]['record'])
+        check(row['price'] is None and row['price_source'] is None and row['facts'][0]['value'] == 'Free', row)
+        action = dict(title='Free camp', layout='list', slots=[{'role': 'Camp'}],
+                      options=[dict(items=[dict(slot=0, record=row['id'], show=[])])])
+        fields, note = boards.build_from_present(action, storage.get_mission(mid))
+        check(not note, note)
+        board = boards.create(fields)
+        item = boards.view(board, {})['options'][0]['items'][0]
+        check(item['facts'] == [dict(label='Price', value='Free', source='page')] and item['price'] is None, item)
+        check('from' not in boards.summary_line(board) and boards._total(board['options'][0]) is None, board)
+
+
+def scenario_round5_range_find_reaches_board_unpriced():
+    html = '''<title>Demo Camp</title><script type="application/ld+json">{"@type":"Event",
+    "offers":[{"@type":"Offer","price":0,"priceCurrency":"USD"},
+    {"@type":"Offer","price":15,"priceCurrency":"USD"}]}</script>'''
+    response = dict(status='ok', candidates=[dict(title='Demo Camp', store='Demo', url='https://demo.test/camp', facts=[])])
+    with offline(result=response, reader=lambda url, **kw: (url, html)) as (mid, _):
+        result = run(mid, {**ACTION, 'facts': ['price']})
+        row = page_lookup.get(result['records'][0]['record'])
+        check(row['price'] is None and row['price_source'] is None, row)
+        check(row['facts'][0]['value'] == 'Free to $15' and row['facts'][0]['source'] == 'page', row)
+        action = dict(title='Camp', layout='list', slots=[{'role': 'Camp'}],
+                      options=[dict(items=[dict(slot=0, record=row['id'], show=[])])])
+        fields, note = boards.build_from_present(action, storage.get_mission(mid))
+        check(not note, note)
+        board = boards.create(fields)
+        item = boards.view(board, {})['options'][0]['items'][0]
+        check(item['facts'] == [dict(label='Price', value='Free to $15', source='page')] and item['price'] is None, item)
+        check(boards._total(board['options'][0]) is None and 'from' not in boards.summary_line(board), board)
 
 
 def scenario_free_fact_names_use_normalized_label_bounds():

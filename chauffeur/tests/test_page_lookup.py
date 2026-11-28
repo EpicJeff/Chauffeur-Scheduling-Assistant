@@ -16,6 +16,47 @@ HTML = '''<title>Fallback</title><meta property="og:title" content="Party shoes"
 {"@graph":[{"@type":["Thing","Product"],"image":[{"url":"/shoe.png"}],
 "offers":{"@type":"Offer","price":"79","priceCurrency":"USD","availability":"https://schema.org/InStock"}}]}</script>'''
 
+def scenario_realweb_svg_skips_to_next_image():
+    for image, expected in [(['/logo.SVG?v=1', {'url': '/photo.png'}], 'https://demo.test/photo.png'),
+                             ('/logo.svg', 'https://demo.test/fallback.jpg')]:
+        html = '<meta property="og:image" content="/fallback.jpg"><script type="application/ld+json">' + json.dumps(
+            {'@type': 'Product', 'image': image}) + '</script>'
+        check(p.extract(html, 'https://demo.test')['image_url'] == expected, image)
+    check(p.extract('<meta property="og:image" content="/logo.svg">', 'https://demo.test')['image_url'] is None, 'logo alone has no image')
+
+
+def scenario_realweb_lookup_zero_price_not_stored():
+    _fresh()
+    html = '<title>Demo pumps</title><script type="application/ld+json">{"@type":"Product","offers":{"price":0,"priceCurrency":"USD"}}</script>'
+    with patch.object(p, 'read_page', return_value=('https://demo.test/item', html)), \
+         patch.object(page_facts, 'default_call', return_value={'price': {'value': '$0', 'quote': '$0'}}):
+        result = p.look_up_page('https://demo.test/item', 'm', facts=['price'])
+    record = p.get(result['lookup']['lookup'])
+    check(record['price'] is None and record['price_source'] is None and record['facts'] == [], record)
+
+
+def scenario_round4_free_event_lookup():
+    _fresh()
+    html = '<title>Demo Event</title><script type="application/ld+json">{"@type":"Event","offers":{"price":0,"priceCurrency":"USD"}}</script>'
+    with patch.object(p, 'read_page', return_value=('https://demo.test/event', html)):
+        result = p.look_up_page('https://demo.test/event', 'm', facts=['price'])
+    record = p.get(result['lookup']['lookup'])
+    check(record['price'] is None and record['price_source'] is None, record)
+    check(record['facts'][0]['value'] == 'Free' and record['facts'][0]['source'] == 'page', record)
+
+
+def scenario_round5_lookup_free_to_paid_range():
+    _fresh()
+    html = '''<title>Demo Event</title><meta property="og:price:amount" content="350">
+    <meta property="og:price:currency" content="USD"><script type="application/ld+json">
+    {"@type":"Event","offers":{"@type":"AggregateOffer","lowPrice":"0.00",
+    "highPrice":"350.00","priceCurrency":"USD"}}</script>'''
+    with patch.object(p, 'read_page', return_value=('https://demo.test/event', html)):
+        result = p.look_up_page('https://demo.test/event', 'm', facts=['price'])
+    record = p.get(result['lookup']['lookup'])
+    check(record['price'] is None and record['price_source'] is None, record)
+    check(record['facts'][0]['value'] == 'Free to $350' and record['facts'][0]['source'] == 'page', record)
+
 class Response:
     def __init__(self, status=200, body=HTML, headers=None):
         self.status_code = status
@@ -312,7 +353,9 @@ def scenario_200_challenge_render_never_replaces_plain():
 
 def scenario_403_product_render_is_ok():
     cases = [(HTML, True),
-             ('<meta property="product:price:amount" content="0"><meta property="product:price:currency" content="USD">', True),
+             # A zero-price tag alone provides no usable page content.
+             ('<meta property="product:price:amount" content="0"><meta property="product:price:currency" content="USD">', False),
+             ('<meta property="product:price:amount" content="12"><meta property="product:price:currency" content="USD">', True),
              ('<title>Venue</title><meta property="og:image" content="/venue.png">', True),
              ('<title>Store shell</title>', False),
              ('<meta property="og:image" content="/logo.png">', False)]

@@ -39,6 +39,10 @@ class ReadControl(Exception):
     """Lifecycle signals that every page-reader fallback must pass through."""
 
 
+class ImageContentError(ValueError):
+    """A permanent missing, invalid, or oversized image, safe to stop offering."""
+
+
 @contextmanager
 def render_scope(renderer):
     """Give a batch its own render admission rule without global monkeypatching."""
@@ -175,9 +179,14 @@ def extract(html: str, base_url: str) -> dict:
     entity = next((n for n in page_facts._nodes(p.jsonld)
                    if page_facts._types(n) & (page_facts.SCHEMA_TYPES - {'Offer', 'AggregateOffer'})), {})
     clean = lambda v, n: ' '.join(str(v or '').split())[:n]
-    image = product.get('image') or entity.get('image') or m.get('og:image')
-    if isinstance(image, list): image = image[0] if image else None
-    if isinstance(image, dict): image = image.get('url')
+    def images(value):
+        if isinstance(value, list):
+            for child in value: yield from images(child)
+        else:
+            url = http_url(value.get('url') if isinstance(value, dict) else value, base_url)
+            if url and not urlsplit(url).path.lower().endswith('.svg'): yield url
+    image = next((url for value in (product.get('image'), entity.get('image'), m.get('og:image'))
+                  for url in images(value)), None)
     offer = product.get('offers') or {}
     if isinstance(offer, list): offer = offer[0] if offer else {}
     if not isinstance(offer, dict): offer = {}
@@ -189,7 +198,7 @@ def extract(html: str, base_url: str) -> dict:
                 price, currency = m[prefix + 'amount'], m.get(prefix + 'currency'); break
     try:
         price = float(price)
-        if not math.isfinite(price) or price < 0: price = None
+        if not math.isfinite(price) or price <= 0: price = None
     except (ValueError, TypeError, OverflowError): price = None
     currency = clean(currency, 3).upper() or None
     if not currency or not re.fullmatch('[A-Z]{3}', currency): price = currency = None
@@ -221,12 +230,13 @@ def fetch(url, cap, *, images=False):
                 continue
             if r.status_code != 200: return url, r.status_code, b''
             if images and not r.headers.get('Content-Type', '').lower().startswith('image/'):
-                raise ValueError('That page did not return an image.')
+                raise ImageContentError('That page did not return an image.')
             body = bytearray()
             for chunk in r.iter_content(chunk_size=65536):
                 remaining()
                 body.extend(chunk)
-                if len(body) > cap: raise ValueError('That page is too large.')
+                if len(body) > cap:
+                    raise (ImageContentError if images else ValueError)('That page is too large.')
             remaining()
             return url, r.status_code, bytes(body)
         finally:
@@ -379,7 +389,8 @@ def look_up_page(url: str, mission_id: str, facts: list[str] | None = None) -> d
         data = extract(html, final)
         values = page_facts.structured(html, final)
         price, currency = page_facts.structured_price(html, final)
-        if price is not None: data.update(price=price, currency=currency)
+        if price is not None or values.get('price', '').startswith('Free'):
+            data.update(price=price, currency=currency)
         wanted = page_facts.normalize(facts) if facts else page_facts.normalize(list(values))
         text = page_text(html)[:12000]
         generic = page_facts.generic(text, [f for f in wanted if f['key'] not in values], page_facts.default_call) if facts else {}

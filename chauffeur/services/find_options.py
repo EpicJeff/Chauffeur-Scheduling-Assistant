@@ -10,7 +10,7 @@ from tinydb import Query
 from services import (boards_contract as C, budget_guard, browse, deletion,
                       find_search, model_pools, page_facts, page_lookup, planned, storage)
 
-SEARCH_SECONDS = 120
+SEARCH_SECONDS = find_search.SEARCH_SECONDS
 _find_reservations = Counter()
 
 
@@ -74,11 +74,12 @@ def _record(candidate, wanted, payload, find_id, mission_id, attempted, *, share
             fact = {**search[key], 'label': wanted_fact['label'], 'source': 'search', 'url': candidate['url']}
         else:
             continue
-        fact['value'] = str(fact['value'])[:40]
+        if key == 'price' and page_facts.nonpositive_price(fact['value']): continue
+        fact['value'] = page_facts.fact_value(key, fact['value'])
         facts.append(fact)
     price_fact = next((f for f in facts if f['key'] == 'price'), None)
     price, currency, price_source = None, None, None
-    if checked and payload.get('price') is not None and not (shared_page and 'price' in search):
+    if checked and payload.get('price') is not None and payload['price'] > 0 and not (shared_page and 'price' in search):
         price, currency, price_source = payload['price'], payload['currency'], 'page'
     elif price_fact:
         price, currency = page_facts.parse_price(price_fact['value'], quote=price_fact.get('quote'))
@@ -142,7 +143,7 @@ def run(mission: dict, action: dict, *, call=None) -> dict:
                     model_pools.api_key_for_pool('pro', settings) or None)
         future = search_pool.submit(copy_context().run, search)
         try:
-            result = future.result(timeout=SEARCH_SECONDS)
+            result = future.result(timeout=SEARCH_SECONDS + 10)
         except TimeoutError:
             future.cancel()
             return failed('error', 'The search took too long.')

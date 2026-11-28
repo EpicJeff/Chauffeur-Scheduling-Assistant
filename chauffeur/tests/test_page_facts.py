@@ -14,7 +14,7 @@ def scenario_product_variants_sizes_shipping():
     check('2' in d['shipping'] and '4' in d['shipping'] and d['colors'] == 'Black, Navy', d)
     check(f.structured_price(page('product_variants'), 'https://demo.test') == (49.0, 'USD'), d)
     untyped = '<script type="application/ld+json">{"@type":"Product","offers":{"price":"0","priceCurrency":"USD","availability":"https://schema.org/InStock"}}</script>'
-    check(f.structured(untyped, 'https://demo.test') == {'price': '0', 'availability': 'Yes'}, 'untyped nested offer')
+    check(f.structured(untyped, 'https://demo.test') == {'availability': 'In stock'}, 'untyped nested offer, zero is unpriced')
 
 def scenario_declared_untyped_children_are_read():
     html = '''<script type="application/ld+json">{"@type":"ProductGroup","hasVariant":[
@@ -24,7 +24,7 @@ def scenario_declared_untyped_children_are_read():
     {"size":"7","color":"Navy"},{"size":"8"}],
     "unrelated":{"price":900,"priceCurrency":"EUR","size":"99"}}</script>'''
     d = f.structured(html, 'https://demo.test')
-    check(d['price'] == '49' and d['availability'] == 'Yes' and d['sizes'] == '6 to 8', d)
+    check(d['price'] == '49' and d['availability'] == 'In stock' and d['sizes'] == '6 to 8', d)
     check(d['colors'] == 'Black, Navy' and d['shipping'] == 'free, 2 to 4 days', d)
     check(f.structured_price(html, 'https://demo.test') == (49.0, 'USD'), d)
     unrelated = '<script type="application/ld+json">{"arbitrary":{"price":900,"priceCurrency":"EUR"}}</script>'
@@ -114,6 +114,137 @@ def scenario_shows_item_calibration():
     check(not f.shows_item('Velvet block heel', 'Demo shoe store', 'Sign in to shop our latest collection and find favourites.'), 'app shell')
     check(f.shows_item('Springfield Science Discovery', 'Summer camps', 'Welcome ' * 400 + 'Springfield Science Discovery July session'), 'deep session')
     check(f.shows_item('Black shoes', '', ''), 'stop list only')
+
+def scenario_realweb_free_labels_and_short_values():
+    names = ['water_heater_repair', 'service_fee', 'after--hours  help', 'Wi-Fi', 'ADA access']
+    labels = [x['label'] for x in f.normalize(names)]
+    check(labels == ['Water heater repair', 'Service fee', 'After--hours help', 'Wi-Fi', 'ADA access'], labels)
+    check(f.normalize(['Drop-off_time'])[0]['label'] == 'Drop-off time', 'hyphens stay')
+    check([x['key'] for x in f.normalize(names)] ==
+          ['water_heater_repair', 'service_fee', 'after_hours_help', 'wi_fi', 'ada_access'], 'keys unchanged')
+    for value, limit, expected in [('  short\n text ', 40, 'short text'),
+                                  ('Traditional and tankless water heater repair', 40, 'Traditional and tankless water heater…'),
+                                  ('abcdefghij', 5, 'abcd…'), ('hello world', 6, 'hello…')]:
+        check(f.short_value(value, limit) == expected, (value, expected))
+    text = 'Traditional and tankless water heater repair'
+    out = f.generic(text, f.normalize(['water_heater_repair']),
+                    lambda *a: {'water_heater_repair': {'value': text, 'quote': text}})
+    check(out['water_heater_repair']['value'] == f.short_value(text), out)
+
+
+def scenario_realweb_availability_only_products():
+    import json
+    for kind in ('Plumber', 'LocalBusiness', 'Event'):
+        node = {'@type': kind, 'offers': {'@type': 'Offer', 'availability': 'https://schema.org/InStock'}}
+        html = '<script type="application/ld+json">' + json.dumps(node) + '</script>'
+        check('availability' not in f.structured(html, 'https://demo.test'), kind)
+    for enum, expected in [('InStock', 'In stock'), ('OutOfStock', 'Out of stock'), ('SoldOut', 'Sold out'),
+                           ('PreOrder', 'Pre-order'), ('BackOrder', 'Back order'),
+                           ('LimitedAvailability', 'Limited'), ('InStoreOnly', 'In store only')]:
+        for product in ('Product', 'ProductGroup'):
+            html = '<script type="application/ld+json">' + json.dumps([
+                {'@type': product}, {'@type': 'Offer', 'availability': 'https://schema.org/' + enum}]) + '</script>'
+            check(f.structured(html, 'https://demo.test')['availability'] == expected, (enum, product))
+    check(f.normalize(['availability'])[0]['label'] == 'Availability', 'domain-neutral label')
+    out = f.generic('Available this week', f.normalize(['availability']),
+                    lambda *a: {'availability': {'value': 'This week', 'quote': 'Available this week'}})
+    check(out['availability']['value'] == 'This week', out)
+
+
+def scenario_realweb_phone_format_and_heading_rejection():
+    import json
+    for phone, expected in [('+17349739194', '(734) 973-9194'), ('7349739194', '(734) 973-9194'),
+                            ('+447349739194', '+447349739194'), ('555-0101', '555-0101')]:
+        html = '<script type="application/ld+json">' + json.dumps({'@type': 'Plumber', 'telephone': phone}) + '</script>'
+        check(f.structured(html, 'https://demo.test')['phone'] == expected, phone)
+        out = f.generic(phone, f.normalize(['phone']), lambda *a: {'phone': {'value': phone, 'quote': phone}})
+        check(out['phone']['value'] == expected, out)
+    for heading in (' SHIPPING! ', 'Ships', 'delivery', 'Shipping time'):
+        name = 'shipping'
+        check(f.generic(heading, f.normalize([name]), lambda *a: {name: {'value': heading, 'quote': heading}}) == {}, heading)
+    calls = []
+    out = f.generic('Shipping costs $5.', f.normalize(['shipping']),
+                    lambda system, prompt: calls.append(system) or {'shipping': {'value': '$5', 'quote': 'Shipping costs $5.'}})
+    check(out['shipping']['value'] == '$5' and 'heading, tab or link' in calls[0], (out, calls))
+
+
+def scenario_realweb_zero_prices_are_missing():
+    # Minimal ProductGroup/variant/Offer excerpt from the saved JCPenney page.
+    html = '''<script type="application/ld+json">{"@type":"ProductGroup","hasVariant":[
+    {"@type":"Product","size":"5","offers":{"@type":"Offer","price":"0.00",
+    "priceCurrency":"USD","availability":"https://schema.org/OutOfStock"}}]}</script>'''
+    check(f.structured_price(html, 'https://demo.test') == (None, None), 'script placeholder is unpriced')
+    check('price' not in f.structured(html, 'https://demo.test'), 'no zero price fact')
+    for value in ('$0', '$0.00', '-$10'):
+        check(f.parse_price(value) == (None, None), value)
+        check(f.generic(value, f.normalize(['price']), lambda *a: {'price': {'value': value, 'quote': value}}) == {}, value)
+    for value in ('$250 resident; $315 nonresident', '$70 / day, $325 / week'):
+        check(f.parse_price(value) == (None, None), value)
+        check('price' in f.generic(value, f.normalize(['price']), lambda *a: {'price': {'value': value, 'quote': value}}), value)
+    check(not f.nonpositive_price('$250 non-resident'), 'a hyphenated qualifier is not a negative amount')
+
+
+def scenario_round4_price_separators_and_leading_minus():
+    import json
+    for value in ('Adults - $15', 'Suggested donation - $20', 'Free - $10', '$250 non-resident'):
+        check(not f.nonpositive_price(value) and f.parse_price(value) == (None, None), value)
+        out = f.generic(value, f.normalize(['price']), lambda *a: {'price': {'value': value, 'quote': value}})
+        check(out['price']['value'] == value, out)
+        html = '<script type="application/ld+json">' + json.dumps({'@type': 'LocalBusiness', 'priceRange': value}) + '</script>'
+        check(f.structured(html, 'https://demo.test')['price'] == value, value)
+    for value in ('-$5', '−5.00', '$-5', '−$5', '  -5 USD'):
+        check(f.nonpositive_price(value) and f.parse_price(value) == (None, None), value)
+        check(f.generic(value, f.normalize(['price']), lambda *a: {'price': {'value': value, 'quote': value}}) == {}, value)
+
+
+def scenario_round4_free_fact_keeps_its_name():
+    text = 'Free parking on site'
+    out = f.generic(text, f.normalize(['free parking']),
+                    lambda *a: {'free_parking': {'value': 'Free parking', 'quote': text}})
+    check(out == {'free_parking': {'value': 'Free parking', 'quote': text}}, out)
+
+
+def scenario_round4_free_schema_prices():
+    import json
+    for kind in ('Event', 'EducationEvent', 'Course', 'CourseInstance', 'LocalBusiness', 'Plumber', 'Hotel'):
+        for sibling in (False, True):
+            node = {'@type': kind}
+            offer = {'@type': 'Offer', 'price': '0.00', 'priceCurrency': 'USD'}
+            if not sibling: node['offers'] = offer
+            html = '<script type="application/ld+json">' + json.dumps([node, offer] if sibling else node) + '</script>'
+            check(f.structured(html, 'https://demo.test')['price'] == 'Free', (kind, sibling))
+            check(f.structured_price(html, 'https://demo.test') == (None, None), kind)
+    for kind in ('Product', 'ProductGroup'):
+        html = '<script type="application/ld+json">' + json.dumps([
+            {'@type': kind}, {'@type': 'Offer', 'price': 0, 'priceCurrency': 'USD'}]) + '</script>'
+        check('price' not in f.structured(html, 'https://demo.test'), kind)
+
+
+def scenario_round5_free_to_paid_schema_ranges():
+    import json
+    shapes = [({'@type': 'AggregateOffer', 'lowPrice': '0.00', 'highPrice': '350.00', 'priceCurrency': 'USD'}, 'Free to $350'),
+              ([{'@type': 'Offer', 'price': 0, 'priceCurrency': 'USD'},
+                {'@type': 'Offer', 'price': 15, 'priceCurrency': 'USD'}], 'Free to $15'),
+              ({'@type': 'Offer', 'price': 0, 'priceCurrency': 'USD'}, 'Free'),
+              ({'@type': 'AggregateOffer', 'lowPrice': 0, 'highPrice': 350.5, 'priceCurrency': 'EUR'}, 'Free to €350.50'),
+              ({'@type': 'AggregateOffer', 'lowPrice': 0, 'highPrice': 350, 'priceCurrency': 'CHF'}, 'Free to 350 CHF')]
+    for kind in ('Event', 'EducationEvent', 'Course', 'CourseInstance', 'LocalBusiness', 'Plumber'):
+        for offers, expected in shapes:
+            html = '<script type="application/ld+json">' + json.dumps({'@type': kind, 'offers': offers}) + '</script>'
+            check(f.structured(html, 'https://demo.test')['price'] == expected, (kind, expected))
+            check(f.structured_price(html, 'https://demo.test') == (None, None), (kind, offers))
+    siblings = '<script type="application/ld+json">' + json.dumps([
+        {'@type': 'Event'}, {'@type': 'Offer', 'price': 15, 'priceCurrency': 'USD'},
+        {'@type': 'Offer', 'price': 0, 'priceCurrency': 'USD'}]) + '</script>'
+    check(f.structured(siblings, 'https://demo.test')['price'] == 'Free to $15', 'paid-first sibling offers')
+    check(f.structured_price(siblings, 'https://demo.test') == (None, None), 'sibling range is not a single price')
+    for kind in ('Product', 'ProductGroup'):
+        html = '<script type="application/ld+json">' + json.dumps({'@type': kind, 'offers': {
+            '@type': 'AggregateOffer', 'lowPrice': 0, 'highPrice': 40, 'priceCurrency': 'USD'}}) + '</script>'
+        check('price' not in f.structured(html, 'https://demo.test'), kind)
+        check(f.structured_price(html, 'https://demo.test') == (None, None), kind)
+    check(f.parse_price('Free to $350') == (None, None), 'range text cannot become a single price')
+
 
 if __name__ == '__main__':
     failed = 0

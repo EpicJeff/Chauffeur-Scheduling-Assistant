@@ -46,7 +46,7 @@ def scenario_too_few_options_refuses_with_note():
 def scenario_limits():
     for mutate in (lambda a: a.update(options=a['options'] * 3), lambda a: a.update(slots=[{'role':'x'}]*7)):
         a = seed(); mutate(a); check(b.build_from_present(a, MISSION)[0] is None, 'limits')
-    a=seed();a['options'][0]['items'][0]['show']=['sizes']*5
+    a=seed_v2();a['options'][0]['items'][0]['show']=['sizes']*5
     check(len(build(a)['options'])==2,'excess facts drop the item and its empty option')
 
 def scenario_null_facts_and_bad_items_are_local():
@@ -252,6 +252,48 @@ def scenario_v1_board_view_unchanged():
                 for fact in item['facts']:fact['source']=None
         check(b.view(stored,{})==expected,name)
         check(b.counts(stored)==(0,0),'old sources are unknown')
+
+def scenario_realweb_ambiguous_price_shown_first():
+    for show in (['ages', 'hours'], ['sizes', 'shipping', 'ages', 'hours'], ['hours', 'price', 'ages']):
+        action = seed_v2()
+        lid = action['options'][0]['items'][0]['record']
+        record = storage.lookups_table.get(lambda row: row['id'] == lid)
+        record['facts'][0]['value'] = '$250 resident; $315 nonresident'
+        storage.lookups_table.update(dict(price=None, facts=record['facts']), lambda row: row['id'] == lid)
+        action['options'][0]['items'][0]['show'] = show
+        item = b.view(build(action), {})['options'][0]['items'][0]
+        check(item['price'] is None and item['facts'][0] ==
+              dict(label='Price', value='$250 resident; $315 nonresident', source='search'), item)
+        labels = {f['key']: f['label'] for f in record['facts']}
+        expected = ['Price'] + [labels[key] for key in show if key != 'price']
+        check([f['label'] for f in item['facts']] == expected[:C.MAX_FACTS], item)
+    action = seed_v2()
+    action['options'][0]['items'][0]['show'] = ['price', 'ages', 'hours']
+    check(all(f['label'] != 'Price' for f in build(action)['options'][0]['items'][0]['facts']), 'parsed price has its own line')
+
+
+def scenario_round4_filter_keys_before_cap_and_missing_labels():
+    action = seed_v2()
+    lid = action['options'][0]['items'][0]['record']
+    row = storage.lookups_table.get(lambda r: r['id'] == lid)
+    facts = [f for f in row['facts'] if f['key'] != 'sizes']
+    facts[0]['value'] = '$250 resident; $315 nonresident'
+    storage.lookups_table.update(dict(price=None, facts=facts, missing=['service_fee'], requested_labels={}), lambda r: r['id'] == lid)
+    action['options'][0]['items'][0]['show'] = ['sizes', 'shipping', 'ages', 'hours', 'absent']
+    item = b.view(build(action), {})['options'][0]['items'][0]
+    check([f['label'] for f in item['facts']] == ['Price', 'Ships', 'Ages', 'Hours'], item)
+    check(item['missing'] == ['Service fee'], item)
+
+
+def scenario_round4_unusable_parsed_price_keeps_text():
+    for amount, currency in ((0, 'USD'), (-1, 'USD'), (20, None)):
+        action = seed_v2()
+        lid = action['options'][0]['items'][0]['record']
+        storage.lookups_table.update(dict(price=amount, currency=currency), lambda r: r['id'] == lid)
+        action['options'][0]['items'][0]['show'] = []
+        item = build(action)['options'][0]['items'][0]
+        check(item['price'] is None and item['facts'] == [dict(label='Price', value='$118', source='search')], item)
+
 
 if __name__ == '__main__':
     failed = 0

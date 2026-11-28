@@ -102,26 +102,28 @@ def build_from_present(action: dict, mission: dict):
                 show = item.get('show') or []
                 if not isinstance(show, list) or any(not isinstance(key, str) for key in show):
                     continue
-                # Price has its own line; it never consumes a shown-fact slot.
-                show = [key for key in show if key != 'price']
-                if len(show) > C.MAX_FACTS:
-                    continue
                 lookup_id = item.get('record', item.get('lookup'))
                 record = lookups.get(lookup_id) if isinstance(lookup_id, str) else None
                 if not record or not page_lookup.http_url(record.get('final_url') or record.get('url')):
                     missing.append(str(lookup_id)); continue
                 available = {f['key']: f for f in record.get('facts') or []}
-                facts = [dict(label=available[key]['label'], value=str(available[key]['value'])[:C.MAX_FACT_VALUE],
-                              source=available[key].get('source')) for key in show if key in available]
                 amount = record.get('price'); currency = record.get('currency')
                 price = {'amount': amount, 'currency': currency, 'source': record.get('price_source')} if (
                     isinstance(amount, (int, float)) and not isinstance(amount, bool)
-                    and math.isfinite(amount) and amount >= 0 and currency) else None
+                    and math.isfinite(amount) and amount > 0 and currency) else None
+                # A parsed price owns its line. Ambiguous price text must remain visible.
+                show = [key for key in show if key != 'price' and key in available]
+                if len(show) > C.MAX_FACTS:
+                    continue
+                if price is None and 'price' in available:
+                    show = (['price'] + show)[:C.MAX_FACTS]
+                facts = [dict(label=available[key]['label'], value=page_facts.fact_value(key, available[key]['value']),
+                              source=available[key].get('source')) for key in show if key in available]
                 kept.append(dict(id=uuid4().hex, slot_id=slots[slot]['id'], title=record.get('title') or '',
                     url=record.get('final_url') or record['url'], store=record.get('store') or '',
-                    image=lookup_id if record.get('checked') != 'search' and page_lookup.http_url(record.get('image_url')) else None,
+                    image=lookup_id if record.get('checked') != 'search' and not record.get('image_failed') and page_lookup.http_url(record.get('image_url')) else None,
                     price=price, facts=facts, lookup_id=lookup_id, checked=record.get('checked'),
-                    missing=[page_facts.LABELS.get(key) or (record.get('requested_labels') or {}).get(key) or key
+                    missing=[page_facts.LABELS.get(key) or (record.get('requested_labels') or {}).get(key) or page_facts.humanize(key)
                              for key in record.get('missing') or []],
                     check_note=C.check_line(record.get('check_note')) if record.get('checked') == 'search' else None))
             if not kept or (len(slots) > 1 and layout == 'options' and
@@ -232,20 +234,30 @@ def image_bytes(board, lookup_id):
     if os.path.isfile(path):
         with open(path, 'rb') as f: return f.read()
     record = page_lookup.get(lookup_id)
-    if not record or not record.get('image_url'): raise ValueError('No image on this board.')
-    _, status, data = page_lookup.fetch(record['image_url'], 5 * 1024 * 1024, images=True)
-    if status != 200: raise ValueError('The image could not be read.')
-    with Image.open(io.BytesIO(data), formats=['JPEG', 'PNG', 'WEBP', 'GIF']) as source:
-        if source.width * source.height > 40_000_000: raise ValueError('That image is too large.')
-        source.thumbnail((800, 800))
-        if source.mode in ('RGBA', 'LA') or (source.mode == 'P' and 'transparency' in source.info):
-            rgba = source.convert('RGBA')
-            image = Image.new('RGB', source.size, 'white')
-            image.paste(rgba, mask=rgba.getchannel('A'))
-        else:
-            image = source.convert('RGB')
-        buf = io.BytesIO(); image.save(buf, format='JPEG', quality=82)
-        data = buf.getvalue()
+    if not record or not record.get('image_url') or record.get('image_failed'): raise ValueError('No image on this board.')
+    try:
+        _, status, data = page_lookup.fetch(record['image_url'], 5 * 1024 * 1024, images=True)
+        if status in (404, 410): raise page_lookup.ImageContentError('The image could not be read.')
+        if status != 200: raise ValueError('The image could not be read.')
+        try:
+            with Image.open(io.BytesIO(data), formats=['JPEG', 'PNG', 'WEBP', 'GIF']) as source:
+                if source.width * source.height > 40_000_000: raise page_lookup.ImageContentError('That image is too large.')
+                source.thumbnail((800, 800))
+                if source.mode in ('RGBA', 'LA') or (source.mode == 'P' and 'transparency' in source.info):
+                    rgba = source.convert('RGBA')
+                    image = Image.new('RGB', source.size, 'white')
+                    image.paste(rgba, mask=rgba.getchannel('A'))
+                else:
+                    image = source.convert('RGB')
+                buf = io.BytesIO(); image.save(buf, format='JPEG', quality=82)
+                data = buf.getvalue()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+            raise page_lookup.ImageContentError('The image could not be read.') from error
+    except page_lookup.ImageContentError:
+        with storage.db_lock:
+            deletion.check()
+            storage.lookups_table.update({'image_failed': True}, Query().id == lookup_id)
+        raise
     with storage.db_lock:
         deletion.check()
         if not get(board['id']): raise ValueError('This board is no longer available.')
@@ -329,6 +341,7 @@ def view(board, viewer):
             option['total']['source'] = _total_source(option)
         for item in option['items']:
             lid = item.get('image')
+            if lid and (page_lookup.get(lid) or {}).get('image_failed'): lid = None
             item['image'] = f"api/projects/{board['project_id']}/boards/{board['id']}/image/{lid}" if lid else None
             # Slice-1 items carry no sources: the v2 keys are null or empty, drawn exactly as before.
             if item.get('price') is not None:
