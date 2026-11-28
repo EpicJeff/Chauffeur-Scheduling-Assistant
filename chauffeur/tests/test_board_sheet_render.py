@@ -1690,6 +1690,112 @@ def scenario_v2_copy_matches_contract_constants():
           f"page fact labeled contract PHONE_LABEL ({C.PHONE_LABEL!r}) must render as tel: link")
 
 
+IMG_ERROR_HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+const { JSDOM } = require('jsdom');
+const [,, tplPath, jsPath, v1Path, v2Path] = process.argv;
+const v1 = JSON.parse(fs.readFileSync(v1Path, 'utf8'));
+const v2 = JSON.parse(fs.readFileSync(v2Path, 'utf8'));
+const tplRaw = fs.readFileSync(tplPath, 'utf8')
+  .replace(/<script[^>]*src=[^>]*><\/script>/gi, '')
+  .replace(/\{#[\s\S]*?#\}/g, '')
+  .replace(/\{%[\s\S]*?%\}/g, '')
+  .replace(/\{\{[\s\S]*?\}\}/g, '');
+const jsSrc = fs.readFileSync(jsPath, 'utf8');
+
+function snapHost(host) {
+  return {
+    initial: host.querySelector('.chf-board-placeholder-initial')
+      ? host.querySelector('.chf-board-placeholder-initial').textContent : null,
+    hasIcon: !!host.querySelector('.chf-board-placeholder-icon'),
+    isCompact: !!host.querySelector('.chf-board-placeholder-sm'),
+    label: host.querySelector('.chf-board-placeholder-label')
+      ? host.querySelector('.chf-board-placeholder-label').textContent : null,
+  };
+}
+
+async function runView(view, selectors) {
+  const dom = new JSDOM('<!doctype html><body>' + tplRaw + '</body>', {
+    url: 'http://localhost/app',
+    runScripts: 'outside-only',
+  });
+  const w = dom.window;
+  w.chfBase = '';
+  w.fetch = async () => ({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(view)) });
+  const vmc = dom.getInternalVMContext();
+  new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(vmc);
+  await w.openBoardSheet(view.project_id, view.id);
+  const res = {};
+  for (const [name, sel] of Object.entries(selectors)) {
+    const img = w.document.querySelector(sel);
+    if (!img) { res[name] = { missing: true }; continue; }
+    const host = img.parentElement;
+    img.dispatchEvent(new w.Event('error'));
+    res[name] = snapHost(host);
+  }
+  w.close();
+  return res;
+}
+
+(async () => {
+  const out = {
+    v2Options: await runView(v2.views.options, {
+      hero: '[data-board-screen="0"] img[data-board-img="hero"]',
+      thumb: '[data-board-screen="0"] img[data-board-img="thumb"]',
+    }),
+    v2Compare: await runView(v2.views.compare, {
+      compare: 'img[data-board-img="compare"]',
+    }),
+    v2List: await runView(v2.views.list, {
+      list: 'img[data-board-img="list"]',
+    }),
+    v1Options: await runView(v1.views.options, {
+      hero: '[data-board-screen="0"] img[data-board-img="hero"]',
+    }),
+  };
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+def scenario_v2_img_error_falls_back_to_initial():
+    node = shutil.which('node')
+    if not node:
+        return
+    tpl_path = os.path.join(TEMPLATES, 'components', 'board_sheet.html')
+    js_path = os.path.join(STATIC, 'board_sheet.js')
+    script = os.path.join(SCRATCH, 'img_error_runtime.js')
+    with open(script, 'w', encoding='utf-8') as f:
+        f.write(IMG_ERROR_HARNESS)
+    proc = subprocess.run([node, script, tpl_path, js_path, FIXTURE_PATH, FIXTURE_V2_PATH],
+                          capture_output=True, text=True, encoding='utf-8',
+                          errors='replace', cwd=SCRATCH, timeout=60)
+    check(proc.returncode == 0, f"img error harness failed:\n{proc.stderr[-1500:]}")
+    got = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    # v2 options item i1: title "Black midi dress", store "Demo Dresses" -> store initial 'D' (not title 'B')
+    hero = got['v2Options']['hero']
+    check(hero['initial'] == 'D' and not hero['hasIcon'] and not hero['isCompact'] and hero['label'] == 'Black midi dress',
+          f"v2 hero img error must fall back to store initial 'D' without icon: {hero}")
+    thumb = got['v2Options']['thumb']
+    check(thumb['initial'] == 'D' and not thumb['hasIcon'] and thumb['isCompact'] and thumb['label'] is None,
+          f"v2 thumb img error must fall back to compact store initial 'D' without icon: {thumb}")
+
+    # v2 compare & list images also fall back to compact store initial ('Demo Parks' -> 'D', 'Demo Outdoors' -> 'D')
+    cmp_img = got['v2Compare']['compare']
+    check(cmp_img['initial'] == 'D' and not cmp_img['hasIcon'] and cmp_img['isCompact'],
+          f"v2 compare img error must fall back to compact store initial 'D': {cmp_img}")
+    lst_img = got['v2List']['list']
+    check(lst_img['initial'] == 'D' and not lst_img['hasIcon'] and lst_img['isCompact'],
+          f"v2 list img error must fall back to compact store initial 'D': {lst_img}")
+
+    # slice-1 item keeps generic photo icon fallback
+    v1_hero = got['v1Options']['hero']
+    check(v1_hero['initial'] is None and v1_hero['hasIcon'],
+          f"v1 hero img error must keep generic photo icon: {v1_hero}")
+
+
 SCENARIOS = [
     scenario_card_renders,
     scenario_card_hostile_strings,
@@ -1717,6 +1823,7 @@ SCENARIOS = [
     scenario_v2_phone_tel_only_from_page,
     scenario_v1_fixture_renders_as_before,
     scenario_v2_copy_matches_contract_constants,
+    scenario_v2_img_error_falls_back_to_initial,
 ]
 
 if __name__ == '__main__':

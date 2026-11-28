@@ -126,6 +126,12 @@ function boardPlaceholderHtml(title, store, compact, useInitial) {
         + '</div>';
 }
 
+function boardImgFallbackAttrs(item) {
+    if (!item || item.checked == null) return '';
+    const store = item.store || '';
+    return ' data-board-store="' + boardEscape(store) + '" data-board-initial="1"';
+}
+
 function boardHeroHtml(option, opts) {
     const items = (option && Array.isArray(option.items)) ? option.items.slice(0, 4) : [];
     const lazy = !!(opts && opts.lazy);
@@ -148,6 +154,7 @@ function boardHeroHtml(option, opts) {
         return '<div class="chf-board-hero-tile" data-board-tile-title="' + boardEscape(title) + '">'
             + '<img src="' + boardEscape(src) + '" alt="' + boardEscape(title) + '"'
             + ' loading="' + loadAttr + '" decoding="async" data-board-img="hero"'
+            + boardImgFallbackAttrs(item)
             + ' class="chf-board-hero-img">'
             + '</div>';
     }).join('');
@@ -227,7 +234,8 @@ function boardOptionScreenHtml(option, index, totalCount, slotMap) {
         const thumb = src
             ? '<div class="chf-board-thumb" data-board-tile-title="' + boardEscape(title) + '">'
               + '<img src="' + boardEscape(src) + '" alt="' + boardEscape(title) + '"'
-              + ' loading="' + loadAttr + '" decoding="async" data-board-img="thumb" class="chf-board-thumb-img">'
+              + ' loading="' + loadAttr + '" decoding="async" data-board-img="thumb"'
+              + boardImgFallbackAttrs(item) + ' class="chf-board-thumb-img">'
               + '</div>'
             : '<div class="chf-board-thumb">' + boardPlaceholderHtml(title, store, true, !!(item && item.checked != null)) + '</div>';
         return '<div class="chf-board-item" data-board-item-id="' + boardEscape(item && item.id) + '">'
@@ -327,7 +335,8 @@ function boardCompareHtml(view) {
         const thumb = src
             ? '<div class="chf-board-cmp-thumb" data-board-tile-title="' + boardEscape(title) + '">'
               + '<img src="' + boardEscape(src) + '" alt="' + boardEscape(title) + '"'
-              + ' loading="eager" decoding="async" data-board-img="compare" class="chf-board-cmp-img">'
+              + ' loading="eager" decoding="async" data-board-img="compare"'
+              + boardImgFallbackAttrs(item) + ' class="chf-board-cmp-img">'
               + '</div>'
             : '<div class="chf-board-cmp-thumb">' + boardPlaceholderHtml(title, item.store || '', true, item.checked != null) + '</div>';
         const titleHtml = href
@@ -430,7 +439,8 @@ function boardListHtml(view) {
             const thumb = src
                 ? '<div class="chf-board-list-thumb" data-board-tile-title="' + boardEscape(title) + '">'
                   + '<img src="' + boardEscape(src) + '" alt="' + boardEscape(title) + '"'
-                  + ' loading="eager" decoding="async" data-board-img="list" class="chf-board-thumb-img">'
+                  + ' loading="eager" decoding="async" data-board-img="list"'
+                  + boardImgFallbackAttrs(item) + ' class="chf-board-thumb-img">'
                   + '</div>'
                 : '<div class="chf-board-list-thumb">' + boardPlaceholderHtml(title, store, true, !!(item && item.checked != null)) + '</div>';
             return '<div class="chf-board-list-item" data-board-list-item="1" data-board-item-id="' + boardEscape(item && item.id) + '">'
@@ -860,8 +870,10 @@ function boardSheetBindEvents() {
         if (!host) return;
         const kind = img.getAttribute('data-board-img');
         const title = host.getAttribute('data-board-tile-title') || img.getAttribute('alt') || '';
+        const store = img.getAttribute('data-board-store') || '';
         const compact = kind !== 'hero';
-        host.innerHTML = boardPlaceholderHtml(title, '', compact);
+        const useInitial = img.getAttribute('data-board-initial') === '1';
+        host.innerHTML = boardPlaceholderHtml(title, store, compact, useInitial);
     }, true);
 }
 
