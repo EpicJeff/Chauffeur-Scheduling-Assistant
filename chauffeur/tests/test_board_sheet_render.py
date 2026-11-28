@@ -29,17 +29,22 @@ from services import boards_contract as C  # noqa: E402
 
 FIXTURE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'board_view_v1.json')
 FIXTURE_V2_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'board_view_v2.json')
+FIXTURE_V3_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'board_view_v3.json')
 FIXTURE = json.load(open(FIXTURE_PATH, encoding='utf-8'))
 FIXTURE_V2 = json.load(open(FIXTURE_V2_PATH, encoding='utf-8'))
+FIXTURE_V3 = json.load(open(FIXTURE_V3_PATH, encoding='utf-8'))
 SCRATCH = tempfile.mkdtemp(prefix='chauffeur_board_sheet_render_')
 
-# Byte-for-byte SHA-256 digests of slice-1 renders (board_view_v1.json) before v2 edits.
+# Byte-for-byte SHA-256 digests of slice-1 renders (board_view_v1.json).
+# optionsHtml, hero1 and hero2 updated in slice 2 Task 7 when hero tiles gained
+# data-board-item-id / photo-viewer buttons; compareHtml and listHtml updated in
+# fix round 1 when columns and list groups gained data-option-id attributes.
 V1_RENDER_SHA256 = {
-    'optionsHtml': '30a59f382093a4cc2abf7c6e2faca61db6b1211d7324011405c42b1a846b588f',
-    'compareHtml': 'd8d4386fa3ae99e542cea6e4c9dbe58f959884af7794246048a57895fbe04728',
-    'listHtml': 'ed22c2bb909027a18f28fc7e8c3c2f531f71a9de9c27eab2a4112ac2d8f1f67d',
-    'hero1': '5b1ffb96225b2f1bba76c2afb0641dba2e87dbaf2e586f46d9b842eb7f7c9ad9',
-    'hero2': '209032295e92dc8260b137994ccacdf025885d825df53d0d29e0d8e21f1bbbee',
+    'optionsHtml': '554d5c60c1bec12909d984e30e0095ffc1092d31be76d5fab76a4047649acbf0',
+    'compareHtml': '9b1890bee053f824ee763385107d3a00c13081a7dd6f55a705ab098a233b9ef6',
+    'listHtml': 'a8b9c39b4276cedb4986e62c34716a8c80884e417655144aa6320d8aaac409e6',
+    'hero1': '73d8701900a3f3192dd0e8500cfb927af04bcc6235798ca0a0e39d5c63b3b40f',
+    'hero2': 'ac7a50092ebf4e79a3fe4653a5b91996a39ef3b362987c6b860ebf604f6b3397',
 }
 
 
@@ -122,6 +127,9 @@ def _run_cards():
         'card2': FIXTURE['cards'][2],
         'v2_card0': FIXTURE_V2['cards'][0],
         'v2_card2': FIXTURE_V2['cards'][2],
+        'v3_card_board': FIXTURE_V3['cards']['board'],
+        'v3_card_round': FIXTURE_V3['cards']['round'],
+        'v3_card_combined': FIXTURE_V3['cards']['combined'],
         'many_hero': {
             **FIXTURE['cards'][0],
             'hero': [
@@ -1052,10 +1060,17 @@ async function runAll() {
     w2.history.replaceState({ marker: 'home' }, '');
     w2.fetch = async () => ({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(fixture.views.compare)) });
     new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(vmc2);
-    // Intercept history.back to deliver the late popstate with the underlying 'home' state asynchronously
+    // Spy on navigation during popstate; deliver late popstate with pre-sheet 'home' state asynchronously
+    let inPop2 = false;
+    const popNav2 = [];
+    const realPush2 = w2.history.pushState.bind(w2.history);
+    w2.history.pushState = (s, t, u) => { if (inPop2) popNav2.push('pushState'); return realPush2(s, t, u); };
     w2.history.back = () => {
+      if (inPop2) popNav2.push('back');
       setTimeout(() => {
+        inPop2 = true;
         w2.dispatchEvent(new w2.PopStateEvent('popstate', { state: { marker: 'home' } }));
+        inPop2 = false;
       }, 15);
     };
     await w2.openBoardSheet(pid, bid);
@@ -1069,20 +1084,19 @@ async function runAll() {
     const ov1 = w.document.querySelector('[data-board-sheet]');
     const ov2 = w2.document.querySelector('[data-board-sheet]');
     const nativeHiddenAfterPop = ov1.hidden;
-    const nativeTextAfterPop = ov1.textContent.slice(0, 120);
-    // Closing the reopened sheet afterwards returns cleanly to home
+    const nativeStateAfterReopen = w.history.state;
+    // Closing the reopened sheet afterwards closes cleanly
     const pClose2 = nextEvent(w, 'popstate');
     w.document.querySelector('[data-board-close]').click();
     await pClose2;
     await flush(40);
     out.fastReopen = {
       nativePopFired: popRes.fired,
-      nativePopState: popRes.state,
       nativeHidden: nativeHiddenAfterPop,
-      nativeText: nativeTextAfterPop,
-      nativeStateAfterSecondClose: w.history.state,
+      nativeStateAfterReopen,
+      nativeHiddenAfterSecondClose: ov1.hidden,
       latePopHidden: ov2.hidden,
-      latePopText: ov2.textContent.slice(0, 120),
+      latePopNavCalls: popNav2,
     };
     w.close();
     w2.close();
@@ -1196,17 +1210,19 @@ def scenario_fix2_stale_board_state_after_reload():
           f"entry below starting one must remain intact for Back: {sr}")
 
 
-def scenario_fix2_fast_reopen_survives_late_popstate():
+def scenario_fix2_reopen_reconciles_with_history_state():
     got = _run_fix2()
     if got is None:
         return
     fr = got['fastReopen']
-    check(fr['nativeHidden'] is False, f"sheet must stay open after fast reopen (native jsdom): {fr}")
-    check(fr['nativeStateAfterSecondClose'] and fr['nativeStateAfterSecondClose'].get('marker') == 'home',
-          f"closing reopened sheet afterwards must land back on home: {fr}")
-    check(fr['latePopHidden'] is False, f"sheet must stay open when late popstate from close arrives: {fr}")
-    check('Summer camp' in fr['latePopText'] or 'Lakeside' in fr['latePopText'],
-          f"reopened compare board should remain rendered: {fr}")
+    check(fr['nativeHidden'] is False and fr['nativeStateAfterReopen']
+          and fr['nativeStateAfterReopen'].get('pwaOverlay') == 'board',
+          f"reopened sheet must match pushed board state: {fr}")
+    check(fr['nativeHiddenAfterSecondClose'] is True, f"closing reopened sheet must hide it: {fr}")
+    check(fr['latePopHidden'] is True,
+          f"late popstate carrying home state must reconcile sheet closed so screen matches history.state: {fr}")
+    check(fr['latePopNavCalls'] == [],
+          f"popstate reconciliation must never call history.back/pushState: {fr}")
 
 
 def scenario_fix2_hash_navigation_into_running_page():
@@ -1356,7 +1372,7 @@ for (const [key, html] of Object.entries(inputs)) {
       if (/^on/i.test(attr.name)) inlineHandlers.push(el.tagName + ':' + attr.name);
     }
   }
-  const items = Array.from(doc.querySelectorAll('[data-board-item-id]')).map(el => ({
+  const items = Array.from(doc.querySelectorAll('.chf-board-item[data-board-item-id], .chf-board-list-item[data-board-item-id]')).map(el => ({
     id: el.getAttribute('data-board-item-id'),
     text: el.textContent,
     priceText: el.querySelector('.chf-board-item-price') ? el.querySelector('.chf-board-item-price').textContent : null,
@@ -1552,11 +1568,12 @@ def scenario_v2_footer_iframe_sandboxed():
     check(opt['hasFooterWrap'] and len(opt['iframes']) == 1, f"expected 1 search footer iframe: {opt['iframes']}")
     fr = opt['iframes'][0]
     tokens = (fr['sandbox'] or '').split()
-    check('allow-popups' in tokens, f"footer iframe sandbox must include allow-popups: {fr['sandbox']!r}")
+    check('allow-popups' in tokens and 'allow-popups-to-escape-sandbox' in tokens,
+          f"footer iframe sandbox must include both popup tokens: {fr['sandbox']!r}")
     check('allow-scripts' not in tokens and 'allow-same-origin' not in tokens,
           f"footer iframe sandbox must never allow scripts or same-origin: {fr['sandbox']!r}")
-    check(fr['srcdoc'] == FIXTURE_V2['views']['options']['search_footers'][0],
-          f"footer srcdoc must match search_footers[0] verbatim")
+    check(fr['srcdoc'] == C.FOOTER_BASE + FIXTURE_V2['views']['options']['search_footers'][0],
+          f"footer srcdoc must prefix FOOTER_BASE before raw search_footers[0]")
     check(opt['scripts'] == 0 and not opt['inlineHandlers'],
           f"footer must not inject scripts or inline handlers into outer DOM")
 
@@ -1567,7 +1584,7 @@ def scenario_v2_footer_iframe_sandboxed():
     hostile = v2['dom']['hostileFooterHtml']
     check(hostile['scripts'] == 0 and not hostile['inlineHandlers'],
           f"hostile footer escaped srcdoc boundary: scripts={hostile['scripts']} handlers={hostile['inlineHandlers']}")
-    check(len(hostile['iframes']) == 1 and hostile['iframes'][0]['sandbox'] == 'allow-popups',
+    check(len(hostile['iframes']) == 1 and hostile['iframes'][0]['sandbox'] == C.FOOTER_SANDBOX,
           f"hostile footer must stay sandboxed: {hostile['iframes']}")
     check('<script>alert(1)</script>' in (hostile['iframes'][0]['srcdoc'] or ''),
           "hostile footer string stays inside srcdoc attribute")
@@ -1842,6 +1859,1818 @@ def scenario_v2_compare_single_price_row_with_price_fact():
     check(fb_cells[2]['text'] == '\u2014' and not fb_cells[2]['isMissing'], f"absent Price stays em-dash: {fb_cells[2]}")
 
 
+# --- Version 3 (slice 2 Task 6) ----------------------------------------------
+
+V3_PURE_WANTED = [
+    'BOARD_COPY',
+    'boardSheetHtml',
+    'boardPollHtml',
+    'boardKeepToggleHtml',
+    'boardTrayHtml',
+    'boardFindMoreHtml',
+    'boardInitialActiveIndex',
+]
+
+V3_PROBE = r"""
+const v3 = %(v3)s;
+const clone = x => JSON.parse(JSON.stringify(x));
+
+const parentNoPurchase = clone(v3.views.options_parent);
+parentNoPurchase.purchase = null;
+
+const parentOneSlotBuy = clone(v3.views.contact);
+parentOneSlotBuy.commit = 'buy';
+parentOneSlotBuy.can.commit = true;
+parentOneSlotBuy.purchase = null;
+
+const kidNoPurchase = clone(v3.views.options);
+kidNoPurchase.purchase = null;
+
+const canAllFalse = clone(parentNoPurchase);
+for (const k of Object.keys(canAllFalse.can)) canAllFalse.can[k] = false;
+
+const compareLinkedCopy = clone(v3.views.compare);
+compareLinkedCopy.copied_from = {
+  title: 'Summer day camps',
+  board_id: 'c0a1e2f3a4b5c6d7e8f90a1b2c3d4e5f',
+  project_id: '0f1e2d3c4b5a69788796a5b4c3d2e1f0',
+};
+
+const searchSamplesHtml = {};
+for (const [state, sample] of Object.entries(v3.search_samples)) {
+  const v = clone(v3.views.options);
+  v.search = sample;
+  v.can.find_more = state !== 'off';
+  searchSamplesHtml[state] = boardFindMoreHtml(v);
+}
+const offChildView = clone(v3.views.options);
+offChildView.search = { state: 'off', label: null, used: 0, cap: 6, note: null, link: null };
+offChildView.can.find_more = false;
+searchSamplesHtml.off_child = boardFindMoreHtml(offChildView);
+
+const prevRound0 = clone(v3.views.options);
+prevRound0.rounds = [prevRound0.rounds[0]];
+prevRound0.options = prevRound0.options.filter(o => o.round === 0);
+
+const out = {
+  copy: BOARD_COPY,
+  kidHtml: boardSheetHtml(v3.views.options),
+  parentHtml: boardSheetHtml(v3.views.options_parent),
+  parentNoPurchaseHtml: boardSheetHtml(parentNoPurchase),
+  parentOneSlotBuyHtml: boardSheetHtml(parentOneSlotBuy),
+  kidNoPurchaseHtml: boardSheetHtml(kidNoPurchase),
+  compareHtml: boardSheetHtml(v3.views.compare),
+  compareLinkedCopyHtml: boardSheetHtml(compareLinkedCopy),
+  contactHtml: boardSheetHtml(v3.views.contact),
+  listHtml: boardSheetHtml(v3.views.list),
+  canAllFalseHtml: boardSheetHtml(canAllFalse),
+  pollLook1Html: boardPollHtml(v3.views.options.options[0], v3.views.options),
+  pollLook3Html: boardPollHtml(v3.views.options.options[2], v3.views.options),
+  keepKeptHtml: boardKeepToggleHtml(v3.views.options.options[0].items[1], v3.views.options),
+  keepOpenHtml: boardKeepToggleHtml(v3.views.options.options[0].items[0], v3.views.options),
+  keepDisabledHtml: boardKeepToggleHtml(v3.views.options.options[0].items[1], canAllFalse),
+  trayOptionsHtml: boardTrayHtml(v3.views.options),
+  trayCompareHtml: boardTrayHtml(v3.views.compare),
+  trayListHtml: boardTrayHtml(v3.views.list),
+  searchSamplesHtml,
+  newRoundActiveIdx: boardInitialActiveIndex(v3.views.options, prevRound0, 'o1', 0),
+  sameRoundPreserveIdx: boardInitialActiveIndex(v3.views.options, v3.views.options, 'o2', 1),
+};
+console.log(JSON.stringify(out));
+"""
+
+V3_JSDOM_INSPECT = r"""
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+const [,, inputPath] = process.argv;
+const inputs = JSON.parse(fs.readFileSync(inputPath, 'utf8'));
+const out = {};
+for (const [key, html] of Object.entries(inputs)) {
+  const dom = new JSDOM('<!doctype html><body>' + html + '</body>');
+  const doc = dom.window.document;
+  const inlineHandlers = [];
+  for (const el of Array.from(doc.querySelectorAll('*'))) {
+    for (const attr of Array.from(el.attributes)) {
+      if (/^on/i.test(attr.name)) inlineHandlers.push(el.tagName + ':' + attr.name);
+    }
+  }
+  const screens = Array.from(doc.querySelectorAll('[data-board-screen]')).map(s => ({
+    optionId: s.getAttribute('data-option-id'),
+    text: s.textContent,
+    pollText: s.querySelector('[data-board-poll]') ? s.querySelector('[data-board-poll]').textContent.trim() : null,
+    roundNoteText: s.querySelector('[data-board-round-note]') ? s.querySelector('[data-board-round-note]').textContent.trim() : null,
+    reacts: Array.from(s.querySelectorAll('[data-board-react]')).map(b => ({
+      kind: b.getAttribute('data-board-react'),
+      optionId: b.getAttribute('data-option-id'),
+      pressed: b.getAttribute('aria-pressed'),
+      text: b.textContent.trim(),
+    })),
+    keeps: Array.from(s.querySelectorAll('[data-board-keep]')).map(b => ({
+      itemId: b.getAttribute('data-board-item-id'),
+      pressed: b.getAttribute('aria-pressed'),
+      text: b.textContent.trim(),
+    })),
+    moreLike: Array.from(s.querySelectorAll('[data-board-more-like]')).map(b => ({
+      optionId: b.getAttribute('data-option-id'),
+      disabled: b.disabled,
+      text: b.textContent.trim(),
+    })),
+    buys: Array.from(s.querySelectorAll('[data-board-buy]')).map(b => ({
+      optionId: b.getAttribute('data-option-id'),
+      text: b.textContent.trim(),
+    })),
+    boughtText: s.querySelector('[data-board-bought]') ? s.querySelector('[data-board-bought]').textContent.trim() : null,
+  }));
+  const droppedFold = doc.querySelector('[data-board-dropped-fold]');
+  const trayTiles = Array.from(doc.querySelectorAll('[data-board-tray-item]')).map(t => ({
+    itemId: t.getAttribute('data-board-tray-item'),
+    text: t.textContent.trim(),
+  }));
+  const findMoreBtn = doc.querySelector('[data-board-find-more]');
+  const findMoreNoteBtn = doc.querySelector('[data-board-find-more-note]');
+  const searchOff = doc.querySelector('[data-board-search-off]');
+  const searchOffLink = searchOff ? searchOff.querySelector('a[href]') : null;
+  const menuBtn = doc.querySelector('[data-board-menu]');
+  const copyBtn = doc.querySelector('[data-board-copy]');
+  const combineBtns = Array.from(doc.querySelectorAll('[data-board-combine]')).map(b => ({
+    targetId: b.getAttribute('data-target-id'),
+    targetTitle: b.getAttribute('data-target-title'),
+    text: b.textContent.trim(),
+  }));
+  const copiedFromEl = doc.querySelector('[data-board-copied-from]');
+  const copiedFromOpen = copiedFromEl ? (copiedFromEl.matches('[data-board-open]') ? copiedFromEl : copiedFromEl.querySelector('[data-board-open]')) : null;
+  const controlAttrs = [
+    'data-board-react', 'data-board-keep', 'data-board-unkeep', 'data-board-restore',
+    'data-board-find-more', 'data-board-find-more-note', 'data-board-more-like',
+    'data-board-menu', 'data-board-copy', 'data-board-combine', 'data-board-buy',
+  ];
+  const presentControls = controlAttrs.filter(a => !!doc.querySelector('[' + a + ']'));
+  out[key] = {
+    text: doc.body.textContent,
+    scripts: doc.querySelectorAll('script').length,
+    inlineHandlers,
+    screens,
+    droppedSummary: droppedFold && droppedFold.querySelector('summary') ? droppedFold.querySelector('summary').textContent.trim() : null,
+    droppedText: droppedFold ? droppedFold.textContent : null,
+    restores: Array.from(doc.querySelectorAll('[data-board-restore]')).map(b => ({
+      optionId: b.getAttribute('data-option-id'),
+      text: b.textContent.trim(),
+    })),
+    trayTiles,
+    findMore: findMoreBtn ? {
+      state: findMoreBtn.getAttribute('data-search-state'),
+      disabled: findMoreBtn.disabled,
+      text: findMoreBtn.textContent.trim(),
+    } : null,
+    findMoreNote: findMoreNoteBtn ? {
+      disabled: findMoreNoteBtn.disabled,
+      text: findMoreNoteBtn.textContent.trim(),
+    } : null,
+    searchOff: searchOff ? {
+      text: searchOff.textContent.trim(),
+      href: searchOffLink ? searchOffLink.getAttribute('href') : null,
+    } : null,
+    hasMenu: !!menuBtn,
+    copyText: copyBtn ? copyBtn.textContent.trim() : null,
+    combineBtns,
+    copiedFrom: copiedFromEl ? {
+      text: copiedFromEl.textContent.trim(),
+      isLink: !!copiedFromOpen,
+      projectId: copiedFromOpen ? copiedFromOpen.getAttribute('data-project-id') : null,
+      boardId: copiedFromOpen ? copiedFromOpen.getAttribute('data-board-id') : null,
+    } : null,
+    presentControls,
+    keeps: Array.from(doc.querySelectorAll('[data-board-keep]')).map(b => ({
+      itemId: b.getAttribute('data-board-item-id'),
+      pressed: b.getAttribute('aria-pressed'),
+      text: b.textContent.trim(),
+    })),
+  };
+}
+console.log(JSON.stringify(out));
+"""
+
+_V3_CACHE = {}
+
+
+def _run_v3():
+    if 'v' in _V3_CACHE:
+        return _V3_CACHE['v']
+    src = pure_source('board_sheet.js', V3_PURE_WANTED)
+    script = src + '\n' + (V3_PROBE % {'v3': json.dumps(FIXTURE_V3)})
+    raw = run_node(script)
+    if raw is None:
+        _V3_CACHE['v'] = None
+        return None
+    node = shutil.which('node')
+    html_map = {k: v for k, v in raw.items() if isinstance(v, str)}
+    for st, h in raw['searchSamplesHtml'].items():
+        html_map['search_' + st] = h
+    inp = os.path.join(SCRATCH, 'v3_inspect_in.json')
+    js = os.path.join(SCRATCH, 'v3_inspect.js')
+    with open(inp, 'w', encoding='utf-8') as f:
+        json.dump(html_map, f)
+    with open(js, 'w', encoding='utf-8') as f:
+        f.write(V3_JSDOM_INSPECT)
+    proc = subprocess.run([node, js, inp], capture_output=True, text=True,
+                          encoding='utf-8', errors='replace', cwd=SCRATCH, timeout=60)
+    check(proc.returncode == 0, f"v3 jsdom inspect failed:\n{proc.stderr[-1500:]}")
+    _V3_CACHE['v'] = {'raw': raw, 'dom': json.loads(proc.stdout.strip().splitlines()[-1])}
+    return _V3_CACHE['v']
+
+
+V3_RUNTIME_HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+const { JSDOM } = require('jsdom');
+const [,, tplPath, jsPath, fixturePath] = process.argv;
+const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
+const tplRaw = fs.readFileSync(tplPath, 'utf8')
+  .replace(/<script[^>]*src=[^>]*><\/script>/gi, '')
+  .replace(/\{#[\s\S]*?#\}/g, '')
+  .replace(/\{%[\s\S]*?%\}/g, '')
+  .replace(/\{\{[\s\S]*?\}\}/g, '');
+const jsSrc = fs.readFileSync(jsPath, 'utf8');
+const clone = x => JSON.parse(JSON.stringify(x));
+const flush = (ms) => new Promise(r => setTimeout(r, ms || 30));
+
+async function runRuntime() {
+  const dom = new JSDOM('<!doctype html><body>' + tplRaw + '</body>', {
+    url: 'http://localhost/app',
+    runScripts: 'outside-only',
+  });
+  const w = dom.window;
+  w.chfBase = '../';
+  const calls = [];
+  const alerts = [];
+  const confirms = [];
+  const inputs = [];
+  let confirmAnswer = true;
+  let inputAnswer = 'cheaper shoes';
+  let nextMode = 'normal';
+
+  w.showGlobalAlert = (msg) => { alerts.push(String(msg)); };
+  w.promptConfirm = async (title, msg) => { confirms.push({ title: String(title || ''), msg: String(msg || '') }); return confirmAnswer; };
+  w.promptInput = async (title, msg) => { inputs.push({ title: String(title || ''), msg: String(msg || '') }); return inputAnswer; };
+
+  let currentView = clone(fixture.views.options_parent);
+  currentView.purchase = null;
+
+  w.fetch = async (url, init) => {
+    const method = (init && init.method) || 'GET';
+    const body = init && init.body ? JSON.parse(init.body) : null;
+    calls.push({ method, url: String(url), body });
+    if (method === 'GET' && String(url).includes('/boards/b2a7d1e2f3a4b5c6d7e8f90a1b2c3d4e')) {
+      const target = clone(fixture.views.options_parent);
+      target.id = 'b2a7d1e2f3a4b5c6d7e8f90a1b2c3d4e';
+      target.title = 'Concert shoes';
+      target.version = 3;
+      return { ok: true, status: 200, json: async () => target };
+    }
+    if (method === 'GET') {
+      return { ok: true, status: 200, json: async () => clone(currentView) };
+    }
+    if (nextMode === '409') {
+      nextMode = 'normal';
+      const fresh = clone(currentView);
+      fresh.version = 99;
+      fresh.title = 'Concert outfit (fresh)';
+      currentView = fresh;
+      return { ok: false, status: 409, json: async () => ({ message: 'The board changed; look again.', board: clone(fresh) }) };
+    }
+    if (String(url).endsWith('/react')) {
+      const next = clone(currentView);
+      next.version += 1;
+      next.options[0].mine = body.reaction;
+      next.options[0].poll.like = body.reaction === 'like' ? ['Avery', 'Sam'] : ['Avery'];
+      currentView = next;
+      return { ok: true, status: 200, json: async () => ({ status: 'success', board: clone(next) }) };
+    }
+    if (String(url).endsWith('/find_more')) {
+      const next = clone(currentView);
+      next.version += 1;
+      if (next.search.state === 'over_child') {
+        next.search = clone(fixture.search_samples.asked);
+        currentView = next;
+        return { ok: true, status: 'asked', json: async () => ({ status: 'asked', board: clone(next) }) };
+      }
+      if (nextMode === 'new_round') {
+        nextMode = 'normal';
+        const rIdx = next.rounds.length;
+        next.rounds.push({ index: rIdx, note: body.note || 'new', started_at: 1795009999, by_name: 'Sam', live: false });
+        const oNew = clone(next.options[0]);
+        oNew.id = 'o_new';
+        oNew.title = 'Look 6 (round 2)';
+        oNew.round = rIdx;
+        oNew.dropped = false;
+        next.options.push(oNew);
+      } else {
+        next.search = clone(fixture.search_samples.live);
+      }
+      currentView = next;
+      return { ok: true, status: 200, json: async () => ({ status: 'success', board: clone(next) }) };
+    }
+    if (String(url).endsWith('/buy')) {
+      const next = clone(currentView);
+      next.version += 1;
+      next.purchase = { option_id: body.option_id, by_name: 'Sam', at: 1795008000 };
+      currentView = next;
+      return { ok: true, status: 200, json: async () => ({ status: 'success', board: clone(next) }) };
+    }
+    if (String(url).endsWith('/copy')) {
+      const copied = clone(fixture.views.compare);
+      copied.id = 'copy_board_1';
+      copied.title = 'Concert outfit (copy)';
+      return { ok: true, status: 200, json: async () => ({ status: 'success', board: copied }) };
+    }
+    if (String(url).endsWith('/combine')) {
+      const combined = clone(currentView);
+      combined.id = 'b2a7d1e2f3a4b5c6d7e8f90a1b2c3d4e';
+      combined.title = 'Concert shoes';
+      combined.version = 4;
+      return { ok: true, status: 200, json: async () => ({ status: 'success', board: combined, left_behind: [] }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ status: 'success', board: clone(currentView) }) };
+  };
+
+  const vmc = dom.getInternalVMContext();
+  new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(vmc);
+
+  const pid = currentView.project_id;
+  const bid = currentView.id;
+  await w.openBoardSheet(pid, bid);
+
+  // 1. Tap Like (toggle off since mine === 'like') -> 1 POST, 0 extra GETs
+  const callsBeforeLike = calls.length;
+  w.document.querySelector('[data-board-screen="0"] [data-board-react="like"]').click();
+  await flush(40);
+  const likeCalls = calls.slice(callsBeforeLike);
+  const likePressedAfter = w.document.querySelector('[data-board-screen="0"] [data-board-react="like"]').getAttribute('aria-pressed');
+
+  // 2. 409 stale -> re-renders fresh board and calls showGlobalAlert(STALE)
+  nextMode = '409';
+  w.document.querySelector('[data-board-screen="0"] [data-board-react="like"]').click();
+  await flush(40);
+  const titleAfter409 = w.document.querySelector('.chf-board-title').textContent;
+  const alertsAfter409 = alerts.slice();
+
+  // 3. Find more (over_adult) -> promptConfirm(FIND_MORE_CONFIRM), then POST with over_limit: true, new round auto-jumps
+  nextMode = 'new_round';
+  const callsBeforeFind = calls.length;
+  w.document.querySelector('[data-board-find-more]').click();
+  await flush(40);
+  const findAdultCalls = calls.slice(callsBeforeFind);
+  const activeAfterNewRound = w.document.querySelector('[data-board-sheet]').getAttribute('data-active-index');
+  const activeOptionIdAfterNewRound = w.document.querySelectorAll('[data-board-screen]')[Number(activeAfterNewRound)].getAttribute('data-option-id');
+
+  // 4. Add a note -> promptInput then POST with note
+  currentView.search = clone(fixture.search_samples.room);
+  await w.openBoardSheet(pid, bid);
+  const callsBeforeNote = calls.length;
+  w.document.querySelector('[data-board-find-more-note]').click();
+  await flush(40);
+  const noteCalls = calls.slice(callsBeforeNote);
+
+  // 5. over_child -> POST without confirm, server answers status: 'asked' -> button disabled "Asked a parent"
+  currentView.search = clone(fixture.search_samples.over_child);
+  await w.openBoardSheet(pid, bid);
+  const confirmsBeforeChild = confirms.length;
+  w.document.querySelector('[data-board-find-more]').click();
+  await flush(40);
+  const childFindBtn = w.document.querySelector('[data-board-find-more]');
+  const childResult = {
+    confirmsAdded: confirms.length - confirmsBeforeChild,
+    disabled: childFindBtn.disabled,
+    text: childFindBtn.textContent.trim(),
+  };
+
+  // 6. Buy this look -> POST buy -> Chosen to buy shown, Buy buttons gone
+  currentView.purchase = null;
+  await w.openBoardSheet(pid, bid);
+  const callsBeforeBuy = calls.length;
+  w.document.querySelector('[data-board-screen="0"] [data-board-buy]').click();
+  await flush(40);
+  const buyCalls = calls.slice(callsBeforeBuy);
+  const buyCountAfter = w.document.querySelectorAll('[data-board-buy]').length;
+  const boughtTextAfter = w.document.querySelector('[data-board-bought]') ? w.document.querySelector('[data-board-bought]').textContent.trim() : null;
+
+  // 7. Combine via menu -> promptConfirm naming both boards -> opens target board
+  w.document.querySelector('[data-board-menu]').click();
+  const confirmsBeforeCombine = confirms.length;
+  const callsBeforeCombine = calls.length;
+  w.document.querySelector('[data-board-combine]').click();
+  await flush(60);
+  const combineConfirm = confirms[confirmsBeforeCombine] || null;
+  const combineCalls = calls.slice(callsBeforeCombine);
+  const titleAfterCombine = w.document.querySelector('.chf-board-title').textContent;
+
+  // 8. Copy via menu -> opens copied board
+  currentView = clone(fixture.views.options_parent);
+  await w.openBoardSheet(pid, bid);
+  w.document.querySelector('[data-board-menu]').click();
+  const callsBeforeCopy = calls.length;
+  w.document.querySelector('[data-board-copy]').click();
+  await flush(40);
+  const copyCalls = calls.slice(callsBeforeCopy);
+  const titleAfterCopy = w.document.querySelector('.chf-board-title').textContent;
+
+  w.close();
+  return {
+    likeCalls, likePressedAfter,
+    titleAfter409, alertsAfter409,
+    findAdultCalls, confirmForOverAdult: confirms[0] || null,
+    activeAfterNewRound, activeOptionIdAfterNewRound,
+    noteCalls, inputs,
+    childResult,
+    buyCalls, buyCountAfter, boughtTextAfter,
+    combineConfirm, combineCalls, titleAfterCombine,
+    copyCalls, titleAfterCopy,
+  };
+}
+
+runRuntime().then(out => console.log(JSON.stringify(out))).catch(e => { console.error(e && e.stack || e); process.exit(1); });
+"""
+
+_V3_RT_CACHE = {}
+
+
+def _run_v3_runtime():
+    if 'v' in _V3_RT_CACHE:
+        return _V3_RT_CACHE['v']
+    node = shutil.which('node')
+    if not node:
+        _V3_RT_CACHE['v'] = None
+        return None
+    tpl_path = os.path.join(TEMPLATES, 'components', 'board_sheet.html')
+    js_path = os.path.join(STATIC, 'board_sheet.js')
+    script = os.path.join(SCRATCH, 'v3_runtime.js')
+    with open(script, 'w', encoding='utf-8') as f:
+        f.write(V3_RUNTIME_HARNESS)
+    proc = subprocess.run([node, script, tpl_path, js_path, FIXTURE_V3_PATH],
+                          capture_output=True, text=True, encoding='utf-8',
+                          errors='replace', cwd=SCRATCH, timeout=60)
+    check(proc.returncode == 0, f"v3 runtime failed:\n{proc.stderr[-1500:]}")
+    _V3_RT_CACHE['v'] = json.loads(proc.stdout.strip().splitlines()[-1])
+    return _V3_RT_CACHE['v']
+
+
+def scenario_v3_poll_and_reactions():
+    v3 = _run_v3()
+    if v3 is None:
+        return
+    kid = v3['dom']['kidHtml']
+    s0 = kid['screens'][0]
+    check(s0['optionId'] == 'o1', f"first active screen should be o1: {s0['optionId']}")
+    check(s0['pollText'] == f'{C.POLL_MARK} Avery{C.SEPARATOR}{C.POLL_MARK} Sam',
+          f"poll line mismatch: {s0['pollText']!r}")
+    reacts = {r['kind']: r for r in s0['reacts']}
+    check(set(reacts) == {'like', 'drop'}, f"expected like and drop buttons: {s0['reacts']}")
+    check(reacts['like']['pressed'] == 'true' and reacts['like']['optionId'] == 'o1', f"like state: {reacts['like']}")
+    check(reacts['drop']['pressed'] == 'false' and reacts['drop']['optionId'] == 'o1', f"drop state: {reacts['drop']}")
+    # Drops must not be listed in poll_line
+    poll3 = v3['dom']['pollLook3Html']
+    check("Zo'e" not in poll3['text'], f"drops must not appear in poll line: {poll3['text']!r}")
+
+
+def scenario_v3_keep_and_tray():
+    v3 = _run_v3()
+    if v3 is None:
+        return
+    kid = v3['dom']['kidHtml']
+    # Kept items i2 and i3 are pressed on EVERY option where they appear (Look 1, Look 4, Look 5)
+    by_opt = {s['optionId']: s for s in kid['screens']}
+    for oid in ('o1', 'o4', 'o5'):
+        keeps = {k['itemId']: k for k in by_opt[oid]['keeps']}
+        check(keeps['i2']['pressed'] == 'true' and keeps['i2']['text'] == C.KEPT_LABEL, f"{oid} i2 kept: {keeps['i2']}")
+        check(keeps['i3']['pressed'] == 'true' and keeps['i3']['text'] == C.KEPT_LABEL, f"{oid} i3 kept: {keeps['i3']}")
+    o1_i1 = {k['itemId']: k for k in by_opt['o1']['keeps']}['i1']
+    check(o1_i1['pressed'] == 'false' and o1_i1['text'] == C.KEEP_LABEL, f"o1 i1 unkept: {o1_i1}")
+    # Tray shows each kept item ONCE
+    tray_ids = [t['itemId'] for t in kid['trayTiles']]
+    check(tray_ids == ['i2', 'i3'], f"tray must show kept items once in slot order: {tray_ids}")
+    # Compare shortlist shows 2 kept items in tray and Keep toggles in compare table
+    cmp_ = v3['dom']['compareHtml']
+    check([t['itemId'] for t in cmp_['trayTiles']] == ['i1', 'i3'], f"compare tray shortlist: {cmp_['trayTiles']}")
+    cmp_keeps = {k['itemId']: k['pressed'] for k in cmp_['keeps']}
+    check(cmp_keeps == {'i1': 'true', 'i2': 'false', 'i3': 'true'}, f"compare keep toggles: {cmp_keeps}")
+    # List shortlist shows 1 kept item
+    lst = v3['dom']['listHtml']
+    check([t['itemId'] for t in lst['trayTiles']] == ['i1'], f"list tray shortlist: {lst['trayTiles']}")
+    # Keep toggle empty when can.keep is false
+    check(v3['raw']['keepDisabledHtml'] == '', f"keep toggle must be empty when can.keep is false: {v3['raw']['keepDisabledHtml']!r}")
+
+
+def scenario_v3_dropped_fold_and_restore():
+    v3 = _run_v3()
+    if v3 is None:
+        return
+    kid = v3['dom']['kidHtml']
+    screen_ids = [s['optionId'] for s in kid['screens']]
+    check(screen_ids == ['o1', 'o2', 'o4', 'o5'], f"dropped o3 must be excluded from swipe screens: {screen_ids}")
+    check(kid['droppedSummary'] == C.DROPPED_FOLD.format(n=1), f"dropped fold summary: {kid['droppedSummary']!r}")
+    check(len(kid['restores']) == 1 and kid['restores'][0] == {'optionId': 'o3', 'text': C.BRING_BACK},
+          f"restore button: {kid['restores']}")
+
+
+def scenario_v3_find_more_all_six_states():
+    v3 = _run_v3()
+    if v3 is None:
+        return
+    for st in ('room', 'over_child', 'over_adult', 'asked', 'live'):
+        d = v3['dom']['search_' + st]
+        fm = d['findMore']
+        check(fm is not None and fm['text'] == C.SEARCH_LABELS[st], f"state {st} label mismatch: {fm}")
+        want_disabled = st in ('asked', 'live')
+        check(fm['disabled'] is want_disabled, f"state {st} disabled={fm['disabled']}, want {want_disabled}")
+        check(d['findMoreNote'] is not None and d['findMoreNote']['text'] == C.ADD_NOTE, f"state {st} add note button missing: {d['findMoreNote']}")
+        check(d['findMoreNote']['disabled'] is want_disabled, f"state {st} add note disabled mismatch")
+    off = v3['dom']['search_off']
+    check(off['findMore'] is None, f"off state must draw no button: {off}")
+    check(off['searchOff'] is not None and 'Missions are turned off.' in off['searchOff']['text'], f"off parent note missing: {off}")
+    check(off['searchOff']['href'] == 'work?tab=projects#missions-settings' and not off['searchOff']['href'].startswith('/'),
+          f"off parent link must be relative: {off['searchOff']}")
+    off_child = v3['dom']['search_off_child']
+    check(off_child['findMore'] is None and off_child['searchOff'] is None, f"off child must draw nothing: {off_child}")
+    # More like this on active options
+    kid_s0 = v3['dom']['kidHtml']['screens'][0]
+    check(len(kid_s0['moreLike']) == 1 and kid_s0['moreLike'][0] == {'optionId': 'o1', 'disabled': False, 'text': C.MORE_LIKE_THIS},
+          f"more like this on option: {kid_s0['moreLike']}")
+
+
+def scenario_v3_menu_copy_combine_and_copied_from():
+    v3 = _run_v3()
+    if v3 is None:
+        return
+    kid = v3['dom']['kidHtml']
+    check(kid['hasMenu'] is True, "menu drawn when copy/combine allowed")
+    check(kid['copyText'] == C.COPY_LABEL, f"copy menu item: {kid['copyText']!r}")
+    check(len(kid['combineBtns']) == 1 and kid['combineBtns'][0]['targetId'] == 'b2a7d1e2f3a4b5c6d7e8f90a1b2c3d4e'
+          and kid['combineBtns'][0]['targetTitle'] == 'Concert shoes', f"combine menu items: {kid['combineBtns']}")
+    check(C.COMBINE_LABEL in kid['text'], "Combine with… label present in menu")
+    # Compare private copy: no menu, plain text Copied from
+    cmp_ = v3['dom']['compareHtml']
+    check(cmp_['hasMenu'] is False and cmp_['copyText'] is None and not cmp_['combineBtns'], f"private copy has no menu: {cmp_}")
+    check(cmp_['copiedFrom'] == {'text': C.COPIED_FROM.format(title='Summer day camps'), 'isLink': False, 'projectId': None, 'boardId': None},
+          f"copied_from with null ids must be plain text: {cmp_['copiedFrom']}")
+    # Copied from with ids: link/button
+    linked = v3['dom']['compareLinkedCopyHtml']
+    check(linked['copiedFrom'] == {
+        'text': C.COPIED_FROM.format(title='Summer day camps'),
+        'isLink': True,
+        'projectId': '0f1e2d3c4b5a69788796a5b4c3d2e1f0',
+        'boardId': 'c0a1e2f3a4b5c6d7e8f90a1b2c3d4e5f',
+    }, f"copied_from with ids must be a link: {linked['copiedFrom']}")
+
+
+def scenario_v3_buy_and_chosen_state():
+    v3 = _run_v3()
+    if v3 is None:
+        return
+    # Parent, multi-slot, no purchase yet -> Buy this look on each active option
+    p_open = v3['dom']['parentNoPurchaseHtml']
+    check(all(len(s['buys']) == 1 and s['buys'][0]['text'] == C.BUY_LOOK for s in p_open['screens']),
+          f"parent multi-slot should show BUY_LOOK on every active option: {[s['buys'] for s in p_open['screens']]}")
+    # Parent, one-slot, no purchase yet -> Buy this
+    p_one = v3['dom']['parentOneSlotBuyHtml']
+    check(all(len(s['buys']) == 1 and s['buys'][0]['text'] == C.BUY_ONE for s in p_one['screens']),
+          f"parent single-slot should show BUY_ONE: {[s['buys'] for s in p_one['screens']]}")
+    # After purchase is set -> Buy gone on every option, Chosen to buy on option o1
+    p_bought = v3['dom']['parentHtml']
+    check(all(len(s['buys']) == 0 for s in p_bought['screens']),
+          f"buy buttons must vanish after purchase: {[s['buys'] for s in p_bought['screens']]}")
+    check(p_bought['screens'][0]['boughtText'] and C.BOUGHT_LABEL in p_bought['screens'][0]['boughtText'],
+          f"chosen option must show BOUGHT_LABEL: {p_bought['screens'][0]['boughtText']!r}")
+    check(all(s['boughtText'] is None for s in p_bought['screens'][1:]), "only chosen option shows BOUGHT_LABEL")
+    # Kid with no purchase -> no Buy button
+    k_open = v3['dom']['kidNoPurchaseHtml']
+    check(all(len(s['buys']) == 0 for s in k_open['screens']), "kid never sees Buy buttons")
+
+
+def scenario_v3_hostile_strings_escaped():
+    v3 = _run_v3()
+    if v3 is None:
+        return
+    kid = v3['dom']['kidHtml']
+    raw = v3['raw']['kidHtml']
+    check(kid['scripts'] == 0, f"no <script> in v3 sheet: {kid['scripts']}")
+    check(not kid['inlineHandlers'], f"no inline handlers in v3 sheet: {kid['inlineHandlers']}")
+    check('&#39;' in raw, "single quotes escaped in v3 sheet")
+    # Round 1 hostile note rendered as literal text
+    o4 = [s for s in kid['screens'] if s['optionId'] == 'o4'][0]
+    check(o4['roundNoteText'] and 'dress <img src=x onerror=alert(1)> "options" it\'s' in o4['roundNoteText'],
+          f"hostile round note must render as literal text: {o4['roundNoteText']!r}")
+    # Dropped o3 hostile title/note/store rendered as literal text inside dropped fold
+    check("Look \"3\" <script>x</script> it's" in (kid['droppedText'] or ''),
+          f"dropped hostile title missing: {kid['droppedText']!r}")
+    check('<img src=x onerror=alert(1)>' in (kid['droppedText'] or ''),
+          f"dropped hostile note missing: {kid['droppedText']!r}")
+
+
+def scenario_no_control_without_can():
+    v3 = _run_v3()
+    if v3 is None:
+        return
+    d = v3['dom']['canAllFalseHtml']
+    check(not d['presentControls'], f"drew controls when every can flag is false: {d['presentControls']}")
+
+
+def scenario_v3_copy_matches_contract_constants():
+    v3 = _run_v3()
+    if v3 is None:
+        return
+    cp = v3['raw']['copy']
+    check(cp['SEARCH_LABELS'] == C.SEARCH_LABELS, f"SEARCH_LABELS drift: {cp['SEARCH_LABELS']} vs {C.SEARCH_LABELS}")
+    for key in ('FIND_MORE_CONFIRM', 'DROPPED_FOLD', 'BRING_BACK', 'LIKE_LABEL', 'DROP_LABEL',
+                'KEEP_LABEL', 'KEPT_LABEL', 'MORE_LIKE_THIS', 'ADD_NOTE', 'COPY_LABEL',
+                'COPIED_FROM', 'COMBINE_LABEL', 'COMBINE_CONFIRM', 'BUY_LOOK', 'BUY_ONE',
+                'BOUGHT_LABEL', 'OPEN_AT', 'SEARCHED_ON_GOOGLE', 'STALE', 'POLL_MARK',
+                'FOOTER_SANDBOX', 'FOOTER_BASE'):
+        want = getattr(C, key)
+        check(cp.get(key) == want, f"BOARD_COPY.{key} drift: got {cp.get(key)!r}, want {want!r}")
+
+
+def scenario_v3_cards_and_step_link():
+    cards = _run_cards()
+    if cards is not None:
+        r = cards['v3_card_round']
+        check('error' not in r, r.get('error'))
+        check('2 kept' in r['text'], f"v3 round card kept count: {r['text']}")
+        check('2 more looks around your kept tights and heels 2"' in r['text'], f"v3 round card note: {r['text']}")
+        cb = cards['v3_card_combined']
+        check('error' not in cb, cb.get('error'))
+        check(C.COMBINED_INTO.format(title='Concert outfit') in cb['text'], f"v3 combined card note: {cb['text']}")
+    proj_src = read(TEMPLATES, 'components', 'projects_page.html')
+    check('data-step-link' in proj_src and 'noopener noreferrer' in proj_src and 'r.link' in proj_src,
+          "projects_page.html must render r.link on step rows with rel=noopener noreferrer")
+
+
+def scenario_409_rerenders_and_alerts():
+    v3 = _run_v3()
+    if v3 is not None:
+        check(v3['raw']['newRoundActiveIdx'] == 2,
+              f"new round (o4 at active index 2) must open on first option of newest round, got {v3['raw']['newRoundActiveIdx']}")
+        check(v3['raw']['sameRoundPreserveIdx'] == 1,
+              f"same round must preserve current option index 1, got {v3['raw']['sameRoundPreserveIdx']}")
+    rt = _run_v3_runtime()
+    if rt is None:
+        return
+    # 1. Like sends 1 POST with version, 0 extra GETs
+    check(len(rt['likeCalls']) == 1 and rt['likeCalls'][0]['method'] == 'POST'
+          and rt['likeCalls'][0]['url'].startswith('../api/projects/')
+          and rt['likeCalls'][0]['url'].endswith('/react')
+          and rt['likeCalls'][0]['body'] == {'option_id': 'o1', 'reaction': None, 'version': 7},
+          f"react write: {rt['likeCalls']}")
+    check(rt['likePressedAfter'] == 'false', f"like toggle off state: {rt['likePressedAfter']}")
+    # 2. 409 re-renders fresh board and alerts STALE
+    check(rt['titleAfter409'] == 'Concert outfit (fresh)', f"409 must re-render fresh board: {rt['titleAfter409']!r}")
+    check(C.STALE in rt['alertsAfter409'], f"409 must call showGlobalAlert(STALE): {rt['alertsAfter409']}")
+    # 3. over_adult confirms FIND_MORE_CONFIRM then posts with over_limit: true, and new round jumps to o_new
+    check(rt['confirmForOverAdult'] and C.FIND_MORE_CONFIRM.format(n=6) in rt['confirmForOverAdult']['msg'],
+          f"over_adult confirm copy: {rt['confirmForOverAdult']}")
+    check(len(rt['findAdultCalls']) == 1 and rt['findAdultCalls'][0]['body'].get('over_limit') is True
+          and rt['findAdultCalls'][0]['body'].get('version') == 99,
+          f"over_adult find_more write: {rt['findAdultCalls']}")
+    check(rt['activeOptionIdAfterNewRound'] == 'o_new',
+          f"new round refresh must jump to newest round option o_new: {rt['activeOptionIdAfterNewRound']}")
+    # 4. Add a note calls promptInput and sends note
+    check(len(rt['noteCalls']) == 1 and rt['noteCalls'][0]['body'].get('note') == 'cheaper shoes',
+          f"add note find_more write: {rt['noteCalls']}")
+    # 5. over_child posts without confirm and turns button into disabled "Asked a parent"
+    check(rt['childResult']['confirmsAdded'] == 0 and rt['childResult']['disabled'] is True
+          and rt['childResult']['text'] == C.SEARCH_LABELS['asked'],
+          f"over_child flow: {rt['childResult']}")
+    # 6. Buy posts and shows Chosen to buy with Buy buttons gone
+    check(len(rt['buyCalls']) == 1 and rt['buyCalls'][0]['url'].endswith('/buy')
+          and rt['buyCountAfter'] == 0 and C.BOUGHT_LABEL in (rt['boughtTextAfter'] or ''),
+          f"buy flow: calls={rt['buyCalls']} count={rt['buyCountAfter']} text={rt['boughtTextAfter']!r}")
+    # 7. Combine confirms naming both boards and opens target board
+    want_combine_msg = C.COMBINE_CONFIRM.format(source='Concert outfit (fresh)', target='Concert shoes')
+    check(rt['combineConfirm'] and want_combine_msg in rt['combineConfirm']['msg'],
+          f"combine confirm copy: {rt['combineConfirm']} vs {want_combine_msg!r}")
+    check(any(c['method'] == 'POST' and c['url'].endswith('/combine') for c in rt['combineCalls']),
+          f"combine POST missing: {rt['combineCalls']}")
+    check(rt['titleAfterCombine'] == 'Concert shoes', f"combine must open target board: {rt['titleAfterCombine']!r}")
+    # 8. Copy posts and opens copied board
+    check(len(rt['copyCalls']) == 1 and rt['copyCalls'][0]['url'].endswith('/copy'), f"copy POST: {rt['copyCalls']}")
+    check(rt['titleAfterCopy'] == 'Concert outfit (copy)', f"copy must open new board: {rt['titleAfterCopy']!r}")
+
+
+# --- Task 7: Photo viewer, search footer fix, hero item ids -----------------
+
+T7_PURE_WANTED = [
+    'BOARD_COPY',
+    'boardHeroHtml',
+    'boardSearchFootersHtml',
+    'boardPhotoViewerHtml',
+    'boardSheetHtml',
+]
+
+T7_PROBE = r"""
+const v3 = %(v3)s;
+const clone = x => JSON.parse(JSON.stringify(x));
+const noCanView = clone(v3.views.options);
+for (const k of Object.keys(noCanView.can)) noCanView.can[k] = false;
+
+const searchItemOpt = clone(v3.views.options.options[1]);
+const hostileOpt = clone(v3.views.options.options[2]);
+
+const out = {
+  heroLook1: boardHeroHtml(v3.views.options.options[0]),
+  heroLook2: boardHeroHtml(v3.views.options.options[1]),
+  footersV3: boardSearchFootersHtml(v3.views.options),
+  footersEmpty: boardSearchFootersHtml(v3.views.compare),
+  viewerLook1Item1: boardPhotoViewerHtml(v3.views.options.options[0], 'i1', v3.views.options),
+  viewerLook1Item2: boardPhotoViewerHtml(v3.views.options.options[0], 'i2', v3.views.options),
+  viewerNoKeep: boardPhotoViewerHtml(v3.views.options.options[0], 'i1', noCanView),
+  viewerSearchPrice: boardPhotoViewerHtml(searchItemOpt, 'i7', v3.views.options),
+  viewerHostile: boardPhotoViewerHtml(hostileOpt, 'i8', v3.views.options),
+};
+console.log(JSON.stringify(out));
+"""
+
+T7_INSPECT = r"""
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+const [,, inputPath] = process.argv;
+const inputs = JSON.parse(fs.readFileSync(inputPath, 'utf8'));
+const out = {};
+for (const [key, html] of Object.entries(inputs)) {
+  const dom = new JSDOM('<!doctype html><body>' + html + '</body>');
+  const doc = dom.window.document;
+  const inlineHandlers = [];
+  for (const el of Array.from(doc.querySelectorAll('*'))) {
+    for (const attr of Array.from(el.attributes)) {
+      if (/^on/i.test(attr.name)) inlineHandlers.push(el.tagName + ':' + attr.name);
+    }
+  }
+  const tiles = Array.from(doc.querySelectorAll('.chf-board-hero-tile')).map(t => ({
+    tag: t.tagName,
+    itemId: t.getAttribute('data-board-item-id'),
+    photoOpen: t.hasAttribute('data-board-photo-open'),
+    imgSrc: t.querySelector('img') ? t.querySelector('img').getAttribute('src') : null,
+  }));
+  const iframes = Array.from(doc.querySelectorAll('iframe')).map(f => ({
+    sandbox: f.getAttribute('sandbox'),
+    srcdoc: f.getAttribute('srcdoc'),
+  }));
+  const openAt = doc.querySelector('[data-board-open-at]');
+  const viewerImg = doc.querySelector('[data-board-viewer] img');
+  const viewerKeep = doc.querySelector('[data-board-viewer] [data-board-keep]');
+  const footerLabel = doc.querySelector('[data-board-search-footers-label]');
+  out[key] = {
+    text: doc.body.textContent,
+    scripts: doc.querySelectorAll('script').length,
+    inlineHandlers,
+    tiles,
+    iframes,
+    footerLabel: footerLabel ? footerLabel.textContent.trim() : null,
+    viewerImgSrc: viewerImg ? viewerImg.getAttribute('src') : null,
+    viewerPriceText: doc.querySelector('[data-board-viewer] .chf-board-item-price')
+      ? doc.querySelector('[data-board-viewer] .chf-board-item-price').textContent.trim() : null,
+    openAt: openAt ? {
+      href: openAt.getAttribute('href'),
+      target: openAt.getAttribute('target'),
+      rel: openAt.getAttribute('rel'),
+      text: openAt.textContent.trim(),
+    } : null,
+    viewerKeep: viewerKeep ? {
+      itemId: viewerKeep.getAttribute('data-board-item-id'),
+      pressed: viewerKeep.getAttribute('aria-pressed'),
+      text: viewerKeep.textContent.trim(),
+    } : null,
+  };
+}
+console.log(JSON.stringify(out));
+"""
+
+T7_RUNTIME_HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+const { JSDOM } = require('jsdom');
+const [,, tplPath, jsPath, fixturePath] = process.argv;
+const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
+const tplRaw = fs.readFileSync(tplPath, 'utf8')
+  .replace(/<script[^>]*src=[^>]*><\/script>/gi, '')
+  .replace(/\{#[\s\S]*?#\}/g, '')
+  .replace(/\{%[\s\S]*?%\}/g, '')
+  .replace(/\{\{[\s\S]*?\}\}/g, '');
+const jsSrc = fs.readFileSync(jsPath, 'utf8');
+const clone = x => JSON.parse(JSON.stringify(x));
+const flush = (ms) => new Promise(r => setTimeout(r, ms || 30));
+
+async function runViewerRuntime() {
+  const dom = new JSDOM('<!doctype html><body>' + tplRaw + '</body>', {
+    url: 'http://localhost/app',
+    runScripts: 'outside-only',
+  });
+  const w = dom.window;
+  w.chfBase = '';
+  const calls = [];
+  let current = clone(fixture.views.options);
+  w.fetch = async (url, init) => {
+    const method = (init && init.method) || 'GET';
+    const body = init && init.body ? JSON.parse(init.body) : null;
+    calls.push({ method, url: String(url), body });
+    if (method === 'POST' && String(url).endsWith('/keep')) {
+      const next = clone(current);
+      next.version += 1;
+      if (body.keep) next.keeps.s0 = body.item_id;
+      else delete next.keeps.s0;
+      current = next;
+      return { ok: true, status: 200, json: async () => ({ status: 'success', board: clone(next) }) };
+    }
+    return { ok: true, status: 200, json: async () => clone(current) };
+  };
+  const vmc = dom.getInternalVMContext();
+  new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(vmc);
+
+  await w.openBoardSheet(current.project_id, current.id);
+  // Move to Look 2 (index 1) first to prove closing viewer returns to the SAME option
+  w.boardSheetSetActive(1);
+  const heroBtn = w.document.querySelector('[data-board-screen="1"] [data-board-photo-open]');
+  const heroImgSrc = heroBtn.querySelector('img').getAttribute('src');
+  const callsBeforeOpen = calls.length;
+  heroBtn.click();
+  await flush(20);
+  const viewer = w.document.querySelector('[data-board-viewer]');
+  const openedItemId = viewer ? viewer.getAttribute('data-viewer-item-id') : null;
+  const viewerImgSrc = viewer && viewer.querySelector('img') ? viewer.querySelector('img').getAttribute('src') : null;
+  const fetchesOnOpen = calls.length - callsBeforeOpen;
+  const stateWhileViewerOpen = w.history.state;
+
+  // ArrowRight steps to next photo in Look 2 (i5)
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  await flush(10);
+  const afterNextItemId = w.document.querySelector('[data-board-viewer]')
+    ? w.document.querySelector('[data-board-viewer]').getAttribute('data-viewer-item-id') : null;
+
+  // Escape closes ONLY the viewer, leaving board sheet open on Look 2 (index 1)
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await flush(40);
+  const viewerAfterEsc = !!w.document.querySelector('[data-board-viewer]');
+  const sheetHiddenAfterEsc = w.document.querySelector('[data-board-sheet]').hidden;
+  const activeAfterEsc = w.document.querySelector('[data-board-sheet]').getAttribute('data-active-index');
+
+  // Reopen viewer on Look 1, tap Keep inside viewer -> updates viewer & sheet
+  w.boardSheetSetActive(0);
+  w.document.querySelector('[data-board-screen="0"] [data-board-photo-open]').click();
+  await flush(20);
+  w.document.querySelector('[data-board-viewer] [data-board-keep]').click();
+  await flush(40);
+  const viewerKeepAfter = w.document.querySelector('[data-board-viewer] [data-board-keep]')
+    ? w.document.querySelector('[data-board-viewer] [data-board-keep]').getAttribute('aria-pressed') : null;
+
+  w.close();
+  return {
+    heroImgSrc, viewerImgSrc, openedItemId, fetchesOnOpen, stateWhileViewerOpen,
+    afterNextItemId, viewerAfterEsc, sheetHiddenAfterEsc, activeAfterEsc, viewerKeepAfter,
+  };
+}
+
+runViewerRuntime().then(out => console.log(JSON.stringify(out))).catch(e => { console.error(e && e.stack || e); process.exit(1); });
+"""
+
+_T7_CACHE = {}
+
+
+def _run_t7():
+    if 'v' in _T7_CACHE:
+        return _T7_CACHE['v']
+    src = pure_source('board_sheet.js', T7_PURE_WANTED)
+    script = src + '\n' + (T7_PROBE % {'v3': json.dumps(FIXTURE_V3)})
+    raw = run_node(script)
+    if raw is None:
+        _T7_CACHE['v'] = None
+        return None
+    node = shutil.which('node')
+    inp = os.path.join(SCRATCH, 't7_inspect_in.json')
+    js = os.path.join(SCRATCH, 't7_inspect.js')
+    with open(inp, 'w', encoding='utf-8') as f:
+        json.dump(raw, f)
+    with open(js, 'w', encoding='utf-8') as f:
+        f.write(T7_INSPECT)
+    proc = subprocess.run([node, js, inp], capture_output=True, text=True,
+                          encoding='utf-8', errors='replace', cwd=SCRATCH, timeout=60)
+    check(proc.returncode == 0, f"t7 jsdom inspect failed:\n{proc.stderr[-1500:]}")
+    _T7_CACHE['v'] = {'raw': raw, 'dom': json.loads(proc.stdout.strip().splitlines()[-1])}
+    return _T7_CACHE['v']
+
+
+def scenario_footer_sandbox_and_base_target():
+    t7 = _run_t7()
+    if t7 is None:
+        return
+    f = t7['dom']['footersV3']
+    check(f['footerLabel'] == C.SEARCHED_ON_GOOGLE, f"footer label mismatch: {f['footerLabel']!r}")
+    check(len(f['iframes']) == 2, f"v3 options has 2 footers: {len(f['iframes'])}")
+    for idx, fr in enumerate(f['iframes']):
+        tokens = (fr['sandbox'] or '').split()
+        check('allow-popups' in tokens and 'allow-popups-to-escape-sandbox' in tokens,
+              f"footer {idx} sandbox missing popup tokens: {fr['sandbox']!r}")
+        check('allow-scripts' not in tokens and 'allow-same-origin' not in tokens,
+              f"footer {idx} sandbox unsafe: {fr['sandbox']!r}")
+        raw_html = FIXTURE_V3['views']['options']['search_footers'][idx]
+        check(fr['srcdoc'] == C.FOOTER_BASE + raw_html,
+              f"footer {idx} srcdoc must start with FOOTER_BASE + raw HTML")
+    check(t7['raw']['footersEmpty'] == '', "empty search_footers renders nothing")
+
+
+def scenario_hero_tiles_carry_item_ids():
+    t7 = _run_t7()
+    if t7 is None:
+        return
+    h1 = t7['dom']['heroLook1']['tiles']
+    check([t['itemId'] for t in h1] == ['i1', 'i2', 'i3'], f"Look 1 hero tiles must carry item ids: {h1}")
+    check(all(t['photoOpen'] and t['tag'] == 'BUTTON' for t in h1), f"imaged hero tiles must be photo-open buttons: {h1}")
+    h2 = t7['dom']['heroLook2']['tiles']
+    check([t['itemId'] for t in h2] == ['i4', 'i5', 'i6', 'i7'], f"Look 2 hero tiles must carry item ids: {h2}")
+    check(all(t['photoOpen'] for t in h2[:3]) and not h2[3]['photoOpen'],
+          f"null-image tile i7 keeps item id but does not open photo viewer: {h2}")
+
+
+def scenario_photo_viewer_html_and_open_at_link():
+    t7 = _run_t7()
+    if t7 is None:
+        return
+    v1 = t7['dom']['viewerLook1Item1']
+    want_img = FIXTURE_V3['views']['options']['options'][0]['items'][0]['image']
+    check(v1['viewerImgSrc'] == want_img, f"viewer must reuse exact image URL: {v1['viewerImgSrc']!r} vs {want_img!r}")
+    check('Black midi dress' in v1['text'] and 'Demo Dresses' in v1['text'] and v1['viewerPriceText'] == '$79',
+          f"viewer metadata: {v1}")
+    check(v1['openAt'] and v1['openAt']['href'] == 'https://demo.invalid/demo-dresses/1'
+          and v1['openAt']['target'] == '_blank' and v1['openAt']['rel'] == 'noopener noreferrer'
+          and C.OPEN_AT.format(store='Demo Dresses') in v1['openAt']['text'],
+          f"Open at link wrong: {v1['openAt']}")
+    check(v1['viewerKeep'] == {'itemId': 'i1', 'pressed': 'false', 'text': C.KEEP_LABEL}, f"viewer keep: {v1['viewerKeep']}")
+    v2 = t7['dom']['viewerLook1Item2']
+    check(v2['viewerKeep'] == {'itemId': 'i2', 'pressed': 'true', 'text': C.KEPT_LABEL}, f"viewer kept state: {v2['viewerKeep']}")
+    no_keep = t7['dom']['viewerNoKeep']
+    check(no_keep['viewerKeep'] is None, f"viewer must hide Keep when can.keep is false: {no_keep}")
+    sp = t7['dom']['viewerSearchPrice']
+    check(sp['viewerPriceText'] == f'$34{C.SEPARATOR}{C.FROM_SEARCH}', f"viewer search price mark: {sp['viewerPriceText']!r}")
+    vh = t7['dom']['viewerHostile']
+    check(vh['scripts'] == 0 and not vh['inlineHandlers'], f"viewer hostile escaping failed: {vh}")
+    check(C.OPEN_AT.format(store='O\'Neil "&" <b>') in (vh['openAt']['text'] if vh['openAt'] else ''),
+          f"viewer hostile store escaped as text: {vh['openAt']}")
+
+    # Live runtime check: hero tap -> 0 new fetches -> ArrowRight -> Escape returns to same option -> Keep updates viewer
+    node = shutil.which('node')
+    if node:
+        tpl_path = os.path.join(TEMPLATES, 'components', 'board_sheet.html')
+        js_path = os.path.join(STATIC, 'board_sheet.js')
+        script = os.path.join(SCRATCH, 't7_runtime.js')
+        with open(script, 'w', encoding='utf-8') as f:
+            f.write(T7_RUNTIME_HARNESS)
+        proc = subprocess.run([node, script, tpl_path, js_path, FIXTURE_V3_PATH],
+                              capture_output=True, text=True, encoding='utf-8',
+                              errors='replace', cwd=SCRATCH, timeout=60)
+        check(proc.returncode == 0, f"t7 viewer runtime failed:\n{proc.stderr[-1500:]}")
+        rt = json.loads(proc.stdout.strip().splitlines()[-1])
+        check(rt['openedItemId'] == 'i4' and rt['viewerImgSrc'] == rt['heroImgSrc'],
+              f"viewer must open on tapped hero item with same URL: {rt}")
+        check(rt['fetchesOnOpen'] == 0, f"photo viewer must not fetch anything new: {rt['fetchesOnOpen']}")
+        check(rt['stateWhileViewerOpen'] and rt['stateWhileViewerOpen'].get('pwaOverlay') == 'board-photo',
+              f"viewer must push history state: {rt['stateWhileViewerOpen']}")
+        check(rt['afterNextItemId'] == 'i5', f"ArrowRight advances to next photo i5: {rt['afterNextItemId']}")
+        check(rt['viewerAfterEsc'] is False and rt['sheetHiddenAfterEsc'] is False and rt['activeAfterEsc'] == '1',
+              f"Escape closes only viewer and stays on Look 2 (index 1): {rt}")
+        check(rt['viewerKeepAfter'] == 'true', f"Keep inside viewer updates pressed state: {rt['viewerKeepAfter']}")
+
+
+# --- Fix round 1 scenarios (6 review findings) -------------------------------
+
+FIX_R1_HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+const { JSDOM } = require('jsdom');
+const [,, tplPath, jsPath, ccPath, appPath, projPath, fixturePath, argylePath] = process.argv;
+const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
+const tplRaw = fs.readFileSync(tplPath, 'utf8')
+  .replace(/<script[^>]*src=[^>]*><\/script>/gi, '')
+  .replace(/\{#[\s\S]*?#\}/g, '')
+  .replace(/\{%[\s\S]*?%\}/g, '')
+  .replace(/\{\{[\s\S]*?\}\}/g, '');
+const jsSrc = fs.readFileSync(jsPath, 'utf8');
+const ccSrc = fs.readFileSync(ccPath, 'utf8');
+const appSrc = fs.readFileSync(appPath, 'utf8');
+const projSrc = fs.readFileSync(projPath, 'utf8');
+const argyleSrc = fs.readFileSync(argylePath, 'utf8');
+
+const clone = x => JSON.parse(JSON.stringify(x));
+const flush = (ms) => new Promise(r => setTimeout(r, ms || 30));
+
+function extractRange(src, startMarker, endMarker) {
+  const s = src.indexOf(startMarker);
+  const e = src.indexOf(endMarker, s);
+  if (s < 0 || e < 0) throw new Error('missing markers: ' + startMarker + ' .. ' + endMarker);
+  return src.slice(s, e);
+}
+
+const ccModalHtml = extractRange(ccSrc, '<div id="cc-confirm-modal"', '<!-- Global Alert Modal -->');
+const ccConfirmJs = extractRange(ccSrc, 'let pendingCCConfirmCallback = null;', 'window.promptInput = function');
+const appConfirmJs = extractRange(appSrc, 'function _pwaModal(inner, wire)', 'window.promptInput = function');
+const projScript = extractRange(projSrc, 'function projectsPage(', '</script>');
+
+function nextPop(w) {
+  return new Promise(resolve => {
+    let done = false;
+    const fin = v => { if (!done) { done = true; resolve(v); } };
+    w.addEventListener('popstate', ev => setTimeout(() => fin({ fired: true, state: ev.state }), 0), { once: true });
+    setTimeout(() => fin({ fired: false, state: null }), 250);
+  });
+}
+
+async function runAll() {
+  const out = {};
+  const hostileTarget = '<img src=x onerror="window.pwned=1"> **bold** O\'Neil';
+
+  // 1a. Combine confirm through REAL admin openCCConfirmModal / promptConfirm (control_center.html)
+  {
+    const dom = new JSDOM('<!doctype html><body>' + ccModalHtml + '<div id="cc-alert-modal"><div id="cc-alert-message"></div></div>' + tplRaw + '</body>', {
+      url: 'http://localhost/projects',
+      runScripts: 'outside-only',
+    });
+    const w = dom.window;
+    w.chfBase = '';
+    const vmc = dom.getInternalVMContext();
+    // Load real openCCConfirmModal + promptConfirm from control_center.html
+    new vm.Script(ccConfirmJs, { filename: 'cc_confirm.js' }).runInContext(vmc);
+    const v = clone(fixture.views.options);
+    v.title = '<b>Source</b>';
+    v.combine_with = [{ id: 'b2a7d1e2f3a4b5c6d7e8f90a1b2c3d4e', title: hostileTarget }];
+    w.fetch = async () => ({ ok: true, status: 200, json: async () => clone(v) });
+    new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(vmc);
+    await w.openBoardSheet(v.project_id, v.id);
+    w.document.querySelector('[data-board-menu]').click();
+    w.document.querySelector('[data-board-combine]').click();
+    await flush(30);
+    const msgEl = w.document.getElementById('cc-confirm-message');
+    out.adminConfirm = {
+      text: msgEl ? msgEl.textContent : '',
+      childElements: msgEl ? msgEl.querySelectorAll('*').length : -1,
+      pwned: !!w.pwned,
+    };
+    if (typeof w.closeCCConfirmModal === 'function') w.closeCCConfirmModal();
+    w.close();
+  }
+
+  // 1b. Combine confirm through REAL phone _pwaModal / promptConfirm (app.html)
+  {
+    const dom = new JSDOM('<!doctype html><body>' + tplRaw + '</body>', {
+      url: 'http://localhost/app',
+      runScripts: 'outside-only',
+    });
+    const w = dom.window;
+    w.chfBase = '';
+    w.mfEscape = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const vmc = dom.getInternalVMContext();
+    new vm.Script(appConfirmJs, { filename: 'app_confirm.js' }).runInContext(vmc);
+    const v = clone(fixture.views.options);
+    v.title = '<b>Source</b>';
+    v.combine_with = [{ id: 'b2a7d1e2f3a4b5c6d7e8f90a1b2c3d4e', title: hostileTarget }];
+    w.fetch = async () => ({ ok: true, status: 200, json: async () => clone(v) });
+    new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(vmc);
+    await w.openBoardSheet(v.project_id, v.id);
+    w.document.querySelector('[data-board-menu]').click();
+    w.document.querySelector('[data-board-combine]').click();
+    await flush(30);
+    const pop = w.document.querySelector('.pwa-prompt-overlay');
+    out.phoneConfirm = {
+      text: pop ? pop.textContent : '',
+      imgs: pop ? pop.querySelectorAll('img').length : -1,
+      bolds: pop ? pop.querySelectorAll('b').length : -1,
+      pwned: !!w.pwned,
+    };
+    w.close();
+  }
+
+  // 2. boardRelativeUrl & projects_page safeStepLink hostile URLs
+  {
+    const dom = new JSDOM('<!doctype html><body>' + tplRaw + '</body>', {
+      url: 'http://localhost/app',
+      runScripts: 'outside-only',
+    });
+    const w = dom.window;
+    w.chfBase = '';
+    const vmc = dom.getInternalVMContext();
+    new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(vmc);
+    new vm.Script(projScript, { filename: 'projects_page.js' }).runInContext(vmc);
+    const badRel = ['java\nscript:alert(1)', '/\\\\evil.test/x', '/\\evil.test/x', '//evil.test', 'javascript:alert(1)'];
+    const relResults = {};
+    for (const candidate of [...badRel, 'work?tab=projects#missions-settings']) {
+      const v = clone(fixture.views.compare);
+      v.search = { state: 'off', label: null, used: 0, cap: 6, note: 'Missions are turned off.', link: candidate };
+      const div = w.document.createElement('div');
+      div.innerHTML = w.boardFindMoreHtml(v);
+      const a = div.querySelector('a[href]');
+      relResults[candidate] = {
+        text: div.textContent.trim(),
+        href: a ? a.getAttribute('href') : null,
+      };
+    }
+    const pageObj = w.projectsPage('admin');
+    const stepCases = {
+      goodHttps: pageObj.safeStepLink('https://demo.invalid/item/1'),
+      badHttp: pageObj.safeStepLink('http://demo.invalid/item/1'),
+      badJs: pageObj.safeStepLink('javascript:alert(1)'),
+      badNewline: pageObj.safeStepLink('https://demo.invalid/\nitem'),
+      badBackslash: pageObj.safeStepLink('https://demo.invalid\\item'),
+      badRelative: pageObj.safeStepLink('work?tab=projects'),
+    };
+    out.urls = { relResults, stepCases };
+    w.close();
+  }
+
+  // 3. Compare & List layouts (controls, dropped fold, restore POST)
+  {
+    const dom = new JSDOM('<!doctype html><body>' + tplRaw + '</body>', {
+      url: 'http://localhost/app',
+      runScripts: 'outside-only',
+    });
+    const w = dom.window;
+    w.chfBase = '';
+    const calls = [];
+    const cmpFull = clone(fixture.views.compare);
+    cmpFull.commit = 'buy';
+    cmpFull.can = { react: true, keep: true, find_more: true, copy: false, combine: false, commit: true };
+    cmpFull.search = clone(fixture.search_samples.room);
+    cmpFull.options[0].poll = { like: ['Avery', 'Sam'], drop: [] };
+    cmpFull.options[0].mine = 'like';
+    cmpFull.options[2].poll = { like: [], drop: ['Sam'] };
+    cmpFull.options[2].dropped = true;
+    cmpFull.dropped_count = 1;
+
+    const cmpBought = clone(cmpFull);
+    cmpBought.purchase = { option_id: 'o1', by_name: 'Sam', at: 1795007200 };
+
+    const cmpNoCan = clone(cmpFull);
+    for (const k of Object.keys(cmpNoCan.can)) cmpNoCan.can[k] = false;
+
+    const listBuy = clone(fixture.views.list);
+    listBuy.commit = 'buy';
+    listBuy.can.commit = true;
+    listBuy.purchase = null;
+
+    const listNoCan = clone(listBuy);
+    for (const k of Object.keys(listNoCan.can)) listNoCan.can[k] = false;
+
+    let servedCompare = clone(cmpFull);
+    w.fetch = async (url, init) => {
+      const method = (init && init.method) || 'GET';
+      const body = init && init.body ? JSON.parse(init.body) : null;
+      calls.push({ method, url: String(url), body });
+      if (method === 'POST' && String(url).endsWith('/restore')) {
+        const next = clone(servedCompare);
+        next.version += 1;
+        next.options[2].dropped = false;
+        next.options[2].poll.drop = [];
+        next.dropped_count = 0;
+        servedCompare = next;
+        return { ok: true, status: 200, json: async () => ({ status: 'success', board: clone(next) }) };
+      }
+      return { ok: true, status: 200, json: async () => clone(servedCompare) };
+    };
+    new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(dom.getInternalVMContext());
+
+    function snap(html) {
+      const d = w.document.createElement('div');
+      d.innerHTML = html;
+      return {
+        colOptionIds: Array.from(d.querySelectorAll('table thead th[data-option-id]')).map(x => x.getAttribute('data-option-id')),
+        groupOptionIds: Array.from(d.querySelectorAll('.chf-board-list-group[data-option-id]')).map(x => x.getAttribute('data-option-id')),
+        polls: Array.from(d.querySelectorAll('[data-board-poll]')).map(x => x.textContent.trim()),
+        reacts: d.querySelectorAll('[data-board-react]').length,
+        keeps: d.querySelectorAll('[data-board-keep]').length,
+        moreLikes: d.querySelectorAll('[data-board-more-like]').length,
+        buys: Array.from(d.querySelectorAll('[data-board-buy]')).map(x => ({ oid: x.getAttribute('data-option-id'), text: x.textContent.trim() })),
+        bought: Array.from(d.querySelectorAll('[data-board-bought]')).map(x => x.textContent.trim()),
+        droppedSummary: d.querySelector('[data-board-dropped-fold] summary') ? d.querySelector('[data-board-dropped-fold] summary').textContent.trim() : null,
+        restores: Array.from(d.querySelectorAll('[data-board-restore]')).map(x => x.getAttribute('data-option-id')),
+      };
+    }
+
+    await w.openBoardSheet(cmpFull.project_id, cmpFull.id);
+    const callsBeforeRestore = calls.length;
+    w.document.querySelector('[data-board-restore]').click();
+    await flush(40);
+    const restoreCalls = calls.slice(callsBeforeRestore);
+    const colsAfterRestore = Array.from(w.document.querySelectorAll('table thead th[data-option-id]')).map(x => x.getAttribute('data-option-id'));
+
+    out.layouts = {
+      cmpFull: snap(w.boardSheetHtml(cmpFull)),
+      cmpBought: snap(w.boardSheetHtml(cmpBought)),
+      cmpNoCan: snap(w.boardSheetHtml(cmpNoCan)),
+      listBuy: snap(w.boardSheetHtml(listBuy)),
+      listNoCan: snap(w.boardSheetHtml(listNoCan)),
+      restoreCalls,
+      colsAfterRestore,
+    };
+    w.close();
+  }
+
+  // 4. Write lock ownership: pending write A from closed sheet cannot unlock write B in reopened sheet
+  {
+    const dom = new JSDOM('<!doctype html><body>' + tplRaw + '</body>', {
+      url: 'http://localhost/app',
+      runScripts: 'outside-only',
+    });
+    const w = dom.window;
+    w.chfBase = '';
+    const v = clone(fixture.views.options);
+    let resolveA, resolveB;
+    const postCalls = [];
+    w.fetch = (url, init) => {
+      const method = (init && init.method) || 'GET';
+      if (method === 'GET') {
+        return Promise.resolve({ ok: true, status: 200, json: async () => clone(v) });
+      }
+      const idx = postCalls.length;
+      postCalls.push({ url: String(url), body: JSON.parse(init.body) });
+      if (idx === 0) {
+        return new Promise(r => { resolveA = () => r({ ok: true, status: 200, json: async () => ({ status: 'success', board: clone(v) }) }); });
+      }
+      if (idx === 1) {
+        return new Promise(r => { resolveB = () => r({ ok: true, status: 200, json: async () => ({ status: 'success', board: clone(v) }) }); });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ status: 'success', board: clone(v) }) });
+    };
+    new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(dom.getInternalVMContext());
+
+    await w.openBoardSheet(v.project_id, v.id);
+    // Start write A
+    w.document.querySelector('[data-board-screen="0"] [data-board-react="like"]').click();
+    await flush(10);
+    // Close and reopen sheet while A is still pending
+    w.closeBoardSheet();
+    await w.openBoardSheet(v.project_id, v.id);
+    // Start write B
+    w.document.querySelector('[data-board-screen="0"] [data-board-react="like"]').click();
+    await flush(10);
+    // Finish A while B is still in flight
+    resolveA();
+    await flush(25);
+    // Tap during B -> must send nothing
+    w.document.querySelector('[data-board-screen="0"] [data-board-react="like"]').click();
+    await flush(15);
+    const postsDuringB = postCalls.length;
+    // Finish B -> next tap must succeed
+    resolveB();
+    await flush(25);
+    w.document.querySelector('[data-board-screen="0"] [data-board-react="like"]').click();
+    await flush(20);
+    const postsAfterB = postCalls.length;
+    out.writeLock = { postsDuringB, postsAfterB };
+    w.close();
+  }
+
+  // 5. Fix round 3: State-driven history model (no flags, no nav in popstate, Argyle overlap)
+  {
+    const runStateSeq = async (fn) => {
+      const dom = new JSDOM('<!doctype html><body>' + tplRaw + '</body>', {
+        url: 'http://localhost/app',
+        runScripts: 'outside-only',
+      });
+      const w = dom.window;
+      w.chfBase = '';
+      w.selectedMemberId = 'demo';
+      w.apiBase = '/';
+      w.history.replaceState({ marker: 'home' }, '');
+      const v = clone(fixture.views.options);
+      w.fetch = async (url) => {
+        if (String(url).endsWith('/channels/dm')) {
+          return { ok: true, status: 200, json: async () => ({ id: 'dm-demo' }) };
+        }
+        return { ok: true, status: 200, json: async () => clone(v) };
+      };
+      const vmc = dom.getInternalVMContext();
+      new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(vmc);
+      new vm.Script(argyleSrc, { filename: 'pwa_argyle.js' }).runInContext(vmc);
+      let inPop = false;
+      const popNavCalls = [];
+      const realBack = w.history.back.bind(w.history);
+      const realGo = w.history.go.bind(w.history);
+      const realPush = w.history.pushState.bind(w.history);
+      w.history.back = () => { if (inPop) popNavCalls.push('back'); return realBack(); };
+      w.history.go = (d) => { if (inPop) popNavCalls.push('go:' + d); return realGo(d); };
+      w.history.pushState = (s, t, u) => { if (inPop) popNavCalls.push('pushState'); return realPush(s, t, u); };
+      w.addEventListener('popstate', () => { inPop = true; }, true);
+      w.addEventListener('popstate', () => { inPop = false; }, false);
+      const snap = () => {
+        const meta = vm.runInContext(
+          '({boardToken:_boardBoardToken, photoToken:_boardPhotoToken, hasFlags:(typeof _boardSheetClosing!=="undefined"||typeof _boardViewerClosing!=="undefined"||typeof _boardSheetPendingBack!=="undefined")})',
+          vmc
+        );
+        const st = w.history.state;
+        const sheetOpen = !w.document.querySelector('[data-board-sheet]').hidden;
+        const viewerOpen = !!w.document.querySelector('[data-board-viewer]');
+        const argyleOpen = !!(w.PwaArgyle && w.PwaArgyle.isOpen());
+        const stateHasLiveBoard = !!(st && meta.boardToken
+          && (st.pwaOverlay === 'board' || st.pwaOverlay === 'board-photo')
+          && st.boardToken === meta.boardToken);
+        const stateHasLivePhoto = !!(st && meta.boardToken && meta.photoToken
+          && st.pwaOverlay === 'board-photo'
+          && st.boardToken === meta.boardToken
+          && st.photoToken === meta.photoToken);
+        return {
+          state: st,
+          length: w.history.length,
+          sheetOpen,
+          viewerOpen,
+          argyleOpen,
+          hasFlags: meta.hasFlags,
+          popNavCalls: popNavCalls.slice(),
+          noVisWithoutState: (!sheetOpen || stateHasLiveBoard) && (!viewerOpen || stateHasLivePhoto),
+          noHiddenWithLiveEntry: (sheetOpen || !stateHasLiveBoard) && (viewerOpen || !stateHasLivePhoto),
+        };
+      };
+      const openAll = async (photo) => {
+        await w.openBoardSheet(v.project_id, v.id);
+        if (photo) w.document.querySelector('[data-board-screen="0"] [data-board-photo-open]').click();
+      };
+      const extra = await fn({ w, v, openAll, snap });
+      await flush(80);
+      const res = Object.assign({ final: snap() }, extra || {});
+      w.close();
+      return res;
+    };
+
+    out.stateModel = {
+      viewerBack: await runStateSeq(async ({ w, openAll }) => {
+        await openAll(true);
+        w.history.back();
+      }),
+      sheetBack: await runStateSeq(async ({ w, openAll }) => {
+        await openAll(false);
+        w.history.back();
+      }),
+      threeCycles: await runStateSeq(async ({ w, openAll }) => {
+        await openAll(false);
+        const hero = () => w.document.querySelector('[data-board-screen="0"] [data-board-photo-open]');
+        hero().click();
+        await flush(15);
+        const lenAfterFirst = w.history.length;
+        w.document.querySelector('[data-board-viewer-close]').click();
+        await flush(40);
+        for (let i = 0; i < 3; i++) {
+          hero().click();
+          await flush(15);
+          w.document.querySelector('[data-board-viewer-close]').click();
+          await flush(40);
+        }
+        const lenAfterCycles = w.history.length;
+        w.history.back();
+        return { lenAfterFirst, lenAfterCycles };
+      }),
+      closePhotoThenSheet: await runStateSeq(async ({ w, openAll }) => {
+        await openAll(true);
+        w.document.querySelector('[data-board-viewer-close]').click();
+        w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      }),
+      argyleDuringPendingDismiss: await runStateSeq(async ({ w, openAll, snap }) => {
+        await openAll(true);
+        w.closeBoardPhotoViewer();
+        w.closeBoardSheet();
+        await w.PwaArgyle.open();
+        await flush(50);
+        const beforeDismiss = snap();
+        w.document.querySelector('.pwa-argyle-dismiss').click();
+        return { beforeDismiss };
+      }),
+      goMinus3FromArgyle: await runStateSeq(async ({ w, openAll }) => {
+        w.history.replaceState({ marker: 'prior' }, '');
+        w.history.pushState({ marker: 'home' }, '');
+        await openAll(true);
+        w.closeBoardPhotoViewer();
+        w.closeBoardSheet();
+        await w.PwaArgyle.open();
+        await flush(50);
+        w.history.go(-3);
+      }),
+      reopenSheetPhotoThenTwoBacks: await runStateSeq(async ({ w, openAll, snap }) => {
+        await openAll(true);
+        w.closeBoardSheet();
+        await openAll(true);
+        await flush(50);
+        const beforeBacks = snap();
+        w.history.back();
+        await flush(50);
+        const afterFirstBack = snap();
+        w.history.back();
+        return { beforeBacks, afterFirstBack };
+      }),
+      argyleOverViewerBoardClose: await runStateSeq(async ({ w, openAll }) => {
+        await openAll(true);
+        await w.PwaArgyle.open();
+        w.closeBoardSheet();
+      }),
+    };
+  }
+
+  // 6. Focus trap inside photo viewer (Tab, Shift+Tab) and focus restore on Escape
+  {
+    const dom = new JSDOM('<!doctype html><body>' + tplRaw + '</body>', {
+      url: 'http://localhost/app',
+      runScripts: 'outside-only',
+    });
+    const w = dom.window;
+    w.chfBase = '';
+    const v = clone(fixture.views.options);
+    w.fetch = async () => ({ ok: true, status: 200, json: async () => clone(v) });
+    new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(dom.getInternalVMContext());
+
+    await w.openBoardSheet(v.project_id, v.id);
+    const openerHero = w.document.querySelector('[data-board-screen="0"] [data-board-photo-open]');
+    openerHero.focus();
+    openerHero.click();
+    await flush(20);
+    const viewer = w.document.querySelector('[data-board-viewer]');
+    const focusables = Array.from(viewer.querySelectorAll('a[href], button:not([disabled])'));
+    const initialInViewer = viewer.contains(w.document.activeElement);
+    // Tab from last -> wraps to first inside viewer
+    focusables[focusables.length - 1].focus();
+    const tabEv = new w.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    w.document.dispatchEvent(tabEv);
+    const tabWrappedToFirst = w.document.activeElement === focusables[0] && tabEv.defaultPrevented;
+    // Shift+Tab from first -> wraps to last inside viewer
+    focusables[0].focus();
+    const shiftTabEv = new w.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+    w.document.dispatchEvent(shiftTabEv);
+    const shiftTabWrappedToLast = w.document.activeElement === focusables[focusables.length - 1] && shiftTabEv.defaultPrevented;
+    // Tab while on first element -> stays inside viewer (does not jump to board menu)
+    focusables[0].focus();
+    const tabMidEv = new w.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    w.document.dispatchEvent(tabMidEv);
+    const midFocus = w.document.activeElement;
+    const midInViewer = viewer.contains(midFocus);
+    // Escape closes viewer and restores focus to originating hero button
+    const pEsc = nextPop(w);
+    w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await pEsc;
+    await flush(30);
+    out.viewerFocus = {
+      focusableCount: focusables.length,
+      initialInViewer,
+      tabWrappedToFirst,
+      shiftTabWrappedToLast,
+      midInViewer,
+      viewerClosed: !w.document.querySelector('[data-board-viewer]'),
+      sheetStillOpen: !w.document.querySelector('[data-board-sheet]').hidden,
+      focusRestoredToHero: w.document.activeElement === openerHero,
+    };
+    w.close();
+  }
+
+  // 7. Fix round 2: Focus restoration after Keep redraw (Escape, Back, and hero-gone fallback)
+  {
+    const runRedrawCase = async (dismissMode) => {
+      const dom = new JSDOM('<!doctype html><body>' + tplRaw + '</body>', {
+        url: 'http://localhost/app',
+        runScripts: 'outside-only',
+      });
+      const w = dom.window;
+      w.chfBase = '';
+      w.history.replaceState({ marker: 'home' }, '');
+      const stateView = clone(fixture.views.options);
+      w.fetch = async (url, init) => {
+        const method = (init && init.method) || 'GET';
+        if (method === 'POST' && String(url).endsWith('/keep')) {
+          const body = JSON.parse(init.body);
+          const item = stateView.options.flatMap(o => o.items).find(i => i.id === body.item_id);
+          if (item && body.keep) stateView.keeps[item.slot_id] = item.id;
+          else if (item) delete stateView.keeps[item.slot_id];
+          stateView.version += 1;
+          if (dismissMode === 'gone') {
+            for (const it of stateView.options[0].items) it.image = null;
+          }
+          return { ok: true, status: 200, json: async () => ({ status: 'success', board: clone(stateView) }) };
+        }
+        return { ok: true, status: 200, json: async () => clone(stateView) };
+      };
+      new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(dom.getInternalVMContext());
+      await w.openBoardSheet(stateView.project_id, stateView.id);
+      const origHero = w.document.querySelector('[data-board-screen="0"] [data-board-photo-open]');
+      origHero.focus();
+      origHero.click();
+      await flush(15);
+      w.document.querySelector('[data-board-viewer] [data-board-keep]').click();
+      await flush(35);
+      const replacementHero = w.document.querySelector('[data-board-screen="0"] [data-board-photo-open]');
+      if (dismissMode === 'back') {
+        const pb = nextPop(w);
+        w.history.back();
+        await pb;
+        await flush(30);
+      } else {
+        const pe = nextPop(w);
+        w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await pe;
+        await flush(30);
+      }
+      const active = w.document.activeElement;
+      const panel = w.document.querySelector('[data-board-panel]');
+      const res = {
+        originalConnected: origHero.isConnected,
+        replacementConnected: !!(replacementHero && replacementHero.isConnected),
+        activeTag: active ? active.tagName : null,
+        activeConnected: !!(active && active.isConnected),
+        activeInsidePanel: !!(active && panel && (active === panel || panel.contains(active))),
+        focusOnReplacementHero: !!(replacementHero && active === replacementHero),
+        viewerClosed: !w.document.querySelector('[data-board-viewer]'),
+        sheetOpen: !w.document.querySelector('[data-board-sheet]').hidden,
+      };
+      w.close();
+      return res;
+    };
+    out.focusAfterRedraw = {
+      escape: await runRedrawCase('escape'),
+      back: await runRedrawCase('back'),
+      gone: await runRedrawCase('gone'),
+    };
+  }
+
+  // 8. Fix round 2: Rapid double dismissal vs normal double dismissal
+  {
+    const runDoubleDismiss = async (rapid) => {
+      const dom = new JSDOM('<!doctype html><body>' + tplRaw + '</body>', {
+        url: 'http://localhost/app',
+        runScripts: 'outside-only',
+      });
+      const w = dom.window;
+      w.chfBase = '';
+      w.history.replaceState({ marker: 'home' }, '');
+      const lenHome = w.history.length;
+      const v = clone(fixture.views.options);
+      w.fetch = async () => ({ ok: true, status: 200, json: async () => clone(v) });
+      new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(dom.getInternalVMContext());
+
+      await w.openBoardSheet(v.project_id, v.id);
+      w.document.querySelector('[data-board-screen="0"] [data-board-photo-open]').click();
+      await flush(15);
+
+      if (rapid) {
+        w.document.querySelector('[data-board-viewer-close]').click();
+        w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await flush(80);
+      } else {
+        const p1 = nextPop(w);
+        w.document.querySelector('[data-board-viewer-close]').click();
+        await p1;
+        await flush(25);
+        const p2 = nextPop(w);
+        w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await p2;
+        await flush(25);
+      }
+      const stateAfter = w.history.state;
+      const lenAfter = w.history.length;
+      const sheetClosed = w.document.querySelector('[data-board-sheet]').hidden;
+      const viewerClosed = !w.document.querySelector('[data-board-viewer]');
+
+      // Reopening sheet from home should sit cleanly at home + 1, and one Back returns home
+      await w.openBoardSheet(v.project_id, v.id);
+      const lenAfterReopen = w.history.length;
+      const pBack = nextPop(w);
+      w.history.back();
+      await pBack;
+      await flush(30);
+      const stateAfterReopenBack = w.history.state;
+      const closedAfterReopenBack = w.document.querySelector('[data-board-sheet]').hidden;
+      w.close();
+      return {
+        lenHome,
+        stateAfter,
+        lenAfter,
+        sheetClosed,
+        viewerClosed,
+        lenAfterReopen,
+        stateAfterReopenBack,
+        closedAfterReopenBack,
+      };
+    };
+    out.doubleDismiss = {
+      rapid: await runDoubleDismiss(true),
+      normal: await runDoubleDismiss(false),
+    };
+  }
+
+  console.log(JSON.stringify(out));
+}
+
+runAll().catch(e => { console.error(e && e.stack || e); process.exit(1); });
+"""
+
+_FIX_R1_CACHE = {}
+
+
+def _run_fix_r1():
+    if 'v' in _FIX_R1_CACHE:
+        return _FIX_R1_CACHE['v']
+    node = shutil.which('node')
+    if not node:
+        _FIX_R1_CACHE['v'] = None
+        return None
+    script = os.path.join(SCRATCH, 'fix_r1_runtime.js')
+    with open(script, 'w', encoding='utf-8') as f:
+        f.write(FIX_R1_HARNESS)
+    proc = subprocess.run([
+        node, script,
+        os.path.join(TEMPLATES, 'components', 'board_sheet.html'),
+        os.path.join(STATIC, 'board_sheet.js'),
+        os.path.join(TEMPLATES, 'components', 'control_center.html'),
+        os.path.join(TEMPLATES, 'app.html'),
+        os.path.join(TEMPLATES, 'components', 'projects_page.html'),
+        FIXTURE_V3_PATH,
+        os.path.join(STATIC, 'pwa_argyle.js'),
+    ], capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=SCRATCH, timeout=60)
+    check(proc.returncode == 0, f"fix_r1 harness failed:\n{proc.stderr[-1500:]}")
+    _FIX_R1_CACHE['v'] = json.loads(proc.stdout.strip().splitlines()[-1])
+    return _FIX_R1_CACHE['v']
+
+
+def scenario_fix_r1_combine_confirm_real_helpers():
+    got = _run_fix_r1()
+    if got is None:
+        return
+    hostile = '<img src=x onerror="window.pwned=1"> **bold** O\'Neil'
+    adm = got['adminConfirm']
+    check(adm['childElements'] == 0 and not adm['pwned'], f"admin promptConfirm created HTML elements: {adm}")
+    check(hostile in adm['text'] and '<b>Source</b>' in adm['text'],
+          f"admin promptConfirm must show literal hostile titles: {adm}")
+    ph = got['phoneConfirm']
+    check(ph['imgs'] == 0 and ph['bolds'] == 0 and not ph['pwned'], f"phone promptConfirm created HTML elements: {ph}")
+    check(hostile in ph['text'] and '<b>Source</b>' in ph['text'],
+          f"phone promptConfirm must show literal hostile titles: {ph}")
+
+
+def scenario_fix_r1_relative_and_step_urls():
+    got = _run_fix_r1()
+    if got is None:
+        return
+    rel = got['urls']['relResults']
+    for bad in ('java\nscript:alert(1)', '/\\\\evil.test/x', '/\\evil.test/x', '//evil.test', 'javascript:alert(1)'):
+        check(rel[bad]['href'] is None and 'Missions are turned off.' in rel[bad]['text'],
+              f"hostile search.link {bad!r} must render plain text with no href: {rel[bad]}")
+    good = rel['work?tab=projects#missions-settings']
+    check(good['href'] == 'work?tab=projects#missions-settings', f"valid relative search.link missing href: {good}")
+    st = got['urls']['stepCases']
+    check(st['goodHttps'] == 'https://demo.invalid/item/1', f"valid https step link rejected: {st}")
+    for k in ('badHttp', 'badJs', 'badNewline', 'badBackslash', 'badRelative'):
+        check(st[k] == '', f"step link {k} must be rejected: {st[k]!r}")
+
+
+def scenario_fix_r1_compare_and_list_controls():
+    got = _run_fix_r1()
+    if got is None:
+        return
+    lay = got['layouts']
+    cf = lay['cmpFull']
+    check(cf['colOptionIds'] == ['o1', 'o2'], f"dropped compare option o3 must leave table: {cf['colOptionIds']}")
+    check(cf['polls'] == [f'{C.POLL_MARK} Avery{C.SEPARATOR}{C.POLL_MARK} Sam'], f"compare poll line: {cf['polls']}")
+    check(cf['reacts'] == 4, f"2 active compare columns x 2 react buttons = 4: {cf['reacts']}")
+    check(cf['moreLikes'] == 2, f"2 active compare columns get More like this: {cf['moreLikes']}")
+    check(cf['buys'] == [{'oid': 'o1', 'text': C.BUY_ONE}, {'oid': 'o2', 'text': C.BUY_ONE}], f"compare Buy this: {cf['buys']}")
+    check(cf['droppedSummary'] == C.DROPPED_FOLD.format(n=1) and cf['restores'] == ['o3'], f"compare dropped fold: {cf}")
+    cb = lay['cmpBought']
+    check(cb['buys'] == [] and len(cb['bought']) == 1 and C.BOUGHT_LABEL in cb['bought'][0], f"compare bought state: {cb}")
+    cn = lay['cmpNoCan']
+    check(cn['reacts'] == 0 and cn['keeps'] == 0 and cn['moreLikes'] == 0 and cn['buys'] == [] and cn['restores'] == [],
+          f"compare with can all false must draw no controls: {cn}")
+    check(len(lay['restoreCalls']) == 1 and lay['restoreCalls'][0]['url'].endswith('/restore')
+          and lay['restoreCalls'][0]['body'] == {'option_id': 'o3', 'version': 2},
+          f"compare Bring back must POST restore: {lay['restoreCalls']}")
+    check(lay['colsAfterRestore'] == ['o1', 'o2', 'o3'], f"compare restore brings column back: {lay['colsAfterRestore']}")
+    lb = lay['listBuy']
+    check(lb['groupOptionIds'] == ['o1'], f"list group preserves data-option-id: {lb['groupOptionIds']}")
+    check(lb['reacts'] == 0 and lb['polls'] == [] and lb['moreLikes'] == 0 and lb['droppedSummary'] is None,
+          f"list layout gets no poll, Drop or More like this: {lb}")
+    check(lb['keeps'] == 3, f"list layout keeps per-item Keep toggles: {lb['keeps']}")
+    check(lb['buys'] == [{'oid': 'o1', 'text': C.BUY_ONE}], f"list layout Buy this: {lb['buys']}")
+    ln = lay['listNoCan']
+    check(ln['keeps'] == 0 and ln['buys'] == [], f"list with can all false draws no controls: {ln}")
+
+
+def scenario_fix_r1_write_lock_ownership():
+    got = _run_fix_r1()
+    if got is None:
+        return
+    wl = got['writeLock']
+    check(wl['postsDuringB'] == 2, f"finishing obsolete write A must not unlock write B (got {wl['postsDuringB']} posts)")
+    check(wl['postsAfterB'] == 3, f"finishing write B must release lock for write C (got {wl['postsAfterB']} posts)")
+
+
+def scenario_fix_r3_state_model_history_and_argyle():
+    got = _run_fix_r1()
+    if got is None:
+        return
+    sm = got['stateModel']
+    for name, seq in sm.items():
+        fin = seq['final']
+        check(fin['hasFlags'] is False, f"{name}: closing/pending flags must be removed: {fin}")
+        check(fin['popNavCalls'] == [], f"{name}: popstate must never call back/go/pushState: {fin}")
+        check(fin['noVisWithoutState'] is True and fin['noHiddenWithLiveEntry'] is True,
+              f"{name}: screen must match history.state with no stranded overlay: {fin}")
+
+    vb = sm['viewerBack']['final']
+    check(vb['sheetOpen'] is True and vb['viewerOpen'] is False
+          and vb['state'] and vb['state'].get('pwaOverlay') == 'board',
+          f"Back on viewer closes viewer and leaves sheet open on board state: {vb}")
+
+    sb = sm['sheetBack']['final']
+    check(sb['sheetOpen'] is False and sb['viewerOpen'] is False
+          and sb['state'] == {'marker': 'home'},
+          f"Back on sheet closes sheet cleanly to home: {sb}")
+
+    tc = sm['threeCycles']
+    check(tc['lenAfterCycles'] == tc['lenAfterFirst'],
+          f"three open/close cycles must not grow history length: {tc}")
+    check(tc['final']['sheetOpen'] is False and tc['final']['state'] == {'marker': 'home'},
+          f"Back after cycles closes sheet cleanly to home: {tc}")
+
+    cp = sm['closePhotoThenSheet']['final']
+    check(cp['sheetOpen'] is False and cp['viewerOpen'] is False and cp['state'] == {'marker': 'home'},
+          f"close photo then immediately Escape sheet must return to home: {cp}")
+
+    ad = sm['argyleDuringPendingDismiss']
+    check(ad['beforeDismiss']['argyleOpen'] is True and ad['beforeDismiss']['sheetOpen'] is False,
+          f"Argyle opened during pending close must stay open with sheet closed: {ad}")
+    check(ad['final']['argyleOpen'] is False and ad['final']['sheetOpen'] is False
+          and ad['final']['viewerOpen'] is False,
+          f"dismissing Argyle after pending close must leave all overlays closed with 0 popstate nav: {ad}")
+
+    g3 = sm['goMinus3FromArgyle']['final']
+    check(g3['state'] == {'marker': 'home'} and g3['sheetOpen'] is False
+          and g3['viewerOpen'] is False and g3['argyleOpen'] is False,
+          f"history.go(-3) from Argyle over photo must stop at home (never navigate to prior): {g3}")
+
+    rp = sm['reopenSheetPhotoThenTwoBacks']
+    check(rp['beforeBacks']['sheetOpen'] is True and rp['beforeBacks']['viewerOpen'] is True
+          and rp['beforeBacks']['state'] and rp['beforeBacks']['state'].get('pwaOverlay') == 'board-photo',
+          f"reopened sheet+photo must sit on live board-photo state: {rp['beforeBacks']}")
+    check(rp['afterFirstBack']['sheetOpen'] is True and rp['afterFirstBack']['viewerOpen'] is False
+          and rp['afterFirstBack']['state'] and rp['afterFirstBack']['state'].get('pwaOverlay') == 'board',
+          f"first Back after reopen must close viewer and land on board state: {rp['afterFirstBack']}")
+    check(rp['final']['sheetOpen'] is False and rp['final']['viewerOpen'] is False,
+          f"second Back after reopen must close sheet cleanly (never stranded): {rp['final']}")
+
+    ao = sm['argyleOverViewerBoardClose']['final']
+    check(ao['argyleOpen'] is True and ao['sheetOpen'] is False and ao['viewerOpen'] is False
+          and ao['state'] == {'pwaOverlay': 'argyle'},
+          f"closing board while Argyle is current must hide board without navigating off Argyle: {ao}")
+
+
+def scenario_fix_r1_viewer_focus_trap_and_restore():
+    got = _run_fix_r1()
+    if got is None:
+        return
+    vf = got['viewerFocus']
+    check(vf['focusableCount'] >= 3, f"viewer should expose close, open-at, keep controls: {vf}")
+    check(vf['initialInViewer'] is True, f"opening viewer must focus inside viewer: {vf}")
+    check(vf['tabWrappedToFirst'] is True, f"Tab at end of viewer must wrap to first viewer control: {vf}")
+    check(vf['shiftTabWrappedToLast'] is True, f"Shift+Tab at start of viewer must wrap to last viewer control: {vf}")
+    check(vf['midInViewer'] is True, f"Tab inside viewer must stay inside viewer: {vf}")
+    check(vf['viewerClosed'] is True and vf['sheetStillOpen'] is True and vf['focusRestoredToHero'] is True,
+          f"Escape must close viewer and restore focus to hero button: {vf}")
+
+
+def scenario_fix_r2_focus_restore_after_redraw():
+    got = _run_fix_r1()
+    if got is None:
+        return
+    fr = got['focusAfterRedraw']
+    for mode in ('escape', 'back'):
+        c = fr[mode]
+        check(c['originalConnected'] is False and c['replacementConnected'] is True,
+              f"{mode}: Keep redraw must replace the original hero node: {c}")
+        check(c['viewerClosed'] is True and c['sheetOpen'] is True,
+              f"{mode}: viewer must close and sheet stay open: {c}")
+        check(c['focusOnReplacementHero'] is True and c['activeTag'] != 'BODY',
+              f"{mode}: focus must restore to live replacement hero after Keep redraw: {c}")
+    gone = fr['gone']
+    check(gone['viewerClosed'] is True and gone['sheetOpen'] is True,
+          f"gone: viewer must close when photos disappear on redraw: {gone}")
+    check(gone['activeConnected'] is True and gone['activeInsidePanel'] is True and gone['activeTag'] != 'BODY',
+          f"gone: focus must fall back to a connected element inside panel, never BODY: {gone}")
+
+
+def scenario_fix_r2_rapid_double_dismissal():
+    got = _run_fix_r1()
+    if got is None:
+        return
+    dd = got['doubleDismiss']
+    for label in ('rapid', 'normal'):
+        c = dd[label]
+        check(c['sheetClosed'] is True and c['viewerClosed'] is True,
+              f"{label}: both viewer and sheet must be closed: {c}")
+        check(c['stateAfter'] == {'marker': 'home'},
+              f"{label}: history.state must return to pre-sheet home state: {c}")
+        check(c['lenAfterReopen'] == c['lenHome'] + 1,
+              f"{label}: reopening sheet from home must sit at home + 1: {c}")
+        check(c['closedAfterReopenBack'] is True and c['stateAfterReopenBack'] == {'marker': 'home'},
+              f"{label}: Back after reopen must close sheet cleanly to home: {c}")
+    check(dd['rapid']['lenAfter'] == dd['normal']['lenAfter'],
+          f"rapid double dismissal must match normal history length: {dd}")
+
+
 SCENARIOS = [
     scenario_card_renders,
     scenario_card_hostile_strings,
@@ -1858,7 +3687,7 @@ SCENARIOS = [
     scenario_fix1_focus_trap_restore_and_prompt_escape,
     scenario_fix1_compare_scroll_cue,
     scenario_fix2_stale_board_state_after_reload,
-    scenario_fix2_fast_reopen_survives_late_popstate,
+    scenario_fix2_reopen_reconciles_with_history_state,
     scenario_fix2_hash_navigation_into_running_page,
     scenario_v2_search_tag_and_missing_line,
     scenario_v2_open_page_note_and_placeholder_initial,
@@ -1871,6 +3700,28 @@ SCENARIOS = [
     scenario_v2_copy_matches_contract_constants,
     scenario_v2_img_error_falls_back_to_initial,
     scenario_v2_compare_single_price_row_with_price_fact,
+    scenario_v3_poll_and_reactions,
+    scenario_v3_keep_and_tray,
+    scenario_v3_dropped_fold_and_restore,
+    scenario_v3_find_more_all_six_states,
+    scenario_v3_menu_copy_combine_and_copied_from,
+    scenario_v3_buy_and_chosen_state,
+    scenario_v3_hostile_strings_escaped,
+    scenario_no_control_without_can,
+    scenario_v3_copy_matches_contract_constants,
+    scenario_v3_cards_and_step_link,
+    scenario_409_rerenders_and_alerts,
+    scenario_footer_sandbox_and_base_target,
+    scenario_hero_tiles_carry_item_ids,
+    scenario_photo_viewer_html_and_open_at_link,
+    scenario_fix_r1_combine_confirm_real_helpers,
+    scenario_fix_r1_relative_and_step_urls,
+    scenario_fix_r1_compare_and_list_controls,
+    scenario_fix_r1_write_lock_ownership,
+    scenario_fix_r3_state_model_history_and_argyle,
+    scenario_fix_r1_viewer_focus_trap_and_restore,
+    scenario_fix_r2_focus_restore_after_redraw,
+    scenario_fix_r2_rapid_double_dismissal,
 ]
 
 if __name__ == '__main__':
