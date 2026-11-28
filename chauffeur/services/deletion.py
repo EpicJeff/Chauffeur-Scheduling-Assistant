@@ -461,8 +461,11 @@ def _cleanup(row):
     for pid in ids['project']:
         boards.delete_for_project(pid)
     keep_lookups = boards.surviving_lookup_ids()
+    keep_find_mids = boards.surviving_find_mission_ids()
     for mid in ids['mission']:
         page_lookup.delete_for_mission(mid, keep_lookups)
+    storage.finds_table.remove(lambda f: f.get('mission_id') in ids['mission']
+                              and f.get('mission_id') not in keep_find_mids)
     data_dir = os.path.dirname(storage.DB_PATH)
     for mid in ids['mission']:
         _remove_folder(os.path.join(data_dir, 'browse', mid))

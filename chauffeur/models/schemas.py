@@ -1622,6 +1622,8 @@ class Settings(BaseModel):
     model_pool_gemma: Optional[str] = ''
     # Page look-ups one mission may use for a presentation board.
     mission_cap_lookups: Optional[int] = 30
+    mission_cap_finds: Optional[int] = 6
+    find_check_seconds: Optional[int] = 90
     # Missions that may be launched per day.
     mission_cap_launch: Optional[int] = 3
     # LLM calls one mission may spend before it must stop.

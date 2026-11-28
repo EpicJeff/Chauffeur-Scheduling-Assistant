@@ -133,7 +133,57 @@ def scenario_gemini_3_7_flash_is_retired():
             check(gone not in models, f"{gone} still in the {pool} pool")
 
 
-SCENARIOS = [scenario_a_missions_research_bills_the_paid_key, scenario_paid_research_ignores_the_free_keys_cooldowns,
+def scenario_concurrent_call_accounting_holds_lock_and_is_exact():
+    import concurrent.futures
+    from unittest.mock import patch
+    _reset()
+    original = storage.get_app_state
+    def read(key):
+        check(storage.db_lock._is_owned(), 'day-counter read must hold db_lock through write')
+        return original(key)
+    with patch.object(storage, 'get_app_state', side_effect=read):
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            outcomes = list(pool.map(lambda _: missions._bump_call('pro', 1000), range(80)))
+    check(all(outcomes) and original(f'mission_calls:{date.today().isoformat()}') == {'pro': 80}, outcomes)
+    # Public finish_browse holds an outer lock already. Exercise the local
+    # writer without that caller lock to prove its own read/write invariant.
+    def mixed(kind):
+        if kind == 'browse':
+            missions._finish_browse_locked('accounting-probe', 'browse-step', {'turns': 3})
+            return True
+        return missions._bump_call(kind, None if kind == 'flash' else 1000)
+    with patch.object(storage, 'get_app_state', side_effect=read), \
+         patch.object(storage, 'get_mission', return_value={'id': 'accounting-probe', 'paused_by_project': True}), \
+         patch.object(storage, 'get_mission_steps', return_value=[]), patch.object(storage, 'update_mission_step'):
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            outcomes = list(pool.map(mixed, ['browse', 'pro', 'flash'] * 40))
+    check(all(outcomes) and original(f'mission_calls:{date.today().isoformat()}') ==
+          {'pro': 120, 'flash': 40, 'browse_turns': 120}, 'mixed local writers must preserve every kind')
+    check(missions._bump_call('launch', 1) and not missions._bump_call('launch', 1), 'launch cap preserved')
+
+
+def scenario_generic_flash_calls_count_without_spending_pro_allowance():
+    from unittest.mock import patch
+    from services import page_facts, budget_guard
+    _reset({**PAID, 'mission_cap_pro_calls': 1})
+    missions._bump_call('pro', 1)
+    calls = []
+    def actual_call(req, timeout):
+        calls.append((req.full_url, timeout))
+        return io.BytesIO(json.dumps({'candidates': [{'content': {'parts': [{'text': '{}'}]}}]}).encode())
+    with patch.object(llm_budget, 'urlopen', side_effect=actual_call):
+        with budget_guard.guard():
+            for _ in range(4): page_facts.default_call('system', 'prompt')
+    check(len(calls) == 4 and storage.get_app_state(f'mission_calls:{date.today().isoformat()}') == {'pro': 1, 'flash': 4}, calls)
+    with budget_guard.guard():
+        try: budget_guard.charge()
+        except budget_guard.BudgetExhausted: pass
+        else: raise AssertionError('pro cap bypass escaped its scope')
+
+
+SCENARIOS = [scenario_concurrent_call_accounting_holds_lock_and_is_exact,
+             scenario_generic_flash_calls_count_without_spending_pro_allowance,
+             scenario_a_missions_research_bills_the_paid_key, scenario_paid_research_ignores_the_free_keys_cooldowns,
              scenario_search_errors_are_said_plainly,
              scenario_a_per_minute_429_parks_the_mission_and_retries, scenario_gemini_3_7_flash_is_retired]
 

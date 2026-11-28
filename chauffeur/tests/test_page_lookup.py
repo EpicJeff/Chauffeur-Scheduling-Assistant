@@ -4,10 +4,11 @@ import socket
 import threading
 import time
 import traceback
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from harness import check
-from services import storage, page_lookup as p, net_guard, browse, twin_material_sources as twin
+from services import storage, page_lookup as p, page_facts, net_guard, browse, twin_material_sources as twin
 RENDER_PAGE = browse.render_page
 
 HTML = '''<title>Fallback</title><meta property="og:title" content="Party shoes">
@@ -32,10 +33,11 @@ def public(host, port, **kw):
 
 def _fresh():
     storage.lookups_table.truncate()
+    storage.page_checks_table.truncate()
     storage.get_settings = lambda: {}
 
 WALL_HTML = '<title>Amazon.com</title><p>Click the button below to continue shopping</p><button>Continue shopping</button>'
-BLOCKED_NOTE = 'That store blocks automated readers; try another store.'
+BLOCKED_NOTE = 'That store blocks automated readers.'
 
 
 def scenario_amazon_wall_render_wins():
@@ -99,6 +101,16 @@ def scenario_wall_markers_are_case_insensitive():
         check(p._is_wall(p.extract('<title>Store</title>', 'https://store.test'), 'https://store.test' + path), path)
     check(not p._is_wall(p.extract('<title>Dress</title>', 'https://store.test'),
                          'https://store.test/item?next=captcha'), 'only the URL path marks a wall')
+
+
+def scenario_url_identified_walls_never_render():
+    for path in ('blocked', 'CAPTCHA', 'errors/ValidateCaptcha', 'CookieFailure.do'):
+        with patch.object(p, 'fetch', return_value=('https://shop.test/' + path, 200, b'<title>Store</title>')), \
+             patch.object(browse, 'render_page', side_effect=AssertionError('wall must not render')) as render:
+            try: p.read_page('https://shop.test/item')
+            except ValueError as error: check(str(error) == BLOCKED_NOTE, error)
+            else: raise AssertionError('URL wall read as content')
+            check(not render.called, path)
 
 
 def scenario_wall_with_product_tags_still_renders():
@@ -167,6 +179,14 @@ def scenario_extracts_jsonld_product():
     d = p.extract(HTML, 'https://store.test/item')
     check((d['title'], d['store'], d['image_url'], d['price'], d['currency'], d['available']) ==
           ('Party shoes', 'Test Store', 'https://store.test/shoe.png', 79.0, 'USD', True), d)
+
+def scenario_product_group_supplies_variant_metadata():
+    html = (Path(__file__).parent / 'fixtures/pages/product_variants.html').read_text(encoding='utf-8')
+    data = p.extract(html, 'https://demo.test/heels')
+    check(data['image_url'] == 'https://demo.test/heel.jpg' and data['price'] == 49, data)
+    without_title = html.replace('<title>Demo velvet block heels</title>', '')
+    data = p.extract(without_title, 'https://demo.test/heels')
+    check(data['title'] == 'Demo velvet block heels' and data['image_url'] == 'https://demo.test/heel.jpg', data)
 
 def scenario_meta_tag_price_fallback():
     d = p.extract('<meta property="product:price:amount" content="12.50"><meta property="product:price:currency" content="EUR">', 'https://store.test')
@@ -272,7 +292,7 @@ def scenario_403_challenge_render_is_error():
                 with patch.object(p.requests, 'get', return_value=Response(status)), \
                      patch.object(browse, 'render_page', return_value=('https://store.test/challenge', html)):
                     r = p.look_up_page('https://store.test/item', 'm')
-                check(r == {'status': 'error', 'note': 'The page could not be read.'} and not p.for_mission('m'), (status, title, r))
+                check(r == {'status': 'error', 'note': BLOCKED_NOTE} and not p.for_mission('m'), (status, title, r))
 
 def scenario_200_challenge_render_never_replaces_plain():
     challenge = '<title> Just a moment...</title><meta property="og:image" content="/challenge.png">' + \
@@ -520,6 +540,89 @@ def scenario_price_meta_does_not_need_fallback():
 def scenario_guard_names_dns_rebinding_limit():
     check('rebind' in net_guard.__doc__.lower(),'guard must document DNS rebinding limit')
 
+def scenario_non_product_page_is_readable():
+    _fresh()
+    html = (Path(__file__).parent / 'fixtures/pages/camp_noschema.html').read_text(encoding='utf-8')
+    with patch.object(p.requests, 'get', return_value=Response(body=html)), \
+         patch.object(browse, 'render_page', return_value=None), \
+         patch.object(page_facts, 'default_call', return_value={'ages': {'value': '6 to 11', 'quote': 'We welcome ages 6 to 11.'}}):
+        r = p.look_up_page('https://demo.test/camp', 'm', facts=['ages'])
+    check(r['status'] == 'ok' and r['lookup']['title'] == 'Demo Springfield Summer Camp', r)
+    record = p.get(r['lookup']['lookup'])
+    check(record['checked'] == 'page' and record['facts'][0]['quote'] == 'We welcome ages 6 to 11.', record)
+
+def scenario_lookup_record_has_sources():
+    _fresh()
+    with patch.object(p.requests, 'get', return_value=Response()), \
+         patch.object(page_facts, 'default_call', return_value={}):
+        r = p.look_up_page('https://store.test/item', 'm', facts=['cost', 'sizes'])
+    check(r['status'] == 'ok', r)
+    d = p.get(r['lookup']['lookup'])
+    check(d['origin'] == d['checked'] == 'page' and d['price_source'] == 'page', d)
+    check(d['requested'] == ['price', 'sizes'] and d['missing'] == ['sizes'], d)
+    check(d['facts'][0] == {'key': 'price', 'label': 'Price', 'value': '79',
+          'source': 'page', 'url': 'https://store.test/item'}, d)
+
+def scenario_lookup_control_exceptions_propagate_and_release_checks():
+    from services import budget_guard, deletion
+    html=(Path(__file__).parent/'fixtures/pages/camp_noschema.html').read_text(encoding='utf-8')
+    for control in (budget_guard.BudgetExhausted, deletion.Cancelled):
+        _fresh()
+        with patch.object(p,'read_page',return_value=('https://demo.test/camp',html)), \
+             patch.object(page_facts,'default_call',side_effect=control('probe control')):
+            try: p.look_up_page('https://demo.test/camp','m',facts=['ages'])
+            except control: pass
+            else: raise AssertionError('lookup swallowed '+control.__name__)
+        check(not p.for_mission('m') and not p._check_reservations.get('m'),'no stored record or held reservation')
+
+def scenario_lookup_rejects_malformed_fact_names_before_fetch():
+    for facts in ('ages', ['ages', {}], ['   '], ['!']):
+        _fresh()
+        with patch.object(p,'read_page') as read:
+            result=p.look_up_page('https://demo.test/camp','m',facts=facts)
+        check(result['status']=='error' and 'fact' in result['note'] and not read.called,result)
+        check(not p.for_mission('m') and not p._check_reservations.get('m'),'invalid facts reserve no checks')
+
+def scenario_render_control_exceptions_propagate():
+    from services import budget_guard, deletion
+    for control in (budget_guard.BudgetExhausted, deletion.Cancelled):
+        _fresh()
+        with patch.object(p.requests,'get',return_value=Response(body=WALL_HTML)), \
+             patch.object(browse,'render_page',side_effect=control('probe render')):
+            try: p.look_up_page('https://demo.test/camp','m',facts=['ages'])
+            except control: pass
+            else: raise AssertionError('render swallowed '+control.__name__)
+        check(not p.for_mission('m') and not p._check_reservations.get('m'),'render control releases checks')
+
+def scenario_generic_price_is_duplicated_on_record():
+    _fresh()
+    html = (Path(__file__).parent / 'fixtures/pages/camp_noschema.html').read_text(encoding='utf-8')
+    with patch.object(p.requests, 'get', return_value=Response(body=html)), \
+         patch.object(browse, 'render_page', return_value=None), \
+         patch.object(page_facts, 'default_call', return_value={'price': {'value': '$199', 'quote': 'The price is $199.'}}):
+        r = p.look_up_page('https://demo.test/camp', 'm', facts=['price'])
+    check(r['status'] == 'ok', r)
+    record = p.get(r['lookup']['lookup'])
+    check((record['price'], record['currency'], record['price_source']) == (199.0, 'USD', 'page'), record)
+    check(record['facts'][0]['value'] == '$199' and record['facts'][0]['source'] == 'page', record)
+
+def scenario_walmart_robot_page_is_a_wall():
+    _fresh()
+    html = (Path(__file__).parent / 'fixtures/pages/robot_wall.html').read_text(encoding='utf-8')
+    url = 'https://www.walmart.com/blocked?url=L2lwL3g='
+    with patch.object(p.requests, 'get', return_value=Response(body=html)), \
+         patch.object(browse, 'render_page', return_value=(url, html)):
+        r = p.look_up_page(url, 'm')
+    check(r == {'status': 'error', 'note': BLOCKED_NOTE} and not p.for_mission('m'), r)
+
+def scenario_chromium_not_used_for_text_rich_page():
+    _fresh()
+    html = '<title>Demo camp</title><p>' + ('Springfield camp activities. ' * 120) + '</p>'
+    with patch.object(p.requests, 'get', return_value=Response(body=html)), \
+         patch.object(browse, 'render_page', side_effect=AssertionError('render called')) as render:
+        final, saved = p.read_page('https://demo.test/camp')
+    check(final == 'https://demo.test/camp' and saved == html and not render.called, final)
+
 def scenario_page_deadline_aborts_slow_chunks_and_redirects():
     _fresh(); clock=[0.0]; closed=[]
     class Slow(Response):
@@ -540,6 +643,41 @@ def scenario_page_deadline_aborts_slow_chunks_and_redirects():
     with patch.object(p,'time',SimpleNamespace(monotonic=lambda:clock[0])), patch.object(p.requests,'get',side_effect=redirects):
         r=p.look_up_page('https://store.test/slow','m')
     check(r['status']=='error' and 'long' in r['note'].lower() and len(calls)==2,r)
+
+def scenario_find_expiry_and_staleness_escape_every_render_path():
+    from services import find_options
+    _fresh()
+    failures = []
+    for status in (200, 401, 403, 429):
+        for raw_wall in (True, False):
+            for signal in (find_options._Expired('probe expiry'), find_options._Stale('probe stale')):
+                body = b'<title>Just a moment...</title>' if raw_wall else b'<html></html>'
+                with patch.object(p, 'fetch', return_value=('https://demo.test/item', status, body)), \
+                     patch.object(browse, 'render_page', side_effect=signal):
+                    try: p.read_page('https://demo.test/item')
+                    except type(signal) as actual:
+                        if actual is not signal: failures.append((status, raw_wall, 'changed exception identity'))
+                    except Exception as actual: failures.append((status, raw_wall, type(signal).__name__, repr(actual)))
+                    else: failures.append((status, raw_wall, 'control exception swallowed'))
+    check(not failures, failures)
+    check(not p.for_mission('m') and not storage.page_checks_table.all(), 'control signals cannot store records or cache')
+
+
+def scenario_product_price_overflow_keeps_readable_page_and_photo():
+    _fresh()
+    html = '<title>Demo Camp</title><meta property="og:image" content="/photo.jpg">' + \
+        '<script type="application/ld+json">' + json.dumps({
+            '@type': 'Product', 'name': 'Demo Camp', 'brand': 'Demo', 'startDate': '2026-07-01',
+            'offers': {'price': 10**400, 'priceCurrency': 'USD'}}) + '</script>'
+    with patch.object(p.requests, 'get', return_value=Response(body=html)), \
+         patch.object(browse, 'render_page', side_effect=AssertionError('typed readable page needs no renderer')):
+        result = p.look_up_page('https://demo.test/camp', 'm', facts=['dates', 'brand', 'price'])
+    check(result['status'] == 'ok', result)
+    record = p.get(result['lookup']['lookup'])
+    check(record['checked'] == 'page' and record['check_note'] is None and record['image_url'] == 'https://demo.test/photo.jpg', record)
+    check(record['price'] is None and record['currency'] == 'USD' and record['missing'] == ['price'], record)
+    check({f['key']: f['value'] for f in record['facts']} == {'dates': '2026-07-01', 'brand': 'Demo'}, record)
+
 
 if __name__ == '__main__':
     old = p.requests.get, browse.render_page, net_guard._resolve, twin._resolve

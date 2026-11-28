@@ -8,21 +8,21 @@ class BudgetExhausted(Exception):
 
 
 _guard: ContextVar[object | None] = ContextVar('mission_budget_guard', default=None)
+_kind = ContextVar('mission_call_kind', default='pro')
 
 
 @contextmanager
-def guard():
+def guard(*, kind=None):
     """Activate accounting, reusing an outer guard when nested."""
-    current = _guard.get()
-    if current is not None:
-        yield current
-        return
-    current = object()
+    current = _guard.get() or object()
     token = _guard.set(current)
+    kind_token = _kind.set(kind) if kind is not None else None
     try:
         yield current
     finally:
         _guard.reset(token)
+        if kind_token is not None:
+            _kind.reset(kind_token)
 
 
 def active() -> bool:
@@ -36,7 +36,8 @@ def charge(n: int = 1):
     # Missions imports the pool chain, which in turn imports this module.
     from services import missions, storage
     settings = storage.get_settings() or {}
-    cap = int(settings.get('mission_cap_pro_calls', missions.CAPS_DEFAULT['pro_calls']))
+    kind = _kind.get()
+    cap = None if kind == 'flash' else int(settings.get('mission_cap_pro_calls', missions.CAPS_DEFAULT['pro_calls']))
     for _ in range(n):
-        if not missions._bump_call('pro', cap):
+        if not missions._bump_call(kind, cap):
             raise BudgetExhausted("the day's limit")

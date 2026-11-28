@@ -46,7 +46,7 @@ def scenario_too_few_options_refuses_with_note():
 def scenario_limits():
     for mutate in (lambda a: a.update(options=a['options'] * 3), lambda a: a.update(slots=[{'role':'x'}]*7)):
         a = seed(); mutate(a); check(b.build_from_present(a, MISSION)[0] is None, 'limits')
-    a=seed();a['options'][0]['items'][0]['facts']=[{'label':'x','value':'y'}]*5
+    a=seed();a['options'][0]['items'][0]['show']=['sizes']*5
     check(len(build(a)['options'])==2,'excess facts drop the item and its empty option')
 
 def scenario_null_facts_and_bad_items_are_local():
@@ -104,6 +104,154 @@ def scenario_delete_for_project_removes_lookups_and_dir():
     board = build(); os.makedirs(b.image_dir(board['id']), exist_ok=True)
     check(b.delete_for_project(MISSION['project_id']) == [board['id']], 'deleted ids')
     check(not b.for_project(MISSION['project_id']) and not storage.lookups_table.all() and not os.path.exists(b.image_dir(board['id'])), 'cleanup')
+
+
+def seed_v2():
+    action = seed()
+    storage.finds_table.truncate()
+    for n, record in enumerate(page_lookup_rows()):
+        storage.lookups_table.update(dict(checked='page' if n else 'search', price_source='page' if n else 'search',
+            facts=[dict(key='price', label='Price', value='$118', source='search'),
+                   dict(key='sizes', label='Sizes', value='6 to 11', source='page'),
+                   dict(key='shipping', label='Ships', value='Free', source='search'),
+                   dict(key='ages', label='Ages', value='8 to 12', source='page'),
+                   dict(key='hours', label='Hours', value='9 to 3', source='page')],
+            missing=['shipping', 'license'], requested_labels={'license':'License'}, check_note=C.NOT_IN_TIME if not n else None),
+            lambda row: row['id']==record['id'])
+    for option in action['options']:
+        item = option['items'][0]
+        item['record'] = item.pop('lookup')
+        item['show'] = ['shipping', 'price', 'sizes', 'unknown', 'ages']
+    return action
+
+def page_lookup_rows():
+    return storage.lookups_table.all()
+
+def scenario_present_show_keys_fill_values():
+    board=build(seed_v2()); item=board['options'][0]['items'][0]
+    check(item['facts']==[dict(label='Ships',value='Free',source='search'),dict(label='Sizes',value='6 to 11',source='page'),
+                          dict(label='Ages',value='8 to 12',source='page')], item)
+    check(item['price']==dict(amount=118,currency='USD',source='search'),item)
+    action=seed_v2(); action['options'][0]['items'][0]['show']=['price','sizes','shipping','ages','hours']
+    check(len(build(action)['options'][0]['items'][0]['facts'])==4,'price skipped before four-fact bound')
+    action=seed_v2(); action['options'][0]['items'][0].update(title='Fake', price=1, facts=[])
+    check(build(action)['options'][0]['items'][0]['title']=='Shoes','record owns values')
+
+def scenario_label_value_facts_refused():
+    action=seed_v2(); action['options'][0]['items'][0]['facts']=[dict(label='Sizes',value='invented')]
+    fields,note=b.build_from_present(action,MISSION)
+    check(fields is None and 'Use show' in note,note)
+
+def scenario_note_with_money_or_url_refused():
+    for text in ('$49','49 dollars','49 US dollars','49 USD','49 euros','49 pounds','\u20ac49','\u00a349','https://x.com','www.x.com'):
+        action=seed_v2(); action['options'][0]['note']=text
+        fields,note=b.build_from_present(action,MISSION)
+        check(fields is None and note,(text,fields,note))
+    action=seed_v2(); action['options'][0]['note']='Sizes 6 to 11, 2 inch heels'
+    check(b.build_from_present(action,MISSION)[1] is None,'ordinary numbers allowed')
+
+def scenario_summary_amount_must_be_a_board_total():
+    for text in ('Three looks from about $118.','From 118 dollars to 167 USD.'):
+        action=seed_v2(); action['summary']=text
+        check(b.build_from_present(action,MISSION)[1] is None,text)
+    for text in ('$99','118 EUR','\u20ac118','https://x.com','$118 and $99'):
+        action=seed_v2(); action['summary']=text
+        check(b.build_from_present(action,MISSION)[0] is None,text)
+    action=seed_v2(); action['slots'].append(dict(role='Top'))
+    for option in action['options']: option['items'].append(dict(slot=1,record='lk_1111111111',show=[]))
+    action['summary']='from $118'
+    check(b.build_from_present(action,MISSION)[0] is None,'an item price is not a multi-item total')
+    action['summary']='from $258'
+    check(b.build_from_present(action,MISSION)[1] is None,'complete sum allowed')
+    action=seed_v2(); storage.lookups_table.update({'currency':'EUR'})
+    action['summary']='From 118 EUR.'
+    check(b.build_from_present(action,MISSION)[1] is None,'matching non-USD total')
+
+def scenario_money_currency_qualifiers_and_ordinary_numbers():
+    for text in ('From about $118 CAD.', 'From 99 HKD.', 'From 99 Canadian dollars.',
+                 'From USD $118 CAD.', 'From 118 Hong Kong dollars.', 'From \u20ac118 USD.', 'From \u00a3118 USD.'):
+        action=seed_v2(); action['summary']=text
+        check(b.build_from_present(action,MISSION)[0] is None,text)
+    for text in ('49 HKD', '49 Canadian dollars', 'HKD 49', '$49 CAD'):
+        action=seed_v2(); action['options'][0]['note']=text
+        check(b.build_from_present(action,MISSION)[0] is None,text)
+    for currency, texts in (
+            ('USD', ('$118 USD', 'USD $118', '118 US dollars')),
+            ('CAD', ('$118 CAD', 'CAD $118', '118 Canadian dollars')),
+            ('HKD', ('$118 HKD', 'HKD 118', '118 Hong Kong dollars'))):
+        for text in texts:
+            action=seed_v2(); storage.lookups_table.update({'currency':currency}); action['summary']='From '+text+'.'
+            check(b.build_from_present(action,MISSION)[1] is None,(currency,text))
+    for text in ('49 API calls, sizes 6 to 11, 2 inch heels', '118 seats across 3 rooms', '49 all together'):
+        action=seed_v2(); action['summary']=text; action['options'][0]['note']=text
+        check(b.build_from_present(action,MISSION)[1] is None,text)
+
+def scenario_search_only_item_kept():
+    board=build(seed_v2()); item=board['options'][0]['items'][0]
+    check(item['checked']=='search' and item['check_note']==C.check_line(C.NOT_IN_TIME),item)
+    check(item['missing']==['Ships','License'],item)
+    check(item['image'] is None,'search-only record has no item photo')
+    v=b.view(board,{})['options'][0]['items'][0]
+    check(v['checked']=='search' and v['missing']==item['missing'] and v['check_note']==item['check_note'],v)
+
+def scenario_invented_record_dropped():
+    action=seed_v2(); action['options'][0]['items'][0]['record']='lk_fake'
+    check(len(build(action)['options'])==2,'invented record local dropping')
+    action=seed_v2(); action['options'][0]['items'][0]['record']='lk_foreign'
+    storage.lookups_table.insert(dict(id='lk_foreign',mission_id='other',url='https://x.test'))
+    check(len(build(action)['options'])==2,'foreign mission record dropped')
+
+def scenario_lookup_alias_accepted():
+    action=seed_v2()
+    for option in action['options']:
+        item=option['items'][0];item['lookup']=item.pop('record')
+    check(len(build(action)['options'])==3,'lookup alias')
+
+def scenario_total_about_when_any_search_price():
+    board=build(seed_v2())
+    check(b.summary_line(board)=='3 looks \u00b7 from about $118',b.summary_line(board))
+    check(b.card(board)['summary_line']==b.row(board)['subtitle']==b.summary_line(board),'shared summary')
+    fixture=json.loads((Path(__file__).parent/'fixtures/board_view_v2.json').read_text(encoding='utf-8'))
+    for name,v in fixture['views'].items():
+        check(b.summary_line(v)==v['summary_line'],name)
+        computed=[None if b._total(o) is None else dict(**b._total(o),source=b._total_source(o)) for o in v['options']]
+        check(computed==[o['total'] for o in v['options']],(name,computed))
+
+def scenario_missing_price_total_null():
+    board=build(seed_v2()); board['options'][0]['items'][0]['price']=None
+    check(b.view(board,{})['options'][0]['total'] is None,'missing price never partial')
+
+def scenario_spoken_counts_unchecked():
+    board=build(seed_v2())
+    check(b.counts(board)==(2,1),b.counts(board))
+    text=b.spoken(board)
+    check('about 118' in text and '2 checked on the store page, 1 from search only.' in text,text)
+    check("wouldn't let" not in text,'timeout is not a blocking store')
+    for option in board['options']: option['items'][0]['checked']='page'
+    check('from search only' not in b.spoken(board),'all checked spoken stays concise')
+
+def scenario_search_footers_follow_round_order():
+    board=build(seed_v2()); board['rounds'].append(dict(mission_id='second'))
+    for mid,html,at in [('second','second-footer',1),('mission','later-footer',3),('other','private-footer',0),('mission','first-footer',2)]:
+        storage.finds_table.insert(dict(id=html,mission_id=mid,suggestions_html=html,at=at))
+    check(b.view(board,{})['search_footers']==['first-footer','later-footer','second-footer'],'round then find order')
+
+def scenario_v1_board_view_unchanged():
+    fixture=json.loads((Path(__file__).parent/'fixtures/board_view_v1.json').read_text(encoding='utf-8'))
+    for name,old in fixture['views'].items():
+        stored=copy.deepcopy(old)
+        for option in stored['options']:
+            for item in option['items']:
+                if item['image']: item['image']=item['image'].rsplit('/',1)[-1]
+        expected=copy.deepcopy(old); expected['search_footers']=[]
+        for option in expected['options']:
+            if option['total']: option['total']['source']=None
+            for item in option['items']:
+                item.update(checked=None,missing=[],check_note=None)
+                if item['price']:item['price']['source']=None
+                for fact in item['facts']:fact['source']=None
+        check(b.view(stored,{})==expected,name)
+        check(b.counts(stored)==(0,0),'old sources are unknown')
 
 if __name__ == '__main__':
     failed = 0
