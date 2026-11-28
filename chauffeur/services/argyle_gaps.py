@@ -144,11 +144,17 @@ def report(what_was_asked='', what_was_missing='', kind='cannot', asked='', prio
                  message=missing or said, detail=what_was_asked, prior=prior)
     if not row:
         return {'status': 'error', 'message': 'I could not note that.'}
+    # `message` is what the person may read: the router shows a tool's message as the
+    # reply when the model writes no closing line (device 2026-11-28 showed the old
+    # "Tell the person plainly ..." instruction verbatim). Instructions for the model go
+    # in `next`, which only the scratchpad carries.
     if kind == 'wrong':
         return {'status': 'success', 'gap': row,
-                'message': 'Noted that the last answer was wrong; it will be looked at. Answer again from the tools, not from memory.'}
+                'message': "Noted that my last answer was wrong; I'll check again.",
+                'next': 'Answer again from the tools, not from memory.'}
     return {'status': 'success', 'gap': row,
-            'message': f"Noted for the developer: {missing or said}. Tell the person plainly that you cannot do that yet and that it is noted."}
+            'message': "I cannot do that yet, and I've noted it for the developer.",
+            'next': 'Tell the person plainly that you cannot do that yet and that it is noted.'}
 
 
 def list_gaps(status='open'):
