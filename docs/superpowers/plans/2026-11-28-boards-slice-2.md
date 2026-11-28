@@ -275,11 +275,17 @@
   - the `_execute` branch calls `start_round(..., over_limit=True)` once (idempotent on the proposal id);
   - `ACTION_LABELS` entry; dismiss label "Not now".
 - Route `POST .../find_more` `{note?, anchor_option_id?, over_limit?, version}` returns `{'status', 'board'}`.
-- Agent tools (each with schema, handler, reader row; resolve the board as `board_view` does):
+- `boards.for_conversation(focus_key: str, viewer, hint: str = '') -> tuple[dict | None, float | None]` returns the board and the time it was last shown in this conversation. Order (amendments section 2):
+  1. a board in the viewer's reach whose title matches `hint` words;
+  2. the board on the newest chat message in the conversation `focus_key` names that carries a `board` card, a mission-done card with `boards`, or a round card;
+  3. the board of the focused thread.
+
+  It never relies on focus alone; `can_see` is checked for the viewer and for every `subjects.channel_humans(focus_key)` member. `board_view`'s existing resolution moves onto it.
+- Agent tools, each with schema, handler and reader row, resolving through `for_conversation` (`board_id` wins when given):
   - `board_find_more(board_id=None, note='', anchor_option_id=None)`
   - `board_keep(board_id=None, item='')`: `item` is an id or title words; an ambiguous match returns the candidates.
-- `start_mission_for(..., new_goal: bool = False)`: when the focused thread has a board and `new_goal` is false, it returns `{'status':'board','message':'This thread has a board. For more or different options on it call board_find_more with their words as the note; for an unrelated goal call start_mission_for again with new_goal=true.'}`.
-- Router system prompt adds: "When a board is in focus and the person asks for more, other or different options, call board_find_more with their words as the note."
+- `start_mission_for(..., new_goal: bool = False)`: when `for_conversation` finds a board shown within 7 days and `new_goal` is false, it returns `{'status':'board','board_id','message':'"{title}" is on a board in this chat. For more or different options on it call board_find_more with their words as the note; for an unrelated goal call start_mission_for again with new_goal=true.'}`.
+- Router: each turn whose conversation has a board shown within 7 days adds one context line, `Board in this chat: "{title}" ({n} {noun}). For more or different options on it use board_find_more.` The system prompt adds: "When the person asks for more, other or different options for a board in this chat, call board_find_more with their words as the note."
 
 - [ ] **Step 1: Write failing tests in `test_board_rounds.py`:**
   - `scenario_find_more_appends_round_and_leaves_launch_cap_untouched`
@@ -287,8 +293,10 @@
   - `scenario_search_states_each_reachable`: room, over_child, over_adult (needs `over_limit`), asked, live, off with a parent note and a child seeing no note.
   - `scenario_ask_a_parent_is_one_proposal_and_one_round` (Review Focus 3)
   - `scenario_stale_kept_item_rechecked_once` (Review Focus 4)
-  - `scenario_board_find_more_tool_through_router_on_focused_thread`: scripted model calls `board_find_more` with note "show me dress options"; one round, zero new boards.
-  - `scenario_start_mission_for_on_board_thread_points_to_find_more_unless_new_goal`
+  - `scenario_find_other_options_same_in_argyle_dm_and_project_thread`: run the same scripted turn ("find other options", the model calls `board_find_more` with no id) in the parent's Argyle DM, where the board card arrived and no focus is set, and in the project thread. Both make one round on the same board, with zero new boards and zero new missions.
+  - `scenario_for_conversation_order_hint_then_newest_card_then_focus`, including a mission-done card naming a board and a focus that is expired.
+  - `scenario_start_mission_for_with_recent_board_points_to_find_more_unless_new_goal` (in the DM and the thread; a board last shown 8 days ago does not trigger the guard)
+  - `scenario_router_context_line_names_the_chat_board`
   - `scenario_board_keep_tool_matches_title_words_and_lists_ambiguity`
   - `scenario_more_like_this_uses_anchor_items`
 - [ ] **Step 2:** Run. Expected: FAIL.
@@ -419,7 +427,7 @@
 - [ ] **Step 2: Served app, faked web** (pattern: the task8_e2e harness from slice 1). Each step names the check that proves it:
   1. The outfit mission with two WORK stages ends in one board: one card, one count line.
   2. A kid likes and keeps.
-  3. The parent says "show me dress options" in the board thread: a round of full outfits around a dress appears on the same board, the card is rewritten, and a round card is posted.
+  3. The parent says "show me dress options" in the Argyle chat (the main contact), then the kid says "find other options" in the project thread: each produces a round of full outfits on the same board, the card is rewritten, and a round card is posted.
   4. Allowance spent: the kid's Ask a parent, then the parent's Approve runs one round.
   5. Make my own copy works.
   6. Combine two boards works.
