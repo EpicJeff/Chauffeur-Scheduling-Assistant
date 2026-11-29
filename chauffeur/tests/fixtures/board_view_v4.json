@@ -2208,7 +2208,7 @@
     "pieces": 3,
     "state": "complete",
     "line": "Your look: 3 pieces, about $95.39.",
-    "action": "buy"
+    "action": "bought"
    }
   },
   "mixed_child": {
@@ -2809,6 +2809,56 @@
     "state": "complete",
     "line": "Your look: 3 pieces, about $95.39.",
     "action": "asked_buy"
+   }
+  },
+  "bought_parent": {
+   "viewer": "parent",
+   "keeps": {
+    "m0": "j4",
+    "m3": "j5",
+    "m4": "j6"
+   },
+   "search_state": "room",
+   "tray": {
+    "shape": [
+     "m0",
+     "m3",
+     "m4"
+    ],
+    "total": {
+     "amount": 95.39,
+     "currency": "USD",
+     "source": "search"
+    },
+    "pieces": 3,
+    "state": "complete",
+    "line": "Your look: 3 pieces, about $95.39.",
+    "action": "bought"
+   }
+  },
+  "bought_child": {
+   "viewer": "child",
+   "keeps": {
+    "m0": "j4",
+    "m3": "j5",
+    "m4": "j6"
+   },
+   "search_state": "room",
+   "tray": {
+    "shape": [
+     "m0",
+     "m3",
+     "m4"
+    ],
+    "total": {
+     "amount": 95.39,
+     "currency": "USD",
+     "source": "search"
+    },
+    "pieces": 3,
+    "state": "complete",
+    "line": "Your look: 3 pieces, about $95.39.",
+    "action": "bought"
    }
   },
   "blocked_parent": {

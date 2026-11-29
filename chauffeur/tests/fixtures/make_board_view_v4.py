@@ -73,7 +73,7 @@ def shapes(view):
     return seen, order
 
 
-def tray(view, *, parent, asked=False):
+def tray(view, *, parent, asked=False, bought=False):
     """The contract's tray rule, written out once for the fixture (Task 3 implements it on the server)."""
     search = view['search']
     multi = view['layout'] == 'options' and len(view['slots']) > 1
@@ -92,7 +92,7 @@ def tray(view, *, parent, asked=False):
         t = total([items[iid] for iid in view['keeps'].values()])
         action = None
         if view['commit'] == 'buy':
-            action = 'buy' if parent else ('asked_buy' if asked else 'ask_buy')
+            action = 'bought' if bought else 'buy' if parent else ('asked_buy' if asked else 'ask_buy')
         line = (C.TRAY_COMPLETE.format(n=len(kept), total=C.money_text(t)) if t
                 else C.TRAY_COMPLETE_NO_PRICE.format(n=len(kept)))
         return {**out, 'state': 'complete', 'line': line, 'action': action, 'total': t}
@@ -164,7 +164,7 @@ totals = [o['total'] for o in mixed_options]
 MIXED_SUMMARY = f'4 looks{SEP}from {C.ABOUT_WORD} ${min(t["amount"] for t in totals):g}'
 
 
-def mixed_view(*, parent, keeps, state='room', reason=None, asked=False):
+def mixed_view(*, parent, keeps, state='room', reason=None, asked=False, bought=False):
     s = search_state(state, reason=reason, used=6 if state.startswith('over') else 2, parent=parent)
     v = {'id': MIXED, 'project_id': PID, 'title': 'Band concert outfit',
          'ask': 'Five black band concert outfits for a girl: dress looks and skirt-and-shirt looks.',
@@ -176,14 +176,14 @@ def mixed_view(*, parent, keeps, state='room', reason=None, asked=False):
          'search_footers': [], 'search': s, 'rounds': [{'index': 0, 'note': None, 'started_at': T0,
                                                          'by_name': 'Sam', 'live': False}],
          'combine_with': [], 'purchase': None, 'dropped_count': 0}
-    v['tray'] = tray(v, parent=parent, asked=asked)
+    v['tray'] = tray(v, parent=parent, asked=asked, bought=bought)
     return v
 
 
 COMPLETE = {'m0': 'j4', 'm3': 'j5', 'm4': 'j6'}
 PARTIAL = {'m0': 'j1', 'm3': 'j2'}
 MIXED_KEEPS = {'m0': 'j1', 'm2': 'j8'}
-views['mixed'] = mixed_view(parent=True, keeps=COMPLETE)
+views['mixed'] = mixed_view(parent=True, keeps=COMPLETE, bought=True)  # its purchase is this kept set
 views['mixed']['purchase'] = {'option_id': None, 'by_name': 'Sam', 'at': T0 + 7200, 'items': sorted(COMPLETE.values())}
 views['mixed_child'] = mixed_view(parent=False, keeps=PARTIAL, state='over_child', reason='month')
 
@@ -195,13 +195,16 @@ cases = [
     ('complete', 'parent', COMPLETE, 'room', None, False),
     ('complete', 'child', COMPLETE, 'room', None, False),
     ('asked_buy', 'child', COMPLETE, 'room', None, True),
+    ('bought', 'parent', COMPLETE, 'room', None, 'bought'),
+    ('bought', 'child', COMPLETE, 'room', None, 'bought'),
     ('blocked', 'parent', PARTIAL, 'off', None, False),
     ('blocked', 'child', PARTIAL, 'off', None, False),
     ('none', 'child', {}, 'room', None, False),
 ]
 tray_samples = {}
 for case, who, keeps, state, reason, asked in cases:
-    v = mixed_view(parent=who == 'parent', keeps=keeps, state=state, reason=reason, asked=asked)
+    v = mixed_view(parent=who == 'parent', keeps=keeps, state=state, reason=reason,
+                   asked=asked is True, bought=asked == 'bought')
     tray_samples[f'{case}_{who}'] = {'viewer': who, 'keeps': keeps, 'search_state': state, 'tray': v['tray']}
 
 search_samples = {s: search_state(s, reason='day' if s.startswith('over') else None,

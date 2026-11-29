@@ -30,7 +30,9 @@ view gains 'tray': TRAY_KEYS, from boards.tray_state(board, viewer).
     action is one of TRAY_ACTIONS, the one button beside the line:
       'find_more' the existing Find more control; 'buy' BUY_LOOK, posts buy with
       option_id null and items = the kept ids; 'ask_buy' ASK_BUY, posts ask-buy;
-      'asked_buy' ASKED_BUY drawn disabled; None no button.
+      'asked_buy' ASKED_BUY drawn disabled; 'bought' BOUGHT_LABEL drawn disabled
+      (the kept set was already chosen to buy: its sorted item ids are in the
+      board's purchased_sets; for every viewer, ahead of buy / ask_buy); None no button.
     shape: slot ids of the closest shape (most kept slots, ties to fewer slots),
       in board slot order (first in board order on a full tie); [] for 'none' and
       'shortlist'. total: MONEY_KEYS for 'complete' when every kept piece has a
@@ -240,7 +242,7 @@ FOOTER_BASE = '<base target="_blank">'
 SEARCH_REASONS = ('day', 'month', None)
 TRAY_KEYS = frozenset({'state', 'line', 'action', 'shape', 'total', 'pieces'})
 TRAY_STATES = ('none', 'shortlist', 'partial', 'mixed', 'complete', 'blocked')
-TRAY_ACTIONS = (None, 'find_more', 'buy', 'ask_buy', 'asked_buy')
+TRAY_ACTIONS = (None, 'find_more', 'buy', 'ask_buy', 'asked_buy', 'bought')
 
 # Version 4 copy, verbatim.
 TRAY_PARTIAL = 'Kept {k} of {n} pieces. Find more fills the rest.'

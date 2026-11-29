@@ -427,6 +427,10 @@ def scenario_v4_tray_states_and_actions():
     check(samples['complete_parent']['tray']['action'] == 'buy', 'a parent buys a complete look')
     check(samples['complete_child']['tray']['action'] == 'ask_buy', 'a child asks a parent to buy')
     check(samples['asked_buy_child']['tray']['action'] == 'asked_buy', 'an asked child sees Asked a parent')
+    check(samples['bought_parent']['tray']['action'] == 'bought' and samples['bought_child']['tray']['action'] == 'bought',
+          'a kept look already chosen to buy shows Chosen to buy for everyone')
+    check(V4['views']['mixed']['tray']['action'] == 'bought', 'the mixed view bought its kept look')
+    check(C.BOUGHT_LABEL == 'Chosen to buy', 'bought label')
     check(samples['complete_parent']['tray']['line'] == 'Your look: 3 pieces, about $95.39.',
           samples['complete_parent']['tray']['line'])
     check(samples['mixed_parent']['tray']['shape'] == ['m0', 'm3', 'm4'], 'closest-shape tie goes to fewer slots')
