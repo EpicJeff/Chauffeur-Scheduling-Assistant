@@ -77,6 +77,11 @@ const BOARD_COPY = {
     BUY_LOOK: 'Buy this look',
     BUY_ONE: 'Buy this',
     BOUGHT_LABEL: 'Chosen to buy',
+    ASK_BUY: 'Ask a parent to buy',
+    ASKED_BUY: 'Asked a parent',
+    REMOVE: 'Remove',
+    SEARCH_LABEL_MONTH: "Find more (over this month's research limit)",
+    FIND_MORE_CONFIRM_MONTH: "This month's research allowance is used up. Run one more round?",
     OPEN_AT: 'Open at {store}',
     SEARCHED_ON_GOOGLE: 'Searched on Google',
     STALE: 'The board changed; look again.',
@@ -84,6 +89,17 @@ const BOARD_COPY = {
     FOOTER_SANDBOX: 'allow-popups allow-popups-to-escape-sandbox',
     FOOTER_BASE: '<base target="_blank">',
 };
+
+function boardIsAdmin() {
+    return typeof window !== 'undefined' && window.CHF_BOARD_ADMIN === true;
+}
+
+function boardFindMoreConfirmText(search) {
+    if (search && search.reason === 'month') {
+        return BOARD_COPY.FIND_MORE_CONFIRM_MONTH;
+    }
+    return boardFmt(BOARD_COPY.FIND_MORE_CONFIRM, { n: search ? search.cap : '' });
+}
 
 function boardFmt(template, vars) {
     return String(template == null ? '' : template).replace(/\{([a-z_]+)\}/g, function (_, k) {
@@ -287,7 +303,7 @@ function boardPhotoViewerHtml(option, itemId, view) {
           + '<span aria-hidden="true" class="chf-board-ext">&#8599;&#xFE0E;</span>'
           + '</a>'
         : '';
-    const keepHtml = boardKeepToggleHtml(item, view);
+    const keepHtml = boardKeepToggleHtml(item, view, { keptLabel: BOARD_COPY.REMOVE });
     const mediaHtml = src
         ? '<img src="' + boardEscape(src) + '" alt="' + boardEscape(title) + '" decoding="async" data-board-img="viewer" class="chf-board-viewer-img">'
         : boardPlaceholderHtml(title, store, false, item.checked != null);
@@ -425,13 +441,14 @@ function boardPollHtml(option, view) {
     return '<div class="chf-board-poll-group">' + out + '</div>';
 }
 
-function boardKeepToggleHtml(item, view) {
+function boardKeepToggleHtml(item, view, opts) {
     if (!item || !item.id || !view || !view.can || !view.can.keep) return '';
     const kept = boardIsKept(item, view);
+    const keptLabel = (opts && opts.keptLabel) ? opts.keptLabel : BOARD_COPY.KEPT_LABEL;
     return '<button type="button" class="chf-board-keep-btn' + (kept ? ' is-kept' : '') + '"'
         + ' data-board-keep="1" data-board-item-id="' + boardEscape(item.id) + '"'
         + ' aria-pressed="' + (kept ? 'true' : 'false') + '">'
-        + boardEscape(kept ? BOARD_COPY.KEPT_LABEL : BOARD_COPY.KEEP_LABEL)
+        + boardEscape(kept ? keptLabel : BOARD_COPY.KEEP_LABEL)
         + '</button>';
 }
 
@@ -479,6 +496,14 @@ function boardRoundNoteForOption(option, view) {
     return '';
 }
 
+function boardSearchNoteInnerHtml(noteText, link) {
+    const href = boardIsAdmin() ? boardRelativeUrl(link) : '';
+    if (href) {
+        return '<a class="chf-board-search-off-link" href="' + boardEscape(href) + '">' + boardEscape(noteText) + '</a>';
+    }
+    return boardEscape(noteText);
+}
+
 function boardFindMoreHtml(view) {
     if (!view || !view.search || typeof view.search !== 'object') return '';
     const search = view.search;
@@ -486,17 +511,17 @@ function boardFindMoreHtml(view) {
     const canFind = !!(view.can && view.can.find_more);
     if (!state || state === 'off' || !canFind) {
         if (state === 'off' && typeof search.note === 'string' && search.note.trim().length > 0) {
-            const href = boardRelativeUrl(search.link);
-            const inner = href
-                ? '<a class="chf-board-search-off-link" href="' + boardEscape(href) + '">' + boardEscape(search.note) + '</a>'
-                : boardEscape(search.note);
-            return '<div class="chf-board-search-off" data-board-search-off="1">' + inner + '</div>';
+            return '<div class="chf-board-search-off" data-board-search-off="1">'
+                + boardSearchNoteInnerHtml(search.note, search.link)
+                + '</div>';
         }
         return '';
     }
     const label = (typeof search.label === 'string' && search.label.length > 0)
         ? search.label
-        : (BOARD_COPY.SEARCH_LABELS[state] || '');
+        : ((state === 'over_adult' && search.reason === 'month')
+            ? BOARD_COPY.SEARCH_LABEL_MONTH
+            : (BOARD_COPY.SEARCH_LABELS[state] || ''));
     if (!label) return '';
     const disabled = state === 'live' || state === 'asked';
     const disAttr = disabled ? ' disabled aria-disabled="true"' : '';
@@ -515,18 +540,24 @@ function boardFindMoreHtml(view) {
 function boardKeptEntries(view) {
     if (!view || typeof view !== 'object') return [];
     const byId = {};
+    const optById = {};
     const options = Array.isArray(view.options) ? view.options : [];
     for (let i = 0; i < options.length; i++) {
-        const items = (options[i] && Array.isArray(options[i].items)) ? options[i].items : [];
+        const opt = options[i];
+        const items = (opt && Array.isArray(opt.items)) ? opt.items : [];
         for (let j = 0; j < items.length; j++) {
             const it = items[j];
-            if (it && it.id && !byId[it.id]) byId[it.id] = it;
+            if (it && it.id && !byId[it.id]) {
+                byId[it.id] = it;
+                optById[it.id] = (opt && opt.id) || '';
+            }
         }
     }
     const out = [];
     const seen = {};
     const slotMap = boardSlotMap(view);
-    const multiSlot = view.layout === 'options' && Array.isArray(view.slots) && view.slots.length > 1;
+    const multiSlot = (view.layout === 'options' || (view.keeps && typeof view.keeps === 'object' && Object.keys(view.keeps).length > 0))
+        && Array.isArray(view.slots) && view.slots.length > 1;
     if (multiSlot && view.keeps && typeof view.keeps === 'object') {
         const slots = view.slots || [];
         for (let i = 0; i < slots.length; i++) {
@@ -534,7 +565,7 @@ function boardKeptEntries(view) {
             const iid = s && s.id ? view.keeps[s.id] : null;
             if (iid && !seen[iid] && byId[iid]) {
                 seen[iid] = true;
-                out.push({ item: byId[iid], role: s.role || '' });
+                out.push({ item: byId[iid], role: s.role || '', optionId: optById[iid] || '' });
             }
         }
         for (const sid in view.keeps) {
@@ -542,7 +573,7 @@ function boardKeptEntries(view) {
             const iid = view.keeps[sid];
             if (iid && !seen[iid] && byId[iid]) {
                 seen[iid] = true;
-                out.push({ item: byId[iid], role: slotMap[sid] || '' });
+                out.push({ item: byId[iid], role: slotMap[sid] || '', optionId: optById[iid] || '' });
             }
         }
     } else if (Array.isArray(view.shortlist)) {
@@ -550,17 +581,44 @@ function boardKeptEntries(view) {
             const iid = view.shortlist[i];
             if (iid && !seen[iid] && byId[iid]) {
                 seen[iid] = true;
-                out.push({ item: byId[iid], role: '' });
+                out.push({ item: byId[iid], role: '', optionId: optById[iid] || '' });
             }
         }
     }
     return out;
 }
 
+function boardKeptItemIds(view) {
+    return boardKeptEntries(view).map(function (entry) { return entry.item.id; });
+}
+
+function boardTrayActionHtml(view, action) {
+    if (action === 'find_more') {
+        return boardFindMoreHtml(view);
+    }
+    if (action === 'buy') {
+        return '<button type="button" class="chf-board-buy-btn chf-board-tray-cta" data-board-tray-buy="1">'
+            + boardEscape(BOARD_COPY.BUY_LOOK)
+            + '</button>';
+    }
+    if (action === 'ask_buy') {
+        return '<button type="button" class="chf-board-ask-buy-btn chf-board-tray-cta" data-board-ask-buy="1">'
+            + boardEscape(BOARD_COPY.ASK_BUY)
+            + '</button>';
+    }
+    if (action === 'asked_buy') {
+        return '<button type="button" class="chf-board-ask-buy-btn chf-board-tray-cta is-disabled" data-board-ask-buy="1" disabled aria-disabled="true">'
+            + boardEscape(BOARD_COPY.ASKED_BUY)
+            + '</button>';
+    }
+    return '';
+}
+
 function boardTrayHtml(view) {
     const entries = boardKeptEntries(view);
-    const findMore = boardFindMoreHtml(view);
-    if (!entries.length && !findMore) return '';
+    const tray = (view && view.tray && typeof view.tray === 'object') ? view.tray : null;
+    const hasTrayLine = !!(tray && typeof tray.line === 'string' && tray.line.length > 0
+        && tray.state !== 'none' && tray.state !== 'shortlist');
     const canKeep = !!(view && view.can && view.can.keep);
     let itemsHtml = '';
     if (entries.length) {
@@ -572,21 +630,49 @@ function boardTrayHtml(view) {
             const thumb = src
                 ? '<span class="chf-board-tray-thumb"><img src="' + boardEscape(src) + '" alt="" loading="lazy" decoding="async" data-board-img="tray" class="chf-board-thumb-img"></span>'
                 : '<span class="chf-board-tray-thumb">' + boardPlaceholderHtml(title, store, true, item.checked != null) + '</span>';
+            const openLabel = title || entry.role || 'View item';
+            const openBtn = '<button type="button" class="chf-board-tray-open"'
+                + ' data-board-tray-open="1"'
+                + (entry.optionId ? ' data-option-id="' + boardEscape(entry.optionId) + '"' : '')
+                + ' data-board-item-id="' + boardEscape(item.id) + '"'
+                + ' aria-label="' + boardEscape(openLabel) + '">'
+                + thumb
+                + '<span class="chf-board-tray-copy">'
+                + (entry.role ? '<span class="chf-board-tray-role">' + boardEscape(entry.role) + '</span>' : '')
+                + '<span class="chf-board-tray-title">' + boardEscape(title) + '</span>'
+                + '</span>'
+                + '</button>';
             const removeBtn = canKeep
                 ? '<button type="button" class="chf-board-tray-rm" data-board-unkeep="1" data-board-item-id="' + boardEscape(item.id) + '" aria-label="' + boardEscape('Remove ' + title) + '" title="Remove">&#10005;</button>'
                 : '';
             return '<div class="chf-board-tray-tile" data-board-tray-item="' + boardEscape(item.id) + '">'
-                + thumb
-                + '<div class="chf-board-tray-copy">'
-                + (entry.role ? '<div class="chf-board-tray-role">' + boardEscape(entry.role) + '</div>' : '')
-                + '<div class="chf-board-tray-title">' + boardEscape(title) + '</div>'
-                + '</div>'
+                + openBtn
                 + removeBtn
                 + '</div>';
         }).join('');
         itemsHtml = '<div class="chf-board-tray-items" data-board-tray-items="1">' + tiles + '</div>';
     }
-    return '<div class="chf-board-tray" data-board-tray="1">' + itemsHtml + findMore + '</div>';
+    if (hasTrayLine) {
+        const isBlocked = tray.state === 'blocked';
+        const lineInner = isBlocked
+            ? boardSearchNoteInnerHtml(tray.line, view && view.search && view.search.link)
+            : boardEscape(tray.line);
+        const actionHtml = boardTrayActionHtml(view, tray.action);
+        const headHtml = '<div class="chf-board-tray-head' + (tray.action === 'find_more' ? ' has-find-more' : '') + '" data-board-tray-head="1">'
+            + '<div class="chf-board-tray-line' + (isBlocked ? ' is-blocked' : '') + '" data-board-tray-line="1"'
+            + (isBlocked ? ' data-board-search-off="1"' : '') + '>'
+            + lineInner
+            + '</div>'
+            + (actionHtml ? '<div class="chf-board-tray-action" data-board-tray-action="' + boardEscape(tray.action) + '">' + actionHtml + '</div>' : '')
+            + '</div>';
+        return '<div class="chf-board-tray" data-board-tray="1" data-tray-state="' + boardEscape(tray.state) + '">'
+            + headHtml + itemsHtml
+            + '</div>';
+    }
+    const findMore = boardFindMoreHtml(view);
+    if (!entries.length && !findMore) return '';
+    const stateAttr = (tray && tray.state) ? (' data-tray-state="' + boardEscape(tray.state) + '"') : '';
+    return '<div class="chf-board-tray" data-board-tray="1"' + stateAttr + '>' + itemsHtml + findMore + '</div>';
 }
 
 function boardDroppedFoldHtml(droppedOptions, view) {
@@ -813,7 +899,122 @@ function boardPriceFact(item) {
     return null;
 }
 
+function boardCompareThumbHtml(item, title) {
+    const src = boardImgUrl(item && item.image);
+    return src
+        ? '<div class="chf-board-cmp-thumb" data-board-tile-title="' + boardEscape(title) + '">'
+          + '<img src="' + boardEscape(src) + '" alt="' + boardEscape(title) + '"'
+          + ' loading="eager" decoding="async" data-board-img="compare"'
+          + boardImgFallbackAttrs(item) + ' class="chf-board-cmp-img">'
+          + '</div>'
+        : '<div class="chf-board-cmp-thumb">' + boardPlaceholderHtml(title, (item && item.store) || '', true, !!(item && item.checked != null)) + '</div>';
+}
+
+function boardCompareMultiSlotHtml(view) {
+    const allOptions = (view && Array.isArray(view.options)) ? view.options : [];
+    const options = allOptions.filter(function (o) { return !(o && o.dropped); });
+    const dropped = allOptions.filter(function (o) { return !!(o && o.dropped); });
+    if (!options.length) {
+        if (dropped.length) {
+            return '<div class="chf-board-compare" data-board-layout="compare">'
+                + '<div class="chf-board-empty">All options are dropped.</div>'
+                + boardDroppedFoldHtml(dropped, view)
+                + '</div>';
+        }
+        return '<div class="chf-board-empty">Nothing to compare yet.</div>';
+    }
+    const usedSlotIds = {};
+    for (let i = 0; i < options.length; i++) {
+        const items = (options[i] && Array.isArray(options[i].items)) ? options[i].items : [];
+        for (let j = 0; j < items.length; j++) {
+            const sid = items[j] && items[j].slot_id;
+            if (sid) usedSlotIds[sid] = true;
+        }
+    }
+    const slots = (view && Array.isArray(view.slots)) ? view.slots : [];
+    const usedSlots = slots.filter(function (s) { return s && s.id && usedSlotIds[s.id]; });
+
+    const headerCells = options.map(function (opt, idx) {
+        const title = (opt && opt.title) || ('Option ' + (idx + 1));
+        const totalStr = boardFormatTotal(opt && opt.total);
+        const totalIsSearch = !!(opt && opt.total && opt.total.source === 'search');
+        const pollHtml = boardPollHtml(opt, view);
+        const moreLikeHtml = boardOptionMoreLikeHtml(opt, view);
+        const buyHtml = boardOptionBuyHtml(opt, view);
+        const actionsHtml = (pollHtml || moreLikeHtml || buyHtml)
+            ? '<div class="chf-board-cmp-actions">' + pollHtml + moreLikeHtml + buyHtml + '</div>'
+            : '';
+        return '<th scope="col" class="chf-board-cmp-col" data-option-id="' + boardEscape(opt && opt.id) + '">'
+            + '<div class="chf-board-cmp-opt-title">' + boardEscape(title) + '</div>'
+            + (opt && opt.note ? '<div class="chf-board-cmp-opt-note">' + boardEscape(opt.note) + '</div>' : '')
+            + (totalStr ? '<div class="chf-board-cmp-opt-total' + (totalIsSearch ? ' is-search' : '') + '">' + boardEscape(totalStr) + '</div>' : '')
+            + actionsHtml
+            + '</th>';
+    }).join('');
+
+    const slotRows = usedSlots.map(function (slot) {
+        const cells = options.map(function (opt) {
+            const items = (opt && Array.isArray(opt.items)) ? opt.items : [];
+            const matched = items.filter(function (it) { return !!(it && it.slot_id === slot.id); });
+            if (!matched.length) {
+                return '<td class="chf-board-cmp-cell chf-board-cmp-blank" data-board-slot-blank="1"></td>';
+            }
+            const cardsHtml = matched.map(function (item) {
+                const title = item.title || '';
+                const href = boardSafeHttpUrl(item.url);
+                const thumb = boardCompareThumbHtml(item, title);
+                const titleHtml = href
+                    ? '<a href="' + boardEscape(href) + '" target="_blank" rel="noopener noreferrer" class="chf-board-cmp-link">'
+                      + '<span>' + boardEscape(title) + '</span>'
+                      + '<span aria-hidden="true" class="chf-board-ext">&#8599;&#xFE0E;</span>'
+                      + '</a>'
+                    : '<span class="chf-board-cmp-title">' + boardEscape(title) + '</span>';
+                const keepHtml = boardKeepToggleHtml(item, view);
+                return '<div class="chf-board-cmp-slot-card" data-board-item-id="' + boardEscape(item.id || '') + '">'
+                    + thumb
+                    + '<div class="chf-board-cmp-slot-title">' + titleHtml + '</div>'
+                    + '<div class="chf-board-cmp-slot-meta">' + boardStoreLinkHtml(item) + '</div>'
+                    + boardItemPriceHtml(item.price)
+                    + boardItemFactsHtml(item)
+                    + boardItemNotesHtml(item)
+                    + (keepHtml ? '<div class="chf-board-cmp-keep">' + keepHtml + '</div>' : '')
+                    + '</div>';
+            }).join('');
+            const tdItemAttr = matched.length === 1
+                ? ' data-board-item-id="' + boardEscape(matched[0].id || '') + '"'
+                : '';
+            return '<td class="chf-board-cmp-cell chf-board-cmp-slot-item"' + tdItemAttr + '>'
+                + cardsHtml
+                + '</td>';
+        }).join('');
+        return '<tr data-board-slot-row="' + boardEscape(slot.id) + '">'
+            + '<th scope="row" class="chf-board-cmp-rowlbl">' + boardEscape(slot.role || '') + '</th>'
+            + cells
+            + '</tr>';
+    }).join('');
+
+    const scrollHint = options.length > 1
+        ? '<div class="chf-board-scroll-hint" data-board-scroll-hint="1" hidden>Swipe to see all ' + options.length + '</div>'
+        : '';
+
+    return '<div class="chf-board-compare" data-board-layout="compare">'
+        + scrollHint
+        + '<div class="chf-board-compare-stage" data-board-compare-stage="1">'
+        + '<div class="chf-board-table-wrap" data-board-table-wrap="1">'
+        + '<table class="chf-board-table">'
+        + '<thead><tr><th scope="col" class="chf-board-cmp-corner"></th>' + headerCells + '</tr></thead>'
+        + '<tbody>' + slotRows + '</tbody>'
+        + '</table>'
+        + '</div>'
+        + '</div>'
+        + boardDroppedFoldHtml(dropped, view)
+        + '</div>';
+}
+
 function boardCompareHtml(view) {
+    if (view && Array.isArray(view.slots) && view.slots.length > 1) {
+        return boardCompareMultiSlotHtml(view);
+    }
     const allOptions = (view && Array.isArray(view.options)) ? view.options : [];
     const options = allOptions.filter(function (o) { return !(o && o.dropped); });
     const dropped = allOptions.filter(function (o) { return !!(o && o.dropped); });
@@ -852,15 +1053,8 @@ function boardCompareHtml(view) {
     const headerCells = cols.map(function (c) {
         const item = c.item || {};
         const title = item.title || (c.option && c.option.title) || '';
-        const src = boardImgUrl(item.image);
         const href = boardSafeHttpUrl(item.url);
-        const thumb = src
-            ? '<div class="chf-board-cmp-thumb" data-board-tile-title="' + boardEscape(title) + '">'
-              + '<img src="' + boardEscape(src) + '" alt="' + boardEscape(title) + '"'
-              + ' loading="eager" decoding="async" data-board-img="compare"'
-              + boardImgFallbackAttrs(item) + ' class="chf-board-cmp-img">'
-              + '</div>'
-            : '<div class="chf-board-cmp-thumb">' + boardPlaceholderHtml(title, item.store || '', true, item.checked != null) + '</div>';
+        const thumb = boardCompareThumbHtml(item, title);
         const titleHtml = href
             ? '<a href="' + boardEscape(href) + '" target="_blank" rel="noopener noreferrer" class="chf-board-cmp-link">'
               + '<span>' + boardEscape(title) + '</span>'
@@ -1127,6 +1321,19 @@ function boardResolveViewerOpener(overlay, opener) {
     const isUsable = function (el) {
         return !!(el && el.isConnected && !el.closest('[hidden], [inert]') && typeof el.focus === 'function');
     };
+    if (opener && opener.fromTray) {
+        const trayBtns = panel.querySelectorAll('[data-board-tray-open]');
+        for (let i = 0; i < trayBtns.length; i++) {
+            const btn = trayBtns[i];
+            if (isUsable(btn) && opener.itemId && btn.getAttribute('data-board-item-id') === opener.itemId) {
+                return btn;
+            }
+        }
+        for (let i = 0; i < trayBtns.length; i++) {
+            if (isUsable(trayBtns[i])) return trayBtns[i];
+        }
+        return isUsable(panel) ? panel : null;
+    }
     if (opener && opener.optionId) {
         const btns = panel.querySelectorAll('[data-board-photo-open]');
         let optMatch = null;
@@ -1206,7 +1413,9 @@ function openBoardPhotoViewer(optionId, itemId, openerEl) {
             const photos = boardPhotoItems(opt);
             if (photos.length && photos[0] && photos[0].id) openerItemId = photos[0].id;
         }
-        _boardViewerOpener = { optionId: optionId, itemId: openerItemId };
+        const fromTray = !!(openerEl && typeof openerEl.hasAttribute === 'function'
+            && openerEl.hasAttribute('data-board-tray-open'));
+        _boardViewerOpener = { optionId: optionId, itemId: openerItemId, fromTray: fromTray };
     }
     _boardViewerState = { optionId: optionId, itemId: itemId || '' };
     if (!wasOpen) {
@@ -1390,7 +1599,7 @@ async function boardHandleFindMore(opts) {
     if (opts && opts.note) body.note = opts.note;
     if (opts && opts.anchorOptionId) body.anchor_option_id = opts.anchorOptionId;
     if (state === 'over_adult') {
-        const msg = boardPromptText(boardFmt(BOARD_COPY.FIND_MORE_CONFIRM, { n: view.search.cap }));
+        const msg = boardPromptText(boardFindMoreConfirmText(view.search));
         const ok = (typeof window !== 'undefined' && typeof window.promptConfirm === 'function')
             ? await window.promptConfirm(BOARD_COPY.SEARCH_LABELS.room, msg, 'Run one more', 'Cancel')
             : false;
@@ -1658,6 +1867,7 @@ function boardSheetBindEvents() {
     window.boardKeepToggleHtml = boardKeepToggleHtml;
     window.boardTrayHtml = boardTrayHtml;
     window.boardFindMoreHtml = boardFindMoreHtml;
+    window.boardFindMoreConfirmText = boardFindMoreConfirmText;
     window.boardPhotoViewerHtml = boardPhotoViewerHtml;
     window.openBoardPhotoViewer = openBoardPhotoViewer;
     window.closeBoardPhotoViewer = closeBoardPhotoViewer;
@@ -1696,6 +1906,13 @@ function boardSheetBindEvents() {
         if (viewerPrev && !viewerPrev.disabled) { stepBoardPhotoViewer(-1); return; }
         const viewerNext = ev.target.closest('[data-board-viewer-next]');
         if (viewerNext && !viewerNext.disabled) { stepBoardPhotoViewer(1); return; }
+        const trayOpen = ev.target.closest('[data-board-tray-open]');
+        if (trayOpen) {
+            const oid = trayOpen.getAttribute('data-option-id') || '';
+            const iid = trayOpen.getAttribute('data-board-item-id') || '';
+            if (oid && iid) openBoardPhotoViewer(oid, iid, trayOpen);
+            return;
+        }
         const photoOpen = ev.target.closest('[data-board-photo-open]');
         if (photoOpen) {
             const screenEl = photoOpen.closest('[data-board-screen]');
@@ -1811,6 +2028,24 @@ function boardSheetBindEvents() {
         if (moreLikeBtn && !moreLikeBtn.disabled) {
             const oid = moreLikeBtn.getAttribute('data-option-id');
             boardHandleFindMore({ note: '', anchorOptionId: oid });
+            return;
+        }
+        const trayBuyBtn = ev.target.closest('[data-board-tray-buy]');
+        if (trayBuyBtn && !trayBuyBtn.disabled) {
+            if (!_boardCurrentView) return;
+            boardPostAction('buy', {
+                option_id: null,
+                items: boardKeptItemIds(_boardCurrentView),
+                version: _boardCurrentView.version,
+            });
+            return;
+        }
+        const askBuyBtn = ev.target.closest('[data-board-ask-buy]');
+        if (askBuyBtn && !askBuyBtn.disabled) {
+            if (!_boardCurrentView) return;
+            boardPostAction('ask-buy', {
+                version: _boardCurrentView.version,
+            });
             return;
         }
         const buyBtn = ev.target.closest('[data-board-buy]');
