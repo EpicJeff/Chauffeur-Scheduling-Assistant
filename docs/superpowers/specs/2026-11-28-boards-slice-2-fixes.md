@@ -1,6 +1,6 @@
 # Boards slice 2: fixes from the owner's second device run
 
-Status: DRAFT for the owner. The scope was approved 2026-11-28 ("Go. You can raise it."); this text still needs the owner's OK. Amends `2026-11-27-presentation-boards-design.md`, `2026-11-28-boards-search-first-design.md` and `2026-11-28-boards-slice-2-amendments.md` (wins where they differ). Everything else in those documents stands.
+Status: APPROVED by the owner 2026-11-28 ("Ok"; scope "Go. You can raise it."). Amends `2026-11-27-presentation-boards-design.md`, `2026-11-28-boards-search-first-design.md` and `2026-11-28-boards-slice-2-amendments.md` (wins where they differ). Everything else in those documents stands.
 
 ## 1. What the owner saw (v2.499.1019, 2026-11-28 night)
 
