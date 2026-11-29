@@ -104,8 +104,10 @@ def scenario_find_then_present_end_to_end():
             check(records[2]['check_note'] == C.NOT_IN_TIME, records)
             check(page_lookup.check_count(mid) == 3, 'read, wall and timeout each count')
             catalog = missions._user_prompt(storage.get_mission(mid))
-            check(json.dumps(result, ensure_ascii=False) in catalog and isinstance(result['find'], str)
-                  and 'suggestions_html' not in result, 'slim find result in transcript')
+            planner_result = {k: v for k, v in result.items() if k != 'seconds'}
+            check(json.dumps(planner_result, ensure_ascii=False) in catalog and isinstance(result['find'], str)
+                  and 'suggestions_html' not in result and '"seconds"' not in catalog,
+                  'slim find result in transcript omits diagnostic timing')
             check('ages=6 to 11(search)' in catalog and 'missing shipping' in catalog, catalog)
             action = dict(action='present', title='Summer camps', layout='options', noun='camps',
                           slots=[{'role': 'Camp'}], options=[dict(title=r['title'], items=[

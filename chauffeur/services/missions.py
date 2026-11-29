@@ -19,6 +19,7 @@ import threading
 import time
 from contextlib import nullcontext
 from contextvars import ContextVar, copy_context
+from copy import deepcopy
 from functools import wraps
 
 from services import storage, model_pools, deletion
@@ -45,10 +46,19 @@ RUNNABLE = ('running',)
 ATTENTION = ('waiting_user',)
 
 CAPS_DEFAULT = {'launch': 3, 'steps': 40, 'pro_calls': 120}
-# One LLM call per 30s beat, not three: a running mission must never make
-# runway/presence/prep beats wait behind it in the same push-loop tick. A
-# dedicated loop is the phase-2 fix if one-per-tick proves too slow.
+# Keep the compatibility tick entry point at one step. The independent
+# scheduler drains runnable work without delaying notification beats.
 STEPS_PER_TICK = 1
+WAKE = threading.Event()
+STOP = threading.Event()
+_run_lock = threading.Lock()
+
+
+def wake() -> None:
+    """Notify the scheduler after work becomes runnable in storage."""
+    WAKE.set()
+
+
 RETRY_DELAY_S = 300
 MAX_CONSEC_ERRORS = 3
 # A browse (services/browse.py) runs in its own thread while the mission sits
@@ -294,6 +304,9 @@ def _user_prompt(mission: dict) -> str:
     lines.append("TRANSCRIPT SO FAR (oldest first):")
     for s in steps[-25:]:
         rj = s.get('result_json')
+        if isinstance(rj, dict):
+            # Timing is for diagnostics, never recurring planner context.
+            rj = {k: v for k, v in rj.items() if k not in ('started_at', 'ended_at', 'seconds')}
         if s.get('name') == 'present_refused' and isinstance(rj, dict):
             rj = {'note': rj.get('note')}
         if s['kind'] == 'browse' and isinstance(rj, dict):
@@ -331,7 +344,7 @@ def _user_prompt(mission: dict) -> str:
 
 def _close(mission_id: str, status: str, *, finish_delivery=False, **fields) -> dict:
     with storage.db_lock:
-        before = storage.get_mission(mission_id) or {}
+        before = deepcopy(storage.get_mission(mission_id) or {})
         if fields.get('paused_by_project', before.get('paused_by_project')) and status in LIVE:
             # Answers and stage changes can prepare work during a project pause,
             # but only resuming the project may make it runnable again.
@@ -341,7 +354,11 @@ def _close(mission_id: str, status: str, *, finish_delivery=False, **fields) -> 
         fields = {'status': status, **fields}
         if status in TERMINAL:
             fields.setdefault('finished_at', time.time())
-        storage.update_mission(mission_id, fields)
+        written = storage.update_mission(mission_id, fields)
+        after = storage.get_mission(mission_id) or {}
+        if written and before != after and (status in RUNNABLE or
+                before.get('paused_by_project') and not after.get('paused_by_project')):
+            wake()
     if status in TERMINAL:
         from services import projects
         projects.on_mission_closed(mission_id, status, fields.get('error') or '')
@@ -1097,9 +1114,12 @@ def submit(mission_id: str, decision: str, actor: dict, ask_id: str = None, appr
         rec = {k: rj.get(k) for k in ('button', 'url', 'state', 'display', 'facts', 'intent')}
         # The decision is claimed under the lock: a second tap after this
         # finds the mission (or its newest ask) moved and answers `already`.
+        # Keep the claim and browse scheduling atomic to the independent loop:
+        # it must never plan in the temporary running state between them.
         if decision == 'approve':
             storage.update_mission(mission_id, {'status': 'running',
                                                **({'voice_approval': approval_context.record()} if approval_context else {})})
+            wake()
         elif decision == 'decline':
             q = f"I got as far as {rec['url']}. I did not press '{rec['button']}'. Finish it yourself and tell me what you found."
             storage.add_mission_step(mission_id, {'kind': 'ask', 'name': 'handoff',
@@ -1109,17 +1129,17 @@ def submit(mission_id: str, decision: str, actor: dict, ask_id: str = None, appr
             storage.update_mission(mission_id, {'status': 'blocked', 'error': err, 'finished_at': time.time()})
         else:
             return {'status': 'error', 'message': 'approve, decline or stop'}
-    if decision == 'approve':
-        storage.add_mission_step(mission_id, {'kind': 'note', 'name': 'submit_approved',
-                                              'result_json': {'ask_id': ask_id, 'button': rec['button'], 'url': rec['url'], 'approved_by': actor.get('id'),
-                                                              **({'approval_context': approval_context.record()} if approval_context else {})}})
-        pending = rj.get('browse') or {}
-        sid = start_browse(storage.get_mission(mission_id), pending.get('goal') or mission.get('goal'), pending.get('site') or rj.get('site'),
-                           start_url=rec['url'], released=pending.get('released'), approved={**rec, 'ask_id': ask_id})
-        if not sid:
-            # The day's turn cap refused the run (start_browse noted it; the mission runs on).
-            return {'status': 'success', 'message': 'The browse cap for today is reached; try tomorrow or raise it.'}
-        return {'status': 'success', 'message': ('Booking' if rj.get('verb') == 'book' else 'Submitting') + ' it now.'}
+        if decision == 'approve':
+            storage.add_mission_step(mission_id, {'kind': 'note', 'name': 'submit_approved',
+                                                  'result_json': {'ask_id': ask_id, 'button': rec['button'], 'url': rec['url'], 'approved_by': actor.get('id'),
+                                                                  **({'approval_context': approval_context.record()} if approval_context else {})}})
+            pending = rj.get('browse') or {}
+            sid = start_browse(storage.get_mission(mission_id), pending.get('goal') or mission.get('goal'), pending.get('site') or rj.get('site'),
+                               start_url=rec['url'], released=pending.get('released'), approved={**rec, 'ask_id': ask_id})
+            if not sid:
+                # The day's turn cap refused the run (start_browse noted it; the mission runs on).
+                return {'status': 'success', 'message': 'The browse cap for today is reached; try tomorrow or raise it.'}
+            return {'status': 'success', 'message': ('Booking' if rj.get('verb') == 'book' else 'Submitting') + ' it now.'}
     if decision == 'decline':
         _close(mission_id, 'waiting_user')
         _dm_person(mission, q)
@@ -1230,6 +1250,7 @@ def start_browse(mission: dict, goal: str, site: str, start_url: str = None, rel
             storage.update_mission_step(sid, {'result_json': {'outcome': 'stale', 'text': text}})
             storage.add_mission_step(mid, {'kind': 'note', 'name': 'stale_plan', 'result_json': {'note': text}})
             storage.update_mission(mid, {'status': 'running'})
+            wake()
             return sid
         storage.set_app_state(f'mission_steer:{mid}', {})
         storage.update_mission(mid, {'status': 'browsing'})
@@ -1450,14 +1471,15 @@ def release(mission_id: str, decision: str, actor: dict, ask_id: str = None, app
                 rel['approval_context'] = approval_context.record()
                 rel['approved_values'] = {field: card[field] for field in wanted}
             storage.update_mission(mission_id, {'releases': (row.get('releases') or []) + [rel], 'status': 'running'})
-        storage.add_mission_step(mission_id, {'kind': 'note', 'name': 'release_approved', 'result_json': {'site': rel['site'], 'fields': rel['fields']}})
-        pending = rj.get('browse') or {}
-        # The card as it is NOW: a parent who fixed a stale value, or filled a
-        # missing one, before tapping Share releases what the card holds now.
-        values = {f: card[f] for f in rel['fields'] if f in card} or (rj.get('values') or {})
-        start_browse(storage.get_mission(mission_id), pending.get('goal') or mission.get('goal'), pending.get('site') or rel['site'],
-                     start_url=pending.get('start_url'), released=values)
-        return {'status': 'success', 'message': f"Shared with {rel['site']}. Carrying on."}
+            wake()
+            storage.add_mission_step(mission_id, {'kind': 'note', 'name': 'release_approved', 'result_json': {'site': rel['site'], 'fields': rel['fields']}})
+            pending = rj.get('browse') or {}
+            # The card as it is NOW: a parent who fixed a stale value, or filled a
+            # missing one, before tapping Share releases what the card holds now.
+            values = {f: card[f] for f in rel['fields'] if f in card} or (rj.get('values') or {})
+            start_browse(storage.get_mission(mission_id), pending.get('goal') or mission.get('goal'), pending.get('site') or rel['site'],
+                         start_url=pending.get('start_url'), released=values)
+            return {'status': 'success', 'message': f"Shared with {rel['site']}. Carrying on."}
     if decision == 'decline':
         url = ((rj.get('browse') or {}).get('start_url')) or ''
         q = (f"I got as far as {url}. The form wants {', '.join(rj.get('fields') or [])}, which you kept. "
@@ -1619,6 +1641,9 @@ def step(mission: dict) -> dict:
     """Advance ONE step. Returns the fresh mission row. All state transitions
     live here so tick() stays a scheduler and tests drive this directly."""
     from services import planned
+    mid = mission['id']
+    before_steps = {row['id'] for row in storage.get_mission_steps(mid)}
+    started_at = time.time()
     try:
         mission = storage.get_mission(mission['id'])
         if mission.get('status') not in RUNNABLE or mission.get('paused_by_project'):
@@ -1629,7 +1654,11 @@ def step(mission: dict) -> dict:
         planned.check_work_budget(mission['id'])
         return storage.get_mission(mission['id'])
     finally:
-        _plan_subject.pop(mission['id'], None)
+        ended_at = time.time()
+        _plan_subject.pop(mid, None)
+        for row in storage.get_mission_steps(mid):
+            if row['id'] not in before_steps:
+                storage.update_mission_step(row['id'], {'started_at': started_at, 'ended_at': ended_at})
 
 
 def _step_once(mission: dict) -> dict:
@@ -2174,6 +2203,7 @@ def launch(goal: str, origin_kind: str = 'manual', origin_ref=None,
     if origin_kind == 'thread' and origin_ref:
         if thread:
             _seed_thread_context(mid, thread)
+    wake()
     from services import situations as _sit
     _sit.touched('mission', mid)
     logger.info(f"[missions] launched {mid} ({origin_kind}): {goal[:80]}")
@@ -2183,15 +2213,48 @@ def launch(goal: str, origin_kind: str = 'manual', origin_ref=None,
 
 
 def tick(now: datetime.datetime = None) -> dict:
-    """The one entry the push loop calls (mirrors mind.tick). All gating —
-    enabled flag, retry promotion, one-mission-at-a-time, steps-per-tick —
-    lives here so main.py stays a two-line block and tests drive this."""
+    """Compatibility scheduler: retain the return shape and steps per tick."""
+    with _run_lock:
+        return _tick_once(now, STEPS_PER_TICK)[0]
+
+
+def run_until_idle(max_steps: int = 200) -> dict:
+    """Drain serially, stopping on idle, a stalled row, or the safety limit.
+
+    As in tick(), advanced counts step attempts, including a no-progress one.
+    A max result reports step_count_grew so the loop can bound row-only churn.
+    """
+    with _run_lock:
+        advanced = 0
+        step_count_grew = False
+        if STOP.is_set():
+            return {'advanced': advanced, 'stopped': 'shutdown'}
+        if not (storage.get_settings() or {}).get('missions_enabled', False):
+            return {'advanced': 0, 'stopped': 'idle'}
+        for _ in range(max_steps):
+            if STOP.is_set():
+                return {'advanced': advanced, 'stopped': 'shutdown'}
+            result, no_progress, grew = _tick_once(honor_stop=True)
+            advanced += result.get('advanced', 0)
+            step_count_grew = step_count_grew or grew
+            if STOP.is_set():
+                return {'advanced': advanced, 'stopped': 'shutdown'}
+            if no_progress:
+                logger.warning('Missions scheduler stopped: no progress')
+                return {'advanced': advanced, 'stopped': 'no_progress'}
+            if not result.get('advanced'):
+                return {'advanced': advanced, 'stopped': 'idle'}
+        return {'advanced': advanced, 'stopped': 'max', 'step_count_grew': step_count_grew}
+
+
+def _tick_once(now: datetime.datetime = None, step_limit: int = 1, *, honor_stop: bool = False) -> tuple:
+    """Return tick output, no-progress and count-growth; STOP is opt-in."""
     from services import planned
     planned.reconcile()
     now = now or datetime.datetime.now()
     settings = storage.get_settings() or {}
     if not settings.get('missions_enabled', False):
-        return {'status': 'disabled'}
+        return {'status': 'disabled'}, False, False
     ts = now.timestamp()
 
     for row in storage.get_missions(status='waiting_retry'):
@@ -2248,11 +2311,26 @@ def tick(now: datetime.datetime = None) -> dict:
     running = sorted(storage.get_missions(status=RUNNABLE),
                      key=lambda r: r.get('created_at') or 0)
     out = {'status': 'ticked', 'advanced': 0}
+    no_progress = False
+    step_count_grew = False
     if running:
         mission = running[0]
-        for _ in range(STEPS_PER_TICK):
+        for _ in range(step_limit):
+            if honor_stop and STOP.is_set():
+                break
+            before = deepcopy(storage.get_mission(mission['id']))
+            before_steps = {s['id'] for s in storage.get_mission_steps(mission['id'])}
+            if honor_stop and STOP.is_set():
+                break
             mission = step(mission)
             out['advanced'] += 1
+            after_steps = {s['id'] for s in storage.get_mission_steps(mission['id'])}
+            after = storage.get_mission(mission['id'])
+            step_count_grew = step_count_grew or (
+                int((after or {}).get('step_count') or 0) > int((before or {}).get('step_count') or 0))
+            no_progress = (after == before and not (after_steps - before_steps))
+            if no_progress:
+                break
             if mission.get('status') not in RUNNABLE:
                 break
     else:
@@ -2260,4 +2338,4 @@ def tick(now: datetime.datetime = None) -> dict:
         pruned = storage.prune_missions(cutoff)
         if pruned:
             out['pruned'] = pruned
-    return out
+    return out, no_progress, step_count_grew

@@ -482,6 +482,7 @@ READERS = [
         'services.projects._busy_intervals', 'services.projects.find_window', 'services.threads.match_inbound',
         'services.email_ingest._match_thread', 'services.threads.is_stalled', 'services.threads.stalled',
         'services.threads.open_by_owner', 'services.vitals.measure_day', 'services.missions.tick',
+        'services.missions._tick_once',
         'services.planned.reconcile', 'services.planned._bind_created',
         'services.program_lessons.generate_due', 'services.program_lessons.generate_for',
         'services.program_lessons._windows_to_scan', 'services.programs.maybe_rebaseline',

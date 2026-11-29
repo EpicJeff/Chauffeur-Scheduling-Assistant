@@ -720,6 +720,7 @@ def add_photo(thread_id: str, data: bytes, mime: str, who: Optional[str], captio
             storage.add_mission_step(m['id'], {'kind': 'note', 'name': 'user_answer',
                                                'result_json': {'text': answer, 'photo_url': saved['url']}})
             storage.update_mission(m['id'], {'status': 'running'})
+            missions.wake()
             _sit.touched('mission', m['id'])
     _sit.touched('thread', thread_id)
     return {'status': 'ok', 'entry': entry, 'read': bool(text)}
