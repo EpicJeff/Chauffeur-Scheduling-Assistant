@@ -161,7 +161,9 @@ def search_state(board, viewer):
     elif used < cap: state = 'room'
     elif viewer and projects._child(viewer): state = 'over_child'
     else: state = 'over_adult'
-    return dict(state=state, label=C.SEARCH_LABELS[state], used=used, cap=cap, note=note, link=link)
+    # Contract v4 bridge: the month reason and the SEARCH_OFF line arrive with plan Task 6.
+    reason = 'day' if state in ('over_adult', 'over_child') else None
+    return dict(state=state, label=C.SEARCH_LABELS[state], used=used, cap=cap, note=note, link=link, reason=reason)
 
 def round_goal(board, note='', anchor_option_id=None, viewer=None):
     shape = ('a complete set: ' + ', '.join(s['role'] for s in board['slots'])
@@ -1025,7 +1027,14 @@ def view(board, viewer):
                combine_with=[], purchase=board.get('purchase'), dropped_count=0)
     if board.get('purchase'):
         purchase = board['purchase']
-        out['purchase'] = dict(option_id=purchase['option_id'],by_name=_first_name(purchase.get('by')),at=purchase['at'])
+        bought = _option(board, purchase['option_id']) if purchase.get('option_id') else None
+        out['purchase'] = dict(option_id=purchase['option_id'],by_name=_first_name(purchase.get('by')),at=purchase['at'],
+                               items=list(purchase.get('items') or [i['id'] for i in (bought or {}).get('items', [])]))
+    # Contract v4 bridge: a read-only tray until plan Task 3 adds boards.tray_state.
+    multi = board['layout'] == 'options' and len(board.get('slots') or []) > 1
+    out['tray'] = dict(state=('none' if not board.get('keeps') else 'partial') if multi else 'shortlist',
+                       line=None, action=None, shape=[], total=None,
+                       pieces=len(board.get('keeps') or {}) if multi else len(board.get('shortlist') or []))
     if board.get('copied_from'):
         source = get(board['copied_from'].get('board_id'))
         if not source or not can_see(source,viewer):

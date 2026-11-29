@@ -1,20 +1,60 @@
 """The presentation-board contract (spec docs/superpowers/specs/2026-11-27-presentation-boards-design.md,
 version 2 from docs/superpowers/specs/2026-11-28-boards-search-first-design.md, version 3 from
-docs/superpowers/specs/2026-11-28-boards-slice-2-amendments.md and boards spec section 7).
+docs/superpowers/specs/2026-11-28-boards-slice-2-amendments.md and boards spec section 7, version 4
+from docs/superpowers/specs/2026-11-28-boards-slice-2-fixes.md).
 
 The server (services/boards.py) produces these shapes and the phone and admin
 renderers (templates/components/board_sheet.html, renderBoardCard in
-templates/app.html) consume them. tests/fixtures/board_view_v3.json is a sample
-of every shape; tests/fixtures/board_view_v2.json (the *_V2 key sets) and
+templates/app.html) consume them. tests/fixtures/board_view_v4.json is a sample
+of every shape; tests/fixtures/board_view_v3.json (the *_V3 key sets),
+tests/fixtures/board_view_v2.json (the *_V2 key sets) and
 tests/fixtures/board_view_v1.json (the *_V1 key sets) are the earlier samples,
-kept so renderers still draw a stored slice-1 or search-first board unchanged.
+kept so renderers still draw a stored older board unchanged.
+
+Version 4 (slice 2 fixes)
+-------------------------
+An option holds only the pieces it needs: its shape is the set of slot ids its
+    items use. A dress look and a separates look sit on one board; board slots
+    are the union. Renderers draw an option's own items only; a compare table has
+    a row per slot used by at least one option in view, and the cell of an option
+    that does not use that slot is blank (not NOT_FOUND).
+view gains 'tray': TRAY_KEYS, from boards.tray_state(board, viewer).
+    state is one of TRAY_STATES:
+      'none'      nothing kept (multi-slot options board); no line.
+      'shortlist' not a multi-slot options board; drawn as before, no line.
+      'partial'   kept slots are a strict subset of a shape; line TRAY_PARTIAL.
+      'mixed'     no shape holds every kept slot; line TRAY_MIXED.
+      'complete'  kept slots equal a shape; line TRAY_COMPLETE (with
+                  money_text(total)) or TRAY_COMPLETE_NO_PRICE.
+      'blocked'   partial, but Find more cannot run; line = search.note.
+    action is one of TRAY_ACTIONS, the one button beside the line:
+      'find_more' the existing Find more control; 'buy' BUY_LOOK, posts buy with
+      option_id null and items = the kept ids; 'ask_buy' ASK_BUY, posts ask-buy;
+      'asked_buy' ASKED_BUY drawn disabled; None no button.
+    shape: slot ids of the closest shape (most kept slots, ties to fewer slots),
+      in board slot order (first in board order on a full tie); [] for 'none' and
+      'shortlist'. total: MONEY_KEYS for 'complete' when every kept piece has a
+      price in one currency, else None. pieces: number of kept items.
+    Buy and Ask a parent to buy are offered only on a commit == 'buy' board.
+    Tray tiles: tapping one opens the photo viewer on that item, whose keep
+      control reads REMOVE.
+search gains 'reason': SEARCH_REASONS. 'month' when the monthly research cap is
+    used (label SEARCH_LABEL_MONTH for over_adult; confirm FIND_MORE_CONFIRM_MONTH),
+    'day' when today's rounds are used (FIND_MORE_CONFIRM), else None. 'off' only
+    when Missions are off or there is no Paid Gemini key: note is SEARCH_OFF for
+    every viewer, link is set for a parent only and is drawn only on admin pages
+    (window.CHF_BOARD_ADMIN === true); the PWA and wall panel never draw it.
+purchase gains 'items' (the bought item ids); option_id is None for a kept look.
+A fact labelled FIT_LABEL ("For") carries who the page says the item is for.
+Copy: LEFT_OFF via left_off_line(noun, count, reasons) and FIT_REFUSAL are
+    server-written; the renderers never build them.
 tests/test_board_contract.py holds the fixtures to these key sets,
 and the server's own tests hold boards.view / boards.card / boards.row to them,
 so a drift on either side fails a test both sides run.
 
 Version 3 (slice 2: boards you answer)
 --------------------------------------
-view gains VIEW_KEYS - VIEW_KEYS_V2:
+view gains VIEW_KEYS_V3 - VIEW_KEYS_V2:
     search: SEARCH_KEYS, from boards.search_state(board, viewer). state is one of
         SEARCH_STATES; label is SEARCH_LABELS[state] (None for 'off': no button is
         drawn). used / cap are today's rounds and board_rounds_per_day (ints).
@@ -128,7 +168,8 @@ MONEY_KEYS_V1 = frozenset({'amount', 'currency'})
 FACT_KEYS_V1 = frozenset({'label', 'value'})
 
 VIEW_KEYS_V2 = VIEW_KEYS_V1 | {'search_footers'}
-VIEW_KEYS = VIEW_KEYS_V2 | {'search', 'rounds', 'combine_with', 'purchase', 'dropped_count'}
+VIEW_KEYS_V3 = VIEW_KEYS_V2 | {'search', 'rounds', 'combine_with', 'purchase', 'dropped_count'}
+VIEW_KEYS = VIEW_KEYS_V3 | {'tray'}
 SLOT_KEYS = frozenset({'id', 'role'})
 OPTION_KEYS_V2 = frozenset({'id', 'title', 'note', 'round', 'total', 'items'})
 OPTION_KEYS = OPTION_KEYS_V2 | {'poll', 'mine', 'dropped'}
@@ -144,7 +185,8 @@ CAN_KEYS = CAN_KEYS_V2 | {'combine'}
 REACTIONS = ('like', 'drop')
 POLL_KEYS = frozenset(REACTIONS)
 POLL_MARK = '♥'
-SEARCH_KEYS = frozenset({'state', 'label', 'used', 'cap', 'note', 'link'})
+SEARCH_KEYS_V3 = frozenset({'state', 'label', 'used', 'cap', 'note', 'link'})
+SEARCH_KEYS = SEARCH_KEYS_V3 | {'reason'}
 SEARCH_STATES = ('room', 'over_child', 'over_adult', 'asked', 'live', 'off')
 SEARCH_LABELS = {
     'room': 'Find more',
@@ -156,7 +198,8 @@ SEARCH_LABELS = {
 }
 ROUND_KEYS = frozenset({'index', 'note', 'started_at', 'by_name', 'live'})
 COMBINE_KEYS = frozenset({'id', 'title'})
-PURCHASE_KEYS = frozenset({'option_id', 'by_name', 'at'})
+PURCHASE_KEYS_V3 = frozenset({'option_id', 'by_name', 'at'})
+PURCHASE_KEYS = PURCHASE_KEYS_V3 | {'items'}
 COPIED_KEYS = frozenset({'title', 'board_id', 'project_id'})
 
 # Version 3 copy, verbatim. Placeholders are str.format names.
@@ -192,6 +235,38 @@ COUNT_LINE_SETS = '{n} {noun} · {m} pieces: {c} checked on the store page, {u} 
 COUNT_LINE_ONE = '{n} {noun}: {c} checked on the store page, {u} from search only.'
 FOOTER_SANDBOX = 'allow-popups allow-popups-to-escape-sandbox'
 FOOTER_BASE = '<base target="_blank">'
+
+# Version 4 (slice 2 fixes).
+SEARCH_REASONS = ('day', 'month', None)
+TRAY_KEYS = frozenset({'state', 'line', 'action', 'shape', 'total', 'pieces'})
+TRAY_STATES = ('none', 'shortlist', 'partial', 'mixed', 'complete', 'blocked')
+TRAY_ACTIONS = (None, 'find_more', 'buy', 'ask_buy', 'asked_buy')
+
+# Version 4 copy, verbatim.
+TRAY_PARTIAL = 'Kept {k} of {n} pieces. Find more fills the rest.'
+TRAY_MIXED = 'These pieces come from different looks. Remove one to finish a look.'
+TRAY_COMPLETE = 'Your look: {n} pieces, {total}.'
+TRAY_COMPLETE_NO_PRICE = 'Your look: {n} pieces.'
+ASK_BUY = 'Ask a parent to buy'
+ASKED_BUY = 'Asked a parent'
+ASK_BUY_CARD = '{name} wants to buy this look for {title}'
+BUY_KEPT_LINE = '{name} chose the kept look to buy.'
+REMOVE = 'Remove'
+SEARCH_LABEL_MONTH = "Find more (over this month's research limit)"
+FIND_MORE_CONFIRM_MONTH = "This month's research allowance is used up. Run one more round?"
+SEARCH_OFF = "Find more is off. A parent can turn it on in Chauffeur's settings."
+LEFT_OFF = 'Left off: {n} {noun} ({reasons}).'
+LEFT_OFF_REASONS = {  # ordered: the line lists reasons in this order
+    'no_url': 'no store page for {n} {piece}',
+    'no_record': '{n} {piece} not looked up',
+    'no_slot': '{n} {piece} without a slot',
+    'wrong_fit': '{n} {piece} for someone else',
+    'one_piece': '{n} with one piece',
+    'same_slot': '{n} with two pieces in one slot',
+    'text': '{n} with a price or link in the text',
+}
+FIT_REFUSAL = 'Option {option}, slot {slot} ({role}): the page says {fit}; this is for a {who}.'
+FIT_LABEL = 'For'
 
 CARD_KEYS = frozenset({'kind', 'board_id', 'project_id', 'title', 'summary_line', 'kept', 'hero', 'note'})
 ROW_KEYS = frozenset({'kind', 'group', 'title', 'subtitle', 'sheet', 'actions'})
@@ -243,6 +318,31 @@ def poll_line(poll):
 def missing_line(missing):
     """The item's missing line, or None when nothing is missing."""
     return MISSING_PREFIX + ', '.join(missing) + '.' if missing else None
+
+
+def singular(noun):
+    """'looks' -> 'look', 'dresses' -> 'dress', 'activities' -> 'activity' (mirrors boards._singular)."""
+    return (noun[:-3] + 'y' if noun.endswith('ies') else noun[:-2] if noun.endswith(('sses', 'shes', 'ches', 'xes'))
+            else noun[:-1] if noun.endswith('s') else noun)
+
+
+def left_off_line(noun, count, reasons):
+    """"Left off: 3 looks (no store page for 2 pieces, 1 piece without a slot)."
+
+    reasons maps LEFT_OFF_REASONS keys to counts; zero counts are skipped and the
+    order is LEFT_OFF_REASONS order. The noun is singular when count == 1.
+    """
+    parts = [template.format(n=reasons[key], piece='piece' if reasons[key] == 1 else 'pieces')
+             for key, template in LEFT_OFF_REASONS.items() if reasons.get(key)]
+    return LEFT_OFF.format(n=count, noun=singular(noun) if count == 1 else noun, reasons=', '.join(parts))
+
+
+def money_text(total):
+    """"$113.39", "$40", "118 EUR"; "about $113.39" when total['source'] == 'search'."""
+    amount = total['amount']
+    number = str(int(amount)) if amount == int(amount) else f'{amount:.2f}'
+    text = '$' + number if total['currency'] == 'USD' else number + ' ' + total['currency']
+    return (ABOUT_WORD + ' ' if total.get('source') == 'search' else '') + text
 
 
 def check_line(reason):

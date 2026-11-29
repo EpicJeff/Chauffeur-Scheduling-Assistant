@@ -1,7 +1,8 @@
 """The presentation-board contract: the shared fixtures keep the agreed shapes.
 
-Server and renderers both build against tests/fixtures/board_view_v3.json; this
+Server and renderers both build against tests/fixtures/board_view_v4.json; this
 test holds that fixture to services/boards_contract.py so neither side drifts.
+tests/fixtures/board_view_v3.json (slice 2, the *_V3 key sets) stays valid too.
 tests/fixtures/board_view_v2.json (search first, the *_V2 key sets) and
 tests/fixtures/board_view_v1.json (slice 1, the *_V1 key sets) stay as earlier
 samples: a stored slice-1 or v2 board must still render unchanged.
@@ -20,12 +21,14 @@ FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures')
 DATA = json.load(open(os.path.join(FIXTURES, 'board_view_v1.json'), encoding='utf-8'))
 V2 = json.load(open(os.path.join(FIXTURES, 'board_view_v2.json'), encoding='utf-8'))
 V3 = json.load(open(os.path.join(FIXTURES, 'board_view_v3.json'), encoding='utf-8'))
+V4 = json.load(open(os.path.join(FIXTURES, 'board_view_v4.json'), encoding='utf-8'))
 V1_SETS = dict(view=C.VIEW_KEYS_V1, item=C.ITEM_KEYS_V1, money=C.MONEY_KEYS_V1, fact=C.FACT_KEYS_V1,
                option=C.OPTION_KEYS_V2, can=C.CAN_KEYS_V2, controls=False)
 V2_SETS = dict(view=C.VIEW_KEYS_V2, item=C.ITEM_KEYS, money=C.MONEY_KEYS, fact=C.FACT_KEYS,
                option=C.OPTION_KEYS_V2, can=C.CAN_KEYS_V2, controls=False)
-V3_SETS = dict(view=C.VIEW_KEYS, item=C.ITEM_KEYS, money=C.MONEY_KEYS, fact=C.FACT_KEYS,
+V3_SETS = dict(view=C.VIEW_KEYS_V3, item=C.ITEM_KEYS, money=C.MONEY_KEYS, fact=C.FACT_KEYS,
                option=C.OPTION_KEYS, can=C.CAN_KEYS, controls=True)
+V4_SETS = dict(V3_SETS, view=C.VIEW_KEYS)
 
 
 def check(cond, msg):
@@ -215,12 +218,12 @@ def scenario_fixture_carries_hostile_strings():
 
 def scenario_v3_fixture_matches_keys():
     _check_shapes(V3, V3_SETS)
-    check(C.VIEW_KEYS - C.VIEW_KEYS_V2 == {'search', 'rounds', 'combine_with', 'purchase', 'dropped_count'}, 'v3 view keys')
+    check(C.VIEW_KEYS_V3 - C.VIEW_KEYS_V2 == {'search', 'rounds', 'combine_with', 'purchase', 'dropped_count'}, 'v3 view keys')
     check(C.OPTION_KEYS - C.OPTION_KEYS_V2 == {'poll', 'mine', 'dropped'}, 'v3 option keys')
     check(C.CAN_KEYS - C.CAN_KEYS_V2 == {'combine'}, 'v3 can adds combine')
     check(C.POLL_KEYS == {'like', 'drop'} and C.REACTIONS == ('like', 'drop'), 'reactions')
     for name, v in V3['views'].items():
-        _keys(v['search'], C.SEARCH_KEYS, f'{name}.search')
+        _keys(v['search'], C.SEARCH_KEYS_V3, f'{name}.search')
         check(isinstance(v['search']['used'], int) and isinstance(v['search']['cap'], int), f'{name}: used/cap ints')
         slot_ids = {s['id'] for s in v['slots']}
         item_ids = {i['id'] for o in v['options'] for i in o['items']}
@@ -240,7 +243,7 @@ def scenario_v3_fixture_matches_keys():
             _keys(c, C.COMBINE_KEYS, f'{name} combine_with')
             check(c['id'] != v['id'], f'{name}: combine_with excludes itself')
         if v['purchase'] is not None:
-            _keys(v['purchase'], C.PURCHASE_KEYS, f'{name} purchase')
+            _keys(v['purchase'], C.PURCHASE_KEYS_V3, f'{name} purchase')
             check(v['purchase']['option_id'] in option_ids, f'{name}: purchase names an option')
         if v['copied_from'] is not None:
             _keys(v['copied_from'], C.COPIED_KEYS, f'{name} copied_from')
@@ -271,7 +274,7 @@ def scenario_v3_search_states_have_labels():
     samples = V3['search_samples']
     check(set(samples) == set(C.SEARCH_STATES), 'one sample per state')
     for state, s in samples.items():
-        _keys(s, C.SEARCH_KEYS, f'sample {state}')
+        _keys(s, C.SEARCH_KEYS_V3, f'sample {state}')
         check(s['state'] == state and s['label'] == C.SEARCH_LABELS[state], f'sample {state} label')
         check((s['note'] is not None) == (state == 'off') and (s['link'] is not None) == (state == 'off'),
               f'sample {state}: note and link only when off (parent viewer)')
@@ -364,6 +367,105 @@ def scenario_v3_fixture_covers_the_cases():
     check(cards['round']['note'] == C.round_note(2, 'looks', ['Tights', 'Heels 2"']), cards['round']['note'])
     check(cards['combined']['note'] == C.COMBINED_INTO.format(title=kid['title']), 'combined card note')
     check(kid['summary_line'] == f'5 looks{C.SEPARATOR}from {C.ABOUT_WORD} $90', kid['summary_line'])
+
+def scenario_v3_fixture_still_valid():
+    _check_shapes(V3, V3_SETS)
+    check(C.SEARCH_KEYS - C.SEARCH_KEYS_V3 == {'reason'} and C.PURCHASE_KEYS - C.PURCHASE_KEYS_V3 == {'items'},
+          'v4 adds search.reason and purchase.items only')
+
+
+def scenario_v4_fixture_matches_keys():
+    _check_shapes(V4, V4_SETS)
+    check(C.VIEW_KEYS - C.VIEW_KEYS_V3 == {'tray'}, 'v4 view adds tray only')
+    for name, v in V4['views'].items():
+        _keys(v['search'], C.SEARCH_KEYS, f'{name}.search')
+        check(v['search']['reason'] in C.SEARCH_REASONS, f'{name}: search reason')
+        _keys(v['tray'], C.TRAY_KEYS, f'{name}.tray')
+        option_ids = {o['id'] for o in v['options']}
+        item_ids = {i['id'] for o in v['options'] for i in o['items']}
+        if v['purchase'] is not None:
+            p = v['purchase']
+            _keys(p, C.PURCHASE_KEYS, f'{name} purchase')
+            check(p['option_id'] is None or p['option_id'] in option_ids, f'{name}: purchase option')
+            check(p['items'] and set(p['items']) <= item_ids, f'{name}: purchase items are board items')
+            if p['option_id']:
+                bought = next(o for o in v['options'] if o['id'] == p['option_id'])
+                check(p['items'] == [i['id'] for i in bought['items']], f'{name}: an option buy lists its items')
+    mixed = V4['views']['mixed']
+    shapes = {tuple(sorted(i['slot_id'] for i in o['items'])) for o in mixed['options']}
+    check(len(shapes) == 2 and len(mixed['slots']) == 5, 'two shapes on one board, slots are the union')
+    check({s['id'] for s in mixed['slots']} == {sid for shape in shapes for sid in shape}, 'every slot is used')
+    check(mixed['purchase']['option_id'] is None, 'a kept look bought')
+    check(any(f['label'] == C.FIT_LABEL for o in mixed['options'] for i in o['items'] for f in i['facts']),
+          'a For fact')
+
+
+def scenario_v4_tray_states_and_actions():
+    samples = V4['tray_samples']
+    check({s['tray']['state'] for s in samples.values()} >= {'none', 'partial', 'mixed', 'complete', 'blocked'},
+          'every multi-slot tray state is sampled')
+    for name, s in list(samples.items()) + [(n, {'tray': v['tray'], 'viewer': None}) for n, v in V4['views'].items()]:
+        t = s['tray']
+        _keys(t, C.TRAY_KEYS, f'tray {name}')
+        check(t['state'] in C.TRAY_STATES and t['action'] in C.TRAY_ACTIONS, f'{name}: state/action enums')
+        check(isinstance(t['shape'], list) and isinstance(t['pieces'], int), f'{name}: shape list, pieces int')
+        _money(t['total'], f'{name} tray total', C.MONEY_KEYS)
+        check(t['total'] is None or t['state'] == 'complete', f'{name}: total only when complete')
+        if t['state'] in ('none', 'shortlist'):
+            check(t['line'] is None and t['shape'] == [], f'{name}: no line or shape')
+        if t['state'] == 'partial':
+            check(t['line'] == C.TRAY_PARTIAL.format(k=t['pieces'], n=len(t['shape'])) and t['action'] == 'find_more',
+                  f'{name}: partial line {t["line"]!r}')
+        if t['state'] == 'mixed':
+            check(t['line'] == C.TRAY_MIXED and t['action'] is None, f'{name}: mixed')
+        if t['state'] == 'blocked':
+            check(t['line'] == C.SEARCH_OFF and t['action'] is None, f'{name}: blocked uses the off line')
+        if t['state'] == 'complete':
+            want = (C.TRAY_COMPLETE.format(n=t['pieces'], total=C.money_text(t['total'])) if t['total']
+                    else C.TRAY_COMPLETE_NO_PRICE.format(n=t['pieces']))
+            check(t['line'] == want, f'{name}: complete line {t["line"]!r}')
+    check(samples['complete_parent']['tray']['action'] == 'buy', 'a parent buys a complete look')
+    check(samples['complete_child']['tray']['action'] == 'ask_buy', 'a child asks a parent to buy')
+    check(samples['asked_buy_child']['tray']['action'] == 'asked_buy', 'an asked child sees Asked a parent')
+    check(samples['complete_parent']['tray']['line'] == 'Your look: 3 pieces, about $95.39.',
+          samples['complete_parent']['tray']['line'])
+    check(samples['mixed_parent']['tray']['shape'] == ['m0', 'm3', 'm4'], 'closest-shape tie goes to fewer slots')
+    check(samples['partial_parent']['tray']['line'] == 'Kept 2 of 3 pieces. Find more fills the rest.', 'partial copy')
+    month = V4['search_samples']['over_adult_month']
+    check(month['label'] == C.SEARCH_LABEL_MONTH and month['reason'] == 'month', 'month label')
+    check(V4['search_samples']['over_child_month']['label'] == C.SEARCH_LABELS['over_child'], 'child month label')
+    off, off_child = V4['search_samples']['off'], V4['search_samples']['off_child']
+    check(off['note'] == C.SEARCH_OFF and off['link'] and off_child['note'] == C.SEARCH_OFF and off_child['link'] is None,
+          'off: the note for everyone, the link for a parent only')
+    for name, s in V4['search_samples'].items():
+        _keys(s, C.SEARCH_KEYS, f'sample {name}')
+        check(s['state'] == 'off' or (s['note'] is None and s['link'] is None), f'{name}: note only when off')
+
+
+def scenario_left_off_line_examples():
+    for noun, count, reasons, line in V4['left_off_samples']:
+        check(C.left_off_line(noun, count, reasons) == line, (C.left_off_line(noun, count, reasons), line))
+    check(list(C.LEFT_OFF_REASONS) == ['no_url', 'no_record', 'no_slot', 'wrong_fit', 'one_piece', 'same_slot', 'text'],
+          'reason order')
+    check(C.left_off_line('looks', 2, {'no_slot': 0, 'no_url': 1, 'one_piece': 1}) ==
+          'Left off: 2 looks (no store page for 1 piece, 1 with one piece).', 'zero counts skipped')
+    check(C.FIT_REFUSAL.format(option=2, slot=2, role='Shirt', fit="Men's", who='girl') ==
+          "Option 2, slot 2 (Shirt): the page says Men's; this is for a girl.", 'fit refusal')
+
+
+def scenario_money_text_about():
+    check(C.money_text({'amount': 113.39, 'currency': 'USD', 'source': 'search'}) == 'about $113.39', 'about')
+    check(C.money_text({'amount': 40.0, 'currency': 'USD', 'source': 'page'}) == '$40', 'whole dollars')
+    check(C.money_text({'amount': 118, 'currency': 'EUR', 'source': None}) == '118 EUR', 'other currency')
+    check(C.TRAY_COMPLETE.format(n=4, total='about $113.39') == 'Your look: 4 pieces, about $113.39.', 'owner example')
+    for name in ('TRAY_PARTIAL', 'TRAY_MIXED', 'TRAY_COMPLETE', 'TRAY_COMPLETE_NO_PRICE', 'ASK_BUY', 'ASKED_BUY',
+                 'ASK_BUY_CARD', 'BUY_KEPT_LINE', 'REMOVE', 'SEARCH_LABEL_MONTH', 'FIND_MORE_CONFIRM_MONTH',
+                 'SEARCH_OFF', 'LEFT_OFF', 'FIT_REFUSAL', 'FIT_LABEL'):
+        check(isinstance(getattr(C, name), str), f'{name} is a copy constant')
+    check(C.ASK_BUY_CARD.format(name='Avery', title='Band concert outfit') ==
+          'Avery wants to buy this look for Band concert outfit', 'ask buy card')
+    check(V4['cards']['ask_buy']['note'] == C.ASK_BUY_CARD.format(name='Avery', title='Band concert outfit'), 'ask card')
+
 
 SCENARIOS = [v for k, v in list(globals().items()) if k.startswith('scenario_')]
 if __name__ == '__main__':
