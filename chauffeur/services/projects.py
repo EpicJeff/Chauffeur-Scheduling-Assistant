@@ -1435,7 +1435,7 @@ def _step_rows(project, project_view, viewer, cards_by_mission):
                 sub = label + ' · on the calendar'
             elif s.get('due_date'):
                 when = {'date': _date_or_today(s['due_date']), 'time': ''}
-                sub = label + ' · due ' + _due_words(when['date'])
+                sub = label + ' · due ' + ('today' if when['date'] == _date_or_today(None) else _due_words(when['date']))
             if unmet:
                 row = _row('step', sid, s.get('title') or '', subtitle=label, box='not_yet', reason='waiting on ' + unmet[0])
             else:

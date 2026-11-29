@@ -15,6 +15,15 @@ from services import storage, page_lookup, page_facts, access, boards_contract a
 class Unavailable(PermissionError):
     pass
 
+class TitleNotFound(ValueError):
+    def __init__(self, candidates):
+        visible = [dict(board_id=b['id'],title=b['title']) for b in candidates[:6]]
+        message = 'I could not find that board.'
+        if visible: message += ' Visible boards: ' + '; '.join(b['title'] for b in visible) + '.'
+        message += ' Which one do you mean?'
+        super().__init__(message)
+        self.result = dict(status='error',message=message,candidates=visible)
+
 class Stale(Exception):
     def __init__(self, board):
         super().__init__(C.STALE)
@@ -154,10 +163,50 @@ def search_state(board, viewer):
     else: state = 'over_adult'
     return dict(state=state, label=C.SEARCH_LABELS[state], used=used, cap=cap, note=note, link=link)
 
-def round_goal(board, note='', anchor_option_id=None):
+def round_goal(board, note='', anchor_option_id=None, viewer=None):
     shape = ('a complete set: ' + ', '.join(s['role'] for s in board['slots'])
              if len(board['slots']) > 1 else 'one ' + _singular(board['noun']))
-    lines = [board['ask'], 'Each option on this board is ' + shape + '.', 'Layout: ' + board['layout'] + '.']
+    lines = [board['ask'], 'Each option on this board is ' + shape + '.']
+    answered, seen = [], set()
+    heading = 'Already answered by the family (do not ask these again):'
+    with storage.db_lock, access.batch(fresh=True):
+        thread = storage.get_thread(board.get('thread_id')) if board.get('thread_id') else None
+        # Match start_round -> launch: the origin thread supplies the subject
+        # and home. Keeper readers see the goal too, so include them here.
+        prospective = dict(origin_kind='thread',origin_ref=board.get('thread_id'),
+                           project_id=(thread or {}).get('project_id') or board['project_id'],
+                           created_by=(viewer or {}).get('id') or board.get('started_by'))
+        readers = [m for m in storage.get_all_members() + [access.HOUSE,access.HOUSE_PARENT]
+                   if access.record_visible('mission',prospective,m)]
+        for rnd in board.get('rounds') or []:
+            mid = rnd.get('mission_id')
+            if not mid or mid in seen: continue
+            seen.add(mid)
+            source = storage.get_mission(mid)
+            if not source or not readers or any(access.record_view('mission',source,m) != access.FULL for m in readers): continue
+            question = ''
+            for step in storage.get_mission_steps(mid):
+                result = step.get('result_json') or {}
+                if step.get('kind') == 'ask':
+                    question = str(result.get('question') or '').strip() if step.get('name') == 'question' else ''
+                elif step.get('kind') == 'note' and step.get('name') == 'user_answer':
+                    answer = str(result.get('text') or '').strip()
+                    if question and answer: answered.append((question,answer))
+                    question = ''
+    def qa_text():
+        return '\n'.join('Q: ' + q + '\nA: ' + a for q,a in answered)
+    while len(answered) > 1 and len(heading + '\n' + qa_text()) > 1200:
+        answered.pop(0)
+    if answered:
+        question,answer = answered[0]
+        # Even an oversized question must leave room for an answer ellipsis.
+        question_room = 1200 - len(heading + '\nQ: \nA: ') - 1
+        if len(question) > question_room: question = question[:question_room-1] + '…'
+        answer_room = 1200 - len(heading + '\nQ: ' + question + '\nA: ')
+        if len(answer) > answer_room: answer = answer[:answer_room-1].rstrip() + '…'
+        answered[0] = (question,answer)
+        lines.extend([heading,qa_text()])
+    lines.append('Layout: ' + board['layout'] + '.')
     items = _items(board)
     kept = set(board.get('keeps', {}).values()) | set(board.get('shortlist', []))
     def describe(item):
@@ -173,6 +222,8 @@ def round_goal(board, note='', anchor_option_id=None):
         anchor = _option(board, anchor_option_id)
         if not anchor: raise ValueError('No such option.')
         lines.extend(['Style anchor: ' + anchor['title']] + [describe(i) for i in anchor['items']])
+    lines.append('This is another round on an existing board: search for options now' +
+                 ('; ask only about something these answers do not cover.' if answered else '.'))
     if note: lines.append(str(note).strip())
     return '\n'.join(lines)
 
@@ -241,7 +292,7 @@ def start_round(board, viewer, note='', anchor_option_id=None, over_limit=False)
         state = search_state(current, viewer)
         if state['state'] in ('off','live'): raise ValueError(state['note'] or 'A round cannot start now.')
         if state['state'] == 'over_adult' and not over_limit: raise ValueError(C.FIND_MORE_CONFIRM.format(n=state['used']))
-        round_goal(current, note, anchor_option_id)  # validate anchor before any effects
+        round_goal(current, note, anchor_option_id, viewer=viewer)  # validate anchor before any effects
         if state['state'] in ('over_child','asked'):
             return _ask_round(current,viewer,note,anchor_option_id)
     # Page checks can take seconds and may themselves use storage on a worker.
@@ -261,7 +312,7 @@ def start_round(board, viewer, note='', anchor_option_id=None, over_limit=False)
             refresh(row)
             _ensure_thread(row,viewer)
         current = update(current['id'],current['version'],change)
-        outcome = missions.launch(round_goal(current,note,anchor_option_id), origin_kind='thread',
+        outcome = missions.launch(round_goal(current,note,anchor_option_id,viewer=viewer), origin_kind='thread',
             origin_ref=current['thread_id'], created_by=viewer['id'],board_id=current['id'],count_launch=False)
         if outcome.get('status') != 'launched': raise ValueError(outcome.get('message') or 'The round could not start.')
         storage.update_mission(outcome['mission_id'],dict(board_note=note or None,board_kept_at_start=copy.deepcopy(current.get('keeps', {}))))
@@ -306,14 +357,16 @@ def for_conversation(focus_key, viewer, hint=''):
         card = message.get('card') or {}
         ids = [card.get('board_id')] if card.get('kind') == 'board' else [b.get('board_id') for b in card.get('boards') or []] if card.get('kind') == 'mission_done' else []
         shown.extend((by_id[bid],message.get('ts',message.get('timestamp'))) for bid in ids if bid in by_id)
-    if hint:
-        words = set(re.findall(r'\w+',hint.lower()))
+    words = {word for word in re.findall(r'\w+',(hint or '').lower()) if any(c.isalnum() for c in word)} - {
+        'this','that','the','board','current','these','one','my','our'}
+    if words:
         matches = [b for b in candidates if words and (
             set(re.findall(r'\w+',b['title'].lower())) <= words
             or words <= set(re.findall(r'\w+',b['title'].lower())))]
         if len(matches) == 1:
             board = matches[0]
             return board,next((ts for b,ts in shown if b['id']==board['id']),None)
+        if not matches: raise TitleNotFound(candidates)
     if shown: return shown[0]
     focus = triage.get_focus(focus_key,viewer=viewer) if focus_key else None
     if focus and focus.get('kind') == 'thread':
@@ -481,6 +534,7 @@ def buy(board, viewer, option_id, version):
                 price = item.get('price')
                 money = ('$' + _number(price['amount']) if price['currency']=='USD' else _number(price['amount'])+' '+price['currency']) if price else 'price unknown'
                 result = projects.add_step(row['project_id'],dict(title='Buy '+item['title'],
+                    due_date=projects._date_or_today(None),
                     link=item['url'] if item['url'].startswith('https://') else None,
                     purchase_note=item['store'] + C.SEPARATOR + money),viewer)
                 if result.get('status') != 'success': raise ValueError(result.get('message'))
@@ -940,7 +994,8 @@ def count_line(board):
 def _singular(noun):
     return noun[:-3] + 'y' if noun.endswith('ies') else noun[:-2] if noun.endswith(('sses', 'shes', 'ches', 'xes')) else noun[:-1] if noun.endswith('s') else noun
 
-def drop_wrong_counts(summary, board):
+def drop_wrong_counts(summary, board, allowed=None):
+    """Allow a round's option count as well as the board total; piece counts stay exact."""
     words = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split()
     numbers = {word:n for n,word in enumerate(words,1)}
     nouns = {board['noun'].lower(), _singular(board['noun'].lower()), 'options', 'items', 'pieces'}
@@ -949,7 +1004,8 @@ def drop_wrong_counts(summary, board):
         for match in pattern.finditer(sentence):
             raw,noun = match.group(1).lower(),match.group(2).lower()
             count = int(raw) if raw.isdigit() else numbers[raw]
-            if count != (len(_items(board)) if noun in ('items','pieces') else len(board['options'])): return True
+            expected = {len(_items(board))} if noun in ('items','pieces') else {len(board['options'])} | set(allowed or ())
+            if count not in expected: return True
         return False
     return ' '.join(s for s in re.split(r'(?<=[.!?])\s+', summary.strip()) if not wrong(s))
 
@@ -974,11 +1030,15 @@ def view(board, viewer):
         source = get(board['copied_from'].get('board_id'))
         if not source or not can_see(source,viewer):
             out['copied_from'].update(board_id=None,project_id=None)
-    for round in board.get('rounds') or []:
+    seen_finds = set()
+    mission_ids = dict.fromkeys(r.get('mission_id') for r in board.get('rounds') or [] if r.get('mission_id'))
+    for mid in mission_ids:
         with storage.db_lock:
-            finds = storage.finds_table.search(Query().mission_id == round.get('mission_id'))
-        out['search_footers'].extend(find['suggestions_html'] for find in sorted(finds, key=lambda f: f.get('at') or 0)
-                                     if find.get('suggestions_html'))
+            finds = storage.finds_table.search(Query().mission_id == mid)
+        for find in sorted(finds, key=lambda f: f.get('at') or 0):
+            if find['id'] in seen_finds: continue
+            seen_finds.add(find['id'])
+            if find.get('suggestions_html'): out['search_footers'].append(find['suggestions_html'])
     for option in out['options']:
         reactions = board.get('reactions', {}).get(option['id'], {})
         option.update(poll={r: [_first_name(mid) or 'Someone' for mid, value in reactions.items() if value == r] for r in C.REACTIONS},

@@ -335,6 +335,39 @@ def scenario_present_removes_only_wrong_count_sentence():
     check(POSTS[-1][1].count('3 dresses:')==1,POSTS)
     check(storage.get_mission(mid)['summary']=='Pair with tights.','stored summary is honest too')
 
+def scenario_round_summary_accepts_round_count_or_board_total():
+    for summary,expected in [('Three dress looks for you.','Three dress looks for you.'),
+                             ('Six looks for you.','Six looks for you.'),('Ten looks.','')]:
+        for mode in ('plain','planned','new_mission'):
+            mid,p=fresh();action=checked_records(mid)
+            if mode=='planned':
+                stage=lambda sid,state:dict(id=sid,kind='work',state=state,title=sid,goal='Find looks',
+                    step_budget=12,steps_used=0,subject=list(missions.subject_of(storage.get_mission(mid))))
+                storage.update_mission(mid,{'plan':dict(state='approved',rev=1,stages=[stage('s1','running'),stage('s2','pending')])})
+            run(mid,action)
+            if mode=='planned':missions.step(storage.get_mission(mid))
+            elif mode=='new_mission':
+                board=boards.for_project(p['id'])[0]
+                mid=storage.add_mission(dict(goal='Dress options',created_by='mom',project_id=p['id'],board_id=board['id']))
+                storage.lookups_table.update({'mission_id':mid})
+            else:storage.update_mission(mid,{'status':'running'})
+            action['summary']=summary
+            run(mid,action)
+            board=boards.for_project(p['id'])[0]
+            check(len(board['options'])==6,'three more on a three-option board')
+            step=next(s for s in reversed(storage.get_mission_steps(mid)) if s['name']=='present')
+            check(step['result_json']['summary']==expected,(summary,step))
+            body=POSTS[-1][1]
+            check((expected in body if expected else 'Ten looks.' not in body),(summary,body))
+            check(not body.startswith(' ') and '6 looks:' in body,body)
+
+
+def scenario_emptied_summary_has_no_leading_space():
+    mid,p=fresh();action=checked_records(mid);action['summary']='Ten looks.'
+    run(mid,action)
+    check(POSTS[-1][1].startswith('3 looks:'),POSTS)
+
+
 def scenario_present_counts_in_planned_work_and_final_dm():
     mid,p=fresh();action=checked_records(mid)
     stage=dict(id='s',kind='work',state='running',title='Find looks',goal='Find looks',step_budget=12,steps_used=0,

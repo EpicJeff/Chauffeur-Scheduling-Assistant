@@ -19,6 +19,7 @@ READERS = [
     ((F, 'services.boards.combine'), '4.1-signed-in', ('mission',), 'boards.can_see both boards; same project and layout'),
     ((F, 'services.boards.for_conversation'), '4.2-conversation', ('thread','mission','program'), 'boards.can_see for viewer and channel_humans'),
     ((F, 'services.boards.search_state'), 'INTERNAL', ('mission',), 'caller applies boards.can_see'),
+    ((F, 'services.boards.round_goal'), '4.4-engine', ('thread','mission'), 'current access.record_view: every reader of the prospective thread-origin round (including KEEPER, HOUSE and HOUSE_PARENT) must have FULL source mission access before copying Q/A'),
     ((R, 'GET', '/api/projects/{project_id}/boards/{board_id}'), '4.1-signed-in', ('thread', 'mission', 'program'), 'projects.can_see'),
     ((R, 'GET', '/api/projects/{project_id}/boards/{board_id}/image/{lookup_id}'), '4.1-signed-in', ('thread', 'mission', 'program'), 'projects.can_see'),
     ((T, 'board_view'), '4.2-conversation', ('thread', 'mission', 'program'), 'projects.can_see; _project_readable'),

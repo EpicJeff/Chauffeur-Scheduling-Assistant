@@ -4168,13 +4168,14 @@ def get_project(project_id, acting_member=None, focus_key=None, spoken=False):
     return {'status': 'success', 'message': '\n'.join(lines), 'project': view}
 
 
-def board_view(board_id: str = None, acting_member=None, focus_key=None):
+def board_view(board_id: str = None, acting_member=None, focus_key=None, board=None):
     """Read an existing board, or the newest board on the focused thread."""
     from services import boards, subjects, storage
     actor = acting_member or access.HOUSE
-    board = boards.get(board_id) if board_id else None
-    if not board_id:
-        board, _ = boards.for_conversation(focus_key, actor)
+    try:
+        board = boards.get(board_id) if board_id else boards.for_conversation(focus_key, actor, hint=board or '')[0]
+    except boards.TitleNotFound as error:
+        return error.result
     project = storage.get_project(board['project_id']) if board else None
     humans = subjects.channel_humans(focus_key)
     if (not boards.can_see(board, actor) or not _project_readable(project, actor, focus_key)
@@ -4183,18 +4184,21 @@ def board_view(board_id: str = None, acting_member=None, focus_key=None):
     return dict(status='success', spoken=boards.spoken(board), title=board['title'],
                 summary_line=boards.summary_line(board), project_id=board['project_id'], board_id=board['id'])
 
-def _board_for_tool(board_id, acting_member, focus_key):
+def _board_for_tool(board_id, acting_member, focus_key, hint=''):
     from services import boards, subjects
-    board = boards.get(board_id) if board_id else boards.for_conversation(focus_key, acting_member)[0]
+    board = boards.get(board_id) if board_id else boards.for_conversation(focus_key, acting_member, hint=hint)[0]
     humans = subjects.channel_humans(focus_key)
     if not boards.can_see(board, acting_member) or (humans is not None and not all(boards.can_see(board,m) for m in humans)):
         return None
     return board
 
-def board_find_more(board_id=None, note='', anchor_option_id=None, acting_member=None, focus_key=None):
+def board_find_more(board_id=None, note='', anchor_option_id=None, acting_member=None, focus_key=None, board=None):
     """More, other or different options for this board are a round on it."""
     from services import boards
-    board = _board_for_tool(board_id, acting_member, focus_key)
+    try:
+        board = _board_for_tool(board_id, acting_member, focus_key, hint=board or '')
+    except boards.TitleNotFound as error:
+        return error.result
     if not board: return {'status':'error','message':'This board is no longer available.'}
     try:
         result = boards.start_round(board, acting_member, note, anchor_option_id)
@@ -4203,9 +4207,12 @@ def board_find_more(board_id=None, note='', anchor_option_id=None, acting_member
     except (ValueError, PermissionError, boards.Stale) as error:
         return {'status':'error','message':str(error)}
 
-def board_keep(board_id=None, item='', acting_member=None, focus_key=None):
+def board_keep(board_id=None, item='', acting_member=None, focus_key=None, board=None):
     from services import boards
-    board = _board_for_tool(board_id, acting_member, focus_key)
+    try:
+        board = _board_for_tool(board_id, acting_member, focus_key, hint=board or '')
+    except boards.TitleNotFound as error:
+        return error.result
     if not board: return {'status':'error','message':'This board is no longer available.'}
     items = boards._items(board)
     words = str(item).lower().split()
@@ -4219,9 +4226,12 @@ def board_keep(board_id=None, item='', acting_member=None, focus_key=None):
     except (ValueError, PermissionError, boards.Stale) as error:
         return {'status':'error','message':str(error)}
 
-def board_combine(board_id=None, into='', acting_member=None, focus_key=None):
+def board_combine(board_id=None, into='', acting_member=None, focus_key=None, board=None):
     from services import boards
-    source = _board_for_tool(board_id,acting_member,focus_key)
+    try:
+        source = _board_for_tool(board_id,acting_member,focus_key,hint=board or '')
+    except boards.TitleNotFound as error:
+        return error.result
     if not source: return {'status':'error','message':'This board is no longer available.'}
     words = str(into).lower().split()
     matches = [b for b in boards.for_project(source['project_id'])
@@ -7218,21 +7228,25 @@ class ListProjectsTool(BaseModel):
 class BoardViewTool(BaseModel):
     """Read a presentation board; omit the id for the newest board on the thread in focus."""
     board_id: Optional[str] = None
+    board: Optional[str] = Field(None, description='title words of the board when the person names one')
 
 class BoardFindMoreTool(BaseModel):
     """Find more, other or different options on the board in this chat. Pass the person's words as note; this appends a round on the same board."""
     board_id: Optional[str] = None
+    board: Optional[str] = Field(None, description='title words of the board when the person names one')
     note: str = ''
     anchor_option_id: Optional[str] = None
 
 class BoardKeepTool(BaseModel):
     """Keep a piece in the shared board tray. Item is its id or title words; omit board_id for this chat's board."""
     board_id: Optional[str] = None
+    board: Optional[str] = Field(None, description='title words of the board when the person names one')
     item: str = ''
 
 class BoardCombineTool(BaseModel):
     """Combine this chat's board into another board of the same layout in its project. Into is a board id or title words."""
     board_id: Optional[str] = None
+    board: Optional[str] = Field(None, description='title words of the board when the person names one')
     into: str = ''
 
 
@@ -9320,16 +9334,16 @@ def handle_get_project(args: dict, actor=None, focus_key=None) -> dict:
 
 
 def handle_board_view(args: dict, actor=None, focus_key=None) -> dict:
-    return board_view(args.get('board_id'), acting_member=actor, focus_key=focus_key)
+    return board_view(args.get('board_id'), acting_member=actor, focus_key=focus_key, board=args.get('board'))
 
 def handle_board_find_more(args: dict, actor=None, focus_key=None) -> dict:
-    return board_find_more(args.get('board_id'),args.get('note') or '',args.get('anchor_option_id'),acting_member=actor,focus_key=focus_key)
+    return board_find_more(args.get('board_id'),args.get('note') or '',args.get('anchor_option_id'),acting_member=actor,focus_key=focus_key,board=args.get('board'))
 
 def handle_board_keep(args: dict, actor=None, focus_key=None) -> dict:
-    return board_keep(args.get('board_id'),args.get('item') or '',acting_member=actor,focus_key=focus_key)
+    return board_keep(args.get('board_id'),args.get('item') or '',acting_member=actor,focus_key=focus_key,board=args.get('board'))
 
 def handle_board_combine(args: dict, actor=None, focus_key=None) -> dict:
-    return board_combine(args.get('board_id'),args.get('into') or '',acting_member=actor,focus_key=focus_key)
+    return board_combine(args.get('board_id'),args.get('into') or '',acting_member=actor,focus_key=focus_key,board=args.get('board'))
 
 
 def handle_add_project_step(args: dict, actor=None, focus_key=None) -> dict:

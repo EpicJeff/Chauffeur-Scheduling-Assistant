@@ -1523,10 +1523,13 @@ def _board_count_summary(summary, mission):
         bid = (step.get('result_json') or {}).get('board_id') if step.get('name') == 'present' else None
         if bid and bid not in seen and (board := boards.get(bid)):
             seen.add(bid)
-            summary = boards.drop_wrong_counts(summary, board)
+            round_index = next((i for i, rnd in reversed(list(enumerate(board.get('rounds') or [])))
+                                if rnd.get('mission_id') == mission['id']), 0)
+            allowed = {sum(o.get('round') == round_index for o in board['options'])} if round_index else None
+            summary = boards.drop_wrong_counts(summary, board, allowed=allowed)
             if line := boards.count_line(board):
                 lines.append(line)
-    return ' '.join([summary] + lines)
+    return ' '.join(part for part in [summary] + lines if part)
 
 
 def _land_finish(mission: dict, res: dict, *, next_action_rev=None, card=None) -> None:
@@ -1953,7 +1956,8 @@ def _apply_planner_action(mission, res, settings, action, stage_id):
                 return _finish_tail(mission, res)
             board = existing or boards.create(fields)
             summary_board = {**board, 'options': board['options'] + fields['options']} if existing else board
-            res = {**res, 'summary': boards.drop_wrong_counts((res.get('summary') or '').strip(), summary_board)}
+            res = {**res, 'summary': boards.drop_wrong_counts((res.get('summary') or '').strip(), summary_board,
+                allowed={len(fields['options'])} if existing else None)}
             if work:
                 result = planned.planner_action(mid, {**res, 'stage_id': work['id'], 'board_id': board['id']})
                 if result.get('status') != 'success':

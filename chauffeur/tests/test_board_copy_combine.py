@@ -236,6 +236,10 @@ def scenario_buy_is_parent_only_adds_linked_steps_once():
     check(step['purchase_note']=='Store · $118' and step['needs']==[],step)
     rows=projects.rows(storage.get_project(p['id']),MOM)
     check(next(r for r in rows if r.get('id')==step['id'])['link']==step['link'],rows)
+    buy_rows=[r for r in rows if r['kind']=='step' and r['title'].startswith('Buy ')]
+    check(buy_rows and all(r['group']=='now' for r in buy_rows),buy_rows)
+    check(all('due today' in r['subtitle'] for r in buy_rows),buy_rows)
+    check(step['due_date']==projects._date_or_today(None),step)
     r=post(p,b,'buy',dict(option_id=oid),'mom');check(r.status_code==200,r.text)
     check(len(storage.get_project(p['id'])['steps'])==1,'second buy no-op')
     check(len([h for h in storage.get_thread(b['thread_id'])['history'] if h.get('text')==C.BUY_LINE.format(name='Mom',option=b['options'][0]['title'])])==1,'one line')

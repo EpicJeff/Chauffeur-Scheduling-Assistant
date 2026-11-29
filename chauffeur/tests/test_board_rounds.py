@@ -165,6 +165,231 @@ def scenario_round_goal_names_shape_keeps_and_note():
     check('a complete set' in goal and 'Shoes' in goal and 'dress options' in goal and 'Store' in goal,goal)
     check('https://store.test/final' in goal and 'Top' in goal,goal)
 
+def scenario_round_goal_carries_earlier_answers():
+    p,b=fresh()
+    def answer(mid, question, text):
+        storage.add_mission_step(mid,dict(kind='ask',name='question',result_json={'question':question}))
+        storage.add_mission_step(mid,dict(kind='note',name='user_answer',result_json={'text':text}))
+    answer(b['mission_id'],'Who and what sizes?','For a student; clothing 10, shoes 5.')
+    answer(b['mission_id'],'Budget?','Under $150.')
+    answer(b['mission_id'],'Unanswered question?','   ')
+    mid=storage.add_mission(dict(goal='Dress options',created_by='mom',project_id=p['id'],status='done'))
+    b=boards.update(b['id'],b['version'],lambda row:row['rounds'].append(dict(mission_id=mid)))
+    answer(mid,'Concert date?','December 12.')
+    goal=boards.round_goal(b,'more dresses')
+    header='Already answered by the family (do not ask these again):'
+    instruction='This is another round on an existing board: search for options now; ask only about something these answers do not cover.'
+    pairs=['Q: Who and what sizes?\nA: For a student; clothing 10, shoes 5.',
+           'Q: Budget?\nA: Under $150.', 'Q: Concert date?\nA: December 12.']
+    check(header in goal and all(pair in goal for pair in pairs),goal)
+    check(goal.index(pairs[0]) < goal.index(pairs[1]) < goal.index(pairs[2]),goal)
+    check(goal.index('Each option') < goal.index(header) < goal.index('Layout:'),goal)
+    check('Unanswered question?' not in goal and goal.endswith(instruction+'\nmore dresses'),goal)
+    for n in range(5):answer(mid,f'Preference {n}?',str(n)*300)
+    goal=boards.round_goal(b)
+    block=goal.split(header,1)[1].split('\nLayout:',1)[0].strip()
+    check(len(header+'\n'+block)<=1200,block)
+    check('Q: Preference 1?' not in block and 'Q: Who and what sizes?' not in block,block)
+    newest=[f'Q: Preference {n}?\nA: '+str(n)*300 for n in (2,3,4)]
+    check(all(pair in block for pair in newest) and block.endswith(newest[-1]),block)
+
+
+def scenario_round_answers_require_full_source_access_for_every_new_reader():
+    from services import access
+    p,b=fresh()
+    storage.update_mission(b['mission_id'],dict(subject_kind='list',subject_id='l2'))
+    public=storage.add_mission(dict(goal='Public options',created_by='mom',project_id=p['id'],status='done'))
+    for mid,question,answer in [(b['mission_id'],'Private size?','PRIVATE_ANSWER'),(public,'Public color?','PUBLIC_ANSWER')]:
+        storage.add_mission_step(mid,dict(kind='ask',name='question',result_json={'question':question}))
+        storage.add_mission_step(mid,dict(kind='note',name='user_answer',result_json={'text':answer}))
+    b=boards.update(b['id'],b['version'],lambda row:row['rounds'].append(dict(mission_id=public)))
+    check(access.record_view('mission',storage.get_mission(b['mission_id']),MOM)==access.FULL,'source readable to requester')
+    check(access.record_view('mission',storage.get_mission(b['mission_id']),DAD)!=access.FULL,'source hidden from Dad')
+    out=boards.start_round(b,MOM)
+    new=storage.get_mission(out['mission_id'])
+    check(new['origin_kind']=='thread' and access.record_view('mission',new,DAD)==access.FULL,new)
+    check('Private size?' not in new['goal'] and 'PRIVATE_ANSWER' not in new['goal'],new['goal'])
+    check('Q: Public color?\nA: PUBLIC_ANSWER' in new['goal'],new['goal'])
+
+
+def scenario_round_answers_require_house_readers_source_access():
+    from services import access
+    for parent_only in (False,True):
+        p,b=fresh()
+        if parent_only:
+            storage.projects_table.update({'audience':'parents'},lambda row:row['id']==p['id'])
+            storage.shopping_lists_table.update({'shared_with':['mom','dad','aunt']},lambda row:row['id']=='l2')
+            storage.update_mission(b['mission_id'],dict(subject_kind='list',subject_id='l2'))
+        else:
+            # All real prospective readers can see this parents-only subject;
+            # HOUSE cannot, while HOUSE_PARENT can.
+            storage.members_table.update({'status':'disabled'},lambda row:row['id']=='aunt')
+            storage.update_mission(b['mission_id'],dict(subject_kind='occasion',subject_id='o1'))
+        source=storage.get_mission(b['mission_id'])
+        prospective=dict(origin_kind='thread',origin_ref=None,created_by='mom',project_id=p['id'])
+        readers=[m for m in storage.get_all_members() if access.record_visible('mission',prospective,m)]
+        check(readers and all(access.record_view('mission',source,m)==access.FULL for m in readers),'real readers alone would allow copying')
+        sentinel=access.HOUSE_PARENT if parent_only else access.HOUSE
+        check(access.record_visible('mission',prospective,sentinel),'house reader sees new goal')
+        check(access.record_view('mission',source,sentinel)!=access.FULL,'house reader cannot see source')
+        if not parent_only:check(access.record_view('mission',source,access.HOUSE_PARENT)==access.FULL,'HOUSE specifically prevents copying')
+        else:check(not access.record_visible('mission',prospective,access.HOUSE),'HOUSE_PARENT specifically prevents copying')
+        storage.add_mission_step(source['id'],dict(kind='ask',name='question',result_json={'question':'Private sizes?'}))
+        storage.add_mission_step(source['id'],dict(kind='note',name='user_answer',result_json={'text':'HOUSE_PRIVATE_ANSWER'}))
+        new=storage.get_mission(boards.start_round(b,MOM)['mission_id'])
+        check(access.record_visible('mission',new,sentinel),'actual launched audience includes house reader')
+        check('Private sizes?' not in new['goal'] and 'HOUSE_PRIVATE_ANSWER' not in new['goal'],new['goal'])
+
+
+def scenario_round_answers_use_launch_thread_subject():
+    from services import access
+    # A subject-bound origin narrows the new audience just as it does in launch.
+    p,b=fresh();storage.update_mission(b['mission_id'],dict(subject_kind='list',subject_id='l2'))
+    storage.add_mission_step(b['mission_id'],dict(kind='ask',name='question',result_json={'question':'Size?'}))
+    storage.add_mission_step(b['mission_id'],dict(kind='note',name='user_answer',result_json={'text':'MOM_ONLY'}))
+    tid=storage.add_thread(dict(title='Scoped',project_id=p['id'],owner_member_id='mom',created_by='mom',
+                               subject_kind='list',subject_id='l2',state='open',next_action='Choose'))
+    b=boards.update(b['id'],b['version'],lambda row:row.update(thread_id=tid))
+    new=storage.get_mission(boards.start_round(b,MOM)['mission_id'])
+    check(access.record_view('mission',new,DAD) is None,'thread subject restricts new mission too')
+    check('Q: Size?\nA: MOM_ONLY' in new['goal'],new['goal'])
+
+
+def scenario_copied_round_rechecks_current_source_access():
+    from services import access
+    p,b=fresh()
+    storage.add_mission_step(b['mission_id'],dict(kind='ask',name='question',result_json={'question':'Original?'}))
+    storage.add_mission_step(b['mission_id'],dict(kind='note',name='user_answer',result_json={'text':'OLD_PRIVATE_TEXT'}))
+    copied=boards.copy_to_private(b,MOM)
+    tid=storage.add_thread(dict(title='Copied thread',project_id=copied['project_id'],owner_member_id='mom',
+                               created_by='mom',subject_kind='list',subject_id='l2',state='open',next_action='Choose'))
+    copied=boards.update(copied['id'],copied['version'],lambda row:row.update(thread_id=tid))
+    with access.batch():
+        check(access.record_view('mission',storage.get_mission(b['mission_id']),MOM)==access.FULL,'visible before change')
+        storage.update_mission(b['mission_id'],dict(subject_kind='list',subject_id='l2'))
+        storage.shopping_lists_table.update({'shared_with':['dad']},lambda row:row['id']=='l2')
+        storage.add_mission_step(b['mission_id'],dict(kind='ask',name='question',result_json={'question':'Later?'}))
+        storage.add_mission_step(b['mission_id'],dict(kind='note',name='user_answer',result_json={'text':'NEW_PRIVATE_TEXT'}))
+        new=storage.get_mission(boards.start_round(copied,MOM)['mission_id'])
+    check(boards.can_see(boards.get(copied['id']),MOM),'copied board remains readable')
+    check(access.record_view('mission',storage.get_mission(b['mission_id']),MOM)==access.KEEPER,'keeper is not full')
+    check(access.record_view('mission',new,MOM)==access.KEEPER,'new keeper can still read the goal')
+    check('OLD_PRIVATE_TEXT' not in new['goal'] and 'NEW_PRIVATE_TEXT' not in new['goal'],new['goal'])
+
+
+def scenario_round_goal_truncates_newest_answer_and_uses_neutral_without_pairs():
+    p,b=fresh();mid=b['mission_id'];heading='Already answered by the family (do not ask these again):'
+    for question,answer in [('Old?','OLDER_ANSWER'),('Photo sizes?','PHOTO_ANSWER '+('x'*2000))]:
+        storage.add_mission_step(mid,dict(kind='ask',name='question',result_json={'question':question}))
+        storage.add_mission_step(mid,dict(kind='note',name='user_answer',result_json={'text':answer}))
+    goal=boards.round_goal(b)
+    check(heading in goal and 'Q: Photo sizes?\nA: PHOTO_ANSWER' in goal and 'OLDER_ANSWER' not in goal,goal)
+    block=heading+goal.split(heading,1)[1].split('\nLayout:',1)[0]
+    check(len(block)<=1200 and block.endswith('…'),block)
+    p,b=fresh();goal=boards.round_goal(b,'more options')
+    neutral='This is another round on an existing board: search for options now.'
+    check(heading not in goal and goal.endswith(neutral+'\nmore options') and 'these answers' not in goal,goal)
+
+
+def scenario_round_goal_other_asks_reset_pending_question():
+    for name in ('handoff','release','verify'):
+        p,b=fresh();mid=b['mission_id']
+        storage.add_mission_step(mid,dict(kind='ask',name='question',result_json={'question':'Unanswered sizes?'}))
+        storage.add_mission_step(mid,dict(kind='ask',name=name,result_json={'question':'May I continue?'}))
+        storage.add_mission_step(mid,dict(kind='note',name='user_answer',result_json={'text':'UNRELATED_YES'}))
+        goal=boards.round_goal(b)
+        check('Unanswered sizes?' not in goal and 'UNRELATED_YES' not in goal,goal)
+        check('Already answered' not in goal and 'these answers' not in goal,goal)
+
+
+def scenario_missing_title_hint_never_falls_back_and_lists_safe_titles():
+    from test_board_copy_combine import second,restrict
+    for name in ('board_view','board_find_more','board_keep','board_combine'):
+        p,b=fresh();key=shown(b)
+        other=second(b,title='Summer camps')
+        hidden=restrict(second(b,title='HIDDEN_TITLE'))
+        # A group member cannot see this board, so it must not appear in clarification.
+        dm=storage.get_channel(key[len('channel:'):])
+        storage.chat_channels_table.update({'member_ids':dm['member_ids']+['kid']},lambda row:row['id']==dm['id'])
+        before=len(storage.get_missions());version=boards.get(b['id'])['version']
+        out=tools.execute_tool(name,{'board':'no matching winter coats','item':'shoes','into':other['id']},actor=MOM,focus_key=key)
+        check(out['status']=='error' and 'which' in out.get('message','').lower(),(name,out))
+        check(b['title'] in out['message'] and other['title'] in out['message'] and hidden['title'] not in out['message'],out)
+        check(len(storage.get_missions())==before and boards.get(b['id'])['version']==version,'no fallback effects')
+        check(all(c.get('board_id') for c in out.get('candidates',[])),'voice can check every named board')
+        try:resolved=boards.for_conversation(key,MOM,hint='missing title')[0]
+        except ValueError:pass
+        else:check(resolved is None,'resolver itself must stop zero-match fallback')
+    for n in range(8):second(b,title=f'Visible board {n}')
+    out=tools.execute_tool('board_view',{'board':'nonexistent title'},actor=MOM,focus_key=key)
+    check(len(out.get('candidates',[]))==6,out)
+
+
+def scenario_filler_hint_uses_card_or_focus_but_real_missing_title_errors():
+    p,b=fresh();key=shown(b)
+    for hint in ('this board','THAT the current board','these one my our','!!! …','___',''):
+        out=tools.execute_tool('board_view',{'board':hint},actor=MOM,focus_key=key)
+        check(out['status']=='success' and out['board_id']==b['id'],(hint,out))
+    out=tools.execute_tool('board_view',{'board':'this Concert outfit board'},actor=MOM,focus_key=key)
+    check(out['status']=='success' and out['board_id']==b['id'],out)
+    before=len(storage.get_missions())
+    out=tools.execute_tool('board_find_more',{'board':'band concert'},actor=MOM,focus_key=key)
+    check(out['status']=='error' and 'which' in out['message'].lower() and len(storage.get_missions())==before,out)
+    out=tools.execute_tool('board_find_more',{'board':'this board'},actor=MOM,focus_key=key)
+    check(out['status']=='started' and out['board_id']==b['id'],out)
+    storage.chat_messages_table.truncate()
+    tid=boards.get(b['id'])['thread_id'];triage.set_focus(key,'thread',tid,b['title'])
+    check(boards.for_conversation(key,MOM,hint='our current board')[0]['id']==b['id'],'filler keeps focus fallback too')
+
+
+def scenario_find_more_by_board_title_with_no_card():
+    from test_board_copy_combine import second
+    p,b=fresh()
+    b=boards.update(b['id'],b['version'],lambda row:row.update(title='Band concert outfit'))
+    other=second(b,title='Spring concert outfit')
+    dm=storage.get_or_create_dm(storage.ensure_argyle_member()['id'],'mom');key='channel:'+dm['id']
+    out=tools.execute_tool('board_find_more',{'board':'band concert'},actor=MOM,focus_key=key)
+    check(out['status']=='started' and storage.get_mission(out['mission_id'])['board_id']==b['id'],out)
+    before=len(storage.get_missions())
+    out=tools.execute_tool('board_find_more',{'board':'concert outfit'},actor=MOM,focus_key=key)
+    check(out['status']=='error' and len(storage.get_missions())==before,out)
+    shown(other)
+    out=tools.execute_tool('board_find_more',{'board':'concert outfit'},actor=MOM,focus_key=key)
+    check(out['status']=='started' and out['board_id']==other['id'],out)
+
+
+def scenario_board_tools_accept_title_hint_and_explicit_id_wins():
+    from test_board_copy_combine import second
+    for name in ('board_view','board_find_more','board_keep','board_combine'):
+        p,b=fresh();b=boards.update(b['id'],b['version'],lambda row:row.update(title='Band concert outfit'))
+        other=second(b,title='Spring concert outfit')
+        schema=tools.TOOL_SCHEMAS[name]['properties']
+        check(schema.get('board',{}).get('description')=='title words of the board when the person names one',schema)
+        args={'board':'band concert'}
+        if name=='board_keep':args['item']=b['options'][0]['items'][0]['id']
+        if name=='board_combine':args['into']=other['id']
+        out=tools.execute_tool(name,args,actor=MOM)
+        check(out['status'] in ('success','started'),(name,out))
+        if name=='board_combine':check(boards.get(b['id']) is None and out['board_id']==other['id'],out)
+        else:check(out['board_id']==b['id'],out)
+    p,b=fresh();other=second(b,title='Named other board')
+    out=tools.execute_tool('board_view',{'board_id':b['id'],'board':'named other'},actor=MOM)
+    check(out['board_id']==b['id'],out)
+
+
+def scenario_search_footer_dedupes_missions_and_orders_finds():
+    p,b=fresh();storage.finds_table.truncate()
+    mid=storage.add_mission(dict(goal='More',created_by='mom',project_id=p['id'],status='done'))
+    b=boards.update(b['id'],b['version'],lambda row:row['rounds'].extend([
+        dict(mission_id=b['mission_id']),dict(mission_id=mid)]))
+    storage.finds_table.insert(dict(id='find-late',mission_id=b['mission_id'],at=20,suggestions_html='<p>late</p>'))
+    check(boards.view(b,MOM)['search_footers']==['<p>late</p>'],'one mission find is shown once')
+    storage.finds_table.insert(dict(id='find-early',mission_id=mid,at=10,suggestions_html='<p>early</p>'))
+    storage.finds_table.insert(dict(id='find-first',mission_id=b['mission_id'],at=15,suggestions_html='<p>first</p>'))
+    storage.finds_table.insert(dict(id='find-late',mission_id=mid,at=5,suggestions_html='<p>duplicate</p>'))
+    check(boards.view(b,MOM)['search_footers']==['<p>first</p>','<p>late</p>','<p>early</p>'],'round then find order')
+
+
 def scenario_search_states_each_reachable():
     p,b=fresh();check(boards.search_state(b,KID)['state']=='room','room')
     storage.set_app_state(day_key(),6)
