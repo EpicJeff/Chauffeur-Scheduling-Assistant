@@ -30,9 +30,11 @@ from services import boards_contract as C  # noqa: E402
 FIXTURE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'board_view_v1.json')
 FIXTURE_V2_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'board_view_v2.json')
 FIXTURE_V3_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'board_view_v3.json')
+FIXTURE_V4_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'board_view_v4.json')
 FIXTURE = json.load(open(FIXTURE_PATH, encoding='utf-8'))
 FIXTURE_V2 = json.load(open(FIXTURE_V2_PATH, encoding='utf-8'))
 FIXTURE_V3 = json.load(open(FIXTURE_V3_PATH, encoding='utf-8'))
+FIXTURE_V4 = json.load(open(FIXTURE_V4_PATH, encoding='utf-8'))
 SCRATCH = tempfile.mkdtemp(prefix='chauffeur_board_sheet_render_')
 
 # Byte-for-byte SHA-256 digests of slice-1 renders (board_view_v1.json).
@@ -2387,8 +2389,8 @@ def scenario_v3_find_more_all_six_states():
     off = v3['dom']['search_off']
     check(off['findMore'] is None, f"off state must draw no button: {off}")
     check(off['searchOff'] is not None and 'Missions are turned off.' in off['searchOff']['text'], f"off parent note missing: {off}")
-    check(off['searchOff']['href'] == 'work?tab=projects#missions-settings' and not off['searchOff']['href'].startswith('/'),
-          f"off parent link must be relative: {off['searchOff']}")
+    check(off['searchOff']['href'] is None,
+          f"off link must not render outside admin (CHF_BOARD_ADMIN unset): {off['searchOff']}")
     off_child = v3['dom']['search_off_child']
     check(off_child['findMore'] is None and off_child['searchOff'] is None, f"off child must draw nothing: {off_child}")
     # More like this on active options
@@ -2484,9 +2486,22 @@ def scenario_v3_copy_matches_contract_constants():
                 'KEEP_LABEL', 'KEPT_LABEL', 'MORE_LIKE_THIS', 'ADD_NOTE', 'COPY_LABEL',
                 'COPIED_FROM', 'COMBINE_LABEL', 'COMBINE_CONFIRM', 'BUY_LOOK', 'BUY_ONE',
                 'BOUGHT_LABEL', 'OPEN_AT', 'SEARCHED_ON_GOOGLE', 'STALE', 'POLL_MARK',
-                'FOOTER_SANDBOX', 'FOOTER_BASE'):
+                'FOOTER_SANDBOX', 'FOOTER_BASE',
+                'ASK_BUY', 'ASKED_BUY', 'REMOVE', 'SEARCH_LABEL_MONTH', 'FIND_MORE_CONFIRM_MONTH'):
         want = getattr(C, key)
         check(cp.get(key) == want, f"BOARD_COPY.{key} drift: got {cp.get(key)!r}, want {want!r}")
+    v4 = _run_v4()
+    if v4 is not None:
+        dom = v4['dom']
+        check(C.BUY_LOOK in dom['tray_complete_parent']['text'], f"rendered complete_parent missing BUY_LOOK ({C.BUY_LOOK!r})")
+        check(C.ASK_BUY in dom['tray_complete_child']['text'], f"rendered complete_child missing ASK_BUY ({C.ASK_BUY!r})")
+        check(C.ASKED_BUY in dom['tray_asked_buy_child']['text'], f"rendered asked_buy_child missing ASKED_BUY ({C.ASKED_BUY!r})")
+        check(C.REMOVE in dom['viewerKept']['text'], f"rendered kept viewer missing REMOVE ({C.REMOVE!r})")
+        check(C.SEARCH_LABEL_MONTH in dom['searchOverMonth']['text'], f"rendered month search missing SEARCH_LABEL_MONTH ({C.SEARCH_LABEL_MONTH!r})")
+        check(C.SEARCH_OFF in dom['tray_blocked_parent']['text'], f"rendered blocked tray missing SEARCH_OFF ({C.SEARCH_OFF!r})")
+        check(C.TRAY_MIXED in dom['tray_mixed_parent']['text'], f"rendered mixed tray missing TRAY_MIXED ({C.TRAY_MIXED!r})")
+        check(v4['raw']['confirmMonthText'] == C.FIND_MORE_CONFIRM_MONTH,
+              f"month confirm text drift: {v4['raw']['confirmMonthText']!r} vs {C.FIND_MORE_CONFIRM_MONTH!r}")
 
 
 def scenario_v3_cards_and_step_link():
@@ -2803,7 +2818,7 @@ def scenario_photo_viewer_html_and_open_at_link():
           f"Open at link wrong: {v1['openAt']}")
     check(v1['viewerKeep'] == {'itemId': 'i1', 'pressed': 'false', 'text': C.KEEP_LABEL}, f"viewer keep: {v1['viewerKeep']}")
     v2 = t7['dom']['viewerLook1Item2']
-    check(v2['viewerKeep'] == {'itemId': 'i2', 'pressed': 'true', 'text': C.KEPT_LABEL}, f"viewer kept state: {v2['viewerKeep']}")
+    check(v2['viewerKeep'] == {'itemId': 'i2', 'pressed': 'true', 'text': C.REMOVE}, f"viewer kept state: {v2['viewerKeep']}")
     no_keep = t7['dom']['viewerNoKeep']
     check(no_keep['viewerKeep'] is None, f"viewer must hide Keep when can.keep is false: {no_keep}")
     sp = t7['dom']['viewerSearchPrice']
@@ -2892,6 +2907,7 @@ async function runAll() {
     });
     const w = dom.window;
     w.chfBase = '';
+    w.CHF_BOARD_ADMIN = true;
     const vmc = dom.getInternalVMContext();
     // Load real openCCConfirmModal + promptConfirm from control_center.html
     new vm.Script(ccConfirmJs, { filename: 'cc_confirm.js' }).runInContext(vmc);
@@ -2952,6 +2968,7 @@ async function runAll() {
     });
     const w = dom.window;
     w.chfBase = '';
+    w.CHF_BOARD_ADMIN = true;
     const vmc = dom.getInternalVMContext();
     new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(vmc);
     new vm.Script(projScript, { filename: 'projects_page.js' }).runInContext(vmc);
@@ -3671,6 +3688,806 @@ def scenario_fix_r2_rapid_double_dismissal():
           f"rapid double dismissal must match normal history length: {dd}")
 
 
+# --- Version 4 (slice 2 fixes, Task 8) ---------------------------------------
+
+V4_PURE_WANTED = [
+    'BOARD_COPY',
+    'boardSheetHtml',
+    'boardCompareHtml',
+    'boardTrayHtml',
+    'boardFindMoreHtml',
+    'boardPhotoViewerHtml',
+    'boardFindMoreConfirmText',
+]
+
+V4_PROBE = r"""
+const v4 = %(v4)s;
+const v3 = %(v3)s;
+const clone = x => JSON.parse(JSON.stringify(x));
+
+const compareMixed = clone(v4.views.mixed);
+compareMixed.layout = 'compare';
+compareMixed.slots.push({ id: 'm_unused', role: 'Jacket' });
+
+const compareOnlyDresses = clone(compareMixed);
+compareOnlyDresses.options[2].dropped = true;
+compareOnlyDresses.options[3].dropped = true;
+
+const compareV3TwoSlot = clone(v3.views.compare);
+compareV3TwoSlot.slots.push({ id: 's1', role: 'Add-on' });
+compareV3TwoSlot.options[0].items.push({
+  id: 'i1b',
+  slot_id: 's0',
+  title: 'Lakeside Extended Care',
+  url: 'https://demo.invalid/demo-parks/24',
+  store: 'Demo Parks',
+  image: 'api/projects/1a2b3c4d5e6f708192a3b4c5d6e7f801/boards/c1a1e2f3a4b5c6d7e8f90a1b2c3d4e5f/image/lk_0000000018',
+  price: { amount: 75, currency: 'USD', source: 'page' },
+  facts: [{ label: 'Hours', value: '3:00 to 5:30', source: 'page' }],
+  checked: 'page',
+  missing: [],
+  check_note: null,
+});
+
+const trayViews = {};
+for (const [name, sample] of Object.entries(v4.tray_samples)) {
+  const base = sample.viewer === 'parent' ? clone(v4.views.mixed) : clone(v4.views.mixed_child);
+  base.keeps = clone(sample.keeps);
+  base.tray = clone(sample.tray);
+  if (sample.search_state === 'off') {
+    base.search = clone(sample.viewer === 'parent' ? v4.search_samples.off : v4.search_samples.off_child);
+    base.can.find_more = false;
+  } else if (sample.search_state === 'over_child') {
+    base.search = clone(v4.search_samples.over_child_month);
+    base.can.find_more = true;
+  } else {
+    base.search = clone(v4.search_samples[sample.search_state] || v4.search_samples.room);
+    base.can.find_more = sample.search_state !== 'off';
+  }
+  trayViews['tray_' + name] = boardTrayHtml(base);
+}
+
+const overMonthView = clone(v4.views.mixed);
+overMonthView.search = clone(v4.search_samples.over_adult_month);
+overMonthView.can.find_more = true;
+
+const out = Object.assign({
+  mixedHtml: boardSheetHtml(v4.views.mixed),
+  mixedChildHtml: boardSheetHtml(v4.views.mixed_child),
+  compareMixedHtml: boardCompareHtml(compareMixed),
+  compareOnlyDressesHtml: boardCompareHtml(compareOnlyDresses),
+  compareV4SingleHtml: boardCompareHtml(v4.views.compare),
+  compareV3TwoSlotHtml: boardCompareHtml(compareV3TwoSlot),
+  shortlistTrayHtml: boardTrayHtml(v4.views.compare),
+  viewerKept: boardPhotoViewerHtml(v4.views.mixed.options[1], 'j4', v4.views.mixed),
+  searchOverMonth: boardFindMoreHtml(overMonthView),
+  confirmMonthText: boardFindMoreConfirmText(v4.search_samples.over_adult_month),
+  confirmDayText: boardFindMoreConfirmText(v4.search_samples.over_adult),
+}, trayViews);
+console.log(JSON.stringify(out));
+"""
+
+V4_JSDOM_INSPECT = r"""
+const fs = require('fs');
+const { JSDOM } = require('jsdom');
+const [,, inputPath] = process.argv;
+const inputs = JSON.parse(fs.readFileSync(inputPath, 'utf8'));
+const out = {};
+for (const [key, html] of Object.entries(inputs)) {
+  const dom = new JSDOM('<!doctype html><body>' + html + '</body>');
+  const doc = dom.window.document;
+  const screens = Array.from(doc.querySelectorAll('[data-board-screen]')).map(s => ({
+    optionId: s.getAttribute('data-option-id'),
+    items: Array.from(s.querySelectorAll('.chf-board-item[data-board-item-id]')).map(el => ({
+      id: el.getAttribute('data-board-item-id'),
+      role: el.querySelector('.chf-board-slot-role') ? el.querySelector('.chf-board-slot-role').textContent.trim() : null,
+      title: el.querySelector('.chf-board-item-title') ? el.querySelector('.chf-board-item-title').textContent.trim() : '',
+      text: el.textContent,
+    })),
+  }));
+  const tbodyRows = Array.from(doc.querySelectorAll('table tbody tr')).map(tr => ({
+    slotId: tr.getAttribute('data-board-slot-row'),
+    label: tr.querySelector('th') ? tr.querySelector('th').textContent.trim() : '',
+    cells: Array.from(tr.querySelectorAll('td')).map(td => ({
+      text: td.textContent.trim(),
+      isBlank: td.hasAttribute('data-board-slot-blank'),
+      isMissing: td.classList.contains('chf-board-cmp-missing'),
+      itemId: td.getAttribute('data-board-item-id'),
+    })),
+  }));
+  const trayLine = doc.querySelector('[data-board-tray-line]');
+  const trayAction = doc.querySelector('[data-board-tray-action]');
+  const trayBuy = doc.querySelector('[data-board-tray-buy]');
+  const askBuy = doc.querySelector('[data-board-ask-buy]');
+  const findMore = doc.querySelector('[data-board-find-more]');
+  const findMoreNote = doc.querySelector('[data-board-find-more-note]');
+  const searchOffEls = Array.from(doc.querySelectorAll('[data-board-search-off]')).map(el => ({
+    text: el.textContent.trim(),
+    href: el.querySelector('a[href]') ? el.querySelector('a[href]').getAttribute('href') : null,
+  }));
+  const trayTiles = Array.from(doc.querySelectorAll('[data-board-tray-item]')).map(t => {
+    const openBtn = t.querySelector('[data-board-tray-open]');
+    const rmBtn = t.querySelector('[data-board-unkeep]');
+    return {
+      itemId: t.getAttribute('data-board-tray-item'),
+      openTag: openBtn ? openBtn.tagName : null,
+      openOptionId: openBtn ? openBtn.getAttribute('data-option-id') : null,
+      openItemId: openBtn ? openBtn.getAttribute('data-board-item-id') : null,
+      openAriaLabel: openBtn ? openBtn.getAttribute('aria-label') : null,
+      hasRemove: !!rmBtn,
+    };
+  });
+  out[key] = {
+    text: doc.body.textContent,
+    screens,
+    tbodyRows,
+    keeps: Array.from(doc.querySelectorAll('[data-board-keep]')).map(b => ({
+      itemId: b.getAttribute('data-board-item-id'),
+      pressed: b.getAttribute('aria-pressed'),
+      text: b.textContent.trim(),
+    })),
+    cmpThumbs: Array.from(doc.querySelectorAll('.chf-board-cmp-thumb')).map(el => {
+      const img = el.querySelector('img');
+      const ph = el.querySelector('[data-board-img-placeholder]');
+      return {
+        tileTitle: el.getAttribute('data-board-tile-title'),
+        imgSrc: img ? img.getAttribute('src') : null,
+        imgKind: img ? img.getAttribute('data-board-img') : null,
+        imgStore: img ? img.getAttribute('data-board-store') : null,
+        imgInitial: img ? img.getAttribute('data-board-initial') : null,
+        hasPlaceholder: !!ph,
+        placeholderInitial: ph && ph.querySelector('.chf-board-placeholder-initial')
+          ? ph.querySelector('.chf-board-placeholder-initial').textContent : null,
+      };
+    }),
+    slotCards: Array.from(doc.querySelectorAll('.chf-board-cmp-slot-card')).map(el => ({
+      itemId: el.getAttribute('data-board-item-id'),
+      title: el.querySelector('.chf-board-cmp-slot-title') ? el.querySelector('.chf-board-cmp-slot-title').textContent.trim() : '',
+    })),
+    trayLine: trayLine ? {
+      text: trayLine.textContent.trim(),
+      href: trayLine.querySelector('a[href]') ? trayLine.querySelector('a[href]').getAttribute('href') : null,
+    } : null,
+    trayActionKind: trayAction ? trayAction.getAttribute('data-board-tray-action') : null,
+    trayBuy: trayBuy ? { text: trayBuy.textContent.trim(), disabled: trayBuy.disabled } : null,
+    askBuy: askBuy ? { text: askBuy.textContent.trim(), disabled: askBuy.disabled } : null,
+    findMore: findMore ? {
+      state: findMore.getAttribute('data-search-state'),
+      text: findMore.textContent.trim(),
+      disabled: findMore.disabled,
+    } : null,
+    findMoreNote: findMoreNote ? { text: findMoreNote.textContent.trim(), disabled: findMoreNote.disabled } : null,
+    searchOffEls,
+    trayTiles,
+    linksCount: doc.querySelectorAll('a[href]').length,
+  };
+}
+console.log(JSON.stringify(out));
+"""
+
+_V4_CACHE = {}
+
+
+def _run_v4():
+    if 'v' in _V4_CACHE:
+        return _V4_CACHE['v']
+    src = pure_source('board_sheet.js', V4_PURE_WANTED)
+    script = src + '\n' + (V4_PROBE % {'v4': json.dumps(FIXTURE_V4), 'v3': json.dumps(FIXTURE_V3)})
+    raw = run_node(script)
+    if raw is None:
+        _V4_CACHE['v'] = None
+        return None
+    node = shutil.which('node')
+    html_map = {k: v for k, v in raw.items() if isinstance(v, str) and not k.startswith('confirm')}
+    inp = os.path.join(SCRATCH, 'v4_inspect_in.json')
+    js = os.path.join(SCRATCH, 'v4_inspect.js')
+    with open(inp, 'w', encoding='utf-8') as f:
+        json.dump(html_map, f)
+    with open(js, 'w', encoding='utf-8') as f:
+        f.write(V4_JSDOM_INSPECT)
+    proc = subprocess.run([node, js, inp], capture_output=True, text=True,
+                          encoding='utf-8', errors='replace', cwd=SCRATCH, timeout=60)
+    check(proc.returncode == 0, f"v4 jsdom inspect failed:\n{proc.stderr[-1500:]}")
+    _V4_CACHE['v'] = {'raw': raw, 'dom': json.loads(proc.stdout.strip().splitlines()[-1])}
+    return _V4_CACHE['v']
+
+
+V4_RUNTIME_HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+const { JSDOM } = require('jsdom');
+const [,, tplPath, jsPath, v4Path] = process.argv;
+const v4 = JSON.parse(fs.readFileSync(v4Path, 'utf8'));
+const tplRaw = fs.readFileSync(tplPath, 'utf8')
+  .replace(/<script[^>]*src=[^>]*><\/script>/gi, '')
+  .replace(/\{#[\s\S]*?#\}/g, '')
+  .replace(/\{%[\s\S]*?%\}/g, '')
+  .replace(/\{\{[\s\S]*?\}\}/g, '');
+const jsSrc = fs.readFileSync(jsPath, 'utf8');
+const clone = x => JSON.parse(JSON.stringify(x));
+const flush = (ms) => new Promise(r => setTimeout(r, ms || 35));
+
+function makeDom(url, isAdmin) {
+  const dom = new JSDOM('<!doctype html><body>' + tplRaw + '</body>', {
+    url: url || 'http://localhost/app',
+    runScripts: 'outside-only',
+  });
+  const w = dom.window;
+  w.chfBase = '../';
+  if (isAdmin) w.CHF_BOARD_ADMIN = true;
+  return { dom, w, vmc: dom.getInternalVMContext() };
+}
+
+async function runAll() {
+  const out = {};
+
+  // 1. Tile tap opens viewer with Remove; shared item opens on first option in board order; X does not open viewer
+  {
+    const { w, vmc } = makeDom('http://localhost/app', false);
+    const calls = [];
+    let current = clone(v4.views.mixed);
+    w.fetch = async (url, init) => {
+      const method = (init && init.method) || 'GET';
+      const body = init && init.body ? JSON.parse(init.body) : null;
+      calls.push({ method, url: String(url), body });
+      if (method === 'POST' && String(url).endsWith('/keep')) {
+        const next = clone(current);
+        next.version += 1;
+        for (const sid of Object.keys(next.keeps)) {
+          if (next.keeps[sid] === body.item_id && !body.keep) delete next.keeps[sid];
+        }
+        current = next;
+        return { ok: true, status: 200, json: async () => ({ status: 'success', board: clone(next) }) };
+      }
+      return { ok: true, status: 200, json: async () => clone(current) };
+    };
+    new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(vmc);
+    await w.openBoardSheet(current.project_id, current.id);
+
+    const openBtn = w.document.querySelector('[data-board-tray-item="j4"] [data-board-tray-open]');
+    const callsBeforeTap = calls.length;
+    openBtn.click();
+    await flush(25);
+    const viewer = w.document.querySelector('[data-board-viewer]');
+    const viewerKeep = viewer ? viewer.querySelector('[data-board-keep]') : null;
+    const tapInfo = {
+      tag: openBtn ? openBtn.tagName : null,
+      ariaLabel: openBtn ? openBtn.getAttribute('aria-label') : null,
+      fetchesOnOpen: calls.length - callsBeforeTap,
+      optionId: viewer ? viewer.getAttribute('data-option-id') : null,
+      itemId: viewer ? viewer.getAttribute('data-viewer-item-id') : null,
+      keepText: viewerKeep ? viewerKeep.textContent.trim() : null,
+      keepPressed: viewerKeep ? viewerKeep.getAttribute('aria-pressed') : null,
+    };
+
+    // Clicking Remove inside viewer posts keep:false
+    const callsBeforeRemove = calls.length;
+    viewerKeep.click();
+    await flush(35);
+    const removeCalls = calls.slice(callsBeforeRemove);
+    const keepAfterRemove = w.document.querySelector('[data-board-viewer] [data-board-keep]');
+    const afterRemoveInfo = {
+      calls: removeCalls,
+      keepText: keepAfterRemove ? keepAfterRemove.textContent.trim() : null,
+      keepPressed: keepAfterRemove ? keepAfterRemove.getAttribute('aria-pressed') : null,
+    };
+    w.closeBoardPhotoViewer();
+    await flush(25);
+
+    // Clicking X on tile j5 posts keep:false and does NOT open viewer
+    const callsBeforeX = calls.length;
+    w.document.querySelector('[data-board-tray-item="j5"] [data-board-unkeep]').click();
+    await flush(35);
+    const xInfo = {
+      calls: calls.slice(callsBeforeX),
+      viewerOpen: !!w.document.querySelector('[data-board-viewer]'),
+    };
+
+    // Shared item (v4.views.options where i2 is in o1, o4, o5) -> opens on first option o1
+    current = clone(v4.views.options);
+    await w.openBoardSheet(current.project_id, current.id);
+    w.document.querySelector('[data-board-tray-item="i2"] [data-board-tray-open]').click();
+    await flush(25);
+    const sharedViewer = w.document.querySelector('[data-board-viewer]');
+    const sharedInfo = {
+      optionId: sharedViewer ? sharedViewer.getAttribute('data-option-id') : null,
+      itemId: sharedViewer ? sharedViewer.getAttribute('data-viewer-item-id') : null,
+    };
+    w.close();
+    out.tileViewer = { tapInfo, afterRemoveInfo, xInfo, sharedInfo };
+  }
+
+  // 2. Tray Buy (parent) and Ask-Buy (child) POST payloads + 409 handling
+  {
+    const { w, vmc } = makeDom('http://localhost/app', false);
+    const calls = [];
+    const alerts = [];
+    w.showGlobalAlert = (m) => alerts.push(String(m));
+    let current = clone(v4.views.mixed);
+    let next409 = false;
+    w.fetch = async (url, init) => {
+      const method = (init && init.method) || 'GET';
+      const body = init && init.body ? JSON.parse(init.body) : null;
+      calls.push({ method, url: String(url), body });
+      if (method === 'GET') {
+        return { ok: true, status: 200, json: async () => clone(current) };
+      }
+      if (next409) {
+        next409 = false;
+        const fresh = clone(current);
+        fresh.version += 10;
+        fresh.title = 'Band concert outfit (fresh)';
+        current = fresh;
+        return { ok: false, status: 409, json: async () => ({ message: 'The board changed; look again.', board: clone(fresh) }) };
+      }
+      if (String(url).endsWith('/ask-buy')) {
+        const next = clone(current);
+        next.version += 1;
+        next.tray = clone(v4.tray_samples.asked_buy_child.tray);
+        current = next;
+        return { ok: true, status: 200, json: async () => ({ status: 'asked', board: clone(next) }) };
+      }
+      const next = clone(current);
+      next.version += 1;
+      current = next;
+      return { ok: true, status: 200, json: async () => ({ status: 'success', board: clone(next) }) };
+    };
+    new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(vmc);
+
+    // Parent clicks tray Buy this look
+    await w.openBoardSheet(current.project_id, current.id);
+    const c0 = calls.length;
+    w.document.querySelector('[data-board-tray-buy]').click();
+    await flush(35);
+    const buyCall = calls.slice(c0)[0] || null;
+
+    // 409 on tray Buy
+    next409 = true;
+    w.document.querySelector('[data-board-tray-buy]').click();
+    await flush(35);
+    const buy409 = {
+      title: w.document.querySelector('.chf-board-title').textContent,
+      alerts: alerts.slice(),
+    };
+
+    // Child clicks tray Ask a parent to buy
+    const childComplete = clone(v4.views.mixed_child);
+    childComplete.keeps = clone(v4.tray_samples.complete_child.keeps);
+    childComplete.tray = clone(v4.tray_samples.complete_child.tray);
+    current = childComplete;
+    await w.openBoardSheet(current.project_id, current.id);
+    const c1 = calls.length;
+    w.document.querySelector('[data-board-ask-buy]').click();
+    await flush(35);
+    const askBuyCall = calls.slice(c1)[0] || null;
+    const askBtnAfter = w.document.querySelector('[data-board-ask-buy]');
+
+    // 409 on ask-buy
+    current = clone(childComplete);
+    await w.openBoardSheet(current.project_id, current.id);
+    alerts.length = 0;
+    next409 = true;
+    w.document.querySelector('[data-board-ask-buy]').click();
+    await flush(35);
+    const ask409 = {
+      title: w.document.querySelector('.chf-board-title').textContent,
+      alerts: alerts.slice(),
+    };
+    w.close();
+    out.trayActions = {
+      buyCall,
+      buy409,
+      askBuyCall,
+      askAfter: askBtnAfter ? { text: askBtnAfter.textContent.trim(), disabled: askBtnAfter.disabled } : null,
+      ask409,
+    };
+  }
+
+  // 3. Admin-only search.link (PWA vs Admin) for BOTH boardFindMoreHtml and blocked tray
+  {
+    const testEnv = (isAdmin) => {
+      const { w, vmc } = makeDom(isAdmin ? 'http://localhost/projects' : 'http://localhost/app', isAdmin);
+      new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(vmc);
+      const offView = clone(v4.views.mixed);
+      offView.search = clone(v4.search_samples.off);
+      offView.can.find_more = false;
+      const d1 = w.document.createElement('div');
+      d1.innerHTML = w.boardFindMoreHtml(offView);
+      const blockedView = clone(offView);
+      blockedView.keeps = clone(v4.tray_samples.blocked_parent.keeps);
+      blockedView.tray = clone(v4.tray_samples.blocked_parent.tray);
+      const d2 = w.document.createElement('div');
+      d2.innerHTML = w.boardTrayHtml(blockedView);
+      const res = {
+        findMoreText: d1.textContent.trim(),
+        findMoreLink: d1.querySelector('a[href]') ? d1.querySelector('a[href]').getAttribute('href') : null,
+        trayLineText: d2.querySelector('[data-board-tray-line]') ? d2.querySelector('[data-board-tray-line]').textContent.trim() : null,
+        trayLineLink: d2.querySelector('[data-board-tray-line] a[href]') ? d2.querySelector('[data-board-tray-line] a[href]').getAttribute('href') : null,
+        trayTotalLinks: d2.querySelectorAll('a[href]').length,
+      };
+      w.close();
+      return res;
+    };
+    out.adminLink = { pwa: testEnv(false), admin: testEnv(true) };
+  }
+
+  // 4. Month vs Day confirm copy on over_adult
+  {
+    const { w, vmc } = makeDom('http://localhost/app', false);
+    const confirms = [];
+    const calls = [];
+    w.promptConfirm = async (title, msg) => { confirms.push({ title: String(title || ''), msg: String(msg || '') }); return true; };
+    let current = clone(v4.views.mixed);
+    current.keeps = clone(v4.tray_samples.partial_parent.keeps);
+    current.tray = clone(v4.tray_samples.partial_parent.tray);
+    current.search = clone(v4.search_samples.over_adult_month);
+    current.can.find_more = true;
+    w.fetch = async (url, init) => {
+      const method = (init && init.method) || 'GET';
+      const body = init && init.body ? JSON.parse(init.body) : null;
+      calls.push({ method, url: String(url), body });
+      if (method === 'GET') return { ok: true, status: 200, json: async () => clone(current) };
+      return { ok: true, status: 200, json: async () => ({ status: 'success', board: clone(current) }) };
+    };
+    new vm.Script(jsSrc, { filename: 'board_sheet.js' }).runInContext(vmc);
+
+    await w.openBoardSheet(current.project_id, current.id);
+    const monthBtnLabel = w.document.querySelector('[data-board-find-more]').textContent.trim();
+    w.document.querySelector('[data-board-find-more]').click();
+    await flush(35);
+    const monthConfirm = confirms[0] || null;
+    const monthPost = calls.find(c => c.method === 'POST') || null;
+
+    // Now test day reason
+    current.search = clone(v4.search_samples.over_adult);
+    await w.openBoardSheet(current.project_id, current.id);
+    w.document.querySelector('[data-board-find-more]').click();
+    await flush(35);
+    const dayConfirm = confirms[1] || null;
+    w.close();
+    out.monthConfirm = { monthBtnLabel, monthConfirm, monthPost, dayConfirm };
+  }
+
+  console.log(JSON.stringify(out));
+}
+
+runAll().catch(e => { console.error(e && e.stack || e); process.exit(1); });
+"""
+
+_V4_RT_CACHE = {}
+
+
+def _run_v4_runtime():
+    if 'v' in _V4_RT_CACHE:
+        return _V4_RT_CACHE['v']
+    node = shutil.which('node')
+    if not node:
+        _V4_RT_CACHE['v'] = None
+        return None
+    tpl_path = os.path.join(TEMPLATES, 'components', 'board_sheet.html')
+    js_path = os.path.join(STATIC, 'board_sheet.js')
+    script = os.path.join(SCRATCH, 'v4_runtime.js')
+    with open(script, 'w', encoding='utf-8') as f:
+        f.write(V4_RUNTIME_HARNESS)
+    proc = subprocess.run([node, script, tpl_path, js_path, FIXTURE_V4_PATH],
+                          capture_output=True, text=True, encoding='utf-8',
+                          errors='replace', cwd=SCRATCH, timeout=60)
+    check(proc.returncode == 0, f"v4 runtime failed:\n{proc.stderr[-1500:]}")
+    _V4_RT_CACHE['v'] = json.loads(proc.stdout.strip().splitlines()[-1])
+    return _V4_RT_CACHE['v']
+
+
+def scenario_mixed_shapes_option_draws_own_items_only():
+    v4 = _run_v4()
+    if v4 is None:
+        return
+    screens = {s['optionId']: s for s in v4['dom']['mixedHtml']['screens']}
+    check(list(screens) == ['p1', 'p2', 'p3', 'p4'], f"expected 4 mixed screens: {list(screens)}")
+    # Dress looks: Dress, Tights, Shoes ONLY (no Top or Skirt)
+    for oid, want_ids in (('p1', ['j1', 'j2', 'j3']), ('p2', ['j4', 'j5', 'j6'])):
+        items = screens[oid]['items']
+        check([i['id'] for i in items] == want_ids, f"{oid} items mismatch: {items}")
+        roles = [i['role'] for i in items]
+        check(roles == ['Dress', 'Tights', 'Shoes'], f"{oid} roles must be own items only: {roles}")
+        check('Top' not in roles and 'Skirt' not in roles, f"{oid} drew unused slot roles: {roles}")
+    check("Girls'" in screens['p1']['items'][0]['text'] and C.FIT_LABEL in screens['p1']['items'][0]['text'],
+          f"For fact missing on j1: {screens['p1']['items'][0]}")
+    # Separates looks: Top, Skirt, Tights, Shoes ONLY (no Dress)
+    for oid, want_ids in (('p3', ['j7', 'j8', 'j9', 'j10']), ('p4', ['j11', 'j12', 'j13', 'j14'])):
+        items = screens[oid]['items']
+        check([i['id'] for i in items] == want_ids, f"{oid} items mismatch: {items}")
+        roles = [i['role'] for i in items]
+        check(roles == ['Top', 'Skirt', 'Tights', 'Shoes'], f"{oid} roles must be own items only: {roles}")
+        check('Dress' not in roles, f"{oid} drew unused Dress role: {roles}")
+
+
+def scenario_compare_rows_only_used_slots_blank_cell():
+    v4 = _run_v4()
+    if v4 is None:
+        return
+    rows = v4['dom']['compareMixedHtml']['tbodyRows']
+    labels = [r['label'] for r in rows]
+    check(labels == ['Dress', 'Top', 'Skirt', 'Tights', 'Shoes'],
+          f"multi-slot compare must draw only used slots (no unused Jacket): {labels}")
+    by_label = {r['label']: r['cells'] for r in rows}
+    # Dress row: p1/p2 filled, p3/p4 blank (not NOT_FOUND, not em-dash)
+    dress_cells = by_label['Dress']
+    check(len(dress_cells) == 4, f"expected 4 option columns: {dress_cells}")
+    check('Girls knee-length black dress' in dress_cells[0]['text'] and not dress_cells[0]['isBlank'], f"p1 dress: {dress_cells[0]}")
+    check('Long-sleeve jersey dress' in dress_cells[1]['text'] and not dress_cells[1]['isBlank'], f"p2 dress: {dress_cells[1]}")
+    for idx in (2, 3):
+        c = dress_cells[idx]
+        check(c['isBlank'] and c['text'] == '' and not c['isMissing'] and C.NOT_FOUND not in c['text'],
+              f"separates col {idx} in Dress row must be blank, not NOT_FOUND: {c}")
+    # Top and Skirt rows: p1/p2 blank, p3/p4 filled
+    for slot_lbl in ('Top', 'Skirt'):
+        cells = by_label[slot_lbl]
+        for idx in (0, 1):
+            c = cells[idx]
+            check(c['isBlank'] and c['text'] == '' and not c['isMissing'] and C.NOT_FOUND not in c['text'],
+                  f"dress col {idx} in {slot_lbl} row must be blank: {c}")
+        for idx in (2, 3):
+            check(not cells[idx]['isBlank'] and len(cells[idx]['text']) > 0, f"separates col {idx} in {slot_lbl}: {cells[idx]}")
+    # Tights and Shoes: all 4 filled
+    for slot_lbl in ('Tights', 'Shoes'):
+        check(all(not c['isBlank'] and len(c['text']) > 0 for c in by_label[slot_lbl]),
+              f"all 4 options use {slot_lbl}: {by_label[slot_lbl]}")
+    # When separates options are dropped, Top and Skirt rows disappear (only used-in-view slots remain)
+    dress_only_labels = [r['label'] for r in v4['dom']['compareOnlyDressesHtml']['tbodyRows']]
+    check(dress_only_labels == ['Dress', 'Tights', 'Shoes'],
+          f"slots used only by dropped options must have no row: {dress_only_labels}")
+    # Single-slot compare still keeps NOT_FOUND for missing facts
+    single_rows = {r['label']: r['cells'] for r in v4['dom']['compareV4SingleHtml']['tbodyRows']}
+    check(single_rows['Ages'][2]['text'] == C.NOT_FOUND and single_rows['Ages'][2]['isMissing'],
+          f"single-slot compare must keep NOT_FOUND for missing facts: {single_rows['Ages']}")
+
+
+def scenario_tray_line_and_button_per_state_parent_and_child():
+    v4 = _run_v4()
+    if v4 is None:
+        return
+    for name, sample in FIXTURE_V4['tray_samples'].items():
+        d = v4['dom']['tray_' + name]
+        t = sample['tray']
+        state = t['state']
+        action = t['action']
+        if state == 'none':
+            check(d['trayLine'] is None, f"{name}: none state must draw no status line: {d}")
+            check(d['trayTiles'] == [], f"{name}: none state has no tiles: {d}")
+            check(d['findMore'] is not None, f"{name}: none state draws Find more as today: {d}")
+            continue
+        check(d['trayLine'] is not None and d['trayLine']['text'] == t['line'],
+              f"{name}: tray line must render verbatim {t['line']!r}, got {d['trayLine']!r}")
+        check(len(d['trayTiles']) == t['pieces'], f"{name}: tile count {len(d['trayTiles'])} != {t['pieces']}")
+        if action == 'find_more':
+            check(d['findMore'] is not None and d['findMoreNote'] is not None, f"{name}: find_more row missing: {d}")
+            check(d['trayBuy'] is None and d['askBuy'] is None, f"{name}: unexpected buy/ask button: {d}")
+            if name == 'partial_child':
+                check(d['findMore']['text'] == C.SEARCH_LABELS['over_child'], f"{name} label: {d['findMore']}")
+        elif action == 'buy':
+            check(d['trayBuy'] == {'text': C.BUY_LOOK, 'disabled': False}, f"{name}: expected BUY_LOOK button: {d}")
+            check(d['findMore'] is None and d['askBuy'] is None, f"{name}: only BUY_LOOK button expected: {d}")
+        elif action == 'ask_buy':
+            check(d['askBuy'] == {'text': C.ASK_BUY, 'disabled': False}, f"{name}: expected ASK_BUY button: {d}")
+            check(d['findMore'] is None and d['trayBuy'] is None, f"{name}: only ASK_BUY button expected: {d}")
+        elif action == 'asked_buy':
+            check(d['askBuy'] == {'text': C.ASKED_BUY, 'disabled': True}, f"{name}: expected disabled ASKED_BUY button: {d}")
+            check(d['findMore'] is None and d['trayBuy'] is None, f"{name}: only ASKED_BUY button expected: {d}")
+        else:
+            check(d['trayBuy'] is None and d['askBuy'] is None and d['findMore'] is None,
+                  f"{name}: action None must draw no button: {d}")
+            if state == 'blocked':
+                check(len(d['searchOffEls']) == 1, f"{name}: blocked line must not be duplicated: {d['searchOffEls']}")
+
+    # Shortlist tray renders as today (no status line, shortlist tiles + off note)
+    sl = v4['dom']['shortlistTrayHtml']
+    check(sl['trayLine'] is None and len(sl['trayTiles']) == 2, f"shortlist tray must draw as today: {sl}")
+
+    # Runtime check: tray Buy posts {option_id: null, items: [...], version}, Ask-Buy posts /ask-buy {version}, 409 alerts STALE
+    rt = _run_v4_runtime()
+    if rt is not None:
+        ta = rt['trayActions']
+        check(ta['buyCall'] and ta['buyCall']['url'].startswith('../api/projects/') and ta['buyCall']['url'].endswith('/buy')
+              and ta['buyCall']['body'] == {'option_id': None, 'items': ['j4', 'j5', 'j6'], 'version': 4},
+              f"tray buy POST payload wrong: {ta['buyCall']}")
+        check(ta['buy409']['title'] == 'Band concert outfit (fresh)' and C.STALE in ta['buy409']['alerts'],
+              f"tray buy 409 must re-render and alert STALE: {ta['buy409']}")
+        check(ta['askBuyCall'] and ta['askBuyCall']['url'].startswith('../api/projects/') and ta['askBuyCall']['url'].endswith('/ask-buy')
+              and ta['askBuyCall']['body'] == {'version': 4},
+              f"tray ask-buy POST payload wrong: {ta['askBuyCall']}")
+        check(ta['askAfter'] == {'text': C.ASKED_BUY, 'disabled': True},
+              f"ask-buy success must disable button as ASKED_BUY: {ta['askAfter']}")
+        check(ta['ask409']['title'] == 'Band concert outfit (fresh)' and C.STALE in ta['ask409']['alerts'],
+              f"tray ask-buy 409 must re-render and alert STALE: {ta['ask409']}")
+
+
+def scenario_tray_tile_fixed_width_and_row_scrolls_at_390():
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        print("  skip  playwright not installed — skipping Chromium tray geometry check")
+        return
+    tpl_raw = read(TEMPLATES, 'components', 'board_sheet.html')
+    tpl_clean = re.sub(r'<script[^>]*src=[^>]*></script>', '', tpl_raw, flags=re.I)
+    tpl_clean = re.sub(r'\{#[\s\S]*?#\}', '', tpl_clean)
+    tpl_clean = re.sub(r'\{%[\s\S]*?%\}', '', tpl_clean)
+    tpl_clean = re.sub(r'\{\{[\s\S]*?\}\}', '', tpl_clean)
+    js_src = read(STATIC, 'board_sheet.js')
+
+    view_four = json.loads(json.dumps(FIXTURE_V4['views']['mixed']))
+    view_four['keeps'] = {'m1': 'j7', 'm2': 'j8', 'm3': 'j9', 'm4': 'j10'}
+    view_four['tray'] = {
+        'state': 'complete',
+        'line': 'Your look: 4 pieces, $103.',
+        'action': 'buy',
+        'shape': ['m1', 'm2', 'm3', 'm4'],
+        'total': {'amount': 103, 'currency': 'USD', 'source': 'page'},
+        'pieces': 4,
+    }
+
+    html = (
+        '<!doctype html><html data-audience="adult"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<style>body{margin:0;font-family:system-ui,-apple-system,sans-serif;}</style>'
+        '</head><body>' + tpl_clean + '</body></html>'
+    )
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={'width': 390, 'height': 844})
+        page.set_content(html)
+        page.add_script_tag(content=js_src)
+        page.evaluate("""(v) => {
+            const ov = document.querySelector('[data-board-sheet]');
+            ov.hidden = false;
+            ov.setAttribute('data-open', 'true');
+            ov.querySelector('[data-board-panel]').innerHTML = window.boardSheetHtml(v);
+        }""", view_four)
+        got = page.evaluate("""() => {
+            const row = document.querySelector('[data-board-tray-items]');
+            const tiles = Array.from(document.querySelectorAll('.chf-board-tray-tile'));
+            const first = tiles[0];
+            const thumb = first ? first.querySelector('.chf-board-tray-thumb') : null;
+            const role = first ? first.querySelector('.chf-board-tray-role') : null;
+            const title = first ? first.querySelector('.chf-board-tray-title') : null;
+            return {
+                tileCount: tiles.length,
+                widths: tiles.map(t => Math.round(t.getBoundingClientRect().width * 10) / 10),
+                flexShrink: first ? getComputedStyle(first).flexShrink : null,
+                thumbW: thumb ? Math.round(thumb.getBoundingClientRect().width * 10) / 10 : null,
+                thumbH: thumb ? Math.round(thumb.getBoundingClientRect().height * 10) / 10 : null,
+                scrollWidth: row ? row.scrollWidth : 0,
+                clientWidth: row ? row.clientWidth : 0,
+                overflowX: row ? getComputedStyle(row).overflowX : null,
+                scrollSnapType: row ? getComputedStyle(row).scrollSnapType : null,
+                roleWrap: role ? getComputedStyle(role).whiteSpace : null,
+                roleEllipsis: role ? getComputedStyle(role).textOverflow : null,
+                titleWrap: title ? getComputedStyle(title).whiteSpace : null,
+                titleEllipsis: title ? getComputedStyle(title).textOverflow : null,
+            };
+        }""")
+        browser.close()
+    check(got['tileCount'] == 4, f"expected 4 tiles: {got}")
+    check(all(abs(w - 148.0) <= 0.5 for w in got['widths']), f"every tile at 390px must be 148px wide: {got}")
+    check(got['flexShrink'] == '0', f"tiles must have flex-shrink 0: {got}")
+    check(abs(got['thumbW'] - 40.0) <= 0.5 and abs(got['thumbH'] - 40.0) <= 0.5, f"tile thumb must be 40px: {got}")
+    check(got['scrollWidth'] > got['clientWidth'], f"4-tile row must scroll sideways at 390px: {got}")
+    check(got['overflowX'] == 'auto', f"tray row overflow-x must be auto: {got}")
+    check(got['roleWrap'] == 'nowrap' and got['roleEllipsis'] == 'ellipsis', f"role line must ellipsis: {got}")
+    check(got['titleWrap'] == 'nowrap' and got['titleEllipsis'] == 'ellipsis', f"title line must ellipsis: {got}")
+
+
+def scenario_tile_tap_opens_viewer_with_remove():
+    rt = _run_v4_runtime()
+    if rt is None:
+        return
+    tv = rt['tileViewer']
+    tap = tv['tapInfo']
+    check(tap['tag'] == 'BUTTON', f"tile target must be a focusable button: {tap}")
+    check(tap['ariaLabel'] and 'Long-sleeve jersey dress' in tap['ariaLabel'],
+          f"tile aria-label must include item title: {tap}")
+    check(tap['fetchesOnOpen'] == 0, f"tile tap viewer must not fetch: {tap}")
+    check(tap['optionId'] == 'p2' and tap['itemId'] == 'j4',
+          f"tile tap must open viewer on holding option p2 and item j4: {tap}")
+    check(tap['keepText'] == C.REMOVE and tap['keepPressed'] == 'true',
+          f"viewer keep control for kept item must read {C.REMOVE!r}: {tap}")
+    ar = tv['afterRemoveInfo']
+    check(len(ar['calls']) == 1 and ar['calls'][0]['url'].endswith('/keep')
+          and ar['calls'][0]['body'] == {'item_id': 'j4', 'keep': False, 'version': 4},
+          f"clicking Remove inside viewer must toggle keep off: {ar}")
+    check(ar['keepText'] == C.KEEP_LABEL and ar['keepPressed'] == 'false',
+          f"after Remove, viewer button flips back to Keep: {ar}")
+    xi = tv['xInfo']
+    check(xi['viewerOpen'] is False and len(xi['calls']) == 1 and xi['calls'][0]['body']['item_id'] == 'j5'
+          and xi['calls'][0]['body']['keep'] is False,
+          f"tapping tile X must unkeep without opening viewer: {xi}")
+    sh = tv['sharedInfo']
+    check(sh['optionId'] == 'o1' and sh['itemId'] == 'i2',
+          f"shared kept item i2 must open on first option in board order (o1): {sh}")
+
+
+def scenario_search_link_only_on_admin():
+    rt = _run_v4_runtime()
+    if rt is not None:
+        pwa = rt['adminLink']['pwa']
+        adm = rt['adminLink']['admin']
+        check(C.SEARCH_OFF in pwa['findMoreText'] and pwa['findMoreLink'] is None,
+              f"PWA boardFindMoreHtml must show plain text with no link: {pwa}")
+        check(C.SEARCH_OFF in pwa['trayLineText'] and pwa['trayLineLink'] is None and pwa['trayTotalLinks'] == 0,
+              f"PWA blocked tray must show plain text with no link: {pwa}")
+        check(C.SEARCH_OFF in adm['findMoreText'] and adm['findMoreLink'] == '../work?tab=projects#missions-settings',
+              f"Admin boardFindMoreHtml must wrap note in search.link: {adm}")
+        check(C.SEARCH_OFF in adm['trayLineText'] and adm['trayLineLink'] == '../work?tab=projects#missions-settings',
+              f"Admin blocked tray must wrap note in search.link: {adm}")
+    admin_src = read(TEMPLATES, 'components', 'projects_admin.html')
+    check('CHF_BOARD_ADMIN' in admin_src, "projects_admin.html must set window.CHF_BOARD_ADMIN = true")
+    check(admin_src.index('CHF_BOARD_ADMIN') < admin_src.index('components/board_sheet.html'),
+          "projects_admin.html must set CHF_BOARD_ADMIN before including board_sheet.html")
+    app_src = read(TEMPLATES, 'app.html')
+    check('CHF_BOARD_ADMIN' not in app_src, "app.html (PWA and wall panel) must never set CHF_BOARD_ADMIN")
+
+
+def scenario_month_confirm_copy():
+    rt = _run_v4_runtime()
+    if rt is None:
+        return
+    mc = rt['monthConfirm']
+    check(mc['monthBtnLabel'] == C.SEARCH_LABEL_MONTH, f"month label mismatch: {mc}")
+    check(mc['monthConfirm'] and C.FIND_MORE_CONFIRM_MONTH in mc['monthConfirm']['msg'],
+          f"month confirm must use FIND_MORE_CONFIRM_MONTH: {mc['monthConfirm']}")
+    check(mc['monthPost'] and mc['monthPost']['url'].endswith('/find_more') and mc['monthPost']['body'].get('over_limit') is True,
+          f"confirmed month find_more must POST over_limit: true: {mc['monthPost']}")
+    check(mc['dayConfirm'] and C.FIND_MORE_CONFIRM.format(n=6) in mc['dayConfirm']['msg'],
+          f"day confirm must keep FIND_MORE_CONFIRM: {mc['dayConfirm']}")
+
+
+def scenario_multi_slot_compare_renders_every_item_in_a_slot():
+    v4 = _run_v4()
+    if v4 is None:
+        return
+    d = v4['dom']['compareV3TwoSlotHtml']
+    # Only the used slot s0 renders; unused s1 has no row
+    check([r['slotId'] for r in d['tbodyRows']] == ['s0'], f"only used slot s0 should render: {d['tbodyRows']}")
+    # Every item across all options renders in board order, including both items in o1's first slot
+    card_ids = [c['itemId'] for c in d['slotCards']]
+    check(card_ids == ['i1', 'i1b', 'i2', 'i3'], f"expected all 4 items in board order: {d['slotCards']}")
+    for title in ('Lakeside Day Camp', 'Lakeside Extended Care', 'Maker Camp', 'Nature Explorers'):
+        check(title in d['text'], f"missing item title {title!r} in multi-slot compare output")
+    # First option's slot cell holds both i1 and i1b in order
+    o1_cell_text = d['tbodyRows'][0]['cells'][0]['text']
+    check('Lakeside Day Camp' in o1_cell_text and 'Lakeside Extended Care' in o1_cell_text,
+          f"option 1 slot cell must contain both items: {o1_cell_text!r}")
+    check(o1_cell_text.index('Lakeside Day Camp') < o1_cell_text.index('Lakeside Extended Care'),
+          f"option 1 slot cell items out of board order: {o1_cell_text!r}")
+    # All 4 Keep controls render (1 per item)
+    keep_ids = [k['itemId'] for k in d['keeps']]
+    check(keep_ids == ['i1', 'i1b', 'i2', 'i3'], f"expected 4 Keep controls for all 4 items: {d['keeps']}")
+
+
+def scenario_multi_slot_compare_keeps_photos():
+    v4 = _run_v4()
+    if v4 is None:
+        return
+    d = v4['dom']['compareV3TwoSlotHtml']
+    thumbs = d['cmpThumbs']
+    check(len(thumbs) == 4, f"expected 4 compare thumbs (1 per item), got {len(thumbs)}: {thumbs}")
+    imgs = [t for t in thumbs if t['imgSrc']]
+    placeholders = [t for t in thumbs if t['hasPlaceholder']]
+    check(len(imgs) == 3, f"expected 3 <img> elements (i1, i1b, i2), got {imgs}")
+    check(len(placeholders) == 1, f"expected 1 placeholder (i3), got {placeholders}")
+    check(len(imgs) + len(placeholders) == 4, f"imgs + placeholders must equal item count (4): {thumbs}")
+    for im in imgs:
+        check(im['imgKind'] == 'compare' and im['imgInitial'] == '1' and im['imgStore'],
+              f"multi-slot compare img must keep compare kind and fallback attrs: {im}")
+    check(placeholders[0]['placeholderInitial'] == 'D',
+          f"search-only null-image item i3 (Demo Reviews) must keep store initial 'D': {placeholders[0]}")
+    # Also verify mixed multi-slot compare (14 items: 12 images + 2 search-only placeholders)
+    m_thumbs = v4['dom']['compareMixedHtml']['cmpThumbs']
+    m_imgs = [t for t in m_thumbs if t['imgSrc']]
+    m_phs = [t for t in m_thumbs if t['hasPlaceholder']]
+    check(len(m_thumbs) == 14 and len(m_imgs) == 12 and len(m_phs) == 2,
+          f"mixed multi-slot compare must render 12 imgs + 2 placeholders for 14 items: {len(m_thumbs)} ({len(m_imgs)}/{len(m_phs)})")
+
+
 SCENARIOS = [
     scenario_card_renders,
     scenario_card_hostile_strings,
@@ -3722,6 +4539,15 @@ SCENARIOS = [
     scenario_fix_r1_viewer_focus_trap_and_restore,
     scenario_fix_r2_focus_restore_after_redraw,
     scenario_fix_r2_rapid_double_dismissal,
+    scenario_mixed_shapes_option_draws_own_items_only,
+    scenario_compare_rows_only_used_slots_blank_cell,
+    scenario_tray_line_and_button_per_state_parent_and_child,
+    scenario_tray_tile_fixed_width_and_row_scrolls_at_390,
+    scenario_tile_tap_opens_viewer_with_remove,
+    scenario_search_link_only_on_admin,
+    scenario_month_confirm_copy,
+    scenario_multi_slot_compare_renders_every_item_in_a_slot,
+    scenario_multi_slot_compare_keeps_photos,
 ]
 
 if __name__ == '__main__':
