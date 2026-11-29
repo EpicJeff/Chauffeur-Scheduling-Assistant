@@ -13,6 +13,7 @@ NAMES = ('Avery', 'Jordan', 'Pip', 'Milo')
 PANEL_NAME = 'Moonkite demo panel'
 DEMO_LAMP_ENTITY = 'light.demo_floor_lamp'
 DEMO_LAMP_FIXTURE_ID = 'fixture:3c5a6c72-9b4a-4e2d-8f12-71c0a9d4e801'
+DEMO_PAID_KEY = 'demo-paid-key-placeholder'
 # Explicit reviewed vocabulary, independent of the data collector below.
 INVENTED_TEXT = frozenset((
     'Avery', 'Jordan', 'Pip', 'Milo', 'Avery demo calendar', 'Jordan demo calendar',
@@ -44,7 +45,17 @@ INVENTED_TEXT = frozenset((
     'WRAP DRESS', 'JACKET', 'WARM TIGHTS', 'LOW PUMP', 'SHEATH DRESS', 'SHIFT DRESS',
     'Length', 'Midi', 'Knee', 'Sleeve', 'Long', 'Pack', '2 pairs', 'Heel', '2 in', '1.5 in', 'Width', 'Regular',
     'Ships', "Couldn't open the page (that store blocks automated readers). Shown from search.",
-    'Here are three concert outfit looks to compare.', 'I put together three concert outfit looks.'))
+    'Here are three concert outfit looks to compare.', 'I put together three concert outfit looks.',
+    # Mixed-shapes & tray demo seed (Task 9)
+    'Demo recital outfit', 'Demo dress and separates looks for a recital', 'Pick one recital look',
+    'Top', 'Skirt', 'Shoes',
+    'Dress look 1', 'Dress look 2', 'Separates look 1', 'Separates look 2',
+    'Velvet midi dress, opaque tights, block heel',
+    'Black sheath dress, sheer tights, low pump',
+    'Pleated blouse, satin A-line skirt, opaque tights, strap heel',
+    'Knit cardigan, pleated midi skirt, warm tights, block heel',
+    'Pleated midi skirt', 'MIDI SKIRT',
+    'I put together two dress looks and two separates looks.'))
 
 
 def visible_strings(value):
@@ -1254,6 +1265,228 @@ def seed_board():
         storage.add_chat_message(msg)
 
     return {'project_id': project['id'], 'board_id': board['id']}
+
+
+def _require_demo_storage(label='demo board seed'):
+    """Refuse to write outside an isolated chauffeur_demo_ data folder."""
+    from pathlib import Path
+    import os
+    data_dir = os.environ.get('CHAUFFEUR_DATA_DIR')
+    if not data_dir:
+        raise RuntimeError(f'{label} requires a chauffeur_demo_ folder')
+    root = Path(data_dir).resolve()
+    if not root.name.startswith('chauffeur_demo_') or not root.is_dir():
+        raise RuntimeError(f'{label} refused non-demo folder')
+    from services import storage
+    if not Path(storage.DB_PATH).resolve().is_relative_to(root):
+        raise RuntimeError(f'{label} refused non-demo storage')
+    return root
+
+
+def seed_board_month_cap(over_cap=True):
+    """Enable Missions + synthetic demo Paid key in demo settings and set the
+    real web._month_count app_state either at the monthly cap or back to 0."""
+    import time
+    _require_demo_storage('demo board month cap')
+    from services import storage, web
+    storage.patch_settings({'missions_enabled': True, 'llm_gemini_paid_api_key': DEMO_PAID_KEY})
+    cap = int((storage.get_settings() or {}).get('web_research_cap') or web.DEFAULT_MONTHLY_CAP)
+    month = time.strftime('%Y-%m')
+    storage.set_app_state('web_research_calls', {month: cap} if over_cap else {})
+    return cap
+
+
+def seed_board_keeps(board_id, item_ids, member_id='avery'):
+    """Apply keeps on an existing demo board exclusively via boards.keep."""
+    _require_demo_storage('demo board keep')
+    from services import boards, storage
+    member = storage.get_member(member_id)
+    board = boards.get(board_id)
+    if not member or not board:
+        raise RuntimeError('demo board keep needs an existing demo board and member')
+    for item_id in item_ids:
+        board = boards.keep(board, member, item_id, True, board['version'])
+    return board
+
+
+def seed_mixed_board():
+    """Seed an invented mixed-shapes recital board (2 dress looks + 2 separates
+    looks, commit='buy') via boards.build_from_present and boards.create."""
+    from pathlib import Path
+    import time
+
+    root = _require_demo_storage('demo mixed board seed')
+    from services import boards, page_facts, projects, storage
+
+    project_title = 'Demo recital outfit'
+    goal = 'Demo dress and separates looks for a recital'
+    done_when = 'Pick one recital look'
+    noun = 'looks'
+    slots = [
+        {'role': 'Dress'},
+        {'role': 'Top'},
+        {'role': 'Skirt'},
+        {'role': 'Tights'},
+        {'role': 'Shoes'},
+    ]
+    summary = 'I put together two dress looks and two separates looks.'
+
+    # 2 dress looks (Dress, Tights, Shoes) + 2 separates looks (Top, Skirt, Tights, Shoes).
+    # Dress look 1 totals $112 ($74 + $12 + $26) so keeping its 3 pieces yields "Your look: 3 pieces, $112".
+    spec = [
+        ('Dress look 1', 'Velvet midi dress, opaque tights, block heel', [
+            ('lk_0000000101', 0, 'Velvet midi dress', 'Demo Atelier', 74, 'dress', (34, 46, 66), 'MIDI DRESS',
+             [{'label': 'Length', 'value': 'Midi'}]),
+            ('lk_0000000102', 3, 'Opaque black tights', 'Demo Hosiery', 12, 'tights', (49, 46, 112), 'OPAQUE TIGHTS',
+             [{'label': 'Pack', 'value': '2 pairs'}]),
+            ('lk_0000000103', 4, 'Block heel pump', 'Demo Footwear', 26, 'heels', (64, 62, 66), 'BLOCK HEEL',
+             [{'label': 'Heel', 'value': '2 in'}]),
+        ]),
+        ('Dress look 2', 'Black sheath dress, sheer tights, low pump', [
+            ('lk_0000000104', 0, 'Black sheath dress', 'Demo Atelier', 86, 'dress', (40, 48, 72), 'SHEATH DRESS',
+             [{'label': 'Length', 'value': 'Knee'}]),
+            ('lk_0000000105', 3, 'Sheer concert tights', 'Demo Hosiery', 14, 'tights', (60, 56, 108), 'SHEER TIGHTS', []),
+            ('lk_0000000106', 4, 'Low pointed pump', 'Demo Footwear', 34, 'heels', (56, 54, 62), 'LOW PUMP',
+             [{'label': 'Heel', 'value': '1.5 in'}]),
+        ]),
+        ('Separates look 1', 'Pleated blouse, satin A-line skirt, opaque tights, strap heel', [
+            ('lk_0000000107', 1, 'Pleated black blouse', 'Demo Studio', 38, 'top', (42, 58, 72), 'BLOUSE',
+             [{'label': 'Sleeve', 'value': 'Long'}]),
+            ('lk_0000000108', 2, 'Satin A-line skirt', 'Demo Atelier', 54, 'skirt', (54, 44, 68), 'A-LINE SKIRT',
+             [{'label': 'Length', 'value': 'Midi'}]),
+            ('lk_0000000109', 3, 'Opaque black tights', 'Demo Hosiery', 12, 'tights', (49, 46, 112), 'OPAQUE TIGHTS',
+             [{'label': 'Pack', 'value': '2 pairs'}]),
+            ('lk_000000010a', 4, 'Ankle strap heel', 'Demo Footwear', 36, 'heels', (62, 50, 58), 'STRAP HEEL',
+             [{'label': 'Heel', 'value': '2 in'}]),
+        ]),
+        ('Separates look 2', 'Knit cardigan, pleated midi skirt, warm tights, block heel', [
+            ('lk_000000010b', 1, 'Knit stage cardigan', 'Demo Loom', 42, 'top', (52, 62, 74), 'CARDIGAN',
+             [{'label': 'Sleeve', 'value': 'Long'}]),
+            ('lk_000000010c', 2, 'Pleated midi skirt', 'Demo Studio', 58, 'skirt', (46, 52, 76), 'MIDI SKIRT',
+             [{'label': 'Length', 'value': 'Midi'}]),
+            ('lk_000000010d', 3, 'Fleece-lined tights', 'Demo Hosiery', 16, 'tights', (52, 48, 100), 'WARM TIGHTS', []),
+            ('lk_000000010e', 4, 'Block heel pump', 'Demo Footwear', 26, 'heels', (64, 62, 66), 'BLOCK HEEL',
+             [{'label': 'Heel', 'value': '2 in'}]),
+        ]),
+    ]
+
+    words = {project_title, goal, done_when, noun, summary, *(s['role'] for s in slots)}
+    for opt_title, opt_note, items in spec:
+        words.update((opt_title, opt_note))
+        for _lid, _slot, title, store, _price, _shape, _bg, tile_label, facts in items:
+            words.update((title, store, tile_label))
+            for f in facts:
+                words.update((f['label'], f['value']))
+    if not (words <= INVENTED_TEXT):
+        raise RuntimeError(f'demo mixed board seed outside INVENTED_TEXT: {sorted(words - INVENTED_TEXT)}')
+
+    actor = storage.get_member('avery')
+    if not actor:
+        raise RuntimeError('demo mixed board seed needs the demo household')
+    created = projects.create({
+        'title': project_title,
+        'goal': goal,
+        'done_when': done_when,
+        'owner_member_id': actor['id'],
+        'audience': 'household',
+    }, actor)
+    if created.get('status') != 'success':
+        raise RuntimeError(f'demo mixed board project create failed: {created}')
+    project = created['project']
+    now = time.time()
+    mission_id = storage.add_mission({
+        'goal': goal,
+        'origin_kind': 'manual',
+        'created_by': actor['id'],
+        'project_id': project['id'],
+        'status': 'done',
+        'summary': summary,
+        'finished_at': now,
+    })
+    if not mission_id:
+        raise RuntimeError('demo mixed board mission create failed')
+
+    options_action = []
+    tiles = []
+    for opt_title, opt_note, items in spec:
+        action_items = []
+        for lid, slot_idx, title, store, price, shape, bg, tile_label, facts in items:
+            slug = store.lower().replace(' ', '-')
+            url = f'https://demo.invalid/{slug}/{lid}'
+            img_url = f'https://demo.invalid/images/{lid}.jpg'
+            named = page_facts.normalize([f['label'] for f in facts])
+            rec_facts = []
+            show_keys = []
+            requested = []
+            req_labels = {}
+            for entry, raw in zip(named, facts):
+                key = entry['key']
+                rec_facts.append({'key': key, 'label': entry['label'], 'value': raw['value'],
+                                  'source': 'page', 'url': url})
+                show_keys.append(key)
+                requested.append(key)
+                req_labels[key] = entry['label']
+            with storage.db_lock:
+                storage.lookups_table.insert({
+                    'id': lid,
+                    'mission_id': mission_id,
+                    'origin': 'page',
+                    'url': url,
+                    'final_url': url,
+                    'title': title,
+                    'store': store,
+                    'image_url': img_url,
+                    'price': float(price),
+                    'currency': 'USD',
+                    'price_source': 'page',
+                    'available': True,
+                    'facts': rec_facts,
+                    'requested': requested,
+                    'requested_labels': req_labels,
+                    'missing': [],
+                    'checked': 'page',
+                    'check_note': None,
+                    'find_id': None,
+                    'fetched_at': now,
+                })
+            action_items.append({'slot': slot_idx, 'record': lid, 'show': show_keys})
+            tiles.append((lid, shape, bg, tile_label))
+        options_action.append({'title': opt_title, 'note': opt_note, 'items': action_items})
+
+    action = {
+        'action': 'present',
+        'title': project_title,
+        'layout': 'options',
+        'noun': noun,
+        'slots': slots,
+        'options': options_action,
+        'commit': 'buy',
+        'summary': summary,
+    }
+    fields, note = boards.build_from_present(action, storage.get_mission(mission_id))
+    if note or not fields:
+        raise RuntimeError(f'demo mixed board build failed: {note}')
+    board = boards.create(fields)
+
+    img_dir = Path(boards.image_dir(board['id'])).resolve()
+    if not img_dir.is_relative_to(root):
+        raise RuntimeError('demo mixed board image cache outside demo folder')
+    img_dir.mkdir(parents=True, exist_ok=True)
+    for lid, shape, bg, tile_label in tiles:
+        (img_dir / f'{lid}.jpg').write_bytes(_render_board_tile(shape, bg, tile_label))
+
+    # Enable Missions + demo Paid key with month count at 0 so Find more is active.
+    seed_board_month_cap(over_cap=False)
+
+    dress_look = board['options'][0]['items']
+    return {
+        'project_id': project['id'],
+        'board_id': board['id'],
+        'separates_index': 2,
+        'dress_item_id': dress_look[0]['id'],
+        'tights_item_id': dress_look[1]['id'],
+        'shoes_item_id': dress_look[2]['id'],
+    }
 
 
 

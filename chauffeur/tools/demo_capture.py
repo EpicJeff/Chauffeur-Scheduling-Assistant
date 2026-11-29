@@ -37,7 +37,12 @@ SHOTS = ('my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 # Adding twin-eave-streams pushes the full default run over 145 s, and
 # twin-lit-models (lighting bake + model warmup) needs --timeout 240 on its own,
 # so both new shots are opt-in by name (--shot <name>) rather than in SHOTS.
-OPT_IN_SHOTS = ('twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus', 'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer')
+OPT_IN_SHOTS = (
+    'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
+    'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
+    'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete', 'board_tray_complete_child',
+    'board_search_over_month',
+)
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 READY_TIMEOUT = 12000
@@ -48,7 +53,12 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'awning editor', 'awning ends and ceiling', 'patio posts',
                                       'eave streams', 'lit models', 'awning garden', 'hand downspout', 'room focus',
                                       'model library', 'patio post card', 'presentation board',
-                                      'board from search', 'board photo viewer')))
+                                      'board from search', 'board photo viewer',
+                                      'mixed-shapes board separates option',
+                                      'partial kept tray with Find more',
+                                      'complete kept tray for parent',
+                                      'complete kept tray for child',
+                                      'board Find more over monthly research limit')))
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -220,6 +230,58 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && visible(sheet) && !sheet.hidden
       && visible(viewer) && !viewer.hidden
       && visible(img) && img.complete && img.naturalWidth > 0;
+  }
+  if (shot === 'board_mixed_shapes') {
+    const sheet = document.querySelector('[data-board-sheet]');
+    const screen = document.querySelector('[data-board-screen="2"]');
+    const imgs = [...document.querySelectorAll('[data-board-screen="2"] .chf-board-hero img')];
+    const placeholders = [...document.querySelectorAll('[data-board-screen="2"] [data-board-img-placeholder]')];
+    const roles = [...document.querySelectorAll('[data-board-screen="2"] .chf-board-slot-role')]
+      .filter(visible).map(el => (el.textContent || '').trim());
+    ready = path.endsWith('/app')
+      && visible(sheet) && !sheet.hidden
+      && visible(screen) && !screen.hidden
+      && sheet.getAttribute?.('data-active-index') === '2'
+      && imgs.length > 0 && placeholders.length === 0
+      && imgs.every(img => img.complete && img.naturalWidth > 0)
+      && roles.length === 4
+      && ['Top', 'Skirt', 'Tights', 'Shoes'].every(r => roles.includes(r))
+      && !roles.includes('Dress');
+  }
+  if (shot === 'board_tray_partial') {
+    const sheet = document.querySelector('[data-board-sheet]');
+    const line = document.querySelector('[data-board-tray-line]');
+    const findMore = document.querySelector('[data-board-find-more]');
+    ready = path.endsWith('/app')
+      && visible(sheet) && !sheet.hidden
+      && visible(line) && (line.textContent || '').includes('Kept 2 of 3 pieces. Find more fills the rest.')
+      && visible(findMore) && (findMore.textContent || '').trim() === 'Find more';
+  }
+  if (shot === 'board_tray_complete') {
+    const sheet = document.querySelector('[data-board-sheet]');
+    const line = document.querySelector('[data-board-tray-line]');
+    const buy = document.querySelector('[data-board-tray-buy]');
+    ready = path.endsWith('/app')
+      && visible(sheet) && !sheet.hidden
+      && visible(line) && (line.textContent || '').includes('Your look: 3 pieces,')
+      && visible(buy) && (buy.textContent || '').trim() === 'Buy this look';
+  }
+  if (shot === 'board_tray_complete_child') {
+    const sheet = document.querySelector('[data-board-sheet]');
+    const line = document.querySelector('[data-board-tray-line]');
+    const ask = document.querySelector('[data-board-ask-buy]');
+    ready = path.endsWith('/app')
+      && visible(sheet) && !sheet.hidden
+      && visible(line) && (line.textContent || '').includes('Your look: 3 pieces,')
+      && visible(ask) && (ask.textContent || '').trim() === 'Ask a parent to buy';
+  }
+  if (shot === 'board_search_over_month') {
+    const sheet = document.querySelector('[data-board-sheet]');
+    const findMore = document.querySelector('[data-board-find-more]');
+    ready = path.endsWith('/app')
+      && visible(sheet) && !sheet.hidden
+      && visible(findMore)
+      && (findMore.textContent || '').trim() === "Find more (over this month's research limit)";
   }
   return {blocked, ready: !!ready};
 }"""
@@ -640,6 +702,24 @@ LIBRARY_PARTS_FRAME = r"""() => {
 }"""
 
 
+@contextmanager
+def _demo_paid_key_scope():
+    """Allow only the synthetic DEMO_PAID_KEY stored in isolated demo settings
+    to satisfy boards.search_state's Paid-key check during board demo shots."""
+    from services import model_pools
+    from tools.demo_seed import DEMO_PAID_KEY
+    original = model_pools.api_key_for_pool
+    def demo_key_for_pool(pool_name, settings=None):
+        if pool_name == 'pro' and (settings or {}).get('llm_gemini_paid_api_key') == DEMO_PAID_KEY:
+            return DEMO_PAID_KEY
+        return original(pool_name, settings)
+    model_pools.api_key_for_pool = demo_key_for_pool
+    try:
+        yield
+    finally:
+        model_pools.api_key_for_pool = original
+
+
 def _capture_pages(served, data, token, out, shots):
     from datetime import datetime, timezone
     import house_editor_model_harness as H
@@ -654,11 +734,19 @@ def _capture_pages(served, data, token, out, shots):
                   chauffeur_admin_token_for='avery', chauffeur_driver_id='d0',
                   chauffeur_theme='light', chauffeur_myday_day_open='1')
     values['chauffeur.twin.modes.v1'] = json.dumps(['lights', 'climate', 'energy'])
-    def prepare(page, view='myday'):
+    def prepare(page, view='myday', member_id='avery', member_token=None):
         page.set_default_timeout(READY_TIMEOUT)
         page.set_default_navigation_timeout(READY_TIMEOUT)
         page.clock.set_fixed_time(now)
         settings = dict(values, chauffeur_view=view)
+        if member_id != 'avery':
+            tok = member_token or token
+            settings['chauffeur_member_id'] = member_id
+            settings['chauffeur_member_token'] = tok
+            settings['chauffeur_member_token_for'] = member_id
+            settings.pop('chauffeur_admin_token', None)
+            settings.pop('chauffeur_admin_token_for', None)
+            settings.pop('chauffeur_driver_id', None)
         page.add_init_script("""if (location.protocol.startsWith('http')) {
           const settings = """ + json.dumps(settings) + """;
           const panel = new URLSearchParams(location.search).get('panel') === 'true';
@@ -670,6 +758,10 @@ def _capture_pages(served, data, token, out, shots):
           } else {
             localStorage.removeItem('chauffeur_device_token');
             localStorage.removeItem('chauffeur_device_id');
+            if (!('chauffeur_admin_token' in settings)) {
+              localStorage.removeItem('chauffeur_admin_token');
+              localStorage.removeItem('chauffeur_admin_token_for');
+            }
           }
           for (const [key,value] of Object.entries(settings))
             if (!panel || !/^chauffeur_(admin|member)_/.test(key)) localStorage.setItem(key,value);
@@ -1015,6 +1107,77 @@ def _capture_pages(served, data, token, out, shots):
                     _wait_surface(page, 'board_photo_viewer')
                     _assert_surface(page, 'board_photo_viewer', final=True)
                     save(page, 'board_photo_viewer')
+        board_fix_shots = [name for name in (
+            'board_mixed_shapes',
+            'board_search_over_month',
+            'board_tray_partial',
+            'board_tray_complete',
+            'board_tray_complete_child',
+        ) if name in shots]
+        if board_fix_shots:
+            from tools import demo_seed
+            with _shot_stage(board_fix_shots[0], 'mixed board seed'):
+                mixed = demo_seed.seed_mixed_board()
+            phone_opts = dict(viewport=dict(width=390, height=844),
+                              device_scale_factor=2, is_mobile=True, has_touch=True,
+                              reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block')
+            board_hash = f"board-{mixed['project_id']}-{mixed['board_id']}"
+            with _demo_paid_key_scope():
+                parent_fix = [n for n in (
+                    'board_mixed_shapes', 'board_search_over_month',
+                    'board_tray_partial', 'board_tray_complete',
+                ) if n in board_fix_shots]
+                if parent_fix:
+                    with desktop.context.browser.new_context(**phone_opts) as phone:
+                        page = phone.new_page()
+                        prepare(page)
+                        if 'board_mixed_shapes' in parent_fix:
+                            navigate(page, 'board', f'app?shot=board_mixed_shapes#{board_hash}')
+                            page.evaluate(
+                                '(idx) => { if (window.boardSheetSetActive) window.boardSheetSetActive(idx); }',
+                                mixed['separates_index'],
+                            )
+                            _wait_surface(page, 'board_mixed_shapes')
+                            _assert_surface(page, 'board_mixed_shapes', final=True)
+                            save(page, 'board_mixed_shapes')
+                        if 'board_search_over_month' in parent_fix:
+                            demo_seed.seed_board_month_cap(True)
+                            try:
+                                navigate(page, 'board_search_over_month',
+                                         f'app?shot=board_search_over_month#{board_hash}')
+                                _assert_surface(page, 'board_search_over_month', final=True)
+                                save(page, 'board_search_over_month')
+                            finally:
+                                demo_seed.seed_board_month_cap(False)
+                        if any(n in board_fix_shots for n in (
+                                'board_tray_partial', 'board_tray_complete', 'board_tray_complete_child')):
+                            demo_seed.seed_board_keeps(
+                                mixed['board_id'],
+                                [mixed['dress_item_id'], mixed['tights_item_id']],
+                            )
+                        if 'board_tray_partial' in parent_fix:
+                            navigate(page, 'board_tray_partial', f'app?shot=board_tray_partial#{board_hash}')
+                            _assert_surface(page, 'board_tray_partial', final=True)
+                            save(page, 'board_tray_partial')
+                        if any(n in board_fix_shots for n in ('board_tray_complete', 'board_tray_complete_child')):
+                            demo_seed.seed_board_keeps(mixed['board_id'], [mixed['shoes_item_id']])
+                        if 'board_tray_complete' in parent_fix:
+                            navigate(page, 'board_tray_complete', f'app?shot=board_tray_complete#{board_hash}')
+                            _assert_surface(page, 'board_tray_complete', final=True)
+                            save(page, 'board_tray_complete')
+                elif 'board_tray_complete_child' in board_fix_shots:
+                    demo_seed.seed_board_keeps(
+                        mixed['board_id'],
+                        [mixed['dress_item_id'], mixed['tights_item_id'], mixed['shoes_item_id']],
+                    )
+                if 'board_tray_complete_child' in board_fix_shots:
+                    with desktop.context.browser.new_context(**phone_opts) as child_phone:
+                        child_page = child_phone.new_page()
+                        prepare(child_page, member_id='pip', member_token=data.get('child_token') or token)
+                        navigate(child_page, 'board_tray_complete_child',
+                                 f'app?shot=board_tray_complete_child#{board_hash}')
+                        _assert_surface(child_page, 'board_tray_complete_child', final=True)
+                        save(child_page, 'board_tray_complete_child')
         if 'twin-lit-models' in shots:
             from tools.demo_seed import DEMO_LAMP_ENTITY, furnish_demo_room
             browser = desktop.context.browser
@@ -1105,6 +1268,7 @@ def _run_worker(out, shots, now, guard):
         from services import storage
         H.PARENT = dict(data['members'][0])
         token = storage.create_member_token('avery')
+        data['child_token'] = storage.create_member_token('pip')
         data['panel_token'] = storage.enrol_device_token('demo-panel', data['panel_name'], by_member='avery')
         H.STATE['token'] = token
         import main

@@ -15,7 +15,9 @@ SCRIPT = ROOT / 'tools' / 'demo_capture.py'
 NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-gutters',
          'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts',
          'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
-         'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer']
+         'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
+         'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
+         'board_tray_complete_child', 'board_search_over_month']
 
 
 class DemoCaptureTests(unittest.TestCase):
@@ -28,8 +30,14 @@ class DemoCaptureTests(unittest.TestCase):
 const check = new Function('return (' + input.guard + ')')();
 const node = {getClientRects: () => [{}], getBoundingClientRect:()=>({top:100,bottom:140,left:1000,right:1300})};
 const nodes = new Map();
-document.querySelector = selector => nodes.get(selector) || null;
-document.querySelectorAll = selectors => selectors.split(',').map(s=>nodes.get(s.trim())).filter(Boolean);
+document.querySelector = selector => {
+  const v = nodes.get(selector);
+  return Array.isArray(v) ? (v[0] || null) : (v || null);
+};
+document.querySelectorAll = selectors => selectors.split(',').flatMap(s => {
+  const v = nodes.get(s.trim());
+  return Array.isArray(v) ? v : (v ? [v] : []);
+});
 document.getElementById = id => nodes.get('#'+id) || null;
 globalThis.getComputedStyle = el => ({visibility:'visible', display:'block', overflowY:el.overflowY || 'visible'});
 window.innerHeight=900; window.innerWidth=1600;
@@ -112,6 +120,39 @@ for (const shot of input.shots) {
     nodes.set('[data-board-sheet]', sheet);
     nodes.set('[data-board-viewer]', viewer);
     nodes.set('[data-board-viewer] img', viewerImg);
+  }
+  if(shot==='board_mixed_shapes') {
+    const sheet = {...node, hidden:false, getAttribute:a=>a==='data-active-index'?'2':null};
+    const screen = {...node, hidden:false};
+    const heroImg = {...node, complete:true, naturalWidth:480};
+    const roles = ['Top', 'Skirt', 'Tights', 'Shoes'].map(r => ({...node, textContent:r}));
+    nodes.set('[data-board-sheet]', sheet);
+    nodes.set('[data-board-screen="2"]', screen);
+    nodes.set('[data-board-screen="2"] .chf-board-hero img', heroImg);
+    nodes.set('[data-board-screen="2"] .chf-board-slot-role', roles);
+  }
+  if(shot==='board_tray_partial') {
+    const sheet = {...node, hidden:false};
+    nodes.set('[data-board-sheet]', sheet);
+    nodes.set('[data-board-tray-line]', {...node, textContent:'Kept 2 of 3 pieces. Find more fills the rest.'});
+    nodes.set('[data-board-find-more]', {...node, textContent:'Find more'});
+  }
+  if(shot==='board_tray_complete') {
+    const sheet = {...node, hidden:false};
+    nodes.set('[data-board-sheet]', sheet);
+    nodes.set('[data-board-tray-line]', {...node, textContent:'Your look: 3 pieces, $112'});
+    nodes.set('[data-board-tray-buy]', {...node, textContent:'Buy this look'});
+  }
+  if(shot==='board_tray_complete_child') {
+    const sheet = {...node, hidden:false};
+    nodes.set('[data-board-sheet]', sheet);
+    nodes.set('[data-board-tray-line]', {...node, textContent:'Your look: 3 pieces, $112'});
+    nodes.set('[data-board-ask-buy]', {...node, textContent:'Ask a parent to buy'});
+  }
+  if(shot==='board_search_over_month') {
+    const sheet = {...node, hidden:false};
+    nodes.set('[data-board-sheet]', sheet);
+    nodes.set('[data-board-find-more]', {...node, textContent:"Find more (over this month's research limit)"});
   }
   assert.equal(check({shot,final:true}).ready, true, shot);
   if(shot==='library-models') {
@@ -213,6 +254,53 @@ for (const shot of input.shots) {
     nodes.set('[data-board-viewer] img', {...viewerImg, naturalWidth:0});
     assert.equal(check({shot,final:true}).ready,false,'photo viewer image must load');
     nodes.set('[data-board-viewer] img', viewerImg);
+  }
+  if(shot==='board_mixed_shapes') {
+    const roles = nodes.get('[data-board-screen="2"] .chf-board-slot-role');
+    nodes.set('[data-board-screen="2"] .chf-board-slot-role', [...roles, {...node, textContent:'Dress'}]);
+    assert.equal(check({shot,final:true}).ready,false,'separates option must not show a Dress row');
+    nodes.set('[data-board-screen="2"] .chf-board-slot-role', roles.slice(0, 3));
+    assert.equal(check({shot,final:true}).ready,false,'separates option requires Top, Skirt, Tights, Shoes');
+    nodes.set('[data-board-screen="2"] .chf-board-slot-role', roles);
+    nodes.set('[data-board-screen="2"] [data-board-img-placeholder]', node);
+    assert.equal(check({shot,final:true}).ready,false,'separates option must not show broken image placeholders');
+    nodes.delete('[data-board-screen="2"] [data-board-img-placeholder]');
+  }
+  if(shot==='board_tray_partial') {
+    const line = nodes.get('[data-board-tray-line]');
+    const btn = nodes.get('[data-board-find-more]');
+    nodes.set('[data-board-tray-line]', {...line, textContent:'Kept 1 of 3 pieces.'});
+    assert.equal(check({shot,final:true}).ready,false,'partial tray requires exact 2 of 3 line');
+    nodes.set('[data-board-tray-line]', line);
+    nodes.set('[data-board-find-more]', {...btn, textContent:'Keep looking'});
+    assert.equal(check({shot,final:true}).ready,false,'partial tray requires Find more label');
+    nodes.set('[data-board-find-more]', btn);
+  }
+  if(shot==='board_tray_complete') {
+    const line = nodes.get('[data-board-tray-line]');
+    const buy = nodes.get('[data-board-tray-buy]');
+    nodes.set('[data-board-tray-line]', {...line, textContent:'Kept 3 pieces'});
+    assert.equal(check({shot,final:true}).ready,false,'complete parent tray requires Your look: 3 pieces line');
+    nodes.set('[data-board-tray-line]', line);
+    nodes.set('[data-board-tray-buy]', {...buy, textContent:'Ask a parent to buy'});
+    assert.equal(check({shot,final:true}).ready,false,'complete parent tray requires Buy this look button');
+    nodes.set('[data-board-tray-buy]', buy);
+  }
+  if(shot==='board_tray_complete_child') {
+    const line = nodes.get('[data-board-tray-line]');
+    const ask = nodes.get('[data-board-ask-buy]');
+    nodes.set('[data-board-tray-line]', {...line, textContent:'Kept 3 pieces'});
+    assert.equal(check({shot,final:true}).ready,false,'complete child tray requires Your look: 3 pieces line');
+    nodes.set('[data-board-tray-line]', line);
+    nodes.set('[data-board-ask-buy]', {...ask, textContent:'Buy this look'});
+    assert.equal(check({shot,final:true}).ready,false,'complete child tray requires Ask a parent to buy button');
+    nodes.set('[data-board-ask-buy]', ask);
+  }
+  if(shot==='board_search_over_month') {
+    const btn = nodes.get('[data-board-find-more]');
+    nodes.set('[data-board-find-more]', {...btn, textContent:'Find more'});
+    assert.equal(check({shot,final:true}).ready,false,'over-month shot requires monthly research limit label');
+    nodes.set('[data-board-find-more]', btn);
   }
   if(shot==='twin-posts') {
     nodes.delete('#piece-card button');
@@ -429,6 +517,12 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         self.assertEqual(demo.SURFACE_LABELS['board'], 'presentation board')
         self.assertEqual(demo.SURFACE_LABELS['board_search_only'], 'board from search')
         self.assertEqual(demo.SURFACE_LABELS['board_photo_viewer'], 'board photo viewer')
+        self.assertEqual(demo.SURFACE_LABELS['board_mixed_shapes'], 'mixed-shapes board separates option')
+        self.assertEqual(demo.SURFACE_LABELS['board_tray_partial'], 'partial kept tray with Find more')
+        self.assertEqual(demo.SURFACE_LABELS['board_tray_complete'], 'complete kept tray for parent')
+        self.assertEqual(demo.SURFACE_LABELS['board_tray_complete_child'], 'complete kept tray for child')
+        self.assertEqual(demo.SURFACE_LABELS['board_search_over_month'],
+                         'board Find more over monthly research limit')
         expected = [*demo.SHOTS, *(f'{name} (opt-in)' for name in demo.OPT_IN_SHOTS)]
         result = self.cli('--list')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -438,7 +532,12 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
     def test_opt_in_shots_excluded_from_default(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
-        opt_in = ('twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus', 'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer')
+        opt_in = (
+            'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
+            'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
+            'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
+            'board_tray_complete_child', 'board_search_over_month',
+        )
         for name in opt_in:
             self.assertNotIn(name, demo.SHOTS)
             self.assertIn(name, demo.OPT_IN_SHOTS)
@@ -1293,6 +1392,155 @@ with isolated_data() as data:
     assert msgs[1]['card']['board_id'] == board['id']
     assert_household(storage, data)
 print('board seed guards, lookups, cached tiles, view and Argyle DM passed')
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_board_slice2_fixes_opt_in_shots_use_phone_context(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        import live_app
+        now = demo_seed.demo_morning()
+        data = dict(demo_seed.household(now.date()), capture_time=now.isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', child_token='PLANTED_CHILD_TOKEN', _isolation=Mock())
+        desktop, parent_page, child_page = Mock(), Mock(), Mock()
+        for p in (parent_page, child_page):
+            p.locator.return_value.is_visible.return_value = False
+        parent_ctx, child_ctx = Mock(), Mock()
+        parent_ctx.new_page.return_value = parent_page
+        child_ctx.new_page.return_value = child_page
+        desktop.context.browser.new_context.side_effect = [nullcontext(parent_ctx), nullcontext(child_ctx)]
+        served = Mock(port=12345)
+        served.browser.return_value = nullcontext(desktop)
+        mixed_meta = {
+            'project_id': 'aa11', 'board_id': 'bb22', 'separates_index': 2,
+            'dress_item_id': 'it-dress', 'tights_item_id': 'it-tights', 'shoes_item_id': 'it-shoes',
+        }
+        requested = [
+            'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
+            'board_tray_complete_child', 'board_search_over_month',
+        ]
+        with patch.object(demo_seed, 'seed_mixed_board', return_value=mixed_meta) as seed, \
+             patch.object(demo_seed, 'seed_board_keeps') as keep, \
+             patch.object(demo_seed, 'seed_board_month_cap') as month_cap, \
+             patch.object(live_app, 'goto_retry'), \
+             patch.object(demo, '_wait_surface'), patch.object(demo, '_assert_surface'), \
+             patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), requested)
+        seed.assert_called_once_with()
+        self.assertEqual(desktop.context.browser.new_context.call_count, 2)
+        for call in desktop.context.browser.new_context.call_args_list:
+            self.assertEqual(call.kwargs['viewport'], dict(width=390, height=844))
+            self.assertEqual(call.kwargs['device_scale_factor'], 2)
+            self.assertTrue(call.kwargs['is_mobile'])
+        self.assertEqual([c.args for c in keep.call_args_list], [
+            ('bb22', ['it-dress', 'it-tights']),
+            ('bb22', ['it-shoes']),
+        ])
+        self.assertEqual([c.args for c in month_cap.call_args_list], [(True,), (False,)])
+        saved_names = [call.args[1] for call in save.call_args_list]
+        self.assertEqual(set(saved_names), set(requested))
+        self.assertEqual(len(saved_names), 5)
+        child_init = child_page.add_init_script.call_args.args[0]
+        self.assertIn('"chauffeur_member_id": "pip"', child_init)
+        self.assertIn('"chauffeur_member_token": "PLANTED_CHILD_TOKEN"', child_init)
+        self.assertNotIn('"chauffeur_admin_token"', child_init)
+
+    def test_mixed_board_seed_guards_and_contents(self):
+        code = r'''
+import os, pathlib, re, sys, tempfile
+from unittest.mock import patch
+from PIL import Image
+sys.path[:0] = [str(pathlib.Path.cwd()), str(pathlib.Path.cwd() / 'tests')]
+from tools.demo_capture import isolated_data
+from tools.demo_isolation import assert_household
+from tools.demo_seed import seed, seed_mixed_board, seed_board_keeps, seed_board_month_cap, INVENTED_TEXT
+
+os.environ.pop('CHAUFFEUR_DATA_DIR', None)
+try:
+    seed_mixed_board()
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('seed_mixed_board must refuse without CHAUFFEUR_DATA_DIR')
+
+with tempfile.TemporaryDirectory(prefix='not_a_demo_') as other:
+    os.environ['CHAUFFEUR_DATA_DIR'] = other
+    try:
+        seed_mixed_board()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError('seed_mixed_board must refuse non-demo folder')
+
+with isolated_data() as data:
+    seed()
+    from services import boards, boards_contract as C, page_lookup, storage, web
+    with patch.object(storage, 'DB_PATH', str(pathlib.Path(data).parent / 'decoy-db.json')):
+        try:
+            seed_mixed_board()
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('seed_mixed_board must refuse non-demo storage.DB_PATH')
+
+    meta = seed_mixed_board()
+    board = boards.get(meta['board_id'])
+    assert board and board['project_id'] == meta['project_id'] and board['commit'] == 'buy'
+    assert [s['role'] for s in board['slots']] == ['Dress', 'Top', 'Skirt', 'Tights', 'Shoes']
+    assert len(board['options']) == 4
+    role_by_slot = {s['id']: s['role'] for s in board['slots']}
+    opt_roles = [[role_by_slot[i['slot_id']] for i in o['items']] for o in board['options']]
+    assert opt_roles[:2] == [['Dress', 'Tights', 'Shoes'], ['Dress', 'Tights', 'Shoes']], opt_roles
+    assert opt_roles[2:] == [['Top', 'Skirt', 'Tights', 'Shoes'], ['Top', 'Skirt', 'Tights', 'Shoes']], opt_roles
+    img_dir = pathlib.Path(boards.image_dir(board['id']))
+    imaged_ids = list(dict.fromkeys(i['lookup_id'] for o in board['options'] for i in o['items']))
+    assert len(imaged_ids) == 14
+    for lid in imaged_ids:
+        p = img_dir / f'{lid}.jpg'
+        assert p.is_file(), p
+        with Image.open(p) as im:
+            assert im.format == 'JPEG' and im.size == (480, 480)
+    with patch.object(page_lookup, 'fetch', side_effect=AssertionError('must serve from cache')):
+        for lid in imaged_ids:
+            assert len(boards.image_bytes(board, lid)) > 1000
+
+    avery = storage.get_member('avery')
+    pip = storage.get_member('pip')
+    # Default search state is room; month cap flips parent label to SEARCH_LABEL_MONTH
+    s_room = boards.search_state(board, avery)
+    assert s_room['state'] == 'room' and s_room['label'] == 'Find more', s_room
+    cap = seed_board_month_cap(True)
+    assert web._month_count() >= cap
+    s_over = boards.search_state(board, avery)
+    assert s_over['state'] == 'over_adult' and s_over['reason'] == 'month', s_over
+    assert s_over['label'] == C.SEARCH_LABEL_MONTH, s_over
+    seed_board_month_cap(False)
+    assert web._month_count() == 0
+
+    # Partial keep (Dress + Tights) -> 2 of 3 pieces + Find more
+    board = seed_board_keeps(board['id'], [meta['dress_item_id'], meta['tights_item_id']])
+    v_partial = boards.view(board, avery)
+    assert v_partial['tray']['state'] == 'partial', v_partial['tray']
+    assert v_partial['tray']['line'] == 'Kept 2 of 3 pieces. Find more fills the rest.', v_partial['tray']
+    assert v_partial['tray']['action'] == 'find_more', v_partial['tray']
+
+    # Complete keep (+ Shoes) -> Your look: 3 pieces, $112.; buy for parent, ask_buy for child
+    board = seed_board_keeps(board['id'], [meta['shoes_item_id']])
+    v_parent = boards.view(board, avery)
+    assert v_parent['tray']['state'] == 'complete', v_parent['tray']
+    assert v_parent['tray']['line'] == 'Your look: 3 pieces, $112.', v_parent['tray']
+    assert v_parent['tray']['action'] == 'buy', v_parent['tray']
+    v_child = boards.view(board, pip)
+    assert v_child['tray']['state'] == 'complete', v_child['tray']
+    assert v_child['tray']['line'] == 'Your look: 3 pieces, $112.', v_child['tray']
+    assert v_child['tray']['action'] == 'ask_buy', v_child['tray']
+
+    lookups = storage.lookups_table.all()
+    assert all(r['store'] in INVENTED_TEXT and r['title'] in INVENTED_TEXT for r in lookups)
+    assert_household(storage, data)
+print('mixed board seed guards, shapes, tray states and month cap passed')
 '''
         result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
                                 text=True, capture_output=True, timeout=60)
