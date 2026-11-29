@@ -452,15 +452,19 @@ function boardKeepToggleHtml(item, view, opts) {
         + '</button>';
 }
 
+function boardBoughtBadgeHtml(purchase) {
+    const by = purchase && purchase.by_name ? (BOARD_SEPARATOR + purchase.by_name) : '';
+    return '<span class="chf-board-bought-badge" data-board-bought="1">'
+        + boardEscape(BOARD_COPY.BOUGHT_LABEL + by)
+        + '</span>';
+}
+
 function boardOptionBuyHtml(option, view) {
     if (!option || !view) return '';
     const purchase = view.purchase && typeof view.purchase === 'object' ? view.purchase : null;
     if (purchase && purchase.option_id) {
         if (purchase.option_id !== option.id) return '';
-        const by = purchase.by_name ? (BOARD_SEPARATOR + purchase.by_name) : '';
-        return '<span class="chf-board-bought-badge" data-board-bought="1">'
-            + boardEscape(BOARD_COPY.BOUGHT_LABEL + by)
-            + '</span>';
+        return boardBoughtBadgeHtml(purchase);
     }
     if (!view.can || !view.can.commit) return '';
     const multiSlot = view.layout === 'options' && Array.isArray(view.slots) && view.slots.length > 1;
@@ -610,6 +614,9 @@ function boardTrayActionHtml(view, action) {
         return '<button type="button" class="chf-board-ask-buy-btn chf-board-tray-cta is-disabled" data-board-ask-buy="1" disabled aria-disabled="true">'
             + boardEscape(BOARD_COPY.ASKED_BUY)
             + '</button>';
+    }
+    if (action === 'bought') {
+        return boardBoughtBadgeHtml(view && view.purchase);
     }
     return '';
 }

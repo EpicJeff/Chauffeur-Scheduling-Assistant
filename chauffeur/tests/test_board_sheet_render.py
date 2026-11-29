@@ -3734,6 +3734,7 @@ for (const [name, sample] of Object.entries(v4.tray_samples)) {
   const base = sample.viewer === 'parent' ? clone(v4.views.mixed) : clone(v4.views.mixed_child);
   base.keeps = clone(sample.keeps);
   base.tray = clone(sample.tray);
+  if (sample.tray.action === 'bought') base.purchase = clone(v4.views.mixed.purchase);
   if (sample.search_state === 'off') {
     base.search = clone(sample.viewer === 'parent' ? v4.search_samples.off : v4.search_samples.off_child);
     base.can.find_more = false;
@@ -3751,9 +3752,16 @@ const overMonthView = clone(v4.views.mixed);
 overMonthView.search = clone(v4.search_samples.over_adult_month);
 overMonthView.can.find_more = true;
 
+const boughtWithoutName = clone(v4.views.mixed);
+boughtWithoutName.purchase = null;
+const boughtHostileName = clone(v4.views.mixed);
+boughtHostileName.purchase.by_name = '<img src=x onerror=bad> & "quote"';
+
 const out = Object.assign({
   mixedHtml: boardSheetHtml(v4.views.mixed),
   mixedChildHtml: boardSheetHtml(v4.views.mixed_child),
+  boughtWithoutNameHtml: boardTrayHtml(boughtWithoutName),
+  boughtHostileNameHtml: boardTrayHtml(boughtHostileName),
   compareMixedHtml: boardCompareHtml(compareMixed),
   compareOnlyDressesHtml: boardCompareHtml(compareOnlyDresses),
   compareV4SingleHtml: boardCompareHtml(v4.views.compare),
@@ -3797,6 +3805,8 @@ for (const [key, html] of Object.entries(inputs)) {
   }));
   const trayLine = doc.querySelector('[data-board-tray-line]');
   const trayAction = doc.querySelector('[data-board-tray-action]');
+  const trayButton = trayAction ? trayAction.querySelector('button') : null;
+  const trayBadge = trayAction ? trayAction.querySelector('[data-board-bought]') : null;
   const trayBuy = doc.querySelector('[data-board-tray-buy]');
   const askBuy = doc.querySelector('[data-board-ask-buy]');
   const findMore = doc.querySelector('[data-board-find-more]');
@@ -3849,6 +3859,12 @@ for (const [key, html] of Object.entries(inputs)) {
       href: trayLine.querySelector('a[href]') ? trayLine.querySelector('a[href]').getAttribute('href') : null,
     } : null,
     trayActionKind: trayAction ? trayAction.getAttribute('data-board-tray-action') : null,
+    trayButton: trayButton ? {
+      text: trayButton.textContent.trim(), disabled: trayButton.disabled,
+      ariaDisabled: trayButton.getAttribute('aria-disabled'),
+      classes: trayButton.className,
+    } : null,
+    trayBadge: trayBadge ? { tag: trayBadge.tagName, text: trayBadge.textContent.trim(), classes: trayBadge.className } : null,
     trayBuy: trayBuy ? { text: trayBuy.textContent.trim(), disabled: trayBuy.disabled } : null,
     askBuy: askBuy ? { text: askBuy.textContent.trim(), disabled: askBuy.disabled } : null,
     findMore: findMore ? {
@@ -4003,7 +4019,11 @@ async function runAll() {
     const calls = [];
     const alerts = [];
     w.showGlobalAlert = (m) => alerts.push(String(m));
-    let current = clone(v4.views.mixed);
+    const parentComplete = clone(v4.views.mixed);
+    parentComplete.keeps = clone(v4.tray_samples.complete_parent.keeps);
+    parentComplete.tray = clone(v4.tray_samples.complete_parent.tray);
+    parentComplete.purchase = null;
+    let current = clone(parentComplete);
     let next409 = false;
     w.fetch = async (url, init) => {
       const method = (init && init.method) || 'GET';
@@ -4029,6 +4049,8 @@ async function runAll() {
       }
       const next = clone(current);
       next.version += 1;
+      next.tray = clone(v4.tray_samples.bought_parent.tray);
+      next.purchase = clone(v4.views.mixed.purchase);
       current = next;
       return { ok: true, status: 200, json: async () => ({ status: 'success', board: clone(next) }) };
     };
@@ -4040,8 +4062,18 @@ async function runAll() {
     w.document.querySelector('[data-board-tray-buy]').click();
     await flush(35);
     const buyCall = calls.slice(c0)[0] || null;
+    const buyCalls = calls.slice(c0);
+    const boughtBadge = w.document.querySelector('[data-board-tray-action="bought"] [data-board-bought]');
+    const buyAfter = {
+      text: boughtBadge ? boughtBadge.textContent.trim() : null,
+      tag: boughtBadge ? boughtBadge.tagName : null,
+      hasBuy: !!w.document.querySelector('[data-board-tray-buy]'),
+      hasAsk: !!w.document.querySelector('[data-board-ask-buy]'),
+    };
 
     // 409 on tray Buy
+    current = clone(parentComplete);
+    await w.openBoardSheet(current.project_id, current.id);
     next409 = true;
     w.document.querySelector('[data-board-tray-buy]').click();
     await flush(35);
@@ -4076,6 +4108,8 @@ async function runAll() {
     w.close();
     out.trayActions = {
       buyCall,
+      buyCalls,
+      buyAfter,
       buy409,
       askBuyCall,
       askAfter: askBtnAfter ? { text: askBtnAfter.textContent.trim(), disabled: askBtnAfter.disabled } : null,
@@ -4273,6 +4307,11 @@ def scenario_tray_line_and_button_per_state_parent_and_child():
         elif action == 'asked_buy':
             check(d['askBuy'] == {'text': C.ASKED_BUY, 'disabled': True}, f"{name}: expected disabled ASKED_BUY button: {d}")
             check(d['findMore'] is None and d['trayBuy'] is None, f"{name}: only ASKED_BUY button expected: {d}")
+        elif action == 'bought':
+            check(d['trayBadge'] and d['trayBadge']['text'] == C.BOUGHT_LABEL + C.SEPARATOR + FIXTURE_V4['views']['mixed']['purchase']['by_name'],
+                  f"{name}: expected BOUGHT_LABEL badge and buyer: {d}")
+            check(d['findMore'] is None and d['trayBuy'] is None and d['askBuy'] is None,
+                  f"{name}: only BOUGHT_LABEL button expected: {d}")
         else:
             check(d['trayBuy'] is None and d['askBuy'] is None and d['findMore'] is None,
                   f"{name}: action None must draw no button: {d}")
@@ -4299,6 +4338,37 @@ def scenario_tray_line_and_button_per_state_parent_and_child():
               f"ask-buy success must disable button as ASKED_BUY: {ta['askAfter']}")
         check(ta['ask409']['title'] == 'Band concert outfit (fresh)' and C.STALE in ta['ask409']['alerts'],
               f"tray ask-buy 409 must re-render and alert STALE: {ta['ask409']}")
+
+
+def scenario_tray_bought_draws_chosen_to_buy():
+    v4 = _run_v4()
+    if v4 is None:
+        return
+    for name in ('bought_parent', 'bought_child'):
+        d = v4['dom']['tray_' + name]
+        check(d['trayActionKind'] == 'bought', f"{name}: bought action missing: {d}")
+        check(d['trayBadge'] == {
+            'text': C.BOUGHT_LABEL + C.SEPARATOR + FIXTURE_V4['views']['mixed']['purchase']['by_name'],
+            'tag': 'SPAN', 'classes': 'chf-board-bought-badge',
+        }, f"{name}: bought must use the option purchase badge with its buyer: {d}")
+        check(d['trayButton'] is None, f"{name}: bought must not be a button")
+        for attr in ('data-board-tray-buy', 'data-board-ask-buy', 'data-board-buy'):
+            check(attr not in v4['raw']['tray_' + name], f"{name}: bought must not offer Buy/Ask")
+    check(v4['dom']['boughtWithoutNameHtml']['trayBadge']['text'] == C.BOUGHT_LABEL,
+          'unknown buyer must draw the label without a separator')
+    hostile = v4['dom']['boughtHostileNameHtml']['trayBadge']
+    check(hostile['text'] == C.BOUGHT_LABEL + C.SEPARATOR + '<img src=x onerror=bad> & "quote"'
+          and '<img src=x' not in v4['raw']['boughtHostileNameHtml'], 'buyer must render as escaped text')
+    rt = _run_v4_runtime()
+    if rt is not None:
+        ta = rt['trayActions']
+        check(ta['buyAfter'] == {
+            'text': C.BOUGHT_LABEL + C.SEPARATOR + FIXTURE_V4['views']['mixed']['purchase']['by_name'],
+            'tag': 'SPAN', 'hasBuy': False, 'hasAsk': False,
+        },
+              f"successful kept buy must redraw Chosen to buy: {ta['buyAfter']}")
+        check(ta['buyCalls'] == [ta['buyCall']] and ta['buyCall']['method'] == 'POST',
+              f"successful kept buy must use its response with no extra request: {ta['buyCalls']}")
 
 
 def scenario_tray_tile_fixed_width_and_row_scrolls_at_390():
@@ -4542,6 +4612,7 @@ SCENARIOS = [
     scenario_mixed_shapes_option_draws_own_items_only,
     scenario_compare_rows_only_used_slots_blank_cell,
     scenario_tray_line_and_button_per_state_parent_and_child,
+    scenario_tray_bought_draws_chosen_to_buy,
     scenario_tray_tile_fixed_width_and_row_scrolls_at_390,
     scenario_tile_tap_opens_viewer_with_remove,
     scenario_search_link_only_on_admin,

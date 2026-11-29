@@ -70,6 +70,25 @@ def scenario_buy_kept_writes_checklist_and_purchase_items():
     check(len(storage.get_project(p['id'])['steps'])==3,'three purchase steps')
     check(boards.view(b,MOM)['purchase']['items']==b['purchase']['items'],'view items')
 
+def scenario_tray_bought_after_kept_buy():
+    p,b=fresh();b=select(b,1)
+    with patch.object(missions,'_post'):
+        b=boards.ask_buy(b,KID,b['version'])['board']
+    ids=list(b['keeps'].values())
+    b=boards.buy(b,MOM,None,b['version'],items=list(reversed(ids)))
+    check(sorted(ids) in b['purchased_sets'],'sorted kept set recorded')
+    for who in (MOM,KID):
+        t=boards.view(b,who)['tray']
+        check(t['state']=='complete' and t['action']=='bought',t)
+    check(boards.tray_state(b,{})['action'] is None,'no anonymous purchase state')
+    for commit in ('book','contact','none'):
+        check(boards.tray_state({**b,'commit':commit},MOM)['action'] is None,commit)
+    replacement=b['options'][0]['items'][0]
+    b=boards.keep(b,MOM,replacement['id'],True,b['version'])
+    for who,action in ((MOM,'buy'),(KID,'asked_buy')):
+        t=boards.view(b,who)['tray']
+        check(t['state']=='complete' and t['action']==action,t)
+
 def scenario_buy_kept_same_set_once_new_set_again():
     p,b=fresh();b=select(b);ids=list(b['keeps'].values());b=boards.buy(b,MOM,None,b['version'],items=ids)
     before=b['version'];b=boards.buy(b,MOM,None,b['version'],items=list(reversed(ids)))
@@ -113,6 +132,22 @@ def scenario_child_ask_buy_posts_once_per_24h():
     with patch.object(boards.time,'time',return_value=186401),patch.object(missions,'_post',side_effect=lambda *a,**k:posts.append((a,k))):
         check(boards.ask_buy(b,KID,b['version'])['status']=='asked' and len(posts)==2*n,'after 24h')
 
+def scenario_ask_buy_after_bought_posts_nothing():
+    for previous_ask in (False,True):
+        p,b=fresh();b=select(b)
+        with patch.object(boards.time,'time',return_value=100000),patch.object(missions,'_post'):
+            if previous_ask: b=boards.ask_buy(b,KID,b['version'])['board']
+            b=boards.buy(b,MOM,None,b['version'],items=list(b['keeps'].values()))
+        before=boards.get(b['id'])
+        with patch.object(boards.time,'time',return_value=186401),patch.object(missions,'_post') as post:
+            out=boards.ask_buy(b,KID,b['version'])
+            check(out['status']=='already',out)
+            check(not post.called and boards.get(b['id'])==before,'bought ask must post and store nothing')
+            for look in ('kept',b['options'][0]['title']):
+                reply=tools.execute_tool('board_buy',dict(board_id=b['id'],look=look),actor=KID)
+                check(reply['status']=='already' and reply['message']=='This look was already chosen to buy.',reply)
+                check(not post.called and boards.get(b['id'])==before,'bought tool ask must post and store nothing')
+
 def scenario_board_buy_tool_parent_buys_child_asks():
     for who,look in ((MOM,'kept'),(KID,'kept'),(MOM,'dress LOOK 1'),(KID,'Dress look 1')):
         p,b=fresh();b=select(b)
@@ -137,12 +172,14 @@ def scenario_board_buy_repeat_messages_explain_no_new_action():
         check(post.call_count==posts,'repeat creates no new ask')
 
 def scenario_view_tray_matches_v4_fixture():
-    for name in ('partial_parent','mixed_parent','complete_parent','complete_child','blocked_child'):
+    for name in ('partial_parent','mixed_parent','complete_parent','complete_child','bought_parent','bought_child','blocked_child'):
         p,b=fresh();sample=FIXTURE['tray_samples'][name];fv=FIXTURE['views']['mixed']
         fixture_items={i['id']:i for o in fv['options'] for i in o['items']}
         actual_items={i['title']:i for o in b['options'] for i in o['items']}
         for iid in sample['keeps'].values():
             item=actual_items[fixture_items[iid]['title']];b=boards.keep(b,MOM,item['id'],True,b['version'])
+        if sample['tray']['action']=='bought':
+            b=boards.buy(b,MOM,None,b['version'],items=list(b['keeps'].values()))
         state=sample['search_state'];search=dict(state=state,note=C.SEARCH_OFF if state=='off' else None)
         with patch.object(boards,'search_state',return_value=search):t=boards.view(b,MOM if sample['viewer']=='parent' else KID)['tray']
         expected=sample['tray']

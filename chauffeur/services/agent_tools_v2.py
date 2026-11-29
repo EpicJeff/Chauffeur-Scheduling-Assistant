@@ -4240,7 +4240,8 @@ def board_buy(board_id=None, look='', acting_member=None, focus_key=None, board=
             if not kept and {i['id'] for i in matches[0]['items']} != set(board.get('keeps',{}).values()):
                 raise ValueError('Keep one piece for every part of a look first.')
             result = boards.ask_buy(board,acting_member,board['version'])
-            message = ('The parents were already asked to buy this look.' if result['status']=='already' else
+            message = ('This look was already chosen to buy.' if result.get('reason')=='bought' else
+                       'The parents were already asked to buy this look.' if result['status']=='already' else
                        boards.C.ASK_BUY_CARD.format(name=boards._first_name(acting_member['id']) or 'Someone',title=board['title']))
         else:
             result = {'status':'success'}

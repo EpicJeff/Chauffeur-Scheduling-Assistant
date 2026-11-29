@@ -544,7 +544,8 @@ def tray_state(board, viewer):
         if total is not None: total['source'] = _total_source(selected)
         action = None
         if board['commit'] == 'buy' and viewer and viewer.get('id') and can_see(board,viewer):
-            if projects._parent(viewer): action = 'buy'
+            if sorted(board['keeps'].values()) in (board.get('purchased_sets') or []): action = 'bought'
+            elif projects._parent(viewer): action = 'buy'
             elif projects._child(viewer):
                 asked = (board.get('buy_asks') or {}).get(viewer['id'])
                 action = 'asked_buy' if asked is not None and time.time() - asked < 86400 else 'ask_buy'
@@ -564,8 +565,10 @@ def ask_buy(board, viewer, version):
         current = get(board['id'])
         _visible(current,viewer)
         if type(version) is not int or current['version'] != version: raise Stale(current)
-        if not projects._child(viewer) or current['commit'] != 'buy' or tray_state(current,viewer)['state'] != 'complete':
+        tray = tray_state(current,viewer)
+        if not projects._child(viewer) or current['commit'] != 'buy' or tray['state'] != 'complete':
             raise PermissionError('Only a child with a complete look can ask a parent to buy.')
+        if tray['action'] == 'bought': return {'status':'already','reason':'bought'}
         asked = (current.get('buy_asks') or {}).get(viewer['id'])
         if asked is not None and time.time() - asked < 86400: return {'status':'already'}
         result = update(current['id'],version,lambda row:row.setdefault('buy_asks',{}).update({viewer['id']:time.time()}))
