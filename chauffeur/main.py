@@ -746,15 +746,6 @@ async def push_notification_loop():
             except Exception as me:
                 print(f"Mind tick error: {me}")
 
-            # --- Missions (spec: 2026-09-04-mission-engine-design) ---
-            # All gating (enabled flag, caps, retries, serialization) lives in
-            # missions.tick; this block only keeps the loop alive.
-            try:
-                from services import missions as _missions_svc
-                await asyncio.to_thread(_missions_svc.tick)
-            except Exception as me:
-                print(f"Missions tick error: {me}")
-
         except Exception as e:
             print(f"Error in push loop: {e}")
 
@@ -1188,6 +1179,22 @@ async def deletion_maintenance_loop():
         await asyncio.sleep(DELETION_MAINTENANCE_S)
 
 
+async def missions_loop():
+    """Run mission work independently; stalled/error paths always wait."""
+    from services import missions
+    while not missions.STOP.is_set():
+        try:
+            result = await asyncio.to_thread(missions.run_until_idle)
+            if result.get('stopped') == 'max' and result.get('step_count_grew'):
+                continue
+        except Exception:
+            logger.exception('Missions loop error: run_until_idle failed')
+        if missions.STOP.is_set():
+            break
+        await asyncio.to_thread(missions.WAKE.wait, 30)
+        missions.WAKE.clear()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
@@ -1195,12 +1202,14 @@ async def lifespan(app: FastAPI):
         twin_build.recover()
     except Exception:
         logger.exception('Twin build recovery failed; continuing app startup')
-    from services import planned
+    from services import planned, missions
+    missions.STOP.clear()
     from services import library_scripts; library_scripts.clear_jobs()
     planned.reconcile()
     deletion_task = asyncio.create_task(deletion_maintenance_loop())
     task = asyncio.create_task(poll_schedule())
     push_task = asyncio.create_task(push_notification_loop())
+    missions_task = asyncio.create_task(missions_loop())
     ics_task = asyncio.create_task(ics_sync_loop())
     ingest_task = asyncio.create_task(email_ingest_loop())
     weather_task = asyncio.create_task(twin_weather_loop())
@@ -1213,9 +1222,16 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        missions.STOP.set()
+        missions.WAKE.set()
         deletion_task.cancel()
         task.cancel()
         push_task.cancel()
+        missions_task.cancel()
+        try:
+            await missions_task
+        except asyncio.CancelledError:
+            pass
         ics_task.cancel()
         ingest_task.cancel()
         weather_task.cancel()

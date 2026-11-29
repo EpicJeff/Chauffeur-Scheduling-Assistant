@@ -100,10 +100,11 @@ def _record(candidate, wanted, payload, find_id, mission_id, attempted, *, share
 
 
 def run(mission: dict, action: dict, *, call=None) -> dict:
+    seconds = {'search': 0.0, 'checks': 0.0}
     try:
         what, wanted, count = _validate(action)
     except (ValueError, AttributeError) as error:
-        return {'status': 'error', 'note': str(error)}
+        return {'status': 'error', 'note': str(error), 'seconds': seconds}
     mid = mission['id']
     stage = planned.running_work(mission)
     stage_id, pause_rev = (stage['id'] if stage else None), int(mission.get('project_pause_rev') or 0)
@@ -113,10 +114,10 @@ def run(mission: dict, action: dict, *, call=None) -> dict:
     cap = 6 if cap is None else max(0, int(cap))
     with storage.db_lock:
         if not current():
-            return {'status': 'stopped', 'note': 'This mission changed while finding options.'}
+            return {'status': 'stopped', 'note': 'This mission changed while finding options.', 'seconds': seconds}
         used = len(storage.finds_table.search(Query().mission_id == mid))
         if used + _find_reservations[mid] >= cap:
-            return {'status': 'capped', 'note': f'This mission has used its {cap} option searches.'}
+            return {'status': 'capped', 'note': f'This mission has used its {cap} option searches.', 'seconds': seconds}
         _find_reservations[mid] += 1
     stopped, state_lock = threading.Event(), threading.Lock()
     reserved, futures, checks = 0, {}, None
@@ -131,7 +132,7 @@ def run(mission: dict, action: dict, *, call=None) -> dict:
                 row = _find_row(mid, what, wanted, result or {}, mission.get('project_id'))
                 row.update(status=status, note=note)
                 storage.finds_table.insert(row)
-        return {'status': status, 'note': note}
+        return {'status': status, 'note': note, 'seconds': dict(seconds)}
     try:
         # This is also bounded when an adapter stalls outside its HTTP timeout.
         search_pool = ThreadPoolExecutor(1)
@@ -141,11 +142,19 @@ def run(mission: dict, action: dict, *, call=None) -> dict:
                     raise _Stale()
                 return find_search.search_candidates(what, wanted, count,
                     model_pools.api_key_for_pool('pro', settings) or None)
-        future = search_pool.submit(copy_context().run, search)
+        def timed_search():
+            started = time.monotonic()
+            try:
+                return search()
+            finally:
+                seconds['search'] = float(time.monotonic() - started)
+        future = search_pool.submit(copy_context().run, timed_search)
+        search_started = time.monotonic()
         try:
             result = future.result(timeout=SEARCH_SECONDS + 10)
         except TimeoutError:
             future.cancel()
+            seconds['search'] = float(time.monotonic() - search_started)
             return failed('error', 'The search took too long.')
         except (budget_guard.BudgetExhausted, deletion.Cancelled):
             raise
@@ -217,14 +226,18 @@ def run(mission: dict, action: dict, *, call=None) -> dict:
                     ensure_active()
                 return payload
 
-        checks = ThreadPoolExecutor(4)
-        with page_lookup.render_scope(render):
-            for key, group in groups.items():
-                if key not in cached and key not in admitted:
-                    payloads[key] = {'note': C.CHECKS_USED}
-                else:
-                    futures[checks.submit(copy_context().run, read, key, group)] = key
-        done, pending = wait(futures, timeout=max(0, deadline - time.monotonic()), return_when=FIRST_EXCEPTION) if futures else (set(), set())
+        checks_started = time.monotonic()
+        try:
+            checks = ThreadPoolExecutor(4)
+            with page_lookup.render_scope(render):
+                for key, group in groups.items():
+                    if key not in cached and key not in admitted:
+                        payloads[key] = {'note': C.CHECKS_USED}
+                    else:
+                        futures[checks.submit(copy_context().run, read, key, group)] = key
+            done, pending = wait(futures, timeout=max(0, deadline - time.monotonic()), return_when=FIRST_EXCEPTION) if futures else (set(), set())
+        finally:
+            seconds['checks'] = float(time.monotonic() - checks_started)
         with state_lock:
             stopped.set()
             attempts = set(attempted)
@@ -268,7 +281,7 @@ def run(mission: dict, action: dict, *, call=None) -> dict:
             page_lookup.release_checks(mid, reserved)
             reserved = 0
         return dict(status='ok', find=find['id'], records=[compact(r) for r in records],
-                    dropped=find['dropped'], queries=find['queries'], provider=find['provider'])
+                    dropped=find['dropped'], queries=find['queries'], provider=find['provider'], seconds=dict(seconds))
     finally:
         with state_lock:
             stopped.set()
