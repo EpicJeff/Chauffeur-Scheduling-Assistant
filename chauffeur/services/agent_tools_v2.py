@@ -4226,6 +4226,33 @@ def board_keep(board_id=None, item='', acting_member=None, focus_key=None, board
     except (ValueError, PermissionError, boards.Stale) as error:
         return {'status':'error','message':str(error)}
 
+def board_buy(board_id=None, look='', acting_member=None, focus_key=None, board=None):
+    from services import boards, projects
+    try:
+        board = _board_for_tool(board_id,acting_member,focus_key,hint=board or '')
+        if not board: return {'status':'error','message':'This board is no longer available.'}
+        kept = str(look).strip().casefold() == 'kept'
+        matches = [o for o in board['options'] if o['title'].casefold() == str(look).strip().casefold()]
+        if not kept and len(matches) != 1:
+            return dict(status='ambiguous',message='Which look?',board_id=board['id'],
+                        candidates=[dict(title=o['title'],board_id=board['id']) for o in matches])
+        if projects._child(acting_member):
+            if not kept and {i['id'] for i in matches[0]['items']} != set(board.get('keeps',{}).values()):
+                raise ValueError('Keep one piece for every part of a look first.')
+            result = boards.ask_buy(board,acting_member,board['version'])
+            message = ('The parents were already asked to buy this look.' if result['status']=='already' else
+                       boards.C.ASK_BUY_CARD.format(name=boards._first_name(acting_member['id']) or 'Someone',title=board['title']))
+        else:
+            result = {'status':'success'}
+            bought = boards.buy(board,acting_member,None if kept else matches[0]['id'],board['version'],items=list(board.get('keeps',{}).values()) if kept else None)
+            message = ('This look was already chosen to buy.' if bought['version']==board['version'] else
+                       (boards.C.BUY_KEPT_LINE if kept else boards.C.BUY_LINE).format(
+                           name=boards._first_name(acting_member['id']) or 'Someone',option=matches[0]['title'] if not kept else None))
+        return dict(status=result['status'],message=message,board_id=board['id'],project_id=board['project_id'])
+    except boards.TitleNotFound as error: return error.result
+    except (ValueError,PermissionError,boards.Stale) as error: return dict(status='error',message=str(error))
+
+
 def board_combine(board_id=None, into='', acting_member=None, focus_key=None, board=None):
     from services import boards
     try:
@@ -5062,6 +5089,7 @@ def get_available_tools() -> List[Dict]:
         _flat_tool("board_view"),
         _flat_tool("board_find_more"),
         _flat_tool("board_keep"),
+        _flat_tool("board_buy"),
         _flat_tool("board_combine"),
         _flat_tool("add_project_step"),
         _flat_tool("add_to_project"),
@@ -7243,6 +7271,12 @@ class BoardKeepTool(BaseModel):
     board: Optional[str] = Field(None, description='title words of the board when the person names one')
     item: str = ''
 
+class BoardBuyTool(BaseModel):
+    """Buy an option by its exact title or the kept look (look='kept'). Children ask a parent to buy their complete kept look."""
+    board_id: Optional[str] = None
+    board: Optional[str] = Field(None, description='title words of the board when the person names one')
+    look: str
+
 class BoardCombineTool(BaseModel):
     """Combine this chat's board into another board of the same layout in its project. Into is a board id or title words."""
     board_id: Optional[str] = None
@@ -7974,6 +8008,7 @@ TOOL_SCHEMAS = {
     "board_view": BoardViewTool.model_json_schema(),
     "board_find_more": BoardFindMoreTool.model_json_schema(),
     "board_keep": BoardKeepTool.model_json_schema(),
+    "board_buy": BoardBuyTool.model_json_schema(),
     "board_combine": BoardCombineTool.model_json_schema(),
     "add_project_step": AddProjectStepTool.model_json_schema(),
     "add_to_project": AddToProjectTool.model_json_schema(),
@@ -9342,6 +9377,9 @@ def handle_board_find_more(args: dict, actor=None, focus_key=None) -> dict:
 def handle_board_keep(args: dict, actor=None, focus_key=None) -> dict:
     return board_keep(args.get('board_id'),args.get('item') or '',acting_member=actor,focus_key=focus_key,board=args.get('board'))
 
+def handle_board_buy(args: dict, actor=None, focus_key=None) -> dict:
+    return board_buy(args.get('board_id'),args.get('look') or '',acting_member=actor,focus_key=focus_key,board=args.get('board'))
+
 def handle_board_combine(args: dict, actor=None, focus_key=None) -> dict:
     return board_combine(args.get('board_id'),args.get('into') or '',acting_member=actor,focus_key=focus_key,board=args.get('board'))
 
@@ -10267,6 +10305,7 @@ TOOL_HANDLERS = {
     "board_view": handle_board_view,
     "board_find_more": handle_board_find_more,
     "board_keep": handle_board_keep,
+    "board_buy": handle_board_buy,
     "board_combine": handle_board_combine,
     "add_project_step": handle_add_project_step,
     "add_to_project": handle_add_to_project,

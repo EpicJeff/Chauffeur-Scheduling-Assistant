@@ -246,6 +246,68 @@ def scenario_round5_free_to_paid_schema_ranges():
     check(f.parse_price('Free to $350') == (None, None), 'range text cannot become a single price')
 
 
+def fit_html(nodes):
+    import json
+    return '<script type="application/ld+json">'+json.dumps(nodes)+'</script>'
+
+def scenario_fit_for_from_audience_gender_and_age():
+    for gender,age,expected in [('male',13,"Boys'"),('female',17,"Girls'"),('female',18,"Women's"),('male',None,"Men's")]:
+        audience=dict(suggestedGender=gender)
+        if age is not None:audience['suggestedMaxAge']=age
+        values=f.structured(fit_html({'@type':'Product','audience':audience}),'https://demo.invalid')
+        check(values.get('fit_for')==expected,values)
+
+def scenario_fit_for_from_breadcrumb():
+    nodes=[{'@type':'Product','category':'Shirts'},dict(**{'@type':'BreadcrumbList'},itemListElement=[{'item':{'name':"Girls'"}},{'name':'Tops'}])]
+    check(f.structured(fit_html(nodes),'https://demo.invalid')['fit_for']=="Girls'",'breadcrumb')
+    nodes[0]['audience']={'audienceType':"Women's"}
+    check(f.structured(fit_html(nodes),'https://demo.invalid')['fit_for']=="Women's",'audience first')
+    check(f.structured(fit_html({'@type':'Product','category':"Boys' Shirts"}),'https://demo.invalid')['fit_for']=="Boys'",'category')
+    check(f.structured("<title>Women's Demo blouse</title>",'https://demo.invalid')['fit_for']=="Women's",'page title')
+
+def scenario_department_unisex_wins_and_ambiguous_none():
+    for text,expected in [("Women's shirt","Women's"),("Womens shirt","Women's"),("mens","Men's"),("women's and men's",None),("boys unisex","Unisex"),("toddler","Kids'"),("childrens","Kids'"),("freshmen",None),("girlish",None)]:
+        check(f.department(text)==expected,(text,f.department(text)))
+
+def retail_fit(product=None, crumbs=(), title='Demo shirt'):
+    nodes=[{'@type':'Product',**(product or {})}]
+    if crumbs:nodes.append({'@type':'BreadcrumbList','itemListElement':[{'item':{'name':name}} for name in crumbs]})
+    return f.structured('<title>'+title+'</title>'+fit_html(nodes),'https://demo.invalid/shirt').get('fit_for')
+
+def scenario_fit_for_kids_boys_breadcrumb():
+    check(retail_fit(crumbs=['Kids','Boys','Shirts'])=="Boys'",'gendered breadcrumb wins over Kids')
+
+def scenario_fit_for_childrens_place_title():
+    check(retail_fit(title="Boys' Oxford Shirt | The Children's Place")=="Boys'",'store name does not erase Boys')
+    check(retail_fit({'name':"Boys' Oxford Shirt"},title="Boys' Oxford Shirt | The Children's Place")=="Boys'",'product title too')
+
+def scenario_fit_for_toddler_boys_title():
+    check(retail_fit(title='Toddler Boys Shirt')=="Boys'",'Toddler is not a conflict')
+    check(f.department("Boys Shirt | Kids")==f.department("Boys' Button-Down | Kids' Clothing")=="Boys'",'review title shapes')
+
+def scenario_fit_for_men_breadcrumb():
+    check(retail_fit(crumbs=['Men','Shirts'])=="Men's",'plain Men breadcrumb')
+
+def scenario_fit_for_womens_never_matches_mens():
+    check(retail_fit(title="Women's Shirt")=="Women's",'Women is a whole word')
+
+def scenario_fit_for_sources_have_order_and_unknown_falls_through():
+    check(retail_fit({'audience':{'audienceType':"Women's"},'category':"Men's"},['Boys'])=="Women's",'audience first')
+    check(retail_fit({'name':"Girls' Night Out Shirt",'category':"Women's"},['Women','Shirts'])=="Women's",'breadcrumb precedes category and title')
+    check(retail_fit({'category':"Women's"},['Boys','Girls'],title="Men's Shirt")=="Women's",'ambiguous breadcrumb falls through')
+    check(retail_fit({'category':"Men's"},title="Women's Shirt")=="Men's",'category precedes title')
+    check(f.department("Kids Girls")=="Girls'" and f.department('Kids Boys Girls') is None,'specific gender or unknown')
+    check(f.department('Kids Boys Girls Unisex')=='Unisex','Unisex wins')
+
+def scenario_fits_table():
+    table={'girl':{"Girls'","Women's","Kids'","Unisex"},'boy':{"Boys'","Men's","Kids'","Unisex"},
+           'woman':{"Women's","Unisex"},'man':{"Men's","Unisex"},'child':{"Girls'","Boys'","Kids'","Unisex"},'adult':{"Men's","Women's","Unisex"}}
+    for who,allowed in table.items():
+        for fit in ("Men's","Women's","Boys'","Girls'","Kids'","Unisex"):
+            check(f.fits(who,fit)==(fit in allowed),(who,fit))
+    check(f.fits('girl',None) is None and f.fits('someone',"Men's") is None,'unknown passes')
+    check(f.who_class('my daughter, age 13')=='girl' and f.who_class('woman and man')=='woman','first whole word')
+
 if __name__ == '__main__':
     failed = 0
     for name, fn in list(globals().items()):

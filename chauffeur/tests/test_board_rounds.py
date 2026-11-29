@@ -162,7 +162,7 @@ def multi(b):
 def scenario_round_goal_names_shape_keeps_and_note():
     p,b=fresh(); b=multi(b);b=boards.keep(b,KID,b['options'][0]['items'][0]['id'],True,b['version'])
     goal=boards.round_goal(b,'dress options',None)
-    check('a complete set' in goal and 'Shoes' in goal and 'dress options' in goal and 'Store' in goal,goal)
+    check('an option does not need every slot' in goal and 'Shoes' in goal and 'dress options' in goal and 'Store' in goal,goal)
     check('https://store.test/final' in goal and 'Top' in goal,goal)
 
 def scenario_round_goal_carries_earlier_answers():
@@ -404,8 +404,8 @@ def scenario_search_states_each_reachable():
     check(out['status']=='started' and boards.search_state(boards.get(b['id']),KID)['state']=='live',out)
     SETTINGS['missions_enabled']=False
     parent=boards.search_state(b,MOM);child=boards.search_state(b,KID)
-    check(parent['state']=='off' and parent['link']=='work?tab=projects#missions-settings' and 'Missions' in parent['note'],parent)
-    check(child['note'] is None and child['link'] is None,child)
+    check(parent['state']=='off' and parent['link']=='work?tab=projects#missions-settings' and parent['note']==boards.C.SEARCH_OFF,parent)
+    check(child['note']==boards.C.SEARCH_OFF and child['link'] is None,child)
 
 def scenario_ask_a_parent_is_one_proposal_and_one_round():
     p,b=fresh();storage.set_app_state(day_key(),6)
@@ -525,6 +525,77 @@ def scenario_more_like_this_uses_anchor_items():
     p,b=fresh();oid=b['options'][0]['id']
     goal=boards.round_goal(b,'cheaper',oid)
     check('Style anchor' in goal and b['options'][0]['items'][0]['url'] in goal and 'cheaper' in goal,goal)
+
+def scenario_dress_round_with_kept_skirt_builds_dress_looks_without_skirt():
+    from test_mission_present import mixed_present
+    mid,p,a=mixed_present();fields,note=boards.build_from_present(a,storage.get_mission(mid),last_attempt=True)
+    check(not note,note);b=boards.create(fields)
+    b=boards.keep(b,MOM,b['options'][3]['items'][1]['id'],True,b['version'])
+    a['options']=a['options'][:3]
+    fields,note=boards.build_from_present(a,storage.get_mission(mid),b)
+    check(not note and all(len(o['items'])==3 for o in fields['options']),(fields,note))
+
+def scenario_round_goal_says_option_needs_not_fill_every_slot():
+    p,b=fresh()
+    check('Each option is a complete outfit built from the pieces that go with it; an option does not need every slot on the board.' in boards.round_goal(b),boards.round_goal(b))
+    check('Board slots: Shoes.' in boards.round_goal(b),'role list remains explicit even when covered')
+
+def month_board():
+    p,b=fresh();SETTINGS.update(web_research_cap=1,web_research_enabled=True,llm_provider='openai',llm_openai_api_key='fake')
+    storage.set_app_state('web_research_calls',{});web._month_count(bump=True)
+    return p,b
+
+def scenario_parent_over_month_gets_over_adult_month_label():
+    p,b=month_board();storage.set_app_state(day_key(),6)
+    state=boards.search_state(b,MOM)
+    check(state['state']=='over_adult' and state['reason']=='month' and state['label']==boards.C.SEARCH_LABEL_MONTH,state)
+    check(state['note'] is None and state['link'] is None,state)
+    try:boards.start_round(b,MOM)
+    except ValueError as e:check(str(e)==boards.C.FIND_MORE_CONFIRM_MONTH,str(e))
+    else:raise AssertionError('month confirmation required')
+
+def round_find(mid):
+    import json
+    from pathlib import Path
+    from services import find_search
+    data=json.loads((Path(__file__).parent/'fixtures/find/openai_sample.json').read_text(encoding='utf-8'))
+    action=dict(action='find_options',what='Springfield camps',facts=['ages'],count=3)
+    with patch.object(missions,'_llm',return_value=action),patch.object(find_search,'_grounded',return_value=data),patch.object(web.budget_guard,'charge'),patch.object(page_lookup,'read_page',side_effect=ValueError('blocked')):
+        missions.step(storage.get_mission(mid))
+    steps=storage.get_mission_steps(mid)
+    result=next(s['result_json'] for s in steps if s['name']=='find_options')
+    check(result['status']=='ok' and result['records'],result)
+
+def scenario_confirmed_round_runs_past_month_cap():
+    p,b=month_board();out=boards.start_round(b,MOM,over_limit=True);mid=out['mission_id']
+    check(storage.get_mission(mid).get('month_over_ok') is True,'durable round exception')
+    round_find(mid);check(web._month_count()==2,'over-cap search counted')
+
+def scenario_child_over_month_gets_over_child():
+    p,b=month_board();state=boards.search_state(b,KID)
+    check(state['state']=='over_child' and state['reason']=='month' and state['label']==boards.C.SEARCH_LABELS['over_child'],state)
+
+def scenario_approved_child_round_runs_past_month_cap():
+    p,b=month_board();out=boards.start_round(b,KID);check(out['status']=='asked',out)
+    proposal=storage.agent_action_proposals_table.all()[0]
+    approved=chat_actions.act_on_proposal(proposal['id'],'approve',MOM)
+    chat_actions.act_on_proposal(proposal['id'],'approve',MOM)
+    rounds=[m for m in storage.get_missions() if m.get('board_id')==b['id']]
+    check(len(rounds)==1,(approved,rounds));round_find(rounds[0]['id'])
+    check(web._month_count()==2,'only round find charged')
+    check(web.research('A separate uncached question',api_key='fake')['status']=='capped','ordinary research still refuses')
+
+def scenario_missions_off_is_off_with_note_for_child_and_link_for_parent():
+    p,b=fresh();SETTINGS['missions_enabled']=False
+    parent=boards.search_state(b,MOM);child=boards.search_state(b,KID)
+    check(parent['state']==child['state']=='off' and parent['note']==child['note']==boards.C.SEARCH_OFF,(parent,child))
+    check(parent['link']=='work?tab=projects#missions-settings' and child['link'] is None,(parent,child))
+    SETTINGS['missions_enabled']=True
+    with patch.object(model_pools,'api_key_for_pool',return_value=''):
+        state=boards.search_state(b,MOM)
+    from services import settings_registry
+    entry=settings_registry.owner('llm_gemini_paid_api_key')
+    check(state['state']=='off' and state['note']==boards.C.SEARCH_OFF and state['link']==entry['page']+'#'+entry['anchor'],state)
 
 if __name__=='__main__':
     failed=0

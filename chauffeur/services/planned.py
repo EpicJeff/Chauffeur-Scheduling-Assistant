@@ -14,6 +14,13 @@ _clock = time.monotonic
 _active_stages = set()
 
 
+def later_work_pending(mission, stage_id):
+    stages = (mission.get('plan') or {}).get('stages') or []
+    position = next((n for n,s in enumerate(stages) if s.get('id') == stage_id), None)
+    return position is not None and any(s.get('kind') == 'work' and s.get('state') in ('pending','proposed','running')
+                                        for s in stages[position+1:])
+
+
 CAPS = {'questions': 5, 'rounds': 2, 'stages': 7, 'rows': 15,
         'model_rows': 3, 'stage_seconds': 120, 'work_steps': 12}
 NAME_ARGS = {'occasion_name', 'thread_title', 'list_name', 'trip_name'}

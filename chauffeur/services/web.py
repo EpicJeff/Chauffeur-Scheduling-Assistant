@@ -52,7 +52,7 @@ PAGES_READ = 3           # how many results are actually fetched and read
 MAX_PAGE_CHARS = 12000   # per page, handed to the model
 FETCH_TIMEOUT = 12
 SEARCH_TIMEOUT = 20
-DEFAULT_MONTHLY_CAP = 40         # research questions per month
+DEFAULT_MONTHLY_CAP = 150        # research questions per month
 DEFAULT_SERP_RESERVE = 100       # SerpApi calls research may never touch
 SERPAPI_MONTHLY_LIMIT = 250      # the plan's hard ceiling, shared by everyone
 

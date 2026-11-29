@@ -1245,7 +1245,7 @@ class Settings(BaseModel):
     # default), 'brave' or 'serpapi'. Never more than the one chosen.
     web_research_via: Optional[str] = 'model'
     web_search_api_key: Optional[str] = ''
-    web_research_cap: Optional[int] = 40
+    web_research_cap: Optional[int] = 150
     # SerpApi is 250/month shared with flights, gifts and Walmart. Research
     # may only borrow above this reserve.
     serpapi_reserve: Optional[int] = 100

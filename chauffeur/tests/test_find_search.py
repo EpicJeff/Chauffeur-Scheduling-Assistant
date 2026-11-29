@@ -147,7 +147,7 @@ def scenario_non_model_route_unsupported():
 
 
 def scenario_disabled_and_capped_statuses():
-    for settings, count, expected in [({}, 0, 'disabled'), (SETTINGS, 40, 'capped'),
+    for settings, count, expected in [({}, 0, 'disabled'), (SETTINGS, 150, 'capped'),
                                       ({'web_research_enabled': True}, 0, 'no_key')]:
         with patch.object(storage, 'get_settings', return_value=settings), patch.object(web, '_month_count', return_value=count), \
                 patch.object(llm_budget, 'urlopen', side_effect=AssertionError('no network')):
@@ -259,6 +259,21 @@ def scenario_realweb_search_values_and_free_labels():
     check(facts['water_heater_repair']['value'] == 'Traditional and tankless water heater…', facts)
     check(facts['phone']['value'] == '(734) 973-9194', facts)
 
+
+def scenario_prompt_has_for_line_when_who():
+    from services import page_facts
+    seen=[]
+    with patch.object(storage,'get_settings',return_value=SETTINGS),patch.object(web,'_month_count',return_value=0),patch.object(web.budget_guard,'charge'),patch.object(f,'_grounded',side_effect=lambda provider,model,key,prompt:seen.append(prompt) or _load('openai_sample.json')):
+        f.search_candidates('shirts',page_facts.normalize(['sizes']),3,'paid-demo',who="girl, 13, girls' size 14")
+    check("FIND: shirts\nFOR: girl, 13, girls' size 14\nLABELS:" in seen[0],seen)
+
+def scenario_default_monthly_cap_150():
+    check(web.DEFAULT_MONTHLY_CAP==150,web.DEFAULT_MONTHLY_CAP)
+    with patch.object(storage,'get_settings',return_value=SETTINGS),patch.object(web,'_month_count',return_value=149),patch.object(web.budget_guard,'charge'),patch.object(f,'_grounded',return_value=_load('openai_sample.json')) as grounded:
+        f.search_candidates('camps',[],3,'fake')
+        check(grounded.called,'new default admits 149th used count')
+    with patch.object(storage,'get_settings',return_value={**SETTINGS,'web_research_cap':75}),patch.object(web,'_month_count',return_value=75):
+        check(f.search_candidates('camps',[],3,'fake')['status']=='capped','saved cap preserved')
 
 SCENARIOS = [value for name, value in list(globals().items()) if name.startswith('scenario_')]
 if __name__ == '__main__':

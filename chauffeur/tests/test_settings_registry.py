@@ -258,6 +258,15 @@ def scenario_a_tabless_entry_never_hides_inside_a_drawer():
     check(not bad, f'entries inside a drawer must carry ?tab=: {bad}')
 
 
+def scenario_web_research_cap_default_150_everywhere():
+    from models.schemas import Settings
+    from services import web
+    check(Settings.model_fields['web_research_cap'].default==150,'schema default')
+    entry=next(e for e in reg.ENTRIES if e['key']=='web_research_cap')
+    check('default 150' in str(entry),'registry help')
+    check(web.DEFAULT_MONTHLY_CAP==150,'web default')
+    check(Settings(web_research_cap=75).web_research_cap==75,'saved value preserved')
+
 SCENARIOS = [v for k, v in sorted(globals().items()) if k.startswith("scenario_")]
 
 if __name__ == "__main__":

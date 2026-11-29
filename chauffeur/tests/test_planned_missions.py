@@ -426,6 +426,37 @@ SCENARIOS = [
     scenario_d6_a_wrong_snapshot_or_actor_runs_nothing,
 ]
 
+def present_posts(two=False):
+    from unittest.mock import patch
+    from test_mission_present import mixed_present, run
+    from services import boards
+    mid,p,a=mixed_present();posts=[]
+    stage=lambda sid,state:dict(id=sid,kind='work',state=state,title=sid,goal='Find looks',step_budget=12,steps_used=0,
+                               subject=list(missions.subject_of(storage.get_mission(mid))))
+    stages=[stage('s1','running')]
+    if two:stages.append(stage('s2','pending'))
+    storage.update_mission(mid,dict(plan=dict(state='approved',rev=1,stages=stages)))
+    old=missions._llm
+    try:
+        with patch.object(missions,'_post',side_effect=lambda *args,**kw:posts.append((args,kw))):
+            run(mid,a)
+            check(len(posts)==(1 if two else 0),posts)
+            if two:
+                check(posts[0][1]['card']['kind']=='board',posts)
+                missions.step(storage.get_mission(mid));run(mid,a)
+                check(len(posts)==1,posts)
+            run(mid,dict(action='finish',summary='Found twenty looks. Here are the choices.'))
+    finally:missions._llm=old
+    card=posts[-1][1]['card'];board=boards.for_project(p['id'])[0]
+    check(len(posts)==(2 if two else 1) and card['kind']=='mission_done' and len(card['boards'])==1,posts)
+    combined=posts[-1][0][2]+str(card)
+    check(combined.count(boards.count_line(board))==1 and 'twenty' not in combined,(posts[-1],card))
+    check(card['summary']=='Here are the choices.','done card contains filtered prose only')
+
+def scenario_single_work_stage_present_posts_only_done_card():present_posts()
+def scenario_two_work_stages_first_present_posts_board_card_then_done():present_posts(True)
+SCENARIOS += [scenario_single_work_stage_present_posts_only_done_card,scenario_two_work_stages_first_present_posts_board_card_then_done]
+
 if __name__ == "__main__":
     import traceback
     failed = 0

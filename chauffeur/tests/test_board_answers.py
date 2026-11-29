@@ -159,6 +159,10 @@ def scenario_view_matches_v3_fixture_shapes():
             check(v['can']==expected['can'] and v['search']['label']==expected['search']['label'],(v['can'],v['search']))
             check([s['role'] for s in v['slots']]==['Top','Tights','Dress'],'slot union')
 
+def scenario_view_has_tray_for_every_viewer():
+    p,b=fresh()
+    for who in (MOM,KID,{},None):check(set(boards.view(b,who)['tray'])==C.TRAY_KEYS,who)
+
 if __name__ == '__main__':
     failed=0
     for name, fn in list(globals().items()):

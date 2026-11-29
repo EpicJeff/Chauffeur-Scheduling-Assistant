@@ -146,29 +146,26 @@ def search_state(board, viewer):
     switch = None
     if not settings.get('missions_enabled', False): switch = 'missions_enabled'
     elif not model_pools.api_key_for_pool('pro', settings): switch = 'llm_gemini_paid_api_key'
-    elif web._month_count() >= int(settings.get('web_research_cap') or web.DEFAULT_MONTHLY_CAP): switch = 'web_research_cap'
     note = link = None
     if switch:
         state = 'off'
+        note = C.SEARCH_OFF
         if viewer and projects._parent(viewer):
             entry = settings_registry.owner(switch)
-            note = {'missions_enabled':'Turn on Missions to find more.',
-                    'llm_gemini_paid_api_key':'Set the Paid Gemini API key to find more.',
-                    'web_research_cap':'Raise the Monthly research cap to find more.'}[switch]
             link = entry['page'] + '#' + entry['anchor']
     elif any(m.get('board_id') == board['id'] for m in storage.get_missions(status=missions.LIVE)): state = 'live'
     elif _pending_round(board, viewer): state = 'asked'
-    elif used < cap: state = 'room'
+    elif used < cap and web._month_count() < int(settings.get('web_research_cap') or web.DEFAULT_MONTHLY_CAP): state = 'room'
     elif viewer and projects._child(viewer): state = 'over_child'
     else: state = 'over_adult'
-    # Contract v4 bridge: the month reason and the SEARCH_OFF line arrive with plan Task 6.
-    reason = 'day' if state in ('over_adult', 'over_child') else None
-    return dict(state=state, label=C.SEARCH_LABELS[state], used=used, cap=cap, note=note, link=link, reason=reason)
+    reason = ('month' if web._month_count() >= int(settings.get('web_research_cap') or web.DEFAULT_MONTHLY_CAP) else 'day') if state in ('over_adult','over_child') else None
+    label = C.SEARCH_LABEL_MONTH if state == 'over_adult' and reason == 'month' else C.SEARCH_LABELS[state]
+    return dict(state=state, label=label, used=used, cap=cap, note=note, link=link, reason=reason)
 
 def round_goal(board, note='', anchor_option_id=None, viewer=None):
-    shape = ('a complete set: ' + ', '.join(s['role'] for s in board['slots'])
-             if len(board['slots']) > 1 else 'one ' + _singular(board['noun']))
-    lines = [board['ask'], 'Each option on this board is ' + shape + '.']
+    noun = 'outfit' if board['noun'] in ('outfits','looks') else _singular(board['noun'])
+    lines = [board['ask'], f'Each option is a complete {noun} built from the pieces that go with it; an option does not need every slot on the board.',
+             'Board slots: ' + ', '.join(s['role'] for s in board['slots']) + '.']
     answered, seen = [], set()
     heading = 'Already answered by the family (do not ask these again):'
     with storage.db_lock, access.batch(fresh=True):
@@ -293,7 +290,8 @@ def start_round(board, viewer, note='', anchor_option_id=None, over_limit=False)
         if current['version'] != board['version']: raise Stale(current)
         state = search_state(current, viewer)
         if state['state'] in ('off','live'): raise ValueError(state['note'] or 'A round cannot start now.')
-        if state['state'] == 'over_adult' and not over_limit: raise ValueError(C.FIND_MORE_CONFIRM.format(n=state['used']))
+        if state['state'] == 'over_adult' and not over_limit:
+            raise ValueError(C.FIND_MORE_CONFIRM_MONTH if state['reason'] == 'month' else C.FIND_MORE_CONFIRM.format(n=state['used']))
         round_goal(current, note, anchor_option_id, viewer=viewer)  # validate anchor before any effects
         if state['state'] in ('over_child','asked'):
             return _ask_round(current,viewer,note,anchor_option_id)
@@ -308,7 +306,8 @@ def start_round(board, viewer, note='', anchor_option_id=None, over_limit=False)
         state = search_state(latest,viewer)
         if state['state'] in ('off','live'): raise ValueError(state['note'] or 'A round cannot start now.')
         if state['state'] in ('over_child','asked'): return _ask_round(latest,viewer,note,anchor_option_id)
-        if state['state'] == 'over_adult' and not over_limit: raise ValueError(C.FIND_MORE_CONFIRM.format(n=state['used']))
+        if state['state'] == 'over_adult' and not over_limit:
+            raise ValueError(C.FIND_MORE_CONFIRM_MONTH if state['reason'] == 'month' else C.FIND_MORE_CONFIRM.format(n=state['used']))
         def change(row):
             _visible(row,viewer)
             refresh(row)
@@ -317,7 +316,8 @@ def start_round(board, viewer, note='', anchor_option_id=None, over_limit=False)
         outcome = missions.launch(round_goal(current,note,anchor_option_id,viewer=viewer), origin_kind='thread',
             origin_ref=current['thread_id'], created_by=viewer['id'],board_id=current['id'],count_launch=False)
         if outcome.get('status') != 'launched': raise ValueError(outcome.get('message') or 'The round could not start.')
-        storage.update_mission(outcome['mission_id'],dict(board_note=note or None,board_kept_at_start=copy.deepcopy(current.get('keeps', {}))))
+        storage.update_mission(outcome['mission_id'],dict(board_note=note or None,board_kept_at_start=copy.deepcopy(current.get('keeps', {})),
+                                                        month_over_ok=bool(over_limit and state['reason'] == 'month')))
         storage.set_app_state(_round_key(),state['used'] + 1)
         refresh_cards(current)
         return {'status':'started','mission_id':outcome['mission_id']}
@@ -398,6 +398,8 @@ def copy_to_private(board, viewer):
         fields = copy.deepcopy(row)
         fields.update(project_id=result['project']['id'],thread_id=None,card_messages=[],purchase=None)
         fields.pop('purchased_options',None)
+        fields.pop('purchased_sets',None)
+        fields.pop('buy_asks',None)
         copied = create(fields)
         def fill(new):
             for key in ('keeps','shortlist','reactions','rounds'): new[key] = copy.deepcopy(row[key])
@@ -497,7 +499,10 @@ def combine(into_board, source_board, viewer, into_version, source_version):
                 shutil.copytree(image_dir(source['id']),image_dir(row['id']),dirs_exist_ok=True)
         result = update(target['id'],into_version,change)
         for mission in storage.get_missions():
-            if mission.get('board_id') == source['id']: storage.update_mission(mission['id'],{'board_id':target['id']})
+            changes = {}
+            if mission.get('board_id') == source['id']: changes['board_id'] = target['id']
+            if mission.get('board_card_pending') == source['id']: changes['board_card_pending'] = target['id']
+            if changes: storage.update_mission(mission['id'],changes)
             for step in storage.get_mission_steps(mission['id']):
                 result_json = step.get('result_json') or {}
                 if step.get('name') == 'present' and result_json.get('board_id') == source['id']:
@@ -514,7 +519,68 @@ def combine(into_board, source_board, viewer, into_version, source_version):
     except FileNotFoundError: pass
     return {'board':result,'left_behind':left_behind}
 
-def buy(board, viewer, option_id, version):
+def shapes(board):
+    order = [s['id'] for s in board['slots']]
+    return list(dict.fromkeys(tuple(s for s in order if s in {i['slot_id'] for i in o['items']}) for o in board['options']))
+
+
+def tray_state(board, viewer):
+    from services import projects
+    search = search_state(board, viewer)
+    find = 'find_more' if search['state'] != 'off' else None
+    multi = board['layout'] == 'options' and len(board['slots']) > 1
+    out = dict(state='shortlist',line=None,action=find,shape=[],total=None,pieces=len(board.get('shortlist') or []))
+    if not multi: return out
+    kept = set(board.get('keeps') or {})
+    out.update(state='none',pieces=len(kept))
+    if not kept: return out
+    order = [s['id'] for s in board['slots']]
+    choices = shapes(board)
+    best = min(choices,key=lambda s:(-len(kept & set(s)),len(s),[order.index(x) for x in s]))
+    out['shape'] = list(best)
+    if kept == set(best):
+        selected = dict(items=[_items(board)[iid] for iid in board['keeps'].values()])
+        total = _total(selected)
+        if total is not None: total['source'] = _total_source(selected)
+        action = None
+        if board['commit'] == 'buy' and viewer and viewer.get('id') and can_see(board,viewer):
+            if projects._parent(viewer): action = 'buy'
+            elif projects._child(viewer):
+                asked = (board.get('buy_asks') or {}).get(viewer['id'])
+                action = 'asked_buy' if asked is not None and time.time() - asked < 86400 else 'ask_buy'
+        return {**out,'state':'complete','total':total,'action':action,
+                'line':C.TRAY_COMPLETE.format(n=len(kept),total=C.money_text(total)) if total else C.TRAY_COMPLETE_NO_PRICE.format(n=len(kept))}
+    if not any(kept <= set(shape) for shape in choices):
+        return {**out,'state':'mixed','line':C.TRAY_MIXED,'action':None}
+    if search['state'] == 'off':
+        return {**out,'state':'blocked','line':search.get('note') or C.SEARCH_OFF,'action':None}
+    return {**out,'state':'partial','line':C.TRAY_PARTIAL.format(k=len(kept),n=len(best)),'action':'find_more'}
+
+
+def ask_buy(board, viewer, version):
+    from services import projects, missions
+    _visible(board,viewer)
+    with storage.db_lock, storage.db.transaction():
+        current = get(board['id'])
+        _visible(current,viewer)
+        if type(version) is not int or current['version'] != version: raise Stale(current)
+        if not projects._child(viewer) or current['commit'] != 'buy' or tray_state(current,viewer)['state'] != 'complete':
+            raise PermissionError('Only a child with a complete look can ask a parent to buy.')
+        asked = (current.get('buy_asks') or {}).get(viewer['id'])
+        if asked is not None and time.time() - asked < 86400: return {'status':'already'}
+        result = update(current['id'],version,lambda row:row.setdefault('buy_asks',{}).update({viewer['id']:time.time()}))
+        text = C.ASK_BUY_CARD.format(name=_first_name(viewer['id']) or 'Someone',title=result['title'])
+        shown = card(result)
+        images = {i['id']:i['image'] for o in view(result,viewer)['options'] for i in o['items']}
+        shown.update(note=text,hero=[images[iid] for iid in result['keeps'].values() if images[iid]][:C.MAX_HERO])
+        argyle = storage.ensure_argyle_member()
+        for member in storage.get_all_members():
+            if projects._parent(member) and can_see(result,member):
+                missions._post(storage.get_or_create_dm(argyle['id'],member['id']),argyle,text,card=shown)
+        return {'status':'asked','board':result}
+
+
+def buy(board, viewer, option_id, version, items=None):
     from services import projects
     _visible(board, viewer)
     if not projects._parent(viewer) or board['commit'] != 'buy': raise PermissionError('Only a parent can choose this to buy.')
@@ -525,11 +591,17 @@ def buy(board, viewer, option_id, version):
         if current['version'] != version or type(version) is not int: raise Stale(current)
         purchased = set(current.get('purchased_options', []))
         if current.get('purchase'): purchased.add(current['purchase']['option_id'])
-        if option_id in purchased: return current
+        selected_ids = sorted(current.get('keeps',{}).values()) if option_id is None else None
+        if option_id is None:
+            if (not isinstance(items,list) or any(not isinstance(i,str) for i in items)
+                    or sorted(items) != selected_ids or tray_state(current,viewer)['state'] != 'complete'):
+                raise ValueError('Keep one piece for every part of a look first.')
+            if selected_ids in current.get('purchased_sets',[]): return current
+        elif option_id in purchased: return current
         def change(row):
             _visible(row,viewer)
             if not projects._parent(viewer) or row['commit'] != 'buy': raise PermissionError('Only a parent can choose this to buy.')
-            option = _option(row,option_id)
+            option = dict(items=[_items(row)[iid] for iid in selected_ids]) if option_id is None else _option(row,option_id)
             if not option: raise ValueError('No such option.')
             if not projects.can_act(storage.get_project(row['project_id']),viewer): raise PermissionError('You cannot edit this project.')
             for item in option['items']:
@@ -540,10 +612,12 @@ def buy(board, viewer, option_id, version):
                     link=item['url'] if item['url'].startswith('https://') else None,
                     purchase_note=item['store'] + C.SEPARATOR + money),viewer)
                 if result.get('status') != 'success': raise ValueError(result.get('message'))
-            row['purchase'] = dict(option_id=option_id,by=viewer['id'],at=time.time())
-            row['purchased_options'] = list(row.get('purchased_options',[])) + [option_id]
+            row['purchase'] = dict(option_id=option_id,items=[i['id'] for i in option['items']],by=viewer['id'],at=time.time())
+            if option_id is None: row.setdefault('purchased_sets',[]).append(selected_ids)
+            else: row['purchased_options'] = list(row.get('purchased_options',[])) + [option_id]
             storage.append_thread_history(_ensure_thread(row,viewer),dict(kind='note',who=viewer['id'],
-                text=C.BUY_LINE.format(name=_first_name(viewer['id']) or viewer.get('name','Someone'),option=option['title'])))
+                text=(C.BUY_KEPT_LINE if option_id is None else C.BUY_LINE).format(
+                    name=_first_name(viewer['id']) or viewer.get('name','Someone'),option=option.get('title'))))
         return update(current['id'],version,change)
 
 def _first_name(member_id):
@@ -606,7 +680,7 @@ def _plain_text(text, *, totals=None):
                                          for total in totals) for amount,currency in claims):
         raise ValueError('Every money amount in summary must match a computed board total and currency.')
 
-def build_from_present(action: dict, mission: dict, board: dict = None):
+def build_from_present(action: dict, mission: dict, board: dict = None, *, last_attempt=False):
     if not mission.get('project_id'):
         return None, 'This mission has no project to hold a board.'
     try:
@@ -640,6 +714,8 @@ def build_from_present(action: dict, mission: dict, board: dict = None):
             reused = {i['lookup_id']:i for iid,i in _items(board).items() if iid in ids and i.get('lookup_id')}
             lookups.update({lid:r for lid in reused if (r := page_lookup.get(lid))})
         built, dropped, fatal = [], [], []
+        reasons = {key:0 for key in C.LEFT_OFF_REASONS}
+        failed = 0
         def text_check(text, context, *, totals=None):
             try: _plain_text(text, totals=totals)
             except ValueError as error:
@@ -653,42 +729,65 @@ def build_from_present(action: dict, mission: dict, board: dict = None):
                 claim = link.group(0) if link else money or next((s for s in remainder if s in _SYMBOLS), text)
                 fatal.append(f'{context} contains {json.dumps(claim, ensure_ascii=False)}: {error}')
         for option_index, option in enumerate(options, 1):
+            before = len(fatal)
+            option_reasons = {key:0 for key in reasons}
             context = f'Option {option_index}'
             if not isinstance(option, dict):
                 fatal.append(f'{context} must be an object with 1 to 6 items.'); continue
             if option.get('title'):
                 context += ' (' + json.dumps(str(option['title'])[:60], ensure_ascii=False) + ')'
             items = option.get('items')
-            if not isinstance(items, list) or not 1 <= len(items) <= 6:
+            if not isinstance(items, list) or len(items) > 6:
                 fatal.append(f'{context} needs 1 to 6 items; got {len(items) if isinstance(items, list) else "no item list"}.')
                 continue
-            if board and board['layout'] == 'options' and len(board['slots']) > 1 and len(items) == 1:
-                fatal.append(C.SINGLE_ITEM_REFUSAL)
-                continue
             kept, item_errors = [], []
+            multi = layout == 'options' and (len(slots) > 1 or board and len(board['slots']) > 1)
+            if not items or multi and len(items) < 2:
+                item_errors.append(context + ': ' + C.SINGLE_ITEM_REFUSAL)
+                option_reasons['one_piece'] = 1
+            valid_slots = [i['slot'] for i in items if isinstance(i,dict) and type(i.get('slot')) is int and 0 <= i['slot'] < len(slots)]
+            if multi and len(set(valid_slots)) < len(valid_slots):
+                item_errors.append(f'{context} has two pieces in one slot.')
+                option_reasons['same_slot'] = 1
             for item_index, item in enumerate(items, 1):
                 if not isinstance(item, dict):
+                    option_reasons['no_slot'] += 1
                     item_errors.append(f'{context}, item {item_index} must be an object.'); continue
                 slot = item.get('slot')
                 if type(slot) is not int or not 0 <= slot < len(slots):
+                    option_reasons['no_slot'] += 1
                     item_errors.append(f'{context}, item {item_index} has invalid slot {slot!r}; use 0 to {len(slots)-1}.'); continue
                 item_context = f'{context}, slot {slot + 1} ({slots[slot]["role"]})'
                 legacy_facts = item.get('facts')
+                malformed_display = bool(legacy_facts) if isinstance(legacy_facts,list) else legacy_facts is not None
                 if isinstance(legacy_facts, list) and legacy_facts:
-                    fatal.append(f'{item_context}: Use show with fact keys from the record; do not type label/value facts.')
-                    continue
+                    if not last_attempt:
+                        fatal.append(f'{item_context}: Use show with fact keys from the record; do not type label/value facts.')
+                        continue
                 if legacy_facts is not None and not isinstance(legacy_facts, list):
-                    item_errors.append(f'{item_context}: facts must be an empty list or omitted; use show for keys.'); continue
+                    if not last_attempt:
+                        item_errors.append(f'{item_context}: facts must be an empty list or omitted; use show for keys.'); continue
                 show = item.get('show') or []
                 if not isinstance(show, list) or any(not isinstance(key, str) for key in show):
-                    item_errors.append(f'{item_context}: show must be a list of fact-key strings.'); continue
+                    if not last_attempt:
+                        item_errors.append(f'{item_context}: show must be a list of fact-key strings.'); continue
+                    malformed_display = True
+                if malformed_display: show = []
                 lookup_id = item.get('record', item.get('lookup'))
                 record = lookups.get(lookup_id) if isinstance(lookup_id, str) else None
                 if not record:
+                    option_reasons['no_record'] += 1
                     item_errors.append(f'{item_context}: record {lookup_id} is not from this mission; use a lookup from this mission.'); continue
                 if not page_lookup.http_url(record.get('final_url') or record.get('url')):
+                    option_reasons['no_url'] += 1
                     item_errors.append(f'{item_context}: record {lookup_id} has no usable HTTP(S) page URL.'); continue
                 available = {f['key']: f for f in record.get('facts') or []}
+                fit_for = (available.get('fit_for') or {}).get('value')
+                if page_facts.fits(record.get('who'),fit_for) is False:
+                    option_reasons['wrong_fit'] += 1
+                    item_errors.append(C.FIT_REFUSAL.format(option=option_index,slot=slot+1,role=slots[slot]['role'],
+                        fit=fit_for,who=page_facts.who_class(record.get('who'))))
+                    continue
                 amount = record.get('price'); currency = record.get('currency')
                 price = {'amount': amount, 'currency': currency, 'source': record.get('price_source')} if (
                     isinstance(amount, (int, float)) and not isinstance(amount, bool)
@@ -696,9 +795,13 @@ def build_from_present(action: dict, mission: dict, board: dict = None):
                 # A parsed price owns its line. Ambiguous price text must remain visible.
                 show = [key for key in show if key != 'price' and key in available]
                 if len(show) > C.MAX_FACTS:
-                    item_errors.append(f'{item_context}: show selects {len(show)} available facts (maximum {C.MAX_FACTS}): {", ".join(show)}.'); continue
-                if price is None and 'price' in available:
+                    if not last_attempt:
+                        item_errors.append(f'{item_context}: show selects {len(show)} available facts (maximum {C.MAX_FACTS}): {", ".join(show)}.'); continue
+                if last_attempt: show = list(dict.fromkeys(show))[:C.MAX_FACTS]
+                if not malformed_display and price is None and 'price' in available:
                     show = (['price'] + show)[:C.MAX_FACTS]
+                if show and fit_for and 'fit_for' not in show and len(show) < C.MAX_FACTS:
+                    show.append('fit_for')
                 facts = [dict(label=available[key]['label'], value=page_facts.fact_value(key, available[key]['value']),
                               source=available[key].get('source')) for key in show if key in available]
                 prior = reused.get(lookup_id)
@@ -710,43 +813,49 @@ def build_from_present(action: dict, mission: dict, board: dict = None):
                     missing=[page_facts.LABELS.get(key) or (record.get('requested_labels') or {}).get(key) or page_facts.humanize(key)
                              for key in record.get('missing') or []],
                     check_note=C.check_line(record.get('check_note')) if record.get('checked') == 'search' else None))
-            if not kept or (not board and len(slots) > 1 and layout == 'options' and
-                            {i['slot_id'] for i in kept} != {s['id'] for s in slots}):
-                absent = [f'slot {index} ({s["role"]})' for index, s in enumerate(slots, 1)
-                          if s['id'] not in {i['slot_id'] for i in kept}]
-                if len(slots) > 1 and layout == 'options':
-                    dropped.append(f'{context} is missing ' + ', '.join(absent) + '.')
-                elif not kept:
-                    dropped.append(f'{context} has no usable items.')
-                dropped.extend(item_errors)
-                continue
-            if board and board['layout'] == 'options' and len(board['slots']) > 1 and len(kept) < 2:
-                fatal.append(C.SINGLE_ITEM_REFUSAL)
-                continue
-            dropped.extend(item_errors)
+            # Only title/note money and links use the contract's text reason.
+            # Display mistakes refuse early; the last attempt repairs them above.
+            text_before = len(fatal)
             text_check(str(option.get('note') or ''), context + ' note')
             text_check(str(option.get('title') or ''), context + ' title')
+            text_errors = fatal[text_before:]
+            del fatal[text_before:]
+            if text_errors: option_reasons['text'] = 1
+            if multi and len({i['slot_id'] for i in kept}) < len(kept) and not option_reasons['same_slot']:
+                option_reasons['same_slot'] = 1
+                item_errors.append(f'{context} has two pieces in one slot.')
+            if item_errors or text_errors or len(fatal) > before or not kept:
+                failed += 1
+                if not any(option_reasons.values()): fatal.extend(item_errors)
+                else: dropped.extend(item_errors)
+                dropped.extend(text_errors)
+                for key,n in option_reasons.items(): reasons[key] += n
+                continue
             built.append(dict(id=uuid4().hex, title=str(option.get('title') or '')[:140],
                               note=str(option.get('note') or '')[:300] or None,
                               round=len(board.get('rounds', [])) if board else 0, items=kept))
         if len(built) < minimum:
             count = len(built)
             why = f'Only {count} complete option' + (' remains' if count == 1 else 's remain') + f' (need {minimum}): '
-            return None, page_facts.short_value(why + '; '.join(dropped + fatal), 600)
+            return None, page_facts.short_value(why + '; '.join(dict.fromkeys(dropped + fatal)), 600)
         text_check(str(action.get('summary') or ''), 'Board summary',
                    totals=[total for option in built if (total := _total(option)) is not None])
-        if fatal:
-            return None, page_facts.short_value('; '.join(fatal + dropped), 600)
+        if fatal or (failed and not last_attempt):
+            return None, page_facts.short_value('; '.join(dict.fromkeys(fatal + dropped)), 600)
+        used_slots = {i['slot_id'] for o in built for i in o['items']}
+        slots = [s for s in slots if s['id'] in used_slots]
         return dict(project_id=mission['project_id'], thread_id=mission.get('thread_id') or (
                     mission.get('origin_ref') if mission.get('origin_kind') == 'thread' else None),
                     title=title.strip(), ask=mission.get('goal') or '', layout=layout, noun=noun.strip(),
                     slots=slots, options=built, commit=action.get('commit') if action.get('commit') in C.COMMITS else 'none',
-                    mission_id=mission['id'], started_by=mission.get('created_by')), None
+                    mission_id=mission['id'], started_by=mission.get('created_by'),
+                    **({'left_off':C.left_off_line(noun,failed,reasons)} if failed else {})), None
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         return None, str(exc) or 'Check the board structure and look up every item.'
 
 def create(fields):
     now = time.time(); board = copy.deepcopy(dict(fields))
+    board.pop('left_off', None)
     board.update(id=uuid4().hex, version=1, keeps={}, shortlist=[], reactions={}, copied_from=None,
                  rounds=[dict(mission_id=fields['mission_id'], started_by=fields.get('started_by'),
                               started_at=now, note=None, kept_at_start={})], created_at=now, updated_at=now)
@@ -994,22 +1103,74 @@ def count_line(board):
     return template.format(n=len(_items(board)) if board['layout']=='list' else len(board['options']), noun=board['noun'], m=len(_items(board)), c=checked, u=unchecked)
 
 def _singular(noun):
+    if noun.endswith('ss'): return noun
     return noun[:-3] + 'y' if noun.endswith('ies') else noun[:-2] if noun.endswith(('sses', 'shes', 'ches', 'xes')) else noun[:-1] if noun.endswith('s') else noun
+
+def _plural(noun):
+    return noun[:-1] + 'ies' if noun.endswith('y') and len(noun)>1 and noun[-2] not in 'aeiou' else noun + 'es' if noun.endswith(('s','sh','ch','x')) else noun + 's'
 
 def drop_wrong_counts(summary, board, allowed=None):
     """Allow a round's option count as well as the board total; piece counts stay exact."""
     words = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split()
     numbers = {word:n for n,word in enumerate(words,1)}
-    nouns = {board['noun'].lower(), _singular(board['noun'].lower()), 'options', 'items', 'pieces'}
-    pattern = re.compile(r'\b(\d+|' + '|'.join(words) + r')\b(?:\s+[\w-]+){0,3}?\s+(' + '|'.join(re.escape(n) for n in sorted(nouns,key=len,reverse=True)) + r')\b', re.I)
+    nouns = {board['noun'].lower(), _singular(board['noun'].lower())}
+    for noun in ('options','looks','sets','choices','outfits','items','pieces'): nouns.update((noun,_singular(noun)))
+    roles = {}
+    for slot in board['slots']:
+        role = slot['role'].lower();singular = _singular(role)
+        count = sum(any(i['slot_id'] == slot['id'] for i in o['items']) for o in board['options'])
+        for name in (role,singular,_plural(singular)):roles[name]=count
+    nouns.update(roles)
+    pattern = re.compile(r'\b(\d+|' + '|'.join(words) + r')\b', re.I)
+    noun_pattern = re.compile(r'\b(' + '|'.join(re.escape(n) for n in sorted(nouns,key=len,reverse=True)) + r')\b',re.I)
+    months = set('january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec'.split())
+    prefixes = {'size','sizes','age','ages','top','option','options','look','looks','number','no'} | months
+    units = set('inch inches in cm mm oz year years am pm ft week weeks day days of'.split())
     def wrong(sentence):
-        for match in pattern.finditer(sentence):
-            raw,noun = match.group(1).lower(),match.group(2).lower()
+        matches = list(pattern.finditer(sentence))
+        excluded = set()
+        for index,match in enumerate(matches):
+            before,after = sentence[:match.start()],sentence[match.end():]
+            previous = re.search(r'(\w+|[$#])\.?\s*$',before)
+            following = re.match(r'\s*(\w+|%)',after)
+            of_phrase = re.match(r'\s+(\w+)\s+of\b',after,re.I)
+            if (match.group().lower() == 'one' or
+                    previous and previous.group(1).lower() in prefixes | {'$','#'} or
+                    following and following.group(1).lower() in units | {'%'} or
+                    re.search(r'[\w]-$',before) or re.match(r'-\w',after) or
+                    re.search(r'\d\.$',before) or re.match(r'\.\d',after) or
+                    of_phrase and of_phrase.group(1).lower() not in nouns):
+                excluded.add(index)
+        # Exclusions cover the entire connected size/age/label range, in either direction.
+        group = []
+        for index,match in enumerate(matches):
+            if group and not re.fullmatch(r'\s*(?:or|to|and|-)\s*',sentence[matches[group[-1]].end():match.start()],re.I):
+                if excluded.intersection(group): excluded.update(group)
+                group = []
+            group.append(index)
+        if excluded.intersection(group): excluded.update(group)
+        for index,match in enumerate(matches):
+            if index in excluded: continue
+            end = matches[index+1].start() if index+1 < len(matches) else len(sentence)
+            noun_match = noun_pattern.search(sentence,match.end(),end)
+            if not noun_match: continue
+            raw,noun = match.group(1).lower(),noun_match.group(1).lower()
             count = int(raw) if raw.isdigit() else numbers[raw]
-            expected = {len(_items(board))} if noun in ('items','pieces') else {len(board['options'])} | set(allowed or ())
+            expected = ({len(_items(board))} if noun in ('item','items','piece','pieces') else
+                        {roles[noun]} if noun in roles else {len(board['options'])} | set(allowed or ()))
             if count not in expected: return True
         return False
-    return ' '.join(s for s in re.split(r'(?<=[.!?])\s+', summary.strip()) if not wrong(s))
+    # Only a following digit makes a month/No. part of a date or label.
+    abbreviation = re.compile(r'\b(?:no|' + '|'.join(months) + r')\.$', re.I)
+    text = summary.strip()
+    sentences, start = [], 0
+    for boundary in re.finditer(r'(?<=[.!?])\s+', text):
+        if text[boundary.end():boundary.end()+1].isdigit() and abbreviation.search(text[:boundary.start()]):
+            continue
+        sentences.append(text[start:boundary.start()])
+        start = boundary.end()
+    sentences.append(text[start:])
+    return ' '.join(s for s in sentences if not wrong(s))
 
 def _total_source(option):
     # Contract v2: 'search' when any item price is from search, 'page' when all are, None for slice 1.
@@ -1030,11 +1191,7 @@ def view(board, viewer):
         bought = _option(board, purchase['option_id']) if purchase.get('option_id') else None
         out['purchase'] = dict(option_id=purchase['option_id'],by_name=_first_name(purchase.get('by')),at=purchase['at'],
                                items=list(purchase.get('items') or [i['id'] for i in (bought or {}).get('items', [])]))
-    # Contract v4 bridge: a read-only tray until plan Task 3 adds boards.tray_state.
-    multi = board['layout'] == 'options' and len(board.get('slots') or []) > 1
-    out['tray'] = dict(state=('none' if not board.get('keeps') else 'partial') if multi else 'shortlist',
-                       line=None, action=None, shape=[], total=None,
-                       pieces=len(board.get('keeps') or {}) if multi else len(board.get('shortlist') or []))
+    out['tray'] = tray_state(board, viewer)
     if board.get('copied_from'):
         source = get(board['copied_from'].get('board_id'))
         if not source or not can_see(source,viewer):

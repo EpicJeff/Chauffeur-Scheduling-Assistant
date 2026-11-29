@@ -795,6 +795,44 @@ def scenario_surviving_other_project_board_keeps_its_find_footer():
         check(not storage.finds_table.all(), 'last owning board removal clears finds')
 
 
+def scenario_who_stored_on_records_and_search_only_fit_from_title():
+    result=candidates()
+    for row in result['candidates']:row['title']="Girls' Demo shirt"
+    with offline(result=result,reader=lambda *a,**k:(_ for _ in ()).throw(ValueError('blocked'))) as (mid,p):
+        missions._llm=lambda *a,**k:{**ACTION,'who':"girl, 13, girls' size 14"}
+        missions.step(storage.get_mission(mid))
+        out=next(s['result_json'] for s in storage.get_mission_steps(mid) if s['name']=='find_options')
+        check(out['status']=='ok',out)
+        records=page_lookup.for_mission(mid)
+        check(all(r['who']=="girl, 13, girls' size 14" for r in records),records)
+        check(storage.finds_table.all()[0]['who']==records[0]['who'],'find row')
+        check(all(next(f for f in r['facts'] if f['key']=='fit_for')==dict(key='fit_for',label=C.FIT_LABEL,value="Girls'",source='search',url=r['url']) for r in records),records)
+
+def scenario_who_rejects_url_and_money():
+    for who in ('x'*61,'https://demo.invalid/girl','girl $40','girl 40 USD',12):
+        with offline() as (mid,p):
+            out=run(mid,{**ACTION,'who':who})
+            check(out['status']=='error' and not storage.finds_table.all(),out)
+
+def scenario_empty_or_null_who_is_absent():
+    for who in ('',None,'   '):
+        with offline() as (mid,p):
+            seen=[];find_search.search_candidates=lambda *a,**kw:seen.append(kw) or candidates()
+            result=run(mid,{**ACTION,'who':who})
+            check(result['status']=='ok' and not seen[0].get('who'),result)
+            check(all(r.get('who') is None for r in page_lookup.for_mission(mid)) and storage.finds_table.all()[0].get('who') is None,'stored as absent')
+
+def scenario_month_override_comes_only_from_stored_mission():
+    with offline() as (mid,p):
+        seen=[]
+        find_search.search_candidates=lambda *a,**k:seen.append(k) or candidates()
+        forged={**storage.get_mission(mid),'month_over_ok':True}
+        f.run(forged,{**ACTION,'month_over_ok':True},call=lambda *a:{})
+        check(not seen[-1].get('allow_over_month'),'caller and planner cannot grant an exception')
+        storage.update_mission(mid,dict(month_over_ok=True))
+        out=f.run(forged,ACTION,call=lambda *a:{})
+        check(out['status']=='ok' and seen[-1]['allow_over_month'] is True,'stored round may exceed cap')
+
 if __name__ == '__main__':
     failed = 0
     for name, fn in list(globals().items()):

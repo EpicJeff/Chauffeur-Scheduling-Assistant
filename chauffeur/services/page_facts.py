@@ -8,7 +8,34 @@ LABELS = dict(price='Price', availability='Availability', sizes='Sizes', colors=
               shipping='Ships', rating='Rating', brand='Brand', dates='Dates', times='Times',
               location='Where', ages='Ages', phone='Phone', address='Address', hours='Hours',
               area='Serves', checkin='Check-in', amenities='Amenities', time='Time',
-              serves='Serves', diet='Diet')
+              serves='Serves', diet='Diet', fit_for=C.FIT_LABEL)
+FIT_VALUES = ("Men's", "Women's", "Boys'", "Girls'", "Kids'", "Unisex")
+FIT_TABLE = {
+    'girl': {"Girls'", "Women's", "Kids'", "Unisex"},
+    'boy': {"Boys'", "Men's", "Kids'", "Unisex"},
+    'woman': {"Women's", "Unisex"}, 'man': {"Men's", "Unisex"},
+    'child': {"Girls'", "Boys'", "Kids'", "Unisex"},
+    'adult': {"Men's", "Women's", "Unisex"},
+}
+
+def department(text):
+    text = str(text or '').replace('\u2019', "'")
+    patterns = (r"\bmen(?:'?s)?\b", r"\b(?:women(?:'?s)?|ladies)\b", r"\bboys\b'?",
+                r"\bgirls\b'?", r"\b(?:kids\b'?|children'?s\b|toddler\b)", r'\bunisex\b')
+    found = {value for pattern,value in zip(patterns,FIT_VALUES) if re.search(pattern,text,re.I)}
+    if 'Unisex' in found: return 'Unisex'
+    if found in ({"Kids'","Boys'"},{"Kids'","Girls'"}): found.remove("Kids'")
+    return next(iter(found)) if len(found)==1 else None
+
+def who_class(who):
+    groups = {'girl':'girl girls daughter','boy':'boy boys son','woman':'woman women mom mother wife',
+              'man':'man men dad father husband','child':'child kid kids','adult':'adult'}
+    classes = {word:kind for kind,words in groups.items() for word in words.split()}
+    return next((classes[word] for word in re.findall(r'\b\w+\b',str(who or '').casefold()) if word in classes),None)
+
+def fits(who, fit_for):
+    kind = who_class(who)
+    return fit_for in FIT_TABLE[kind] if kind and fit_for in FIT_VALUES else None
 SYNONYMS = {'cost': 'price', 'delivery': 'shipping', 'shipping time': 'shipping',
             'sizes available': 'sizes', 'age range': 'ages', 'telephone': 'phone',
             'opening hours': 'hours'}
@@ -194,6 +221,27 @@ def structured(html, base_url):
     def read(key, reader):
         try: put(key, reader())
         except (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError): pass
+    audience_fits, breadcrumbs, categories, titles = [], [], [], []
+    for node, types in nodes:
+        if not types & {'Product','ProductGroup'}: continue
+        audiences = node.get('audience') or []
+        for audience in audiences if isinstance(audiences,list) else [audiences]:
+            if not isinstance(audience,dict):
+                audience_fits.append(department(audience));continue
+            gender = str(audience.get('suggestedGender') or '').casefold()
+            try: child = float(audience.get('suggestedMaxAge')) < 18
+            except (TypeError,ValueError): child = False
+            fit = ("Boys'" if child else "Men's") if gender == 'male' else ("Girls'" if child else "Women's") if gender == 'female' else None
+            audience_fits.append(fit or department(audience.get('audienceType')))
+        categories.append(_name(node.get('category')))
+        titles.append(_name(node.get('name')))
+    for node in _nodes(page.jsonld):
+        if 'BreadcrumbList' in _types(node):
+            breadcrumbs.extend(_name(child.get('name')) for child in _nodes(node))
+    titles.append(page.meta.get('og:title') or ''.join(page.titles))
+    sources = (audience_fits,breadcrumbs,categories,titles)
+    fit = next((answer for source in sources if (answer := department(' '.join(value for value in source if value)))),None)
+    put('fit_for',fit)
     try: price, currency = structured_price(html, base_url)
     except (TypeError, ValueError, AttributeError, OverflowError): price, currency = None, None
     if free_price is not None: put('price', free_price)

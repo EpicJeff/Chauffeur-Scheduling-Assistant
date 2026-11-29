@@ -265,7 +265,7 @@ def _grounded(provider, model, key, prompt):
     return data
 
 
-def search_candidates(what: str, facts: list[dict], count: int, api_key: str | None) -> dict:
+def search_candidates(what: str, facts: list[dict], count: int, api_key: str | None, who=None, allow_over_month=False) -> dict:
     from services import model_pools
     settings = storage.get_settings() or {}
     if not settings.get('web_research_enabled', False):
@@ -280,13 +280,13 @@ def search_candidates(what: str, facts: list[dict], count: int, api_key: str | N
     if not api_key:
         return {'status': 'no_key', 'message': 'No model API key is configured.'}
     cap = int(settings.get('web_research_cap') or web.DEFAULT_MONTHLY_CAP)
-    if web._month_count() >= cap:
+    if web._month_count() >= cap and not allow_over_month:
         return {'status': 'capped', 'message': f"That's {cap} research questions this month."}
     models = [bare for prov, bare in (model_pools.split_model(m) for m in model_pools.models_for('heavy', settings, paid=own_key))
               if prov == provider and not model_pools.is_gemma(bare) and 'haiku' not in bare]
     if not models:
         return {'status': 'error', 'message': 'No model in the configured pool can search the web.'}
-    prompt = f"TODAY: {datetime.datetime.now().date().isoformat()}\nFIND: {what}\nLABELS: {', '.join(fact['label'] for fact in facts)}\nHOW MANY: {count}"
+    prompt = f"TODAY: {datetime.datetime.now().date().isoformat()}\nFIND: {what}\n" + (f"FOR: {who}\n" if who else '') + f"LABELS: {', '.join(fact['label'] for fact in facts)}\nHOW MANY: {count}"
     web.budget_guard.charge()
     web._month_count(bump=True)
     token = _search_deadline.set(time.monotonic() + SEARCH_SECONDS)

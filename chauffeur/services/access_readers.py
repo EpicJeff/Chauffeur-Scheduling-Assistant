@@ -9,13 +9,15 @@ CLASSES = ('4.1-signed-in', '4.2-conversation', '4.3-channel', '4.4-engine', '4.
 R, P, T, F = 'route', 'route-prefix', 'tool', 'reader'
 
 READERS = [
+    ((F, 'services.missions._announce_pending_board'), '4.4-engine', ('mission',), '_dm_person checks recipients and board visibility'),
+    ((F, 'services.find_options.run'), '4.4-engine', ('mission',), 'mission engine action; planned.work_is_current guards persistence; reads the stored round allowance'),
     ((F, 'services.missions._board_count_summary'), '4.4-engine', ('mission',), 'mission provenance; _dm_person checks recipient visibility'),
     *[((R, 'POST', '/api/projects/{project_id}/boards/{board_id}/' + action), '4.1-signed-in', ('thread', 'mission', 'program'), 'projects.can_see; boards.can_see')
-      for action in ('react', 'keep', 'restore', 'find_more', 'copy', 'combine', 'buy')],
+      for action in ('react', 'keep', 'restore', 'find_more', 'copy', 'combine', 'buy', 'ask-buy')],
     *[((T, name), '4.2-conversation', ('thread', 'mission', 'program'), 'boards.can_see; boards.for_conversation')
-      for name in ('board_find_more','board_keep','board_combine')],
+      for name in ('board_find_more','board_keep', 'board_buy','board_combine')],
     *[((F, 'services.agent_tools_v2.' + name), '4.2-conversation', ('thread', 'mission', 'program'), 'boards.can_see; channel_humans')
-      for name in ('board_find_more','board_keep','board_combine','_board_for_tool')],
+      for name in ('board_find_more','board_keep', 'board_buy','board_combine','_board_for_tool')],
     ((F, 'services.boards.combine'), '4.1-signed-in', ('mission',), 'boards.can_see both boards; same project and layout'),
     ((F, 'services.boards.for_conversation'), '4.2-conversation', ('thread','mission','program'), 'boards.can_see for viewer and channel_humans'),
     ((F, 'services.boards.search_state'), 'INTERNAL', ('mission',), 'caller applies boards.can_see'),

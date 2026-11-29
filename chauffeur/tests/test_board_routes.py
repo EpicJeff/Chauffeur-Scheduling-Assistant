@@ -244,6 +244,29 @@ def scenario_image_transparency_modes_and_format_allowlist():
         check(r.status_code==200 and formats==[['JPEG','PNG','WEBP','GIF']],formats)
         check(min(original(io.BytesIO(r.content)).getpixel((5,5)))>=250,mode+' transparent pixel must be white')
 
+def kept_route_board():
+    from test_board_tray import fresh as tray_fresh, select
+    p,b=tray_fresh();return p,select(b)
+
+def scenario_child_buy_route_403_and_ask_buy_route_200():
+    from services import missions
+    p,b=kept_route_board();path=url(p,b)
+    r=CLIENT.post(path+'/buy',json=dict(version=b['version'],option_id=None,items=list(b['keeps'].values())),headers=HEADERS['kid'])
+    check(r.status_code==403,r.text)
+    with patch.object(missions,'_post'):
+        r=CLIENT.post(path+'/ask-buy',json=dict(version=b['version']),headers=HEADERS['kid'])
+    check(r.status_code==200 and r.json()['board']['tray']['action']=='asked_buy',r.text)
+    r=CLIENT.post(path+'/ask-buy',json=dict(version=b['version']),headers=HEADERS['kid'])
+    check(r.status_code==409 and r.json()['message']==C.STALE,r.text)
+    storage.projects_table.update({'audience':'parents'},lambda row:row['id']==p['id'])
+    r=CLIENT.post(path+'/ask-buy',json=dict(version=b['version']),headers=HEADERS['kid'])
+    check(r.status_code==404,r.text)
+
+def scenario_buy_route_kept_look():
+    p,b=kept_route_board()
+    r=CLIENT.post(url(p,b)+'/buy',json=dict(version=b['version'],option_id=None,items=list(b['keeps'].values())),headers=HEADERS['mom'])
+    check(r.status_code==200 and r.json()['board']['purchase']['option_id'] is None,r.text)
+
 if __name__=='__main__':
     old=net_guard._resolve, page_lookup.requests.get, browse.render_page, main.trigger_background_refresh
     net_guard._resolve=public

@@ -587,7 +587,7 @@ ENTRIES: List[dict] = [
        'Brave Search key, used only when research is set to search with '
        'Brave.'),
     _e('web_research_cap', 'ai', 'Research questions per month',
-       'Hard ceiling on web research runs (default 40).'),
+       'Hard ceiling on web research runs (default 150).'),
     _e('serpapi_reserve', 'ai', 'SerpApi reserve',
        'Calls of the shared 250/month SerpApi allowance that research may '
        'never spend — they stay for flight and gift lookups (default 100).'),

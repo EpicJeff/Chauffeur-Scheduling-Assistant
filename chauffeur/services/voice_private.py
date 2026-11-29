@@ -42,7 +42,7 @@ class SatelliteTurn:
     def tool_result(self, result=None):
         # Board facts can occur on any status, including a clarification or
         # refusal. Never let a status bypass their household audience check.
-        if self._name in ('board_view','board_find_more','board_keep','board_combine'):
+        if self._name in ('board_view','board_find_more','board_keep', 'board_buy','board_combine'):
             if not self._pending_safe or not voice_tools.row_checks_after(self._name, result):
                 self._safe = False
             return

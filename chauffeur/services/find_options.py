@@ -21,11 +21,11 @@ def compact(record):
                 missing=record['missing'], check_note=record['check_note'])
 
 
-def _find_row(mid, what, wanted, result, project_id):
+def _find_row(mid, what, wanted, result, project_id, who=None):
     return dict(id='fd_' + uuid.uuid4().hex[:10], mission_id=mid, project_id=project_id, what=what,
                 facts=[f['key'] for f in wanted], queries=result.get('queries', []),
                 provider=result.get('provider'), suggestions_html=result.get('suggestions_html') or '',
-                dropped=result.get('dropped', 0), at=time.time())
+                dropped=result.get('dropped', 0), at=time.time(), who=who)
 
 
 class _Expired(page_lookup.ReadControl):
@@ -37,6 +37,12 @@ class _Stale(page_lookup.ReadControl):
 
 
 def _validate(action):
+    who = action.get('who')
+    if who is not None and (not isinstance(who,str) or who.strip()):
+        from services import boards
+        if not isinstance(who,str) or not 1 <= len(who.strip()) <= 60:
+            raise ValueError('Say who this is for in 1 to 60 characters.')
+        boards._plain_text(who)
     what, facts, count = action.get('what'), action.get('facts'), action.get('count', 6)
     if not isinstance(what, str) or not 1 <= len(what.strip()) <= 200:
         raise ValueError('Give one kind of thing to find in 1 to 200 characters.')
@@ -52,7 +58,7 @@ def _validate(action):
     return what.strip(), wanted, count
 
 
-def _record(candidate, wanted, payload, find_id, mission_id, attempted, *, shared_page=False):
+def _record(candidate, wanted, payload, find_id, mission_id, attempted, *, shared_page=False, who=None):
     final = payload.get('final_url')
     checked = bool(final and not payload.get('note') and page_facts.shows_item(
         candidate['title'], payload['data']['title'], payload['text']))
@@ -77,6 +83,10 @@ def _record(candidate, wanted, payload, find_id, mission_id, attempted, *, share
         if key == 'price' and page_facts.nonpositive_price(fact['value']): continue
         fact['value'] = page_facts.fact_value(key, fact['value'])
         facts.append(fact)
+    fit_for = values.get('fit_for') if checked else page_facts.department(candidate['title'])
+    facts = [f for f in facts if f['key'] != 'fit_for']
+    if fit_for:
+        facts.append(dict(key='fit_for',label=C.FIT_LABEL,value=fit_for,source='page' if checked else 'search',url=final if checked else candidate['url']))
     price_fact = next((f for f in facts if f['key'] == 'price'), None)
     price, currency, price_source = None, None, None
     if checked and payload.get('price') is not None and payload['price'] > 0 and not (shared_page and 'price' in search):
@@ -95,7 +105,7 @@ def _record(candidate, wanted, payload, find_id, mission_id, attempted, *, share
                   missing=[f['key'] for f in wanted if not any(v['key'] == f['key'] for v in facts)],
                   checked='page' if checked else 'search', check_note=note, find_id=find_id,
                   fetched_at=payload.get('at') or (time.time() if attempted else None),
-                  check_attempted=attempted)
+                  check_attempted=attempted,who=who)
     return record
 
 
@@ -105,6 +115,8 @@ def run(mission: dict, action: dict, *, call=None) -> dict:
     except (ValueError, AttributeError) as error:
         return {'status': 'error', 'note': str(error)}
     mid = mission['id']
+    who = (action.get('who') or '').strip() or None
+    month_over_ok = bool((storage.get_mission(mid) or {}).get('month_over_ok'))
     stage = planned.running_work(mission)
     stage_id, pause_rev = (stage['id'] if stage else None), int(mission.get('project_pause_rev') or 0)
     current = lambda: planned.work_is_current(mid, stage_id, pause_rev)
@@ -128,7 +140,7 @@ def run(mission: dict, action: dict, *, call=None) -> dict:
             if not current():
                 return {'status': 'stopped', 'note': 'This mission changed while finding options.'}
             if attempted:
-                row = _find_row(mid, what, wanted, result or {}, mission.get('project_id'))
+                row = _find_row(mid, what, wanted, result or {}, mission.get('project_id'),who=who)
                 row.update(status=status, note=note)
                 storage.finds_table.insert(row)
         return {'status': status, 'note': note}
@@ -140,7 +152,9 @@ def run(mission: dict, action: dict, *, call=None) -> dict:
                 if not current():
                     raise _Stale()
                 return find_search.search_candidates(what, wanted, count,
-                    model_pools.api_key_for_pool('pro', settings) or None)
+                    model_pools.api_key_for_pool('pro', settings) or None,
+                    **({'who':who} if who else {}),
+                    **({'allow_over_month':True} if month_over_ok else {}))
         future = search_pool.submit(copy_context().run, search)
         try:
             result = future.result(timeout=SEARCH_SECONDS + 10)
@@ -242,7 +256,7 @@ def run(mission: dict, action: dict, *, call=None) -> dict:
                 payloads[futures[future]] = {'note': C.NOT_IN_TIME}
         if not current():
             return {'status': 'stopped', 'note': 'This mission changed while finding options.'}
-        find = _find_row(mid, what, wanted, result, mission.get('project_id'))
+        find = _find_row(mid, what, wanted, result, mission.get('project_id'),who=who)
         page_ids = {key: find_search.norm_url(payload['final_url'])
                     if payload.get('final_url') and not payload.get('note') else key
                     for key, payload in payloads.items()}
@@ -254,7 +268,7 @@ def run(mission: dict, action: dict, *, call=None) -> dict:
             key = find_search.norm_url(candidate['url'])
             records.append(_record(candidate, wanted, payloads[key], find['id'], mid,
                                    key in attempts and key not in counted,
-                                   shared_page=page_counts[page_ids[key]] > 1))
+                                   shared_page=page_counts[page_ids[key]] > 1,who=who))
             counted.add(key)
         with storage.db_lock, storage.db.transaction():
             deletion.check()

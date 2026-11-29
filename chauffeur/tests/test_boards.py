@@ -17,8 +17,8 @@ def seed():
     return dict(title='Concert outfit', layout='options', noun='looks', slots=[{'role': 'Shoes'}],
                 options=[dict(title='Look ' + str(i), items=[dict(slot=0, lookup='lk_' + str(i) * 10, facts=[])]) for i in range(3)], commit='buy')
 
-def build(action=None):
-    fields, error = b.build_from_present(action or seed(), MISSION)
+def build(action=None, *, last_attempt=False):
+    fields, error = b.build_from_present(action or seed(), MISSION, last_attempt=last_attempt)
     check(error is None, error)
     return b.create(fields)
 
@@ -48,6 +48,8 @@ def scenario_round_adds_dress_slot_and_keeps_existing_slots():
     board=b.update(board['id'],board['version'],lambda row:row['keeps'].update({kept['slot_id']:kept['id']}))
     mid='second';storage.lookups_table.update({'mission_id':mid},lambda r:r['id']!='lk_1111111111')
     action['slots'][0]['role']='Dress';action['slots'][1]['role']='tights'
+    # A kept tights record cannot also stand in for the dress in this option.
+    action['options'][1]['items'][0]['lookup']='lk_0000000000'
     fields,error=b.build_from_present(action,{**MISSION,'id':mid},board)
     check(error is None,error)
     board=b.append_round(board['id'],fields,{**MISSION,'id':mid})
@@ -78,11 +80,12 @@ def scenario_slice1_board_without_card_messages_still_appends():
 
 def scenario_unknown_lookup_drops_item_and_option():
     a = seed(); a['options'][0]['items'][0]['lookup'] = 'lk_fake'
-    check(len(build(a)['options']) == 2, 'invalid option dropped')
+    check(b.build_from_present(a,MISSION)[0] is None,'bad option refuses before last attempt')
+    check(len(build(a,last_attempt=True)['options']) == 2, 'invalid option dropped on last attempt')
     a = seed(); a['slots'].append({'role': 'Top'})
     for option in a['options']: option['items'].append(dict(slot=1, lookup='lk_1111111111'))
     a['options'][0]['items'][1]['lookup'] = 'lk_fake'
-    check(len(build(a)['options']) == 2, 'incomplete multi-slot option dropped')
+    check(len(build(a,last_attempt=True)['options']) == 2, 'incomplete multi-slot option dropped')
 
 def scenario_too_few_options_refuses_with_note():
     a = seed()
@@ -95,7 +98,10 @@ def scenario_limits():
     for mutate in (lambda a: a.update(options=a['options'] * 3), lambda a: a.update(slots=[{'role':'x'}]*7)):
         a = seed(); mutate(a); check(b.build_from_present(a, MISSION)[0] is None, 'limits')
     a=seed_v2();a['options'][0]['items'][0]['show']=['sizes']*5
-    check(len(build(a)['options'])==2,'excess facts drop the item and its empty option')
+    fields,note=b.build_from_present(a,MISSION,last_attempt=True)
+    early,error=b.build_from_present(a,MISSION)
+    check(early is None and 'show selects 5' in error,'excess facts refuse early')
+    check(not note and len(fields['options'])==3 and fields['options'][0]['items'][0]['facts']==[dict(label='Sizes',value='6 to 11',source='page')],(fields,note))
 
 def scenario_null_facts_and_bad_items_are_local():
     a=seed();a['options'][0]['items'][0]['facts']=None
@@ -104,8 +110,12 @@ def scenario_null_facts_and_bad_items_are_local():
 def scenario_invalid_slot_and_facts_only_drop_the_item():
     for bad in (dict(slot=9,lookup='lk_0000000000'),dict(slot=0,lookup='lk_0000000000',facts='bad'),None):
         a=seed();a['options'][0]['items'].append(bad)
-        board=build(a)
-        check(len(board['options'])==3 and len(board['options'][0]['items'])==1,'one bad item cannot refuse a good board')
+        check(b.build_from_present(a,MISSION)[0] is None,'bad piece refuses before last attempt')
+        fields,note=b.build_from_present(a,MISSION,last_attempt=True)
+        if isinstance(bad,dict) and bad.get('facts')=='bad':
+            check(not note and len(fields['options'])==3 and fields['options'][0]['items'][1]['facts']==[],(fields,note))
+        else:
+            check(not note and len(fields['options'])==2,'last attempt leaves off the whole failing option')
 
 def scenario_unknown_layout_becomes_list():
     a = seed(); a['layout'] = 'new'; a['options'] = a['options'][:1]
@@ -244,10 +254,10 @@ def scenario_search_only_item_kept():
 
 def scenario_invented_record_dropped():
     action=seed_v2(); action['options'][0]['items'][0]['record']='lk_fake'
-    check(len(build(action)['options'])==2,'invented record local dropping')
+    check(len(build(action,last_attempt=True)['options'])==2,'invented record local dropping')
     action=seed_v2(); action['options'][0]['items'][0]['record']='lk_foreign'
     storage.lookups_table.insert(dict(id='lk_foreign',mission_id='other',url='https://x.test'))
-    check(len(build(action)['options'])==2,'foreign mission record dropped')
+    check(len(build(action,last_attempt=True)['options'])==2,'foreign mission record dropped')
 
 def scenario_lookup_alias_accepted():
     action=seed_v2()
@@ -294,7 +304,7 @@ def scenario_v1_board_view_unchanged():
         expected=copy.deepcopy(old); expected['search_footers']=[]
         # Contract v3 keys arrive with their empty defaults; a stored slice-1 board draws as before.
         expected['can']={k:False for k in C.CAN_KEYS}
-        expected.update(search=dict(state='off',label=None,used=0,cap=6,note=None,link=None,reason=None),rounds=[],
+        expected.update(search=dict(state='off',label=None,used=0,cap=6,note=C.SEARCH_OFF,link=None,reason=None),rounds=[],
                         combine_with=[],purchase=None,dropped_count=0)
         # Contract v4: a read-only tray (nothing kept on a stored slice-1 board).
         multi=old['layout']=='options' and len(old['slots'])>1
@@ -370,7 +380,7 @@ def scenario_round6_detailed_refusal_notes():
     action['options'][1]['items'].append(dict(slot=1, lookup='lk_1111111111'))
     fields, note = b.build_from_present(action, MISSION)
     check(fields is None and 'Only 1 complete option remains (need 2)' in note, note)
-    check('Option 1' in note and 'Option 3' in note and 'slot 2 (Heels)' in note, note)
+    check('Option 1' in note and 'Option 3' in note and C.SINGLE_ITEM_REFUSAL in note, note)
     # Existing rules still allow a valid item with no displayed facts.
     action = seed(); action['options'][0]['items'][0]['show'] = ['absent']
     check(len(build(action)['options']) == 3, 'diagnostics must not create a new fact requirement')
@@ -383,6 +393,46 @@ def scenario_round6_detailed_refusal_notes():
     fields, note = b.build_from_present(action, MISSION)
     check(fields is None and len(note) <= 600 and note.endswith('…'), note)
 
+
+def two_dress_board(n=2):
+    board=build();board['options']=board['options'][:n];board['slots'][0]['role']='Dress';return board
+
+def scenario_counts_owner_text_one_removed():
+    text='Put together five complete black band concert outfit options for your daughter, including three knee-length dress looks and two knee-length skirt and button-down shirt looks, each paired with plain opaque black tights and closed-toe Mary Jane block heels around 2 inches in size 6 that can ship ahead of December 10.'
+    check(b.drop_wrong_counts(text,two_dress_board())=='','wrong sentence removed')
+
+def scenario_counts_owner_text_two_kept():
+    text='I assembled complete online band concert outfit options on your board for the December 10 concert, featuring black knee-length dress sets as well as knee-length pleated skirt and black button-down shirt combinations in girls size 14 and large, each paired with opaque black tights and closed-toe size 6 Mary Jane block heels around 2 inches.'
+    check(b.drop_wrong_counts(text,two_dress_board())==text,'date sizes and measurements')
+
+def scenario_counts_found_3_dresses():
+    check(b.drop_wrong_counts('Found 3 dresses',two_dress_board(3))=='Found 3 dresses','three dress options')
+    check(b.drop_wrong_counts('Found 3 dresses',two_dress_board())=='','two dress options')
+
+def scenario_counts_ignore_sizes_money_measures_dates():
+    for text in ('size 6 shoes','$40 for dresses','2-inch heels for looks','December 10 dress options','age 13 girls looks','sizes 14 dress options','Jan 10 looks','6 pm looks'):
+        check(b.drop_wrong_counts(text,two_dress_board())==text,text)
+
+def scenario_counts_ignore_non_counts():
+    for text in ('a two-piece set','top 3 picks for looks','under 2 weeks for looks','one of these looks','2 days for looks',
+                 'Each dress look pairs one dress with opaque tights and Mary Janes.',
+                 'Pick one look and I can order it.', 'Keep one piece in each slot to finish a look.',
+                 'Option 2 is the cheapest of the dresses.', 'Looks 1 and 2 are the dresses I like most.',
+                 'Each look has 2 pairs of tights.', 'The shoes come in size 6 or 7 shoes.',
+                 'Fits ages 10 to 14 dresses.', 'Fits sizes 6 and 7 dresses.', 'Fits sizes 6-7 dresses.',
+                 'Number 2 is a dress.', 'No. 2 is a dress.', '#2 is a dress.', '3 kinds of dresses',
+                 'Dresses: 3.', '2 of them dresses'):
+        check(b.drop_wrong_counts(text,two_dress_board())==text,text)
+
+def scenario_counts_split_after_month_only_before_non_date():
+    for text,expected in (
+            ('Everything ships before the concert in May. Five looks are on your board.','Everything ships before the concert in May.'),
+            ('They arrive in June. I found 5 looks.','They arrive in June.'),
+            ('All arrive by Jan. Found five looks.','All arrive by Jan.'),
+            ('They arrive Dec. 10. I found 5 looks.','They arrive Dec. 10.'),
+            ('No. Five looks are on your board.','No.'),
+            ('No. 3 is a dress. I found 5 looks.','No. 3 is a dress.')):
+        check(b.drop_wrong_counts(text,two_dress_board())==expected,(text,expected))
 
 if __name__ == '__main__':
     failed = 0

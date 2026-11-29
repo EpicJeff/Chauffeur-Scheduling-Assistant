@@ -104,8 +104,8 @@ def scenario_two_work_stages_one_board_two_rounds():
     board=all_boards[0];stages=storage.get_mission(mid)['plan']['stages']
     check(len(board['rounds'])==2 and len(board['options'])==6,board)
     check([s['found']['board_id'] for s in stages]==[board['id']]*2,stages)
-    check(rewrite.called and len(board['card_messages'])==2,'original card rewritten; round card tracked')
-    check(POSTS[-1][2]['note']=='3 more looks',POSTS)
+    check(rewrite.called and len(board['card_messages'])==1,'original card rewritten; last work waits for done')
+    check(len(POSTS)==1,'only first work posts a board')
     run(mid,{'action':'finish','summary':'Done.'})
     check(len(POSTS[-1][2]['boards'])==1,'done card deduplicates board')
 
@@ -184,6 +184,8 @@ def scenario_present_bad_url_drops_item():
     mid, p = fresh(); lookups(mid); a = present(mid)
     a['options'][0]['items'][0]['lookup'] = 'lk_fake'
     run(mid, a)
+    check(not boards.for_project(p['id']),'first failure refuses')
+    run(mid,a,a)
     check(len(boards.for_project(p['id'])[0]['options']) == 2, 'bad item gone')
 
 def scenario_three_invalid_presents_fall_back_to_text():
@@ -217,7 +219,9 @@ def scenario_work_stage_ends_in_board():
     run(mid, present(mid))
     m=storage.get_mission(mid); st=m['plan']['stages'][0]
     check(st['state']=='done' and st['found']['board_id'], st)
-    check(any((c or {}).get('kind')=='board' for _,_,c in POSTS), POSTS)
+    check(not POSTS,'last work waits for the done card')
+    run(mid,dict(action='finish',summary='Done.'))
+    check(POSTS[-1][2]['kind']=='mission_done' and POSTS[-1][2]['boards'],POSTS)
     run(mid, {'action':'finish','summary':'All done.'})
     done=[c for _,_,c in POSTS if (c or {}).get('kind')=='mission_done']
     check(done and done[-1]['boards']==[dict(board_id=st['found']['board_id'], project_id=p['id'], title='Concert outfit')], done)
@@ -357,6 +361,7 @@ def scenario_round_summary_accepts_round_count_or_board_total():
             check(len(board['options'])==6,'three more on a three-option board')
             step=next(s for s in reversed(storage.get_mission_steps(mid)) if s['name']=='present')
             check(step['result_json']['summary']==expected,(summary,step))
+            if mode=='planned':run(mid,dict(action='finish',summary=summary))
             body=POSTS[-1][1]
             check((expected in body if expected else 'Ten looks.' not in body),(summary,body))
             check(not body.startswith(' ') and '6 looks:' in body,body)
@@ -375,7 +380,7 @@ def scenario_present_counts_in_planned_work_and_final_dm():
     storage.update_mission(mid,{'plan':dict(state='approved',rev=1,stages=[stage])})
     run(mid,action)
     line='3 looks: 1 checked on the store page, 2 from search only.'
-    check(line in POSTS[-1][1],POSTS)
+    check(not POSTS,'last work waits for done')
     run(mid,dict(action='finish',summary='Done.'))
     check(line in POSTS[-1][1] and POSTS[-1][2]['kind']=='mission_done',POSTS)
 
@@ -396,7 +401,10 @@ def scenario_round6_two_refusals_then_present_creates_board():
         check(not boards.for_project(project['id']) and not POSTS, 'two refusals do not finish')
         row = run(mid, present(mid))
         check(len(boards.for_project(project['id'])) == 1, row)
-        check(sum((card or {}).get('kind') == 'board' for _, _, card in POSTS) == 1, POSTS)
+        if staged:
+            check(not POSTS,'last work waits for finish')
+            run(mid,dict(action='finish',summary='Done.'))
+        check(sum((card or {}).get('kind') == ('mission_done' if staged else 'board') for _, _, card in POSTS) == 1, POSTS)
 
 
 def scenario_round6_refused_payload_is_bounded_and_hidden_from_planner():
@@ -414,6 +422,271 @@ def scenario_round6_refused_payload_is_bounded_and_hidden_from_planner():
     result = storage.get_mission_steps(mid)[-1]['result_json']
     check(3900 <= len(result['present']) <= 4001 and result['present'].endswith('…'), result)
 
+
+def mixed_present():
+    mid,p=fresh();ids=[]
+    for n in range(3):
+        lid='lk_'+str(n).zfill(10);ids.append(lid)
+        storage.lookups_table.insert(dict(id=lid,mission_id=mid,url=f'https://demo.invalid/{n}',title='Demo piece',store='Demo Store',price=10,currency='USD',price_source='page',checked='page',facts=[]))
+    action=present(mid);action.update(summary='Here are the looks.',slots=[dict(role=r) for r in ('Dress','Top','Skirt','Tights','Shoes')])
+    action['options']=[dict(title='Look '+str(n),items=[dict(slot=s,record=ids[s%3]) for s in shape])
+                       for n,shape in enumerate([(0,3,4)]*3+[(1,2,3,4)]*2)]
+    return mid,p,action
+
+def scenario_dress_and_separates_build_one_board_with_union_slots():
+    mid,p,a=mixed_present();fields,note=boards.build_from_present(a,storage.get_mission(mid))
+    check(not note and len(fields['options'])==5 and len(fields['slots'])==5,(fields,note))
+    check('left_off' not in fields,'no omissions')
+
+def bad_mixed_present():
+    mid,p,a=mixed_present();a['options'][3]['items']=a['options'][3]['items'][:1]
+    a['options'][4]['items'][0]['record']='unknown'
+    return mid,p,a
+
+def scenario_bad_option_refuses_with_every_reason():
+    mid,p,a=bad_mixed_present();fields,note=boards.build_from_present(a,storage.get_mission(mid))
+    check(fields is None and boards.C.SINGLE_ITEM_REFUSAL in note and 'unknown' in note,note)
+
+def scenario_last_attempt_builds_what_passes_with_left_off():
+    mid,p,a=bad_mixed_present();fields,note=boards.build_from_present(a,storage.get_mission(mid),last_attempt=True)
+    check(not note and len(fields['options'])==3,(fields,note))
+    check(fields['left_off']=='Left off: 2 looks (1 piece not looked up, 1 with one piece).',fields)
+
+def scenario_last_attempt_below_minimum_builds_nothing():
+    mid,p,a=bad_mixed_present();a['options']=a['options'][2:]
+    fields,note=boards.build_from_present(a,storage.get_mission(mid),last_attempt=True)
+    check(fields is None and 'unknown' in note and boards.C.SINGLE_ITEM_REFUSAL in note,note)
+
+def scenario_third_present_attempt_message_has_left_off_line():
+    for staged in (False,True):
+        mid,p,a=bad_mixed_present()
+        if staged:
+            stage=dict(id='s',kind='work',state='running',title='Find looks',goal='Find looks',step_budget=12,steps_used=0,subject=list(missions.subject_of(storage.get_mission(mid))))
+            storage.update_mission(mid,dict(plan=dict(state='approved',rev=1,stages=[stage])))
+        row=run(mid,a,a,a)
+        if staged:
+            check(not POSTS,'last work waits for done')
+            row=run(mid,dict(action='finish',summary='Here are your choices.'))
+        check(row['status']=='done' and len(boards.for_project(p['id']))==1,row)
+        body=POSTS[-1][1];line='Left off: 2 looks (1 piece not looked up, 1 with one piece).'
+        check(line in body and body.index(line)<body.index('3 looks'),body)
+        card_text=json.dumps(POSTS[-1][2],ensure_ascii=False)
+        count=boards.count_line(boards.for_project(p['id'])[0])
+        check((body+card_text).count(line)==1 and (body+card_text).count(count)==1,(body,card_text))
+        if staged:check(POSTS[-1][2]['summary']=='Here are your choices.','card contains prose only')
+        check('left_off' not in boards.for_project(p['id'])[0],'only transient fields')
+
+def scenario_left_off_is_server_written_and_counts_whole_options():
+    mid,p,a=mixed_present();a['left_off']='MODEL INVENTION'
+    run(mid,a)
+    check('MODEL INVENTION' not in POSTS[-1][1],'model cannot write the line')
+    step=next(s for s in storage.get_mission_steps(mid) if s['name']=='present')
+    check('left_off' not in step['result_json'],'untrusted metadata discarded')
+    mid,p,a=mixed_present()
+    a['options'][3]['items'][0]['slot']=99
+    a['options'][3]['items'][1]['slot']=98
+    a['options'][4]['items'][0]['record']='unknown'
+    fields,note=boards.build_from_present(a,storage.get_mission(mid),last_attempt=True)
+    check(not note and len(fields['options'])==3,(fields,note))
+    check(fields['left_off']=='Left off: 2 looks (1 piece not looked up, 2 pieces without a slot).',fields)
+
+def scenario_duplicate_slot_and_text_options_are_left_off_whole():
+    mid,p,a=mixed_present();a['options'][3]['items'][0]['slot']=2
+    a['options'][4]['note']='Costs $20; https://demo.invalid'
+    fields,note=boards.build_from_present(a,storage.get_mission(mid),last_attempt=True)
+    check(not note and fields['left_off']=='Left off: 2 looks (1 with two pieces in one slot, 1 with a price or link in the text).',(fields,note))
+
+def deferred_present():
+    mid,p,a=mixed_present()
+    stage=dict(id='s',kind='work',state='running',title='Find looks',goal='Find looks',step_budget=12,steps_used=0,subject=list(missions.subject_of(storage.get_mission(mid))))
+    storage.update_mission(mid,dict(plan=dict(state='approved',rev=1,stages=[stage])))
+    run(mid,a)
+    check(not POSTS,'last present waits for finish')
+    return mid,p,boards.for_project(p['id'])[0]
+
+def check_terminal_board(mid,board):
+    check(len(POSTS)==1 and POSTS[0][2]['kind']=='board',POSTS)
+    check(POSTS[0][2]['board_id']==board['id'] and POSTS[0][1].count(boards.count_line(board))==1,POSTS)
+    check(not storage.get_mission(mid).get('board_card_pending'),'delivery clears pending flag')
+    missions._close(mid,storage.get_mission(mid)['status'])
+    check(len(POSTS)==1,'repeated close does not send twice')
+    drop_mission(mid)
+    check(len(POSTS)==1,'later Drop does not send twice')
+
+def drop_mission(mid):
+    from test_board_routes import CLIENT
+    token=storage.create_member_token('mom',proof='password',minted_on='personal')
+    response=CLIENT.post(f'/api/missions/{mid}/drop',json={},headers={'X-Member-Token':token})
+    check(response.status_code==200,response.text)
+
+def scenario_give_up_after_last_present_posts_board_card():
+    mid,p,b=deferred_present()
+    check(storage.get_mission(mid).get('board_card_pending')==b['id'],'pending delivery persisted')
+    run(mid,dict(action='give_up',reason='No further work'))
+    check(storage.get_mission(mid)['status']=='blocked','blocked')
+    check_terminal_board(mid,b)
+
+def scenario_step_cap_after_last_present_posts_board_card():
+    mid,p,b=deferred_present();storage.update_mission(mid,dict(step_count=60))
+    with patch.object(missions,'_llm',side_effect=AssertionError('cap precedes planner')):
+        missions.step(storage.get_mission(mid))
+    check(storage.get_mission(mid)['status']=='blocked','step cap blocks')
+    check_terminal_board(mid,b)
+
+def scenario_model_errors_and_stop_plan_deliver_deferred_board():
+    for stop in (False,True):
+        mid,p,b=deferred_present()
+        if stop:
+            out=planned.stop_plan(mid,MOM);check(out['status']=='success',out)
+        else:run(mid,*[dict(error='bad model response') for _ in range(missions.MAX_CONSEC_ERRORS)])
+        check_terminal_board(mid,b)
+
+def scenario_successful_finish_clears_pending_without_extra_board():
+    mid,p,b=deferred_present();run(mid,dict(action='finish',summary='Here are your choices.'))
+    check(len(POSTS)==1 and POSTS[0][2]['kind']=='mission_done',POSTS)
+    check(not storage.get_mission(mid).get('board_card_pending'),'done delivery clears flag')
+    drop_mission(mid);check(len(POSTS)==1,'no fallback after done delivery')
+
+def scenario_pending_announcement_claimed_before_delivery():
+    mid,p,b=deferred_present()
+    original=missions._dm_person
+    def deliver(*args,**kwargs):
+        check(not storage.get_mission(mid).get('board_card_pending'),'claim precedes delivery')
+        missions._announce_pending_board(mid)
+        return original(*args,**kwargs)
+    with patch.object(missions,'_dm_person',side_effect=deliver):
+        missions._close(mid,'blocked')
+    check_terminal_board(mid,b)
+
+def scenario_pending_no_recipient_is_consumed_once():
+    from services import access
+    mid,p,b=deferred_present()
+    with patch.object(access,'_active',return_value=False):
+        missions._close(mid,'blocked')
+        missions._close(mid,'blocked')
+    check(not POSTS and not storage.get_mission(mid).get('board_card_pending'),'no recipient still consumes pending')
+    drop_mission(mid);check(not POSTS,'later Drop does not retry no-recipient delivery')
+
+def scenario_unreadable_pending_card_posts_once_across_closes_and_drop():
+    mid,p,b=deferred_present()
+    with patch.object(boards,'card_readable',return_value=False):
+        run(mid,dict(action='give_up',reason='No further work'))
+        missions._close(mid,'blocked')
+        drop_mission(mid)
+    check(len(POSTS)==1 and POSTS[0][2] is None,POSTS)
+    check(not storage.get_mission(mid).get('board_card_pending'),'unattached card consumes pending')
+
+def scenario_browse_stop_announces_pending_board_once():
+    for readable in (True,False):
+        mid,p,b=deferred_present()
+        ask=storage.add_mission_step(mid,dict(kind='ask',name='submit',result_json=dict(button='Submit',url='https://demo.invalid',state='ready')))
+        storage.update_mission(mid,dict(status='waiting_user'))
+        with patch.object(boards,'card_readable',return_value=readable):
+            out=missions.submit(mid,'stop',MOM,ask_id=ask)
+            check(out['status']=='success',out)
+            missions._close(mid,'blocked')
+            drop_mission(mid)
+        check(len(POSTS)==1 and bool(POSTS[0][2])==readable,POSTS)
+        check(not storage.get_mission(mid).get('board_card_pending'),'browse stop consumes pending')
+
+def scenario_finish_without_attached_card_consumes_pending():
+    mid,p,b=deferred_present()
+    with patch.object(boards,'card_readable',return_value=False):
+        run(mid,dict(action='finish',summary='Here are your choices.'))
+    check(len(POSTS)==1 and POSTS[0][2] is None,POSTS)
+    check(not storage.get_mission(mid).get('board_card_pending'),'done message consumes pending without card')
+    drop_mission(mid);check(len(POSTS)==1,'Drop after finished message posts nothing')
+
+def scenario_manual_done_announces_pending_board_once():
+    from services import situations
+    mid,p,b=deferred_present()
+    out=situations.done('mission',mid,MOM)
+    check(out['status']=='success',out)
+    check_terminal_board(mid,b)
+
+def scenario_storage_terminal_write_does_not_deliver():
+    mid,p,b=deferred_present()
+    storage.update_mission(mid,dict(status='dropped'))
+    check(not POSTS and storage.get_mission(mid).get('board_card_pending')==b['id'],'storage only writes')
+    missions._close(mid,'dropped');check_terminal_board(mid,b)
+
+def scenario_deletion_does_not_announce_pending_board():
+    from services import deletion
+    for kind in ('mission','project'):
+        mid,p,b=deferred_present()
+        out=deletion.delete(kind,mid if kind=='mission' else p['id'])
+        check(out['status']=='ok',out)
+        check(not POSTS,'deletion stays silent')
+
+def scenario_drop_route_delivers_deferred_board():
+    from test_board_routes import CLIENT
+    mid,p,b=deferred_present()
+    token=storage.create_member_token('mom',proof='password',minted_on='personal')
+    response=CLIENT.post(f'/api/missions/{mid}/drop',json={},headers={'X-Member-Token':token})
+    check(response.status_code==200,response.text)
+    check_terminal_board(mid,b)
+
+def scenario_combined_deferred_board_is_announced_on_stop():
+    from test_board_copy_combine import second
+    mid,p,b=deferred_present();target=second(b,title='Combined choices')
+    result=boards.combine(target,b,MOM,target['version'],b['version'])['board']
+    check(storage.get_mission(mid)['board_card_pending']==result['id'],'pending pointer follows combine')
+    run(mid,dict(action='give_up',reason='Stopped'))
+    check_terminal_board(mid,result)
+
+def scenario_last_attempt_display_errors_keep_items_and_empty_option_is_left_off():
+    for malformed in ({'show':'sizes'},{'show':[None]},{'facts':'bad'},{'facts':[dict(label='Size',value='fake')]}):
+        mid,p,a=mixed_present();a['options'][0]['items'][0].update(malformed)
+        fields,note=boards.build_from_present(a,storage.get_mission(mid));check(fields is None and note,'early display refusal')
+        fields,note=boards.build_from_present(a,storage.get_mission(mid),last_attempt=True)
+        check(not note and len(fields['options'])==5,(fields,note))
+        check(fields['options'][0]['items'][0]['facts']==[],'malformed display shows no facts')
+        run(mid,a,a,a)
+        check(storage.get_mission(mid)['status']=='done' and len(boards.for_project(p['id']))==1,'third real attempt keeps the board')
+    mid,p,a=mixed_present();a['options'][0]['items']=[]
+    fields,note=boards.build_from_present(a,storage.get_mission(mid));check(fields is None and boards.C.SINGLE_ITEM_REFUSAL in note,note)
+    fields,note=boards.build_from_present(a,storage.get_mission(mid),last_attempt=True)
+    check(not note and len(fields['options'])==4 and fields['left_off']=='Left off: 1 look (1 with one piece).',(fields,note))
+
+def scenario_display_refusal_reasons_appear_once():
+    mid,p,a=mixed_present();a['options'][0]['items'][0]['show']='sizes'
+    a['options'][1]['items'][0]['facts']='bad';a['options'][2]['items'][0]['record']='missing'
+    fields,note=boards.build_from_present(a,storage.get_mission(mid))
+    check(fields is None and note.count('show must be')==1 and note.count('facts must be')==1 and note.count('record missing')==1,note)
+
+def scenario_show_null_or_empty_accepted_first_attempt():
+    for show in (None,''):
+        mid,p,a=mixed_present();a['options'][0]['items'][0]['show']=show
+        fields,note=boards.build_from_present(a,storage.get_mission(mid))
+        check(fields is not None and not note,(fields,note))
+        check(fields['options'][0]['items'][0]['facts']==[],'empty show displays no facts')
+        run(mid,a)
+        check(len(boards.for_project(p['id']))==1,'first present builds board')
+
+def scenario_unused_declared_slot_left_off_board():
+    mid,p,a=mixed_present();a['slots'].append(dict(role='Hat'))
+    fields,note=boards.build_from_present(a,storage.get_mission(mid))
+    check(not note and len(fields['slots'])==5,(fields,note))
+
+def scenario_mens_page_for_girl_refused_with_fit_note():
+    mid,p,a=mixed_present();a['slots'][1]['role']='Shirt';lid=a['options'][3]['items'][0]['record']
+    storage.lookups_table.update(dict(who='girl',facts=[dict(key='fit_for',label=boards.C.FIT_LABEL,value="Men's",source='page')]),lambda r:r['id']==lid)
+    a['options']=[a['options'][0],a['options'][3]]
+    fields,note=boards.build_from_present(a,storage.get_mission(mid))
+    check(fields is None and "Option 2, slot 2 (Shirt): the page says Men's; this is for a girl." in note,note)
+    run(mid,a)
+    refusal=next(s['result_json']['note'] for s in storage.get_mission_steps(mid) if s['name']=='present_refused')
+    check("Option 2, slot 2 (Shirt): the page says Men's; this is for a girl." in refusal and not boards.for_project(p['id']),refusal)
+
+def scenario_unisex_passes_and_unknown_passes_not_shown():
+    mid,p,a=mixed_present();lid=a['options'][0]['items'][0]['record']
+    storage.lookups_table.update(dict(who='girl',facts=[dict(key='fit_for',label=boards.C.FIT_LABEL,value='Unisex',source='page'),dict(key='sizes',label='Sizes',value='14',source='page')]),lambda r:r['id']==lid)
+    for o in a['options']:
+        for i in o['items']:i['show']=['sizes']
+    fields,note=boards.build_from_present(a,storage.get_mission(mid));check(not note,note)
+    check(fields['options'][0]['items'][0]['facts'][-1]['label']==boards.C.FIT_LABEL,'known fit appended')
+    unknown=next(i for i in fields['options'][0]['items'] if i['lookup_id']!=lid)
+    check(not unknown['facts'],'unknown absent')
 
 if __name__=='__main__':
     old=missions._llm, missions._post, web.research, page_lookup.requests.get, browse.render_page, net_guard._resolve

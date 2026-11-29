@@ -847,6 +847,9 @@ def done(kind: str, sid: str, actor: dict) -> dict:
     else:
         res = {'status': 'success'} if storage.update_mission(sid, {
             'status': 'done', 'finished_at': time.time()}) else {'status': 'error', 'message': 'No such mission'}
+        if res.get('status') == 'success':
+            from services import missions
+            missions._announce_pending_board(sid)
     if res.get('status') == 'success':
         bump_rev(kind, sid)
         request_refresh(kind, sid)
@@ -1037,8 +1040,8 @@ def _run(kind, sid, verb, p, actor, row, viewer=None) -> dict:
             from services import threads as _th
             ok = _th.close(sid, state, who=actor.get('id'))
         else:
-            ok = storage.update_mission(sid, {'status': 'dropped' if state == 'dropped' else 'done',
-                                              'finished_at': time.time()})
+            from services import missions as _m
+            ok = _m._close(sid, 'dropped' if state == 'dropped' else 'done')
         return {'status': 'success' if ok else 'error', 'message': 'Closed.'}
     if verb in ('release', 'submit', 'verify'):
         from services import missions as _m

@@ -6883,7 +6883,10 @@ def _board_write(project_id, board_id, body, request, action):
                 source = _board_for_actor(project_id,body.get('source_id'),actor)
                 outcome = boards.combine(board,source,actor,body.get('version'),body.get('source_version'))
                 return {'status':'success','board':boards.view(outcome['board'],actor),'left_behind':outcome['left_behind']}
-            elif action == 'buy': result = boards.buy(board,actor,body.get('option_id'),body.get('version'))
+            elif action == 'buy': result = boards.buy(board,actor,body.get('option_id'),body.get('version'),items=body.get('items'))
+            elif action == 'ask_buy':
+                outcome = boards.ask_buy(board,actor,body.get('version'))
+                result = outcome.get('board') or boards.get(board['id'])
             return {'status': 'success', 'board': boards.view(result, actor)}
         except boards.Stale as exc:
             from services import boards_contract as C
@@ -6928,6 +6931,10 @@ def project_board_combine(project_id: str, board_id: str, body: dict, request: R
 @app.post("/api/projects/{project_id}/boards/{board_id}/buy")
 def project_board_buy(project_id: str, board_id: str, body: dict, request: Request = None):
     return _board_write(project_id, board_id, body, request, 'buy')
+
+@app.post("/api/projects/{project_id}/boards/{board_id}/ask-buy")
+def project_board_ask_buy(project_id: str, board_id: str, body: dict, request: Request = None):
+    return _board_write(project_id, board_id, body, request, 'ask_buy')
 
 @app.get("/api/projects/{project_id}/boards/{board_id}/image/{lookup_id}")
 def project_board_image(project_id: str, board_id: str, lookup_id: str, request: Request = None):
@@ -7417,6 +7424,7 @@ def missions_drop(mission_id: str, body: dict = Body(default={}),
         raise HTTPException(status_code=404, detail="No such mission")
     import time as _t
     storage.update_mission(mission_id, {'status': 'dropped', 'finished_at': _t.time()})
+    from services import missions; missions._announce_pending_board(mission_id)
     from services import situations as _sit
     _sit.touched('mission', mission_id)
     return {"status": "success"}

@@ -1171,7 +1171,7 @@ sending or claiming, and never pass from_member/member_name for them.
                         else:
                             res = _atv2.dismiss_insight(iid, member_role=role)
                     if res.get("message"): agent_message = res["message"]
-                elif func_name in ('board_view', 'board_find_more', 'board_keep', 'board_combine'):
+                elif func_name in ('board_view', 'board_find_more', 'board_keep', 'board_buy', 'board_combine'):
                     res = execute_tool(func_name, args, actor=acting_member, focus_key=focus_key)
                     if res.get('message'): agent_message = res['message']
                 elif func_name in ("list_situations", "next_situation", "explain_situation", "act_on_situation",
