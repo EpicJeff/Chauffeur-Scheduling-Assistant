@@ -19,7 +19,7 @@ const {createSceneTools}=await import(file('static/twin/editor/scene_tools.js'))
 const {createLibrary}=await import(file('static/twin/editor/library.js'));
 const nodes=new Map(),shell=new Element();
 const descendants=n=>n.children.flatMap(c=>[c,...descendants(c)]);
-document.createElement=tag=>{const n=new Element();n.tag=tag;n.isConnected=true;return n;};
+document.createElement=tag=>{const n=new Element();n.tag=tag;n.tagName=tag;n.isConnected=true;return n;};
 document.getElementById=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
 document.querySelector=selector=>selector==='.editor-shell'?shell:null;
 document.querySelectorAll=()=>[];
@@ -31,6 +31,7 @@ Element.prototype.hasPointerCapture=function(id){return this.capture===id;};
 Element.prototype.releasePointerCapture=function(){this.capture=null;};
 Element.prototype.prepend=function(...nodes){this.children.unshift(...nodes);for(const n of nodes)n.parentElement=this;};
 Element.prototype.closest=()=>null;
+Element.prototype.contains=function(node){return descendants(this).includes(node);};
 Element.prototype.focus=function(){document.activeElement=this;};
 window.showGlobalAlert=text=>{throw Error(text);};window.promptConfirm=async()=>true;
 // The library's import panel (main, v2.499.813) reads its settings when the editor mounts.
@@ -79,6 +80,26 @@ const toggle=async(title,value)=>{const n=descendants(card).find(n=>n['aria-labe
 const has=title=>descendants(card).some(n=>n['aria-label']===title);
 await toggle('Edge 1 Wall cap',true);
 assert.deepEqual(ops.at(-1).edges[0].wall.cap,{thickness_in:2,overhang_in:1});
+const edgeRows=()=>descendants(card).filter(n=>n.tag==='details'&&n.dataset.edge!==undefined);
+terrain.choose('terraces','pad',{edge:2});
+assert.equal(edgeRows().length,4);
+assert.deepEqual(edgeRows().map(n=>!!n.open),[false,false,true,false]);
+assert.deepEqual(edgeRows().map(n=>n['aria-current']==='true'),[false,false,true,false]);
+assert.deepEqual(terrain.handles().filter(h=>h.focused).map(h=>h.index),[2,3]);
+assert.ok(view.scene.children.some(group=>group.children.some(line=>line.isLine&&line.renderOrder===11&&line.material.color.getHexString()==='22d3ee')),'accent edge overlay');
+assert.ok(descendants(edgeRows()[0]).some(n=>n.tag==='summary'&&n.textContent==='Edge 1 \u00b7 Wall, cap'));
+const handleClick=terrain.handles().find(h=>h.index===1&&!h.insert),beforeFocus=ops.length;
+const focusEvent={button:0,pointerId:7,clientX:handleClick.screen[0],clientY:handleClick.screen[1]};
+assert.ok(terrain.pointerDown(focusEvent));terrain.pointerUp(focusEvent,false);
+assert.equal(ops.length,beforeFocus,'corner focus saves nothing');
+assert.deepEqual(edgeRows().map(n=>!!n.open),[false,true,false,false]);
+assert.equal(edgeRows()[1]['aria-current'],'true');
+edgeRows()[3].open=true;edgeRows()[3].dispatchEvent(new Event('toggle'));
+assert.deepEqual(edgeRows().map(n=>!!n.open),[false,false,false,true]);
+edgeRows()[3].open=false;edgeRows()[3].dispatchEvent(new Event('toggle'));
+assert.ok(edgeRows().every(n=>!n.open&&n['aria-current']!=='true'));
+terrain.choose('terraces','pad',{edge:2});terrain.choose('terraces','pad');
+assert.ok(edgeRows().every(n=>!n.open),'body selection clears edge focus');
 assert.ok(has('Edge 1 Cap thickness (in)')&&has('Edge 1 Cap overhang (in)'));
 change('Edge 1 Cap thickness (in)',3);await new Promise(r=>setTimeout(r,0));
 assert.equal(ops.at(-1).edges[0].wall.cap.thickness_in,3);
@@ -296,7 +317,7 @@ abort.abort();view.dispose();console.log('Terrain editor draw, edge, nudge, vert
 PICKING_DRIVER = DRIVER.split('terrain.show();const card=')[0] + r"""
 tools.setTool('select');
 tools.delegate({handleSources:[terrain],pointerArmedDown:event=>terrain.pointerArmedDown?.(event),
-  selectPick:hit=>hit?.kind==='terraces'&&(terrain.choose('terraces',hit.id),true),
+  selectPick:hit=>hit?.kind==='terraces'&&(terrain.choose('terraces',hit.id,{edge:hit.edge}),true),
   pointerDown:terrain.pointerDown,pointerMove:terrain.pointerMove,pointerUp:terrain.pointerUp});
 const tick=()=>new Promise(r=>setTimeout(r,0)),canvas=view.renderer3.domElement;
 const pixel=(p,height=0)=>{const v=new THREE.Vector3(p[0]*.3048,height*.3048,-p[1]*.3048).project(view.camera);return [(v.x+1)*720,(1-v.y)*450];};
@@ -324,19 +345,39 @@ await test('pad_handle_radius_is_16',async()=>{
   assert.equal(terrain.hit({button:0,clientX:h.screen[0]+17,clientY:h.screen[1]}),null);
   assert.equal(ops.length,before);
 });
+await test('pad_edge_mesh_distance_visibility_and_picker_focus',async()=>{
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(2,.2,2),new THREE.MeshBasicMaterial());
+  mesh.position.set(20,4,-20);
+  mesh.userData={yardPart:'retaining_walls',kind:'retaining_wall',pieceId:'pick-pad',bakePart:'edge:2:tread'};
+  view.groups.site.add(mesh);const p=pixel([20,20],2);
+  let hit=terrain.padHits(...p).find(h=>h.id==='pick-pad');
+  assert.equal(hit.edge,2,'nearer edge mesh wins over pad plane');
+  fire('pointerdown',p);fire('pointerup',p);
+  const card=descendants(shell).find(n=>n.id==='terrain-card');
+  assert.equal(descendants(card).find(n=>n.tag==='details'&&n.open).dataset.edge,'2');
+  mesh.visible=false;hit=terrain.padHits(...p).find(h=>h.id==='pick-pad');assert.equal(hit.edge,undefined,'invisible mesh leaves plane hit');
+  mesh.visible=true;mesh.position.y=0;hit=terrain.padHits(...p).find(h=>h.id==='pick-pad');assert.equal(hit.edge,undefined,'nearer plane wins over mesh');
+  const hidden=view.isPieceHidden,pickable=view.isPiecePickable;
+  view.isPieceHidden=()=>true;assert.equal(terrain.padHits(...p).length,0);
+  view.isPieceHidden=()=>false;view.isPiecePickable=()=>false;assert.equal(terrain.padHits(...p).length,0);
+  view.isPieceHidden=hidden;view.isPiecePickable=pickable;
+  mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();
+});
 await test('armed_pad_drawing_keeps_its_press',async()=>{
   terrain.startDrawing('terraces');const p=pixel([30,30]);fire('pointerdown',p);
   assert.equal(view.controls.enabled,false);fire('pointerup',p);assert.equal(view.controls.enabled,true);
   assert.equal(terrain.handles().length,0);assert.equal(ops.length,0);
 });
 await test('alt_pad_drag_navigates_but_alt_click_still_removes_a_corner',async()=>{
-  terrain.choose('terraces','pick-pad');let p=terrain.handles()[0].screen;const before=ops.length,shape=structuredClone(plan.site.terraces[0]);
+  terrain.choose('terraces','pick-pad',{edge:2});let p=terrain.handles()[0].screen;const before=ops.length,shape=structuredClone(plan.site.terraces[0]);
   fire('pointerdown',p,{altKey:true});assert.equal(view.controls.enabled,true);
   fire('pointermove',[p[0]+20,p[1]],{altKey:true});fire('pointermove',p,{altKey:true});fire('pointerup',p,{altKey:true});await tick();
   assert.equal(ops.length,before);assert.deepEqual(plan.site.terraces[0],shape);
   p=terrain.handles()[0].screen;fire('pointerdown',p,{altKey:true});assert.equal(ops.length,before,'removal waits for a click release');
   fire('pointerup',p,{altKey:true});await tick();assert.equal(ops.length,before+1);assert.equal(ops.at(-1).op,'update_pad');
   assert.equal(plan.site.terraces[0].polygon.length,3);assert.equal(view.controls.enabled,true);
+  const card=descendants(shell).find(n=>n.id==='terrain-card');
+  assert.ok(descendants(card).filter(n=>n.tag==='details').every(n=>!n.open),'changed corner count clears focus');
 });
 abort.abort();view.dispose();console.log(`${passed}/${passed+failed} pad picking tests passed`);if(failed)process.exitCode=1;
 """

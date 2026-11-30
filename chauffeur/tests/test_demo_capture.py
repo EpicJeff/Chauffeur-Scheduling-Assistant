@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import Mock, patch
 
@@ -17,10 +18,27 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
          'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
-         'board_tray_complete_child', 'board_search_over_month']
+         'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus']
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_pad_edge_seed(self):
+        sys.path.insert(0, str(ROOT))
+        from tools.demo_seed import seed_pad_edge_focus
+        before = {'site': {'terraces': [{'id': 'existing'}]}}
+        store = types.ModuleType('services.twin_store')
+        store.update_model = Mock(side_effect=lambda apply, *args, **kwargs: apply(before))
+        services = types.ModuleType('services')
+        services.twin_store = store
+        with patch.dict(sys.modules, {'services': services, 'services.twin_store': store}):
+            seed_pad_edge_focus()
+        apply = store.update_model.call_args.args[0]
+        pad = apply(before)['site']['terraces'][-1]
+        self.assertEqual(len(before['site']['terraces']), 1)
+        self.assertEqual(pad['id'], 'demo-edge-pad')
+        self.assertTrue(pad['edges'][1]['wall']['cap'])
+        self.assertTrue(pad['edges'][2]['stair']['rail'])
+
     def test_surface_guards_reject_overlays(self):
         sys.path.insert(0, str(ROOT))
         sys.path.insert(0, str(ROOT / 'tests'))
@@ -43,7 +61,7 @@ globalThis.getComputedStyle = el => ({visibility:'visible', display:'block', ove
 window.innerHeight=900; window.innerWidth=1600;
 window.Alpine = {$data: () => ({board:{tiles:[{}]}})};
 window.__editor = {ready:true, selected:()=>({pieceId:'r1',buildingId:'synth-house'})};
-window.__twinEditor = {selection:()=>({room:null})};
+window.__twinEditor = {selection:()=>({room:null}),terrain:{}};
 window.__twin = {
   ready:true, plan:{buildings:[{id:'synth-house', roofs:[{id:'demo-awning'}]}]}, stats:()=>({triangles:100}),
   eaves:{group:{visible:true}, data:{instances:[{}], pours:[]}},
@@ -59,7 +77,7 @@ for (const shot of input.shots) {
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
     kind:'porch_post', id:'post:front-porch:0'});
   nodes.clear();
-  globalThis.location = {pathname: shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card'].includes(shot)?'editor':'twin')
+  globalThis.location = {pathname: shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus'].includes(shot)?'editor':'twin')
      : shot==='library-models'?'/house/library':shot==='wall-board'?'/home':'/app'};
   for(const selector of ['.pwa-brief-greet','.pwa-brief-day [data-kind]',
      '#plan-head .pwa-plan-title','.pwa-tl .pwa-ev','[x-data="homeBoard()"]',
@@ -94,6 +112,10 @@ for (const shot of input.shots) {
   if(shot==='twin-post-card') {
     nodes.set('#piece-card h3',{...node,textContent:'Post 1'});
     nodes.set('[data-scene-id="post:front-porch:1"]',node);
+  }
+  if(shot==='twin-pad-edge-focus') {
+    nodes.set('#terrain-card details[data-edge="1"][open][aria-current="true"]',node);
+    nodes.set('.editor-lot-handle.is-focused',[node,node]);
   }
   if(shot==='board') {
     const sheet = {...node, hidden:false, getAttribute:a=>a==='data-active-index'?'0':null};
