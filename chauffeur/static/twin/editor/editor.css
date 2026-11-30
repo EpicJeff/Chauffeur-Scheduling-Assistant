@@ -259,7 +259,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 .editor-pad-drop { position: absolute; left: 0; right: 0; border-top: 2px solid var(--editor-accent); pointer-events: none; }
 .editor-lot-handle { width: 28px; height: 28px; display: grid; place-items: center; color: var(--editor-accent); font-size: 20px; }
 .editor-lot-handle.is-focused { background: var(--editor-accent); color: var(--twinSelectedText); border-width: 2px; }
-.editor-pad-edge { margin: 6px 0; border: 1px solid var(--editor-line); border-radius: 8px; padding: 0 8px; }
+.editor-pad-edge { border: 1px solid var(--editor-line); border-radius: 8px; padding: 0 8px; }
 .editor-pad-edge > summary { min-height: 44px; align-content: center; cursor: pointer; }
 .editor-pad-edge[aria-current="true"] { border-color: var(--editor-accent); }
 .editor-pad-edge[aria-current="true"] > summary { color: var(--editor-accent); }

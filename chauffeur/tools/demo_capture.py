@@ -166,9 +166,17 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     }
   }
   if (shot === 'twin-pad-edge-focus') {
-    ready = path.endsWith('/house/editor') && twin && window.__twinEditor?.terrain;
-    if (final) ready = ready && seen('#terrain-card details[data-edge="1"][open][aria-current="true"]')
-      && document.querySelectorAll('.editor-lot-handle.is-focused').length === 2;
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true && !!window.__twinEditor?.terrain;
+    if (final) {
+      const scene = document.querySelector('#editor-scene')?.getBoundingClientRect();
+      const handles = [...document.querySelectorAll('.editor-lot-handle.is-focused')];
+      ready = ready && seen('#terrain-card details[data-edge="1"][open][aria-current="true"]')
+        && !!scene && handles.length === 2 && handles.every(handle => {
+          const rect = handle.getBoundingClientRect();
+          return visible(handle) && rect.left >= scene.left && rect.right <= scene.right
+            && rect.top >= scene.top && rect.bottom <= scene.bottom;
+        });
+    }
   }
   if (shot === 'library-models') {
     ready = path.endsWith('/house/library')
@@ -898,6 +906,7 @@ def _capture_pages(served, data, token, out, shots):
                     with _shot_stage(shot, 'editor', timeout=READY_TIMEOUT):
                         editor.evaluate("""({baseline, noon}) => {
                           window.__twinEditor?.selectionStore?.clear?.();
+                          window.__twinEditor?.terrain?.cancel?.();
                           const v = window.__twin;
                           if (baseline.level && v.levels?.go) {
                             const target = { level: baseline.level.level };

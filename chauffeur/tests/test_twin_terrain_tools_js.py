@@ -10,7 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from test_twin_drag_js import DRIVER as BASE
 
-DRIVER = BASE.split('const {createDrag, piecesOnMovedJoints}')[0] + r"""
+# Match OrbitControls: change fires after lookAt, before the renderer updates
+# the camera's world matrix. The old double masked stale overlay projections.
+DRIVER = BASE.split('const {createDrag, piecesOnMovedJoints}')[0].replace(
+    'this.object.lookAt(this.target);this.object.updateMatrixWorld();',
+    "this.object.lookAt(this.target);this.dispatchEvent({type:'change'});"
+).replace(
+    "if (spec === 'three')",
+    "if (spec === '@dgreenheck/ez-tree') return {url:data(`import {Group} from '${three}'; export class Tree extends Group {}`),shortCircuit:true};\n  if (spec === 'three')"
+) + r"""
 const THREE=await import(three);
 const {mountTwin}=await import(file('static/twin/twin_view.js'));
 const {createTerrainTools,snapPadPoint}=await import(file('static/twin/editor/terrain_tools.js'));
@@ -68,7 +76,7 @@ let fieldHost=card;
 const click=text=>{const b=descendants(card).find(n=>n.textContent===text);assert.ok(b,text);b.dispatchEvent(new Event('click'));};
 const change=(title,value)=>{const input=descendants(fieldHost).find(n=>n['aria-label']===title);assert.ok(input,title);input.value=String(value);input.dispatchEvent(new Event('change'));};
 click('Add pad');change('Pad height (ft)',-4);change('Blend (ft)',8);
-const event=p=>{const v=new THREE.Vector3(p[0]*.3048,0,-p[1]*.3048).project(view.camera);return {button:0,pointerId:1,clientX:(v.x+1)*720,clientY:(1-v.y)*450};};
+const event=p=>{view.camera.updateMatrixWorld(true);const v=new THREE.Vector3(p[0]*.3048,0,-p[1]*.3048).project(view.camera);return {button:0,pointerId:1,clientX:(v.x+1)*720,clientY:(1-v.y)*450};};
 for(const p of [[15,15],[25,15],[25,25],[15,25]]){assert.ok(terrain.pointerDown(event(p)));terrain.pointerUp(event(p),false);}
 click('Finish pad');await new Promise(r=>setTimeout(r,0));
 assert.equal(ops[0].op,'add_pad');assert.equal(ops[0].height,-4);assert.equal(ops[0].blend,8);assert.equal(ops[0].polygon.length,4);
@@ -81,7 +89,20 @@ const has=title=>descendants(card).some(n=>n['aria-label']===title);
 await toggle('Edge 1 Wall cap',true);
 assert.deepEqual(ops.at(-1).edges[0].wall.cap,{thickness_in:2,overhang_in:1});
 const edgeRows=()=>descendants(card).filter(n=>n.tag==='details'&&n.dataset.edge!==undefined);
+const savedRAF=globalThis.requestAnimationFrame,frames=[],scrolled=[];
+globalThis.requestAnimationFrame=fn=>{frames.push(fn);return frames.length;};
+Element.prototype.scrollIntoView=function(options){scrolled.push({row:this,options});};
+const flushFrames=()=>{while(frames.length)frames.shift()();};
 terrain.choose('terraces','pad',{edge:2});
+flushFrames();assert.equal(scrolled.length,1,'choosing an edge scrolls it into view');
+scrolled.length=0;
+terrain.refresh();assert.equal(frames.length,0,'unchanged refresh schedules no scroll');
+// A routine field save redraws the card through keepPlace, without scrolling
+// back to the focused edge. Only keepPlace's restoration frame is requested.
+click('Up 0.5 ft');await new Promise(r=>setTimeout(r,0));
+assert.equal(frames.length,1,'routine redraw schedules only keepPlace restore');
+flushFrames();assert.equal(scrolled.length,0,'routine redraw preserves scroll');
+click('Down 0.5 ft');await new Promise(r=>setTimeout(r,0));flushFrames();
 assert.equal(edgeRows().length,4);
 assert.deepEqual(edgeRows().map(n=>!!n.open),[false,false,true,false]);
 assert.deepEqual(edgeRows().map(n=>n['aria-current']==='true'),[false,false,true,false]);
@@ -94,12 +115,30 @@ assert.ok(terrain.pointerDown(focusEvent));terrain.pointerUp(focusEvent,false);
 assert.equal(ops.length,beforeFocus,'corner focus saves nothing');
 assert.deepEqual(edgeRows().map(n=>!!n.open),[false,true,false,false]);
 assert.equal(edgeRows()[1]['aria-current'],'true');
+flushFrames();assert.equal(scrolled.length,1,'corner focus scrolls once');scrolled.length=0;
+const cornerChildren=[...card.children];terrain.refresh();
+assert.deepEqual(card.children,cornerChildren,'corner click records the current card signature');
+assert.equal(frames.length,0);
 edgeRows()[3].open=true;edgeRows()[3].dispatchEvent(new Event('toggle'));
 assert.deepEqual(edgeRows().map(n=>!!n.open),[false,false,false,true]);
+const toggledChildren=[...card.children];terrain.refresh();
+assert.ok(card.children.every((child,i)=>child===toggledChildren[i]),'manual toggle keeps card node identity on refresh');
+assert.equal(frames.length,0,'manual toggle refresh requests no scroll');
+// Even a later redraw must preserve the manually chosen focus and scroll.
+click('Up 0.5 ft');await new Promise(r=>setTimeout(r,0));flushFrames();
+assert.equal(scrolled.length,0,'manual focus is already rendered');
+click('Down 0.5 ft');await new Promise(r=>setTimeout(r,0));flushFrames();
 edgeRows()[3].open=false;edgeRows()[3].dispatchEvent(new Event('toggle'));
 assert.ok(edgeRows().every(n=>!n.open&&n['aria-current']!=='true'));
 terrain.choose('terraces','pad',{edge:2});terrain.choose('terraces','pad');
 assert.ok(edgeRows().every(n=>!n.open),'body selection clears edge focus');
+flushFrames();globalThis.requestAnimationFrame=savedRAF;
+// Inactive wall/stair payloads must not mislabel a slope row.
+for(const kind of ['wall','stair']) {
+  plan.site.terraces[0].edges[3]={edge:'slope',[kind]:{cap:{},rail:{}}};terrain.refresh();
+  assert.equal(descendants(edgeRows()[3]).find(n=>n.tag==='summary').textContent,'Edge 4 \u00b7 Slope');
+}
+plan.site.terraces[0].edges[3]={edge:'slope'};terrain.refresh();
 assert.ok(has('Edge 1 Cap thickness (in)')&&has('Edge 1 Cap overhang (in)'));
 change('Edge 1 Cap thickness (in)',3);await new Promise(r=>setTimeout(r,0));
 assert.equal(ops.at(-1).edges[0].wall.cap.thickness_in,3);
@@ -320,7 +359,7 @@ tools.delegate({handleSources:[terrain],pointerArmedDown:event=>terrain.pointerA
   selectPick:hit=>hit?.kind==='terraces'&&(terrain.choose('terraces',hit.id,{edge:hit.edge}),true),
   pointerDown:terrain.pointerDown,pointerMove:terrain.pointerMove,pointerUp:terrain.pointerUp});
 const tick=()=>new Promise(r=>setTimeout(r,0)),canvas=view.renderer3.domElement;
-const pixel=(p,height=0)=>{const v=new THREE.Vector3(p[0]*.3048,height*.3048,-p[1]*.3048).project(view.camera);return [(v.x+1)*720,(1-v.y)*450];};
+const pixel=(p,height=0)=>{view.camera.updateMatrixWorld(true);const v=new THREE.Vector3(p[0]*.3048,height*.3048,-p[1]*.3048).project(view.camera);return [(v.x+1)*720,(1-v.y)*450];};
 const fire=(type,p,extra={})=>{const e=new Event(type);Object.assign(e,{button:0,pointerId:1,clientX:p[0],clientY:p[1],buttons:type==='pointerdown'?1:0,...extra});canvas.dispatchEvent(e);};
 let passed=0,failed=0;
 async function test(name,body){try{terrain.cancel();tools.select(null);await body();passed++;console.log('  ok '+name);}catch(error){failed++;console.error('  FAIL '+name+'\n'+error.stack);}finally{fire('pointercancel',[0,0]);}}
@@ -344,6 +383,64 @@ await test('pad_handle_radius_is_16',async()=>{
   assert.ok(terrain.hit({button:0,clientX:h.screen[0]+15,clientY:h.screen[1]}));
   assert.equal(terrain.hit({button:0,clientX:h.screen[0]+17,clientY:h.screen[1]}),null);
   assert.equal(ops.length,before);
+});
+await test('camera_change_projects_focused_handles_before_render',async()=>{
+  terrain.choose('terraces','pick-pad',{edge:2});
+  // setCameraState dispatches change before render. This observer runs just
+  // after terrain's change handler and checks that intermediate state.
+  let checked=false;
+  const check=()=>{
+    const focused=terrain.handles().filter(h=>h.focused),rect=canvas.getBoundingClientRect();
+    const labels=descendants(canvas.parentElement).filter(n=>n.classList.contains('is-focused'));
+    assert.equal(focused.length,2);assert.equal(labels.length,2);
+    view.camera.updateMatrixWorld(true);
+    for(const [i,h] of focused.entries()) {
+      const expected=pixel(h.at,2.08);
+      assert.ok(h.screen[0]>rect.left&&h.screen[0]<rect.right&&h.screen[1]>rect.top&&h.screen[1]<rect.bottom,'focused handle inside canvas');
+      assert.ok(Math.hypot(h.screen[0]-expected[0],h.screen[1]-expected[1])<1e-6,'matches fresh corner projection');
+      assert.equal(parseFloat(labels[i].style.left),h.screen[0]);
+      assert.equal(parseFloat(labels[i].style.top),h.screen[1]);
+    }
+    checked=true;
+  };
+  view.controls.addEventListener('change',check);
+  try{view.setCameraState({position:[40*.3048,30*.3048,5*.3048],target:[20*.3048,2*.3048,-20*.3048]});}
+  finally{view.controls.removeEventListener('change',check);
+    view.setCameraState({position:[20*.3048,80*.3048,-19.999*.3048],target:[20*.3048,0,-20*.3048]});}
+  assert.equal(checked,true,'checked during controls change, before render');
+});
+await test('corner_click_through_scene_handle_dispatch',async()=>{
+  terrain.choose('terraces','pick-pad',{edge:2});
+  const h=terrain.handles().find(h=>!h.insert&&h.index===1),before=ops.length;
+  fire('pointerdown',h.screen);assert.equal(view.controls.enabled,false,'scene_tools begins terrain handle gesture');
+  fire('pointerup',h.screen);
+  const card=descendants(shell).find(n=>n.id==='terrain-card');
+  const rows=descendants(card).filter(n=>n.tag==='details');
+  assert.deepEqual(rows.map(row=>!!row.open),[false,true,false,false]);
+  assert.equal(rows[1]['aria-current'],'true');assert.equal(ops.length,before,'production corner click saves nothing');
+});
+await test('real_flush_wall_and_stair_apron_hits',async()=>{
+  const {buildYard}=await import(file('static/twin/twin_yard.js'));
+  const pad=plan.site.terraces[0];
+  pad.edges=[{edge:'slope'},{edge:'sharp',wall:{material:'block',thickness_in:8,above_in:0}},
+    {edge:'sharp',stair:{riser_in:7,tread_in:12,treads:true}},{edge:'slope'}];
+  const {group}=await buildYard(plan,kit,'low');view.groups.site.add(group);
+  const camera=view.cameraState();
+  const aim=(p,height,offset)=>view.setCameraState({position:[(p[0]+offset[0])*.3048,(height+Math.tan(40*Math.PI/180)*20)*.3048,-(p[1]+offset[1])*.3048],target:[p[0]*.3048,height*.3048,-p[1]*.3048]});
+  try {
+    for(const [name,p,height,edge,offset] of [
+      ['flush wall top',[24.8,20],2,1,[20,0]],
+      ['upper wall outer face',[25.04,20],1.85,1,[20,0]],
+      ['top stair tread within apron',[20,25.3],2,2,[0,20]],
+      ['middle of pad',[20,20],2,undefined,[20,0]],
+    ]) {
+      aim(p,height,offset);
+      const hit=terrain.padHits(...pixel(p,height)).find(h=>h.id===pad.id);
+      assert.ok(hit,name+' hits pad');assert.equal(hit.edge,edge,name+' focuses only real edge geometry');
+      const point=new THREE.Vector3(p[0]*.3048,height*.3048,-p[1]*.3048);
+      assert.ok(Math.abs(hit.distance-view.camera.position.distanceTo(point))<1e-4,name+' reaches intended surface');
+    }
+  } finally {group.removeFromParent();view.setCameraState(camera);}
 });
 await test('pad_edge_mesh_distance_visibility_and_picker_focus',async()=>{
   const mesh=new THREE.Mesh(new THREE.BoxGeometry(2,.2,2),new THREE.MeshBasicMaterial());

@@ -77,6 +77,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     return [p.x / FT, -p.z / FT];
   }
   function project(p, height = groundAt(getPlan(), ...p)) {
+    view.camera.updateMatrixWorld(true);
     const r = canvas.getBoundingClientRect(), v = new THREE.Vector3(p[0] * FT, (height + .08) * FT, -p[1] * FT).project(view.camera);
     return v.z >= -1 && v.z <= 1 ? [r.left + (v.x + 1) * r.width / 2, r.top + (1 - v.y) * r.height / 2] : null;
   }
@@ -257,7 +258,9 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     list.append(indicator); host.append(list);
   }
   // Rebuilding the same yard piece's card (an edge type, a layout, a shape field) keeps the person's place.
-  let cardSubject = null;
+  let cardSubject = null, renderedFocus = null, scrollFocus = false;
+  const cardFocus = () => focusedEdge === null ? null : JSON.stringify([chosen, focusedEdge]);
+  const cardSignature = () => JSON.stringify([chosen, focusedEdge, current(), drawing?.points.length, menu, canEdit(), getPlan()?.site]);
   function syncEdgeRows() {
     for (const row of card.querySelectorAll('details')) {
       if (row.dataset.edge === undefined) continue;
@@ -269,8 +272,10 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   function drawCard() {
     const subject = JSON.stringify([chosen?.kind ?? null, chosen?.id ?? chosen?.index ?? null, drawing?.kind ?? null]);
     const same = subject === cardSubject; cardSubject = subject;
+    const focus = cardFocus(), shouldScroll = focus !== null && (scrollFocus || focus !== renderedFocus);
+    renderedFocus = focus; scrollFocus = false;
     const result = same ? keepPlace(card, drawCardNow) : drawCardNow();
-    const row = [...card.querySelectorAll('details')].find(row => Number(row.dataset.edge) === focusedEdge);
+    const row = shouldScroll && [...card.querySelectorAll('details')].find(row => Number(row.dataset.edge) === focusedEdge);
     if (row) globalThis.requestAnimationFrame?.(() => { if (card.contains(row)) row.scrollIntoView({ block: 'nearest' }); });
     return result;
   }
@@ -362,9 +367,10 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       piece.polygon.forEach((_, i) => {
         const edge = piece.edges?.[i] || { edge: 'slope' };
         const row = node('details'); row.dataset.edge = String(i); row.className = 'editor-pad-edge';
-        const kindName = edge.wall ? 'Wall' : edge.stair ? 'Stair' : edge.edge === 'sharp' ? 'Sharp' : 'Slope';
-        const valueSummary = edge.wall || edge.stair;
-        const extras = [edge.wall?.cap && 'cap', edge.stair && edge.stair.treads !== false && 'treads', valueSummary?.rail && 'railing'].filter(Boolean);
+        const sharp = edge.edge === 'sharp';
+        const kindName = sharp ? edge.wall ? 'Wall' : edge.stair ? 'Stair' : 'Sharp' : 'Slope';
+        const valueSummary = sharp && (edge.wall || edge.stair);
+        const extras = sharp ? [edge.wall?.cap && 'cap', edge.stair && edge.stair.treads !== false && 'treads', valueSummary?.rail && 'railing'].filter(Boolean) : [];
         row.append(node('summary', `Edge ${i + 1} · ${kindName}${extras.map(text => `, ${text}`).join('')}`));
         row.open = focusedEdge === i; row.setAttribute('aria-current', String(row.open)); card.append(row);
         listen(row, 'toggle', () => {
@@ -373,6 +379,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
           if (!card.contains(row) || row.open === (focusedEdge === i)) return;
           focusedEdge = row.open ? i : null; focusedCornerCount = piece.polygon.length;
           syncEdgeRows(); graphics();
+          renderedFocus = cardFocus(); signature = cardSignature();
         });
         const edgeField = (text, value, saveValue, choices, numeric = true) => field(text, value, saveValue, choices, numeric, row);
         const edgeCheckbox = (text, value, saveValue) => checkbox(text, value, saveValue, row);
@@ -463,6 +470,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     tools.select(null); chosen = { kind, id };
     focusedCornerCount = current()?.polygon.length ?? null;
     focusedEdge = Number.isInteger(edge) && edge >= 0 && edge < focusedCornerCount ? edge : null;
+    scrollFocus = focusedEdge !== null;
     menu = false; drawing = null; signature = ''; refresh(); tools.revealSelection?.();
   }
   async function remove() {
@@ -489,7 +497,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     if (chosen && !current()) { chosen = null; focusedEdge = null; menu = true; }
     const cornerCount = current()?.polygon.length ?? null;
     if (cornerCount !== focusedCornerCount) { focusedEdge = null; focusedCornerCount = cornerCount; }
-    const key = JSON.stringify([chosen, focusedEdge, current(), drawing?.points.length, menu, canEdit(), getPlan()?.site]);
+    const key = cardSignature();
     if ((menu || chosen || drawing) && key !== signature) { signature = key; drawCard(); }
     graphics(); tint();
   }
@@ -512,8 +520,9 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       if (!pickable(pad.id)) continue;
       if (!r.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -pad.height * FT), point)) continue;
       const q = [point.x / FT, -point.z / FT];
-      if (contains(pad.polygon, q) || pad.polygon.some((a, i) => edgeDistance(q, a, pad.polygon[(i + 1) % pad.polygon.length]) < .6))
-        hits.set(pad.id, { kind: 'terraces', id: pad.id, building: null, distance: r.origin.distanceTo(point), point: point.toArray() });
+      const inside = contains(pad.polygon, q);
+      if (inside || pad.polygon.some((a, i) => edgeDistance(q, a, pad.polygon[(i + 1) % pad.polygon.length]) < .6))
+        hits.set(pad.id, { kind: 'terraces', id: pad.id, building: null, inside, distance: r.origin.distanceTo(point), point: point.toArray() });
     }
     const objects = [];
     const visit = (object, retaining = false) => {
@@ -527,7 +536,10 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       const edge = padEdgeOfHit(hit);
       const pad = edge && pads.find(pad => pad.id === edge.id);
       if (!pad || edge.edge >= pad.polygon.length || !pickable(edge.id)) continue;
-      if (!hits.has(edge.id) || hit.distance < hits.get(edge.id).distance)
+      const existing = hits.get(edge.id);
+      // The exterior apron is only a selection aid, never an occluder of real
+      // edge geometry. Flush tops also win ties against the interior plane.
+      if (!existing || (existing.edge === undefined && (!existing.inside || hit.distance <= existing.distance + 1e-4)) || hit.distance < existing.distance)
         hits.set(edge.id, { kind: 'terraces', id: edge.id, building: null, edge: edge.edge, distance: hit.distance, point: hit.point.toArray() });
     }
     return [...hits.values()];
@@ -586,7 +598,8 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     gesture = null;
     if (!cancel && !g.refused && canEdit() && g.kind !== 'draw') {
       if (g.kind === 'vertex' && !g.moved && !g.handle.insert && !g.remove && current()?.id === g.id) {
-        focusedEdge = g.index; focusedCornerCount = current().polygon.length; signature = ''; drawCard();
+        focusedEdge = g.index; focusedCornerCount = current().polygon.length; scrollFocus = true;
+        drawCard(); signature = cardSignature();
       }
       if (g.kind === 'vertex' && (g.moved || g.handle.insert || g.remove) && JSON.stringify(g.polygon) !== JSON.stringify(g.source)) {
         const piece = current();

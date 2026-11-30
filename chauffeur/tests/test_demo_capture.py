@@ -116,6 +116,7 @@ for (const shot of input.shots) {
   if(shot==='twin-pad-edge-focus') {
     nodes.set('#terrain-card details[data-edge="1"][open][aria-current="true"]',node);
     nodes.set('.editor-lot-handle.is-focused',[node,node]);
+    nodes.set('#editor-scene',{...node,getBoundingClientRect:()=>({top:80,bottom:850,left:950,right:1550})});
   }
   if(shot==='board') {
     const sheet = {...node, hidden:false, getAttribute:a=>a==='data-active-index'?'0':null};
@@ -177,6 +178,25 @@ for (const shot of input.shots) {
     nodes.set('[data-board-find-more]', {...node, textContent:"Find more (over this month's research limit)"});
   }
   assert.equal(check({shot,final:true}).ready, true, shot);
+  if(shot==='twin-pad-edge-focus') {
+    window.__editor.ready=false;
+    assert.equal(check({shot}).ready,false,'wait for editor initialization');
+    window.__editor.ready=true;
+    const selector='.editor-lot-handle.is-focused';
+    for(const invalid of [[],[node],
+      [node,{...node,getClientRects:()=>[]}],
+      ...[{top:79,bottom:140,left:1000,right:1300},
+        {top:100,bottom:851,left:1000,right:1300},
+        {top:100,bottom:140,left:949,right:1300},
+        {top:100,bottom:140,left:1000,right:1551}].map(rect=>[node,{...node,getBoundingClientRect:()=>rect}])]) {
+      nodes.set(selector,invalid);
+      assert.equal(check({shot,final:true}).ready,false,'both focused handles must be visible inside scene');
+    }
+    nodes.set(selector,[node,node]);
+    nodes.delete('#editor-scene');
+    assert.equal(check({shot,final:true}).ready,false,'scene bounds are required');
+    nodes.set('#editor-scene',{...node,getBoundingClientRect:()=>({top:80,bottom:850,left:950,right:1550})});
+  }
   if(shot==='library-models') {
     for(const selector of [modelTab, preview, '[data-model-part="Seat"]', '[data-model-progress]']) {
       const value=nodes.get(selector);
