@@ -14,6 +14,56 @@ const STAIR_PAD_TOL_FT = 0.05;
 const STAIR_MAX_IN = 36;
 const EPS = 1e-9;
 
+// Plan objects are replaced on edit, so caching bounds by hardscape object is safe.
+const hardscapeBounds = new WeakMap();
+
+export const _stairTopLiftStats = {
+  boundHits: 0,
+  boundMisses: 0,
+  pieceSkips: 0,
+  layoutCalls: 0,
+  stoneScans: 0,
+  stoneSkips: 0,
+  reset() {
+    this.boundHits = 0;
+    this.boundMisses = 0;
+    this.pieceSkips = 0;
+    this.layoutCalls = 0;
+    this.stoneScans = 0;
+    this.stoneSkips = 0;
+  },
+};
+
+function polygonsBounds(polys, pad = 0) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const poly of polys) {
+    if (!poly) continue;
+    for (const p of poly) {
+      if (p[0] < x0) x0 = p[0];
+      if (p[1] < y0) y0 = p[1];
+      if (p[0] > x1) x1 = p[0];
+      if (p[1] > y1) y1 = p[1];
+    }
+  }
+  return x0 <= x1 ? [x0 - pad, y0 - pad, x1 + pad, y1 + pad] : null;
+}
+
+function boxesOverlap(a, b) {
+  return a[0] <= b[2] + EPS && a[2] >= b[0] - EPS && a[1] <= b[3] + EPS && a[3] >= b[1] - EPS;
+}
+
+function hardscapeBound(h) {
+  if (hardscapeBounds.has(h)) {
+    _stairTopLiftStats.boundHits++;
+    return hardscapeBounds.get(h);
+  }
+  _stairTopLiftStats.boundMisses++;
+  const polys = h.kind === 'path' ? pathSurfacePolygons(h) : (h.polygon?.length >= 3 ? [h.polygon] : []);
+  const box = polygonsBounds(polys, STAIR_TOUCH_FT);
+  hardscapeBounds.set(h, box);
+  return box;
+}
+
 function edgeFrame(polygon, index) {
   const a = polygon[index], b = polygon[(index + 1) % polygon.length];
   if (!a || !b) return null;
@@ -29,7 +79,7 @@ function edgeFrame(polygon, index) {
 function closestOnSegment(p, a, b) {
   const dx = b[0] - a[0], dy = b[1] - a[1], d = dx * dx + dy * dy;
   const t = d ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / d)) : 0;
-  return [a[0] + t * dx, a[1] + t * dy, t];
+  return { point: [a[0] + t * dx, a[1] + t * dy], t };
 }
 
 // Return interior sample points of `poly` near segment `a -> b` when `poly`
@@ -59,16 +109,16 @@ function touchingSamples(poly, a, b, out) {
     const hit = segmentIntersection(a, b, c, d);
     if (hit) {
       touches = true;
-      const [, , th] = closestOnSegment(hit, c, d);
-      nudgeEdge(c, d, th);
+      nudgeEdge(c, d, closestOnSegment(hit, c, d).t);
     }
-    const [pa, , ta] = closestOnSegment(a, c, d);
-    const [pb, , tb] = closestOnSegment(b, c, d);
+    const { point: pa, t: ta } = closestOnSegment(a, c, d);
+    const { point: pb, t: tb } = closestOnSegment(b, c, d);
     const da = Math.hypot(a[0] - pa[0], a[1] - pa[1]);
     const db = Math.hypot(b[0] - pb[0], b[1] - pb[1]);
     const dc = edgeDistance(c, a, b), dd = edgeDistance(d, a, b);
     if (da <= STAIR_TOUCH_FT + EPS) { touches = true; nudgeEdge(c, d, ta); }
     if (db <= STAIR_TOUCH_FT + EPS) { touches = true; nudgeEdge(c, d, tb); }
+    if (da <= STAIR_TOUCH_FT + EPS && db <= STAIR_TOUCH_FT + EPS) nudgeEdge(c, d, (ta + tb) / 2);
     if (dc <= STAIR_TOUCH_FT + EPS) { touches = true; nudgeEdge(c, d, 0); }
     if (dd <= STAIR_TOUCH_FT + EPS) { touches = true; nudgeEdge(c, d, 1); }
     if (dc <= STAIR_TOUCH_FT + EPS && dd <= STAIR_TOUCH_FT + EPS) nudgeEdge(c, d, 0.5);
@@ -91,11 +141,25 @@ export function stairTopLift(plan, pad, edgeIndex) {
   const frame = edgeFrame(pad.polygon, edgeIndex);
   if (!frame) return { inches: 0, source: null };
   const { a, b, out } = frame;
+  const segBox = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+  const segPaddedBox = [
+    segBox[0] - STAIR_TOUCH_FT, segBox[1] - STAIR_TOUCH_FT,
+    segBox[2] + STAIR_TOUCH_FT, segBox[3] + STAIR_TOUCH_FT,
+  ];
   let bestTop = -Infinity, bestSource = null;
   for (const h of plan?.site?.hardscape || []) {
     const isPath = h.kind === 'path';
     if (!isPath && !(h.polygon?.length >= 3)) continue;
-    const layout = isPath ? yardPaverLayout(h) : null;
+    const pieceBox = hardscapeBound(h);
+    if (!pieceBox || !boxesOverlap(pieceBox, segBox)) {
+      _stairTopLiftStats.pieceSkips++;
+      continue;
+    }
+    let layout = null;
+    if (isPath && paverSettings(h)) {
+      _stairTopLiftStats.layoutCalls++;
+      layout = yardPaverLayout(h);
+    }
     if (layout && !layout.pavers.length) continue;
     const hasPavers = !!layout;
     const thickness = hasPavers ? PAVER_TOP_FT : HARDSCAPE_SLAB_TOP_FT;
@@ -104,6 +168,12 @@ export function stairTopLift(plan, pad, edgeIndex) {
     let matchedTop = -Infinity;
     if (hasPavers && paverSettings(h)?.lay === 'level') {
       for (const stone of layout.pavers) {
+        const stoneBox = polygonsBounds([stone.polygon]);
+        if (!stoneBox || !boxesOverlap(stoneBox, segPaddedBox)) {
+          _stairTopLiftStats.stoneSkips++;
+          continue;
+        }
+        _stairTopLiftStats.stoneScans++;
         if (!touchingSamples(stone.polygon, a, b, out)) continue;
         const base = groundAt(plan, stone.centre[0], stone.centre[1]) + elevation;
         if (Math.abs(base - pad.height) <= STAIR_PAD_TOL_FT + EPS) matchedTop = Math.max(matchedTop, base + thickness);

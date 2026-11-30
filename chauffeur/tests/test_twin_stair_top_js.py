@@ -11,11 +11,12 @@ PREFIX = PREFIX.replace("if (spec === 'three')", """if (spec === '@dgreenheck/ez
 
 DRIVER = PREFIX + r"""
 const THREE = await import(three);
-const { buildPadEdge, stairTopLift } = await import(file('static/twin/pad_edge_geometry.js'));
+const { buildPadEdge, stairTopLift, _stairTopLiftStats } = await import(file('static/twin/pad_edge_geometry.js'));
 const { buildYard, yardPartKeys } = await import(file('static/twin/twin_yard.js'));
 const { paverGeometry } = await import(file('static/twin/paver_geometry.js'));
 const { yardPaverLayout } = await import(file('static/twin/paver_path.js'));
 const { PAVER_DEFAULTS } = await import(file('static/twin/paver_layout.js'));
+const { groundAt } = await import(file('static/twin/twin_ground.js'));
 
 const square = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
 const near = (a, b, tol = 2e-5) => assert.ok(Math.abs(a - b) < tol, `${a} != ${b}`);
@@ -39,7 +40,8 @@ const makePlan = (pad, hardscape = []) => ({
   site: { terraces: [pad], hardscape },
 });
 
-// 1. Auto, no hardscape: lift is 0 / null, geometry identical to flush manual 0 and baseline positions.
+// 1. Auto, no hardscape: lift is 0 / null, geometry identical to flush manual 0
+//    and to the base commit (64127c5f) buildPadEdge snapshot.
 {
   const padAuto = makePad(3);
   const planAuto = makePlan(padAuto);
@@ -57,6 +59,47 @@ const makePlan = (pad, hardscape = []) => ({
     assert.deepEqual(autoRows[i].geometry.attributes.position.array, zeroRows[i].geometry.attributes.position.array,
       'Auto with no hardscape is byte-identical to flush geometry');
   }
+
+  // Snapshot generated from git show 64127c5f:chauffeur/static/twin/pad_edge_geometry.js.
+  const basePlain = [
+    { part: 'riser', count: 24, min: [0, -0.5, 0], max: [10, 2.875, 0.916667] },
+    { part: 'tread', count: 24, min: [-0.083333, 2.875, 0], max: [10.083334, 3, 1] },
+    { part: 'riser', count: 24, min: [0, -0.5, 0.916667], max: [10, 2.375, 1.833333] },
+    { part: 'tread', count: 24, min: [-0.083333, 2.375, 0.916667], max: [10.083334, 2.5, 1.916667] },
+    { part: 'riser', count: 24, min: [0, -0.5, 1.833333], max: [10, 1.875, 2.75] },
+    { part: 'tread', count: 24, min: [-0.083333, 1.875, 1.833333], max: [10.083334, 2, 2.833333] },
+    { part: 'riser', count: 24, min: [0, -0.5, 2.75], max: [10, 1.375, 3.666667] },
+    { part: 'tread', count: 24, min: [-0.083333, 1.375, 2.75], max: [10.083334, 1.5, 3.75] },
+    { part: 'riser', count: 24, min: [0, -0.5, 3.666667], max: [10, 0.875, 4.583333] },
+    { part: 'tread', count: 24, min: [-0.083333, 0.875, 3.666667], max: [10.083334, 1, 4.666667] },
+    { part: 'riser', count: 24, min: [0, -0.5, 4.583333], max: [10, 0.375, 5.5] },
+    { part: 'tread', count: 24, min: [-0.083333, 0.375, 4.583333], max: [10.083334, 0.5, 5.583333] },
+  ];
+  assert.equal(autoRows.length, basePlain.length, 'part count matches 64127c5f baseline');
+  for (let i = 0; i < basePlain.length; i++) {
+    const b = bounds(autoRows[i].geometry);
+    assert.equal(autoRows[i].part, basePlain[i].part);
+    assert.equal(autoRows[i].geometry.attributes.position.count, basePlain[i].count);
+    for (const [got, want] of [
+      [b.min.x, basePlain[i].min[0]], [b.min.y, basePlain[i].min[1]], [b.min.z, basePlain[i].min[2]],
+      [b.max.x, basePlain[i].max[0]], [b.max.y, basePlain[i].max[1]], [b.max.z, basePlain[i].max[2]],
+    ]) near(got, want);
+  }
+
+  // Railed Auto stair with no hardscape matches 64127c5f step count, top Y and rail bounds.
+  const padRail = makePad(3, { riser_in: 7, tread_in: 11, treads: true, rail: { style: 'pickets', height_in: 36 } });
+  const railRows = parts(makePlan(padRail), padRail);
+  assert.equal(railRows.filter(r => r.part === 'tread').length, 6);
+  assert.equal(railRows.filter(r => r.part === 'riser').length, 6);
+  near(bounds(railRows.find(r => r.part === 'tread').geometry).max.y, 3);
+  const railBox = new THREE.Box3();
+  for (const r of railRows.filter(r => r.part === 'rail')) railBox.union(bounds(r.geometry));
+  near(railBox.min.x, 0.041667);
+  near(railBox.min.y, 0);
+  near(railBox.min.z, 0.041667);
+  near(railBox.max.x, 9.958333);
+  near(railBox.max.y, 6);
+  near(railBox.max.z, 5.458333);
 }
 
 // 2. Auto with a concrete slab touching the top edge (flush and within 0.25 ft):
@@ -225,7 +268,121 @@ for (const edging of ['none', 'curb']) {
   near(maxStairY(y2.group), 3.0);
 }
 
-console.log('Passed: stairTopLift, Auto patio/path/pavers/flush, manual override, railing lift and retaining_walls bake key');
+// 12. Regression: slab running past both ends of the stair edge, 0.2 ft inside the pad.
+//     Previously failed because closestOnSegment returned a flat tuple that was mis-destructured.
+{
+  const pad = makePad(3);
+  const slab = { id: 'wide-patio', polygon: [[-1, 0.2], [11, 0.2], [11, 6], [-1, 6]], elevation: 0, material: 'concrete' };
+  const plan = makePlan(pad, [slab]);
+  assert.deepEqual(stairTopLift(plan, pad, 0), { inches: 3.6, source: 'patio' });
+  const treads = parts(plan, pad).filter(r => r.part === 'tread');
+  near(bounds(treads[0].geometry).max.y, 3.3);
+}
+
+// 13. Early AABB bailout: far-away level-paver path skips yardPaverLayout and the stone loop,
+//     bounds cache hits on repeat calls, and a long touching path skips distant stones.
+{
+  const pad = makePad(3);
+  const farPavers = {
+    id: 'far-level-pavers',
+    kind: 'path',
+    points: [[40, 40], [60, 40]],
+    width: 4,
+    material: 'paving',
+    pavers: { ...PAVER_DEFAULTS, lay: 'level' },
+  };
+  const farPlan = makePlan(pad, [farPavers]);
+
+  _stairTopLiftStats.reset();
+  assert.deepEqual(stairTopLift(farPlan, pad, 0), { inches: 0, source: null });
+  assert.equal(_stairTopLiftStats.boundMisses, 1, 'first call computes piece bound');
+  assert.equal(_stairTopLiftStats.boundHits, 0);
+  assert.equal(_stairTopLiftStats.pieceSkips, 1, 'far level-paver path bails out on piece AABB');
+  assert.equal(_stairTopLiftStats.layoutCalls, 0, 'far level-paver path never calls yardPaverLayout');
+  assert.equal(_stairTopLiftStats.stoneScans, 0, 'far level-paver path never enters the stone loop');
+  assert.equal(_stairTopLiftStats.stoneSkips, 0);
+
+  _stairTopLiftStats.reset();
+  assert.deepEqual(stairTopLift(farPlan, pad, 0), { inches: 0, source: null });
+  assert.equal(_stairTopLiftStats.boundMisses, 0, 'second call reuses cached WeakMap bound');
+  assert.equal(_stairTopLiftStats.boundHits, 1);
+  assert.equal(_stairTopLiftStats.pieceSkips, 1);
+  assert.equal(_stairTopLiftStats.layoutCalls, 0);
+  assert.equal(_stairTopLiftStats.stoneScans, 0);
+
+  const longPavers = {
+    id: 'long-level-pavers',
+    kind: 'path',
+    points: [[5, 0], [5, 30]],
+    width: 5,
+    material: 'paving',
+    pavers: { ...PAVER_DEFAULTS, lay: 'level' },
+  };
+  const longPlan = makePlan(pad, [longPavers]);
+  const totalStones = yardPaverLayout(longPavers).pavers.length;
+  assert.ok(totalStones > 10, 'long path has many stones');
+
+  _stairTopLiftStats.reset();
+  const longLift = stairTopLift(longPlan, pad, 0);
+  assert.equal(longLift.source, 'pavers');
+  assert.equal(_stairTopLiftStats.layoutCalls, 1);
+  assert.ok(_stairTopLiftStats.stoneScans > 0, 'touching stones are scanned');
+  assert.ok(_stairTopLiftStats.stoneSkips > 0, 'distant stones in a touching path are skipped by stone AABB');
+  assert.ok(_stairTopLiftStats.stoneScans < totalStones, 'only near-edge stones reach touchingSamples');
+}
+
+// 14. Level pavers touching the stair on gently sloped ground under the pad edge:
+//     lift equals the paverGeometry top at the touching stone's centre.
+{
+  const pad = makePad(3);
+  const slope = {
+    id: 'gentle-slope',
+    polygon: square(0, 6, 10, 14),
+    height: 3.08,
+    blend: 8,
+    edges: square(0, 6, 10, 14).map(() => ({ edge: 'slope' })),
+  };
+  const levelPavers = {
+    id: 'level-paver-walk',
+    kind: 'path',
+    points: [[5, 0], [5, 7]],
+    width: 4,
+    material: 'paving',
+    pavers: { ...PAVER_DEFAULTS, lay: 'level', length_in: 24, width_in: 12 },
+  };
+  const plan = {
+    units: 'ft',
+    materials: {},
+    buildings: [],
+    site: { terraces: [pad, slope], hardscape: [levelPavers] },
+  };
+  const layout = yardPaverLayout(levelPavers);
+  const touchingStones = layout.pavers.filter(s => s.polygon.some(p => p[1] <= 0.25 + 1e-6));
+  assert.ok(touchingStones.length > 0, 'level-paver path has stones touching edge 0');
+
+  // Verify the ground actually slopes up from edge 0 (y=0) to the touching stone's centre.
+  const c = touchingStones[0].centre;
+  assert.ok(groundAt(plan, c[0], c[1]) > groundAt(plan, c[0], 0) + 0.005,
+    'ground slopes gently under the touching stone');
+
+  const touchingGeo = paverGeometry(plan, levelPavers, { ...layout, pavers: touchingStones });
+  const stoneTop = bounds(touchingGeo).max.y;
+  const lift = stairTopLift(plan, pad, 0);
+  assert.equal(lift.source, 'pavers');
+  near(lift.inches, (stoneTop - pad.height) * 12);
+
+  // Confirm lay:'level' differs from lay:'ground' on the same sloped edge.
+  const groundPavers = { ...levelPavers, id: 'ground-paver-walk', pavers: { ...levelPavers.pavers, lay: 'ground' } };
+  const groundLift = stairTopLift({ ...plan, site: { ...plan.site, hardscape: [groundPavers] } }, pad, 0);
+  assert.equal(groundLift.source, 'pavers');
+  assert.ok(lift.inches > groundLift.inches + 0.05,
+    `level paver lift (${lift.inches}) uses higher stone centre than ground-following edge sample (${groundLift.inches})`);
+
+  const treads = parts(plan, pad).filter(r => r.part === 'tread');
+  near(bounds(treads[0].geometry).max.y, stoneTop);
+}
+
+console.log('Passed: stairTopLift, Auto patio/path/pavers/flush, manual override, railing lift, regression, AABB bailout, level pavers on slope and retaining_walls bake key');
 """
 
 if __name__ == '__main__':
