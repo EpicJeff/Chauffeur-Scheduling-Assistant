@@ -47,7 +47,11 @@ def pad_error(pad):
 
     def dimensions(value, specs):
         for key, default, low, high in specs:
-            value.setdefault(key, default)
+            if default is None:
+                if key not in value:
+                    continue
+            else:
+                value.setdefault(key, default)
             if not number(value[key]) or not low <= value[key] <= high:
                 return f'Choose {key} from {low} to {high} inches.'
 
@@ -89,7 +93,7 @@ def pad_error(pad):
                     return 'Choose valid wall cap settings.'
                 error = error or dimensions(value['cap'], [('thickness_in', 2, 1, 8), ('overhang_in', 1, 0, 6)])
         else:
-            error = dimensions(value, [('riser_in', 7, 4, 8), ('tread_in', 11, 9, 24)])
+            error = dimensions(value, [('riser_in', 7, 4, 8), ('tread_in', 11, 9, 24), ('above_in', None, 0, 36)])
             value.setdefault('treads', True)
             if type(value['treads']) is not bool:
                 return 'Choose whether to add stair treads.'

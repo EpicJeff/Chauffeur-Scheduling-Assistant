@@ -7,6 +7,8 @@ import { paverSettings } from './paver_layout.js';
 // edge to edge (owner, 2026-11-18); a cut stone shows its share of that tile.
 // `lay: 'ground'` tilts each stone onto the ground under its corners; 'level'
 // sets it flat at the ground under its centre.
+export const PAVER_TOP_FT = 1 / 12;
+
 export function paverGeometry(plan, path, layout, tileFt = [4, 4]) {
   const positions = [], uvs = [], level = paverSettings(path)?.lay === 'level', lift = path.elevation || 0;
   for (const p of layout.pavers) {
@@ -28,7 +30,7 @@ export function paverGeometry(plan, path, layout, tileFt = [4, 4]) {
     };
     const vertex = (q, y, uv) => ({ at: [q[0], y, -q[1]], uv });
     const triangle = (...vs) => { for (const v of vs) { positions.push(...v.at); uvs.push(...v.uv); } };
-    const upper = inset.map(q => vertex(q, ground(q) + 1/12, tileUv(q)));
+    const upper = inset.map(q => vertex(q, ground(q) + PAVER_TOP_FT, tileUv(q)));
     for (let i = 1; i < n - 1; i++) triangle(upper[0], upper[i], upper[i+1]);
     // Sides run the material along the edge and up the face, in feet. No
     // bottom face: the stone stands in the ground and it is never seen.
@@ -36,8 +38,8 @@ export function paverGeometry(plan, path, layout, tileFt = [4, 4]) {
     for (let i = 0; i < n; i++) {
       const j = (i+1)%n, a = poly[i], b = poly[j], edge = Math.hypot(b[0]-a[0], b[1]-a[1]);
       const lower = [vertex(a, ground(a) - 2/12, [run, 0]), vertex(b, ground(b) - 2/12, [run+edge, 0])];
-      const shoulder = [vertex(a, ground(a) + 1/12 - bevel, [run, 3/12 - bevel]), vertex(b, ground(b) + 1/12 - bevel, [run+edge, 3/12 - bevel])];
-      const top = [vertex(inset[i], ground(inset[i]) + 1/12, [run, 3/12]), vertex(inset[j], ground(inset[j]) + 1/12, [run+edge, 3/12])];
+      const shoulder = [vertex(a, ground(a) + PAVER_TOP_FT - bevel, [run, 3/12 - bevel]), vertex(b, ground(b) + PAVER_TOP_FT - bevel, [run+edge, 3/12 - bevel])];
+      const top = [vertex(inset[i], ground(inset[i]) + PAVER_TOP_FT, [run, 3/12]), vertex(inset[j], ground(inset[j]) + PAVER_TOP_FT, [run+edge, 3/12])];
       triangle(lower[0], lower[1], shoulder[1]); triangle(lower[0], shoulder[1], shoulder[0]);
       triangle(shoulder[0], shoulder[1], top[1]); triangle(shoulder[0], top[1], top[0]);
       run += edge;

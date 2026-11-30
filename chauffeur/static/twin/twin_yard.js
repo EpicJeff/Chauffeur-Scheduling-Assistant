@@ -76,7 +76,7 @@ import { firePitRings, firePitOptions, roundPit, buildFirePit, fireFlameMaterial
 import { porchFoundationRole } from './twin_porch_foundation.js';
 import { retainingWallGeometry, retainingWallRole } from './twin_retaining_wall.js';
 import { buildFence } from './fence_geometry.js';
-import { buildPadEdge } from './pad_edge_geometry.js';
+import { buildPadEdge, stairTopLift, HARDSCAPE_SLAB_TOP_FT } from './pad_edge_geometry.js';
 import { buildPoolFeatures, cutSurface, offsetOutline, outlineNormal, waterlineMaterial, WATERLINE_BELOW } from './pool_features.js';
 import { waterBodies, rippleSources, updateRipples, updateChop } from './effects/water_ripples.js';
 import { surfaceMaterial } from './effects/water_surface.js';
@@ -258,7 +258,7 @@ const objectFields = 'id kind asset at elevation visible_in scale scale_axes pit
 function yardSiteInputs(site) {
   return [site.lot, (site.terraces || []).map(p => [p.id, p.polygon, p.height, p.blend,
     (p.edges || []).map(e => [e.edge, e.wall && fields(e.wall, 'material thickness_in above_in materials cap rail'),
-      e.stair && fields(e.stair, 'riser_in tread_in treads materials rail')])]),
+      e.stair && fields(e.stair, 'riser_in tread_in treads above_in materials rail')])]),
     (site.hardscape || []).map(h => fields(h, 'id kind polygon points width corner smooth radius edging elevation material materials pavers')),
     site.pool && fields(site.pool, 'id polygon depth coping elevation material materials features'),
     sitePieces(site.fire_pit).map(f => fields(f, 'id shape at radius rotation polygon fuel body top height_in glass entity elevation materials')),
@@ -304,6 +304,10 @@ export function canonicalOutline(points) {
   return [...p.slice(start), ...p.slice(0, start)];
 }
 
+const padStairLifts = (plan, pad) => (pad.edges || [])
+  .map((e, edge) => e?.edge === 'sharp' && e.stair ? [edge, stairTopLift(plan, pad, edge).inches] : null)
+  .filter(Boolean);
+
 export const YARD_PARTS = ['terrain', 'plants', 'fences', 'hardscape', 'pool', 'fire_pits', 'retaining_walls', 'furniture', 'grass'];
 
 export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan) } = {}) {
@@ -348,8 +352,10 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // body/top/height_in/glass/entity/elevation/materials; resolved finishes.
     fire_pits: key(tier, grade, own[4], finishes(['fire_pit'])),
     // retaining_walls: tier; ordered grade; wall/cap/stair/rail dimensions,
-    // styles and material slots; resolved pad-edge finishes.
-    retaining_walls: key(tier, own[1], finishes(['terraces'])),
+    // styles and material slots; resolved stair top lifts (manual or Auto from
+    // touching hardscape); resolved pad-edge finishes.
+    retaining_walls: key(tier, own[1], (site.terraces || []).flatMap((pad, index) =>
+      padStairLifts(plan, pad).map(([edge, inches]) => [pad.id || String(index), edge, inches])), finishes(['terraces'])),
     // furniture: tier/viewing; ground grade; furniture objectFields and imported
     // planting objectFields; resolved asset or kit.furniture[kind], model metadata/
     // LODs; building position/rotation/base/foundation mode+offset, canonical
@@ -540,7 +546,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         if (padParts) {
           const keyPlan = { ...plan, site: { terraces: [pad] } };
           const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, p.edges?.map(e => e.edge)]);
-          padKeys[id] = JSON.stringify([tier, grade, yardSiteInputs(keyPlan.site)[1], yardMaterialInputs(keyPlan, kit)]);
+          padKeys[id] = JSON.stringify([tier, grade, yardSiteInputs(keyPlan.site)[1], padStairLifts(plan, pad), yardMaterialInputs(keyPlan, kit)]);
           if (previous?.userData.padEdgeKeys?.[id] === padKeys[id]) {
             reused.set('pad:' + id, previous.children.filter(o => o.userData.padEdgeId === id));
             continue;
@@ -586,7 +592,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             // Swept pieces retain user-drawn crossings without even/odd cancellation.
             const base = mat(role, h.materials?.surface);
             for (const poly of pathSurfacePolygons(h)) {
-              const geo = surface(poly, h.elevation || 0, .3 + (h.elevation || 0), spasIn(poly));
+              const geo = surface(poly, h.elevation || 0, HARDSCAPE_SLAB_TOP_FT + (h.elevation || 0), spasIn(poly));
               surfaceMesh(group, geo, groundMat(base, geo), seedOf(h), owner, yardRef(role,h.materials?.surface), 'surface');
             }
           }
@@ -604,7 +610,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           continue;
         }
         const holes = [...(pool && pool.every(p => inside(p, h.polygon)) ? [pool] : []), ...spasIn(h.polygon)];
-        const geo = surface(h.polygon, h.elevation || 0, .3 + (h.elevation || 0), holes);
+        const geo = surface(h.polygon, h.elevation || 0, HARDSCAPE_SLAB_TOP_FT + (h.elevation || 0), holes);
         surfaceMesh(group, geo, groundMat(mat(role, h.materials?.surface), geo), seedOf(h), owner, yardRef(role,h.materials?.surface), 'surface');
       }
       stopHardscape();

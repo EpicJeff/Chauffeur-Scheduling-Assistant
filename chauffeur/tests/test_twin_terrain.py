@@ -22,6 +22,22 @@ def run():
     pad = {'polygon': [[500, 500], [520, 500], [520, 520], [500, 520]], 'height': -4}
     p = copy.deepcopy(pad); assert twin_terrain.pad_error(p) is None
     assert p['blend'] == 6 and p['edges'] == [{'edge': 'slope'}] * 4
+    stair_pad = lambda stair: {**copy.deepcopy(pad), 'edges': [{'edge': 'sharp', 'stair': stair}] + [{'edge': 'slope'}] * 3}
+    auto_stair = stair_pad({'riser_in': 7, 'tread_in': 11})
+    assert twin_terrain.pad_error(auto_stair) is None
+    assert 'above_in' not in auto_stair['edges'][0]['stair'], 'absent above_in must stay absent (Auto)'
+    for valid_above in (0, 36):
+        sp = stair_pad({'riser_in': 7, 'tread_in': 11, 'above_in': valid_above})
+        assert twin_terrain.pad_error(sp) is None, valid_above
+        assert sp['edges'][0]['stair']['above_in'] == valid_above
+    for bad_above in (-1, 37, 'x', None, True):
+        sp = stair_pad({'riser_in': 7, 'tread_in': 11, 'above_in': bad_above})
+        assert twin_terrain.pad_error(sp), bad_above
+        try:
+            ops.apply(model, {'op': 'add_pad', **sp})
+            raise AssertionError(f'invalid stair above_in accepted: {bad_above!r}')
+        except ops.Refused:
+            pass
     for change in ({'height': 51}, {'height': float('nan')}, {'blend': -1}, {'blend': 51},
                    {'polygon': [[0, 0], [8, 8], [0, 8], [8, 0]]},
                    {'polygon': [[0, 0], [1, 0], [2, 0]]}, {'edges': [{'edge': 'wall'}] * 4}):

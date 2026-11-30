@@ -7922,8 +7922,8 @@ class HouseDesignTool(BaseModel):
         "Site materials:{part:slot}:fence boards,posts,rails;fire_pit body,top;hardscape surface,edging;beds fill;pool coping,interior;edges strip;pad wall.materials.face. "
         "Pit fields: fuel wood|gas,body stone|brick|concrete,top none|granite|concrete,height_in 6..30,glass amber|blue|clear (gas),entity. "
         "Polygon yard items move with by:[dx,dy]. Adding site items is limited to plants/furniture. "
-        "add_pad (polygon in lot feet, height -50..50, blend 0..50 default 6, edges:[{edge:slope|sharp, wall?}] one per polygon edge); "
-        "a sharp edge may hold wall:{material:stone|block|concrete|brick|timber, thickness_in:4..24=8, above_in:0..36=0}; slope drops it. "
+        "add_pad (polygon in lot feet, height -50..50, blend 0..50 default 6, edges:[{edge:slope|sharp, wall?, stair?}] one per polygon edge); "
+        "a sharp edge may hold wall:{material:stone|block|concrete|brick|timber, thickness_in:4..24=8, above_in:0..36=0} or stair:{riser_in:4..8=7, tread_in:9..24=11, treads?, above_in?:0..36 (omit = Auto, meets touching patio)}; slope drops it. "
         "update_pad (id, polygon?, height?, blend?, edges?); delete_pad (id). Later pads win overlaps; maximum 40. "
         "set_foundation (building, foundation:{mode:auto|fixed,offset_ft:0,thickness_ft:1}); auto follows the highest ground plus offset, fixed keeps base. "
         "set_porch_foundation (building,id:porch,foundation:{type:posts|enclosed|solid,lip_in:0..4=1,post_in:4..16=6,post_shape:square|round,spacing_ft:4..12=8,materials:{posts?,skirt?,solid?}}); slots:null|{id,color?} Library/kit; skirt defaults to lattice material; default posts."))
