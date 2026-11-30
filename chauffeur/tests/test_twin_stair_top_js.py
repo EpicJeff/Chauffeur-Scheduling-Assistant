@@ -382,6 +382,79 @@ for (const edging of ['none', 'curb']) {
   near(bounds(treads[0].geometry).max.y, stoneTop);
 }
 
+// 15. Regression: hardscapeBound must contain every paver stone, including:
+//     (a) whole stones wider than the authored path width,
+//     (b) stepping layouts whose width comes from the rotated stone,
+//     (c) sharp mitred bends where stones extend past the pulled-back inner mitre by > 1 diagonal.
+{
+  const pad = makePad(3);
+  const wideWholePath = {
+    id: 'wide-whole-pavers',
+    kind: 'path',
+    points: [[0, 2], [10, 2]],
+    width: 1,
+    elevation: 0,
+    pavers: {
+      layout: 'grid',
+      length_in: 24,
+      width_in: 48,
+      gap_in: 3,
+      rotation: 0,
+      edge: 'whole',
+      joint: 'grass',
+      lay: 'level',
+    },
+  };
+  const wholePlan = makePlan(pad, [wideWholePath]);
+  assert.deepEqual(stairTopLift(wholePlan, pad, 0), { inches: 1, source: 'pavers' });
+
+  const steppingPath = {
+    id: 'wide-stepping-pavers',
+    kind: 'path',
+    points: [[0, 2.2], [10, 2.2]],
+    width: 0.5,
+    elevation: 0,
+    pavers: {
+      layout: 'stepping',
+      length_in: 24,
+      width_in: 48,
+      gap_in: 6,
+      rotation: 30,
+      edge: 'cut',
+      joint: 'grass',
+      lay: 'level',
+    },
+  };
+  const steppingPlan = makePlan(pad, [steppingPath]);
+  assert.deepEqual(stairTopLift(steppingPlan, pad, 0), { inches: 1, source: 'pavers' });
+
+  // Mitred bend: pathSurfacePolygons pulls the inner mitre back to maxX ~15.17 while
+  // paverLayout places stones out to x ~18.66 (> 3.4 ft past surfBox with diag = 1.41 ft).
+  const bendPoly = [[18.66, -20], [18.66, 0], [0, 0], [0, -20]];
+  const bendPad = makePad(3, { riser_in: 7, tread_in: 11, treads: true }, bendPoly);
+  const bendPath = {
+    id: 'mitred-bend-pavers',
+    kind: 'path',
+    points: [[0, 0], [10, -17.320508], [10.1732, -17.2205]],
+    width: 20,
+    corner: 'mitred',
+    smooth: false,
+    elevation: 0,
+    pavers: {
+      layout: 'grid',
+      length_in: 12,
+      width_in: 12,
+      gap_in: 0,
+      rotation: 0,
+      edge: 'cut',
+      joint: 'grass',
+      lay: 'level',
+    },
+  };
+  const bendPlan = makePlan(bendPad, [bendPath]);
+  assert.deepEqual(stairTopLift(bendPlan, bendPad, 0), { inches: 1, source: 'pavers' });
+}
+
 console.log('Passed: stairTopLift, Auto patio/path/pavers/flush, manual override, railing lift, regression, AABB bailout, level pavers on slope and retaining_walls bake key');
 """
 

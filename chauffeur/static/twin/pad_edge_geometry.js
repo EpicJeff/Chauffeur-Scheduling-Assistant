@@ -3,7 +3,7 @@ import { boxGeometry } from './twin_generator.js';
 import { edgeDistance, groundAt, inPolygon, segmentIntersection } from './twin_ground.js';
 import { retainingWallGeometry } from './twin_retaining_wall.js';
 import { buildRailing } from './fence_geometry.js';
-import { pathSurfacePolygons } from './path_shapes.js';
+import { pathCentreline, pathSurfacePolygons } from './path_shapes.js';
 import { paverSettings } from './paver_layout.js';
 import { yardPaverLayout } from './paver_path.js';
 import { PAVER_TOP_FT } from './paver_geometry.js';
@@ -52,6 +52,12 @@ function boxesOverlap(a, b) {
   return a[0] <= b[2] + EPS && a[2] >= b[0] - EPS && a[1] <= b[3] + EPS && a[3] >= b[1] - EPS;
 }
 
+function mergeBoxes(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
+}
+
 function hardscapeBound(h) {
   if (hardscapeBounds.has(h)) {
     _stairTopLiftStats.boundHits++;
@@ -59,7 +65,18 @@ function hardscapeBound(h) {
   }
   _stairTopLiftStats.boundMisses++;
   const polys = h.kind === 'path' ? pathSurfacePolygons(h) : (h.polygon?.length >= 3 ? [h.polygon] : []);
-  const box = polygonsBounds(polys, STAIR_TOUCH_FT);
+  let box = polygonsBounds(polys, STAIR_TOUCH_FT);
+  const pavers = h.kind === 'path' ? paverSettings(h) : null;
+  if (pavers && box) {
+    // Every stone vertex in paverLayout lies at q + ds*T + t*N for a centreline point q,
+    // |ds| <= diag / 2 and |t| <= max(width / 2, diag / 2) + 1e-8 (across bends, stepping,
+    // oversized whole stones and any rotation). Union with the surface bound so both
+    // lay:'level' stones and lay:'ground' / cap-fallback surfaces stay contained.
+    const diag = Math.hypot(pavers.length_in || 0, pavers.width_in || 0) / 12;
+    const half = Math.max(0, (h.width ?? 3) / 2, diag / 2);
+    const stoneReach = Math.hypot(diag / 2, half) + 1e-6;
+    box = mergeBoxes(box, polygonsBounds([pathCentreline(h)], stoneReach + STAIR_TOUCH_FT));
+  }
   hardscapeBounds.set(h, box);
   return box;
 }
