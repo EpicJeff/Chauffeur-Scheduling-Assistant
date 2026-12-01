@@ -139,6 +139,119 @@ def scenario_move_material():
     check(ss.move_material('missing', target['id']) is None, 'missing move')
 
 
+def scenario_move_digested_material_and_card_order():
+    _reset()
+    ua, ub, elsewhere = _unit(), _unit(), _unit()
+    ma, ma2, mb = _scan(ua), _scan(ua), _scan(ub)
+    ma = ss.update_material(ma['id'], {'digested_hash': ma['text_hash']})
+    ss.add_section(ua['id'], 'Only A', [], [ma['id']], TODAY)
+    shared = ss.add_section(ua['id'], 'Shared', [], [ma['id'], ma2['id']], TODAY)
+    ss.add_section(elsewhere['id'], 'Cross reference', [], [ma['id']], TODAY)
+    target_section = ss.add_section(ub['id'], 'Only B', [], [mb['id']], TODAY)
+    a_cards = [ss.add_card(ua['id'], ma['id'], front, ANSWER, TODAY)
+               for front in ('A1', 'A2')]
+    b_cards = [ss.add_card(ub['id'], mb['id'], front, ANSWER, TODAY)
+               for front in ('B1', 'B2', 'B3')]
+    snapshot = [table.all() for table in _tables()]
+    with mock.patch.object(deletion, 'check', side_effect=AssertionError('same-unit write')):
+        check(ss.move_material(ma['id'], ua['id']) == ma, 'same-unit move returns unchanged')
+    check([table.all() for table in _tables()] == snapshot, 'same-unit move writes nothing')
+    moved = ss.move_material(ma['id'], ub['id'])
+    check(moved['digested_hash'] is None and moved['text_hash'] == ma['text_hash'],
+          'move clears digest for target update')
+    check(ss.list_sections(ua['id']) == [dict(shared, material_ids=[ma2['id']])]
+          and ss.list_sections(elsewhere['id']) == []
+          and ss.list_sections(ub['id']) == [target_section],
+          'all section references cleaned, empty sections deleted, none moved')
+    check([(c['front'], c['seq']) for c in ss.list_cards(ub['id'])]
+          == [('B1', 1), ('B2', 2), ('B3', 3), ('A1', 4), ('A2', 5)],
+          'moved cards append in relative order')
+    check(ss.list_cards(ua['id']) == []
+          and ss.list_cards(ub['id'])[:3] == b_cards
+          and [c['id'] for c in ss.list_cards(ub['id'])[3:]] == [c['id'] for c in a_cards],
+          'existing target cards unchanged and moved identities kept')
+
+
+def scenario_canvas_rejects_missing_id_and_preserves_scans():
+    _reset()
+    u = _unit('m1')
+    scan = ss.add_scan_material(u['id'], 'm1', 'My Scan', 'scan text', TODAY)
+    for item_id in (None, ''):
+        snapshot = [table.all() for table in _tables()]
+        try:
+            ss.upsert_canvas_material(u['id'], 'm1', item_id, type='SubHeader',
+                                      title='Header', position=0, text='', canvas_updated=None,
+                                      readable=False, today=TODAY)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('missing Canvas id must fail')
+        check([table.all() for table in _tables()] == snapshot, 'invalid Canvas id writes nothing')
+    # Even a scan carrying a matching external id must never be selected by the upsert.
+    with storage.db_lock:
+        storage.study_materials_table.update({'canvas_item_id': 42},
+                                            ss.Query().id == scan['id'])
+    scan = ss.get_material(scan['id'])
+    canvas, changed = _canvas(u)
+    check(changed and canvas['id'] != scan['id'] and ss.get_material(scan['id']) == scan,
+          'Canvas lookup excludes scans with matching ids')
+    updated, changed = _canvas(u, text='Updated')
+    check(changed and updated['id'] == canvas['id'] and ss.get_material(scan['id']) == scan,
+          'Canvas update selects only Canvas row')
+
+
+def scenario_update_unit_name_validation():
+    _reset()
+    u = _unit()
+    fields = {'name': ' ' + 'a' * 200}
+    updated = ss.update_unit(u['id'], fields)
+    check(updated['name'] == 'a' * 120 and fields['name'] == ' ' + 'a' * 200,
+          'updated name stripped and bounded without mutating input')
+    for name in ('   ', '', None, 123):
+        try:
+            ss.update_unit(u['id'], {'name': name, 'status_line': 'Must not write'})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('blank or non-string unit name must fail')
+        check(ss.get_unit(u['id']) == updated, 'invalid name writes nothing')
+
+
+def scenario_nonstring_card_front():
+    _reset()
+    u = _unit()
+    m = _scan(u)
+    snapshot = [table.all() for table in _tables()]
+    for front in (None, 123):
+        check(ss.add_card(u['id'], m['id'], front, {'kind': 'term', 'correct': 'cell'}) is None,
+              'non-string card front dropped')
+        check([table.all() for table in _tables()] == snapshot, 'invalid front writes nothing')
+
+
+def scenario_attempt_timezones():
+    _reset()
+    aware = dt.datetime(2026, 12, 1, 15, 0, 0, tzinfo=dt.timezone.utc)
+    local = aware.astimezone().replace(tzinfo=None)
+    a1 = ss.add_attempt('m1', 'test-tz', right=1, total=5, missed=[], pending=[], now=aware)
+    a2 = ss.add_attempt('m1', 'test-tz', right=4, total=5, missed=[], pending=[],
+                        now=dt.datetime(2026, 12, 1, 10, 0, 0))
+    check(a1['taken_at'] == local.isoformat(timespec='seconds')
+          and a2['taken_at'] == '2026-12-01T10:00:00', 'aware datetime stored as naive local')
+    check(isinstance(dt.datetime.fromisoformat(a1['taken_at'])
+                     - dt.datetime.fromisoformat(a2['taken_at']), dt.timedelta),
+          'aware and naive inputs produce comparable timestamps')
+    if local == dt.datetime(2026, 12, 1, 10, 0, 0):
+        check(ss.last_attempt('m1', 'test-tz') == a2, 'later insert wins same local second')
+    for value in (aware, '2026-12-01T15:00:00Z', '2026-12-01T20:30:00+05:30',
+                  '2026-12-01T15:00:00.999999+00:00'):
+        a = ss.add_attempt('m1', 'string-tz', right=1, total=5, missed=[], pending=[], now=value)
+        b = ss.add_attempt('m1', 'string-tz', right=4, total=5, missed=[], pending=[], now=local)
+        check(a['taken_at'] == b['taken_at'] == local.isoformat(timespec='seconds')
+              and dt.datetime.fromisoformat(a['taken_at']).tzinfo is None,
+              'datetime and ISO offsets normalized to naive local seconds')
+        check(ss.last_attempt('m1', 'string-tz') == b, 'normalized timestamp insertion tie')
+
+
 def scenario_delete_material():
     _reset()
     u = _unit()
@@ -353,6 +466,10 @@ SCENARIOS = [scenario_units, scenario_canvas_upsert_and_material_edits, scenario
              scenario_move_material, scenario_delete_material, scenario_delete_unit_keeps_history,
              scenario_sections_and_cards, scenario_reviews, scenario_latest_test, scenario_attempts,
              scenario_test_units, scenario_delete_member, scenario_defaults_and_write_fences]
+SCENARIOS += [scenario_move_digested_material_and_card_order,
+              scenario_canvas_rejects_missing_id_and_preserves_scans,
+              scenario_update_unit_name_validation, scenario_nonstring_card_front,
+              scenario_attempt_timezones]
 
 
 if __name__ == '__main__':

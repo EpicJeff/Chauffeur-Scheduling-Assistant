@@ -102,6 +102,12 @@ def find_canvas_unit(member_id, canvas_course_id, canvas_module_id):
 
 
 def update_unit(unit_id, fields):
+    if 'name' in fields:
+        name = fields['name']
+        name = name.strip()[:120] if isinstance(name, str) else ''
+        if not name:
+            raise ValueError('A unit needs a name.')
+        fields = dict(fields, name=name)
     with storage.db_lock:
         return _update(storage.study_units_table, Query().id == unit_id, fields,
                        {'name', 'position', 'auto_line', 'hand_line', 'last_read', 'status_line'})
@@ -129,8 +135,11 @@ def delete_unit(unit_id):
 
 def upsert_canvas_material(unit_id, member_id, canvas_item_id, *, type, title,
                            position, text, canvas_updated, readable, today=None):
+    if canvas_item_id is None or canvas_item_id == '':
+        raise ValueError('A Canvas material needs an item id.')
     with storage.db_lock:
-        condition = (Query().unit_id == unit_id) & (Query().canvas_item_id == canvas_item_id)
+        condition = ((Query().unit_id == unit_id) & (Query().canvas_item_id == canvas_item_id)
+                     & (Query().source == 'canvas'))
         row = _first(storage.study_materials_table, condition)
         fields = {'unit_id': unit_id, 'member_id': member_id, 'canvas_item_id': canvas_item_id,
                   'source': 'canvas', 'type': type, 'title': title, 'position': position,
@@ -179,14 +188,33 @@ def update_material(material_id, fields):
 
 def move_material(material_id, unit_id):
     with storage.db_lock:
-        if get_material(material_id) is None:
+        current = get_material(material_id)
+        if current is None:
             return None
-        fields = {'unit_id': unit_id,
+        if current['unit_id'] == unit_id:
+            return current
+        fields = {'unit_id': unit_id, 'digested_hash': None,
                   'position': _next(storage.study_materials_table, 'position', Query().unit_id == unit_id)}
         row = _update(storage.study_materials_table, Query().id == material_id, fields, fields.keys())
-        deletion.check()
-        storage.study_cards_table.update({'unit_id': unit_id}, Query().material_id == material_id)
+        cards = sorted(_rows(storage.study_cards_table, Query().material_id == material_id),
+                       key=lambda card: card['seq'])
+        next_seq = _next(storage.study_cards_table, 'seq', Query().unit_id == unit_id)
+        for i, card in enumerate(cards):
+            _update(storage.study_cards_table, Query().id == card['id'],
+                    {'unit_id': unit_id, 'seq': next_seq + i}, {'unit_id', 'seq'})
+        _drop_material_from_sections(material_id)
         return row
+
+
+def _drop_material_from_sections(material_id):
+    """Remove references and empty sections; caller holds storage.db_lock."""
+    for section in _rows(storage.study_sections_table, Query().material_ids.any([material_id])):
+        remaining = [mid for mid in section['material_ids'] if mid != material_id]
+        if remaining:
+            _update(storage.study_sections_table, Query().id == section['id'],
+                    {'material_ids': remaining}, {'material_ids'})
+        else:
+            _remove(storage.study_sections_table, Query().id == section['id'])
 
 
 def delete_material(material_id):
@@ -194,13 +222,7 @@ def delete_material(material_id):
         if get_material(material_id) is None:
             return False
         _delete_cards(Query().material_id == material_id)
-        for section in _rows(storage.study_sections_table, Query().material_ids.any([material_id])):
-            remaining = [mid for mid in section['material_ids'] if mid != material_id]
-            if remaining:
-                _update(storage.study_sections_table, Query().id == section['id'],
-                        {'material_ids': remaining}, {'material_ids'})
-            else:
-                _remove(storage.study_sections_table, Query().id == section['id'])
+        _drop_material_from_sections(material_id)
         _remove(storage.study_materials_table, Query().id == material_id)
         return True
 
@@ -228,7 +250,7 @@ def update_section(section_id, fields):
 
 def add_card(unit_id, material_id, front, answer, today=None):
     answer = study_check.sanitize_answer(answer)
-    front = front.strip()[:study_check.MAX_TEXT]
+    front = front.strip()[:study_check.MAX_TEXT] if isinstance(front, str) else ''
     if answer is None or not front:
         return None
     with storage.db_lock:
@@ -305,7 +327,7 @@ def add_attempt(member_id, test_id, *, right, total, missed, pending, now=None):
     elif isinstance(now, str):
         now = dt.datetime.fromisoformat(now)
     if now.tzinfo is not None:
-        now = now.astimezone()
+        now = now.astimezone().replace(tzinfo=None)
     with storage.db_lock:
         return _insert(storage.study_attempts_table, {
             'id': uuid.uuid4().hex, 'member_id': member_id, 'test_id': test_id,
