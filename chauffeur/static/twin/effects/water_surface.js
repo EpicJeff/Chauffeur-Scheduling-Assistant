@@ -1,20 +1,116 @@
 import * as THREE from 'three';
+import { siteLook, resolvedLook, waterGustGain } from '../yard_look.js';
 
 export const CHOP_WAVE_STRENGTH_GAIN = 2.2;
 export const CHOP_WAVE_SPEED_GAIN = .65;
 export const CHOP_SHIMMER_GAIN = .35;
+export const WATER_GUST_EASE_SECONDS = 1.5;
 // How fast the mirror share falls from grazing to straight down. Schlick's 5
 // leaves a sunlit pool at a standing eye height mirroring about 4 percent,
 // which the lit floor drowns; 3 keeps 2 percent straight down and grazing
 // whole, and mirrors about three times as much in between.
 export const WATER_MIRROR_POWER = 3;
 
+const waterWaveStates = new WeakMap();
+const waterBaseTints = new WeakMap();
+const scratchWaterTint = new THREE.Color();
+
+export function attachWaterLookUniforms(uniforms) {
+  const waveState = { gust: 1, flowX: 0, flowZ: 0 };
+  const waveLook = new THREE.Vector4(1, 1, 0, 0);
+  uniforms.waterLookA = { value: new THREE.Vector4(1, 0, 1, 1) };
+  uniforms.waterLookB = { value: new THREE.Vector4(1, 1, 0, 0) };
+  // Uploaded to the GPU as one vec4: (effective wave gain with gust, wave size
+  // gain, integrated flow offset x, integrated flow offset z). waterLookB keeps
+  // the raw authored/preview look so gusts and flow never overwrite it.
+  uniforms.waterLookWave = {
+    get value() {
+      const b = uniforms.waterLookB.value;
+      return waveLook.set(b.x * waveState.gust, b.y, waveState.flowX, waveState.flowZ);
+    },
+  };
+  waterWaveStates.set(uniforms, waveState);
+  return waveState;
+}
+
+export function updateWaterLook(rows, look, weather, seconds, tier, state = null) {
+  const resolved = resolvedLook('water', look);
+  const windMs = weather
+    ? (Number.isFinite(weather.windMps) ? weather.windMps
+      : Number.isFinite(weather.wind_speed) ? weather.wind_speed : 0)
+    : 0;
+  const targetGust = waterGustGain(resolved, windMs);
+  const clockState = state || { clock: null, gust: 1 };
+  const now = Number.isFinite(seconds) ? Math.max(clockState.clock ?? seconds, seconds) : (clockState.clock ?? 0);
+  const dt = clockState.clock == null ? 0 : now - clockState.clock;
+  clockState.clock = now;
+  if (tier === 'low') {
+    clockState.gust = targetGust;
+  } else {
+    const decay = Math.exp(-dt / WATER_GUST_EASE_SECONDS);
+    clockState.gust = targetGust + (clockState.gust - targetGust) * decay;
+  }
+  const seen = new Set();
+  for (const row of rows) {
+    const uniforms = row?.uniforms || row;
+    if (!uniforms || seen.has(uniforms)) continue;
+    seen.add(uniforms);
+    const ws = waterWaveStates.get(uniforms);
+    if (!ws) continue;
+    ws.gust = clockState.gust;
+    if (tier === 'low') {
+      ws.flowX = 0;
+      ws.flowZ = 0;
+    } else if (dt > 0) {
+      const b = uniforms.waterLookB?.value;
+      if (b) {
+        ws.flowX += b.z * dt;
+        ws.flowZ += b.w * dt;
+      }
+    }
+  }
+  return clockState;
+}
+
+export function applyWaterLook(root, plan) {
+  const look = siteLook(plan).water;
+  if (root?.userData?.water?.setLook) {
+    root.userData.water.setLook(look);
+    return look;
+  }
+  const seen = new Set();
+  root?.traverse?.(object => {
+    for (const raw of [object.material].flat()) {
+      const material = raw?.userData?.unlitSource || raw;
+      if (!material || seen.has(material)) continue;
+      seen.add(material);
+      const uw = material.userData?.underwater;
+      if (!uw?.waterTint?.value?.isColor) continue;
+      let base = waterBaseTints.get(uw);
+      if (!base) {
+        base = uw.waterTint.value.clone();
+        waterBaseTints.set(uw, base);
+      }
+      if (look.color) {
+        scratchWaterTint.set(look.color);
+        uw.waterTint.value.copy(scratchWaterTint);
+      } else {
+        uw.waterTint.value.copy(base);
+      }
+    }
+  });
+  return look;
+}
+
 // World positions are metres in the mounted scene; plan geometry and sources are feet.
 export const WATER_VERTEX = `varying vec3 vWaterWorld;
 `;
 export const WATER_POSITION = `vWaterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;`;
 export const WAVE_GLSL = `
+#ifndef WATER_PACKED_MOTION_TIME
 uniform float waterTime;
+#endif
+uniform vec4 waterLookWave;
 // Nine wave trains in plan feet: a swell, a chop and a fine ripple, each sent
 // three ways about 120 degrees apart, so crests cross and collide instead of
 // marching one way. A negative speed carries a train along its own k. Each one
@@ -25,20 +121,24 @@ vec2 waterTrain(vec2 p, vec2 k, float speed, float slope, float time) {
   return normalize(k) * cos(phase) * slope * (1.0 - smoothstep(.6, 2.6, fwidth(phase)));
 }
 vec2 waterSlope(vec2 p, vec3 motion) {
-  float time = waterTime + motion.y;
-  vec2 warp = vec2(sin(p.y * .31 + time * .21), cos(p.x * .27 - time * .17)) * 1.4;
-  vec2 a = p + warp, b = p - warp * .7, c = p + warp.yx * .5;
+  float waveSize = max(.2, waterLookWave.y);
+  // Deep-water dispersion: scaling wavelength by s scales phase speed by sqrt(s),
+  // so angular frequency scales by 1/sqrt(s) when p is divided by s.
+  vec2 sp = (p - waterLookWave.zw) / waveSize;
+  float time = (waterTime + motion.y) * inversesqrt(waveSize);
+  vec2 warp = vec2(sin(sp.y * .31 + time * .21), cos(sp.x * .27 - time * .17)) * 1.4;
+  vec2 a = sp + warp, b = sp - warp * .7, c = sp + warp.yx * .5;
   vec2 swell = waterTrain(a, vec2(.658, .239), -1.05, .008, time)
     + waterTrain(b, vec2(-.628, .527), -1.13, .008, time)
     + waterTrain(c, vec2(-.106, -.601), -.98, .008, time);
   vec2 chop = waterTrain(b, vec2(.492, 1.835), -1.72, .009, time)
     + waterTrain(c, vec2(-2.125, -.569), -1.85, .009, time)
     + waterTrain(a, vec2(1.202, -1.202), -1.63, .009, time);
-  vec2 fine = waterTrain(p + warp * .5, vec2(3.253, 3.253), -2.68, .006, time)
-    + waterTrain(p - warp * .4, vec2(-5.119, 1.372), -2.88, .006, time)
-    + waterTrain(p + warp.yx * .3, vec2(1.061, -3.96), -2.53, .006, time);
+  vec2 fine = waterTrain(sp + warp * .5, vec2(3.253, 3.253), -2.68, .006, time)
+    + waterTrain(sp - warp * .4, vec2(-5.119, 1.372), -2.88, .006, time)
+    + waterTrain(sp + warp.yx * .3, vec2(1.061, -3.96), -2.53, .006, time);
   float stir = motion.x * ${CHOP_WAVE_STRENGTH_GAIN.toFixed(2)};
-  return swell * (1.0 + stir * .6) + chop * (1.0 + stir) + fine * (1.0 + stir * 1.5);
+  return (swell * (1.0 + stir * .6) + chop * (1.0 + stir) + fine * (1.0 + stir * 1.5)) * max(0.0, waterLookWave.x);
 }
 `;
 export const FIELD_GLSL = `
@@ -123,6 +223,16 @@ export function surfaceMaterial(source, body = null, {tier = 'medium', simulatio
   const material = source.clone(), before = source.onBeforeCompile, key = source.customProgramCacheKey();
   const sourced = !!body?.sources?.length;
   const uniforms = {waterTime: {value: 0}, waterMotion:{value:new THREE.Vector3()}, waterBaseOpacity:{value:Math.max(.0001, source.opacity)}};
+  attachWaterLookUniforms(uniforms);
+  // Pack waterMotion (vec3) + waterTime (float) into one vec4 on the GPU so
+  // adding waterLookWave keeps the heaviest pool program at 224/224 vectors.
+  const motionTime = new THREE.Vector4();
+  uniforms.waterMotionTime = {
+    get value() {
+      const m = uniforms.waterMotion.value;
+      return motionTime.set(m.x, m.y, m.z, uniforms.waterTime.value);
+    },
+  };
   if (sourced) Object.assign(uniforms, {
     rippleTime: {value: 0}, rippleLines: {value: Array.from({length:8}, () => new THREE.Vector4())},
     rippleStrength: {value: Array(8).fill(0)},
@@ -145,7 +255,7 @@ export function surfaceMaterial(source, body = null, {tier = 'medium', simulatio
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = WATER_VERTEX + shader.vertexShader;
     waterReplace(shader, 'vertexShader', '#include <project_vertex>', WATER_POSITION + '\n#include <project_vertex>');
-    shader.fragmentShader = '#define WEATHER_SURFACE_POOL\n' + WATER_VERTEX + WAVE_GLSL + (sourced ? '' : 'uniform float waterBaseOpacity;\n') + 'uniform vec3 waterMotion;\n' + (sourced ? RIPPLE_GLSL : '') + (simulation ? FIELD_GLSL : '') + shader.fragmentShader;
+    shader.fragmentShader = '#define WEATHER_SURFACE_POOL\n#define WATER_PACKED_MOTION_TIME\nuniform vec4 waterMotionTime;\n#define waterMotion waterMotionTime.xyz\n#define waterTime waterMotionTime.w\n' + WATER_VERTEX + WAVE_GLSL + (sourced ? '' : 'uniform float waterBaseOpacity;\n') + (sourced ? RIPPLE_GLSL : '') + (simulation ? FIELD_GLSL : '') + shader.fragmentShader;
     waterReplace(shader, 'fragmentShader', '#include <color_fragment>', `#include <color_fragment>
 vec2 waterPoint = vec2(vWaterWorld.x, -vWaterWorld.z) / .3048;
 vec2 rippleSlope = waterSlope(waterPoint, waterMotion);
@@ -186,10 +296,10 @@ vec3 waterMirror = reflectedLight.indirectSpecular;
 #endif
 vec3 waterLight = (waterMirror + reflectedLight.directSpecular + totalDiffuse * waterFoam) * waterFade;
 gl_FragColor = vec4(waterLight / waterCover, waterCover);`);
-    if (!unlit) waterReplace(shader, 'fragmentShader', '#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor, .08, .12) / (1.0 + waterMotion.x * ${CHOP_SHIMMER_GAIN.toFixed(2)});`);
+    if (!unlit) waterReplace(shader, 'fragmentShader', '#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor, .08, .12) / (1.0 + waterMotionTime.x * ${CHOP_SHIMMER_GAIN.toFixed(2)});`);
   };
   material.onBeforeCompile = (shader, renderer) => compile(shader, renderer);
-  material.customProgramCacheKey = () => key + '|water-surface-5' + (sourced ? '|water-ripples-3' : '') + (simulation ? '|water-field-1' : '');
+  material.customProgramCacheKey = () => key + '|water-surface-6' + (sourced ? '|water-ripples-3' : '') + (simulation ? '|water-field-1' : '');
   Object.defineProperty(material.userData, 'waterUnlit', {value:{
     hook:(shader, renderer) => compile(shader, renderer, true), key:() => material.customProgramCacheKey() + '|matcap',
   }});

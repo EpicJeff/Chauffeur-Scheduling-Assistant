@@ -79,7 +79,7 @@ import { buildFence } from './fence_geometry.js';
 import { buildPadEdge, stairTopLift, HARDSCAPE_SLAB_TOP_FT } from './pad_edge_geometry.js';
 import { buildPoolFeatures, cutSurface, offsetOutline, outlineNormal, waterlineMaterial, WATERLINE_BELOW } from './pool_features.js';
 import { waterBodies, rippleSources, updateRipples, updateChop } from './effects/water_ripples.js';
-import { surfaceMaterial } from './effects/water_surface.js';
+import { surfaceMaterial, updateWaterLook } from './effects/water_surface.js';
 import { underwaterMaterial } from './effects/underwater.js';
 import { createWaterSimulation } from './effects/water_sim.js';
 import { buildGrass, grassCovers, grassLawn } from './yard_grass.js';
@@ -985,10 +985,24 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           tint:tints.get(body.id) || tints.get(poolBody.id)});
       });
       if (surfaces.length) {
+        let waterLook = resolvedLook('water', site.look?.water);
+        let lookColor = waterLook.color ? new THREE.Color(waterLook.color) : null;
+        const lookState = { clock: null, gust: 1 };
+        const applyTint = () => {
+          for (const row of submerged) {
+            if (row.uniforms.waterTint && row.tint) row.uniforms.waterTint.value.copy(lookColor || row.tint);
+          }
+        };
         const water = {rows, surfaces, submerged, simulations,
-          update(fixtures, seconds, {renderer, camera, sun = 3, sunDirection} = {}) {
+          setLook(nextLook) {
+            waterLook = resolvedLook('water', nextLook);
+            lookColor = waterLook.color ? new THREE.Color(waterLook.color) : null;
+            applyTint();
+          },
+          update(fixtures, seconds, {renderer, camera, sun = 3, sunDirection, weather} = {}) {
             updateRipples(rows, fixtures, seconds, tier);
             updateChop(rows, fixtures, seconds, tier);
+            updateWaterLook([...surfaces, ...submerged], waterLook, weather, seconds, tier, lookState);
             for (const {material, uniforms} of surfaces) {
               // A live Library edit can restore the slot's opaque parameters.
               // The water interface always retains its Fresnel alpha contract.
@@ -1001,11 +1015,12 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
               row.uniforms.waterTime.value = tier === 'low' ? 0 : seconds;
               if (row.uniforms.waterSun) row.uniforms.waterSun.value = sun;
               if (row.uniforms.waterSunDirection && sunDirection) row.uniforms.waterSunDirection.value.copy(sunDirection);
-              if (row.uniforms.waterTint && row.tint) row.uniforms.waterTint.value.copy(row.tint);
+              if (row.uniforms.waterTint && row.tint) row.uniforms.waterTint.value.copy(lookColor || row.tint);
             }
             for (const row of rows) row.simulation?.update(renderer, seconds, row.uniforms, {camera, mesh:row.mesh});
           },
         };
+        applyTint();
         Object.defineProperty(root.userData, 'water', {value:water});
         if (rows.length) Object.defineProperty(root.userData, 'ripples', {value:water});
       }
