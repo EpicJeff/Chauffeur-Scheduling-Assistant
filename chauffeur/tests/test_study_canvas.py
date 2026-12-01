@@ -459,6 +459,7 @@ def scenario_malformed_listing_regressions():
     _reset()
     bad_modules = [dict(id=99, name=None, position=1, items=[]), None, 'bad',
                    dict(name='Missing id', items=[]), dict(id=None, name='Null id'),
+                   dict(id='', name='Empty id', items=[]),
                    dict(id=98, name='   '), dict(id=97, name=42)]
     bad_items = [None, 'bad', dict(id=50, type='SubHeader', title='Bad details', content_details='bad'),
                  dict(type='SubHeader', title='No ID', position=1),
@@ -567,6 +568,9 @@ def scenario_streamed_download_regression():
              sc.MAX_FILE_BYTES // 65536 + 1, ''),
             ({'Content-Length': '1'}, [b'x' * 65536] * (sc.MAX_FILE_BYTES // 65536) + [b'x', b'never read'],
              sc.MAX_FILE_BYTES // 65536 + 1, ''),
+            ({'Content-Length': 'invalid'}, [b'x' * 65536] * (sc.MAX_FILE_BYTES // 65536) + [b'x', b'never read'],
+             sc.MAX_FILE_BYTES // 65536 + 1, ''),
+            ({'Content-Length': 'invalid'}, [b'hello'], 1, 'hello'),
             ({}, [b'hello'], 1, 'hello')]:
         _reset()
         modules = [dict(id=10, name='Unit 1', items=[_item(5, 'File', content_id=105)])]
@@ -593,7 +597,7 @@ def scenario_streamed_download_regression():
 
 
 def scenario_null_description_and_missing_ids_regressions():
-    for description in [None, '', 42]:
+    for description in [None, '', ' \t\n ', 42]:
         _reset()
         module = dict(id=10, name='Unit 1', items=[_item(3, 'Discussion', content_id=103,
                        content_details={'description': description})])

@@ -159,7 +159,7 @@ def _item_text(base, token, course_id, item, details):
         return '', size
     content_id = quote(str(item.get('content_id')), safe='')
     if kind in ('Assignment', 'Discussion', 'Quiz'):
-        if isinstance(details.get('description'), str) and details['description']:
+        if isinstance(details.get('description'), str) and details['description'].strip():
             return html_text(details['description']), size
         endpoint = {'Assignment': 'assignments', 'Discussion': 'discussion_topics', 'Quiz': 'quizzes'}[kind]
         data = _api_get(base, token, f'{root}/courses/{course}/{endpoint}/{content_id}').json()
@@ -173,7 +173,11 @@ def _item_text(base, token, course_id, item, details):
                           allow_redirects=True, stream=True) as response:
             response.raise_for_status()
             length = response.headers.get('Content-Length')
-            if length is not None and int(length) > MAX_FILE_BYTES:
+            try:
+                length = int(length) if length is not None else None
+            except ValueError:
+                length = None
+            if length is not None and length > MAX_FILE_BYTES:
                 return '', size
             content = bytearray()
             for chunk in response.iter_content(65536):
@@ -230,7 +234,7 @@ def read_course(feed, course_id, now=None) -> dict:
 
         for module_index, module in enumerate(modules, 1):
             try:
-                if (not isinstance(module, dict) or module.get('id') is None
+                if (not isinstance(module, dict) or module.get('id') in (None, '')
                         or not isinstance(module.get('name'), str) or not module['name'].strip()):
                     continue
                 unit = study_store.find_canvas_unit(member, course_id, module['id'])
