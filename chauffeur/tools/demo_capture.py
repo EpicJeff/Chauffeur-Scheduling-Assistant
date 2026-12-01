@@ -432,7 +432,13 @@ def capture(out, shots, timeout=82):
     out.mkdir(parents=True, exist_ok=True)
     _clear_shots(out, shots)
     try:
-        _capture_staged(out, shots, timeout, worker_environment)
+        # Each staged capture owns a fresh model and process tree. Keep the
+        # edge-focus terrace out of every other shot's yard, in either order.
+        ordinary = [name for name in shots if name != 'twin-pad-edge-focus']
+        if ordinary:
+            _capture_staged(out, ordinary, timeout, worker_environment)
+        if 'twin-pad-edge-focus' in shots:
+            _capture_staged(out, ['twin-pad-edge-focus'], timeout, worker_environment)
     except BaseException:
         _clear_shots(out, shots)
         raise

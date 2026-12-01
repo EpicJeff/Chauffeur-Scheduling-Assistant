@@ -22,6 +22,74 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_pad_edge_capture_uses_separate_worker(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        for shots, expected in (
+            (['twin-overview', 'twin-pad-edge-focus'],
+             [['twin-overview'], ['twin-pad-edge-focus']]),
+            (['twin-pad-edge-focus', 'twin-editor', 'twin-overview'],
+             [['twin-editor', 'twin-overview'], ['twin-pad-edge-focus']]),
+            (['twin-pad-edge-focus'], [['twin-pad-edge-focus']]),
+            (['twin-overview'], [['twin-overview']]),
+        ):
+            with self.subTest(shots=shots), tempfile.TemporaryDirectory() as out, \
+                 patch.object(demo, '_capture_staged') as worker:
+                demo.capture(out, shots, timeout=170)
+                self.assertEqual([call.args[1] for call in worker.call_args_list], expected)
+                self.assertTrue(all(call.args[2] == 170 for call in worker.call_args_list))
+
+    def test_pad_edge_worker_failure_clears_all_requested_stills(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            preserved = out / 'unrequested.png'
+            preserved.write_bytes(b'keep')
+            def worker(out, shots, *_args):
+                for name in shots:
+                    (out / (name + '.png')).touch()
+                if shots == ['twin-pad-edge-focus']:
+                    raise RuntimeError('focus worker failed')
+            with patch.object(demo, '_capture_staged', side_effect=worker):
+                with self.assertRaisesRegex(RuntimeError, 'focus worker failed'):
+                    demo.capture(out, ['twin-overview', 'twin-pad-edge-focus'])
+            self.assertEqual(list(out.iterdir()), [preserved])
+            self.assertEqual(preserved.read_bytes(), b'keep')
+
+    def test_pad_edge_seed_only_runs_in_focus_worker(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed, demo_isolation
+        now = demo_seed.demo_morning()
+        for shots in (['twin-overview', 'twin-editor'], ['twin-pad-edge-focus']):
+            with self.subTest(shots=shots), tempfile.TemporaryDirectory() as out:
+                data = dict(members=[{'id': 'demo-parent'}], panel_name='Demo panel', schedule={})
+                harness = types.ModuleType('house_editor_model_harness')
+                harness.STATE = {}
+                harness.serve = Mock(return_value=Mock())
+                storage = Mock()
+                home_board = Mock()
+                services = types.ModuleType('services')
+                services.storage, services.home_board = storage, home_board
+                main = types.ModuleType('main')
+                main.app = Mock()
+                modules = {'house_editor_model_harness': harness, 'main': main,
+                           'services': services, 'services.storage': storage,
+                           'services.home_board': home_board}
+                with patch.dict(sys.modules, modules), \
+                     patch.dict(os.environ, {'CHAUFFEUR_DATA_DIR': out}), \
+                     patch.object(demo_seed, 'seed', return_value=(data, Mock())), \
+                     patch.object(demo_seed, 'seed_pad_edge_focus') as edge_seed, \
+                     patch.object(demo_isolation, 'fixed_clock', return_value=nullcontext()), \
+                     patch.object(demo, '_capture_pages') as pages:
+                    demo._run_worker(out, shots, now, Mock())
+                if 'twin-pad-edge-focus' in shots:
+                    edge_seed.assert_called_once_with()
+                else:
+                    edge_seed.assert_not_called()
+                self.assertEqual(pages.call_args.args[-1], shots)
+                harness.serve.return_value.stop.assert_called_once_with()
+
     def test_pad_edge_seed(self):
         sys.path.insert(0, str(ROOT))
         from tools.demo_seed import seed_pad_edge_focus
