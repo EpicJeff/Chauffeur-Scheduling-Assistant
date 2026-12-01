@@ -1,6 +1,20 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1022 (2026-12-01).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1023 (2026-12-01).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1023 (2026-12-01): yard look controls. House materials › Yard has a Lawn look card and a Water look card, one look per house, with live preview while dragging and one undo step per change. A house with no look renders exactly as before.**
+
+Design `docs/design/yard-look-controls.md` (+ `-summary.md`); plan `docs/design/yard-look-controls-plan.md`.
+
+- **Data and op.** `plan.site.look = {lawn, water}`, fields and ranges in `static/twin/yard_look_fields.json` (shared by `yard_look.js` and `services/twin_yard_look.py`). Edits go through op `set_yard_look {part: 'lawn'|'water', values, replace}` (`replace` a real bool). `site.look` is outside the bake geometry key: no rebake.
+- **Lawn.** Presets (lawn, fine, thick, meadow, tall), seed, cut, scale, fuzziness, density, tint + amount, colour variation. Cut/scale/fuzz/variation are one vertex-only `grassLook` vec4 (no recompile); seed and density re-split tiles on the CPU, density never above the tier's grass budget (the card says when the tier is the limit). Tint survives material refreshes (`applyMaterialParams` now dispatches `materialparamschange`) and reaches Unlit. Paver joint clearance holds under lean and fuzz. Grass culling bounds follow the active look in place (`fitGrassBounds`); distance LOD keeps today's footprint box (`tile.userData.lodBox`).
+- **Water.** Colour, translucency, turbidity, caustics size and intensity, wave intensity and size, flow direction and speed, wind gusts from the weather wind. Surface values ride `waterLookA`/`waterLookB`; `waterMotion` and `waterTime` are packed into one `waterMotionTime` vec4 so the surface program stays at 224/224 vectors; underwater +2 vectors. No new samplers (water stays at 15 of 16 units).
+- **Low tier.** Lawn: tint and variation on the flat lawn only. Water: no flow drift; gusts snap instead of easing.
+- **Cost (demo house, Chromium D3D11, High).** Draws and triangles at no look match before: overview 106 draws / 2,786,640 triangles, close-up 95 / 2,564,251. A tall preset close-up is 96 / 2,822,086 (one more tile in view from taller blades). Live preview adds 0 programs (74 High, 70 Medium); density 0.5 halves grass triangles. Water draws and triangles unchanged.
+- Demo shot (opt-in): `twin-yard-look`.
+- Tests: `test_twin_yard_look`, `test_twin_yard_look_op`, `test_twin_yard_look_cards_js`, `test_twin_grass_look_js`, `test_twin_water_look_js`, `test_twin_yard_grass_js`, `test_twin_weather_surface_js`, `test_twin_editor_history_js`, `test_demo_capture`.
+- Not in this build: per-area looks, new blade geometry or textures, Argyle control.
+- Known: not device-verified; checked with stubbed textures only, so the real lawn colour is still to see on the device.
 
 **v2.499.1022 (2026-12-01): the editor redraws model swaps and effect fixture edits at once. Changing the model on a door, window or object, and moving or redrawing an effect fixture, shows in the editor without a reload; the fixture's marker follows.**
 
