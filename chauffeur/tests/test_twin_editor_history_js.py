@@ -1,6 +1,7 @@
 """Lost-edit regression: real editor boot, mutations, history, API and cards.
 
-Only transport, the renderer and unrelated panels are doubles. No browser.
+Only transport, the renderer and unrelated panels are doubles. Fixture markers
+use the real device placement and fixture editor. No browser.
 """
 from pathlib import Path
 import re
@@ -19,6 +20,7 @@ export function createSceneTools(options){
  let selection=null;
  function select(value){selection=value;cards.draw(value);}
  return {select,selected:()=>selection,selection:()=>({}),refresh(){cards.draw(selection);},refreshCard(){cards.draw(selection);},
+  haLink:{state:()=>({available:false,devices:[]}),setPlacement(){}},
   clipboard:globalThis.historyTestClipboard,drawFloors(){},delegate(){},dragging:()=>false,refreshLink:async()=>{},handles:()=>[]};
 }
 export const createDraw=()=>({cancel(){}});
@@ -27,12 +29,11 @@ export const createTerrainTools=()=>({refresh(){},cancel(){}});
 export const streetView=()=>null,streetSegment=()=>null;
 export const createRoofTools=()=>({cancel(){},addDormer(){}});
 export const createLibrary=options=>(globalThis.libraryOptions=options,{refresh(){},selected:()=>null,onSelect:()=>()=>{},reveal:async()=>{}});
-export const createFlags=()=>({refresh(){}});
+export const createFlags=()=>({refresh(){globalThis.sceneRenders++;}});
 export const createPauses=()=>({sync(){},current:()=>null,dismissed:()=>false,dismiss(){}});
 export const applyRegistration=(_,p)=>p,invertRegistration=(_,p)=>p;
 export const createTimeline=()=>({sync(){},preview:()=>null});
 export const createPlace=()=>({sync(){},isOpen:()=>false});
-export const createDevicePlacement=()=>({refresh(){},draw(){},stop(){},cancel(){}});
 export const createBuildGhosts=()=>({clear(){},sync(){},settle(){},count:()=>0});
 export const createStatusChip=()=>({update(){}});
 export const createSteps=()=>({render(){},open(){},close(){},activate(){}});
@@ -43,6 +44,8 @@ export const mountHouses=options=>(globalThis.houseOptions=options,{sync(){}});
 DRIVER = r"""
 let passed=0;const ok=text=>{passed++;console.log('  ok '+text);};
 try {
+ const THREE=await import('three');
+ globalThis.sceneRenders=0;
  for(const id of config.ids){const node=document.createElement('div');node.id=id;document.body.append(node);}
  const alerts=[];window.showGlobalAlert=text=>alerts.push(text);window.promptConfirm=async()=>true;
  location.search='?test=1';
@@ -64,11 +67,13 @@ try {
 
  // Boot the actual editor with the actual history/API/cards. The fake server
  // stores complete rounds and honours op, legacy edit and revert requests.
- let plan={buildings:[{id:'b',name:'House',levels:[{id:'L1',elevation:0,ceiling:10}],rooms:[],walls:[],roofs:[],
+ let plan={buildings:[{id:'b',name:'House',base:2,levels:[{id:'L1',elevation:0,ceiling:10}],rooms:[],walls:[],roofs:[],
   solar_zones:[{id:'z',roof:'roof',plane:[0,0,10],rect:[28,28,32,34]}],
-  openings:[{id:'door',kind:'door',width:3,sill:0,head:7,at:4,state:'ghost'}]}],site:{}};
+  openings:[{id:'door',kind:'door',width:3,sill:0,head:7,at:4,state:'ghost'}]}],site:{},
+  effect_fixtures:[{id:'effect-test',type:'fountain',shape:'point',ref:'floor',building:'b',level:'L1',at:[10,12,1],offset_ft:.5}],
+  light_fixtures:{'light.test':[{id:'light-test',shape:'point',ref:'floor',building:'b',level:'L1',at:[20,22,2],offset_ft:.25}]}};
  let seq=0,rounds=[{id:0}],saved=new Map([[0,structuredClone(plan)]]),holdResponse=null,holdRender=null;
- const writes=[],reverts=[];let sheetReads=0,failSheets=false,sessionStarts=0;
+ const writes=[],reverts=[];let sheetReads=0,stateReads=0,failSheets=false,sessionStarts=0,settles=0;
  const response=(status,body)=>({ok:status<400,status,text:async()=>JSON.stringify(body)});
  const state=()=>({plan:structuredClone(plan),model:structuredClone(plan),rounds:structuredClone(rounds),cost:{},build:null});
  const record=()=>{const id=++seq;saved.set(id,structuredClone(plan));rounds.push({id});return id;};
@@ -78,7 +83,7 @@ try {
   if(path==='editor/start-over'&&!config.case){plan={buildings:[],site:{}};rounds=[];record();return response(200,state());}
   if(path==='editor/sheets'){sheetReads++;if(failSheets)throw Error('Sheets temporarily unavailable');return response(200,{sources:[],page_roles:[],place:{buildings:[{id:'b'}]}});}
   if(path==='twin/kit/modern_farmhouse')return response(200,{});
-  if(path==='editor/state')return response(200,state());
+  if(path==='editor/state'){stateReads++;return response(200,state());}
   if(path==='editor/session'){sessionStarts++;return response(200,{cleaned:250,saved:{name:'Before cleanup 2026-11-16'}});}
   if(path==='twin/revert'){
    const {round}=JSON.parse(init.body);reverts.push(round);plan=structuredClone(saved.get(round));return response(200,{round:record()});
@@ -86,7 +91,9 @@ try {
   const body=JSON.parse(init.body),op=body.op||body.edit;writes.push({path,op:structuredClone(op)});
   if(holdResponse){const gate=holdResponse;holdResponse=null;await gate.promise;}
   if(op.op==='refuse')return response(400,{error:'That opening no longer exists. Reload the house and choose another.'});
-  if(op.op==='update_solar_zone')Object.assign(piece(op.id),op);
+  if(op.op==='update_effect_fixture')Object.assign(plan.effect_fixtures.find(f=>f.id===op.id),op.change);
+  else if(op.op==='update_light_fixture')Object.assign(plan.light_fixtures[op.entity_id].find(f=>f.id===op.id),op.change);
+  else if(op.op==='update_solar_zone')Object.assign(piece(op.id),op);
   else if(op.op==='set_solar_source')plan.solar_source_roof=op.roof;
   else if(op.op==='resize_opening')piece(op.id).width=op.width;
   else if(op.op==='accept')for(const id of op.pieces)piece(id).state='settled';
@@ -94,8 +101,10 @@ try {
   else assert.fail('unexpected mutation '+JSON.stringify(op));
   record();return response(200,{...state(),words:'Saved the change.',summary:'Saved the change.'});
  };
- globalThis.editorView={scene:{},plan:null,state:{time:'now',unlit:false},
-  async settle(p,{selection=null}={}){await this.rebuild(p);return {path:'rebuild',selection};},
+ const canvas=document.createElement('canvas');document.body.append(canvas);
+ globalThis.editorView={scene:new THREE.Group(),renderer3:{domElement:canvas},camera:new THREE.PerspectiveCamera(),controls:{enabled:true},
+  plan:null,state:{time:'now',unlit:false},afterNextRender:async()=>{},
+  async settle(p,{selection=null}={}){settles++;await this.rebuild(p);return {path:'rebuild',selection};},
   setTime(time){this.state.time=time;},setUnlit(on){this.state.unlit=on;},dispose(){},rebuild:async (p,options)=>{
   editorView.rebuildOptions=options;
   editorView.plan=p;if(holdRender){const gate=holdRender;holdRender=null;await gate.promise;}
@@ -104,7 +113,7 @@ try {
  globalThis.historyTestClipboard=createClipboard({getPlan:()=>({buildings:[],site:{planting:[{id:'reset-plant',at:[20,20]}]}})});
  const stubs='data:text/javascript,'+encodeURIComponent(config.stubs.replace('CARDS_URL',file('static/twin/editor/cards.js')));
  registerHooks({resolve(spec,ctx,next){
-  if(ctx.parentURL===file('static/twin/editor/editor.js')&&!['./api.js','./history.js','./lighting.js','./edit_queue.js','./local_ops.js','./icons.js','./dock.js','./dialog.js','./context_menu.js','./house_materials.js','./visibility.js'].includes(spec))return {url:stubs,shortCircuit:true};
+  if(ctx.parentURL===file('static/twin/editor/editor.js')&&!['./api.js','./history.js','./lighting.js','./edit_queue.js','./local_ops.js','./icons.js','./dock.js','./dialog.js','./context_menu.js','./house_materials.js','./visibility.js','./device_placement.js'].includes(spec))return {url:stubs,shortCircuit:true};
   return next(spec,ctx);
  }});
  const {boot}=await import(file('static/twin/editor/editor.js'));await boot();assert.ok(window.__editor.ready, alerts.join('\n'));
@@ -118,6 +127,33 @@ try {
  const hooks=window.__twinEditor,card=document.getElementById('piece-card');
  const button=text=>card.querySelectorAll('button').find(b=>b.textContent===text);
  const current=()=>rounds.at(-1).id;
+
+ // Real applyOpNow -> local_ops -> device placement -> fixture marker meshes.
+ // Use a floor reference and offset so these assert resolved scene coordinates,
+ // rather than just copying the fixture's stored `at`. A renderScene pass
+ // would repair stale markers and hide the regression, so count its flags hook.
+ await wait(20); // Let boot's asynchronous HA-link refresh finish first.
+ const marker=id=>editorView.scene.getObjectByName('editor-light-fixtures').children.find(m=>m.userData.fixtureId===id);
+ const assertPosition=(id,at)=>{
+  assert.ok(marker(id),id+' has an editor marker');
+  const expected=[at[0]*.3048,at[2]*.3048,-at[1]*.3048];
+  marker(id).position.toArray().forEach((v,i)=>assert.ok(Math.abs(v-expected[i])<1e-9,
+   `${id} marker axis ${i}: expected ${expected[i]}, got ${v}`));
+ };
+ assertPosition('effect-test',[10,12,3.5]);assertPosition('light-test',[20,22,4.25]);
+ for(const [operation,resolved] of [
+  [{op:'update_effect_fixture',id:'effect-test',change:{at:[14,16,3]}},[14,16,5.5]],
+  [{op:'update_light_fixture',entity_id:'light.test',id:'light-test',change:{at:[24,26,4]}},[24,26,6.25]],
+ ]){
+  const renders=sceneRenders,beforeSettles=settles,reads=stateReads;
+  await hooks.op(operation);
+  assertPosition(operation.id,resolved);
+  await until(()=>stateReads>reads); // Include the save's background refreshState.
+  assertPosition(operation.id,resolved);
+  assert.equal(settles,beforeSettles+1,'one local scene settle');
+  assert.equal(sceneRenders,renders,'fixture move must not need renderScene');
+  ok(operation.op+' refreshes its real resolved marker without renderScene');
+ }
 
  const zoneResize=hooks.op({op:'update_solar_zone',building:'b',id:'z',rect:[28,28,36,34]});
  // Hold the rebuild after the real op response updates the card, exactly as
@@ -197,5 +233,6 @@ try {
 
 if __name__ == '__main__':
     ids = set(re.findall(r'id="([\w-]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8')))
-    ids.update(['piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect'])
+    ids.update(['piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect',
+                'rail-move', 'rail-rotate', 'rail-scale'])
     sys.exit(run(DRIVER, {'stubs': STUBS, 'ids': sorted(ids)}, timeout=45))
