@@ -767,8 +767,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return nightBrightness;
     },
     previewYardLook(previewPlan) { applyYardLook(yardGroup, previewPlan); render(); },
-    // The grass field does not expose budget saturation yet. No guessed cap notice.
-    grassDensityBudget() { return null; },
+    grassDensityBudget() { return yardGroup?.userData.grass?.limited ? { limited: true, tier } : null; },
     get stage() { return stageForPlan(plan); },
     get timeHour() {
       if (state.time === 'scrub') return state.previewHour;

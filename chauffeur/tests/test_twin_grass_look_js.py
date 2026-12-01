@@ -1,0 +1,284 @@
+"""Test lawn look uniforms, CPU tint, seed/density tile rebuilds, reuse keys and budget hook."""
+import sys
+from pathlib import Path
+
+from test_twin_untouched_house_js import COMMON
+from twin_editor_dom import run_node
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = COMMON + r"""
+const Y = await import(file('static/twin/twin_yard.js'));
+const B = await import(file('static/twin/yard_grass.js'));
+const L = await import(file('static/twin/yard_look.js'));
+const T = await import(file('static/twin/twin_tiers.js'));
+const {mountTwin} = await import(file('static/twin/twin_view.js'));
+const {createUnlit} = await import(file('static/twin/unlit.js'));
+const {disposeObject} = await import(file('static/twin/twin_library.js'));
+
+const lawn = () => new THREE.MeshStandardMaterial({color: '#58783b'});
+const make = (look = undefined) => ({
+  units: 'ft',
+  buildings: [{id: 'b', position: [14, 14], rotation: 0, base: 0,
+    levels: [{id: 'L', elevation: 0, ceiling: 8, outline: square(0, 0, 20)}], rooms: [], walls: []}],
+  materials: {},
+  site: {
+    lot: square(0, 0, 80, 70),
+    hardscape: [{id: 'patio', polygon: square(44, 18, 18, 12)}],
+    beds: [{id: 'bed', polygon: square(62, 48, 12, 8)}],
+    edges: [], planting: [], furniture: [],
+    ...(look === undefined ? {} : {look}),
+  },
+});
+const flatten = f => {
+  const rows = [];
+  for (const tile of f.tiles) {
+    for (let i = 0; i < tile.instanceMatrix.count; i++) {
+      rows.push(Array.from(tile.instanceMatrix.array.subarray(i * 16, i * 16 + 16)));
+    }
+  }
+  return rows;
+};
+const compile = (m, kind = 'standard') => {
+  const s = {uniforms: {}, vertexShader: THREE.ShaderLib[kind].vertexShader,
+    fragmentShader: THREE.ShaderLib[kind].fragmentShader};
+  m.onBeforeCompile(s, {});
+  return s;
+};
+const release = f => { if (f?.mesh) disposeObject(f.mesh); };
+
+await test('no_look_and_default_look_match_today_matrices_and_part_key_exactly', () => {
+  const plain = make();
+  const explicitDefault = make({lawn: {type: 'lawn', seed: 0, cut: .33, scale: 1, fuzz: .5, density: 1, tint: null, tint_amount: 0, variation: 1}});
+  const uniformOnly = make({lawn: {cut: .9, scale: 1.6, fuzz: 1, variation: 1.8, tint: '#aa6622', tint_amount: .6}});
+  const k = kit();
+  const keyPlain = Y.yardPartKeys(plain, k, 'high');
+  const keyDefault = Y.yardPartKeys(explicitDefault, k, 'high');
+  const keyUniform = Y.yardPartKeys(uniformOnly, k, 'high');
+  assert.equal(keyDefault.grass, keyPlain.grass, 'explicit default keeps today grass key');
+  assert.equal(keyUniform.grass, keyPlain.grass, 'uniform-only look keeps today grass key');
+  assert.deepEqual(keyUniform, keyPlain, 'uniform-only look keeps all yard part keys');
+
+  const fPlain = B.buildGrass(plain, k, 'medium', lawn());
+  const fDefault = B.buildGrass(explicitDefault, k, 'medium', lawn());
+  assert.equal(fDefault.instances, fPlain.instances);
+  assert.equal(fDefault.tiles.length, fPlain.tiles.length);
+  for (let t = 0; t < fPlain.tiles.length; t++) {
+    assert.deepEqual(fDefault.tiles[t].instanceMatrix.array, fPlain.tiles[t].instanceMatrix.array);
+    assert.deepEqual(fDefault.tiles[t].instanceColor.array, fPlain.tiles[t].instanceColor.array);
+  }
+  release(fPlain); release(fDefault);
+});
+
+await test('seed_changes_scatter_positions_at_same_count_and_seed_0_is_exact', () => {
+  const k = kit();
+  const p0 = make({lawn: {seed: 0}}), p42 = make({lawn: {seed: 42}});
+  const f0 = B.buildGrass(p0, k, 'medium', lawn());
+  const f42 = B.buildGrass(p42, k, 'medium', lawn());
+  assert.ok(Math.abs(f42.instances - f0.instances) <= Math.max(20, f0.instances * .01),
+    `seed changed count unexpectedly: ${f0.instances} vs ${f42.instances}`);
+  const pos0 = new Set(flatten(f0).map(r => `${r[12].toFixed(4)}:${r[14].toFixed(4)}`));
+  let same = 0;
+  for (const r of flatten(f42)) if (pos0.has(`${r[12].toFixed(4)}:${r[14].toFixed(4)}`)) same++;
+  assert.ok(same < f42.instances * .05, `seed 42 should move clump scatter (same=${same}/${f42.instances})`);
+  // On a large lot, seed keeps the same clump count (modulo <= a handful of skirt corner cells).
+  const capped = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 500, 500)}};
+  const c0 = B.buildGrass(capped, k, 'medium', lawn());
+  const c7 = B.buildGrass({...capped, site: {...capped.site, look: {lawn: {seed: 7}}}}, k, 'medium', lawn());
+  assert.ok(Math.abs(c7.instances - c0.instances) <= 10, `large lot seed changed count: ${c0.instances} vs ${c7.instances}`);
+  release(f0); release(f42); release(c0); release(c7);
+});
+
+await test('density_halves_count_stays_within_budget_and_lod_agrees_with_gpu_seed', () => {
+  const k = kit();
+  const full = B.buildGrass(make(), k, 'high', lawn());
+  const half = B.buildGrass(make({lawn: {density: .5}}), k, 'high', lawn());
+  const quarter = B.buildGrass(make({lawn: {density: .25}}), k, 'high', lawn());
+  assert.ok(half.instances <= T.TIERS.high.lawnBlades);
+  assert.ok(Math.abs(half.instances / full.instances - .5) < .02,
+    `density 0.5 gave ${half.instances}/${full.instances}`);
+  assert.ok(Math.abs(quarter.instances / full.instances - .25) < .02,
+    `density 0.25 gave ${quarter.instances}/${full.instances}`);
+  assert.equal(half.draws, half.tiles.length);
+  assert.ok(half.tiles.every(t => t.count > 0 && t.instanceMatrix.count > 0));
+  // Thinning is nested/stable: every quarter clump position exists in half, and every half in full.
+  const keyOf = r => `${r[12].toFixed(4)}:${r[14].toFixed(4)}`;
+  const fullSet = new Set(flatten(full).map(keyOf));
+  const halfSet = new Set(flatten(half).map(keyOf));
+  for (const r of flatten(half)) assert.ok(fullSet.has(keyOf(r)), 'density 0.5 must be subset of 1.0');
+  for (const r of flatten(quarter)) assert.ok(halfSet.has(keyOf(r)), 'density 0.25 must be subset of 0.5');
+  // CPU grassSeeds and GPU instanceColor.g agree across distance LOD updates.
+  const FT = .3048;
+  half.mesh.scale.setScalar(FT); half.mesh.updateMatrixWorld(true);
+  full.mesh.scale.setScalar(FT); full.mesh.updateMatrixWorld(true);
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(12, 45, -12);
+  full.update(5, null, 180, camera);
+  half.update(5, null, 180, camera);
+  const fullFar = full.tiles.reduce((n, t) => n + t.count, 0);
+  const halfFar = half.tiles.reduce((n, t) => n + t.count, 0);
+  assert.ok(halfFar < fullFar * .6, `overview/far count should also thin (half=${halfFar}, full=${fullFar})`);
+  for (const tile of half.tiles) {
+    const a = tile.instanceMatrix.array, root = new THREE.Vector3();
+    for (let i = 0; i < tile.instanceMatrix.count; i++) {
+      const cpuSeed = tile.userData.grassSeeds[i];
+      const gpuSeed = tile.instanceColor.getY(i);
+      assert.ok(Math.abs(cpuSeed - gpuSeed) < 1e-6, 'CPU seed must match GPU instanceColor.g');
+      if (i > 0) assert.ok(cpuSeed >= tile.userData.grassSeeds[i - 1], 'seeds stay sorted');
+      root.fromArray(a, i * 16 + 12).applyMatrix4(tile.matrixWorld);
+      const keep = B.grassKeep(root.distanceTo(camera.position));
+      if (gpuSeed < keep + B.GRASS_FADE_MARGIN) assert.ok(i < tile.count, 'every visible GPU clump is submitted');
+    }
+  }
+  release(full); release(half); release(quarter);
+});
+
+await test('seed_and_density_change_only_grass_part_key_and_reuse_other_parts', async () => {
+  const k = kit(), basePlan = make();
+  const baseKeys = Y.yardPartKeys(basePlan, k, 'medium');
+  const seedKeys = Y.yardPartKeys(make({lawn: {seed: 9}}), k, 'medium');
+  const densKeys = Y.yardPartKeys(make({lawn: {density: .6}}), k, 'medium');
+  for (const part of Y.YARD_PARTS) {
+    if (part === 'grass') {
+      assert.notEqual(seedKeys.grass, baseKeys.grass);
+      assert.notEqual(densKeys.grass, baseKeys.grass);
+    } else {
+      assert.equal(seedKeys[part], baseKeys[part], `seed must not invalidate ${part}`);
+      assert.equal(densKeys[part], baseKeys[part], `density must not invalidate ${part}`);
+    }
+  }
+  const y0 = await Y.buildYard(basePlan, k, 'medium');
+  const y1 = await Y.buildYard(make({lawn: {seed: 9}}), k, 'medium', {previous: y0.group});
+  assert.deepEqual(y1.group.userData.yardRebuiltParts, ['grass']);
+  const y2 = await Y.buildYard(make({lawn: {seed: 9, cut: .9, tint: '#886622', tint_amount: .5}}), k, 'medium', {previous: y1.group});
+  assert.deepEqual(y2.group.userData.yardRebuiltParts, []);
+  disposeObject(y0.group); disposeObject(y1.group); disposeObject(y2.group);
+});
+
+await test('grassLook_uniform_vertex_only_cache_key_5_and_shader_gains', () => {
+  const src = lawn(), m = B.grassMaterial(src);
+  assert.equal(m.customProgramCacheKey(), 'yard-grass-tiles-5');
+  assert.equal(m.userData.unlitHook.key(), 'yard-grass-tiles-5|matcap');
+  assert.deepEqual(m.userData.grassUniforms.grassLook.value.toArray(), [1, 1, 1, 1]);
+
+  const std = compile(m, 'standard');
+  assert.equal(std.uniforms.grassLook, m.userData.grassUniforms.grassLook);
+  assert.ok(std.vertexShader.includes('uniform vec4 grassLook;'), 'grassLook declared in vertex shader');
+  assert.ok(!std.fragmentShader.includes('grassLook'), 'grassLook must NOT be declared in fragment shader');
+  for (const comp of ['grassLook.x', 'grassLook.y', 'grassLook.z', 'grassLook.w']) {
+    assert.ok(std.vertexShader.includes(comp), `vertex shader must use ${comp}`);
+  }
+  // Verify the wind-height formula directly from the compiled vertex shader: linear to 2x, gentler past 2x.
+  const windExpr = std.vertexShader.match(/float grassWindHeight = ([^;]+);/);
+  assert.ok(windExpr, 'vertex shader defines grassWindHeight');
+  const windFn = new Function('grassLook', 'return ' + windExpr[1]);
+  assert.equal(windFn({x: 1}), 1);
+  assert.equal(windFn({x: 2}), 2);
+  assert.ok(windFn({x: 3}) > 2 && windFn({x: 3}) < 3, `tall wind must not grow quadratically: ${windFn({x: 3})}`);
+  assert.ok(windFn({x: .33}) < .5);
+  // Verify variation scaling in fragment shader uses vGrassUv.w (no fragment uniform).
+  assert.ok(std.fragmentShader.includes('vGrassUv.w'), 'fragment shader reads variation gain from vGrassUv.w');
+  // Unlit/matcap variant also carries grassLook and bumped key.
+  const root = new THREE.Group(), mesh = new THREE.Mesh(new THREE.BufferGeometry(), m);
+  root.add(mesh);
+  const unlit = createUnlit();
+  unlit.apply(root);
+  const matcap = compile(mesh.material, 'matcap');
+  assert.equal(matcap.uniforms.grassLook, m.userData.grassUniforms.grassLook);
+  assert.ok(!matcap.fragmentShader.includes('grassLook'));
+  unlit.restore(); unlit.dispose();
+
+  // applyYardLook updates grassLook without recompiling or rebuilding.
+  L.applyYardLook(root, {site: {look: {lawn: {cut: .66, scale: 1.5, fuzz: 1, variation: 1.8}}}});
+  const v = m.userData.grassUniforms.grassLook.value.toArray();
+  assert.ok(Math.abs(v[0] - 2) < 1e-6 && Math.abs(v[1] - 1.5) < 1e-6 && Math.abs(v[2] - 2) < 1e-6 && Math.abs(v[3] - 1.8) < 1e-6, String(v));
+  L.applyYardLook(root, {site: {}});
+  assert.deepEqual(m.userData.grassUniforms.grassLook.value.toArray(), [1, 1, 1, 1]);
+  m.dispose(); src.dispose();
+});
+
+await test('tint_applies_on_cpu_without_mutating_source_and_works_on_low_tier_terrain', async () => {
+  const src = new THREE.MeshStandardMaterial({color: '#356b26'});
+  const origHex = src.color.getHexString();
+  const m = B.grassMaterial(src);
+  const mesh = new THREE.Mesh(new THREE.BufferGeometry(), m);
+  const root = new THREE.Group(); root.add(mesh);
+
+  // Untinted: shares source.color reference (keeps existing contract).
+  assert.equal(m.userData.grassUniforms.grassTint.value, src.color);
+
+  // Tinted: grassTint changes, source.color is NEVER mutated.
+  L.applyYardLook(root, {site: {look: {lawn: {tint: '#cc8822', tint_amount: .6}}}});
+  assert.equal(src.color.getHexString(), origHex, 'source lawn material must never be mutated');
+  assert.notEqual(m.userData.grassUniforms.grassTint.value, src.color);
+  const expected = new THREE.Color('#356b26').lerp(new THREE.Color('#cc8822'), .6);
+  assert.ok(Math.abs(m.userData.grassUniforms.grassTint.value.r - expected.r) < 1e-5);
+  assert.ok(Math.abs(m.userData.grassUniforms.grassTint.value.g - expected.g) < 1e-5);
+  assert.ok(Math.abs(m.userData.grassUniforms.grassTint.value.b - expected.b) < 1e-5);
+
+  // Repeated preview calls never compound the lerp.
+  L.applyYardLook(root, {site: {look: {lawn: {tint: '#cc8822', tint_amount: .6}}}});
+  assert.ok(Math.abs(m.userData.grassUniforms.grassTint.value.r - expected.r) < 1e-5);
+
+  // Source base color update while tinted recomputes cleanly without mutating source.
+  src.color.set('#224411'); src.dispatchEvent({type: 'materialparamschange'});
+  const expectedUpdated = new THREE.Color('#224411').lerp(new THREE.Color('#cc8822'), .6);
+  assert.equal(src.color.getHexString(), '224411');
+  assert.ok(Math.abs(m.userData.grassUniforms.grassTint.value.r - expectedUpdated.r) < 1e-5);
+
+  // Reset restores exact source.color reference.
+  L.applyYardLook(root, {site: {}});
+  assert.equal(m.userData.grassUniforms.grassTint.value, src.color);
+  m.dispose(); src.dispose();
+
+  // Low tier flat terrain lawn (seasonLawn) tints and resets cleanly with no double-tint.
+  const yLow = await Y.buildYard(make(), kit(), 'low');
+  const terrainMats = [];
+  yLow.group.traverse(o => { if (o.isMesh && o.material?.userData?.seasonLawn) terrainMats.push(o.material); });
+  assert.ok(terrainMats.length > 0, 'low tier must have seasonLawn terrain materials');
+  const baseColors = terrainMats.map(tm => tm.color.clone());
+  L.applyYardLook(yLow.group, {site: {look: {lawn: {tint: '#cc8822', tint_amount: .6}}}});
+  terrainMats.forEach((tm, idx) => {
+    const want = baseColors[idx].clone().lerp(new THREE.Color('#cc8822'), .6);
+    assert.ok(Math.abs(tm.color.r - want.r) < 1e-5 && Math.abs(tm.color.g - want.g) < 1e-5 && Math.abs(tm.color.b - want.b) < 1e-5);
+  });
+  // Calling twice must not compound.
+  L.applyYardLook(yLow.group, {site: {look: {lawn: {tint: '#cc8822', tint_amount: .6}}}});
+  terrainMats.forEach((tm, idx) => {
+    const want = baseColors[idx].clone().lerp(new THREE.Color('#cc8822'), .6);
+    assert.ok(Math.abs(tm.color.r - want.r) < 1e-5);
+  });
+  L.applyYardLook(yLow.group, {site: {}});
+  terrainMats.forEach((tm, idx) => {
+    assert.ok(tm.color.equals(baseColors[idx]), 'low tier terrain restores base color on reset');
+  });
+  disposeObject(yLow.group);
+});
+
+await test('budget_hook_reports_limited_and_view_grassDensityBudget_matches', async () => {
+  const k = kit();
+  const small = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 30, 30)}};
+  const huge = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 400, 400)}};
+  const fSmall = B.buildGrass(small, k, 'high', lawn());
+  const fHuge = B.buildGrass(huge, k, 'medium', lawn());
+  const fLow = B.buildGrass(huge, k, 'low', lawn());
+  assert.equal(fSmall.limited, false, 'small high-tier lawn is not budget-limited');
+  assert.equal(fHuge.limited, true, 'huge medium-tier lawn is budget-limited');
+  assert.equal(fLow.limited, false, 'low tier has no blades so not density-budget-limited');
+  release(fSmall); release(fHuge); release(fLow);
+
+  location.search = '?test=1';
+  const vSmall = await mountTwin(new Element(), {plan: small, kit: kit(), tier: 'high', bake: false});
+  try { assert.equal(vSmall.grassDensityBudget(), null); } finally { vSmall.dispose(); }
+  const vHuge = await mountTwin(new Element(), {plan: huge, kit: kit(), tier: 'medium', bake: false});
+  try { assert.deepEqual(vHuge.grassDensityBudget(), {limited: true, tier: 'medium'}); } finally { vHuge.dispose(); }
+  const vLow = await mountTwin(new Element(), {plan: huge, kit: kit(), tier: 'low', bake: false});
+  try { assert.equal(vLow.grassDensityBudget(), null); } finally { vLow.dispose(); }
+});
+
+finish();
+"""
+
+if __name__ == '__main__':
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=180)
+    print(output)
+    sys.exit(code or 0)

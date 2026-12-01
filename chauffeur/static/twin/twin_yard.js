@@ -83,6 +83,7 @@ import { surfaceMaterial } from './effects/water_surface.js';
 import { underwaterMaterial } from './effects/underwater.js';
 import { createWaterSimulation } from './effects/water_sim.js';
 import { buildGrass, grassCovers, grassLawn } from './yard_grass.js';
+import { resolvedLook } from './yard_look.js';
 import { TIERS } from './twin_tiers.js';
 import { defaultStage } from './stage_settings.js';
 import { clipHalf } from './pool_features.js';
@@ -364,10 +365,16 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // floor_offset_ft. These place models on porches, never shape lawn.
     furniture: key(tier, viewing, grade, own[9], (site.planting || []).filter(p => p.asset?.startsWith('import-')).map(p => fields(p, objectFields)),
       buildings, models.map(id => [id, modelAssetKey(id, kit)]), ...(modelFinishes.length ? [modelFinishes] : [])),
-    // Field positions depend only on lot/grade/cover geometry and lawn identity.
-    // Preserve the existing fringe's inputs, independently of the lawn finish.
-    grass: TIERS[tier].lawnBlades ? key(tier, grade, site.lot, grassCovers(plan, canonicalOutline), finishes(['lot']),
-      TIERS[tier].edgeGrass ? (site.edges || []).map(e => e.polygon || e.points || e.polyline || []) : null) : key(null),
+    // Field positions depend only on lot/grade/cover geometry, lawn identity,
+    // and the tile-shaping look fields (seed and density). Keep today's key
+    // unchanged when no seed or density override is set.
+    grass: (() => {
+      if (!TIERS[tier].lawnBlades) return key(null);
+      const look = resolvedLook('lawn', site.look?.lawn);
+      const tileLook = look.seed !== 0 || look.density !== 1 ? [[look.seed, look.density]] : [];
+      return key(tier, grade, site.lot, grassCovers(plan, canonicalOutline), finishes(['lot']),
+        TIERS[tier].edgeGrass ? (site.edges || []).map(e => e.polygon || e.points || e.polyline || []) : null, ...tileLook);
+    })(),
   };
 }
 

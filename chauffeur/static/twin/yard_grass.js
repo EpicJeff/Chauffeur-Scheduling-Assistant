@@ -12,6 +12,7 @@ import { materialGrass } from './material_rules.js';
 import { doorwaySteps } from './twin_stairs.js';
 import { buildPadEdge } from './pad_edge_geometry.js';
 import { retainingWallGeometry } from './twin_retaining_wall.js';
+import { resolvedLook, registerLawnLook } from './yard_look.js';
 
 // Project the actual pad-edge solids rather than guessing a stair run from the
 // pad height. The builder accounts for lower layered ground and tread noses.
@@ -238,15 +239,73 @@ export function grassReplace(shader, stage, anchor, replacement) {
   if (!shader[stage].includes(anchor)) throw new Error('Grass shader missing anchor: ' + anchor);
   shader[stage] = shader[stage].replace(anchor, replacement);
 }
-const VARYING = 'varying vec4 vGrass; varying vec3 vGrassUv;\n';
+const VARYING = 'varying vec4 vGrass; varying vec4 vGrassUv;\n';
+const lawnBaseColors = new WeakMap();
+const grassTintHooks = new WeakMap();
+const scratchLawnTint = new THREE.Color();
+
+function lawnBaseState(material) {
+  let state = lawnBaseColors.get(material);
+  if (!state) {
+    state = { base: material.color.clone(), applied: material.color.clone() };
+    lawnBaseColors.set(material, state);
+  } else if (!material.color.equals(state.applied)) {
+    state.base.copy(material.color);
+    state.applied.copy(material.color);
+  }
+  return state;
+}
+
+export function applyLawnLook(root, lawnLook) {
+  const tintHex = typeof lawnLook?.tint === 'string' && /^#[0-9a-f]{6}$/i.test(lawnLook.tint) ? lawnLook.tint : null;
+  const amount = Number.isFinite(lawnLook?.tint_amount) ? Math.max(0, Math.min(1, lawnLook.tint_amount)) : 0;
+  const active = Boolean(tintHex && amount > 0);
+  if (active) scratchLawnTint.set(tintHex);
+  const seen = new Set();
+  root?.traverse?.(object => {
+    for (const material of [object.material].flat()) {
+      if (!material || seen.has(material)) continue;
+      seen.add(material);
+      const uniforms = material.userData?.grassUniforms;
+      const hook = uniforms && grassTintHooks.get(uniforms);
+      if (hook) {
+        hook(tintHex, amount);
+        continue;
+      }
+      if (material.userData?.seasonLawn && material.color?.isColor) {
+        const state = lawnBaseState(material);
+        if (active) material.color.copy(state.base).lerp(scratchLawnTint, amount);
+        else material.color.copy(state.base);
+        state.applied.copy(material.color);
+      }
+    }
+  });
+}
+registerLawnLook(applyLawnLook);
+
 export function grassMaterial(source) {
   const material = new THREE.MeshStandardMaterial({name:'yard blades', side:THREE.DoubleSide, roughness:.9});
   material.userData.seasonLawn=true;
   const uniforms = {grassTime:{value:0}, grassWind:{value:new THREE.Vector2(.18,0)}, grassTint:{value:source.color}, grassMap:{value:null},
-    grassHasMap:{value:0}, grassUvMatrix:{value:new THREE.Matrix3()}};
+    grassHasMap:{value:0}, grassUvMatrix:{value:new THREE.Matrix3()}, grassLook:{value:new THREE.Vector4(1,1,1,1)}};
+  const tinted = new THREE.Color(), tintColor = new THREE.Color();
+  let tintHex = null, tintAmount = 0;
+  const applyTint = (hex = tintHex, amount = tintAmount) => {
+    tintHex = hex; tintAmount = amount;
+    const base = lawnBaseColors.has(source) ? lawnBaseState(source).base : source.color;
+    if (tintHex && tintAmount > 0) {
+      tintColor.set(tintHex);
+      tinted.copy(base).lerp(tintColor, tintAmount);
+      uniforms.grassTint.value = tinted;
+    } else {
+      uniforms.grassTint.value = lawnBaseColors.has(source) && !source.color.equals(base) ? base : source.color;
+    }
+  };
+  grassTintHooks.set(uniforms, applyTint);
   const sync = () => {
     uniforms.grassMap.value = source.map; uniforms.grassHasMap.value = source.map ? 1 : 0;
     if (source.map) { source.map.updateMatrix(); uniforms.grassUvMatrix.value.copy(source.map.matrix); }
+    applyTint();
   };
   sync(); source.addEventListener('materialparamschange', sync);
   // Kit textures resolve asynchronously without materialparamschange.
@@ -255,7 +314,7 @@ export function grassMaterial(source) {
   material.addEventListener('dispose', () => { disposed = true; source.removeEventListener('materialparamschange', sync); });
   const compile = (shader, unlit = false) => {
     Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = VARYING + 'attribute vec2 grassShape; uniform float grassTime; uniform vec2 grassWind; uniform mat3 grassUvMatrix;\n' + shader.vertexShader;
+    shader.vertexShader = VARYING + 'attribute vec2 grassShape; uniform float grassTime; uniform vec2 grassWind; uniform mat3 grassUvMatrix; uniform vec4 grassLook;\n' + shader.vertexShader;
     // InstancedMesh owns instanceColor, unlike geometry attributes. Use its blue
     // channel for the joint flag so every tile shares the SAME blade geometry.
     grassReplace(shader,'vertexShader','#include <color_vertex>',
@@ -272,16 +331,28 @@ float grassSeed = instanceColor.g;
 // their colour settles onto the lawn's own so sub-pixel blades do not sparkle.
 float grassKeep = mix(1.0, ${GRASS_FAR_KEEP.toFixed(3)}, smoothstep(${GRASS_FULL_METRES.toFixed(1)}, ${GRASS_THIN_METRES.toFixed(1)}, grassDistance));
 float grassScale = smoothstep(grassSeed-.045, grassSeed+.045, grassKeep);
+float grassBladeIdx = floor(grassShape.y * 5.0 + 0.5);
+float grassBladeA = grassBladeIdx * 2.39996;
+float grassBaseLean = (.1 + .08 * mod(grassBladeIdx * 3.0, 5.0) / 5.0) * grassShape.x * grassShape.x;
+float grassExtraFuzz = max(0.0, grassLook.z - 1.0);
+float grassFuzzAngle = fract(grassSeed * 17.3 + grassShape.y * 5.7) * 6.2831853;
+float grassFuzzMag = (.06 + .14 * fract(grassSeed * 31.7 + grassShape.y * 11.3)) * grassShape.x * grassShape.x;
+transformed.xz += vec2(sin(grassBladeA), cos(grassBladeA)) * grassBaseLean * (grassLook.z - 1.0);
+transformed.xz += vec2(cos(grassFuzzAngle), sin(grassFuzzAngle)) * grassFuzzMag * grassExtraFuzz * (.6 + .4 * min(grassLook.x, 2.5));
+transformed.y *= grassLook.x * (1.0 + (fract(grassSeed * 13.1 + grassShape.y * 7.3) - .5) * .24 * grassExtraFuzz);
+transformed.xz *= mix(grassLook.y, min(grassLook.y, 1.0), grassJoint);
 transformed.xz *= 1.0 + (min(${GRASS_MAX_WIDEN.toFixed(1)}, inversesqrt(grassKeep)) - 1.0)*(1.0-grassJoint);
 // A fixed seed threshold shrinks each clump over its own distance interval.
 transformed *= grassScale;
 float gust = sin(grassRoot.x*.11 + grassRoot.z*.07 + grassTime*.8)
   + .4*sin(grassRoot.z*.23 - grassRoot.x*.09 - grassTime*.57);
+// Keep wind sway linear with blade height up to 2x and gentler past 2x.
+float grassWindHeight = grassLook.x <= 2.0 ? grassLook.x : 2.0 + (grassLook.x - 2.0) * .5;
 // Convert the world-directed wind into the instance's local yaw frame.
-vec2 wind = grassWind * .28 * gust * grassShape.x*grassShape.x * grassScale*(1.0-grassJoint);
+vec2 wind = grassWind * .28 * gust * grassShape.x*grassShape.x * grassWindHeight * grassScale*(1.0-grassJoint);
 transformed.xz += vec2(dot(instanceMatrix[0].xz, wind), dot(instanceMatrix[2].xz, wind)) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz),1e-6);
 vGrass = vec4(grassShape, grassSeed, .5+.5*sin(grassRoot.x*.037+sin(grassRoot.z*.041)*2.0));
-vGrassUv = vec3((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, .8*smoothstep(${GRASS_FULL_METRES.toFixed(1)}, ${GRASS_THIN_METRES.toFixed(1)}, grassDistance));`);
+vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, .8*smoothstep(${GRASS_FULL_METRES.toFixed(1)}, ${GRASS_THIN_METRES.toFixed(1)}, grassDistance), grassLook.w);`);
     shader.fragmentShader = VARYING + 'uniform vec3 grassTint; uniform sampler2D grassMap; uniform float grassHasMap;\n' + shader.fragmentShader;
     grassReplace(shader, 'fragmentShader', '#include <color_fragment>', `#include <color_fragment>
 vec3 lawn = grassTint;
@@ -294,6 +365,12 @@ vec3 lawnBlade = mix(vec3(.88,1.0,.90), vec3(1.12,1.04,.80), fract(vGrass.z*7.0+
 // The canopy shades its own floor: deep at the root, so what shows between the
 // tips reads as more grass, not as ground.
 vec3 lawnTip = mix(vec3(.3), vec3(1.42,1.36,1.0), smoothstep(0.0, 1.0, vGrass.x));
+float lawnVar = max(0.0, vGrassUv.w);
+float lawnVarFade = min(lawnVar, 1.0);
+vec3 lawnPatchMean = vec3(1.0, 1.01, .83), lawnBladeMean = vec3(1.0, 1.02, .85), lawnTipMean = vec3(.86, .83, .65);
+lawnPatch = mix(vec3(1.0), max(vec3(.25), lawnPatchMean + (lawnPatch - lawnPatchMean) * lawnVar), lawnVarFade);
+lawnBlade = mix(vec3(1.0), max(vec3(.25), lawnBladeMean + (lawnBlade - lawnBladeMean) * lawnVar), lawnVarFade);
+lawnTip = mix(vec3(1.0), max(vec3(.08), lawnTipMean + (lawnTip - lawnTipMean) * lawnVar), lawnVarFade);
 diffuseColor.rgb *= lawn * mix(lawnPatch * lawnBlade * lawnTip, vec3(1.0), vGrassUv.z);`);
     grassReplace(shader, 'fragmentShader', '#include <normal_fragment_begin>',
       '#include <normal_fragment_begin>\nnormal *= gl_FrontFacing ? 1.0 : -1.0;');
@@ -301,8 +378,8 @@ diffuseColor.rgb *= lawn * mix(lawnPatch * lawnBlade * lawnTip, vec3(1.0), vGras
       '#include <roughnessmap_fragment>\nroughnessFactor = mix(.96, .53, vGrass.x);');
   };
   material.onBeforeCompile = shader => compile(shader);
-  material.customProgramCacheKey = () => 'yard-grass-tiles-4';
-  const unlitHook = {hook:shader => compile(shader,true), key:() => 'yard-grass-tiles-4|matcap'};
+  material.customProgramCacheKey = () => 'yard-grass-tiles-5';
+  const unlitHook = {hook:shader => compile(shader,true), key:() => 'yard-grass-tiles-5|matcap'};
   const attach = target => {
     Object.defineProperty(target.userData,'grassUniforms',{value:uniforms});
     Object.defineProperty(target.userData,'unlitHook',{value:unlitHook});
@@ -372,11 +449,13 @@ export function jointClumps(plan, spread, budget = TIERS.max.lawnBlades, raw = g
 }
 
 export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
-  const budget = Math.max(0,TIERS[tier].lawnBlades-fringeCount), polygon = plan.site?.lot;
+  const tierBudget = TIERS[tier].lawnBlades, budget = Math.max(0, tierBudget - fringeCount), polygon = plan.site?.lot;
+  const lawnLook = resolvedLook('lawn', plan.site?.look?.lawn);
+  const lookSeed = lawnLook.seed | 0, density = lawnLook.density;
   let clock,wind;
   const growsGrass = grassLawn(kit);
   const worldBox=new THREE.Box3(),cameraPosition=new THREE.Vector3();
-  const result = {tier, growsGrass, instances:0, jointInstances:0, draws:0, regions:0, animated:false, mesh:null,tiles:[],
+  const result = {tier, growsGrass, instances:0, jointInstances:0, draws:0, regions:0, animated:false, limited:false, mesh:null,tiles:[],
     update(seconds,weather,bearing,camera) { if (this.animated) {
       clock.value = seconds;
       if(weather)wind.value.set(...windVector(weather,bearing,{grass:true}));
@@ -389,7 +468,8 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
         }
       }
     } }};
-  if (!budget || !growsGrass || !polygon?.length) return result;
+  if (!tierBudget || !growsGrass || !polygon?.length) return result;
+  if (!budget) return Object.assign(result, {limited: true});
   // The field runs to the lot line and a skirt past it, so a fence standing on
   // or just outside the line stands in grass (user, 2026-11-17).
   const lot = prepared(polygon,SKIRT), raw = grassCovers(plan);
@@ -435,7 +515,9 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
   for (let ix = 0; ix < SAMPLES; ix++) for (let iy = 0; iy < SAMPLES; iy++)
     if (grows(lot.x0+(ix+.5)*w/SAMPLES, lot.y0+(iy+.5)*h/SAMPLES)) open++;
   const share = Math.min(1,Math.ceil((open/(SAMPLES*SAMPLES)+.02)*16)/16), cells = Math.floor(budget/share);
-  const spacing = Math.max(TIERS[tier].lawnSpacing, Math.sqrt(w*h/cells));
+  const budgetSpacing = Math.sqrt(w*h/cells);
+  const spacing = Math.max(TIERS[tier].lawnSpacing, budgetSpacing);
+  let limited = budgetSpacing > TIERS[tier].lawnSpacing;
   const nx = Math.min(cells,Math.max(1,Math.floor(w/spacing)));
   const ny = Math.min(Math.floor(cells/nx),Math.max(1,Math.floor(h/spacing)));
   const spread = Math.max(1,Math.min(2,Math.sqrt(w*h/(nx*ny))/CLUMP_SPACING));
@@ -444,8 +526,10 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
   const fieldCovers = raw.map(p => prepared(p.polygon,p.margin+(p.paver ? PAVER_ROOT_MARGIN : p.reach ? .24*(spread-1) : 0)));
   bin(fieldCovers);
   const joints = jointClumps(plan,spread,budget,raw), jointCount = joints.length/16, fieldBudget = budget-jointCount;
+  if (jointCount >= budget) limited = true;
   let seed = 0;
   for (const p of polygon) for (const n of p) seed = (Math.imul(seed,31)+Math.round(n*100))|0;
+  if (lookSeed) seed = (Math.imul(seed,31)^Math.imul(lookSeed,0x9e3779b1))|0;
   const matrices = new Float32Array((Math.min(nx*ny,fieldBudget)+jointCount)*16);
   const pads = (plan.site.terraces || []).map(p => {
     const prep = prepared(p.polygon, p.blend ?? 6);
@@ -455,12 +539,13 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
   const padCount = pads.length, singleRectPad = padCount === 1 && pads[0].rectangle ? pads[0] : null;
   const stepX = w / nx, stepY = h / ny;
   let count = 0;
-  for (let ix = 0; ix < nx && count < fieldBudget; ix++) for (let iy = 0; iy < ny && count < fieldBudget; iy++) {
+  outer: for (let ix = 0; ix < nx; ix++) for (let iy = 0; iy < ny; iy++) {
     const id = (Math.imul(ix,73856093)^Math.imul(iy,19349663)^seed)|0;
     const r = hash(id), s = hash(id+1);
     const x = lot.x0+(ix+.2+.6*r)*stepX, y = lot.y0+(iy+.2+.6*s)*stepY;
     const short = grows(x,y);
     if (!short) continue;
+    if (count >= fieldBudget) { limited = true; break outer; }
     let height = 0;
     if (singleRectPad) {
       if (x>=singleRectPad.x0&&x<=singleRectPad.x1&&y>=singleRectPad.y0&&y<=singleRectPad.y1) {
@@ -479,25 +564,41 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
   }
   const fieldCount = count;
   matrices.set(joints,count*16); count += jointCount;
-  if (!count) return result;
+  if (!count) return Object.assign(result, {limited});
   const geometry = bladeGeometry(), material = grassMaterial(source);
   clock = material.userData.grassUniforms.grassTime;
   wind = material.userData.grassUniforms.grassWind;
   const mesh = new THREE.Group();mesh.name='lawn tiles';mesh.userData.yardGrass=true;
   mesh.userData.noOcclusion=true;mesh.userData.reflectionExclude=true;
-  const tiles=splitGrassTiles(matrices.subarray(0,count*16),w*h).map(({indices,seeds})=>{
-    const tile=new THREE.InstancedMesh(geometry,material,0),packed=new Float32Array(indices.length*16),flags=new Float32Array(indices.length*3);
+  let keptInstances = 0, keptJoints = 0;
+  const thin = density < 1;
+  const tiles = [];
+  for (const {indices,seeds} of splitGrassTiles(matrices.subarray(0,count*16),w*h)) {
+    let keepCount = indices.length;
+    if (thin) {
+      let lo = 0, hi = seeds.length;
+      while (lo < hi) { const mid = (lo + hi) >>> 1; if (seeds[mid] < density) lo = mid + 1; else hi = mid; }
+      keepCount = lo;
+      if (!keepCount) continue;
+    }
+    const tile=new THREE.InstancedMesh(geometry,material,0),packed=new Float32Array(keepCount*16),flags=new Float32Array(keepCount*3);
+    const tileSeeds = thin ? new Float32Array(keepCount) : seeds;
     let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity,z0=Infinity,z1=-Infinity;
-    for(let j=0;j<indices.length;j++){
+    for(let j=0;j<keepCount;j++){
       const i=indices[j],s=i*16,d=j*16;
       packed[d]=matrices[s];packed[d+2]=matrices[s+2];packed[d+5]=matrices[s+5];
       packed[d+8]=matrices[s+8];packed[d+10]=matrices[s+10];
       const x=matrices[s+12],y=matrices[s+13],z=matrices[s+14];
       packed[d+12]=x;packed[d+13]=y;packed[d+14]=z;packed[d+15]=matrices[s+15];
-      flags[j*3]=1;flags[j*3+1]=seeds[j];flags[j*3+2]=i<fieldCount?1:0;
+      const seedVal = thin ? seeds[j] / density : seeds[j];
+      if (thin) tileSeeds[j] = seedVal;
+      const isField = i < fieldCount;
+      if (!isField) keptJoints++;
+      flags[j*3]=1;flags[j*3+1]=seedVal;flags[j*3+2]=isField?1:0;
       if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;if(z<z0)z0=z;if(z>z1)z1=z;
     }
-    tile.instanceMatrix=new THREE.InstancedBufferAttribute(packed,16);tile.count=indices.length;
+    keptInstances += keepCount;
+    tile.instanceMatrix=new THREE.InstancedBufferAttribute(packed,16);tile.count=keepCount;
     tile.instanceColor=new THREE.InstancedBufferAttribute(flags,3);
     tile.receiveShadow=true;tile.castShadow=false;tile.raycast=()=>{};tile.frustumCulled=true;
     // Keep blades out of probe/mirror captures and the AO normal prepass.
@@ -505,14 +606,15 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
     // Red stores sky exposure, green the seed, blue 1-joint. Both belong to the mesh,
     // allowing all tiles to keep a single geometry even after weather sampling.
     tile.userData.weatherInstanceColor=true;
-    tile.userData.grassSeeds=seeds;
+    tile.userData.grassSeeds=tileSeeds;
     // Compute once over ALL roots while packing, never over the current count.
     // Unlike still-geometry bounds this includes the shader envelope: <=.31 ft
     // blade reach * 2 spread * 2.6 widening + .28 * 1.4 gust < 2.2 ft;
-    // blade height <=.36 * 1.1 < .4 ft (use .7 for a conservative headroom).
-    tile.boundingBox=new THREE.Box3(new THREE.Vector3(x0-2.2,y0-.1,z0-2.2),new THREE.Vector3(x1+2.2,y1+.7,z1+2.2));
+    // blade height <=.36 * 1.1 * 3.03 cut gain < 1.25 ft (use 1.5 headroom).
+    tile.boundingBox=new THREE.Box3(new THREE.Vector3(x0-2.2,y0-.1,z0-2.2),new THREE.Vector3(x1+2.2,y1+1.5,z1+2.2));
     tile.boundingSphere=tile.boundingBox.getBoundingSphere(new THREE.Sphere());
-    mesh.add(tile);return tile;
-  });
-  return Object.assign(result,{instances:count,jointInstances:jointCount,draws:tiles.length,regions:1,animated:true,mesh,tiles,spread});
+    mesh.add(tile);tiles.push(tile);
+  }
+  if (!tiles.length) { geometry.dispose(); material.dispose(); return Object.assign(result, {limited}); }
+  return Object.assign(result,{instances:keptInstances,jointInstances:keptJoints,draws:tiles.length,regions:1,animated:true,limited,mesh,tiles,spread});
 }

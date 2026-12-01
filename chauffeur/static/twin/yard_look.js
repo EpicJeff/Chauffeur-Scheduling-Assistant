@@ -112,6 +112,9 @@ const setVector = (uniform, values) => {
   if (typeof uniform.value.set === 'function') uniform.value.set(...values);
 };
 
+let lawnApplier = null;
+export function registerLawnLook(fn) { lawnApplier = fn; }
+
 // Writes the packed look into every look uniform under root, with no rebuild
 // and no recompile. Materials without the uniforms are left alone, so this is
 // safe on any tier. Builders and the editor's live preview both call it.
@@ -130,5 +133,6 @@ export function applyYardLook(root, plan) {
       }
     }
   });
+  lawnApplier?.(root, look.lawn);
   return look;
 }
