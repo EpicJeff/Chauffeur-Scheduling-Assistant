@@ -2,7 +2,7 @@ import { YARD_LOOK_FIELDS, LAWN_PRESETS, resolvedLook } from '../yard_look.js';
 import { applyLocal } from './local_ops.js';
 
 const titleCase = text => text[0].toUpperCase() + text.slice(1);
-const lowFields = new Set(['tint', 'tint_amount', 'variation']);
+const lowFields = new Set(['tint', 'tint_amount']);
 let nextControl = 0;
 const displayValue = (part, key, spec, value) => value === null ? 'Not set'
   : spec.kind === 'bool' ? value ? 'On' : 'Off'
@@ -28,6 +28,12 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     host.append(node); buttons.push({node, key}); listen(node, 'click', action); return node;
   };
   const operation = (values, replace = false) => ({ op: 'set_yard_look', part, ...(replace ? {replace: true} : {}), values });
+  const valuesFor = (key, next) => {
+    const values = {[key]: next};
+    if (part === 'lawn' && key === 'tint_amount' && resolvedLook(part, getPlan()?.site?.look?.[part]).tint === null)
+      values.tint = controls.get('tint').input.value;
+    return values;
+  };
   const restorePreview = () => { if (previewed) { previewed = false; previewYardLook(getPlan()); } };
   const save = async (values, replace = false) => {
     if (!editable()) { restorePreview(); return; }
@@ -38,7 +44,7 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     finally { drafts.clear(); busy = false; if (!disposed) refresh(); }
   };
   const lowNote = document.createElement('p'); lowNote.className = 'editor-yard-look-note';
-  lowNote.textContent = 'Blades draw on Medium and above. Tint and colour variation still apply.';
+  lowNote.textContent = 'Blades draw on Medium and above. Tint still applies.';
   if (part === 'lawn') section.append(lowNote);
   const budgetNote = document.createElement('small'); budgetNote.className = 'editor-yard-look-note';
   for (const [key, spec] of Object.entries(YARD_LOOK_FIELDS[part])) {
@@ -70,14 +76,14 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
       if (spec.kind === 'int' && input.value.trim() === '') { drafts.delete(key); return; }
       const next = read(); drafts.set(key, next); value.textContent = displayValue(part, key, spec, next);
       if (key === 'seed' || key === 'density') return;
-      const result = applyLocal(getPlan(), operation({[key]: next}));
+      const result = applyLocal(getPlan(), operation(valuesFor(key, next)));
       if (result) { previewed = true; previewYardLook(result.plan); }
     });
     listen(input, 'change', () => {
       if (!enabled(key)) { restorePreview(); return; }
       // An empty seed is not an instruction to reset its value to zero.
       if (spec.kind === 'int' && input.value.trim() === '') { drafts.delete(key); refresh(); return; }
-      return save({[key]: read()});
+      return save(valuesFor(key, read()));
     });
     const cancel = () => { drafts.clear(); restorePreview(); refresh(); };
     listen(input, 'keydown', event => { if (event.key === 'Escape') cancel(); });

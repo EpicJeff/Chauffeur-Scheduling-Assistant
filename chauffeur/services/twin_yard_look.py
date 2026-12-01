@@ -25,10 +25,15 @@ def _field(spec, value):
     if kind == 'color':
         text = value.strip().lower() if isinstance(value, str) else ''
         return text if _HEX.match(text) else None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        if not math.isfinite(value):
+            return None
+    except OverflowError:
         return None
     clamped = min(spec['max'], max(spec['min'], value))
-    return int(round(clamped)) if kind == 'int' else float(clamped)
+    return math.floor(clamped + 0.5) if kind == 'int' else float(clamped)
 
 
 def normalize(part, values):

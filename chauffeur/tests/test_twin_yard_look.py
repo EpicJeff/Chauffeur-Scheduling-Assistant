@@ -70,6 +70,20 @@ def py_apply_merges_and_clears():
     assert 'look' not in site
 
 
+def py_integer_rounding_matches_js():
+    assert L.normalize('lawn', {'seed': 42.5}) == {'seed': 43}
+
+
+def py_huge_integer_is_invalid():
+    for key in ('seed', 'cut'):
+        try:
+            L.normalize('lawn', {key: 10**400})
+        except ValueError as exc:
+            assert str(exc) == f'{L.FIELDS["lawn"][key]["label"]} has an invalid value.'
+        else:
+            raise AssertionError(f'accepted huge {key}')
+
+
 def js_contract():
     code, output = run_node(DRIVER, {'module': str(ROOT / 'static/twin/yard_look.js')})
     if code is None:
@@ -96,6 +110,8 @@ def js_contract():
 
 check('python_normalize_clamps_and_refuses', py_normalize)
 check('python_apply_merges_and_clears', py_apply_merges_and_clears)
+check('python_integer_rounding_matches_js', py_integer_rounding_matches_js)
+check('python_huge_integer_is_invalid', py_huge_integer_is_invalid)
 check('js_table_matches_json_and_packs_today_as_unit_gains', js_contract)
 
 if __name__ == '__main__':

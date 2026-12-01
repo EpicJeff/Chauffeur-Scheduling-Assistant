@@ -325,6 +325,7 @@ function followLocalPosts(before, after) {
 function applyOne(plan, operation, mutable = false) {
   const copy = () => mutable ? plan : structuredClone(plan);
   if (operation.op === 'set_yard_look') {
+    if (Object.hasOwn(operation, 'replace') && typeof operation.replace !== 'boolean') return null;
     const { part, values } = operation, specs = ['lawn', 'water'].includes(part) && YARD_LOOK_FIELDS[part];
     if (!specs || !values || typeof values !== 'object' || Array.isArray(values)) return null;
     const clean = normalizeLook(part, values);

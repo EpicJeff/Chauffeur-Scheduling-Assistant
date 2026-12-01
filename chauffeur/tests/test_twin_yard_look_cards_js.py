@@ -77,11 +77,26 @@ await test('seed and density only apply on release and type writes the full pres
  await click(button(card(m,'lawn'),'New seed'));assert.equal(m.sent.at(-1).part,'lawn');assert.ok(Number.isInteger(m.sent.at(-1).values.seed));
  await click(button(card(m,'lawn'),'Reset'));assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'lawn',replace:true,values:{}});
 });
-await test('low explains the tier and enables only tint amount and colour variation',()=>{
- const m=make({tier:'low'}),c=card(m,'lawn');assert.equal(textOf(c).split('Blades draw on Medium and above. Tint and colour variation still apply.').length,2);
- assert.deepEqual(c.querySelectorAll('input').filter(n=>!n.disabled).map(n=>n.name).sort(),['lawn_tint','lawn_tint_amount','lawn_variation']);
+await test('low explains the tier and enables only tint and amount',()=>{
+ const m=make({tier:'low'}),c=card(m,'lawn');assert.equal(textOf(c.querySelector('p.editor-yard-look-note')),'Blades draw on Medium and above. Tint still applies.');
+ assert.equal(control(m,'lawn','variation').disabled,true);
+ assert.deepEqual(c.querySelectorAll('input').filter(n=>!n.disabled).map(n=>n.name).sort(),['lawn_tint','lawn_tint_amount']);
  assert.ok(c.querySelectorAll('button').filter(n=>textOf(n)!=='Reset').every(n=>n.disabled));
  assert.ok(!textOf(c).includes('Limited by'));assert.match(textOf(card(make({tier:'medium',budget:{limited:true,tier:'medium'}}),'lawn')),/Limited by the Medium quality budget/);
+});
+await test('tint amount previews and saves the picker colour when tint is unset',async()=>{
+ const m=make({tier:'low'}),amount=control(m,'lawn','tint_amount'),tint=control(m,'lawn','tint');
+ m.plan.materials.lawn.color='#345678';m.owned.forEach(row=>row.refresh?.());
+ assert.equal(tint.value,'#345678');amount.value='.6';await fire(amount,'input');
+ assert.deepEqual(m.previews.at(-1).site.look.lawn,{tint_amount:.6,tint:'#345678'});
+ assert.equal(m.plan.site.look,undefined);assert.equal(m.sent.length,0);
+ await fire(amount,'change');
+ assert.deepEqual(m.sent,[{op:'set_yard_look',part:'lawn',values:{tint_amount:.6,tint:'#345678'}}]);
+ assert.deepEqual(m.plan.site.look.lawn,{tint_amount:.6,tint:'#345678'});
+ // Once a tint is stored, changing its amount leaves that colour alone.
+ tint.value='#abcdef';amount.value='.8';await fire(amount,'change');
+ assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'lawn',values:{tint_amount:.8}});
+ assert.equal(m.plan.site.look.lawn.tint,'#345678');
 });
 await test('density budget note follows the slider and remains visible read-only',()=>{
  const options={tier:'medium',budget:{limited:true,tier:'medium'}},m=make(options);
@@ -171,6 +186,18 @@ await test('local merging clearing replacing and batches keep the source private
   {op:'set_yard_look',part:'lawn',values:{cut:'tall'}},{op:'set_yard_look',part:'lawn',values:null}])assert.equal(applyLocal(p,operation),null);
  assert.equal(applyLocal(p,{op:'batch',ops:[{op:'set_yard_look',part:'lawn',values:{cut:.8}},
   {op:'set_yard_look',part:'water',values:{unknown:1}}]}),null);assert.deepEqual(p,saved);
+});
+await test('local replace requires a boolean and refuses batches atomically',()=>{
+ const p={buildings:[],site:{look:{lawn:{cut:.5,seed:42}}}},saved=structuredClone(p);
+ for(const replace of ['false','true','',0,1,null,[],{},undefined]){
+  const operation={op:'set_yard_look',part:'lawn',replace,values:{}};
+  assert.equal(applyLocal(p,operation),null);
+  assert.equal(applyLocal(p,{op:'batch',ops:[{op:'set_yard_look',part:'water',values:{waves:.8}},operation]}),null);
+  assert.deepEqual(p,saved);
+ }
+ assert.deepEqual(applyLocal(p,{op:'set_yard_look',part:'lawn',replace:false,values:{scale:1.5}}).plan.site.look.lawn,{cut:.5,seed:42,scale:1.5});
+ assert.equal(applyLocal(p,{op:'set_yard_look',part:'lawn',replace:true,values:{}}).plan.site.look,undefined);
+ assert.deepEqual(p,saved);
 });
 await test('mounted view applies look after builds reuse and live preview without changing saved plan',async()=>{
  const {mountTwin}=await import(file('static/twin/twin_view.js'));const host=new Element(),shell=new Element();shell.className='editor-shell';shell.append(host);

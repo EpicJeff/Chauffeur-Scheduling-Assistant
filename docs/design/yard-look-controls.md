@@ -33,8 +33,9 @@ Owner references: Twinmotion "3D Grass" and "Water" panels.
 
 All lawn fields except Seed and Density are uniforms in the existing grass program.
 Seed and Density re-split the grass tiles (CPU, no shader recompile). Low tier has
-no blades: Tint and Colour variation apply to its flat lawn surface; the other
-lawn fields show "Blades draw on Medium and above".
+no blades: only Tint and its amount apply to its flat lawn surface. Colour
+variation needs blades; the other lawn fields are disabled with the note
+"Blades draw on Medium and above. Tint still applies."
 
 **No blind limits:** Density is a share of the tier's budget. Where the tier's
 clump cap already thins the lawn, the card says so.
