@@ -28,7 +28,7 @@ import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
 import { ceilingPatches } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
-import { buildEffects } from './effects/index.js';
+import { buildEffects, effectsKey } from './effects/index.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
@@ -447,7 +447,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   groups.gableCut.visible = false;
   const effects = buildEffects(plan, {tier, editor: !opts.viewing});
   if (effects) root.add(effects.group);
-  const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects };
+  const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan) };
   for (const name of registries) next[name] = new BuildingRegistry();
   if (!opts.bakeSource) { _gutterPlacementStats.lastPlacementMs = 0; _gutterPlacementStats.lastGeometryMs = 0; }
   const placement = opts.gutters ?? resolveGutterPlacement(plan, opts.timing);

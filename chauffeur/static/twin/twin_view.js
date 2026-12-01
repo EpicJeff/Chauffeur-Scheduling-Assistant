@@ -56,6 +56,7 @@ import { createPost, EMITTER_GAIN } from './post.js';
 import { createReflectionProbes } from './reflection_probes.js';
 import { createPieceVisibility } from './twin_visibility.js';
 import { freezeViewerMatrices } from './static_matrices.js';
+import { buildEffects, effectsKey } from './effects/index.js';
 
 export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, bake = true, site = {}, stage = null } = {}) {
   kit = kit || {};
@@ -1654,8 +1655,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     async settle(nextPlan, { buildingId = null, levelId = null, touched = null, selection = null, timing = null } = {}) {
       const beforePlan = plan, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-      const copyPartMaterials = b => ['items', 'openings'].map(list => (b[list] || [])
-        .filter(p => Object.keys(p.model_materials || {}).length).map(p => [p.id, p.model_materials]));
+      const deformable = new Set(['at', 'wall', 'host', 'offset', 'position', 'width', 'sill', 'head']);
+      const hostedShape = b => ['openings', 'items', 'anchors'].map(list => (b[list] || [])
+        .map(p => Object.fromEntries(Object.entries(p).filter(([k]) => !deformable.has(k))
+          .sort(([a], [b]) => a.localeCompare(b))))
+        .sort((a, b) => String(a.id).localeCompare(String(b.id))));
       const columnKey = rows => JSON.stringify(rows.map(p => [p.id,(p.columns || []).map((c,i) => [postRef(p,i),c.at,c.size])]));
       const previous = new Map((beforePlan.buildings || []).map(b => [b.id, b]));
       const onLevel = (b, list, id) => (b[list] || []).filter(p =>
@@ -1700,9 +1704,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const withoutPosts = ({columns,src,...porch}) => porch;
         const fixed = b => Object.fromEntries(Object.entries(b).filter(([k]) => !['walls', 'rooms', 'openings', 'anchors', 'items', 'joints'].includes(k)).map(([k,v])=>[k,['porches','porches_detail'].includes(k) ? v.map(withoutPosts) : k==='porch' && v ? withoutPosts(v) : v]));
         if (!same(fixed(before), fixed(after))) rebuild = true;
-        // Deformation only moves hosted geometry; part finishes and UVs must
-        // go through the generator's selective building/material keys.
-        if (!same(copyPartMaterials(before), copyPartMaterials(after))) rebuild = true;
+        // Only these placement/size fields can be deformed. Model, asset,
+        // finishes and any future shape fields need selective regeneration.
+        if (!same(hostedShape(before), hostedShape(after))) rebuild = true;
         for (const level of after.levels || []) {
           for (const list of ['walls', 'rooms', 'openings'])
             if (!same(ids(onLevel(before, list, level.id)), ids(onLevel(after, list, level.id)))) rebuild = true;
@@ -1746,11 +1750,26 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         view.rebuildLevel(change.buildingId, change.levelId, nextPlan, hint, { keep: true });
       }
       plan = nextPlan; view.plan = nextPlan; syncStage(plan);
+      const nextEffectsKey = effectsKey(nextPlan);
+      const effectsChanged = !!twin && nextEffectsKey !== twin.effectsKey;
+      if (effectsChanged) {
+        const effects = buildEffects(nextPlan, { tier, editor });
+        if (twin.effects) {
+          // Dispose owned lit materials, never Unlit's shared replacements.
+          unlit.restore();
+          twin.effects.group.removeFromParent();
+          disposeObject(twin.effects.group);
+        }
+        if (effects) twin.root.add(effects.group);
+        twin.effects = effects;
+        twin.effectsKey = nextEffectsKey;
+      }
       generatedColumns=new Map(nextPlan.buildings.map(b=>[b.id,structuredClone(allPorches(b))]));
       pieceVisibility?.apply(scene);
       invalidateSelectionBounds();
       view.ready = !disposed && !!twin;
       sun.shadow.needsUpdate = true; reflections.request();
+      if (effectsChanged) render();
       deferYard(nextPlan, version);
       startBake();
       return { path: 'deform', selection };

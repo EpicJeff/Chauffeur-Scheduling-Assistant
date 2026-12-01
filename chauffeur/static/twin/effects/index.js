@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { resolveFixture, emission } from '../live/emitters.js';
-import { inPolygon } from '../twin_ground.js';
+import { inPolygon, buildingGround } from '../twin_ground.js';
 import { effectLanding, waterBodies } from './water_ripples.js';
 import { createEffectDriver, effectTarget } from './driver.js';
 import { buildFountain } from './fountain.js';
@@ -13,6 +13,39 @@ import { buildSheer } from './sheer.js';
 import { buildVapour } from './vapour.js';
 
 const world=p=>new THREE.Vector3(p[0],p[2],-p[1]);
+
+// Authored fixtures plus the placement/receiving-water inputs used below and
+// by resolveFixture (fixtureReference and hostNormal). Ignore unrelated house
+// edits, but retain terrain, floor lift and snapped host changes.
+export function effectsKey(plan) {
+  const fixtures = plan.effect_fixtures || [];
+  if (!fixtures.length) return JSON.stringify([fixtures]);
+  const pick = (row, keys) => keys.map(k => row?.[k]);
+  const rows = value => Array.isArray(value) ? value : value ? [value] : [];
+  const hosts = fixtures.map(f => f.snap?.host).filter(Boolean);
+  const buildings = (plan.buildings || []).filter(b => fixtures.some(f => f.ref === 'floor' && f.building === b.id)
+    || hosts.some(h => (h.kind === 'wall' ? b.walls : h.kind === 'step' ? b.stairs : [])?.some(p => p.id === h.id)));
+  const site = plan.site || {};
+  return JSON.stringify([fixtures, {
+    terraces: (site.terraces || []).map(p => [...pick(p, ['id','polygon','height','blend']), (p.edges || []).map(e => e?.edge)]),
+    pool: [...pick(site.pool, ['id','polygon','elevation','coping']), (site.pool?.features || [])
+      .filter(f => f.kind === 'spa').map(f => pick(f, ['id','kind','polygon','mode','raise_in']))],
+    lot: site.lot,
+    fence: rows(site.fence).filter(p => hosts.some(h => h.kind === 'fence' && h.id === p.id)).map(p => pick(p, ['id','polyline'])),
+    hardscape: rows(site.hardscape).filter(p => hosts.some(h => h.kind === 'hardscape' && h.id === p.id))
+      .map(p => pick(p, ['id','kind','polygon','points','width','smooth','corner','radius'])),
+    buildings: buildings.map(b => [b.id, b.base, buildingGround(plan,b), b.position, b.rotation,
+      (b.levels || []).map(l => pick(l, ['id','elevation'])),
+      (b.walls || []).map(w => pick(w, ['id','level','from','to'])),
+      (b.rooms || []).map(r => pick(r, ['level','polygon'])),
+      (b.stairs || []).map(s => pick(s, ['id','from','to']))]),
+    // Water effects cache the lamps in their receiving body at build time.
+    lamps: fixtures.some(f => !f.orphaned && WET.includes(f.type)) && waterBodies(plan).length
+      ? Object.entries(plan.light_fixtures || {}).map(([entity, rows]) => [entity,
+        (Array.isArray(rows) ? rows : []).map(f => resolveFixture(f, plan))]) : undefined,
+  }]);
+}
+
 const midpoint=path=>{
   let half=path.slice(1).reduce((s,p,i)=>s+Math.hypot(...p.map((v,k)=>v-path[i][k])),0)/2;
   for(let i=1;i<path.length;i++) {

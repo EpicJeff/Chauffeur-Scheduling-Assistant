@@ -204,6 +204,17 @@ function poolCamera(c,height=1.7){
  camera.lookAt(pool[0],pool[1],pool[2]);camera.updateMatrixWorld();return {camera,pool};
 }
 const planarUniforms=c=>meshes(c.out).find(o=>o.material.userData.waterSurface).material.userData.reflection.uniforms;
+await test('explicit_request_rescans_swapped_effects_before_the_next_mirror',async()=>{
+ const c=await setup('high');try{
+  c.round();const {camera}=poolCamera(c),old=new THREE.Group();old.userData.effectFixtures=true;c.out.root.add(old);
+  c.manager.mirror(camera);assert.equal(c.renderer.mirrors.length,1);
+  old.removeFromParent();const next=new THREE.Group();next.userData.effectFixtures=true;c.out.root.add(next);
+  let checked=false;c.renderer.inspectMirror=()=>{checked=true;assert.equal(next.visible,false,'new effects stay out of the mirror');};
+  c.advance(10);c.manager.request();c.manager.mirror(camera);
+  assert.equal(checked,true);assert.equal(c.renderer.mirrors.length,2);assert.equal(next.visible,true);
+  assert.deepEqual(c.warnings,[]);assert.equal(c.manager.info().planar.active,true);
+ }finally{c.manager.dispose();}
+});
 for(const failure of [false,true])await test('high_water_mirror_is_the_scene_seen_from_the_reflected_camera_and_restores_everything_'+failure,async()=>{
  const c=await setup('high');c.round();const {camera,pool}=poolCamera(c);
  const hidden=[new THREE.Sprite(),new THREE.LineSegments(),new THREE.Group()];hidden[2].userData.reflectionExclude=true;hidden.forEach(o=>c.scene.add(o));

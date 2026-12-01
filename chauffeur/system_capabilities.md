@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1021 (2026-11-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1022 (2026-12-01).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1022 (2026-12-01): the editor redraws model swaps and effect fixture edits at once. Changing the model on a door, window or object, and moving or redrawing an effect fixture, shows in the editor without a reload; the fixture's marker follows.**
+
+Design `docs/twin_settle_redraw_design.md`; plan `docs/twin_settle_redraw_plan.md`.
+
+- The view's local settle deforms a hosted door or window in place only when its placement changes (at, wall, host, offset, position, width, sill, head); any other change (model, asset, kind) rebuilds that building.
+- Plan-level effect fixtures are part of the settle comparison: a change swaps the effects group (Unlit restored first, rendered after, mirror exclusions rescanned).
+- Local edits refresh the editor's light and effect fixture markers, so a moved fixture's marker follows without a full scene render.
+- Checked in Chromium on a demo house: a window model swap draws at once (93 to 94 draws); a moved fountain redraws in place.
+- Known: not device-verified.
 
 **v2.499.1021 (2026-11-30): yard pad edge focus and stair top height. Clicking a pad wall or stair selects the pad with that edge focused; a still click on a corner focuses the edge that starts there; a pad stair's top step meets a patio, path or pavers that touch it (Auto), or sits at a typed height.**
 

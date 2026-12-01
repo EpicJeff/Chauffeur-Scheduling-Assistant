@@ -208,7 +208,7 @@ export async function boot() {
           if (signature === lastScene) return;
           await settleView(plan, {});
           lastScene = signature;
-          tools?.refresh(); library?.refresh();
+          tools?.refresh(); library?.refresh(); devices?.refresh();
         });
       }
       if (change.refused.length || change.dropped.length) {
@@ -322,6 +322,8 @@ export async function boot() {
       frame = api.observeEditFrame(view, timing);
       frame.catch(report);
       tools?.refreshCard();
+      // Fixture and effect markers are drawn by the device tools, not the scene.
+      devices?.refresh();
     }
     let result;
     try { result = await queued.saved; }

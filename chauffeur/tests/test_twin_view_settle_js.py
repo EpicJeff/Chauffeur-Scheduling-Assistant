@@ -44,6 +44,146 @@ const split=p=>{
  b.walls=b.walls.filter(w=>w!==old);
  b.walls.push({...old,id:'w1a',to:[12,3]},{...old,id:'w1b',from:[12,3]});
 };
+const effect=()=>({id:'test-fountain',type:'fountain',shape:'point',ref:'ground',at:[20,20,0]});
+await test('opening_model_change_rebuilds_only_its_building',async()=>{
+ const v=await mount();try{
+  const other=v.groups.levels['b:L1'],p=structuredClone(v.plan);
+  p.buildings[0].openings[0].model='test-door-model';
+  const result=await v.settle(p);
+  assert.equal(result.path,'rebuild');assert.equal(generations,1);
+  assert.deepEqual(lastTwin.buildingsRebuilt,['a']);assert.equal(v.groups.levels['b:L1'],other);
+  assert.ok(lastTwin.buildings.get('a').key.includes('test-door-model'));
+ }finally{v.dispose();}
+});
+await test('item_asset_change_rebuilds_only_its_building',async()=>{
+ const p=fixture();p.buildings[0].items=[{id:'chair',asset:'test-chair',host:{floor:'room',u:.5,v:.5}}];
+ const v=await mount(p);try{
+  const next=structuredClone(v.plan);next.buildings[0].items[0].asset='test-chair-new';
+  const result=await v.settle(next);
+  assert.equal(result.path,'rebuild');assert.equal(generations,1);assert.deepEqual(lastTwin.buildingsRebuilt,['a']);
+ }finally{v.dispose();}
+});
+await test('opening_slide_still_deforms_without_generation',async()=>{
+ const v=await mount();try{
+  const group=v.groups.levels['a:L1'],old=v.worldBox('door','a'),p=structuredClone(v.plan);
+  p.buildings[0].openings[0].at++;
+  const result=await v.settle(p);
+  assert.equal(result.path,'deform');assert.equal(generations,0);assert.equal(v.groups.levels['a:L1'],group);
+  assert.notDeepEqual(v.worldBox('door','a'),old);
+ }finally{v.dispose();}
+});
+await test('hosted_key_order_does_not_turn_a_slide_into_a_rebuild',async()=>{
+ const v=await mount();try{
+  const p=structuredClone(v.plan),opening=p.buildings[0].openings[0];opening.at++;
+  p.buildings[0].openings[0]=Object.fromEntries(Object.entries(opening).reverse());
+  assert.equal((await v.settle(p)).path,'deform');assert.equal(generations,0);
+ }finally{v.dispose();}
+});
+await test('effect_move_swaps_and_disposes_without_building_generation',async()=>{
+ const p=fixture();p.effect_fixtures=[effect()];const v=await mount(p);try{
+  const old=v.effects.group,geometries=new Map(),materials=new Map();
+  old.traverse(o=>{
+   if(o.geometry)geometries.set(o.geometry,0);
+   for(const m of [].concat(o.material||[]))materials.set(m,0);
+  });
+  for(const counts of [geometries,materials])for(const resource of counts.keys())
+   resource.addEventListener('dispose',()=>counts.set(resource,counts.get(resource)+1));
+  const draws=[],render=v.renderer3.render;
+  v.renderer3.render=function(scene,...args){draws.push(scene.getObjectByName('effect-fixtures'));return render.call(this,scene,...args);};
+  const next=structuredClone(v.plan);next.effect_fixtures[0].at[0]++;
+  const result=await v.settle(next);
+  assert.equal(result.path,'deform');assert.equal(generations,0);assert.notEqual(v.effects.group,old);
+  assert.equal(old.parent,null);assert.equal(v.effects.group.parent,lastTwin.root);
+  assert.equal(v.scene.getObjectByName('effect-fixtures'),v.effects.group);
+  assert.deepEqual(v.effects.fixtures[0].position,[21,20,0]);
+  assert.ok(geometries.size&&materials.size);
+  assert.ok([...geometries.values(),...materials.values()].every(n=>n===1),'release every owned resource once');
+  assert.equal(v.effects.group.userData.effectFixtures,true);
+  assert.ok(draws.includes(v.effects.group),'draw the new effects before settle resolves');
+ }finally{v.dispose();}
+});
+await test('unlit_bubbler_move_and_removal_preserve_matcap_and_dispose_lit_materials_once',async()=>{
+ const p=fixture();p.effect_fixtures=[{...effect(),type:'bubbler'}];const v=await mount(p);
+ const litMaterials=new Map();let matcapDisposed=0;
+ const trackLit=()=>v.effects.group.traverse(o=>{
+  for(const m of [].concat(o.material||[]))if(m.isMeshStandardMaterial){
+   litMaterials.set(m,0);m.addEventListener('dispose',()=>litMaterials.set(m,litMaterials.get(m)+1));
+  }
+ });
+ try{
+  trackLit();assert.ok(litMaterials.size);v.setUnlit(true);
+  let matcap;v.groups.levels['a:L1'].traverse(o=>{if(o.material?.isMeshMatcapMaterial)matcap=o.material.matcap;});
+  assert.ok(matcap);matcap.addEventListener('dispose',()=>matcapDisposed++);
+  for(const remove of [false,true]){
+   const next=structuredClone(v.plan),old=v.effects.group;
+   if(remove)next.effect_fixtures=[];else next.effect_fixtures[0].at[0]++;
+   assert.equal((await v.settle(next)).path,'deform');assert.equal(generations,0);assert.equal(old.parent,null);
+   assert.deepEqual({matcap:matcapDisposed,lit:[...litMaterials.values()]},
+    {matcap:0,lit:[...litMaterials.keys()].map(()=>1)},'dispose originals once without releasing the shared studio texture');
+   v.groups.levels['a:L1'].traverse(o=>{if(o.material?.isMeshMatcapMaterial)assert.equal(o.material.matcap,matcap);});
+   if(!remove){
+    assert.ok(v.effects.fixtures[0].built.group.children.some(o=>o.material?.isMeshMatcapMaterial),'the replacement is unlit immediately');
+    v.setUnlit(false);trackLit();v.setUnlit(true);
+   }else assert.equal(v.effects,null);
+  }
+ }finally{v.dispose();}
+ assert.equal(matcapDisposed,1,'the shared texture is released only when the view closes');
+ assert.ok([...litMaterials.values()].every(n=>n===1));
+});
+await test('effects_key_tracks_lamps_only_for_active_wet_effects_with_water',async()=>{
+ const {effectsKey}=await import(file('static/twin/effects/index.js'));
+ for(const type of ['fire','mist','bubbler'])for(const water of [false,true])for(const orphaned of [false,true]){
+  const p=fixture();p.effect_fixtures=[{...effect(),type,orphaned}];
+  if(water)p.site.pool={id:'pool',polygon:square(18,18),elevation:0};
+  p.light_fixtures={'light.pool':[{shape:'point',ref:'absolute',at:[20,20,-1]}]};
+  const next=structuredClone(p);next.light_fixtures['light.pool'][0].at[0]++;
+  if(type==='bubbler'&&water&&!orphaned)assert.notEqual(effectsKey(next),effectsKey(p));
+  else assert.equal(effectsKey(next),effectsKey(p),`${type}, water=${water}, orphaned=${orphaned}`);
+ }
+});
+await test('unrelated_wall_slide_keeps_effects_group',async()=>{
+ const p=fixture();p.effect_fixtures=[effect()];const v=await mount(p);try{
+  const old=v.effects,next=structuredClone(v.plan);next.buildings[0].walls[0].from[1]++;next.buildings[0].walls[0].to[1]++;
+  const result=await v.settle(next);
+  assert.equal(result.path,'deform');assert.equal(generations,0);assert.equal(v.effects,old);
+ }finally{v.dispose();}
+});
+await test('first_effect_added_and_last_removed_on_deform_path',async()=>{
+ const v=await mount();try{
+  assert.equal(v.effects,null);const p=structuredClone(v.plan);p.effect_fixtures=[effect()];
+  assert.equal((await v.settle(p)).path,'deform');assert.ok(v.effects);
+  const old=v.effects.group;assert.equal(old.parent,lastTwin.root);
+  const next=structuredClone(v.plan);next.effect_fixtures=[];
+  assert.equal((await v.settle(next)).path,'deform');assert.equal(v.effects,null);
+  assert.equal(old.parent,null);assert.equal(v.scene.getObjectByName('effect-fixtures'),undefined);assert.equal(generations,0);
+ }finally{v.dispose();}
+});
+await test('snapped_effect_refreshes_when_pad_or_pool_host_moves',async()=>{
+ for(const kind of ['retaining_wall','pool']){
+  const p=fixture(),host={id:'effect-host',polygon:square(20,20),height:2,blend:0};
+  if(kind==='pool')p.site.pool=host;else p.site.terraces=[host];
+  p.effect_fixtures=[{id:'test-fall',type:'waterfall',shape:'line',ref:'absolute',facing:'out',
+   path:[[20,20,3],[26,20,3]],snap:{host:{kind,id:host.id},edge:{from:[20,20],to:[32,20]}}}];
+  const v=await mount(p);try{
+   const old=v.effects,next=structuredClone(v.plan);
+   const changed=kind==='pool'?next.site.pool:next.site.terraces[0];
+   changed.polygon[1][1]=14;
+   const result=await v.settle(next);
+   assert.equal(result.path,'deform');assert.equal(generations,0);assert.notEqual(v.effects.group,old.group);
+   assert.notDeepEqual(v.effects.fixtures[0].path,old.fixtures[0].path,'outward placement follows host boundary');
+   assert.equal(old.group.parent,null);
+  }finally{v.dispose();}
+ }
+});
+await test('ground_referenced_effect_refreshes_when_pad_height_changes',async()=>{
+ const p=fixture();p.site.terraces=[{id:'effect-pad',polygon:square(18,18),height:2,blend:0}];
+ p.effect_fixtures=[effect()];const v=await mount(p);try{
+  const old=v.effects,next=structuredClone(v.plan);next.site.terraces[0].height=3;
+  const result=await v.settle(next);
+  assert.equal(result.path,'deform');assert.equal(generations,0);assert.notEqual(v.effects.group,old.group);
+  assert.deepEqual(v.effects.fixtures[0].position,[20,20,3]);
+ }finally{v.dispose();}
+});
 await test('drag_preview_draws_on_unfocused_level',async()=>{
  const v=await mount(fixture(),null);try{
   assert.equal(lastTwin.editableLevel,null);
