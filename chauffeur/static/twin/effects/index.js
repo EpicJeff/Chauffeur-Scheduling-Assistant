@@ -40,8 +40,9 @@ export function effectsKey(plan) {
       (b.rooms || []).map(r => pick(r, ['level','polygon'])),
       (b.stairs || []).map(s => pick(s, ['id','from','to']))]),
     // Water effects cache the lamps in their receiving body at build time.
-    lamps: Object.entries(plan.light_fixtures || {}).map(([entity, rows]) => [entity,
-      (Array.isArray(rows) ? rows : []).map(f => resolveFixture(f, plan))]),
+    lamps: fixtures.some(f => !f.orphaned && WET.includes(f.type)) && waterBodies(plan).length
+      ? Object.entries(plan.light_fixtures || {}).map(([entity, rows]) => [entity,
+        (Array.isArray(rows) ? rows : []).map(f => resolveFixture(f, plan))]) : undefined,
   }]);
 }
 

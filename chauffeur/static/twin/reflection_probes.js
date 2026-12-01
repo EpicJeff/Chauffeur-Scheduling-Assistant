@@ -354,7 +354,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
     }
   }
   function request() {
-    if (planar) planar.dirty = true;
+    if (planar) { planar.dirty = true; planar.hiddenAt = -Infinity; }
     if (!enabled || disposed) return;
     requested = true; quietAt = now(); queue = [];
     for (const p of probes) p.fresh = false;

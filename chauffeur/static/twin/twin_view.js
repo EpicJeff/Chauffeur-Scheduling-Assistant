@@ -1657,7 +1657,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const beforePlan = plan, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       const deformable = new Set(['at', 'wall', 'host', 'offset', 'position', 'width', 'sill', 'head']);
       const hostedShape = b => ['openings', 'items', 'anchors'].map(list => (b[list] || [])
-        .map(p => Object.fromEntries(Object.entries(p).filter(([k]) => !deformable.has(k))))
+        .map(p => Object.fromEntries(Object.entries(p).filter(([k]) => !deformable.has(k))
+          .sort(([a], [b]) => a.localeCompare(b))))
         .sort((a, b) => String(a.id).localeCompare(String(b.id))));
       const columnKey = rows => JSON.stringify(rows.map(p => [p.id,(p.columns || []).map((c,i) => [postRef(p,i),c.at,c.size])]));
       const previous = new Map((beforePlan.buildings || []).map(b => [b.id, b]));
@@ -1750,9 +1751,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
       plan = nextPlan; view.plan = nextPlan; syncStage(plan);
       const nextEffectsKey = effectsKey(nextPlan);
-      if (twin && nextEffectsKey !== twin.effectsKey) {
+      const effectsChanged = !!twin && nextEffectsKey !== twin.effectsKey;
+      if (effectsChanged) {
         const effects = buildEffects(nextPlan, { tier, editor });
         if (twin.effects) {
+          // Dispose owned lit materials, never Unlit's shared replacements.
+          unlit.restore();
           twin.effects.group.removeFromParent();
           disposeObject(twin.effects.group);
         }
@@ -1765,6 +1769,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       invalidateSelectionBounds();
       view.ready = !disposed && !!twin;
       sun.shadow.needsUpdate = true; reflections.request();
+      if (effectsChanged) render();
       deferYard(nextPlan, version);
       startBake();
       return { path: 'deform', selection };

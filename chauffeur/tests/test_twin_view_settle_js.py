@@ -72,6 +72,13 @@ await test('opening_slide_still_deforms_without_generation',async()=>{
   assert.notDeepEqual(v.worldBox('door','a'),old);
  }finally{v.dispose();}
 });
+await test('hosted_key_order_does_not_turn_a_slide_into_a_rebuild',async()=>{
+ const v=await mount();try{
+  const p=structuredClone(v.plan),opening=p.buildings[0].openings[0];opening.at++;
+  p.buildings[0].openings[0]=Object.fromEntries(Object.entries(opening).reverse());
+  assert.equal((await v.settle(p)).path,'deform');assert.equal(generations,0);
+ }finally{v.dispose();}
+});
 await test('effect_move_swaps_and_disposes_without_building_generation',async()=>{
  const p=fixture();p.effect_fixtures=[effect()];const v=await mount(p);try{
   const old=v.effects.group,geometries=new Map(),materials=new Map();
@@ -81,6 +88,8 @@ await test('effect_move_swaps_and_disposes_without_building_generation',async()=
   });
   for(const counts of [geometries,materials])for(const resource of counts.keys())
    resource.addEventListener('dispose',()=>counts.set(resource,counts.get(resource)+1));
+  const draws=[],render=v.renderer3.render;
+  v.renderer3.render=function(scene,...args){draws.push(scene.getObjectByName('effect-fixtures'));return render.call(this,scene,...args);};
   const next=structuredClone(v.plan);next.effect_fixtures[0].at[0]++;
   const result=await v.settle(next);
   assert.equal(result.path,'deform');assert.equal(generations,0);assert.notEqual(v.effects.group,old);
@@ -90,7 +99,47 @@ await test('effect_move_swaps_and_disposes_without_building_generation',async()=
   assert.ok(geometries.size&&materials.size);
   assert.ok([...geometries.values(),...materials.values()].every(n=>n===1),'release every owned resource once');
   assert.equal(v.effects.group.userData.effectFixtures,true);
+  assert.ok(draws.includes(v.effects.group),'draw the new effects before settle resolves');
  }finally{v.dispose();}
+});
+await test('unlit_bubbler_move_and_removal_preserve_matcap_and_dispose_lit_materials_once',async()=>{
+ const p=fixture();p.effect_fixtures=[{...effect(),type:'bubbler'}];const v=await mount(p);
+ const litMaterials=new Map();let matcapDisposed=0;
+ const trackLit=()=>v.effects.group.traverse(o=>{
+  for(const m of [].concat(o.material||[]))if(m.isMeshStandardMaterial){
+   litMaterials.set(m,0);m.addEventListener('dispose',()=>litMaterials.set(m,litMaterials.get(m)+1));
+  }
+ });
+ try{
+  trackLit();assert.ok(litMaterials.size);v.setUnlit(true);
+  let matcap;v.groups.levels['a:L1'].traverse(o=>{if(o.material?.isMeshMatcapMaterial)matcap=o.material.matcap;});
+  assert.ok(matcap);matcap.addEventListener('dispose',()=>matcapDisposed++);
+  for(const remove of [false,true]){
+   const next=structuredClone(v.plan),old=v.effects.group;
+   if(remove)next.effect_fixtures=[];else next.effect_fixtures[0].at[0]++;
+   assert.equal((await v.settle(next)).path,'deform');assert.equal(generations,0);assert.equal(old.parent,null);
+   assert.deepEqual({matcap:matcapDisposed,lit:[...litMaterials.values()]},
+    {matcap:0,lit:[...litMaterials.keys()].map(()=>1)},'dispose originals once without releasing the shared studio texture');
+   v.groups.levels['a:L1'].traverse(o=>{if(o.material?.isMeshMatcapMaterial)assert.equal(o.material.matcap,matcap);});
+   if(!remove){
+    assert.ok(v.effects.fixtures[0].built.group.children.some(o=>o.material?.isMeshMatcapMaterial),'the replacement is unlit immediately');
+    v.setUnlit(false);trackLit();v.setUnlit(true);
+   }else assert.equal(v.effects,null);
+  }
+ }finally{v.dispose();}
+ assert.equal(matcapDisposed,1,'the shared texture is released only when the view closes');
+ assert.ok([...litMaterials.values()].every(n=>n===1));
+});
+await test('effects_key_tracks_lamps_only_for_active_wet_effects_with_water',async()=>{
+ const {effectsKey}=await import(file('static/twin/effects/index.js'));
+ for(const type of ['fire','mist','bubbler'])for(const water of [false,true])for(const orphaned of [false,true]){
+  const p=fixture();p.effect_fixtures=[{...effect(),type,orphaned}];
+  if(water)p.site.pool={id:'pool',polygon:square(18,18),elevation:0};
+  p.light_fixtures={'light.pool':[{shape:'point',ref:'absolute',at:[20,20,-1]}]};
+  const next=structuredClone(p);next.light_fixtures['light.pool'][0].at[0]++;
+  if(type==='bubbler'&&water&&!orphaned)assert.notEqual(effectsKey(next),effectsKey(p));
+  else assert.equal(effectsKey(next),effectsKey(p),`${type}, water=${water}, orphaned=${orphaned}`);
+ }
 });
 await test('unrelated_wall_slide_keeps_effects_group',async()=>{
  const p=fixture();p.effect_fixtures=[effect()];const v=await mount(p);try{
