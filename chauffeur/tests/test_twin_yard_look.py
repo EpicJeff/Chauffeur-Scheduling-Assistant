@@ -1,0 +1,102 @@
+"""The yard look contract: field table, validation, merge, and the JS packing."""
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'tests'))
+
+from services import twin_yard_look as L  # noqa: E402
+from twin_editor_dom import run_node  # noqa: E402
+
+DRIVER = r"""
+import fs from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const input = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const M = await import(pathToFileURL(input.module).href);
+const out = {fields: M.YARD_LOOK_FIELDS, presets: M.LAWN_PRESETS,
+  empty: M.siteLook({}), lawnToday: M.lawnLookVector({}), waterToday: M.waterLookVectors({}),
+  clamped: M.normalizeLook('lawn', {cut: 9, seed: 3.6, tint: ' #AABBCC ', type: 'bog', density: 'x', extra: 1}),
+  water: M.waterLookVectors({flow_dir: 0, flow_speed: 1, waves: 1, clarity: 0}),
+  gustOff: M.waterGustGain({}, 12), gustOn: M.waterGustGain({gusts: true}, 6), gustCap: M.waterGustGain({gusts: true}, 99)};
+const uniform = () => ({value: {v: null, set(...a) { this.v = a; }}});
+const grass = {grassLook: uniform()}, surface = {waterLookA: uniform(), waterLookB: uniform()};
+const mats = [{userData: {grassUniforms: grass}}, {userData: {waterSurface: surface}}, {userData: {}}];
+const root = {traverse(fn) { for (const material of mats) fn({material}); fn({material: [mats[0]]}); }};
+M.applyYardLook(root, {site: {look: {lawn: {cut: .66}, water: {waves: 0}}}});
+out.applied = {grass: grass.grassLook.value.v, a: surface.waterLookA.value.v, b: surface.waterLookB.value.v};
+console.log(JSON.stringify(out));
+"""
+
+failures = []
+
+
+def check(name, fn):
+    try:
+        fn()
+        print('PASS', name)
+    except Exception as exc:  # noqa: BLE001
+        failures.append(name)
+        print('FAIL', name, repr(exc))
+
+
+def close(a, b):
+    assert len(a) == len(b) and all(abs(x - y) < 1e-9 for x, y in zip(a, b)), (a, b)
+
+
+def py_normalize():
+    assert L.normalize('lawn', {'cut': 5, 'seed': 7.4, 'tint': '#A1B2C3'}) == {'cut': 1.0, 'seed': 7, 'tint': '#a1b2c3'}
+    assert L.normalize('water', {'gusts': True, 'flow_dir': -4}) == {'gusts': True, 'flow_dir': 0.0}
+    for part, bad in (('lawn', {'nope': 1}), ('lawn', {'cut': 'tall'}), ('lawn', {'type': 'bog'}),
+                      ('water', {'gusts': 1}), ('water', {'color': 'blue'}), ('sky', {}), ('lawn', [])):
+        try:
+            L.normalize(part, bad)
+        except ValueError:
+            continue
+        raise AssertionError(f'accepted {part} {bad}')
+    assert L.preset('meadow') == {'type': 'meadow', **L.FIELDS['lawn_presets']['meadow']}
+
+
+def py_apply_merges_and_clears():
+    site = {'lot': []}
+    L.apply(site, 'lawn', {'cut': .5, 'density': .5})
+    L.apply(site, 'lawn', {'density': None, 'variation': 2})
+    assert site['look'] == {'lawn': {'cut': .5, 'variation': 2.0}}
+    L.apply(site, 'water', {'waves': .2})
+    L.apply(site, 'lawn', {}, replace=True)
+    assert site['look'] == {'water': {'waves': .2}}
+    L.apply(site, 'water', {'waves': None})
+    assert 'look' not in site
+
+
+def js_contract():
+    code, output = run_node(DRIVER, {'module': str(ROOT / 'static/twin/yard_look.js')})
+    if code is None:
+        print(output)
+        return
+    assert code == 0, output
+    out = json.loads(output.strip().splitlines()[-1])
+    fields = json.loads((ROOT / 'static/twin/yard_look_fields.json').read_text(encoding='utf-8'))
+    assert out['fields'] == {'lawn': fields['lawn'], 'water': fields['water']}, 'JS table differs from JSON'
+    assert out['presets'] == fields['lawn_presets'], 'JS presets differ from JSON'
+    assert out['presets']['lawn'] == {k: fields['lawn'][k]['default'] for k in ('cut', 'scale', 'fuzz', 'variation')}
+    close(out['lawnToday'], [1, 1, 1, 1])
+    close(out['waterToday']['a'], [1, 0, 1, 1])
+    close(out['waterToday']['b'], [1, 1, 0, 0])
+    assert out['empty']['lawn']['type'] == 'lawn' and out['empty']['water']['gusts'] is False
+    assert out['clamped'] == {'seed': 4, 'cut': 1, 'tint': '#aabbcc'}, out['clamped']
+    close(out['water']['a'][:1], [0])
+    close(out['water']['b'], [2, 1, 1.5, 0])
+    assert out['gustOff'] == 1 and out['gustOn'] == 2 and out['gustCap'] == 3
+    close(out['applied']['grass'], [2, 1, 1, 1])
+    close(out['applied']['a'], [1, 0, 1, 1])
+    close(out['applied']['b'], [0, 1, 0, 0])
+
+
+check('python_normalize_clamps_and_refuses', py_normalize)
+check('python_apply_merges_and_clears', py_apply_merges_and_clears)
+check('js_table_matches_json_and_packs_today_as_unit_gains', js_contract)
+
+if __name__ == '__main__':
+    sys.exit(1 if failures else 0)
