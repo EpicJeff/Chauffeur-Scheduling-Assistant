@@ -1,4 +1,4 @@
-import { KINDS, PANEL_ROLES } from '../surface_kinds.js';
+import { BUILTIN_LOOKS, KINDS, PANEL_ROLES } from '../surface_kinds.js';
 import { materialSlot } from './material_slot.js';
 import { request } from './api.js';
 import { surfaceDescription } from './material_catalog.js';
@@ -92,7 +92,7 @@ export function houseMaterialsShelf(host, building, { getPlan, getKit = () => ({
       if (kind === 'lawn' || kind === 'water') yardLookCard(group, kind, {
         getPlan, canEdit: editable, ownSlot, op, report, previewYardLook, getTier, grassDensityBudget,
         getSlotColor: () => surfaceDescription(getPlan(), {role:kind, defaultRef:{id:kind}}, getKit()).current?.color
-          || getKit().materials?.[kind]?.color || (kind === 'lawn' ? '#527a36' : '#4b9ba8'),
+          || getKit().materials?.[kind]?.color || (kind === 'lawn' ? '#527a36' : BUILTIN_LOOKS.water.color),
       });
     }
   }

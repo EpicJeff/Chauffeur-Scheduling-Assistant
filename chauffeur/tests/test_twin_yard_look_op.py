@@ -68,6 +68,26 @@ def test_refusals_are_plain_and_atomic():
     assert base == before
 
 
+def test_replace_requires_a_boolean_and_refuses_atomically():
+    base, _ = ops.apply(model(), operation(values={'cut': .7, 'seed': 42}))
+    before = copy.deepcopy(base)
+    for replace in ('false', 'true', '', 0, 1, None, [], {}):
+        for op in (operation(replace=replace),
+                   {'op': 'batch', 'ops': [operation('water', {'waves': .8}), operation(replace=replace)]}):
+            try:
+                ops.apply(base, op)
+            except ops.Refused as exc:
+                prefix = 'Batch member 2 (set_yard_look) refused: ' if op['op'] == 'batch' else ''
+                assert str(exc) == prefix + 'Replace must be true or false.'
+            else:
+                raise AssertionError(f'Invalid replace accepted: {replace!r}')
+            assert base == before
+    changed, _ = ops.apply(base, operation(values={'scale': 1.5}, replace=False))
+    assert changed['site']['look']['lawn'] == {'cut': .7, 'seed': 42, 'scale': 1.5}
+    cleared, _ = ops.apply(base, operation(replace=True))
+    assert 'look' not in cleared['site']
+
+
 def test_look_does_not_change_synthetic_house_geometry_or_other_site_fields():
     from tools.demo_seed import synthetic_plan
     base = twin_model.normalize(bridge.assemble(synthetic_plan())[0], preserve_room_polygons=True)[0]

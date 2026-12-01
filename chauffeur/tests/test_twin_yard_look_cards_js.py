@@ -72,6 +72,7 @@ await test('seed and density only apply on release and type writes the full pres
  assert.equal(m.sent.length,2);await click(button(card(m,'lawn'),'Meadow'));
  assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'lawn',values:{...LAWN_PRESETS.meadow,type:'meadow'}});
  assert.equal(button(card(m,'lawn'),'Meadow').getAttribute('aria-pressed'),'true');
+ assert.equal(textOf(button(card(m,'lawn'),'Meadow').parentElement.parentElement.querySelector('output')),'Meadow');
  assert.equal(button(card(m,'lawn'),'Lawn').getAttribute('aria-pressed'),'false');
  await click(button(card(m,'lawn'),'New seed'));assert.equal(m.sent.at(-1).part,'lawn');assert.ok(Number.isInteger(m.sent.at(-1).values.seed));
  await click(button(card(m,'lawn'),'Reset'));assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'lawn',replace:true,values:{}});
@@ -81,6 +82,42 @@ await test('low explains the tier and enables only tint amount and colour variat
  assert.deepEqual(c.querySelectorAll('input').filter(n=>!n.disabled).map(n=>n.name).sort(),['lawn_tint','lawn_tint_amount','lawn_variation']);
  assert.ok(c.querySelectorAll('button').filter(n=>textOf(n)!=='Reset').every(n=>n.disabled));
  assert.ok(!textOf(c).includes('Limited by'));assert.match(textOf(card(make({tier:'medium',budget:{limited:true,tier:'medium'}}),'lawn')),/Limited by the Medium quality budget/);
+});
+await test('density budget note follows the slider and remains visible read-only',()=>{
+ const options={tier:'medium',budget:{limited:true,tier:'medium'}},m=make(options);
+ const density=control(m,'lawn','density'),row=density.parentElement,note=row.querySelector('.editor-yard-look-note');
+ assert.equal(row.children.indexOf(note),row.children.indexOf(density)+1,'budget note must follow the Density slider');
+ assert.equal(textOf(note),'Limited by the Medium quality budget');assert.equal(note.hidden,false);
+ const readOnly=card(make({...options,locked:true}),'lawn'),staticNote=readOnly.querySelector('small.editor-yard-look-note');
+ assert.equal(textOf(staticNote),'Limited by the Medium quality budget');assert.equal(staticNote.hidden,false);
+ assert.equal(readOnly.querySelectorAll('input,button').length,0);
+});
+await test('blank seed removes its draft without previewing or disrupting typing on refresh',async()=>{
+ const m=make();m.plan.site.look={lawn:{seed:42}};m.owned.forEach(row=>row.refresh?.());
+ const seed=control(m,'lawn','seed'),readout=seed.parentElement.querySelector('output');seed.focus();
+ try{
+  seed.value='17';await fire(seed,'input');assert.equal(textOf(readout),'17');
+  seed.value='';await fire(seed,'input');assert.equal(textOf(readout),'17','clearing leaves the readout alone');
+  m.owned.forEach(row=>row.refresh?.());
+  assert.equal(textOf(readout),'42','refresh uses the saved seed after the draft is deleted');
+  assert.equal(seed.value,'','refresh must preserve a focused blank seed');
+  await fire(seed,'change');assert.equal(seed.value,'');assert.equal(m.sent.length,0);assert.equal(m.previews.length,0);
+  seed.value='123';await fire(seed,'input');await fire(seed,'change');
+  assert.deepEqual(m.sent,[{op:'set_yard_look',part:'lawn',values:{seed:123}}]);
+ }finally{seed.blur();}
+});
+await test('look inputs have separate associated captions and no button inside a label',()=>{
+ const m=make();for(const part of ['lawn','water']){
+  const root=card(m,part);assert.equal(root.querySelectorAll('label button').length,0);
+  for(const label of root.querySelectorAll('label'))for(const input of label.querySelectorAll('input'))
+   assert.equal(label.getAttribute('for'),input.id,'a containing label may only wrap its associated input');
+  for(const input of root.querySelectorAll('input')){
+   const row=input.parentElement,caption=row.querySelector('label');
+   assert.equal(row.localName,'div');assert.ok(caption);assert.equal(caption.getAttribute('for'),input.id);
+   assert.equal(caption.parentElement,row);assert.equal(caption.querySelectorAll('input,button').length,0);
+  }
+  const seed=control(m,part,'seed');if(seed)assert.equal(button(root,'New seed').parentElement,seed.parentElement);
+ }
 });
 await test('read only uses the slots static presentation and disposal stops events',async()=>{
  const m=make({locked:true});assert.equal(m.host.querySelectorAll('button,input').length,0);

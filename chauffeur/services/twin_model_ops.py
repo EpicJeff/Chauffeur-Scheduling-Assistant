@@ -2277,6 +2277,8 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             raise Refused(str(exc)) from exc
     if kind == 'set_yard_look':
         from services import twin_yard_look
+        if 'replace' in op and not isinstance(op['replace'], bool):
+            raise Refused('Replace must be true or false.')
         try:
             twin_yard_look.apply(model['site'], op.get('part'), op.get('values'), replace=op.get('replace', False))
         except ValueError as exc:
