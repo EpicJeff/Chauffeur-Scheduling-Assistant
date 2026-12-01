@@ -490,7 +490,7 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
         camera.getWorldPosition(cameraPosition);
         this.mesh.updateWorldMatrix(true,true);
         for(const tile of this.tiles){
-          worldBox.copy(tile.boundingBox).applyMatrix4(tile.matrixWorld);
+          worldBox.copy(tile.userData.lodBox||tile.boundingBox).applyMatrix4(tile.matrixWorld);
           tile.count=grassCountForDistance(tile.userData.grassSeeds,worldBox.distanceToPoint(cameraPosition));
         }
       }
@@ -644,6 +644,9 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
     const pad = .78 * 2 * GRASS_MAX_WIDEN * spread + 1;
     tile.boundingBox=new THREE.Box3(new THREE.Vector3(x0-pad,y0-.1,z0-pad),new THREE.Vector3(x1+pad,y1+1.5,z1+pad));
     tile.boundingSphere=tile.boundingBox.getBoundingSphere(new THREE.Sphere());
+    // Distance LOD keeps today's footprint box, so the wider culling bounds
+    // never pull denser clump counts closer to the camera.
+    tile.userData.lodBox=new THREE.Box3(new THREE.Vector3(x0-2.2,y0-.1,z0-2.2),new THREE.Vector3(x1+2.2,y1+.7,z1+2.2));
     mesh.add(tile);tiles.push(tile);
   }
   if (!tiles.length) { geometry.dispose(); material.dispose(); return Object.assign(result, {limited}); }

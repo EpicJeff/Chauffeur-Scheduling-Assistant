@@ -373,6 +373,23 @@ await test('unlit_mode_applies_grassLook_and_tint_and_keeps_them_after_unlit_off
   }
 });
 
+await test('distance_lod_uses_todays_footprint_box_not_the_wide_culling_bounds', () => {
+  const big = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 500, 500)}};
+  const f = B.buildGrass(big, kit(), 'medium', lawn());
+  const camera = {getWorldPosition: v => v.set(250, 6, -40)};
+  f.update(1, null, 0, camera);
+  for (const tile of f.tiles) {
+    const lod = tile.userData.lodBox, box = tile.boundingBox;
+    assert.ok(lod && box.containsBox(lod), 'LOD box sits inside the culling box');
+    assert.equal(+(box.min.x - lod.min.x).toFixed(6) < 0, true, 'culling box is wider than the LOD box');
+    const world = lod.clone().applyMatrix4(tile.matrixWorld);
+    const p = {x: 250, y: 6, z: -40};
+    const dx = Math.max(world.min.x - p.x, 0, p.x - world.max.x), dy = Math.max(world.min.y - p.y, 0, p.y - world.max.y);
+    const dz = Math.max(world.min.z - p.z, 0, p.z - world.max.z);
+    assert.equal(tile.count, B.grassCountForDistance(tile.userData.grassSeeds, Math.hypot(dx, dy, dz)));
+  }
+});
+
 await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_rebuild', () => {
   const big = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 500, 500)}};
   const f = B.buildGrass(big, kit(), 'medium', lawn());
