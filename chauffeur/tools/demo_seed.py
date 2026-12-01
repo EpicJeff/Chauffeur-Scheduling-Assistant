@@ -171,6 +171,30 @@ def demo_plan(gutters_on=True):
     return plan
 
 
+def seed_pad_edge_focus():
+    """Add an invented wall/stair pad to the capture worker's isolated model."""
+    from services import twin_store
+
+    def place(before):
+        model = copy.deepcopy(before)
+        pad = {
+            'id': 'demo-edge-pad', 'polygon': [[-16, -16], [-4, -16], [-4, -4], [-16, -4]],
+            'height': 3, 'blend': 0,
+            'edges': [
+                {'edge': 'slope'},
+                {'edge': 'sharp', 'wall': {'material': 'block', 'thickness_in': 8, 'above_in': 0,
+                    'cap': {'thickness_in': 2, 'overhang_in': 1}, 'rail': {'style': 'cable', 'height_in': 36}}},
+                {'edge': 'sharp', 'stair': {'riser_in': 7, 'tread_in': 11, 'treads': True,
+                    'rail': {'style': 'pickets', 'height_in': 36}}},
+                {'edge': 'sharp'},
+            ],
+        }
+        model['site']['terraces'] = [p for p in model['site'].get('terraces', []) if p['id'] != pad['id']] + [pad]
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo pad edge focus')
+
+
 def seed(today=None):
     """Load only invented data into the caller's already-isolated service store."""
     directory = fresh_data_folder()  # MUST precede every service import/write

@@ -923,7 +923,7 @@ export async function boot() {
       visibilitySelection: () => terrain.visibilitySelection?.() || devices.fixtureHandles.visibilitySelection?.(),
       preview: plan => library.preview(plan), key: event => library.key(event), typedValue: () => library.typedValue(), commit: value => library.commit(value),
       handleSources: [tools.gizmo, terrain, lot, devices.fixtureHandles],
-      selectPick: hit => hit?.kind === 'terraces' && (terrain.choose('terraces', hit.id), true) || devices.selectFixturePick(hit),
+      selectPick: hit => hit?.kind === 'terraces' && (terrain.choose('terraces', hit.id, { edge: hit.edge }), true) || devices.selectFixturePick(hit),
       selectTree: devices.selectScene,
       selectionChanged: state => { terrain.selectionChanged(state); library.refresh(); },
       pick: flags.pick, pointerBrowse: event => devices.pointerBrowse(event),

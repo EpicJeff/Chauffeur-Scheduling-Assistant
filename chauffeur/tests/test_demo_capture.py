@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import Mock, patch
 
@@ -17,10 +18,95 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
          'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
-         'board_tray_complete_child', 'board_search_over_month']
+         'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus']
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_pad_edge_capture_uses_separate_worker(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        for shots, expected in (
+            (['twin-overview', 'twin-pad-edge-focus'],
+             [['twin-overview'], ['twin-pad-edge-focus']]),
+            (['twin-pad-edge-focus', 'twin-editor', 'twin-overview'],
+             [['twin-editor', 'twin-overview'], ['twin-pad-edge-focus']]),
+            (['twin-pad-edge-focus'], [['twin-pad-edge-focus']]),
+            (['twin-overview'], [['twin-overview']]),
+        ):
+            with self.subTest(shots=shots), tempfile.TemporaryDirectory() as out, \
+                 patch.object(demo, '_capture_staged') as worker:
+                demo.capture(out, shots, timeout=170)
+                self.assertEqual([call.args[1] for call in worker.call_args_list], expected)
+                self.assertTrue(all(call.args[2] == 170 for call in worker.call_args_list))
+
+    def test_pad_edge_worker_failure_clears_all_requested_stills(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            preserved = out / 'unrequested.png'
+            preserved.write_bytes(b'keep')
+            def worker(out, shots, *_args):
+                for name in shots:
+                    (out / (name + '.png')).touch()
+                if shots == ['twin-pad-edge-focus']:
+                    raise RuntimeError('focus worker failed')
+            with patch.object(demo, '_capture_staged', side_effect=worker):
+                with self.assertRaisesRegex(RuntimeError, 'focus worker failed'):
+                    demo.capture(out, ['twin-overview', 'twin-pad-edge-focus'])
+            self.assertEqual(list(out.iterdir()), [preserved])
+            self.assertEqual(preserved.read_bytes(), b'keep')
+
+    def test_pad_edge_seed_only_runs_in_focus_worker(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed, demo_isolation
+        now = demo_seed.demo_morning()
+        for shots in (['twin-overview', 'twin-editor'], ['twin-pad-edge-focus']):
+            with self.subTest(shots=shots), tempfile.TemporaryDirectory() as out:
+                data = dict(members=[{'id': 'demo-parent'}], panel_name='Demo panel', schedule={})
+                harness = types.ModuleType('house_editor_model_harness')
+                harness.STATE = {}
+                harness.serve = Mock(return_value=Mock())
+                storage = Mock()
+                home_board = Mock()
+                services = types.ModuleType('services')
+                services.storage, services.home_board = storage, home_board
+                main = types.ModuleType('main')
+                main.app = Mock()
+                modules = {'house_editor_model_harness': harness, 'main': main,
+                           'services': services, 'services.storage': storage,
+                           'services.home_board': home_board}
+                with patch.dict(sys.modules, modules), \
+                     patch.dict(os.environ, {'CHAUFFEUR_DATA_DIR': out}), \
+                     patch.object(demo_seed, 'seed', return_value=(data, Mock())), \
+                     patch.object(demo_seed, 'seed_pad_edge_focus') as edge_seed, \
+                     patch.object(demo_isolation, 'fixed_clock', return_value=nullcontext()), \
+                     patch.object(demo, '_capture_pages') as pages:
+                    demo._run_worker(out, shots, now, Mock())
+                if 'twin-pad-edge-focus' in shots:
+                    edge_seed.assert_called_once_with()
+                else:
+                    edge_seed.assert_not_called()
+                self.assertEqual(pages.call_args.args[-1], shots)
+                harness.serve.return_value.stop.assert_called_once_with()
+
+    def test_pad_edge_seed(self):
+        sys.path.insert(0, str(ROOT))
+        from tools.demo_seed import seed_pad_edge_focus
+        before = {'site': {'terraces': [{'id': 'existing'}]}}
+        store = types.ModuleType('services.twin_store')
+        store.update_model = Mock(side_effect=lambda apply, *args, **kwargs: apply(before))
+        services = types.ModuleType('services')
+        services.twin_store = store
+        with patch.dict(sys.modules, {'services': services, 'services.twin_store': store}):
+            seed_pad_edge_focus()
+        apply = store.update_model.call_args.args[0]
+        pad = apply(before)['site']['terraces'][-1]
+        self.assertEqual(len(before['site']['terraces']), 1)
+        self.assertEqual(pad['id'], 'demo-edge-pad')
+        self.assertTrue(pad['edges'][1]['wall']['cap'])
+        self.assertTrue(pad['edges'][2]['stair']['rail'])
+
     def test_surface_guards_reject_overlays(self):
         sys.path.insert(0, str(ROOT))
         sys.path.insert(0, str(ROOT / 'tests'))
@@ -43,7 +129,7 @@ globalThis.getComputedStyle = el => ({visibility:'visible', display:'block', ove
 window.innerHeight=900; window.innerWidth=1600;
 window.Alpine = {$data: () => ({board:{tiles:[{}]}})};
 window.__editor = {ready:true, selected:()=>({pieceId:'r1',buildingId:'synth-house'})};
-window.__twinEditor = {selection:()=>({room:null})};
+window.__twinEditor = {selection:()=>({room:null}),terrain:{}};
 window.__twin = {
   ready:true, plan:{buildings:[{id:'synth-house', roofs:[{id:'demo-awning'}]}]}, stats:()=>({triangles:100}),
   eaves:{group:{visible:true}, data:{instances:[{}], pours:[]}},
@@ -59,7 +145,7 @@ for (const shot of input.shots) {
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
     kind:'porch_post', id:'post:front-porch:0'});
   nodes.clear();
-  globalThis.location = {pathname: shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card'].includes(shot)?'editor':'twin')
+  globalThis.location = {pathname: shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus'].includes(shot)?'editor':'twin')
      : shot==='library-models'?'/house/library':shot==='wall-board'?'/home':'/app'};
   for(const selector of ['.pwa-brief-greet','.pwa-brief-day [data-kind]',
      '#plan-head .pwa-plan-title','.pwa-tl .pwa-ev','[x-data="homeBoard()"]',
@@ -94,6 +180,11 @@ for (const shot of input.shots) {
   if(shot==='twin-post-card') {
     nodes.set('#piece-card h3',{...node,textContent:'Post 1'});
     nodes.set('[data-scene-id="post:front-porch:1"]',node);
+  }
+  if(shot==='twin-pad-edge-focus') {
+    nodes.set('#terrain-card details[data-edge="1"][open][aria-current="true"]',node);
+    nodes.set('.editor-lot-handle.is-focused',[node,node]);
+    nodes.set('#editor-scene',{...node,getBoundingClientRect:()=>({top:80,bottom:850,left:950,right:1550})});
   }
   if(shot==='board') {
     const sheet = {...node, hidden:false, getAttribute:a=>a==='data-active-index'?'0':null};
@@ -155,6 +246,25 @@ for (const shot of input.shots) {
     nodes.set('[data-board-find-more]', {...node, textContent:"Find more (over this month's research limit)"});
   }
   assert.equal(check({shot,final:true}).ready, true, shot);
+  if(shot==='twin-pad-edge-focus') {
+    window.__editor.ready=false;
+    assert.equal(check({shot}).ready,false,'wait for editor initialization');
+    window.__editor.ready=true;
+    const selector='.editor-lot-handle.is-focused';
+    for(const invalid of [[],[node],
+      [node,{...node,getClientRects:()=>[]}],
+      ...[{top:79,bottom:140,left:1000,right:1300},
+        {top:100,bottom:851,left:1000,right:1300},
+        {top:100,bottom:140,left:949,right:1300},
+        {top:100,bottom:140,left:1000,right:1551}].map(rect=>[node,{...node,getBoundingClientRect:()=>rect}])]) {
+      nodes.set(selector,invalid);
+      assert.equal(check({shot,final:true}).ready,false,'both focused handles must be visible inside scene');
+    }
+    nodes.set(selector,[node,node]);
+    nodes.delete('#editor-scene');
+    assert.equal(check({shot,final:true}).ready,false,'scene bounds are required');
+    nodes.set('#editor-scene',{...node,getBoundingClientRect:()=>({top:80,bottom:850,left:950,right:1550})});
+  }
   if(shot==='library-models') {
     for(const selector of [modelTab, preview, '[data-model-part="Seat"]', '[data-model-progress]']) {
       const value=nodes.get(selector);

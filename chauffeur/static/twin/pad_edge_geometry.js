@@ -1,21 +1,235 @@
 import * as THREE from 'three';
 import { boxGeometry } from './twin_generator.js';
-import { groundAt, segmentIntersection } from './twin_ground.js';
+import { edgeDistance, groundAt, inPolygon, segmentIntersection } from './twin_ground.js';
 import { retainingWallGeometry } from './twin_retaining_wall.js';
 import { buildRailing } from './fence_geometry.js';
+import { pathCentreline, pathSurfacePolygons } from './path_shapes.js';
+import { paverSettings } from './paver_layout.js';
+import { yardPaverLayout } from './paver_path.js';
+import { PAVER_TOP_FT } from './paver_geometry.js';
+
+export const HARDSCAPE_SLAB_TOP_FT = 0.3;
+const STAIR_TOUCH_FT = 0.25;
+const STAIR_PAD_TOL_FT = 0.05;
+const STAIR_MAX_IN = 36;
+const EPS = 1e-9;
+
+// Plan objects are replaced on edit, so caching bounds by hardscape object is safe.
+const hardscapeBounds = new WeakMap();
+
+export const _stairTopLiftStats = {
+  boundHits: 0,
+  boundMisses: 0,
+  pieceSkips: 0,
+  layoutCalls: 0,
+  stoneScans: 0,
+  stoneSkips: 0,
+  reset() {
+    this.boundHits = 0;
+    this.boundMisses = 0;
+    this.pieceSkips = 0;
+    this.layoutCalls = 0;
+    this.stoneScans = 0;
+    this.stoneSkips = 0;
+  },
+};
+
+function polygonsBounds(polys, pad = 0) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const poly of polys) {
+    if (!poly) continue;
+    for (const p of poly) {
+      if (p[0] < x0) x0 = p[0];
+      if (p[1] < y0) y0 = p[1];
+      if (p[0] > x1) x1 = p[0];
+      if (p[1] > y1) y1 = p[1];
+    }
+  }
+  return x0 <= x1 ? [x0 - pad, y0 - pad, x1 + pad, y1 + pad] : null;
+}
+
+function boxesOverlap(a, b) {
+  return a[0] <= b[2] + EPS && a[2] >= b[0] - EPS && a[1] <= b[3] + EPS && a[3] >= b[1] - EPS;
+}
+
+function mergeBoxes(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
+}
+
+function hardscapeBound(h) {
+  if (hardscapeBounds.has(h)) {
+    _stairTopLiftStats.boundHits++;
+    return hardscapeBounds.get(h);
+  }
+  _stairTopLiftStats.boundMisses++;
+  const polys = h.kind === 'path' ? pathSurfacePolygons(h) : (h.polygon?.length >= 3 ? [h.polygon] : []);
+  let box = polygonsBounds(polys, STAIR_TOUCH_FT);
+  const pavers = h.kind === 'path' ? paverSettings(h) : null;
+  if (pavers && box) {
+    // Every stone vertex in paverLayout lies at q + ds*T + t*N for a centreline point q,
+    // |ds| <= diag / 2 and |t| <= max(width / 2, diag / 2) + 1e-8 (across bends, stepping,
+    // oversized whole stones and any rotation). Union with the surface bound so both
+    // lay:'level' stones and lay:'ground' / cap-fallback surfaces stay contained.
+    const diag = Math.hypot(pavers.length_in || 0, pavers.width_in || 0) / 12;
+    const half = Math.max(0, (h.width ?? 3) / 2, diag / 2);
+    const stoneReach = Math.hypot(diag / 2, half) + 1e-6;
+    box = mergeBoxes(box, polygonsBounds([pathCentreline(h)], stoneReach + STAIR_TOUCH_FT));
+  }
+  hardscapeBounds.set(h, box);
+  return box;
+}
+
+function edgeFrame(polygon, index) {
+  const a = polygon[index], b = polygon[(index + 1) % polygon.length];
+  if (!a || !b) return null;
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (!length) return null;
+  const axis = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+  const winding = Math.sign(polygon.reduce((s, p, i) => {
+    const q = polygon[(i + 1) % polygon.length]; return s + p[0] * q[1] - p[1] * q[0];
+  }, 0));
+  return { a, b, length, axis, out: [axis[1] * winding, -axis[0] * winding] };
+}
+
+function closestOnSegment(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], d = dx * dx + dy * dy;
+  const t = d ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / d)) : 0;
+  return { point: [a[0] + t * dx, a[1] + t * dy], t };
+}
+
+// Return interior sample points of `poly` near segment `a -> b` when `poly`
+// overlaps or lies within STAIR_TOUCH_FT of `a -> b`; otherwise null.
+function touchingSamples(poly, a, b, out) {
+  if (!poly || poly.length < 3) return null;
+  let touches = inPolygon(poly, a[0], a[1]) || inPolygon(poly, b[0], b[1]);
+  const samples = [];
+  const nudgeEdge = (c, d, t) => {
+    const dx = d[0] - c[0], dy = d[1] - c[1], len = Math.hypot(dx, dy);
+    if (len < EPS) return;
+    const margin = Math.min(0.25, 1e-4 / len);
+    const s = Math.max(margin, Math.min(1 - margin, t));
+    const p = [c[0] + dx * s, c[1] + dy * s];
+    const ux = -dy / len, uy = dx / len;
+    for (const step of [1e-4, 1e-6]) {
+      let found = false;
+      for (const sign of [1, -1]) {
+        const q = [p[0] + ux * step * sign, p[1] + uy * step * sign];
+        if (inPolygon(poly, q[0], q[1])) { samples.push(q); found = true; }
+      }
+      if (found) break;
+    }
+  };
+  for (let i = 0; i < poly.length; i++) {
+    const c = poly[i], d = poly[(i + 1) % poly.length];
+    const hit = segmentIntersection(a, b, c, d);
+    if (hit) {
+      touches = true;
+      nudgeEdge(c, d, closestOnSegment(hit, c, d).t);
+    }
+    const { point: pa, t: ta } = closestOnSegment(a, c, d);
+    const { point: pb, t: tb } = closestOnSegment(b, c, d);
+    const da = Math.hypot(a[0] - pa[0], a[1] - pa[1]);
+    const db = Math.hypot(b[0] - pb[0], b[1] - pb[1]);
+    const dc = edgeDistance(c, a, b), dd = edgeDistance(d, a, b);
+    if (da <= STAIR_TOUCH_FT + EPS) { touches = true; nudgeEdge(c, d, ta); }
+    if (db <= STAIR_TOUCH_FT + EPS) { touches = true; nudgeEdge(c, d, tb); }
+    if (da <= STAIR_TOUCH_FT + EPS && db <= STAIR_TOUCH_FT + EPS) nudgeEdge(c, d, (ta + tb) / 2);
+    if (dc <= STAIR_TOUCH_FT + EPS) { touches = true; nudgeEdge(c, d, 0); }
+    if (dd <= STAIR_TOUCH_FT + EPS) { touches = true; nudgeEdge(c, d, 1); }
+    if (dc <= STAIR_TOUCH_FT + EPS && dd <= STAIR_TOUCH_FT + EPS) nudgeEdge(c, d, 0.5);
+  }
+  if (!touches) return null;
+  for (const u of [0, 0.5, 1]) {
+    const p = [a[0] + (b[0] - a[0]) * u - out[0] * 1e-4, a[1] + (b[1] - a[1]) * u - out[1] * 1e-4];
+    if (inPolygon(poly, p[0], p[1])) samples.push(p);
+  }
+  return samples;
+}
+
+export function stairTopLift(plan, pad, edgeIndex) {
+  const edge = pad?.edges?.[edgeIndex];
+  const stair = edge?.edge === 'sharp' ? edge.stair : null;
+  if (!stair || !pad?.polygon?.length) return { inches: 0, source: null };
+  if (typeof stair.above_in === 'number' && Number.isFinite(stair.above_in)) {
+    return { inches: Math.max(0, Math.min(STAIR_MAX_IN, stair.above_in)), source: 'manual' };
+  }
+  const frame = edgeFrame(pad.polygon, edgeIndex);
+  if (!frame) return { inches: 0, source: null };
+  const { a, b, out } = frame;
+  const segBox = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+  const segPaddedBox = [
+    segBox[0] - STAIR_TOUCH_FT, segBox[1] - STAIR_TOUCH_FT,
+    segBox[2] + STAIR_TOUCH_FT, segBox[3] + STAIR_TOUCH_FT,
+  ];
+  let bestTop = -Infinity, bestSource = null;
+  for (const h of plan?.site?.hardscape || []) {
+    const isPath = h.kind === 'path';
+    if (!isPath && !(h.polygon?.length >= 3)) continue;
+    const pieceBox = hardscapeBound(h);
+    if (!pieceBox || !boxesOverlap(pieceBox, segBox)) {
+      _stairTopLiftStats.pieceSkips++;
+      continue;
+    }
+    let layout = null;
+    const pavers = isPath ? paverSettings(h) : null;
+    if (pavers) {
+      _stairTopLiftStats.layoutCalls++;
+      layout = yardPaverLayout(h);
+    }
+    if (layout && !layout.pavers.length) continue;
+    const hasPavers = !!layout;
+    const thickness = hasPavers ? PAVER_TOP_FT : HARDSCAPE_SLAB_TOP_FT;
+    const source = hasPavers ? 'pavers' : isPath ? 'path' : 'patio';
+    const elevation = h.elevation || 0;
+    let matchedTop = -Infinity;
+    if (hasPavers) {
+      const level = pavers.lay === 'level';
+      for (const stone of layout.pavers) {
+        const stoneBox = polygonsBounds([stone.polygon]);
+        if (!stoneBox || !boxesOverlap(stoneBox, segPaddedBox)) {
+          _stairTopLiftStats.stoneSkips++;
+          continue;
+        }
+        _stairTopLiftStats.stoneScans++;
+        const samples = touchingSamples(stone.polygon, a, b, out);
+        if (!samples) continue;
+        if (level) {
+          const base = groundAt(plan, stone.centre[0], stone.centre[1]) + elevation;
+          if (Math.abs(base - pad.height) <= STAIR_PAD_TOL_FT + EPS) matchedTop = Math.max(matchedTop, base + thickness);
+        } else {
+          for (const q of samples) {
+            const base = groundAt(plan, q[0], q[1]) + elevation;
+            if (Math.abs(base - pad.height) <= STAIR_PAD_TOL_FT + EPS) matchedTop = Math.max(matchedTop, base + thickness);
+          }
+        }
+      }
+    } else {
+      const polys = isPath ? pathSurfacePolygons(h) : [h.polygon];
+      for (const poly of polys) {
+        const samples = touchingSamples(poly, a, b, out);
+        if (!samples) continue;
+        for (const q of samples) {
+          const base = groundAt(plan, q[0], q[1]) + elevation;
+          if (Math.abs(base - pad.height) <= STAIR_PAD_TOL_FT + EPS) matchedTop = Math.max(matchedTop, base + thickness);
+        }
+      }
+    }
+    if (matchedTop > bestTop) { bestTop = matchedTop; bestSource = source; }
+  }
+  if (!bestSource) return { inches: 0, source: null };
+  const inches = Math.round(Math.max(0, Math.min(STAIR_MAX_IN, (bestTop - pad.height) * 12)) * 1e6) / 1e6;
+  return { inches, source: bestSource };
+}
 
 // Emit only additions: the legacy wall's buffers and UVs are never altered.
 export function buildPadEdge(plan, pad, index, emit, emitTop = null) {
   const edge = pad.edges?.[index];
   if (edge?.edge !== 'sharp') return;
-  const a = pad.polygon[index], b = pad.polygon[(index + 1) % pad.polygon.length];
-  const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-  if (!length) return;
-  const axis = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
-  const winding = Math.sign(pad.polygon.reduce((s, p, i) => {
-    const q = pad.polygon[(i + 1) % pad.polygon.length]; return s + p[0] * q[1] - p[1] * q[0];
-  }, 0));
-  const out = [axis[1] * winding, -axis[0] * winding];
+  const frame = edgeFrame(pad.polygon, index);
+  if (!frame) return;
+  const { a, length, axis, out } = frame;
   const at = (u, v, h) => [a[0] + axis[0] * u + out[0] * v, a[1] + axis[1] * u + out[1] * v, h];
   const rail = (value, start, end, embed = 0, skipStart = false) => buildRailing(start, end, value,
     g => emit(g, 'rail', 'black_metal', value.materials?.rail), embed, skipStart);
@@ -54,10 +268,12 @@ export function buildPadEdge(plan, pad, index, emit, emitTop = null) {
   }
   const stair = edge.stair;
   if (!stair) return;
+  const lift = stairTopLift(plan, pad, index).inches;
+  const top0 = pad.height + lift / 12;
   const samples = Math.max(1, Math.ceil(length));
   let low = pad.height;
   for (const p of groundSamples(plan, at(0, 1e-5, 0), at(length, 1e-5, 0))) low = Math.min(low, groundAt(plan, p[0], p[1]));
-  const drop = pad.height - low, count = Math.max(1, Math.ceil(drop / ((stair.riser_in ?? 7) / 12)));
+  const drop = top0 - low, count = Math.max(1, Math.ceil(drop / ((stair.riser_in ?? 7) / 12)));
   const riser = drop / count, tread = (stair.tread_in ?? 11) / 12, run = tread * count;
   // Sample the whole footprint, including the low ground at both open ends.
   // All blocks bury their closed bottoms below the lowest of these samples.
@@ -72,7 +288,7 @@ export function buildPadEdge(plan, pad, index, emit, emitTop = null) {
   };
   const hasTreads = stair.treads !== false, slab = hasTreads ? 1.5 / 12 : 0, nose = 1 / 12;
   for (let i = 0; i < count; i++) {
-    const top = pad.height - i * riser, bodyTop = top - slab;
+    const top = top0 - i * riser, bodyTop = top - slab;
     emit(place(length, bodyTop - footing, tread, length / 2, (i + .5) * tread, (bodyTop + footing) / 2),
       'riser', 'patio_concrete', stair.materials?.riser);
     if (hasTreads) emit(place(length + 2 * nose, slab, tread + nose, length / 2, (i + .5) * tread + nose / 2, top - slab / 2),
@@ -86,7 +302,7 @@ export function buildPadEdge(plan, pad, index, emit, emitTop = null) {
   // Posts stand a post's width inside the flight, so none hangs off an end or the bottom step.
   const inset = Math.min(1.5 / 12, length / 4, run / 4);
   if (stair.rail) for (const u of [inset, length - inset]) rail(stair.rail,
-    at(u, inset, pad.height), at(u, run - inset, low + riser), riser);
+    at(u, inset, top0), at(u, run - inset, low + riser), riser);
 }
 
 // Include both sides of layer boundaries: a narrow, sharp depression between

@@ -41,7 +41,7 @@ OPT_IN_SHOTS = (
     'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
     'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
     'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete', 'board_tray_complete_child',
-    'board_search_over_month',
+    'board_search_over_month', 'twin-pad-edge-focus',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
@@ -58,7 +58,7 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'partial kept tray with Find more',
                                       'complete kept tray for parent',
                                       'complete kept tray for child',
-                                      'board Find more over monthly research limit')))
+                                      'board Find more over monthly research limit', 'pad wall edge focus')))
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -163,6 +163,19 @@ SURFACE_STATE = r"""({shot, final = false}) => {
         && (document.querySelector('#piece-card h3')?.textContent || '').includes('Post 1')
         && selection?.kind === 'porch_post' && selection.id === 'post:front-porch:0'
         && seen('[data-scene-id="post:front-porch:1"]');
+    }
+  }
+  if (shot === 'twin-pad-edge-focus') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true && !!window.__twinEditor?.terrain;
+    if (final) {
+      const scene = document.querySelector('#editor-scene')?.getBoundingClientRect();
+      const handles = [...document.querySelectorAll('.editor-lot-handle.is-focused')];
+      ready = ready && seen('#terrain-card details[data-edge="1"][open][aria-current="true"]')
+        && !!scene && handles.length === 2 && handles.every(handle => {
+          const rect = handle.getBoundingClientRect();
+          return visible(handle) && rect.left >= scene.left && rect.right <= scene.right
+            && rect.top >= scene.top && rect.bottom <= scene.bottom;
+        });
     }
   }
   if (shot === 'library-models') {
@@ -419,7 +432,13 @@ def capture(out, shots, timeout=82):
     out.mkdir(parents=True, exist_ok=True)
     _clear_shots(out, shots)
     try:
-        _capture_staged(out, shots, timeout, worker_environment)
+        # Each staged capture owns a fresh model and process tree. Keep the
+        # edge-focus terrace out of every other shot's yard, in either order.
+        ordinary = [name for name in shots if name != 'twin-pad-edge-focus']
+        if ordinary:
+            _capture_staged(out, ordinary, timeout, worker_environment)
+        if 'twin-pad-edge-focus' in shots:
+            _capture_staged(out, ['twin-pad-edge-focus'], timeout, worker_environment)
     except BaseException:
         _clear_shots(out, shots)
         raise
@@ -864,7 +883,7 @@ def _capture_pages(served, data, token, out, shots):
                         delete window.__demoOrigPerfNow;
                       }
                     }""")
-        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card') if name in shots]
+        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -893,6 +912,7 @@ def _capture_pages(served, data, token, out, shots):
                     with _shot_stage(shot, 'editor', timeout=READY_TIMEOUT):
                         editor.evaluate("""({baseline, noon}) => {
                           window.__twinEditor?.selectionStore?.clear?.();
+                          window.__twinEditor?.terrain?.cancel?.();
                           const v = window.__twin;
                           if (baseline.level && v.levels?.go) {
                             const target = { level: baseline.level.level };
@@ -912,7 +932,15 @@ def _capture_pages(served, data, token, out, shots):
                         editor.wait_for_function(
                             "() => !window.__editor?.selected?.() && !window.__twinEditor?.selection?.()?.room",
                             timeout=READY_TIMEOUT)
-                        if shot == 'twin-post-card':
+                        if shot == 'twin-pad-edge-focus':
+                            editor.evaluate("""() => {
+                              const v = window.__twin;
+                              window.__twinEditor.terrain.choose('terraces', 'demo-edge-pad', { edge: 1 });
+                              v.setCameraState({position:[2, 4, 8], target:[-2.4, .8, 3]});
+                              v.render();
+                            }""")
+                            editor.wait_for_selector('#terrain-card details[data-edge="1"][open]', state='visible', timeout=READY_TIMEOUT)
+                        elif shot == 'twin-post-card':
                             _select_demo_post(editor)
                             _ready_evaluate(editor, 'window.__twin.selectionReady')
                             editor.evaluate("""(pose) => {
@@ -1262,6 +1290,9 @@ def _run_worker(out, shots, now, guard):
         from tools.demo_seed import seed
         import house_editor_model_harness as H
         data, fake = seed(now.date())
+        if 'twin-pad-edge-focus' in shots:
+            from tools.demo_seed import seed_pad_edge_focus
+            seed_pad_edge_focus()
         data['capture_time'] = now.isoformat()
         data['_isolation'] = guard
         data['_fake'] = fake

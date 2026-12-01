@@ -1,0 +1,56 @@
+"""Raycast real merged yard wall/stair receivers and resolve their pad edges."""
+import json
+import sys
+from pathlib import Path
+from twin_editor_dom import run_node
+from test_twin_retaining_wall_js import PREFIX
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = PREFIX + r"""
+const THREE = await import(three);
+const {buildYard} = await import(file('static/twin/twin_yard.js'));
+const {padEdgeOfHit} = await import(file('static/twin/editor/terrain_tools.js'));
+const pad = {id:'edge-pad',polygon:[[0,0],[8,0],[8,8],[0,8]],height:3,blend:0,
+  edges:[{edge:'slope'},{edge:'sharp',wall:{material:'block',cap:{thickness_in:2}}},
+    {edge:'sharp',stair:{riser_in:7,tread_in:11,treads:true,rail:{style:'pickets'}}},{edge:'sharp'}]};
+const plan = {units:'ft',buildings:[],materials:{},site:{terraces:[pad]}};
+const {group} = await buildYard(plan,input.kit,'low');
+group.updateMatrixWorld(true);
+const resolved = new Set();
+group.traverse(mesh => {
+  if (!mesh.isMesh || mesh.userData.yardPart !== 'retaining_walls') return;
+  const ranges = mesh.userData.snapRanges || mesh.geometry.userData.snapRanges;
+  assert.ok(ranges?.length,'real merged receivers retain ranges');
+  // Shoot at each real triangle from its outward normal, allowing merged parts
+  // in front to win just as they do in the picker.
+  const pos=mesh.geometry.attributes.position, index=mesh.geometry.index;
+  for(const range of ranges) for(let offset=range.start;offset<range.start+range.count;offset+=3){
+    const vertices=[0,1,2].map(i=>new THREE.Vector3().fromBufferAttribute(pos,index?index.getX(offset+i):offset+i).applyMatrix4(mesh.matrixWorld));
+    const triangle=new THREE.Triangle(...vertices),normal=triangle.getNormal(new THREE.Vector3());
+    if(normal.lengthSq()<.5)continue;
+    const centre=triangle.getMidpoint(new THREE.Vector3());
+    const hit=new THREE.Raycaster(centre.clone().addScaledVector(normal,.01),normal.clone().negate(),0,.02).intersectObject(mesh)[0];
+    if(!hit)continue;
+    const edge=padEdgeOfHit(hit);assert.equal(edge?.id,pad.id,JSON.stringify({face:hit.faceIndex,ranges}));
+    resolved.add(`${edge.edge}:${edge.part}`);
+  }
+  const hit={object:mesh,faceIndex:ranges[0].start/3};
+  const expected=padEdgeOfHit(hit),saved=mesh.userData.snapRanges;
+  delete mesh.userData.snapRanges;assert.deepEqual(padEdgeOfHit(hit),expected,'geometry range fallback');mesh.userData.snapRanges=saved;
+});
+for(const part of ['1:face','1:cap','2:riser','2:tread','2:rail'])assert.ok(resolved.has(part),`raycast ${part}`);
+const plain=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial());
+plain.userData={kind:'retaining_wall',pieceId:pad.id,part:'edge:1:face'};
+assert.deepEqual(padEdgeOfHit({object:plain,faceIndex:0}),{id:pad.id,edge:1,part:'face'});
+plain.userData={kind:'terrain',pieceId:pad.id,part:'edge:1:face'};
+assert.equal(padEdgeOfHit({object:plain,faceIndex:0}),null);
+assert.equal(padEdgeOfHit(null),null);
+console.log('Passed: real merged wall face/cap and stair riser/tread/rail raycasts, geometry fallback, unmerged and non-pad hits');
+"""
+
+if __name__ == '__main__':
+    kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+    kit['manifest'] = {}
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit})
+    print(output)
+    sys.exit(code or 0)
