@@ -551,9 +551,13 @@ finish();
 """
 
 
+# Last commit before the water look; the no-look output must match it.
+BASELINE_COMMIT = '82a897a6945a6524bde12148fa9a5ad1cc7806f0'
+
+
 def run():
     baseline = {
-        path: subprocess.check_output(['git', 'show', 'HEAD:chauffeur/' + path], cwd=ROOT, encoding='utf-8')
+        path: subprocess.check_output(['git', 'show', f'{BASELINE_COMMIT}:chauffeur/' + path], cwd=ROOT, encoding='utf-8')
         for path in [
             'static/twin/twin_yard.js',
             'static/twin/pool_features.js',
