@@ -8,7 +8,7 @@ from contextlib import closing
 import datetime as dt
 import io
 import re
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote, unquote, urlsplit
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -37,7 +37,7 @@ def extract_text(content: bytes, mime: str, name: str) -> str | None:
     }
     kind = types.get(mime)
     if kind is None:
-        extension = (name or '').rsplit('.', 1)[-1].lower()
+        extension = name.rsplit('.', 1)[-1].lower() if name and '.' in name else ''
         kind = {'pdf': 'pdf', 'docx': 'docx', 'pptx': 'pptx',
                 'txt': 'text', 'md': 'text', 'markdown': 'text', 'csv': 'text'}.get(extension)
     try:
@@ -101,13 +101,38 @@ def current_courses(member_id, today=None) -> list[int]:
     return sorted(courses)
 
 
+def _is_safe_api_url(base, url) -> bool:
+    """Check raw and decoded URLs before a parser or proxy can normalize them."""
+    try:
+        for value in (base, url):
+            if not isinstance(value, str) or not value:
+                return False
+            while True:
+                if ('\\' in value or any(char.isspace() or ord(char) < 32
+                                         or 127 <= ord(char) <= 159 for char in value)):
+                    return False
+                parsed = urlsplit(value)
+                if parsed.scheme != 'https' or not parsed.netloc or parsed.username is not None:
+                    return False
+                decoded = unquote(value)
+                if decoded == value:
+                    break
+                value = decoded
+        origin, target = urlsplit(base), urlsplit(url)
+        if target.netloc != origin.netloc:
+            return False
+        path = target.path
+        while (decoded := unquote(path)) != path:
+            path = decoded
+        return path.startswith('/api/v1/') and not any(
+            part in ('.', '..') for part in re.split(r'[/\\]', path))
+    except ValueError:
+        return False
+
+
 def _api_get(base, token, url, params=None):
     """Refuse token-bearing requests outside this HTTPS host's API, redirects too."""
-    origin, target = urlparse(base), urlparse(url)
-    path = unquote(target.path)
-    if (target.scheme != 'https' or target.netloc != origin.netloc
-            or target.username is not None or not url.startswith(f'{base}/api/v1/')
-            or not path.startswith('/api/v1/') or any(part in ('.', '..') for part in path.split('/'))):
+    if not _is_safe_api_url(base, url):
         raise ValueError('Canvas token may only be sent to the feed host API')
     response = requests.get(url, params=params,
                             headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'},
@@ -123,14 +148,18 @@ def _item_text(base, token, course_id, item, details):
     kind = item['type']
     root = f'{base}/api/v1'
     course = quote(str(course_id), safe='')
-    content_id = quote(str(item.get('content_id')), safe='')
-    size = details.get('size', item.get('size'))
+    size = details.get('size') if details.get('size') is not None else item.get('size')
     if kind == 'Page':
-        slug = quote(str(item['page_url']), safe='')
+        if not isinstance(item.get('page_url'), str) or not item['page_url'].strip():
+            return '', size
+        slug = quote(item['page_url'], safe='')
         data = _api_get(base, token, f'{root}/courses/{course}/pages/{slug}').json()
         return html_text(data.get('body')), size
+    if kind in ('Assignment', 'Discussion', 'Quiz', 'File') and item.get('content_id') in (None, ''):
+        return '', size
+    content_id = quote(str(item.get('content_id')), safe='')
     if kind in ('Assignment', 'Discussion', 'Quiz'):
-        if 'description' in details:
+        if isinstance(details.get('description'), str) and details['description']:
             return html_text(details['description']), size
         endpoint = {'Assignment': 'assignments', 'Discussion': 'discussion_topics', 'Quiz': 'quizzes'}[kind]
         data = _api_get(base, token, f'{root}/courses/{course}/{endpoint}/{content_id}').json()
@@ -140,12 +169,30 @@ def _item_text(base, token, course_id, item, details):
         size = data.get('size', size)
         if size is not None and size > MAX_FILE_BYTES:
             return '', size
-        response = requests.get(data['url'], headers={}, timeout=TIMEOUT, allow_redirects=True)
-        response.raise_for_status()
-        if len(response.content) > MAX_FILE_BYTES:
-            return '', size
-        return extract_text(response.content, data.get('content-type'), data.get('display_name')) or '', size
+        with requests.get(data['url'], headers={}, timeout=TIMEOUT,
+                          allow_redirects=True, stream=True) as response:
+            response.raise_for_status()
+            length = response.headers.get('Content-Length')
+            if length is not None and int(length) > MAX_FILE_BYTES:
+                return '', size
+            content = bytearray()
+            for chunk in response.iter_content(65536):
+                if len(content) + len(chunk) > MAX_FILE_BYTES:
+                    return '', size
+                content.extend(chunk)
+            return extract_text(bytes(content), data.get('content-type'), data.get('display_name')) or '', size
     return '', size
+
+
+def _position(value, fallback):
+    return value if isinstance(value, int) and not isinstance(value, bool) else fallback
+
+
+def _unlock_at(details, module):
+    for value in (details.get('unlock_at'), module.get('unlock_at')):
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
 
 
 def read_course(feed, course_id, now=None) -> dict:
@@ -167,66 +214,99 @@ def read_course(feed, course_id, now=None) -> dict:
         modules = []
         for _ in range(MAX_PAGES):
             response = _api_get(base, token, url, params=params)
-            modules.extend(response.json())
+            try:
+                payload = response.json()
+            except ValueError:
+                result['status'] = 'error: unexpected Canvas reply'
+                return result
+            if not isinstance(payload, list):
+                result['status'] = 'error: unexpected Canvas reply'
+                return result
+            modules.extend(payload)
             next_url = response.links.get('next', {}).get('url')
-            if not next_url or urlparse(next_url).netloc != urlparse(base).netloc:
+            if not _is_safe_api_url(base, next_url):
                 break
             url, params = next_url, None
 
-        for module in modules:
-            unit = study_store.find_canvas_unit(member, course_id, module['id'])
-            position = module.get('position', 0)
-            if unit is None:
-                unit = study_store.create_unit(member, f'course_{course_id}', module['name'],
-                                               canvas_course_id=course_id, canvas_module_id=module['id'],
-                                               position=position)
-            fields = {'last_read': now.isoformat()}
-            if unit['name'] != module['name']:
-                fields['name'] = module['name']
-            if unit['position'] != position:
-                fields['position'] = position
-            study_store.update_unit(unit['id'], fields)
-            result['units'] += 1
-            existing = {str(row['canvas_item_id']): row for row in study_store.list_materials(unit['id'])
-                        if row.get('source') == 'canvas'}
-            items = module.get('items') or []
-            unlocks = {(item.get('content_details') or {}).get('unlock_at') or module.get('unlock_at')
-                       for item in items}
-            drip = len(unlocks - {None}) >= 2
-            seen = set()
-            for item in items:
-                # Include failed items in seen so a temporary read failure never marks them gone.
-                item_id = str(item.get('id'))
-                seen.add(item_id)
-                try:
-                    details = item.get('content_details') or {}
-                    old = existing.get(item_id)
-                    old_meta = (old or {}).get('meta') or {}
-                    size = details.get('size', item.get('size', old_meta.get('size')))
-                    updated = item.get('updated_at') or details.get('updated_at')
-                    reread = old is None or old.get('canvas_updated') != updated or old_meta.get('size') != size
-                    if reread:
-                        text, size = _item_text(base, token, course_id, item, details)
-                        title = item['title'][:200]
-                        readable = bool(text)
-                    else:
-                        text, title, readable = old['text'], old['title'], old['readable']
-                    completed = (item.get('completion_requirement') or {}).get('completed')
-                    meta = {'content_id': item.get('content_id'),
-                            'unlock_at': details.get('unlock_at') or module.get('unlock_at'),
-                            'due_at': details.get('due_at'),
-                            'completed': completed if isinstance(completed, bool) else None,
-                            'size': size, 'module_position': position, 'drip': drip, 'gone': False}
-                    _, changed = study_store.upsert_canvas_material(
-                        unit['id'], member, item_id, type=item['type'], title=title,
-                        position=item['position'], text=text, canvas_updated=updated,
-                        readable=readable, meta=meta)
-                    result['changed_materials'] += int(changed)
-                except Exception:
+        for module_index, module in enumerate(modules, 1):
+            try:
+                if (not isinstance(module, dict) or module.get('id') is None
+                        or not isinstance(module.get('name'), str) or not module['name'].strip()):
                     continue
-            for item_id, old in existing.items():
-                if item_id not in seen:
-                    study_store.update_material(old['id'], {'meta': dict(old.get('meta') or {}, gone=True)})
+                unit = study_store.find_canvas_unit(member, course_id, module['id'])
+                position = _position(module.get('position'), module_index)
+                if unit is None:
+                    unit = study_store.create_unit(member, f'course_{course_id}', module['name'],
+                                                   canvas_course_id=course_id, canvas_module_id=module['id'],
+                                                   position=position)
+                fields = {'last_read': now.isoformat()}
+                if unit['name'] != module['name']:
+                    fields['name'] = module['name']
+                if unit['position'] != position:
+                    fields['position'] = position
+                study_store.update_unit(unit['id'], fields)
+                result['units'] += 1
+                items = module.get('items')
+                if not isinstance(items, list):
+                    continue
+                existing = {str(row['canvas_item_id']): row for row in study_store.list_materials(unit['id'])
+                            if row.get('source') == 'canvas'}
+                unlocks = set()
+                for item in items:
+                    if isinstance(item, dict):
+                        details = item.get('content_details')
+                        if details is None or isinstance(details, dict):
+                            unlocks.add(_unlock_at(details or {}, module))
+                drip = len(unlocks - {None}) >= 2
+                seen = set()
+                for item_index, item in enumerate(items, 1):
+                    try:
+                        if not isinstance(item, dict) or item.get('id') in (None, ''):
+                            continue
+                        # Failed reads remain seen, retaining the old row and its gone signal.
+                        item_id = str(item['id'])
+                        seen.add(item_id)
+                        details = item.get('content_details')
+                        if details is None:
+                            details = {}
+                        if not isinstance(details, dict):
+                            continue
+                        old = existing.get(item_id)
+                        old_meta = (old or {}).get('meta') or {}
+                        listing_size = details.get('size')
+                        if listing_size is None:
+                            listing_size = item.get('size')
+                        updated = f"{item.get('updated_at') or ''}|{details.get('updated_at') or ''}"
+                        reread = (old is None or old_meta.get('updated_at') != updated
+                                  or (listing_size is not None and old_meta.get('listing_size') != listing_size))
+                        if reread:
+                            text, size = _item_text(base, token, course_id, item, details)
+                            title = item['title'][:200]
+                            readable = bool(text)
+                        else:
+                            text, title, readable = old['text'], old['title'], old['readable']
+                            size = old_meta.get('size')
+                        completed = (item.get('completion_requirement') or {}).get('completed')
+                        meta = {'content_id': item.get('content_id'),
+                                'unlock_at': _unlock_at(details, module),
+                                'due_at': details.get('due_at'),
+                                'completed': completed if isinstance(completed, bool) else None,
+                                'size': size, 'updated_at': updated,
+                                'listing_size': listing_size if listing_size is not None else old_meta.get('listing_size'),
+                                'module_position': position, 'drip': drip, 'gone': False}
+                        _, changed = study_store.upsert_canvas_material(
+                            unit['id'], member, item_id, type=item['type'], title=title,
+                            position=_position(item.get('position'), item_index), text=text,
+                            canvas_updated=item.get('updated_at') or details.get('updated_at'),
+                            readable=readable, meta=meta)
+                        result['changed_materials'] += int(changed)
+                    except Exception:
+                        continue
+                for item_id, old in existing.items():
+                    if item_id not in seen:
+                        study_store.update_material(old['id'], {'meta': dict(old.get('meta') or {}, gone=True)})
+            except Exception:
+                continue
         result['status'] = f"ok: {result['units']} units"
     except requests.HTTPError as exc:
         code = getattr(exc.response, 'status_code', None)
@@ -257,8 +337,9 @@ def refresh_feed(feed, now=None, force=False) -> dict:
         result['units'] += course_result['units']
         result['changed_materials'] += course_result['changed_materials']
         result['statuses'][key] = course_result['status']
-        reads[key] = now.isoformat()
-        storage.update_ics_feed(feed['id'], {'study_read': dict(reads)})
+        if course_result['status'].startswith(('ok:', 'error: Canvas refused the token')):
+            reads[key] = now.isoformat()
+            storage.update_ics_feed(feed['id'], {'study_read': dict(reads)})
     return result
 
 
