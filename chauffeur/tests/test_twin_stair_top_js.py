@@ -455,6 +455,83 @@ for (const edging of ['none', 'curb']) {
   assert.deepEqual(stairTopLift(bendPlan, bendPad, 0), { inches: 1, source: 'pavers' });
 }
 
+// 16. Ground-laid pavers must test actual stone polygons from layout.pavers, not the authored path strip:
+//     (a) wide whole stones on a narrow path that reach edge 0,
+//     (b) stepping stones whose stone footprint reaches edge 0,
+//     (c) stepping stones where the authored strip touches the stair edge only in a gap between stones.
+{
+  const pad = makePad(3);
+  const wideWholeGround = {
+    id: 'wide-whole-ground-pavers',
+    kind: 'path',
+    points: [[0, 2], [10, 2]],
+    width: 1,
+    elevation: 0,
+    pavers: {
+      layout: 'grid',
+      length_in: 24,
+      width_in: 48,
+      gap_in: 3,
+      rotation: 0,
+      edge: 'whole',
+      joint: 'grass',
+      lay: 'ground',
+    },
+  };
+  assert.deepEqual(stairTopLift(makePlan(pad, [wideWholeGround]), pad, 0), { inches: 1, source: 'pavers' });
+
+  const steppingGroundReach = {
+    id: 'stepping-ground-reach',
+    kind: 'path',
+    points: [[0, 2.2], [10, 2.2]],
+    width: 0.5,
+    elevation: 0,
+    pavers: {
+      layout: 'stepping',
+      length_in: 24,
+      width_in: 48,
+      gap_in: 6,
+      rotation: 30,
+      edge: 'cut',
+      joint: 'grass',
+      lay: 'ground',
+    },
+  };
+  assert.deepEqual(stairTopLift(makePlan(pad, [steppingGroundReach]), pad, 0), { inches: 1, source: 'pavers' });
+
+  // Stepping stones along the pad front where stair edge 1 ([3,0]->[5,0]) sits strictly
+  // in the 4 ft gap between stone 0 (x in [0,2]) and stone 1 (x in [6,8]). The authored
+  // path strip (x in [0,10], y in [0,1]) touches edge 1 directly, but no stone does.
+  const gapPoly = [[0, 0], [3, 0], [5, 0], [10, 0], [10, 8], [0, 8]];
+  const gapPad = {
+    id: 'gap-pad',
+    polygon: gapPoly,
+    height: 3,
+    blend: 0,
+    edges: gapPoly.map((_, i) => i === 1 ? { edge: 'sharp', stair: { riser_in: 7, tread_in: 11, treads: true } } : { edge: 'sharp' }),
+  };
+  const steppingGroundGap = {
+    id: 'stepping-ground-gap',
+    kind: 'path',
+    points: [[0, 0.5], [10, 0.5]],
+    width: 1,
+    elevation: 0,
+    pavers: {
+      layout: 'stepping',
+      length_in: 24,
+      width_in: 12,
+      gap_in: 48,
+      rotation: 0,
+      edge: 'whole',
+      joint: 'grass',
+      lay: 'ground',
+    },
+  };
+  const gapLayout = yardPaverLayout(steppingGroundGap);
+  assert.ok(gapLayout.pavers.length >= 2, 'stepping gap path lays multiple stones');
+  assert.deepEqual(stairTopLift(makePlan(gapPad, [steppingGroundGap]), gapPad, 1), { inches: 0, source: null });
+}
+
 console.log('Passed: stairTopLift, Auto patio/path/pavers/flush, manual override, railing lift, regression, AABB bailout, level pavers on slope and retaining_walls bake key');
 """
 

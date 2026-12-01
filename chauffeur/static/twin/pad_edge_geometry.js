@@ -173,7 +173,8 @@ export function stairTopLift(plan, pad, edgeIndex) {
       continue;
     }
     let layout = null;
-    if (isPath && paverSettings(h)) {
+    const pavers = isPath ? paverSettings(h) : null;
+    if (pavers) {
       _stairTopLiftStats.layoutCalls++;
       layout = yardPaverLayout(h);
     }
@@ -183,7 +184,8 @@ export function stairTopLift(plan, pad, edgeIndex) {
     const source = hasPavers ? 'pavers' : isPath ? 'path' : 'patio';
     const elevation = h.elevation || 0;
     let matchedTop = -Infinity;
-    if (hasPavers && paverSettings(h)?.lay === 'level') {
+    if (hasPavers) {
+      const level = pavers.lay === 'level';
       for (const stone of layout.pavers) {
         const stoneBox = polygonsBounds([stone.polygon]);
         if (!stoneBox || !boxesOverlap(stoneBox, segPaddedBox)) {
@@ -191,9 +193,17 @@ export function stairTopLift(plan, pad, edgeIndex) {
           continue;
         }
         _stairTopLiftStats.stoneScans++;
-        if (!touchingSamples(stone.polygon, a, b, out)) continue;
-        const base = groundAt(plan, stone.centre[0], stone.centre[1]) + elevation;
-        if (Math.abs(base - pad.height) <= STAIR_PAD_TOL_FT + EPS) matchedTop = Math.max(matchedTop, base + thickness);
+        const samples = touchingSamples(stone.polygon, a, b, out);
+        if (!samples) continue;
+        if (level) {
+          const base = groundAt(plan, stone.centre[0], stone.centre[1]) + elevation;
+          if (Math.abs(base - pad.height) <= STAIR_PAD_TOL_FT + EPS) matchedTop = Math.max(matchedTop, base + thickness);
+        } else {
+          for (const q of samples) {
+            const base = groundAt(plan, q[0], q[1]) + elevation;
+            if (Math.abs(base - pad.height) <= STAIR_PAD_TOL_FT + EPS) matchedTop = Math.max(matchedTop, base + thickness);
+          }
+        }
       }
     } else {
       const polys = isPath ? pathSurfacePolygons(h) : [h.polygon];
