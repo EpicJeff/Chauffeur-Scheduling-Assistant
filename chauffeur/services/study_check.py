@@ -196,8 +196,11 @@ _UNIT_ALIASES = {
 }
 
 
+_NUMBER_TRANSLATION = str.maketrans({'\u2212': '-', '\u2013': '-', '\u2044': '/'})
+
+
 def _normalized_unit(token):
-    token = unicodedata.normalize('NFKC', token).lower().strip().rstrip('.')
+    token = unicodedata.normalize('NFKC', token).translate(_NUMBER_TRANSLATION).lower().strip().rstrip('.')
     return re.sub(r'\u00b0\s+', '\u00b0', token)
 
 
@@ -218,8 +221,7 @@ def _check_number(answer, given):
     if re.match(r'^[\d\s.,+\-/\u2212\u2013\u2044\u00bc-\u00be\u2150-\u215e]*'
                 r'[\u00b2\u00b3\u00b9\u2070-\u2079\u2080-\u2089]', given):
         return False
-    given = unicodedata.normalize('NFKC', given).translate(
-        str.maketrans({'\u2212': '-', '\u2013': '-', '\u2044': '/'}))
+    given = unicodedata.normalize('NFKC', given).translate(_NUMBER_TRANSLATION)
     given = re.sub(r'(?<=\d),(?=\d{3}(?:\D|$))', '', given)
     given = re.sub(r'\u00b0\s+', '\u00b0', given)
     match = _NUMBER.fullmatch(given)
