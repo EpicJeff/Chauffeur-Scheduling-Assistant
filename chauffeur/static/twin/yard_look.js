@@ -122,7 +122,8 @@ export function applyYardLook(root, plan) {
   const look = siteLook(plan), lawn = lawnLookVector(look.lawn), water = waterLookVectors(look.water);
   const seen = new Set();
   root?.traverse?.(object => {
-    for (const material of [object.material].flat()) {
+    for (const raw of [object.material].flat()) {
+      const material = raw?.userData?.unlitSource || raw;
       if (!material || seen.has(material)) continue;
       seen.add(material);
       const data = material.userData || {};

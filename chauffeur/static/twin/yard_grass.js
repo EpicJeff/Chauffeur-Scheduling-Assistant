@@ -244,10 +244,31 @@ const lawnBaseColors = new WeakMap();
 const grassTintHooks = new WeakMap();
 const scratchLawnTint = new THREE.Color();
 
+function applyFlatLawnTint(material, state) {
+  if (!material.color.equals(state.applied)) {
+    state.base.copy(material.color);
+  }
+  if (state.tintHex && state.tintAmount > 0) {
+    scratchLawnTint.set(state.tintHex);
+    material.color.copy(state.base).lerp(scratchLawnTint, state.tintAmount);
+  } else {
+    material.color.copy(state.base);
+  }
+  state.applied.copy(material.color);
+}
+
 function lawnBaseState(material) {
   let state = lawnBaseColors.get(material);
   if (!state) {
-    state = { base: material.color.clone(), applied: material.color.clone() };
+    state = { base: material.color.clone(), applied: material.color.clone(), tintHex: null, tintAmount: 0 };
+    const onParamsChange = () => applyFlatLawnTint(material, state);
+    const onDispose = () => {
+      material.removeEventListener('materialparamschange', onParamsChange);
+      material.removeEventListener('dispose', onDispose);
+      lawnBaseColors.delete(material);
+    };
+    material.addEventListener('materialparamschange', onParamsChange);
+    material.addEventListener('dispose', onDispose);
     lawnBaseColors.set(material, state);
   } else if (!material.color.equals(state.applied)) {
     state.base.copy(material.color);
@@ -260,23 +281,29 @@ export function applyLawnLook(root, lawnLook) {
   const tintHex = typeof lawnLook?.tint === 'string' && /^#[0-9a-f]{6}$/i.test(lawnLook.tint) ? lawnLook.tint : null;
   const amount = Number.isFinite(lawnLook?.tint_amount) ? Math.max(0, Math.min(1, lawnLook.tint_amount)) : 0;
   const active = Boolean(tintHex && amount > 0);
-  if (active) scratchLawnTint.set(tintHex);
   const seen = new Set();
   root?.traverse?.(object => {
-    for (const material of [object.material].flat()) {
-      if (!material || seen.has(material)) continue;
-      seen.add(material);
-      const uniforms = material.userData?.grassUniforms;
-      const hook = uniforms && grassTintHooks.get(uniforms);
-      if (hook) {
-        hook(tintHex, amount);
-        continue;
+    for (const raw of [object.material].flat()) {
+      const material = raw?.userData?.unlitSource || raw;
+      if (!material) continue;
+      if (!seen.has(material)) {
+        seen.add(material);
+        const uniforms = material.userData?.grassUniforms;
+        const hook = uniforms && grassTintHooks.get(uniforms);
+        if (hook) {
+          hook(tintHex, amount);
+          continue;
+        }
+        if (material.userData?.seasonLawn && material.color?.isColor && (active || lawnBaseColors.has(material))) {
+          const state = lawnBaseState(material);
+          state.tintHex = active ? tintHex : null;
+          state.tintAmount = active ? amount : 0;
+          applyFlatLawnTint(material, state);
+        }
       }
-      if (material.userData?.seasonLawn && material.color?.isColor) {
-        const state = lawnBaseState(material);
-        if (active) material.color.copy(state.base).lerp(scratchLawnTint, amount);
-        else material.color.copy(state.base);
-        state.applied.copy(material.color);
+      if (raw !== material && material.userData?.seasonLawn && !material.userData?.grassUniforms
+          && raw?.color?.isColor && material.color?.isColor) {
+        raw.color.copy(material.color);
       }
     }
   });
@@ -337,8 +364,8 @@ float grassBaseLean = (.1 + .08 * mod(grassBladeIdx * 3.0, 5.0) / 5.0) * grassSh
 float grassExtraFuzz = max(0.0, grassLook.z - 1.0);
 float grassFuzzAngle = fract(grassSeed * 17.3 + grassShape.y * 5.7) * 6.2831853;
 float grassFuzzMag = (.06 + .14 * fract(grassSeed * 31.7 + grassShape.y * 11.3)) * grassShape.x * grassShape.x;
-transformed.xz += vec2(sin(grassBladeA), cos(grassBladeA)) * grassBaseLean * (grassLook.z - 1.0);
-transformed.xz += vec2(cos(grassFuzzAngle), sin(grassFuzzAngle)) * grassFuzzMag * grassExtraFuzz * (.6 + .4 * min(grassLook.x, 2.5));
+transformed.xz += vec2(sin(grassBladeA), cos(grassBladeA)) * grassBaseLean * mix(grassLook.z - 1.0, min(grassLook.z - 1.0, 0.0), grassJoint);
+transformed.xz += vec2(cos(grassFuzzAngle), sin(grassFuzzAngle)) * grassFuzzMag * grassExtraFuzz * (.6 + .4 * min(grassLook.x, 2.5)) * (1.0 - grassJoint);
 transformed.y *= grassLook.x * (1.0 + (fract(grassSeed * 13.1 + grassShape.y * 7.3) - .5) * .24 * grassExtraFuzz);
 transformed.xz *= mix(grassLook.y, min(grassLook.y, 1.0), grassJoint);
 transformed.xz *= 1.0 + (min(${GRASS_MAX_WIDEN.toFixed(1)}, inversesqrt(grassKeep)) - 1.0)*(1.0-grassJoint);
@@ -608,10 +635,14 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
     tile.userData.weatherInstanceColor=true;
     tile.userData.grassSeeds=tileSeeds;
     // Compute once over ALL roots while packing, never over the current count.
-    // Unlike still-geometry bounds this includes the shader envelope: <=.31 ft
-    // blade reach * 2 spread * 2.6 widening + .28 * 1.4 gust < 2.2 ft;
-    // blade height <=.36 * 1.1 * 3.03 cut gain < 1.25 ft (use 1.5 headroom).
-    tile.boundingBox=new THREE.Box3(new THREE.Vector3(x0-2.2,y0-.1,z0-2.2),new THREE.Vector3(x1+2.2,y1+1.5,z1+2.2));
+    // Bounds stay fixed across live look slider moves (no rebuild on uniform edits),
+    // so they cover the maximum allowed look (scale 2, fuzz 1, cut 1), distance
+    // widening (2.6x) and wind (<= 0.28 * 1.4 * 2.52 < 1 ft):
+    // local radius <= (0.29 base + 0.164 extra lean + 0.32 fuzz) < 0.78 ft;
+    // horiz <= 0.78 * 2 scale * 2.6 widen * spread + 1.0 wind;
+    // height <= 0.36 * 3.0303 cut * 1.12 fuzz jitter * 1.10 clump scale < 1.35 ft (1.5 headroom).
+    const pad = .78 * 2 * GRASS_MAX_WIDEN * spread + 1;
+    tile.boundingBox=new THREE.Box3(new THREE.Vector3(x0-pad,y0-.1,z0-pad),new THREE.Vector3(x1+pad,y1+1.5,z1+pad));
     tile.boundingSphere=tile.boundingBox.getBoundingSphere(new THREE.Sphere());
     mesh.add(tile);tiles.push(tile);
   }

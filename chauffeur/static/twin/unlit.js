@@ -32,6 +32,9 @@ export function createUnlit() {
     if (!record) {
       matcap ||= studioMatcap();
       const material = new THREE.MeshMatcapMaterial({ matcap, fog: source.fog });
+      // Keep the lit source reachable while Unlit replacements are installed
+      // so look appliers still reach shared uniforms and base tint state.
+      Object.defineProperty(material.userData, 'unlitSource', { value: source });
       // Custom water optics and grass geometry survive the studio view. Their
       // variants omit standard-light/roughness chunks a matcap does not have.
       const hook = source.userData.unlitHook || source.userData.waterUnlit;
