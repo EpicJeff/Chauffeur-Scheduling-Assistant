@@ -124,6 +124,16 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 #piece-card > button:not([aria-label]), :is(#review-card, #check-card) > button:not([aria-label]) { width: 100%; margin-top: 8px; }
 #piece-card details summary { min-height: 44px; cursor: pointer; padding-top: 10px; }
 .editor-material-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0; }
+.editor-yard-look { border-top: 1px solid var(--editor-line); padding-top: 8px; margin-top: 8px; }
+.editor-yard-look h5 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.editor-yard-look .editor-yard-look-row { display: flex !important; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+.editor-yard-look-row > span { flex: 1; }
+.editor-yard-look-row output { font-size: 12px; font-variant-numeric: tabular-nums; }
+.editor-yard-look-row input[type="range"], .editor-yard-look-row > .editor-material-actions { flex: 0 0 100%; width: 100% !important; box-sizing: border-box; }
+.editor-yard-look-row > .editor-material-actions { display: flex; flex-wrap: wrap; gap: 4px; max-width: none; }
+.editor-yard-look-row button[aria-pressed="true"] { border-color: var(--editor-accent); color: var(--editor-accent); }
+.editor-yard-look-row input[type="color"] { width: 44px !important; }
+.editor-yard-look-note { flex: 0 0 100%; color: var(--editor-muted); font-size: 11px; }
 .editor-material-line span { display: block; color: var(--editor-muted); font-size: 11px; }
 .editor-material-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; flex: 0 0 auto; max-width: 55%; }
 /* A card's own action row (Move to + Delete) spans the card like its other full-width rows. */

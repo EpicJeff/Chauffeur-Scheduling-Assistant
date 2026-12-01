@@ -152,9 +152,11 @@ export async function boot() {
     if (dialogs.current() !== 'house-materials' || materialBuilding !== building.id) {
       disposeMaterialSlots(); host.replaceChildren(); materialBuilding = building.id;
       houseMaterialsShelf(host, building, { library: slotLibrary, ownSlot: row => materialSlots.push(row), getPlan: shownPlan, getKit: () => houseKit, canEdit,
-        op: applyOp, report });
+        op: applyOp, report, previewYardLook: plan => view?.previewYardLook?.(plan),
+        getTier: () => view?.tier, grassDensityBudget: () => view?.grassDensityBudget?.() });
     }
-    dialogs.openDialog('house-materials', { title: 'House materials', dock: 'live' });
+    for (const row of materialSlots) row.refresh?.();
+    dialogs.openDialog('house-materials', { title: 'House materials', dock: 'live', onClose: disposeMaterialSlots });
   }
   let houseKit = {};
   for (const id of ['properties-house-materials', 'menu-house-materials']) listen(el(id), 'click', () => openHouseMaterials());
@@ -489,6 +491,7 @@ export async function boot() {
     }
     drawFloors();
     tools?.refresh();
+    for (const row of materialSlots) row.refresh?.();
     library?.refresh();
     devices?.refresh();
     flags?.refresh();

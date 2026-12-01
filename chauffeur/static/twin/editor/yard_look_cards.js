@@ -1,0 +1,114 @@
+import { YARD_LOOK_FIELDS, LAWN_PRESETS, resolvedLook } from '../yard_look.js';
+import { applyLocal } from './local_ops.js';
+
+const titleCase = text => text[0].toUpperCase() + text.slice(1);
+const lowFields = new Set(['tint', 'tint_amount', 'variation']);
+let nextControl = 0;
+const displayValue = (part, key, spec, value) => value === null ? 'Not set'
+  : spec.kind === 'bool' ? value ? 'On' : 'Off'
+  : key === 'flow_dir' ? `${value}°`
+  : spec.kind === 'number' && (part === 'water' && spec.max === 1 || ['density', 'tint_amount'].includes(key))
+    ? `${Math.round(value * 100)}%` : String(value);
+
+// Same labelled controls, actions and lifetime ownership as the material slots.
+export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, report,
+  ownSlot, previewYardLook = () => {}, getTier = () => null, grassDensityBudget = () => null }) {
+  const section = document.createElement('section'), heading = document.createElement('h5');
+  section.dataset.yardLook = part; section.className = 'editor-yard-look';
+  heading.textContent = `${titleCase(part)} look`; section.append(heading); host.append(section);
+  const events = new AbortController(), controls = new Map(), drafts = new Map(), buttons = [];
+  let disposed = false, busy = false, previewed = false;
+  const editable = () => !disposed && !busy && canEdit();
+  const low = () => part === 'lawn' && getTier() === 'low';
+  const enabled = key => editable() && (!low() || lowFields.has(key));
+  const listen = (node, event, fn) => node.addEventListener(event, fn, { signal: events.signal });
+  const button = (text, host, action, key) => {
+    const node = document.createElement('button'); node.type = 'button'; node.textContent = text;
+    host.append(node); buttons.push({node, key}); listen(node, 'click', action); return node;
+  };
+  const operation = (values, replace = false) => ({ op: 'set_yard_look', part, ...(replace ? {replace: true} : {}), values });
+  const restorePreview = () => { if (previewed) { previewed = false; previewYardLook(getPlan()); } };
+  const save = async (values, replace = false) => {
+    if (!editable()) { restorePreview(); return; }
+    for (const [key, value] of Object.entries(values)) drafts.set(key, value);
+    busy = true; refresh();
+    try { await op(operation(values, replace)); previewed = false; }
+    catch (error) { restorePreview(); report?.(error); }
+    finally { drafts.clear(); busy = false; if (!disposed) refresh(); }
+  };
+  const lowNote = document.createElement('p'); lowNote.className = 'editor-yard-look-note';
+  lowNote.textContent = 'Blades draw on Medium and above. Tint and colour variation still apply.';
+  if (part === 'lawn') section.append(lowNote);
+  const budgetNote = document.createElement('small'); budgetNote.className = 'editor-yard-look-note';
+  for (const [key, spec] of Object.entries(YARD_LOOK_FIELDS[part])) {
+    const row = document.createElement(spec.kind === 'choice' ? 'div' : 'label'), caption = document.createElement('span'), value = document.createElement('output');
+    row.className = 'editor-yard-look-row'; caption.textContent = spec.label; row.append(caption, value); section.append(row);
+    const entry = {spec, row, value}; controls.set(key, entry);
+    if (key === 'density') row.append(budgetNote);
+    // Slots render plain text in read-only mode; these cards do the same.
+    if (!canEdit()) continue;
+    if (spec.kind === 'choice') {
+      row.setAttribute('role', 'group'); row.setAttribute('aria-label', `${titleCase(part)} ${spec.label}`);
+      const choices = document.createElement('div'); choices.className = 'editor-material-actions'; row.append(choices);
+      entry.choices = spec.choices.map(type => ({type, node: button(titleCase(type), choices,
+        () => enabled(key) && save({...LAWN_PRESETS[type], type}), key)}));
+      continue;
+    }
+    const input = document.createElement('input'); input.name = `${part}_${key}`;
+    input.id = `yard-look-control-${++nextControl}`; row.setAttribute('for', input.id);
+    input.setAttribute('aria-label', `${titleCase(part)} ${spec.label}`);
+    input.type = {number:'range', int:'number', color:'color', bool:'checkbox'}[spec.kind];
+    if ('min' in spec) { input.min = spec.min; input.max = spec.max; input.step = spec.step || 1; }
+    entry.input = input; row.append(input);
+    const read = () => spec.kind === 'bool' ? input.checked : spec.kind === 'color' ? input.value : Number(input.value);
+    listen(input, 'input', () => {
+      if (!enabled(key)) return;
+      const next = read(); drafts.set(key, next); value.textContent = displayValue(part, key, spec, next);
+      if (key === 'seed' || key === 'density') return;
+      const result = applyLocal(getPlan(), operation({[key]: next}));
+      if (result) { previewed = true; previewYardLook(result.plan); }
+    });
+    listen(input, 'change', () => {
+      if (!enabled(key)) { restorePreview(); return; }
+      // An empty seed is not an instruction to reset its value to zero.
+      if (spec.kind === 'int' && input.value.trim() === '') { drafts.delete(key); refresh(); return; }
+      return save({[key]: read()});
+    });
+    const cancel = () => { drafts.clear(); restorePreview(); refresh(); };
+    listen(input, 'keydown', event => { if (event.key === 'Escape') cancel(); });
+    listen(input, 'pointercancel', cancel);
+    if (key === 'seed') button('New seed', row, () => {
+      if (!enabled(key)) return;
+      const current = resolvedLook(part, getPlan()?.site?.look?.[part]).seed;
+      return save({seed: (current + 1 + Math.floor(Math.random() * spec.max)) % (spec.max + 1)});
+    }, key);
+  }
+  if (canEdit()) button('Reset', section, () => save({}, true), 'reset');
+  function refresh() {
+    // A disabled native control will not emit change after a drag. Cancel the
+    // draft here when a timeline/auth transition removes edit permission.
+    if (!canEdit()) { drafts.clear(); restorePreview(); }
+    const look = {...resolvedLook(part, getPlan()?.site?.look?.[part]), ...Object.fromEntries(drafts)};
+    lowNote.hidden = !low();
+    const budget = part === 'lawn' ? grassDensityBudget() : null;
+    budgetNote.hidden = !budget?.limited;
+    budgetNote.textContent = budget?.limited ? `Limited by the ${titleCase(budget.tier || getTier() || 'current')} quality budget` : '';
+    for (const [key, entry] of controls) {
+      const {spec, input, value, choices} = entry;
+      value.textContent = displayValue(part, key, spec, look[key]);
+      if (input) {
+        input.disabled = !enabled(key);
+        if (spec.kind === 'bool') input.checked = look[key];
+        else input.value = spec.kind === 'color' ? look[key] || getSlotColor() : String(look[key]);
+      }
+      for (const choice of choices || []) choice.node.setAttribute('aria-pressed', String(choice.type === look[key]));
+    }
+    for (const {node, key} of buttons) node.disabled = key === 'reset' ? !editable() : !enabled(key);
+  }
+  // The material slots learn catalogue colours asynchronously. An unset look
+  // follows that same colour as soon as the slots receive the catalogue.
+  listen(document, 'chf-material-catalogue', refresh);
+  ownSlot?.({ refresh, dispose() { restorePreview(); disposed = true; events.abort(); } });
+  refresh();
+  return section;
+}
