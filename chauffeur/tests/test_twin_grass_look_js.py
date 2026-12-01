@@ -377,17 +377,27 @@ await test('distance_lod_uses_todays_footprint_box_not_the_wide_culling_bounds',
   const big = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 500, 500)}};
   const f = B.buildGrass(big, kit(), 'medium', lawn());
   const camera = {getWorldPosition: v => v.set(250, 6, -40)};
-  f.update(1, null, 0, camera);
-  for (const tile of f.tiles) {
-    const lod = tile.userData.lodBox, box = tile.boundingBox;
-    assert.ok(lod && box.containsBox(lod), 'LOD box sits inside the culling box');
-    assert.equal(+(box.min.x - lod.min.x).toFixed(6) < 0, true, 'culling box is wider than the LOD box');
-    const world = lod.clone().applyMatrix4(tile.matrixWorld);
-    const p = {x: 250, y: 6, z: -40};
-    const dx = Math.max(world.min.x - p.x, 0, p.x - world.max.x), dy = Math.max(world.min.y - p.y, 0, p.y - world.max.y);
-    const dz = Math.max(world.min.z - p.z, 0, p.z - world.max.z);
-    assert.equal(tile.count, B.grassCountForDistance(tile.userData.grassSeeds, Math.hypot(dx, dy, dz)));
-  }
+  const p = {x: 250, y: 6, z: -40};
+  const checkLod = (expectWider) => {
+    f.update(1, null, 0, camera);
+    for (const tile of f.tiles) {
+      const lod = tile.userData.lodBox, box = tile.boundingBox;
+      assert.ok(lod && box.containsBox(lod), 'LOD box sits inside the culling box');
+      if (expectWider) {
+        assert.equal(+(box.min.x - lod.min.x).toFixed(6) < 0, true, 'culling box is wider than the LOD box under max look');
+      } else {
+        assert.ok(box.equals(lod), 'at no look, culling box matches today footprint box exactly');
+      }
+      const world = lod.clone().applyMatrix4(tile.matrixWorld);
+      const dx = Math.max(world.min.x - p.x, 0, p.x - world.max.x), dy = Math.max(world.min.y - p.y, 0, p.y - world.max.y);
+      const dz = Math.max(world.min.z - p.z, 0, p.z - world.max.z);
+      assert.equal(tile.count, B.grassCountForDistance(tile.userData.grassSeeds, Math.hypot(dx, dy, dz)));
+    }
+  };
+  checkLod(false);
+  L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, scale: 2, fuzz: 1, variation: 2}}}});
+  checkLod(true);
+  release(f);
 });
 
 await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_rebuild', () => {
@@ -399,13 +409,46 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
   const grassLook = {x: maxLookArr[0], y: maxLookArr[1], z: maxLookArr[2], w: maxLookArr[3]};
   const posAttr = f.tiles[0].geometry.attributes.position;
   const shapeAttr = f.tiles[0].geometry.attributes.grassShape;
+
+  // At no look, every tile's boundingBox and boundingSphere match today's exact bounds (2.2 pad, +0.7 top).
+  for (const tile of f.tiles) {
+    const arr = tile.instanceMatrix.array;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let i = 0; i < tile.instanceMatrix.count; i++) {
+      const off = i * 16;
+      const x = arr[off + 12], y = arr[off + 13], z = arr[off + 14];
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (z < z0) z0 = z; if (z > z1) z1 = z;
+    }
+    const todayBox = new THREE.Box3(new THREE.Vector3(x0 - 2.2, y0 - .1, z0 - 2.2), new THREE.Vector3(x1 + 2.2, y1 + .7, z1 + 2.2));
+    const todaySphere = todayBox.getBoundingSphere(new THREE.Sphere());
+    assert.ok(tile.boundingBox.equals(todayBox), 'no-look boundingBox equals today (2.2 pad, +0.7 top) exactly');
+    assert.ok(tile.boundingSphere.equals(todaySphere), 'no-look boundingSphere equals today sphere exactly');
+  }
+
   const initialBoxes = f.tiles.map(t => t.boundingBox.clone());
   const initialSpheres = f.tiles.map(t => t.boundingSphere.clone());
-  // Applying max look must not rebuild or mutate bounds.
+  const initialBoxRefs = f.tiles.map(t => t.boundingBox);
+  const initialSphereRefs = f.tiles.map(t => t.boundingSphere);
+  const initialGeos = f.tiles.map(t => t.geometry);
+  const initialMats = f.tiles.map(t => t.material);
+  const initialMatrices = f.tiles.map(t => t.instanceMatrix);
+  const initialColors = f.tiles.map(t => t.instanceColor);
+  const initialProgramKey = f.tiles[0].material.customProgramCacheKey();
+
+  // Applying max look updates bounds in place without rebuilding geometry, matrices, or programs.
   L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, scale: 2, fuzz: 1, variation: 2}}}});
   f.tiles.forEach((t, i) => {
-    assert.ok(t.boundingBox.equals(initialBoxes[i]), 'boundingBox stays fixed on slider move');
-    assert.ok(t.boundingSphere.equals(initialSpheres[i]), 'boundingSphere stays fixed on slider move');
+    assert.equal(t.geometry, initialGeos[i], 'geometry must not rebuild on look change');
+    assert.equal(t.material, initialMats[i], 'material must not rebuild on look change');
+    assert.equal(t.material.customProgramCacheKey(), initialProgramKey, 'program key must not change on look change');
+    assert.equal(t.instanceMatrix, initialMatrices[i], 'instanceMatrix must not rebuild on look change');
+    assert.equal(t.instanceColor, initialColors[i], 'instanceColor must not rebuild on look change');
+    assert.equal(t.boundingBox, initialBoxRefs[i], 'boundingBox updates in place');
+    assert.equal(t.boundingSphere, initialSphereRefs[i], 'boundingSphere updates in place');
+    assert.ok(t.boundingBox.containsBox(initialBoxes[i]) && !t.boundingBox.equals(initialBoxes[i]),
+      'max look expands boundingBox past today bounds');
   });
 
   const windCases = [{x: 0, y: 0}, {x: 1, y: 0}, {x: -1, y: 0}, {x: 0, y: 1}, {x: 0, y: -1}];
@@ -441,6 +484,23 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
       }
     }
   }
+  const maxBoxes = f.tiles.map(t => t.boundingBox.clone());
+
+  // Moving back to no look restores today's exact bounds without rebuilding.
+  L.applyYardLook(f.mesh, {site: {}});
+  f.tiles.forEach((t, i) => {
+    assert.equal(t.geometry, initialGeos[i], 'geometry stays unchanged on reset');
+    assert.equal(t.instanceMatrix, initialMatrices[i], 'instanceMatrix stays unchanged on reset');
+    assert.ok(t.boundingBox.equals(initialBoxes[i]), 'moving back to no look restores exact today boundingBox');
+    assert.ok(t.boundingSphere.equals(initialSpheres[i]), 'moving back to no look restores exact today boundingSphere');
+  });
+
+  // Building directly with a plan carrying max look sets those same bounds at build time.
+  const fBuiltMax = B.buildGrass({...big, site: {...big.site, look: {lawn: {cut: 1, scale: 2, fuzz: 1, variation: 2}}}}, kit(), 'medium', lawn());
+  fBuiltMax.tiles.forEach((t, i) => {
+    assert.ok(t.boundingBox.equals(maxBoxes[i]), 'buildGrass fits bounds to the plan look at build time');
+  });
+  release(fBuiltMax);
   release(f);
   assert.equal(outsideBox, 0, `${outsideBox} vertices outside tile boundingBox (max overshoot ${maxBoxOver.toFixed(3)} ft)`);
   assert.equal(outsideSphere, 0, `${outsideSphere} vertices outside tile boundingSphere (max overshoot ${maxSphereOver.toFixed(3)} ft)`);

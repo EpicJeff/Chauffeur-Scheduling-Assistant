@@ -12,7 +12,7 @@ import { materialGrass } from './material_rules.js';
 import { doorwaySteps } from './twin_stairs.js';
 import { buildPadEdge } from './pad_edge_geometry.js';
 import { retainingWallGeometry } from './twin_retaining_wall.js';
-import { resolvedLook, registerLawnLook } from './yard_look.js';
+import { resolvedLook, lawnLookVector, registerLawnLook } from './yard_look.js';
 
 // Project the actual pad-edge solids rather than guessing a stair run from the
 // pad height. The builder accounts for lower layered ground and tread noses.
@@ -277,12 +277,46 @@ function lawnBaseState(material) {
   return state;
 }
 
+const BASE_GRASS_PAD = 2.2, BASE_GRASS_TOP = .7, BASE_GRASS_BOTTOM = .1;
+
+export function fitGrassBounds(tiles, lookVector = [1, 1, 1, 1]) {
+  const rawX = Array.isArray(lookVector) ? lookVector[0] : lookVector?.x;
+  const rawY = Array.isArray(lookVector) ? lookVector[1] : lookVector?.y;
+  const rawZ = Array.isArray(lookVector) ? lookVector[2] : lookVector?.z;
+  const heightGain = Number.isFinite(rawX) ? Math.max(0, rawX) : 1;
+  const scaleGain = Number.isFinite(rawY) ? Math.max(0, rawY) : 1;
+  const fuzzGain = Number.isFinite(rawZ) ? Math.max(0, rawZ) : 1;
+  const extraFuzz = Math.max(0, fuzzGain - 1);
+  // Match the vertex shader envelope for the active look, never tighter than today's
+  // (2.2 pad, +0.7 top) so today's look (1,1,1,1) keeps exact original culling bounds:
+  // local radius <= 0.29 base + extraFuzz * (0.164 lean + 0.20 * (0.6 + 0.4 * min(heightGain, 2.5)) fuzz);
+  // wind <= 0.28 * 1.4 gust * windHeight (up to ~0.99 ft at max cut);
+  // height <= 0.36 blade * 1.10 clump scale * heightGain * (1 + 0.12 * extraFuzz) (+0.15 headroom).
+  const localRadius = .29 + extraFuzz * (.164 + .20 * (.6 + .4 * Math.min(heightGain, 2.5)));
+  const windHeight = heightGain <= 2 ? heightGain : 2 + (heightGain - 2) * .5;
+  const windPad = .28 * 1.4 * windHeight;
+  const top = Math.max(BASE_GRASS_TOP, .36 * 1.10 * heightGain * (1 + .12 * extraFuzz) + .15);
+  for (const tile of tiles || []) {
+    const fp = tile?.userData?.grassFootprint;
+    if (!fp) continue;
+    const spread = Number.isFinite(tile.userData.grassSpread) ? tile.userData.grassSpread : 1;
+    const pad = Math.max(BASE_GRASS_PAD, localRadius * scaleGain * GRASS_MAX_WIDEN * spread + windPad);
+    if (!tile.boundingBox) tile.boundingBox = new THREE.Box3();
+    tile.boundingBox.min.set(fp.x0 - pad, fp.y0 - BASE_GRASS_BOTTOM, fp.z0 - pad);
+    tile.boundingBox.max.set(fp.x1 + pad, fp.y1 + top, fp.z1 + pad);
+    if (!tile.boundingSphere) tile.boundingSphere = new THREE.Sphere();
+    tile.boundingBox.getBoundingSphere(tile.boundingSphere);
+  }
+}
+
 export function applyLawnLook(root, lawnLook) {
   const tintHex = typeof lawnLook?.tint === 'string' && /^#[0-9a-f]{6}$/i.test(lawnLook.tint) ? lawnLook.tint : null;
   const amount = Number.isFinite(lawnLook?.tint_amount) ? Math.max(0, Math.min(1, lawnLook.tint_amount)) : 0;
   const active = Boolean(tintHex && amount > 0);
   const seen = new Set();
+  const tiles = [];
   root?.traverse?.(object => {
+    if (object.userData?.grassFootprint) tiles.push(object);
     for (const raw of [object.material].flat()) {
       const material = raw?.userData?.unlitSource || raw;
       if (!material) continue;
@@ -307,6 +341,7 @@ export function applyLawnLook(root, lawnLook) {
       }
     }
   });
+  if (tiles.length) fitGrassBounds(tiles, Array.isArray(lawnLook) ? lawnLook : lawnLookVector(lawnLook));
 }
 registerLawnLook(applyLawnLook);
 
@@ -634,21 +669,18 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
     // allowing all tiles to keep a single geometry even after weather sampling.
     tile.userData.weatherInstanceColor=true;
     tile.userData.grassSeeds=tileSeeds;
-    // Compute once over ALL roots while packing, never over the current count.
-    // Bounds stay fixed across live look slider moves (no rebuild on uniform edits),
-    // so they cover the maximum allowed look (scale 2, fuzz 1, cut 1), distance
-    // widening (2.6x) and wind (<= 0.28 * 1.4 * 2.52 < 1 ft):
-    // local radius <= (0.29 base + 0.164 extra lean + 0.32 fuzz) < 0.78 ft;
-    // horiz <= 0.78 * 2 scale * 2.6 widen * spread + 1.0 wind;
-    // height <= 0.36 * 3.0303 cut * 1.12 fuzz jitter * 1.10 clump scale < 1.35 ft (1.5 headroom).
-    const pad = .78 * 2 * GRASS_MAX_WIDEN * spread + 1;
-    tile.boundingBox=new THREE.Box3(new THREE.Vector3(x0-pad,y0-.1,z0-pad),new THREE.Vector3(x1+pad,y1+1.5,z1+pad));
-    tile.boundingSphere=tile.boundingBox.getBoundingSphere(new THREE.Sphere());
-    // Distance LOD keeps today's footprint box, so the wider culling bounds
-    // never pull denser clump counts closer to the camera.
-    tile.userData.lodBox=new THREE.Box3(new THREE.Vector3(x0-2.2,y0-.1,z0-2.2),new THREE.Vector3(x1+2.2,y1+.7,z1+2.2));
+    // Keep the root footprint and tier spread so fitGrassBounds sizes culling
+    // bounds to the active look without rebuilding tiles or recompiling shaders.
+    tile.userData.grassFootprint={x0,y0,z0,x1,y1,z1};
+    tile.userData.grassSpread=spread;
+    // Distance LOD keeps today's footprint box, so wider culling bounds under
+    // taller or fuzzier looks never pull denser clump counts closer to the camera.
+    tile.userData.lodBox=new THREE.Box3(
+      new THREE.Vector3(x0-BASE_GRASS_PAD,y0-BASE_GRASS_BOTTOM,z0-BASE_GRASS_PAD),
+      new THREE.Vector3(x1+BASE_GRASS_PAD,y1+BASE_GRASS_TOP,z1+BASE_GRASS_PAD));
     mesh.add(tile);tiles.push(tile);
   }
   if (!tiles.length) { geometry.dispose(); material.dispose(); return Object.assign(result, {limited}); }
+  fitGrassBounds(tiles, lawnLookVector(lawnLook));
   return Object.assign(result,{instances:keptInstances,jointInstances:keptJoints,draws:tiles.length,regions:1,animated:true,limited,mesh,tiles,spread});
 }
