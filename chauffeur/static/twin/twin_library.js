@@ -412,6 +412,7 @@ export function applyMaterialParams(material, entry, ref, role, tier) {
     }).then(texture => { if (texture) apply(texture); });
   }));
   material.needsUpdate = true;
+  material.dispatchEvent({ type: 'materialparamschange' });
   return material;
 }
 

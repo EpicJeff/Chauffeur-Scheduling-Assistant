@@ -473,6 +473,116 @@ await test('flat_lawn_tint_survives_materialparamschange_resets_to_new_base_and_
   }
 });
 
+await test('flat_lawn_tint_survives_real_refreshMaterials_colour_only_then_map_attach_and_reset', async () => {
+  const origLoad = THREE.TextureLoader.prototype.load;
+  THREE.TextureLoader.prototype.load = function(url, done) {
+    const t = new THREE.Texture({width: 32, height: 32, url});
+    t.name = url;
+    queueMicrotask(() => done(t));
+    return t;
+  };
+  try {
+    for (const editor of [false, true]) {
+      for (const tier of ['low', 'medium']) {
+        const mode = editor ? 'editor' : 'viewer';
+        location.search = '?test=1';
+        const host = new Element();
+        if (editor) {
+          const shell = new Element();
+          shell.className = 'editor-shell';
+          shell.append(host);
+        }
+        const id = `material-lawn-colour-only-${mode}-${tier}`;
+        const k = kit();
+        k.materials.lawn = {id};
+        k.manifest = {
+          ...(k.manifest || {}),
+          [id]: {
+            kind: 'material',
+            household: true,
+            revision: 1,
+            maps: {},
+            params: {grass: true, tint: '#58783b'},
+          },
+        };
+        const savedPlan = make({lawn: {tint: '#cc8822', tint_amount: .6}});
+        const v = await mountTwin(host, {plan: savedPlan, kit: k, tier, bake: false});
+        try {
+          const yard = v.scene.getObjectByName('yard');
+          const flatMats = [];
+          const seen = new Set();
+          yard.traverse(o => {
+            if (o.isMesh && o.material?.userData?.seasonLawn && !o.material?.userData?.grassUniforms && !seen.has(o.material)) {
+              seen.add(o.material);
+              flatMats.push(o.material);
+            }
+          });
+          assert.ok(flatMats.length >= 2, `${mode}/${tier}: expected outer and terrain flat lawn materials, got ${flatMats.length}`);
+          const bladeMat = tier === 'medium' ? yard.userData.grass?.tiles?.[0]?.material : null;
+          if (tier === 'medium') assert.ok(bladeMat, `${mode}/${tier}: medium tier has blade material`);
+
+          const wantInitial = new THREE.Color('#58783b').lerp(new THREE.Color('#cc8822'), .6).getHexString();
+          for (const tm of flatMats) {
+            assert.equal(tm.color.getHexString(), wantInitial,
+              `${mode}/${tier}: initial saved tint should apply on mount`);
+          }
+
+          // Real colour-only catalogue update: NO manual materialparamschange dispatch.
+          k.manifest[id] = {
+            ...k.manifest[id],
+            revision: 2,
+            maps: {},
+            params: {...k.manifest[id].params, tint: '#224411'},
+          };
+          await v.refreshMaterials([id]);
+          for (const tm of flatMats) {
+            assert.equal(tm.color.getHexString(), 'a3731c',
+              `${mode}/${tier}: colour-only refreshMaterials must keep tint (#a3731c), got #${tm.color.getHexString()}`);
+          }
+          if (bladeMat) {
+            assert.equal(bladeMat.userData.grassUniforms.grassTint.value.getHexString(), 'a3731c',
+              `${mode}/${tier}: blade tint must follow colour-only refreshMaterials`);
+          }
+
+          // Subsequent map attach (both direct event and real base_color map load) must not compound tint.
+          k.manifest[id] = {
+            ...k.manifest[id],
+            revision: 3,
+            maps: {base_color: `materials/${id}/maps/base.jpg`},
+            params: {...k.manifest[id].params, tint: '#224411'},
+          };
+          await v.refreshMaterials([id]);
+          for (const tm of flatMats) {
+            assert.ok(tm.map, `${mode}/${tier}: base_color map attached`);
+            assert.equal(tm.color.getHexString(), 'a3731c',
+              `${mode}/${tier}: map attach must not compound tint (#a3731c), got #${tm.color.getHexString()}`);
+          }
+          if (bladeMat) {
+            assert.equal(bladeMat.userData.grassUniforms.grassHasMap.value, 1);
+            assert.equal(bladeMat.userData.grassUniforms.grassTint.value.getHexString(), 'a3731c',
+              `${mode}/${tier}: blade tint must not compound on map attach`);
+          }
+
+          // Resetting lawn look restores the updated base (#224411), not the old base.
+          v.previewYardLook(make());
+          for (const tm of flatMats) {
+            assert.equal(tm.color.getHexString(), '224411',
+              `${mode}/${tier}: reset must restore new base (#224411), got #${tm.color.getHexString()}`);
+          }
+          if (bladeMat) {
+            assert.equal(bladeMat.userData.grassUniforms.grassTint.value.getHexString(), '224411',
+              `${mode}/${tier}: blade reset must restore new base (#224411)`);
+          }
+        } finally {
+          v.dispose();
+        }
+      }
+    }
+  } finally {
+    THREE.TextureLoader.prototype.load = origLoad;
+  }
+});
+
 finish();
 """
 
