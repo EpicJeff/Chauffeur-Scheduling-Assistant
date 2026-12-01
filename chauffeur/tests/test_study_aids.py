@@ -4,6 +4,7 @@ Run from chauffeur/: python -B tests/test_study_aids.py
 """
 import datetime as dt
 import uuid
+from contextlib import ExitStack
 from unittest import mock
 
 from harness import check
@@ -73,7 +74,7 @@ def scenario_taught_line_drip_and_hand():
         check(sa.set_hand_line(u['id'], 0)['effective'] == 1, 'auto overtakes hand')
         check(sa.set_hand_line(u['id'], 3)['effective'] == 3, 'hand ahead wins')
         check(sa.set_hand_line(u['id'], None)['effective'] == 1, 'hand clears')
-    for invalid in (True, False, 1.5, '2'):
+    for invalid in (True, False, 1.5, '2', -1, -3):
         _raises(lambda: sa.set_hand_line(u['id'], invalid))
     check(ss.get_unit(u['id'])['hand_line'] is None, 'invalid hand writes nothing')
     check(sa.taught_line('missing', NOW) == dict(auto=None, hand=None, effective=None), 'missing unit')
@@ -109,6 +110,9 @@ def scenario_taught_line_signals():
     check(sa.taught_line(opened['id'], NOW)['auto'] == 0, 'malformed timestamp ignored')
     ss.update_material(a['id'], {'meta': {'drip': True, 'unlock_at': NOW.replace(tzinfo=None).isoformat()}})
     check(sa.taught_line(opened['id'], NOW.replace(tzinfo=None))['auto'] == 1, 'naive local timestamps')
+    with mock.patch.object(sa.dt, 'datetime') as clock:
+        clock.fromisoformat.return_value.astimezone.side_effect = OSError('out of range')
+        check(not sa._has_passed('9999-12-31T00:00:00', NOW), 'OS timestamp errors ignored')
 
 
 def scenario_test_links():
@@ -152,7 +156,7 @@ def scenario_unit_tests():
                    {'due_date': None}, {'member_id': 'child-b'}):
         _task(u, url='#assignment_123', **fields)
     check([t['id'] for t in sa.unit_tests(u['id'], TODAY)] == [early['id'], late['id']], 'open future tests')
-    check(ss.get_test_units(early['id']) == [{'unit_id': u['id'], 'by_hand': False}], 'missing links populated')
+    check(ss.get_test_units(early['id']) == [], 'matching on read does not persist links')
     check(sa.unit_tests('missing', TODAY) == [], 'missing unit tests')
 
 
@@ -182,6 +186,9 @@ def scenario_todays_cards_and_progress():
     upcoming = _material(plain, 2, drip=True, unlock_at='2999-01-01T00:00:00Z')
     hidden_material = _material(plain, 3)
     ss.update_material(hidden_material['id'], {'hidden': True})
+    deleted_material = _material(plain, 4)
+    ss.delete_material(deleted_material['id'])
+    orphan = _card(plain, deleted_material)
     new = _card(plain, material)
     known = _card(plain, material)
     learning = _card(plain, material)
@@ -204,6 +211,7 @@ def scenario_todays_cards_and_progress():
     check(sa.todays_cards('child-a', 2, TODAY) == cards[:2] and sa.todays_cards('child-a', 0, TODAY) == [], 'cap')
     check([c['id'] for c in sa.unit_deck('child-a', plain['id'])] ==
           [c['id'] for c in (new, known, learning, future, independent)], 'full taught deck includes future reviews')
+    check(orphan['id'] not in [c['id'] for c in cards], 'deleted-material card excluded')
     check(sa.progress('child-a', plain['id']) == dict(known=1, learning=2, not_started=2, total=5), 'progress')
     check(sa.unit_deck('child-b', plain['id']) == [] and sa.unit_deck('child-a', 'missing') == [], 'deck scope')
     check(sa.progress('child-a', 'missing') == dict(known=0, learning=0, not_started=0, total=0), 'missing progress')
@@ -241,6 +249,116 @@ def scenario_attempts():
     _raises(lambda: sa.record_attempt('child-a', test['id'], [], NOW))
 
 
+def scenario_link_matching_and_noop_writes():
+    _reset()
+    a, b, other = _unit(), _unit(key='course_99'), _unit(member='child-b')
+    for unit in (a, b, other):
+        _material(unit, 1, content_id=123)
+    task = _task(a, course_key=None, url='/courses/42/quizzes/123')
+    with mock.patch.object(ss, 'set_test_units', wraps=ss.set_test_units) as write:
+        check(sa.link_test(task) == [a['id']], 'URL course scopes missing course key')
+        check(write.call_count == 1, 'new automatic match persisted')
+        check(sa.link_test(task) == [a['id']] and write.call_count == 1, 'unchanged match does not write')
+        task['url'] = '#quiz_123'
+        check(sa.link_test(task) == [a['id'], b['id']], 'missing course and URL course matches member units')
+        task['url'] = ''
+        check(sa.link_test(task) == [] and write.call_count == 3, 'empty match clears old automatic links')
+        check(sa.link_test(task) == [] and write.call_count == 3, 'empty unchanged match does not write')
+    units = ss.list_units('child-a')
+    materials = {u['id']: ss.list_materials(u['id']) for u in units}
+    task['url'] = '#quiz_123'
+    with mock.patch.object(ss, 'list_units', side_effect=AssertionError('matcher read units')), \
+            mock.patch.object(ss, 'list_materials', side_effect=AssertionError('matcher read materials')), \
+            mock.patch.object(ss, 'set_test_units', side_effect=AssertionError('matcher wrote links')):
+        check(sa._match_units(task, units, materials) == [a['id'], b['id']], 'matcher uses only supplied data')
+
+
+def scenario_read_paths_never_write():
+    _reset()
+    u, later, other = _unit(), _unit(), _unit(member='child-b')
+    material = _material(u, 1, drip=True, unlock_at='2026-12-01T11:59:00Z', content_id=123)
+    card, later_card = _card(u, material), _card(later)
+    _card(other)
+    ss.update_unit(u['id'], {'auto_line': 0})
+    task = _task(u, url='/courses/42/quizzes/123', course_key=None)
+    unlinked = _task(u, url='')
+    writes = []
+    with ExitStack() as stack:
+        # Spy on service helpers and actual table mutations, including direct storage writes.
+        for name in ('_insert', '_update', '_remove', 'update_unit', 'set_test_units',
+                     'put_review', 'add_attempt'):
+            writes.append(stack.enter_context(mock.patch.object(ss, name, wraps=getattr(ss, name))))
+        for name in ('add_kid_task', 'update_kid_task', 'delete_kid_task'):
+            writes.append(stack.enter_context(mock.patch.object(storage, name, wraps=getattr(storage, name))))
+        for name in (*TABLES, 'kid_tasks'):
+            table = getattr(storage, f'study_{name}_table' if name in TABLES else 'kid_tasks_table')
+            for method in ('insert', 'update', 'remove', 'truncate'):
+                writes.append(stack.enter_context(mock.patch.object(table, method, wraps=getattr(table, method))))
+        stack.enter_context(mock.patch.object(sa, '_now', return_value=NOW))
+        with mock.patch.object(storage, 'get_kid_tasks', wraps=storage.get_kid_tasks) as tasks, \
+                mock.patch.object(ss, 'get_test_units', wraps=ss.get_test_units) as links, \
+                mock.patch.object(ss, 'list_reviews', wraps=ss.list_reviews) as reviews, \
+                mock.patch.object(ss, 'list_materials', wraps=ss.list_materials) as materials, \
+                mock.patch.object(sa, 'unit_tests', side_effect=AssertionError('per-unit test scan')):
+            check(sa.todays_cards('child-a', today=TODAY) == [card, later_card], 'newly unlocked card read')
+            check(tasks.call_args_list == [mock.call('child-a', include_done=False)], 'tasks read once and open only')
+            check(links.call_args_list == [mock.call(task['id']), mock.call(unlinked['id'])], 'links read once per test')
+            check(reviews.call_args_list == [mock.call('child-a')], 'member reviews read once without card filter')
+            check(materials.call_count == 2 and {c.args[0] for c in materials.call_args_list} ==
+                  {u['id'], later['id']}, 'materials shared between test matching and decks')
+        with mock.patch.object(ss, 'list_reviews', wraps=ss.list_reviews) as reviews:
+            check(sa.progress('child-a', u['id']) == dict(known=0, learning=0, not_started=1, total=1), 'read progress')
+            check(reviews.call_args_list == [mock.call('child-a')], 'progress member reviews read once')
+        with mock.patch.object(ss, 'list_materials', wraps=ss.list_materials) as materials:
+            check(sa.unit_deck('child-a', u['id']) == [card], 'deck computes current line')
+            check(materials.call_count == 1, 'deck reads materials once')
+        check(sa.unit_tests(u['id'], TODAY) == [task], 'unlinked test matched on read')
+        check(sum(write.call_count for write in writes) == 0, 'all read paths make zero writes')
+    check(ss.get_unit(u['id'])['auto_line'] == 0 and ss.get_test_units(task['id']) == [], 'read state unchanged')
+
+
+def scenario_stored_links_and_card_cap():
+    _reset()
+    plain, tested = _unit(), _unit()
+    _material(plain, 1, content_id=123)
+    _card(plain)
+    tested_card = _card(tested)
+    task = _task(plain, url='/courses/42/quizzes/123')
+    for by_hand in (False, True):
+        ss.set_test_units(task['id'], [tested['id']], by_hand=by_hand)
+        check(sa.unit_tests(plain['id'], TODAY) == [] and sa.unit_tests(tested['id'], TODAY) == [task],
+              'stored links take precedence over URL matching')
+        with mock.patch.object(ss, 'list_cards', wraps=ss.list_cards) as decks, \
+                mock.patch.object(ss, 'list_reviews', wraps=ss.list_reviews) as reviews:
+            check(sa.todays_cards('child-a', 1, TODAY) == [tested_card], 'linked unit first at cap')
+            check(decks.call_args_list == [mock.call(tested['id'], include_hidden=False)], 'stop walking decks at cap')
+            check(reviews.call_args_list == [mock.call('child-a')], 'reviews fetched once at cap')
+    with mock.patch.object(ss, 'list_units', side_effect=AssertionError('zero cap read units')), \
+            mock.patch.object(storage, 'get_kid_tasks', side_effect=AssertionError('zero cap read tasks')), \
+            mock.patch.object(ss, 'list_reviews', side_effect=AssertionError('zero cap read reviews')), \
+            mock.patch.object(sa, '_today', side_effect=AssertionError('zero cap parsed date')):
+        for limit in (0, -1):
+            check(sa.todays_cards('child-a', limit, TODAY) == [], 'nonpositive cap returns immediately')
+
+
+def scenario_malformed_attempt_results():
+    _reset()
+    u = _unit()
+    test = ss.save_test('task', [u['id']], [dict(id='q1', material_id=None)], 'hash', TODAY)
+    malformed = [None, 'q1', 42, [], {}, {'status': 'right'}, {'question_id': 'unknown'}]
+    with mock.patch.object(ss, 'add_attempt', wraps=ss.add_attempt) as write:
+        for status in (None, 'unknown'):
+            result = {'question_id': 'q1'}
+            if status is not None:
+                result['status'] = status
+            _raises(lambda: sa.record_attempt('child-a', test['id'], malformed + [result], NOW))
+            _raises(lambda: sa.record_attempt('child-a', test['id'],
+                                             [dict(question_id='q1', status='right'), result], NOW))
+        check(not write.called, 'missing or unknown known-question status rejected before writes')
+    row = sa.record_attempt('child-a', test['id'], malformed + [dict(question_id='q1', status='right')], NOW)
+    check(row['right'] == row['total'] == 1, 'malformed entries skipped and valid result recorded')
+
+
 def scenario_queue_order_and_current_unlock():
     _reset()
     plain, tested, other_plain = _unit(), _unit(), _unit()
@@ -274,6 +392,8 @@ def scenario_attempt_line():
 SCENARIOS = [scenario_taught_line_drip_and_hand, scenario_taught_line_signals,
              scenario_test_links, scenario_unit_tests, scenario_leitner,
              scenario_todays_cards_and_progress, scenario_attempts,
+             scenario_link_matching_and_noop_writes, scenario_read_paths_never_write,
+             scenario_stored_links_and_card_cap, scenario_malformed_attempt_results,
              scenario_queue_order_and_current_unlock, scenario_attempt_line]
 
 
