@@ -263,8 +263,11 @@ def scenario_canvas_token_names_classes():
     main.update_school_class_api(classes['course_88']['id'], main.SchoolClassUpdate(name="Science"))
     check(main.list_school_classes("kid1")[0]['display'] == 'Science', "the family's name wins")
 
-    # The hourly sync does not hammer Canvas: at most daily.
-    with mock.patch.object(canvas_courses.requests, 'get', side_effect=fake_get) as g:
+    # The hourly sync does not hammer Canvas: at most daily. (Study-module
+    # reads have their own throttle, covered in test_study_canvas.)
+    from services import study_canvas
+    with mock.patch.object(canvas_courses.requests, 'get', side_effect=fake_get) as g, \
+            mock.patch.object(study_canvas, 'refresh_feed', return_value={}):
         _sync_again()
         check(g.call_count == 0, "a fresh name list is not refetched on every sync")
 

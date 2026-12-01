@@ -124,6 +124,31 @@ def scenario_scan_positions():
     check(_scan(_unit())['position'] < 5, 'scan order scoped to unit')
 
 
+def scenario_canvas_meta():
+    _reset()
+    unit = _unit()
+    def upsert(**kw):
+        return ss.upsert_canvas_material(
+            unit['id'], unit['member_id'], 'meta-item', type='Page', title='Cells',
+            position=1, text='Same text', canvas_updated=None, readable=True, **kw)
+
+    row, changed = upsert()
+    check(row['meta'] == {} and changed, 'new Canvas meta defaults empty')
+    meta = {'content_id': 42, 'completed': False, 'gone': False, 'size': None}
+    row, changed = upsert(meta=meta)
+    check(row['meta'] == meta and not changed, 'metadata-only update keeps text change flag false')
+    meta['gone'] = True
+    check(ss.get_material(row['id'])['meta']['gone'] is False, 'metadata input detached')
+    row, changed = upsert()
+    check(row['meta']['content_id'] == 42 and not changed, 'omitted metadata preserved')
+    row, _ = upsert(meta={'gone': True})
+    check(row['meta'] == {'gone': True}, 'provided metadata replaces old dictionary')
+    row = ss.update_material(row['id'], {'meta': {'gone': False}})
+    check(row['meta'] == {'gone': False}, 'metadata in update whitelist')
+    row, _ = upsert(meta={})
+    check(row['meta'] == {}, 'explicit empty metadata clears signals')
+
+
 def scenario_move_material():
     _reset()
     source, target = _unit(), _unit()
@@ -469,7 +494,7 @@ SCENARIOS = [scenario_units, scenario_canvas_upsert_and_material_edits, scenario
 SCENARIOS += [scenario_move_digested_material_and_card_order,
               scenario_canvas_rejects_missing_id_and_preserves_scans,
               scenario_update_unit_name_validation, scenario_nonstring_card_front,
-              scenario_attempt_timezones]
+              scenario_attempt_timezones, scenario_canvas_meta]
 
 
 if __name__ == '__main__':

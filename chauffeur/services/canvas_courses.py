@@ -12,7 +12,11 @@ Security shape:
   returns it (`main._public_ics_feed`), only whether one is set.
 - It is only ever sent to the feed's own Canvas host, over https, so a
   token pasted for one school cannot be steered anywhere else.
-- Only one read endpoint is called. Nothing is written to Canvas.
+- Read endpoints: /api/v1/courses; /api/v1/courses/:id/modules (including
+  items/content details); /api/v1/courses/:id/pages/:url, assignments/:id,
+  discussion_topics/:id and quizzes/:id (description only); /api/v1/files/:id.
+  Signed file URLs are downloaded without the token. Nothing is written to
+  Canvas; quiz questions and submissions are never fetched.
 
 The names land in `school_classes.canvas_name`, separate from the family's
 own `name`, which always wins. Refreshed at most daily from the hourly sync,

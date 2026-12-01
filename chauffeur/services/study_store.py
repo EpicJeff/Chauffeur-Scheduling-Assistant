@@ -134,7 +134,7 @@ def delete_unit(unit_id):
 
 
 def upsert_canvas_material(unit_id, member_id, canvas_item_id, *, type, title,
-                           position, text, canvas_updated, readable, today=None):
+                           position, text, canvas_updated, readable, today=None, meta=None):
     if canvas_item_id is None or canvas_item_id == '':
         raise ValueError('A Canvas material needs an item id.')
     with storage.db_lock:
@@ -145,9 +145,12 @@ def upsert_canvas_material(unit_id, member_id, canvas_item_id, *, type, title,
                   'source': 'canvas', 'type': type, 'title': title, 'position': position,
                   'text': text, 'text_hash': _hash(text), 'canvas_updated': canvas_updated,
                   'readable': readable}
+        if meta is not None:
+            fields['meta'] = meta
         if row is not None:
             changed = row['text_hash'] != fields['text_hash']
             return _update(storage.study_materials_table, condition, fields, fields.keys()), changed
+        fields.setdefault('meta', {})
         fields.update(id=uuid.uuid4().hex, added_on=_date(today), hidden=False, digested_hash=None)
         return _insert(storage.study_materials_table, fields), True
 
@@ -179,7 +182,7 @@ def list_materials(unit_id, include_hidden=True):
 def update_material(material_id, fields):
     with storage.db_lock:
         fields = {key: value for key, value in fields.items()
-                  if key in {'title', 'position', 'hidden', 'digested_hash', 'text'}}
+                  if key in {'title', 'position', 'hidden', 'digested_hash', 'text', 'meta'}}
         if 'text' in fields:
             fields['text_hash'] = _hash(fields['text'])
         return _update(storage.study_materials_table, Query().id == material_id,
