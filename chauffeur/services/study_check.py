@@ -187,9 +187,12 @@ _NUMBER = re.compile(
     r'\s*(?P<unit>[^\s0-9]\S*)?\s*')
 _UNIT_ALIASES = {
     'lbs': 'lb', 'cups': 'cup', 'hrs': 'hr', 'mins': 'min', 'secs': 'sec',
-    'hours': 'hr', 'minutes': 'min', 'seconds': 'sec',
-    'grams': 'g', 'kilograms': 'kg', 'meters': 'm', 'metres': 'm',
-    'feet': 'ft', 'inches': 'in', 'miles': 'mi', 'liters': 'l', 'litres': 'l',
+    'hour': 'hr', 'hours': 'hr', 'minute': 'min', 'minutes': 'min',
+    'second': 'sec', 'seconds': 'sec', 'gram': 'g', 'grams': 'g',
+    'kilogram': 'kg', 'kilograms': 'kg', 'meter': 'm', 'meters': 'm',
+    'metre': 'm', 'metres': 'm', 'foot': 'ft', 'feet': 'ft',
+    'inch': 'in', 'inches': 'in', 'mile': 'mi', 'miles': 'mi',
+    'liter': 'l', 'liters': 'l', 'litre': 'l', 'litres': 'l',
 }
 
 
@@ -209,6 +212,12 @@ def _unit(token):
 
 
 def _check_number(answer, given):
+    # NFKC must not concatenate a whole number with a vulgar fraction's numerator.
+    given = re.sub(r'(?<=\d)(?=[\u00bc-\u00be\u2150-\u215e])', ' ', given)
+    # Reject raised/lowered digits in the number; unit exponents (cm²) stay valid.
+    if re.match(r'^[\d\s.,+\-/\u2212\u2013\u2044\u00bc-\u00be\u2150-\u215e]*'
+                r'[\u00b2\u00b3\u00b9\u2070-\u2079\u2080-\u2089]', given):
+        return False
     given = unicodedata.normalize('NFKC', given).translate(
         str.maketrans({'\u2212': '-', '\u2013': '-', '\u2044': '/'}))
     given = re.sub(r'(?<=\d),(?=\d{3}(?:\D|$))', '', given)

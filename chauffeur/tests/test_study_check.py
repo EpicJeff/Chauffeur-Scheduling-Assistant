@@ -160,6 +160,9 @@ def scenario_review_number_units_and_input():
             (5.1, None, '5.2', .1), (-5, None, '\u22125', 0),
             (-5, None, '\u20135', 0), (.5, None, '\u00bd', 0),
             (.5, None, '1\u20442', 0), (1.5, None, '1 1/2', 0),
+            (1.5, None, '1\u00bd', 0), (-1.5, None, '-1\u00bd', 0),
+            (2.25, None, '2\u00bc', 0), (1.5, None, '1 \u00bd', 0),
+            (25, 'cm2', '25 cm\u00b2', 0),
             (-1.5, None, '-1 1/2', 0), (-.5, None, '-0 1/2', 0),
             (1000, None, '1,000', 0), (1000000, None, '1,000,000', 0),
             (100, '\u00b0C', '212 \u00b0 F', 0),
@@ -170,17 +173,25 @@ def scenario_review_number_units_and_input():
         assert got['status'] == 'right' and got['by'] == 'code', (value, unit, given, got)
 
     for canonical, aliases in [
-            ('min', ['mins', 'minutes']), ('sec', ['secs', 'seconds']),
-            ('hr', ['hours']), ('g', ['grams']), ('kg', ['kilograms']),
-            ('m', ['meters', 'metres']), ('ft', ['feet']), ('in', ['inches']),
-            ('mi', ['miles']), ('l', ['liters', 'litres'])]:
+            ('min', ['mins', 'minute', 'minutes']), ('sec', ['secs', 'second', 'seconds']),
+            ('hr', ['hour', 'hours']), ('g', ['gram', 'grams']), ('kg', ['kilogram', 'kilograms']),
+            ('m', ['meter', 'meters', 'metre', 'metres']), ('ft', ['foot', 'feet']),
+            ('in', ['inch', 'inches']), ('mi', ['mile', 'miles']),
+            ('l', ['liter', 'liters', 'litre', 'litres'])]:
         for alias in aliases:
             for target, source in [(canonical, alias), (alias, canonical)]:
                 got = sc.check_local(number(5, target), f'5 {source}')
                 assert got['status'] == 'right', (target, source, got)
     # Aliases still convert, rather than only accepting equal numbers.
     assert sc.check_local(number(1, 'hr'), '60 minutes')['status'] == 'right'
+    for value, unit, given in [
+            (1, 'hr', '1 hour'), (12, 'in', '1 foot'), (100, 'cm', '1 meter'),
+            (1, 'in', '1 inch'), (1, 'g', '1 gram'), (1, 'l', '1 litre')]:
+        got = sc.check_local(number(value, unit), given)
+        assert got['status'] == 'right' and got['by'] == 'code', (value, unit, given, got)
     for answer, given in [
+            (number(5.5), '1\u00bd'), (number(5.25), '2\u00bc'),
+            (number(102), '10\u00b2'), (number(52), '5\u00b2'),
             (number(5, 'kg'), '5 \u00b0kg'), (number(5, 'kg'), '5 \u00b0 kg'),
             (number(10, 'N'), '10 V'), (number(10, 'N'), '11 N'),
             (number(5), '5 kg'), (number(5, 'kg'), '5 m'),
@@ -191,6 +202,12 @@ def scenario_review_number_units_and_input():
             (number(1, 'm', tolerance=.1), '1' + '0' * 308 + ' km')]:
         got = sc.check_local(answer, given)
         assert got['status'] == 'wrong', (answer, given, got)
+
+    for digits in ['\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079',
+                   '\u2080\u2081\u2082\u2083\u2084\u2085\u2086\u2087\u2088\u2089']:
+        for value, digit in enumerate(digits):
+            got = sc.check_local(number(50 + value, 'kg'), f'5{digit} kg')
+            assert got['status'] == 'wrong' and got['by'] == 'code', (digit, got)
 
     null_tolerance = number(5, tolerance=None)
     assert null_tolerance is not None and null_tolerance['tolerance'] == 0.0
