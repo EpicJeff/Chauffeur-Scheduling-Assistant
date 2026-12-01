@@ -889,7 +889,7 @@ def _mark_touched(building, previous, op):
 MORE_OPS = twin_porch_posts.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
             'draw_roof', 'roof_over', 'set_roof_edge', 'move_roof_edge', 'add_dormer',
             'move_dormer', 'add_level', 'move_building', 'rotate_building', 'set',
-            'set_material', 'move_posts_to_roof', 'accept_proposal', 'dismiss_proposal',
+            'set_material', 'set_yard_look', 'move_posts_to_roof', 'accept_proposal', 'dismiss_proposal',
             'move_site_item', 'delete_site_item', 'add_site_item', 'add_site_shape', 'update_site_shape', 'make_yard_room', 'place_device', 'unplace_device', 'set_ha_display',
             'add_pad', 'update_pad', 'delete_pad', 'reorder_pad', 'set_foundation', 'set_porch_foundation',
             'add_pool_feature', 'update_pool_feature', 'delete_pool_feature',
@@ -2186,7 +2186,7 @@ def preserves_room_geometry(op):
     """A rename, like a slot write, must not re-derive cached room polygons."""
     if isinstance(op, dict) and op.get('op') == 'batch':
         return bool(op.get('ops')) and isinstance(op['ops'], list) and all(preserves_room_geometry(member) for member in op['ops'])
-    return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, 'move_posts_to_roof') or op.get('op') == 'set' and op.get('field') == 'name')
+    return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, 'move_posts_to_roof', 'set_yard_look') or op.get('op') == 'set' and op.get('field') == 'name')
 
 
 def _already_walled(roof, op):
@@ -2275,6 +2275,15 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             return model, twin_effect_fixtures.apply_op(model, op, _defer_resolve=_batch_inplace)
         except ValueError as exc:
             raise Refused(str(exc)) from exc
+    if kind == 'set_yard_look':
+        from services import twin_yard_look
+        if 'replace' in op and not isinstance(op['replace'], bool):
+            raise Refused('Replace must be true or false.')
+        try:
+            twin_yard_look.apply(model['site'], op.get('part'), op.get('values'), replace=op.get('replace', False))
+        except ValueError as exc:
+            raise Refused(str(exc)) from exc
+        return model, f'Changed the {op["part"]} look.'
     if kind == 'set_material' and isinstance(op.get('target'), dict) and 'site' in op['target']:
         _material(None, op, model)
         return model, 'Changed the material.'

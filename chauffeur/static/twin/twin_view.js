@@ -11,6 +11,8 @@ import { span as editSpan } from './edit_timing.js';
 import { heightAt } from './twin_roof.js';
 import { groundAt, buildingGround } from './twin_ground.js';
 import { buildYard, yardKey, yardMaterialKey, yardPartKeys } from './twin_yard.js';
+import { applyYardLook } from './yard_look.js';
+import { applyWaterLook } from './effects/water_surface.js';
 import { base, disposeObject, manifest, currentMaterial, applyMaterialParams, copyMaterialParams, alphaModeOf, scaleStyledFadeAlpha } from './twin_library.js';
 import { watchMaterialCatalogue } from './material_watch.js';
 import { grassLawn } from './yard_grass.js';
@@ -636,6 +638,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     yardGroup?.userData.water?.update(twin?.effects?.fixtures || [], performance.now() / 1000, {
       renderer: renderer3, camera, sun: timeLook?.sunClear ?? 3,
       sunDirection: sun.position.clone().sub(sun.target.position).normalize(),
+      weather: view.weather,
     });
     yardGroup?.userData.grass?.update(performance.now() / 1000,view.weather,site.front_bearing_deg ?? 180,camera);
     const weatherNow = performance.now() / 1000;
@@ -765,6 +768,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       el.dispatchEvent(new CustomEvent('twintimechange', { detail: state.time }));
       return nightBrightness;
     },
+    previewYardLook(previewPlan) { applyYardLook(yardGroup, previewPlan); applyWaterLook(yardGroup, previewPlan); render(); },
+    grassDensityBudget() { return yardGroup?.userData.grass?.limited ? { limited: true, tier } : null; },
     get stage() { return stageForPlan(plan); },
     get timeHour() {
       if (state.time === 'scrub') return state.previewHour;
@@ -1750,6 +1755,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         view.rebuildLevel(change.buildingId, change.levelId, nextPlan, hint, { keep: true });
       }
       plan = nextPlan; view.plan = nextPlan; syncStage(plan);
+      applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan); render();
       const nextEffectsKey = effectsKey(nextPlan);
       const effectsChanged = !!twin && nextEffectsKey !== twin.effectsKey;
       if (effectsChanged) {
@@ -1881,6 +1887,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       stopDispose();
       yardGroup = next.yardGroup;
       twin = next; plan = nextPlan; scene.add(twin.root);
+      applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
       generatedPorches = new Map(nextPlan.buildings.map(b => [b.id,porchGeometry(b)]));
       generatedColumns = new Map(nextPlan.buildings.map(b => [b.id,structuredClone(allPorches(b))]));
       pendingPostCover.clear();
@@ -2020,6 +2027,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         restoreSelection();
         group.userData.adoptParts?.();
         twin.groups.site.add(group); twin.yardGroup = group; yardGroup = group;
+        applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
         freezeViewerMatrices(twin, {editor});
         if (previous) {
           const keep = retained(); previous.removeFromParent();
@@ -2192,6 +2200,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
               modelYardJob ||= buildYard(bakePlan, kit, tier, { viewing: true, modelSource: true, modelTier: 'medium', skyCover: build.skyCover }).then(yard => {
                 if (physical !== build) { disposeObject(yard.group); return; }
                 const modelYard = yard.group;
+                applyYardLook(modelYard, bakePlan); applyWaterLook(modelYard, bakePlan);
                 build.root.updateMatrixWorld(true); yardGroup.updateWorldMatrix(true, true);
                 modelYard.matrixAutoUpdate = false;
                 modelYard.matrix.copy(build.root.matrixWorld).invert().multiply(yardGroup.matrixWorld);

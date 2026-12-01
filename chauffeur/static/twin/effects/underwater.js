@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {WATER_VERTEX, WATER_POSITION, WAVE_GLSL, FIELD_GLSL, waterReplace, keepWaterHook} from './water_surface.js';
+import {WATER_VERTEX, WATER_POSITION, WAVE_GLSL, FIELD_GLSL, waterReplace, keepWaterHook, attachWaterLookUniforms} from './water_surface.js';
 
 export const CHOP_CAUSTIC_CONTRAST_GAIN = .9;
 export const CHOP_CAUSTIC_SPEED_GAIN = .8;
@@ -11,6 +11,7 @@ export function underwaterMaterial(source, body, {tier = 'medium', simulation = 
   const uniforms = {waterTime:{value:0}, waterMotion:motion || {value:new THREE.Vector3()}, waterLevel:{value:body.height * .3048},
     waterTint:{value:tint?.isColor ? tint.clone() : new THREE.Color(tint)},
     waterSun:{value:3}, waterSunDirection:{value:new THREE.Vector3(.4, .8, .3).normalize()}};
+  attachWaterLookUniforms(uniforms);
   if (simulation) Object.assign(uniforms, simulation.uniforms);
   // Equal-height basins share a material and draw. Select their motion in the
   // shader so a flush spa can stay calm while the surrounding pool is running.
@@ -44,12 +45,13 @@ ${regionTests}return waterMotion;
     shader.fragmentShader = WATER_VERTEX + WAVE_GLSL + motionGlsl + (simulation ? FIELD_GLSL : '') + `
 uniform float waterLevel; uniform vec3 waterTint;
 uniform float waterSun; uniform vec3 waterSunDirection;
+uniform vec4 waterLookA;
 // The bright net a rippled surface focuses on the floor: a point is warped through
 // itself a few times and the folds become the light lines. Returns the change in
 // sunlight: bright lines over a floor that is barely dimmed between them, because
 // dark cells read as stains from above. depth is metres.
 float waterCaustic(vec2 p, float depth, vec3 motion) {
-  vec2 q = p * 1.35, i = q;
+  vec2 q = (p - waterLookWave.zw) * (1.35 / max(.2, waterLookA.z)), i = q;
   float c = 1.0, time = (waterTime + motion.z) * .55;
   for (int n = 0; n < ${iterations}; n++) {
     float t = time * (1.0 - 3.5 / float(n + 1));
@@ -104,6 +106,7 @@ if (waterDepth > 0.0 && waterSun > 0.0) {
   vec2 projected = waterPoint + vec2(waterSunDirection.x, -waterSunDirection.z) * waterDepth / (.3048 * max(.2, waterSunDirection.y));
   float focus = waterCaustic(projected, waterDepth, waterBodyMotion);
   ${simulation ? 'focus += clamp(-waterFieldShape(projected).z * .12, -.35, .65) * exp(-waterDepth * .55);' : ''}
+  focus *= max(0.0, waterLookA.w) * exp(-waterDepth * clamp(waterLookA.y, 0.0, 1.0) * 1.6);
   directLight.color *= 1.0 + focus * facing * sunMatch * min(1.0, waterSun / 3.0);
 }`));
     }
@@ -113,17 +116,21 @@ if (waterDepth > 0.0) {
   float cosRefracted = sqrt(max(.0, 1.0 - (1.0-ray.y*ray.y)/(1.33*1.33)));
   // Light goes down to the surface and back up along the refracted view ray.
   float path = waterDepth * (1.0 + 1.0 / max(.35, cosRefracted));
+  float clarityScale = waterLookA.x <= 1.0 ? max(.04, waterLookA.x) : pow(waterLookA.x, 1.6);
+  float opticalPath = path / clarityScale;
   // Stronger than clear water measures: a sunlit pale floor sits far above white
   // before tone mapping, and a physical rate would leave it white after.
-  vec3 attenuation = exp(-vec3(1.1,.28,.14) * path);
+  vec3 attenuation = exp(-vec3(1.1,.28,.14) * opticalPath);
   float lit = min(1.0, dot(outgoingLight, vec3(.3,.6,.1)) * 1.5);
-  float haze = 1.0 - exp(-.11 * path);
-  outgoingLight = outgoingLight * attenuation + waterTint * vec3(.3,.72,.9) * haze * lit;
+  float haze = 1.0 - exp(-.11 * opticalPath);
+  vec3 waterBody = outgoingLight * attenuation + waterTint * vec3(.3,.72,.9) * haze * lit;
+  float murk = 1.0 - exp(-clamp(waterLookA.y, 0.0, 1.0) * 1.35 * waterDepth);
+  outgoingLight = mix(waterBody, waterTint * lit * .85, murk);
 }
 #include <opaque_fragment>`);
   };
   material.onBeforeCompile = (shader, renderer) => compile(shader, renderer);
-  material.customProgramCacheKey = () => key + '|underwater-5:' + tier + (simulation ? '|water-field-1' : '') + (regions.length ? '|water-regions:' + regions.map(r => r.polygon.length).join(',') : '');
+  material.customProgramCacheKey = () => key + '|underwater-6:' + tier + (simulation ? '|water-field-1' : '') + (regions.length ? '|water-regions:' + regions.map(r => r.polygon.length).join(',') : '');
   Object.defineProperty(material.userData, 'waterUnlit', {value:{
     hook:(shader, renderer) => compile(shader, renderer, true), key:() => material.customProgramCacheKey() + '|matcap',
   }});

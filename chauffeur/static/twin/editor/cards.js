@@ -287,7 +287,9 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     if (kind === 'building') {
       foundationShelf(host, piece, { library, ownSlot, getPlan, getKit, canEdit, queue, op, report, preview });
       if (openHouseMaterials) host.append(button('House materials', () => openHouseMaterials(piece.id)));
-      else houseMaterialsShelf(host, piece, { library, ownSlot, getPlan, getKit, canEdit, op: operation => queue(() => canEdit() && op(operation)), report });
+      else houseMaterialsShelf(host, piece, { library, ownSlot, getPlan, getKit, canEdit, op: operation => queue(() => canEdit() && op(operation)), report,
+        previewYardLook: plan => view?.previewYardLook?.(plan), getTier: () => view?.tier,
+        grassDensityBudget: () => view?.grassDensityBudget?.() });
     }
     if (focusRoom && ['room', 'porch', 'level'].includes(kind)) {
       const focused = getSelection().room === piece.id;

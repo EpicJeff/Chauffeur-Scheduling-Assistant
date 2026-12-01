@@ -3,6 +3,7 @@ import { hostPoint } from '../twin_hosts.js';
 import { sitePieces } from '../objects.js';
 import { allPorches } from '../gutter_presence.js';
 import { postRef, commonPostSize } from '../porch_posts.js';
+import { normalizeLook, YARD_LOOK_FIELDS } from '../yard_look.js';
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
 const delta = (a, b) => a.map((v, i) => v - b[i]);
@@ -323,6 +324,21 @@ function followLocalPosts(before, after) {
 
 function applyOne(plan, operation, mutable = false) {
   const copy = () => mutable ? plan : structuredClone(plan);
+  if (operation.op === 'set_yard_look') {
+    if (Object.hasOwn(operation, 'replace') && typeof operation.replace !== 'boolean') return null;
+    const { part, values } = operation, specs = ['lawn', 'water'].includes(part) && YARD_LOOK_FIELDS[part];
+    if (!specs || !values || typeof values !== 'object' || Array.isArray(values)) return null;
+    const clean = normalizeLook(part, values);
+    // The server supplies plain refusal words. Do not preview an invalid member.
+    if (Object.entries(values).some(([key, value]) => !Object.hasOwn(specs, key) || value !== null && !Object.hasOwn(clean, key))) return null;
+    const preview = copy(), site = preview.site ||= {}, look = { ...site.look };
+    const current = operation.replace ? {} : { ...look[part] };
+    for (const [key, value] of Object.entries(values)) if (value === null) delete current[key];
+    Object.assign(current, clean);
+    if (Object.keys(current).length) look[part] = current; else delete look[part];
+    if (Object.keys(look).length) site.look = look; else delete site.look;
+    return { plan: preview, building: null, level: null, touched: null };
+  }
   if (['add_porch_post', 'update_porch_post', 'delete_porch_post'].includes(operation.op)) {
     const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
     const porch = building && allPorches(building).find(p => p.id === operation.porch);

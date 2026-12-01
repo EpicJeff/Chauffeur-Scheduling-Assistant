@@ -171,6 +171,21 @@ def demo_plan(gutters_on=True):
     return plan
 
 
+def seed_yard_look():
+    """Authored look values for the opt-in yard cards shot, only in isolated demo data."""
+    from services import twin_store, twin_yard_look
+
+    def place(before):
+        model = copy.deepcopy(before)
+        twin_yard_look.apply(model['site'], 'lawn', {'type': 'meadow', 'cut': .7, 'density': .8,
+            'seed': 42, 'tint': '#70934f', 'tint_amount': .2, 'variation': 1.6})
+        twin_yard_look.apply(model['site'], 'water', {'color': '#479ba8', 'clarity': .7,
+            'waves': .35, 'flow_dir': 120, 'flow_speed': .15})
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo yard look cards')
+
+
 def seed_pad_edge_focus():
     """Add an invented wall/stair pad to the capture worker's isolated model."""
     from services import twin_store
