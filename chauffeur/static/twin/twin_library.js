@@ -293,7 +293,8 @@ export function scaleStyledFadeAlpha(source, target) {
 export function copyMaterialParams(source, target) {
   for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'alphaMap',
     'roughness', 'metalness', 'aoMapIntensity', 'alphaTest', 'side']) target[key] = source[key];
-  target.color.copy(source.color); target.normalScale.copy(source.normalScale);
+  target.color.copy(source.color);
+  if (source.normalScale && target.normalScale) target.normalScale.copy(source.normalScale);
   if (target.userData.viewingOpaque !== undefined) {
     target.userData.viewingOpacity = source.opacity;
     target.userData.viewingDepthWrite = source.depthWrite;
@@ -929,19 +930,27 @@ export function cacheModelMaterials(root, key, cache) {
 }
 
 export function disposeObject(root, { keepMaterials = new Set() } = {}) {
-  const geometries = new Set(), materials = new Set(), textures = new Set();
-  root.traverse(o => {
+  const geometries = new Set(), materials = new Set(), textures = new Set(), keepTextures = new Set();
+  const keepMaps = material => {
+    for (const value of Object.values(material)) if (value?.isTexture) keepTextures.add(value);
+  };
+  keepMaterials.forEach(keepMaps);
+  const collect = o => {
+    // Shared model placements own their subtree's resource lifetime.
+    if (o.userData.disposeResources) { o.userData.disposeResources({keepMaterials}); return; }
     o.userData.disposed = true;
     if (o.isInstancedMesh) o.dispose();
     if (o.geometry) geometries.add(o.geometry);
     for (const m of o.material ? [].concat(o.material) : []) {
-      if (keepMaterials.has(m) || standalonePartMaterials.has(m)) continue;
+      if (keepMaterials.has(m) || standalonePartMaterials.has(m)) { keepMaps(m); continue; }
       materials.add(m);
       // An environment map belongs to the view (the sky, a reflection probe), never to the surface.
       for (const [key, value] of Object.entries(m)) if (value?.isTexture && key !== 'envMap') textures.add(value);
     }
-  });
+    for (const child of o.children) collect(child);
+  };
+  collect(root);
   geometries.forEach(g => g.dispose());
   materials.forEach(m => m.dispose());
-  textures.forEach(t => t.dispose());
+  textures.forEach(t => { if (!keepTextures.has(t)) t.dispose(); });
 }

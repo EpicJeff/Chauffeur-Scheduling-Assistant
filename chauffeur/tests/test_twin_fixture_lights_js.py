@@ -39,6 +39,12 @@ check('model_points_turn_on_wall_and_share_entity_output',()=>{
   assert.equal(down.shape,'spot');assert.equal(down.cone_deg,60);assert.equal(down.softness,.3);
   close(up.cd,up.output_lm_share/(4*Math.PI));close(plain.output_lm_share,503*.5*128/255);
 });
+check('model_fixture_authored_share_multiplies_light_point_share_including_zero',()=>{
+  const model=f('weighted','model',{model:'lamp',share:3,model_frame:{anchors:[
+    {id:'a',kind:'light',at:[0,0,0]}, {id:'b',kind:'light',at:[0,1,0]}]}});
+  assert.deepEqual(emitted([model,f('plain','point',{share:1})]).map(e=>e.output_fraction),[.375,.375,.25]);
+  assert.deepEqual(emitted([{...model,share:0},f('plain','point',{share:1})]).map(e=>e.output_fraction),[0,0,1]);
+});
 check('missing_model_frame_lights_from_lifted_mount_once',()=>{
   const plan={buildings:[{id:'b',base:2,foundation:{mode:'manual',offset_ft:0},levels:[{id:'L',elevation:3}]}],site:{}};
   const fixture=f('missing','model',{ref:'floor',building:'b',level:'L',model:'missing',model_frame:null,offset_ft:1.5});

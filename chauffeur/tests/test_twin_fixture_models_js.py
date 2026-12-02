@@ -10,6 +10,7 @@ const {buildFixtureModels,fixtureModelsKey}=await import(file('static/twin/fixtu
 const {copyPoint,lotToWorld}=await import(file('static/twin/model_anchors.js'));
 const {resolveFixture}=await import(file('static/twin/live/emitters.js'));
 const {buildTwin,mergeStatic}=await import(file('static/twin/twin_generator.js'));
+const {disposeObject,applyMaterialParams}=await import(file('static/twin/twin_library.js'));
 const FT=.3048;
 const frame={anchors:[{id:'mount',kind:'mount',at:[0,.2,-.1],dir:[0,0,-1]}],glow:['glass']};
 const fixture={id:'fixture:a',shape:'model',model:'sconce',at:[5,6,7],mount_normal:[1,0,0],rotation_deg:90,offset_ft:2,model_frame:frame};
@@ -48,11 +49,98 @@ await test('missing_frame_draws_default_mount_and_pending_load_is_awaited',async
  assert.ok(root.position.distanceTo(expected)<1e-8);assert.ok(root.quaternion.angleTo(new T.Quaternion())<1e-8);
 });
 await test('unlit_import_part_gets_an_emissive_material',async()=>{
- const source=model(),mesh=source.children[0];mesh.material=new T.MeshBasicMaterial({color:'#aabbcc'});
+ const source=model(),mesh=source.children[0];mesh.material=new T.MeshBasicMaterial({color:'#aabbcc',transparent:true,depthWrite:false,depthTest:false});
  const built=buildFixtureModels(plan(),{},'low',{load:async()=>source});await built.ready;
  const material=built.group.children[0].children[0].material;
  assert.ok(material.isMeshStandardMaterial);assert.equal(material.emissiveIntensity,0);
  assert.equal(material.userData.fixtureModelGlow,fixture.id);assert.equal(material.color.getHexString(),'aabbcc');
+ assert.equal(material.depthWrite,false);assert.equal(material.depthTest,false);
+});
+await test('copies_share_buffers_dark_materials_and_all_textures_until_last_release',async()=>{
+ const source=model(),texture=new T.Texture(),counts={geometry:0,texture:0,dark:0,glow:0};
+ for(const mesh of source.children){mesh.material.map=texture;mesh.geometry.addEventListener('dispose',()=>counts.geometry++);}
+ texture.addEventListener('dispose',()=>counts.texture++);
+ source.children[1].material.addEventListener('dispose',()=>counts.dark++);
+ const built=buildFixtureModels(plan([fixture,{...fixture,id:'fixture:b'}]),{},'low',{load:async()=>source});await built.ready;
+ const [a,b]=built.group.children;
+ for(let i=0;i<2;i++){
+  assert.equal(a.children[i].geometry,b.children[i].geometry);assert.equal(a.children[i].geometry,source.children[i].geometry);
+  assert.equal(a.children[i].material.map,texture);assert.equal(b.children[i].material.map,texture);
+ }
+ assert.equal(a.children[1].material,b.children[1].material);assert.equal(a.children[1].material,source.children[1].material);
+ assert.notEqual(a.children[0].material,b.children[0].material);
+ a.children[0].material.addEventListener('dispose',()=>counts.glow++);
+ assert.deepEqual(counts,{geometry:0,texture:0,dark:0,glow:0});
+ a.removeFromParent();disposeObject(a);
+ assert.deepEqual(counts,{geometry:0,texture:0,dark:0,glow:1});
+ assert.equal(b.children[1].material.map,texture);
+ disposeObject(built.group);
+ assert.deepEqual(counts,{geometry:2,texture:1,dark:1,glow:1});
+});
+await test('household_ready_and_refresh_follow_shared_backing_without_cloned_ownership',async()=>{
+ const source=model(),shared=source.children[0].material,originalLoad=T.TextureLoader.prototype.load;
+ source.children[1].material=shared;
+ let finishTexture;
+ T.TextureLoader.prototype.load=function(url,done){finishTexture=()=>done(new T.Texture({width:2,height:2}));return new T.Texture();};
+ try{
+  const ref={id:'test-fixture-household'},entry={revision:1,params:{},maps:{base_color:'materials/fixture-test/base.png'}};
+  applyMaterialParams(shared,entry,ref,'fixture','low');
+  const built=buildFixtureModels(plan([fixture,{...fixture,id:'fixture:b'}]),{},'low',{load:async()=>source});
+  for(let i=0;i<4;i++)await Promise.resolve();
+  const glows=built.group.children.map(o=>o.children[0].material);
+  const forbidden=['releaseMaterialParams','materialId','materialRevision','materialRef','materialKey','ready'];
+  for(const glow of glows){assert.equal(glow.map,null);for(const key of forbidden)assert.ok(!Object.hasOwn(glow.userData,key),key);}
+  finishTexture();await built.ready;
+  assert.ok(shared.map);for(const glow of glows)assert.equal(glow.map,shared.map);
+  let disposed=0;shared.addEventListener('dispose',()=>disposed++);shared.map.addEventListener('dispose',()=>disposed++);
+  // This is the view refresh loop: only backing materials may carry materialId.
+  for(const material of new Set([...built.entries.values()].flatMap(e=>[...e.materials])))if(material.userData.materialId)
+   applyMaterialParams(material,{revision:2,params:{tint:'#123456'},maps:entry.maps},ref,'fixture','low');
+  await shared.userData.ready;
+  for(const glow of glows){assert.equal(glow.map,shared.map);assert.equal(glow.color.getHexString(),'123456');
+   for(const key of forbidden)assert.ok(!Object.hasOwn(glow.userData,key),key);}
+  assert.equal(disposed,1,'only the backing revision releases its old texture');
+  const a=built.group.children[0],glow=a.children[0].material;
+  a.removeFromParent();disposeObject(a,{keepMaterials:new Set([shared])});
+  assert.equal(disposed,1,'removal cannot release the backing texture or material');
+  assert.ok(!shared._listeners?.materialparamschange?.length || shared._listeners.materialparamschange.length===1,'removed glow unsubscribes');
+  const color=glow.color.getHexString();shared.color.set('#abcdef');shared.dispatchEvent({type:'materialparamschange'});
+  assert.equal(glow.color.getHexString(),color,'disposed glow stays detached');
+  disposeObject(built.group,{keepMaterials:new Set([shared])});assert.equal(disposed,1);
+ }finally{T.TextureLoader.prototype.load=originalLoad;}
+});
+await test('late_redraw_clears_stale_material_keys',async()=>{
+ let late;const cache=new Map(),source=model();
+ const built=buildFixtureModels(plan(),{},'low',{materials:cache,load:async(a,k,onLate)=>{late=onLate;return source;}});await built.ready;
+ assert.ok(cache.has('fixture-model:'+fixture.id+':1'));
+ const smaller=model();smaller.remove(smaller.children[1]);late(smaller);
+ const cached=[...cache].filter(([key])=>key.startsWith('fixture-model:'+fixture.id+':'));
+ const entry=built.entries.get(fixture.id);
+ assert.equal(cached.length,entry.materials.size);assert.ok(cached.every(([,m])=>entry.materials.has(m)));
+});
+await test('glow_follows_late_ready_even_without_a_change_event',async()=>{
+ const source=model(),shared=source.children[0].material,texture=new T.Texture();let finish;
+ shared.userData.ready=new Promise(resolve=>finish=()=>{shared.map=texture;resolve();});
+ const built=buildFixtureModels(plan(),{},'low',{load:async()=>source});
+ for(let i=0;i<4;i++)await Promise.resolve();
+ const glow=built.group.children[0].children[0].material;
+ assert.equal(glow.map,null);finish();await built.ready;assert.equal(glow.map,texture);
+ disposeObject(built.group);
+});
+await test('rebuild_and_removal_keep_shared_asset_resources_and_cached_household_materials',async()=>{
+ const source=model(),shared=source.children[1].material,texture=new T.Texture();shared.map=texture;source.children[0].material.map=texture;
+ shared.userData.materialId='household-test';let releases=0;
+ shared.addEventListener('dispose',()=>releases++);texture.addEventListener('dispose',()=>releases++);
+ const cache=new Map([['household',shared]]),p=plan([fixture,{...fixture,id:'fixture:b'}]);let loads=0;
+ const load=async()=>{loads++;return source;};
+ const old=buildFixtureModels(p,{},'low',{materials:cache,load});await old.ready;
+ const changed=structuredClone(p);changed.light_fixtures['light.a'][0].at[0]++;
+ const next=buildFixtureModels(changed,{},'low',{previous:old,load});await next.ready;next.adopt();
+ assert.equal(loads,1);const [a,b]=[...next.entries.values()].map(e=>e.model);
+ assert.equal(a.children[1].material,b.children[1].material);assert.equal(a.children[1].geometry,b.children[1].geometry);
+ disposeObject(old.group,{keepMaterials:new Set([...next.entries.values()].flatMap(e=>[...e.materials]))});
+ assert.equal(releases,0);
+ disposeObject(next.group);assert.equal(releases,0,'scene cache still owns the Library material and texture');
 });
 await test('only_changed_fixture_rebuilds_and_no_model_keys_stay_empty',async()=>{
  const p=plan([fixture,{...fixture,id:'fixture:b'}]),load=async()=>model();

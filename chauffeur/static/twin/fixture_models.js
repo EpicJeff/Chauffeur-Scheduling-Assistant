@@ -1,6 +1,6 @@
 // Site-level lamp copies. Loaded models use metres; the site's parent uses feet.
 import * as THREE from 'three';
-import { loadModel, disposeObject, modelAssetKey, modelMaterialInputs, modelMaterialKit } from './twin_library.js';
+import { loadModel, disposeObject, copyMaterialParams, modelAssetKey, modelMaterialInputs, modelMaterialKit } from './twin_library.js';
 import { fixtureModelTransform } from './model_anchors.js';
 import { resolveFixture } from './live/emitters.js';
 import { FT } from './twin_light_math.js';
@@ -8,6 +8,8 @@ import { FT } from './twin_light_math.js';
 const fixturesOf = plan => Object.values(plan.light_fixtures || {}).flat()
   .filter(f => f.shape === 'model' && f.model);
 const placementKey = (fixture, plan) => JSON.stringify([fixture, resolveFixture(fixture, plan).at]);
+const assetInputs = (fixture, kit, tier, viewing) => JSON.stringify([fixture.model,
+  modelAssetKey(fixture.model, kit), modelMaterialInputs(fixture.model, {}, kit), tier, viewing]);
 
 // Independent from building/yard keys: an unmodelled plan changes neither.
 export function fixtureModelsKey(plan, kit = {}, tier, {viewing = false} = {}) {
@@ -15,42 +17,48 @@ export function fixtureModelsKey(plan, kit = {}, tier, {viewing = false} = {}) {
     modelAssetKey(f.model, kit), modelMaterialInputs(f.model, {}, kit), tier, viewing]));
 }
 
-// Copies own their buffers, materials and textures, like loadModel's copy frame.
-// A retained neighbour must survive disposal of a replaced fixture.
-function cloneModel(source, fixture) {
-  const root = source.clone(true), geometries = new Map(), materials = new Map(), textures = new Map();
+const materialIdentity = ['releaseMaterialParams', 'materialId', 'materialRevision', 'materialRef', 'materialKey', 'ready'];
+
+// The loaded copy owns the buffers and backing materials. Placements share all
+// of them; only live emissive state needs a material per fixture.
+function cloneModel(source, fixture, backing, owned) {
+  const root = source.clone(true), materials = new Map();
   const glow = new Set(fixture.model_frame?.glow || []);
   root.traverse(mesh => {
-    if (mesh.geometry) {
-      if (!geometries.has(mesh.geometry)) geometries.set(mesh.geometry, mesh.geometry.clone());
-      mesh.geometry = geometries.get(mesh.geometry);
-    }
     const copy = material => {
+      backing.add(material);
       const key = mesh.userData.partKey || material.userData.partKey;
       // The same overridden material may serve both a glowing and a dark part.
-      const tagged = glow.has(key), cacheKey = `${material.uuid}:${tagged}`;
-      if (!materials.has(cacheKey)) {
-        const out = tagged && !material.emissive ? new THREE.MeshStandardMaterial(Object.fromEntries(
-          ['name', 'color', 'map', 'normalMap', 'alphaMap', 'opacity', 'transparent', 'alphaTest', 'side', 'vertexColors']
+      if (!glow.has(key)) return material;
+      if (!materials.has(material)) {
+        const out = !material.emissive ? new THREE.MeshStandardMaterial(Object.fromEntries(
+          ['name', 'color', 'map', 'normalMap', 'alphaMap', 'opacity', 'transparent', 'alphaTest', 'side', 'vertexColors', 'depthWrite', 'depthTest']
             .filter(k => material[k] !== undefined).map(k => [k, material[k]]))) : material.clone();
         out.userData = {...material.userData};
         // Material.clone omits shader hooks used by Library surface looks.
         for (const hook of ['onBeforeCompile', 'customProgramCacheKey'])
           if (Object.hasOwn(material, hook)) out[hook] = material[hook];
-        for (const [name, texture] of Object.entries(out)) if (texture?.isTexture) {
-          if (!textures.has(texture)) textures.set(texture, texture.clone());
-          out[name] = textures.get(texture);
-        }
-        if (tagged) {
-          out.userData.fixtureModelGlow = fixture.id;
-          out.emissive ||= new THREE.Color(0);
-          out.emissiveIntensity = 0;
-          out.userData.castsShadow = false;
-        }
-        materials.set(cacheKey, out);
+        const stripIdentity = () => { for (const key of materialIdentity) delete out.userData[key]; };
+        stripIdentity();
+        out.userData.fixtureModelGlow = fixture.id;
+        out.emissive ||= new THREE.Color(0);
+        out.emissiveIntensity = 0;
+        out.userData.castsShadow = false;
+        let disposed = false;
+        const sync = () => {
+          if (disposed) return;
+          copyMaterialParams(material, out); stripIdentity();
+          out.roughness ??= 1; out.metalness ??= 0; out.aoMapIntensity ??= 1;
+        };
+        material.addEventListener('materialparamschange', sync);
+        out.addEventListener('dispose', () => {
+          disposed = true; material.removeEventListener('materialparamschange', sync);
+        });
+        material.userData.ready?.then(sync);
+        materials.set(material, out); owned.add(out);
       }
-      if (tagged) mesh.castShadow = false;
-      return materials.get(cacheKey);
+      mesh.castShadow = false;
+      return materials.get(material);
     };
     if (mesh.material) mesh.material = Array.isArray(mesh.material) ? mesh.material.map(copy) : copy(mesh.material);
   });
@@ -62,59 +70,97 @@ function cloneModel(source, fixture) {
 export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = false,
   load = loadModel, onFailure, materials = new Map(), modelTier = tier} = {}) {
   const group = new THREE.Group(); group.name = 'fixture-models'; group.scale.setScalar(1 / FT);
-  const entries = new Map(), loads = new Map(), late = new Map(), pendingModels = [];
+  const entries = new Map(), assets = new Map(), pendingModels = [];
   const modelKit = modelMaterialKit(kit, tier, materials, () => null);
-  const remember = entry => {
+  const remember = (entry, cache = entry.cache) => {
+    for (const key of cache.keys()) if (key.startsWith(`fixture-model:${entry.id}:`)) cache.delete(key);
     for (const [i, material] of [...entry.materials].entries())
-      materials.set(`fixture-model:${entry.id}:${i}`, material);
+      cache.set(`fixture-model:${entry.id}:${i}`, material);
   };
   for (const fixture of fixturesOf(plan)) {
     const key = fixtureModelsKey({ ...plan, light_fixtures: {fixture: [fixture]} }, kit, modelTier, {viewing});
     const old = previous?.entries.get(fixture.id);
-    if (old?.key === key && !old.failed && old.model && ![...old.materials].some(m => m.userData.assetFailed)) {
-      entries.set(fixture.id, old); remember(old); continue;
+    if (old?.key === key && !old.failed && !old.resource.failed && old.model && !old.model.userData.disposed
+      && ![...old.materials].some(m => m.userData.assetFailed)) {
+      entries.set(fixture.id, old); remember(old, materials);
+      assets.set(old.assetKey, old.resource); continue;
     }
-    const entry = {id: fixture.id, asset: fixture.model, key, model: null, materials: new Set(), failed: false, owner: group, cache: materials};
+    const assetKey = assetInputs(fixture, kit, modelTier, viewing);
+    let resource = assets.get(assetKey) || previous?.assets.get(assetKey);
+    if (!resource || resource.failed || resource.current?.disposed) {
+      resource = {subscribers: new Set(), current: null, failed: false};
+      const publish = source => {
+        if (!source) return;
+        const state = resource.current?.source === source ? resource.current : {source, refs: 0, disposed: false};
+        resource.current = state; resource.failed = false;
+        for (const draw of resource.subscribers) draw(state);
+        // Late arrival after all owners were removed still needs releasing.
+        if (!state.refs) { state.disposed = true; disposeObject(source, {keepMaterials: new Set(materials.values())}); }
+      };
+      resource.ready = Promise.resolve().then(() => load(fixture.model, modelKit, publish, {
+        tier: modelTier, editor: !viewing, onFailure: () => {
+          resource.failed = true;
+          for (const row of entries.values()) if (row.resource === resource) row.failed = true;
+          onFailure?.();
+        },
+      })).then(source => {
+        if (source) publish(source); else resource.failed = true;
+      });
+    }
+    assets.set(assetKey, resource);
+    const entry = {id: fixture.id, asset: fixture.model, assetKey, resource, key, model: null, materials: new Set(), failed: false, owner: group, cache: materials};
     const placement = placementKey(fixture, plan);
     entries.set(fixture.id, entry);
-    const draw = source => {
-      if (entry.owner.userData.disposed || !source) return;
-      const model = cloneModel(source, fixture);
+    const draw = state => {
+      if (entry.owner.userData.disposed) { resource.subscribers.delete(draw); return; }
+      if (state.disposed) return;
+      const backing = new Set(), owned = new Set();
+      const model = cloneModel(state.source, fixture, backing, owned);
       const transform = fixtureModelTransform(resolveFixture(fixture, plan), fixture.model_frame);
       model.position.copy(transform.position); model.quaternion.copy(transform.quaternion);
-      if (entry.model) { entry.model.removeFromParent(); disposeObject(entry.model); }
-      entry.model = model; entry.failed = false; entry.materials.clear();
-      model.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) entry.materials.add(m); });
-      for (const [i, material] of [...entry.materials].entries()) entry.cache.set(`fixture-model:${entry.id}:${i}`, material);
+      const replaced = entry.model;
+      entry.model = model; entry.failed = false; entry.materials = new Set([...backing, ...owned]);
+      remember(entry); state.refs++;
+      let disposed = false;
+      // disposeObject delegates this subtree to its shared-resource owner.
+      Object.defineProperty(model.userData, 'disposeResources', {value: ({keepMaterials}) => {
+        if (disposed) return;
+        disposed = true;
+        model.traverse(o => { o.userData.disposed = true; });
+        for (const material of owned) material.dispose(); // backing owns textures
+        if (entry.model === model) resource.subscribers.delete(draw);
+        if (--state.refs === 0) {
+          // Library materials also belong to the scene cache/building surfaces.
+          // The scene releases them separately after all model copies are gone.
+          const keep = new Set(keepMaterials);
+          for (const material of backing) if (material.userData.materialId || material.userData.materialKey || material.userData.bakeMaterialId)
+            keep.add(material);
+          state.disposed = true; disposeObject(state.source, {keepMaterials: keep});
+        }
+      }});
+      if (replaced) { replaced.removeFromParent(); disposeObject(replaced, {keepMaterials: new Set(entry.cache.values())}); }
       entry.owner.add(model);
     };
-    const asset = fixture.model;
-    if (!loads.has(asset)) {
-      late.set(asset, []);
-      loads.set(asset, load(asset, modelKit, source => {
-        for (const update of late.get(asset)) update(source);
-        if (source) disposeObject(source, {keepMaterials: new Set(materials.values())});
-      }, {tier: modelTier, editor: !viewing, onFailure: () => {
-        for (const row of entries.values()) if (row.asset === asset) row.failed = true;
-        onFailure?.();
-      }}));
-    }
-    late.get(asset).push(draw);
-    pendingModels.push(Promise.resolve(loads.get(asset)).then(source => {
-      if (!source) entry.failed = true;
-      draw(source);
+    resource.subscribers.add(draw);
+    if (resource.current && !resource.current.disposed) draw(resource.current);
+    pendingModels.push(resource.ready.then(() => {
+      if (!entry.model) entry.failed = true;
       // Like building copies, resolve newly discovered asset metadata without
       // certifying an authored placement that changed during the asset wait.
-      if (placementKey(fixture, plan) === placement)
+      if (placementKey(fixture, plan) === placement) {
         entry.key = fixtureModelsKey({...plan, light_fixtures: {fixture: [fixture]}}, kit, modelTier, {viewing});
+        // Model discovery can fill the manifest during this load. Subsequent
+        // placements must find the same resource under its discovered inputs.
+        entry.assetKey = assetInputs(fixture, kit, modelTier, viewing);
+        assets.set(entry.assetKey, resource);
+      }
     }));
   }
   const ready = Promise.all(pendingModels).then(async () => {
-    for (const source of await Promise.all(loads.values())) if (source) disposeObject(source, {keepMaterials: new Set(materials.values())});
-    for (const entry of entries.values()) remember(entry);
+    for (const entry of entries.values()) remember(entry, materials);
     await Promise.all([...materials.values()].map(m => m.userData.ready));
   });
-  return {group, entries, ready, adopt() {
+  return {group, entries, assets, ready, adopt() {
     for (const entry of entries.values()) {
       entry.owner = group; entry.cache = materials;
       if (entry.model) group.add(entry.model);

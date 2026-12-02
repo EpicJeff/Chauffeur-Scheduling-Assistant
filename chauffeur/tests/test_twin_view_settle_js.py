@@ -65,6 +65,17 @@ await test('model_fixture_move_replaces_only_its_copy_and_reuses_buildings',asyn
   assert.deepEqual(lastTwin.buildingsRebuilt,[]);
  }finally{v?.dispose();delete kit.manifest[asset];GLTFLoader.prototype.loadAsync=original;globalThis.fetch=fetchBefore;}
 });
+await test('applyLights_preserves_model_glow_named_fixture_on_clock_and_mode_changes',async()=>{
+ const v=await mount();try{
+  const glow=new T.MeshStandardMaterial({name:'fixture',emissiveIntensity:1.7});glow.userData.fixtureModelGlow='fixture:test';
+  const plain=new T.MeshStandardMaterial({name:'fixture',emissiveIntensity:1.7});
+  v.groups.site.add(new T.Mesh(new T.BoxGeometry(),glow),new T.Mesh(new T.BoxGeometry(),plain));
+  v.setLiveLamps(true);assert.equal(glow.emissiveIntensity,1.7);assert.equal(plain.emissiveIntensity,0);
+  v.setClock('2026-12-01T05:00:00Z');assert.equal(glow.emissiveIntensity,1.7);
+  glow.emissiveIntensity=0;v.setLiveLamps(false);v.setTime('night');
+  assert.equal(glow.emissiveIntensity,0);assert.equal(plain.emissiveIntensity,2);
+ }finally{v.dispose();}
+});
 await test('opening_model_change_rebuilds_only_its_building',async()=>{
  const v=await mount();try{
   const other=v.groups.levels['b:L1'],p=structuredClone(v.plan);

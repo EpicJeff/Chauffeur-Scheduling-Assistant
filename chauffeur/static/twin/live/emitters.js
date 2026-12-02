@@ -244,7 +244,7 @@ export function resolveEmitters(layout, states = {}, plan = {}, {firePits = true
       const placement = resolveFixture(f, plan);
       if (f.shape !== 'model') return [placement];
       return modelLightSources(placement, f.model_frame).map(source => ({
-        ...placement, ...source, model_fixture_id: f.id,
+        ...placement, ...source, share: weight(placement) * source.share, model_fixture_id: f.id,
         ...(source.shape === 'spot' ? {cone_deg: source.cone_deg ?? 90, softness: source.softness ?? .3} : {}),
       }));
     })]));

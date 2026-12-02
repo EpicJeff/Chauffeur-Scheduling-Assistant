@@ -2245,7 +2245,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // count never changes and the first tap on Lights recompiles nothing.
       l.visible = !editor || !!twin.groups.levels[l.userData.level]?.visible;
     });
-    twin.root.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) if (m.name === 'fixture') m.emissiveIntensity = !liveLamps && night ? 2 : 0; });
+    twin.root.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) if (m.name === 'fixture' && !m.userData.fixtureModelGlow) m.emissiveIntensity = !liveLamps && night ? 2 : 0; });
   }
   if (new URLSearchParams(location.search).get('test') === '1') Object.assign(view, {
     grassInfo() {
