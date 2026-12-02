@@ -92,7 +92,7 @@ Files: `services/study_aids.py`, `tests/test_study_generate.py` (new scenarios).
 
 - `_pending(unit_id)` keeps its meaning: material whose text has not been fully
   outlined (`digested_hash != text_hash`). The chunk cursor (`chunk_hash`,
-  `chunk_at`) walks long material 30,000 characters at a time.
+  `chunk_at`) walks long material 12,000 characters at a time.
 - One `study_outline` pool call per chunk batch. The payload holds
   `instruction`, `unit`, `course`, `existing_topics` (names) and `materials`
   (`[{id, title, text}]`, the same `_input_materials(whole=True)`). The reply
@@ -103,7 +103,7 @@ Files: `services/study_aids.py`, `tests/test_study_generate.py` (new scenarios).
   - topic names are 1 to 80 characters; points are 1 to 200 characters;
   - points pass `is_plan_question`, and plan points are dropped;
   - duplicates by normalised text (`_front`) within the unit are dropped;
-  - at most 40 points per call, and the unit holds at most 600 visible points;
+  - at most 80 points per call, and the unit holds at most 600 visible points;
   - a topic matching an existing name case-insensitively reuses that name.
 - **Changed material.** When a material's text hash changes, its points are
   re-outlined. A returned point whose normalised text matches an existing

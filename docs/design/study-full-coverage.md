@@ -1,6 +1,6 @@
 # Study aids cover everything; practice tests draw from a pool
 
-Status: DESIGN, awaiting owner approval (2026-12-02).
+Status: APPROVED 2026-12-02; shipped v2.499.1029.
 Short version for approval: `study-full-coverage-summary.md`.
 Builds on `canvas-study-aids.md`, `study-questions-test-the-subject.md` and
 `study-cards-rebuild.md`. Their locked rules still hold: aids belong to the
@@ -40,7 +40,7 @@ under 200 characters, for example "Chloroplasts turn light energy into
 chemical energy stored in glucose." It belongs to a topic (a short heading)
 and to the material item it came from.
 
-- **Outline step** (`study_outline` workflow): one call reads up to 30,000
+- **Outline step** (`study_outline` workflow): one call reads up to 12,000
   characters of material. Long items continue at the next chunk, as the daily
   digest cursor does today. Out comes `{topics: [{name, points: [text]}]}` for
   that chunk. The prompt passes the unit's existing topic names, so new points
@@ -54,7 +54,7 @@ and to the material item it came from.
 - Points from material past the taught line are listed too, in **Coming up**,
   as the sheet already does. Cards and questions on them are built but do not
   enter today's deck or a practice test until the line passes them.
-- **Bounds:** at most 40 points per 30,000-character chunk and 600 per unit.
+- **Bounds:** at most 80 points per 12,000-character chunk and 600 per unit.
   The sanitizer drops empty or overlong points and duplicates.
 
 ## Building against the list

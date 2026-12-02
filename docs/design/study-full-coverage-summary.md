@@ -3,7 +3,7 @@
 Full design: `study-full-coverage.md`.
 
 **Point list = coverage map.** The AI reads all of a unit's material in
-30,000-character chunks, so nothing is cut off. It lists every point the
+12,000-character chunks, so nothing is cut off. It lists every point the
 material covers: one fact or idea per point, grouped under topics. Changed
 material is outlined again, and a point whose wording matches keeps its id.
 Points from material past the taught line wait in Coming up.
