@@ -56,18 +56,23 @@ export function createModelWarmup(view, uniforms) {
       records.delete(r);
     }
   }
-  function record(source) {
-    const r = {source, variants:new Map(), active:null, linking:0, meshes:new Set()}; records.add(r); return r;
+  function record(source, copyIndex) {
+    const r = {source, copyIndex, variants:new Map(), active:null, linking:0, meshes:new Set()}; records.add(r); return r;
+  }
+  function sourceRecord(source, copyIndex) {
+    const entry = sources.get(source);
+    if (!entry.records.has(copyIndex)) entry.records.set(copyIndex, record(source, copyIndex));
+    return entry.records.get(copyIndex);
   }
   // Texture owners increment version when their asynchronous maps arrive. A
   // resolved ready promise alone is not a material change (notably late copies).
   function sourceEntry(source) {
     let entry = sources.get(source); if (entry) return entry;
-    entry = {record:record(source), bindings:new Set(), version:source.version}; sources.set(source, entry);
+    entry = {records:new Map(), bindings:new Set(), version:source.version}; sources.set(source, entry);
     entry.sync = () => {
       if (stopped || !entry.bindings.size) return;
-      entry.version = source.version; entry.record = record(source);
-      for (const b of entry.bindings) { b.records = b.originals.map(m => sources.get(m).record); waiting.add(b); }
+      entry.version = source.version; entry.records.clear();
+      for (const b of entry.bindings) { b.records = b.originals.map(m => sourceRecord(m, b.copyIndex)); waiting.add(b); }
       collect(); queue();
     };
     source.addEventListener('materialparamschange', entry.sync);
@@ -82,13 +87,14 @@ export function createModelWarmup(view, uniforms) {
     for (const r of previous) if (!recordOnMesh(r, b.mesh)) r.meshes.delete(b.mesh);
     for (const source of new Set(b.originals)) {
       const entry = sources.get(source); entry.bindings.delete(b);
+      if (![...entry.bindings].some(other => other.copyIndex === b.copyIndex)) entry.records.delete(b.copyIndex);
       if (!entry.bindings.size) { source.removeEventListener('materialparamschange', entry.sync); sources.delete(source); }
     }
     collect();
   }
-  function prepare(mesh) {
+  function prepare(mesh, copyIndex = null) {
     let b = bindings.get(mesh), material = currentMaterial(mesh);
-    if (b && (sameSlots(material, b.original) || ([].concat(material).length === b.originals.length &&
+    if (b && b.copyIndex === copyIndex && (sameSlots(material, b.original) || ([].concat(material).length === b.originals.length &&
         [].concat(material).every((m,i) => installedSlot(b, m, i))))) {
       if (!sameSlots(material, b.original)) b.installed = material;
       const signature = geometryKey(mesh);
@@ -96,17 +102,17 @@ export function createModelWarmup(view, uniforms) {
       return;
     }
     if (b) { remove(b); material = currentMaterial(mesh); }
-    b = {mesh, original:material, originals:[].concat(material), installed:null, installedRecords:[], signature:geometryKey(mesh)};
-    b.records = b.originals.map(m => sourceEntry(m).record);
+    b = {mesh, copyIndex, original:material, originals:[].concat(material), installed:null, installedRecords:[], signature:geometryKey(mesh)};
+    b.records = b.originals.map(m => { sourceEntry(m); return sourceRecord(m, copyIndex); });
     for (const m of b.originals) sources.get(m).bindings.add(b);
     bindings.set(mesh, b); waiting.add(b);
   }
   function retireRecord(r) {
     const entry = sources.get(r.source);
-    if (entry?.record === r) entry.record = record(r.source);
+    if (entry?.records.get(r.copyIndex) === r) entry.records.delete(r.copyIndex);
     for (const b of bindings.values()) {
       if (b.installedRecords.includes(r)) restore(b);
-      if (b.records.includes(r)) { b.records = b.originals.map(m => sources.get(m).record); waiting.add(b); }
+      if (b.records.includes(r)) { b.records = b.originals.map(m => sourceRecord(m, b.copyIndex)); waiting.add(b); }
     }
   }
   function clone(source, r) {
@@ -130,7 +136,7 @@ export function createModelWarmup(view, uniforms) {
     }
     if (view.prepareModelMaterial) view.prepareModelMaterial(source, material);
     else view.prepareViewingMaterial?.(source, material);
-    patchModelLighting(material, uniforms); return material;
+    patchModelLighting(material, {...uniforms, mvCopy:r.copyIndex}); return material;
   }
   function lightKey() {
     const lights = [];
@@ -281,8 +287,8 @@ export function createModelWarmup(view, uniforms) {
         // change can explicitly request another generation.
         for (const b of selected) waiting.delete(b);
         for (const r of touched) {
-          if (sources.get(r.source)?.record === r) sources.get(r.source).record = record(r.source);
-          for (const b of bindings.values()) if (b.records.includes(r)) b.records = b.originals.map(m => sources.get(m).record);
+          if (sources.get(r.source)?.records.get(r.copyIndex) === r) sources.get(r.source).records.delete(r.copyIndex);
+          for (const b of bindings.values()) if (b.records.includes(r)) b.records = b.originals.map(m => sourceRecord(m, b.copyIndex));
         }
       } finally {
         releaseLinks(round, touched);
@@ -323,8 +329,8 @@ export function createModelWarmup(view, uniforms) {
       if (enabled === value) return; enabled = value;
       if (!value) {
         cancel();
-        for (const [source,e] of sources) if (e.record.variants.size) e.record = record(source);
-        for (const b of bindings.values()) { restore(b); waiting.add(b); b.records = b.originals.map(m => sources.get(m).record); }
+        for (const e of sources.values()) e.records.clear();
+        for (const b of bindings.values()) { restore(b); waiting.add(b); b.records = b.originals.map(m => sourceRecord(m, b.copyIndex)); }
         collect();
       }
     },

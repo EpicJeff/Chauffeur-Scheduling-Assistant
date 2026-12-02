@@ -6,6 +6,13 @@ from twin_editor_dom import PRELUDE, run_node
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRELUDE + r"""
 const T=await import('three');
+// Expose the vendored renderer's real key builder without starting WebGL.
+registerHooks({load(url,ctx,next){
+ if(url!==three+'?program-key-test')return next(url,ctx);
+ const loaded=next(url,{...ctx,format:'module'});
+ return {...loaded,format:'module',source:loaded.source.toString()+'\nexport {WebGLPrograms};'};
+}});
+const {WebGLPrograms}=await import(three+'?program-key-test');
 const {buildFixtureModels,fixtureModelsKey}=await import(file('static/twin/fixture_models.js'));
 const {copyPoint,lotToWorld}=await import(file('static/twin/model_anchors.js'));
 const {resolveFixture}=await import(file('static/twin/live/emitters.js'));
@@ -21,6 +28,86 @@ const model=()=>{
   const mesh=new T.Mesh(new T.BoxGeometry(.2,.3,.1),material);mesh.userData.partKey=key;root.add(mesh);}
  return root;
 };
+await test('ten_lit_fixture_copies_share_programs_and_geometries',async()=>{
+ const {mountModelLighting}=await import(file('static/twin/bake/model_lighting.js'));
+ const {gridLayout}=await import(file('static/twin/bake/grid_layout.js'));
+ const {encodeGridChunk}=await import(file('static/twin/bake/grid_chunk.js'));
+ const {installStageHaze}=await import(file('static/twin/sky/stage_haze.js'));
+ const {installWeatherSurface}=await import(file('static/twin/sky/weather_surface.js'));
+ const renderer={getRenderTarget:()=>null,outputColorSpace:T.SRGBColorSpace,toneMapping:T.ACESFilmicToneMapping,
+  state:{buffers:{depth:{getReversed:()=>false}}},shadowMap:{enabled:true,type:T.PCFShadowMap},
+  domElement:{parentElement:new EventTarget()}};
+ const programs=new WebGLPrograms(renderer,{get:()=>null},{has:()=>false},{precision:'highp'}, {},{numPlanes:0,numIntersection:0});
+ const lights=Object.fromEntries(['sun','directional','point','spot','spotLightMap','rectArea','hemi',
+  'sunShadowMap','directionalShadowMap','pointShadowMap','spotShadowMap'].map(k=>[k,[]]));
+ Object.assign(lights,{numSpotLightShadowsWithMaps:0,numLightProbes:0});
+ const key=(mesh,scene)=>programs.getProgramCacheKey(programs.getParameters(mesh.material,lights,[],scene,mesh,[]));
+ async function measure(n,asyncCompile=true){
+  const source=model();source.children[0].material.map=new T.Texture();
+  source.children[0].material.onBeforeCompile=shader=>{shader.fragmentShader+='\n// Library fixture look';};
+  source.children[0].material.customProgramCacheKey=()=> 'fixture-library-look';
+  for(const mesh of source.children)mesh.geometry.userData.bakeExcluded=true;
+  const p=plan(Array.from({length:n},(_,i)=>({...fixture,id:'fixture:'+i,at:[i,0,3]})));
+  const built=buildFixtureModels(p,{},'high',{viewing:true,load:async()=>source});await built.ready;
+  const originalGlows=built.group.children.map(copy=>copy.children[0].material);
+  const scene=new T.Scene();scene.add(built.group);
+  const haze=installStageHaze(scene),weather=installWeatherSurface(scene);
+  const prepare=root=>{haze.prepare(root);weather.prepare(root);};prepare(scene);
+  const compiled=new Set();
+  if(asyncCompile)renderer.compileAsync=async root=>{prepare(root);root.traverse(mesh=>{if(mesh.isMesh)compiled.add(key(mesh,scene));});};
+  else delete renderer.compileAsync;
+  const layout=gridLayout(p),bytes=await encodeGridChunk({layoutHash:layout.hash,device:'light.a',emitters:1,
+   indices:Uint32Array.from({length:layout.count},(_,i)=>i),values:new Uint8Array(layout.count).fill(254)});
+  const view={scene,plan:p,renderer3:renderer,render(){}};
+  const bridge=mountModelLighting(view,{manifest:{key:'test',lights:{'light.a':{grid:'grid',gridLayout:layout.hash}}},
+   layout,fresh:['light.a'],tints:new Map(),lights:[{device:'light.a',absolute:true,at:[0,0,3],range:20}],
+   api:async()=>new Response(bytes)});
+  try{
+   await bridge.update(['light.a']);prepare(scene);
+   const meshes=[];scene.traverse(o=>{if(o.isMesh)meshes.push(o);});
+   const keys=new Set(meshes.map(mesh=>key(mesh,scene))),geometries=new Set(meshes.map(m=>m.geometry));
+   const glows=meshes.filter(m=>m.material.userData.fixtureModelGlow).map(m=>m.material);
+   const result={programs:keys.size,geometries:geometries.size,shared:built.group.children.every(copy=>
+    copy.children.every((mesh,i)=>mesh.geometry===source.children[i].geometry))};
+   console.log('  fixture metrics',n,asyncCompile?'async':'sync',JSON.stringify(result));
+   assert.equal(bridge.stats().bricks,n,'all parts of one fixture share one world-space brick');
+   const shaders=meshes.map(mesh=>{
+    const shader={uniforms:{},vertexShader:'#include <project_vertex>',fragmentShader:'#include <lights_fragment_end>'};
+    mesh.material.onBeforeCompile(shader,renderer);return shader;
+   });
+   for(let i=0;i<n;i++){
+    assert.equal(shaders[i*2].uniforms.mvCopy.value,i+1);
+    assert.equal(shaders[i*2+1].uniforms.mvCopy,shaders[i*2].uniforms.mvCopy);
+    assert.equal(shaders[i*2].vertexShader,shaders[0].vertexShader);
+    assert.equal(shaders[i*2].fragmentShader,shaders[0].fragmentShader);
+   }
+   assert.equal(new Set(glows).size,n,'live glow stays per fixture');
+   glows[0].emissive.set('#ff0000');glows[0].emissiveIntensity=3;
+   for(const glow of glows.slice(1)){assert.equal(glow.emissiveIntensity,0);assert.notEqual(glow.emissive.getHexString(),'ff0000');}
+   // The live controller keeps the original glow owners while warm clones draw.
+   originalGlows[0].emissiveIntensity=0;
+   assert.equal(glows[0].emissiveIntensity,0);
+   originalGlows[0].emissiveIntensity=2;
+   assert.equal(glows[0].emissiveIntensity,2);
+   for(let i=0;i<3;i++){bridge.rebuild();await bridge.warm();prepare(scene);}
+   assert.deepEqual(new Set(meshes.map(mesh=>key(mesh,scene))),keys,'rebuilds keep program identity');
+   source.children[1].material.color.set('#123456');
+   source.children[1].material.dispatchEvent({type:'materialparamschange'});await bridge.warm();prepare(scene);
+   for(const copy of built.group.children)assert.equal(copy.children[1].material.color.getHexString(),'123456');
+   assert.deepEqual(new Set(meshes.map(mesh=>key(mesh,scene))),keys,'shared finish refresh keeps program identity');
+   if(asyncCompile)assert.deepEqual(compiled,keys,'detached warm-ups use the same programs as the drawn copies');
+   bridge.stop();
+   for(const shader of shaders)assert.equal(shader.uniforms.mvCopy.value,0,'stop clears copy indices');
+   built.group.children.forEach((copy,i)=>assert.equal(copy.children[0].material,originalGlows[i],'stop restores the live owner'));
+   return result;
+  }finally{bridge.stop();weather.dispose();haze.dispose();disposeObject(built.group);}
+ }
+ for(const asyncCompile of [true,false]){
+  const one=await measure(1,asyncCompile),ten=await measure(10,asyncCompile);
+  assert.deepEqual(ten,one,'ten copies cost the programs and geometries of one copy');
+  assert.ok(ten.shared,'lit copies still use the source BufferGeometry');
+ }
+});
 await test('mount_lands_on_lifted_fixture_and_glow_is_owned_per_copy',async()=>{
  const source=model(),calls=[],p=plan([fixture,{...fixture,id:'fixture:b',at:[10,6,7]}]);
  source.children[0].material.onBeforeCompile=shader=>{shader.fragmentShader+='library-look';};

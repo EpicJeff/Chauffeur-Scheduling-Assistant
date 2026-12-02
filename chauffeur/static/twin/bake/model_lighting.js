@@ -62,6 +62,7 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
   const saved = cacheFor(view), cache = saved.chunks, colors = saved.colors, failures = saved.failures;
   const pending = new Map(), chunks = new Map(), rows = new Map(), installed = new Map();
   const geometries = new Set(), ownGeometry = saved.ownGeometry, materialCopies = new WeakMap(), ownMaterials = new WeakSet();
+  const copyIndices = new WeakMap(), fixtureBindings = new Map();
   let surfaceMaterials = new Set();
   const shared = { mvBricks: {value:null}, mvLamps: {value:null}, mvSize: {value:null} };
   // Real r187 renderers always expose compileAsync. CPU-only callers without a
@@ -119,7 +120,7 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
       let owner = mesh;
       for (let p = mesh; p; p = p.parent) {
         if (p.userData.ghost || p.userData.pendingImport) return;
-        if (p.isLOD || p.userData.pieceId) owner = p;
+        if (p.isLOD || p.userData.pieceId || p.userData.fixtureModel) owner = p;
       }
       const ranges = d.snapRanges || [{start:0, count:g.attributes.position.count, ...owner.userData}];
       for (const r of ranges) {
@@ -130,7 +131,14 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
         if (!copy) { copy = {box:new THREE.Box3(), ranges:[]}; byCopy.set(key, copy); }
         const end = Math.min(g.attributes.position.count, r.start + r.count);
         for (let i = r.start; i < end; i++) copy.box.expandByPoint(point.fromBufferAttribute(g.attributes.position, i).applyMatrix4(mesh.matrixWorld));
-        copy.ranges.push({mesh, start:r.start, end, separate:!d.snapRanges || !!d.modelLod});
+        // Fixtures retain shared asset geometry. One per-copy uniform selects
+        // the brick for every part/LOD; merged placements retain vertex indices.
+        let copyIndex = null;
+        if (owner.userData.fixtureModel) {
+          if (!copyIndices.has(owner)) copyIndices.set(owner, {value:0});
+          copyIndex = copyIndices.get(owner);
+        }
+        copy.ranges.push({mesh, start:r.start, end, copyIndex, separate:!d.snapRanges || !!d.modelLod});
       }
     });
     const result = [...byCopy.values()].filter(copy => !copy.box.isEmpty());
@@ -138,8 +146,32 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
     collections++; collectMs = performance.now() - start; pendingCollectMs += collectMs;
     return result;
   }
-  function patch(mesh) {
-    if (programs) { programs.prepare(mesh); return; }
+  function patch(mesh, copyIndex) {
+    if (programs) { programs.prepare(mesh, copyIndex); return; }
+    if (copyIndex) {
+      if (fixtureBindings.has(mesh)) return;
+      const original = mesh.material;
+      const bind = source => {
+        const material = source.clone();
+        material.onBeforeCompile = source.onBeforeCompile;
+        material.customProgramCacheKey = source.customProgramCacheKey;
+        if (source.emissive) {
+          material.emissive = source.emissive;
+          Object.defineProperty(material, 'emissiveIntensity', {configurable:true,
+            get:() => source.emissiveIntensity, set:value => { source.emissiveIntensity = value; }});
+        }
+        let disposed = false;
+        const sync = () => { if (!disposed) copyMaterialParams(source, material); };
+        source.addEventListener('materialparamschange', sync);
+        material.addEventListener('dispose', () => { disposed = true; source.removeEventListener('materialparamschange', sync); });
+        source.userData.ready?.then(sync);
+        patchModelLighting(material, {...shared, mvCopy:copyIndex});
+        return material;
+      };
+      const next = Array.isArray(original) ? original.map(bind) : bind(original);
+      fixtureBindings.set(mesh, {original, next}); mesh.material = next;
+      return;
+    }
     const bind = original => {
       // Model caches already isolate their materials. Keep their live emissive
       // owners and late texture updates intact; clone only a material that is
@@ -221,7 +253,14 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
   function collectCopies() {
     if (!copiesDirty) return;
     copies = collect(); copiesDirty = false; indicesInstalled = false;
-    programs?.retain(new Set(copies.flatMap(copy => copy.ranges.map(range => range.mesh))));
+    const meshes = new Set(copies.flatMap(copy => copy.ranges.map(range => range.mesh)));
+    programs?.retain(meshes);
+    for (const [mesh, binding] of fixtureBindings) if (!meshes.has(mesh)) releaseFixture(mesh, binding);
+  }
+  function releaseFixture(mesh, {original, next}) {
+    if (mesh.material === next) mesh.material = original;
+    for (const material of [].concat(next)) material.dispose();
+    fixtureBindings.delete(mesh);
   }
   function fillTerms(copy) {
     const terms = [];
@@ -276,12 +315,13 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
       folded += ready.chosen.folded; dropped += ready.chosen.dropped;
       if (ready.chosen.folded > 0 || ready.chosen.dropped > 0) foldedOrDropped++;
       for (const range of copy.ranges) {
-        if (!indicesInstalled) {
+        if (range.copyIndex) range.copyIndex.value = i + 1;
+        else if (!indicesInstalled) {
           const a = attribute(range.mesh, range.separate);
           range.geometry = range.mesh.geometry;
           a.array.fill(i + 1, range.start, range.end); a.needsUpdate = true;
         }
-        patch(range.mesh);
+        patch(range.mesh, range.copyIndex);
       }
     }
     indicesInstalled = true;
@@ -409,6 +449,8 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
     stop() {
       if (stopped) return;
       stopped = true; ++serial; halt.abort(); unsubscribe?.(); listeners.clear(); programs?.stop();
+      for (const copy of copies) for (const range of copy.ranges) if (range.copyIndex) range.copyIndex.value = 0;
+      for (const [mesh, binding] of fixtureBindings) releaseFixture(mesh, binding);
       host?.removeEventListener('twinrebuilt', rebuilt); host?.removeEventListener('twinyardrebuilt', rebuilt);
       clearIndices(); textures?.dispose(); chunks.clear(); geometries.clear();
       // Async clones have been restored/disposed. CPU-only patched originals
