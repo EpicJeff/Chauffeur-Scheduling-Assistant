@@ -539,16 +539,24 @@ async function studyRenderUnit(memberId, frame, bannerText) {
                 ${materials.length ? materials.map(m => {
                     const icon = m.source === 'scan' ? '📷 Worksheet' : '📄 Canvas';
                     const isScan = m.source === 'scan';
+                    const reason = (m.meta || {}).unread_reason;
+                    const reasonLabel = {'sign-in': 'needs sign-in', video: 'video', tool: 'Canvas tool', 'too large': 'too large'}[reason];
+                    const unreadLabel = reason ? `Can't read this${reasonLabel ? ' · ' + reasonLabel : ''}`
+                        : (m.type === 'File' ? "Can't read this file" : "Can't read this");
+                    let linkHost = '';
+                    if (m.type === 'Link') {
+                        try { linkHost = new URL((m.meta || {}).url).hostname; } catch (_) { /* missing URL */ }
+                    }
                     return `
                     <div class="rounded-lg bg-gray-800 p-3 flex flex-col gap-2" data-study-material-id="${mfEscape(m.id)}">
                         <div class="flex items-start justify-between gap-2">
                             <div class="min-w-0">
                                 <div class="text-xs font-semibold text-gray-400">${icon}</div>
-                                <div class="text-sm font-bold text-gray-100 leading-snug">${mfEscape(m.title)}</div>
+                                <div class="text-sm font-bold text-gray-100 leading-snug">${mfEscape(m.title)}${linkHost ? ` <span class="text-xs font-semibold text-gray-400">${mfEscape(linkHost)}</span>` : ''}</div>
                             </div>
                             <div class="flex flex-wrap gap-1 justify-end shrink-0">
                                 ${m.coming_up ? '<span class="text-xs font-bold px-1.5 py-0.5 rounded bg-gray-700 text-gray-300">Coming up</span>' : ''}
-                                ${m.readable === false ? '<span class="text-xs font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">Can\'t read this file</span>' : ''}
+                                ${m.readable === false ? `<span class="text-xs font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">${mfEscape(unreadLabel)}</span>` : ''}
                             </div>
                         </div>
                         <div class="flex flex-wrap gap-1.5">
