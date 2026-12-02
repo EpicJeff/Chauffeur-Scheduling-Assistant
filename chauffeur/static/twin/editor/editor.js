@@ -144,19 +144,25 @@ export async function boot() {
   lifecycle.signal.addEventListener('abort', disposeMaterialSlots, { once: true });
   const slotLibrary = { selected: () => library?.selected() || null,
     onSelect: fn => library?.onSelect(fn) || (() => {}), reveal: (...args) => library?.reveal(...args) };
+  function closeHouseMaterials() {
+    const host = el('house-materials');
+    host.hidden = true; dock.properties.clear(host);
+  }
   function openHouseMaterials(id) {
     const building = shownPlan()?.buildings?.find(b => b.id === id) || tools?.floor()?.building || shownPlan()?.buildings?.[0];
     if (!building) { steps.open('Your files'); return; }
     const host = el('house-materials');
-    // Reuse the shelf and preserve its inputs for the lifetime of an open dialog.
-    if (dialogs.current() !== 'house-materials' || materialBuilding !== building.id) {
+    // Reuse the shelf and preserve its inputs while the page is showing; a reopen
+    // rebuilds so undo or Argyle edits made meanwhile are never shown stale.
+    const showing = !host.hidden && host.parentElement?.classList.contains('properties-page') && !host.parentElement.hidden;
+    if (!showing || materialBuilding !== building.id) {
       disposeMaterialSlots(); host.replaceChildren(); materialBuilding = building.id;
       houseMaterialsShelf(host, building, { library: slotLibrary, ownSlot: row => materialSlots.push(row), getPlan: shownPlan, getKit: () => houseKit, canEdit,
         op: applyOp, report, previewYardLook: plan => view?.previewYardLook?.(plan),
         getTier: () => view?.tier, grassDensityBudget: () => view?.grassDensityBudget?.(), grassStats: () => view?.grassStats?.() });
     }
     for (const row of materialSlots) row.refresh?.();
-    dialogs.openDialog('house-materials', { title: 'House materials', dock: 'live', onClose: disposeMaterialSlots });
+    dock.properties.render(host, { crumbs: [building.name || building.id, 'House materials'], back: closeHouseMaterials });
   }
   let houseKit = {};
   for (const id of ['properties-house-materials', 'menu-house-materials']) listen(el(id), 'click', () => openHouseMaterials());
