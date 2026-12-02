@@ -42,7 +42,7 @@ console.log('ok glTF metres, bottom-centre, budget, kind suggestion, opening fit
 
 // Exercise the actual import loader including its URL authentication for a
 // nested glTF and relative buffer, rather than just calling the geometry helper.
-const {rememberImport,loadModel} = await import(file('static/twin/twin_library.js'));
+const {rememberImport,loadModel,forgetImport,disposeObject} = await import(file('static/twin/twin_library.js'));
 window.location={href:'http://house.test/ingress/house/editor'};window.chfBase='/ingress/';
 window.chfAuthUrl=url=>url+(url.includes('?')?'&':'?')+'member_token=test';
 const asset='import-'+ '1'.repeat(32), doc=structuredClone(documentGLTF);doc.buffers[0].uri='../mesh.bin';
@@ -66,6 +66,119 @@ assert.ok(fetched.some(u=>u.includes('/imports/'+relativeAsset+'/nested/model.gl
 window.location={href:'http://house.test/ingress/house/editor'};window.chfBase='/ingress/';
 console.log('ok a page-relative base loads an import');
 
+// Heavy stand-in loader branches (early metadata shortcut + cached-model fallback)
+// must present the same copy frame as the full model so lamp light points and drawn
+// bounds agree under size fix, fix turn, and rotated + mirrored placements.
+{
+  const makeGltf = (min, max) => {
+    const [x0, y0, z0] = min, [x1, y1, z1] = max;
+    const verts = new Float32Array([
+      x0, y0, z0, x1, y0, z0, x1, y0, z1,  x0, y0, z0, x1, y0, z1, x0, y0, z1,
+      x0, y1, z0, x1, y1, z1, x1, y1, z0,  x0, y1, z0, x0, y1, z1, x1, y1, z1,
+    ]);
+    return {
+      asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
+      materials: [{ pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1] } }],
+      buffers: [{ uri: 'data:application/octet-stream;base64,' + Buffer.from(verts.buffer).toString('base64'), byteLength: verts.byteLength }],
+      bufferViews: [{ buffer: 0, byteLength: verts.byteLength }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: 12, type: 'VEC3', min, max }],
+    };
+  };
+  const unitDoc = makeGltf([-0.5, 0, -0.5], [0.5, 1, 0.5]);
+  const asymDoc = makeGltf([-0.5, 0, -1], [0.5, 1, 1]);
+  const earlyId = 'import-' + 'a'.repeat(32);
+  const fallbackId = 'import-' + 'b'.repeat(32);
+  const asymTurnId = 'import-' + 'c'.repeat(32);
+  const asymTurnFallbackId = 'import-' + 'd'.repeat(32);
+  const asymPlainId = 'import-' + 'e'.repeat(32);
+  const lampAnchors = [{ id: 'bulb', kind: 'light', at: [0.25, 0.5, 0.1], dir: [0, -1, 0] }];
+  const lampFix = { height_m: 2, turn: 90 };
+  rememberImport({ id: earlyId, kind: 'furniture', model: 'lamp.gltf', files: { 'lamp.gltf': true }, triangles: 300001, size: [1, 1, 1], fix: lampFix, anchors: lampAnchors });
+  rememberImport({ id: fallbackId, kind: 'furniture', model: 'lamp.gltf', files: { 'lamp.gltf': true }, triangles: 300001, fix: lampFix, anchors: lampAnchors });
+  rememberImport({ id: asymTurnId, kind: 'furniture', model: 'asym.gltf', files: { 'asym.gltf': true }, triangles: 300001, size: [1, 1, 2], fix: lampFix });
+  rememberImport({ id: asymTurnFallbackId, kind: 'furniture', model: 'asym.gltf', files: { 'asym.gltf': true }, triangles: 300001, fix: lampFix });
+  rememberImport({ id: asymPlainId, kind: 'furniture', model: 'asym.gltf', files: { 'asym.gltf': true }, triangles: 300001, size: [1, 1, 2], fix: { height_m: 2, turn: 0 } });
+  const prevFetch = globalThis.fetch, modelFetches = [];
+  globalThis.fetch = async input => {
+    const url = typeof input === 'string' ? input : input.url;
+    if (url.startsWith('data:')) return new Response(Buffer.from(url.split(',')[1], 'base64'));
+    modelFetches.push(url);
+    const body = url.includes('asym.gltf') ? asymDoc : unitDoc;
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'model/gltf+json' } });
+  };
+  const nearV = (a, b, eps = 1e-6) => b.forEach((v, i) => assert.ok(Math.abs(a[i] - v) <= eps, `${a} != ${b}`));
+  const worldLightOf = root => {
+    let found = null;
+    root.traverse(o => {
+      if (o.isMesh && o.material?.userData?.objectLight && !found) found = objects.objectLightAt(o, o.material.userData.objectLight);
+    });
+    assert.ok(found, 'lamp has an objectLightAt position');
+    return found.toArray();
+  };
+  try {
+    // 1. Exact review probe: size [1,1,1], fix {height_m:2, turn:90}, anchor [0.25,0.5,0.1], rotation 0, units 1 -> [0.2, 1, -0.5]
+    const fullProbe = await loadModel(earlyId, {}, undefined, { tier: 'high' });
+    modelFetches.length = 0;
+    const earlyProbe = await loadModel(earlyId, {}, undefined, { tier: 'low' });
+    assert.equal(earlyProbe.userData.heavyStandIn, true);
+    assert.equal(modelFetches.length, 0, 'early stand-in skips model fetch');
+    const fallbackProbe = await loadModel(fallbackId, {}, undefined, { tier: 'low' });
+    assert.equal(fallbackProbe.userData.heavyStandIn, true);
+    for (const [label, m] of [['full', fullProbe], ['early', earlyProbe], ['fallback', fallbackProbe]]) {
+      objects.applyObject(m, { id: 'probe-' + label, object_kind: 'lamp', emissive: true, rotation: 0 }, { units: 1 });
+      m.updateMatrixWorld(true);
+      nearV(worldLightOf(m), [0.2, 1, -0.5], 1e-6);
+      disposeObject(m);
+    }
+
+    // 2. Rotated + mirrored + scaled placement inside a transformed host: both stand-in branches match full model.
+    const piece = { id: 'lamp-rm', object_kind: 'lamp', emissive: true, scale: 1.5, scale_axes: [1.2, 0.8, 0.9], mirror_x: true, mirror_y: false, rotation: 37, pitch: 12, roll: -8 };
+    const placeAndRead = m => {
+      const host = new THREE.Group();
+      host.scale.setScalar(.3048); host.position.set(3, 1, -4); host.rotation.y = Math.PI / 5;
+      objects.applyObject(m, piece, { id: 'b:lamp-rm' });
+      m.position.set(2, 0.5, -3);
+      host.add(m); host.updateMatrixWorld(true);
+      const pt = worldLightOf(m);
+      disposeObject(m);
+      return pt;
+    };
+    const fullPt = placeAndRead(await loadModel(earlyId, {}, undefined, { tier: 'high' }));
+    const earlyPt = placeAndRead(await loadModel(earlyId, {}, undefined, { tier: 'low' }));
+    const fallbackPt = placeAndRead(await loadModel(fallbackId, {}, undefined, { tier: 'low' }));
+    nearV(earlyPt, fullPt, 1e-6);
+    nearV(fallbackPt, fullPt, 1e-6);
+
+    // 3. Non-lamp asymmetric object: early & fallback stand-ins draw with the same bounds as the full model
+    // both before and after applyObject (with turn: 90 preserved and turn: 0 unchanged).
+    const boxMetrics = m => {
+      m.updateMatrixWorld(true);
+      const b = new THREE.Box3().setFromObject(m);
+      return [...b.min.toArray(), ...b.max.toArray()];
+    };
+    for (const [id, fbId] of [[asymTurnId, asymTurnFallbackId], [asymPlainId, null]]) {
+      const fullA = await loadModel(id, {}, undefined, { tier: 'high' });
+      const earlyA = await loadModel(id, {}, undefined, { tier: 'low' });
+      const fbA = fbId ? await loadModel(fbId, {}, undefined, { tier: 'low' }) : null;
+      nearV(boxMetrics(earlyA), boxMetrics(fullA), 1e-5);
+      if (fbA) nearV(boxMetrics(fbA), boxMetrics(fullA), 1e-5);
+      const nonLamp = { id: 'box', scale: 1.25, rotation: 30, mirror_x: true };
+      for (const m of [fullA, earlyA, ...(fbA ? [fbA] : [])]) {
+        objects.applyObject(m, nonLamp, { units: 1 });
+        m.position.set(4, 0, -2);
+      }
+      nearV(boxMetrics(earlyA), boxMetrics(fullA), 1e-5);
+      if (fbA) nearV(boxMetrics(fbA), boxMetrics(fullA), 1e-5);
+      for (const m of [fullA, earlyA, ...(fbA ? [fbA] : [])]) disposeObject(m);
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+    for (const id of [earlyId, fallbackId, asymTurnId, asymTurnFallbackId, asymPlainId]) forgetImport(id);
+  }
+  console.log('ok heavy stand-in branches match full model light point and drawn bounds under fix turn and mirrored placement');
+}
+
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
 const openingBuilding=flat.buildings.find(b=>b.openings.some(o=>o.wall && o.state!=='ghost'));
 const opening=openingBuilding.openings.find(o=>o.wall && o.state!=='ghost');
@@ -75,7 +188,7 @@ const rendered=built.pieces.get(`${openingBuilding.id}:${opening.id}`);
 assert.ok(rendered?.length,'modelled opening remains a selectable piece');
 assert.ok(rendered.some(o=>!o.userData.pendingImport),'the real opening builder replaced its placeholder');
 assert.deepEqual([opening.width,opening.head,opening.sill],dimensionsBefore);
-const {disposeObject}=await import(file('static/twin/twin_library.js'));disposeObject(built.root);delete opening.model;
+disposeObject(built.root);delete opening.model;
 console.log('ok actual asynchronous opening builder replaces its placeholder and retains the opening cut dimensions');
 
 // Real canvas rays reach both object handles. The editor's existing history

@@ -600,6 +600,19 @@ export async function importedModels(refresh = false) {
   }).catch(error => { importRead = null; throw error; });
   return importRead;
 }
+// Present a heavy stand-in in the same copy frame as a loaded model: identity
+// root for placement transforms, fix scale/turn applied once on the child.
+function fixedStandIn(size, fix, kind) {
+  const inner = heavyStandIn(size, kind);
+  inner.scale.setScalar(fixScale(fix, size));
+  inner.rotation.y = fixTurnRadians(fix);
+  const root = new THREE.Group();
+  root.userData.heavyStandIn = true;
+  root.userData.modelSize = [...size];
+  root.add(inner);
+  return root;
+}
+
 export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure } = {}) {
   // Optional models may arrive late or use a tier-specific stand-in/LOD.
   // They remain visible and cast shadows, but cannot own shared lightmap UVs.
@@ -653,9 +666,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     return null;
   }
   if (!source && !editor && !lodName && isImport && tier === 'low' && fullTriangles > 300000 && asset?.size) {
-    const standIn = heavyStandIn(asset.size, kind || asset.kind);
-    standIn.scale.setScalar(fixScale(asset.fix, asset.size)); standIn.rotation.y = fixTurnRadians(asset.fix);
-    return renderOnly(standIn);
+    return renderOnly(fixedStandIn(asset.size, asset.fix, kind || asset.kind));
   }
   const name = lodName || (!source && full?.name) || asset?.model || Object.keys(asset?.files || {}).find(n => /\.(gltf|glb|dae|kmz)$/i.test(n));
   if (!name) return null;
@@ -786,7 +797,10 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     return model;
   }, model => {
     if (!source && !editor && !lodName && isImport && tier === 'low' && fullTriangles > 300000) {
-      return renderOnly(heavyStandIn(new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).toArray(), kind || asset.kind));
+      const size = model.userData.modelSize;
+      return renderOnly(size
+        ? fixedStandIn(size, asset?.fix, kind || asset.kind)
+        : heavyStandIn(new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).toArray(), kind || asset.kind));
     }
     const copy = source ? model : shared ? model.clone(true) : copyModel(model);
     copy.userData.modelTier = tier;

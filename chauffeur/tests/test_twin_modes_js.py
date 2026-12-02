@@ -119,6 +119,74 @@ check('lamp_object_light_anchors_match_bake_and_fallback_unchanged',async()=>{
   nearV(liveB.at,bakedB.at,1e-9);
  }finally{t.cleanup();}
 });
+check('lamp_heavy_stand_in_branches_match_full_model_in_live_and_bake',async()=>{
+ const {rememberImport,loadModel,forgetImport,disposeObject}=await import(file('static/twin/twin_library.js'));
+ const t=await rig({devices:[]});
+ const prevFetch=globalThis.fetch, prevLocation=window.location, prevProgress=globalThis.ProgressEvent;
+ const earlyId='import-'+'7'.repeat(32), fallbackId='import-'+'6'.repeat(32);
+ try{
+  t.live.stop();
+  const FT=.3048;
+  const nearV=(a,b,eps=1e-6)=>b.forEach((v,i)=>assert.ok(Math.abs(a[i]-v)<=eps,`${a} != ${b}`));
+  const verts=new Float32Array([-.5,0,-.5,.5,0,-.5,.5,0,.5, -.5,0,-.5,.5,0,.5,-.5,0,.5, -.5,1,-.5,.5,1,.5,.5,1,-.5, -.5,1,-.5,-.5,1,.5,.5,1,.5]);
+  const unitDoc={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],
+   meshes:[{primitives:[{attributes:{POSITION:0},material:0}]}],
+   materials:[{pbrMetallicRoughness:{baseColorFactor:[1,1,1,1]}}],
+   buffers:[{uri:'data:application/octet-stream;base64,'+Buffer.from(verts.buffer).toString('base64'),byteLength:verts.byteLength}],
+   bufferViews:[{buffer:0,byteLength:verts.byteLength}],
+   accessors:[{bufferView:0,componentType:5126,count:12,type:'VEC3',min:[-.5,0,-.5],max:[.5,1,.5]}]};
+  const fix={height_m:2,turn:90}, anchors=[{id:'bulb',kind:'light',at:[.25,.5,.1],dir:[0,-1,0]}];
+  window.location={href:'http://house.test/house/twin'};
+  globalThis.ProgressEvent ||= class { constructor(type,values){ this.type=type; Object.assign(this,values); } };
+  globalThis.fetch=async input=>{
+   const url=typeof input==='string'?input:input.url;
+   if(url.startsWith('data:')) return new Response(Buffer.from(url.split(',')[1],'base64'));
+   return new Response(JSON.stringify(unitDoc),{status:200,headers:{'content-type':'model/gltf+json'}});
+  };
+  rememberImport({id:earlyId,kind:'furniture',model:'lamp.gltf',files:{'lamp.gltf':true},triangles:300001,size:[1,1,1],fix,anchors});
+  rememberImport({id:fallbackId,kind:'furniture',model:'lamp.gltf',files:{'lamp.gltf':true},triangles:300001,fix,anchors});
+  const piece={id:'lamp-heavy',object_kind:'lamp',emissive:true,emissive_color:'#ffd89a',
+   scale:1.4,scale_axes:[1.1,.85,.9],mirror_x:true,mirror_y:false,rotation:37,pitch:8,roll:-6};
+  const buildingRoot=new THREE.Group();
+  buildingRoot.scale.setScalar(FT); buildingRoot.position.set(3*FT,1.5*FT,-4*FT); buildingRoot.rotation.y=Math.PI/6;
+  const full=await loadModel(earlyId,{},undefined,{tier:'high'});
+  const early=await loadModel(earlyId,{},undefined,{tier:'low'});
+  const fallback=await loadModel(fallbackId,{},undefined,{tier:'low'});
+  assert.equal(early.userData.heavyStandIn,true);
+  assert.equal(fallback.userData.heavyStandIn,true);
+  for(const [id,m] of [['b:full',full],['b:early',early],['b:fallback',fallback]]){
+   applyObject(m,piece,{id}); m.position.set(5,2,-6); buildingRoot.add(m);
+  }
+  // Also check merged yard path for both stand-in branches.
+  const yardGroup=new THREE.Group(); yardGroup.scale.setScalar(FT);
+  const fullY=await loadModel(earlyId,{},undefined,{tier:'high'});
+  const earlyY=await loadModel(earlyId,{},undefined,{tier:'low'});
+  const fallbackY=await loadModel(fallbackId,{},undefined,{tier:'low'});
+  for(const [id,m] of [['site:full',fullY],['site:early',earlyY],['site:fallback',fallbackY]]){
+   applyObject(m,piece,{id}); m.position.set(-4,1,-8); yardGroup.add(m);
+  }
+  t.view.scene.add(buildingRoot); t.view.scene.add(yardGroup);
+  mergeStatic(yardGroup);
+  t.view.scene.updateMatrixWorld(true);
+  t.live=await liveModule.mountLive(t.view,{api:t.api});
+  const baked=objectLightsOf(t.view.scene,t.live.layout()).lights;
+  const liveLights=t.live.lights();
+  const at=(list,id)=>list.find(l=>l.device==='object:'+id)?.at;
+  for(const prefix of ['b','site']){
+   const ref=at(baked,`${prefix}:full`);
+   assert.ok(ref,`${prefix}:full exists`);
+   for(const kind of ['full','early','fallback']){
+    nearV(at(baked,`${prefix}:${kind}`),ref,1e-6);
+    nearV(at(liveLights,`${prefix}:${kind}`),ref,1e-6);
+   }
+  }
+  for(const m of [full,early,fallback,fullY,earlyY,fallbackY]) disposeObject(m);
+ }finally{
+  globalThis.fetch=prevFetch; window.location=prevLocation; globalThis.ProgressEvent=prevProgress;
+  forgetImport(earlyId); forgetImport(fallbackId);
+  t.cleanup();
+ }
+});
 check('every combination independently controls lights, climate, ribbons, legends and cones',async()=>{
  const t=await rig({devices});try{
   t.live.stop();t.view.tier='medium';const lighting=[];t.view.setLiveLamps=on=>lighting.push(on);

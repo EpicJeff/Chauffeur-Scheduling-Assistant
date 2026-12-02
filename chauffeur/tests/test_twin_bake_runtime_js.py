@@ -277,6 +277,59 @@ await check('lamp_object_light_anchors_transform_centroid_and_keep_no_anchor_fal
   const noAnchor=lights.find(l=>l.device==='object:b:lamp-plain');
   nearV(noAnchor.at,expectedPlain,1e-6);
 });
+await check('lamp_heavy_stand_in_branches_match_full_model_light_point', async () => {
+  const {rememberImport,loadModel,forgetImport,disposeObject}=await import(file('static/twin/twin_library.js'));
+  const nearV=(a,b,eps=1e-6)=>b.forEach((v,i)=>assert.ok(Math.abs(a[i]-v)<=eps,`${a} != ${b}`));
+  const prevFetch=globalThis.fetch, prevLocation=window.location, prevProgress=globalThis.ProgressEvent;
+  const earlyId='import-'+'9'.repeat(32), fallbackId='import-'+'8'.repeat(32);
+  const verts=new Float32Array([-.5,0,-.5,.5,0,-.5,.5,0,.5, -.5,0,-.5,.5,0,.5,-.5,0,.5, -.5,1,-.5,.5,1,.5,.5,1,-.5, -.5,1,-.5,-.5,1,.5,.5,1,.5]);
+  const unitDoc={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],
+    meshes:[{primitives:[{attributes:{POSITION:0},material:0}]}],
+    materials:[{pbrMetallicRoughness:{baseColorFactor:[1,1,1,1]}}],
+    buffers:[{uri:'data:application/octet-stream;base64,'+Buffer.from(verts.buffer).toString('base64'),byteLength:verts.byteLength}],
+    bufferViews:[{buffer:0,byteLength:verts.byteLength}],
+    accessors:[{bufferView:0,componentType:5126,count:12,type:'VEC3',min:[-.5,0,-.5],max:[.5,1,.5]}]};
+  const fix={height_m:2,turn:90}, anchors=[{id:'bulb',kind:'light',at:[.25,.5,.1],dir:[0,-1,0]}];
+  window.location={href:'http://house.test/house/twin'};
+  globalThis.ProgressEvent ||= class { constructor(type,values){ this.type=type; Object.assign(this,values); } };
+  let fetches=0;
+  globalThis.fetch=async input=>{
+    const url=typeof input==='string'?input:input.url;
+    if(url.startsWith('data:')) return new Response(Buffer.from(url.split(',')[1],'base64'));
+    fetches++;
+    return new Response(JSON.stringify(unitDoc),{status:200,headers:{'content-type':'model/gltf+json'}});
+  };
+  rememberImport({id:earlyId,kind:'furniture',model:'lamp.gltf',files:{'lamp.gltf':true},triangles:300001,size:[1,1,1],fix,anchors});
+  rememberImport({id:fallbackId,kind:'furniture',model:'lamp.gltf',files:{'lamp.gltf':true},triangles:300001,fix,anchors});
+  const piece={id:'lamp-heavy',object_kind:'lamp',emissive:true,scale:1.4,scale_axes:[1.1,.85,.9],mirror_x:true,mirror_y:false,rotation:37,pitch:8,roll:-6};
+  try {
+    const full=await loadModel(earlyId,{},undefined,{tier:'high'});
+    fetches=0;
+    const early=await loadModel(earlyId,{},undefined,{tier:'low'});
+    assert.equal(early.userData.heavyStandIn,true);
+    assert.equal(fetches,0,'early stand-in does not fetch the glTF');
+    const fallback=await loadModel(fallbackId,{},undefined,{tier:'low'});
+    assert.equal(fallback.userData.heavyStandIn,true);
+    const root=new THREE.Group(), host=new THREE.Group();
+    host.scale.setScalar(FT); host.position.set(2*FT,0,-5*FT); host.rotation.y=Math.PI/4;
+    root.add(host);
+    for (const [id,model] of [['b:full',full],['b:early',early],['b:fallback',fallback]]) {
+      applyObject(model,piece,{id});
+      model.position.set(6,1,-7);
+      host.add(model);
+    }
+    root.updateMatrixWorld(true);
+    const {lights}=objectLightsOf(root,{markers:[]});
+    const atOf=id=>lights.find(l=>l.device==='object:'+id)?.at;
+    assert.ok(atOf('b:full')&&atOf('b:early')&&atOf('b:fallback'));
+    nearV(atOf('b:early'),atOf('b:full'),1e-6);
+    nearV(atOf('b:fallback'),atOf('b:full'),1e-6);
+    for (const m of [full,early,fallback]) disposeObject(m);
+  } finally {
+    globalThis.fetch=prevFetch; window.location=prevLocation; globalThis.ProgressEvent=prevProgress;
+    forgetImport(earlyId); forgetImport(fallbackId);
+  }
+});
 await check('auto_placed_light_does_not_change_legacy_bake', async () => {
   const atlas=buildAtlas(await house(),job.plan,job.layout),original=liveLayout([k1,k2,h1,c1]);
   const withAuto=structuredClone(original);

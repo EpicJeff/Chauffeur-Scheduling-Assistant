@@ -211,7 +211,7 @@ export function objectLightCentroid(model, record = model?.userData?.modelRecord
   const frame = size && size !== record.size ? { ...record, size } : record;
   const sum = new THREE.Vector3();
   for (const a of lights) {
-    const point = model?.userData?.heavyStandIn ? new THREE.Vector3(...a.at) : copyPoint(frame, a.at);
+    const point = copyPoint(frame, a.at);
     sum.add(new THREE.Vector3(point.x, point.y, point.z));
   }
   return sum.multiplyScalar(1 / lights.length).toArray();
