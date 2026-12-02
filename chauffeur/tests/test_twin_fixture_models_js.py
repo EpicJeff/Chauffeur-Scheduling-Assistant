@@ -182,6 +182,30 @@ await test('buildTwin_waits_and_adds_fixture_models_to_site',async()=>{
   const retained=[];next.groups.site.traverse(o=>{if(o.userData.fixtureModel)retained.push(o);});assert.equal(retained[0],drawn[0]);
  }finally{GLTFLoader.prototype.loadAsync=original;globalThis.fetch=fetchBefore;}
 });
+await test('late_load_after_dispose_releases_new_library_material',async()=>{
+ const cache=new Map(),existing=new T.MeshStandardMaterial();
+ existing.userData.materialId='shared-brass';cache.set('shared',existing);
+ let existingDisposed=0,freshDisposed=0,finishLoad,fresh;
+ existing.addEventListener('dispose',()=>existingDisposed++);
+ const kit={materials:{},manifest:{late_mat:{kind:'material',color:'#ccbbaa'}}};
+ const load=(_asset,modelKit)=>new Promise(resolve=>{finishLoad=()=>{
+  fresh=modelKit.modelMaterial('late_mat');
+  fresh.addEventListener('dispose',()=>freshDisposed++);
+  const root=new T.Group();
+  root.add(new T.Mesh(new T.BoxGeometry(.2,.2,.2),fresh));
+  root.add(new T.Mesh(new T.BoxGeometry(.2,.2,.2),existing));
+  resolve(root);
+ };});
+ const built=buildFixtureModels(plan(),kit,'low',{materials:cache,load});
+ await Promise.resolve();
+ disposeObject(built.group,{keepMaterials:new Set([existing])});
+ assert.equal(built.group.userData.disposed,true);
+ finishLoad();
+ await built.ready;
+ assert.equal(freshDisposed,1,'late Library material created after dispose is released');
+ assert.equal(existingDisposed,0,'pre-existing shared material stays alive');
+ assert.equal([...cache.values()].includes(fresh),false,'late material removed from disposed cache');
+});
 finish();
 """
 

@@ -694,7 +694,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   function pointerDown(event) {
     if (event.button !== 0) return false;
     const picked = !mode && hits(event.clientX, event.clientY)[0];
-    if (!mode && !picked || mode && !canEdit()) return false;
+    if (!mode && !picked || mode && (!canEdit() || mode.pending)) return false;
     if (mode?.kind === 'shape' && !shapeTool.down(event)) return false;
     press = { pointer: event.pointerId, x: event.clientX, y: event.clientY, enabled: view.controls.enabled, picked };
     // Passive browsing observes the click without capturing navigation. The
@@ -767,10 +767,17 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       if (mode === active) cancel(); return;
     }
     if (active.kind === 'add_model') {
+      if (active.pending) return;
+      active.pending = true;
       const f = { shape: 'model', model: active.model, ref, at: [hit.at[0], hit.at[1], hit.at[2] - base],
         mount_normal: hit.normal, rotation_deg: 0,
         ...(ref === 'floor' ? { building: hit.building, level: hit.level } : {}) };
-      await op({ op: 'add_light_fixture', entity_id: active.entity_id, fixture: f });
+      try {
+        await op({ op: 'add_light_fixture', entity_id: active.entity_id, fixture: f });
+      } catch (error) {
+        active.pending = false;
+        throw error;
+      }
       if (mode === active) cancel(); return;
     }
     const f = { shape: active.shape, ref, at: [hit.at[0], hit.at[1], hit.at[2] - base],

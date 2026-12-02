@@ -427,6 +427,90 @@ await test('duplicate_model_fixture_strips_model_frame_and_no_light_points_hint'
  }
 });
 
+await test('single_model_placement_while_save_is_pending',async()=>{
+ const {createFixtureEditor}=await modules(),s=setup();
+ const prevManifest=window.twinManifest,prevChoice=window.promptChoice,prevFetch=globalThis.fetch;
+ window.twinManifest={builtin_sconce:{kind:'lamp',name:'Wall Sconce'}};
+ globalThis.fetch=async()=>new Response('[]',{status:200});
+ window.promptChoice=async()=>'builtin_sconce';
+ try{
+  let resolveOp;
+  const op=o=>{s.sent.push(o);return new Promise(r=>{resolveOp=r;});};
+  const editor=createFixtureEditor({...s,op,signal:s.signal.signal,report:e=>s.errors.push(e)});
+  await editor.addLampModel('light.a');
+  assert.equal(editor.active(),true);
+  assert.equal(editor.pointerDown(evt(20,20)),true);
+  const first=editor.pointerUp(evt(20,20));
+  assert.equal(s.sent.length,1);
+  assert.equal(s.sent[0].op,'add_light_fixture');
+  assert.equal(s.sent[0].fixture.shape,'model');
+  // Second click before the first save resolves must not send another add_light_fixture.
+  editor.pointerDown(evt(30,30));
+  const second=editor.pointerUp(evt(30,30));
+  assert.equal(s.sent.length,1,'only one add_light_fixture sent while save is pending');
+  assert.equal(second,false);
+  assert.equal(s.view.controls.enabled,true);
+  resolveOp();
+  await first;
+  assert.equal(editor.active(),false,'mode ended after save resolved');
+  assert.equal(s.sent.length,1);
+  assert.deepEqual(s.errors,[]);
+  s.signal.abort();
+ }finally{
+  window.twinManifest=prevManifest;window.promptChoice=prevChoice;globalThis.fetch=prevFetch;
+ }
+});
+
+await test('single_model_placement_failed_save_restores_mode_for_retry',async()=>{
+ const {createFixtureEditor}=await modules(),s=setup();
+ const prevManifest=window.twinManifest,prevChoice=window.promptChoice,prevFetch=globalThis.fetch;
+ window.twinManifest={builtin_sconce:{kind:'lamp',name:'Wall Sconce'}};
+ globalThis.fetch=async()=>new Response('[]',{status:200});
+ window.promptChoice=async()=>'builtin_sconce';
+ try{
+  let pending;
+  const op=o=>{s.sent.push(o);return new Promise((resolve,reject)=>{pending={resolve,reject};});};
+  const editor=createFixtureEditor({...s,op,signal:s.signal.signal,report:e=>s.errors.push(e)});
+  await editor.addLampModel('light.a');
+  assert.equal(editor.pointerDown(evt(20,20)),true);
+  const first=editor.pointerUp(evt(20,20));
+  assert.equal(s.sent.length,1);
+  // While failing save is still pending, extra clicks do nothing.
+  editor.pointerDown(evt(25,25));
+  const second=editor.pointerUp(evt(25,25));
+  assert.equal(s.sent.length,1);
+  assert.equal(second,false);
+  pending.reject(new Error('save failed'));
+  await first;
+  assert.equal(s.errors.length,1);
+  assert.match(s.errors[0].message,/save failed/);
+  assert.equal(editor.active(),true,'failed save restores lamp placement mode for retry');
+  // Retry click now succeeds and ends placement mode.
+  assert.equal(editor.pointerDown(evt(35,35)),true);
+  const retry=editor.pointerUp(evt(35,35));
+  assert.equal(s.sent.length,2);
+  assert.equal(s.sent[1].op,'add_light_fixture');
+  assert.equal(s.sent[1].fixture.model,'builtin_sconce');
+  assert.deepEqual(s.sent[1].fixture.at,[35,35,0]);
+  pending.resolve();
+  await retry;
+  assert.equal(editor.active(),false,'successful retry ends placement mode');
+  // Cancelling while a failing save is in flight must not resurrect placement mode.
+  await editor.addLampModel('light.a');
+  assert.equal(editor.pointerDown(evt(40,40)),true);
+  const cancelled=editor.pointerUp(evt(40,40));
+  editor.cancel();
+  assert.equal(editor.active(),false);
+  pending.reject(new Error('cancelled save failed'));
+  await cancelled;
+  assert.equal(editor.active(),false);
+  assert.equal(s.errors.length,2);
+  s.signal.abort();
+ }finally{
+  window.twinManifest=prevManifest;window.promptChoice=prevChoice;globalThis.fetch=prevFetch;
+ }
+});
+
 finish();
 """
 

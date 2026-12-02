@@ -89,15 +89,32 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
     let resource = assets.get(assetKey) || previous?.assets.get(assetKey);
     if (!resource || resource.failed || resource.current?.disposed) {
       resource = {subscribers: new Set(), current: null, failed: false};
+      const lateMaterials = new Set();
+      const loadKit = { ...modelKit, modelMaterial: id => {
+        const before = group.userData.disposed ? new Set(materials.values()) : null;
+        const material = modelKit.modelMaterial(id);
+        if (before && material && !before.has(material)) lateMaterials.add(material);
+        return material;
+      } };
       const publish = source => {
         if (!source) return;
         const state = resource.current?.source === source ? resource.current : {source, refs: 0, disposed: false};
         resource.current = state; resource.failed = false;
         for (const draw of resource.subscribers) draw(state);
         // Late arrival after all owners were removed still needs releasing.
-        if (!state.refs) { state.disposed = true; disposeObject(source, {keepMaterials: new Set(materials.values())}); }
+        if (!state.refs) {
+          const keep = new Set(materials.values());
+          for (const material of lateMaterials) {
+            keep.delete(material);
+            for (const [k, v] of materials) if (v === material) materials.delete(k);
+          }
+          lateMaterials.clear();
+          state.disposed = true; disposeObject(source, {keepMaterials: keep});
+        } else {
+          lateMaterials.clear();
+        }
       };
-      resource.ready = Promise.resolve().then(() => load(fixture.model, modelKit, publish, {
+      resource.ready = Promise.resolve().then(() => load(fixture.model, loadKit, publish, {
         tier: modelTier, editor: !viewing, onFailure: () => {
           resource.failed = true;
           for (const row of entries.values()) if (row.resource === resource) row.failed = true;
