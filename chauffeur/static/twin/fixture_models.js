@@ -31,7 +31,7 @@ export function setFixtureWeatherOpen(root, exposure) {
     const bind = source => {
       if (source.userData.fixtureWeatherOpen === state.uniform) return source;
       // Glow finishes already belong to this copy and retain their live owner.
-      if (source.userData.fixtureModelGlow === root.userData.fixtureModel) {
+      if (root.userData.fixtureModel && source.userData.fixtureModelGlow === root.userData.fixtureModel) {
         source.userData.fixtureWeatherOpen = state.uniform; return source;
       }
       if (state.materials.has(source)) return state.materials.get(source);
@@ -201,7 +201,7 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
           o.userData.disposed = true;
           if (o.geometry && !sourceGeometries.has(o.geometry)) geometries.add(o.geometry);
           for (const material of [].concat(o.material || []))
-            if (!sourceMaterials.has(material)) materials.add(material);
+            if (!sourceMaterials.has(material) && !keepMaterials?.has(material)) materials.add(material);
         });
         geometries.forEach(g => g.dispose());
         materials.forEach(m => m.dispose()); // backing owns textures
@@ -216,7 +216,10 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
           state.disposed = true; disposeObject(state.source, {keepMaterials: keep});
         }
       }});
+      // A late redraw keeps the copy's sampled cover until the next weather pass.
+      const exposure = replaced?.userData.fixtureWeatherOpen?.value;
       if (replaced) { replaced.removeFromParent(); disposeObject(replaced, {keepMaterials: new Set(entry.cache.values())}); }
+      if (exposure !== undefined) setFixtureWeatherOpen(model, exposure);
       entry.owner.add(model);
     };
     resource.subscribers.add(draw);

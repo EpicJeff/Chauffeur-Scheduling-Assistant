@@ -564,7 +564,8 @@ function patchLit(mode,instanceExposure=false) {
   return shader=>{
     // Never declare twice, whatever wraps this material (owner console 2026-11-19).
     if(shader.vertexShader.includes('attribute float weatherOpen;'))return;
-    shader.vertexShader='attribute float weatherOpen;\nuniform float weatherCopyOpen;\n'+shader.vertexShader.replace('#include <worldpos_vertex>',
+    // Only vertex-exposure receivers can be fixture copies; instanced grass keeps its source.
+    shader.vertexShader='attribute float weatherOpen;\n'+(instanceExposure?'':'uniform float weatherCopyOpen;\n')+shader.vertexShader.replace('#include <worldpos_vertex>',
       '#include <worldpos_vertex>\nvWeatherOpen='+(instanceExposure?'instanceColor.r':'weatherCopyOpen>=0.0?weatherCopyOpen:weatherOpen')+';');
     shader.fragmentShader='#define WEATHER_SURFACE_ACTIVE\n'+
       (mode==='water'?'#define WEATHER_SURFACE_WATER\n':mode==='submerged'?'#define WEATHER_SURFACE_SUBMERGED\n':mode==='roof'?'#define WEATHER_SURFACE_ROOF\n':mode==='lawn'?'#define WEATHER_SURFACE_LAWN\n':'')+shader.fragmentShader;
@@ -576,8 +577,8 @@ function patchLit(mode,instanceExposure=false) {
 // vapour has no solid receiving face, so it only carries the shared binding.
 function patchEffect(shader) {
   if(shader.vertexShader.includes('attribute float weatherOpen;'))return;
-  shader.vertexShader='attribute float weatherOpen;\nuniform float weatherCopyOpen;\nvarying float vWeatherOpen;\nvarying vec3 vWeatherWorld;\n'+shader.vertexShader.replace(/void main\s*\(\s*\)\s*\{/,
-    'void main() { vWeatherOpen=weatherCopyOpen>=0.0?weatherCopyOpen:weatherOpen; vWeatherWorld=(modelMatrix*vec4(position,1.0)).xyz;');
+  shader.vertexShader='attribute float weatherOpen;\nvarying float vWeatherOpen;\nvarying vec3 vWeatherWorld;\n'+shader.vertexShader.replace(/void main\s*\(\s*\)\s*\{/,
+    'void main() { vWeatherOpen=weatherOpen; vWeatherWorld=(modelMatrix*vec4(position,1.0)).xyz;');
   shader.fragmentShader='#define WEATHER_SURFACE_WATER\nvarying float vWeatherOpen;\nvarying vec3 vWeatherWorld;\n'+WEATHER_GLSL+shader.fragmentShader;
   if(!shader.fragmentShader.includes('varying vec3 vNormal;'))return;
   shader.fragmentShader=shader.fragmentShader.replaceAll('normalize(vNormal)',
