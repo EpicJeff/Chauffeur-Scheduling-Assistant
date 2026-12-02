@@ -29,6 +29,7 @@ import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cu
 import { ceilingPatches } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildEffects, effectsKey } from './effects/index.js';
+import { buildFixtureModels } from './fixture_models.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
@@ -63,8 +64,8 @@ export function mergeStatic(group, { perPiece = false } = {}) {
   group.traverse(o => {
     // Independently faded viewing domains must never merge into their parent.
     for (let p = o.parent; p && p !== group; p = p.parent)
-      if (p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof) return;
-    if (!o.isMesh || o.userData.part === 'ceiling' || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
+      if (p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel) return;
+    if (!o.isMesh || o.userData.fixtureModel || o.userData.part === 'ceiling' || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
         !o.geometry?.attributes.position || Object.keys(o.geometry.morphAttributes || {}).length) return;
     let g;
     try {
@@ -448,6 +449,8 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   const effects = buildEffects(plan, {tier, editor: !opts.viewing});
   if (effects) root.add(effects.group);
   const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan) };
+  next.fixtureModels = buildFixtureModels(plan, kit, tier, {...opts, previous: previous?.fixtureModels, materials: next.materials});
+  groups.site.add(next.fixtureModels.group);
   for (const name of registries) next[name] = new BuildingRegistry();
   if (!opts.bakeSource) { _gutterPlacementStats.lastPlacementMs = 0; _gutterPlacementStats.lastGeometryMs = 0; }
   const placement = opts.gutters ?? resolveGutterPlacement(plan, opts.timing);
@@ -498,11 +501,12 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   next.adoptBuildings = () => {
     if (adopted) return;
     for (const id of reused) { const entry = next.buildings.get(id); copy(entry, previous); attach(entry); }
+    next.fixtureModels.adopt();
     writeWeatherOpen(root, next.skyCover);
     adopted = true;
     previous = null; // Do not retain a chain of disposed twins across edits.
   };
-  next.ready = Promise.all([...next.buildings.values()].map(e => e.model.ready)).then(() => {
+  next.ready = Promise.all([next.fixtureModels.ready, ...[...next.buildings.values()].map(e => e.model.ready)]).then(() => {
     if (!adopted) for (const entry of next.buildings.values()) copy(entry, reused.includes(entry.id) ? previous : entry.model);
     // Import discovery may fill in model metadata during the asset wait. Never
     // certify a changed manifest/plan as the input that generated these buffers.

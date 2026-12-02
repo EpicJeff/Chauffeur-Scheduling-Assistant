@@ -18,6 +18,34 @@ const typed = scene => {
   scene.traverse(o=>{if(o.isPointLight)rows.point.push(o);if(o.isSpotLight)rows.spot.push(o);if(o.isRectAreaLight)rows.area.push(o);});return rows;
 };
 const candidates = rows => emitted(rows).map(e=>({device:e.fixture_id,emitter:e,at:e.at||e.path[0],position:new THREE.Vector3(...e.position),distance:e.range*FT,intensity:e.brightness,rgb:e.rgb}));
+check('plain_fixtures_match_pre_model_resolver_byte_for_byte',()=>{
+  assert.equal(JSON.stringify(emitted([{"id": "fixture:point", "shape": "point", "ref": "absolute", "at": [2, 2, 3]}, {"id": "fixture:spot", "shape": "spot", "ref": "absolute", "at": [2, 2, 3], "aim": [1, 1, 0]}, {"id": "fixture:area", "shape": "area", "ref": "absolute", "at": [2, 2, 3], "size_ft": [2, 1]}, {"id": "fixture:line", "shape": "line", "ref": "absolute", "at": [2, 2, 3], "path": [[1, 1, 3], [4, 1, 3]]}])), JSON.stringify([{"id": "fixture:point", "shape": "point", "ref": "absolute", "at": [2, 2, 3], "fixture_id": "fixture:point", "entity_id": "light.test", "device_id": "light.test", "legacy": false, "output_lm": 503, "output_fraction": 0.14285714285714285, "output_lm_share": 36.06946778711484, "cd": 2.870317046506607, "rgb": [255, 80, 20], "brightness": 0.5019607843137255, "on": true, "position": [0.6096, 0.9144000000000001, -0.6096], "range": 18}, {"id": "fixture:spot", "shape": "spot", "ref": "absolute", "at": [2, 2, 3], "aim": [1, 1, 0], "cone_deg": 90, "softness": 0.3, "fixture_id": "fixture:spot", "entity_id": "light.test", "device_id": "light.test", "legacy": false, "output_lm": 503, "output_fraction": 0.14285714285714285, "output_lm_share": 36.06946778711484, "cd": 19.59975077698709, "rgb": [255, 80, 20], "brightness": 0.5019607843137255, "on": true, "position": [0.6096, 0.9144000000000001, -0.6096], "range": 18}, {"id": "fixture:area", "shape": "area", "ref": "absolute", "at": [2, 2, 3], "size_ft": [2, 1], "facing": "down", "normal": [0, 0, -1], "fixture_id": "fixture:area", "entity_id": "light.test", "device_id": "light.test", "legacy": false, "output_lm": 503, "output_fraction": 0.2857142857142857, "output_lm_share": 72.13893557422968, "luminance": 123.58334222460782, "rgb": [255, 80, 20], "brightness": 0.5019607843137255, "on": true, "position": [0.6096, 0.9144000000000001, -0.6096], "range": 18}, {"id": "fixture:line", "shape": "line", "ref": "absolute", "at": [2, 2, 2.8333333333333335], "path": [[1, 1, 2.8333333333333335], [4, 1, 2.8333333333333335]], "facing": "down", "normal": [0, 0, -1], "width_in": 0.5, "fixture_id": "fixture:line", "entity_id": "light.test", "device_id": "light.test", "legacy": false, "output_lm": 503, "output_fraction": 0.42857142857142855, "output_lm_share": 108.20840336134452, "luminance": 2966.0002133905878, "rgb": [255, 80, 20], "brightness": 0.5019607843137255, "on": true, "position": [0.6096, 0.8636, -0.6096], "range": 18}]));
+});
+check('model_points_turn_on_wall_and_share_entity_output',()=>{
+  const frame={anchors:[
+    {id:'mount',kind:'mount',at:[0,.2,-.1],dir:[0,0,-1]},
+    {id:'up',kind:'light',at:[0,.3,.05],dir:[0,1,0],share:1},
+    {id:'down',kind:'light',at:[0,.1,.05],dir:[0,-1,0],share:3,cone_deg:60}]};
+  const input=f('model','model',{model:'sconce',mount_normal:[1,0,0],rotation_deg:90,model_frame:frame});
+  const before=JSON.stringify(input),rows=emitted([input,f('plain','point')]);
+  assert.equal(rows.length,3);assert.equal(JSON.stringify(input),before);
+  const [up,down,plain]=rows;
+  rows.forEach(e=>{assert.equal(e.entity_id,'light.test');assert.equal(e.device_id,'light.test');});
+  assert.deepEqual(rows.map(e=>e.output_fraction),[.125,.375,.5]);
+  assert.equal(up.model_fixture_id,input.id);assert.equal(down.model_fixture_id,input.id);
+  const nearV=(a,b)=>b.forEach((v,i)=>close(a[i],v));
+  nearV(up.at,[2+.15/FT,2-.1/FT,3]);nearV(down.at,[2+.15/FT,2+.1/FT,3]);
+  nearV(down.aim,[down.at[0],down.at[1]+10,down.at[2]]);
+  assert.equal(down.shape,'spot');assert.equal(down.cone_deg,60);assert.equal(down.softness,.3);
+  close(up.cd,up.output_lm_share/(4*Math.PI));close(plain.output_lm_share,503*.5*128/255);
+});
+check('missing_model_frame_lights_from_lifted_mount_once',()=>{
+  const plan={buildings:[{id:'b',base:2,foundation:{mode:'manual',offset_ft:0},levels:[{id:'L',elevation:3}]}],site:{}};
+  const fixture=f('missing','model',{ref:'floor',building:'b',level:'L',model:'missing',model_frame:null,offset_ft:1.5});
+  const [row]=resolveEmitters(fixtures([fixture]),reading,plan);
+  assert.equal(row.shape,'point');assert.deepEqual(row.at,[2,2,9.5]);assert.equal(row.output_fraction,1);
+  assert.equal(row.model_fixture_id,fixture.id);assert.equal(row.fixture_id,fixture.id+'#mount');
+});
 check('quota_respected_per_type_and_tier',()=>{
   for(const [tier,quota] of Object.entries({low:[4,1,2,0],medium:[8,2,4,1],high:[12,4,8,1],max:[16,6,12,1]})){
     const scene=new THREE.Scene(),rig=R.createRealLights({scene,tier});rig.show(true);

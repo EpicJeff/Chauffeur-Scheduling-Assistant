@@ -132,9 +132,9 @@ export function mountModes(view, live) {
     const position = new THREE.Vector3(...emitter.position);
     const marker = emitter.legacy ? emitter.marker : {...emitter, at: [position.x / FT, -position.z / FT, position.y / FT]};
     const glow = !emitter.fire_pit && ['line', 'area'].includes(emitter.shape) ? createFixtureGlow(view.scene, emitter, gain) : null;
-    const bulb = glow?.mesh || new THREE.Mesh(bulbGeometry, new THREE.MeshBasicMaterial({ color: '#fff1c9', toneMapped: false }));
-    if (!glow) { bulb.position.copy(position); bulb.userData.bulb = marker.device_id; view.scene.add(bulb); }
-    bulb.visible = false;
+    const bulb = glow?.mesh || (emitter.model_fixture_id ? null : new THREE.Mesh(bulbGeometry, new THREE.MeshBasicMaterial({ color: '#fff1c9', toneMapped: false })));
+    if (bulb && !glow) { bulb.position.copy(position); bulb.userData.bulb = marker.device_id; view.scene.add(bulb); }
+    if (bulb) bulb.visible = false;
     lamps.push({ marker, emitter, key: emitter.legacy ? marker.device_id : emitter.fixture_id,
       bulb, glow, position, distance: emitter.range * FT, intensity: 0, rgb: lightColor(), real: false });
   }
@@ -142,6 +142,7 @@ export function mountModes(view, live) {
   // Material instances survive batching and are changed in place on pushes.
   view.scene.updateMatrixWorld(true);
   const objectLamps = new Map();
+  const fixtureMaterials = new Map();
   const flames = [];
   const garageDoors = [];
   view.scene.traverse(mesh => {
@@ -151,6 +152,11 @@ export function mountModes(view, live) {
     }
     if (mesh.userData.fireFlame) flames.push(mesh);
     for (const material of mesh.material ? [].concat(mesh.material) : []) {
+      const fixture = material.userData?.fixtureModelGlow;
+      if (fixture) {
+        if (!fixtureMaterials.has(fixture)) fixtureMaterials.set(fixture, new Set());
+        fixtureMaterials.get(fixture).add(material);
+      }
       const object = material.userData?.objectLight;
       if (!object) continue;
       if (!objectLamps.has(object.id)) objectLamps.set(object.id, { object, materials: new Set(), box: new THREE.Box3(), firePosition: null });
@@ -158,6 +164,8 @@ export function mountModes(view, live) {
       if (object.fireLightAt) row.firePosition = mesh.parent.localToWorld(new THREE.Vector3(...object.fireLightAt));
     }
   });
+  for (const lamp of lamps) if (lamp.emitter?.model_fixture_id)
+    lamp.objectMaterials = [...(fixtureMaterials.get(lamp.emitter.model_fixture_id) || [])];
   for (const { object, materials, box, firePosition } of objectLamps.values()) {
     const derived = object.fire && lamps.find(lamp => lamp.emitter?.fire_pit && lamp.emitter.device_id === 'object:' + object.id);
     if (derived) {derived.objectMaterials = [...materials];continue;}
@@ -175,7 +183,7 @@ export function mountModes(view, live) {
         existing.objectSource = object; existing.position.copy(position); existing.distance = 18 * FT;
         existing.marker = { device_id: 'object:' + object.id, entity_id: object.entity, at };
         existing.key = existing.marker.device_id; existing.emitter = null;
-        existing.bulb.position.copy(position);
+        existing.bulb?.position.copy(position);
       }
       continue;
     }
@@ -238,7 +246,7 @@ export function mountModes(view, live) {
       const ready = compile ? compile() : view.renderer3.compileAsync(view.scene, view.camera).catch(() => {});
       if (ready) pending.push(ready);
     };
-    const extras = [...flames, ...lamps.map(lamp => lamp.bulb), ...floors.map(floor => floor.group),
+    const extras = [...flames, ...lamps.map(lamp => lamp.bulb).filter(Boolean), ...floors.map(floor => floor.group),
       ...[...effects.values()].flatMap(effect => effect.warmObjects?.() || [])];
     const shown = extras.map(object => object.visible), poolShown = rig.shown?.();
     rig.show(true); for (const object of extras) object.visible = true;
@@ -359,7 +367,7 @@ export function mountModes(view, live) {
       lamp.baked = baked;
       lamp.real = selected.has(lamp.key);
       if (lamp.glow) lamp.glow.update(lamp.rgb, lamp.intensity, shown, lamp.palette);
-      else {
+      else if (lamp.bulb) {
         lamp.bulb.visible = shown && !lamp.objectSource?.fire && !lamp.emitter?.fire_pit;
         lamp.bulb.material.color.setRGB(...lamp.rgb.map(value => value / 255), THREE.SRGBColorSpace).multiplyScalar(gain);
       }
@@ -417,7 +425,10 @@ export function mountModes(view, live) {
       for (const effect of effects.values()) effect.stop?.();
       overlays.removeFromParent();
       if (view.onTimeLook === warm) view.onTimeLook = null;
-      for (const { bulb, glow } of lamps) { if (glow) glow.stop(); else { bulb.removeFromParent(); bulb.material.dispose(); } }
+      for (const { bulb, glow, objectMaterials } of lamps) {
+        for (const material of objectMaterials || []) if (material.userData.fixtureModelGlow) material.emissiveIntensity = 0;
+        if (glow) glow.stop(); else if (bulb) { bulb.removeFromParent(); bulb.material.dispose(); }
+      }
       bulbGeometry.dispose();
       for (const { group, mesh } of floors) { group.removeFromParent(); mesh.geometry.dispose(); mesh.material.dispose(); }
     },

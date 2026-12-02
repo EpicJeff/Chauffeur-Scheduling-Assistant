@@ -16,6 +16,26 @@ const devices=[
  {device_id:'solar',name:'Solar',kind:'power',entity_id:'sensor.solar_power',state:'2000',attributes:{device_class:'power',unit_of_measurement:'W'}},
  {device_id:'panel',name:'Panel',kind:'power',entity_id:'sensor.house_power',state:'2000',attributes:{device_class:'power',unit_of_measurement:'W'}}];
 function tagged(t,tag){const out=[];t.view.scene.traverse(o=>{if(o.userData[tag])out.push(o);});return out;}
+check('model_glow_follows_entity_without_bulb_spheres',async()=>{
+ const model={id:'fixture:model',shape:'model',model:'sconce',at:[0,0,5],ref:'absolute',model_frame:{anchors:[
+  {id:'one',kind:'light',at:[0,1,0],dir:[0,-1,0]}, {id:'two',kind:'light',at:[1,1,0],dir:[0,-1,0]}]}};
+ const t=await rig({devices:[devices[0]],layoutExtra:{light_fixtures:{'light.a':[model]}}});
+ try{
+  t.live.stop();const material=new THREE.MeshStandardMaterial({emissive:'#000000',emissiveIntensity:0});
+  material.userData.fixtureModelGlow=model.id;
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(),material);t.view.scene.add(mesh);
+  t.view.tier='low';t.view.emitterGain=3;t.live=await liveModule.mountLive(t.view,{api:t.api});t.live.setMode('lights');
+  assert.equal(t.live.lights().length,2);assert.ok(t.live.lights().some(l=>l.real));
+  assert.equal(tagged(t,'bulb').length,0,'the model is the visible lamp');
+  const colour=rgb=>new THREE.Color().setRGB(...rgb.map(v=>v/255),THREE.SRGBColorSpace);
+  for(const [on,brightness,rgb] of [[true,128,[30,80,240]],[false,128,[30,80,240]],[true,64,[220,40,10]]]){
+   Object.assign(t.states['light.a'],{state:on?'on':'off',attributes:{brightness,rgb_color:rgb,color_mode:'rgb'}});
+   await t.live.refresh();assert.ok(material.emissive.equals(colour(rgb)));
+   assert.ok(Math.abs(material.emissiveIntensity-(on?brightness/255*3:0))<1e-8);
+  }
+  t.live.stop();assert.equal(material.emissiveIntensity,0,'stopping leaves the model dark');
+ }finally{t.cleanup();}
+});
 check('every combination independently controls lights, climate, ribbons, legends and cones',async()=>{
  const t=await rig({devices});try{
   t.live.stop();t.view.tier='medium';const lighting=[];t.view.setLiveLamps=on=>lighting.push(on);

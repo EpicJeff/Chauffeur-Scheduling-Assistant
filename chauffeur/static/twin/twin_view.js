@@ -59,6 +59,7 @@ import { createReflectionProbes } from './reflection_probes.js';
 import { createPieceVisibility } from './twin_visibility.js';
 import { freezeViewerMatrices } from './static_matrices.js';
 import { buildEffects, effectsKey } from './effects/index.js';
+import { fixtureModelsKey } from './fixture_models.js';
 
 export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, bake = true, site = {}, stage = null } = {}) {
   kit = kit || {};
@@ -1675,7 +1676,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const ids = list => list.map(p => p.id).sort();
       const changed = [];
       let nextGutters=null;
-      let rebuild = previous.size !== (nextPlan.buildings || []).length || !same(beforePlan.materials, nextPlan.materials);
+      let rebuild = previous.size !== (nextPlan.buildings || []).length || !same(beforePlan.materials, nextPlan.materials)
+        || fixtureModelsKey(beforePlan, kit, tier, {viewing: !editor}) !== fixtureModelsKey(nextPlan, kit, tier, {viewing: !editor});
       for (const after of nextPlan.buildings || []) {
         if (generatedPorches.get(after.id) !== porchGeometry(after)) {
           rebuild = true;

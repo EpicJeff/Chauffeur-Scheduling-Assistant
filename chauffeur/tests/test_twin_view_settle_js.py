@@ -45,6 +45,26 @@ const split=p=>{
  b.walls.push({...old,id:'w1a',to:[12,3]},{...old,id:'w1b',from:[12,3]});
 };
 const effect=()=>({id:'test-fountain',type:'fountain',shape:'point',ref:'ground',at:[20,20,0]});
+await test('model_fixture_move_replaces_only_its_copy_and_reuses_buildings',async()=>{
+ const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
+ const original=GLTFLoader.prototype.loadAsync,fetchBefore=globalThis.fetch;
+ const asset='test-settle-lamp';kit.manifest[asset]={model:'model.gltf',files:{'model.gltf':true}};
+ window.location={href:'http://test/house/twin'};globalThis.fetch=async()=>({ok:false,status:404});
+ GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial()))});
+ let v;
+ try{
+  const p=fixture();p.light_fixtures={'light.a':[
+   {id:'fixture:a',shape:'model',model:asset,at:[20,20,2],ref:'absolute',model_frame:null},
+   {id:'fixture:b',shape:'model',model:asset,at:[24,20,2],ref:'absolute',model_frame:null}]};
+  v=await mount(p);const a=v.scene.getObjectByName('fixture-model:fixture:a'),b=v.scene.getObjectByName('fixture-model:fixture:b');
+  let disposed=0;b.traverse(o=>{o.geometry?.addEventListener('dispose',()=>disposed++);o.material?.addEventListener('dispose',()=>disposed++);});
+  const next=structuredClone(v.plan);next.light_fixtures['light.a'][0].at[0]++;
+  assert.equal((await v.settle(next)).path,'rebuild');assert.equal(generations,0);
+  assert.notEqual(v.scene.getObjectByName(a.name),a);assert.equal(v.scene.getObjectByName(b.name),b);
+  assert.equal(disposed,0,'retained copy resources survive release of the old twin');
+  assert.deepEqual(lastTwin.buildingsRebuilt,[]);
+ }finally{v?.dispose();delete kit.manifest[asset];GLTFLoader.prototype.loadAsync=original;globalThis.fetch=fetchBefore;}
+});
 await test('opening_model_change_rebuilds_only_its_building',async()=>{
  const v=await mount();try{
   const other=v.groups.levels['b:L1'],p=structuredClone(v.plan);

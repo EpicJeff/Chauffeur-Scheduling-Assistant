@@ -1,0 +1,103 @@
+"""Model fixture copies execute through the drawing helper and real buildTwin."""
+from pathlib import Path
+import sys
+from twin_editor_dom import PRELUDE, run_node
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = PRELUDE + r"""
+const T=await import('three');
+const {buildFixtureModels,fixtureModelsKey}=await import(file('static/twin/fixture_models.js'));
+const {copyPoint,lotToWorld}=await import(file('static/twin/model_anchors.js'));
+const {resolveFixture}=await import(file('static/twin/live/emitters.js'));
+const {buildTwin,mergeStatic}=await import(file('static/twin/twin_generator.js'));
+const FT=.3048;
+const frame={anchors:[{id:'mount',kind:'mount',at:[0,.2,-.1],dir:[0,0,-1]}],glow:['glass']};
+const fixture={id:'fixture:a',shape:'model',model:'sconce',at:[5,6,7],mount_normal:[1,0,0],rotation_deg:90,offset_ft:2,model_frame:frame};
+const plan=(rows=[fixture])=>({buildings:[],site:{},light_fixtures:{'light.a':rows}});
+const model=()=>{
+ const root=new T.Group();
+ for(const key of ['glass','shade']){const material=new T.MeshStandardMaterial({emissive:'#ffffff',emissiveIntensity:2});material.userData.partKey=key;
+  const mesh=new T.Mesh(new T.BoxGeometry(.2,.3,.1),material);mesh.userData.partKey=key;root.add(mesh);}
+ return root;
+};
+await test('mount_lands_on_lifted_fixture_and_glow_is_owned_per_copy',async()=>{
+ const source=model(),calls=[],p=plan([fixture,{...fixture,id:'fixture:b',at:[10,6,7]}]);
+ source.children[0].material.onBeforeCompile=shader=>{shader.fragmentShader+='library-look';};
+ source.children[0].material.customProgramCacheKey=()=> 'library-look';
+ const built=buildFixtureModels(p,{materials:{}},'medium',{viewing:true,load:async(...args)=>{calls.push(args);return source;}});
+ await built.ready;assert.equal(calls.length,1);assert.equal(calls[0][3].tier,'medium');assert.equal(calls[0][3].editor,false);
+ const parent=new T.Group();parent.scale.setScalar(FT);parent.add(built.group);parent.updateMatrixWorld(true);
+ assert.equal(built.group.children.length,2);
+ const [a,b]=built.group.children;
+ assert.equal(a.userData.fixtureModel,fixture.id);assert.equal(a.name,'fixture-model:'+fixture.id);
+ const mount=a.localToWorld(copyPoint(frame,frame.anchors[0].at));
+ assert.ok(mount.distanceTo(lotToWorld(resolveFixture(fixture,p).at))<1e-8);
+ const glass=a.children[0].material,shade=a.children[1].material;
+ assert.equal(glass.userData.fixtureModelGlow,fixture.id);assert.equal(glass.emissiveIntensity,0);
+ assert.equal(shade.userData.fixtureModelGlow,undefined);assert.notEqual(glass,b.children[0].material);
+ assert.equal(glass.onBeforeCompile,source.children[0].material.onBeforeCompile);assert.equal(glass.customProgramCacheKey(),'library-look');
+ assert.equal(source.children[0].material.userData.fixtureModelGlow,undefined);
+ mergeStatic(parent);assert.equal(a.children[0].material,glass,'batching preserves the fixture');
+});
+await test('missing_frame_draws_default_mount_and_pending_load_is_awaited',async()=>{
+ let finish;const p=plan([{...fixture,model_frame:null,mount_normal:[0,0,1],rotation_deg:0}]);
+ const built=buildFixtureModels(p,{},'low',{load:()=>new Promise(r=>finish=r)});
+ let ready=false;built.ready.then(()=>ready=true);await Promise.resolve();assert.equal(ready,false);
+ finish(model());await built.ready;
+ const root=built.group.children[0],expected=lotToWorld(resolveFixture(p.light_fixtures['light.a'][0],p).at);
+ assert.ok(root.position.distanceTo(expected)<1e-8);assert.ok(root.quaternion.angleTo(new T.Quaternion())<1e-8);
+});
+await test('unlit_import_part_gets_an_emissive_material',async()=>{
+ const source=model(),mesh=source.children[0];mesh.material=new T.MeshBasicMaterial({color:'#aabbcc'});
+ const built=buildFixtureModels(plan(),{},'low',{load:async()=>source});await built.ready;
+ const material=built.group.children[0].children[0].material;
+ assert.ok(material.isMeshStandardMaterial);assert.equal(material.emissiveIntensity,0);
+ assert.equal(material.userData.fixtureModelGlow,fixture.id);assert.equal(material.color.getHexString(),'aabbcc');
+});
+await test('only_changed_fixture_rebuilds_and_no_model_keys_stay_empty',async()=>{
+ const p=plan([fixture,{...fixture,id:'fixture:b'}]),load=async()=>model();
+ const old=buildFixtureModels(p,{},'low',{load});await old.ready;
+ for(const [field,value] of Object.entries({model:'other',at:[1,2,3],mount_normal:[0,0,1],rotation_deg:45,offset_ft:1,model_frame:{...frame,glow:[]}})){
+  const changed=structuredClone(p);changed.light_fixtures['light.a'][0][field]=value;
+  assert.notEqual(fixtureModelsKey(changed),fixtureModelsKey(p),field);
+  const next=buildFixtureModels(changed,{},'low',{previous:old,load});await next.ready;
+  assert.notEqual(next.entries.get(fixture.id).model,old.entries.get(fixture.id).model,field);
+  assert.equal(next.entries.get('fixture:b').model,old.entries.get('fixture:b').model,field);
+  assert.equal(next.group.children.length,1,'retained copy stays in old scene until adoption');
+ }
+ assert.equal(fixtureModelsKey(plan([])),fixtureModelsKey({buildings:[],site:{}}));
+});
+await test('failed_load_retries_and_late_copy_tracks_its_adopted_owner',async()=>{
+ let late,failures=0;
+ const load=async(asset,kit,onLate,opts)=>{late=onLate;opts.onFailure();return null;};
+ const old=buildFixtureModels(plan(),{},'low',{load,onFailure:()=>failures++});await old.ready;
+ assert.equal(old.group.children.length,0);assert.equal(failures,1);
+ const retry=buildFixtureModels(plan(),{},'low',{previous:old,load});await retry.ready;
+ assert.notEqual(retry.entries.get(fixture.id),old.entries.get(fixture.id));
+ late(model());assert.equal(retry.group.children.length,1);
+ const next=buildFixtureModels(plan(),{},'low',{previous:retry,load});await next.ready;next.adopt();
+ retry.group.userData.disposed=true;late(model());
+ assert.equal(next.group.children.length,1);assert.equal(retry.group.children.length,0);
+ assert.equal(next.group.children[0].children[0].material.userData.fixtureModelGlow,fixture.id);
+});
+await test('buildTwin_waits_and_adds_fixture_models_to_site',async()=>{
+ const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
+ const original=GLTFLoader.prototype.loadAsync,fetchBefore=globalThis.fetch;
+ window.location={href:'http://test/house/twin'};
+ globalThis.fetch=async()=>({ok:false,status:404});
+ let loads=0;GLTFLoader.prototype.loadAsync=async()=>{loads++;return {scene:model()};};
+ try{
+  const kit={materials:{},manifest:{sconce:{model:'model.gltf',files:{'model.gltf':true}}}};
+  const first=buildTwin(plan(),kit,'low');await first.ready;
+  assert.equal(loads,1);const drawn=[];first.groups.site.traverse(o=>{if(o.userData.fixtureModel)drawn.push(o);});assert.equal(drawn.length,1);
+  const next=buildTwin(plan(),kit,'low',{previous:first});await next.ready;next.adoptBuildings();
+  const retained=[];next.groups.site.traverse(o=>{if(o.userData.fixtureModel)retained.push(o);});assert.equal(retained[0],drawn[0]);
+ }finally{GLTFLoader.prototype.loadAsync=original;globalThis.fetch=fetchBefore;}
+});
+finish();
+"""
+
+if __name__ == '__main__':
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix()})
+    print(output)
+    sys.exit(code if code is not None else 1)
