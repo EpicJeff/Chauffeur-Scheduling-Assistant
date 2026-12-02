@@ -6,11 +6,14 @@ import {
 import { uploadFiles, buildLevels, pendingLevels, thumbnail as modelThumbnail } from '../model_levels.js';
 import { findPieces, exportPiece, safePieceFilename } from '../model_pieces.js';
 import { DEFAULT_LOD_PERCENT, resolvePart } from '../model_parts.js';
+import { modelPoint, modelDir } from '../model_anchors.js';
 import { modelBudget, suggestKind } from '../objects.js';
 import { createThumbnailRenderer } from '../model_thumbnails.js';
 import { createSlotRow, slotDragTarget, sendSlotDrag } from '../editor/slot_row.js';
 import { createPreview } from './preview.js';
 import { pickPieces } from './piece_grid.js';
+import { DIRECTIONS, newAnchorId, withAnchor } from './anchors.js';
+import { mountAnchorsSection, snapMountNormal } from './anchors_section.js';
 import { node, button } from './properties.js';
 
 const KINDS = [
@@ -99,6 +102,8 @@ export function mountModels(root, {
   let selectTurn = 0, previewTurn = 0, previewPending = false, materialGen = 0, cacheGen = 0;
   let gridAbort = null, paletteAbort = null, propAbort = null;
   let selectedMaterial = null, dragState = null;
+  let placingAnchorKind = null, selectedAnchorId = null, placePointer = null, lastPlacePointerUp = 0;
+  let anchorsSection = null;
   let writeChain = Promise.resolve(), thumbQueue = Promise.resolve();
   let propsSignature = null, propSyncFns = [];
   const slotRows = [], slotSubscribers = new Set();
@@ -403,6 +408,9 @@ export function mountModels(root, {
     preview.highlightPart(key);
   }, { signal });
   document.addEventListener('pointerup', event => {
+    if (placePointer && (placePointer.id == null || event.pointerId == null || placePointer.id === event.pointerId) && event.target !== canvas) {
+      placePointer = null;
+    }
     if (!dragState || dragState.pointer !== event.pointerId) return;
     const state = dragState; dragState = null;
     const prevRow = hoveredSlotRow; hoveredSlotRow = null;
@@ -412,6 +420,105 @@ export function mountModels(root, {
     const key = preview.partAt(event.clientX, event.clientY);
     preview.highlightPart(null);
     if (key) applyPartMaterial(key, state.entry.id);
+  }, { signal });
+
+  const loadedCurrentObject = () => (currentObject && currentObjectRecord?.id === current?.id ? currentObject : null);
+
+  function syncAnchorMarkers() {
+    const model = loadedCurrentObject();
+    if (!current || !model) {
+      preview.setAnchors?.([], { frame: null, dimmed: false, selectedId: null });
+      return;
+    }
+    const anchors = current.anchors || [];
+    if (selectedAnchorId && !anchors.some(a => a.id === selectedAnchorId)) selectedAnchorId = null;
+    if (anchors.length > 0) {
+      preview.setAnchors?.(anchors, { frame: current, dimmed: false, selectedId: selectedAnchorId });
+    } else {
+      const suggested = anchorsSection?.getSuggested() || [];
+      preview.setAnchors?.(suggested, { frame: current, dimmed: true, selectedId: null });
+    }
+  }
+
+  function setPlacingAnchor(kind) {
+    const next = kind === 'light' || kind === 'mount' ? kind : null;
+    if (next === placingAnchorKind) return;
+    placingAnchorKind = next;
+    placePointer = null;
+    canvas.classList.toggle('library-canvas-placing', !!placingAnchorKind);
+    anchorsSection?.sync();
+  }
+
+  function setSelectedAnchor(id) {
+    const next = id || null;
+    if (next === selectedAnchorId) return;
+    selectedAnchorId = next;
+    anchorsSection?.sync();
+    syncAnchorMarkers();
+  }
+
+  function nextLightName(anchors) {
+    const used = new Set((anchors || []).map(a => a.name));
+    if (!used.has('Light')) return 'Light';
+    let n = 2;
+    while (used.has(`Light ${n}`)) n++;
+    return `Light ${n}`;
+  }
+
+  async function placeAnchorAt(kind, clientX, clientY) {
+    if (!current || stopped) return;
+    const hit = preview.hitAt?.(clientX, clientY);
+    if (!hit || !hit.point) return;
+    const copyDirVec = kind === 'mount'
+      ? snapMountNormal(hit.normal)
+      : new THREE.Vector3(...DIRECTIONS.down);
+    setPlacingAnchor(null);
+    let placedId = null;
+    await patchModel(latest => {
+      const existing = latest.anchors || [];
+      const hasMount = existing.some(a => a.kind === 'mount');
+      if (existing.length >= 32 && !(kind === 'mount' && hasMount)) return null;
+      const id = kind === 'mount'
+        ? newAnchorId('mount', existing.filter(a => a.kind !== 'mount'))
+        : newAnchorId('light', existing);
+      placedId = id;
+      const anchor = {
+        id,
+        kind,
+        name: kind === 'mount' ? 'Mount' : nextLightName(existing),
+        at: modelPoint(latest, hit.point),
+        dir: modelDir(latest, copyDirVec),
+        ...(kind === 'light' ? { share: 1 } : {}),
+      };
+      return { anchors: withAnchor(existing, anchor) };
+    });
+    if (placedId && current?.anchors?.some(a => a.id === placedId)) {
+      setSelectedAnchor(placedId);
+    }
+  }
+
+  canvas.addEventListener('pointerdown', event => {
+    if (!placingAnchorKind || dragState) return;
+    if (event.button != null && event.button !== 0) return;
+    placePointer = { id: event.pointerId ?? null, x: event.clientX, y: event.clientY };
+  }, { signal });
+  canvas.addEventListener('pointerup', event => {
+    if (!placePointer) return;
+    const start = placePointer;
+    if (start.id != null && event.pointerId != null && start.id !== event.pointerId) return;
+    placePointer = null;
+    lastPlacePointerUp = Date.now();
+    if (!placingAnchorKind || dragState) return;
+    const dist = Math.hypot((event.clientX ?? 0) - (start.x ?? 0), (event.clientY ?? 0) - (start.y ?? 0));
+    if (dist >= 5) return;
+    placeAnchorAt(placingAnchorKind, event.clientX, event.clientY);
+  }, { signal });
+  canvas.addEventListener('pointercancel', () => { placePointer = null; }, { signal });
+  canvas.addEventListener('click', event => {
+    if (Date.now() - lastPlacePointerUp < 400) return;
+    if (!placingAnchorKind || dragState) return;
+    if (event.clientX == null || event.clientY == null) return;
+    placeAnchorAt(placingAnchorKind, event.clientX, event.clientY);
   }, { signal });
 
   function updateRow(record) {
@@ -522,6 +629,8 @@ export function mountModels(root, {
       preview.setModel(loaded, { refit });
       releaseModelObject(oldObject, oldRecord, oldLease?.kit || lease.kit);
       oldLease?.release();
+      anchorsSection?.sync();
+      syncAnchorMarkers();
       paintLevelBar();
       // If this model has no cached/saved thumbnail for its current visuals, populate its card from the live preview.
       const expectedKey = visualKey(record, materialGen);
@@ -1113,6 +1222,9 @@ export function mountModels(root, {
       if (isSelected(record.id, turn)) {
         ++previewTurn;
         previewPending = false;
+        placingAnchorKind = null; selectedAnchorId = null; placePointer = null;
+        canvas.classList.remove('library-canvas-placing');
+        anchorsSection?.dispose(); anchorsSection = null;
         const oldObj = currentObject, oldRec = currentObjectRecord, oldLease = currentObjectLease;
         current = null; currentObject = null; currentObjectRecord = null; currentObjectLease = null; propsSignature = null;
         preview.setModel(null);
@@ -1148,6 +1260,7 @@ export function mountModels(root, {
 
   function renderProperties() {
     for (const row of slotRows.splice(0)) row.dispose();
+    anchorsSection?.dispose(); anchorsSection = null;
     propAbort?.abort(); propAbort = new AbortController();
     propSyncFns = [];
     propsSignature = propertiesShapeKey(current);
@@ -1454,6 +1567,25 @@ export function mountModels(root, {
       }
     }
     propsHost.append(partsSection);
+
+    // Anchors section (built-in and imported models alike), synced in place via propSyncFns.
+    anchorsSection = mountAnchorsSection(propsHost, {
+      getRecord: () => current,
+      getModel: loadedCurrentObject,
+      patchModel: makeChanges => patchModel(makeChanges),
+      getPlacing: () => placingAnchorKind,
+      setPlacing: setPlacingAnchor,
+      getSelectedId: () => selectedAnchorId,
+      setSelectedId: setSelectedAnchor,
+      report,
+      signal: ps,
+    });
+    const syncAnchors = () => {
+      anchorsSection?.sync();
+      syncAnchorMarkers();
+    };
+    syncAnchors();
+    propSyncFns.push(syncAnchors);
   }
 
   function drawGrid() {
@@ -1554,6 +1686,10 @@ export function mountModels(root, {
     current = record;
     currentLevel = 0;
     loadedTriangles = null;
+    placingAnchorKind = null;
+    selectedAnchorId = null;
+    placePointer = null;
+    canvas.classList.remove('library-canvas-placing');
     updateRow(record);
     syncOrRenderProperties();
     paintLevelBar();
@@ -1625,6 +1761,8 @@ export function mountModels(root, {
       buildState.clear();
       buildQueue.length = 0;
       for (const row of slotRows.splice(0)) row.dispose();
+      placingAnchorKind = null; selectedAnchorId = null; placePointer = null;
+      anchorsSection?.dispose(); anchorsSection = null;
       abort.abort(); gridAbort?.abort(); paletteAbort?.abort(); propAbort?.abort();
       preview.setModel(null);
       const oldObj = currentObject, oldRec = currentObjectRecord, oldLease = currentObjectLease;
