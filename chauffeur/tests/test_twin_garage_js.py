@@ -74,17 +74,120 @@ await test('viewer_keeps_one_moving_group_per_opening_across_wall_variants',asyn
   for(let parent=door.parent;parent;parent=parent.parent)assert.ok(!parent.userData.viewingWalls);
  }
 });
-await test('open_pose_is_inside_and_clears_wall_on_both_sides',async()=>{
- for(const inward of [-1,1]){
-  const door=D.buildGarageDoor({...spec(16),lites:'top'},{material,inward,setback:.41});
+await test('closed_equals_bind_pose_and_skinning_invariants',async()=>{
+ const approx=(a,b,eps=1e-6)=>assert.ok(Math.abs(a-b)<=eps,`expected ${a} ≈ ${b} (diff ${Math.abs(a-b)})`);
+ for(const style of ['raised','flat','carriage','full_view']){
+  const door=D.buildGarageDoor({...spec(16),style,lites:'top'},{material,inward:-1,setback:.41});
+  const {sections,skeleton,bones}=door.userData.garageOpening;
+  assert.equal(bones.length,sections);assert.equal(skeleton.bones.length,sections);
+  for(const mesh of door.children){
+   assert.equal(mesh.isSkinnedMesh,true,'part is a SkinnedMesh');
+   assert.equal(mesh.skeleton,skeleton,'parts share one Skeleton');
+   const pos=mesh.geometry.attributes.position,si=mesh.geometry.attributes.skinIndex,sw=mesh.geometry.attributes.skinWeight;
+   assert.equal(si.itemSize,4);assert.equal(sw.itemSize,4);
+   assert.equal(si.count,pos.count);assert.equal(sw.count,pos.count);
+   const v=new THREE.Vector3(),bind=new THREE.Vector3();
+   for(let i=0;i<pos.count;i++){
+    const b=si.getX(i);assert.ok(b>=0&&b<sections&&Number.isInteger(b));
+    assert.deepEqual([si.getY(i),si.getZ(i),si.getW(i)],[0,0,0]);
+    assert.deepEqual([sw.getX(i),sw.getY(i),sw.getZ(i),sw.getW(i)],[1,0,0,0]);
+    // Every box (36 non-indexed vertices) belongs to one bone only.
+    if(i%36===0){for(let j=i+1;j<i+36;j++)assert.equal(si.getX(j),b,'box never spans two bones');}
+    bind.fromBufferAttribute(pos,i);mesh.getVertexPosition(i,v);
+    approx(v.x,bind.x);approx(v.y,bind.y);approx(v.z,bind.z);
+   }
+  }
+  const closed=new THREE.Box3().setFromObject(door);
+  const xInset=style==='raised'||style==='full_view'?.0125:0;
+  approx(closed.min.x,-8+.08+xInset);approx(closed.max.x,8-.08-xInset);
+  approx(closed.min.y,.08+(style==='carriage'?0:.0125));approx(closed.max.y,7-.08-(style==='carriage'?0:.0125));
+  approx(closed.min.z,-1/12);approx(closed.max.z,1/12+(style==='carriage'?.07:0));
+  D.garagePose(door,1);D.garagePose(door,0);
+  const back=new THREE.Box3().setFromObject(door);
+  for(const axis of ['x','y','z']){approx(back.min[axis],closed.min[axis]);approx(back.max[axis],closed.max[axis]);}
+ }
+});
+await test('open_pose_on_horizontal_track_both_inward_signs',async()=>{
+ const approx=(a,b,eps=1e-6)=>assert.ok(Math.abs(a-b)<=eps,`expected ${a} ≈ ${b}`);
+ for(const inward of [-1,1])for(const setback of [.41,2]){
+  const door=D.buildGarageDoor({...spec(16),lites:'top'},{material,inward,setback});
   const ids=door.children.map(o=>[o.uuid,o.geometry.uuid]),closed=new THREE.Box3().setFromObject(door);
   assert.ok(closed.min.z<0&&closed.max.z>0);
-  D.garagePose(door,true);const open=new THREE.Box3().setFromObject(door);
-  assert.ok(inward===-1?open.max.z<-.25:open.min.z>.25,'whole group clears the wall thickness');
-  assert.ok(Math.abs(open.max.y-open.min.y)<.25,'overhead, flat under the head');
-  assert.deepEqual(door.children.map(o=>[o.uuid,o.geometry.uuid]),ids);D.garagePose(door,false);
-  assert.deepEqual(new THREE.Box3().setFromObject(door),closed);
+  D.garagePose(door,true);
+  const open=new THREE.Box3().setFromObject(door);
+  assert.ok(inward===-1?open.max.z<-setback:open.min.z>setback,'whole door clears wall and setback');
+  assert.ok(Math.abs(open.max.y-open.min.y)<.25,'overhead, flat under the ceiling');
+  // Bottom edge sits nearest the opening; top section (pane lites) is furthest inward.
+  const pane=door.children.find(o=>o.userData.part==='pane');
+  const paneBox=new THREE.Box3().setFromObject(pane);
+  const bottomDist=inward===-1?-open.max.z:open.min.z;
+  const topDist=inward===-1?-paneBox.min.z:paneBox.max.z;
+  const expectedBottom=Math.max(1.25,setback);
+  assert.ok(Math.abs(bottomDist-expectedBottom)<.2,'bottom edge sits at the header end of the horizontal track');
+  assert.ok(topDist>bottomDist+5,'top section with lites is furthest inward');
+  // Rigid rolling up-and-back turns the inside face down (y < -0.99) and the outside face up (y > 0.99).
+  for(const bone of door.userData.garageOpening.bones){
+   const insideNormal=new THREE.Vector3(0,0,inward).applyQuaternion(bone.quaternion);
+   const outsideNormal=new THREE.Vector3(0,0,-inward).applyQuaternion(bone.quaternion);
+   assert.ok(insideNormal.y<-.99,`inside face points down (${insideNormal.y})`);
+   assert.ok(outsideNormal.y>.99,`outside face points up (${outsideNormal.y})`);
+  }
+  assert.deepEqual(door.children.map(o=>[o.uuid,o.geometry.uuid]),ids);
+  D.garagePose(door,false);
+  const restored=new THREE.Box3().setFromObject(door);
+  for(const axis of ['x','y','z']){approx(restored.min[axis],closed.min[axis]);approx(restored.max[axis],closed.max[axis]);}
  }
+});
+await test('garageTrack_rollers_on_path_and_no_overlap',async()=>{
+ const R=1.25,height=7,sections=4,L=height/sections;
+ const distToTrack=(y,z,inward)=>{
+  const dir=inward<0?-1:1;
+  // Vertical leg: z=0, y in [-height, 0]
+  const dVert=Math.hypot(y-Math.max(-height,Math.min(0,y)),z);
+  // Quarter arc: centre (0, dir*R), radius R, y>=0, dir*z in [0, R]
+  const dy=y,dz=z-dir*R,dArc=y>=0&&dir*z>=0&&dir*z<=R?Math.abs(Math.hypot(dy,dz)-R):Infinity;
+  // Horizontal leg: y=R, dir*z >= R
+  const zH=dir*Math.max(R,dir*z),dHoriz=Math.hypot(y-R,z-zH);
+  return Math.min(dVert,dArc,dHoriz);
+ };
+ for(const inward of [-1,1])for(const setback of [.41,2]){
+  const track=D.garageTrack({height,sections,inward,setback});
+  for(const t of [0,.25,.5,.75,1]){
+   const poses=track.pose(t);assert.equal(poses.length,sections);
+   for(let k=0;k<sections;k++){
+    const [by,bz]=poses[k].position,angle=poses[k].angle;
+    const ty=by+L*Math.cos(angle),tz=bz+L*Math.sin(angle);
+    assert.ok(distToTrack(by,bz,inward)<1e-6,`bottom roller off track at t=${t} k=${k}`);
+    assert.ok(distToTrack(ty,tz,inward)<1e-6,`top roller off track at t=${t} k=${k}`);
+    if(k+1<sections){
+     const [ny,nz]=poses[k+1].position;
+     assert.ok(Math.hypot(ty-ny,tz-nz)<1e-6,`adjacent rollers must coincide at t=${t} k=${k}`);
+    }
+   }
+  }
+  const p0=track.pose(0),p1=track.pose(1);
+  for(let k=0;k<sections;k++){assert.equal(p0[k].position[1],0);assert.equal(p0[k].angle,0);}
+  for(let k=0;k<sections;k++){
+   assert.ok(Math.abs(p1[k].position[0]-R)<1e-6,'open on horizontal leg');
+   assert.ok(Math.abs(p1[k].angle-inward*Math.PI/2)<1e-6,'open rotated inward');
+  }
+  assert.ok(inward===-1?p1[sections-1].position[1]<p1[0].position[1]:p1[sections-1].position[1]>p1[0].position[1],'top section furthest inward');
+ }
+});
+await test('garageDriver_travel_reverse_jump_and_rest',async()=>{
+ const door=D.buildGarageDoor({...spec(16),lites:'top'},{material,inward:-1,setback:.41});
+ const driver=D.garageDriver(door);
+ assert.equal(D.GARAGE_TRAVEL_S,12);
+ assert.equal(driver.t,0);assert.equal(driver.step(1),false,'at rest initially');
+ driver.set(true,{animate:false});assert.equal(driver.t,1);assert.equal(driver.step(1),false,'at rest after jump open');
+ driver.set(false,{animate:false});assert.equal(driver.t,0);assert.equal(driver.step(1),false,'at rest after jump closed');
+ driver.set(true,{animate:true});
+ assert.equal(driver.step(6),true,'moving at halfway');assert.ok(Math.abs(driver.t-.5)<1e-9);
+ // Reverse mid-travel from 0.5 back toward 0.
+ driver.set(false,{animate:true});
+ assert.equal(driver.step(3),true,'reversing from 0.5');assert.ok(Math.abs(driver.t-.25)<1e-9);
+ assert.equal(driver.step(3),false,'reaches closed and stops');assert.equal(driver.t,0);
+ assert.equal(driver.step(1),false,'remains at rest');
 });
 await test('card_selects_and_single_ops_and_device_hint',async()=>{
  const operations=[],b=fixture().buildings[0],garage=b.openings.find(o=>o.id==='garage');
@@ -221,20 +324,34 @@ await test('live_modes_follow_picked_sensor_placed_sensor_and_existing_cover',as
   const scene=new THREE.Scene(),door=D.buildGarageDoor(o,{material});
   Object.assign(door.userData.garageOpening,{building:b.id,opening:o.id});scene.add(door);
   const canvas=document.createElement('canvas');document.body.append(canvas);
-  const view={scene,tier:'low',renderer3:{domElement:canvas},camera:new THREE.PerspectiveCamera(),controls:{target:new THREE.Vector3()},groups:{levels:{}},plan:p};
+  const frameSteps=new Set();
+  const step=s=>{for(const fn of [...frameSteps])fn(s);};
+  const view={scene,tier:'low',frameSteps,renderer3:{domElement:canvas},camera:new THREE.PerspectiveCamera(),controls:{target:new THREE.Vector3()},groups:{levels:{}},plan:p};
   let stale=false;const states={[entity]:{state:entity.startsWith('cover.')?'opening':'on'},'cover.other':{state:'closed'}};
   const placed={building:b.id,host:{opening:o.id},at:[1,1,1],device_id:'g',kind:entity.startsWith('cover.')?'garage':'contact',entity_id:picked?'cover.other':entity};
   const live={layout:()=>({markers:[placed],rooms:[]}),peek:()=>states,state:id=>states[id],stale:()=>stale,rooms:()=>[],subscribe:()=>()=>{},energy:()=>({}),setMode(){},getMode:()=> 'all'};
   const modes=mountModes(view,live);
+  const travel=()=>door.userData.garageOpening.travel;
   try{
-   assert.notEqual(door.rotation.x,0,'initial state follows selected source');
-   stale=true;modes.update();assert.equal(door.rotation.x,0,'stale closes');
-   stale=false;modes.update();assert.notEqual(door.rotation.x,0);
-   states[entity].state=entity.startsWith('cover.')?'closing':'off';modes.update();assert.equal(door.rotation.x,0);
-   states[entity].state='unavailable';modes.update();assert.equal(door.rotation.x,0);
-   states[entity].state=entity.startsWith('cover.')?'open':'on';modes.update();assert.notEqual(door.rotation.x,0);
+   assert.equal(travel(),1,'first update after mount jumps to initial state');
+   assert.equal(frameSteps.size,0,'no frame step after initial jump');
+   stale=true;modes.update();assert.equal(travel(),0,'stale jumps closed');assert.equal(frameSteps.size,0);
+   stale=false;modes.update();assert.equal(travel(),0,'later change animates instead of jumping');assert.equal(frameSteps.size,1);
+   step(6);assert.ok(Math.abs(travel()-.5)<1e-6);assert.equal(frameSteps.size,1);
+   step(6);assert.equal(travel(),1);assert.equal(frameSteps.size,0,'deregisters when at rest');
+   states[entity].state=entity.startsWith('cover.')?'closing':'off';modes.update();
+   assert.equal(travel(),1,'closing animates');assert.equal(frameSteps.size,1);
+   step(6);assert.ok(Math.abs(travel()-.5)<1e-6);
+   states[entity].state=entity.startsWith('cover.')?'open':'on';modes.update();
+   step(3);assert.ok(Math.abs(travel()-.75)<1e-6,'reverses mid-travel');
+   states[entity].state='unavailable';modes.update();assert.equal(frameSteps.size,1);
+   step(12);assert.equal(travel(),0);assert.equal(frameSteps.size,0);
+   // Mid-travel stop() jumps closed and removes the frame step.
+   states[entity].state=entity.startsWith('cover.')?'open':'on';modes.update();step(3);
+   assert.ok(travel()>0&&frameSteps.size===1);
   }finally{modes.stop();canvas.remove();}
-  assert.equal(door.rotation.x,0,'stop resets pose');
+  assert.equal(travel(),0,'stop jumps closed');
+  assert.equal(frameSteps.size,0,'stop removes frame step');
  }
 });
 finish();

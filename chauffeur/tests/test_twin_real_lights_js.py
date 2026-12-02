@@ -504,7 +504,8 @@ check('light_domain_fire_uses_yard_position_and_two_pits_can_share_a_switch', as
 
 check('garage_follows_placed_cover_without_rebuilding_in_every_mode', async () => {
   const {buildGarageDoor}=await import(file('static/twin/garage_door.js'));
-  const view=makeView('low');
+  const view=makeView('low');view.frameSteps=new Set();
+  const finishMotion=()=>{for(let i=0;i<20&&view.frameSteps.size;i++)for(const fn of [...view.frameSteps])fn(1);};
   const build=id=>{const door=buildGarageDoor({id,width:16,head:7,sill:0,lites:'top'},{material:part=>new THREE.MeshStandardMaterial({name:part})});
     door.userData.garageOpening.building='b';view.scene.add(door);return door;};
   const door=build('g'),unplaced=build('unplaced'),otherBuilding=build('other');otherBuilding.userData.garageOpening.building='elsewhere';
@@ -514,28 +515,30 @@ check('garage_follows_placed_cover_without_rebuilding_in_every_mode', async () =
   const streams=[],previousSource=globalThis.EventSource;
   globalThis.EventSource=class {constructor(url){this.url=url;streams.push(this);}close(){this.closed=true;}};
   const identity=door.children.map(o=>[o.uuid,o.geometry.uuid]);let live;
-  const closed=()=>{assert.equal(door.rotation.x,0);assert.equal(unplaced.rotation.x,0);assert.equal(otherBuilding.rotation.x,0);};
+  const travel=d=>d.userData.garageOpening.travel;
+  const closed=()=>{assert.equal(travel(door),0);assert.equal(travel(unplaced),0);assert.equal(travel(otherBuilding),0);};
   try {
     closed();live=await mountLive(view,{api});assert.ok(live);closed();
     assert.equal(streams.length,1);assert.ok(streams[0].url.endsWith('api/ha/stream'));
     for(const state of ['open','closed','opening','closing']){
       streams[0].onmessage({data:JSON.stringify({entity_id:'cover.g',state:{state,attributes:{}}})});
-      await new Promise(r=>setImmediate(r));
-      assert.equal(Math.abs(door.rotation.x),['open','opening'].includes(state)?Math.PI/2:0,'existing push:'+state);
+      await new Promise(r=>setImmediate(r));finishMotion();
+      assert.equal(travel(door),['open','opening'].includes(state)?1:0,'existing push:'+state);
     }
     for(const mode of ['lights','climate','energy','security','all']){
       live.setMode(mode);
       for(const state of ['open','opening','closed','closing','unavailable','unknown']){
-        states['cover.g'].state=state;await live.refresh();
-        assert.equal(Math.abs(door.rotation.x),['open','opening'].includes(state)?Math.PI/2:0,mode+':'+state);
-        assert.equal(unplaced.rotation.x,0);assert.equal(otherBuilding.rotation.x,0);
+        states['cover.g'].state=state;await live.refresh();finishMotion();
+        assert.equal(travel(door),['open','opening'].includes(state)?1:0,mode+':'+state);
+        assert.equal(travel(unplaced),0);assert.equal(travel(otherBuilding),0);
         assert.deepEqual(door.children.map(o=>[o.uuid,o.geometry.uuid]),identity);
       }
     }
-    delete states['cover.g'];await live.refresh();closed();
-    states['cover.g']={state:'open',attributes:{}};await live.refresh();assert.notEqual(door.rotation.x,0);
-    reachable=false;await live.refresh();closed();reachable=true;await live.refresh();assert.notEqual(door.rotation.x,0);
-    live.stop();live=null;closed();
+    delete states['cover.g'];await live.refresh();finishMotion();closed();
+    states['cover.g']={state:'open',attributes:{}};await live.refresh();finishMotion();assert.equal(travel(door),1);
+    reachable=false;await live.refresh();closed();assert.equal(view.frameSteps.size,0);
+    reachable=true;await live.refresh();finishMotion();assert.equal(travel(door),1);
+    live.stop();live=null;closed();assert.equal(view.frameSteps.size,0);
   } finally {live?.stop();globalThis.EventSource=previousSource;layout.devices.splice(-3);layout.markers.pop();reachable=true;}
 });
 

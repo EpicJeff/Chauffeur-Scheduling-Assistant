@@ -28,9 +28,9 @@ A selected garage door's Properties card gets a **Home Assistant** row:
 
 ## 2. Open the right way
 
-Today the whole door hinges at the head and flips inward. The bottom ends up at the back, with the outside face up. A sectional door ends with:
+Today the whole door hinges at the head and flips inward. The bottom ends up at the back, with the outside face down. A sectional door ends with:
 - its bottom edge at the header;
-- the outside face (and any windows) facing down;
+- the outside face up and the inside face down, as seen from inside the garage;
 - the top section furthest back, under the ceiling.
 
 The new fully-open pose matches this.
@@ -69,7 +69,7 @@ Closed is the bind pose, so a closed door looks exactly as it does today. It sta
 ## Checks
 
 - **Server:** field validation; refused on non-garage openings; stream set includes it.
-- **JS by node:** link precedence (picked, placed cover, placed sensor, none); open mapping; track math (closed = bind pose; open = bottom at header, outside face down, top furthest back; sections stay on the track and never overlap); reversing mid-travel.
+- **JS by node:** link precedence (picked, placed cover, placed sensor, none); open mapping; track math (closed = bind pose; open = bottom at header, inside face down, top furthest back; sections stay on the track and never overlap); reversing mid-travel.
 - **Browser, demo house:**
   - pick a sensor and see the status line;
   - flip the demo state;

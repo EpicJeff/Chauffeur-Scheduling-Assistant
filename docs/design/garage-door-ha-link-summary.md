@@ -6,7 +6,7 @@ Full design: docs/design/garage-door-ha-link.md
    - A picked entity beats a placed device.
    - A placed contact sensor now drives the door too.
    - Every link that works today keeps working.
-2. **Open the right way.** When open, the bottom edge sits at the header and the outside face (and windows) points down. The top section is furthest back under the ceiling.
+2. **Open the right way.** When open, the bottom edge sits at the header and the inside face points down, as you see it from inside the garage. The top section is furthest back under the ceiling.
 3. **Roll on a track.** One skinned mesh per material part, one bone per section. The sections follow a real track: up the jambs, round a 15 in radius, back under the ceiling.
    - A full open or close takes 12 s and reverses mid-travel.
    - A cover starts moving on `opening` / `closing`; a contact sensor plays the move when its state flips.

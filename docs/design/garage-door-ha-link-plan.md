@@ -58,7 +58,7 @@ Each section's bottom roller sits at arc length `s` and its top roller at `s + s
 
 When fully open:
 - the bottom edge is at the header;
-- the outside face points down;
+- the inside face points down (outside face up; a rigid roll cannot give both top-at-back and outside-down);
 - the top section is furthest back.
 
 The driver:
