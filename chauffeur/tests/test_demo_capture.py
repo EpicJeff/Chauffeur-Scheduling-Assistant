@@ -18,7 +18,8 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
          'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
-         'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look']
+         'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look',
+         'study-unit', 'study-test']
 
 
 class DemoCaptureTests(unittest.TestCase):
@@ -167,6 +168,7 @@ window.__twin = {
 };
 window.__demoGutterFrame = {run:'demo-run', spout:'demo-spout'};
 for (const shot of input.shots) {
+  window.innerHeight = 900; window.innerWidth = 1600;
   window.__twin.state.time = shot === 'twin-lit-models' ? 'night' : 'auto';
   window.__editor.selected = () => ({pieceId:shot.startsWith('twin-awning-')?'demo-awning':shot==='twin-posts'?'front-porch':shot==='twin-room-focus'?'rm1':'r1',buildingId:'synth-house'});
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
@@ -276,7 +278,160 @@ for (const shot of input.shots) {
     nodes.set('#house-materials [data-yard-look="lawn"]',node);
     nodes.set('#house-materials [data-yard-look="water"]',node);
   }
+  let studyUnitFixtures = null;
+  if(shot==='study-unit') {
+    window.innerWidth = 390; window.innerHeight = 844;
+    const makeSection = (heading, bullets, inDetails = false) => {
+      const headingEl = {...node, textContent: heading};
+      const items = bullets.map(text => ({...node, textContent: text}));
+      const card = {...node, firstElementChild: headingEl, closest: sel => (inDetails && sel === 'details' ? {} : null)};
+      return {
+        ...node,
+        parentElement: card,
+        closest: sel => (inDetails && sel === 'details' ? {} : null),
+        querySelectorAll: sel => sel === 'li' ? items : [],
+      };
+    };
+    const taught1 = makeSection('Cloud kinds', [
+      'Cumulus clouds look like fluffy white puffs.',
+      'Stratus clouds spread in low grey layers.',
+      'Cirrus clouds are high, wispy ice streaks.',
+    ]);
+    const taught2 = makeSection('How rain forms', [
+      'Warm sun turns water into invisible vapour.',
+      'Cool air condenses vapour into cloud droplets.',
+      'Heavy droplets join and fall as rain.',
+    ]);
+    const comingUl = makeSection('Rainbow light', [
+      'Sunlight splits into 7 colours inside raindrops.',
+      'Look away from the sun to spot a rainbow.',
+    ], true);
+    const sheet = {
+      ...node, scrollTop: 0,
+      getBoundingClientRect: () => ({top: 126, bottom: 844, left: 0, right: 390}),
+    };
+    const comingSummary = {
+      ...node, textContent: 'Coming up 3 cards',
+      getBoundingClientRect: () => ({top: 710, bottom: 754, left: 35, right: 355}),
+    };
+    const matsSummary = {
+      ...node, textContent: 'Materials 4',
+      getBoundingClientRect: () => ({top: 780, bottom: 824, left: 35, right: 355}),
+    };
+    const coming = {
+      ...node, open: false, hasAttribute: () => false,
+      querySelector: sel => sel === 'summary' ? comingSummary : null,
+    };
+    const mats = {
+      ...node, open: false, hasAttribute: () => false,
+      textContent: 'Materials 4 Cloud kinds How rain forms Puddles Rainbow light',
+      querySelector: sel => sel === 'summary' ? matsSummary : null,
+    };
+    const body = {...node, textContent: 'Clouds and rain Cloud kinds How rain forms Puddles Rainbow light'};
+    studyUnitFixtures = {makeSection, taught1, taught2, comingUl, sheet, comingSummary, matsSummary, coming, mats};
+    nodes.set('#pwa-study-overlay .pwa-sheet', sheet);
+    nodes.set('#pwa-study-body', body);
+    nodes.set('#pwa-study-body ul', [taught1, taught2, comingUl]);
+    nodes.set('#pwa-study-body [data-study-top-line]', {...node, textContent: 'Clouds quiz · Covered up to: Puddles'});
+    nodes.set('#pwa-study-body [data-study-progress]', {...node, textContent: 'Known 5 · Learning 4 · Not started 3'});
+    nodes.set('#pwa-study-body [data-study-practice-cards]', {...node, textContent: 'Practice 12 cards'});
+    nodes.set('#pwa-study-body [data-study-test-row]', {...node, textContent: 'Clouds quiz Last practice: 4 of 6, Sunday'});
+    nodes.set('#pwa-study-body [data-study-coming-up]', coming);
+    nodes.set('#pwa-study-body [data-study-materials]', mats);
+  }
+  if(shot==='study-test') {
+    nodes.set('#pwa-study-body', {...node, textContent:'Clouds quiz'});
+    nodes.set('#pwa-study-body [data-study-counter]', {...node, textContent:'1 of 6'});
+    nodes.set('#pwa-study-body [data-study-reveal]', {...node, textContent:'Right Answer: Cumulus'});
+    nodes.set('#pwa-study-body [data-study-next]', {...node, textContent:'Next'});
+  }
   assert.equal(check({shot,final:true}).ready, true, shot);
+  if(shot==='study-unit') {
+    const {makeSection, taught1, taught2, comingUl, sheet, comingSummary, matsSummary, coming, mats} = studyUnitFixtures;
+    const prog = nodes.get('#pwa-study-body [data-study-progress]');
+    nodes.set('#pwa-study-body [data-study-progress]', {...prog, textContent:'Known 0 · Learning 0 · Not started 0'});
+    assert.equal(check({shot,final:true}).ready,false,'study-unit requires seeded progress counts');
+    nodes.set('#pwa-study-body [data-study-progress]', prog);
+    nodes.set('#pwa-study-body [data-study-coming-up]', {...coming, open:true, hasAttribute:a=>a==='open'});
+    assert.equal(check({shot,final:true}).ready,false,'study-unit Coming up fold must stay closed');
+    nodes.set('#pwa-study-body [data-study-coming-up]', coming);
+    nodes.set('#pwa-study-body [data-study-materials]', {...mats, open:true, hasAttribute:a=>a==='open'});
+    assert.equal(check({shot,final:true}).ready,false,'study-unit Materials fold must stay closed');
+    nodes.set('#pwa-study-body [data-study-materials]', mats);
+    const testRow = nodes.get('#pwa-study-body [data-study-test-row]');
+    nodes.set('#pwa-study-body [data-study-test-row]', {...testRow, textContent:'Clouds quiz'});
+    assert.equal(check({shot,final:true}).ready,false,'study-unit requires last attempt line');
+    nodes.set('#pwa-study-body [data-study-test-row]', testRow);
+    // Negative case: material titles kept in Materials fold/body, but taught sections removed.
+    nodes.set('#pwa-study-body ul', [comingUl]);
+    assert.equal(check({shot,final:true}).ready,false,'study-unit empty study sheet must fail even when material titles exist');
+    // Negative case: sections with matching headings placed inside <details> folds must not count.
+    nodes.set('#pwa-study-body ul', [
+      makeSection('Cloud kinds', ['A', 'B', 'C'], true),
+      makeSection('How rain forms', ['D', 'E', 'F'], true),
+    ]);
+    assert.equal(check({shot,final:true}).ready,false,'study-unit sections inside details folds must not count');
+    // Negative case: taught sections kept outside folds, but bullets removed.
+    nodes.set('#pwa-study-body ul', [
+      makeSection('Cloud kinds', []),
+      makeSection('How rain forms', []),
+      comingUl,
+    ]);
+    assert.equal(check({shot,final:true}).ready,false,'study-unit taught sections without bullets must fail');
+    // Negative case: taught section with fewer than three non-empty bullets.
+    nodes.set('#pwa-study-body ul', [
+      makeSection('Cloud kinds', ['Cumulus', 'Stratus', '   ']),
+      taught2,
+      comingUl,
+    ]);
+    assert.equal(check({shot,final:true}).ready,false,'study-unit taught sections require three non-empty bullets each');
+    nodes.set('#pwa-study-body ul', [taught1, taught2, comingUl]);
+    // Negative case: fold summary below the 390x844 viewport (even when sheet does not clip it).
+    nodes.set('#pwa-study-overlay .pwa-sheet', {
+      ...sheet, getBoundingClientRect: () => ({top: 126, bottom: 920, left: 0, right: 390}),
+    });
+    const belowMatsSummary = {
+      ...matsSummary, getBoundingClientRect: () => ({top: 835, bottom: 879, left: 35, right: 355}),
+    };
+    nodes.set('#pwa-study-body [data-study-materials]', {
+      ...mats, querySelector: sel => sel === 'summary' ? belowMatsSummary : null,
+    });
+    assert.equal(check({shot,final:true}).ready,false,'study-unit fold summary below viewport must fail');
+    // Negative case: fold summary inside viewport but clipped by the sheet scroll rectangle.
+    nodes.set('#pwa-study-overlay .pwa-sheet', {
+      ...sheet, getBoundingClientRect: () => ({top: 126, bottom: 760, left: 0, right: 390}),
+    });
+    const clippedMatsSummary = {
+      ...matsSummary, getBoundingClientRect: () => ({top: 730, bottom: 774, left: 35, right: 355}),
+    };
+    nodes.set('#pwa-study-body [data-study-materials]', {
+      ...mats, querySelector: sel => sel === 'summary' ? clippedMatsSummary : null,
+    });
+    assert.equal(check({shot,final:true}).ready,false,'study-unit fold summary clipped by sheet must fail');
+    // Negative case: Coming up summary clipped by sheet.
+    const clippedComingSummary = {
+      ...comingSummary, getBoundingClientRect: () => ({top: 730, bottom: 774, left: 35, right: 355}),
+    };
+    nodes.set('#pwa-study-body [data-study-materials]', mats);
+    nodes.set('#pwa-study-body [data-study-coming-up]', {
+      ...coming, querySelector: sel => sel === 'summary' ? clippedComingSummary : null,
+    });
+    assert.equal(check({shot,final:true}).ready,false,'study-unit Coming up summary clipped by sheet must fail');
+    // Negative case: sheet scrolled away from top.
+    nodes.set('#pwa-study-body [data-study-coming-up]', coming);
+    nodes.set('#pwa-study-overlay .pwa-sheet', {...sheet, scrollTop: 35});
+    assert.equal(check({shot,final:true}).ready,false,'study-unit sheet must be scrolled to top');
+    nodes.set('#pwa-study-overlay .pwa-sheet', sheet);
+  }
+  if(shot==='study-test') {
+    const rev = nodes.get('#pwa-study-body [data-study-reveal]');
+    nodes.set('#pwa-study-body [data-study-reveal]', {...rev, textContent:'Not quite'});
+    assert.equal(check({shot,final:true}).ready,false,'study-test requires checked Right reveal');
+    nodes.set('#pwa-study-body [data-study-reveal]', rev);
+    nodes.delete('#pwa-study-body [data-study-next]');
+    assert.equal(check({shot,final:true}).ready,false,'study-test requires Next button after checking');
+    nodes.set('#pwa-study-body [data-study-next]', {...node, textContent:'Next'});
+  }
   if(shot==='twin-yard-look') {
     nodes.delete('#house-materials [data-yard-look="water"]');
     assert.equal(check({shot,final:true}).ready,false,'both look cards are required');
@@ -671,6 +826,8 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         self.assertEqual(demo.SURFACE_LABELS['board_tray_complete_child'], 'complete kept tray for child')
         self.assertEqual(demo.SURFACE_LABELS['board_search_over_month'],
                          'board Find more over monthly research limit')
+        self.assertEqual(demo.SURFACE_LABELS['study-unit'], 'study unit')
+        self.assertEqual(demo.SURFACE_LABELS['study-test'], 'study practice test')
         expected = [*demo.SHOTS, *(f'{name} (opt-in)' for name in demo.OPT_IN_SHOTS)]
         result = self.cli('--list')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -684,7 +841,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
             'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
             'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
             'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
-            'board_tray_complete_child', 'board_search_over_month',
+            'board_tray_complete_child', 'board_search_over_month', 'study-unit', 'study-test',
         )
         for name in opt_in:
             self.assertNotIn(name, demo.SHOTS)
@@ -1689,6 +1846,188 @@ with isolated_data() as data:
     assert all(r['store'] in INVENTED_TEXT and r['title'] in INVENTED_TEXT for r in lookups)
     assert_household(storage, data)
 print('mixed board seed guards, shapes, tray states and month cap passed')
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_study_opt_in_shots_use_child_phone_context(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        import live_app
+        now = demo_seed.demo_morning()
+        data = dict(demo_seed.household(now.date()), capture_time=now.isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', child_token='PLANTED_CHILD_TOKEN', _isolation=Mock())
+        desktop, page, context = Mock(), Mock(), Mock()
+        page.locator.return_value.is_visible.return_value = False
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served = Mock(port=12345)
+        served.browser.return_value = nullcontext(desktop)
+        study_meta = {
+            'member_id': 'pip', 'class_key': 'demo-sky-science', 'unit_id': 'u-clouds',
+            'task_id': 't-clouds', 'test_id': 'pt-clouds', 'first_choice_index': 1,
+        }
+        with patch.object(demo_seed, 'seed_study', return_value=study_meta) as seed, \
+             patch.object(live_app, 'goto_retry'), \
+             patch.object(demo, '_wait_surface'), patch.object(demo, '_assert_surface'), \
+             patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['study-unit', 'study-test'])
+        seed.assert_called_once_with(now.date())
+        kwargs = desktop.context.browser.new_context.call_args.kwargs
+        self.assertEqual(kwargs['viewport'], dict(width=430, height=932))
+        self.assertEqual(kwargs['device_scale_factor'], 2)
+        self.assertTrue(kwargs['is_mobile'])
+        self.assertTrue(kwargs['has_touch'])
+        child_init = page.add_init_script.call_args.args[0]
+        self.assertIn('"chauffeur_member_id": "pip"', child_init)
+        self.assertIn('"chauffeur_member_token": "PLANTED_CHILD_TOKEN"', child_init)
+        self.assertNotIn('"chauffeur_admin_token"', child_init)
+        saved_names = [call.args[1] for call in save.call_args_list]
+        self.assertEqual(saved_names, ['study-unit', 'study-test'])
+
+    def test_study_seed_guards_and_contents(self):
+        code = r'''
+import datetime as dt, os, pathlib, sys, tempfile
+from unittest.mock import patch
+import requests
+sys.path[:0] = [str(pathlib.Path.cwd()), str(pathlib.Path.cwd() / 'tests')]
+from tools.demo_capture import isolated_data
+from tools.demo_isolation import assert_household
+from tools.demo_seed import demo_morning, seed, seed_study, INVENTED_TEXT, visible_strings
+
+os.environ.pop('CHAUFFEUR_DATA_DIR', None)
+try:
+    seed_study()
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('seed_study must refuse without CHAUFFEUR_DATA_DIR')
+
+with tempfile.TemporaryDirectory(prefix='not_a_demo_') as other:
+    os.environ['CHAUFFEUR_DATA_DIR'] = other
+    try:
+        seed_study()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError('seed_study must refuse non-demo folder')
+    assert not list(pathlib.Path(other).iterdir())
+    assert 'services.storage' not in sys.modules
+
+with isolated_data() as data:
+    today = demo_morning().date()
+    seed(today)
+    from services import model_pools, storage, study_aids, study_check, study_scan, study_store
+    with patch.object(storage, 'DB_PATH', str(pathlib.Path(data).parent / 'decoy-db.json')):
+        try:
+            seed_study(today)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('seed_study must refuse non-demo storage.DB_PATH')
+
+    def no_call(label):
+        def _fail(*args, **kwargs):
+            raise AssertionError(f'seed_study must not call {label}')
+        return _fail
+
+    with patch.object(model_pools, 'call_pool_json', side_effect=no_call('model_pools.call_pool_json')), \
+         patch.object(study_aids, '_pool_call', side_effect=no_call('study_aids._pool_call')), \
+         patch.object(study_check, 'grade', side_effect=no_call('study_check.grade')), \
+         patch.object(study_scan, 'read_worksheet', side_effect=no_call('study_scan.read_worksheet')), \
+         patch.object(requests.Session, 'request', side_effect=no_call('requests.Session.request')):
+        meta = seed_study(today)
+
+    classes = storage.get_school_classes('pip')
+    cls = next((c for c in classes if c['key'] == meta['class_key']), None)
+    assert cls and storage.school_class_display(cls) == 'Sky science', classes
+
+    unit = study_store.get_unit(meta['unit_id'])
+    assert unit and unit['member_id'] == 'pip' and unit['class_key'] == meta['class_key']
+    assert unit['name'] == 'Clouds and rain'
+    assert unit['canvas_course_id'] is not None and unit['canvas_module_id'] is not None, unit
+    assert unit['class_key'] == f"course_{unit['canvas_course_id']}", unit
+    found = study_store.find_canvas_unit('pip', unit['canvas_course_id'], unit['canvas_module_id'])
+    assert found and found['id'] == unit['id'], found
+    assert unit['hand_line'] == 3
+
+    materials = study_store.list_materials(unit['id'])
+    assert [m['title'] for m in materials] == ['Cloud kinds', 'How rain forms', 'Puddles', 'Rainbow light']
+    assert [m['position'] for m in materials] == [1, 2, 3, 4]
+    assert all(m['source'] == 'canvas' for m in materials), [m['source'] for m in materials]
+    assert all(not (m.get('meta') or {}).get('gone') for m in materials), [m.get('meta') for m in materials]
+    assert all((m.get('meta') or {}).get('drip') is True for m in materials), [m.get('meta') for m in materials]
+    assert all((m.get('meta') or {}).get('completed') is None for m in materials)
+    assert all((m.get('meta') or {}).get('due_at') is None for m in materials)
+    unlocks = [(m.get('meta') or {}).get('unlock_at') for m in materials]
+    assert all(isinstance(u, str) and u for u in unlocks) and len(set(unlocks)) == 4, unlocks
+    now = demo_morning()
+    assert [study_aids._has_passed(u, now) for u in unlocks] == [True, True, True, False], unlocks
+    assert dt.datetime.fromisoformat(unlocks[3]).date() == today + dt.timedelta(days=4), unlocks[3]
+    study_store.update_unit(unit['id'], {'auto_line': None})
+    line = study_aids.taught_line(unit['id'], now=now)
+    assert line == {'auto': 3, 'hand': 3, 'effective': 3}, line
+    assert study_store.get_unit(unit['id'])['auto_line'] == 3
+    assert [study_aids.is_taught(m, line) for m in materials] == [True, True, True, False]
+
+    sections = study_store.list_sections(unit['id'])
+    assert [s['heading'] for s in sections] == ['Cloud kinds', 'How rain forms', 'Rainbow light']
+    assert len(sections[0]['bullets']) == 3 and len(sections[1]['bullets']) == 3
+    by_id = {m['id']: m for m in materials}
+    assert all(study_aids.is_taught(by_id[mid], line) for mid in sections[0]['material_ids'])
+    assert all(study_aids.is_taught(by_id[mid], line) for mid in sections[1]['material_ids'])
+    assert not all(study_aids.is_taught(by_id[mid], line) for mid in sections[2]['material_ids'])
+
+    cards = study_store.list_cards(unit['id'])
+    deck = study_aids.unit_deck('pip', unit['id'])
+    assert len(deck) == 12 and len(cards) == 15, (len(deck), len(cards))
+    assert {'choice', 'number', 'term'} <= {c['answer']['kind'] for c in deck}
+    prog = study_aids.progress('pip', unit['id'])
+    assert prog == {'known': 5, 'learning': 4, 'not_started': 3, 'total': 12}, prog
+
+    task = storage.get_kid_task(meta['task_id'])
+    assert task and task['kind'] == 'test' and task['title'] == 'Clouds quiz'
+    assert task['due_date'] == (today + dt.timedelta(days=3)).isoformat()
+    assert [row['unit_id'] for row in study_store.get_test_units(task['id'])] == [unit['id']]
+
+    test = study_store.latest_test(task['id'])
+    assert test and len(test['questions']) == 6
+    q1 = test['questions'][0]
+    assert q1['answer']['kind'] in ('choice', 'number'), q1
+    given = q1['answer']['correct_index'] if q1['answer']['kind'] == 'choice' else q1['answer']['correct']
+    with patch.object(study_check, 'grade', side_effect=no_call('study_check.grade')):
+        checked = study_check.check(q1['prompt'], q1['answer'], given)
+    assert checked['status'] == 'right' and checked['by'] == 'code', checked
+
+    attempt = study_store.last_attempt('pip', test['id'])
+    assert attempt and attempt['right'] == 4 and attempt['total'] == 6
+    assert attempt['taken_at'].startswith((today - dt.timedelta(days=2)).isoformat()), attempt
+    assert study_aids.attempt_line(attempt, today=today).startswith('4 of 6, ')
+
+    # Every visible string written by seed_study must be in INVENTED_TEXT.
+    payload = dict(cls=cls, unit=unit, materials=materials, sections=sections,
+                   cards=cards, task=task, test=test)
+    assert visible_strings(payload) <= INVENTED_TEXT, sorted(visible_strings(payload) - INVENTED_TEXT)
+    authored = set()
+    for m in materials:
+        authored.update((m['title'], m['text']))
+    for s in sections:
+        authored.add(s['heading'])
+        authored.update(s['bullets'])
+    for row in [*cards, *test['questions']]:
+        authored.add(row.get('front') or row.get('prompt'))
+        ans = row['answer']
+        authored.add(ans['correct'])
+        if ans.get('why'):
+            authored.add(ans['why'])
+        authored.update(ans.get('choices') or [])
+        authored.update(ans.get('accept') or [])
+        if ans.get('unit'):
+            authored.add(ans['unit'])
+    assert authored <= INVENTED_TEXT, sorted(authored - INVENTED_TEXT)
+    assert_household(storage, data)
+print('study seed guards, progress, test, attempt and invented vocabulary passed')
 '''
         result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
                                 text=True, capture_output=True, timeout=60)
