@@ -15,7 +15,8 @@ import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 const input = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const M = await import(pathToFileURL(input.module).href);
-const out = {fields: M.YARD_LOOK_FIELDS, presets: M.LAWN_PRESETS,
+const out = {fields: M.YARD_LOOK_FIELDS, presets: M.LAWN_PRESETS ?? null,
+  aliased: ['lawn', 'fine', 'thick', 'meadow', 'tall', 'zoysia'].map(type => M.normalizeLook('lawn', {type}).type),
   empty: M.siteLook({}), lawnToday: M.lawnLookVector({}), waterToday: M.waterLookVectors({}),
   clamped: M.normalizeLook('lawn', {cut: 9, seed: 3.6, tint: ' #AABBCC ', type: 'bog', density: 'x', extra: 1}),
   water: M.waterLookVectors({flow_dir: 0, flow_speed: 1, waves: 1, clarity: 0}),
@@ -55,7 +56,13 @@ def py_normalize():
         except ValueError:
             continue
         raise AssertionError(f'accepted {part} {bad}')
-    assert L.preset('meadow') == {'type': 'meadow', **L.FIELDS['lawn_presets']['meadow']}
+    # A type is a blade, not slider values: picking one writes only the type.
+    assert not hasattr(L, 'preset') and 'lawn_presets' not in L.FIELDS
+    aliases = {'lawn': 'kentucky_bluegrass', 'fine': 'fine_fescue', 'thick': 'st_augustine',
+               'meadow': 'perennial_ryegrass', 'tall': 'tall_fescue'}
+    for old, new in aliases.items():
+        assert L.normalize('lawn', {'type': old}) == {'type': new}, old
+    assert L.normalize('lawn', {'type': 'zoysia', 'cut': .5}) == {'type': 'zoysia', 'cut': .5}
 
 
 def py_apply_merges_and_clears():
@@ -93,12 +100,12 @@ def js_contract():
     out = json.loads(output.strip().splitlines()[-1])
     fields = json.loads((ROOT / 'static/twin/yard_look_fields.json').read_text(encoding='utf-8'))
     assert out['fields'] == {'lawn': fields['lawn'], 'water': fields['water']}, 'JS table differs from JSON'
-    assert out['presets'] == fields['lawn_presets'], 'JS presets differ from JSON'
-    assert out['presets']['lawn'] == {k: fields['lawn'][k]['default'] for k in ('cut', 'scale', 'fuzz', 'variation')}
+    assert out['presets'] is None, 'LAWN_PRESETS is gone: a type no longer writes sliders'
+    assert out['aliased'] == ['kentucky_bluegrass', 'fine_fescue', 'st_augustine', 'perennial_ryegrass', 'tall_fescue', 'zoysia'], out['aliased']
     close(out['lawnToday'], [1, 1, 1, 1])
     close(out['waterToday']['a'], [1, 0, 1, 1])
     close(out['waterToday']['b'], [1, 1, 0, 0])
-    assert out['empty']['lawn']['type'] == 'lawn' and out['empty']['water']['gusts'] is False
+    assert out['empty']['lawn']['type'] == 'kentucky_bluegrass' and out['empty']['water']['gusts'] is False
     assert out['clamped'] == {'seed': 4, 'cut': 1, 'tint': '#aabbcc'}, out['clamped']
     close(out['water']['a'][:1], [0])
     close(out['water']['b'], [2, 1, 1.5, 0])
