@@ -15,7 +15,8 @@ import { createSlotRow, idleLibrary } from './slot_row.js';
 import { libUrl } from '../twin_library.js';
 import { anchorsOf } from '../model_anchors.js';
 import { libraryModelHref } from './library.js';
-import { fixtureModelHit } from '../fixture_models.js';
+import { fixtureModelHit, SOURCE_LAYER } from '../fixture_models.js';
+import { PICK_LAYER } from '../twin_generator.js';
 
 const FT = .3048;
 const MOUNT_HINT = 'Use Move to set the mounting surface.';
@@ -620,7 +621,8 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     const models = [];
     view.groups?.site?.updateWorldMatrix(true, true);
     view.groups?.site?.traverseVisible(object => {
-      if (object.isMesh && object.layers.isEnabled(0) && object.userData.fixtureModelBatch) models.push(object);
+      if (!object.isMesh || !object.layers.isEnabled(0) || object.layers.isEnabled(PICK_LAYER) || object.layers.isEnabled(SOURCE_LAYER)) return;
+      if (object.userData.fixtureModelBatch || fixtureModelHit({object})) models.push(object);
     });
     const intersections = [...ray.intersectObjects(root.children, true), ...ray.intersectObjects(models, false)]
       .map(hit => ({...hit, fixtureData:fixtureModelHit(hit) || hit.object.userData}))

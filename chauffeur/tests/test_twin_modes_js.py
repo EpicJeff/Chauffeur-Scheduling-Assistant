@@ -40,6 +40,28 @@ check('model_glow_follows_entity_without_bulb_spheres',async()=>{
   t.live.stop();assert.equal(material.emissiveIntensity,0,'stopping leaves the model dark');
  }finally{t.cleanup();}
 });
+check('fixture_rebind_keeps_linked_object_lamp_materials',async()=>{
+ const model={id:'fixture:linked',shape:'model',model:'sconce',at:[0,0,5],model_frame:{anchors:[
+  {id:'bulb',kind:'light',at:[0,0,0],dir:[0,-1,0]}]}};
+ const t=await rig({devices:[devices[0]],layoutExtra:{light_fixtures:{'light.a':[model]}}});
+ try{
+  t.live.stop();
+  const fixtureMesh=()=>{const material=new THREE.MeshStandardMaterial();material.userData.fixtureModelGlow=model.id;
+   return new THREE.Mesh(new THREE.BoxGeometry(),material);};
+  const before=fixtureMesh(),object=new THREE.Group();object.add(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial()));
+  applyObject(object,{id:'linked',object_kind:'lamp',light_entity:'light.a',emissive:true,emissive_color:'#ffffff'},{id:'b:linked'});
+  t.view.scene.add(before,object);const objectMaterial=object.children[0].material;
+  t.live=await liveModule.mountLive(t.view,{api:t.api});t.live.setMode('lights');
+  assert.ok(objectMaterial.emissiveIntensity>0,'linked object joins the fixture lamp at mount');
+  before.removeFromParent();const after=fixtureMesh();t.view.scene.add(after);
+  t.view.scene.dispatchEvent({type:'twinfixturemodelsrebuilt'});
+  for(const on of [false,true,false]){
+   t.states['light.a'].state=on?'on':'off';await t.live.refresh();
+   assert.equal(after.material.emissiveIntensity>0,on,'replacement fixture follows the switch');
+   assert.equal(objectMaterial.emissiveIntensity>0,on,'linked object still follows the switch after rebinding');
+  }
+ }finally{t.cleanup();}
+});
 check('batched_fixture_glows_follow_shared_and_independent_entities',async()=>{
  const {buildFixtureModels}=await import(file('static/twin/fixture_models.js'));
  const {disposeObject}=await import(file('static/twin/twin_library.js'));

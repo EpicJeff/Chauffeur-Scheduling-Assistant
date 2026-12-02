@@ -177,7 +177,14 @@ function fixtureData(entry) {
 // The ray's face is in the batch's non-indexed buffer. Return the editor's
 // fixture identity, never the batch's first owner or its bake copy id.
 export function fixtureModelHit(hit) {
-  if (!hit?.object?.userData.fixtureModelBatch || hit.faceIndex == null) return null;
+  const object = hit?.object;
+  if (!object || object.layers.isEnabled(PICK_LAYER) || object.layers.isEnabled(SOURCE_LAYER)) return null;
+  if (!object.userData.fixtureModelBatch) {
+    for (let owner = object; owner; owner = owner.parent) if (owner.userData.fixtureModel && owner.userData.fixtureId)
+      return {...owner.userData, pieceId:owner.userData.fixtureId};
+    return null;
+  }
+  if (hit.faceIndex == null) return null;
   const vertex = hit.faceIndex * 3;
   const range = hit.object.userData.snapRanges?.find(r => vertex >= r.start && vertex < r.start + r.count);
   return range ? {...range, pieceId:range.fixtureId} : null;
@@ -185,7 +192,7 @@ export function fixtureModelHit(hit) {
 
 function prepareSource(model, entry, batched) {
   Object.assign(model.userData, {kind:'light_fixture', visibilityKind:'fixture', fixtureId:entry.id,
-    building:entry.fixture.building, level:entry.fixture.level});
+    entity_id:entry.entity, building:entry.fixture.building, level:entry.fixture.level});
   const picks = [];
   model.traverse(mesh => {
     if (!mesh.isMesh) return;
@@ -200,12 +207,12 @@ function prepareSource(model, entry, batched) {
   if (batched) batchWeather.set(model, new Map());
 }
 
-function buildAssetBatch(rows) {
+function buildAssetBatch(rows, owner) {
   const root = new THREE.Group(), buckets = new Map(), bindings = new Map();
   root.name = 'fixture-model-batch'; root.userData.fixtureModelBatch = true;
   const owned = new Set(), lodBindings = new Map(), rangeBindings = new Map(), meshStates = new Map();
   const shown = node => {
-    for (let p = node; p && p !== root.parent; p = p.parent) if (!p.visible) return false;
+    for (let p = node; p && p !== owner; p = p.parent) if (!p.visible) return false;
     return true;
   };
   const syncRange = b => {
@@ -227,7 +234,9 @@ function buildAssetBatch(rows) {
       if (node.matrixAutoUpdate) node.updateMatrix();
       matrix = matrix.clone().multiply(node.matrix);
       const data = {...inherited, ...node.userData};
-      const nodeVisible = node.visible || lods.some(l => l.object === node);
+      // The placement root can be hidden by editor visibility at rebuild time;
+      // syncRange owns that transient state, rather than authored part visibility.
+      const nodeVisible = node === model || node.visible || lods.some(l => l.object === node);
       // Preserve every authored visibility/level domain, without the copy id.
       const visibility = Object.fromEntries(Object.entries(data).filter(([key]) => /level|viewing|visibility|ghost|pendingImport|heavyStandIn|modelTier/i.test(key)));
       if (node.isMesh && node.geometry?.attributes.position) {
@@ -335,6 +344,8 @@ function buildAssetBatch(rows) {
   }});
   for (const [model, ranges] of bindings) batchWeather.get(model).set(root, ranges);
   for (const binding of rangeBindings.values()) syncRange(binding);
+  // The first GPU upload sends the whole buffer and leaves updateRanges intact.
+  for (const mesh of meshStates.keys()) mesh.geometry.attributes.position.clearUpdateRanges();
   return root;
 }
 
@@ -355,7 +366,7 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
     if (old?.rows.length === rows.length && rows.every((e,i) => e.model === old.rows[i])) return;
     if (old?.root.parent === group) { old.root.removeFromParent(); disposeObject(old.root); }
     if (!rows.length) { batches.delete(resource); changed(); return; }
-    const root = buildAssetBatch(rows); group.add(root);
+    const root = buildAssetBatch(rows, group); group.add(root);
     batches.set(resource, {root, rows:rows.map(e => e.model)});
     changed();
   };
@@ -492,7 +503,7 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
     }));
   }
   for (const resource of new Set(assets.values())) {
-    const old = previous?.batches?.get(resource), rows = [...entries.values()].filter(e => e.resource === resource);
+    const old = previous?.batches?.get(resource), rows = [...entries.values()].filter(e => e.resource === resource && e.batched && e.model && !e.model.userData.disposed);
     if (old && old.rows.length === rows.length && rows.every((e,i) => e.model === old.rows[i])) batches.set(resource, old);
     else rebuild(resource);
   }

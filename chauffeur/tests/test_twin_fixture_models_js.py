@@ -49,6 +49,43 @@ await test('room_focus_leaves_CPU_sources_and_pick_shells_untouched',async()=>{
 const lodSource=()=>{const source=new T.LOD();for(const distance of [0,15]){const level=model();level.children[1].castShadow=true;source.addLevel(level,distance);}return source;};
 const rangePositions=(mesh,range)=>mesh.geometry.attributes.position.array.slice(range.start*3,(range.start+range.count)*3);
 const collapsed=values=>values.every((v,i)=>v===values[i%3]);
+await test('initial_batch_visibility_ignores_the_temporarily_hidden_owner_and_ancestors',async()=>{
+ for(const hideOwner of [false,true]){
+  const scene=new T.Scene(),site=new T.Group();scene.add(site);site.visible=hideOwner;
+  const built=buildFixtureModels(plan(),{},'high',{load:async()=>model()});site.add(built.group);built.group.visible=!hideOwner;
+  await built.ready;
+  try{
+   site.visible=true;built.group.visible=true;
+   for(const mesh of rendered(built.group)){
+    assert.equal(mesh.visible,true,'non-LOD batch draws when its owner is revealed');
+    assert.ok(!collapsed(rangePositions(mesh,mesh.userData.snapRanges[0])));
+   }
+  }finally{disposeObject(built.group);}
+ }
+});
+await test('visibility_restore_resyncs_a_batch_rebuilt_while_its_copy_was_hidden',async()=>{
+ const {createPieceVisibility}=await import(file('static/twin/twin_visibility.js'));
+ const built=buildFixtureModels(plan([fixture,{...fixture,id:'b'}]),{},'high',{load:async()=>model()});await built.ready;
+ const scene=new T.Scene();scene.add(built.group);const visibility=createPieceVisibility();
+ try{
+  visibility.set([fixture.id],[]);visibility.apply(scene);
+  const before=[...built.batches.values()][0].root;
+  const sibling=built.entries.get('b').model;sibling.removeFromParent();disposeObject(sibling);await Promise.resolve();
+  const after=[...built.batches.values()][0].root;assert.notEqual(after,before,'removing a sibling rebuilds the shared batch');
+  assert.equal(built.entries.get(fixture.id).model.visible,false);
+  visibility.restore(); // No intervening frame/enforce after rebuilding.
+  assert.equal(built.entries.get(fixture.id).model.visible,true);
+  for(const mesh of rendered(built.group)){
+   assert.equal(mesh.visible,true);assert.ok(!collapsed(rangePositions(mesh,mesh.userData.snapRanges[0])),'current batch is restored');
+  }
+ }finally{visibility.restore();disposeObject(built.group);}
+});
+await test('initial_LOD_buffers_have_no_pending_update_ranges_before_first_upload',async()=>{
+ const built=buildFixtureModels(plan([fixture,{...fixture,id:'b'}]),{},'high',{load:async()=>lodSource()});await built.ready;
+ try{for(const mesh of rendered(built.group))assert.deepEqual(mesh.geometry.attributes.position.updateRanges,[],
+  'the first full buffer upload must not leave build-time ranges for the next LOD switch');
+ }finally{disposeObject(built.group);}
+});
 await test('LOD_initial_batches_only_draw_and_shadow_the_current_level',async()=>{
  const built=buildFixtureModels(plan(),{},'high',{load:async()=>lodSource()});await built.ready;
  try{

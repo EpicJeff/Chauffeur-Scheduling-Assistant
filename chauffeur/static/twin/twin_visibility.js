@@ -11,6 +11,7 @@ export const visibilityKind = kind => KIND_ALIASES[kind] || kind;
 // the plan: restore before a deform, then take fresh backups of the result.
 export function createPieceVisibility() {
   let ids = new Set(), kinds = new Set();
+  let currentRoot = null;
   let seen = new WeakMap();
   const ownerFields = ['pieceId', 'id', 'fixtureId', 'kind', 'visibilityKind', 'parentPieceId', 'buildingId', 'building', 'levelId', 'levelKey'];
   const positions = new Map(), instances = new Map(), objects = new Map(), geometries = new Map();
@@ -31,10 +32,17 @@ export function createPieceVisibility() {
       else object.visible = value;
     }
     for (const [object, ranges] of ownedRanges) for (const range of ranges) object.userData.setRangeVisibility(range, true);
+    // A rebuild may replace the recorded batch before the next frame enforces
+    // visibility. Re-sync its current ranges after restoring source objects.
+    currentRoot?.traverse(object => {
+      if (object.userData.setRangeVisibility) for (const range of object.userData.snapRanges || [])
+        object.userData.setRangeVisibility(range, true);
+    });
     for (const [object, original] of geometries) { object.geometry.dispose(); object.geometry = original; }
     positions.clear(); instances.clear(); objects.clear();
     geometries.clear();
     ownedRanges.clear();
+    currentRoot = null;
     seen = new WeakMap();
   }
   function suppress(object) {
@@ -47,7 +55,7 @@ export function createPieceVisibility() {
   }
   function enforce(root) {
     // Optional imports and editor marker layers can arrive after rebuild.
-    if (root && (ids.size || kinds.size)) root.traverse(visit);
+    if (root && (ids.size || kinds.size)) { currentRoot = root; root.traverse(visit); }
     // Effect poses and editor marker draws own visible on every frame.
     for (const object of objects.keys()) {
       if (object.isLight) object.intensity = 0;
@@ -57,6 +65,7 @@ export function createPieceVisibility() {
   function apply(root) {
     restore();
     if (!root || !ids.size && !kinds.size) return;
+    currentRoot = root;
     root.traverse(visit);
   }
   function visit(object) {

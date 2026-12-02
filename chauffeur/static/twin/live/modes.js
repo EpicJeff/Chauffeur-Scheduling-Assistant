@@ -172,7 +172,7 @@ export function mountModes(view, live) {
       }
     });
     for (const lamp of lamps) if (lamp.emitter?.model_fixture_id)
-      lamp.objectMaterials = [...(fixtureMaterials.get(lamp.emitter.model_fixture_id) || [])];
+      lamp.objectMaterials = [...(fixtureMaterials.get(lamp.emitter.model_fixture_id) || []), ...(lamp.objectLampMaterials || [])];
   }
   bindFixtureMaterials();
   for (const { object, materials, box, position: lightPosition } of objectLamps.values()) {
@@ -184,6 +184,7 @@ export function mountModes(view, live) {
     const existing = object.entity && lamps.find(lamp => lamp.marker.entity_id === object.entity &&
       (!object.fire || (!lamp.objectSource && (!lamp.emitter || lamp.emitter.legacy))));
     if (existing) {
+      existing.objectLampMaterials = [...(existing.objectLampMaterials || []), ...materials];
       existing.objectMaterials = [...(existing.objectMaterials || []), ...materials];
       if (object.fire) {
         // A light-domain pit can also have an auto-placed room marker. Its
