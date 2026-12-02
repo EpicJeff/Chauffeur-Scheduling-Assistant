@@ -107,6 +107,10 @@ def scenario_summary_cost_and_parity():
 
 def scenario_materials_roles_and_trim():
     u, m, card, test, other = seed()
+    link_meta = {'parent': '1', 'url': 'https://docs.google.com/document/d/demo/edit',
+                 'unread_reason': 'sign-in', 'read_at': '2026-12-02T12:00:00+00:00'}
+    link, _ = ss.upsert_canvas_material(u['id'], 'student', '1#link', type='Link', title='Reading',
+        position=1, text='', canvas_updated=None, readable=False, meta=link_meta)
     sheet = ss.add_scan_material(u['id'], 'student', 'Fractional', 'Lesson')
     with storage.db_lock:
         storage.study_materials_table.update({'position': 1.5, 'hidden': True}, storage.Query().id == sheet['id'])
@@ -115,6 +119,8 @@ def scenario_materials_roles_and_trim():
         detail = client.get(f'/api/study/units/{u["id"]}?member_id=student', headers={'x-member-token': 'student'}).json()
         material = next(row for row in detail['materials'] if row['id'] == sheet['id'])
         check(material.get('position') == 1.5 and material.get('hidden') is True, 'materials expose positions and hidden state')
+        linked = next(row for row in detail['materials'] if row['id'] == link['id'])
+        check(linked['meta'] == link_meta and linked['readable'] is False, 'material API exposes link URL and unread reason')
         for target in ('student', 'parent', 'missing'):
             r = client.get('/api/study/units?member_id=' + target, headers={'x-member-token': 'helper'})
             check(r.status_code == 403, 'helper role checked before target')

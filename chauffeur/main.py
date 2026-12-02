@@ -17042,6 +17042,7 @@ def study_unit(unit_id: str, request: Request, member_id: str):
         tests.append(row)
     return {'unit': unit, 'sections': sections, 'cards': cards,
             'materials': [{**{k: m[k] for k in ('id', 'title', 'source', 'type', 'readable', 'position')},
+                           'meta': m.get('meta') or {},
                            'hidden': bool(m.get('hidden')),
                            'coming_up': not study_aids.is_taught(m, line)} for m in materials],
             'line': line, 'progress': counts, 'tests': tests,

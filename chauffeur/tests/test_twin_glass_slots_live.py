@@ -171,13 +171,14 @@ def scenario_L2_house_materials_panes_and_draw_budget():
         floor.click()
         page.locator('#dock-pane-scene #editor-floors').get_by_role('button', name='All floors', exact=True).click()
         page.locator('#dock-pane-scene #editor-floors').get_by_role('button', name='Change the house', exact=True).click()
-        # Since slice 4 the building card's House materials is a button that opens the centred dialog.
+        # The building card opens House materials in Properties, leaving the scene live.
         page.locator('#piece-card').get_by_role('button', name='House materials', exact=True).click()
-        page.locator('#editor-dialog #house-materials [data-library-slot="Panes"]').wait_for()
+        page.locator('#properties-content #house-materials [data-library-slot="Panes"]').wait_for()
+        assert page.locator('#editor-dialog').is_hidden()
         page.wait_for_function('() => window.__twin?.ready', polling=500)
         page.wait_for_function('() => /\\d+ draws/.test(document.querySelector(".twin-frame-meter")?.textContent || "")', polling=500)
         before = page.evaluate('() => window.__twin.stats().drawCalls')
-        slot = page.locator('#editor-dialog #house-materials [data-library-slot="Panes"]')
+        slot = page.locator('#properties-content #house-materials [data-library-slot="Panes"]')
         page.locator('#dock-tab-library').click()
         page.locator(f'#library-entries [data-material="{STATE["panes"]}"]').click()
         slot.locator('[data-slot-use]').click()

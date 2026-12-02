@@ -1,6 +1,31 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1025 (2026-12-02).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1027 (2026-12-02).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1027 (2026-12-02): House materials opens in the Properties panel, not a window over the scene. The 3D view stays uncovered and live (orbit, zoom, select) while materials, lawn look and water look change; the Library above it still feeds the slots.**
+
+Design `chauffeur/docs/house_materials_in_properties_design.md`; plan `..._plan.md`.
+
+- **Entry points.** House menu, the building card's House materials button and the empty Properties button all call `openHouseMaterials`, which renders `#house-materials` with `dock.properties.render` (crumbs `<building> > House materials`). Opening cancels armed Properties tools (terrain, devices, roof, draw and the Lot draw tool) first.
+- **Lifetime.** Re-pressing while the page is showing keeps the shelf and scroll (`reveal: !showing`). Any other open rebuilds it. Refreshing an unchanged selection after material saves, Undo/Redo or idle polls keeps the page and its slots alive. Leaving it in any way (Back, a replacement page, a new non-empty or multi selection, Start over, house load, editor close) runs `closeHouseMaterials`, which disposes the slots (unsaved yard-look previews restore, the blade-stats timer stops), empties and hides the host.
+- **Dock `onLeave`.** `properties.render(..., { onLeave })` runs once when the page is replaced or cleared. A page that had `onLeave` is never kept as another page's `previous`, so deselecting never brings a stale House materials back.
+- **Dialogs.** The `dock: 'live'` dialog mode and its CSS are gone. Every editor dialog is modal.
+- Tests: `test_twin_editor_history_js`, `test_twin_house_materials_panel_js`, `test_twin_yard_look_cards_js`, `test_twin_editor_shell_js` (five existing failures: canvas/Scene tree context menus, Chair menu Edit in Library, fixture cancel listener count and editor boot createDevicePlacement), `test_twin_selection_js`.
+- Known: not device-verified; the live glass/surface slot Playwright tests had selectors updated but were not run.
+
+**v2.499.1026 (2026-12-02): study aids test the subject, not the lesson plan, and read everything a unit links to. Practice tests and flashcards ask about the history, science or maths itself; lesson-plan wording (learning targets, Lesson N, Day N) only points to a topic. Links and attachments in Canvas units are read as study material.**
+
+Design `docs/design/study-questions-test-the-subject.md` (+ `-summary.md`); plan `docs/design/study-questions-test-the-subject-plan.md`.
+
+- **Generation rules.** `study_aids._GENERATION_SYSTEM` (cards and tests): test the subject; lesson-plan text is a topic pointer and never appears in a front, prompt or answer; facts from the material first, then standard school-level knowledge where the material only names a topic, inside the unit's topics only; the `why` states the fact, not its source. Practice-test prompts carry `course` (the task's course display name) and `units`; unit prompts carry `course` when the class is known.
+- **Guard.** `is_plan_question` drops plan-style test questions (`sanitize_test_output`) and card fronts (`sanitize_unit_output`): learning target/objective, Lesson N, Day N (not "day N of"), students will, leading "I can", "according to the lesson/material/page/slides", "in this lesson/unit/module" (not unit circle etc.), "will be explained/covered/...". A test left under 5 questions waits and retries.
+- **Existing aids.** `TEST_RULES = 2` is folded into the practice test `material_hash`, so tests built under the old rules rebuild once (tap or daily pass). `hide_plan_cards` runs once from `run_daily` (app state `study_plan_cards_v2`, needs no AI key, runs at cap 0) and hides plan-style cards; review history stays.
+- **Linked material.** `study_canvas`: links in page bodies, assignment/discussion/quiz descriptions and discussion messages, discussion `attachments`, and ExternalUrl items become `type='Link'` materials (`canvas_item_id = "<item>#<sha1(url)[:12]>"`) that inherit the parent's position, unlock, due, completed, module position and drip, so the taught line treats them like the parent. `meta`: parent, url, read_at, unread_reason, size. One level only; 30 links per item, 100 per unit per read.
+- **How links are read.** Canvas files/pages/assignments/discussions on the feed host (case-insensitive host + port) through the token API; Canvas tools -> `tool`. Google Docs/Slides/Sheets/Drive (including `/u/N/` links) through public export; a sign-in redirect, 401/403 or HTML export -> `sign-in`. Video hosts -> `video` without a fetch. Everything else via `_fetch_public`: no token, no cookies, `.netrc` off, manual redirects (5), every hop's addresses must be global (private, loopback, link-local, reserved, multicast refused -> `blocked`), 15 MB / 15 s. Canvas signed file downloads use the same guarded fetch.
+- **Re-reads.** A link is re-read with its parent or after 7 days; a transient failure keeps the old text and retries next read; an ExternalUrl whose URL changes is re-read; a link that leaves its parent is `gone`. Existing parents get one discovery read (`links_read`).
+- **Page.** The unit's Materials list shows the link's host and "Can't read this · needs sign-in / video / Canvas tool / too large"; `GET /api/study/units/{id}` now returns material `meta`.
+- Tests: `test_study_generate`, `test_study_canvas`, `test_study_aids`, `test_study_store`, `test_study_routes`, `test_study_agent_tools`, `test_study_view_live`.
+- Known: not device-verified; no real Canvas course or Google file read end to end. Not read: video transcripts, scanned PDFs without text, school-only Google files. State standards are a separate idea.
 
 **v2.499.1025 (2026-12-02): lawn grass types. The Lawn look Type is now a turf species with its own blade shape: Kentucky bluegrass (default, identical to before), perennial ryegrass, fine fescue, tall fescue, Bermuda, zoysia, St. Augustine and centipede. Full coverage at any Scale, and a blade counter on the card.**
 

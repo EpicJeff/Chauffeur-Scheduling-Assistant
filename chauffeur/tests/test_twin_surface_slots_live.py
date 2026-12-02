@@ -416,16 +416,16 @@ def scenario_house_wide_role_recolours_inheritors():
         page.get_by_role('button', name='All floors', exact=True).click()
         _select_piece(page, b, b)
         page.locator('#piece-card').get_by_role('button', name='House materials', exact=True).click()
-        dialog = '#editor-dialog #house-materials'
+        dialog = '#properties-content #house-materials'
         page.locator(f'{dialog} [data-library-slot="Siding"]').wait_for(state='visible')
         before = _records(page, bid=b['id'], role='siding')
         faces = [r for r in before if r['part'] in ('left', 'right')]
         inheritors = [r for r in faces if r['material'] == assets['current']['id']]
         overridden = [r for r in faces if r['piece'] == w['id'] and r['part'] == side]
         assert len({r['piece'] for r in inheritors}) > 1 and overridden
-        # The dialog remains open and the actual dock is interactive.
+        # Properties remains open and the Library is interactive.
         _choose(page, assets['selected'])
-        assert page.locator('#editor-dialog').is_visible()
+        assert page.locator('#editor-dialog').is_hidden()
         _use(page, 'Siding', assets['selected'], dialog)
         current = next(x for x in L._plan(page)['buildings'] if x['id'] == b['id'])
         assert current['materials']['siding'] == {'id': assets['selected']['id']}

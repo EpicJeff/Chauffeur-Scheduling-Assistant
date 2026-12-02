@@ -149,6 +149,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   }
   function applySelectionState(state, primaryRef = selectionStore.primary()) {
     const changed = (selection?.pieceId ?? null) !== (state.id ?? null) || (selection?.buildingId ?? null) !== (state.building ?? null);
+    const notification = refreshingSelection && !changed ? { ...state, refreshing: true } : state;
     const previousKind = prevPrimaryKind;
     prevPrimaryKind = primaryRef?.kind ?? state.kind ?? null;
     if (split && (state.id !== split.wall || state.building !== split.building)) cancelSplit();
@@ -160,7 +161,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (!selection) panel.clearSelection();
     if (state.level) levelKey = `${state.building}:${state.level}`;
     if (selectionStore.members().length > 1) {
-      delegate?.selectionChanged?.({ ...state, id: '__selection_set__' });
+      delegate?.selectionChanged?.({ ...notification, id: '__selection_set__' });
       cards.draw(selection);
     } else if (primaryRef && isDelegateKind(primaryRef.kind)) {
       if (primaryRef.kind === 'terraces') {
@@ -175,7 +176,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
           openDelegateCard(primaryRef);
         }
       } else {
-        delegate?.selectionChanged?.(state);
+        delegate?.selectionChanged?.(notification);
         const cur = delegate?.visibilitySelection?.();
         const cardEl = el('piece-card');
         if (!cardEl?.dataset.fixtureCard || cur?.id !== primaryRef.pieceId) {
@@ -191,11 +192,11 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
           dock?.properties.clear(cardEl);
         }
         if (previousKind === 'terraces') {
-          delegate?.selectionChanged?.({ ...state, id: '__cleared__' });
+          delegate?.selectionChanged?.({ ...notification, id: '__cleared__' });
         }
       }
       cards.draw(selection);
-      delegate?.selectionChanged?.(state);
+      delegate?.selectionChanged?.(notification);
     }
     handles?.refresh(); gizmo?.draw();
     drawDimensions(getPlan(), state);
