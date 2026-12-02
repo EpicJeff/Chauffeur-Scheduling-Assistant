@@ -64,8 +64,8 @@ export function mergeStatic(group, { perPiece = false } = {}) {
   group.traverse(o => {
     // Independently faded viewing domains must never merge into their parent.
     for (let p = o.parent; p && p !== group; p = p.parent)
-      if (p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel) return;
-    if (!o.isMesh || o.userData.fixtureModel || o.userData.part === 'ceiling' || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
+      if (p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel || p.userData.fixtureModelBatch) return;
+    if (!o.isMesh || o.userData.fixtureModel || o.userData.fixtureModelBatch || o.userData.part === 'ceiling' || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
         !o.geometry?.attributes.position || Object.keys(o.geometry.morphAttributes || {}).length) return;
     let g;
     try {

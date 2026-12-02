@@ -878,16 +878,16 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null) {
   };
   root.traverse(o=>{
     if(o.userData?.syncBakeCover)o.userData.syncBakeCover(cover,worldScale,o.matrixWorld);
-    if(o.userData.fixtureModel){
+    if(o.userData.fixtureModel && !o.layers.isEnabled(31)){
       // Small fixtures use one world-space bounds-centre sample per copy.
-      // The exposure uniform lives on copy-owned materials, so every part
-      // and LOD keeps the asset's geometry, without another shader variant.
+      // Batches receive that scalar through this copy's weatherOpen ranges.
       const box=new THREE.Box3().setFromObject(o);
       box.getCenter(p).multiplyScalar(worldScale);
       const open=box.isEmpty()?0:cover.staticOpen(p.x,p.y,p.z,false);
       setFixtureWeatherOpen(o,open?open*cover.slabOpen(p.x,p.y,p.z):0);
     }
     for(let node=o;node;node=node.parent)if(node.userData.fixtureModel)return;
+    if(o.userData.fixtureModelBatch)return;
     if(!o.isMesh||!o.geometry?.attributes.position||o.layers.isEnabled(31))return;
     let g=o.geometry;
     const instanceExposure=o.userData.weatherInstanceColor?o.instanceColor:null;

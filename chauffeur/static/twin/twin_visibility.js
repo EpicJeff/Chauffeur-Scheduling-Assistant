@@ -12,9 +12,9 @@ export const visibilityKind = kind => KIND_ALIASES[kind] || kind;
 export function createPieceVisibility() {
   let ids = new Set(), kinds = new Set();
   let seen = new WeakMap();
-  const ownerFields = ['pieceId', 'id', 'kind', 'visibilityKind', 'parentPieceId', 'buildingId', 'building', 'levelId', 'levelKey'];
+  const ownerFields = ['pieceId', 'id', 'fixtureId', 'kind', 'visibilityKind', 'parentPieceId', 'buildingId', 'building', 'levelId', 'levelKey'];
   const positions = new Map(), instances = new Map(), objects = new Map(), geometries = new Map();
-  const hidden = data => ids.has(data.pieceId ?? data.id) || ids.has(data.parentPieceId) || ids.has(data.buildingId ?? data.building)
+  const hidden = data => ids.has(data.pieceId ?? data.id) || ids.has(data.fixtureId) || ids.has(data.parentPieceId) || ids.has(data.buildingId ?? data.building)
     || kinds.has(visibilityKind(data.visibilityKind ?? data.kind));
   function restore() {
     for (const [attribute, ranges] of positions) {

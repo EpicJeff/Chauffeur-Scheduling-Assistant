@@ -40,6 +40,31 @@ check('model_glow_follows_entity_without_bulb_spheres',async()=>{
   t.live.stop();assert.equal(material.emissiveIntensity,0,'stopping leaves the model dark');
  }finally{t.cleanup();}
 });
+check('batched_fixture_glows_follow_shared_and_independent_entities',async()=>{
+ const {buildFixtureModels}=await import(file('static/twin/fixture_models.js'));
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ for(const mode of ['shared','independent','zero-share']){
+  const shared=mode!=='independent';
+  const lights=Array.from({length:10},(_,i)=>({device_id:'lamp'+i,name:'Lamp '+i,kind:'light',entity_id:'light.batch'+i,state:'off',attributes:{brightness:255}}));
+  const rows=Object.fromEntries(lights.map((d,i)=>[d.entity_id,[]]));
+  for(let i=0;i<10;i++)rows[lights[shared?0:i].entity_id].push({id:'batch'+i,shape:'model',model:'sconce',at:[i*2,0,4],model_frame:{glow:['glass']}});
+  if(mode==='zero-share')rows[lights[0].entity_id][9].share=0;
+  const t=await rig({devices:lights,layoutExtra:{light_fixtures:rows}});let built;
+  try{
+   t.live.stop();t.view.plan.light_fixtures=rows;built=buildFixtureModels(t.view.plan,{},'low',{load:async()=>{
+    const root=new THREE.Group();for(const partKey of ['glass','shade']){const mesh=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial());mesh.userData.partKey=partKey;root.add(mesh);}return root;
+   }});await built.ready;t.view.scene.add(built.group);
+   t.live=await liveModule.mountLive(t.view,{api:t.api});t.live.setMode('lights');
+   t.states['light.batch0'].state='on';await t.live.refresh();
+   const glows=[];built.group.traverse(o=>{if(o.isMesh&&o.layers.isEnabled(0)&&o.material.userData.fixtureModelGlow)glows.push(o.material);});
+   assert.equal(glows.length,mode==='zero-share'?2:shared?1:10);
+   for(const material of glows)assert.equal(material.emissiveIntensity>0,material.userData.fixtureModelGlowIds.includes('batch0'));
+   if(mode==='shared')assert.equal(glows[0].userData.fixtureModelGlowIds.length,10);
+   if(mode==='zero-share')assert.ok(glows.find(m=>m.userData.fixtureModelGlowIds.includes('batch9')).emissiveIntensity===0);
+   t.live.stop();assert.ok(glows.every(m=>m.emissiveIntensity===0));
+  }finally{t.cleanup();if(built)disposeObject(built.group);}
+ }
+});
 check('lamp_object_light_anchors_match_bake_and_fallback_unchanged',async()=>{
  const t=await rig({devices:[]});
  try{

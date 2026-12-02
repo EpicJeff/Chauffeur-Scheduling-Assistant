@@ -15,6 +15,7 @@ import { createSlotRow, idleLibrary } from './slot_row.js';
 import { libUrl } from '../twin_library.js';
 import { anchorsOf } from '../model_anchors.js';
 import { libraryModelHref } from './library.js';
+import { fixtureModelHit } from '../fixture_models.js';
 
 const FT = .3048;
 const MOUNT_HINT = 'Use Move to set the mounting surface.';
@@ -616,16 +617,24 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     view.camera.updateMatrixWorld(true);
     screenRay(ray, view, event);
     draw(); root.updateMatrixWorld(true);
-    const intersections = ray.intersectObjects(root.children, true).filter(hit => hit.object.visible && hit.object.userData.fixtureId && view.isPiecePickable?.(hit.object.userData) !== false);
+    const models = [];
+    view.groups?.site?.updateWorldMatrix(true, true);
+    view.groups?.site?.traverseVisible(object => {
+      if (object.isMesh && object.layers.isEnabled(0) && object.userData.fixtureModelBatch) models.push(object);
+    });
+    const intersections = [...ray.intersectObjects(root.children, true), ...ray.intersectObjects(models, false)]
+      .map(hit => ({...hit, fixtureData:fixtureModelHit(hit) || hit.object.userData}))
+      .filter(hit => hit.object.visible && hit.fixtureData.fixtureId && view.isPiecePickable?.(hit.fixtureData) !== false)
+      .sort((a,b) => a.distance - b.distance);
     if (!intersections.length) return [];
     const piece = view.pick(event.clientX, event.clientY);
     const depth = piece?.point ? ray.ray.origin.distanceTo(new THREE.Vector3(...piece.point)) : Infinity, seen = new Set();
     return intersections.filter(hit => {
-      const data = hit.object.userData;
+      const data = hit.fixtureData;
       if (depth < hit.distance - .2 || seen.has(data.fixtureId)) return false;
       seen.add(data.fixtureId); return true;
     }).map(hit => {
-      const data = hit.object.userData;
+      const data = hit.fixtureData;
       return { ...data, kind: data.effectId ? 'effect_fixture' : 'light_fixture', id: data.effectId || data.fixtureId,
         building: data.building || null, pieceId: data.effectId || data.fixtureId, buildingId: data.building || null,
         distance: hit.distance, point: hit.point.toArray() };

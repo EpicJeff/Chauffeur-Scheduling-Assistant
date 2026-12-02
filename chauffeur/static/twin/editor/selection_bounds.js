@@ -263,6 +263,10 @@ export function selectionBoxFor({ yard, scene, plan, visible = () => true, piece
     if (!box) { box = itemBox.clone(); matchedRef = ref; }
     else box.union(itemBox);
   };
+  if (kind === 'light_fixture' && yard && visible(yard)) {
+    visitSubtree(yard, {}, visible, collect, pieceId);
+    if (matchedRef) return {...matchedRef, box};
+  }
   if (kind === 'light_fixture' || kind === 'effect_fixture' || buildingId) {
     for (const marker of fixtureMarkerObjects(scene)) {
       const id = marker.userData.effectId || marker.userData.fixtureId;

@@ -48,7 +48,7 @@ function shallowGeometry(source) {
 function placedMesh(mesh) {
   const g = mesh.geometry, d = mesh.userData;
   if (!mesh.isMesh || !g?.userData.bakeExcluded || !g.attributes.position ||
-      g.userData.bakeHeightfield || d.terrain || d.fireFlame || d.effectFixture || d.garageDoor || mesh.isInstancedMesh || mesh.layers.isEnabled(31)) return false;
+      g.userData.bakeHeightfield || d.terrain || d.fireFlame || d.effectFixture || d.garageDoor || mesh.isInstancedMesh || mesh.layers.isEnabled(31) || mesh.layers.isEnabled(30)) return false;
   for (let p = mesh; p; p = p.parent) if (p.userData.ghost || p.userData.pendingImport) return false;
   return true;
 }
@@ -114,7 +114,8 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
     view.scene.traverse(mesh => {
       const g = mesh.geometry, d = mesh.userData;
       if (!placedMesh(mesh)) {
-        if (mesh.isMesh) for (const material of [].concat(mesh.material || [])) surfaceMaterials.add(material);
+        if (mesh.isMesh && !mesh.layers.isEnabled(30) && !mesh.layers.isEnabled(31))
+          for (const material of [].concat(mesh.material || [])) surfaceMaterials.add(material);
         return;
       }
       let owner = mesh;
@@ -130,7 +131,10 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
         let copy = byCopy.get(key);
         if (!copy) { copy = {box:new THREE.Box3(), ranges:[]}; byCopy.set(key, copy); }
         const end = Math.min(g.attributes.position.count, r.start + r.count);
-        for (let i = r.start; i < end; i++) copy.box.expandByPoint(point.fromBufferAttribute(g.attributes.position, i).applyMatrix4(mesh.matrixWorld));
+        if (r.fixtureModelBounds) {
+          const [x,y,z,X,Y,Z] = r.fixtureModelBounds;
+          copy.box.union(new THREE.Box3(new THREE.Vector3(x,y,z), new THREE.Vector3(X,Y,Z)).applyMatrix4(mesh.matrixWorld));
+        } else for (let i = r.start; i < end; i++) copy.box.expandByPoint(point.fromBufferAttribute(g.attributes.position, i).applyMatrix4(mesh.matrixWorld));
         // Fixtures retain shared asset geometry. One per-copy uniform selects
         // the brick for every part/LOD; merged placements retain vertex indices.
         let copyIndex = null;

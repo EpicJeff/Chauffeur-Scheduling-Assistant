@@ -13,7 +13,7 @@ registerHooks({load(url,ctx,next){
  return {...loaded,format:'module',source:loaded.source.toString()+'\nexport {WebGLPrograms};'};
 }});
 const {WebGLPrograms}=await import(three+'?program-key-test');
-const {buildFixtureModels,fixtureModelsKey}=await import(file('static/twin/fixture_models.js'));
+const {buildFixtureModels,fixtureModelsKey,fixtureModelHit}=await import(file('static/twin/fixture_models.js'));
 const {copyPoint,lotToWorld}=await import(file('static/twin/model_anchors.js'));
 const {resolveFixture}=await import(file('static/twin/live/emitters.js'));
 const {buildTwin,mergeStatic}=await import(file('static/twin/twin_generator.js'));
@@ -28,6 +28,101 @@ const model=()=>{
   const mesh=new T.Mesh(new T.BoxGeometry(.2,.3,.1),material);mesh.userData.partKey=key;root.add(mesh);}
  return root;
 };
+const rendered = root => {const out=[];root.traverse(o=>{if(o.isMesh && o.layers.isEnabled(0))out.push(o);});return out;};
+const copies = built => [...built.entries.values()].filter(e=>e.model).map(e=>e.model);
+await test('batch_draw_counts_switch_domains_weather_and_identity',async()=>{
+ const counts=[];
+ for(const n of [0,1,10]){
+  const built=buildFixtureModels(plan(Array.from({length:n},(_,i)=>({...fixture,id:'batch:'+i,at:[i*2,0,3]}))),{},'low',{load:async()=>model()});await built.ready;
+  const meshes=rendered(built.group);counts.push(meshes.length);
+  console.log('  scene draws',n,meshes.length,'merged bytes',meshes.reduce((n,m)=>n+Object.values(m.geometry.attributes).reduce((n,a)=>n+a.array.byteLength,0),0));
+  if(n){assert.equal(meshes.length,2);for(const mesh of meshes){assert.equal(mesh.userData.snapRanges.length,n);assert.equal(mesh.geometry.userData.snapRanges,mesh.userData.snapRanges);}}
+  if(n===10){
+   const {setFixtureWeatherOpen}=await import(file('static/twin/fixture_models.js'));
+   setFixtureWeatherOpen(built.entries.get('batch:0').model,0);setFixtureWeatherOpen(built.entries.get('batch:1').model,1);
+   for(const mesh of meshes){const [a,b]=mesh.userData.snapRanges,attr=mesh.geometry.attributes.weatherOpen;
+    assert.equal(a.fixtureModel,'batch:0');assert.equal(a.pieceId,'fixture:batch:0');assert.equal(a.fixtureId,'batch:0');assert.ok(a.partKey);
+    assert.ok(Array.from(attr.array.slice(a.start,a.start+a.count)).every(x=>x===0));assert.ok(Array.from(attr.array.slice(b.start,b.start+b.count)).every(x=>x===1));
+   }
+   const {selectionBoxFor}=await import(file('static/twin/editor/selection_bounds.js'));built.group.updateMatrixWorld(true);
+   const box=selectionBoxFor({yard:built.group,plan:plan(),pieceId:'batch:0',kind:'light_fixture'});
+   assert.equal(box.fixtureId,'batch:0');assert.ok(box.box.getSize(new T.Vector3()).length()<2);
+   const ray=new T.Raycaster();ray.layers.set(31);const copy=built.entries.get('batch:0').model;
+   const centre=new T.Box3().setFromObject(copy).getCenter(new T.Vector3());ray.set(centre.clone().add(new T.Vector3(0,0,10)),new T.Vector3(0,0,-1));
+   const hits=ray.intersectObject(built.group,true);assert.ok(hits.length);assert.equal(hits[0].object.userData.fixtureId,'batch:0');
+   const surfaceRay=new T.Raycaster(ray.ray.origin,ray.ray.direction),surfaceHits=surfaceRay.intersectObjects(meshes,false);
+   assert.ok(surfaceHits.length);assert.equal(fixtureModelHit(surfaceHits[0]).fixtureId,'batch:0');
+   const {modelOccluderMeshes}=await import(file('static/twin/bake/model_occluder_meshes.js'));
+   const own='fixture:batch:0',occluders=modelOccluderMeshes(built.group,plan([...built.entries.values()].map(e=>e.fixture)),centre,100,own);
+   assert.equal(occluders.filter(m=>m.userData.modelCopyId===own).length,1,'own shade comes from the CPU copy, excluding glow');
+   assert.equal(occluders.length,10,'one shade per fixture, without duplicate batch occluders');
+   const {createPieceVisibility}=await import(file('static/twin/twin_visibility.js')),visibility=createPieceVisibility();
+   const positions=meshes.map(m=>m.geometry.attributes.position.array.slice());visibility.set(['batch:0'],[]);visibility.apply(built.group);
+   for(const mesh of meshes){const [a,b]=mesh.userData.snapRanges,attr=mesh.geometry.attributes.position;
+    for(let i=a.start+1;i<a.start+a.count;i++)assert.deepEqual(Array.from(attr.array.slice(i*3,i*3+3)),Array.from(attr.array.slice(a.start*3,a.start*3+3)));
+    assert.ok(new Set(attr.array.slice(b.start*3,(b.start+b.count)*3)).size>3,'other fixture stays drawn');
+   }
+   visibility.restore();for(const [i,mesh] of meshes.entries())assert.deepEqual(mesh.geometry.attributes.position.array,positions[i]);
+  }
+  const geometries=meshes.map(m=>m.geometry);let releases=0;for(const g of geometries)g.addEventListener('dispose',()=>releases++);
+  disposeObject(built.group);assert.equal(releases,geometries.length);
+ }
+ assert.deepEqual(counts,[0,2,2]);
+ const p=plan([]);p.light_fixtures=Object.fromEntries(Array.from({length:10},(_,i)=>['light.'+i,[{...fixture,id:'switch:'+i}]]));
+ const built=buildFixtureModels(p,{},'low',{load:async()=>model()});await built.ready;
+ assert.equal(rendered(built.group).length,11);assert.equal(rendered(built.group).filter(m=>m.material.userData.fixtureModelGlow).length,10);disposeObject(built.group);
+ const unlinked=buildFixtureModels({...plan(),light_fixtures:{'':[fixture,{...fixture,id:'unlinked'}]}},{},'low',{load:async()=>model()});await unlinked.ready;
+ assert.equal(rendered(unlinked.group).length,3,'unlinked fixtures retain independent glow meshes');disposeObject(unlinked.group);
+});
+await test('merged_float_attributes_keep_secondary_uvs_manual_matrices_and_shadow_domains',async()=>{
+ const source=new T.Group(),material=new T.MeshStandardMaterial();
+ for(let i=0;i<2;i++){
+  const geometry=new T.BoxGeometry(.2,.3,.1);geometry.setAttribute('uv1',geometry.attributes.uv.clone());
+  const mesh=new T.Mesh(geometry,material);mesh.userData.partKey='shade';mesh.castShadow=!!i;
+  mesh.matrixAutoUpdate=false;mesh.matrix.makeTranslation(i*3,0,0);source.add(mesh);
+ }
+ const built=buildFixtureModels(plan([fixture,{...fixture,id:'two',at:[20,0,3]}]),{},'low',{load:async()=>source});await built.ready;
+ const meshes=rendered(built.group);assert.equal(meshes.length,2,'shadow domains stay separate even with one material');
+ assert.deepEqual(meshes.map(m=>m.castShadow),[false,true]);
+ for(const mesh of meshes){assert.equal(mesh.geometry.index,null);assert.ok(mesh.geometry.attributes.uv1.array instanceof Float32Array);assert.equal(mesh.userData.snapRanges.length,2);}
+ const boxes=meshes.map(m=>m.geometry.boundingBox);assert.ok(boxes[0].min.distanceTo(boxes[1].min)>2,'manual part transforms are baked');
+ disposeObject(built.group);
+});
+await test('edits_reuse_other_asset_batches_and_late_load_rebuilds_only_its_asset',async()=>{
+ const late=new Map(),sources=new Map(),load=async(id,kit,callback)=>{late.set(id,callback);const source=model();sources.set(id,source);return source;};
+ const p=plan([fixture,...Array.from({length:9},(_,i)=>({...fixture,id:'same:'+i,at:[10+i,0,2]})),{...fixture,id:'other:1',model:'other',at:[30,0,2]}]);
+ const old=buildFixtureModels(p,{},'high',{load});await old.ready;
+ const asset=old.entries.get(fixture.id).resource,other=old.entries.get('other:1').resource;
+ const otherBatch=old.batches.get(other).root,oldBatch=old.batches.get(asset).root;
+ let disposed=0;for(const mesh of rendered(oldBatch))mesh.geometry.addEventListener('dispose',()=>disposed++);
+ const changed=structuredClone(p);changed.light_fixtures['light.a'][0].at[0]+=3;
+ const start=performance.now(),next=buildFixtureModels(changed,{},'high',{previous:old,load});await next.ready;next.adopt();
+ console.log('  move one fixture ms',performance.now()-start);
+ assert.equal(next.batches.get(other).root,otherBatch,'unchanged asset batch survives');assert.notEqual(next.batches.get(asset).root,oldBatch);
+ disposeObject(old.group);assert.equal(disposed,2);assert.equal(rendered(next.group).length,4);
+ const before=next.batches.get(asset).root;late.get('sconce')(model());await Promise.resolve();
+ assert.notEqual(next.batches.get(asset).root,before);assert.equal(next.batches.get(other).root,otherBatch);assert.equal(rendered(next.group).length,4);
+ const reassigned=structuredClone(changed);reassigned.light_fixtures['light.b']=[reassigned.light_fixtures['light.a'].shift()];
+ assert.notEqual(fixtureModelsKey(reassigned),fixtureModelsKey(changed));
+ const third=buildFixtureModels(reassigned,{},'high',{previous:next,load});await third.ready;third.adopt();disposeObject(next.group);
+ assert.equal(rendered(third.group).length,5,'new switch separates one glow');disposeObject(third.group);
+});
+await test('LOD_ranges_keep_separate_distances_and_release_observers_across_reuse',async()=>{
+ const source=new T.LOD();for(const distance of [0,15])source.addLevel(model(),distance);
+ const built=buildFixtureModels(plan([fixture,{...fixture,id:'far',at:[80,0,3]}]),{},'high',{load:async()=>source});await built.ready;
+ const scene=new T.Scene();scene.add(built.group);scene.updateMatrixWorld(true);const camera=new T.PerspectiveCamera();
+ const [near,far]=copies(built);camera.position.copy(near.getWorldPosition(new T.Vector3()));camera.updateMatrixWorld(true);
+ for(const copy of copies(built))copy.update(camera);
+ assert.equal(near.getCurrentLevel(),0);assert.equal(far.getCurrentLevel(),1);assert.equal(rendered(built.group).length,4);
+ for(const mesh of rendered(built.group))for(const range of mesh.userData.snapRanges){
+  const positions=mesh.geometry.attributes.position.array.slice(range.start*3,(range.start+range.count)*3);
+  assert.ok(range.fixtureModelBounds.every(Number.isFinite));assert.ok(positions.every(Number.isFinite));
+ }
+ const p=plan([fixture,{...fixture,id:'far',at:[80,0,3]}]),next=buildFixtureModels(p,{},'high',{previous:built,load:async()=>source});await next.ready;next.adopt();disposeObject(built.group);
+ camera.position.copy(far.getWorldPosition(new T.Vector3()));camera.updateMatrixWorld(true);
+ for(const copy of copies(next))copy.update(camera);assert.equal(near.getCurrentLevel(),1);assert.equal(far.getCurrentLevel(),0);
+ disposeObject(next.group);
+});
 await test('ten_lit_fixture_copies_share_programs_and_geometries',async()=>{
  const {mountModelLighting}=await import(file('static/twin/bake/model_lighting.js'));
  const {gridLayout}=await import(file('static/twin/bake/grid_layout.js'));
@@ -49,7 +144,7 @@ await test('ten_lit_fixture_copies_share_programs_and_geometries',async()=>{
   for(const mesh of source.children)mesh.geometry.userData.bakeExcluded=true;
   const p=plan(Array.from({length:n},(_,i)=>({...fixture,id:'fixture:'+i,at:[i,0,3]})));
   const built=buildFixtureModels(p,{},'high',{viewing:true,load:async()=>source});await built.ready;
-  const originalGlows=built.group.children.map(copy=>copy.children[0].material);
+  const originalGlows=rendered(built.group).filter(m=>m.material.userData.fixtureModelGlow).map(m=>m.material);
   const scene=new T.Scene();scene.add(built.group);
   const haze=installStageHaze(scene),weather=installWeatherSurface(scene);
   const prepare=root=>{haze.prepare(root);weather.prepare(root);};prepare(scene);
@@ -64,10 +159,10 @@ await test('ten_lit_fixture_copies_share_programs_and_geometries',async()=>{
    api:async()=>new Response(bytes)});
   try{
    await bridge.update(['light.a']);prepare(scene);
-   const meshes=[];scene.traverse(o=>{if(o.isMesh)meshes.push(o);});
+   const meshes=rendered(scene);
    const keys=new Set(meshes.map(mesh=>key(mesh,scene))),geometries=new Set(meshes.map(m=>m.geometry));
    const glows=meshes.filter(m=>m.material.userData.fixtureModelGlow).map(m=>m.material);
-   const result={programs:keys.size,geometries:geometries.size,shared:built.group.children.every(copy=>
+   const result={programs:keys.size,geometries:geometries.size,draws:meshes.length,shared:copies(built).every(copy=>
     copy.children.every((mesh,i)=>mesh.geometry===source.children[i].geometry))};
    console.log('  fixture metrics',n,asyncCompile?'async':'sync',JSON.stringify(result));
    assert.equal(bridge.stats().bricks,n,'all parts of one fixture share one world-space brick');
@@ -75,30 +170,26 @@ await test('ten_lit_fixture_copies_share_programs_and_geometries',async()=>{
     const shader={uniforms:{},vertexShader:'#include <project_vertex>',fragmentShader:'#include <lights_fragment_end>'};
     mesh.material.onBeforeCompile(shader,renderer);return shader;
    });
-   for(let i=0;i<n;i++){
-    assert.equal(shaders[i*2].uniforms.mvCopy.value,i+1);
-    assert.equal(shaders[i*2+1].uniforms.mvCopy,shaders[i*2].uniforms.mvCopy);
-    assert.equal(shaders[i*2].vertexShader,shaders[0].vertexShader);
-    assert.equal(shaders[i*2].fragmentShader,shaders[0].fragmentShader);
+   for(const [j,mesh] of meshes.entries()){
+    assert.equal(shaders[j].uniforms.mvCopy.value,0,'merged models use vertex bricks without a copy override');
+    for(const [i,r] of mesh.userData.snapRanges.entries()){
+     const values=mesh.geometry.attributes.mvBrick.array.slice(r.start,r.start+r.count);
+     assert.ok(values.every(x=>x===i+1),'each fixture retains its own brick');
+    }
    }
-   assert.equal(new Set(glows).size,n,'live glow stays per fixture');
-   glows[0].emissive.set('#ff0000');glows[0].emissiveIntensity=3;
-   for(const glow of glows.slice(1)){assert.equal(glow.emissiveIntensity,0);assert.notEqual(glow.emissive.getHexString(),'ff0000');}
-   // The live controller keeps the original glow owners while warm clones draw.
-   originalGlows[0].emissiveIntensity=0;
-   assert.equal(glows[0].emissiveIntensity,0);
-   originalGlows[0].emissiveIntensity=2;
-   assert.equal(glows[0].emissiveIntensity,2);
+   assert.equal(new Set(glows).size,1,'one entity shares its glow material');
+   originalGlows[0].emissive.set('#ff0000');originalGlows[0].emissiveIntensity=3;
+   assert.equal(glows[0].emissiveIntensity,3);assert.equal(glows[0].emissive.getHexString(),'ff0000');
    for(let i=0;i<3;i++){bridge.rebuild();await bridge.warm();prepare(scene);}
    assert.deepEqual(new Set(meshes.map(mesh=>key(mesh,scene))),keys,'rebuilds keep program identity');
    source.children[1].material.color.set('#123456');
    source.children[1].material.dispatchEvent({type:'materialparamschange'});await bridge.warm();prepare(scene);
-   for(const copy of built.group.children)assert.equal(copy.children[1].material.color.getHexString(),'123456');
+   for(const mesh of meshes.filter(m=>!m.material.userData.fixtureModelGlow))assert.equal(mesh.material.color.getHexString(),'123456');
    assert.deepEqual(new Set(meshes.map(mesh=>key(mesh,scene))),keys,'shared finish refresh keeps program identity');
    if(asyncCompile)assert.deepEqual(compiled,keys,'detached warm-ups use the same programs as the drawn copies');
    bridge.stop();
-   for(const shader of shaders)assert.equal(shader.uniforms.mvCopy.value,0,'stop clears copy indices');
-   built.group.children.forEach((copy,i)=>assert.equal(copy.children[0].material,originalGlows[i],'stop restores the live owner'));
+   for(const mesh of meshes)assert.ok(mesh.geometry.attributes.mvBrick.array.every(x=>x===0),'stop clears vertex indices');
+   assert.equal(meshes.find(m=>m.material.userData.fixtureModelGlow).material,originalGlows[0],'stop restores the live owner');
    return result;
   }finally{bridge.stop();weather.dispose();haze.dispose();disposeObject(built.group);}
  }
@@ -124,16 +215,17 @@ await test('buildTwin_weather_keeps_ten_two_part_fixtures_on_source_geometry',as
   p.buildings=[{id:'cover',position:[0,0],levels:[{id:'L1',elevation:0,ceiling:10,outline:[[0,0],[10,0],[10,10],[0,10]]}],
    walls:[],rooms:[],roof:{sections:[{id:'r',kind:'gable',rect:[0,0,10,10],plate:10,pitch:4,overhang:0,ridge:'x'}]}}];
   const twin=buildTwin(p,kit,'low',{viewing:true});await twin.ready;
-  const roots=[...twin.fixtureModels.entries.values()].map(e=>e.model),meshes=roots.flatMap(r=>r.children.filter(o=>o.isMesh));
+  const roots=copies(twin.fixtureModels),meshes=rendered(twin.fixtureModels.group);
   const source=twin.fixtureModels.entries.values().next().value.resource.current.source;
   const sourceGeometries=new Set();source.traverse(o=>{if(o.isMesh)sourceGeometries.add(o.geometry);});
   const geometryCount=()=>new Set(meshes.map(m=>m.geometry)).size;
   console.log('  buildTwin fixture geometries',asyncCompile?'async':'CPU',geometryCount(),'source',sourceGeometries.size);
   let sourceReleases=0;for(const g of sourceGeometries)g.addEventListener('dispose',()=>sourceReleases++);
-  assert.equal(meshes.length,20);assert.equal(sourceGeometries.size,2);
-  assert.equal(geometryCount(),sourceGeometries.size,'weather pass must retain the two source buffers');
-  for(const mesh of meshes){assert.ok(sourceGeometries.has(mesh.geometry));assert.equal(mesh.geometry.attributes.weatherOpen,undefined);}
-  const exposure=r=>r.children.filter(o=>o.isMesh).map(o=>o.material.userData.fixtureWeatherOpen.value);
+  assert.equal(meshes.length,2);assert.equal(sourceGeometries.size,2);
+  assert.equal(geometryCount(),sourceGeometries.size,'weather pass retains two merged buffers');
+  for(const mesh of meshes){assert.ok(!sourceGeometries.has(mesh.geometry));assert.ok(mesh.geometry.attributes.weatherOpen);}
+   for(const root of roots)for(const [i,mesh] of root.children.entries())assert.equal(mesh.geometry,[...sourceGeometries][i],'CPU copies retain source buffers');
+  const exposure=r=>meshes.map(mesh=>{const range=mesh.userData.snapRanges.find(s=>s.fixtureModel===r.userData.fixtureModel);return mesh.geometry.attributes.weatherOpen.getX(range.start);});
   assert.deepEqual(exposure(roots[0]),[0,0]);assert.deepEqual(exposure(roots[1]),[1,1]);
   const scene=new T.Scene();scene.add(twin.root);const weather=installWeatherSurface(scene);weather.prepare(scene);
   const layout=gridLayout(p),bytes=await encodeGridChunk({layoutHash:layout.hash,device:'light.a',emitters:1,
@@ -146,28 +238,24 @@ await test('buildTwin_weather_keeps_ten_two_part_fixtures_on_source_geometry',as
   try{
    await bridge.update(['light.a']);await bridge.warm();weather.prepare(scene);
    assert.equal(bridge.stats().bricks,10,'every real fixture copy receives model lighting');
-   assert.equal(geometryCount(),2,'mountModelLighting must also retain source buffers');
+   assert.equal(geometryCount(),2,'model lighting retains the merged buffers');
    const shaders=meshes.map(m=>{const shader={uniforms:{},vertexShader:'#include <project_vertex>\n#include <worldpos_vertex>',fragmentShader:'#include <lights_fragment_end>'};
     m.material.onBeforeCompile(shader,renderer);return shader;});
-   for(let i=0;i<10;i++){
-    assert.equal(shaders[i*2].uniforms.weatherCopyOpen,shaders[i*2+1].uniforms.weatherCopyOpen);
-    assert.equal(shaders[i*2].uniforms.weatherCopyOpen.value,i?1:0);
-    assert.ok(shaders[i*2].vertexShader.includes('weatherCopyOpen>=0.0?weatherCopyOpen:weatherOpen'));
-    assert.equal(shaders[i*2].vertexShader,shaders[0].vertexShader,'all copies use one weather program');
-    for(let part=0;part<2;part++)assert.equal(meshes[i*2+part].material.customProgramCacheKey(),meshes[part].material.customProgramCacheKey());
-   }
-   assert.deepEqual(exposure(roots[0]),[0,0]);assert.deepEqual(exposure(roots[1]),[1,1]);
+   for(const [i,mesh] of meshes.entries()){
+     assert.equal(shaders[i].uniforms.weatherCopyOpen.value,-1,'weather reads the vertex attribute');
+     assert.equal(shaders[i].uniforms.mvCopy.value,0);
+     assert.ok(shaders[i].vertexShader.includes('weatherCopyOpen>=0.0?weatherCopyOpen:weatherOpen'));
+    }
+    assert.deepEqual(exposure(roots[0]),[0,0]);assert.deepEqual(exposure(roots[1]),[1,1]);
    const sourceMaterials=[];source.traverse(o=>{if(o.isMesh)sourceMaterials.push(o.material);});
    sourceMaterials[1].color.set('#123456');sourceMaterials[1].dispatchEvent({type:'materialparamschange'});
    await bridge.warm();weather.prepare(scene);
    for(const r of roots)assert.equal(r.children[1].material.color.getHexString(),'123456','weather and lighting clones follow Library refresh');
-   const liveGlow=[...twin.fixtureModels.entries.values()][0].materials.values();
-   const glowOwner=[...liveGlow].find(m=>m.userData.fixtureModelGlow);
-   glowOwner.emissiveIntensity=3;assert.equal(roots[0].children[0].material.emissiveIntensity,3);
-   for(const r of roots.slice(1))assert.equal(r.children[0].material.emissiveIntensity,0);
+   const glowOwner=rendered(twin.fixtureModels.group).find(m=>m.material.userData.fixtureModelGlow).material;
+   glowOwner.emissiveIntensity=3;assert.equal(meshes.find(m=>m.material.userData.fixtureModelGlow).material.emissiveIntensity,3);
    const before=meshes.map(m=>m.material),keys=before.map(m=>m.customProgramCacheKey());
-   // A moved fixture resamples once at its new centre; installed clones share
-   // the exposure uniform, so neither relinking nor vertex writes are needed.
+   // A moved fixture resamples once at its new centre and writes only its
+   // vertex ranges, without relinking any installed material.
    roots[0].position.x+=30;writeWeatherOpen(twin.root,twin.skyCover);weather.prepare(scene);
    assert.deepEqual(exposure(roots[0]),[1,1]);assert.deepEqual(meshes.map(m=>m.material),before);
    assert.deepEqual(meshes.map(m=>m.material.customProgramCacheKey()),keys);
@@ -181,7 +269,7 @@ await test('buildTwin_weather_keeps_ten_two_part_fixtures_on_source_geometry',as
    for(const m of released.keys())m.addEventListener('dispose',()=>released.set(m,released.get(m)+1));
    assert.equal(sourceReleases,0);weather.dispose();disposeObject(twin.root);
    assert.equal(sourceReleases,2,'source buffers released once after all ten copies');
-   assert.ok([...released.values()].every(n=>n===1),'all copy weather materials released once');
+   assert.ok([...released.values()].every(n=>n===1),'all rendered batch materials released once');
   }
  }}finally{GLTFLoader.prototype.loadAsync=original;globalThis.fetch=fetchBefore;}
 });
@@ -207,7 +295,8 @@ await test('CPU_fixture_binding_rebinds_disposal_replacement_and_copy_index',asy
  const source=model();source.remove(source.children[0]);const backing=source.children[0].material;
  source.children[0].material=[backing,backing];source.children[0].geometry.userData.bakeExcluded=true;
  const p=plan([{...fixture,model_frame:{...frame,glow:[]}}]),built=buildFixtureModels(p,{},'low',{load:async()=>source});await built.ready;
- const scene=new T.Scene();scene.add(built.group);const mesh=built.group.children[0].children[0],original=mesh.material;
+ const scene=new T.Scene();scene.add(built.group);const owner=new T.Group();owner.userData.fixtureModel='legacy';scene.add(owner);
+  const mesh=source.children[0].clone();mesh.layers.set(0);owner.add(mesh);const original=mesh.material;
  const layout=gridLayout(p),bytes=await encodeGridChunk({layoutHash:layout.hash,device:'light.a',emitters:1,
   indices:Uint32Array.from({length:layout.count},(_,i)=>i),values:new Uint8Array(layout.count).fill(254)});
  let prepared=0;const rejected=[];const onRejection=e=>rejected.push(e);process.on('unhandledRejection',onRejection);
@@ -236,8 +325,8 @@ await test('mount_lands_on_lifted_fixture_and_glow_is_owned_per_copy',async()=>{
  const built=buildFixtureModels(p,{materials:{}},'medium',{viewing:true,load:async(...args)=>{calls.push(args);return source;}});
  await built.ready;assert.equal(calls.length,1);assert.equal(calls[0][3].tier,'medium');assert.equal(calls[0][3].editor,false);
  const parent=new T.Group();parent.scale.setScalar(FT);parent.add(built.group);parent.updateMatrixWorld(true);
- assert.equal(built.group.children.length,2);
- const [a,b]=built.group.children;
+ assert.equal(copies(built).length,2);
+ const [a,b]=copies(built);
  assert.equal(a.userData.fixtureModel,fixture.id);assert.equal(a.name,'fixture-model:'+fixture.id);
  const mount=a.localToWorld(copyPoint(frame,frame.anchors[0].at));
  assert.ok(mount.distanceTo(lotToWorld(resolveFixture(fixture,p).at))<1e-8);
@@ -270,7 +359,7 @@ await test('copies_share_buffers_dark_materials_and_all_textures_until_last_rele
  texture.addEventListener('dispose',()=>counts.texture++);
  source.children[1].material.addEventListener('dispose',()=>counts.dark++);
  const built=buildFixtureModels(plan([fixture,{...fixture,id:'fixture:b'}]),{},'low',{load:async()=>source});await built.ready;
- const [a,b]=built.group.children;
+ const [a,b]=copies(built);
  for(let i=0;i<2;i++){
   assert.equal(a.children[i].geometry,b.children[i].geometry);assert.equal(a.children[i].geometry,source.children[i].geometry);
   assert.equal(a.children[i].material.map,texture);assert.equal(b.children[i].material.map,texture);
@@ -295,7 +384,7 @@ await test('household_ready_and_refresh_follow_shared_backing_without_cloned_own
   applyMaterialParams(shared,entry,ref,'fixture','low');
   const built=buildFixtureModels(plan([fixture,{...fixture,id:'fixture:b'}]),{},'low',{load:async()=>source});
   for(let i=0;i<4;i++)await Promise.resolve();
-  const glows=built.group.children.map(o=>o.children[0].material);
+  const glows=copies(built).map(o=>o.children[0].material);
   const forbidden=['releaseMaterialParams','materialId','materialRevision','materialRef','materialKey','ready'];
   for(const glow of glows){assert.equal(glow.map,null);for(const key of forbidden)assert.ok(!Object.hasOwn(glow.userData,key),key);}
   finishTexture();await built.ready;
@@ -311,7 +400,7 @@ await test('household_ready_and_refresh_follow_shared_backing_without_cloned_own
   const a=built.group.children[0],glow=a.children[0].material;
   a.removeFromParent();disposeObject(a,{keepMaterials:new Set([shared])});
   assert.equal(disposed,1,'removal cannot release the backing texture or material');
-  assert.ok(!shared._listeners?.materialparamschange?.length || shared._listeners.materialparamschange.length===1,'removed glow unsubscribes');
+  assert.ok(!shared._listeners?.materialparamschange?.length || shared._listeners.materialparamschange.length===2,'removed glow unsubscribes');
   const color=glow.color.getHexString();shared.color.set('#abcdef');shared.dispatchEvent({type:'materialparamschange'});
   assert.equal(glow.color.getHexString(),color,'disposed glow stays detached');
   disposeObject(built.group,{keepMaterials:new Set([shared])});assert.equal(disposed,1);
@@ -359,7 +448,7 @@ await test('only_changed_fixture_rebuilds_and_no_model_keys_stay_empty',async()=
   const next=buildFixtureModels(changed,{},'low',{previous:old,load});await next.ready;
   assert.notEqual(next.entries.get(fixture.id).model,old.entries.get(fixture.id).model,field);
   assert.equal(next.entries.get('fixture:b').model,old.entries.get('fixture:b').model,field);
-  assert.equal(next.group.children.length,1,'retained copy stays in old scene until adoption');
+  assert.equal(copies(next).filter(m=>m.parent===next.group).length,1,'retained copy stays in old scene until adoption');
  }
  assert.equal(fixtureModelsKey(plan([])),fixtureModelsKey({buildings:[],site:{}}));
 });
@@ -370,10 +459,10 @@ await test('failed_load_retries_and_late_copy_tracks_its_adopted_owner',async()=
  assert.equal(old.group.children.length,0);assert.equal(failures,1);
  const retry=buildFixtureModels(plan(),{},'low',{previous:old,load});await retry.ready;
  assert.notEqual(retry.entries.get(fixture.id),old.entries.get(fixture.id));
- late(model());assert.equal(retry.group.children.length,1);
+ late(model());assert.equal(copies(retry).length,1);
  const next=buildFixtureModels(plan(),{},'low',{previous:retry,load});await next.ready;next.adopt();
  retry.group.userData.disposed=true;late(model());
- assert.equal(next.group.children.length,1);assert.equal(retry.group.children.length,0);
+ assert.equal(copies(next).length,1);assert.equal(copies(retry).filter(m=>m.parent===retry.group).length,0);
  assert.equal(next.group.children[0].children[0].material.userData.fixtureModelGlow,fixture.id);
 });
 await test('buildTwin_waits_and_adds_fixture_models_to_site',async()=>{

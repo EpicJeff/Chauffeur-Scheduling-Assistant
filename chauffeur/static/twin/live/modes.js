@@ -153,8 +153,8 @@ export function mountModes(view, live) {
     }
     if (mesh.userData.fireFlame) flames.push(mesh);
     for (const material of mesh.material ? [].concat(mesh.material) : []) {
-      const fixture = material.userData?.fixtureModelGlow;
-      if (fixture) {
+      const fixtures = material.userData?.fixtureModelGlowIds || [material.userData?.fixtureModelGlow];
+      for (const fixture of fixtures) if (fixture) {
         if (!fixtureMaterials.has(fixture)) fixtureMaterials.set(fixture, new Set());
         fixtureMaterials.get(fixture).add(material);
       }
