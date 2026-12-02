@@ -58,6 +58,28 @@ await test('species_geometry_preserves_original_buffers_and_matches_cost', () =>
     assert.equal(B.bladeGeometry(sp, blades), g);
   }
 });
+await test('custom_species_geometry_never_reads_writes_or_evicts_the_bluegrass_cache', () => {
+  const bluegrass=B.bladeGeometry(S.grassSpecies(),5),canonical=B.bladeGeometry(S.GRASS_SPECIES.zoysia,5);
+  const custom=B.bladeGeometry({...S.GRASS_SPECIES.zoysia},5);
+  assert.notEqual(custom,bluegrass);assert.notEqual(custom,canonical);
+  assert.deepEqual(Array.from(custom.attributes.position.array),Array.from(canonical.attributes.position.array));
+  assert.notDeepEqual(Array.from(custom.attributes.position.array),Array.from(bluegrass.attributes.position.array));
+  assert.equal(custom.userData.grassGeometry.type,'custom');
+  assert.equal(B.bladeGeometry(S.grassSpecies(),5),bluegrass);
+  custom.dispose();assert.equal(B.bladeGeometry(S.grassSpecies(),5),bluegrass);
+  bluegrass.dispose();
+  const uncached=B.bladeGeometry({...S.GRASS_SPECIES.zoysia},5),fresh=B.bladeGeometry(S.grassSpecies(),5);
+  assert.notEqual(uncached,fresh);assert.deepEqual(Array.from(fresh.attributes.position.array),snapshot.position);
+  uncached.dispose();assert.equal(B.bladeGeometry(S.grassSpecies(),5),fresh);
+});
+await test('clump_stats_fall_back_when_tile_geometry_metadata_is_missing', () => {
+  const f=B.buildGrass(make(),kit(),'medium',lawn()),tile=f.tiles[0],geometry=tile.geometry;
+  try {
+    for(const missing of [undefined,{}, {userData:{}}, {userData:{grassGeometry:{}}}]) {
+      tile.geometry=missing;assert.equal(f.bladesPerClump,5);assert.equal(f.trianglesPerClump,15);
+    }
+  } finally {tile.geometry=geometry;release(f);}
+});
 await test('species_preview_swaps_geometry_without_instances_or_programs_and_releases_last_user', () => {
   const a=B.buildGrass(make(),kit(),'medium',lawn()), b=B.buildGrass(make(),kit(),'medium',lawn());
   const old=a.tiles[0].geometry, matrices=a.tiles.map(t=>t.instanceMatrix), colors=a.tiles.map(t=>t.instanceColor);
@@ -497,8 +519,6 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
   const deform = buildShaderDeformer(std.vertexShader);
   const maxLookArr = L.lawnLookVector({cut: 1, scale: 2, fuzz: 1, variation: 2});
   const grassLook = {x: maxLookArr[0], y: maxLookArr[1], z: maxLookArr[2], w: maxLookArr[3]};
-  const posAttr = f.tiles[0].geometry.attributes.position;
-  const shapeAttr = f.tiles[0].geometry.attributes.grassShape;
 
   // At no look, every tile's boundingBox and boundingSphere match today's exact bounds (2.2 pad, +0.7 top).
   for (const tile of f.tiles) {
@@ -540,46 +560,67 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
     assert.ok(t.boundingBox.containsBox(initialBoxes[i]) && !t.boundingBox.equals(initialBoxes[i]),
       'max look expands boundingBox past today bounds');
   });
+  L.applyYardLook(f.mesh, {site: {}});
+  f.tiles.forEach((t, i) => {
+    assert.equal(t.geometry, initialGeos[i], 'default species geometry stays unchanged on reset');
+    assert.ok(t.boundingBox.equals(initialBoxes[i]), 'default species reset restores exact today boundingBox');
+    assert.ok(t.boundingSphere.equals(initialSpheres[i]), 'default species reset restores exact today boundingSphere');
+  });
 
   const windCases = [{x: 0, y: 0}, {x: 1, y: 0}, {x: -1, y: 0}, {x: 0, y: 1}, {x: 0, y: -1}];
   const m = new THREE.Matrix4(), v = new THREE.Vector3(), shape = {x: 0, y: 0}, root = {x: 0, y: 0, z: 0};
-  let outsideBox = 0, outsideSphere = 0, maxBoxOver = 0, maxSphereOver = 0;
-  for (const tile of f.tiles) {
-    const arr = tile.instanceMatrix.array, box = tile.boundingBox, sph = tile.boundingSphere;
-    for (let i = 0; i < tile.instanceMatrix.count; i++) {
-      const off = i * 16;
-      const seed = tile.instanceColor.getY(i);
-      const joint = 1 - tile.instanceColor.getZ(i);
-      root.x = arr[off + 12]; root.y = arr[off + 13]; root.z = arr[off + 14];
-      const m0x = arr[off], m0z = arr[off + 2], m2x = arr[off + 8], m2z = arr[off + 10];
-      m.fromArray(arr, off);
-      for (const wind of windCases) {
-        for (let j = 0; j < posAttr.count; j++) {
-          v.fromBufferAttribute(posAttr, j);
-          shape.x = shapeAttr.getX(j); shape.y = shapeAttr.getY(j); shape.z = shapeAttr.getZ(j); shape.w = shapeAttr.getW(j);
-          deform(v, shape, seed, joint, B.GRASS_FAR_KEEP, 1.0, grassLook, root, 0, wind, m0x, m0z, m2x, m2z, {x:tile.geometry.attributes.grassBladeRoot.getX(j), y:tile.geometry.attributes.grassBladeRoot.getY(j)});
-          v.applyMatrix4(m);
-          if (!box.containsPoint(v)) {
-            outsideBox++;
-            const dx = Math.max(box.min.x - v.x, 0, v.x - box.max.x);
-            const dy = Math.max(box.min.y - v.y, 0, v.y - box.max.y);
-            const dz = Math.max(box.min.z - v.z, 0, v.z - box.max.z);
-            maxBoxOver = Math.max(maxBoxOver, Math.hypot(dx, dy, dz));
-          }
-          if (!sph.containsPoint(v)) {
-            outsideSphere++;
-            maxSphereOver = Math.max(maxSphereOver, v.distanceTo(sph.center) - sph.radius);
+  for (const type of Object.keys(S.GRASS_SPECIES)) {
+    L.applyYardLook(f.mesh, {site: {look: {lawn: {type, cut: 1, scale: 2, fuzz: 1, variation: 2}}}});
+    f.tiles.forEach((tile,i)=>{
+      assert.equal(tile.instanceMatrix,initialMatrices[i],`${type}: matrices retained on species swap`);
+      assert.equal(tile.boundingBox,initialBoxRefs[i],`${type}: box updated in place`);
+      assert.equal(tile.boundingSphere,initialSphereRefs[i],`${type}: sphere updated in place`);
+    });
+    const posAttr = f.tiles[0].geometry.attributes.position;
+    const shapeAttr = f.tiles[0].geometry.attributes.grassShape;
+    let outsideBox = 0, outsideSphere = 0, maxBoxOver = 0, maxSphereOver = 0;
+    for (const tile of f.tiles) {
+      const arr = tile.instanceMatrix.array, box = tile.boundingBox, sph = tile.boundingSphere;
+      for (let i = 0; i < tile.instanceMatrix.count; i++) {
+        const off = i * 16;
+        const seed = tile.instanceColor.getY(i);
+        const joint = 1 - tile.instanceColor.getZ(i);
+        root.x = arr[off + 12]; root.y = arr[off + 13]; root.z = arr[off + 14];
+        const m0x = arr[off], m0z = arr[off + 2], m2x = arr[off + 8], m2z = arr[off + 10];
+        m.fromArray(arr, off);
+        for (const wind of windCases) {
+          for (let j = 0; j < posAttr.count; j++) {
+            v.fromBufferAttribute(posAttr, j);
+            shape.x = shapeAttr.getX(j); shape.y = shapeAttr.getY(j); shape.z = shapeAttr.getZ(j); shape.w = shapeAttr.getW(j);
+            deform(v, shape, seed, joint, B.GRASS_FAR_KEEP, 1.0, grassLook, root, 0, wind, m0x, m0z, m2x, m2z, {x:tile.geometry.attributes.grassBladeRoot.getX(j), y:tile.geometry.attributes.grassBladeRoot.getY(j)});
+            v.applyMatrix4(m);
+            if (!box.containsPoint(v)) {
+              outsideBox++;
+              const dx = Math.max(box.min.x - v.x, 0, v.x - box.max.x);
+              const dy = Math.max(box.min.y - v.y, 0, v.y - box.max.y);
+              const dz = Math.max(box.min.z - v.z, 0, v.z - box.max.z);
+              maxBoxOver = Math.max(maxBoxOver, Math.hypot(dx, dy, dz));
+            }
+            if (!sph.containsPoint(v)) {
+              outsideSphere++;
+              maxSphereOver = Math.max(maxSphereOver, v.distanceTo(sph.center) - sph.radius);
+            }
           }
         }
       }
     }
+    assert.equal(outsideBox, 0, `${type}: ${outsideBox} vertices outside tile boundingBox (max overshoot ${maxBoxOver.toFixed(3)} ft)`);
+    assert.equal(outsideSphere, 0, `${type}: ${outsideSphere} vertices outside tile boundingSphere (max overshoot ${maxSphereOver.toFixed(3)} ft)`);
   }
+  L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, scale: 2, fuzz: 1, variation: 2}}}});
   const maxBoxes = f.tiles.map(t => t.boundingBox.clone());
+  const resetGeometry = f.tiles[0].geometry;
 
   // Moving back to no look restores today's exact bounds without rebuilding.
   L.applyYardLook(f.mesh, {site: {}});
   f.tiles.forEach((t, i) => {
-    assert.equal(t.geometry, initialGeos[i], 'geometry stays unchanged on reset');
+    assert.equal(t.geometry, resetGeometry, 'geometry stays unchanged on reset after species swaps');
+    assert.deepEqual(Array.from(t.geometry.attributes.position.array), snapshot.position, 'reset restores original bluegrass shape');
     assert.equal(t.instanceMatrix, initialMatrices[i], 'instanceMatrix stays unchanged on reset');
     assert.ok(t.boundingBox.equals(initialBoxes[i]), 'moving back to no look restores exact today boundingBox');
     assert.ok(t.boundingSphere.equals(initialSpheres[i]), 'moving back to no look restores exact today boundingSphere');
@@ -592,8 +633,6 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
   });
   release(fBuiltMax);
   release(f);
-  assert.equal(outsideBox, 0, `${outsideBox} vertices outside tile boundingBox (max overshoot ${maxBoxOver.toFixed(3)} ft)`);
-  assert.equal(outsideSphere, 0, `${outsideSphere} vertices outside tile boundingSphere (max overshoot ${maxSphereOver.toFixed(3)} ft)`);
 });
 
 await test('flat_lawn_tint_survives_materialparamschange_resets_to_new_base_and_disposes_listeners', async () => {

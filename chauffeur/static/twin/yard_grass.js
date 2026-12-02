@@ -12,7 +12,7 @@ import { materialGrass } from './material_rules.js';
 import { doorwaySteps } from './twin_stairs.js';
 import { buildPadEdge } from './pad_edge_geometry.js';
 import { retainingWallGeometry } from './twin_retaining_wall.js';
-import { GRASS_SPECIES, DEFAULT_SPECIES, grassSpecies, coverageBlades, bladeLayout, clumpTriangles, speciesTop } from './yard_grass_species.js';
+import { GRASS_SPECIES, grassSpecies, coverageBlades, bladeLayout, clumpTriangles, speciesTop } from './yard_grass_species.js';
 import { resolvedLook, lawnLookVector, registerLawnLook } from './yard_look.js';
 
 // Project the actual pad-edge solids rather than guessing a stair run from the
@@ -203,9 +203,9 @@ export function splitGrassTiles(matrices,lotArea) {
 const bladeGeometries = new Map();
 const geometryUsers = new WeakMap();
 export function bladeGeometry(species = grassSpecies(), blades = species.blades) {
-  const type = Object.keys(GRASS_SPECIES).find(id => GRASS_SPECIES[id] === species) || DEFAULT_SPECIES;
+  const type = Object.keys(GRASS_SPECIES).find(id => GRASS_SPECIES[id] === species);
   const key = `${type}|${blades}`;
-  if (bladeGeometries.has(key)) return bladeGeometries.get(key);
+  if (type && bladeGeometries.has(key)) return bladeGeometries.get(key);
   const positions = [], normals = [], shape = [], roots = [], indices = [];
   for (const [b, blade] of bladeLayout(species, blades).entries()) {
     const {angle:a, ox, oz, height, lean:baseLean} = blade, c = Math.cos(a), s = Math.sin(a);
@@ -232,15 +232,15 @@ export function bladeGeometry(species = grassSpecies(), blades = species.blades)
   g.setAttribute('grassShape', new THREE.Float32BufferAttribute(shape,4));
   g.setAttribute('grassBladeRoot', new THREE.Float32BufferAttribute(roots,2));
   g.setIndex(indices); g.userData.bakeExcluded = true;
-  g.userData.grassGeometry = {type, blades, triangles:clumpTriangles(species, blades)};
+  g.userData.grassGeometry = {type:type || 'custom', blades, triangles:clumpTriangles(species, blades)};
   g.userData.grassRadius = Math.max(...positions.filter((_, i) => i % 3 === 0).map((x, i) => Math.hypot(x, positions[i*3+2])));
   const users = new Set(); geometryUsers.set(g, users);
   const dispose = g.dispose.bind(g); let disposed = false;
   g.dispose = () => {
     if (users.size || disposed) return;
-    disposed = true; bladeGeometries.delete(key); dispose();
+    disposed = true; if (type) bladeGeometries.delete(key); dispose();
   };
-  bladeGeometries.set(key,g);
+  if (type) bladeGeometries.set(key,g);
   return g;
 }
 function releaseBladeGeometry(tile, geometry = tile.geometry) {
@@ -558,8 +558,8 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
   const growsGrass = grassLawn(kit);
   const worldBox=new THREE.Box3(),cameraPosition=new THREE.Vector3();
   const result = {tier, growsGrass, instances:0, jointInstances:0, draws:0, regions:0, animated:false, limited:false, mesh:null,tiles:[],
-    get bladesPerClump() { return this.tiles[0]?.geometry.userData.grassGeometry.blades ?? blades; },
-    get trianglesPerClump() { return this.tiles[0]?.geometry.userData.grassGeometry.triangles ?? triangles; },
+    get bladesPerClump() { return this.tiles[0]?.geometry?.userData?.grassGeometry?.blades ?? blades; },
+    get trianglesPerClump() { return this.tiles[0]?.geometry?.userData?.grassGeometry?.triangles ?? triangles; },
     update(seconds,weather,bearing,camera) { if (this.animated) {
       clock.value = seconds;
       if(weather)wind.value.set(...windVector(weather,bearing,{grass:true}));

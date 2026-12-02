@@ -18,7 +18,7 @@ globalThis.setInterval=(fn,ms)=>{const id=++timerId;timers.set(id,{fn,ms});retur
 globalThis.clearInterval=id=>timers.delete(id);
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
 const library={selected:()=>null,onSelect:()=>()=>{},reveal:async()=>{}};
-function make({locked=false,tier='high',budget=null,stats=null}={}){
+function make({locked=false,tier='high',budget=null,stats=budget}={}){
  const plan={materials:{lawn:{color:'#123456'},water:{color:'#abcdef'}},buildings:[],site:{}},building={id:'house',materials:{}};
  const host=new Element(),sent=[],previews=[],owned=[],errors=[];document.body.append(host);
  houseMaterialsShelf(host,building,{getPlan:()=>plan,getKit:()=>({}),library,canEdit:()=>!locked,ownSlot:r=>owned.push(r),
@@ -97,6 +97,19 @@ await test('blade counts format refresh hide and clear their own timer',()=>{
  stats=null;timers.get(ids[0]).fn();assert.equal(line.hidden,true);
  m.owned.forEach(r=>r.dispose());assert.ok(!timers.has(ids[0]));
  assert.equal(card(make({tier:'low',stats:{placed:5,drawnNow:5,triangles:15}}),'lawn').querySelector('[data-grass-stats]').hidden,true);
+});
+await test('budget note follows deferred stats on every poll and hides without stats',()=>{
+ let stats={placed:100,drawnNow:50,triangles:150,limited:false,tier:'high'};
+ const before=new Set(timers.keys()),m=make({budget:{limited:false,tier:'high'},stats:()=>stats});
+ const note=card(m,'lawn').querySelector('small.editor-yard-look-note');
+ const id=[...timers.keys()].find(id=>!before.has(id)),poll=timers.get(id).fn;
+ assert.equal(note.hidden,true);assert.equal(textOf(note),'');
+ stats={...stats,limited:true,tier:'medium'};poll();
+ assert.equal(note.hidden,false);assert.equal(textOf(note),'Limited by the Medium quality budget');
+ stats={...stats,limited:false};poll();assert.equal(note.hidden,true);assert.equal(textOf(note),'');
+ stats={...stats,limited:true};poll();assert.equal(note.hidden,false);
+ stats=null;poll();assert.equal(note.hidden,true);assert.equal(textOf(note),'');
+ m.owned.forEach(r=>r.dispose());
 });
 await test('low explains the tier and enables only tint and amount',()=>{
  const m=make({tier:'low'}),c=card(m,'lawn');assert.equal(textOf(c.querySelector('p.editor-yard-look-note')),'Blades draw on Medium and above. Tint still applies.');

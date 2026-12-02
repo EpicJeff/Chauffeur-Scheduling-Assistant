@@ -22,6 +22,29 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_yard_look_viewports_fit_both_cards_without_resizing_other_shots(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        import house_editor_model_harness as harness
+        now = demo_seed.demo_morning()
+        data = dict(capture_time=now.isoformat(), panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())
+        for shot in ('twin-yard-look', 'twin-lawn-blades', 'twin-editor'):
+            with self.subTest(shot=shot):
+                desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+                context.new_page.return_value = page
+                desktop.context.browser.new_context.return_value = nullcontext(context)
+                served.browser.return_value = nullcontext(desktop)
+                with patch.object(harness, 'open_editor'), patch.object(demo, '_wait_surface'), \
+                     patch.object(demo, '_save_still') as save:
+                    demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), [shot])
+                self.assertEqual(desktop.context.browser.new_context.call_args.kwargs['viewport'],
+                                 dict(width=1600, height=900))
+                if shot == 'twin-editor':
+                    page.set_viewport_size.assert_not_called()
+                else:
+                    page.set_viewport_size.assert_called_once_with(dict(width=1600, height=2600))
+                save.assert_called_once_with(page, shot, Path('unused'), data, True, before_shot=None)
+
     def test_yard_look_capture_uses_separate_worker(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo

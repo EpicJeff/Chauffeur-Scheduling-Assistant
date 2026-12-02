@@ -59,6 +59,8 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     const stats = part === 'lawn' && !low() ? grassStats() : null;
     statsNote.hidden = !stats;
     statsNote.textContent = stats ? `Blades ${grassCountLabel(stats.placed)} placed \u00b7 ${grassCountLabel(stats.drawnNow)} drawn now \u00b7 ${grassCountLabel(stats.triangles)} triangles` : '';
+    budgetNote.hidden = !stats?.limited;
+    budgetNote.textContent = stats?.limited ? `Limited by the ${titleCase(stats.tier || getTier() || 'current')} quality budget` : '';
   };
   const budgetNote = document.createElement('small'); budgetNote.className = 'editor-yard-look-note';
   for (const [key, spec] of Object.entries(YARD_LOOK_FIELDS[part])) {
@@ -117,9 +119,6 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     const look = {...resolvedLook(part, getPlan()?.site?.look?.[part]), ...Object.fromEntries(drafts)};
     lowNote.hidden = !low();
     updateStats();
-    const budget = part === 'lawn' ? grassDensityBudget() : null;
-    budgetNote.hidden = !budget?.limited;
-    budgetNote.textContent = budget?.limited ? `Limited by the ${titleCase(budget.tier || getTier() || 'current')} quality budget` : '';
     for (const [key, entry] of controls) {
       const {spec, input, value, choices} = entry;
       value.textContent = displayValue(part, key, spec, look[key]);

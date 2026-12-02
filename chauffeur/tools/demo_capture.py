@@ -926,7 +926,7 @@ def _capture_pages(served, data, token, out, shots):
                 for shot in editor_shots:
                     with _shot_stage(shot, 'editor', timeout=READY_TIMEOUT):
                         if shot in ('twin-yard-look', 'twin-lawn-blades'):
-                            editor.set_viewport_size(dict(width=1600, height=2300))
+                            editor.set_viewport_size(dict(width=1600, height=2600))
                         editor.evaluate("""({baseline, noon}) => {
                           window.__twinEditor?.selectionStore?.clear?.();
                           window.__twinEditor?.terrain?.cancel?.();
