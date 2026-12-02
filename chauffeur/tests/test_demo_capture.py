@@ -19,7 +19,7 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
          'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
-         'study-unit', 'study-test']
+         'study-unit', 'study-unit-covers', 'study-test']
 
 
 class DemoCaptureTests(unittest.TestCase):
@@ -176,7 +176,7 @@ class DemoCaptureTests(unittest.TestCase):
         self.assertTrue(pad['edges'][1]['wall']['cap'])
         self.assertTrue(pad['edges'][2]['stair']['rail'])
 
-    def test_surface_guards_reject_overlays(self):
+    def _run_surface_guard_driver(self, shots):
         sys.path.insert(0, str(ROOT))
         sys.path.insert(0, str(ROOT / 'tests'))
         from tools.demo_capture import SURFACE_STATE
@@ -321,7 +321,7 @@ for (const shot of input.shots) {
     if(shot==='twin-lawn-blades')nodes.set('#house-materials [data-grass-stats]',{...node,textContent:'Blades 1.84 M placed'});
   }
   let studyUnitFixtures = null;
-  if(shot==='study-unit') {
+  if(shot==='study-unit' || shot==='study-unit-covers') {
     window.innerWidth = 390; window.innerHeight = 844;
     const makeSection = (heading, bullets, inDetails = false) => {
       const headingEl = {...node, textContent: heading};
@@ -374,13 +374,16 @@ for (const shot of input.shots) {
       ...node, textContent: '9 points · 1 not covered',
       getBoundingClientRect: () => ({top: 220, bottom: 244, left: 35, right: 355}),
     };
+    const coversExpanded = shot === 'study-unit-covers';
     const sheetCoversBtn = {
       ...node, textContent: 'Covers: Cloud kinds, How rain forms, Puddles, +1 more · 1 gap',
-      getAttribute: a => a === 'aria-expanded' ? 'true' : null,
+      getAttribute: a => a === 'aria-expanded' ? (coversExpanded ? 'true' : 'false') : null,
       getBoundingClientRect: () => ({top: 270, bottom: 296, left: 35, right: 355}),
     };
     const sheetCoversList = {
-      ...node, textContent: 'Cloud kinds 3 points How rain forms 3 points Puddles 1 point Not covered: Runoff moves rain into puddles and streams. Rainbow light coming up 2 points',
+      ...node,
+      getClientRects: () => coversExpanded ? [{}] : [],
+      textContent: 'Cloud kinds 3 points How rain forms 3 points Puddles 1 point Not covered: Runoff moves rain into puddles and streams. Rainbow light coming up 2 points',
       getBoundingClientRect: () => ({top: 300, bottom: 440, left: 35, right: 355}),
     };
     const sheetCovers = {
@@ -411,19 +414,16 @@ for (const shot of input.shots) {
   }
   assert.equal(check({shot,final:true}).ready, true, shot);
   if(shot==='study-unit') {
-    const {makeSection, taught1, taught2, comingUl, sheet, comingSummary, matsSummary, coming, mats, coverage, sheetCovers, sheetCoversBtn, sheetCoversList, cardsCovers} = studyUnitFixtures;
+    const {makeSection, taught1, taught2, comingUl, sheet, comingSummary, matsSummary, coming, mats, sheetCovers, sheetCoversBtn, sheetCoversList} = studyUnitFixtures;
     const prog = nodes.get('#pwa-study-body [data-study-progress]');
     nodes.set('#pwa-study-body [data-study-progress]', {...prog, textContent:'Known 0 · Learning 0 · Not started 0'});
     assert.equal(check({shot,final:true}).ready,false,'study-unit requires seeded progress counts');
     nodes.set('#pwa-study-body [data-study-progress]', prog);
-    nodes.set('#pwa-study-body [data-study-coverage]', {...coverage, textContent:'0 points'});
-    assert.equal(check({shot,final:true}).ready,false,'study-unit requires coverage line with gap');
-    nodes.set('#pwa-study-body [data-study-coverage]', coverage);
     nodes.set('#pwa-study-body [data-study-covers="sheet"]', {
       ...sheetCovers,
-      querySelector: sel => sel === '[data-study-covers-toggle]' ? {...sheetCoversBtn, getAttribute: () => 'false'} : sel === '[data-study-covers-list]' ? sheetCoversList : null,
+      querySelector: sel => sel === '[data-study-covers-toggle]' ? {...sheetCoversBtn, getAttribute: () => 'true'} : sel === '[data-study-covers-list]' ? {...sheetCoversList, getClientRects: () => [{}]} : null,
     });
-    assert.equal(check({shot,final:true}).ready,false,'study-unit requires Study sheet Covers expanded');
+    assert.equal(check({shot,final:true}).ready,false,'study-unit Covers must stay collapsed');
     nodes.set('#pwa-study-body [data-study-covers="sheet"]', sheetCovers);
     nodes.set('#pwa-study-body [data-study-coming-up]', {...coming, open:true, hasAttribute:a=>a==='open'});
     assert.equal(check({shot,final:true}).ready,false,'study-unit Coming up fold must stay closed');
@@ -459,14 +459,76 @@ for (const shot of input.shots) {
     ]);
     assert.equal(check({shot,final:true}).ready,false,'study-unit taught sections require three non-empty bullets each');
     nodes.set('#pwa-study-body ul', [taught1, taught2, comingUl]);
+    // Negative case: fold summary below the 390x844 viewport (even when sheet does not clip it).
+    nodes.set('#pwa-study-overlay .pwa-sheet', {
+      ...sheet, getBoundingClientRect: () => ({top: 126, bottom: 920, left: 0, right: 390}),
+    });
+    const belowMatsSummary = {
+      ...matsSummary, getBoundingClientRect: () => ({top: 835, bottom: 879, left: 35, right: 355}),
+    };
+    nodes.set('#pwa-study-body [data-study-materials]', {
+      ...mats, querySelector: sel => sel === 'summary' ? belowMatsSummary : null,
+    });
+    assert.equal(check({shot,final:true}).ready,false,'study-unit fold summary below viewport must fail');
+    // Negative case: fold summary inside viewport but clipped by the sheet scroll rectangle.
+    nodes.set('#pwa-study-overlay .pwa-sheet', {
+      ...sheet, getBoundingClientRect: () => ({top: 126, bottom: 760, left: 0, right: 390}),
+    });
+    const clippedMatsSummary = {
+      ...matsSummary, getBoundingClientRect: () => ({top: 730, bottom: 774, left: 35, right: 355}),
+    };
+    nodes.set('#pwa-study-body [data-study-materials]', {
+      ...mats, querySelector: sel => sel === 'summary' ? clippedMatsSummary : null,
+    });
+    assert.equal(check({shot,final:true}).ready,false,'study-unit fold summary clipped by sheet must fail');
+    // Negative case: Coming up summary clipped by sheet.
+    const clippedComingSummary = {
+      ...comingSummary, getBoundingClientRect: () => ({top: 730, bottom: 774, left: 35, right: 355}),
+    };
+    nodes.set('#pwa-study-body [data-study-materials]', mats);
+    nodes.set('#pwa-study-body [data-study-coming-up]', {
+      ...coming, querySelector: sel => sel === 'summary' ? clippedComingSummary : null,
+    });
+    assert.equal(check({shot,final:true}).ready,false,'study-unit Coming up summary clipped by sheet must fail');
+    // Negative case: sheet scrolled away from top.
+    nodes.set('#pwa-study-body [data-study-coming-up]', coming);
+    nodes.set('#pwa-study-overlay .pwa-sheet', {...sheet, scrollTop: 35});
+    assert.equal(check({shot,final:true}).ready,false,'study-unit sheet must be scrolled to top');
+    nodes.set('#pwa-study-overlay .pwa-sheet', sheet);
+  }
+  if(shot==='study-unit-covers') {
+    const {sheet, mats, matsSummary, coverage, sheetCovers, sheetCoversBtn, sheetCoversList} = studyUnitFixtures;
+    // Positive case: fold summaries pushed below viewport while coverage and expanded Covers list stay in frame.
+    const belowMatsSummary = {
+      ...matsSummary, getBoundingClientRect: () => ({top: 860, bottom: 904, left: 35, right: 355}),
+    };
+    nodes.set('#pwa-study-body [data-study-materials]', {
+      ...mats, querySelector: sel => sel === 'summary' ? belowMatsSummary : null,
+    });
+    assert.equal(check({shot,final:true}).ready,true,'study-unit-covers allows fold summaries below viewport when Covers is open');
+    nodes.set('#pwa-study-body [data-study-materials]', mats);
+    nodes.set('#pwa-study-body [data-study-coverage]', {...coverage, textContent:'0 points'});
+    assert.equal(check({shot,final:true}).ready,false,'study-unit-covers requires coverage line with gap');
+    nodes.set('#pwa-study-body [data-study-coverage]', coverage);
+    nodes.set('#pwa-study-body [data-study-covers="sheet"]', {
+      ...sheetCovers,
+      querySelector: sel => sel === '[data-study-covers-toggle]' ? {...sheetCoversBtn, getAttribute: () => 'false'} : sel === '[data-study-covers-list]' ? sheetCoversList : null,
+    });
+    assert.equal(check({shot,final:true}).ready,false,'study-unit-covers requires Study sheet Covers expanded');
+    nodes.set('#pwa-study-body [data-study-covers="sheet"]', {
+      ...sheetCovers,
+      querySelector: sel => sel === '[data-study-covers-toggle]' ? sheetCoversBtn : sel === '[data-study-covers-list]' ? {...sheetCoversList, getClientRects: () => []} : null,
+    });
+    assert.equal(check({shot,final:true}).ready,false,'study-unit-covers requires visible Covers list');
+    nodes.set('#pwa-study-body [data-study-covers="sheet"]', sheetCovers);
     // Negative case: expanded Covers list clipped by the sheet scroll rectangle.
     nodes.set('#pwa-study-overlay .pwa-sheet', {
       ...sheet, getBoundingClientRect: () => ({top: 126, bottom: 420, left: 0, right: 390}),
     });
-    assert.equal(check({shot,final:true}).ready,false,'study-unit expanded Covers list clipped by sheet must fail');
+    assert.equal(check({shot,final:true}).ready,false,'study-unit-covers expanded Covers list clipped by sheet must fail');
     // Negative case: sheet scrolled away from top.
     nodes.set('#pwa-study-overlay .pwa-sheet', {...sheet, scrollTop: 35});
-    assert.equal(check({shot,final:true}).ready,false,'study-unit sheet must be scrolled to top');
+    assert.equal(check({shot,final:true}).ready,false,'study-unit-covers sheet must be scrolled to top');
     nodes.set('#pwa-study-overlay .pwa-sheet', sheet);
   }
   if(shot==='study-test') {
@@ -726,8 +788,14 @@ for (const shot of input.shots) {
 }
 console.log('all sixteen surfaces reject visible pairing/sign-in overlays and wrong routes');
 '''
-        code, output = run_node(driver, {'root': ROOT.as_posix(), 'guard': SURFACE_STATE, 'shots': NAMES})
+        code, output = run_node(driver, {'root': ROOT.as_posix(), 'guard': SURFACE_STATE, 'shots': shots})
         self.assertEqual(code, 0, output)
+
+    def test_surface_guards_reject_overlays(self):
+        self._run_surface_guard_driver(NAMES)
+
+    def test_study_surface_guards(self):
+        self._run_surface_guard_driver(['study-unit', 'study-unit-covers', 'study-test'])
 
     def test_library_parts_frame_scrolls_actual_container(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
@@ -881,6 +949,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         self.assertEqual(demo.SURFACE_LABELS['board_search_over_month'],
                          'board Find more over monthly research limit')
         self.assertEqual(demo.SURFACE_LABELS['study-unit'], 'study unit')
+        self.assertEqual(demo.SURFACE_LABELS['study-unit-covers'], 'study unit covers')
         self.assertEqual(demo.SURFACE_LABELS['study-test'], 'study practice test')
         expected = [*demo.SHOTS, *(f'{name} (opt-in)' for name in demo.OPT_IN_SHOTS)]
         result = self.cli('--list')
@@ -895,7 +964,8 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
             'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
             'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
             'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
-            'board_tray_complete_child', 'board_search_over_month', 'study-unit', 'study-test',
+            'board_tray_complete_child', 'board_search_over_month',
+            'study-unit', 'study-unit-covers', 'study-test',
         )
         for name in opt_in:
             self.assertNotIn(name, demo.SHOTS)
@@ -1926,7 +1996,8 @@ print('mixed board seed guards, shapes, tray states and month cap passed')
              patch.object(live_app, 'goto_retry'), \
              patch.object(demo, '_wait_surface'), patch.object(demo, '_assert_surface'), \
              patch.object(demo, '_save_still') as save:
-            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['study-unit', 'study-test'])
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'),
+                                ['study-unit', 'study-unit-covers', 'study-test'])
         seed.assert_called_once_with(now.date())
         kwargs = desktop.context.browser.new_context.call_args.kwargs
         self.assertEqual(kwargs['viewport'], dict(width=430, height=932))
@@ -1938,7 +2009,11 @@ print('mixed board seed guards, shapes, tray states and month cap passed')
         self.assertIn('"chauffeur_member_token": "PLANTED_CHILD_TOKEN"', child_init)
         self.assertNotIn('"chauffeur_admin_token"', child_init)
         saved_names = [call.args[1] for call in save.call_args_list]
-        self.assertEqual(saved_names, ['study-unit', 'study-test'])
+        self.assertEqual(saved_names, ['study-unit', 'study-unit-covers', 'study-test'])
+        self.assertEqual(
+            [call.args[0] for call in page.set_viewport_size.call_args_list],
+            [dict(width=430, height=1120), dict(width=430, height=932)],
+        )
 
     def test_study_seed_guards_and_contents(self):
         code = r'''
