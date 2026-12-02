@@ -387,8 +387,13 @@ _GENERATION_SYSTEM = (
 )
 # "unit" is also a subject word: the unit circle, a unit cell, a unit of measure.
 _UNIT_SUBJECT = (r'(?!\s+(?:circle|square|cube|cells?|vectors?|rates?|price|cost|conversions?|'
-                 r'fractions?|interval|sphere|ball|digits?|place|step|measures?|tests?|matrix|normal|'
-                 r'tangent|pricing|load|analysis|operations?|of)\b)')
+                 r'fractions?|interval|sphere|ball|digits?|place|step|measures?|matrix|normal|'
+                 r'tangent|pricing|load|analysis|operations?|of)\b'
+                 # A unit test is the end-of-unit exam unless the question is about code.
+                 r'|\s+tests?\b(?=[^?.!]*\b(?:software|code|program(?:ming)?|functions?|methods?|python|java)\b))')
+_NOT_CODE = r'(?![^?.!]*\b(?:software|code|program(?:ming)?|functions?|methods?|python|java)\b)'
+# Time phrases count only at the end of the question: "covered next week by snow" is a subject question.
+_TIME_END = r'\s*(?:[?.!]|\Z)'
 # Words that point at a class session: this, our, the upcoming, tomorrow's (straight or curly apostrophe).
 _SESSION_WORDS = (r'(?:(?:this|the|our|your|next|upcoming|following|coming|'
                   r'today[\'’]?s|tomorrow[\'’]?s)\s+)')
@@ -407,17 +412,20 @@ _PLAN_QUESTION_RE = re.compile(
     r'|\b(?:topic|focus|purpose|goal|objective|aim|theme|big\s+idea|essential\s+question)s?\s+of\s+'
     r'(?:this|the)\s+(?:lesson|unit)\b' + _UNIT_SUBJECT +
     r'|\btoday[\'’]?s\s+(?:lesson|class)\b'
+    r'|\bon\s+' + _SESSION_WORDS + r'+(?:unit|chapter)\s+(?:tests?|quiz|quizzes|exams?)\b' + _NOT_CODE +
     # A future passive is a plan only when nothing about the subject follows it:
     # "What war will be covered?" is a plan, "Which electrode will be covered with copper?" is not.
     r'|\bwill\s+be\s+(?:explained|covered|discussed|taught|learned)'
     r'(?=\s*(?:(?:next|later|today|tomorrow|soon|first)\s*)?(?:[?.!]|\Z)'
     r'|\s*(?:next|later|today|tomorrow|soon|first)?\s*(?:'
     r'(?:in|during)\s+(?:class\b|(?:lesson|unit|module|chapter)\s+\d'
-    r'|' + _SESSION_WORDS + r'+(?:lesson|unit|module|chapter|class|week|day)\b)'
-    r'|on\s+' + _SESSION_WORDS + r'*(?:tests?|quiz|quizzes|exams?|assessments?)\b'
-    r'|on\s+(?:monday|tuesday|wednesday|thursday|friday)\b'
-    r'|(?:this|next)\s+(?:week|class|lesson)\b'
-    r'|(?:after|before)\s+the\s+(?:break|test|quiz|exam)\b'
+    r'|' + _SESSION_WORDS + r'+(?:lesson|unit|module|chapter|class|week)\b' + _UNIT_SUBJECT + r')'
+    r'|on\s+' + _SESSION_WORDS + r'*(?:(?:unit|chapter|module|final|midterm)\s+)?'
+    r'(?:tests?|quiz|quizzes|exams?|assessments?|midterms?|finals?)' + _TIME_END +
+    r'|on\s+(?:monday|tuesday|wednesday|thursday|friday)'
+    r'(?:[\'’]s\s+(?:tests?|quiz|exams?|class|lesson))?' + _TIME_END +
+    r'|(?:this|next)\s+(?:week|class|lesson)' + _TIME_END +
+    r'|(?:after|before)\s+the\s+(?:break|test|quiz|exam)' + _TIME_END +
     r'|by\s+the\s+end\s+of\s+(?:the|this)\s+(?:lesson|unit|week|class)\b))',
     re.IGNORECASE,
 )
