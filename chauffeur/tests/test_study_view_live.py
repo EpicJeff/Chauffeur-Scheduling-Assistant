@@ -45,7 +45,7 @@ def seed():
     bio = storage.ensure_school_class('kid', 'bio_101', 'BIO.101')
     storage.update_school_class(bio['id'], {'name': 'Biology'})
 
-    # Unit 1: 3 materials (one past the line), 2 sections, 6 cards.
+    # Unit 1: 3 source materials, unreadable link/file fixtures, 2 sections, 6 cards.
     u1 = ss.create_unit('kid', 'bio_101', 'Cell Biology')
     m1, _ = ss.upsert_canvas_material(
         u1['id'], 'kid', 'item_1', type='Page', title='Cell Parts Notes', position=1,
@@ -59,6 +59,15 @@ def seed():
         u1['id'], 'kid', 'item_3', type='File', title='Cell Division Slides', position=3,
         text='Mitosis splits one cell into two identical cells.',
         canvas_updated=None, readable=True, meta={'drip': True})
+    for index, (reason, title) in enumerate([
+            ('sign-in', 'Shared reading'), ('video', 'Class video'), ('tool', 'Class tool'),
+            ('too large', 'Large handout'), ('blocked', 'Unavailable reading')]):
+        ss.upsert_canvas_material(u1['id'], 'kid', f'item_3#link{index}', type='Link',
+            title=title, position=3, text='', canvas_updated=None, readable=False,
+            meta={'parent': 'item_3', 'url': 'https://docs.google.com/document/d/demo/edit',
+                  'unread_reason': reason, 'drip': True})
+    ss.upsert_canvas_material(u1['id'], 'kid', 'item_3_unreadable', type='File',
+        title='Unreadable file', position=3, text='', canvas_updated=None, readable=False, meta={'drip': True})
     # auto_line is 0 (drip-fed, nothing unlocked yet); hand_line=2 makes m1 & m2 taught, m3 coming up.
     ss.update_unit(u1['id'], {'hand_line': 2})
 
@@ -308,6 +317,19 @@ def check_kid_flow(served, output):
         mats.locator('summary').click()
         mats_text = mats.inner_text()
         assert 'Cell Parts Notes' in mats_text and 'Membrane Transport' in mats_text and 'Cell Division Slides' in mats_text, mats_text
+        for title, label in [('Shared reading', "Can't read this · needs sign-in"),
+                             ('Class video', "Can't read this · video"),
+                             ('Class tool', "Can't read this · Canvas tool"),
+                             ('Large handout', "Can't read this · too large"),
+                             ('Unavailable reading', "Can't read this"),
+                             ('Unreadable file', "Can't read this file")]:
+            row_text = mats.locator('[data-study-material-id]', has_text=title).inner_text()
+            assert label in row_text, row_text
+            if title == 'Unavailable reading':
+                assert "Can't read this \u00b7" not in row_text, row_text
+                assert "Can't read this file" not in row_text, row_text
+            if title != 'Unreadable file':
+                assert 'docs.google.com' in row_text, row_text
         if output:
             page.screenshot(path=str(Path(output, 'study-unit-page.png')))
 
