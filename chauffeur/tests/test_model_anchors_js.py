@@ -18,6 +18,12 @@ nearV(p.toArray(), [0, 2, -2]);
 nearV(m.copyDir(frame, [1, 0, 0]).toArray(), [0, 0, -1]);
 console.log('ok copy_frame_applies_fix');
 
+// model_frame_round_trip: a clicked copy-frame point and direction come back to the model frame
+nearV(m.modelPoint(frame, m.copyPoint(frame, [0.3, 0.7, -0.2])), [0.3, 0.7, -0.2]);
+nearV(m.modelDir(frame, m.copyDir(frame, [0, 0.6, 0.8])), [0, 0.6, 0.8]);
+nearV(m.modelPoint({}, m.copyPoint({}, [1, 2, 3])), [1, 2, 3]);
+console.log('ok model_frame_round_trip');
+
 // default_mount_stands_on_floor: no anchors, floor normal up -> identity, root at the fixture
 const t0 = m.fixtureModelTransform({ at: [10, 20, 3], mount_normal: [0, 0, 1] }, {});
 nearV(t0.position.toArray(), m.lotToWorld([10, 20, 3]).toArray());

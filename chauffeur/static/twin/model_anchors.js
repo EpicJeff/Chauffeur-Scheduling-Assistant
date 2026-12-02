@@ -26,6 +26,14 @@ export function copyPoint(frame, at) {
 export function copyDir(frame, dir) {
   return new THREE.Vector3(...dir).normalize().applyAxisAngle(Y, fixTurnRadians(frame?.fix));
 }
+// Copy frame -> model frame (a click on the loaded model, stored as an anchor), as arrays.
+export function modelPoint(frame, v) {
+  const p = v.clone().applyAxisAngle(Y, -fixTurnRadians(frame?.fix)).divideScalar(fixScale(frame?.fix, frame?.size));
+  return p.toArray();
+}
+export function modelDir(frame, v) {
+  return v.clone().normalize().applyAxisAngle(Y, -fixTurnRadians(frame?.fix)).toArray();
+}
 
 // World transform of a modelled fixture's model root. `fixture.at` is the mount point in
 // absolute lot feet (after resolveFixture), `mount_normal` the host surface normal (lot frame,
