@@ -260,6 +260,81 @@ async function studyFetchJson(path, opts) {
     return data;
 }
 
+function studyPendingWaitingBanner(count) {
+    const n = Number(count || 0);
+    if (n <= 0) return null;
+    return {
+        tone: 'amber',
+        text: `Checking ${n} earlier answer${n === 1 ? '' : 's'}…`,
+    };
+}
+
+function studyPendingResultBanner(res) {
+    const checked = Array.isArray(res?.checked) ? res.checked : [];
+    const stillPending = Number(res?.still_pending || 0);
+    if (checked.length > 0) {
+        const right = checked.filter(r => r && r.status === 'right').length;
+        const wrong = checked.filter(r => r && r.status === 'wrong').length;
+        const n = checked.length;
+        const tail = stillPending > 0 ? ` · ${stillPending} not checked yet` : '';
+        return {
+            tone: stillPending > 0 ? 'amber' : 'neutral',
+            text: `${n} earlier answer${n === 1 ? '' : 's'} checked: ${right} right, ${wrong} to practise again${tail}`,
+        };
+    }
+    if (stillPending > 0) {
+        return {
+            tone: 'amber',
+            text: `${stillPending} answer${stillPending === 1 ? '' : 's'} not checked yet. They'll be checked next time.`,
+        };
+    }
+    return null;
+}
+
+function studyPendingBannerHtml(banner) {
+    if (!banner || !banner.text) return '';
+    const cls = banner.tone === 'neutral'
+        ? 'rounded-lg bg-gray-800 px-3 py-2 text-xs font-semibold text-gray-200'
+        : 'rounded-lg bg-amber-500/20 px-3 py-2 text-xs font-semibold text-amber-300';
+    return `<div class="${cls}" data-study-pending-banner>${mfEscape(banner.text)}</div>`;
+}
+
+function studyPendingSlotHtml(banner) {
+    const inner = studyPendingBannerHtml(banner);
+    return `<div data-study-pending-slot${inner ? '' : ' hidden'}>${inner}</div>`;
+}
+
+function studyUpdatePendingSlot(body, banner) {
+    const slot = body ? body.querySelector('[data-study-pending-slot]') : null;
+    if (!slot) return;
+    const inner = studyPendingBannerHtml(banner);
+    slot.innerHTML = inner;
+    if (inner) slot.removeAttribute('hidden');
+    else slot.setAttribute('hidden', '');
+}
+
+function studyRunPendingCheck(memberId, frame, pendingCount, tok, onChecked) {
+    if (!pendingCount || pendingCount <= 0) return;
+    studyFetchJson('pending/check', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({member_id: memberId}),
+    }).then(res => {
+        if (!studyIsAlive(tok)) return;
+        const nextBanner = studyPendingResultBanner(res);
+        frame.pendingBanner = nextBanner;
+        studyUpdatePendingSlot(pwaStudyGetBody(), nextBanner);
+        const checked = Array.isArray(res?.checked) ? res.checked : [];
+        if (checked.length > 0 && typeof onChecked === 'function') {
+            onChecked(res, tok);
+        }
+    }).catch(() => {
+        if (!studyIsAlive(tok)) return;
+        frame.pendingBanner = null;
+        studyUpdatePendingSlot(pwaStudyGetBody(), null);
+    });
+}
+
 // --- 1. Class Units list ---------------------------------------------------
 
 function pwaStudyOpenUnits(memberId, classKey, classDisplay) {
@@ -375,6 +450,8 @@ async function studyRenderUnit(memberId, frame, bannerText) {
     const materials = (data.materials || []).filter(m => !m.hidden).sort((a, b) => a.position - b.position);
     const line = data.line || {};
     const tests = data.tests || [];
+    const pendingCount = Number(data.pending_count || 0);
+    frame.pendingBanner = studyPendingWaitingBanner(pendingCount);
 
     const taughtSections = sections.filter(s => !s.coming_up);
     const comingSections = sections.filter(s => s.coming_up);
@@ -464,6 +541,7 @@ async function studyRenderUnit(memberId, frame, bannerText) {
         <div class="flex flex-col gap-3">
             <div class="text-xs font-semibold text-gray-400 leading-snug" data-study-top-line>${mfEscape(topMetaParts.join(' · '))}</div>
             ${studyProgressHtml(data.progress)}
+            ${studyPendingSlotHtml(frame.pendingBanner)}
             ${unit.status_line ? `<div class="rounded-lg bg-amber-500/20 px-3 py-2 text-xs font-semibold text-amber-300" data-study-status-line>${mfEscape(unit.status_line)}</div>` : ''}
             ${bannerText ? `<div class="rounded-lg bg-gray-800 px-3 py-2 text-xs font-semibold text-gray-200" data-study-update-banner>${mfEscape(bannerText)}</div>` : ''}
             <div class="flex flex-col gap-2">
@@ -630,6 +708,9 @@ async function studyRenderUnit(memberId, frame, bannerText) {
             }
         };
     }
+    if (pendingCount > 0) {
+        studyRunPendingCheck(memberId, frame, pendingCount, tok);
+    }
 }
 
 // --- 3. Card runner (flashcards & today's cards) ---------------------------
@@ -640,6 +721,7 @@ function studyCardsFrame(cards, title) {
         title: title || 'Flashcards', cards: cards || [],
         index: 0, right: 0, wrong: 0, pending: 0,
         busy: false, checking: false, reveal: null, draft: '',
+        pendingBanner: null,
     };
 }
 
@@ -666,16 +748,24 @@ async function studyRenderToday(memberId, frame) {
     pwaStudyNextGen();
     const tok = studyCaptureToken(frame);
     body.innerHTML = `${pwaStudyHeaderHtml('Cards to review')}<p class="text-xs text-gray-500 italic">Loading…</p>`;
-    let cards;
+    let data;
     try {
-        cards = await studyFetchJson(`cards/today?member_id=${encodeURIComponent(memberId)}`);
+        data = await studyFetchJson(`cards/today?member_id=${encodeURIComponent(memberId)}`);
     } catch (e) {
         if (!studyIsAlive(tok)) return;
         studyRenderReadError(body, 'Cards to review', e, "Could not load today's cards.", () => studyRenderToday(memberId, frame));
         return;
     }
     if (!studyIsAlive(tok)) return;
-    pwaStudyReplaceTop(memberId, studyCardsFrame(cards, 'Cards to review'));
+    const cards = Array.isArray(data?.cards) ? data.cards : [];
+    const pendingCount = Number(data?.pending_count || 0);
+    const nextFrame = studyCardsFrame(cards, 'Cards to review');
+    nextFrame.pendingBanner = studyPendingWaitingBanner(pendingCount);
+    pwaStudyReplaceTop(memberId, nextFrame);
+    const activeFrame = pwaStudyTopFrame();
+    if (pendingCount > 0 && activeFrame && activeFrame.type === 'cards') {
+        studyRunPendingCheck(memberId, activeFrame, pendingCount, studyCaptureToken(activeFrame));
+    }
 }
 
 function studyRenderCards(memberId, state) {
@@ -686,18 +776,24 @@ function studyRenderCards(memberId, state) {
     if (!cards.length) {
         body.innerHTML = `
             ${pwaStudyHeaderHtml(state.title || 'Flashcards')}
-            <p class="text-sm text-gray-400 italic py-2">No cards to review right now.</p>
-            <button type="button" onclick="pwaStudyBack()" class="${STUDY_BTN_SEC} w-full mt-3">Done</button>`;
+            <div class="flex flex-col gap-3">
+                ${studyPendingSlotHtml(state.pendingBanner)}
+                <p class="text-sm text-gray-400 italic py-2">No cards to review right now.</p>
+                <button type="button" onclick="pwaStudyBack()" class="${STUDY_BTN_SEC} w-full">Done</button>
+            </div>`;
         return;
     }
     if (state.index >= cards.length) {
         body.innerHTML = `
             ${pwaStudyHeaderHtml(state.title || 'Flashcards')}
-            <div class="rounded-xl bg-gray-800 p-4 flex flex-col gap-2">
-                <div class="text-base font-bold text-gray-100" data-study-cards-done>Done: ${state.right} right, ${state.wrong} to practise again.</div>
-                ${state.pending ? `<div class="text-xs font-semibold text-amber-300">${state.pending} not checked yet.</div>` : ''}
-            </div>
-            <button type="button" onclick="pwaStudyBack()" class="${STUDY_BTN_PRIMARY} w-full mt-3">Back</button>`;
+            <div class="flex flex-col gap-3">
+                ${studyPendingSlotHtml(state.pendingBanner)}
+                <div class="rounded-xl bg-gray-800 p-4 flex flex-col gap-2">
+                    <div class="text-base font-bold text-gray-100" data-study-cards-done>Done: ${state.right} right, ${state.wrong} to practise again.</div>
+                    ${state.pending ? `<div class="text-xs font-semibold text-amber-300">${state.pending} not checked yet.</div>` : ''}
+                </div>
+                <button type="button" onclick="pwaStudyBack()" class="${STUDY_BTN_PRIMARY} w-full">Back</button>
+            </div>`;
         return;
     }
     const cardIndex = state.index;
@@ -739,6 +835,7 @@ function studyRenderCards(memberId, state) {
     body.innerHTML = `
         ${pwaStudyHeaderHtml(state.title || 'Flashcards')}
         <div class="flex flex-col gap-3">
+            ${studyPendingSlotHtml(state.pendingBanner)}
             <div class="text-xs font-bold text-gray-400" data-study-counter>${mfEscape(progressLabel)}</div>
             <div class="rounded-xl bg-gray-800 p-4 text-base font-bold text-gray-100 leading-snug">${mfEscape(card.front)}</div>
             ${answerUi}
@@ -854,9 +951,14 @@ async function studyRenderTest(memberId, state) {
     const body = pwaStudyGetBody(title);
     if (!body) return;
 
+    let pendingCheckCount = 0;
+    let pendingCheckTok = null;
+
     if (state.stage === 'load') {
         pwaStudyNextGen();
         const tok = studyCaptureToken(state);
+        state.pendingBanner = null;
+        state.buildMsg = '';
         body.innerHTML = `${pwaStudyHeaderHtml(title)}<p class="text-xs text-gray-500 italic">Loading…</p>`;
         let data;
         try {
@@ -875,34 +977,38 @@ async function studyRenderTest(memberId, state) {
             state.stage = 'waiting';
             state.waitMsg = 'Your practice test is being made. Check back soon.';
         } else if (data.status === 'none') {
-            const classKey = (state.info?.class_key || '').trim();
-            const qs = `member_id=${encodeURIComponent(memberId)}`
-                + (classKey ? `&class_key=${encodeURIComponent(classKey)}` : '');
-            let fetchedUnits;
-            try {
-                fetchedUnits = await studyFetchJson(`units?${qs}`);
-            } catch (e) {
+            const unitIds = Array.isArray(data.unit_ids) ? data.unit_ids : [];
+            const classKey = (state.info?.class_key || data.class_key || '').trim();
+            if (unitIds.length > 0) {
+                state.buildMsg = (data.message || '').trim();
+                state.stage = 'none';
+            } else {
+                const qs = `member_id=${encodeURIComponent(memberId)}`
+                    + (classKey ? `&class_key=${encodeURIComponent(classKey)}` : '');
+                let fetchedUnits;
+                try {
+                    fetchedUnits = await studyFetchJson(`units?${qs}`);
+                } catch (e) {
+                    if (!studyIsAlive(tok)) return;
+                    studyRenderReadError(body, title, e, 'Could not load units for this test.', () => {
+                        state.stage = 'load';
+                        studyRenderTest(memberId, state);
+                    });
+                    return;
+                }
                 if (!studyIsAlive(tok)) return;
-                studyRenderReadError(body, title, e, 'Could not load units for this test.', () => {
-                    state.stage = 'load';
-                    studyRenderTest(memberId, state);
-                });
-                return;
-            }
-            if (!studyIsAlive(tok)) return;
-            const scopedUnits = classKey ? fetchedUnits.filter(u => u.class_key === classKey) : fetchedUnits;
-            const linked = scopedUnits.some(u => u.test && u.test.task_id === state.taskId);
-            if (!linked) {
+                const scopedUnits = classKey ? fetchedUnits.filter(u => u.class_key === classKey) : fetchedUnits;
                 state.pickClassKey = classKey;
                 state.pickUnits = scopedUnits;
                 state.stage = 'pick_units';
-            } else {
-                state.stage = 'none';
             }
         } else {
             state.testId = data.test_id || data.id;
             state.questions = data.questions || [];
             state.lastAttempt = data.last_attempt || null;
+            pendingCheckCount = Number(data.pending_count || 0);
+            pendingCheckTok = tok;
+            state.pendingBanner = studyPendingWaitingBanner(pendingCheckCount);
             state.stage = 'intro';
         }
     }
@@ -910,7 +1016,17 @@ async function studyRenderTest(memberId, state) {
     if (state.stage === 'waiting') {
         body.innerHTML = `
             ${pwaStudyHeaderHtml(title)}
-            <div class="rounded-xl bg-gray-800 p-4 text-sm text-gray-200 leading-snug" data-study-test-waiting>${mfEscape(state.waitMsg || 'Your practice test is being made. Check back soon.')}</div>`;
+            <div class="flex flex-col gap-3">
+                <div class="rounded-xl bg-gray-800 p-4 text-sm text-gray-200 leading-snug" data-study-test-waiting>${mfEscape(state.waitMsg || 'Your practice test is being made. Check back soon.')}</div>
+                <button type="button" data-study-test-refresh class="${STUDY_BTN_SEC} w-full">Refresh</button>
+            </div>`;
+        const refreshBtn = body.querySelector('[data-study-test-refresh]');
+        if (refreshBtn) {
+            refreshBtn.onclick = () => {
+                state.stage = 'load';
+                studyRenderTest(memberId, state);
+            };
+        }
         return;
     }
 
@@ -993,7 +1109,7 @@ async function studyRenderTest(memberId, state) {
             ${pwaStudyHeaderHtml(title)}
             <div class="flex flex-col gap-3">
                 <p class="text-sm text-gray-300 leading-snug">Ready to build a practice test from the taught material in this unit.</p>
-                ${state.buildMsg ? `<div class="rounded-lg bg-amber-500/20 px-3 py-2 text-xs font-semibold text-amber-300">${mfEscape(state.buildMsg)}</div>` : ''}
+                ${state.buildMsg ? `<div class="rounded-lg bg-amber-500/20 px-3 py-2 text-xs font-semibold text-amber-300" data-study-build-msg>${mfEscape(state.buildMsg)}</div>` : ''}
                 <button type="button" data-study-make-test class="${STUDY_BTN_PRIMARY} w-full">Make practice test</button>
             </div>`;
         const makeBtn = body.querySelector('[data-study-make-test]');
@@ -1042,6 +1158,7 @@ async function studyRenderTest(memberId, state) {
             ${pwaStudyHeaderHtml(title)}
             <div class="flex flex-col gap-3">
                 ${state.info?.due_date ? `<div class="text-xs font-semibold text-indigo-300">Test date: ${mfEscape(studyDateLabel(state.info.due_date))}</div>` : ''}
+                ${studyPendingSlotHtml(state.pendingBanner)}
                 <div class="rounded-xl bg-gray-800 p-4 flex flex-col gap-1">
                     <div class="text-sm font-bold text-gray-100">${count} question${count === 1 ? '' : 's'}</div>
                     ${state.lastAttempt ? `<div class="text-xs font-semibold text-gray-400">Last practice: ${mfEscape(state.lastAttempt)}</div>` : ''}
@@ -1063,6 +1180,23 @@ async function studyRenderTest(memberId, state) {
                 state.stage = 'run';
                 studyRenderTest(memberId, state);
             };
+        }
+        if (pendingCheckCount > 0 && pendingCheckTok) {
+            studyRunPendingCheck(memberId, state, pendingCheckCount, pendingCheckTok, () => {
+                studyFetchJson(`tests/${encodeURIComponent(state.taskId)}?member_id=${encodeURIComponent(memberId)}`)
+                    .then(fresh => {
+                        if (!studyIsAlive(pendingCheckTok)) return;
+                        if (fresh && Array.isArray(fresh.questions)) {
+                            state.testId = fresh.test_id || fresh.id || state.testId;
+                            state.questions = fresh.questions;
+                            state.lastAttempt = fresh.last_attempt || null;
+                            if (state.stage === 'intro') {
+                                studyRenderTest(memberId, state);
+                            }
+                        }
+                    })
+                    .catch(() => {});
+            });
         }
         return;
     }

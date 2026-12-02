@@ -169,7 +169,7 @@ def _stub(page):
     page.route('**/api/schedule?*', lambda r: r.fulfill(json={'events': [], 'assignments': {}}))
 
 
-def _browser_ctx(served):
+def _browser_ctx(served, prefer_chrome=False):
     """Launch via live_app, falling back to installed Chrome channel if bundled Chromium is missing."""
     from playwright.sync_api import sync_playwright
 
@@ -180,6 +180,11 @@ def _browser_ctx(served):
             self._b = None
 
         def __enter__(self):
+            if prefer_chrome:
+                self._pw = sync_playwright().start()
+                self._b = self._pw.chromium.launch(channel='chrome')
+                return self._b.new_page(viewport={'width': 390, 'height': 844},
+                                        reduced_motion='reduce', has_touch=True)
             try:
                 self._inner = served.browser(reduced_motion='reduce', has_touch=True)
                 return self._inner.__enter__()
@@ -595,6 +600,253 @@ def check_review_fixes(served):
         _assert_guards(page, errors, dialogs)
 
 
+def check_final_review_fixes(served, review_shots=None):
+    """Final review scenarios:
+    - Today deck renders cards from {cards, pending_count}.
+    - Two upcoming tests linked to one unit: second test goes straight to Make practice test (no picker, no units fetch).
+    - Missing state.info.class_key falls back to GET's class_key in picker.
+    - pending_count > 0 on Today deck: POSTs pending/check once, shows waiting line, then checked result or not-checked-yet.
+    - pending_count > 0 on unit page (including failed check silently cleared) and test page (refetches last_attempt).
+    - none + message shows both message and Make practice test button; waiting shows Refresh and Refresh reloads.
+    """
+    from models.schemas import KidTask
+
+    # Second upcoming test linked to Unit 1 (Cell Biology already has bio_unit1_test due _d(3)).
+    quiz2 = KidTask(
+        id='bio_unit1_quiz2', member_id='kid', source='ics', title='Biology Unit 1 Review Quiz',
+        due_date=_d(5), kind='test', course_key='bio_101', course_label='BIO.101').model_dump()
+    storage.add_kid_task(quiz2)
+    ss.set_test_units('bio_unit1_quiz2', [SEED['unit1_id']], by_hand=True)
+
+    # Unlinked history test to check GET class_key fallback when state.info.class_key is omitted.
+    hist_task2 = KidTask(
+        id='hist_midterm_no_info_ck', member_id='kid', source='ics', title='World History Midterm',
+        due_date=_d(6), kind='test', course_key='hist_101', course_label='HIST.101').model_dump()
+    storage.add_kid_task(hist_task2)
+
+    # Dedicated unit + explain cards + stored test with pending question for pending-check coverage.
+    u_pend = ss.create_unit('kid', 'bio_101', 'Enzymes & Energy')
+    m_pend, _ = ss.upsert_canvas_material(
+        u_pend['id'], 'kid', 'enz_1', type='Page', title='Enzyme Notes', position=1,
+        text='Enzymes lower activation energy. Heat can denature an enzyme shape.',
+        canvas_updated=None, readable=True, meta={})
+    c_p1 = ss.add_card(u_pend['id'], m_pend['id'], 'How do enzymes speed up reactions?', {
+        'kind': 'explain', 'correct': 'They lower the activation energy needed for the reaction.',
+        'key_points': ['lower activation energy'], 'why': 'Lower activation energy lets reactions happen faster.'})
+    c_p2 = ss.add_card(u_pend['id'], m_pend['id'], 'What happens when an enzyme gets too hot?', {
+        'kind': 'explain', 'correct': 'It denatures and loses its active site shape.',
+        'key_points': ['denatures', 'loses shape'], 'why': 'Heat disrupts the folded protein structure.'})
+
+    # Seed a stored test with a finished attempt holding 1 pending question.
+    pend_task = KidTask(
+        id='bio_enzyme_check', member_id='kid', source='ics', title='Enzymes Checkpoint',
+        due_date=_d(2), kind='test', course_key='bio_101', course_label='BIO.101').model_dump()
+    storage.add_kid_task(pend_task)
+    ss.set_test_units('bio_enzyme_check', [u_pend['id']], by_hand=True)
+    pend_test = ss.save_test('bio_enzyme_check', [u_pend['id']], [
+        {'id': 'q_exp', 'prompt': 'Explain why enzymes speed up chemical reactions.',
+         'answer': {'kind': 'explain', 'correct': 'They lower activation energy.',
+                    'key_points': ['lower activation energy'], 'why': 'Lower activation energy speeds reactions.'},
+         'material_id': m_pend['id']},
+    ], 'enzyme-hash')
+
+    orig_grade = study_check.grade
+    try:
+        with _browser_ctx(served, prefer_chrome=bool(review_shots)) as page:
+            errors, dialogs = _open(served, page, 'kid')
+            study = page.locator('#pwa-study-body')
+
+            # 1. Two upcoming tests linked to one unit: second test goes straight to Make practice test
+            #    (no picker and no GET /api/study/units).
+            unit_gets = []
+            units_pat = '**/api/study/units?*'
+            page.route(units_pat, lambda r: (unit_gets.append(r.request.url), r.continue_()))
+            try:
+                page.evaluate(
+                    f"pwaStudyOpenTest('kid', 'bio_unit1_quiz2', "
+                    f"{{title: 'Biology Unit 1 Review Quiz', due_date: '{_d(5)}'}})"
+                )
+                study.locator('[data-study-make-test]').wait_for()
+                second_text = study.inner_text()
+                assert 'Make practice test' in second_text, second_text
+                assert 'Which unit is this test on?' not in second_text, second_text
+                assert not unit_gets, f'Linked test should not fetch units: {unit_gets}'
+            finally:
+                page.unroute(units_pat)
+            page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+            page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+            # 1b. Unlinked test opened without state.info.class_key uses GET's class_key for the picker.
+            page.evaluate(
+                f"pwaStudyOpenTest('kid', 'hist_midterm_no_info_ck', "
+                f"{{title: 'World History Midterm', due_date: '{_d(6)}'}})"
+            )
+            study.locator('text=Which unit is this test on?').wait_for()
+            picker_text = study.inner_text()
+            assert study.locator('[data-study-pick-unit]').count() == 0, picker_text
+            assert 'Cell Biology' not in picker_text, picker_text
+            assert 'No units for this class yet.' in picker_text, picker_text
+            assert study.locator('[data-study-new-unit]').is_visible(), picker_text
+            page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+            page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+            # 2a. Today deck with pending_count=2 and grader unavailable (still_pending=2, checked=[]):
+            #     renders cards from {cards, pending_count}, shows waiting amber line while held,
+            #     POSTs pending/check once, then shows "not checked yet" line.
+            ss.save_pending('kid', 'card', 'They lower activation energy.', card_id=c_p1['id'])
+            ss.save_pending('kid', 'card', 'It freezes solid.', card_id=c_p2['id'])
+            study_check.grade = lambda q, a, g, **kw: {
+                'status': 'pending', 'by': 'grader', 'note': '',
+                'missing': [], 'correct': a.get('correct', ''), 'why': a.get('why', ''),
+            }
+            held_pend = []
+            pend_posts = []
+            pend_pat = '**/api/study/pending/check'
+            def _hold_pend(route):
+                pend_posts.append(route.request.url)
+                held_pend.append(route)
+            page.route(pend_pat, _hold_pend)
+            try:
+                page.evaluate("pwaStudyOpenToday('kid')")
+                study.locator('[data-study-counter]').wait_for()
+                _wait_held(page, held_pend)
+                waiting_text = study.inner_text()
+                assert 'Checking 2 earlier answers' in waiting_text, waiting_text
+                assert 'No cards to review right now.' not in waiting_text, waiting_text
+                held_pend.pop(0).continue_()
+                study.locator('[data-study-pending-banner]', has_text='not checked yet').wait_for()
+                still_text = study.locator('[data-study-pending-banner]').inner_text()
+                assert "2 answers not checked yet. They'll be checked next time." in still_text, still_text
+                page.wait_for_timeout(200)
+                assert len(pend_posts) == 1, f'Expected 1 pending/check POST, got {len(pend_posts)}'
+            finally:
+                while held_pend:
+                    held_pend.pop(0).continue_()
+                page.unroute(pend_pat)
+            page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+            page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+            # 2b. Today deck with pending_count=2 and grader back (1 right, 1 wrong):
+            #     POSTs pending/check once and shows "2 earlier answers checked: 1 right, 1 to practise again".
+            study_check.grade = lambda q, a, g, **kw: {
+                'status': 'right' if 'activation' in str(g).lower() else 'wrong',
+                'by': 'grader', 'note': 'Checked.',
+                'missing': [], 'correct': a.get('correct', ''), 'why': a.get('why', ''),
+            }
+            pend_posts_ok = []
+            page.route(pend_pat, lambda r: (pend_posts_ok.append(r.request.url), r.continue_()))
+            try:
+                page.evaluate("pwaStudyOpenToday('kid')")
+                study.locator('[data-study-counter]').wait_for()
+                study.locator('[data-study-pending-banner]', has_text='earlier answers checked').wait_for()
+                checked_text = study.locator('[data-study-pending-banner]').inner_text()
+                assert '2 earlier answers checked: 1 right, 1 to practise again' in checked_text, checked_text
+                if review_shots:
+                    page.screenshot(path=str(Path(review_shots, 'study-today-pending.png')))
+                page.wait_for_timeout(250)
+                assert len(pend_posts_ok) == 1, f'Expected 1 pending/check POST, got {len(pend_posts_ok)}'
+            finally:
+                page.unroute(pend_pat)
+            page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+            page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+            # 2c. Unit page and Test page with pending_count > 0:
+            #     - failed pending/check shows nothing new and never blocks the page
+            #     - test page refetches after a check that changed something so last_attempt updates
+            ss.save_pending('kid', 'question', 'They lower activation energy.',
+                            test_id=pend_test['id'], question_id='q_exp')
+            attempt = study_aids.record_attempt('kid', pend_test['id'],
+                                                [{'question_id': 'q_exp', 'status': 'pending'}])
+            ss.attach_pending(attempt)
+
+            page.route(pend_pat, lambda r: r.fulfill(status=500, json={'detail': 'Temporary outage'}))
+            try:
+                page.evaluate(f"pwaStudyOpenUnit('kid', '{u_pend['id']}')")
+                study.locator('text=Enzymes & Energy').wait_for()
+                page.wait_for_timeout(250)
+                assert study.locator('[data-study-pending-banner]').count() == 0, (
+                    f'Failed pending/check must show nothing new: {study.inner_text()!r}'
+                )
+            finally:
+                page.unroute(pend_pat)
+            page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+            page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+            # Test page opens with 1 pending question -> checks once -> refetches -> last_attempt updates.
+            test_pend_posts = []
+            page.route(pend_pat, lambda r: (test_pend_posts.append(r.request.url), r.continue_()))
+            try:
+                page.evaluate(
+                    f"pwaStudyOpenTest('kid', 'bio_enzyme_check', "
+                    f"{{title: 'Enzymes Checkpoint', due_date: '{_d(2)}', class_key: 'bio_101'}})"
+                )
+                study.locator('[data-study-start-test]').wait_for()
+                study.locator('[data-study-pending-banner]', has_text='earlier answer checked').wait_for()
+                study.locator('text=Last practice: 1 of 1, today').wait_for()
+                test_text = study.inner_text()
+                assert '1 earlier answer checked: 1 right, 0 to practise again' in test_text, test_text
+                assert 'not checked yet' not in test_text, test_text
+                assert len(test_pend_posts) == 1, f'Expected 1 pending/check POST on test page, got {len(test_pend_posts)}'
+            finally:
+                page.unroute(pend_pat)
+            page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+            page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+            # 3a. none + message shows BOTH the amber message and the Make practice test button.
+            ss.update_unit(SEED['unit1_id'], {'status_line': "Waiting for today's AI allowance"})
+            try:
+                page.evaluate(
+                    f"pwaStudyOpenTest('kid', 'bio_unit1_quiz2', "
+                    f"{{title: 'Biology Unit 1 Review Quiz', due_date: '{_d(5)}', class_key: 'bio_101'}})"
+                )
+                study.locator('[data-study-make-test]').wait_for()
+                msg_el = study.locator('[data-study-build-msg]')
+                assert msg_el.is_visible(), f'Expected amber message on none stage: {study.inner_text()!r}'
+                assert "Waiting for today's AI allowance" in msg_el.inner_text(), msg_el.inner_text()
+                assert study.locator('[data-study-make-test]').is_visible(), 'Make practice test button must stay visible'
+                if review_shots:
+                    page.screenshot(path=str(Path(review_shots, 'study-test-message.png')))
+            finally:
+                ss.update_unit(SEED['unit1_id'], {'status_line': ''})
+            page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+            page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+            # 3b. waiting shows "being made" text + Refresh button (no polling loop), and Refresh reloads.
+            test_gets = []
+            quiz2_pat = '**/api/study/tests/bio_unit1_quiz2?*'
+            page.route(quiz2_pat, lambda r: (test_gets.append(r.request.url), r.continue_()))
+            with study_aids._BUILD_LOCK:
+                study_aids._BUILDING_TESTS.add('bio_unit1_quiz2')
+            try:
+                page.evaluate(
+                    f"pwaStudyOpenTest('kid', 'bio_unit1_quiz2', "
+                    f"{{title: 'Biology Unit 1 Review Quiz', due_date: '{_d(5)}', class_key: 'bio_101'}})"
+                )
+                study.locator('[data-study-test-waiting]').wait_for()
+                wait_text = study.inner_text()
+                assert 'being made' in wait_text, wait_text
+                refresh_btn = study.locator('[data-study-test-refresh]')
+                assert refresh_btn.is_visible() and 'Refresh' in refresh_btn.inner_text(), wait_text
+                page.wait_for_timeout(400)
+                assert len(test_gets) == 1, f'Waiting stage must not poll automatically: {test_gets}'
+
+                with study_aids._BUILD_LOCK:
+                    study_aids._BUILDING_TESTS.discard('bio_unit1_quiz2')
+                refresh_btn.click()
+                study.locator('[data-study-make-test]').wait_for()
+                assert len(test_gets) == 2, f'Expected Refresh to reload once (2 GETs total), got {len(test_gets)}'
+            finally:
+                with study_aids._BUILD_LOCK:
+                    study_aids._BUILDING_TESTS.discard('bio_unit1_quiz2')
+                page.unroute(quiz2_pat)
+            page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+            page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+            _assert_guards(page, errors, dialogs)
+    finally:
+        study_check.grade = orig_grade
+
+
 def run():
     ha_api.get_states = lambda *a, **kw: []
     ha_api.get_state = lambda *a, **kw: None
@@ -622,12 +874,22 @@ def run():
     output = os.environ.get('STUDY_REVIEW_OUTPUT')
     if output:
         Path(output).mkdir(parents=True, exist_ok=True)
+    review_shots = None
+    if '--review-shots' in sys.argv:
+        idx = sys.argv.index('--review-shots')
+        if idx + 1 < len(sys.argv):
+            review_shots = sys.argv[idx + 1]
+            Path(review_shots).mkdir(parents=True, exist_ok=True)
+    elif output:
+        review_shots = output
     check_kid_flow(served, output)
     print('PASS  kid: My Day, Units, unit page + line, flashcards + skip, practice test, add worksheet')
     check_parent_flow(served, output)
     print('PASS  parent: child unit page progress parity + adult skin + no dialogs/root /api/')
     check_review_fixes(served)
     print('PASS  review fixes: stale responses, skip/next lock, class-scoped picker, 403 detail + retry')
+    check_final_review_fixes(served, review_shots=review_shots)
+    print('PASS  final review: today wrapper, linked second test, pending check, honest waiting + refresh')
 
 
 if __name__ == '__main__':
