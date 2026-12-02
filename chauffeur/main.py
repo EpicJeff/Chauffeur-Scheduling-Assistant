@@ -131,6 +131,11 @@ async def poll_schedule():
             await asyncio.to_thread(_pl_gen.generate_due)
         except Exception as e:
             print(f"Lesson generation sweep error: {e}")
+        try:
+            from services import study_aids as _study_gen
+            await asyncio.to_thread(_study_gen.run_daily)
+        except Exception as e:
+            print(f"Study generation sweep error: {e}")
         await asyncio.sleep(300)
 
 

@@ -158,6 +158,13 @@ def scenario_unit_tests():
     check([t['id'] for t in sa.unit_tests(u['id'], TODAY)] == [early['id'], late['id']], 'open future tests')
     check(ss.get_test_units(early['id']) == [], 'matching on read does not persist links')
     check(sa.unit_tests('missing', TODAY) == [], 'missing unit tests')
+    unrelated = _unit()
+    _material(unrelated, 1, content_id=123)
+    with mock.patch.object(ss, 'list_units', side_effect=AssertionError('read every member unit')), \
+            mock.patch.object(ss, 'list_materials', wraps=ss.list_materials) as reads:
+        check([t['id'] for t in sa.unit_tests(u['id'], TODAY)] == [early['id'], late['id']],
+              'single unit test read still matches all its tasks')
+        check(reads.call_args_list == [mock.call(u['id'])], 'only target unit materials read')
 
 
 def scenario_leitner():
@@ -271,6 +278,10 @@ def scenario_link_matching_and_noop_writes():
             mock.patch.object(ss, 'list_materials', side_effect=AssertionError('matcher read materials')), \
             mock.patch.object(ss, 'set_test_units', side_effect=AssertionError('matcher wrote links')):
         check(sa._match_units(task, units, materials) == [a['id'], b['id']], 'matcher uses only supplied data')
+    task['url'] = '/courses/99/assignments/999?next=/courses/42/quizzes/123&after=/courses/99/'
+    check(sa._match_units(task, units, materials) == [a['id']], 'course and content from same path match')
+    task['url'] = '/courses/42/calendar?next=/courses/99/calendar#quiz_123'
+    check(sa._match_units(task, units, materials) == [a['id']], 'fragment fallback uses first URL course')
 
 
 def scenario_read_paths_never_write():
@@ -345,7 +356,8 @@ def scenario_malformed_attempt_results():
     _reset()
     u = _unit()
     test = ss.save_test('task', [u['id']], [dict(id='q1', material_id=None)], 'hash', TODAY)
-    malformed = [None, 'q1', 42, [], {}, {'status': 'right'}, {'question_id': 'unknown'}]
+    malformed = [None, 'q1', 42, [], {}, {'status': 'right'}, {'question_id': 'unknown'},
+                 {'question_id': []}, {'question_id': {}}, {'question_id': 1}]
     with mock.patch.object(ss, 'add_attempt', wraps=ss.add_attempt) as write:
         for status in (None, 'unknown'):
             result = {'question_id': 'q1'}

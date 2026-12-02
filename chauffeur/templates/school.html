@@ -401,6 +401,22 @@
             </div>
         </div>
         {% endcall %}
+        {% call settings_section('study', 'Study aids') %}
+        <div class="flex flex-col gap-3 p-5 bg-gray-900 rounded-xl border border-gray-700">
+            <span class="font-bold text-gray-300">📚 Study aids</span>
+            <div class="flex items-center gap-2 flex-wrap">
+                <label class="text-sm text-gray-400 font-semibold" for="study-daily-calls">Automatic AI calls per day</label>
+                <input type="number" id="study-daily-calls" min="0" max="30" step="1"
+                    x-model.number="studyDailyCalls" @change="saveStudy()"
+                    class="bg-gray-700 border border-gray-600 text-gray-200 text-sm rounded-lg px-3 py-1.5 focus:outline-none focus:border-blue-500 w-24">
+            </div>
+            <p class="text-sm text-gray-500">
+                How many AI calls a day may build flashcards, study sheets and practice tests on
+                their own, across the whole family. 0 turns automatic building off. Tapping
+                Update now on a unit is not counted.
+            </p>
+        </div>
+        {% endcall %}
         {% endcall %}
     </div>
 
@@ -431,6 +447,7 @@
                 schoolCalendarId: '',
                 schoolYearStart: '',
                 schoolYearEnd: '',
+                studyDailyCalls: 6,
                 schoolClosedKeywords: '',
                 schoolHalfDayKeywords: '',
                 schoolDelayedKeywords: '',
@@ -486,6 +503,7 @@
                         this.schoolCalendarId = data.school_calendar_id || '';
                         this.schoolYearStart = data.school_year_start || '';
                         this.schoolYearEnd = data.school_year_end || '';
+                        this.studyDailyCalls = Number.isInteger(data.study_daily_calls) ? data.study_daily_calls : 6;
                         this.keywordFields.forEach(w => {
                             this[w.model] = data[w.key] || this.wordDefaults[w.key] || '';
                         });
@@ -550,6 +568,11 @@
                         });
                         this.loadSchoolStatus();
                     }
+                },
+                async saveStudy() {
+                    const n = Math.round(Number(this.studyDailyCalls));
+                    this.studyDailyCalls = Number.isFinite(n) ? Math.max(0, Math.min(30, n)) : 6;
+                    await this.postSettings({ study_daily_calls: this.studyDailyCalls });
                 },
                 async loadSchoolStatus() {
                     try {
