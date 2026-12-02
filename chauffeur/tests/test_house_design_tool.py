@@ -111,7 +111,8 @@ def scenario_tool_is_registered_and_never_runs_from_a_mission():
 def scenario_tool_documents_gutter_controls():
     description = agent_tools_v2.TOOL_SCHEMAS['house_design']['properties']['edit']['description']
     for text in ('gutter?:bool', "<=8 fractions from the edge's first point", 'replaces list',
-                 '[]=none', 'null=auto', 'gutter:false+downspouts:null', 'porch/awning gutter: set field:gutter',
+                 '[]=none', 'null=auto', 'gutter:false+downspouts:null',
+                 'porch gutter: set field:gutter; awnings are roofs and use set_roof_edge roof,edge,gutter',
                  'gutter_ack:[flags]', 'changing gutter/downspouts clears acknowledgement'):
         check(text in description, f'gutter edit contract is missing: {text}')
     for flag in ('hang', 'stub', 'no-outside-corner', 'inner-end', 'clipped-end',
@@ -473,9 +474,9 @@ if __name__ == '__main__':
     for fn in (scenario_status_drawings_follows_moved_pages,
                scenario_tool_is_registered_and_never_runs_from_a_mission,
                scenario_tool_documents_gutter_controls,
+               scenario_tool_adds_and_updates_model_light_fixture,
                scenario_tool_documents_connected_operation_arguments,
                scenario_tool_edits_through_the_same_operations,
-               scenario_tool_adds_and_updates_model_light_fixture,
                scenario_tool_refuses_non_parents,
                scenario_a_real_turn_edits_the_house_and_is_metered,
                scenario_a_child_cannot_talk_the_house_into_changing,

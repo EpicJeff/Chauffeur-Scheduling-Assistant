@@ -227,6 +227,9 @@ def _step(asset_id, revision, direction):
         steps['redo' if direction == 'undo' else 'undo'].append(_state(previous))
         record = {k: deepcopy(v) for k, v in previous.items() if k not in STATE_FIELDS}
         record.update(state)
+        if 'glow' in record:
+            keys = {part['key'] for part in record['parts']}
+            record['glow'] = [key for key in record['glow'] if key in keys]
         return _save(record, previous, steps)
 
 

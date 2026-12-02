@@ -139,6 +139,18 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(row['glow'], ['Wood'])
         self.assertEqual(row['anchors'][0]['id'], 'bulb')
 
+    def test_history_after_parts_change_keeps_glow_inside_parts(self):
+        self.change({'glow': ['Wood']})
+        self.assertEqual(self.change({'parts': [dict(PARTS[0], key='Metal')]})['glow'], [])
+        for action in ('undo', 'redo', 'reset', 'undo'):
+            response = self.client.post(f'{API}/{self.asset}/{action}', headers=self.parent,
+                                        json={'revision': self.get()['revision']})
+            self.assertEqual(response.status_code, 200, response.text)
+            row = response.json()
+            self.assertEqual([part['key'] for part in row['parts']], ['Metal'])
+            self.assertEqual(row.get('glow', []), [])
+            self.assertEqual(self.get(), row)
+
     def test_revision_conflict_409(self):
         before = self.get()
         current = self.change({'fix': {'turn': 90}}, before)

@@ -7615,10 +7615,11 @@ def _house_fixture_response(payload):
     """
     from services import twin_fixtures
     result = dict(payload)
+    cache = {}
     for key in ('plan', 'model'):
         layout = result.get(key)
         if isinstance(layout, dict) and 'light_fixtures' in layout:
-            result[key] = {**layout, 'light_fixtures': twin_fixtures.attach_model_frames(layout['light_fixtures'])}
+            result[key] = {**layout, 'light_fixtures': twin_fixtures.attach_model_frames(layout['light_fixtures'], cache=cache)}
     return result
 
 

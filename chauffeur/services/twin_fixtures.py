@@ -550,7 +550,7 @@ def signature(entity_id, fixtures):
     return hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
 
-def attach_model_frames(fixtures_map):
+def attach_model_frames(fixtures_map, cache=None):
     """Copy outbound fixtures and resolve each model record once per response.
 
     Missing assets keep their fixtures and fall back to the mount position.
@@ -558,7 +558,7 @@ def attach_model_frames(fixtures_map):
     """
     from services import twin_model_anchors, twin_model_records
     fixtures = deepcopy(fixtures_map)
-    frames = {}
+    frames = {} if cache is None else cache
     for rows in fixtures.values():
         for fixture in rows:
             if fixture.get('shape') != 'model':

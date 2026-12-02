@@ -136,6 +136,70 @@ def test_model_frames_are_isolated_cached_and_missing_is_safe():
     assert source == original
 
 
+def test_model_fixture_placements_use_canonical_assets():
+    from services import twin_objects
+    model = {'light_fixtures': {
+        ENTITY: [fixture(), fixture('model', model='polyhaven:mid_century_lounge_chair')],
+        'light.other': [fixture('model', model='other_lamp')],
+    }}
+    assert twin_objects.placements(model, 'mid_century_lounge_chair') == [f'Light fixture: {ENTITY}']
+    assert twin_objects.placements(model, 'polyhaven:mid_century_lounge_chair') == [f'Light fixture: {ENTITY}']
+
+
+def test_imported_model_fixture_refuses_delete_and_kind_change():
+    from services import twin_imports
+    from test_twin_objects import glb
+    seed()
+    with Ctx() as c:
+        asset = twin_imports.create({'lamp.glb': glb()}, 'Test lamp', 'lamp')['id']
+        add(c, fixture('model', model=asset))
+        url = '/api/house/editor/imports/' + asset
+        response = c.client.delete(url, headers=c.mum)
+        assert response.status_code == 400, response.text
+        assert f'Light fixture: {ENTITY}' in response.text
+        response = c.client.patch(url, headers=c.mum, json={'name': 'Test chair', 'kind': 'furniture'})
+        assert response.status_code == 400, response.text
+        assert twin_imports.get(asset)['kind'] == 'lamp'
+        response = c.client.patch(url, headers=c.mum, json={'name': 'Renamed lamp'})
+        assert response.status_code == 200, response.text
+        assert (twin_imports.root() / asset / 'lamp.glb').read_bytes() == glb()
+
+
+def test_imported_model_fixture_in_earlier_round_archives_on_delete():
+    from services import twin_imports
+    from test_twin_objects import glb
+    seed()
+    with Ctx() as c:
+        asset = twin_imports.create({'lamp.glb': glb()}, 'Test lamp', 'lamp')['id']
+        f = add(c, fixture('model', model=asset))
+        placed_round = ts.current_id()
+        post(c, {'op': 'delete_light_fixture', 'entity_id': ENTITY, 'id': f['id']})
+        response = c.client.delete('/api/house/editor/imports/' + asset, headers=c.mum)
+        assert response.status_code == 200, response.text
+        entry = twin_imports.get(asset)
+        assert entry and entry['archived'] is True
+        assert (twin_imports.root() / asset / 'lamp.glb').read_bytes() == glb()
+        response = c.client.post('/api/house/twin/revert', headers=c.mum, json={'round': placed_round})
+        assert response.status_code == 200, response.text
+        assert ts.current_model()['light_fixtures'][ENTITY][0]['model'] == asset
+
+
+def test_editor_response_reads_each_model_record_once():
+    from services import twin_model_records as records
+    seed()
+    with Ctx() as c:
+        add(c, fixture('model'))
+        with patch.object(records, 'get', wraps=records.get) as get:
+            response = c.client.get('/api/house/editor/state', headers=c.mum)
+        assert response.status_code == 200, response.text
+        get.assert_called_once_with('mid_century_lounge_chair')
+        result = response.json()
+        for key in ('plan', 'model'):
+            assert 'model_frame' in result[key]['light_fixtures'][ENTITY][0]
+        result['plan']['light_fixtures'][ENTITY][0]['model_frame']['anchors'].append({'id': 'test'})
+        assert result['model']['light_fixtures'][ENTITY][0]['model_frame']['anchors'] == []
+
+
 def test_model_frame_served_fresh_and_never_stored():
     from services import twin_model_records as records, twin_fixtures as tf
     seed()
