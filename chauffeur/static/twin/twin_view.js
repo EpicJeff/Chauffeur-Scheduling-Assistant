@@ -769,6 +769,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return nightBrightness;
     },
     previewYardLook(previewPlan) { applyYardLook(yardGroup, previewPlan); applyWaterLook(yardGroup, previewPlan); render(); },
+    grassStats() {
+      const grass = yardGroup?.userData.grass;
+      if (!grass?.animated || !grass.tiles?.length) return null;
+      const drawn = grass.tiles.reduce((n, tile) => n + tile.count, 0);
+      const kept = grass.tiles.reduce((n, tile) => n + tile.instanceMatrix.count, 0);
+      return {placed:kept * grass.bladesPerClump, drawnNow:drawn * grass.bladesPerClump,
+        triangles:drawn * grass.trianglesPerClump, limited:grass.limited, tier};
+    },
     grassDensityBudget() { return yardGroup?.userData.grass?.limited ? { limited: true, tier } : null; },
     get stage() { return stageForPlan(plan); },
     get timeHour() {

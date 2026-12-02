@@ -18,7 +18,7 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
          'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
-         'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look']
+         'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades']
 
 
 class DemoCaptureTests(unittest.TestCase):
@@ -29,6 +29,24 @@ class DemoCaptureTests(unittest.TestCase):
             demo.capture(out, ['twin-yard-look', 'twin-overview'], timeout=170)
             self.assertEqual([call.args[1] for call in worker.call_args_list],
                              [['twin-overview'], ['twin-yard-look']])
+
+    def test_lawn_blade_capture_is_isolated_and_has_synthetic_species(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        from tools.demo_seed import seed_lawn_blades
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-lawn-blades'], timeout=170)
+            self.assertEqual([call.args[1] for call in worker.call_args_list],
+                             [['twin-overview'], ['twin-lawn-blades']])
+        before = {'site': {'look': {'lawn': {'cut': .7, 'density': .8}}}}
+        store = types.ModuleType('services.twin_store')
+        store.update_model = Mock()
+        with patch.dict(sys.modules, {'services.twin_store': store}), patch('services.twin_store', store, create=True):
+            seed_lawn_blades()
+        seeded = store.update_model.call_args.args[0](before)
+        self.assertEqual(seeded['site']['look']['lawn'],
+                         {'cut': .7, 'density': .8, 'type': 'fine_fescue', 'scale': .5})
+        self.assertNotIn('scale', before['site']['look']['lawn'])
 
     def test_yard_look_seed_uses_the_contract_and_keeps_other_site_data(self):
         sys.path.insert(0, str(ROOT))
@@ -172,7 +190,7 @@ for (const shot of input.shots) {
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
     kind:'porch_post', id:'post:front-porch:0'});
   nodes.clear();
-  globalThis.location = {pathname: shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look'].includes(shot)?'editor':'twin')
+  globalThis.location = {pathname: shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades'].includes(shot)?'editor':'twin')
      : shot==='library-models'?'/house/library':shot==='wall-board'?'/home':'/app'};
   for(const selector of ['.pwa-brief-greet','.pwa-brief-day [data-kind]',
      '#plan-head .pwa-plan-title','.pwa-tl .pwa-ev','[x-data="homeBoard()"]',
@@ -272,17 +290,22 @@ for (const shot of input.shots) {
     nodes.set('[data-board-sheet]', sheet);
     nodes.set('[data-board-find-more]', {...node, textContent:"Find more (over this month's research limit)"});
   }
-  if(shot==='twin-yard-look') {
+  if(['twin-yard-look','twin-lawn-blades'].includes(shot)) {
     nodes.set('#house-materials [data-yard-look="lawn"]',node);
     nodes.set('#house-materials [data-yard-look="water"]',node);
+    if(shot==='twin-lawn-blades')nodes.set('#house-materials [data-grass-stats]',{...node,textContent:'Blades 1.84 M placed'});
   }
   assert.equal(check({shot,final:true}).ready, true, shot);
-  if(shot==='twin-yard-look') {
+  if(['twin-yard-look','twin-lawn-blades'].includes(shot)) {
     nodes.delete('#house-materials [data-yard-look="water"]');
     assert.equal(check({shot,final:true}).ready,false,'both look cards are required');
     nodes.set('#house-materials [data-yard-look="water"]',{...node,getBoundingClientRect:()=>({top:850,bottom:950})});
     assert.equal(check({shot,final:true}).ready,false,'both cards must fit the viewport');
     nodes.set('#house-materials [data-yard-look="water"]',node);
+  }
+  if(shot==='twin-lawn-blades'){
+    nodes.delete('#house-materials [data-grass-stats]');assert.equal(check({shot,final:true}).ready,false,'counter must be visible');
+    nodes.set('#house-materials [data-grass-stats]',{...node,textContent:'Blades 1.84 M placed'});
   }
   if(shot==='twin-pad-edge-focus') {
     window.__editor.ready=false;

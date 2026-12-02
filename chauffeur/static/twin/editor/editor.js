@@ -153,7 +153,7 @@ export async function boot() {
       disposeMaterialSlots(); host.replaceChildren(); materialBuilding = building.id;
       houseMaterialsShelf(host, building, { library: slotLibrary, ownSlot: row => materialSlots.push(row), getPlan: shownPlan, getKit: () => houseKit, canEdit,
         op: applyOp, report, previewYardLook: plan => view?.previewYardLook?.(plan),
-        getTier: () => view?.tier, grassDensityBudget: () => view?.grassDensityBudget?.() });
+        getTier: () => view?.tier, grassDensityBudget: () => view?.grassDensityBudget?.(), grassStats: () => view?.grassStats?.() });
     }
     for (const row of materialSlots) row.refresh?.();
     dialogs.openDialog('house-materials', { title: 'House materials', dock: 'live', onClose: disposeMaterialSlots });

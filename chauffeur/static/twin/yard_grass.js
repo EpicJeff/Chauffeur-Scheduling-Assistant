@@ -12,6 +12,7 @@ import { materialGrass } from './material_rules.js';
 import { doorwaySteps } from './twin_stairs.js';
 import { buildPadEdge } from './pad_edge_geometry.js';
 import { retainingWallGeometry } from './twin_retaining_wall.js';
+import { GRASS_SPECIES, DEFAULT_SPECIES, grassSpecies, coverageBlades, bladeLayout, clumpTriangles, speciesTop } from './yard_grass_species.js';
 import { resolvedLook, lawnLookVector, registerLawnLook } from './yard_look.js';
 
 // Project the actual pad-edge solids rather than guessing a stair run from the
@@ -118,7 +119,7 @@ const hash = n => { n = Math.imul(n ^ n >>> 16, 0x21f0aaad); n = Math.imul(n ^ n
 
 // The clump is modelled for this grid spacing (plan feet); a coarser tier's grid
 // spreads and widens its clumps to match, so the cover stays even.
-const BLADES = 5, CLUMP_SPACING = .28;
+const CLUMP_SPACING = .28;
 // Bound the bent ribbons, not just their root offsets, for squeezed joints.
 const JOINT_REACH = .36;
 // Feet a lawn root keeps from a paver's edge.
@@ -197,35 +198,60 @@ export function splitGrassTiles(matrices,lotArea) {
   });
 }
 
-function bladeGeometry() {
-  const positions = [], normals = [], shape = [], indices = [];
-  // Five bent, two-segment blades per clump, 25 vertices / 15 triangles. The
-  // blades stand spread over the clump's whole grid cell and lean different ways,
-  // so the field reads as an even lawn rather than as rows of separate tufts.
-  // Broad ribbons (about an inch at the root) that overlap and close the canopy,
-  // as a real lawn does; needles left the ground showing between them
-  // (user's comparison with their TwinMotion lawn, 2026-11-17).
-  for (let b = 0; b < BLADES; b++) {
-    const a = b * 2.39996, c = Math.cos(a), s = Math.sin(a), start = positions.length/3;
-    const reach = .13*Math.sqrt((b+.5)/BLADES), ox = Math.cos(a+1.1)*reach, oz = Math.sin(a+1.1)*reach;
-    for (const [t, width] of [[0,.046],[.6,.038],[1,0]]) {
-      const lean = (.1+.08*((b*3)%BLADES)/BLADES)*t*t;
-      for (let side = 0; side < (width ? 2 : 1); side++) {
+// Shared across fields and previews. Tile disposal releases the currently attached
+// geometry; a generic scene disposer may also call dispose, so guard live users.
+const bladeGeometries = new Map();
+const geometryUsers = new WeakMap();
+export function bladeGeometry(species = grassSpecies(), blades = species.blades) {
+  const type = Object.keys(GRASS_SPECIES).find(id => GRASS_SPECIES[id] === species) || DEFAULT_SPECIES;
+  const key = `${type}|${blades}`;
+  if (bladeGeometries.has(key)) return bladeGeometries.get(key);
+  const positions = [], normals = [], shape = [], roots = [], indices = [];
+  for (const [b, blade] of bladeLayout(species, blades).entries()) {
+    const {angle:a, ox, oz, height, lean:baseLean} = blade, c = Math.cos(a), s = Math.sin(a);
+    let previous = null;
+    for (const [t, width] of species.rows) {
+      const start = positions.length / 3, count = width ? 2 : 1, lean = baseLean*t*t;
+      for (let side = 0; side < count; side++) {
         const x = side ? width : -width;
-        positions.push(ox+c*x+s*lean, t*(.29+b*.0175), oz-s*x+c*lean);
-        // Up-biased normals suppress the alternating bright/dark card faces.
+        positions.push(ox+c*x+s*lean, t*height, oz-s*x+c*lean);
         const n = new THREE.Vector3(s*.32, .95, c*.32).normalize(); normals.push(...n.toArray());
-        shape.push(t, b/BLADES);
+        shape.push(t, b/blades, a, baseLean); roots.push(ox, oz);
       }
+      if (previous) {
+        const p = previous.start;
+        indices.push(p, p+1, start);
+        if (count === 2) indices.push(p+1, start+1, start);
+      }
+      previous = {start, count};
     }
-    indices.push(start,start+1,start+2, start+1,start+3,start+2, start+2,start+3,start+4);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(positions,3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(normals,3));
-  g.setAttribute('grassShape', new THREE.Float32BufferAttribute(shape,2));
+  g.setAttribute('grassShape', new THREE.Float32BufferAttribute(shape,4));
+  g.setAttribute('grassBladeRoot', new THREE.Float32BufferAttribute(roots,2));
   g.setIndex(indices); g.userData.bakeExcluded = true;
+  g.userData.grassGeometry = {type, blades, triangles:clumpTriangles(species, blades)};
+  g.userData.grassRadius = Math.max(...positions.filter((_, i) => i % 3 === 0).map((x, i) => Math.hypot(x, positions[i*3+2])));
+  const users = new Set(); geometryUsers.set(g, users);
+  const dispose = g.dispose.bind(g); let disposed = false;
+  g.dispose = () => {
+    if (users.size || disposed) return;
+    disposed = true; bladeGeometries.delete(key); dispose();
+  };
+  bladeGeometries.set(key,g);
   return g;
+}
+function releaseBladeGeometry(tile, geometry = tile.geometry) {
+  const users = geometryUsers.get(geometry);
+  if (users?.delete(tile) && !users.size) geometry.dispose();
+}
+function useBladeGeometry(tile, geometry) {
+  const old = tile.geometry;
+  if (old === geometry && geometryUsers.get(geometry)?.has(tile)) return;
+  geometryUsers.get(geometry).add(tile); tile.geometry = geometry;
+  if (old !== geometry) releaseBladeGeometry(tile, old);
 }
 
 // three multiplies vColor by instanceColor; the grass tiles use that attribute as data
@@ -279,7 +305,7 @@ function lawnBaseState(material) {
 
 const BASE_GRASS_PAD = 2.2, BASE_GRASS_TOP = .7, BASE_GRASS_BOTTOM = .1;
 
-export function fitGrassBounds(tiles, lookVector = [1, 1, 1, 1]) {
+export function fitGrassBounds(tiles, lookVector = [1, 1, 1, 1], species = grassSpecies()) {
   const rawX = Array.isArray(lookVector) ? lookVector[0] : lookVector?.x;
   const rawY = Array.isArray(lookVector) ? lookVector[1] : lookVector?.y;
   const rawZ = Array.isArray(lookVector) ? lookVector[2] : lookVector?.z;
@@ -287,20 +313,22 @@ export function fitGrassBounds(tiles, lookVector = [1, 1, 1, 1]) {
   const scaleGain = Number.isFinite(rawY) ? Math.max(0, rawY) : 1;
   const fuzzGain = Number.isFinite(rawZ) ? Math.max(0, rawZ) : 1;
   const extraFuzz = Math.max(0, fuzzGain - 1);
-  // Match the vertex shader envelope for the active look, never tighter than today's
-  // (2.2 pad, +0.7 top) so today's look (1,1,1,1) keeps exact original culling bounds:
-  // local radius <= 0.29 base + extraFuzz * (0.164 lean + 0.20 * (0.6 + 0.4 * min(heightGain, 2.5)) fuzz);
-  // wind <= 0.28 * 1.4 gust * windHeight (up to ~0.99 ft at max cut);
-  // height <= 0.36 blade * 1.10 clump scale * heightGain * (1 + 0.12 * extraFuzz) (+0.15 headroom).
-  const localRadius = .29 + extraFuzz * (.164 + .20 * (.6 + .4 * Math.min(heightGain, 2.5)));
+  const lean = species.lean + species.leanSpread;
+  const width = Math.max(...species.rows.map(row => row[1]));
+  // Keep today's bluegrass envelope as a lower bound. The geometry's measured
+  // radius includes root placement and lean; only additional width scales.
+  const oldRadius = (.29 + extraFuzz * (.164 + .20 * (.6 + .4 * Math.min(heightGain, 2.5)))) * scaleGain;
   const windHeight = heightGain <= 2 ? heightGain : 2 + (heightGain - 2) * .5;
   const windPad = .28 * 1.4 * windHeight;
-  const top = Math.max(BASE_GRASS_TOP, .36 * 1.10 * heightGain * (1 + .12 * extraFuzz) + .15);
+  const top = Math.max(BASE_GRASS_TOP, speciesTop(species) * 1.10 * heightGain * (1 + .12 * extraFuzz) + .15);
   for (const tile of tiles || []) {
     const fp = tile?.userData?.grassFootprint;
     if (!fp) continue;
     const spread = Number.isFinite(tile.userData.grassSpread) ? tile.userData.grassSpread : 1;
-    const pad = Math.max(BASE_GRASS_PAD, localRadius * scaleGain * GRASS_MAX_WIDEN * spread + windPad);
+    const radius = tile.geometry?.userData.grassRadius ?? species.reach + lean + width;
+    const localRadius = Math.max(oldRadius, Math.max(radius, species.reach + width) + width * Math.max(0, scaleGain-1)
+      + extraFuzz * (lean + .20 * (.6 + .4 * Math.min(heightGain, 2.5))));
+    const pad = Math.max(BASE_GRASS_PAD, localRadius * GRASS_MAX_WIDEN * spread + windPad);
     if (!tile.boundingBox) tile.boundingBox = new THREE.Box3();
     tile.boundingBox.min.set(fp.x0 - pad, fp.y0 - BASE_GRASS_BOTTOM, fp.z0 - pad);
     tile.boundingBox.max.set(fp.x1 + pad, fp.y1 + top, fp.z1 + pad);
@@ -310,19 +338,25 @@ export function fitGrassBounds(tiles, lookVector = [1, 1, 1, 1]) {
 }
 
 export function applyLawnLook(root, lawnLook) {
+  const look = resolvedLook('lawn', Array.isArray(lawnLook) ? {} : lawnLook);
+  const species = grassSpecies(look.type), blades = coverageBlades(species, look.scale);
   const tintHex = typeof lawnLook?.tint === 'string' && /^#[0-9a-f]{6}$/i.test(lawnLook.tint) ? lawnLook.tint : null;
   const amount = Number.isFinite(lawnLook?.tint_amount) ? Math.max(0, Math.min(1, lawnLook.tint_amount)) : 0;
   const active = Boolean(tintHex && amount > 0);
   const seen = new Set();
   const tiles = [];
   root?.traverse?.(object => {
-    if (object.userData?.grassFootprint) tiles.push(object);
+    if (object.userData?.grassFootprint) {
+      useBladeGeometry(object, bladeGeometry(species, blades));
+      tiles.push(object);
+    }
     for (const raw of [object.material].flat()) {
       const material = raw?.userData?.unlitSource || raw;
       if (!material) continue;
       if (!seen.has(material)) {
         seen.add(material);
         const uniforms = material.userData?.grassUniforms;
+        uniforms?.grassSpecies?.value.set(...species.colour);
         const hook = uniforms && grassTintHooks.get(uniforms);
         if (hook) {
           hook(tintHex, amount);
@@ -341,7 +375,7 @@ export function applyLawnLook(root, lawnLook) {
       }
     }
   });
-  if (tiles.length) fitGrassBounds(tiles, Array.isArray(lawnLook) ? lawnLook : lawnLookVector(lawnLook));
+  if (tiles.length) fitGrassBounds(tiles, Array.isArray(lawnLook) ? lawnLook : lawnLookVector(lawnLook), species);
 }
 registerLawnLook(applyLawnLook);
 
@@ -349,7 +383,7 @@ export function grassMaterial(source) {
   const material = new THREE.MeshStandardMaterial({name:'yard blades', side:THREE.DoubleSide, roughness:.9});
   material.userData.seasonLawn=true;
   const uniforms = {grassTime:{value:0}, grassWind:{value:new THREE.Vector2(.18,0)}, grassTint:{value:source.color}, grassMap:{value:null},
-    grassHasMap:{value:0}, grassUvMatrix:{value:new THREE.Matrix3()}, grassLook:{value:new THREE.Vector4(1,1,1,1)}};
+    grassSpecies:{value:new THREE.Vector3(1,1,1)}, grassHasMap:{value:0}, grassUvMatrix:{value:new THREE.Matrix3()}, grassLook:{value:new THREE.Vector4(1,1,1,1)}};
   const tinted = new THREE.Color(), tintColor = new THREE.Color();
   let tintHex = null, tintAmount = 0;
   const applyTint = (hex = tintHex, amount = tintAmount) => {
@@ -376,7 +410,7 @@ export function grassMaterial(source) {
   material.addEventListener('dispose', () => { disposed = true; source.removeEventListener('materialparamschange', sync); });
   const compile = (shader, unlit = false) => {
     Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = VARYING + 'attribute vec2 grassShape; uniform float grassTime; uniform vec2 grassWind; uniform mat3 grassUvMatrix; uniform vec4 grassLook;\n' + shader.vertexShader;
+    shader.vertexShader = VARYING + 'attribute vec4 grassShape; attribute vec2 grassBladeRoot; uniform float grassTime; uniform vec2 grassWind; uniform mat3 grassUvMatrix; uniform vec4 grassLook;\n' + shader.vertexShader;
     // InstancedMesh owns instanceColor, unlike geometry attributes. Use its blue
     // channel for the joint flag so every tile shares the SAME blade geometry.
     grassReplace(shader,'vertexShader','#include <color_vertex>',
@@ -393,16 +427,18 @@ float grassSeed = instanceColor.g;
 // their colour settles onto the lawn's own so sub-pixel blades do not sparkle.
 float grassKeep = mix(1.0, ${GRASS_FAR_KEEP.toFixed(3)}, smoothstep(${GRASS_FULL_METRES.toFixed(1)}, ${GRASS_THIN_METRES.toFixed(1)}, grassDistance));
 float grassScale = smoothstep(grassSeed-.045, grassSeed+.045, grassKeep);
-float grassBladeIdx = floor(grassShape.y * 5.0 + 0.5);
-float grassBladeA = grassBladeIdx * 2.39996;
-float grassBaseLean = (.1 + .08 * mod(grassBladeIdx * 3.0, 5.0) / 5.0) * grassShape.x * grassShape.x;
+float grassBladeA = grassShape.z;
+float grassBaseLean = grassShape.w * grassShape.x * grassShape.x;
+float grassWidth = mix(grassLook.y, min(grassLook.y, 1.0), grassJoint);
+// Add only the width delta, so Scale 1 leaves the original position untouched.
+transformed.x += (transformed.x - grassBladeRoot.x - sin(grassBladeA)*grassBaseLean) * (grassWidth - 1.0);
+transformed.z += (transformed.z - grassBladeRoot.y - cos(grassBladeA)*grassBaseLean) * (grassWidth - 1.0);
 float grassExtraFuzz = max(0.0, grassLook.z - 1.0);
 float grassFuzzAngle = fract(grassSeed * 17.3 + grassShape.y * 5.7) * 6.2831853;
 float grassFuzzMag = (.06 + .14 * fract(grassSeed * 31.7 + grassShape.y * 11.3)) * grassShape.x * grassShape.x;
 transformed.xz += vec2(sin(grassBladeA), cos(grassBladeA)) * grassBaseLean * mix(grassLook.z - 1.0, min(grassLook.z - 1.0, 0.0), grassJoint);
 transformed.xz += vec2(cos(grassFuzzAngle), sin(grassFuzzAngle)) * grassFuzzMag * grassExtraFuzz * (.6 + .4 * min(grassLook.x, 2.5)) * (1.0 - grassJoint);
 transformed.y *= grassLook.x * (1.0 + (fract(grassSeed * 13.1 + grassShape.y * 7.3) - .5) * .24 * grassExtraFuzz);
-transformed.xz *= mix(grassLook.y, min(grassLook.y, 1.0), grassJoint);
 transformed.xz *= 1.0 + (min(${GRASS_MAX_WIDEN.toFixed(1)}, inversesqrt(grassKeep)) - 1.0)*(1.0-grassJoint);
 // A fixed seed threshold shrinks each clump over its own distance interval.
 transformed *= grassScale;
@@ -413,12 +449,13 @@ float grassWindHeight = grassLook.x <= 2.0 ? grassLook.x : 2.0 + (grassLook.x - 
 // Convert the world-directed wind into the instance's local yaw frame.
 vec2 wind = grassWind * .28 * gust * grassShape.x*grassShape.x * grassWindHeight * grassScale*(1.0-grassJoint);
 transformed.xz += vec2(dot(instanceMatrix[0].xz, wind), dot(instanceMatrix[2].xz, wind)) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz),1e-6);
-vGrass = vec4(grassShape, grassSeed, .5+.5*sin(grassRoot.x*.037+sin(grassRoot.z*.041)*2.0));
+vGrass = vec4(grassShape.xy, grassSeed, .5+.5*sin(grassRoot.x*.037+sin(grassRoot.z*.041)*2.0));
 vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, .8*smoothstep(${GRASS_FULL_METRES.toFixed(1)}, ${GRASS_THIN_METRES.toFixed(1)}, grassDistance), grassLook.w);`);
-    shader.fragmentShader = VARYING + 'uniform vec3 grassTint; uniform sampler2D grassMap; uniform float grassHasMap;\n' + shader.fragmentShader;
+    shader.fragmentShader = VARYING + 'uniform vec3 grassSpecies; uniform vec3 grassTint; uniform sampler2D grassMap; uniform float grassHasMap;\n' + shader.fragmentShader;
     grassReplace(shader, 'fragmentShader', '#include <color_fragment>', `#include <color_fragment>
 vec3 lawn = grassTint;
 if (grassHasMap > .5) lawn *= texture2D(grassMap, vGrassUv.xy).rgb;
+lawn *= grassSpecies;
 // "patch" is a reserved word in GLSL ES 3.
 vec3 lawnPatch = mix(vec3(.90,1.0,.84), vec3(1.10,1.02,.82), vGrass.w);
 vec3 lawnBlade = mix(vec3(.88,1.0,.90), vec3(1.12,1.04,.80), fract(vGrass.z*7.0+vGrass.y*3.3));
@@ -455,16 +492,17 @@ diffuseColor.rgb *= lawn * mix(lawnPatch * lawnBlade * lawnTip, vec3(1.0), vGras
   return material;
 }
 
-export function jointClumps(plan, spread, budget = TIERS.max.lawnBlades, raw = grassCovers(plan)) {
+export function jointClumps(plan, spread, budget = TIERS.max.lawnBlades, raw = grassCovers(plan), species = grassSpecies()) {
+  const jointReach = Math.max(JOINT_REACH, species.reach + species.lean + species.leanSpread + Math.max(...species.rows.map(row => row[1])));
   const lot = plan.site?.lot;
   const paths = (plan.site?.hardscape || []).filter(h => h.kind === 'path' && paverSettings(h)?.joint === 'grass');
   if (!lot?.length || !budget || !paths.length) return new Float32Array();
   const boundary = prepared(lot,0), covers = raw.map(p => ({...prepared(p.polygon,p.margin), paver:p.paver}));
   // A local lookup bounds the work even for thousands of stones on a long path.
-  const bins = new Map(), wide = [], size = Math.max(2, spread*JOINT_REACH*2);
+  const bins = new Map(), wide = [], size = Math.max(2, spread*jointReach*2);
   for (const p of covers) {
-    const x0=Math.floor((p.x0-JOINT_REACH*spread)/size), x1=Math.floor((p.x1+JOINT_REACH*spread)/size);
-    const y0=Math.floor((p.y0-JOINT_REACH*spread)/size), y1=Math.floor((p.y1+JOINT_REACH*spread)/size);
+    const x0=Math.floor((p.x0-jointReach*spread)/size), x1=Math.floor((p.x1+jointReach*spread)/size);
+    const y0=Math.floor((p.y0-jointReach*spread)/size), y1=Math.floor((p.y1+jointReach*spread)/size);
     if ((x1-x0+1)*(y1-y0+1)>256) { wide.push(p); continue; }
     for (let x=x0;x<=x1;x++) for (let y=y0;y<=y1;y++) {
       const k=x+','+y;if(!bins.has(k))bins.set(k,[]);bins.get(k).push(p);
@@ -488,7 +526,7 @@ export function jointClumps(plan, spread, budget = TIERS.max.lawnBlades, raw = g
           const t=Math.max(0,Math.min(1,((x-v[0])*ex+(y-v[1])*ey)/(ex*ex+ey*ey||1)));
           clearance=Math.min(clearance,Math.hypot(x-v[0]-t*ex,y-v[1]-t*ey));
         }
-        const across=Math.min(spread,clearance/JOINT_REACH);
+        const across=Math.min(spread,clearance/jointReach);
         let along=spread;
         if (across < .001) continue;
         // Preserve length along straight joints. At fanned corners shorten only
@@ -496,12 +534,12 @@ export function jointClumps(plan, spread, budget = TIERS.max.lawnBlades, raw = g
         const clear = p => p.polygon.some((v,i) => {
           const w=p.polygon[(i+1)%p.polygon.length], ex=w[0]-v[0], ey=w[1]-v[1], len=Math.hypot(ex,ey);
           const outside=(ey*(x-v[0])-ex*(y-v[1]))/len;
-          const reach=JOINT_REACH*(Math.abs(ey*uy+ex*ux)*across+Math.abs(ey*ux-ex*uy)*along)/len;
+          const reach=jointReach*(Math.abs(ey*uy+ex*ux)*across+Math.abs(ey*ux-ex*uy)*along)/len;
           return outside >= reach-1e-8;
         });
         while (along >= .001 && nearby.some(p=>p.paver&&!clear(p))) along *= .5;
         if (along < .001) continue;
-        // Local x runs across the joint, z along it; the same five-blade clump.
+        // Local x runs across the joint, z along it; species reach bounds both.
         matrices.push(-uy*across,0,-ux*across,0, 0,.6,0,0, ux*along,0,-uy*along,0,
           x,groundAt(plan,x,y)-.04,-y,1);
       }
@@ -511,13 +549,17 @@ export function jointClumps(plan, spread, budget = TIERS.max.lawnBlades, raw = g
 }
 
 export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
-  const tierBudget = TIERS[tier].lawnBlades, budget = Math.max(0, tierBudget - fringeCount), polygon = plan.site?.lot;
   const lawnLook = resolvedLook('lawn', plan.site?.look?.lawn);
+  const species = grassSpecies(lawnLook.type), blades = coverageBlades(species, lawnLook.scale);
+  const triangles = clumpTriangles(species, blades), tierBudget = Math.floor(TIERS[tier].lawnBlades * 15 / triangles);
+  const budget = Math.max(0, tierBudget - fringeCount), polygon = plan.site?.lot;
   const lookSeed = lawnLook.seed | 0, density = lawnLook.density;
   let clock,wind;
   const growsGrass = grassLawn(kit);
   const worldBox=new THREE.Box3(),cameraPosition=new THREE.Vector3();
   const result = {tier, growsGrass, instances:0, jointInstances:0, draws:0, regions:0, animated:false, limited:false, mesh:null,tiles:[],
+    get bladesPerClump() { return this.tiles[0]?.geometry.userData.grassGeometry.blades ?? blades; },
+    get trianglesPerClump() { return this.tiles[0]?.geometry.userData.grassGeometry.triangles ?? triangles; },
     update(seconds,weather,bearing,camera) { if (this.animated) {
       clock.value = seconds;
       if(weather)wind.value.set(...windVector(weather,bearing,{grass:true}));
@@ -587,7 +629,7 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
   // (owner, 2026-11-18: "no border"); only the roots stay off the stone.
   const fieldCovers = raw.map(p => prepared(p.polygon,p.margin+(p.paver ? PAVER_ROOT_MARGIN : p.reach ? .24*(spread-1) : 0)));
   bin(fieldCovers);
-  const joints = jointClumps(plan,spread,budget,raw), jointCount = joints.length/16, fieldBudget = budget-jointCount;
+  const joints = jointClumps(plan,spread,budget,raw,species), jointCount = joints.length/16, fieldBudget = budget-jointCount;
   if (jointCount >= budget) limited = true;
   let seed = 0;
   for (const p of polygon) for (const n of p) seed = (Math.imul(seed,31)+Math.round(n*100))|0;
@@ -627,7 +669,7 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
   const fieldCount = count;
   matrices.set(joints,count*16); count += jointCount;
   if (!count) return Object.assign(result, {limited});
-  const geometry = bladeGeometry(), material = grassMaterial(source);
+  const geometry = bladeGeometry(species, blades), material = grassMaterial(source);
   clock = material.userData.grassUniforms.grassTime;
   wind = material.userData.grassUniforms.grassWind;
   const mesh = new THREE.Group();mesh.name='lawn tiles';mesh.userData.yardGrass=true;
@@ -660,6 +702,8 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
       if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;if(z<z0)z0=z;if(z>z1)z1=z;
     }
     keptInstances += keepCount;
+    useBladeGeometry(tile, geometry);
+    tile.addEventListener('dispose', () => releaseBladeGeometry(tile));
     tile.instanceMatrix=new THREE.InstancedBufferAttribute(packed,16);tile.count=keepCount;
     tile.instanceColor=new THREE.InstancedBufferAttribute(flags,3);
     tile.receiveShadow=true;tile.castShadow=false;tile.raycast=()=>{};tile.frustumCulled=true;
@@ -681,6 +725,8 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
     mesh.add(tile);tiles.push(tile);
   }
   if (!tiles.length) { geometry.dispose(); material.dispose(); return Object.assign(result, {limited}); }
-  fitGrassBounds(tiles, lawnLookVector(lawnLook));
+  fitGrassBounds(tiles, lawnLookVector(lawnLook), species);
+  material.userData.grassUniforms.grassSpecies.value.set(...species.colour);
+  material.userData.grassUniforms.grassLook.value.set(...lawnLookVector(lawnLook));
   return Object.assign(result,{instances:keptInstances,jointInstances:keptJoints,draws:tiles.length,regions:1,animated:true,limited,mesh,tiles,spread});
 }

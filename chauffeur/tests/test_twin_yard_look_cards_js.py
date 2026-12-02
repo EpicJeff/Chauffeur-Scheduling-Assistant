@@ -13,15 +13,17 @@ const THREE=await import('three');
 globalThis.fetch=async()=>({ok:true,json:async()=>({revision:0,entries:{}}),text:async()=>JSON.stringify({materials:[],items:[]})});
 globalThis.lookMesh=()=>{const m=new THREE.MeshBasicMaterial();m.userData.grassUniforms={grassLook:{value:new THREE.Vector4()}};return new THREE.Mesh(new THREE.BoxGeometry(),m);};
 const {houseMaterialsShelf}=await import(file('static/twin/editor/house_materials.js'));
-const {LAWN_PRESETS}=await import(file('static/twin/yard_look.js'));
+const timers=new Map();let timerId=0;
+globalThis.setInterval=(fn,ms)=>{const id=++timerId;timers.set(id,{fn,ms});return id;};
+globalThis.clearInterval=id=>timers.delete(id);
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
 const library={selected:()=>null,onSelect:()=>()=>{},reveal:async()=>{}};
-function make({locked=false,tier='high',budget=null}={}){
+function make({locked=false,tier='high',budget=null,stats=null}={}){
  const plan={materials:{lawn:{color:'#123456'},water:{color:'#abcdef'}},buildings:[],site:{}},building={id:'house',materials:{}};
  const host=new Element(),sent=[],previews=[],owned=[],errors=[];document.body.append(host);
  houseMaterialsShelf(host,building,{getPlan:()=>plan,getKit:()=>({}),library,canEdit:()=>!locked,ownSlot:r=>owned.push(r),
   op:async o=>{sent.push(o);Object.assign(plan,applyLocal(plan,o).plan);},report:e=>errors.push(e.message),
-  previewYardLook:p=>previews.push(p),getTier:()=>tier,grassDensityBudget:()=>budget,settingsRequest:async()=>({})});
+  previewYardLook:p=>previews.push(p),getTier:()=>tier,grassDensityBudget:()=>budget,grassStats:()=>typeof stats==='function'?stats():stats,settingsRequest:async()=>({})});
  return {host,sent,previews,plan,owned,errors};
 }
 const card=(m,part)=>m.host.querySelector(`[data-yard-look="${part}"]`);
@@ -67,15 +69,34 @@ await test('cancel and refused saves restore the authored preview',async()=>{
  const cut=host.querySelector('[name="lawn_cut"]');cut.value='.9';await fire(cut,'input');await fire(cut,'change');
  assert.equal(previews.at(-1).site.look,undefined);assert.equal(cut.value,'0.33');assert.deepEqual(errors,['Not saved']);
 });
-await test('seed and density only apply on release and type writes the full preset',async()=>{
+await test('seed and density only apply on release and type writes only the species and preserves sliders',async()=>{
  const m=make();for(const [key,value] of [['seed','42'],['density','.5']]){const c=control(m,'lawn',key);c.value=value;await fire(c,'input');assert.equal(m.previews.length,0);await fire(c,'change');}
- assert.equal(m.sent.length,2);await click(button(card(m,'lawn'),'Meadow'));
- assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'lawn',values:{...LAWN_PRESETS.meadow,type:'meadow'}});
- assert.equal(button(card(m,'lawn'),'Meadow').getAttribute('aria-pressed'),'true');
- assert.equal(textOf(button(card(m,'lawn'),'Meadow').parentElement.parentElement.querySelector('output')),'Meadow');
- assert.equal(button(card(m,'lawn'),'Lawn').getAttribute('aria-pressed'),'false');
+ assert.equal(m.sent.length,2);await click(button(card(m,'lawn'),'Perennial ryegrass'));
+ assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'lawn',values:{type:'perennial_ryegrass'}});
+ assert.equal(m.plan.site.look.lawn.density,.5);assert.equal(m.plan.site.look.lawn.seed,42);
+ assert.equal(button(card(m,'lawn'),'Perennial ryegrass').getAttribute('aria-pressed'),'true');
+ assert.equal(textOf(button(card(m,'lawn'),'Perennial ryegrass').parentElement.parentElement.querySelector('output')),'Perennial ryegrass');
+ assert.equal(button(card(m,'lawn'),'Kentucky bluegrass').getAttribute('aria-pressed'),'false');
  await click(button(card(m,'lawn'),'New seed'));assert.equal(m.sent.at(-1).part,'lawn');assert.ok(Number.isInteger(m.sent.at(-1).values.seed));
  await click(button(card(m,'lawn'),'Reset'));assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'lawn',replace:true,values:{}});
+});
+await test('saving a slider canonicalizes the saved legacy type and keeps other fields',()=>{
+ const plan={buildings:[],site:{look:{lawn:{type:'meadow',cut:.7,scale:.5}}}};
+ const result=applyLocal(plan,{op:'set_yard_look',part:'lawn',values:{density:.8}});
+ assert.deepEqual(result.plan.site.look.lawn,{type:'perennial_ryegrass',cut:.7,scale:.5,density:.8});
+ assert.equal(plan.site.look.lawn.type,'meadow');
+ assert.ok(!('type' in applyLocal(result.plan,{op:'set_yard_look',part:'lawn',values:{type:null}}).plan.site.look.lawn));
+});
+await test('blade counts format refresh hide and clear their own timer',()=>{
+ let stats={placed:1840000,drawnNow:612000,triangles:1100000};const before=new Set(timers.keys());
+ const m=make({stats:()=>stats}),line=card(m,'lawn').querySelector('[data-grass-stats]');
+ assert.equal(textOf(line),'Blades 1.84 M placed \u00b7 612 k drawn now \u00b7 1.1 M triangles');assert.equal(line.hidden,false);
+ const ids=[...timers.keys()].filter(id=>!before.has(id));assert.equal(ids.length,1);assert.equal(timers.get(ids[0]).ms,500);
+ stats={placed:999,drawnNow:12345,triangles:999999};timers.get(ids[0]).fn();
+ assert.equal(textOf(line),'Blades 999 placed \u00b7 12.3 k drawn now \u00b7 1 M triangles');
+ stats=null;timers.get(ids[0]).fn();assert.equal(line.hidden,true);
+ m.owned.forEach(r=>r.dispose());assert.ok(!timers.has(ids[0]));
+ assert.equal(card(make({tier:'low',stats:{placed:5,drawnNow:5,triangles:15}}),'lawn').querySelector('[data-grass-stats]').hidden,true);
 });
 await test('low explains the tier and enables only tint and amount',()=>{
  const m=make({tier:'low'}),c=card(m,'lawn');assert.equal(textOf(c.querySelector('p.editor-yard-look-note')),'Blades draw on Medium and above. Tint still applies.');
