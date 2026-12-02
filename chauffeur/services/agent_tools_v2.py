@@ -3590,7 +3590,7 @@ def make_practice_test(member_name='', test_name='', acting_member=None):
     task, error = _study_match(tasks, test_name, 'title', 'test', children)
     if error:
         return _study_reply(error, True)
-    result = study_aids.draw_practice_test(task['id'], task['member_id'])
+    result = study_aids.draw_or_build(task['id'], task['member_id'])
     if result.get('id'):
         covers = study_aids.draw_covers(result)
         topics = [t['name'] for t in covers['topics']]
@@ -3605,7 +3605,7 @@ def make_practice_test(member_name='', test_name='', acting_member=None):
     if result.get('status') == 'no key':
         message = 'A parent needs to add an AI provider key in Settings before making a practice test.'
     elif result.get('status') == 'waiting':
-        message = 'The practice test is waiting for the AI allowance. Try again later.'
+        message = result.get('message') or 'The practice test is waiting for the AI allowance. Try again later.'
     else:
         message = 'There is no taught material for this test yet. Choose its units in School.'
     return _study_reply(message)

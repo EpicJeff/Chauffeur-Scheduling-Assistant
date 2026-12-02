@@ -17183,35 +17183,10 @@ def study_draw_test(task_id: str, request: Request, body: dict):
     from services import study_aids
     member_id, _ = _study_body(request, body)
     task = _study_owned('task', task_id, member_id)
-    result = _study_call(study_aids.draw_practice_test, task_id, member_id)
+    result = _study_call(study_aids.draw_or_build, task_id, member_id)
     if result.get('id'):
         return _study_test_response(member_id, task, result)
-    if result.get('status') != 'none':
-        return result
-    unit_ids = study_aids.link_test(task)
-    if not unit_ids:
-        return {'status': 'none', 'retry_at': None}
-    with study_aids._BUILD_LOCK:
-        if task_id in study_aids._BUILDING_TESTS:
-            return {'status': 'waiting', 'retry_at': None}
-        study_aids._BUILDING_TESTS.add(task_id)
-    try:
-        outcomes = [study_aids.update_unit(uid, foreground=True) for uid in unit_ids]
-        result = _study_call(study_aids.draw_practice_test, task_id, member_id)
-        if result.get('id'):
-            return _study_test_response(member_id, task, result)
-    finally:
-        with study_aids._BUILD_LOCK:
-            study_aids._BUILDING_TESTS.discard(task_id)
-    if any(o.get('status') == 'no key' for o in outcomes):
-        return {'status': 'no key', 'retry_at': None}
-    waiting = next((o for o in outcomes if o.get('status') == 'waiting'), None)
-    if waiting is not None:
-        return {'status': 'waiting', 'retry_at': waiting.get('retry_at')}
-    if any(o.get('status') == 'updated' for o in outcomes) and any(
-            study_aids._pending(uid) or study_aids._buildable(uid) for uid in unit_ids):
-        return {'status': 'waiting', 'retry_at': None}
-    return {'status': 'none', 'retry_at': None}
+    return result
 
 
 @app.post('/api/study/tests/{task_id}/build')

@@ -434,10 +434,10 @@ def scenario_coverage_mixed_topics_and_read_only():
         cov = sa.coverage(u['id'], {'effective': 1})
     check({k: cov[k] for k in ('points', 'covered', 'building', 'not_covered')}
           == dict(points=3, covered=1, building=1, not_covered=1), 'mixed coverage counts')
-    check(cov['sheet'] == dict(topics=[dict(name='Life', points=2, missing=[card_only['text']], coming_up=False),
+    check(cov['sheet'] == dict(topics=[dict(name='Life', points=2, missing=[dict(text=card_only['text'], state='not covered')], coming_up=False),
                                      dict(name='Water', points=1, missing=[], coming_up=True)], gaps=1), 'sheet cover line')
     check(cov['cards'] == dict(topics=[dict(name='Life', points=2, missing=[], coming_up=False),
-                                     dict(name='Water', points=1, missing=[sheet_only['text']], coming_up=True)], gaps=1), 'cards cover line')
+                                     dict(name='Water', points=1, missing=[dict(text=sheet_only['text'], state='building')], coming_up=True)], gaps=1), 'cards cover line')
     check(sa.coverage('missing')['points'] == 0, 'missing unit has empty coverage')
 
 
@@ -711,6 +711,36 @@ SCENARIOS.extend([
     scenario_draw_attempt_seen_and_card_reset,
     scenario_late_pending_resolution_keeps_newer_seen_and_attempt_date,
 ])
+
+
+def scenario_coverage_excludes_unbuildable_material():
+    _reset()
+    u = _unit()
+    live = _material(u, 1)
+    ss.add_point(u['id'], live['id'], 'Life', 'Cells grow.')
+    excluded = []
+    for pos, fields in [(2, {'readable': False}), (3, {'hidden': True}), (4, {'text': ''})]:
+        m = _material(u, pos)
+        p = ss.add_point(u['id'], m['id'], 'Unavailable', f'Fact {pos}.')
+        if pos == 2:
+            ss.upsert_canvas_material(u['id'], u['member_id'], m['canvas_item_id'], type='File', title='Unread',
+                                      position=pos, text=m['text'], canvas_updated=None, readable=False)
+        else:
+            ss.update_material(m['id'], fields)
+        excluded.append((m, p))
+    cov = sa.coverage(u['id'])
+    check(cov['points'] == cov['building'] == 1 and cov['not_covered'] == 0,
+          'coverage excludes unreadable, hidden and empty materials')
+    check(all(t['name'] == 'Life' for aid in ('sheet', 'cards') for t in cov[aid]['topics']),
+          'unavailable points disappear from Covers')
+    check(len(ss.list_points(u['id'], False)) == 4, 'coverage does not retire unavailable points')
+    m, p = excluded[0]
+    ss.upsert_canvas_material(u['id'], u['member_id'], m['canvas_item_id'], type='File', title='Readable',
+                              position=2, text=m['text'], canvas_updated=None, readable=True)
+    check(sa.coverage(u['id'])['points'] == 2, 'readable material returns to coverage')
+
+
+SCENARIOS.append(scenario_coverage_excludes_unbuildable_material)
 
 
 if __name__ == '__main__':

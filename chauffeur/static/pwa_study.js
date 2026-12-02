@@ -97,7 +97,7 @@ function studyCoversHtml(cover, kind) {
             : '';
         const missingHtml = missing.length ? `
             <div class="flex flex-col gap-0.5 pl-5" data-study-covers-missing>
-                ${missing.map(m => `<div class="text-xs font-semibold text-amber-300 leading-snug">Not covered: ${mfEscape(m)}</div>`).join('')}
+                ${missing.map(m => `<div class="text-xs font-semibold text-amber-300 leading-snug">${m.state === 'building' ? 'Being built' : 'Not covered'}: ${mfEscape(m.text ?? m)}</div>`).join('')}
             </div>` : '';
         return `
             <div class="flex flex-col gap-1" data-study-covers-topic>

@@ -557,7 +557,7 @@ def scenario_text_change_resets_chunks():
             ss.update_material(m['id'], dict(chunk_hash=m['text_hash'], chunk_at=30000,
                                             meta={'kept_cards': ['stale'], 'signal': True,
                                                   'outline_hash': m['text_hash'], 'outline_points': ['stale'],
-                                                  'outline_deferred': [{'text': 'Stale fact.'}]}))
+                                                  'outline_deferred': [{'text': 'Stale fact.'}], 'outline_empty': 1}))
             def change(text):
                 if source == 'canvas':
                     return ss.upsert_canvas_material(u['id'], u['member_id'], 42, type='Page',
@@ -569,7 +569,7 @@ def scenario_text_change_resets_chunks():
                 return ss.update_material(m['id'], fields)
             changed = change('different material')
             check(changed['chunk_hash'] is None and changed['chunk_at'] == 0, 'text change clears cursor')
-            check(not any(k in changed['meta'] for k in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred')),
+            check(not any(k in changed['meta'] for k in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred', 'outline_empty')),
                   'text edit discards all outline and kept-card bookkeeping')
             if supplied_meta is None:
                 check(changed['meta']['signal'], 'unrelated metadata survives')
@@ -672,8 +672,8 @@ def scenario_points_pool_and_draws():
     check(ss.get_test(old['id']) == old, 'old tests remain readable')
     other_p = ss.add_point(other['id'], n['id'], 'Other', 'Water is liquid.', TODAY)
     ss.delete_material(m['id'])
-    check(all(r['hidden'] for r in ss.list_points(u['id'])) and all(r['hidden'] for r in ss.list_questions(u['id'])),
-          'material deletion retires points and pool questions')
+    check(not ss.list_points(u['id']) and not ss.list_questions(u['id']),
+          'material deletion removes visible and hidden points and pool questions')
     check(not ss.list_question_seen('child-a') and not ss.list_question_seen('child-b'), 'material clears seen descendants')
     ss.delete_unit(u['id'])
     check(not ss.list_points(u['id']) and not ss.list_questions(u['id']), 'unit purges retired descendants')
@@ -725,7 +725,7 @@ def scenario_point_move_keeps_pool_and_section_scope():
     ss.put_question_seen('child-a', q['id'], True, TODAY)
     ss.add_section(source['id'], 'Cells', [p['text'], other['text']], [a['id'], b['id']],
                    topic='Cells', bullet_points=[[p['id']], [other['id']]])
-    ss.update_material(a['id'], {'meta': dict(outline_hash=a['text_hash'], outline_points=[p['id']], outline_deferred=[], signal=True)})
+    ss.update_material(a['id'], {'meta': dict(outline_hash=a['text_hash'], outline_points=[p['id']], outline_deferred=[], outline_empty=1, signal=True)})
     moved = ss.move_material(a['id'], target['id'])
     check(moved['meta'] == {'signal': True}, 'move clears outline bookkeeping')
     check(ss.list_points(source['id']) == [other] and ss.list_points(target['id'])[-1]['id'] == p['id']

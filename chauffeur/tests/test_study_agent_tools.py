@@ -75,7 +75,7 @@ def scenario_tools():
     filtered = tools.execute_tool('get_study_units', {'class_name': 'sCiEnCe'}, actor=parent)
     check('Cells' in filtered['message'] and 'Other' not in filtered['message'], 'class names matched across children')
     for result, words in [(test, 'ready'), ({'status': 'no key'}, 'provider key'), ({'status': 'none'}, 'no taught material')]:
-        with mock.patch.object(sa, 'draw_practice_test', return_value=result):
+        with mock.patch.object(sa, 'draw_or_build', return_value=result):
             reply = tools.execute_tool('make_practice_test', {'test_name': 'cell test'}, actor=storage.get_member('student'))
             check(words in reply['message'] and SECRET not in reply['message'], 'plain draw outcome without answers')
     pending = ss.upsert_canvas_material(u['id'], 'student', '3', type='Page', title='Coming soon',
@@ -150,7 +150,31 @@ def scenario_coverage_and_draw_tools():
           and SECRET not in test_aids['message'], 'test aids include drawn topics and prompts without answers')
 
 
+def scenario_empty_pool_builds_for_argyle():
+    u, m, *_ = seed()
+    sa.set_test_units('exam', [u['id']])
+    def build(uid, *, foreground):
+        check(uid == u['id'] and foreground, 'Argyle builds linked unit in foreground')
+        p = ss.add_point(uid, m['id'], 'Cells', 'Cells have membranes.')
+        ss.add_question(uid, p['id'], m['id'], 'recall', 'What surrounds cells?',
+                        {'kind': 'term', 'correct': SECRET})
+        return {'status': 'updated'}
+    with mock.patch.object(sa, 'update_unit', side_effect=build) as upd:
+        reply = tools.execute_tool('make_practice_test', {'test_name': 'Cell test'},
+                                   actor=storage.get_member('student'))
+    check(upd.call_count == 1 and reply.get('test_id') and reply.get('draw'),
+          'Argyle builds empty pool and returns a drawn test')
+    check('ready' in reply['message'] and SECRET not in reply['message'], 'ready reply keeps answers private')
+    with mock.patch.object(sa, 'draw_or_build', return_value={
+            'status': 'waiting', 'message': 'Building the question pool from the unit. Try again in a minute.'}):
+        reply = tools.execute_tool('make_practice_test', {'test_name': 'Cell test'},
+                                   actor=storage.get_member('student'))
+    check(reply['message'] == 'Building the question pool from the unit. Try again in a minute.',
+          'Argyle uses the honest service waiting message')
+
+
 if __name__ == '__main__':
+    scenario_empty_pool_builds_for_argyle()
     scenario_summary_cost_and_parity()
     scenario_blank_and_ambiguous_inputs()
     scenario_tools()

@@ -1254,6 +1254,13 @@ def check_full_coverage_and_draws(served):
         study.locator('[data-study-coverage]').wait_for()
         small_cov = study.locator('[data-study-coverage]').inner_text().strip()
         assert small_cov == '3 points · 1 being built · 1 not covered', small_cov
+        for kind in ('sheet', 'cards'):
+            covers = study.locator(f'[data-study-covers="{kind}"]')
+            covers.locator('[data-study-covers-toggle]').click()
+            missing = covers.locator('[data-study-covers-missing]').inner_text()
+            assert f"Being built: {sp2['text']}" in missing, missing
+            assert f"Not covered: {sp3['text']}" in missing, missing
+            assert f"Not covered: {sp2['text']}" not in missing, missing
         page.locator('#pwa-study-overlay [aria-label="Close"]').click()
         page.wait_for_function("!document.getElementById('pwa-study-overlay')")
 

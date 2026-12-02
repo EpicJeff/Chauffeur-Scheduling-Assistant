@@ -77,7 +77,7 @@ def scenario_input_budget_and_filters():
     ss.update_material(hidden['id'], {'hidden': True})
     ss.upsert_canvas_material(u['id'], u['member_id'], '4', type='Page', title='Unread',
                              position=4, text=unread['text'], canvas_updated=None, readable=False)
-    with mock.patch.object(model_pools, 'call_pool_json', return_value={}) as pool:
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=outline(a)) as pool:
         update(u)
         sent = json.loads(pool.call_args.args[3])['materials']
         check([m['id'] for m in sent] == [a['id']] and len(sent[0]['text']) == 8000, 'whole inputs only')
@@ -86,7 +86,7 @@ def scenario_input_budget_and_filters():
     reset()
     u = unit()
     a = material(u, text='x' * 40000)
-    with mock.patch.object(model_pools, 'call_pool_json', return_value={}) as pool:
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=outline(a)) as pool:
         update(u)
         check(len(json.loads(pool.call_args.args[3])['materials'][0]['text']) == 12000, 'oversize first cut')
     check(ss.get_material(a['id'])['digested_hash'] is None
@@ -264,7 +264,7 @@ def scenario_daily_retry_marker():
     retry = NOW + dt.timedelta(minutes=5)
     with mock.patch.object(storage, 'get_all_members', return_value=[dict(id=u['member_id'])]), \
             mock.patch.object(model_pools, 'call_pool_json', side_effect=[
-                {'deferred': True, 'retry_at': retry.timestamp()}, output(m)]) as pool:
+                {'deferred': True, 'retry_at': retry.timestamp()}, {}, {}]) as pool:
         sa.run_daily(NOW, settings={})
         check(storage.get_app_state('study_daily_run') == dict(
             date=TODAY.isoformat(), retry_at=retry.timestamp()), 'same-day retry marker')
@@ -273,8 +273,8 @@ def scenario_daily_retry_marker():
             check(sa.run_daily(retry - dt.timedelta(seconds=1)) == dict(tests=0, units=0), 'early retry idle')
             read.assert_called_once_with('study_daily_run')
         check(pool.call_count == 1, 'waiting does not call pool')
-        check(sa.run_daily(retry, settings={}) == dict(tests=0, units=1), 'retry runs at deadline')
-        check(pool.call_count == 2 and storage.get_app_state('study_daily_run') == TODAY.isoformat(), 'retry completed')
+        check(sa.run_daily(retry, settings={}) == dict(tests=0, units=2), 'retry runs at deadline with one empty-outline retry')
+        check(pool.call_count == 3 and storage.get_app_state('study_daily_run') == TODAY.isoformat(), 'retry completed')
 
 
 def scenario_daily_final_deferrals():
@@ -364,8 +364,9 @@ def scenario_cached_test_count():
     u = unit()
     m = material(u, content_id=123)
     t = task(u)
-    with mock.patch.object(model_pools, 'call_pool_json', side_effect=[questions(m), output(m)]) as pool:
+    with mock.patch.object(model_pools, 'call_pool_json', side_effect=[questions(m), {}, {}]) as pool:
         saved = sa.build_practice_test(t['id'], now=NOW, settings={})
+        update(u)
         update(u)
     with mock.patch.object(storage, 'get_all_members', return_value=[dict(id=u['member_id'])]), \
             mock.patch.object(model_pools, 'call_pool_json') as pool:
@@ -841,6 +842,7 @@ def scenario_rebuild_ineligible_and_moved_materials():
         with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4), \
                 mock.patch.object(model_pools, 'call_pool_json', return_value={}):
             check(sa.rebuild_unit(u['id'], now=NOW, settings={})['rebuilding'], 'second material still active')
+            update(u)  # Second empty outline completes the first material.
             if reason == 'hidden':
                 ss.update_material(b['id'], {'hidden': True})
             else:
@@ -852,6 +854,7 @@ def scenario_rebuild_ineligible_and_moved_materials():
                   'ineligible material cannot wedge section cleanup when no input remains')
             check(sa.start_rebuild(u['id']) == 1, 'a later rebuild can queue the eligible material again')
             check(not ss.get_material(b['id'])['meta'].get('rebuild'), 'start clears stale ineligible rebuild')
+            check(sa.rebuild_unit(u['id'], now=NOW, settings={})['rebuilding'], 'first empty rebuild retries')
             check(not sa.rebuild_unit(u['id'], now=NOW, settings={})['rebuilding'],
                   'ineligible material cannot leave rebuilding true')
     reset()
@@ -934,9 +937,14 @@ def scenario_rebuild_two_material_cleanup():
     with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4), \
             mock.patch.object(model_pools, 'call_pool_json', return_value={}) as pool:
         first = sa.rebuild_unit(u['id'], now=NOW, settings={})
+        check(first['rebuilding'] and not ss.get_card(old[0]['id'])['hidden'],
+              'first empty reply keeps old cards while its chunk retries')
+        first = sa.rebuild_unit(u['id'], now=NOW, settings={})
         check(first['rebuilding'] and ss.get_card(old[0]['id'])['hidden']
               and not ss.get_card(old[1]['id'])['hidden'], 'first material hides its own unkept cards on completion')
         check(ss.list_sections(u['id']) == sections, 'all unrewritten sections wait for the last material')
+        second = sa.rebuild_unit(u['id'], now=NOW, settings={})
+        check(second['rebuilding'], 'second material gets its own empty retry')
         second = sa.rebuild_unit(u['id'], now=NOW, settings={})
         check(json.loads(pool.call_args.args[3])['materials'][0]['id'] == b['id'], 'second pass handles next material')
     check(not second['rebuilding'] and ss.get_card(old[1]['id'])['hidden']
@@ -959,8 +967,8 @@ def scenario_unit_update_guard_and_fresh_meta():
                 check(release.wait(5), 'test released the in-flight model call')
                 fresh = ss.get_material(m['id'])
                 ss.update_material(m['id'], {'meta': dict(fresh['meta'], fresh_signal=True, rebuild=True)})
-                return output(m)
-            return output(n)
+                return outline(m)
+            return outline(n)
         def worker():
             try:
                 fn = sa.rebuild_unit if rebuild else sa.update_unit
@@ -1208,7 +1216,7 @@ def scenario_two_tries_and_coming_up():
         update(u)
     cov = sa.coverage(u['id'], line={'effective': 0})
     check(cov['points'] == cov['not_covered'] == 1 and cov['building'] == 0, 'two tries stops gaps')
-    expected = dict(name='Cells', points=1, missing=[p['text']], coming_up=True)
+    expected = dict(name='Cells', points=1, missing=[dict(text=p['text'], state='not covered')], coming_up=True)
     check(cov['sheet'] == cov['cards'] == dict(topics=[expected], gaps=1), 'coming up cover line missing text')
     ss.update_point(p['id'], {'hidden': True})
     check(sa.coverage(u['id'])['points'] == 0 and not sa.coverage(u['id'])['sheet']['topics'], 'hidden excluded')
@@ -1408,8 +1416,9 @@ def scenario_daily_household_priority_then_oldest():
         return {}
     with mock.patch.object(storage, 'get_all_members', return_value=[dict(id='student-a'), dict(id='student-b')]), \
             mock.patch.object(model_pools, 'call_pool_json', side_effect=reply):
-        check(sa.run_daily(NOW, {'study_daily_calls': 2}) == dict(tests=0, units=2), 'household cap')
-    check(calls == [mu['id'], mo['id']] and ss.get_test_units(t['id']), 'other member test precedes backlog, oldest pending next')
+        check(sa.run_daily(NOW, {'study_daily_calls': 4}) == dict(tests=0, units=4), 'household cap includes empty retries')
+    check(calls == [mu['id'], mu['id'], mo['id'], mo['id']] and ss.get_test_units(t['id']),
+          'other member test and its retry precede oldest pending and its retry')
     check(ss.get_material(mn['id'])['digested_hash'] is None, 'newer pending waits for allowance')
 
 
@@ -1460,6 +1469,8 @@ def scenario_restored_fact_gets_visible_card():
     old = ss.list_cards(u['id'])[0]
     ss.update_material(m['id'], {'text': 'Fact removed'})
     with mock.patch.object(model_pools, 'call_pool_json', return_value={}):
+        update(u)
+        check(not ss.get_card(old['id'])['hidden'], 'empty outline retry keeps the previous fact card')
         update(u)
     check(ss.get_card(old['id'])['hidden'], 'removed fact card retired')
     ss.update_material(m['id'], {'text': m['text']})
@@ -1583,6 +1594,55 @@ SCENARIOS += [scenario_hidden_cards_cannot_strand_rebuild_points, scenario_resto
               scenario_outline_metadata_complete_and_edit_revert, scenario_outline_topics_only_visible_and_own_prompt,
               scenario_rebuild_legacy_cards_do_not_starve_late_points, scenario_drop_point_skips_unaffected_sections,
               scenario_dense_outline_keeps_all_eighty_points, scenario_rebuild_kept_front_still_respects_capacity]
+
+
+def scenario_empty_outline_retries_same_chunk_once():
+    for empty in ({}, {'topics': []}, {'topics': [{'name': 'Cells', 'points': ['Students will learn cells.']}]}):
+        reset()
+        u = unit()
+        m = material(u, text='a' * (sa.OUTLINE_CHUNK_CHARS + 10))
+        if empty.get('topics'):
+            empty = outline(m, ('Students will learn cells.',))
+        old = ss.add_point(u['id'], m['id'], 'Cells', 'Previously known fact.')
+        with mock.patch.object(model_pools, 'call_pool_json', return_value=empty) as pool:
+            update(u)
+            first = ss.get_material(m['id'])
+            check(first['chunk_at'] == 0 and first['digested_hash'] is None
+                  and first['meta'].get('outline_empty') == 1, 'first empty outline preserves cursor and retries')
+            update(u)
+            second = ss.get_material(m['id'])
+            check(second['chunk_at'] == sa.OUTLINE_CHUNK_CHARS and second['digested_hash'] is None
+                  and not second['meta'].get('outline_empty'), 'second empty advances one chunk and resets count')
+            check(json.loads(pool.call_args_list[0].args[3])['materials'] ==
+                  json.loads(pool.call_args_list[1].args[3])['materials'], 'empty retry sends identical chunk')
+            update(u)
+            check(ss.get_material(m['id'])['chunk_at'] == second['chunk_at'], 'next chunk gets its own retry')
+            check(not ss.list_points(u['id'])[0]['hidden'], 'empty retry preserves existing points')
+            update(u)
+        final = ss.get_material(m['id'])
+        check(final['digested_hash'] == m['text_hash'] and not final['meta'].get('outline_empty'),
+              'second empty final chunk completes without looping forever')
+
+
+def scenario_empty_outline_success_and_edit_reset():
+    reset()
+    u = unit()
+    m = material(u, text='a' * (sa.OUTLINE_CHUNK_CHARS + 10))
+    with mock.patch.object(model_pools, 'call_pool_json', return_value={}):
+        update(u)
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=outline(m)):
+        update(u)
+    check(not ss.get_material(m['id'])['meta'].get('outline_empty'), 'points reset empty count')
+    with mock.patch.object(model_pools, 'call_pool_json', return_value={}):
+        update(u)
+        ss.update_material(m['id'], {'text': 'Changed facts.'})
+        update(u)
+    changed = ss.get_material(m['id'])
+    check(changed['digested_hash'] is None and changed['chunk_at'] == 0
+          and changed['meta'].get('outline_empty') == 1, 'edited text gets a fresh empty retry')
+
+
+SCENARIOS += [scenario_empty_outline_retries_same_chunk_once, scenario_empty_outline_success_and_edit_reset]
 
 
 if __name__ == '__main__':

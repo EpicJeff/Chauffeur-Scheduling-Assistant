@@ -602,9 +602,14 @@ def scenario_rebuild_route():
         r = client.post(f'/api/study/units/{u["id"]}/rebuild',
                         json={'member_id': 'student'}, headers={'x-member-token': 'student'})
         check(r.status_code == 200 and r.json()['status'] == 'updated'
-              and r.json()['rebuilding'] is False, 'rebuild route executes real foreground service')
+              and r.json()['rebuilding'] is True, 'first empty outline keeps rebuild pending')
         check(pool.call_count == 1 and pool.call_args.kwargs['background'] is False,
               'rebuild model call runs foreground')
+        r = client.post(f'/api/study/units/{u["id"]}/rebuild',
+                        json={'member_id': 'student'}, headers={'x-member-token': 'student'})
+        check(r.status_code == 200 and r.json()['status'] == 'updated'
+              and r.json()['rebuilding'] is False and pool.call_count == 2,
+              'second empty outline completes real foreground rebuild')
         check(storage.get_app_state('study_calls') is None, 'route does not increment daily calls')
 
 
@@ -707,19 +712,21 @@ def scenario_draw_routes_and_coverage():
         check(len(resolved['checked']) == 1 and resolved['checked'][0]['status'] == 'right', 'pending draw Q resolved')
         seen_after = {row['question_id']: row['right'] for row in ss.list_question_seen('student')}
         check(seen_after[q3['id']] is True, 'pending resolution updates seen row to True')
-        # 7. Empty pool triggers one foreground update_unit per linked unit, then draws again or returns waiting/none.
+        # 7. Only units with pending or buildable work are updated on an empty draw.
         empty_unit = ss.create_unit('student', 'science', 'Empty')
         storage.add_kid_task(dict(id='empty-exam', member_id='student', title='Empty exam', kind='test',
                                   status='open', due_date=(dt.date.today() + dt.timedelta(days=1)).isoformat(),
                                   course_key='science'))
         sa.set_test_units('empty-exam', [empty_unit['id']])
+        empty_material = ss.add_scan_material(empty_unit['id'], 'student', 'Reading', 'Cells grow.')
         with mock.patch.object(sa, 'update_unit', return_value={'status': 'waiting', 'retry_at': '2026-12-03T00:00:00'}) as upd:
             res = req('POST', 'tests/empty-exam/draw', {'member_id': 'student'})
             check(upd.call_count == 1 and upd.call_args.kwargs.get('foreground') is True, 'one foreground update_unit')
             check(res == {'status': 'waiting', 'retry_at': '2026-12-03T00:00:00'}, 'waiting propagated when still empty')
-        with mock.patch.object(sa, 'update_unit', return_value={'status': 'nothing new', 'retry_at': None}) as upd:
+        ss.update_material(empty_material['id'], {'digested_hash': empty_material['text_hash']})
+        with mock.patch.object(sa, 'update_unit', side_effect=AssertionError('No work to build')) as upd:
             res = req('POST', 'tests/empty-exam/draw', {'member_id': 'student'})
-            check(upd.call_count == 1 and res == {'status': 'none', 'retry_at': None}, 'none when nothing new')
+            check(upd.call_count == 0 and res == {'status': 'none', 'retry_at': None}, 'none when nothing new')
         # 8. Pool >= 10 clears small_pool.
         for i in range(8):
             pt = ss.add_point(u['id'], m['id'], 'Energy', f'Extra fact {i}.')
@@ -793,7 +800,101 @@ def scenario_draw_pending_wrong_resets_point_cards():
         check(ss.get_review('student', c_fallback['id'])['box'] == 1, 'material fallback resets untagged card to box 1')
 
 
+def scenario_empty_pool_builds_until_draw_or_bound():
+    u, m, *_ = seed()
+    sa.set_test_units('exam', [u['id']])
+    updates = []
+
+    def build(uid, *, foreground):
+        check(uid == u['id'] and foreground, 'build linked unit in foreground')
+        updates.append(uid)
+        if len(updates) == 2:
+            p = ss.add_point(uid, m['id'], 'Cells', 'Cells have membranes.')
+            ss.add_question(uid, p['id'], m['id'], 'recall', 'What surrounds cells?',
+                            {'kind': 'term', 'correct': 'membrane'})
+        return {'status': 'updated'}
+
+    with mock.patch.object(auth, 'enforcing', return_value=False), \
+            mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        def draw():
+            r = client.post('/api/study/tests/exam/draw', json={'member_id': 'student'},
+                            headers={'x-member-token': 'student'})
+            check(r.status_code == 200, 'draw request succeeds')
+            return r.json()
+        with mock.patch.object(sa, 'update_unit', side_effect=build):
+            result = draw()
+        check(len(updates) == 2 and result.get('test_id') and len(result['questions']) == 1,
+              'one tap builds twice and draws the newly filled pool')
+        check(not sa.test_build_running('exam'), 'successful build releases guard')
+
+
+def scenario_empty_pool_bound_and_inflight_messages():
+    u, m, *_ = seed()
+    sa.set_test_units('exam', [u['id']])
+    with mock.patch.object(auth, 'enforcing', return_value=False), \
+            mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        def draw():
+            r = client.post('/api/study/tests/exam/draw', json={'member_id': 'student'},
+                            headers={'x-member-token': 'student'})
+            check(r.status_code == 200, 'empty draw request succeeds')
+            return r.json()
+        with mock.patch.object(sa, 'update_unit', return_value={'status': 'updated'}) as upd:
+            result = draw()
+        check(upd.call_count == 4 and result == dict(status='waiting', retry_at=None,
+              message='Building the question pool from the unit. Try again in a minute.'),
+              'four-call bound returns honest pool-building message')
+        check(not sa.test_build_running('exam'), 'bounded build releases guard')
+        with sa._BUILD_LOCK:
+            sa._BUILDING_TESTS.add('exam')
+        try:
+            with mock.patch.object(sa, 'update_unit', side_effect=AssertionError('Concurrent build')):
+                check(draw() == dict(status='waiting', retry_at=None,
+                      message='A practice test is already being made.'), 'inflight draw has honest message')
+        finally:
+            with sa._BUILD_LOCK:
+                sa._BUILDING_TESTS.discard('exam')
+
+
+def scenario_draw_service_outcomes_and_guard_cleanup():
+    u, m, *_ = seed()
+    sa.set_test_units('exam', [u['id']])
+    for outcome, expected in [
+            ({'status': 'no key', 'extra': 1}, {'status': 'no key', 'retry_at': None}),
+            ({'status': 'waiting', 'retry_at': 'later', 'message': 'Provider is busy.'},
+             {'status': 'waiting', 'retry_at': 'later', 'message': 'Provider is busy.'})]:
+        with mock.patch.object(sa, 'update_unit', return_value=outcome) as upd:
+            check(sa.draw_or_build('exam', 'student') == expected, 'service preserves stop outcome')
+        check(upd.call_count == 1 and not sa.test_build_running('exam'), 'stop releases guard promptly')
+    with mock.patch.object(sa, 'update_unit', side_effect=RuntimeError('failed build')):
+        try:
+            sa.draw_or_build('exam', 'student')
+        except RuntimeError:
+            pass
+        else:
+            check(False, 'build exception propagates')
+    check(not sa.test_build_running('exam'), 'exception releases guard')
+    other = ss.create_unit('student', 'science', 'Second')
+    ss.add_scan_material(other['id'], 'student', 'Second reading', 'Cells divide.')
+    sa.set_test_units('exam', [u['id'], other['id']])
+    with mock.patch.object(sa, 'update_unit', return_value={'status': 'updated'}) as upd:
+        result = sa.draw_or_build('exam', 'student', max_calls=3)
+    check(result['status'] == 'waiting' and [c.args[0] for c in upd.call_args_list] ==
+          [u['id'], other['id'], u['id']], 'custom bound is total across units, visited in rounds')
+    with mock.patch.object(sa, 'update_unit', side_effect=AssertionError('Foreign task build')):
+        check(sa.draw_or_build('exam', 'sibling') == {'status': 'none', 'retry_at': None},
+              'foreign task never builds')
+    with mock.patch.object(sa, 'draw_practice_test', return_value={'status': 'waiting', 'message': 'Existing wait'}) as draw, \
+            mock.patch.object(sa, 'update_unit', side_effect=AssertionError('Should not build')):
+        check(sa.draw_or_build('exam', 'student') == {'status': 'waiting', 'message': 'Existing wait'},
+              'non-none draw passes through unchanged')
+
+
 if __name__ == '__main__':
+    scenario_empty_pool_builds_until_draw_or_bound()
+    scenario_empty_pool_bound_and_inflight_messages()
+    scenario_draw_service_outcomes_and_guard_cleanup()
     scenario_draw_pending_wrong_resets_point_cards()
     scenario_draw_routes_and_coverage()
     scenario_rebuild_route()

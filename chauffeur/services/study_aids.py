@@ -705,7 +705,7 @@ def _start_rebuild(unit_id):
                     or material['digested_hash'] is None):
                 continue
             meta = dict(material.get('meta') or {}, rebuild=True)
-            for key in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred'):
+            for key in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred', 'outline_empty'):
                 meta.pop(key, None)
             study_store.update_material(material['id'], dict(
                 digested_hash=_REBUILD_HASH, chunk_hash=None, chunk_at=0, meta=meta))
@@ -844,7 +844,8 @@ def coverage(unit_id, line=None, *, unit=None, materials=None, sections=None, ca
         pieces = _pieces(unit_id, sections=sections, cards=cards)
         if line is None:
             line = _compute_line(unit, materials, _now()) if unit else {'effective': None}
-        by_id = {m['id']: m for m in materials}
+        by_id = {m['id']: m for m in materials if not m['hidden'] and m['readable'] and m['text']}
+        points = [p for p in points if p['material_id'] in by_id]
         covered = sum(not _needs(p, pieces) for p in points)
         building = sum(bool(_needs(p, pieces)) and p.get('tries', 0) < 2 for p in points)
         result = dict(points=len(points), covered=covered, building=building,
@@ -856,7 +857,8 @@ def coverage(unit_id, line=None, *, unit=None, materials=None, sections=None, ca
                     name=point['topic'], points=0, missing=[], coming_up=True))
                 topic['points'] += 1
                 if point['id'] not in pieces[piece]:
-                    topic['missing'].append(point['text'])
+                    topic['missing'].append(dict(text=point['text'],
+                                                 state='building' if point.get('tries', 0) < 2 else 'not covered'))
                 material = by_id.get(point['material_id'])
                 if material and is_taught(material, line):
                     topic['coming_up'] = False
@@ -921,6 +923,13 @@ def _write_outline(unit_id, pending, sent, clean, today):
         if not _same_material(fresh, material, unit_id):
             continue
         meta = dict(fresh.get('meta') or {})
+        if chunk['text'] and not any(p['material_id'] == material['id'] for p in clean):
+            empty = meta.get('outline_empty', 0) + 1
+            if empty < 2:
+                meta['outline_empty'] = empty
+                study_store.update_material(material['id'], {'meta': meta})
+                continue
+        meta.pop('outline_empty', None)
         kept = set(meta.get('outline_points') or []) if meta.get('outline_hash') == material['text_hash'] else set()
         deferred = list(meta.get('outline_deferred') or []) if meta.get('outline_hash') == material['text_hash'] else []
         points = study_store.list_points(unit_id)
@@ -975,7 +984,7 @@ def _write_outline(unit_id, pending, sent, clean, today):
                 kept.add(saved['id'])
                 keys.add(key)
                 visible += 1
-            for key in ('outline_hash', 'outline_points', 'outline_deferred'):
+            for key in ('outline_hash', 'outline_points', 'outline_deferred', 'outline_empty'):
                 meta.pop(key, None)
             fields['digested_hash'] = material['text_hash']
         else:
@@ -1257,6 +1266,54 @@ def draw_practice_test(task_id, member_id, *, now=None, rng=None):
         for i, (_, _, c) in enumerate(chosen, 1)
     ]
     return study_store.save_draw(task_id, member_id, unit_ids, drawn, today=now.date())
+
+
+def draw_or_build(task_id, member_id, *, max_calls=4):
+    """Draw immediately, or make bounded foreground progress on an empty pool."""
+    result = draw_practice_test(task_id, member_id)
+    if result.get('id') or result.get('status') != 'none':
+        return result
+    task = storage.get_kid_task(task_id)
+    if not task or task.get('member_id') != member_id:
+        return dict(status='none', retry_at=None)
+    unit_ids = link_test(task)
+    if not unit_ids:
+        return dict(status='none', retry_at=None)
+    with _BUILD_LOCK:
+        if task_id in _BUILDING_TESTS:
+            return dict(status='waiting', retry_at=None, message='A practice test is already being made.')
+        _BUILDING_TESTS.add(task_id)
+    try:
+        calls = 0
+        while calls < max_calls:
+            worked = False
+            for uid in unit_ids:
+                if not (_pending(uid) or _buildable(uid)):
+                    continue
+                worked = True
+                outcome = update_unit(uid, foreground=True)
+                calls += 1
+                result = draw_practice_test(task_id, member_id)
+                if result.get('id'):
+                    return result
+                if outcome.get('status') == 'no key':
+                    return dict(status='no key', retry_at=None)
+                if outcome.get('status') == 'waiting':
+                    waiting = dict(status='waiting', retry_at=outcome.get('retry_at'))
+                    if outcome.get('message'):
+                        waiting['message'] = outcome['message']
+                    return waiting
+                if calls >= max_calls:
+                    break
+            if not worked:
+                break
+        if calls >= max_calls or any(_pending(uid) or _buildable(uid) for uid in unit_ids):
+            return dict(status='waiting', retry_at=None,
+                        message='Building the question pool from the unit. Try again in a minute.')
+        return dict(status='none', retry_at=None)
+    finally:
+        with _BUILD_LOCK:
+            _BUILDING_TESTS.discard(task_id)
 
 
 def build_practice_test(task_id, *, foreground=False, now=None, settings=None):

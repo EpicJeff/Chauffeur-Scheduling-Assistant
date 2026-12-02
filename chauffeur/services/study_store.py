@@ -161,13 +161,13 @@ def upsert_canvas_material(unit_id, member_id, canvas_item_id, *, type, title,
             if changed:
                 fields.update(chunk_hash=None, chunk_at=0)
                 fields['meta'] = dict(row.get('meta') or {}) if meta is None else dict(meta)
-                for key in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred'):
+                for key in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred', 'outline_empty'):
                     fields['meta'].pop(key, None)
             # Canvas refresh owns its metadata, but must retain digest bookkeeping
             # across daily refreshes of the same text.
             if not changed and meta is not None:
                 fields['meta'] = dict(meta)
-                for key in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred'):
+                for key in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred', 'outline_empty'):
                     if key in (row.get('meta') or {}):
                         fields['meta'][key] = row['meta'][key]
             if (row.get('meta') or {}).get('rebuild') or (fields.get('meta') or {}).get('rebuild'):
@@ -222,7 +222,7 @@ def update_material(material_id, fields):
                 fields.update(chunk_hash=None, chunk_at=0)
                 meta = fields.get('meta')
                 fields['meta'] = dict(row.get('meta') or {}) if meta is None else dict(meta)
-                for key in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred'):
+                for key in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred', 'outline_empty'):
                     fields['meta'].pop(key, None)
         return _update(storage.study_materials_table, Query().id == material_id,
                        fields, fields.keys())
@@ -242,7 +242,7 @@ def move_material(material_id, unit_id, position=None):
             position = _next(storage.study_materials_table, 'position', Query().unit_id == unit_id)
         fields = {'unit_id': unit_id, 'digested_hash': None, 'chunk_hash': None, 'chunk_at': 0,
                   'meta': {k: v for k, v in (current.get('meta') or {}).items()
-                           if k not in {'kept_cards', 'rebuild', 'outline_hash', 'outline_points', 'outline_deferred'}},
+                           if k not in {'kept_cards', 'rebuild', 'outline_hash', 'outline_points', 'outline_deferred', 'outline_empty'}},
                   'position': position}
         row = _update(storage.study_materials_table, Query().id == material_id, fields, fields.keys())
         cards = sorted(_rows(storage.study_cards_table, Query().material_id == material_id),
@@ -291,14 +291,12 @@ def delete_material(material_id):
                 _remove(storage.study_pending_table, (Query().test_id == test['id'])
                         & Query().question_id.one_of(ids))
         _delete_cards(Query().material_id == material_id)
-        for point in _rows(storage.study_points_table, Query().material_id == material_id):
-            update_point(point['id'], {'hidden': True})
         questions = _rows(storage.study_questions_table, Query().material_id == material_id)
-        for question in questions:
-            set_question_hidden(question['id'], True)
         if questions:
             _remove(storage.study_question_seen_table, Query().question_id.one_of([q['id'] for q in questions]))
         _drop_material_from_sections(material_id)
+        _remove(storage.study_questions_table, Query().material_id == material_id)
+        _remove(storage.study_points_table, Query().material_id == material_id)
         _remove(storage.study_materials_table, Query().id == material_id)
         return True
 
