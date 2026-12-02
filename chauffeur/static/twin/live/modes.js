@@ -274,7 +274,7 @@ export function mountModes(view, live) {
       door.driver.set(open, { animate: animateDoors });
       if (animateDoors && door.driver.t !== (open ? 1 : 0)) anyGarageMoving = true;
     }
-    garageMounted = true;
+    if (!stale) garageMounted = true;
     if (anyGarageMoving) view.frameSteps.add(stepGarageDoors);
     else view.frameSteps?.delete(stepGarageDoors);
     const resolved = new Map((hasEmitters ? resolveEmitters(layout, stale ? {} : states, view.plan, {looks: live.looks?.() || {}}) : []).map(e => [e.fixture_id, e]));

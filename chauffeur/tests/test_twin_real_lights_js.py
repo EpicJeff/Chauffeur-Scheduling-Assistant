@@ -542,6 +542,37 @@ check('garage_follows_placed_cover_without_rebuilding_in_every_mode', async () =
   } finally {live?.stop();globalThis.EventSource=previousSource;layout.devices.splice(-3);layout.markers.pop();reachable=true;}
 });
 
+check('garage_jumps_to_initial_open_state_on_mount_then_animates_changes', async () => {
+  const {buildGarageDoor}=await import(file('static/twin/garage_door.js'));
+  const view=makeView('low');view.frameSteps=new Set();
+  const door=buildGarageDoor({id:'g',width:16,head:7,sill:0,lites:'top'},{material:part=>new THREE.MeshStandardMaterial({name:part})});
+  door.userData.garageOpening.building='b';view.scene.add(door);
+  const placed={device_id:'garage-initial-open',kind:'garage',entity_id:'cover.g',entities:['cover.g'],building:'b',host:{opening:'g'},at:[0,0,3],level:'L1',room:'A',name:'Garage',offered:true};
+  layout.devices.push(placed);layout.markers.push(placed);
+  states=initialStates();states['cover.g']={state:'open',attributes:{}};reachable=true;
+  const streams=[],previousSource=globalThis.EventSource;
+  globalThis.EventSource=class {constructor(url){this.url=url;streams.push(this);}close(){this.closed=true;}};
+  const travel=()=>door.userData.garageOpening.travel;
+  const step=s=>{for(const fn of [...view.frameSteps])fn(s);};
+  let live;
+  try {
+    live=await mountLive(view,{api});assert.ok(live);
+    assert.equal(travel(),1,'already-open door jumps to 1 on first non-stale refresh');
+    assert.equal(view.frameSteps.size,0,'no frame step queued after initial jump');
+    streams[0].onmessage({data:JSON.stringify({entity_id:'cover.g',state:{state:'closed',attributes:{}}})});
+    await new Promise(r=>setImmediate(r));
+    assert.equal(view.frameSteps.size,1,'later push to closed queues animation step');
+    assert.equal(travel(),1,'push animates from open rather than jumping');
+    step(6);assert.ok(Math.abs(travel()-.5)<1e-6,'travel moves halfway toward 0');assert.equal(view.frameSteps.size,1);
+    step(6);assert.equal(travel(),0,'travel reaches closed');assert.equal(view.frameSteps.size,0,'step deregisters at rest');
+    // A later stale update still jumps closed and does not reset the initial-jump flag.
+    streams[0].onmessage({data:JSON.stringify({entity_id:'cover.g',state:{state:'open',attributes:{}}})});
+    await new Promise(r=>setImmediate(r));step(12);assert.equal(travel(),1);
+    reachable=false;await live.refresh();assert.equal(travel(),0,'stale jumps closed');assert.equal(view.frameSteps.size,0);
+    reachable=true;await live.refresh();assert.equal(travel(),0,'recovery after stale animates instead of jumping');assert.equal(view.frameSteps.size,1);
+  } finally {live?.stop();globalThis.EventSource=previousSource;layout.devices.pop();layout.markers.pop();reachable=true;}
+});
+
 let passed = 0;
 for (const [name, fn] of checks) {
   try { await fn(); passed++; console.log('  ok   ' + name); }
