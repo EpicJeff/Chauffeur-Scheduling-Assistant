@@ -161,8 +161,8 @@ def upsert_canvas_material(unit_id, member_id, canvas_item_id, *, type, title,
             if changed:
                 fields.update(chunk_hash=None, chunk_at=0)
                 fields['meta'] = dict(row.get('meta') or {}) if meta is None else dict(meta)
-                if meta is None or 'kept_cards' not in meta:
-                    fields['meta'].pop('kept_cards', None)
+                for key in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred'):
+                    fields['meta'].pop(key, None)
             # Canvas refresh owns its metadata, but must retain digest bookkeeping
             # across daily refreshes of the same text.
             if not changed and meta is not None:
@@ -222,8 +222,8 @@ def update_material(material_id, fields):
                 fields.update(chunk_hash=None, chunk_at=0)
                 meta = fields.get('meta')
                 fields['meta'] = dict(row.get('meta') or {}) if meta is None else dict(meta)
-                if meta is None or 'kept_cards' not in meta:
-                    fields['meta'].pop('kept_cards', None)
+                for key in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred'):
+                    fields['meta'].pop(key, None)
         return _update(storage.study_materials_table, Query().id == material_id,
                        fields, fields.keys())
 
@@ -272,6 +272,9 @@ def _drop_material_from_sections(material_id):
             if section.get('topic'):
                 fields.update(bullets=[b for b, ids in pairs if ids],
                               bullet_points=[ids for b, ids in pairs if ids])
+                if not fields['bullets']:
+                    _remove(storage.study_sections_table, Query().id == section['id'])
+                    continue
             _update(storage.study_sections_table, Query().id == section['id'],
                     fields, fields.keys())
         else:
@@ -633,6 +636,8 @@ def delete_member_study(member_id):
         # Include materials whose unit was already removed, and their descendants.
         for material in _rows(storage.study_materials_table, Query().member_id == member_id):
             delete_material(material['id'])
+            _delete_questions(Query().material_id == material['id'])
+            _remove(storage.study_points_table, Query().material_id == material['id'])
         _remove(storage.study_reviews_table, Query().member_id == member_id)
         _remove(storage.study_attempts_table, Query().member_id == member_id)
         _remove(storage.study_pending_table, Query().member_id == member_id)

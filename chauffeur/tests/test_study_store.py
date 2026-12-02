@@ -555,7 +555,9 @@ def scenario_text_change_resets_chunks():
             m = _canvas(u, text=original)[0] if source == 'canvas' else ss.add_scan_material(
                 u['id'], u['member_id'], 'Scan', original, TODAY)
             ss.update_material(m['id'], dict(chunk_hash=m['text_hash'], chunk_at=30000,
-                                            meta={'kept_cards': ['stale'], 'signal': True}))
+                                            meta={'kept_cards': ['stale'], 'signal': True,
+                                                  'outline_hash': m['text_hash'], 'outline_points': ['stale'],
+                                                  'outline_deferred': [{'text': 'Stale fact.'}]}))
             def change(text):
                 if source == 'canvas':
                     return ss.upsert_canvas_material(u['id'], u['member_id'], 42, type='Page',
@@ -567,8 +569,8 @@ def scenario_text_change_resets_chunks():
                 return ss.update_material(m['id'], fields)
             changed = change('different material')
             check(changed['chunk_hash'] is None and changed['chunk_at'] == 0, 'text change clears cursor')
-            check(changed['meta'].get('kept_cards') == (supplied_meta or {}).get('kept_cards'),
-                  'only explicit kept cards survive new text')
+            check(not any(k in changed['meta'] for k in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred')),
+                  'text edit discards all outline and kept-card bookkeeping')
             if supplied_meta is None:
                 check(changed['meta']['signal'], 'unrelated metadata survives')
             reverted = change(original)
@@ -738,6 +740,59 @@ def scenario_point_move_keeps_pool_and_section_scope():
 
 SCENARIOS += [scenario_points_pool_and_draws, scenario_old_rows_and_new_write_fences,
               scenario_point_move_keeps_pool_and_section_scope]
+
+
+def scenario_study_point_pool_index_spec():
+    from services.storage_sqlite import INDEX_SPEC
+    for name, fields in {
+        'study_points': [['id'], ['unit_id'], ['material_id']],
+        'study_questions': [['id'], ['unit_id'], ['material_id']],
+        'study_question_seen': [['member_id'], ['question_id']],
+    }.items():
+        check(INDEX_SPEC.get(name) == fields, name + ' hot lookup indexes')
+
+
+def scenario_member_purges_orphan_material_descendants():
+    _reset()
+    u = _unit()
+    m = _scan(u)
+    p = ss.add_point(u['id'], m['id'], 'Cells', 'Cells grow.')
+    q = ss.add_question(u['id'], p['id'], m['id'], 'recall', 'Grow?', ANSWER)
+    _card(u, m)
+    ss.put_question_seen('child-a', q['id'], True)
+    ss.put_question_seen('child-b', q['id'], False)
+    storage.study_units_table.remove(storage.Query().id == u['id'])
+    other = _unit('child-b')
+    n = _scan(other)
+    survivor = ss.add_point(other['id'], n['id'], 'Water', 'Water flows.')
+    oq = ss.add_question(other['id'], survivor['id'], n['id'], 'recall', 'Flows?', ANSWER)
+    ss.put_question_seen('child-b', oq['id'], True)
+    ss.delete_member_study('child-a')
+    check(ss.get_material(m['id']) is None and not ss.list_cards(u['id'])
+          and not ss.list_points(u['id']) and not ss.list_questions(u['id']), 'orphan descendants physically purged')
+    check(not ss.list_question_seen('child-a') and [r['question_id'] for r in ss.list_question_seen('child-b')] == [oq['id']],
+          'orphan seen rows purged across members, other content preserved')
+    check(ss.list_points(other['id']) == [survivor], 'other member point survives')
+
+
+def scenario_material_removal_deletes_empty_topic_section():
+    for action in ('delete', 'move'):
+        _reset()
+        u, target = _unit(), _unit()
+        a, b = _scan(u), _scan(u)
+        p = ss.add_point(u['id'], a['id'], 'Cells', 'Cells grow.')
+        ss.add_section(u['id'], 'Cells', [p['text']], [a['id'], b['id']],
+                       topic='Cells', bullet_points=[[p['id']]])
+        if action == 'delete':
+            ss.delete_material(a['id'])
+        else:
+            ss.move_material(a['id'], target['id'])
+        check(not ss.list_sections(u['id']), 'empty topic section removed on ' + action)
+        check(ss.get_material(b['id']) is not None, 'remaining material preserved')
+
+
+SCENARIOS += [scenario_study_point_pool_index_spec, scenario_member_purges_orphan_material_descendants,
+              scenario_material_removal_deletes_empty_topic_section]
 
 
 if __name__ == '__main__':
