@@ -2,6 +2,8 @@
 import datetime as dt
 import json
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from unittest import mock
 
@@ -327,17 +329,17 @@ def scenario_pending_recovery():
             check(len(ss.list_pending('student')) == 2 and not ss.get_review('student', card['id']), 'upsert pending without review')
             check([p['given'] for p in ss.list_pending('student')] == ['  original answer  ', 17], 'given saved as sent')
             before = snapshots()
-            check(req('GET', 'cards/today?member_id=student')['pending_count'] == 2, 'member pending count')
-            check(req('GET', f'units/{u["id"]}?member_id=student')['pending_count'] == 2, 'unit response member count')
-            check(req('GET', 'tests/exam?member_id=student')['pending_count'] == 1, 'test pending count scoped')
+            check(req('GET', 'cards/today?member_id=student')['pending_count'] == 1, 'member retryable count')
+            check(req('GET', f'units/{u["id"]}?member_id=student')['pending_count'] == 1, 'unit response retryable count')
+            check(req('GET', 'tests/exam?member_id=student')['pending_count'] == 0, 'unfinished question excluded')
             check(before == snapshots(), 'GETs do not retry or write pending')
             response = req('POST', 'pending/check', b)
-            check(response == {'checked': [], 'still_pending': 2}, 'outage stops immediately')
+            check(response == {'checked': [], 'still_pending': 1}, 'outage stops immediately')
             check([p['tries'] for p in ss.list_pending('student')] == [1, 0], 'only first row retried')
         # An unfinished question is never consumed by the retry path.
         with mock.patch.object(sa.study_check, 'check', return_value={'status': 'right'}) as grader:
             response = req('POST', 'pending/check', b)
-            check(len(response['checked']) == 1 and response['still_pending'] == 1 and grader.call_count == 1, 'unfinished question left alone')
+            check(len(response['checked']) == 1 and response['still_pending'] == 0 and grader.call_count == 1, 'unfinished question left alone')
         review = ss.get_review('student', card['id'])
         attempt = req('POST', f'tests/{test["id"]}/finish', dict(b, results=[dict(question_id='q1', status='pending')]))
         check(ss.list_pending('student')[0]['attempt_id'] == attempt['id'], 'finish attaches attempt')
@@ -367,6 +369,12 @@ def scenario_linked_later_test_and_running():
                 mock.patch('services.model_pools.call_pool_json', return_value={'deferred': True}):
             sa.build_practice_test('later-exam')
         check(get()['status'] == 'none' and get()['message'], 'deferred background leaves foreground action')
+        with mock.patch('services.model_pools.credentials', return_value=('model', 'fake')), \
+                mock.patch('services.model_pools.call_pool_json', side_effect=RuntimeError('provider failed')) as pool:
+            sa.build_practice_test('later-exam', foreground=True)
+        check(pool.call_count == 1 and 'later-exam' not in sa._BUILDING_TESTS,
+              'provider exception clears building task')
+        check(get()['status'] == 'none', 'GET after provider exception does not wait')
         def build_reply(*args, **kwargs):
             check(get()['status'] == 'waiting', 'only actual in-flight build waits')
             check(kwargs['background'] is False, 'tapped build foreground')
@@ -376,6 +384,160 @@ def scenario_linked_later_test_and_running():
             r = client.post('/api/study/tests/later-exam/build', json={'member_id': 'student'}, headers={'x-member-token': 'student'})
             check(r.status_code == 200 and len(r.json()['questions']) == 5, 'foreground succeeds after deferral')
         check(not sa.test_build_running('later-exam'), 'running marker cleared')
+
+
+def _study_request(client, method, path, body=None, actor='student'):
+    response = client.request(method, '/api/study/' + path, json=body,
+                              headers={'x-member-token': actor})
+    check(response.status_code == 200, response.text)
+    return response.json()
+
+
+def scenario_pending_concurrency():
+    u, m, card, test, other = seed()
+    other_card = ss.add_card(other['id'], None, 'Choose blue?',
+        dict(kind='choice', choices=['Red', 'Blue'], correct_index=1, correct='Blue'))
+    ss.save_pending('student', 'card', 'old answer', card_id=card['id'])
+    entered, release = threading.Event(), threading.Event()
+    real_check = sa.study_check.check
+    def grade(prompt, answer, given):
+        if given == 'old answer':
+            entered.set()
+            check(release.wait(10), 'blocked grader released')
+            return {'status': 'right'}
+        return real_check(prompt, answer, given)
+    with mock.patch.object(auth, 'enforcing', return_value=False), \
+            mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member), \
+            mock.patch.object(sa.study_check, 'check', side_effect=grade), \
+            ThreadPoolExecutor(max_workers=3) as workers:
+        client = TestClient(main.app)
+        retry = workers.submit(_study_request, client, 'POST', 'pending/check', {'member_id': 'student'})
+        try:
+            check(entered.wait(5), 'pending grader entered')
+            answer = workers.submit(_study_request, client, 'POST', f'cards/{other_card["id"]}/answer',
+                                    {'member_id': 'sibling', 'given': 1}, 'sibling')
+            duplicate = workers.submit(_study_request, client, 'POST', 'pending/check', {'member_id': 'student'})
+            check(answer.result(timeout=3)['status'] == 'right', 'other member answers during slow retry')
+            check(duplicate.result(timeout=3) == {'checked': [], 'still_pending': 1},
+                  'same member duplicate returns immediately')
+        finally:
+            release.set()
+        check(len(retry.result(timeout=5)['checked']) == 1, 'original retry finishes')
+    check(not sa._CHECKING_MEMBERS, 'member marker cleared on completion')
+
+
+def scenario_pending_replaced_during_check():
+    for live_status in ('pending', 'right'):
+        u, m, card, test, other = seed()
+        original = ss.save_pending('student', 'card', 'old answer', card_id=card['id'])
+        entered, release = threading.Event(), threading.Event()
+        def grade(prompt, answer, given):
+            if given == 'old answer':
+                entered.set()
+                check(release.wait(10), 'blocked grader released')
+                return {'status': 'right'}
+            return {'status': live_status}
+        with mock.patch.object(auth, 'enforcing', return_value=False), \
+                mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member), \
+                mock.patch.object(sa.study_check, 'check', side_effect=grade), \
+                mock.patch.object(sa, 'record_card', wraps=sa.record_card) as record, \
+                ThreadPoolExecutor(max_workers=2) as workers:
+            client = TestClient(main.app)
+            retry = workers.submit(_study_request, client, 'POST', 'pending/check', {'member_id': 'student'})
+            try:
+                check(entered.wait(5), 'old answer in flight')
+                live = workers.submit(_study_request, client, 'POST', f'cards/{card["id"]}/answer',
+                                      {'member_id': 'student', 'given': 'new answer'})
+                check(live.result(timeout=3)['status'] == live_status, 'live answer completes during retry')
+                if live_status == 'pending':
+                    replacement = ss.list_pending('student')[0]
+                    check(replacement['id'] != original['id'] and replacement['given'] == 'new answer',
+                          'new submission has a new identity')
+            finally:
+                release.set()
+            check(retry.result(timeout=5)['checked'] == [], 'stale retry cannot apply progress')
+            if live_status == 'pending':
+                check(not ss.get_review('student', card['id']), 'old answer creates no review')
+                with mock.patch.object(sa.study_check, 'check', return_value={'status': 'right'}):
+                    _study_request(client, 'POST', 'pending/check', {'member_id': 'student'})
+            check(sum(call.args[2]['status'] != 'pending' for call in record.call_args_list) == 1,
+                  'exactly one definitive review update')
+            check(ss.get_review('student', card['id'])['box'] == 2 and not ss.list_pending('student'),
+                  'review advanced once and pending cleared')
+
+
+def scenario_unfinished_questions_do_not_starve():
+    u, m, card, test, other = seed()
+    for i in range(5):
+        ss.save_pending('student', 'question', 'abandoned', test_id=test['id'], question_id=f'q{i}')
+    ss.save_pending('student', 'card', SECRET, card_id=card['id'])
+    with mock.patch.object(auth, 'enforcing', return_value=False), \
+            mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        for path in ('cards/today?member_id=student', f'units/{u["id"]}?member_id=student'):
+            check(_study_request(client, 'GET', path)['pending_count'] == 1, 'only card counted before retry')
+        check(_study_request(client, 'GET', 'tests/exam?member_id=student')['pending_count'] == 0,
+              'abandoned questions excluded from test count')
+        result = _study_request(client, 'POST', 'pending/check', {'member_id': 'student'})
+        check(len(result['checked']) == 1 and result['checked'][0]['card_id'] == card['id']
+              and result['still_pending'] == 0, 'card after five abandoned questions resolves')
+        for path in ('cards/today?member_id=student', f'units/{u["id"]}?member_id=student',
+                     'tests/exam?member_id=student'):
+            check(_study_request(client, 'GET', path)['pending_count'] == 0, 'no retryable rows remain')
+    check(len(ss.list_pending('student')) == 5, 'unattached submissions retained')
+
+
+def scenario_pending_retakes():
+    u, m, card, test, other = seed()
+    body = {'member_id': 'student'}
+    with mock.patch.object(auth, 'enforcing', return_value=False), \
+            mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        attempts = []
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'pending'}):
+            for given in ('first answer', 'second answer'):
+                _study_request(client, 'POST', f'tests/{test["id"]}/answer', dict(body, question_id='q1', given=given))
+                attempts.append(_study_request(client, 'POST', f'tests/{test["id"]}/finish',
+                    dict(body, results=[dict(question_id='q1', status='pending')])))
+        rows = ss.list_pending('student')
+        check([(row['attempt_id'], row['given']) for row in rows]
+              == [(attempts[0]['id'], 'first answer'), (attempts[1]['id'], 'second answer')],
+              'retake preserves each finished attempt submission')
+        # A definitive answer on another retake must not resolve either finished attempt.
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'pending'}):
+            _study_request(client, 'POST', f'tests/{test["id"]}/answer',
+                           dict(body, question_id='q1', given='unfinished third answer'))
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'right'}):
+            _study_request(client, 'POST', f'tests/{test["id"]}/answer', dict(body, question_id='q1', given='third answer'))
+        check(ss.list_pending('student') == rows, 'live answer leaves finished attempts untouched')
+        def grade(prompt, answer, given):
+            return {'status': 'right' if given == 'first answer' else 'wrong'}
+        with mock.patch.object(sa.study_check, 'check', side_effect=grade) as grader:
+            result = _study_request(client, 'POST', 'pending/check', body)
+        check([call.args[2] for call in grader.call_args_list] == ['first answer', 'second answer'],
+              'each attempt graded using its own answer')
+        check([row['status'] for row in result['checked']] == ['right', 'wrong'] and result['still_pending'] == 0,
+              'both attempts resolved separately')
+        saved = {row['id']: row for row in ss.list_attempts('student', test['id'])}
+        check(saved[attempts[0]['id']]['right'] == 1 and saved[attempts[0]['id']]['pending'] == [], 'a1 right')
+        check(saved[attempts[1]['id']]['missed'] == ['q1'] and saved[attempts[1]['id']]['pending'] == [], 'a2 wrong')
+        latest = _study_request(client, 'GET', 'tests/exam?member_id=student')
+        check(latest['pending_count'] == 0 and 'not checked yet' not in latest['last_attempt']
+              and latest['last_attempt'].startswith('0 of 1'), 'latest attempt has no pending question')
+
+
+def scenario_check_marker_cleared_on_error():
+    u, m, card, test, other = seed()
+    ss.save_pending('student', 'card', SECRET, card_id=card['id'])
+    with mock.patch.object(sa.study_check, 'check', side_effect=RuntimeError('grader failed')):
+        try:
+            sa.check_pending('student')
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('grader failure must propagate')
+    check(not sa._CHECKING_MEMBERS, 'member marker cleared on exception')
+    check(len(sa.check_pending('student')['checked']) == 1, 'later retry can proceed')
 
 
 def scenario_pending_bound_and_wrong():
@@ -400,6 +562,11 @@ def scenario_pending_bound_and_wrong():
 
 
 if __name__ == '__main__':
+    scenario_pending_concurrency()
+    scenario_pending_replaced_during_check()
+    scenario_unfinished_questions_do_not_starve()
+    scenario_pending_retakes()
+    scenario_check_marker_cleared_on_error()
     scenario_pending_recovery()
     scenario_pending_bound_and_wrong()
     scenario_linked_later_test_and_running()

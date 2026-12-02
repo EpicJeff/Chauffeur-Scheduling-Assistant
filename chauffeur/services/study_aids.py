@@ -299,7 +299,8 @@ def attempt_line(attempt, today=None):
 
 MAX_INPUT_CHARS = 30000
 _DAILY_LOCK = threading.Lock()
-_PENDING_LOCK = threading.RLock()
+_CHECKING_LOCK = threading.Lock()
+_CHECKING_MEMBERS = set()
 _BUILD_LOCK = threading.Lock()
 _BUILDING_TESTS = set()
 
@@ -310,12 +311,16 @@ def test_build_running(task_id):
 
 
 def check_pending(member_id):
-    """Foreground recovery; reads never call this. Serialize progress application."""
+    """One foreground retry per member; never hold a lock while grading."""
     checked = []
-    with _PENDING_LOCK:
-        for row in study_store.list_pending(member_id)[:5]:
-            if row['kind'] == 'question' and not row.get('attempt_id'):
-                continue
+    with _CHECKING_LOCK:
+        already_checking = member_id in _CHECKING_MEMBERS
+        if not already_checking:
+            _CHECKING_MEMBERS.add(member_id)
+    if already_checking:
+        return dict(checked=[], still_pending=len(study_store.list_retryable_pending(member_id)))
+    try:
+        for row in study_store.list_retryable_pending(member_id)[:5]:
             if row['kind'] == 'card':
                 item = study_store.get_card(row['card_id'])
                 unit = study_store.get_unit(item['unit_id']) if item else None
@@ -336,7 +341,7 @@ def check_pending(member_id):
                 study_store.bump_pending(row['id'])
                 break
             with storage.db_lock, storage.db.transaction():
-                # A deletion during the provider call must not recreate progress.
+                # A deletion or newer submission makes this in-flight grade stale.
                 if not any(p['id'] == row['id'] for p in study_store.list_pending(member_id)):
                     continue
                 if row['kind'] == 'card':
@@ -346,7 +351,10 @@ def check_pending(member_id):
                 study_store.delete_pending(row['id'])
             checked.append({**{key: row[key] for key in ('kind', 'card_id', 'test_id', 'question_id')},
                             'status': result['status']})
-        return dict(checked=checked, still_pending=len(study_store.list_pending(member_id)))
+        return dict(checked=checked, still_pending=len(study_store.list_retryable_pending(member_id)))
+    finally:
+        with _CHECKING_LOCK:
+            _CHECKING_MEMBERS.discard(member_id)
 
 
 # A pool deferral stops the current daily pass without adding private flags to
@@ -610,9 +618,10 @@ def update_unit(unit_id, *, foreground=False, now=None, settings=None):
     section_ids = {frozenset(s['material_ids']): s['id'] for s in sections}
     for section in clean['sections']:
         key = frozenset(section['material_ids'])
-        if key in section_ids:
+        prior = next((s for s in study_store.list_sections(unit_id)
+                      if s['id'] == section_ids[key]), None) if key in section_ids else None
+        if prior is not None:
             if any(_chunk_at(m) > 0 and m['id'] in key for m in pending[:len(sent)]):
-                prior = next(s for s in study_store.list_sections(unit_id) if s['id'] == section_ids[key])
                 section = dict(section, bullets=list(dict.fromkeys(prior['bullets'] + section['bullets'])))
             study_store.update_section(section_ids[key], section)
         else:

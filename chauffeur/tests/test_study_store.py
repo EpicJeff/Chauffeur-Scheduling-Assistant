@@ -544,7 +544,43 @@ def scenario_pending_cascades_and_answer_update():
         check(len(ss.list_pending('child-b')) == 1, 'other member pending retained')
 
 
-SCENARIOS = [scenario_pending_cascades_and_answer_update, scenario_fractional_material_positions, scenario_units, scenario_canvas_upsert_and_material_edits, scenario_scan_positions,
+def scenario_text_change_resets_chunks():
+    from services import study_aids
+    for source in ('canvas', 'scan'):
+        for supplied_meta in (None, {'completed': True}, {'kept_cards': ['explicit']}):
+            _reset()
+            u = _unit()
+            original = 'start of material ' + 'x' * 40000
+            m = _canvas(u, text=original)[0] if source == 'canvas' else ss.add_scan_material(
+                u['id'], u['member_id'], 'Scan', original, TODAY)
+            ss.update_material(m['id'], dict(chunk_hash=m['text_hash'], chunk_at=30000,
+                                            meta={'kept_cards': ['stale'], 'signal': True}))
+            def change(text):
+                if source == 'canvas':
+                    return ss.upsert_canvas_material(u['id'], u['member_id'], 42, type='Page',
+                        title='Cells', position=4, text=text, canvas_updated=None, readable=True,
+                        today=TODAY, meta=supplied_meta)[0]
+                fields = {'text': text}
+                if supplied_meta is not None:
+                    fields['meta'] = supplied_meta
+                return ss.update_material(m['id'], fields)
+            changed = change('different material')
+            check(changed['chunk_hash'] is None and changed['chunk_at'] == 0, 'text change clears cursor')
+            check(changed['meta'].get('kept_cards') == (supplied_meta or {}).get('kept_cards'),
+                  'only explicit kept cards survive new text')
+            if supplied_meta is None:
+                check(changed['meta']['signal'], 'unrelated metadata survives')
+            reverted = change(original)
+            check(reverted['chunk_hash'] is None and reverted['chunk_at'] == 0, 'revert cannot resurrect cursor')
+            check(study_aids._input_materials([reverted], whole=True)[0]['text'] == original[:30000],
+                  'next generation starts at zero after revert')
+            ss.update_material(m['id'], dict(chunk_hash=reverted['text_hash'], chunk_at=100))
+            same = change(original)
+            check(same['chunk_hash'] == reverted['text_hash'] and same['chunk_at'] == 100,
+                  'same text preserves progress')
+
+
+SCENARIOS = [scenario_text_change_resets_chunks, scenario_pending_cascades_and_answer_update, scenario_fractional_material_positions, scenario_units, scenario_canvas_upsert_and_material_edits, scenario_scan_positions,
              scenario_move_material, scenario_delete_material, scenario_delete_unit_keeps_history,
              scenario_sections_and_cards, scenario_reviews, scenario_latest_test, scenario_attempts,
              scenario_test_units, scenario_delete_member, scenario_defaults_and_write_fences]

@@ -152,6 +152,11 @@ def upsert_canvas_material(unit_id, member_id, canvas_item_id, *, type, title,
             fields['meta'] = meta
         if row is not None:
             changed = row['text_hash'] != fields['text_hash']
+            if changed:
+                fields.update(chunk_hash=None, chunk_at=0)
+                fields['meta'] = dict(row.get('meta') or {}) if meta is None else dict(meta)
+                if meta is None or 'kept_cards' not in meta:
+                    fields['meta'].pop('kept_cards', None)
             # Canvas refresh owns its metadata, but must retain digest bookkeeping
             # across daily refreshes of the same text.
             if not changed and meta is not None and 'kept_cards' in (row.get('meta') or {}):
@@ -197,6 +202,13 @@ def update_material(material_id, fields):
                              'chunk_hash', 'chunk_at'}}
         if 'text' in fields:
             fields['text_hash'] = _hash(fields['text'])
+            row = get_material(material_id)
+            if row and row['text_hash'] != fields['text_hash']:
+                fields.update(chunk_hash=None, chunk_at=0)
+                meta = fields.get('meta')
+                fields['meta'] = dict(row.get('meta') or {}) if meta is None else dict(meta)
+                if meta is None or 'kept_cards' not in meta:
+                    fields['meta'].pop('kept_cards', None)
         return _update(storage.study_materials_table, Query().id == material_id,
                        fields, fields.keys())
 
@@ -422,16 +434,24 @@ def list_pending(member_id, test_id=None):
         return sorted(_rows(storage.study_pending_table, condition), key=lambda r: r['created_at'])
 
 
+def list_retryable_pending(member_id, test_id=None):
+    """Unfinished test submissions stay saved, but cannot be retried yet."""
+    return [row for row in list_pending(member_id, test_id)
+            if row['kind'] == 'card' or (row['kind'] == 'question' and row.get('attempt_id'))]
+
+
 def save_pending(member_id, kind, given, *, card_id=None, test_id=None, question_id=None):
     if kind not in ('card', 'question'):
         raise ValueError('A pending answer needs a card or question.')
     with storage.db_lock:
         condition = (Query().member_id == member_id) & (Query().kind == kind)
         condition &= (Query().card_id == card_id) if kind == 'card' else (
-            (Query().test_id == test_id) & (Query().question_id == question_id))
+            (Query().test_id == test_id) & (Query().question_id == question_id)
+            & (Query().attempt_id == None))
         row = _first(storage.study_pending_table, condition)
         if row:
-            return _update(storage.study_pending_table, condition, {'given': given, 'tries': 0}, {'given', 'tries'})
+            fields = {'id': uuid.uuid4().hex, 'given': given, 'tries': 0}
+            return _update(storage.study_pending_table, condition, fields, fields.keys())
         return _insert(storage.study_pending_table, dict(
             id=uuid.uuid4().hex, member_id=member_id, kind=kind, card_id=card_id,
             test_id=test_id, question_id=question_id, attempt_id=None,

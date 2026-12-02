@@ -700,7 +700,25 @@ def scenario_settings_endpoint_clamp():
     store.update_settings.assert_called_with({'study_daily_calls': 9})
 
 
-SCENARIOS = [scenario_chunks_and_corrected_answer, scenario_chunk_restart_and_refresh, scenario_daily_two_unit_failure,
+def scenario_section_removed_during_generation():
+    reset()
+    u = unit()
+    m = material(u, text='a' * 45000)
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=output(m)):
+        sa.update_unit(u['id'], foreground=True, now=NOW)
+    old = ss.list_sections(u['id'])[0]
+    def reply(*args, **kwargs):
+        with storage.db_lock:
+            storage.study_sections_table.remove(storage.Query().id == old['id'])
+        return output(m)
+    with mock.patch.object(model_pools, 'call_pool_json', side_effect=reply):
+        result = sa.update_unit(u['id'], foreground=True, now=NOW)
+    sections = ss.list_sections(u['id'])
+    check(result['status'] == 'updated' and len(sections) == 1 and sections[0]['id'] != old['id'],
+          'section deleted during generation is added fresh')
+
+
+SCENARIOS = [scenario_section_removed_during_generation, scenario_chunks_and_corrected_answer, scenario_chunk_restart_and_refresh, scenario_daily_two_unit_failure,
              scenario_update_and_grow, scenario_input_budget_and_filters, scenario_sanitizers_and_caps,
              scenario_stored_front_stays_stable,
              scenario_daily_call_cap_and_failures, scenario_practice_tests,
