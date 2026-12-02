@@ -854,57 +854,73 @@ export function mountModels(root, {
     pieceProbes.set(record.id, probe);
   }
 
+  function partialPieceMessage(addedCount, totalCount, failed) {
+    const reason = failed.error?.message || String(failed.error);
+    return `${addedCount} of ${totalCount} pieces added; ${failed.name} failed: ${reason}`;
+  }
+
   async function importSelectedPieces(picked, lease) {
     const created = [];
-    for (let i = 0; i < picked.length; i++) {
-      if (stopped) break;
-      const { piece, name, kind } = picked[i];
-      status.textContent = `Exporting piece ${i + 1} of ${picked.length}: ${name}…`;
-      const buffer = await exportPiece(piece.node);
-      if (stopped) break;
-      const pieceFile = new File([buffer], safePieceFilename(name, i), { type: 'model/gltf-binary' });
-      let pieceEntry = null, pieceSource = null, pieceAccepted = false;
-      try {
-        pieceEntry = await uploadFilesFn([pieceFile], text => {
-          if (!stopped) status.textContent = `Piece ${i + 1} of ${picked.length}: ${text}`;
-        }, signal, sendEditor);
+    let failed = null;
+    try {
+      for (let i = 0; i < picked.length; i++) {
         if (stopped) break;
-        rememberImport(pieceEntry);
-        pieceSource = await loadModelFn(pieceEntry.id, lease.kit, undefined, { editor: true, source: true });
-        if (stopped) break;
-        if (!pieceSource) throw new Error(`Could not load exported piece "${name}".`);
-        const budget = modelBudget(pieceSource, { resizeTextures: false });
-        const size = new THREE.Box3().setFromObject(pieceSource).getSize(new THREE.Vector3()).toArray();
-        let thumbUrl = null;
+        const { piece, name, kind } = picked[i];
+        let pieceEntry = null, pieceSource = null, pieceAccepted = false;
         try {
-          const rendered = modelThumbnail(pieceSource);
-          if (typeof rendered === 'string' && rendered.startsWith('data:image/png;base64,')) thumbUrl = rendered;
-        } catch { /* Canvas-less test environments skip inline thumbnail. */ }
-        const patched = await api('editor/imports/' + encodeURIComponent(pieceEntry.id), 'PATCH', {
-          name, kind, size, triangles: Math.round(budget.triangles),
-          ...(thumbUrl ? { thumbnail: thumbUrl } : {}),
-        });
-        if (stopped) break;
-        const fullEntry = { ...pieceEntry, ...patched, builtin: false };
-        pieceCounts.set(fullEntry.id, 1);
-        rememberImport(fullEntry);
-        updateRow(fullEntry);
-        pieceAccepted = true;
-        created.push(fullEntry);
-        disposeObject(pieceSource);
-        pieceSource = null;
-      } finally {
-        if (pieceSource) disposeObject(pieceSource);
-        if (pieceEntry && !pieceAccepted) {
-          await api('editor/imports/' + encodeURIComponent(pieceEntry.id), 'DELETE').catch(() => {});
-          forgetImport(pieceEntry.id);
+          status.textContent = `Exporting piece ${i + 1} of ${picked.length}: ${name}…`;
+          const buffer = await exportPiece(piece.node);
+          if (stopped) break;
+          const pieceFile = new File([buffer], safePieceFilename(name, i), { type: 'model/gltf-binary' });
+          pieceEntry = await uploadFilesFn([pieceFile], text => {
+            if (!stopped) status.textContent = `Piece ${i + 1} of ${picked.length}: ${text}`;
+          }, signal, sendEditor);
+          if (stopped) break;
+          rememberImport(pieceEntry);
+          pieceSource = await loadModelFn(pieceEntry.id, lease.kit, undefined, { editor: true, source: true });
+          if (stopped) break;
+          if (!pieceSource) throw new Error(`Could not load exported piece "${name}".`);
+          const budget = modelBudget(pieceSource, { resizeTextures: false });
+          const size = new THREE.Box3().setFromObject(pieceSource).getSize(new THREE.Vector3()).toArray();
+          let thumbUrl = null;
+          try {
+            const rendered = modelThumbnail(pieceSource);
+            if (typeof rendered === 'string' && rendered.startsWith('data:image/png;base64,')) thumbUrl = rendered;
+          } catch { /* Canvas-less test environments skip inline thumbnail. */ }
+          const patched = await api('editor/imports/' + encodeURIComponent(pieceEntry.id), 'PATCH', {
+            name, kind, size, triangles: Math.round(budget.triangles),
+            ...(thumbUrl ? { thumbnail: thumbUrl } : {}),
+          });
+          if (stopped) break;
+          const fullEntry = { ...pieceEntry, ...patched, builtin: false };
+          pieceCounts.set(fullEntry.id, findPieces(pieceSource).length);
+          rememberImport(fullEntry);
+          updateRow(fullEntry);
+          pieceAccepted = true;
+          created.push(fullEntry);
+          disposeObject(pieceSource);
+          pieceSource = null;
+        } catch (error) {
+          failed = { name, error };
+          throw error;
+        } finally {
+          if (pieceSource) disposeObject(pieceSource);
+          if (pieceEntry && !pieceAccepted) {
+            await api('editor/imports/' + encodeURIComponent(pieceEntry.id), 'DELETE').catch(() => {});
+            forgetImport(pieceEntry.id);
+          }
         }
       }
+    } catch (error) {
+      if (!created.length) throw error;
+    } finally {
+      // Queue lighter-version builds after all piece uploads finish so derived LOD
+      // uploads never compete with piece uploads against the server's 2-upload cap.
+      if (!stopped) {
+        for (const entry of created) startBuildLevels(entry, null);
+      }
     }
-    // Queue lighter-version builds after all piece uploads finish so derived LOD
-    // uploads never compete with piece uploads against the server's 2-upload cap.
-    for (const entry of created) startBuildLevels(entry, null);
-    return created;
+    return { created, failed };
   }
 
   async function splitCurrent() {
@@ -940,7 +956,7 @@ export function mountModels(root, {
         status.textContent = 'No pieces selected';
         return;
       }
-      const created = await importSelectedPieces(picked, lease);
+      const { created, failed } = await importSelectedPieces(picked, lease);
       if (stopped) return;
       if (created.length) {
         search.value = ''; sourceFilter.value = 'all'; kindFilter.value = 'all';
@@ -948,7 +964,13 @@ export function mountModels(root, {
         await select(created[0].id, created[0], { skipAutoBuild: true });
         if (stopped) return;
         if (!created[0].thumbnail) await refreshThumbnail(current, selectTurn);
-        if (!stopped) status.textContent = `Split into ${created.length} ${created.length === 1 ? 'model' : 'models'}`;
+        if (failed) {
+          const message = partialPieceMessage(created.length, picked.length, failed);
+          if (!stopped) status.textContent = message;
+          if (!failed.error?.cancelled) report(new Error(message));
+        } else if (!stopped) {
+          status.textContent = `Split into ${created.length} ${created.length === 1 ? 'model' : 'models'}`;
+        }
       }
     } catch (error) {
       if (!stopped) status.textContent = 'Model split failed';
@@ -1000,7 +1022,7 @@ export function mountModels(root, {
             status.textContent = 'No pieces selected';
             return;
           }
-          const created = await importSelectedPieces(picked, lease);
+          const { created, failed } = await importSelectedPieces(picked, lease);
           if (stopped) return;
           if (created.length) {
             search.value = ''; sourceFilter.value = 'all'; kindFilter.value = 'all';
@@ -1008,7 +1030,13 @@ export function mountModels(root, {
             await select(created[0].id, created[0], { skipAutoBuild: true });
             if (stopped) return;
             if (!created[0].thumbnail) await refreshThumbnail(current, selectTurn);
-            if (!stopped) status.textContent = created.length === 1 ? 'Model imported' : `${created.length} models imported`;
+            if (failed) {
+              const message = partialPieceMessage(created.length, picked.length, failed);
+              if (!stopped) status.textContent = message;
+              if (!failed.error?.cancelled) report(new Error(message));
+            } else if (!stopped) {
+              status.textContent = created.length === 1 ? 'Model imported' : `${created.length} models imported`;
+            }
           }
           return;
         }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { bakeMatrix } from './objects.js';
 
 function updateFromTop(node) {
@@ -88,6 +89,95 @@ export function safePieceFilename(name, index = 0) {
   return `${stem || `piece_${index + 1}`}.glb`;
 }
 
+function isVisibleInSubtree(obj, root, subtreeNodes) {
+  if (!obj || !subtreeNodes.has(obj)) return false;
+  for (let cur = obj; cur; cur = cur.parent) {
+    if (!cur.visible) return false;
+    if (cur === root) return true;
+  }
+  return false;
+}
+
+function skinBonesInside(mesh, root, subtreeNodes) {
+  const bones = mesh.skeleton?.bones;
+  return Array.isArray(bones) && bones.length > 0
+    && bones.every(bone => isVisibleInSubtree(bone, root, subtreeNodes));
+}
+
+function bakeSkinnedGeometry(src) {
+  const geo = src.geometry.clone();
+  const hasSkeleton = !!(src.skeleton?.bones?.length && geo.attributes.skinIndex && geo.attributes.skinWeight);
+  const pos = geo.attributes.position;
+  if (pos) {
+    const v = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      if (hasSkeleton) src.getVertexPosition(i, v);
+      else THREE.Mesh.prototype.getVertexPosition.call(src, i, v);
+      pos.setXYZ(i, v.x, v.y, v.z);
+    }
+    pos.needsUpdate = true;
+  }
+  const norm = geo.attributes.normal;
+  if (norm && hasSkeleton) {
+    const n4 = new THREE.Vector4();
+    const n3 = new THREE.Vector3();
+    for (let i = 0; i < norm.count; i++) {
+      n4.set(norm.getX(i), norm.getY(i), norm.getZ(i), 0);
+      src.applyBoneTransform(i, n4);
+      n3.set(n4.x, n4.y, n4.z);
+      if (n3.lengthSq() > 0) n3.normalize();
+      norm.setXYZ(i, n3.x, n3.y, n3.z);
+    }
+    norm.needsUpdate = true;
+  }
+  const tang = geo.attributes.tangent;
+  if (tang && hasSkeleton) {
+    const t4 = new THREE.Vector4();
+    const t3 = new THREE.Vector3();
+    for (let i = 0; i < tang.count; i++) {
+      const w = tang.getW(i);
+      t4.set(tang.getX(i), tang.getY(i), tang.getZ(i), 0);
+      src.applyBoneTransform(i, t4);
+      t3.set(t4.x, t4.y, t4.z);
+      if (t3.lengthSq() > 0) t3.normalize();
+      tang.setXYZW(i, t3.x, t3.y, t3.z, w);
+    }
+    tang.needsUpdate = true;
+  }
+  geo.deleteAttribute('skinIndex');
+  geo.deleteAttribute('skinWeight');
+  geo.morphAttributes = {};
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function replaceWithStaticMesh(dst, geometry, material, { zeroTransform = false } = {}) {
+  const staticMesh = new THREE.Mesh(geometry, material);
+  THREE.Object3D.prototype.copy.call(staticMesh, dst, false);
+  if (zeroTransform) {
+    staticMesh.position.set(0, 0, 0);
+    staticMesh.quaternion.identity();
+    staticMesh.scale.set(1, 1, 1);
+    staticMesh.updateMatrix();
+  }
+  while (dst.children.length) staticMesh.add(dst.children[0]);
+  if (dst.parent) {
+    const parent = dst.parent;
+    const idx = parent.children.indexOf(dst);
+    parent.add(staticMesh);
+    dst.removeFromParent();
+    if (idx >= 0) {
+      const curIdx = parent.children.indexOf(staticMesh);
+      if (curIdx !== idx) {
+        parent.children.splice(curIdx, 1);
+        parent.children.splice(idx, 0, staticMesh);
+      }
+    }
+  }
+  return staticMesh;
+}
+
 /**
  * Clone `node`, bake its world matrix (including every wrapper's scale/rotation)
  * and re-centre to bottom centre, export a binary GLB preserving userData extras,
@@ -96,23 +186,34 @@ export function safePieceFilename(name, index = 0) {
 export async function exportPiece(node) {
   if (!node) throw new Error('No model piece to export.');
   updateFromTop(node);
-  const worldBox = new THREE.Box3().setFromObject(node);
+
+  const subtreeNodes = new Set();
+  node.traverse(o => subtreeNodes.add(o));
+
+  const keptSkins = new Set();
+  const bakedSkins = new Set();
+  let hasOtherDynamic = false;
+  node.traverse(o => {
+    if (!o.isMesh) return;
+    if (o.isSkinnedMesh) {
+      if (skinBonesInside(o, node, subtreeNodes)) keptSkins.add(o);
+      else bakedSkins.add(o);
+    } else if (o.isInstancedMesh || Object.keys(o.geometry?.morphAttributes || {}).length > 0) {
+      hasOtherDynamic = true;
+    }
+  });
+  const hasDynamicMesh = keptSkins.size > 0 || hasOtherDynamic;
+
+  const worldBox = new THREE.Box3().setFromObject(node, keptSkins.size > 0 || bakedSkins.size > 0);
   const recenter = new THREE.Matrix4();
   if (!worldBox.isEmpty()) {
     const centre = worldBox.getCenter(new THREE.Vector3());
     recenter.makeTranslation(-centre.x, -worldBox.min.y, -centre.z);
   }
 
-  let hasDynamicMesh = false;
-  node.traverse(o => {
-    if (!o.isMesh) return;
-    if (o.isSkinnedMesh || o.isInstancedMesh || Object.keys(o.geometry?.morphAttributes || {}).length > 0) {
-      hasDynamicMesh = true;
-    }
-  });
-
   const createdGeometries = new Set();
   const createdMaterials = new Set();
+  const createdSkeletons = new Set();
   const materialMap = new Map();
 
   const cloneMaterial = mat => {
@@ -125,47 +226,85 @@ export async function exportPiece(node) {
     return materialMap.get(mat);
   };
 
+  const cloneMaterials = mat => (Array.isArray(mat) ? mat.map(cloneMaterial) : cloneMaterial(mat));
+
   try {
-    const clone = node.clone(true);
+    let clone;
+    if (keptSkins.size > 0) {
+      const missingSkeletons = [];
+      for (const mesh of bakedSkins) {
+        if (!mesh.skeleton) {
+          mesh.skeleton = new THREE.Skeleton([]);
+          missingSkeletons.push(mesh);
+        }
+      }
+      try {
+        clone = SkeletonUtils.clone(node);
+      } finally {
+        for (const mesh of missingSkeletons) mesh.skeleton = undefined;
+      }
+      clone.traverse(o => {
+        if (o.isSkinnedMesh && o.skeleton) createdSkeletons.add(o.skeleton);
+      });
+    } else {
+      clone = node.clone(true);
+    }
     let target = clone;
 
     if (!hasDynamicMesh) {
       const walk = (src, dst) => {
-        dst.position.set(0, 0, 0);
-        dst.quaternion.identity();
-        dst.scale.set(1, 1, 1);
-        dst.updateMatrix();
-        if (src.isMesh && src.geometry) {
-          const geo = src.geometry.clone();
+        let out = dst;
+        if (bakedSkins.has(src) && src.geometry) {
+          const geo = bakeSkinnedGeometry(src);
           const baked = recenter.clone().multiply(src.matrixWorld);
           bakeMatrix(geo, baked);
-          dst.geometry = geo;
           createdGeometries.add(geo);
+          const mat = src.material ? cloneMaterials(src.material) : dst.material;
+          out = replaceWithStaticMesh(dst, geo, mat, { zeroTransform: true });
+          if (dst === clone) clone = out;
+        } else {
+          dst.position.set(0, 0, 0);
+          dst.quaternion.identity();
+          dst.scale.set(1, 1, 1);
+          dst.updateMatrix();
+          if (src.isMesh && src.geometry) {
+            const geo = src.geometry.clone();
+            const baked = recenter.clone().multiply(src.matrixWorld);
+            bakeMatrix(geo, baked);
+            dst.geometry = geo;
+            createdGeometries.add(geo);
+          }
+          if (src.material) {
+            dst.material = cloneMaterials(src.material);
+          }
         }
-        if (src.material) {
-          dst.material = Array.isArray(src.material)
-            ? src.material.map(cloneMaterial)
-            : cloneMaterial(src.material);
-        }
-        const count = Math.min(src.children.length, dst.children.length);
-        for (let i = 0; i < count; i++) walk(src.children[i], dst.children[i]);
+        const count = Math.min(src.children.length, out.children.length);
+        for (let i = 0; i < count; i++) walk(src.children[i], out.children[i]);
       };
       walk(node, clone);
       clone.updateMatrixWorld(true);
+      target = clone;
     } else {
       const walkDynamic = (src, dst) => {
-        if (src.isMesh && src.geometry) {
-          const geo = src.geometry.clone();
-          dst.geometry = geo;
+        let out = dst;
+        if (bakedSkins.has(src) && src.geometry) {
+          const geo = bakeSkinnedGeometry(src);
           createdGeometries.add(geo);
+          const mat = src.material ? cloneMaterials(src.material) : dst.material;
+          out = replaceWithStaticMesh(dst, geo, mat);
+          if (dst === clone) clone = out;
+        } else {
+          if (src.isMesh && src.geometry) {
+            const geo = src.geometry.clone();
+            dst.geometry = geo;
+            createdGeometries.add(geo);
+          }
+          if (src.material) {
+            dst.material = cloneMaterials(src.material);
+          }
         }
-        if (src.material) {
-          dst.material = Array.isArray(src.material)
-            ? src.material.map(cloneMaterial)
-            : cloneMaterial(src.material);
-        }
-        const count = Math.min(src.children.length, dst.children.length);
-        for (let i = 0; i < count; i++) walkDynamic(src.children[i], dst.children[i]);
+        const count = Math.min(src.children.length, out.children.length);
+        for (let i = 0; i < count; i++) walkDynamic(src.children[i], out.children[i]);
       };
       walkDynamic(node, clone);
       const wrapper = new THREE.Group();
@@ -184,6 +323,7 @@ export async function exportPiece(node) {
     }
     return buffer;
   } finally {
+    for (const skel of createdSkeletons) skel.dispose();
     for (const geo of createdGeometries) geo.dispose();
     for (const mat of createdMaterials) mat.dispose();
   }

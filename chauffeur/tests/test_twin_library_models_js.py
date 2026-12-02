@@ -1187,6 +1187,57 @@ await test('import_multi_piece_select_and_cancel', async () => {
   c.cleanup(page);
 });
 
+await test('import_multi_piece_partial_failure_builds_accepted_and_reports_status', async () => {
+  let nonDerivedUploads = 0;
+  const c = createHarness({
+    initialSearch: '?model=' + MODEL_ID,
+    hooks: {
+      async finishUpload(meta) {
+        if (!meta.asset_id) {
+          nonDerivedUploads++;
+          // Upload 1 is the pack, upload 2 is piece 1, upload 3 is piece 2 -> fail piece 2.
+          if (nonDerivedUploads === 3) {
+            throw Object.assign(new Error('Upload quota reached'), { status: 500 });
+          }
+        }
+        return undefined;
+      },
+    },
+  });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(30);
+  const glbFile = new File([FOUR_PART_BYTES], 'lamp_pack.glb', { type: 'model/gltf-binary' });
+  const right = c.host.querySelector('.library-properties');
+  await fire(right, 'drop', { dataTransfer: { files: [glbFile], types: ['Files'] } });
+  for (let i = 0; i < 40 && !c.host.querySelector('[data-piece-grid]'); i++) { tick(); await pause(10); }
+  assert.equal(c.host.querySelectorAll('[data-piece-row]').length, 4);
+
+  c.host.querySelector('[data-piece-name="0"]').value = 'Lamp One';
+  c.host.querySelector('[data-piece-name="1"]').value = 'Lamp Two';
+  c.host.querySelector('[data-piece-name="2"]').value = 'Lamp Three';
+  c.host.querySelector('[data-piece-check="3"]').checked = false;
+  await click(c.host.querySelector('[data-action="import-selected"]'));
+
+  for (let i = 0; i < 120; i++) {
+    tick();
+    const one = [...c.models.values()].find(m => m.name === 'Lamp One');
+    if (one && one.parts_version === 1 && (one.lods?.length || 0) >= 2) break;
+    await pause(15);
+  }
+  const one = [...c.models.values()].find(m => m.name === 'Lamp One');
+  assert.ok(one, 'accepted piece 1 remains in catalogue');
+  assert.equal(one.parts_version, 1, 'accepted piece 1 still gets its parts stamped');
+  assert.equal(one.lods.length, 2, 'accepted piece 1 still gets its LODs built');
+  assert.equal([...c.models.values()].some(m => m.name === 'Lamp Two' || m.name === 'Lamp Three'), false, 'later pieces not added');
+  assert.equal(c.models.has(IMPORTED_ID), false, 'temporary pack upload deleted');
+  const statusText = c.host.querySelector('[role="status"]').textContent;
+  assert.match(statusText, /1 of 3 pieces added/, 'status reports partial success count');
+  assert.match(statusText, /Lamp Two/, 'status names failed piece');
+  assert.match(statusText, /Upload quota reached/, 'status includes failure reason');
+  c.cleanup(page);
+});
+
 await test('split_existing_model_keeps_original_and_hides_on_builtin', async () => {
   const c = createHarness({ initialSearch: '?model=' + BUILTIN_ID });
   const page = mountLibraryPage(c.host, { api: c.api });
@@ -1218,6 +1269,52 @@ await test('split_existing_model_keeps_original_and_hides_on_builtin', async () 
   }
   assert.ok(c.models.has(MODEL_ID), 'original model stays after Split into pieces');
   assert.ok([...c.models.values()].some(m => m.name === 'Split Part A'), 'split piece added beside original');
+  c.cleanup(page);
+});
+
+await test('imported_multi_mesh_piece_shows_split_into_pieces', async () => {
+  const packRoot = new THREE.Group();
+  const lamp = new THREE.Group();
+  lamp.name = 'TableLamp';
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.2, 0.4, 8), new THREE.MeshStandardMaterial({ name: 'Brass' }));
+  base.name = 'Base';
+  const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.35, 0.3, 8), new THREE.MeshStandardMaterial({ name: 'Linen' }));
+  shade.name = 'Shade';
+  shade.position.y = 0.4;
+  lamp.add(base, shade);
+  const stool = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.45, 0.4), new THREE.MeshStandardMaterial({ name: 'Oak' }));
+  stool.name = 'Stool';
+  stool.position.x = 1;
+  packRoot.add(lamp, stool);
+  const packBytes = await new GLTFExporter().parseAsync(packRoot, { binary: true });
+
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(30);
+
+  const right = c.host.querySelector('.library-properties');
+  await fire(right, 'drop', { dataTransfer: { files: [new File([packBytes], 'room_pack.glb', { type: 'model/gltf-binary' })], types: ['Files'] } });
+  for (let i = 0; i < 40 && !c.host.querySelector('[data-piece-grid]'); i++) { tick(); await pause(10); }
+  assert.equal(c.host.querySelectorAll('[data-piece-row]').length, 2, 'pack has two top-level pieces (TableLamp and Stool)');
+  await click(c.host.querySelector('[data-action="import-selected"]'));
+
+  for (let i = 0; i < 120; i++) {
+    tick();
+    const lampRec = [...c.models.values()].find(m => m.name === 'TableLamp');
+    const stoolRec = [...c.models.values()].find(m => m.name === 'Stool');
+    if (lampRec && stoolRec && c.host.querySelector(`[data-model="${lampRec.id}"]`)?.getAttribute('aria-pressed') === 'true') break;
+    await pause(15);
+  }
+  await pause(40);
+  const lampRec = [...c.models.values()].find(m => m.name === 'TableLamp');
+  const stoolRec = [...c.models.values()].find(m => m.name === 'Stool');
+  assert.ok(lampRec && stoolRec, 'both pieces imported');
+  assert.equal(shown(c.host.querySelector('[data-action="split-pieces"]')), true, 'Split into pieces shows for imported two-mesh lamp group');
+
+  await click(c.host.querySelector(`[data-model="${stoolRec.id}"]`));
+  await pause(40);
+  assert.equal(shown(c.host.querySelector('[data-action="split-pieces"]')), false, 'Split into pieces stays hidden for single-mesh stool');
   c.cleanup(page);
 });
 

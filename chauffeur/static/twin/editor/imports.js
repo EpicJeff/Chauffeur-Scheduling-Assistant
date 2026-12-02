@@ -147,49 +147,65 @@ export function mountImports({ canvas, kit, canEdit, signal, changed }) {
             return;
           }
           const created = [];
-          for (let i = 0; i < picked.length; i++) {
-            if (signal.aborted || !canEdit()) break;
-            const { piece, name, kind } = picked[i];
-            status.textContent = `Exporting piece ${i + 1} of ${picked.length}: ${name}…`;
-            const buffer = await exportPiece(piece.node);
-            if (signal.aborted || !canEdit()) break;
-            if (buffer.byteLength > settings.limit_mb * 1024 * 1024) {
-              throw new Error(`${name} is larger than ${settings.limit_mb} MB.`);
-            }
-            const pieceFile = new File([buffer], safePieceFilename(name, i), { type: 'model/gltf-binary' });
-            let pieceEntry = null, pieceModel = null, pieceAccepted = false;
-            try {
-              pieceEntry = await uploadFiles([pieceFile], text => {
-                if (!signal.aborted) status.textContent = `Piece ${i + 1} of ${picked.length}: ${text}`;
-              }, signal);
-              rememberImport(pieceEntry);
-              pieceModel = await loadModel(pieceEntry.id, kit, undefined, { editor: true, source: true });
-              if (!pieceModel) throw new Error(`Could not load exported piece "${name}".`);
-              const pieceBudget = modelBudget(pieceModel, { resizeTextures: false });
-              const pieceSize = new THREE.Box3().setFromObject(pieceModel).getSize(new THREE.Vector3()).toArray();
-              const piecePicture = thumbnail(pieceModel);
-              const patched = await request('imports/' + pieceEntry.id, 'PATCH', {
-                name, kind, thumbnail: piecePicture, size: pieceSize, triangles: Math.round(pieceBudget.triangles),
-              });
-              rememberImport(patched);
-              pieceAccepted = true;
-              disposeObject(pieceModel);
-              pieceModel = null;
-              await changed(patched, { added: true });
-              created.push(patched);
-            } finally {
-              if (pieceModel) disposeObject(pieceModel);
-              if (pieceEntry && !pieceAccepted) {
-                cancel(pieceEntry.id);
-                await request('imports/' + pieceEntry.id, 'DELETE').catch(report);
-                forgetImport(pieceEntry.id);
+          let failed = null;
+          try {
+            for (let i = 0; i < picked.length; i++) {
+              if (signal.aborted || !canEdit()) break;
+              const { piece, name, kind } = picked[i];
+              let pieceEntry = null, pieceModel = null, pieceAccepted = false;
+              try {
+                status.textContent = `Exporting piece ${i + 1} of ${picked.length}: ${name}…`;
+                const buffer = await exportPiece(piece.node);
+                if (signal.aborted || !canEdit()) break;
+                if (buffer.byteLength > settings.limit_mb * 1024 * 1024) {
+                  throw new Error(`${name} is larger than ${settings.limit_mb} MB.`);
+                }
+                const pieceFile = new File([buffer], safePieceFilename(name, i), { type: 'model/gltf-binary' });
+                pieceEntry = await uploadFiles([pieceFile], text => {
+                  if (!signal.aborted) status.textContent = `Piece ${i + 1} of ${picked.length}: ${text}`;
+                }, signal);
+                rememberImport(pieceEntry);
+                pieceModel = await loadModel(pieceEntry.id, kit, undefined, { editor: true, source: true });
+                if (!pieceModel) throw new Error(`Could not load exported piece "${name}".`);
+                const pieceBudget = modelBudget(pieceModel, { resizeTextures: false });
+                const pieceSize = new THREE.Box3().setFromObject(pieceModel).getSize(new THREE.Vector3()).toArray();
+                const piecePicture = thumbnail(pieceModel);
+                const patched = await request('imports/' + pieceEntry.id, 'PATCH', {
+                  name, kind, thumbnail: piecePicture, size: pieceSize, triangles: Math.round(pieceBudget.triangles),
+                });
+                rememberImport(patched);
+                pieceAccepted = true;
+                created.push(patched);
+                disposeObject(pieceModel);
+                pieceModel = null;
+                await changed(patched, { added: true });
+              } catch (error) {
+                failed = { name, error };
+                throw error;
+              } finally {
+                if (pieceModel) disposeObject(pieceModel);
+                if (pieceEntry && !pieceAccepted) {
+                  cancel(pieceEntry.id);
+                  await request('imports/' + pieceEntry.id, 'DELETE').catch(report);
+                  forgetImport(pieceEntry.id);
+                }
               }
             }
+          } catch (error) {
+            if (!created.length) throw error;
+          } finally {
+            // Queue background LOD builds after piece uploads finish so derived uploads
+            // never compete with piece uploads against the server's 2-upload cap.
+            if (!signal.aborted) {
+              for (const patched of created) enqueue(patched, null, () => {}, true);
+            }
           }
-          // Queue background LOD builds after piece uploads finish so derived uploads
-          // never compete with piece uploads against the server's 2-upload cap.
-          for (const patched of created) enqueue(patched, null, () => {}, true);
-          if (created.length > 0 && !signal.aborted) {
+          if (failed && created.length > 0) {
+            const reason = failed.error?.message || String(failed.error);
+            const message = `${created.length} of ${picked.length} pieces added; ${failed.name} failed: ${reason}`;
+            if (!signal.aborted) status.textContent = message;
+            if (!failed.error?.cancelled) report(new Error(message));
+          } else if (created.length > 0 && !signal.aborted) {
             status.textContent = created.length === 1
               ? 'Model added. Drag its thumbnail onto a floor, the ground or a wall.'
               : `${created.length} models added. Drag their thumbnails onto a floor, the ground or a wall.`;
