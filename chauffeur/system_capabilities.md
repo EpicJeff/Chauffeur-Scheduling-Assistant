@@ -1,7 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1026 (2026-12-02).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1027 (2026-12-02).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
+**v2.499.1027 (2026-12-02): House materials opens in the Properties panel, not a window over the scene. The 3D view stays uncovered and live (orbit, zoom, select) while materials, lawn look and water look change; the Library above it still feeds the slots.**
+
+Design `chauffeur/docs/house_materials_in_properties_design.md`; plan `..._plan.md`.
+
+- **Entry points.** House menu, the building card's House materials button and the empty Properties button all call `openHouseMaterials`, which renders `#house-materials` with `dock.properties.render` (crumbs `<building> > House materials`). Opening cancels armed Properties tools (terrain, devices, roof, draw) first.
+- **Lifetime.** Re-pressing while the page is showing keeps the shelf and scroll (`reveal: !showing`). Any other open rebuilds it. Leaving it in any way (Back, a replacement page, a non-empty or multi selection, Start over, house load, editor close) runs `closeHouseMaterials`, which disposes the slots (unsaved yard-look previews restore, the blade-stats timer stops), empties and hides the host.
+- **Dock `onLeave`.** `properties.render(..., { onLeave })` runs once when the page is replaced or cleared. A page that had `onLeave` is never kept as another page's `previous`, so deselecting never brings a stale House materials back.
+- **Dialogs.** The `dock: 'live'` dialog mode and its CSS are gone. Every editor dialog is modal.
 **v2.499.1026 (2026-12-02): study aids test the subject, not the lesson plan, and read everything a unit links to. Practice tests and flashcards ask about the history, science or maths itself; lesson-plan wording (learning targets, Lesson N, Day N) only points to a topic. Links and attachments in Canvas units are read as study material.**
 
 Design `docs/design/study-questions-test-the-subject.md` (+ `-summary.md`); plan `docs/design/study-questions-test-the-subject-plan.md`.
