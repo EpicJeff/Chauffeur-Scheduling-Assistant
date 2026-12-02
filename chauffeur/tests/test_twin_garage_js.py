@@ -90,15 +90,116 @@ await test('card_selects_and_single_ops_and_device_hint',async()=>{
  const options={canEdit:()=>true,queue:f=>Promise.resolve().then(f),op:async op=>operations.push(op),report:e=>{throw e;}};
  globalThis.fetch=async()=>new Response('[]');
  const draw=(piece,devices=[])=>{const host=document.createElement('div');document.body.append(host);drawObjectShelf(host,{kind:'opening',piece,building:b},{...options,devices});return host;};
- const host=draw(garage);assert.ok(host.textContent.includes('Opens and closes with the garage door device placed on it.'));
+ const host=draw(garage);assert.ok(host.textContent.includes('Not linked. Pick a sensor, or drag a garage door device onto it.'));
+ assert.ok(host.querySelector('[aria-label="Open/closed from"]'));
  for(const [label,value,field] of [['Door style','carriage','style'],['Windows','top','lites']]){
   const select=host.querySelector(`[aria-label="${label}"]`);assert.ok(select);select.value=value;fire(select,'change');await new Promise(r=>setImmediate(r));
   assert.equal(operations.length,field==='style'?1:2);assert.deepEqual(operations.at(-1),{op:'set_object',building:b.id,id:garage.id,properties:{[field]:value}});
  }
  const labels=host.querySelector('[aria-label="Door style"]').children.map(o=>o.textContent);assert.deepEqual(labels,['Raised panel','Flat panel','Carriage','Full view glass']);
- for(const kind of ['window','door','slider','passage']){const card=draw({...garage,kind});assert.equal(card.querySelector('[aria-label="Door style"]'),null);assert.equal(card.querySelector('[aria-label="Windows"]'),null);}
+ for(const kind of ['window','door','slider','passage']){const card=draw({...garage,kind});assert.equal(card.querySelector('[aria-label="Door style"]'),null);assert.equal(card.querySelector('[aria-label="Windows"]'),null);assert.equal(card.querySelector('[aria-label="Home Assistant"]'),null);}
  b.devices=[{device:'g',host:{opening:garage.id}}];
- assert.ok(!draw(garage,[{device_id:'g',kind:'garage',entity_id:'cover.g'}]).textContent.includes('Opens and closes with'));
+ assert.ok(draw(garage,[{device_id:'g',kind:'garage',entity_id:'cover.g'}]).textContent.includes('Follows cover.g (placed on this door)'));
+});
+await test('garageLink_precedence_and_legacy_markers',async()=>{
+ const p=fixture(),b=p.buildings[0],o=b.openings.find(o=>o.id==='garage');
+ const cover={building:b.id,host:{opening:o.id},device_id:'g',kind:'garage',entity_id:'cover.g'};
+ const sensor={...cover,device_id:'s',kind:'contact',entity_id:'binary_sensor.x'};
+ o.entity='binary_sensor.picked';
+ assert.deepEqual(D.garageLink({devices:[cover]},p,b.id,o.id),{entity:o.entity,source:'picked',device:null});
+ delete o.entity;
+ assert.deepEqual(D.garageLink({devices:[cover,sensor]},p,b.id,o.id),{entity:'cover.g',source:'placed',device:'g'});
+ assert.deepEqual(D.garageLink({devices:[sensor]},p,b.id,o.id),{entity:'binary_sensor.x',source:'placed',device:'s'});
+ assert.deepEqual(D.garageLink({markers:[sensor]},p,b.id,o.id),{entity:'binary_sensor.x',source:'placed',device:'s'});
+ const none={entity:null,source:null,device:null};
+ assert.deepEqual(D.garageLink({devices:[{...cover,kind:'blind'},{...cover,entity_id:'light.x'}, {...sensor,building:'other'}, {...sensor,host:{opening:'other'}}]},p,b.id,o.id),none);
+ assert.deepEqual(D.garageLink({},p,b.id,o.id),none);
+ o.entity='';assert.deepEqual(D.garageLink({},p,b.id,o.id),none);
+ assert.deepEqual(D.garageLink({devices:[{...sensor,device_id:undefined}]},{},b.id,o.id),{entity:'binary_sensor.x',source:'placed',device:null});
+});
+await test('garageTarget_state_mapping',async()=>{
+ for(const [entity,state,open,moving] of [
+  ['cover.g','open',true,false],['cover.g','opening',true,true],['cover.g','closing',false,true],['cover.g','closed',false,false],
+  ['binary_sensor.x','on',true,false],['binary_sensor.x','off',false,false],['binary_sensor.x','open',false,false],
+  ['cover.g','unavailable',false,false],['binary_sensor.x','unavailable',false,false],['cover.g','unknown',false,false],['light.x','on',false,false],
+  [null,'open',false,false],['cover.g',null,false,false]]){
+  assert.deepEqual(D.garageTarget(entity,state===null?undefined:{state}),{open,moving});
+ }
+});
+const flush=()=>new Promise(r=>setImmediate(r));
+const garageRows=[{entity_id:'cover.blind',name:'A blind',state:'closed',device_class:'shade'},
+ {entity_id:'cover.g',name:'Garage cover',state:'opening',device_class:'garage'},
+ {entity_id:'binary_sensor.other',name:'Other sensor',state:'on'},
+ {entity_id:'binary_sensor.x',name:'Door sensor',state:'on',device_class:'door'}];
+async function garageCard({entity,placed=false,editable=true,rows=garageRows,fail=false}={}){
+ const operations=[],b=fixture().buildings[0],piece={...b.openings.find(o=>o.id==='garage'),entity};
+ b.openings=b.openings.map(o=>o.id===piece.id?piece:o);
+ if(placed)b.devices=[{device:'g',host:{opening:piece.id}}];
+ const urls=[];globalThis.fetch=async url=>{urls.push(String(url));const ha=String(url).includes('domain=');if(fail&&ha)throw new Error('offline');return new Response(JSON.stringify(ha?rows.filter(r=>r.entity_id.startsWith(String(url).split('domain=')[1]+'.')):[]));};
+ const host=document.createElement('div');document.body.append(host);
+ drawObjectShelf(host,{kind:'opening',piece,building:b},{canEdit:()=>editable,queue:f=>Promise.resolve().then(f),op:async op=>operations.push(op),report:e=>{throw e;},devices:[{device_id:'g',kind:'garage',entity_id:'cover.g'}]});
+ await flush();return {host,operations,b,piece,urls};
+}
+await test('garage_card_pick_clear_empty_and_suggestion_order',async()=>{
+ const {host,operations,b,piece,urls}=await garageCard();const input=host.querySelector('[aria-label="Open/closed from"]');
+ assert.equal(input.type,'text');assert.equal(input.parentElement.localName,'label');assert.ok(input.parentElement.textContent.includes('Open/closed from'));
+ assert.deepEqual(host.querySelector('datalist').children.map(o=>o.value),['cover.g','binary_sensor.x','cover.blind','binary_sensor.other']);
+ assert.ok(urls.some(u=>u.endsWith('domain=cover'))&&urls.some(u=>u.endsWith('domain=binary_sensor')));
+ const clear=host.querySelector('[aria-label="Clear open/closed entity"]');assert.ok(clear.hidden);
+ input.value='binary_sensor.x';await fire(input,'change');await flush();
+ const expected=entity=>({op:'set_object',building:b.id,id:piece.id,properties:{entity}});
+ assert.deepEqual(operations,[expected('binary_sensor.x')]);assert.equal(clear.hidden,false);
+ assert.equal(host.querySelector('[aria-live="polite"]').textContent,'Follows Door sensor (picked here) · Open');
+ await click(clear);await flush();assert.deepEqual(operations.at(-1),expected(null));assert.equal(input.value,'');assert.ok(clear.hidden);
+ input.value='';await fire(input,'change');await flush();assert.deepEqual(operations,[expected('binary_sensor.x'),expected(null),expected(null)]);
+});
+await test('garage_card_status_and_offline_and_readonly',async()=>{
+ for(const [options,text] of [
+  [{entity:'binary_sensor.x',placed:true},'Follows Door sensor (picked here) · Open'],
+  [{placed:true},'Follows Garage cover (placed on this door) · Open'],
+  [{},'Not linked. Pick a sensor, or drag a garage door device onto it.'],
+  [{entity:'cover.missing'},'Follows cover.missing (picked here) · Unavailable'],
+  [{entity:'cover.blind'},'Follows A blind (picked here) · Closed'],
+  [{entity:'binary_sensor.x',rows:[]},'Home Assistant is not connected.'],
+  [{entity:'binary_sensor.x',fail:true},'Home Assistant is not connected.']]){
+  const {host}=await garageCard(options);assert.equal(host.querySelector('[aria-live="polite"]').textContent,text);
+  if(options.entity)assert.equal(host.querySelector('[aria-label="Open/closed from"]').value,options.entity);
+ }
+ const {host,operations}=await garageCard({entity:'binary_sensor.x',editable:false});
+ const input=host.querySelector('[aria-label="Open/closed from"]'),clear=host.querySelector('[aria-label="Clear open/closed entity"]');assert.ok(input.disabled&&clear.disabled);
+ input.value='cover.g';await fire(input,'change');await click(clear);await flush();assert.deepEqual(operations,[]);
+});
+await test('garage_card_offline_save_and_clear_reveals_placed_link',async()=>{
+ const offline=await garageCard({fail:true});const input=offline.host.querySelector('[aria-label="Open/closed from"]');
+ input.value='binary_sensor.typed';await fire(input,'change');await flush();
+ assert.equal(offline.operations.at(-1).properties.entity,'binary_sensor.typed');assert.equal(input.value,'binary_sensor.typed');
+ assert.equal(offline.host.querySelector('[aria-live="polite"]').textContent,'Home Assistant is not connected.');
+ const linked=await garageCard({entity:'binary_sensor.x',placed:true});
+ await click(linked.host.querySelector('[aria-label="Clear open/closed entity"]'));await flush();
+ assert.equal(linked.host.querySelector('[aria-live="polite"]').textContent,'Follows Garage cover (placed on this door) · Open');
+});
+await test('live_modes_follow_picked_sensor_placed_sensor_and_existing_cover',async()=>{
+ const {mountModes}=await import(file('static/twin/live/modes.js'));
+ for(const picked of [true,false])for(const entity of ['cover.g','binary_sensor.x']){
+  const p=fixture(),b=p.buildings[0],o=b.openings.find(o=>o.id==='garage');if(picked)o.entity=entity;
+  const scene=new THREE.Scene(),door=D.buildGarageDoor(o,{material});
+  Object.assign(door.userData.garageOpening,{building:b.id,opening:o.id});scene.add(door);
+  const canvas=document.createElement('canvas');document.body.append(canvas);
+  const view={scene,tier:'low',renderer3:{domElement:canvas},camera:new THREE.PerspectiveCamera(),controls:{target:new THREE.Vector3()},groups:{levels:{}},plan:p};
+  let stale=false;const states={[entity]:{state:entity.startsWith('cover.')?'opening':'on'},'cover.other':{state:'closed'}};
+  const placed={building:b.id,host:{opening:o.id},at:[1,1,1],device_id:'g',kind:entity.startsWith('cover.')?'garage':'contact',entity_id:picked?'cover.other':entity};
+  const live={layout:()=>({markers:[placed],rooms:[]}),peek:()=>states,state:id=>states[id],stale:()=>stale,rooms:()=>[],subscribe:()=>()=>{},energy:()=>({}),setMode(){},getMode:()=> 'all'};
+  const modes=mountModes(view,live);
+  try{
+   assert.notEqual(door.rotation.x,0,'initial state follows selected source');
+   stale=true;modes.update();assert.equal(door.rotation.x,0,'stale closes');
+   stale=false;modes.update();assert.notEqual(door.rotation.x,0);
+   states[entity].state=entity.startsWith('cover.')?'closing':'off';modes.update();assert.equal(door.rotation.x,0);
+   states[entity].state='unavailable';modes.update();assert.equal(door.rotation.x,0);
+   states[entity].state=entity.startsWith('cover.')?'open':'on';modes.update();assert.notEqual(door.rotation.x,0);
+  }finally{modes.stop();canvas.remove();}
+  assert.equal(door.rotation.x,0,'stop resets pose');
+ }
 });
 finish();
 """

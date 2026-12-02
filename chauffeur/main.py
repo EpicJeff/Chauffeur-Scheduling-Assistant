@@ -12783,6 +12783,8 @@ def _house_stream_entities(area: str | None = None) -> set:
         weather_settings = storage.get_settings() or {}
         ids.update(weather_settings[key] for key in twin_weather_state.SENSOR_SETTINGS.values() if weather_settings.get(key))
         ids.update(p['light_entity'] for b in model.get('buildings', []) for p in b.get('items', []) if p.get('light_entity'))
+        ids.update(o['entity'] for b in model.get('buildings', []) for o in b.get('openings', [])
+                   if o.get('kind') == 'garage' and o.get('entity') and o.get('state') != 'ghost')
         ids.update(p['light_entity'] for name in ('planting', 'furniture') for p in model.get('site', {}).get(name, []) if p.get('light_entity'))
         from services import twin_site_shapes
         ids.update(p['entity'] for p in twin_site_shapes.pieces(model.get('site', {}).get('fire_pit')) if p.get('entity'))

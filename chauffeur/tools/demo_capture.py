@@ -14,6 +14,7 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot board --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-unit --timeout 170 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-test --timeout 170 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-garage-link --timeout 240 --out "<dir>"
 
 All service imports live in the isolated worker. The supervisor owns its data
 directory and process tree, including a browser that fails during launch.
@@ -43,7 +44,7 @@ OPT_IN_SHOTS = (
     'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
     'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
     'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete', 'board_tray_complete_child',
-    'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'study-unit', 'study-test',
+    'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'study-unit', 'study-test', 'twin-garage-link',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
@@ -61,7 +62,7 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'complete kept tray for parent',
                                       'complete kept tray for child',
                                       'board Find more over monthly research limit', 'pad wall edge focus',
-                                      'yard look cards', 'lawn species and blade counter', 'study unit', 'study practice test')))
+                                      'yard look cards', 'lawn species and blade counter', 'study unit', 'study practice test', 'garage entity card')))
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -157,6 +158,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && window.__twinEditor?.selection?.()?.room === 'rm1'
       && [...document.querySelectorAll('#piece-card button')]
         .some(button => visible(button) && button.textContent === 'Leave room');
+  }
+  if (shot === 'twin-garage-link') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) ready = ready && seen('#piece-card [aria-label="Open/closed from"]')
+      && document.querySelector('#piece-card [aria-label="Open/closed from"]')?.value === 'binary_sensor.demo_garage'
+      && document.querySelector('#piece-card [aria-live="polite"]')?.textContent === 'Follows Demo garage sensor (picked here) · Closed';
   }
   if (shot === 'twin-post-card') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -515,7 +522,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-garage-link')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -994,7 +1001,7 @@ def _capture_pages(served, data, token, out, shots):
                         delete window.__demoOrigPerfNow;
                       }
                     }""")
-        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades') if name in shots]
+        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-garage-link') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -1066,6 +1073,12 @@ def _capture_pages(served, data, token, out, shots):
                               v.render();
                             }""")
                             editor.wait_for_selector('#terrain-card details[data-edge="1"][open]', state='visible', timeout=READY_TIMEOUT)
+                        elif shot == 'twin-garage-link':
+                            editor.evaluate("() => window.__editor.clickPiece('door1', 'synth-house')")
+                            editor.wait_for_selector('#piece-card [aria-label="Open/closed from"]', state='visible', timeout=READY_TIMEOUT)
+                            editor.wait_for_function("""() => document.querySelector('#piece-card [aria-live="polite"]')?.textContent
+                              === 'Follows Demo garage sensor (picked here) · Closed'""", timeout=READY_TIMEOUT)
+                            editor.locator('#piece-card [aria-label="Home Assistant"]').scroll_into_view_if_needed()
                         elif shot == 'twin-post-card':
                             _select_demo_post(editor)
                             _ready_evaluate(editor, 'window.__twin.selectionReady')
@@ -1467,6 +1480,9 @@ def _run_worker(out, shots, now, guard):
         from tools.demo_seed import seed
         import house_editor_model_harness as H
         data, fake = seed(now.date())
+        if 'twin-garage-link' in shots:
+            from tools.demo_seed import seed_garage_link
+            seed_garage_link(fake)
         if 'twin-yard-look' in shots or 'twin-lawn-blades' in shots:
             from tools.demo_seed import seed_yard_look
             seed_yard_look()

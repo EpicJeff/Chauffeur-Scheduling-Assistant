@@ -10,7 +10,7 @@ import { registerClimate, resolveClimateZones, climateRoomKey, climateColors } f
 import { registerEnergy } from './energy.js';
 import { registerSecurity } from './security.js';
 import { svgIcon } from './glance_icons.js';
-import { garageEntity, garagePose } from '../garage_door.js';
+import { garageLink, garageTarget, garagePose } from '../garage_door.js';
 import { modeShows, modeName, readModes, saveModes } from './mode_state.js';
 import { mountModeKey } from './mode_key.js';
 export { modeShows } from './mode_state.js';
@@ -147,7 +147,7 @@ export function mountModes(view, live) {
   view.scene.traverse(mesh => {
     if (mesh.userData.garageOpening) {
       const { building, opening } = mesh.userData.garageOpening;
-      garageDoors.push({ group: mesh, entity: garageEntity(layout, building, opening) });
+      garageDoors.push({ group: mesh, entity: garageLink(layout, view.plan, building, opening).entity });
     }
     if (mesh.userData.fireFlame) flames.push(mesh);
     for (const material of mesh.material ? [].concat(mesh.material) : []) {
@@ -260,7 +260,7 @@ export function mountModes(view, live) {
   function update() {
     // Read without copying the house: this runs on every push (review M3).
     const states = live.peek(), stale = live.stale();
-    for (const door of garageDoors) garagePose(door.group, !stale && ['open', 'opening'].includes(states[door.entity]?.state));
+    for (const door of garageDoors) garagePose(door.group, !stale && garageTarget(door.entity, states[door.entity]).open);
     const resolved = new Map((hasEmitters ? resolveEmitters(layout, stale ? {} : states, view.plan, {looks: live.looks?.() || {}}) : []).map(e => [e.fixture_id, e]));
     for (const flame of flames) flame.visible = !stale && states[flame.material.userData.objectLight.entity]?.state === 'on';
     legacyRooms = !realLighting && !stale ? live.rooms() : [];

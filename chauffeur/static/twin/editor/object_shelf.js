@@ -5,6 +5,7 @@ import { createSlotRow, idleLibrary } from './slot_row.js';
 import { describeMaterial } from './material_catalog.js';
 import { prepareModelParts } from './model_records.js';
 import { resolvePart } from '../model_parts.js';
+import { garageLink, garageTarget } from '../garage_door.js';
 
 const labels = { rotation: 'Yaw (degrees)', pitch: 'Pitch (degrees)', roll: 'Roll (degrees)', scale: 'Scale (factor)', scale_axes: 'X, Y, Z scale', mirror_x: 'Mirror left-right', mirror_y: 'Mirror front-back', casts_shadow: 'Casts shadow', visible_in: 'Visible in', tint: 'Material tint', elevation: 'Height above surface (ft)', emissive: 'Emissive', emissive_color: 'Glow colour', light_entity: 'Linked HA light (optional)', object_kind: 'Object kind' };
 export const isObject = record => record && (['item', 'planting', 'furniture'].includes(record.kind) || record.kind === 'anchor' && !record.piece.device);
@@ -15,15 +16,22 @@ let entityList = 0;
 export function linkEntityPicker(input, domains = ['light', 'switch', 'input_boolean', 'fan']) {
   const list = document.createElement('datalist'); list.id = 'twin-entity-' + ++entityList;
   input.setAttribute('list', list.id); input.placeholder = 'switch.fire_pit'; input.parentElement.append(list);
-  Promise.allSettled(domains.map(async domain => {
+  return Promise.allSettled(domains.map(async domain => {
     const response = await fetch((window.chfBase ?? '../') + 'api/ha/entities?domain=' + domain);
     if (!response.ok) return [];
     const rows = await response.json(); return Array.isArray(rows) ? rows : [];
   })).then(results => {
-    for (const row of results.flatMap(r => r.status === 'fulfilled' ? r.value : [])) {
+    const rows = results.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+    if (domains.includes('cover') && domains.includes('binary_sensor')) {
+      const rank = row => row.entity_id?.startsWith('cover.') && (row.device_class || row.attributes?.device_class) === 'garage' ? 0
+        : row.entity_id?.startsWith('binary_sensor.') && ['garage_door', 'door', 'opening'].includes(row.device_class || row.attributes?.device_class) ? 1 : 2;
+      rows.sort((a, b) => rank(a) - rank(b));
+    }
+    for (const row of rows) {
       const option = document.createElement('option'); option.value = row.entity_id;
       option.label = row.attributes?.friendly_name || row.name || row.entity_id; list.append(option);
     }
+    return rows;
   });
 }
 
@@ -54,7 +62,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   }
   const fields = kind === 'opening' ? s.opening : { object_kind: { type: 'choice', choices: Object.keys(s.kinds), default: kind === 'planting' ? 'plant' : 'furniture' }, ...propertyFields(piece, kind) };
   for (const [field, spec] of Object.entries(fields)) {
-    if (spec.type === 'object' || spec.free && piece.host || spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
+    if (['object', 'ha_entity'].includes(spec.type) || spec.free && piece.host || spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
     const label = document.createElement('label'); label.textContent = spec.label || labels[field] || field[0].toUpperCase() + field.slice(1);
     const input = document.createElement(spec.type === 'choice' ? 'select' : 'input');
     input.setAttribute('aria-label', label.textContent);
@@ -83,11 +91,39 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
     drawModelParts(section, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
     section.append(advanced); return;
   }
-  if (piece.kind === 'garage' && !record.building.devices?.some(placed => placed.host?.opening === piece.id
-    && devices.some(device => device.device_id === placed.device && device.kind === 'garage' && device.entity_id?.startsWith('cover.')))) {
-    const hint = document.createElement('p'); hint.textContent = 'Opens and closes with the garage door device placed on it.'; section.append(hint);
-  }
+  if (piece.kind === 'garage') drawGarageLink(section, record, { canEdit, save, devices });
   drawOpeningModelSlot(section, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
+}
+
+function drawGarageLink(host, record, { canEdit, save, devices }) {
+  const { piece, building } = record;
+  const section = document.createElement('section'); section.setAttribute('aria-label', 'Home Assistant');
+  const heading = document.createElement('h3'); heading.textContent = 'Home Assistant'; section.append(heading);
+  const label = document.createElement('label'); label.textContent = 'Open/closed from';
+  const input = document.createElement('input'); input.type = 'text'; input.setAttribute('aria-label', label.textContent);
+  input.value = piece.entity || ''; input.disabled = !canEdit(); label.append(input); section.append(label);
+  const clear = document.createElement('button'); clear.type = 'button'; clear.textContent = 'Clear';
+  clear.setAttribute('aria-label', 'Clear open/closed entity'); clear.disabled = !canEdit(); section.append(clear);
+  const status = document.createElement('p'); status.setAttribute('aria-live', 'polite'); section.append(status); host.append(section);
+  // The card receives the HA catalogue, while the authored host lives on the building.
+  const placed = (building.devices || []).map(p => ({ ...devices.find(d => d.device_id === p.device),
+    device_id: p.device, building: building.id, host: p.host }));
+  let rows = null;
+  const show = () => {
+    clear.hidden = !input.value;
+    const link = garageLink({ devices: placed }, { buildings: [{ id: building.id, openings: [{ ...piece, entity: input.value }] }] }, building.id, piece.id);
+    if (rows && !rows.length) { status.textContent = 'Home Assistant is not connected.'; return; }
+    if (!link.entity) { status.textContent = 'Not linked. Pick a sensor, or drag a garage door device onto it.'; return; }
+    const row = rows?.find(r => r.entity_id === link.entity), state = row?.state;
+    const available = link.entity.startsWith('cover.') ? ['open', 'opening', 'closing', 'closed'].includes(state) : ['on', 'off'].includes(state);
+    const name = row?.attributes?.friendly_name || row?.name || link.entity;
+    status.textContent = `Follows ${name} (${link.source === 'picked' ? 'picked here' : 'placed on this door'}) · ${!available ? 'Unavailable' : garageTarget(link.entity, row).open ? 'Open' : 'Closed'}`;
+  };
+  input.addEventListener('change', () => { if (canEdit()) { save({ entity: input.value || null }); show(); } });
+  clear.addEventListener('click', () => { if (canEdit()) { input.value = ''; save({ entity: null }); show(); } });
+  show();
+  linkEntityPicker(input, ['cover', 'binary_sensor']).then(next => { rows = next; show(); });
+  input.placeholder = 'binary_sensor.garage_door';
 }
 
 // Single and set Properties share the same Library acceptance/reveal path.
