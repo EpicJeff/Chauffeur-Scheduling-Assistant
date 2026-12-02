@@ -1332,6 +1332,248 @@ def check_full_coverage_and_draws(served):
         _assert_guards(page, errors, dialogs)
 
 
+def check_draw_race_guard(served):
+    """Delayed /draw must disable conflicting run actions and never replace an active run.
+    - On intro: tapping New practice test disables Start and New practice test while /draw is out;
+      releasing /draw shows the new intro with controls re-enabled.
+    - Forced active run while /draw is out: late /draw response never replaces the in-progress run
+      or clears runStarted/runTestId/results.
+    - On done: tapping Take another disables Try the missed ones and Take another while /draw is out;
+      releasing /draw shows the new intro, and a forced retry run is never replaced by a late response.
+    """
+    from models.schemas import KidTask
+
+    u_race = ss.create_unit('kid', 'bio_101', 'Cell Transport')
+    m_race, _ = ss.upsert_canvas_material(
+        u_race['id'], 'kid', 'tr_1', type='Page', title='Transport Notes', position=1,
+        text='Diffusion moves solutes down a gradient. Active transport requires ATP energy.',
+        canvas_updated=None, readable=True, meta={})
+    pts = [
+        ss.add_point(u_race['id'], m_race['id'], 'Diffusion', 'Diffusion moves solutes from high to low concentration.'),
+        ss.add_point(u_race['id'], m_race['id'], 'Active Transport', 'Active transport uses ATP energy to move molecules.'),
+    ]
+    ss.add_section(
+        u_race['id'], 'Transport',
+        [p['text'] for p in pts], [m_race['id']],
+        topic='Transport', bullet_points=[[p['id']] for p in pts],
+    )
+    for idx, pt in enumerate(pts, 1):
+        ans = {
+            'kind': 'choice',
+            'choices': [f'Correct {idx}', f'Distractor A {idx}', f'Distractor B {idx}'],
+            'correct_index': 0, 'correct': f'Correct {idx}', 'why': pt['text'],
+        }
+        ss.add_card(u_race['id'], m_race['id'], f'Transport Card {idx}?', ans, point_id=pt['id'])
+        ss.add_question(u_race['id'], pt['id'], m_race['id'], 'recall', f'Transport Q{idx}: {pt["text"]}', ans)
+
+    race_task = KidTask(
+        id='bio_transport_test', member_id='kid', source='ics', title='Cell Transport Test',
+        due_date=_d(3), kind='test', course_key='bio_101', course_label='BIO.101').model_dump()
+    storage.add_kid_task(race_task)
+    ss.set_test_units('bio_transport_test', [u_race['id']], by_hand=True)
+
+    draw_pat = '**/api/study/tests/bio_transport_test/draw'
+
+    with _browser_ctx(served) as page:
+        errors, dialogs = _open(served, page, 'kid')
+        study = page.locator('#pwa-study-body')
+
+        # Open and create initial draw so we start on intro with an existing test.
+        page.evaluate(
+            f"pwaStudyOpenTest('kid', 'bio_transport_test', "
+            f"{{title: 'Cell Transport Test', due_date: '{_d(3)}', class_key: 'bio_101'}})"
+        )
+        study.locator('[data-study-make-test]').wait_for()
+        study.locator('[data-study-make-test]').click()
+        study.locator('[data-study-start-test]').wait_for()
+        first_test_id = page.evaluate('pwaStudyTopFrame().testId')
+        assert first_test_id, 'Initial draw must populate testId'
+
+        # 1. Delay /draw from intro: Start and New practice test must be disabled while out;
+        #    releasing /draw shows the new intro with controls enabled.
+        held_draw = []
+        page.route(draw_pat, lambda r: held_draw.append(r))
+        try:
+            study.locator('[data-study-new-test]').click()
+            _wait_held(page, held_draw, count=1)
+            assert study.locator('[data-study-start-test]').is_disabled(), (
+                'Start must be disabled while a /draw request is in flight'
+            )
+            assert study.locator('[data-study-new-test]').is_disabled(), (
+                'New practice test must be disabled while a /draw request is in flight'
+            )
+            assert 'Making your practice test' in study.locator('[data-study-new-test]').inner_text()
+            # Even a forced click on Start must not enter a run while /draw is in flight.
+            study.locator('[data-study-start-test]').click(force=True)
+            assert page.evaluate("pwaStudyTopFrame().stage") == 'intro', (
+                'Forced click on disabled Start must not enter run while draw is in flight'
+            )
+            held_draw.pop(0).continue_()
+            page.wait_for_function(
+                f"(() => {{ const f = pwaStudyTopFrame(); return !!f && f.stage === 'intro' "
+                f"&& !f.drawing && f.testId && f.testId !== {json.dumps(first_test_id)}; }})()"
+            )
+            assert not study.locator('[data-study-start-test]').is_disabled(), 'Start must re-enable after draw completes'
+            assert not study.locator('[data-study-new-test]').is_disabled(), 'New practice test must re-enable after draw completes'
+            assert 'New practice test' in study.locator('[data-study-new-test]').inner_text()
+        finally:
+            while held_draw:
+                held_draw.pop(0).continue_()
+            page.unroute(draw_pat)
+
+        second_test_id = page.evaluate('pwaStudyTopFrame().testId')
+        assert second_test_id and second_test_id != first_test_id
+
+        # 2. Active run already in progress (forced via page state while /draw is held)
+        #    must NEVER be replaced when the late /draw response arrives.
+        held_draw = []
+        page.route(draw_pat, lambda r: held_draw.append(r))
+        try:
+            study.locator('[data-study-new-test]').click()
+            _wait_held(page, held_draw, count=1)
+            assert study.locator('[data-study-start-test]').is_disabled()
+
+            # Force the frame directly into an active run (bypassing the disabled button).
+            page.evaluate("""(() => {
+                const st = pwaStudyTopFrame();
+                st.runStarted = true;
+                st.runTestId = st.testId;
+                st.runQuestions = st.questions.slice();
+                st.runCovers = st.covers || null;
+                st.isRetry = false;
+                st.index = 0;
+                st.results = [];
+                st.missedItems = [];
+                st.reveal = null;
+                st.busy = false;
+                st.checking = false;
+                st.draft = '';
+                st.stage = 'run';
+                studyRenderTest('kid', st);
+            })()""")
+            study.locator('[data-study-counter]', has_text='1 of 2').wait_for()
+
+            # Answer Q1 wrong so answers & missedItems exist in the active run.
+            study.locator('[data-study-choice="1"]').click()
+            study.locator('text=Not quite').wait_for()
+
+            # Now release the late /draw response; active run and its answer must stay intact.
+            with page.expect_response(lambda r: r.url.endswith('/api/study/tests/bio_transport_test/draw')):
+                held_draw.pop(0).continue_()
+            page.wait_for_timeout(250)
+
+            snap = page.evaluate("""(() => {
+                const st = pwaStudyTopFrame();
+                return {
+                    stage: st.stage,
+                    runStarted: st.runStarted,
+                    runTestId: st.runTestId,
+                    resultsLen: (st.results || []).length,
+                    missedLen: (st.missedItems || []).length,
+                    drawing: !!st.drawing,
+                };
+            })()""")
+            assert snap['stage'] == 'run', f'Late draw replaced active run: {snap!r}'
+            assert snap['runStarted'] is True, f'Late draw cleared runStarted: {snap!r}'
+            assert snap['runTestId'] == second_test_id, f'Late draw changed runTestId: {snap!r}'
+            assert snap['resultsLen'] == 1 and snap['missedLen'] == 1, f'Late draw lost answers: {snap!r}'
+            assert snap['drawing'] is False, f'Late draw left drawing flag stuck true: {snap!r}'
+            assert study.locator('[data-study-start-test]').count() == 0, 'Late draw rendered intro over active run'
+            assert study.locator('[data-study-next]').is_visible(), 'Active run Next button disappeared after late draw'
+        finally:
+            while held_draw:
+                held_draw.pop(0).continue_()
+            page.unroute(draw_pat)
+
+        # Finish Q2 (right) to reach 'done' with 1 missed question (both Try the missed ones and Take another visible).
+        study.locator('[data-study-next]').click()
+        study.locator('[data-study-counter]', has_text='2 of 2').wait_for()
+        study.locator('[data-study-choice="0"]').click()
+        study.locator('text=Right').wait_for()
+        study.locator('[data-study-next]').click()
+        study.locator('[data-study-attempt-line]').wait_for()
+        study.locator('[data-study-retry-missed]').wait_for()
+        study.locator('[data-study-take-another]').wait_for()
+
+        # 3. On done: Take another with delayed /draw disables Try the missed ones and Take another,
+        #    and a forced retry run is never replaced by the late response.
+        held_draw = []
+        page.route(draw_pat, lambda r: held_draw.append(r))
+        try:
+            study.locator('[data-study-take-another]').click()
+            _wait_held(page, held_draw, count=1)
+            assert study.locator('[data-study-take-another]').is_disabled(), (
+                'Take another must be disabled while /draw is in flight'
+            )
+            assert study.locator('[data-study-retry-missed]').is_disabled(), (
+                'Try the missed ones must be disabled while Take another /draw is in flight'
+            )
+            study.locator('[data-study-retry-missed]').click(force=True)
+            assert page.evaluate("pwaStudyTopFrame().stage") == 'done', (
+                'Forced click on disabled Try the missed ones must not start retry run while draw is in flight'
+            )
+
+            # Force retry run in progress through page state and release late /draw response.
+            page.evaluate("""(() => {
+                const st = pwaStudyTopFrame();
+                st.runQuestions = (st.missedItems || []).map(m => m.question);
+                st.isRetry = true;
+                st.index = 0;
+                st.results = [];
+                st.reveal = null;
+                st.busy = false;
+                st.checking = false;
+                st.draft = '';
+                st.stage = 'run';
+                studyRenderTest('kid', st);
+            })()""")
+            study.locator('[data-study-counter]', has_text='1 of 1').wait_for()
+
+            with page.expect_response(lambda r: r.url.endswith('/api/study/tests/bio_transport_test/draw')):
+                held_draw.pop(0).continue_()
+            page.wait_for_timeout(250)
+
+            retry_snap = page.evaluate("""(() => {
+                const st = pwaStudyTopFrame();
+                return {stage: st.stage, isRetry: !!st.isRetry, runTestId: st.runTestId, drawing: !!st.drawing};
+            })()""")
+            assert retry_snap['stage'] == 'run' and retry_snap['isRetry'] is True, (
+                f'Late Take another draw replaced active retry run: {retry_snap!r}'
+            )
+            assert retry_snap['runTestId'] == second_test_id, retry_snap
+            assert retry_snap['drawing'] is False, retry_snap
+        finally:
+            while held_draw:
+                held_draw.pop(0).continue_()
+            page.unroute(draw_pat)
+
+        # Finish the 1-question retry to reach retry_done, then verify Take another with delayed /draw settles cleanly to intro.
+        study.locator('[data-study-choice="0"]').click()
+        study.locator('text=Right').wait_for()
+        study.locator('[data-study-next]').click()
+        study.locator('[data-study-take-another]').wait_for()
+        assert page.evaluate("pwaStudyTopFrame().stage") == 'retry_done'
+
+        held_draw = []
+        page.route(draw_pat, lambda r: held_draw.append(r))
+        try:
+            study.locator('[data-study-take-another]').click()
+            _wait_held(page, held_draw, count=1)
+            assert study.locator('[data-study-take-another]').is_disabled()
+            held_draw.pop(0).continue_()
+            study.locator('[data-study-start-test]').wait_for()
+            assert not study.locator('[data-study-start-test]').is_disabled()
+            assert page.evaluate("pwaStudyTopFrame().stage") == 'intro'
+        finally:
+            while held_draw:
+                held_draw.pop(0).continue_()
+            page.unroute(draw_pat)
+
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+        _assert_guards(page, errors, dialogs)
+
+
 def run():
     ha_api.get_states = lambda *a, **kw: []
     ha_api.get_state = lambda *a, **kw: None
@@ -1379,6 +1621,8 @@ def run():
     print('PASS  round 2 fixes: active test snapshot preserved across Start, one pending/check per unit open')
     check_full_coverage_and_draws(served)
     print('PASS  full coverage & draws: coverage line, Covers expand/fold, small_pool, /draw + Take another')
+    check_draw_race_guard(served)
+    print('PASS  draw race guard: delayed /draw disables conflicting controls and never replaces an active run')
 
 
 if __name__ == '__main__':
