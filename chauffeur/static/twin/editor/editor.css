@@ -368,9 +368,9 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 .object-import button { margin: 8px 6px 0 0; }
 /* Centre and width: .object-import; chrome/scrolling/rows: Your place. */
 .houses-panel { position: fixed; z-index: 90; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(760px, calc(100vw - 28px)); max-height: 90dvh; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--editor-line); border-radius: 16px; background: var(--editor-panel); backdrop-filter: blur(16px); }
-/* Multi-piece import picker: same chrome/scrolling as .houses-panel and .object-import. */
-.piece-grid-backdrop { position: fixed; inset: 0; z-index: 90; background: rgba(7, 9, 14, .62); display: flex; align-items: center; justify-content: center; padding: 14px; }
-.piece-grid-dialog { width: min(820px, calc(100vw - 28px)); max-height: 90dvh; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--editor-accent); border-radius: 16px; background: var(--editor-panel); backdrop-filter: blur(16px); }
+/* Multi-piece import picker: modal z-index and free-area framing match #editor-dialog. */
+.piece-grid-backdrop { position: fixed; inset: 0; z-index: 100; background: rgba(7, 9, 14, .62); display: flex; align-items: center; justify-content: center; padding: var(--editor-header-bottom, 108px) 14px calc(var(--editor-status-height, 52px) + 8px); }
+.piece-grid-dialog { width: min(820px, 100%); max-height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--editor-accent); border-radius: 16px; background: var(--editor-panel); backdrop-filter: blur(16px); }
 .piece-grid-header, .piece-grid-footer { flex: 0 0 auto; padding: 14px 18px; background: var(--editor-panel); }
 .piece-grid-header { border-bottom: 1px solid var(--editor-line); display: flex; flex-direction: column; gap: 8px; }
 .piece-grid-select { align-items: center; }
@@ -383,6 +383,9 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 .piece-grid-tris { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .piece-grid-footer { border-top: 1px solid var(--editor-line); display: flex; justify-content: flex-end; }
 @media (max-width: 700px) {
+  .piece-grid-backdrop { padding: var(--editor-header-bottom, 100px) 8px calc(var(--editor-status-height, 52px) + 8px); }
+  .piece-grid-header, .piece-grid-footer { padding: 10px 12px; }
+  .piece-grid-body { padding: 10px 12px; }
   .piece-grid-row { grid-template-columns: auto 72px minmax(0, 1fr); }
   .piece-grid-thumb { width: 72px; height: 58px; }
   .piece-grid-row select, .piece-grid-tris { grid-column: 2 / -1; }

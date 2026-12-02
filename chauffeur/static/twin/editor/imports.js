@@ -121,8 +121,19 @@ export function mountImports({ canvas, kit, canEdit, signal, changed }) {
     if (signal.aborted) return;
     if (el('library-import-unpacked-limit')) el('library-import-unpacked-limit').value = settings.unpacked_limit_mb;
   }).catch(report);
+  function blockReason() {
+    if (!canEdit()) return 'Importing is paused while the editor is busy or showing an earlier version. Try again in a moment.';
+    if (busy) return 'An import is already running.';
+    return null;
+  }
   async function add(files) {
-    if (!canEdit() || busy || !files.length) return;
+    if (!files.length) return;
+    const blocked = blockReason();
+    if (blocked) {
+      if (!signal.aborted && status) status.textContent = blocked;
+      picker.value = '';
+      return;
+    }
     busy = true; let entry = null, accepted = false, model = null, job;
     try {
       const names = files.map(f => f.name.toLowerCase());
@@ -233,7 +244,14 @@ export function mountImports({ canvas, kit, canEdit, signal, changed }) {
       busy = false; picker.value = ''; showStatus();
     }
   }
-  listen(el('library-import'), 'click', () => { if (canEdit() && !busy) picker.click(); });
+  listen(el('library-import'), 'click', () => {
+    const blocked = blockReason();
+    if (blocked) {
+      if (!signal.aborted && status) status.textContent = blocked;
+      return;
+    }
+    picker.click();
+  });
   listen(picker, 'change', () => add([...picker.files]));
   listen(canvas, 'dragover', event => { if (event.dataTransfer?.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } });
   listen(canvas, 'drop', event => { if (event.dataTransfer?.files.length) { event.preventDefault(); add([...event.dataTransfer.files]); } });
