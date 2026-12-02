@@ -394,7 +394,7 @@ _UNIT_SUBJECT = (r'(?!\s+(?:circle|square|cube|cells?|vectors?|rates?|price|cost
 _NOT_CODE = r'(?![^?.!]*\b(?:software|code|program(?:ming)?|functions?|methods?|python|java)\b)'
 # Time phrases count only at the end of the question, or before more time or class phrases:
 # "covered next week by snow" is a subject question, "covered next week in class" is a plan.
-_TIME_TAIL = (r'(?:\s*,?\s+(?:today|tomorrow|(?:this|next)\s+(?:week|class|lesson)|in\s+class|'
+_TIME_TAIL = (r'(?:(?:\s*,)?\s+(?:today|tomorrow|(?:this|next)\s+(?:week|class|lesson)|in\s+class|'
               r'on\s+(?:monday|tuesday|wednesday|thursday|friday)|'
               r'(?:in|during)\s+(?:lesson|unit|module|chapter)\s+\d+|and\s+next))*')
 _TIME_END = _TIME_TAIL + r'\s*(?:[?.!]|\Z)'
@@ -440,7 +440,8 @@ def is_plan_question(text: str) -> bool:
     """Return True when a card front or question prompt refers to the lesson plan."""
     if not isinstance(text, str):
         return False
-    return bool(_PLAN_QUESTION_RE.search(text))
+    # A plan question is short; the cap keeps a runaway model output from slowing the pattern.
+    return bool(_PLAN_QUESTION_RE.search(text[:2000]))
 
 
 def hide_plan_cards() -> int:
