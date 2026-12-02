@@ -26,16 +26,16 @@ export function createSceneTools(options){
  }};
  const cards=createCards({...options,selectionStore,getLabel:()=> 'this piece',getSelection:()=>({}),ask(){},select});
  function select(value){selectionStore.set(value?.pieceId?[value]:[]);}
- return {select,selectionStore,selectedMembers:()=>members,setTool(){},selected:()=>selection,selection:()=>({}),floor:()=>({building:options.getPlan().buildings[0]}),refresh(){cards.draw(selection);},refreshCard(){cards.draw(selection);},
+ return {select,selectionStore,selectedMembers:()=>members,setTool(){},selected:()=>selection,selection:()=>({}),floor:()=>({building:options.getPlan().buildings[0]}),refresh(){delegate?.selectionChanged?.({id:selection?.pieceId,refreshing:true});cards.draw(selection);},refreshCard(){cards.draw(selection);},
    haLink:{state:()=>({available:false,devices:[]}),setPlacement(value){globalThis.historyPlacement=value;}},
    clipboard:globalThis.historyTestClipboard,drawFloors(){},delegate(value){delegate=value;},dragging:()=>false,refreshLink:async()=>{},handles:()=>[]};
 }
 export const createDraw=()=>({cancel(){}});
-export const createLotTools=()=>({dragging:()=>false,handles:()=>[]});
+export const createLotTools=()=>({cancel(){globalThis.historyLotCancels=(globalThis.historyLotCancels||0)+1;},dragging:()=>false,handles:()=>[]});
 export const createTerrainTools=()=>({refresh(){},cancel(){},selectionChanged(){}});
 export const streetView=()=>null,streetSegment=()=>null;
 export const createRoofTools=()=>({cancel(){},addDormer(){}});
-export const createLibrary=options=>(globalThis.libraryOptions=options,{refresh(){},selected:()=>null,onSelect:()=>()=>{},reveal:async()=>{}});
+export const createLibrary=options=>(globalThis.libraryOptions=options,globalThis.historyLibraryListeners=new Set(),{refresh(){},selected:()=>globalThis.historyLibraryMaterial||null,onSelect(fn){historyLibraryListeners.add(fn);return()=>historyLibraryListeners.delete(fn);},reveal:async()=>{}});
 export const createFlags=()=>({refresh(){globalThis.sceneRenders++;}});
 export const createPauses=()=>({sync(){},current:()=>null,dismissed:()=>false,dismiss(){}});
 export const applyRegistration=(_,p)=>p,invertRegistration=(_,p)=>p;
@@ -106,6 +106,10 @@ try {
   else if(op.op==='update_solar_zone')Object.assign(piece(op.id),op);
   else if(op.op==='set_solar_source')plan.solar_source_roof=op.roof;
   else if(op.op==='resize_opening')piece(op.id).width=op.width;
+  else if(op.op==='set_material'){
+   const building=plan.buildings.find(b=>b.id===op.target.building);
+   (building.materials||={})[op.target.role]=op.material;
+  }
   else if(op.op==='set_yard_look'){
    const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
    plan=applyLocal(plan,op).plan;
@@ -188,6 +192,40 @@ try {
  await press(document.getElementById('rail-redo'));await until(()=>reverts.length===2&&!document.getElementById('rail-undo').disabled);
  assert.equal(plan.solar_source_roof,'roof');assert.deepEqual(piece('z').rect,[28,28,36,34]);
  ok('queued edits keep distinct fresh-round undo and redo steps');
+ // Keep a building selected, as in Scene > Change the house > House materials.
+ // Real refresh notifications must preserve both the page and its live slots.
+ window.__editor.clickPiece('b','b');
+ const lotCancels=globalThis.historyLotCancels||0;
+ await press(document.getElementById('menu-house-materials'));
+ assert.equal(historyLotCancels,lotCancels+1,'opening House materials cancels the Lot draw tool');
+ const shelf=document.getElementById('house-materials'),pane=shelf.querySelector('[data-library-slot="Panes"]');
+ const subscriptions=historyLibraryListeners.size;
+ const assertShelf=()=>{
+  assert.equal(shelf.hidden,false);assert.equal(shelf.parentElement.hidden,false);
+  assert.equal(shelf.querySelector('[data-library-slot="Panes"]'),pane,'refresh keeps the same slot');
+  assert.equal(historyLibraryListeners.size,subscriptions,'slot subscriptions remain live');
+  assert.ok(subscriptions>0);
+ };
+ const chooseMaterial=id=>{globalThis.historyLibraryMaterial={kind:'material',id,name:id};for(const fn of historyLibraryListeners)fn();};
+ chooseMaterial('test-pane');
+ const materialWrites=writes.length,materialReverts=reverts.length;
+ await press(pane.querySelector('[data-slot-use]'));
+ await until(()=>writes.length===materialWrites+1&&!document.getElementById('rail-undo').disabled);
+ assert.equal(writes.at(-1).op.op,'set_material');assert.deepEqual(plan.buildings[0].materials.pane,{id:'test-pane'});
+ assertShelf();ok('selected-building material save keeps House materials and its slots alive');
+ await press(document.getElementById('rail-undo'));await until(()=>reverts.length===materialReverts+1&&!document.getElementById('rail-redo').disabled);
+ assert.equal(plan.buildings[0].materials?.pane,undefined);assertShelf();
+ await press(document.getElementById('rail-redo'));await until(()=>reverts.length===materialReverts+2&&!document.getElementById('rail-undo').disabled);
+ assert.deepEqual(plan.buildings[0].materials.pane,{id:'test-pane'});assertShelf();
+ ok('selected-building Undo and Redo keep House materials and its slots alive');
+ const pollRenders=sceneRenders;await window.__editor.pollNow();assert.ok(sceneRenders>pollRenders,'idle poll renders the scene');assertShelf();
+ // An active slot must still react to Library changes after all three paths.
+ chooseMaterial('other-pane');assert.equal(pane.querySelector('[data-slot-use]').textContent,'Use other-pane');
+ assert.equal(pane.querySelector('[data-slot-use]').disabled,false);
+ ok('idle poll render preserves House materials and active Library slot listeners');
+ await press(document.getElementById('properties-back'));
+ assert.equal(shelf.hidden,true);assert.equal(shelf.children.length,0);
+ globalThis.historyLibraryMaterial=null;
  // The real materials Properties page feeds the same op/history lane as piece edits.
  const yardPreviews=[];editorView.previewYardLook=p=>yardPreviews.push(p);editorView.grassDensityBudget=()=>null;editorView.tier='high';
  const yardWrites=writes.length,yardReverts=reverts.length;

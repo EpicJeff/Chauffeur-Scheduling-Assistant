@@ -156,6 +156,7 @@ export async function boot() {
     const building = shownPlan()?.buildings?.find(b => b.id === id) || tools?.floor()?.building || shownPlan()?.buildings?.[0];
     if (!building) { steps.open('Your files'); return; }
     cancelPropertyTools();
+    lot?.cancel();
     const host = el('house-materials');
     // Reuse the shelf and preserve its inputs while the page is showing; a reopen
     // rebuilds so undo or Argyle edits made meanwhile are never shown stale.
@@ -167,7 +168,7 @@ export async function boot() {
         getTier: () => view?.tier, grassDensityBudget: () => view?.grassDensityBudget?.(), grassStats: () => view?.grassStats?.() });
     }
     for (const row of materialSlots) row.refresh?.();
-    dock.properties.render(host, { crumbs: [building.name || building.id, 'House materials'], back: closeHouseMaterials,
+    dock.properties.render(host, { crumbs: [building.name || building.id, 'House materials'], back: () => dock.properties.clear(host),
       onLeave: closeHouseMaterials, reveal: !showing });
   }
   let houseKit = {};
@@ -943,7 +944,7 @@ export async function boot() {
       handleSources: [tools.gizmo, terrain, lot, devices.fixtureHandles],
       selectPick: hit => hit?.kind === 'terraces' && (terrain.choose('terraces', hit.id, { edge: hit.edge }), true) || devices.selectFixturePick(hit),
       selectTree: devices.selectScene,
-      selectionChanged: state => { if (state.id) closeHouseMaterials(); terrain.selectionChanged(state); library.refresh(); },
+      selectionChanged: state => { if (state.id && state.id !== '__cleared__' && !state.refreshing) closeHouseMaterials(); terrain.selectionChanged(state); library.refresh(); },
       pick: flags.pick, pointerBrowse: event => devices.pointerBrowse(event),
       pointerArmedDown: event => tools.pointerArmedDown(event) || terrain.pointerArmedDown(event) || devices.pointerArmedDown(event) || lot.pointerArmedDown(event) || pauses.pointerDown(event) || roofTools.pointerDown(event) || draw.pointerDown(event),
       pointerDown: event => devices.pointerDown(event) || lot.pointerDown(event) || library.pointerDown(event),

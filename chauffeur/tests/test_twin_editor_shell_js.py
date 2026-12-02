@@ -291,6 +291,20 @@ await test('Properties onLeave runs once on replace or clear, survives re-entry 
   dock.properties.render(temporary,{onLeave});dock.properties.clear();assert.equal(leaves,3);assert.ok(shown(el('properties-empty')));
  } finally {dock.dispose();before.remove();temporary.remove();after.remove();}
 });
+await test('replacing an armed Properties tool leaves it once and preserves the ordinary page',async()=>{
+ const {createDock}=await import(file('static/twin/editor/dock.js')),dock=createDock({host:el('editor-dock')});
+ const page=document.createElement('section'),first=document.createElement('section'),second=document.createElement('section');
+ let leaves=0;
+ const onLeave=()=>{leaves++;first.hidden=true;dock.properties.clear(first);};
+ try {
+  dock.properties.render(page,{crumbs:['Page']});
+  dock.properties.render(first,{tool:true,onLeave});
+  dock.properties.render(first,{tool:true,onLeave});assert.equal(leaves,0,'same tool remains armed');
+  dock.properties.render(second,{tool:true});assert.equal(leaves,1);assert.ok(shown(second));
+  dock.properties.clear(first);assert.equal(leaves,1,'replacement consumes cleanup before re-entry');
+  dock.properties.clear(second);assert.ok(shown(page));assert.ok(!shown(first));
+ } finally {dock.dispose();page.remove();first.remove();second.remove();}
+});
 await test('House materials in Properties disposes on leave, keeps Library drops live and yields to multi-select; Settings stays modal',async()=>{
  const {mountDialogs}=await import(file('static/twin/editor/dialog.js')),
   {createDock}=await import(file('static/twin/editor/dock.js')),

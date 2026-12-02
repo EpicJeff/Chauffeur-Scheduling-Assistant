@@ -66,7 +66,10 @@ export function createDock({ host }) {
         content.append(slot); slot.append(node); state = { slot }; pages.set(node, state);
       }
       Object.assign(state, { crumbs, back, onLeave }); node.hidden = false;
-      if (armed) tool = node;
+      if (armed) {
+        if (tool && tool !== node && pages.get(tool)?.onLeave) api.clear(tool);
+        tool = node;
+      }
       else {
         if (tool === node) tool = null;
         if (reveal || !page || page === node) {
