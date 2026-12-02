@@ -335,6 +335,9 @@ function applyOne(plan, operation, mutable = false) {
     const current = operation.replace ? {} : { ...look[part] };
     for (const [key, value] of Object.entries(values)) if (value === null) delete current[key];
     Object.assign(current, clean);
+    // Match the server when a slider is saved on a legacy preset lawn.
+    if (typeof current.type === 'string' && Object.hasOwn(specs.type?.aliases || {}, current.type))
+      current.type = specs.type.aliases[current.type];
     if (Object.keys(current).length) look[part] = current; else delete look[part];
     if (Object.keys(look).length) site.look = look; else delete site.look;
     return { plan: preview, building: null, level: null, touched: null };
