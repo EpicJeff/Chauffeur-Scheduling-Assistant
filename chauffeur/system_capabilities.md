@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1027 (2026-12-02).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1028 (2026-12-02).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1028 (2026-12-02): flashcards and study sheets rebuild once under the subject rules. Old cards that still test the subject keep their progress; the rest are hidden. The unit page has Rebuild cards beside Update now.**
+
+Design `docs/design/study-cards-rebuild.md`; plan `docs/design/study-cards-rebuild-plan.md`.
+
+- **Rules version.** `study_store.CARD_RULES = 2` (re-exported by `study_aids`). New units store it; a unit with `card_rules` missing, null or below it is queued by `run_daily` via `start_rebuild` (no AI call): its eligible digested materials get `digested_hash='rebuild'`, a reset chunk cursor and `meta.rebuild`; current section ids go to the unit's `rebuild_sections` only when a material was marked. The existing changed-material path then does the work, soonest test first, inside the daily cap.
+- **Keeping cards.** For changed material the model keeps a front word for word only if it is accurate and tests the subject. `sanitize_unit_output(..., existing_fronts=)` lets kept fronts past the 8-new-card cap and keeps the stored answer when the echoed one is malformed. Kept cards keep id, reviews and attempts; unkept ones are hidden when their material completes and recorded in the unit's `rebuild_hidden`.
+- **Study sheet.** Sections awaiting rewrite are left out of `existing_sections`; rewritten ones are replaced in place; when no eligible material still carries `meta.rebuild`, any section still listed is deleted (`study_store.delete_section`).
+- **120-card cap.** Cards in `rebuild_hidden` (while hidden) and unkept cards of rebuilding materials that complete in this pass do not count; person-hidden cards still do.
+- **Safety.** A per-unit in-flight guard (`_UPDATING_UNITS`) makes concurrent Update/Rebuild return `waiting`; write-back merges fresh meta under `db_lock` and skips materials that became hidden, unreadable or empty. `meta.rebuild` is dropped on move and on an unreadable Canvas refresh, so a rebuild cannot wedge.
+- **Page.** `POST /api/study/units/{id}/rebuild` (foreground, not counted against the cap). Rebuild cards button; banner "Rebuilt: N new cards, K kept[, more next pass]" or "Rebuilding, next try at …"; both buttons disable while either runs.
+- Tests: `test_study_generate`, `test_study_aids`, `test_study_store`, `test_study_routes`, `test_study_canvas`, `test_study_agent_tools`, `test_study_state`.
+- Known: not device-verified; no live AI run. No restore screen for hidden cards (the hide API accepts `hidden: false`). Argyle has no rebuild tool.
 
 **v2.499.1027 (2026-12-02): House materials opens in the Properties panel, not a window over the scene. The 3D view stays uncovered and live (orbit, zoom, select) while materials, lawn look and water look change; the Library above it still feeds the slots.**
 
