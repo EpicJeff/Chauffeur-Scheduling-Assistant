@@ -1,0 +1,669 @@
+"""Test lawn look uniforms, CPU tint, seed/density tile rebuilds, reuse keys and budget hook."""
+import sys
+from pathlib import Path
+
+from test_twin_untouched_house_js import COMMON
+from twin_editor_dom import run_node
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = COMMON + r"""
+const Y = await import(file('static/twin/twin_yard.js'));
+const B = await import(file('static/twin/yard_grass.js'));
+const L = await import(file('static/twin/yard_look.js'));
+const T = await import(file('static/twin/twin_tiers.js'));
+const {mountTwin} = await import(file('static/twin/twin_view.js'));
+const {createUnlit} = await import(file('static/twin/unlit.js'));
+const {disposeObject} = await import(file('static/twin/twin_library.js'));
+
+const lawn = () => new THREE.MeshStandardMaterial({color: '#58783b'});
+const make = (look = undefined) => ({
+  units: 'ft',
+  buildings: [{id: 'b', position: [14, 14], rotation: 0, base: 0,
+    levels: [{id: 'L', elevation: 0, ceiling: 8, outline: square(0, 0, 20)}], rooms: [], walls: []}],
+  materials: {},
+  site: {
+    lot: square(0, 0, 80, 70),
+    hardscape: [{id: 'patio', polygon: square(44, 18, 18, 12)}],
+    beds: [{id: 'bed', polygon: square(62, 48, 12, 8)}],
+    edges: [], planting: [], furniture: [],
+    ...(look === undefined ? {} : {look}),
+  },
+});
+const flatten = f => {
+  const rows = [];
+  for (const tile of f.tiles) {
+    for (let i = 0; i < tile.instanceMatrix.count; i++) {
+      rows.push(Array.from(tile.instanceMatrix.array.subarray(i * 16, i * 16 + 16)));
+    }
+  }
+  return rows;
+};
+const compile = (m, kind = 'standard') => {
+  const s = {uniforms: {}, vertexShader: THREE.ShaderLib[kind].vertexShader,
+    fragmentShader: THREE.ShaderLib[kind].fragmentShader};
+  m.onBeforeCompile(s, {});
+  return s;
+};
+const release = f => { if (f?.mesh) disposeObject(f.mesh); };
+
+await test('no_look_and_default_look_match_today_matrices_and_part_key_exactly', () => {
+  const plain = make();
+  const explicitDefault = make({lawn: {type: 'lawn', seed: 0, cut: .33, scale: 1, fuzz: .5, density: 1, tint: null, tint_amount: 0, variation: 1}});
+  const uniformOnly = make({lawn: {cut: .9, scale: 1.6, fuzz: 1, variation: 1.8, tint: '#aa6622', tint_amount: .6}});
+  const k = kit();
+  const keyPlain = Y.yardPartKeys(plain, k, 'high');
+  const keyDefault = Y.yardPartKeys(explicitDefault, k, 'high');
+  const keyUniform = Y.yardPartKeys(uniformOnly, k, 'high');
+  assert.equal(keyDefault.grass, keyPlain.grass, 'explicit default keeps today grass key');
+  assert.equal(keyUniform.grass, keyPlain.grass, 'uniform-only look keeps today grass key');
+  assert.deepEqual(keyUniform, keyPlain, 'uniform-only look keeps all yard part keys');
+
+  const fPlain = B.buildGrass(plain, k, 'medium', lawn());
+  const fDefault = B.buildGrass(explicitDefault, k, 'medium', lawn());
+  assert.equal(fDefault.instances, fPlain.instances);
+  assert.equal(fDefault.tiles.length, fPlain.tiles.length);
+  for (let t = 0; t < fPlain.tiles.length; t++) {
+    assert.deepEqual(fDefault.tiles[t].instanceMatrix.array, fPlain.tiles[t].instanceMatrix.array);
+    assert.deepEqual(fDefault.tiles[t].instanceColor.array, fPlain.tiles[t].instanceColor.array);
+  }
+  release(fPlain); release(fDefault);
+});
+
+await test('seed_changes_scatter_positions_at_same_count_and_seed_0_is_exact', () => {
+  const k = kit();
+  const p0 = make({lawn: {seed: 0}}), p42 = make({lawn: {seed: 42}});
+  const f0 = B.buildGrass(p0, k, 'medium', lawn());
+  const f42 = B.buildGrass(p42, k, 'medium', lawn());
+  assert.ok(Math.abs(f42.instances - f0.instances) <= Math.max(20, f0.instances * .01),
+    `seed changed count unexpectedly: ${f0.instances} vs ${f42.instances}`);
+  const pos0 = new Set(flatten(f0).map(r => `${r[12].toFixed(4)}:${r[14].toFixed(4)}`));
+  let same = 0;
+  for (const r of flatten(f42)) if (pos0.has(`${r[12].toFixed(4)}:${r[14].toFixed(4)}`)) same++;
+  assert.ok(same < f42.instances * .05, `seed 42 should move clump scatter (same=${same}/${f42.instances})`);
+  // On a large lot, seed keeps the same clump count (modulo <= a handful of skirt corner cells).
+  const capped = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 500, 500)}};
+  const c0 = B.buildGrass(capped, k, 'medium', lawn());
+  const c7 = B.buildGrass({...capped, site: {...capped.site, look: {lawn: {seed: 7}}}}, k, 'medium', lawn());
+  assert.ok(Math.abs(c7.instances - c0.instances) <= 10, `large lot seed changed count: ${c0.instances} vs ${c7.instances}`);
+  release(f0); release(f42); release(c0); release(c7);
+});
+
+await test('density_halves_count_stays_within_budget_and_lod_agrees_with_gpu_seed', () => {
+  const k = kit();
+  const full = B.buildGrass(make(), k, 'high', lawn());
+  const half = B.buildGrass(make({lawn: {density: .5}}), k, 'high', lawn());
+  const quarter = B.buildGrass(make({lawn: {density: .25}}), k, 'high', lawn());
+  assert.ok(half.instances <= T.TIERS.high.lawnBlades);
+  assert.ok(Math.abs(half.instances / full.instances - .5) < .02,
+    `density 0.5 gave ${half.instances}/${full.instances}`);
+  assert.ok(Math.abs(quarter.instances / full.instances - .25) < .02,
+    `density 0.25 gave ${quarter.instances}/${full.instances}`);
+  assert.equal(half.draws, half.tiles.length);
+  assert.ok(half.tiles.every(t => t.count > 0 && t.instanceMatrix.count > 0));
+  // Thinning is nested/stable: every quarter clump position exists in half, and every half in full.
+  const keyOf = r => `${r[12].toFixed(4)}:${r[14].toFixed(4)}`;
+  const fullSet = new Set(flatten(full).map(keyOf));
+  const halfSet = new Set(flatten(half).map(keyOf));
+  for (const r of flatten(half)) assert.ok(fullSet.has(keyOf(r)), 'density 0.5 must be subset of 1.0');
+  for (const r of flatten(quarter)) assert.ok(halfSet.has(keyOf(r)), 'density 0.25 must be subset of 0.5');
+  // CPU grassSeeds and GPU instanceColor.g agree across distance LOD updates.
+  const FT = .3048;
+  half.mesh.scale.setScalar(FT); half.mesh.updateMatrixWorld(true);
+  full.mesh.scale.setScalar(FT); full.mesh.updateMatrixWorld(true);
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(12, 45, -12);
+  full.update(5, null, 180, camera);
+  half.update(5, null, 180, camera);
+  const fullFar = full.tiles.reduce((n, t) => n + t.count, 0);
+  const halfFar = half.tiles.reduce((n, t) => n + t.count, 0);
+  assert.ok(halfFar < fullFar * .6, `overview/far count should also thin (half=${halfFar}, full=${fullFar})`);
+  for (const tile of half.tiles) {
+    const a = tile.instanceMatrix.array, root = new THREE.Vector3();
+    for (let i = 0; i < tile.instanceMatrix.count; i++) {
+      const cpuSeed = tile.userData.grassSeeds[i];
+      const gpuSeed = tile.instanceColor.getY(i);
+      assert.ok(Math.abs(cpuSeed - gpuSeed) < 1e-6, 'CPU seed must match GPU instanceColor.g');
+      if (i > 0) assert.ok(cpuSeed >= tile.userData.grassSeeds[i - 1], 'seeds stay sorted');
+      root.fromArray(a, i * 16 + 12).applyMatrix4(tile.matrixWorld);
+      const keep = B.grassKeep(root.distanceTo(camera.position));
+      if (gpuSeed < keep + B.GRASS_FADE_MARGIN) assert.ok(i < tile.count, 'every visible GPU clump is submitted');
+    }
+  }
+  release(full); release(half); release(quarter);
+});
+
+await test('seed_and_density_change_only_grass_part_key_and_reuse_other_parts', async () => {
+  const k = kit(), basePlan = make();
+  const baseKeys = Y.yardPartKeys(basePlan, k, 'medium');
+  const seedKeys = Y.yardPartKeys(make({lawn: {seed: 9}}), k, 'medium');
+  const densKeys = Y.yardPartKeys(make({lawn: {density: .6}}), k, 'medium');
+  for (const part of Y.YARD_PARTS) {
+    if (part === 'grass') {
+      assert.notEqual(seedKeys.grass, baseKeys.grass);
+      assert.notEqual(densKeys.grass, baseKeys.grass);
+    } else {
+      assert.equal(seedKeys[part], baseKeys[part], `seed must not invalidate ${part}`);
+      assert.equal(densKeys[part], baseKeys[part], `density must not invalidate ${part}`);
+    }
+  }
+  const y0 = await Y.buildYard(basePlan, k, 'medium');
+  const y1 = await Y.buildYard(make({lawn: {seed: 9}}), k, 'medium', {previous: y0.group});
+  assert.deepEqual(y1.group.userData.yardRebuiltParts, ['grass']);
+  const y2 = await Y.buildYard(make({lawn: {seed: 9, cut: .9, tint: '#886622', tint_amount: .5}}), k, 'medium', {previous: y1.group});
+  assert.deepEqual(y2.group.userData.yardRebuiltParts, []);
+  disposeObject(y0.group); disposeObject(y1.group); disposeObject(y2.group);
+});
+
+await test('grassLook_uniform_vertex_only_cache_key_5_and_shader_gains', () => {
+  const src = lawn(), m = B.grassMaterial(src);
+  assert.equal(m.customProgramCacheKey(), 'yard-grass-tiles-5');
+  assert.equal(m.userData.unlitHook.key(), 'yard-grass-tiles-5|matcap');
+  assert.deepEqual(m.userData.grassUniforms.grassLook.value.toArray(), [1, 1, 1, 1]);
+
+  const std = compile(m, 'standard');
+  assert.equal(std.uniforms.grassLook, m.userData.grassUniforms.grassLook);
+  assert.ok(std.vertexShader.includes('uniform vec4 grassLook;'), 'grassLook declared in vertex shader');
+  assert.ok(!std.fragmentShader.includes('grassLook'), 'grassLook must NOT be declared in fragment shader');
+  for (const comp of ['grassLook.x', 'grassLook.y', 'grassLook.z', 'grassLook.w']) {
+    assert.ok(std.vertexShader.includes(comp), `vertex shader must use ${comp}`);
+  }
+  // Verify the wind-height formula directly from the compiled vertex shader: linear to 2x, gentler past 2x.
+  const windExpr = std.vertexShader.match(/float grassWindHeight = ([^;]+);/);
+  assert.ok(windExpr, 'vertex shader defines grassWindHeight');
+  const windFn = new Function('grassLook', 'return ' + windExpr[1]);
+  assert.equal(windFn({x: 1}), 1);
+  assert.equal(windFn({x: 2}), 2);
+  assert.ok(windFn({x: 3}) > 2 && windFn({x: 3}) < 3, `tall wind must not grow quadratically: ${windFn({x: 3})}`);
+  assert.ok(windFn({x: .33}) < .5);
+  // Verify variation scaling in fragment shader uses vGrassUv.w (no fragment uniform).
+  assert.ok(std.fragmentShader.includes('vGrassUv.w'), 'fragment shader reads variation gain from vGrassUv.w');
+  // Unlit/matcap variant also carries grassLook and bumped key.
+  const root = new THREE.Group(), mesh = new THREE.Mesh(new THREE.BufferGeometry(), m);
+  root.add(mesh);
+  const unlit = createUnlit();
+  unlit.apply(root);
+  const matcap = compile(mesh.material, 'matcap');
+  assert.equal(matcap.uniforms.grassLook, m.userData.grassUniforms.grassLook);
+  assert.ok(!matcap.fragmentShader.includes('grassLook'));
+  unlit.restore(); unlit.dispose();
+
+  // applyYardLook updates grassLook without recompiling or rebuilding.
+  L.applyYardLook(root, {site: {look: {lawn: {cut: .66, scale: 1.5, fuzz: 1, variation: 1.8}}}});
+  const v = m.userData.grassUniforms.grassLook.value.toArray();
+  assert.ok(Math.abs(v[0] - 2) < 1e-6 && Math.abs(v[1] - 1.5) < 1e-6 && Math.abs(v[2] - 2) < 1e-6 && Math.abs(v[3] - 1.8) < 1e-6, String(v));
+  L.applyYardLook(root, {site: {}});
+  assert.deepEqual(m.userData.grassUniforms.grassLook.value.toArray(), [1, 1, 1, 1]);
+  m.dispose(); src.dispose();
+});
+
+await test('tint_applies_on_cpu_without_mutating_source_and_works_on_low_tier_terrain', async () => {
+  const src = new THREE.MeshStandardMaterial({color: '#356b26'});
+  const origHex = src.color.getHexString();
+  const m = B.grassMaterial(src);
+  const mesh = new THREE.Mesh(new THREE.BufferGeometry(), m);
+  const root = new THREE.Group(); root.add(mesh);
+
+  // Untinted: shares source.color reference (keeps existing contract).
+  assert.equal(m.userData.grassUniforms.grassTint.value, src.color);
+
+  // Tinted: grassTint changes, source.color is NEVER mutated.
+  L.applyYardLook(root, {site: {look: {lawn: {tint: '#cc8822', tint_amount: .6}}}});
+  assert.equal(src.color.getHexString(), origHex, 'source lawn material must never be mutated');
+  assert.notEqual(m.userData.grassUniforms.grassTint.value, src.color);
+  const expected = new THREE.Color('#356b26').lerp(new THREE.Color('#cc8822'), .6);
+  assert.ok(Math.abs(m.userData.grassUniforms.grassTint.value.r - expected.r) < 1e-5);
+  assert.ok(Math.abs(m.userData.grassUniforms.grassTint.value.g - expected.g) < 1e-5);
+  assert.ok(Math.abs(m.userData.grassUniforms.grassTint.value.b - expected.b) < 1e-5);
+
+  // Repeated preview calls never compound the lerp.
+  L.applyYardLook(root, {site: {look: {lawn: {tint: '#cc8822', tint_amount: .6}}}});
+  assert.ok(Math.abs(m.userData.grassUniforms.grassTint.value.r - expected.r) < 1e-5);
+
+  // Source base color update while tinted recomputes cleanly without mutating source.
+  src.color.set('#224411'); src.dispatchEvent({type: 'materialparamschange'});
+  const expectedUpdated = new THREE.Color('#224411').lerp(new THREE.Color('#cc8822'), .6);
+  assert.equal(src.color.getHexString(), '224411');
+  assert.ok(Math.abs(m.userData.grassUniforms.grassTint.value.r - expectedUpdated.r) < 1e-5);
+
+  // Reset restores exact source.color reference.
+  L.applyYardLook(root, {site: {}});
+  assert.equal(m.userData.grassUniforms.grassTint.value, src.color);
+  m.dispose(); src.dispose();
+
+  // Low tier flat terrain lawn (seasonLawn) tints and resets cleanly with no double-tint.
+  const yLow = await Y.buildYard(make(), kit(), 'low');
+  const terrainMats = [];
+  yLow.group.traverse(o => { if (o.isMesh && o.material?.userData?.seasonLawn) terrainMats.push(o.material); });
+  assert.ok(terrainMats.length > 0, 'low tier must have seasonLawn terrain materials');
+  const baseColors = terrainMats.map(tm => tm.color.clone());
+  L.applyYardLook(yLow.group, {site: {look: {lawn: {tint: '#cc8822', tint_amount: .6}}}});
+  terrainMats.forEach((tm, idx) => {
+    const want = baseColors[idx].clone().lerp(new THREE.Color('#cc8822'), .6);
+    assert.ok(Math.abs(tm.color.r - want.r) < 1e-5 && Math.abs(tm.color.g - want.g) < 1e-5 && Math.abs(tm.color.b - want.b) < 1e-5);
+  });
+  // Calling twice must not compound.
+  L.applyYardLook(yLow.group, {site: {look: {lawn: {tint: '#cc8822', tint_amount: .6}}}});
+  terrainMats.forEach((tm, idx) => {
+    const want = baseColors[idx].clone().lerp(new THREE.Color('#cc8822'), .6);
+    assert.ok(Math.abs(tm.color.r - want.r) < 1e-5);
+  });
+  L.applyYardLook(yLow.group, {site: {}});
+  terrainMats.forEach((tm, idx) => {
+    assert.ok(tm.color.equals(baseColors[idx]), 'low tier terrain restores base color on reset');
+  });
+  disposeObject(yLow.group);
+});
+
+await test('budget_hook_reports_limited_and_view_grassDensityBudget_matches', async () => {
+  const k = kit();
+  const small = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 30, 30)}};
+  const huge = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 400, 400)}};
+  const fSmall = B.buildGrass(small, k, 'high', lawn());
+  const fHuge = B.buildGrass(huge, k, 'medium', lawn());
+  const fLow = B.buildGrass(huge, k, 'low', lawn());
+  assert.equal(fSmall.limited, false, 'small high-tier lawn is not budget-limited');
+  assert.equal(fHuge.limited, true, 'huge medium-tier lawn is budget-limited');
+  assert.equal(fLow.limited, false, 'low tier has no blades so not density-budget-limited');
+  release(fSmall); release(fHuge); release(fLow);
+
+  location.search = '?test=1';
+  const vSmall = await mountTwin(new Element(), {plan: small, kit: kit(), tier: 'high', bake: false});
+  try { assert.equal(vSmall.grassDensityBudget(), null); } finally { vSmall.dispose(); }
+  const vHuge = await mountTwin(new Element(), {plan: huge, kit: kit(), tier: 'medium', bake: false});
+  try { assert.deepEqual(vHuge.grassDensityBudget(), {limited: true, tier: 'medium'}); } finally { vHuge.dispose(); }
+  const vLow = await mountTwin(new Element(), {plan: huge, kit: kit(), tier: 'low', bake: false});
+  try { assert.equal(vLow.grassDensityBudget(), null); } finally { vLow.dispose(); }
+});
+
+function rewriteAddXZ(code) {
+  return code.split('\n').map(line => {
+    const m = line.match(/^\s*transformed\.xz\s*\+=\s*vec2\(/);
+    if (!m) return line;
+    let i = m[0].length, depth = 1, comma = -1;
+    for (; i < line.length && depth > 0; i++) {
+      if (line[i] === '(') depth++;
+      else if (line[i] === ')') depth--;
+      else if (line[i] === ',' && depth === 1 && comma < 0) comma = i;
+    }
+    const a = line.slice(m[0].length, comma), b = line.slice(comma + 1, i - 1);
+    const tail = line.slice(i).trim().replace(/;$/, '');
+    return `{ const _a = (${a}), _b = (${b}); transformed.x += _a ${tail}; transformed.z += _b ${tail}; }`;
+  }).join('\n');
+}
+
+function buildShaderDeformer(vertexShader) {
+  const start = vertexShader.indexOf('float grassBladeIdx');
+  const end = vertexShader.indexOf('vGrass =');
+  assert.ok(start > 0 && end > start, 'vertex shader must contain grass deformation block');
+  const block = rewriteAddXZ(vertexShader.slice(start, end)
+    .replace(/^\s*\/\/.*$/gm, '')
+    .replace(/\bfloat\s+/g, 'let ')
+    .replace(/\bvec2\s+wind\s*=\s*grassWind\s*\*\s*([^;]+);/g,
+      'let wind = [grassWind.x * ($1), grassWind.y * ($1)];')
+    .replace(/transformed\.xz\s*\+=\s*vec2\(dot\(instanceMatrix\[0\]\.xz,\s*wind\),\s*dot\(instanceMatrix\[2\]\.xz,\s*wind\)\)\s*\/\s*max\(dot\(instanceMatrix\[0\]\.xz,\s*instanceMatrix\[0\]\.xz\),1e-6\);/g,
+      '{ const _d = Math.max(m0x*m0x + m0z*m0z, 1e-6); transformed.x += (m0x*wind[0] + m0z*wind[1]) / _d; transformed.z += (m2x*wind[0] + m2z*wind[1]) / _d; }')
+    .replace(/transformed\.xz\s*\*=\s*([^;]+);/g,
+      '{ const _k = ($1); transformed.x *= _k; transformed.z *= _k; }')
+    .replace(/transformed\s*\*=\s*([^;]+);/g,
+      '{ const _k = ($1); transformed.x *= _k; transformed.y *= _k; transformed.z *= _k; }'));
+  return new Function(
+    'transformed', 'grassShape', 'grassSeed', 'grassJoint', 'grassKeep', 'grassScale',
+    'grassLook', 'grassRoot', 'grassTime', 'grassWind', 'm0x', 'm0z', 'm2x', 'm2z',
+    `const floor = Math.floor, sin = Math.sin, cos = Math.cos, max = Math.max, min = Math.min;
+     const mod = (a, b) => a - b * Math.floor(a / b);
+     const fract = x => x - Math.floor(x);
+     const mix = (a, b, t) => a + (b - a) * t;
+     const inversesqrt = x => 1 / Math.sqrt(x);
+     ${block}`
+  );
+}
+
+await test('unlit_mode_applies_grassLook_and_tint_and_keeps_them_after_unlit_off', async () => {
+  location.search = '?test=1';
+  const p = make();
+  const v = await mountTwin(new Element(), {plan: p, kit: kit(), tier: 'medium', bake: false});
+  try {
+    const yard = v.scene.getObjectByName('yard');
+    const tile = yard.userData.grass.tiles[0];
+    const bladeMat = tile.material;
+    const origGrassTint = bladeMat.userData.grassUniforms.grassTint.value.clone();
+    const terrainMeshes = [];
+    yard.traverse(o => {
+      if (o.isMesh && o.material?.userData?.seasonLawn && !o.material?.userData?.grassUniforms) {
+        terrainMeshes.push({mesh: o, orig: o.material, base: o.material.color.clone()});
+      }
+    });
+    assert.ok(terrainMeshes.length > 0, 'medium yard has supporting flat seasonLawn terrain');
+
+    v.setUnlit(true);
+    v.render();
+    assert.ok(tile.material.isMeshMatcapMaterial, 'unlit matcap is active on grass tile');
+    assert.ok(terrainMeshes.every(({mesh}) => mesh.material.isMeshMatcapMaterial), 'unlit matcap is active on terrain');
+
+    v.previewYardLook({...p, site: {...p.site, look: {lawn: {cut: 1, tint: '#cc8822', tint_amount: .6}}}});
+    assert.ok(tile.material.isMeshMatcapMaterial, 'unlit stays active after preview');
+    const wantCut = 1 / L.YARD_LOOK_FIELDS.lawn.cut.default;
+    assert.ok(Math.abs(bladeMat.userData.grassUniforms.grassLook.value.x - wantCut) < 1e-5,
+      `grassLook.x while Unlit on: got ${bladeMat.userData.grassUniforms.grassLook.value.x}, want ${wantCut}`);
+    const wantBladeTint = origGrassTint.clone().lerp(new THREE.Color('#cc8822'), .6);
+    const gotBladeTint = bladeMat.userData.grassUniforms.grassTint.value;
+    assert.ok(Math.abs(gotBladeTint.r - wantBladeTint.r) < 1e-5
+      && Math.abs(gotBladeTint.g - wantBladeTint.g) < 1e-5
+      && Math.abs(gotBladeTint.b - wantBladeTint.b) < 1e-5,
+      `blade tint while Unlit on: got #${gotBladeTint.getHexString()}, want #${wantBladeTint.getHexString()}`);
+    for (const {mesh, orig, base} of terrainMeshes) {
+      const wantTerrain = base.clone().lerp(new THREE.Color('#cc8822'), .6);
+      assert.ok(Math.abs(orig.color.r - wantTerrain.r) < 1e-5 && Math.abs(mesh.material.color.r - wantTerrain.r) < 1e-5,
+        `terrain tint while Unlit on: orig=#${orig.color.getHexString()} matcap=#${mesh.material.color.getHexString()} want=#${wantTerrain.getHexString()}`);
+    }
+
+    v.setUnlit(false);
+    v.render();
+    assert.equal(tile.material, bladeMat, 'original blade material restored when Unlit turns off');
+    assert.ok(Math.abs(bladeMat.userData.grassUniforms.grassLook.value.x - wantCut) < 1e-5,
+      'grassLook.x persists after Unlit off');
+    assert.ok(Math.abs(bladeMat.userData.grassUniforms.grassTint.value.r - wantBladeTint.r) < 1e-5,
+      'blade tint persists after Unlit off');
+    for (const {orig, base} of terrainMeshes) {
+      const wantTerrain = base.clone().lerp(new THREE.Color('#cc8822'), .6);
+      assert.ok(Math.abs(orig.color.r - wantTerrain.r) < 1e-5, 'terrain tint persists after Unlit off');
+    }
+  } finally {
+    v.dispose();
+  }
+});
+
+await test('distance_lod_uses_todays_footprint_box_not_the_wide_culling_bounds', () => {
+  const big = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 500, 500)}};
+  const f = B.buildGrass(big, kit(), 'medium', lawn());
+  const camera = {getWorldPosition: v => v.set(250, 6, -40)};
+  const p = {x: 250, y: 6, z: -40};
+  const checkLod = (expectWider) => {
+    f.update(1, null, 0, camera);
+    for (const tile of f.tiles) {
+      const lod = tile.userData.lodBox, box = tile.boundingBox;
+      assert.ok(lod && box.containsBox(lod), 'LOD box sits inside the culling box');
+      if (expectWider) {
+        assert.equal(+(box.min.x - lod.min.x).toFixed(6) < 0, true, 'culling box is wider than the LOD box under max look');
+      } else {
+        assert.ok(box.equals(lod), 'at no look, culling box matches today footprint box exactly');
+      }
+      const world = lod.clone().applyMatrix4(tile.matrixWorld);
+      const dx = Math.max(world.min.x - p.x, 0, p.x - world.max.x), dy = Math.max(world.min.y - p.y, 0, p.y - world.max.y);
+      const dz = Math.max(world.min.z - p.z, 0, p.z - world.max.z);
+      assert.equal(tile.count, B.grassCountForDistance(tile.userData.grassSeeds, Math.hypot(dx, dy, dz)));
+    }
+  };
+  checkLod(false);
+  L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, scale: 2, fuzz: 1, variation: 2}}}});
+  checkLod(true);
+  release(f);
+});
+
+await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_rebuild', () => {
+  const big = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 500, 500)}};
+  const f = B.buildGrass(big, kit(), 'medium', lawn());
+  const std = compile(f.tiles[0].material, 'standard');
+  const deform = buildShaderDeformer(std.vertexShader);
+  const maxLookArr = L.lawnLookVector({cut: 1, scale: 2, fuzz: 1, variation: 2});
+  const grassLook = {x: maxLookArr[0], y: maxLookArr[1], z: maxLookArr[2], w: maxLookArr[3]};
+  const posAttr = f.tiles[0].geometry.attributes.position;
+  const shapeAttr = f.tiles[0].geometry.attributes.grassShape;
+
+  // At no look, every tile's boundingBox and boundingSphere match today's exact bounds (2.2 pad, +0.7 top).
+  for (const tile of f.tiles) {
+    const arr = tile.instanceMatrix.array;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let i = 0; i < tile.instanceMatrix.count; i++) {
+      const off = i * 16;
+      const x = arr[off + 12], y = arr[off + 13], z = arr[off + 14];
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (z < z0) z0 = z; if (z > z1) z1 = z;
+    }
+    const todayBox = new THREE.Box3(new THREE.Vector3(x0 - 2.2, y0 - .1, z0 - 2.2), new THREE.Vector3(x1 + 2.2, y1 + .7, z1 + 2.2));
+    const todaySphere = todayBox.getBoundingSphere(new THREE.Sphere());
+    assert.ok(tile.boundingBox.equals(todayBox), 'no-look boundingBox equals today (2.2 pad, +0.7 top) exactly');
+    assert.ok(tile.boundingSphere.equals(todaySphere), 'no-look boundingSphere equals today sphere exactly');
+  }
+
+  const initialBoxes = f.tiles.map(t => t.boundingBox.clone());
+  const initialSpheres = f.tiles.map(t => t.boundingSphere.clone());
+  const initialBoxRefs = f.tiles.map(t => t.boundingBox);
+  const initialSphereRefs = f.tiles.map(t => t.boundingSphere);
+  const initialGeos = f.tiles.map(t => t.geometry);
+  const initialMats = f.tiles.map(t => t.material);
+  const initialMatrices = f.tiles.map(t => t.instanceMatrix);
+  const initialColors = f.tiles.map(t => t.instanceColor);
+  const initialProgramKey = f.tiles[0].material.customProgramCacheKey();
+
+  // Applying max look updates bounds in place without rebuilding geometry, matrices, or programs.
+  L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, scale: 2, fuzz: 1, variation: 2}}}});
+  f.tiles.forEach((t, i) => {
+    assert.equal(t.geometry, initialGeos[i], 'geometry must not rebuild on look change');
+    assert.equal(t.material, initialMats[i], 'material must not rebuild on look change');
+    assert.equal(t.material.customProgramCacheKey(), initialProgramKey, 'program key must not change on look change');
+    assert.equal(t.instanceMatrix, initialMatrices[i], 'instanceMatrix must not rebuild on look change');
+    assert.equal(t.instanceColor, initialColors[i], 'instanceColor must not rebuild on look change');
+    assert.equal(t.boundingBox, initialBoxRefs[i], 'boundingBox updates in place');
+    assert.equal(t.boundingSphere, initialSphereRefs[i], 'boundingSphere updates in place');
+    assert.ok(t.boundingBox.containsBox(initialBoxes[i]) && !t.boundingBox.equals(initialBoxes[i]),
+      'max look expands boundingBox past today bounds');
+  });
+
+  const windCases = [{x: 0, y: 0}, {x: 1, y: 0}, {x: -1, y: 0}, {x: 0, y: 1}, {x: 0, y: -1}];
+  const m = new THREE.Matrix4(), v = new THREE.Vector3(), shape = {x: 0, y: 0}, root = {x: 0, y: 0, z: 0};
+  let outsideBox = 0, outsideSphere = 0, maxBoxOver = 0, maxSphereOver = 0;
+  for (const tile of f.tiles) {
+    const arr = tile.instanceMatrix.array, box = tile.boundingBox, sph = tile.boundingSphere;
+    for (let i = 0; i < tile.instanceMatrix.count; i++) {
+      const off = i * 16;
+      const seed = tile.instanceColor.getY(i);
+      const joint = 1 - tile.instanceColor.getZ(i);
+      root.x = arr[off + 12]; root.y = arr[off + 13]; root.z = arr[off + 14];
+      const m0x = arr[off], m0z = arr[off + 2], m2x = arr[off + 8], m2z = arr[off + 10];
+      m.fromArray(arr, off);
+      for (const wind of windCases) {
+        for (let j = 0; j < posAttr.count; j++) {
+          v.fromBufferAttribute(posAttr, j);
+          shape.x = shapeAttr.getX(j); shape.y = shapeAttr.getY(j);
+          deform(v, shape, seed, joint, B.GRASS_FAR_KEEP, 1.0, grassLook, root, 0, wind, m0x, m0z, m2x, m2z);
+          v.applyMatrix4(m);
+          if (!box.containsPoint(v)) {
+            outsideBox++;
+            const dx = Math.max(box.min.x - v.x, 0, v.x - box.max.x);
+            const dy = Math.max(box.min.y - v.y, 0, v.y - box.max.y);
+            const dz = Math.max(box.min.z - v.z, 0, v.z - box.max.z);
+            maxBoxOver = Math.max(maxBoxOver, Math.hypot(dx, dy, dz));
+          }
+          if (!sph.containsPoint(v)) {
+            outsideSphere++;
+            maxSphereOver = Math.max(maxSphereOver, v.distanceTo(sph.center) - sph.radius);
+          }
+        }
+      }
+    }
+  }
+  const maxBoxes = f.tiles.map(t => t.boundingBox.clone());
+
+  // Moving back to no look restores today's exact bounds without rebuilding.
+  L.applyYardLook(f.mesh, {site: {}});
+  f.tiles.forEach((t, i) => {
+    assert.equal(t.geometry, initialGeos[i], 'geometry stays unchanged on reset');
+    assert.equal(t.instanceMatrix, initialMatrices[i], 'instanceMatrix stays unchanged on reset');
+    assert.ok(t.boundingBox.equals(initialBoxes[i]), 'moving back to no look restores exact today boundingBox');
+    assert.ok(t.boundingSphere.equals(initialSpheres[i]), 'moving back to no look restores exact today boundingSphere');
+  });
+
+  // Building directly with a plan carrying max look sets those same bounds at build time.
+  const fBuiltMax = B.buildGrass({...big, site: {...big.site, look: {lawn: {cut: 1, scale: 2, fuzz: 1, variation: 2}}}}, kit(), 'medium', lawn());
+  fBuiltMax.tiles.forEach((t, i) => {
+    assert.ok(t.boundingBox.equals(maxBoxes[i]), 'buildGrass fits bounds to the plan look at build time');
+  });
+  release(fBuiltMax);
+  release(f);
+  assert.equal(outsideBox, 0, `${outsideBox} vertices outside tile boundingBox (max overshoot ${maxBoxOver.toFixed(3)} ft)`);
+  assert.equal(outsideSphere, 0, `${outsideSphere} vertices outside tile boundingSphere (max overshoot ${maxSphereOver.toFixed(3)} ft)`);
+});
+
+await test('flat_lawn_tint_survives_materialparamschange_resets_to_new_base_and_disposes_listeners', async () => {
+  location.search = '?test=1';
+  const p = make();
+  const v = await mountTwin(new Element(), {plan: p, kit: kit(), tier: 'low', bake: false});
+  const terrainMats = [];
+  try {
+    const yard = v.scene.getObjectByName('yard');
+    const seen = new Set();
+    yard.traverse(o => {
+      if (o.isMesh && o.material?.userData?.seasonLawn && !seen.has(o.material)) {
+        seen.add(o.material);
+        terrainMats.push(o.material);
+      }
+    });
+    assert.ok(terrainMats.length > 0, 'low tier must have flat seasonLawn material');
+    v.previewYardLook({...p, site: {...p.site, look: {lawn: {tint: '#cc8822', tint_amount: .6}}}});
+    for (const tm of terrainMats) {
+      tm.color.set('#224411');
+      tm.dispatchEvent({type: 'materialparamschange'});
+      assert.equal(tm.color.getHexString(), 'a3731c',
+        `flat lawn should recompute tint on materialparamschange: got #${tm.color.getHexString()}`);
+      // A second materialparamschange (e.g. another texture map arriving) must not compound.
+      tm.dispatchEvent({type: 'materialparamschange'});
+      assert.equal(tm.color.getHexString(), 'a3731c', 'repeated materialparamschange must not compound tint');
+    }
+    // Resetting look restores the NEW base color (#224411), not the old pre-refresh base.
+    v.previewYardLook(p);
+    for (const tm of terrainMats) {
+      assert.equal(tm.color.getHexString(), '224411',
+        `reset should restore new base #224411, got #${tm.color.getHexString()}`);
+    }
+    // Re-apply tint before dispose to verify dispose cleans up listeners.
+    v.previewYardLook({...p, site: {...p.site, look: {lawn: {tint: '#cc8822', tint_amount: .6}}}});
+    for (const tm of terrainMats) assert.equal(tm.color.getHexString(), 'a3731c');
+  } finally {
+    v.dispose();
+  }
+  for (const tm of terrainMats) {
+    tm.color.set('#113355');
+    tm.dispatchEvent({type: 'materialparamschange'});
+    assert.equal(tm.color.getHexString(), '113355', 'disposed flat lawn must not keep materialparamschange listener');
+  }
+});
+
+await test('flat_lawn_tint_survives_real_refreshMaterials_colour_only_then_map_attach_and_reset', async () => {
+  const origLoad = THREE.TextureLoader.prototype.load;
+  THREE.TextureLoader.prototype.load = function(url, done) {
+    const t = new THREE.Texture({width: 32, height: 32, url});
+    t.name = url;
+    queueMicrotask(() => done(t));
+    return t;
+  };
+  try {
+    for (const editor of [false, true]) {
+      for (const tier of ['low', 'medium']) {
+        const mode = editor ? 'editor' : 'viewer';
+        location.search = '?test=1';
+        const host = new Element();
+        if (editor) {
+          const shell = new Element();
+          shell.className = 'editor-shell';
+          shell.append(host);
+        }
+        const id = `material-lawn-colour-only-${mode}-${tier}`;
+        const k = kit();
+        k.materials.lawn = {id};
+        k.manifest = {
+          ...(k.manifest || {}),
+          [id]: {
+            kind: 'material',
+            household: true,
+            revision: 1,
+            maps: {},
+            params: {grass: true, tint: '#58783b'},
+          },
+        };
+        const savedPlan = make({lawn: {tint: '#cc8822', tint_amount: .6}});
+        const v = await mountTwin(host, {plan: savedPlan, kit: k, tier, bake: false});
+        try {
+          const yard = v.scene.getObjectByName('yard');
+          const flatMats = [];
+          const seen = new Set();
+          yard.traverse(o => {
+            if (o.isMesh && o.material?.userData?.seasonLawn && !o.material?.userData?.grassUniforms && !seen.has(o.material)) {
+              seen.add(o.material);
+              flatMats.push(o.material);
+            }
+          });
+          assert.ok(flatMats.length >= 2, `${mode}/${tier}: expected outer and terrain flat lawn materials, got ${flatMats.length}`);
+          const bladeMat = tier === 'medium' ? yard.userData.grass?.tiles?.[0]?.material : null;
+          if (tier === 'medium') assert.ok(bladeMat, `${mode}/${tier}: medium tier has blade material`);
+
+          const wantInitial = new THREE.Color('#58783b').lerp(new THREE.Color('#cc8822'), .6).getHexString();
+          for (const tm of flatMats) {
+            assert.equal(tm.color.getHexString(), wantInitial,
+              `${mode}/${tier}: initial saved tint should apply on mount`);
+          }
+
+          // Real colour-only catalogue update: NO manual materialparamschange dispatch.
+          k.manifest[id] = {
+            ...k.manifest[id],
+            revision: 2,
+            maps: {},
+            params: {...k.manifest[id].params, tint: '#224411'},
+          };
+          await v.refreshMaterials([id]);
+          for (const tm of flatMats) {
+            assert.equal(tm.color.getHexString(), 'a3731c',
+              `${mode}/${tier}: colour-only refreshMaterials must keep tint (#a3731c), got #${tm.color.getHexString()}`);
+          }
+          if (bladeMat) {
+            assert.equal(bladeMat.userData.grassUniforms.grassTint.value.getHexString(), 'a3731c',
+              `${mode}/${tier}: blade tint must follow colour-only refreshMaterials`);
+          }
+
+          // Subsequent map attach (both direct event and real base_color map load) must not compound tint.
+          k.manifest[id] = {
+            ...k.manifest[id],
+            revision: 3,
+            maps: {base_color: `materials/${id}/maps/base.jpg`},
+            params: {...k.manifest[id].params, tint: '#224411'},
+          };
+          await v.refreshMaterials([id]);
+          for (const tm of flatMats) {
+            assert.ok(tm.map, `${mode}/${tier}: base_color map attached`);
+            assert.equal(tm.color.getHexString(), 'a3731c',
+              `${mode}/${tier}: map attach must not compound tint (#a3731c), got #${tm.color.getHexString()}`);
+          }
+          if (bladeMat) {
+            assert.equal(bladeMat.userData.grassUniforms.grassHasMap.value, 1);
+            assert.equal(bladeMat.userData.grassUniforms.grassTint.value.getHexString(), 'a3731c',
+              `${mode}/${tier}: blade tint must not compound on map attach`);
+          }
+
+          // Resetting lawn look restores the updated base (#224411), not the old base.
+          v.previewYardLook(make());
+          for (const tm of flatMats) {
+            assert.equal(tm.color.getHexString(), '224411',
+              `${mode}/${tier}: reset must restore new base (#224411), got #${tm.color.getHexString()}`);
+          }
+          if (bladeMat) {
+            assert.equal(bladeMat.userData.grassUniforms.grassTint.value.getHexString(), '224411',
+              `${mode}/${tier}: blade reset must restore new base (#224411)`);
+          }
+        } finally {
+          v.dispose();
+        }
+      }
+    }
+  } finally {
+    THREE.TextureLoader.prototype.load = origLoad;
+  }
+});
+
+finish();
+"""
+
+if __name__ == '__main__':
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=180)
+    print(output)
+    sys.exit(code or 0)

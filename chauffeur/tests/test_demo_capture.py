@@ -18,10 +18,37 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
          'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
-         'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus']
+         'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look']
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_yard_look_capture_uses_separate_worker(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-yard-look', 'twin-overview'], timeout=170)
+            self.assertEqual([call.args[1] for call in worker.call_args_list],
+                             [['twin-overview'], ['twin-yard-look']])
+
+    def test_yard_look_seed_uses_the_contract_and_keeps_other_site_data(self):
+        sys.path.insert(0, str(ROOT))
+        from tools.demo_seed import seed_yard_look
+        from services import twin_yard_look
+        before = {'site': {'lot': [[0, 0], [20, 0], [20, 20], [0, 20]]}}
+        store = types.ModuleType('services.twin_store')
+        store.update_model = Mock(side_effect=lambda apply, *args, **kwargs: apply(before))
+        services = types.ModuleType('services')
+        services.twin_store, services.twin_yard_look = store, twin_yard_look
+        with patch.dict(sys.modules, {'services': services, 'services.twin_store': store}):
+            seed_yard_look()
+        apply = store.update_model.call_args.args[0]
+        seeded = apply(before)
+        self.assertNotIn('look', before['site'])
+        self.assertEqual(seeded['site']['lot'], before['site']['lot'])
+        for part in ('lawn', 'water'):
+            values = seeded['site']['look'][part]
+            self.assertEqual(twin_yard_look.normalize(part, values), values)
+
     def test_pad_edge_capture_uses_separate_worker(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -145,7 +172,7 @@ for (const shot of input.shots) {
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
     kind:'porch_post', id:'post:front-porch:0'});
   nodes.clear();
-  globalThis.location = {pathname: shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus'].includes(shot)?'editor':'twin')
+  globalThis.location = {pathname: shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look'].includes(shot)?'editor':'twin')
      : shot==='library-models'?'/house/library':shot==='wall-board'?'/home':'/app'};
   for(const selector of ['.pwa-brief-greet','.pwa-brief-day [data-kind]',
      '#plan-head .pwa-plan-title','.pwa-tl .pwa-ev','[x-data="homeBoard()"]',
@@ -245,7 +272,18 @@ for (const shot of input.shots) {
     nodes.set('[data-board-sheet]', sheet);
     nodes.set('[data-board-find-more]', {...node, textContent:"Find more (over this month's research limit)"});
   }
+  if(shot==='twin-yard-look') {
+    nodes.set('#house-materials [data-yard-look="lawn"]',node);
+    nodes.set('#house-materials [data-yard-look="water"]',node);
+  }
   assert.equal(check({shot,final:true}).ready, true, shot);
+  if(shot==='twin-yard-look') {
+    nodes.delete('#house-materials [data-yard-look="water"]');
+    assert.equal(check({shot,final:true}).ready,false,'both look cards are required');
+    nodes.set('#house-materials [data-yard-look="water"]',{...node,getBoundingClientRect:()=>({top:850,bottom:950})});
+    assert.equal(check({shot,final:true}).ready,false,'both cards must fit the viewport');
+    nodes.set('#house-materials [data-yard-look="water"]',node);
+  }
   if(shot==='twin-pad-edge-focus') {
     window.__editor.ready=false;
     assert.equal(check({shot}).ready,false,'wait for editor initialization');

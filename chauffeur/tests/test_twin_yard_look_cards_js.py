@@ -1,0 +1,226 @@
+"""Exercise yard look cards, local ops and the mounted view in the editor DOM harness."""
+import json
+from pathlib import Path
+import sys
+from twin_editor_dom import PRELUDE, run_node
+
+ROOT = Path(__file__).resolve().parents[1]
+# Give the real view a yard material carrying the contract uniform, without shaders.
+PRELUDE = PRELUDE.replace("const group=new Group();group.name='test-yard';return {group};",
+    "const group=new Group();group.name='test-yard';group.add(globalThis.lookMesh());return {group};")
+DRIVER = PRELUDE + r"""
+const THREE=await import('three');
+globalThis.fetch=async()=>({ok:true,json:async()=>({revision:0,entries:{}}),text:async()=>JSON.stringify({materials:[],items:[]})});
+globalThis.lookMesh=()=>{const m=new THREE.MeshBasicMaterial();m.userData.grassUniforms={grassLook:{value:new THREE.Vector4()}};return new THREE.Mesh(new THREE.BoxGeometry(),m);};
+const {houseMaterialsShelf}=await import(file('static/twin/editor/house_materials.js'));
+const {LAWN_PRESETS}=await import(file('static/twin/yard_look.js'));
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const library={selected:()=>null,onSelect:()=>()=>{},reveal:async()=>{}};
+function make({locked=false,tier='high',budget=null}={}){
+ const plan={materials:{lawn:{color:'#123456'},water:{color:'#abcdef'}},buildings:[],site:{}},building={id:'house',materials:{}};
+ const host=new Element(),sent=[],previews=[],owned=[],errors=[];document.body.append(host);
+ houseMaterialsShelf(host,building,{getPlan:()=>plan,getKit:()=>({}),library,canEdit:()=>!locked,ownSlot:r=>owned.push(r),
+  op:async o=>{sent.push(o);Object.assign(plan,applyLocal(plan,o).plan);},report:e=>errors.push(e.message),
+  previewYardLook:p=>previews.push(p),getTier:()=>tier,grassDensityBudget:()=>budget,settingsRequest:async()=>({})});
+ return {host,sent,previews,plan,owned,errors};
+}
+const card=(m,part)=>m.host.querySelector(`[data-yard-look="${part}"]`);
+const control=(m,part,key)=>card(m,part).querySelector(`[name="${part}_${key}"]`);
+const button=(root,text)=>root.querySelectorAll('button').find(n=>textOf(n)===text);
+await test('cards follow the lawn grass choice and water slot in Yard',()=>{
+ const m=make(),lawn=card(m,'lawn'),water=card(m,'water'),siblings=lawn.parentElement.children;
+ assert.equal(textOf(lawn.querySelector('h5')),'Lawn look');assert.equal(textOf(water.querySelector('h5')),'Water look');
+ assert.equal(textOf(lawn.parentElement.querySelector('h4')),'Yard');
+ assert.equal(siblings[siblings.indexOf(lawn)-2].querySelector('select').name,'lawn_grass_type');
+ assert.equal(siblings[siblings.indexOf(water)-1].dataset.materialSlot,'Water');
+ assert.equal(control(m,'lawn','tint').value,'#123456');assert.match(textOf(lawn),/Not set/);
+ assert.equal(control(m,'water','color').value,'#abcdef');assert.match(textOf(water),/Not set/);
+});
+await test('unset colours follow the slots when the library catalogue arrives',async()=>{
+ const m=make();m.plan.materials.lawn={id:'demo-yard-lawn'};m.plan.materials.water={id:'demo-yard-water'};
+ m.owned.forEach(row=>row.refresh?.());
+ const fetchBefore=globalThis.fetch;
+ try{
+  globalThis.fetch=async url=>({ok:true,text:async()=>JSON.stringify(String(url).endsWith('/materials')
+   ?{materials:[{id:'demo-yard-lawn',color:'#345678'},{id:'demo-yard-water',color:'#56789a'}]}:{items:[]})});
+  const {readLibraryCatalog}=await import(file('static/twin/editor/material_catalog.js'));
+  await readLibraryCatalog();
+  assert.equal(control(m,'lawn','tint').value,'#345678');
+  assert.equal(control(m,'water','color').value,'#56789a');
+  assert.equal(m.sent.length,0);assert.match(textOf(card(m,'lawn')),/Not set/);
+ }finally{globalThis.fetch=fetchBefore;m.owned.forEach(row=>row.dispose());}
+});
+await test('drag previews an isolated plan and release sends exactly one op',async()=>{
+ const m=make(),slider=control(m,'lawn','cut');slider.value='.7';await fire(slider,'input');slider.value='.8';await fire(slider,'input');
+ assert.equal(m.previews.length,2);assert.equal(m.previews.at(-1).site.look.lawn.cut,.8);assert.equal(m.plan.site.look,undefined);assert.equal(m.sent.length,0);
+ m.owned.forEach(row=>row.refresh?.());assert.equal(slider.value,'0.8','poll refresh keeps the in-progress drag');
+ await fire(slider,'change');assert.deepEqual(m.sent,[{op:'set_yard_look',part:'lawn',values:{cut:.8}}]);assert.equal(m.errors.length,0);
+ const waves=control(m,'water','waves');waves.value='.75';await fire(waves,'input');assert.match(textOf(card(m,'water')),/75%/);await fire(waves,'change');
+ assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'water',values:{waves:.75}});
+});
+await test('cancel and refused saves restore the authored preview',async()=>{
+ const m=make(),c=control(m,'lawn','cut');c.value='.8';await fire(c,'input');await fire(c,'pointercancel');
+ assert.equal(c.value,'0.33');assert.equal(m.previews.at(-1).site.look,undefined);assert.equal(m.sent.length,0);
+ const host=new Element(),errors=[],previews=[];
+ houseMaterialsShelf(host,{id:'house'},{getPlan:()=>({buildings:[],site:{}}),library,canEdit:()=>true,
+  previewYardLook:p=>previews.push(p),op:async()=>{throw Error('Not saved');},report:e=>errors.push(e.message),settingsRequest:async()=>({})});
+ const cut=host.querySelector('[name="lawn_cut"]');cut.value='.9';await fire(cut,'input');await fire(cut,'change');
+ assert.equal(previews.at(-1).site.look,undefined);assert.equal(cut.value,'0.33');assert.deepEqual(errors,['Not saved']);
+});
+await test('seed and density only apply on release and type writes the full preset',async()=>{
+ const m=make();for(const [key,value] of [['seed','42'],['density','.5']]){const c=control(m,'lawn',key);c.value=value;await fire(c,'input');assert.equal(m.previews.length,0);await fire(c,'change');}
+ assert.equal(m.sent.length,2);await click(button(card(m,'lawn'),'Meadow'));
+ assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'lawn',values:{...LAWN_PRESETS.meadow,type:'meadow'}});
+ assert.equal(button(card(m,'lawn'),'Meadow').getAttribute('aria-pressed'),'true');
+ assert.equal(textOf(button(card(m,'lawn'),'Meadow').parentElement.parentElement.querySelector('output')),'Meadow');
+ assert.equal(button(card(m,'lawn'),'Lawn').getAttribute('aria-pressed'),'false');
+ await click(button(card(m,'lawn'),'New seed'));assert.equal(m.sent.at(-1).part,'lawn');assert.ok(Number.isInteger(m.sent.at(-1).values.seed));
+ await click(button(card(m,'lawn'),'Reset'));assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'lawn',replace:true,values:{}});
+});
+await test('low explains the tier and enables only tint and amount',()=>{
+ const m=make({tier:'low'}),c=card(m,'lawn');assert.equal(textOf(c.querySelector('p.editor-yard-look-note')),'Blades draw on Medium and above. Tint still applies.');
+ assert.equal(control(m,'lawn','variation').disabled,true);
+ assert.deepEqual(c.querySelectorAll('input').filter(n=>!n.disabled).map(n=>n.name).sort(),['lawn_tint','lawn_tint_amount']);
+ assert.ok(c.querySelectorAll('button').filter(n=>textOf(n)!=='Reset').every(n=>n.disabled));
+ assert.ok(!textOf(c).includes('Limited by'));assert.match(textOf(card(make({tier:'medium',budget:{limited:true,tier:'medium'}}),'lawn')),/Limited by the Medium quality budget/);
+});
+await test('tint amount previews and saves the picker colour when tint is unset',async()=>{
+ const m=make({tier:'low'}),amount=control(m,'lawn','tint_amount'),tint=control(m,'lawn','tint');
+ m.plan.materials.lawn.color='#345678';m.owned.forEach(row=>row.refresh?.());
+ assert.equal(tint.value,'#345678');amount.value='.6';await fire(amount,'input');
+ assert.deepEqual(m.previews.at(-1).site.look.lawn,{tint_amount:.6,tint:'#345678'});
+ assert.equal(m.plan.site.look,undefined);assert.equal(m.sent.length,0);
+ await fire(amount,'change');
+ assert.deepEqual(m.sent,[{op:'set_yard_look',part:'lawn',values:{tint_amount:.6,tint:'#345678'}}]);
+ assert.deepEqual(m.plan.site.look.lawn,{tint_amount:.6,tint:'#345678'});
+ // Once a tint is stored, changing its amount leaves that colour alone.
+ tint.value='#abcdef';amount.value='.8';await fire(amount,'change');
+ assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'lawn',values:{tint_amount:.8}});
+ assert.equal(m.plan.site.look.lawn.tint,'#345678');
+});
+await test('density budget note follows the slider and remains visible read-only',()=>{
+ const options={tier:'medium',budget:{limited:true,tier:'medium'}},m=make(options);
+ const density=control(m,'lawn','density'),row=density.parentElement,note=row.querySelector('.editor-yard-look-note');
+ assert.equal(row.children.indexOf(note),row.children.indexOf(density)+1,'budget note must follow the Density slider');
+ assert.equal(textOf(note),'Limited by the Medium quality budget');assert.equal(note.hidden,false);
+ const readOnly=card(make({...options,locked:true}),'lawn'),staticNote=readOnly.querySelector('small.editor-yard-look-note');
+ assert.equal(textOf(staticNote),'Limited by the Medium quality budget');assert.equal(staticNote.hidden,false);
+ assert.equal(readOnly.querySelectorAll('input,button').length,0);
+});
+await test('blank seed removes its draft without previewing or disrupting typing on refresh',async()=>{
+ const m=make();m.plan.site.look={lawn:{seed:42}};m.owned.forEach(row=>row.refresh?.());
+ const seed=control(m,'lawn','seed'),readout=seed.parentElement.querySelector('output');seed.focus();
+ try{
+  seed.value='17';await fire(seed,'input');assert.equal(textOf(readout),'17');
+  seed.value='';await fire(seed,'input');assert.equal(textOf(readout),'17','clearing leaves the readout alone');
+  m.owned.forEach(row=>row.refresh?.());
+  assert.equal(textOf(readout),'42','refresh uses the saved seed after the draft is deleted');
+  assert.equal(seed.value,'','refresh must preserve a focused blank seed');
+  await fire(seed,'change');assert.equal(seed.value,'');assert.equal(m.sent.length,0);assert.equal(m.previews.length,0);
+  seed.value='123';await fire(seed,'input');await fire(seed,'change');
+  assert.deepEqual(m.sent,[{op:'set_yard_look',part:'lawn',values:{seed:123}}]);
+ }finally{seed.blur();}
+});
+await test('look inputs have separate associated captions and no button inside a label',()=>{
+ const m=make();for(const part of ['lawn','water']){
+  const root=card(m,part);assert.equal(root.querySelectorAll('label button').length,0);
+  for(const label of root.querySelectorAll('label'))for(const input of label.querySelectorAll('input'))
+   assert.equal(label.getAttribute('for'),input.id,'a containing label may only wrap its associated input');
+  for(const input of root.querySelectorAll('input')){
+   const row=input.parentElement,caption=row.querySelector('label');
+   assert.equal(row.localName,'div');assert.ok(caption);assert.equal(caption.getAttribute('for'),input.id);
+   assert.equal(caption.parentElement,row);assert.equal(caption.querySelectorAll('input,button').length,0);
+  }
+  const seed=control(m,part,'seed');if(seed)assert.equal(button(root,'New seed').parentElement,seed.parentElement);
+ }
+});
+await test('read only uses the slots static presentation and disposal stops events',async()=>{
+ const m=make({locked:true});assert.equal(m.host.querySelectorAll('button,input').length,0);
+ const active=make(),slider=control(active,'lawn','cut');active.owned.forEach(r=>r.dispose());slider.value='.9';await fire(slider,'input');await fire(slider,'change');assert.equal(active.sent.length,0);assert.equal(active.previews.length,0);
+});
+await test('water colour gusts and direction use the same release-only save path',async()=>{
+ const m=make();
+ const colour=control(m,'water','color');colour.value='#237abc';await fire(colour,'input');
+ assert.equal(m.sent.length,0);assert.equal(m.previews.at(-1).site.look.water.color,'#237abc');
+ await fire(colour,'change');assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'water',values:{color:'#237abc'}});
+ const gusts=control(m,'water','gusts');gusts.checked=true;await fire(gusts,'change');
+ assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'water',values:{gusts:true}});
+ const direction=control(m,'water','flow_dir');direction.value='120';await fire(direction,'input');
+ assert.match(textOf(card(m,'water')),/120\u00b0/);await fire(direction,'change');
+ assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'water',values:{flow_dir:120}});
+ await click(button(card(m,'water'),'Reset'));assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'water',replace:true,values:{}});
+ assert.equal(m.plan.site.look,undefined);assert.equal(colour.value,'#abcdef');
+});
+await test('a change to read-only restores preview and disables existing controls',async()=>{
+ let editable=true;const plan={buildings:[],site:{}},host=new Element(),owned=[],sent=[],previews=[];
+ houseMaterialsShelf(host,{id:'house'},{getPlan:()=>plan,library,canEdit:()=>editable,ownSlot:r=>owned.push(r),
+  op:async o=>sent.push(o),previewYardLook:p=>previews.push(p),settingsRequest:async()=>({})});
+ const cut=host.querySelector('[name="lawn_cut"]');cut.value='.8';await fire(cut,'input');
+ editable=false;owned.forEach(r=>r.refresh?.());assert.equal(cut.disabled,true);
+ // Disabled native inputs do not send a later change event to cancel the drag.
+ assert.equal(previews.at(-1).site.look,undefined);assert.equal(cut.value,'0.33');
+ await fire(cut,'change');assert.equal(sent.length,0);
+});
+await test('building card refresh keeps the drag and follows saved look changes',async()=>{
+ const {createCards}=await import(file('static/twin/editor/cards.js'));
+ let plan=structuredClone(input.plan);const sent=[],previews=[];
+ const cards=createCards({getPlan:()=>plan,getKit:()=>({}),getLabel:()=> 'House',getSelection:()=>({}),
+  library,canEdit:()=>true,edit(){},ask(){},view:{tier:'high',previewYardLook:p=>previews.push(p),grassDensityBudget:()=>null},
+  op:async operation=>{sent.push(operation);plan=applyLocal(plan,operation).plan;}});
+ try{
+  cards.draw({pieceId:plan.buildings[0].id,buildingId:plan.buildings[0].id});
+  const cut=document.getElementById('piece-card').querySelector('[name="lawn_cut"]');assert.ok(cut);
+  cut.value='.8';await fire(cut,'input');cards.draw();
+  assert.equal(cut.value,'0.8');assert.equal(sent.length,0);assert.equal(previews.at(-1).site.look.lawn.cut,.8);
+  await fire(cut,'change');await cards.queue(async()=>{});cards.draw();
+  assert.equal(sent.length,1);assert.equal(cut.value,'0.8');
+  plan=structuredClone(plan);delete plan.site.look;cards.draw();assert.equal(cut.value,'0.33');
+ }finally{cards.dispose();}
+});
+await test('local merging clearing replacing and batches keep the source private',()=>{
+ const p={buildings:[],site:{look:{lawn:{cut:.5,scale:1},water:{waves:.7}}}},saved=structuredClone(p);
+ let r=applyLocal(p,{op:'set_yard_look',part:'lawn',values:{cut:null,density:100}}).plan;
+ assert.deepEqual(r.site.look,{lawn:{scale:1,density:1},water:{waves:.7}});assert.deepEqual(p,saved);
+ r=applyLocal(r,{op:'batch',ops:[{op:'set_yard_look',part:'lawn',replace:true,values:{}},{op:'set_yard_look',part:'water',values:{waves:null}}]}).plan;assert.equal(r.site.look,undefined);
+ for(const operation of [{op:'set_yard_look',part:'roof',values:{}},{op:'set_yard_look',part:'lawn',values:{unknown:null}},
+  {op:'set_yard_look',part:'lawn',values:{cut:'tall'}},{op:'set_yard_look',part:'lawn',values:null}])assert.equal(applyLocal(p,operation),null);
+ assert.equal(applyLocal(p,{op:'batch',ops:[{op:'set_yard_look',part:'lawn',values:{cut:.8}},
+  {op:'set_yard_look',part:'water',values:{unknown:1}}]}),null);assert.deepEqual(p,saved);
+});
+await test('local replace requires a boolean and refuses batches atomically',()=>{
+ const p={buildings:[],site:{look:{lawn:{cut:.5,seed:42}}}},saved=structuredClone(p);
+ for(const replace of ['false','true','',0,1,null,[],{},undefined]){
+  const operation={op:'set_yard_look',part:'lawn',replace,values:{}};
+  assert.equal(applyLocal(p,operation),null);
+  assert.equal(applyLocal(p,{op:'batch',ops:[{op:'set_yard_look',part:'water',values:{waves:.8}},operation]}),null);
+  assert.deepEqual(p,saved);
+ }
+ assert.deepEqual(applyLocal(p,{op:'set_yard_look',part:'lawn',replace:false,values:{scale:1.5}}).plan.site.look.lawn,{cut:.5,seed:42,scale:1.5});
+ assert.equal(applyLocal(p,{op:'set_yard_look',part:'lawn',replace:true,values:{}}).plan.site.look,undefined);
+ assert.deepEqual(p,saved);
+});
+await test('mounted view applies look after builds reuse and live preview without changing saved plan',async()=>{
+ const {mountTwin}=await import(file('static/twin/twin_view.js'));const host=new Element(),shell=new Element();shell.className='editor-shell';shell.append(host);
+ const p=structuredClone(input.plan);p.site.look={lawn:{cut:.66}};
+ const view=await mountTwin(host,{plan:p,kit:{materials:{}},tier:'low',bake:false});
+ try{
+  const vector=()=>view.scene.getObjectByName('test-yard').children[0].material.userData.grassUniforms.grassLook.value.toArray();
+  assert.equal(vector()[0],2);const preview=structuredClone(p);preview.site.look.lawn={cut:.99,scale:1.5};view.previewYardLook(preview);
+  assert.deepEqual(vector(),[3,1.5,1,1]);assert.equal(view.plan.site.look.lawn.cut,.66);
+  await view.rebuild(p,{preserveYard:true});assert.equal(vector()[0],2);assert.equal(view.grassDensityBudget(),null);
+  const settled=structuredClone(p);settled.site.look.lawn.cut=.99;await view.settle(settled);assert.equal(vector()[0],3);
+ }finally{view.dispose();}
+});
+await test('look never changes the bake geometry key',async()=>{
+ const {authoredGeometry}=await import(file('static/twin/bake/geometry_key.js'));
+ const p=structuredClone(input.plan),before=JSON.stringify(authoredGeometry(p));p.site.look={lawn:{seed:23,density:.4},water:{waves:.9}};
+ assert.equal(JSON.stringify(authoredGeometry(p)),before);
+});
+finish();
+"""
+
+if __name__ == '__main__':
+    plan = json.loads((ROOT / 'tests/fixtures/twin_poolhouse.plan.json').read_text(encoding='utf-8'))
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'plan': plan})
+    print(output)
+    sys.exit(code or 0)

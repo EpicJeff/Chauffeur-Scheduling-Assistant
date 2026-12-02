@@ -429,7 +429,7 @@ await test('built house and household: every lit kind, grass, baked lamps, water
   if(['pool','spa','sheet'].includes(row.label)){
    assert.ok(f.includes('weatherRipple(vWeatherWorld.xz)'),row.label+' rain ripples');
    assert.ok(!f.includes('diffuseColor.rgb *= weatherWetScale'),row.label+' no wet/snow/puddle changes');
-   if(row.label!=='sheet')assert.ok(f.includes('clock=waterTime'),row.label+' uses existing continuous water clock');
+   if(row.label!=='sheet')assert.ok(f.includes('clock=waterTime')||f.includes('clock=waterMotionTime.w'),row.label+' uses existing continuous water clock');
   }else if(row.label==='underwater'||row.label==='vapour'){
    assert.ok(!f.includes('normal +=')||!f.includes('weatherRipple(vWeatherWorld.xz)'),'submerged/vapour no rain surface');
   }else if(!m.isShaderMaterial){

@@ -1,8 +1,9 @@
-import { KINDS, PANEL_ROLES } from '../surface_kinds.js';
+import { BUILTIN_LOOKS, KINDS, PANEL_ROLES } from '../surface_kinds.js';
 import { materialSlot } from './material_slot.js';
 import { request } from './api.js';
 import { surfaceDescription } from './material_catalog.js';
 import { resolveSurfaceMaterial } from '../surface_material.js';
+import { yardLookCard } from './yard_look_cards.js';
 
 export const YARD_ROLES = [
   ['paving', 'Paving'], ['mulch', 'Mulch'], ['patio_concrete', 'Patio concrete'], ['fence', 'Fence'],
@@ -21,7 +22,7 @@ function grassChoice(host, { editable, ownSlot, report, settingsRequest }) {
   let disposed = false, ready = false, busy = false, saved = 'cool';
   const events = new AbortController();
   const controls = () => { select.disabled = disposed || !ready || busy || !editable(); };
-  ownSlot?.({ dispose() { disposed = true; events.abort(); controls(); } });
+  ownSlot?.({ refresh: controls, dispose() { disposed = true; events.abort(); controls(); } });
   controls();
   settingsRequest('weather-state', 'GET', undefined, 'twin').then(body => {
     if (disposed) return;
@@ -42,7 +43,8 @@ function grassChoice(host, { editable, ownSlot, report, settingsRequest }) {
 
 // A building's selection card uses the same sections and shared slot control
 // as foundationShelf; material editing remains on the Library page.
-export function houseMaterialsShelf(host, building, { getPlan, getKit = () => ({}), library, ownSlot, canEdit, op, report, settingsRequest = request }) {
+export function houseMaterialsShelf(host, building, { getPlan, getKit = () => ({}), library, ownSlot, canEdit, op, report, settingsRequest = request,
+  previewYardLook, getTier, grassDensityBudget }) {
   const section = document.createElement('section'), title = document.createElement('h4');
   title.textContent = 'House materials'; section.append(title); host.append(section);
   const editable = () => typeof canEdit === 'function' ? canEdit() : !!canEdit;
@@ -87,6 +89,11 @@ export function houseMaterialsShelf(host, building, { getPlan, getKit = () => ({
             target: site ? { site: true, role: kind } : { building: building.id, role: kind }, material: slot });
         } }));
       if (kind === 'lawn') grassChoice(group, { editable, ownSlot, report, settingsRequest });
+      if (kind === 'lawn' || kind === 'water') yardLookCard(group, kind, {
+        getPlan, canEdit: editable, ownSlot, op, report, previewYardLook, getTier, grassDensityBudget,
+        getSlotColor: () => surfaceDescription(getPlan(), {role:kind, defaultRef:{id:kind}}, getKit()).current?.color
+          || getKit().materials?.[kind]?.color || (kind === 'lawn' ? '#527a36' : BUILTIN_LOOKS.water.color),
+      });
     }
   }
 }

@@ -19,7 +19,7 @@ export function createSceneTools(options){
  const cards=createCards({...options,getLabel:()=> 'this piece',getSelection:()=>({}),ask(){},select});
  let selection=null;
  function select(value){selection=value;cards.draw(value);}
- return {select,selected:()=>selection,selection:()=>({}),refresh(){cards.draw(selection);},refreshCard(){cards.draw(selection);},
+ return {select,selected:()=>selection,selection:()=>({}),floor:()=>({building:options.getPlan().buildings[0]}),refresh(){cards.draw(selection);},refreshCard(){cards.draw(selection);},
   haLink:{state:()=>({available:false,devices:[]}),setPlacement(){}},
   clipboard:globalThis.historyTestClipboard,drawFloors(){},delegate(){},dragging:()=>false,refreshLink:async()=>{},handles:()=>[]};
 }
@@ -80,6 +80,9 @@ try {
  const piece=id=>plan.buildings[0].solar_zones.concat(plan.buildings[0].openings).find(p=>p.id===id);
  globalThis.fetch=window.fetch=async(url,init={})=>{
   const path=String(url).split('api/house/')[1];
+  if(path==='materials')return response(200,{materials:[]});
+  if(path==='editor/library')return response(200,{materials:[],items:[]});
+  if(path==='twin/weather-state')return response(200,{lawn:{grass_type:'cool'}});
   if(path==='editor/start-over'&&!config.case){plan={buildings:[],site:{}};rounds=[];record();return response(200,state());}
   if(path==='editor/sheets'){sheetReads++;if(failSheets)throw Error('Sheets temporarily unavailable');return response(200,{sources:[],page_roles:[],place:{buildings:[{id:'b'}]}});}
   if(path==='twin/kit/modern_farmhouse')return response(200,{});
@@ -96,6 +99,10 @@ try {
   else if(op.op==='update_solar_zone')Object.assign(piece(op.id),op);
   else if(op.op==='set_solar_source')plan.solar_source_roof=op.roof;
   else if(op.op==='resize_opening')piece(op.id).width=op.width;
+  else if(op.op==='set_yard_look'){
+   const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+   plan=applyLocal(plan,op).plan;
+  }
   else if(op.op==='accept')for(const id of op.pieces)piece(id).state='settled';
   else if(op.op==='set')piece(op.id||op.piece)[op.field]=op.value;
   else assert.fail('unexpected mutation '+JSON.stringify(op));
@@ -174,6 +181,26 @@ try {
  await press(document.getElementById('rail-redo'));await until(()=>reverts.length===2&&!document.getElementById('rail-undo').disabled);
  assert.equal(plan.solar_source_roof,'roof');assert.deepEqual(piece('z').rect,[28,28,36,34]);
  ok('queued edits keep distinct fresh-round undo and redo steps');
+ // The real materials dialog feeds the same op/history lane as piece edits.
+ const yardPreviews=[];editorView.previewYardLook=p=>yardPreviews.push(p);editorView.grassDensityBudget=()=>null;editorView.tier='high';
+ const yardWrites=writes.length,yardReverts=reverts.length;
+ await press(document.getElementById('menu-house-materials'));
+ const cut=document.getElementById('house-materials').querySelectorAll('input').find(n=>n.name==='lawn_cut');assert.ok(cut,JSON.stringify({content:document.getElementById('house-materials').textContent,alerts,domErrors}));
+ cut.value='.7';cut.dispatchEvent(new Event('input',{bubbles:true}));await wait(10);
+ assert.equal(yardPreviews.at(-1).site.look.lawn.cut,.7);assert.equal(writes.length,yardWrites);
+ cut.dispatchEvent(new Event('change',{bubbles:true}));
+ await until(()=>writes.length===yardWrites+1&&!document.getElementById('rail-undo').disabled);
+ assert.deepEqual(writes.at(-1).op,{op:'set_yard_look',part:'lawn',values:{cut:.7}});
+ await press(document.getElementById('rail-undo'));await until(()=>reverts.length===yardReverts+1&&!document.getElementById('rail-redo').disabled);
+ assert.equal(plan.site.look,undefined);assert.equal(cut.value,'0.33');
+ await press(document.getElementById('rail-redo'));await until(()=>reverts.length===yardReverts+2&&!document.getElementById('rail-undo').disabled);
+ assert.equal(plan.site.look.lawn.cut,.7);assert.equal(cut.value,'0.7');
+ cut.value='.9';cut.dispatchEvent(new Event('input',{bubbles:true}));await wait(10);
+ assert.equal(yardPreviews.at(-1).site.look.lawn.cut,.9);
+ await press(document.getElementById('editor-dialog-close'));
+ assert.equal(yardPreviews.at(-1).site.look.lawn.cut,.7,'closing the dialog restores the saved look');
+ assert.equal(writes.length,yardWrites+1,'closing a preview does not save a round');
+ ok('yard slider previews without a round and release creates one undoable redoable editor step');
 
  window.__editor.clickPiece('door','b');
  const responseGate=deferred();holdResponse=responseGate;

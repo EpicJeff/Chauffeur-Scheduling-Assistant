@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = COMMON + r"""
 const Y=await import(file('static/twin/twin_yard.js'));
 const B=await import(file('static/twin/yard_grass.js'));
+const L=await import(file('static/twin/yard_look.js'));
 const T=await import(file('static/twin/twin_tiers.js'));
 const {groundAt,inPolygon,edgeDistance}=await import(file('static/twin/twin_ground.js'));
 const {mountTwin}=await import(file('static/twin/twin_view.js'));
@@ -98,6 +99,43 @@ await test('paver_field_and_joint_roots_fit_joints_share_tiles_and_obey_budget',
      if(i<f.instances-f.jointInstances)continue;
      for(const q of layout.pavers)assert.ok(!inPolygon(q.polygon,v.x,-v.z),`joint blade at ${x},${y} enters paver`);
     }
+   }
+   // Also execute the compiled vertex shader look deformation (Tall preset + fuzz 1) on every joint clump.
+   const vs=compile(f.tiles[0].material).vertexShader;
+   const b0=vs.indexOf('float grassBladeIdx'),b1=vs.indexOf('transformed *= grassScale;');
+   assert.ok(b0>0&&b1>b0,'compiled grass vertex shader includes look deformation');
+   const body=vs.slice(b0,b1).replace(/^\s*\/\/.*$/gm,'').replace(/\bfloat\s+/g,'let ')
+    .split('\n').map(line=>{
+     const m=line.match(/^\s*transformed\.xz\s*\+=\s*vec2\(/);
+     if(!m)return line;
+     let i=m[0].length,d=1,comma=-1;
+     for(;i<line.length&&d>0;i++){if(line[i]==='(')d++;else if(line[i]===')')d--;else if(line[i]===','&&d===1&&comma<0)comma=i;}
+     const tail=line.slice(i).trim().replace(/;$/,'');
+     return `{const _a=(${line.slice(m[0].length,comma)}),_b=(${line.slice(comma+1,i-1)});transformed.x+=_a ${tail};transformed.z+=_b ${tail};}`;
+    }).join('\n')
+    .replace(/transformed\.xz\s*\*=\s*([^;]+);/g,'{const _k=($1);transformed.x*=_k;transformed.z*=_k;}');
+   const deform=new Function('transformed','grassShape','grassSeed','grassJoint','grassKeep','grassLook',
+    `const floor=Math.floor,sin=Math.sin,cos=Math.cos,max=Math.max,min=Math.min,mod=(a,b)=>a-b*Math.floor(a/b),fract=x=>x-Math.floor(x),mix=(a,b,t)=>a+(b-a)*t,inversesqrt=x=>1/Math.sqrt(x);${body}`);
+   const shapeAttr=g.attributes.grassShape,shape={x:0,y:0};
+   for(const lookSpec of [L.LAWN_PRESETS.tall,{cut:1,scale:2,fuzz:1,variation:1.8},{cut:1,scale:1,fuzz:0}]){
+    const lv=L.lawnLookVector(lookSpec),grassLook={x:lv[0],y:lv[1],z:lv[2],w:lv[3]};
+    let inside=0;
+    for(const tile of f.tiles){
+     const arr=tile.instanceMatrix.array;
+     for(let i=0;i<tile.instanceMatrix.count;i++){
+      const joint=1-tile.instanceColor.getZ(i);if(joint<.5)continue;
+      const seed=tile.instanceColor.getY(i);
+      m.fromArray(arr,i*16);
+      for(let j=0;j<g.attributes.position.count;j++){
+       v.fromBufferAttribute(g.attributes.position,j);
+       shape.x=shapeAttr.getX(j);shape.y=shapeAttr.getY(j);
+       deform(v,shape,seed,joint,B.GRASS_FAR_KEEP,grassLook);
+       v.applyMatrix4(m);if(v.y<=1/12)continue;
+       for(const q of layout.pavers)if(inPolygon(q.polygon,v.x,-v.z))inside++;
+      }
+     }
+    }
+    assert.equal(inside,0,`joint blades entered pavers under look ${JSON.stringify(lookSpec)}: ${inside} vertices`);
    }
   }
   release(f);
