@@ -824,6 +824,17 @@ def scenario_is_plan_question():
         "What will be covered in tomorrow's lesson?",
         'Which empire will be discussed next?',
         'What will be taught first in class?',
+        'What will be covered on the test?',
+        'What will be covered in Unit 3?',
+        'What will be covered in the upcoming lesson?',
+        'Which topics will be covered this week?',
+        'What will be covered next week?',
+        'What will be covered on Friday?',
+        'What will be discussed after the break?',
+        'What will be learned by the end of the unit?',
+        'What will be covered in tomorrow’s lesson?',
+        'What is the objective of this lesson?',
+        "What is today's lesson about?",
     ]
     for text in plan_examples:
         check(sa.is_plan_question(text), f'expected plan question: {text}')
@@ -845,6 +856,9 @@ def scenario_is_plan_question():
         'Which electrode will be covered first with copper during electrolysis?',
         'What is the purpose of this module in a Python program?',
         'What does this module export in Python?',
+        'What is the purpose of the unit test in software?',
+        'What fails in the unit test?',
+        'Which object in the unit cell sits at the corner?',
         '',
         '   ',
         None,
@@ -870,6 +884,9 @@ def scenario_sanitizers_drop_plan_items():
         dict(prompt='How many atoms are in the unit cell of a body-centered cubic crystal?', material_id=m['id'], answer=ANSWER),
         dict(prompt='What will be covered in our next lesson?', material_id=m['id'], answer=ANSWER),
         dict(prompt='What is the purpose of this module in a Python program?', material_id=m['id'], answer=ANSWER),
+        dict(prompt='What will be covered on the test?', material_id=m['id'], answer=ANSWER),
+        dict(prompt='What will be covered in Unit 3?', material_id=m['id'], answer=ANSWER),
+        dict(prompt='What is the purpose of the unit test in software?', material_id=m['id'], answer=ANSWER),
     ]}
     clean_q = sa.sanitize_test_output(raw_test, [m['id']])
     check([q['prompt'] for q in clean_q] == [
@@ -878,8 +895,9 @@ def scenario_sanitizers_drop_plan_items():
         'Which electrode will be covered with copper during electrolysis?',
         'How many atoms are in the unit cell of a body-centered cubic crystal?',
         'What is the purpose of this module in a Python program?',
+        'What is the purpose of the unit test in software?',
     ], 'sanitize_test_output drops plan questions and keeps subject ones')
-    check([q['id'] for q in clean_q] == ['q1', 'q2', 'q3', 'q4', 'q5'], 'kept questions renumbered contiguously')
+    check([q['id'] for q in clean_q] == ['q1', 'q2', 'q3', 'q4', 'q5', 'q6'], 'kept questions renumbered contiguously')
     # When plan filtering leaves fewer than 5 questions, build_practice_test waits and saves nothing.
     mixed = {'questions': [
         dict(prompt=f'What does Lesson {i} cover?', material_id=m['id'], answer=ANSWER) for i in range(1, 7)
@@ -952,9 +970,15 @@ def scenario_hide_plan_cards_and_daily_once():
     c_next = ss.add_card(u2['id'], None, "What will be covered in tomorrow's lesson?", ANSWER, TODAY)
     c_copper = ss.add_card(u2['id'], None, 'Which electrode will be covered first with copper during electrolysis?', ANSWER, TODAY)
     c_module = ss.add_card(u2['id'], None, 'What is the purpose of this module in a Python program?', ANSWER, TODAY)
+    c_quiz = ss.add_card(u2['id'], None, 'What will be covered on the test?', ANSWER, TODAY)
+    c_curly = ss.add_card(u2['id'], None, 'What will be covered in tomorrow’s lesson?', ANSWER, TODAY)
+    c_unit_test = ss.add_card(u2['id'], None, 'What is the purpose of the unit test in software?', ANSWER, TODAY)
     rev_plan = ss.put_review('student-a', c_plan1['id'], box=4, due_on='2026-12-08', last_status='right', today=TODAY)
     rev_good = ss.put_review('student-a', c_good['id'], box=3, due_on='2026-12-05', last_status='right', today=TODAY)
-    check(sa.hide_plan_cards() == 4, 'hides only non-hidden plan cards across all units')
+    check(sa.hide_plan_cards() == 6, 'hides only non-hidden plan cards across all units')
+    check(ss.get_card(c_quiz['id'])['hidden'] is True and ss.get_card(c_curly['id'])['hidden'] is True,
+          'on-the-test and curly-apostrophe lesson cards hidden')
+    check(ss.get_card(c_unit_test['id'])['hidden'] is False, 'unit test card left visible')
     check(ss.get_card(c_topic['id'])['hidden'] is True and ss.get_card(c_next['id'])['hidden'] is True,
           'unit topic and next-lesson cards hidden')
     check(ss.get_card(c_copper['id'])['hidden'] is False and ss.get_card(c_module['id'])['hidden'] is False,
