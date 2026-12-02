@@ -403,7 +403,10 @@ def _pool_call(workflow, user, foreground, now, settings):
     from services import model_pools
     _, api_key = model_pools.credentials('heavy', settings)
     if not api_key:
-        return {'error': 'No AI provider key.'}
+        state = _DAILY_PASS.get()
+        if state is not None:
+            state['no_key'] = True
+        return {'error': 'No AI provider key.', 'no_key': True}
     date = now.date().isoformat()
     if not foreground:
         with storage.db_lock:
@@ -430,7 +433,7 @@ def _pool_call(workflow, user, foreground, now, settings):
         if isinstance(retry_at, (int, float)) and not isinstance(retry_at, bool):
             retry_at = _now(retry_at).isoformat()
         elif isinstance(retry_at, str):
-            dt.datetime.fromisoformat(retry_at)
+            _now(retry_at)
         else:
             retry_at = None
     except (ValueError, TypeError, OverflowError, OSError):
@@ -514,6 +517,10 @@ def update_unit(unit_id, *, foreground=False, now=None, settings=None):
         changed_material_cards={mid: [c['front'] for c in cards if c['material_id'] == mid]
                                 for mid in sorted(changed)}, materials=sent), ensure_ascii=False)
     reply = _pool_call('study_unit', prompt, foreground, now, settings)
+    if reply.get('no_key'):
+        study_store.update_unit(unit_id, {'status_line': 'Needs an AI provider key in Settings'})
+        result['status'] = 'no key'
+        return result
     if reply.get('deferred') or 'error' in reply:
         result.update(status='waiting', retry_at=reply.get('retry_at'))
         _waiting([unit_id], result['retry_at'], now)
@@ -576,6 +583,10 @@ def build_practice_test(task_id, *, foreground=False, now=None, settings=None):
                     'Return {questions: [{prompt, answer, material_id}]}.',
         test=task['title'], materials=sent), ensure_ascii=False)
     reply = _pool_call('study_test', prompt, foreground, now, settings)
+    if reply.get('no_key'):
+        for unit_id in unit_ids:
+            study_store.update_unit(unit_id, {'status_line': 'Needs an AI provider key in Settings'})
+        return dict(status='no key', retry_at=None)
     retry_at = reply.get('retry_at')
     if reply.get('deferred') or 'error' in reply:
         _waiting(unit_ids, retry_at, now)
@@ -604,7 +615,7 @@ def run_daily(now=None, settings=None):
         cap = _daily_cap(settings)
         if cap == 0:
             return counts
-        state = {'deferred': False, 'retry_at': None}
+        state = {'deferred': False, 'retry_at': None, 'no_key': False}
         token = _DAILY_PASS.set(state)
         try:
             tests, pending, soonest = [], [], {}
@@ -627,7 +638,7 @@ def run_daily(now=None, settings=None):
             for task in sorted(tests, key=lambda t: t['due_date']):
                 if task['due_date'] > (now.date() + dt.timedelta(days=7)).isoformat():
                     continue
-                if _call_count(now) >= cap or state['deferred']:
+                if _call_count(now) >= cap or state['deferred'] or state['no_key']:
                     break
                 before_id = (study_store.latest_test(task['id']) or {}).get('id')
                 result = build_practice_test(task['id'], now=now, settings=settings)
@@ -636,7 +647,7 @@ def run_daily(now=None, settings=None):
                                            soonest.get(pair[0]['id'], ''),
                                            pair[1][0]['added_on'], pair[1][0]['position']))
             for unit, _ in pending:
-                if _call_count(now) >= cap or state['deferred']:
+                if _call_count(now) >= cap or state['deferred'] or state['no_key']:
                     break
                 result = update_unit(unit['id'], now=now, settings=settings)
                 counts['units'] += int(result['status'] == 'updated')

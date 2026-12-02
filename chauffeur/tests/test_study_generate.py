@@ -1,6 +1,7 @@
 """Study generation contracts: real isolated storage, mocked model pool only."""
 import ast
 import asyncio
+from contextlib import nullcontext
 import datetime as dt
 import json
 from pathlib import Path
@@ -405,7 +406,7 @@ def scenario_daily_retry_marker():
 
 
 def scenario_daily_final_deferrals():
-    for retry in (None, (NOW + dt.timedelta(days=1)).timestamp()):
+    for retry in (None, (NOW + dt.timedelta(days=1)).timestamp(), '0001-01-01T00:00:00'):
         reset()
         u = unit()
         material(u)
@@ -444,29 +445,67 @@ def scenario_household_priority():
 
 
 def scenario_provider_credentials():
-    for provider in ('openai', 'anthropic'):
+    for provider, key in (('openai', 'sk-test'), ('anthropic', 'sk-ant-test')):
         reset()
         u = unit()
         material(u)
-        settings = {'llm_provider': provider}
-        with mock.patch.object(model_pools, 'credentials', return_value=('test-model', 'fake-active-key')) as creds, \
-                mock.patch.object(model_pools, 'call_pool_json', return_value={}) as pool:
+        settings = {'llm_provider': provider, f'llm_{provider}_api_key': key}
+        with mock.patch.object(model_pools, 'call_pool_json', return_value={}) as pool:
             sa.update_unit(u['id'], now=NOW, settings=settings)
-            check(pool.call_args.args[1] == 'fake-active-key', 'active provider key passed')
-            creds.assert_called_once_with('heavy', settings)
+            pool.assert_called_once()
+            check(pool.call_args.args[1] == key, 'real active provider key passed')
 
 
 def scenario_missing_provider_key():
     reset()
     u = unit()
-    material(u)
+    material(u, content_id=123)
+    other = unit()
+    material(other, content_id=123)
+    t = task(u)
     for foreground in (False, True):
         with mock.patch.object(model_pools, 'credentials', return_value=('', '')), \
-                mock.patch.object(model_pools, 'call_pool_json') as pool:
-            check(sa._pool_call('study_unit', '{}', foreground, NOW, {}) == {
-                'error': 'No AI provider key.'}, 'missing key rejected')
+                mock.patch.object(model_pools, 'call_pool_json') as pool, \
+                mock.patch.object(sa, '_waiting', side_effect=AssertionError('missing key must not wait')):
+            row = sa.update_unit(u['id'], foreground=foreground, now=NOW, settings={})
+            check(row == dict(status='no key', retry_at=None, sections=0, cards=0), 'unit missing key result')
+            check(ss.get_unit(u['id'])['status_line'] == 'Needs an AI provider key in Settings',
+                  'unit missing key status')
+            check(sa.build_practice_test(t['id'], foreground=foreground, now=NOW, settings={}) ==
+                  dict(status='no key', retry_at=None), 'practice test missing key result')
+            check(all(ss.get_unit(uid)['status_line'] == 'Needs an AI provider key in Settings'
+                      for uid in (u['id'], other['id'])), 'all linked units show missing key')
             pool.assert_not_called()
             check(storage.get_app_state('study_calls') is None, 'missing key spends no cap')
+
+    # Exercise both the practice-test stop and the pending-unit stop.
+    for with_tests in (False, True):
+        reset()
+        units = [unit('student-a' if i < 5 else 'student-b') for i in range(10)]
+        for pending in units:
+            material(pending, content_id=123)
+        tasks = [task(units[0]), task(units[5]), task(units[5], days=10)] if with_tests else []
+        with mock.patch.object(storage, 'get_all_members', return_value=[dict(id='student-a'), dict(id='student-b')]), \
+                mock.patch.object(model_pools, 'credentials', return_value=('', '')) as creds, \
+                mock.patch.object(model_pools, 'call_pool_json') as pool, \
+                mock.patch.object(sa, '_waiting', side_effect=AssertionError('missing key must not wait')):
+            check(sa.run_daily(NOW, settings={'study_daily_calls': 6}) == dict(tests=0, units=0),
+                  'missing key builds nothing')
+            creds.assert_called_once_with('heavy', {'study_daily_calls': 6})
+            pool.assert_not_called()
+            check(storage.get_app_state('study_calls') is None, 'daily missing key spends no cap')
+            check(storage.get_app_state('study_daily_run') == TODAY.isoformat(), 'missing key stamps day')
+            affected = [u for u in units if ss.get_unit(u['id'])['status_line']]
+            check(len(affected) == (5 if with_tests else 1), 'daily stops after first missing key')
+            check(all(ss.get_unit(u['id'])['status_line'] == 'Needs an AI provider key in Settings'
+                      for u in affected), 'daily missing key status')
+            check(all(ss.get_test_units(t['id']) for t in tasks), 'all test links gathered before no-key stop')
+            with mock.patch.object(storage, 'get_app_state', wraps=storage.get_app_state) as read, \
+                    mock.patch.object(storage, 'get_settings', side_effect=AssertionError('settings read')), \
+                    mock.patch.object(storage, 'get_all_members', side_effect=AssertionError('member read')):
+                check(sa.run_daily(NOW + dt.timedelta(minutes=5)) == dict(tests=0, units=0), 'later tick idle')
+                read.assert_called_once_with('study_daily_run')
+            check(creds.call_count == 1, 'later tick does not resolve credentials again')
 
 
 def scenario_changed_material_prompt():
@@ -600,7 +639,8 @@ if __name__ == '__main__':
     failed = 0
     for fn in SCENARIOS:
         try:
-            with mock.patch.object(model_pools, 'credentials', return_value=('test-model', 'test-provider-key')):
+            with (nullcontext() if fn is scenario_provider_credentials else
+                  mock.patch.object(model_pools, 'credentials', return_value=('test-model', 'test-provider-key'))):
                 fn()
             print(f'PASS  {fn.__name__}')
         except Exception:
