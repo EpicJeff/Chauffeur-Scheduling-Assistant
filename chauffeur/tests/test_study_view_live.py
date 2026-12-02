@@ -1574,6 +1574,147 @@ def check_draw_race_guard(served):
         _assert_guards(page, errors, dialogs)
 
 
+def check_draw_deferred_recovery(served):
+    """Recovery GET landing while /draw is out must apply if /draw fails or returns waiting."""
+    from models.schemas import KidTask
+
+    u_def = ss.create_unit('kid', 'bio_101', 'Cellular Respiration')
+    m_def, _ = ss.upsert_canvas_material(
+        u_def['id'], 'kid', 'resp_1', type='Page', title='ATP Notes', position=1,
+        text='Cellular respiration breaks down glucose to release ATP energy.',
+        canvas_updated=None, readable=True, meta={})
+    def_task = KidTask(
+        id='bio_resp_deferred', member_id='kid', source='ics', title='Respiration Quiz',
+        due_date=_d(3), kind='test', course_key='bio_101', course_label='BIO.101').model_dump()
+    storage.add_kid_task(def_task)
+    ss.set_test_units('bio_resp_deferred', [u_def['id']], by_hand=True)
+    def_test = ss.save_test('bio_resp_deferred', [u_def['id']], [
+        {'id': 'q_resp', 'prompt': 'Explain how cells release energy from glucose.',
+         'answer': {'kind': 'explain', 'correct': 'Cellular respiration breaks down glucose to make ATP.',
+                    'key_points': ['glucose', 'ATP'], 'why': 'Cells use ATP for energy.'},
+         'material_id': m_def['id']},
+    ], 'resp-hash')
+
+    get_pat = '**/api/study/tests/bio_resp_deferred?*'
+    draw_pat = '**/api/study/tests/bio_resp_deferred/draw'
+    pend_pat = '**/api/study/pending/check'
+
+    orig_grade = study_check.grade
+    try:
+        study_check.grade = lambda q, a, g, **kw: {
+            'status': 'right', 'by': 'grader', 'note': 'Good.',
+            'missing': [], 'correct': a.get('correct', ''), 'why': a.get('why', ''),
+        }
+        with _browser_ctx(served) as page:
+            errors, dialogs = _open(served, page, 'kid')
+            study = page.locator('#pwa-study-body')
+
+            for mode in ('error', 'waiting'):
+                ss.save_pending('kid', 'question', 'Cellular respiration breaks down glucose to make ATP.',
+                                test_id=def_test['id'], question_id='q_resp')
+                att = study_aids.record_attempt('kid', def_test['id'], [{'question_id': 'q_resp', 'status': 'pending'}])
+                ss.attach_pending(att)
+
+                get_count = [0]
+                held_recovery = []
+                held_draw = []
+                pend_posts = []
+
+                def _route_get(route):
+                    get_count[0] += 1
+                    if get_count[0] == 1:
+                        route.continue_()
+                    else:
+                        held_recovery.append(route)
+
+                page.route(get_pat, _route_get)
+                page.route(draw_pat, lambda r: held_draw.append(r))
+                page.route(pend_pat, lambda r: (pend_posts.append(r.request.url), r.continue_()))
+                try:
+                    page.evaluate(
+                        f"pwaStudyOpenTest('kid', 'bio_resp_deferred', "
+                        f"{{title: 'Respiration Quiz', due_date: '{_d(3)}', class_key: 'bio_101'}})"
+                    )
+                    study.locator('[data-study-new-test]').wait_for()
+                    _wait_held(page, held_recovery, count=1)
+
+                    assert page.evaluate('pwaStudyTopFrame().pendingCount') == 1, f'[{mode}] Expected initial pendingCount 1'
+                    init_last = page.evaluate('pwaStudyTopFrame().lastAttempt') or ''
+                    assert 'not checked yet' in init_last, f'[{mode}] Expected unchecked initial lastAttempt, got {init_last!r}'
+
+                    study.locator('[data-study-new-test]').click()
+                    _wait_held(page, held_draw, count=1)
+                    assert study.locator('[data-study-new-test]').is_disabled(), f'[{mode}] New practice test must disable while drawing'
+                    assert study.locator('[data-study-start-test]').is_disabled(), f'[{mode}] Start must disable while drawing'
+
+                    with page.expect_response(
+                        lambda r: '/api/study/tests/bio_resp_deferred?' in r.url and r.request.method == 'GET'
+                    ) as rec_info:
+                        held_recovery.pop(0).continue_()
+                    rec_json = rec_info.value.json()
+                    assert rec_json.get('pending_count') == 0 and rec_json.get('last_attempt') == '1 of 1, today', rec_json
+                    page.wait_for_timeout(150)
+
+                    # Recovery must stay deferred while /draw is still in flight.
+                    assert study.locator('[data-study-new-test]').is_disabled(), f'[{mode}] Deferred recovery must not apply while drawing'
+                    assert page.evaluate('pwaStudyTopFrame().drawing') is True
+                    assert page.evaluate('pwaStudyTopFrame().pendingCount') == 1
+
+                    if mode == 'error':
+                        held_draw.pop(0).fulfill(status=500, json={'detail': 'Draw service unavailable'})
+                    else:
+                        held_draw.pop(0).fulfill(status=200, json={'status': 'waiting'})
+
+                    page.wait_for_function("(() => { const f = pwaStudyTopFrame(); return !!f && !f.drawing; })()")
+                    intro_text = study.inner_text()
+                    assert 'Last practice: 1 of 1, today' in intro_text, (
+                        f'[{mode}] Expected recovered Last practice line in {intro_text!r}'
+                    )
+                    assert 'not checked yet' not in intro_text, (
+                        f'[{mode}] Stale unchecked text remained in {intro_text!r}'
+                    )
+                    snap = page.evaluate("""(() => {
+                        const f = pwaStudyTopFrame();
+                        return {
+                            stage: f.stage,
+                            lastAttempt: f.lastAttempt,
+                            pendingCount: f.pendingCount,
+                            drawing: !!f.drawing,
+                            deferredRecovery: f.deferredRecovery || null,
+                        };
+                    })()""")
+                    assert snap['stage'] == 'intro', f'[{mode}] {snap!r}'
+                    assert snap['lastAttempt'] == '1 of 1, today', f'[{mode}] {snap!r}'
+                    assert snap['pendingCount'] == 0, f'[{mode}] {snap!r}'
+                    assert snap['drawing'] is False, f'[{mode}] {snap!r}'
+                    assert snap['deferredRecovery'] is None, f'[{mode}] {snap!r}'
+                    assert not study.locator('[data-study-new-test]').is_disabled(), (
+                        f'[{mode}] New practice test must re-enable after draw settles'
+                    )
+                    assert not study.locator('[data-study-start-test]').is_disabled(), (
+                        f'[{mode}] Start must re-enable after draw settles'
+                    )
+                    assert 'New practice test' in study.locator('[data-study-new-test]').inner_text()
+                    if mode == 'waiting':
+                        assert "Waiting for today's AI allowance." in study.locator('[data-study-build-msg]').inner_text()
+                    page.wait_for_timeout(150)
+                    assert len(pend_posts) == 1, f'[{mode}] Expected 1 pending/check POST, got {len(pend_posts)}'
+                finally:
+                    while held_recovery:
+                        held_recovery.pop(0).abort()
+                    while held_draw:
+                        held_draw.pop(0).abort()
+                    page.unroute(get_pat)
+                    page.unroute(draw_pat)
+                    page.unroute(pend_pat)
+                page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+                page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+            _assert_guards(page, errors, dialogs)
+    finally:
+        study_check.grade = orig_grade
+
+
 def run():
     ha_api.get_states = lambda *a, **kw: []
     ha_api.get_state = lambda *a, **kw: None
@@ -1623,6 +1764,8 @@ def run():
     print('PASS  full coverage & draws: coverage line, Covers expand/fold, small_pool, /draw + Take another')
     check_draw_race_guard(served)
     print('PASS  draw race guard: delayed /draw disables conflicting controls and never replaces an active run')
+    check_draw_deferred_recovery(served)
+    print('PASS  draw deferred recovery: pending-check refresh applies when /draw fails or waits')
 
 
 if __name__ == '__main__':

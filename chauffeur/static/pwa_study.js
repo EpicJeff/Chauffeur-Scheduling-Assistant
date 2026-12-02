@@ -1111,6 +1111,7 @@ function pwaStudyOpenTest(memberId, taskId, info) {
         drawing: false,
         drawSeq: 0,
         interactionSeq: 0,
+        deferredRecovery: null,
     });
 }
 
@@ -1136,6 +1137,20 @@ function studyDrawIsCurrent(state, tok, drawSeq) {
     return true;
 }
 
+function studyApplyDeferredRecovery(state) {
+    const deferred = state && state.deferredRecovery;
+    if (!deferred) return;
+    if (deferred.loadGen === (state.loadGen || 0) && state.stage === 'intro' && !state.runStarted) {
+        const fresh = deferred.fresh;
+        if (fresh && Array.isArray(fresh.questions)) {
+            const freshTestId = fresh.test_id || fresh.id || state.testId;
+            studyApplyTestPayload(state, fresh);
+            state.testId = freshTestId;
+        }
+        state.deferredRecovery = null;
+    }
+}
+
 async function studyDrawTest(memberId, state) {
     if (!state || state.drawing || studyTestRunActive(state)) return;
     const tok = studyCaptureToken(state);
@@ -1156,6 +1171,7 @@ async function studyDrawTest(memberId, state) {
         if (Array.isArray(res.questions)) {
             state.loadGen = (state.loadGen || 0) + 1;
             state.pendingCheck = null;
+            state.deferredRecovery = null;
             studyApplyTestPayload(state, res);
             state.lastAttempt = null;
             state.buildMsg = '';
@@ -1165,13 +1181,16 @@ async function studyDrawTest(memberId, state) {
             state.stage = 'intro';
             studyRenderTest(memberId, state);
         } else if (res.status === 'waiting') {
+            studyApplyDeferredRecovery(state);
             const when = res.retry_at ? ` Next try at ${studyLocalTime(res.retry_at)}.` : '';
             state.buildMsg = `${res.message || "Waiting for today's AI allowance."}${when}`;
             studyRenderTest(memberId, state);
         } else if (res.status === 'no key') {
+            studyApplyDeferredRecovery(state);
             state.buildMsg = 'Needs an AI provider key in Settings.';
             studyRenderTest(memberId, state);
         } else {
+            studyApplyDeferredRecovery(state);
             state.buildMsg = 'Add or cover some readable material in the linked unit first.';
             studyRenderTest(memberId, state);
         }
@@ -1180,6 +1199,7 @@ async function studyDrawTest(memberId, state) {
             state.drawing = false;
         }
         if (!studyDrawIsCurrent(state, tok, drawSeq)) return;
+        studyApplyDeferredRecovery(state);
         studyRenderTest(memberId, state);
         showGlobalAlert(studyErrorMessage(e, 'Could not build the practice test.'));
     }
@@ -1197,6 +1217,7 @@ async function studyRenderTest(memberId, state) {
         state.interactionSeq = (state.interactionSeq || 0) + 1;
         state.drawing = false;
         state.drawSeq = 0;
+        state.deferredRecovery = null;
         state.runStarted = false;
         state.runTestId = null;
         state.runCovers = null;
@@ -1421,9 +1442,12 @@ async function studyRenderTest(memberId, state) {
                     if (!fresh || !Array.isArray(fresh.questions)) return;
                     const freshTestId = fresh.test_id || fresh.id || state.testId;
                     if (state.stage === 'intro' && !state.runStarted && !state.drawing) {
+                        state.deferredRecovery = null;
                         studyApplyTestPayload(state, fresh);
                         state.testId = freshTestId;
                         studyRenderTest(memberId, state);
+                    } else if (state.stage === 'intro' && !state.runStarted && state.drawing) {
+                        state.deferredRecovery = {fresh, loadGen};
                     } else if (freshTestId === (state.runTestId || state.testId) && state.stage === 'run') {
                         state.lastAttempt = fresh.last_attempt || null;
                     }
