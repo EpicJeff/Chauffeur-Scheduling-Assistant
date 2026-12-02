@@ -155,13 +155,15 @@ def upsert_canvas_material(unit_id, member_id, canvas_item_id, *, type, title,
         return _insert(storage.study_materials_table, fields), True
 
 
-def add_scan_material(unit_id, member_id, title, text, today=None):
+def add_scan_material(unit_id, member_id, title, text, today=None, position=None):
     with storage.db_lock:
+        if position is None:
+            position = _next(storage.study_materials_table, 'position', Query().unit_id == unit_id)
         return _insert(storage.study_materials_table, {
             'id': uuid.uuid4().hex, 'unit_id': unit_id, 'member_id': member_id,
             'source': 'scan', 'canvas_item_id': None, 'canvas_updated': None,
             'type': 'scan', 'title': title,
-            'position': _next(storage.study_materials_table, 'position', Query().unit_id == unit_id),
+            'position': position,
             'text': text, 'text_hash': _hash(text), 'readable': True,
             'added_on': _date(today), 'hidden': False, 'digested_hash': None})
 
@@ -189,15 +191,20 @@ def update_material(material_id, fields):
                        fields, fields.keys())
 
 
-def move_material(material_id, unit_id):
+def move_material(material_id, unit_id, position=None):
     with storage.db_lock:
         current = get_material(material_id)
         if current is None:
             return None
         if current['unit_id'] == unit_id:
-            return current
+            if position is None:
+                return current
+            return _update(storage.study_materials_table, Query().id == material_id,
+                           {'position': position}, {'position'})
+        if position is None:
+            position = _next(storage.study_materials_table, 'position', Query().unit_id == unit_id)
         fields = {'unit_id': unit_id, 'digested_hash': None,
-                  'position': _next(storage.study_materials_table, 'position', Query().unit_id == unit_id)}
+                  'position': position}
         row = _update(storage.study_materials_table, Query().id == material_id, fields, fields.keys())
         cards = sorted(_rows(storage.study_cards_table, Query().material_id == material_id),
                        key=lambda card: card['seq'])

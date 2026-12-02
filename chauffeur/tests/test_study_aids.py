@@ -73,8 +73,9 @@ def scenario_taught_line_drip_and_hand():
     with mock.patch.object(sa, 'taught_line', side_effect=lambda uid: read(uid, NOW)):
         check(sa.set_hand_line(u['id'], 0)['effective'] == 1, 'auto overtakes hand')
         check(sa.set_hand_line(u['id'], 3)['effective'] == 3, 'hand ahead wins')
+        check(sa.set_hand_line(u['id'], 2.5)['effective'] == 2.5, 'fractional hand line')
         check(sa.set_hand_line(u['id'], None)['effective'] == 1, 'hand clears')
-    for invalid in (True, False, 1.5, '2', -1, -3):
+    for invalid in (True, False, '2', -1, -3, float('nan'), float('inf'), -float('inf'), [], {}):
         _raises(lambda: sa.set_hand_line(u['id'], invalid))
     check(ss.get_unit(u['id'])['hand_line'] is None, 'invalid hand writes nothing')
     check(sa.taught_line('missing', NOW) == dict(auto=None, hand=None, effective=None), 'missing unit')

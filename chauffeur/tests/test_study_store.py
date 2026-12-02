@@ -487,7 +487,27 @@ def scenario_defaults_and_write_fences():
             check([table.all() for table in _tables()] == snapshot, 'cancelled write changes nothing')
 
 
-SCENARIOS = [scenario_units, scenario_canvas_upsert_and_material_edits, scenario_scan_positions,
+def scenario_fractional_material_positions():
+    _reset()
+    u, target = _unit(), _unit()
+    _canvas(u)
+    a = ss.add_scan_material(u['id'], u['member_id'], 'Sheet', 'Text', TODAY, position=2.5)
+    check(a['position'] == 2.5, 'explicit fractional scan position')
+    check(_scan(u)['position'] == 5, 'default still appends after max')
+    _canvas(target)
+    card = _card(u, a)
+    moved = ss.move_material(a['id'], target['id'], position=1.5)
+    check(moved['position'] == 1.5 and moved['unit_id'] == target['id'], 'explicit move position')
+    check(ss.get_card(card['id'])['unit_id'] == target['id'], 'explicit position keeps card move')
+    same = ss.move_material(a['id'], target['id'], position=0)
+    check(same['position'] == 0, 'explicit same-unit position honored, including zero')
+    check(ss.move_material(a['id'], target['id']) == same, 'default same-unit move stays a no-op')
+    check(ss.move_material('missing', target['id'], position=2.5) is None, 'missing explicit move')
+    zero = ss.add_scan_material(u['id'], u['member_id'], 'Zero', 'Text', position=0)
+    check(zero['position'] == 0, 'explicit zero is retained')
+
+
+SCENARIOS = [scenario_fractional_material_positions, scenario_units, scenario_canvas_upsert_and_material_edits, scenario_scan_positions,
              scenario_move_material, scenario_delete_material, scenario_delete_unit_keeps_history,
              scenario_sections_and_cards, scenario_reviews, scenario_latest_test, scenario_attempts,
              scenario_test_units, scenario_delete_member, scenario_defaults_and_write_fences]

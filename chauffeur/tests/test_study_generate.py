@@ -467,10 +467,13 @@ def scenario_missing_provider_key():
         with mock.patch.object(model_pools, 'credentials', return_value=('', '')), \
                 mock.patch.object(model_pools, 'call_pool_json') as pool, \
                 mock.patch.object(sa, '_waiting', side_effect=AssertionError('missing key must not wait')):
+            ss.update_unit(u['id'], {'status_line': ''})
             row = sa.update_unit(u['id'], foreground=foreground, now=NOW, settings={})
             check(row == dict(status='no key', retry_at=None, sections=0, cards=0), 'unit missing key result')
             check(ss.get_unit(u['id'])['status_line'] == 'Needs an AI provider key in Settings',
                   'unit missing key status')
+            for affected in (u, other):
+                ss.update_unit(affected['id'], {'status_line': ''})
             check(sa.build_practice_test(t['id'], foreground=foreground, now=NOW, settings={}) ==
                   dict(status='no key', retry_at=None), 'practice test missing key result')
             check(all(ss.get_unit(uid)['status_line'] == 'Needs an AI provider key in Settings'

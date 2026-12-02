@@ -81,8 +81,10 @@ def is_taught(material, line):
 
 
 def set_hand_line(unit_id, position):
-    if position is not None and (type(position) is not int or position < 0):
-        raise ValueError('The taught position must be a nonnegative integer or None.')
+    import math
+    if position is not None and (type(position) not in (int, float) or position < 0
+                                 or (isinstance(position, float) and not math.isfinite(position))):
+        raise ValueError('The taught position must be a finite nonnegative number or None.')
     study_store.update_unit(unit_id, {'hand_line': position})
     return taught_line(unit_id)
 
