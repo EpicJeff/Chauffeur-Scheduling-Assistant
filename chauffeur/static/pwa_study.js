@@ -12,7 +12,9 @@
 // refreshTodaySurfaces). Every server string is escaped with mfEscape; every
 // fetch uses `${apiBase}api/study/...`; never uses browser dialogs.
 
-let pwaStudy = null; // {memberId, stack: [{type, ...}]}
+let pwaStudy = null; // {memberId, gen, stack: [{id, type, ...}]}
+let pwaStudyGen = 0;
+let pwaStudyFrameSeq = 0;
 
 const STUDY_FIELD = 'w-full bg-gray-950 border border-gray-700 rounded-xl p-3 text-gray-100 text-[16px] focus:outline-none focus:border-blue-500 disabled:opacity-60';
 const STUDY_BTN_PRIMARY = 'px-4 py-2.5 min-h-[44px] rounded-xl bg-indigo-600 text-white text-sm font-bold disabled:opacity-60';
@@ -90,6 +92,47 @@ function studyRevealHtml(res) {
         </div>`;
 }
 
+function pwaStudyNextGen() {
+    pwaStudyGen += 1;
+    if (pwaStudy) pwaStudy.gen = pwaStudyGen;
+    return pwaStudyGen;
+}
+
+function pwaStudyNewFrame(frame) {
+    return Object.assign({}, frame, {id: ++pwaStudyFrameSeq});
+}
+
+function pwaStudyTopFrame() {
+    if (!pwaStudy || !pwaStudy.stack.length) return null;
+    return pwaStudy.stack[pwaStudy.stack.length - 1];
+}
+
+function studyCaptureToken(frame) {
+    const f = frame || pwaStudyTopFrame();
+    return {
+        gen: pwaStudyGen,
+        frameId: f ? f.id : null,
+        memberId: pwaStudy ? pwaStudy.memberId : null,
+    };
+}
+
+function studyIsAlive(tok) {
+    if (!tok || !pwaStudy || !document.getElementById('pwa-study-overlay')) return false;
+    if (pwaStudyGen !== tok.gen) return false;
+    if (pwaStudy.memberId !== tok.memberId) return false;
+    const top = pwaStudyTopFrame();
+    return !!(top && top.id === tok.frameId);
+}
+
+function pwaStudyGetBody(ariaLabel) {
+    const overlay = document.getElementById('pwa-study-overlay');
+    if (!overlay) return null;
+    if (ariaLabel) {
+        overlay.querySelector('.pwa-sheet')?.setAttribute('aria-label', ariaLabel);
+    }
+    return document.getElementById('pwa-study-body');
+}
+
 function pwaStudyEnsureSheet(ariaLabel) {
     let overlay = document.getElementById('pwa-study-overlay');
     if (!overlay) {
@@ -112,6 +155,7 @@ function pwaStudyEnsureSheet(ariaLabel) {
 }
 
 function pwaStudyClose() {
+    pwaStudyGen += 1;
     document.getElementById('pwa-study-overlay')?.remove();
     pwaStudy = null;
     if (!document.getElementById('pwa-school-overlay') && typeof refreshTodaySurfaces === 'function') {
@@ -130,15 +174,31 @@ function pwaStudyHeaderHtml(title) {
 }
 
 function pwaStudyPush(memberId, frame) {
+    const next = pwaStudyNewFrame(frame);
+    const gen = pwaStudyGen + 1;
+    pwaStudyGen = gen;
     if (!pwaStudy || pwaStudy.memberId !== memberId) {
-        pwaStudy = {memberId, stack: [frame]};
+        pwaStudy = {memberId, gen, stack: [next]};
     } else {
-        const top = pwaStudy.stack[pwaStudy.stack.length - 1];
-        if (top && top.type === frame.type && top.key && top.key === frame.key) {
-            pwaStudy.stack[pwaStudy.stack.length - 1] = frame;
+        pwaStudy.gen = gen;
+        const top = pwaStudyTopFrame();
+        if (top && top.type === next.type && top.key && top.key === next.key) {
+            pwaStudy.stack[pwaStudy.stack.length - 1] = next;
         } else {
-            pwaStudy.stack.push(frame);
+            pwaStudy.stack.push(next);
         }
+    }
+    pwaStudyRenderTop();
+}
+
+function pwaStudyReplaceTop(memberId, frame) {
+    if (!pwaStudy || pwaStudy.memberId !== memberId || !document.getElementById('pwa-study-overlay')) return;
+    const next = pwaStudyNewFrame(frame);
+    pwaStudyNextGen();
+    if (pwaStudy.stack.length) {
+        pwaStudy.stack[pwaStudy.stack.length - 1] = next;
+    } else {
+        pwaStudy.stack = [next];
     }
     pwaStudyRenderTop();
 }
@@ -146,24 +206,53 @@ function pwaStudyPush(memberId, frame) {
 function pwaStudyBack() {
     if (!pwaStudy || pwaStudy.stack.length <= 1) return pwaStudyClose();
     pwaStudy.stack.pop();
+    pwaStudyNextGen();
     pwaStudyRenderTop();
 }
 
 function pwaStudyRenderTop() {
-    if (!pwaStudy || !pwaStudy.stack.length) return pwaStudyClose();
-    const frame = pwaStudy.stack[pwaStudy.stack.length - 1];
-    if (frame.type === 'units') return studyRenderUnits(pwaStudy.memberId, frame.classKey, frame.classDisplay);
-    if (frame.type === 'unit') return studyRenderUnit(pwaStudy.memberId, frame.unitId);
+    if (!pwaStudy || !pwaStudy.stack.length || !document.getElementById('pwa-study-overlay')) return pwaStudyClose();
+    const frame = pwaStudyTopFrame();
+    if (frame.type === 'units') return studyRenderUnits(pwaStudy.memberId, frame);
+    if (frame.type === 'unit') return studyRenderUnit(pwaStudy.memberId, frame);
+    if (frame.type === 'today') return studyRenderToday(pwaStudy.memberId, frame);
     if (frame.type === 'cards') return studyRenderCards(pwaStudy.memberId, frame);
     if (frame.type === 'test') return studyRenderTest(pwaStudy.memberId, frame);
     if (frame.type === 'worksheet') return studyRenderWorksheet(pwaStudy.memberId, frame);
+}
+
+function studyErrorDetail(data, fallback) {
+    if (data && typeof data.detail === 'string' && data.detail.trim()) return data.detail.trim();
+    if (data && Array.isArray(data.detail) && data.detail.length) {
+        const parts = data.detail.map(d => (d && typeof d.msg === 'string' ? d.msg : '')).filter(Boolean);
+        if (parts.length) return parts.join('; ');
+    }
+    if (data && typeof data.error === 'string' && data.error.trim()) return data.error.trim();
+    return fallback || 'Request failed';
+}
+
+function studyErrorMessage(err, fallback) {
+    const msg = err && typeof err.message === 'string' ? err.message.trim() : '';
+    return msg || fallback || 'Something went wrong.';
+}
+
+function studyRenderReadError(body, title, err, fallback, onRetry) {
+    const msg = studyErrorMessage(err, fallback);
+    body.innerHTML = `
+        ${pwaStudyHeaderHtml(title)}
+        <div class="rounded-xl bg-red-500/20 p-3 flex flex-col gap-3" data-study-error>
+            <div class="text-sm font-semibold text-red-300 leading-snug" data-study-error-detail>${mfEscape(msg)}</div>
+            <button type="button" data-study-retry class="${STUDY_BTN_SEC} w-full">Try again</button>
+        </div>`;
+    const btn = body.querySelector('[data-study-retry]');
+    if (btn && typeof onRetry === 'function') btn.onclick = onRetry;
 }
 
 async function studyFetchJson(path, opts) {
     const r = await fetch(`${apiBase}api/study/${path}`, opts);
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
-        const err = new Error(data.detail || data.error || 'Request failed');
+        const err = new Error(studyErrorDetail(data, 'Request failed'));
         err.status = r.status;
         err.data = data;
         throw err;
@@ -179,19 +268,25 @@ function pwaStudyOpenUnits(memberId, classKey, classDisplay) {
     pwaStudyPush(memberId, {type: 'units', key: `units:${classKey || ''}`, classKey: classKey || '', classDisplay: classDisplay || classKey || 'Units'});
 }
 
-async function studyRenderUnits(memberId, classKey, classDisplay) {
-    const body = pwaStudyEnsureSheet('Units');
+async function studyRenderUnits(memberId, frame) {
+    if (!pwaStudy || pwaStudy.memberId !== memberId || pwaStudyTopFrame() !== frame) return;
+    const body = pwaStudyGetBody('Units');
     if (!body) return;
-    body.innerHTML = `${pwaStudyHeaderHtml(classDisplay || 'Units')}<p class="text-xs text-gray-500 italic">Loading…</p>`;
+    const classKey = frame.classKey || '';
+    const classDisplay = frame.classDisplay || classKey || 'Units';
+    pwaStudyNextGen();
+    const tok = studyCaptureToken(frame);
+    body.innerHTML = `${pwaStudyHeaderHtml(classDisplay)}<p class="text-xs text-gray-500 italic">Loading…</p>`;
     let units = [];
     try {
         const qs = `member_id=${encodeURIComponent(memberId)}` + (classKey ? `&class_key=${encodeURIComponent(classKey)}` : '');
         units = await studyFetchJson(`units?${qs}`);
     } catch (e) {
-        body.innerHTML = `${pwaStudyHeaderHtml(classDisplay || 'Units')}<p class="text-xs text-gray-500 italic">Could not load units.</p>`;
+        if (!studyIsAlive(tok)) return;
+        studyRenderReadError(body, classDisplay, e, 'Could not load units.', () => studyRenderUnits(memberId, frame));
         return;
     }
-    if (!pwaStudy || pwaStudy.memberId !== memberId) return;
+    if (!studyIsAlive(tok)) return;
     const rows = units.map(u => {
         const testLine = u.test
             ? `<div class="text-xs font-semibold text-indigo-300">📝 ${mfEscape(u.test.title)}${u.test.due_date ? ' · ' + mfEscape(studyDateLabel(u.test.due_date)) : ''}</div>` : '';
@@ -212,7 +307,7 @@ async function studyRenderUnits(memberId, classKey, classDisplay) {
             </button>`;
     }).join('');
     body.innerHTML = `
-        ${pwaStudyHeaderHtml(classDisplay || 'Units')}
+        ${pwaStudyHeaderHtml(classDisplay)}
         <div class="flex justify-end mb-3">
             <button type="button" data-study-new-unit class="${STUDY_BTN_PRIMARY}">+ New unit</button>
         </div>
@@ -223,13 +318,15 @@ async function studyRenderUnits(memberId, classKey, classDisplay) {
         btn.onclick = () => pwaStudyOpenUnit(memberId, btn.dataset.studyUnitId);
     });
     const addBtn = body.querySelector('[data-study-new-unit]');
-    if (addBtn) addBtn.onclick = () => studyNewUnit(memberId, classKey, classDisplay);
+    if (addBtn) addBtn.onclick = () => studyNewUnit(memberId, frame);
 }
 
-async function studyNewUnit(memberId, classKey, classDisplay) {
+async function studyNewUnit(memberId, frame) {
+    const tok = studyCaptureToken(frame);
+    const classKey = frame.classKey || '';
     const raw = await promptInput('New unit', 'Give this unit a name (1 to 80 characters).',
         {placeholder: 'Unit 1: Cells', okText: 'Add', maxLength: 80});
-    if (raw === null) return;
+    if (!studyIsAlive(tok) || raw === null) return;
     const name = raw.trim();
     if (!name || name.length > 80) {
         return showGlobalAlert('A unit name must be 1 to 80 characters.');
@@ -240,9 +337,11 @@ async function studyNewUnit(memberId, classKey, classDisplay) {
             body: JSON.stringify({member_id: memberId, class_key: classKey, name})
         });
     } catch (e) {
-        return showGlobalAlert(e.message || 'Could not add the unit.');
+        if (!studyIsAlive(tok)) return;
+        return showGlobalAlert(studyErrorMessage(e, 'Could not add the unit.'));
     }
-    studyRenderUnits(memberId, classKey, classDisplay);
+    if (!studyIsAlive(tok)) return;
+    studyRenderUnits(memberId, frame);
 }
 
 // --- 2. Unit page ----------------------------------------------------------
@@ -253,18 +352,23 @@ function pwaStudyOpenUnit(memberId, unitId) {
     pwaStudyPush(memberId, {type: 'unit', key: `unit:${unitId}`, unitId});
 }
 
-async function studyRenderUnit(memberId, unitId, bannerText) {
-    const body = pwaStudyEnsureSheet('Unit');
+async function studyRenderUnit(memberId, frame, bannerText) {
+    if (!pwaStudy || pwaStudy.memberId !== memberId || pwaStudyTopFrame() !== frame) return;
+    const body = pwaStudyGetBody('Unit');
     if (!body) return;
+    const unitId = frame.unitId;
+    pwaStudyNextGen();
+    const tok = studyCaptureToken(frame);
     body.innerHTML = `${pwaStudyHeaderHtml('Unit')}<p class="text-xs text-gray-500 italic">Loading…</p>`;
     let data;
     try {
         data = await studyFetchJson(`units/${encodeURIComponent(unitId)}?member_id=${encodeURIComponent(memberId)}`);
     } catch (e) {
-        body.innerHTML = `${pwaStudyHeaderHtml('Unit')}<p class="text-xs text-gray-500 italic">Could not load this unit.</p>`;
+        if (!studyIsAlive(tok)) return;
+        studyRenderReadError(body, 'Unit', e, 'Could not load this unit.', () => studyRenderUnit(memberId, frame, bannerText));
         return;
     }
-    if (!pwaStudy || pwaStudy.memberId !== memberId) return;
+    if (!studyIsAlive(tok)) return;
     const unit = data.unit || {};
     const sections = data.sections || [];
     const cards = data.cards || [];
@@ -397,13 +501,18 @@ async function studyRenderUnit(memberId, unitId, bannerText) {
     const autoLineBtn = body.querySelector('[data-study-auto-line]');
     if (autoLineBtn) {
         autoLineBtn.onclick = async () => {
+            const actionTok = studyCaptureToken(frame);
             try {
                 await studyFetchJson(`units/${encodeURIComponent(unitId)}/line`, {
                     method: 'POST', headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({member_id: memberId, position: null})
                 });
-                studyRenderUnit(memberId, unitId);
-            } catch (e) { showGlobalAlert(e.message || 'Could not update the line.'); }
+                if (!studyIsAlive(actionTok)) return;
+                studyRenderUnit(memberId, frame);
+            } catch (e) {
+                if (!studyIsAlive(actionTok)) return;
+                showGlobalAlert(studyErrorMessage(e, 'Could not update the line.'));
+            }
         };
     }
     body.querySelectorAll('[data-study-material-id]').forEach(row => {
@@ -413,60 +522,84 @@ async function studyRenderUnit(memberId, unitId, bannerText) {
         const lineBtn = row.querySelector('[data-study-line-btn]');
         if (lineBtn) {
             lineBtn.onclick = async () => {
+                const actionTok = studyCaptureToken(frame);
                 try {
                     await studyFetchJson(`units/${encodeURIComponent(unitId)}/line`, {
                         method: 'POST', headers: {'Content-Type': 'application/json'},
                         body: JSON.stringify({member_id: memberId, position: mat.position})
                     });
-                    studyRenderUnit(memberId, unitId);
-                } catch (e) { showGlobalAlert(e.message || 'Could not move the line.'); }
+                    if (!studyIsAlive(actionTok)) return;
+                    studyRenderUnit(memberId, frame);
+                } catch (e) {
+                    if (!studyIsAlive(actionTok)) return;
+                    showGlobalAlert(studyErrorMessage(e, 'Could not move the line.'));
+                }
             };
         }
         const renameBtn = row.querySelector('[data-study-ws-rename]');
         if (renameBtn) {
             renameBtn.onclick = async () => {
+                const actionTok = studyCaptureToken(frame);
                 const next = await promptInput('Rename worksheet', '', {value: mat.title || '', okText: 'Save', maxLength: 120});
-                if (next === null || !next.trim()) return;
+                if (!studyIsAlive(actionTok) || next === null || !next.trim()) return;
                 try {
                     await studyFetchJson(`materials/${encodeURIComponent(matId)}`, {
                         method: 'PATCH', headers: {'Content-Type': 'application/json'},
                         body: JSON.stringify({member_id: memberId, title: next.trim()})
                     });
-                    studyRenderUnit(memberId, unitId);
-                } catch (e) { showGlobalAlert(e.message || 'Could not rename worksheet.'); }
+                    if (!studyIsAlive(actionTok)) return;
+                    studyRenderUnit(memberId, frame);
+                } catch (e) {
+                    if (!studyIsAlive(actionTok)) return;
+                    showGlobalAlert(studyErrorMessage(e, 'Could not rename worksheet.'));
+                }
             };
         }
         const moveBtn = row.querySelector('[data-study-ws-move]');
         if (moveBtn) {
             moveBtn.onclick = async () => {
+                const actionTok = studyCaptureToken(frame);
                 let classUnits = [];
                 try {
                     classUnits = await studyFetchJson(`units?member_id=${encodeURIComponent(memberId)}&class_key=${encodeURIComponent(unit.class_key || '')}`);
-                } catch (e) { return showGlobalAlert('Could not load units.'); }
+                } catch (e) {
+                    if (!studyIsAlive(actionTok)) return;
+                    return showGlobalAlert(studyErrorMessage(e, 'Could not load units.'));
+                }
+                if (!studyIsAlive(actionTok)) return;
                 const others = classUnits.filter(u => u.id !== unitId);
                 if (!others.length) return showGlobalAlert('No other units in this class.');
                 const destId = await promptChoice('Move worksheet to unit', mat.title || '',
                     others.map(u => ({label: u.name, value: u.id})));
-                if (!destId) return;
+                if (!studyIsAlive(actionTok) || !destId) return;
                 try {
                     await studyFetchJson(`materials/${encodeURIComponent(matId)}`, {
                         method: 'PATCH', headers: {'Content-Type': 'application/json'},
                         body: JSON.stringify({member_id: memberId, unit_id: destId})
                     });
-                    studyRenderUnit(memberId, unitId);
-                } catch (e) { showGlobalAlert(e.message || 'Could not move worksheet.'); }
+                    if (!studyIsAlive(actionTok)) return;
+                    studyRenderUnit(memberId, frame);
+                } catch (e) {
+                    if (!studyIsAlive(actionTok)) return;
+                    showGlobalAlert(studyErrorMessage(e, 'Could not move worksheet.'));
+                }
             };
         }
         const delBtn = row.querySelector('[data-study-ws-delete]');
         if (delBtn) {
             delBtn.onclick = async () => {
+                const actionTok = studyCaptureToken(frame);
                 const ok = await promptConfirm('Delete this worksheet?', mat.title || '', 'Delete', 'Keep');
-                if (!ok) return;
+                if (!studyIsAlive(actionTok) || !ok) return;
                 try {
                     await studyFetchJson(`materials/${encodeURIComponent(matId)}?member_id=${encodeURIComponent(memberId)}`,
                         {method: 'DELETE'});
-                    studyRenderUnit(memberId, unitId);
-                } catch (e) { showGlobalAlert(e.message || 'Could not delete worksheet.'); }
+                    if (!studyIsAlive(actionTok)) return;
+                    studyRenderUnit(memberId, frame);
+                } catch (e) {
+                    if (!studyIsAlive(actionTok)) return;
+                    showGlobalAlert(studyErrorMessage(e, 'Could not delete worksheet.'));
+                }
             };
         }
     });
@@ -477,6 +610,7 @@ async function studyRenderUnit(memberId, unitId, bannerText) {
     const updBtn = body.querySelector('[data-study-update-now]');
     if (updBtn) {
         updBtn.onclick = async () => {
+            const actionTok = studyCaptureToken(frame);
             updBtn.disabled = true;
             updBtn.textContent = 'Updating…';
             try {
@@ -484,13 +618,15 @@ async function studyRenderUnit(memberId, unitId, bannerText) {
                     method: 'POST', headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({member_id: memberId})
                 });
+                if (!studyIsAlive(actionTok)) return;
                 const when = res.retry_at ? ` · next try at ${studyLocalTime(res.retry_at)}` : '';
                 const msg = `Update: ${res.status || 'done'}${when}`;
-                studyRenderUnit(memberId, unitId, msg);
+                studyRenderUnit(memberId, frame, msg);
             } catch (e) {
+                if (!studyIsAlive(actionTok)) return;
                 updBtn.disabled = false;
                 updBtn.textContent = 'Update now';
-                showGlobalAlert(e.message || 'Could not update right now.');
+                showGlobalAlert(studyErrorMessage(e, 'Could not update right now.'));
             }
         };
     }
@@ -498,31 +634,53 @@ async function studyRenderUnit(memberId, unitId, bannerText) {
 
 // --- 3. Card runner (flashcards & today's cards) ---------------------------
 
-function pwaStudyRunCards(memberId, cards, title) {
-    pwaStudyEnsureSheet(title || 'Flashcards');
-    pwaStudyPush(memberId, {
+function studyCardsFrame(cards, title) {
+    return {
         type: 'cards', key: `cards:${title || 'deck'}`,
         title: title || 'Flashcards', cards: cards || [],
         index: 0, right: 0, wrong: 0, pending: 0,
-        checking: false, reveal: null,
-    });
+        busy: false, checking: false, reveal: null, draft: '',
+    };
 }
 
-async function pwaStudyOpenToday(memberId) {
+function pwaStudyRunCards(memberId, cards, title) {
     if (!memberId) return;
-    const body = pwaStudyEnsureSheet('Cards to review');
-    pwaStudy = {memberId, stack: []};
+    pwaStudyEnsureSheet(title || 'Flashcards');
+    pwaStudyPush(memberId, studyCardsFrame(cards, title));
+}
+
+function pwaStudyOpenToday(memberId) {
+    if (!memberId) return;
+    pwaStudyEnsureSheet('Cards to review');
+    const frame = pwaStudyNewFrame({type: 'today', key: 'today', title: 'Cards to review'});
+    const gen = pwaStudyGen + 1;
+    pwaStudyGen = gen;
+    pwaStudy = {memberId, gen, stack: [frame]};
+    pwaStudyRenderTop();
+}
+
+async function studyRenderToday(memberId, frame) {
+    if (!pwaStudy || pwaStudy.memberId !== memberId || pwaStudyTopFrame() !== frame) return;
+    const body = pwaStudyGetBody('Cards to review');
+    if (!body) return;
+    pwaStudyNextGen();
+    const tok = studyCaptureToken(frame);
     body.innerHTML = `${pwaStudyHeaderHtml('Cards to review')}<p class="text-xs text-gray-500 italic">Loading…</p>`;
+    let cards;
     try {
-        const cards = await studyFetchJson(`cards/today?member_id=${encodeURIComponent(memberId)}`);
-        pwaStudyRunCards(memberId, cards, 'Cards to review');
+        cards = await studyFetchJson(`cards/today?member_id=${encodeURIComponent(memberId)}`);
     } catch (e) {
-        body.innerHTML = `${pwaStudyHeaderHtml('Cards to review')}<p class="text-xs text-gray-500 italic">Could not load today\'s cards.</p>`;
+        if (!studyIsAlive(tok)) return;
+        studyRenderReadError(body, 'Cards to review', e, "Could not load today's cards.", () => studyRenderToday(memberId, frame));
+        return;
     }
+    if (!studyIsAlive(tok)) return;
+    pwaStudyReplaceTop(memberId, studyCardsFrame(cards, 'Cards to review'));
 }
 
 function studyRenderCards(memberId, state) {
-    const body = pwaStudyEnsureSheet(state.title || 'Flashcards');
+    if (!pwaStudy || pwaStudy.memberId !== memberId || pwaStudyTopFrame() !== state) return;
+    const body = pwaStudyGetBody(state.title || 'Flashcards');
     if (!body) return;
     const cards = state.cards || [];
     if (!cards.length) {
@@ -542,37 +700,39 @@ function studyRenderCards(memberId, state) {
             <button type="button" onclick="pwaStudyBack()" class="${STUDY_BTN_PRIMARY} w-full mt-3">Back</button>`;
         return;
     }
-    const card = cards[state.index];
-    const progressLabel = `${state.index + 1} of ${cards.length}`;
+    const cardIndex = state.index;
+    const card = cards[cardIndex];
+    const progressLabel = `${cardIndex + 1} of ${cards.length}`;
     const isChoice = card.answer_kind === 'choice' && Array.isArray(card.choices);
     const isExplain = card.answer_kind === 'explain';
+    const dis = state.busy ? 'disabled' : '';
 
     let answerUi = '';
     if (state.reveal) {
         answerUi = `
             ${studyRevealHtml(state.reveal)}
             <div class="flex flex-col gap-2 mt-1">
-                <button type="button" data-study-next class="${STUDY_BTN_PRIMARY} w-full">Next</button>
-                <button type="button" data-study-skip class="${STUDY_BTN_SEC} w-full">Skip this one</button>
+                <button type="button" data-study-next ${dis} class="${STUDY_BTN_PRIMARY} w-full">Next</button>
+                <button type="button" data-study-skip ${dis} class="${STUDY_BTN_SEC} w-full">Skip this one</button>
             </div>`;
-    } else if (state.checking) {
-        answerUi = `<div class="rounded-xl bg-gray-800 p-3 text-sm font-semibold text-gray-300" data-study-checking>Checking…</div>`;
     } else if (isChoice) {
         answerUi = `
+            ${state.checking ? '<div class="rounded-xl bg-gray-800 p-3 text-sm font-semibold text-gray-300" data-study-checking>Checking…</div>' : ''}
             <div class="flex flex-col gap-2">
                 ${card.choices.map((ch, i) => `
-                    <button type="button" data-study-choice="${i}"
-                        class="w-full text-left px-4 py-3 min-h-[44px] rounded-xl bg-gray-800 border border-gray-700 text-gray-100 text-[15px] font-bold">${mfEscape(ch)}</button>`).join('')}
+                    <button type="button" data-study-choice="${i}" ${dis}
+                        class="w-full text-left px-4 py-3 min-h-[44px] rounded-xl bg-gray-800 border border-gray-700 text-gray-100 text-[15px] font-bold disabled:opacity-60">${mfEscape(ch)}</button>`).join('')}
             </div>
-            <button type="button" data-study-skip class="${STUDY_BTN_SEC} w-full mt-1">Skip this one</button>`;
+            <button type="button" data-study-skip ${dis} class="${STUDY_BTN_SEC} w-full mt-1">Skip this one</button>`;
     } else {
         answerUi = `
+            ${state.checking ? '<div class="rounded-xl bg-gray-800 p-3 text-sm font-semibold text-gray-300" data-study-checking>Checking…</div>' : ''}
             <div class="flex flex-col gap-2">
                 ${isExplain
-                    ? `<textarea data-study-answer rows="3" placeholder="Type your answer…" class="${STUDY_FIELD} resize-none"></textarea>`
-                    : `<input type="text" data-study-answer placeholder="Type your answer…" class="${STUDY_FIELD}">`}
-                <button type="button" data-study-check class="${STUDY_BTN_PRIMARY} w-full">Check</button>
-                <button type="button" data-study-skip class="${STUDY_BTN_SEC} w-full">Skip this one</button>
+                    ? `<textarea data-study-answer rows="3" placeholder="Type your answer…" ${dis} class="${STUDY_FIELD} resize-none"></textarea>`
+                    : `<input type="text" data-study-answer placeholder="Type your answer…" ${dis} class="${STUDY_FIELD}">`}
+                <button type="button" data-study-check ${dis} class="${STUDY_BTN_PRIMARY} w-full">Check</button>
+                <button type="button" data-study-skip ${dis} class="${STUDY_BTN_SEC} w-full">Skip this one</button>
             </div>`;
     }
 
@@ -584,14 +744,25 @@ function studyRenderCards(memberId, state) {
             ${answerUi}
         </div>`;
 
+    const input = body.querySelector('[data-study-answer]');
+    if (input) {
+        input.value = state.draft || '';
+    }
+
     const submit = async given => {
+        if (state.busy || state.index !== cardIndex) return;
+        const tok = studyCaptureToken(state);
+        state.busy = true;
         state.checking = true;
+        if (input) state.draft = input.value;
         studyRenderCards(memberId, state);
         try {
             const res = await studyFetchJson(`cards/${encodeURIComponent(card.id)}/answer`, {
                 method: 'POST', headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({member_id: memberId, given})
             });
+            if (!studyIsAlive(tok) || state.index !== cardIndex) return;
+            state.busy = false;
             state.checking = false;
             state.reveal = res;
             if (res.status === 'right') state.right += 1;
@@ -599,9 +770,11 @@ function studyRenderCards(memberId, state) {
             else state.pending += 1;
             studyRenderCards(memberId, state);
         } catch (e) {
+            if (!studyIsAlive(tok) || state.index !== cardIndex) return;
+            state.busy = false;
             state.checking = false;
             studyRenderCards(memberId, state);
-            showGlobalAlert(e.message || 'Could not check that answer.');
+            showGlobalAlert(studyErrorMessage(e, 'Could not check that answer.'));
         }
     };
 
@@ -609,9 +782,9 @@ function studyRenderCards(memberId, state) {
         btn.onclick = () => submit(Number(btn.dataset.studyChoice));
     });
     const checkBtn = body.querySelector('[data-study-check]');
-    const input = body.querySelector('[data-study-answer]');
     if (checkBtn && input) {
         checkBtn.onclick = () => {
+            if (state.busy || state.index !== cardIndex) return;
             const val = input.value.trim();
             if (!val) return showGlobalAlert('Type an answer first.');
             submit(val);
@@ -619,31 +792,45 @@ function studyRenderCards(memberId, state) {
         if (!isExplain) {
             input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); checkBtn.click(); } };
         }
-        input.focus();
+        if (!state.busy) input.focus();
     }
     const nextBtn = body.querySelector('[data-study-next]');
     if (nextBtn) {
         nextBtn.onclick = () => {
-            state.index += 1;
+            if (state.busy || state.index !== cardIndex) return;
+            state.busy = true;
+            state.index = cardIndex + 1;
             state.reveal = null;
+            state.draft = '';
+            state.busy = false;
             studyRenderCards(memberId, state);
         };
     }
     const skipBtn = body.querySelector('[data-study-skip]');
     if (skipBtn) {
         skipBtn.onclick = async () => {
-            skipBtn.disabled = true;
+            if (state.busy || state.index !== cardIndex) return;
+            const tok = studyCaptureToken(state);
+            state.busy = true;
+            if (input) state.draft = input.value;
+            studyRenderCards(memberId, state);
             try {
                 await studyFetchJson(`cards/${encodeURIComponent(card.id)}/hide`, {
                     method: 'POST', headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({member_id: memberId, hidden: true})
                 });
-                state.index += 1;
+                if (!studyIsAlive(tok) || state.index !== cardIndex) return;
+                state.busy = false;
+                state.checking = false;
+                state.index = cardIndex + 1;
                 state.reveal = null;
+                state.draft = '';
                 studyRenderCards(memberId, state);
             } catch (e) {
-                skipBtn.disabled = false;
-                showGlobalAlert(e.message || 'Could not skip this card.');
+                if (!studyIsAlive(tok) || state.index !== cardIndex) return;
+                state.busy = false;
+                studyRenderCards(memberId, state);
+                showGlobalAlert(studyErrorMessage(e, 'Could not skip this card.'));
             }
         };
     }
@@ -662,34 +849,52 @@ function pwaStudyOpenTest(memberId, taskId, info) {
 }
 
 async function studyRenderTest(memberId, state) {
-    const body = pwaStudyEnsureSheet(state.info?.title || 'Practice test');
-    if (!body) return;
+    if (!pwaStudy || pwaStudy.memberId !== memberId || pwaStudyTopFrame() !== state) return;
     const title = state.info?.title || 'Practice test';
+    const body = pwaStudyGetBody(title);
+    if (!body) return;
 
     if (state.stage === 'load') {
+        pwaStudyNextGen();
+        const tok = studyCaptureToken(state);
         body.innerHTML = `${pwaStudyHeaderHtml(title)}<p class="text-xs text-gray-500 italic">Loading…</p>`;
         let data;
         try {
             data = await studyFetchJson(`tests/${encodeURIComponent(state.taskId)}?member_id=${encodeURIComponent(memberId)}`);
         } catch (e) {
-            body.innerHTML = `${pwaStudyHeaderHtml(title)}<p class="text-xs text-gray-500 italic">Could not load this practice test.</p>`;
+            if (!studyIsAlive(tok)) return;
+            studyRenderReadError(body, title, e, 'Could not load this practice test.', () => {
+                state.stage = 'load';
+                studyRenderTest(memberId, state);
+            });
             return;
         }
-        if (!pwaStudy || pwaStudy.memberId !== memberId) return;
+        if (!studyIsAlive(tok)) return;
 
         if (data.status === 'waiting') {
             state.stage = 'waiting';
             state.waitMsg = 'Your practice test is being made. Check back soon.';
         } else if (data.status === 'none') {
-            let allUnits = [];
+            const classKey = (state.info?.class_key || '').trim();
+            const qs = `member_id=${encodeURIComponent(memberId)}`
+                + (classKey ? `&class_key=${encodeURIComponent(classKey)}` : '');
+            let fetchedUnits;
             try {
-                allUnits = await studyFetchJson(`units?member_id=${encodeURIComponent(memberId)}`);
-            } catch (e) { allUnits = []; }
-            const linked = allUnits.some(u => u.test && u.test.task_id === state.taskId);
+                fetchedUnits = await studyFetchJson(`units?${qs}`);
+            } catch (e) {
+                if (!studyIsAlive(tok)) return;
+                studyRenderReadError(body, title, e, 'Could not load units for this test.', () => {
+                    state.stage = 'load';
+                    studyRenderTest(memberId, state);
+                });
+                return;
+            }
+            if (!studyIsAlive(tok)) return;
+            const scopedUnits = classKey ? fetchedUnits.filter(u => u.class_key === classKey) : fetchedUnits;
+            const linked = scopedUnits.some(u => u.test && u.test.task_id === state.taskId);
             if (!linked) {
-                const classKey = state.info?.class_key || '';
-                const classUnits = classKey ? allUnits.filter(u => u.class_key === classKey) : allUnits;
-                state.pickUnits = classUnits.length ? classUnits : allUnits;
+                state.pickClassKey = classKey;
+                state.pickUnits = scopedUnits;
                 state.stage = 'pick_units';
             } else {
                 state.stage = 'none';
@@ -711,6 +916,11 @@ async function studyRenderTest(memberId, state) {
 
     if (state.stage === 'pick_units') {
         const units = state.pickUnits || [];
+        const classKey = (state.pickClassKey || state.info?.class_key || '').trim();
+        const emptyHtml = classKey
+            ? `<p class="text-sm text-gray-400 italic">No units for this class yet.</p>
+               <button type="button" data-study-new-unit class="${STUDY_BTN_PRIMARY} w-full">New unit</button>`
+            : '<p class="text-sm text-gray-400 italic">No units yet. Add a unit from your class first.</p>';
         body.innerHTML = `
             ${pwaStudyHeaderHtml(title)}
             <div class="flex flex-col gap-3">
@@ -724,11 +934,12 @@ async function studyRenderTest(memberId, state) {
                             </label>`).join('')}
                     </div>
                     <button type="button" data-study-save-units class="${STUDY_BTN_GREEN} w-full">Save</button>`
-                    : '<p class="text-sm text-gray-400 italic">No units yet. Add a unit from your class first.</p>'}
+                    : emptyHtml}
             </div>`;
         const saveBtn = body.querySelector('[data-study-save-units]');
         if (saveBtn) {
             saveBtn.onclick = async () => {
+                const tok = studyCaptureToken(state);
                 const unitIds = Array.from(body.querySelectorAll('[data-study-pick-unit]:checked')).map(el => el.value);
                 if (!unitIds.length) return showGlobalAlert('Pick at least one unit.');
                 saveBtn.disabled = true;
@@ -737,11 +948,40 @@ async function studyRenderTest(memberId, state) {
                         method: 'POST', headers: {'Content-Type': 'application/json'},
                         body: JSON.stringify({member_id: memberId, unit_ids: unitIds})
                     });
+                    if (!studyIsAlive(tok)) return;
                     state.stage = 'load';
                     studyRenderTest(memberId, state);
                 } catch (e) {
+                    if (!studyIsAlive(tok)) return;
                     saveBtn.disabled = false;
-                    showGlobalAlert(e.message || 'Could not save units.');
+                    showGlobalAlert(studyErrorMessage(e, 'Could not save units.'));
+                }
+            };
+        }
+        const newUnitBtn = body.querySelector('[data-study-new-unit]');
+        if (newUnitBtn && classKey) {
+            newUnitBtn.onclick = async () => {
+                const tok = studyCaptureToken(state);
+                const raw = await promptInput('New unit', 'Give this unit a name (1 to 80 characters).',
+                    {placeholder: 'Unit 1: Cells', okText: 'Add', maxLength: 80});
+                if (!studyIsAlive(tok) || raw === null) return;
+                const name = raw.trim();
+                if (!name || name.length > 80) {
+                    return showGlobalAlert('A unit name must be 1 to 80 characters.');
+                }
+                newUnitBtn.disabled = true;
+                try {
+                    await studyFetchJson('units', {
+                        method: 'POST', headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({member_id: memberId, class_key: classKey, name})
+                    });
+                    if (!studyIsAlive(tok)) return;
+                    state.stage = 'load';
+                    studyRenderTest(memberId, state);
+                } catch (e) {
+                    if (!studyIsAlive(tok)) return;
+                    newUnitBtn.disabled = false;
+                    showGlobalAlert(studyErrorMessage(e, 'Could not add the unit.'));
                 }
             };
         }
@@ -759,6 +999,7 @@ async function studyRenderTest(memberId, state) {
         const makeBtn = body.querySelector('[data-study-make-test]');
         if (makeBtn) {
             makeBtn.onclick = async () => {
+                const tok = studyCaptureToken(state);
                 makeBtn.disabled = true;
                 makeBtn.textContent = 'Building your practice test…';
                 try {
@@ -766,6 +1007,7 @@ async function studyRenderTest(memberId, state) {
                         method: 'POST', headers: {'Content-Type': 'application/json'},
                         body: JSON.stringify({member_id: memberId})
                     });
+                    if (!studyIsAlive(tok)) return;
                     if (Array.isArray(res.questions)) {
                         state.testId = res.test_id || res.id;
                         state.questions = res.questions;
@@ -784,9 +1026,10 @@ async function studyRenderTest(memberId, state) {
                         studyRenderTest(memberId, state);
                     }
                 } catch (e) {
+                    if (!studyIsAlive(tok)) return;
                     makeBtn.disabled = false;
                     makeBtn.textContent = 'Make practice test';
-                    showGlobalAlert(e.message || 'Could not build the practice test.');
+                    showGlobalAlert(studyErrorMessage(e, 'Could not build the practice test.'));
                 }
             };
         }
@@ -814,7 +1057,9 @@ async function studyRenderTest(memberId, state) {
                 state.results = [];
                 state.missedItems = [];
                 state.reveal = null;
+                state.busy = false;
                 state.checking = false;
+                state.draft = '';
                 state.stage = 'run';
                 studyRenderTest(memberId, state);
             };
@@ -831,48 +1076,54 @@ async function studyRenderTest(memberId, state) {
                 state.stage = 'retry_done';
                 return studyRenderTest(memberId, state);
             }
+            pwaStudyNextGen();
+            const tok = studyCaptureToken(state);
             body.innerHTML = `${pwaStudyHeaderHtml(title)}<p class="text-xs text-gray-500 italic">Saving your practice…</p>`;
             try {
                 const attempt = await studyFetchJson(`tests/${encodeURIComponent(state.testId)}/finish`, {
                     method: 'POST', headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({member_id: memberId, results: state.results})
                 });
+                if (!studyIsAlive(tok)) return;
                 state.attempt = attempt;
                 state.lastAttempt = attempt.attempt_line || null;
                 state.stage = 'done';
                 return studyRenderTest(memberId, state);
             } catch (e) {
-                showGlobalAlert(e.message || 'Could not save this practice.');
+                if (!studyIsAlive(tok)) return;
+                showGlobalAlert(studyErrorMessage(e, 'Could not save this practice.'));
                 state.stage = 'intro';
                 return studyRenderTest(memberId, state);
             }
         }
-        const q = qs[state.index];
-        const progressLabel = `${state.index + 1} of ${qs.length}`;
+        const qIndex = state.index;
+        const q = qs[qIndex];
+        const progressLabel = `${qIndex + 1} of ${qs.length}`;
         const isChoice = q.answer_kind === 'choice' && Array.isArray(q.choices);
         const isExplain = q.answer_kind === 'explain';
+        const dis = state.busy ? 'disabled' : '';
 
         let answerUi = '';
         if (state.reveal) {
             answerUi = `
                 ${studyRevealHtml(state.reveal)}
-                <button type="button" data-study-next class="${STUDY_BTN_PRIMARY} w-full">Next</button>`;
-        } else if (state.checking) {
-            answerUi = `<div class="rounded-xl bg-gray-800 p-3 text-sm font-semibold text-gray-300" data-study-checking>Checking…</div>`;
+                <button type="button" data-study-next ${dis} class="${STUDY_BTN_PRIMARY} w-full">Next</button>`;
         } else if (isChoice) {
             answerUi = `
+                ${state.checking ? '<div class="rounded-xl bg-gray-800 p-3 text-sm font-semibold text-gray-300" data-study-checking>Checking…</div>' : ''}
                 <div class="flex flex-col gap-2">
                     ${q.choices.map((ch, i) => `
-                        <button type="button" data-study-choice="${i}"
-                            class="w-full text-left px-4 py-3 min-h-[44px] rounded-xl bg-gray-800 border border-gray-700 text-gray-100 text-[15px] font-bold">${mfEscape(ch)}</button>`).join('')}
+                        <button type="button" data-study-choice="${i}" ${dis}
+                            class="w-full text-left px-4 py-3 min-h-[44px] rounded-xl bg-gray-800 border border-gray-700 text-gray-100 text-[15px] font-bold disabled:opacity-60">${mfEscape(ch)}</button>`).join('')}
                 </div>`;
         } else {
             answerUi = `
+                ${state.checking ? '<div class="rounded-xl bg-gray-800 p-3 text-sm font-semibold text-gray-300" data-study-checking>Checking…</div>' : ''}
                 <div class="flex flex-col gap-2">
                     ${isExplain
-                        ? `<textarea data-study-answer rows="3" placeholder="Type your answer…" class="${STUDY_FIELD} resize-none"></textarea>`
-                        : `<input type="text" data-study-answer placeholder="Type your answer…" class="${STUDY_FIELD}">`}
-                    <button type="button" data-study-check class="${STUDY_BTN_PRIMARY} w-full">Check</button>
+                        ? `<textarea data-study-answer rows="3" placeholder="Type your answer…" ${dis} class="${STUDY_FIELD} resize-none"></textarea>`
+                        : `<input type="text" data-study-answer placeholder="Type your answer…" ${dis} class="${STUDY_FIELD}">`}
+                    <button type="button" data-study-check ${dis} class="${STUDY_BTN_PRIMARY} w-full">Check</button>
                 </div>`;
         }
 
@@ -884,14 +1135,25 @@ async function studyRenderTest(memberId, state) {
                 ${answerUi}
             </div>`;
 
+        const input = body.querySelector('[data-study-answer]');
+        if (input) {
+            input.value = state.draft || '';
+        }
+
         const submit = async given => {
+            if (state.busy || state.index !== qIndex) return;
+            const tok = studyCaptureToken(state);
+            state.busy = true;
             state.checking = true;
+            if (input) state.draft = input.value;
             studyRenderTest(memberId, state);
             try {
                 const res = await studyFetchJson(`tests/${encodeURIComponent(state.testId)}/answer`, {
                     method: 'POST', headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({member_id: memberId, question_id: q.id, given})
                 });
+                if (!studyIsAlive(tok) || state.index !== qIndex) return;
+                state.busy = false;
                 state.checking = false;
                 state.reveal = res;
                 state.results.push({question_id: q.id, status: res.status});
@@ -900,9 +1162,11 @@ async function studyRenderTest(memberId, state) {
                 }
                 studyRenderTest(memberId, state);
             } catch (e) {
+                if (!studyIsAlive(tok) || state.index !== qIndex) return;
+                state.busy = false;
                 state.checking = false;
                 studyRenderTest(memberId, state);
-                showGlobalAlert(e.message || 'Could not check that answer.');
+                showGlobalAlert(studyErrorMessage(e, 'Could not check that answer.'));
             }
         };
 
@@ -910,9 +1174,9 @@ async function studyRenderTest(memberId, state) {
             btn.onclick = () => submit(Number(btn.dataset.studyChoice));
         });
         const checkBtn = body.querySelector('[data-study-check]');
-        const input = body.querySelector('[data-study-answer]');
         if (checkBtn && input) {
             checkBtn.onclick = () => {
+                if (state.busy || state.index !== qIndex) return;
                 const val = input.value.trim();
                 if (!val) return showGlobalAlert('Type an answer first.');
                 submit(val);
@@ -920,13 +1184,17 @@ async function studyRenderTest(memberId, state) {
             if (!isExplain) {
                 input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); checkBtn.click(); } };
             }
-            input.focus();
+            if (!state.busy) input.focus();
         }
         const nextBtn = body.querySelector('[data-study-next]');
         if (nextBtn) {
             nextBtn.onclick = () => {
-                state.index += 1;
+                if (state.busy || state.index !== qIndex) return;
+                state.busy = true;
+                state.index = qIndex + 1;
                 state.reveal = null;
+                state.draft = '';
+                state.busy = false;
                 studyRenderTest(memberId, state);
             };
         }
@@ -963,7 +1231,9 @@ async function studyRenderTest(memberId, state) {
                 state.index = 0;
                 state.results = [];
                 state.reveal = null;
+                state.busy = false;
                 state.checking = false;
+                state.draft = '';
                 state.stage = 'run';
                 studyRenderTest(memberId, state);
             };
@@ -993,8 +1263,47 @@ function pwaStudyOpenWorksheet(memberId, classKey, preselectUnitId) {
     });
 }
 
+async function studyFinishWorksheetRead(memberId, state, readRes, tok) {
+    const body = pwaStudyGetBody('Add worksheet');
+    if (!body || !studyIsAlive(tok)) return;
+    let units;
+    try {
+        const qs = `member_id=${encodeURIComponent(memberId)}` + (state.classKey ? `&class_key=${encodeURIComponent(state.classKey)}` : '');
+        units = await studyFetchJson(`units?${qs}`);
+    } catch (e) {
+        if (!studyIsAlive(tok)) return;
+        state.reading = false;
+        studyRenderReadError(body, 'Add worksheet', e, 'Could not load units.', () => {
+            if (!pwaStudy || pwaStudy.memberId !== memberId || pwaStudyTopFrame() !== state) return;
+            pwaStudyNextGen();
+            const retryTok = studyCaptureToken(state);
+            body.innerHTML = `${pwaStudyHeaderHtml('Add worksheet')}<p class="text-xs text-gray-500 italic">Loading…</p>`;
+            studyFinishWorksheetRead(memberId, state, readRes, retryTok);
+        });
+        return;
+    }
+    if (!studyIsAlive(tok)) return;
+    let chosenUnitId = state.preselectUnitId || '';
+    if (!chosenUnitId) {
+        try {
+            const def = await studyFetchJson(`worksheet/default-unit?member_id=${encodeURIComponent(memberId)}&class_key=${encodeURIComponent(state.classKey || '')}`);
+            if (!studyIsAlive(tok)) return;
+            chosenUnitId = def.unit_id || '';
+        } catch (e) {
+            if (!studyIsAlive(tok)) return;
+        }
+    }
+    if (!chosenUnitId && units.length) chosenUnitId = units[0].id;
+    state.reading = false;
+    state.units = units;
+    state.draft = {title: readRes.title || '', text: readRes.text || '', unitId: chosenUnitId};
+    state.stage = 'review';
+    studyRenderWorksheet(memberId, state);
+}
+
 function studyRenderWorksheet(memberId, state) {
-    const body = pwaStudyEnsureSheet('Add worksheet');
+    if (!pwaStudy || pwaStudy.memberId !== memberId || pwaStudyTopFrame() !== state) return;
+    const body = pwaStudyGetBody('Add worksheet');
     if (!body) return;
 
     if (state.stage === 'pick') {
@@ -1019,6 +1328,7 @@ function studyRenderWorksheet(memberId, state) {
                     state.error = 'Up to 6 photos per worksheet.';
                     return studyRenderWorksheet(memberId, state);
                 }
+                const tok = studyCaptureToken(state);
                 state.error = '';
                 state.reading = true;
                 studyRenderWorksheet(memberId, state);
@@ -1027,33 +1337,19 @@ function studyRenderWorksheet(memberId, state) {
                     fd.append('member_id', memberId);
                     files.forEach(f => fd.append('photos', f));
                     const r = await fetch(`${apiBase}api/study/worksheet/read`, {method: 'POST', body: fd});
+                    if (!studyIsAlive(tok)) return;
                     const res = await r.json().catch(() => ({}));
+                    if (!studyIsAlive(tok)) return;
                     if (!r.ok || res.error) {
                         state.reading = false;
-                        state.error = res.error || res.detail || 'Could not read that worksheet.';
+                        state.error = studyErrorDetail(res, 'Could not read that worksheet.');
                         return studyRenderWorksheet(memberId, state);
                     }
-                    let units = [];
-                    try {
-                        const qs = `member_id=${encodeURIComponent(memberId)}` + (state.classKey ? `&class_key=${encodeURIComponent(state.classKey)}` : '');
-                        units = await studyFetchJson(`units?${qs}`);
-                    } catch (e) { units = []; }
-                    let chosenUnitId = state.preselectUnitId || '';
-                    if (!chosenUnitId) {
-                        try {
-                            const def = await studyFetchJson(`worksheet/default-unit?member_id=${encodeURIComponent(memberId)}&class_key=${encodeURIComponent(state.classKey || '')}`);
-                            chosenUnitId = def.unit_id || '';
-                        } catch (e) { /* keep empty */ }
-                    }
-                    if (!chosenUnitId && units.length) chosenUnitId = units[0].id;
-                    state.reading = false;
-                    state.units = units;
-                    state.draft = {title: res.title || '', text: res.text || '', unitId: chosenUnitId};
-                    state.stage = 'review';
-                    studyRenderWorksheet(memberId, state);
+                    await studyFinishWorksheetRead(memberId, state, res, tok);
                 } catch (e) {
+                    if (!studyIsAlive(tok)) return;
                     state.reading = false;
-                    state.error = 'Could not read that worksheet. Try again.';
+                    state.error = studyErrorMessage(e, 'Could not read that worksheet. Try again.');
                     studyRenderWorksheet(memberId, state);
                 }
             };
@@ -1096,6 +1392,7 @@ function studyRenderWorksheet(memberId, state) {
         body.querySelector('[data-study-ws-cancel]').onclick = () => pwaStudyBack();
         const saveBtn = body.querySelector('[data-study-ws-save]');
         saveBtn.onclick = async () => {
+            const tok = studyCaptureToken(state);
             const unitId = unitEl.value;
             const text = textEl.value.trim();
             const title = titleEl.value.trim();
@@ -1107,17 +1404,24 @@ function studyRenderWorksheet(memberId, state) {
                     method: 'POST', headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({member_id: memberId, unit_id: unitId, title, text})
                 });
+                if (!studyIsAlive(tok)) return;
                 if (pwaStudy && pwaStudy.stack.length > 1) {
                     pwaStudy.stack.pop();
-                    const top = pwaStudy.stack[pwaStudy.stack.length - 1];
-                    if (top && top.type === 'unit') top.unitId = unitId;
+                    const top = pwaStudyTopFrame();
+                    if (top && top.type === 'unit') {
+                        pwaStudy.stack[pwaStudy.stack.length - 1] = pwaStudyNewFrame({
+                            type: 'unit', key: `unit:${unitId}`, unitId,
+                        });
+                    }
+                    pwaStudyNextGen();
                     pwaStudyRenderTop();
                 } else {
-                    pwaStudyOpenUnit(memberId, unitId);
+                    pwaStudyReplaceTop(memberId, {type: 'unit', key: `unit:${unitId}`, unitId});
                 }
             } catch (e) {
+                if (!studyIsAlive(tok)) return;
                 saveBtn.disabled = false;
-                showGlobalAlert(e.message || 'Could not save the worksheet.');
+                showGlobalAlert(studyErrorMessage(e, 'Could not save the worksheet.'));
             }
         };
     }

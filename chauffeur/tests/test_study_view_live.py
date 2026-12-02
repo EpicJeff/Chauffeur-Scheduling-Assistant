@@ -136,7 +136,7 @@ def _login(page, key):
 def _install_guards(page):
     dialogs = []
     page.on('dialog', lambda d: (dialogs.append(d.message), d.dismiss()))
-    page.add_init_script("""() => {
+    page.add_init_script("""(() => {
         window.__rootApiCalls = [];
         const origFetch = window.fetch.bind(window);
         window.fetch = function(input, init) {
@@ -144,12 +144,13 @@ def _install_guards(page):
             if (url.startsWith('/api/')) window.__rootApiCalls.push(url);
             return origFetch(input, init);
         };
-    }""")
+    })();""")
     return dialogs
 
 
 def _assert_guards(page, errors, dialogs):
-    root_calls = page.evaluate('window.__rootApiCalls || []')
+    assert page.evaluate('Array.isArray(window.__rootApiCalls)'), 'Root /api/ guard did not run'
+    root_calls = page.evaluate('window.__rootApiCalls')
     assert not dialogs, f'Browser dialog fired: {dialogs}'
     assert not root_calls, f'Root-relative /api/ fetch detected: {root_calls}'
     assert not errors, f'Page errors: {errors}'
@@ -218,13 +219,34 @@ def _open(served, page, key):
         page.locator('#pin-modal-skip').click()
     page.wait_for_selector('#screen-schedule:not(.hidden)')
     page.wait_for_function('membersData.length > 0')
+    assert page.evaluate('Array.isArray(window.__rootApiCalls)'), 'window.__rootApiCalls missing after load'
     return errors, dialogs
+
+
+def _prove_root_api_guard(page):
+    page.route('**/api/__probe', lambda r: r.fulfill(status=204, body=''))
+    try:
+        page.evaluate("async () => { await fetch('/api/__probe').catch(() => {}); }")
+        recorded = page.evaluate('window.__rootApiCalls.slice()')
+        assert '/api/__probe' in recorded, f'Guard did not record /api/__probe: {recorded!r}'
+        page.evaluate('window.__rootApiCalls.length = 0')
+    finally:
+        page.unroute('**/api/__probe')
+
+
+def _wait_held(page, held, count=1, timeout_ms=3000):
+    for _ in range(max(1, timeout_ms // 50)):
+        if len(held) >= count:
+            return
+        page.wait_for_timeout(50)
+    assert len(held) >= count, f'Expected {count} held request(s), got {len(held)}'
 
 
 def check_kid_flow(served, output):
     """Scenarios 7, 1, 2, 3, 4, 5, and 8 for the child at 390x844."""
     with _browser_ctx(served) as page:
         errors, dialogs = _open(served, page, 'kid')
+        _prove_root_api_guard(page)
 
         # Scenario 7: My Day for child with due cards shows "Cards to review: N".
         page.evaluate("setView('myday')")
@@ -406,6 +428,173 @@ def check_parent_flow(served, output):
         _assert_guards(page, errors, dialogs)
 
 
+def check_review_fixes(served):
+    """Regression coverage for stale responses, Skip/Next race, test unit picker, and server errors."""
+    # Seed isolated data for race, picker, and error checks without perturbing earlier scenarios.
+    u3 = ss.create_unit('kid', 'bio_101', 'Genetics')
+    mg, _ = ss.upsert_canvas_material(
+        u3['id'], 'kid', 'gen_1', type='Page', title='Base Pairs', position=1,
+        text='Adenine pairs with thymine. DNA holds genetic code in the nucleus.',
+        canvas_updated=None, readable=True, meta={})
+    ss.add_card(u3['id'], mg['id'], 'Which base pairs with A?', {
+        'kind': 'choice', 'choices': ['C', 'T', 'G'],
+        'correct_index': 1, 'correct': 'T', 'why': 'A pairs with T in DNA.'})
+    ss.add_card(u3['id'], mg['id'], 'Which molecule carries genetic code?', {
+        'kind': 'choice', 'choices': ['Lipid', 'DNA', 'Starch'],
+        'correct_index': 1, 'correct': 'DNA', 'why': 'DNA stores heredity.'})
+    ss.add_card(u3['id'], mg['id'], 'Where are chromosomes located?', {
+        'kind': 'choice', 'choices': ['Nucleus', 'Membrane', 'Vacuole'],
+        'correct_index': 0, 'correct': 'Nucleus', 'why': 'Chromosomes live in the nucleus.'})
+
+    hist = storage.ensure_school_class('kid', 'hist_101', 'HIST.101')
+    storage.update_school_class(hist['id'], {'name': 'World History'})
+    from models.schemas import KidTask
+    hist_task = KidTask(
+        id='hist_quiz_unlinked', member_id='kid', source='ics', title='World History Quiz',
+        due_date=_d(4), kind='test', course_key='hist_101', course_label='HIST.101').model_dump()
+    storage.add_kid_task(hist_task)
+
+    with _browser_ctx(served) as page:
+        errors, dialogs = _open(served, page, 'kid')
+
+        # 1a. Stale answer response after Close: sheet must stay closed.
+        page.evaluate(f"pwaStudyOpenUnit('kid', '{u3['id']}')")
+        study = page.locator('#pwa-study-body')
+        study.locator('[data-study-practice-cards]').wait_for()
+        study.locator('[data-study-practice-cards]').click()
+        study.locator('text=Which base pairs with A?').wait_for()
+
+        held_ans = []
+        ans_pat = '**/api/study/cards/*/answer'
+        page.route(ans_pat, lambda r: held_ans.append(r))
+        try:
+            study.locator('[data-study-choice]', has_text='T').click()
+            _wait_held(page, held_ans)
+            page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+            page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+            held_ans.pop(0).continue_()
+        finally:
+            while held_ans:
+                held_ans.pop(0).continue_()
+            page.unroute(ans_pat)
+        page.wait_for_timeout(400)
+        assert not page.evaluate("!!document.getElementById('pwa-study-overlay')"), (
+            'Stale answer response re-opened the closed study sheet'
+        )
+
+        # 1b. Opening Unit A then Unit B quickly: Unit B must stay on screen.
+        held_a = []
+        unit_a_pat = f"**/api/study/units/{SEED['unit1_id']}?*"
+        page.route(unit_a_pat, lambda r: held_a.append(r))
+        try:
+            page.evaluate(f"pwaStudyOpenUnit('kid', '{SEED['unit1_id']}')")
+            _wait_held(page, held_a)
+            page.evaluate(f"pwaStudyOpenUnit('kid', '{SEED['unit2_id']}')")
+            study.locator('text=Lab Safety').wait_for()
+            held_a.pop(0).continue_()
+        finally:
+            while held_a:
+                held_a.pop(0).continue_()
+            page.unroute(unit_a_pat)
+        page.wait_for_timeout(400)
+        unit_b_text = study.inner_text()
+        assert 'Lab Safety' in unit_b_text and 'Cell Biology' not in unit_b_text, (
+            f'Stale Unit A overwrote Unit B: {unit_b_text!r}'
+        )
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+        # 2. Hide a card with hide request held, tap Next: Next is disabled, and after
+        #    release the card shown is the one right after the skipped card (card 2, not card 3).
+        page.evaluate(f"pwaStudyOpenUnit('kid', '{u3['id']}')")
+        study.locator('[data-study-practice-cards]').wait_for()
+        study.locator('[data-study-practice-cards]').click()
+        study.locator('text=Which base pairs with A?').wait_for()
+        study.locator('[data-study-choice]', has_text='T').click()
+        study.locator('[data-study-next]').wait_for()
+
+        held_hide = []
+        hide_pat = '**/api/study/cards/*/hide'
+        page.route(hide_pat, lambda r: held_hide.append(r))
+        try:
+            study.locator('[data-study-skip]').click()
+            _wait_held(page, held_hide)
+            assert study.locator('[data-study-next]').is_disabled(), 'Next must be disabled while Skip/hide is in flight'
+            assert study.locator('[data-study-skip]').is_disabled(), 'Skip must be disabled while Skip/hide is in flight'
+            # Even a forced tap on Next must not advance while hide is in flight.
+            study.locator('[data-study-next]').click(force=True)
+            held_hide.pop(0).continue_()
+        finally:
+            while held_hide:
+                held_hide.pop(0).continue_()
+            page.unroute(hide_pat)
+
+        study.locator('text=Which molecule carries genetic code?').wait_for()
+        after_skip_text = study.inner_text()
+        assert '2 of 3' in after_skip_text, f'Expected card 2 of 3 right after skipped card, got {after_skip_text!r}'
+        assert 'Where are chromosomes located?' not in after_skip_text, (
+            f'Skipped past card 2 to card 3: {after_skip_text!r}'
+        )
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+        # 3. Unlinked test in a class with no units while another class has units:
+        #    picker offers none and shows "No units for this class yet." + New unit button.
+        page.evaluate(
+            f"pwaStudyOpenTest('kid', 'hist_quiz_unlinked', "
+            f"{{title: 'World History Quiz', due_date: '{_d(4)}', class_key: 'hist_101'}})"
+        )
+        study.locator('text=Which unit is this test on?').wait_for()
+        picker_text = study.inner_text()
+        assert study.locator('[data-study-pick-unit]').count() == 0, (
+            f'Other classes units leaked into picker: {picker_text!r}'
+        )
+        assert 'Cell Biology' not in picker_text and 'Lab Safety' not in picker_text, picker_text
+        assert 'No units for this class yet.' in picker_text, picker_text
+        new_unit_btn = study.locator('[data-study-new-unit]')
+        assert new_unit_btn.is_visible() and 'New unit' in new_unit_btn.inner_text(), picker_text
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+        # 5a. Units GET returning 403 with a detail: detail (escaped) and Try again show (never empty list).
+        err_detail = 'Only parents or Toby can open <this> class.'
+        units_pat = '**/api/study/units?*'
+        page.route(units_pat, lambda r: r.fulfill(status=403, json={'detail': err_detail}))
+        try:
+            page.evaluate("pwaStudyOpenUnits('kid', 'bio_101', 'Biology')")
+            study.locator('[data-study-retry]').wait_for()
+            err_text = study.inner_text()
+            assert err_detail in err_text, f'Expected server detail in {err_text!r}'
+            assert 'Try again' in study.locator('[data-study-retry]').inner_text(), err_text
+            assert 'No units yet' not in err_text, err_text
+        finally:
+            page.unroute(units_pat)
+        # Clicking Try again recovers and loads the units.
+        study.locator('[data-study-retry]').click()
+        study.locator('text=Cell Biology').wait_for()
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+        # 5b. Failed units GET during unlinked test load shows detail + Try again and never enters picker.
+        picker_err = 'Units temporarily unavailable for this class.'
+        page.route(units_pat, lambda r: r.fulfill(status=403, json={'detail': picker_err}))
+        try:
+            page.evaluate(
+                f"pwaStudyOpenTest('kid', 'hist_quiz_unlinked', "
+                f"{{title: 'World History Quiz', due_date: '{_d(4)}', class_key: 'hist_101'}})"
+            )
+            study.locator('[data-study-retry]').wait_for()
+            err_text = study.inner_text()
+            assert picker_err in err_text, f'Expected server detail in {err_text!r}'
+            assert 'Which unit is this test on?' not in err_text, err_text
+        finally:
+            page.unroute(units_pat)
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+        _assert_guards(page, errors, dialogs)
+
+
 def run():
     ha_api.get_states = lambda *a, **kw: []
     ha_api.get_state = lambda *a, **kw: None
@@ -437,6 +626,8 @@ def run():
     print('PASS  kid: My Day, Units, unit page + line, flashcards + skip, practice test, add worksheet')
     check_parent_flow(served, output)
     print('PASS  parent: child unit page progress parity + adult skin + no dialogs/root /api/')
+    check_review_fixes(served)
+    print('PASS  review fixes: stale responses, skip/next lock, class-scoped picker, 403 detail + retry')
 
 
 if __name__ == '__main__':
