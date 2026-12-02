@@ -58,7 +58,7 @@ export function captureBakeMaterials(root) {
   });
 }
 export function bakeAuthoredMaterial(root, mesh) { return authoredByMesh.get(mesh); }
-export function registerBakeSource(root, make, {extras=true,children=root.children,receiverRoots=null,alphaRoots=null,modelRoot=null,modelReady=null,dispose=null}={}) {
+export function registerBakeSource(root, make, {extras=true,children=root.children,receiverRoots=null,alphaRoots=null,modelRoot=null,modelReady=null,dispose=null,retainMaterials=null}={}) {
   // Classify only captured model materials. Re-registering a provider after a
   // deform must never adopt selection, focus, faint or Unlit presentation.
   const alphaClasses = new WeakMap();
@@ -68,7 +68,7 @@ export function registerBakeSource(root, make, {extras=true,children=root.childr
     const mode = m.userData.alphaMode;
     alphaClasses.set(mesh, mode ? mode !== 'opaque' : !!(m.name === 'glass' || m.alphaTest > 0 || m.transparent && !m.userData.viewingOpaque));
   });
-  providers.set(root, {make,extras,receiverRoots,alphaRoots,modelRoot,modelReady,dispose,alphaClasses,children:new Set(children)});
+  providers.set(root, {make,extras,receiverRoots,alphaRoots,modelRoot,modelReady,dispose,retainMaterials,alphaClasses,children:new Set(children)});
 }
 // Editor presentation may partition a batch into several material groups.
 // Baking always sees the captured authored material and original group layout.
@@ -127,6 +127,7 @@ export function releaseBakeSource(root) {
   if(!saved) { providers.get(root)?.dispose?.(); return; }
   sources.delete(root);
   const retained=new Set();root.traverse(o=>{for(const m of o.material?[].concat(o.material):[])retained.add(m);});
+  for(const node of saved.signature)for(const m of providers.get(node)?.retainMaterials?.()||[])retained.add(m);
   const materials=new Set(),geometries=new Set();
   saved.source.traverse(o=>{
     if(o.geometry)geometries.add(o.geometry);

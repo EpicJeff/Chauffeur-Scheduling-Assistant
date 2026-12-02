@@ -1,3 +1,4 @@
+import { grassSpecies, coverageBlades, clumpTriangles } from './yard_grass_species.js';
 import { applyObject, objectShown, objectMaterialKey, sitePieces } from './objects.js';
 import * as THREE from 'three';
 import { reflectionMaterial } from './reflection_probes.js';
@@ -82,7 +83,7 @@ import { waterBodies, rippleSources, updateRipples, updateChop } from './effects
 import { surfaceMaterial, updateWaterLook } from './effects/water_surface.js';
 import { underwaterMaterial } from './effects/underwater.js';
 import { createWaterSimulation } from './effects/water_sim.js';
-import { buildGrass, grassCovers, grassLawn } from './yard_grass.js';
+import { buildGrassAsync, grassCovers, grassLawn } from './yard_grass.js';
 import { resolvedLook } from './yard_look.js';
 import { TIERS } from './twin_tiers.js';
 import { defaultStage } from './stage_settings.js';
@@ -311,7 +312,7 @@ const padStairLifts = (plan, pad) => (pad.edges || [])
 
 export const YARD_PARTS = ['terrain', 'plants', 'fences', 'hardscape', 'pool', 'fire_pits', 'retaining_walls', 'furniture', 'grass'];
 
-export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan) } = {}) {
+export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false } = {}) {
   const site = plan.site || {};
   // groundAt and slab subdivision read ordered pads, not their wall finishes.
   const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge)]);
@@ -320,12 +321,12 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
   const finishes = names => yardMaterialInputs({ ...plan, site: Object.fromEntries(names.map(n => [n, site[n]])) }, kit);
   const key = (...inputs) => JSON.stringify(inputs);
   const ripples = rippleSources(plan);
-  const buildings = (plan.buildings || []).map(b => [b.position, b.rotation, b.base, b.foundation?.mode, b.foundation?.offset_ft,
+  const buildings = bakeSource ? null : (plan.buildings || []).map(b => [b.position, b.rotation, b.base, b.foundation?.mode, b.foundation?.offset_ft,
     canonicalOutline(buildingFootprint(b)), b.levels?.[0]?.id, allPorches(b).map(p => [canonicalOutline(p.polygon), p.level, p.floor]),
     (b.rooms || []).filter(r => r.kind === 'porch').map(r => [r.level, r.state, canonicalOutline(r.polygon), r.floor_offset_ft])]);
-  const models = [...(site.furniture || []), ...(site.planting || []).filter(p => p.asset?.startsWith('import-'))]
+  const models = bakeSource ? null : [...(site.furniture || []), ...(site.planting || []).filter(p => p.asset?.startsWith('import-'))]
     .map(f => (f.asset || kit.furniture?.[f.kind] || '').replace(/^polyhaven:/, ''));
-  const modelFinishes = [...(site.furniture || []), ...(site.planting || []).filter(p => p.asset?.startsWith('import-'))]
+  const modelFinishes = bakeSource ? null : [...(site.furniture || []), ...(site.planting || []).filter(p => p.asset?.startsWith('import-'))]
     .flatMap(f => modelMaterialInputs((f.asset || kit.furniture?.[f.kind] || '').replace(/^polyhaven:/, ''), f.model_materials, kit));
   return {
     // terrain: tier, lot; ordered grade; sharp-edge wall/stair presence (suppresses
@@ -335,7 +336,7 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
       site.pool?.polygon, spaHoles, finishes(['lot'])),
     // plants: tier/viewing; ground grade; planting object fields (see
     // objectFields), including preset/height/seed and applyObject appearance.
-    plants: key(tier, viewing, grade, own[8]),
+    plants: bakeSource ? key(null) : key(tier, viewing, grade, own[8]),
     // fences: tier; ground grade; polyline/height/elevation/type and boards/posts/
     // rails slots; resolved fence role/slot refs, aliases and manifest revisions.
     fences: key(tier, grade, own[7], finishes(['fence'])),
@@ -363,17 +364,19 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // footprint (lowest level or room/wall fallback), first level id, allPorches
     // polygon/level/floor (including alias dedup), porch room level/state/polygon/
     // floor_offset_ft. These place models on porches, never shape lawn.
-    furniture: key(tier, viewing, grade, own[9], (site.planting || []).filter(p => p.asset?.startsWith('import-')).map(p => fields(p, objectFields)),
+    furniture: bakeSource ? key(null) : key(tier, viewing, grade, own[9], (site.planting || []).filter(p => p.asset?.startsWith('import-')).map(p => fields(p, objectFields)),
       buildings, models.map(id => [id, modelAssetKey(id, kit)]), ...(modelFinishes.length ? [modelFinishes] : [])),
     // Field positions depend only on lot/grade/cover geometry, lawn identity,
     // and the tile-shaping look fields (seed and density). Keep today's key
     // unchanged when no seed or density override is set.
     grass: (() => {
-      if (!TIERS[tier].lawnBlades) return key(null);
+      if (bakeSource || !TIERS[tier].lawnBlades) return key(null);
       const look = resolvedLook('lawn', site.look?.lawn);
+      const species = grassSpecies(look.type), blades = coverageBlades(species, look.scale);
+      const shapeLook = clumpTriangles(species, blades) !== 15 ? [[look.type, blades]] : [];
       const tileLook = look.seed !== 0 || look.density !== 1 ? [[look.seed, look.density]] : [];
       return key(tier, grade, site.lot, grassCovers(plan, canonicalOutline), finishes(['lot']),
-        TIERS[tier].edgeGrass ? (site.edges || []).map(e => e.polygon || e.points || e.polyline || []) : null, ...tileLook);
+        TIERS[tier].edgeGrass ? (site.edges || []).map(e => e.polygon || e.points || e.polyline || []) : null, ...tileLook, ...shapeLook);
     })(),
   };
 }
@@ -381,10 +384,13 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
 // The whole-yard fast path is precisely the union of the part keys.
 export const yardKey = (plan, kit, tier, options) => JSON.stringify(yardPartKeys(plan, kit, tier, options));
 
+const neutralHandoffs = new WeakMap();
+const yieldMacrotask = () => new Promise(resolve => setTimeout(resolve, 0));
+
 export async function buildYard(plan, kit, tier, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier } = {}) {
   const root = new THREE.Group(); root.name = 'yard';
   Object.defineProperty(root.userData, 'waterSurfaces', { value: [], writable: true });
-  const keys = yardPartKeys(plan, kit, tier, { viewing, stage }), reused = new Map();
+  const keys = yardPartKeys(plan, kit, tier, { viewing, stage, bakeSource }), reused = new Map();
   const plantPlacements = [];
   const site = plan.site || {}, mats = materials || new Map(previous?.userData.materials || []);
   const padParts = (site.terraces || []).some(p => p.edges?.some(e => e.stair || e.wall?.cap || e.wall?.rail));
@@ -884,7 +890,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           fringeCount = placements.length;
         }
       }
-      const field = buildGrass(plan, materialKit, tier, TIERS[tier].lawnBlades && site.lot?.length ? mat('lawn') : null, fringeCount);
+      if (fringeCount || previous) await yieldMacrotask();
+      const field = await buildGrassAsync(plan, materialKit, tier, TIERS[tier].lawnBlades && site.lot?.length ? mat('lawn') : null, fringeCount);
       if (!viewing && site.terraces?.length) for(const tile of field.tiles) tile.userData.instancePiece = index => {
         const matrix = tile.instanceMatrix.array, x = matrix[index * 16 + 12], y = -matrix[index * 16 + 14];
         const pad = padAt(x, y);
@@ -894,6 +901,22 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       field.instances += fringeCount; field.draws += fringeCount ? 1 : 0;
       Object.defineProperty(root.userData, 'grass', {value:field});
       stopGrass();
+      if (field.tiles.length) {
+        await yieldMacrotask();
+        let sliceStart = performance.now();
+        for (const tile of field.tiles) {
+          if (tile.count > 6000 && performance.now() - sliceStart >= 8) {
+            await yieldMacrotask();
+            sliceStart = performance.now();
+          }
+          writeWeatherOpen(tile, skyCover, FT);
+          if (performance.now() - sliceStart >= 18) {
+            await yieldMacrotask();
+            sliceStart = performance.now();
+          }
+        }
+        await yieldMacrotask();
+      }
     },
   };
   // The yard root stays flat (its children are the meshes and trees, as before); each child
@@ -1040,14 +1063,21 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   }
   // Keys are taken after the builds: furniture's key includes imported-model metadata
   // that its loads resolve. Reused parts keep the key they were built with.
-  const built = yardPartKeys(plan, kit, tier, { viewing, stage });
+  const built = !bakeSource && !reused.has('furniture') ? yardPartKeys(plan, kit, tier, { viewing, stage }) : keys;
   root.userData.yardPartKeys = Object.fromEntries(YARD_PARTS.map(name => [name, reused.has(name) ? previousKeys[name] : built[name]]));
   root.userData.padEdgeKeys = reused.has('retaining_walls') ? previous.userData.padEdgeKeys : padKeys;
   root.userData.yardReusedParts = [...reused.keys()].filter(name => YARD_PARTS.includes(name));
   root.userData.yardRebuiltParts = YARD_PARTS.filter(name => !reused.has(name));
+  const prevNeutral = !bakeSource && !modelSource ? (previous?.userData.bakeNeutral || null) : null;
+  let neutralGroup = null, neutralAdopted = false, neutralReleased = false;
   // Commit only after twin_view's revision check. Until then the live scene
   // owns reused groups and can survive a failed/superseded asynchronous rebuild.
   root.userData.adoptParts = () => {
+    if (neutralGroup && !neutralAdopted) {
+      neutralAdopted = true;
+      if (prevNeutral) neutralHandoffs.set(prevNeutral, neutralGroup);
+      neutralGroup.userData.adoptParts?.();
+    }
     for (const objects of reused.values()) for (const object of objects) root.add(object);
     for (const { object, index, position } of plantPlacements) {
       object.position.set(...position); object.userData.yardPlantIndex = index;
@@ -1083,22 +1113,47 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   for (const object of [root, ...[...reused.values()].flat()]) object.traverse(o => { if (o.isMesh) triangles += (o.geometry.index?.count || o.geometry.attributes.position.count) / 3 * (o.isInstancedMesh ? o.count : 1); });
   // EZ-Tree textures are shared by its module, unlike all other yard resources.
   root.userData.releasePlants = (keepMaterials = new Set()) => {
-    const textures = new Set(), kept = new Set([...keepMaterials].flatMap(m => Object.values(m).filter(v => v?.isTexture)));
-    for (const [key, material] of mats) if (!keepMaterials.has(material)) {
+    const textures = new Set(), disposed = new Set(), kept = new Set([...keepMaterials].flatMap(m => Object.values(m).filter(v => v?.isTexture)));
+    for (const [key, material] of mats) if (!keepMaterials.has(material) && !disposed.has(material)) {
+      disposed.add(material);
       material.dispose();
       // EZ-Tree's module retains its bark/leaf textures, even after this view.
       if (!key.startsWith('tree:') && !key.startsWith('model:plant:')) for (const value of Object.values(material)) if (value?.isTexture && !kept.has(value)) textures.add(value);
     }
     textures.forEach(t => t.dispose());
+    if (neutralGroup && !neutralReleased) {
+      neutralReleased = true;
+      const keepNeutral = new Set(keepMaterials);
+      const retainLiveNeutral = source => {
+        const seen = new Set();
+        while (source && neutralHandoffs.has(source) && !seen.has(source)) {
+          seen.add(source);
+          source = neutralHandoffs.get(source);
+        }
+        if (!source || seen.has(source) || source.userData.disposed) return;
+        for (const m of source.userData.materials?.values() || []) keepNeutral.add(m);
+        source.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) keepNeutral.add(m); });
+      };
+      retainLiveNeutral(neutralHandoffs.get(neutralGroup));
+      // A cancelled sibling still shares materials with the predecessor's live
+      // successor, even after that predecessor has been released.
+      if (!neutralAdopted) retainLiveNeutral(prevNeutral);
+      neutralGroup.userData.releasePlants?.(keepNeutral);
+      const handledMaterials = new Set([...keepNeutral, ...(neutralGroup.userData.materials?.values() || [])]);
+      disposeObject(neutralGroup, { keepMaterials: handledMaterials });
+    }
   };
   // Snapshot after loads have resolved imported model metadata. Never compare
   // against a mutable old plan/kit; editor operations can update them in place.
-  root.userData.yardKey = yardKey(plan, kit, tier, { viewing, stage });
+  root.userData.yardKey = JSON.stringify(built);
   root.userData.yardMaterialKey = yardMaterialKey(plan, kit, tier);
+  root.userData.yardEdgeKey = JSON.stringify(TIERS[tier].edgeGrass ? (site.edges || []).map(e => e.polygon || e.points || e.polyline || []) : null);
   writeWeatherOpen(root, skyCover, FT);
   if (!bakeSource) captureBakeMaterials(root);
   if (!bakeSource && !modelSource) {
-    const neutral = await buildYard(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, tier, {viewing, stage, skyCover, bakeSource: true});
+    const neutral = await buildYard(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, tier, {viewing, stage, skyCover, bakeSource: true, previous: prevNeutral});
+    neutralGroup = neutral.group;
+    Object.defineProperty(root.userData, 'bakeNeutral', { value: neutralGroup });
     // Keep the neutral bake copy clipped to the same roof drip line whenever
     // a roof edit reuses the drawn yard and re-runs writeWeatherOpen.
     root.userData.syncBakeCover = (nextCover, scale, matrixWorld) => {
@@ -1114,13 +1169,22 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     };
     // Hand bakeSource a fresh geometry clone so atlas preparation and
     // releaseBakeSource never mutate or dispose neutral.group across roof edits.
+    // Neutral materials stay shared verbatim (preserving onBeforeCompile,
+    // customProgramCacheKey and userData links) and are retained across
+    // releaseBakeSource until neutralGroup itself is released.
     const cloneNeutral = node => {
       const copy = node.clone(false);
       if (copy.geometry) copy.geometry = copy.geometry.clone();
       for (const child of node.children) copy.add(cloneNeutral(child));
       return copy;
     };
-    registerBakeSource(root, () => cloneNeutral(neutral.group), {extras:false});
+    const retainNeutralMaterials = () => {
+      const owned = new Set(neutral.group.userData.materials?.values() || []);
+      neutral.group.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) owned.add(m); });
+      return owned;
+    };
+    registerBakeSource(root, () => cloneNeutral(neutral.group), {extras:false, retainMaterials: retainNeutralMaterials});
+    if (!reused.has('grass') && root.userData.grass?.tiles?.length) await yieldMacrotask();
   }
   return { group: root, triangles };
 }

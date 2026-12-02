@@ -15,7 +15,9 @@ import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 const input = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const M = await import(pathToFileURL(input.module).href);
-const out = {fields: M.YARD_LOOK_FIELDS, presets: M.LAWN_PRESETS,
+const out = {fields: M.YARD_LOOK_FIELDS, presets: M.LAWN_PRESETS ?? null,
+  aliased: ['lawn', 'fine', 'thick', 'meadow', 'tall', 'zoysia'].map(type => M.normalizeLook('lawn', {type}).type),
+  malformedTypes: [['meadow'], {toString: () => 'meadow'}, true, 1, '__proto__'].map(type => M.normalizeLook('lawn', {type})),
   empty: M.siteLook({}), lawnToday: M.lawnLookVector({}), waterToday: M.waterLookVectors({}),
   clamped: M.normalizeLook('lawn', {cut: 9, seed: 3.6, tint: ' #AABBCC ', type: 'bog', density: 'x', extra: 1}),
   water: M.waterLookVectors({flow_dir: 0, flow_speed: 1, waves: 1, clarity: 0}),
@@ -55,7 +57,19 @@ def py_normalize():
         except ValueError:
             continue
         raise AssertionError(f'accepted {part} {bad}')
-    assert L.preset('meadow') == {'type': 'meadow', **L.FIELDS['lawn_presets']['meadow']}
+    # A type is a blade, not slider values: picking one writes only the type.
+    assert not hasattr(L, 'preset') and 'lawn_presets' not in L.FIELDS
+    aliases = {'lawn': 'kentucky_bluegrass', 'fine': 'fine_fescue', 'thick': 'st_augustine',
+               'meadow': 'perennial_ryegrass', 'tall': 'tall_fescue'}
+    for old, new in aliases.items():
+        assert L.normalize('lawn', {'type': old}) == {'type': new}, old
+    for malformed in (['meadow'], {'type': 'meadow'}, True, 1, '__proto__'):
+        try:
+            L.normalize('lawn', {'type': malformed})
+        except ValueError:
+            continue
+        raise AssertionError(f'accepted malformed type {malformed!r}')
+    assert L.normalize('lawn', {'type': 'zoysia', 'cut': .5}) == {'type': 'zoysia', 'cut': .5}
 
 
 def py_apply_merges_and_clears():
@@ -68,6 +82,14 @@ def py_apply_merges_and_clears():
     assert site['look'] == {'water': {'waves': .2}}
     L.apply(site, 'water', {'waves': None})
     assert 'look' not in site
+
+
+def py_save_canonicalizes_legacy_type_without_resetting_sliders():
+    site = {'look': {'lawn': {'type': 'meadow', 'cut': .7, 'scale': .5}}}
+    L.apply(site, 'lawn', {'density': .8})
+    assert site['look']['lawn'] == {'type': 'perennial_ryegrass', 'cut': .7, 'scale': .5, 'density': .8}
+    L.apply(site, 'lawn', {'type': None})
+    assert 'type' not in site['look']['lawn']
 
 
 def py_integer_rounding_matches_js():
@@ -93,12 +115,13 @@ def js_contract():
     out = json.loads(output.strip().splitlines()[-1])
     fields = json.loads((ROOT / 'static/twin/yard_look_fields.json').read_text(encoding='utf-8'))
     assert out['fields'] == {'lawn': fields['lawn'], 'water': fields['water']}, 'JS table differs from JSON'
-    assert out['presets'] == fields['lawn_presets'], 'JS presets differ from JSON'
-    assert out['presets']['lawn'] == {k: fields['lawn'][k]['default'] for k in ('cut', 'scale', 'fuzz', 'variation')}
+    assert out['presets'] is None, 'LAWN_PRESETS is gone: a type no longer writes sliders'
+    assert out['aliased'] == ['kentucky_bluegrass', 'fine_fescue', 'st_augustine', 'perennial_ryegrass', 'tall_fescue', 'zoysia'], out['aliased']
+    assert out['malformedTypes'] == [{}, {}, {}, {}, {}], out['malformedTypes']
     close(out['lawnToday'], [1, 1, 1, 1])
     close(out['waterToday']['a'], [1, 0, 1, 1])
     close(out['waterToday']['b'], [1, 1, 0, 0])
-    assert out['empty']['lawn']['type'] == 'lawn' and out['empty']['water']['gusts'] is False
+    assert out['empty']['lawn']['type'] == 'kentucky_bluegrass' and out['empty']['water']['gusts'] is False
     assert out['clamped'] == {'seed': 4, 'cut': 1, 'tint': '#aabbcc'}, out['clamped']
     close(out['water']['a'][:1], [0])
     close(out['water']['b'], [2, 1, 1.5, 0])
@@ -110,6 +133,7 @@ def js_contract():
 
 check('python_normalize_clamps_and_refuses', py_normalize)
 check('python_apply_merges_and_clears', py_apply_merges_and_clears)
+check('python_save_canonicalizes_legacy_type_without_resetting_sliders', py_save_canonicalizes_legacy_type_without_resetting_sliders)
 check('python_integer_rounding_matches_js', py_integer_rounding_matches_js)
 check('python_huge_integer_is_invalid', py_huge_integer_is_invalid)
 check('js_table_matches_json_and_packs_today_as_unit_gains', js_contract)

@@ -232,13 +232,14 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     console.error('House lighting bake failed:', error);
     showControls(); showProgress();
   }
-  document.addEventListener?.('visibilitychange', () => {
+  const onVisibility = () => {
     if (hiddenSince !== null && Date.now() - hiddenSince >= 60000 && retryAt !== null) {
       clearRetry(); manualWait = true; showProgress();
     }
     hiddenSince = document.hidden ? Date.now() : null;
     if (retryAt !== null) { clearTimeout(retryTimer); retryTick(); }
-  }, { signal: halt.signal });
+  };
+  document.addEventListener?.('visibilitychange', onVisibility, { signal: halt.signal });
   const pageErrors = new Map(), etags = new Map(), present = new Set(), clones = [], textures = new Set();
   const preservePages = new Set();
   // page -> the manifest text and stored digest of a newer page not yet named
@@ -261,9 +262,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     document.addEventListener('pointerup', up, { signal: halt.signal, capture: true });
     document.addEventListener('pointercancel', up, { signal: halt.signal, capture: true });
   }
+  const onBlur = () => { pointers.clear(); dragging = false; moved(); };
   window.addEventListener('pointerup', up, { signal: halt.signal, capture: true });
   window.addEventListener('pointercancel', up, { signal: halt.signal, capture: true });
-  window.addEventListener('blur', () => { pointers.clear(); dragging = false; moved(); }, { signal: halt.signal });
+  window.addEventListener('blur', onBlur, { signal: halt.signal });
   controls.addEventListener('start', moved); controls.addEventListener('change', moved); controls.addEventListener('end', moved);
   let strip = null, status = null, button = null, resumeButton = null, legend = null, startButton = null, meter = null;
   function showControls() {
@@ -1049,6 +1051,16 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     stop() {
       if (stopped) return;
       stopped = true; clearRetry(); baker?.cancel(); halt.abort(); clearTimeout(timer); codec?.stop(); strip?.remove();
+      document.removeEventListener?.('visibilitychange', onVisibility);
+      view.renderer3.domElement.removeEventListener?.('pointerdown', down, { capture: true });
+      if (mode === 'manual') {
+        document.removeEventListener?.('pointerdown', down, { capture: true });
+        document.removeEventListener?.('pointerup', up, { capture: true });
+        document.removeEventListener?.('pointercancel', up, { capture: true });
+      }
+      window.removeEventListener?.('pointerup', up, { capture: true });
+      window.removeEventListener?.('pointercancel', up, { capture: true });
+      window.removeEventListener?.('blur', onBlur);
       models?.stop();
       controls.removeEventListener('start', moved); controls.removeEventListener('change', moved); controls.removeEventListener('end', moved);
       unpatch();

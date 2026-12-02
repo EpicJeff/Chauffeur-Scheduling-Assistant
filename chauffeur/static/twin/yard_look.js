@@ -4,7 +4,11 @@
 // unit gains, so a plan without `look` renders exactly as before.
 export const YARD_LOOK_FIELDS = {
   lawn: {
-    type: {kind: 'choice', choices: ['lawn', 'fine', 'thick', 'meadow', 'tall'], default: 'lawn', label: 'Type'},
+    type: {kind: 'choice', choices: ['kentucky_bluegrass', 'perennial_ryegrass', 'fine_fescue', 'tall_fescue', 'bermuda', 'zoysia', 'st_augustine', 'centipede'],
+      labels: {kentucky_bluegrass: 'Kentucky bluegrass', perennial_ryegrass: 'Perennial ryegrass', fine_fescue: 'Fine fescue',
+        tall_fescue: 'Tall fescue', bermuda: 'Bermuda', zoysia: 'Zoysia', st_augustine: 'St. Augustine', centipede: 'Centipede'},
+      aliases: {lawn: 'kentucky_bluegrass', fine: 'fine_fescue', thick: 'st_augustine', meadow: 'perennial_ryegrass', tall: 'tall_fescue'},
+      default: 'kentucky_bluegrass', label: 'Type'},
     seed: {kind: 'int', min: 0, max: 99999, default: 0, label: 'Random seed'},
     cut: {kind: 'number', min: .1, max: 1, default: .33, step: .01, label: 'Cut'},
     scale: {kind: 'number', min: .5, max: 2, default: 1, step: .05, label: 'Scale'},
@@ -28,21 +32,15 @@ export const YARD_LOOK_FIELDS = {
   },
 };
 
-// A type is a starting point: picking one writes these values, and later
-// slider edits stay until another type is picked.
-export const LAWN_PRESETS = {
-  lawn: {cut: .33, scale: 1, fuzz: .5, variation: 1},
-  fine: {cut: .22, scale: .8, fuzz: .3, variation: .7},
-  thick: {cut: .4, scale: 1.2, fuzz: .4, variation: 1.2},
-  meadow: {cut: .7, scale: 1.1, fuzz: .8, variation: 1.6},
-  tall: {cut: 1, scale: 1.3, fuzz: 1, variation: 1.8},
-};
-
 const HEX = /^#[0-9a-f]{6}$/;
 
 function field(spec, value) {
   if (value === undefined || value === null) return undefined;
-  if (spec.kind === 'choice') return spec.choices.includes(value) ? value : undefined;
+  if (spec.kind === 'choice') {
+    if (typeof value !== 'string') return undefined;
+    const choice = Object.hasOwn(spec.aliases || {}, value) ? spec.aliases[value] : value;
+    return spec.choices.includes(choice) ? choice : undefined;
+  }
   if (spec.kind === 'bool') return typeof value === 'boolean' ? value : undefined;
   if (spec.kind === 'color') {
     const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -77,7 +75,7 @@ export function siteLook(plan) {
   return {lawn: resolvedLook('lawn', look.lawn), water: resolvedLook('water', look.water)};
 }
 
-// grassLook (vertex vec4): blade height gain, clump scale, lean gain, colour
+// grassLook (vertex vec4): blade height gain, blade width, lean gain, colour
 // variation gain. Today's look is (1, 1, 1, 1).
 export function lawnLookVector(lawn) {
   const look = resolvedLook('lawn', lawn), base = YARD_LOOK_FIELDS.lawn;

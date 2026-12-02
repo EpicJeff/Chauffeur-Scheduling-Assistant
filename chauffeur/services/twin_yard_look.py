@@ -19,6 +19,9 @@ def _field(spec, value):
         return None
     kind = spec['kind']
     if kind == 'choice':
+        if not isinstance(value, str):
+            return None
+        value = spec.get('aliases', {}).get(value, value)
         return value if value in spec['choices'] else None
     if kind == 'bool':
         return value if isinstance(value, bool) else None
@@ -56,13 +59,6 @@ def normalize(part, values):
     return out
 
 
-def preset(type_name):
-    """The values a lawn type writes when picked."""
-    if type_name not in FIELDS['lawn_presets']:
-        raise ValueError('Choose a lawn type.')
-    return {'type': type_name, **FIELDS['lawn_presets'][type_name]}
-
-
 def apply(site, part, values, *, replace=False):
     """Merge (or replace) one part's look on the site. A None value clears that
     field; an empty part and an empty look are removed so the plan stays as before."""
@@ -73,6 +69,10 @@ def apply(site, part, values, *, replace=False):
         if value is None:
             current.pop(name, None)
     current.update(clean)
+    # The next lawn save stores a species id even if only a slider changed.
+    aliases = FIELDS[part].get('type', {}).get('aliases', {})
+    if isinstance(current.get('type'), str) and current['type'] in aliases:
+        current['type'] = aliases[current['type']]
     if current:
         look[part] = current
     else:
