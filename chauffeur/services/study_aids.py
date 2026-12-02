@@ -7,6 +7,7 @@ import datetime as dt
 from contextvars import ContextVar
 import hashlib
 import json
+import math
 import re
 import threading
 import unicodedata
@@ -81,7 +82,6 @@ def is_taught(material, line):
 
 
 def set_hand_line(unit_id, position):
-    import math
     if position is not None and (type(position) not in (int, float) or position < 0
                                  or (isinstance(position, float) and not math.isfinite(position))):
         raise ValueError('The taught position must be a finite nonnegative number or None.')

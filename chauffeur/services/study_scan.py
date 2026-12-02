@@ -22,7 +22,7 @@ SYSTEM = (
 
 
 def _title(value):
-    return (value.strip()[:MAX_TITLE] if isinstance(value, str) else '') or 'Worksheet'
+    return (value.strip()[:MAX_TITLE].rstrip() if isinstance(value, str) else '') or 'Worksheet'
 
 
 def read_worksheet(member_id, images, settings=None):
@@ -37,6 +37,8 @@ def read_worksheet(member_id, images, settings=None):
         encoded = photo.get('b64')
         if not isinstance(encoded, str):
             return dict(out, error='A photo could not be decoded.')
+        if not encoded or len(encoded) > ((MAX_PHOTO_BYTES + 2) // 3) * 4:
+            return dict(out, error='Each photo must contain data and be no larger than 10 MB.')
         try:
             size = len(base64.b64decode(encoded, validate=True))
         except (ValueError, binascii.Error):
@@ -60,7 +62,7 @@ def read_worksheet(member_id, images, settings=None):
         text = reply.get('text')
         if text is not None and not isinstance(text, str):
             return dict(out, error='Could not read the photos (invalid text returned)')
-        text = (text or '').strip()[:MAX_TEXT]
+        text = (text or '').strip()[:MAX_TEXT].rstrip()
         if not text:
             return dict(out, error='Could not find any text on those photos.')
         return dict(title=_title(reply.get('title')), text=text, error=None)
@@ -81,6 +83,8 @@ def place_after_line(unit_id, now=None):
 
 def default_unit(member_id, class_key, today=None):
     """Prefer the soonest open test's unit without persisting inferred links."""
+    if not isinstance(class_key, str) or not class_key.strip():
+        return None
     with storage.db_lock:
         units = study_store.list_units(member_id, class_key)
         candidates = []
@@ -116,14 +120,16 @@ def save_worksheet(member_id, unit_id, title, text, actor_id, now=None):
         if not isinstance(text, str) or not text.strip():
             raise ValueError('A worksheet needs some text.')
         return study_store.add_scan_material(
-            unit_id, member_id, _title(title), text.strip()[:MAX_TEXT],
+            unit_id, member_id, _title(title), text.strip()[:MAX_TEXT].rstrip(),
             today=study_aids._now(now).date(), position=place_after_line(unit_id, now))
 
 
 def move_worksheet(material_id, unit_id, member_id, now=None):
     with storage.db_lock:
-        _owned_scan(material_id, member_id)
+        material = _owned_scan(material_id, member_id)
         _owned_unit(unit_id, member_id)
+        if material['unit_id'] == unit_id:
+            return material
         return study_store.move_material(material_id, unit_id, position=place_after_line(unit_id, now))
 
 

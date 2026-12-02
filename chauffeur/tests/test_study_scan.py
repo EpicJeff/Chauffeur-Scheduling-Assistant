@@ -118,6 +118,32 @@ def scenario_read_validation():
     check(snapshot() == before, 'no-key read writes nothing')
 
 
+def scenario_read_encoded_bound():
+    reset()
+    bound = ((scan.MAX_PHOTO_BYTES + 2) // 3) * 4
+    with mock.patch.object(scan.base64, 'b64decode',
+                           side_effect=AssertionError('invalid size reached decoder')) as decode, \
+            mock.patch.object(model_pools, 'call_pool_json') as pool, \
+            mock.patch.object(model_pools, 'credentials') as creds:
+        for encoded in ('A' * (bound + 1), ''):
+            row = read([dict(PHOTO, b64=encoded)], settings={})
+            check(row['error'] == 'Each photo must contain data and be no larger than 10 MB.',
+                  'encoded size rejected before decoding')
+        decode.assert_not_called()
+        pool.assert_not_called()
+        creds.assert_not_called()
+
+
+def scenario_read_truncation():
+    reset()
+    with mock.patch.object(model_pools, 'credentials', return_value=('model', 'test-key')), \
+            mock.patch.object(model_pools, 'call_pool_json', return_value={
+                'title': 'A' * 119 + '   B', 'text': 'A' * 59999 + '   B'}):
+        row = read([PHOTO], settings={})
+    check(row['error'] is None and row['title'] == 'A' * 119
+          and row['text'] == 'A' * 59999, 'read trims whitespace exposed by truncation')
+
+
 def scenario_read_pool():
     reset()
     u = unit()
@@ -236,8 +262,66 @@ def scenario_edits():
               and ss.get_review('student-a', card['id']) is None, 'delete cascades to cards and reviews')
 
 
+def scenario_default_unit_without_class():
+    reset()
+    unit()
+    check([scan.default_unit('student-a', key, TODAY) for key in (None, '  ', 42)]
+          == [None, None, None], 'no default unit without a nonblank string class')
+
+
+def same_unit_move(*, hidden=False, all_at_once=False):
+    reset()
+    u = unit()
+    for pos in range(1, 3 if all_at_once else 4):
+        material(u, pos, **({} if all_at_once else dict(drip=True, completed=pos <= 2)))
+    row = save(u)
+    if hidden:
+        row = ss.update_material(row['id'], {'hidden': True})
+    check(row['position'] == (3 if all_at_once else 2.5), 'regression starting position')
+    before = snapshot()
+    with ExitStack() as stack:
+        writes = []
+        for name in TABLES:
+            table = getattr(storage, f'study_{name}_table')
+            for method in ('insert', 'update', 'remove', 'truncate'):
+                writes.append(stack.enter_context(mock.patch.object(table, method, wraps=getattr(table, method))))
+        placement = stack.enter_context(mock.patch.object(scan, 'place_after_line', wraps=scan.place_after_line))
+        ownership = stack.enter_context(mock.patch.object(scan, '_owned_unit', wraps=scan._owned_unit))
+        for _ in range(2):
+            moved = scan.move_worksheet(row['id'], u['id'], u['member_id'], NOW)
+            check(moved == row and ss.get_material(row['id']) == row, 'same-unit move preserves entire scan')
+        check(ownership.call_count == 2, 'same-unit moves still verify target ownership')
+        placement.assert_not_called()
+        check(not any(w.called for w in writes), 'same-unit moves make zero writes')
+    check(snapshot() == before, 'same-unit moves leave all study data unchanged')
+
+
+def scenario_same_unit_visible():
+    same_unit_move()
+
+
+def scenario_same_unit_all_at_once():
+    same_unit_move(all_at_once=True)
+
+
+def scenario_same_unit_hidden():
+    same_unit_move(hidden=True)
+
+
+def scenario_save_truncation():
+    reset()
+    row = save(unit(), 'A' * 119 + '   B', 'A' * 59999 + '   B')
+    check(row['title'] == 'A' * 119 and row['text'] == 'A' * 59999,
+          'save trims whitespace exposed by truncation')
+    renamed = scan.rename_worksheet(row['id'], 'student-a', 'A' * 119 + '   B')
+    check(renamed['title'] == 'A' * 119, 'rename trims whitespace exposed by truncation')
+
+
 SCENARIOS = [scenario_placement, scenario_read_validation, scenario_read_pool,
-             scenario_default_unit, scenario_edits]
+             scenario_default_unit, scenario_edits, scenario_read_encoded_bound,
+             scenario_read_truncation, scenario_default_unit_without_class,
+             scenario_same_unit_visible, scenario_same_unit_all_at_once,
+             scenario_same_unit_hidden, scenario_save_truncation]
 
 
 if __name__ == '__main__':
