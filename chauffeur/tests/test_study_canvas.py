@@ -1,0 +1,665 @@
+"""Canvas study reading: offline HTTP, real storage and generated text fixtures.
+
+Run from chauffeur/: python -B tests/test_study_canvas.py
+"""
+from copy import deepcopy
+import datetime as dt
+import io
+from unittest import mock
+import zipfile
+
+from harness import check
+import requests
+
+from services import storage, study_store as ss, study_canvas as sc
+
+
+BASE = 'https://school.instructure.com'
+FEED = {'id': 'study-feed', 'url': BASE + '/feeds/calendars/test.ics',
+        'canvas_token': 'test-only-token', 'member_id': 'study-child', 'target_kind': 'tasks'}
+NOW = dt.datetime(2026, 12, 1, 12, tzinfo=dt.timezone.utc)
+STAMP = '2026-11-30T10:00:00Z'
+
+
+def _reset():
+    for unit in ss.list_units(FEED['member_id']):
+        ss.delete_unit(unit['id'])
+
+
+def _zip(files):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, 'w') as archive:
+        for name, xml in files.items():
+            archive.writestr(name, xml)
+    return out.getvalue()
+
+
+def _pdf():
+    # A small valid one-page PDF with an embedded text stream and correct offsets.
+    stream = b'BT /F1 12 Tf 20 50 Td (CanvasWord) Tj ET'
+    objects = [b'<< /Type /Catalog /Pages 2 0 R >>',
+               b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+               b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] '
+               b'/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+               b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+               b'<< /Length ' + str(len(stream)).encode() + b' >>\nstream\n' + stream + b'\nendstream']
+    out = b'%PDF-1.4\n'
+    offsets = [0]
+    for i, obj in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += str(i).encode() + b' 0 obj\n' + obj + b'\nendobj\n'
+    xref = len(out)
+    out += b'xref\n0 6\n0000000000 65535 f \n'
+    out += b''.join(f'{offset:010d} 00000 n \n'.encode() for offset in offsets[1:])
+    return out + f'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF'.encode()
+
+
+def _response(data=None, *, links=None, status=200, content=b'', headers=None):
+    response = mock.MagicMock(status_code=status, links=links or {}, content=content,
+                              headers=headers or {})
+    response.__enter__.return_value = response
+    response.iter_content.side_effect = lambda chunk_size: (
+        content[i:i + chunk_size] for i in range(0, len(content), chunk_size))
+    response.json.return_value = deepcopy(data)
+    if status >= 400:
+        response.raise_for_status.side_effect = requests.HTTPError(response=response)
+    return response
+
+
+def _item(item_id, kind, **fields):
+    return dict(id=item_id, type=kind, title=f'{kind} title', position=item_id,
+                updated_at=STAMP, **fields)
+
+
+def _modules():
+    return [dict(id=10, name='Cells', position=2, unlock_at='2026-11-01T00:00:00Z', items=[
+        _item(1, 'Page', page_url='cells', content_id=101,
+              content_details={'unlock_at': '2026-11-02T00:00:00Z'},
+              completion_requirement={'completed': True}),
+        _item(2, 'Assignment', content_id=102,
+              content_details={'description': '<p>Assignment body</p>', 'due_at': '2026-12-02T00:00:00Z'}),
+        _item(3, 'Discussion', content_id=103),
+        _item(4, 'Quiz', content_id=104),
+        _item(5, 'File', content_id=105, content_details={'size': 10}),
+        _item(6, 'File', content_id=106, content_details={'size': sc.MAX_FILE_BYTES + 1}),
+        _item(7, 'ExternalUrl'), _item(8, 'ExternalTool'), _item(9, 'SubHeader')]),
+        dict(id=20, name='Energy', position=1, items=[])]
+
+
+def _server(modules, calls, *, foreign_next=False):
+    def get(url, **kwargs):
+        calls.append((url, kwargs))
+        if url == BASE + '/api/v1/courses/42/modules':
+            next_url = ('https://other.invalid/api/v1/modules' if foreign_next
+                        else BASE + '/api/v1/courses/42/modules?page=2')
+            return _response(modules[:1], links={'next': {'url': next_url}})
+        if url == BASE + '/api/v1/courses/42/modules?page=2':
+            return _response(modules[1:])
+        if url.endswith('/pages/cells'):
+            return _response({'body': '<p>Cell body</p><script>ignore me</script>'})
+        if url.endswith('/discussion_topics/103'):
+            return _response({'message': '<p>Discussion body</p>'})
+        if url.endswith('/quizzes/104'):
+            return _response({'description': '<p>Quiz description</p>'})
+        if url.endswith('/files/105'):
+            return _response({'size': 10, 'content-type': 'text/plain', 'display_name': 'cells.txt',
+                              'url': BASE + '/signed/cells'})
+        if url.endswith('/files/106'):
+            return _response({'size': sc.MAX_FILE_BYTES + 1, 'content-type': 'text/plain',
+                              'display_name': 'large.txt', 'url': BASE + '/signed/large'})
+        if url == BASE + '/signed/cells':
+            return _response(content=b'File body!')
+        raise AssertionError(f'unexpected HTTP GET: {url}')
+    return get
+
+
+def _materials(module_id=10):
+    unit = ss.find_canvas_unit(FEED['member_id'], 42, module_id)
+    return {row['canvas_item_id']: row for row in ss.list_materials(unit['id'])
+            if row['source'] == 'canvas'}
+
+
+def scenario_text_extraction():
+    docx = _zip({'word/document.xml': '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                 '<w:body><w:p><w:r><w:t>First </w:t></w:r><w:r><w:t>paragraph</w:t></w:r></w:p>'
+                 '<w:p><w:r><w:t>Second</w:t></w:r></w:p></w:body></w:document>'})
+    check(sc.extract_text(docx, '', 'work.docx') == 'First paragraph\nSecond', 'DOCX paragraphs and runs')
+    def slide(text):
+        return ('<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                f'<a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:sld>')
+    pptx = _zip({'ppt/slides/slide10.xml': slide('Ten'), 'ppt/slides/slide2.xml': slide('Two'),
+                 'ppt/slides/slide1.xml': slide('One')})
+    check(sc.extract_text(pptx, '', 'work.pptx') == 'One\n\nTwo\n\nTen', 'numeric slide order')
+    check('CanvasWord' in (sc.extract_text(_pdf(), 'application/pdf', 'wrong.txt') or ''), 'real PDF text and MIME priority')
+    for mime, name in [('text/plain', 'x'), ('text/markdown', 'x'), ('text/csv', 'x'),
+                       ('application/octet-stream', 'x.md'), ('', 'x.csv')]:
+        check(sc.extract_text(b' One\n\n\n\nTwo \xff ', mime, name) == 'One\n\nTwo \ufffd', 'plain decoding and blank lines')
+    check(sc.extract_text(b'raw', 'text/plain', 'wrong.pdf') == 'raw', 'plain MIME wins over PDF extension')
+    for data, mime, name in [(b'raw', 'image/png', 'x.png'), (b'bad zip', '', 'x.docx'),
+                              (b'bad zip', '', 'x.pptx'), (b'bad pdf', '', 'x.pdf'),
+                              (b' \n\n', 'text/plain', 'x')]:
+        check(sc.extract_text(data, mime, name) is None, 'unknown, corrupt and empty return None')
+    check(len(sc.extract_text(b'x' * 100_100, 'text/plain', 'x')) == sc.MAX_TEXT_CHARS, 'extraction cap')
+    check(sc.html_text('<p>A &amp; B</p>') == 'A & B', 'HTML helper')
+    check(len(sc.html_text('x' * 100_100)) == sc.MAX_TEXT_CHARS, 'HTML cap')
+
+
+def scenario_read_course_and_change_detection():
+    _reset()
+    modules, calls = _modules(), []
+    with mock.patch('services.study_canvas.requests.get', side_effect=_server(modules, calls)):
+        result = sc.read_course(FEED, 42, now=NOW)
+    check(result == {'units': 2, 'changed_materials': 9, 'status': 'ok: 2 units'}, 'paged modules read')
+    units = ss.list_units(FEED['member_id'])
+    check([(u['name'], u['position']) for u in units] == [('Energy', 1), ('Cells', 2)], 'unit names and positions')
+    check(all(u['last_read'] == NOW.isoformat() for u in units), 'read timestamp even for new units')
+    rows = _materials()
+    check([rows[str(i)]['text'] for i in range(1, 6)] ==
+          ['Cell body', 'Assignment body', 'Discussion body', 'Quiz description', 'File body!'], 'all readable types')
+    check(all(not rows[str(i)]['readable'] and rows[str(i)]['text'] == '' for i in range(6, 10)), 'skipped and title-only types')
+    check(rows['1']['meta']['completed'] is True and rows['1']['meta']['content_id'] == 101, 'completion and content id')
+    check(rows['1']['meta']['drip'] is True and rows['2']['meta']['due_at'] == '2026-12-02T00:00:00Z', 'drip and due date')
+    check(rows['2']['meta']['unlock_at'] == modules[0]['unlock_at'] and
+          rows['1']['meta']['module_position'] == 2 and rows['1']['meta']['gone'] is False, 'module signals')
+    check(rows['5']['meta']['size'] == 10, 'file size')
+    check(calls[0][1]['params'] == {'include[]': ['items', 'content_details'], 'per_page': 50}, 'module include query')
+    download = [kw for url, kw in calls if url == BASE + '/signed/cells']
+    check(download == [{'headers': {}, 'timeout': sc.TIMEOUT, 'allow_redirects': True,
+                        'stream': True}], 'same-host signed download has no token')
+    check(not any(url.endswith('/signed/large') for url, _ in calls), 'large file never downloaded')
+
+    calls.clear()
+    modules[0]['name'], modules[0]['position'] = 'Renamed unit', 3
+    modules[0]['items'][0]['title'] = 'Changed title without timestamp'
+    modules[0]['items'][0]['position'] = 12
+    modules[0]['items'][0]['completion_requirement']['completed'] = False
+    with mock.patch('services.study_canvas.requests.get', side_effect=_server(modules, calls)):
+        result = sc.read_course(FEED, 42, now=NOW + dt.timedelta(hours=1))
+    check(result['changed_materials'] == 0 and len(calls) == 2, 'unchanged items make only module calls')
+    rows = _materials()
+    check(rows['1']['title'] == 'Page title' and rows['1']['position'] == 12 and
+          rows['1']['meta']['completed'] is False, 'reuse title but update position and signals')
+    check(ss.find_canvas_unit(FEED['member_id'], 42, 10)['name'] == 'Renamed unit', 'rename existing unit')
+
+    calls.clear()
+    modules[0]['items'][0]['updated_at'] = '2026-12-01T12:00:00Z'
+    with mock.patch('services.study_canvas.requests.get', side_effect=_server(modules, calls)):
+        result = sc.read_course(FEED, 42, now=NOW)
+    check(len(calls) == 3 and calls[-1][0].endswith('/pages/cells'), 'only changed page re-read')
+    check(result['changed_materials'] == 0, 'identical re-read text does not count as changed')
+
+    modules[0]['items'] = modules[0]['items'][1:]
+    with mock.patch('services.study_canvas.requests.get', side_effect=_server(modules, [])):
+        sc.read_course(FEED, 42, now=NOW)
+    check(_materials()['1']['meta']['gone'] is True, 'removed row retained and marked gone')
+    with mock.patch('services.study_canvas.requests.get', return_value=_response([])):
+        sc.read_course(FEED, 42, now=NOW)
+    check(len(ss.list_units(FEED['member_id'])) == 2, 'removed modules remain')
+
+
+def scenario_pdf_limits_and_cleanup():
+    pages, textpages = [], []
+    document = mock.MagicMock()
+    document.__len__.return_value = 3
+    def page_at(index):
+        page, textpage = mock.Mock(), mock.Mock()
+        textpage.get_text_range.return_value = f'Page {index}'
+        page.get_textpage.return_value = textpage
+        pages.append(page)
+        textpages.append(textpage)
+        return page
+    document.__getitem__.side_effect = page_at
+    with mock.patch('pypdfium2.PdfDocument', return_value=document), \
+         mock.patch.object(sc, 'MAX_PDF_PAGES', 2):
+        check(sc.extract_text(b'fixture', 'application/pdf', 'x') == 'Page 0\n\nPage 1', 'PDF page limit')
+    check(len(pages) == 2 and document.close.call_count == 1 and
+          all(p.close.call_count == 1 for p in pages + textpages), 'all PDF handles closed')
+    document.reset_mock()
+    page, textpage = mock.Mock(), mock.Mock()
+    document.__getitem__.side_effect = None
+    document.__getitem__.return_value = page
+    page.get_textpage.return_value = textpage
+    textpage.get_text_range.side_effect = ValueError('bad text fixture')
+    with mock.patch('pypdfium2.PdfDocument', return_value=document):
+        check(sc.extract_text(b'fixture', 'application/pdf', 'x') is None, 'PDF failure contained')
+    check(document.close.call_count == page.close.call_count == textpage.close.call_count == 1,
+          'PDF handles closed on exception')
+
+
+def scenario_size_changes_and_item_failures():
+    _reset()
+    modules = _modules()
+    with mock.patch('services.study_canvas.requests.get', side_effect=_server(modules, [])):
+        sc.read_course(FEED, 42, now=NOW)
+    before = _materials()['5']
+    modules[0]['items'][4]['content_details']['size'] = 11
+    calls = []
+    with mock.patch('services.study_canvas.requests.get', side_effect=_server(modules, calls)):
+        sc.read_course(FEED, 42, now=NOW)
+    check(any(url.endswith('/files/105') for url, _ in calls), 'size change re-reads file')
+    # A failed page/file must not overwrite its existing row or abort later items.
+    modules[0]['items'][0]['updated_at'] = 'new'
+    modules[0]['items'][4]['updated_at'] = 'new'
+    server = _server(modules, [])
+    def broken(url, **kwargs):
+        if url.endswith('/pages/cells') or url.endswith('/files/105'):
+            raise requests.Timeout('offline fixture')
+        return server(url, **kwargs)
+    old_page, old_file = _materials()['1'], _materials()['5']
+    with mock.patch('services.study_canvas.requests.get', side_effect=broken):
+        result = sc.read_course(FEED, 42, now=NOW)
+    check(result['status'] == 'ok: 2 units' and result['changed_materials'] == 0, 'failed items isolated')
+    check(_materials()['1'] == old_page and _materials()['5'] == old_file, 'failed reads keep old rows')
+    check(before['id'] == old_file['id'], 'same file row after refresh')
+
+
+def scenario_host_guard_and_paging_bounds():
+    _reset()
+    with mock.patch('services.study_canvas.requests.get') as get:
+        for url in ['https://other.invalid/api/v1/files/1', BASE + '/other',
+                    'http://school.instructure.com/api/v1/files/1', BASE + '.evil/api/v1/files/1']:
+            try:
+                sc._api_get(BASE, FEED['canvas_token'], url)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('unsafe URL accepted')
+        check(not get.called, 'unsafe requests never sent')
+    calls = []
+    with mock.patch('services.study_canvas.requests.get', side_effect=_server(_modules(), calls, foreign_next=True)):
+        result = sc.read_course(FEED, 42, now=NOW)
+    check(result['units'] == 1 and all(url.startswith(BASE + '/') for url, _ in calls), 'foreign paging stopped')
+    looping = _response([], links={'next': {'url': BASE + '/api/v1/courses/42/modules?page=2'}})
+    with mock.patch('services.study_canvas.requests.get', return_value=looping) as get:
+        sc.read_course(FEED, 42, now=NOW)
+    check(get.call_count == sc.MAX_PAGES, 'paging capped')
+    with mock.patch('services.study_canvas.requests.get', return_value=_response([])) as get:
+        sc._api_get(BASE, FEED['canvas_token'], BASE + '/api/v1/courses/42/modules')
+    check(get.call_args.kwargs['allow_redirects'] is False, 'API cannot redirect token to non-API URL')
+
+
+def scenario_course_errors():
+    for code in [401, 403, 500]:
+        with mock.patch('services.study_canvas.requests.get', return_value=_response(status=code)):
+            result = sc.read_course(FEED, 42, now=NOW)
+        expected = ('error: Canvas refused the token — make a new one' if code in (401, 403)
+                    else 'error: Canvas answered 500')
+        check(result['status'] == expected, 'HTTP status without raising')
+    with mock.patch('services.study_canvas.requests.get', side_effect=requests.ConnectionError):
+        check(sc.read_course(FEED, 42)['status'] == 'error: could not reach Canvas (ConnectionError)', 'network status')
+    check(sc.read_course(dict(FEED, canvas_token=''), 42)['status'] == 'no token', 'no token')
+    check(sc.read_course(dict(FEED, url='http://school.invalid'), 42)['status'] ==
+          'error: the feed is not an https Canvas address', 'bad feed host')
+
+
+def scenario_current_courses():
+    tasks = [{'course_key': 'course_8', 'status': 'open', 'due_date': '2025-01-01'},
+             {'course_key': 'course_3', 'status': 'done', 'due_date': '2026-11-10'},
+             {'course_key': 'course_2', 'status': 'done', 'due_date': '2026-11-09'},
+             {'course_key': 'course_4', 'status': 'done', 'due_date': '2026-12-02'},
+             {'course_key': 'course_8', 'status': 'open'},
+             {'course_key': 'not_course_9', 'status': 'open'},
+             {'course_key': 'course_bad', 'status': 'open'},
+             {'course_key': 'course_5', 'status': 'done', 'due_date': 'bad'}]
+    with mock.patch.object(storage, 'get_kid_tasks', return_value=tasks) as get:
+        check(sc.current_courses(FEED['member_id'], today=NOW.date()) == [3, 8], 'open and inclusive recent done courses')
+    check(get.call_args == mock.call(FEED['member_id'], include_done=True), 'includes completed tasks')
+
+
+def scenario_refresh_feed_and_all():
+    feed = dict(FEED, study_read={'1': (NOW - dt.timedelta(hours=2)).isoformat(),
+                                 '2': (NOW - dt.timedelta(hours=21)).isoformat()})
+    result = {'units': 2, 'changed_materials': 3, 'status': 'ok: 2 units'}
+    with mock.patch.object(sc, 'current_courses', return_value=[1, 2, 3]), \
+         mock.patch.object(sc, 'read_course', return_value=result) as read, \
+         mock.patch.object(storage, 'update_ics_feed') as update:
+        got = sc.refresh_feed(feed, now=NOW)
+        check(got == {'courses': 2, 'units': 4, 'changed_materials': 6,
+                      'statuses': {'2': 'ok: 2 units', '3': 'ok: 2 units'}}, 'aggregate refresh')
+        check([call.args[1] for call in read.call_args_list] == [2, 3], '20 hour throttle')
+        check(update.call_count == 2 and update.call_args.args[1]['study_read']['3'] == NOW.isoformat(), 'persist each read')
+        read.reset_mock()
+        sc.refresh_feed(feed, now=NOW, force=True)
+        check(read.call_count == 3, 'force reads all')
+        read.reset_mock()
+        check(sc.refresh_feed(dict(feed, canvas_token=''), now=NOW)['courses'] == 0, 'missing token skipped')
+        check(sc.refresh_feed(dict(feed, target_kind='events'), now=NOW)['courses'] == 0, 'non-task feed skipped')
+        check(not read.called, 'skipped feeds make no reads')
+    with mock.patch.object(storage, 'get_ics_feeds', return_value=[FEED, dict(FEED, canvas_token=''),
+                                                                 dict(FEED, target_kind='events')]), \
+         mock.patch.object(sc, 'refresh_feed', return_value={'courses': 1, 'units': 2,
+                                                           'changed_materials': 3, 'statuses': {}}) as refresh:
+        got = sc.refresh_all(now=NOW)
+    check(refresh.call_count == 1 and got['courses'] == 1 and got['units'] == 2, 'all filters and totals')
+    with mock.patch.object(storage, 'get_ics_feeds', side_effect=RuntimeError('fixture')):
+        check(isinstance(sc.refresh_all(now=NOW), dict), 'refresh_all never raises')
+    with mock.patch.object(storage, 'get_ics_feeds', return_value=[FEED, dict(FEED, id='second')]), \
+         mock.patch.object(sc, 'refresh_feed', side_effect=[RuntimeError('fixture'),
+              {'courses': 1, 'units': 1, 'changed_materials': 0, 'statuses': {}}]) as refresh:
+        got = sc.refresh_all(now=NOW)
+    check(refresh.call_count == 2 and got['units'] == 1, 'feed failure does not block others')
+
+
+def scenario_sync_hook():
+    from services import canvas_courses, ics_sync
+    feed_id = storage.add_ics_feed(dict(FEED, id='study-hook-feed'))
+    output = {'added': 0, 'updated': 0, 'removed': 0, 'total': 0, 'error': None}
+    try:
+        for fail_names, fail_study, token in [(False, False, True), (True, False, True),
+                                               (False, True, True), (False, False, False)]:
+            storage.update_ics_feed(feed_id, {'canvas_token': 'fixture' if token else ''})
+            def names(feed):
+                if fail_names:
+                    raise RuntimeError('name fixture failed')
+                storage.update_ics_feed(feed_id, {'canvas_status': 'updated by names'})
+            with mock.patch.object(ics_sync, 'fetch_and_parse', return_value={'items': {}}), \
+                 mock.patch.object(ics_sync, '_local_tz', return_value=dt.timezone.utc), \
+                 mock.patch.object(ics_sync, '_sync_feed_tasks', return_value=output), \
+                 mock.patch.object(canvas_courses, 'refresh_class_names', side_effect=names) as name_read, \
+                 mock.patch.object(sc, 'refresh_feed', side_effect=RuntimeError('study fixture failed')
+                                   if fail_study else None) as study_read, \
+                 mock.patch('builtins.print') as printed:
+                got = ics_sync.sync_feed(storage.get_ics_feed(feed_id))
+            check(got == output, 'study and name failures cannot fail task sync')
+            check(name_read.call_count == study_read.call_count == int(token), 'hook inside token branch')
+            if token and not fail_names:
+                check(study_read.call_args.args[0]['canvas_status'] == 'updated by names', 'study gets freshly stored feed')
+            if fail_names or fail_study:
+                check(printed.called, 'hook failure printed')
+    finally:
+        storage.delete_ics_feed(feed_id)
+
+
+def scenario_api_url_regressions():
+    bad_urls = [BASE + suffix for suffix in [
+        '/api/v1/;%2e%2e%2f%2e%2e%2fadmin',
+        '/api/v1/x;%2f..%2f..%2fadmin',
+        '/api/v1/..\\..\\admin', '/api/v1/%5c..%5c..%5cadmin',
+        '/api/v1/%252e%252e/admin', '/api/v1/x/./admin',
+        '/api/v1/x\r\n/admin', '/api/v1/x /admin', '/api/v1/x%20/admin',
+        '/api/v1/x%250a/admin', '/api/v1/x%255c/admin', '/api/v1/x\x7f/admin']]
+    bad_urls += ['https://user@school.instructure.com/api/v1/x',
+                 'https://user:pass@school.instructure.com/api/v1/x',
+                 'https://other.invalid/api/v1/x', 'http://school.instructure.com/api/v1/x']
+    bad_pairs = [(BASE, url) for url in bad_urls] + [
+        ('http://school.instructure.com', 'http://school.instructure.com/api/v1/x'),
+        ('https://user@school.instructure.com', 'https://user@school.instructure.com/api/v1/x'),
+        (BASE + '\n', BASE + '/api/v1/x'), (BASE + '\\', BASE + '/api/v1/x')]
+    with mock.patch('services.study_canvas.requests.get', return_value=_response([])) as get:
+        for base, url in bad_pairs:
+            try:
+                sc._api_get(base, 'SECRET', url)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f'unsafe URL accepted: {url!r}')
+        check(not get.called, 'all URL bypasses rejected before HTTP')
+    check(sc._is_safe_api_url(BASE, BASE + '/api/v1/courses/42/modules?page=2'), 'valid paging URL')
+    check(sc._is_safe_api_url(BASE, BASE + '/api/v1/courses/42/pages/cell%20biology') is False,
+          'decoded whitespace rejected')
+    for next_url in [BASE + '/login', bad_urls[0], bad_urls[2], 'https://other.invalid/api/v1/x']:
+        _reset()
+        response = _response([dict(id=10, name='Page one', position=1, items=[])],
+                             links={'next': {'url': next_url}})
+        with mock.patch('services.study_canvas.requests.get', return_value=response) as get:
+            result = sc.read_course(FEED, 42, now=NOW)
+        check(result['status'] == 'ok: 1 units' and get.call_count == 1, 'unsafe next preserves page one')
+        check(ss.list_units(FEED['member_id'])[0]['name'] == 'Page one', 'page one persisted')
+
+
+def scenario_position_regressions():
+    _reset()
+    modules = [dict(id=10, name='Mod Null Pos', position=None, items=[]),
+               dict(id=20, name='Mod Int Pos', position=2, items=[])]
+    with mock.patch('services.study_canvas.requests.get', return_value=_response(modules)):
+        check(sc.read_course(FEED, 42, now=NOW)['status'] == 'ok: 2 units', 'review null module position input')
+    check([u['position'] for u in ss.list_units(FEED['member_id'])] == [1, 2], 'null module position fallback')
+    for bad_position in [None, True, False, '3', 1.5]:
+        _reset()
+        modules = [dict(id=10, name='Mod 1', position=1, items=[
+            dict(id=1, type='SubHeader', title='Null Pos', position=bad_position),
+            dict(id=2, type='SubHeader', title='Good Pos', position=2)]),
+            dict(id=20, name='Mod Int Pos', position=bad_position, items=[])]
+        with mock.patch('services.study_canvas.requests.get', return_value=_response(modules)):
+            for _ in range(2):
+                check(sc.read_course(FEED, 42, now=NOW)['status'] == 'ok: 2 units', 'repeat read with bad position')
+        units, rows = ss.list_units(FEED['member_id']), _materials()
+        check([u['position'] for u in units] == [1, 2] and
+              all(type(u['position']) is int for u in units), 'module positions are ints')
+        check([rows[str(i)]['position'] for i in (1, 2)] == [1, 2] and
+              all(type(r['position']) is int for r in rows.values()), 'item positions are ints')
+        check(ss.delete_unit(units[0]['id']), 'normalized unit can be deleted')
+
+
+def scenario_malformed_listing_regressions():
+    _reset()
+    good = dict(id=20, name='Good Unit', position=2, items=[
+        dict(id=1, type='SubHeader', title='Good Item', position=1)])
+    with mock.patch('services.study_canvas.requests.get', return_value=_response([good])):
+        sc.read_course(FEED, 42, now=NOW)
+    before_units, before_rows = ss.list_units(FEED['member_id']), _materials(20)
+    for payload in [{'errors': ['bad']}, 'bad', None, 42]:
+        # Even a valid first page must not be stored if a later page is malformed.
+        page = _response([dict(good, name='Should not change')],
+                         links={'next': {'url': BASE + '/api/v1/modules?page=2'}})
+        with mock.patch('services.study_canvas.requests.get', side_effect=[page, _response(payload)]):
+            result = sc.read_course(FEED, 42, now=NOW + dt.timedelta(hours=1))
+        check(result == {'units': 0, 'changed_materials': 0, 'status': 'error: unexpected Canvas reply'},
+              'non-list modules rejected as malformed')
+        check(ss.list_units(FEED['member_id']) == before_units and _materials(20) == before_rows,
+              'malformed response never changes storage')
+    invalid_json = _response()
+    invalid_json.json.side_effect = ValueError('invalid JSON fixture')
+    with mock.patch('services.study_canvas.requests.get', return_value=invalid_json):
+        result = sc.read_course(FEED, 42, now=NOW)
+    check(result['status'] == 'error: unexpected Canvas reply' and
+          ss.list_units(FEED['member_id']) == before_units and _materials(20) == before_rows,
+          'invalid JSON never changes storage')
+    _reset()
+    bad_modules = [dict(id=99, name=None, position=1, items=[]), None, 'bad',
+                   dict(name='Missing id', items=[]), dict(id=None, name='Null id'),
+                   dict(id='', name='Empty id', items=[]),
+                   dict(id=98, name='   '), dict(id=97, name=42)]
+    bad_items = [None, 'bad', dict(id=50, type='SubHeader', title='Bad details', content_details='bad'),
+                 dict(type='SubHeader', title='No ID', position=1),
+                 dict(id=None, type='SubHeader', title='Null ID', position=1),
+                 dict(id='', type='SubHeader', title='Empty ID', position=1),
+                 dict(id=51, type='SubHeader', title='Odd unlock', content_details={'unlock_at': []})]
+    first = dict(id=10, name='First', items=bad_items + [dict(good['items'][0], id=2)])
+    with mock.patch('services.study_canvas.requests.get', return_value=_response(bad_modules + [first, good])):
+        result = sc.read_course(FEED, 42, now=NOW)
+    check(result['status'] == 'ok: 2 units' and result['units'] == 2, 'bad modules isolated')
+    check('2' in _materials() and '1' in _materials(20), 'bad items do not block following items or modules')
+    check(set(_materials()) <= {'2', '51'}, 'missing ids and malformed details never persist bogus rows')
+    # A storage failure in one module is also isolated from the next module.
+    _reset()
+    find = ss.find_canvas_unit
+    def find_or_fail(member, course, module):
+        if module == 10:
+            raise ValueError('bad module fixture')
+        return find(member, course, module)
+    with mock.patch('services.study_canvas.requests.get', return_value=_response([first, good])), \
+         mock.patch.object(ss, 'find_canvas_unit', side_effect=find_or_fail):
+        result = sc.read_course(FEED, 42, now=NOW)
+    check(result['status'] == 'ok: 1 units' and '1' in _materials(20), 'per-module failure isolated')
+
+
+def scenario_change_token_and_listing_size_regressions():
+    _reset()
+    item = _item(1, 'Page', page_url='cells', content_details={'updated_at': STAMP})
+    modules = [dict(id=10, name='Unit 1', items=[item])]
+    for item_stamp, details_stamp, body in [
+            (STAMP, STAMP, 'Old text'), (STAMP, '2026-12-01T15:00:00Z', 'EDITED text'),
+            ('2026-12-01T16:00:00Z', '2026-12-01T15:00:00Z', 'Wrapper edited text')]:
+        item['updated_at'], item['content_details']['updated_at'] = item_stamp, details_stamp
+        with mock.patch('services.study_canvas.requests.get', side_effect=[
+                _response(modules), _response({'body': f'<p>{body}</p>'})]) as get:
+            result = sc.read_course(FEED, 42, now=NOW)
+        check(get.call_count == 2 and result['changed_materials'] == 1 and _materials()['1']['text'] == body,
+              'either timestamp triggers reread')
+        meta = _materials()['1']['meta']
+        check(meta['updated_at'] == f'{item_stamp}|{details_stamp}', 'both timestamps stored in meta')
+    for details, item_size, endpoint_size in [({'size': None}, None, 10), ({'size': 10}, None, 12),
+                                               ({'size': None}, 10, 12), ({'size': 0}, 10, 12)]:
+        _reset()
+        item = _item(5, 'File', content_id=105, content_details=details, size=item_size)
+        modules = [dict(id=10, name='Unit 1', items=[item])]
+        with mock.patch('services.study_canvas.requests.get', side_effect=[_response(modules),
+                _response({'size': endpoint_size, 'content-type': 'text/plain', 'display_name': 'a.txt',
+                           'url': BASE + '/dl/a'}), _response(content=b'File body!')]):
+            sc.read_course(FEED, 42, now=NOW)
+        check(_materials()['5']['meta']['size'] == endpoint_size, 'endpoint size retained')
+        with mock.patch('services.study_canvas.requests.get', return_value=_response(modules)) as get:
+            result = sc.read_course(FEED, 42, now=NOW)
+        check(get.call_count == 1 and result['changed_materials'] == 0, 'unchanged file never redownloaded on size mismatch')
+        if item_size == 10 and details['size'] is None:
+            item['size'] = 11
+            with mock.patch('services.study_canvas.requests.get', side_effect=[_response(modules),
+                    _response({'size': sc.MAX_FILE_BYTES + 1})]) as get:
+                sc.read_course(FEED, 42, now=NOW)
+            check(get.call_count == 2, 'item size fallback detects listing changes')
+
+
+def scenario_omitted_items_regression():
+    _reset()
+    module = dict(id=10, name='Unit 1', position=1, items=[_item(1, 'SubHeader')])
+    with mock.patch('services.study_canvas.requests.get', return_value=_response([module])):
+        sc.read_course(FEED, 42, now=NOW)
+    before = _materials()
+    for items in ['omitted', None, {}, 'bad']:
+        module = dict(id=10, name='Renamed unit', position=3, items_count=60, items_url='...')
+        if items != 'omitted':
+            module['items'] = items
+        with mock.patch('services.study_canvas.requests.get', return_value=_response([module])):
+            check(sc.read_course(FEED, 42, now=NOW)['status'] == 'ok: 1 units', 'missing items accepted')
+        unit = ss.find_canvas_unit(FEED['member_id'], 42, 10)
+        check(_materials() == before, 'omitted or non-list items leave materials untouched')
+        check(unit['name'] == 'Renamed unit' and unit['position'] == 3, 'unit signals still update')
+    with mock.patch('services.study_canvas.requests.get', return_value=_response([dict(module, items=[])])):
+        sc.read_course(FEED, 42, now=NOW)
+    check(_materials()['1']['meta']['gone'] is True, 'explicit empty list still marks gone')
+
+
+def scenario_refresh_failure_retry_regression():
+    for failure in [requests.ConnectionError('net blip'), requests.Timeout('timeout'),
+                    _response(status=500), _response({'errors': ['bad reply']}),
+                    _response(status=401), _response(status=403), _response([])]:
+        feed = dict(FEED, study_read={})
+        def update(feed_id, fields):
+            feed.update(deepcopy(fields))
+        kwargs = {'side_effect': failure} if isinstance(failure, Exception) else {'return_value': failure}
+        with mock.patch.object(sc, 'current_courses', return_value=[42]), \
+             mock.patch.object(storage, 'update_ics_feed', side_effect=update) as saved, \
+             mock.patch('services.study_canvas.requests.get', **kwargs):
+            first = sc.refresh_feed(feed, now=NOW)
+            second = sc.refresh_feed(feed, now=NOW + dt.timedelta(hours=1))
+        should_stamp = first['statuses']['42'].startswith(('ok:', 'error: Canvas refused the token'))
+        check(second['courses'] == (0 if should_stamp else 1), 'hourly retry after transient or malformed reply')
+        check(saved.call_count == int(should_stamp) and bool(feed['study_read']) == should_stamp,
+              'only success and token refusal stamp course')
+
+
+def scenario_streamed_download_regression():
+    # The metadata omits size; the response length and actual stream must each enforce the cap.
+    for headers, chunks, expected_reads, expected_text in [
+            ({'Content-Length': str(sc.MAX_FILE_BYTES + 1)}, [b'never read'], 0, ''),
+            ({}, [b'x' * 65536] * (sc.MAX_FILE_BYTES // 65536) + [b'x', b'never read'],
+             sc.MAX_FILE_BYTES // 65536 + 1, ''),
+            ({'Content-Length': '1'}, [b'x' * 65536] * (sc.MAX_FILE_BYTES // 65536) + [b'x', b'never read'],
+             sc.MAX_FILE_BYTES // 65536 + 1, ''),
+            ({'Content-Length': 'invalid'}, [b'x' * 65536] * (sc.MAX_FILE_BYTES // 65536) + [b'x', b'never read'],
+             sc.MAX_FILE_BYTES // 65536 + 1, ''),
+            ({'Content-Length': 'invalid'}, [b'hello'], 1, 'hello'),
+            ({}, [b'hello'], 1, 'hello')]:
+        _reset()
+        modules = [dict(id=10, name='Unit 1', items=[_item(5, 'File', content_id=105)])]
+        download = _response(headers=headers)
+        yielded = []
+        def stream(chunk_size):
+            check(chunk_size == 65536, 'bounded chunk size')
+            for chunk in chunks:
+                yielded.append(chunk)
+                yield chunk
+        download.iter_content.side_effect = stream
+        with mock.patch('services.study_canvas.requests.get', side_effect=[_response(modules),
+                _response({'content-type': 'text/plain', 'display_name': 'huge.txt', 'url': BASE + '/dl/huge'}),
+                download]) as get:
+            result = sc.read_course(FEED, 42, now=NOW)
+        check(result['status'] == 'ok: 1 units' and _materials()['5']['text'] == expected_text,
+              'oversize streams saved unreadable, small streams extracted')
+        check(len(yielded) == expected_reads, 'oversized stream stops immediately')
+        check(download.__exit__.call_count == 1, 'stream response closed even on early return')
+        check(get.call_args.kwargs == {'headers': {}, 'timeout': sc.TIMEOUT, 'allow_redirects': True,
+                                       'stream': True}, 'streamed download has no token')
+        if not expected_reads:
+            check(not download.iter_content.called, 'large Content-Length rejected before reading')
+
+
+def scenario_null_description_and_missing_ids_regressions():
+    for description in [None, '', ' \t\n ', 42]:
+        _reset()
+        module = dict(id=10, name='Unit 1', items=[_item(3, 'Discussion', content_id=103,
+                       content_details={'description': description})])
+        with mock.patch('services.study_canvas.requests.get', side_effect=[_response([module]),
+                _response({'message': '<p>Real discussion prompt</p>'})]) as get:
+            sc.read_course(FEED, 42, now=NOW)
+        check(get.call_count == 2 and get.call_args.args[0].endswith('/discussion_topics/103'),
+              'null or empty description fetches discussion endpoint')
+        check(_materials()['3']['text'] == 'Real discussion prompt' and _materials()['3']['readable'],
+              'discussion message is readable')
+    for kind in ['Page', 'Assignment', 'Discussion', 'Quiz', 'File']:
+        for missing in [None, '']:
+            _reset()
+            field = 'page_url' if kind == 'Page' else 'content_id'
+            item = _item(1, kind, **{field: missing}, content_details={'description': '<p>Inline text</p>'})
+            with mock.patch('services.study_canvas.requests.get', return_value=_response([
+                    dict(id=10, name='Unit 1', items=[item])])) as get:
+                sc.read_course(FEED, 42, now=NOW)
+            row = _materials()['1']
+            check(get.call_count == 1 and row['text'] == '' and not row['readable'],
+                  f'{kind} with missing id is saved unreadable without item HTTP')
+    _reset()
+    with mock.patch('services.study_canvas.requests.get', return_value=_response([
+            dict(id=10, name='Unit 1', items=[_item(1, 'Page', page_url=42)])])) as get:
+        sc.read_course(FEED, 42, now=NOW)
+    check(get.call_count == 1 and not _materials()['1']['readable'], 'non-string page URL rejected')
+
+
+def scenario_empty_unlock_and_extension_regressions():
+    _reset()
+    modules = [dict(id=10, name='Unit 1', unlock_at='', items=[
+        _item(1, 'SubHeader', content_details={'unlock_at': ''}),
+        _item(2, 'SubHeader', content_details={'unlock_at': '2026-11-01T00:00:00Z'})])]
+    with mock.patch('services.study_canvas.requests.get', return_value=_response(modules)):
+        sc.read_course(FEED, 42, now=NOW)
+    rows = _materials()
+    check(rows['1']['meta']['unlock_at'] is None and all(not r['meta']['drip'] for r in rows.values()),
+          'empty unlock is None and does not create drip')
+    check(sc.extract_text(b'hello', 'application/octet-stream', 'txt') is None, 'dotless filename is not an extension')
+    check(sc.extract_text(b'hello', 'application/octet-stream', 'a.txt') == 'hello', 'real extension still supported')
+
+
+SCENARIOS = [scenario_text_extraction, scenario_read_course_and_change_detection,
+             scenario_pdf_limits_and_cleanup,
+             scenario_size_changes_and_item_failures, scenario_host_guard_and_paging_bounds,
+             scenario_course_errors, scenario_current_courses, scenario_refresh_feed_and_all,
+             scenario_sync_hook, scenario_api_url_regressions, scenario_position_regressions,
+             scenario_malformed_listing_regressions, scenario_change_token_and_listing_size_regressions,
+             scenario_omitted_items_regression, scenario_refresh_failure_retry_regression,
+             scenario_streamed_download_regression, scenario_null_description_and_missing_ids_regressions,
+             scenario_empty_unlock_and_extension_regressions]
+
+
+if __name__ == '__main__':
+    import traceback
+    failed = 0
+    for fn in SCENARIOS:
+        try:
+            fn()
+            print(f'PASS  {fn.__name__}')
+        except Exception:
+            failed += 1
+            print(f'FAIL  {fn.__name__}')
+            traceback.print_exc()
+    raise SystemExit(1 if failed else 0)

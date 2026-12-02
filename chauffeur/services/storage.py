@@ -462,6 +462,15 @@ with db_lock:
     kid_tasks_table = db.table('kid_tasks')
     # K4d: the classes on a child's school feed, named and colored by the family.
     school_classes_table = db.table('school_classes')
+    study_units_table = db.table('study_units')
+    study_materials_table = db.table('study_materials')
+    study_sections_table = db.table('study_sections')
+    study_cards_table = db.table('study_cards')
+    study_reviews_table = db.table('study_reviews')
+    study_tests_table = db.table('study_tests')
+    study_attempts_table = db.table('study_attempts')
+    study_test_units_table = db.table('study_test_units')
+    study_pending_table = db.table('study_pending')
     optional_decisions_table = db.table('optional_decisions')
     # Canceled occurrences. Unlike decisions these are NEVER pruned: the
     # record is the reschedule memory ("canceled, coach sick") and the

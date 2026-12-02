@@ -1,0 +1,580 @@
+"""Study HTTP contract: isolated storage, no providers, real request dispatch."""
+import datetime as dt
+import json
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from unittest import mock
+
+from harness import check
+from fastapi.testclient import TestClient
+from services import storage, auth, study_store as ss, study_aids as sa, study_scan
+import main
+
+logging.getLogger('httpx').setLevel(logging.WARNING)
+
+TABLES = ('units', 'materials', 'sections', 'cards', 'reviews', 'tests', 'attempts', 'test_units', 'pending')
+SECRET = 'answer-only-zygotic'
+
+
+def seed():
+    for name, table in vars(storage).items():
+        if name.endswith('_table'):
+            table.truncate()
+    for mid, role in [('student', 'child'), ('sibling', 'child'), ('parent', 'parent'), ('helper', 'helper')]:
+        storage.add_member(dict(id=mid, name=mid.title(), role=role))
+    c = storage.ensure_school_class('student', 'science', 'Science')
+    storage.update_school_class(c['id'], {'name': 'Science'})
+    u = ss.create_unit('student', 'science', 'Cells')
+    m = ss.upsert_canvas_material(u['id'], 'student', '1', type='Page', title='Cell lesson',
+        position=1, text='Lesson', canvas_updated=None, readable=True, meta={'completed': True})[0]
+    later = ss.upsert_canvas_material(u['id'], 'student', '2', type='Page', title='Later',
+        position=2, text='Later', canvas_updated=None, readable=True)[0]
+    card = ss.add_card(u['id'], m['id'], 'Name the cell?', {'kind': 'term', 'correct': SECRET})
+    hidden = ss.add_card(u['id'], later['id'], 'Hidden?', {'kind': 'term', 'correct': SECRET})
+    ss.set_card_hidden(hidden['id'], True)
+    ss.add_section(u['id'], 'Cells', ['A lesson'], [m['id']])
+    ss.add_section(u['id'], 'Later', ['A later lesson'], [later['id']])
+    task = dict(id='exam', member_id='student', title='Cell test', kind='test', status='open',
+                due_date=(dt.date.today() + dt.timedelta(days=1)).isoformat(), course_key='science')
+    storage.add_kid_task(task)
+    sa.set_test_units('exam', [u['id']])
+    test = ss.save_test('exam', [u['id']], [dict(id='q1', prompt='Name it?',
+        answer={'kind': 'term', 'correct': SECRET}, material_id=m['id'])], 'hash')
+    other = ss.create_unit('sibling', 'science', 'Other')
+    return u, m, card, test, other
+
+
+def snapshots():
+    return {n: json.dumps(getattr(storage, 'study_' + n + '_table').all(), sort_keys=True) for n in TABLES}
+
+
+def summary_fixture():
+    u, m, card, test, other = seed()
+    today = dt.date.today()
+    ss.update_material(m['id'], {'meta': {'completed': True, 'content_id': '1'}})
+    ss.put_review('student', card['id'], box=3, due_on=today, last_status='right')
+    future = ss.add_card(u['id'], m['id'], 'Reviewed later?', {'kind': 'term', 'correct': SECRET})
+    ss.put_review('student', future['id'], box=2, due_on=today + dt.timedelta(days=2), last_status='right')
+    ss.add_card(u['id'], None, 'Unbound?', {'kind': 'term', 'correct': SECRET})
+    later = ss.list_materials(u['id'])[1]
+    ss.add_card(u['id'], later['id'], 'Coming up?', {'kind': 'term', 'correct': SECRET})
+    extra = ss.create_unit('student', 'science', 'Genetics')
+    sheet = ss.add_scan_material(extra['id'], 'student', 'Genes', 'Lesson')
+    ss.add_card(extra['id'], sheet['id'], 'Gene?', {'kind': 'term', 'correct': SECRET})
+    # Exercise stored links and the read-only Canvas matching fallback.
+    storage.add_kid_task(dict(id='canvas-exam', member_id='student', title='Canvas test', kind='test',
+        status='open', due_date=today.isoformat(), course_key='science',
+        url='https://school.invalid/courses/1/assignments/1'))
+    return u, extra
+
+
+def scenario_summary_cost_and_parity():
+    units = summary_fixture()
+    expected = {u['id']: {'progress': sa.progress('student', u['id']),
+        'due_cards': sum(c['unit_id'] == u['id'] for c in sa.todays_cards('student', limit=1000)),
+        'test': main._study_test_summary(sa.unit_tests(u['id'])[0]) if sa.unit_tests(u['id']) else None} for u in units}
+    with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        with ExitStack() as stack:
+            calls = {name: stack.enter_context(mock.patch.object(ss, name, wraps=getattr(ss, name)))
+                     for name in ('list_reviews', 'list_materials', 'list_cards', 'get_test_units')}
+            tasks = stack.enter_context(mock.patch.object(storage, 'get_kid_tasks', wraps=storage.get_kid_tasks))
+            before = snapshots()
+            response = client.get('/api/study/units?member_id=student', headers={'x-member-token': 'student'})
+            check(response.status_code == 200, response.text)
+            for row in response.json():
+                check({k: row[k] for k in expected[row['id']]} == expected[row['id']], 'summary matches service functions')
+            check(calls['list_reviews'].call_count == 1, 'one reviews read per child')
+            check(tasks.call_count == 1 and calls['get_test_units'].call_count == 2, 'one upcoming test-link pass')
+            for name in ('list_materials', 'list_cards'):
+                check([c.args[0] for c in calls[name].call_args_list] == [u['id'] for u in units], 'one ' + name + ' per unit')
+            check(before == snapshots(), 'summary remains read-only')
+        with mock.patch.object(ss, 'list_materials', wraps=ss.list_materials) as materials, mock.patch.object(ss, 'list_cards', wraps=ss.list_cards) as cards:
+            r = client.get(f'/api/study/units/{units[0]["id"]}?member_id=student', headers={'x-member-token': 'student'})
+            check(r.json()['progress'] == expected[units[0]['id']]['progress'], 'detail progress parity')
+            check(materials.call_count == cards.call_count == 1, 'detail reuses materials and cards')
+        storage.study_tests_table.truncate()
+        ss.update_unit(units[0]['id'], {'status_line': 'Waiting for allowance'})
+        with mock.patch.object(sa, 'unit_tests', side_effect=AssertionError('Do not loop over units')):
+            for task in ('exam', 'canvas-exam'):
+                r = client.get(f'/api/study/tests/{task}?member_id=student', headers={'x-member-token': 'student'})
+                check(r.status_code == 200 and r.json()['status'] == 'none'
+                      and r.json()['unit_ids'] == [units[0]['id']]
+                      and r.json()['message'] == 'Waiting for allowance', 'direct test links and matching fallback')
+
+
+def scenario_materials_roles_and_trim():
+    u, m, card, test, other = seed()
+    sheet = ss.add_scan_material(u['id'], 'student', 'Fractional', 'Lesson')
+    with storage.db_lock:
+        storage.study_materials_table.update({'position': 1.5, 'hidden': True}, storage.Query().id == sheet['id'])
+    with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        detail = client.get(f'/api/study/units/{u["id"]}?member_id=student', headers={'x-member-token': 'student'}).json()
+        material = next(row for row in detail['materials'] if row['id'] == sheet['id'])
+        check(material.get('position') == 1.5 and material.get('hidden') is True, 'materials expose positions and hidden state')
+        for target in ('student', 'parent', 'missing'):
+            r = client.get('/api/study/units?member_id=' + target, headers={'x-member-token': 'helper'})
+            check(r.status_code == 403, 'helper role checked before target')
+        r = client.post('/api/study/units', json={'member_id': 'student', 'class_key': ' science ', 'name': 'Trim'}, headers={'x-member-token': 'student'})
+        check(r.status_code == 200 and r.json()['class_key'] == 'science', 'class key stripped')
+
+
+def scenario_worksheet_threadpool():
+    import asyncio
+    import threading
+    seed()
+    def read(*args):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return {'worker_thread': threading.get_ident()}
+        raise AssertionError('Blocking worksheet read ran on the event loop')
+    with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member), mock.patch.object(study_scan, 'read_worksheet', side_effect=read):
+        r = TestClient(main.app).post('/api/study/worksheet/read', data={'member_id': 'student'},
+            files=[('photos', ('sheet.png', b'image', 'image/png'))], headers={'x-member-token': 'student'})
+        check(r.status_code == 200 and r.json().get('worker_thread'), 'worksheet read runs in a worker')
+
+
+def scenario_study_indexes():
+    from services.storage_sqlite import _translate
+    fields = {'units': ('id', 'member_id'), 'materials': ('id', 'unit_id'), 'sections': ('unit_id',),
+              'cards': ('id', 'unit_id', 'material_id'), 'reviews': ('member_id', 'card_id'),
+              'tests': ('id', 'task_id'), 'attempts': ('member_id', 'test_id'), 'test_units': ('task_id', 'unit_id'),
+              'pending': ('member_id',)}
+    for name, keys in fields.items():
+        table = getattr(storage, 'study_' + name + '_table')
+        for key in keys:
+            sql, params = _translate(getattr(storage.Query(), key) == 'fixture')
+            plan = table._conn().execute(f'EXPLAIN QUERY PLAN SELECT doc_id, data FROM "{table.name}" WHERE {sql} ORDER BY doc_id', params).fetchall()
+            check(any('USING INDEX idx_' + table.name + '_' + key in row[3] for row in plan), f'indexed Query lookup: {name}.{key}')
+
+
+def scenario_routes(default_actor='student'):
+    u, m, card, test, other = seed()
+    with ExitStack() as stack:
+        stack.enter_context(mock.patch.object(auth, 'enforcing', return_value=False))
+        stack.enter_context(mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member))
+        stack.enter_context(mock.patch('services.model_pools.call_pool_json', side_effect=AssertionError('Live pool')))
+        client = TestClient(main.app)
+        def req(method, path, body=None, actor=default_actor, code=200):
+            r = client.request(method, '/api/study/' + path, json=body,
+                headers={'x-member-token': actor})
+            check(r.status_code == code, f'{method} {path}: {r.status_code} {r.text}')
+            return r.json()
+        before = snapshots()
+        for path in ['units?member_id=student', 'units?member_id=student&class_key=science',
+                     f'units/{u["id"]}?member_id=student', 'cards/today?member_id=student',
+                     'tests/exam?member_id=student', 'worksheet/default-unit?member_id=student&class_key=science']:
+            data = req('GET', path)
+            check(SECRET not in json.dumps(data), f'Answer leaked: {path}')
+        check(before == snapshots(), 'GETs must not write any study table, even a stale auto line')
+        units = req('GET', 'units?member_id=student')
+        check(units[0]['due_cards'] == 1 and units[0]['class_display'] == 'Science', 'unit summary')
+        detail = req('GET', f'units/{u["id"]}?member_id=student')
+        check(detail['cards'][1]['hidden'] and detail['cards'][1]['coming_up'], 'hidden and coming up')
+        for actor in ['student', 'parent']:
+            req('GET', 'units?member_id=student', actor=actor)
+        # Every entry point has the same actor gate, before any service write.
+        protected = [
+            ('POST', 'pending/check', {'member_id': 'student'}),
+            ('GET', f'units/{u["id"]}?member_id=student', None),
+            ('GET', 'cards/today?member_id=student', None),
+            ('GET', 'tests/exam?member_id=student', None),
+            ('GET', 'worksheet/default-unit?member_id=student&class_key=science', None),
+            ('POST', 'units', {'member_id': 'student', 'class_key': 'science', 'name': 'Denied'}),
+            ('POST', f'units/{u["id"]}/line', {'member_id': 'student', 'position': 2}),
+            ('POST', f'units/{u["id"]}/update', {'member_id': 'student'}),
+            ('POST', f'cards/{card["id"]}/answer', {'member_id': 'student', 'given': SECRET}),
+            ('POST', f'cards/{card["id"]}/hide', {'member_id': 'student', 'hidden': True}),
+            ('POST', 'tests/exam/build', {'member_id': 'student'}),
+            ('POST', f'tests/{test["id"]}/answer', {'member_id': 'student', 'question_id': 'q1', 'given': SECRET}),
+            ('POST', f'tests/{test["id"]}/finish', {'member_id': 'student', 'results': []}),
+            ('POST', 'tests/exam/units', {'member_id': 'student', 'unit_ids': []}),
+            ('POST', 'worksheet/save', {'member_id': 'student', 'unit_id': u['id'], 'text': 'No'}),
+            ('PATCH', f'materials/{m["id"]}', {'member_id': 'student', 'title': 'No'}),
+            ('DELETE', f'materials/{m["id"]}?member_id=student', None),
+        ]
+        before = snapshots()
+        for method, path, body in protected:
+            for denied in ['helper', 'sibling']:
+                req(method, path, body, actor=denied, code=403)
+        check(before == snapshots(), 'refused actors never write')
+        req('GET', 'units?member_id=student', actor='helper', code=403)
+        req('GET', 'units?member_id=sibling', actor='student', code=403)
+        req('GET', f'units/{other["id"]}?member_id=student', code=404)
+        req('GET', 'units?member_id=parent', actor='parent', code=400)
+        b = {'member_id': 'student'}
+        check(req('POST', f'units/{u["id"]}/line', dict(b, position=2))['effective'] == 2, 'hand line')
+        req('POST', f'units/{u["id"]}/line', dict(b, position=-1), code=400)
+        req('POST', f'units/{u["id"]}/line', dict(b, position=None))
+        req('POST', 'units', dict(b, name='   '), code=400)
+        req('POST', 'units', dict(b, name='x' * 81), code=400)
+        check(req('POST', 'units', dict(b, class_key='science', name='  Hand unit  '))['name'] == 'Hand unit', 'trim')
+        for path, function in [(f'units/{u["id"]}/update', 'update_unit'), ('tests/exam/build', 'build_practice_test')]:
+            with mock.patch.object(sa, function, return_value={'status': 'waiting'}) as call:
+                check(req('POST', path, b) == {'status': 'waiting'}, 'foreground service result')
+                check(call.call_args.kwargs == {'foreground': True}, 'foreground')
+        with mock.patch.object(sa, 'build_practice_test', return_value=test):
+            check(SECRET not in json.dumps(req('POST', 'tests/exam/build', b)), 'build response never leaks answers')
+        answer = req('POST', f'cards/{card["id"]}/answer', dict(b, given=SECRET))
+        check(answer['status'] == 'right' and ss.get_review('student', card['id']), 'checked and recorded')
+        req('POST', f'cards/{card["id"]}/answer', dict(b, given='x' * 501), code=400)
+        req('POST', f'cards/{card["id"]}/hide', dict(b, hidden=True))
+        check(ss.get_card(card['id'])['hidden'], 'hidden')
+        req('POST', f'tests/{test["id"]}/answer', dict(b, question_id='q1', given=SECRET))
+        req('POST', f'tests/{test["id"]}/answer', dict(b, question_id='q1', given='x' * 501), code=400)
+        req('POST', f'tests/{test["id"]}/answer', dict(b, question_id='foreign', given='x'), code=404)
+        check(not ss.list_attempts('student'), 'one question does not store an attempt')
+        attempt = req('POST', f'tests/{test["id"]}/finish', dict(b, results=[{'question_id': 'q1', 'status': 'right'}]))
+        check(attempt['right'] == 1 and attempt['attempt_line'], 'attempt plus line')
+        req('POST', 'tests/exam/units', dict(b, unit_ids=[other['id']]), code=404)
+        req('POST', 'tests/exam/units', dict(b, unit_ids=[u['id']]))
+        saved = req('POST', 'worksheet/save', dict(b, unit_id=u['id'], title='Scan', text='Text'))
+        req('PATCH', f'materials/{saved["id"]}', dict(b, title='Renamed'))
+        dest = req('POST', 'units', dict(b, class_key='science', name='Destination'))
+        req('PATCH', f'materials/{saved["id"]}', dict(b, unit_id=dest['id']))
+        check(ss.get_material(saved['id'])['unit_id'] == dest['id'], 'scan moved')
+        req('DELETE', f'materials/{saved["id"]}?member_id=student')
+        req('PATCH', f'materials/{m["id"]}', dict(b, title='No'), code=400)
+        req('DELETE', f'materials/{m["id"]}?member_id=student', code=400)
+        with mock.patch.object(study_scan, 'read_worksheet', return_value={'error': 'Try again'}) as read:
+            for denied in ['helper', 'sibling']:
+                r = client.post('/api/study/worksheet/read', data=b,
+                    files=[('photos', ('sheet.png', b'image', 'image/png'))], headers={'x-member-token': denied})
+                check(r.status_code == 403, 'scan identity gate')
+            for count, code in [(0, 400), (1, 200), (7, 400)]:
+                r = client.post('/api/study/worksheet/read', data=b,
+                    files=[('photos', ('sheet.png', b'image', 'image/png'))] * count,
+                    headers={'x-member-token': default_actor})
+                check(r.status_code == code, f'photo count {count}: {r.status_code}')
+            check(read.call_count == 1 and read.call_args.args[1] == [{'mime': 'image/png', 'b64': 'aW1hZ2U='}], 'one encoded call')
+            r = client.post('/api/study/worksheet/read', data=b,
+                files=[('photos', ('large.png', b'x' * (10 * 1024 * 1024 + 1), 'image/png'))],
+                headers={'x-member-token': default_actor})
+            check(r.status_code == 413 and read.call_count == 1, 'size rejected before reading service')
+        with mock.patch.object(auth, 'enforcing', return_value=True):
+            req('POST', 'units', dict(b, name='Impersonation', actor_id='parent'), actor='student', code=403)
+        # Missing and waiting tests are reads, even when material is ready.
+        storage.study_tests_table.truncate()
+        ss.update_unit(u['id'], {'status_line': 'Updating, next try at tomorrow'})
+        before = snapshots()
+        check(req('GET', 'tests/exam?member_id=student') == {'status': 'none', 'unit_ids': [u['id']],
+              'class_key': 'science', 'message': 'Updating, next try at tomorrow', 'pending_count': 0}, 'deferred is not running')
+        check(before == snapshots(), 'waiting read does not build or persist links')
+        ss.update_unit(u['id'], {'status_line': ''})
+        check(req('GET', 'tests/exam?member_id=student') == {'status': 'none', 'unit_ids': [u['id']],
+              'class_key': 'science', 'message': '', 'pending_count': 0}, 'none status')
+
+
+def scenario_foreign_ids_and_choices():
+    u, m, card, test, other = seed()
+    foreign_material = ss.add_scan_material(other['id'], 'sibling', 'Private sheet', 'Private text')
+    foreign_card = ss.add_card(other['id'], foreign_material['id'], 'Private?', {'kind': 'term', 'correct': SECRET})
+    storage.add_kid_task(dict(id='other-exam', member_id='sibling', title='Private exam', kind='test',
+        status='open', due_date=(dt.date.today() + dt.timedelta(days=1)).isoformat()))
+    foreign_test = ss.save_test('other-exam', [other['id']], [], 'private')
+    choice = ss.add_card(u['id'], m['id'], 'Choose?', {'kind': 'choice', 'choices': ['Red', 'Blue'],
+        'correct_index': 1, 'correct': 'Blue', 'why': SECRET})
+    number = ss.add_card(u['id'], m['id'], 'How many?', {'kind': 'number', 'value': 17, 'correct': '17', 'why': SECRET})
+    with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        b = {'member_id': 'student'}
+        paths = [('GET', 'tests/other-exam?member_id=student', None),
+            ('POST', 'tests/other-exam/build', b),
+            ('POST', 'tests/other-exam/units', dict(b, unit_ids=[u['id']])),
+            ('POST', f'cards/{foreign_card["id"]}/answer', dict(b, given='x')),
+            ('POST', f'cards/{foreign_card["id"]}/hide', dict(b, hidden=True)),
+            ('POST', f'tests/{foreign_test["id"]}/answer', dict(b, question_id='q', given='x')),
+            ('POST', f'tests/{foreign_test["id"]}/finish', dict(b, results=[])),
+            ('PATCH', f'materials/{foreign_material["id"]}', dict(b, title='No')),
+            ('DELETE', f'materials/{foreign_material["id"]}?member_id=student', None),
+            ('POST', 'worksheet/save', dict(b, unit_id=other['id'], title='No', text='No'))]
+        before = snapshots()
+        for method, path, body in paths:
+            r = client.request(method, '/api/study/' + path, json=body, headers={'x-member-token': 'student'})
+            check(r.status_code == 404, f'foreign object {method} {path}: {r.text}')
+        check(before == snapshots(), 'foreign ids never write')
+        r = client.get('/api/study/cards/today?member_id=student', headers={'x-member-token': 'student'})
+        rows = {c['id']: c for c in r.json()['cards']}
+        check(rows[choice['id']]['choices'] == ['Red', 'Blue'] and rows[choice['id']]['answer_kind'] == 'choice', 'choices projected')
+        check('choices' not in rows[number['id']], 'non-choice has no choices')
+        check(SECRET not in r.text, 'why stays private')
+        before = snapshots()
+        r = client.get('/api/study/units?member_id=student&actor_id=student')
+        check(r.status_code == 200 and before == snapshots(), 'query claim allowed without a token')
+
+
+def scenario_pending_recovery():
+    u, m, card, test, other = seed()
+    answer = dict(kind='short', correct='Cell membranes control what goes in and out.')
+    ss.update_card_answer(card['id'], answer)
+    questions = [dict(test['questions'][0], answer=answer)]
+    with storage.db_lock:
+        storage.study_tests_table.update({'questions': questions}, storage.Query().id == test['id'])
+    b = {'member_id': 'student'}
+    with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        def req(method, path, body=None):
+            r = client.request(method, '/api/study/' + path, json=body, headers={'x-member-token': 'student'})
+            check(r.status_code == 200, r.text)
+            return r.json()
+        with mock.patch('services.model_pools.credentials', return_value=('model', 'fake')), \
+                mock.patch('services.model_pools.call_pool_json', return_value={'error': 'grader down'}):
+            for _ in range(2):
+                req('POST', f'cards/{card["id"]}/answer', dict(b, given='  original answer  '))
+                req('POST', f'tests/{test["id"]}/answer', dict(b, question_id='q1', given=17))
+            check(len(ss.list_pending('student')) == 2 and not ss.get_review('student', card['id']), 'upsert pending without review')
+            check([p['given'] for p in ss.list_pending('student')] == ['  original answer  ', 17], 'given saved as sent')
+            before = snapshots()
+            check(req('GET', 'cards/today?member_id=student')['pending_count'] == 1, 'member retryable count')
+            check(req('GET', f'units/{u["id"]}?member_id=student')['pending_count'] == 1, 'unit response retryable count')
+            check(req('GET', 'tests/exam?member_id=student')['pending_count'] == 0, 'unfinished question excluded')
+            check(before == snapshots(), 'GETs do not retry or write pending')
+            response = req('POST', 'pending/check', b)
+            check(response == {'checked': [], 'still_pending': 1}, 'outage stops immediately')
+            check([p['tries'] for p in ss.list_pending('student')] == [1, 0], 'only first row retried')
+        # An unfinished question is never consumed by the retry path.
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'right'}) as grader:
+            response = req('POST', 'pending/check', b)
+            check(len(response['checked']) == 1 and response['still_pending'] == 0 and grader.call_count == 1, 'unfinished question left alone')
+        review = ss.get_review('student', card['id'])
+        attempt = req('POST', f'tests/{test["id"]}/finish', dict(b, results=[dict(question_id='q1', status='pending')]))
+        check(ss.list_pending('student')[0]['attempt_id'] == attempt['id'], 'finish attaches attempt')
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'right'}) as grader:
+            response = req('POST', 'pending/check', b)
+            check(response['checked'] == [dict(kind='question', card_id=None, test_id=test['id'], question_id='q1', status='right')]
+                  and response['still_pending'] == 0, 'resolved question response')
+            changed = ss.last_attempt('student', test['id'])
+            check(changed['right'] == 1 and changed['pending'] == [] and changed['missed'] == [], 'attempt changed exactly once')
+            check(req('POST', 'pending/check', b) == {'checked': [], 'still_pending': 0} and grader.call_count == 1, 'second check idle')
+            check(ss.last_attempt('student', test['id']) == changed and ss.get_review('student', card['id']) == review, 'no duplicate progress')
+
+
+def scenario_linked_later_test_and_running():
+    u, m, card, test, other = seed()
+    storage.add_kid_task(dict(id='later-exam', member_id='student', title='Later test', kind='test', status='open',
+        due_date=(dt.date.today() + dt.timedelta(days=2)).isoformat(), course_key='science'))
+    sa.set_test_units('later-exam', [u['id']])
+    with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        def get():
+            return client.get('/api/study/tests/later-exam?member_id=student', headers={'x-member-token': 'student'}).json()
+        before = snapshots()
+        check(get()['unit_ids'] == [u['id']] and get()['class_key'] == 'science', 'later test knows shared link')
+        check(before == snapshots(), 'link lookup read only')
+        with mock.patch('services.model_pools.credentials', return_value=('model', 'fake')), \
+                mock.patch('services.model_pools.call_pool_json', return_value={'deferred': True}):
+            sa.build_practice_test('later-exam')
+        check(get()['status'] == 'none' and get()['message'], 'deferred background leaves foreground action')
+        with mock.patch('services.model_pools.credentials', return_value=('model', 'fake')), \
+                mock.patch('services.model_pools.call_pool_json', side_effect=RuntimeError('provider failed')) as pool:
+            sa.build_practice_test('later-exam', foreground=True)
+        check(pool.call_count == 1 and 'later-exam' not in sa._BUILDING_TESTS,
+              'provider exception clears building task')
+        check(get()['status'] == 'none', 'GET after provider exception does not wait')
+        def build_reply(*args, **kwargs):
+            check(get()['status'] == 'waiting', 'only actual in-flight build waits')
+            check(kwargs['background'] is False, 'tapped build foreground')
+            return {'questions': [dict(prompt=f'Question {i}', material_id=m['id'], answer=card['answer']) for i in range(5)]}
+        with mock.patch('services.model_pools.credentials', return_value=('model', 'fake')), \
+                mock.patch('services.model_pools.call_pool_json', side_effect=build_reply):
+            r = client.post('/api/study/tests/later-exam/build', json={'member_id': 'student'}, headers={'x-member-token': 'student'})
+            check(r.status_code == 200 and len(r.json()['questions']) == 5, 'foreground succeeds after deferral')
+        check(not sa.test_build_running('later-exam'), 'running marker cleared')
+
+
+def _study_request(client, method, path, body=None, actor='student'):
+    response = client.request(method, '/api/study/' + path, json=body,
+                              headers={'x-member-token': actor})
+    check(response.status_code == 200, response.text)
+    return response.json()
+
+
+def scenario_pending_concurrency():
+    u, m, card, test, other = seed()
+    other_card = ss.add_card(other['id'], None, 'Choose blue?',
+        dict(kind='choice', choices=['Red', 'Blue'], correct_index=1, correct='Blue'))
+    ss.save_pending('student', 'card', 'old answer', card_id=card['id'])
+    entered, release = threading.Event(), threading.Event()
+    real_check = sa.study_check.check
+    def grade(prompt, answer, given):
+        if given == 'old answer':
+            entered.set()
+            check(release.wait(10), 'blocked grader released')
+            return {'status': 'right'}
+        return real_check(prompt, answer, given)
+    with mock.patch.object(auth, 'enforcing', return_value=False), \
+            mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member), \
+            mock.patch.object(sa.study_check, 'check', side_effect=grade), \
+            ThreadPoolExecutor(max_workers=3) as workers:
+        client = TestClient(main.app)
+        retry = workers.submit(_study_request, client, 'POST', 'pending/check', {'member_id': 'student'})
+        try:
+            check(entered.wait(5), 'pending grader entered')
+            answer = workers.submit(_study_request, client, 'POST', f'cards/{other_card["id"]}/answer',
+                                    {'member_id': 'sibling', 'given': 1}, 'sibling')
+            duplicate = workers.submit(_study_request, client, 'POST', 'pending/check', {'member_id': 'student'})
+            check(answer.result(timeout=3)['status'] == 'right', 'other member answers during slow retry')
+            check(duplicate.result(timeout=3) == {'checked': [], 'still_pending': 1},
+                  'same member duplicate returns immediately')
+        finally:
+            release.set()
+        check(len(retry.result(timeout=5)['checked']) == 1, 'original retry finishes')
+    check(not sa._CHECKING_MEMBERS, 'member marker cleared on completion')
+
+
+def scenario_pending_replaced_during_check():
+    for live_status in ('pending', 'right'):
+        u, m, card, test, other = seed()
+        original = ss.save_pending('student', 'card', 'old answer', card_id=card['id'])
+        entered, release = threading.Event(), threading.Event()
+        def grade(prompt, answer, given):
+            if given == 'old answer':
+                entered.set()
+                check(release.wait(10), 'blocked grader released')
+                return {'status': 'right'}
+            return {'status': live_status}
+        with mock.patch.object(auth, 'enforcing', return_value=False), \
+                mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member), \
+                mock.patch.object(sa.study_check, 'check', side_effect=grade), \
+                mock.patch.object(sa, 'record_card', wraps=sa.record_card) as record, \
+                ThreadPoolExecutor(max_workers=2) as workers:
+            client = TestClient(main.app)
+            retry = workers.submit(_study_request, client, 'POST', 'pending/check', {'member_id': 'student'})
+            try:
+                check(entered.wait(5), 'old answer in flight')
+                live = workers.submit(_study_request, client, 'POST', f'cards/{card["id"]}/answer',
+                                      {'member_id': 'student', 'given': 'new answer'})
+                check(live.result(timeout=3)['status'] == live_status, 'live answer completes during retry')
+                if live_status == 'pending':
+                    replacement = ss.list_pending('student')[0]
+                    check(replacement['id'] != original['id'] and replacement['given'] == 'new answer',
+                          'new submission has a new identity')
+            finally:
+                release.set()
+            check(retry.result(timeout=5)['checked'] == [], 'stale retry cannot apply progress')
+            if live_status == 'pending':
+                check(not ss.get_review('student', card['id']), 'old answer creates no review')
+                with mock.patch.object(sa.study_check, 'check', return_value={'status': 'right'}):
+                    _study_request(client, 'POST', 'pending/check', {'member_id': 'student'})
+            check(sum(call.args[2]['status'] != 'pending' for call in record.call_args_list) == 1,
+                  'exactly one definitive review update')
+            check(ss.get_review('student', card['id'])['box'] == 2 and not ss.list_pending('student'),
+                  'review advanced once and pending cleared')
+
+
+def scenario_unfinished_questions_do_not_starve():
+    u, m, card, test, other = seed()
+    for i in range(5):
+        ss.save_pending('student', 'question', 'abandoned', test_id=test['id'], question_id=f'q{i}')
+    ss.save_pending('student', 'card', SECRET, card_id=card['id'])
+    with mock.patch.object(auth, 'enforcing', return_value=False), \
+            mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        for path in ('cards/today?member_id=student', f'units/{u["id"]}?member_id=student'):
+            check(_study_request(client, 'GET', path)['pending_count'] == 1, 'only card counted before retry')
+        check(_study_request(client, 'GET', 'tests/exam?member_id=student')['pending_count'] == 0,
+              'abandoned questions excluded from test count')
+        result = _study_request(client, 'POST', 'pending/check', {'member_id': 'student'})
+        check(len(result['checked']) == 1 and result['checked'][0]['card_id'] == card['id']
+              and result['still_pending'] == 0, 'card after five abandoned questions resolves')
+        for path in ('cards/today?member_id=student', f'units/{u["id"]}?member_id=student',
+                     'tests/exam?member_id=student'):
+            check(_study_request(client, 'GET', path)['pending_count'] == 0, 'no retryable rows remain')
+    check(len(ss.list_pending('student')) == 5, 'unattached submissions retained')
+
+
+def scenario_pending_retakes():
+    u, m, card, test, other = seed()
+    body = {'member_id': 'student'}
+    with mock.patch.object(auth, 'enforcing', return_value=False), \
+            mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        attempts = []
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'pending'}):
+            for given in ('first answer', 'second answer'):
+                _study_request(client, 'POST', f'tests/{test["id"]}/answer', dict(body, question_id='q1', given=given))
+                attempts.append(_study_request(client, 'POST', f'tests/{test["id"]}/finish',
+                    dict(body, results=[dict(question_id='q1', status='pending')])))
+        rows = ss.list_pending('student')
+        check([(row['attempt_id'], row['given']) for row in rows]
+              == [(attempts[0]['id'], 'first answer'), (attempts[1]['id'], 'second answer')],
+              'retake preserves each finished attempt submission')
+        # A definitive answer on another retake must not resolve either finished attempt.
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'pending'}):
+            _study_request(client, 'POST', f'tests/{test["id"]}/answer',
+                           dict(body, question_id='q1', given='unfinished third answer'))
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'right'}):
+            _study_request(client, 'POST', f'tests/{test["id"]}/answer', dict(body, question_id='q1', given='third answer'))
+        check(ss.list_pending('student') == rows, 'live answer leaves finished attempts untouched')
+        def grade(prompt, answer, given):
+            return {'status': 'right' if given == 'first answer' else 'wrong'}
+        with mock.patch.object(sa.study_check, 'check', side_effect=grade) as grader:
+            result = _study_request(client, 'POST', 'pending/check', body)
+        check([call.args[2] for call in grader.call_args_list] == ['first answer', 'second answer'],
+              'each attempt graded using its own answer')
+        check([row['status'] for row in result['checked']] == ['right', 'wrong'] and result['still_pending'] == 0,
+              'both attempts resolved separately')
+        saved = {row['id']: row for row in ss.list_attempts('student', test['id'])}
+        check(saved[attempts[0]['id']]['right'] == 1 and saved[attempts[0]['id']]['pending'] == [], 'a1 right')
+        check(saved[attempts[1]['id']]['missed'] == ['q1'] and saved[attempts[1]['id']]['pending'] == [], 'a2 wrong')
+        latest = _study_request(client, 'GET', 'tests/exam?member_id=student')
+        check(latest['pending_count'] == 0 and 'not checked yet' not in latest['last_attempt']
+              and latest['last_attempt'].startswith('0 of 1'), 'latest attempt has no pending question')
+
+
+def scenario_check_marker_cleared_on_error():
+    u, m, card, test, other = seed()
+    ss.save_pending('student', 'card', SECRET, card_id=card['id'])
+    with mock.patch.object(sa.study_check, 'check', side_effect=RuntimeError('grader failed')):
+        try:
+            sa.check_pending('student')
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('grader failure must propagate')
+    check(not sa._CHECKING_MEMBERS, 'member marker cleared on exception')
+    check(len(sa.check_pending('student')['checked']) == 1, 'later retry can proceed')
+
+
+def scenario_pending_bound_and_wrong():
+    u, m, card, test, other = seed()
+    for i in range(6):
+        c = ss.add_card(u['id'], m['id'], f'Card {i}', dict(kind='term', correct='cell'))
+        ss.save_pending('student', 'card', 'cell', card_id=c['id'])
+    attempt = ss.add_attempt('student', test['id'], right=0, total=1, missed=[], pending=['q1'])
+    ss.save_pending('student', 'question', 'incorrect', test_id=test['id'], question_id='q1')
+    ss.attach_pending(attempt)
+    # Another member's row is never retried or included in this member's count.
+    ss.save_pending('sibling', 'card', 'secret', card_id='foreign')
+    result = sa.check_pending('student')
+    check(len(result['checked']) == 5 and result['still_pending'] == 2, 'oldest five per request')
+    result = sa.check_pending('student')
+    check([r['status'] for r in result['checked']] == ['right', 'wrong'] and result['still_pending'] == 0, 'remaining rows resolved')
+    check(ss.last_attempt('student', test['id'])['missed'] == ['q1']
+          and ss.last_attempt('student', test['id'])['pending'] == [], 'wrong pending moves to missed')
+    before = snapshots()
+    check(sa.check_pending('student') == {'checked': [], 'still_pending': 0} and before == snapshots(), 'repeat check writes nothing')
+    check(len(ss.list_pending('sibling')) == 1, 'other member remains pending')
+
+
+if __name__ == '__main__':
+    scenario_pending_concurrency()
+    scenario_pending_replaced_during_check()
+    scenario_unfinished_questions_do_not_starve()
+    scenario_pending_retakes()
+    scenario_check_marker_cleared_on_error()
+    scenario_pending_recovery()
+    scenario_pending_bound_and_wrong()
+    scenario_linked_later_test_and_running()
+    scenario_summary_cost_and_parity()
+    scenario_materials_roles_and_trim()
+    scenario_worksheet_threadpool()
+    scenario_study_indexes()
+    scenario_routes()
+    scenario_routes('parent')
+    scenario_foreign_ids_and_choices()
+    print('PASS study route contract')

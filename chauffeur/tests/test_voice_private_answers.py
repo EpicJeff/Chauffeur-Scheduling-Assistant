@@ -142,6 +142,11 @@ class PrivateAnswerTests(unittest.TestCase):
         return speech, keep
 
     # --- classification ------------------------------------------------------
+    def test_study_tools_stay_private(self):
+        names = {'get_study_units', 'get_study_aids', 'make_practice_test', 'set_taught_line'}
+        self.assertTrue(names <= voice_tools.PRIVATE)
+        self.assertFalse(names & voice_tools.SPEAKABLE)
+
     def test_every_registry_tool_is_classified(self):
         from services import agent_tools_v2
         names = {t['name'] for t in agent_tools_v2.get_available_tools() + agent_tools_v2.get_admin_tools()}

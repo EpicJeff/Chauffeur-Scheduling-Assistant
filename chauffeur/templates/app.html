@@ -130,6 +130,7 @@
     <link rel="stylesheet" href="{{ 'static/pwa_child_shell.css'|ver }}">
     <script defer src="{{ 'static/pwa_child_shell.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_school.js'|ver }}"></script>
+    <script defer src="{{ 'static/pwa_study.js'|ver }}"></script>
     <script defer src="{{ 'static/app_voice.js'|ver }}"></script>
     <!-- Alpine, for the avatar editor overlay (avatar arc A3). app.html is
          otherwise vanilla JS on purpose; Alpine here only animates that one
@@ -1385,6 +1386,17 @@
                                : '<p class="text-xs text-gray-500 italic py-1">Nothing due this week.</p>'}
                 ${bucket}
             </div>`;
+        }
+
+        function renderStudyDueRow(studyDue, memberId) {
+            const count = Number(studyDue?.count || 0);
+            if (!count || !memberId || typeof pwaStudyOpenToday !== 'function') return '';
+            const label = `Cards to review: ${count}`;
+            if (currentMemberRole() === 'child') {
+                const arrow = typeof pwaIcon === 'function' ? pwaIcon('arrow') : '›';
+                return `<button type="button" data-study-due-row onclick="pwaStudyOpenToday(${mfEscape(JSON.stringify(memberId))})" class="child-agenda-row"><span><strong>📚 ${mfEscape(label)}</strong><small>Practice today’s flashcards</small></span>${arrow}</button>`;
+            }
+            return `<button type="button" data-study-due-row onclick="pwaStudyOpenToday(${mfEscape(JSON.stringify(memberId))})" class="w-full text-left bg-gray-900 border border-gray-800 rounded-xl px-4 py-3 mb-1 flex items-center justify-between gap-3 min-h-[44px] active:opacity-70"><span class="text-[15px] font-bold text-gray-100">📚 ${mfEscape(label)}</span><span class="text-xs font-bold text-indigo-300">Practice →</span></button>`;
         }
 
         async function clearPastKidTasks(ownerId, n) {
@@ -3166,6 +3178,7 @@
                     routineHtml = renderRoutineSection(routineData, requestedOffset);
                 }
                 const dueSoonHtml = renderDueSoonSection(data.due_soon, data.still_open);
+                const studyDueHtml = renderStudyDueRow(data.study_due, requestedMember);
                 const launchHtml = !data.launch ? '' : `
                     <div class="bg-indigo-950/60 border border-indigo-800/60 rounded-xl p-3 mb-1 flex items-center gap-2">
                         <span class="text-lg">🚀</span>
@@ -3196,7 +3209,12 @@
                     ${programItems.rest}` : '';
                 if (requestedMember !== selectedMemberId || requestedOffset !== mydayOffset || request !== renderMyDay.request) return;
                 wrap.innerHTML = isKid ? pwaChildRenderDay({data, routineData, programItems, balance:childBalance, jobs:childJobs, offset:requestedOffset, date:dateStr})
-                    : statusHtml + requestsHtml + kidTopHtml + launchHtml + routineHtml + dueSoonHtml + timeline + noRides + restHtml;
+                    : statusHtml + requestsHtml + kidTopHtml + launchHtml + routineHtml + dueSoonHtml + studyDueHtml + timeline + noRides + restHtml;
+                if (isKid && studyDueHtml) {
+                    const anchor = wrap.querySelector('.child-agenda');
+                    if (anchor) anchor.insertAdjacentHTML('beforebegin', studyDueHtml);
+                    else wrap.insertAdjacentHTML('beforeend', studyDueHtml);
+                }
                 if (mydaySlideDir !== 0) {
                     // Slide the new day in from the direction of travel.
                     wrap.style.transition = 'none';

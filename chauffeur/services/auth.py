@@ -656,6 +656,7 @@ RULES = [
     (ANY, '/api/maps/*', SIGNED_IN, None),
     (ANY, '/api/calendar/*', SIGNED_IN, 'calendar.events'),
     (ANY, '/api/school/*', SIGNED_IN, 'lists.kid_tasks'),
+    (ANY, '/api/study/*', SIGNED_IN, 'lists.kid_tasks'),
     (ANY, '/api/drive_status/*', SIGNED_IN, 'drives.status_writes'),
     (ANY, '/api/drive_sheet/*', SIGNED_IN, 'drives.sheet'),
     (ANY, '/api/family/*', SIGNED_IN, 'presence.location'),
