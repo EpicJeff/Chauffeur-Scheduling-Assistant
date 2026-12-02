@@ -295,15 +295,17 @@ def record_attempt(member_id, test_id, results, now=None):
     now = _now(now)
     missed = [qid for qid, status in kept.items() if status == 'wrong']
     pending = [qid for qid, status in kept.items() if status == 'pending']
+    _reset_missed_cards(member_id, test, [questions[qid] for qid in missed], now.date())
+    attempt = study_store.add_attempt(member_id, test_id, right=sum(s == 'right' for s in kept.values()),
+                                      total=len(kept), missed=missed, pending=pending, now=now)
     if test.get('draw'):
         for qid, status in kept.items():
             pool_id = questions[qid].get('pool_id')
             if pool_id:
                 right = True if status == 'right' else False if status == 'wrong' else None
-                study_store.put_question_seen(member_id, pool_id, right, today=now.date())
-    _reset_missed_cards(member_id, test, [questions[qid] for qid in missed], now.date())
-    return study_store.add_attempt(member_id, test_id, right=sum(s == 'right' for s in kept.values()),
-                                   total=len(kept), missed=missed, pending=pending, now=now)
+                study_store.put_question_seen(member_id, pool_id, right, today=now.date(),
+                                              attempt_id=attempt['id'])
+    return attempt
 
 
 def attempt_line(attempt, today=None):
@@ -380,7 +382,14 @@ def check_pending(member_id):
                 if row['kind'] == 'card':
                     record_card(member_id, row['card_id'], result)
                 else:
-                    study_store.resolve_pending_question(row, result['status'])
+                    resolved = study_store.resolve_pending_question(row, result['status'])
+                    if resolved and result['status'] == 'wrong':
+                        fresh_test = study_store.get_test(row['test_id'])
+                        if fresh_test and fresh_test.get('draw'):
+                            q = next((x for x in fresh_test.get('questions') or []
+                                      if x.get('id') == row['question_id']), None)
+                            if q:
+                                _reset_missed_cards(member_id, fresh_test, [q], _today())
                 study_store.delete_pending(row['id'])
             checked.append({**{key: row[key] for key in ('kind', 'card_id', 'test_id', 'question_id')},
                             'status': result['status']})

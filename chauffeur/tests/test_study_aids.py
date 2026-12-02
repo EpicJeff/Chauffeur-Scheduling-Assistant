@@ -638,12 +638,78 @@ def scenario_draw_attempt_seen_and_card_reset():
     check(seen_after[q3['id']] is True, 'resolve_pending_question updates seen row')
 
 
+def scenario_late_pending_resolution_keeps_newer_seen_and_attempt_date():
+    _reset()
+    u = _unit()
+    m = _material(u, 1, completed=True)
+    p1 = ss.add_point(u['id'], m['id'], 'Cells', 'Nucleus stores DNA.', TODAY)
+    p2 = ss.add_point(u['id'], m['id'], 'Energy', 'Mitochondria make ATP.', TODAY)
+    q1 = ss.add_question(u['id'], p1['id'], m['id'], 'recall', 'Where is DNA stored?', ANSWER, TODAY)
+    q2 = ss.add_question(u['id'], p2['id'], m['id'], 'why', 'Why do cells need ATP?', ANSWER, TODAY)
+    task = _task(u)
+    sa.set_test_units(task['id'], [u['id']])
+    day_a = dt.datetime(2026, 11, 28, 10, 0, 0)
+    day_b = dt.datetime(2026, 11, 30, 14, 0, 0)
+    draw_a = sa.draw_practice_test(task['id'], 'child-a', now=day_a, rng=random.Random(1))
+    by_pool_a = {q['pool_id']: q['id'] for q in draw_a['questions']}
+    # Draw A finishes with both q1 and q2 pending on Nov 28.
+    attempt_a = sa.record_attempt('child-a', draw_a['id'], [
+        {'question_id': by_pool_a[q1['id']], 'status': 'pending'},
+        {'question_id': by_pool_a[q2['id']], 'status': 'pending'},
+    ], day_a)
+    ss.save_pending('child-a', 'question', 'wrong old answer', test_id=draw_a['id'], question_id=by_pool_a[q1['id']])
+    ss.save_pending('child-a', 'question', 'right old answer', test_id=draw_a['id'], question_id=by_pool_a[q2['id']])
+    ss.attach_pending(attempt_a)
+    # Draw B on Nov 30 answers only q1 right (q2 not answered in B).
+    draw_b = sa.draw_practice_test(task['id'], 'child-a', now=day_b, rng=random.Random(2))
+    by_pool_b = {q['pool_id']: q['id'] for q in draw_b['questions']}
+    attempt_b = sa.record_attempt('child-a', draw_b['id'], [
+        {'question_id': by_pool_b[q1['id']], 'status': 'right'},
+    ], day_b)
+    # Later, Draw A's pending questions resolve (q1 wrong, q2 right).
+    pending_by_q = {r['question_id']: r for r in ss.list_retryable_pending('child-a', draw_a['id'])}
+    ss.resolve_pending_question(pending_by_q[by_pool_a[q1['id']]], 'wrong')
+    ss.resolve_pending_question(pending_by_q[by_pool_a[q2['id']]], 'right')
+    saved_a = ss.last_attempt('child-a', draw_a['id'])
+    saved_b = ss.last_attempt('child-a', draw_b['id'])
+    check(saved_a['missed'] == [by_pool_a[q1['id']]] and saved_a['right'] == 1 and saved_a['pending'] == [],
+          'older draw A attempt still resolves its miss and right answer')
+    check(saved_b == attempt_b, 'newer draw B attempt is unchanged')
+    seen = {r['question_id']: r for r in ss.list_question_seen('child-a')}
+    check(seen[q1['id']]['right'] is True and seen[q1['id']]['seen_on'] == '2026-11-30',
+          f'seen row for q1 keeps newer draw B result and date: {seen[q1["id"]]}')
+    check(seen[q2['id']]['right'] is True and seen[q2['id']]['seen_on'] == '2026-11-28',
+          f'seen row for q2 updates with draw A attempt date, not resolution date: {seen[q2["id"]]}')
+    # Same-second tie: draw C pending, draw D right at the exact same timestamp, C resolves wrong later.
+    same_ts = dt.datetime(2026, 12, 1, 9, 0, 0)
+    draw_c = sa.draw_practice_test(task['id'], 'child-a', now=same_ts, rng=random.Random(3))
+    by_pool_c = {q['pool_id']: q['id'] for q in draw_c['questions']}
+    attempt_c = sa.record_attempt('child-a', draw_c['id'], [
+        {'question_id': by_pool_c[q2['id']], 'status': 'pending'},
+    ], same_ts)
+    ss.save_pending('child-a', 'question', 'wrong c', test_id=draw_c['id'], question_id=by_pool_c[q2['id']])
+    ss.attach_pending(attempt_c)
+    draw_d = sa.draw_practice_test(task['id'], 'child-a', now=same_ts, rng=random.Random(4))
+    by_pool_d = {q['pool_id']: q['id'] for q in draw_d['questions']}
+    sa.record_attempt('child-a', draw_d['id'], [
+        {'question_id': by_pool_d[q2['id']], 'status': 'right'},
+    ], same_ts)
+    pending_c = ss.list_retryable_pending('child-a', draw_c['id'])[0]
+    ss.resolve_pending_question(pending_c, 'wrong')
+    seen_after = {r['question_id']: r for r in ss.list_question_seen('child-a')}
+    check(ss.last_attempt('child-a', draw_c['id'])['missed'] == [by_pool_c[q2['id']]],
+          'draw C attempt records its miss')
+    check(seen_after[q2['id']]['right'] is True and seen_after[q2['id']]['seen_on'] == '2026-12-01',
+          f'same-second draw D right survives late draw C miss: {seen_after[q2["id"]]}')
+
+
 SCENARIOS.extend([
     scenario_draw_spread_unused_points_and_determinism,
     scenario_draw_ranking_unseen_wrong_oldest,
     scenario_draw_no_repeat,
     scenario_draw_small_pool_and_exclusions,
     scenario_draw_attempt_seen_and_card_reset,
+    scenario_late_pending_resolution_keeps_newer_seen_and_attempt_date,
 ])
 
 

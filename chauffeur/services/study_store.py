@@ -400,13 +400,23 @@ def set_question_hidden(question_id, hidden):
                        {'hidden': bool(hidden)}, {'hidden'})
 
 
-def put_question_seen(member_id, question_id, right, today=None):
+def put_question_seen(member_id, question_id, right, today=None, *, attempt_id=None):
     if right is not None and type(right) is not bool:
         raise ValueError('A question result must be true, false or pending.')
     with storage.db_lock:
         condition = (Query().member_id == member_id) & (Query().question_id == question_id)
         fields = dict(seen_on=_date(today), right=right)
-        if _first(storage.study_question_seen_table, condition):
+        if attempt_id is not None:
+            fields['attempt_id'] = attempt_id
+        existing = _first(storage.study_question_seen_table, condition)
+        if existing:
+            if attempt_id is None and 'attempt_id' in existing:
+                deletion.check()
+                def _replace(doc):
+                    doc.update(fields)
+                    doc.pop('attempt_id', None)
+                storage.study_question_seen_table.update(_replace, condition)
+                return _first(storage.study_question_seen_table, condition)
             return _update(storage.study_question_seen_table, condition, fields, fields.keys())
         return _insert(storage.study_question_seen_table, dict(member_id=member_id, question_id=question_id, **fields))
 
@@ -609,6 +619,43 @@ def attach_pending(attempt):
         storage.study_pending_table.update({'attempt_id': attempt['id']}, condition)
 
 
+def _is_latest_pool_attempt(member_id, pool_id, attempt):
+    """Return True if attempt is still the latest answered occurrence of pool_id for member_id."""
+    attempt_date = dt.datetime.fromisoformat(attempt['taken_at']).date().isoformat()
+    seen = _first(storage.study_question_seen_table,
+                  (Query().member_id == member_id) & (Query().question_id == pool_id))
+    if seen is not None:
+        seen_attempt_id = seen.get('attempt_id')
+        if seen_attempt_id == attempt['id']:
+            return True
+        if seen_attempt_id is not None:
+            for other in list_attempts(member_id):
+                if other['id'] == seen_attempt_id:
+                    return False
+                if other['id'] == attempt['id']:
+                    return True
+            return False
+        if seen.get('seen_on') and seen['seen_on'] > attempt_date:
+            return False
+    tests = {}
+    for other in list_attempts(member_id):
+        if other['id'] == attempt['id']:
+            return True
+        tid = other['test_id']
+        if tid not in tests:
+            tests[tid] = get_test(tid)
+        other_test = tests[tid]
+        if not (other_test and other_test.get('draw')):
+            continue
+        qids = [q['id'] for q in other_test.get('questions') or [] if q.get('pool_id') == pool_id]
+        if not qids:
+            continue
+        if (any(qid in (other.get('missed') or []) or qid in (other.get('pending') or []) for qid in qids)
+                or other.get('total', 0) >= len(other_test.get('questions') or [])):
+            return False
+    return True
+
+
 def resolve_pending_question(row, status):
     """Resolve only the saved member's pending question, once. Caller holds db_lock."""
     with storage.db_lock:
@@ -623,8 +670,14 @@ def resolve_pending_question(row, status):
             test = get_test(row['test_id'])
             if test and test.get('draw'):
                 question = next((q for q in test.get('questions') or [] if q.get('id') == qid), None)
-                if question and question.get('pool_id') and status in ('right', 'wrong'):
-                    put_question_seen(row['member_id'], question['pool_id'], status == 'right')
+                pool_id = question.get('pool_id') if question else None
+                if pool_id and status in ('right', 'wrong') and _is_latest_pool_attempt(
+                        row['member_id'], pool_id, attempt):
+                    attempt_date = dt.datetime.fromisoformat(attempt['taken_at']).date()
+                    put_question_seen(row['member_id'], pool_id, status == 'right',
+                                      today=attempt_date, attempt_id=attempt['id'])
+            return True
+        return False
 
 
 def delete_member_study(member_id):

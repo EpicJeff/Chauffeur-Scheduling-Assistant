@@ -728,7 +728,73 @@ def scenario_draw_routes_and_coverage():
         check(big['pool_size'] == 11 and big['small_pool'] is False, 'pool >= 10 sets small_pool False')
 
 
+def scenario_draw_pending_wrong_resets_point_cards():
+    u, m, card, old_test, other = seed()
+    m2 = ss.add_scan_material(u['id'], 'student', 'Lab sheet', 'Chloroplasts absorb sunlight.')
+    ss.update_unit(u['id'], {'hand_line': m2['position']})
+    p1 = ss.add_point(u['id'], m['id'], 'Cell parts', 'Nucleus stores DNA.')
+    p2 = ss.add_point(u['id'], m['id'], 'Cell parts', 'Membrane controls entry.')
+    p3 = ss.add_point(u['id'], m2['id'], 'Energy', 'Chloroplasts absorb sunlight.')
+    c1 = ss.add_card(u['id'], m['id'], 'What stores DNA?', {'kind': 'term', 'correct': SECRET}, point_id=p1['id'])
+    c1_hidden = ss.add_card(u['id'], m['id'], 'Hidden DNA card?', {'kind': 'term', 'correct': SECRET}, point_id=p1['id'])
+    ss.set_card_hidden(c1_hidden['id'], True)
+    c2 = ss.add_card(u['id'], m['id'], 'What controls entry?', {'kind': 'term', 'correct': SECRET}, point_id=p2['id'])
+    c_fallback = ss.add_card(u['id'], m2['id'], 'What absorbs sunlight?', {'kind': 'term', 'correct': SECRET})
+    future = dt.date.today() + dt.timedelta(days=10)
+    for c in (card, c1, c1_hidden, c2, c_fallback):
+        ss.put_review('student', c['id'], box=5, due_on=future, last_status='right')
+    q1 = ss.add_question(u['id'], p1['id'], m['id'], 'why', 'Explain where DNA is stored.',
+                         {'kind': 'short', 'correct': 'Nucleus stores DNA.'})
+    q2 = ss.add_question(u['id'], p2['id'], m['id'], 'recall', 'What controls entry?', {'kind': 'term', 'correct': SECRET})
+    q3 = ss.add_question(u['id'], p3['id'], m2['id'], 'why', 'Explain chloroplasts.',
+                         {'kind': 'short', 'correct': 'Chloroplasts absorb sunlight.'})
+    with mock.patch.object(auth, 'enforcing', return_value=False), \
+            mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        def req(method, path, body=None):
+            r = client.request(method, '/api/study/' + path, json=body, headers={'x-member-token': 'student'})
+            check(r.status_code == 200, f'{method} {path}: {r.status_code} {r.text}')
+            return r.json()
+        # 1. Legacy non-draw test pending question resolved wrong leaves cards unchanged.
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'pending'}):
+            req('POST', f'tests/{old_test["id"]}/answer', {'member_id': 'student', 'question_id': 'q1', 'given': 'guess'})
+        req('POST', f'tests/{old_test["id"]}/finish',
+            {'member_id': 'student', 'results': [{'question_id': 'q1', 'status': 'pending'}]})
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'wrong'}):
+            res_old = req('POST', 'pending/check', {'member_id': 'student'})
+        check([r['status'] for r in res_old['checked']] == ['wrong'], 'legacy pending resolved wrong')
+        check(ss.get_review('student', card['id'])['box'] == 5 and ss.get_review('student', c1['id'])['box'] == 5,
+              'non-draw pending wrong does not reset cards')
+        # 2. Drawn test pending questions resolved wrong reset point card (and material fallback),
+        #    leaving other points and hidden cards untouched.
+        draw_res = req('POST', 'tests/exam/draw', {'member_id': 'student'})
+        saved_draw = ss.get_test(draw_res['test_id'])
+        by_pool = {q['pool_id']: q['id'] for q in saved_draw['questions']}
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'pending'}):
+            req('POST', f'tests/{saved_draw["id"]}/answer',
+                {'member_id': 'student', 'question_id': by_pool[q1['id']], 'given': 'wrong dna answer'})
+            req('POST', f'tests/{saved_draw["id"]}/answer',
+                {'member_id': 'student', 'question_id': by_pool[q3['id']], 'given': 'wrong energy answer'})
+        req('POST', f'tests/{saved_draw["id"]}/finish', {'member_id': 'student', 'results': [
+            {'question_id': by_pool[q1['id']], 'status': 'pending'},
+            {'question_id': by_pool[q2['id']], 'status': 'right'},
+            {'question_id': by_pool[q3['id']], 'status': 'pending'},
+        ]})
+        for c in (c1, c1_hidden, c2, c_fallback):
+            check(ss.get_review('student', c['id'])['box'] == 5, 'pending finish leaves cards in box 5')
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'wrong'}):
+            resolved = req('POST', 'pending/check', {'member_id': 'student'})
+        check([r['status'] for r in resolved['checked']] == ['wrong', 'wrong'] and resolved['still_pending'] == 0,
+              'pending draw questions resolved wrong')
+        check(ss.get_review('student', c1['id'])['box'] == 1, 'resolved-wrong point visible card reset to box 1')
+        check(ss.get_review('student', c1_hidden['id'])['box'] == 5, 'hidden card on same point stays in box 5')
+        check(ss.get_review('student', c2['id'])['box'] == 5, 'visible card on other point stays in box 5')
+        check(ss.get_review('student', card['id'])['box'] == 5, 'untagged card on point-matched material stays in box 5')
+        check(ss.get_review('student', c_fallback['id'])['box'] == 1, 'material fallback resets untagged card to box 1')
+
+
 if __name__ == '__main__':
+    scenario_draw_pending_wrong_resets_point_cards()
     scenario_draw_routes_and_coverage()
     scenario_rebuild_route()
     scenario_pending_concurrency()
