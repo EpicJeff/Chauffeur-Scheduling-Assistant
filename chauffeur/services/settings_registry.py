@@ -361,6 +361,10 @@ ENTRIES: List[dict] = [
        'No push reaches a child after this time.', page='rhythms?tab=routines', anchor='kid-evenings'),
     _e('kid_quiet_end', 'kids', 'Kid quiet hours end', 'Pushes resume from here.',
        page='rhythms?tab=routines', anchor='kid-evenings'),
+    _e('study_daily_calls', 'kids', 'Study aid AI calls per day',
+       'How many automatic AI calls a day may build flashcards, study sheets and practice tests '
+       'across the household (default 6, 0 turns automatic building off). '
+       'Tapped actions like Update now are not counted.', page='school', anchor='study'),
     _e('school_calendar_id', 'kids', 'School calendar',
        'A district calendar whose all-day closure events mark days out of session.',
        page='school', anchor='calendar'),

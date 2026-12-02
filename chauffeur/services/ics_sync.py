@@ -602,6 +602,11 @@ def _sync_feed_locked(feed: dict) -> dict:
                 canvas_courses.refresh_class_names(storage.get_ics_feed(feed_id) or feed)
             except Exception as e:
                 print(f"Canvas course names failed for feed {feed_id}: {e}")
+            try:
+                from services import study_canvas
+                study_canvas.refresh_feed(storage.get_ics_feed(feed_id) or feed)
+            except Exception as e:
+                print(f"Canvas study reading failed for feed {feed_id}: {e}")
         return out
     cal_id = feed['calendar_id']
     event_map = dict(feed.get('event_map') or {})

@@ -126,6 +126,8 @@ function openKidTaskDetail(id) {
     const done = t.status === 'done';
     const canWrite = schoolCanWrite(t.member_id);
     const feed = schoolIsFeedTask(t);
+    const canStudy = t.kind === 'test' && !done && !!t.due_date
+        && t.due_date >= schoolLocalDate(new Date()) && typeof pwaStudyOpenTest === 'function';
     const overlay = _pwaModal(`
         <div class="flex items-start gap-2 mb-1">
             <span class="w-1 self-stretch rounded" style="background:${color}"></span>
@@ -148,6 +150,7 @@ function openKidTaskDetail(id) {
             ${canWrite && feed ? '<p class="text-xs text-gray-500 italic">From the school feed — when it is done, check it off.</p>' : ''}
         </div>
         <div class="flex gap-2 justify-end flex-wrap">
+            ${canStudy ? '<button type="button" data-study class="px-4 py-2 min-h-[44px] rounded-xl bg-indigo-600 text-white text-sm font-bold">Study</button>' : ''}
             ${canWrite ? '<button data-edit class="px-4 py-2 rounded-xl bg-gray-800 border border-gray-700 text-gray-200 text-sm font-bold">Edit</button>' : ''}
             ${canWrite && !feed ? '<button data-delete class="px-4 py-2 rounded-xl bg-gray-800 border border-gray-700 text-gray-200 text-sm font-bold">Delete</button>' : ''}
             ${t.url ? `<a href="${mfEscape(t.url)}" target="_blank" rel="noopener noreferrer" class="px-4 py-2 rounded-xl bg-gray-800 border border-gray-700 text-gray-200 text-sm font-bold">Open in school site</a>` : ''}
@@ -155,6 +158,13 @@ function openKidTaskDetail(id) {
             <button data-yes class="px-4 py-2 rounded-xl bg-green-600 text-white text-sm font-bold">${done ? 'Mark not done' : 'Check off'}</button>
         </div>`, (overlay, close) => {
         overlay.querySelector('[data-close]').onclick = close;
+        const studyEl = overlay.querySelector('[data-study]');
+        if (studyEl) studyEl.onclick = () => {
+            close();
+            pwaStudyOpenTest(t.member_id || pwaSchool?.owner || selectedMemberId, t.id, {
+                title: t.title, due_date: t.due_date, class_key: t.course_key || ''
+            });
+        };
         const editEl = overlay.querySelector('[data-edit]');
         if (editEl) editEl.onclick = () => { close(); schoolTaskForm(t.member_id, t); };
         const delEl = overlay.querySelector('[data-delete]');
@@ -375,10 +385,17 @@ function pwaSchoolClasses() {
                         <span class="block text-sm font-bold text-gray-100 truncate">${mfEscape(c.display)}</span>
                         ${c.name && c.label && c.label !== c.name ? `<span class="block text-xs font-semibold text-gray-400 truncate">${mfEscape(c.label)}</span>` : ''}
                     </div>
+                    ${typeof pwaStudyOpenUnits === 'function' ? `<button type="button" data-study-units onclick="pwaSchoolOpenClassUnits('${c.id}')" class="px-3 py-1.5 min-h-[44px] rounded-lg bg-gray-700 text-gray-100 text-xs font-bold shrink-0">Units</button>` : ''}
                     <span class="text-xs font-bold px-1.5 py-0.5 rounded bg-gray-700 text-gray-300">${c.open_count}</span>
                 </div>`).join('')}
             </div>
         </details>`;
+}
+
+function pwaSchoolOpenClassUnits(id) {
+    const c = (pwaSchool?.classes || []).find(x => x.id === id);
+    if (!c || !pwaSchool || typeof pwaStudyOpenUnits !== 'function') return;
+    pwaStudyOpenUnits(pwaSchool.owner, c.key, c.display || c.key);
 }
 
 async function pwaSchoolUpdateClass(id, body) {
