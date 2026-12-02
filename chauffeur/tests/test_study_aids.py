@@ -15,7 +15,7 @@ TODAY = dt.date(2026, 12, 1)
 NOW = dt.datetime(2026, 12, 1, 12, tzinfo=dt.timezone.utc)
 ANSWER = {'kind': 'term', 'correct': 'cell'}
 TABLES = ('units', 'materials', 'sections', 'cards', 'reviews', 'tests',
-          'attempts', 'test_units')
+          'attempts', 'test_units', 'points', 'questions', 'question_seen')
 
 
 def _reset():
@@ -408,6 +408,39 @@ SCENARIOS = [scenario_taught_line_drip_and_hand, scenario_taught_line_signals,
              scenario_link_matching_and_noop_writes, scenario_read_paths_never_write,
              scenario_stored_links_and_card_cap, scenario_malformed_attempt_results,
              scenario_queue_order_and_current_unlock, scenario_attempt_line]
+
+
+def scenario_coverage_mixed_topics_and_read_only():
+    _reset()
+    u = _unit()
+    a, b = _material(u, 1, completed=True), _material(u, 2, drip=True, unlock_at='2099-01-01T00:00:00Z')
+    full = ss.add_point(u['id'], a['id'], 'Life', 'Cells grow.')
+    card_only = ss.add_point(u['id'], b['id'], 'Life', 'Cells divide.')
+    sheet_only = ss.add_point(u['id'], b['id'], 'Water', 'Water has oxygen.')
+    hidden = ss.add_point(u['id'], b['id'], 'Hidden', 'A hidden point.')
+    ss.update_point(card_only['id'], {'tries': 2})
+    ss.update_point(hidden['id'], {'hidden': True})
+    ss.add_card(u['id'], a['id'], 'Grow?', ANSWER, point_id=full['id'])
+    ss.add_question(u['id'], full['id'], a['id'], 'recall', 'Grow?', ANSWER)
+    ss.add_card(u['id'], b['id'], 'Divide?', ANSWER, point_id=card_only['id'])
+    c = ss.add_card(u['id'], b['id'], 'Water?', ANSWER, point_id=sheet_only['id'])
+    ss.set_card_hidden(c['id'], True)
+    q = ss.add_question(u['id'], sheet_only['id'], b['id'], 'recall', 'Water?', ANSWER)
+    ss.set_question_hidden(q['id'], True)
+    ss.add_section(u['id'], 'Life', [full['text']], [a['id']], topic='Life', bullet_points=[[full['id']]])
+    ss.add_section(u['id'], 'Water', [sheet_only['text']], [b['id']], topic='Water', bullet_points=[[sheet_only['id']]])
+    with mock.patch.object(storage.db, 'transaction', side_effect=AssertionError('coverage must only read')):
+        cov = sa.coverage(u['id'], {'effective': 1})
+    check({k: cov[k] for k in ('points', 'covered', 'building', 'not_covered')}
+          == dict(points=3, covered=1, building=1, not_covered=1), 'mixed coverage counts')
+    check(cov['sheet'] == dict(topics=[dict(name='Life', points=2, missing=[card_only['text']], coming_up=False),
+                                     dict(name='Water', points=1, missing=[], coming_up=True)], gaps=1), 'sheet cover line')
+    check(cov['cards'] == dict(topics=[dict(name='Life', points=2, missing=[], coming_up=False),
+                                     dict(name='Water', points=1, missing=[sheet_only['text']], coming_up=True)], gaps=1), 'cards cover line')
+    check(sa.coverage('missing')['points'] == 0, 'missing unit has empty coverage')
+
+
+SCENARIOS.append(scenario_coverage_mixed_topics_and_read_only)
 
 
 if __name__ == '__main__':
