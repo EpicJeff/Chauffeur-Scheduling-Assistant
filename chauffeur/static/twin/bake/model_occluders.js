@@ -5,6 +5,9 @@ import { buildingGround, groundAt } from '../twin_ground.js';
 import { fingerprint } from './geometry_key.js';
 import { occluderInputs } from '../model_parts.js';
 import { bakeHTTPError } from './bake_lock.js';
+import { Euler } from '../../vendor/three-r187/three.module.js';
+import { fixtureModelTransform } from '../model_anchors.js';
+import { resolveFixture } from '../live/emitters.js';
 
 export const MODEL_REACH_MARGIN_M = 5;
 
@@ -22,8 +25,11 @@ export async function modelRecords(api) {
   } catch (error) { if (error.status === 401) throw error; return null; }
 }
 
-export const copyInputs = (records = {}, materialsById = {}) => copy =>
-  occluderInputs(records[copy.asset], copy.model_materials, materialsById);
+export const copyInputs = (records = {}, materialsById = {}) => copy => {
+  let record = records[copy.asset];
+  if (copy.glow?.length) record = {...record, glow: [...new Set([...(record?.glow || []), ...copy.glow])]};
+  return occluderInputs(record, copy.model_materials, materialsById);
+};
 
 export function placedCopies(plan) {
   const copies = [];
@@ -91,6 +97,17 @@ export function placedCopies(plan) {
       const [x, y] = piece.at;
       add(`${kind}:${piece.id}`, piece, [x * FT, (groundAt(plan, x, y) + (piece.elevation || 0)) * FT, -y * FT]);
     }
+  }
+  for (const fixture of Object.values(plan.light_fixtures || {}).flat()) {
+    if (fixture.shape !== 'model' || !fixture.model) continue;
+    // The live root uses this exact metre transform, beneath cancelling
+    // site-feet/model-metres scales. No loaded bounds enter placement identity.
+    const {position, quaternion} = fixtureModelTransform(resolveFixture(fixture, plan), fixture.model_frame);
+    const rotation = new Euler().setFromQuaternion(quaternion);
+    copies.push({id: `fixture:${fixture.id}`, asset: fixture.model, at: position.toArray(),
+      rot: [rotation.x, rotation.y, rotation.z].map(v => v * 180 / Math.PI),
+      scale: [1, 1, 1], castsShadow: fixture.casts_shadow !== false,
+      ...(fixture.model_frame?.glow?.length ? {glow: fixture.model_frame.glow} : {})});
   }
   return copies;
 }

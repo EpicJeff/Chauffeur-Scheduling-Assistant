@@ -5,6 +5,7 @@ import { atlasMesh } from './atlas.js';
 import { bakeSamples, fillStrength } from './fixture_terms.js';
 import { chartReflectance } from './bindings.js';
 import { modelOccluderMeshes } from './model_occluder_meshes.js';
+import { FT } from '../twin_light_math.js';
 
 const worldVertex = `varying vec3 wp;
 void main() { wp = (modelMatrix * vec4(position, 1.0)).xyz;
@@ -143,7 +144,7 @@ function addTarget(renderer, from, to, camera) {
   quad.geometry.dispose(); quad.material.dispose();
 }
 
-export function occluders(view, source, range, includeModels = true) {
+export function occluders(view, source, range, includeModels = true, ownCopyId = null) {
   const scene = new THREE.Scene();
   view.scene.updateMatrixWorld(true);
   (view.bake?.occlusionRoot?.() || view.scene).traverse(o => {
@@ -155,7 +156,7 @@ export function occluders(view, source, range, includeModels = true) {
     const mesh = new THREE.Mesh(o.geometry, o.material);
     mesh.matrixAutoUpdate = false; mesh.matrix.copy(o.matrixWorld); mesh.frustumCulled = false; scene.add(mesh);
   });
-  if (includeModels) for (const mesh of modelOccluderMeshes(view.bake?.modelRoot?.(), view.plan, source, range)) scene.add(mesh);
+  if (includeModels) for (const mesh of modelOccluderMeshes(view.bake?.modelRoot?.(), view.plan, source, range, ownCopyId)) scene.add(mesh);
   return scene;
 }
 
@@ -167,9 +168,12 @@ export async function renderPage(view, renderer, charts, size, light, layout, at
   await checkpoint();
   const { source, range: reach } = lightSource(view.plan, light), far = Math.max(reach * 2, 30);
   const target = new THREE.WebGLRenderTarget(size, size, { depthBuffer: false, type: THREE.HalfFloatType });
-  const scene = proxies(charts, size, atlas), blockers = occluders(view, source, reach, !onSample);
+  const fixtureModels = light.emitters?.some(e => e.model_fixture_id != null);
+  const scene = proxies(charts, size, atlas), blockers = occluders(view, source, reach, !onSample && !fixtureModels);
   const models = new THREE.Scene();
-  if (onSample) for (const mesh of modelOccluderMeshes(view.bake?.modelRoot?.(), view.plan, source, reach)) models.add(mesh);
+  if (onSample && !fixtureModels) for (const mesh of modelOccluderMeshes(view.bake?.modelRoot?.(), view.plan, source, reach)) models.add(mesh);
+  const emitterModels = new Map();
+  let currentEmitter = null, activeModels = [];
   const saved = { target: renderer.getRenderTarget(), color: renderer.getClearColor(new THREE.Color()),
     alpha: renderer.getClearAlpha(), tone: renderer.toneMapping, auto: renderer.autoClear, xr: renderer.xr.enabled };
   const controller = view.bake;
@@ -219,6 +223,19 @@ void main(){gl_FragColor = vec4(vec3(length(wp-source)/farPlane),1.0);}` });
     }
     for (const sample of samples) {
       await nextFrame();
+      if (fixtureModels && currentEmitter !== sample.emitter) {
+        // An entity can drive several fixtures/light points. Containment and
+        // its owning-shade exception belong to this emitter, not their centre.
+        const emitter = light.emitters[sample.emitter];
+        if (!emitterModels.has(sample.emitter)) emitterModels.set(sample.emitter,
+          modelOccluderMeshes(view.bake?.modelRoot?.(), view.plan, new THREE.Vector3(...emitter.position),
+            emitter.range * FT, emitter.model_fixture_id == null ? null : `fixture:${emitter.model_fixture_id}`));
+        const destination = onSample ? models : blockers;
+        for (const mesh of activeModels) destination.remove(mesh);
+        activeModels = emitterModels.get(sample.emitter);
+        if (activeModels.length) destination.add(...activeModels);
+        currentEmitter = sample.emitter;
+      }
       const p = sample.source, u = material.uniforms;
       u.reach.value = sample.range;u.weight.value = sample.weight;u.cd.value = sample.cd;
       u.visibilityWeight.value = sample.visibilityWeight ?? sample.weight;

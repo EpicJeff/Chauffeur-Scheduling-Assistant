@@ -29,6 +29,73 @@ function merged(ids, xs, material=opaque) {
 }
 const ids = meshes => meshes.map(m=>m.userData.modelCopyId).sort();
 const tests = {
+ async test_fixture_mid_lod_drawn_handoff() {
+  const {buildFixtureModels}=await import(file('static/twin/fixture_models.js'));
+  const p={light_fixtures:{'light.lamp':[{id:'mid',shape:'model',model:'lamp',ref:'absolute',at:[5,0,0],
+   model_frame:{glow:['Bulb']}}]}};
+  const lod=new THREE.LOD();
+  for(let i=0;i<3;i++) {
+   const level=new THREE.Group();
+   for(const key of ['Shade','Bulb']) {
+    const material=opaque.clone();material.userData.partKey=key;
+    const mesh=new THREE.Mesh(box(0),material);mesh.userData.partKey=key;level.add(mesh);
+   }
+   lod.addLevel(level,i*10);
+  }
+  const built=buildFixtureModels(p,{},'high',{load:async()=>lod});await built.ready;
+  const root=new THREE.Group(),site=new THREE.Group();root.scale.setScalar(.3048);root.add(site);site.add(built.group);
+  const meshes=modelOccluderMeshes(root,p,source,6);
+  assert.deepEqual(ids(meshes),['fixture:mid']);
+  assert.equal(meshes[0].geometry.attributes.position,lod.levels[1].object.children[0].geometry.attributes.position);
+  assert.ok(Math.abs(meshes[0].matrix.elements[12]-5*.3048)<1e-8,'site/model units cancel once');
+ },
+ async test_grouped_fixture_own_shade_reaches_both_depth_paths() {
+  const {bakeLights}=await import(file('static/twin/bake/runtime.js'));
+  const fixtures=['a','b'].map(id=>({id,shape:'model',model:'lamp',ref:'absolute',at:[0,0,0],model_frame:{anchors:[
+   {id:'one',kind:'light',at:[0,0,0]}, {id:'two',kind:'light',at:[0,.05,0]}]}}));
+  const p={light_fixtures:{'light.test':[...fixtures,{id:'plain',shape:'point',ref:'absolute',at:[0,0,0]}]}};
+  const light=bakeLights(p,null,p)[0],root=new THREE.Group();
+  for(const f of fixtures) {
+   const copy=new THREE.Group();copy.userData.fixtureModel=f.id;
+   copy.add(new THREE.Mesh(box(-.5),opaque),new THREE.Mesh(box(.5),opaque));root.add(copy);
+  }
+  for(const grid of [false,true]) {
+   let faces=0,callbacks=0;
+   const renderer={xr:{enabled:false},toneMapping:THREE.NoToneMapping,autoClear:true,
+    getRenderTarget:()=>null,getClearColor:c=>c.set(0),getClearAlpha:()=>1,
+    setRenderTarget(){},setClearColor(){},clear(){},
+    render(s,c){if(!c.isPerspectiveCamera)return;
+     if(grid&&s.children.length===0)return;
+     const emitter=light.emitters[Math.floor(faces/(16*6))];
+     const expected=emitter.model_fixture_id?Array(2).fill('fixture:'+emitter.model_fixture_id):[];
+     assert.deepEqual(ids(s.children),expected,'only this emitter bypasses whole-copy containment');faces++;
+    },readRenderTargetPixels(t,x,y,w,h,raw){raw.fill(THREE.DataUtils.toHalfFloat(1));}};
+   await renderPage({scene:root,plan:p,bake:{modelRoot:()=>root}},renderer,[],4,light,{}, {room:{charts:[]}},
+    grid?{onSample:async()=>{callbacks++;}}:{});
+   // The plain point has no model depth in the grid path.
+   assert.equal(faces,(grid?4:5)*16*6);assert.equal(callbacks,grid?5*16:0);
+  }
+ },
+ test_fixture_models_glow_and_own_shade() {
+  const root=new THREE.Group();root.scale.setScalar(.3048);
+  const site=new THREE.Group(),fixtures=new THREE.Group();fixtures.scale.setScalar(1/.3048);
+  root.add(site);site.add(fixtures);
+  const p={light_fixtures:{'light.lamp':['own','other','off'].map(id=>({id,shape:'model',model:'lamp',
+   at:[0,0,0],casts_shadow:id!=='off'}))}};
+  for(const id of ['own','other','off']) {
+   const copy=new THREE.Group();copy.userData.fixtureModel=id;fixtures.add(copy);
+   for(const [x,flag] of [[-.5,null],[.5,null],[0,'fixtureModelGlow'],[2,'castsShadow']]) {
+    const material=opaque.clone();if(flag)material.userData[flag]=flag==='castsShadow'?false:id;
+    copy.add(new THREE.Mesh(box(x),material));
+   }
+  }
+  assert.deepEqual(modelOccluderMeshes(root,p,source,6),[],'default containment stays unchanged');
+  const got=modelOccluderMeshes(root,p,source,6,'fixture:own');
+  assert.deepEqual(ids(got),['fixture:own','fixture:own'],'own opaque shade only, no duplicate site walk');
+  assert.ok(got.every(m=>!m.material.userData.fixtureModelGlow&&m.material.userData.castsShadow!==false));
+  const blockers=occluders({scene:root,plan:p,bake:{modelRoot:()=>root}},source,6,true,'fixture:own');
+  assert.deepEqual(ids(blockers.children),ids(got),'pass forwards the optional owning copy');
+ },
  test_model_occluder_selection() {
   const root=new THREE.Group(), batch=merged(['near','far','inside','off'],[2,30,0,3]);root.add(batch);
   root.add(merged(['clear'],[4],new THREE.MeshStandardMaterial({transparent:true,opacity:.5})));
@@ -223,6 +290,9 @@ finish();
 
 
 INPUTS_DRIVER = PREFIX + r"""
+const THREE=await import(three);
+const {fixtureModelTransform}=await import(file('static/twin/model_anchors.js'));
+const {resolveFixture}=await import(file('static/twin/live/emitters.js'));
 const parts=await import(file('static/twin/model_parts.js'));
 const models=await import(file('static/twin/bake/model_occluders.js'));
 const {placedCopies,occluderHash,MODEL_REACH_MARGIN_M}=models;
@@ -255,6 +325,32 @@ const checkChange=(records,copies)=>{
  assert.deepEqual(changed(keys(),keys(records)),expected);
 };
 const tests={
+ fixture_copy_transforms_and_reach(){
+  const frame={size:[2,3,2],fix:{turn:90,height_m:1.5},glow:['Bulb'],anchors:[
+   {id:'mount',kind:'mount',at:[.2,.8,-.1],dir:[0,-1,0]}]};
+  const p={site:{},light_fixtures:{'light.lamp':[
+   {id:'wall',shape:'model',model:asset,at:[4,5,6],ref:'absolute',mount_normal:[0,1,0],rotation_deg:35,offset_ft:.25,model_frame:frame},
+   {id:'ceiling',shape:'model',model:asset,at:[10,3,8],ref:'absolute',mount_normal:[0,0,-1],rotation_deg:80,casts_shadow:false,model_frame:frame},
+   {id:'point',shape:'point',model:asset,at:[0,0,0]}, {id:'empty',shape:'model',at:[0,0,0]}]}};
+  const copies=placedCopies(p);assert.deepEqual(copies.map(c=>c.id),['fixture:wall','fixture:ceiling']);
+  for(const [i,f] of p.light_fixtures['light.lamp'].slice(0,2).entries()) {
+   const expected=fixtureModelTransform(resolveFixture(f,p),frame),c=copies[i];
+   assert.equal(c.asset,asset);assert.deepEqual(c.at,expected.position.toArray());
+   const q=new THREE.Quaternion().setFromEuler(new THREE.Euler(...c.rot.map(v=>v*Math.PI/180)));
+   assert.ok(q.angleTo(expected.quaternion)<1e-7,'same mount and spin as the live model');
+   assert.deepEqual(c.scale,[1,1,1]);assert.equal(c.castsShadow,i===0);
+  }
+  const source=new THREE.Vector3(),hash=()=>occluderHash(placedCopies(p),source,10,models.copyInputs({[asset]:record()}));
+  const before=hash();p.light_fixtures['light.lamp'][0].at[0]+=.5;assert.notEqual(hash(),before);
+  p.light_fixtures['light.lamp'].forEach(f=>f.at=[1000,1000,0]);const far=hash();
+  p.light_fixtures['light.lamp'][0].at[0]+=5;assert.equal(hash(),far,'out of reach fixture motion has no effect');
+ },
+ glow_parts_are_noncasting_inputs(){
+  const r={parts:[{key:'Shade',opaque:true},{key:'Bulb',opaque:true}]};
+  assert.equal(parts.occluderInputs(r),'');assert.equal(parts.occluderInputs({...r,glow:[]}),'');
+  assert.deepEqual(JSON.parse(parts.occluderInputs({...r,glow:['Bulb']})),{shadow:'10'});
+  assert.deepEqual(JSON.parse(models.copyInputs({[asset]:r})({asset,glow:['Bulb']})),{shadow:'10'},'layout frame glow also participates');
+ },
  hash_unchanged_without_inputs(){
   assert.deepEqual(keys({},null),input.golden,'33 household lamp keys captured before the implementation; no inputs argument');
   assert.deepEqual(keys({},()=>''),input.golden);
@@ -396,6 +492,13 @@ try{
 }
 process.exit(0);
 """
+
+
+# The same mounted editor/viewer proof with only fixture copies as blockers.
+FIXTURE_FRESHNESS_DRIVER = FRESHNESS_DRIVER.replace(
+    "pool.items=[{id:'one',asset,host:{floor:job.kitchen,u:.3,v:.3}},\n {id:'two',asset,host:{floor:job.kitchen,u:.7,v:.7}}];\npool.openings[0].model=asset;",
+    "plan.light_fixtures={'light.model':[ {id:'shade',shape:'model',model:asset,ref:'absolute',at:[...k1.at]} ]};"
+).replace("editor_freshness_matches_viewer", "fixture_editor_freshness_matches_viewer")
 
 
 # Count calls to the real layout implementation; renderer/transport stay the
@@ -592,6 +695,10 @@ def run():
     print(out, end='')
     if code:
         raise AssertionError('Editor/viewer model freshness tests failed')
+    code, out = run_node(FIXTURE_FRESHNESS_DRIVER, job, timeout=180)
+    print(out, end='')
+    if code:
+        raise AssertionError('Fixture editor/viewer model freshness tests failed')
     code, out = run_node(FIX_ROUND_DRIVER, job, timeout=180)
     print(out, end='')
     if code:
