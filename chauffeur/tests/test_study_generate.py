@@ -4,6 +4,8 @@ import asyncio
 import datetime as dt
 import json
 from pathlib import Path
+import re
+import subprocess
 from types import SimpleNamespace
 import uuid
 from unittest import mock
@@ -74,7 +76,7 @@ def scenario_update_and_grow():
         row = update(u)
         check(row == dict(status='updated', retry_at=None, sections=1, cards=4), 'first write counts')
         call = pool.call_args
-        check(call.args[0:2] == ('heavy', '') and call.kwargs == dict(
+        check(call.args[0:2] == ('heavy', 'test-provider-key') and call.kwargs == dict(
             background=True, workflow='study_unit', strict_json=True, timeout_s=90, settings={}), 'pool contract')
     old = ss.list_cards(u['id'])
     section = ss.list_sections(u['id'])[0]
@@ -85,7 +87,8 @@ def scenario_update_and_grow():
     with mock.patch.object(model_pools, 'call_pool_json', return_value=raw) as pool:
         row = update(u)
         sent = json.loads(pool.call_args.args[3])
-        check(sent['existing_sections'] == ['Cells'] and len(sent['existing_card_fronts']) == 4, 'existing context sent')
+        check(sent['existing_sections'] == ['Cells'] and len(sent['unchanged_card_fronts']) == 1
+              and len(sent['changed_material_cards'][a['id']]) == 3, 'existing context sent')
     cards = ss.list_cards(u['id'])
     check(row['cards'] == 1 and len(cards) == 5, 'only one new card')
     check(cards[0] == old[0] and cards[3] == old[3], 'matching ids and other material unchanged')
@@ -360,11 +363,236 @@ def scenario_settings():
             check(pool.call_count == (0 if expected == 0 else 1), 'clamped setting')
 
 
+def scenario_epoch_deferral():
+    reset()
+    u = unit()
+    material(u, content_id=123)
+    t = task(u)
+    retry = NOW + dt.timedelta(minutes=5)
+    for build in (lambda: update(u), lambda: sa.build_practice_test(t['id'], now=NOW, settings={})):
+        with mock.patch.object(model_pools, 'call_pool_json', return_value={
+                'deferred': True, 'retry_at': retry.timestamp()}):
+            row = build()
+        check(row['status'] == 'waiting' and row['retry_at'] == retry.isoformat(), 'epoch becomes ISO')
+        check(ss.get_unit(u['id'])['status_line'] == 'Updating, next try at 12:05 pm', 'epoch clock label')
+    for value in (retry.timestamp(), int(retry.timestamp())):
+        check(sa._now(value) == retry, 'epoch accepted by clock helper')
+    sa._waiting([u['id']], object(), NOW)
+    check(ss.get_unit(u['id'])['status_line'].endswith('tomorrow'), 'bad retry handled defensively')
+    for value in (True, False, 'invalid', float('inf')):
+        with mock.patch.object(model_pools, 'call_pool_json', return_value={'deferred': True, 'retry_at': value}):
+            check(update(u)['retry_at'] is None, 'invalid retries are not exposed')
+
+
+def scenario_daily_retry_marker():
+    reset()
+    u = unit()
+    m = material(u)
+    retry = NOW + dt.timedelta(minutes=5)
+    with mock.patch.object(storage, 'get_all_members', return_value=[dict(id=u['member_id'])]), \
+            mock.patch.object(model_pools, 'call_pool_json', side_effect=[
+                {'deferred': True, 'retry_at': retry.timestamp()}, output(m)]) as pool:
+        sa.run_daily(NOW, settings={})
+        check(storage.get_app_state('study_daily_run') == dict(
+            date=TODAY.isoformat(), retry_at=retry.timestamp()), 'same-day retry marker')
+        with mock.patch.object(storage, 'get_app_state', wraps=storage.get_app_state) as read, \
+                mock.patch.object(storage, 'get_settings', side_effect=AssertionError('settings read')):
+            check(sa.run_daily(retry - dt.timedelta(seconds=1)) == dict(tests=0, units=0), 'early retry idle')
+            read.assert_called_once_with('study_daily_run')
+        check(pool.call_count == 1, 'waiting does not call pool')
+        check(sa.run_daily(retry, settings={}) == dict(tests=0, units=1), 'retry runs at deadline')
+        check(pool.call_count == 2 and storage.get_app_state('study_daily_run') == TODAY.isoformat(), 'retry completed')
+
+
+def scenario_daily_final_deferrals():
+    for retry in (None, (NOW + dt.timedelta(days=1)).timestamp()):
+        reset()
+        u = unit()
+        material(u)
+        with mock.patch.object(storage, 'get_all_members', return_value=[dict(id=u['member_id'])]), \
+                mock.patch.object(model_pools, 'call_pool_json', return_value={'deferred': True, 'retry_at': retry}) as pool:
+            sa.run_daily(NOW, settings={})
+            check(storage.get_app_state('study_daily_run') == TODAY.isoformat(), 'non-today deferral stamps day')
+            with mock.patch.object(storage, 'get_app_state', wraps=storage.get_app_state) as read:
+                sa.run_daily(NOW + dt.timedelta(minutes=10), settings={})
+                read.assert_called_once_with('study_daily_run')
+            check(pool.call_count == 1, 'stamped deferral remains idle')
+
+
+def scenario_household_priority():
+    reset()
+    backlog = [unit() for _ in range(6)]
+    materials = [material(u, today='2026-11-01') for u in backlog]
+    other = unit('student-b')
+    urgent = material(other, content_id=123)
+    near, far = task(other, 1), task(other, 10)
+    calls = []
+
+    def answer_pool(*args, **kwargs):
+        mid = json.loads(args[3])['materials'][0]['id']
+        calls.append((kwargs['workflow'], mid))
+        return questions(urgent) if kwargs['workflow'] == 'study_test' else output(
+            next(m for m in materials + [urgent] if m['id'] == mid))
+
+    with mock.patch.object(storage, 'get_all_members', return_value=[dict(id='student-a'), dict(id='student-b')]), \
+            mock.patch.object(model_pools, 'call_pool_json', side_effect=answer_pool):
+        counts = sa.run_daily(NOW, settings={'study_daily_calls': 6})
+    check(calls[0] == ('study_test', urgent['id']), 'sibling test precedes backlog')
+    check(calls[1] == ('study_unit', urgent['id']), 'sibling urgent unit precedes older backlog')
+    check(len(calls) == 6 and counts == dict(tests=1, units=5), 'household cap preserved')
+    check(ss.latest_test(near['id']) is not None and ss.get_test_units(far['id']), 'all links persisted before cap')
+
+
+def scenario_provider_credentials():
+    for provider in ('openai', 'anthropic'):
+        reset()
+        u = unit()
+        material(u)
+        settings = {'llm_provider': provider}
+        with mock.patch.object(model_pools, 'credentials', return_value=('test-model', 'fake-active-key')) as creds, \
+                mock.patch.object(model_pools, 'call_pool_json', return_value={}) as pool:
+            sa.update_unit(u['id'], now=NOW, settings=settings)
+            check(pool.call_args.args[1] == 'fake-active-key', 'active provider key passed')
+            creds.assert_called_once_with('heavy', settings)
+
+
+def scenario_missing_provider_key():
+    reset()
+    u = unit()
+    material(u)
+    for foreground in (False, True):
+        with mock.patch.object(model_pools, 'credentials', return_value=('', '')), \
+                mock.patch.object(model_pools, 'call_pool_json') as pool:
+            check(sa._pool_call('study_unit', '{}', foreground, NOW, {}) == {
+                'error': 'No AI provider key.'}, 'missing key rejected')
+            pool.assert_not_called()
+            check(storage.get_app_state('study_calls') is None, 'missing key spends no cap')
+
+
+def scenario_changed_material_prompt():
+    reset()
+    u = unit()
+    a, b = material(u), material(u, 2)
+    raw = output(a, ('Keep exactly?', 'Outdated?', 'Child hidden?'))
+    raw['cards'] += output(b, ('Unchanged?',))['cards']
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=raw):
+        update(u)
+    ss.set_card_hidden(ss.list_cards(u['id'])[2]['id'], True)
+    ss.update_material(a['id'], {'text': 'New supported facts'})
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=output(a)) as pool:
+        update(u)
+    prompt = json.loads(pool.call_args.args[3])
+    check(prompt['unchanged_card_fronts'] == ['Unchanged?'], 'only unchanged fronts excluded')
+    check(prompt['changed_material_cards'] == {a['id']: ['Keep exactly?', 'Outdated?', 'Child hidden?']},
+          'changed fronts grouped by material including child hides')
+    check('existing_card_fronts' not in prompt, 'ambiguous context removed')
+    check('word for word' in prompt['instruction'] and 'no longer supports' in prompt['instruction'],
+          'prompt preserves supported wording and drops obsolete facts')
+
+
+def scenario_cached_test_count():
+    reset()
+    u = unit()
+    m = material(u, content_id=123)
+    t = task(u)
+    with mock.patch.object(model_pools, 'call_pool_json', side_effect=[questions(m), output(m)]) as pool:
+        saved = sa.build_practice_test(t['id'], now=NOW, settings={})
+        update(u)
+    with mock.patch.object(storage, 'get_all_members', return_value=[dict(id=u['member_id'])]), \
+            mock.patch.object(model_pools, 'call_pool_json') as pool:
+        counts = sa.run_daily(NOW, settings={})
+        check(counts == dict(tests=0, units=0), 'cached test is not a build')
+        pool.assert_not_called()
+    check(ss.latest_test(t['id']) == saved, 'cached test preserved')
+
+
+def scenario_output_bounds():
+    raw = dict(sections=[
+        dict(material_ids=['a', 'b'], heading='First', bullets=['Keep']),
+        dict(material_ids=['b', 'a', 'a'], heading='Duplicate', bullets=['Skip']),
+        dict(material_ids=['a'], heading='Distinct', bullets=['Keep too'])],
+        cards=[dict(material_id='a', front='  ' + 'x' * 5000 + '  ', answer=ANSWER)])
+    cleaned = sa.sanitize_unit_output(raw, ['a', 'b'])
+    check([s['heading'] for s in cleaned['sections']] == ['First', 'Distinct'], 'first section per material set')
+
+
+def scenario_card_front_bound():
+    raw = dict(cards=[dict(material_id='a', front='  ' + 'x' * 5000 + '  ', answer=ANSWER)])
+    cleaned = sa.sanitize_unit_output(raw, ['a'])
+    check(cleaned['cards'][0]['front'] == 'x' * sa.study_check.MAX_TEXT, 'front bounded before storage')
+
+
+def school_methods(*names):
+    source = (Path(__file__).resolve().parents[1] / 'templates' / 'school.html').read_text(encoding='utf-8')
+    methods = [re.search(r'async ' + name + r'\(\) \{.*?^                \},', source, re.M | re.S).group(0)
+               for name in names]
+    return 'const methods = {' + '\n'.join(methods) + '};\n'
+
+
+def run_school_js(code):
+    result = subprocess.run(['node', '-'], input=code, text=True, capture_output=True, check=False)
+    check(result.returncode == 0, result.stderr or result.stdout)
+
+
+def scenario_school_blank_setting():
+    run_school_js(school_methods('saveStudy') + r'''
+const assert = require('node:assert/strict');
+(async () => {
+    for (const [raw, expected] of [['', 6], [null, 6], [undefined, 6], ['bad', 6],
+                                  [0, 0], ['0', 0], [99, 30], [-2, 0], ['4.6', 5]]) {
+        let payload;
+        const page = {...methods, studyDailyCalls: raw, postSettings: async p => { payload = p; }};
+        await page.saveStudy();
+        assert.equal(page.studyDailyCalls, expected, 'saved input ' + raw);
+        assert.deepEqual(payload, {study_daily_calls: expected});
+    }
+})().catch(e => { console.error(e); process.exitCode = 1; });
+''')
+
+
+def scenario_school_loaded_setting():
+    run_school_js(school_methods('loadSettings') + r'''
+const assert = require('node:assert/strict');
+(async () => {
+    for (const [raw, expected] of [[-9, 0], [99, 30], [0, 0], [30, 30], [null, 6], ['bad', 6]]) {
+        global.fetch = async () => ({ok: true, json: async () => ({study_daily_calls: raw})});
+        const page = {...methods, apiBase: '/', keywordFields: [], fetchCalendarMetadata() {}};
+        await page.loadSettings();
+        assert.equal(page.studyDailyCalls, expected, 'loaded input ' + raw);
+    }
+})().catch(e => { console.error(e); process.exitCode = 1; });
+''')
+
+
+def scenario_settings_endpoint_clamp():
+    from fastapi import BackgroundTasks
+    path = Path(__file__).resolve().parents[1] / 'main.py'
+    node = next(n for n in ast.parse(path.read_text(encoding='utf-8')).body
+                if isinstance(n, ast.FunctionDef) and n.name == 'update_settings')
+    node.decorator_list = []
+    store = SimpleNamespace(get_settings=mock.Mock(), update_settings=mock.Mock())
+    namespace = dict(Settings=Settings, BackgroundTasks=BackgroundTasks, storage=store,
+                     time=SimpleNamespace(time=lambda: 0), trigger_background_refresh=mock.Mock())
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), namespace)
+    for incoming, expected in [(-9, 0), (99, 30), (None, 6), (0, 0), (30, 30)]:
+        store.get_settings.return_value = {'study_daily_calls': 9, 'keep': 'kept'}
+        result = namespace['update_settings'](Settings(study_daily_calls=incoming), BackgroundTasks())
+        check(result == {'status': 'updated'}, 'settings entry point ran')
+        store.update_settings.assert_called_with({'study_daily_calls': expected, 'keep': 'kept'})
+    store.get_settings.return_value = {'study_daily_calls': 9}
+    namespace['update_settings'](Settings(), BackgroundTasks())
+    store.update_settings.assert_called_with({'study_daily_calls': 9})
+
+
 SCENARIOS = [scenario_update_and_grow, scenario_input_budget_and_filters, scenario_sanitizers_and_caps,
              scenario_stored_front_stays_stable,
              scenario_daily_call_cap_and_failures, scenario_practice_tests,
              scenario_practice_input_budget_and_empty_taught, scenario_daily_run,
-             scenario_daily_priority_and_stops, scenario_poll_loop_hook, scenario_settings]
+             scenario_daily_priority_and_stops, scenario_poll_loop_hook, scenario_settings,
+             scenario_epoch_deferral, scenario_daily_retry_marker, scenario_daily_final_deferrals,
+             scenario_household_priority, scenario_provider_credentials, scenario_missing_provider_key,
+             scenario_changed_material_prompt, scenario_cached_test_count, scenario_output_bounds, scenario_card_front_bound,
+             scenario_school_blank_setting, scenario_school_loaded_setting, scenario_settings_endpoint_clamp]
 
 
 if __name__ == '__main__':
@@ -372,7 +600,8 @@ if __name__ == '__main__':
     failed = 0
     for fn in SCENARIOS:
         try:
-            fn()
+            with mock.patch.object(model_pools, 'credentials', return_value=('test-model', 'test-provider-key')):
+                fn()
             print(f'PASS  {fn.__name__}')
         except Exception:
             failed += 1

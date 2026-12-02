@@ -21924,6 +21924,9 @@ def update_settings(settings: Settings, background_tasks: BackgroundTasks):
         # go-home-in-between decision (it uses the same margin) needs.
         from services import leave_by as _lb
         incoming['leave_margin_mins'] = _lb.margin_mins(incoming)
+    if 'study_daily_calls' in incoming:
+        from services import study_aids
+        incoming['study_daily_calls'] = study_aids._daily_cap(incoming)
     current_before = dict(current)
     current.update(incoming)
     storage.update_settings(current)

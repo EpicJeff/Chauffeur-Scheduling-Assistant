@@ -503,7 +503,7 @@
                         this.schoolCalendarId = data.school_calendar_id || '';
                         this.schoolYearStart = data.school_year_start || '';
                         this.schoolYearEnd = data.school_year_end || '';
-                        this.studyDailyCalls = Number.isInteger(data.study_daily_calls) ? data.study_daily_calls : 6;
+                        this.studyDailyCalls = Number.isInteger(data.study_daily_calls) ? Math.max(0, Math.min(30, data.study_daily_calls)) : 6;
                         this.keywordFields.forEach(w => {
                             this[w.model] = data[w.key] || this.wordDefaults[w.key] || '';
                         });
@@ -570,7 +570,8 @@
                     }
                 },
                 async saveStudy() {
-                    const n = Math.round(Number(this.studyDailyCalls));
+                    const raw = this.studyDailyCalls;
+                    const n = (raw === '' || raw === null || raw === undefined) ? NaN : Math.round(Number(raw));
                     this.studyDailyCalls = Number.isFinite(n) ? Math.max(0, Math.min(30, n)) : 6;
                     await this.postSettings({ study_daily_calls: this.studyDailyCalls });
                 },

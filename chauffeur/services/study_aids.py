@@ -23,6 +23,8 @@ _STATUSES = ('right', 'wrong', 'pending')
 def _now(value=None):
     if value is None:
         return dt.datetime.now().astimezone()
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return dt.datetime.fromtimestamp(value).astimezone()
     if isinstance(value, str):
         value = dt.datetime.fromisoformat(value)
     return value.astimezone()
@@ -326,6 +328,7 @@ def sanitize_unit_output(raw, material_ids):
     """Drop malformed model output before it can reach persistence."""
     allowed = set(material_ids)
     sections, cards, counts = [], [], {}
+    section_sets = set()
     for row in _rows(raw, 'sections'):
         if not isinstance(row, dict):
             continue
@@ -338,6 +341,10 @@ def sanitize_unit_output(raw, material_ids):
                 or not isinstance(bullets, list) or not 1 <= len(bullets) <= 12
                 or not all(_bounded_text(bullet, 300) for bullet in bullets)):
             continue
+        key = frozenset(ids)
+        if key in section_sets:
+            continue
+        section_sets.add(key)
         sections.append(dict(material_ids=ids, heading=row['heading'].strip(),
                              bullets=[bullet.strip() for bullet in bullets]))
     for row in _rows(raw, 'cards'):
@@ -350,7 +357,7 @@ def sanitize_unit_output(raw, material_ids):
         answer = study_check.sanitize_answer(row.get('answer'))
         if answer is None:
             continue
-        cards.append(dict(material_id=mid, front=front.strip(), answer=answer))
+        cards.append(dict(material_id=mid, front=front.strip()[:study_check.MAX_TEXT], answer=answer))
         counts[mid] = counts.get(mid, 0) + 1
     return dict(sections=sections, cards=cards)
 
@@ -394,6 +401,9 @@ def _call_count(now):
 
 def _pool_call(workflow, user, foreground, now, settings):
     from services import model_pools
+    _, api_key = model_pools.credentials('heavy', settings)
+    if not api_key:
+        return {'error': 'No AI provider key.'}
     date = now.date().isoformat()
     if not foreground:
         with storage.db_lock:
@@ -406,7 +416,7 @@ def _pool_call(workflow, user, foreground, now, settings):
             storage.set_app_state('study_calls', dict(date=date, count=count + 1))
     try:
         reply = model_pools.call_pool_json(
-            'heavy', settings.get('llm_gemini_api_key', ''), _GENERATION_SYSTEM, user,
+            'heavy', api_key, _GENERATION_SYSTEM, user,
             background=not foreground, workflow=workflow, strict_json=True,
             timeout_s=90, settings=settings)
     except deletion.Cancelled:
@@ -415,6 +425,17 @@ def _pool_call(workflow, user, foreground, now, settings):
         reply = {'error': 'Study generation failed.'}
     if not isinstance(reply, dict):
         reply = {'error': 'Study generation returned no JSON object.'}
+    retry_at = reply.get('retry_at')
+    try:
+        if isinstance(retry_at, (int, float)) and not isinstance(retry_at, bool):
+            retry_at = _now(retry_at).isoformat()
+        elif isinstance(retry_at, str):
+            dt.datetime.fromisoformat(retry_at)
+        else:
+            retry_at = None
+    except (ValueError, TypeError, OverflowError, OSError):
+        retry_at = None
+    reply = dict(reply, retry_at=retry_at)
     if reply.get('deferred'):
         if not foreground:
             with storage.db_lock:
@@ -424,6 +445,7 @@ def _pool_call(workflow, user, foreground, now, settings):
         state = _DAILY_PASS.get()
         if state is not None:
             state['deferred'] = True
+            state['retry_at'] = retry_at
     return reply
 
 
@@ -434,7 +456,7 @@ def _waiting(unit_ids, retry_at, now):
             retry = _now(retry_at)
             if retry.date() == now.date():
                 label = f"{retry.hour % 12 or 12}:{retry.minute:02d} {'am' if retry.hour < 12 else 'pm'}"
-        except (ValueError, TypeError, OverflowError, OSError):
+        except (ValueError, TypeError, OverflowError, OSError, AttributeError):
             pass
     for unit_id in unit_ids:
         study_store.update_unit(unit_id, {'status_line': f'Updating, next try at {label}'})
@@ -481,11 +503,16 @@ def update_unit(unit_id, *, foreground=False, now=None, settings=None):
     settings = (storage.get_settings() or {}) if settings is None else settings
     sent = _input_materials(pending, whole=True)
     sections, cards = study_store.list_sections(unit_id), study_store.list_cards(unit_id)
+    changed = {m['id'] for m in pending[:len(sent)] if m['digested_hash'] is not None}
     prompt = json.dumps(dict(
-        instruction='Add sections and 3 to 8 cards per material. Avoid repeating existing aids. '
+        instruction='Add sections and 3 to 8 cards per material. Avoid repeating existing sections '
+                    'and unchanged_card_fronts. For changed_material_cards, keep each front word for word '
+                    'if still accurate; drop it if the new text no longer supports it. '
                     'Return {sections: [{material_ids, heading, bullets}], cards: [{material_id, front, answer}]}.',
         unit=unit['name'], existing_sections=[s['heading'] for s in sections],
-        existing_card_fronts=[c['front'] for c in cards], materials=sent), ensure_ascii=False)
+        unchanged_card_fronts=[c['front'] for c in cards if c['material_id'] not in changed],
+        changed_material_cards={mid: [c['front'] for c in cards if c['material_id'] == mid]
+                                for mid in sorted(changed)}, materials=sent), ensure_ascii=False)
     reply = _pool_call('study_unit', prompt, foreground, now, settings)
     if reply.get('deferred') or 'error' in reply:
         result.update(status='waiting', retry_at=reply.get('retry_at'))
@@ -494,7 +521,6 @@ def update_unit(unit_id, *, foreground=False, now=None, settings=None):
     clean = sanitize_unit_output(reply, [m['id'] for m in sent])
     fronts = {(c['material_id'], _front(c['front'])) for c in clean['cards']}
     old_fronts = {(c['material_id'], _front(c['front'])) for c in cards}
-    changed = {m['id'] for m in pending[:len(sent)] if m['digested_hash'] is not None}
     for card in cards:
         if card['material_id'] in changed and (card['material_id'], _front(card['front'])) not in fronts:
             study_store.set_card_hidden(card['id'], True)
@@ -570,21 +596,22 @@ def run_daily(now=None, settings=None):
     today = now.date().isoformat()
     counts = dict(tests=0, units=0)
     with _DAILY_LOCK:
-        if storage.get_app_state('study_daily_run') == today:
+        marker = storage.get_app_state('study_daily_run')
+        if marker == today or (isinstance(marker, dict) and marker.get('date') == today
+                               and (marker.get('retry_at') or 0) > now.timestamp()):
             return counts
         settings = (storage.get_settings() or {}) if settings is None else settings
         cap = _daily_cap(settings)
         if cap == 0:
             return counts
-        state = {'deferred': False}
+        state = {'deferred': False, 'retry_at': None}
         token = _DAILY_PASS.set(state)
         try:
+            tests, pending, soonest = [], [], {}
             for member in storage.get_all_members():
                 units = study_store.list_units(member['id'])
                 if not units:
                     continue
-                tests = []
-                soonest = {}
                 for task in storage.get_kid_tasks(member['id'], include_done=False):
                     if (task.get('status') == 'done' or task.get('kind') != 'test'
                             or not task.get('due_date') or task['due_date'] < today):
@@ -593,28 +620,32 @@ def run_daily(now=None, settings=None):
                     tests.append(task)
                     for uid in ids:
                         soonest[uid] = min(soonest.get(uid, task['due_date']), task['due_date'])
-                for task in sorted(tests, key=lambda t: t['due_date']):
-                    if task['due_date'] > (now.date() + dt.timedelta(days=7)).isoformat():
-                        continue
-                    if _call_count(now) >= cap or state['deferred']:
-                        break
-                    result = build_practice_test(task['id'], now=now, settings=settings)
-                    counts['tests'] += int('questions' in result)
+                for unit in units:
+                    rows = _pending(unit['id'])
+                    if rows:
+                        pending.append((unit, rows))
+            for task in sorted(tests, key=lambda t: t['due_date']):
+                if task['due_date'] > (now.date() + dt.timedelta(days=7)).isoformat():
+                    continue
                 if _call_count(now) >= cap or state['deferred']:
                     break
-                pending = [(unit, _pending(unit['id'])) for unit in units]
-                pending = [(unit, rows) for unit, rows in pending if rows]
-                pending.sort(key=lambda pair: (pair[0]['id'] not in soonest,
-                                               soonest.get(pair[0]['id'], ''),
-                                               pair[1][0]['added_on'], pair[1][0]['position']))
-                for unit, _ in pending:
-                    if _call_count(now) >= cap or state['deferred']:
-                        break
-                    result = update_unit(unit['id'], now=now, settings=settings)
-                    counts['units'] += int(result['status'] == 'updated')
+                before_id = (study_store.latest_test(task['id']) or {}).get('id')
+                result = build_practice_test(task['id'], now=now, settings=settings)
+                counts['tests'] += int('questions' in result and result.get('id') != before_id)
+            pending.sort(key=lambda pair: (pair[0]['id'] not in soonest,
+                                           soonest.get(pair[0]['id'], ''),
+                                           pair[1][0]['added_on'], pair[1][0]['position']))
+            for unit, _ in pending:
                 if _call_count(now) >= cap or state['deferred']:
                     break
-            storage.set_app_state('study_daily_run', today)
+                result = update_unit(unit['id'], now=now, settings=settings)
+                counts['units'] += int(result['status'] == 'updated')
+            marker = today
+            if state['deferred'] and state['retry_at']:
+                retry = _now(state['retry_at'])
+                if retry.date() == now.date() and retry > now:
+                    marker = dict(date=today, retry_at=retry.timestamp())
+            storage.set_app_state('study_daily_run', marker)
         finally:
             _DAILY_PASS.reset(token)
     return counts
