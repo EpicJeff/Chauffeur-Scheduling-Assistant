@@ -108,6 +108,127 @@ await test('ten_lit_fixture_copies_share_programs_and_geometries',async()=>{
   assert.ok(ten.shared,'lit copies still use the source BufferGeometry');
  }
 });
+await test('buildTwin_weather_keeps_ten_two_part_fixtures_on_source_geometry',async()=>{
+ const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
+ const {mountModelLighting}=await import(file('static/twin/bake/model_lighting.js'));
+ const {gridLayout}=await import(file('static/twin/bake/grid_layout.js'));
+ const {encodeGridChunk}=await import(file('static/twin/bake/grid_chunk.js'));
+ const {writeWeatherOpen,createSkyCover}=await import(file('static/twin/sky/sky_cover.js'));
+ const {installWeatherSurface}=await import(file('static/twin/sky/weather_surface.js'));
+ const original=GLTFLoader.prototype.loadAsync,fetchBefore=globalThis.fetch;
+ window.location={href:'http://test/house/twin'};globalThis.fetch=async()=>({ok:false,status:404});
+ GLTFLoader.prototype.loadAsync=async()=>({scene:model()});
+ const kit={materials:{},manifest:{'weather-sconce':{model:'model.gltf',files:{'model.gltf':true}}}};
+ try{for(const asyncCompile of [false,true]){
+  const p=plan(Array.from({length:10},(_,i)=>({...fixture,model:'weather-sconce',id:'weather:'+i,at:[i?30+i:5,5,2],offset_ft:0,rotation_deg:0})));
+  p.buildings=[{id:'cover',position:[0,0],levels:[{id:'L1',elevation:0,ceiling:10,outline:[[0,0],[10,0],[10,10],[0,10]]}],
+   walls:[],rooms:[],roof:{sections:[{id:'r',kind:'gable',rect:[0,0,10,10],plate:10,pitch:4,overhang:0,ridge:'x'}]}}];
+  const twin=buildTwin(p,kit,'low',{viewing:true});await twin.ready;
+  const roots=[...twin.fixtureModels.entries.values()].map(e=>e.model),meshes=roots.flatMap(r=>r.children.filter(o=>o.isMesh));
+  const source=twin.fixtureModels.entries.values().next().value.resource.current.source;
+  const sourceGeometries=new Set();source.traverse(o=>{if(o.isMesh)sourceGeometries.add(o.geometry);});
+  const geometryCount=()=>new Set(meshes.map(m=>m.geometry)).size;
+  console.log('  buildTwin fixture geometries',asyncCompile?'async':'CPU',geometryCount(),'source',sourceGeometries.size);
+  let sourceReleases=0;for(const g of sourceGeometries)g.addEventListener('dispose',()=>sourceReleases++);
+  assert.equal(meshes.length,20);assert.equal(sourceGeometries.size,2);
+  assert.equal(geometryCount(),sourceGeometries.size,'weather pass must retain the two source buffers');
+  for(const mesh of meshes){assert.ok(sourceGeometries.has(mesh.geometry));assert.equal(mesh.geometry.attributes.weatherOpen,undefined);}
+  const exposure=r=>r.children.filter(o=>o.isMesh).map(o=>o.material.userData.fixtureWeatherOpen.value);
+  assert.deepEqual(exposure(roots[0]),[0,0]);assert.deepEqual(exposure(roots[1]),[1,1]);
+  const scene=new T.Scene();scene.add(twin.root);const weather=installWeatherSurface(scene);weather.prepare(scene);
+  const layout=gridLayout(p),bytes=await encodeGridChunk({layoutHash:layout.hash,device:'light.a',emitters:1,
+   indices:Uint32Array.from({length:layout.count},(_,i)=>i),values:new Uint8Array(layout.count).fill(254)});
+  const renderer={domElement:{parentElement:new EventTarget()}};
+  if(asyncCompile)renderer.compileAsync=async root=>weather.prepare(root);
+  const view={scene,plan:p,renderer3:renderer,render(){}};
+  const bridge=mountModelLighting(view,{manifest:{key:'weather',lights:{'light.a':{grid:'grid',gridLayout:layout.hash}}},layout,
+   fresh:['light.a'],tints:new Map(),lights:[{device:'light.a',absolute:true,at:[0,0,3],range:20}],api:async()=>new Response(bytes)});
+  try{
+   await bridge.update(['light.a']);await bridge.warm();weather.prepare(scene);
+   assert.equal(bridge.stats().bricks,10,'every real fixture copy receives model lighting');
+   assert.equal(geometryCount(),2,'mountModelLighting must also retain source buffers');
+   const shaders=meshes.map(m=>{const shader={uniforms:{},vertexShader:'#include <project_vertex>\n#include <worldpos_vertex>',fragmentShader:'#include <lights_fragment_end>'};
+    m.material.onBeforeCompile(shader,renderer);return shader;});
+   for(let i=0;i<10;i++){
+    assert.equal(shaders[i*2].uniforms.weatherCopyOpen,shaders[i*2+1].uniforms.weatherCopyOpen);
+    assert.equal(shaders[i*2].uniforms.weatherCopyOpen.value,i?1:0);
+    assert.ok(shaders[i*2].vertexShader.includes('weatherCopyOpen>=0.0?weatherCopyOpen:weatherOpen'));
+    assert.equal(shaders[i*2].vertexShader,shaders[0].vertexShader,'all copies use one weather program');
+    for(let part=0;part<2;part++)assert.equal(meshes[i*2+part].material.customProgramCacheKey(),meshes[part].material.customProgramCacheKey());
+   }
+   assert.deepEqual(exposure(roots[0]),[0,0]);assert.deepEqual(exposure(roots[1]),[1,1]);
+   const sourceMaterials=[];source.traverse(o=>{if(o.isMesh)sourceMaterials.push(o.material);});
+   sourceMaterials[1].color.set('#123456');sourceMaterials[1].dispatchEvent({type:'materialparamschange'});
+   await bridge.warm();weather.prepare(scene);
+   for(const r of roots)assert.equal(r.children[1].material.color.getHexString(),'123456','weather and lighting clones follow Library refresh');
+   const liveGlow=[...twin.fixtureModels.entries.values()][0].materials.values();
+   const glowOwner=[...liveGlow].find(m=>m.userData.fixtureModelGlow);
+   glowOwner.emissiveIntensity=3;assert.equal(roots[0].children[0].material.emissiveIntensity,3);
+   for(const r of roots.slice(1))assert.equal(r.children[0].material.emissiveIntensity,0);
+   const before=meshes.map(m=>m.material),keys=before.map(m=>m.customProgramCacheKey());
+   // A moved fixture resamples once at its new centre; installed clones share
+   // the exposure uniform, so neither relinking nor vertex writes are needed.
+   roots[0].position.x+=30;writeWeatherOpen(twin.root,twin.skyCover);weather.prepare(scene);
+   assert.deepEqual(exposure(roots[0]),[1,1]);assert.deepEqual(meshes.map(m=>m.material),before);
+   assert.deepEqual(meshes.map(m=>m.material.customProgramCacheKey()),keys);
+   const slab=createSkyCover(p,new Map([['cover',{coverPositions:[],slabPositions:[20,-10,9,60,-10,9,20,20,9]}]]));
+   writeWeatherOpen(twin.root,slab);assert.deepEqual(exposure(roots[1]),[0,0],'slab cover uses the same scalar sampling rule');
+   writeWeatherOpen(twin.root,twin.skyCover);assert.deepEqual(exposure(roots[1]),[1,1]);
+   assert.equal(geometryCount(),2);
+  }finally{
+   bridge.stop();
+   const released=new Map(meshes.map(m=>[m.material,0]));
+   for(const m of released.keys())m.addEventListener('dispose',()=>released.set(m,released.get(m)+1));
+   assert.equal(sourceReleases,0);weather.dispose();disposeObject(twin.root);
+   assert.equal(sourceReleases,2,'source buffers released once after all ten copies');
+   assert.ok([...released.values()].every(n=>n===1),'all copy weather materials released once');
+  }
+ }}finally{GLTFLoader.prototype.loadAsync=original;globalThis.fetch=fetchBefore;}
+});
+await test('removal_and_rebuild_release_pass_clones_but_keep_source_for_siblings',async()=>{
+ const source=model(),p=plan([fixture,{...fixture,id:'fixture:b',at:[...fixture.at]}]);let sourceDisposed=0,cloneDisposed=0;
+ source.traverse(o=>{o.geometry?.addEventListener('dispose',()=>sourceDisposed++);o.material?.addEventListener('dispose',()=>sourceDisposed++);});
+ const load=async()=>source,old=buildFixtureModels(p,{},'low',{load});await old.ready;
+ const a=old.entries.get(fixture.id).model,b=old.entries.get('fixture:b').model;
+ const replace=root=>{const g=root.children[0].geometry.clone(),m=root.children[1].material.clone();
+  g.addEventListener('dispose',()=>cloneDisposed++);m.addEventListener('dispose',()=>cloneDisposed++);
+  root.children[0].geometry=g;root.children[1].material=[m,m];};
+ replace(a);const changed=structuredClone(p);changed.light_fixtures['light.a'][0].at[0]++;
+ const next=buildFixtureModels(changed,{},'low',{previous:old,load});await next.ready;next.adopt();
+ disposeObject(old.group);assert.equal(cloneDisposed,2,'rebuild disposes both pass clones');assert.equal(sourceDisposed,0,'rebuild keeps source');
+ replace(b);b.removeFromParent();disposeObject(b);disposeObject(b);
+ assert.equal(cloneDisposed,4,'removal disposes both pass clones');assert.equal(sourceDisposed,0,'remaining replacement copy owns the source');
+ disposeObject(next.group);assert.equal(sourceDisposed,4,'each source resource released once at last copy');
+});
+await test('CPU_fixture_binding_rebinds_disposal_replacement_and_copy_index',async()=>{
+ const {mountModelLighting}=await import(file('static/twin/bake/model_lighting.js'));
+ const {gridLayout}=await import(file('static/twin/bake/grid_layout.js'));
+ const {encodeGridChunk}=await import(file('static/twin/bake/grid_chunk.js'));
+ const source=model();source.remove(source.children[0]);const backing=source.children[0].material;
+ source.children[0].material=[backing,backing];source.children[0].geometry.userData.bakeExcluded=true;
+ const p=plan([{...fixture,model_frame:{...frame,glow:[]}}]),built=buildFixtureModels(p,{},'low',{load:async()=>source});await built.ready;
+ const scene=new T.Scene();scene.add(built.group);const mesh=built.group.children[0].children[0],original=mesh.material;
+ const layout=gridLayout(p),bytes=await encodeGridChunk({layoutHash:layout.hash,device:'light.a',emitters:1,
+  indices:Uint32Array.from({length:layout.count},(_,i)=>i),values:new Uint8Array(layout.count).fill(254)});
+ let prepared=0;const rejected=[];const onRejection=e=>rejected.push(e);process.on('unhandledRejection',onRejection);
+ let rejectReady;backing.userData.ready=new Promise((resolve,reject)=>rejectReady=reject);
+ const rendererHost=new EventTarget();
+ const bridge=mountModelLighting({scene,plan:p,renderer3:{domElement:{parentElement:rendererHost}},render(){},
+  prepareViewingMaterial:(from,to)=>{assert.equal(from,backing);prepared++;to.userData.prepared=true;}},
+  {manifest:{key:'cpu',lights:{'light.a':{grid:'grid',gridLayout:layout.hash}}},layout,fresh:['light.a'],tints:new Map(),
+   lights:[{device:'light.a',absolute:true,at:[0,0,3],range:20}],api:async()=>new Response(bytes)});
+ try{
+  await bridge.update(['light.a']);rejectReady(new Error('expected asset failure'));assert.equal(prepared,1);assert.equal(mesh.material[0],mesh.material[1]);
+  const first=mesh.material[0];assert.ok(first.userData.prepared);first.dispose();assert.equal(mesh.material,original);
+  bridge.rebuild();await bridge.warm();assert.notEqual(mesh.material[0],first,'external disposal rebinds');assert.equal(prepared,2);
+  const second=mesh.material[0];mesh.material=original;bridge.rebuild();await bridge.warm();assert.notEqual(mesh.material[0],second,'external replacement rebinds');
+  assert.equal(prepared,3);
+  const third=mesh.material[0],owner=new T.Group();owner.userData.fixtureModel='new-owner';
+  scene.add(owner);owner.add(mesh);rendererHost.dispatchEvent(new Event('twinrebuilt'));await bridge.update(['light.a']);assert.notEqual(mesh.material[0],third,'changed copy index rebinds');assert.equal(prepared,4);
+  await new Promise(resolve=>setTimeout(resolve,0));assert.deepEqual(rejected,[]);
+ }finally{bridge.stop();delete backing.userData.ready;process.removeListener('unhandledRejection',onRejection);disposeObject(built.group);}
+ assert.equal(backing._listeners?.materialparamschange?.length||0,0);
+});
 await test('mount_lands_on_lifted_fixture_and_glow_is_owned_per_copy',async()=>{
  const source=model(),calls=[],p=plan([fixture,{...fixture,id:'fixture:b',at:[10,6,7]}]);
  source.children[0].material.onBeforeCompile=shader=>{shader.fragmentShader+='library-look';};

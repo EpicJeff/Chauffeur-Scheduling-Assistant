@@ -19,8 +19,54 @@ export function fixtureModelsKey(plan, kit = {}, tier, {viewing = false} = {}) {
 
 const materialIdentity = ['releaseMaterialParams', 'materialId', 'materialRevision', 'materialRef', 'materialKey', 'ready'];
 
+// Exposure belongs to a placement, never its shared asset buffers. Weather
+// materials are lazy: callers that do not sample cover retain shared finishes.
+const fixtureWeather = new WeakMap();
+export function setFixtureWeatherOpen(root, exposure) {
+  let state = fixtureWeather.get(root);
+  if (!state) fixtureWeather.set(root, state = {uniform: {value: exposure}, materials: new Map(), owned: new Set()});
+  state.uniform.value = exposure;
+  root.userData.fixtureWeatherOpen = state.uniform;
+  root.traverse(mesh => {
+    const bind = source => {
+      if (source.userData.fixtureWeatherOpen === state.uniform) return source;
+      // Glow finishes already belong to this copy and retain their live owner.
+      if (source.userData.fixtureModelGlow === root.userData.fixtureModel) {
+        source.userData.fixtureWeatherOpen = state.uniform; return source;
+      }
+      if (state.materials.has(source)) return state.materials.get(source);
+      const material = source.clone();
+      material.onBeforeCompile = source.onBeforeCompile;
+      material.customProgramCacheKey = source.customProgramCacheKey;
+      material.userData.fixtureWeatherOpen = state.uniform;
+      if (source.emissive) {
+        material.emissive = source.emissive;
+        Object.defineProperty(material, 'emissiveIntensity', {configurable: true,
+          get: () => source.emissiveIntensity, set: value => { source.emissiveIntensity = value; }});
+      }
+      const stripIdentity = () => { for (const key of materialIdentity) delete material.userData[key]; };
+      stripIdentity();
+      let disposed = false;
+      const sync = () => {
+        if (disposed) return;
+        copyMaterialParams(source, material); stripIdentity();
+        material.dispatchEvent({type: 'materialparamschange'});
+      };
+      source.addEventListener('materialparamschange', sync);
+      source.userData.ready?.then?.(sync, () => {});
+      material.addEventListener('dispose', () => {
+        disposed = true; source.removeEventListener('materialparamschange', sync);
+        state.materials.delete(source); state.owned.delete(material);
+      });
+      state.materials.set(source, material); state.owned.add(material);
+      return material;
+    };
+    if (mesh.material) mesh.material = Array.isArray(mesh.material) ? mesh.material.map(bind) : bind(mesh.material);
+  });
+}
+
 // The loaded copy owns the buffers and backing materials. Placements share all
-// of them; only live emissive state needs a material per fixture.
+// of them until live emissive state or weather exposure needs a copy material.
 function cloneModel(source, fixture, backing, owned) {
   const root = source.clone(true), materials = new Map();
   const glow = new Set(fixture.model_frame?.glow || []);
@@ -143,8 +189,23 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
       Object.defineProperty(model.userData, 'disposeResources', {value: ({keepMaterials}) => {
         if (disposed) return;
         disposed = true;
-        model.traverse(o => { o.userData.disposed = true; });
-        for (const material of owned) material.dispose(); // backing owns textures
+        // Other passes may replace a placement's buffers/materials. Release
+        // those too, while source buffers and their textures remain ref-counted.
+        const sourceGeometries = new Set(), sourceMaterials = new Set(), geometries = new Set();
+        state.source.traverse(o => {
+          if (o.geometry) sourceGeometries.add(o.geometry);
+          for (const material of [].concat(o.material || [])) sourceMaterials.add(material);
+        });
+        const materials = new Set([...owned, ...(fixtureWeather.get(model)?.owned || [])]);
+        model.traverse(o => {
+          o.userData.disposed = true;
+          if (o.geometry && !sourceGeometries.has(o.geometry)) geometries.add(o.geometry);
+          for (const material of [].concat(o.material || []))
+            if (!sourceMaterials.has(material)) materials.add(material);
+        });
+        geometries.forEach(g => g.dispose());
+        materials.forEach(m => m.dispose()); // backing owns textures
+        fixtureWeather.delete(model);
         if (entry.model === model) resource.subscribers.delete(draw);
         if (--state.refs === 0) {
           // Library materials also belong to the scene cache/building surfaces.

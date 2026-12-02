@@ -564,8 +564,8 @@ function patchLit(mode,instanceExposure=false) {
   return shader=>{
     // Never declare twice, whatever wraps this material (owner console 2026-11-19).
     if(shader.vertexShader.includes('attribute float weatherOpen;'))return;
-    shader.vertexShader='attribute float weatherOpen;\n'+shader.vertexShader.replace('#include <worldpos_vertex>',
-      '#include <worldpos_vertex>\nvWeatherOpen='+(instanceExposure?'instanceColor.r':'weatherOpen')+';');
+    shader.vertexShader='attribute float weatherOpen;\nuniform float weatherCopyOpen;\n'+shader.vertexShader.replace('#include <worldpos_vertex>',
+      '#include <worldpos_vertex>\nvWeatherOpen='+(instanceExposure?'instanceColor.r':'weatherCopyOpen>=0.0?weatherCopyOpen:weatherOpen')+';');
     shader.fragmentShader='#define WEATHER_SURFACE_ACTIVE\n'+
       (mode==='water'?'#define WEATHER_SURFACE_WATER\n':mode==='submerged'?'#define WEATHER_SURFACE_SUBMERGED\n':mode==='roof'?'#define WEATHER_SURFACE_ROOF\n':mode==='lawn'?'#define WEATHER_SURFACE_LAWN\n':'')+shader.fragmentShader;
   };
@@ -576,8 +576,8 @@ function patchLit(mode,instanceExposure=false) {
 // vapour has no solid receiving face, so it only carries the shared binding.
 function patchEffect(shader) {
   if(shader.vertexShader.includes('attribute float weatherOpen;'))return;
-  shader.vertexShader='attribute float weatherOpen;\nvarying float vWeatherOpen;\nvarying vec3 vWeatherWorld;\n'+shader.vertexShader.replace(/void main\s*\(\s*\)\s*\{/,
-    'void main() { vWeatherOpen=weatherOpen; vWeatherWorld=(modelMatrix*vec4(position,1.0)).xyz;');
+  shader.vertexShader='attribute float weatherOpen;\nuniform float weatherCopyOpen;\nvarying float vWeatherOpen;\nvarying vec3 vWeatherWorld;\n'+shader.vertexShader.replace(/void main\s*\(\s*\)\s*\{/,
+    'void main() { vWeatherOpen=weatherCopyOpen>=0.0?weatherCopyOpen:weatherOpen; vWeatherWorld=(modelMatrix*vec4(position,1.0)).xyz;');
   shader.fragmentShader='#define WEATHER_SURFACE_WATER\nvarying float vWeatherOpen;\nvarying vec3 vWeatherWorld;\n'+WEATHER_GLSL+shader.fragmentShader;
   if(!shader.fragmentShader.includes('varying vec3 vNormal;'))return;
   shader.fragmentShader=shader.fragmentShader.replaceAll('normalize(vNormal)',
@@ -597,6 +597,7 @@ export function installWeatherSurface(scene) {
   const uniforms={weatherSurface:{value:new THREE.Vector4()}};
   const roofUniforms={weatherSurface:uniforms.weatherSurface,weatherRoof:{value:new THREE.Vector4()}};
   const roofWater=createRoofWater();
+  const materialUniforms=new WeakMap(),vertexExposure={value:-1};
   const patches={solid:patchLit('solid'),lawn:patchLit('lawn'),grass:patchLit('lawn',true),roof:patchLit('roof'),water:patchLit('water'),submerged:patchLit('submerged')};
   let disposed=false;
   function prepare(root) {
@@ -610,7 +611,20 @@ export function installWeatherSurface(scene) {
       const mode=effect?'effect':material.userData.underwater?'submerged':material.userData.waterSurface||material.userData.litWater?'water'
         :material.name==='roof'||material.userData.materialRole==='roof'?'roof'
         :material.userData.seasonLawn||material.userData.materialRole==='lawn'||material.name==='lawn'?'lawn':'solid';
-      bindEnvironmentMaterial(material,'weather-surface-'+mode+'-1',mode==='roof'?roofUniforms:uniforms,effect?patchEffect:material.userData.grassUniforms?patches.grass:patches[mode]);
+      // Copy materials bind their scalar with the same shader/key as vertex
+      // receivers. A negative value preserves every existing per-vertex path.
+      let exposure=material.userData.fixtureWeatherOpen||vertexExposure;
+      // Presentation variants may clone userData. Rejoin the copy's live
+      // scalar when they draw beneath its root; detached warm-ups use source data.
+      if(exposure!==vertexExposure)for(let node=object;node;node=node.parent)if(node.userData.fixtureModel&&node.userData.fixtureWeatherOpen){
+        exposure=material.userData.fixtureWeatherOpen=node.userData.fixtureWeatherOpen;break;
+      }
+      let binding=materialUniforms.get(material);
+      if(!binding||binding.weatherCopyOpen!==exposure||('weatherRoof' in binding)!==(mode==='roof')){
+        binding={...(mode==='roof'?roofUniforms:uniforms),weatherCopyOpen:exposure};
+        materialUniforms.set(material,binding);
+      }
+      bindEnvironmentMaterial(material,'weather-surface-'+mode+'-1',binding,effect?patchEffect:material.userData.grassUniforms?patches.grass:patches[mode]);
     }}
   }
   const previous=scene.onBeforeRender;

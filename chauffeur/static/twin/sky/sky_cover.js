@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { buildingBase, buildingFootprint, inPolygon } from '../twin_ground.js';
 import { roofMeshGroups } from '../twin_roof.js';
+import { setFixtureWeatherOpen } from '../fixture_models.js';
 
 const FT=.3048, EDGE=.6, EPS=.002;
 const heightSlack=(min,max)=>(max-min)*3e-6+(Math.abs(min)+Math.abs(max)+1)*1e-9;
@@ -877,6 +878,16 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null) {
   };
   root.traverse(o=>{
     if(o.userData?.syncBakeCover)o.userData.syncBakeCover(cover,worldScale,o.matrixWorld);
+    if(o.userData.fixtureModel){
+      // Small fixtures use one world-space bounds-centre sample per copy.
+      // The exposure uniform lives on copy-owned materials, so every part
+      // and LOD keeps the asset's geometry, without another shader variant.
+      const box=new THREE.Box3().setFromObject(o);
+      box.getCenter(p).multiplyScalar(worldScale);
+      const open=box.isEmpty()?0:cover.staticOpen(p.x,p.y,p.z,false);
+      setFixtureWeatherOpen(o,open?open*cover.slabOpen(p.x,p.y,p.z):0);
+    }
+    for(let node=o;node;node=node.parent)if(node.userData.fixtureModel)return;
     if(!o.isMesh||!o.geometry?.attributes.position||o.layers.isEnabled(31))return;
     let g=o.geometry;
     const instanceExposure=o.userData.weatherInstanceColor?o.instanceColor:null;

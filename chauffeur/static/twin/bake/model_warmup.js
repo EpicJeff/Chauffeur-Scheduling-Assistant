@@ -117,6 +117,8 @@ export function createModelWarmup(view, uniforms) {
   }
   function clone(source, r) {
     const material = source.clone();
+    material.defaultAttributeValues = source.defaultAttributeValues;
+    if (source.userData.fixtureWeatherOpen) material.userData.fixtureWeatherOpen = source.userData.fixtureWeatherOpen;
     material.addEventListener('dispose', () => {
       disposedMaterials.add(material);
       if (disposingMaterials.has(material)) return;

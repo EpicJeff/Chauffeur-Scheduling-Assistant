@@ -149,10 +149,16 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
   function patch(mesh, copyIndex) {
     if (programs) { programs.prepare(mesh, copyIndex); return; }
     if (copyIndex) {
-      if (fixtureBindings.has(mesh)) return;
-      const original = mesh.material;
+      const existing = fixtureBindings.get(mesh);
+      if (existing?.copyIndex === copyIndex && mesh.material === existing.next) return;
+      if (existing) releaseFixture(mesh, existing);
+      const original = mesh.material, materials = new Map();
+      const binding = {original, next: null, copyIndex, materials};
       const bind = source => {
+        if (materials.has(source)) return materials.get(source);
         const material = source.clone();
+        material.defaultAttributeValues = source.defaultAttributeValues;
+        if (source.userData.fixtureWeatherOpen) material.userData.fixtureWeatherOpen = source.userData.fixtureWeatherOpen;
         material.onBeforeCompile = source.onBeforeCompile;
         material.customProgramCacheKey = source.customProgramCacheKey;
         if (source.emissive) {
@@ -163,13 +169,19 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
         let disposed = false;
         const sync = () => { if (!disposed) copyMaterialParams(source, material); };
         source.addEventListener('materialparamschange', sync);
-        material.addEventListener('dispose', () => { disposed = true; source.removeEventListener('materialparamschange', sync); });
-        source.userData.ready?.then(sync);
+        material.addEventListener('dispose', () => {
+          disposed = true; source.removeEventListener('materialparamschange', sync);
+          materials.delete(source);
+          if (fixtureBindings.get(mesh) === binding) releaseFixture(mesh, binding);
+        });
+        source.userData.ready?.then?.(sync, () => {});
+        view.prepareViewingMaterial?.(source, material);
         patchModelLighting(material, {...shared, mvCopy:copyIndex});
+        materials.set(source, material);
         return material;
       };
       const next = Array.isArray(original) ? original.map(bind) : bind(original);
-      fixtureBindings.set(mesh, {original, next}); mesh.material = next;
+      binding.next = next; fixtureBindings.set(mesh, binding); mesh.material = next;
       return;
     }
     const bind = original => {
@@ -257,10 +269,10 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
     programs?.retain(meshes);
     for (const [mesh, binding] of fixtureBindings) if (!meshes.has(mesh)) releaseFixture(mesh, binding);
   }
-  function releaseFixture(mesh, {original, next}) {
-    if (mesh.material === next) mesh.material = original;
-    for (const material of [].concat(next)) material.dispose();
+  function releaseFixture(mesh, {original, next, materials}) {
     fixtureBindings.delete(mesh);
+    if (mesh.material === next) mesh.material = original;
+    for (const material of materials.values()) material.dispose();
   }
   function fillTerms(copy) {
     const terms = [];
