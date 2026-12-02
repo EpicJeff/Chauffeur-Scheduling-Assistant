@@ -398,6 +398,158 @@ await test('rebuilt_neutral_part_disposes_replaced_only_and_cancelled_build_leav
   assert.ok(oldTerrainDisposed > 0, 'reused neutral terrain disposed on final release');
 });
 
+for (const adoptFirst of ['B', 'A']) await test(`overlapping_cancelled_rebuild_preserves_adopted_neutral_materials_and_textures_${adoptFirst}`, async () => {
+  const runCase = async adoptFirst => {
+    const p0 = makePlan();
+    p0.site.fire_pit = [];
+    const k = { materials: { fence: { pattern: 'lattice' } }, manifest: {} };
+    const house = buildTwin(p0, k, 'high', { viewing: true }); await house.ready;
+    const skyCover = house.skyCover;
+    const P = await buildYard(p0, k, 'high', { viewing: true, skyCover });
+
+    const winnerPlan = structuredClone(p0);
+    winnerPlan.site.look = { lawn: { scale: 0.5 } };
+    const loserPlan = structuredClone(p0);
+    loserPlan.site.fence[0].polyline[1][0] += 4;
+    loserPlan.site.fire_pit = [{ id: 'pit-loser', shape: 'round', at: [10, 22], radius: 2, fuel: 'gas', body: 'stone', top: 'granite' }];
+
+    // Prepare A and B from P without adopting either.
+    const A = await buildYard(adoptFirst === 'A' ? winnerPlan : loserPlan, k, 'high', { viewing: true, previous: P.group, skyCover });
+    const B = await buildYard(adoptFirst === 'B' ? winnerPlan : loserPlan, k, 'high', { viewing: true, previous: P.group, skyCover });
+    const winner = adoptFirst === 'B' ? B : A;
+    const loser = adoptFirst === 'B' ? A : B;
+    const pNeutral = P.group.userData.bakeNeutral;
+    const wNeutral = winner.group.userData.bakeNeutral;
+    const lNeutral = loser.group.userData.bakeNeutral;
+
+    // Shared mesh materials need retention even when absent from the material maps.
+    const meshOnly = new THREE.MeshStandardMaterial({ map: new THREE.Texture() });
+    for (const neutral of [pNeutral, wNeutral, lNeutral]) {
+      assert.ok(![...neutral.userData.materials.values()].includes(meshOnly));
+      neutral.add(new THREE.Mesh(new THREE.BoxGeometry(), meshOnly));
+    }
+
+    const collectMats = group => {
+      const set = new Set(group.userData.materials?.values() || []);
+      group.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) set.add(m); });
+      return set;
+    };
+    const pMatSet = collectMats(pNeutral);
+    const loserOnlyMats = new Map(), loserOnlyGeos = new Map();
+    for (const m of collectMats(lNeutral)) {
+      if (!pMatSet.has(m)) {
+        loserOnlyMats.set(m, 0);
+        m.addEventListener('dispose', () => loserOnlyMats.set(m, loserOnlyMats.get(m) + 1));
+      }
+    }
+    lNeutral.traverse(o => {
+      if (o.geometry && !loserOnlyGeos.has(o.geometry)) {
+        loserOnlyGeos.set(o.geometry, 0);
+        o.geometry.addEventListener('dispose', () => loserOnlyGeos.set(o.geometry, loserOnlyGeos.get(o.geometry) + 1));
+      }
+    });
+    assert.ok(loserOnlyMats.size > 0, `${adoptFirst}: loser has unique neutral materials`);
+    assert.ok(loserOnlyGeos.size > 0, `${adoptFirst}: loser has unique neutral geometries`);
+
+    // Adopt winner and attach it, then track winner's live neutral materials & textures.
+    winner.group.userData.adoptParts();
+    house.groups.site.add(winner.group);
+    house.root.updateMatrixWorld(true);
+    const wMatSet = collectMats(wNeutral);
+    const wMatDisposes = new Map(), wTexDisposes = new Map();
+    for (const m of wMatSet) {
+      wMatDisposes.set(m, 0);
+      m.addEventListener('dispose', () => wMatDisposes.set(m, wMatDisposes.get(m) + 1));
+      for (const v of Object.values(m)) {
+        if (v?.isTexture && !wTexDisposes.has(v)) {
+          wTexDisposes.set(v, 0);
+          v.addEventListener('dispose', () => wTexDisposes.set(v, wTexDisposes.get(v) + 1));
+        }
+      }
+    }
+    assert.ok(wMatDisposes.size > 0, `${adoptFirst}: tracked neutral materials`);
+    assert.ok(wTexDisposes.size > 0, `${adoptFirst}: tracked neutral textures (lattice alphaMap)`);
+
+    // Release P: winner neutral materials and textures must survive untouched.
+    const keepW = new Set(winner.group.userData.materials.values());
+    P.group.userData.releasePlants(keepW);
+    disposeObject(P.group, { keepMaterials: keepW });
+    assert.equal(pNeutral.userData.disposed, true, `${adoptFirst}: P neutral is disposed`);
+    for (const [, count] of wMatDisposes) assert.equal(count, 0, `${adoptFirst}: winner neutral materials alive after P release`);
+    for (const [, count] of wTexDisposes) assert.equal(count, 0, `${adoptFirst}: winner neutral textures alive after P release`);
+
+    // Release loser unadopted (simulating twin_view revision mismatch after P disposal).
+    loser.group.userData.releasePlants(keepW);
+    disposeObject(loser.group, { keepMaterials: keepW });
+    for (const [, count] of wMatDisposes) assert.equal(count, 0, `${adoptFirst}: winner neutral materials get ZERO disposes when loser is released`);
+    for (const [, count] of wTexDisposes) assert.equal(count, 0, `${adoptFirst}: winner neutral textures get ZERO disposes when loser is released`);
+    for (const [, count] of loserOnlyMats) assert.equal(count, 1, `${adoptFirst}: loser-only neutral materials disposed once`);
+    for (const [, count] of loserOnlyGeos) assert.equal(count, 1, `${adoptFirst}: loser-only neutral geometries disposed once`);
+
+    // Geometry-only bake clones still retain winner neutral materials cleanly.
+    const bake = bakeSource(house.root);
+    assert.ok(bake.children.length > 0);
+    releaseBakeSource(house.root);
+    for (const [, count] of wMatDisposes) assert.equal(count, 0, `${adoptFirst}: winner neutral materials alive after releaseBakeSource`);
+    for (const [, count] of wTexDisposes) assert.equal(count, 0, `${adoptFirst}: winner neutral textures alive after releaseBakeSource`);
+
+    // Winner's own final release disposes its neutral materials and textures once.
+    winner.group.userData.releasePlants();
+    disposeObject(winner.group);
+    assert.equal(wNeutral.userData.disposed, true, `${adoptFirst}: winner neutral disposed on final release`);
+    for (const [, count] of wMatDisposes) assert.equal(count, 1, `${adoptFirst}: winner neutral materials disposed once on final release`);
+    for (const [, count] of wTexDisposes) assert.equal(count, 1, `${adoptFirst}: winner neutral textures disposed once on final release`);
+  };
+
+  await runCase(adoptFirst);
+});
+
+await test('overlapping_cancelled_rebuild_walks_multihop_handoff_chain', async () => {
+  const p0 = makePlan();
+  p0.site.fire_pit = [];
+  const k = { materials: { fence: { pattern: 'lattice' } }, manifest: {} };
+  const skyCover = createSkyCover(p0);
+  const P = await buildYard(p0, k, 'high', { viewing: true, skyCover });
+  const pA = structuredClone(p0); pA.site.fence[0].polyline[1][0] += 4;
+  const pB = structuredClone(p0); pB.site.look = { lawn: { scale: 0.5 } };
+  const pC = structuredClone(p0); pC.site.look = { lawn: { type: 'bermuda' } };
+
+  const A = await buildYard(pA, k, 'high', { viewing: true, previous: P.group, skyCover });
+  const B = await buildYard(pB, k, 'high', { viewing: true, previous: P.group, skyCover });
+  B.group.userData.adoptParts();
+  const keepB = new Set(B.group.userData.materials.values());
+  P.group.userData.releasePlants(keepB); disposeObject(P.group, { keepMaterials: keepB });
+
+  const C = await buildYard(pC, k, 'high', { viewing: true, previous: B.group, skyCover });
+  C.group.userData.adoptParts();
+  const cNeutral = C.group.userData.bakeNeutral;
+  const matDisposes = new Map(), texDisposes = new Map();
+  const cMats = new Set(cNeutral.userData.materials.values());
+  cNeutral.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) cMats.add(m); });
+  for (const m of cMats) {
+    matDisposes.set(m, 0);
+    m.addEventListener('dispose', () => matDisposes.set(m, matDisposes.get(m) + 1));
+    for (const v of Object.values(m)) if (v?.isTexture && !texDisposes.has(v)) {
+      texDisposes.set(v, 0);
+      v.addEventListener('dispose', () => texDisposes.set(v, texDisposes.get(v) + 1));
+    }
+  }
+  assert.ok(matDisposes.size > 0 && texDisposes.size > 0);
+  const keepC = new Set(C.group.userData.materials.values());
+  B.group.userData.releasePlants(keepC); disposeObject(B.group, { keepMaterials: keepC });
+  for (const [, count] of matDisposes) assert.equal(count, 0, 'C neutral materials survive B release');
+  for (const [, count] of texDisposes) assert.equal(count, 0, 'C neutral textures survive B release');
+
+  // Now both P and B are disposed; C is the live successor two hops away.
+  A.group.userData.releasePlants(keepC); disposeObject(A.group, { keepMaterials: keepC });
+  for (const [, count] of matDisposes) assert.equal(count, 0, 'C neutral materials survive late cancel of A');
+  for (const [, count] of texDisposes) assert.equal(count, 0, 'C neutral textures survive late cancel of A');
+
+  C.group.userData.releasePlants(); disposeObject(C.group);
+  for (const [, count] of matDisposes) assert.equal(count, 1, 'C neutral materials disposed once on final release');
+  for (const [, count] of texDisposes) assert.equal(count, 1, 'C neutral textures disposed once on final release');
+});
+
 await test('mounted_editor_settle_scale_change_reuses_neutral_and_releases_previous', async () => {
   location.search = '?test=1';
   const p1 = makePlan(), k = kit();

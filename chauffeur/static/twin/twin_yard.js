@@ -1124,14 +1124,20 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     if (neutralGroup && !neutralReleased) {
       neutralReleased = true;
       const keepNeutral = new Set(keepMaterials);
-      let successor = neutralHandoffs.get(neutralGroup);
-      while (successor?.userData.disposed && neutralHandoffs.has(successor)) successor = neutralHandoffs.get(successor);
-      if (successor && !successor.userData.disposed) {
-        for (const m of successor.userData.materials?.values() || []) keepNeutral.add(m);
-      }
-      if (!neutralAdopted && prevNeutral && !prevNeutral.userData.disposed) {
-        for (const m of prevNeutral.userData.materials?.values() || []) keepNeutral.add(m);
-      }
+      const retainLiveNeutral = source => {
+        const seen = new Set();
+        while (source && neutralHandoffs.has(source) && !seen.has(source)) {
+          seen.add(source);
+          source = neutralHandoffs.get(source);
+        }
+        if (!source || seen.has(source) || source.userData.disposed) return;
+        for (const m of source.userData.materials?.values() || []) keepNeutral.add(m);
+        source.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) keepNeutral.add(m); });
+      };
+      retainLiveNeutral(neutralHandoffs.get(neutralGroup));
+      // A cancelled sibling still shares materials with the predecessor's live
+      // successor, even after that predecessor has been released.
+      if (!neutralAdopted) retainLiveNeutral(prevNeutral);
       neutralGroup.userData.releasePlants?.(keepNeutral);
       const handledMaterials = new Set([...keepNeutral, ...(neutralGroup.userData.materials?.values() || [])]);
       disposeObject(neutralGroup, { keepMaterials: handledMaterials });
