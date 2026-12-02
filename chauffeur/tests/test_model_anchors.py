@@ -48,6 +48,12 @@ class Anchors(unittest.TestCase):
         frame = ma.model_frame({'anchors': [LIGHT], 'fix': {'turn': 90}, 'size': [1, 2, 1], 'parts': []})
         self.assertEqual(frame, {'anchors': [LIGHT], 'glow': [], 'fix': {'turn': 90}, 'size': [1, 2, 1]})
 
+    def test_default_wall_mount(self):
+        self.assertEqual(ma.DEFAULT_MOUNT['at'], [0.0, 0.0, 0.0])
+        self.assertEqual(ma.DEFAULT_MOUNT['dir'], [0.0, -1.0, 0.0])
+        self.assertEqual(ma.DEFAULT_WALL_MOUNT, {'id': 'mount', 'kind': 'mount', 'name': 'Mount',
+                                                 'at': [0.0, 0.0, 0.0], 'dir': [0.0, 0.0, -1.0]})
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -80,6 +80,22 @@ await test('visibility_restore_resyncs_a_batch_rebuilt_while_its_copy_was_hidden
   }
  }finally{visibility.restore();disposeObject(built.group);}
 });
+await test('adopted_batch_shown_stops_at_new_fixture_models_group_and_unknown_range_is_noop',async()=>{
+ const old=buildFixtureModels(plan(),{},'high',{load:async()=>model()});await old.ready;
+ const next=buildFixtureModels(plan(),{},'high',{previous:old,load:async()=>model()});await next.ready;
+ next.adopt();
+ const scene=new T.Scene();scene.add(next.group);next.group.visible=false;
+ try{
+  const meshes=rendered(next.group);assert.ok(meshes.length);
+  for(const mesh of meshes){
+   mesh.userData.setRangeVisibility({unknown:true},false);
+   mesh.userData.setRangeVisibility(mesh.userData.snapRanges[0],false);
+   mesh.userData.setRangeVisibility(mesh.userData.snapRanges[0],true);
+   assert.equal(mesh.visible,true,'hidden new fixture-models group must not collapse adopted range');
+   assert.ok(!collapsed(rangePositions(mesh,mesh.userData.snapRanges[0])));
+  }
+ }finally{disposeObject(old.group);disposeObject(next.group);}
+});
 await test('initial_LOD_buffers_have_no_pending_update_ranges_before_first_upload',async()=>{
  const built=buildFixtureModels(plan([fixture,{...fixture,id:'b'}]),{},'high',{load:async()=>lodSource()});await built.ready;
  try{for(const mesh of rendered(built.group))assert.deepEqual(mesh.geometry.attributes.position.updateRanges,[],

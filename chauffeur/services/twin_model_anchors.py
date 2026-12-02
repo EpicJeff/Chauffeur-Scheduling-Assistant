@@ -17,6 +17,7 @@ MAX_COORD_M = 1e4
 MAX_SHARE = 1e3
 _ID = re.compile(r'[a-z0-9_-]{1,40}')
 DEFAULT_MOUNT = {'id': 'mount', 'kind': 'mount', 'name': 'Mount', 'at': [0.0, 0.0, 0.0], 'dir': [0.0, -1.0, 0.0]}
+DEFAULT_WALL_MOUNT = {'id': 'mount', 'kind': 'mount', 'name': 'Mount', 'at': [0.0, 0.0, 0.0], 'dir': [0.0, 0.0, -1.0]}
 
 
 def _finite(value, label, low, high):

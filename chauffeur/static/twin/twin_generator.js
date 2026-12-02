@@ -30,6 +30,7 @@ import { ceilingPatches } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { buildFixtureModels } from './fixture_models.js';
+import { hostedLampTransform } from './model_anchors.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
@@ -2592,13 +2593,20 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         if (group === holder) local[level.id].add(holder);
         if (source) {
           const model = source;
+          const record = model.userData.modelRecord || {};
+          const size = record.size || model.userData.modelSize || model.levels?.[0]?.object?.userData?.modelSize;
+          const frame = size && size !== record.size ? { ...record, size } : record;
+          const mounted = hostedLampTransform(b, item, point, frame);
           applyPartMaterials(model, model.userData.modelRecord, item.model_materials || {}, modelKit);
-          applyObject(model, item, { id: `${b.id}:${item.id}` });
+          applyObject(model, item, { id: `${b.id}:${item.id}`, rotate: !mounted });
           // Structural finish reuse must not give a replacement asset the old
           // item's imported materials (even when its piece id is unchanged).
           cacheModelMaterials(model, 'item:' + b.id + ':' + item.id + ':' + JSON.stringify([asset, model.userData.modelMaterialKey])
             + ':' + objectMaterialKey(item, `${b.id}:${item.id}`, model.userData.modelRecord) + ':' + JSON.stringify(item.model_materials || {}), materials);
-          model.position.set(point[0], point[2] + (item.elevation || 0), -point[1]);
+          if (mounted) {
+            model.quaternion.copy(mounted.quaternion);
+            model.position.copy(mounted.position).divideScalar(FT);
+          } else model.position.set(point[0], point[2] + (item.elevation || 0), -point[1]);
           model.updateMatrixWorld(true);
           use(item, 'item', item.id);
           if (model.isLOD) {

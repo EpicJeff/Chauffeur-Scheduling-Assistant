@@ -232,10 +232,10 @@ export function objectLightAt(mesh, object) {
   return null;
 }
 
-export function resolveObjectLightPosition(position, box) {
+export function resolveObjectLightPosition(position, box, object = null) {
   if (position) return position.clone();
   const fallback = box.getCenter(new THREE.Vector3());
-  fallback.y = box.max.y + .05;
+  fallback.y = object?.ceiling ? box.min.y - .05 : box.max.y + .05;
   return fallback;
 }
 
@@ -363,6 +363,7 @@ export function applyObjectMaterials(model, piece, { id = piece.id, record = mod
           material.emissive.set(piece.emissive_color || '#ffd89a');
           material.emissiveIntensity = piece.light_entity ? 0 : piece.emissive ? 1 : 0;
           material.userData.objectLight = { id, entity: piece.light_entity, on: !!piece.emissive, color: piece.emissive_color || '#ffd89a',
+            ...(piece.host?.ceiling ? { ceiling: true } : {}),
             ...(lightAt ? { lightAt: [...lightAt] } : {}) };
         }
         appliedObjectMaterials.add(material);

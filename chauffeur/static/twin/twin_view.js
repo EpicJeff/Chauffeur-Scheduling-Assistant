@@ -1643,7 +1643,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             while (parent && !parent.userData.levelKey) parent = parent.parent;
             const wallId = piece.host?.wall || piece.wall;
             const oldWall = wallsBefore.get(old.host?.wall || old.wall), wall = after.walls.find(w => w.id === wallId);
-            const angle = list !== 'items' && oldWall && wall ? Math.atan2(wall.to[1] - wall.from[1], wall.to[0] - wall.from[0])
+            const angle = (list !== 'items' || piece.object_kind === 'lamp') && oldWall && wall ? Math.atan2(wall.to[1] - wall.from[1], wall.to[0] - wall.from[0])
               - Math.atan2(oldWall.to[1] - oldWall.from[1], oldWall.to[0] - oldWall.from[0])
               + (old.host?.side && piece.host?.side && old.host.side !== piece.host.side ? Math.PI : 0) : 0;
             const resized = list === 'openings' && !same([old.width, old.sill, old.head], [piece.width, piece.sill, piece.head]);
@@ -1696,8 +1696,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const beforePlan = plan, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       const deformable = new Set(['at', 'wall', 'host', 'offset', 'position', 'width', 'sill', 'head']);
       const hostedShape = b => ['openings', 'items', 'anchors'].map(list => (b[list] || [])
-        .map(p => Object.fromEntries(Object.entries(p).filter(([k]) => !deformable.has(k))
-          .sort(([a], [b]) => a.localeCompare(b))))
+        .map(p => ({ ...Object.fromEntries(Object.entries(p).filter(([k]) => !deformable.has(k))
+          .sort(([a], [b]) => a.localeCompare(b))),
+          ...(list === 'items' && p.object_kind === 'lamp' ? { __hostKind: p.host?.wall ? 'wall' : p.host?.ceiling ? 'ceiling' : 'other' } : {}) }))
         .sort((a, b) => String(a.id).localeCompare(String(b.id))));
       const columnKey = rows => JSON.stringify(rows.map(p => [p.id,(p.columns || []).map((c,i) => [postRef(p,i),c.at,c.size])]));
       const previous = new Map((beforePlan.buildings || []).map(b => [b.id, b]));

@@ -89,7 +89,7 @@ export function objectLightsOf(root, layout) {
     const owner = object.entity && markers.find(m => m.entity_id === object.entity);
     if (owner && !object.fire) continue;
     if (owner) replaced.add(owner.device_id);
-    const p = resolveObjectLightPosition(position, box);
+    const p = resolveObjectLightPosition(position, box, object);
     lights.push({ device: 'object:' + object.id, building: null, level: null, room: null,
       at: [p.x / FT, -p.z / FT, p.y / FT], absolute: true, range: 18 });
   }
@@ -655,7 +655,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     ? m.lighting !== view.lighting : m.round !== (view.round ?? null));
   function editorFreshness(m, layoutHash = gridLayout(round).hash) {
     const cheap = cheapSignatures(lights, m?.ownership, m?.lights);
-    const copies = placedCopies(round), modelInputs = copyInputs(records, view.materialManifest);
+    const copies = placedCopies(round, records), modelInputs = copyInputs(records, view.materialManifest);
     editedRound = lightingChanged(m);
     const currentInputs = !editedRound && !materialDirty && sameKeyInputs(m?.keyInputs, keyInputs(view));
     fresh.clear();
@@ -936,10 +936,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!initialized) { await initialize(); clearFailure('refresh'); return; }
     const snapshot = await modelRecords(api);
     if (!valid()) return;
-    const copies = placedCopies(round);
     const projection = snapshot => {
       const inputs = copyInputs(snapshot, view.materialManifest);
-      return JSON.stringify(copies.map(inputs));
+      return JSON.stringify(placedCopies(round, snapshot).map(c => [c.at, c.rot, inputs(c)]));
     };
     const changed = snapshot !== null && projection(snapshot) !== projection(records);
     if (snapshot !== null) { records = snapshot; recordsConfirmed = true; }

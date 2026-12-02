@@ -263,7 +263,9 @@ export function itemOperation(surface, item, ground) {
       if (!ground) throw new Error('Drop this model onto the ground.');
       return { op: 'add_site_item', list: item.kind === 'plant' ? 'planting' : 'furniture', asset: item.id, object_kind: item.kind, at: ground };
     }
-    if (surface.kind !== 'room' || surface.surface === 'ceiling') throw new Error('Drop this model onto a floor or the ground.');
+    if (item.kind === 'lamp') {
+      if (surface.kind !== 'wall' && surface.kind !== 'room') throw new Error('Drop this lamp onto a wall, ceiling, floor or the ground.');
+    } else if (surface.kind !== 'room' || surface.surface === 'ceiling') throw new Error('Drop this model onto a floor or the ground.');
     return { ...itemOperation(surface, { ...item, id: 'placement-proxy', kind: 'furniture' }, ground), asset: item.id, object_kind: item.kind };
   }
   if (item.kind !== 'furniture' || !surface) return { op: 'add_site_item',

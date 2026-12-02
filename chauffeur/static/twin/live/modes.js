@@ -178,7 +178,7 @@ export function mountModes(view, live) {
   for (const { object, materials, box, position: lightPosition } of objectLamps.values()) {
     const derived = object.fire && lamps.find(lamp => lamp.emitter?.fire_pit && lamp.emitter.device_id === 'object:' + object.id);
     if (derived) {derived.objectMaterials = [...materials];continue;}
-    const position = resolveObjectLightPosition(lightPosition, box);
+    const position = resolveObjectLightPosition(lightPosition, box, object);
     const at = [position.x / FT, -position.z / FT, position.y / FT];
     // A fire only takes over a legacy marker lamp; authored fixtures keep theirs.
     const existing = object.entity && lamps.find(lamp => lamp.marker.entity_id === object.entity &&

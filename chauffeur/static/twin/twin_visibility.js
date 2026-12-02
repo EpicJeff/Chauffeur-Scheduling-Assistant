@@ -31,11 +31,11 @@ export function createPieceVisibility() {
       if (object.isLight) object.intensity = value;
       else object.visible = value;
     }
-    for (const [object, ranges] of ownedRanges) for (const range of ranges) object.userData.setRangeVisibility(range, true);
+    for (const [object, ranges] of ownedRanges) if (!object.userData?.disposed) for (const range of ranges) object.userData.setRangeVisibility(range, true);
     // A rebuild may replace the recorded batch before the next frame enforces
     // visibility. Re-sync its current ranges after restoring source objects.
     currentRoot?.traverse(object => {
-      if (object.userData.setRangeVisibility) for (const range of object.userData.snapRanges || [])
+      if (object.userData.setRangeVisibility && !object.userData.disposed) for (const range of object.userData.snapRanges || [])
         object.userData.setRangeVisibility(range, true);
     });
     for (const [object, original] of geometries) { object.geometry.dispose(); object.geometry = original; }

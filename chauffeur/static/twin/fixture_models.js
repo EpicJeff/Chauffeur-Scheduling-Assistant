@@ -212,7 +212,7 @@ function buildAssetBatch(rows, owner) {
   root.name = 'fixture-model-batch'; root.userData.fixtureModelBatch = true;
   const owned = new Set(), lodBindings = new Map(), rangeBindings = new Map(), meshStates = new Map();
   const shown = node => {
-    for (let p = node; p && p !== owner; p = p.parent) if (!p.visible) return false;
+    for (let p = node; p && p !== owner && p.name !== 'fixture-models'; p = p.parent) if (!p.visible) return false;
     return true;
   };
   const syncRange = b => {
@@ -311,7 +311,9 @@ function buildAssetBatch(rows, owner) {
     // Visibility delegates fixture ranges here so only this owner writes their
     // positions. Restoring visibility always evaluates the current LOD.
     Object.defineProperty(mesh.userData, 'setRangeVisibility', {value:(range, visible) => {
-      const binding = rangeBindings.get(range); binding.pieceVisible = visible; syncRange(binding);
+      const binding = rangeBindings.get(range);
+      if (!binding) return;
+      binding.pieceVisible = visible; syncRange(binding);
     }});
     root.add(mesh);
   }
@@ -339,7 +341,7 @@ function buildAssetBatch(rows, owner) {
       const state = lodObservers.get(lod); state.listeners.delete(syncLods);
       if (!state.listeners.size) {lod.update = state.update; lodObservers.delete(lod);}
     }
-    root.traverse(o => {if (o.geometry) o.geometry.dispose();});
+    root.traverse(o => {o.userData.disposed = true; if (o.geometry) o.geometry.dispose();});
     owned.forEach(m => m.dispose());
   }});
   for (const [model, ranges] of bindings) batchWeather.get(model).set(root, ranges);

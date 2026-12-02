@@ -8091,7 +8091,7 @@ class HouseDesignTool(BaseModel):
         "add_stair (level, from, to, width?=3, to_level|rise_to, style? solid|open, rail? none|left|right|both), update_stair (id, same optional fields; risers derived, pitch 20..45 degrees); "
         "add_opening (wall, kind, at, width?=3, sill?, head?); "
         "move_hosted (id, host?, at?, z?, offset?); resize_opening (id, width?, sill?, head?, at?); "
-        "add_anchor (kind, host); add_item (asset, host, rotation?, scale?); "
+        "add_anchor (kind, host); add_item (asset, host, rotation?, scale?, object_kind?); "
         "place_device (device id from describe of a linked room, anchor or building+host, offset?, "
         "host may be {opening, side:in|out}); "
         "unplace_device (device); "

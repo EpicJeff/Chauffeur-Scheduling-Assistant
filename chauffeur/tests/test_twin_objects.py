@@ -3,6 +3,7 @@ import base64
 from copy import deepcopy
 import io
 import json
+import math
 import os
 from pathlib import Path
 import struct
@@ -234,6 +235,80 @@ class ObjectTests(unittest.TestCase):
         self.assertEqual(response.status_code, 500)
         self.assertIn('could not be imported', response.json()['detail'])
         self.assertIn('KeyError', response.json()['detail'])
+
+    def test_hosted_wall_and_ceiling_lamp_add_move_follow_delete_and_argyle(self):
+        from services import agent_tools_v2, twin_model_hosts
+        entry = twin_imports.create({'sconce.glb': glb()}, 'Wall sconce', 'lamp')
+        fixture = json.loads((Path(__file__).parent / 'fixtures/twin_poolhouse.plan.json').read_text())
+        model = twin_model_bridge.assemble(twin_plan.normalize(fixture)[0])[0]
+        b = model['buildings'][0]
+        wall = next(w for w in b['walls'] if w.get('state') != 'ghost' and w.get('kind') != 'separator')
+        room = next(r for r in b['rooms'] if r.get('state') != 'ghost')
+
+        wall_host = {'wall': wall['id'], 'side': 'left', 'at': 2.0, 'z': 5.5}
+        m1, _ = twin_model_ops.apply(model, {
+            'op': 'add_item', 'building': b['id'], 'asset': entry['id'],
+            'object_kind': 'lamp', 'emissive': True, 'emissive_color': '#ffd89a',
+            'rotation': 45, 'host': wall_host,
+        })
+        wall_lamp = m1['buildings'][0]['items'][-1]
+        self.assertEqual(wall_lamp['asset'], entry['id'])
+        self.assertEqual(wall_lamp['object_kind'], 'lamp')
+        self.assertEqual(wall_lamp['host'], wall_host)
+        self.assertTrue(wall_lamp['emissive'])
+
+        ceil_host = {'ceiling': room['id'], 'u': 0.5, 'v': 0.5}
+        m2, _ = twin_model_ops.apply(m1, {
+            'op': 'add_item', 'building': b['id'], 'asset': entry['id'],
+            'object_kind': 'lamp', 'emissive': True, 'host': ceil_host,
+        })
+        ceil_lamp = m2['buildings'][0]['items'][-1]
+        self.assertEqual(ceil_lamp['object_kind'], 'lamp')
+        self.assertEqual(ceil_lamp['host'], ceil_host)
+
+        # Wall lamp slides along wall and up/down via move_hosted; follows wall move; deletes cleanly.
+        m3, _ = twin_model_ops.apply(m2, {
+            'op': 'move_hosted', 'building': b['id'], 'id': wall_lamp['id'],
+            'host': {'wall': wall['id'], 'side': 'left', 'at': 3.5, 'z': 6.5},
+        })
+        moved = next(p for p in m3['buildings'][0]['items'] if p['id'] == wall_lamp['id'])
+        self.assertEqual((moved['host']['at'], moved['host']['z']), (3.5, 6.5))
+
+        before_pt = twin_model_hosts.world_point(m3['buildings'][0], moved['host'])
+        m4, _ = twin_model_ops.apply(m3, {'op': 'move_wall', 'building': b['id'], 'wall': wall['id'], 'by': 1.0})
+        followed = next(p for p in m4['buildings'][0]['items'] if p['id'] == wall_lamp['id'])
+        after_pt = twin_model_hosts.world_point(m4['buildings'][0], followed['host'])
+        self.assertAlmostEqual(math.dist(before_pt[:2], after_pt[:2]), 1.0, places=3)
+
+        m5, _ = twin_model_ops.apply(m4, {'op': 'delete', 'building': b['id'], 'id': wall_lamp['id']})
+        self.assertFalse(any(p['id'] == wall_lamp['id'] for p in m5['buildings'][0]['items']))
+
+        # Unknown import id refused.
+        with self.assertRaises(twin_model_ops.Refused):
+            twin_model_ops.apply(model, {
+                'op': 'add_item', 'building': b['id'], 'asset': 'import-' + '0' * 32,
+                'object_kind': 'lamp', 'host': wall_host,
+            })
+
+        # Argyle house_design tool path accepts add_item with lamp asset + object_kind 'lamp' + wall/ceiling host.
+        twin_store.push_round(twin_plan.normalize(fixture)[0], 'build')
+        live_b = twin_store.current_model()['buildings'][0]
+        live_wall = next(w for w in live_b['walls'] if w.get('state') != 'ghost' and w.get('kind') != 'separator')
+        live_room = next(r for r in live_b['rooms'] if r.get('state') != 'ghost')
+        storage.add_member({'id': 'lamp-parent', 'name': 'Parent', 'role': 'parent'})
+        parent = storage.get_member('lamp-parent')
+        for host in ({'wall': live_wall['id'], 'side': 'left', 'at': 2.0, 'z': 5.5},
+                     {'ceiling': live_room['id'], 'u': 0.5, 'v': 0.5}):
+            res = agent_tools_v2.execute_tool('house_design', {'action': 'edit', 'edit': {
+                'op': 'add_item', 'building': live_b['id'], 'asset': entry['id'],
+                'object_kind': 'lamp', 'emissive': True, 'host': host,
+            }}, actor=parent)
+            self.assertEqual(res.get('status'), 'ok', res)
+            added = twin_store.current_model()['buildings'][0]['items'][-1]
+            self.assertEqual(added['object_kind'], 'lamp')
+            self.assertEqual(added['host'], host)
+        desc = agent_tools_v2.TOOL_SCHEMAS['house_design']['properties']['edit']['description']
+        self.assertIn('object_kind', desc)
 
 
 if __name__ == '__main__':

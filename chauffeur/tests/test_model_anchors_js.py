@@ -72,6 +72,37 @@ console.log('ok spin_about_normal');
 assert.deepEqual(m.modelLightSources({ id: 'fixture:n', at: [1, 2, 3] }, {}),
   [{ id: 'fixture:n#mount', shape: 'point', ref: 'absolute', at: [1, 2, 3], share: 1 }]);
 console.log('ok no_light_points_light_from_mount');
+
+// wall default mount & hostedLampTransform share mountTransform with fixtureModelTransform
+assert.deepEqual(m.DEFAULT_WALL_MOUNT.at, [0, 0, 0]);
+assert.deepEqual(m.DEFAULT_WALL_MOUNT.dir, [0, 0, -1]);
+assert.equal(m.mountOf({}, m.DEFAULT_WALL_MOUNT), m.DEFAULT_WALL_MOUNT);
+assert.deepEqual(m.mountOf(sconce, m.DEFAULT_WALL_MOUNT), sconce.anchors[0]);
+const bldg = { position: [10, 20], rotation: 90, walls: [{ id: 'w1', from: [0, 0], to: [10, 0], thickness: 0.5 }] };
+nearV(m.hostSurfaceNormal(bldg, { wall: 'w1', side: 'left', at: 5, z: 6 }), [0, 1, 0]);
+nearV(m.hostSurfaceNormal(bldg, { wall: 'w1', side: 'right', at: 5, z: 6 }), [0, -1, 0]);
+nearV(m.hostSurfaceNormal(bldg, { ceiling: 'r1', u: 0.5, v: 0.5 }), [0, 0, -1]);
+assert.equal(m.hostSurfaceNormal(bldg, { floor: 'r1', u: 0.5, v: 0.5 }), null);
+assert.equal(m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { floor: 'r1', u: 0.5, v: 0.5 } }, [5, 5, 0], sconce), null);
+assert.equal(m.hostedLampTransform(bldg, { object_kind: 'furniture', host: { wall: 'w1', side: 'left', at: 5, z: 6 } }, [5, 0.25, 6], sconce), null);
+const wLamp = m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { wall: 'w1', side: 'left', at: 5, z: 6 }, rotation: 0 }, [5, 0.25, 6], sconce);
+assert.ok(wLamp);
+// Mount point lands on wall face [5, 0.25, 6]
+nearV(m.worldToLot(m.copyPoint(sconce, [0, 0.2, -0.1]).applyQuaternion(wLamp.quaternion).add(wLamp.position)), [5, 0.25, 6]);
+// Mount dir points into the wall (-y in plan -> +z in three)
+nearV(m.copyDir(sconce, [0, 0, -1]).applyQuaternion(wLamp.quaternion).toArray(), [0, 0, 1]);
+// Up stays up
+nearV(m.copyDir(sconce, [0, 1, 0]).applyQuaternion(wLamp.quaternion).toArray(), [0, 1, 0]);
+// No-mount wall default: -z faces into the wall (+z in three for left side of east-west wall)
+const wDefault = m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { wall: 'w1', side: 'left', at: 5, z: 6 }, rotation: 0 }, [5, 0.25, 6], {});
+nearV(m.copyDir({}, [0, 0, -1]).applyQuaternion(wDefault.quaternion).toArray(), [0, 0, 1]);
+nearV(m.copyDir({}, [0, 1, 0]).applyQuaternion(wDefault.quaternion).toArray(), [0, 1, 0]);
+nearV(m.worldToLot(wDefault.position), [5, 0.25, 6]);
+// No-mount ceiling default: bottom centre on ceiling, flipped upside down so model hangs below ceiling
+const cDefault = m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { ceiling: 'r1', u: 0.5, v: 0.5 }, rotation: 0 }, [5, 5, 9], {});
+nearV(m.worldToLot(cDefault.position), [5, 5, 9]);
+nearV(m.copyDir({}, [0, 1, 0]).applyQuaternion(cDefault.quaternion).toArray(), [0, -1, 0]);
+console.log('ok hostedLampTransform_wall_ceiling_and_defaults');
 '''
 
 

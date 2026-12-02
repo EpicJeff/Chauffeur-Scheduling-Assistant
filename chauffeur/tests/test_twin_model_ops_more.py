@@ -1050,6 +1050,23 @@ def test_house_design_tool_reaches_new_ops():
          'host': {'ceiling': 'room-hall', 'u': 0.5, 'v': 0.5}})
     anchors = ts.current_model()['buildings'][0]['anchors']
     check(len(anchors) == 1 and anchors[0]['kind'] == 'light', anchors)
+    wall_id = ts.current_model()['buildings'][0]['walls'][0]['id']
+    wall_host = {'wall': wall_id, 'side': 'left', 'at': 2.0, 'z': 5.5}
+    ceil_host = {'ceiling': 'room-hall', 'u': 0.5, 'v': 0.5}
+    for host in (wall_host, ceil_host):
+        before_items = copy.deepcopy(ts.current_model())
+        edit = {'op': 'add_item', 'building': 'b1', 'asset': 'mid_century_lounge_chair',
+                'object_kind': 'lamp', 'host': host}
+        expected_model, _ = ops().apply(before_items, edit)
+        run(edit)
+        actual_item = ts.current_model()['buildings'][0]['items'][-1]
+        expected_item = expected_model['buildings'][0]['items'][-1]
+        check(actual_item['asset'] == 'mid_century_lounge_chair'
+              and actual_item['object_kind'] == 'lamp'
+              and actual_item['host'] == host, actual_item)
+        check({k: v for k, v in actual_item.items() if k != 'id'}
+              == {k: v for k, v in expected_item.items() if k != 'id'},
+              (actual_item, expected_item))
 
     child = agent_tools_v2.execute_tool('house_design', {'action': 'edit', 'edit': {
         'op': 'roof_over', 'building': 'b1', 'rooms': None}}, actor={'id': 'k1', 'role': 'child'})
