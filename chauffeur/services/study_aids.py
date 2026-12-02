@@ -385,6 +385,9 @@ _GENERATION_SYSTEM = (
     "(string or null). For explain include key_points (1 to 6 strings); short may "
     "also include key_points. For term/short include exact_spelling (boolean)."
 )
+# "unit" is also a subject word: the unit circle, a unit cell, a unit of measure.
+_UNIT_SUBJECT = (r'(?!\s+(?:circle|square|cube|cells?|vectors?|rates?|price|cost|conversions?|'
+                 r'fractions?|interval|sphere|ball|digits?|place|step|measures?|of)\b)')
 _PLAN_QUESTION_RE = re.compile(
     r'\blearning\s+targets?\b'
     r'|\blearning\s+objectives?\b'
@@ -393,10 +396,17 @@ _PLAN_QUESTION_RE = re.compile(
     r'|\bstudents\s+will\b'
     r'|\A\s*i\s+can\b'
     r'|\baccording\s+to\s+(?:the|this)\s+(?:lesson|materials?|pages?|slides?|learning)\b'
-    r'|\bin\s+(?:this|the)\s+(?:lesson|unit|module)\b'
-    r'(?!\s+(?:circle|square|cube|vector|rate|price|cost|of)\b)'
-    r'|\bthis\s+(?:lesson|unit|module)\s+(?:covers|is\s+about|will)\b'
-    r'|\bwill\s+be\s+(?:explained|covered|discussed|taught|learned)\b',
+    r'|\bin\s+(?:this|the)\s+(?:lesson|unit|module)\b' + _UNIT_SUBJECT +
+    r'|\bthis\s+(?:lesson|unit|module)\s+(?:covers?|is\s+about|will|teach(?:es)?|focus(?:es)?\s+on|'
+    r'introduces?|explains?)\b'
+    r'|\b(?:topic|focus|purpose|goal|theme|big\s+idea)s?\s+of\s+(?:this|the)\s+(?:lesson|unit|module)\b'
+    + _UNIT_SUBJECT +
+    # A future passive is a plan only when nothing about the subject follows it:
+    # "What war will be covered?" is a plan, "Which electrode will be covered with copper?" is not.
+    r'|\bwill\s+be\s+(?:explained|covered|discussed|taught|learned)'
+    r'(?=\s*(?:[?.!]|\Z|(?:next|later|today|tomorrow|soon|first)\b'
+    r'|(?:in|during)\s+(?:class\b|lesson\s+\d|(?:this|the|next|today\'?s?)\s+'
+    r'(?:lesson|unit|module|class|week|day)\b)))',
     re.IGNORECASE,
 )
 

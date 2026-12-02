@@ -814,6 +814,12 @@ def scenario_is_plan_question():
         'Which treaty will be discussed?',
         'What process will be taught?',
         'Which terms will be learned?',
+        'What does this lesson teach?',
+        'What is the main topic of this unit?',
+        'What is the purpose of the lesson?',
+        'This unit focuses on which empire?',
+        'Which battle will be discussed in class?',
+        'What will be covered during this lesson?',
     ]
     for text in plan_examples:
         check(sa.is_plan_question(text), f'expected plan question: {text}')
@@ -828,6 +834,10 @@ def scenario_is_plan_question():
         'What happened on day 2 of the Battle of Gettysburg?',
         'Which point lies at 90 degrees in the unit circle?',
         'What is the price in the unit of sale?',
+        'Which electrode will be covered with copper during electrolysis?',
+        'How many atoms are in the unit cell of a body-centered cubic crystal?',
+        'What reaction will be explained by the collision theory?',
+        'What is the topic of the unit circle chapter?',
         '',
         '   ',
         None,
@@ -848,13 +858,18 @@ def scenario_sanitizers_drop_plan_items():
         dict(prompt='Which emperor helped spread Buddhism?', material_id=m['id'], answer=ANSWER),
         dict(prompt='What is the learning objective for Day 2?', material_id=m['id'], answer=ANSWER),
         dict(prompt='Who led the D-Day landings?', material_id=m['id'], answer=ANSWER),
+        dict(prompt='What does this lesson teach?', material_id=m['id'], answer=ANSWER),
+        dict(prompt='Which electrode will be covered with copper during electrolysis?', material_id=m['id'], answer=ANSWER),
+        dict(prompt='How many atoms are in the unit cell of a body-centered cubic crystal?', material_id=m['id'], answer=ANSWER),
     ]}
     clean_q = sa.sanitize_test_output(raw_test, [m['id']])
     check([q['prompt'] for q in clean_q] == [
         'Which emperor helped spread Buddhism?',
         'Who led the D-Day landings?',
+        'Which electrode will be covered with copper during electrolysis?',
+        'How many atoms are in the unit cell of a body-centered cubic crystal?',
     ], 'sanitize_test_output drops plan questions and keeps subject ones')
-    check([q['id'] for q in clean_q] == ['q1', 'q2'], 'kept questions renumbered contiguously')
+    check([q['id'] for q in clean_q] == ['q1', 'q2', 'q3', 'q4'], 'kept questions renumbered contiguously')
     # When plan filtering leaves fewer than 5 questions, build_practice_test waits and saves nothing.
     mixed = {'questions': [
         dict(prompt=f'What does Lesson {i} cover?', material_id=m['id'], answer=ANSWER) for i in range(1, 7)
@@ -922,9 +937,13 @@ def scenario_hide_plan_cards_and_daily_once():
     c_already = ss.add_card(u1['id'], None, 'What does Lesson 2 cover?', ANSWER, TODAY)
     ss.set_card_hidden(c_already['id'], True)
     c_good = ss.add_card(u1['id'], None, 'Which emperor helped spread Buddhism?', ANSWER, TODAY)
+    c_cell = ss.add_card(u1['id'], None, 'How many atoms are in the unit cell of a body-centered cubic crystal?', ANSWER, TODAY)
+    c_topic = ss.add_card(u2['id'], None, 'What is the main topic of this unit?', ANSWER, TODAY)
     rev_plan = ss.put_review('student-a', c_plan1['id'], box=4, due_on='2026-12-08', last_status='right', today=TODAY)
     rev_good = ss.put_review('student-a', c_good['id'], box=3, due_on='2026-12-05', last_status='right', today=TODAY)
-    check(sa.hide_plan_cards() == 2, 'hides only non-hidden plan cards across all units')
+    check(sa.hide_plan_cards() == 3, 'hides only non-hidden plan cards across all units')
+    check(ss.get_card(c_topic['id'])['hidden'] is True, 'unit topic card hidden')
+    check(ss.get_card(c_cell['id'])['hidden'] is False, 'unit cell card left visible')
     check(ss.get_card(c_plan1['id'])['hidden'] is True and ss.get_card(c_plan2['id'])['hidden'] is True, 'plan cards hidden')
     check(ss.get_card(c_already['id'])['hidden'] is True, 'already hidden stays hidden')
     check(ss.get_card(c_good['id'])['hidden'] is False, 'subject card left visible')
