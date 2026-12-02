@@ -258,6 +258,20 @@ export function syncObjectLight(model, matrix = null) {
 const MATERIAL_IDENTITY = ['releaseMaterialParams', 'materialId', 'materialRevision', 'materialRef', 'materialKey', 'ready'];
 const appliedObjectState = new WeakMap();
 const appliedObjectMaterials = new WeakSet();
+const borrowedSources = new WeakMap();
+
+export function sourceMaterialOf(material) {
+  return (material && (borrowedSources.get(material) || material.userData?.sourceMaterial)) || null;
+}
+
+export function expandKeepMaterials(keepMaterials) {
+  const expanded = new Set(keepMaterials || []);
+  for (const material of expanded) {
+    const dependency = sourceMaterialOf(material);
+    if (dependency && !expanded.has(dependency)) expanded.add(dependency);
+  }
+  return expanded;
+}
 
 function syncOverrideMaterial(source, target, tint) {
   for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'alphaMap',
@@ -274,6 +288,13 @@ function syncOverrideMaterial(source, target, tint) {
     for (const key of ['transparent', 'opacity', 'depthWrite']) target[key] = source[key];
   }
   if (target.userData.styledFade) target.alphaTest = source.alphaTest * target.opacity;
+  if (source.userData?.materialId) {
+    target.userData.sourceMaterialId = source.userData.materialId;
+    target.userData.sourceMaterialRevision = source.userData.materialRevision;
+  }
+  const sourceKey = source.userData?.materialKey || source.userData?.materialId || source.userData?.bakeMaterialId;
+  if (sourceKey) target.userData.sourceMaterialKey = sourceKey;
+  if (source.userData && 'alphaMode' in source.userData) target.userData.alphaMode = source.userData.alphaMode;
   target.needsUpdate = true;
   target.dispatchEvent({ type: 'materialparamschange' });
 }
@@ -308,22 +329,28 @@ export function applyObjectMaterials(model, piece, { id = piece.id, record = mod
         if (isSharedSource) {
           for (const key of MATERIAL_IDENTITY) delete material.userData[key];
           material.userData.borrowedMaps = true;
+          borrowedSources.set(material, source);
+          Object.defineProperty(material.userData, 'sourceMaterial', {
+            value: source,
+            configurable: true,
+            enumerable: false,
+          });
           if (sourceKey) material.userData.sourceMaterialKey = sourceKey;
           if (sourceId) {
             material.userData.sourceMaterialId = sourceId;
             material.userData.sourceMaterialRevision = source.userData.materialRevision;
           }
           if (sourceId || source.userData?.ready) {
-            let disposed = false;
+            let disposed = false, version = source.version;
             const sync = () => {
               if (disposed) return;
+              version = source.version;
               syncOverrideMaterial(source, material, piece.tint);
-              if (source.userData?.materialId) {
-                material.userData.sourceMaterialRevision = source.userData.materialRevision;
-              }
             };
             source.addEventListener('materialparamschange', sync);
-            source.userData.ready?.then?.(sync, () => {});
+            source.userData.ready?.then?.(() => {
+              if (!disposed && source.version !== version) sync();
+            }, () => {});
             material.addEventListener('dispose', () => {
               disposed = true;
               source.removeEventListener('materialparamschange', sync);

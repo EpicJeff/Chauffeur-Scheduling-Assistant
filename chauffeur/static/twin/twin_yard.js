@@ -1,5 +1,5 @@
 import { grassSpecies, coverageBlades, clumpTriangles } from './yard_grass_species.js';
-import { applyObject, objectShown, objectMaterialKey, sitePieces, syncObjectLight } from './objects.js';
+import { applyObject, objectShown, objectMaterialKey, sitePieces, syncObjectLight, sourceMaterialOf, expandKeepMaterials } from './objects.js';
 import * as THREE from 'three';
 import { reflectionMaterial } from './reflection_probes.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
@@ -1100,10 +1100,13 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     }
     // The material map started as a copy of the previous yard's, so reused parts keep their
     // materials. Drop what no mesh uses any more (a replaced slot material and its maps),
-    // keeping only the tree and plant-card caches that later builds reuse by key; the
-    // previous yard's release then frees the dropped ones.
+    // keeping borrowed source dependencies plus the tree and plant-card caches that later
+    // builds reuse by key; the previous yard's release then frees the dropped ones.
     const used = new Set();
-    root.traverse(o => { for (const m of o.material ? [].concat(bakeAuthoredMaterial(root, o) || o.material) : []) used.add(m); });
+    const retain = m => {
+      for (let cur = m; cur && !used.has(cur); cur = sourceMaterialOf(cur)) used.add(cur);
+    };
+    root.traverse(o => { for (const m of o.material ? [].concat(bakeAuthoredMaterial(root, o) || o.material) : []) retain(m); });
     for (const [key, material] of [...mats]) if (!used.has(material) && !key.startsWith('tree:') && !key.startsWith('plant_card:')) mats.delete(key);
     writeWeatherOpen(root, skyCover, root.parent ? 1 : FT);
   };
@@ -1114,17 +1117,19 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   for (const object of [root, ...[...reused.values()].flat()]) object.traverse(o => { if (o.isMesh) triangles += (o.geometry.index?.count || o.geometry.attributes.position.count) / 3 * (o.isInstancedMesh ? o.count : 1); });
   // EZ-Tree textures are shared by its module, unlike all other yard resources.
   root.userData.releasePlants = (keepMaterials = new Set()) => {
-    const textures = new Set(), disposed = new Set(), kept = new Set([...keepMaterials].flatMap(m => Object.values(m).filter(v => v?.isTexture)));
-    for (const [key, material] of mats) if (!keepMaterials.has(material) && !disposed.has(material)) {
+    const keep = expandKeepMaterials(keepMaterials);
+    const textures = new Set(), disposed = new Set(), kept = new Set([...keep].flatMap(m => Object.values(m).filter(v => v?.isTexture)));
+    for (const [key, material] of mats) if (!keep.has(material) && !disposed.has(material)) {
       disposed.add(material);
       material.dispose();
       // EZ-Tree's module retains its bark/leaf textures, even after this view.
-      if (!key.startsWith('tree:') && !key.startsWith('model:plant:')) for (const value of Object.values(material)) if (value?.isTexture && !kept.has(value)) textures.add(value);
+      if (!key.startsWith('tree:') && !key.startsWith('model:plant:') && !material.userData?.borrowedMaps)
+        for (const value of Object.values(material)) if (value?.isTexture && !kept.has(value)) textures.add(value);
     }
     textures.forEach(t => t.dispose());
     if (neutralGroup && !neutralReleased) {
       neutralReleased = true;
-      const keepNeutral = new Set(keepMaterials);
+      const keepNeutral = new Set(keep);
       const retainLiveNeutral = source => {
         const seen = new Set();
         while (source && neutralHandoffs.has(source) && !seen.has(source)) {
@@ -1132,8 +1137,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           source = neutralHandoffs.get(source);
         }
         if (!source || seen.has(source) || source.userData.disposed) return;
-        for (const m of source.userData.materials?.values() || []) keepNeutral.add(m);
-        source.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) keepNeutral.add(m); });
+        for (const m of expandKeepMaterials(source.userData.materials?.values())) keepNeutral.add(m);
+        source.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) for (const dep of expandKeepMaterials([m])) keepNeutral.add(dep); });
       };
       retainLiveNeutral(neutralHandoffs.get(neutralGroup));
       // A cancelled sibling still shares materials with the predecessor's live

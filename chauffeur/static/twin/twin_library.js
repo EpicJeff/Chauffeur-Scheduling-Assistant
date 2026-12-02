@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { modelLoader, colladaTexturesReady, dropEdgeLines } from './import_loaders.js';
-import { normaliseModel, modelBudget, mergeByMaterial, singlePassMaterial, heavyStandIn, reapplyObjectMaterials } from './objects.js';
+import { normaliseModel, modelBudget, mergeByMaterial, singlePassMaterial, heavyStandIn, reapplyObjectMaterials, expandKeepMaterials } from './objects.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { tierModel } from './model_lods.js';
 import { BUILTIN_LOOKS, builtinMaterial } from './surface_kinds.js';
@@ -305,6 +305,8 @@ export function copyMaterialParams(source, target) {
   if (target.userData.styledFade) scaleStyledFadeAlpha(source, target);
   for (const key of ['materialId', 'materialRevision', 'materialKey', 'materialRef', 'materialRole', 'randomOffset', 'alphaMode', 'bakeMaterialId'])
     target.userData[key] = source.userData[key];
+  for (const key of ['sourceMaterialId', 'sourceMaterialRevision', 'sourceMaterialKey'])
+    if (source.userData[key] !== undefined) target.userData[key] = source.userData[key];
   target.needsUpdate = true;
 }
 
@@ -937,7 +939,7 @@ export function cacheModelMaterials(root, key, cache) {
     };
     if (o.material) o.material = Array.isArray(o.material) ? o.material.map(reuse) : reuse(o.material);
   });
-  const keepTextures = new Set([...cache.values()].flatMap(m => Object.values(m).filter(v => v?.isTexture)));
+  const keepTextures = new Set([...expandKeepMaterials(cache.values())].flatMap(m => Object.values(m).filter(v => v?.isTexture)));
   const textures = new Set();
   for (const m of retired) {
     if (!m.userData?.borrowedMaps)
@@ -948,19 +950,20 @@ export function cacheModelMaterials(root, key, cache) {
 }
 
 export function disposeObject(root, { keepMaterials = new Set() } = {}) {
+  const keep = expandKeepMaterials(keepMaterials);
   const geometries = new Set(), materials = new Set(), textures = new Set(), keepTextures = new Set();
   const keepMaps = material => {
     for (const value of Object.values(material)) if (value?.isTexture) keepTextures.add(value);
   };
-  keepMaterials.forEach(keepMaps);
+  keep.forEach(keepMaps);
   const collect = o => {
     // Shared model placements own their subtree's resource lifetime.
-    if (o.userData.disposeResources) { o.userData.disposeResources({keepMaterials}); return; }
+    if (o.userData.disposeResources) { o.userData.disposeResources({keepMaterials: keep}); return; }
     o.userData.disposed = true;
     if (o.isInstancedMesh) o.dispose();
     if (o.geometry) geometries.add(o.geometry);
     for (const m of o.material ? [].concat(o.material) : []) {
-      if (keepMaterials.has(m) || standalonePartMaterials.has(m)) { keepMaps(m); continue; }
+      if (keep.has(m) || standalonePartMaterials.has(m)) { keepMaps(m); continue; }
       materials.add(m);
       if (m.userData?.borrowedMaps) continue;
       // An environment map belongs to the view (the sky, a reflection probe), never to the surface.

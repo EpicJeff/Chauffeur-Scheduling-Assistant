@@ -18,7 +18,7 @@ import { watchMaterialCatalogue } from './material_watch.js';
 import { grassLawn } from './yard_grass.js';
 import { TIERS, pickTier, rendererName } from './twin_tiers.js';
 import { hostPoint } from './twin_hosts.js';
-import { siteRecord, siteShapeKinds, sitePoints } from './objects.js';
+import { siteRecord, siteShapeKinds, sitePoints, sourceMaterialOf, expandKeepMaterials } from './objects.js';
 import { selectionBoxes, selectionBoxFor, projectSelectionBoxes } from './editor/selection_bounds.js';
 import { keepLive } from './live/live.js';
 import { mountGlance } from './live/glance.js';
@@ -809,7 +809,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       while (rebuildWork) await rebuildWork;
       if (disposed || !twin) return;
       const known = manifest(kit), caches = [twin.materials, yardGroup?.userData.materials].filter(Boolean);
-      const changed = [...new Set(caches.flatMap(cache => [...cache.values()]))]
+      const allMaterials = expandKeepMaterials(caches.flatMap(cache => [...cache.values()]));
+      const changed = [...allMaterials]
         .filter(m => ids.includes(m.userData.materialId) && !currentMaterial(m, known));
       // Vegetation is geometry. Reuse the watcher's existing rebuild path when
       // the lawn's switch changes, before acknowledging its new revision.
@@ -836,38 +837,62 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (materials.some(m => !!known[m.userData.materialId]?.params?.random_offset !== !!m.userData.randomOffset)) {
         await view.rebuild(plan); return;
       }
-      const syncStyled = (source, target) => {
-        if (Array.isArray(source)) { source.forEach((m, i) => syncStyled(m, target[i])); return; }
-        if (!source || !target || !ids.includes(source.userData.materialId)) return;
+      const materialIdOf = m => m?.userData?.materialId || m?.userData?.sourceMaterialId;
+      const syncStyled = (source, target, targetIds = ids) => {
+        if (Array.isArray(source)) { source.forEach((m, i) => syncStyled(m, target?.[i], targetIds)); return; }
+        if (!source || !target || !targetIds.includes(materialIdOf(source))) return;
         copyMaterialParams(source, target);
         if (source.userData.waterSurface) { target.transparent = true; target.depthWrite = false; }
         if (target.userData.selectionTint !== undefined) target.color.lerp(new THREE.Color(target.userData.selectionTint), .32);
       };
       const sync = source => {
         if (disposed) return;
+        const id = materialIdOf(source);
+        const matchIds = id ? [id] : ids;
         reflections.request();
-        view.prepareViewingMaterial(source);
-        for (const [object, original] of faded) syncStyled(original, fadeCopies.get(object));
-        focusStyle.syncMaterials(syncStyled);
-        for (const [object, original] of selectedMaterials) syncStyled(original, object.material);
-        view.bake?.refreshMaterials([source.userData.materialId]);
+        if (!sourceMaterialOf(source)) view.prepareViewingMaterial(source);
+        for (const [object, original] of faded) syncStyled(original, fadeCopies.get(object), matchIds);
+        focusStyle.syncMaterials((s, t) => syncStyled(s, t, matchIds));
+        for (const [object, original] of selectedMaterials) syncStyled(original, object.material, matchIds);
+        if (id) view.bake?.refreshMaterials([id]);
         render();
       };
+      const bindMaterial = material => {
+        if (materialBindings.has(material)) return;
+        const onChanged = () => sync(material);
+        const release = () => {
+          material.removeEventListener('materialparamschange', onChanged);
+          material.removeEventListener('dispose', release);
+          materialBindings.delete(material);
+        };
+        material.addEventListener('materialparamschange', onChanged);
+        material.addEventListener('dispose', release);
+        materialBindings.set(material, release);
+      };
+      const derivedMaterials = [...allMaterials].filter(m => {
+        for (let dep = sourceMaterialOf(m); dep; dep = sourceMaterialOf(dep))
+          if (materials.includes(dep)) return true;
+        return false;
+      });
+      derivedMaterials.forEach(bindMaterial);
+      const prevKeys = new Map(materials.map(m => [m, m.userData.materialKey]));
       for (const material of materials) {
-        if (!materialBindings.has(material)) {
-          const changed = () => sync(material);
-          const release = () => { material.removeEventListener('materialparamschange', changed); material.removeEventListener('dispose', release); materialBindings.delete(material); };
-          material.addEventListener('materialparamschange', changed); material.addEventListener('dispose', release);
-          materialBindings.set(material, release);
-        }
+        bindMaterial(material);
         applyMaterialParams(material, known[material.userData.materialId], material.userData.materialRef,
           material.userData.materialRole || material.name, tier);
         sync(material);
       }
       // Revision-bearing slot/yard cache keys must follow the retained instance.
-      for (const cache of caches) for (const [key, material] of [...cache]) if (materials.includes(material) && key.startsWith('["m",')) {
-        const parts = JSON.parse(key); parts[2] = material.userData.materialRevision;
-        cache.delete(key); cache.set(JSON.stringify(parts), material);
+      for (const cache of caches) for (const [key, material] of [...cache]) {
+        if (materials.includes(material) && key.startsWith('["m",')) {
+          const parts = JSON.parse(key); parts[2] = material.userData.materialRevision;
+          cache.delete(key); cache.set(JSON.stringify(parts), material);
+        } else {
+          const dep = sourceMaterialOf(material), prevKey = dep && prevKeys.get(dep);
+          if (prevKey && dep.userData.materialKey && prevKey !== dep.userData.materialKey && key.endsWith(':' + prevKey)) {
+            cache.delete(key); cache.set(key.slice(0, -prevKey.length) + dep.userData.materialKey, material);
+          }
+        }
       }
       if (yardGroup) Object.assign(yardGroup.userData, { yardKey: yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan) }),
         yardMaterialKey: yardMaterialKey(plan, kit, tier), yardPartKeys: yardPartKeys(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan) }) });
@@ -1827,7 +1852,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (timing) timing.yard_reused = reuseYard;
       const yardMaterials = reuseYard || yardGroup?.userData.yardMaterialKey === yardMaterialKey(nextPlan, kit, tier)
         ? yardGroup?.userData.materials : new Map(yardGroup?.userData.materials);
-      const keepMaterials = new Set([...(yardMaterials?.values() || []), ...(twin?.materials.values() || [])]);
+      const keepMaterials = expandKeepMaterials([...(yardMaterials?.values() || []), ...(twin?.materials.values() || [])]);
       next.editableLevel = null;
       const extras = new Map();
       try {
@@ -1890,7 +1915,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (disposed || version !== revision) { release(next, keepMaterials); return; }
       next.yardGroup?.userData.adoptParts?.();
       // Both caches now own exactly the resources surviving the accepted build.
-      const keepAfter = new Set([...((next.yardGroup || yardGroup)?.userData.materials?.values() || []), ...next.materials.values()]);
+      const keepAfter = expandKeepMaterials([...((next.yardGroup || yardGroup)?.userData.materials?.values() || []), ...next.materials.values()]);
       if (timing) {
         timing.yard_reused_parts = reuseYard ? Object.keys(yardGroup?.userData.yardPartKeys || {}) : next.yardGroup?.userData.yardReusedParts || [];
         timing.yard_rebuilt_parts = reuseYard ? [] : next.yardGroup?.userData.yardRebuiltParts || [];
@@ -2040,7 +2065,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       try {
       if (disposed || version !== revision || yardGroup?.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan) })) return;
       const previous = yardGroup, materials = new Map(previous?.userData.materials);
-      const retained = () => new Set([...(twin?.materials.values() || []), ...(yardGroup?.userData.materials?.values() || [])]);
+      const retained = () => expandKeepMaterials([...(twin?.materials.values() || []), ...(yardGroup?.userData.materials?.values() || [])]);
       let group;
       try {
         const stop = editSpan(timing?.detail, 'yard');
@@ -2088,10 +2113,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     }, 0);
   }
   function release(model, keepMaterials = new Set()) {
-    model.root.traverse(o => o.userData.releasePlants?.(keepMaterials));
-    disposeObject(model.root, { keepMaterials });
+    const keep = expandKeepMaterials(keepMaterials);
+    model.root.traverse(o => o.userData.releasePlants?.(keep));
+    disposeObject(model.root, { keepMaterials: keep });
     // Materials with no geometry (e.g. an empty polygon) still own requests.
-    model.materials.forEach(m => { if (!keepMaterials.has(m)) m.dispose(); });
+    model.materials.forEach(m => { if (!keep.has(m)) m.dispose(); });
   }
   function applyTimeLook(moved = false, forceSky = false, cheap = false) {
     view.weather=currentWeather();lastWeather=weatherLightingKey(view.weather);

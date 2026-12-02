@@ -990,7 +990,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
             applyMaterialParams(material, known[id], material.userData.materialRef, material.userData.materialRole || material.name, view.tier);
         }
       });
-      for (const { original, material } of clones) if (ids.includes(original.userData.materialId)) copyMaterialParams(original, material);
+      for (const { original, material } of clones) if (ids.includes(original.userData.materialId || original.userData.sourceMaterialId)) copyMaterialParams(original, material);
     },
     materialsChanged(ids = null) {
       if (inspectOnly) {
