@@ -6,9 +6,13 @@ All persistence goes through study_store; a failed item leaves its old row intac
 """
 from contextlib import closing
 import datetime as dt
+import hashlib
+from html.parser import HTMLParser
 import io
+import ipaddress
 import re
-from urllib.parse import quote, unquote, urlsplit
+import socket
+from urllib.parse import parse_qs, quote, unquote, urldefrag, urljoin, urlsplit
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -23,6 +27,9 @@ MAX_PAGES = 10
 MAX_FILE_BYTES = 15 * 1024 * 1024
 MAX_PDF_PAGES = 40
 MAX_TEXT_CHARS = 100_000
+LINK_REFRESH_EVERY = dt.timedelta(days=7)
+MAX_ITEM_LINKS = 30
+MAX_UNIT_LINKS = 100
 
 
 def extract_text(content: bytes, mime: str, name: str) -> str | None:
@@ -78,6 +85,189 @@ def extract_text(content: bytes, mime: str, name: str) -> str | None:
 
 def html_text(html) -> str:
     return web.html_to_text(html or '')[:MAX_TEXT_CHARS]
+
+
+def _link_url(href, base):
+    if not isinstance(href, str) or not href.strip() or href.strip().startswith('#'):
+        return None
+    try:
+        url = urldefrag(urljoin(base, href.strip()))[0]
+        parsed = urlsplit(url)
+        return url if parsed.scheme in ('http', 'https') and parsed.hostname else None
+    except ValueError:
+        return None
+
+
+def _bounded_links(links, base):
+    result, seen = [], set()
+    for href, label in links:
+        url = _link_url(href, base)
+        if url and url not in seen:
+            result.append((url, (label or '').strip()[:200]))
+            seen.add(url)
+            if len(result) >= MAX_ITEM_LINKS:
+                break
+    return result
+
+
+def collect_links(html: str, base: str) -> list[tuple[str, str]]:
+    """Collect one level of anchor targets, keeping their readable labels."""
+    class Anchors(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=False)
+            self.links, self.href, self.label = [], None, []
+
+        def finish(self):
+            if self.href is not None:
+                self.links.append((self.href, web.html_to_text(''.join(self.label))))
+            self.href, self.label = None, []
+
+        def handle_starttag(self, tag, attrs):
+            if tag == 'a':
+                self.finish()
+                self.href = dict(attrs).get('href')
+            elif self.href is not None:
+                self.label.append(self.get_starttag_text())
+
+        def handle_endtag(self, tag):
+            if tag == 'a':
+                self.finish()
+            elif self.href is not None:
+                self.label.append(f'</{tag}>')
+
+        def handle_data(self, data):
+            if self.href is not None:
+                self.label.append(data)
+
+        def handle_entityref(self, name):
+            self.handle_data(f'&{name};')
+
+        def handle_charref(self, name):
+            self.handle_data(f'&#{name};')
+
+    parser = Anchors()
+    parser.feed(html or '')
+    parser.finish()
+    return _bounded_links(parser.links, base)
+
+
+def _resolve_addresses(host, port):
+    """Separate DNS lookup so offline tests can supply all resolved addresses."""
+    return socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+
+
+def _no_public_auth(request):
+    # An explicit auth handler also prevents requests from consulting .netrc.
+    return request
+
+
+def _fetch_public(url):
+    """Fetch without credentials, checking every redirect and bounding the body."""
+    try:
+        for hop in range(6):
+            parsed = urlsplit(url)
+            if (parsed.scheme not in ('http', 'https') or not parsed.hostname
+                    or parsed.username is not None or '\\' in url
+                    or any(ord(char) < 32 or ord(char) == 127 for char in url)):
+                return 'blocked'
+            if parsed.hostname.lower().rstrip('.') == 'accounts.google.com':
+                return 'sign-in'
+            addresses = _resolve_addresses(parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80))
+            if not addresses:
+                return 'blocked'
+            for address in addresses:
+                ip = ipaddress.ip_address(address[4][0])
+                ip = getattr(ip, 'ipv4_mapped', None) or ip
+                if not ip.is_global or ip.is_multicast or ip.is_reserved:
+                    return 'blocked'
+            with requests.get(url, headers={'User-Agent': 'Chauffeur study reader'},
+                              auth=_no_public_auth, timeout=TIMEOUT, stream=True, allow_redirects=False) as response:
+                if response.status_code in (401, 403):
+                    return 'sign-in'
+                if 300 <= response.status_code < 400:
+                    location = response.headers.get('Location')
+                    if not location or hop == 5:
+                        return 'failed'
+                    url = urljoin(url, location)
+                    continue
+                response.raise_for_status()
+                try:
+                    length = int(response.headers.get('Content-Length', ''))
+                except (TypeError, ValueError):
+                    length = None
+                if length is not None and length > MAX_FILE_BYTES:
+                    return 'too large'
+                content = bytearray()
+                for chunk in response.iter_content(65536):
+                    if len(content) + len(chunk) > MAX_FILE_BYTES:
+                        return 'too large'
+                    content.extend(chunk)
+                return bytes(content), response.headers.get('Content-Type', ''), url
+    except Exception:
+        return 'failed'
+
+
+def read_link(base, token, course_id, url) -> tuple[str, int | None, str | None]:
+    """Read a linked resource once; remote failures never escape to its parent."""
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username is not None:
+            return '', None, 'blocked'
+        host = parsed.hostname.lower().rstrip('.')
+        if parsed.netloc == urlsplit(base).netloc:
+            if re.search(r'/(external_tools|lti)(/|$)', parsed.path, re.I):
+                return '', None, 'tool'
+            file = re.fullmatch(r'(?:/courses/\d+)?/files/(\d+)(?:/.*)?', parsed.path)
+            if file:
+                text, size, reason = _read_file(base, token, file[1])
+                return (text, size, None) if text else ('', None, reason)
+            item = re.fullmatch(r'/courses/([^/]+)/(pages|assignments|discussion_topics)/([^/]+)/*', parsed.path)
+            if item and item[1] == str(course_id):
+                kind = {'pages': 'Page', 'assignments': 'Assignment', 'discussion_topics': 'Discussion'}[item[2]]
+                target = {'type': kind, 'page_url': unquote(item[3]), 'content_id': unquote(item[3])}
+                text, size, _ = _item_text(base, token, course_id, target, {})
+                return text, size, None if text else 'unsupported'
+            return '', None, 'unsupported'
+        if any(host == site or host.endswith('.' + site) for site in
+               ('youtube.com', 'youtu.be', 'vimeo.com', 'edpuzzle.com', 'loom.com')):
+            return '', None, 'video'
+        export = False
+        name = unquote(parsed.path.rsplit('/', 1)[-1])
+        if host == 'docs.google.com':
+            doc = re.match(r'^/(document|presentation|spreadsheets)/d/([\w-]+)(?:/|$)', parsed.path)
+            if doc:
+                suffix, name = {'document': ('/export?format=txt', 'document.txt'),
+                                'presentation': ('/export/txt', 'slides.txt'),
+                                'spreadsheets': ('/export?format=csv', 'sheet.csv')}[doc[1]]
+                url = f'https://docs.google.com/{doc[1]}/d/{doc[2]}{suffix}'
+                export = True
+        elif host == 'drive.google.com':
+            file = re.match(r'^/file/d/([\w-]+)(?:/|$)', parsed.path)
+            file_id = file[1] if file else None
+            if not file_id and parsed.path == '/open':
+                file_id = (parse_qs(parsed.query).get('id') or [None])[0]
+            if file_id:
+                url = 'https://drive.google.com/uc?export=download&id=' + quote(file_id, safe='')
+                export = True
+        fetched = _fetch_public(url)
+        if isinstance(fetched, str):
+            return '', None, fetched
+        content, mime, final_url = fetched
+        is_html = mime.split(';', 1)[0].strip().lower() in ('text/html', 'application/xhtml+xml')
+        # Some export refusals omit the HTML content type.
+        looks_html = content.lstrip().lower().startswith((b'<!doctype html', b'<html'))
+        if urlsplit(final_url).hostname == 'accounts.google.com' or (export and (is_html or looks_html)):
+            return '', None, 'sign-in'
+        if is_html:
+            text = html_text(content.decode('utf-8', errors='replace'))
+        else:
+            final_name = unquote(urlsplit(final_url).path.rsplit('/', 1)[-1])
+            text = extract_text(content, mime, final_name if '.' in final_name and '.' not in name else name) or ''
+        return (text, len(content), None) if text else ('', None, 'unsupported')
+    except _FileReadError as exc:
+        return '', None, exc.reason
+    except Exception:
+        return '', None, 'failed'
 
 
 def current_courses(member_id, today=None) -> list[int]:
@@ -143,49 +333,74 @@ def _api_get(base, token, url, params=None):
     return response
 
 
+class _FileReadError(requests.RequestException):
+    def __init__(self, reason):
+        super().__init__(f'Canvas file download {reason}')
+        self.reason = reason
+
+
+def _read_file(base, token, content_id, size=None):
+    """Canvas supplies the signed download; the token stays on the metadata API."""
+    data = _api_get(base, token, f'{base}/api/v1/files/{quote(str(content_id), safe="")}').json()
+    size = data.get('size', size)
+    if size is not None and size > MAX_FILE_BYTES:
+        return '', size, 'too large'
+    fetched = _fetch_public(data['url'])
+    if isinstance(fetched, str):
+        if fetched == 'too large':
+            return '', size, fetched
+        # Module File reads must keep their old row on a failed download.
+        raise _FileReadError(fetched)
+    content, _, _ = fetched
+    text = extract_text(content, data.get('content-type'), data.get('display_name')) or ''
+    return text, size, None if text else 'unsupported'
+
+
 def _item_text(base, token, course_id, item, details):
-    """Return (text, file size), raising before a failed read can replace a row."""
+    """Return (text, file size, links), raising before a failed read replaces a row."""
     kind = item['type']
     root = f'{base}/api/v1'
     course = quote(str(course_id), safe='')
     size = details.get('size') if details.get('size') is not None else item.get('size')
     if kind == 'Page':
         if not isinstance(item.get('page_url'), str) or not item['page_url'].strip():
-            return '', size
+            return '', size, []
         slug = quote(item['page_url'], safe='')
         data = _api_get(base, token, f'{root}/courses/{course}/pages/{slug}').json()
-        return html_text(data.get('body')), size
+        body = data.get('body') or ''
+        return html_text(body), size, collect_links(body, base)
     if kind in ('Assignment', 'Discussion', 'Quiz', 'File') and item.get('content_id') in (None, ''):
-        return '', size
+        return '', size, []
     content_id = quote(str(item.get('content_id')), safe='')
     if kind in ('Assignment', 'Discussion', 'Quiz'):
-        if isinstance(details.get('description'), str) and details['description'].strip():
-            return html_text(details['description']), size
+        description = details.get('description')
+        inline = isinstance(description, str) and bool(description.strip())
+        if kind != 'Discussion' and inline:
+            return html_text(description), size, collect_links(description, base)
         endpoint = {'Assignment': 'assignments', 'Discussion': 'discussion_topics', 'Quiz': 'quizzes'}[kind]
-        data = _api_get(base, token, f'{root}/courses/{course}/{endpoint}/{content_id}').json()
-        return html_text(data.get('description') or (data.get('message') if kind == 'Discussion' else '')), size
+        try:
+            data = _api_get(base, token, f'{root}/courses/{course}/{endpoint}/{content_id}').json()
+        except Exception:
+            if not inline:
+                raise
+            # Attachment discovery must not lose a description already in the listing.
+            data = {}
+        body = (description if inline else
+                data.get('description') or (data.get('message') if kind == 'Discussion' else '')) or ''
+        links = collect_links(body, base)
+        if kind == 'Discussion':
+            if data.get('message') and data['message'] != body:
+                links += collect_links(data['message'], base)
+            attachments = list(data.get('attachments') or []) + list(details.get('attachments') or [])
+            links += [(a.get('url'), a.get('display_name')) for a in attachments
+                      if isinstance(a, dict)]
+        return html_text(body), size, _bounded_links(links, base)
     if kind == 'File':
-        data = _api_get(base, token, f'{root}/files/{content_id}').json()
-        size = data.get('size', size)
-        if size is not None and size > MAX_FILE_BYTES:
-            return '', size
-        with requests.get(data['url'], headers={}, timeout=TIMEOUT,
-                          allow_redirects=True, stream=True) as response:
-            response.raise_for_status()
-            length = response.headers.get('Content-Length')
-            try:
-                length = int(length) if length is not None else None
-            except ValueError:
-                length = None
-            if length is not None and length > MAX_FILE_BYTES:
-                return '', size
-            content = bytearray()
-            for chunk in response.iter_content(65536):
-                if len(content) + len(chunk) > MAX_FILE_BYTES:
-                    return '', size
-                content.extend(chunk)
-            return extract_text(bytes(content), data.get('content-type'), data.get('display_name')) or '', size
-    return '', size
+        text, size, _ = _read_file(base, token, item['content_id'], size)
+        return text, size, []
+    if kind == 'ExternalUrl':
+        return '', size, _bounded_links([(item.get('external_url'), item.get('title'))], base)
+    return '', size, []
 
 
 def _position(value, fallback):
@@ -197,6 +412,39 @@ def _unlock_at(details, module):
         if isinstance(value, str) and value.strip():
             return value
     return None
+
+
+def _link_needs_read(row, now):
+    try:
+        last = dt.datetime.fromisoformat(row['meta']['read_at'])
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=dt.timezone.utc)
+        return now.astimezone(dt.timezone.utc) - last.astimezone(dt.timezone.utc) >= LINK_REFRESH_EVERY
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
+def _save_link(base, token, course_id, unit, member, item_id, url, label,
+               position, parent_meta, old, reread, now):
+    old_meta = (old or {}).get('meta') or {}
+    if reread or old is None or _link_needs_read(old, now):
+        try:
+            text, size, reason = read_link(base, token, course_id, url)
+        except Exception:
+            text, size, reason = '', None, 'failed'
+        read_at = now.isoformat()
+    else:
+        text, size, reason = old['text'], old_meta.get('size'), old_meta.get('unread_reason')
+        read_at = old_meta.get('read_at')
+    meta = {key: parent_meta.get(key) for key in
+            ('unlock_at', 'due_at', 'completed', 'module_position', 'drip')}
+    meta.update(parent=item_id, url=url, read_at=read_at, unread_reason=reason, size=size, gone=False)
+    parsed = urlsplit(url)
+    title = (label or unquote(parsed.path.rsplit('/', 1)[-1]) or parsed.hostname or '')[:200]
+    return study_store.upsert_canvas_material(
+        unit['id'], member, f'{item_id}#{hashlib.sha1(url.encode()).hexdigest()[:12]}',
+        type='Link', title=title, position=position, text=text,
+        canvas_updated=None, readable=bool(text), meta=meta)
 
 
 def read_course(feed, course_id, now=None) -> dict:
@@ -255,6 +503,11 @@ def read_course(feed, course_id, now=None) -> dict:
                     continue
                 existing = {str(row['canvas_item_id']): row for row in study_store.list_materials(unit['id'])
                             if row.get('source') == 'canvas'}
+                children = {}
+                for row in existing.values():
+                    meta = row.get('meta') or {}
+                    if row.get('type') == 'Link' and not meta.get('gone') and meta.get('parent'):
+                        children.setdefault(str(meta['parent']), []).append(row)
                 unlocks = set()
                 for item in items:
                     if isinstance(item, dict):
@@ -263,17 +516,30 @@ def read_course(feed, course_id, now=None) -> dict:
                             unlocks.add(_unlock_at(details or {}, module))
                 drip = len(unlocks - {None}) >= 2
                 seen = set()
+                link_urls = set()
+                def retain_links(rows):
+                    for row in rows[:MAX_ITEM_LINKS]:
+                        if len(link_urls) >= MAX_UNIT_LINKS:
+                            break
+                        url = (row.get('meta') or {}).get('url')
+                        if url and url not in link_urls:
+                            link_urls.add(url)
+                            seen.add(str(row['canvas_item_id']))
+
                 for item_index, item in enumerate(items, 1):
+                    old_links = []
                     try:
                         if not isinstance(item, dict) or item.get('id') in (None, ''):
                             continue
                         # Failed reads remain seen, retaining the old row and its gone signal.
                         item_id = str(item['id'])
                         seen.add(item_id)
+                        old_links = children.get(item_id, [])
                         details = item.get('content_details')
                         if details is None:
                             details = {}
                         if not isinstance(details, dict):
+                            retain_links(old_links)
                             continue
                         old = existing.get(item_id)
                         old_meta = (old or {}).get('meta') or {}
@@ -282,14 +548,17 @@ def read_course(feed, course_id, now=None) -> dict:
                             listing_size = item.get('size')
                         updated = f"{item.get('updated_at') or ''}|{details.get('updated_at') or ''}"
                         reread = (old is None or old_meta.get('updated_at') != updated
-                                  or (listing_size is not None and old_meta.get('listing_size') != listing_size))
+                                  or (listing_size is not None and old_meta.get('listing_size') != listing_size)
+                                  or (item.get('type') in ('Page', 'Assignment', 'Discussion', 'Quiz', 'ExternalUrl')
+                                      and not old_meta.get('links_read')) or old_meta.get('gone'))
                         if reread:
-                            text, size = _item_text(base, token, course_id, item, details)
+                            text, size, links = _item_text(base, token, course_id, item, details)
                             title = item['title'][:200]
                             readable = bool(text)
                         else:
                             text, title, readable = old['text'], old['title'], old['readable']
                             size = old_meta.get('size')
+                            links = [(row['meta']['url'], row['title']) for row in old_links]
                         completed = (item.get('completion_requirement') or {}).get('completed')
                         meta = {'content_id': item.get('content_id'),
                                 'unlock_at': _unlock_at(details, module),
@@ -297,14 +566,32 @@ def read_course(feed, course_id, now=None) -> dict:
                                 'completed': completed if isinstance(completed, bool) else None,
                                 'size': size, 'updated_at': updated,
                                 'listing_size': listing_size if listing_size is not None else old_meta.get('listing_size'),
-                                'module_position': position, 'drip': drip, 'gone': False}
+                                'module_position': position, 'drip': drip, 'gone': False, 'links_read': True}
+                        item_position = _position(item.get('position'), item_index)
                         _, changed = study_store.upsert_canvas_material(
                             unit['id'], member, item_id, type=item['type'], title=title,
-                            position=_position(item.get('position'), item_index), text=text,
+                            position=item_position, text=text,
                             canvas_updated=item.get('updated_at') or details.get('updated_at'),
                             readable=readable, meta=meta)
                         result['changed_materials'] += int(changed)
+                        for link_url, label in links[:MAX_ITEM_LINKS]:
+                            if len(link_urls) >= MAX_UNIT_LINKS:
+                                break
+                            if link_url in link_urls:
+                                continue
+                            link_urls.add(link_url)
+                            link_id = f'{item_id}#{hashlib.sha1(link_url.encode()).hexdigest()[:12]}'
+                            seen.add(link_id)
+                            try:
+                                _, changed = _save_link(base, token, course_id, unit, member, item_id,
+                                                       link_url, label, item_position, meta,
+                                                       existing.get(link_id), reread, now)
+                                result['changed_materials'] += int(changed)
+                            except Exception:
+                                continue
                     except Exception:
+                        # A failed parent read cannot prove that a child disappeared.
+                        retain_links(old_links)
                         continue
                 for item_id, old in existing.items():
                     if item_id not in seen:

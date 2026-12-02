@@ -165,7 +165,8 @@ def scenario_read_course_and_change_detection():
     check(rows['5']['meta']['size'] == 10, 'file size')
     check(calls[0][1]['params'] == {'include[]': ['items', 'content_details'], 'per_page': 50}, 'module include query')
     download = [kw for url, kw in calls if url == BASE + '/signed/cells']
-    check(download == [{'headers': {}, 'timeout': sc.TIMEOUT, 'allow_redirects': True,
+    check(download == [{'headers': {'User-Agent': 'Chauffeur study reader'}, 'auth': sc._no_public_auth,
+                        'timeout': sc.TIMEOUT, 'allow_redirects': False,
                         'stream': True}], 'same-host signed download has no token')
     check(not any(url.endswith('/signed/large') for url, _ in calls), 'large file never downloaded')
 
@@ -590,7 +591,8 @@ def scenario_streamed_download_regression():
               'oversize streams saved unreadable, small streams extracted')
         check(len(yielded) == expected_reads, 'oversized stream stops immediately')
         check(download.__exit__.call_count == 1, 'stream response closed even on early return')
-        check(get.call_args.kwargs == {'headers': {}, 'timeout': sc.TIMEOUT, 'allow_redirects': True,
+        check(get.call_args.kwargs == {'headers': {'User-Agent': 'Chauffeur study reader'}, 'auth': sc._no_public_auth,
+                                       'timeout': sc.TIMEOUT, 'allow_redirects': False,
                                        'stream': True}, 'streamed download has no token')
         if not expected_reads:
             check(not download.iter_content.called, 'large Content-Length rejected before reading')
@@ -640,7 +642,239 @@ def scenario_empty_unlock_and_extension_regressions():
     check(sc.extract_text(b'hello', 'application/octet-stream', 'a.txt') == 'hello', 'real extension still supported')
 
 
-SCENARIOS = [scenario_text_extraction, scenario_read_course_and_change_detection,
+def scenario_collect_links():
+    html = '''<a href="/files/7#page=2"> A <b>&amp; B</b> </a>
+        <a href="https://reader.example/read#top">Read</a>
+        <a href="/files/7#other">Duplicate</a><a href="#local">Local</a>
+        <a href="mailto:x@example.com">Mail</a><a href="javascript:void(0)">JS</a>
+        <a href="">Empty</a><a>No href</a><a href="//reader.example/blank"></a>'''
+    check(sc.collect_links(html, BASE) == [(BASE + '/files/7', 'A & B'),
+          ('https://reader.example/read', 'Read'), ('https://reader.example/blank', '')],
+          'resolve, strip fragments, dedupe, filter schemes and preserve labels')
+    links = sc.collect_links(''.join(f'<a href="/{i}">{"x" * 250}</a>' for i in range(35)), BASE)
+    check(len(links) == 30 and all(len(label) == 200 for _, label in links), 'link and label caps')
+
+
+def _public_addresses(host, port):
+    return [(2, 1, 6, '', ('8.8.8.8', port))]
+
+
+def scenario_public_fetch_guards():
+    with mock.patch.object(sc, '_resolve_addresses') as resolve, \
+         mock.patch.object(sc.requests, 'get') as get:
+        for address in ['127.0.0.1', '10.1.2.3', '192.168.1.2', '169.254.1.1', '::1',
+                        '::ffff:127.0.0.1', '224.0.0.1', '240.0.0.1']:
+            resolve.return_value = [(2, 1, 6, '', (address, 443))]
+            check(sc._fetch_public('https://reader.example/x') == 'blocked', 'non-global address refused')
+        resolve.return_value = _public_addresses('x', 443) + [(2, 1, 6, '', ('10.0.0.1', 443))]
+        check(sc._fetch_public('https://reader.example/x') == 'blocked', 'every DNS address checked')
+        for url in ['file:///etc/passwd', 'https:///no-host', 'http://user:pass@reader.example/x']:
+            check(sc._fetch_public(url) == 'blocked', 'unsafe URL refused')
+        check(not get.called, 'blocked before any request')
+
+    def lookup(host, port):
+        return [(2, 1, 6, '', ('127.0.0.1' if host == 'private.example' else '8.8.8.8', port))]
+    with mock.patch.object(sc, '_resolve_addresses', side_effect=lookup), \
+         mock.patch.object(sc.requests, 'get', return_value=_response(
+             status=302, headers={'Location': 'http://private.example/x'})) as get:
+        check(sc._fetch_public('https://reader.example/x') == 'blocked' and get.call_count == 1,
+              'redirect target rechecked before request')
+    with mock.patch.object(sc, '_resolve_addresses', side_effect=_public_addresses), \
+         mock.patch.object(sc.requests, 'get', return_value=_response(
+             status=302, headers={'Location': '/again'})) as get:
+        check(sc._fetch_public('https://reader.example/x') == 'failed' and get.call_count == 6,
+              'at most five redirects followed')
+    for headers, content in [({'Content-Length': '11'}, b''), ({}, b'x' * 11)]:
+        with mock.patch.object(sc, '_resolve_addresses', side_effect=_public_addresses), \
+             mock.patch.object(sc, 'MAX_FILE_BYTES', 10), \
+             mock.patch.object(sc.requests, 'get', return_value=_response(headers=headers, content=content)):
+            check(sc._fetch_public('https://reader.example/x') == 'too large', 'header and stream size caps')
+    with mock.patch.object(sc, '_resolve_addresses', side_effect=_public_addresses), \
+         mock.patch.object(sc.requests, 'get', return_value=_response(
+             content=b'Public text', headers={'Content-Type': 'text/plain'})) as get:
+        check(sc._fetch_public('https://reader.example/x') ==
+              (b'Public text', 'text/plain', 'https://reader.example/x'), 'public fetch result')
+        kw = get.call_args.kwargs
+        check(kw['allow_redirects'] is False and kw['timeout'] == sc.TIMEOUT and kw['stream'] is True,
+              'bounded manual request')
+        check(set(kw['headers']) == {'User-Agent'} and not kw.get('cookies'), 'fresh tokenless cookieless request')
+
+
+def scenario_read_link_mappings():
+    mappings = [
+        ('https://docs.google.com/document/d/doc/edit', 'https://docs.google.com/document/d/doc/export?format=txt'),
+        ('https://docs.google.com/presentation/d/slides/edit', 'https://docs.google.com/presentation/d/slides/export/txt'),
+        ('https://docs.google.com/spreadsheets/d/sheet/edit', 'https://docs.google.com/spreadsheets/d/sheet/export?format=csv'),
+        ('https://drive.google.com/file/d/file/view', 'https://drive.google.com/uc?export=download&id=file'),
+        ('https://drive.google.com/open?id=file', 'https://drive.google.com/uc?export=download&id=file')]
+    for url, target in mappings:
+        with mock.patch.object(sc, '_resolve_addresses', side_effect=_public_addresses), \
+             mock.patch.object(sc.requests, 'get', return_value=_response(
+                 content=b'Subject facts', headers={'Content-Type': 'text/plain'})) as get:
+            check(sc.read_link(BASE, 'token', 42, url) == ('Subject facts', 13, None), 'Google text extraction')
+            check(get.call_args.args[0] == target and 'Authorization' not in get.call_args.kwargs['headers'],
+                  'Google mapping without Canvas token')
+    for response in [_response(status=302, headers={'Location': 'https://accounts.google.com/login'}),
+                     _response(content=b'<html>Sign in</html>', headers={'Content-Type': 'text/html'}),
+                     _response(status=401), _response(status=403)]:
+        with mock.patch.object(sc, '_resolve_addresses', side_effect=_public_addresses), \
+             mock.patch.object(sc.requests, 'get', return_value=response):
+            check(sc.read_link(BASE, 'token', 42, mappings[0][0]) == ('', None, 'sign-in'),
+                  'Google sign-in never becomes study text')
+    with mock.patch.object(sc.requests, 'get') as get:
+        for host in ['youtube.com', 'www.youtube.com', 'youtu.be', 'player.vimeo.com', 'edpuzzle.com', 'loom.com']:
+            check(sc.read_link(BASE, 'token', 42, f'https://{host}/watch') == ('', None, 'video'), 'video reason')
+        for path in ['/courses/42/external_tools/1', '/courses/42/lti/launch']:
+            check(sc.read_link(BASE, 'token', 42, BASE + path) == ('', None, 'tool'), 'LTI reason')
+        for path in ['/courses/99/pages/other', '/login', '/courses/42/grades']:
+            check(sc.read_link(BASE, 'token', 42, BASE + path) == ('', None, 'unsupported'), 'Canvas path restricted')
+        check(not get.called, 'video, tools and unsupported Canvas paths never fetched')
+    for path, payload, endpoint in [('/courses/42/pages/cells', {'body': '<p>Facts</p>'}, '/pages/cells'),
+                                    ('/courses/42/assignments/5', {'description': '<p>Facts</p>'}, '/assignments/5'),
+                                    ('/courses/42/discussion_topics/6', {'message': '<p>Facts</p>'}, '/discussion_topics/6')]:
+        with mock.patch.object(sc.requests, 'get', return_value=_response(payload)) as get:
+            check(sc.read_link(BASE, 'token', 42, BASE + path)[0] == 'Facts', 'Canvas content via API')
+            check(get.call_args.args[0] == BASE + '/api/v1/courses/42' + endpoint and
+                  get.call_args.kwargs['headers']['Authorization'] == 'Bearer token', 'Canvas API token')
+    with mock.patch.object(sc.requests, 'get', side_effect=requests.Timeout):
+        check(sc.read_link(BASE, 'token', 42, BASE + '/files/5') == ('', None, 'failed'), 'remote failure contained')
+
+
+def scenario_link_rows_and_lifecycle():
+    _reset()
+    modules = [dict(id=10, name='Links', position=2, items=[
+        _item(1, 'Page', page_url='cells', content_details={'unlock_at': '2026-11-02T00:00:00Z'}),
+        _item(2, 'Discussion', content_id=103),
+        _item(3, 'ExternalUrl', external_url='https://reader.example/reading.txt')])]
+    page_html = '<p>Plan</p><a href="/courses/42/files/105/download">Handout</a>' \
+                '<a href="https://docs.google.com/presentation/d/slides/edit">Slides</a>'
+    calls = []
+    def server(url, **kw):
+        calls.append((url, kw))
+        if url.endswith('/modules'):
+            return _response(modules)
+        if url.endswith('/pages/cells'):
+            return _response({'body': page_html})
+        if url.endswith('/discussion_topics/103'):
+            return _response({'message': '<p>Discuss</p>', 'attachments': [
+                {'url': 'https://reader.example/attachment.txt', 'display_name': 'Attachment'}]})
+        if url.endswith('/files/105'):
+            return _response({'size': 7, 'content-type': 'text/plain', 'display_name': 'a.txt',
+                              'url': BASE + '/signed/file'})
+        if url == BASE + '/signed/file':
+            return _response(content=b'Handout')
+        if url.startswith('https://docs.google.com/') or url.startswith('https://reader.example/'):
+            return _response(content=b'Linked facts', headers={'Content-Type': 'text/plain'})
+        raise AssertionError(f'unexpected URL {url}')
+    with mock.patch.object(sc, '_resolve_addresses', side_effect=_public_addresses), \
+         mock.patch.object(sc.requests, 'get', side_effect=server):
+        result = sc.read_course(FEED, 42, now=NOW)
+    rows = _materials()
+    links = [r for r in rows.values() if r['type'] == 'Link']
+    check(result['changed_materials'] == 7 and len(links) == 4, 'page, discussion attachment and external link rows')
+    page_links = [r for r in links if r['meta']['parent'] == '1']
+    check({r['text'] for r in page_links} == {'Handout', 'Linked facts'} and
+          all(r['position'] == 1 and r['meta']['unlock_at'] == '2026-11-02T00:00:00Z' for r in page_links),
+          'child rows inherit position and unlock and contain linked text')
+    check(all(r['meta']['read_at'] == NOW.isoformat() and r['meta']['gone'] is False and
+              r['meta']['unread_reason'] is None for r in links), 'link metadata')
+    check(any('/api/v1/files/105' in url and kw['headers']['Authorization'] ==
+              'Bearer ' + FEED['canvas_token'] for url, kw in calls), 'linked Canvas file uses API token')
+    check(all('Authorization' not in kw['headers'] for url, kw in calls if 'google.com' in url), 'Google never gets token')
+
+    modules[0]['items'][0]['position'] = 9
+    modules[0]['items'][0]['content_details']['unlock_at'] = '2026-11-03T00:00:00Z'
+    with mock.patch.object(sc.requests, 'get', side_effect=server), \
+         mock.patch.object(sc, 'read_link') as read:
+        sc.read_course(FEED, 42, now=NOW + dt.timedelta(days=6))
+        check(not read.called, 'fresh children retained without rereading parent')
+    check(all(not _materials()[r['canvas_item_id']]['meta']['gone'] and
+              _materials()[r['canvas_item_id']]['position'] == 9 for r in page_links), 'retained links update inherited fields')
+    with mock.patch.object(sc.requests, 'get', side_effect=server), \
+         mock.patch.object(sc, 'read_link', return_value=('Weekly text', 11, None)) as read:
+        sc.read_course(FEED, 42, now=NOW + dt.timedelta(days=7))
+        check(read.call_count == 4, 'seven-day links reread without parent read')
+    check(all(_materials()[r['canvas_item_id']]['text'] == 'Weekly text' for r in links), 'weekly text stored')
+    page_html = '<p>Plan changed; handout removed</p><a href="https://docs.google.com/presentation/d/slides/edit">Slides</a>'
+    modules[0]['items'][0]['updated_at'] = 'changed'
+    with mock.patch.object(sc.requests, 'get', side_effect=server), \
+         mock.patch.object(sc, 'read_link', return_value=('Updated slides', 14, None)) as read:
+        sc.read_course(FEED, 42, now=NOW + dt.timedelta(days=8))
+        check(read.call_count == 1, 'parent reread refreshes its remaining links')
+    check(next(r for r in _materials().values() if r['title'] == 'Handout')['meta']['gone'], 'removed link marked gone')
+
+
+def scenario_link_caps_and_failure_isolation():
+    _reset()
+    modules = [dict(id=10, name='Many links', items=[_item(i, 'Page', page_url=f'page-{i}') for i in range(1, 6)])]
+    def server(url, **kw):
+        if url.endswith('/modules'):
+            return _response(modules)
+        page = url.rsplit('-', 1)[-1]
+        return _response({'body': '<p>Parent text</p>' + ''.join(
+            f'<a href="https://reader.example/{page}/{j}">Link {j}</a>' for j in range(35))})
+    def read(base, token, course, url):
+        if url.endswith('/1/0'):
+            raise RuntimeError('unexpected link reader failure')
+        return 'Facts', 5, None
+    with mock.patch.object(sc.requests, 'get', side_effect=server), mock.patch.object(sc, 'read_link', side_effect=read) as get:
+        result = sc.read_course(FEED, 42, now=NOW)
+    rows = _materials()
+    check(result['status'] == 'ok: 1 units' and len(rows) == 105 and get.call_count == 100, '100 per unit, 30 per parent')
+    check(all(rows[str(i)]['readable'] for i in range(1, 6)), 'link failure cannot fail parent or following items')
+    unread = [r for r in rows.values() if r['type'] == 'Link' and not r['readable']]
+    check(len(unread) == 1 and unread[0]['meta']['unread_reason'] == 'failed', 'raised link read stored unreadable')
+
+
+def scenario_link_content_and_refresh_regressions():
+    # Downloads use MIME or the final filename; linked pages never recurse.
+    with mock.patch.object(sc, '_fetch_public', return_value=(
+            b'<p>Subject &amp; facts</p><script>ignore</script>', 'text/html', 'https://reader.example/page')):
+        check(sc.read_link(BASE, 'token', 42, 'https://reader.example/page')[0] == 'Subject & facts', 'public HTML text')
+    with mock.patch.object(sc, '_fetch_public', return_value=(b'Notes', 'application/octet-stream', 'https://reader.example/notes.txt')):
+        check(sc.read_link(BASE, 'token', 42, 'https://reader.example/download')[0] == 'Notes', 'redirect filename extraction')
+    with mock.patch.object(sc, '_fetch_public', return_value=(_pdf(), 'application/pdf', 'https://drive.google.com/uc?id=demo')):
+        check('CanvasWord' in sc.read_link(BASE, 'token', 42, 'https://drive.google.com/file/d/demo/view')[0], 'Drive PDF MIME extraction')
+    with mock.patch.object(sc.requests, 'get', return_value=_response({'body':
+            '<p>Linked page</p><a href="https://reader.example/next">Next</a>'})) as get:
+        check(sc.read_link(BASE, 'token', 42, BASE + '/courses/42/pages/linked')[0].startswith('Linked page'), 'linked Canvas page read')
+        check(get.call_count == 1, 'linked Canvas page does not follow its own links')
+    for reason in ['blocked', 'sign-in', 'failed', 'too large']:
+        with mock.patch.object(sc.requests, 'get', return_value=_response({'url': 'https://reader.example/file'})), \
+             mock.patch.object(sc, '_fetch_public', return_value=reason):
+            check(sc.read_link(BASE, 'token', 42, BASE + '/files/9') == ('', None, reason), 'signed file reason retained')
+    with mock.patch.object(sc.requests, 'get', side_effect=requests.Timeout):
+        text, _, links = sc._item_text(BASE, 'token', 42, _item(1, 'Discussion', content_id=103),
+            {'description': '<p>Inline</p><a href="/files/1">File</a>'})
+        check(text.startswith('Inline') and links == [(BASE + '/files/1', 'File')], 'attachment lookup failure preserves inline description')
+
+    _reset()
+    modules = [dict(id=10, name='Existing unit', items=[_item(1, 'Page', page_url='old')])]
+    with mock.patch.object(sc.requests, 'get', side_effect=[_response(modules),
+            _response({'body': '<a href="https://reader.example/notes.txt">Notes</a>'})]), \
+         mock.patch.object(sc, 'read_link', return_value=('Facts', 5, None)):
+        sc.read_course(FEED, 42, now=NOW)
+    rows = _materials()
+    child = next(r for r in rows.values() if r['type'] == 'Link')
+    modules[0]['items'][0]['updated_at'] = 'changed'
+    with mock.patch.object(sc.requests, 'get', side_effect=[_response(modules), requests.Timeout]):
+        sc.read_course(FEED, 42, now=NOW + dt.timedelta(days=1))
+    check(_materials()[child['canvas_item_id']] == child, 'failed parent does not mark its children gone')
+    # A pre-feature parent is read once even if Canvas timestamps have not changed.
+    meta = dict(rows['1']['meta'])
+    meta.pop('links_read')
+    ss.update_material(rows['1']['id'], {'meta': meta})
+    modules[0]['items'][0]['updated_at'] = STAMP
+    with mock.patch.object(sc.requests, 'get', side_effect=[_response(modules), _response({'body': '<p>Existing notes</p>'})]) as get:
+        sc.read_course(FEED, 42, now=NOW + dt.timedelta(days=2))
+        check(get.call_count == 2, 'existing unchanged material upgraded once for link discovery')
+    check(_materials()[child['canvas_item_id']]['meta']['gone'], 'upgrade reread applies removed link detection')
+
+
+SCENARIOS = [scenario_collect_links, scenario_public_fetch_guards, scenario_read_link_mappings,
+             scenario_link_rows_and_lifecycle, scenario_link_caps_and_failure_isolation,
+             scenario_link_content_and_refresh_regressions,
+             scenario_text_extraction, scenario_read_course_and_change_detection,
              scenario_pdf_limits_and_cleanup,
              scenario_size_changes_and_item_failures, scenario_host_guard_and_paging_bounds,
              scenario_course_errors, scenario_current_courses, scenario_refresh_feed_and_all,
@@ -656,7 +890,8 @@ if __name__ == '__main__':
     failed = 0
     for fn in SCENARIOS:
         try:
-            fn()
+            with mock.patch.object(sc, '_resolve_addresses', side_effect=_public_addresses):
+                fn()
             print(f'PASS  {fn.__name__}')
         except Exception:
             failed += 1
