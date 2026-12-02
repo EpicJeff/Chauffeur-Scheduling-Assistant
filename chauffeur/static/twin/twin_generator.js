@@ -2592,8 +2592,8 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         if (group === holder) local[level.id].add(holder);
         if (source) {
           const model = source;
-          applyObject(model, item, { id: `${b.id}:${item.id}` });
           applyPartMaterials(model, model.userData.modelRecord, item.model_materials || {}, modelKit);
+          applyObject(model, item, { id: `${b.id}:${item.id}` });
           // Structural finish reuse must not give a replacement asset the old
           // item's imported materials (even when its piece id is unchanged).
           cacheModelMaterials(model, 'item:' + b.id + ':' + item.id + ':' + JSON.stringify([asset, model.userData.modelMaterialKey])

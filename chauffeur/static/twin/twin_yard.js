@@ -830,8 +830,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         if (!assetId || !f.at) return;
         const place = (model, late = false) => {
           if (root.userData.disposed) { disposeObject(model); return; }
-          applyObject(model, f, { id: `site:${f.id || f.at.join(',')}` });
           applyPartMaterials(model, model.userData.modelRecord, f.model_materials || {}, modelKit);
+          applyObject(model, f, { id: `site:${f.id || f.at.join(',')}` });
           cacheModelMaterials(model, 'yard:' + assetId + ':' + JSON.stringify([model.userData.modelMaterialKey, f.model_materials || {}])
             + ':' + objectMaterialKey(f, `site:${f.id || f.at.join(',')}`, model.userData.modelRecord), mats);
           syncObjectLight(model);

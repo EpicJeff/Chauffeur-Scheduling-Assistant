@@ -255,13 +255,30 @@ export function syncObjectLight(model, matrix = null) {
   });
 }
 
-// Shared by the editor, viewer, yard and opening builders. Clone material
-// instances before multiplying colour: changing one chair never tints another.
-export function applyObject(model, piece, { units = 1 / FT, id = piece.id, rotate = true, record = model.userData?.modelRecord } = {}) {
-  const axes = piece.scale_axes || [1, 1, 1], scale = piece.scale ?? 1;
-  model.scale.multiply(new THREE.Vector3(axes[0] * scale * units * (piece.mirror_x ? -1 : 1),
-    axes[1] * scale * units, axes[2] * scale * units * (piece.mirror_y ? -1 : 1)));
-  if (rotate) model.rotation.set(THREE.MathUtils.degToRad(piece.pitch || 0), THREE.MathUtils.degToRad(piece.rotation || 0), THREE.MathUtils.degToRad(piece.roll || 0), 'YXZ');
+const MATERIAL_IDENTITY = ['releaseMaterialParams', 'materialId', 'materialRevision', 'materialRef', 'materialKey', 'ready'];
+const appliedObjectState = new WeakMap();
+const appliedObjectMaterials = new WeakSet();
+
+function syncOverrideMaterial(source, target, tint) {
+  for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'alphaMap',
+    'roughness', 'metalness', 'aoMapIntensity', 'alphaTest', 'side']) target[key] = source[key];
+  if (source.color && target.color) {
+    target.color.copy(source.color);
+    if (tint) target.color.multiply(new THREE.Color(tint));
+  }
+  if (source.normalScale && target.normalScale) target.normalScale.copy(source.normalScale);
+  if (target.userData.viewingOpaque !== undefined) {
+    target.userData.viewingOpacity = source.opacity;
+    target.userData.viewingDepthWrite = source.depthWrite;
+  } else if (!target.userData.styledFade) {
+    for (const key of ['transparent', 'opacity', 'depthWrite']) target[key] = source[key];
+  }
+  if (target.userData.styledFade) target.alphaTest = source.alphaTest * target.opacity;
+  target.needsUpdate = true;
+  target.dispatchEvent({ type: 'materialparamschange' });
+}
+
+export function applyObjectMaterials(model, piece, { id = piece.id, record = model.userData?.modelRecord } = {}) {
   const isLamp = piece.object_kind === 'lamp';
   const lightAt = isLamp ? objectLightCentroid(model, record) : null;
   if (lightAt) {
@@ -277,11 +294,42 @@ export function applyObject(model, piece, { units = 1 / FT, id = piece.id, rotat
     if (!o.isMesh) return;
     o.castShadow = piece.casts_shadow ?? true;
     const copy = source => {
+      if (appliedObjectMaterials.has(source)) return source;
       const lightsUp = isLamp && (!glow || glow.has(o.userData.partKey || source.userData?.partKey));
       if (!piece.tint && piece.casts_shadow !== false && !lightsUp) return source;
       const bucket = lightsUp ? glowCopies : copies;
       if (!bucket.has(source)) {
         const material = source.clone();
+        for (const hook of ['onBeforeCompile', 'customProgramCacheKey'])
+          if (Object.hasOwn(source, hook)) material[hook] = source[hook];
+        const sourceId = source.userData?.materialId;
+        const sourceKey = source.userData?.materialKey || sourceId || source.userData?.bakeMaterialId;
+        const isSharedSource = !!(sourceId || source.userData?.materialKey || source.userData?.bakeMaterialId);
+        if (isSharedSource) {
+          for (const key of MATERIAL_IDENTITY) delete material.userData[key];
+          material.userData.borrowedMaps = true;
+          if (sourceKey) material.userData.sourceMaterialKey = sourceKey;
+          if (sourceId) {
+            material.userData.sourceMaterialId = sourceId;
+            material.userData.sourceMaterialRevision = source.userData.materialRevision;
+          }
+          if (sourceId || source.userData?.ready) {
+            let disposed = false;
+            const sync = () => {
+              if (disposed) return;
+              syncOverrideMaterial(source, material, piece.tint);
+              if (source.userData?.materialId) {
+                material.userData.sourceMaterialRevision = source.userData.materialRevision;
+              }
+            };
+            source.addEventListener('materialparamschange', sync);
+            source.userData.ready?.then?.(sync, () => {});
+            material.addEventListener('dispose', () => {
+              disposed = true;
+              source.removeEventListener('materialparamschange', sync);
+            });
+          }
+        }
         material.userData.castsShadow = piece.casts_shadow ?? true;
         if (piece.tint && material.color) material.color.multiply(new THREE.Color(piece.tint));
         if (lightsUp && material.emissive) {
@@ -290,13 +338,31 @@ export function applyObject(model, piece, { units = 1 / FT, id = piece.id, rotat
           material.userData.objectLight = { id, entity: piece.light_entity, on: !!piece.emissive, color: piece.emissive_color || '#ffd89a',
             ...(lightAt ? { lightAt: [...lightAt] } : {}) };
         }
+        appliedObjectMaterials.add(material);
         bucket.set(source, material);
       }
       return bucket.get(source);
     };
     if (o.material) o.material = Array.isArray(o.material) ? o.material.map(copy) : copy(o.material);
   });
+  appliedObjectState.set(model, { piece, id, record });
   return model;
+}
+
+export function reapplyObjectMaterials(model, record = model?.userData?.modelRecord) {
+  const state = model && appliedObjectState.get(model);
+  if (!state) return model;
+  return applyObjectMaterials(model, state.piece, { id: state.id, record: state.record || record });
+}
+
+// Shared by the editor, viewer, yard and opening builders. Clone material
+// instances before multiplying colour: changing one chair never tints another.
+export function applyObject(model, piece, { units = 1 / FT, id = piece.id, rotate = true, record = model.userData?.modelRecord } = {}) {
+  const axes = piece.scale_axes || [1, 1, 1], scale = piece.scale ?? 1;
+  model.scale.multiply(new THREE.Vector3(axes[0] * scale * units * (piece.mirror_x ? -1 : 1),
+    axes[1] * scale * units, axes[2] * scale * units * (piece.mirror_y ? -1 : 1)));
+  if (rotate) model.rotation.set(THREE.MathUtils.degToRad(piece.pitch || 0), THREE.MathUtils.degToRad(piece.rotation || 0), THREE.MathUtils.degToRad(piece.roll || 0), 'YXZ');
+  return applyObjectMaterials(model, piece, { id, record });
 }
 
 export function objectOperation(record, properties) {
