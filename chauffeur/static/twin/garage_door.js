@@ -74,9 +74,9 @@ export function garagePose(group, open) {
 // on it (a garage cover, or a binary_sensor). `plan` is the house plan.
 // Returns { entity: string|null, source: 'picked'|'placed'|null, device: string|null }.
 export function garageLink(layout, plan, building, opening) {
-  const picked = plan.buildings?.find(b => b.id === building)?.openings?.find(o => o.id === opening)?.entity;
+  const picked = plan?.buildings?.find(b => b.id === building)?.openings?.find(o => o.id === opening)?.entity;
   if (picked) return { entity: picked, source: 'picked', device: null };
-  const placed = (layout.devices || layout.markers || []).find(device => device.building === building
+  const placed = (layout?.devices || layout?.markers || []).find(device => device.building === building
     && device.host?.opening === opening && (device.kind === 'garage' && device.entity_id?.startsWith('cover.')
       || device.entity_id?.startsWith('binary_sensor.')));
   return placed ? { entity: placed.entity_id, source: 'placed', device: placed.device_id ?? null }

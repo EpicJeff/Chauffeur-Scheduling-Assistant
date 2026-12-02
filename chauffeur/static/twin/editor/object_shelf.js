@@ -91,11 +91,11 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
     drawModelParts(section, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
     section.append(advanced); return;
   }
-  if (piece.kind === 'garage') drawGarageLink(section, record, { canEdit, save, devices });
+  if (piece.kind === 'garage') drawGarageLink(section, record, { canEdit, queue, op, report, devices });
   drawOpeningModelSlot(section, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
 }
 
-function drawGarageLink(host, record, { canEdit, save, devices }) {
+function drawGarageLink(host, record, { canEdit, queue, op, report, devices }) {
   const { piece, building } = record;
   const section = document.createElement('section'); section.setAttribute('aria-label', 'Home Assistant');
   const heading = document.createElement('h3'); heading.textContent = 'Home Assistant'; section.append(heading);
@@ -108,19 +108,27 @@ function drawGarageLink(host, record, { canEdit, save, devices }) {
   // The card receives the HA catalogue, while the authored host lives on the building.
   const placed = (building.devices || []).map(p => ({ ...devices.find(d => d.device_id === p.device),
     device_id: p.device, building: building.id, host: p.host }));
-  let rows = null;
+  let rows = null, saved = piece.entity || '';
   const show = () => {
-    clear.hidden = !input.value;
-    const link = garageLink({ devices: placed }, { buildings: [{ id: building.id, openings: [{ ...piece, entity: input.value }] }] }, building.id, piece.id);
+    clear.hidden = !saved;
+    const link = garageLink({ devices: placed }, { buildings: [{ id: building.id, openings: [{ ...piece, entity: saved }] }] }, building.id, piece.id);
     if (rows && !rows.length) { status.textContent = 'Home Assistant is not connected.'; return; }
     if (!link.entity) { status.textContent = 'Not linked. Pick a sensor, or drag a garage door device onto it.'; return; }
     const row = rows?.find(r => r.entity_id === link.entity), state = row?.state;
     const available = link.entity.startsWith('cover.') ? ['open', 'opening', 'closing', 'closed'].includes(state) : ['on', 'off'].includes(state);
     const name = row?.attributes?.friendly_name || row?.name || link.entity;
-    status.textContent = `Follows ${name} (${link.source === 'picked' ? 'picked here' : 'placed on this door'}) · ${!available ? 'Unavailable' : garageTarget(link.entity, row).open ? 'Open' : 'Closed'}`;
+    const suffix = rows === null ? '' : ` · ${!available ? 'Unavailable' : garageTarget(link.entity, row).open ? 'Open' : 'Closed'}`;
+    status.textContent = `Follows ${name} (${link.source === 'picked' ? 'picked here' : 'placed on this door'})${suffix}`;
   };
-  input.addEventListener('change', () => { if (canEdit()) { save({ entity: input.value || null }); show(); } });
-  clear.addEventListener('click', () => { if (canEdit()) { input.value = ''; save({ entity: null }); show(); } });
+  const save = next => queue(async () => {
+    if (canEdit()) {
+      await op(objectOperation(record, { entity: next || null }));
+      saved = next;
+    }
+    input.value = saved; show();
+  }).catch(error => { input.value = saved; show(); report(error); });
+  input.addEventListener('change', () => { if (canEdit()) { const next = input.value.trim(); save(next); } });
+  clear.addEventListener('click', () => { if (canEdit()) save(''); });
   show();
   linkEntityPicker(input, ['cover', 'binary_sensor']).then(next => { rows = next; show(); });
   input.placeholder = 'binary_sensor.garage_door';

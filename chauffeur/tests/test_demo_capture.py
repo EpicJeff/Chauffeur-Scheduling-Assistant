@@ -19,10 +19,56 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
          'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
-         'study-unit', 'study-test']
+         'study-unit', 'study-test', 'twin-garage-link']
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_garage_link_capture_uses_separate_worker(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        for shots, expected in (
+            (['twin-garage-link', 'twin-overview', 'twin-editor'],
+             [['twin-overview', 'twin-editor'], ['twin-garage-link']]),
+            (['twin-garage-link'], [['twin-garage-link']]),
+        ):
+            with self.subTest(shots=shots), tempfile.TemporaryDirectory() as out, \
+                 patch.object(demo, '_capture_staged') as worker:
+                demo.capture(out, shots)
+                self.assertEqual([call.args[1] for call in worker.call_args_list], expected)
+
+    def test_garage_link_seed_only_runs_in_link_worker(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed, demo_isolation
+        now = demo_seed.demo_morning()
+        for shots in (['twin-overview', 'twin-editor'], ['twin-garage-link']):
+            with self.subTest(shots=shots), tempfile.TemporaryDirectory() as out:
+                data = dict(members=[{'id': 'demo-parent'}], panel_name='Demo panel', schedule={})
+                fake = Mock()
+                harness = types.ModuleType('house_editor_model_harness')
+                harness.STATE = {}
+                harness.serve = Mock(return_value=Mock())
+                storage, home_board = Mock(), Mock()
+                services = types.ModuleType('services')
+                services.storage, services.home_board = storage, home_board
+                main = types.ModuleType('main')
+                main.app = Mock()
+                modules = {'house_editor_model_harness': harness, 'main': main,
+                           'services': services, 'services.storage': storage,
+                           'services.home_board': home_board}
+                with patch.dict(sys.modules, modules), \
+                     patch.dict(os.environ, {'CHAUFFEUR_DATA_DIR': out}), \
+                     patch.object(demo_seed, 'seed', return_value=(data, fake)), \
+                     patch.object(demo_seed, 'seed_garage_link') as garage_seed, \
+                     patch.object(demo_isolation, 'fixed_clock', return_value=nullcontext()), \
+                     patch.object(demo, '_capture_pages') as pages:
+                    demo._run_worker(out, shots, now, Mock())
+                if 'twin-garage-link' in shots:
+                    garage_seed.assert_called_once_with(fake)
+                else:
+                    garage_seed.assert_not_called()
+                self.assertEqual(pages.call_args.args[-1], shots)
+                harness.serve.return_value.stop.assert_called_once_with()
+
     def test_yard_look_viewports_fit_both_cards_without_resizing_other_shots(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo, demo_seed
@@ -177,6 +223,12 @@ class DemoCaptureTests(unittest.TestCase):
         self.assertTrue(pad['edges'][2]['stair']['rail'])
 
     def test_surface_guards_reject_overlays(self):
+        self._surface_guards_reject_overlays(NAMES)
+
+    def test_garage_link_surface_guard_rejects_unseeded_states(self):
+        self._surface_guards_reject_overlays(['twin-garage-link'])
+
+    def _surface_guards_reject_overlays(self, shots):
         sys.path.insert(0, str(ROOT))
         sys.path.insert(0, str(ROOT / 'tests'))
         from tools.demo_capture import SURFACE_STATE
@@ -215,7 +267,7 @@ for (const shot of input.shots) {
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
     kind:'porch_post', id:'post:front-porch:0'});
   nodes.clear();
-  globalThis.location = {pathname: shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades'].includes(shot)?'editor':'twin')
+  globalThis.location = {pathname: shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades','twin-garage-link'].includes(shot)?'editor':'twin')
      : shot==='library-models'?'/house/library':shot==='wall-board'?'/home':'/app'};
   for(const selector of ['.pwa-brief-greet','.pwa-brief-day [data-kind]',
      '#plan-head .pwa-plan-title','.pwa-tl .pwa-ev','[x-data="homeBoard()"]',
@@ -225,6 +277,10 @@ for (const shot of input.shots) {
   const leaveRoomButton = {...node, textContent:'Leave room'};
   if(shot==='twin-room-focus')nodes.set('#piece-card button',leaveRoomButton);
   const placedNote = {...node, textContent:'Placed by hand'};
+  if(shot==='twin-garage-link') {
+    nodes.set('#piece-card [aria-label="Open/closed from"]',{...node,value:'binary_sensor.demo_garage'});
+    nodes.set('#piece-card [aria-live="polite"]',{...node,textContent:'Follows Demo garage sensor (picked here) · Closed'});
+  }
   if(shot==='twin-downspout-hand') {
     nodes.set('#piece-card .editor-downspout-note', placedNote);
     nodes.set('.editor-handle-downspout', node);
@@ -314,6 +370,20 @@ for (const shot of input.shots) {
     const sheet = {...node, hidden:false};
     nodes.set('[data-board-sheet]', sheet);
     nodes.set('[data-board-find-more]', {...node, textContent:"Find more (over this month's research limit)"});
+  }
+  if(shot==='twin-garage-link') {
+    const inputSelector='#piece-card [aria-label="Open/closed from"]', statusSelector='#piece-card [aria-live="polite"]';
+    const field=nodes.get(inputSelector), status=nodes.get(statusSelector);
+    window.__editor.ready=false;assert.equal(check({shot,final:true}).ready,false,'garage link needs ready editor');window.__editor.ready=true;
+    nodes.delete(inputSelector);assert.equal(check({shot,final:true}).ready,false,'garage entity field required');nodes.set(inputSelector,field);
+    nodes.set(inputSelector,{...field,getClientRects:()=>[]});assert.equal(check({shot,final:true}).ready,false,'garage entity field must be visible');nodes.set(inputSelector,field);
+    field.value='cover.other';assert.equal(check({shot,final:true}).ready,false,'only seeded garage entity is ready');field.value='binary_sensor.demo_garage';
+    for(const text of ['Follows Demo garage sensor (picked here)','Follows Demo garage sensor (picked here) · Open','Follows Demo garage sensor (placed on this door) · Closed','Home Assistant is not connected.']) {
+      status.textContent=text;assert.equal(check({shot,final:true}).ready,false,'only seeded closed picked link is ready');
+    }
+    nodes.delete(statusSelector);assert.equal(check({shot,final:true}).ready,false,'garage link status required');
+    status.textContent='Follows Demo garage sensor (picked here) · Closed';nodes.set(statusSelector,status);
+    assert.equal(check({shot,final:true}).ready,true,'seeded linked garage state is ready');
   }
   if(['twin-yard-look','twin-lawn-blades'].includes(shot)) {
     nodes.set('#house-materials [data-yard-look="lawn"]',node);
@@ -718,7 +788,7 @@ for (const shot of input.shots) {
 }
 console.log('all sixteen surfaces reject visible pairing/sign-in overlays and wrong routes');
 '''
-        code, output = run_node(driver, {'root': ROOT.as_posix(), 'guard': SURFACE_STATE, 'shots': NAMES})
+        code, output = run_node(driver, {'root': ROOT.as_posix(), 'guard': SURFACE_STATE, 'shots': shots})
         self.assertEqual(code, 0, output)
 
     def test_library_parts_frame_scrolls_actual_container(self):
@@ -874,6 +944,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
                          'board Find more over monthly research limit')
         self.assertEqual(demo.SURFACE_LABELS['study-unit'], 'study unit')
         self.assertEqual(demo.SURFACE_LABELS['study-test'], 'study practice test')
+        self.assertEqual(demo.SURFACE_LABELS['twin-garage-link'], 'garage entity card')
         expected = [*demo.SHOTS, *(f'{name} (opt-in)' for name in demo.OPT_IN_SHOTS)]
         result = self.cli('--list')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -887,7 +958,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
             'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
             'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
             'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
-            'board_tray_complete_child', 'board_search_over_month', 'study-unit', 'study-test',
+            'board_tray_complete_child', 'board_search_over_month', 'study-unit', 'study-test', 'twin-garage-link',
         )
         for name in opt_in:
             self.assertNotIn(name, demo.SHOTS)

@@ -686,7 +686,8 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
         if(typeof change?.entity_id==='string' && Object.hasOwn(change,'state'))view.weatherChanged?.(change.entity_id);
         if (!change || typeof change.entity_id !== 'string' ||
           !(entities.has(change.entity_id) || energyEntities().includes(change.entity_id) ||
-          view.plan?.buildings?.some(b=>b.solar_zones?.some(z=>z.state!=='ghost' && z.entity===change.entity_id)) || change.entity_id.startsWith('weather.') || isEnergyEntity(change.entity_id, change.state)) || !Object.hasOwn(change, 'state')) return;
+          view.plan?.buildings?.some(b=>b.solar_zones?.some(z=>z.state!=='ghost' && z.entity===change.entity_id)
+            || b.openings?.some(o=>o.kind==='garage' && o.state!=='ghost' && o.entity===change.entity_id)) || change.entity_id.startsWith('weather.') || isEnergyEntity(change.entity_id, change.state)) || !Object.hasOwn(change, 'state')) return;
         const state = change.state;
         if (state !== null && (typeof state !== 'object' || Array.isArray(state) || typeof state.state !== 'string')) return;
         if (state === null) delete states[change.entity_id];
