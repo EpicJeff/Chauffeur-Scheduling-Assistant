@@ -833,7 +833,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           applyObject(model, f, { id: `site:${f.id || f.at.join(',')}` });
           applyPartMaterials(model, model.userData.modelRecord, f.model_materials || {}, modelKit);
           cacheModelMaterials(model, 'yard:' + assetId + ':' + JSON.stringify([model.userData.modelMaterialKey, f.model_materials || {}])
-            + ':' + objectMaterialKey(f, `site:${f.id || f.at.join(',')}`), mats);
+            + ':' + objectMaterialKey(f, `site:${f.id || f.at.join(',')}`, model.userData.modelRecord), mats);
           syncObjectLight(model);
           let elevation = groundAt(plan, ...f.at);
           for (const b of plan.buildings || []) for (const porch of allPorches(b)) if (porch.polygon) {

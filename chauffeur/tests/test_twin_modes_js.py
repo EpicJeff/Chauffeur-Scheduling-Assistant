@@ -119,6 +119,85 @@ check('lamp_object_light_anchors_match_bake_and_fallback_unchanged',async()=>{
   nearV(liveB.at,bakedB.at,1e-9);
  }finally{t.cleanup();}
 });
+check('object_lamp_with_anchors_omits_bulb_and_lights_only_glow_parts',async()=>{
+ const t=await rig({devices:[devices[0]]});
+ try{
+  t.live.stop();
+  const FT=.3048;
+  const nearV=(a,b,eps=1e-6)=>b.forEach((v,i)=>assert.ok(Math.abs(a[i]-v)<=eps,`${a} != ${b}`));
+  const bulbSpheres=()=>t.view.scene.children.filter(o=>o.isMesh&&o.material?.isMeshBasicMaterial&&o.geometry?.type==='SphereGeometry');
+  const buildLampModel=(record)=>{
+   const root=new THREE.Group();
+   const poleMat=new THREE.MeshStandardMaterial({color:'#665544'});
+   poleMat.userData.partKey='Brass';
+   const shadeMat=new THREE.MeshStandardMaterial({color:'#f5eedc'});
+   shadeMat.userData.partKey='Shade';
+   const pole=new THREE.Mesh(new THREE.BoxGeometry(.1,1.6,.1),poleMat);
+   pole.userData.partKey='Brass';
+   const shade=new THREE.Mesh(new THREE.BoxGeometry(.3,.3,.3),shadeMat);
+   shade.userData.partKey='Shade';
+   shade.position.set(0,1.4,0);
+   root.add(pole,shade);
+   root.userData.modelRecord=record;
+   return {root,pole,shade};
+  };
+  const buildingRoot=new THREE.Group();
+  buildingRoot.scale.setScalar(FT);
+  const anchoredRecord={
+   size:[.5,1.7,.5],
+   glow:['Shade'],
+   anchors:[
+    {id:'lower',kind:'light',at:[.2,1.25,0],dir:[0,-1,0]},
+    {id:'upper',kind:'light',at:[-.2,1.51,0],dir:[0,-1,0]},
+   ],
+  };
+  const anchored=buildLampModel(anchoredRecord);
+  applyObject(anchored.root,{id:'floor-lamp',object_kind:'lamp',light_entity:'light.floor',emissive:false,emissive_color:'#ffd89a'},{id:'b:floor-lamp'});
+  anchored.root.position.set(6,0,-8);
+  buildingRoot.add(anchored.root);
+  const plain=buildLampModel({anchors:[]});
+  applyObject(plain.root,{id:'plain-lamp',object_kind:'lamp',emissive:true,emissive_color:'#ffd89a'},{id:'b:plain-lamp'});
+  plain.root.position.set(14,0,-8);
+  buildingRoot.add(plain.root);
+  t.view.scene.add(buildingRoot);
+  t.view.scene.updateMatrixWorld(true);
+  const expectedAnchorWorld=anchored.root.localToWorld(new THREE.Vector3(0,1.38,0));
+  const expectedAnchorLot=[expectedAnchorWorld.x/FT,-expectedAnchorWorld.z/FT,expectedAnchorWorld.y/FT];
+  t.states['light.floor']={entity_id:'light.floor',state:'off',attributes:{brightness:255,rgb_color:[255,210,140],color_mode:'rgb'}};
+  t.view.tier='low';t.view.emitterGain=2;
+  t.live=await liveModule.mountLive(t.view,{api:t.api});
+  t.live.setMode('lights');
+  // 1. Anchored object lamp creates its light at the anchor centroid with NO bulb sphere;
+  //    plain object lamp without anchors keeps its bulb sphere.
+  const floorLight=t.live.lights().find(l=>l.device==='object:b:floor-lamp');
+  const plainLight=t.live.lights().find(l=>l.device==='object:b:plain-lamp');
+  assert.ok(floorLight&&plainLight,'both object lamps exist');
+  nearV(floorLight.at,expectedAnchorLot,1e-6);
+  const spheres=bulbSpheres();
+  // devices[0] has 1 marker bulb + plain-lamp has 1 object bulb; floor-lamp adds 0 bulbs.
+  const nonMarkerSpheres=spheres.filter(s=>!s.userData.bulb);
+  assert.equal(nonMarkerSpheres.length,1,'only the non-anchored object lamp gets a bulb sphere');
+  assert.equal(nonMarkerSpheres[0].visible,true,'plain object lamp bulb is visible when on');
+  const plainPos=new THREE.Vector3(plainLight.at[0]*FT,plainLight.at[2]*FT,-plainLight.at[1]*FT);
+  assert.ok(nonMarkerSpheres[0].position.distanceTo(plainPos)<1e-5,'the lone object bulb belongs to plain-lamp');
+  // 2. Bake still finds the anchored lamp at the anchor point when only Shade carries objectLight.
+  const bakedFloor=objectLightsOf(t.view.scene,t.live.layout()).lights.find(l=>l.device==='object:b:floor-lamp');
+  assert.ok(bakedFloor,'bake still finds anchored lamp');
+  nearV(bakedFloor.at,expectedAnchorLot,1e-6);
+  // 3. Switching the anchored lamp on/off lights ONLY the glow material (Shade), leaving Brass dark.
+  assert.equal(anchored.shade.material.emissiveIntensity,0,'shade starts dark when entity is off');
+  assert.equal(anchored.pole.material.emissive.getHexString(),'000000','pole starts dark');
+  t.states['light.floor'].state='on';
+  await t.live.refresh();
+  assert.ok(Math.abs(anchored.shade.material.emissiveIntensity-2)<1e-6,'shade lights up when switched on');
+  assert.equal(anchored.pole.material.emissive.getHexString(),'000000','pole stays dark when switched on');
+  assert.equal(bulbSpheres().filter(s=>!s.userData.bulb).length,1,'switching on never adds a bulb for anchored lamp');
+  t.states['light.floor'].state='off';
+  await t.live.refresh();
+  assert.equal(anchored.shade.material.emissiveIntensity,0,'shade goes dark when switched off');
+  assert.equal(anchored.pole.material.emissive.getHexString(),'000000','pole remains dark');
+ }finally{t.cleanup();}
+});
 check('lamp_heavy_stand_in_branches_match_full_model_in_live_and_bake',async()=>{
  const {rememberImport,loadModel,forgetImport,disposeObject}=await import(file('static/twin/twin_library.js'));
  const t=await rig({devices:[]});

@@ -2597,7 +2597,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           // Structural finish reuse must not give a replacement asset the old
           // item's imported materials (even when its piece id is unchanged).
           cacheModelMaterials(model, 'item:' + b.id + ':' + item.id + ':' + JSON.stringify([asset, model.userData.modelMaterialKey])
-            + ':' + objectMaterialKey(item, `${b.id}:${item.id}`) + ':' + JSON.stringify(item.model_materials || {}), materials);
+            + ':' + objectMaterialKey(item, `${b.id}:${item.id}`, model.userData.modelRecord) + ':' + JSON.stringify(item.model_materials || {}), materials);
           model.position.set(point[0], point[2] + (item.elevation || 0), -point[1]);
           model.updateMatrixWorld(true);
           use(item, 'item', item.id);

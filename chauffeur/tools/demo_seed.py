@@ -1140,8 +1140,8 @@ def demo_wall_sconce_glb():
     return _pack_glb(materials, parts)
 
 
-def demo_twin_lamp_glb():
-    """Invented two-shade brass floor lamp (metres, +y up, bottom-centred, height 1.72 m)."""
+def _twin_lamp_parts():
+    """Invented two-shade brass floor lamp parts (metres, +y up, bottom-centred, height 1.72 m)."""
     materials = [
         dict(_pbr((0.30, 0.23, 0.13), roughness=0.34, metallic=0.72), name='Brass'),
         dict(_pbr((0.97, 0.91, 0.78), roughness=0.75, metallic=0.0, emissive=(0.65, 0.48, 0.24)), name='Shade'),
@@ -1158,7 +1158,13 @@ def demo_twin_lamp_glb():
     brass.add_frustum(-0.20, 1.41, 0.0, 0.024, -0.20, 1.45, 0.0, 0.030, segs=16)
     shade.add_hollow_shade(0.20, 1.17, 0.0, 0.11, 1.35, 0.09, wall=0.010, segs=24)
     shade.add_hollow_shade(-0.20, 1.43, 0.0, 0.11, 1.61, 0.09, wall=0.010, segs=24)
-    return _pack_glb(materials, [brass, shade])
+    return materials, [brass, shade]
+
+
+def demo_twin_lamp_glb():
+    """Invented two-shade brass floor lamp (metres, +y up, bottom-centred, height 1.72 m)."""
+    materials, parts = _twin_lamp_parts()
+    return _pack_glb(materials, parts)
 
 
 def demo_collection_glb():
@@ -1268,16 +1274,25 @@ def seed_lamp_models():
     }, sconce_stamped['revision'])
     assets['wall_sconce'] = sconce_entry['id']
 
+    twin_materials, twin_parts = _twin_lamp_parts()
     twin_label = 'Demo twin lamp'
-    if not {twin_label, 'Lower bulb', 'Upper bulb'} <= INVENTED_TEXT:
+    if not {twin_label, *(m['name'] for m in twin_materials), 'Lower bulb', 'Upper bulb'} <= INVENTED_TEXT:
         raise RuntimeError('demo twin lamp text outside invented vocabulary')
-    twin_entry = twin_imports.create({'demo_twin_lamp.glb': demo_twin_lamp_glb()}, twin_label, 'lamp')
+    twin_entry = twin_imports.create(
+        {'demo_twin_lamp.glb': _pack_glb(twin_materials, twin_parts)}, twin_label, 'lamp')
+    twin_stamped = twin_model_records.update(twin_entry['id'], {
+        'parts': [dict(key=mat['name'], name=mat['name'], triangles=len(part.indices) // 3,
+                       has_uv=part.uvs is not None, opaque=mat.get('alphaMode', 'OPAQUE') == 'OPAQUE')
+                  for mat, part in zip(twin_materials, twin_parts)],
+        'parts_version': 1,
+    }, twin_entry['revision'])
     twin_model_records.update(twin_entry['id'], {
+        'glow': ['Shade'],
         'anchors': [
             {'id': 'lower', 'kind': 'light', 'name': 'Lower bulb', 'at': [0.20, 1.25, 0.0], 'dir': [0.0, -1.0, 0.0], 'share': 1.0},
             {'id': 'upper', 'kind': 'light', 'name': 'Upper bulb', 'at': [-0.20, 1.51, 0.0], 'dir': [0.0, -1.0, 0.0], 'share': 1.0},
         ],
-    }, twin_entry['revision'])
+    }, twin_stamped['revision'])
     assets['twin_lamp'] = twin_entry['id']
 
     items = [

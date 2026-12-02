@@ -2131,6 +2131,7 @@ with isolated_data() as data:
     assert sconce_rec['glow'] == ['Shade']
     assert [a['kind'] for a in sconce_rec['anchors']] == ['mount', 'light']
     twin_rec = twin_model_records.get(assets['twin_lamp'])
+    assert twin_rec['glow'] == ['Shade']
     assert [a['kind'] for a in twin_rec['anchors']] == ['light', 'light']
     model = twin_store.current_model()
     main = next(b for b in model['buildings'] if b['id'] == 'synth-house')

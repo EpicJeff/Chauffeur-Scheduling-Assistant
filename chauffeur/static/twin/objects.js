@@ -28,8 +28,9 @@ export function propertyFields(piece, collection) {
 }
 export const propertyValue = (piece, field, collection) => piece[field] ?? propertyFields(piece, collection)[field]?.default;
 export const objectShown = (piece, editor) => (piece.visible_in || ['viewer', 'editor']).includes(editor ? 'editor' : 'viewer');
-export const objectMaterialKey = (piece, id) => JSON.stringify([piece.tint, piece.casts_shadow,
-  piece.object_kind === 'lamp' ? [id, piece.emissive, piece.emissive_color, piece.light_entity] : null]);
+export const objectMaterialKey = (piece, id, record = null) => JSON.stringify([piece.tint, piece.casts_shadow,
+  piece.object_kind === 'lamp' ? [id, piece.emissive, piece.emissive_color, piece.light_entity,
+    ...(record?.glow?.length ? [record.glow] : [])] : null]);
 
 // glTF is metres, Y up. A wrapper preserves authored transforms and places the
 // origin at bottom-centre without changing the model's physical size.
@@ -261,33 +262,37 @@ export function applyObject(model, piece, { units = 1 / FT, id = piece.id, rotat
   model.scale.multiply(new THREE.Vector3(axes[0] * scale * units * (piece.mirror_x ? -1 : 1),
     axes[1] * scale * units, axes[2] * scale * units * (piece.mirror_y ? -1 : 1)));
   if (rotate) model.rotation.set(THREE.MathUtils.degToRad(piece.pitch || 0), THREE.MathUtils.degToRad(piece.rotation || 0), THREE.MathUtils.degToRad(piece.roll || 0), 'YXZ');
-  const lightAt = piece.object_kind === 'lamp' ? objectLightCentroid(model, record) : null;
+  const isLamp = piece.object_kind === 'lamp';
+  const lightAt = isLamp ? objectLightCentroid(model, record) : null;
   if (lightAt) {
     model.userData.objectLightRoot = id;
     model.userData.objectLightAt = lightAt;
-  } else if (piece.object_kind === 'lamp') {
+  } else if (isLamp) {
     delete model.userData.objectLightRoot;
     delete model.userData.objectLightAt;
   }
-  const copies = new Map();
+  const glow = isLamp && !model.userData?.heavyStandIn && record?.glow?.length ? new Set(record.glow) : null;
+  const copies = new Map(), glowCopies = new Map();
   model.traverse(o => {
     if (!o.isMesh) return;
     o.castShadow = piece.casts_shadow ?? true;
     const copy = source => {
-      if (!piece.tint && piece.casts_shadow !== false && piece.object_kind !== 'lamp') return source;
-      if (!copies.has(source)) {
+      const lightsUp = isLamp && (!glow || glow.has(o.userData.partKey || source.userData?.partKey));
+      if (!piece.tint && piece.casts_shadow !== false && !lightsUp) return source;
+      const bucket = lightsUp ? glowCopies : copies;
+      if (!bucket.has(source)) {
         const material = source.clone();
         material.userData.castsShadow = piece.casts_shadow ?? true;
         if (piece.tint && material.color) material.color.multiply(new THREE.Color(piece.tint));
-        if (piece.object_kind === 'lamp' && material.emissive) {
+        if (lightsUp && material.emissive) {
           material.emissive.set(piece.emissive_color || '#ffd89a');
           material.emissiveIntensity = piece.light_entity ? 0 : piece.emissive ? 1 : 0;
           material.userData.objectLight = { id, entity: piece.light_entity, on: !!piece.emissive, color: piece.emissive_color || '#ffd89a',
             ...(lightAt ? { lightAt: [...lightAt] } : {}) };
         }
-        copies.set(source, material);
+        bucket.set(source, material);
       }
-      return copies.get(source);
+      return bucket.get(source);
     };
     if (o.material) o.material = Array.isArray(o.material) ? o.material.map(copy) : copy(o.material);
   });

@@ -179,6 +179,80 @@ console.log('ok a page-relative base loads an import');
   console.log('ok heavy stand-in branches match full model light point and drawn bounds under fix turn and mirrored placement');
 }
 
+// Lamp objects with model record glow part keys light and tag only glow parts,
+// splitting shared materials; lamps without a glow list keep lighting all parts.
+{
+  const makeLamp = ({ sharedMat = false, glow = undefined, anchors = [{ id: 'bulb', kind: 'light', at: [0, 1.2, 0], dir: [0, -1, 0] }] } = {}) => {
+    const root = new THREE.Group();
+    const poleMat = new THREE.MeshStandardMaterial({ color: '#886644' });
+    poleMat.userData.partKey = 'Brass';
+    const shadeMat = sharedMat ? poleMat : new THREE.MeshStandardMaterial({ color: '#eeddcc' });
+    if (!sharedMat) shadeMat.userData.partKey = 'Shade';
+    const pole = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.5, 0.1), poleMat);
+    pole.userData.partKey = 'Brass';
+    const shade = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), shadeMat);
+    shade.userData.partKey = 'Shade';
+    root.add(pole, shade);
+    root.userData.modelRecord = { ...(glow !== undefined ? { glow } : {}), anchors };
+    return { root, pole, shade, poleMat, shadeMat };
+  };
+
+  // 1. glow: ['Shade'] -> only Shade is emissive + tagged; Pole stays authored (not cloned, not emissive, not tagged).
+  {
+    const { root, pole, shade, poleMat, shadeMat } = makeLamp({ glow: ['Shade'] });
+    objects.applyObject(root, { id: 'floor-lamp', object_kind: 'lamp', emissive: true, emissive_color: '#ffd89a' }, { units: 1 });
+    assert.equal(pole.material, poleMat, 'non-glow pole material stays authored and uncloned when no tint/shadow override');
+    assert.equal(pole.material.userData.objectLight, undefined, 'pole carries no objectLight tag');
+    assert.equal(pole.material.emissiveIntensity, 1, 'authored default emissiveIntensity untouched');
+    assert.equal(pole.material.emissive.getHexString(), '000000', 'pole emissive stays black');
+    assert.notEqual(shade.material, shadeMat, 'glow shade material is cloned');
+    assert.equal(shade.material.emissive.getHexString(), 'ffd89a');
+    assert.equal(shade.material.emissiveIntensity, 1);
+    assert.equal(shade.material.userData.objectLight?.id, 'floor-lamp');
+    assert.ok(Array.isArray(shade.material.userData.objectLight?.lightAt), 'shade carries anchor lightAt');
+    assert.equal(shadeMat.userData.objectLight, undefined, 'original shade material untouched');
+  }
+
+  // 2. Shared material between Brass (non-glow) and Shade (glow): split so dark part does not glow.
+  {
+    const { root, pole, shade, poleMat } = makeLamp({ sharedMat: true, glow: ['Shade'] });
+    objects.applyObject(root, { id: 'shared-lamp', object_kind: 'lamp', emissive: true, emissive_color: '#ffaa55' }, { units: 1 });
+    assert.equal(pole.material, poleMat, 'non-glow part keeps uncloned shared material');
+    assert.equal(pole.material.userData.objectLight, undefined, 'dark part has no objectLight');
+    assert.equal(pole.material.emissive.getHexString(), '000000', 'dark part does not glow');
+    assert.notEqual(shade.material, pole.material, 'shared material is split for glow part');
+    assert.equal(shade.material.emissive.getHexString(), 'ffaa55');
+    assert.equal(shade.material.userData.objectLight?.id, 'shared-lamp');
+  }
+
+  // 3. Shared material + tint: both parts get tinted independently, only glow part gets emissive + objectLight.
+  {
+    const { root, pole, shade, poleMat } = makeLamp({ sharedMat: true, glow: ['Shade'] });
+    objects.applyObject(root, { id: 'tinted-lamp', object_kind: 'lamp', emissive: true, emissive_color: '#ffcc88', tint: '#808080' }, { units: 1 });
+    assert.notEqual(pole.material, poleMat, 'non-glow part cloned for tint');
+    assert.notEqual(shade.material, poleMat, 'glow part cloned for tint + glow');
+    assert.notEqual(shade.material, pole.material, 'tinted non-glow and glow materials stay split');
+    assert.equal(poleMat.color.getHexString(), '886644', 'original shared material color untouched');
+    assert.notEqual(pole.material.color.getHexString(), '886644', 'pole material tinted');
+    assert.equal(pole.material.color.getHexString(), shade.material.color.getHexString(), 'both parts receive tint');
+    assert.equal(pole.material.userData.objectLight, undefined, 'tinted pole has no objectLight');
+    assert.equal(pole.material.emissive.getHexString(), '000000', 'tinted pole does not glow');
+    assert.equal(shade.material.emissive.getHexString(), 'ffcc88', 'tinted shade glows');
+    assert.equal(shade.material.userData.objectLight?.id, 'tinted-lamp');
+  }
+
+  // 4. No glow list (undefined or empty []) -> all materials emissive + tagged (today's behaviour).
+  for (const glowVal of [undefined, []]) {
+    const { root, pole, shade } = makeLamp({ glow: glowVal });
+    objects.applyObject(root, { id: 'plain-lamp', object_kind: 'lamp', emissive: true, emissive_color: '#ffe0aa' }, { units: 1 });
+    assert.equal(pole.material.userData.objectLight?.id, 'plain-lamp');
+    assert.equal(shade.material.userData.objectLight?.id, 'plain-lamp');
+    assert.equal(pole.material.emissive.getHexString(), 'ffe0aa');
+    assert.equal(shade.material.emissive.getHexString(), 'ffe0aa');
+  }
+  console.log('ok lamp object glow list lights only glow parts, splits shared materials, preserves tint and no-glow fallback');
+}
+
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
 const openingBuilding=flat.buildings.find(b=>b.openings.some(o=>o.wall && o.state!=='ghost'));
 const opening=openingBuilding.openings.find(o=>o.wall && o.state!=='ghost');

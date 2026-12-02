@@ -187,8 +187,8 @@ export function mountModes(view, live) {
       }
       continue;
     }
-    const bulb = new THREE.Mesh(bulbGeometry, new THREE.MeshBasicMaterial({ color: object.color, toneMapped: false }));
-    bulb.position.copy(position); bulb.visible = false; view.scene.add(bulb);
+    const bulb = object.lightAt ? null : new THREE.Mesh(bulbGeometry, new THREE.MeshBasicMaterial({ color: object.color, toneMapped: false }));
+    if (bulb) { bulb.position.copy(position); bulb.visible = false; view.scene.add(bulb); }
     const rgb = new THREE.Color(object.color).getRGB(new THREE.Color(), THREE.SRGBColorSpace);
     const owner = view.plan.buildings.find(b => object.id.startsWith(b.id + ':'));
     const piece = owner && [...(owner.items || []), ...(owner.anchors || [])].find(p => object.id === `${owner.id}:${p.id}`);
