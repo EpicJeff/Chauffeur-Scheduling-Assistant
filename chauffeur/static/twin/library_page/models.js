@@ -718,6 +718,20 @@ export function mountModels(root, {
     }, { rerenderThumb: true });
   }
 
+  async function setPartGlow(partKey, on) {
+    if (!current || !partKey) return;
+    await patchModel(latest => {
+      const parts = latest.parts || [];
+      if (!parts.some(p => p.key === partKey)) return null;
+      const prevSet = new Set(latest.glow || []);
+      if (prevSet.has(partKey) === !!on) return null;
+      const nextSet = new Set(prevSet);
+      if (on) nextSet.add(partKey);
+      else nextSet.delete(partKey);
+      return { glow: parts.map(p => p.key).filter(k => nextSet.has(k)) };
+    });
+  }
+
   function cancelBuild(id) {
     const existing = buildState.get(id);
     if (!existing) return;
@@ -1415,7 +1429,14 @@ export function mountModels(root, {
         }, { signal: ps });
         tilesWrap.append(tilesInput);
         texBar.append(realBtn, ownBtn, tilesWrap);
-        wrap.append(slot.element, texBar);
+        const glowLabel = node('label', 'Glows when on');
+        const glowInput = node('input');
+        glowInput.type = 'checkbox';
+        glowInput.dataset.partGlow = part.key;
+        glowInput.setAttribute('aria-label', `${label} glows when on`);
+        glowInput.addEventListener('change', () => setPartGlow(part.key, glowInput.checked), { signal: ps });
+        glowLabel.prepend(glowInput);
+        wrap.append(slot.element, texBar, glowLabel);
         partsSection.append(wrap);
 
         const syncPart = () => {
@@ -1426,6 +1447,7 @@ export function mountModels(root, {
           ownBtn.disabled = !part.has_uv;
           tilesWrap.hidden = r.texture !== 'model';
           if (document.activeElement !== tilesInput) tilesInput.value = String(r.tiles || 1);
+          glowInput.checked = !!(current?.glow || []).includes(part.key);
         };
         syncPart();
         propSyncFns.push(syncPart);

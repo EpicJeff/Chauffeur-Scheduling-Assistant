@@ -171,7 +171,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         throw Object.assign(new Error('This model changed in another tab.'), { status: 409, record: clone(rec) });
       }
       const h = history.get(id) || { undo: [], redo: [] };
-      const snap = r => ({ lod_percent: clone(r.lod_percent), fix: clone(r.fix), materials: clone(r.materials) });
+      const snap = r => ({ lod_percent: clone(r.lod_percent), fix: clone(r.fix), materials: clone(r.materials), glow: clone(r.glow || []) });
       if (op === 'undo') {
         const prev = h.undo.pop();
         if (!prev) throw Object.assign(new Error('No model undo is available.'), { status: 400 });
@@ -184,7 +184,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         Object.assign(rec, next);
       } else if (op === 'reset') {
         h.undo.push(snap(rec)); h.redo = [];
-        rec.lod_percent = [100, 25, 5]; rec.fix = { turn: 0 }; rec.materials = {};
+        rec.lod_percent = [100, 25, 5]; rec.fix = { turn: 0 }; rec.materials = {}; rec.glow = [];
       }
       rec.revision += 1;
       return clone(rec);
@@ -203,7 +203,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
           throw Object.assign(new Error('This model changed in another tab. Reload its current record.'), { status: 409, record: clone(rec) });
         }
         const h = history.get(id) || { undo: [], redo: [] };
-        h.undo.push({ lod_percent: clone(rec.lod_percent), fix: clone(rec.fix), materials: clone(rec.materials) });
+        h.undo.push({ lod_percent: clone(rec.lod_percent), fix: clone(rec.fix), materials: clone(rec.materials), glow: clone(rec.glow || []) });
         h.redo = [];
         if ('parts' in body) rec.parts = clone(body.parts);
         if ('parts_version' in body) rec.parts_version = body.parts_version;
@@ -219,6 +219,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         }
         if ('fix' in body) rec.fix = clone(body.fix);
         if ('materials' in body) rec.materials = clone(body.materials);
+        if ('glow' in body) rec.glow = clone(body.glow);
         rec.revision += 1;
         return clone(rec);
       }
@@ -1315,6 +1316,65 @@ await test('imported_multi_mesh_piece_shows_split_into_pieces', async () => {
   await click(c.host.querySelector(`[data-model="${stoolRec.id}"]`));
   await pause(40);
   assert.equal(shown(c.host.querySelector('[data-action="split-pieces"]')), false, 'Split into pieces stays hidden for single-mesh stool');
+  c.cleanup(page);
+});
+
+await test('part_glows_when_on_toggle', async () => {
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(30);
+
+  const glassRow = c.host.querySelector('[data-model-part="Glass"]');
+  const woodRow = c.host.querySelector('[data-model-part="Wood"]');
+  const glassBox = glassRow.querySelector('[data-part-glow]');
+  const woodBox = woodRow.querySelector('[data-part-glow]');
+  assert.ok(glassBox && woodBox, 'each part row has a Glows when on checkbox');
+  assert.equal(glassBox.type, 'checkbox');
+  assert.match(glassBox.closest('label').textContent, /Glows when on/);
+  assert.equal(glassBox.checked, false);
+
+  const revBefore = c.models.get(MODEL_ID).revision;
+  c.calls.length = 0;
+  await edit(glassBox, 'change', { checked: true });
+  await pause(40);
+  const firstPatch = c.calls.find(x => x.path === `models/${MODEL_ID}` && x.method === 'PATCH');
+  assert.deepEqual(firstPatch.body, { revision: revBefore, glow: ['Glass'] });
+  assert.equal(glassBox.checked, true, 'checkbox stays checked after response');
+
+  // Ticking an earlier part keeps record.parts order (Wood before Glass).
+  const revAfterGlass = c.models.get(MODEL_ID).revision;
+  c.calls.length = 0;
+  await edit(woodBox, 'change', { checked: true });
+  await pause(40);
+  const secondPatch = c.calls.find(x => x.path === `models/${MODEL_ID}` && x.method === 'PATCH');
+  assert.deepEqual(secondPatch.body, { revision: revAfterGlass, glow: ['Wood', 'Glass'] });
+  assert.equal(woodBox.checked, true);
+  assert.equal(glassBox.checked, true);
+
+  // Unticking both sends glow: [] on the last untick.
+  await edit(woodBox, 'change', { checked: false });
+  await pause(40);
+  const revBeforeEmpty = c.models.get(MODEL_ID).revision;
+  c.calls.length = 0;
+  await edit(glassBox, 'change', { checked: false });
+  await pause(40);
+  const clearPatch = c.calls.find(x => x.path === `models/${MODEL_ID}` && x.method === 'PATCH');
+  assert.deepEqual(clearPatch.body, { revision: revBeforeEmpty, glow: [] });
+  assert.equal(glassBox.checked, false);
+
+  // Built-in model also supports Glows when on.
+  await click(c.host.querySelector(`[data-model="${BUILTIN_ID}"]`));
+  await pause(40);
+  const builtinGlass = c.host.querySelector('[data-model-part="Glass"] [data-part-glow]');
+  assert.ok(builtinGlass, 'built-in part row also has Glows when on');
+  const builtinRev = c.models.get(BUILTIN_ID).revision;
+  c.calls.length = 0;
+  await edit(builtinGlass, 'change', { checked: true });
+  await pause(40);
+  const builtinPatch = c.calls.find(x => x.path === `models/${BUILTIN_ID}` && x.method === 'PATCH');
+  assert.deepEqual(builtinPatch.body, { revision: builtinRev, glow: ['Glass'] });
+  assert.equal(builtinGlass.checked, true);
   c.cleanup(page);
 });
 
