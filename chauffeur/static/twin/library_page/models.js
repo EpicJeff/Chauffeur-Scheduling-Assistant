@@ -3,12 +3,14 @@ import {
   libUrl, materialUrl, rememberImport, forgetImport, loadModel,
   applyPartMaterials, modelMaterialKit, kitMaterial, disposeObject,
 } from '../twin_library.js';
-import { uploadFiles, buildLevels, pendingLevels } from '../model_levels.js';
+import { uploadFiles, buildLevels, pendingLevels, thumbnail as modelThumbnail } from '../model_levels.js';
+import { findPieces, exportPiece, safePieceFilename } from '../model_pieces.js';
 import { DEFAULT_LOD_PERCENT, resolvePart } from '../model_parts.js';
 import { modelBudget, suggestKind } from '../objects.js';
 import { createThumbnailRenderer } from '../model_thumbnails.js';
 import { createSlotRow, slotDragTarget, sendSlotDrag } from '../editor/slot_row.js';
 import { createPreview } from './preview.js';
+import { pickPieces } from './piece_grid.js';
 import { node, button } from './properties.js';
 
 const KINDS = [
@@ -88,6 +90,7 @@ export function mountModels(root, {
   uploadFiles: uploadFilesFn = uploadFiles,
   loadModel: loadModelFn = loadModel,
   createPreview: createPreviewFn = createPreview,
+  pickPieces: pickPiecesFn = pickPieces,
 } = {}) {
   const abort = new AbortController(), { signal } = abort;
   let stopped = false, importing = false, rows = [], materialRows = [...(initialMaterials || [])];
@@ -99,7 +102,11 @@ export function mountModels(root, {
   let writeChain = Promise.resolve(), thumbQueue = Promise.resolve();
   let propsSignature = null, propSyncFns = [];
   const slotRows = [], slotSubscribers = new Set();
-  const buildState = new Map(); // id -> { token, controller }
+  const buildState = new Map(); // id -> { token, controller, source }
+  const buildQueue = [];
+  let buildRunning = false;
+  const pieceCounts = new Map(); // id -> number
+  const pieceProbes = new Map(); // id -> Promise<number>
   const originalBytes = new Map(); // id -> number
   const localThumbs = new Map(); // id -> { url, key }
   const gridImages = new Map(); // id -> img element
@@ -715,81 +722,244 @@ export function mountModels(root, {
     const existing = buildState.get(id);
     if (!existing) return;
     existing.controller.abort();
+    const qIdx = buildQueue.indexOf(existing);
+    if (qIdx !== -1) {
+      buildQueue.splice(qIdx, 1);
+      if (existing.source) { disposeObject(existing.source); existing.source = null; }
+      buildState.delete(id);
+    }
+  }
+
+  async function drainBuilds() {
+    if (buildRunning) return;
+    buildRunning = true;
+    try {
+      while (buildQueue.length && !stopped) {
+        const job = buildQueue.shift();
+        const { record, token, controller } = job;
+        const isCurrent = () => !stopped && buildState.get(record.id)?.token === token;
+        if (controller.signal.aborted || !isCurrent()) {
+          if (job.source) { disposeObject(job.source); job.source = null; }
+          continue;
+        }
+        const onAbort = () => controller.abort();
+        signal.addEventListener('abort', onAbort, { once: true });
+        let source = job.source;
+        job.source = null;
+        const lease = acquireKit();
+        try {
+          if (current?.id === record.id) progressOut.textContent = 'Preparing lighter versions…';
+          source ||= await loadModelFn(record.id, lease.kit, undefined, { editor: true, source: true });
+          if (!source || !isCurrent()) continue;
+          const result = await buildLevelsFn(record, source, {
+            signal: controller.signal,
+            progress: text => {
+              if (isCurrent() && current?.id === record.id) progressOut.textContent = text;
+            },
+            patch: async changes => {
+              const latest = latestRecord(record.id) || record;
+              const res = await api('models/' + encodeURIComponent(record.id), 'PATCH', { revision: latest.revision || 0, ...changes });
+              rememberImport(res);
+              updateRow(res);
+              if (isCurrent() && current?.id === record.id) { current = res; syncOrRenderProperties(); }
+              return res;
+            },
+            upload: (files, prog, sig, derived) => uploadFilesFn(files, prog, sig, sendEditor, derived),
+            levelReady: async (_model, level, updated) => {
+              if (!isCurrent()) return;
+              rememberImport(updated);
+              updateRow(updated);
+              if (current?.id === record.id) {
+                current = updated;
+                paintLevelBar();
+                if (level === currentLevel) await showPreview({ refit: false });
+              }
+            },
+          });
+          if (!isCurrent()) continue;
+          if (result) {
+            rememberImport(result);
+            updateRow(result);
+            if (current?.id === record.id) {
+              current = result;
+              syncOrRenderProperties();
+              await showPreview({ refit: false });
+            }
+          }
+          if (current?.id === record.id) progressOut.textContent = '';
+        } catch (error) {
+          if (!isCurrent() || error?.cancelled) continue;
+          if (error?.status === 409) {
+            const latest = latestRecord(record.id);
+            if (latest && JSON.stringify(latest.lod_percent) !== JSON.stringify(record.lod_percent)) continue;
+            await handleConflict(record.id, selectTurn, error);
+            continue;
+          }
+          if (current?.id === record.id) progressOut.textContent = error.message || 'Lighter versions could not be made.';
+          if (!error?.lodSkipped) report(error);
+        } finally {
+          signal.removeEventListener('abort', onAbort);
+          if (source) disposeObject(source);
+          lease.release();
+          if (buildState.get(record.id)?.token === token) buildState.delete(record.id);
+        }
+      }
+    } finally {
+      buildRunning = false;
+    }
   }
 
   function startBuildLevels(record, preloadedSource = null) {
-    if (stopped || !record) return;
+    if (stopped || !record) {
+      if (preloadedSource) disposeObject(preloadedSource);
+      return;
+    }
     const prev = buildState.get(record.id);
-    prev?.controller.abort();
+    if (prev) {
+      prev.controller.abort();
+      const qIdx = buildQueue.indexOf(prev);
+      if (qIdx !== -1) {
+        buildQueue.splice(qIdx, 1);
+        if (prev.source) { disposeObject(prev.source); prev.source = null; }
+      }
+    }
     const token = (prev?.token || 0) + 1;
     const controller = new AbortController();
-    const state = { token, controller };
+    const state = { record, token, controller, source: preloadedSource };
     buildState.set(record.id, state);
-    const isCurrent = () => !stopped && buildState.get(record.id)?.token === token;
+    buildQueue.push(state);
+    drainBuilds();
+  }
 
-    const onAbort = () => controller.abort();
-    signal.addEventListener('abort', onAbort, { once: true });
-
-    (async () => {
-      let source = preloadedSource;
+  function probePieceCount(record, selTurn) {
+    if (!record || record.builtin || stopped || pieceCounts.has(record.id)) return;
+    if (pieceProbes.has(record.id)) return;
+    const probe = (async () => {
       const lease = acquireKit();
+      let source = null;
       try {
-        if (current?.id === record.id) progressOut.textContent = 'Preparing lighter versions…';
-        source ||= await loadModelFn(record.id, lease.kit, undefined, { editor: true, source: true });
-        if (!source || !isCurrent()) return;
-        const result = await buildLevelsFn(record, source, {
-          signal: controller.signal,
-          progress: text => {
-            if (isCurrent() && current?.id === record.id) progressOut.textContent = text;
-          },
-          patch: async changes => {
-            const latest = latestRecord(record.id) || record;
-            const res = await api('models/' + encodeURIComponent(record.id), 'PATCH', { revision: latest.revision || 0, ...changes });
-            rememberImport(res);
-            updateRow(res);
-            if (isCurrent() && current?.id === record.id) { current = res; syncOrRenderProperties(); }
-            return res;
-          },
-          upload: (files, prog, sig, derived) => uploadFilesFn(files, prog, sig, sendEditor, derived),
-          levelReady: async (_model, level, updated) => {
-            if (!isCurrent()) return;
-            rememberImport(updated);
-            updateRow(updated);
-            if (current?.id === record.id) {
-              current = updated;
-              paintLevelBar();
-              if (level === currentLevel) await showPreview({ refit: false });
-            }
-          },
-        });
-        if (!isCurrent()) return;
-        if (result) {
-          rememberImport(result);
-          updateRow(result);
-          if (current?.id === record.id) {
-            current = result;
-            syncOrRenderProperties();
-            await showPreview({ refit: false });
-          }
-        }
-        if (current?.id === record.id) progressOut.textContent = '';
-      } catch (error) {
-        if (!isCurrent() || error?.cancelled) return;
-        if (error?.status === 409) {
-          const latest = latestRecord(record.id);
-          if (latest && JSON.stringify(latest.lod_percent) !== JSON.stringify(record.lod_percent)) return;
-          await handleConflict(record.id, selectTurn, error);
-          return;
-        }
-        if (current?.id === record.id) progressOut.textContent = error.message || 'Lighter versions could not be made.';
-        if (!error?.lodSkipped) report(error);
+        source = await loadModelFn(record.id, lease.kit, undefined, { editor: true, source: true });
+        const count = source ? findPieces(source).length : 0;
+        pieceCounts.set(record.id, count);
+        if (isSelected(record.id, selTurn)) syncOrRenderProperties();
+        return count;
+      } catch {
+        return 0;
       } finally {
-        signal.removeEventListener('abort', onAbort);
         if (source) disposeObject(source);
         lease.release();
-        if (buildState.get(record.id)?.token === token) buildState.delete(record.id);
+        pieceProbes.delete(record.id);
       }
     })();
+    pieceProbes.set(record.id, probe);
+  }
+
+  async function importSelectedPieces(picked, lease) {
+    const created = [];
+    for (let i = 0; i < picked.length; i++) {
+      if (stopped) break;
+      const { piece, name, kind } = picked[i];
+      status.textContent = `Exporting piece ${i + 1} of ${picked.length}: ${name}…`;
+      const buffer = await exportPiece(piece.node);
+      if (stopped) break;
+      const pieceFile = new File([buffer], safePieceFilename(name, i), { type: 'model/gltf-binary' });
+      let pieceEntry = null, pieceSource = null, pieceAccepted = false;
+      try {
+        pieceEntry = await uploadFilesFn([pieceFile], text => {
+          if (!stopped) status.textContent = `Piece ${i + 1} of ${picked.length}: ${text}`;
+        }, signal, sendEditor);
+        if (stopped) break;
+        rememberImport(pieceEntry);
+        pieceSource = await loadModelFn(pieceEntry.id, lease.kit, undefined, { editor: true, source: true });
+        if (stopped) break;
+        if (!pieceSource) throw new Error(`Could not load exported piece "${name}".`);
+        const budget = modelBudget(pieceSource, { resizeTextures: false });
+        const size = new THREE.Box3().setFromObject(pieceSource).getSize(new THREE.Vector3()).toArray();
+        let thumbUrl = null;
+        try {
+          const rendered = modelThumbnail(pieceSource);
+          if (typeof rendered === 'string' && rendered.startsWith('data:image/png;base64,')) thumbUrl = rendered;
+        } catch { /* Canvas-less test environments skip inline thumbnail. */ }
+        const patched = await api('editor/imports/' + encodeURIComponent(pieceEntry.id), 'PATCH', {
+          name, kind, size, triangles: Math.round(budget.triangles),
+          ...(thumbUrl ? { thumbnail: thumbUrl } : {}),
+        });
+        if (stopped) break;
+        const fullEntry = { ...pieceEntry, ...patched, builtin: false };
+        pieceCounts.set(fullEntry.id, 1);
+        rememberImport(fullEntry);
+        updateRow(fullEntry);
+        pieceAccepted = true;
+        created.push(fullEntry);
+        disposeObject(pieceSource);
+        pieceSource = null;
+      } finally {
+        if (pieceSource) disposeObject(pieceSource);
+        if (pieceEntry && !pieceAccepted) {
+          await api('editor/imports/' + encodeURIComponent(pieceEntry.id), 'DELETE').catch(() => {});
+          forgetImport(pieceEntry.id);
+        }
+      }
+    }
+    // Queue lighter-version builds after all piece uploads finish so derived LOD
+    // uploads never compete with piece uploads against the server's 2-upload cap.
+    for (const entry of created) startBuildLevels(entry, null);
+    return created;
+  }
+
+  async function splitCurrent() {
+    if (!current || current.builtin || stopped || importing) return;
+    const record = current;
+    importing = true;
+    importButton.disabled = true;
+    syncOrRenderProperties();
+    let source = null;
+    const lease = acquireKit();
+    try {
+      status.textContent = 'Reading model pieces…';
+      source = await loadModelFn(record.id, lease.kit, undefined, { editor: true, source: true });
+      if (stopped) return;
+      if (!source) throw new Error('Could not load this model.');
+      const pieces = findPieces(source);
+      pieceCounts.set(record.id, pieces.length);
+      if (pieces.length <= 1) {
+        if (!stopped) status.textContent = 'This model has only one piece.';
+        return;
+      }
+      const picked = await pickPiecesFn(root, pieces, {
+        signal,
+        title: `Split ${record.name} (${pieces.length} pieces)`,
+        allowWhole: false,
+      });
+      if (stopped) return;
+      if (!picked || picked === 'whole') {
+        status.textContent = 'Split cancelled';
+        return;
+      }
+      if (!picked.length) {
+        status.textContent = 'No pieces selected';
+        return;
+      }
+      const created = await importSelectedPieces(picked, lease);
+      if (stopped) return;
+      if (created.length) {
+        search.value = ''; sourceFilter.value = 'all'; kindFilter.value = 'all';
+        drawGrid();
+        await select(created[0].id, created[0], { skipAutoBuild: true });
+        if (stopped) return;
+        if (!created[0].thumbnail) await refreshThumbnail(current, selectTurn);
+        if (!stopped) status.textContent = `Split into ${created.length} ${created.length === 1 ? 'model' : 'models'}`;
+      }
+    } catch (error) {
+      if (!stopped) status.textContent = 'Model split failed';
+      report(error);
+    } finally {
+      if (source) disposeObject(source);
+      lease.release();
+      importing = false;
+      importButton.disabled = false;
+      syncOrRenderProperties();
+    }
   }
 
   async function importModel(files) {
@@ -805,7 +975,8 @@ export function mountModels(root, {
     }
     importing = true;
     importButton.disabled = true;
-    let entry = null, source = null, handedOff = false;
+    syncOrRenderProperties();
+    let entry = null, source = null, handedOff = false, accepted = false;
     const lease = acquireKit();
     try {
       status.textContent = 'Uploading model…';
@@ -816,6 +987,32 @@ export function mountModels(root, {
       source = await loadModelFn(entry.id, lease.kit, undefined, { editor: true, source: true });
       if (stopped) return;
       if (!source) throw new Error('Could not load this model. Check that its buffers and textures are included.');
+      const pieces = findPieces(source);
+      if (pieces.length > 1) {
+        const picked = await pickPiecesFn(root, pieces, { signal });
+        if (stopped) return;
+        if (picked === null) {
+          status.textContent = 'Model import cancelled';
+          return;
+        }
+        if (picked !== 'whole') {
+          if (!picked.length) {
+            status.textContent = 'No pieces selected';
+            return;
+          }
+          const created = await importSelectedPieces(picked, lease);
+          if (stopped) return;
+          if (created.length) {
+            search.value = ''; sourceFilter.value = 'all'; kindFilter.value = 'all';
+            drawGrid();
+            await select(created[0].id, created[0], { skipAutoBuild: true });
+            if (stopped) return;
+            if (!created[0].thumbnail) await refreshThumbnail(current, selectTurn);
+            if (!stopped) status.textContent = created.length === 1 ? 'Model imported' : `${created.length} models imported`;
+          }
+          return;
+        }
+      }
       const budget = modelBudget(source, { resizeTextures: false });
       const size = new THREE.Box3().setFromObject(source).getSize(new THREE.Vector3()).toArray();
       const suggested = suggestKind(size);
@@ -824,6 +1021,8 @@ export function mountModels(root, {
       });
       if (stopped) return;
       const fullEntry = { ...entry, ...patched, builtin: false };
+      accepted = true;
+      pieceCounts.set(fullEntry.id, pieces.length);
       rememberImport(fullEntry);
       updateRow(fullEntry);
       search.value = ''; sourceFilter.value = 'all'; kindFilter.value = 'all';
@@ -841,9 +1040,14 @@ export function mountModels(root, {
       report(error);
     } finally {
       if (source && !handedOff) disposeObject(source);
+      if (entry && !accepted) {
+        await api('editor/imports/' + encodeURIComponent(entry.id), 'DELETE').catch(() => {});
+        forgetImport(entry.id);
+      }
       lease.release();
       importing = false;
       importButton.disabled = false;
+      syncOrRenderProperties();
     }
   }
 
@@ -862,6 +1066,7 @@ export function mountModels(root, {
       if (stopped) return;
       forgetImport(record.id);
       localThumbs.delete(record.id);
+      pieceCounts.delete(record.id);
       rows = rows.filter(r => r.id !== record.id);
       if (isSelected(record.id, turn)) {
         ++previewTurn;
@@ -917,7 +1122,14 @@ export function mountModels(root, {
       button('Reset', 'reset', () => runHistoryAction('reset'), ps),
     );
     if (!record.builtin) {
-      actionsBar.append(button('Delete', 'delete', () => deleteCurrent(), ps));
+      const splitBtn = button('Split into pieces', 'split-pieces', () => splitCurrent(), ps);
+      const syncSplit = () => {
+        splitBtn.hidden = !(pieceCounts.get(current?.id) > 1);
+        splitBtn.disabled = importing;
+      };
+      syncSplit();
+      propSyncFns.push(syncSplit);
+      actionsBar.append(splitBtn, button('Delete', 'delete', () => deleteCurrent(), ps));
     }
 
     propsHost.append(node('h2', 'Properties'));
@@ -1299,6 +1511,7 @@ export function mountModels(root, {
     ensureOriginalBytes(record);
     await showPreview({ refit: true });
     if (stopped || turn !== selectTurn) return;
+    probePieceCount(record, turn);
     if (!skipAutoBuild && (!record.parts_version || (!record.builtin && pendingLevels(record).length))) {
       if (!buildState.has(record.id)) startBuildLevels(record);
     }
@@ -1355,8 +1568,12 @@ export function mountModels(root, {
       ++previewTurn;
       ++materialGen;
       previewPending = false;
-      for (const state of buildState.values()) state.controller.abort();
+      for (const state of buildState.values()) {
+        state.controller.abort();
+        if (state.source) { disposeObject(state.source); state.source = null; }
+      }
       buildState.clear();
+      buildQueue.length = 0;
       for (const row of slotRows.splice(0)) row.dispose();
       abort.abort(); gridAbort?.abort(); paletteAbort?.abort(); propAbort?.abort();
       preview.setModel(null);

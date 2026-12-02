@@ -116,6 +116,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
   for (const name of ['alert', 'confirm', 'prompt']) window[name] = () => { throw Error('browser dialog'); };
 
   const uploads = new Map();
+  const uploadedBytes = new Map();
   let uploadSeq = 0;
 
   globalThis.fetch = async (input) => {
@@ -124,6 +125,11 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
     if (m) {
       const rec = models.get(decodeURIComponent(m[1]));
       return new Response(JSON.stringify(rec || { detail: 'No such model.' }), { status: rec ? 200 : 404 });
+    }
+    const imp = url.match(/\/api\/house\/twin\/imports\/([^/]+)\//);
+    if (imp) {
+      const bytes = uploadedBytes.get(decodeURIComponent(imp[1]));
+      if (bytes) return new Response(bytes, { status: 200, headers: { 'Content-Length': String(bytes.byteLength) } });
     }
     return new Response(FOUR_PART_BYTES, { status: 200, headers: { 'Content-Length': String(FOUR_PART_BYTES.byteLength) } });
   };
@@ -247,7 +253,16 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         rec.revision += 1;
         return clone(rec);
       }
-      const created = makeModel(IMPORTED_ID, {
+      const id = IMPORTED_ID + (models.has(IMPORTED_ID) ? '-' + (++uploadSeq) : '');
+      if (up.chunks.length) {
+        const parts = await Promise.all(up.chunks.map(ch => ch.arrayBuffer()));
+        const total = parts.reduce((n, b) => n + b.byteLength, 0);
+        const merged = new Uint8Array(total);
+        let off = 0;
+        for (const b of parts) { merged.set(new Uint8Array(b), off); off += b.byteLength; }
+        uploadedBytes.set(id, merged.buffer);
+      }
+      const created = makeModel(id, {
         name: up.meta.name || 'Imported', revision: 1, lods: [], parts: [], parts_version: undefined,
         files: { 'original.glb': true },
       });
@@ -305,6 +320,15 @@ await test('import_on_models_tab', async () => {
   const right = c.host.querySelector('.library-properties');
   assert.ok(right, 'Models right panel exists');
   await fire(right, 'drop', { dataTransfer: { files: [glbFile], types: ['Files'] } });
+  // FOUR_PART_BYTES has four sibling meshes, so the piece grid opens; Keep as one model keeps the single-model path.
+  for (let i = 0; i < 40 && !c.host.querySelector('[data-action="keep-whole"]'); i++) {
+    tick();
+    await pause(10);
+  }
+  const keepWhole = c.host.querySelector('[data-action="keep-whole"]');
+  assert.ok(keepWhole, 'multi-piece GLB opens piece grid with Keep as one model');
+  assert.equal(c.host.querySelectorAll('[data-piece-row]').length, 4, 'four piece rows shown');
+  await click(keepWhole);
   for (let i = 0; i < 80 && (c.models.get(IMPORTED_ID)?.lods?.length || 0) < 2; i++) {
     tick();
     await pause(15);
@@ -1119,6 +1143,82 @@ await test('builtin_thumbnail_generated_and_refreshed_without_server_save', asyn
   } finally {
     Renderer.prototype.render = origRender;
   }
+});
+
+await test('import_multi_piece_select_and_cancel', async () => {
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(30);
+  const glbFile = new File([FOUR_PART_BYTES], 'lamp_pack.glb', { type: 'model/gltf-binary' });
+  const right = c.host.querySelector('.library-properties');
+  await fire(right, 'drop', { dataTransfer: { files: [glbFile], types: ['Files'] } });
+  for (let i = 0; i < 40 && !c.host.querySelector('[data-piece-grid]'); i++) { tick(); await pause(10); }
+  assert.equal(c.host.querySelectorAll('[data-piece-row]').length, 4);
+
+  // Keep 2 of 4 pieces with custom names and kind.
+  c.host.querySelector('[data-piece-name="0"]').value = 'Lamp Alpha';
+  c.host.querySelector('[data-piece-kind="0"]').value = 'lamp';
+  c.host.querySelector('[data-piece-name="1"]').value = 'Lamp Beta';
+  c.host.querySelector('[data-piece-kind="1"]').value = 'lamp';
+  c.host.querySelector('[data-piece-check="2"]').checked = false;
+  c.host.querySelector('[data-piece-check="3"]').checked = false;
+  await click(c.host.querySelector('[data-action="import-selected"]'));
+
+  for (let i = 0; i < 120; i++) {
+    tick();
+    const added = [...c.models.values()].filter(m => m.name === 'Lamp Alpha' || m.name === 'Lamp Beta');
+    if (added.length === 2 && added.every(m => (m.lods?.length || 0) >= 2)) break;
+    await pause(15);
+  }
+  const added = [...c.models.values()].filter(m => m.name === 'Lamp Alpha' || m.name === 'Lamp Beta');
+  assert.equal(added.length, 2, 'two kept pieces imported');
+  assert.ok(added.every(m => m.kind === 'lamp'), 'edited kind persisted');
+  assert.ok(added.every(m => (m.lods?.length || 0) === 2), 'each imported piece built its LODs');
+  assert.equal(c.models.has(IMPORTED_ID), false, 'original multi-piece upload deleted after split');
+
+  // Cancel deletes original upload and adds nothing.
+  const countBeforeCancel = c.models.size;
+  await fire(right, 'drop', { dataTransfer: { files: [glbFile], types: ['Files'] } });
+  for (let i = 0; i < 40 && !c.host.querySelector('[data-piece-grid]'); i++) { tick(); await pause(10); }
+  await click(c.host.querySelector('[data-action="cancel"]'));
+  await pause(40);
+  assert.equal(c.models.size, countBeforeCancel, 'Cancel deletes the temporary upload');
+  c.cleanup(page);
+});
+
+await test('split_existing_model_keeps_original_and_hides_on_builtin', async () => {
+  const c = createHarness({ initialSearch: '?model=' + BUILTIN_ID });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(40);
+  assert.equal(c.host.querySelector('[data-action="split-pieces"]'), null, 'built-in never renders Split into pieces');
+
+  await click(c.host.querySelector(`[data-model="${MODEL_ID}"]`));
+  for (let i = 0; i < 40 && !shown(c.host.querySelector('[data-action="split-pieces"]')); i++) {
+    tick();
+    await pause(15);
+  }
+  const splitBtn = c.host.querySelector('[data-action="split-pieces"]');
+  assert.ok(shown(splitBtn), 'Split into pieces appears on imported multi-piece model');
+
+  const splitPromise = click(splitBtn);
+  for (let i = 0; i < 40 && !c.host.querySelector('[data-piece-grid]'); i++) { tick(); await pause(10); }
+  assert.equal(c.host.querySelectorAll('[data-piece-row]').length, 4);
+  assert.equal(c.host.querySelector('[data-action="keep-whole"]'), null, 'Split omits Keep as one model');
+  c.host.querySelector('[data-piece-name="0"]').value = 'Split Part A';
+  c.host.querySelector('[data-piece-check="1"]').checked = false;
+  c.host.querySelector('[data-piece-check="2"]').checked = false;
+  c.host.querySelector('[data-piece-check="3"]').checked = false;
+  await click(c.host.querySelector('[data-action="import-selected"]'));
+  await splitPromise;
+  for (let i = 0; i < 80 && ![...c.models.values()].some(m => m.name === 'Split Part A'); i++) {
+    tick();
+    await pause(15);
+  }
+  assert.ok(c.models.has(MODEL_ID), 'original model stays after Split into pieces');
+  assert.ok([...c.models.values()].some(m => m.name === 'Split Part A'), 'split piece added beside original');
+  c.cleanup(page);
 });
 
 finish();

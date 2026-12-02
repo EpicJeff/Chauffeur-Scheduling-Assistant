@@ -4,6 +4,8 @@ import { modelBudget, suggestKind, schema } from '../objects.js';
 import { request, report } from './api.js';
 import { idle, frame } from '../model_lods.js';
 import { uploadFiles, thumbnail, generateVersions, pendingLevels } from '../model_levels.js';
+import { findPieces, exportPiece, safePieceFilename } from '../model_pieces.js';
+import { pickPieces } from '../library_page/piece_grid.js';
 export { uploadFiles, generateVersions } from '../model_levels.js';
 
 // This uses the piece card's native labels and controls. No browser dialogs.
@@ -131,6 +133,70 @@ export function mountImports({ canvas, kit, canEdit, signal, changed }) {
       entry = await uploadFiles(files, text => { status.textContent = text; }, signal); rememberImport(entry);
       model = await loadModel(entry.id, kit, undefined, { editor: true, source: true });
       if (!model) throw new Error('Could not load this model. Check that its buffers and textures are included.');
+      const pieces = findPieces(model);
+      if (pieces.length > 1) {
+        const host = document.getElementById('editor-scene')?.parentElement || document.body;
+        const picked = await pickPieces(host, pieces, { signal });
+        if (picked === null || !canEdit()) {
+          if (!signal.aborted) status.textContent = 'Import cancelled.';
+          return;
+        }
+        if (picked !== 'whole') {
+          if (!picked.length) {
+            if (!signal.aborted) status.textContent = 'No pieces selected.';
+            return;
+          }
+          const created = [];
+          for (let i = 0; i < picked.length; i++) {
+            if (signal.aborted || !canEdit()) break;
+            const { piece, name, kind } = picked[i];
+            status.textContent = `Exporting piece ${i + 1} of ${picked.length}: ${name}…`;
+            const buffer = await exportPiece(piece.node);
+            if (signal.aborted || !canEdit()) break;
+            if (buffer.byteLength > settings.limit_mb * 1024 * 1024) {
+              throw new Error(`${name} is larger than ${settings.limit_mb} MB.`);
+            }
+            const pieceFile = new File([buffer], safePieceFilename(name, i), { type: 'model/gltf-binary' });
+            let pieceEntry = null, pieceModel = null, pieceAccepted = false;
+            try {
+              pieceEntry = await uploadFiles([pieceFile], text => {
+                if (!signal.aborted) status.textContent = `Piece ${i + 1} of ${picked.length}: ${text}`;
+              }, signal);
+              rememberImport(pieceEntry);
+              pieceModel = await loadModel(pieceEntry.id, kit, undefined, { editor: true, source: true });
+              if (!pieceModel) throw new Error(`Could not load exported piece "${name}".`);
+              const pieceBudget = modelBudget(pieceModel, { resizeTextures: false });
+              const pieceSize = new THREE.Box3().setFromObject(pieceModel).getSize(new THREE.Vector3()).toArray();
+              const piecePicture = thumbnail(pieceModel);
+              const patched = await request('imports/' + pieceEntry.id, 'PATCH', {
+                name, kind, thumbnail: piecePicture, size: pieceSize, triangles: Math.round(pieceBudget.triangles),
+              });
+              rememberImport(patched);
+              pieceAccepted = true;
+              disposeObject(pieceModel);
+              pieceModel = null;
+              await changed(patched, { added: true });
+              created.push(patched);
+            } finally {
+              if (pieceModel) disposeObject(pieceModel);
+              if (pieceEntry && !pieceAccepted) {
+                cancel(pieceEntry.id);
+                await request('imports/' + pieceEntry.id, 'DELETE').catch(report);
+                forgetImport(pieceEntry.id);
+              }
+            }
+          }
+          // Queue background LOD builds after piece uploads finish so derived uploads
+          // never compete with piece uploads against the server's 2-upload cap.
+          for (const patched of created) enqueue(patched, null, () => {}, true);
+          if (created.length > 0 && !signal.aborted) {
+            status.textContent = created.length === 1
+              ? 'Model added. Drag its thumbnail onto a floor, the ground or a wall.'
+              : `${created.length} models added. Drag their thumbnails onto a floor, the ground or a wall.`;
+          }
+          return;
+        }
+      }
       const budget = modelBudget(model, { resizeTextures: false }), size = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
       const picture = thumbnail(model);
       const updates = { update: () => {} };
