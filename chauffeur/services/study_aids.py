@@ -783,8 +783,6 @@ def _update_unit(unit_id, *, foreground=False, now=None, settings=None):
     kept_this_pass = set()
     kept = {m['id']: set((m.get('meta') or {}).get('kept_cards', []))
             if m.get('chunk_hash') == m['text_hash'] else set() for m in pending[:len(sent)]}
-    rebuilding = {m['id']: set((m.get('meta') or {}).get('kept_cards', []))
-                  for m in study_store.list_materials(unit_id) if _is_rebuilding(m)}
     rebuild_hidden = set(unit.get('rebuild_hidden') or [])
     new_cards = []
     for card in clean['cards']:
@@ -800,11 +798,13 @@ def _update_unit(unit_id, *, foreground=False, now=None, settings=None):
             continue
         new_cards.append(card)
     # Resolve kept fronts before charging the cap, regardless of model output order.
-    # Personal hides still count; only rebuild retirements free space.
-    rebuilding.update({mid: ids for mid, ids in kept.items() if mid in rebuilding})
-    counted_cards = sum(c['id'] not in rebuild_hidden and (
-        c['hidden'] or c['material_id'] not in rebuilding
-        or c['id'] in rebuilding[c['material_id']]) for c in cards)
+    # Personal hides still count. Only completed rebuilds retire unkept cards;
+    # cards awaiting a later pass or chunk must continue to charge the cap.
+    completing_rebuild = {m['id']: kept[m['id']] for m, chunk in zip(pending, sent)
+                          if _is_rebuilding(m) and _chunk_at(m) + len(chunk['text']) >= len(m['text'])}
+    counted_cards = sum(not (c['hidden'] and c['id'] in rebuild_hidden) and (
+        c['hidden'] or c['material_id'] not in completing_rebuild
+        or c['id'] in completing_rebuild[c['material_id']]) for c in cards)
     for card in new_cards:
         key = (card['material_id'], _front(card['front']))
         if key in old_fronts:
@@ -839,6 +839,7 @@ def _update_unit(unit_id, *, foreground=False, now=None, settings=None):
         with storage.db_lock:
             fresh = study_store.get_material(material['id'])
             if (fresh is None or fresh['unit_id'] != unit_id
+                    or fresh['hidden'] or not fresh['readable'] or not fresh['text']
                     or fresh['text_hash'] != material['text_hash']):
                 continue
             at = _chunk_at(material) + len(chunk['text'])

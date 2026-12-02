@@ -1415,6 +1415,114 @@ def scenario_rebuild_card_cap_reclaims_only_rebuild_hides():
           'current-pass kept cards and personal hides charge cap even when new fronts arrive first')
 
 
+def scenario_rebuild_cap_counts_later_materials():
+    reset()
+    u = unit()
+    a, b = material(u, text='aaaa'), material(u, 2, text='bbbb')
+    originals = {}
+    for m in (a, b):
+        originals[m['id']] = [ss.add_card(u['id'], m['id'], f'Fact {m["position"]} number {i}?', ANSWER, TODAY)
+                              for i in range(60)]
+        ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+    with mock.patch.object(sa, 'MAX_INPUT_CHARS', 4):
+        for index, m in enumerate((a, b)):
+            raw = output(m, tuple(c['front'] for c in originals[m['id']])
+                         + tuple(f'New fact {i}?' for i in range(8)))
+            with mock.patch.object(model_pools, 'call_pool_json', return_value=raw) as pool:
+                result = sa.rebuild_unit(u['id'], now=NOW, settings={})
+            check([row['id'] for row in json.loads(pool.call_args.args[3])['materials']] == [m['id']],
+                  'each capped rebuild pass processes exactly one material')
+            check(result['cards'] == 0 and result['kept'] == 60 and result['rebuilding'] == (index == 0),
+                  'later rebuilding material still consumes its sixty spaces')
+            check(len(ss.list_cards(u['id'], include_hidden=False)) == 120,
+                  'two-material rebuild stays at the visible cap after every pass')
+
+
+def scenario_rebuild_cap_counts_later_chunks():
+    reset()
+    u = unit()
+    m = material(u, text='aaaabbbb')
+    old = [ss.add_card(u['id'], m['id'], f'Existing fact {i}?', ANSWER, TODAY) for i in range(115)]
+    ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+    with mock.patch.object(sa, 'MAX_INPUT_CHARS', 4):
+        for index, chunk_cards in enumerate((old[:55], old[55:])):
+            raw = output(m, tuple(c['front'] for c in chunk_cards)
+                         + tuple(f'New chunk {index} fact {i}?' for i in range(8)))
+            with mock.patch.object(model_pools, 'call_pool_json', return_value=raw) as pool:
+                result = sa.rebuild_unit(u['id'], now=NOW, settings={})
+            check(json.loads(pool.call_args.args[3])['materials'][0]['text'] == ('aaaa', 'bbbb')[index],
+                  'capped rebuild resumes at the next chunk')
+            check(result['cards'] == (5 if index == 0 else 0) and result['rebuilding'] == (index == 0),
+                  'unprocessed chunk cards count before the material completes')
+            check(len(ss.list_cards(u['id'], include_hidden=False)) == 120,
+                  'chunked rebuild stays at the visible cap after every pass')
+    check(all(not ss.get_card(c['id'])['hidden'] for c in old), 'both chunks preserve all existing cards')
+
+
+def scenario_rebuild_cap_counts_rebuild_after_fresh_material():
+    reset()
+    u = unit()
+    fresh, rebuilding = material(u, text='aaaa'), material(u, 2, text='bbbb')
+    old = [ss.add_card(u['id'], rebuilding['id'], f'Existing fact {i}?', ANSWER, TODAY) for i in range(115)]
+    ss.update_material(rebuilding['id'], {'digested_hash': rebuilding['text_hash']})
+    with mock.patch.object(sa, 'MAX_INPUT_CHARS', 4):
+        for index, m in enumerate((fresh, rebuilding)):
+            fronts = tuple(f'Fresh fact {i}?' for i in range(8)) if index == 0 else tuple(c['front'] for c in old)
+            with mock.patch.object(model_pools, 'call_pool_json', return_value=output(m, fronts)) as pool:
+                result = sa.rebuild_unit(u['id'], now=NOW, settings={})
+            check(json.loads(pool.call_args.args[3])['materials'][0]['id'] == m['id'],
+                  'undigested material is processed before the queued rebuild')
+            check(result['cards'] == (5 if index == 0 else 0) and result['rebuilding'] == (index == 0),
+                  'queued rebuild cards limit the preceding fresh material')
+            check(len(ss.list_cards(u['id'], include_hidden=False)) == 120,
+                  'fresh-then-rebuild stays at the visible cap after every pass')
+
+
+def scenario_rebuild_cap_counts_unhidden_retirements():
+    reset()
+    u = unit()
+    m = material(u)
+    retired = ss.add_card(u['id'], m['id'], 'Retired fact?', ANSWER, TODAY)
+    ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+    with mock.patch.object(model_pools, 'call_pool_json', return_value={}):
+        sa.rebuild_unit(u['id'], now=NOW, settings={})
+    check(ss.get_card(retired['id'])['hidden'] and retired['id'] in ss.get_unit(u['id'])['rebuild_hidden'],
+          'completed rebuild records the retired hidden card')
+    ss.set_card_hidden(retired['id'], False)
+    for i in range(118):
+        ss.add_card(u['id'], m['id'], f'Other fact {i}?', ANSWER, TODAY)
+    fresh = material(u, 2)
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=output(fresh, ('New fact?', 'Over cap?'))):
+        result = update(u)
+    check(result['cards'] == 1 and len(ss.list_cards(u['id'], include_hidden=False)) == 120,
+          'unhidden retirement consumes a space even while its id remains in rebuild_hidden')
+
+
+def scenario_rebuild_writeback_rechecks_eligibility():
+    for reason in ('hidden', 'unreadable', 'empty'):
+        reset()
+        u = unit()
+        m = material(u)
+        old = ss.add_card(u['id'], m['id'], 'Existing fact?', ANSWER, TODAY)
+        ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+        fresh_rows = []
+        def pool_call(*args, **kwargs):
+            if reason == 'hidden':
+                ss.update_material(m['id'], {'hidden': True})
+            else:
+                ss.upsert_canvas_material(u['id'], u['member_id'], '1', type='Page', title=m['title'],
+                    position=1, text='' if reason == 'empty' else m['text'], canvas_updated=None,
+                    readable=reason != 'unreadable')
+            fresh_rows.append(ss.get_material(m['id']))
+            return {}
+        with mock.patch.object(model_pools, 'call_pool_json', side_effect=pool_call):
+            result = sa.rebuild_unit(u['id'], now=NOW, settings={})
+        check(result['status'] == 'updated' and not result['rebuilding'], 'ineligible refresh ends active rebuild')
+        check(ss.get_material(m['id']) == fresh_rows[0], 'write-back leaves freshly ineligible row untouched')
+        check(ss.get_card(old['id']) == old and not ss.get_unit(u['id']).get('rebuild_hidden'),
+              'mid-call eligibility change cannot retire cards outside rebuild bookkeeping')
+
+
 def scenario_rebuild_button_contract():
     source = (Path(__file__).resolve().parents[1] / 'static' / 'pwa_study.js').read_text(encoding='utf-8')
     check('data-study-rebuild' in source and 'Rebuild cards' in source, 'unit rebuild button present')
@@ -1484,6 +1592,9 @@ const studyErrorMessage = (err, fallback) => fallback;
 
 
 SCENARIOS = [scenario_rebuild_kept_fronts_bypass_new_card_sanitizing, scenario_rebuild_ineligible_and_moved_materials,
+             scenario_rebuild_cap_counts_later_materials, scenario_rebuild_cap_counts_later_chunks,
+             scenario_rebuild_cap_counts_rebuild_after_fresh_material, scenario_rebuild_cap_counts_unhidden_retirements,
+             scenario_rebuild_writeback_rechecks_eligibility,
              scenario_start_rebuild_without_eligible_digest, scenario_rebuild_deferred_pass_and_chunk,
              scenario_rebuild_two_material_cleanup, scenario_unit_update_guard_and_fresh_meta,
              scenario_rebuild_card_cap_reclaims_only_rebuild_hides,
