@@ -12,6 +12,8 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot library-models --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-post-card --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot board --timeout 240 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-unit --timeout 170 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-test --timeout 170 --out "<dir>"
 
 All service imports live in the isolated worker. The supervisor owns its data
 directory and process tree, including a browser that fails during launch.
@@ -41,7 +43,7 @@ OPT_IN_SHOTS = (
     'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
     'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
     'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete', 'board_tray_complete_child',
-    'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look',
+    'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'study-unit', 'study-test',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
@@ -58,7 +60,8 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'partial kept tray with Find more',
                                       'complete kept tray for parent',
                                       'complete kept tray for child',
-                                      'board Find more over monthly research limit', 'pad wall edge focus', 'yard look cards')))
+                                      'board Find more over monthly research limit', 'pad wall edge focus',
+                                      'yard look cards', 'study unit', 'study practice test')))
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -304,6 +307,41 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && visible(sheet) && !sheet.hidden
       && visible(findMore)
       && (findMore.textContent || '').trim() === "Find more (over this month's research limit)";
+  }
+  if (shot === 'study-unit') {
+    const body = document.querySelector('#pwa-study-body');
+    const topLine = document.querySelector('#pwa-study-body [data-study-top-line]');
+    const progress = document.querySelector('#pwa-study-body [data-study-progress]');
+    const practice = document.querySelector('#pwa-study-body [data-study-practice-cards]');
+    const testRow = document.querySelector('#pwa-study-body [data-study-test-row]');
+    const coming = document.querySelector('#pwa-study-body [data-study-coming-up]');
+    const mats = document.querySelector('#pwa-study-body [data-study-materials]');
+    const text = body?.textContent || '';
+    ready = path.endsWith('/app')
+      && visible(body)
+      && text.includes('Clouds and rain')
+      && text.includes('Cloud kinds')
+      && text.includes('How rain forms')
+      && visible(topLine) && (topLine.textContent || '').includes('Clouds quiz')
+      && visible(progress) && (progress.textContent || '').includes('Known 5 · Learning 4 · Not started 3')
+      && visible(practice) && (practice.textContent || '').includes('Practice 12 cards')
+      && visible(testRow)
+      && (testRow.textContent || '').includes('Clouds quiz')
+      && (testRow.textContent || '').includes('Last practice: 4 of 6')
+      && visible(coming) && !coming.open && !coming.hasAttribute?.('open')
+      && visible(mats) && !mats.open && !mats.hasAttribute?.('open');
+  }
+  if (shot === 'study-test') {
+    const body = document.querySelector('#pwa-study-body');
+    const counter = document.querySelector('#pwa-study-body [data-study-counter]');
+    const reveal = document.querySelector('#pwa-study-body [data-study-reveal]');
+    const nextBtn = document.querySelector('#pwa-study-body [data-study-next]');
+    ready = path.endsWith('/app')
+      && visible(body)
+      && (body.textContent || '').includes('Clouds quiz')
+      && visible(counter) && (counter.textContent || '').includes('1 of 6')
+      && visible(reveal) && (reveal.textContent || '').includes('Right')
+      && visible(nextBtn);
   }
   return {blocked, ready: !!ready};
 }"""
@@ -750,6 +788,34 @@ def _demo_paid_key_scope():
         model_pools.api_key_for_pool = original
 
 
+@contextmanager
+def _open_browser(served, **kwargs):
+    """Launch via served.browser, falling back to installed Chrome channel if bundled Chromium is missing."""
+    inner = served.browser(**kwargs)
+    try:
+        page = inner.__enter__()
+    except Exception as exc:
+        if 'Executable' not in str(exc) and 'browser' not in str(exc).lower():
+            raise
+        from playwright.sync_api import sync_playwright
+        page_kw = dict(kwargs)
+        launch_args = page_kw.pop('launch_args', None)
+        pw = sync_playwright().start()
+        browser = None
+        try:
+            browser = pw.chromium.launch(channel='chrome', args=launch_args)
+            yield browser.new_page(viewport={'width': 1400, 'height': 1000}, **page_kw)
+        finally:
+            if browser is not None:
+                browser.close()
+            pw.stop()
+        return
+    try:
+        yield page
+    finally:
+        inner.__exit__(None, None, None)
+
+
 def _capture_pages(served, data, token, out, shots):
     from datetime import datetime, timezone
     import house_editor_model_harness as H
@@ -809,8 +875,8 @@ def _capture_pages(served, data, token, out, shots):
                 page.locator('#pin-modal-skip').click()
             _wait_surface(page, name)
 
-    with served.browser(launch_args=H.GPU_ARGS, device_scale_factor=1,
-                        reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as desktop:
+    with _open_browser(served, launch_args=H.GPU_ARGS, device_scale_factor=1,
+                       reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as desktop:
         desktop.set_viewport_size(dict(width=1600, height=900))
         if 'my-day' in shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
@@ -1226,6 +1292,55 @@ def _capture_pages(served, data, token, out, shots):
                                  f'app?shot=board_tray_complete_child#{board_hash}')
                         _assert_surface(child_page, 'board_tray_complete_child', final=True)
                         save(child_page, 'board_tray_complete_child')
+        study_shots = [name for name in ('study-unit', 'study-test') if name in shots]
+        if study_shots:
+            from tools import demo_seed
+            with _shot_stage(study_shots[0], 'study seed'):
+                seeded_study = demo_seed.seed_study(now.date())
+            with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
+                    device_scale_factor=2, is_mobile=True, has_touch=True,
+                    reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
+                page = phone.new_page()
+                prepare(page, member_id='pip', member_token=data.get('child_token') or token)
+                with _shot_stage(study_shots[0], 'study app'):
+                    goto_retry(page, served.url('app'), timeout=READY_TIMEOUT)
+                    if page.locator('#pin-modal-skip').is_visible():
+                        page.locator('#pin-modal-skip').click()
+                    page.wait_for_function(
+                        "() => typeof pwaStudyOpenUnit === 'function' && typeof membersData !== 'undefined' && membersData.length > 0",
+                        timeout=READY_TIMEOUT)
+                    if page.locator('#pin-modal-skip').is_visible():
+                        page.locator('#pin-modal-skip').click()
+                    page.evaluate(
+                        "(args) => pwaStudyOpenUnit(args.member_id, args.unit_id)",
+                        dict(member_id='pip', unit_id=seeded_study['unit_id']),
+                    )
+                    _wait_surface(page, 'study-unit')
+                    page.evaluate("""() => {
+                      window.scrollTo(0, 0);
+                      const sheet = document.querySelector('#pwa-study-overlay .pwa-sheet');
+                      if (sheet) sheet.scrollTop = 0;
+                    }""")
+                if 'study-unit' in study_shots:
+                    _assert_surface(page, 'study-unit', final=True)
+                    save(page, 'study-unit')
+                if 'study-test' in study_shots:
+                    with _shot_stage('study-test', 'practice test check'):
+                        page.locator('#pwa-study-body [data-study-test-row]').first.click(timeout=READY_TIMEOUT)
+                        page.locator('#pwa-study-body [data-study-start-test]').wait_for(state='visible', timeout=READY_TIMEOUT)
+                        page.locator('#pwa-study-body [data-study-start-test]').click(timeout=READY_TIMEOUT)
+                        choice_idx = seeded_study['first_choice_index']
+                        choice_btn = page.locator(f'#pwa-study-body [data-study-choice="{choice_idx}"]')
+                        choice_btn.wait_for(state='visible', timeout=READY_TIMEOUT)
+                        choice_btn.click(timeout=READY_TIMEOUT)
+                        _wait_surface(page, 'study-test')
+                        page.evaluate("""() => {
+                          window.scrollTo(0, 0);
+                          const sheet = document.querySelector('#pwa-study-overlay .pwa-sheet');
+                          if (sheet) sheet.scrollTop = 0;
+                        }""")
+                    _assert_surface(page, 'study-test', final=True)
+                    save(page, 'study-test')
         if 'twin-lit-models' in shots:
             from tools.demo_seed import DEMO_LAMP_ENTITY, furnish_demo_room
             browser = desktop.context.browser

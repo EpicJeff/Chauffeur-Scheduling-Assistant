@@ -55,7 +55,61 @@ INVENTED_TEXT = frozenset((
     'Pleated blouse, satin A-line skirt, opaque tights, strap heel',
     'Knit cardigan, pleated midi skirt, warm tights, block heel',
     'Pleated midi skirt', 'MIDI SKIRT',
-    'I put together two dress looks and two separates looks.'))
+    'I put together two dress looks and two separates looks.',
+    # Study aids demo seed
+    'Sky science', 'Clouds and rain', 'Clouds quiz',
+    'Cloud kinds', 'How rain forms', 'Puddle science', 'Rainbow light',
+    'Cumulus clouds are fluffy white puffs. Stratus clouds form low grey layers. Cirrus clouds are high wispy ice streaks. There are 3 main cloud kinds on our chart.',
+    'Sun warmth evaporates water into vapour. Rising vapour cools and condenses into cloud droplets. Heavy droplets fall as rain. Water freezes at 0 C and boils at 100 C.',
+    'Rain collects in puddles on flat ground. Some water soaks into soil as runoff slows. Warm sun dries a shallow puddle in 2 hours.',
+    'Sunlight bends inside falling raindrops and splits into 7 rainbow colours. You see a rainbow when the sun is behind you and rain is ahead.',
+    'Cumulus clouds look like fluffy white puffs.',
+    'Stratus clouds spread in low grey layers.',
+    'Cirrus clouds are high, wispy ice streaks.',
+    'Warm sun turns water into invisible vapour.',
+    'Cool air condenses vapour into cloud droplets.',
+    'Heavy droplets join and fall as rain.',
+    'Sunlight splits into 7 colours inside raindrops.',
+    'Look away from the sun to spot a rainbow.',
+    'Which cloud kind looks like fluffy white puffs?',
+    'Stratus', 'Cumulus', 'Cirrus',
+    'Cumulus clouds have puffy white tops on fair days.',
+    'Which clouds spread in low grey layers across the sky?',
+    'Stratus clouds hang low like a grey blanket.',
+    'What high, wispy clouds are made of tiny ice crystals?',
+    'cirrus clouds',
+    'Cirrus clouds form high up where air is freezing.',
+    'How many main cloud kinds are on our class chart?',
+    '3', 'The chart lists cumulus, stratus, and cirrus.',
+    'What turns liquid water into invisible vapour?',
+    'Evaporation', 'evaporating',
+    'Warmth from the sun lifts water as vapour.',
+    'What happens when rising vapour cools into cloud droplets?',
+    'Condensation', 'condensing',
+    'Cooling vapour condenses onto tiny specks in the air.',
+    'Why do cloud droplets finally fall as rain?',
+    'They grow too heavy', 'They turn to dust', 'Wind stops blowing',
+    'Joined droplets become too heavy to float in the cloud.',
+    'At what temperature in C does water freeze?',
+    '0 C', 'C', 'Liquid water freezes into ice at 0 C.',
+    'At what temperature in C does water boil?',
+    '100 C', 'Water boils into steam at 100 C.',
+    'Where does rain go when it soaks into soft ground?',
+    'Into soil', 'Back to clouds at once', 'Into solid rock',
+    'Soil absorbs rainwater between tiny grains.',
+    'What do we call rainwater flowing across flat ground?',
+    'Runoff', 'surface runoff',
+    'Runoff moves rain into puddles and streams.',
+    'How many hours did the warm sun take to dry the test puddle?',
+    '2 hr', 'hr', 'The shallow puddle dried in 2 hours of sun.',
+    'How many colours appear in a rainbow band?',
+    '7', 'Raindrops split sunlight into 7 rainbow colours.',
+    'Where is the sun when you spot a rainbow ahead?',
+    'Behind you', 'Straight above', 'Under the puddle',
+    'Sunlight enters raindrops from behind you.',
+    'What bends sunlight to make a rainbow?',
+    'Raindrops', 'water drops',
+    'Falling raindrops bend and split white sunlight.'))
 
 
 def visible_strings(value):
@@ -1526,6 +1580,220 @@ def seed_mixed_board():
         'tights_item_id': dress_look[1]['id'],
         'shoes_item_id': dress_look[2]['id'],
     }
+
+
+def seed_study(today=None):
+    """Seed an invented Sky science unit, cards, practice test and attempt for Pip."""
+    import hashlib
+
+    root = _require_demo_storage('demo study seed')
+    from models.schemas import KidTask
+    from services import storage, study_check, study_store
+    from tools.demo_isolation import assert_household
+
+    if not storage.get_member('pip'):
+        raise RuntimeError('demo study seed needs the demo household')
+    if today is None:
+        today = demo_morning().date()
+    elif isinstance(today, dt.datetime):
+        today = today.date()
+    elif isinstance(today, str):
+        today = dt.date.fromisoformat(today)
+
+    class_key = 'demo-sky-science'
+    class_name = 'Sky science'
+    unit_name = 'Clouds and rain'
+    test_title = 'Clouds quiz'
+
+    material_spec = [
+        (1, 'Cloud kinds',
+         'Cumulus clouds are fluffy white puffs. Stratus clouds form low grey layers. '
+         'Cirrus clouds are high wispy ice streaks. There are 3 main cloud kinds on our chart.'),
+        (2, 'How rain forms',
+         'Sun warmth evaporates water into vapour. Rising vapour cools and condenses into cloud droplets. '
+         'Heavy droplets fall as rain. Water freezes at 0 C and boils at 100 C.'),
+        (3, 'Puddle science',
+         'Rain collects in puddles on flat ground. Some water soaks into soil as runoff slows. '
+         'Warm sun dries a shallow puddle in 2 hours.'),
+        (4, 'Rainbow light',
+         'Sunlight bends inside falling raindrops and splits into 7 rainbow colours. '
+         'You see a rainbow when the sun is behind you and rain is ahead.'),
+    ]
+    section_spec = [
+        (0, 'Cloud kinds', [
+            'Cumulus clouds look like fluffy white puffs.',
+            'Stratus clouds spread in low grey layers.',
+            'Cirrus clouds are high, wispy ice streaks.',
+        ]),
+        (1, 'How rain forms', [
+            'Warm sun turns water into invisible vapour.',
+            'Cool air condenses vapour into cloud droplets.',
+            'Heavy droplets join and fall as rain.',
+        ]),
+        (3, 'Rainbow light', [
+            'Sunlight splits into 7 colours inside raindrops.',
+            'Look away from the sun to spot a rainbow.',
+        ]),
+    ]
+    card_spec = [
+        # 12 taught cards across materials 0, 1, 2 (4 choice, 4 number, 4 term)
+        (0, 'Which cloud kind looks like fluffy white puffs?', {
+            'kind': 'choice', 'choices': ['Stratus', 'Cumulus', 'Cirrus'],
+            'correct_index': 1, 'correct': 'Cumulus',
+            'why': 'Cumulus clouds have puffy white tops on fair days.'}),
+        (0, 'Which clouds spread in low grey layers across the sky?', {
+            'kind': 'choice', 'choices': ['Stratus', 'Cirrus', 'Cumulus'],
+            'correct_index': 0, 'correct': 'Stratus',
+            'why': 'Stratus clouds hang low like a grey blanket.'}),
+        (0, 'What high, wispy clouds are made of tiny ice crystals?', {
+            'kind': 'term', 'correct': 'Cirrus', 'accept': ['cirrus clouds'],
+            'why': 'Cirrus clouds form high up where air is freezing.'}),
+        (0, 'How many main cloud kinds are on our class chart?', {
+            'kind': 'number', 'value': 3, 'tolerance': 0, 'correct': '3',
+            'why': 'The chart lists cumulus, stratus, and cirrus.'}),
+        (1, 'What turns liquid water into invisible vapour?', {
+            'kind': 'term', 'correct': 'Evaporation', 'accept': ['evaporating'],
+            'why': 'Warmth from the sun lifts water as vapour.'}),
+        (1, 'What happens when rising vapour cools into cloud droplets?', {
+            'kind': 'term', 'correct': 'Condensation', 'accept': ['condensing'],
+            'why': 'Cooling vapour condenses onto tiny specks in the air.'}),
+        (1, 'Why do cloud droplets finally fall as rain?', {
+            'kind': 'choice', 'choices': ['They grow too heavy', 'They turn to dust', 'Wind stops blowing'],
+            'correct_index': 0, 'correct': 'They grow too heavy',
+            'why': 'Joined droplets become too heavy to float in the cloud.'}),
+        (1, 'At what temperature in C does water freeze?', {
+            'kind': 'number', 'value': 0, 'tolerance': 0, 'unit': 'C', 'correct': '0 C',
+            'why': 'Liquid water freezes into ice at 0 C.'}),
+        (2, 'At what temperature in C does water boil?', {
+            'kind': 'number', 'value': 100, 'tolerance': 0, 'unit': 'C', 'correct': '100 C',
+            'why': 'Water boils into steam at 100 C.'}),
+        (2, 'Where does rain go when it soaks into soft ground?', {
+            'kind': 'choice', 'choices': ['Into soil', 'Back to clouds at once', 'Into solid rock'],
+            'correct_index': 0, 'correct': 'Into soil',
+            'why': 'Soil absorbs rainwater between tiny grains.'}),
+        (2, 'What do we call rainwater flowing across flat ground?', {
+            'kind': 'term', 'correct': 'Runoff', 'accept': ['surface runoff'],
+            'why': 'Runoff moves rain into puddles and streams.'}),
+        (2, 'How many hours did the warm sun take to dry the test puddle?', {
+            'kind': 'number', 'value': 2, 'tolerance': 0, 'unit': 'hr', 'correct': '2 hr',
+            'why': 'The shallow puddle dried in 2 hours of sun.'}),
+        # 3 past-the-line cards on material 3 (Rainbow light)
+        (3, 'How many colours appear in a rainbow band?', {
+            'kind': 'number', 'value': 7, 'tolerance': 0, 'correct': '7',
+            'why': 'Raindrops split sunlight into 7 rainbow colours.'}),
+        (3, 'Where is the sun when you spot a rainbow ahead?', {
+            'kind': 'choice', 'choices': ['Behind you', 'Straight above', 'Under the puddle'],
+            'correct_index': 0, 'correct': 'Behind you',
+            'why': 'Sunlight enters raindrops from behind you.'}),
+        (3, 'What bends sunlight to make a rainbow?', {
+            'kind': 'term', 'correct': 'Raindrops', 'accept': ['water drops'],
+            'why': 'Falling raindrops bend and split white sunlight.'}),
+    ]
+    test_indices = (0, 3, 4, 5, 6, 11)
+
+    words = {class_name, unit_name, test_title}
+    for _pos, title, text in material_spec:
+        words.update((title, text))
+    for _idx, heading, bullets in section_spec:
+        words.add(heading)
+        words.update(bullets)
+    for _idx, front, ans in card_spec:
+        words.add(front)
+        words.add(ans['correct'])
+        if ans.get('why'):
+            words.add(ans['why'])
+        words.update(ans.get('choices') or [])
+        words.update(ans.get('accept') or [])
+        if ans.get('unit'):
+            words.add(ans['unit'])
+    if not words <= INVENTED_TEXT:
+        raise RuntimeError(f'demo study text outside invented vocabulary: {sorted(words - INVENTED_TEXT)}')
+
+    cls = storage.ensure_school_class('pip', class_key, class_name)
+    storage.update_school_class(cls['id'], {'name': class_name})
+
+    unit = study_store.create_unit('pip', class_key, unit_name, today=today)
+    materials = []
+    for pos, title, text in material_spec:
+        mat = study_store.add_scan_material(unit['id'], 'pip', title, text, today=today, position=pos)
+        updates = {'digested_hash': mat['text_hash']}
+        # Scan materials act as an automatic taught signal unless marked gone; keep position 4 past hand_line=3.
+        if pos > 3:
+            updates['meta'] = {'gone': True}
+        mat = study_store.update_material(mat['id'], updates)
+        materials.append(mat)
+    study_store.update_unit(unit['id'], {'hand_line': 3, 'auto_line': 3})
+
+    for mat_idx, heading, bullets in section_spec:
+        study_store.add_section(unit['id'], heading, bullets, [materials[mat_idx]['id']], today=today)
+
+    cards = []
+    for mat_idx, front, ans in card_spec:
+        card = study_store.add_card(unit['id'], materials[mat_idx]['id'], front, ans, today=today)
+        if card is None:
+            raise RuntimeError(f'demo study card rejected: {front}')
+        cards.append(card)
+
+    # Known 5 (boxes 3..4, due later), Learning 4 (boxes 1..2, due today), Not started 3 (no review).
+    for idx, box in enumerate((4, 3, 4, 3, 3)):
+        study_store.put_review('pip', cards[idx]['id'], box=box,
+                               due_on=today + timedelta(days=4), last_status='right',
+                               today=today - timedelta(days=3))
+    for offset, (box, status) in enumerate(((2, 'right'), (1, 'wrong'), (2, 'right'), (1, 'wrong'))):
+        study_store.put_review('pip', cards[5 + offset]['id'], box=box,
+                               due_on=today, last_status=status,
+                               today=today - timedelta(days=1))
+
+    task = KidTask(
+        id='demo-clouds-quiz',
+        member_id='pip',
+        source='manual',
+        title=test_title,
+        due_date=(today + timedelta(days=3)).isoformat(),
+        kind='test',
+        kind_locked=True,
+        course_key=class_key,
+        course_label=class_name,
+    ).model_dump()
+    storage.add_kid_task(task)
+    study_store.set_test_units(task['id'], [unit['id']], by_hand=True)
+
+    questions = []
+    for q_num, card_idx in enumerate(test_indices, 1):
+        mat_idx, prompt, raw_ans = card_spec[card_idx]
+        answer = study_check.sanitize_answer(raw_ans)
+        if answer is None:
+            raise RuntimeError(f'demo study question rejected: {prompt}')
+        questions.append({
+            'id': f'q{q_num}',
+            'prompt': prompt,
+            'answer': answer,
+            'material_id': materials[mat_idx]['id'],
+        })
+    taught_hashes = sorted(m['text_hash'] for m in materials[:3])
+    material_hash = hashlib.sha256(''.join(taught_hashes).encode('utf-8')).hexdigest()
+    test = study_store.save_test(task['id'], [unit['id']], questions, material_hash,
+                                 today=today - timedelta(days=2))
+    attempt_at = dt.datetime.combine(today - timedelta(days=2), dt.time(16, 15))
+    attempt = study_store.add_attempt('pip', test['id'], right=4, total=6,
+                                      missed=['q4', 'q6'], pending=[], now=attempt_at)
+
+    # Confirm the seeded vocabulary matches INVENTED_TEXT via the shared collector as well.
+    seeded_payload = dict(cls=cls, unit=unit, materials=materials, cards=cards, task=task, test=test)
+    if not visible_strings(seeded_payload) <= INVENTED_TEXT:
+        raise RuntimeError('demo study seed text is outside the invented vocabulary')
+    assert_household(storage, root)
+    return {
+        'member_id': 'pip',
+        'class_key': class_key,
+        'class_id': cls['id'],
+        'unit_id': unit['id'],
+        'task_id': task['id'],
+        'test_id': test['id'],
+        'attempt_id': attempt['id'],
+        'first_choice_index': questions[0]['answer']['correct_index'],
+    }
+
 
 
 
