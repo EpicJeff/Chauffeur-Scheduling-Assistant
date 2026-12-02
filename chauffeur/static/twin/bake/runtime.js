@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { base, copyMaterialParams, currentMaterial, applyMaterialParams } from '../twin_library.js';
+import { objectLightAt, resolveObjectLightPosition } from '../objects.js';
 import { contains, FT } from '../twin_generator.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
 import { loadAtlas, lightmapUniforms, applyChartIndices, chartLightmapUniforms, patchLightmaps, setLightTintColor, tintSum, pickTranscode,
@@ -78,17 +79,17 @@ export function objectLightsOf(root, layout) {
     for (const material of mesh.material ? [].concat(mesh.material) : []) {
       const object = material.userData?.objectLight;
       if (!object) continue;
-      if (!rows.has(object.id)) rows.set(object.id, { object, box: new THREE.Box3(), fire: null });
+      if (!rows.has(object.id)) rows.set(object.id, { object, box: new THREE.Box3(), position: null });
       const row = rows.get(object.id); row.box.expandByObject(mesh);
-      if (object.fireLightAt) row.fire = mesh.parent.localToWorld(new THREE.Vector3(...object.fireLightAt));
+      row.position ||= objectLightAt(mesh, object);
     }
   });
   const lights = [], replaced = new Set();
-  for (const { object, box, fire } of rows.values()) {
+  for (const { object, box, position } of rows.values()) {
     const owner = object.entity && markers.find(m => m.entity_id === object.entity);
     if (owner && !object.fire) continue;
     if (owner) replaced.add(owner.device_id);
-    const p = fire || box.getCenter(new THREE.Vector3()); if (!fire) p.y = box.max.y + .05;
+    const p = resolveObjectLightPosition(position, box);
     lights.push({ device: 'object:' + object.id, building: null, level: null, room: null,
       at: [p.x / FT, -p.z / FT, p.y / FT], absolute: true, range: 18 });
   }

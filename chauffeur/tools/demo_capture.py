@@ -14,6 +14,8 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot board --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-unit --timeout 170 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-test --timeout 170 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot library-model-pieces --timeout 240 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-lamp-models --timeout 240 --out "<dir>"
 
 All service imports live in the isolated worker. The supervisor owns its data
 directory and process tree, including a browser that fails during launch.
@@ -44,6 +46,7 @@ OPT_IN_SHOTS = (
     'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
     'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete', 'board_tray_complete_child',
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'study-unit', 'study-test',
+    'library-model-pieces', 'twin-lamp-models',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
@@ -61,7 +64,8 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'complete kept tray for parent',
                                       'complete kept tray for child',
                                       'board Find more over monthly research limit', 'pad wall edge focus',
-                                      'yard look cards', 'lawn species and blade counter', 'study unit', 'study practice test')))
+                                      'yard look cards', 'lawn species and blade counter', 'study unit', 'study practice test',
+                                      'library model pieces', 'lamp models')))
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -78,6 +82,9 @@ EAVE_STREAMS_TIME_S = 1057.0
 # Angled cutaway into Demo cottage Living (L1) showing sofa, coffee table,
 # armchair, glowing floor lamp, lit pool and baked shadows at night.
 LIT_MODELS_CAMERA = dict(position=[6.9, 4.7, 0.5], target=[3.85, 0.50, -4.35])
+# Closer cutaway into Demo cottage Living (L1) framing the modelled wall sconce
+# on the north wall and the anchored two-shade lamp object together at night.
+LAMP_MODELS_CAMERA = dict(position=[6.2, 3.6, -0.4], target=[3.3, 1.05, -5.6])
 # Low garden-side three-quarter framing of Demo cottage's existing Garden awning
 # so its arched braces, closed ends and flat underside ceiling are all readable.
 AWNING_GARDEN_CAMERA = dict(position=[0.2, 1.32, -12.8], target=[4.9, 2.05, -7.2])
@@ -135,6 +142,15 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && (view.bake?.fresh?.() || []).includes('light.demo_floor_lamp')
       && (view.bake?.models?.stats?.()?.bricks || 0) >= 3
       && view.state?.time === 'night' && view.levels?.snapshot?.()?.level === 'floor';
+  }
+  if (shot === 'twin-lamp-models') {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) {
+      const fresh = view.bake?.fresh?.() || [];
+      ready = ready && fresh.includes('light.demo_floor_lamp')
+        && fresh.includes('object:synth-house:demo-twin-lamp')
+        && view.state?.time === 'night' && view.levels?.snapshot?.()?.level === 'floor';
+    }
   }
   if (shot === 'twin-editor' || shot === 'twin-awning-editor' || shot === 'twin-awning-box-editor' || shot === 'twin-posts') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -225,6 +241,20 @@ SURFACE_STATE = r"""({shot, final = false}) => {
           const button = document.querySelector(`[data-model-level="${level}"]`);
           return visible(button) && !button.disabled;
         });
+    }
+  }
+  if (shot === 'library-model-pieces') {
+    ready = path.endsWith('/house/library')
+      && seen('[data-library-tab="models"][aria-selected="true"]')
+      && seen('canvas[aria-label="Orbit model preview with 6 ft scale figure"]');
+    if (final) {
+      const grid = document.querySelector('[data-piece-grid]');
+      const rows = [...document.querySelectorAll('[data-piece-grid] [data-piece-row]')].filter(visible);
+      const thumbs = [...document.querySelectorAll('[data-piece-grid] .piece-grid-thumb')].filter(visible);
+      const count = document.querySelector('[data-piece-grid] [data-piece-grid-count]');
+      ready = ready && visible(grid) && rows.length >= 4
+        && thumbs.length >= 4 && thumbs.every(img => img.complete && img.naturalWidth > 0)
+        && visible(count) && (count.textContent || '').includes('4 of 4 selected');
     }
   }
   if (shot === 'board') {
@@ -404,7 +434,7 @@ def _assert_surface(page, name, final=False):
 
 
 def _wait_surface(page, name):
-    timeout = MODEL_READY_TIMEOUT if name == 'library-models' else TWIN_READY_TIMEOUT if name.startswith('twin-') else READY_TIMEOUT
+    timeout = MODEL_READY_TIMEOUT if name in ('library-models', 'library-model-pieces') else TWIN_READY_TIMEOUT if name.startswith('twin-') else READY_TIMEOUT
     with _shot_stage(name, SURFACE_LABELS[name], timeout=timeout):
         page.wait_for_function(
             '(spec) => { const s = (' + SURFACE_STATE + ')(spec); return s.blocked || s.ready; }',
@@ -515,7 +545,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -1223,6 +1253,28 @@ def _capture_pages(served, data, token, out, shots):
                 # The Library preview has its own RAF loop, not window.__twin.
                 # Non-twin settle waits for fonts, spinners and two rendered frames.
                 save(page, 'library-models', False)
+        if 'library-model-pieces' in shots:
+            from tools.demo_seed import seed_library_collection
+            with _shot_stage('library-model-pieces', 'collection seed'):
+                asset_id = seed_library_collection()
+            with desktop.context.browser.new_context(viewport=dict(width=1600, height=900),
+                    device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
+                    service_workers='block') as pieces_context:
+                page = pieces_context.new_page()
+                prepare(page)
+                navigate(page, 'library-model-pieces', 'house/library?model=' + asset_id)
+                with _shot_stage('library-model-pieces', 'split piece grid', timeout=MODEL_READY_TIMEOUT):
+                    split_btn = page.locator('[data-action="split-pieces"]')
+                    split_btn.wait_for(state='visible', timeout=MODEL_READY_TIMEOUT)
+                    page.wait_for_function(
+                        "() => { const b = document.querySelector('[data-action=\"split-pieces\"]'); return !!b && !b.hidden && !b.disabled; }",
+                        timeout=MODEL_READY_TIMEOUT)
+                    split_btn.click(timeout=READY_TIMEOUT)
+                    page.wait_for_function(
+                        '(spec) => { const s = (' + SURFACE_STATE + ')(spec); return s.blocked || s.ready; }',
+                        arg=dict(shot='library-model-pieces', final=True), timeout=MODEL_READY_TIMEOUT)
+                    _assert_surface(page, 'library-model-pieces', final=True)
+                save(page, 'library-model-pieces', False)
         board_shots = [name for name in ('board', 'board_search_only', 'board_photo_viewer') if name in shots]
         if board_shots:
             from tools.demo_seed import seed_board
@@ -1439,6 +1491,74 @@ def _capture_pages(served, data, token, out, shots):
                         _ready_evaluate(viewer, 'window.__twin.bake.models.warm()', timeout=60000)
                         viewer.evaluate('() => window.__twin.render()')
                     save(viewer, 'twin-lit-models', True)
+            finally:
+                if fake and prev_moonbeam is not None and 'light.demo_moonbeam' in fake.states:
+                    fake.states['light.demo_moonbeam']['state'] = prev_moonbeam
+        if 'twin-lamp-models' in shots:
+            from tools.demo_seed import DEMO_LAMP_ENTITY, seed_lamp_models
+            browser = desktop.context.browser
+            fake = data.get('_fake')
+            prev_moonbeam = fake.states.get('light.demo_moonbeam', {}).get('state') if fake else None
+            if fake and 'light.demo_moonbeam' in fake.states:
+                fake.states['light.demo_moonbeam']['state'] = 'off'
+            expected_lights = [DEMO_LAMP_ENTITY, 'object:synth-house:demo-twin-lamp']
+            try:
+                with _shot_stage('twin-lamp-models', 'lamp models seed'):
+                    seed_lamp_models()
+                with browser.new_context(viewport=dict(width=1600, height=900),
+                        device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
+                        service_workers='block') as bake_context:
+                    editor = bake_context.new_page()
+                    prepare(editor)
+                    editor_timeout = max(READY_TIMEOUT, 30000)
+                    with _shot_stage('twin-lamp-models', 'editor for lighting bake', timeout=editor_timeout):
+                        H.open_editor(editor, served, timeout=editor_timeout)
+                        editor.wait_for_function(
+                            "() => !!(window.__twin?.bake && /^Lighting /.test(document.querySelector('#twin-bake-controls output')?.textContent || ''))",
+                            timeout=editor_timeout)
+                    with _shot_stage('twin-lamp-models', 'lighting bake', timeout=BAKE_TIMEOUT):
+                        editor.get_by_role('button', name='Bake lighting', exact=True).click(timeout=READY_TIMEOUT)
+                        editor.wait_for_function(
+                            """(ids) => {
+                              const b = window.__twin?.bake;
+                              if (!b) return false;
+                              const st = b.state();
+                              const fresh = b.fresh() || [];
+                              return !!st?.key && !st.baking && ids.every(id => fresh.includes(id));
+                            }""",
+                            arg=expected_lights, timeout=BAKE_TIMEOUT)
+                with browser.new_context(viewport=dict(width=1600, height=900),
+                        device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
+                        service_workers='block') as viewer_context:
+                    viewer = viewer_context.new_page()
+                    prepare(viewer, 'family')
+                    navigate(viewer, 'twin-lamp-models', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+                    with _shot_stage('twin-lamp-models', 'night floor cutaway and lamp models', timeout=BAKE_TIMEOUT):
+                        viewer.evaluate("""(pose) => {
+                          const v = window.__twin;
+                          v.levels.go({ building: 'synth-house', floor: 'L1' }, { immediate: true });
+                          v.setTime('night');
+                          v.setNightBrightness(0, { persist: false });
+                          v.controls.minPolarAngle = 0;
+                          v.controls.maxPolarAngle = Math.PI * 0.5;
+                          v.controls.minDistance = 0.2;
+                          v.controls.maxDistance = 1e6;
+                          v.setCameraState(pose);
+                          v.render();
+                        }""", LAMP_MODELS_CAMERA)
+                        viewer.wait_for_function(
+                            """(ids) => {
+                              const b = window.__twin?.bake;
+                              if (!b) return false;
+                              const fresh = b.fresh() || [];
+                              return ids.every(id => fresh.includes(id))
+                                && (b.models?.stats?.()?.bricks || 0) >= 3;
+                            }""",
+                            arg=expected_lights, timeout=BAKE_TIMEOUT)
+                    with _shot_stage('twin-lamp-models', 'model light warmup', timeout=60000):
+                        _ready_evaluate(viewer, 'window.__twin.bake.models.warm()', timeout=60000)
+                        viewer.evaluate('() => window.__twin.render()')
+                    save(viewer, 'twin-lamp-models', True)
             finally:
                 if fake and prev_moonbeam is not None and 'light.demo_moonbeam' in fake.states:
                     fake.states['light.demo_moonbeam']['state'] = prev_moonbeam

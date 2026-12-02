@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { twinGlass, twinText } from './palette.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
+import { anchorsOf, copyPoint } from './model_anchors.js';
 
 const FT = .3048;
 export const siteShapeLabels = { beds: 'Planting bed', hardscape: 'Path / hardscape', edges: 'Edge planting', pool: 'Pool', fire_pit: 'Fire pit', fence: 'Fence', yard_rooms: 'Yard room' };
@@ -202,13 +203,72 @@ export function fitOpening(model, width, height, thickness) {
   return wrapper;
 }
 
+// Copy-frame centroid of a model record's light anchors, or null when none exist.
+export function objectLightCentroid(model, record = model?.userData?.modelRecord) {
+  const lights = anchorsOf(record, 'light');
+  if (!lights.length) return null;
+  const size = record?.size || model?.userData?.modelSize || model?.levels?.[0]?.object?.userData?.modelSize;
+  const frame = size && size !== record.size ? { ...record, size } : record;
+  const sum = new THREE.Vector3();
+  for (const a of lights) {
+    const point = model?.userData?.heavyStandIn ? new THREE.Vector3(...a.at) : copyPoint(frame, a.at);
+    sum.add(new THREE.Vector3(point.x, point.y, point.z));
+  }
+  return sum.multiplyScalar(1 / lights.length).toArray();
+}
+
+export function objectLightFrame(mesh, object) {
+  for (let p = mesh; p; p = p.parent) {
+    if (p.userData?.objectLightRoot === object?.id) return p;
+  }
+  return mesh;
+}
+
+// Shared by bake/runtime.js and live/modes.js so baked and live object lights agree.
+export function objectLightAt(mesh, object) {
+  if (object?.fireLightAt) return mesh.parent.localToWorld(new THREE.Vector3(...object.fireLightAt));
+  if (object?.lightAt) return objectLightFrame(mesh, object).localToWorld(new THREE.Vector3(...object.lightAt));
+  return null;
+}
+
+export function resolveObjectLightPosition(position, box) {
+  if (position) return position.clone();
+  const fallback = box.getCenter(new THREE.Vector3());
+  fallback.y = box.max.y + .05;
+  return fallback;
+}
+
+// Refresh cached lamp materials with the current placement's local light point.
+export function syncObjectLight(model, matrix = null) {
+  const base = model?.userData?.objectLightAt;
+  const next = base ? (matrix ? new THREE.Vector3(...base).applyMatrix4(matrix).toArray() : [...base]) : null;
+  const seen = new Set();
+  model?.traverse(o => {
+    for (const material of o.material ? [].concat(o.material) : []) {
+      const tag = material?.userData?.objectLight;
+      if (!tag || seen.has(material)) continue;
+      seen.add(material);
+      if (next) tag.lightAt = [...next];
+      else delete tag.lightAt;
+    }
+  });
+}
+
 // Shared by the editor, viewer, yard and opening builders. Clone material
 // instances before multiplying colour: changing one chair never tints another.
-export function applyObject(model, piece, { units = 1 / FT, id = piece.id, rotate = true } = {}) {
+export function applyObject(model, piece, { units = 1 / FT, id = piece.id, rotate = true, record = model.userData?.modelRecord } = {}) {
   const axes = piece.scale_axes || [1, 1, 1], scale = piece.scale ?? 1;
   model.scale.multiply(new THREE.Vector3(axes[0] * scale * units * (piece.mirror_x ? -1 : 1),
     axes[1] * scale * units, axes[2] * scale * units * (piece.mirror_y ? -1 : 1)));
   if (rotate) model.rotation.set(THREE.MathUtils.degToRad(piece.pitch || 0), THREE.MathUtils.degToRad(piece.rotation || 0), THREE.MathUtils.degToRad(piece.roll || 0), 'YXZ');
+  const lightAt = piece.object_kind === 'lamp' ? objectLightCentroid(model, record) : null;
+  if (lightAt) {
+    model.userData.objectLightRoot = id;
+    model.userData.objectLightAt = lightAt;
+  } else if (piece.object_kind === 'lamp') {
+    delete model.userData.objectLightRoot;
+    delete model.userData.objectLightAt;
+  }
   const copies = new Map();
   model.traverse(o => {
     if (!o.isMesh) return;
@@ -222,7 +282,8 @@ export function applyObject(model, piece, { units = 1 / FT, id = piece.id, rotat
         if (piece.object_kind === 'lamp' && material.emissive) {
           material.emissive.set(piece.emissive_color || '#ffd89a');
           material.emissiveIntensity = piece.light_entity ? 0 : piece.emissive ? 1 : 0;
-          material.userData.objectLight = { id, entity: piece.light_entity, on: !!piece.emissive, color: piece.emissive_color || '#ffd89a' };
+          material.userData.objectLight = { id, entity: piece.light_entity, on: !!piece.emissive, color: piece.emissive_color || '#ffd89a',
+            ...(lightAt ? { lightAt: [...lightAt] } : {}) };
         }
         copies.set(source, material);
       }

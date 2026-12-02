@@ -1,6 +1,7 @@
 import { roomFloor } from '../twin_floors.js';
 import * as THREE from 'three';
 import { FT, polygon, contains, stairHoles } from '../twin_generator.js';
+import { objectLightAt, resolveObjectLightPosition } from '../objects.js';
 export { lightRange, LAMP_HEIGHT } from '../twin_light_math.js';
 import { buildingGround, groundAt } from '../twin_ground.js';
 import { lightColor, createRealLights, paletteLineEntities } from './real_lights.js';
@@ -159,18 +160,17 @@ export function mountModes(view, live) {
       }
       const object = material.userData?.objectLight;
       if (!object) continue;
-      if (!objectLamps.has(object.id)) objectLamps.set(object.id, { object, materials: new Set(), box: new THREE.Box3(), firePosition: null });
+      if (!objectLamps.has(object.id)) objectLamps.set(object.id, { object, materials: new Set(), box: new THREE.Box3(), position: null });
       const row = objectLamps.get(object.id); row.materials.add(material); row.box.expandByObject(mesh);
-      if (object.fireLightAt) row.firePosition = mesh.parent.localToWorld(new THREE.Vector3(...object.fireLightAt));
+      row.position ||= objectLightAt(mesh, object);
     }
   });
   for (const lamp of lamps) if (lamp.emitter?.model_fixture_id)
     lamp.objectMaterials = [...(fixtureMaterials.get(lamp.emitter.model_fixture_id) || [])];
-  for (const { object, materials, box, firePosition } of objectLamps.values()) {
+  for (const { object, materials, box, position: lightPosition } of objectLamps.values()) {
     const derived = object.fire && lamps.find(lamp => lamp.emitter?.fire_pit && lamp.emitter.device_id === 'object:' + object.id);
     if (derived) {derived.objectMaterials = [...materials];continue;}
-    const position = firePosition || box.getCenter(new THREE.Vector3());
-    if (!firePosition) position.y = box.max.y + .05;
+    const position = resolveObjectLightPosition(lightPosition, box);
     const at = [position.x / FT, -position.z / FT, position.y / FT];
     // A fire only takes over a legacy marker lamp; authored fixtures keep theirs.
     const existing = object.entity && lamps.find(lamp => lamp.marker.entity_id === object.entity &&

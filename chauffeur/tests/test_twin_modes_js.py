@@ -4,6 +4,10 @@ from twin_live_node_rig import run
 
 DRIVER = r"""
 const {MODE_STORAGE_KEY}=await import(file('static/twin/live/mode_state.js'));
+const {applyObject}=await import(file('static/twin/objects.js'));
+const {copyPoint}=await import(file('static/twin/model_anchors.js'));
+const {objectLightsOf}=await import(file('static/twin/bake/runtime.js'));
+const {mergeStatic}=await import(file('static/twin/twin_generator.js'));
 const ids=['lights','climate','energy','security'];
 const checks=[],check=(name,fn)=>checks.push([name,fn]);
 const button=id=>document.querySelector(`[data-mode="${id}"]`);
@@ -34,6 +38,85 @@ check('model_glow_follows_entity_without_bulb_spheres',async()=>{
    assert.ok(Math.abs(material.emissiveIntensity-(on?brightness/255*3:0))<1e-8);
   }
   t.live.stop();assert.equal(material.emissiveIntensity,0,'stopping leaves the model dark');
+ }finally{t.cleanup();}
+});
+check('lamp_object_light_anchors_match_bake_and_fallback_unchanged',async()=>{
+ const t=await rig({devices:[]});
+ try{
+  t.live.stop();
+  const FT=.3048;
+  const nearV=(a,b,eps=1e-6)=>b.forEach((v,i)=>assert.ok(Math.abs(a[i]-v)<=eps,`${a} != ${b}`));
+  const record={
+   fix:{height_m:2,turn:90}, size:[1,1,1],
+   anchors:[
+    {id:'mount',kind:'mount',at:[0,0,0],dir:[0,-1,0]},
+    {id:'bulb1',kind:'light',at:[.2,.3,.1],dir:[0,-1,0]},
+    {id:'bulb2',kind:'light',at:[-.4,.7,.3],dir:[0,-1,0]},
+   ],
+  };
+  const makeModel=(rec)=>{
+   const group=new THREE.Group(), inner=new THREE.Group();
+   inner.position.set(-1.5,-.4,.8);
+   const mesh=new THREE.Mesh(new THREE.BoxGeometry(.4,1.2,.4),new THREE.MeshStandardMaterial({color:'#cccccc'}));
+   mesh.position.set(1.5,1.0,-.8);
+   inner.add(mesh); group.add(inner);
+   if(rec) group.userData.modelRecord=rec;
+   return group;
+  };
+  const piece={id:'lamp-a',object_kind:'lamp',emissive:true,emissive_color:'#ffd89a',
+   scale:1.4,scale_axes:[1.1,.85,.9],mirror_x:true,mirror_y:false,rotation:37,pitch:8,roll:-6};
+  const buildingRoot=new THREE.Group();
+  buildingRoot.scale.setScalar(FT);
+  buildingRoot.position.set(3*FT,1.5*FT,-4*FT);
+  buildingRoot.rotation.y=Math.PI/6;
+  const anchored=makeModel(record);
+  applyObject(anchored,piece,{id:'b:lamp-a'});
+  anchored.position.set(5,2,-6);
+  buildingRoot.add(anchored);
+  const plain=makeModel({anchors:[]});
+  applyObject(plain,{id:'lamp-b',object_kind:'lamp',emissive:true,emissive_color:'#ffffff',rotation:25},{id:'b:lamp-b'});
+  plain.position.set(12,0,-3);
+  buildingRoot.add(plain);
+  // Also place a merged yard lamp copy to verify mergeStatic preserves anchor light position.
+  const yardGroup=new THREE.Group();
+  yardGroup.scale.setScalar(FT);
+  const yardLamp=makeModel(record);
+  applyObject(yardLamp,piece,{id:'site:lamp-y'});
+  yardLamp.position.set(-4,1,-8);
+  yardGroup.add(yardLamp);
+  t.view.scene.add(buildingRoot);
+  t.view.scene.add(yardGroup);
+  t.view.scene.updateMatrixWorld(true);
+  const c1=copyPoint(record,record.anchors[1].at), c2=copyPoint(record,record.anchors[2].at);
+  const centroid=c1.clone().add(c2).multiplyScalar(.5);
+  const expectedWorld=anchored.localToWorld(centroid.clone());
+  const expectedLot=[expectedWorld.x/FT,-expectedWorld.z/FT,expectedWorld.y/FT];
+  const expectedYardWorld=yardLamp.localToWorld(centroid.clone());
+  const expectedYardLot=[expectedYardWorld.x/FT,-expectedYardWorld.z/FT,expectedYardWorld.y/FT];
+  const plainBox=new THREE.Box3().setFromObject(plain);
+  const plainCenter=plainBox.getCenter(new THREE.Vector3());
+  plainCenter.y=plainBox.max.y+.05;
+  const expectedPlainLot=[plainCenter.x/FT,-plainCenter.z/FT,plainCenter.y/FT];
+  mergeStatic(yardGroup);
+  t.view.scene.updateMatrixWorld(true);
+  t.live=await liveModule.mountLive(t.view,{api:t.api});
+  const baked=objectLightsOf(t.view.scene,t.live.layout()).lights;
+  const liveLights=t.live.lights();
+  const find=(list,id)=>list.find(l=>l.device===id);
+  const bakedA=find(baked,'object:b:lamp-a'), liveA=find(liveLights,'object:b:lamp-a');
+  assert.ok(bakedA&&liveA,'anchored lamp exists in both bake and live');
+  assert.equal(baked.filter(l=>l.device==='object:b:lamp-a').length,1,'one light per lamp object');
+  assert.equal(bakedA.range,18); assert.equal(bakedA.absolute,true);
+  nearV(bakedA.at,expectedLot,1e-6);
+  nearV(liveA.at,bakedA.at,1e-9);
+  const bakedY=find(baked,'object:site:lamp-y'), liveY=find(liveLights,'object:site:lamp-y');
+  assert.ok(bakedY&&liveY,'merged yard anchored lamp exists in both bake and live');
+  nearV(bakedY.at,expectedYardLot,1e-6);
+  nearV(liveY.at,bakedY.at,1e-9);
+  const bakedB=find(baked,'object:b:lamp-b'), liveB=find(liveLights,'object:b:lamp-b');
+  assert.ok(bakedB&&liveB,'no-anchor lamp still exists');
+  nearV(bakedB.at,expectedPlainLot,1e-6);
+  nearV(liveB.at,bakedB.at,1e-9);
  }finally{t.cleanup();}
 });
 check('every combination independently controls lights, climate, ribbons, legends and cones',async()=>{

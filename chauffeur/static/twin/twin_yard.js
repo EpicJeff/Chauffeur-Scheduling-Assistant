@@ -1,5 +1,5 @@
 import { grassSpecies, coverageBlades, clumpTriangles } from './yard_grass_species.js';
-import { applyObject, objectShown, objectMaterialKey, sitePieces } from './objects.js';
+import { applyObject, objectShown, objectMaterialKey, sitePieces, syncObjectLight } from './objects.js';
 import * as THREE from 'three';
 import { reflectionMaterial } from './reflection_probes.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
@@ -834,6 +834,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           applyPartMaterials(model, model.userData.modelRecord, f.model_materials || {}, modelKit);
           cacheModelMaterials(model, 'yard:' + assetId + ':' + JSON.stringify([model.userData.modelMaterialKey, f.model_materials || {}])
             + ':' + objectMaterialKey(f, `site:${f.id || f.at.join(',')}`), mats);
+          syncObjectLight(model);
           let elevation = groundAt(plan, ...f.at);
           for (const b of plan.buildings || []) for (const porch of allPorches(b)) if (porch.polygon) {
             const pos = b.position || [0, 0], angle = -(b.rotation || 0) * Math.PI / 180;

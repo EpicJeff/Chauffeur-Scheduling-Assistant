@@ -1,7 +1,7 @@
 import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
 import { reflectionMaterial } from './reflection_probes.js';
-import { applyObject, bakeMatrix, fitOpening, objectShown, objectMaterialKey } from './objects.js';
+import { applyObject, bakeMatrix, fitOpening, objectShown, objectMaterialKey, objectLightFrame, syncObjectLight } from './objects.js';
 // Plan -> geometry. Plan x/y map to world X/-Z; heights are world Y.
 // All geometry is in plan feet; only the returned root converts to metres.
 import * as THREE from 'three';
@@ -106,6 +106,11 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     catch { /* Keep the originals if a model cannot be merged. */ }
     finally { entries.forEach(e => e.geometry.dispose()); }
     if (!geometry) continue;
+    const light = mat.userData?.objectLight;
+    if (light?.lightAt) {
+      const frame = objectLightFrame(entries[0].mesh, light);
+      light.lightAt = new THREE.Vector3(...light.lightAt).applyMatrix4(frame.matrixWorld).applyMatrix4(inverse).toArray();
+    }
     entries.forEach(e => { e.mesh.removeFromParent(); old.add(e.mesh.geometry); });
     const mesh = new THREE.Mesh(geometry, mat);
     geometry.userData.bakeExcluded = !!entries[0].mesh.geometry.userData.bakeExcluded;
@@ -2597,8 +2602,10 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           model.updateMatrixWorld(true);
           use(item, 'item', item.id);
           if (model.isLOD) {
+            syncObjectLight(model);
             retainLod(group, model); registerRecords(); return;
           }
+          syncObjectLight(model, model.matrixWorld);
           model.traverse(object => {
             if (object.isMesh) {
               const geometry = bakeMatrix(object.geometry.clone(), object.matrixWorld);

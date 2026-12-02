@@ -20,7 +20,9 @@ DRIVER += B.DRIVER[B.DRIVER.index('// --- the fake GPU'):B.DRIVER.index('// --- 
 DRIVER += B.DRIVER[B.DRIVER.index('const building ='):B.DRIVER.index('async function setup')]
 DRIVER += r"""
 const B = await import(file('static/twin/bake/baker.js'));
-const { mountBake, lightsOf, bakeLights } = await import(file('static/twin/bake/runtime.js'));
+const { mountBake, lightsOf, objectLightsOf, bakeLights } = await import(file('static/twin/bake/runtime.js'));
+const { applyObject } = await import(file('static/twin/objects.js'));
+const { copyPoint } = await import(file('static/twin/model_anchors.js'));
 const { ATLAS_TIMEOUT_MS } = await import(file('static/twin/bake/lightmap_material.js'));
 let observeEncode = null;
 class CodecWorker {
@@ -233,6 +235,47 @@ await check('every_placed_light_bakes_including_yard_and_fire_pit', async () => 
   const fire=all.find(l=>l.device==='object:fire_pit:f');
   assert.equal(fire.absolute,true);assert.equal(fire.range,18);
   assert.deepEqual(fire.at.map(v=>+v.toFixed(6)),[3/FT,4/FT,1/FT].map(v=>+v.toFixed(6)),'the fire light point in lot feet');
+});
+await check('lamp_object_light_anchors_transform_centroid_and_keep_no_anchor_fallback', async () => {
+  const nearV=(a,b,eps=1e-6)=>b.forEach((v,i)=>assert.ok(Math.abs(a[i]-v)<=eps,`${a} != ${b}`));
+  const record={
+    fix:{height_m:2,turn:90}, size:[1,1,1],
+    anchors:[
+      {id:'l1',kind:'light',at:[.25,.3,.1],dir:[0,-1,0]},
+      {id:'l2',kind:'light',at:[-.35,.9,.5],dir:[0,-1,0]},
+      {id:'m',kind:'mount',at:[0,0,0],dir:[0,-1,0]},
+    ],
+  };
+  const root=new THREE.Group(), host=new THREE.Group();
+  host.scale.setScalar(FT); host.position.set(2*FT,0,-5*FT); host.rotation.y=Math.PI/4;
+  root.add(host);
+  const model=new THREE.Group(), inner=new THREE.Group();
+  inner.position.set(-.5,-.2,.4);
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(.4,1.2,.4),new THREE.MeshStandardMaterial({color:'#dddddd'}));
+  mesh.position.set(.5,.8,-.4); inner.add(mesh); model.add(inner);
+  model.userData.modelRecord=record;
+  applyObject(model,{id:'lamp-anchored',object_kind:'lamp',emissive:true,scale:1.5,scale_axes:[1.2,.75,1],
+    mirror_x:true,mirror_y:false,rotation:40,pitch:10,roll:-5},{id:'b:lamp-anchored'});
+  model.position.set(6,1,-7); host.add(model);
+  const plain=new THREE.Group();
+  plain.add(new THREE.Mesh(new THREE.BoxGeometry(.5,1.5,.5).translate(0,.75,0),new THREE.MeshStandardMaterial({color:'#dddddd'})));
+  plain.userData.modelRecord={anchors:[]};
+  applyObject(plain,{id:'lamp-plain',object_kind:'lamp',emissive:true},{id:'b:lamp-plain'});
+  plain.position.set(1,0,-2); host.add(plain);
+  root.updateMatrixWorld(true);
+  const c=copyPoint(record,record.anchors[0].at).add(copyPoint(record,record.anchors[1].at)).multiplyScalar(.5);
+  const expectedWorld=model.localToWorld(c.clone());
+  const expectedLot=[expectedWorld.x/FT,-expectedWorld.z/FT,expectedWorld.y/FT];
+  const plainBox=new THREE.Box3().setFromObject(plain);
+  const plainTop=plainBox.getCenter(new THREE.Vector3()); plainTop.y=plainBox.max.y+.05;
+  const expectedPlain=[plainTop.x/FT,-plainTop.z/FT,plainTop.y/FT];
+  const {lights}=objectLightsOf(root,{markers:[]});
+  assert.deepEqual(lights.map(l=>l.device).sort(),['object:b:lamp-anchored','object:b:lamp-plain']);
+  const anchored=lights.find(l=>l.device==='object:b:lamp-anchored');
+  assert.equal(anchored.range,18); assert.equal(anchored.absolute,true);
+  nearV(anchored.at,expectedLot,1e-6);
+  const noAnchor=lights.find(l=>l.device==='object:b:lamp-plain');
+  nearV(noAnchor.at,expectedPlain,1e-6);
 });
 await check('auto_placed_light_does_not_change_legacy_bake', async () => {
   const atlas=buildAtlas(await house(),job.plan,job.layout),original=liveLayout([k1,k2,h1,c1]);

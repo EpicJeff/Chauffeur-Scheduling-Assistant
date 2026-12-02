@@ -19,7 +19,7 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
          'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
-         'study-unit', 'study-test']
+         'study-unit', 'study-test', 'library-model-pieces', 'twin-lamp-models']
 
 
 class DemoCaptureTests(unittest.TestCase):
@@ -203,20 +203,20 @@ window.__twin = {
   ready:true, plan:{buildings:[{id:'synth-house', roofs:[{id:'demo-awning'}]}]}, stats:()=>({triangles:100}),
   eaves:{group:{visible:true}, data:{instances:[{}], pours:[]}},
   weather:{precip:'rain', rate:1, wetness:1},
-  bake:{fresh:()=>['light.demo_floor_lamp'], models:{stats:()=>({bricks:4})}},
+  bake:{fresh:()=>['light.demo_floor_lamp', 'object:synth-house:demo-twin-lamp'], models:{stats:()=>({bricks:4})}},
   state:{time:'night'},
   levels:{snapshot:()=>({level:'floor'})},
 };
 window.__demoGutterFrame = {run:'demo-run', spout:'demo-spout'};
 for (const shot of input.shots) {
   window.innerHeight = 900; window.innerWidth = 1600;
-  window.__twin.state.time = shot === 'twin-lit-models' ? 'night' : 'auto';
+  window.__twin.state.time = ['twin-lit-models', 'twin-lamp-models'].includes(shot) ? 'night' : 'auto';
   window.__editor.selected = () => ({pieceId:shot.startsWith('twin-awning-')?'demo-awning':shot==='twin-posts'?'front-porch':shot==='twin-room-focus'?'rm1':'r1',buildingId:'synth-house'});
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
     kind:'porch_post', id:'post:front-porch:0'});
   nodes.clear();
   globalThis.location = {pathname: shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades'].includes(shot)?'editor':'twin')
-     : shot==='library-models'?'/house/library':shot==='wall-board'?'/home':'/app'};
+     : ['library-models','library-model-pieces'].includes(shot)?'/house/library':shot==='wall-board'?'/home':'/app'};
   for(const selector of ['.pwa-brief-greet','.pwa-brief-day [data-kind]',
      '#plan-head .pwa-plan-title','.pwa-tl .pwa-ev','[x-data="homeBoard()"]',
      '#piece-card','canvas']) nodes.set(selector,node);
@@ -246,6 +246,15 @@ for (const shot of input.shots) {
     nodes.set('[data-model-progress]',{...node,textContent:''});
     nodes.set('[data-model-level="1"]',{...node,disabled:false});
     nodes.set('[data-model-level="2"]',{...node,disabled:false});
+  }
+  if(shot==='library-model-pieces') {
+    nodes.set(modelTab,node);
+    nodes.set(preview,node);
+    nodes.set('[data-piece-grid]',node);
+    nodes.set('[data-piece-grid] [data-piece-row]',[node,node,node,node]);
+    const thumb={...node,complete:true,naturalWidth:96};
+    nodes.set('[data-piece-grid] .piece-grid-thumb',[thumb,thumb,thumb,thumb]);
+    nodes.set('[data-piece-grid] [data-piece-grid-count]',{...node,textContent:'4 of 4 selected'});
   }
   if(shot==='twin-post-card') {
     nodes.set('#piece-card h3',{...node,textContent:'Post 1'});
@@ -695,7 +704,7 @@ for (const shot of input.shots) {
   if(shot==='twin-lit-models') {
     window.__twin.bake.fresh = () => [];
     assert.equal(check({shot,final:true}).ready,false,'lit-models shot requires fresh baked lamp');
-    window.__twin.bake.fresh = () => ['light.demo_floor_lamp'];
+    window.__twin.bake.fresh = () => ['light.demo_floor_lamp', 'object:synth-house:demo-twin-lamp'];
     window.__twin.bake.models.stats = () => ({bricks:0});
     assert.equal(check({shot,final:true}).ready,false,'lit-models shot requires lit model bricks');
     window.__twin.bake.models.stats = () => ({bricks:4});
@@ -705,6 +714,25 @@ for (const shot of input.shots) {
     window.__twin.levels.snapshot = () => ({level:'house'});
     assert.equal(check({shot,final:true}).ready,false,'lit-models shot requires floor view');
     window.__twin.levels.snapshot = () => ({level:'floor'});
+  }
+  if(shot==='twin-lamp-models') {
+    window.__twin.bake.fresh = () => ['light.demo_floor_lamp'];
+    assert.equal(check({shot,final:true}).ready,false,'lamp-models shot requires baked lamp object');
+    window.__twin.bake.fresh = () => ['object:synth-house:demo-twin-lamp'];
+    assert.equal(check({shot,final:true}).ready,false,'lamp-models shot requires baked wall sconce');
+    window.__twin.bake.fresh = () => ['light.demo_floor_lamp', 'object:synth-house:demo-twin-lamp'];
+    window.__twin.state.time = 'day';
+    assert.equal(check({shot,final:true}).ready,false,'lamp-models shot requires night clock');
+    window.__twin.state.time = 'night';
+  }
+  if(shot==='library-model-pieces') {
+    const thumbs = nodes.get('[data-piece-grid] .piece-grid-thumb');
+    nodes.set('[data-piece-grid] .piece-grid-thumb', [{...thumbs[0], naturalWidth:0}, ...thumbs.slice(1)]);
+    assert.equal(check({shot,final:true}).ready,false,'piece grid requires rendered thumbnails');
+    nodes.set('[data-piece-grid] .piece-grid-thumb', thumbs);
+    nodes.delete('[data-piece-grid]');
+    assert.equal(check({shot,final:true}).ready,false,'piece grid dialog must be open');
+    nodes.set('[data-piece-grid]', node);
   }
   for (const blocker of ['#panel-enrol', '#screen-login', '#pin-modal', '[x-data="adminGate()"] .fixed.inset-0']) {
     nodes.set(blocker,node);
@@ -874,6 +902,8 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
                          'board Find more over monthly research limit')
         self.assertEqual(demo.SURFACE_LABELS['study-unit'], 'study unit')
         self.assertEqual(demo.SURFACE_LABELS['study-test'], 'study practice test')
+        self.assertEqual(demo.SURFACE_LABELS['library-model-pieces'], 'library model pieces')
+        self.assertEqual(demo.SURFACE_LABELS['twin-lamp-models'], 'lamp models')
         expected = [*demo.SHOTS, *(f'{name} (opt-in)' for name in demo.OPT_IN_SHOTS)]
         result = self.cli('--list')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -888,6 +918,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
             'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
             'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
             'board_tray_complete_child', 'board_search_over_month', 'study-unit', 'study-test',
+            'library-model-pieces', 'twin-lamp-models',
         )
         for name in opt_in:
             self.assertNotIn(name, demo.SHOTS)
@@ -2074,6 +2105,40 @@ with isolated_data() as data:
     assert authored <= INVENTED_TEXT, sorted(authored - INVENTED_TEXT)
     assert_household(storage, data)
 print('study seed guards, progress, test, attempt and invented vocabulary passed')
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+    def test_lamp_models_and_collection_seeds(self):
+        code = r'''
+import os, pathlib, sys, tempfile
+sys.path[:0] = [str(pathlib.Path.cwd()), str(pathlib.Path.cwd() / 'tests')]
+from tools.demo_capture import isolated_data
+from tools.demo_seed import seed, seed_library_collection, seed_lamp_models, DEMO_LAMP_ENTITY, INVENTED_TEXT
+
+with isolated_data() as data:
+    seed()
+    from services import twin_imports, twin_model_records, twin_store
+    pack_id = seed_library_collection()
+    pack = twin_imports.get(pack_id)
+    assert pack and pack['name'] == 'Demo lighting pack' and pack['name'] in INVENTED_TEXT
+
+    assets = seed_lamp_models()
+    assert {'sofa', 'coffee_table', 'armchair', 'wall_sconce', 'twin_lamp'} <= set(assets)
+    sconce_rec = twin_model_records.get(assets['wall_sconce'])
+    assert sconce_rec['glow'] == ['Shade']
+    assert [a['kind'] for a in sconce_rec['anchors']] == ['mount', 'light']
+    twin_rec = twin_model_records.get(assets['twin_lamp'])
+    assert [a['kind'] for a in twin_rec['anchors']] == ['light', 'light']
+    model = twin_store.current_model()
+    main = next(b for b in model['buildings'] if b['id'] == 'synth-house')
+    lamp_item = next(i for i in main['items'] if i['id'] == 'demo-twin-lamp')
+    assert lamp_item['object_kind'] == 'lamp' and lamp_item['emissive'] is True
+    fixtures = model['light_fixtures'][DEMO_LAMP_ENTITY]
+    assert len(fixtures) == 1 and fixtures[0]['shape'] == 'model' and fixtures[0]['model'] == assets['wall_sconce']
+print('collection and lamp models seeds passed')
 '''
         result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
                                 text=True, capture_output=True, timeout=60)
