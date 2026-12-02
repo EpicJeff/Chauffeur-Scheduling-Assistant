@@ -1687,6 +1687,272 @@ await test('preview_set_anchors_helpers_ignored_by_part_at_and_disposed', async 
   assert.equal(disposed2M.size, secondMats.size, 'preview dispose frees marker materials');
 });
 
+// Finding 1 regression: placing an anchor while a 90-degree turn save is still in flight
+// converts the hit with the unturned frame actually displayed, not the pending turned record.
+await test('anchors_place_uses_displayed_frame_during_delayed_turn', async () => {
+  let releaseTurn;
+  const turnGate = new Promise(r => { releaseTurn = r; });
+  const unturned = makeModel(MODEL_ID, {
+    size: [1.9, 0.4, 0.4],
+    fix: { turn: 0 },
+    anchors: [],
+  });
+  const c = createHarness({
+    initialSearch: '?model=' + MODEL_ID,
+    models: [unturned],
+    hooks: {
+      async patch(id, body) {
+        if (id === MODEL_ID && body.fix?.turn === 90) await turnGate;
+        return undefined;
+      },
+    },
+  });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(40);
+  tick();
+
+  const preview = page.modelsView.preview;
+  const canvas = c.host.querySelector('.library-preview canvas');
+  const pt = preview.partScreenPoint('Wood');
+  assert.ok(pt, 'Wood screen point resolved on unturned preview');
+  const displayedHit = preview.hitAt(pt.x, pt.y);
+  assert.ok(displayedHit && displayedHit.point, 'hitAt hits displayed unturned Wood mesh');
+  const expectedAt = modelPoint(unturned, displayedHit.point);
+  const wrongTurnedAt = modelPoint({ ...unturned, fix: { turn: 90 } }, displayedHit.point);
+  assert.ok(
+    Math.hypot(expectedAt[0] - wrongTurnedAt[0], expectedAt[2] - wrongTurnedAt[2]) > 0.3,
+    'unturned and turned-90 conversions are clearly distinct',
+  );
+
+  // Start a delayed 90-degree turn save while preview still shows the unturned model.
+  const turnClick = click(c.host.querySelector('[data-turn="90"]'));
+  await pause(15);
+
+  // Enter light placing mode and click the still-displayed unturned model.
+  await click(c.host.querySelector('[data-action="add-light-anchor"]'));
+  await fire(canvas, 'pointerdown', { pointerId: 1, button: 0, clientX: pt.x, clientY: pt.y });
+  await fire(canvas, 'pointerup', { pointerId: 1, button: 0, clientX: pt.x, clientY: pt.y });
+  await pause(15);
+
+  releaseTurn();
+  await turnClick;
+  await pause(60);
+
+  const saved = c.models.get(MODEL_ID);
+  assert.equal(saved.fix.turn, 90, '90-degree turn saved');
+  assert.equal(saved.anchors.length, 1, 'placed light saved');
+  for (let i = 0; i < 3; i++) {
+    assert.ok(
+      Math.abs(saved.anchors[0].at[i] - expectedAt[i]) < 1e-5,
+      `axis ${i}: saved ${saved.anchors[0].at[i]} != displayed-frame ${expectedAt[i]}`,
+    );
+  }
+  c.cleanup(page);
+});
+
+// Finding 2 regression: while replacement model B is still loading (preview still shows A),
+// placement is disabled and clicking A's visible surface sends no PATCH to B.
+await test('anchors_block_placement_while_replacement_model_loads', async () => {
+  const recA = makeModel(MODEL_ID, { name: 'Chair A', thumbnail: '.thumbnail.png', anchors: [] });
+  const recB = makeModel(MODEL_B_ID, { name: 'Chair B', thumbnail: '.thumbnail.png', anchors: [] });
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID, models: [recA, recB] });
+
+  let releaseB, bLoadStarted = false;
+  const bGate = new Promise(r => { releaseB = r; });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const view = mountModels(host, {
+    api: c.api,
+    initialModelId: MODEL_ID,
+    materials: [...c.materials.values()].map(clone),
+    loadModel: async (id, kit, onLate, opts) => {
+      if (id === MODEL_B_ID && !opts?.source) {
+        bLoadStarted = true;
+        await bGate;
+      }
+      return lib.loadModel(id, kit, onLate, opts);
+    },
+  });
+  await view.ready;
+  await pause(40);
+  tick();
+
+  const canvas = host.querySelector('.library-preview canvas');
+  const pt = view.preview.partScreenPoint('Wood');
+  assert.ok(pt && view.preview.hitAt(pt.x, pt.y), 'A surface is visible and hittable');
+
+  // Switch to B while holding B's 3D load.
+  const selectB = click(host.querySelector(`[data-model="${MODEL_B_ID}"]`));
+  for (let i = 0; i < 30 && !bLoadStarted; i++) await pause(10);
+  assert.equal(bLoadStarted, true, 'model B load is held in flight');
+  assert.equal(host.querySelector('[data-model-field="name"]').value, 'Chair B', 'B properties are active while B preview loads');
+
+  c.calls.length = 0;
+  const addLightBtn = host.querySelector('[data-action="add-light-anchor"]');
+  const addMountBtn = host.querySelector('[data-action="add-mount-anchor"]');
+  assert.equal(addLightBtn.disabled, true, 'Add light point disabled while B loads');
+  assert.equal(addMountBtn.disabled, true, 'Add mount point disabled while B loads');
+
+  // Even if click events fire while B is loading, clicking A's visible surface must not PATCH B.
+  await click(addLightBtn);
+  assert.match(host.querySelector('[role="status"]').textContent, /Wait for the model to load/);
+  await fire(canvas, 'pointerdown', { pointerId: 1, button: 0, clientX: pt.x, clientY: pt.y });
+  await fire(canvas, 'pointerup', { pointerId: 1, button: 0, clientX: pt.x, clientY: pt.y });
+  await pause(40);
+
+  assert.equal(
+    c.calls.filter(x => x.path === `models/${MODEL_B_ID}` && x.method === 'PATCH').length,
+    0,
+    'no PATCH to B while B is loading',
+  );
+  assert.equal((c.models.get(MODEL_B_ID).anchors || []).length, 0, 'B still has no anchors');
+
+  // Once B finishes loading, placement re-enables for B.
+  releaseB();
+  await selectB;
+  await pause(40);
+  assert.equal(addLightBtn.disabled, false, 'Add light point enabled once B loads');
+  assert.equal(addMountBtn.disabled, false, 'Add mount point enabled once B loads');
+  view.stop();
+  host.remove();
+  c.host.remove();
+});
+
+// Finding 3 regression: clicking Use suggestion on A while A's glow PATCH is held,
+// then selecting turned-180 model B before releasing, never uses B's geometry for A.
+await test('anchors_use_suggestion_bound_to_clicked_model', async () => {
+  let releaseGlowA;
+  const glowGate = new Promise(r => { releaseGlowA = r; });
+  const recA = makeModel(MODEL_ID, { name: 'Lamp A', fix: { turn: 0 }, glow: [], anchors: [] });
+  const recB = makeModel(MODEL_B_ID, { name: 'Lamp B', fix: { turn: 180 }, glow: [], anchors: [] });
+  const c = createHarness({
+    initialSearch: '?model=' + MODEL_ID,
+    models: [recA, recB],
+    hooks: {
+      async patch(id, body) {
+        if (id === MODEL_ID && 'glow' in body) await glowGate;
+        return undefined;
+      },
+    },
+  });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(50);
+
+  const expectedA = suggestAnchors(page.modelsView.preview.currentModel, c.models.get(MODEL_ID));
+  const expectedLightX = expectedA.find(a => a.kind === 'light').at[0];
+
+  // Delay a glow save on A, click A's Use suggestion, then select B (turned 180) before releasing.
+  const glowClick = edit(c.host.querySelector('[data-model-part="Glass"] [data-part-glow]'), 'change', { checked: true });
+  await pause(15);
+  const suggestClick = click(c.host.querySelector('[data-action="use-anchor-suggestion"]'));
+  await pause(15);
+  await click(c.host.querySelector(`[data-model="${MODEL_B_ID}"]`));
+  await pause(50);
+
+  releaseGlowA();
+  await Promise.all([glowClick, suggestClick]);
+  await pause(60);
+
+  assert.equal((c.models.get(MODEL_B_ID).anchors || []).length, 0, 'B receives no anchors');
+  const savedA = c.models.get(MODEL_ID).anchors || [];
+  if (savedA.length > 0) {
+    const lightA = savedA.find(a => a.kind === 'light');
+    assert.ok(lightA, 'A has light anchor');
+    assert.ok(
+      Math.abs(lightA.at[0] - expectedLightX) < 1e-5,
+      `A saved light x=${lightA.at[0]} must match A's own ${expectedLightX}, never B's turned geometry`,
+    );
+  }
+  c.cleanup(page);
+});
+
+// Finding 4 regression: Spot on with a held PATCH response, then Spot off,
+// captures spotInput.checked in the handler so the final saved light has no cone_deg.
+await test('anchors_spot_toggle_captures_value_during_held_patch', async () => {
+  let releaseFirst, patchNum = 0;
+  const firstGate = new Promise(r => { releaseFirst = r; });
+  const initial = [
+    { id: 'light-1', kind: 'light', name: 'Main bulb', at: [0, 0.254, 0], dir: [0, -1, 0], share: 1 },
+  ];
+  const rec = makeModel(MODEL_ID, { anchors: initial });
+  const c = createHarness({
+    initialSearch: '?model=' + MODEL_ID,
+    models: [rec],
+    hooks: {
+      async patch(id, body) {
+        if (id === MODEL_ID && 'anchors' in body && ++patchNum === 1) await firstGate;
+        return undefined;
+      },
+    },
+  });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(40);
+
+  const spotBox = c.host.querySelector('[data-anchor-row="light-1"] [data-anchor-spot]');
+  assert.equal(spotBox.checked, false, 'Spot starts off');
+
+  // Toggle Spot on (PATCH held), then immediately toggle Spot off before the first reply arrives.
+  const onClick = edit(spotBox, 'change', { checked: true });
+  await pause(15);
+  const offClick = edit(spotBox, 'change', { checked: false });
+  await pause(15);
+
+  releaseFirst();
+  await Promise.all([onClick, offClick]);
+  await pause(60);
+
+  const savedLight = c.models.get(MODEL_ID).anchors.find(a => a.id === 'light-1');
+  assert.ok(savedLight, 'light anchor still present');
+  assert.equal('cone_deg' in savedLight, false, 'final saved light must have no cone_deg after Spot on -> off');
+  assert.equal(spotBox.checked, false, 'Spot checkbox ends unchecked');
+  c.cleanup(page);
+});
+
+// Finding 4 (preset capture): clicking a direction preset while a 90-degree turn save is held
+// converts with the displayed unturned frame, not the pending turned record.
+await test('anchors_direction_preset_captures_displayed_frame_during_delayed_turn', async () => {
+  let releaseTurn;
+  const turnGate = new Promise(r => { releaseTurn = r; });
+  const initial = [
+    { id: 'light-1', kind: 'light', name: 'Main bulb', at: [0, 0.254, 0], dir: [0, -1, 0], share: 1 },
+  ];
+  const rec = makeModel(MODEL_ID, { fix: { turn: 0 }, anchors: initial });
+  const c = createHarness({
+    initialSearch: '?model=' + MODEL_ID,
+    models: [rec],
+    hooks: {
+      async patch(id, body) {
+        if (id === MODEL_ID && body.fix?.turn === 90) await turnGate;
+        return undefined;
+      },
+    },
+  });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(40);
+
+  // Start delayed 90-degree turn save, then click Out ([0, 0, 1] in displayed unturned copy frame).
+  const turnClick = click(c.host.querySelector('[data-turn="90"]'));
+  await pause(15);
+  const outClick = click(c.host.querySelector('[data-anchor-row="light-1"] [data-anchor-dir="out"]'));
+  await pause(15);
+
+  releaseTurn();
+  await Promise.all([turnClick, outClick]);
+  await pause(60);
+
+  const savedLight = c.models.get(MODEL_ID).anchors.find(a => a.id === 'light-1');
+  assert.deepEqual(
+    savedLight.dir.map(v => Math.round(v * 1e6) / 1e6),
+    [0, 0, 1],
+    'Out preset captured displayed unturned frame direction [0, 0, 1]',
+  );
+  c.cleanup(page);
+});
+
 finish();
 """
 

@@ -46,11 +46,13 @@ function roundMetres(inches) {
 export function mountAnchorsSection(host, {
   getRecord,
   getModel,
+  getFrame = () => getRecord(),
   patchModel,
   getPlacing,
   setPlacing,
   getSelectedId,
   setSelectedId,
+  setStatus = () => {},
   report = () => {},
   signal,
 }) {
@@ -82,12 +84,24 @@ export function mountAnchorsSection(host, {
   const suggestText = node('p', 'Suggested: one light point and a mount', 'place-muted');
   const useSuggestBtn = button('Use suggestion', 'use-anchor-suggestion', async () => {
     setPlacing(null);
+    const record = getRecord();
+    const model = getModel();
+    const frame = getFrame();
+    if (!record || !model || !frame || frame.id !== record.id) {
+      setStatus('Wait for the model to load');
+      return;
+    }
+    const targetId = frame.id;
+    const suggestionRecord = { ...record, id: frame.id, fix: frame.fix, size: frame.size };
+    const suggested = suggestAnchors(model, suggestionRecord);
+    if (!suggested.length) return;
     await patchModel(latest => {
-      const model = getModel();
-      if (!model) return null;
-      const suggested = suggestAnchors(model, latest);
-      return suggested.length ? { anchors: suggested } : null;
-    });
+      if (latest.id !== targetId) {
+        setStatus('Model changed before suggestion was saved');
+        return null;
+      }
+      return { anchors: suggested };
+    }, { targetId });
   }, signal);
   suggestBox.append(suggestText, useSuggestBtn);
   section.append(suggestBox);
@@ -108,27 +122,28 @@ export function mountAnchorsSection(host, {
   const insideById = new Map();
   let lastSuggestKey = null, lastSuggestModel = null, cachedSuggestions = [];
 
-  function computeInside(record, model) {
+  function computeInside(record, model, frame) {
     const key = JSON.stringify([
       (record?.anchors || []).filter(a => a.kind === 'light').map(a => [a.id, a.at]),
       record?.glow || [],
-      record?.fix || null,
-      record?.size || null,
+      frame?.id || null,
+      frame?.fix || null,
+      frame?.size || null,
     ]);
     if (model === lastInsideModel && key === lastInsideKey) return;
     lastInsideModel = model;
     lastInsideKey = key;
     insideById.clear();
-    if (!model || !record) return;
+    if (!model || !record || !frame || frame.id !== record.id) return;
     const skipParts = record.glow || [];
     for (const a of record.anchors || []) {
       if (a.kind !== 'light') continue;
-      insideById.set(a.id, pointInside(model, copyPoint(record, a.at), { skipParts }));
+      insideById.set(a.id, pointInside(model, copyPoint(frame, a.at), { skipParts }));
     }
   }
 
-  function computeSuggestions(record, model) {
-    if (!model || !record || (record.anchors || []).length > 0) {
+  function computeSuggestions(record, model, frame) {
+    if (!model || !record || !frame || frame.id !== record.id || (record.anchors || []).length > 0) {
       lastSuggestKey = null;
       lastSuggestModel = null;
       cachedSuggestions = [];
@@ -136,13 +151,13 @@ export function mountAnchorsSection(host, {
     }
     const key = JSON.stringify([
       record.id, record.name || '', record.kind || '',
-      record.glow || [], record.fix || null, record.size || null,
+      record.glow || [], frame.fix || null, frame.size || null,
       (record.parts || []).map(p => [p.key, p.name]),
     ]);
     if (model !== lastSuggestModel || key !== lastSuggestKey) {
       lastSuggestModel = model;
       lastSuggestKey = key;
-      cachedSuggestions = suggestAnchors(model, record);
+      cachedSuggestions = suggestAnchors(model, { ...record, id: frame.id, fix: frame.fix, size: frame.size });
     }
     return cachedSuggestions;
   }
@@ -173,22 +188,34 @@ export function mountAnchorsSection(host, {
     nameInput.dataset.anchorField = 'name';
     nameInput.setAttribute('aria-label', `${KIND_LABELS[kind] || kind} anchor name`);
     nameInput.addEventListener('change', () => {
+      const targetId = getRecord()?.id;
+      if (!targetId) return;
       const nextName = nameInput.value.trim().slice(0, 60);
       patchModel(latest => {
+        if (latest.id !== targetId) {
+          setStatus('Model changed before anchor was updated');
+          return null;
+        }
         if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
         return { anchors: movedAnchor(latest.anchors, anchorId, { name: nextName }) };
-      });
+      }, { targetId });
     }, { signal: rs });
 
     const kindBadge = node('span', KIND_LABELS[kind] || kind, 'library-anchor-kind');
     kindBadge.dataset.anchorKindLabel = '';
 
     const deleteBtn = button('Delete', 'delete-anchor', () => {
+      const targetId = getRecord()?.id;
+      if (!targetId) return;
       if (getSelectedId() === anchorId) setSelectedId(null);
       patchModel(latest => {
+        if (latest.id !== targetId) {
+          setStatus('Model changed before anchor was deleted');
+          return null;
+        }
         if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
         return { anchors: withoutAnchor(latest.anchors, anchorId) };
-      });
+      }, { targetId });
     }, rs);
     deleteBtn.dataset.anchorDelete = anchorId;
     head.append(nameInput, kindBadge, deleteBtn);
@@ -210,13 +237,19 @@ export function mountAnchorsSection(host, {
           sync();
           return;
         }
+        const targetId = getRecord()?.id;
+        if (!targetId) return;
         patchModel(latest => {
+          if (latest.id !== targetId) {
+            setStatus('Model changed before anchor was moved');
+            return null;
+          }
           const existing = (latest.anchors || []).find(a => a.id === anchorId);
           if (!existing) return null;
           const nextAt = [...existing.at];
           nextAt[axisIndex] = metres;
           return { anchors: movedAnchor(latest.anchors, anchorId, { at: nextAt }) };
-        });
+        }, { targetId });
       }, { signal: rs });
       label.append(input);
       coordsRow.append(label);
@@ -229,11 +262,22 @@ export function mountAnchorsSection(host, {
     dirRow.setAttribute('aria-label', 'Anchor direction');
     const dirButtons = DIRECTION_PRESETS.map(([key, label, vec]) => {
       const btn = button(label, `anchor-dir-${key}`, () => {
+        const record = getRecord();
+        const frame = getFrame() || record;
+        if (!record || !frame || frame.id !== record.id) {
+          setStatus('Wait for the model to load');
+          return;
+        }
+        const targetId = frame.id;
+        const dir = modelDir(frame, vec);
         patchModel(latest => {
+          if (latest.id !== targetId) {
+            setStatus('Model changed before anchor direction was saved');
+            return null;
+          }
           if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
-          const dir = modelDir(latest, vec);
           return { anchors: movedAnchor(latest.anchors, anchorId, { dir }) };
-        });
+        }, { targetId });
       }, rs);
       btn.dataset.anchorDir = key;
       btn.setAttribute('aria-pressed', 'false');
@@ -253,10 +297,17 @@ export function mountAnchorsSection(host, {
       spotInput.dataset.anchorSpot = '';
       spotInput.setAttribute('aria-label', 'Spot light');
       spotInput.addEventListener('change', () => {
+        const targetId = getRecord()?.id;
+        if (!targetId) return;
+        const coneDeg = spotInput.checked ? 60 : null;
         patchModel(latest => {
+          if (latest.id !== targetId) {
+            setStatus('Model changed before anchor was updated');
+            return null;
+          }
           if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
-          return { anchors: movedAnchor(latest.anchors, anchorId, { cone_deg: spotInput.checked ? 60 : null }) };
-        });
+          return { anchors: movedAnchor(latest.anchors, anchorId, { cone_deg: coneDeg }) };
+        }, { targetId });
       }, { signal: rs });
       spotLabel.prepend(spotInput);
 
@@ -275,10 +326,16 @@ export function mountAnchorsSection(host, {
           sync();
           return;
         }
+        const targetId = getRecord()?.id;
+        if (!targetId) return;
         patchModel(latest => {
+          if (latest.id !== targetId) {
+            setStatus('Model changed before anchor was updated');
+            return null;
+          }
           if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
           return { anchors: movedAnchor(latest.anchors, anchorId, { cone_deg: deg }) };
-        });
+        }, { targetId });
       }, { signal: rs });
       coneWrap.append(coneInput);
 
@@ -297,10 +354,16 @@ export function mountAnchorsSection(host, {
           sync();
           return;
         }
+        const targetId = getRecord()?.id;
+        if (!targetId) return;
         patchModel(latest => {
+          if (latest.id !== targetId) {
+            setStatus('Model changed before anchor was updated');
+            return null;
+          }
           if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
           return { anchors: movedAnchor(latest.anchors, anchorId, { share: val }) };
-        });
+        }, { targetId });
       }, { signal: rs });
       shareWrap.append(shareInput);
 
@@ -345,20 +408,26 @@ export function mountAnchorsSection(host, {
   function sync() {
     const record = getRecord();
     const model = getModel();
+    const frame = getFrame();
+    const modelReady = !!(model && record && frame && frame.id === record.id);
     const anchors = record?.anchors || [];
     const placing = getPlacing();
     const selectedId = getSelectedId();
 
     const hasMount = anchors.some(a => a.kind === 'mount');
     const atLimit = anchors.length >= MAX_ANCHORS;
-    addLightBtn.disabled = atLimit;
-    addLightBtn.title = atLimit ? `At most ${MAX_ANCHORS} anchors per model` : '';
+    addLightBtn.disabled = !modelReady || atLimit;
+    addLightBtn.title = !modelReady
+      ? 'Wait for the model to load'
+      : atLimit ? `At most ${MAX_ANCHORS} anchors per model` : '';
     addLightBtn.setAttribute('aria-pressed', String(placing === 'light'));
 
-    addMountBtn.disabled = atLimit && !hasMount;
-    addMountBtn.title = hasMount
-      ? 'Replaces the existing mount point'
-      : atLimit ? `At most ${MAX_ANCHORS} anchors per model` : '';
+    addMountBtn.disabled = !modelReady || (atLimit && !hasMount);
+    addMountBtn.title = !modelReady
+      ? 'Wait for the model to load'
+      : hasMount
+        ? 'Replaces the existing mount point'
+        : atLimit ? `At most ${MAX_ANCHORS} anchors per model` : '';
     addMountBtn.setAttribute('aria-pressed', String(placing === 'mount'));
 
     placingBar.hidden = !placing;
@@ -368,11 +437,11 @@ export function mountAnchorsSection(host, {
         : 'Click the model to place the light point';
     }
 
-    computeSuggestions(record, model);
+    computeSuggestions(record, model, frame);
     suggestBox.hidden = anchors.length > 0;
-    useSuggestBtn.disabled = !model;
+    useSuggestBtn.disabled = !modelReady;
 
-    computeInside(record, model);
+    computeInside(record, model, frame);
 
     const activeIds = new Set(anchors.map(a => a.id));
     for (const [id, entry] of [...rowMap.entries()]) {
@@ -396,7 +465,7 @@ export function mountAnchorsSection(host, {
         entry = createRow(anchor);
         rowMap.set(anchor.id, entry);
       }
-      entry.sync(anchor, record, selectedId === anchor.id, !!insideById.get(anchor.id));
+      entry.sync(anchor, modelReady ? frame : record, selectedId === anchor.id, !!insideById.get(anchor.id));
       desiredEls.push(entry.el);
     }
 

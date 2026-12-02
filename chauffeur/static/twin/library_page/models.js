@@ -98,7 +98,7 @@ export function mountModels(root, {
   const abort = new AbortController(), { signal } = abort;
   let stopped = false, importing = false, rows = [], materialRows = [...(initialMaterials || [])];
   let materialsLoaded = (initialMaterials || []).length > 0;
-  let current = null, currentLevel = 0, currentObject = null, currentObjectRecord = null, currentObjectLease = null, loadedTriangles = null;
+  let current = null, currentLevel = 0, currentObject = null, currentObjectRecord = null, currentObjectLease = null, displayedFrame = null, loadedTriangles = null;
   let selectTurn = 0, previewTurn = 0, previewPending = false, materialGen = 0, cacheGen = 0;
   let gridAbort = null, paletteAbort = null, propAbort = null;
   let selectedMaterial = null, dragState = null;
@@ -422,26 +422,51 @@ export function mountModels(root, {
     if (key) applyPartMaterial(key, state.entry.id);
   }, { signal });
 
-  const loadedCurrentObject = () => (currentObject && currentObjectRecord?.id === current?.id ? currentObject : null);
+  function snapshotFrame(record) {
+    if (!record) return null;
+    return {
+      id: record.id,
+      fix: record.fix ? structuredClone(record.fix) : null,
+      size: Array.isArray(record.size) ? [...record.size] : null,
+    };
+  }
+
+  const currentDisplayedFrame = () => (
+    currentObject && displayedFrame && current && displayedFrame.id === current.id
+      ? displayedFrame
+      : null
+  );
+  const loadedCurrentObject = () => (currentDisplayedFrame() ? currentObject : null);
 
   function syncAnchorMarkers() {
     const model = loadedCurrentObject();
-    if (!current || !model) {
+    const frame = currentDisplayedFrame();
+    if (!current || !model || !frame) {
       preview.setAnchors?.([], { frame: null, dimmed: false, selectedId: null });
       return;
     }
     const anchors = current.anchors || [];
     if (selectedAnchorId && !anchors.some(a => a.id === selectedAnchorId)) selectedAnchorId = null;
     if (anchors.length > 0) {
-      preview.setAnchors?.(anchors, { frame: current, dimmed: false, selectedId: selectedAnchorId });
+      preview.setAnchors?.(anchors, { frame, dimmed: false, selectedId: selectedAnchorId });
     } else {
       const suggested = anchorsSection?.getSuggested() || [];
-      preview.setAnchors?.(suggested, { frame: current, dimmed: true, selectedId: null });
+      preview.setAnchors?.(suggested, { frame, dimmed: true, selectedId: null });
     }
   }
 
   function setPlacingAnchor(kind) {
     const next = kind === 'light' || kind === 'mount' ? kind : null;
+    if (next && !currentDisplayedFrame()) {
+      status.textContent = 'Wait for the model to load';
+      if (placingAnchorKind !== null) {
+        placingAnchorKind = null;
+        placePointer = null;
+        canvas.classList.remove('library-canvas-placing');
+        anchorsSection?.sync();
+      }
+      return;
+    }
     if (next === placingAnchorKind) return;
     placingAnchorKind = next;
     placePointer = null;
@@ -467,14 +492,26 @@ export function mountModels(root, {
 
   async function placeAnchorAt(kind, clientX, clientY) {
     if (!current || stopped) return;
+    const frame = currentDisplayedFrame();
+    if (!frame) {
+      status.textContent = 'Wait for the model to load';
+      return;
+    }
     const hit = preview.hitAt?.(clientX, clientY);
     if (!hit || !hit.point) return;
     const copyDirVec = kind === 'mount'
       ? snapMountNormal(hit.normal)
       : new THREE.Vector3(...DIRECTIONS.down);
+    const targetId = frame.id;
+    const at = modelPoint(frame, hit.point);
+    const dir = modelDir(frame, copyDirVec);
     setPlacingAnchor(null);
     let placedId = null;
     await patchModel(latest => {
+      if (latest.id !== targetId) {
+        if (current?.id === latest.id) status.textContent = 'Model changed before anchor was saved';
+        return null;
+      }
       const existing = latest.anchors || [];
       const hasMount = existing.some(a => a.kind === 'mount');
       if (existing.length >= 32 && !(kind === 'mount' && hasMount)) return null;
@@ -486,13 +523,13 @@ export function mountModels(root, {
         id,
         kind,
         name: kind === 'mount' ? 'Mount' : nextLightName(existing),
-        at: modelPoint(latest, hit.point),
-        dir: modelDir(latest, copyDirVec),
+        at,
+        dir,
         ...(kind === 'light' ? { share: 1 } : {}),
       };
       return { anchors: withAnchor(existing, anchor) };
-    });
-    if (placedId && current?.anchors?.some(a => a.id === placedId)) {
+    }, { targetId });
+    if (placedId && current?.id === targetId && current?.anchors?.some(a => a.id === placedId)) {
       setSelectedAnchor(placedId);
     }
   }
@@ -597,6 +634,7 @@ export function mountModels(root, {
     const turn = ++previewTurn;
     const selTurn = selectTurn;
     const record = current;
+    const loadedFrame = snapshotFrame(record);
     if (currentLevel > 0 && !record.lods?.some(l => l.name === LOD_FILES[currentLevel])) {
       currentLevel = 0;
     }
@@ -624,6 +662,7 @@ export function mountModels(root, {
       currentObject = loaded;
       currentObjectRecord = record;
       currentObjectLease = lease;
+      displayedFrame = loadedFrame;
       pendingObject = null;
       leaseTransferred = true;
       preview.setModel(loaded, { refit });
@@ -707,15 +746,15 @@ export function mountModels(root, {
     }
   }
 
-  async function patchModel(makeChanges, { rebuildLevels = false, rerenderThumb = false, refitPreview = false } = {}) {
+  async function patchModel(makeChanges, { rebuildLevels = false, rerenderThumb = false, refitPreview = false, targetId: forcedTargetId = null } = {}) {
     if (!current || stopped) return null;
-    const targetId = current.id, targetTurn = selectTurn;
+    const targetId = forcedTargetId || current.id, targetTurn = selectTurn;
     return queueWrite(async () => {
       if (stopped) return null;
       const latest = latestRecord(targetId);
       if (!latest) return null;
       const changes = typeof makeChanges === 'function' ? makeChanges(latest) : makeChanges;
-      if (!changes || !Object.keys(changes).length) return latest;
+      if (!changes || !Object.keys(changes).length) return null;
       if (isSelected(targetId, targetTurn)) status.textContent = 'Saving…';
       try {
         const updated = await api('models/' + encodeURIComponent(targetId), 'PATCH', { revision: latest.revision || 0, ...changes });
@@ -1226,7 +1265,7 @@ export function mountModels(root, {
         canvas.classList.remove('library-canvas-placing');
         anchorsSection?.dispose(); anchorsSection = null;
         const oldObj = currentObject, oldRec = currentObjectRecord, oldLease = currentObjectLease;
-        current = null; currentObject = null; currentObjectRecord = null; currentObjectLease = null; propsSignature = null;
+        current = null; currentObject = null; currentObjectRecord = null; currentObjectLease = null; displayedFrame = null; propsSignature = null;
         preview.setModel(null);
         releaseModelObject(oldObj, oldRec, oldLease?.kit);
         oldLease?.release();
@@ -1572,11 +1611,13 @@ export function mountModels(root, {
     anchorsSection = mountAnchorsSection(propsHost, {
       getRecord: () => current,
       getModel: loadedCurrentObject,
-      patchModel: makeChanges => patchModel(makeChanges),
+      getFrame: currentDisplayedFrame,
+      patchModel: (makeChanges, opts) => patchModel(makeChanges, opts),
       getPlacing: () => placingAnchorKind,
       setPlacing: setPlacingAnchor,
       getSelectedId: () => selectedAnchorId,
       setSelectedId: setSelectedAnchor,
+      setStatus: text => { if (!stopped) status.textContent = text; },
       report,
       signal: ps,
     });
@@ -1680,6 +1721,9 @@ export function mountModels(root, {
 
   async function select(id, entry = null, { skipAutoBuild = false } = {}) {
     const turn = ++selectTurn;
+    placingAnchorKind = null;
+    placePointer = null;
+    canvas.classList.remove('library-canvas-placing');
     const record = entry || await api('models/' + encodeURIComponent(id));
     if (stopped || turn !== selectTurn) return;
     rememberImport(record);
@@ -1766,7 +1810,7 @@ export function mountModels(root, {
       abort.abort(); gridAbort?.abort(); paletteAbort?.abort(); propAbort?.abort();
       preview.setModel(null);
       const oldObj = currentObject, oldRec = currentObjectRecord, oldLease = currentObjectLease;
-      currentObject = null; currentObjectRecord = null; currentObjectLease = null;
+      currentObject = null; currentObjectRecord = null; currentObjectLease = null; displayedFrame = null;
       releaseModelObject(oldObj, oldRec, oldLease?.kit);
       oldLease?.release();
       thumbRenderer.dispose();
