@@ -18,7 +18,7 @@ import { watchMaterialCatalogue } from './material_watch.js';
 import { grassLawn } from './yard_grass.js';
 import { TIERS, pickTier, rendererName } from './twin_tiers.js';
 import { hostPoint } from './twin_hosts.js';
-import { siteRecord, siteShapeKinds, sitePoints, sourceMaterialOf, expandKeepMaterials } from './objects.js';
+import { siteRecord, siteShapeKinds, sitePoints, sourceMaterialOf, expandKeepMaterials, objectLightFrame } from './objects.js';
 import { selectionBoxes, selectionBoxFor, projectSelectionBoxes } from './editor/selection_bounds.js';
 import { keepLive } from './live/live.js';
 import { mountGlance } from './live/glance.js';
@@ -1413,6 +1413,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const objects = twin.pieces.get(piece) || [], changed = new Set();
         const proxy = twin.pickObjects.get(piece);
         const box = new THREE.Box3();
+        const updatedLights = new Set();
         for (const object of [...objects, proxy].filter(Boolean)) {
           if (changed.has(object.geometry)) continue;
           changed.add(object.geometry);
@@ -1510,8 +1511,22 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
               }
               normal.needsUpdate = true;
             } else geometry.computeVertexNormals();
+            if (object !== proxy) {
+              const updateLight = material => {
+                if (!material) return;
+                if (material.userData?.unlitSource) updateLight(material.userData.unlitSource);
+                const tag = material.userData?.objectLight;
+                if (!tag?.lightAt || tag.id !== piece || updatedLights.has(tag)) return;
+                if (objectLightFrame(object, tag) !== object) return;
+                updatedLights.add(tag);
+                const p = deform(tag.lightAt[0], -tag.lightAt[2], tag.lightAt[1]);
+                tag.lightAt = [p[0], p[2], -p[1]];
+              };
+              for (const entry of [object.material, faded.get(object), fadeCopies.get(object), focusStyle.baseMaterial(object), selectedMaterials.get(object)])
+                for (const material of entry ? [].concat(entry) : []) updateLight(material);
+            }
           }
-          if (owned) {
+          if (owned && owned.length !== ranges.length) {
             const point = new THREE.Vector3();
             for (const r of owned) for (let i = r.start; i < r.start + r.count; i++)
               geometry.boundingBox.expandByPoint(point.fromBufferAttribute(geometry.attributes.position, i));
@@ -1522,6 +1537,15 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
               box.expandByPoint(new THREE.Vector3().fromBufferAttribute(geometry.attributes.position, i));
             else box.union(geometry.boundingBox);
           }
+        }
+        if (updatedLights.size) {
+          focusStyle.syncMaterials((source, target) => {
+            const sTag = source?.userData?.objectLight, tTag = target?.userData?.objectLight;
+            if (sTag && tTag && updatedLights.has(sTag) && !updatedLights.has(tTag)) {
+              tTag.lightAt = [...sTag.lightAt];
+              updatedLights.add(tTag);
+            }
+          });
         }
         if (!box.isEmpty()) {
           record.box.copy(box);
@@ -1645,7 +1669,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             const oldWall = wallsBefore.get(old.host?.wall || old.wall), wall = after.walls.find(w => w.id === wallId);
             const angle = (list !== 'items' || piece.object_kind === 'lamp') && oldWall && wall ? Math.atan2(wall.to[1] - wall.from[1], wall.to[0] - wall.from[0])
               - Math.atan2(oldWall.to[1] - oldWall.from[1], oldWall.to[0] - oldWall.from[0])
-              + (old.host?.side && piece.host?.side && old.host.side !== piece.host.side ? Math.PI : 0) : 0;
+              + ((old.host?.side === 'right') !== (piece.host?.side === 'right') ? Math.PI : 0) : 0;
             const resized = list === 'openings' && !same([old.width, old.sill, old.head], [piece.width, piece.sill, piece.head]);
             if (!a || !b || same(a, b) && !angle && !resized || parent?.userData.levelKey !== key) continue;
             const c = Math.cos(angle), s = Math.sin(angle);

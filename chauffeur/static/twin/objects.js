@@ -239,10 +239,11 @@ export function resolveObjectLightPosition(position, box, object = null) {
   return fallback;
 }
 
-// Refresh cached lamp materials with the current placement's local light point.
+// Refresh cached lamp materials with the current placement's local light point and ceiling flag.
 export function syncObjectLight(model, matrix = null) {
   const base = model?.userData?.objectLightAt;
   const next = base ? (matrix ? new THREE.Vector3(...base).applyMatrix4(matrix).toArray() : [...base]) : null;
+  const ceiling = !!model?.userData?.objectLightCeiling;
   const seen = new Set();
   model?.traverse(o => {
     for (const material of o.material ? [].concat(o.material) : []) {
@@ -251,6 +252,8 @@ export function syncObjectLight(model, matrix = null) {
       seen.add(material);
       if (next) tag.lightAt = [...next];
       else delete tag.lightAt;
+      if (ceiling) tag.ceiling = true;
+      else delete tag.ceiling;
     }
   });
 }
@@ -308,6 +311,10 @@ export function applyObjectMaterials(model, piece, { id = piece.id, record = mod
   } else if (isLamp) {
     delete model.userData.objectLightRoot;
     delete model.userData.objectLightAt;
+  }
+  if (isLamp) {
+    if (piece.host?.ceiling) model.userData.objectLightCeiling = true;
+    else delete model.userData.objectLightCeiling;
   }
   const glow = isLamp && !model.userData?.heavyStandIn && record?.glow?.length ? new Set(record.glow) : null;
   const copies = new Map(), glowCopies = new Map();

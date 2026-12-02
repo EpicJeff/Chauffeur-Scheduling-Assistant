@@ -98,6 +98,11 @@ const wDefault = m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { wall
 nearV(m.copyDir({}, [0, 0, -1]).applyQuaternion(wDefault.quaternion).toArray(), [0, 0, 1]);
 nearV(m.copyDir({}, [0, 1, 0]).applyQuaternion(wDefault.quaternion).toArray(), [0, 1, 0]);
 nearV(m.worldToLot(wDefault.position), [5, 0.25, 6]);
+// With model bounds, default wall mount uses back centre [0, size[1]/2, -size[2]/2] in anchor frame
+assert.deepEqual(m.defaultWallMount({ size: [0.2, 0.4, 0.2] }).at, [0, 0.2, -0.1]);
+assert.deepEqual(m.mountOf({ size: [0.2, 0.4, 0.2] }, m.DEFAULT_WALL_MOUNT).at, [0, 0.2, -0.1]);
+const wSized = m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { wall: 'w1', side: 'left', at: 5, z: 6 }, rotation: 0 }, [5, 0.25, 6], { size: [0.2, 0.4, 0.2] });
+nearV(m.worldToLot(m.copyPoint({ size: [0.2, 0.4, 0.2] }, [0, 0.2, -0.1]).applyQuaternion(wSized.quaternion).add(wSized.position)), [5, 0.25, 6]);
 // No-mount ceiling default: bottom centre on ceiling, flipped upside down so model hangs below ceiling
 const cDefault = m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { ceiling: 'r1', u: 0.5, v: 0.5 }, rotation: 0 }, [5, 5, 9], {});
 nearV(m.worldToLot(cDefault.position), [5, 5, 9]);

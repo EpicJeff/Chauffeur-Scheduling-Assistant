@@ -15,6 +15,7 @@ const THREE = await import(three);
 const { FT } = await import(file('static/twin/twin_light_math.js'));
 const { hostPoint } = await import(file('static/twin/twin_hosts.js'));
 const { buildTwin } = await import(file('static/twin/twin_generator.js'));
+const { mountTwin } = await import(file('static/twin/twin_view.js'));
 const { rememberImport, forgetImport, disposeObject } = await import(file('static/twin/twin_library.js'));
 const { placedCopies } = await import(file('static/twin/bake/model_occluders.js'));
 const { objectLightsOf } = await import(file('static/twin/bake/runtime.js'));
@@ -89,6 +90,8 @@ const pendantDoc = makeLampGltf(pendantVertsBrass, pendantVertsShade);
 const ids = {
   sconce: 'import-' + 'a'.repeat(32),
   sconceBare: 'import-' + 'b'.repeat(32),
+  sconceBareFixed: 'import-' + '1'.repeat(32),
+  sconcePlain: 'import-' + '2'.repeat(32),
   pendant: 'import-' + 'c'.repeat(32),
   pendantBare: 'import-' + 'd'.repeat(32),
   pendantNoLight: 'import-' + 'e'.repeat(32),
@@ -109,6 +112,16 @@ const records = {
     id: ids.sconceBare, kind: 'lamp', model: 'sconce.gltf', files: { 'sconce.gltf': true },
     parts, parts_version: 1, glow: ['Shade'], size: [0.2, 0.4, 0.2],
     anchors: [{ id: 'bulb', kind: 'light', at: [0, 0.3, 0.08], dir: [0, 1, 0] }],
+  },
+  [ids.sconceBareFixed]: {
+    id: ids.sconceBareFixed, kind: 'lamp', model: 'sconce.gltf', files: { 'sconce.gltf': true },
+    parts, parts_version: 1, glow: ['Shade'], size: [0.2, 0.4, 0.2],
+    fix: { height_m: 0.8, turn: 90 },
+    anchors: [{ id: 'bulb', kind: 'light', at: [0, 0.3, 0.08], dir: [0, 1, 0] }],
+  },
+  [ids.sconcePlain]: {
+    id: ids.sconcePlain, kind: 'lamp', model: 'sconce.gltf', files: { 'sconce.gltf': true },
+    parts, parts_version: 1, size: [0.2, 0.4, 0.2],
   },
   [ids.pendant]: {
     id: ids.pendant, kind: 'lamp', model: 'pendant.gltf', files: { 'pendant.gltf': true },
@@ -244,15 +257,9 @@ try {
       assert.ok(verts.some(v => Math.hypot(v[0] - expectedV0.x, v[1] - expectedV0.y, v[2] - expectedV0.z) < 1e-4),
         `${item.id}: generator vertex matches shared transform`);
 
-      if (item.asset !== ids.sconceBare) {
-        // Mount point [0, 0.2, -0.1] lands ON the wall surface!
-        const surfWorld = buildingWorldPoint(b, pt);
-        nearV(expectedV0.toArray(), surfWorld, 1e-4, `${item.id}: mount point on wall face`);
-      } else {
-        // No-mount wall default: origin [0,0,0] on wall face, -z into wall, +z into room
-        const surfWorld = buildingWorldPoint(b, pt);
-        nearV(worldT.position.toArray(), surfWorld, 1e-4, 'w-bare: origin on wall face');
-      }
+      // Mount point (explicit or default back centre [0, 0.2, -0.1]) lands ON the wall surface!
+      const surfWorld = buildingWorldPoint(b, pt);
+      nearV(expectedV0.toArray(), surfWorld, 1e-4, `${item.id}: mount point on wall face`);
 
       // Verify object light sits IN FRONT of the wall (into the room on the drop side)!
       const light = lights.find(l => l.device === `object:b1:${item.id}`);
@@ -281,6 +288,37 @@ try {
     const lLod = lights.find(l => l.device === 'object:b1:w-lod');
     assert.ok(lLod, 'LOD wall lamp has object light');
     disposeObject(twin.root);
+
+    // 1b. Review check: 0.2 x 0.4 x 0.2 m bare sconce (no mount anchor) on wall at [6, 0.25, 5] ft
+    //     has its back face flush with the wall and centred at host height (with and without fix).
+    const barePlan = makePlan([
+      { id: 'w-bare-exact', asset: ids.sconceBare, object_kind: 'lamp', emissive: true, rotation: 0, state: 'settled',
+        host: { wall: 'w-south', side: 'left', at: 6, z: 5 } },
+      { id: 'w-bare-fixed', asset: ids.sconceBareFixed, object_kind: 'lamp', emissive: true, rotation: 0, state: 'settled',
+        host: { wall: 'w-south', side: 'left', at: 6, z: 5 } },
+    ], { position: [0, 0], rotation: 0, base: 0 });
+    const bareTwin = buildTwin(barePlan, kit, 'high', { viewing: false });
+    await bareTwin.ready;
+    {
+      const verts = worldVertsOf(bareTwin, 'b1', 'w-bare-exact');
+      const planYs = verts.map(v => -v[2] / FT), planZs = verts.map(v => v[1] / FT);
+      near(Math.min(...planYs), 0.25, 1e-4, 'bare sconce back face flush with wall at y=0.25 ft');
+      near(Math.max(...planYs), 0.25 + 0.2 / FT, 1e-4, 'bare sconce protrudes into room');
+      near(Math.min(...planZs), 5 - 0.2 / FT, 1e-4, 'bare sconce bottom symmetric below host height');
+      near(Math.max(...planZs), 5 + 0.2 / FT, 1e-4, 'bare sconce top symmetric above host height');
+      assert.ok(verts.some(v => Math.hypot(v[0] / FT - 6, -v[2] / FT - 0.25, v[1] / FT - 5) < 1e-4),
+        'bare sconce back centre [0, 0.2, -0.1] lands at [6, 0.25, 5] ft');
+    }
+    {
+      const verts = worldVertsOf(bareTwin, 'b1', 'w-bare-fixed');
+      const planYs = verts.map(v => -v[2] / FT), planZs = verts.map(v => v[1] / FT);
+      near(Math.min(...planYs), 0.25, 1e-4, 'fixed bare sconce back face flush with wall');
+      near(Math.min(...planZs), 5 - 0.4 / FT, 1e-4, 'fixed bare sconce scaled height symmetric around host z');
+      near(Math.max(...planZs), 5 + 0.4 / FT, 1e-4, 'fixed bare sconce scaled top symmetric around host z');
+      assert.ok(verts.some(v => Math.hypot(v[0] / FT - 6, -v[2] / FT - 0.25, v[1] / FT - 5) < 1e-4),
+        'fixed bare sconce original back centre lands at [6, 0.25, 5] ft');
+    }
+    disposeObject(bareTwin.root);
     console.log('ok wall lamp generator, bake matrix, defaults, rotation, LOD and object light');
   }
 
@@ -438,6 +476,122 @@ try {
     near(ops[0].host.v, 7 / 10, 1e-2, 'ceiling lamp slid across room v');
     abort.abort();
     console.log('ok wall/ceiling lamp card fields and Move drag (along wall + up/down)');
+  }
+
+  // 5. Entry-point settle deform: raising/moving a hosted wall lamp moves objectLight.lightAt with geometry.
+  {
+    const startPlan = makePlan([
+      { id: 'w-lamp', asset: ids.sconce, object_kind: 'lamp', emissive: true, rotation: 0, state: 'settled',
+        host: { wall: 'w-south', side: 'left', at: 6, z: 5 } },
+    ], { position: [0, 0], rotation: 0, base: 0 });
+    const raisedPlan = makePlan([
+      { id: 'w-lamp', asset: ids.sconce, object_kind: 'lamp', emissive: true, rotation: 0, state: 'settled',
+        host: { wall: 'w-south', side: 'left', at: 6, z: 7 } },
+    ], { position: [0, 0], rotation: 0, base: 0 });
+    const turnedPlan = makePlan([
+      { id: 'w-lamp', asset: ids.sconce, object_kind: 'lamp', emissive: true, rotation: 0, state: 'settled',
+        host: { wall: 'w-east', side: 'left', at: 4, z: 6 } },
+    ], { position: [0, 0], rotation: 0, base: 0 });
+    const flippedPlan = makePlan([
+      { id: 'w-lamp', asset: ids.sconce, object_kind: 'lamp', emissive: true, rotation: 0, state: 'settled',
+        host: { wall: 'w-east', side: 'right', at: 4, z: 6 } },
+    ], { position: [0, 0], rotation: 0, base: 0 });
+
+    globalThis.Renderer.prototype.getSize ||= function(v) { return v.set(1440, 900); };
+    globalThis.Renderer.prototype.outputColorSpace ||= THREE.SRGBColorSpace;
+    location.search = '?test=1&tier=high';
+    const host = new Element(), shell = new Element();
+    shell.className = 'editor-shell'; shell.append(host);
+    const view = await mountTwin(host, { plan: structuredClone(startPlan), kit, tier: 'high', bake: false });
+    try {
+      view.materialWatcher?.stop?.();
+      const initialLight = objectLightsOf(view.scene, {}).lights.find(l => l.device === 'object:b1:w-lamp');
+      assert.ok(initialLight, 'mounted wall lamp has initial object light');
+      near(initialLight.at[2], 5 + 0.1 / FT, 1e-4, 'initial wall lamp light at 5.328 ft');
+
+      // Select the lamp before raising so selection material variants stay in step too.
+      const selectLamp = { selected: 'b1:w-lamp', members: [{ kind: 'item', building: 'b1', pieceId: 'w-lamp' }], room: null };
+      const clearSelect = { selected: null, members: [], room: null };
+      view.setSelection(selectLamp);
+      await view.selectionReady;
+
+      for (const [label, targetPlan] of [['raise 5->7 ft', raisedPlan], ['move to w-east', turnedPlan], ['flip side', flippedPlan]]) {
+        const res = await view.settle(structuredClone(targetPlan));
+        assert.equal(res.path, 'deform', `${label}: takes deform path`);
+        const fresh = buildTwin(targetPlan, kit, 'high', { viewing: false });
+        await fresh.ready;
+        const freshLight = objectLightsOf(fresh.root, {}).lights.find(l => l.device === 'object:b1:w-lamp');
+        const settledSelected = objectLightsOf(view.scene, {}).lights.find(l => l.device === 'object:b1:w-lamp');
+        nearV(settledSelected.at, freshLight.at, 1e-4, `${label} (selected): objectLight matches fresh build`);
+        view.setSelection(clearSelect);
+        await view.selectionReady;
+        const settledDeselected = objectLightsOf(view.scene, {}).lights.find(l => l.device === 'object:b1:w-lamp');
+        nearV(settledDeselected.at, freshLight.at, 1e-4, `${label} (deselected): base material objectLight matches fresh build`);
+        view.setSelection(selectLamp);
+        await view.selectionReady;
+        disposeObject(fresh.root);
+      }
+    } finally {
+      view.dispose();
+    }
+    console.log('ok mountTwin settle deform keeps anchored objectLight aligned with geometry');
+  }
+
+  // 6. Material reuse: floor -> ceiling and ceiling -> floor refresh ceiling flag on cached materials.
+  {
+    const floorPlan = makePlan([
+      { id: 'plain-lamp', asset: ids.sconcePlain, object_kind: 'lamp', emissive: true, rotation: 0, state: 'settled',
+        host: { floor: 'r1', u: 0.5, v: 0.5 } },
+    ], { position: [0, 0], rotation: 0, base: 0 });
+    const ceilPlan = makePlan([
+      { id: 'plain-lamp', asset: ids.sconcePlain, object_kind: 'lamp', emissive: true, rotation: 0, state: 'settled',
+        host: { ceiling: 'r1', u: 0.5, v: 0.5 } },
+    ], { position: [0, 0], rotation: 0, base: 0 });
+
+    const lampMaterialsOf = root => {
+      const mats = new Set();
+      root.traverse(o => {
+        for (const m of o.material ? [].concat(o.material) : [])
+          if (m?.userData?.objectLight?.id === 'b1:plain-lamp') mats.add(m);
+      });
+      return [...mats];
+    };
+
+    const tFloor = buildTwin(floorPlan, kit, 'high', { viewing: false });
+    await tFloor.ready;
+    const floorMats = lampMaterialsOf(tFloor.root);
+    assert.ok(floorMats.length > 0, 'floor plain lamp has objectLight material');
+
+    const tCeilReuse = buildTwin(ceilPlan, kit, 'high', { viewing: false, previous: tFloor });
+    await tCeilReuse.ready;
+    const tCeilFresh = buildTwin(ceilPlan, kit, 'high', { viewing: false });
+    await tCeilFresh.ready;
+
+    const ceilReuseMats = lampMaterialsOf(tCeilReuse.root);
+    assert.equal(ceilReuseMats[0], floorMats[0], 'floor -> ceiling reuses cached lamp material');
+    const ceilReuseLight = objectLightsOf(tCeilReuse.root, {}).lights.find(l => l.device === 'object:b1:plain-lamp');
+    const ceilFreshLight = objectLightsOf(tCeilFresh.root, {}).lights.find(l => l.device === 'object:b1:plain-lamp');
+    nearV(ceilReuseLight.at, ceilFreshLight.at, 1e-4, 'floor -> ceiling reused light matches fresh build');
+    assert.ok(ceilReuseLight.at[2] < 8, `floor -> ceiling light hangs below 9 ft ceiling (${ceilReuseLight.at[2]})`);
+
+    const tFloorReuse = buildTwin(floorPlan, kit, 'high', { viewing: false, previous: tCeilReuse });
+    await tFloorReuse.ready;
+    const tFloorFresh = buildTwin(floorPlan, kit, 'high', { viewing: false });
+    await tFloorFresh.ready;
+
+    const floorReuseMats = lampMaterialsOf(tFloorReuse.root);
+    assert.equal(floorReuseMats[0], floorMats[0], 'ceiling -> floor reuses cached lamp material');
+    const floorReuseLight = objectLightsOf(tFloorReuse.root, {}).lights.find(l => l.device === 'object:b1:plain-lamp');
+    const floorFreshLight = objectLightsOf(tFloorFresh.root, {}).lights.find(l => l.device === 'object:b1:plain-lamp');
+    nearV(floorReuseLight.at, floorFreshLight.at, 1e-4, 'ceiling -> floor reused light matches fresh build');
+    assert.ok(floorReuseLight.at[2] > 1.2, `ceiling -> floor light sits above floor lamp (${floorReuseLight.at[2]})`);
+
+    disposeObject(tFloor.root);
+    disposeObject(tCeilReuse.root);
+    disposeObject(tCeilFresh.root);
+    disposeObject(tFloorReuse.root);
+    disposeObject(tFloorFresh.root);
+    console.log('ok material reuse refreshes ceiling flag for floor <-> ceiling');
   }
 } finally {
   globalThis.fetch = prevFetch;

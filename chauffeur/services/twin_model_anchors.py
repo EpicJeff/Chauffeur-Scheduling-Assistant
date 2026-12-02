@@ -20,6 +20,17 @@ DEFAULT_MOUNT = {'id': 'mount', 'kind': 'mount', 'name': 'Mount', 'at': [0.0, 0.
 DEFAULT_WALL_MOUNT = {'id': 'mount', 'kind': 'mount', 'name': 'Mount', 'at': [0.0, 0.0, 0.0], 'dir': [0.0, 0.0, -1.0]}
 
 
+def default_wall_mount(frame=None):
+    """Back centre of the original bounds in the anchor frame (before size/turn fix)."""
+    size = (frame or {}).get('size')
+    if not isinstance(size, (list, tuple)) or len(size) < 3:
+        return DEFAULT_WALL_MOUNT
+    if any(type(v) not in (int, float) or not math.isfinite(v) for v in size[:3]):
+        return DEFAULT_WALL_MOUNT
+    return {'id': 'mount', 'kind': 'mount', 'name': 'Mount',
+            'at': [0.0, float(size[1]) / 2.0, -float(size[2]) / 2.0], 'dir': [0.0, 0.0, -1.0]}
+
+
 def _finite(value, label, low, high):
     if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
         raise ValueError(f'Choose a finite {label} from {low:g} to {high:g}.')

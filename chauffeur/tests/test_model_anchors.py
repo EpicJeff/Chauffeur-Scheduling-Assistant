@@ -53,6 +53,9 @@ class Anchors(unittest.TestCase):
         self.assertEqual(ma.DEFAULT_MOUNT['dir'], [0.0, -1.0, 0.0])
         self.assertEqual(ma.DEFAULT_WALL_MOUNT, {'id': 'mount', 'kind': 'mount', 'name': 'Mount',
                                                  'at': [0.0, 0.0, 0.0], 'dir': [0.0, 0.0, -1.0]})
+        self.assertEqual(ma.default_wall_mount({'size': [0.2, 0.4, 0.2]}),
+                         {'id': 'mount', 'kind': 'mount', 'name': 'Mount', 'at': [0.0, 0.2, -0.1], 'dir': [0.0, 0.0, -1.0]})
+        self.assertEqual(ma.default_wall_mount({}), ma.DEFAULT_WALL_MOUNT)
 
 
 if __name__ == '__main__':

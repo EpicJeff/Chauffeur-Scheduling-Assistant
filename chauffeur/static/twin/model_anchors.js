@@ -14,8 +14,16 @@ export const DEFAULT_MOUNT = Object.freeze({ id: 'mount', kind: 'mount', name: '
 export const DEFAULT_WALL_MOUNT = Object.freeze({ id: 'mount', kind: 'mount', name: 'Mount', at: [0, 0, 0], dir: [0, 0, -1] });
 const Y = new THREE.Vector3(0, 1, 0);
 
+// Back centre of the original bounds in the anchor frame (metres, +y up, origin bottom centre, before fix).
+export function defaultWallMount(frame) {
+  const size = frame?.size;
+  if (!Array.isArray(size) || size.length < 3 || !Number.isFinite(size[1]) || !Number.isFinite(size[2])) return DEFAULT_WALL_MOUNT;
+  return { id: 'mount', kind: 'mount', name: 'Mount', at: [0, size[1] / 2, -size[2] / 2], dir: [0, 0, -1] };
+}
+
 export const anchorsOf = (frame, kind) => (frame?.anchors || []).filter(a => a.kind === kind);
-export const mountOf = (frame, fallback = DEFAULT_MOUNT) => anchorsOf(frame, 'mount')[0] || fallback;
+export const mountOf = (frame, fallback = DEFAULT_MOUNT) => anchorsOf(frame, 'mount')[0]
+  || (fallback === DEFAULT_WALL_MOUNT ? defaultWallMount(frame) : fallback);
 export const lotToWorld = p => new THREE.Vector3(p[0] * FT, p[2] * FT, -p[1] * FT);
 export const worldToLot = v => [v.x / FT, -v.z / FT, v.y / FT];
 const lotDir = n => new THREE.Vector3(n[0], n[2], -n[1]).normalize();
@@ -86,7 +94,7 @@ export function hostedLampTransform(building, item, point, frame) {
   if (!normal) return null;
   const scale = itemScale(item);
   const at = [point[0], point[1], point[2] + (item.elevation || 0)];
-  const fallbackMount = 'wall' in item.host ? DEFAULT_WALL_MOUNT : DEFAULT_MOUNT;
+  const fallbackMount = 'wall' in item.host ? defaultWallMount(frame) : DEFAULT_MOUNT;
   const { position, quaternion } = mountTransform(
     { at, normal, rotationDeg: item.rotation || 0, scale, fallbackMount }, frame);
   return { position, quaternion, scale };
