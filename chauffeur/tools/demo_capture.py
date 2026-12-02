@@ -310,18 +310,33 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   }
   if (shot === 'study-unit') {
     const body = document.querySelector('#pwa-study-body');
+    const sheet = document.querySelector('#pwa-study-overlay .pwa-sheet');
     const topLine = document.querySelector('#pwa-study-body [data-study-top-line]');
     const progress = document.querySelector('#pwa-study-body [data-study-progress]');
     const practice = document.querySelector('#pwa-study-body [data-study-practice-cards]');
     const testRow = document.querySelector('#pwa-study-body [data-study-test-row]');
     const coming = document.querySelector('#pwa-study-body [data-study-coming-up]');
     const mats = document.querySelector('#pwa-study-body [data-study-materials]');
-    const text = body?.textContent || '';
+    const comingSummary = coming?.querySelector?.('summary');
+    const matsSummary = mats?.querySelector?.('summary');
+    const taughtBlocks = [...document.querySelectorAll('#pwa-study-body ul')]
+      .filter(ul => visible(ul) && !ul.closest?.('details')
+        && visible(ul.parentElement) && !ul.parentElement.closest?.('details'))
+      .map(ul => {
+        const card = ul.parentElement;
+        const headingEl = card.firstElementChild;
+        const heading = headingEl && headingEl !== ul && visible(headingEl)
+          ? (headingEl.textContent || '').trim() : '';
+        const bullets = [...(ul.querySelectorAll?.('li') || [])]
+          .filter(li => visible(li) && (li.textContent || '').trim().length > 0);
+        return { heading, bullets };
+      });
+    const hasTaughtSections = ['Cloud kinds', 'How rain forms'].every(title =>
+      taughtBlocks.some(block => block.heading === title && block.bullets.length === 3));
     ready = path.endsWith('/app')
       && visible(body)
-      && text.includes('Clouds and rain')
-      && text.includes('Cloud kinds')
-      && text.includes('How rain forms')
+      && (body.textContent || '').includes('Clouds and rain')
+      && hasTaughtSections
       && visible(topLine) && (topLine.textContent || '').includes('Clouds quiz')
       && visible(progress) && (progress.textContent || '').includes('Known 5 · Learning 4 · Not started 3')
       && visible(practice) && (practice.textContent || '').includes('Practice 12 cards')
@@ -329,7 +344,22 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && (testRow.textContent || '').includes('Clouds quiz')
       && (testRow.textContent || '').includes('Last practice: 4 of 6')
       && visible(coming) && !coming.open && !coming.hasAttribute?.('open')
-      && visible(mats) && !mats.open && !mats.hasAttribute?.('open');
+      && visible(comingSummary) && (comingSummary.textContent || '').includes('Coming up')
+      && visible(mats) && !mats.open && !mats.hasAttribute?.('open')
+      && visible(matsSummary) && (matsSummary.textContent || '').includes('Materials');
+    if (final && ready) {
+      const sheetBox = visible(sheet) ? sheet.getBoundingClientRect() : null;
+      const inStudyFrame = el => {
+        if (!visible(el) || !sheetBox) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= window.innerHeight
+          && rect.left >= 0 && rect.right <= window.innerWidth
+          && rect.top >= sheetBox.top && rect.bottom <= sheetBox.bottom
+          && rect.left >= sheetBox.left && rect.right <= sheetBox.right;
+      };
+      ready = ready && !!sheetBox && (sheet.scrollTop || 0) === 0
+        && inStudyFrame(comingSummary) && inStudyFrame(matsSummary);
+    }
   }
   if (shot === 'study-test') {
     const body = document.querySelector('#pwa-study-body');
@@ -1297,7 +1327,9 @@ def _capture_pages(served, data, token, out, shots):
             from tools import demo_seed
             with _shot_stage(study_shots[0], 'study seed'):
                 seeded_study = demo_seed.seed_study(now.date())
-            with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
+            # A tall phone (430x932): the study sheet is capped at 85dvh, and 844 px leaves
+            # the closed Materials fold below the still.
+            with desktop.context.browser.new_context(viewport=dict(width=430, height=932),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
                     reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
                 page = phone.new_page()

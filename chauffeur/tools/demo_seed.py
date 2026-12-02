@@ -58,7 +58,7 @@ INVENTED_TEXT = frozenset((
     'I put together two dress looks and two separates looks.',
     # Study aids demo seed
     'Sky science', 'Clouds and rain', 'Clouds quiz',
-    'Cloud kinds', 'How rain forms', 'Puddle science', 'Rainbow light',
+    'Cloud kinds', 'How rain forms', 'Puddles', 'Rainbow light',
     'Cumulus clouds are fluffy white puffs. Stratus clouds form low grey layers. Cirrus clouds are high wispy ice streaks. There are 3 main cloud kinds on our chart.',
     'Sun warmth evaporates water into vapour. Rising vapour cools and condenses into cloud droplets. Heavy droplets fall as rain. Water freezes at 0 C and boils at 100 C.',
     'Rain collects in puddles on flat ground. Some water soaks into soil as runoff slows. Warm sun dries a shallow puddle in 2 hours.',
@@ -1588,7 +1588,7 @@ def seed_study(today=None):
 
     root = _require_demo_storage('demo study seed')
     from models.schemas import KidTask
-    from services import storage, study_check, study_store
+    from services import storage, study_aids, study_check, study_store
     from tools.demo_isolation import assert_household
 
     if not storage.get_member('pip'):
@@ -1600,7 +1600,9 @@ def seed_study(today=None):
     elif isinstance(today, str):
         today = dt.date.fromisoformat(today)
 
-    class_key = 'demo-sky-science'
+    canvas_course_id = 900101
+    canvas_module_id = 900201
+    class_key = f'course_{canvas_course_id}'
     class_name = 'Sky science'
     unit_name = 'Clouds and rain'
     test_title = 'Clouds quiz'
@@ -1608,16 +1610,16 @@ def seed_study(today=None):
     material_spec = [
         (1, 'Cloud kinds',
          'Cumulus clouds are fluffy white puffs. Stratus clouds form low grey layers. '
-         'Cirrus clouds are high wispy ice streaks. There are 3 main cloud kinds on our chart.'),
+         'Cirrus clouds are high wispy ice streaks. There are 3 main cloud kinds on our chart.', -14),
         (2, 'How rain forms',
          'Sun warmth evaporates water into vapour. Rising vapour cools and condenses into cloud droplets. '
-         'Heavy droplets fall as rain. Water freezes at 0 C and boils at 100 C.'),
-        (3, 'Puddle science',
+         'Heavy droplets fall as rain. Water freezes at 0 C and boils at 100 C.', -10),
+        (3, 'Puddles',
          'Rain collects in puddles on flat ground. Some water soaks into soil as runoff slows. '
-         'Warm sun dries a shallow puddle in 2 hours.'),
+         'Warm sun dries a shallow puddle in 2 hours.', -6),
         (4, 'Rainbow light',
          'Sunlight bends inside falling raindrops and splits into 7 rainbow colours. '
-         'You see a rainbow when the sun is behind you and rain is ahead.'),
+         'You see a rainbow when the sun is behind you and rain is ahead.', 4),
     ]
     section_spec = [
         (0, 'Cloud kinds', [
@@ -1692,7 +1694,7 @@ def seed_study(today=None):
     test_indices = (0, 3, 4, 5, 6, 11)
 
     words = {class_name, unit_name, test_title}
-    for _pos, title, text in material_spec:
+    for _pos, title, text, _unlock_offset in material_spec:
         words.update((title, text))
     for _idx, heading, bullets in section_spec:
         words.add(heading)
@@ -1712,17 +1714,43 @@ def seed_study(today=None):
     cls = storage.ensure_school_class('pip', class_key, class_name)
     storage.update_school_class(cls['id'], {'name': class_name})
 
-    unit = study_store.create_unit('pip', class_key, unit_name, today=today)
+    unit = study_store.find_canvas_unit('pip', canvas_course_id, canvas_module_id)
+    if unit is None:
+        unit = study_store.create_unit(
+            'pip', class_key, unit_name,
+            canvas_course_id=canvas_course_id,
+            canvas_module_id=canvas_module_id,
+            position=1, today=today,
+        )
     materials = []
-    for pos, title, text in material_spec:
-        mat = study_store.add_scan_material(unit['id'], 'pip', title, text, today=today, position=pos)
-        updates = {'digested_hash': mat['text_hash']}
-        # Scan materials act as an automatic taught signal unless marked gone; keep position 4 past hand_line=3.
-        if pos > 3:
-            updates['meta'] = {'gone': True}
-        mat = study_store.update_material(mat['id'], updates)
+    for pos, title, text, unlock_offset in material_spec:
+        unlock_at = dt.datetime.combine(
+            today + timedelta(days=unlock_offset),
+            dt.time(13, 0),
+            tzinfo=dt.timezone.utc,
+        ).isoformat()
+        meta = {
+            'content_id': f'demo-page-{pos}',
+            'unlock_at': unlock_at,
+            'due_at': None,
+            'completed': None,
+            'module_position': 1,
+            'drip': True,
+            'gone': False,
+        }
+        mat, _ = study_store.upsert_canvas_material(
+            unit['id'], 'pip', f'demo-item-{pos}',
+            type='Page', title=title, position=pos, text=text,
+            canvas_updated=unlock_at, readable=True, today=today, meta=meta,
+        )
+        mat = study_store.update_material(mat['id'], {'digested_hash': mat['text_hash']})
         materials.append(mat)
-    study_store.update_unit(unit['id'], {'hand_line': 3, 'auto_line': 3})
+    study_store.update_unit(unit['id'], {'hand_line': 3})
+    now = dt.datetime.combine(today, dt.time(8, 12), tzinfo=ZoneInfo(DEMO_TIMEZONE))
+    line = study_aids.taught_line(unit['id'], now=now)
+    if line != {'auto': 3, 'hand': 3, 'effective': 3}:
+        raise RuntimeError(f'demo study taught line mismatch: {line}')
+    unit = study_store.get_unit(unit['id'])
 
     for mat_idx, heading, bullets in section_spec:
         study_store.add_section(unit['id'], heading, bullets, [materials[mat_idx]['id']], today=today)

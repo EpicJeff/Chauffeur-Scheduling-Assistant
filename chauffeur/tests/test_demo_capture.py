@@ -168,6 +168,7 @@ window.__twin = {
 };
 window.__demoGutterFrame = {run:'demo-run', spout:'demo-spout'};
 for (const shot of input.shots) {
+  window.innerHeight = 900; window.innerWidth = 1600;
   window.__twin.state.time = shot === 'twin-lit-models' ? 'night' : 'auto';
   window.__editor.selected = () => ({pieceId:shot.startsWith('twin-awning-')?'demo-awning':shot==='twin-posts'?'front-porch':shot==='twin-room-focus'?'rm1':'r1',buildingId:'synth-house'});
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
@@ -277,16 +278,66 @@ for (const shot of input.shots) {
     nodes.set('#house-materials [data-yard-look="lawn"]',node);
     nodes.set('#house-materials [data-yard-look="water"]',node);
   }
+  let studyUnitFixtures = null;
   if(shot==='study-unit') {
-    const body = {...node, textContent:'Clouds and rain Cloud kinds How rain forms'};
-    const closed = {...node, open:false, hasAttribute:()=>false};
+    window.innerWidth = 390; window.innerHeight = 844;
+    const makeSection = (heading, bullets, inDetails = false) => {
+      const headingEl = {...node, textContent: heading};
+      const items = bullets.map(text => ({...node, textContent: text}));
+      const card = {...node, firstElementChild: headingEl, closest: sel => (inDetails && sel === 'details' ? {} : null)};
+      return {
+        ...node,
+        parentElement: card,
+        closest: sel => (inDetails && sel === 'details' ? {} : null),
+        querySelectorAll: sel => sel === 'li' ? items : [],
+      };
+    };
+    const taught1 = makeSection('Cloud kinds', [
+      'Cumulus clouds look like fluffy white puffs.',
+      'Stratus clouds spread in low grey layers.',
+      'Cirrus clouds are high, wispy ice streaks.',
+    ]);
+    const taught2 = makeSection('How rain forms', [
+      'Warm sun turns water into invisible vapour.',
+      'Cool air condenses vapour into cloud droplets.',
+      'Heavy droplets join and fall as rain.',
+    ]);
+    const comingUl = makeSection('Rainbow light', [
+      'Sunlight splits into 7 colours inside raindrops.',
+      'Look away from the sun to spot a rainbow.',
+    ], true);
+    const sheet = {
+      ...node, scrollTop: 0,
+      getBoundingClientRect: () => ({top: 126, bottom: 844, left: 0, right: 390}),
+    };
+    const comingSummary = {
+      ...node, textContent: 'Coming up 3 cards',
+      getBoundingClientRect: () => ({top: 710, bottom: 754, left: 35, right: 355}),
+    };
+    const matsSummary = {
+      ...node, textContent: 'Materials 4',
+      getBoundingClientRect: () => ({top: 780, bottom: 824, left: 35, right: 355}),
+    };
+    const coming = {
+      ...node, open: false, hasAttribute: () => false,
+      querySelector: sel => sel === 'summary' ? comingSummary : null,
+    };
+    const mats = {
+      ...node, open: false, hasAttribute: () => false,
+      textContent: 'Materials 4 Cloud kinds How rain forms Puddles Rainbow light',
+      querySelector: sel => sel === 'summary' ? matsSummary : null,
+    };
+    const body = {...node, textContent: 'Clouds and rain Cloud kinds How rain forms Puddles Rainbow light'};
+    studyUnitFixtures = {makeSection, taught1, taught2, comingUl, sheet, comingSummary, matsSummary, coming, mats};
+    nodes.set('#pwa-study-overlay .pwa-sheet', sheet);
     nodes.set('#pwa-study-body', body);
-    nodes.set('#pwa-study-body [data-study-top-line]', {...node, textContent:'Clouds quiz · Covered up to: Puddle science'});
-    nodes.set('#pwa-study-body [data-study-progress]', {...node, textContent:'Known 5 · Learning 4 · Not started 3'});
-    nodes.set('#pwa-study-body [data-study-practice-cards]', {...node, textContent:'Practice 12 cards'});
-    nodes.set('#pwa-study-body [data-study-test-row]', {...node, textContent:'Clouds quiz Last practice: 4 of 6, Sunday'});
-    nodes.set('#pwa-study-body [data-study-coming-up]', closed);
-    nodes.set('#pwa-study-body [data-study-materials]', closed);
+    nodes.set('#pwa-study-body ul', [taught1, taught2, comingUl]);
+    nodes.set('#pwa-study-body [data-study-top-line]', {...node, textContent: 'Clouds quiz · Covered up to: Puddles'});
+    nodes.set('#pwa-study-body [data-study-progress]', {...node, textContent: 'Known 5 · Learning 4 · Not started 3'});
+    nodes.set('#pwa-study-body [data-study-practice-cards]', {...node, textContent: 'Practice 12 cards'});
+    nodes.set('#pwa-study-body [data-study-test-row]', {...node, textContent: 'Clouds quiz Last practice: 4 of 6, Sunday'});
+    nodes.set('#pwa-study-body [data-study-coming-up]', coming);
+    nodes.set('#pwa-study-body [data-study-materials]', mats);
   }
   if(shot==='study-test') {
     nodes.set('#pwa-study-body', {...node, textContent:'Clouds quiz'});
@@ -296,15 +347,14 @@ for (const shot of input.shots) {
   }
   assert.equal(check({shot,final:true}).ready, true, shot);
   if(shot==='study-unit') {
+    const {makeSection, taught1, taught2, comingUl, sheet, comingSummary, matsSummary, coming, mats} = studyUnitFixtures;
     const prog = nodes.get('#pwa-study-body [data-study-progress]');
     nodes.set('#pwa-study-body [data-study-progress]', {...prog, textContent:'Known 0 · Learning 0 · Not started 0'});
     assert.equal(check({shot,final:true}).ready,false,'study-unit requires seeded progress counts');
     nodes.set('#pwa-study-body [data-study-progress]', prog);
-    const coming = nodes.get('#pwa-study-body [data-study-coming-up]');
     nodes.set('#pwa-study-body [data-study-coming-up]', {...coming, open:true, hasAttribute:a=>a==='open'});
     assert.equal(check({shot,final:true}).ready,false,'study-unit Coming up fold must stay closed');
     nodes.set('#pwa-study-body [data-study-coming-up]', coming);
-    const mats = nodes.get('#pwa-study-body [data-study-materials]');
     nodes.set('#pwa-study-body [data-study-materials]', {...mats, open:true, hasAttribute:a=>a==='open'});
     assert.equal(check({shot,final:true}).ready,false,'study-unit Materials fold must stay closed');
     nodes.set('#pwa-study-body [data-study-materials]', mats);
@@ -312,6 +362,66 @@ for (const shot of input.shots) {
     nodes.set('#pwa-study-body [data-study-test-row]', {...testRow, textContent:'Clouds quiz'});
     assert.equal(check({shot,final:true}).ready,false,'study-unit requires last attempt line');
     nodes.set('#pwa-study-body [data-study-test-row]', testRow);
+    // Negative case: material titles kept in Materials fold/body, but taught sections removed.
+    nodes.set('#pwa-study-body ul', [comingUl]);
+    assert.equal(check({shot,final:true}).ready,false,'study-unit empty study sheet must fail even when material titles exist');
+    // Negative case: sections with matching headings placed inside <details> folds must not count.
+    nodes.set('#pwa-study-body ul', [
+      makeSection('Cloud kinds', ['A', 'B', 'C'], true),
+      makeSection('How rain forms', ['D', 'E', 'F'], true),
+    ]);
+    assert.equal(check({shot,final:true}).ready,false,'study-unit sections inside details folds must not count');
+    // Negative case: taught sections kept outside folds, but bullets removed.
+    nodes.set('#pwa-study-body ul', [
+      makeSection('Cloud kinds', []),
+      makeSection('How rain forms', []),
+      comingUl,
+    ]);
+    assert.equal(check({shot,final:true}).ready,false,'study-unit taught sections without bullets must fail');
+    // Negative case: taught section with fewer than three non-empty bullets.
+    nodes.set('#pwa-study-body ul', [
+      makeSection('Cloud kinds', ['Cumulus', 'Stratus', '   ']),
+      taught2,
+      comingUl,
+    ]);
+    assert.equal(check({shot,final:true}).ready,false,'study-unit taught sections require three non-empty bullets each');
+    nodes.set('#pwa-study-body ul', [taught1, taught2, comingUl]);
+    // Negative case: fold summary below the 390x844 viewport (even when sheet does not clip it).
+    nodes.set('#pwa-study-overlay .pwa-sheet', {
+      ...sheet, getBoundingClientRect: () => ({top: 126, bottom: 920, left: 0, right: 390}),
+    });
+    const belowMatsSummary = {
+      ...matsSummary, getBoundingClientRect: () => ({top: 835, bottom: 879, left: 35, right: 355}),
+    };
+    nodes.set('#pwa-study-body [data-study-materials]', {
+      ...mats, querySelector: sel => sel === 'summary' ? belowMatsSummary : null,
+    });
+    assert.equal(check({shot,final:true}).ready,false,'study-unit fold summary below viewport must fail');
+    // Negative case: fold summary inside viewport but clipped by the sheet scroll rectangle.
+    nodes.set('#pwa-study-overlay .pwa-sheet', {
+      ...sheet, getBoundingClientRect: () => ({top: 126, bottom: 760, left: 0, right: 390}),
+    });
+    const clippedMatsSummary = {
+      ...matsSummary, getBoundingClientRect: () => ({top: 730, bottom: 774, left: 35, right: 355}),
+    };
+    nodes.set('#pwa-study-body [data-study-materials]', {
+      ...mats, querySelector: sel => sel === 'summary' ? clippedMatsSummary : null,
+    });
+    assert.equal(check({shot,final:true}).ready,false,'study-unit fold summary clipped by sheet must fail');
+    // Negative case: Coming up summary clipped by sheet.
+    const clippedComingSummary = {
+      ...comingSummary, getBoundingClientRect: () => ({top: 730, bottom: 774, left: 35, right: 355}),
+    };
+    nodes.set('#pwa-study-body [data-study-materials]', mats);
+    nodes.set('#pwa-study-body [data-study-coming-up]', {
+      ...coming, querySelector: sel => sel === 'summary' ? clippedComingSummary : null,
+    });
+    assert.equal(check({shot,final:true}).ready,false,'study-unit Coming up summary clipped by sheet must fail');
+    // Negative case: sheet scrolled away from top.
+    nodes.set('#pwa-study-body [data-study-coming-up]', coming);
+    nodes.set('#pwa-study-overlay .pwa-sheet', {...sheet, scrollTop: 35});
+    assert.equal(check({shot,final:true}).ready,false,'study-unit sheet must be scrolled to top');
+    nodes.set('#pwa-study-overlay .pwa-sheet', sheet);
   }
   if(shot==='study-test') {
     const rev = nodes.get('#pwa-study-body [data-study-reveal]');
@@ -1765,7 +1875,7 @@ print('mixed board seed guards, shapes, tray states and month cap passed')
             demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['study-unit', 'study-test'])
         seed.assert_called_once_with(now.date())
         kwargs = desktop.context.browser.new_context.call_args.kwargs
-        self.assertEqual(kwargs['viewport'], dict(width=390, height=844))
+        self.assertEqual(kwargs['viewport'], dict(width=430, height=932))
         self.assertEqual(kwargs['device_scale_factor'], 2)
         self.assertTrue(kwargs['is_mobile'])
         self.assertTrue(kwargs['has_touch'])
@@ -1830,21 +1940,35 @@ with isolated_data() as data:
         meta = seed_study(today)
 
     classes = storage.get_school_classes('pip')
-    cls = next((c for c in classes if c['key'] == 'demo-sky-science'), None)
+    cls = next((c for c in classes if c['key'] == meta['class_key']), None)
     assert cls and storage.school_class_display(cls) == 'Sky science', classes
 
     unit = study_store.get_unit(meta['unit_id'])
-    assert unit and unit['member_id'] == 'pip' and unit['class_key'] == 'demo-sky-science'
+    assert unit and unit['member_id'] == 'pip' and unit['class_key'] == meta['class_key']
     assert unit['name'] == 'Clouds and rain'
-    assert unit['canvas_course_id'] is None and unit['canvas_module_id'] is None
+    assert unit['canvas_course_id'] is not None and unit['canvas_module_id'] is not None, unit
+    assert unit['class_key'] == f"course_{unit['canvas_course_id']}", unit
+    found = study_store.find_canvas_unit('pip', unit['canvas_course_id'], unit['canvas_module_id'])
+    assert found and found['id'] == unit['id'], found
     assert unit['hand_line'] == 3
 
     materials = study_store.list_materials(unit['id'])
-    assert [m['title'] for m in materials] == ['Cloud kinds', 'How rain forms', 'Puddle science', 'Rainbow light']
+    assert [m['title'] for m in materials] == ['Cloud kinds', 'How rain forms', 'Puddles', 'Rainbow light']
     assert [m['position'] for m in materials] == [1, 2, 3, 4]
-    assert all(m['source'] == 'scan' for m in materials)
-    line = study_aids.taught_line(unit['id'])
-    assert line['effective'] == 3, line
+    assert all(m['source'] == 'canvas' for m in materials), [m['source'] for m in materials]
+    assert all(not (m.get('meta') or {}).get('gone') for m in materials), [m.get('meta') for m in materials]
+    assert all((m.get('meta') or {}).get('drip') is True for m in materials), [m.get('meta') for m in materials]
+    assert all((m.get('meta') or {}).get('completed') is None for m in materials)
+    assert all((m.get('meta') or {}).get('due_at') is None for m in materials)
+    unlocks = [(m.get('meta') or {}).get('unlock_at') for m in materials]
+    assert all(isinstance(u, str) and u for u in unlocks) and len(set(unlocks)) == 4, unlocks
+    now = demo_morning()
+    assert [study_aids._has_passed(u, now) for u in unlocks] == [True, True, True, False], unlocks
+    assert dt.datetime.fromisoformat(unlocks[3]).date() == today + dt.timedelta(days=4), unlocks[3]
+    study_store.update_unit(unit['id'], {'auto_line': None})
+    line = study_aids.taught_line(unit['id'], now=now)
+    assert line == {'auto': 3, 'hand': 3, 'effective': 3}, line
+    assert study_store.get_unit(unit['id'])['auto_line'] == 3
     assert [study_aids.is_taught(m, line) for m in materials] == [True, True, True, False]
 
     sections = study_store.list_sections(unit['id'])
