@@ -470,6 +470,7 @@ with db_lock:
     study_tests_table = db.table('study_tests')
     study_attempts_table = db.table('study_attempts')
     study_test_units_table = db.table('study_test_units')
+    study_pending_table = db.table('study_pending')
     optional_decisions_table = db.table('optional_decisions')
     # Canceled occurrences. Unlike decisions these are NEVER pruned: the
     # record is the reschedule memory ("canceled, coach sick") and the

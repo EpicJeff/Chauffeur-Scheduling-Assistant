@@ -299,6 +299,56 @@ def attempt_line(attempt, today=None):
 
 MAX_INPUT_CHARS = 30000
 _DAILY_LOCK = threading.Lock()
+_PENDING_LOCK = threading.RLock()
+_BUILD_LOCK = threading.Lock()
+_BUILDING_TESTS = set()
+
+
+def test_build_running(task_id):
+    with _BUILD_LOCK:
+        return task_id in _BUILDING_TESTS
+
+
+def check_pending(member_id):
+    """Foreground recovery; reads never call this. Serialize progress application."""
+    checked = []
+    with _PENDING_LOCK:
+        for row in study_store.list_pending(member_id)[:5]:
+            if row['kind'] == 'question' and not row.get('attempt_id'):
+                continue
+            if row['kind'] == 'card':
+                item = study_store.get_card(row['card_id'])
+                unit = study_store.get_unit(item['unit_id']) if item else None
+                if not unit or unit['member_id'] != member_id:
+                    study_store.delete_pending(row['id'])
+                    continue
+                prompt = item['front']
+            else:
+                test = study_store.get_test(row['test_id'])
+                task = storage.get_kid_task(test['task_id']) if test else None
+                item = next((q for q in test['questions'] if q['id'] == row['question_id']), None) if test else None
+                if not item or not task or task['member_id'] != member_id:
+                    study_store.delete_pending(row['id'])
+                    continue
+                prompt = item['prompt']
+            result = study_check.check(prompt, item['answer'], row['given'])
+            if result['status'] == 'pending':
+                study_store.bump_pending(row['id'])
+                break
+            with storage.db_lock, storage.db.transaction():
+                # A deletion during the provider call must not recreate progress.
+                if not any(p['id'] == row['id'] for p in study_store.list_pending(member_id)):
+                    continue
+                if row['kind'] == 'card':
+                    record_card(member_id, row['card_id'], result)
+                else:
+                    study_store.resolve_pending_question(row, result['status'])
+                study_store.delete_pending(row['id'])
+            checked.append({**{key: row[key] for key in ('kind', 'card_id', 'test_id', 'question_id')},
+                            'status': result['status']})
+        return dict(checked=checked, still_pending=len(study_store.list_pending(member_id)))
+
+
 # A pool deferral stops the current daily pass without adding private flags to
 # either public result shape. Foreground callers and other threads are isolated.
 _DAILY_PASS = ContextVar('study_daily_pass', default=None)
@@ -451,6 +501,11 @@ def _pool_call(workflow, user, foreground, now, settings):
         if state is not None:
             state['deferred'] = True
             state['retry_at'] = retry_at
+    elif 'error' in reply:
+        state = _DAILY_PASS.get()
+        if state is not None:
+            state['deferred'] = True
+            state['retry_at'] = retry_at
     return reply
 
 
@@ -474,10 +529,16 @@ def _pending(unit_id):
                   key=lambda m: (m['added_on'], m['position']))
 
 
+def _chunk_at(material):
+    return material.get('chunk_at', 0) if material.get('chunk_hash') == material['text_hash'] else 0
+
+
 def _input_materials(materials, whole):
     sent, size = [], 0
     for material in materials:
-        text = material['text']
+        # Practice tests still use the start of taught material, not the unit's
+        # daily digest cursor. Only unit generation advances that cursor.
+        text = material['text'][_chunk_at(material):] if whole else material['text']
         if whole and sent and size + len(text) > MAX_INPUT_CHARS:
             break
         text = text[:MAX_INPUT_CHARS - size]
@@ -528,36 +589,71 @@ def update_unit(unit_id, *, foreground=False, now=None, settings=None):
         _waiting([unit_id], result['retry_at'], now)
         return result
     clean = sanitize_unit_output(reply, [m['id'] for m in sent])
-    fronts = {(c['material_id'], _front(c['front'])) for c in clean['cards']}
-    old_fronts = {(c['material_id'], _front(c['front'])) for c in cards}
-    for card in cards:
-        if card['material_id'] in changed and (card['material_id'], _front(card['front'])) not in fronts:
-            study_store.set_card_hidden(card['id'], True)
+    old_fronts = {(c['material_id'], _front(c['front'])): c for c in cards}
+    kept = {m['id']: set((m.get('meta') or {}).get('kept_cards', []))
+            if m.get('chunk_hash') == m['text_hash'] else set() for m in pending[:len(sent)]}
     for card in clean['cards']:
         key = (card['material_id'], _front(card['front']))
-        if key in old_fronts or len(cards) + result['cards'] >= 120:
+        if key in old_fronts:
+            old = old_fronts[key]
+            kept[card['material_id']].add(old['id'])
+            if card['material_id'] in changed and old['answer'] != card['answer']:
+                study_store.update_card_answer(old['id'], card['answer'])
             continue
-        if study_store.add_card(unit_id, card['material_id'], card['front'], card['answer'], today=now.date()):
+        if len(cards) + result['cards'] >= 120:
+            continue
+        saved = study_store.add_card(unit_id, card['material_id'], card['front'], card['answer'], today=now.date())
+        if saved:
             result['cards'] += 1
-            old_fronts.add(key)
+            old_fronts[key] = saved
+            kept[card['material_id']].add(saved['id'])
     section_ids = {frozenset(s['material_ids']): s['id'] for s in sections}
     for section in clean['sections']:
         key = frozenset(section['material_ids'])
         if key in section_ids:
+            if any(_chunk_at(m) > 0 and m['id'] in key for m in pending[:len(sent)]):
+                prior = next(s for s in study_store.list_sections(unit_id) if s['id'] == section_ids[key])
+                section = dict(section, bullets=list(dict.fromkeys(prior['bullets'] + section['bullets'])))
             study_store.update_section(section_ids[key], section)
         else:
             saved = study_store.add_section(unit_id, section['heading'], section['bullets'],
                                             section['material_ids'], today=now.date())
             section_ids[key] = saved['id']
         result['sections'] += 1
-    for material in pending[:len(sent)]:
-        study_store.update_material(material['id'], {'digested_hash': material['text_hash']})
+    for material, chunk in zip(pending, sent):
+        at = _chunk_at(material) + len(chunk['text'])
+        complete = at >= len(material['text'])
+        meta = dict(material.get('meta') or {})
+        if complete:
+            if material['id'] in changed:
+                for card in cards:
+                    if card['material_id'] == material['id'] and card['id'] not in kept[material['id']]:
+                        study_store.set_card_hidden(card['id'], True)
+            meta.pop('kept_cards', None)
+        else:
+            meta['kept_cards'] = sorted(kept[material['id']])
+        fields = dict(chunk_hash=material['text_hash'], chunk_at=0 if complete else at, meta=meta)
+        if complete:
+            fields['digested_hash'] = material['text_hash']
+        study_store.update_material(material['id'], fields)
     study_store.update_unit(unit_id, {'status_line': ''})
     result['status'] = 'updated'
     return result
 
 
 def build_practice_test(task_id, *, foreground=False, now=None, settings=None):
+    with _BUILD_LOCK:
+        if task_id in _BUILDING_TESTS:
+            return dict(status='waiting', retry_at=None)
+        _BUILDING_TESTS.add(task_id)
+    try:
+        return _build_practice_test(task_id, foreground=foreground, now=now, settings=settings)
+    finally:
+        with _BUILD_LOCK:
+            _BUILDING_TESTS.discard(task_id)
+
+
+def _build_practice_test(task_id, *, foreground=False, now=None, settings=None):
     task = storage.get_kid_task(task_id)
     unit_ids = link_test(task) if task else []
     if not unit_ids:

@@ -17028,7 +17028,8 @@ def study_unit(unit_id: str, request: Request, member_id: str):
             'materials': [{**{k: m[k] for k in ('id', 'title', 'source', 'type', 'readable', 'position')},
                            'hidden': bool(m.get('hidden')),
                            'coming_up': not study_aids.is_taught(m, line)} for m in materials],
-            'line': line, 'progress': counts, 'tests': tests}
+            'line': line, 'progress': counts, 'tests': tests,
+            'pending_count': len(study_store.list_pending(member_id))}
 
 
 @app.post('/api/study/units')
@@ -17062,10 +17063,11 @@ def study_update(unit_id: str, request: Request, body: dict):
 
 @app.get('/api/study/cards/today')
 def study_cards_today(request: Request, member_id: str):
-    from services import study_aids
+    from services import study_aids, study_store
     _study_identity(request, member_id)
-    return [dict(_study_question(c, 'front'), unit_id=c['unit_id'])
-            for c in study_aids.todays_cards(member_id)]
+    return {'cards': [dict(_study_question(c, 'front'), unit_id=c['unit_id'])
+                      for c in study_aids.todays_cards(member_id)],
+            'pending_count': len(study_store.list_pending(member_id))}
 
 
 def _study_given(body):
@@ -17077,12 +17079,29 @@ def _study_given(body):
 
 @app.post('/api/study/cards/{card_id}/answer')
 def study_answer_card(card_id: str, request: Request, body: dict):
-    from services import study_aids, study_check
+    from services import study_aids, study_check, study_store
     member_id, _ = _study_body(request, body)
     card = _study_owned('card', card_id, member_id)
-    result = study_check.check(card['front'], card['answer'], _study_given(body))
-    _study_call(study_aids.record_card, member_id, card_id, result)
+    given = _study_given(body)
+    with study_aids._PENDING_LOCK:
+        result = study_check.check(card['front'], card['answer'], given)
+        with storage.db_lock, storage.db.transaction():
+            _study_owned('card', card_id, member_id)
+            _study_call(study_aids.record_card, member_id, card_id, result)
+            if result['status'] == 'pending':
+                study_store.save_pending(member_id, 'card', given, card_id=card_id)
+            else:
+                for row in study_store.list_pending(member_id):
+                    if row['card_id'] == card_id:
+                        study_store.delete_pending(row['id'])
     return result
+
+
+@app.post('/api/study/pending/check')
+def study_pending_check(request: Request, body: dict):
+    from services import study_aids
+    member_id, _ = _study_body(request, body)
+    return _study_call(study_aids.check_pending, member_id)
 
 
 @app.post('/api/study/cards/{card_id}/hide')
@@ -17116,12 +17135,14 @@ def study_get_test(task_id: str, request: Request, member_id: str):
                 materials = {u['id']: study_store.list_materials(u['id']) for u in candidates}
                 ids = study_aids._match_units(task, candidates, materials)
                 units = [u for u in candidates if u['id'] in ids]
-        return {'status': 'waiting' if any(
-            (u.get('status_line') or '').lower().startswith(('updating', 'waiting'))
-            for u in units) else 'none'}
+        return {'status': 'waiting' if study_aids.test_build_running(task_id) else 'none',
+                'unit_ids': [u['id'] for u in units], 'class_key': task.get('course_key'),
+                'message': next((u['status_line'] for u in units if u.get('status_line')), ''),
+                'pending_count': 0}
     attempt = study_store.last_attempt(member_id, test['id'])
     return {'test_id': test['id'], 'questions': [_study_question(q, 'prompt') for q in test['questions']],
-            'built_on': test['built_on'], 'last_attempt': study_aids.attempt_line(attempt) if attempt else None}
+            'built_on': test['built_on'], 'last_attempt': study_aids.attempt_line(attempt) if attempt else None,
+            'pending_count': len(study_store.list_pending(member_id, test['id']))}
 
 
 @app.post('/api/study/tests/{task_id}/build')
@@ -17139,24 +17160,39 @@ def study_build_test(task_id: str, request: Request, body: dict):
 
 @app.post('/api/study/tests/{test_id}/answer')
 def study_answer_question(test_id: str, request: Request, body: dict):
-    from services import study_check
+    from services import study_check, study_aids, study_store
     member_id, _ = _study_body(request, body)
     test = _study_owned('test', test_id, member_id)
     question = next((q for q in test['questions'] if q['id'] == body.get('question_id')), None)
     if not question:
         raise HTTPException(status_code=404, detail='Question not found.')
-    return study_check.check(question['prompt'], question['answer'], _study_given(body))
+    given = _study_given(body)
+    with study_aids._PENDING_LOCK:
+        result = study_check.check(question['prompt'], question['answer'], given)
+        with storage.db_lock, storage.db.transaction():
+            _study_owned('test', test_id, member_id)
+            if result['status'] == 'pending':
+                study_store.save_pending(member_id, 'question', given, test_id=test_id, question_id=question['id'])
+            else:
+                for row in study_store.list_pending(member_id, test_id):
+                    if row['question_id'] == question['id']:
+                        if row.get('attempt_id'):
+                            study_store.resolve_pending_question(row, result['status'])
+                        study_store.delete_pending(row['id'])
+        return result
 
 
 @app.post('/api/study/tests/{test_id}/finish')
 def study_finish_test(test_id: str, request: Request, body: dict):
-    from services import study_aids
+    from services import study_aids, study_store
     member_id, _ = _study_body(request, body)
     _study_owned('test', test_id, member_id)
     results = body.get('results')
     if not isinstance(results, list):
         raise HTTPException(status_code=400, detail='An attempt needs checked results.')
-    attempt = _study_call(study_aids.record_attempt, member_id, test_id, results)
+    with study_aids._PENDING_LOCK, storage.db_lock, storage.db.transaction():
+        attempt = _study_call(study_aids.record_attempt, member_id, test_id, results)
+        study_store.attach_pending(attempt)
     return dict(attempt, attempt_line=study_aids.attempt_line(attempt))
 
 

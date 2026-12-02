@@ -119,7 +119,81 @@ def scenario_input_budget_and_filters():
     with mock.patch.object(model_pools, 'call_pool_json', return_value={}) as pool:
         update(u)
         check(len(json.loads(pool.call_args.args[3])['materials'][0]['text']) == 30000, 'oversize first cut')
-    check(ss.get_material(a['id'])['digested_hash'] == a['text_hash'], 'cut input marked')
+    check(ss.get_material(a['id'])['digested_hash'] is None
+          and ss.get_material(a['id'])['chunk_at'] == 30000, 'cut input waits for remaining text')
+
+
+def scenario_chunks_and_corrected_answer():
+    reset()
+    u = unit()
+    m = material(u, text='a' * 30000 + 'b' * 15000)
+    first = output(m, ('First?',))
+    first['cards'][0]['answer'] = dict(kind='number', correct='41', value=41)
+    with mock.patch.object(model_pools, 'call_pool_json', side_effect=[
+            first, output(m, ('Second?',))]) as pool:
+        update(u)
+        check(ss.get_material(m['id'])['digested_hash'] is None, 'first chunk not digested')
+        update(u)
+        check(json.loads(pool.call_args.args[3])['materials'][0]['text'] == 'b' * 15000, 'second chunk is remainder')
+    check([c['front'] for c in ss.list_cards(u['id'])] == ['First?', 'Second?'], 'earlier chunk cards kept')
+    check(ss.get_material(m['id'])['digested_hash'] == m['text_hash']
+          and ss.get_material(m['id'])['chunk_at'] == 0, 'last chunk completes hash')
+    old = ss.list_cards(u['id'])[0]
+    check(sa.study_check.check(old['front'], old['answer'], '41')['status'] == 'right', 'old numeric key before correction')
+    ss.set_card_hidden(old['id'], True)
+    sa.record_card(u['member_id'], old['id'], 'right', TODAY)
+    review = ss.get_review(u['member_id'], old['id'])
+    m = ss.update_material(m['id'], {'text': 'c' * 30000 + 'd' * 15000})
+    corrected = output(m, ('First?',))
+    corrected['cards'][0]['answer'] = dict(kind='number', correct='42', value=42)
+    with mock.patch.object(model_pools, 'call_pool_json', side_effect=[corrected, output(m, ('Third?',))]):
+        update(u)
+        check(not ss.list_cards(u['id'])[1]['hidden'], 'old cards wait until last chunk')
+        update(u)
+    card = ss.get_card(old['id'])
+    check(card['id'] == old['id'] and card['seq'] == old['seq'] and card['hidden'], 'identity and hidden state kept')
+    check(ss.get_review(u['member_id'], old['id']) == review, 'review unchanged by correction')
+    check(sa.study_check.check(card['front'], card['answer'], '42')['status'] == 'right'
+          and sa.study_check.check(card['front'], card['answer'], '41')['status'] == 'wrong', 'real checker uses corrected key')
+    check(ss.list_cards(u['id'])[1]['hidden'], 'unmatched old card hidden after last chunk')
+    check(not ss.get_material(m['id'])['meta'].get('kept_cards'), 'chunk keep metadata cleared')
+
+
+def scenario_daily_two_unit_failure():
+    reset()
+    units = [unit(), unit()]
+    for u in units:
+        material(u)
+    with mock.patch.object(storage, 'get_all_members', return_value=[dict(id=units[0]['member_id'])]), \
+            mock.patch.object(model_pools, 'call_pool_json', return_value={'error': 'wire'}) as pool:
+        check(sa.run_daily(NOW, settings={}) == dict(tests=0, units=0), 'failure updates no unit')
+        check(pool.call_count == 1 and storage.get_app_state('study_calls')['count'] == 1, 'failure stops and counts')
+    check(ss.get_unit(units[0]['id'])['status_line'] and not ss.get_unit(units[1]['id'])['status_line'], 'second unit untouched')
+
+
+def scenario_chunk_restart_and_refresh():
+    reset()
+    u = unit()
+    m = material(u, text='a' * 30000 + 'b' * 15000)
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=output(m)):
+        update(u)
+    partial = ss.get_material(m['id'])
+    same = material(u, text=m['text'], completed=True)
+    check(same['chunk_at'] == 30000 and same['meta']['kept_cards'] == partial['meta']['kept_cards'], 'refresh retains chunk keep ids')
+    changed = ss.update_material(m['id'], {'text': 'c' * 30000 + 'd' * 15000})
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=output(m)) as pool:
+        update(u)
+        check(json.loads(pool.call_args.args[3])['materials'][0]['text'] == 'c' * 30000, 'changed hash restarts at zero')
+    before = ss.get_material(m['id'])
+    with mock.patch.object(model_pools, 'call_pool_json', return_value={'error': 'wire'}):
+        update(u)
+    check(ss.get_material(m['id']) == before, 'failed chunk advances nothing')
+    final = output(m, ('Final?',))
+    final['sections'][0]['bullets'] = ['The last chunk.']
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=final):
+        update(u)
+    check(ss.get_material(m['id'])['digested_hash'] == changed['text_hash'], 'new hash finishes')
+    check(ss.list_sections(u['id'])[0]['bullets'] == ['Cells have membranes.', 'The last chunk.'], 'earlier chunk sheet survives')
 
 
 def scenario_sanitizers_and_caps():
@@ -308,7 +382,7 @@ def scenario_daily_priority_and_stops():
         with mock.patch.object(storage, 'get_all_members', return_value=[dict(id=u['member_id']), dict(id=other['member_id'])]), \
                 mock.patch.object(model_pools, 'call_pool_json', return_value=reply) as pool:
             sa.run_daily(NOW, settings={'study_daily_calls': 2})
-            check(pool.call_count == (1 if reply.get('deferred') else 2), 'practice deferral stops; wire failure continues to cap')
+            check(pool.call_count == 1, 'practice deferral and provider failure stop the pass')
 
 
 def scenario_poll_loop_hook():
@@ -626,7 +700,8 @@ def scenario_settings_endpoint_clamp():
     store.update_settings.assert_called_with({'study_daily_calls': 9})
 
 
-SCENARIOS = [scenario_update_and_grow, scenario_input_budget_and_filters, scenario_sanitizers_and_caps,
+SCENARIOS = [scenario_chunks_and_corrected_answer, scenario_chunk_restart_and_refresh, scenario_daily_two_unit_failure,
+             scenario_update_and_grow, scenario_input_budget_and_filters, scenario_sanitizers_and_caps,
              scenario_stored_front_stays_stable,
              scenario_daily_call_cap_and_failures, scenario_practice_tests,
              scenario_practice_input_budget_and_empty_taught, scenario_daily_run,

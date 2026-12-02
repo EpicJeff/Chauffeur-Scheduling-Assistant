@@ -14,7 +14,7 @@ from services import deletion, storage, study_check, study_store as ss
 TODAY = dt.date(2026, 12, 1)
 ANSWER = {'kind': 'term', 'correct': '  cell  ', 'accept': ['cell'], 'extra': 'drop'}
 TABLES = ('units', 'materials', 'sections', 'cards', 'reviews', 'tests',
-          'attempts', 'test_units')
+          'attempts', 'test_units', 'pending')
 
 
 def _tables():
@@ -507,7 +507,44 @@ def scenario_fractional_material_positions():
     check(zero['position'] == 0, 'explicit zero is retained')
 
 
-SCENARIOS = [scenario_fractional_material_positions, scenario_units, scenario_canvas_upsert_and_material_edits, scenario_scan_positions,
+def scenario_pending_cascades_and_answer_update():
+    _reset()
+    u = _unit()
+    m = _scan(u)
+    check(m['chunk_hash'] is None and m['chunk_at'] == 0, 'chunk defaults')
+    card = _card(u, m)
+    ss.set_card_hidden(card['id'], True)
+    updated = ss.update_card_answer(card['id'], ANSWER)
+    check(updated['answer'] == study_check.sanitize_answer(ANSWER) and updated['hidden'], 'answer sanitizer and hidden')
+    check(ss.update_card_answer(card['id'], {}) is None and ss.get_card(card['id']) == updated, 'bad answer rejected')
+    test = ss.save_test('task', [u['id']], [dict(id='q1', material_id=m['id'])], 'hash')
+    for delete in ('card', 'material', 'unit', 'test', 'member'):
+        _reset()
+        u = _unit()
+        m = _scan(u)
+        card = _card(u, m)
+        test = ss.save_test('task', [u['id']], [dict(id='q1', material_id=m['id'])], 'hash')
+        ss.save_pending('child-a', 'card', 'original', card_id=card['id'])
+        ss.save_pending('child-a', 'question', 7, test_id=test['id'], question_id='q1')
+        ss.save_pending('child-b', 'card', 'other', card_id='unrelated')
+        if delete == 'card':
+            ss.delete_card(card['id'])
+            check([p['kind'] for p in ss.list_pending('child-a')] == ['question'], 'card cascade')
+        elif delete == 'material':
+            ss.delete_material(m['id'])
+        elif delete == 'unit':
+            ss.delete_unit(u['id'])
+        elif delete == 'test':
+            ss.delete_test(test['id'])
+            check([p['kind'] for p in ss.list_pending('child-a')] == ['card'], 'test cascade')
+        else:
+            ss.delete_member_study('child-a')
+        if delete in ('material', 'unit', 'member'):
+            check(not ss.list_pending('child-a'), 'content/member cascades pending')
+        check(len(ss.list_pending('child-b')) == 1, 'other member pending retained')
+
+
+SCENARIOS = [scenario_pending_cascades_and_answer_update, scenario_fractional_material_positions, scenario_units, scenario_canvas_upsert_and_material_edits, scenario_scan_positions,
              scenario_move_material, scenario_delete_material, scenario_delete_unit_keeps_history,
              scenario_sections_and_cards, scenario_reviews, scenario_latest_test, scenario_attempts,
              scenario_test_units, scenario_delete_member, scenario_defaults_and_write_fences]

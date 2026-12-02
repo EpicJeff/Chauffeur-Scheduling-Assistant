@@ -36,6 +36,7 @@ INDEX_SPEC = {
     "study_tests": [["id"], ["task_id"]],
     "study_attempts": [["member_id"], ["test_id"]],
     "study_test_units": [["task_id"], ["unit_id"]],
+    "study_pending": [["member_id"]],
     "lookups": [["id"], ["mission_id"]],
     "finds": [["id"], ["mission_id"], ["project_id"]],
     "page_checks": [["mission_id"]],
