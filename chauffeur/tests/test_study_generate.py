@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import threading
 from types import SimpleNamespace
 import uuid
 from unittest import mock
@@ -613,8 +614,6 @@ def scenario_changed_material_prompt():
 def scenario_cached_test_count():
     reset()
     u = unit()
-    # This scenario tests cache reuse after migration, not the one-time rebuild.
-    ss.update_unit(u['id'], {'card_rules': sa.CARD_RULES})
     m = material(u, content_id=123)
     t = task(u)
     with mock.patch.object(model_pools, 'call_pool_json', side_effect=[questions(m), output(m)]) as pool:
@@ -1047,20 +1046,25 @@ def scenario_hide_plan_cards_and_daily_once():
 
 def scenario_start_rebuild_and_daily_rules():
     reset()
-    old, current, empty = unit(), unit(), unit()
-    a, b = material(old), material(current)
-    for m in (a, b):
+    old, version_one, null_rules, current, empty = [unit() for _ in range(5)]
+    a, b, c, d = [material(u) for u in (old, version_one, null_rules, current)]
+    for m in (a, b, c, d):
         ss.update_material(m['id'], {'digested_hash': m['text_hash']})
-    ss.update_unit(current['id'], {'card_rules': sa.CARD_RULES})
+    storage.study_units_table.update(lambda row: row.pop('card_rules'), storage.Query().id == old['id'])
+    ss.update_unit(version_one['id'], {'card_rules': 1})
+    ss.update_unit(null_rules['id'], {'card_rules': None})
+    check(current['card_rules'] == ss.CARD_RULES == sa.CARD_RULES, 'new units use current rules')
     with mock.patch.object(storage, 'get_all_members', return_value=[dict(id=old['member_id'])]), \
             mock.patch.object(model_pools, 'credentials', return_value=('', '')), \
             mock.patch.object(model_pools, 'call_pool_json') as pool:
         sa.run_daily(NOW, settings={})
         pool.assert_not_called()
-    check(ss.get_material(a['id'])['digested_hash'] == sa._REBUILD_HASH
-          and ss.get_material(a['id'])['meta']['rebuild'], 'old rules automatically queued')
-    check(ss.get_material(b['id'])['digested_hash'] == b['text_hash'], 'current rules untouched')
-    check(all(ss.get_unit(u['id'])['card_rules'] == sa.CARD_RULES for u in (old, current, empty)),
+    check(all(ss.get_material(m['id'])['digested_hash'] == sa._REBUILD_HASH
+              and ss.get_material(m['id'])['meta']['rebuild'] for m in (a, b, c)),
+          'missing, version 1 and null rules automatically queued')
+    check(ss.get_material(d['id'])['digested_hash'] == d['text_hash'], 'fresh unit left untouched')
+    check(all(ss.get_unit(u['id'])['card_rules'] == sa.CARD_RULES
+              for u in (old, version_one, null_rules, current, empty)),
           'even empty units marked current')
     before = ss.list_units(old['member_id'])
     check(sa.start_rebuild('missing') == 0 and ss.list_units(old['member_id']) == before,
@@ -1107,6 +1111,8 @@ def scenario_rebuild_chunks_continue_and_clean_sections():
             mock.patch.object(model_pools, 'call_pool_json', side_effect=[first, second]) as pool:
         result = sa.rebuild_unit(u['id'], now=NOW, settings={})
         check(result['rebuilding'] and result['kept'] == 1, 'first chunk rebuild remains active')
+        check(json.loads(pool.call_args.args[3])['existing_sections'] == [],
+              'both old sections awaiting rewrite are omitted from existing_sections')
         check(not ss.get_card(drop['id'])['hidden'], 'first chunk hides nothing')
         check({s['id'] for s in ss.list_sections(u['id'])} == {rewritten['id'], stale['id']},
               'first chunk deletes no section')
@@ -1115,6 +1121,8 @@ def scenario_rebuild_chunks_continue_and_clean_sections():
         result = sa.rebuild_unit(u['id'], now=NOW, settings={})
         check(json.loads(pool.call_args.args[3])['materials'][0]['text'] == 'efgh',
               'second rebuild tap sends next chunk')
+        check(json.loads(pool.call_args.args[3])['existing_sections'] == ['Cells'],
+              'rewritten sections are excluded on subsequent chunks; stale sections are not')
     check(result['rebuilding'] is False and result['kept'] == 0, 'only old cards kept this pass counted')
     check(ss.get_card(drop['id'])['hidden'] and not ss.get_card(keep['id'])['hidden'],
           'only unkept cards hidden after final chunk')
@@ -1166,16 +1174,258 @@ def scenario_start_rebuild_filters():
           'section cleanup list merged in order without duplicates')
 
 
+def scenario_rebuild_kept_fronts_bypass_new_card_sanitizing():
+    reset()
+    u = unit()
+    m = material(u)
+    existing = [ss.add_card(u['id'], m['id'], f'Existing fact {i}?', ANSWER, TODAY) for i in range(6)]
+    reviews = [ss.put_review(u['member_id'], c['id'], box=5, due_on='2026-12-10',
+                            last_status='right', today=TODAY) for c in existing]
+    child_hidden = ss.add_card(u['id'], m['id'], 'Child hid this fact?', ANSWER, TODAY)
+    ss.set_card_hidden(child_hidden['id'], True)
+    plan = ss.add_card(u['id'], m['id'], 'What is the learning target?', ANSWER, TODAY)
+    ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+    raw = output(m, tuple(f'New fact {i}?' for i in range(4))
+                 + tuple(c['front'] for c in existing) + (child_hidden['front'], plan['front']))
+    raw['cards'][9]['front'] = '  EXISTING fact 5?! '
+    raw['cards'][9]['answer'] = {'kind': 'explain', 'correct': 'broken without key points'}
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=raw):
+        result = sa.rebuild_unit(u['id'], now=NOW, settings={})
+    check(result['cards'] == 4 and result['kept'] == 6 and not result['rebuilding'],
+          'six visible kept fronts survive four new cards and a malformed echoed answer')
+    check([ss.get_card(c['id']) for c in existing] == existing,
+          'all six cards retain visible identity, ordering and stored valid answers')
+    check([ss.get_review(u['member_id'], c['id']) for c in existing] == reviews,
+          'all six earned reviews survive')
+    check(ss.get_card(child_hidden['id'])['hidden'], 'kept child hide remains hidden and is not counted')
+    check(ss.get_card(plan['id'])['hidden'], 'matching old plan question still rejected')
+    keys = {(m['id'], sa._front(c['front'])) for c in existing + [plan]}
+    capped = output(m, tuple(f'Extra fact {i}?' for i in range(12))
+                    + tuple(c['front'] for c in existing) + (plan['front'],))
+    clean = sa.sanitize_unit_output(capped, [m['id']], existing_fronts=keys)
+    check(len(clean['cards']) == 14 and not any(sa.is_plan_question(c['front']) for c in clean['cards']),
+          'optional existing fronts bypass only the eight-new-card cap, never the plan guard')
+
+
+def scenario_rebuild_ineligible_and_moved_materials():
+    for reason in ('unreadable', 'empty', 'hidden'):
+        reset()
+        u = unit()
+        a, b = material(u, text='aaaa'), material(u, 2, text='bbbb')
+        for m in (a, b):
+            ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+        stale = ss.add_section(u['id'], 'Stale', ['Old'], [], TODAY)
+        with mock.patch.object(sa, 'MAX_INPUT_CHARS', 4), \
+                mock.patch.object(model_pools, 'call_pool_json', return_value={}):
+            check(sa.rebuild_unit(u['id'], now=NOW, settings={})['rebuilding'], 'second material still active')
+            if reason == 'hidden':
+                ss.update_material(b['id'], {'hidden': True})
+            else:
+                ss.upsert_canvas_material(u['id'], u['member_id'], '2', type='Page', title='Gone',
+                    position=2, text='' if reason == 'empty' else b['text'], canvas_updated=None,
+                    readable=reason != 'unreadable', meta={'unread_reason': reason})
+                check(not ss.get_material(b['id'])['meta'].get('rebuild'), 'Canvas clears ineligible rebuild')
+            check(update(u)['status'] == 'nothing new' and not ss.list_sections(u['id']),
+                  'ineligible material cannot wedge section cleanup when no input remains')
+            check(sa.start_rebuild(u['id']) == 1, 'a later rebuild can queue the eligible material again')
+            check(not ss.get_material(b['id'])['meta'].get('rebuild'), 'start clears stale ineligible rebuild')
+            check(not sa.rebuild_unit(u['id'], now=NOW, settings={})['rebuilding'],
+                  'ineligible material cannot leave rebuilding true')
+    reset()
+    source, target = unit(), unit()
+    moved, resident = material(source), material(target)
+    for m in (moved, resident):
+        ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+    sa.start_rebuild(source['id'])
+    ss.update_material(moved['id'], {'meta': {'rebuild': True, 'kept_cards': ['old'], 'completed': True}})
+    row = ss.move_material(moved['id'], target['id'])
+    check(row['meta'] == {'completed': True} and row['digested_hash'] is None, 'move drops rebuild bookkeeping')
+    check(sa.start_rebuild(target['id']) == 1 and ss.get_material(resident['id'])['meta']['rebuild'],
+          'moved material cannot block destination rebuild')
+
+
+def scenario_start_rebuild_without_eligible_digest():
+    reset()
+    u = unit()
+    m = material(u)
+    section = ss.add_section(u['id'], 'Keep old notes', ['Still useful'], [], TODAY)
+    ss.update_unit(u['id'], {'card_rules': 1})
+    check(sa.start_rebuild(u['id']) == 0 and ss.get_unit(u['id'])['card_rules'] == sa.CARD_RULES,
+          'zero-mark rebuild still updates card rules')
+    check(not ss.get_unit(u['id']).get('rebuild_sections'), 'zero-mark rebuild queues no section deletion')
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=output(m)):
+        update(u)
+    check(section in ss.list_sections(u['id']), 'fresh-material generation preserves unrelated old notes')
+
+
+def scenario_rebuild_deferred_pass_and_chunk():
+    for between_chunks in (False, True):
+        reset()
+        u = unit()
+        m = material(u, text='aaaabbbb')
+        keep = ss.add_card(u['id'], m['id'], 'Kept fact?', ANSWER, TODAY)
+        drop = ss.add_card(u['id'], m['id'], 'Dropped fact?', ANSWER, TODAY)
+        ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+        section = ss.add_section(u['id'], 'Old', ['Useful until completion'], [], TODAY)
+        sa.start_rebuild(u['id'])
+        with mock.patch.object(sa, 'MAX_INPUT_CHARS', 4):
+            if between_chunks:
+                with mock.patch.object(model_pools, 'call_pool_json', return_value=output(m, ('Kept fact?',))):
+                    sa.rebuild_unit(u['id'], now=NOW, settings={})
+            before = ss.get_material(m['id'])
+            cards, sections = ss.list_cards(u['id']), ss.list_sections(u['id'])
+            retry = (NOW + dt.timedelta(hours=1)).isoformat()
+            with mock.patch.object(model_pools, 'call_pool_json', return_value={'deferred': True, 'retry_at': retry}):
+                result = sa.rebuild_unit(u['id'], now=NOW, settings={})
+            check(result == dict(status='waiting', retry_at=retry, sections=0, cards=0, kept=0, rebuilding=True),
+                  'deferred rebuild returns waiting with active rebuild')
+            check(ss.get_material(m['id']) == before and ss.list_cards(u['id']) == cards
+                  and ss.list_sections(u['id']) == sections, 'deferred pass changes no cursor, kept ids, cards or notes')
+            check(before['chunk_at'] == (4 if between_chunks else 0)
+                  and (not between_chunks or keep['id'] in before['meta']['kept_cards']), 'expected saved cursor and kept ids')
+        # A larger next pass completes the remaining input in one tap.
+        with mock.patch.object(model_pools, 'call_pool_json', return_value=output(m, ('Kept fact?',))) as pool:
+            result = sa.rebuild_unit(u['id'], now=NOW, settings={})
+        check(json.loads(pool.call_args.args[3])['materials'][0]['text'] == ('bbbb' if between_chunks else m['text']),
+              'retry resumes exactly at the saved cursor')
+        check(result['status'] == 'updated' and not result['rebuilding'] and ss.get_card(drop['id'])['hidden']
+              and not ss.get_card(keep['id'])['hidden'], 'retry completes and only then hides unkept cards')
+        check(section['id'] not in {s['id'] for s in ss.list_sections(u['id'])}, 'retry completes section cleanup')
+
+
+def scenario_rebuild_two_material_cleanup():
+    reset()
+    u = unit()
+    a, b = material(u, text='aaaa'), material(u, 2, text='bbbb')
+    old = [ss.add_card(u['id'], m['id'], f'Old fact {i}?', ANSWER, TODAY) for i, m in enumerate((a, b))]
+    sections = [ss.add_section(u['id'], f'Old notes {i}', ['Old'], [m['id']], TODAY)
+                for i, m in enumerate((a, b))]
+    for m in (a, b):
+        ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+    with mock.patch.object(sa, 'MAX_INPUT_CHARS', 4), \
+            mock.patch.object(model_pools, 'call_pool_json', return_value={}) as pool:
+        first = sa.rebuild_unit(u['id'], now=NOW, settings={})
+        check(first['rebuilding'] and ss.get_card(old[0]['id'])['hidden']
+              and not ss.get_card(old[1]['id'])['hidden'], 'first material hides its own unkept cards on completion')
+        check(ss.list_sections(u['id']) == sections, 'all unrewritten sections wait for the last material')
+        second = sa.rebuild_unit(u['id'], now=NOW, settings={})
+        check(json.loads(pool.call_args.args[3])['materials'][0]['id'] == b['id'], 'second pass handles next material')
+    check(not second['rebuilding'] and ss.get_card(old[1]['id'])['hidden']
+          and not ss.list_sections(u['id']), 'last material completes card and section cleanup')
+
+
+def scenario_unit_update_guard_and_fresh_meta():
+    for rebuild in (False, True):
+        reset()
+        u, other = unit(), unit()
+        m, n = material(u, text='aaaabbbb'), material(other)
+        ss.update_material(m['id'], {'digested_hash': sa._REBUILD_HASH})
+        section = ss.add_section(u['id'], 'Old notes', ['Keep during call'], [], TODAY)
+        entered, release = threading.Event(), threading.Event()
+        results, errors = [], []
+        def pool_call(*args, **kwargs):
+            sent = json.loads(args[3])['materials'][0]
+            if sent['id'] == m['id']:
+                entered.set()
+                check(release.wait(5), 'test released the in-flight model call')
+                fresh = ss.get_material(m['id'])
+                ss.update_material(m['id'], {'meta': dict(fresh['meta'], fresh_signal=True, rebuild=True)})
+                return output(m)
+            return output(n)
+        def worker():
+            try:
+                fn = sa.rebuild_unit if rebuild else sa.update_unit
+                results.append(fn(u['id'], foreground=True, now=NOW, settings={}) if not rebuild else
+                               fn(u['id'], now=NOW, settings={}))
+            except BaseException as error:
+                errors.append(error)
+        with mock.patch.object(sa, 'MAX_INPUT_CHARS', 4), \
+                mock.patch.object(model_pools, 'call_pool_json', side_effect=pool_call):
+            thread = threading.Thread(target=worker)
+            thread.start()
+            try:
+                check(entered.wait(5), 'first update entered model call')
+                before = ss.get_material(m['id']), ss.get_unit(u['id']), ss.list_sections(u['id'])
+                waiting = dict(status='waiting', retry_at=None, sections=0, cards=0, kept=0)
+                check(update(u) == waiting, 'second update waits without a call')
+                check(sa.rebuild_unit(u['id'], now=NOW, settings={}) == dict(waiting, rebuilding=rebuild),
+                      'rebuild waits before marking any materials')
+                check(sa.start_rebuild(u['id']) == 0, 'daily queue cannot start mid-update either')
+                check((ss.get_material(m['id']), ss.get_unit(u['id']), ss.list_sections(u['id'])) == before,
+                      'contending calls leave digest, cursor, rebuild and sections untouched')
+                check(update(other, foreground=True)['status'] == 'updated', 'different unit can update independently')
+            finally:
+                release.set()
+                thread.join(5)
+        check(not thread.is_alive() and not errors and results[0]['status'] == 'updated', 'first update completes normally')
+        row = ss.get_material(m['id'])
+        check(row['meta']['fresh_signal'] and row['meta']['rebuild'] and row['chunk_at'] == 4,
+              'write-back merges fresh metadata and preserves active rebuild between chunks')
+        check(section in ss.list_sections(u['id']), 'active rebuild keeps old sections')
+        with mock.patch.object(model_pools, 'call_pool_json', return_value={'error': 'test failure'}):
+            check(update(u)['status'] == 'waiting', 'provider error returns waiting and releases guard')
+        with mock.patch.object(sa, '_update_unit', side_effect=RuntimeError('test failure')):
+            try:
+                update(u)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError('test exception must propagate')
+        check(u['id'] not in sa._UPDATING_UNITS, 'exception releases unit guard')
+        with mock.patch.object(model_pools, 'call_pool_json', return_value={}):
+            check(update(u, foreground=True)['status'] == 'updated', 'next call can finish after an error')
+
+
+def scenario_rebuild_card_cap_reclaims_only_rebuild_hides():
+    reset()
+    u = unit()
+    m = material(u)
+    old = [ss.add_card(u['id'], m['id'], f'Old fact {i}?', ANSWER, TODAY) for i in range(110)]
+    ss.set_card_hidden(old[0]['id'], True)
+    ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+    for turn in range(3):
+        raw = output(m, tuple(f'Generation {turn} fact {i}?' for i in range(8)))
+        with mock.patch.object(model_pools, 'call_pool_json', return_value=raw):
+            result = sa.rebuild_unit(u['id'], now=NOW, settings={})
+        check(result['cards'] == 8 and not result['rebuilding'], 'large unit can add eight on every rebuild')
+        visible = ss.list_cards(u['id'], include_hidden=False)
+        check(len(visible) == 8 and all(c['front'].startswith(f'Generation {turn}') for c in visible),
+              'only the latest eight cards remain visible')
+        hidden = ss.get_unit(u['id'])['rebuild_hidden']
+        check(len(hidden) == 109 + 8 * turn and len(hidden) == len(set(hidden)), 'rebuild-hidden ids merge across passes')
+        check(old[0]['id'] not in hidden, 'person-hidden card never becomes a rebuild exemption')
+    fresh = material(u, 2)
+    for i in range(110):
+        ss.add_card(u['id'], None, f'Personal hidden fact {i}?', ANSWER, TODAY)
+        ss.set_card_hidden(ss.list_cards(u['id'])[-1]['id'], True)
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=output(fresh, ('One space left?', 'Over cap?'))):
+        check(update(u, foreground=True)['cards'] == 1, 'person-hidden cards still count alongside rebuild exemptions')
+    reset()
+    u = unit()
+    m = material(u)
+    kept = [ss.add_card(u['id'], m['id'], f'Kept fact {i}?', ANSWER, TODAY) for i in range(110)]
+    for i in range(9):
+        card = ss.add_card(u['id'], m['id'], f'Person hid fact {i}?', ANSWER, TODAY)
+        ss.set_card_hidden(card['id'], True)
+    ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+    raw = output(m, ('One space left?', 'Over cap?') + tuple(c['front'] for c in kept))
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=raw):
+        result = sa.rebuild_unit(u['id'], now=NOW, settings={})
+    check(result['cards'] == 1 and result['kept'] == 110 and len(ss.list_cards(u['id'])) == 120,
+          'current-pass kept cards and personal hides charge cap even when new fronts arrive first')
+
+
 def scenario_rebuild_button_contract():
-    source = Path('static/pwa_study.js').read_text(encoding='utf-8')
+    source = (Path(__file__).resolve().parents[1] / 'static' / 'pwa_study.js').read_text(encoding='utf-8')
     check('data-study-rebuild' in source and 'Rebuild cards' in source, 'unit rebuild button present')
     check('units/${encodeURIComponent(unitId)}/rebuild' in source, 'button posts rebuild endpoint')
-    binding = source[source.index('    const rebuildBtn ='):source.index(
-        '    studyEnsurePendingCheck(memberId, frame, pendingCount);', source.index('    const rebuildBtn ='))]
+    binding = source[source.index('    const updBtn ='):source.index(
+        '    studyEnsurePendingCheck(memberId, frame, pendingCount);', source.index('    const updBtn ='))]
     run_school_js(r'''
 const assert = require('node:assert/strict');
-const button = {}, frame = {}, memberId = 'student', unitId = 'unit/encoded';
+const button = {}, updateButton = {}, frame = {}, memberId = 'student', unitId = 'unit/encoded';
 const body = {querySelector: selector => {
+    if (selector === '[data-study-update-now]') return updateButton;
     assert.equal(selector, '[data-study-rebuild]'); return button;
 }};
 let reply, sent, banner, alert, fail = false, alive = true;
@@ -1193,8 +1443,9 @@ const studyErrorMessage = (err, fallback) => fallback;
 ''' + binding + r'''
 (async () => {
     for (const [res, expected] of [
-        [{status:'updated', cards:2, kept:1, rebuilding:true}, 'Rebuilt: 2 new card(s), 1 kept, more next pass'],
-        [{status:'updated', cards:0, kept:4, rebuilding:false}, 'Rebuilt: 0 new card(s), 4 kept'],
+        [{status:'updated', cards:2, kept:1, rebuilding:true}, 'Rebuilt: 2 new cards, 1 kept, more next pass'],
+        [{status:'updated', cards:1, kept:4, rebuilding:false}, 'Rebuilt: 1 new card, 4 kept'],
+        [{status:'updated', cards:0, kept:4, rebuilding:false}, 'Rebuilt: 0 new cards, 4 kept'],
         [{status:'waiting', retry_at:'retry'}, 'Rebuilding, next try at 3:00 pm'],
         [{status:'waiting'}, 'Rebuilding'],
         [{status:'no key'}, 'Needs an AI provider key in Settings'],
@@ -1203,6 +1454,7 @@ const studyErrorMessage = (err, fallback) => fallback;
         reply = res;
         const pending = button.onclick();
         assert.equal(button.disabled, true); assert.equal(button.textContent, 'Rebuilding\u2026');
+        assert.equal(updateButton.disabled, true);
         await pending;
         assert.equal(sent.path, 'units/unit%2Fencoded/rebuild');
         assert.equal(sent.opts.method, 'POST');
@@ -1211,14 +1463,31 @@ const studyErrorMessage = (err, fallback) => fallback;
     }
     fail = true; await button.onclick();
     assert.equal(button.disabled, false); assert.equal(button.textContent, 'Rebuild cards');
+    assert.equal(updateButton.disabled, false);
     assert.equal(alert, 'Could not rebuild right now.');
+    fail = false; reply = {status:'updated'};
+    const updating = updateButton.onclick();
+    assert.equal(updateButton.disabled, true); assert.equal(button.disabled, true);
+    assert.equal(updateButton.textContent, 'Updating\u2026');
+    await updating;
+    assert.equal(sent.path, 'units/unit%2Fencoded/update');
+    assert.equal(sent.opts.method, 'POST');
+    assert.deepEqual(JSON.parse(sent.opts.body), {member_id:memberId});
+    fail = true; await updateButton.onclick();
+    assert.equal(updateButton.disabled, false); assert.equal(button.disabled, false);
+    assert.equal(updateButton.textContent, 'Update now');
+    assert.equal(alert, 'Could not update right now.');
     alive = false; fail = false; banner = null;
     await button.onclick(); assert.equal(banner, null, 'closed frame ignores stale response');
 })().catch(e => { console.error(e); process.exitCode = 1; });
 ''')
 
 
-SCENARIOS = [scenario_start_rebuild_and_daily_rules, scenario_rebuild_keeps_reviews_and_instruction,
+SCENARIOS = [scenario_rebuild_kept_fronts_bypass_new_card_sanitizing, scenario_rebuild_ineligible_and_moved_materials,
+             scenario_start_rebuild_without_eligible_digest, scenario_rebuild_deferred_pass_and_chunk,
+             scenario_rebuild_two_material_cleanup, scenario_unit_update_guard_and_fresh_meta,
+             scenario_rebuild_card_cap_reclaims_only_rebuild_hides,
+             scenario_start_rebuild_and_daily_rules, scenario_rebuild_keeps_reviews_and_instruction,
              scenario_rebuild_chunks_continue_and_clean_sections, scenario_rebuild_button_contract,
              scenario_rebuild_late_section_rewrite, scenario_start_rebuild_filters,
              scenario_subject_system_prompt, scenario_prompts_include_course_and_units,

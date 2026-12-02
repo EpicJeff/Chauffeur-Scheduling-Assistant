@@ -721,10 +721,12 @@ async function studyRenderUnit(memberId, frame, bannerText) {
         addWsBtn.onclick = () => pwaStudyOpenWorksheet(memberId, unit.class_key || '', unitId);
     }
     const updBtn = body.querySelector('[data-study-update-now]');
+    const rebuildBtn = body.querySelector('[data-study-rebuild]');
     if (updBtn) {
         updBtn.onclick = async () => {
             const actionTok = studyCaptureToken(frame);
             updBtn.disabled = true;
+            if (rebuildBtn) rebuildBtn.disabled = true;
             updBtn.textContent = 'Updating…';
             try {
                 const res = await studyFetchJson(`units/${encodeURIComponent(unitId)}/update`, {
@@ -738,16 +740,17 @@ async function studyRenderUnit(memberId, frame, bannerText) {
             } catch (e) {
                 if (!studyIsAlive(actionTok)) return;
                 updBtn.disabled = false;
+                if (rebuildBtn) rebuildBtn.disabled = false;
                 updBtn.textContent = 'Update now';
                 showGlobalAlert(studyErrorMessage(e, 'Could not update right now.'));
             }
         };
     }
-    const rebuildBtn = body.querySelector('[data-study-rebuild]');
     if (rebuildBtn) {
         rebuildBtn.onclick = async () => {
             const actionTok = studyCaptureToken(frame);
             rebuildBtn.disabled = true;
+            if (updBtn) updBtn.disabled = true;
             rebuildBtn.textContent = 'Rebuilding…';
             try {
                 const res = await studyFetchJson(`units/${encodeURIComponent(unitId)}/rebuild`, {
@@ -757,7 +760,7 @@ async function studyRenderUnit(memberId, frame, bannerText) {
                 if (!studyIsAlive(actionTok)) return;
                 let msg;
                 if (res.status === 'updated') {
-                    msg = `Rebuilt: ${res.cards} new card(s), ${res.kept} kept${res.rebuilding ? ', more next pass' : ''}`;
+                    msg = `Rebuilt: ${res.cards} new card${res.cards === 1 ? '' : 's'}, ${res.kept} kept${res.rebuilding ? ', more next pass' : ''}`;
                 } else if (res.status === 'waiting') {
                     msg = `Rebuilding${res.retry_at ? ', next try at ' + studyLocalTime(res.retry_at) : ''}`;
                 } else if (res.status === 'no key') {
@@ -769,6 +772,7 @@ async function studyRenderUnit(memberId, frame, bannerText) {
             } catch (e) {
                 if (!studyIsAlive(actionTok)) return;
                 rebuildBtn.disabled = false;
+                if (updBtn) updBtn.disabled = false;
                 rebuildBtn.textContent = 'Rebuild cards';
                 showGlobalAlert(studyErrorMessage(e, 'Could not rebuild right now.'));
             }

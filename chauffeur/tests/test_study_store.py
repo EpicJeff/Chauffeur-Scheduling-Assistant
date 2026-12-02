@@ -54,6 +54,7 @@ def scenario_units():
     check(uuid.UUID(hex=u['id']).hex == u['id'], 'uuid hex id')
     check(all(u[k] is None for k in ('auto_line', 'hand_line', 'last_read'))
           and u['status_line'] == '', 'initial taught lines and status')
+    check(u['card_rules'] == ss.CARD_RULES, 'new unit starts at current card rules')
     b = _unit(key='zoology')
     a = _unit()
     c = _unit(key='zoology', position=-1)
@@ -589,8 +590,9 @@ def scenario_rebuild_fields_and_delete_section():
     u = _unit()
     first = ss.add_section(u['id'], 'First', ['One'], [], TODAY)
     second = ss.add_section(u['id'], 'Second', ['Two'], [], TODAY)
-    row = ss.update_unit(u['id'], {'card_rules': 2, 'rebuild_sections': [first['id']]})
-    check(row['card_rules'] == 2 and row['rebuild_sections'] == [first['id']], 'rebuild fields persisted')
+    row = ss.update_unit(u['id'], {'card_rules': 2, 'rebuild_sections': [first['id']], 'rebuild_hidden': ['old-card']})
+    check(row['card_rules'] == 2 and row['rebuild_sections'] == [first['id']]
+          and row['rebuild_hidden'] == ['old-card'], 'rebuild fields persisted')
     check(ss.delete_section(first['id']), 'existing section deleted')
     check(not ss.delete_section(first['id']), 'missing section delete is harmless')
     check(ss.list_sections(u['id']) == [second], 'other section survives')
@@ -610,10 +612,30 @@ def scenario_rebuild_fields_and_delete_section():
         check(row['meta'].get('rebuild') is True, 'Canvas refresh retains active rebuild bookkeeping')
 
 
+def scenario_canvas_ineligible_rebuild_and_move():
+    for readable, text in ((False, 'Cell text'), (True, ''), (False, '')):
+        for supplied_meta in (None, {'completed': True}):
+            _reset()
+            u = _unit()
+            m, _ = _canvas(u)
+            ss.update_material(m['id'], {'meta': {'rebuild': True, 'kept_cards': ['old'], 'signal': True}})
+            row, _ = ss.upsert_canvas_material(u['id'], u['member_id'], 42, type='Page', title='Cells',
+                position=4, text=text, canvas_updated=None, readable=readable, meta=supplied_meta)
+            check(not row['meta'].get('rebuild'), 'unreadable or empty Canvas refresh drops active rebuild')
+    _reset()
+    source, target = _unit(), _unit()
+    m = _scan(source)
+    ss.update_material(m['id'], {'meta': {'rebuild': True, 'kept_cards': ['old'], 'signal': True},
+                                 'chunk_hash': m['text_hash'], 'chunk_at': 3})
+    moved = ss.move_material(m['id'], target['id'])
+    check(moved['meta'] == {'signal': True} and moved['chunk_hash'] is None and moved['chunk_at'] == 0,
+          'cross-unit move clears rebuild and chunk bookkeeping while keeping unrelated metadata')
+
+
 SCENARIOS += [scenario_rebuild_fields_and_delete_section, scenario_move_digested_material_and_card_order,
               scenario_canvas_rejects_missing_id_and_preserves_scans,
               scenario_update_unit_name_validation, scenario_nonstring_card_front,
-              scenario_attempt_timezones, scenario_canvas_meta]
+              scenario_attempt_timezones, scenario_canvas_meta, scenario_canvas_ineligible_rebuild_and_move]
 
 
 if __name__ == '__main__':
