@@ -18,7 +18,7 @@ globalThis.ProgressEvent = class { constructor(type, values) { this.type = type;
 window.location = { href: 'http://house.test/house/editor', search: '?test=1' };
 window.chfBase = '../';
 
-// Synthetic texture transport: track every master texture and every clone disposal.
+// Synthetic texture transport: track every master texture, every clone disposal, and material listeners.
 const loadedMasters = [];
 const disposedTextures = new WeakSet();
 const origTexDispose = THREE.Texture.prototype.dispose;
@@ -26,6 +26,22 @@ THREE.Texture.prototype.dispose = function () {
   disposedTextures.add(this);
   return origTexDispose.call(this);
 };
+const activeListeners = new WeakMap();
+const origAddListener = THREE.EventDispatcher.prototype.addEventListener;
+const origRemoveListener = THREE.EventDispatcher.prototype.removeEventListener;
+THREE.EventDispatcher.prototype.addEventListener = function (type, listener) {
+  let byType = activeListeners.get(this);
+  if (!byType) { byType = new Map(); activeListeners.set(this, byType); }
+  let set = byType.get(type);
+  if (!set) { set = new Set(); byType.set(type, set); }
+  set.add(listener);
+  return origAddListener.call(this, type, listener);
+};
+THREE.EventDispatcher.prototype.removeEventListener = function (type, listener) {
+  activeListeners.get(this)?.get(type)?.delete(listener);
+  return origRemoveListener.call(this, type, listener);
+};
+const listenerCount = (target, type) => activeListeners.get(target)?.get(type)?.size || 0;
 THREE.TextureLoader.prototype.load = function (url, done) {
   const t = new THREE.Texture({ width: 32, height: 32, url });
   t.name = url;
@@ -554,6 +570,245 @@ await test('mounted_viewer_preserves_floor_fade_and_updates_opacity_on_refresh',
     assert.ok(Math.abs(shadeMat.opacity - 0.8) < 1e-6, `restored house uses rev-2 opacity 0.8, got ${shadeMat.opacity}`);
   } finally {
     view.dispose();
+  }
+});
+
+// 8. Mounted yard rebuild removing the last lamp (model-default & copy-override, editor & viewer):
+//    retires texture URL, disposes source & borrowed clone exactly once, leaves no live map or source listener.
+await test('mounted_yard_last_lamp_removal_releases_source_retires_url_and_clears_listeners', async () => {
+  let seq = 100;
+  const nextTex = () => `${String(seq++).padStart(12, '0')}.jpg`;
+  for (const [overrideLabel, assetId, copyOverride] of [
+    ['model-default', lampAssetDefault, undefined],
+    ['copy-override', lampAssetCopy, { Shade: { material: 'linen' } }],
+  ]) {
+    for (const editor of [true, false]) {
+      for (const withPriorRefresh of [false, true]) {
+        const mode = editor ? 'editor' : 'viewer';
+        const tag = `${overrideLabel}/${mode}/${withPriorRefresh ? 'refreshed' : 'cold'}`;
+        const tex1 = nextTex(), tex2 = nextTex(), tex3 = nextTex();
+        const k = makeKit(1, '#e8dfd0', tex1);
+        const planWithLamp = yardLampPlan(assetId, copyOverride);
+        const view = await mountView(planWithLamp, k, editor);
+        try {
+          const yardBefore = view.scene.getObjectByName('yard');
+          assert.ok(yardBefore, `${tag}: initial yard mounted`);
+          const source = [...yardBefore.userData.materials.values()].find(m => m.userData.materialId === 'linen');
+          assert.ok(source, `${tag}: linen source cached on mounted yard`);
+          const shadeMat = findShadeMeshes(view.scene)[0]?.material;
+          assert.ok(shadeMat, `${tag}: glowing lamp shade mounted`);
+
+          let sourceDisposed = 0, shadeDisposed = 0;
+          source.addEventListener('dispose', () => sourceDisposed++);
+          shadeMat.addEventListener('dispose', () => shadeDisposed++);
+
+          if (withPriorRefresh) {
+            k.manifest.linen = linenEntry(2, '#123456', tex2);
+            lib.refreshMaterials(['linen'], k.manifest);
+            await view.refreshMaterials(['linen']);
+            assert.ok(listenerCount(source, 'materialparamschange') >= 2, `${tag}: source has clone + view listeners after refresh`);
+          } else {
+            assert.ok(listenerCount(source, 'materialparamschange') >= 1, `${tag}: source has clone listener on mount`);
+          }
+
+          const activeMap = source.map;
+          assert.ok(activeMap?.image?.url?.endsWith(withPriorRefresh ? tex2 : tex1), `${tag}: active source map loaded`);
+          const activeMaster = loadedMasters.find(t => t.image === activeMap.image);
+          assert.ok(activeMaster, `${tag}: master texture recorded`);
+          let masterDisposed = 0;
+          activeMaster.addEventListener('dispose', () => masterDisposed++);
+
+          // Retire the active texture URL without refreshing the view, then remove the last lamp via view.rebuild().
+          const retiredNext = linenEntry(withPriorRefresh ? 3 : 2, '#654321', tex3);
+          k.manifest.linen = retiredNext;
+          lib.refreshMaterials(['linen'], k.manifest);
+          await settle();
+          assert.equal(masterDisposed, 0, `${tag}: retired master stays alive while lamp owns source`);
+
+          const planWithoutLamp = structuredClone(planWithLamp);
+          planWithoutLamp.site.furniture = [];
+          await view.rebuild(planWithoutLamp);
+          await settle();
+
+          const yardAfter = view.scene.getObjectByName('yard');
+          assert.ok(yardAfter && yardAfter !== yardBefore, `${tag}: replacement yard mounted`);
+          assert.notEqual(yardAfter.userData.materials, yardBefore.userData.materials, `${tag}: replacement yard owns independent material Map`);
+          assert.equal([...yardAfter.userData.materials.values()].find(m => m.userData.materialId === 'linen'), undefined,
+            `${tag}: replacement yard dropped unused linen source`);
+          assert.equal(sourceDisposed, 1, `${tag}: source disposed exactly once on last-lamp rebuild`);
+          assert.equal(shadeDisposed, 1, `${tag}: borrowed shade clone disposed exactly once on last-lamp rebuild`);
+          assert.equal(masterDisposed, 1, `${tag}: retired master disposed exactly once on last-lamp rebuild`);
+          assert.equal(disposedTextures.has(activeMap), true, `${tag}: source map disposed (no live source map)`);
+          assert.equal(listenerCount(source, 'materialparamschange'), 0, `${tag}: no source materialparamschange listener left`);
+          assert.equal(listenerCount(shadeMat, 'materialparamschange'), 0, `${tag}: no borrower materialparamschange listener left`);
+
+          view.dispose();
+          await settle();
+          assert.equal(sourceDisposed, 1, `${tag}: view close does not double-dispose source`);
+          assert.equal(shadeDisposed, 1, `${tag}: view close does not double-dispose shade clone`);
+          assert.equal(masterDisposed, 1, `${tag}: view close does not double-dispose retired master`);
+        } finally {
+          view.dispose();
+        }
+      }
+    }
+  }
+});
+
+// 9. Mounted yard rebuild keeping the lamp disposes nothing still in use (neither source, shade, nor shared surface materials).
+await test('mounted_yard_rebuild_keeping_lamp_preserves_shared_materials', async () => {
+  let seq = 300;
+  const nextTex = () => `${String(seq++).padStart(12, '0')}.jpg`;
+  for (const editor of [true, false]) {
+    const mode = editor ? 'editor' : 'viewer';
+    const tex1 = nextTex(), tex2 = nextTex(), tex3 = nextTex();
+    const k = makeKit(1, '#e8dfd0', tex1);
+    const plan = yardLampPlan(lampAssetDefault, undefined);
+    plan.site.fence = [{ id: 'f1', polyline: [[0, 14], [10, 14]], height: 4, elevation: 0 }];
+    const view = await mountView(plan, k, editor);
+    try {
+      const yard1 = view.scene.getObjectByName('yard');
+      const source = [...yard1.userData.materials.values()].find(m => m.userData.materialId === 'linen');
+      const shadeMat = findShadeMeshes(view.scene)[0]?.material;
+      assert.ok(source && shadeMat, `${mode}: source and shade mounted`);
+      const map1 = source.map;
+      const master1 = loadedMasters.find(t => t.image === map1.image);
+      assert.ok(master1, `${mode}: master1 loaded`);
+
+      const matDisposes = new Map();
+      for (const m of new Set(yard1.userData.materials.values())) {
+        matDisposes.set(m, 0);
+        m.addEventListener('dispose', () => matDisposes.set(m, matDisposes.get(m) + 1));
+      }
+      let master1Disposed = 0;
+      master1.addEventListener('dispose', () => master1Disposed++);
+
+      // Rebuild 1: edit fence geometry only (keeps lamp and all shared yard materials).
+      const planFenceMoved = structuredClone(plan);
+      planFenceMoved.site.fence[0].polyline[1][0] += 2;
+      await view.rebuild(planFenceMoved);
+
+      const yard2 = view.scene.getObjectByName('yard');
+      assert.notEqual(yard2, yard1, `${mode}: fence move mounts replacement yard`);
+      for (const [m, count] of matDisposes) {
+        assert.equal(count, 0, `${mode}: shared material ${m.name || m.uuid} not disposed while still in use`);
+      }
+      assert.equal(master1Disposed, 0, `${mode}: master1 not disposed while lamp kept`);
+      assert.equal(disposedTextures.has(map1), false, `${mode}: map1 stays live while lamp kept`);
+      assert.equal(findShadeMeshes(view.scene)[0]?.material, shadeMat, `${mode}: lamp shade material reused`);
+
+      // Rebuild 2: move the lamp itself (rebuilds furniture part while keeping the lamp and its source).
+      const planLampMoved = structuredClone(planFenceMoved);
+      planLampMoved.site.furniture[0].at = [18, 6];
+      await view.rebuild(planLampMoved);
+      assert.equal(matDisposes.get(source), 0, `${mode}: source stays alive after moving lamp`);
+      assert.equal(matDisposes.get(shadeMat), 0, `${mode}: shade clone stays alive after moving lamp`);
+      assert.equal(disposedTextures.has(map1), false, `${mode}: map1 stays live after moving lamp`);
+
+      // Live refresh after rebuilds still updates the kept lamp in place.
+      k.manifest.linen = linenEntry(2, '#123456', tex2);
+      lib.refreshMaterials(['linen'], k.manifest);
+      await view.refreshMaterials(['linen']);
+      assert.equal(shadeMat.color.getHexString(), '123456', `${mode}: kept lamp refreshes colour after rebuilds`);
+      assert.ok(shadeMat.map?.image?.url?.endsWith(tex2), `${mode}: kept lamp refreshes map after rebuilds`);
+      assert.equal(disposedTextures.has(shadeMat.map), false, `${mode}: refreshed map is live`);
+
+      // Final close disposes source and shade clone exactly once (no double-disposal).
+      k.manifest.linen = linenEntry(3, '#654321', tex3);
+      lib.refreshMaterials(['linen'], k.manifest);
+      await settle();
+      view.dispose();
+      await settle();
+      assert.equal(matDisposes.get(source), 1, `${mode}: source disposed once on close`);
+      assert.equal(matDisposes.get(shadeMat), 1, `${mode}: shade clone disposed once on close`);
+    } finally {
+      view.dispose();
+    }
+  }
+});
+
+// 10. 12 mounted yard rebuild + refresh cycles keep listener counts bounded, and final removal cleans everything up.
+await test('mounted_yard_twelve_rebuild_cycles_keep_listeners_bounded', async () => {
+  let seq = 500;
+  const nextTex = () => `${String(seq++).padStart(12, '0')}.jpg`;
+  for (const [overrideLabel, assetId, copyOverride, editor] of [
+    ['model-default', lampAssetDefault, undefined, true],
+    ['copy-override', lampAssetCopy, { Shade: { material: 'linen' } }, false],
+  ]) {
+    const mode = editor ? 'editor' : 'viewer';
+    const tag = `${overrideLabel}/${mode}`;
+    const k = makeKit(1, '#e8dfd0', nextTex());
+    const plan = yardLampPlan(assetId, copyOverride);
+    const view = await mountView(plan, k, editor);
+    try {
+      const initialYard = view.scene.getObjectByName('yard');
+      const source = [...initialYard.userData.materials.values()].find(m => m.userData.materialId === 'linen');
+      assert.ok(source, `${tag}: initial linen source cached`);
+      let sourceDisposed = 0;
+      source.addEventListener('dispose', () => sourceDisposed++);
+
+      let lastShade = findShadeMeshes(view.scene)[0]?.material;
+      assert.ok(lastShade, `${tag}: initial shade mounted`);
+
+      for (let cycle = 1; cycle <= 12; cycle++) {
+        const nextPlan = structuredClone(plan);
+        nextPlan.site.furniture[0].at = [16 + cycle * 0.25, 4];
+        await view.rebuild(nextPlan);
+
+        const tex = nextTex();
+        const hex = (0x102030 + cycle * 0x050709).toString(16).padStart(6, '0');
+        k.manifest.linen = linenEntry(cycle + 1, `#${hex}`, tex);
+        lib.refreshMaterials(['linen'], k.manifest);
+        await view.refreshMaterials(['linen']);
+
+        const curYard = view.scene.getObjectByName('yard');
+        const curSource = [...curYard.userData.materials.values()].find(m => m.userData.materialId === 'linen');
+        assert.equal(curSource, source, `${tag} cycle ${cycle}: source instance reused`);
+        lastShade = findShadeMeshes(view.scene)[0]?.material;
+        assert.ok(lastShade, `${tag} cycle ${cycle}: shade mounted`);
+        assert.equal(lastShade.color.getHexString(), hex, `${tag} cycle ${cycle}: shade colour refreshed`);
+        assert.ok(lastShade.map?.image?.url?.endsWith(tex), `${tag} cycle ${cycle}: shade map refreshed`);
+        assert.equal(disposedTextures.has(lastShade.map), false, `${tag} cycle ${cycle}: shade map live`);
+        assert.ok(listenerCount(source, 'materialparamschange') <= 2,
+          `${tag} cycle ${cycle}: source listeners bounded (${listenerCount(source, 'materialparamschange')})`);
+        assert.ok(listenerCount(lastShade, 'materialparamschange') <= 2,
+          `${tag} cycle ${cycle}: shade listeners bounded (${listenerCount(lastShade, 'materialparamschange')})`);
+      }
+
+      assert.equal(sourceDisposed, 0, `${tag}: source never disposed during 12 keep cycles`);
+      const lastMap = source.map;
+      const lastMaster = loadedMasters.find(t => t.image === lastMap.image);
+      assert.ok(lastMaster, `${tag}: final master tracked`);
+      let lastMasterDisposed = 0;
+      lastMaster.addEventListener('dispose', () => lastMasterDisposed++);
+      let lastShadeDisposed = 0;
+      lastShade.addEventListener('dispose', () => lastShadeDisposed++);
+
+      // Retire final URL and remove the lamp via view.rebuild().
+      k.manifest.linen = linenEntry(14, '#abcdef', nextTex());
+      lib.refreshMaterials(['linen'], k.manifest);
+      await settle();
+
+      const emptyPlan = structuredClone(plan);
+      emptyPlan.site.furniture = [];
+      await view.rebuild(emptyPlan);
+      await settle();
+
+      assert.equal(sourceDisposed, 1, `${tag}: source disposed once after 12 cycles + removal`);
+      assert.equal(lastShadeDisposed, 1, `${tag}: shade disposed once after 12 cycles + removal`);
+      assert.equal(lastMasterDisposed, 1, `${tag}: final retired master disposed once after removal`);
+      assert.equal(disposedTextures.has(lastMap), true, `${tag}: final source map disposed`);
+      assert.equal(listenerCount(source, 'materialparamschange'), 0, `${tag}: zero source listeners left before view close`);
+      assert.equal(listenerCount(lastShade, 'materialparamschange'), 0, `${tag}: zero shade listeners left before view close`);
+
+      view.dispose();
+      await settle();
+      assert.equal(sourceDisposed, 1, `${tag}: no double-disposal of source on view close`);
+      assert.equal(lastShadeDisposed, 1, `${tag}: no double-disposal of shade on view close`);
+      assert.equal(lastMasterDisposed, 1, `${tag}: no double-disposal of master on view close`);
+    } finally {
+      view.dispose();
+    }
   }
 });
 

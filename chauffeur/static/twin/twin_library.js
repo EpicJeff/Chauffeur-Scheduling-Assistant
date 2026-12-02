@@ -949,7 +949,7 @@ export function cacheModelMaterials(root, key, cache) {
   textures.forEach(t => t.dispose()); return root;
 }
 
-export function disposeObject(root, { keepMaterials = new Set() } = {}) {
+export function disposeObject(root, { keepMaterials = new Set(), skipMaterials = null } = {}) {
   const keep = expandKeepMaterials(keepMaterials);
   const geometries = new Set(), materials = new Set(), textures = new Set(), keepTextures = new Set();
   const keepMaps = material => {
@@ -964,6 +964,7 @@ export function disposeObject(root, { keepMaterials = new Set() } = {}) {
     if (o.geometry) geometries.add(o.geometry);
     for (const m of o.material ? [].concat(o.material) : []) {
       if (keep.has(m) || standalonePartMaterials.has(m)) { keepMaps(m); continue; }
+      if (skipMaterials?.has(m)) continue;
       materials.add(m);
       if (m.userData?.borrowedMaps) continue;
       // An environment map belongs to the view (the sky, a reflection probe), never to the surface.
@@ -973,6 +974,6 @@ export function disposeObject(root, { keepMaterials = new Set() } = {}) {
   };
   collect(root);
   geometries.forEach(g => g.dispose());
-  materials.forEach(m => m.dispose());
+  materials.forEach(m => { skipMaterials?.add(m); m.dispose(); });
   textures.forEach(t => { if (!keepTextures.has(t)) t.dispose(); });
 }

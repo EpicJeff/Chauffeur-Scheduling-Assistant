@@ -1850,8 +1850,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       finally { pieceVisibility?.apply(scene); }
       const reuseYard = !!yardGroup && (preserveYard || yardGroup.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan) }));
       if (timing) timing.yard_reused = reuseYard;
-      const yardMaterials = reuseYard || yardGroup?.userData.yardMaterialKey === yardMaterialKey(nextPlan, kit, tier)
-        ? yardGroup?.userData.materials : new Map(yardGroup?.userData.materials);
+      const yardMaterials = reuseYard ? yardGroup?.userData.materials : new Map(yardGroup?.userData.materials);
       const keepMaterials = expandKeepMaterials([...(yardMaterials?.values() || []), ...(twin?.materials.values() || [])]);
       next.editableLevel = null;
       const extras = new Map();
@@ -2072,7 +2071,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         try { ({ group } = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials, timing: timing?.detail, previous, skyCover: twin?.skyCover })); }
         finally { stop(); }
         if (disposed || version !== revision) {
-          const keep = retained(); group.userData.releasePlants?.(keep); disposeObject(group, { keepMaterials: keep }); return;
+          const keep = retained(), released = group.userData.releasePlants?.(keep);
+          disposeObject(group, { keepMaterials: keep, skipMaterials: released }); return;
         }
         const selected = viewing?.snapshot().pinned;
         const releaseViewing = viewing?.dispose({ deferMaterials: true }); viewing = null;
@@ -2085,7 +2085,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         freezeViewerMatrices(twin, {editor});
         if (previous) {
           const keep = retained(); previous.removeFromParent();
-          previous.userData.releasePlants?.(keep); disposeObject(previous, { keepMaterials: keep });
+          const released = previous.userData.releasePlants?.(keep);
+          disposeObject(previous, { keepMaterials: keep, skipMaterials: released });
         }
         if (timing) {
           timing.yard_reused_parts = group.userData.yardReusedParts || [];
@@ -2114,10 +2115,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   function release(model, keepMaterials = new Set()) {
     const keep = expandKeepMaterials(keepMaterials);
-    model.root.traverse(o => o.userData.releasePlants?.(keep));
-    disposeObject(model.root, { keepMaterials: keep });
+    const disposed = new Set();
+    model.root.traverse(o => {
+      const released = o.userData.releasePlants?.(keep);
+      if (released) for (const m of released) disposed.add(m);
+    });
+    disposeObject(model.root, { keepMaterials: keep, skipMaterials: disposed });
     // Materials with no geometry (e.g. an empty polygon) still own requests.
-    model.materials.forEach(m => { if (!keep.has(m)) m.dispose(); });
+    model.materials.forEach(m => { if (!keep.has(m) && !disposed.has(m)) { disposed.add(m); m.dispose(); } });
   }
   function applyTimeLook(moved = false, forceSky = false, cheap = false) {
     view.weather=currentWeather();lastWeather=weatherLightingKey(view.weather);

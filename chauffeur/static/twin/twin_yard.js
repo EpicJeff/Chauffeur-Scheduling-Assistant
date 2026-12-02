@@ -392,7 +392,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   Object.defineProperty(root.userData, 'waterSurfaces', { value: [], writable: true });
   const keys = yardPartKeys(plan, kit, tier, { viewing, stage, bakeSource }), reused = new Map();
   const plantPlacements = [];
-  const site = plan.site || {}, mats = materials || new Map(previous?.userData.materials || []);
+  const site = plan.site || {}, mats = materials && materials !== previous?.userData.materials
+    ? materials : new Map(materials || previous?.userData.materials || []);
   const padParts = (site.terraces || []).some(p => p.edges?.some(e => e.stair || e.wall?.cap || e.wall?.rail));
   const padKeys = {};
   const spas = (site.pool?.features || []).filter(f => f.kind === 'spa').map(f => f.polygon);
@@ -1116,10 +1117,12 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   let triangles = 0;
   for (const object of [root, ...[...reused.values()].flat()]) object.traverse(o => { if (o.isMesh) triangles += (o.geometry.index?.count || o.geometry.attributes.position.count) / 3 * (o.isInstancedMesh ? o.count : 1); });
   // EZ-Tree textures are shared by its module, unlike all other yard resources.
+  const releasedMaterials = new Set();
   root.userData.releasePlants = (keepMaterials = new Set()) => {
     const keep = expandKeepMaterials(keepMaterials);
     const textures = new Set(), disposed = new Set(), kept = new Set([...keep].flatMap(m => Object.values(m).filter(v => v?.isTexture)));
-    for (const [key, material] of mats) if (!keep.has(material) && !disposed.has(material)) {
+    for (const [key, material] of mats) if (!keep.has(material) && !releasedMaterials.has(material)) {
+      releasedMaterials.add(material);
       disposed.add(material);
       material.dispose();
       // EZ-Tree's module retains its bark/leaf textures, even after this view.
@@ -1144,10 +1147,10 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       // A cancelled sibling still shares materials with the predecessor's live
       // successor, even after that predecessor has been released.
       if (!neutralAdopted) retainLiveNeutral(prevNeutral);
-      neutralGroup.userData.releasePlants?.(keepNeutral);
-      const handledMaterials = new Set([...keepNeutral, ...(neutralGroup.userData.materials?.values() || [])]);
-      disposeObject(neutralGroup, { keepMaterials: handledMaterials });
+      const disposedNeutral = neutralGroup.userData.releasePlants?.(keepNeutral);
+      disposeObject(neutralGroup, { keepMaterials: keepNeutral, skipMaterials: disposedNeutral });
     }
+    return disposed;
   };
   // Snapshot after loads have resolved imported model metadata. Never compare
   // against a mutable old plan/kit; editor operations can update them in place.
