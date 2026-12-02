@@ -13,6 +13,8 @@ from tinydb import Query
 
 from services import deletion, storage, study_check
 
+CARD_RULES = 2
+
 
 def _date(value=None):
     if value is None:
@@ -77,7 +79,8 @@ def create_unit(member_id, class_key, name, *, canvas_course_id=None,
             'id': uuid.uuid4().hex, 'member_id': member_id, 'class_key': class_key,
             'canvas_course_id': canvas_course_id, 'canvas_module_id': canvas_module_id,
             'name': name, 'position': position, 'auto_line': None, 'hand_line': None,
-            'last_read': None, 'status_line': '', 'created_at': time.time()})
+            'last_read': None, 'status_line': '', 'card_rules': CARD_RULES,
+            'created_at': time.time()})
 
 
 def get_unit(unit_id):
@@ -110,7 +113,8 @@ def update_unit(unit_id, fields):
         fields = dict(fields, name=name)
     with storage.db_lock:
         return _update(storage.study_units_table, Query().id == unit_id, fields,
-                       {'name', 'position', 'auto_line', 'hand_line', 'last_read', 'status_line'})
+                       {'name', 'position', 'auto_line', 'hand_line', 'last_read', 'status_line',
+                        'card_rules', 'rebuild_sections', 'rebuild_hidden'})
 
 
 def _delete_cards(condition):
@@ -161,6 +165,12 @@ def upsert_canvas_material(unit_id, member_id, canvas_item_id, *, type, title,
             # across daily refreshes of the same text.
             if not changed and meta is not None and 'kept_cards' in (row.get('meta') or {}):
                 fields['meta'] = dict(meta, kept_cards=row['meta']['kept_cards'])
+            if (row.get('meta') or {}).get('rebuild') or (fields.get('meta') or {}).get('rebuild'):
+                fields['meta'] = dict(fields.get('meta', row.get('meta')) or {})
+                if readable and text:
+                    fields['meta']['rebuild'] = True
+                else:
+                    fields['meta'].pop('rebuild', None)
             return _update(storage.study_materials_table, condition, fields, fields.keys()), changed
         fields.setdefault('meta', {})
         fields.update(id=uuid.uuid4().hex, added_on=_date(today), hidden=False, digested_hash=None,
@@ -226,7 +236,8 @@ def move_material(material_id, unit_id, position=None):
         if position is None:
             position = _next(storage.study_materials_table, 'position', Query().unit_id == unit_id)
         fields = {'unit_id': unit_id, 'digested_hash': None, 'chunk_hash': None, 'chunk_at': 0,
-                  'meta': {k: v for k, v in (current.get('meta') or {}).items() if k != 'kept_cards'},
+                  'meta': {k: v for k, v in (current.get('meta') or {}).items()
+                           if k not in {'kept_cards', 'rebuild'}},
                   'position': position}
         row = _update(storage.study_materials_table, Query().id == material_id, fields, fields.keys())
         cards = sorted(_rows(storage.study_cards_table, Query().material_id == material_id),
@@ -284,6 +295,11 @@ def update_section(section_id, fields):
         fields = {key: list(value) if key in ('bullets', 'material_ids') else value
                   for key, value in fields.items() if key in {'heading', 'bullets', 'material_ids'}}
         return _update(storage.study_sections_table, Query().id == section_id, fields, fields.keys())
+
+
+def delete_section(section_id):
+    with storage.db_lock:
+        return bool(_remove(storage.study_sections_table, Query().id == section_id))
 
 
 def add_card(unit_id, material_id, front, answer, today=None):

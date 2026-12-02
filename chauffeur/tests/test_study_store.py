@@ -54,6 +54,7 @@ def scenario_units():
     check(uuid.UUID(hex=u['id']).hex == u['id'], 'uuid hex id')
     check(all(u[k] is None for k in ('auto_line', 'hand_line', 'last_read'))
           and u['status_line'] == '', 'initial taught lines and status')
+    check(u['card_rules'] == ss.CARD_RULES, 'new unit starts at current card rules')
     b = _unit(key='zoology')
     a = _unit()
     c = _unit(key='zoology', position=-1)
@@ -584,10 +585,57 @@ SCENARIOS = [scenario_text_change_resets_chunks, scenario_pending_cascades_and_a
              scenario_move_material, scenario_delete_material, scenario_delete_unit_keeps_history,
              scenario_sections_and_cards, scenario_reviews, scenario_latest_test, scenario_attempts,
              scenario_test_units, scenario_delete_member, scenario_defaults_and_write_fences]
-SCENARIOS += [scenario_move_digested_material_and_card_order,
+def scenario_rebuild_fields_and_delete_section():
+    _reset()
+    u = _unit()
+    first = ss.add_section(u['id'], 'First', ['One'], [], TODAY)
+    second = ss.add_section(u['id'], 'Second', ['Two'], [], TODAY)
+    row = ss.update_unit(u['id'], {'card_rules': 2, 'rebuild_sections': [first['id']], 'rebuild_hidden': ['old-card']})
+    check(row['card_rules'] == 2 and row['rebuild_sections'] == [first['id']]
+          and row['rebuild_hidden'] == ['old-card'], 'rebuild fields persisted')
+    check(ss.delete_section(first['id']), 'existing section deleted')
+    check(not ss.delete_section(first['id']), 'missing section delete is harmless')
+    check(ss.list_sections(u['id']) == [second], 'other section survives')
+    with mock.patch.object(deletion, 'check', side_effect=RuntimeError('cancelled')):
+        try:
+            ss.delete_section(second['id'])
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('section delete must respect deletion fence')
+    check(ss.list_sections(u['id']) == [second], 'cancelled delete leaves section intact')
+    m, _ = _canvas(u)
+    ss.update_material(m['id'], {'meta': {'rebuild': True, 'kept_cards': ['card']}})
+    for text in (m['text'], 'Changed text'):
+        row, _ = ss.upsert_canvas_material(u['id'], u['member_id'], 42, type='Page', title='Cells',
+            position=4, text=text, canvas_updated=None, readable=True, meta={'completed': True})
+        check(row['meta'].get('rebuild') is True, 'Canvas refresh retains active rebuild bookkeeping')
+
+
+def scenario_canvas_ineligible_rebuild_and_move():
+    for readable, text in ((False, 'Cell text'), (True, ''), (False, '')):
+        for supplied_meta in (None, {'completed': True}):
+            _reset()
+            u = _unit()
+            m, _ = _canvas(u)
+            ss.update_material(m['id'], {'meta': {'rebuild': True, 'kept_cards': ['old'], 'signal': True}})
+            row, _ = ss.upsert_canvas_material(u['id'], u['member_id'], 42, type='Page', title='Cells',
+                position=4, text=text, canvas_updated=None, readable=readable, meta=supplied_meta)
+            check(not row['meta'].get('rebuild'), 'unreadable or empty Canvas refresh drops active rebuild')
+    _reset()
+    source, target = _unit(), _unit()
+    m = _scan(source)
+    ss.update_material(m['id'], {'meta': {'rebuild': True, 'kept_cards': ['old'], 'signal': True},
+                                 'chunk_hash': m['text_hash'], 'chunk_at': 3})
+    moved = ss.move_material(m['id'], target['id'])
+    check(moved['meta'] == {'signal': True} and moved['chunk_hash'] is None and moved['chunk_at'] == 0,
+          'cross-unit move clears rebuild and chunk bookkeeping while keeping unrelated metadata')
+
+
+SCENARIOS += [scenario_rebuild_fields_and_delete_section, scenario_move_digested_material_and_card_order,
               scenario_canvas_rejects_missing_id_and_preserves_scans,
               scenario_update_unit_name_validation, scenario_nonstring_card_front,
-              scenario_attempt_timezones, scenario_canvas_meta]
+              scenario_attempt_timezones, scenario_canvas_meta, scenario_canvas_ineligible_rebuild_and_move]
 
 
 if __name__ == '__main__':
