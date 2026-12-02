@@ -5,7 +5,6 @@ import { atlasMesh } from './atlas.js';
 import { bakeSamples, fillStrength } from './fixture_terms.js';
 import { chartReflectance } from './bindings.js';
 import { modelOccluderMeshes } from './model_occluder_meshes.js';
-import { FT } from '../twin_light_math.js';
 
 const worldVertex = `varying vec3 wp;
 void main() { wp = (modelMatrix * vec4(position, 1.0)).xyz;
@@ -227,9 +226,12 @@ void main(){gl_FragColor = vec4(vec3(length(wp-source)/farPlane),1.0);}` });
         // An entity can drive several fixtures/light points. Containment and
         // its owning-shade exception belong to this emitter, not their centre.
         const emitter = light.emitters[sample.emitter];
-        if (!emitterModels.has(sample.emitter)) emitterModels.set(sample.emitter,
-          modelOccluderMeshes(view.bake?.modelRoot?.(), view.plan, new THREE.Vector3(...emitter.position),
-            emitter.range * FT, emitter.model_fixture_id == null ? null : `fixture:${emitter.model_fixture_id}`));
+        if (!emitterModels.has(sample.emitter)) {
+          const {source: emitterSource, range: emitterRange} = lightSource(view.plan, {emitters: [emitter]});
+          emitterModels.set(sample.emitter,
+            modelOccluderMeshes(view.bake?.modelRoot?.(), view.plan, emitterSource, emitterRange,
+              emitter.model_fixture_id == null ? null : `fixture:${emitter.model_fixture_id}`));
+        }
         const destination = onSample ? models : blockers;
         for (const mesh of activeModels) destination.remove(mesh);
         activeModels = emitterModels.get(sample.emitter);

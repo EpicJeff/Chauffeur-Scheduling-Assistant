@@ -76,6 +76,40 @@ const tests = {
    assert.equal(faces,(grid?4:5)*16*6);assert.equal(callbacks,grid?5*16:0);
   }
  },
+ async test_mixed_model_and_rect_emitter_keeps_end_blocker() {
+   const {bakeLights}=await import(file('static/twin/bake/runtime.js'));
+   const {bakeSamples}=await import(file('static/twin/bake/fixture_terms.js'));
+   const {lightSource}=await import(file('static/twin/bake/reach.js'));
+   for(const shape of ['line','area']) {
+    const p={site:{furniture:[furniture('end',{at:[20,0]})]},light_fixtures:{'light.test':[
+     {id:'shade',shape:'model',model:'lamp',ref:'absolute',at:[0,0,0]},
+     {id:'rect',shape,ref:'absolute',at:shape==='area'?[0,0,0]:undefined,
+      path:shape==='line'?[[-12,0,0],[12,0,0]]:undefined,size_ft:[24,1],range:18,facing:'down'}]}};
+    const light=bakeLights(p,null,p)[0],root=new THREE.Group();
+    const shade=new THREE.Group();shade.userData.fixtureModel='shade';shade.add(new THREE.Mesh(box(0),opaque));root.add(shade);
+    root.add(merged(['end'],[20*.3048]));
+    const rect=light.emitters.find(e=>e.shape===shape),centre=new THREE.Vector3(...rect.position);
+    assert.deepEqual(modelOccluderMeshes(root,p,centre,rect.range*.3048),[],shape+' blocker outside plain centre range');
+    const reach=lightSource(p,{emitters:[rect]});
+    assert.deepEqual(ids(modelOccluderMeshes(root,p,reach.source,reach.range)),['furniture:end'],shape+' blocker inside full reach');
+    const samples=bakeSamples(p,light);
+    for(const grid of [false,true]) {
+     const expected=samples.flatMap(sample=>{
+      const e=light.emitters[sample.emitter],blockers=e.model_fixture_id?['fixture:shade']:['furniture:end'];
+      return [...(grid?Array.from({length:6},()=>[]):[]),...Array.from({length:6},()=>blockers)];
+     });
+     let faces=0,callbacks=0;
+     const renderer={xr:{enabled:false},toneMapping:THREE.NoToneMapping,autoClear:true,
+      getRenderTarget:()=>null,getClearColor:c=>c.set(0),getClearAlpha:()=>1,
+      setRenderTarget(){},setClearColor(){},clear(){},
+      render(s,c){if(c.isPerspectiveCamera)assert.deepEqual(ids(s.children),expected[faces++],shape+' depth blockers');},
+      readRenderTargetPixels(t,x,y,w,h,raw){raw.fill(THREE.DataUtils.toHalfFloat(1));}};
+     await renderPage({scene:root,plan:p,bake:{modelRoot:()=>root}},renderer,[],4,light,{}, {room:{charts:[]}},
+      grid?{onSample:async()=>{callbacks++;}}:{});
+     assert.equal(faces,expected.length);assert.equal(callbacks,grid?samples.length:0);
+    }
+   }
+  },
  test_fixture_models_glow_and_own_shade() {
   const root=new THREE.Group();root.scale.setScalar(.3048);
   const site=new THREE.Group(),fixtures=new THREE.Group();fixtures.scale.setScalar(1/.3048);
@@ -339,6 +373,7 @@ const tests={
    const q=new THREE.Quaternion().setFromEuler(new THREE.Euler(...c.rot.map(v=>v*Math.PI/180)));
    assert.ok(q.angleTo(expected.quaternion)<1e-7,'same mount and spin as the live model');
    assert.deepEqual(c.scale,[1,1,1]);assert.equal(c.castsShadow,i===0);
+   assert.ok(!Object.hasOwn(c,'glow'),'served glow is not a per-copy override');
   }
   const source=new THREE.Vector3(),hash=()=>occluderHash(placedCopies(p),source,10,models.copyInputs({[asset]:record()}));
   const before=hash();p.light_fixtures['light.lamp'][0].at[0]+=.5;assert.notEqual(hash(),before);
@@ -349,7 +384,12 @@ const tests={
   const r={parts:[{key:'Shade',opaque:true},{key:'Bulb',opaque:true}]};
   assert.equal(parts.occluderInputs(r),'');assert.equal(parts.occluderInputs({...r,glow:[]}),'');
   assert.deepEqual(JSON.parse(parts.occluderInputs({...r,glow:['Bulb']})),{shadow:'10'});
-  assert.deepEqual(JSON.parse(models.copyInputs({[asset]:r})({asset,glow:['Bulb']})),{shadow:'10'},'layout frame glow also participates');
+  const records={[asset]:{...r,glow:['Bulb']}},copy={asset,glow:['Bulb']};
+  assert.deepEqual(JSON.parse(models.copyInputs(records)(copy)),{shadow:'10'},'live catalog glow participates');
+  records[asset].glow=[];
+  assert.equal(models.copyInputs(records)(copy),'','cleared catalog glow beats the served frame');
+  delete records[asset].glow;
+  assert.equal(models.copyInputs(records)(copy),'','reset catalog glow beats the served frame');
  },
  hash_unchanged_without_inputs(){
   assert.deepEqual(keys({},null),input.golden,'33 household lamp keys captured before the implementation; no inputs argument');
@@ -497,8 +537,27 @@ process.exit(0);
 # The same mounted editor/viewer proof with only fixture copies as blockers.
 FIXTURE_FRESHNESS_DRIVER = FRESHNESS_DRIVER.replace(
     "pool.items=[{id:'one',asset,host:{floor:job.kitchen,u:.3,v:.3}},\n {id:'two',asset,host:{floor:job.kitchen,u:.7,v:.7}}];\npool.openings[0].model=asset;",
-    "plan.light_fixtures={'light.model':[ {id:'shade',shape:'model',model:asset,ref:'absolute',at:[...k1.at]} ]};"
-).replace("editor_freshness_matches_viewer", "fixture_editor_freshness_matches_viewer")
+    "plan.light_fixtures={'light.model':[ {id:'shade',shape:'model',model:asset,ref:'absolute',at:[...k1.at],model_frame:{glow:['Wood']}} ]};"
+).replace("editor_freshness_matches_viewer", "fixture_editor_freshness_matches_viewer").replace(
+    " console.log('Passed: catalog_refresh_without_manifest_change');",
+    r"""
+  console.log('Passed: catalog_refresh_without_manifest_change');
+  // Keep the served frame unchanged while the Library toggles and resets glow.
+  for(const [label,glow,stale] of [['on',['Wood'],expected],['off',[],[]],
+    ['on_again',['Wood'],expected],['reset',undefined,[]]]) {
+   records=[{...records[0]}];
+   if(glow===undefined)delete records[0].glow;else records[0].glow=glow;
+   await editor.controller.refresh();await viewer.controller.refresh();
+   assert.deepEqual(editor.controller.state().stale.slice().sort(),stale,'editor glow '+label);
+   assert.deepEqual(viewer.controller.state().stale.slice().sort(),stale,'viewer glow '+label);
+   assert.deepEqual(plan.light_fixtures['light.model'][0].model_frame.glow,['Wood'],'served frame stays old');
+   console.log('Passed: fixture_catalog_glow_'+label+'_editor_and_viewer');
+  }
+"""
+)
+
+
+assert "console.log('Passed: fixture_catalog_glow_'" in FIXTURE_FRESHNESS_DRIVER
 
 
 # Count calls to the real layout implementation; renderer/transport stay the

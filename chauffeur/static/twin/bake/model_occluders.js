@@ -26,9 +26,7 @@ export async function modelRecords(api) {
 }
 
 export const copyInputs = (records = {}, materialsById = {}) => copy => {
-  let record = records[copy.asset];
-  if (copy.glow?.length) record = {...record, glow: [...new Set([...(record?.glow || []), ...copy.glow])]};
-  return occluderInputs(record, copy.model_materials, materialsById);
+  return occluderInputs(records[copy.asset], copy.model_materials, materialsById);
 };
 
 export function placedCopies(plan) {
@@ -106,8 +104,7 @@ export function placedCopies(plan) {
     const rotation = new Euler().setFromQuaternion(quaternion);
     copies.push({id: `fixture:${fixture.id}`, asset: fixture.model, at: position.toArray(),
       rot: [rotation.x, rotation.y, rotation.z].map(v => v * 180 / Math.PI),
-      scale: [1, 1, 1], castsShadow: fixture.casts_shadow !== false,
-      ...(fixture.model_frame?.glow?.length ? {glow: fixture.model_frame.glow} : {})});
+      scale: [1, 1, 1], castsShadow: fixture.casts_shadow !== false});
   }
   return copies;
 }
