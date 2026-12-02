@@ -3,6 +3,7 @@
 Run from chauffeur/: python -B tests/test_study_aids.py
 """
 import datetime as dt
+import random
 import uuid
 from contextlib import ExitStack
 from unittest import mock
@@ -441,6 +442,209 @@ def scenario_coverage_mixed_topics_and_read_only():
 
 
 SCENARIOS.append(scenario_coverage_mixed_topics_and_read_only)
+
+
+def _seed_pool(unit, material, topics_counts, *, start_idx=0):
+    """Create points and questions under topics_counts=[(topic, n_points, q_per_point), ...]."""
+    points, questions = [], []
+    idx = start_idx
+    for topic, n_points, q_per_point in topics_counts:
+        for _ in range(n_points):
+            idx += 1
+            p = ss.add_point(unit['id'], material['id'], topic, f'{topic} fact {idx}.', TODAY)
+            points.append(p)
+            for j in range(q_per_point):
+                q = ss.add_question(
+                    unit['id'], p['id'], material['id'],
+                    'why' if j % 2 else 'recall',
+                    f'Question {idx}.{j} about {topic}?', ANSWER, TODAY)
+                questions.append(q)
+    return points, questions
+
+
+def scenario_draw_spread_unused_points_and_determinism():
+    _reset()
+    u = _unit()
+    m = _material(u, 1, completed=True)
+    _seed_pool(u, m, [('Cells', 6, 1), ('Energy', 6, 1), ('Genetics', 6, 1)])
+    task = _task(u)
+    sa.set_test_units(task['id'], [u['id']])
+    with mock.patch('services.model_pools.call_pool_json', side_effect=AssertionError('Draw must not call AI')):
+        draw1 = sa.draw_practice_test(task['id'], 'child-a', now=NOW, rng=random.Random(7))
+    check(draw1.get('draw') is True and draw1.get('member_id') == 'child-a', 'saved as draw for member')
+    qs = draw1['questions']
+    check(len(qs) == 15, 'size 15 when pool >= 15')
+    check([q['id'] for q in qs] == [f'q{i}' for i in range(1, 16)], 'draw-local ids q1..q15')
+    check(all(q.get('pool_id') and q.get('point_id') and q.get('topic') for q in qs), 'pool/point/topic metadata')
+    check([q['topic'] for q in qs] == ['Cells', 'Energy', 'Genetics'] * 5, 'round-robin by first point seq')
+    covers = sa.draw_covers(draw1)
+    check(covers == {
+        'topics': [
+            {'name': 'Cells', 'points': 5, 'missing': [], 'coming_up': False},
+            {'name': 'Energy', 'points': 5, 'missing': [], 'coming_up': False},
+            {'name': 'Genetics', 'points': 5, 'missing': [], 'coming_up': False},
+        ],
+        'gaps': 0,
+    }, 'draw covers line')
+    # Determinism with injected rng (fresh test table so no-repeat does not trigger).
+    with storage.db_lock:
+        storage.study_tests_table.truncate()
+    draw1_again = sa.draw_practice_test(task['id'], 'child-a', now=NOW, rng=random.Random(7))
+    check([q['pool_id'] for q in draw1_again['questions']] == [q['pool_id'] for q in qs], 'same seed deterministic')
+    # Within a topic, prefer unused points over a second unseen question on an already-used point.
+    _reset()
+    u = _unit()
+    m = _material(u, 1, completed=True)
+    p1 = ss.add_point(u['id'], m['id'], 'Cells', 'First cell fact.', TODAY)
+    p2 = ss.add_point(u['id'], m['id'], 'Cells', 'Second cell fact.', TODAY)
+    q1a = ss.add_question(u['id'], p1['id'], m['id'], 'recall', 'P1 Q1?', ANSWER, TODAY)
+    q1b = ss.add_question(u['id'], p1['id'], m['id'], 'why', 'P1 Q2?', ANSWER, TODAY)
+    q2a = ss.add_question(u['id'], p2['id'], m['id'], 'recall', 'P2 Q1?', ANSWER, TODAY)
+    ss.put_question_seen('child-a', q2a['id'], True, today='2026-12-01')
+    task = _task(u)
+    sa.set_test_units(task['id'], [u['id']])
+    draw = sa.draw_practice_test(task['id'], 'child-a', now=NOW, rng=random.Random(3))
+    picked_points = [q['point_id'] for q in draw['questions']]
+    check(picked_points[:2] == [p1['id'], p2['id']], 'second pick in topic prefers unused point over seen rank')
+    check(set(q['pool_id'] for q in draw['questions']) == {q1a['id'], q1b['id'], q2a['id']}, 'all three drawn')
+
+
+def scenario_draw_ranking_unseen_wrong_oldest():
+    _reset()
+    u = _unit()
+    m = _material(u, 1, completed=True)
+    _, qs = _seed_pool(u, m, [('Cells', 5, 1)])
+    q_right_new, q_pending, q_right_old, q_wrong, q_unseen = qs
+    ss.put_question_seen('child-a', q_right_new['id'], True, today='2026-11-25')
+    ss.put_question_seen('child-a', q_pending['id'], None, today='2026-11-15')
+    ss.put_question_seen('child-a', q_right_old['id'], True, today='2026-11-01')
+    ss.put_question_seen('child-a', q_wrong['id'], False, today='2026-11-30')
+    # Another member's seen row must not affect child-a.
+    ss.put_question_seen('child-b', q_unseen['id'], True, today='2026-12-01')
+    task = _task(u)
+    sa.set_test_units(task['id'], [u['id']])
+    draw = sa.draw_practice_test(task['id'], 'child-a', now=NOW, rng=random.Random(11))
+    order = [q['pool_id'] for q in draw['questions']]
+    check(order == [q_unseen['id'], q_wrong['id'], q_right_old['id'], q_pending['id'], q_right_new['id']],
+          f'ranking unseen > wrong > oldest: {order}')
+    # With pool > 15, unseen and wrong beat recent right answers.
+    _reset()
+    u = _unit()
+    m = _material(u, 1, completed=True)
+    _, big = _seed_pool(u, m, [('Cells', 17, 1)])
+    for i, q in enumerate(big[:15]):
+        day = (dt.date(2026, 11, 1) + dt.timedelta(days=i)).isoformat()
+        ss.put_question_seen('child-a', q['id'], True, today=day)
+    ss.put_question_seen('child-a', big[15]['id'], False, today='2026-12-01')
+    # big[16] is never seen.
+    task = _task(u)
+    sa.set_test_units(task['id'], [u['id']])
+    draw = sa.draw_practice_test(task['id'], 'child-a', now=NOW, rng=random.Random(5))
+    picked = {q['pool_id'] for q in draw['questions']}
+    check(len(picked) == 15 and big[16]['id'] in picked and big[15]['id'] in picked, 'unseen and wrong included')
+    check(big[14]['id'] not in picked and big[13]['id'] not in picked, 'newest right answers left out')
+
+
+def scenario_draw_no_repeat():
+    _reset()
+    u = _unit()
+    m = _material(u, 1, completed=True)
+    _seed_pool(u, m, [('Cells', 8, 1), ('Energy', 8, 1)])
+    task = _task(u)
+    sa.set_test_units(task['id'], [u['id']])
+    d1 = sa.draw_practice_test(task['id'], 'child-a', now=NOW, rng=random.Random(1))
+    d2 = sa.draw_practice_test(task['id'], 'child-a', now=NOW, rng=random.Random(1))
+    set1 = {q['pool_id'] for q in d1['questions']}
+    set2 = {q['pool_id'] for q in d2['questions']}
+    check(len(set1) == len(set2) == 15, 'both draws size 15')
+    check(set1 != set2, 'second draw must not repeat previous pool_id set when pool > 15')
+    check(len(set1 ^ set2) == 2, 'exactly one swap for the unpicked question')
+    check({'Cells', 'Energy'} == {q['topic'] for q in d2['questions']}, 'topic spread preserved')
+
+
+def scenario_draw_small_pool_and_exclusions():
+    _reset()
+    u = _unit()
+    taught = _material(u, 1, completed=True)
+    untaught = _material(u, 2, drip=True, unlock_at='2099-01-01T00:00:00Z')
+    unreadable = ss.upsert_canvas_material(
+        u['id'], 'child-a', '3', type='Link', title='Video', position=0.5,
+        text='Video text', canvas_updated=None, readable=False, today=TODAY, meta={'completed': True})[0]
+    hidden_mat = _material(u, 0.25, completed=True)
+    ss.update_material(hidden_mat['id'], {'hidden': True})
+    _, eligible = _seed_pool(u, taught, [('Taught', 4, 1)])
+    # Exclusions: untaught material, unreadable material, hidden material, hidden point, hidden question.
+    _seed_pool(u, untaught, [('Future', 2, 1)], start_idx=10)
+    _seed_pool(u, unreadable, [('Video', 2, 1)], start_idx=20)
+    _seed_pool(u, hidden_mat, [('HiddenMat', 2, 1)], start_idx=30)
+    hp = ss.add_point(u['id'], taught['id'], 'HiddenPt', 'Hidden fact.', TODAY)
+    ss.update_point(hp['id'], {'hidden': True})
+    ss.add_question(u['id'], hp['id'], taught['id'], 'recall', 'Hidden point Q?', ANSWER, TODAY)
+    vp = ss.add_point(u['id'], taught['id'], 'Taught', 'Visible fact with hidden Q.', TODAY)
+    hq = ss.add_question(u['id'], vp['id'], taught['id'], 'recall', 'Hidden Q?', ANSWER, TODAY)
+    ss.set_question_hidden(hq['id'], True)
+    task = _task(u)
+    check(sa.draw_practice_test(task['id'], 'child-a', now=NOW) == {'status': 'none', 'retry_at': None}, 'unlinked none')
+    sa.set_test_units(task['id'], [u['id']])
+    draw = sa.draw_practice_test(task['id'], 'child-a', now=NOW, rng=random.Random(2))
+    check(len(draw['questions']) == 4, 'small pool returns whole eligible pool')
+    check({q['pool_id'] for q in draw['questions']} == {q['id'] for q in eligible}, 'only eligible questions drawn')
+    check(sa.pool_size([u['id']], now=NOW) == 4, 'pool_size matches eligible count')
+
+
+def scenario_draw_attempt_seen_and_card_reset():
+    _reset()
+    u = _unit()
+    m1, m2 = _material(u, 1, completed=True), _material(u, 2, completed=True)
+    p1 = ss.add_point(u['id'], m1['id'], 'Cells', 'Fact 1.', TODAY)
+    p2 = ss.add_point(u['id'], m1['id'], 'Cells', 'Fact 2.', TODAY)
+    p3 = ss.add_point(u['id'], m1['id'], 'Cells', 'Fact 3.', TODAY)
+    p4 = ss.add_point(u['id'], m2['id'], 'Energy', 'Fact 4.', TODAY)
+    q1 = ss.add_question(u['id'], p1['id'], m1['id'], 'recall', 'Q1?', ANSWER, TODAY)
+    q2 = ss.add_question(u['id'], p2['id'], m1['id'], 'recall', 'Q2?', ANSWER, TODAY)
+    q3 = ss.add_question(u['id'], p3['id'], m1['id'], 'recall', 'Q3?', ANSWER, TODAY)
+    q4 = ss.add_question(u['id'], p4['id'], m2['id'], 'recall', 'Q4?', ANSWER, TODAY)
+    c1 = ss.add_card(u['id'], m1['id'], 'C1?', ANSWER, TODAY, point_id=p1['id'])
+    c2 = ss.add_card(u['id'], m1['id'], 'C2?', ANSWER, TODAY, point_id=p2['id'])
+    c2_hidden = ss.add_card(u['id'], m1['id'], 'C2 hidden?', ANSWER, TODAY, point_id=p2['id'])
+    ss.set_card_hidden(c2_hidden['id'], True)
+    c3 = ss.add_card(u['id'], m1['id'], 'C3?', ANSWER, TODAY, point_id=p3['id'])
+    c4_legacy = ss.add_card(u['id'], m2['id'], 'C4 legacy?', ANSWER, TODAY)
+    for c in (c1, c2, c2_hidden, c3, c4_legacy):
+        ss.put_review('child-a', c['id'], box=5, due_on='2026-12-15', last_status='right', today=TODAY)
+    task = _task(u)
+    sa.set_test_units(task['id'], [u['id']])
+    draw = sa.draw_practice_test(task['id'], 'child-a', now=NOW, rng=random.Random(1))
+    by_pool = {q['pool_id']: q['id'] for q in draw['questions']}
+    attempt = sa.record_attempt('child-a', draw['id'], [
+        {'question_id': by_pool[q1['id']], 'status': 'right'},
+        {'question_id': by_pool[q2['id']], 'status': 'wrong'},
+        {'question_id': by_pool[q3['id']], 'status': 'pending'},
+        {'question_id': by_pool[q4['id']], 'status': 'wrong'},
+    ], NOW)
+    seen = {r['question_id']: r['right'] for r in ss.list_question_seen('child-a')}
+    check(seen == {q1['id']: True, q2['id']: False, q3['id']: None, q4['id']: False}, 'seen rows written for draw')
+    check(ss.get_review('child-a', c2['id'])['box'] == 1, 'missed point visible card reset to box 1')
+    check(ss.get_review('child-a', c1['id'])['box'] == 5 and ss.get_review('child-a', c3['id'])['box'] == 5,
+          'other points on same material untouched')
+    check(ss.get_review('child-a', c2_hidden['id'])['box'] == 5, 'hidden card untouched')
+    check(ss.get_review('child-a', c4_legacy['id'])['box'] == 1, 'fallback material match resets untagged card')
+    # Pending question resolved later updates seen row.
+    pending_row = ss.save_pending('child-a', 'question', 'my answer', test_id=draw['id'], question_id=by_pool[q3['id']])
+    ss.attach_pending(attempt)
+    pending_row = ss.list_retryable_pending('child-a', draw['id'])[0]
+    ss.resolve_pending_question(pending_row, 'right')
+    seen_after = {r['question_id']: r['right'] for r in ss.list_question_seen('child-a')}
+    check(seen_after[q3['id']] is True, 'resolve_pending_question updates seen row')
+
+
+SCENARIOS.extend([
+    scenario_draw_spread_unused_points_and_determinism,
+    scenario_draw_ranking_unseen_wrong_oldest,
+    scenario_draw_no_repeat,
+    scenario_draw_small_pool_and_exclusions,
+    scenario_draw_attempt_seen_and_card_reset,
+])
 
 
 if __name__ == '__main__':

@@ -17006,12 +17006,14 @@ def study_unit(unit_id: str, request: Request, member_id: str):
     by_id = {m['id']: m for m in materials}
     def coming_up(ids):
         return any(mid not in by_id or not study_aids.is_taught(by_id[mid], line) for mid in ids if mid)
-    sections = [dict(s, coming_up=coming_up(s['material_ids'])) for s in study_store.list_sections(unit_id)]
+    raw_sections = study_store.list_sections(unit_id)
+    sections = [dict(s, topic=s.get('topic'), coming_up=coming_up(s['material_ids'])) for s in raw_sections]
     raw_cards = study_store.list_cards(unit_id)
     cards = [dict(_study_question(c, 'front'), hidden=bool(c.get('hidden')),
                   coming_up=coming_up([c.get('material_id')])) for c in raw_cards]
     reviews = {r['card_id']: r for r in study_store.list_reviews(member_id)}
     counts, _ = _study_card_state(materials, raw_cards, line, reviews, dt.date.today().isoformat())
+    cov = study_aids.coverage(unit_id, line, unit=unit, materials=materials, sections=raw_sections, cards=raw_cards)
     tests = []
     upcoming = [t for t, ids in study_aids._upcoming_tests(
         member_id, dt.date.today().isoformat(), [unit], {unit_id: materials}) if unit_id in ids]
@@ -17029,7 +17031,7 @@ def study_unit(unit_id: str, request: Request, member_id: str):
                            'meta': m.get('meta') or {},
                            'hidden': bool(m.get('hidden')),
                            'coming_up': not study_aids.is_taught(m, line)} for m in materials],
-            'line': line, 'progress': counts, 'tests': tests,
+            'line': line, 'progress': counts, 'coverage': cov, 'tests': tests,
             'pending_count': len(study_store.list_retryable_pending(member_id))}
 
 
@@ -17123,6 +17125,32 @@ def study_hide_card(card_id: str, request: Request, body: dict):
     return {'hidden': card['hidden']}
 
 
+def _study_test_unit_ids(member_id, task, test=None):
+    from services import study_store, study_aids
+    links = study_store.get_test_units(task['id'])
+    if links:
+        return [row['unit_id'] for row in links]
+    if study_aids._canvas_id(task) is not None:
+        candidates = study_store.list_units(member_id)
+        materials = {u['id']: study_store.list_materials(u['id']) for u in candidates}
+        return study_aids._match_units(task, candidates, materials)
+    return list((test or {}).get('unit_ids') or [])
+
+
+def _study_test_response(member_id, task, test):
+    from services import study_store, study_aids
+    attempt = study_store.last_attempt(member_id, test['id'])
+    out = {'test_id': test['id'], 'questions': [_study_question(q, 'prompt') for q in test['questions']],
+           'built_on': test['built_on'], 'last_attempt': study_aids.attempt_line(attempt) if attempt else None,
+           'pending_count': len(study_store.list_retryable_pending(member_id, test['id']))}
+    if test.get('draw'):
+        pool_count = study_aids.pool_size(_study_test_unit_ids(member_id, task, test))
+        out['covers'] = study_aids.draw_covers(test)
+        out['pool_size'] = pool_count
+        out['small_pool'] = pool_count < 10
+    return out
+
+
 @app.get('/api/study/tests/{task_id}')
 def study_get_test(task_id: str, request: Request, member_id: str):
     from services import study_store, study_aids
@@ -17147,23 +17175,48 @@ def study_get_test(task_id: str, request: Request, member_id: str):
                 'unit_ids': [u['id'] for u in units], 'class_key': task.get('course_key'),
                 'message': next((u['status_line'] for u in units if u.get('status_line')), ''),
                 'pending_count': 0}
-    attempt = study_store.last_attempt(member_id, test['id'])
-    return {'test_id': test['id'], 'questions': [_study_question(q, 'prompt') for q in test['questions']],
-            'built_on': test['built_on'], 'last_attempt': study_aids.attempt_line(attempt) if attempt else None,
-            'pending_count': len(study_store.list_retryable_pending(member_id, test['id']))}
+    return _study_test_response(member_id, task, test)
+
+
+@app.post('/api/study/tests/{task_id}/draw')
+def study_draw_test(task_id: str, request: Request, body: dict):
+    from services import study_aids
+    member_id, _ = _study_body(request, body)
+    task = _study_owned('task', task_id, member_id)
+    result = _study_call(study_aids.draw_practice_test, task_id, member_id)
+    if result.get('id'):
+        return _study_test_response(member_id, task, result)
+    if result.get('status') != 'none':
+        return result
+    unit_ids = study_aids.link_test(task)
+    if not unit_ids:
+        return {'status': 'none', 'retry_at': None}
+    with study_aids._BUILD_LOCK:
+        if task_id in study_aids._BUILDING_TESTS:
+            return {'status': 'waiting', 'retry_at': None}
+        study_aids._BUILDING_TESTS.add(task_id)
+    try:
+        outcomes = [study_aids.update_unit(uid, foreground=True) for uid in unit_ids]
+        result = _study_call(study_aids.draw_practice_test, task_id, member_id)
+        if result.get('id'):
+            return _study_test_response(member_id, task, result)
+    finally:
+        with study_aids._BUILD_LOCK:
+            study_aids._BUILDING_TESTS.discard(task_id)
+    if any(o.get('status') == 'no key' for o in outcomes):
+        return {'status': 'no key', 'retry_at': None}
+    waiting = next((o for o in outcomes if o.get('status') == 'waiting'), None)
+    if waiting is not None:
+        return {'status': 'waiting', 'retry_at': waiting.get('retry_at')}
+    if any(o.get('status') == 'updated' for o in outcomes) and any(
+            study_aids._pending(uid) or study_aids._buildable(uid) for uid in unit_ids):
+        return {'status': 'waiting', 'retry_at': None}
+    return {'status': 'none', 'retry_at': None}
 
 
 @app.post('/api/study/tests/{task_id}/build')
 def study_build_test(task_id: str, request: Request, body: dict):
-    from services import study_aids
-    member_id, _ = _study_body(request, body)
-    _study_owned('task', task_id, member_id)
-    result = _study_call(study_aids.build_practice_test, task_id, foreground=True)
-    # Ready service results contain the stored answer key; keep the service's
-    # result fields while projecting its questions just like the read route.
-    if 'questions' in result:
-        result = dict(result, questions=[_study_question(q, 'prompt') for q in result['questions']])
-    return result
+    return study_draw_test(task_id, request, body)
 
 
 @app.post('/api/study/tests/{test_id}/answer')

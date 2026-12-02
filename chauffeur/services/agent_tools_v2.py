@@ -3530,20 +3530,53 @@ def get_study_aids(member_name='', unit_name='', test_name='', acting_member=Non
         return _study_reply(error, True)
     if (test_name or '').strip():
         test = study_store.latest_test(row['id'])
-        return _study_reply('\n'.join(q['prompt'] for q in test['questions']) if test else 'No practice test is ready yet.')
-    materials = {m['id']: m for m in study_store.list_materials(row['id'])}
-    line = _study_line(row, list(materials.values()))
+        if not test:
+            return _study_reply('No practice test is ready yet.')
+        lines = []
+        extra = {}
+        if test.get('draw'):
+            covers = study_aids.draw_covers(test)
+            extra['covers'] = covers
+            extra['topics'] = [t['name'] for t in covers['topics']]
+            if covers['topics']:
+                lines.append('Covers: ' + ', '.join(f"{t['name']} ({t['points']})" for t in covers['topics']))
+        lines.extend(q['prompt'] for q in test['questions'])
+        reply = _study_reply('\n'.join(lines))
+        reply.update(extra)
+        return reply
+    raw_materials = study_store.list_materials(row['id'])
+    materials = {m['id']: m for m in raw_materials}
+    line = _study_line(row, raw_materials)
+    raw_sections = study_store.list_sections(row['id'])
+    raw_cards = study_store.list_cards(row['id'])
+    cov = study_aids.coverage(row['id'], line, unit=row, materials=raw_materials,
+                              sections=raw_sections, cards=raw_cards)
     lines = [row['name']]
-    for section in study_store.list_sections(row['id']):
+    if cov['points']:
+        parts = [f"{cov['covered']} covered"]
+        if cov['building']:
+            parts.append(f"{cov['building']} building")
+        if cov['not_covered']:
+            parts.append(f"{cov['not_covered']} not covered")
+        lines.append(f"Coverage: {cov['points']} points ({', '.join(parts)})")
+        topic_bits = [
+            f"{t['name']} ({t['points']}){' coming up' if t['coming_up'] else ''}"
+            for t in cov['sheet']['topics']
+        ]
+        if topic_bits:
+            lines.append('Topics: ' + ', '.join(topic_bits))
+    for section in raw_sections:
         if all(mid in materials and study_aids.is_taught(materials[mid], line) for mid in section['material_ids']):
             lines.append(section['heading'])
             lines.extend(section['bullets'])
     import datetime as dt
     reviews = {r['card_id']: r for r in study_store.list_reviews(row['member_id'])}
-    _, due = _study_card_state(list(materials.values()), study_store.list_cards(row['id']),
-                               line, reviews, dt.date.today().isoformat())
+    _, due = _study_card_state(raw_materials, raw_cards, line, reviews, dt.date.today().isoformat())
     lines.extend(c['front'] for c in due[:1000])
-    return _study_reply('\n'.join(lines))
+    reply = _study_reply('\n'.join(lines))
+    reply['coverage'] = cov
+    reply['topics'] = [t['name'] for t in cov['sheet']['topics']]
+    return reply
 
 
 def make_practice_test(member_name='', test_name='', acting_member=None):
@@ -3557,10 +3590,19 @@ def make_practice_test(member_name='', test_name='', acting_member=None):
     task, error = _study_match(tasks, test_name, 'title', 'test', children)
     if error:
         return _study_reply(error, True)
-    result = study_aids.build_practice_test(task['id'], foreground=True)
+    result = study_aids.draw_practice_test(task['id'], task['member_id'])
     if result.get('id'):
-        message = f"Practice test ready for {task['title']}."
-    elif result.get('status') == 'no key':
+        covers = study_aids.draw_covers(result)
+        topics = [t['name'] for t in covers['topics']]
+        count = len(result.get('questions') or [])
+        topic_note = f" Covering {', '.join(topics)}." if topics else ''
+        reply = _study_reply(f"Practice test ready for {task['title']} ({count} questions).{topic_note}")
+        reply['test_id'] = result['id']
+        reply['draw'] = bool(result.get('draw'))
+        reply['question_count'] = count
+        reply['covers'] = covers
+        return reply
+    if result.get('status') == 'no key':
         message = 'A parent needs to add an AI provider key in Settings before making a practice test.'
     elif result.get('status') == 'waiting':
         message = 'The practice test is waiting for the AI allowance. Try again later.'
@@ -6089,12 +6131,12 @@ def get_available_tools() -> List[Dict]:
         },
         {
             "name": "get_study_aids",
-            "description": "Read a unit's taught study sheet and due card fronts, or a named test's practice question prompts. Never includes answers.",
+            "description": "Read a unit's coverage, taught study sheet and due card fronts, or a named test's practice question prompts. Never includes answers.",
             "parameters": {"type": "object", "properties": {"member_name": {"type": "string"}, "unit_name": {"type": "string"}, "test_name": {"type": "string"}}, "required": []}
         },
         {
             "name": "make_practice_test",
-            "description": "Make a practice test now for a child's named school test. The same hand action is Make practice test in School.",
+            "description": "Draw a fresh practice test now for a child's named school test. The same hand action is New practice test in School.",
             "parameters": {"type": "object", "properties": {"member_name": {"type": "string"}, "test_name": {"type": "string"}}, "required": []}
         },
         {

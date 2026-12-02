@@ -14,7 +14,8 @@ import main
 
 logging.getLogger('httpx').setLevel(logging.WARNING)
 
-TABLES = ('units', 'materials', 'sections', 'cards', 'reviews', 'tests', 'attempts', 'test_units', 'pending')
+TABLES = ('units', 'materials', 'sections', 'cards', 'reviews', 'tests', 'attempts', 'test_units', 'pending',
+          'points', 'questions', 'question_seen')
 SECRET = 'answer-only-zygotic'
 
 
@@ -195,6 +196,7 @@ def scenario_routes(default_actor='student'):
             ('POST', f'units/{u["id"]}/update', {'member_id': 'student'}),
             ('POST', f'cards/{card["id"]}/answer', {'member_id': 'student', 'given': SECRET}),
             ('POST', f'cards/{card["id"]}/hide', {'member_id': 'student', 'hidden': True}),
+            ('POST', 'tests/exam/draw', {'member_id': 'student'}),
             ('POST', 'tests/exam/build', {'member_id': 'student'}),
             ('POST', f'tests/{test["id"]}/answer', {'member_id': 'student', 'question_id': 'q1', 'given': SECRET}),
             ('POST', f'tests/{test["id"]}/finish', {'member_id': 'student', 'results': []}),
@@ -219,12 +221,21 @@ def scenario_routes(default_actor='student'):
         req('POST', 'units', dict(b, name='   '), code=400)
         req('POST', 'units', dict(b, name='x' * 81), code=400)
         check(req('POST', 'units', dict(b, class_key='science', name='  Hand unit  '))['name'] == 'Hand unit', 'trim')
-        for path, function in [(f'units/{u["id"]}/update', 'update_unit'), ('tests/exam/build', 'build_practice_test')]:
-            with mock.patch.object(sa, function, return_value={'status': 'waiting'}) as call:
-                check(req('POST', path, b) == {'status': 'waiting'}, 'foreground service result')
-                check(call.call_args.kwargs == {'foreground': True}, 'foreground')
-        with mock.patch.object(sa, 'build_practice_test', return_value=test):
-            check(SECRET not in json.dumps(req('POST', 'tests/exam/build', b)), 'build response never leaks answers')
+        with mock.patch.object(sa, 'update_unit', return_value={'status': 'waiting'}) as call:
+            check(req('POST', f'units/{u["id"]}/update', b) == {'status': 'waiting'}, 'foreground service result')
+            check(call.call_args.kwargs == {'foreground': True}, 'foreground')
+        with mock.patch.object(sa, 'draw_practice_test', return_value={'status': 'waiting', 'retry_at': None}) as call:
+            for path in ('tests/exam/draw', 'tests/exam/build'):
+                check(req('POST', path, b) == {'status': 'waiting', 'retry_at': None}, 'draw/build waiting result')
+            check(call.call_args.args == ('exam', 'student'), 'draw passes task and member')
+        draw_stub = dict(test, draw=True, member_id='student',
+                         questions=[dict(test['questions'][0], pool_id='p1', point_id='pt1', topic='Cells')])
+        with mock.patch.object(sa, 'draw_practice_test', return_value=draw_stub):
+            for path in ('tests/exam/draw', 'tests/exam/build'):
+                res = req('POST', path, b)
+                check(SECRET not in json.dumps(res), f'{path} response never leaks answers')
+                check(res['test_id'] == test['id'] and 'covers' in res and 'pool_size' in res and 'small_pool' in res,
+                      f'{path} returns GET draw shape')
         answer = req('POST', f'cards/{card["id"]}/answer', dict(b, given=SECRET))
         check(answer['status'] == 'right' and ss.get_review('student', card['id']), 'checked and recorded')
         req('POST', f'cards/{card["id"]}/answer', dict(b, given='x' * 501), code=400)
@@ -289,6 +300,7 @@ def scenario_foreign_ids_and_choices():
         client = TestClient(main.app)
         b = {'member_id': 'student'}
         paths = [('GET', 'tests/other-exam?member_id=student', None),
+            ('POST', 'tests/other-exam/draw', b),
             ('POST', 'tests/other-exam/build', b),
             ('POST', 'tests/other-exam/units', dict(b, unit_ids=[u['id']])),
             ('POST', f'cards/{foreign_card["id"]}/answer', dict(b, given='x')),
@@ -381,14 +393,20 @@ def scenario_linked_later_test_and_running():
         check(pool.call_count == 1 and 'later-exam' not in sa._BUILDING_TESTS,
               'provider exception clears building task')
         check(get()['status'] == 'none', 'GET after provider exception does not wait')
+        for mat in ss.list_materials(u['id']):
+            ss.update_material(mat['id'], {'digested_hash': mat['text_hash']})
+        pt = ss.add_point(u['id'], m['id'], 'Cells', 'Cells divide to grow.')
         def build_reply(*args, **kwargs):
             check(get()['status'] == 'waiting', 'only actual in-flight build waits')
             check(kwargs['background'] is False, 'tapped build foreground')
-            return {'questions': [dict(prompt=f'Question {i}', material_id=m['id'], answer=card['answer']) for i in range(5)]}
+            return {'bullets': [{'point_id': pt['id'], 'text': 'Cells divide.'}],
+                    'cards': [{'point_id': pt['id'], 'front': 'Why divide?', 'answer': card['answer']}],
+                    'questions': [{'point_id': pt['id'], 'style': 'why', 'prompt': 'Why do cells divide?', 'answer': card['answer']}]}
         with mock.patch('services.model_pools.credentials', return_value=('model', 'fake')), \
                 mock.patch('services.model_pools.call_pool_json', side_effect=build_reply):
             r = client.post('/api/study/tests/later-exam/build', json={'member_id': 'student'}, headers={'x-member-token': 'student'})
-            check(r.status_code == 200 and len(r.json()['questions']) == 5, 'foreground succeeds after deferral')
+            check(r.status_code == 200 and len(r.json()['questions']) == 1 and r.json()['small_pool'] is True,
+                  'foreground build-then-draw succeeds after deferral')
         check(not sa.test_build_running('later-exam'), 'running marker cleared')
 
 
@@ -590,7 +608,128 @@ def scenario_rebuild_route():
         check(storage.get_app_state('study_calls') is None, 'route does not increment daily calls')
 
 
+def scenario_draw_routes_and_coverage():
+    u, m, card, old_test, other = seed()
+    later = ss.list_materials(u['id'])[1]
+    # Add points, topic section, tagged cards, and pool questions (small pool < 10).
+    p1 = ss.add_point(u['id'], m['id'], 'Cell parts', 'Nucleus stores DNA.')
+    p2 = ss.add_point(u['id'], m['id'], 'Cell parts', 'Membrane controls entry.')
+    p3 = ss.add_point(u['id'], m['id'], 'Energy', 'Mitochondria make ATP.')
+    p_gap = ss.add_point(u['id'], later['id'], 'Future topic', 'Future fact.')
+    ss.update_point(p_gap['id'], {'tries': 2})
+    ss.add_section(u['id'], 'Cell parts', ['Nucleus stores DNA.', 'Membrane controls entry.'],
+                   [m['id']], topic='Cell parts', bullet_points=[[p1['id']], [p2['id']]])
+    ss.add_section(u['id'], 'Energy', ['Mitochondria make ATP.'],
+                   [m['id']], topic='Energy', bullet_points=[[p3['id']]])
+    c1 = ss.add_card(u['id'], m['id'], 'What stores DNA?', {'kind': 'term', 'correct': SECRET}, point_id=p1['id'])
+    c2 = ss.add_card(u['id'], m['id'], 'What controls entry?', {'kind': 'term', 'correct': SECRET}, point_id=p2['id'])
+    c3 = ss.add_card(u['id'], m['id'], 'What makes ATP?', {'kind': 'term', 'correct': SECRET}, point_id=p3['id'])
+    for c in (c1, c2, c3):
+        ss.put_review('student', c['id'], box=5, due_on=(dt.date.today() + dt.timedelta(days=10)), last_status='right')
+    q1 = ss.add_question(u['id'], p1['id'], m['id'], 'recall', 'Where is DNA stored?', {'kind': 'term', 'correct': SECRET})
+    q2 = ss.add_question(u['id'], p2['id'], m['id'], 'why', 'What controls entry?', {'kind': 'term', 'correct': SECRET})
+    q3 = ss.add_question(u['id'], p3['id'], m['id'], 'why', 'Explain ATP production.',
+                         {'kind': 'short', 'correct': 'Mitochondria produce ATP.'})
+    # Verify auth tier rule for the new /draw route.
+    check(auth.resolve('POST', '/api/study/tests/{task_id}/draw') == auth.SIGNED_IN, 'draw route is SIGNED_IN')
+    check(auth.resolve_facet('POST', '/api/study/tests/{task_id}/draw') == 'lists.kid_tasks', 'draw route facet')
+    with mock.patch.object(auth, 'enforcing', return_value=False), \
+            mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        def req(method, path, body=None, actor='student', code=200):
+            r = client.request(method, '/api/study/' + path, json=body, headers={'x-member-token': actor})
+            check(r.status_code == code, f'{method} {path} ({actor}): {r.status_code} {r.text}')
+            return r.json()
+        # 1. Old non-draw test is still readable and answerable, and writes no seen rows.
+        before = snapshots()
+        old_get = req('GET', 'tests/exam?member_id=student')
+        check(old_get['test_id'] == old_test['id'] and 'covers' not in old_get and 'pool_size' not in old_get,
+              'old non-draw GET keeps legacy shape')
+        check(before == snapshots(), 'old test GET is read-only')
+        old_ans = req('POST', f'tests/{old_test["id"]}/answer',
+                      {'member_id': 'student', 'question_id': 'q1', 'given': SECRET})
+        check(old_ans['status'] == 'right', 'old test answerable')
+        req('POST', f'tests/{old_test["id"]}/finish',
+            {'member_id': 'student', 'results': [{'question_id': 'q1', 'status': 'right'}]})
+        check(ss.list_question_seen('student') == [], 'old test finish writes no seen rows')
+        # 2. Units GET includes coverage and section topic, read-only, no leaked answers.
+        before = snapshots()
+        detail = req('GET', f'units/{u["id"]}?member_id=student')
+        check(before == snapshots(), 'unit GET with coverage is read-only')
+        check(SECRET not in json.dumps(detail), 'unit GET with coverage leaks no answers')
+        check(detail['coverage'] == sa.coverage(u['id']), 'unit GET coverage matches service')
+        check(all('topic' in s for s in detail['sections']), 'every section exposes topic')
+        check(any(s['topic'] == 'Cell parts' for s in detail['sections']), 'topic section carries topic name')
+        # 3. Auth tiers on /draw: child own ok, parent for child ok, sibling & helper refused.
+        for denied in ('sibling', 'helper'):
+            req('POST', 'tests/exam/draw', {'member_id': 'student'}, actor=denied, code=403)
+        draw_res = req('POST', 'tests/exam/draw', {'member_id': 'student'}, actor='parent')
+        check(SECRET not in json.dumps(draw_res), 'draw response leaks no answers')
+        check(draw_res['pool_size'] == 3 and draw_res['small_pool'] is True, 'small pool fields on draw')
+        check(draw_res['covers']['gaps'] == 0
+              and {t['name'] for t in draw_res['covers']['topics']} == {'Cell parts', 'Energy'}
+              and all(t['missing'] == [] and t['coming_up'] is False for t in draw_res['covers']['topics']),
+              'draw covers line')
+        check(len(draw_res['questions']) == 3, 'all 3 pool questions drawn')
+        # 4. GET after draw returns same shape with covers, pool_size, small_pool, read-only.
+        before = snapshots()
+        get_res = req('GET', 'tests/exam?member_id=student')
+        check(before == snapshots(), 'GET after draw is read-only')
+        check(get_res == draw_res, 'GET after draw matches POST /draw shape')
+        # 5. /build alias returns the draw shape too.
+        alias_res = req('POST', 'tests/exam/build', {'member_id': 'student'}, actor='student')
+        check(alias_res['test_id'] != draw_res['test_id']
+              and alias_res['covers'] == draw_res['covers']
+              and alias_res['pool_size'] == 3 and alias_res['small_pool'] is True,
+              '/build alias draws and returns draw shape')
+        # 6. Answer + finish + pending -> resolved on a draw writes and updates seen rows.
+        saved_draw = ss.get_test(alias_res['test_id'])
+        by_pool = {q['pool_id']: q['id'] for q in saved_draw['questions']}
+        r1 = req('POST', f'tests/{saved_draw["id"]}/answer',
+                 {'member_id': 'student', 'question_id': by_pool[q1['id']], 'given': SECRET})
+        r2 = req('POST', f'tests/{saved_draw["id"]}/answer',
+                 {'member_id': 'student', 'question_id': by_pool[q2['id']], 'given': 'wrong'})
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'pending'}):
+            r3 = req('POST', f'tests/{saved_draw["id"]}/answer',
+                     {'member_id': 'student', 'question_id': by_pool[q3['id']], 'given': 'ATP is energy'})
+        check(r1['status'] == 'right' and r2['status'] == 'wrong' and r3['status'] == 'pending', 'draw answers checked')
+        req('POST', f'tests/{saved_draw["id"]}/finish', {'member_id': 'student', 'results': [
+            {'question_id': by_pool[q1['id']], 'status': 'right'},
+            {'question_id': by_pool[q2['id']], 'status': 'wrong'},
+            {'question_id': by_pool[q3['id']], 'status': 'pending'},
+        ]})
+        seen = {row['question_id']: row['right'] for row in ss.list_question_seen('student')}
+        check(seen == {q1['id']: True, q2['id']: False, q3['id']: None}, 'seen rows written on finish')
+        check(ss.get_review('student', c2['id'])['box'] == 1, 'missed draw question resets its point card')
+        check(ss.get_review('student', c1['id'])['box'] == 5, 'other point card on same material stays at box 5')
+        with mock.patch.object(sa.study_check, 'check', return_value={'status': 'right'}):
+            resolved = req('POST', 'pending/check', {'member_id': 'student'})
+        check(len(resolved['checked']) == 1 and resolved['checked'][0]['status'] == 'right', 'pending draw Q resolved')
+        seen_after = {row['question_id']: row['right'] for row in ss.list_question_seen('student')}
+        check(seen_after[q3['id']] is True, 'pending resolution updates seen row to True')
+        # 7. Empty pool triggers one foreground update_unit per linked unit, then draws again or returns waiting/none.
+        empty_unit = ss.create_unit('student', 'science', 'Empty')
+        storage.add_kid_task(dict(id='empty-exam', member_id='student', title='Empty exam', kind='test',
+                                  status='open', due_date=(dt.date.today() + dt.timedelta(days=1)).isoformat(),
+                                  course_key='science'))
+        sa.set_test_units('empty-exam', [empty_unit['id']])
+        with mock.patch.object(sa, 'update_unit', return_value={'status': 'waiting', 'retry_at': '2026-12-03T00:00:00'}) as upd:
+            res = req('POST', 'tests/empty-exam/draw', {'member_id': 'student'})
+            check(upd.call_count == 1 and upd.call_args.kwargs.get('foreground') is True, 'one foreground update_unit')
+            check(res == {'status': 'waiting', 'retry_at': '2026-12-03T00:00:00'}, 'waiting propagated when still empty')
+        with mock.patch.object(sa, 'update_unit', return_value={'status': 'nothing new', 'retry_at': None}) as upd:
+            res = req('POST', 'tests/empty-exam/draw', {'member_id': 'student'})
+            check(upd.call_count == 1 and res == {'status': 'none', 'retry_at': None}, 'none when nothing new')
+        # 8. Pool >= 10 clears small_pool.
+        for i in range(8):
+            pt = ss.add_point(u['id'], m['id'], 'Energy', f'Extra fact {i}.')
+            ss.add_question(u['id'], pt['id'], m['id'], 'recall', f'Extra Q {i}?', {'kind': 'term', 'correct': SECRET})
+        big = req('POST', 'tests/exam/draw', {'member_id': 'student'})
+        check(big['pool_size'] == 11 and big['small_pool'] is False, 'pool >= 10 sets small_pool False')
+
+
 if __name__ == '__main__':
+    scenario_draw_routes_and_coverage()
     scenario_rebuild_route()
     scenario_pending_concurrency()
     scenario_pending_replaced_during_check()

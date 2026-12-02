@@ -620,6 +620,11 @@ def resolve_pending_question(row, status):
                           right=attempt['right'] + int(status == 'right'),
                           missed=list(dict.fromkeys(attempt['missed'] + ([qid] if status == 'wrong' else []))))
             _update(storage.study_attempts_table, condition, fields, fields.keys())
+            test = get_test(row['test_id'])
+            if test and test.get('draw'):
+                question = next((q for q in test.get('questions') or [] if q.get('id') == qid), None)
+                if question and question.get('pool_id') and status in ('right', 'wrong'):
+                    put_question_seen(row['member_id'], question['pool_id'], status == 'right')
 
 
 def delete_member_study(member_id):

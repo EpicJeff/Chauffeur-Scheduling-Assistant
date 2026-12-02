@@ -838,7 +838,7 @@ def scenario_rebuild_ineligible_and_moved_materials():
         for m in (a, b):
             ss.update_material(m['id'], {'digested_hash': m['text_hash']})
         stale = ss.add_section(u['id'], 'Stale', ['Old'], [], TODAY)
-        with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4, create=True), \
+        with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4), \
                 mock.patch.object(model_pools, 'call_pool_json', return_value={}):
             check(sa.rebuild_unit(u['id'], now=NOW, settings={})['rebuilding'], 'second material still active')
             if reason == 'hidden':
@@ -891,7 +891,7 @@ def scenario_rebuild_deferred_pass_and_chunk():
         ss.update_material(m['id'], {'digested_hash': m['text_hash']})
         section = ss.add_section(u['id'], 'Old', ['Useful until completion'], [], TODAY)
         sa.start_rebuild(u['id'])
-        with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4, create=True):
+        with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4):
             if between_chunks:
                 with mock.patch.object(model_pools, 'call_pool_json', return_value=outline(m)):
                     sa.rebuild_unit(u['id'], now=NOW, settings={})
@@ -931,7 +931,7 @@ def scenario_rebuild_two_material_cleanup():
                 for i, m in enumerate((a, b))]
     for m in (a, b):
         ss.update_material(m['id'], {'digested_hash': m['text_hash']})
-    with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4, create=True), \
+    with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4), \
             mock.patch.object(model_pools, 'call_pool_json', return_value={}) as pool:
         first = sa.rebuild_unit(u['id'], now=NOW, settings={})
         check(first['rebuilding'] and ss.get_card(old[0]['id'])['hidden']
@@ -968,7 +968,7 @@ def scenario_unit_update_guard_and_fresh_meta():
                                fn(u['id'], now=NOW, settings={}))
             except BaseException as error:
                 errors.append(error)
-        with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4, create=True), \
+        with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4), \
                 mock.patch.object(model_pools, 'call_pool_json', side_effect=pool_call):
             thread = threading.Thread(target=worker)
             thread.start()
@@ -1285,7 +1285,7 @@ def scenario_changed_material_retires_all_pieces_and_restarts_chunks():
     reset()
     u = unit()
     m = material(u, text='aaaabbbb')
-    with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4, create=True), mock.patch.object(model_pools, 'call_pool_json', return_value=outline(m)):
+    with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4), mock.patch.object(model_pools, 'call_pool_json', return_value=outline(m)):
         update(u)
     retained = ss.list_points(u['id'])[0]
     # Canvas refresh must retain outline bookkeeping on the same hash.
@@ -1360,7 +1360,7 @@ def scenario_changed_outline_at_point_cap_keeps_new_facts():
     m = material(u, text='aaaabbbb')
     with storage.db_lock, storage.db.transaction():
         old = [ss.add_point(u['id'], m['id'], 'Cells', f'Old fact {i}.') for i in range(600)]
-    with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4, create=True):
+    with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4):
         with mock.patch.object(model_pools, 'call_pool_json', return_value=outline(m,
                 (old[0]['text'],) + tuple(f'First chunk fact {i}.' for i in range(39)))):
             update(u)
@@ -1477,7 +1477,7 @@ def scenario_outline_metadata_complete_and_edit_revert():
     reset()
     u = unit()
     m = material(u, text='aaaabbbb')
-    with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4, create=True), \
+    with mock.patch.object(sa, 'OUTLINE_CHUNK_CHARS', 4), \
             mock.patch.object(model_pools, 'call_pool_json', return_value=outline(m, ('Stale fact.',))):
         update(u)
     check(ss.get_material(m['id'])['meta']['outline_points'], 'partial outline records progress')

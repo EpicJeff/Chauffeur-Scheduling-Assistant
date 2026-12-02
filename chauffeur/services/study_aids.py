@@ -3,11 +3,13 @@
 Persistence stays in study_store. Dates use the local calendar; timestamps
 used for unlock signals are compared as UTC instants.
 """
+from copy import deepcopy
 import datetime as dt
 from contextvars import ContextVar
 import hashlib
 import json
 import math
+import random
 import re
 import threading
 import unicodedata
@@ -245,6 +247,32 @@ def progress(member_id, unit_id):
     return counts
 
 
+def _reset_missed_cards(member_id, test, missed_questions, today):
+    reset_ids = set()
+    for q in missed_questions:
+        pid = q.get('point_id')
+        mid = q.get('material_id')
+        matched = False
+        if pid:
+            material = study_store.get_material(mid) if mid else None
+            unit_ids = list(dict.fromkeys(
+                ([material['unit_id']] if material else []) + list(test.get('unit_ids') or [])))
+            all_cards = [c for uid in unit_ids for c in study_store.list_cards(uid, include_hidden=True)]
+            if any(c.get('point_id') == pid for c in all_cards):
+                matched = True
+                for card in all_cards:
+                    if not card.get('hidden') and card.get('point_id') == pid:
+                        reset_ids.add(card['id'])
+        if not matched and mid:
+            material = study_store.get_material(mid)
+            if material is not None:
+                for card in study_store.list_cards(material['unit_id'], include_hidden=False):
+                    if card.get('material_id') == mid:
+                        reset_ids.add(card['id'])
+    for card_id in reset_ids:
+        record_card(member_id, card_id, 'wrong', today)
+
+
 def record_attempt(member_id, test_id, results, now=None):
     test = study_store.get_test(test_id)
     if test is None:
@@ -267,14 +295,13 @@ def record_attempt(member_id, test_id, results, now=None):
     now = _now(now)
     missed = [qid for qid, status in kept.items() if status == 'wrong']
     pending = [qid for qid, status in kept.items() if status == 'pending']
-    material_ids = {questions[qid].get('material_id') for qid in missed} - {None}
-    for material_id in material_ids:
-        material = study_store.get_material(material_id)
-        if material is None:
-            continue
-        for card in study_store.list_cards(material['unit_id'], include_hidden=False):
-            if card.get('material_id') == material_id:
-                record_card(member_id, card['id'], 'wrong', now.date())
+    if test.get('draw'):
+        for qid, status in kept.items():
+            pool_id = questions[qid].get('pool_id')
+            if pool_id:
+                right = True if status == 'right' else False if status == 'wrong' else None
+                study_store.put_question_seen(member_id, pool_id, right, today=now.date())
+    _reset_missed_cards(member_id, test, [questions[qid] for qid in missed], now.date())
     return study_store.add_attempt(member_id, test_id, right=sum(s == 'right' for s in kept.values()),
                                    total=len(kept), missed=missed, pending=pending, now=now)
 
@@ -597,7 +624,9 @@ def _chunk_at(material):
     return material.get('chunk_at', 0) if material.get('chunk_hash') == material['text_hash'] else 0
 
 
-def _input_materials(materials, whole, *, max_chars=MAX_INPUT_CHARS):
+def _input_materials(materials, whole, *, max_chars=None):
+    if max_chars is None:
+        max_chars = MAX_INPUT_CHARS
     sent, size = [], 0
     for material in materials:
         # Practice tests still use the start of taught material, not the unit's
@@ -773,25 +802,37 @@ def sanitize_build_output(raw, point_ids):
     return clean
 
 
-def _pieces(unit_id):
-    bullets = {pid for s in study_store.list_sections(unit_id)
+def _pieces(unit_id, *, sections=None, cards=None, questions=None):
+    if sections is None:
+        sections = study_store.list_sections(unit_id)
+    if cards is None:
+        cards = study_store.list_cards(unit_id, False)
+    else:
+        cards = [c for c in cards if not c.get('hidden')]
+    if questions is None:
+        questions = study_store.list_questions(unit_id, False)
+    else:
+        questions = [q for q in questions if not q.get('hidden')]
+    bullets = {pid for s in sections
                for text, ids in zip(s['bullets'], s.get('bullet_points') or []) if text
                for pid in ids}
-    cards = {c.get('point_id') for c in study_store.list_cards(unit_id, False)}
-    questions = {q['point_id'] for q in study_store.list_questions(unit_id, False)}
-    return dict(bullet=bullets, card=cards, question=questions)
+    card_pids = {c.get('point_id') for c in cards}
+    question_pids = {q['point_id'] for q in questions}
+    return dict(bullet=bullets, card=card_pids, question=question_pids)
 
 
 def _needs(point, pieces):
     return [name for name, ids in pieces.items() if point['id'] not in ids]
 
 
-def coverage(unit_id, line=None):
+def coverage(unit_id, line=None, *, unit=None, materials=None, sections=None, cards=None):
     with storage.db_lock:
-        unit = study_store.get_unit(unit_id)
-        materials = study_store.list_materials(unit_id)
+        if unit is None:
+            unit = study_store.get_unit(unit_id)
+        if materials is None:
+            materials = study_store.list_materials(unit_id)
         points = study_store.list_points(unit_id, False)
-        pieces = _pieces(unit_id)
+        pieces = _pieces(unit_id, sections=sections, cards=cards)
         if line is None:
             line = _compute_line(unit, materials, _now()) if unit else {'effective': None}
         by_id = {m['id']: m for m in materials}
@@ -1082,6 +1123,131 @@ def _update_unit(unit_id, *, foreground=False, now=None, settings=None):
         study_store.update_unit(unit_id, {'status_line': ''})
     result['status'] = 'updated'
     return result
+
+
+def _pool_candidates(unit_ids, now):
+    """Read-only eligible pool questions and per-topic first point order across units."""
+    candidates, topic_order = [], {}
+    for unit_index, unit_id in enumerate(unit_ids):
+        unit = study_store.get_unit(unit_id)
+        if unit is None:
+            continue
+        materials = study_store.list_materials(unit_id)
+        line = _compute_line(unit, materials, now)
+        taught = {m['id']: m for m in materials
+                  if m.get('readable') and not m.get('hidden') and is_taught(m, line)}
+        points = study_store.list_points(unit_id, include_hidden=False)
+        for point in points:
+            order = (unit_index, point['seq'])
+            prev = topic_order.get(point['topic'])
+            if prev is None or order < prev:
+                topic_order[point['topic']] = order
+        eligible_points = {p['id']: p for p in points if p.get('material_id') in taught}
+        for question in study_store.list_questions(unit_id, include_hidden=False):
+            point = eligible_points.get(question.get('point_id'))
+            if point is None:
+                continue
+            candidates.append(dict(
+                id=question['id'], unit_id=unit_id, unit_index=unit_index,
+                point_id=point['id'], material_id=point['material_id'],
+                topic=point['topic'], style=question['style'],
+                prompt=question['prompt'], answer=question['answer'],
+                seq=question['seq'], point_seq=point['seq']))
+    return candidates, topic_order
+
+
+def pool_size(unit_ids, *, now=None):
+    return len(_pool_candidates(unit_ids, _now(now))[0])
+
+
+def draw_covers(test):
+    """CoverLine for a drawn practice test: drawn topics in order, missing empty."""
+    topics = {}
+    for question in test.get('questions') or []:
+        name = question.get('topic')
+        if not name:
+            continue
+        topics.setdefault(name, set()).add(question.get('point_id') or question.get('id'))
+    return {
+        'topics': [
+            {'name': name, 'points': len(pids), 'missing': [], 'coming_up': False}
+            for name, pids in topics.items()
+        ],
+        'gaps': 0,
+    }
+
+
+def draw_practice_test(task_id, member_id, *, now=None, rng=None):
+    """Draw up to 15 questions from linked units' taught pool with no AI call."""
+    task = storage.get_kid_task(task_id)
+    if not task or task.get('member_id') != member_id:
+        return dict(status='none', retry_at=None)
+    unit_ids = link_test(task)
+    if not unit_ids:
+        return dict(status='none', retry_at=None)
+    now = _now(now)
+    candidates, topic_order = _pool_candidates(unit_ids, now)
+    if not candidates:
+        return dict(status='none', retry_at=None)
+    rng = random.Random() if rng is None else rng
+    size = min(15, len(candidates))
+    seen_map = {row['question_id']: row for row in study_store.list_question_seen(
+        member_id, [c['id'] for c in candidates])}
+    ties = {c['id']: rng.random() for c in candidates}
+
+    def base_rank(candidate):
+        seen = seen_map.get(candidate['id'])
+        if seen is None:
+            tier, seen_on = 0, ''
+        elif seen.get('right') is False:
+            tier, seen_on = 1, seen.get('seen_on') or ''
+        else:
+            tier, seen_on = 2, seen.get('seen_on') or ''
+        return (tier, seen_on, ties[candidate['id']])
+
+    by_topic = {}
+    for candidate in candidates:
+        by_topic.setdefault(candidate['topic'], []).append(candidate)
+    ordered_topics = sorted(by_topic, key=lambda name: topic_order[name])
+    chosen = []
+    used_points = set()
+    round_idx = 0
+    while len(chosen) < size:
+        picked_any = False
+        for topic in ordered_topics:
+            if len(chosen) >= size:
+                break
+            bucket = by_topic[topic]
+            if not bucket:
+                continue
+            best = min(bucket, key=lambda c: (c['point_id'] in used_points, base_rank(c)))
+            bucket.remove(best)
+            chosen.append((round_idx, best['point_id'] in used_points, best))
+            used_points.add(best['point_id'])
+            picked_any = True
+        if not picked_any:
+            break
+        round_idx += 1
+
+    if len(candidates) > 15:
+        latest = study_store.latest_test(task_id)
+        prev_ids = ({q.get('pool_id') for q in latest.get('questions') or [] if q.get('pool_id')}
+                    if latest and latest.get('draw') else set())
+        chosen_ids = {c['id'] for _, _, c in chosen}
+        if prev_ids and chosen_ids == prev_ids:
+            drop_idx = max(range(len(chosen)),
+                           key=lambda i: (chosen[i][0], chosen[i][1], base_rank(chosen[i][2])))
+            remaining_points = {c['point_id'] for i, (_, _, c) in enumerate(chosen) if i != drop_idx}
+            unpicked = [c for c in candidates if c['id'] not in chosen_ids]
+            best_unpicked = min(unpicked, key=lambda c: (c['point_id'] in remaining_points, base_rank(c)))
+            chosen[drop_idx] = (chosen[drop_idx][0], best_unpicked['point_id'] in remaining_points, best_unpicked)
+
+    drawn = [
+        dict(id=f'q{i}', pool_id=c['id'], point_id=c['point_id'], material_id=c['material_id'],
+             topic=c['topic'], style=c['style'], prompt=c['prompt'], answer=deepcopy(c['answer']))
+        for i, (_, _, c) in enumerate(chosen, 1)
+    ]
+    return study_store.save_draw(task_id, member_id, unit_ids, drawn, today=now.date())
 
 
 def build_practice_test(task_id, *, foreground=False, now=None, settings=None):
