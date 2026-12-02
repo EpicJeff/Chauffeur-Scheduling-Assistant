@@ -6,13 +6,78 @@ import { aimTool } from './aim_tool.js';
 import { createLineFixtureTool, facingOptions, areaOutline, screenRay, fixtureStroke, FIXTURE_COLOR } from './line_fixture_tool.js';
 import { fixtureReference, resolveFixture } from '../live/emitters.js';
 import { facingNormal } from '../live/fixture_glow.js';
-import { report as reportError } from './api.js';
+import { request, report as reportError } from './api.js';
 import { effectCard, effectLabels, effectShapes, effectPathOperation } from './effects.js';
 import { DRAG_THRESHOLD_PX, HANDLE_HIT_PX } from './picking.js';
 import { createGizmo } from './gizmo.js';
 import { propertyPath } from './dock.js';
+import { createSlotRow, idleLibrary } from './slot_row.js';
+import { libUrl } from '../twin_library.js';
+import { anchorsOf } from '../model_anchors.js';
+import { libraryModelHref } from './library.js';
 
 const FT = .3048;
+const MOUNT_HINT = 'Use Move to set the mounting surface.';
+const convertedFixtures = new Set();
+const knownImports = new Map();
+const isLampModel = entry => !!entry && (entry.kind === 'lamp'
+  || ['model', 'furniture'].includes(entry.kind) && (entry.object_kind === 'lamp' || entry.category === 'lamp'));
+const normalizeModelEntry = (id, entry = {}) => ({
+  id,
+  kind: entry.kind || 'lamp',
+  name: entry.name || id.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()),
+  thumb: entry.thumb || entry.thumbnail_url || (entry.thumbnail ? libUrl(id, entry.thumbnail) : null),
+});
+function builtinLampModels() {
+  const out = [];
+  for (const [id, entry] of Object.entries(window.twinManifest || {})) {
+    if (isLampModel(entry)) out.push(normalizeModelEntry(id, entry));
+  }
+  return out;
+}
+async function loadLampModels() {
+  const byId = new Map();
+  for (const entry of builtinLampModels()) byId.set(entry.id, entry);
+  try {
+    const imports = await request('imports', 'GET', undefined, 'twin');
+    if (Array.isArray(imports)) {
+      for (const entry of imports) {
+        if (!entry?.id || entry.archived) continue;
+        const normalized = normalizeModelEntry(entry.id, entry);
+        knownImports.set(entry.id, normalized);
+        if (isLampModel(entry)) byId.set(entry.id, normalized);
+      }
+    }
+  } catch {
+    // Keep built-ins when imports cannot be reached.
+  }
+  return [...byId.values()];
+}
+async function pickLampModel({ title = 'Choose lamp model', message = 'Choose a lamp model from the Library.', currentId = null } = {}) {
+  const list = await loadLampModels();
+  if (!list.length) {
+    window.showGlobalAlert?.('No lamp models in the Library yet. Import a model and set its kind to Lamp.');
+    return null;
+  }
+  const id = await window.promptChoice(title, message, list.map(entry => ({
+    value: entry.id,
+    label: entry.name,
+    selected: entry.id === currentId,
+  })));
+  return id ? list.find(entry => entry.id === id) || { id, kind: 'lamp', name: id } : null;
+}
+function defaultMountNormal(fixture, plan) {
+  if (fixture.ref === 'floor') {
+    const building = plan?.buildings?.find(b => b.id === fixture.building);
+    const level = building?.levels?.find(l => l.id === fixture.level);
+    const ceiling = level?.ceiling;
+    if (Number.isFinite(ceiling) && fixture.at && Math.abs(fixture.at[2] - ceiling) <= .25) return [0, 0, -1];
+  }
+  return [0, 0, 1];
+}
+const fixtureSummary = (f, modelName) => f.shape === 'model'
+  ? `Model · ${modelName || f.model} · ${f.id.slice(-8)}${f.detached ? ' · detached' : ''}`
+  : `${f.shape[0].toUpperCase() + f.shape.slice(1)} · ${f.id.slice(-8)}${f.detached ? ' · detached' : ''}`;
 const element = (tag, text) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; return node; };
 const entities = device => [...new Set([device.entity_id, ...(device.entities || []).map(e => typeof e === 'string' ? e : e.entity_id),
   ...(device.controls || []).map(e => e.entity_id), ...(device.accessories || []).map(e => e.entity_id)].filter(e => /^(light|switch|media_player)\./.test(e)))];
@@ -35,17 +100,40 @@ function button(root, text, action, locked) {
   node.addEventListener('click', action); root.append(node); return node;
 }
 
-export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddEffect, onMove, onAim, onReattach, removeSelection, report = reportError }) {
+export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel, onAddEffect, onMove, onAim, onReattach, removeSelection, report = reportError, library = idleLibrary, ownSlot = () => {} }) {
   const root = element('section'); root.dataset.fixtureEntity = entity_id;
   root.append(element('h3', `Fixtures · ${entity_id}`));
-  let pending = Promise.resolve();
+  let pending = Promise.resolve(), disposed = false;
   const save = work => { pending = pending.then(() => canEdit() && work()).catch(report); return pending; };
   field(root, 'Output (lm)', getPlan().light_fixtures_meta?.[entity_id]?.output_lm ?? 503,
     v => save(() => op({ op: 'set_light_output', entity_id, output_lm: numeric(v, 0, 1e6) })), { locked: !canEdit(), low: 0, high: 1e6 });
   const rows = getPlan().light_fixtures?.[entity_id] || [];
+  const localEntries = new Map(builtinLampModels().map(entry => [entry.id, entry]));
+  for (const [id, entry] of knownImports) if (!localEntries.has(id)) localEntries.set(id, entry);
+  const lookupModel = id => {
+    if (!id) return null;
+    if (localEntries.has(id)) return localEntries.get(id);
+    const manifest = window.twinManifest?.[id];
+    return manifest ? normalizeModelEntry(id, manifest) : null;
+  };
+  const modelUpdaters = [];
+  if (rows.some(f => ['point', 'spot', 'model'].includes(f.shape))) {
+    ownSlot({ dispose() { disposed = true; } });
+    if (typeof fetch === 'function') request('imports', 'GET', undefined, 'twin').then(imports => {
+      if (disposed || !Array.isArray(imports)) return;
+      for (const entry of imports) {
+        if (!entry?.id || entry.archived) continue;
+        const normalized = normalizeModelEntry(entry.id, entry);
+        knownImports.set(entry.id, normalized);
+        localEntries.set(entry.id, normalized);
+      }
+      for (const update of modelUpdaters) update();
+    }).catch(() => {});
+  }
   if (!rows.length) root.append(element('p', 'No fixtures yet. This entity uses its device light.'));
   for (const f of rows) {
-    const row = element('details'), summary = element('summary', `${f.shape[0].toUpperCase() + f.shape.slice(1)} · ${f.id.slice(-8)}${f.detached ? ' · detached' : ''}`);
+    const modelName = () => f.shape === 'model' ? (lookupModel(f.model)?.name || f.model) : '';
+    const row = element('details'), summary = element('summary', fixtureSummary(f, modelName()));
     row.dataset.fixtureId = f.id; row.append(summary); root.append(row);
     const rowActions = element('div'); rowActions.className = 'editor-material-actions';
     const current = () => getPlan().light_fixtures?.[entity_id]?.find(r => r.id === f.id) || f;
@@ -56,6 +144,105 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddEffec
       select.value = value; select.disabled = !canEdit(); select.addEventListener('change', () => { if (canEdit()) apply(select.value); }); label.append(select); row.append(label); return select;
     };
     row.append(element('p', `Reference: ${f.ref}${f.ref === 'floor' ? ` · ${f.building} · ${f.level}` : ''}`));
+    if (['point', 'spot', 'model'].includes(f.shape)) {
+      let mountHint = null;
+      const showMountHint = () => {
+        if (!mountHint) {
+          mountHint = element('p', MOUNT_HINT);
+          mountHint.setAttribute('role', 'status');
+          mountHint.dataset.fixtureMountHint = '';
+          slot.element.after ? slot.element.after(mountHint) : row.append(mountHint);
+        }
+        const status = document.querySelector('#editor-status');
+        if (status) status.textContent = MOUNT_HINT;
+      };
+      const clearMountHint = () => { mountHint?.remove(); mountHint = null; };
+      const applyModel = entry => save(async () => {
+        const cur = current();
+        localEntries.set(entry.id, normalizeModelEntry(entry.id, entry));
+        const isModel = cur.shape === 'model';
+        const delta = isModel
+          ? { model: entry.id }
+          : { shape: 'model', model: entry.id, mount_normal: defaultMountNormal(cur, getPlan()), rotation_deg: cur.rotation_deg ?? 0 };
+        const hadHint = convertedFixtures.has(f.id);
+        if (!isModel) convertedFixtures.add(f.id);
+        try {
+          await op({ op: 'update_light_fixture', entity_id, id: f.id, change: delta });
+        } catch (error) {
+          if (!isModel && !hadHint) convertedFixtures.delete(f.id);
+          throw error;
+        }
+        if (!isModel) showMountHint();
+      });
+      const clearModel = () => save(async () => {
+        const hadHint = convertedFixtures.has(f.id);
+        convertedFixtures.delete(f.id);
+        try {
+          await op({ op: 'update_light_fixture', entity_id, id: f.id, change: { shape: 'point' } });
+        } catch (error) {
+          if (hadHint) convertedFixtures.add(f.id);
+          throw error;
+        }
+        clearMountHint();
+      });
+      const slot = createSlotRow({
+        label: 'Model',
+        subject: 'lamp model',
+        library,
+        readOnly: () => !canEdit(),
+        accepts: isLampModel,
+        current: () => {
+          const cur = current();
+          if (cur.shape !== 'model' || !cur.model) return { name: 'None' };
+          const entry = lookupModel(cur.model);
+          return { id: cur.model, kind: 'lamp', name: entry?.name || cur.model, thumb: entry?.thumb || null };
+        },
+        apply: applyModel,
+        clear: { label: 'No model', enabled: () => current().shape === 'model', run: clearModel },
+      });
+      const slotActions = slot.element.querySelector('.editor-material-actions');
+      if (slotActions) {
+        const choose = button(slotActions, 'Choose…', () => {
+          if (!canEdit()) return;
+          pickLampModel({ currentId: current().shape === 'model' ? current().model : null })
+            .then(entry => entry && applyModel(entry))
+            .catch(report);
+        }, !canEdit());
+        choose.dataset.slotChoose = '';
+        choose.setAttribute('aria-label', 'Choose lamp model');
+      }
+      row.append(slot.element);
+      ownSlot(slot);
+      if (convertedFixtures.has(f.id)) showMountHint();
+      let infoNode = null;
+      if (f.shape === 'model') {
+        const lightCount = anchorsOf(f.model_frame, 'light').length;
+        const infoText = () => `${modelName()} · ${lightCount === 1 ? '1 light point' : `${lightCount} light points`}`;
+        infoNode = element('p', infoText());
+        infoNode.dataset.fixtureModelInfo = '';
+        row.append(infoNode);
+        if (!lightCount) {
+          const hint = element('p', 'This lamp has no light points yet. It lights from its mount.');
+          hint.dataset.fixtureNoLights = '';
+          const link = element('a', 'Edit in Library');
+          link.href = libraryModelHref(f.model);
+          link.target = '_blank';
+          link.rel = 'noopener';
+          link.className = 'library-edit-link';
+          hint.append(' ', link);
+          row.append(hint);
+        }
+        field(row, 'Rotation (degrees)', f.rotation_deg ?? 0, v => change({ rotation_deg: numeric(v) }), { locked: !canEdit() });
+      }
+      modelUpdaters.push(() => {
+        slot.refresh();
+        summary.textContent = fixtureSummary(f, modelName());
+        if (infoNode) {
+          const lightCount = anchorsOf(f.model_frame, 'light').length;
+          infoNode.textContent = `${modelName()} · ${lightCount === 1 ? '1 light point' : `${lightCount} light points`}`;
+        }
+      });
+    }
     if (f.at) for (const [i, name] of ['East (ft)', 'North (ft)', 'Height (ft)'].entries()) {
       field(row, name, f.at[i], v => save(() => {
         const current = getPlan().light_fixtures?.[entity_id]?.find(r => r.id === f.id) || f;
@@ -63,7 +250,7 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddEffec
         return op({ op: 'update_light_fixture', entity_id, id: f.id, change: { at } });
       }), { locked: !canEdit() });
     }
-    if (['point','line'].includes(f.shape)) field(row, 'Offset (ft)', f.offset_ft ?? 0, v => change({ offset_ft: numeric(v, -50, 50) }), { locked: !canEdit(), low: -50, high: 50 });
+    if (['point','line','model'].includes(f.shape)) field(row, 'Offset (ft)', f.offset_ft ?? 0, v => change({ offset_ft: numeric(v, -50, 50) }), { locked: !canEdit(), low: -50, high: 50 });
     field(row, 'Share', f.share ?? '', v => change({ share: v.trim() ? numeric(v, 0, 1e6) : null }), { locked: !canEdit(), low: 0, high: 1e6 });
     row.append(element('p', 'Leave Share blank for automatic output sharing.'));
     if (f.shape === 'spot') {
@@ -126,7 +313,7 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddEffec
     button(rowActions, f.shape === 'line' ? 'Redraw' : 'Move', () => { if (canEdit()) onMove?.(entity_id, current()); }, !canEdit());
     button(rowActions, 'Duplicate', () => save(() => {
       const copy = structuredClone(current());
-      for (const key of ['id','orphaned','orphan_reason','detached']) delete copy[key];
+      for (const key of ['id','orphaned','orphan_reason','detached','model_frame']) delete copy[key];
       return op({ op: 'add_light_fixture', entity_id, fixture: copy });
     }), !canEdit());
     button(rowActions, 'Delete', () => save(async () => {
@@ -137,7 +324,9 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddEffec
     row.append(rowActions);
   }
   const addActions = actions(root);
-  for (const shape of ['point', 'spot']) button(addActions, `Add ${shape} fixtures`, () => { if (canEdit()) onAdd?.(entity_id, shape); }, !canEdit());
+  button(addActions, 'Add point fixtures', () => { if (canEdit()) onAdd?.(entity_id, 'point'); }, !canEdit());
+  button(addActions, 'Add lamp model', () => { if (canEdit()) Promise.resolve(onAddModel?.(entity_id)).catch(report); }, !canEdit());
+  button(addActions, 'Add spot fixtures', () => { if (canEdit()) onAdd?.(entity_id, 'spot'); }, !canEdit());
   for (const shape of ['line', 'area']) button(addActions, `Add ${shape} fixture`, () => { if (canEdit()) onAdd?.(entity_id, shape); }, !canEdit());
   if (onAddEffect) button(addActions, 'Add effect', () => onAddEffect(entity_id).catch(report), !canEdit());
   return root;
@@ -156,6 +345,14 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     return refs.length > 1 && refs.some(r => r.pieceId === id) ? tools.deleteSelected() : null;
   };
   const canvas = view.renderer3.domElement, root = new THREE.Group(), el = id => document.getElementById(id);
+  const slotLibrary = library?.onSelect ? library : {
+    selected: () => library?.selected?.() || null,
+    onSelect: fn => library?.onSelect?.(fn) || (() => {}),
+    reveal: (...args) => library?.reveal?.(...args) || Promise.resolve(),
+  };
+  const cardSlots = [];
+  const ownSlot = row => cardSlots.push(row);
+  const disposeSlots = () => { for (const row of cardSlots.splice(0)) row.dispose(); };
   const ray = new THREE.Raycaster(); ray.params.Line.threshold = .08; view.scene.add(root); root.name = 'editor-light-fixtures';
   const handleLayer = element('div'); handleLayer.className = 'editor-handles'; canvas.parentElement.append(handleLayer);
   let mode = null, press = null, aiming = null, slider = null, cardDevice = null, cardEffect = null, cardKey = null, signature = null;
@@ -191,25 +388,29 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   }
   const absolute = (f, p) => [p[0], p[1], p[2] + height(f, p)];
   function surface(event, standOff = false) {
-    const hit = library.surfaceAt(event);
+    const { standOff: gap = false, onSurface = gap } = typeof standOff === 'object' && standOff
+      ? standOff : { standOff: !!standOff, onSurface: !!standOff };
+    const hit = library.surfaceAt(event) || library.ceilingAt?.(event, true);
     // Pool and spa water answer the pick with no building: that is a ground placement.
     if (hit?.building) {
       const b = hit.building, a = (b.rotation || 0) * Math.PI / 180, p = b.position || [0, 0];
       let [x, y, z] = hit.point;
-      let normal = [0,0,hit.surface === 'ceiling' ? -1 : 1];
-      if (standOff && hit.kind === 'wall' && hit.piece && hit.side) {
+      let normal = [0, 0, hit.surface === 'ceiling' ? -1 : 1];
+      if (hit.kind === 'wall' && hit.piece && hit.side) {
         const [dx, dy] = hit.piece.to.map((v, i) => v - hit.piece.from[i]), length = Math.hypot(dx, dy);
-        const offset = (hit.piece.thickness / 2 + 1 / 12) * (hit.side === 'left' ? 1 : -1);
-        if (length) { x -= dy / length * offset; y += dx / length * offset; }
         const sign = hit.side === 'left' ? 1 : -1;
+        if (onSurface && length) {
+          const offset = ((hit.piece.thickness || 0) / 2 + (gap ? 1 / 12 : 0)) * sign;
+          x -= dy / length * offset; y += dx / length * offset;
+        }
         normal = length ? [sign * (-dy * Math.cos(a) - dx * Math.sin(a)) / length, sign * (-dy * Math.sin(a) + dx * Math.cos(a)) / length, 0] : normal;
-      } else if (standOff && hit.kind === 'room') z += (hit.surface === 'ceiling' ? -1 : 1) / 12;
+      } else if (gap && hit.kind === 'room') z += (hit.surface === 'ceiling' ? -1 : 1) / 12;
       return { at: [p[0] + x * Math.cos(a) - y * Math.sin(a), p[1] + x * Math.sin(a) + y * Math.cos(a),
         z + (b.base || 0) + buildingGround(getPlan(), b)], building: b.id, level: hit.level, normal,
         ceiling: hit.kind === 'room' && hit.surface === 'ceiling', floor: (b.levels.find(l => l.id === hit.level)?.elevation || 0)
           + (hit.room?.floor_offset_ft || 0) + (b.base || 0) + buildingGround(getPlan(), b) };
     }
-    const p = library.ground(event); return p && { at: [...p, groundAt(getPlan(), ...p)], ground: true, normal:[0,0,1] };
+    const p = library.ground(event); return p && { at: [...p, groundAt(getPlan(), ...p)], ground: true, normal: [0, 0, 1] };
   }
   const shapeTool = createLineFixtureTool({ view, getPlan, surface, canEdit, report, host: options,
     finishHost: dock ? el('device-tools') : null, onDone: cancel,
@@ -251,6 +452,12 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   function add(entity_id, shape) {
     if (canEdit() && ['point', 'spot'].includes(shape)) start({ kind: 'add', entity_id, shape }, `Click to add ${shape} fixtures. Done ends placement; Escape cancels.`);
     else if (canEdit() && ['line','area'].includes(shape)) startShape(entity_id, shape === 'area' ? 'area' : 'draw');
+  }
+  async function addLampModel(entity_id) {
+    if (!canEdit()) return;
+    const picked = await pickLampModel({ title: 'Add lamp model', message: 'Choose a lamp model to mount.' });
+    if (!picked || !canEdit()) return;
+    start({ kind: 'add_model', entity_id, model: picked.id }, 'Click a wall, ceiling or the ground to mount the lamp. Escape cancels.');
   }
   async function addEffect(entity_id = null) {
     if (!canEdit()) return;
@@ -303,7 +510,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       view: { aim: value.aim, fov_deg: value.cone_deg } }), true);
   }
   function drawFixtures(host, device) {
-    for (const entity_id of entities(device)) host.append(fixtureCard({ entity_id, getPlan, canEdit, op, onAdd: add, onAddEffect: addEffect, onMove: move, onAim: aim, onReattach: reattach, removeSelection, report }));
+    for (const entity_id of entities(device)) host.append(fixtureCard({ entity_id, getPlan, canEdit, op, onAdd: add, onAddModel: addLampModel, onAddEffect: addEffect, onMove: move, onAim: aim, onReattach: reattach, removeSelection, report, library: slotLibrary, ownSlot }));
     const linked = effectEntities(device);
     if (!entities(device).length && linked.length) button(actions(host), 'Add effect', () => addEffect(linked[0]).catch(report), !canEdit());
     for (const f of getPlan().effect_fixtures || []) if (linked.includes(f.entity)) host.append(effectCard({ id: f.id, getPlan, canEdit, op, onMove: moveEffect, removeSelection, report, helpers }));
@@ -351,6 +558,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     tools.select(null); cardDevice = null; cardLight = null; cardEffect = id; cardKey = null; refreshCard(); tools.revealSelection?.();
   }
   function releaseCard() {
+    disposeSlots();
     cardDevice = null; cardEffect = null; cardLight = null; cardKey = null; delete el('piece-card').dataset.fixtureCard;
     drawHandles();
   }
@@ -376,6 +584,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     const key = JSON.stringify([cardEffect, deviceParent, getPlan().effect_fixtures, getPlan().light_fixtures, getPlan().light_fixtures_meta, getPlan().camera_views, getPlan().buildings, getPlan().site?.devices, getPlan().site?.terraces, getPlan().site?.pool, canEdit()]);
     if (key === cardKey) return;
     const open = [...host.querySelectorAll('[data-fixture-id]')].filter(r => r.open).map(r => r.dataset.fixtureId);
+    disposeSlots();
     cardKey = key; host.replaceChildren(); host.dataset.fixtureCard = cardEffect || cardDevice.device_id; host.hidden = false;
     dock?.properties.render(host, { crumbs: cardEffect ? ['Yard', 'Effect'] : [...devicePath, ...(deviceParent ? [] : ['Fixtures'])], back: backToDevice });
     button(host, 'Close', backToDevice, false);
@@ -537,14 +746,31 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     if (mode?.kind === 'shape') { await shapeTool.up(event, cancelled); return; }
     if (aiming) { if (!cancelled && canEdit()) { const hit = surface(event); if (hit) aiming.move(hit.at); } await aiming.end(cancelled || !canEdit()); return; }
     if (cancelled || !canEdit() || !mode || Math.hypot(event.clientX - p.x, event.clientY - p.y) >= DRAG_THRESHOLD_PX) return;
-    const hit = surface(event, true); if (!hit) return;
-    const active = mode, ref = hit.ground ? 'ground' : 'floor', base = ref === 'ground' ? groundAt(getPlan(), ...hit.at) : height({ ref, building: hit.building, level: hit.level }, hit.at);
+    const active = mode;
+    const isModel = active.kind === 'add_model' || (active.kind === 'move' && active.f.shape === 'model');
+    const hit = surface(event, isModel ? { standOff: false, onSurface: true } : true); if (!hit) return;
+    const ref = hit.ground ? 'ground' : 'floor', base = ref === 'ground' ? groundAt(getPlan(), ...hit.at) : height({ ref, building: hit.building, level: hit.level }, hit.at);
     if (active.kind === 'move') {
       const context = { ref, ...(ref === 'floor' ? { building: hit.building, level: hit.level } : {}) };
       const change = { ...context, at: [hit.at[0], hit.at[1], hit.at[2] - base] };
+      if (active.f.shape === 'model') change.mount_normal = hit.normal;
       if (active.f.aim) { const target = absolute(active.f, active.f.aim); change.aim = [target[0], target[1], target[2] - height(context, target)]; }
-      await op(active.effectType ? { op: 'update_effect_fixture', id: active.f.id, change: effectFields(change) }
-        : { op: 'update_light_fixture', entity_id: active.entity_id, id: active.f.id, change });
+      const hadHint = active.f.shape === 'model' && convertedFixtures.has(active.f.id);
+      if (hadHint) convertedFixtures.delete(active.f.id);
+      try {
+        await op(active.effectType ? { op: 'update_effect_fixture', id: active.f.id, change: effectFields(change) }
+          : { op: 'update_light_fixture', entity_id: active.entity_id, id: active.f.id, change });
+      } catch (error) {
+        if (hadHint) convertedFixtures.add(active.f.id);
+        throw error;
+      }
+      if (mode === active) cancel(); return;
+    }
+    if (active.kind === 'add_model') {
+      const f = { shape: 'model', model: active.model, ref, at: [hit.at[0], hit.at[1], hit.at[2] - base],
+        mount_normal: hit.normal, rotation_deg: 0,
+        ...(ref === 'floor' ? { building: hit.building, level: hit.level } : {}) };
+      await op({ op: 'add_light_fixture', entity_id: active.entity_id, fixture: f });
       if (mode === active) cancel(); return;
     }
     const f = { shape: active.shape, ref, at: [hit.at[0], hit.at[1], hit.at[2] - base],
@@ -577,7 +803,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       const kind = f.snap?.host.kind, building = ['wall','step'].includes(kind) && plan.buildings?.find(b => b[kind === 'wall' ? 'walls' : 'stairs']?.some(p => p.id === f.snap.host.id));
       const piece = building && building[kind === 'wall' ? 'walls' : 'stairs'].find(p => p.id === f.snap.host.id);
       const toAbsolute = p => [p[0],p[1],p[2] + fixtureReference(plan, f, p)];
-      const resolved = ['point','line'].includes(f.shape) ? resolveFixture(f, plan) : null;
+      const resolved = ['point','line','model'].includes(f.shape) ? resolveFixture(f, plan) : null;
       let mesh;
       if (f.shape === 'line' || f.shape === 'area') {
         const points = f.shape === 'line' ? resolved.path : areaOutline({...f,at:toAbsolute(f.at)});
@@ -612,9 +838,9 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     }
   }, { signal, capture: true });
   view.controls.addEventListener?.('change', drawHandles);
-  signal.addEventListener('abort', () => { cancel(); if (el('piece-card').dataset.fixtureCard) { releaseCard(); el('piece-card').hidden = true; } root.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); root.removeFromParent();
+  signal.addEventListener('abort', () => { cancel(); disposeSlots(); if (el('piece-card').dataset.fixtureCard) { releaseCard(); el('piece-card').hidden = true; } root.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); root.removeFromParent();
     view.controls.removeEventListener?.('change', drawHandles); gizmo.finish(true); gizmoLayer.remove(); handleLayer.remove(); }, { once: true });
-  return { add, addEffect, showEffect, move, aim, aimCamera, drawFixtures, deviceLink, showDevice, hits, selectPick, finishPlacement,
+  return { add, addLampModel, addEffect, showEffect, move, aim, aimCamera, drawFixtures, deviceLink, showDevice, hits, selectPick, finishPlacement,
     visibilitySelection: () => {
       if (cardEffect) return { id: cardEffect, kind: 'effect' };
       if (cardLight) return { id: cardLight.id, kind: 'fixture' };

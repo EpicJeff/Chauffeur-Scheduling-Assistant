@@ -38,14 +38,16 @@ export function createSlotRow({ label, subject = `${label.toLowerCase()} materia
   const actions = document.createElement('div'); actions.className = 'editor-material-actions'; row.append(actions);
   const clearFn = typeof clear === 'function' ? clear : clear?.run;
   const clearEnabled = typeof clear === 'function' ? null : clear?.enabled;
+  const clearLabel = typeof clear === 'function' ? null : clear?.label;
   const use = button('Use selected', actions, 'slotUse');
   let remove = null;
   if (clearFn) {
-    remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'Clear';
+    remove = document.createElement('button'); remove.type = 'button'; remove.textContent = clearLabel || 'Clear';
     remove.dataset.slotClear = '';
     if (!clearEnabled) actions.append(remove);
   }
-  use.setAttribute('aria-describedby', caption.id); remove?.setAttribute('aria-label', `Clear the ${subject}`);
+  use.setAttribute('aria-describedby', caption.id);
+  if (remove && !clearLabel) remove.setAttribute('aria-label', `Clear the ${subject}`);
   async function run(fn) {
     if (busy || disposed || locked()) return;
     busy = true; refresh();

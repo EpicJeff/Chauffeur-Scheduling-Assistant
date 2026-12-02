@@ -232,6 +232,201 @@ await test('placed_camera_reaim_uses_current_wall_marker_and_legacy_rotated_faci
  assert.deepEqual(s.plan.camera_views['camera.a'],saved);s.signal.abort();
 });
 
+await test('model_slot_assigns_swaps_and_clears_lamp_models',async()=>{
+ const {fixtureCard}=await modules(),s=setup();
+ const prevManifest=window.twinManifest,prevChoice=window.promptChoice,prevFetch=globalThis.fetch;
+ const imports=[
+  {id:'import-pendant',kind:'lamp',name:'Brass Pendant',thumbnail:'thumb.png'},
+  {id:'import-door',kind:'door',name:'Oak Door',thumbnail:'door.png'},
+ ];
+ window.twinManifest={
+  builtin_sconce:{kind:'lamp',name:'Wall Sconce'},
+  builtin_chair:{kind:'model',name:'Chair'},
+ };
+ globalThis.fetch=async url=>{
+  if(String(url).includes('/imports'))return new Response(JSON.stringify(imports),{status:200});
+  return new Response('[]',{status:200});
+ };
+ let selected=null;const listeners=new Set();
+ const slotLib={selected:()=>selected,onSelect:fn=>{listeners.add(fn);return()=>listeners.delete(fn);},reveal:async()=>{}};
+ const select=entry=>{selected=entry;for(const fn of listeners)fn(entry);};
+ try{
+  const building={id:'b',position:[0,0],rotation:0,base:0,levels:[{id:'L1',elevation:0,ceiling:9}],rooms:[],walls:[]};
+  s.plan.buildings=[building];
+  const pointWall={id:'fixture:00000000-0000-4000-8000-000000000010',shape:'point',ref:'floor',building:'b',level:'L1',at:[5,5,4]};
+  const pointCeil={id:'fixture:00000000-0000-4000-8000-000000000011',shape:'point',ref:'floor',building:'b',level:'L1',at:[5,5,9-1/12]};
+  const spotRot={id:'fixture:00000000-0000-4000-8000-000000000012',shape:'spot',ref:'ground',at:[10,10,6],aim:[10,10,0],cone_deg:90,softness:.3,rotation_deg:45};
+  const modelRow={id:'fixture:00000000-0000-4000-8000-000000000013',shape:'model',ref:'floor',building:'b',level:'L1',at:[10,0.25,5],
+   model:'builtin_sconce',mount_normal:[0,1,0],rotation_deg:30,offset_ft:.5,
+   model_frame:{anchors:[{id:'m1',kind:'mount',at:[0,0,0],dir:[0,0,-1]},{id:'l1',kind:'light',at:[0,.2,.1],dir:[0,-1,0]}]}};
+  const lineRow={id:'fixture:00000000-0000-4000-8000-000000000014',shape:'line',ref:'absolute',path:[[0,0,1],[10,0,1]],facing:'down'};
+  s.plan.light_fixtures['light.a']=[pointWall,pointCeil,spotRot,modelRow,lineRow];
+  const node=fixtureCard({entity_id:'light.a',getPlan:s.getPlan,canEdit:s.canEdit,op:s.op,library:slotLib});
+  document.body.append(node);
+  await new Promise(r=>setTimeout(r,20));
+  const rowOf=id=>node.querySelector(`[data-fixture-id="${id}"]`);
+  assert.equal(rowOf(lineRow.id).querySelector('[data-library-slot="Model"]'),null);
+  const pSlot=rowOf(pointWall.id).querySelector('[data-library-slot="Model"]');
+  assert.ok(pSlot);
+  assert.equal(pSlot.querySelector('[data-slot-name]').textContent,'None');
+  assert.equal(pSlot.querySelector('[data-slot-clear]'),null);
+  select({id:'import-door',kind:'door',name:'Oak Door'});
+  assert.equal(pSlot.querySelector('[data-slot-use]').disabled,true);
+  select({id:'builtin_sconce',kind:'lamp',name:'Wall Sconce'});
+  assert.equal(pSlot.querySelector('[data-slot-use]').disabled,false);
+  await click(pSlot.querySelector('[data-slot-use]'));
+  assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:pointWall.id,
+   change:{shape:'model',model:'builtin_sconce',mount_normal:[0,0,1],rotation_deg:0}});
+  assert.ok(textOf(rowOf(pointWall.id)).includes('Use Move to set the mounting surface.'));
+  let choices=[];
+  window.promptChoice=async(_t,_m,opts)=>{choices=opts;return 'import-pendant';};
+  await click(rowOf(pointCeil.id).querySelector('[data-slot-choose]'));
+  assert.deepEqual(choices.map(c=>c.value).sort(),['builtin_sconce','import-pendant']);
+  assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:pointCeil.id,
+   change:{shape:'model',model:'import-pendant',mount_normal:[0,0,-1],rotation_deg:0}});
+  await click(rowOf(spotRot.id).querySelector('[data-library-slot="Model"] [data-slot-use]'));
+  assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:spotRot.id,
+   change:{shape:'model',model:'builtin_sconce',mount_normal:[0,0,1],rotation_deg:45}});
+  const mNode=rowOf(modelRow.id);
+  assert.equal(textOf(mNode.querySelector('summary')),`Model · Wall Sconce · ${modelRow.id.slice(-8)}`);
+  assert.ok(textOf(mNode).includes('Wall Sconce'));
+  assert.ok(textOf(mNode).includes('1 light point'));
+  const rot=mNode.querySelector('[aria-label="Rotation (degrees)"]');
+  rot.value='90';await fire(rot,'change');
+  assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:modelRow.id,change:{rotation_deg:90}});
+  const off=mNode.querySelector('[aria-label="Offset (ft)"]');
+  off.value='1.5';await fire(off,'change');
+  assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:modelRow.id,change:{offset_ft:1.5}});
+  select({id:'import-pendant',kind:'lamp',name:'Brass Pendant'});
+  await click(mNode.querySelector('[data-library-slot="Model"] [data-slot-use]'));
+  assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:modelRow.id,change:{model:'import-pendant'}});
+  const clearBtn=mNode.querySelector('[data-library-slot="Model"] [data-slot-clear]');
+  assert.equal(textOf(clearBtn),'No model');
+  await click(clearBtn);
+  assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:modelRow.id,change:{shape:'point'}});
+ }finally{
+  window.twinManifest=prevManifest;window.promptChoice=prevChoice;globalThis.fetch=prevFetch;
+ }
+});
+
+await test('add_lamp_model_places_on_surface_without_standoff_and_ends_mode',async()=>{
+ const {createFixtureEditor}=await modules(),{createLibrary}=await import(file('static/twin/editor/library.js')),s=setup();
+ const prevManifest=window.twinManifest,prevChoice=window.promptChoice,prevFetch=globalThis.fetch;
+ window.twinManifest={builtin_sconce:{kind:'lamp',name:'Wall Sconce'}};
+ globalThis.fetch=async()=>new Response('[]',{status:200});
+ window.promptChoice=async()=>'builtin_sconce';
+ try{
+  const wall={id:'wall',level:'L1',from:[0,0],to:[20,0],thickness:.5},room={id:'room',level:'L1',polygon:[[0,0],[20,0],[20,20],[0,20]]};
+  const building={id:'b',position:[0,0],rotation:0,base:0,levels:[{id:'L1',elevation:0,ceiling:9}],rooms:[room],walls:[wall],roof:{sections:[]}};
+  s.plan.buildings=[building];s.view.controls.addEventListener=()=>{};s.view.controls.removeEventListener=()=>{};
+  s.view.pick=()=>({building:'b',kind:'wall',id:'wall'});
+  s.library=createLibrary({...s,kit:{},signal:s.signal.signal});
+  const editor=createFixtureEditor({...s,signal:s.signal.signal,report:e=>s.errors.push(e)});
+  const look=(at,target)=>{s.view.camera.position.set(at[0]*.3048,at[2]*.3048,-at[1]*.3048);s.view.camera.lookAt(target[0]*.3048,target[2]*.3048,-target[1]*.3048);s.view.camera.updateMatrixWorld(true);};
+  const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
+  // Left wall face: on-surface y = +0.25 (no 1-inch stand-off), normal = [0,1,0].
+  look([10,10,5],[10,0,5]);
+  await editor.addLampModel('light.a');
+  assert.equal(editor.active(),true);
+  assert.equal(document.getElementById('device-note').textContent,'Click a wall, ceiling or the ground to mount the lamp. Escape cancels.');
+  assert.equal(editor.pointerDown(evt(720,450)),true);await editor.pointerUp(evt(720,450));
+  assert.equal(editor.active(),false,'one click ends lamp placement mode');
+  let added=s.sent.at(-1);
+  assert.equal(added.op,'add_light_fixture');assert.equal(added.fixture.shape,'model');assert.equal(added.fixture.model,'builtin_sconce');
+  assert.equal(added.fixture.ref,'floor');assert.equal(added.fixture.building,'b');assert.equal(added.fixture.level,'L1');
+  assert.equal(added.fixture.rotation_deg,0);
+  close(added.fixture.at[1],.25);
+  added.fixture.mount_normal.forEach((v,i)=>close(v,[0,1,0][i]));
+  // Right wall face: on-surface y = -0.25, normal = [0,-1,0].
+  look([10,-10,5],[10,0,5]);
+  await editor.addLampModel('light.a');
+  editor.pointerDown(evt(720,450));await editor.pointerUp(evt(720,450));
+  added=s.sent.at(-1).fixture;
+  close(added.at[1],-.25);
+  added.mount_normal.forEach((v,i)=>close(v,[0,-1,0][i]));
+  // Ceiling hit: on-surface z = 9 (no 1-inch stand-off), normal = [0,0,-1].
+  s.view.pick=()=>({building:'b',kind:'room',id:'room'});
+  look([10,10,3],[10,10,9]);
+  await editor.addLampModel('light.a');
+  editor.pointerDown(evt(720,450));await editor.pointerUp(evt(720,450));
+  added=s.sent.at(-1).fixture;
+  close(added.at[2],9);
+  assert.deepEqual(added.mount_normal,[0,0,-1]);
+  // Ground hit: normal = [0,0,1], ref = ground.
+  s.view.pick=()=>null;
+  look([30,30,10],[30,35,0]);
+  await editor.addLampModel('light.a');
+  editor.pointerDown(evt(720,450));await editor.pointerUp(evt(720,450));
+  added=s.sent.at(-1).fixture;
+  assert.equal(added.ref,'ground');assert.equal(added.building,undefined);assert.equal(added.level,undefined);
+  close(added.at[2],0);assert.deepEqual(added.mount_normal,[0,0,1]);
+  s.signal.abort();assert.deepEqual(s.errors,[]);
+ }finally{
+  window.twinManifest=prevManifest;window.promptChoice=prevChoice;globalThis.fetch=prevFetch;
+ }
+});
+
+await test('move_model_fixture_updates_at_and_mount_normal',async()=>{
+ const {createFixtureEditor}=await modules(),{createLibrary}=await import(file('static/twin/editor/library.js')),s=setup();
+ const wall={id:'wall',level:'L1',from:[0,0],to:[20,0],thickness:.5},room={id:'room',level:'L1',polygon:[[0,0],[20,0],[20,20],[0,20]]};
+ const building={id:'b',position:[0,0],rotation:0,base:0,levels:[{id:'L1',elevation:0,ceiling:9}],rooms:[room],walls:[wall],roof:{sections:[]}};
+ s.plan.buildings=[building];s.view.controls.addEventListener=()=>{};s.view.controls.removeEventListener=()=>{};
+ s.library=createLibrary({...s,kit:{},signal:s.signal.signal});
+ const modelFixture={id:'fixture:00000000-0000-4000-8000-000000000020',shape:'model',model:'builtin_sconce',ref:'floor',building:'b',level:'L1',at:[10,.25,5],mount_normal:[0,1,0],rotation_deg:0};
+ s.plan.light_fixtures['light.a']=[modelFixture];
+ const editor=createFixtureEditor({...s,signal:s.signal.signal,report:e=>s.errors.push(e)});
+ const look=(at,target)=>{s.view.camera.position.set(at[0]*.3048,at[2]*.3048,-at[1]*.3048);s.view.camera.lookAt(target[0]*.3048,target[2]*.3048,-target[1]*.3048);s.view.camera.updateMatrixWorld(true);};
+ const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
+ s.view.pick=()=>({building:'b',kind:'room',id:'room'});
+ look([10,10,3],[10,10,9]);
+ editor.move('light.a',modelFixture);
+ editor.pointerDown(evt(720,450));await editor.pointerUp(evt(720,450));
+ assert.equal(s.sent.at(-1).op,'update_light_fixture');
+ close(s.sent.at(-1).change.at[2],9);
+ assert.deepEqual(s.sent.at(-1).change.mount_normal,[0,0,-1]);
+ assert.equal(editor.active(),false);
+ s.view.pick=()=>null;
+ look([30,30,10],[30,35,0]);
+ editor.move('light.a',modelFixture);
+ editor.pointerDown(evt(720,450));await editor.pointerUp(evt(720,450));
+ assert.equal(s.sent.at(-1).change.ref,'ground');
+ assert.deepEqual(s.sent.at(-1).change.mount_normal,[0,0,1]);
+ s.signal.abort();assert.deepEqual(s.errors,[]);
+});
+
+await test('duplicate_model_fixture_strips_model_frame_and_no_light_points_hint',async()=>{
+ const {fixtureCard}=await modules(),s=setup();
+ const prevManifest=window.twinManifest,prevFetch=globalThis.fetch;
+ window.twinManifest={sconce_empty:{kind:'lamp',name:'Empty Sconce'},sconce_lit:{kind:'lamp',name:'Lit Sconce'}};
+ globalThis.fetch=async()=>new Response('[]',{status:200});
+ try{
+  const noLights={id:'fixture:00000000-0000-4000-8000-000000000030',shape:'model',ref:'ground',at:[10,10,4],
+   model:'sconce_empty',mount_normal:[0,1,0],rotation_deg:15,
+   model_frame:{anchors:[{id:'m',kind:'mount',at:[0,0,0],dir:[0,0,-1]}],glow:[]}};
+  const withLights={id:'fixture:00000000-0000-4000-8000-000000000031',shape:'model',ref:'ground',at:[15,10,4],
+   model:'sconce_lit',mount_normal:[0,1,0],rotation_deg:0,
+   model_frame:{anchors:[{id:'l1',kind:'light',at:[0,.2,0],dir:[0,-1,0]},{id:'l2',kind:'light',at:[0,.4,0],dir:[0,-1,0]}],glow:[]}};
+  s.plan.light_fixtures['light.a']=[noLights,withLights];
+  const node=fixtureCard({entity_id:'light.a',getPlan:s.getPlan,canEdit:s.canEdit,op:s.op});
+  document.body.append(node);
+  const emptyRow=node.querySelector(`[data-fixture-id="${noLights.id}"]`);
+  const litRow=node.querySelector(`[data-fixture-id="${withLights.id}"]`);
+  assert.ok(textOf(emptyRow).includes('This lamp has no light points yet. It lights from its mount.'));
+  const link=emptyRow.querySelector('a');
+  assert.ok(link);assert.equal(link.href,'/house/library?model=sconce_empty');
+  assert.ok(!textOf(litRow).includes('This lamp has no light points yet.'));
+  assert.ok(textOf(litRow).includes('2 light points'));
+  await click(byText(emptyRow,'Duplicate'));
+  const dup=s.sent.at(-1);
+  assert.equal(dup.op,'add_light_fixture');
+  assert.equal(dup.fixture.shape,'model');assert.equal(dup.fixture.model,'sconce_empty');
+  assert.equal('id' in dup.fixture,false);assert.equal('model_frame' in dup.fixture,false);
+  assert.deepEqual(dup.fixture.mount_normal,[0,1,0]);
+ }finally{
+  window.twinManifest=prevManifest;globalThis.fetch=prevFetch;
+ }
+});
+
 finish();
 """
 
