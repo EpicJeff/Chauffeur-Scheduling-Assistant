@@ -9,10 +9,10 @@ import logging
 import os
 from pathlib import Path
 
-from services import twin_imports, twin_library, twin_model_parts, twin_store
+from services import twin_imports, twin_library, twin_model_anchors, twin_model_parts, twin_store
 
-EDITABLE = {'lod_percent', 'fix', 'materials', 'parts', 'parts_version'}
-STATE_FIELDS = ('lod_percent', 'fix', 'materials')
+EDITABLE = {'lod_percent', 'fix', 'materials', 'parts', 'parts_version', 'anchors', 'glow'}
+STATE_FIELDS = ('lod_percent', 'fix', 'materials', 'anchors', 'glow')
 LEVELS = ('lod0.glb', 'lod1.glb', 'lod2.glb')
 MAX_HISTORY = 20
 BUILTIN_FIELDS = EDITABLE | {'revision', '_lod_revisions'}
@@ -181,13 +181,16 @@ def update(asset_id, changes, revision):
         previous = get(asset_id)
         _check_revision(previous, revision)
         if not isinstance(changes, dict) or not changes or set(changes) - EDITABLE:
-            raise ValueError('Choose model detail levels, a fix, part materials or a first parts stamp.')
+            raise ValueError('Choose model detail levels, a fix, part materials, anchors, glowing parts or a first parts stamp.')
         record = deepcopy(previous)
         if 'parts' in changes or 'parts_version' in changes:
             if previous.get('parts_version'):
                 raise ValueError('This model already has its parts stamp.')
             if 'parts' in changes:
                 record['parts'] = _parts(changes['parts'])
+                if 'glow' in record:
+                    keys = {part['key'] for part in record['parts']}
+                    record['glow'] = [key for key in record['glow'] if key in keys]
             if 'parts_version' in changes:
                 if type(changes['parts_version']) is not int or changes['parts_version'] != 1:
                     raise ValueError('The supported parts version is 1.')
@@ -203,6 +206,10 @@ def update(asset_id, changes, revision):
         if 'materials' in changes:
             record['materials'] = validate_materials(changes['materials'], record['parts'], per_copy=False,
                                                     previous=previous.get('materials'))
+        if 'anchors' in changes:
+            record['anchors'] = twin_model_anchors.validate_anchors(changes['anchors'])
+        if 'glow' in changes:
+            record['glow'] = twin_model_anchors.validate_glow(changes['glow'], record['parts'])
         steps = history(asset_id)
         steps['undo'].append(_state(previous))
         steps['redo'] = []

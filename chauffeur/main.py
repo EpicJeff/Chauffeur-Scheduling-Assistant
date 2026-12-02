@@ -7607,6 +7607,21 @@ def house_facade_delete(fid: str):
     return {'status': 'ok', 'active': _hf.active_bundle()['id']}
 
 
+def _house_fixture_response(payload):
+    """Attach fresh model frames only to outbound plan/model copies.
+
+    normalize/assemble and the store's cached reads also feed writes, so those
+    paths must retain only authored fixture data.
+    """
+    from services import twin_fixtures
+    result = dict(payload)
+    for key in ('plan', 'model'):
+        layout = result.get(key)
+        if isinstance(layout, dict) and 'light_fixtures' in layout:
+            result[key] = {**layout, 'light_fixtures': twin_fixtures.attach_model_frames(layout['light_fixtures'])}
+    return result
+
+
 @app.get("/api/house/twin")
 def house_twin_api():
     from services import twin_store, twin_site, twin_stage
@@ -7614,10 +7629,10 @@ def house_twin_api():
     with twin_store.LIFECYCLE, twin_store._LOCK:
         plan = twin_store.current()
         round_id = twin_store.current_id()
-        return {'plan': plan, 'rounds': twin_store.rounds(),
+        return _house_fixture_response({'plan': plan, 'rounds': twin_store.rounds(),
                 'round': round_id, 'lighting': twin_store.round_lighting(round_id),
                 'kit_id': 'modern_farmhouse', 'site': twin_site.site(),
-                'stage': twin_stage.read(plan)}
+                'stage': twin_stage.read(plan)})
 
 
 def _house_ha_context(settings=None):
@@ -8754,7 +8769,7 @@ def house_twin_draft(body: dict = Body(default={})):
     if error:
         raise HTTPException(status_code=409 if error == 'a draft is already running' else 400,
                             detail=error)
-    return {'result': result, 'notes': notes}
+    return {'result': _house_fixture_response(result), 'notes': notes}
 
 
 @app.post("/api/house/twin/critique")
@@ -8769,7 +8784,7 @@ def house_twin_critique(body: dict = Body(default={})):
     if error:
         raise HTTPException(status_code=409 if error in (
             'round cap reached', 'a critique is already running') else 400, detail=error)
-    return {'result': result}
+    return {'result': _house_fixture_response(result)}
 
 
 def _house_editor_call(operation, *args, lookup=False, **kwargs):
@@ -9211,9 +9226,9 @@ def house_editor_op(request: Request, body: dict = Body(default={})):
             model = result['model']
             plan = twin_model_bridge.flatten(model)
             twin_store.prime_reads(result['round'], model, plan)
-        return twin_timing.response({'round': result['round'], 'words': result['summary'],
+        return twin_timing.response(_house_fixture_response({'round': result['round'], 'words': result['summary'],
                                      'lighting': twin_store.round_lighting(result['round']),
-                                     'plan': plan, 'model': model}, timing)
+                                     'plan': plan, 'model': model}), timing)
 
 
 @app.post('/api/house/editor/edit')
@@ -9224,7 +9239,7 @@ def house_editor_edit(request: Request, body: dict = Body(default={})):
     with twin_store.LIFECYCLE:
         result = _house_editor_call(twin_edit.save, body.get('edit'), parent['id'],
                                    reason=body.get('reason', ''))
-        return {**result, 'plan': twin_store.current()}
+        return _house_fixture_response({**result, 'plan': twin_store.current()})
 
 
 # The shared router has no per-turn model-options argument. Keep this adapter
@@ -9339,14 +9354,14 @@ def house_editor_state(have_round: int | None = None):
         current_round = twin_store.current_id()
         house = ({'plan': twin_store.current(), 'model': twin_store.current_model()}
                  if have_round is None or have_round != current_round else {})
-        return {**house, 'rounds': twin_store.rounds(), 'site': twin_site.site(),
+        return _house_fixture_response({**house, 'rounds': twin_store.rounds(), 'site': twin_site.site(),
                 'stage': twin_stage.read(house.get('plan'), round_id=current_round),
                 'cost': {'total': twin_cost.total(), 'blocking': twin_cost.blocking_checkpoint(),
                          'estimate': twin_build.remaining_estimate(latest) if latest else None},
                 'build': latest,
                 # Manual editor baking supersedes B15; retain the poll summary.
                 'bake': twin_bakes.status(current_round), 'current_round': current_round,
-                'lighting': twin_store.round_lighting(current_round)}
+                'lighting': twin_store.round_lighting(current_round)})
 
 
 @app.get('/api/house/twin/rounds/{round_id}')
@@ -9354,7 +9369,7 @@ def house_twin_round(round_id: int):
     from services import twin_model_bridge, twin_store
     with twin_store.LIFECYCLE, twin_store._LOCK:
         model = _house_editor_call(twin_store._read_round, twin_store._state(), round_id, lookup=True)
-        return {'plan': twin_model_bridge.flatten(model)}
+        return _house_fixture_response({'plan': twin_model_bridge.flatten(model)})
 
 
 @app.get("/api/study/state")

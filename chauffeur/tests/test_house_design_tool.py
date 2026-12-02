@@ -172,6 +172,33 @@ def scenario_tool_edits_through_the_same_operations():
     check(bad.get('status') in ('error', 'refused') and bad.get('message'), bad)
 
 
+def scenario_tool_adds_and_updates_model_light_fixture():
+    _seed()
+    _people()
+    parent = storage.get_member('p1')
+    description = agent_tools_v2.TOOL_SCHEMAS['house_design']['properties']['edit']['description']
+    for word in ('add_light_fixture', 'update_light_fixture', 'model', 'mount_normal'):
+        check(word in description, f'fixture argument missing: {word}')
+    lot = ts.current_model().get('site', {}).get('lot')
+    at = [*(lot[0] if lot else [0, 0]), 3]
+    out = agent_tools_v2.execute_tool('house_design', {'action': 'edit', 'edit': {
+        'op': 'add_light_fixture', 'entity_id': 'light.test_lamp', 'fixture': {
+            'shape': 'model', 'ref': 'absolute', 'at': at,
+            'model': 'mid_century_lounge_chair', 'mount_normal': [0, 0, 2]}}}, actor=parent)
+    check(out.get('status') == 'ok', out)
+    fixture = ts.current_model()['light_fixtures']['light.test_lamp'][0]
+    check(fixture['mount_normal'] == [0, 0, 1], fixture)
+    check('model_frame' not in fixture, fixture)
+    check('model_frame' in out['model']['light_fixtures']['light.test_lamp'][0], out)
+    out = agent_tools_v2.execute_tool('house_design', {'action': 'edit', 'edit': {
+        'op': 'update_light_fixture', 'entity_id': 'light.test_lamp', 'id': fixture['id'],
+        'change': {'rotation_deg': -90}}}, actor=parent)
+    check(out.get('status') == 'ok', out)
+    check(ts.current_model()['light_fixtures']['light.test_lamp'][0]['rotation_deg'] == 270, out)
+    check('model_frame' in out['model']['light_fixtures']['light.test_lamp'][0], out)
+    check('model_frame' not in ts.current_model()['light_fixtures']['light.test_lamp'][0], out)
+
+
 def scenario_tool_refuses_non_parents():
     _seed()
     _people()
@@ -448,6 +475,7 @@ if __name__ == '__main__':
                scenario_tool_documents_gutter_controls,
                scenario_tool_documents_connected_operation_arguments,
                scenario_tool_edits_through_the_same_operations,
+               scenario_tool_adds_and_updates_model_light_fixture,
                scenario_tool_refuses_non_parents,
                scenario_a_real_turn_edits_the_house_and_is_metered,
                scenario_a_child_cannot_talk_the_house_into_changing,

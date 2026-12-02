@@ -19,6 +19,7 @@ MAX_SHARE = 1e6
 OPS = ('add_light_fixture', 'update_light_fixture', 'delete_light_fixture', 'set_light_output', 'set_camera_view', 'set_climate_zone')
 _SHAPES = {
     'point': {'at', 'offset_ft', 'rotation_deg'},
+    'model': {'at', 'model', 'mount_normal', 'rotation_deg', 'offset_ft'},
     'spot': {'at', 'aim', 'cone_deg', 'softness', 'offset_ft', 'rotation_deg'},
     'line': {'path', 'snap', 'anchors', 'facing', 'width_in', 'detached', 'offset_ft'},
     'area': {'at', 'size_ft', 'facing', 'rotation_deg', 'offset_ft'},
@@ -93,11 +94,12 @@ def _anchors(value, path):
 def validate(fixture):
     """Return a fresh canonical fixture, or raise ValueError for malformed data."""
     if not isinstance(fixture, dict) or not isinstance(fixture.get('shape'), str) or fixture['shape'] not in _SHAPES:
-        raise ValueError('Choose point, spot, line or area.')
+        raise ValueError('Choose point, spot, line, area or model.')
     f = deepcopy(fixture)
     # Context status is derived from the current house, never authored data.
     f.pop('orphaned', None)
     f.pop('orphan_reason', None)
+    f.pop('model_frame', None)
     shape = f['shape']
     if set(f) - {'id', 'shape', 'share', 'ref', 'building', 'level'} - _SHAPES[shape]:
         raise ValueError('Choose supported fixture properties.')
@@ -123,8 +125,20 @@ def validate(fixture):
         f['offset_ft'] = _number(f['offset_ft'], 'vertical offset in feet', -50, 50)
     if shape != 'line':
         f['at'] = _vector(f.get('at'), 3, 'Position')
-    if shape in ('point', 'spot') and 'rotation_deg' in f:
+    if shape in ('point', 'spot', 'model') and 'rotation_deg' in f:
         f['rotation_deg'] = _number(f['rotation_deg'], 'rotation degrees') % 360
+    if shape == 'model':
+        from services import twin_model_records
+        asset = twin_model_records.canonical_asset_id(f.get('model'))
+        if not isinstance(asset, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', asset):
+            raise ValueError('Choose a Library model asset id, not a file path or URL.')
+        f['model'] = asset
+        normal = _vector(f.get('mount_normal', [0, 0, 1]), 3, 'Mount normal')
+        length = math.hypot(*normal)
+        if length == 0:
+            raise ValueError('Mount normal must be a nonzero direction.')
+        f['mount_normal'] = ([v / length for v in normal]
+                             if not math.isclose(length, 1, rel_tol=0, abs_tol=1e-12) else normal)
     if shape == 'spot':
         f['aim'] = _vector(f.get('aim'), 3, 'Aim')
         if math.dist(f['at'], f['aim']) <= 1e-8:
@@ -536,9 +550,33 @@ def signature(entity_id, fixtures):
     return hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
 
+def attach_model_frames(fixtures_map):
+    """Copy outbound fixtures and resolve each model record once per response.
+
+    Missing assets keep their fixtures and fall back to the mount position.
+    Never call this on the persistence path: model_frame is derived read data.
+    """
+    from services import twin_model_anchors, twin_model_records
+    fixtures = deepcopy(fixtures_map)
+    frames = {}
+    for rows in fixtures.values():
+        for fixture in rows:
+            if fixture.get('shape') != 'model':
+                continue
+            asset = fixture['model']
+            if asset not in frames:
+                try:
+                    record = twin_model_records.get(asset)
+                except KeyError:
+                    record = None
+                frames[asset] = twin_model_anchors.model_frame(record)
+            fixture['model_frame'] = deepcopy(frames[asset])
+    return fixtures
+
+
 def live_layout(model):
     """Maps for GET /api/house/live, including output in the entity signature."""
-    fixtures = deepcopy(model.get('light_fixtures', {}))
+    fixtures = attach_model_frames(model.get('light_fixtures', {}))
     meta = deepcopy(model.get('light_fixtures_meta', {}))
     for entity in fixtures:
         meta.setdefault(entity, {'output_lm': DEFAULT_OUTPUT_LM})

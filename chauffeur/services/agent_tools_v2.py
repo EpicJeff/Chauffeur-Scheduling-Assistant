@@ -7900,6 +7900,10 @@ class HouseDesignTool(BaseModel):
         "set_ha_display (device, show_as:controls|entities) or (kind:devices|entities, item, hidden) house view only, never HA; "
         "host is {wall, side, at, z} with side left|right, {floor: room, u, v}, or {ceiling: room, u, v}; "
         "u,v are room fractions 0..1. "
+        "add_light_fixture (entity_id, fixture:{shape:point|spot|line|area|model,ref:floor|ground|absolute,building?,level?,share?,rotation_deg?,offset_ft?}); floor needs building and level; line uses path:[[x,y,z],...], other shapes use at:[x,y,z]; spot needs aim, area needs size_ft. "
+        "model shape needs model:Library asset id, mount_normal?:[x,y,z] nonzero host surface normal in lot axes (default [0,0,1]); at is the mount in lot feet. "
+        "update_light_fixture (entity_id,id,change:fixture fields); changing shape keeps id and compatible geometry; model to point clears model properties. "
+        "delete_light_fixture (entity_id,id); set_light_output (entity_id,output_lm). "
         "draw_roof (area:rectilinear [[x,y],...], plate?, pitch?=6, overhang?=1, support?, ends?:{edge:closed}, underside?:{kind:flat,drop_ft:0..3}|{kind:exposed}); ends and ceiling underneath need supports; closed ends cannot be on the host edge or sloped eaves; "
         "roof_over (rooms:[ids] or null for top floor); set_roof_edge (roof, edge, setting?:sloped|gable|clip, pitch?, clip?, gutter?:bool, downspouts?:<=8 fractions from the edge's first point (number=corner snap, {\"at\":f}=exact), replaces list, []=none, null=auto); gutter needs a sloped eave; guttered edge to gable/clip: ask first, then batch [gutter:false+downspouts:null, setting]; porch gutter: set field:gutter; awnings are roofs and use set_roof_edge roof,edge,gutter. "
         "Acknowledge gutter issues: set_roof_edge gutter_ack:[flags], or porch set field:gutter_ack; awnings use set_roof_edge gutter_ack; flags:hang|stub|no-outside-corner|inner-end|clipped-end|no-safe-landing|no-outlet|outlet-blocked|merged-override|placed-off-corner|over-opening|no-support; changing gutter/downspouts clears acknowledgement. "
@@ -9958,7 +9962,13 @@ def handle_house_design(args: dict, actor=None) -> dict:
             edit = dict(params.edit or {})
             if params.building is not None:
                 edit['building'] = params.building
-            return {'status': 'ok', 'changed': True, **twin_edit.save(edit, actor['id'])}
+            result = twin_edit.save(edit, actor['id'])
+            model = result['model']
+            if 'light_fixtures' in model:
+                from services import twin_fixtures
+                result = {**result, 'model': {**model, 'light_fixtures':
+                    twin_fixtures.attach_model_frames(model['light_fixtures'])}}
+            return {'status': 'ok', 'changed': True, **result}
         if params.action == 'describe':
             plan = twin_store.current()
             if plan is None:
