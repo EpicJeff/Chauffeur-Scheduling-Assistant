@@ -610,6 +610,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
   }
   return {
     rebuild, request, requestLamp, requestSky, mirror,
+    invalidateExclusions() { if (planar) planar.hiddenAt = -Infinity; },
     setMirrorStillHz(hz) { if ([0,30,15,10,5,2].includes(hz)) { mirrorStillHz=hz; if(planar)planar.dirty=true; } },
     setProbeCloudSeconds(seconds) { if ([4,10,30,60].includes(seconds)) probeCloudSeconds=seconds; },
     setUnlit(on) { if (unlit===on) return; unlit=on; for (const b of bindings) apply(b); if (!on) request(); },

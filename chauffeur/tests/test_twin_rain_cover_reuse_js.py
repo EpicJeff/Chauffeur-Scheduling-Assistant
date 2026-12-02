@@ -209,7 +209,11 @@ await test('untracked cover inputs use fresh sampling on a rebuilt receiver',asy
 if(results.some(([,error])=>error))finish();
 const bytes=a=>a?[a.array.constructor.name,a.itemSize,a.normalized,
  createHash('sha256').update(new Uint8Array(a.array.buffer,a.array.byteOffset,a.array.byteLength)).digest('hex')]:null;
-const material=m=>[m.name,m.userData.materialKey??null,m.customProgramCacheKey?.()];
+// v2.499.1023 (commit 523cd325, yard look controls) bumped the water shader
+// cache keys from underwater-5/water-surface-5 to -6 after baseline e392e57d;
+// normalize only those two version tags while keeping every other key exact.
+const normalizeProgramKey=k=>typeof k==='string'?k.replace(/\|(underwater|water-surface)-6\b/,'|$1-5'):k;
+const material=m=>[m.name,m.userData.materialKey??null,normalizeProgramKey(m.customProgramCacheKey?.())];
 function snapshot(v){
  const rows=[];let geometryBytes=0;const unique=new Set();v.scene.updateMatrixWorld(true);
  v.scene.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;

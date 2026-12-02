@@ -521,6 +521,7 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
   const grassLook = {x: maxLookArr[0], y: maxLookArr[1], z: maxLookArr[2], w: maxLookArr[3]};
 
   // At no look, every tile's boundingBox and boundingSphere match today's exact bounds (2.2 pad, +0.7 top).
+  const todayBox = new THREE.Box3(), todaySphere = new THREE.Sphere();
   for (const tile of f.tiles) {
     const arr = tile.instanceMatrix.array;
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
@@ -531,8 +532,9 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
       if (y < y0) y0 = y; if (y > y1) y1 = y;
       if (z < z0) z0 = z; if (z > z1) z1 = z;
     }
-    const todayBox = new THREE.Box3(new THREE.Vector3(x0 - 2.2, y0 - .1, z0 - 2.2), new THREE.Vector3(x1 + 2.2, y1 + .7, z1 + 2.2));
-    const todaySphere = todayBox.getBoundingSphere(new THREE.Sphere());
+    todayBox.min.set(x0 - 2.2, y0 - .1, z0 - 2.2);
+    todayBox.max.set(x1 + 2.2, y1 + .7, z1 + 2.2);
+    todayBox.getBoundingSphere(todaySphere);
     assert.ok(tile.boundingBox.equals(todayBox), 'no-look boundingBox equals today (2.2 pad, +0.7 top) exactly');
     assert.ok(tile.boundingSphere.equals(todaySphere), 'no-look boundingSphere equals today sphere exactly');
   }
@@ -568,7 +570,7 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
   });
 
   const windCases = [{x: 0, y: 0}, {x: 1, y: 0}, {x: -1, y: 0}, {x: 0, y: 1}, {x: 0, y: -1}];
-  const m = new THREE.Matrix4(), v = new THREE.Vector3(), shape = {x: 0, y: 0}, root = {x: 0, y: 0, z: 0};
+  const m = new THREE.Matrix4(), v = new THREE.Vector3(), shape = {x: 0, y: 0, z: 0, w: 0}, root = {x: 0, y: 0, z: 0}, bladeRoot = {x: 0, y: 0};
   for (const type of Object.keys(S.GRASS_SPECIES)) {
     L.applyYardLook(f.mesh, {site: {look: {lawn: {type, cut: 1, scale: 2, fuzz: 1, variation: 2}}}});
     f.tiles.forEach((tile,i)=>{
@@ -578,6 +580,7 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
     });
     const posAttr = f.tiles[0].geometry.attributes.position;
     const shapeAttr = f.tiles[0].geometry.attributes.grassShape;
+    const bladeRootAttr = f.tiles[0].geometry.attributes.grassBladeRoot;
     let outsideBox = 0, outsideSphere = 0, maxBoxOver = 0, maxSphereOver = 0;
     for (const tile of f.tiles) {
       const arr = tile.instanceMatrix.array, box = tile.boundingBox, sph = tile.boundingSphere;
@@ -592,7 +595,8 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
           for (let j = 0; j < posAttr.count; j++) {
             v.fromBufferAttribute(posAttr, j);
             shape.x = shapeAttr.getX(j); shape.y = shapeAttr.getY(j); shape.z = shapeAttr.getZ(j); shape.w = shapeAttr.getW(j);
-            deform(v, shape, seed, joint, B.GRASS_FAR_KEEP, 1.0, grassLook, root, 0, wind, m0x, m0z, m2x, m2z, {x:tile.geometry.attributes.grassBladeRoot.getX(j), y:tile.geometry.attributes.grassBladeRoot.getY(j)});
+            bladeRoot.x = bladeRootAttr.getX(j); bladeRoot.y = bladeRootAttr.getY(j);
+            deform(v, shape, seed, joint, B.GRASS_FAR_KEEP, 1.0, grassLook, root, 0, wind, m0x, m0z, m2x, m2z, bladeRoot);
             v.applyMatrix4(m);
             if (!box.containsPoint(v)) {
               outsideBox++;

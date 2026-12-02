@@ -1782,7 +1782,26 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       pieceVisibility?.apply(scene);
       invalidateSelectionBounds();
       view.ready = !disposed && !!twin;
-      sun.shadow.needsUpdate = true; reflections.request();
+      const stripGrassBlades = s => {
+        if (!s?.look) return s || null;
+        const { type, cut, scale, fuzz, variation, density, seed, ...rest } = s.look.lawn || {};
+        const look = { ...s.look };
+        if (Object.keys(rest).length) look.lawn = rest; else delete look.lawn;
+        const site = { ...s };
+        if (Object.keys(look).length) site.look = look; else delete site.look;
+        return site;
+      };
+      const sameExtraTop = () => {
+        const keys = new Set([...Object.keys(beforePlan || {}), ...Object.keys(nextPlan || {})]);
+        for (const k of keys) {
+          if (k === 'buildings' || k === 'materials' || k === 'site') continue;
+          if (beforePlan?.[k] !== nextPlan?.[k] && !same(beforePlan?.[k], nextPlan?.[k])) return false;
+        }
+        return true;
+      };
+      const grassBladesOnly = !changed.length && !effectsChanged && sameExtraTop()
+        && same(stripGrassBlades(beforePlan?.site), stripGrassBlades(nextPlan?.site));
+      if (!grassBladesOnly) { sun.shadow.needsUpdate = true; reflections.request(); }
       if (effectsChanged) render();
       deferYard(nextPlan, version);
       startBake();
@@ -2045,7 +2064,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           timing.yard_reused_parts = group.userData.yardReusedParts || [];
           timing.yard_rebuilt_parts = group.userData.yardRebuiltParts || [];
         }
-        reflections.rebuild(plan, twin.root);
+        const grassOnly = !!previous && group.userData.yardRebuiltParts?.length === 1 && group.userData.yardRebuiltParts[0] === 'grass'
+          && previous.userData.yardEdgeKey === group.userData.yardEdgeKey;
+        if (!grassOnly) reflections.rebuild(plan, twin.root);
+        else reflections.invalidateExclusions?.();
         if (!editor) {
           viewing = createViewing(view, twin, b => buildingGround(plan, b), key => {
             state.view = key; sun.shadow.needsUpdate = true; applyLights();
@@ -2056,8 +2078,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         releaseViewing?.();
         pieceVisibility?.apply(scene);
         invalidateSelectionBounds();
-        sun.shadow.needsUpdate = true; reflections.request();
-        if (selectionStyle) paintSelection(); else render();
+        if (!grassOnly) { sun.shadow.needsUpdate = true; reflections.request(); }
+        if (selectionStyle) paintSelection(); else if (!view.looping) render();
         el.dispatchEvent(new CustomEvent('twinyardrebuilt', { detail: view }));
       } catch (error) { if (version === revision) view.yardError = error; el.dispatchEvent(new CustomEvent('twinerror', { detail: error })); }
       } finally { if (version === revision) view.yardSettling = false; }

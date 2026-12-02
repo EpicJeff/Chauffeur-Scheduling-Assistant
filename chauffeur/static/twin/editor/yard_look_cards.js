@@ -55,14 +55,15 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
   if (part === 'lawn') section.append(lowNote);
   const statsNote = document.createElement('p'); statsNote.className = 'editor-yard-look-note';
   statsNote.dataset.grassStats = '';
+  const budgetNote = document.createElement('small'); budgetNote.className = 'editor-yard-look-note';
   const updateStats = () => {
     const stats = part === 'lawn' && !low() ? grassStats() : null;
+    const budget = part === 'lawn' && !low() ? (stats || grassDensityBudget()) : null;
     statsNote.hidden = !stats;
     statsNote.textContent = stats ? `Blades ${grassCountLabel(stats.placed)} placed \u00b7 ${grassCountLabel(stats.drawnNow)} drawn now \u00b7 ${grassCountLabel(stats.triangles)} triangles` : '';
-    budgetNote.hidden = !stats?.limited;
-    budgetNote.textContent = stats?.limited ? `Limited by the ${titleCase(stats.tier || getTier() || 'current')} quality budget` : '';
+    budgetNote.hidden = !budget?.limited;
+    budgetNote.textContent = budget?.limited ? `Limited by the ${titleCase(budget.tier || getTier() || 'current')} quality budget` : '';
   };
-  const budgetNote = document.createElement('small'); budgetNote.className = 'editor-yard-look-note';
   for (const [key, spec] of Object.entries(YARD_LOOK_FIELDS[part])) {
     const row = document.createElement('div'), caption = document.createElement(spec.kind === 'choice' ? 'span' : 'label'), value = document.createElement('output');
     row.className = 'editor-yard-look-row'; caption.textContent = spec.label; row.append(caption, value); section.append(row);
