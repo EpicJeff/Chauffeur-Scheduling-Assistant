@@ -847,6 +847,245 @@ def check_final_review_fixes(served, review_shots=None):
         study_check.grade = orig_grade
 
 
+def check_round2_fixes(served):
+    """Round 2 review fixes:
+    1. Active practice run keeps its own test_id and question snapshot when recovery GET
+       returns a different test_id after Start (across answers, finish, and retry).
+    2. One pending/check POST per open of a unit frame across same-frame re-renders
+       (while held and after settling), updating the current render; a new open may check again.
+    """
+    from models.schemas import KidTask
+
+    u_r2 = ss.create_unit('kid', 'bio_101', 'Photosynthesis')
+    m_r2a, _ = ss.upsert_canvas_material(
+        u_r2['id'], 'kid', 'photo_1', type='Page', title='Light Reactions', position=1,
+        text='Chloroplasts use sunlight to make chemical energy.',
+        canvas_updated=None, readable=True, meta={'drip': True})
+    m_r2b, _ = ss.upsert_canvas_material(
+        u_r2['id'], 'kid', 'photo_2', type='Page', title='Calvin Cycle', position=2,
+        text='Plants take in carbon dioxide to build sugars.',
+        canvas_updated=None, readable=True, meta={'drip': True})
+    ss.update_unit(u_r2['id'], {'hand_line': 1})
+    c_r2_pend = ss.add_card(u_r2['id'], m_r2a['id'], 'Explain how chloroplasts capture light energy.', {
+        'kind': 'explain', 'correct': 'Chlorophyll in chloroplasts absorbs sunlight.',
+        'key_points': ['chlorophyll', 'sunlight'], 'why': 'Pigments capture light energy.'})
+
+    photo_task = KidTask(
+        id='bio_photo_test', member_id='kid', source='ics', title='Photosynthesis Test',
+        due_date=_d(4), kind='test', course_key='bio_101', course_label='BIO.101').model_dump()
+    storage.add_kid_task(photo_task)
+    ss.set_test_units('bio_photo_test', [u_r2['id']], by_hand=True)
+    orig_test = ss.save_test('bio_photo_test', [u_r2['id']], [
+        {'id': 'q1', 'prompt': 'Which organelle carries out photosynthesis?',
+         'answer': {'kind': 'choice', 'choices': ['Nucleus', 'Chloroplast', 'Ribosome'],
+                    'correct_index': 1, 'correct': 'Chloroplast',
+                    'why': 'Chloroplasts carry out photosynthesis.'},
+         'material_id': m_r2a['id']},
+        {'id': 'q2', 'prompt': 'Which gas do plants take in for photosynthesis?',
+         'answer': {'kind': 'term', 'correct': 'Carbon dioxide', 'accept': ['co2'],
+                    'why': 'Plants take in carbon dioxide.'},
+         'material_id': m_r2b['id']},
+    ], 'photo-v1')
+
+    # Seed one finished attempt with 1 pending question so opening bio_photo_test triggers pending/check + recovery GET.
+    ss.save_pending('kid', 'question', 'Chloroplast',
+                    test_id=orig_test['id'], question_id='q1')
+    att = study_aids.record_attempt('kid', orig_test['id'], [
+        {'question_id': 'q1', 'status': 'pending'},
+        {'question_id': 'q2', 'status': 'right'},
+    ])
+    ss.attach_pending(att)
+
+    orig_grade = study_check.grade
+    try:
+        study_check.grade = lambda q, a, g, **kw: {
+            'status': 'right', 'by': 'grader', 'note': 'Good.',
+            'missing': [], 'correct': a.get('correct', ''), 'why': a.get('why', ''),
+        }
+        with _browser_ctx(served) as page:
+            errors, dialogs = _open(served, page, 'kid')
+            study = page.locator('#pwa-study-body')
+
+            # --- Must 1: recovery GET held across Start returns a different test_id + questions.
+            #     Answers, finish, and missed-question retry must all keep orig_test['id'].
+            test_get_count = [0]
+            held_recovery = []
+            answer_urls = []
+            finish_urls = []
+            photo_get_pat = '**/api/study/tests/bio_photo_test?*'
+            ans_pat = '**/api/study/tests/*/answer'
+            fin_pat = '**/api/study/tests/*/finish'
+
+            def _route_photo_get(route):
+                test_get_count[0] += 1
+                if test_get_count[0] == 1:
+                    route.continue_()
+                else:
+                    held_recovery.append(route)
+
+            page.route(photo_get_pat, _route_photo_get)
+            page.route(ans_pat, lambda r: (answer_urls.append(r.request.url), r.continue_()))
+            page.route(fin_pat, lambda r: (finish_urls.append(r.request.url), r.continue_()))
+            try:
+                page.evaluate(
+                    f"pwaStudyOpenTest('kid', 'bio_photo_test', "
+                    f"{{title: 'Photosynthesis Test', due_date: '{_d(4)}', class_key: 'bio_101'}})"
+                )
+                study.locator('[data-study-start-test]').wait_for()
+                _wait_held(page, held_recovery, count=1)
+
+                # Start the run while recovery GET is still in flight.
+                study.locator('[data-study-start-test]').click()
+                study.locator('text=Which organelle carries out photosynthesis?').wait_for()
+
+                # Release the recovery GET with a brand-new test_id and colliding q1/q2 ids.
+                held_recovery.pop(0).fulfill(json={
+                    'status': 'ready',
+                    'test_id': 'test_rebuilt_new_999',
+                    'unit_ids': [u_r2['id']],
+                    'questions': [
+                        {'id': 'q1', 'prompt': 'REBUILT Q1: What pigment absorbs light?',
+                         'answer_kind': 'choice', 'choices': ['Hemoglobin', 'Chlorophyll', 'Keratin']},
+                        {'id': 'q2', 'prompt': 'REBUILT Q2: Where does the Calvin cycle occur?',
+                         'answer_kind': 'term'},
+                    ],
+                    'last_attempt': '2 of 2, today',
+                    'pending_count': 0,
+                })
+                page.wait_for_timeout(200)
+
+                # Answer Q1 (right) and Q2 (wrong) on the original snapshot.
+                study.locator('[data-study-choice]', has_text='Chloroplast').click()
+                study.locator('text=Right').wait_for()
+                study.locator('[data-study-next]').click()
+
+                study.locator('text=Which gas do plants take in for photosynthesis?').wait_for()
+                assert 'REBUILT Q2' not in study.inner_text(), study.inner_text()
+                study.locator('[data-study-answer]').fill('oxygen')
+                study.locator('[data-study-check]').click()
+                study.locator('text=Not quite').wait_for()
+                study.locator('[data-study-next]').click()
+
+                study.locator('[data-study-attempt-line]').wait_for()
+                assert len(answer_urls) == 2, f'Expected 2 answer POSTs, got {answer_urls}'
+                for u in answer_urls:
+                    assert f"/api/study/tests/{orig_test['id']}/answer" in u, (
+                        f"Answer POST used wrong test_id (expected {orig_test['id']}): {u}"
+                    )
+                    assert 'test_rebuilt_new_999' not in u, f'Answer POST leaked new test_id: {u}'
+                assert len(finish_urls) == 1, f'Expected 1 finish POST, got {finish_urls}'
+                assert f"/api/study/tests/{orig_test['id']}/finish" in finish_urls[0], (
+                    f"Finish POST used wrong test_id (expected {orig_test['id']}): {finish_urls[0]}"
+                )
+                assert 'test_rebuilt_new_999' not in finish_urls[0], finish_urls[0]
+
+                # Retry the missed question: retry answer POST must also keep orig_test['id'].
+                study.locator('[data-study-retry-missed]').click()
+                study.locator('text=Which gas do plants take in for photosynthesis?').wait_for()
+                study.locator('[data-study-answer]').fill('Carbon dioxide')
+                study.locator('[data-study-check]').click()
+                study.locator('text=Right').wait_for()
+                assert len(answer_urls) == 3, f'Expected 3 answer POSTs after retry, got {answer_urls}'
+                assert f"/api/study/tests/{orig_test['id']}/answer" in answer_urls[2], (
+                    f"Retry answer POST used wrong test_id: {answer_urls[2]}"
+                )
+            finally:
+                while held_recovery:
+                    held_recovery.pop(0).abort()
+                page.unroute(photo_get_pat)
+                page.unroute(ans_pat)
+                page.unroute(fin_pat)
+            page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+            page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+            # --- Must 2: one pending/check POST per open of a unit frame across same-frame re-renders.
+            # Seed 1 pending card so unit GET returns pending_count=1.
+            ss.save_pending('kid', 'card', 'Chlorophyll absorbs sunlight.', card_id=c_r2_pend['id'])
+            held_pend = []
+            pend_posts = []
+            pend_pat = '**/api/study/pending/check'
+
+            def _hold_pend(route):
+                pend_posts.append(route.request.url)
+                held_pend.append(route)
+
+            page.route(pend_pat, _hold_pend)
+            try:
+                page.evaluate(f"pwaStudyOpenUnit('kid', '{u_r2['id']}')")
+                study.locator('[data-study-materials]').wait_for()
+                _wait_held(page, held_pend, count=1)
+                assert 'Checking 1 earlier answer' in study.inner_text(), study.inner_text()
+
+                # Tap "Use automatic line" while pending/check is held -> same-frame re-render.
+                mats = study.locator('[data-study-materials]')
+                if mats.get_attribute('open') is None:
+                    mats.locator('summary').click()
+                study.locator('[data-study-auto-line]').click()
+                study.locator('[data-study-materials]').wait_for()
+                # Wait for the re-render where hand_line is cleared (auto-line button gone).
+                page.wait_for_function(
+                    "!document.querySelector('#pwa-study-body [data-study-auto-line]')"
+                    " && !!document.querySelector('#pwa-study-body [data-study-materials]')"
+                )
+                page.wait_for_timeout(150)
+                assert len(pend_posts) == 1, (
+                    f'Same-frame re-render while held must not POST pending/check again: {len(pend_posts)}'
+                )
+                assert 'Checking 1 earlier answer' in study.inner_text(), (
+                    f'Re-render while held must keep waiting banner: {study.inner_text()!r}'
+                )
+
+                # Release the single held check with {checked: [], still_pending: 1}.
+                held_pend.pop(0).fulfill(json={'checked': [], 'still_pending': 1})
+                study.locator('[data-study-pending-banner]', has_text='not checked yet').wait_for()
+                banner_now = study.locator('[data-study-pending-banner]').inner_text()
+                assert "1 answer not checked yet. They'll be checked next time." in banner_now, banner_now
+                assert len(pend_posts) == 1, f'Expected 1 pending/check POST after settle, got {len(pend_posts)}'
+
+                # Repeat same-frame line taps AFTER it settles: set hand line, then tap Use automatic line again.
+                mats = study.locator('[data-study-materials]')
+                if mats.get_attribute('open') is None:
+                    mats.locator('summary').click()
+                mats.locator('[data-study-line-btn]').first.click()
+                page.wait_for_function(
+                    "!!document.querySelector('#pwa-study-body [data-study-auto-line]')"
+                )
+                mats = study.locator('[data-study-materials]')
+                if mats.get_attribute('open') is None:
+                    mats.locator('summary').click()
+                study.locator('[data-study-auto-line]').click()
+                page.wait_for_function(
+                    "!document.querySelector('#pwa-study-body [data-study-auto-line]')"
+                    " && !!document.querySelector('#pwa-study-body [data-study-materials]')"
+                )
+                page.wait_for_timeout(200)
+                assert len(pend_posts) == 1, (
+                    f'Re-render after settle must still have only 1 pending/check POST, got {len(pend_posts)}'
+                )
+                banner_after = study.locator('[data-study-pending-banner]').inner_text()
+                assert "1 answer not checked yet. They'll be checked next time." in banner_after, banner_after
+
+                # Closing and opening the unit again creates a new frame, which may check again.
+                page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+                page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+                page.evaluate(f"pwaStudyOpenUnit('kid', '{u_r2['id']}')")
+                study.locator('[data-study-materials]').wait_for()
+                _wait_held(page, held_pend, count=1)
+                assert len(pend_posts) == 2, f'New unit open should check again (expected 2 POSTs), got {len(pend_posts)}'
+                held_pend.pop(0).fulfill(json={'checked': [], 'still_pending': 1})
+                study.locator('[data-study-pending-banner]', has_text='not checked yet').wait_for()
+            finally:
+                while held_pend:
+                    held_pend.pop(0).abort()
+                page.unroute(pend_pat)
+            page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+            page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+            _assert_guards(page, errors, dialogs)
+    finally:
+        study_check.grade = orig_grade
+
+
 def run():
     ha_api.get_states = lambda *a, **kw: []
     ha_api.get_state = lambda *a, **kw: None
@@ -890,6 +1129,8 @@ def run():
     print('PASS  review fixes: stale responses, skip/next lock, class-scoped picker, 403 detail + retry')
     check_final_review_fixes(served, review_shots=review_shots)
     print('PASS  final review: today wrapper, linked second test, pending check, honest waiting + refresh')
+    check_round2_fixes(served)
+    print('PASS  round 2 fixes: active test snapshot preserved across Start, one pending/check per unit open')
 
 
 if __name__ == '__main__':
