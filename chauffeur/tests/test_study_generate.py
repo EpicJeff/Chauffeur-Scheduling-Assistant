@@ -71,14 +71,14 @@ def scenario_update_and_grow():
     reset()
     u = unit()
     with mock.patch.object(model_pools, 'call_pool_json') as pool:
-        check(update(u) == dict(status='nothing new', retry_at=None, sections=0, cards=0), 'nothing new')
+        check(update(u) == dict(status='nothing new', retry_at=None, sections=0, cards=0, kept=0), 'nothing new')
         check(not pool.called, 'quiet unit makes no call')
     a, b = material(u), material(u, 2)
     raw = output(a, ('Keep?', 'Old?', 'Child hidden?'))
     raw['cards'] += output(b)['cards']
     with mock.patch.object(model_pools, 'call_pool_json', return_value=raw) as pool:
         row = update(u)
-        check(row == dict(status='updated', retry_at=None, sections=1, cards=4), 'first write counts')
+        check(row == dict(status='updated', retry_at=None, sections=1, cards=4, kept=0), 'first write counts')
         call = pool.call_args
         check(call.args[0:2] == ('heavy', 'test-provider-key') and call.kwargs == dict(
             background=True, workflow='study_unit', strict_json=True, timeout_s=90, settings={}), 'pool contract')
@@ -262,7 +262,7 @@ def scenario_daily_call_cap_and_failures():
     m = material(u)
     retry = (NOW + dt.timedelta(hours=1)).isoformat()
     with mock.patch.object(model_pools, 'call_pool_json', return_value={'deferred': True, 'retry_at': retry}):
-        check(update(u) == dict(status='waiting', retry_at=retry, sections=0, cards=0), 'deferral forwarded')
+        check(update(u) == dict(status='waiting', retry_at=retry, sections=0, cards=0, kept=0), 'deferral forwarded')
     check(not (storage.get_app_state('study_calls') or {}).get('count') and ss.get_material(m['id'])['digested_hash'] is None, 'deferred neither counts nor marks')
     check(ss.get_unit(u['id'])['status_line'] == 'Updating, next try at 1:00 pm', 'retry local clock')
     with mock.patch.object(model_pools, 'call_pool_json', side_effect=RuntimeError('wire')):
@@ -546,7 +546,7 @@ def scenario_missing_provider_key():
                 mock.patch.object(sa, '_waiting', side_effect=AssertionError('missing key must not wait')):
             ss.update_unit(u['id'], {'status_line': ''})
             row = sa.update_unit(u['id'], foreground=foreground, now=NOW, settings={})
-            check(row == dict(status='no key', retry_at=None, sections=0, cards=0), 'unit missing key result')
+            check(row == dict(status='no key', retry_at=None, sections=0, cards=0, kept=0), 'unit missing key result')
             check(ss.get_unit(u['id'])['status_line'] == 'Needs an AI provider key in Settings',
                   'unit missing key status')
             for affected in (u, other):
@@ -605,13 +605,16 @@ def scenario_changed_material_prompt():
     check(prompt['changed_material_cards'] == {a['id']: ['Keep exactly?', 'Outdated?', 'Child hidden?']},
           'changed fronts grouped by material including child hides')
     check('existing_card_fronts' not in prompt, 'ambiguous context removed')
-    check('word for word' in prompt['instruction'] and 'no longer supports' in prompt['instruction'],
-          'prompt preserves supported wording and drops obsolete facts')
+    check('word for word' in prompt['instruction']
+          and 'tests the subject under these rules; otherwise drop it' in prompt['instruction'],
+          'prompt preserves accurate subject questions and drops other old cards')
 
 
 def scenario_cached_test_count():
     reset()
     u = unit()
+    # This scenario tests cache reuse after migration, not the one-time rebuild.
+    ss.update_unit(u['id'], {'card_rules': sa.CARD_RULES})
     m = material(u, content_id=123)
     t = task(u)
     with mock.patch.object(model_pools, 'call_pool_json', side_effect=[questions(m), output(m)]) as pool:
@@ -649,7 +652,7 @@ def school_methods(*names):
 
 
 def run_school_js(code):
-    result = subprocess.run(['node', '-'], input=code, text=True, capture_output=True, check=False)
+    result = subprocess.run(['node', '-'], input=code, text=True, encoding='utf-8', capture_output=True, check=False)
     check(result.returncode == 0, result.stderr or result.stdout)
 
 
@@ -1042,7 +1045,183 @@ def scenario_hide_plan_cards_and_daily_once():
     check(ss.get_card(later_plan['id'])['hidden'] is False, 'cleanup runs only once')
 
 
-SCENARIOS = [scenario_subject_system_prompt, scenario_prompts_include_course_and_units,
+def scenario_start_rebuild_and_daily_rules():
+    reset()
+    old, current, empty = unit(), unit(), unit()
+    a, b = material(old), material(current)
+    for m in (a, b):
+        ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+    ss.update_unit(current['id'], {'card_rules': sa.CARD_RULES})
+    with mock.patch.object(storage, 'get_all_members', return_value=[dict(id=old['member_id'])]), \
+            mock.patch.object(model_pools, 'credentials', return_value=('', '')), \
+            mock.patch.object(model_pools, 'call_pool_json') as pool:
+        sa.run_daily(NOW, settings={})
+        pool.assert_not_called()
+    check(ss.get_material(a['id'])['digested_hash'] == sa._REBUILD_HASH
+          and ss.get_material(a['id'])['meta']['rebuild'], 'old rules automatically queued')
+    check(ss.get_material(b['id'])['digested_hash'] == b['text_hash'], 'current rules untouched')
+    check(all(ss.get_unit(u['id'])['card_rules'] == sa.CARD_RULES for u in (old, current, empty)),
+          'even empty units marked current')
+    before = ss.list_units(old['member_id'])
+    check(sa.start_rebuild('missing') == 0 and ss.list_units(old['member_id']) == before,
+          'missing unit changes nothing')
+
+
+def scenario_rebuild_keeps_reviews_and_instruction():
+    reset()
+    u = unit()
+    m = material(u)
+    keep = ss.add_card(u['id'], m['id'], 'What is a cell?', ANSWER, TODAY)
+    drop = ss.add_card(u['id'], m['id'], 'Old weak card?', ANSWER, TODAY)
+    sa.record_card(u['member_id'], keep['id'], 'right', TODAY)
+    review = ss.get_review(u['member_id'], keep['id'])
+    ss.update_material(m['id'], {'digested_hash': m['text_hash'], 'meta': {'kept_cards': [drop['id']]}})
+    with mock.patch.object(model_pools, 'call_pool_json', return_value=output(
+            m, ('What is a cell?', 'What surrounds a cell?', 'What contains the genes?'))) as pool:
+        result = sa.rebuild_unit(u['id'], now=NOW, settings={})
+        instruction = json.loads(pool.call_args.args[3])['instruction']
+    check('keep each front word for word only if it is accurate and tests the subject under these rules; '
+          'otherwise drop it' in instruction, 'subject rule reaches actual model payload')
+    check(result['cards'] == 2 and result['kept'] == 1 and result['rebuilding'] is False,
+          'new cards and distinct old kept counted')
+    check(ss.get_card(keep['id']) == keep and ss.get_review(u['member_id'], keep['id']) == review,
+          'kept card retains identity and earned review')
+    check(ss.get_card(drop['id'])['hidden'], 'unkept old card hidden')
+    check('rebuild' not in ss.get_material(m['id'])['meta'], 'completion clears rebuild flag')
+    check(storage.get_app_state('study_calls') is None, 'foreground rebuild spends no daily cap')
+
+
+def scenario_rebuild_chunks_continue_and_clean_sections():
+    reset()
+    u = unit()
+    m = material(u, text='abcdefgh')
+    keep = ss.add_card(u['id'], m['id'], 'Keep this fact?', ANSWER, TODAY)
+    drop = ss.add_card(u['id'], m['id'], 'Drop this fact?', ANSWER, TODAY)
+    ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+    rewritten = ss.add_section(u['id'], 'Old notes', ['Old bullet'], [m['id']], TODAY)
+    stale = ss.add_section(u['id'], 'Stale notes', ['Stale bullet'], [], TODAY)
+    first = output(m, ('Keep this fact?', 'First new fact?'))
+    second = output(m, ('Last new fact?',))
+    second['sections'][0]['bullets'] = ['Second chunk bullet']
+    with mock.patch.object(sa, 'MAX_INPUT_CHARS', 4), \
+            mock.patch.object(model_pools, 'call_pool_json', side_effect=[first, second]) as pool:
+        result = sa.rebuild_unit(u['id'], now=NOW, settings={})
+        check(result['rebuilding'] and result['kept'] == 1, 'first chunk rebuild remains active')
+        check(not ss.get_card(drop['id'])['hidden'], 'first chunk hides nothing')
+        check({s['id'] for s in ss.list_sections(u['id'])} == {rewritten['id'], stale['id']},
+              'first chunk deletes no section')
+        check(ss.get_unit(u['id'])['rebuild_sections'] == [stale['id']], 'rewritten section removed from cleanup list')
+        # A second tap must continue, preserving both the cursor and earlier kept cards.
+        result = sa.rebuild_unit(u['id'], now=NOW, settings={})
+        check(json.loads(pool.call_args.args[3])['materials'][0]['text'] == 'efgh',
+              'second rebuild tap sends next chunk')
+    check(result['rebuilding'] is False and result['kept'] == 0, 'only old cards kept this pass counted')
+    check(ss.get_card(drop['id'])['hidden'] and not ss.get_card(keep['id'])['hidden'],
+          'only unkept cards hidden after final chunk')
+    sections = ss.list_sections(u['id'])
+    check([s['id'] for s in sections] == [rewritten['id']]
+          and sections[0]['bullets'] == ['Cells have membranes.', 'Second chunk bullet'],
+          'untouched section deleted and rebuilt chunk notes retained')
+    check(ss.get_unit(u['id'])['rebuild_sections'] == [], 'cleanup list cleared')
+
+
+def scenario_rebuild_late_section_rewrite():
+    reset()
+    u = unit()
+    m = material(u, text='abcdefgh')
+    ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+    section = ss.add_section(u['id'], 'Old notes', ['Off-subject bullet'], [m['id']], TODAY)
+    with mock.patch.object(sa, 'MAX_INPUT_CHARS', 4), \
+            mock.patch.object(model_pools, 'call_pool_json', side_effect=[{}, output(m)]):
+        sa.rebuild_unit(u['id'], now=NOW, settings={})
+        check(ss.list_sections(u['id']) == [section], 'unrewritten notes stay visible mid-rebuild')
+        sa.rebuild_unit(u['id'], now=NOW, settings={})
+    check(ss.list_sections(u['id'])[0]['bullets'] == ['Cells have membranes.'],
+          'first rewrite in a later chunk replaces old-rules bullets')
+
+
+def scenario_start_rebuild_filters():
+    reset()
+    u = unit()
+    ready, fresh, hidden, unread, empty = [material(u, i) for i in range(1, 6)]
+    for m in (ready, hidden, unread, empty):
+        ss.update_material(m['id'], dict(digested_hash=m['text_hash'], chunk_hash=m['text_hash'],
+                                         chunk_at=2, meta={'kept_cards': ['stale'], 'completed': True}))
+    ss.update_material(hidden['id'], {'hidden': True})
+    ss.upsert_canvas_material(u['id'], u['member_id'], '4', type='Page', title='Unread', position=4,
+                             text=unread['text'], canvas_updated=None, readable=False)
+    ss.update_material(empty['id'], {'text': ''})
+    section = ss.add_section(u['id'], 'Notes', ['Old'], [ready['id']], TODAY)
+    ss.update_unit(u['id'], {'rebuild_sections': ['already-listed', section['id']]})
+    ignored = {m['id']: ss.get_material(m['id']) for m in (fresh, hidden, unread, empty)}
+    with mock.patch.object(model_pools, 'call_pool_json') as pool:
+        check(sa.start_rebuild(u['id']) == 1, 'only eligible digested material marked')
+        pool.assert_not_called()
+    row = ss.get_material(ready['id'])
+    check(row['digested_hash'] == sa._REBUILD_HASH and row['chunk_hash'] is None and row['chunk_at'] == 0,
+          'rebuild resets digest and chunk cursor')
+    check(row['meta'] == {'completed': True, 'rebuild': True}, 'only obsolete kept-card metadata cleared')
+    check(all(ss.get_material(mid) == value for mid, value in ignored.items()), 'ineligible materials unchanged')
+    check(ss.get_unit(u['id'])['rebuild_sections'] == ['already-listed', section['id']],
+          'section cleanup list merged in order without duplicates')
+
+
+def scenario_rebuild_button_contract():
+    source = Path('static/pwa_study.js').read_text(encoding='utf-8')
+    check('data-study-rebuild' in source and 'Rebuild cards' in source, 'unit rebuild button present')
+    check('units/${encodeURIComponent(unitId)}/rebuild' in source, 'button posts rebuild endpoint')
+    binding = source[source.index('    const rebuildBtn ='):source.index(
+        '    studyEnsurePendingCheck(memberId, frame, pendingCount);', source.index('    const rebuildBtn ='))]
+    run_school_js(r'''
+const assert = require('node:assert/strict');
+const button = {}, frame = {}, memberId = 'student', unitId = 'unit/encoded';
+const body = {querySelector: selector => {
+    assert.equal(selector, '[data-study-rebuild]'); return button;
+}};
+let reply, sent, banner, alert, fail = false, alive = true;
+const studyCaptureToken = f => { assert.equal(f, frame); return 'token'; };
+const studyIsAlive = token => { assert.equal(token, 'token'); return alive; };
+const studyFetchJson = async (path, opts) => {
+    sent = {path, opts}; if (fail) throw Error('offline'); return reply;
+};
+const studyRenderUnit = (member, f, msg) => {
+    assert.equal(member, memberId); assert.equal(f, frame); banner = msg;
+};
+const studyLocalTime = iso => { assert.equal(iso, 'retry'); return '3:00 pm'; };
+const showGlobalAlert = msg => { alert = msg; };
+const studyErrorMessage = (err, fallback) => fallback;
+''' + binding + r'''
+(async () => {
+    for (const [res, expected] of [
+        [{status:'updated', cards:2, kept:1, rebuilding:true}, 'Rebuilt: 2 new card(s), 1 kept, more next pass'],
+        [{status:'updated', cards:0, kept:4, rebuilding:false}, 'Rebuilt: 0 new card(s), 4 kept'],
+        [{status:'waiting', retry_at:'retry'}, 'Rebuilding, next try at 3:00 pm'],
+        [{status:'waiting'}, 'Rebuilding'],
+        [{status:'no key'}, 'Needs an AI provider key in Settings'],
+        [{status:'nothing new'}, 'Rebuild: nothing new']
+    ]) {
+        reply = res;
+        const pending = button.onclick();
+        assert.equal(button.disabled, true); assert.equal(button.textContent, 'Rebuilding\u2026');
+        await pending;
+        assert.equal(sent.path, 'units/unit%2Fencoded/rebuild');
+        assert.equal(sent.opts.method, 'POST');
+        assert.deepEqual(JSON.parse(sent.opts.body), {member_id:memberId});
+        assert.equal(banner, expected);
+    }
+    fail = true; await button.onclick();
+    assert.equal(button.disabled, false); assert.equal(button.textContent, 'Rebuild cards');
+    assert.equal(alert, 'Could not rebuild right now.');
+    alive = false; fail = false; banner = null;
+    await button.onclick(); assert.equal(banner, null, 'closed frame ignores stale response');
+})().catch(e => { console.error(e); process.exitCode = 1; });
+''')
+
+
+SCENARIOS = [scenario_start_rebuild_and_daily_rules, scenario_rebuild_keeps_reviews_and_instruction,
+             scenario_rebuild_chunks_continue_and_clean_sections, scenario_rebuild_button_contract,
+             scenario_rebuild_late_section_rewrite, scenario_start_rebuild_filters,
+             scenario_subject_system_prompt, scenario_prompts_include_course_and_units,
              scenario_is_plan_question, scenario_sanitizers_drop_plan_items,
              scenario_test_rules_hash_rebuilds_old_test, scenario_hide_plan_cards_and_daily_once,
              scenario_section_removed_during_generation, scenario_chunks_and_corrected_answer, scenario_chunk_restart_and_refresh, scenario_daily_two_unit_failure,

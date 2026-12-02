@@ -299,6 +299,8 @@ def attempt_line(attempt, today=None):
 
 MAX_INPUT_CHARS = 30000
 TEST_RULES = 2
+CARD_RULES = 2
+_REBUILD_HASH = 'rebuild'
 _DAILY_LOCK = threading.Lock()
 _CHECKING_LOCK = threading.Lock()
 _CHECKING_MEMBERS = set()
@@ -660,8 +662,42 @@ def _unit_course_name(unit):
     return None
 
 
+def start_rebuild(unit_id) -> int:
+    """Queue current-rules regeneration without spending a model call."""
+    with storage.db_lock:
+        unit = study_store.get_unit(unit_id)
+        if unit is None:
+            return 0
+        materials = study_store.list_materials(unit_id)
+        # Repeated taps continue an active rebuild instead of restarting its chunks.
+        if any((m.get('meta') or {}).get('rebuild') for m in materials):
+            return 0
+        marked = 0
+        for material in materials:
+            if (material['hidden'] or not material['readable'] or not material['text']
+                    or material['digested_hash'] is None):
+                continue
+            meta = dict(material.get('meta') or {}, rebuild=True)
+            meta.pop('kept_cards', None)
+            study_store.update_material(material['id'], dict(
+                digested_hash=_REBUILD_HASH, chunk_hash=None, chunk_at=0, meta=meta))
+            marked += 1
+        section_ids = list(dict.fromkeys((unit.get('rebuild_sections') or [])
+                           + [s['id'] for s in study_store.list_sections(unit_id)]))
+        study_store.update_unit(unit_id, dict(card_rules=CARD_RULES, rebuild_sections=section_ids))
+        return marked
+
+
+def rebuild_unit(unit_id, *, now=None, settings=None):
+    start_rebuild(unit_id)
+    result = update_unit(unit_id, foreground=True, now=now, settings=settings)
+    result['rebuilding'] = any((m.get('meta') or {}).get('rebuild')
+                               for m in study_store.list_materials(unit_id))
+    return result
+
+
 def update_unit(unit_id, *, foreground=False, now=None, settings=None):
-    result = dict(status='nothing new', retry_at=None, sections=0, cards=0)
+    result = dict(status='nothing new', retry_at=None, sections=0, cards=0, kept=0)
     unit = study_store.get_unit(unit_id)
     pending = _pending(unit_id) if unit else []
     if not pending:
@@ -674,7 +710,7 @@ def update_unit(unit_id, *, foreground=False, now=None, settings=None):
     payload = dict(
         instruction='Add sections and 3 to 8 cards per material. Avoid repeating existing sections '
                     'and unchanged_card_fronts. For changed_material_cards, keep each front word for word '
-                    'if still accurate; drop it if the new text no longer supports it. '
+                    'only if it is accurate and tests the subject under these rules; otherwise drop it. '
                     'Return {sections: [{material_ids, heading, bullets}], cards: [{material_id, front, answer}]}.',
         unit=unit['name'], existing_sections=[s['heading'] for s in sections],
         unchanged_card_fronts=[c['front'] for c in cards if c['material_id'] not in changed],
@@ -695,6 +731,8 @@ def update_unit(unit_id, *, foreground=False, now=None, settings=None):
         return result
     clean = sanitize_unit_output(reply, [m['id'] for m in sent])
     old_fronts = {(c['material_id'], _front(c['front'])): c for c in cards}
+    old_ids = {c['id'] for c in cards}
+    kept_this_pass = set()
     kept = {m['id']: set((m.get('meta') or {}).get('kept_cards', []))
             if m.get('chunk_hash') == m['text_hash'] else set() for m in pending[:len(sent)]}
     for card in clean['cards']:
@@ -702,6 +740,8 @@ def update_unit(unit_id, *, foreground=False, now=None, settings=None):
         if key in old_fronts:
             old = old_fronts[key]
             kept[card['material_id']].add(old['id'])
+            if old['id'] in old_ids:
+                kept_this_pass.add(old['id'])
             if card['material_id'] in changed and old['answer'] != card['answer']:
                 study_store.update_card_answer(old['id'], card['answer'])
             continue
@@ -718,9 +758,14 @@ def update_unit(unit_id, *, foreground=False, now=None, settings=None):
         prior = next((s for s in study_store.list_sections(unit_id)
                       if s['id'] == section_ids[key]), None) if key in section_ids else None
         if prior is not None:
-            if any(_chunk_at(m) > 0 and m['id'] in key for m in pending[:len(sent)]):
+            current = study_store.get_unit(unit_id) or {}
+            awaiting_rewrite = section_ids[key] in (current.get('rebuild_sections') or [])
+            if not awaiting_rewrite and any(_chunk_at(m) > 0 and m['id'] in key for m in pending[:len(sent)]):
                 section = dict(section, bullets=list(dict.fromkeys(prior['bullets'] + section['bullets'])))
             study_store.update_section(section_ids[key], section)
+            if awaiting_rewrite:
+                study_store.update_unit(unit_id, {'rebuild_sections': [
+                    sid for sid in current['rebuild_sections'] if sid != section_ids[key]]})
         else:
             saved = study_store.add_section(unit_id, section['heading'], section['bullets'],
                                             section['material_ids'], today=now.date())
@@ -736,13 +781,21 @@ def update_unit(unit_id, *, foreground=False, now=None, settings=None):
                     if card['material_id'] == material['id'] and card['id'] not in kept[material['id']]:
                         study_store.set_card_hidden(card['id'], True)
             meta.pop('kept_cards', None)
+            meta.pop('rebuild', None)
         else:
             meta['kept_cards'] = sorted(kept[material['id']])
         fields = dict(chunk_hash=material['text_hash'], chunk_at=0 if complete else at, meta=meta)
         if complete:
             fields['digested_hash'] = material['text_hash']
         study_store.update_material(material['id'], fields)
+    current = study_store.get_unit(unit_id) or {}
+    if (current.get('rebuild_sections') and not any(
+            (m.get('meta') or {}).get('rebuild') for m in study_store.list_materials(unit_id))):
+        for section_id in current['rebuild_sections']:
+            study_store.delete_section(section_id)
+        study_store.update_unit(unit_id, {'rebuild_sections': []})
     study_store.update_unit(unit_id, {'status_line': ''})
+    result['kept'] = len(kept_this_pass)
     result['status'] = 'updated'
     return result
 
@@ -836,6 +889,9 @@ def run_daily(now=None, settings=None):
                 units = study_store.list_units(member['id'])
                 if not units:
                     continue
+                for unit in units:
+                    if unit.get('card_rules', 1) < CARD_RULES:
+                        start_rebuild(unit['id'])
                 for task in storage.get_kid_tasks(member['id'], include_done=False):
                     if (task.get('status') == 'done' or task.get('kind') != 'test'
                             or not task.get('due_date') or task['due_date'] < today):

@@ -110,7 +110,8 @@ def update_unit(unit_id, fields):
         fields = dict(fields, name=name)
     with storage.db_lock:
         return _update(storage.study_units_table, Query().id == unit_id, fields,
-                       {'name', 'position', 'auto_line', 'hand_line', 'last_read', 'status_line'})
+                       {'name', 'position', 'auto_line', 'hand_line', 'last_read', 'status_line',
+                        'card_rules', 'rebuild_sections'})
 
 
 def _delete_cards(condition):
@@ -161,6 +162,8 @@ def upsert_canvas_material(unit_id, member_id, canvas_item_id, *, type, title,
             # across daily refreshes of the same text.
             if not changed and meta is not None and 'kept_cards' in (row.get('meta') or {}):
                 fields['meta'] = dict(meta, kept_cards=row['meta']['kept_cards'])
+            if meta is not None and (row.get('meta') or {}).get('rebuild'):
+                fields['meta'] = dict(fields['meta'], rebuild=True)
             return _update(storage.study_materials_table, condition, fields, fields.keys()), changed
         fields.setdefault('meta', {})
         fields.update(id=uuid.uuid4().hex, added_on=_date(today), hidden=False, digested_hash=None,
@@ -284,6 +287,11 @@ def update_section(section_id, fields):
         fields = {key: list(value) if key in ('bullets', 'material_ids') else value
                   for key, value in fields.items() if key in {'heading', 'bullets', 'material_ids'}}
         return _update(storage.study_sections_table, Query().id == section_id, fields, fields.keys())
+
+
+def delete_section(section_id):
+    with storage.db_lock:
+        return bool(_remove(storage.study_sections_table, Query().id == section_id))
 
 
 def add_card(unit_id, material_id, front, answer, today=None):

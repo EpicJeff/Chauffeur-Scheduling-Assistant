@@ -567,7 +567,31 @@ def scenario_pending_bound_and_wrong():
     check(len(ss.list_pending('sibling')) == 1, 'other member remains pending')
 
 
+def scenario_rebuild_route():
+    from services import model_pools
+    u, m, card, test, other = seed()
+    ss.update_material(m['id'], {'digested_hash': m['text_hash']})
+    with mock.patch.object(auth, 'enforcing', return_value=False), \
+            mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member), \
+            mock.patch.object(model_pools, 'credentials', return_value=('test-model', 'test-key')), \
+            mock.patch.object(model_pools, 'call_pool_json', return_value={}) as pool:
+        client = TestClient(main.app)
+        before = snapshots()
+        r = client.post(f'/api/study/units/{other["id"]}/rebuild',
+                        json={'member_id': 'student'}, headers={'x-member-token': 'student'})
+        check(r.status_code == 404 and snapshots() == before and not pool.called,
+              'foreign rebuild refused before any write or model call')
+        r = client.post(f'/api/study/units/{u["id"]}/rebuild',
+                        json={'member_id': 'student'}, headers={'x-member-token': 'student'})
+        check(r.status_code == 200 and r.json()['status'] == 'updated'
+              and r.json()['rebuilding'] is False, 'rebuild route executes real foreground service')
+        check(pool.call_count == 1 and pool.call_args.kwargs['background'] is False,
+              'rebuild model call runs foreground')
+        check(storage.get_app_state('study_calls') is None, 'route does not increment daily calls')
+
+
 if __name__ == '__main__':
+    scenario_rebuild_route()
     scenario_pending_concurrency()
     scenario_pending_replaced_during_check()
     scenario_unfinished_questions_do_not_starve()

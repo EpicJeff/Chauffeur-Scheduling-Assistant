@@ -596,6 +596,7 @@ async function studyRenderUnit(memberId, frame, bannerText) {
             <div class="flex flex-wrap gap-2 pt-1">
                 <button type="button" data-study-add-worksheet class="${STUDY_BTN_SEC} flex-1">📷 Add worksheet</button>
                 <button type="button" data-study-update-now class="${STUDY_BTN_SEC} flex-1">Update now</button>
+                <button type="button" data-study-rebuild class="${STUDY_BTN_SEC} flex-1">Rebuild cards</button>
             </div>
         </div>`;
 
@@ -739,6 +740,37 @@ async function studyRenderUnit(memberId, frame, bannerText) {
                 updBtn.disabled = false;
                 updBtn.textContent = 'Update now';
                 showGlobalAlert(studyErrorMessage(e, 'Could not update right now.'));
+            }
+        };
+    }
+    const rebuildBtn = body.querySelector('[data-study-rebuild]');
+    if (rebuildBtn) {
+        rebuildBtn.onclick = async () => {
+            const actionTok = studyCaptureToken(frame);
+            rebuildBtn.disabled = true;
+            rebuildBtn.textContent = 'Rebuilding…';
+            try {
+                const res = await studyFetchJson(`units/${encodeURIComponent(unitId)}/rebuild`, {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({member_id: memberId})
+                });
+                if (!studyIsAlive(actionTok)) return;
+                let msg;
+                if (res.status === 'updated') {
+                    msg = `Rebuilt: ${res.cards} new card(s), ${res.kept} kept${res.rebuilding ? ', more next pass' : ''}`;
+                } else if (res.status === 'waiting') {
+                    msg = `Rebuilding${res.retry_at ? ', next try at ' + studyLocalTime(res.retry_at) : ''}`;
+                } else if (res.status === 'no key') {
+                    msg = 'Needs an AI provider key in Settings';
+                } else {
+                    msg = `Rebuild: ${res.status}`;
+                }
+                studyRenderUnit(memberId, frame, msg);
+            } catch (e) {
+                if (!studyIsAlive(actionTok)) return;
+                rebuildBtn.disabled = false;
+                rebuildBtn.textContent = 'Rebuild cards';
+                showGlobalAlert(studyErrorMessage(e, 'Could not rebuild right now.'));
             }
         };
     }

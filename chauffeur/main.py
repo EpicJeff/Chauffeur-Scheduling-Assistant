@@ -17062,6 +17062,14 @@ def study_update(unit_id: str, request: Request, body: dict):
     return _study_call(study_aids.update_unit, unit_id, foreground=True)
 
 
+@app.post('/api/study/units/{unit_id}/rebuild')
+def study_rebuild(unit_id: str, request: Request, body: dict):
+    from services import study_aids
+    member_id, _ = _study_body(request, body)
+    _study_owned('unit', unit_id, member_id)
+    return _study_call(study_aids.rebuild_unit, unit_id)
+
+
 @app.get('/api/study/cards/today')
 def study_cards_today(request: Request, member_id: str):
     from services import study_aids, study_store
