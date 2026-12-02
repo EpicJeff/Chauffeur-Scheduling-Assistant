@@ -3409,6 +3409,134 @@ def _resolve_task_child(member_name: str, acting_member: dict = None):
     return None, "Which one? " + ", ".join(c.get('name') or '?' for c in hits)
 
 
+def _study_members(member_name, acting_member):
+    from services import storage
+    actor = acting_member or {}
+    if actor.get('role') in ('helper', 'guest'):
+        return [], 'Helpers cannot access study aids.'
+    children = [m for m in storage.get_all_members() if m.get('role') == 'child' and not m.get('system')]
+    if actor.get('role') == 'child':
+        children = [m for m in children if m['id'] == actor.get('id')]
+    if not (member_name or '').strip():
+        return children, None
+    member, error = _study_match(children, member_name, 'name', 'child')
+    return ([member] if member else []), error
+
+
+def _study_match(rows, name, field, noun):
+    low = (name or '').strip().casefold()
+    exact = [r for r in rows if str(r.get(field) or '').casefold() == low] if low else []
+    hits = exact or [r for r in rows if low in str(r.get(field) or '').casefold()]
+    if len(hits) == 1:
+        return hits[0], None
+    if not hits:
+        return None, f'I could not find that {noun}.'
+    return None, f'Which {noun}? ' + ', '.join(str(r.get(field) or '?') for r in hits[:5])
+
+
+def _study_reply(message, error=False):
+    return {'status': 'error' if error else 'success', 'message': message}
+
+
+def _study_pick(member_name, acting_member, unit_name='', test_name=''):
+    from services import storage, study_store
+    children, error = _study_members(member_name, acting_member)
+    if error:
+        return None, error
+    if test_name:
+        rows = [t for child in children for t in storage.get_kid_tasks(child['id']) if t.get('kind') == 'test']
+        return _study_match(rows, test_name, 'title', 'test')
+    rows = [u for child in children for u in study_store.list_units(child['id'])]
+    return _study_match(rows, unit_name, 'name', 'unit')
+
+
+def get_study_units(member_name='', class_name='', acting_member=None):
+    from services import storage, study_store, study_aids
+    children, error = _study_members(member_name, acting_member)
+    if error:
+        return _study_reply(error, True)
+    lines = []
+    for child in children:
+        classes = storage.get_school_classes(child['id'])
+        class_key = None
+        if class_name:
+            named = [dict(c, display=storage.school_class_display(c)) for c in classes]
+            if not any(class_name.strip().casefold() in str(c['display'] or '').casefold() for c in named):
+                continue
+            found, error = _study_match(named, class_name, 'display', 'class')
+            if error:
+                return _study_reply(error, True)
+            class_key = found['key']
+        for unit in study_store.list_units(child['id'], class_key):
+            tests = study_aids.unit_tests(unit['id'])
+            line = study_aids._compute_line(unit, study_store.list_materials(unit['id']), study_aids._now())
+            counts = study_aids.progress(child['id'], unit['id'])
+            boundary = 'all material' if line['effective'] is None else f"position {line['effective']}"
+            exam = f"; next test: {tests[0]['title']} ({tests[0]['due_date']})" if tests else ''
+            lines.append(f"{child.get('name')}: {unit['name']}{exam}; taught through {boundary}; "
+                         f"{counts['known']} known, {counts['learning']} learning, "
+                         f"{counts['not_started']} not started ({counts['total']} total)")
+    return _study_reply('\n'.join(lines) or ('No study units for that class yet.' if class_name else 'No study units yet.'))
+
+
+def get_study_aids(member_name='', unit_name='', test_name='', acting_member=None):
+    from services import study_store, study_aids
+    row, error = _study_pick(member_name, acting_member, unit_name, test_name)
+    if error:
+        return _study_reply(error, True)
+    if test_name:
+        test = study_store.latest_test(row['id'])
+        return _study_reply('\n'.join(q['prompt'] for q in test['questions']) if test else 'No practice test is ready yet.')
+    materials = {m['id']: m for m in study_store.list_materials(row['id'])}
+    line = study_aids._compute_line(row, list(materials.values()), study_aids._now())
+    lines = [row['name']]
+    for section in study_store.list_sections(row['id']):
+        if all(mid in materials and study_aids.is_taught(materials[mid], line) for mid in section['material_ids']):
+            lines.append(section['heading'])
+            lines.extend(section['bullets'])
+    lines.extend(c['front'] for c in study_aids.todays_cards(row['member_id'], limit=1000) if c['unit_id'] == row['id'])
+    return _study_reply('\n'.join(lines))
+
+
+def make_practice_test(member_name='', test_name='', acting_member=None):
+    from services import study_aids
+    # With no title, ask which open test rather than treating a unit as a task.
+    from services import storage
+    children, error = _study_members(member_name, acting_member)
+    if error:
+        return _study_reply(error, True)
+    tasks = [t for c in children for t in storage.get_kid_tasks(c['id']) if t.get('kind') == 'test']
+    task, error = _study_match(tasks, test_name, 'title', 'test')
+    if error:
+        return _study_reply(error, True)
+    result = study_aids.build_practice_test(task['id'], foreground=True)
+    if result.get('id'):
+        message = f"Practice test ready for {task['title']}."
+    elif result.get('status') == 'no key':
+        message = 'A parent needs to add an AI provider key in Settings before making a practice test.'
+    elif result.get('status') == 'waiting':
+        message = 'The practice test is waiting for the AI allowance. Try again later.'
+    else:
+        message = 'There is no taught material for this test yet. Choose its units in School.'
+    return _study_reply(message)
+
+
+def set_taught_line(member_name='', unit_name='', up_to='', acting_member=None):
+    from services import study_store, study_aids
+    unit, error = _study_pick(member_name, acting_member, unit_name)
+    if error:
+        return _study_reply(error, True)
+    position = None
+    if (up_to or '').strip().casefold() != 'clear':
+        material, error = _study_match(study_store.list_materials(unit['id'], include_hidden=False), up_to, 'title', 'material')
+        if error:
+            return _study_reply(error, True)
+        position = material['position']
+    study_aids.set_hand_line(unit['id'], position)
+    return _study_reply(f"Cleared the taught line for {unit['name']}." if position is None
+                        else f"Set {unit['name']} as taught through {material['title']}.")
+
+
 def get_kid_tasks(member_name: str = "", acting_member: dict = None) -> Dict[str, Any]:
     """READ: a child's open school tasks (or every child's, for parents)."""
     import datetime as _dt
@@ -5903,6 +6031,26 @@ def get_available_tools() -> List[Dict]:
                 },
                 "required": ["member_name"]
             }
+        },
+        {
+            "name": "get_study_units",
+            "description": "Read study units with next test, taught line and progress. Children read their own; parents may name a child or read every child. Never includes answers.",
+            "parameters": {"type": "object", "properties": {"member_name": {"type": "string"}, "class_name": {"type": "string"}}, "required": []}
+        },
+        {
+            "name": "get_study_aids",
+            "description": "Read a unit's taught study sheet and due card fronts, or a named test's practice question prompts. Never includes answers.",
+            "parameters": {"type": "object", "properties": {"member_name": {"type": "string"}, "unit_name": {"type": "string"}, "test_name": {"type": "string"}}, "required": []}
+        },
+        {
+            "name": "make_practice_test",
+            "description": "Make a practice test now for a child's named school test. The same hand action is Make practice test in School.",
+            "parameters": {"type": "object", "properties": {"member_name": {"type": "string"}, "test_name": {"type": "string"}}, "required": []}
+        },
+        {
+            "name": "set_taught_line",
+            "description": "Set a unit's taught line through a material title, or clear the hand line with up_to=clear. Children may set their own. Hand path: We've covered up to here in School.",
+            "parameters": {"type": "object", "properties": {"member_name": {"type": "string"}, "unit_name": {"type": "string"}, "up_to": {"type": "string"}}, "required": ["up_to"]}
         },
         {
             "name": "get_kid_tasks",
@@ -9465,6 +9613,22 @@ def handle_negotiate_day(args: dict) -> dict:
                          event_title=args.get("event_title"),
                          acting_member=parents[0] if parents else None)
 
+def handle_get_study_units(args: dict, actor=None) -> dict:
+    return get_study_units(args.get('member_name') or '', args.get('class_name') or '', acting_member=actor)
+
+
+def handle_get_study_aids(args: dict, actor=None) -> dict:
+    return get_study_aids(args.get('member_name') or '', args.get('unit_name') or '', args.get('test_name') or '', acting_member=actor)
+
+
+def handle_make_practice_test(args: dict, actor=None) -> dict:
+    return make_practice_test(args.get('member_name') or '', args.get('test_name') or '', acting_member=actor)
+
+
+def handle_set_taught_line(args: dict, actor=None) -> dict:
+    return set_taught_line(args.get('member_name') or '', args.get('unit_name') or '', args.get('up_to') or '', acting_member=actor)
+
+
 def handle_get_kid_tasks(args: dict) -> dict:
     return get_kid_tasks(args.get("member_name") or "")
 
@@ -10335,6 +10499,10 @@ TOOL_HANDLERS = {
     "group_events_ride_together": handle_group_events_ride_together,
     "ungroup_event": handle_ungroup_event,
     "get_kid_tasks": handle_get_kid_tasks,
+    "get_study_units": handle_get_study_units,
+    "get_study_aids": handle_get_study_aids,
+    "make_practice_test": handle_make_practice_test,
+    "set_taught_line": handle_set_taught_line,
     "add_kid_task": handle_add_kid_task,
     "complete_kid_task": handle_complete_kid_task,
     "set_household_status": handle_set_household_status,

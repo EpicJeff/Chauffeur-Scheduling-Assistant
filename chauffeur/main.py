@@ -16632,6 +16632,14 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
         'launch': launch,
         'status_days': status_days,
     }
+    if member.get('role') == 'child':
+        try:
+            from services import study_aids
+            study_count = min(30, len(study_aids.todays_cards(member_id)))
+            if study_count:
+                payload['study_due'] = {'count': study_count}
+        except Exception as se:
+            logger.warning('Study due resolve failed: %s', se)
     # Family-network S9 (§8.3): the day welds rides, per-leg driver identity,
     # leave-by, homework and status days — the viewer's field facets shape
     # the answer. A viewer with full reach (every household role today) is
@@ -16653,6 +16661,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
         if _scope.reach(viewer, 'lists.kid_tasks') == _scope.NONE:
             payload['due_soon'] = []
             payload['still_open'] = []
+            payload.pop('study_due', None)
         if _scope.reach(viewer, 'presence.status') == _scope.NONE:
             payload['status_days'] = []
     return payload
@@ -16895,6 +16904,316 @@ def complete_kid_task_api(task_id: str, req: KidTaskCompleteRequest):
         if actor and actor.get('role') == 'child' and actor['id'] != task['member_id']:
             raise HTTPException(status_code=403, detail="You can only check off your own tasks")
     return storage.complete_kid_task(task_id, req.done)
+
+# Study reads deliberately compute the line without persisting auto_line:
+# study_aids.taught_line is a refresh operation, whereas HTTP GETs are read-only.
+def _study_line(unit):
+    from services import study_aids, study_store
+    return study_aids._compute_line(unit, study_store.list_materials(unit['id']), study_aids._now())
+
+
+def _study_identity(request, member_id):
+    from services import auth
+    claimed = getattr(request.state, 'study_actor_id', None) or request.query_params.get('actor_id')
+    acting = auth.acting_member(request.headers, request.query_params, claimed)
+    if auth.impersonation_refused(acting):
+        raise HTTPException(status_code=403, detail='You can only act as the person signed in.')
+    member = storage.get_member(member_id or '')
+    if not member or member.get('role') != 'child':
+        raise HTTPException(status_code=400, detail='Study aids belong to a child.')
+    actor = acting.get('member') or {}
+    if actor.get('role') in ('helper', 'guest'):
+        raise HTTPException(status_code=403, detail='Helpers cannot access study aids.')
+    if actor.get('role') == 'child' and actor.get('id') != member_id:
+        raise HTTPException(status_code=403, detail='You can only access your own study aids.')
+    return acting.get('id')
+
+
+def _study_body(request, body):
+    member_id = body.get('member_id') or request.query_params.get('member_id')
+    request.state.study_actor_id = body.get('actor_id')
+    return member_id, _study_identity(request, member_id)
+
+
+def _study_owned(kind, object_id, member_id):
+    from services import study_store
+    getters = {'unit': study_store.get_unit, 'material': study_store.get_material,
+               'card': study_store.get_card, 'test': study_store.get_test, 'task': storage.get_kid_task}
+    row = getters[kind](object_id)
+    if row:
+        if kind == 'card':
+            _study_owned('unit', row['unit_id'], member_id)
+            if row.get('material_id'):
+                _study_owned('material', row['material_id'], member_id)
+        elif kind == 'test':
+            _study_owned('task', row['task_id'], member_id)
+        elif row.get('member_id') != member_id:
+            row = None
+    if not row:
+        raise HTTPException(status_code=404, detail='Study item not found.')
+    return row
+
+
+def _study_call(function, *args, **kwargs):
+    try:
+        return function(*args, **kwargs)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _study_question(row, prompt_key):
+    answer = row.get('answer') or {}
+    out = {'id': row['id'], prompt_key: row[prompt_key], 'answer_kind': answer.get('kind')}
+    if answer.get('kind') == 'choice':
+        out['choices'] = list(answer.get('choices') or [])
+    return out
+
+
+def _study_test_summary(task):
+    return {'task_id': task['id'], 'title': task.get('title'), 'due_date': task.get('due_date')}
+
+
+@app.get('/api/study/units')
+def study_units(request: Request, member_id: str, class_key: Optional[str] = None):
+    from collections import Counter
+    from services import study_store, study_aids
+    _study_identity(request, member_id)
+    classes = {c['key']: storage.school_class_display(c) for c in storage.get_school_classes(member_id)}
+    due = Counter(c['unit_id'] for c in study_aids.todays_cards(member_id, limit=1000))
+    out = []
+    for unit in study_store.list_units(member_id, class_key):
+        tests = study_aids.unit_tests(unit['id'])
+        out.append({'id': unit['id'], 'name': unit['name'], 'class_key': unit['class_key'],
+                    'class_display': classes.get(unit['class_key']) or unit['class_key'],
+                    'test': _study_test_summary(tests[0]) if tests else None,
+                    'progress': study_aids.progress(member_id, unit['id']),
+                    'status_line': unit['status_line'], 'due_cards': due[unit['id']]})
+    return out
+
+
+@app.get('/api/study/units/{unit_id}')
+def study_unit(unit_id: str, request: Request, member_id: str):
+    from services import study_store, study_aids
+    _study_identity(request, member_id)
+    unit = _study_owned('unit', unit_id, member_id)
+    line = _study_line(unit)
+    materials = study_store.list_materials(unit_id)
+    by_id = {m['id']: m for m in materials}
+    def coming_up(ids):
+        return any(mid not in by_id or not study_aids.is_taught(by_id[mid], line) for mid in ids if mid)
+    sections = [dict(s, coming_up=coming_up(s['material_ids'])) for s in study_store.list_sections(unit_id)]
+    cards = [dict(_study_question(c, 'front'), hidden=bool(c.get('hidden')),
+                  coming_up=coming_up([c.get('material_id')])) for c in study_store.list_cards(unit_id)]
+    tests = []
+    for task in study_aids.unit_tests(unit_id):
+        row = _study_test_summary(task)
+        test = study_store.latest_test(task['id'])
+        if test:
+            row['test_id'] = test['id']
+            attempt = study_store.last_attempt(member_id, test['id'])
+            if attempt:
+                row['last_attempt'] = study_aids.attempt_line(attempt)
+        tests.append(row)
+    return {'unit': unit, 'sections': sections, 'cards': cards,
+            'materials': [{**{k: m[k] for k in ('id', 'title', 'source', 'type', 'readable')},
+                           'coming_up': not study_aids.is_taught(m, line)} for m in materials],
+            'line': line, 'progress': study_aids.progress(member_id, unit_id), 'tests': tests}
+
+
+@app.post('/api/study/units')
+def study_create_unit(request: Request, body: dict):
+    from services import study_store
+    member_id, _ = _study_body(request, body)
+    name = body.get('name')
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
+        raise HTTPException(status_code=400, detail='A unit name must be 1 to 80 characters.')
+    key = body.get('class_key')
+    if not isinstance(key, str) or not key.strip():
+        raise HTTPException(status_code=400, detail='Choose a class for this unit.')
+    return _study_call(study_store.create_unit, member_id, key, name.strip())
+
+
+@app.post('/api/study/units/{unit_id}/line')
+def study_set_line(unit_id: str, request: Request, body: dict):
+    from services import study_aids
+    member_id, _ = _study_body(request, body)
+    _study_owned('unit', unit_id, member_id)
+    return _study_call(study_aids.set_hand_line, unit_id, body.get('position'))
+
+
+@app.post('/api/study/units/{unit_id}/update')
+def study_update(unit_id: str, request: Request, body: dict):
+    from services import study_aids
+    member_id, _ = _study_body(request, body)
+    _study_owned('unit', unit_id, member_id)
+    return _study_call(study_aids.update_unit, unit_id, foreground=True)
+
+
+@app.get('/api/study/cards/today')
+def study_cards_today(request: Request, member_id: str):
+    from services import study_aids
+    _study_identity(request, member_id)
+    return [dict(_study_question(c, 'front'), unit_id=c['unit_id'])
+            for c in study_aids.todays_cards(member_id)]
+
+
+def _study_given(body):
+    given = body.get('given', '')
+    if not isinstance(given, (str, int, float)) or len(str(given)) > 500:
+        raise HTTPException(status_code=400, detail='An answer must be at most 500 characters.')
+    return given
+
+
+@app.post('/api/study/cards/{card_id}/answer')
+def study_answer_card(card_id: str, request: Request, body: dict):
+    from services import study_aids, study_check
+    member_id, _ = _study_body(request, body)
+    card = _study_owned('card', card_id, member_id)
+    result = study_check.check(card['front'], card['answer'], _study_given(body))
+    _study_call(study_aids.record_card, member_id, card_id, result)
+    return result
+
+
+@app.post('/api/study/cards/{card_id}/hide')
+def study_hide_card(card_id: str, request: Request, body: dict):
+    from services import study_store
+    member_id, _ = _study_body(request, body)
+    _study_owned('card', card_id, member_id)
+    if type(body.get('hidden')) is not bool:
+        raise HTTPException(status_code=400, detail='Choose whether to hide this card.')
+    card = study_store.set_card_hidden(card_id, body['hidden'])
+    return {'hidden': card['hidden']}
+
+
+@app.get('/api/study/tests/{task_id}')
+def study_get_test(task_id: str, request: Request, member_id: str):
+    from services import study_store, study_aids
+    _study_identity(request, member_id)
+    _study_owned('task', task_id, member_id)
+    test = study_store.latest_test(task_id)
+    if not test:
+        units = [u for u in study_store.list_units(member_id)
+                 if any(t['id'] == task_id for t in study_aids.unit_tests(u['id']))]
+        return {'status': 'waiting' if any(
+            (u.get('status_line') or '').lower().startswith(('updating', 'waiting'))
+            for u in units) else 'none'}
+    attempt = study_store.last_attempt(member_id, test['id'])
+    return {'test_id': test['id'], 'questions': [_study_question(q, 'prompt') for q in test['questions']],
+            'built_on': test['built_on'], 'last_attempt': study_aids.attempt_line(attempt) if attempt else None}
+
+
+@app.post('/api/study/tests/{task_id}/build')
+def study_build_test(task_id: str, request: Request, body: dict):
+    from services import study_aids
+    member_id, _ = _study_body(request, body)
+    _study_owned('task', task_id, member_id)
+    result = _study_call(study_aids.build_practice_test, task_id, foreground=True)
+    # Ready service results contain the stored answer key; keep the service's
+    # result fields while projecting its questions just like the read route.
+    if 'questions' in result:
+        result = dict(result, questions=[_study_question(q, 'prompt') for q in result['questions']])
+    return result
+
+
+@app.post('/api/study/tests/{test_id}/answer')
+def study_answer_question(test_id: str, request: Request, body: dict):
+    from services import study_check
+    member_id, _ = _study_body(request, body)
+    test = _study_owned('test', test_id, member_id)
+    question = next((q for q in test['questions'] if q['id'] == body.get('question_id')), None)
+    if not question:
+        raise HTTPException(status_code=404, detail='Question not found.')
+    return study_check.check(question['prompt'], question['answer'], _study_given(body))
+
+
+@app.post('/api/study/tests/{test_id}/finish')
+def study_finish_test(test_id: str, request: Request, body: dict):
+    from services import study_aids
+    member_id, _ = _study_body(request, body)
+    _study_owned('test', test_id, member_id)
+    results = body.get('results')
+    if not isinstance(results, list):
+        raise HTTPException(status_code=400, detail='An attempt needs checked results.')
+    attempt = _study_call(study_aids.record_attempt, member_id, test_id, results)
+    return dict(attempt, attempt_line=study_aids.attempt_line(attempt))
+
+
+@app.post('/api/study/tests/{task_id}/units')
+def study_pick_test_units(task_id: str, request: Request, body: dict):
+    from services import study_aids
+    member_id, _ = _study_body(request, body)
+    _study_owned('task', task_id, member_id)
+    ids = body.get('unit_ids')
+    if not isinstance(ids, list) or any(not isinstance(uid, str) for uid in ids):
+        raise HTTPException(status_code=400, detail='Choose units for this test.')
+    for unit_id in ids:
+        _study_owned('unit', unit_id, member_id)
+    return _study_call(study_aids.set_test_units, task_id, ids, by_hand=True)
+
+
+@app.get('/api/study/worksheet/default-unit')
+def study_default_unit(request: Request, member_id: str, class_key: str = ''):
+    from services import study_scan
+    _study_identity(request, member_id)
+    unit = study_scan.default_unit(member_id, class_key)
+    return {'unit_id': unit['id'] if unit else None}
+
+
+@app.post('/api/study/worksheet/read')
+async def study_read_worksheet(request: Request):
+    import base64
+    from services import study_scan
+    async with request.form() as form:
+        member_id, _ = _study_body(request, form)
+        photos = form.getlist('photos')
+        if not 1 <= len(photos) <= 6 or any(not hasattr(p, 'read') for p in photos):
+            raise HTTPException(status_code=400, detail='Choose 1 to 6 worksheet photos.')
+        images = []
+        for photo in photos:
+            data = await photo.read(10 * 1024 * 1024 + 1)
+            if len(data) > 10 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail='Each photo must be no larger than 10 MB.')
+            images.append({'mime': (photo.content_type or '').lower(), 'b64': base64.b64encode(data).decode('ascii')})
+    return study_scan.read_worksheet(member_id, images)
+
+
+@app.post('/api/study/worksheet/save')
+def study_save_worksheet(request: Request, body: dict):
+    from services import study_scan
+    member_id, actor_id = _study_body(request, body)
+    unit_id = body.get('unit_id')
+    _study_owned('unit', unit_id, member_id)
+    return _study_call(study_scan.save_worksheet, member_id, unit_id, body.get('title'), body.get('text'), actor_id)
+
+
+def _study_scan_material(material_id, member_id):
+    material = _study_owned('material', material_id, member_id)
+    if material.get('source') != 'scan':
+        raise HTTPException(status_code=400, detail='Only scanned worksheets can be changed.')
+    return material
+
+
+@app.patch('/api/study/materials/{material_id}')
+def study_edit_material(material_id: str, request: Request, body: dict):
+    from services import study_scan
+    member_id, _ = _study_body(request, body)
+    material = _study_scan_material(material_id, member_id)
+    if 'unit_id' in body:
+        _study_owned('unit', body['unit_id'], member_id)
+    if 'title' in body:
+        material = _study_call(study_scan.rename_worksheet, material_id, member_id, body['title'])
+    if 'unit_id' in body:
+        material = _study_call(study_scan.move_worksheet, material_id, body['unit_id'], member_id)
+    return material
+
+
+@app.delete('/api/study/materials/{material_id}')
+def study_delete_material(material_id: str, request: Request, member_id: str):
+    from services import study_scan
+    _study_identity(request, member_id)
+    _study_scan_material(material_id, member_id)
+    return {'deleted': _study_call(study_scan.delete_worksheet, material_id, member_id)}
+
 
 def _planner_identity(owner_id: str, actor_id: Optional[str]):
     owner = storage.get_member(owner_id or '')
@@ -18859,6 +19178,32 @@ def _send_school_end_push(member, now=None):
 
 # --- Kid evening digest (kid-support arc K1) ---
 
+def _kid_study_news(member_id):
+    """One change from today's batch, matching the digest's daily delivery.
+
+    The sender claims kid_digest_last_sent before building, so that date is
+    not a cutoff for today's changes. The source tables store calendar dates.
+    """
+    import datetime as _dt
+    from services import study_aids, study_store
+    today = _dt.date.today().isoformat()
+    units = study_store.list_units(member_id)
+    tasks = storage.get_kid_tasks(member_id, include_done=False)
+    for task in tasks:
+        if task.get('kind') != 'test' or task.get('status') == 'done':
+            continue
+        test = study_store.latest_test(task['id'])
+        if test and test['built_on'] == today:
+            return f"\U0001f4dd Practice test ready for {task['title']}"
+    best = (0, '')
+    for unit in units:
+        count = sum(card.get('added_on') == today and card.get('material_id') is not None
+                    for card in study_aids.unit_deck(member_id, unit['id']))
+        if count > best[0]:
+            best = (count, unit['name'])
+    return f'\U0001f4da {best[0]} new flashcards in {best[1]}' if best[0] else None
+
+
 def _build_kid_digests(target_date=None, routine_bus=True):
     """Per-child digest content for one day (default TOMORROW), built on
     member_day's ride resolution so the digest always matches what the kid's
@@ -19041,6 +19386,12 @@ def _build_kid_digests(target_date=None, routine_bus=True):
             lines[:0] = status_lines  # status leads, before even the launch line
 
         routine_items = storage.routines_for_day(m['id'], date_str)
+        try:
+            study_line = _kid_study_news(m['id'])
+            if study_line:
+                lines.append(study_line)
+        except Exception as se:
+            logger.warning('Kid study digest resolve failed: %s', se)
         if not lines and not routine_items and not task_lines:
             continue
         streak = storage.compute_streak(m['id'])

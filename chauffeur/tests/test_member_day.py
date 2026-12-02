@@ -174,7 +174,27 @@ def scenario_past_day_the_rolling_cache_forgot():
         main.get_schedule = orig
 
 
+def scenario_study_due_and_facets():
+    from unittest import mock
+    from services import study_aids, scope
+    from starlette.requests import Request
+    import main
+    child = _seed()
+    with mock.patch.object(study_aids, 'todays_cards', return_value=[{}] * 40):
+        check(main.member_day(child['id'], '2026-07-31')['study_due'] == {'count': 30}, 'due capped')
+        parent = next(m for m in storage.get_all_members() if m.get('role') != 'child')
+        check('study_due' not in main.member_day(parent['id'], '2026-07-31'), 'adults have no row')
+        request = Request({'type': 'http', 'headers': [(b'x-member-token', b'parent-token')], 'query_string': b''})
+        with mock.patch.object(scope, 'reach', return_value=scope.NONE), mock.patch.object(storage, 'get_member_by_token', return_value=parent):
+            check('study_due' not in main.member_day(child['id'], '2026-07-31', request), 'homework facet')
+    with mock.patch.object(study_aids, 'todays_cards', return_value=[]):
+        check('study_due' not in main.member_day(child['id'], '2026-07-31'), 'nothing due omitted')
+    with mock.patch.object(study_aids, 'todays_cards', side_effect=RuntimeError('offline')):
+        check('study_due' not in main.member_day(child['id'], '2026-07-31'), 'failure degrades')
+
+
 SCENARIOS = [
+    scenario_study_due_and_facets,
     scenario_day_assembly,
     scenario_member_without_passenger_link,
     scenario_unknown_member_404,

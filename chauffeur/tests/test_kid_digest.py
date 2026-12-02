@@ -329,7 +329,52 @@ def scenario_a_slice_with_no_span_claims_nothing_about_which_day_it_is():
 
 
 
+def scenario_study_news_priority_and_absence():
+    from services import study_store as ss, study_aids as sa
+    import main
+    _reset()
+    today = datetime.date.today()
+    u = ss.create_unit('kid1', 'science', 'Cells')
+    m = ss.add_scan_material(u['id'], 'kid1', 'Sheet', 'Lesson')
+    ss.add_card(u['id'], m['id'], 'Cell?', {'kind': 'term', 'correct': 'cell'})
+    with mock.patch.object(family_digest, 'weather_line', return_value=''):
+        digest = main._build_kid_digests()
+        check('kid1' in digest['kids'], 'a single study line follows the existing single-line inclusion rule')
+        check('1 new flashcards in Cells' in '\n'.join(digest['kids']['kid1']['lines']), 'new cards line')
+        more = ss.create_unit('kid1', 'math', 'Fractions')
+        taught = ss.add_scan_material(more['id'], 'kid1', 'Fraction worksheet', 'Lesson')
+        for i in range(2):
+            ss.add_card(more['id'], taught['id'], f'Fraction {i}?', {'kind': 'term', 'correct': 'half'})
+        # Neither unbound cards nor coming-up cards inflate the news count.
+        ss.add_card(u['id'], None, 'Unbound?', {'kind': 'term', 'correct': 'cell'})
+        coming = ss.upsert_canvas_material(u['id'], 'kid1', 'late', type='Page', title='Coming up',
+            position=10, text='Later', canvas_updated=None, readable=True)[0]
+        for i in range(3):
+            ss.add_card(u['id'], coming['id'], f'Future {i}?', {'kind': 'term', 'correct': 'cell'})
+        lines = main._build_kid_digests()['kids']['kid1']['lines']
+        check(any('2 new flashcards in Fractions' in line for line in lines), 'most new taught cards wins')
+        storage.add_kid_task(dict(id='exam-study', member_id='kid1', title='Cell test', kind='test',
+            status='open', due_date=TOMORROW.isoformat()))
+        sa.set_test_units('exam-study', [u['id']])
+        ss.save_test('exam-study', [u['id']], [], 'hash')
+        lines = main._build_kid_digests()['kids']['kid1']['lines']
+        check(any('Practice test ready for Cell test' in line for line in lines), 'test wins')
+        check(not any('new flashcards' in line for line in lines), 'one study line')
+        # The sender claims today's delivery before building; today must still be included.
+        with mock.patch.object(storage, 'get_app_state', return_value=today.isoformat()):
+            check(any('Practice test ready' in line for line in main._build_kid_digests()['kids']['kid1']['lines']), 'sender claim does not hide news')
+        with storage.db_lock:
+            storage.study_tests_table.update({'built_on': (today - datetime.timedelta(days=1)).isoformat()})
+            storage.study_cards_table.update({'added_on': (today - datetime.timedelta(days=1)).isoformat()})
+        lines = main._build_kid_digests()['kids']['kid1']['lines']
+        check(not any('Practice test ready' in line or 'new flashcards' in line for line in lines), 'old news absent')
+    for table in (storage.study_units_table, storage.study_materials_table, storage.study_cards_table,
+                  storage.study_tests_table, storage.study_test_units_table, storage.kid_tasks_table):
+        table.truncate()
+
+
 SCENARIOS = [
+    scenario_study_news_priority_and_absence,
     scenario_the_trip_span_survives_the_whole_way_to_the_kids_line,
     scenario_a_slice_with_no_span_claims_nothing_about_which_day_it_is,
     scenario_a_trip_already_under_way_does_not_keep_beginning,
