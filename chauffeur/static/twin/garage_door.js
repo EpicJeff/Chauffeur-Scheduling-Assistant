@@ -69,6 +69,30 @@ export function garagePose(group, open) {
   group.updateMatrixWorld(true);
 }
 
+// Contract for the garage link and motion build (docs/design/garage-door-ha-link.md).
+// What drives a door: the entity picked on the opening wins, else a device placed
+// on it (a garage cover, or a binary_sensor). `plan` is the house plan.
+// Returns { entity: string|null, source: 'picked'|'placed'|null, device: string|null }.
+export function garageLink(layout, plan, building, opening) {
+  throw new Error('garageLink is not built yet');
+}
+
+// Where a door is heading for one entity state. Cover: open/opening = open,
+// opening/closing = moving. binary_sensor: on = open, never moving. Anything
+// else (missing, unavailable, unknown) = closed, not moving.
+// Returns { open: boolean, moving: boolean }.
+export function garageTarget(entity, state) {
+  throw new Error('garageTarget is not built yet');
+}
+
+// One door's motion along its track. travel 0 = closed (bind pose), 1 = open.
+// set(open, { animate }) aims the door; animate false jumps there. step(seconds)
+// advances it and returns true while it still moves. TRAVEL_S is a full run.
+export const GARAGE_TRAVEL_S = 12;
+export function garageDriver(group) {
+  throw new Error('garageDriver is not built yet');
+}
+
 export function garageEntity(layout, building, opening) {
   return (layout.devices || layout.markers || []).find(device => device.kind === 'garage'
     && device.entity_id?.startsWith('cover.') && device.building === building
