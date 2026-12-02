@@ -325,6 +325,9 @@ def check_kid_flow(served, output):
                              ('Unreadable file', "Can't read this file")]:
             row_text = mats.locator('[data-study-material-id]', has_text=title).inner_text()
             assert label in row_text, row_text
+            if title == 'Unavailable reading':
+                assert "Can't read this \u00b7" not in row_text, row_text
+                assert "Can't read this file" not in row_text, row_text
             if title != 'Unreadable file':
                 assert 'docs.google.com' in row_text, row_text
         if output:

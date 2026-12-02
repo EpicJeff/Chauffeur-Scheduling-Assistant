@@ -214,7 +214,10 @@ def read_link(base, token, course_id, url) -> tuple[str, int | None, str | None]
         if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username is not None:
             return '', None, 'blocked'
         host = parsed.hostname.lower().rstrip('.')
-        if parsed.netloc == urlsplit(base).netloc:
+        origin = urlsplit(base)
+        if (host == (origin.hostname or '').lower().rstrip('.')
+                and (parsed.port or (443 if parsed.scheme == 'https' else 80)) ==
+                    (origin.port or (443 if origin.scheme == 'https' else 80))):
             if re.search(r'/(external_tools|lti)(/|$)', parsed.path, re.I):
                 return '', None, 'tool'
             file = re.fullmatch(r'(?:/courses/\d+)?/files/(\d+)(?:/.*)?', parsed.path)
@@ -234,7 +237,7 @@ def read_link(base, token, course_id, url) -> tuple[str, int | None, str | None]
         export = False
         name = unquote(parsed.path.rsplit('/', 1)[-1])
         if host == 'docs.google.com':
-            doc = re.match(r'^/(document|presentation|spreadsheets)/d/([\w-]+)(?:/|$)', parsed.path)
+            doc = re.match(r'^/(document|presentation|spreadsheets)(?:/u/\d+)?/d/([\w-]+)(?:/|$)', parsed.path)
             if doc:
                 suffix, name = {'document': ('/export?format=txt', 'document.txt'),
                                 'presentation': ('/export/txt', 'slides.txt'),
@@ -242,7 +245,7 @@ def read_link(base, token, course_id, url) -> tuple[str, int | None, str | None]
                 url = f'https://docs.google.com/{doc[1]}/d/{doc[2]}{suffix}'
                 export = True
         elif host == 'drive.google.com':
-            file = re.match(r'^/file/d/([\w-]+)(?:/|$)', parsed.path)
+            file = re.match(r'^/file(?:/u/\d+)?/d/([\w-]+)(?:/|$)', parsed.path)
             file_id = file[1] if file else None
             if not file_id and parsed.path == '/open':
                 file_id = (parse_qs(parsed.query).get('id') or [None])[0]
@@ -433,6 +436,10 @@ def _save_link(base, token, course_id, unit, member, item_id, url, label,
         except Exception:
             text, size, reason = '', None, 'failed'
         read_at = now.isoformat()
+        if old is not None and old.get('readable') and reason == 'failed':
+            # Keep useful text and its old freshness deadline after a transient failure.
+            text, size, reason = old['text'], old_meta.get('size'), old_meta.get('unread_reason')
+            read_at = old_meta.get('read_at')
     else:
         text, size, reason = old['text'], old_meta.get('size'), old_meta.get('unread_reason')
         read_at = old_meta.get('read_at')
@@ -506,7 +513,8 @@ def read_course(feed, course_id, now=None) -> dict:
                 children = {}
                 for row in existing.values():
                     meta = row.get('meta') or {}
-                    if row.get('type') == 'Link' and not meta.get('gone') and meta.get('parent'):
+                    if (row.get('type') == 'Link' and not meta.get('gone') and meta.get('parent')
+                            and isinstance(meta.get('url'), str)):
                         children.setdefault(str(meta['parent']), []).append(row)
                 unlocks = set()
                 for item in items:
@@ -549,6 +557,8 @@ def read_course(feed, course_id, now=None) -> dict:
                         updated = f"{item.get('updated_at') or ''}|{details.get('updated_at') or ''}"
                         reread = (old is None or old_meta.get('updated_at') != updated
                                   or (listing_size is not None and old_meta.get('listing_size') != listing_size)
+                                  or (item.get('type') == 'ExternalUrl'
+                                      and old_meta.get('external_url') != item.get('external_url'))
                                   or (item.get('type') in ('Page', 'Assignment', 'Discussion', 'Quiz', 'ExternalUrl')
                                       and not old_meta.get('links_read')) or old_meta.get('gone'))
                         if reread:
@@ -558,7 +568,7 @@ def read_course(feed, course_id, now=None) -> dict:
                         else:
                             text, title, readable = old['text'], old['title'], old['readable']
                             size = old_meta.get('size')
-                            links = [(row['meta']['url'], row['title']) for row in old_links]
+                            links = [(row['meta'].get('url'), row['title']) for row in old_links]
                         completed = (item.get('completion_requirement') or {}).get('completed')
                         meta = {'content_id': item.get('content_id'),
                                 'unlock_at': _unlock_at(details, module),
@@ -567,6 +577,8 @@ def read_course(feed, course_id, now=None) -> dict:
                                 'size': size, 'updated_at': updated,
                                 'listing_size': listing_size if listing_size is not None else old_meta.get('listing_size'),
                                 'module_position': position, 'drip': drip, 'gone': False, 'links_read': True}
+                        if item.get('type') == 'ExternalUrl':
+                            meta['external_url'] = item.get('external_url')
                         item_position = _position(item.get('position'), item_index)
                         _, changed = study_store.upsert_canvas_material(
                             unit['id'], member, item_id, type=item['type'], title=title,

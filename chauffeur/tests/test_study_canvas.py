@@ -703,9 +703,12 @@ def scenario_public_fetch_guards():
 def scenario_read_link_mappings():
     mappings = [
         ('https://docs.google.com/document/d/doc/edit', 'https://docs.google.com/document/d/doc/export?format=txt'),
+        ('https://docs.google.com/document/u/0/d/doc/edit', 'https://docs.google.com/document/d/doc/export?format=txt'),
         ('https://docs.google.com/presentation/d/slides/edit', 'https://docs.google.com/presentation/d/slides/export/txt'),
+        ('https://docs.google.com/presentation/u/1/d/slides/edit', 'https://docs.google.com/presentation/d/slides/export/txt'),
         ('https://docs.google.com/spreadsheets/d/sheet/edit', 'https://docs.google.com/spreadsheets/d/sheet/export?format=csv'),
         ('https://drive.google.com/file/d/file/view', 'https://drive.google.com/uc?export=download&id=file'),
+        ('https://drive.google.com/file/u/0/d/file/view', 'https://drive.google.com/uc?export=download&id=file'),
         ('https://drive.google.com/open?id=file', 'https://drive.google.com/uc?export=download&id=file')]
     for url, target in mappings:
         with mock.patch.object(sc, '_resolve_addresses', side_effect=_public_addresses), \
@@ -738,6 +741,29 @@ def scenario_read_link_mappings():
                   get.call_args.kwargs['headers']['Authorization'] == 'Bearer token', 'Canvas API token')
     with mock.patch.object(sc.requests, 'get', side_effect=requests.Timeout):
         check(sc.read_link(BASE, 'token', 42, BASE + '/files/5') == ('', None, 'failed'), 'remote failure contained')
+
+
+def scenario_link_feed_host_normalization():
+    base = 'https://School.Instructure.com'
+    for origin, link_host in [(base, 'school.instructure.com'),
+                              (base, 'school.instructure.com:443'),
+                              (base + ':443', 'school.instructure.com')]:
+        with mock.patch.object(sc.requests, 'get', return_value=_response({
+                'size': 5, 'content-type': 'text/plain', 'display_name': 'notes.txt',
+                'url': 'https://reader.example/signed'})) as get, \
+             mock.patch.object(sc, '_fetch_public', return_value=(
+                 b'Facts', 'text/plain', 'https://reader.example/signed')) as public:
+            check(sc.read_link(origin, 'token', 42, f'https://{link_host}/courses/42/files/105/download') ==
+                  ('Facts', 5, None), 'mixed-case feed host and effective port use Canvas API')
+            check(get.call_args.args[0] == origin + '/api/v1/files/105' and
+                  get.call_args.kwargs['headers']['Authorization'] == 'Bearer token',
+                  'API keeps original base and token')
+            check(sc.read_link(origin, 'token', 42, f'https://{link_host}/courses/42/external_tools/1') ==
+                  ('', None, 'tool'), 'mixed-case feed host recognizes Canvas tools')
+            check(get.call_count == 1 and public.call_count == 1, 'tool link never fetched')
+    with mock.patch.object(sc, '_fetch_public', return_value='blocked') as public:
+        sc.read_link(base, 'token', 42, 'https://school.instructure.com:444/files/105')
+        check(public.called, 'different effective port is not the Canvas origin')
 
 
 def scenario_link_rows_and_lifecycle():
@@ -802,6 +828,112 @@ def scenario_link_rows_and_lifecycle():
         sc.read_course(FEED, 42, now=NOW + dt.timedelta(days=8))
         check(read.call_count == 1, 'parent reread refreshes its remaining links')
     check(next(r for r in _materials().values() if r['title'] == 'Handout')['meta']['gone'], 'removed link marked gone')
+
+
+def scenario_link_transient_failure_preserves_text():
+    for failure in ('503', 'timeout', 'raised'):
+        _reset()
+        item = _item(1, 'ExternalUrl', external_url='https://reader.example/notes.txt')
+        modules = [dict(id=10, name='Links', position=2, items=[item])]
+        with mock.patch.object(sc.requests, 'get', return_value=_response(modules)), \
+             mock.patch.object(sc, 'read_link', return_value=('Good facts', 10, None)):
+            sc.read_course(FEED, 42, now=NOW)
+        child = next(r for r in _materials().values() if r['type'] == 'Link')
+        ss.update_material(child['id'], {'chunk_hash': 'cached-chunks', 'chunk_at': 123,
+                           'meta': dict(child['meta'], kept_cards=2)})
+        child = _materials()[child['canvas_item_id']]
+        item.update(position=9, completion_requirement={'completed': True}, content_details={
+            'unlock_at': '2026-12-08T00:00:00Z', 'due_at': '2026-12-09T00:00:00Z'})
+        modules[0]['position'] = 4
+        modules[0]['items'].append(_item(2, 'SubHeader', content_details={
+            'unlock_at': '2026-12-09T00:00:00Z'}))
+        # Seed the extra parent so the failed recheck itself has no text changes.
+        unit = ss.find_canvas_unit(FEED['member_id'], 42, 10)
+        ss.upsert_canvas_material(unit['id'], FEED['member_id'], '2', type='SubHeader',
+                                  title='SubHeader title', position=2, text='', canvas_updated=None, readable=False)
+        def server(url, **kw):
+            if url.endswith('/modules'):
+                return _response(modules)
+            if failure == 'timeout':
+                raise requests.Timeout('temporary timeout')
+            return _response(status=503)
+        reader = (mock.patch.object(sc, 'read_link', side_effect=RuntimeError('temporary failure'))
+                  if failure == 'raised' else mock.patch.object(sc, 'read_link', wraps=sc.read_link))
+        with mock.patch.object(sc.requests, 'get', side_effect=server), reader as read:
+            result = sc.read_course(FEED, 42, now=NOW + dt.timedelta(days=7))
+            check(read.call_count == 1, 'stale link rechecked')
+        saved = _materials()[child['canvas_item_id']]
+        check(result['changed_materials'] == 0 and saved['text'] == child['text'] and saved['readable'],
+              'transient recheck keeps readable text without reporting changed')
+        check(all(saved['meta'].get(key) == child['meta'].get(key)
+                  for key in ('size', 'unread_reason', 'read_at', 'kept_cards')) and
+              saved['chunk_hash'] == 'cached-chunks' and saved['chunk_at'] == 123,
+              'transient recheck retains timestamp, read metadata and digest bookkeeping')
+        check(saved['position'] == 9 and all(saved['meta'][key] == value for key, value in {
+            'unlock_at': '2026-12-08T00:00:00Z', 'due_at': '2026-12-09T00:00:00Z',
+            'completed': True, 'module_position': 4, 'drip': True, 'gone': False}.items()),
+            'transient failure still refreshes inherited parent fields')
+        with mock.patch.object(sc.requests, 'get', return_value=_response(modules)), \
+             mock.patch.object(sc, 'read_link', return_value=('Recovered facts', 15, None)) as read:
+            sc.read_course(FEED, 42, now=NOW + dt.timedelta(days=7, minutes=1))
+            check(read.call_count == 1, 'failed stale read retried on next course read')
+        check(_materials()[child['canvas_item_id']]['text'] == 'Recovered facts', 'retry stores recovered text')
+        for reason in ('sign-in', 'too large', 'blocked', 'unsupported', 'video', 'tool'):
+            with mock.patch.object(sc, 'read_link', return_value=('', None, reason)):
+                saved, changed = sc._save_link(BASE, 'token', 42, unit, FEED['member_id'], '1',
+                    item['external_url'], child['title'], 9, saved['meta'], child, True, NOW)
+            check(changed and not saved['readable'] and saved['text'] == '' and
+                  saved['meta']['unread_reason'] == reason, 'non-transient refusal replaces good text')
+            ss.update_material(child['id'], {'text': child['text'], 'readable': True, 'meta': child['meta']})
+
+
+def scenario_external_url_change_without_timestamp():
+    _reset()
+    item = _item(1, 'ExternalUrl', external_url='https://reader.example/old.txt')
+    item.pop('updated_at')
+    modules = [dict(id=10, name='Links', items=[item])]
+    with mock.patch.object(sc.requests, 'get', return_value=_response(modules)), \
+         mock.patch.object(sc, 'read_link', return_value=('Old facts', 9, None)):
+        sc.read_course(FEED, 42, now=NOW)
+    old = next(r for r in _materials().values() if r['type'] == 'Link')
+    item['external_url'] = 'https://reader.example/new.txt'
+    with mock.patch.object(sc.requests, 'get', return_value=_response(modules)), \
+         mock.patch.object(sc, 'read_link', return_value=('New facts', 9, None)) as read:
+        sc.read_course(FEED, 42, now=NOW + dt.timedelta(days=1))
+        check(read.call_count == 1 and read.call_args.args[-1] == item['external_url'],
+              'URL-only edit reads the new destination immediately')
+    rows = _materials()
+    check(rows['1']['meta']['external_url'] == item['external_url'], 'external URL stored on parent')
+    check(rows[old['canvas_item_id']]['meta']['gone'], 'old destination marked gone')
+    check(any(r['type'] == 'Link' and r['text'] == 'New facts' and not r['meta']['gone']
+              for r in rows.values()), 'new destination stored as an active link')
+
+
+def scenario_malformed_link_metadata_refresh():
+    _reset()
+    item = _item(1, 'Page', page_url='notes')
+    modules = [dict(id=10, name='Links', items=[item])]
+    with mock.patch.object(sc.requests, 'get', side_effect=[_response(modules), _response({
+            'body': '<p>Plan</p><a href="https://reader.example/notes.txt">Notes</a>'})]), \
+         mock.patch.object(sc, 'read_link', return_value=('Good facts', 10, None)):
+        sc.read_course(FEED, 42, now=NOW)
+    unit = ss.find_canvas_unit(FEED['member_id'], 42, 10)
+    for index, bad_url in enumerate((None, ['invalid'])):
+        meta = {'parent': '1', 'gone': False}
+        if bad_url is not None:
+            meta['url'] = bad_url
+        ss.upsert_canvas_material(unit['id'], FEED['member_id'], f'1#bad-{index}',
+            type='Link', title='Malformed link', position=1, text='', canvas_updated=None, readable=False, meta=meta)
+    item.update(position=8, completion_requirement={'completed': True})
+    with mock.patch.object(sc.requests, 'get', return_value=_response(modules)) as get, \
+         mock.patch.object(sc, 'read_link') as read:
+        result = sc.read_course(FEED, 42, now=NOW + dt.timedelta(days=1))
+        check(get.call_count == 1 and not read.called, 'unchanged parent and valid fresh link reused')
+    rows = _materials()
+    check(result['status'] == 'ok: 1 units' and rows['1']['position'] == 8 and
+          rows['1']['meta']['completed'] is True, 'malformed link cannot abort parent refresh')
+    check(all(r['position'] == 8 and r['meta']['completed'] is True for r in rows.values()
+              if r['type'] == 'Link' and not r['meta']['gone']), 'valid child metadata still refreshed')
 
 
 def scenario_link_caps_and_failure_isolation():
@@ -872,6 +1004,8 @@ def scenario_link_content_and_refresh_regressions():
 
 
 SCENARIOS = [scenario_collect_links, scenario_public_fetch_guards, scenario_read_link_mappings,
+             scenario_link_feed_host_normalization, scenario_link_transient_failure_preserves_text,
+             scenario_external_url_change_without_timestamp, scenario_malformed_link_metadata_refresh,
              scenario_link_rows_and_lifecycle, scenario_link_caps_and_failure_isolation,
              scenario_link_content_and_refresh_regressions,
              scenario_text_extraction, scenario_read_course_and_change_detection,
