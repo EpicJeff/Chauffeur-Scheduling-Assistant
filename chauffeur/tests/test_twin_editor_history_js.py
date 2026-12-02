@@ -16,16 +16,23 @@ export const mountTwin=async()=>globalThis.editorView;
 export const runDirector=async()=>{};
 export const createPanel=()=>({message(){},readOnly(){},events(){},reset(){},dispose(){}});
 export function createSceneTools(options){
- const cards=createCards({...options,getLabel:()=> 'this piece',getSelection:()=>({}),ask(){},select});
- let selection=null;
- function select(value){selection=value;cards.draw(value);}
- return {select,selected:()=>selection,selection:()=>({}),floor:()=>({building:options.getPlan().buildings[0]}),refresh(){cards.draw(selection);},refreshCard(){cards.draw(selection);},
-  haLink:{state:()=>({available:false,devices:[]}),setPlacement(){}},
-  clipboard:globalThis.historyTestClipboard,drawFloors(){},delegate(){},dragging:()=>false,refreshLink:async()=>{},handles:()=>[]};
+ let selection=null,delegate=null,members=[];
+ const selectionStore={members:()=>members,kinds:()=>new Map([['opening',members]]),clear:()=>select(null),set(refs){
+  members=refs;selection=refs[0]||null;
+  // Scene tools notify the delegate before drawing a multi-selection card.
+  if(refs.length>1)delegate?.selectionChanged?.({id:'__selection_set__'});
+  cards.draw(selection);
+  if(refs.length<=1)delegate?.selectionChanged?.({id:selection?.pieceId});
+ }};
+ const cards=createCards({...options,selectionStore,getLabel:()=> 'this piece',getSelection:()=>({}),ask(){},select});
+ function select(value){selectionStore.set(value?.pieceId?[value]:[]);}
+ return {select,selectionStore,selectedMembers:()=>members,setTool(){},selected:()=>selection,selection:()=>({}),floor:()=>({building:options.getPlan().buildings[0]}),refresh(){cards.draw(selection);},refreshCard(){cards.draw(selection);},
+   haLink:{state:()=>({available:false,devices:[]}),setPlacement(value){globalThis.historyPlacement=value;}},
+   clipboard:globalThis.historyTestClipboard,drawFloors(){},delegate(value){delegate=value;},dragging:()=>false,refreshLink:async()=>{},handles:()=>[]};
 }
 export const createDraw=()=>({cancel(){}});
 export const createLotTools=()=>({dragging:()=>false,handles:()=>[]});
-export const createTerrainTools=()=>({refresh(){},cancel(){}});
+export const createTerrainTools=()=>({refresh(){},cancel(){},selectionChanged(){}});
 export const streetView=()=>null,streetSegment=()=>null;
 export const createRoofTools=()=>({cancel(){},addDormer(){}});
 export const createLibrary=options=>(globalThis.libraryOptions=options,{refresh(){},selected:()=>null,onSelect:()=>()=>{},reveal:async()=>{}});
@@ -181,7 +188,7 @@ try {
  await press(document.getElementById('rail-redo'));await until(()=>reverts.length===2&&!document.getElementById('rail-undo').disabled);
  assert.equal(plan.solar_source_roof,'roof');assert.deepEqual(piece('z').rect,[28,28,36,34]);
  ok('queued edits keep distinct fresh-round undo and redo steps');
- // The real materials dialog feeds the same op/history lane as piece edits.
+ // The real materials Properties page feeds the same op/history lane as piece edits.
  const yardPreviews=[];editorView.previewYardLook=p=>yardPreviews.push(p);editorView.grassDensityBudget=()=>null;editorView.tier='high';
  const yardWrites=writes.length,yardReverts=reverts.length;
  await press(document.getElementById('menu-house-materials'));
@@ -197,10 +204,46 @@ try {
  assert.equal(plan.site.look.lawn.cut,.7);assert.equal(cut.value,'0.7');
  cut.value='.9';cut.dispatchEvent(new Event('input',{bubbles:true}));await wait(10);
  assert.equal(yardPreviews.at(-1).site.look.lawn.cut,.9);
- await press(document.getElementById('editor-dialog-close'));
- assert.equal(yardPreviews.at(-1).site.look.lawn.cut,.7,'closing the dialog restores the saved look');
+ await press(document.getElementById('properties-back'));
+ assert.equal(yardPreviews.at(-1).site.look.lawn.cut,.7,'leaving Properties restores the saved look');
  assert.equal(writes.length,yardWrites+1,'closing a preview does not save a round');
  ok('yard slider previews without a round and release creates one undoable redoable editor step');
+
+ const materials=document.getElementById('house-materials'),lawnCut=()=>materials.querySelectorAll('input').find(n=>n.name==='lawn_cut');
+ assert.equal(materials.hidden,true);assert.equal(materials.children.length,0);
+ await press(document.getElementById('menu-house-materials'));
+ const reopenedCut=lawnCut();assert.ok(reopenedCut);assert.notEqual(reopenedCut,cut);assert.equal(reopenedCut.value,'0.7');
+ let reveals=0;const heading=document.getElementById('properties-heading'),oldScroll=heading.scrollIntoView;
+ heading.scrollIntoView=()=>reveals++;
+ await press(document.getElementById('menu-house-materials'));
+ assert.equal(lawnCut(),reopenedCut);assert.equal(reveals,0,'re-press keeps the Properties scroll place');heading.scrollIntoView=oldScroll;
+ reopenedCut.value='.9';reopenedCut.dispatchEvent(new Event('input',{bubbles:true}));await wait(10);
+ window.__editor.clickPiece('door','b');
+ assert.equal(materials.hidden,true);assert.equal(materials.children.length,0);
+ assert.equal(yardPreviews.at(-1).site.look.lawn.cut,.7,'selection restores the saved preview');
+ window.__editor.clickPiece(null,null);
+ assert.equal(materials.hidden,true);assert.equal(document.getElementById('properties-empty').hidden,false);
+ assert.equal(writes.length,yardWrites+1,'leaving and reopening create no rounds');
+ ok('real House materials rebuilds on reopen, keeps place on re-press and cannot return after deselection');
+
+ await press(document.getElementById('menu-house-materials'));
+ window.__twinEditor.selectionStore.set([{pieceId:'door',buildingId:'b'},{pieceId:'z',buildingId:'b'}]);
+ assert.equal(materials.hidden,true);assert.equal(materials.children.length,0);
+ assert.equal(document.getElementById('properties-crumbs').textContent,'Selected pieces');
+ assert.equal(card.parentElement.hidden,false);
+ window.__twinEditor.selectionStore.clear();assert.equal(document.getElementById('properties-empty').hidden,false);
+ ok('real editor selection delegate yields House materials to reveal:false multi-select and never restores it');
+
+ for(const arm of [()=>historyPlacement.arm({device_id:'test-device',name:'Test device'},'wall'),()=>historyPlacement.fixtureHandles.add('light.test','point')]){
+  arm();assert.equal(document.getElementById('device-options').parentElement.hidden,false);
+  await press(document.getElementById('menu-house-materials'));
+  assert.equal(materials.hidden,false);assert.equal(materials.parentElement.hidden,false);
+  assert.equal(document.getElementById('device-options').parentElement.hidden,true);
+  assert.equal(document.getElementById('device-tools').hidden,true);assert.equal(historyPlacement.fixtureHandles.active(),false);
+  await press(document.getElementById('properties-back'));
+ }
+ assert.equal(writes.length,yardWrites+1);
+ ok('real editor cancels device and fixture placement before showing House materials');
 
  window.__editor.clickPiece('door','b');
  const responseGate=deferred();holdResponse=responseGate;
@@ -223,10 +266,12 @@ try {
  ok('a queued refusal reaches the caller and plain status line while the following edit still lands');
 
  const beforeLoad=current(),beforeSheets=sheetReads,beforeReverts=reverts.length;
+ await press(document.getElementById('menu-house-materials'));assert.equal(materials.hidden,false);
  await houseOptions.history.perform(async()=>{
   plan.buildings[0].name='Loaded house';const round=record();await houseOptions.afterLoad({round});
  });
  assert.ok(sheetReads>beforeSheets,'loading refreshes Your place');
+ assert.equal(materials.hidden,true);assert.equal(materials.children.length,0);
  const afterLoadSheets=sheetReads;
  await press(document.getElementById('rail-undo'));await until(()=>reverts.length===beforeReverts+1&&!document.getElementById('rail-redo').disabled);
  assert.equal(reverts.at(-1),beforeLoad);assert.ok(sheetReads>afterLoadSheets,'Undo reloads the restored Your place too');
@@ -249,7 +294,9 @@ try {
  assert.equal(reverts.length,count);assert.equal(alerts.at(-1),CHANGED_SINCE);
  ok('external rounds still prevent undo from overwriting another edit');
  historyTestClipboard.copy([{kind:'planting',pieceId:'reset-plant'}]);assert.ok(historyTestClipboard.contents());
+ await press(document.getElementById('menu-house-materials'));assert.equal(materials.hidden,false);
  await press(document.getElementById('menu-start-over'));await until(()=>historyTestClipboard.contents()===null);
+ assert.equal(materials.hidden,true);assert.equal(materials.children.length,0);
  ok('Fix round 1: Start over clears the real session clipboard');
  assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
  window.dispatchEvent(new Event('pagehide'));

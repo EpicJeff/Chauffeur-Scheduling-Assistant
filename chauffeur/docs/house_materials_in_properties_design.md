@@ -16,7 +16,7 @@ House materials opens as a page in the Properties panel (the lower half of the r
 - The `dock: 'live'` dialog mode (dialog.js) and its CSS. House materials was its only user. Settings, Houses and the other centred dialogs are unchanged.
 
 ## Cost
-No render cost: no new draws, shaders or textures. The 3D view no longer resizes or renders behind a scrim. Material slots stay alive while the page exists and are disposed when it is rebuilt for another building or the editor closes. That is the same lifetime as today's open dialog.
+No render cost: no new draws, shaders or textures. The 3D view no longer resizes or renders behind a scrim. The shelf is rebuilt on each open after leaving; pressing House materials while it is already showing keeps its nodes and scroll position. Leaving the page (Back, another Properties page or selection, Start over, loading another house, or closing the editor) disposes its slots, restores any unsaved yard-look preview and stops the look-card timer. A disposed page cannot return through Properties history.
 
 ## Checks
 - JS tests: opening House materials renders into Properties (the crumbs, Back restores the previous page, the scene is not inert, there is no `#editor-dialog`); the slot and look-card tests pass unchanged; the shell tests drop the live-dialog CSS assertion.

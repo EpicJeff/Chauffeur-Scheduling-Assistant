@@ -144,13 +144,18 @@ export async function boot() {
   lifecycle.signal.addEventListener('abort', disposeMaterialSlots, { once: true });
   const slotLibrary = { selected: () => library?.selected() || null,
     onSelect: fn => library?.onSelect(fn) || (() => {}), reveal: (...args) => library?.reveal(...args) };
+  function cancelPropertyTools() {
+    terrain?.cancel(); devices?.cancel(); roofTools?.cancel(); draw?.cancel();
+  }
   function closeHouseMaterials() {
     const host = el('house-materials');
+    disposeMaterialSlots(); host.replaceChildren(); materialBuilding = null;
     host.hidden = true; dock.properties.clear(host);
   }
   function openHouseMaterials(id) {
     const building = shownPlan()?.buildings?.find(b => b.id === id) || tools?.floor()?.building || shownPlan()?.buildings?.[0];
     if (!building) { steps.open('Your files'); return; }
+    cancelPropertyTools();
     const host = el('house-materials');
     // Reuse the shelf and preserve its inputs while the page is showing; a reopen
     // rebuilds so undo or Argyle edits made meanwhile are never shown stale.
@@ -162,7 +167,8 @@ export async function boot() {
         getTier: () => view?.tier, grassDensityBudget: () => view?.grassDensityBudget?.(), grassStats: () => view?.grassStats?.() });
     }
     for (const row of materialSlots) row.refresh?.();
-    dock.properties.render(host, { crumbs: [building.name || building.id, 'House materials'], back: closeHouseMaterials });
+    dock.properties.render(host, { crumbs: [building.name || building.id, 'House materials'], back: closeHouseMaterials,
+      onLeave: closeHouseMaterials, reveal: !showing });
   }
   let houseKit = {};
   for (const id of ['properties-house-materials', 'menu-house-materials']) listen(el(id), 'click', () => openHouseMaterials());
@@ -785,7 +791,7 @@ export async function boot() {
       loadVisibility('current', emptyPlan());
       currentBuild = null; ghostBuild = null; ghosts.clear(); prompted.clear();
       panel.reset(); tools?.select(null); pauses?.dismiss(); draw?.cancel(); history?.clear();
-      dialogs.closeDialog(); advancedBase = null; welcomeShown = false; setupShown = false;
+      closeHouseMaterials(); dialogs.closeDialog(); advancedBase = null; welcomeShown = false; setupShown = false;
       await polling.pollNow(true);
       await loadSheets();
       drawingStarted = false; steps.close();
@@ -876,6 +882,7 @@ export async function boot() {
         return canvas.toDataURL('image/png');
       },
       async afterLoad(result) {
+        closeHouseMaterials();
         tools?.clipboard?.clear();
         tools?.select(null); draw?.cancel(); pauses?.dismiss();
         // The write succeeded: preserve its Undo step even if a read or redraw fails.
@@ -936,13 +943,13 @@ export async function boot() {
       handleSources: [tools.gizmo, terrain, lot, devices.fixtureHandles],
       selectPick: hit => hit?.kind === 'terraces' && (terrain.choose('terraces', hit.id, { edge: hit.edge }), true) || devices.selectFixturePick(hit),
       selectTree: devices.selectScene,
-      selectionChanged: state => { terrain.selectionChanged(state); library.refresh(); },
+      selectionChanged: state => { if (state.id) closeHouseMaterials(); terrain.selectionChanged(state); library.refresh(); },
       pick: flags.pick, pointerBrowse: event => devices.pointerBrowse(event),
       pointerArmedDown: event => tools.pointerArmedDown(event) || terrain.pointerArmedDown(event) || devices.pointerArmedDown(event) || lot.pointerArmedDown(event) || pauses.pointerDown(event) || roofTools.pointerDown(event) || draw.pointerDown(event),
       pointerDown: event => devices.pointerDown(event) || lot.pointerDown(event) || library.pointerDown(event),
       pointerMove: event => terrain.pointerMove(event) || devices.pointerMove(event) || lot.pointerMove(event) || pauses.pointerMove(event) || roofTools.pointerMove(event) || draw.pointerMove(event) || library.pointerMove(event),
       pointerUp: (event, cancel) => terrain.pointerUp(event, cancel) || devices.pointerUp(event, cancel) || lot.pointerUp(event, cancel) || pauses.pointerUp(event, cancel) || roofTools.pointerUp(event, cancel) || draw.pointerUp(event, cancel) || library.pointerUp(event, cancel),
-      floorChanged() { terrain.cancel(); devices.cancel(); roofTools.cancel(); draw.floorChanged(); }, cancel() { terrain.cancel(); devices.cancel(); roofTools.cancel(); draw.cancel(); },
+      floorChanged() { terrain.cancel(); devices.cancel(); roofTools.cancel(); draw.floorChanged(); }, cancel: cancelPropertyTools,
     });
     timeline = createTimeline({ dock, getState: () => snapshot, render: renderScene, signal: lifecycle.signal,
       canScrub: () => !menuBusy && !directing,
