@@ -437,7 +437,9 @@ await test('non-roof programs compile without roof code or weatherRoof; water/sh
    const normCopy=s=>s.replace('uniform float weatherCopyOpen;\n','').replace('vWeatherOpen=weatherCopyOpen>=0.0?weatherCopyOpen:weatherOpen;','vWeatherOpen=weatherOpen;');
    for(const label of Object.keys(branch)){
     assert.equal(branch[label].customKey,main[label].customKey,`${label} customProgramCacheKey matches main`);
-    assert.equal(normCopy(branch[label].vsPre),main[label].vsPre,`${label} vertex shader matches main byte-for-byte apart from the fixture copy scalar`);
+    // Instanced grass and water effects never carry the scalar: hold them byte-for-byte.
+    const vs=['grass','effect'].includes(label)?branch[label].vsPre:normCopy(branch[label].vsPre);
+    assert.equal(vs,main[label].vsPre,`${label} vertex shader matches main byte-for-byte apart from the fixture copy scalar`);
     assert.equal(branch[label].vectors,main[label].vectors,`${label} uniform vectors match main`);
     assert.equal(branch[label].samplers,main[label].samplers,`${label} sampler count matches main`);
     if(['water','sheet','submerged','effect'].includes(label)){
