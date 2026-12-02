@@ -842,6 +842,14 @@ def scenario_is_plan_question():
         'What is on the unit test?',
         'What fails in the unit test?',
         "What will be covered on Friday's quiz?",
+        'What will be covered on the quiz tomorrow?',
+        'What will be covered on the test on Friday?',
+        'What will be covered on the test next week?',
+        'What will be covered next week in class?',
+        'What will be covered this week in class?',
+        'What will be covered on Friday in class?',
+        'What will be covered after the break in Unit 4?',
+        'What will be covered this week and next?',
     ]
     for text in plan_examples:
         check(sa.is_plan_question(text), f'expected plan question: {text}')
@@ -873,6 +881,7 @@ def scenario_is_plan_question():
         'Which bone will be covered after the break heals?',
         'What arc length will be covered in the unit circle?',
         'Which part of the leaf will be covered during the day?',
+        'Which component sits on the unit test bench?',
         '',
         '   ',
         None,

@@ -392,8 +392,12 @@ _UNIT_SUBJECT = (r'(?!\s+(?:circle|square|cube|cells?|vectors?|rates?|price|cost
                  # A unit test is the end-of-unit exam unless the question is about code.
                  r'|\s+tests?\b(?=[^?.!]*\b(?:software|code|program(?:ming)?|functions?|methods?|python|java)\b))')
 _NOT_CODE = r'(?![^?.!]*\b(?:software|code|program(?:ming)?|functions?|methods?|python|java)\b)'
-# Time phrases count only at the end of the question: "covered next week by snow" is a subject question.
-_TIME_END = r'\s*(?:[?.!]|\Z)'
+# Time phrases count only at the end of the question, or before more time or class phrases:
+# "covered next week by snow" is a subject question, "covered next week in class" is a plan.
+_TIME_TAIL = (r'(?:\s*,?\s+(?:today|tomorrow|(?:this|next)\s+(?:week|class|lesson)|in\s+class|'
+              r'on\s+(?:monday|tuesday|wednesday|thursday|friday)|'
+              r'(?:in|during)\s+(?:lesson|unit|module|chapter)\s+\d+|and\s+next))*')
+_TIME_END = _TIME_TAIL + r'\s*(?:[?.!]|\Z)'
 # Words that point at a class session: this, our, the upcoming, tomorrow's (straight or curly apostrophe).
 _SESSION_WORDS = (r'(?:(?:this|the|our|your|next|upcoming|following|coming|'
                   r'today[\'’]?s|tomorrow[\'’]?s)\s+)')
@@ -412,7 +416,8 @@ _PLAN_QUESTION_RE = re.compile(
     r'|\b(?:topic|focus|purpose|goal|objective|aim|theme|big\s+idea|essential\s+question)s?\s+of\s+'
     r'(?:this|the)\s+(?:lesson|unit)\b' + _UNIT_SUBJECT +
     r'|\btoday[\'’]?s\s+(?:lesson|class)\b'
-    r'|\bon\s+' + _SESSION_WORDS + r'+(?:unit|chapter)\s+(?:tests?|quiz|quizzes|exams?)\b' + _NOT_CODE +
+    r'|\bon\s+' + _SESSION_WORDS + r'+(?:unit|chapter)\s+(?:tests?|quiz|quizzes|exams?)\b'
+    r'(?!\s+(?:bench|rig|fixture|stand)\b)' + _NOT_CODE +
     # A future passive is a plan only when nothing about the subject follows it:
     # "What war will be covered?" is a plan, "Which electrode will be covered with copper?" is not.
     r'|\bwill\s+be\s+(?:explained|covered|discussed|taught|learned)'
