@@ -370,12 +370,33 @@ for (const shot of input.shots) {
       querySelector: sel => sel === 'summary' ? matsSummary : null,
     };
     const body = {...node, textContent: 'Clouds and rain Cloud kinds How rain forms Puddles Rainbow light'};
-    studyUnitFixtures = {makeSection, taught1, taught2, comingUl, sheet, comingSummary, matsSummary, coming, mats};
+    const coverage = {
+      ...node, textContent: '9 points · 1 not covered',
+      getBoundingClientRect: () => ({top: 220, bottom: 244, left: 35, right: 355}),
+    };
+    const sheetCoversBtn = {
+      ...node, textContent: 'Covers: Cloud kinds, How rain forms, Puddles, +1 more · 1 gap',
+      getAttribute: a => a === 'aria-expanded' ? 'true' : null,
+      getBoundingClientRect: () => ({top: 270, bottom: 296, left: 35, right: 355}),
+    };
+    const sheetCoversList = {
+      ...node, textContent: 'Cloud kinds 3 points How rain forms 3 points Puddles 1 point Not covered: Runoff moves rain into puddles and streams. Rainbow light coming up 2 points',
+      getBoundingClientRect: () => ({top: 300, bottom: 440, left: 35, right: 355}),
+    };
+    const sheetCovers = {
+      ...node,
+      querySelector: sel => sel === '[data-study-covers-toggle]' ? sheetCoversBtn : sel === '[data-study-covers-list]' ? sheetCoversList : null,
+    };
+    const cardsCovers = {...node, textContent: 'Covers: Cloud kinds, How rain forms, Puddles, +1 more'};
+    studyUnitFixtures = {makeSection, taught1, taught2, comingUl, sheet, comingSummary, matsSummary, coming, mats, coverage, sheetCovers, sheetCoversBtn, sheetCoversList, cardsCovers};
     nodes.set('#pwa-study-overlay .pwa-sheet', sheet);
     nodes.set('#pwa-study-body', body);
     nodes.set('#pwa-study-body ul', [taught1, taught2, comingUl]);
     nodes.set('#pwa-study-body [data-study-top-line]', {...node, textContent: 'Clouds quiz · Covered up to: Puddles'});
     nodes.set('#pwa-study-body [data-study-progress]', {...node, textContent: 'Known 5 · Learning 4 · Not started 3'});
+    nodes.set('#pwa-study-body [data-study-coverage]', coverage);
+    nodes.set('#pwa-study-body [data-study-covers="sheet"]', sheetCovers);
+    nodes.set('#pwa-study-body [data-study-covers="cards"]', cardsCovers);
     nodes.set('#pwa-study-body [data-study-practice-cards]', {...node, textContent: 'Practice 12 cards'});
     nodes.set('#pwa-study-body [data-study-test-row]', {...node, textContent: 'Clouds quiz Last practice: 4 of 6, Sunday'});
     nodes.set('#pwa-study-body [data-study-coming-up]', coming);
@@ -383,17 +404,27 @@ for (const shot of input.shots) {
   }
   if(shot==='study-test') {
     nodes.set('#pwa-study-body', {...node, textContent:'Clouds quiz'});
+    nodes.set('#pwa-study-body [data-study-covers="test"]', {...node, textContent:'Covers: Cloud kinds, How rain forms, Puddles'});
     nodes.set('#pwa-study-body [data-study-counter]', {...node, textContent:'1 of 6'});
     nodes.set('#pwa-study-body [data-study-reveal]', {...node, textContent:'Right Answer: Cumulus'});
     nodes.set('#pwa-study-body [data-study-next]', {...node, textContent:'Next'});
   }
   assert.equal(check({shot,final:true}).ready, true, shot);
   if(shot==='study-unit') {
-    const {makeSection, taught1, taught2, comingUl, sheet, comingSummary, matsSummary, coming, mats} = studyUnitFixtures;
+    const {makeSection, taught1, taught2, comingUl, sheet, comingSummary, matsSummary, coming, mats, coverage, sheetCovers, sheetCoversBtn, sheetCoversList, cardsCovers} = studyUnitFixtures;
     const prog = nodes.get('#pwa-study-body [data-study-progress]');
     nodes.set('#pwa-study-body [data-study-progress]', {...prog, textContent:'Known 0 · Learning 0 · Not started 0'});
     assert.equal(check({shot,final:true}).ready,false,'study-unit requires seeded progress counts');
     nodes.set('#pwa-study-body [data-study-progress]', prog);
+    nodes.set('#pwa-study-body [data-study-coverage]', {...coverage, textContent:'0 points'});
+    assert.equal(check({shot,final:true}).ready,false,'study-unit requires coverage line with gap');
+    nodes.set('#pwa-study-body [data-study-coverage]', coverage);
+    nodes.set('#pwa-study-body [data-study-covers="sheet"]', {
+      ...sheetCovers,
+      querySelector: sel => sel === '[data-study-covers-toggle]' ? {...sheetCoversBtn, getAttribute: () => 'false'} : sel === '[data-study-covers-list]' ? sheetCoversList : null,
+    });
+    assert.equal(check({shot,final:true}).ready,false,'study-unit requires Study sheet Covers expanded');
+    nodes.set('#pwa-study-body [data-study-covers="sheet"]', sheetCovers);
     nodes.set('#pwa-study-body [data-study-coming-up]', {...coming, open:true, hasAttribute:a=>a==='open'});
     assert.equal(check({shot,final:true}).ready,false,'study-unit Coming up fold must stay closed');
     nodes.set('#pwa-study-body [data-study-coming-up]', coming);
@@ -428,44 +459,21 @@ for (const shot of input.shots) {
     ]);
     assert.equal(check({shot,final:true}).ready,false,'study-unit taught sections require three non-empty bullets each');
     nodes.set('#pwa-study-body ul', [taught1, taught2, comingUl]);
-    // Negative case: fold summary below the 390x844 viewport (even when sheet does not clip it).
+    // Negative case: expanded Covers list clipped by the sheet scroll rectangle.
     nodes.set('#pwa-study-overlay .pwa-sheet', {
-      ...sheet, getBoundingClientRect: () => ({top: 126, bottom: 920, left: 0, right: 390}),
+      ...sheet, getBoundingClientRect: () => ({top: 126, bottom: 420, left: 0, right: 390}),
     });
-    const belowMatsSummary = {
-      ...matsSummary, getBoundingClientRect: () => ({top: 835, bottom: 879, left: 35, right: 355}),
-    };
-    nodes.set('#pwa-study-body [data-study-materials]', {
-      ...mats, querySelector: sel => sel === 'summary' ? belowMatsSummary : null,
-    });
-    assert.equal(check({shot,final:true}).ready,false,'study-unit fold summary below viewport must fail');
-    // Negative case: fold summary inside viewport but clipped by the sheet scroll rectangle.
-    nodes.set('#pwa-study-overlay .pwa-sheet', {
-      ...sheet, getBoundingClientRect: () => ({top: 126, bottom: 760, left: 0, right: 390}),
-    });
-    const clippedMatsSummary = {
-      ...matsSummary, getBoundingClientRect: () => ({top: 730, bottom: 774, left: 35, right: 355}),
-    };
-    nodes.set('#pwa-study-body [data-study-materials]', {
-      ...mats, querySelector: sel => sel === 'summary' ? clippedMatsSummary : null,
-    });
-    assert.equal(check({shot,final:true}).ready,false,'study-unit fold summary clipped by sheet must fail');
-    // Negative case: Coming up summary clipped by sheet.
-    const clippedComingSummary = {
-      ...comingSummary, getBoundingClientRect: () => ({top: 730, bottom: 774, left: 35, right: 355}),
-    };
-    nodes.set('#pwa-study-body [data-study-materials]', mats);
-    nodes.set('#pwa-study-body [data-study-coming-up]', {
-      ...coming, querySelector: sel => sel === 'summary' ? clippedComingSummary : null,
-    });
-    assert.equal(check({shot,final:true}).ready,false,'study-unit Coming up summary clipped by sheet must fail');
+    assert.equal(check({shot,final:true}).ready,false,'study-unit expanded Covers list clipped by sheet must fail');
     // Negative case: sheet scrolled away from top.
-    nodes.set('#pwa-study-body [data-study-coming-up]', coming);
     nodes.set('#pwa-study-overlay .pwa-sheet', {...sheet, scrollTop: 35});
     assert.equal(check({shot,final:true}).ready,false,'study-unit sheet must be scrolled to top');
     nodes.set('#pwa-study-overlay .pwa-sheet', sheet);
   }
   if(shot==='study-test') {
+    const tc = nodes.get('#pwa-study-body [data-study-covers="test"]');
+    nodes.delete('#pwa-study-body [data-study-covers="test"]');
+    assert.equal(check({shot,final:true}).ready,false,'study-test requires Covers line');
+    nodes.set('#pwa-study-body [data-study-covers="test"]', tc);
     const rev = nodes.get('#pwa-study-body [data-study-reveal]');
     nodes.set('#pwa-study-body [data-study-reveal]', {...rev, textContent:'Not quite'});
     assert.equal(check({shot,final:true}).ready,false,'study-test requires checked Right reveal');
@@ -2038,7 +2046,16 @@ with isolated_data() as data:
     assert [row['unit_id'] for row in study_store.get_test_units(task['id'])] == [unit['id']]
 
     test = study_store.latest_test(task['id'])
-    assert test and len(test['questions']) == 6
+    assert test and test.get('draw') is True and len(test['questions']) == 6
+    points = study_store.list_points(unit['id'], False)
+    assert len(points) == 9, points
+    cov = study_aids.coverage(unit['id'], line)
+    assert cov['points'] == 9 and cov['covered'] == 8 and cov['not_covered'] == 1, cov
+    assert cov['sheet']['gaps'] == 1 and cov['cards']['gaps'] == 0, cov
+    assert all(c.get('point_id') for c in cards), cards
+    assert all(s.get('topic') for s in sections), sections
+    assert len(study_store.list_questions(unit['id'], False)) == 9
+    assert study_aids.draw_covers(test)['gaps'] == 0 and len(study_aids.draw_covers(test)['topics']) == 3
     q1 = test['questions'][0]
     assert q1['answer']['kind'] in ('choice', 'number'), q1
     given = q1['answer']['correct_index'] if q1['answer']['kind'] == 'choice' else q1['answer']['correct']

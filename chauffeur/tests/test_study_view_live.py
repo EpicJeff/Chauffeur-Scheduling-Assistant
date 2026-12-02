@@ -678,7 +678,7 @@ def check_final_review_fixes(served, review_shots=None):
             errors, dialogs = _open(served, page, 'kid')
             study = page.locator('#pwa-study-body')
 
-            # 1. Two upcoming tests linked to one unit: second test goes straight to Make practice test
+            # 1. Two upcoming tests linked to one unit: second test goes straight to New practice test
             #    (no picker and no GET /api/study/units).
             unit_gets = []
             units_pat = '**/api/study/units?*'
@@ -690,7 +690,7 @@ def check_final_review_fixes(served, review_shots=None):
                 )
                 study.locator('[data-study-make-test]').wait_for()
                 second_text = study.inner_text()
-                assert 'Make practice test' in second_text, second_text
+                assert 'New practice test' in second_text, second_text
                 assert 'Which unit is this test on?' not in second_text, second_text
                 assert not unit_gets, f'Linked test should not fetch units: {unit_gets}'
             finally:
@@ -1108,6 +1108,230 @@ def check_round2_fixes(served):
         study_check.grade = orig_grade
 
 
+def check_full_coverage_and_draws(served):
+    """Full coverage UI and practice test draw flow:
+    - Unit page shows coverage line and Covers lines; tapping Covers expands topics, counts,
+      coming up badge, and a named gap, and folds back on second tap.
+    - Coverage line shows both 'being built' and 'not covered' when both apply.
+    - Practice test: New practice test POSTs /draw (not /build); small_pool message appears when pool < 10;
+      finishing a draw and tapping Take another draws a different 15-question set from a pool > 15.
+    """
+    from models.schemas import KidTask
+
+    u_cov = ss.create_unit('kid', 'bio_101', 'Ecology')
+    mc1, _ = ss.upsert_canvas_material(
+        u_cov['id'], 'kid', 'eco_1', type='Page', title='Food Webs and Carbon', position=1,
+        text='Producers capture energy. Decomposers recycle carbon.',
+        canvas_updated=None, readable=True, meta={'drip': True})
+    mc2, _ = ss.upsert_canvas_material(
+        u_cov['id'], 'kid', 'eco_2', type='Page', title='Water Movement', position=2,
+        text='Evaporation, condensation, precipitation, and transpiration cycle water.',
+        canvas_updated=None, readable=True, meta={'drip': True})
+    mc3, _ = ss.upsert_canvas_material(
+        u_cov['id'], 'kid', 'eco_3', type='Page', title='Major Biomes', position=3,
+        text='Desert biomes receive very little yearly rainfall.',
+        canvas_updated=None, readable=True, meta={'drip': True})
+    ss.update_unit(u_cov['id'], {'hand_line': 2})
+
+    gap_text = 'Transpiration releases water vapour from plant leaves.'
+    point_defs = [
+        (mc1, 'Food Webs', 'Producers convert sunlight into food energy.', True, 0),
+        (mc1, 'Food Webs', 'Consumers obtain energy by eating other organisms.', True, 0),
+        (mc1, 'Carbon Cycle', 'Plants take in carbon dioxide during photosynthesis.', True, 0),
+        (mc1, 'Carbon Cycle', 'Respiration releases carbon dioxide back to the air.', True, 0),
+        (mc1, 'Carbon Cycle', 'Decomposers return carbon from dead matter to soil.', True, 0),
+        (mc2, 'Water Cycle', 'Evaporation turns liquid water into water vapour.', True, 0),
+        (mc2, 'Water Cycle', 'Condensation forms clouds from cooling water vapour.', True, 0),
+        (mc2, 'Water Cycle', 'Precipitation falls as rain, snow, sleet, or hail.', True, 0),
+        (mc2, 'Water Cycle', gap_text, False, 2),
+        (mc3, 'Biomes', 'Deserts receive less than 25 cm of rain each year.', True, 0),
+    ]
+    by_topic = {}
+    q_seq = 0
+    for mat, topic, text, has_bullet, tries in point_defs:
+        pt = ss.add_point(u_cov['id'], mat['id'], topic, text)
+        if tries:
+            ss.update_point(pt['id'], {'tries': tries})
+        if has_bullet:
+            by_topic.setdefault(topic, []).append((mat['id'], pt['id'], text))
+        ans = {
+            'kind': 'choice', 'choices': [f'Fact {q_seq + 1}', 'Unrelated A', 'Unrelated B'],
+            'correct_index': 0, 'correct': f'Fact {q_seq + 1}', 'why': text,
+        }
+        ss.add_card(u_cov['id'], mat['id'], f'Card for {text}', ans, point_id=pt['id'])
+        per_point = 2 if mat['id'] != mc3['id'] else 1
+        for k in range(per_point):
+            q_seq += 1
+            q_ans = {
+                'kind': 'choice', 'choices': [f'Right {q_seq}', f'Wrong A {q_seq}', f'Wrong B {q_seq}'],
+                'correct_index': 0, 'correct': f'Right {q_seq}', 'why': text,
+            }
+            ss.add_question(
+                u_cov['id'], pt['id'], mat['id'], 'why' if k else 'recall',
+                f'Pool Q{q_seq} ({topic}): {text}', q_ans,
+            )
+    for topic, entries in by_topic.items():
+        ss.add_section(
+            u_cov['id'], topic,
+            [t for _, _, t in entries],
+            list(dict.fromkeys(mid for mid, _, _ in entries)),
+            topic=topic, bullet_points=[[pid] for _, pid, _ in entries],
+        )
+
+    eco_task = KidTask(
+        id='eco_unit_test', member_id='kid', source='ics', title='Ecology Unit Test',
+        due_date=_d(3), kind='test', course_key='bio_101', course_label='BIO.101').model_dump()
+    storage.add_kid_task(eco_task)
+    ss.set_test_units('eco_unit_test', [u_cov['id']], by_hand=True)
+
+    # Small-pool unit with both 'being built' and 'not covered' points.
+    u_small = ss.create_unit('kid', 'bio_101', 'Weather Tools')
+    ms1, _ = ss.upsert_canvas_material(
+        u_small['id'], 'kid', 'wt_1', type='Page', title='Gauges', position=1,
+        text='Thermometers measure temperature. Barometers measure pressure. Anemometers measure wind.',
+        canvas_updated=None, readable=True, meta={})
+    sp1 = ss.add_point(u_small['id'], ms1['id'], 'Instruments', 'Thermometers measure air temperature.')
+    sp2 = ss.add_point(u_small['id'], ms1['id'], 'Instruments', 'Barometers measure air pressure.')
+    sp3 = ss.add_point(u_small['id'], ms1['id'], 'Instruments', 'Anemometers measure wind speed.')
+    ss.update_point(sp3['id'], {'tries': 2})
+    ss.add_section(u_small['id'], 'Instruments', [sp1['text']], [ms1['id']],
+                   topic='Instruments', bullet_points=[[sp1['id']]])
+    for i, sp in enumerate((sp1, sp2, sp3), 1):
+        ans = {'kind': 'choice', 'choices': [f'Tool {i}', 'Other'], 'correct_index': 0, 'correct': f'Tool {i}', 'why': sp['text']}
+        if sp['id'] == sp1['id']:
+            ss.add_card(u_small['id'], ms1['id'], f'Card {i}?', ans, point_id=sp['id'])
+        ss.add_question(u_small['id'], sp['id'], ms1['id'], 'recall', f'Small Q{i}?', ans)
+    small_task = KidTask(
+        id='eco_small_quiz', member_id='kid', source='ics', title='Weather Tools Quiz',
+        due_date=_d(4), kind='test', course_key='bio_101', course_label='BIO.101').model_dump()
+    storage.add_kid_task(small_task)
+    ss.set_test_units('eco_small_quiz', [u_small['id']], by_hand=True)
+
+    with _browser_ctx(served) as page:
+        errors, dialogs = _open(served, page, 'kid')
+        study = page.locator('#pwa-study-body')
+
+        # 1. Unit page shows coverage line and Covers lines; tapping expands & folds.
+        page.evaluate(f"pwaStudyOpenUnit('kid', '{u_cov['id']}')")
+        study.locator('[data-study-coverage]').wait_for()
+        cov_text = study.locator('[data-study-coverage]').inner_text()
+        assert cov_text.strip() == '10 points · 1 not covered', f'Unexpected coverage line: {cov_text!r}'
+
+        sheet_covers = study.locator('[data-study-covers="sheet"]')
+        sheet_btn = sheet_covers.locator('[data-study-covers-toggle]')
+        sheet_list = sheet_covers.locator('[data-study-covers-list]')
+        assert sheet_btn.evaluate('el => el.tagName') == 'BUTTON', 'Covers toggle must be a real button'
+        assert sheet_btn.get_attribute('aria-expanded') == 'false'
+        assert not sheet_list.is_visible(), 'Covers list must start folded'
+        summary_text = sheet_btn.inner_text()
+        assert 'Covers: Food Webs, Carbon Cycle, Water Cycle, +1 more · 1 gap' in summary_text, summary_text
+
+        cards_covers = study.locator('[data-study-covers="cards"]')
+        cards_summary = cards_covers.locator('[data-study-covers-toggle]').inner_text()
+        assert 'Covers: Food Webs, Carbon Cycle, Water Cycle, +1 more' in cards_summary, cards_summary
+        assert 'gap' not in cards_summary, cards_summary
+
+        # Tap to expand Study sheet Covers.
+        sheet_btn.click()
+        assert sheet_btn.get_attribute('aria-expanded') == 'true'
+        sheet_list.wait_for(state='visible')
+        expanded_text = sheet_list.inner_text()
+        assert 'Food Webs' in expanded_text and '2 points' in expanded_text, expanded_text
+        assert 'Carbon Cycle' in expanded_text and '3 points' in expanded_text, expanded_text
+        assert 'Water Cycle' in expanded_text and '4 points' in expanded_text, expanded_text
+        assert gap_text in expanded_text, expanded_text
+        assert 'Biomes' in expanded_text and 'coming up' in expanded_text and '1 point' in expanded_text, expanded_text
+
+        # Tap again to fold.
+        sheet_btn.click()
+        assert sheet_btn.get_attribute('aria-expanded') == 'false'
+        assert not sheet_list.is_visible(), 'Second tap must fold Covers list'
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+        # 1b. Unit with both building and not_covered points shows both parts.
+        page.evaluate(f"pwaStudyOpenUnit('kid', '{u_small['id']}')")
+        study.locator('[data-study-coverage]').wait_for()
+        small_cov = study.locator('[data-study-coverage]').inner_text().strip()
+        assert small_cov == '3 points · 1 being built · 1 not covered', small_cov
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+        # 2. Small-pool practice test: New practice test draws and shows small_pool notice.
+        page.evaluate(
+            f"pwaStudyOpenTest('kid', 'eco_small_quiz', "
+            f"{{title: 'Weather Tools Quiz', due_date: '{_d(4)}', class_key: 'bio_101'}})"
+        )
+        study.locator('[data-study-make-test]').wait_for()
+        assert 'New practice test' in study.locator('[data-study-make-test]').inner_text()
+        study.locator('[data-study-make-test]').click()
+        study.locator('[data-study-small-pool]').wait_for()
+        sp_text = study.locator('[data-study-small-pool]').inner_text()
+        assert 'Only 3 questions so far; more come as the unit is taught.' in sp_text, sp_text
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+        # 3. Practice test with pool > 15: New practice test POSTs /draw, finish, Take another gives different set.
+        post_urls = []
+        def _watch_req(req):
+            if '/api/study/tests/eco_unit_test/' in req.url and req.method == 'POST':
+                post_urls.append(req.url)
+        page.on('request', _watch_req)
+        try:
+            page.evaluate(
+                f"pwaStudyOpenTest('kid', 'eco_unit_test', "
+                f"{{title: 'Ecology Unit Test', due_date: '{_d(3)}', class_key: 'bio_101'}})"
+            )
+            study.locator('[data-study-make-test]').wait_for()
+            assert 'New practice test' in study.locator('[data-study-make-test]').inner_text()
+            with page.expect_response(
+                lambda r: r.url.endswith('/api/study/tests/eco_unit_test/draw') and r.request.method == 'POST'
+            ) as draw1_info:
+                study.locator('[data-study-make-test]').click()
+            draw1 = draw1_info.value.json()
+            study.locator('[data-study-start-test]').wait_for()
+            assert len(post_urls) == 1 and post_urls[0].endswith('/draw'), post_urls
+            assert all('/build' not in u for u in post_urls), post_urls
+            assert study.locator('[data-study-small-pool]').count() == 0, 'Pool of 18 must not show small_pool note'
+
+            test_covers = study.locator('[data-study-covers="test"]')
+            test_covers.wait_for()
+            assert 'Covers:' in test_covers.inner_text(), test_covers.inner_text()
+
+            # Complete all 15 questions of Draw 1.
+            study.locator('[data-study-start-test]').click()
+            study.locator('[data-study-covers="test"]').wait_for()
+            for i in range(15):
+                study.locator('[data-study-counter]', has_text=f'{i + 1} of 15').wait_for()
+                study.locator('[data-study-choice="0"]').click()
+                study.locator('[data-study-next]').wait_for()
+                study.locator('[data-study-next]').click()
+
+            study.locator('[data-study-attempt-line]').wait_for()
+            take_another = study.locator('[data-study-take-another]')
+            take_another.wait_for()
+            assert 'Take another' in take_another.inner_text()
+            with page.expect_response(
+                lambda r: r.url.endswith('/api/study/tests/eco_unit_test/draw') and r.request.method == 'POST'
+            ) as draw2_info:
+                take_another.click()
+            draw2 = draw2_info.value.json()
+            study.locator('[data-study-start-test]').wait_for()
+
+            assert len(post_urls) == 2 and post_urls[1].endswith('/draw'), post_urls
+            assert draw1['test_id'] != draw2['test_id'], 'Take another must create a new draw'
+            set1 = {q['prompt'] for q in draw1['questions']}
+            set2 = {q['prompt'] for q in draw2['questions']}
+            assert len(set1) == 15 and len(set2) == 15, (len(set1), len(set2))
+            assert set1 != set2, 'Take another with pool > 15 must give a different question set'
+        finally:
+            page.remove_listener('request', _watch_req)
+
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+        _assert_guards(page, errors, dialogs)
+
+
 def run():
     ha_api.get_states = lambda *a, **kw: []
     ha_api.get_state = lambda *a, **kw: None
@@ -1153,6 +1377,8 @@ def run():
     print('PASS  final review: today wrapper, linked second test, pending check, honest waiting + refresh')
     check_round2_fixes(served)
     print('PASS  round 2 fixes: active test snapshot preserved across Start, one pending/check per unit open')
+    check_full_coverage_and_draws(served)
+    print('PASS  full coverage & draws: coverage line, Covers expand/fold, small_pool, /draw + Take another')
 
 
 if __name__ == '__main__':

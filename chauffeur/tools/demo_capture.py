@@ -317,6 +317,11 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     const sheet = document.querySelector('#pwa-study-overlay .pwa-sheet');
     const topLine = document.querySelector('#pwa-study-body [data-study-top-line]');
     const progress = document.querySelector('#pwa-study-body [data-study-progress]');
+    const coverage = document.querySelector('#pwa-study-body [data-study-coverage]');
+    const sheetCovers = document.querySelector('#pwa-study-body [data-study-covers="sheet"]');
+    const sheetCoversBtn = sheetCovers?.querySelector?.('[data-study-covers-toggle]');
+    const sheetCoversList = sheetCovers?.querySelector?.('[data-study-covers-list]');
+    const cardsCovers = document.querySelector('#pwa-study-body [data-study-covers="cards"]');
     const practice = document.querySelector('#pwa-study-body [data-study-practice-cards]');
     const testRow = document.querySelector('#pwa-study-body [data-study-test-row]');
     const coming = document.querySelector('#pwa-study-body [data-study-coming-up]');
@@ -337,12 +342,22 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       });
     const hasTaughtSections = ['Cloud kinds', 'How rain forms'].every(title =>
       taughtBlocks.some(block => block.heading === title && block.bullets.length === 3));
+    const coversListText = sheetCoversList?.textContent || '';
     ready = path.endsWith('/app')
       && visible(body)
       && (body.textContent || '').includes('Clouds and rain')
       && hasTaughtSections
       && visible(topLine) && (topLine.textContent || '').includes('Clouds quiz')
       && visible(progress) && (progress.textContent || '').includes('Known 5 · Learning 4 · Not started 3')
+      && visible(coverage) && (coverage.textContent || '').includes('9 points')
+      && (coverage.textContent || '').includes('1 not covered')
+      && visible(sheetCoversBtn) && sheetCoversBtn.getAttribute?.('aria-expanded') === 'true'
+      && (sheetCoversBtn.textContent || '').includes('Covers:')
+      && (sheetCoversBtn.textContent || '').includes('1 gap')
+      && visible(sheetCoversList) && coversListText.includes('Puddles')
+      && coversListText.includes('coming up')
+      && coversListText.includes('Runoff moves rain into puddles and streams.')
+      && visible(cardsCovers) && (cardsCovers.textContent || '').includes('Covers:')
       && visible(practice) && (practice.textContent || '').includes('Practice 12 cards')
       && visible(testRow)
       && (testRow.textContent || '').includes('Clouds quiz')
@@ -362,17 +377,20 @@ SURFACE_STATE = r"""({shot, final = false}) => {
           && rect.left >= sheetBox.left && rect.right <= sheetBox.right;
       };
       ready = ready && !!sheetBox && (sheet.scrollTop || 0) === 0
-        && inStudyFrame(comingSummary) && inStudyFrame(matsSummary);
+        && inStudyFrame(coverage) && inStudyFrame(sheetCoversList);
     }
   }
   if (shot === 'study-test') {
     const body = document.querySelector('#pwa-study-body');
+    const testCovers = document.querySelector('#pwa-study-body [data-study-covers="test"]');
     const counter = document.querySelector('#pwa-study-body [data-study-counter]');
     const reveal = document.querySelector('#pwa-study-body [data-study-reveal]');
     const nextBtn = document.querySelector('#pwa-study-body [data-study-next]');
     ready = path.endsWith('/app')
       && visible(body)
       && (body.textContent || '').includes('Clouds quiz')
+      && visible(testCovers) && (testCovers.textContent || '').includes('Covers:')
+      && (testCovers.textContent || '').includes('Cloud kinds')
       && visible(counter) && (counter.textContent || '').includes('1 of 6')
       && visible(reveal) && (reveal.textContent || '').includes('Right')
       && visible(nextBtn);
@@ -1357,6 +1375,10 @@ def _capture_pages(served, data, token, out, shots):
                         "(args) => pwaStudyOpenUnit(args.member_id, args.unit_id)",
                         dict(member_id='pip', unit_id=seeded_study['unit_id']),
                     )
+                    covers_toggle = page.locator('#pwa-study-body [data-study-covers="sheet"] [data-study-covers-toggle]')
+                    covers_toggle.wait_for(state='visible', timeout=READY_TIMEOUT)
+                    if covers_toggle.get_attribute('aria-expanded') != 'true':
+                        covers_toggle.click(timeout=READY_TIMEOUT)
                     _wait_surface(page, 'study-unit')
                     page.evaluate("""() => {
                       window.scrollTo(0, 0);

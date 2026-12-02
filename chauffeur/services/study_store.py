@@ -621,39 +621,9 @@ def attach_pending(attempt):
 
 def _is_latest_pool_attempt(member_id, pool_id, attempt):
     """Return True if attempt is still the latest answered occurrence of pool_id for member_id."""
-    attempt_date = dt.datetime.fromisoformat(attempt['taken_at']).date().isoformat()
     seen = _first(storage.study_question_seen_table,
                   (Query().member_id == member_id) & (Query().question_id == pool_id))
-    if seen is not None:
-        seen_attempt_id = seen.get('attempt_id')
-        if seen_attempt_id == attempt['id']:
-            return True
-        if seen_attempt_id is not None:
-            for other in list_attempts(member_id):
-                if other['id'] == seen_attempt_id:
-                    return False
-                if other['id'] == attempt['id']:
-                    return True
-            return False
-        if seen.get('seen_on') and seen['seen_on'] > attempt_date:
-            return False
-    tests = {}
-    for other in list_attempts(member_id):
-        if other['id'] == attempt['id']:
-            return True
-        tid = other['test_id']
-        if tid not in tests:
-            tests[tid] = get_test(tid)
-        other_test = tests[tid]
-        if not (other_test and other_test.get('draw')):
-            continue
-        qids = [q['id'] for q in other_test.get('questions') or [] if q.get('pool_id') == pool_id]
-        if not qids:
-            continue
-        if (any(qid in (other.get('missed') or []) or qid in (other.get('pending') or []) for qid in qids)
-                or other.get('total', 0) >= len(other_test.get('questions') or [])):
-            return False
-    return True
+    return bool(seen and seen.get('attempt_id') == attempt['id'])
 
 
 def resolve_pending_question(row, status):
