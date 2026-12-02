@@ -305,7 +305,7 @@ async function mountEditor(plan = makeHousehold(), tier = 'low') {
   const view = await mountTwin(dom.sceneHost, { plan, kit: input.kit, tier, bake: false, preserveCamera: true });
   while (!view.ready) await new Promise(r => setTimeout(r, 1));
   const abort = new AbortController();
-  const ops = [];
+  const ops = [], selectionChanges = [];
   const visibility = createVisibility({ storage: null });
   view.isPiecePickable = visibility.isPickable;
   const dock = createDock({ host: dom.dockHost });
@@ -333,7 +333,7 @@ async function mountEditor(plan = makeHousehold(), tier = 'low') {
     handleSources: [tools.gizmo, terrain, devices.fixtureHandles],
     selectPick: hit => hit?.kind === 'terraces' && (terrain.choose('terraces', hit.id), true) || devices.selectFixturePick(hit),
     selectTree: devices.selectScene,
-    selectionChanged: state => { terrain.selectionChanged(state); library.refresh(); },
+    selectionChanged: state => { selectionChanges.push(state); terrain.selectionChanged(state); library.refresh(); },
     pointerDown: event => devices.pointerDown(event) || library.pointerDown(event),
     pointerMove: event => terrain.pointerMove(event) || devices.pointerMove(event) || library.pointerMove(event),
     pointerUp: (event, cancel) => terrain.pointerUp(event, cancel) || devices.pointerUp(event, cancel) || library.pointerUp(event, cancel),
@@ -394,8 +394,37 @@ async function mountEditor(plan = makeHousehold(), tier = 'low') {
     return out;
   };
   const dispose = () => { abort.abort(); view.dispose(); };
-  return { plan, dom, view, canvas, tools, visibility, terrain, devices, ops, look, pixel, projectWorld, pointer, clickAt, dragBox, outlinesFor, visibleOutlineObjectsFor, dispose };
+  return { plan, dom, view, canvas, tools, visibility, terrain, devices, ops, selectionChanges, look, pixel, projectWorld, pointer, clickAt, dragBox, outlinesFor, visibleOutlineObjectsFor, dispose };
 }
+
+await test('scene_refresh_marks_only_unchanged_selection_notifications', async () => {
+  const ed = await mountEditor();
+  try {
+    const b = ed.plan.buildings.find(b => b.id === 'pool-house');
+    const walls = b.walls.filter(w => w.state !== 'ghost').slice(0, 3);
+    const refs = walls.map(w => ({ kind: 'wall', pieceId: w.id, buildingId: b.id }));
+    const last = () => ed.selectionChanges.at(-1);
+    ed.tools.selectionStore.set([refs[0]]);
+    assert.equal(last().id, refs[0].pieceId);assert.equal(last().refreshing, undefined);
+    const count = ed.selectionChanges.length;
+    ed.tools.refresh();assert.ok(ed.selectionChanges.length > count);
+    assert.equal(last().id, refs[0].pieceId);assert.equal(last().refreshing, true);
+    ed.tools.selectionStore.set(refs.slice(0, 2));
+    assert.equal(last().id, '__selection_set__');assert.equal(last().refreshing, undefined);
+    ed.tools.refresh();assert.equal(last().id, '__selection_set__');assert.equal(last().refreshing, true);
+    // refresh() prunes a vanished non-primary member through selectionStore.set(surviving).
+    b.walls = b.walls.filter(w => w.id !== refs[0].pieceId);
+    ed.tools.refresh();assert.equal(last().id, refs[1].pieceId);assert.equal(last().refreshing, true);
+    ed.tools.selectionStore.set(refs.slice(1));
+    b.walls = b.walls.filter(w => w.id !== refs[2].pieceId);
+    ed.tools.refresh();assert.equal(last().id, refs[1].pieceId);assert.equal(last().refreshing, undefined,'a vanished primary really changes selection');
+    ed.tools.selectionStore.set([{kind:'light_fixture',pieceId:'fix:yard-1'}]);
+    assert.equal(last().id,'fix:yard-1');assert.equal(last().refreshing,undefined);
+    ed.tools.refresh();assert.equal(last().id,'fix:yard-1');assert.equal(last().refreshing,true,'delegate-owned fixture refresh');
+    ed.tools.selectionStore.set([refs[1]]);
+    assert.equal(last().id, refs[1].pieceId);assert.equal(last().refreshing, undefined,'a real new selection has no refresh flag');
+  } finally { ed.dispose(); }
+});
 
 // ---------------------------------------------------------------------------
 // 2. Real household yard geometry: rendered bounds, canopy clipping,

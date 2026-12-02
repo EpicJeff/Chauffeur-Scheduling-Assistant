@@ -128,8 +128,7 @@ def test_css_contract(p):
     assert 'width: var(--editor-dock-width)' in css[css.rindex('#editor-dock {'):]
     adopted = css[css.index('#editor-dialog :is(#place-view, #houses-panel, #editor-front-door, #editor-advanced)'):]
     assert 'transform: none' in adopted[:adopted.index('}')], 'adopted Houses must shed its old translate(-50%, -50%)'
-    live_dialog = re.search(r'#editor-dialog\[data-dock="live"\]\s*\{([^}]+)\}', css)[1]
-    assert 'right: var(--editor-dock-width)' in live_dialog, 'the live dock stays outside the dialog backdrop and hit area'
+    assert 'data-dock="live"' not in css, 'House materials uses Properties without a dialog backdrop'
     actions = re.findall(r'#library-actions\s*\{([^}]+)\}', css)[-1]
     assert 'position: sticky' in actions and 'bottom: 0' in actions, 'selected asset actions stay in reach above a long catalogue'
     assert 'background: var(--editor-panel)' in actions and 'z-index: 1' in actions
@@ -256,14 +255,14 @@ await test('a conversation checkpoint reveals Argyle before asking to continue a
 await test('one centred dialog adopts existing nodes, replaces its predecessor, traps focus and consumes Esc first',async()=>{
  const {mountDialogs,openDialog,closeDialog}=await import(file('static/twin/editor/dialog.js'));
  const abort=new AbortController();mountDialogs({signal:abort.signal});
- const houses=el('houses-panel'),materials=el('house-materials'),parent=houses.parentElement;
+ const houses=el('houses-panel'),settings=el('editor-settings'),parent=houses.parentElement;
  el('editor-houses').focus();openDialog('houses-panel',{title:'Houses'});
  assert.equal(houses.hidden,false);assert.ok(el('editor-dialog').contains(houses));
- openDialog('house-materials',{title:'House materials'});
- assert.equal(houses.hidden,true);assert.equal(materials.hidden,false);assert.equal(el('editor-dialog').hidden,false);
+ openDialog('editor-settings',{title:'Settings'});
+ assert.equal(houses.hidden,true);assert.equal(settings.hidden,false);assert.equal(el('editor-dialog').hidden,false);
  let lower=0;const listener=()=>lower++;document.addEventListener('keydown',listener);
  el('editor-dialog-close').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
- assert.equal(lower,0);assert.equal(el('editor-dialog').hidden,true);assert.equal(materials.hidden,true);
+ assert.equal(lower,0);assert.equal(el('editor-dialog').hidden,true);assert.equal(settings.hidden,true);
  assert.equal(document.activeElement,el('editor-menu').querySelector('summary'),'closed menu actions restore focus to its summary');
  assert.equal(houses.parentElement,parent);assert.equal(el('houses-panel'),houses);
  document.removeEventListener('keydown',listener);
@@ -274,7 +273,39 @@ await test('one centred dialog adopts existing nodes, replaces its predecessor, 
  el('editor-dialog-close').dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}));
  assert.equal(document.activeElement,input);input.remove();closeDialog();abort.abort();
 });
-await test('House materials keeps dock tabs, tiles, actions and captured row drops live; other dialogs block them',async()=>{
+await test('Properties onLeave runs once on replace or clear, survives re-entry and never becomes previous',async()=>{
+ const {createDock}=await import(file('static/twin/editor/dock.js')),dock=createDock({host:el('editor-dock')});
+ const before=document.createElement('section'),temporary=document.createElement('section'),after=document.createElement('section');
+ let leaves=0;
+ const onLeave=()=>{leaves++;temporary.hidden=true;dock.properties.clear(temporary);};
+ try {
+  dock.properties.render(before,{crumbs:['Before']});
+  dock.properties.render(temporary,{crumbs:['Temporary'],onLeave});
+  dock.properties.render(temporary,{crumbs:['Temporary'],onLeave,reveal:false});assert.equal(leaves,0);
+  dock.properties.render(after,{crumbs:['After'],reveal:false});assert.equal(leaves,0);assert.ok(shown(temporary));
+  dock.properties.render(after,{crumbs:['After']});assert.equal(leaves,1);assert.ok(shown(after));
+  dock.properties.clear(after);assert.ok(shown(before));assert.ok(!shown(temporary));assert.equal(leaves,1);
+  dock.properties.clear(temporary);assert.equal(leaves,1);
+  dock.properties.render(temporary,{onLeave});dock.properties.clear(temporary);assert.equal(leaves,2);assert.ok(shown(before));
+  dock.properties.clear(temporary);assert.equal(leaves,2);
+  dock.properties.render(temporary,{onLeave});dock.properties.clear();assert.equal(leaves,3);assert.ok(shown(el('properties-empty')));
+ } finally {dock.dispose();before.remove();temporary.remove();after.remove();}
+});
+await test('replacing an armed Properties tool leaves it once and preserves the ordinary page',async()=>{
+ const {createDock}=await import(file('static/twin/editor/dock.js')),dock=createDock({host:el('editor-dock')});
+ const page=document.createElement('section'),first=document.createElement('section'),second=document.createElement('section');
+ let leaves=0;
+ const onLeave=()=>{leaves++;first.hidden=true;dock.properties.clear(first);};
+ try {
+  dock.properties.render(page,{crumbs:['Page']});
+  dock.properties.render(first,{tool:true,onLeave});
+  dock.properties.render(first,{tool:true,onLeave});assert.equal(leaves,0,'same tool remains armed');
+  dock.properties.render(second,{tool:true});assert.equal(leaves,1);assert.ok(shown(second));
+  dock.properties.clear(first);assert.equal(leaves,1,'replacement consumes cleanup before re-entry');
+  dock.properties.clear(second);assert.ok(shown(page));assert.ok(!shown(first));
+ } finally {dock.dispose();page.remove();first.remove();second.remove();}
+});
+await test('House materials in Properties disposes on leave, keeps Library drops live and yields to multi-select; Settings stays modal',async()=>{
  const {mountDialogs}=await import(file('static/twin/editor/dialog.js')),
   {createDock}=await import(file('static/twin/editor/dock.js')),
   {createLibrary}=await import(file('static/twin/editor/library.js')),
@@ -283,25 +314,35 @@ await test('House materials keeps dock tabs, tiles, actions and captured row dro
  const plan=samplePlan(),ops=[],owned=[],previousFetch=globalThis.fetch,previousAt=document.elementFromPoint;
  globalThis.fetch=window.fetch=async url=>({ok:true,status:200,text:async()=>String(url).endsWith('/imports')?'[]':JSON.stringify({materials:[{id:'live-stone',name:'Live stone',thumbnail_url:'/stone.png'},{id:'drop-stone',name:'Drop stone',thumbnail_url:'/stone.png'}],items:[],imports:[]})});
  const library=createLibrary({dock,dialogs,view,kit:{},getPlan:()=>plan,tools:{selection:()=>({}),select(){}},op:async o=>ops.push(o),canEdit:()=>true,signal:abort.signal});
- const materials=el('house-materials');materials.replaceChildren();
- houseMaterialsShelf(materials,plan.buildings[0],{library,ownSlot:r=>owned.push(r),getPlan:()=>plan,getKit:()=>({}),canEdit:()=>true,op:async o=>ops.push(o)});
- // Native hit testing and inert gate pointer delivery. The CSS contract above
- // proves the live host excludes the dock; this gate models native inert in Node.
+  const materials=el('house-materials');materials.hidden=true;materials.replaceChildren();let leaves=0,members=[];
+  const closeMaterials=()=>{for(const row of owned.splice(0))row.dispose();materials.replaceChildren();materials.hidden=true;dock.properties.clear(materials);};
+  const openMaterials=()=>{
+   const showing=shown(materials);
+   if(!showing)houseMaterialsShelf(materials,plan.buildings[0],{library,ownSlot:r=>owned.push(r),getPlan:()=>plan,getKit:()=>({}),canEdit:()=>true,op:async o=>ops.push(o)});
+   dock.properties.render(materials,{crumbs:[plan.buildings[0].name,'House materials'],back:()=>dock.properties.clear(materials),onLeave:()=>{leaves++;closeMaterials();},reveal:!showing});
+  };
+ const {createCards}=await import(file('static/twin/editor/cards.js'));
+  const cards=createCards({dock,library,openHouseMaterials:openMaterials,selectionStore:{members:()=>members,kinds:()=>new Map([['room',[]],['wall',[]]])},getPlan:()=>plan,getKit:()=>({materials:{floor:{id:'default-floor'}}}),getLabel:()=>'',canEdit:()=>true,
+  select(){},edit:async()=>{},op:async o=>ops.push(o),haLink:{draw(){},state:()=>({available:false})}});
+ // Model native inert for pointer delivery in the Node DOM rig.
  const pointerClick=async node=>{assert.ok(!isDisabled(node),'pointer target must be outside inert ancestors');await press(node);};
  try {
-  dialogs.openDialog('house-materials',{title:'House materials',dock:'live'});
-  assert.equal(el('editor-dialog').getAttribute('aria-modal'),'false');assert.equal(el('editor-dialog').dataset.dock,'live');
-  assert.equal(el('editor-scene').inert,true);assert.ok(!el('editor-dock').inert);
+   members=[{pieceId:'b',buildingId:'b'}];cards.draw(members[0]);
+   await press(el('piece-card').querySelectorAll('button').find(button=>button.textContent==='House materials'));
+  assert.equal(el('properties-crumbs').textContent,'Our house > House materials');
+  assert.equal(el('editor-dialog').hidden,true);assert.ok(!el('editor-scene').inert);assert.ok(!el('editor-dock').inert);
+  assert.ok(shown(materials));assert.ok(!shown(el('piece-card')));
   await pointerClick(el('dock-tab-library'));assert.equal(dock.current(),'library');
   const tile=el('library-entries').querySelector('[data-material="live-stone"]');await pointerClick(tile);
   assert.equal(library.selected().id,'live-stone');assert.ok(!isDisabled(el('library-actions').querySelector('a')));
-  const row=materials.querySelector('[data-library-slot="Panes"]');assert.ok(row,'dialog contains real domain-owned slot rows');
+  const row=materials.querySelector('[data-library-slot="Panes"]');assert.ok(row,'Properties contains real domain-owned slot rows');
+   openMaterials();assert.equal(materials.querySelector('[data-library-slot="Panes"]'),row);assert.equal(leaves,0);
   await pointerClick(row.querySelector('[data-slot-use]'));assert.equal(ops.length,1);
   assert.deepEqual(ops.at(-1),{op:'set_material',building:'b',target:{building:'b',role:'pane'},material:{id:'live-stone'}});
-  assert.ok(row.querySelectorAll('input').some(input=>input.type==='color'),'live dialog keeps tint available');
-  assert.ok(row.querySelector('[data-slot-u]')&&row.querySelector('[data-slot-v]')&&row.querySelector('[data-slot-rotation]'),'live dialog exposes the shared UV controls');
+  assert.ok(row.querySelectorAll('input').some(input=>input.type==='color'),'Properties keeps tint available');
+  assert.ok(row.querySelector('[data-slot-u]')&&row.querySelector('[data-slot-v]')&&row.querySelector('[data-slot-rotation]'),'Properties exposes the shared UV controls');
   for(const name of ['Paving','Mulch','Patio concrete','Fence','Pool interior','Pool waterline','Pool coping'])
-   assert.ok(materials.querySelector(`[data-library-slot="${name}"]`),'live dialog exposes '+name);
+   assert.ok(materials.querySelector(`[data-library-slot="${name}"]`),'Properties exposes '+name);
   document.elementFromPoint=()=>row.querySelector('[data-slot-name]');
   const dragged=el('library-entries').querySelector('[data-material="drop-stone"]');
   dragged.dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerId:57,clientX:100,clientY:100,bubbles:true,cancelable:true}));
@@ -309,19 +350,14 @@ await test('House materials keeps dock tabs, tiles, actions and captured row dro
   dragged.dispatchEvent(new PointerEvent('pointermove',{pointerId:57,clientX:500,clientY:400,bubbles:true}));
   assert.ok(row.classList.contains('editor-slot-dragover'));
   dragged.dispatchEvent(new PointerEvent('pointerup',{pointerId:57,clientX:500,clientY:400,bubbles:true}));await wait(30);
-  assert.equal(ops.length,2);assert.deepEqual(ops[1],{...ops[0],material:{id:'drop-stone'}});assert.equal(dialogs.current(),'house-materials');
+  assert.equal(ops.length,2);assert.deepEqual(ops[1],{...ops[0],material:{id:'drop-stone'}});assert.equal(dialogs.current(),null);
   assert.equal(library.selected().id,'live-stone','captured drop keeps the selected tile');
-  const focusables=[el('editor-dock'),el('editor-dialog')].flatMap(host=>[...host.querySelectorAll('button, input, select, textarea, a[href], summary, [tabindex]')])
-   .filter(n=>{const folded=n.closest('details:not([open])');return !n.disabled&&n.tabIndex!==-1&&shown(n)&&(!folded||folded.querySelector('summary')===n);});
-  focusables.at(-1).focus();key(focusables.at(-1),'Tab');assert.equal(document.activeElement,focusables[0],'Tab wraps from the dialog to the live dock');
-  focusables[0].dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}));
-  assert.equal(document.activeElement,focusables.at(-1),'Shift Tab wraps from dock to dialog');
-  // Escape in the live dock still closes the dialog before clearing the asset.
-  key(tile,'Escape');assert.equal(dialogs.current(),null);assert.equal(library.selected().id,'live-stone');
-  const {createCards}=await import(file('static/twin/editor/cards.js'));
-  const cards=createCards({dock,library,getPlan:()=>plan,getKit:()=>({materials:{floor:{id:'default-floor'}}}),getLabel:()=>'',canEdit:()=>true,
-   select(){},edit:async()=>{},op:async o=>ops.push(o),haLink:{draw(){},state:()=>({available:false})}});
-  cards.draw({pieceId:'room',buildingId:'b'});
+  await press(el('properties-back'));assert.equal(materials.hidden,true);assert.ok(shown(el('piece-card')));
+   assert.equal(leaves,1);assert.equal(materials.children.length,0);
+  assert.equal(el('properties-crumbs').textContent,'Our house');
+   openMaterials();assert.notEqual(materials.querySelector('[data-library-slot="Panes"]'),row);
+   members=[{pieceId:'room',buildingId:'b'}];cards.draw(members[0]);assert.equal(leaves,2);
+  assert.ok(!shown(materials));assert.ok(shown(el('piece-card')),'selection replaces the materials page');
   const floor=el('piece-card').querySelector('[data-library-slot="Floor"]');assert.ok(floor,'selected room exposes its Floor row in Properties');
   document.elementFromPoint=()=>floor.querySelector('[data-slot-name]');
   dragged.dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerId:58,clientX:100,clientY:100,bubbles:true,cancelable:true}));
@@ -330,11 +366,19 @@ await test('House materials keeps dock tabs, tiles, actions and captured row dro
   assert.ok(floor.classList.contains('editor-slot-dragover'));
   dragged.dispatchEvent(new PointerEvent('pointerup',{pointerId:58,clientX:500,clientY:600,bubbles:true}));await wait(30);
   assert.deepEqual(ops.at(-1),{op:'set_material',building:'b',target:{room:'room',surface:'floor'},material:{id:'drop-stone'}});
-  assert.equal(ops.length,3);assert.equal(library.selected().id,'live-stone');assert.equal(el('material-chooser'),null);cards.draw(null);
-  dialogs.openDialog('house-materials',{title:'House materials',dock:'live'});
+   assert.equal(ops.length,3);assert.equal(library.selected().id,'live-stone');assert.equal(el('material-chooser'),null);members=[];cards.draw(null);
+   assert.ok(shown(el('properties-empty')));assert.ok(!shown(materials));assert.equal(leaves,2);
+   openMaterials();assert.notEqual(materials.querySelector('[data-library-slot="Panes"]'),row);
+   // The editor selectionChanged delegate clears materials before the multi-card's reveal:false render.
+   dock.properties.clear(materials);assert.equal(leaves,3);
+   members=[{pieceId:'room',buildingId:'b'},{pieceId:'wall',buildingId:'b'}];cards.draw(members[0]);
+   assert.ok(shown(el('piece-card')));assert.ok(!shown(materials));assert.equal(el('properties-crumbs').textContent,'Selected pieces');
+   members=[];cards.draw(null);assert.ok(shown(el('properties-empty')));assert.ok(!shown(materials));
+   openMaterials();
   dialogs.openDialog('editor-settings',{title:'Settings'});
   assert.equal(el('editor-dialog').getAttribute('aria-modal'),'true');assert.ok(isDisabled(el('dock-tab-library')));assert.ok(isDisabled(tile));
-  dialogs.closeDialog();assert.ok(!el('editor-dock').inert);assert.equal(el('editor-dialog').dataset.dock,undefined);
+  dialogs.closeDialog();assert.ok(!el('editor-dock').inert);assert.ok(shown(materials));
+  await press(el('properties-back'));assert.ok(shown(el('properties-empty')));
  } finally {dialogs.closeDialog();owned.forEach(r=>r.dispose());materials.replaceChildren();dock.dispose();abort.abort();canvas.remove();globalThis.fetch=window.fetch=previousFetch;document.elementFromPoint=previousAt;}
 });
 await test('real Houses and Your place entry points share the dialog host; setup retains one accessible tab per step',async()=>{
@@ -344,7 +388,7 @@ await test('real Houses and Your place entry points share the dialog host; setup
  mountHouses({dialogs,signal:abort.signal,history:{},canLoad:()=>true,api:{request:async()=>({saves:[]})}});
  await press(el('editor-houses'));assert.equal(dialogs.current(),'houses-panel');
  assert.match(el('houses-status').textContent,/No saved houses/);
- dialogs.openDialog('house-materials',{title:'House materials'});assert.equal(el('houses-panel').hidden,true);
+  dialogs.openDialog('editor-settings',{title:'Settings'});assert.equal(el('houses-panel').hidden,true);
  const suggestedOutline=[[0,0],[10,0],[10,10],[0,10]];
  const plan=samplePlan();plan.buildings[0].levels[0].outline=suggestedOutline;
  const sheets={sources:[],page_roles:[],kinds:[{id:'other',label:'Other'}],place:{buildings:[{id:'b',name:'Our house',kind:'other',shell:{},footprint:suggestedOutline}],lot:{
@@ -354,7 +398,7 @@ await test('real Houses and Your place entry points share the dialog host; setup
  place=createPlace({dialogs,steps,getSheets:()=>sheets,getPlan:()=>plan,getLink:()=>null,canEdit:()=>true,
   request:async()=>({}),panel:{message(){}},onClose:()=>steps.close()});
  place.sync(sheets,{});place.open('Your files');assert.equal(dialogs.current(),'place-view');
- assert.equal(el('house-materials').hidden,true);assert.equal(el('editor-dialog-title').textContent,'Your place');
+  assert.equal(el('editor-settings').hidden,true);assert.equal(el('editor-dialog-title').textContent,'Your place');
  assert.equal(el('place-steps').getAttribute('role'),'tablist');
  assert.equal(el('place-steps').querySelectorAll('[role="tab"]').length,5);
  for(const name of ['Your files','Your lot','Build','Link to Home Assistant']) {
@@ -891,13 +935,15 @@ await test('real editor boot shows generation bar only for running, paused or re
  const advanced=el('editor-advanced');await press(el('menu-advanced'));
  assert.ok(el('editor-dialog').contains(advanced));assert.match(el('advanced-plan').value,/Our house/);
  await press(el('advanced-close'));assert.equal(advanced.hidden,true);
- await press(el('properties-house-materials'));assert.equal(el('editor-dialog-title').textContent,'House materials');
- assert.equal(el('editor-dialog').dataset.dock,'live');assert.ok(!el('editor-dock').inert);
+ await press(el('properties-house-materials'));
+ assert.equal(el('properties-crumbs').textContent,'Our house > House materials');
+ assert.ok(shown(el('house-materials')));assert.equal(el('editor-dialog').hidden,true);assert.ok(!el('editor-scene').inert);
  const expectedMaterials=document.createElement('div');
  (await import(file('static/twin/editor/house_materials.js'))).houseMaterialsShelf(expectedMaterials,plan.buildings[0],{getPlan:()=>plan,canEdit:()=>true,op:async()=>{}});
  assert.deepEqual(el('house-materials').querySelectorAll('[data-library-slot]').map(n=>n.dataset.librarySlot),
   expectedMaterials.querySelectorAll('[data-library-slot]').map(n=>n.dataset.librarySlot));
- await press(el('menu-settings'));assert.equal(el('house-materials').hidden,true);
+ await press(el('menu-settings'));assert.ok(shown(el('house-materials')));assert.ok(el('editor-dock').inert);
+ assert.equal(el('editor-dialog').getAttribute('aria-modal'),'true');
  assert.ok(el('editor-dialog').contains(el('menu-reset-spend')));closeDialog();
  setupBuildings=[];plan.buildings=[];await globalThis.houseOptions.afterLoad({round:1});
  assert.equal(el('editor-front-door').hidden,false);assert.ok(el('editor-dialog').contains(el('editor-front-door')));

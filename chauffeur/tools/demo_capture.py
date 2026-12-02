@@ -170,12 +170,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   }
   if (shot === 'twin-yard-look' || shot === 'twin-lawn-blades') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
-    if (final) ready = ready && seen('#house-materials [data-yard-look="lawn"]')
-      && seen('#house-materials [data-yard-look="water"]')
-      && ['lawn', 'water'].every(part => {
-        const rect = document.querySelector(`#house-materials [data-yard-look="${part}"]`).getBoundingClientRect();
-        return rect.top >= 0 && rect.bottom <= window.innerHeight;
-      });
+    if (final) {
+      const properties = document.querySelector('#editor-sidebar')?.getBoundingClientRect();
+      const lawn = document.querySelector('#properties-content #house-materials [data-yard-look="lawn"]')?.getBoundingClientRect();
+      ready = ready && ['lawn', 'water'].every(part => seen(`#properties-content #house-materials [data-yard-look="${part}"]`))
+        && !!properties && !!lawn && lawn.top >= properties.top && lawn.top < properties.bottom;
+    }
   }
   if (shot === 'twin-lawn-blades' && final) {
     ready = ready && seen('#house-materials [data-grass-stats]')
@@ -1047,10 +1047,16 @@ def _capture_pages(served, data, token, out, shots):
                             timeout=READY_TIMEOUT)
                         if shot in ('twin-yard-look', 'twin-lawn-blades'):
                             editor.locator('#properties-house-materials').click(timeout=READY_TIMEOUT)
-                            editor.wait_for_selector('#house-materials [data-yard-look="water"]', state='visible', timeout=READY_TIMEOUT)
+                            # Each card can be taller than Properties: reveal them
+                            # separately, then leave Lawn look's top in the shot.
+                            for part in ('lawn', 'water'):
+                                card = editor.locator(f'#properties-content #house-materials [data-yard-look="{part}"]')
+                                card.wait_for(state='visible', timeout=READY_TIMEOUT)
+                                card.scroll_into_view_if_needed(timeout=READY_TIMEOUT)
                             editor.evaluate("""() => {
                               const lawn = document.querySelector('#house-materials [data-yard-look="lawn"]');
-                              lawn.parentElement.scrollIntoView({block:'start', behavior:'instant'});
+                              const properties = document.querySelector('#editor-sidebar');
+                              properties.scrollTop += lawn.getBoundingClientRect().top - properties.getBoundingClientRect().top - properties.clientTop - 8;
                             }""")
                         elif shot == 'twin-pad-edge-focus':
                             editor.evaluate("""() => {

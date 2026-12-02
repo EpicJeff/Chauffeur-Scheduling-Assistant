@@ -48,33 +48,54 @@ export function createDock({ host }) {
     back.disabled = !state?.back;
     if (reveal) el('properties-heading').scrollIntoView({ block: 'nearest' });
   }
+  function leave(node) {
+    const state = pages.get(node), onLeave = state?.onLeave;
+    if (!onLeave) return;
+    // Consume before calling: disposal may clear this page again. A disposed
+    // page must never be brought back through another page's history.
+    state.onLeave = null;
+    for (const value of pages.values()) if (value.previous === node) value.previous = null;
+    onLeave();
+  }
   const api = {
-    render(node, { crumbs = [], back = null, tool: armed = false, reveal = true } = {}) {
+    render(node, { crumbs = [], back = null, tool: armed = false, reveal = true, onLeave = null } = {}) {
       if (!node) return;
       let state = pages.get(node);
       if (!state) {
         const slot = document.createElement('div'); slot.className = 'properties-page';
         content.append(slot); slot.append(node); state = { slot }; pages.set(node, state);
       }
-      Object.assign(state, { crumbs, back }); node.hidden = false;
-      if (armed) tool = node;
+      Object.assign(state, { crumbs, back, onLeave }); node.hidden = false;
+      if (armed) {
+        if (tool && tool !== node && pages.get(tool)?.onLeave) api.clear(tool);
+        tool = node;
+      }
       else {
         if (tool === node) tool = null;
         if (reveal || !page || page === node) {
-          if (page !== node) state.previous = page;
+          if (page !== node) {
+            if (pages.get(page)?.onLeave) api.clear(page);
+            state.previous = page === node ? null : page;
+          }
           page = node;
         }
       }
       paint(reveal);
     },
     clear(node = null) {
-      if (!node) { page = null; tool = null; }
+      if (!node) {
+        const leaving = [page, tool];
+        page = null; tool = null;
+        for (const current of leaving) leave(current);
+      }
       else {
         if (page === node) {
           const previous = pages.get(node)?.previous;
           page = previous && !previous.hidden ? previous : null;
+          pages.get(node).previous = null;
         }
         if (tool === node) tool = null;
+        leave(node);
       }
       paint();
     },

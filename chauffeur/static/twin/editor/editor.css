@@ -558,6 +558,13 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 #properties-content label { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; margin: 8px 0; }
 #properties-content input:not([type="checkbox"]), #properties-content select { max-width: 100%; min-width: 0; }
 #properties-content #roof-choices { display: flex; flex-wrap: wrap; gap: 6px; }
+/* The materials shelf shares Properties width; long names and look choices wrap. */
+#house-materials section + section { margin-top: 16px; }
+#properties-content #house-materials, #house-materials section,
+#house-materials .editor-slot-line > label, #house-materials .editor-yard-look-row > * { min-width: 0; max-width: 100%; }
+#house-materials .editor-slot-line > label { flex-wrap: wrap; }
+#house-materials .editor-yard-look-row > :is(span, label, output),
+#house-materials .editor-yard-look-note, #house-materials button { overflow-wrap: anywhere; }
 #editor-dock #editor-history { position: static; width: auto; max-height: none; margin-top: 12px; }
 #editor-history #editor-edit-timing { position: static; width: auto; max-width: none; max-height: none; padding: 0; border: 0; background: transparent; }
 #editor-timing-section { border-top: 1px solid var(--editor-line); padding-top: 8px; margin-top: 8px; }
@@ -567,10 +574,6 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
    Only the host positions a dialog; adopted content retains its original nodes. */
 #editor-dialog { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
   padding: 16px; background: var(--twinScrim, rgba(0, 0, 0, .5)); }
-/* Slot dialogs share the scene with the dock, whose controls stay outside the scrim. */
-#editor-dialog[data-dock="live"] { right: var(--editor-dock-width);
-  top: var(--editor-header-bottom, 68px); bottom: var(--editor-status-height, 52px); }
-#editor-dialog[data-dock="live"] .editor-dialog-panel { max-height: 100%; }
 .editor-dialog-panel { display: flex; flex-direction: column; width: min(1100px, 100%); max-height: 90dvh;
   min-height: 0; overflow: hidden; border: 1px solid var(--editor-line); border-radius: 16px;
   background: var(--twinGlassStrong); backdrop-filter: blur(16px); }
@@ -583,15 +586,13 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 #editor-dialog #place-view > .place-header h2 { font-size: 16px; }
 /* The host's header already says Houses and has the Close. */
 #editor-dialog #houses-panel > .place-header { display: none; }
-#editor-dialog :is(#house-materials, #editor-settings, #library-import-settings-content) { padding: 16px 24px; }
+#editor-dialog :is(#editor-settings, #library-import-settings-content) { padding: 16px 24px; }
 #editor-dialog[data-content="editor-front-door"] .editor-dialog-panel,
 #editor-dialog[data-content="library-import-settings-content"] .editor-dialog-panel,
 #editor-dialog[data-content="editor-settings"] .editor-dialog-panel { width: min(480px, 100%); }
-#editor-dialog[data-content="house-materials"] .editor-dialog-panel { width: min(760px, 100%); }
 #editor-dialog #editor-settings { display: flex; flex-wrap: wrap; gap: 8px; }
 #editor-dialog label { display: block; color: var(--editor-muted); margin: 8px 0; }
 #editor-dialog input:not([type="checkbox"]), #editor-dialog select { max-width: 100%; min-width: 0; }
-#editor-dialog #house-materials section + section { margin-top: 16px; }
 #place-steps [aria-selected="true"] { background: var(--twinSelected); color: var(--twinSelectedText); }
 #editor-context-menu { position: fixed; z-index: 110; display: flex; flex-direction: column; gap: 4px;
   min-width: 210px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto;
