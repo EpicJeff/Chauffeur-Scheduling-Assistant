@@ -1,6 +1,20 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1028 (2026-12-02).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1029 (2026-12-02).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1029 (2026-12-02): study aids cover all of a unit's material, and practice tests are drawn from a question pool. Each unit has a point list built from everything it links to; the sheet, flashcards and a pool of questions are built against it and checked so every point is covered. New practice test draws 15 questions instantly, with no AI call. The sheet, flashcards and each test show what they cover.**
+
+Design `docs/design/study-full-coverage.md` (+ `-summary.md`); plan `docs/design/study-full-coverage-plan.md`.
+
+- **Point list.** The AI outlines all digested material in `OUTLINE_CHUNK_CHARS = 12000` chunks, up to 80 points per call, grouped by topic (`sanitize_outline_output`). Points are stored per unit (`study_store.add_point` / `list_points` / `update_point`); a re-outlined point whose wording matches keeps its id. Points from material past the taught line wait in Coming up.
+- **Built against the list.** For each point the next call writes a sheet bullet, 1 to 3 cards and 1 to 2 pool questions (recall, plus "why" where there is a reason). `study_aids.coverage` checks every point has a bullet, a visible card and a question; gaps go back once more, and a point still missing after 2 tries is "not covered". The 8-per-item and 120-per-unit card caps are replaced by the point rule. Retired points drop their bullets; orphaned pool questions are purged.
+- **Rebuild.** `CARD_RULES = 3`: every unit rebuilds once through the existing rebuild path; a card kept word for word keeps its progress.
+- **Draws.** `POST /api/study/tests/{task_id}/draw` (`/build` kept as an alias) runs `draw_practice_test`: 15 questions (the whole pool if smaller) from the linked units' taught pool, topics in turn, unseen before wrong before oldest seen, never the previous set when the pool is larger than 15. Stored as `study_tests` rows with `draw=True`; results are per student; old tests and attempts stay readable. When the pool is empty the route updates the linked units in the foreground, then draws. A late-checked answer resolved wrong resets its point's cards.
+- **Covers line.** Sheet, flashcards and each drawn test show "Covers: topic, topic, ... , N gap(s)"; tapping it lists points per topic and names gaps. The unit page shows "N points, all covered" (or the gap count). Argyle's study tools report the same coverage and a drawn test's topics.
+- **Page.** New practice test, Take another and Try the missed ones; while a draw is out, Start and the draw buttons are disabled, and a late draw response never replaces a run in progress or a newer action. A pending-check refresh that lands during a failed or waiting draw still applies.
+- **Allowance.** `study_daily_calls` default 20 with no upper limit; a value already set is kept.
+- Tests: `test_study_store`, `test_study_generate`, `test_study_aids`, `test_study_routes`, `test_study_agent_tools`, `test_study_check`, `test_study_state`, `test_study_view_live`.
+- Known: not device-verified; no live AI run. Points and cards cannot be edited by hand. Legacy `build_practice_test` remains for its tests only.
 
 **v2.499.1028 (2026-12-02): flashcards and study sheets rebuild once under the subject rules. Old cards that still test the subject keep their progress; the rest are hidden. The unit page has Rebuild cards beside Update now.**
 
