@@ -48,6 +48,105 @@ def snapshots():
     return {n: json.dumps(getattr(storage, 'study_' + n + '_table').all(), sort_keys=True) for n in TABLES}
 
 
+def summary_fixture():
+    u, m, card, test, other = seed()
+    today = dt.date.today()
+    ss.update_material(m['id'], {'meta': {'completed': True, 'content_id': '1'}})
+    ss.put_review('student', card['id'], box=3, due_on=today, last_status='right')
+    future = ss.add_card(u['id'], m['id'], 'Reviewed later?', {'kind': 'term', 'correct': SECRET})
+    ss.put_review('student', future['id'], box=2, due_on=today + dt.timedelta(days=2), last_status='right')
+    ss.add_card(u['id'], None, 'Unbound?', {'kind': 'term', 'correct': SECRET})
+    later = ss.list_materials(u['id'])[1]
+    ss.add_card(u['id'], later['id'], 'Coming up?', {'kind': 'term', 'correct': SECRET})
+    extra = ss.create_unit('student', 'science', 'Genetics')
+    sheet = ss.add_scan_material(extra['id'], 'student', 'Genes', 'Lesson')
+    ss.add_card(extra['id'], sheet['id'], 'Gene?', {'kind': 'term', 'correct': SECRET})
+    # Exercise stored links and the read-only Canvas matching fallback.
+    storage.add_kid_task(dict(id='canvas-exam', member_id='student', title='Canvas test', kind='test',
+        status='open', due_date=today.isoformat(), course_key='science',
+        url='https://school.invalid/courses/1/assignments/1'))
+    return u, extra
+
+
+def scenario_summary_cost_and_parity():
+    units = summary_fixture()
+    expected = {u['id']: {'progress': sa.progress('student', u['id']),
+        'due_cards': sum(c['unit_id'] == u['id'] for c in sa.todays_cards('student', limit=1000)),
+        'test': main._study_test_summary(sa.unit_tests(u['id'])[0]) if sa.unit_tests(u['id']) else None} for u in units}
+    with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        with ExitStack() as stack:
+            calls = {name: stack.enter_context(mock.patch.object(ss, name, wraps=getattr(ss, name)))
+                     for name in ('list_reviews', 'list_materials', 'list_cards', 'get_test_units')}
+            tasks = stack.enter_context(mock.patch.object(storage, 'get_kid_tasks', wraps=storage.get_kid_tasks))
+            before = snapshots()
+            response = client.get('/api/study/units?member_id=student', headers={'x-member-token': 'student'})
+            check(response.status_code == 200, response.text)
+            for row in response.json():
+                check({k: row[k] for k in expected[row['id']]} == expected[row['id']], 'summary matches service functions')
+            check(calls['list_reviews'].call_count == 1, 'one reviews read per child')
+            check(tasks.call_count == 1 and calls['get_test_units'].call_count == 2, 'one upcoming test-link pass')
+            for name in ('list_materials', 'list_cards'):
+                check([c.args[0] for c in calls[name].call_args_list] == [u['id'] for u in units], 'one ' + name + ' per unit')
+            check(before == snapshots(), 'summary remains read-only')
+        with mock.patch.object(ss, 'list_materials', wraps=ss.list_materials) as materials, mock.patch.object(ss, 'list_cards', wraps=ss.list_cards) as cards:
+            r = client.get(f'/api/study/units/{units[0]["id"]}?member_id=student', headers={'x-member-token': 'student'})
+            check(r.json()['progress'] == expected[units[0]['id']]['progress'], 'detail progress parity')
+            check(materials.call_count == cards.call_count == 1, 'detail reuses materials and cards')
+        storage.study_tests_table.truncate()
+        ss.update_unit(units[0]['id'], {'status_line': 'Waiting for allowance'})
+        with mock.patch.object(sa, 'unit_tests', side_effect=AssertionError('Do not loop over units')):
+            for task in ('exam', 'canvas-exam'):
+                r = client.get(f'/api/study/tests/{task}?member_id=student', headers={'x-member-token': 'student'})
+                check(r.status_code == 200 and r.json() == {'status': 'waiting'}, 'direct test links and matching fallback')
+
+
+def scenario_materials_roles_and_trim():
+    u, m, card, test, other = seed()
+    sheet = ss.add_scan_material(u['id'], 'student', 'Fractional', 'Lesson')
+    with storage.db_lock:
+        storage.study_materials_table.update({'position': 1.5, 'hidden': True}, storage.Query().id == sheet['id'])
+    with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        detail = client.get(f'/api/study/units/{u["id"]}?member_id=student', headers={'x-member-token': 'student'}).json()
+        material = next(row for row in detail['materials'] if row['id'] == sheet['id'])
+        check(material.get('position') == 1.5 and material.get('hidden') is True, 'materials expose positions and hidden state')
+        for target in ('student', 'parent', 'missing'):
+            r = client.get('/api/study/units?member_id=' + target, headers={'x-member-token': 'helper'})
+            check(r.status_code == 403, 'helper role checked before target')
+        r = client.post('/api/study/units', json={'member_id': 'student', 'class_key': ' science ', 'name': 'Trim'}, headers={'x-member-token': 'student'})
+        check(r.status_code == 200 and r.json()['class_key'] == 'science', 'class key stripped')
+
+
+def scenario_worksheet_threadpool():
+    import asyncio
+    import threading
+    seed()
+    def read(*args):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return {'worker_thread': threading.get_ident()}
+        raise AssertionError('Blocking worksheet read ran on the event loop')
+    with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member), mock.patch.object(study_scan, 'read_worksheet', side_effect=read):
+        r = TestClient(main.app).post('/api/study/worksheet/read', data={'member_id': 'student'},
+            files=[('photos', ('sheet.png', b'image', 'image/png'))], headers={'x-member-token': 'student'})
+        check(r.status_code == 200 and r.json().get('worker_thread'), 'worksheet read runs in a worker')
+
+
+def scenario_study_indexes():
+    from services.storage_sqlite import _translate
+    fields = {'units': ('id', 'member_id'), 'materials': ('id', 'unit_id'), 'sections': ('unit_id',),
+              'cards': ('id', 'unit_id', 'material_id'), 'reviews': ('member_id', 'card_id'),
+              'tests': ('id', 'task_id'), 'attempts': ('member_id', 'test_id'), 'test_units': ('task_id', 'unit_id')}
+    for name, keys in fields.items():
+        table = getattr(storage, 'study_' + name + '_table')
+        for key in keys:
+            sql, params = _translate(getattr(storage.Query(), key) == 'fixture')
+            plan = table._conn().execute(f'EXPLAIN QUERY PLAN SELECT doc_id, data FROM "{table.name}" WHERE {sql} ORDER BY doc_id', params).fetchall()
+            check(any('USING INDEX idx_' + table.name + '_' + key in row[3] for row in plan), f'indexed Query lookup: {name}.{key}')
+
+
 def scenario_routes(default_actor='student'):
     u, m, card, test, other = seed()
     with ExitStack() as stack:
@@ -201,6 +300,10 @@ def scenario_foreign_ids_and_choices():
 
 
 if __name__ == '__main__':
+    scenario_summary_cost_and_parity()
+    scenario_materials_roles_and_trim()
+    scenario_worksheet_threadpool()
+    scenario_study_indexes()
     scenario_routes()
     scenario_routes('parent')
     scenario_foreign_ids_and_choices()

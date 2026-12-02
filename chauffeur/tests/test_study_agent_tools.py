@@ -1,9 +1,56 @@
 """Role-aware Argyle study tools, exercising registration and dispatch."""
 from unittest import mock
 from contextlib import ExitStack
-from test_study_routes import seed, SECRET
+from test_study_routes import seed, SECRET, summary_fixture
 from harness import check
 from services import storage, study_aids as sa, study_store as ss, agent_tools_v2 as tools
+
+
+def scenario_summary_cost_and_parity():
+    units = summary_fixture()
+    expected = {u['id']: sa.progress('student', u['id']) for u in units}
+    fronts = [c['front'] for c in sa.todays_cards('student', limit=1000) if c['unit_id'] == units[0]['id']]
+    actor = storage.get_member('student')
+    with ExitStack() as stack:
+        calls = {name: stack.enter_context(mock.patch.object(ss, name, wraps=getattr(ss, name)))
+                 for name in ('list_reviews', 'list_materials', 'list_cards', 'get_test_units')}
+        tasks = stack.enter_context(mock.patch.object(storage, 'get_kid_tasks', wraps=storage.get_kid_tasks))
+        r = tools.execute_tool('get_study_units', {}, actor=actor)
+        for counts in expected.values():
+            check(f"{counts['known']} known, {counts['learning']} learning, {counts['not_started']} not started ({counts['total']} total)" in r['message'], 'tool progress parity')
+        check('Canvas test' in r['message'], 'tool uses earliest matched test')
+        check(calls['list_reviews'].call_count == 1, 'tool reads reviews once')
+        check(tasks.call_count == 1 and calls['get_test_units'].call_count == 2, 'tool resolves test links once')
+        for name in ('list_materials', 'list_cards'):
+            check([c.args[0] for c in calls[name].call_args_list] == [u['id'] for u in units], 'tool reads each unit once: ' + name)
+    with mock.patch.object(ss, 'list_materials', wraps=ss.list_materials) as materials, mock.patch.object(ss, 'list_cards', wraps=ss.list_cards) as cards:
+        r = tools.execute_tool('get_study_aids', {'unit_name': 'Cells'}, actor=actor)
+        check(all(front in r['message'] for front in fronts) and 'Reviewed later?' not in r['message'] and 'Coming up?' not in r['message'], 'tool due fronts match service')
+        check(materials.call_count == cards.call_count == 1, 'aids read only the selected unit once')
+
+
+def scenario_blank_and_ambiguous_inputs():
+    u, m, card, test, other = seed()
+    single = ss.create_unit('student', 'math', 'Single')
+    ss.add_scan_material(single['id'], 'student', 'Only material', 'Lesson')
+    actor = storage.get_member('student')
+    for blank in ('', '   '):
+        r = tools.execute_tool('set_taught_line', {'unit_name': 'Single', 'up_to': blank}, actor=actor)
+        check(r == {'status': 'error', 'message': 'Say which material you covered up to, or clear.'}, 'blank boundary refused')
+        check(ss.get_unit(single['id'])['hand_line'] is None, 'blank does not mutate')
+    storage.ensure_school_class('student', 'math', 'Math')
+    r = tools.execute_tool('get_study_units', {'class_name': '   '}, actor=actor)
+    check(r['status'] == 'success' and 'Cells' in r['message'] and 'Single' in r['message'], 'blank class omitted')
+    r = tools.execute_tool('get_study_aids', {'unit_name': 'Cells', 'test_name': '   '}, actor=actor)
+    check(r['status'] == 'success' and 'A lesson' in r['message'], 'blank test omitted')
+    ss.update_unit(other['id'], {'name': 'Cells'})
+    storage.add_kid_task(dict(id='sibling-exam', member_id='sibling', title='Cell test', kind='test', status='open'))
+    for name, args in [('get_study_aids', {'unit_name': 'Cells'}),
+                       ('get_study_aids', {'test_name': 'Cell test'}),
+                       ('set_taught_line', {'unit_name': 'Cells', 'up_to': 'clear'}),
+                       ('make_practice_test', {'test_name': 'Cell test'})]:
+        r = tools.execute_tool(name, args, actor=storage.get_member('parent'))
+        check(r['status'] == 'error' and 'Student: ' in r['message'] and 'Sibling: ' in r['message'], 'ambiguity names each child: ' + name)
 
 
 def scenario_tools():
@@ -68,6 +115,8 @@ def scenario_router_dispatch():
 
 
 if __name__ == '__main__':
+    scenario_summary_cost_and_parity()
+    scenario_blank_and_ambiguous_inputs()
     scenario_tools()
     scenario_router_dispatch()
     print('PASS study tools contract')

@@ -338,9 +338,29 @@ def scenario_study_news_priority_and_absence():
     m = ss.add_scan_material(u['id'], 'kid1', 'Sheet', 'Lesson')
     ss.add_card(u['id'], m['id'], 'Cell?', {'kind': 'term', 'correct': 'cell'})
     with mock.patch.object(family_digest, 'weather_line', return_value=''):
-        digest = main._build_kid_digests()
-        check('kid1' in digest['kids'], 'a single study line follows the existing single-line inclusion rule')
-        check('1 new flashcards in Cells' in '\n'.join(digest['kids']['kid1']['lines']), 'new cards line')
+        storage.set_cached_schedule({'events': [], 'assignments': {}, 'matched_rules': {}})
+        with mock.patch.object(main, '_kid_study_news', wraps=main._kid_study_news) as news:
+            digest = main._build_kid_digests(include_study=True)
+            check('kid1' not in digest['kids'] and news.call_count == 0, 'empty day skips study resolution and digest')
+        from services import agent_tools_v2
+        with mock.patch.object(agent_tools_v2, '_post_chat_message') as post:
+            main._send_kid_digests()
+            check(post.call_count == 0, 'new card alone sends no DM')
+        storage.add_routine({'id': 'study-routine', 'member_id': 'kid1', 'title': 'Brush teeth',
+                             'days_of_week': [], 'time_of_day': None})
+        k = main._build_kid_digests(include_study=True)['kids']['kid1']
+        check(k['lines'] == [] and k['count'] == 0, 'study does not change rides or count')
+        check(k['study_line'] == '\U0001f4da 1 new flashcard in Cells', 'singular study line')
+        with mock.patch.object(agent_tools_v2, '_post_chat_message') as post:
+            main._send_kid_digests()
+            body = post.call_args.args[2]
+            check('No rides \u2014 free day!' in body, 'routine day retains free-day reassurance')
+            check(body.index('free day!') < body.index('1 new flashcard in Cells'), 'study follows rides')
+        from fastapi.testclient import TestClient
+        with mock.patch.object(main, '_kid_study_news', side_effect=AssertionError('Kiosk must not resolve study news')):
+            for date in ('tomorrow', TOMORROW.isoformat()):
+                response = TestClient(main.app).get('/api/kids/digests?date=' + date)
+                check(response.status_code == 200 and 'study_line' not in response.text and 'flashcard' not in response.text, 'kiosk omits study')
         more = ss.create_unit('kid1', 'math', 'Fractions')
         taught = ss.add_scan_material(more['id'], 'kid1', 'Fraction worksheet', 'Lesson')
         for i in range(2):
@@ -351,23 +371,23 @@ def scenario_study_news_priority_and_absence():
             position=10, text='Later', canvas_updated=None, readable=True)[0]
         for i in range(3):
             ss.add_card(u['id'], coming['id'], f'Future {i}?', {'kind': 'term', 'correct': 'cell'})
-        lines = main._build_kid_digests()['kids']['kid1']['lines']
-        check(any('2 new flashcards in Fractions' in line for line in lines), 'most new taught cards wins')
+        line = main._build_kid_digests(include_study=True)['kids']['kid1'].get('study_line')
+        check('2 new flashcards in Fractions' in line, 'most new taught cards wins')
         storage.add_kid_task(dict(id='exam-study', member_id='kid1', title='Cell test', kind='test',
             status='open', due_date=TOMORROW.isoformat()))
         sa.set_test_units('exam-study', [u['id']])
         ss.save_test('exam-study', [u['id']], [], 'hash')
-        lines = main._build_kid_digests()['kids']['kid1']['lines']
-        check(any('Practice test ready for Cell test' in line for line in lines), 'test wins')
-        check(not any('new flashcards' in line for line in lines), 'one study line')
+        line = main._build_kid_digests(include_study=True)['kids']['kid1'].get('study_line')
+        check('Practice test ready for Cell test' in line, 'test wins')
+        check('new flashcards' not in line, 'one study line')
         # The sender claims today's delivery before building; today must still be included.
         with mock.patch.object(storage, 'get_app_state', return_value=today.isoformat()):
-            check(any('Practice test ready' in line for line in main._build_kid_digests()['kids']['kid1']['lines']), 'sender claim does not hide news')
+            check('Practice test ready' in main._build_kid_digests(include_study=True)['kids']['kid1']['study_line'], 'sender claim does not hide news')
         with storage.db_lock:
             storage.study_tests_table.update({'built_on': (today - datetime.timedelta(days=1)).isoformat()})
             storage.study_cards_table.update({'added_on': (today - datetime.timedelta(days=1)).isoformat()})
-        lines = main._build_kid_digests()['kids']['kid1']['lines']
-        check(not any('Practice test ready' in line or 'new flashcards' in line for line in lines), 'old news absent')
+        line = main._build_kid_digests(include_study=True)['kids']['kid1'].get('study_line')
+        check(not line, 'old news absent')
     for table in (storage.study_units_table, storage.study_materials_table, storage.study_cards_table,
                   storage.study_tests_table, storage.study_test_units_table, storage.kid_tasks_table):
         table.truncate()

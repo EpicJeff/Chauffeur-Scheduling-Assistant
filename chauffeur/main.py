@@ -16632,10 +16632,14 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
         'launch': launch,
         'status_days': status_days,
     }
-    if member.get('role') == 'child':
+    viewer = storage.get_member(viewer_id) if viewer_id else None
+    from services import scope as _scope
+    can_read_study = not viewer or _scope.reach(viewer, 'lists.kid_tasks') != _scope.NONE
+    if (request is not None and date_str == _dt.date.today().isoformat()
+            and member.get('role') == 'child' and can_read_study):
         try:
-            from services import study_aids
-            study_count = min(30, len(study_aids.todays_cards(member_id)))
+            from services import study_aids, study_store
+            study_count = min(30, len(study_aids.todays_cards(member_id))) if study_store.list_units(member_id) else 0
             if study_count:
                 payload['study_due'] = {'count': study_count}
         except Exception as se:
@@ -16645,9 +16649,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
     # the answer. A viewer with full reach (every household role today) is
     # untouched; internal callers (briefings, digests) pass no request and
     # resolve no viewer.
-    viewer = storage.get_member(viewer_id) if viewer_id else None
     if viewer:
-        from services import scope as _scope
         if _scope.reach(viewer, 'schedule.assignment') == _scope.NONE:
             payload['rides'] = [
                 {**r, 'driver': None, 'car': None,
@@ -16907,9 +16909,11 @@ def complete_kid_task_api(task_id: str, req: KidTaskCompleteRequest):
 
 # Study reads deliberately compute the line without persisting auto_line:
 # study_aids.taught_line is a refresh operation, whereas HTTP GETs are read-only.
-def _study_line(unit):
+def _study_line(unit, materials=None):
     from services import study_aids, study_store
-    return study_aids._compute_line(unit, study_store.list_materials(unit['id']), study_aids._now())
+    if materials is None:
+        materials = study_store.list_materials(unit['id'])
+    return study_aids._compute_line(unit, materials, study_aids._now())
 
 
 def _study_identity(request, member_id):
@@ -16918,12 +16922,12 @@ def _study_identity(request, member_id):
     acting = auth.acting_member(request.headers, request.query_params, claimed)
     if auth.impersonation_refused(acting):
         raise HTTPException(status_code=403, detail='You can only act as the person signed in.')
-    member = storage.get_member(member_id or '')
-    if not member or member.get('role') != 'child':
-        raise HTTPException(status_code=400, detail='Study aids belong to a child.')
     actor = acting.get('member') or {}
     if actor.get('role') in ('helper', 'guest'):
         raise HTTPException(status_code=403, detail='Helpers cannot access study aids.')
+    member = storage.get_member(member_id or '')
+    if not member or member.get('role') != 'child':
+        raise HTTPException(status_code=400, detail='Study aids belong to a child.')
     if actor.get('role') == 'child' and actor.get('id') != member_id:
         raise HTTPException(status_code=403, detail='You can only access your own study aids.')
     return acting.get('id')
@@ -16975,37 +16979,43 @@ def _study_test_summary(task):
 
 @app.get('/api/study/units')
 def study_units(request: Request, member_id: str, class_key: Optional[str] = None):
-    from collections import Counter
-    from services import study_store, study_aids
+    from services import study_store
+    from services.agent_tools_v2 import _study_unit_summaries
     _study_identity(request, member_id)
     classes = {c['key']: storage.school_class_display(c) for c in storage.get_school_classes(member_id)}
-    due = Counter(c['unit_id'] for c in study_aids.todays_cards(member_id, limit=1000))
     out = []
-    for unit in study_store.list_units(member_id, class_key):
-        tests = study_aids.unit_tests(unit['id'])
+    for unit, line, counts, due, tests in _study_unit_summaries(
+            member_id, study_store.list_units(member_id, class_key)):
         out.append({'id': unit['id'], 'name': unit['name'], 'class_key': unit['class_key'],
                     'class_display': classes.get(unit['class_key']) or unit['class_key'],
                     'test': _study_test_summary(tests[0]) if tests else None,
-                    'progress': study_aids.progress(member_id, unit['id']),
-                    'status_line': unit['status_line'], 'due_cards': due[unit['id']]})
+                    'progress': counts,
+                    'status_line': unit['status_line'], 'due_cards': len(due)})
     return out
 
 
 @app.get('/api/study/units/{unit_id}')
 def study_unit(unit_id: str, request: Request, member_id: str):
     from services import study_store, study_aids
+    from services.agent_tools_v2 import _study_card_state
+    import datetime as dt
     _study_identity(request, member_id)
     unit = _study_owned('unit', unit_id, member_id)
-    line = _study_line(unit)
     materials = study_store.list_materials(unit_id)
+    line = _study_line(unit, materials)
     by_id = {m['id']: m for m in materials}
     def coming_up(ids):
         return any(mid not in by_id or not study_aids.is_taught(by_id[mid], line) for mid in ids if mid)
     sections = [dict(s, coming_up=coming_up(s['material_ids'])) for s in study_store.list_sections(unit_id)]
+    raw_cards = study_store.list_cards(unit_id)
     cards = [dict(_study_question(c, 'front'), hidden=bool(c.get('hidden')),
-                  coming_up=coming_up([c.get('material_id')])) for c in study_store.list_cards(unit_id)]
+                  coming_up=coming_up([c.get('material_id')])) for c in raw_cards]
+    reviews = {r['card_id']: r for r in study_store.list_reviews(member_id)}
+    counts, _ = _study_card_state(materials, raw_cards, line, reviews, dt.date.today().isoformat())
     tests = []
-    for task in study_aids.unit_tests(unit_id):
+    upcoming = [t for t, ids in study_aids._upcoming_tests(
+        member_id, dt.date.today().isoformat(), [unit], {unit_id: materials}) if unit_id in ids]
+    for task in sorted(upcoming, key=lambda t: t['due_date']):
         row = _study_test_summary(task)
         test = study_store.latest_test(task['id'])
         if test:
@@ -17015,9 +17025,10 @@ def study_unit(unit_id: str, request: Request, member_id: str):
                 row['last_attempt'] = study_aids.attempt_line(attempt)
         tests.append(row)
     return {'unit': unit, 'sections': sections, 'cards': cards,
-            'materials': [{**{k: m[k] for k in ('id', 'title', 'source', 'type', 'readable')},
+            'materials': [{**{k: m[k] for k in ('id', 'title', 'source', 'type', 'readable', 'position')},
+                           'hidden': bool(m.get('hidden')),
                            'coming_up': not study_aids.is_taught(m, line)} for m in materials],
-            'line': line, 'progress': study_aids.progress(member_id, unit_id), 'tests': tests}
+            'line': line, 'progress': counts, 'tests': tests}
 
 
 @app.post('/api/study/units')
@@ -17030,7 +17041,7 @@ def study_create_unit(request: Request, body: dict):
     key = body.get('class_key')
     if not isinstance(key, str) or not key.strip():
         raise HTTPException(status_code=400, detail='Choose a class for this unit.')
-    return _study_call(study_store.create_unit, member_id, key, name.strip())
+    return _study_call(study_store.create_unit, member_id, key.strip(), name.strip())
 
 
 @app.post('/api/study/units/{unit_id}/line')
@@ -17088,12 +17099,23 @@ def study_hide_card(card_id: str, request: Request, body: dict):
 @app.get('/api/study/tests/{task_id}')
 def study_get_test(task_id: str, request: Request, member_id: str):
     from services import study_store, study_aids
+    import datetime as dt
     _study_identity(request, member_id)
-    _study_owned('task', task_id, member_id)
+    task = _study_owned('task', task_id, member_id)
     test = study_store.latest_test(task_id)
     if not test:
-        units = [u for u in study_store.list_units(member_id)
-                 if any(t['id'] == task_id for t in study_aids.unit_tests(u['id']))]
+        units = []
+        if (task.get('status') != 'done' and task.get('kind') == 'test'
+                and task.get('due_date') and task['due_date'] >= dt.date.today().isoformat()):
+            links = study_store.get_test_units(task_id)
+            if links:
+                units = [study_store.get_unit(row['unit_id']) for row in links]
+                units = [u for u in units if u and u['member_id'] == member_id]
+            elif study_aids._canvas_id(task) is not None:
+                candidates = study_store.list_units(member_id)
+                materials = {u['id']: study_store.list_materials(u['id']) for u in candidates}
+                ids = study_aids._match_units(task, candidates, materials)
+                units = [u for u in candidates if u['id'] in ids]
         return {'status': 'waiting' if any(
             (u.get('status_line') or '').lower().startswith(('updating', 'waiting'))
             for u in units) else 'none'}
@@ -17162,6 +17184,7 @@ def study_default_unit(request: Request, member_id: str, class_key: str = ''):
 @app.post('/api/study/worksheet/read')
 async def study_read_worksheet(request: Request):
     import base64
+    from starlette.concurrency import run_in_threadpool
     from services import study_scan
     async with request.form() as form:
         member_id, _ = _study_body(request, form)
@@ -17174,7 +17197,7 @@ async def study_read_worksheet(request: Request):
             if len(data) > 10 * 1024 * 1024:
                 raise HTTPException(status_code=413, detail='Each photo must be no larger than 10 MB.')
             images.append({'mime': (photo.content_type or '').lower(), 'b64': base64.b64encode(data).decode('ascii')})
-    return study_scan.read_worksheet(member_id, images)
+    return await run_in_threadpool(study_scan.read_worksheet, member_id, images)
 
 
 @app.post('/api/study/worksheet/save')
@@ -19201,10 +19224,11 @@ def _kid_study_news(member_id):
                     for card in study_aids.unit_deck(member_id, unit['id']))
         if count > best[0]:
             best = (count, unit['name'])
-    return f'\U0001f4da {best[0]} new flashcards in {best[1]}' if best[0] else None
+    noun = 'flashcard' if best[0] == 1 else 'flashcards'
+    return f'\U0001f4da {best[0]} new {noun} in {best[1]}' if best[0] else None
 
 
-def _build_kid_digests(target_date=None, routine_bus=True):
+def _build_kid_digests(target_date=None, routine_bus=True, include_study=False):
     """Per-child digest content for one day (default TOMORROW), built on
     member_day's ride resolution so the digest always matches what the kid's
     My Day shows (three-way passenger binding, split-leg collapse, per-leg
@@ -19386,14 +19410,14 @@ def _build_kid_digests(target_date=None, routine_bus=True):
             lines[:0] = status_lines  # status leads, before even the launch line
 
         routine_items = storage.routines_for_day(m['id'], date_str)
-        try:
-            study_line = _kid_study_news(m['id'])
-            if study_line:
-                lines.append(study_line)
-        except Exception as se:
-            logger.warning('Kid study digest resolve failed: %s', se)
         if not lines and not routine_items and not task_lines:
             continue
+        study_line = None
+        if include_study:
+            try:
+                study_line = _kid_study_news(m['id'])
+            except Exception as se:
+                logger.warning('Kid study digest resolve failed: %s', se)
         streak = storage.compute_streak(m['id'])
         kids[m['id']] = {
             'name': m.get('name'), 'color_code': m.get('color_code'),
@@ -19405,6 +19429,8 @@ def _build_kid_digests(target_date=None, routine_bus=True):
             'routine_count': len(routine_items),
             'streak': (streak or {}).get('current') or 0,
         }
+        if study_line:
+            kids[m['id']]['study_line'] = study_line
     return {'date': date_str, 'label': family_digest.day_label(target),
             'weather': family_digest.weather_line(target), 'kids': kids}
 
@@ -19503,16 +19529,18 @@ def _kid_trip_line(ride, target):
 
 def _send_kid_digests():
     """K1 delivery: one evening Argyle DM per child previewing tomorrow.
-    The DM rails push to kids with phones for free; phone-less kids see the
-    SAME content on the kiosk strip (and the DM waits in their thread for
-    whatever shared device they next pick up)."""
-    digest = _build_kid_digests(routine_bus=False)
+    The DM rails push to kids with phones for free; the DM waits in their
+    thread on shared devices too. Study news stays in the evening DM; the
+    kiosk strip shares the day's rides, routines and tasks."""
+    digest = _build_kid_digests(routine_bus=False, include_study=True)
     weather = digest.get('weather')
     for m_id, k in (digest.get('kids') or {}).items():
         parts = [f"🌙 Tomorrow, {k['name']}!"]
         if weather:
             parts.append(weather)
         parts.extend(k['lines'] or ["No rides — free day! 🎉"])
+        if k.get('study_line'):
+            parts.append(k['study_line'])
         parts.extend(k.get('tasks') or [])
         if k['routine_count']:
             r_line = (f"📋 {k['routine_count']} routine thing"

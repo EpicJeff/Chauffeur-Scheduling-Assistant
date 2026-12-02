@@ -175,22 +175,32 @@ def scenario_past_day_the_rolling_cache_forgot():
 
 
 def scenario_study_due_and_facets():
+    import datetime
     from unittest import mock
-    from services import study_aids, scope
+    from services import study_aids, study_store, scope
     from starlette.requests import Request
     import main
     child = _seed()
-    with mock.patch.object(study_aids, 'todays_cards', return_value=[{}] * 40):
-        check(main.member_day(child['id'], '2026-07-31')['study_due'] == {'count': 30}, 'due capped')
-        parent = next(m for m in storage.get_all_members() if m.get('role') != 'child')
-        check('study_due' not in main.member_day(parent['id'], '2026-07-31'), 'adults have no row')
-        request = Request({'type': 'http', 'headers': [(b'x-member-token', b'parent-token')], 'query_string': b''})
-        with mock.patch.object(scope, 'reach', return_value=scope.NONE), mock.patch.object(storage, 'get_member_by_token', return_value=parent):
-            check('study_due' not in main.member_day(child['id'], '2026-07-31', request), 'homework facet')
-    with mock.patch.object(study_aids, 'todays_cards', return_value=[]):
-        check('study_due' not in main.member_day(child['id'], '2026-07-31'), 'nothing due omitted')
-    with mock.patch.object(study_aids, 'todays_cards', side_effect=RuntimeError('offline')):
-        check('study_due' not in main.member_day(child['id'], '2026-07-31'), 'failure degrades')
+    today = datetime.date.today().isoformat()
+    parent = next(m for m in storage.get_all_members() if m.get('role') != 'child')
+    request = Request({'type': 'http', 'headers': [(b'x-member-token', b'parent-token')], 'query_string': b''})
+    with mock.patch.object(storage, 'get_member_by_token', return_value=parent), mock.patch.object(study_aids, 'todays_cards', return_value=[{}] * 40) as cards:
+        check('study_due' not in main.member_day(child['id'], today, request), 'no units means no row')
+        check(cards.call_count == 0, 'no units skips scheduler')
+        study_store.create_unit(child['id'], 'science', 'Cells')
+        with mock.patch.object(scope, 'reach', return_value=scope.NONE):
+            check('study_due' not in main.member_day(child['id'], today, request), 'homework facet')
+            check(cards.call_count == 0, 'facet checked before scheduler')
+        main.member_day(child['id'], today)
+        main.member_day(child['id'], '2026-07-31', request)
+        main.member_day(parent['id'], today, request)
+        check(cards.call_count == 0, 'internal, non-today and adult days skip scheduler')
+        check(main.member_day(child['id'], today, request)['study_due'] == {'count': 30}, 'due capped')
+        check(cards.call_count == 1, 'only eligible request computes due cards')
+        cards.return_value = []
+        check('study_due' not in main.member_day(child['id'], today, request), 'nothing due omitted')
+        cards.side_effect = RuntimeError('offline')
+        check('study_due' not in main.member_day(child['id'], today, request), 'failure degrades')
 
 
 SCENARIOS = [

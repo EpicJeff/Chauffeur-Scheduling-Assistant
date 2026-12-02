@@ -28,6 +28,14 @@ _VALID_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # produced by _translate() use the identical expression text, which is what
 # lets SQLite match them to these indexes.
 INDEX_SPEC = {
+    "study_units": [["id"], ["member_id"]],
+    "study_materials": [["id"], ["unit_id"]],
+    "study_sections": [["unit_id"]],
+    "study_cards": [["id"], ["unit_id"], ["material_id"]],
+    "study_reviews": [["member_id"], ["card_id"]],
+    "study_tests": [["id"], ["task_id"]],
+    "study_attempts": [["member_id"], ["test_id"]],
+    "study_test_units": [["task_id"], ["unit_id"]],
     "lookups": [["id"], ["mission_id"]],
     "finds": [["id"], ["mission_id"], ["project_id"]],
     "page_checks": [["mission_id"]],

@@ -156,6 +156,11 @@ class PrivateAnswerTests(unittest.TestCase):
         for name in ('add_household_task', 'add_shopping_items', 'send_family_message', 'house', 'music'):
             self.assertIn(name, voice_tools.SPEAKABLE, name)
 
+    def test_study_tools_stay_private(self):
+        names = {'get_study_units', 'get_study_aids', 'make_practice_test', 'set_taught_line'}
+        self.assertTrue(names <= voice_tools.PRIVATE)
+        self.assertFalse(names & voice_tools.SPEAKABLE)
+
     def test_unknown_tool_is_private(self):
         turn = self.vp.SatelliteTurn(storage.get_member('jeff'))
         turn.before_tool('a_tool_added_next_year', {})

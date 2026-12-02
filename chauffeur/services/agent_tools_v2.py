@@ -3423,7 +3423,7 @@ def _study_members(member_name, acting_member):
     return ([member] if member else []), error
 
 
-def _study_match(rows, name, field, noun):
+def _study_match(rows, name, field, noun, children=()):
     low = (name or '').strip().casefold()
     exact = [r for r in rows if str(r.get(field) or '').casefold() == low] if low else []
     hits = exact or [r for r in rows if low in str(r.get(field) or '').casefold()]
@@ -3431,7 +3431,11 @@ def _study_match(rows, name, field, noun):
         return hits[0], None
     if not hits:
         return None, f'I could not find that {noun}.'
-    return None, f'Which {noun}? ' + ', '.join(str(r.get(field) or '?') for r in hits[:5])
+    names = {c['id']: c.get('name') or '?' for c in children}
+    def label(row):
+        title = str(row.get(field) or '?')
+        return f"{names.get(row.get('member_id'), '?')}: {title}" if len(names) > 1 else title
+    return None, f'Which {noun}? ' + ', '.join(label(r) for r in hits[:5])
 
 
 def _study_reply(message, error=False):
@@ -3443,15 +3447,57 @@ def _study_pick(member_name, acting_member, unit_name='', test_name=''):
     children, error = _study_members(member_name, acting_member)
     if error:
         return None, error
-    if test_name:
+    if (test_name or '').strip():
         rows = [t for child in children for t in storage.get_kid_tasks(child['id']) if t.get('kind') == 'test']
-        return _study_match(rows, test_name, 'title', 'test')
+        return _study_match(rows, test_name, 'title', 'test', children)
     rows = [u for child in children for u in study_store.list_units(child['id'])]
-    return _study_match(rows, unit_name, 'name', 'unit')
+    return _study_match(rows, unit_name, 'name', 'unit', children)
+
+
+def _study_line(unit, materials):
+    """Read the taught boundary without refreshing the saved automatic line."""
+    from services import study_aids
+    return study_aids._compute_line(unit, materials, study_aids._now())
+
+
+def _study_card_state(materials, cards, line, reviews, today):
+    """Progress and ordered due cards from one already-loaded unit snapshot."""
+    from services import study_aids
+    by_id = {m['id']: m for m in materials}
+    deck = [c for c in cards if not c.get('hidden') and (c.get('material_id') is None or (
+        c['material_id'] in by_id and study_aids.is_taught(by_id[c['material_id']], line)))]
+    counts = {'known': 0, 'learning': 0, 'not_started': 0, 'total': len(deck)}
+    for card in deck:
+        review = reviews.get(card['id'])
+        bucket = 'not_started' if review is None else 'known' if review['box'] >= 3 else 'learning'
+        counts[bucket] += 1
+    due = [c for c in deck if c['id'] not in reviews or reviews[c['id']]['due_on'] <= today]
+    due.sort(key=lambda c: (0, reviews[c['id']]['due_on'], c['seq'])
+             if c['id'] in reviews else (1, '', c['seq']))
+    return counts, due
+
+
+def _study_unit_summaries(member_id, units):
+    """Share one review and upcoming-test pass across the HTTP and tool lists."""
+    import datetime as dt
+    from services import study_store, study_aids
+    today = dt.date.today().isoformat()
+    materials = {u['id']: study_store.list_materials(u['id']) for u in units}
+    reviews = {r['card_id']: r for r in study_store.list_reviews(member_id)}
+    tests = {u['id']: [] for u in units}
+    for task, ids in study_aids._upcoming_tests(member_id, today, units, materials):
+        for uid in ids:
+            if uid in tests:
+                tests[uid].append(task)
+    for unit in units:
+        uid = unit['id']
+        line = _study_line(unit, materials[uid])
+        counts, due = _study_card_state(materials[uid], study_store.list_cards(uid), line, reviews, today)
+        yield unit, line, counts, due, sorted(tests[uid], key=lambda t: t['due_date'])
 
 
 def get_study_units(member_name='', class_name='', acting_member=None):
-    from services import storage, study_store, study_aids
+    from services import storage, study_store
     children, error = _study_members(member_name, acting_member)
     if error:
         return _study_reply(error, True)
@@ -3459,7 +3505,7 @@ def get_study_units(member_name='', class_name='', acting_member=None):
     for child in children:
         classes = storage.get_school_classes(child['id'])
         class_key = None
-        if class_name:
+        if (class_name or '').strip():
             named = [dict(c, display=storage.school_class_display(c)) for c in classes]
             if not any(class_name.strip().casefold() in str(c['display'] or '').casefold() for c in named):
                 continue
@@ -3467,16 +3513,14 @@ def get_study_units(member_name='', class_name='', acting_member=None):
             if error:
                 return _study_reply(error, True)
             class_key = found['key']
-        for unit in study_store.list_units(child['id'], class_key):
-            tests = study_aids.unit_tests(unit['id'])
-            line = study_aids._compute_line(unit, study_store.list_materials(unit['id']), study_aids._now())
-            counts = study_aids.progress(child['id'], unit['id'])
+        for unit, line, counts, due, tests in _study_unit_summaries(
+                child['id'], study_store.list_units(child['id'], class_key)):
             boundary = 'all material' if line['effective'] is None else f"position {line['effective']}"
             exam = f"; next test: {tests[0]['title']} ({tests[0]['due_date']})" if tests else ''
             lines.append(f"{child.get('name')}: {unit['name']}{exam}; taught through {boundary}; "
                          f"{counts['known']} known, {counts['learning']} learning, "
                          f"{counts['not_started']} not started ({counts['total']} total)")
-    return _study_reply('\n'.join(lines) or ('No study units for that class yet.' if class_name else 'No study units yet.'))
+    return _study_reply('\n'.join(lines) or ('No study units for that class yet.' if (class_name or '').strip() else 'No study units yet.'))
 
 
 def get_study_aids(member_name='', unit_name='', test_name='', acting_member=None):
@@ -3484,17 +3528,21 @@ def get_study_aids(member_name='', unit_name='', test_name='', acting_member=Non
     row, error = _study_pick(member_name, acting_member, unit_name, test_name)
     if error:
         return _study_reply(error, True)
-    if test_name:
+    if (test_name or '').strip():
         test = study_store.latest_test(row['id'])
         return _study_reply('\n'.join(q['prompt'] for q in test['questions']) if test else 'No practice test is ready yet.')
     materials = {m['id']: m for m in study_store.list_materials(row['id'])}
-    line = study_aids._compute_line(row, list(materials.values()), study_aids._now())
+    line = _study_line(row, list(materials.values()))
     lines = [row['name']]
     for section in study_store.list_sections(row['id']):
         if all(mid in materials and study_aids.is_taught(materials[mid], line) for mid in section['material_ids']):
             lines.append(section['heading'])
             lines.extend(section['bullets'])
-    lines.extend(c['front'] for c in study_aids.todays_cards(row['member_id'], limit=1000) if c['unit_id'] == row['id'])
+    import datetime as dt
+    reviews = {r['card_id']: r for r in study_store.list_reviews(row['member_id'])}
+    _, due = _study_card_state(list(materials.values()), study_store.list_cards(row['id']),
+                               line, reviews, dt.date.today().isoformat())
+    lines.extend(c['front'] for c in due[:1000])
     return _study_reply('\n'.join(lines))
 
 
@@ -3506,7 +3554,7 @@ def make_practice_test(member_name='', test_name='', acting_member=None):
     if error:
         return _study_reply(error, True)
     tasks = [t for c in children for t in storage.get_kid_tasks(c['id']) if t.get('kind') == 'test']
-    task, error = _study_match(tasks, test_name, 'title', 'test')
+    task, error = _study_match(tasks, test_name, 'title', 'test', children)
     if error:
         return _study_reply(error, True)
     result = study_aids.build_practice_test(task['id'], foreground=True)
@@ -3527,6 +3575,8 @@ def set_taught_line(member_name='', unit_name='', up_to='', acting_member=None):
     if error:
         return _study_reply(error, True)
     position = None
+    if not (up_to or '').strip():
+        return _study_reply('Say which material you covered up to, or clear.', True)
     if (up_to or '').strip().casefold() != 'clear':
         material, error = _study_match(study_store.list_materials(unit['id'], include_hidden=False), up_to, 'title', 'material')
         if error:
