@@ -397,16 +397,17 @@ _PLAN_QUESTION_RE = re.compile(
     r'|\A\s*i\s+can\b'
     r'|\baccording\s+to\s+(?:the|this)\s+(?:lesson|materials?|pages?|slides?|learning)\b'
     r'|\bin\s+(?:this|the)\s+(?:lesson|unit|module)\b' + _UNIT_SUBJECT +
-    r'|\bthis\s+(?:lesson|unit|module)\s+(?:covers?|is\s+about|will|teach(?:es)?|focus(?:es)?\s+on|'
-    r'introduces?|explains?)\b'
-    r'|\b(?:topic|focus|purpose|goal|theme|big\s+idea)s?\s+of\s+(?:this|the)\s+(?:lesson|unit|module)\b'
+    r'|\bthis\s+(?:lesson|unit|module)\s+(?:covers|is\s+about|will)\b'
+    # "module" is also a subject word (a Python module), so the newer rules name lessons and units only.
+    r'|\bthis\s+(?:lesson|unit)\s+(?:covers?|teach(?:es)?|focus(?:es)?\s+on|introduces?|explains?)\b'
+    r'|\b(?:topic|focus|purpose|goal|theme|big\s+idea)s?\s+of\s+(?:this|the)\s+(?:lesson|unit)\b'
     + _UNIT_SUBJECT +
     # A future passive is a plan only when nothing about the subject follows it:
     # "What war will be covered?" is a plan, "Which electrode will be covered with copper?" is not.
     r'|\bwill\s+be\s+(?:explained|covered|discussed|taught|learned)'
-    r'(?=\s*(?:[?.!]|\Z|(?:next|later|today|tomorrow|soon|first)\b'
-    r'|(?:in|during)\s+(?:class\b|lesson\s+\d|(?:this|the|next|today\'?s?)\s+'
-    r'(?:lesson|unit|module|class|week|day)\b)))',
+    r'(?=\s*(?:(?:next|later|today|tomorrow|soon|first)\s*)?(?:[?.!]|\Z)'
+    r'|\s*(?:next|later|today|tomorrow|soon|first)?\s*(?:in|during)\s+(?:class\b|lesson\s+\d'
+    r'|(?:(?:this|the|our|your|next|today\'?s|tomorrow\'?s)\s+)+(?:lesson|unit|module|class|week|day)\b))',
     re.IGNORECASE,
 )
 
