@@ -21,11 +21,12 @@ const THREE=await import('three');
 await test('merged_model_surface_selects_one_fixture_and_device_card',async()=>{
  const {createFixtureEditor}=await modules(),{buildFixtureModels}=await import(file('static/twin/fixture_models.js'));
  const {disposeObject}=await import(file('static/twin/twin_library.js')),s=setup();
- s.plan.light_fixtures['light.a']=[{id:'surface:a',shape:'model',model:'sconce',at:[0,0,0],model_frame:{glow:['glass']}},
+ s.plan.light_fixtures['light.a']=[{id:'surface:a',shape:'model',model:'sconce',at:[0,0,0],ref:'floor',building:'house',level:'L2',model_frame:{glow:['glass']}},
   {id:'surface:b',shape:'model',model:'sconce',at:[20,0,0],model_frame:{glow:['glass']}}];
+ s.plan.buildings=[{id:'house',position:[0,0],levels:[{id:'L2',elevation:0,ceiling:8}],rooms:[],walls:[]}];
  const built=buildFixtureModels(s.plan,{},'low',{load:async()=>{const root=new THREE.Group();
   for(const partKey of ['glass','shade']){const mesh=new THREE.Mesh(new THREE.BoxGeometry(2,2,2),new THREE.MeshStandardMaterial());mesh.userData.partKey=partKey;root.add(mesh);}return root;}});
- await built.ready;s.view.groups={site:built.group};s.view.scene.add(built.group);
+ await built.ready;const floor=new THREE.Group();s.view.groups={site:built.group,levels:{'house:L2':floor}};s.view.scene.add(built.group);
  s.view.camera.position.set(0,0,20);s.view.camera.lookAt(0,0,0);s.view.camera.updateProjectionMatrix();
  const editor=createFixtureEditor({...s,signal:s.signal.signal,report:e=>s.errors.push(e)});
  try{
@@ -33,6 +34,8 @@ await test('merged_model_surface_selects_one_fixture_and_device_card',async()=>{
   assert.ok(hits.length);assert.equal(hits[0].fixtureId,'surface:a');assert.equal(hits[0].entity_id,'light.a');
   assert.equal(editor.selectPick(hits[0]),true);
   assert.ok(document.getElementById('piece-card').querySelector('[data-fixture-id="surface:a"]'));
+  floor.visible=false;assert.equal(editor.hits(rect.left+rect.width/2,rect.top+rect.height/2).length,0,'hidden floor models are unpickable like their markers');
+  floor.visible=true;assert.equal(editor.hits(rect.left+rect.width/2,rect.top+rect.height/2)[0]?.fixtureId,'surface:a');
  }finally{s.signal.abort();disposeObject(built.group);}
 });
 await test('multi_drop_posts_one_op_per_click',async()=>{

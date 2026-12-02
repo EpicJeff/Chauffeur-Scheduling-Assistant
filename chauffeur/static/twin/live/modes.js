@@ -153,11 +153,6 @@ export function mountModes(view, live) {
     }
     if (mesh.userData.fireFlame) flames.push(mesh);
     for (const material of mesh.material ? [].concat(mesh.material) : []) {
-      const fixtures = material.userData?.fixtureModelGlowIds || [material.userData?.fixtureModelGlow];
-      for (const fixture of fixtures) if (fixture) {
-        if (!fixtureMaterials.has(fixture)) fixtureMaterials.set(fixture, new Set());
-        fixtureMaterials.get(fixture).add(material);
-      }
       const object = material.userData?.objectLight;
       if (!object) continue;
       if (!objectLamps.has(object.id)) objectLamps.set(object.id, { object, materials: new Set(), box: new THREE.Box3(), position: null });
@@ -165,8 +160,21 @@ export function mountModes(view, live) {
       row.position ||= objectLightAt(mesh, object);
     }
   });
-  for (const lamp of lamps) if (lamp.emitter?.model_fixture_id)
-    lamp.objectMaterials = [...(fixtureMaterials.get(lamp.emitter.model_fixture_id) || [])];
+  function bindFixtureMaterials() {
+    fixtureMaterials.clear();
+    view.scene.traverse(mesh => {
+      for (const material of [].concat(mesh.material || [])) {
+        const fixtures = material.userData?.fixtureModelGlowIds || [material.userData?.fixtureModelGlow];
+        for (const fixture of fixtures) if (fixture) {
+          if (!fixtureMaterials.has(fixture)) fixtureMaterials.set(fixture, new Set());
+          fixtureMaterials.get(fixture).add(material);
+        }
+      }
+    });
+    for (const lamp of lamps) if (lamp.emitter?.model_fixture_id)
+      lamp.objectMaterials = [...(fixtureMaterials.get(lamp.emitter.model_fixture_id) || [])];
+  }
+  bindFixtureMaterials();
   for (const { object, materials, box, position: lightPosition } of objectLamps.values()) {
     const derived = object.fire && lamps.find(lamp => lamp.emitter?.fire_pit && lamp.emitter.device_id === 'object:' + object.id);
     if (derived) {derived.objectMaterials = [...materials];continue;}
@@ -389,6 +397,8 @@ export function mountModes(view, live) {
       mesh.material.color.setRGB(...rgb.map(value => value / 255), THREE.SRGBColorSpace);
     }
   }
+  const fixtureRebuilt = () => { bindFixtureMaterials(); update(); view.render?.(); };
+  view.scene.addEventListener('twinfixturemodelsrebuilt', fixtureRebuilt);
   const unsubscribe = live.subscribe(update); update();
   function setModes(values) {
     const next = new Set(ids.filter(id => values.includes(id)));
@@ -420,6 +430,7 @@ export function mountModes(view, live) {
       for (const flame of flames) flame.visible = false;
       for (const lamp of lamps) if (lamp.baked) view.bake?.light(lamp.emitter && !lamp.emitter.legacy ? lamp.emitter.entity_id : lamp.marker.device_id, lamp.rgb, 0);
       unsubscribe(); modeKey.stop(); strip.remove(); climateLabels.remove();
+      view.scene.removeEventListener('twinfixturemodelsrebuilt', fixtureRebuilt);
       for (const id of enabled) registry.get(id)?.leave?.(context);
       rig.stop();
       for (const effect of effects.values()) effect.stop?.();

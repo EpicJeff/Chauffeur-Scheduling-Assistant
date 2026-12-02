@@ -65,6 +65,45 @@ check('batched_fixture_glows_follow_shared_and_independent_entities',async()=>{
   }finally{t.cleanup();if(built)disposeObject(built.group);}
  }
 });
+check('late_fixture_batch_replacement_keeps_live_glow_and_model_lighting',async()=>{
+ const {buildFixtureModels}=await import(file('static/twin/fixture_models.js'));
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const {mountModelLighting}=await import(file('static/twin/bake/model_lighting.js'));
+ const {gridLayout}=await import(file('static/twin/bake/grid_layout.js'));
+ const {encodeGridChunk}=await import(file('static/twin/bake/grid_chunk.js'));
+ const rows={'light.a':[{id:'late-lamp',shape:'model',model:'sconce',at:[0,0,4],model_frame:{glow:['glass'],
+  anchors:[{id:'bulb',kind:'light',at:[0,0,0],dir:[0,-1,0]}]}}]};
+ for(const asyncCompile of [false,true]){
+  const t=await rig({devices:[devices[0]],layoutExtra:{light_fixtures:rows}});let built,bridge,late;
+  const source=()=>{const root=new THREE.Group();for(const partKey of ['glass','shade']){
+   const g=new THREE.BoxGeometry(.2,.3,.1);g.userData.bakeExcluded=true;
+   const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial());mesh.userData.partKey=partKey;root.add(mesh);}return root;};
+  const meshes=()=>{const out=[];built.group.traverse(o=>{if(o.isMesh&&o.layers.isEnabled(0))out.push(o);});return out;};
+  try{
+   t.live.stop();t.view.plan.light_fixtures=rows;
+   if(asyncCompile)t.view.renderer3.compileAsync=async()=>{};
+   built=buildFixtureModels(t.view.plan,{},'high',{load:async(id,kit,publish)=>{late=publish;return source();}});await built.ready;t.view.scene.add(built.group);
+   t.live=await liveModule.mountLive(t.view,{api:t.api});t.live.setMode('lights');
+   const layout=gridLayout(t.view.plan),bytes=await encodeGridChunk({layoutHash:layout.hash,device:'light.a',emitters:1,
+    indices:Uint32Array.from({length:layout.count},(_,i)=>i),values:new Uint8Array(layout.count).fill(254)});
+   bridge=mountModelLighting(t.view,{manifest:{key:'late-test',lights:{'light.a':{grid:'grid',gridLayout:layout.hash}}},
+    layout,fresh:['light.a'],tints:new Map(),lights:[{device:'light.a',absolute:true,at:[0,0,4],range:20}],api:async()=>new Response(bytes)});
+   await bridge.update(['light.a']);await bridge.warm();const before=meshes();
+   late(source());await Promise.resolve();await bridge.warm();
+   const next=meshes();assert.ok(next.every(m=>!before.includes(m)),'late arrival replaces batch');
+   for(const on of [false,true,false,true]){
+    t.states['light.a'].state=on?'on':'off';await t.live.refresh();
+    const glow=next.find(m=>m.material.userData.fixtureModelGlow).material;
+    assert.equal(glow.emissiveIntensity>0,on,'replacement glow follows the live switch');
+   }
+   for(const mesh of next){
+    assert.ok(mesh.geometry.attributes.mvBrick?.array.some(v=>v>0),'replacement has a bound lighting brick');
+    const shader={uniforms:{},vertexShader:'#include <project_vertex>',fragmentShader:'#include <lights_fragment_end>'};
+    mesh.material.onBeforeCompile(shader,t.view.renderer3);assert.ok(shader.uniforms.mvBricks,'replacement lighting shader is patched');
+   }
+  }finally{bridge?.stop();t.cleanup();if(built)disposeObject(built.group);}
+ }
+});
 check('lamp_object_light_anchors_match_bake_and_fallback_unchanged',async()=>{
  const t=await rig({devices:[]});
  try{

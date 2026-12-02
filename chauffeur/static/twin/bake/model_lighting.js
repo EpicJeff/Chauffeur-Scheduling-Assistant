@@ -442,6 +442,7 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
   };
   host?.addEventListener('twinrebuilt', rebuilt);
   host?.addEventListener('twinyardrebuilt', rebuilt);
+  view.scene.addEventListener('twinfixturemodelsrebuilt', rebuilt);
   let subscribed = null, unsubscribe = null;
   function observeLive() {
     if (subscribed === view.live) return;
@@ -468,6 +469,7 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
       for (const copy of copies) for (const range of copy.ranges) if (range.copyIndex) range.copyIndex.value = 0;
       for (const [mesh, binding] of fixtureBindings) releaseFixture(mesh, binding);
       host?.removeEventListener('twinrebuilt', rebuilt); host?.removeEventListener('twinyardrebuilt', rebuilt);
+      view.scene.removeEventListener('twinfixturemodelsrebuilt', rebuilt);
       clearIndices(); textures?.dispose(); chunks.clear(); geometries.clear();
       // Async clones have been restored/disposed. CPU-only patched originals
       // keep their hook; null bindings and zero indices prevent stale uploads.

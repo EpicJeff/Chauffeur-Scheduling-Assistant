@@ -625,6 +625,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     const intersections = [...ray.intersectObjects(root.children, true), ...ray.intersectObjects(models, false)]
       .map(hit => ({...hit, fixtureData:fixtureModelHit(hit) || hit.object.userData}))
       .filter(hit => hit.object.visible && hit.fixtureData.fixtureId && view.isPiecePickable?.(hit.fixtureData) !== false)
+      .filter(hit => !hit.fixtureData.building || view.groups?.levels?.[`${hit.fixtureData.building}:${hit.fixtureData.level}`]?.visible !== false)
       .sort((a,b) => a.distance - b.distance);
     if (!intersections.length) return [];
     const piece = view.pick(event.clientX, event.clientY);

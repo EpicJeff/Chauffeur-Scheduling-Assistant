@@ -325,8 +325,9 @@ for (const shot of input.shots) {
     nodes.set('[data-board-find-more]', {...node, textContent:"Find more (over this month's research limit)"});
   }
   if(['twin-yard-look','twin-lawn-blades'].includes(shot)) {
-    nodes.set('#house-materials [data-yard-look="lawn"]',node);
-    nodes.set('#house-materials [data-yard-look="water"]',node);
+    nodes.set('#editor-sidebar',properties);
+    nodes.set('#properties-content #house-materials [data-yard-look="lawn"]',seat);
+    nodes.set('#properties-content #house-materials [data-yard-look="water"]',node);
     if(shot==='twin-lawn-blades')nodes.set('#house-materials [data-grass-stats]',{...node,textContent:'Blades 1.84 M placed'});
   }
   let studyUnitFixtures = null;
@@ -484,11 +485,12 @@ for (const shot of input.shots) {
     nodes.set('#pwa-study-body [data-study-next]', {...node, textContent:'Next'});
   }
   if(['twin-yard-look','twin-lawn-blades'].includes(shot)) {
-    nodes.delete('#house-materials [data-yard-look="water"]');
+    nodes.delete('#properties-content #house-materials [data-yard-look="water"]');
     assert.equal(check({shot,final:true}).ready,false,'both look cards are required');
-    nodes.set('#house-materials [data-yard-look="water"]',{...node,getBoundingClientRect:()=>({top:850,bottom:950})});
-    assert.equal(check({shot,final:true}).ready,false,'both cards must fit the viewport');
-    nodes.set('#house-materials [data-yard-look="water"]',node);
+    nodes.set('#properties-content #house-materials [data-yard-look="water"]',node);
+    nodes.set('#properties-content #house-materials [data-yard-look="lawn"]',{...seat,getBoundingClientRect:()=>({top:850,bottom:950})});
+    assert.equal(check({shot,final:true}).ready,false,'lawn top must be inside Properties');
+    nodes.set('#properties-content #house-materials [data-yard-look="lawn"]',seat);
   }
   if(shot==='twin-lawn-blades'){
     nodes.delete('#house-materials [data-grass-stats]');assert.equal(check({shot,final:true}).ready,false,'counter must be visible');

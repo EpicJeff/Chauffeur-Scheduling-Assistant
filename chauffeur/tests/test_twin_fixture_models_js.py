@@ -30,6 +30,106 @@ const model=()=>{
 };
 const rendered = root => {const out=[];root.traverse(o=>{if(o.isMesh && o.layers.isEnabled(0))out.push(o);});return out;};
 const copies = built => [...built.entries.values()].filter(e=>e.model).map(e=>e.model);
+await test('room_focus_leaves_CPU_sources_and_pick_shells_untouched',async()=>{
+ const {createSelectionFocus}=await import(file('static/twin/selection_focus.js'));
+ const {SOURCE_LAYER}=await import(file('static/twin/fixture_models.js'));
+ const site=new T.Group(),root=new T.Group();root.add(site);
+ const geometry=new T.BoxGeometry(),material=new T.MeshStandardMaterial();
+ const groups=geometry.groups;let clones=0,compiles=0;
+ material.clone=()=>{clones++;return T.MeshStandardMaterial.prototype.clone.call(material);};
+ for(const layer of [30,31]){const mesh=new T.Mesh(geometry,material);mesh.layers.set(layer);site.add(mesh);}
+ const focus=createSelectionFocus({compile:()=>{compiles++;},render:()=>{}});
+ try{
+  await focus.apply(root,{id:'room',building:'b',allowed:[]},0xff0000,0xff00ff,{pieces:new Map(),site});
+  for(const mesh of site.children)assert.equal(mesh.material,material,'source/pick material must retain opaque bake ownership');
+  assert.equal(geometry.groups,groups,'shared CPU geometry groups are never partitioned');
+  assert.equal(clones,0,'no ghost clones');assert.equal(compiles,0,'no proxy warm-up');assert.equal(SOURCE_LAYER,30);
+ }finally{focus.dispose();geometry.dispose();material.dispose();}
+});
+const lodSource=()=>{const source=new T.LOD();for(const distance of [0,15]){const level=model();level.children[1].castShadow=true;source.addLevel(level,distance);}return source;};
+const rangePositions=(mesh,range)=>mesh.geometry.attributes.position.array.slice(range.start*3,(range.start+range.count)*3);
+const collapsed=values=>values.every((v,i)=>v===values[i%3]);
+await test('LOD_initial_batches_only_draw_and_shadow_the_current_level',async()=>{
+ const built=buildFixtureModels(plan(),{},'high',{load:async()=>lodSource()});await built.ready;
+ try{
+  const meshes=rendered(built.group),active=meshes.filter(m=>m.visible);
+  assert.equal(active.length,2,'only the current level draws before any renderer LOD update');
+  assert.equal(active.filter(m=>m.castShadow).length,1,'only its opaque shade casts the initial shadow');
+  assert.ok(active.every(m=>!collapsed(rangePositions(m,m.userData.snapRanges[0]))));
+  assert.ok(meshes.filter(m=>!m.visible).every(m=>collapsed(rangePositions(m,m.userData.snapRanges[0]))));
+ }finally{disposeObject(built.group);}
+});
+await test('LOD_sibling_updates_cannot_restore_hidden_copy_and_show_uses_current_LOD',async()=>{
+ const {createPieceVisibility}=await import(file('static/twin/twin_visibility.js'));
+ const built=buildFixtureModels(plan([fixture,{...fixture,id:'b',at:[80,0,3]}]),{},'high',{load:async()=>lodSource()});await built.ready;
+ const visibility=createPieceVisibility(),scene=new T.Scene();scene.add(built.group);scene.updateMatrixWorld(true);
+ const [a,b]=copies(built),camera=new T.PerspectiveCamera();
+ const moveTo=copy=>{camera.position.copy(copy.getWorldPosition(new T.Vector3()));camera.updateMatrixWorld(true);};
+ const hiddenA=()=>{for(const mesh of rendered(built.group))for(const range of mesh.userData.snapRanges.filter(r=>r.fixtureId===fixture.id))
+  assert.ok(collapsed(rangePositions(mesh,range)),'hidden A stays collapsed on every level');};
+ try{
+  moveTo(a);a.update(camera);b.update(camera);
+  visibility.set([fixture.id],[]);visibility.apply(built.group);assert.equal(a.visible,false);hiddenA();
+  moveTo(b);b.update(camera);hiddenA();a.update(camera);hiddenA();
+  assert.equal(a.getCurrentLevel(),1);assert.equal(b.getCurrentLevel(),0);
+  visibility.set([],[]);visibility.apply(built.group);
+  let shown=0;for(const mesh of rendered(built.group))for(const range of mesh.userData.snapRanges.filter(r=>r.fixtureId===fixture.id))
+   if(!collapsed(rangePositions(mesh,range)))shown++;
+  assert.equal(shown,2,'restoring A draws its current level immediately, not its old LOD');
+  a.visible=false;moveTo(a);a.update(camera);b.update(camera);hiddenA();
+  a.visible=true;a.update(camera);
+  visibility.set([fixture.id],[]);visibility.apply(built.group);
+  a.visible=true;moveTo(b);a.update(camera);b.update(camera);hiddenA(); // Range ownership also holds if another pass reveals the source.
+ }finally{visibility.restore();disposeObject(built.group);}
+});
+await test('LOD_updates_only_visit_and_upload_the_changed_copys_ranges',async()=>{
+ const built=buildFixtureModels(plan([fixture,{...fixture,id:'b',at:[80,0,3]}]),{},'high',{load:async()=>lodSource()});await built.ready;
+ const scene=new T.Scene();scene.add(built.group);scene.updateMatrixWorld(true);
+ const [a,b]=copies(built),camera=new T.PerspectiveCamera();
+ const moveTo=copy=>{camera.position.copy(copy.getWorldPosition(new T.Vector3()));camera.updateMatrixWorld(true);};
+ try{
+  moveTo(a);a.update(camera);b.update(camera);
+  let reads=0;for(const level of a.levels){let visible=level.object.visible;Object.defineProperty(level.object,'visible',{
+   configurable:true,get:()=>{reads++;return visible;},set:v=>{visible=v;}});}
+  for(const mesh of rendered(built.group))mesh.geometry.attributes.position.clearUpdateRanges();
+  moveTo(b);b.update(camera);assert.equal(reads,0,'B never scans A LOD bindings');
+  for(const mesh of rendered(built.group)){
+   const range=mesh.userData.snapRanges.find(r=>r.fixtureId==='b');
+   assert.deepEqual(mesh.geometry.attributes.position.updateRanges,[{start:range.start*3,count:range.count*3}]);
+  }
+ }finally{disposeObject(built.group);}
+});
+await test('heavy_LOD0_and_animated_assets_keep_the_original_unbatched_path',async()=>{
+ for(const [kind,batched] of [['10000',true],['10001',false],['skinned',false],['instanced',false],['morph',false]]){
+  const source=new T.Group(),geometry=new T.BufferGeometry(),material=new T.MeshStandardMaterial();
+  geometry.setAttribute('position',new T.Float32BufferAttribute(new Float32Array((Number(kind)||12)*9),3));
+  if(kind==='morph')geometry.morphAttributes.position=[geometry.attributes.position.clone()];
+  const mesh=kind==='skinned'?new T.SkinnedMesh(geometry,material):kind==='instanced'?new T.InstancedMesh(geometry,material,2):new T.Mesh(geometry,material);
+  if(kind==='skinned'){mesh.bind(new T.Skeleton([]));}
+  if(kind==='10000'||kind==='10001'){
+   const lod=new T.LOD();lod.addLevel(mesh,0);lod.addLevel(new T.Mesh(new T.BoxGeometry(),material),15);source.add(lod);
+  }else source.add(mesh);
+  const built=buildFixtureModels(plan([fixture,{...fixture,id:'b'}]),{},'high',{load:async()=>source});await built.ready;
+  try{
+   assert.equal(built.batches.size,batched?1:0,kind+' batching eligibility');
+   if(!batched)for(const copy of copies(built)){
+    const child=copy.children[0],original=child.isLOD?child.levels[0].object:child;
+    assert.ok(original.geometry===geometry,'fallback retains source buffer');assert.ok(original.layers.isEnabled(0));
+    if(kind==='skinned')assert.ok(original.isSkinnedMesh);if(kind==='instanced')assert.equal(original.count,2);
+    if(kind==='morph')assert.equal(original.geometry.morphAttributes.position.length,1);
+   }
+  }finally{disposeObject(built.group);}
+ }
+});
+await test('selection_bounds_skip_CPU_source_geometry',async()=>{
+ const {selectionBoxFor}=await import(file('static/twin/editor/selection_bounds.js'));
+ const built=buildFixtureModels(plan(),{},'low',{load:async()=>model()});await built.ready;
+ try{
+  let visits=0;for(const copy of copies(built))copy.traverse(mesh=>{if(mesh.geometry){mesh.geometry.boundingBox=null;mesh.geometry.computeBoundingBox=()=>{visits++;throw Error('bounds visited proxy');};}});
+  built.group.updateMatrixWorld(true);
+  assert.ok(selectionBoxFor({yard:built.group,plan:plan(),pieceId:fixture.id,kind:'light_fixture'}));assert.equal(visits,0);
+ }finally{disposeObject(built.group);}
+});
 await test('batch_draw_counts_switch_domains_weather_and_identity',async()=>{
  const counts=[];
  for(const n of [0,1,10]){

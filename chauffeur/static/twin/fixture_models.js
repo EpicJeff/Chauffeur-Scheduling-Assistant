@@ -131,7 +131,26 @@ function cloneModel(source, fixture, backing, owned) {
 
 // Bake sources stay on a CPU-only layer. Pick shells share those buffers; only
 // the asset batches draw. Neither kind of proxy enters mergeStatic/brick collect.
-const SOURCE_LAYER = 30, PICK_LAYER = 31;
+export const SOURCE_LAYER = 30;
+const PICK_LAYER = 31;
+
+function canBatch(source) {
+  let supported = true, triangles = 0;
+  source.traverse(node => {
+    if (node.isSkinnedMesh || node.isInstancedMesh || Object.keys(node.geometry?.morphAttributes || {}).length) supported = false;
+  });
+  const count = node => {
+    if (node.isMesh) {
+      const g = node.geometry;
+      triangles += Math.max(0, Math.min(g.index?.count ?? g.attributes.position?.count ?? 0,
+        g.drawRange.start + g.drawRange.count) - g.drawRange.start) / 3;
+    }
+    // The full-detail level determines the cost, without counting its LODs twice.
+    for (const child of node.isLOD ? [node.levels[0]?.object].filter(Boolean) : node.children) count(child);
+  };
+  count(source);
+  return supported && triangles <= 10000;
+}
 function batchGeometry(mesh, matrix, start, count) {
   const source = mesh.geometry, index = source.index;
   const geometry = new THREE.BufferGeometry();
@@ -164,13 +183,13 @@ export function fixtureModelHit(hit) {
   return range ? {...range, pieceId:range.fixtureId} : null;
 }
 
-function prepareSource(model, entry) {
+function prepareSource(model, entry, batched) {
   Object.assign(model.userData, {kind:'light_fixture', visibilityKind:'fixture', fixtureId:entry.id,
     building:entry.fixture.building, level:entry.fixture.level});
   const picks = [];
   model.traverse(mesh => {
     if (!mesh.isMesh) return;
-    mesh.layers.set(SOURCE_LAYER);
+    mesh.layers.set(batched ? SOURCE_LAYER : 0);
     const pick = new THREE.Mesh(mesh.geometry, mesh.material);
     pick.layers.set(PICK_LAYER);
     // Pick metadata uses the editor id; bake ranges use fixture:<id>.
@@ -178,13 +197,29 @@ function prepareSource(model, entry) {
     picks.push([mesh, pick]);
   });
   for (const [mesh, pick] of picks) mesh.add(pick);
-  if (!batchWeather.has(model)) batchWeather.set(model, new Map());
+  if (batched) batchWeather.set(model, new Map());
 }
 
 function buildAssetBatch(rows) {
   const root = new THREE.Group(), buckets = new Map(), bindings = new Map();
   root.name = 'fixture-model-batch'; root.userData.fixtureModelBatch = true;
-  const owned = new Set(), lodBindings = [], lodMeshes = new Map();
+  const owned = new Set(), lodBindings = new Map(), rangeBindings = new Map(), meshStates = new Map();
+  const shown = node => {
+    for (let p = node; p && p !== root.parent; p = p.parent) if (!p.visible) return false;
+    return true;
+  };
+  const syncRange = b => {
+    const visible = b.pieceVisible && shown(b.model) && b.authoredVisible && b.lods.every(l => l.object.visible);
+    if (visible === b.visible) return;
+    b.visible = visible;
+    const attr = b.geometry.attributes.position, offset = b.start * 3;
+    if (visible) attr.array.set(b.positions, offset);
+    else for (let i = b.start; i < b.start + b.count; i++) attr.array.set(b.positions.subarray(0,3), i * 3);
+    attr.addUpdateRange(offset, b.count * 3); attr.needsUpdate = true;
+    const state = meshStates.get(b.mesh);
+    state.active += visible ? 1 : -1;
+    b.mesh.visible = state.active > 0;
+  };
   for (const entry of rows) {
     const model = entry.model; bindings.set(model, []);
     const visit = (node, matrix, domain = [], lods = [], visible = true, inherited = {}) => {
@@ -225,7 +260,6 @@ function buildAssetBatch(rows) {
   }
   for (const parts of buckets.values()) {
     const first = parts[0], geometry = mergeGeometries(parts.map(p => p.geometry));
-    parts.forEach(p => p.geometry.dispose());
     let material = first.backing;
     if (first.glow) {
       // Reuse the existing finish/live ownership rules, independently of any
@@ -243,42 +277,44 @@ function buildAssetBatch(rows) {
     geometry.userData.snapRanges = ranges;
     mesh.visible = first.visible;
     mesh.castShadow = !first.glow && first.node.castShadow; mesh.receiveShadow = first.node.receiveShadow;
+    meshStates.set(mesh, {active:parts.length});
     let start = 0;
     for (const part of parts) {
       const count = part.geometry.attributes.position.count;
       part.geometry.computeBoundingBox();
       const box = part.geometry.boundingBox;
-      ranges.push({...fixtureData(part.entry), partKey:part.node.userData.partKey || part.backing.userData.partKey,
-        fixtureModelBounds:[...box.min.toArray(), ...box.max.toArray()], start, count});
+      const range = {...fixtureData(part.entry), partKey:part.node.userData.partKey || part.backing.userData.partKey,
+        fixtureModelBounds:[...box.min.toArray(), ...box.max.toArray()], start, count};
+      ranges.push(range);
       bindings.get(part.entry.model).push({geometry, start, count});
-      if (part.lods.length) {
-        const binding = {geometry, start, count, lods:part.lods, visible:null};
-        lodBindings.push(binding);
-        if (!lodMeshes.has(mesh)) lodMeshes.set(mesh, {visible:first.visible, ranges:[]});
-        lodMeshes.get(mesh).ranges.push(binding);
+      const binding = {geometry, mesh, model:part.entry.model, start, count, lods:part.lods,
+        authoredVisible:part.visible, pieceVisible:true, visible:true,
+        positions:geometry.attributes.position.array.slice(start * 3, (start + count) * 3)};
+      rangeBindings.set(range, binding);
+      for (const {lod} of part.lods) {
+        if (!lodBindings.has(lod)) lodBindings.set(lod, new Set());
+        lodBindings.get(lod).add(binding);
       }
       geometry.attributes.weatherOpen.array.fill(part.entry.model.userData.fixtureWeatherOpen?.value ?? 1, start, start + count);
       start += count;
+      part.geometry.dispose();
     }
+    // Visibility delegates fixture ranges here so only this owner writes their
+    // positions. Restoring visibility always evaluates the current LOD.
+    Object.defineProperty(mesh.userData, 'setRangeVisibility', {value:(range, visible) => {
+      const binding = rangeBindings.get(range); binding.pieceVisible = visible; syncRange(binding);
+    }});
     root.add(mesh);
   }
   // Three updates each source LOD before traversing these batches. Collapse
   // inactive ranges to degenerate triangles, retaining identity/brick buffers.
-  const lods = new Set(lodBindings.flatMap(b => b.lods.map(l => l.lod)));
-  for (const b of lodBindings) b.positions = b.geometry.attributes.position.array.slice(b.start * 3, (b.start + b.count) * 3);
-  const syncLods = () => {
-    for (const b of lodBindings) {
-      const visible = b.lods.every(l => l.object.visible);
-      if (visible === b.visible) continue;
-      b.visible = visible;
-      const attr = b.geometry.attributes.position;
-      if (visible) attr.array.set(b.positions, b.start * 3);
-      else for (let i = b.start; i < b.start + b.count; i++) attr.array.set(b.positions.subarray(0,3), i * 3);
-      attr.needsUpdate = true;
-    }
-    for (const [mesh, state] of lodMeshes) mesh.visible = state.visible && state.ranges.some(r => r.visible);
-  };
-  for (const lod of lods) {
+  const listeners = new Map();
+  for (const [lod, bindings] of lodBindings) {
+    // New LODs start with every child visible. Seed the level before the first
+    // shadow render, which precedes Three's camera-based LOD update.
+    lod.levels.forEach((level,i) => {level.object.visible = i === lod.getCurrentLevel();});
+    const syncLods = () => {for (const binding of bindings) syncRange(binding);};
+    listeners.set(lod, syncLods);
     let state = lodObservers.get(lod);
     if (!state) {
       state = {update:lod.update, listeners:new Set()}; lodObservers.set(lod, state);
@@ -290,7 +326,7 @@ function buildAssetBatch(rows) {
   Object.defineProperty(root.userData, 'disposeResources', {value:() => {
     if (disposed) return; disposed = true; root.userData.disposed = true;
     for (const model of bindings.keys()) batchWeather.get(model)?.delete(root);
-    for (const lod of lods) {
+    for (const [lod, syncLods] of listeners) {
       const state = lodObservers.get(lod); state.listeners.delete(syncLods);
       if (!state.listeners.size) {lod.update = state.update; lodObservers.delete(lod);}
     }
@@ -298,6 +334,7 @@ function buildAssetBatch(rows) {
     owned.forEach(m => m.dispose());
   }});
   for (const [model, ranges] of bindings) batchWeather.get(model).set(root, ranges);
+  for (const binding of rangeBindings.values()) syncRange(binding);
   return root;
 }
 
@@ -306,16 +343,21 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
   const group = new THREE.Group(); group.name = 'fixture-models'; group.scale.setScalar(1 / FT);
   const entries = new Map(), assets = new Map(), pendingModels = [];
   const batches = new Map(), queued = new Set();
+  const changed = () => {
+    let scene = group; while (scene.parent) scene = scene.parent;
+    scene.dispatchEvent({type:'twinfixturemodelsrebuilt'});
+  };
   const rebuild = resource => {
     if (group.userData.disposed) return;
-    const rows = [...entries.values()].filter(e => e.resource === resource && e.model && !e.model.userData.disposed);
+    const rows = [...entries.values()].filter(e => e.resource === resource && e.batched && e.model && !e.model.userData.disposed);
     const old = batches.get(resource);
     // A retained asset batch changes ownership only when the next scene adopts.
     if (old?.rows.length === rows.length && rows.every((e,i) => e.model === old.rows[i])) return;
     if (old?.root.parent === group) { old.root.removeFromParent(); disposeObject(old.root); }
-    if (!rows.length) { batches.delete(resource); return; }
+    if (!rows.length) { batches.delete(resource); changed(); return; }
     const root = buildAssetBatch(rows); group.add(root);
     batches.set(resource, {root, rows:rows.map(e => e.model)});
+    changed();
   };
   const schedule = resource => {
     if (queued.has(resource)) return;
@@ -389,7 +431,8 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
       const model = cloneModel(state.source, fixture, backing, owned);
       const transform = fixtureModelTransform(resolveFixture(fixture, plan), fixture.model_frame);
       model.position.copy(transform.position); model.quaternion.copy(transform.quaternion);
-      prepareSource(model, entry);
+      entry.batched = canBatch(state.source);
+      prepareSource(model, entry, entry.batched);
       const replaced = entry.model;
       entry.model = model; entry.failed = false; entry.materials = new Set([...backing, ...owned]);
       remember(entry); state.refs++;

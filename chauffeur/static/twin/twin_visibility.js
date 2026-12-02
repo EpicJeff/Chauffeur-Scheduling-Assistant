@@ -14,6 +14,7 @@ export function createPieceVisibility() {
   let seen = new WeakMap();
   const ownerFields = ['pieceId', 'id', 'fixtureId', 'kind', 'visibilityKind', 'parentPieceId', 'buildingId', 'building', 'levelId', 'levelKey'];
   const positions = new Map(), instances = new Map(), objects = new Map(), geometries = new Map();
+  const ownedRanges = new Map();
   const hidden = data => ids.has(data.pieceId ?? data.id) || ids.has(data.fixtureId) || ids.has(data.parentPieceId) || ids.has(data.buildingId ?? data.building)
     || kinds.has(visibilityKind(data.visibilityKind ?? data.kind));
   function restore() {
@@ -29,9 +30,11 @@ export function createPieceVisibility() {
       if (object.isLight) object.intensity = value;
       else object.visible = value;
     }
+    for (const [object, ranges] of ownedRanges) for (const range of ranges) object.userData.setRangeVisibility(range, true);
     for (const [object, original] of geometries) { object.geometry.dispose(); object.geometry = original; }
     positions.clear(); instances.clear(); objects.clear();
     geometries.clear();
+    ownedRanges.clear();
     seen = new WeakMap();
   }
   function suppress(object) {
@@ -87,6 +90,12 @@ export function createPieceVisibility() {
         }
         if (rows.length) { instances.set(object, rows); object.instanceMatrix.needsUpdate = true; }
       } else if (ranges && object.geometry?.attributes.position) {
+        if (data.setRangeVisibility) {
+          const rows = ranges.filter(range => range.count && hidden(range));
+          for (const range of rows) data.setRangeVisibility(range, false);
+          if (rows.length) ownedRanges.set(object, rows);
+          return;
+        }
         const attribute = object.geometry.attributes.position, rows = [];
         // Multiple registry entries can point at the same material batch.
         if (positions.has(attribute)) return;
