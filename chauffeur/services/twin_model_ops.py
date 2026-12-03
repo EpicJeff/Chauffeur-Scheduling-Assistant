@@ -507,7 +507,8 @@ def _draw(building, level, start, end, kind, exterior, actor, *, skip_proposals=
     for wall in added:
         a, b = (positions[j] for j in wall['joints'])
         for other in building['walls']:
-            if other is wall or other['level'] != level or other.get('state') == 'ghost':
+            if (other is wall or other['level'] != level or other.get('state') == 'ghost'
+                    or skip_proposals and other.get('state') == 'proposal'):
                 continue
             c, d = (positions[j] for j in other['joints'])
             point = _intersection(a, b, c, d)
@@ -1949,7 +1950,7 @@ def _porch_outline(building, op):
     if min(bounds[2] - bounds[0], bounds[3] - bounds[1]) < 4 - _EPS:
         raise Refused('A porch needs at least 4 by 4 feet.')
     segments = roofs._segments(polygon)
-    if (len(polygon) < 3 or twin_model._area(polygon) <= _EPS
+    if (twin_model._area(polygon) <= _EPS
             or len({tuple(p) for p in polygon}) != len(polygon)
             or any(_intersection(a, b, c, d) is not None
                    or _collinear_overlap(a, b, c, d) is not None

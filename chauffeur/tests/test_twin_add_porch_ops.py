@@ -72,6 +72,16 @@ def run():
         assert {tuple(p) for p in room['polygon']} == {tuple(p) for p in rectangle}, room
         print('  ok porch snapping and drawing skip proposal walls; other joint callers retain their rule')
 
+        seed_proposal(garden(_house(), [[7, -3], [7, -9]], 'proposal'))
+        before_joints = {j['id'] for j in _b(ts.current_model())['joints']}
+        result = post(client, dict(op='add_porch', building='B1', level='L1', roof='none', polygon=rectangle))
+        building = _b(result['model'])
+        room = next(r for r in building['rooms'] if r['kind'] == 'porch')
+        assert {tuple(p) for p in room['polygon']} == {tuple(p) for p in rectangle}, room
+        added_joints = [j['at'] for j in building['joints'] if j['id'] not in before_joints]
+        assert len(added_joints) == 4 and {tuple(p) for p in added_joints} == {tuple(p) for p in rectangle}, added_joints
+        print('  ok proposal crossing a porch edge adds only the porch corners, no crossing joint')
+
         seed(garden(_house(), [[11.5, -6.6], [0, -10]]))
         before = ts.current_model(); count = len(ts.rounds())
         error = post(client, dict(op='add_porch', building='B1', level='L1', roof='none',

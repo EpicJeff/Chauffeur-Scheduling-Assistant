@@ -38,12 +38,12 @@ function twoRooms() {
   return { walls, joints, rooms };
 }
 
-function withEastWing(wingX0 = 20) {
+function withEastWing(wingX0 = 20, wingX1 = 26) {
   const floor = twoRooms();
   floor.joints.push(
     { id: 'w1', at: [wingX0, -8] },
-    { id: 'w2', at: [26, -8] },
-    { id: 'w3', at: [26, 10] },
+    { id: 'w2', at: [wingX1, -8] },
+    { id: 'w3', at: [wingX1, 10] },
   );
   if (wingX0 !== 20) {
     floor.joints.push(
@@ -53,13 +53,13 @@ function withEastWing(wingX0 = 20) {
   }
   floor.walls.push(
     { id: 'wing-w', from: [wingX0, 0], to: [wingX0, -8], exterior: true, kind: 'solid', state: 'settled' },
-    { id: 'wing-s', from: [wingX0, -8], to: [26, -8], exterior: true, kind: 'solid', state: 'settled' },
-    { id: 'wing-e', from: [26, -8], to: [26, 10], exterior: true, kind: 'solid', state: 'settled' },
-    { id: 'wing-n', from: [26, 10], to: [wingX0, 10], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'wing-s', from: [wingX0, -8], to: [wingX1, -8], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'wing-e', from: [wingX1, -8], to: [wingX1, 10], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'wing-n', from: [wingX1, 10], to: [wingX0, 10], exterior: true, kind: 'solid', state: 'settled' },
   );
   floor.rooms.push({
     id: 'wing', kind: 'room', state: 'settled',
-    polygon: [[wingX0, -8], [26, -8], [26, 10], [wingX0, 10]],
+    polygon: [[wingX0, -8], [wingX1, -8], [wingX1, 10], [wingX0, 10]],
   });
   return floor;
 }
@@ -113,6 +113,24 @@ function assertRect(result, [x0, x1, y0, y1], host) {
   const r = porchRect(withEastWing(20), [14, 0], [24, -6]);
   assertRect(r, [14, 20, -6, 0], 's2');
   console.log('  ok case 5: inside corner L-wing clamps span at x=20');
+}
+
+// Conflicting snap targets inside the wing must not prevent its outside clamp.
+{
+  const floor = withEastWing(20, 30);
+  for (const [id, from, to] of [
+    ['partition-a', [25, 0], [25, 10]],
+    ['partition-b', [24.4, -6], [24.4, -8]],
+  ]) {
+    floor.joints.push({id:`${id}-a`, at:from}, {id:`${id}-b`, at:to});
+    floor.walls.push({id, from, to, exterior:false, kind:'solid', state:'settled'});
+  }
+  for (const x of [23, 24.5, 26.5]) {
+    const result = porchRect(floor, [14, 0], [x, -6]);
+    assertRect(result, [14, 20, -6, 0], 's2');
+    assert.deepEqual(result.polygon, [[14,0],[20,0],[20,-6],[14,-6]]);
+    console.log(`  ok offset partitions inside wing do not block clamping drag x=${x}`);
+  }
 }
 
 // 6. Press (4, 0), drag (6, -6): drawn smaller than 4x4.

@@ -234,7 +234,7 @@ function clampAtRooms(u0, u1, v0, v1, roomsUV) {
     const key = `${curU1},${curV1}`;
     if (memo.has(key)) return memo.get(key);
     const result = solveUncached(curU1, curV1, budget);
-    memo.set(key, result);
+    if (budget > 0) memo.set(key, result);
     return result;
   }
   function solveUncached(curU1, curV1, budget) {
@@ -358,26 +358,27 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
     return invalid(REASON_ANGLED_ROOF);
   }
   const snapped1 = snapPorchCorners(solidWalls, joints, initialPoly);
-  if (!snapped1) return invalid(REASON_UNSETTLED);
-  if (snapped1.length !== 4) return invalid(REASON_TOO_SMALL);
+  // Clamping can remove conflicting snap targets inside a neighbouring room.
+  const pre = snapped1 || initialPoly;
+  if (pre.length !== 4) return invalid(REASON_TOO_SMALL);
 
-  const uv0 = toUV(snapped1[0]);
-  const uv1 = toUV(snapped1[1]);
-  const uv2 = toUV(snapped1[2]);
-  const uv3 = toUV(snapped1[3]);
+  const uv0 = toUV(pre[0]);
+  const uv1 = toUV(pre[1]);
+  const uv2 = toUV(pre[2]);
+  const uv3 = toUV(pre[3]);
   const u0 = uv0[0];
   const u1 = uv1[0];
   const v0 = Math.min(uv0[1], uv1[1]);
   const v1 = Math.max(uv2[1], uv3[1]);
 
   if (Math.abs(u1 - u0) < MIN_SIZE - EPS || v1 - v0 < MIN_SIZE - EPS) {
-    return invalid(REASON_TOO_SMALL, snapped1);
+    return invalid(REASON_TOO_SMALL, pre);
   }
 
   // 4. Clamp against non-ghost, non-proposal rooms.
   const roomsUV = rooms.map(r => r.polygon.map(toUV));
   const clamp = clampAtRooms(u0, u1, v0, v1, roomsUV);
-  if (clamp.failed) return invalid(REASON_CLAMPED_SMALL, snapped1);
+  if (clamp.failed) return invalid(REASON_CLAMPED_SMALL, pre);
 
   // 5. Build plan rectangle and run corner snap last so it matches the server.
   const rectPoly = clamp.clamped
@@ -387,7 +388,7 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
       toPlan(clamp.u1, clamp.v1),
       toPlan(u0, clamp.v1),
     ]
-    : snapped1;
+    : pre;
 
   const finalPoly = snapPorchCorners(solidWalls, joints, rectPoly);
   if (!finalPoly) return invalid(REASON_UNSETTLED, rectPoly);
