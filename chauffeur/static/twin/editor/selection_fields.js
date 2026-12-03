@@ -276,7 +276,7 @@ function shapeFields(record, add) {
     pts.forEach((_, index) => field(`widths.${index}`, `Point ${index + 1} (ft)`, p.widths?.[index] ?? null, value => {
       const widths = Array.isArray(p.widths) ? [...p.widths] : sitePoints(p).map(() => null);
       widths[index] = value;
-      return { widths };
+      return { widths: widths.some(w => w != null) ? widths : null };
     }, { placeholder: String(p.width ?? 3), parse: value => String(value).trim() ? bounded(value, 1, 30) : null,
       ...(widthsGroup ? { group: widthsGroup } : {}) }));
     if (pathHasWidths(p)) add('widths_reset', 'Reset widths', false, () => save({ widths: null }), { type: 'action' });

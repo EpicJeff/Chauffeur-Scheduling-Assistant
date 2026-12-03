@@ -10,7 +10,7 @@ import { roofEdge } from './roof_tools.js';
 import { isSupported, supportPoints, roofPoint } from '../roof_supports.js';
 import { vertexHandles, editVertex } from './polygon_handles.js';
 import { shapeKey, shapeCentre, transformShape, shapeOperation, closedShape } from './site_shapes.js';
-import { pathOutline, pathWidthAt, pathWidthsAfterEdit } from '../path_shapes.js';
+import { pathOutline, pathWidthAt, pathWidthsAfterEdit, pathSamples } from '../path_shapes.js';
 import { roundPit, firePitOutline } from '../fire_pits.js';
 import { HANDLE_HIT_PX } from './picking.js';
 import { snapValue } from './snap.js';
@@ -105,9 +105,14 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       result.push(...vertexHandles(ps, closedShape(record)).map(({ at, ...h }) => add(h.insert ? 'site_insert' : 'site_vertex', at, h)));
       if (record.kind === 'hardscape' && record.piece.kind === 'path' && ps.length >= 2) {
         const { stations, widthAt } = pathWidthAt(record.piece);
+        const samples = record.piece.corner === 'rounded' && !record.piece.smooth ? pathSamples(record.piece) : null;
+        const sampledPoints = samples?.map(sample => sample.at);
         ps.forEach((p, index) => {
-          const n = pathPointNormal(ps, index), half = widthAt(stations[index]) / 2;
-          result.push(add('path_width', [p[0] + n[0] * half, p[1] + n[1] * half], { index, origin: [...p], normal: n }));
+          const sampleIndex = samples?.findIndex(sample => Math.abs(sample.s - stations[index]) < 1e-8) ?? -1;
+          const origin = sampleIndex >= 0 ? sampledPoints[sampleIndex] : p;
+          const n = sampleIndex >= 0 ? pathPointNormal(sampledPoints, sampleIndex) : pathPointNormal(ps, index);
+          const half = widthAt(stations[index]) / 2;
+          result.push(add('path_width', [origin[0] + n[0] * half, origin[1] + n[1] * half], { index, origin: [...origin], normal: n }));
         });
       }
       return result;
@@ -343,7 +348,9 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     if (handle.kind.startsWith('site_') || handle.kind === 'path_width') {
       const start = onPlane(event, building, handle.at, [0, 0, 1]); if (!start) return false;
       const record = siteRecord(source, handle.id);
-      gesture = { handle, source, building, record, piece: record.piece, start, normal: [0, 0, 1], operation: null, remove: !!event.altKey };
+      const widths = handle.kind === 'path_width' ? pathWidthAt(record.piece) : null;
+      gesture = { handle, source, building, record, piece: record.piece, start, normal: [0, 0, 1], operation: null, remove: !!event.altKey,
+        effectiveWidth: widths?.widthAt(widths.stations[handle.index]) };
       // Midpoint click inserts; Alt-click removes. Both post only on release.
       if (handle.kind === 'site_insert' || handle.kind === 'site_vertex' && event.altKey) update(event);
       return true;
@@ -505,7 +512,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         const value = Math.max(1, Math.min(30, raw));
         const widths = Array.isArray(piece.widths) ? [...piece.widths] : sitePoints(piece).map(() => null);
         widths[handle.index] = value;
-        change = { widths };
+        change = Math.abs(value - g.effectiveWidth) < 1e-8 ? null : { widths };
         showValue('length', value);
       }
       else if (handle.kind === 'site_move') {
@@ -526,7 +533,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
           if (widths !== undefined) change.widths = widths;
         }
       }
-      g.operation = handle.kind === 'site_move'
+      g.operation = !change ? null : handle.kind === 'site_move'
         ? { op: 'move_site_item', list: g.record.kind, index: g.record.index, by: point.slice(0, 2).map((v, i) => move(v - g.start[i])) }
         : shapeOperation(g.record, change);
       preview = structuredClone(g.source);

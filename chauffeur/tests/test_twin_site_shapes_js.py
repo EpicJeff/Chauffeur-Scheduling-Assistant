@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 from test_twin_drag_js import DRIVER as BASE, ROOT
+from twin_editor_dom import PRELUDE, run_node
 
 DRIVER = BASE.split('const {createDrag, piecesOnMovedJoints}')[0] + r"""
 const THREE=await import(three);
@@ -136,7 +137,7 @@ assert.equal(record().piece.width,8,'X scale leaves width unchanged');
 assert.deepEqual(record().piece.widths,[null,null,20],'X scale leaves widths unchanged');
 // Clearing a point width posts null at that index.
 await change('Point 3 (ft)','');
-assert.deepEqual(record().piece.widths,[null,null,null]);
+assert.equal(ops.at(-1).widths,null,'clearing last override removes widths');
 assert.equal(descendants(shelf).some(n=>n.tag==='button'&&n.textContent==='Reset widths'),false,'Reset widths hides again when all null');
 // Set again, then click Reset widths -> posts { widths: null }.
 await change('Point 2 (ft)',12);
@@ -167,7 +168,7 @@ const sfW0=sf.find(f=>f.key==='widths.0'), sfW1=sf.find(f=>f.key==='widths.1');
 assert.ok(sfW0&&sfW1);assert.equal(sfW0.label,'Point 1 (ft)');assert.equal(sfW0.placeholder,'4');
 assert.equal(sfW0.parse(''),null);assert.equal(sfW0.parse('7'),7);
 assert.deepEqual(sfW0.operations(6)[0].widths,[6,12,null]);
-assert.deepEqual(sfW1.operations(null)[0].widths,[null,null,null]);
+assert.equal(sfW1.operations(null)[0].widths,null);
 const sfReset=sf.find(f=>f.key==='widths_reset');assert.ok(sfReset&&sfReset.label==='Reset widths');
 assert.equal(sfReset.operations(true)[0].widths,null);
 delete flarePiece.widths;
@@ -323,9 +324,58 @@ console.log('ok actual scene-tools midpoint click, Alt-click, Shift free rotatio
 """
 
 
+PROPERTY_DRIVER = PRELUDE + r"""
+const {createCards}=await import(file('static/twin/editor/cards.js'));
+const {createSelection}=await import(file('static/twin/editor/selection.js'));
+window.twinObjectSchema={};
+globalThis.fetch=async()=>new Response(JSON.stringify({materials:[],items:[]}));
+const failures=[];
+async function check(name,work){try{await work();console.log('ok '+name);}catch(e){failures.push(name+': '+e.message);}}
+function rig(count=13,multi=false){
+ let plan={buildings:[],materials:{},site:{hardscape:['a','b'].map(id=>({id,kind:'path',points:Array.from({length:count},(_,i)=>[i*3,id==='a'?0:20]),width:3,material:'patio_concrete'}))}};
+ const host=document.getElementById('piece-card'),alerts=[],ops=[];
+ window.showGlobalAlert=message=>alerts.push(message);
+ const apply=async operations=>{plan=structuredClone(plan);for(const op of operations){ops.push(op);Object.assign(plan.site.hardscape[op.index],Object.fromEntries(Object.entries(op).filter(([k])=>!['op','list','index'].includes(k))));}};
+ let cards;
+ const store=createSelection({onChange:()=>cards?.draw(store.primary())});
+ cards=createCards({getPlan:()=>plan,getKit:()=>({}),getLabel:()=>'',selectionStore:store,
+  canEdit:()=>true,select:r=>store.set(r?[r]:[]),op:op=>apply([op]),applyBatch:apply,
+  removeSelection:async()=>{},haLink:{draw(){},state:()=>({available:false})}});
+ store.set((multi?['a','b']:['a']).map(pieceId=>({kind:'hardscape',pieceId,buildingId:null})));
+ const settle=async()=>{await new Promise(r=>setTimeout(r,0));await cards.queue(async()=>{});await new Promise(r=>setTimeout(r,0));tick();};
+ const row=i=>host.querySelector(multi?`[data-field="widths.${i}"]`:`[aria-label="Point ${i+1} (ft)"]`);
+ const details=text=>host.querySelectorAll('details').find(d=>d.querySelector('summary')?.textContent===text);
+ const change=async(i,value)=>{const input=row(i);input.value=value;input.focus();fire(input,'change');await settle();};
+ return {host,ops,alerts,row,details,change,plan:()=>plan};
+}
+for(const multi of [false,true])await check('open Point widths and row focus survive '+(multi?'shared first Reset widths':'shelf onSaved redraw'),async()=>{
+ const r=rig(13,multi);r.details('Point widths').open=true;
+ if(!multi)r.details('Advanced').open=true;
+ const before=r.row(12);await r.change(12,'6');
+ assert.notEqual(r.row(12),before,'save rebuilt the actual card');
+ assert.ok(r.details('Point widths').open,'Point widths stays open');
+ if(!multi)assert.ok(r.details('Advanced').open,'Advanced stays open');
+ assert.equal(document.activeElement,r.row(12),'focus restored by row key');
+ assert.ok(r.host.querySelectorAll('button').some(n=>n.textContent==='Reset widths'),'first override adds Reset widths');
+});
+await check('shelf rejects out of range point widths before posting',async()=>{
+ const r=rig(3);
+ for(const value of ['0.5','31']){await r.change(0,value);assert.equal(r.ops.length,0);assert.equal(r.alerts.at(-1),'Choose a number from 1 to 30.');}
+});
+for(const multi of [false,true])await check('clearing last override posts null '+(multi?'shared':'shelf'),async()=>{
+ const r=rig(3,multi);await r.change(0,'7');await r.change(0,'');
+ assert.equal(r.ops.at(-1).widths,null);
+});
+assert.deepEqual(failures,[]);
+"""
+
+
 def run():
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     kit['manifest'] = {}
+    code, output = run_node(PROPERTY_DRIVER, {'root': ROOT.as_posix()})
+    print(output, end='')
+    assert code == 0, output
     with tempfile.TemporaryDirectory(prefix='chauffeur_shapes_js_') as directory:
         driver, data = Path(directory) / 'driver.mjs', Path(directory) / 'input.json'
         driver.write_text(DRIVER, encoding='utf-8')

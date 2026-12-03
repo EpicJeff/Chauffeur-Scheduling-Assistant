@@ -52,6 +52,7 @@ OPT_IN_SHOTS = (
     'twin-garage-link', 'path_widths',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
+PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 READY_TIMEOUT = 12000
 TWIN_READY_TIMEOUT = 25000
@@ -70,6 +71,7 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'yard look cards', 'lawn species and blade counter',
                                       'study unit', 'study unit covers', 'study practice test',
                                       'library model pieces', 'lamp models', 'garage entity card', 'path widths')))
+SURFACE_LABELS.update({name: 'path widths' for name in PATH_WIDTH_STILLS})
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -178,9 +180,10 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && [...document.querySelectorAll('#piece-card button')]
         .some(button => visible(button) && button.textContent === 'Leave room');
   }
-  if (shot === 'path_widths') {
+  if (shot === 'path_widths' || shot.startsWith('path_widths_')) {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
-    if (final) ready = ready && seen('.editor-handle-path_width')
+    if (final && shot !== 'path_widths') ready = ready && !window.__editor.selected();
+    if (final && shot === 'path_widths') ready = ready && seen('.editor-handle-path_width')
       && seen('#piece-card [aria-label="Point 3 (ft)"]')
       && document.querySelector('#piece-card [aria-label="Point 3 (ft)"]')?.value === '18';
   }
@@ -600,8 +603,12 @@ def capture(out, shots, timeout=82):
         raise
 
 
+def _still_names(shots):
+    return [name for shot in shots for name in (PATH_WIDTH_STILLS if shot == 'path_widths' else (shot,))]
+
+
 def _clear_shots(out, shots):
-    for name in shots:
+    for name in _still_names(shots):
         (out / (name + '.png')).unlink(missing_ok=True)
 
 
@@ -609,7 +616,7 @@ def _publish_stills(stage, out, shots):
     """Cross-drive copy, then same-directory rename; never expose half a PNG."""
     pending = []
     try:
-        for name in shots:
+        for name in _still_names(shots):
             descriptor, filename = tempfile.mkstemp(prefix='.chauffeur-demo-', suffix='.tmp', dir=out)
             pending.append((Path(filename), out / (name + '.png')))
             os.close(descriptor)
@@ -665,7 +672,7 @@ def _capture_staged(out, shots, timeout, worker_environment):
                                 pass
                         elif process.poll() is None:
                             process.kill()
-            if any(not (stage / (name + '.png')).is_file() for name in shots):
+            if any(not (stage / (name + '.png')).is_file() for name in _still_names(shots)):
                 raise RuntimeError('capture worker did not produce every requested still')
             _publish_stills(stage, out, shots)
         except subprocess.TimeoutExpired:
@@ -1140,11 +1147,12 @@ def _capture_pages(served, data, token, out, shots):
                             }""")
                             editor.wait_for_selector('#terrain-card details[data-edge="1"][open]', state='visible', timeout=READY_TIMEOUT)
                         elif shot == 'path_widths':
+                            # Like twin-pad-edge-focus: the editor has no view.levels.
                             editor.evaluate("""() => {
                               const v = window.__twin;
-                              v.levels.go({ level: 'house' }, { immediate: true });
+                              v.setView('ext');
                               window.__editor.clickPiece('demo-driveway-widths', null);
-                              v.setCameraState({position:[7, 16, 20], target:[0, 0, 4.5]});
+                              v.setCameraState({position:[3, 10, 14], target:[-3.048, 0, 3.6576]});
                               v.render();
                             }""")
                             editor.wait_for_selector('.editor-handle-path_width', state='visible', timeout=READY_TIMEOUT)
@@ -1220,6 +1228,22 @@ def _capture_pages(served, data, token, out, shots):
                         label = 'Support kind' if shot == 'twin-awning-editor' else 'Ceiling underneath'
                         editor.wait_for_selector(f'[aria-label="{label}"]', state='visible', timeout=READY_TIMEOUT)
                     save(editor, shot, True)
+                    if shot == 'path_widths':
+                        # Extra stills belong only to this isolated, opt-in shot.
+                        for name, pose in (
+                            ('path_widths_overview', OVERVIEW_CAMERA),
+                            ('path_widths_driveway', dict(position=[1, 6, 11], target=[-3.048, 0, 6.4008])),
+                            ('path_widths_pavers', dict(position=[8.5, 5, 10], target=[4.2672, 0, 4.8768])),
+                        ):
+                            with _shot_stage(name, 'path framing', timeout=READY_TIMEOUT):
+                                editor.evaluate("""(pose) => {
+                                  window.__twinEditor.selectionStore.clear();
+                                  const v = window.__twin;
+                                  v.setCameraState(pose);
+                                  v.render();
+                                }""", pose)
+                                editor.wait_for_function("() => !window.__editor.selected()", timeout=READY_TIMEOUT)
+                            save(editor, name, True)
                 if 'twin-downspout-hand' in shots:
                     placed = False
                     try:

@@ -165,6 +165,23 @@ assert.equal(ops.at(-1).op,'update_solar_zone');near(ops.at(-1).rect[0],6+2/12);
 ops.length=0;handles.show(null);down(solarPoint([0,.5,15],[15,10],.15));handles.update(event(solarPoint([0,.5,15],[17,10],.15)));await handles.finish();
 near(ops[0].rect[2],17);near(ops[0].rect[0],5);
 ok('five solar handles move and resize in roof coordinates with inch snapping');
+abort.abort();view.dispose();
+console.log(`${passed}/${passed} passed`);
+"""
+
+
+WIDTH_DRIVER = DRAG_DRIVER.split('const {createDrag, piecesOnMovedJoints}')[0] + r"""
+const THREE=await import(three);
+const {createHandles}=await import(file('static/twin/editor/handles.js'));
+const {mountTwin}=await import(file('static/twin/twin_view.js'));
+flat.buildings=[];flat.site={hardscape:[]};
+const abort=new AbortController(),ops=[];
+let passed=0,selected;
+const ok=text=>{passed++;console.log('  ok '+text);};
+const near=(a,b,tolerance=1e-6)=>assert.ok(Math.abs(a-b)<tolerance,`${a} near ${b}`);
+const view=await mountTwin(new Element(),{plan:flat,kit,tier:'low',preserveCamera:true});
+const handles=createHandles({view,getPlan:()=>flat,getSelection:()=>selected,canEdit:()=>true,
+ drag:{},onCommit:op=>ops.push(op),signal:abort.signal});
 // Path width handles: one per drawn point at left normal * half, drag snaps & clamps, insert/remove keep widths in step.
 const outlineNode = new Element();
 const oldGetById = document.getElementById;
@@ -188,6 +205,38 @@ const invSq2 = 1 / Math.SQRT2;
 near(pw[1].at[0], 10 - 2*invSq2); near(pw[1].at[1], 2*invSq2);
 near(pw[2].at[0], 8); near(pw[2].at[1], 10);
 ok('path_width handles sit one per point at point + left normal * half');
+// Regression checks collect both defects before failing, with a clean source per case.
+const widthFailures=[];
+async function widthCheck(name,work){try{await work();ok(name);}catch(e){widthFailures.push(name+': '+e.message);await handles.finish(true);}}
+for(const widths of [undefined,[null,6,null]])await widthCheck('sub-inch width jitter preserves inherited width '+JSON.stringify(widths),async()=>{
+ const p=flat.site.hardscape[0];if(widths)p.widths=widths;else delete p.widths;
+ ops.length=0;handles.show(null);
+ const grip=handles.handles().find(h=>h.kind==='path_width'&&h.index===0);
+ downSite(grip.at);handles.update(eventSite([grip.at[0],grip.at[1]+.01,grip.at[2]]));await handles.finish();
+ assert.equal(ops.length,0,'no effective width change posts no override or history operation');
+});
+delete flat.site.hardscape[0].widths;
+const {pathBoundaries,pathSamples,pathWidthAt}=await import(file('static/twin/path_shapes.js'));
+for(const turn of [1,-1])await widthCheck('rounded corner grip lies on drawn edge and measures from arc '+turn,async()=>{
+ const p=flat.site.hardscape[0];p.points=[[0,0],[10,0],[10,turn*10]];p.corner='rounded';p.radius=3;
+ ops.length=0;handles.show(null);
+ const grip=handles.handles().find(h=>h.kind==='path_width'&&h.index===1);
+ const edge=pathBoundaries(p).left.reduce((a,b)=>Math.hypot(a[0]-grip.at[0],a[1]-grip.at[1])<Math.hypot(b[0]-grip.at[0],b[1]-grip.at[1])?a:b);
+ assert.ok(Math.hypot(edge[0]-grip.at[0],edge[1]-grip.at[1])<.01,'grip within 0.01 ft of left edge');
+ downSite(grip.at);handles.update(eventSite([...edge,grip.at[2]]));await handles.finish();
+ assert.equal(ops.length,0,'dragging to drawn edge reads unchanged path width');
+ const origin=pathSamples(p).find(sample=>Math.abs(sample.s-pathWidthAt(p).stations[1])<1e-8).at;
+ downSite(grip.at);handles.update(eventSite([origin[0]+2*(grip.at[0]-origin[0]),origin[1]+2*(grip.at[1]-origin[1]),grip.at[2]]));await handles.finish();
+ assert.equal(ops.length,1);near(ops[0].widths[1],8);
+});
+flat.site.hardscape[0].points=[[0,0],[10,0],[10,10]];delete flat.site.hardscape[0].corner;delete flat.site.hardscape[0].radius;
+await widthCheck('interior averaged-normal drag posts a normal history operation',async()=>{
+ ops.length=0;handles.show(null);const grip=handles.handles().find(h=>h.kind==='path_width'&&h.index===1);
+ downSite(grip.at);handles.update(eventSite([10-3*invSq2,3*invSq2,0]));await handles.finish();
+ assert.deepEqual(ops,[{op:'update_site_shape',list:'hardscape',index:0,widths:[null,6,null]}]);
+});
+assert.deepEqual(widthFailures,[]);
+ops.length=0;handles.show(null);
 // Dragging point 0 handle on a path without widths initializes [value, null, null], snaps to inch, previews outline, posts once.
 outlineNode.points = '';
 downSite(pw[0].at);
@@ -243,7 +292,6 @@ document.getElementById = oldGetById;
 abort.abort();view.dispose();
 console.log(`${passed}/${passed} passed`);
 """
-
 
 # Match the editor's order: mount an empty scene, attach its tools, then load
 # the model. This runs in a separate Node process with a hard deadline.
@@ -350,7 +398,7 @@ def run():
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', suffix=suffix, prefix='chauffeur_handles_', delete=False) as f:
                 paths.append(Path(f.name))
                 f.write(content)
-        for driver, timeout in [(DRIVER, 60), (BOOT_DRIVER, 20)]:
+        for driver, timeout in [(WIDTH_DRIVER, 60), (DRIVER, 60), (BOOT_DRIVER, 20)]:
             paths[0].write_text(driver, encoding='utf-8')
             result = subprocess.run([shutil.which('node'), str(paths[0]), str(paths[1])], capture_output=True, text=True, timeout=timeout)
             print(result.stdout, end='')

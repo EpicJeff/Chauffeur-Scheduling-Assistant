@@ -173,6 +173,7 @@ export function drawSelectionCard(host, options) {
     if (field.group) {
       if (!groupHosts.has(field.group)) {
         const details = document.createElement('details'), sum = document.createElement('summary');
+        details.dataset.keepPlace = field.group === 'Point widths' ? 'point-widths' : field.group;
         sum.textContent = field.group; details.append(sum); fieldHost.append(details); groupHosts.set(field.group, details);
       }
       targetHost = groupHosts.get(field.group);

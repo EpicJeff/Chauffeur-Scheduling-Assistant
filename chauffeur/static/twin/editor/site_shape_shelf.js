@@ -82,7 +82,7 @@ export function yardRoomFeatures(plan, room) {
 // Uses the object shelf's labels, number inputs and Advanced disclosure.
 export function drawSiteShapeShelf(host, record, { library, ownSlot, canEdit, queue, op, report, getPlan = () => ({}), getRecord = () => record, onSaved = () => {}, haAvailable = false, onMakeRoom = () => {}, getKit = () => ({}), onDrawFeature = () => {} }) {
   const section = document.createElement('section'); section.setAttribute('aria-label', 'Yard shape properties'); host.append(section);
-  const advanced = document.createElement('details'), summary = document.createElement('summary'); summary.textContent = 'Advanced'; advanced.append(summary);
+  const advanced = document.createElement('details'), summary = document.createElement('summary'); summary.textContent = 'Advanced'; advanced.dataset.keepPlace = 'advanced'; advanced.append(summary);
   const save = change => queue(async () => {
     if (!canEdit()) return;
     const current = getRecord(); if (!current) return;
@@ -172,14 +172,15 @@ export function drawSiteShapeShelf(host, record, { library, ownSlot, canEdit, qu
     let widthsHost = section;
     if (pts.length > 12) {
       const details = document.createElement('details'), sum = document.createElement('summary');
-      sum.textContent = 'Point widths'; details.append(sum); section.append(details); widthsHost = details;
+      sum.textContent = 'Point widths'; details.dataset.keepPlace = 'point-widths'; details.append(sum); section.append(details); widthsHost = details;
     }
     pts.forEach((_, index) => {
       const current = piece.widths?.[index];
       const input = field(`Point ${index + 1} (ft)`, current == null ? '' : current, (p, value) => {
+        if (value != null && (value < 1 || value > 30)) throw new Error('Choose a number from 1 to 30.');
         const widths = Array.isArray(p.widths) ? [...p.widths] : sitePoints(p).map(() => null);
         widths[index] = value;
-        return { widths };
+        return { widths: widths.some(w => w != null) ? widths : null };
       }, widthsHost, true, true);
       input.min = '1'; input.max = '30'; input.placeholder = String(piece.width ?? 3);
     });
