@@ -74,6 +74,31 @@ plan=structuredClone(config.plan);await press(el('rail-add-porch'));
 const near=a.map((v,i)=>v+config.normal[i]*.75);await drag(near,b);
 assert.deepEqual(writes.at(-1).polygon,polygon);
 console.log('  ok snaps an attached edge within one foot of the exterior wall');
+// Crossings inserted only for rendering must never attract porch corners.
+plan=structuredClone(config.plan);
+plan.buildings.find(v=>v.id===config.operation.building).joints.push({id:'derived-test',
+ level:config.operation.level,at:[b[0]+.4,b[1]+.4],derived:true});
+await press(el('rail-add-porch'));await drag(a,b);
+assert.deepEqual(writes.at(-1).polygon,polygon);
+console.log('  ok drag ignores derived crossing joints');
+// A drag ending inside the house folds to the outside of the host wall.
+plan=structuredClone(config.plan);await press(el('rail-add-porch'));
+const outwardDepth=(b[0]-a[0])*config.normal[0]+(b[1]-a[1])*config.normal[1];
+const inward=b.map((v,i)=>v-config.normal[i]*2*outwardDepth);
+draw.pointerDown(event(a));
+draw.pointerMove(event([a[0]+2,a[1]-config.normal[1]*2]));
+assert.equal(el('draw-note').textContent,'A porch needs at least 4 by 4 feet.');
+assert.ok(el('editor-drag-outline').getAttribute('points').length>0);
+const invalidPoints=el('editor-drag-outline').getAttribute('points').split(' ').map(p=>p.split(',').map(v=>Number(v)/20));
+assert.ok(invalidPoints.every(p=>(p[0]-a[0])*config.normal[0]+(p[1]-a[1])*config.normal[1]>=-1e-9), 'invalid preview folds outward too');
+draw.pointerMove(event(inward));
+assert.equal(el('editor-drag-outline').getAttribute('points'),polygon.map(p=>[p[0]*20,p[1]*20].join(',')).join(' '));
+assert.equal(el('draw-note').textContent,'Drag out from an outside wall.');
+draw.pointerUp(event(inward),false);await wait(40);
+assert.equal(writes.at(-1).op,'add_porch');
+assert.deepEqual(writes.at(-1).polygon,polygon);
+assert.ok(writes.at(-1).polygon.every(p=>(p[0]-a[0])*config.normal[0]+(p[1]-a[1])*config.normal[1]>=-1e-9));
+console.log('  ok drag ending inside the house folds outside in preview and sends add_porch');
 // Room Type retains the same Properties scroll and focused field on rebuild.
 for(const kind of ['room','porch']){
  const input=el('piece-card').querySelector('select[aria-label="Type"]');assert.ok(input);
@@ -85,6 +110,19 @@ for(const kind of ['room','porch']){
  assert.equal(!!el('piece-card').querySelector('select[aria-label="Foundation"]'),kind==='porch');
 }
 console.log('  ok Type changes both ways through one model op and keeps Properties in place');
+const savedPlan=plan;
+plan=structuredClone(config.plan);
+const angledBuilding=plan.buildings.find(v=>v.id===config.operation.building);
+angledBuilding.walls=[{id:'angle',level:config.operation.level,from:[0,0],to:[12,12],exterior:true}];
+angledBuilding.joints=[];angledBuilding.rooms=[];
+await press(el('rail-add-porch'));count=writes.length;
+draw.pointerDown(event([4,4]));draw.pointerMove(event([14,2]));
+assert.equal(el('draw-note').textContent,'On an angled wall, choose None for the porch roof.');
+draw.pointerUp(event([14,2]),false);await wait(40);
+assert.equal(writes.length,count);
+assert.equal(el('draw-note').textContent,'On an angled wall, choose None for the porch roof.');
+draw.cancel();plan=savedPlan;cards.draw(selection);
+console.log('  ok default Shed on an angled host shows the reason in preview and refuses before save');
 const {buildTwin,allPorches}=await import(file('static/twin/twin_generator.js'));
 const porchKey=config.operation.building+':'+config.porch;
 assert.ok(buildTwin(plan,config.kit,'low').pieces.has(porchKey));

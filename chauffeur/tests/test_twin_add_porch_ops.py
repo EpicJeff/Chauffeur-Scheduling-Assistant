@@ -30,9 +30,92 @@ def add(client, roof='shed', **kwargs):
     return post(client, dict(op='add_porch', building='B1', level='L1', polygon=POLYGON, roof=roof, **kwargs))
 
 
+def garden(model, ends, state='settled'):
+    building = _b(model)
+    building['joints'] += [dict(id='garden-a', level='L1', at=ends[0]), dict(id='garden-b', level='L1', at=ends[1])]
+    building['walls'].append(dict(id='garden', level='L1', joints=['garden-a', 'garden-b'],
+                                  state=state, kind='solid', exterior=False, height=9, thickness=.5))
+    return model
+
+
+def seed_proposal(model):
+    seed()
+    # Preserve the raw connected snapshot: ordinary fixture normalization drops
+    # proposal states before porch snapping gets a chance to exercise its rule.
+    with ts.LIFECYCLE, ts._LOCK:
+        ts._append_round(ts._state(), deepcopy(model), 'build', normalized=True)
+
+
 def run():
     client = _client()
     with _enforced():
+        for scenario, ends, expected in [
+            ('joint', [[3.3, -6.6], [0, -10]], [[3.3, 0], [10, 0], [10, -6.6], [3.3, -6.6]]),
+            ('wall', [[10.5, -2], [10.5, -12]], [[4, 0], [10.5, 0], [10.5, -6], [4, -6]]),
+        ]:
+            seed(garden(_house(), ends))
+            result = post(client, dict(op='add_porch', building='B1', level='L1', roof='none',
+                                       polygon=[[4, 0], [10, 0], [10, -6], [4, -6]]))
+            room = next(r for r in _b(result['model'])['rooms'] if r['kind'] == 'porch')
+            assert {tuple(p) for p in room['polygon']} == {tuple(p) for p in expected}, room
+            print('  ok', scenario, 'far-corner target saves through the route')
+
+        model = garden(_house(), [[10.5, -2], [10.5, -12]], 'proposal')
+        assert ops._joint(deepcopy(_b(model)), 'L1', [10, -6], snap=True)['at'] == [10.5, -6]
+        assert ops._joint(deepcopy(_b(model)), 'L1', [10, -6], snap=True, skip_proposals=True)['at'] == [10, -6]
+        seed_proposal(model)
+        assert next(w for w in _b(ts.current_model())['walls'] if w['id'] == 'garden')['state'] == 'proposal'
+        assert not any(w['id'] == 'garden' for w in _b(bridge.flatten(ts.current_model()))['walls'])
+        rectangle = [[4, 0], [10, 0], [10, -6], [4, -6]]
+        result = post(client, dict(op='add_porch', building='B1', level='L1', roof='none', polygon=rectangle))
+        room = next(r for r in _b(result['model'])['rooms'] if r['kind'] == 'porch')
+        assert {tuple(p) for p in room['polygon']} == {tuple(p) for p in rectangle}, room
+        print('  ok porch snapping and drawing skip proposal walls; other joint callers retain their rule')
+
+        seed_proposal(garden(_house(), [[7, -3], [7, -9]], 'proposal'))
+        before_joints = {j['id'] for j in _b(ts.current_model())['joints']}
+        result = post(client, dict(op='add_porch', building='B1', level='L1', roof='none', polygon=rectangle))
+        building = _b(result['model'])
+        room = next(r for r in building['rooms'] if r['kind'] == 'porch')
+        assert {tuple(p) for p in room['polygon']} == {tuple(p) for p in rectangle}, room
+        added_joints = [j['at'] for j in building['joints'] if j['id'] not in before_joints]
+        assert len(added_joints) == 4 and {tuple(p) for p in added_joints} == {tuple(p) for p in rectangle}, added_joints
+        print('  ok proposal crossing a porch edge adds only the porch corners, no crossing joint')
+
+        seed(garden(_house(), [[11.5, -6.6], [0, -10]]))
+        before = ts.current_model(); count = len(ts.rounds())
+        error = post(client, dict(op='add_porch', building='B1', level='L1', roof='none',
+                                 polygon=[[4, 0], [11.4, 0], [11.4, -6], [4, -6]]), 400)
+        assert error['error'] == 'A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.', error
+        assert ts.current_model() == before and len(ts.rounds()) == count
+        print('  ok incompatible corner targets refuse atomically with the honest snap reason')
+
+        seed()
+        corner_by_corner = [[2, 0], [11.4, 0], [11.4, -6], [6, -6], [6, -3], [2, -3]]
+        expected = [[2, 0], [12, 0], [12, -6], [6, -6], [6, -3], [2, -3]]
+        result = post(client, dict(op='add_porch', building='B1', level='L1', roof='none', polygon=corner_by_corner))
+        room = next(r for r in _b(result['model'])['rooms'] if r['kind'] == 'porch')
+        assert len(room['polygon']) == 6 and {tuple(p) for p in room['polygon']} == {tuple(p) for p in expected}, room
+        print('  ok corner-by-corner L porch snaps its near-joint end and retains its notch')
+
+        for roof_kind in ('shed', 'none'):
+            for polygon, expected in [
+                ([[2, 0], [11.25, 0], [11.25, -6], [2, -6]],
+                 [[2, 0], [12, 0], [12, -6], [2, -6]]),
+                ([[.6, 0], [8, 0], [8, -6], [.6, -6]],
+                 [[0, 0], [8, 0], [8, -6], [0, -6]]),
+                ([[2, .5], [10, .5], [10, -6], [2, -6]], POLYGON),
+                (POLYGON, POLYGON),
+            ]:
+                seed()
+                result = post(client, dict(op='add_porch', building='B1', level='L1',
+                                           polygon=polygon, roof=roof_kind))
+                room = next(r for r in _b(result['model'])['rooms'] if r['kind'] == 'porch')
+                assert {tuple(p) for p in room['polygon']} == {tuple(p) for p in expected}, room
+                saved_room = next(r for r in _b(ts.current_model())['rooms'] if r['kind'] == 'porch')
+                assert saved_room['polygon'] == room['polygon']
+            print('  ok', roof_kind, 'corner snaps keep both ends square and distant corners unchanged')
+
         for roof_kind, pitch in [('shed', 3), ('gable', 6), ('none', None)]:
             seed(); before = ts.current_model(); count = len(ts.rounds()); base = ts.current_id()
             result = add(client, roof_kind, host_wall='s1')
@@ -85,6 +168,7 @@ def run():
 
         seed(); before = ts.current_model(); count = len(ts.rounds())
         for polygon, words in [
+            ([[.2, 0], [.8, 0], [.8, -.5], [.2, -.5]], 'A porch needs at least 4 by 4 feet.'),
             ([[30, 0], [38, 0], [38, -6], [30, -6]], 'Draw the porch against an outside wall.'),
             ([[2, 0], [5, 0], [5, -6], [2, -6]], 'A porch needs at least 4 by 4 feet.'),
             ([[2, 0], [10, 0], [10, 6], [2, 6]], 'That overlaps a room on this floor.'),

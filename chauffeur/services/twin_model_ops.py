@@ -385,7 +385,7 @@ def _roof_offsets(building, before):
                 edge['wall_offset'] = a[axis] - wall['a'][axis]
 
 
-def _joint(building, level, point, *, snap=False, exclude=()):
+def _joint(building, level, point, *, snap=False, exclude=(), skip_proposals=False):
     candidates = [j for j in building['joints'] if j['level'] == level
                   and j['id'] not in exclude
                   and math.dist(j['at'], point) < (1 if snap else _EPS)]
@@ -395,7 +395,8 @@ def _joint(building, level, point, *, snap=False, exclude=()):
         positions = _positions(building, level)
         projections = []
         for wall in building['walls']:
-            if wall['level'] != level or wall.get('state') == 'ghost':
+            if (wall['level'] != level or wall.get('state') == 'ghost'
+                    or skip_proposals and wall.get('state') == 'proposal'):
                 continue
             a, b = (positions[j] for j in wall['joints'])
             vector = graph._delta(a, b)
@@ -444,15 +445,15 @@ def _collinear_overlap(a, b, c, d):
     return (lo, hi) if hi - lo > _EPS else None
 
 
-def _draw(building, level, start, end, kind, exterior, actor):
+def _draw(building, level, start, end, kind, exterior, actor, *, skip_proposals=False):
     ceiling = _find(building, 'levels', level)['ceiling']
     if kind not in ('solid', 'separator'):
         raise Refused('Choose a solid wall or a separator.')
     start, end = _point(start), _point(end)
     if math.dist(start, end) < 1 - _EPS:
         raise Refused(_SHORT)
-    a = _joint(building, level, start, snap=True)
-    b = _joint(building, level, end, snap=True, exclude=(a['id'],))
+    a = _joint(building, level, start, snap=True, skip_proposals=skip_proposals)
+    b = _joint(building, level, end, snap=True, exclude=(a['id'],), skip_proposals=skip_proposals)
     length = math.dist(a['at'], b['at'])
     if length < 1 - _EPS:
         raise Refused(_SHORT)
@@ -465,7 +466,8 @@ def _draw(building, level, start, end, kind, exterior, actor):
         # Split first so a short drawn wall converts only its own separator span.
         _split_drawing(building, actor)
     for wall in building['walls']:
-        if wall['level'] != level or wall.get('state') == 'ghost':
+        if (wall['level'] != level or wall.get('state') == 'ghost'
+                or skip_proposals and wall.get('state') == 'proposal'):
             continue
         c, d = (positions[j] for j in wall['joints'])
         overlap = _collinear_overlap(a['at'], b['at'], c, d)
@@ -505,7 +507,8 @@ def _draw(building, level, start, end, kind, exterior, actor):
     for wall in added:
         a, b = (positions[j] for j in wall['joints'])
         for other in building['walls']:
-            if other is wall or other['level'] != level or other.get('state') == 'ghost':
+            if (other is wall or other['level'] != level or other.get('state') == 'ghost'
+                    or skip_proposals and other.get('state') == 'proposal'):
                 continue
             c, d = (positions[j] for j in other['joints'])
             point = _intersection(a, b, c, d)
@@ -1865,6 +1868,73 @@ def _porch_detail(building, room):
         detail.setdefault('materials', {}).update(room.pop('porch_materials'))
 
 
+_PORCH_UNSETTLED = 'A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.'
+
+
+def _snap_porch_corners(building, level_id, polygon):
+    """Preview _joint's snap without creating joints; shared axes move together."""
+    joints = [j['at'] for j in building['joints'] if j['level'] == level_id]
+    positions = _positions(building, level_id)
+
+    def target_at(point):
+        candidates = [p for p in joints if math.dist(p, point) < 1]
+        target = min(candidates, key=lambda p: math.dist(p, point)) if candidates else None
+        if target is None:
+            projections = []
+            for wall in building['walls']:
+                if wall['level'] != level_id or wall.get('state') in ('ghost', 'proposal'):
+                    continue
+                a, b = (positions[j] for j in wall['joints'])
+                vector = graph._delta(a, b)
+                length2 = sum(v * v for v in vector)
+                if length2 <= _EPS:
+                    continue
+                t = sum((point[i] - a[i]) * vector[i] for i in (0, 1)) / length2
+                projected = [a[i] + t * vector[i] for i in (0, 1)]
+                distance = math.dist(point, projected)
+                if 0 < t < 1 and distance < 1:
+                    projections.append((distance, projected))
+            if projections:
+                target = min(projections, key=lambda row: row[0])[1]
+                # _joint checks for an existing joint again after projecting.
+                candidates = [p for p in joints if math.dist(p, target) < 1]
+                if candidates:
+                    target = min(candidates, key=lambda p: math.dist(p, target))
+        return target
+
+    for _ in range(4):
+        targets = [target_at(p) for p in polygon]
+        snapped = [list(p) for p in polygon]
+        for axis in (0, 1):
+            remaining = set(range(len(polygon)))
+            for index, point in enumerate(polygon):
+                if index not in remaining:
+                    continue
+                shared = [i for i in sorted(remaining) if abs(polygon[i][axis] - point[axis]) <= _EPS]
+                remaining.difference_update(shared)
+                candidates = [i for i in shared if targets[i] is not None]
+                if candidates:
+                    # An on-wall zero move must not discard the far corner's target.
+                    moving = [i for i in candidates if abs(polygon[i][axis] - targets[i][axis]) > _EPS]
+                    nearest = min(moving or candidates, key=lambda i: math.dist(polygon[i], targets[i]))
+                    for i in shared:
+                        snapped[i][axis] = targets[nearest][axis]
+        polygon = snapped
+        next_targets = [target_at(p) for p in polygon]
+        if all(t is None or math.dist(p, t) <= _EPS for p, t in zip(polygon, next_targets)):
+            break
+    else:
+        raise Refused(_PORCH_UNSETTLED)
+
+    outline = []
+    for point in snapped:
+        if not outline or any(abs(point[i] - outline[-1][i]) > _EPS for i in (0, 1)):
+            outline.append(point)
+    if len(outline) > 1 and all(abs(outline[0][i] - outline[-1][i]) <= _EPS for i in (0, 1)):
+        outline.pop()
+    return outline
+
+
 def _porch_outline(building, op):
     level = _find(building, 'levels', op.get('level'))
     polygon = op.get('polygon')
@@ -1873,8 +1943,14 @@ def _porch_outline(building, op):
     polygon = [_point(p) for p in polygon]
     if polygon[0] == polygon[-1]:
         polygon.pop()
+    polygon = _snap_porch_corners(building, level['id'], polygon)
+    if len({tuple(p) for p in polygon}) < 3:
+        raise Refused('A porch needs at least 4 by 4 feet.')
+    bounds = twin_model._bounds(polygon)
+    if min(bounds[2] - bounds[0], bounds[3] - bounds[1]) < 4 - _EPS:
+        raise Refused('A porch needs at least 4 by 4 feet.')
     segments = roofs._segments(polygon)
-    if (len(polygon) < 3 or twin_model._area(polygon) <= _EPS
+    if (twin_model._area(polygon) <= _EPS
             or len({tuple(p) for p in polygon}) != len(polygon)
             or any(_intersection(a, b, c, d) is not None
                    or _collinear_overlap(a, b, c, d) is not None
@@ -1887,7 +1963,7 @@ def _porch_outline(building, op):
     candidates = []
     for wall in building['walls']:
         if (wall['level'] != level['id'] or not wall.get('exterior')
-                or wall.get('kind') == 'separator' or wall.get('state') == 'ghost'
+                or wall.get('kind') == 'separator' or wall.get('state') in ('ghost', 'proposal')
                 or op.get('host_wall') is not None and wall['id'] != op['host_wall']):
             continue
         a, b = (positions[j] for j in wall['joints'])
@@ -1897,9 +1973,6 @@ def _porch_outline(building, op):
                 candidates.append((overlap[1] - overlap[0], wall))
     if not candidates:
         raise Refused('Draw the porch against an outside wall.')
-    bounds = twin_model._bounds(polygon)
-    if min(bounds[2] - bounds[0], bounds[3] - bounds[1]) < 4 - _EPS:
-        raise Refused('A porch needs at least 4 by 4 feet.')
     if any(r['level'] == level['id'] and r.get('state') not in ('ghost', 'proposal')
            and twin_model._overlap(polygon, r['polygon']) > _EPS for r in building['rooms']):
         raise Refused('That overlaps a room on this floor.')
@@ -2532,7 +2605,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
                 'polygon': deepcopy(polygon), 'state': 'settled'}
         building['rooms'].append(room)
         for a, b in roofs._segments(polygon):
-            _draw(building, op['level'], a, b, 'separator', False, actor)
+            _draw(building, op['level'], a, b, 'separator', False, actor, skip_proposals=True)
         _split_drawing(building, actor)
         hosts.carry_split(building, before)
         deleted_words = 'Added the porch.'

@@ -383,12 +383,67 @@ def scenario_leftover_porch_record_can_be_deleted():
         _delete(page, building['id'], rid)
 
 
+def scenario_drag_near_corner_snaps_and_saves():
+    with _page() as page:
+        building, level, wall, _, _ = _footprint(_plan(page))
+        left = wall['from'][0]
+        y_hi = max(wall['from'][1], wall['to'][1])
+        start = [left, y_hi - 8]
+        end = [left - 6, y_hi - 0.75]
+        key = f'{building["id"]}:{level["id"]}'
+        H.choose_floor(page, key)
+        H.look_down(page, building['id'], left - 3, y_hi - 4, height=45 + level['elevation'])
+        _settled(page)
+        old_ids = {r['id'] for r in _building(H.model(), building['id'])['rooms']}
+        page.get_by_role('button', name='Add porch', exact=True).click()
+        operation = _operation(page, 'add_porch', lambda: _drag(page, start, end, key))
+        assert operation['host_wall'] == wall['id'], operation
+        added = [r for r in _building(H.model(), building['id'])['rooms'] if r['id'] not in old_ids]
+        assert len(added) == 1, added
+        rid = added[0]['id']
+        page.wait_for_function("""id => window.__twin.plan.buildings.some(b =>
+            b.rooms.some(r => r.id === id && r.kind === 'porch'))
+            && window.__twinEditor.selection().id === id""", arg=rid, timeout=TIMEOUT)
+        _settled(page)
+        room = _assert_porch(page, building['id'], rid, level['id'])
+        _assert_card(page, rid, building['id'])
+        assert abs(max(p[1] for p in room['polygon']) - y_hi) < 1e-6, room['polygon']
+
+
+def scenario_drag_into_house_folds_outside_and_saves():
+    with _page() as page:
+        building, level, wall, start, _ = _footprint(_plan(page))
+        left = wall['from'][0]
+        inward_end = [left + 6, start[1] + 8]
+        key = f'{building["id"]}:{level["id"]}'
+        H.choose_floor(page, key)
+        H.look_down(page, building['id'], left, start[1] + 4, height=45 + level['elevation'])
+        _settled(page)
+        old_ids = {r['id'] for r in _building(H.model(), building['id'])['rooms']}
+        page.get_by_role('button', name='Add porch', exact=True).click()
+        operation = _operation(page, 'add_porch', lambda: _drag(page, start, inward_end, key))
+        assert operation['host_wall'] == wall['id'], operation
+        added = [r for r in _building(H.model(), building['id'])['rooms'] if r['id'] not in old_ids]
+        assert len(added) == 1, added
+        rid = added[0]['id']
+        page.wait_for_function("""id => window.__twin.plan.buildings.some(b =>
+            b.rooms.some(r => r.id === id && r.kind === 'porch'))
+            && window.__twinEditor.selection().id === id""", arg=rid, timeout=TIMEOUT)
+        _settled(page)
+        room = _assert_porch(page, building['id'], rid, level['id'])
+        _assert_card(page, rid, building['id'])
+        assert all(p[0] <= left + 1e-6 for p in room['polygon']), room['polygon']
+        assert min(p[0] for p in room['polygon']) <= left - 4 + 1e-6, room['polygon']
+
+
 def main():
     scenarios = [scenario_add_porch_with_shed_roof,
                  scenario_undo_removes_porch_and_roof,
                  scenario_room_type_to_porch,
                  scenario_delete_porch_removes_all,
-                 scenario_leftover_porch_record_can_be_deleted]
+                 scenario_leftover_porch_record_can_be_deleted,
+                 scenario_drag_near_corner_snaps_and_saves,
+                 scenario_drag_into_house_folds_outside_and_saves]
     passed = failed = skipped = 0
     try:
         for scenario in scenarios:
