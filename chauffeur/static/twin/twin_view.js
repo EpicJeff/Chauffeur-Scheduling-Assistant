@@ -1098,30 +1098,89 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         return { kind, id: pieceId, pieceId, part, point: water.point.toArray() };
       }
       if (!hit) return null;
+      const partPickable = (object, group, proxy) => {
+        if (!object.visible || pieceVisibility?.hidden(object.userData)) return false;
+        if (visible(group) && !viewing?.faded(group)) return true;
+        // Top-floor ceilings live in the roof group. Keep a drawn, visible
+        // ceiling pickable when only its roof group was hidden, while a
+        // ceiling hidden in a floor cutaway (state.view !== 'ext') stays off.
+        return object.userData.part === 'ceiling' && group.parent === twin.groups.roof
+          && state.view === 'ext' && (!viewing || viewing.roofAlpha(object.userData.buildingId) >= .5)
+          && visible(proxy);
+      };
+      const slabFromBelow = roomHit => {
+        if (roomHit.object.userData.kind !== 'room' || raycaster.ray.direction.y <= 0) return false;
+        const { buildingId, pieceId } = roomHit.object.userData;
+        const bounds = twin.pieceBounds.get(`${buildingId}:${pieceId}`);
+        if (!bounds || !roomHit.object.parent) return false;
+        const pt = roomHit.object.parent.worldToLocal(roomHit.point.clone());
+        if (Math.abs(pt.y - bounds.box.min.y) > .05) return false;
+        const b = plan.buildings.find(x => x.id === buildingId);
+        const room = b?.rooms?.find(r => r.id === pieceId);
+        const lv = b?.levels?.find(l => l.id === room?.level);
+        return !(b && lv && stairHoles(b, lv).some(h => contains(h, [pt.x, -pt.z])));
+      };
+      const refineHit = candidate => {
+        const proxy = candidate.object;
+        const skipCeiling = slabFromBelow(candidate);
+        const partHits = [];
+        for (const { object, group } of proxy.userData.partObjects || []) {
+          if (skipCeiling && object.userData.part === 'ceiling') continue;
+          if (!partPickable(object, group, proxy)) continue;
+          object.matrixWorld.multiplyMatrices(group.matrixWorld, object.matrix);
+          object.raycast(raycaster, partHits);
+        }
+        partHits.sort((a, b) => a.distance - b.distance);
+        return partHits.find(h => !viewing || h.point.y <= viewing.cutAt(h.object) + .02) || null;
+      };
+      // Room boxes overlap across storeys and extend above sloped ceilings.
+      // Rank room hits (and roof/floor proxies behind a drawn ceiling) by their
+      // exact drawn surfaces so the nearest visible ceiling or slab wins.
+      let exact = null;
+      if (['room', 'roof', 'floor'].includes(hit.object.userData.kind)) {
+        const seenRooms = new Set();
+        const roomHits = hits.filter(h => h.object.userData.kind === 'room' && !seenRooms.has(h.object) && (seenRooms.add(h.object), true));
+        if (hit.object.userData.kind === 'room') {
+          exact = refineHit(hit);
+          let bestDist = exact ? exact.distance : hit.distance;
+          for (const other of roomHits) {
+            if (other.object === hit.object) continue;
+            const otherExact = refineHit(other);
+            const otherDist = otherExact ? otherExact.distance : other.distance;
+            const nearTie = Math.abs(other.distance - hit.distance) <= FT;
+            if ((otherExact || nearTie) && otherDist < bestDist - 1e-6) {
+              hit = other; exact = otherExact; bestDist = otherDist;
+            }
+          }
+        } else {
+          let bestDist = hit.distance;
+          for (const other of roomHits) {
+            const otherExact = refineHit(other);
+            if (otherExact?.object.userData.part === 'ceiling' && otherExact.distance < bestDist - 1e-6) {
+              hit = other; exact = otherExact; bestDist = otherExact.distance;
+            }
+          }
+        }
+      }
       const surface = hit.object.userData;
       const building = plan.buildings.find(b => b.id === surface.buildingId);
+      const surfaceDist = exact ? exact.distance : hit.distance;
       // A proxy surrounds the wall/slab, so it can be slightly nearer than a
       // switch, window or item attached to that surface. Prefer its hosted hit.
-      hit = hits.find(h => {
+      const hosted = hits.find(h => {
         const data = h.object.userData;
-        if (data.buildingId !== surface.buildingId || Math.abs(h.distance - hit.distance) >= FT) return false;
+        if (data.buildingId !== surface.buildingId || Math.abs(h.distance - surfaceDist) >= FT) return false;
         const list = { opening: 'openings', anchor: 'anchors', light: 'anchors', item: 'items', fixture: 'items' }[data.kind];
         const piece = list && building?.[list]?.find(p => p.id === data.pieceId);
         if (!piece) return false;
         return surface.kind === 'wall' && (piece.wall || piece.host?.wall) === surface.pieceId
           || surface.kind === 'room' && (piece.host?.floor === surface.pieceId || piece.host?.ceiling === surface.pieceId)
           || surface.kind === 'roof' && piece.host?.roof === surface.pieceId;
-      }) || hit;
+      });
+      if (hosted) { hit = hosted; exact = null; }
       // A single proxy still selects the whole object. Refine its hit against
       // the original part meshes, whose CPU geometry survives static batching.
-      const partHits = [];
-      for (const { object, group } of hit.object.userData.partObjects || []) {
-        if (!visible(group) || viewing?.faded(group)) continue;
-        object.matrixWorld.multiplyMatrices(group.matrixWorld, object.matrix);
-        object.raycast(raycaster, partHits);
-      }
-      partHits.sort((a, b) => a.distance - b.distance);
-      const exact = partHits.find(h => !viewing || h.point.y <= viewing.cutAt(h.object) + .02);
+      if (!exact && (hosted || hit.object.userData.kind !== 'room')) exact = refineHit(hit);
       const proxy = hit.object;
       if (exact) hit = exact;
       const { pieceId, parentPieceId, kind, buildingId, part } = hit.object.userData;

@@ -481,10 +481,23 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       || (['roof', 'dormer'].includes(kind) && building?.roof?.sections.find(p => p.id === id || p.roof === id));
     // Dormer meshes are roof picks; their .roof names the parent, not the target.
     if (piece && building?.dormers?.some(d => d.id === piece.id)) kind = 'dormer';
-    if (!piece || !['wall', 'room', 'roof', 'dormer'].includes(kind)) return null;
+    if (!piece && !(kind === 'floor' && building)) return null;
+    if (!['wall', 'room', 'floor', 'roof', 'dormer'].includes(kind)) return null;
     const worldRay = ray(event), origin = local(building, worldRay.origin), direction = local(building, worldRay.origin.clone().add(worldRay.direction)).sub(origin).normalize();
-    const r = new THREE.Ray(origin, direction), elevation = building.levels.find(l => l.id === piece.level)?.elevation || 0;
-    let point, side, room = kind === 'room' ? piece : null, role = kind === 'room' ? 'floor' : 'roof', surface = 'floor';
+    const r = new THREE.Ray(origin, direction);
+    const levelId = piece ? piece.level : (picked.level || (typeof id === 'string' && id.startsWith('floor:') ? id.slice(6) : null));
+    const pieceLevel = building.levels.find(l => l.id === levelId);
+    const elevation = pieceLevel?.elevation || 0;
+    let targetPiece = piece, point, side, room = kind === 'room' ? piece : null, role = kind === 'room' ? 'floor' : 'roof', surface = 'floor';
+    const roomBeneath = (at, maxElev) => {
+      const below = (building.rooms || []).filter(rm => {
+        if (rm.state === 'ghost' || !(rm.polygon?.length >= 3)) return false;
+        const lv = building.levels.find(l => l.id === rm.level);
+        return lv && lv.elevation < maxElev - 1e-4 && contains(rm.polygon, [at.x, at.y]);
+      }).map(rm => ({ rm, elev: building.levels.find(l => l.id === rm.level).elevation }));
+      below.sort((a, b) => b.elev - a.elev);
+      return below[0]?.rm || null;
+    };
     if (kind === 'wall') {
       const d = piece.to.map((v, i) => v - piece.from[i]), length = Math.hypot(...d), normal = new THREE.Vector3(-d[1] / length, d[0] / length, 0);
       side = normal.dot(origin.clone().sub(new THREE.Vector3(...piece.from, 0))) >= 0 ? 'left' : 'right';
@@ -492,15 +505,41 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       const face = wallFace(building, piece, side); role = face.role; room = face.room;
       // Room scope on an outside face refers to the room behind that wall.
       room ||= wallFace(building, piece, side === 'left' ? 'right' : 'left').room;
+    } else if (kind === 'floor') {
+      // A floor slab hit from below is the ceiling of the room beneath it.
+      if (direction.z <= 0 || !pieceLevel || origin.z >= elevation - .05) return null;
+      const hitLocal = picked.point ? local(building, new THREE.Vector3(...picked.point))
+        : r.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -(elevation - .8)), new THREE.Vector3());
+      const below = hitLocal && hitLocal.z <= elevation + .05 && roomBeneath(hitLocal, elevation);
+      if (!below) return null;
+      kind = 'room'; targetPiece = below; room = below;
+      surface = 'ceiling'; role = below.kind === 'porch' ? 'porch_ceiling' : 'ceiling';
+      point = hitLocal;
     } else if (kind === 'room') {
-      surface = picked.part === 'ceiling' || direction.z > 0 ? 'ceiling' : 'floor'; role = surface === 'floor' ? 'floor' : piece.kind === 'porch' ? 'porch_ceiling' : 'ceiling';
-      point = picked.part === 'ceiling' && picked.point ? local(building, new THREE.Vector3(...picked.point))
-        : r.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -elevation - (surface === 'ceiling' ? building.levels.find(l => l.id === piece.level).ceiling : (piece.floor_offset_ft || 0))), new THREE.Vector3());
+      const floorZ = elevation + (piece.floor_offset_ft || 0);
+      const hitLocal = picked.point && local(building, new THREE.Vector3(...picked.point));
+      if (picked.part !== 'ceiling' && direction.z > 0 && origin.z < floorZ - .05 && (!hitLocal || hitLocal.z <= floorZ + .05)) {
+        // Seen from below, an upper room's floor slab is the ceiling of the room beneath it.
+        const slabPoint = hitLocal || r.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -(floorZ - .8)), new THREE.Vector3());
+        const below = slabPoint && roomBeneath(slabPoint, elevation);
+        if (!below) return null;
+        targetPiece = below; room = below;
+        surface = 'ceiling'; role = below.kind === 'porch' ? 'porch_ceiling' : 'ceiling';
+        point = slabPoint;
+      } else {
+        surface = picked.part === 'ceiling' || direction.z > 0 ? 'ceiling' : 'floor';
+        role = surface === 'floor' ? 'floor' : piece.kind === 'porch' ? 'porch_ceiling' : 'ceiling';
+        if (picked.part === 'ceiling' && hitLocal) point = hitLocal;
+        else {
+          point = r.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -elevation - (surface === 'ceiling' ? pieceLevel.ceiling : (piece.floor_offset_ft || 0))), new THREE.Vector3());
+          if (surface === 'ceiling' && (!point || (piece.polygon?.length >= 3 && !contains(piece.polygon, [point.x, point.y])))) return null;
+        }
+      }
     } else {
       point = picked.point && local(building, new THREE.Vector3(...picked.point));
       if(!point){const hit=raycaster.intersectObjects(view.scene.children,true).find(h=>h.object.userData.kind==='roof' && h.object.userData.buildingId===building.id);point=hit && local(building,hit.point);}
     }
-    return point && { building, kind, piece, point: point.toArray(), side, room, role, surface, level: piece.level };
+    return point && { building, kind, piece: targetPiece, point: point.toArray(), side, room, role, surface, level: targetPiece.level };
   }
   function modelPartAt(event, picked, options) {
     // Selection proxies describe a whole copy. Only the drawn triangle's range
