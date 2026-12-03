@@ -8126,7 +8126,8 @@ class HouseDesignTool(BaseModel):
     edit: Optional[dict] = Field(None, description=(
         "One op object; ? means optional. Feet, degrees, pitch in 12. Include building id for connected edits. "
         "set (id or legacy piece, field, value); move (piece, by:[dx,dy]); rotate (building, to); "
-        "Room fields: name, ha_area, floor_offset_ft, flat_ceiling (true/false; turn off for a vaulted ceiling; applies to porches too). "
+        "Room fields: name, ha_area, floor_offset_ft, flat_ceiling (true/false; turn off for a vaulted ceiling). "
+        "Porch records also accept flat_ceiling (true removes the key; false is stored); a matching room owns the switch. "
         "delete (id or legacy piece); accept (pieces); registration (source, page, level, reg); "
         "move_joint (joint, to:[x,y]); move_wall (wall, by:distance); move_room (room, by:[dx,dy]); "
         "split_wall (wall, at); add_wall (level, from:[x,y], to:[x,y], kind?, exterior?); "
@@ -10241,7 +10242,7 @@ def handle_house_design(args: dict, actor=None) -> dict:
             if post_matches:
                 b, p = post_matches[0]
                 posts = [dict(ref=post_ref(p, i), at=c['at'], size=c['size']) for i,c in enumerate(p.get('columns', []))]
-                if params.piece != p['id'] or not any(r['id'] == p['id'] for r in b.get('rooms', [])):
+                if params.piece != p['id']:
                     return {'status':'ok', 'summary': f"Porch {p.get('name', p['id'])} in {b['id']}: {posts}.", 'posts':posts}
             yard = next((r for r in plan.get('site', {}).get('yard_rooms', []) if r['id'] == params.piece), None) if params.building is None else None
             if yard:
@@ -10275,7 +10276,7 @@ def handle_house_design(args: dict, actor=None) -> dict:
                                      for key, item in value.items())
                 return str(value)
 
-            described = {**piece, 'flat_ceiling': piece.get('flat_ceiling') is not False} if kind == 'room' else piece
+            described = {**piece, 'flat_ceiling': piece.get('flat_ceiling') is not False} if kind in ('room', 'porch') else piece
             fields = '; '.join(f"{key.replace('_', ' ')}: {words(key, value)}"
                                for key, value in described.items() if key != 'src')
             out = {'status': 'ok', 'summary': f"{kind.capitalize()} in {building['id']}: {fields}."}

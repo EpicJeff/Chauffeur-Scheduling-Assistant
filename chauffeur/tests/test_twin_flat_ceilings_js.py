@@ -597,6 +597,17 @@ await test('porch_under_shed_roof_flat_at_plate_and_false_gives_underside_only',
   near(uCs[0].geometry.boundingBox.max.y, 8.23, 1e-4);
   assert.equal(uCs[0].material.name, 'porch_ceiling');
 
+  const { authoredGeometry, withoutSurfaceMaterials } = await import(file('static/twin/bake/geometry_key.js'));
+  const onGeometry = authoredGeometry(pUnlinked);
+  const onKey = A.buildAtlas(outUnlinked.root, pUnlinked, layout).key;
+  pUnlinked.buildings[0].porches[0].flat_ceiling = false;
+  const outUnlinkedOff = await build(pUnlinked);
+  assert.equal(ceilingMeshes(outUnlinkedOff).filter(o => o.userData.pieceId === 'p-only').length, 0,
+    'detail-only porch switched off draws no flat ceiling');
+  assert.equal(withoutSurfaceMaterials(pUnlinked).buildings[0].porches[0].flat_ceiling, false);
+  assert.notEqual(authoredGeometry(pUnlinked), onGeometry, 'porch switch is authored geometry');
+  assert.notEqual(A.buildAtlas(outUnlinkedOff.root, pUnlinked, layout).key, onKey, 'porch switch invalidates atlas');
+
   // 5) Porch with no roof over it -> level ceiling line
   const pNoRoof = simplePlan({
     levels: [{ id: 'L1', elevation: 0, ceiling: 10, outline: square(0, 0, 20, 16) }],

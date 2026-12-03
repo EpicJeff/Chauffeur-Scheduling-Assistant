@@ -17,12 +17,12 @@ Every room and porch draws a flat ceiling at its level's ceiling height, mirrori
 - Ceiling picking (lamps, models) lands on the flat ceiling. Ceiling-hosted lamps already sit at `level.ceiling`, so placed lamps meet the new surface without moving.
 
 ## Data and the hand path
-- Room field `flat_ceiling`: absent or `true` means on; it is stored only as `false`. Validated and cleaned in `twin_plan.py`, editable through `twin_edit.EDITABLE['room']`.
+- Room and porch-record field `flat_ceiling`: absent or `true` means on; it is stored only as `false`. Validated and cleaned in `twin_plan.py` / `twin_model.py`, editable through `twin_edit.EDITABLE['room']` and `['porch']`. A matching room owns the switch; a porch without one uses its porch record.
 - Room card: a **Flat ceiling** checkbox beside Floor height, the same control as a wall's Exterior.
-- Argyle: the same field through its existing room edit, listed in the tool text. Hand and agent paths match.
+- Argyle: the same field through `house_design` `set` edits on rooms and porch records, listed in the tool text. Hand and agent paths match.
 
 ## Cost
-- About one draw per room (2 to 20 triangles), shared material programs, no shader change, no new samplers. Ceilings stay out of static merging (per-room hide and pick), as now. Draws and triangles measured on the owner's house before and after.
+- Ceilings batch per parent group and material (plan Task 4), with shared material programs, no shader change and no new samplers. Owner house: ceiling draws 57 -> 8, total draws +8 (85 -> 93), triangles +999 (94,274 -> 95,273).
 - **Bake:** room ceilings now exist in every house, so the geometry key changes. **One rebake** per house after this lands.
 
 ## Tests

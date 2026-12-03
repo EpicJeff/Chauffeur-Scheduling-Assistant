@@ -361,6 +361,7 @@ export function undersideGeometry(roof, ctx) {
     const minX = Math.min(...ceilPoly.map(p => p[0])), minY = Math.min(...ceilPoly.map(p => p[1]));
     const emitUpBack = hasAnyOpenEnd && maxSlabBot > ceilingZ + BACK_OFFSET_FT * 2;
     const builder = createSurfaceBuilder();
+    // Keep the two triangle loops separate so the uncut case stays byte-identical.
     if (!hasDownwardCuts) {
       for (const poly of pieces) {
         for (let i = 1; i + 1 < poly.length; i++) {

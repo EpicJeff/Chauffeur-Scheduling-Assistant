@@ -13,6 +13,7 @@ EDITABLE = {
     'wall': ('height', 'thickness', 'exterior'),
     'opening': ('width', 'sill', 'head', 'kind', 'panels', 'at'),
     'room': ('name', 'ha_area', 'floor_offset_ft', 'flat_ceiling'),
+    'porch': ('flat_ceiling',),
     'roof': ('kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends'),
     'building': ('name', 'position', 'rotation', 'base'),
     'level': ('name', 'elevation', 'ceiling'),
@@ -56,6 +57,10 @@ def _entries(plan):
                 if name == 'lights' and piece.get('surface'):
                     continue  # The anchor below owns this read fixture's tombstone.
                 yield kind, piece, building, building[name]
+        room_ids = {room['id'] for room in building.get('rooms', [])}
+        for piece in building.get('porches', []):
+            if piece.get('id') not in room_ids:
+                yield 'porch', piece, building, building['porches']
         for piece in building.get('anchors', []):
             if piece.get('surface'):
                 yield 'fixture', piece, building, building['anchors']

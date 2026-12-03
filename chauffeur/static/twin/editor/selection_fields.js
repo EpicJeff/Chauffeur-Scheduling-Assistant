@@ -9,7 +9,7 @@ import { porchFoundation } from '../twin_porch_foundation.js';
 import { POST_SIZE } from '../porch_posts.js';
 import { facingOptions } from './line_fixture_tool.js';
 import { facingNormal } from '../live/fixture_geometry.js';
-import { flatCeilingOn } from '../twin_ceilings.js';
+import { flatCeilingOn } from '../ceiling_slots.js';
 
 // Shared with the ordinary Properties card: set fields accept the same units.
 export function feetInches(value) {
@@ -122,7 +122,7 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
     const ordinary = effectiveKind === 'roof' && building.roofs?.some(roof => roof.id === piece.id) && !piece.rect ? [] : ordinaryFields[effectiveKind] || [];
     for (const field of ordinary) {
       if (field === 'length' && !piece.joints?.[1]) continue;
-      const owner = field === 'flat_ceiling' && kind === 'porch' ? building.rooms?.find(room => room.id === piece.id) : piece;
+      const owner = field === 'flat_ceiling' && kind === 'porch' ? building.rooms?.find(room => room.id === piece.id) ?? piece : piece;
       if (!owner) continue;
       const value = field === 'length' ? Math.hypot(...piece.to.map((n, i) => n - piece.from[i]))
         : field === 'flat_ceiling' ? flatCeilingOn(owner)

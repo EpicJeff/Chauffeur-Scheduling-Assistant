@@ -540,7 +540,7 @@ def _rooms(building, levels, notes):
 
 
 def _room_flat_ceiling(room, notes):
-    """Keep the default implicit, on both flat and connected room records."""
+    """Keep the default implicit on room and porch records."""
     if 'flat_ceiling' not in room:
         return
     value = room['flat_ceiling']
@@ -578,6 +578,7 @@ def _details(building, levels, notes):
             return None
         else:
             porch.setdefault('floor', 0)
+            _room_flat_ceiling(porch, notes)
             _gutter_flag(porch, notes)
             from services import twin_porches
             # Legacy flat porches keep their exact shape; absence means posts.

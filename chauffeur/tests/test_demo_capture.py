@@ -116,6 +116,39 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
                 self.assertEqual(pages.call_args.args[-1], shots)
                 harness.serve.return_value.stop.assert_called_once_with()
 
+    def test_flat_ceiling_seed_only_runs_in_ceiling_worker(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed, demo_isolation
+        now = demo_seed.demo_morning()
+        for shots in (['twin-overview', 'twin-editor'], ['twin-flat-ceiling']):
+            with self.subTest(shots=shots), tempfile.TemporaryDirectory() as out:
+                data = dict(members=[{'id': 'demo-parent'}], panel_name='Demo panel', schedule={})
+                fake = Mock()
+                harness = types.ModuleType('house_editor_model_harness')
+                harness.STATE = {}
+                harness.serve = Mock(return_value=Mock())
+                storage, home_board = Mock(), Mock()
+                services = types.ModuleType('services')
+                services.storage, services.home_board = storage, home_board
+                main = types.ModuleType('main')
+                main.app = Mock()
+                modules = {'house_editor_model_harness': harness, 'main': main,
+                           'services': services, 'services.storage': storage,
+                           'services.home_board': home_board}
+                with patch.dict(sys.modules, modules), \
+                     patch.dict(os.environ, {'CHAUFFEUR_DATA_DIR': out}), \
+                     patch.object(demo_seed, 'seed', return_value=(data, fake)), \
+                     patch.object(demo_seed, 'seed_flat_ceiling') as ceiling_seed, \
+                     patch.object(demo_isolation, 'fixed_clock', return_value=nullcontext()), \
+                     patch.object(demo, '_capture_pages') as pages:
+                    demo._run_worker(out, shots, now, Mock())
+                if 'twin-flat-ceiling' in shots:
+                    ceiling_seed.assert_called_once_with()
+                else:
+                    ceiling_seed.assert_not_called()
+                self.assertEqual(pages.call_args.args[-1], shots)
+                harness.serve.return_value.stop.assert_called_once_with()
+
     def test_flat_ceiling_capture_uses_separate_worker(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo

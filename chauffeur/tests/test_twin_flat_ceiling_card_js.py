@@ -23,7 +23,7 @@ function setup(kind='room', detailOnly=false, editable=true) {
  const plan={buildings:[b],site:{}},sent=[];
  const host=document.getElementById('piece-card');host.replaceChildren();delete host.dataset.fixtureCard;
  const cards=createCards({getPlan:()=>plan,getLabel:()=>'',canEdit:()=>editable,select(){},ask(){},op:async o=>sent.push(o),
-  edit:async o=>{sent.push(o);if(o.value===true)delete room[o.field];else room[o.field]=o.value;}});
+  edit:async o=>{sent.push(o);const owner=b.rooms[0]||b.porches[0];if(o.value===true)delete owner[o.field];else owner[o.field]=o.value;}});
  cards.draw({pieceId:'r',buildingId:'b'});
  return {room,b,plan,host,cards,sent};
 }
@@ -41,10 +41,18 @@ for (const kind of ['room','porch']) await test(kind+'_default_toggle_and_refres
 });
 await test('porch_card_exposes_default_checkbox',async()=>{
  // findPiece normally selects a matching room first. A detail-only porch exercises
- // the porch card; without a room owner the control cannot write a detail field.
+ // the porch card; without a room owner the detail owns the switch.
  const s=setup('porch',true);assert.ok(checkbox(s));assert.equal(checkbox(s).checked,true);
- assert.equal(checkbox(s).disabled,true,'no room record to edit');
- checkbox(s).checked=false;await fire(checkbox(s),'change');await settle();assert.deepEqual(s.sent,[]);
+ assert.equal(checkbox(s).disabled,false,'detail-only porch is editable');
+ checkbox(s).checked=false;await fire(checkbox(s),'change');await settle();
+ assert.deepEqual(s.sent,[{op:'set',building:'b',piece:'r',field:'flat_ceiling',value:false}]);
+ assert.equal(s.b.porches[0].flat_ceiling,false);assert.equal(checkbox(s).checked,false);
+ checkbox(s).checked=true;await fire(checkbox(s),'change');await settle();
+ assert.deepEqual(s.sent.at(-1),{op:'set',building:'b',piece:'r',field:'flat_ceiling',value:true});
+ assert.equal(s.sent.length,2);assert.equal('flat_ceiling' in s.b.porches[0],false);assert.equal(checkbox(s).checked,true);
+ const field=selectionFields(s.plan,[{pieceId:'r',buildingId:'b',kind:'porch'}]).find(row=>row.key==='flat_ceiling');
+ assert.equal(field.value,true);
+ assert.deepEqual(field.operations(false),[{op:'set',building:'b',piece:'r',field:'flat_ceiling',value:false}]);
 });
 await test('checking_again_after_room_returns_to_default_sends_nothing',async()=>{
  const s=setup(),input=checkbox(s);

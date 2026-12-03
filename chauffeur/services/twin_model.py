@@ -659,6 +659,8 @@ def normalize(model: dict, *, persist_t_splits=True, preserve_room_polygons=Fals
                 value = 0
             room['floor_offset_ft'] = value
             twin_plan._room_flat_ceiling(room, notes)
+        for porch in building.get('porches_detail', []):
+            twin_plan._room_flat_ceiling(porch, notes)
         if any(e.get('kind') in ('awning', 'shed_continuation') for e in building.get('extensions', [])):
             from services.twin_awning_migration import migrate_awnings
             migrated, migration_notes = migrate_awnings({'schema': SCHEMA, 'materials': model.get('materials', {}), 'buildings': [building]})

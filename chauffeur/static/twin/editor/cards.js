@@ -22,7 +22,7 @@ import { drawSiteShapeShelf, yardRoomFeatures } from './site_shape_shelf.js';
 import { propertyPath } from './dock.js';
 import { drawPorchPostShelf, drawPorchPostFooter, drawPorchPostsSection, porchPostTitle } from './porch_post_shelf.js';
 import { drawMoveToButton } from './move_to_action.js';
-import { flatCeilingOn } from '../twin_ceilings.js';
+import { flatCeilingOn } from '../ceiling_slots.js';
 import { gutterSnapshot, eaveEdges, edgeOperation, downspoutValues, addDownspout, gutterLocation, isExact, entryFraction, placedFraction, nearestFreeCandidate, roundAt, sameDownspoutEntry, isMergedEntry } from './gutter_controls.js';
 
 const report = error => {
@@ -65,9 +65,9 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
   const endNames = { x0: 'Left end', x1: 'Right end', y0: 'Front end', y1: 'Back end' };
   const fieldValue = (piece, field) => field === 'length' ? Math.hypot(...piece.to.map((v, i) => v - piece.from[i]))
     : field.startsWith('ends.') ? (piece.ends?.[field.slice(5)] ?? piece.kind) : piece[field];
-  // Porch drawing details share the room's id; the room owns this switch.
+  // A matching room owns the switch; room-less porches use their drawing detail.
   const fieldPiece = (record, field) => field === 'flat_ceiling' && record?.kind === 'porch'
-    ? record.building.rooms?.find(room => room.id === record.piece.id) : record?.piece;
+    ? record.building.rooms?.find(room => room.id === record.piece.id) ?? record.piece : record?.piece;
   const title = record => {
     const { kind, piece, building } = record;
     if (kind === 'porch_post') return porchPostTitle(record);

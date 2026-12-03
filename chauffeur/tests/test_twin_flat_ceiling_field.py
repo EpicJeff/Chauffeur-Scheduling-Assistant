@@ -112,25 +112,82 @@ class FlatCeilingField(unittest.TestCase):
                 self.assertEqual(on['buildings'][0]['porches_detail'], details)
                 self.assertEqual(before, snapshot)
 
-    def test_detail_only_porch_edit_is_refused(self):
+    def detail_only(self, modern=False):
+        before = house()
+        if modern:
+            before, _ = twin_model_bridge.assemble(before)
+        detail = {'id': 'detail-only-porch', 'name': 'Detail only',
+                  'level': room(before)['level'], 'polygon': [[20, 0], [30, 0], [30, 10], [20, 10]],
+                  'floor': 0, 'columns': []}
+        before['buildings'][0]['porches_detail' if modern else 'porches'] = [detail]
+        return before
+
+    def test_detail_only_porch_edit_round_trip_and_noops(self):
         for modern in (False, True):
             with self.subTest(modern=modern):
-                before = house()
-                if modern:
-                    before, _ = twin_model_bridge.assemble(before)
-                building = before['buildings'][0]
-                detail = {'id': 'detail-only-porch', 'name': 'Detail only',
-                          'level': room(before)['level'], 'polygon': [[20, 0], [30, 0], [30, 10], [20, 10]],
-                          'floor': 0, 'columns': []}
-                building['porches_detail'] = [copy.deepcopy(detail)]
-                building['porches'] = [copy.deepcopy(detail)]
+                before = self.detail_only(modern)
                 snapshot = copy.deepcopy(before)
                 edit = edit_for(before, False, modern)
-                edit['id' if modern else 'piece'] = detail['id']
-                apply = twin_model_ops.apply if modern else twin_edit.apply
-                with self.assertRaisesRegex(ValueError, 'Unknown piece|missing'):
-                    apply(before, edit)
+                edit['id' if modern else 'piece'] = 'detail-only-porch'
+                apply = twin_model_ops.apply if modern else twin_edit._apply_legacy
+                collection = 'porches_detail' if modern else 'porches'
+                with self.assertRaisesRegex(ValueError, '^Nothing changed$'):
+                    apply(before, {**edit, 'value': True})
+                off, _ = apply(before, edit)
+                self.assertIs(off['buildings'][0][collection][0]['flat_ceiling'], False)
+                with self.assertRaisesRegex(ValueError, '^Nothing changed$'):
+                    apply(off, edit)
+                on, _ = apply(off, {**edit, 'value': True})
+                self.assertNotIn('flat_ceiling', on['buildings'][0][collection][0])
+                for bad in (None, 0, 1, 'false', [], {}):
+                    with self.assertRaisesRegex(ValueError, 'true or false'):
+                        apply(before, {**edit, 'value': bad})
                 self.assertEqual(before, snapshot)
+
+    def test_detail_only_porch_cleanup(self):
+        for modern in (False, True):
+            for value in (True, False, None, 0, 1, 'false', [], {}):
+                with self.subTest(modern=modern, value=value):
+                    before = self.detail_only(modern)
+                    collection = 'porches_detail' if modern else 'porches'
+                    before['buildings'][0][collection][0]['flat_ceiling'] = value
+                    cleaned, notes = (twin_model.normalize if modern else twin_plan.normalize)(before)
+                    detail = cleaned['buildings'][0][collection][0]
+                    if value is False:
+                        self.assertIs(detail['flat_ceiling'], False)
+                    else:
+                        self.assertNotIn('flat_ceiling', detail)
+                    self.assertEqual(any('flat_ceiling' in note for note in notes), type(value) is not bool)
+
+    def test_argyle_detail_only_porch_edit_and_description(self):
+        from services import agent_tools_v2
+        for modern in (False, True):
+            seed(house())
+            twin_store.update_model(lambda _: self.detail_only(True))
+            plan = twin_store.current_model()
+            edit = edit_for(plan, False, modern)
+            edit['id' if modern else 'piece'] = 'detail-only-porch'
+            actor = {'id': 'test-parent', 'role': 'parent'}
+            for value in (False, True):
+                out = agent_tools_v2.handle_house_design(
+                    {'action': 'edit', 'edit': {**edit, 'value': value}}, actor=actor)
+                self.assertEqual(out.get('status'), 'ok', out)
+                saved = twin_store.current_model()['buildings'][0]['porches_detail'][0]
+                if value:
+                    self.assertNotIn('flat_ceiling', saved)
+                else:
+                    self.assertIs(saved['flat_ceiling'], False)
+                described = agent_tools_v2.handle_house_design(
+                    {'action': 'describe', 'building': plan['buildings'][0]['id'],
+                     'piece': 'detail-only-porch'}, actor=actor)
+                self.assertEqual(described.get('status'), 'ok', described)
+                self.assertIn('flat ceiling: ' + ('yes' if value else 'no'), described['summary'])
+                history = copy.deepcopy(twin_store.rounds())
+                current_id = twin_store.current_id()
+                with self.assertRaisesRegex(ValueError, '^Nothing changed$'):
+                    twin_edit.save({**edit, 'value': value}, 'test-parent')
+                self.assertEqual(twin_store.rounds(), history)
+                self.assertEqual(twin_store.current_id(), current_id)
 
     def test_hand_edit_false_and_true_are_sparse_and_leave_input_unchanged(self):
         for kind in ('room', 'porch'):
