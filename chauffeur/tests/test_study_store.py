@@ -14,7 +14,7 @@ from services import deletion, storage, study_check, study_store as ss
 TODAY = dt.date(2026, 12, 1)
 ANSWER = {'kind': 'term', 'correct': '  cell  ', 'accept': ['cell'], 'extra': 'drop'}
 TABLES = ('units', 'materials', 'sections', 'cards', 'reviews', 'tests',
-          'attempts', 'test_units', 'pending')
+          'attempts', 'test_units', 'pending', 'points', 'questions', 'question_seen')
 
 
 def _tables():
@@ -555,7 +555,9 @@ def scenario_text_change_resets_chunks():
             m = _canvas(u, text=original)[0] if source == 'canvas' else ss.add_scan_material(
                 u['id'], u['member_id'], 'Scan', original, TODAY)
             ss.update_material(m['id'], dict(chunk_hash=m['text_hash'], chunk_at=30000,
-                                            meta={'kept_cards': ['stale'], 'signal': True}))
+                                            meta={'kept_cards': ['stale'], 'signal': True,
+                                                  'outline_hash': m['text_hash'], 'outline_points': ['stale'],
+                                                  'outline_deferred': [{'text': 'Stale fact.'}], 'outline_empty': 1}))
             def change(text):
                 if source == 'canvas':
                     return ss.upsert_canvas_material(u['id'], u['member_id'], 42, type='Page',
@@ -567,8 +569,8 @@ def scenario_text_change_resets_chunks():
                 return ss.update_material(m['id'], fields)
             changed = change('different material')
             check(changed['chunk_hash'] is None and changed['chunk_at'] == 0, 'text change clears cursor')
-            check(changed['meta'].get('kept_cards') == (supplied_meta or {}).get('kept_cards'),
-                  'only explicit kept cards survive new text')
+            check(not any(k in changed['meta'] for k in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred', 'outline_empty')),
+                  'text edit discards all outline and kept-card bookkeeping')
             if supplied_meta is None:
                 check(changed['meta']['signal'], 'unrelated metadata survives')
             reverted = change(original)
@@ -636,6 +638,161 @@ SCENARIOS += [scenario_rebuild_fields_and_delete_section, scenario_move_digested
               scenario_canvas_rejects_missing_id_and_preserves_scans,
               scenario_update_unit_name_validation, scenario_nonstring_card_front,
               scenario_attempt_timezones, scenario_canvas_meta, scenario_canvas_ineligible_rebuild_and_move]
+
+
+def scenario_points_pool_and_draws():
+    _reset()
+    u, other = _unit(), _unit('child-b')
+    m, n = _scan(u), _scan(other)
+    p = ss.add_point(u['id'], m['id'], 'Cells', 'Cells have membranes.', TODAY)
+    p2 = ss.add_point(u['id'], m['id'], 'Cells', 'Cells contain water.', TODAY)
+    check([r['id'] for r in ss.list_points(u['id'])] == [p['id'], p2['id']], 'point sequence')
+    ss.update_point(p['id'], {'topic': 'Life', 'tries': 1, 'hidden': True, 'text': 'ignore'})
+    check(ss.list_points(u['id'], False) == [p2], 'visible points only')
+    check(ss.list_points(u['id'])[0]['text'] == p['text'], 'point text immutable')
+    q = ss.add_question(u['id'], p['id'], m['id'], 'why', 'Why a membrane?', ANSWER, TODAY)
+    check(q['answer'] == study_check.sanitize_answer(ANSWER), 'pool answers sanitized')
+    check(ss.add_question(u['id'], p['id'], m['id'], 'bad', 'Why?', ANSWER) is None, 'style checked')
+    check(ss.add_question(u['id'], p['id'], m['id'], 'why', 'Why?', {}) is None, 'answer checked')
+    ss.set_question_hidden(q['id'], True)
+    check(ss.list_questions(u['id'], False) == [] and len(ss.list_questions(u['id'])) == 1, 'pool visibility')
+    ss.put_question_seen('child-a', q['id'], None, TODAY)
+    ss.put_question_seen('child-a', q['id'], False, TODAY)
+    ss.put_question_seen('child-b', q['id'], True, TODAY)
+    check(ss.list_question_seen('child-a', [q['id']]) == [dict(member_id='child-a', question_id=q['id'],
+          seen_on=TODAY.isoformat(), right=False)], 'seen upsert and member scope')
+    check(ss.list_question_seen('child-a', []) == [], 'empty seen filter')
+    card = ss.add_card(u['id'], m['id'], 'Cell?', ANSWER, TODAY, point_id=p['id'])
+    sec = ss.add_section(u['id'], 'Life', ['Cells have membranes.'], [m['id']], TODAY,
+                         topic='Life', bullet_points=[[p['id']]])
+    check(card['point_id'] == p['id'] and sec['bullet_points'] == [[p['id']]], 'point tags')
+    old = ss.save_test('task', [u['id']], [], 'hash', TODAY)
+    draw = ss.save_draw('task', 'child-a', [u['id']], [dict(id='q1', pool_id=q['id'], point_id=p['id'], topic='Life')], TODAY)
+    check(ss.latest_test('task') == draw and draw['draw'] and draw['member_id'] == 'child-a', 'latest draw same day')
+    check(ss.get_test(old['id']) == old, 'old tests remain readable')
+    other_p = ss.add_point(other['id'], n['id'], 'Other', 'Water is liquid.', TODAY)
+    ss.delete_material(m['id'])
+    check(not ss.list_points(u['id']) and not ss.list_questions(u['id']),
+          'material deletion removes visible and hidden points and pool questions')
+    check(not ss.list_question_seen('child-a') and not ss.list_question_seen('child-b'), 'material clears seen descendants')
+    ss.delete_unit(u['id'])
+    check(not ss.list_points(u['id']) and not ss.list_questions(u['id']), 'unit purges retired descendants')
+    check(ss.list_points(other['id']) == [other_p], 'other unit survives')
+    oq = ss.add_question(other['id'], other_p['id'], n['id'], 'recall', 'Water?', ANSWER)
+    ss.put_question_seen('child-b', oq['id'], None)
+    ss.delete_member_study('child-b')
+    check(not ss.list_points(other['id']) and not ss.list_questions(other['id'])
+          and not ss.list_question_seen('child-b'), 'member cascades')
+
+
+def scenario_old_rows_and_new_write_fences():
+    _reset()
+    u, m = _unit(), None
+    m = _scan(u)
+    c = _card(u, m)
+    s = ss.add_section(u['id'], 'Old', ['Fact'], [m['id']])
+    storage.study_cards_table.update(lambda row: row.pop('point_id', None), storage.Query().id == c['id'])
+    storage.study_sections_table.update(lambda row: [row.pop(k, None) for k in ('topic', 'bullet_points')], storage.Query().id == s['id'])
+    check(ss.get_card(c['id']).get('point_id') is None and ss.list_sections(u['id'])[0].get('topic') is None, 'legacy fields optional')
+    p = ss.add_point(u['id'], m['id'], 'Cells', 'Cells divide.')
+    q = ss.add_question(u['id'], p['id'], m['id'], 'recall', 'Cell?', ANSWER)
+    calls = [lambda: ss.add_point(u['id'], m['id'], 'Cells', 'Cells grow.'),
+             lambda: ss.update_point(p['id'], {'tries': 2}),
+             lambda: ss.add_question(u['id'], p['id'], m['id'], 'why', 'Why?', ANSWER),
+             lambda: ss.set_question_hidden(q['id'], True),
+             lambda: ss.put_question_seen('child-a', q['id'], True),
+             lambda: ss.save_draw('task', 'child-a', [u['id']], [])]
+    snapshot = [table.all() for table in _tables()]
+    with mock.patch.object(deletion, 'check', side_effect=deletion.Cancelled('test')):
+        for call in calls:
+            try:
+                call()
+            except deletion.Cancelled:
+                pass
+            else:
+                raise AssertionError('new writer bypassed fence')
+            check([table.all() for table in _tables()] == snapshot, 'cancelled new write changes nothing')
+
+
+def scenario_point_move_keeps_pool_and_section_scope():
+    _reset()
+    source, target = _unit(), _unit()
+    a, b, c = _scan(source), _scan(source), _scan(target)
+    p = ss.add_point(source['id'], a['id'], 'Cells', 'Cells grow.')
+    other = ss.add_point(source['id'], b['id'], 'Cells', 'Cells divide.')
+    target_point = ss.add_point(target['id'], c['id'], 'Cells', 'Cells contain water.')
+    q = ss.add_question(source['id'], p['id'], a['id'], 'recall', 'Grow?', ANSWER)
+    ss.put_question_seen('child-a', q['id'], True, TODAY)
+    ss.add_section(source['id'], 'Cells', [p['text'], other['text']], [a['id'], b['id']],
+                   topic='Cells', bullet_points=[[p['id']], [other['id']]])
+    ss.update_material(a['id'], {'meta': dict(outline_hash=a['text_hash'], outline_points=[p['id']], outline_deferred=[], outline_empty=1, signal=True)})
+    moved = ss.move_material(a['id'], target['id'])
+    check(moved['meta'] == {'signal': True}, 'move clears outline bookkeeping')
+    check(ss.list_points(source['id']) == [other] and ss.list_points(target['id'])[-1]['id'] == p['id']
+          and ss.list_points(target['id'])[-1]['seq'] > target_point['seq'], 'points follow material with target sequence')
+    check(ss.list_questions(target['id'])[0]['id'] == q['id'] and ss.list_question_seen('child-a')[0]['right'], 'pool and seen progress follow move')
+    section = ss.list_sections(source['id'])[0]
+    check(section['bullets'] == [other['text']] and section['bullet_points'] == [[other['id']]]
+          and section['material_ids'] == [b['id']], 'source topic retains only remaining material bullets')
+    ss.delete_unit(source['id'])
+    check(ss.list_questions(target['id'])[0]['id'] == q['id'], 'source deletion preserves moved descendants')
+
+
+SCENARIOS += [scenario_points_pool_and_draws, scenario_old_rows_and_new_write_fences,
+              scenario_point_move_keeps_pool_and_section_scope]
+
+
+def scenario_study_point_pool_index_spec():
+    from services.storage_sqlite import INDEX_SPEC
+    for name, fields in {
+        'study_points': [['id'], ['unit_id'], ['material_id']],
+        'study_questions': [['id'], ['unit_id'], ['material_id']],
+        'study_question_seen': [['member_id'], ['question_id']],
+    }.items():
+        check(INDEX_SPEC.get(name) == fields, name + ' hot lookup indexes')
+
+
+def scenario_member_purges_orphan_material_descendants():
+    _reset()
+    u = _unit()
+    m = _scan(u)
+    p = ss.add_point(u['id'], m['id'], 'Cells', 'Cells grow.')
+    q = ss.add_question(u['id'], p['id'], m['id'], 'recall', 'Grow?', ANSWER)
+    _card(u, m)
+    ss.put_question_seen('child-a', q['id'], True)
+    ss.put_question_seen('child-b', q['id'], False)
+    storage.study_units_table.remove(storage.Query().id == u['id'])
+    other = _unit('child-b')
+    n = _scan(other)
+    survivor = ss.add_point(other['id'], n['id'], 'Water', 'Water flows.')
+    oq = ss.add_question(other['id'], survivor['id'], n['id'], 'recall', 'Flows?', ANSWER)
+    ss.put_question_seen('child-b', oq['id'], True)
+    ss.delete_member_study('child-a')
+    check(ss.get_material(m['id']) is None and not ss.list_cards(u['id'])
+          and not ss.list_points(u['id']) and not ss.list_questions(u['id']), 'orphan descendants physically purged')
+    check(not ss.list_question_seen('child-a') and [r['question_id'] for r in ss.list_question_seen('child-b')] == [oq['id']],
+          'orphan seen rows purged across members, other content preserved')
+    check(ss.list_points(other['id']) == [survivor], 'other member point survives')
+
+
+def scenario_material_removal_deletes_empty_topic_section():
+    for action in ('delete', 'move'):
+        _reset()
+        u, target = _unit(), _unit()
+        a, b = _scan(u), _scan(u)
+        p = ss.add_point(u['id'], a['id'], 'Cells', 'Cells grow.')
+        ss.add_section(u['id'], 'Cells', [p['text']], [a['id'], b['id']],
+                       topic='Cells', bullet_points=[[p['id']]])
+        if action == 'delete':
+            ss.delete_material(a['id'])
+        else:
+            ss.move_material(a['id'], target['id'])
+        check(not ss.list_sections(u['id']), 'empty topic section removed on ' + action)
+        check(ss.get_material(b['id']) is not None, 'remaining material preserved')
+
+
+SCENARIOS += [scenario_study_point_pool_index_spec, scenario_member_purges_orphan_material_descendants,
+              scenario_material_removal_deletes_empty_topic_section]
 
 
 if __name__ == '__main__':

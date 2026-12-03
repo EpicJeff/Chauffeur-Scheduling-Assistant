@@ -13,6 +13,7 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-post-card --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot board --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-unit --timeout 170 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-unit-covers --timeout 170 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-test --timeout 170 --out "<dir>"
 
 All service imports live in the isolated worker. The supervisor owns its data
@@ -43,7 +44,8 @@ OPT_IN_SHOTS = (
     'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
     'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
     'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete', 'board_tray_complete_child',
-    'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'study-unit', 'study-test',
+    'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
+    'study-unit', 'study-unit-covers', 'study-test',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
@@ -61,7 +63,8 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'complete kept tray for parent',
                                       'complete kept tray for child',
                                       'board Find more over monthly research limit', 'pad wall edge focus',
-                                      'yard look cards', 'lawn species and blade counter', 'study unit', 'study practice test')))
+                                      'yard look cards', 'lawn species and blade counter',
+                                      'study unit', 'study unit covers', 'study practice test')))
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -312,11 +315,16 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && visible(findMore)
       && (findMore.textContent || '').trim() === "Find more (over this month's research limit)";
   }
-  if (shot === 'study-unit') {
+  if (shot === 'study-unit' || shot === 'study-unit-covers') {
     const body = document.querySelector('#pwa-study-body');
     const sheet = document.querySelector('#pwa-study-overlay .pwa-sheet');
     const topLine = document.querySelector('#pwa-study-body [data-study-top-line]');
     const progress = document.querySelector('#pwa-study-body [data-study-progress]');
+    const coverage = document.querySelector('#pwa-study-body [data-study-coverage]');
+    const sheetCovers = document.querySelector('#pwa-study-body [data-study-covers="sheet"]');
+    const sheetCoversBtn = sheetCovers?.querySelector?.('[data-study-covers-toggle]');
+    const sheetCoversList = sheetCovers?.querySelector?.('[data-study-covers-list]');
+    const cardsCovers = document.querySelector('#pwa-study-body [data-study-covers="cards"]');
     const practice = document.querySelector('#pwa-study-body [data-study-practice-cards]');
     const testRow = document.querySelector('#pwa-study-body [data-study-test-row]');
     const coming = document.querySelector('#pwa-study-body [data-study-coming-up]');
@@ -337,6 +345,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       });
     const hasTaughtSections = ['Cloud kinds', 'How rain forms'].every(title =>
       taughtBlocks.some(block => block.heading === title && block.bullets.length === 3));
+    const coversListText = sheetCoversList?.textContent || '';
     ready = path.endsWith('/app')
       && visible(body)
       && (body.textContent || '').includes('Clouds and rain')
@@ -351,6 +360,22 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && visible(comingSummary) && (comingSummary.textContent || '').includes('Coming up')
       && visible(mats) && !mats.open && !mats.hasAttribute?.('open')
       && visible(matsSummary) && (matsSummary.textContent || '').includes('Materials');
+    if (shot === 'study-unit') {
+      ready = ready
+        && sheetCoversBtn?.getAttribute?.('aria-expanded') !== 'true'
+        && !visible(sheetCoversList);
+    } else {
+      ready = ready
+        && visible(coverage) && (coverage.textContent || '').includes('9 points')
+        && (coverage.textContent || '').includes('1 not covered')
+        && visible(sheetCoversBtn) && sheetCoversBtn.getAttribute?.('aria-expanded') === 'true'
+        && (sheetCoversBtn.textContent || '').includes('Covers:')
+        && (sheetCoversBtn.textContent || '').includes('1 gap')
+        && visible(sheetCoversList) && coversListText.includes('Puddles')
+        && coversListText.includes('coming up')
+        && coversListText.includes('Runoff moves rain into puddles and streams.')
+        && visible(cardsCovers) && (cardsCovers.textContent || '').includes('Covers:');
+    }
     if (final && ready) {
       const sheetBox = visible(sheet) ? sheet.getBoundingClientRect() : null;
       const inStudyFrame = el => {
@@ -362,17 +387,22 @@ SURFACE_STATE = r"""({shot, final = false}) => {
           && rect.left >= sheetBox.left && rect.right <= sheetBox.right;
       };
       ready = ready && !!sheetBox && (sheet.scrollTop || 0) === 0
-        && inStudyFrame(comingSummary) && inStudyFrame(matsSummary);
+        && (shot === 'study-unit'
+          ? inStudyFrame(comingSummary) && inStudyFrame(matsSummary)
+          : inStudyFrame(coverage) && inStudyFrame(sheetCoversList));
     }
   }
   if (shot === 'study-test') {
     const body = document.querySelector('#pwa-study-body');
+    const testCovers = document.querySelector('#pwa-study-body [data-study-covers="test"]');
     const counter = document.querySelector('#pwa-study-body [data-study-counter]');
     const reveal = document.querySelector('#pwa-study-body [data-study-reveal]');
     const nextBtn = document.querySelector('#pwa-study-body [data-study-next]');
     ready = path.endsWith('/app')
       && visible(body)
       && (body.textContent || '').includes('Clouds quiz')
+      && visible(testCovers) && (testCovers.textContent || '').includes('Covers:')
+      && (testCovers.textContent || '').includes('Cloud kinds')
       && visible(counter) && (counter.textContent || '').includes('1 of 6')
       && visible(reveal) && (reveal.textContent || '').includes('Right')
       && visible(nextBtn);
@@ -1332,7 +1362,7 @@ def _capture_pages(served, data, token, out, shots):
                                  f'app?shot=board_tray_complete_child#{board_hash}')
                         _assert_surface(child_page, 'board_tray_complete_child', final=True)
                         save(child_page, 'board_tray_complete_child')
-        study_shots = [name for name in ('study-unit', 'study-test') if name in shots]
+        study_shots = [name for name in ('study-unit', 'study-unit-covers', 'study-test') if name in shots]
         if study_shots:
             from tools import demo_seed
             with _shot_stage(study_shots[0], 'study seed'):
@@ -1364,8 +1394,33 @@ def _capture_pages(served, data, token, out, shots):
                       if (sheet) sheet.scrollTop = 0;
                     }""")
                 if 'study-unit' in study_shots:
+                    # The coverage line and collapsed Covers toggles add ~162 px above the folds,
+                    # so study-unit needs a taller phone frame to keep Coming up and Materials
+                    # inside the 85dvh sheet without scrolling.
+                    page.set_viewport_size(dict(width=430, height=1120))
+                    page.evaluate("""() => {
+                      window.scrollTo(0, 0);
+                      const sheet = document.querySelector('#pwa-study-overlay .pwa-sheet');
+                      if (sheet) sheet.scrollTop = 0;
+                    }""")
                     _assert_surface(page, 'study-unit', final=True)
                     save(page, 'study-unit')
+                    if 'study-unit-covers' in study_shots or 'study-test' in study_shots:
+                        page.set_viewport_size(dict(width=430, height=932))
+                if 'study-unit-covers' in study_shots:
+                    with _shot_stage('study-unit-covers', 'study unit covers'):
+                        covers_toggle = page.locator('#pwa-study-body [data-study-covers="sheet"] [data-study-covers-toggle]')
+                        covers_toggle.wait_for(state='visible', timeout=READY_TIMEOUT)
+                        if covers_toggle.get_attribute('aria-expanded') != 'true':
+                            covers_toggle.click(timeout=READY_TIMEOUT)
+                        _wait_surface(page, 'study-unit-covers')
+                        page.evaluate("""() => {
+                          window.scrollTo(0, 0);
+                          const sheet = document.querySelector('#pwa-study-overlay .pwa-sheet');
+                          if (sheet) sheet.scrollTop = 0;
+                        }""")
+                    _assert_surface(page, 'study-unit-covers', final=True)
+                    save(page, 'study-unit-covers')
                 if 'study-test' in study_shots:
                     with _shot_stage('study-test', 'practice test check'):
                         page.locator('#pwa-study-body [data-study-test-row]').first.click(timeout=READY_TIMEOUT)
