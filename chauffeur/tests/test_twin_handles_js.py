@@ -216,6 +216,15 @@ for(const widths of [undefined,[null,6,null]])await widthCheck('sub-inch width j
  assert.equal(ops.length,0,'no effective width change posts no override or history operation');
 });
 delete flat.site.hardscape[0].widths;
+await widthCheck('sub-inch width jitter preserves non-inch inherited width',async()=>{
+ const p=flat.site.hardscape[0];p.width=3.3;
+ try {
+  ops.length=0;handles.show(null);
+  const grip=handles.handles().find(h=>h.kind==='path_width'&&h.index===0);
+  downSite(grip.at);handles.update(eventSite([grip.at[0],grip.at[1]+.01,grip.at[2]]));await handles.finish();
+  assert.equal(ops.length,0,'non-inch effective width jitter posts no override or history operation');
+ } finally {p.width=4;}
+});
 const {pathBoundaries,pathSamples,pathWidthAt}=await import(file('static/twin/path_shapes.js'));
 for(const turn of [1,-1])await widthCheck('rounded corner grip lies on drawn edge and measures from arc '+turn,async()=>{
  const p=flat.site.hardscape[0];p.points=[[0,0],[10,0],[10,turn*10]];p.corner='rounded';p.radius=3;

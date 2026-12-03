@@ -512,7 +512,9 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         const value = Math.max(1, Math.min(30, raw));
         const widths = Array.isArray(piece.widths) ? [...piece.widths] : sitePoints(piece).map(() => null);
         widths[handle.index] = value;
-        change = Math.abs(value - g.effectiveWidth) < 1e-8 ? null : { widths };
+        const unchanged = Math.abs(value - g.effectiveWidth) < 1e-8
+          || (!Number.isFinite(exact) && Math.abs(value - inch(g.effectiveWidth)) < 1e-8);
+        change = unchanged ? null : { widths };
         showValue('length', value);
       }
       else if (handle.kind === 'site_move') {
