@@ -118,11 +118,14 @@ const disposeTwin = twin => {
 };
 
 // Baseline captured from base commit before Task 3 edits on household-2026-11-09.json
-const EXPECTED_HOUSEHOLD_TRIS = 67978;
+// Roof solid joins trim the household's overlapping walled roofs (main house
+// ~123 ft², pool house ~28 ft²; no awning changes): 67978 -> 66636 triangles.
+// With the join forced off the previous values (67978, 110f5efa...bb612) return.
+const EXPECTED_HOUSEHOLD_TRIS = 66636;
 // Task 4 moves the supported slab/brackets into their own level batches. The
 // traversal order changes; the owner geometry proof retains every vertex exactly.
 // Previous traversal hash: ba229fe1cb8a11951a92d25779ecd88c46e6506826af93d3ceacb577de75d94f.
-const EXPECTED_HOUSEHOLD_HASH = '110f5efa058d773ba2b752dd1ecc7df738dcc60f5907fc113288880fc19bb612';
+const EXPECTED_HOUSEHOLD_HASH = '90120d00ff8c0fe3020f62c3e888052c73e4aff0bd975d3887720f441c37b628';
 const EXPECTED_STREAM_COUNT = 1088;
 const EXPECTED_STREAM_HASH = '2b02e0aacdb8dc31f2ffc5d59bbe32771e087fa41dea365a1679a69bc2869535';
 
