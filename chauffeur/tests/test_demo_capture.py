@@ -116,6 +116,19 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
                 self.assertEqual(pages.call_args.args[-1], shots)
                 harness.serve.return_value.stop.assert_called_once_with()
 
+    def test_flat_ceiling_capture_uses_separate_worker(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        for shots, expected in (
+            (['twin-flat-ceiling', 'twin-overview', 'twin-editor'],
+             [['twin-overview', 'twin-editor'], ['twin-flat-ceiling']]),
+            (['twin-flat-ceiling'], [['twin-flat-ceiling']]),
+        ):
+            with self.subTest(shots=shots), tempfile.TemporaryDirectory() as out, \
+                 patch.object(demo, '_capture_staged') as worker:
+                demo.capture(out, shots)
+                self.assertEqual([call.args[1] for call in worker.call_args_list], expected)
+
     def test_yard_look_viewports_fit_both_cards_without_resizing_other_shots(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo, demo_seed
@@ -311,7 +324,7 @@ for (const shot of input.shots) {
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
     kind:'porch_post', id:'post:front-porch:0'});
   nodes.clear();
-  globalThis.location = {pathname: shot.startsWith('path_widths') ? '/house/editor' : shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades','twin-garage-link'].includes(shot)?'editor':'twin')
+  globalThis.location = {pathname: shot.startsWith('path_widths') ? '/house/editor' : shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades','twin-garage-link','twin-flat-ceiling'].includes(shot)?'editor':'twin')
      : ['library-models','library-model-pieces'].includes(shot)?'/house/library':shot==='wall-board'?'/home':'/app'};
   for(const selector of ['.pwa-brief-greet','.pwa-brief-day [data-kind]',
      '#plan-head .pwa-plan-title','.pwa-tl .pwa-ev','[x-data="homeBoard()"]',
@@ -326,6 +339,11 @@ for (const shot of input.shots) {
   const leaveRoomButton = {...node, textContent:'Leave room'};
   if(shot==='twin-room-focus')nodes.set('#piece-card button',leaveRoomButton);
   const placedNote = {...node, textContent:'Placed by hand'};
+  if(shot==='twin-flat-ceiling') {
+    const input = {checked:false};
+    nodes.set('#piece-card label', {...node, textContent:'Flat ceiling',
+      querySelector: selector => selector === 'input' ? input : null});
+  }
   if(shot==='twin-garage-link') {
     nodes.set('#piece-card [aria-label="Open/closed from"]',{...node,value:'binary_sensor.demo_garage'});
     nodes.set('#piece-card [aria-live="polite"]',{...node,textContent:'Follows Demo garage sensor (picked here) · Closed'});
@@ -428,6 +446,27 @@ for (const shot of input.shots) {
     const sheet = {...node, hidden:false};
     nodes.set('[data-board-sheet]', sheet);
     nodes.set('[data-board-find-more]', {...node, textContent:"Find more (over this month's research limit)"});
+  }
+  if(shot==='twin-flat-ceiling') {
+    const selector='#piece-card label', label=nodes.get(selector), input=label.querySelector('input');
+    window.__editor.ready=false;
+    assert.equal(check({shot,final:true}).ready,false,'flat ceiling needs ready editor');
+    window.__editor.ready=true;
+    nodes.delete('#piece-card');
+    assert.equal(check({shot,final:true}).ready,false,'flat ceiling needs piece card');
+    nodes.set('#piece-card',{...node,getClientRects:()=>[]});
+    assert.equal(check({shot,final:true}).ready,false,'flat ceiling needs visible piece card');
+    nodes.set('#piece-card',node);
+    for(const invalid of [null, {...label,getClientRects:()=>[]},
+      {...label,textContent:'Other ceiling'}, {...label,querySelector:()=>null}]) {
+      nodes.set(selector,invalid);
+      assert.equal(check({shot,final:true}).ready,false,'flat ceiling needs visible labelled input');
+    }
+    nodes.set(selector,label);
+    input.checked=true;
+    assert.equal(check({shot,final:true}).ready,false,'flat ceiling input must be unchecked');
+    input.checked=false;
+    assert.equal(check({shot,final:true}).ready,true,'seeded flat ceiling state is ready');
   }
   if(shot==='twin-garage-link') {
     const inputSelector='#piece-card [aria-label="Open/closed from"]', statusSelector='#piece-card [aria-live="polite"]';
@@ -1117,6 +1156,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         self.assertEqual(demo.SURFACE_LABELS['library-model-pieces'], 'library model pieces')
         self.assertEqual(demo.SURFACE_LABELS['twin-lamp-models'], 'lamp models')
         self.assertEqual(demo.SURFACE_LABELS['twin-garage-link'], 'garage entity card')
+        self.assertEqual(demo.SURFACE_LABELS['twin-flat-ceiling'], 'flat ceiling switch')
         expected = [*demo.SHOTS, *(f'{name} (opt-in)' for name in demo.OPT_IN_SHOTS)]
         result = self.cli('--list')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1132,7 +1172,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
             'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
             'board_tray_complete_child', 'board_search_over_month',
             'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-            'twin-garage-link', 'path_widths',
+            'twin-garage-link', 'twin-flat-ceiling', 'path_widths',
         )
         for name in opt_in:
             self.assertNotIn(name, demo.SHOTS)
