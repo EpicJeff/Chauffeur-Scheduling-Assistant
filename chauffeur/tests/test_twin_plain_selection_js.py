@@ -360,6 +360,8 @@ await test('opaque_pane_sync_atlas_matches_main_and_neutral_meshes_are_not_captu
  const {buildTwin}=await import(file('static/twin/twin_generator.js')),baseline=await import('baseline-generator');
  const {bakeAuthoredMaterial}=await import(file('static/twin/bake/source.js'));
  const plan={buildings:[building('b')],site:{},materials:{}};plan.buildings[0].materials={pane:{id:'opaque-pane'}};
+ // Keep main's pre-flat-ceiling geometry as the opaque-pane atlas reference.
+ for(const room of plan.buildings[0].rooms)room.flat_ceiling=false;
  const kit={materials:{},manifest:{'opaque-pane':{household:true,kind:'material',revision:1,params:{alpha_mode:'opaque',color:'#123456'},maps:{}}}};
  const reference=baseline.buildTwin(structuredClone(plan),kit,'low'),current=buildTwin(structuredClone(plan),kit,'low');
  await Promise.all([reference.ready,current.ready]);

@@ -87,6 +87,11 @@ function fixture(){const outline=rect(0,0,32,16);
  openings:[],roof:{sections:[section('left',[0,0,20,16]),section('right',[20,0,32,16],9)],extensions:[],flags:[]},roofs:[],
  porches:[{id:'porch',polygon:rect(8,-6,24,0),floor:0,columns:[{at:[9,-.5],size:.5},{at:[23,-.5],size:.5}]}],
  lights:[{id:'lamp',level:'L1',at:[12,2],room:'room',color:'#fff1dd',intensity:1}],fixtures:[],stairs:[],items:[],anchors:[]}]};}
+// These byte/cost guards predate default flat ceilings. Keep their vaulted
+// fixture, including the authored room ceiling finish and bare porch underside.
+function vaultedFixture(){const p=fixture();
+ for(const b of p.buildings)for(const piece of [...b.rooms,...b.porches])piece.flat_ceiling=false;
+ return p;}
 function kit(){return {materials:Object.fromEntries(['floor','patio_concrete','siding','interior_wall','roof','trim',
  'window_frame','door','porch_ceiling','base','lattice','counter','stainless','lawn','paving','ceiling'].map(k=>[k,{asset:k,color:'#bbccee'}])),
  manifest:{red:{kind:'material',household:true,revision:1,maps:{},params:{tint:'#cc4422'}},blue:{kind:'material',household:true,revision:1,maps:{},params:{tint:'#2255cc'}}}};}
@@ -131,7 +136,7 @@ await test('mixed_indices_wall_tops_gables_steps_and_trim_are_byte_identical',as
  dispose(a);dispose(b);
 });
 await test('ceilings_floors_lights_and_porch_posts_ignore_supported_roof',async()=>{
- const [a,b]=await pair(fixture(),awning(24));
+ const [a,b]=await pair(vaultedFixture(),awning(24));
  same(a,b,m=>!['awning','left','right'].includes(m.piece),'all other piece buffers including floors, ceilings, porch columns and fixtures');
  assert.deepEqual(b.out.roomLights.map(l=>l.position.toArray()),a.out.roomLights.map(l=>l.position.toArray()),'room lamp heights');
  assert.ok(a.raw.some(m=>m.part==='ceiling'),'fixture includes a ceiling');
@@ -221,14 +226,21 @@ await test('grouped_mesh_retains_original_indices_and_independent_envelopes',()=
  assert.deepEqual(R.roofMeshGroups([a,b]),expected,'no-supported path retains exact original mesh shape');
 });
 await test('fixture_reports_supported_roof_cost_with_existing_materials',async()=>{
- const [a,b]=await pair(fixture());const before=costs(a),after=costs(b);
+ for(const flatCeilings of [false,true]){
+ const [a,b]=await pair(flatCeilings?fixture():vaultedFixture());const before=costs(a),after=costs(b);
  const materials=build=>new Set(build.raw.filter(m=>m.layer!==2**31).map(m=>JSON.stringify(m.material)));
  const original=materials(a);assert.ok([...materials(b)].every(m=>original.has(m)),'same existing material keys and flags');
  assert.ok(after.triangles>before.triangles,'a roof adds its own slab triangles');
  const delta=Object.fromEntries(Object.keys(before).map(k=>[k,after[k]-before[k]]));
- assert.ok(delta.draws<=3,'one same-material supported level costs at most three draws');
- console.log('AWNING_FIXTURE_COST '+JSON.stringify({before,after,delta,
+ if(!flatCeilings)assert.ok(delta.draws<=3,'one same-material supported level costs at most three draws');
+ // Default porch ceilings may split between overhead groups. Count only
+ // awning-owned batches so their extra ceiling draw cannot mask roof costs.
+ const supportedDraws=supportedDrawsPerLevel(b,['awning']);
+ assert.ok(supportedDraws['b:L1']>0&&supportedDraws['b:L1']<=3,
+  'supported roof domain costs at most three draws, including with default ceilings');
+ console.log('AWNING_FIXTURE_COST '+JSON.stringify({flat_ceilings:flatCeilings,before,after,delta,supported_draws:supportedDraws,
   weather_receiver_triangle_delta:delta.triangles-delta.supported_triangles}));dispose(a);dispose(b);
+ }
 });
 await test('generated_cached_cover_keeps_supported_roof_outside_floor_outlines',async()=>{
  const p=add(fixture()),built=await build(p),cached=createSkyCover(p,built.out.roofSurfaces),fallback=createSkyCover(p);
@@ -262,7 +274,7 @@ await test('supported_overlap_cannot_clip_a_walled_step_face',()=>{
  assert.deepEqual(R.stepFaces([a,b,s]),R.stepFaces([a,b]),'even third-party covering tests exclude supported roofs');
 });
 await test('settled_supported_meshes_keep_their_own_material_batch_domain',async()=>{
- const [a,b]=await pair(fixture(),awning(24));
+ const [a,b]=await pair(vaultedFixture(),awning(24));
  assert.ok(a.batched.length>0&&b.batched.length>0,'both real post-batch snapshots contain meshes');
  assert.ok(b.batched.some(({owners})=>owners.includes('awning')),'post-batch ownership assertion runs on supported batches');
  // Observe after the actual material merge, before weather exposure splits
