@@ -1,8 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1035 (2026-12-03).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1036 (2026-12-03).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1035 (2026-12-03, NOT device-verified; one rebake per house): every room and porch has a flat ceiling by default. A per-room Flat ceiling switch turns it off to get today's vaulted ceiling that follows the roof. Every ceiling now takes baked light.**
+**v2.499.1036 (2026-12-03, NOT device-verified; one rebake per house): every room and porch has a flat ceiling by default. A per-room Flat ceiling switch turns it off to get today's vaulted ceiling that follows the roof. Every ceiling now takes baked light.**
 
 Design `docs/design/room-flat-ceilings.md`; plan `docs/design/room-flat-ceilings-plan.md`.
 
@@ -14,6 +14,18 @@ Design `docs/design/room-flat-ceilings.md`; plan `docs/design/room-flat-ceilings
 - **Cost.** Ceilings batch per parent group and material. Owner house: draws 85 -> 93 (+8, ceiling draws 8), triangles 94,274 -> 95,273 (+999). No new programs or samplers. A supported awning level still costs at most 3 draws, plus at most one porch-ceiling split draw.
 - **Demo.** Opt-in `demo_capture.py --shot twin-flat-ceiling` (room card with the switch off) on invented data from `demo_seed.seed_flat_ceiling`.
 - **Tests:** new `test_twin_flat_ceilings_js.py`, `test_twin_flat_ceiling_field.py`, `test_twin_flat_ceiling_card_js.py`; plus `test_twin_ceiling_roof_slots_js.py`, `test_twin_ceiling_pick_js.py`, `test_twin_edit.py`, `test_twin_import_maps.py`, `test_twin_bake_tier_key_js.py`, `test_twin_plain_selection_js.py`, `test_twin_untouched_house_js.py`, `test_twin_awning_independence_js.py` (6 failures also on main), `test_demo_capture.py`. Baseline fixtures that predate default ceilings opt out with `flat_ceiling: false`.
+**v2.499.1035 (2026-12-03, NOT device-verified): rooms and porches have a handle in the middle of each side that drags the whole side straight in or out, and a porch side can carry stairs from the porch floor down to the ground.**
+
+Design `docs/design/room-sides-and-porch-stairs.md` (Parts 1-2; Part 3, porch corners, is the next build); plan `docs/design/room-sides-and-porch-stairs-plan.md`.
+
+- **Side handles.** A selected room or porch shows a bar at the middle of each side. Dragging it moves both corners of that side along the outward normal (Shift = no snap, typed distance accepted) and posts one `move_joints`; the server carries openings, wall items, porch posts and porch stairs on that side, and neighbouring walls stretch. One undo step. A porch's house side has no bar. A still click on an open porch side selects that side (`porch_side`) and sends no op; Delete on a side says "Select the porch to delete it."
+- **Porch stairs model.** `porches_detail[].stairs[]`: `{id, at, width_ft, riser_in, tread_in, treads, rail, materials}`; `at` sits on an open side. Ops `add_porch_stair` (default: middle of the side or the longest free span), `update_porch_stair`, `delete_porch_stair` (`services/twin_porch_stairs.py`); ids are minted building-wide. Stairs follow side and corner moves like posts; a change that would push a stair off its side or onto another refuses.
+- **Geometry.** A straight flight from the porch floor to the lot ground, built by the shared `stairFlight` in `pad_edge_geometry.js` (pad stair output byte-identical). Riser, tread and rail materials default to the porch's finishes; picked as `porch_stair` under its porch.
+- **Editor.** The side card lists its stairs and has Add stairs. A stair card has width, step height, tread depth, treads, rail style and height, and Riser/Tread/Rail material slots (fields shared with pad stairs via `editor/stair_fields.js`). The middle handle slides the stair along its side (1 in snap, clamped to the side); end handles set the width symmetrically (2 ft minimum). Arrow keys nudge 1 in (Shift 1 ft). Stairs appear as Stairs 1, 2... under their porch in the Scene tree and follow porch hide/lock, layers and focus.
+- **Argyle.** The three stair ops and `move_joints` side moves are in `services/agent_tools_v2.py`; every Argyle capability has the hand path above.
+- **Cost.** No new draws, programs, samplers or passes. Demo patio (one 6 in step): +48 triangles, draws 108 = 108 and programs 74 = 74 on the overview. A default 6-step flight is about 144 triangles; picket rails add about 824. Houses without stairs keep their bake and terrace keys; a stair house's terrace key covers only terraces under its flights.
+- **Demo.** Opt-in `demo_capture.py --shot twin-porch-stairs` (stair selected with its card and handles); the demo patio carries one stair.
+- **Tests:** `test_twin_porch_stairs_contract_js.py`, `test_twin_room_sides_js.py`, `test_twin_room_sides_live.py` (Chromium), `test_twin_porch_stairs_ops.py`, `test_twin_porch_stair_geometry_js.py`, `test_twin_porch_stairs_editor_js.py`, `test_twin_porch_posts_editor_js.py`, `test_twin_terrain_tools_js.py`, `test_twin_scene_tree_js.py`, `test_twin_visibility_js.py`, `test_demo_capture.py`. Known on this PC, also on main: `test_twin_group_transform_js.py` 200-plant timing, `test_twin_clipboard_js.py` `response.json` mock, `test_twin_local_ops_js.py` missing opening.
 
 **v2.499.1034 (2026-12-03, NOT device-verified): a path can change width along its length. Each drawn point may carry its own width, evenly on both sides of the centre line, and the path blends between them (Smooth or Straight), so a driveway flares into an apron or a walk narrows between beds.**
 

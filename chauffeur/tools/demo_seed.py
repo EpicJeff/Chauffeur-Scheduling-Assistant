@@ -473,6 +473,8 @@ def synthetic_plan(gutters_on=True):
         'porches': [{
             'id': 'front-porch', 'name': 'Demo patio', 'level': 'L1', 'polygon': [[6, -8], [22, -8], [22, 0], [6, 0]],
             'floor': 0.5, 'columns': [{'at': [6.5, -7.5], 'size': 0.5}, {'at': [21.5, -7.5], 'size': 0.5}],
+            'stairs': [{'id': 'pstair:front-porch:0', 'at': [14, -8], 'width_ft': 4,
+                        'riser_in': 7, 'tread_in': 11, 'treads': True}],
             **({'gutter': True} if gutters_on else {}),
         }],
         'roof': {'sections': [section, porch_section, awning_section], 'extensions': []},
