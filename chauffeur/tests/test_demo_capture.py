@@ -20,10 +20,56 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
          'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
          'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-         'twin-garage-link']
+         'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers']
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_path_widths_captures_four_views_with_existing_camera_api(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        import house_editor_model_harness as harness
+        data = dict(capture_time=demo_seed.demo_morning().isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())
+        desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(harness, 'open_editor'), patch.object(demo, '_wait_surface'), \
+             patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['path_widths'])
+        self.assertEqual([call.args[1] for call in save.call_args_list],
+                         ['path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers'])
+        stage = next(call.args[0] for call in page.evaluate.call_args_list
+                     if "clickPiece('demo-driveway-widths'" in str(call.args[0]))
+        self.assertNotIn('levels.go', stage)
+        self.assertIn('setCameraState', stage)
+        self.assertIn('v.render()', stage)
+        # Execute the captured camera entry point with the editor API and no levels helper.
+        from twin_editor_dom import PRELUDE, run_node
+        code, output = run_node(PRELUDE + r"""
+let pose, view, selected, renders=0;
+window.__twin={setView:value=>view=value,setCameraState:value=>pose=value,render:()=>renders++};
+window.__editor={clickPiece:id=>selected=id};
+const frame=eval('('+input.stage+')');frame();
+assert.equal(view,'ext');assert.equal(selected,'demo-driveway-widths');
+assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
+""", {'root': ROOT.as_posix(), 'stage': stage})
+        self.assertEqual(code, 0, output)
+
+    def test_path_widths_publishes_and_clears_all_four_stills(self):
+        from tools import demo_capture as demo
+        names = ['path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers']
+        with tempfile.TemporaryDirectory() as staging, tempfile.TemporaryDirectory() as output:
+            stage, out = Path(staging), Path(output)
+            for name in names:
+                (stage / (name + '.png')).write_bytes(name.encode())
+            (out / 'other.png').write_bytes(b'keep')
+            demo._publish_stills(stage, out, ['path_widths'])
+            self.assertTrue(all((out / (name + '.png')).exists() for name in names))
+            demo._clear_shots(out, ['path_widths'])
+            self.assertFalse(any((out / (name + '.png')).exists() for name in names))
+            self.assertEqual((out / 'other.png').read_bytes(), b'keep')
+
     def test_garage_link_capture_uses_separate_worker(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -265,11 +311,16 @@ for (const shot of input.shots) {
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
     kind:'porch_post', id:'post:front-porch:0'});
   nodes.clear();
-  globalThis.location = {pathname: shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades','twin-garage-link'].includes(shot)?'editor':'twin')
+  globalThis.location = {pathname: shot.startsWith('path_widths') ? '/house/editor' : shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades','twin-garage-link'].includes(shot)?'editor':'twin')
      : ['library-models','library-model-pieces'].includes(shot)?'/house/library':shot==='wall-board'?'/home':'/app'};
   for(const selector of ['.pwa-brief-greet','.pwa-brief-day [data-kind]',
      '#plan-head .pwa-plan-title','.pwa-tl .pwa-ev','[x-data="homeBoard()"]',
      '#piece-card','canvas']) nodes.set(selector,node);
+  if(shot.startsWith('path_widths')) {
+    window.__editor.selected = () => shot === 'path_widths' ? {pieceId:'demo-driveway-widths'} : null;
+    nodes.set('.editor-handle-path_width',node);
+    nodes.set('#piece-card [aria-label="Point 3 (ft)"]',{...node,value:'18'});
+  }
   const postsButton = {...node, textContent:'Move posts to the roof'};
   if(shot==='twin-posts')nodes.set('#piece-card button',postsButton);
   const leaveRoomButton = {...node, textContent:'Leave room'};
@@ -800,6 +851,20 @@ for (const shot of input.shots) {
     assert.equal(check({shot,final:true}).ready,false,'over-month shot requires monthly research limit label');
     nodes.set('[data-board-find-more]', btn);
   }
+  if(shot.startsWith('path_widths')) {
+    if(shot === 'path_widths') {
+      nodes.delete('.editor-handle-path_width');
+      assert.equal(check({shot,final:true}).ready,false,'selected driveway requires visible grips');
+      nodes.set('.editor-handle-path_width',node);
+      nodes.set('#piece-card [aria-label="Point 3 (ft)"]',{...node,value:'10'});
+      assert.equal(check({shot,final:true}).ready,false,'apron width must be visible');
+      nodes.set('#piece-card [aria-label="Point 3 (ft)"]',{...node,value:'18'});
+    } else {
+      window.__editor.selected = () => ({pieceId:'demo-driveway-widths'});
+      assert.equal(check({shot,final:true}).ready,false,'overview and close-ups have no selected piece');
+      window.__editor.selected = () => null;
+    }
+  }
   if(shot==='twin-posts') {
     nodes.delete('#piece-card button');
     assert.equal(check({shot,final:true}).ready,false,'posts shot requires the actual action');
@@ -1067,7 +1132,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
             'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
             'board_tray_complete_child', 'board_search_over_month',
             'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-            'twin-garage-link',
+            'twin-garage-link', 'path_widths',
         )
         for name in opt_in:
             self.assertNotIn(name, demo.SHOTS)

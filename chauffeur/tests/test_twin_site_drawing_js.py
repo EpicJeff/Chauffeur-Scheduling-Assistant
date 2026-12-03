@@ -9,7 +9,7 @@ from test_twin_ground_js import PREFIX, ROOT
 DRIVER = PREFIX + r"""
 const THREE=await import(three);
 const {createSiteDrawing,snapSitePoint}=await import(file('static/twin/editor/site_drawing.js'));
-const {pathOutline,pathCentreline,pathSurfacePolygons,pathPresets}=await import(file('static/twin/path_shapes.js'));
+const {pathOutline,pathBoundaries,pathCentreline,pathSurfacePolygons,pathPresets,pathWidthAt,pathSamples,pathHasWidths,pathWidthsAfterEdit}=await import(file('static/twin/path_shapes.js'));
 const {buildYard}=await import(file('static/twin/twin_yard.js'));
 const {authoredGeometry}=await import(file('static/twin/bake/geometry_key.js'));
 const {closedShape}=await import(file('static/twin/editor/site_shapes.js'));
@@ -18,8 +18,62 @@ const {createHistory}=await import(file('static/twin/editor/history.js'));
 const {vertexHandles,editVertex}=await import(file('static/twin/editor/polygon_handles.js'));
 const {firePitRings,placedPit}=await import(file('static/twin/fire_pits.js'));
 const {inPolygon}=await import(file('static/twin/twin_ground.js'));
-const nodes=new Map();document.getElementById=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};document.querySelector=()=>null;
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} near ${b}`);
+const baseline=JSON.parse(readFileSync(root+'/tests/fixtures/path_width_constant_baseline.json','utf8'));
+for(const b of baseline) {
+ assert.equal(JSON.stringify(pathCentreline(b.path)),JSON.stringify(b.line));
+ assert.equal(JSON.stringify(pathOutline(b.path)),JSON.stringify(b.outline));
+ assert.equal(JSON.stringify(pathOutline({...b.path,widths:b.path.points.map(()=>null)})),JSON.stringify(b.outline));
+ const constant={...b.path,widths:b.path.points.map(()=>b.path.width??3)};
+ assert.equal(JSON.stringify(pathOutline(constant)),JSON.stringify(b.outline));
+ assert.equal(JSON.stringify(pathSurfacePolygons(constant)),JSON.stringify(b.surfaces));
+ assert.equal(JSON.stringify(pathSurfacePolygons(b.path)),JSON.stringify(b.surfaces));
+}
+const flare={points:[[0,0],[10,0],[20,0]],width:4,widths:[4,4,10],width_blend:'straight'};
+assert.deepEqual(pathOutline(flare),[[0,2],[10,2],[20,5],[20,-5],[10,-2],[0,-2]]);
+const edgeAt=(path,x)=>{const poly=pathOutline(path);return poly.flatMap((p,i)=>{const q=poly[(i+1)%poly.length];return (p[0]<x&&q[0]>x||p[0]>x&&q[0]<x)?[p[1]+(q[1]-p[1])*(x-p[0])/(q[0]-p[0])]:[];}).sort((a,b)=>a-b);};
+assert.deepEqual(edgeAt(flare,15),[-3.5,3.5]);
+const smoothFlare={...flare,width_blend:'smooth'},smoothSides=pathBoundaries(smoothFlare);
+assert.deepEqual(pathCentreline(smoothFlare),flare.points,'width samples do not alter the centreline');
+for(const side of Object.values(smoothSides)){
+ const quarter=side.find(p=>Math.abs(p[0]-12.5)<1e-8);
+ assert.ok(quarter,'Smooth flare has a quarter-station boundary vertex');near(Math.abs(quarter[1]),4.9375/2);
+ near(Math.abs(side.find(p=>Math.abs(p[0]-15)<1e-8)[1]),3.5);
+ const changing=side.filter(p=>p[0]>=10);
+ for(let i=1;i<changing.length;i++)assert.ok(changing[i][0]-changing[i-1][0]<=1+1e-8,'Smooth edge samples at most one foot apart');
+ assert.equal(side.filter(p=>p[0]<10).length,1,'unchanging span gains no samples');
+ assert.equal(new Set(side.map(p=>p[0])).size,side.length,'collinear samples have no bevel pairs');
+}
+assert.deepEqual(Object.values(pathBoundaries(flare)).map(side=>side.length),[3,3],'Straight needs no extra samples');
+assert.deepEqual(pathSurfacePolygons(smoothFlare),[pathOutline(smoothFlare)],'sampled outline is the surface');
+const capped=pathSamples({...smoothFlare,points:[[0,0],[10,0],[1010,0]]});
+assert.ok(capped.length<=3+64,'at most 64 extras per centreline segment');
+assert.equal(pathSamples({...smoothFlare,widths:[6,6,6]}).length,3,'constant overrides add no samples');
+const fw=pathWidthAt(flare), eased=pathWidthAt({...flare,width_blend:'smooth'});
+assert.deepEqual(fw.stations,[0,10,20]);near(fw.widthAt(15)/2,3.5);near(eased.widthAt(15)/2,3.5);
+assert.ok(eased.widthAt(12.5)<fw.widthAt(12.5));near(fw.widthAt(-1),4);near(fw.widthAt(30),10);
+assert.deepEqual(pathSamples(flare).map(p=>p.half),[2,2,5]);
+assert.equal(pathHasWidths(flare),true);assert.equal(pathHasWidths({...flare,widths:[null,4,4]}),false);
+assert.deepEqual(pathWidthsAfterEdit(flare,[[0,0],[10,0],[15,0],[20,0]],{index:2,insert:true}),[4,4,7,10]);
+assert.deepEqual(pathWidthsAfterEdit(flare,[[0,0],[20,0]],{index:1,remove:true}),[4,10]);
+assert.deepEqual(pathWidthsAfterEdit(flare,[[0,0],[10,1],[20,0]],{index:1}),[4,4,10]);
+assert.equal(pathWidthsAfterEdit({points:flare.points,width:4},flare.points,{index:1,insert:true}),undefined);
+for(const curve of [{smooth:true},{corner:'rounded',radius:2}]){
+ const p={...flare,...curve,points:[[0,0],[10,0],[10,10]]},samples=pathSamples(p),w=pathWidthAt(p);
+ near(w.stations[0],0);near(w.stations.at(-1),samples.at(-1).s);
+ assert.ok(w.stations[1]>0&&w.stations[1]<w.stations[2]);
+ near(w.widthAt(w.stations[1]),4);
+ if(curve.smooth)near(samples.find(s=>s.at[0]===10&&s.at[1]===0).s,w.stations[1]);
+ else {const line=pathCentreline(p),middle=line[1+Math.floor((line.length-3)/2)];near(w.stations[1],samples.find(s=>s.at[0]===middle[0]&&s.at[1]===middle[1]).s);}
+}
+const {effectsKey}=await import(file('static/twin/effects/index.js'));
+const effectPlan=h=>({effect_fixtures:[{id:'effect',type:'fire',snap:{host:{kind:'hardscape',id:'walk'}}}],site:{hardscape:[{...h,id:'walk'}]}});
+assert.notEqual(effectsKey(effectPlan(flare)),effectsKey(effectPlan({...flare,widths:[4,4,8]})));
+assert.notEqual(effectsKey(effectPlan(flare)),effectsKey(effectPlan({...flare,width_blend:'smooth'})));
+const inherited={...flare,widths:[null,4,null]};
+near(pathWidthAt(inherited).widthAt(20),4);near(pathWidthAt({...inherited,width:6}).widthAt(20),6);
+const nodes=new Map();document.getElementById=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};document.querySelector=()=>null;
+
 const plan={buildings:[{position:[0,0],rotation:0,levels:[{id:'L1',outline:[[0,0],[10,0],[10,10],[0,10]]}],
  walls:[{exterior:true,level:'L1',from:[0,0],to:[10,0],footprint:[[0,-.25],[10,-.25],[10,.25],[0,.25]]}]}],
  site:{lot:[[-10,-10],[40,-10],[40,40],[-10,40]],terraces:[{id:'pad',polygon:[[15,5],[25,5],[25,15],[15,15]],height:-2,blend:0}]}};

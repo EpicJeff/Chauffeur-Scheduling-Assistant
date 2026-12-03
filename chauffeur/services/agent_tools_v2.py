@@ -8163,6 +8163,7 @@ class HouseDesignTool(BaseModel):
         "site list is planting|furniture|beds|hardscape|edges|pool|fire_pit|fence; index is 0-based, or use id. "
         "To move a piece between a building and the site (or between buildings) keep its id: send one batch with the delete op first (delete or delete_site_item), then the add op (add_item or add_site_item). "
         "yard_rooms:add/update_site_shape(name,polygon,ha_area);make_yard_room;host:yard_room,u,v. "
+        "Hardscape paths accept update_site_shape with widths:[ft|null per point, 1..30], width_blend:smooth|straight, widths:null to reset; a points change that alters the count must send widths when the path has widths. "
         "Site materials:{part:slot}:fence boards,posts,rails;fire_pit body,top;hardscape surface,edging;beds fill;pool coping,interior;edges strip;pad wall.materials.face. "
         "Pit fields: fuel wood|gas,body stone|brick|concrete,top none|granite|concrete,height_in 6..30,glass amber|blue|clear (gas),entity. "
         "Polygon yard items move with by:[dx,dy]. Adding site items is limited to plants/furniture. "

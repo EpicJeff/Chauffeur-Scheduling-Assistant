@@ -168,8 +168,10 @@ def pavers(value):
 def paver_estimate(piece, settings):
     # Same area / cell-area formula as paverEstimate; raw points conservatively
     # estimate rounded corners without reproducing client curve tessellation.
+    # Point widths use their arithmetic mean; the browser weights by station length.
     length = sum(math.dist(a, b) for a, b in zip(piece['points'], piece['points'][1:]))
-    width = settings['width_in'] / 12 if settings['layout'] == 'stepping' else piece.get('width', 3)
+    widths = [piece.get('width', 3) if w is None else w for w in piece.get('widths', [piece.get('width', 3)])]
+    width = settings['width_in'] / 12 if settings['layout'] == 'stepping' else sum(widths) / len(widths)
     return math.ceil(length * width / (((settings['length_in'] + settings['gap_in']) / 12)
                                       * ((settings['width_in'] + settings['gap_in']) / 12)))
 
@@ -277,7 +279,7 @@ def create(name, values, lot, *, require_inside=False):
             raise ValueError('Choose Sidewalk, Paver path or Driveway.')
         defaults.update(width=3, corner='mitred', smooth=False, edging='none')
         defaults.update(PATH_PRESETS.get(preset, {}))
-        allowed = {'kind', 'points', 'width', 'corner', 'radius', 'smooth', 'material', 'edging', 'preset', 'pavers'}
+        allowed = {'kind', 'points', 'width', 'corner', 'radius', 'smooth', 'material', 'edging', 'preset', 'pavers', 'widths', 'width_blend'}
     if set(values) - allowed:
         raise ValueError('Choose supported drawing properties.')
     piece = {**defaults, **values}
@@ -340,6 +342,11 @@ def validate(name, piece, *, legacy_height=False):
     if any(abs(v) > 10000 for p in points for v in p):
         raise ValueError('Keep lot coordinates within 10000 feet.')
     if path:
+        if 'widths' in piece and (not isinstance(piece['widths'], list) or len(piece['widths']) != len(points)
+                or any(w is not None and (not terrain.number(w) or not 1 <= w <= 30) for w in piece['widths'])):
+            raise ValueError('Choose point widths from 1 to 30 feet.')
+        if piece.get('width_blend', 'smooth') not in ('smooth', 'straight'):
+            raise ValueError('Choose smooth or straight width changes.')
         for field, default, low, high in [('width', 3, 1, 30), ('radius', piece.get('width', 3), .1, 200)]:
             value = piece.get(field, default)
             if not terrain.number(value) or not low <= value <= high:
@@ -381,7 +388,7 @@ def update(name, piece, change, lot, *, require_inside=False):
     if name in ('beds', 'hardscape', 'edges', 'pool'):
         allowed |= {'material'}
     if name == 'hardscape' and piece.get('kind') == 'path':
-        allowed |= {'width', 'corner', 'radius', 'smooth', 'edging', 'pavers'}
+        allowed |= {'width', 'corner', 'radius', 'smooth', 'edging', 'pavers', 'widths', 'width_blend'}
     if name == 'pool':
         allowed |= {'depth', 'coping', 'features'}
     if name == 'fire_pit':
@@ -394,6 +401,10 @@ def update(name, piece, change, lot, *, require_inside=False):
         allowed |= {'materials'}
     if not change or set(change) - allowed:
         raise ValueError('Choose a supported property of this yard shape.')
+    if (name == 'hardscape' and piece.get('kind') == 'path' and 'points' in change
+            and 'widths' not in change and isinstance(piece.get('widths'), list)
+            and isinstance(change['points'], list) and len(piece['widths']) != len(change['points'])):
+        raise ValueError('Send point widths with the new points.')
     # Keep legacy read/composed references (e.g. "concrete") editable. New
     # material choices must name the kit's existing roles.
     if 'material' in change and change['material'] not in MATERIALS:
@@ -405,6 +416,8 @@ def update(name, piece, change, lot, *, require_inside=False):
         piece.pop('glass', None)
     if 'rotation' in change and geometry and geometry not in change:
         candidate = {**piece, **change}
+        if candidate.get('widths') is None:
+            candidate.pop('widths', None)
         if candidate.get('pavers') is None:
             candidate.pop('pavers', None)
         validate(name, candidate, legacy_height=legacy_height)
@@ -433,6 +446,8 @@ def update(name, piece, change, lot, *, require_inside=False):
     if 'pavers' in change and change['pavers'] is not None:
         change = {**change, 'pavers': pavers(change['pavers'])}
     piece.update(change)
+    if piece.get('widths', True) is None:
+        piece.pop('widths', None)
     if 'pavers' in piece:
         if piece['pavers'] is None:
             piece.pop('pavers')
@@ -464,8 +479,10 @@ def update(name, piece, change, lot, *, require_inside=False):
             outside |= any(not inside(lot, [points[0][0]+radius*math.cos(a*math.pi/32), points[0][1]+radius*math.sin(a*math.pi/32)]) for a in range(64))
         if name == 'hardscape' and piece.get('kind') == 'path':
             # Include the width, not only the centre-line endpoints, in the warning.
-            radius = piece.get('width', 3)/2 + (.5 if piece.get('edging') == 'curb' else 0)
-            outside |= any(not inside(lot, [p[0]+radius*math.cos(a*math.pi/8), p[1]+radius*math.sin(a*math.pi/8)]) for p in points for a in range(16))
+            widths = piece.get('widths', [None] * len(points))
+            for p, width in zip(points, widths):
+                radius = (piece.get('width', 3) if width is None else width)/2 + (.5 if piece.get('edging') == 'curb' else 0)
+                outside |= any(not inside(lot, [p[0]+radius*math.cos(a*math.pi/8), p[1]+radius*math.sin(a*math.pi/8)]) for a in range(16))
     if outside and require_inside:
         raise ValueError('The yard shape must stay inside the lot.')
     return 'Changed the yard shape.' + (' Warning: this shape extends outside the lot.' if outside else '')

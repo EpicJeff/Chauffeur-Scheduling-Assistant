@@ -259,6 +259,32 @@ def seed_garage_link(fake):
         'attributes': {'friendly_name': 'Demo garage sensor', 'device_class': 'garage_door'}}
 
 
+def seed_path_widths():
+    """Invented driveway apron and tapered pavers, only in the isolated demo."""
+    _require_demo_storage('demo path widths seed')
+    from services import twin_store
+    from services.twin_site_shapes import PAVER_DEFAULTS
+
+    def place(before):
+        model = copy.deepcopy(before)
+        paths = [
+            {'id': 'demo-driveway-widths', 'kind': 'path',
+             'points': [[-10, -3], [-10, -12], [-10, -21]], 'width': 10,
+             'widths': [None, None, 18], 'width_blend': 'smooth',
+             'material': 'patio_concrete', 'edging': 'curb'},
+            {'id': 'demo-paver-widths', 'kind': 'path',
+             'points': [[14, -8], [14, -15], [14, -24]], 'width': 4,
+             'widths': [None, None, 2.5], 'width_blend': 'straight',
+             'material': 'paving', 'preset': 'paver',
+             'pavers': {**PAVER_DEFAULTS, 'layout': 'running_bond', 'edge': 'cut', 'joint': 'sand'}},
+        ]
+        ids = {p['id'] for p in paths} | {'walk1'}
+        model['site']['hardscape'] = [p for p in model['site'].get('hardscape', []) if p['id'] not in ids] + paths
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo path widths')
+
+
 def seed_yard_look():
     """Authored look values for the opt-in yard cards shot, only in isolated demo data."""
     from services import twin_store, twin_yard_look

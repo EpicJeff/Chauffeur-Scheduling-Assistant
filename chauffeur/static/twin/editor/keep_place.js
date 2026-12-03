@@ -1,6 +1,7 @@
 // Rebuilding a Properties card empties it for a moment, and an empty scroll box
 // clamps to the top. When the same thing stays selected, put the person back
 // where they were: the same scroll offset and the same focused control.
+// Disclosures are restored only when they carry data-keep-place.
 
 function scrollParent(node) {
   for (let current = node?.parentElement; current; current = current.parentElement) {
@@ -37,7 +38,18 @@ export function keepPlace(node, rebuild) {
   const active = globalThis.document?.activeElement;
   const inside = target => !!target && typeof node.contains === 'function' && node.contains(target);
   const key = active && active !== node && inside(active) && typeof node.querySelectorAll === 'function' ? focusKey(active, node) : null;
+  const details = () => {
+    const counts = new Map();
+    return [...(node.querySelectorAll?.('details') || [])].filter(detail => detail.dataset?.keepPlace).map(detail => {
+      const name = detail.dataset.keepPlace;
+      const index = counts.get(name) || 0; counts.set(name, index + 1);
+      return [detail, JSON.stringify([name, index])];
+    });
+  };
+  const open = new Set(details().filter(([detail]) => detail.open).map(([, key]) => key));
   const result = rebuild();
+  // Open disclosures before restoring scroll and focus: closed content has no height.
+  for (const [detail, key] of details()) if (open.has(key)) detail.open = true;
   const restore = () => {
     const room = scroller && scroller.scrollHeight - scroller.clientHeight;
     if (scroller && Number.isFinite(top)) scroller.scrollTop = Number.isFinite(room) ? Math.max(0, Math.min(top, room)) : top;
