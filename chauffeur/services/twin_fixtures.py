@@ -282,7 +282,7 @@ def _path_outline(path):
         stations.append(distances[sample_knots[index]])
     from bisect import bisect_left
     base = path.get('width', 3)
-    widths = [base if w is None else w for w in path.get('widths', [base] * len(raw))]
+    widths = [base if w is None else w for w in (path.get('widths') or [base] * len(raw))]
 
     def half_at(s):
         if s <= stations[0]:

@@ -634,6 +634,13 @@ def test_path_boundary_math_matches_existing_render_geometry():
         assert all(abs(x-y) < 1e-8 for a, b in zip(actual, expected) for x, y in zip(a, b))
 
 
+def test_null_point_widths_use_base_width():
+    from services import twin_fixtures as tf
+    for shape in ({}, {'corner': 'rounded', 'radius': 2}, {'smooth': True}):
+        path = {'points': [[0, 0], [10, 0], [10, 10]], 'width': 4, **shape}
+        assert tf._path_outline({**path, 'widths': None}) == tf._path_outline(path)
+
+
 def test_point_width_boundaries_match_javascript():
     from services import twin_fixtures as tf
     paths = [

@@ -182,7 +182,7 @@ export function paverLayout(path) {
   const across = Math.abs(l * Math.sin(angle)) + Math.abs(w * Math.cos(angle));
   const half = stepping ? across / 2 : single && settings.edge === 'whole' ? Math.max(maxWidth, across) / 2 : maxWidth / 2;
   const boundary = [[0, -half], [line.length, -half], [line.length, half], [0, half]], grid = spatial(Math.hypot(l, w) + gap);
-  const samples = varying && !stepping ? pathSamples(path) : [];
+  const samples = varying && !stepping && !(single && settings.edge === 'whole') ? pathSamples(path) : [];
   const halfAt = s => {
     if (samples.length < 2) return half;
     let low = 0, high = samples.length - 2;
@@ -194,8 +194,23 @@ export function paverLayout(path) {
   const fits = stone => {
     if (stone.some(([s, t]) => s < -EPS || s > line.length + EPS || Math.abs(t) > halfAt(s) + EPS)) return false;
     const low = Math.min(...stone.map(p => p[0])), high = Math.max(...stone.map(p => p[0]));
-    const inside = q => stone.every((p, i) => cross(sub(stone[(i + 1) % stone.length], p), sub(q, p)) > EPS);
-    return !samples.some(p => p.s > low && p.s < high && (inside([p.s, p.half]) || inside([p.s, -p.half])));
+    // Corners can fit on wider flanks while the waist lies below the entire
+    // stone. Check its full cross-section at every interior strip sample.
+    for (const p of samples) {
+      if (p.s <= low || p.s >= high) continue;
+      const ts = [];
+      stone.forEach((a, i) => {
+        const b = stone[(i + 1) % stone.length], ds = b[0] - a[0];
+        if (Math.abs(ds) < EPS) {
+          if (Math.abs(p.s - a[0]) < EPS) ts.push(a[1], b[1]);
+        } else {
+          const t = (p.s - a[0]) / ds;
+          if (t >= 0 && t <= 1) ts.push(a[1] + t * (b[1] - a[1]));
+        }
+      });
+      if (Math.min(...ts) < -p.half - EPS || Math.max(...ts) > p.half + EPS) return false;
+    }
+    return true;
   };
   let index = 0;
   const place = (centre, a = angle, length = l, width = w) => {
@@ -205,9 +220,12 @@ export function paverLayout(path) {
     if (settings.edge === 'cut') {
       pieces = samples.length > 1 ? fits(local) ? [local] : clipStrip(local, samples, halfAt, line.length) : [clip(local, boundary)];
     } else if (!fits(local)) return;
+    // The minimum belongs to the original stone, not each convex fragment
+    // needed to render a concave edge. Keep all its nondegenerate in-path area.
+    if (pieces.reduce((sum, piece) => sum + area(piece), 0) < length * width / 10 - EPS) return;
     const frame = line.frame(centre[0]);
     for (const piece of pieces) {
-      if (area(piece) < length * width / 10 - EPS) continue;
+      if (area(piece) < EPS) continue;
       const polygon = piece.map(p => add(frame.at, turn(sub(p, [centre[0], 0]), frame.angle)));
       const size = area(polygon);
       if (grid.near(polygon).some(p => area(clip(polygon, p.polygon)) > .1 * Math.min(size, area(p.polygon)) + EPS)) continue;
