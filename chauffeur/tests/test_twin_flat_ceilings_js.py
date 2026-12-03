@@ -133,6 +133,102 @@ function simplePlan({ rooms, levels, roofSections = [], porches = [], stairs = [
   };
 }
 
+for (const singleton of [true, false]) await test(`ceiling_bake_receivers_${singleton ? 'singletons' : 'batch'}_match_editor_viewer_and_tiers`, async () => {
+  const { materialParts } = await import(file('static/twin/bake/bindings.js'));
+  const { covered, packAtlas, applyAtlas } = await import(file('static/twin/bake/atlas_transport.js'));
+  const { registerBakeSource, BAKE_SOURCE_TIER } = await import(file('static/twin/bake/source.js'));
+  const { withoutSurfaceMaterials } = await import(file('static/twin/bake/geometry_key.js'));
+  const p = simplePlan({
+    rooms: [0, 1].map(i => ({ id: `r${i}`, level: 'L1', polygon: square(i * 10, 0, 10, 16),
+      state: 'settled', ...(singleton ? { ceiling_material: { id: i ? 'paint' : 'choice' } } : {}) })),
+    roofSections: [{ id: 'rf', kind: 'gable', rect: [0, 0, 20, 16], plate: 12, pitch: 4, ridge: 'x', overhang: 1, level: 'L1' }],
+  });
+  const k = kit(); k.manifest.paint = { ...k.manifest.choice, params: { tint: '#eeeeee' } };
+  let expectedKey;
+  for (const tier of ['low', 'medium', 'high', 'max']) for (const editableLevel of [null, 'a:L1']) {
+    const out = G.buildTwin(p, k, tier, { viewing: !editableLevel, editableLevel }); await out.ready;
+    // twin_view's editor provider uses viewer topology for its canonical source.
+    if (editableLevel) registerBakeSource(out.root, () => G.buildTwin(withoutSurfaceMaterials(p),
+      { ...k, manifest: {} }, BAKE_SOURCE_TIER, { viewing: true, bakeSource: true }).root);
+    out.root.updateMatrixWorld(true);
+    const cs = ceilingMeshes(out);
+    assert.equal(cs.length, singleton ? 2 : 1, 'exercise the intended batching path');
+    for (const c of cs) assert.equal(A.atlasMesh(c), true, 'every ceiling is a receiver');
+    const receivers = A.prepareReceivers(out.root, p);
+    for (const c of cs) assert.ok(receivers.includes(c), 'ceiling prepared');
+    const atlas = A.buildAtlas(out.root, p, layout);
+    expectedKey ??= atlas.key;
+    assert.equal(atlas.key, expectedKey, `${tier} editable=${editableLevel} canonical atlas key`);
+    const assertBound = atlas => {
+      for (const c of cs) {
+        assert.ok(atlas.room.charts.some(chart => materialParts(chart).some(part => part.mesh === c && part.faces.length)), 'ceiling has chart faces');
+        const { uv3, lmLightPage } = c.geometry.attributes;
+        assert.ok(uv3 && lmLightPage, 'ceiling has lightmap addressing');
+        for (let i = 0; i < lmLightPage.count; i++) {
+          assert.ok(lmLightPage.getX(i) >= 0, 'every ceiling vertex has a page');
+          assert.ok(Number.isFinite(uv3.getX(i)) && Number.isFinite(uv3.getY(i)));
+        }
+      }
+    };
+    assertBound(atlas);
+    const restored = applyAtlas(packAtlas(atlas, covered(out.root)), out.root, layout);
+    assert.equal(restored.key, expectedKey, 'transport preserves the atlas key');
+    assertBound(restored);
+  }
+});
+
+await test('vaulted_and_porch_singleton_ceilings_receive_baked_light', async () => {
+  const p = simplePlan({
+    rooms: [{ id: 'vault', level: 'L1', polygon: square(0, 0, 20, 16), state: 'settled', flat_ceiling: false, ceiling_material: { id: 'choice' } }],
+    porches: [{ id: 'porch', level: 'L1', polygon: square(0, -8, 16, 8), floor: 0, columns: [] }],
+    roofSections: [{ id: 'rf', kind: 'gable', rect: [0, 0, 20, 16], plate: 9, pitch: 6, ridge: 'x', overhang: 1, level: 'L1' }],
+  });
+  const out = await build(p), cs = ceilingMeshes(out);
+  assert.equal(cs.length, 2, 'one vaulted ceiling and one porch ceiling');
+  for (const c of cs) assert.equal(A.atlasMesh(c), true);
+  A.buildAtlas(out.root, p, layout);
+  for (const c of cs) assert.ok(Array.from(c.geometry.attributes.lmLightPage.array).every(page => page >= 0),
+    `${c.userData.pieceId} missing pages: ${Array.from(c.geometry.attributes.lmLightPage.array).filter(page => page < 0).length}`);
+});
+
+await test('vaulted_bake_source_keeps_surface_presence_at_every_finish_scope', async () => {
+  const { withoutSurfaceMaterials } = await import(file('static/twin/bake/geometry_key.js'));
+  for (const scope of ['room', 'level', 'building', 'house']) {
+    const p = simplePlan({
+      rooms: [{ id: 'vault', level: 'L1', polygon: square(0, 0, 20, 16), state: 'settled', flat_ceiling: false }],
+      roofSections: [{ id: 'rf', kind: 'gable', rect: [0, 0, 20, 16], plate: 9, pitch: 6, ridge: 'x', overhang: 1, level: 'L1' }],
+    });
+    const b = p.buildings[0], room = b.rooms[0], ref = { id: 'choice' };
+    assert.equal(ceilingMeshes(await build(p)).length, 0, 'unset vaulted room still has no finish surface');
+    if (scope === 'room') room.ceiling_material = ref;
+    else (scope === 'level' ? b.levels[0] : scope === 'building' ? b : p).materials = { ceiling: ref };
+    const neutral = withoutSurfaceMaterials(p);
+    assert.deepEqual(neutral.buildings[0].rooms[0].ceiling_material, {}, scope + ' retains presence only');
+    assert.deepEqual(withoutSurfaceMaterials(neutral), neutral, 'normalization is idempotent');
+    const out = await build(p), cs = ceilingMeshes(out);
+    assert.equal(cs.length, 1);
+    const atlas = A.buildAtlas(out.root, p, layout);
+    assert.ok(Array.from(cs[0].geometry.attributes.lmLightPage.array).every(page => page >= 0), scope + ' vaulted surface is charted');
+    ref.id = 'another-finish';
+    assert.deepEqual(withoutSurfaceMaterials(p), neutral, 'changing the finish keeps neutral geometry');
+    assert.equal(A.buildAtlas((await build(p)).root, p, layout).key, atlas.key, 'finish choice keeps atlas key');
+  }
+});
+
+for (const state of ['ghost', 'proposal']) await test(`${state}_ceilings_stay_out_of_the_bake`, async () => {
+  const p = simplePlan({
+    rooms: [0, 1].map(i => ({ id: `r${i}`, level: 'L1', polygon: square(i * 10, 0, 10, 16), state })),
+    porches: [{ id: 'porch', level: 'L1', polygon: square(0, -8, 16, 8), floor: 0, columns: [], state }],
+  });
+  const out = await build(p);
+  const cs = state === 'ghost' ? rendered(out).filter(o => o.userData.ghost) : ceilingMeshes(out);
+  assert.ok(cs.length, 'nonsettled geometry is drawn');
+  for (const c of cs) {
+    assert.ok(!c.userData.merged, 'nonsettled ceilings stay outside static merging');
+    assert.equal(A.atlasMesh(c), false, 'nonsettled ceiling is not a receiver');
+  }
+});
+
 await test('ceiling_batches_preserve_room_geometry_ownership_capture_and_visibility', async () => {
   const { createPieceVisibility } = await import(file('static/twin/twin_visibility.js'));
   const p = simplePlan({

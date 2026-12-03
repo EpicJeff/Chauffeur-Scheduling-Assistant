@@ -66,6 +66,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     // Independently faded viewing domains must never merge into their parent.
     for (let p = o.parent; p && p !== group; p = p.parent)
       if (p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel || p.userData.fixtureModelBatch) return;
+    if (o.userData.part === 'ceiling' && o.userData.proposal) return;
     if (!o.isMesh || o.userData.fixtureModel || o.userData.fixtureModelBatch || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
         !o.geometry?.attributes.position || Object.keys(o.geometry.morphAttributes || {}).length) return;
     let g;
@@ -110,6 +111,8 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     const single = entries.length === 1 && entries[0].mesh;
     if (single && single.userData.part === 'ceiling' && !single.geometry.index) {
       entries[0].geometry.dispose();
+      // Same static receiver contract as a ceiling batch, without replacing geometry.
+      single.userData.merged = true;
       single.userData.snapRanges ||= [{ ...single.userData, start: 0, count: single.geometry.attributes.position.count }];
       single.geometry.userData.snapRanges = single.userData.snapRanges;
       continue;
@@ -1299,6 +1302,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     // These are the meshes already made above, never extra scene meshes.
     const tagPart = (object, part) => {
       object.userData.part = part;
+      if (part === 'ceiling' && activeSurface?.state === 'proposal') object.userData.proposal = true;
       const key = `${b.id}:${object.userData.pieceId}`, record = records.get(key);
       (record.partObjects ||= []).push({ object, group: object.parent });
       return object;
