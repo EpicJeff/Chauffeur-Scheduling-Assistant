@@ -23,7 +23,45 @@ function intersection(a,b){
  }
  return area(out);
 }
-const {pathWidthAt}=await import(file('static/twin/path_shapes.js'));
+const {pathWidthAt,pathSamples}=await import(file('static/twin/path_shapes.js'));
+// The local edge is the drawn, piecewise-linear sampled boundary. Check every
+// stone edge too: corners alone miss a waist passing through a long stone.
+const sampledHalf=path=>{
+ const samples=pathSamples(path);
+ return s=>{let i=1;while(i<samples.length-1&&samples[i].s<s)i++;
+  const a=samples[i-1],b=samples[i],t=Math.max(0,Math.min(1,(s-a.s)/(b.s-a.s)));
+  return a.half+(b.half-a.half)*t;};
+};
+const smoothNarrow={points:[[0,0],[10,0],[20,0]],width:4,widths:[8,5,3],width_blend:'smooth',pavers:{layout:'grid',edge:'cut',length_in:24,width_in:24,gap_in:3}};
+const narrowStones=paverLayout(smoothNarrow).pavers,narrowHalf=sampledHalf(smoothNarrow);
+assert.ok(narrowStones.length);
+for(const p of narrowStones){
+ p.polygon.forEach(([s,t])=>assert.ok(s>=-1e-8&&s<=20+1e-8&&Math.abs(t)<=narrowHalf(s)+1e-8,'Smooth cut vertex follows local edge'));
+ const touches=p.polygon.some(([s,t])=>s<1e-7||s>20-1e-7||Math.abs(Math.abs(t)-narrowHalf(s))<1e-7);
+ if(!touches)near(area(p.polygon),p.size[0]*p.size[1]);
+}
+// A stone spanning many samples in the middle stays a single full rectangle.
+assert.ok(narrowStones.some(p=>p.centre[0]>4&&p.centre[0]<16&&area(p.polygon)>3.999999),'no sample-line splits through interior stones');
+for(const edge of ['cut','whole'])for(const rotation of [0,17,45]){
+ const waist={...smoothNarrow,widths:[8,3,8],pavers:{...smoothNarrow.pavers,edge,rotation,length_in:48,width_in:12,gap_in:0}},half=sampledHalf(waist),ps=paverLayout(waist).pavers;
+ assert.ok(ps.length,'waist has stones');
+ for(const p of ps)for(let i=0;i<p.polygon.length;i++){
+  assert.ok(cross(p.polygon[i],p.polygon[(i+1)%p.polygon.length],p.polygon[(i+2)%p.polygon.length])>=-1e-8,'cut pieces remain convex for stone rendering and joints');
+  const a=p.polygon[i],b=p.polygon[(i+1)%p.polygon.length],steps=Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/.1);
+  for(let j=0;j<=steps;j++){
+   const s=a[0]+(b[0]-a[0])*j/steps,t=a[1]+(b[1]-a[1])*j/steps;
+   assert.ok(s>=-1e-7&&s<=20+1e-7&&Math.abs(t)<=half(s)+1e-7,`${edge} waist edge at ${s},${t}`);
+  }
+ }
+}
+console.log('ok smooth_cuts_and_waist_edges');
+const waistWitness={...smoothNarrow,widths:[8,3,8],pavers:{...smoothNarrow.pavers,edge:'whole',length_in:48,width_in:8.4,gap_in:0}};
+const witnessHalf=sampledHalf(waistWitness),witness=[[8,1.05],[12,1.05],[12,1.75],[8,1.75]];
+assert.ok(witness.every(([s,t])=>t<witnessHalf(s)),'witness corners all fit');
+assert.ok(inside(witness,[10,witnessHalf(10)]),'waist sample enters the witness stone');
+const isWitness=p=>Math.abs(p.centre[0]-10)<1e-7&&Math.abs(p.centre[1]-1.4)<1e-7;
+assert.ok(!paverLayout(waistWitness).pavers.some(isWitness),'Whole rejects a waist crossing despite fitting corners');
+assert.ok(paverLayout({...waistWitness,pavers:{...waistWitness.pavers,edge:'cut'}}).pavers.some(isWitness),'Cut retains the clipped waist stone');
 const taper={points:[[0,0],[10,0],[20,0]],width:4,widths:[8,2,8],width_blend:'straight',pavers:{layout:'grid',edge:'whole',length_in:12,width_in:12,gap_in:0}};
 for(const edge of ['whole','cut']){
  const h={...taper,pavers:{...taper.pavers,edge}},ps=paverLayout(h).pavers,half=s=>pathWidthAt(h).widthAt(s)/2;

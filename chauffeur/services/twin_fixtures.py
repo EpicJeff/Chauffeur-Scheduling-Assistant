@@ -296,6 +296,21 @@ def _path_outline(path):
             t = t*t*(3-2*t)
         return (widths[i]+(widths[i+1]-widths[i])*t)/2
 
+    if path.get('width_blend') != 'straight':
+        sampled_points, sampled_distances = [], []
+        for i, p in enumerate(ps):
+            if i and half_at(distances[i-1]) != half_at(distances[i]):
+                start, s = ps[i-1], distances[i-1]
+                span = distances[i]-s
+                count = min(65, math.ceil(span/.5))
+                for j in range(1, count):
+                    t = j/count
+                    sampled_points.append(add(start, mul(sub(p, start), t)))
+                    sampled_distances.append(s+span*t)
+            sampled_points.append(p)
+            sampled_distances.append(distances[i])
+        ps, distances = sampled_points, sampled_distances
+
     def side(sign):
         out = []
         for i, p in enumerate(ps):

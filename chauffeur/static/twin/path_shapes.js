@@ -96,7 +96,21 @@ export function pathWidthAt(path) {
 
 export function pathSamples(path) {
   const { points, distances, stations } = stationedLine(path), widthAt = widthFunction(path, stations);
-  return points.map((at, i) => ({ at, s: distances[i], half: widthAt(distances[i]) / 2 }));
+  const samples = [];
+  points.forEach((at, i) => {
+    if (i && path.width_blend !== 'straight' && widthAt(distances[i - 1]) !== widthAt(distances[i])) {
+      const start = points[i - 1], s = distances[i - 1], span = distances[i] - s;
+      // Half-foot spacing includes quarter stations on an ordinary flare;
+      // cap width-only additions without changing any centreline coordinates.
+      const count = Math.min(65, Math.ceil(span / .5));
+      for (let j = 1; j < count; j++) {
+        const t = j / count, station = s + span * t;
+        samples.push({ at: add(start, mul(sub(at, start), t)), s: station, half: widthAt(station) / 2 });
+      }
+    }
+    samples.push({ at, s: distances[i], half: widthAt(distances[i]) / 2 });
+  });
+  return samples;
 }
 
 export function pathWidthsAfterEdit(path, nextPoints, { index, insert, remove } = {}) {
