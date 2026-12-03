@@ -1,6 +1,8 @@
 """Queue integration through the real editor boot and request layer; no browser."""
 from pathlib import Path
 import re
+import time
+from twin_test_pool import PRIORITY, run_cases
 import sys
 from twin_live_node_rig import run
 from test_twin_editor_history_js import DRIVER as HISTORY_DRIVER, STUBS
@@ -12,7 +14,7 @@ STUBS = STUBS.replace('return {select,selected:', 'return {clearDragFrame(){},se
     'export const createSteps=()=>({render(){}});', 'export const createSteps=()=>({render(){},close(){}});').replace(
     'export const createPlace=()=>({sync(){},isOpen:()=>false});',
     'export const createPlace=()=>({sync(sheets,state){globalThis.lastSnapshot=state;},isOpen:()=>false});')
-DRIVER = HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
+DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
     "async settle(p,{selection=null}={}){settles++;await this.rebuild(p);return {path:'rebuild',selection};}",
     "async settle(p,{selection=null}={}){settles++;if(JSON.stringify(p)===JSON.stringify(this.plan))return {path:'deform',selection,buildings:[]};await this.rebuild(p);return {path:'rebuild',selection,buildings:[]};},async refreshBuildings(ids){(globalThis.safetyRefreshes ||= []).push(ids);}").replace(
     ' const {boot}=', """
@@ -80,6 +82,9 @@ DRIVER = HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
   assert.deepEqual(sceneOptions.getPlan(),local);
   gate.resolve();await save;await wait(25);
   assert.equal(rebuilds.length,0);assert.equal(document.getElementById('editor-save-state').textContent,'Saved');
+  await until(()=>globalThis.safetyRefreshes?.length===1);
+  assert.ok(settles<=1,'release settles at most once, or skips an installed preview');
+  assert.deepEqual(safetyRefreshes,[['b']],'one scheduled building safety refresh');
   window.dispatchEvent(new Event('focus'));await wait(30);assert.equal(rebuilds.length,0);
   assert.ok(Number.isFinite(window.__twinEditTiming.at(-1).settle));
  }
@@ -182,14 +187,27 @@ DRIVER = HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
 }catch(error){console.error(error);process.exit(1);}
 """
 
-if __name__ == '__main__':
+def run_case(case):
+    started = time.perf_counter()
+    code, output = run(DRIVER, {'stubs': STUBS, 'ids': template_ids(), 'case': case}, timeout=45, capture=True)
+    return case, code, output, time.perf_counter() - started
+
+
+def template_ids():
     ids = sorted(set(re.findall(r'id="([\w-]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))) | {'piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect', 'editor-save-state', 'rail-move', 'rail-rotate', 'rail-scale'})
+    return ids
+
+
+if __name__ == '__main__':
+    started = time.perf_counter()
     failed = 0
-    for case in ('outline_object_settles', 'server_correction_remaps_selection', 'kept_release_draws_once', 'stale_poll_ignored', 'refusal_notice_and_selection', 'dropped_dependencies_share_one_notice',
+    cases = ('outline_object_settles', 'server_correction_remaps_selection', 'kept_release_draws_once', 'stale_poll_ignored', 'refusal_notice_and_selection', 'dropped_dependencies_share_one_notice',
                  'undo_waits_for_in_flight_step', 'undo_refuses_over_foreign_round_after_replay',
                  'second_release_is_local_while_first_saves', 'multi_round_gesture_keeps_its_history_turn',
-                 'signed_out_401', 'signed_out_403', 'raw_sender_does_not_alert', 'start_over_clears_the_queue_base', 'leaving_with_unsaved_warns'):
-        # Allow the slow restricted Windows runner more time for each subprocess.
-        # The driver's own operation deadlines and all behavioral assertions stay intact.
-        failed += bool(run(DRIVER, {'stubs': STUBS, 'ids': ids, 'case': case}, timeout=120))
+                 'signed_out_401', 'signed_out_403', 'raw_sender_does_not_alert', 'start_over_clears_the_queue_base', 'leaving_with_unsaved_warns')
+    for case, code, output, elapsed in run_cases(run_case, cases):
+        print(f'{case}: {elapsed:.2f}s (timeout 45s)')
+        print(output, end='')
+        failed += bool(code)
+    print(f'{len(cases)-failed}/{len(cases)} scenarios; wall time {time.perf_counter()-started:.2f}s')
     sys.exit(bool(failed))

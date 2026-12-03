@@ -53,21 +53,24 @@ export async function boot() {
   let checkAttempts = 0;
   const checkPointers = new Set();
   const refreshPending = new Set();
-  let refreshTopLevel = false;
-  const provenOp = op => (Array.isArray(op) ? op : [op]).length > 0
-    && (Array.isArray(op) ? op : [op]).every(name => PARITY_PROVEN.has(name));
+  let refreshTopLevel = false, refreshAttempts = 0;
+  const provenOp = op => {
+    const names = Array.isArray(op) ? op : [op];
+    return names.length > 0 && names.every(name => PARITY_PROVEN.has(name));
+  };
   const operationNames = operation => operation.op === 'batch'
     ? [...new Set(operation.ops.flatMap(operationNames))] : [operation.op];
   function scheduleBuildingRefresh(ids, topLevel = false) {
     for (const id of ids || []) if (id != null) refreshPending.add(id);
     refreshTopLevel ||= topLevel;
+    refreshAttempts = 0;
     if (refreshPending.size || refreshTopLevel) scheduleEditCheck();
   }
   try { checkEdits = localStorage.getItem('twin-check-edits') === 'true'; } catch { /* Keep the opt-in in memory. */ }
   checkEditsToggle.checked = checkEdits;
   function cancelEditCheck() {
     ++checkRevision; clearTimeout(checkTimer); checkTimer = null; checkPending = false;
-    checkAttempts = 0;
+    checkAttempts = 0; refreshAttempts = 0;
   }
   function scheduleEditCheck(attempts = 0) {
     clearTimeout(checkTimer);
@@ -88,14 +91,24 @@ export async function boot() {
             refreshPending.clear(); refreshTopLevel = false;
             try {
               await view.refreshBuildings(ids);
+              refreshAttempts = 0;
               lastScene = JSON.stringify(view.plan);
               tools?.refresh(); library?.refresh(); devices?.refresh();
-            } catch (error) { for (const id of ids) refreshPending.add(id); refreshTopLevel ||= topLevel; throw error; }
+            } catch (error) {
+              console.warn('Building refresh failed', error);
+              for (const id of ids) refreshPending.add(id);
+              refreshTopLevel ||= topLevel;
+              ++refreshAttempts;
+            }
           });
           await sceneWork;
         } else await sceneWork;
         if (version !== checkRevision || lifecycle.signal.aborted) return;
-        if (refreshPending.size || refreshTopLevel) { scheduleEditCheck(checkAttempts); return; }
+        if (refreshPending.size || refreshTopLevel) {
+          if (refreshAttempts <= 10) scheduleEditCheck(checkAttempts);
+          else checkPending = false;
+          return;
+        }
         if (!checkEdits) { checkPending = false; return; }
         const result = await view?.verifyParity();
         if (version !== checkRevision || !checkEdits || lifecycle.signal.aborted) return;
@@ -267,7 +280,7 @@ export async function boot() {
   const currentRound = () => [...snapshot.rounds].reverse().find(row => !row.stale)?.id ?? null;
   const roundOf = state => state.current_round ?? state.round ?? [...(state.rounds || [])].reverse().find(row => !row.stale)?.id ?? null;
   const opInfo = new WeakMap();
-  let pushing = false, optimistic = 0, sceneWork = Promise.resolve(), refusedSelection = null, refusedMembers = null, queueSignedOut = false, rollback = false, lastOpInfo = null;
+  let pushing = false, optimistic = 0, sceneWork = Promise.resolve(), refusedSelection = null, refusedMembers = null, queueSignedOut = false, rollback = false;
   const queueOptions = {
     async send(operation) {
       const info = opInfo.get(operation);
@@ -302,7 +315,7 @@ export async function boot() {
         sceneWork = sceneWork.catch(report).then(async () => {
           const plan = queue.shown(), signature = JSON.stringify(plan);
           if (signature === lastScene) return;
-          await settleView(plan, { op: lastOpInfo?.op ?? null });
+          await settleView(plan, { op: null });
           lastScene = signature;
           tools?.refresh(); library?.refresh(); devices?.refresh();
         });
@@ -344,9 +357,8 @@ export async function boot() {
     if (result.path === 'deform' && !provenOp(info.op ?? null)) {
       // Top-level effects/yard edits can also leave generated geometry stale.
       // With no level owner, rebuild against the current plan to refresh those domains.
-      const ids = result.buildings?.length ? result.buildings
-        : JSON.stringify(before) !== JSON.stringify(plan) ? (plan.buildings || []).map(b => b.id) : [];
-      scheduleBuildingRefresh(ids, !result.buildings?.length && JSON.stringify(before) !== JSON.stringify(plan));
+      const planChanged = JSON.stringify(before) !== JSON.stringify(plan);
+      scheduleBuildingRefresh(result.buildings || [], !result.buildings?.length && planChanged);
     }
     if (result.selection !== selection) tools?.select(result.selection);
     scheduleEditCheck();
@@ -400,7 +412,6 @@ export async function boot() {
     selection ||= tools?.selected?.() || null;
     info.selection = selection;
     if (operation.op === 'batch') info.members = tools?.selectedMembers?.();
-    const kept = !!local;
     const beforeEdit = shownPlan();
     // Missing local targets are judged by the queue, which drops dependencies.
     if (!local) {
@@ -409,7 +420,6 @@ export async function boot() {
     }
     if (local) ++optimistic;
     pushing = true;
-    lastOpInfo = info;
     // Multi-round drawing/lot gestures already own the history lane. Their
     // remaining rounds must finish before a later release can send; feeding
     // their answers back as bases also replays that release's local preview.
@@ -423,15 +433,19 @@ export async function boot() {
     pushing = false;
     let frame = null;
     if (local) {
-      // Walls and hosted pieces already have drawable preview buffers. Site
-      // gestures have only an outline, so settle their local geometry now.
-      // A shape's vertex, turn or size drag also draws only an outline: without
-      // this settle an equal answer never redrew it (owner, 2026-11-18: pavers
-      // stayed put after moving a path point).
+      // Drawable previews already installed the plan. Outline-only gestures
+      // still need a settle; both paths need the unproven-operation safety net.
       const localPlan = queue.shown();
-      sceneWork = sceneWork.catch(report).then(() => settleView(localPlan, { selection, op: info.op }));
-      await sceneWork;
-      if (kept && !provenOp(info.op)) {
+      const localWork = sceneWork.catch(report).then(() => {
+        const signature = JSON.stringify(localPlan);
+        if (JSON.stringify(view.plan) === signature) { lastScene = signature; return null; }
+        return settleView(localPlan, { selection, op: info.op });
+      });
+      // The caller owns reporting this failure. Keep the shared lane resolved
+      // so a later edit cannot report the same error again.
+      sceneWork = localWork.catch(() => {});
+      const settled = await localWork;
+      if (settled?.path !== 'rebuild' && !provenOp(info.op)) {
         const building = selection?.buildingId ?? selection?.building;
         scheduleBuildingRefresh(building != null ? [building] : (localPlan.buildings || [])
           .filter(b => JSON.stringify(beforeEdit?.buildings?.find(old => old.id === b.id)) !== JSON.stringify(b)).map(b => b.id));

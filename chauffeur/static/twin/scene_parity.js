@@ -1,7 +1,7 @@
 import { Matrix3, Matrix4, Vector3 } from 'three';
 
 // Every normal and kept case for these operations passes test_twin_edit_parity_js.
-export const PARITY_PROVEN = new Set(["add_porch_post", "delete_porch_post", "move_joints", "move_site_item", "set_object", "set_room_kind", "set_yard_look", "split_wall", "update_pool_feature", "update_porch_post", "update_site_shape"]);
+export const PARITY_PROVEN = new Set(["add_porch_post", "delete_porch_post", "move_joints", "move_site_item", "set_room_kind", "set_yard_look", "split_wall", "update_pool_feature", "update_porch_post", "update_site_shape"]);
 const PICK_MASK = (1 << 31) >>> 0;
 const rounded = (value, precision) => Math.round(value * precision) / precision || 0;
 const materialKey = m => JSON.stringify([m.userData?.materialKey || m.name || m.type,

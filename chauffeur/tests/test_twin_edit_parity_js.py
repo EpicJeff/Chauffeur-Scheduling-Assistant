@@ -1,13 +1,21 @@
 """Every local operation, including the kept gesture path, against a cold build."""
 from pathlib import Path
+import json
 import sys
+import time
+from twin_test_pool import PRIORITY, run_cases
 from twin_editor_dom import run_node
 from test_twin_scene_parity_js import PREFIX
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER = PREFIX + r"""
+DRIVER = PRIORITY + PREFIX + r"""
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
-const {PARITY_PROVEN}=await import(file('static/twin/scene_parity.js'));
+const {fingerprintScene,PARITY_PROVEN}=await import(file('static/twin/scene_parity.js'));
+// Furnishings must have real, asymmetric geometry: missing assets cannot prove a transform.
+const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
+kit.manifest['test-chair']={model:'model.gltf',files:{'model.gltf':true}};
+window.location={href:'http://test/house/twin'};globalThis.fetch=async()=>({ok:false,status:404});
+GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(1,2,3),new T.MeshStandardMaterial({name:'chair'})))});
 function corpusFixture(){
  const p=fixture(),b=p.buildings[0];
  b.joints=square(0,0).map((at,i)=>({id:'j'+i,level:'L1',at}));
@@ -21,12 +29,15 @@ function corpusFixture(){
  b.roof.sections[0].plate=17;
  b.openings.push({id:'window',wall:'w1',level:'L1',kind:'window',at:6,width:3,sill:3,head:6,state:'settled'});
  b.items=[{id:'item',asset:'test-chair',host:{wall:'w2',at:4,height:4},position:[8,12,4]}];
+ b.roofs=[{id:'roof',level:'L2',area:square(0,0),edges:[{setting:'sloped',pitch:6},{setting:'gable'},{setting:'sloped',pitch:6},{setting:'gable'}]}];
+ b.items.push({id:'roof-item',asset:'test-chair',host:{roof:'roof',edge:0,at:4,z:1}});
  b.anchors=[{id:'anchor',kind:'outlet',host:{wall:'w3',at:5,height:2},position:[0,7,2]}];
  b.porches=[{id:'porch',level:'L1',polygon:[[0,-5],[12,-5],[12,0],[0,0]],floor:0,screened:false,
   columns:[{id:'post:porch:0',at:[1,-4],size:.5},{id:'post:porch:1',at:[11,-4],size:.5}]}];
  p.light_fixtures={'light.test':[{id:'lamp',shape:'point',ref:'ceiling',building:'a',level:'L1',at:[6,6,0]}]};
  p.effect_fixtures=[{id:'effect',type:'fountain',shape:'point',ref:'ground',at:[25,25,0]}];
  p.site={lot:square(-10,-10,80),terraces:[{id:'pad',polygon:square(18,0,6),height:.5,blend:0}],
+  beds:[{id:'bed',polygon:square(24,24,4),elevation:2}],
   hardscape:[{id:'path',kind:'path',points:[[16,0],[16,15]],width:2}],pool:{polygon:square(20,20,10),depth:5,
    features:[{id:'ledge',kind:'ledge',polygon:square(20,20,2),depth_in:10}]},
   furniture:[{id:'chair',asset:'test-chair',at:[30,0]}],look:{lawn:{tint:'#224422',amount:.2}}};
@@ -38,12 +49,15 @@ const cases={
  move_hosted_opening:{op:'move_hosted',building:'a',id:'door',at:5},
  move_hosted_item:{op:'move_hosted',building:'a',id:'item',host:{wall:'w2',at:6,height:4}},
  move_hosted_anchor:{op:'move_hosted',building:'a',id:'anchor',host:{wall:'w3',at:7,height:2}},
+ move_hosted_roof:{op:'move_hosted',building:'a',id:'roof-item',host:{roof:'roof',edge:0,at:7,z:1}},
  move_joint:{op:'move_joint',building:'a',joint:'j2',to:[13,13]},
  move_joints:{op:'move_joints',building:'a',joints:[{joint:'j2',to:[13,12]}]},
  move_room:{op:'move_room',building:'a',room:'room',by:[1,0]},
  move_wall:{op:'move_wall',building:'a',wall:'w1',by:-1},
  resize_opening:{op:'resize_opening',building:'a',id:'door',width:4},
  set_object:{op:'set_object',building:'a',id:'item',properties:{scale:1.2}},
+ set_object_site:{op:'set_object',list:'furniture',id:'chair',properties:{rotation:45}},
+ set_object_rotate:{op:'set_object',building:'a',id:'item',properties:{rotation:45}},
  set_room_kind:{op:'set_room_kind',building:'a',room:'room',kind:'porch'},
  set_yard_look:{op:'set_yard_look',part:'lawn',values:{tint:'#335533'}},
  split_wall:{op:'split_wall',building:'a',wall:'w2',at:6},
@@ -53,6 +67,7 @@ const cases={
  update_pool_feature:{op:'update_pool_feature',id:'ledge',depth_in:20},
  update_porch_post:{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4],size:.75},
  update_site_shape:{op:'update_site_shape',list:'hardscape',id:'path',points:[[16,0],[18,15]]},
+ update_site_shape_bed:{op:'update_site_shape',list:'beds',id:'bed',polygon:square(30,30,4)},
  move_site_item:{op:'move_site_item',list:'furniture',id:'chair',by:[1,0]},
  batch:{op:'batch',ops:[{op:'move_hosted',building:'a',id:'door',at:5},{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4]}]},
 };
@@ -78,6 +93,14 @@ const expected={
   "resize_opening": false,
   "resize_opening_kept": false,
   "set_object": true,
+  "set_object_kept": false,
+  "set_object_rotate": true,
+  "set_object_rotate_kept": false,
+  "set_object_site": true,
+  "set_object_site_kept": true,
+  "move_hosted_roof": true,
+  "move_hosted_roof_kept": false,
+  "update_site_shape_bed": true,
   "set_room_kind": true,
   "set_yard_look": true,
   "split_wall": true,
@@ -91,18 +114,24 @@ const expected={
   "move_site_item": true,
   "batch": false
 };
-const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post']);
+const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post','set_object']);
+const variants=Object.entries(cases).flatMap(([name,operation])=>(keptOps.has(operation.op)?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
+assert.deepEqual(variants.map(v=>v.id).sort(),Object.keys(expected).sort(),'explicit table covers every variant exactly');
+if(input.list){console.log('CASES '+JSON.stringify(variants.map(v=>v.id)));process.exit(0);}
 const rows=[];
 const yardIdle=async v=>{while(v.yardSettling)await new Promise(r=>setTimeout(r,5));if(v.yardError)throw v.yardError;};
-for(const [name,operation] of Object.entries(cases))for(const kept of keptOps.has(operation.op)?[false,true]:[false]){
- const id=name+(kept?'_kept':''),start=performance.now();let v;
+for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
+ const start=performance.now();let v;
  console.log('CASE '+id);
  try{
   location.search='?test=1';const shell=new Element(),host=new Element();shell.className='editor-shell';shell.append(host);
   const plan=corpusFixture();v=await mountTwin(host,{plan,kit,tier:'low',bake:false});await v.setEditableLevel('a:L1');
   assert.equal((await v.verifyParity()).ok,true,'fixture cold parity');
+  for(const owner of ['a:item','a:roof-item']) {
+   assert.ok([...fingerprintScene(v.scene).values()].some(r=>r.owner===owner),'fixture draws '+owner);
+  }
   const local=applyLocal(plan,operation);assert.ok(local,'local case '+id);assert.notDeepEqual(local.plan,plan,'case must edit '+id);
-  if(kept)v.rebuildLevel(local.building,local.level||'L1',local.plan,
+  if(kept && local.building)v.rebuildLevel(local.building,local.level||'L1',local.plan,
    operation.op==='update_porch_post'?{columns:[operation.post]}:local.touched,
    operation.op==='update_porch_post'?{postPreview:true}:{});
   const settled=await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
@@ -112,23 +141,53 @@ for(const [name,operation] of Object.entries(cases))for(const kept of keptOps.ha
   if(!result.ok){
    console.log('DIFF '+id+' '+JSON.stringify(result.diffs));const t=performance.now();
    const other=v.groups.levels['b:L1'],yard=v.scene.getObjectByName('yard');
-   await v.refreshBuildings(local.building?[local.building]:v.plan.buildings.map(b=>b.id));await yardIdle(v);
+   await v.refreshBuildings(local.building?[local.building]:[]);await yardIdle(v);
    refresh_ms=performance.now()-t;const repaired=await v.verifyParity();assert.equal(repaired.ok,true,'refresh '+id+' '+JSON.stringify(repaired.diffs));
-   if(local.building==='a')assert.equal(v.groups.levels['b:L1'],other,'refresh retains the untouched building');
+   assert.equal(v.groups.levels['b:L1'],other,'refresh retains the untouched building');
    assert.equal(v.scene.getObjectByName('yard'),yard,'refresh retains the settled yard');
   }
   rows.push({case:id,op:operation.op,ok:result.ok,path:settled.path,owners:[...new Set(result.diffs.map(d=>d.owner))],ms:performance.now()-start,refresh_ms});
  }finally{v?.dispose();}
 }
 console.log('CORPUS '+JSON.stringify(rows));
-assert.deepEqual(Object.fromEntries(rows.map(r=>[r.case,r.ok])),expected);
-const proven=new Set(Object.values(cases).map(c=>c.op).filter(op=>rows.filter(r=>r.op===op).every(r=>r.ok)));
-assert.deepEqual([...PARITY_PROVEN].sort(),[...proven].sort());
-console.log(`${rows.length}/${rows.length} corpus observations matched; every failing case repaired by refresh`);
+assert.equal(rows.length,1,'one Node process per case');
+assert.equal(rows[0].ok,expected[rows[0].case],rows[0].case+' observed parity');
 process.exit(0);
 """
 
+def run_case(case):
+    started = time.perf_counter()
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'case': case}, timeout=120)
+    return case, code, out, time.perf_counter() - started
+
+
 if __name__ == '__main__':
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=600)
-    print(out)
-    sys.exit(code or 0)
+    started = time.perf_counter()
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'list': True}, timeout=45)
+    if code or 'CASES ' not in out:
+        print(out)
+        sys.exit(code or 1)
+    cases = json.loads(next(line[6:] for line in out.splitlines() if line.startswith('CASES ')))
+    rows, failed = [], False
+    for case, code, out, elapsed in run_cases(run_case, cases):
+        print(f'{case}: {elapsed:.2f}s')
+        # Keep cold/live diffs in the report, including newly observed variants.
+        print(out)
+        failed |= bool(code)
+        rows.extend(json.loads(line[7:]) for line in out.splitlines() if line.startswith('CORPUS '))
+    rows = [r for group in rows for r in group]
+    print('| case | parity | path | diff owners | total ms | refresh ms |')
+    print('|---|---|---|---|---:|---:|')
+    for r in rows:
+        refresh = '-' if r['refresh_ms'] is None else f"{r['refresh_ms']:.1f}"
+        print(f"| {r['case']} | {'pass' if r['ok'] else 'fail'} | {r['path']} | {', '.join(r['owners']) or '-'} | {r['ms']:.1f} | {refresh} |")
+    proven = sorted(op for op in {r['op'] for r in rows} if all(r['ok'] for r in rows if r['op'] == op))
+    # Exact membership is derived across every variant, never a single happy path.
+    source = (ROOT / 'static/twin/scene_parity.js').read_text(encoding='utf-8')
+    import re
+    declared = json.loads(re.search(r'PARITY_PROVEN = new Set\((\[.*?\])\)', source).group(1))
+    if sorted(declared) != proven:
+        failed = True
+        print('PROVEN mismatch: declared', sorted(declared), 'observed', proven)
+    print(f'{len(rows)}/{len(cases)} observations; corpus wall time {time.perf_counter()-started:.2f}s')
+    sys.exit(bool(failed))
