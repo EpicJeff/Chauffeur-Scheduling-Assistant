@@ -91,11 +91,11 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
     drawModelParts(section, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
     section.append(advanced); return;
   }
-  if (piece.kind === 'garage') drawGarageLink(section, record, { canEdit, queue, op, report, devices });
+  if (piece.kind === 'garage') drawGarageLink(section, record, { canEdit, queue, op, report, devices, getRecord, ownSlot });
   drawOpeningModelSlot(section, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
 }
 
-function drawGarageLink(host, record, { canEdit, queue, op, report, devices }) {
+function drawGarageLink(host, record, { canEdit, queue, op, report, devices, getRecord = () => record, ownSlot = () => {} }) {
   const { piece, building } = record;
   const section = document.createElement('section'); section.setAttribute('aria-label', 'Home Assistant');
   const heading = document.createElement('h3'); heading.textContent = 'Home Assistant'; section.append(heading);
@@ -108,27 +108,39 @@ function drawGarageLink(host, record, { canEdit, queue, op, report, devices }) {
   // The card receives the HA catalogue, while the authored host lives on the building.
   const placed = (building.devices || []).map(p => ({ ...devices.find(d => d.device_id === p.device),
     device_id: p.device, building: building.id, host: p.host }));
-  let rows = null, saved = piece.entity || '';
+  let rows = null, saved = piece.entity || '', pending = saved;
   const show = () => {
     clear.hidden = !saved;
-    const link = garageLink({ devices: placed }, { buildings: [{ id: building.id, openings: [{ ...piece, entity: saved }] }] }, building.id, piece.id);
-    if (rows && !rows.length) { status.textContent = 'Home Assistant is not connected.'; return; }
-    if (!link.entity) { status.textContent = 'Not linked. Pick a sensor, or drag a garage door device onto it.'; return; }
-    const row = rows?.find(r => r.entity_id === link.entity), state = row?.state;
-    const available = link.entity.startsWith('cover.') ? ['open', 'opening', 'closing', 'closed'].includes(state) : ['on', 'off'].includes(state);
-    const name = row?.attributes?.friendly_name || row?.name || link.entity;
-    const suffix = rows === null ? '' : ` · ${!available ? 'Unavailable' : garageTarget(link.entity, row).open ? 'Open' : 'Closed'}`;
-    status.textContent = `Follows ${name} (${link.source === 'picked' ? 'picked here' : 'placed on this door'})${suffix}`;
-  };
-  const save = next => queue(async () => {
-    if (canEdit()) {
-      await op(objectOperation(record, { entity: next || null }));
-      saved = next;
+    const currentPiece = getRecord()?.piece || piece;
+    const link = garageLink({ devices: placed }, { buildings: [{ id: building.id, openings: [{ ...currentPiece, entity: saved }] }] }, building.id, piece.id);
+    let text;
+    if (rows && !rows.length) text = 'Home Assistant is not connected.';
+    else if (!link.entity) text = 'Not linked. Pick a sensor, or drag a garage door device onto it.';
+    else {
+      const row = rows?.find(r => r.entity_id === link.entity), state = row?.state;
+      const available = link.entity.startsWith('cover.') ? ['open', 'opening', 'closing', 'closed'].includes(state) : ['on', 'off'].includes(state);
+      const name = row?.attributes?.friendly_name || row?.name || link.entity;
+      const suffix = rows === null ? '' : ` · ${!available ? 'Unavailable' : garageTarget(link.entity, row).open ? 'Open' : 'Closed'}`;
+      text = `Follows ${name} (${link.source === 'picked' ? 'picked here' : 'placed on this door'})${suffix}`;
     }
-    input.value = saved; show();
-  }).catch(error => { input.value = saved; show(); report(error); });
+    if (currentPiece.model) text += ' · A Library model does not open; clear the model to animate.';
+    status.textContent = text;
+  };
+  const save = next => {
+    if (next === pending) { input.value = next; return; }
+    pending = next;
+    queue(async () => {
+      if (canEdit() && next !== saved) {
+        await op(objectOperation(record, { entity: next || null }));
+        saved = next;
+      }
+      pending = saved;
+      input.value = saved; show();
+    }).catch(error => { pending = saved; input.value = saved; show(); report(error); });
+  };
   input.addEventListener('change', () => { if (canEdit()) { const next = input.value.trim(); save(next); } });
   clear.addEventListener('click', () => { if (canEdit()) save(''); });
+  ownSlot({ refresh: show, dispose() {} });
   show();
   linkEntityPicker(input, ['cover', 'binary_sensor']).then(next => { rows = next; show(); });
   input.placeholder = 'binary_sensor.garage_door';

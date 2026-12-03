@@ -139,7 +139,7 @@ function terrainTree(geometry) {
 }
 
 export function createPointSnap(view, getPlan, {onFeatures = () => {}} = {}) {
-  const records = new WeakMap(), ray = new THREE.Raycaster(), mouse = new THREE.Vector2(), instance = new THREE.Matrix4();
+  const records = new WeakMap(), ray = new THREE.Raycaster(), mouse = new THREE.Vector2(), instance = new THREE.Matrix4(), bindMesh = new THREE.Mesh();
   const cameraMatrix = new THREE.Matrix4(), projection = new THREE.Matrix4(), hits = [], meshes = [], candidates = [];
   const pool = Array.from({length:4},()=>({point:new THREE.Vector3(),screen:{}}));
   const grounds=[], groundRecords=new WeakMap(), inverse=new THREE.Matrix4();
@@ -224,7 +224,7 @@ export function createPointSnap(view, getPlan, {onFeatures = () => {}} = {}) {
   }
   function visit(o, event, rect) {
     if (excluded(o)) return;
-    if (o.isMesh && !o.isSkinnedMesh && o.geometry?.attributes.position && o.material && ![].concat(o.material).every(m=>m.visible === false)) {
+    if (o.isMesh && (!o.isSkinnedMesh || o.userData?.garageDoor) && o.geometry?.attributes.position && o.material && ![].concat(o.material).every(m=>m.visible === false)) {
       const ranges=o.geometry.userData.snapRanges;
       if(o.userData.terrain || ranges?.length && ranges.every(r=>r.terrain)) {
         let r=groundRecords.get(o);
@@ -303,7 +303,11 @@ export function createPointSnap(view, getPlan, {onFeatures = () => {}} = {}) {
       let blocked=false;
       for(const r of meshes) {
         if(!r.box.containsPoint(ray.ray.origin) && (!ray.ray.intersectBox(r.box,boxHit) || boxHit.distanceTo(ray.ray.origin)>=ray.far))continue;
-        hits.length=0; r.mesh.raycast(ray,hits);
+        hits.length=0;
+        if (r.mesh.isSkinnedMesh) {
+          bindMesh.geometry = r.mesh.geometry; bindMesh.material = r.mesh.material; bindMesh.matrixWorld.copy(r.mesh.matrixWorld);
+          bindMesh.raycast(ray,hits);
+        } else r.mesh.raycast(ray,hits);
         if(hits.some(h=>h.distance<ray.far)) { blocked=true; break; }
       }
       if(blocked)continue;

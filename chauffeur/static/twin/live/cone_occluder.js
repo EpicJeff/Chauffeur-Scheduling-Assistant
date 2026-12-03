@@ -43,7 +43,7 @@ export function collectStaticOccluders(scene, view = null) {
     const isStructural = structural.has(o) || !!o.userData?.levelKey;
     const keepVisible = forceVisible || isStructural;
     if (!o.visible && !keepVisible) return;
-    if (o.isMesh && !o.isInstancedMesh && !o.isSkinnedMesh && !o.layers.isEnabled(PICK_LAYER) && o.geometry?.attributes?.position) {
+    if (o.isMesh && !o.isInstancedMesh && (!o.isSkinnedMesh || o.userData?.garageDoor) && !o.layers.isEnabled(PICK_LAYER) && o.geometry?.attributes?.position) {
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       if (!mats.some(materialExcluded)) meshes.push(o);
     }

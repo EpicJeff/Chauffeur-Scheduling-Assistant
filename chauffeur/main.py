@@ -7923,6 +7923,8 @@ def house_live(request: Request):
         else:
             at = _house_lot_point(buildings[spot['building']], at)
         markers.append({key: device[key] for key in ('device_id', 'name', 'kind', 'entity_id', 'entities')})
+        if device.get('device_class'):
+            markers[-1]['device_class'] = device['device_class']
         markers[-1].update(building=spot['building'], level=spot['level'], room=spot['room'],
                            at=at,
                            placed=placement is not None,

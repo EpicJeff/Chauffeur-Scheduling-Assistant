@@ -144,11 +144,18 @@ export function mountModes(view, live) {
   const objectLamps = new Map();
   const flames = [];
   const garageDoors = [];
+  function collectGarageDoors() {
+    garageDoors.length = 0;
+    const currentLayout = live.layout();
+    view.scene.traverse(mesh => {
+      if (mesh.userData.garageOpening) {
+        const { building, opening } = mesh.userData.garageOpening;
+        garageDoors.push({ group: mesh, entity: garageLink(currentLayout, view.plan, building, opening).entity, driver: garageDriver(mesh) });
+      }
+    });
+  }
+  collectGarageDoors();
   view.scene.traverse(mesh => {
-    if (mesh.userData.garageOpening) {
-      const { building, opening } = mesh.userData.garageOpening;
-      garageDoors.push({ group: mesh, entity: garageLink(layout, view.plan, building, opening).entity, driver: garageDriver(mesh) });
-    }
     if (mesh.userData.fireFlame) flames.push(mesh);
     for (const material of mesh.material ? [].concat(mesh.material) : []) {
       const object = material.userData?.objectLight;
@@ -264,6 +271,19 @@ export function mountModes(view, live) {
     for (const door of garageDoors) if (door.driver.step(dt)) moving = true;
     if (!moving) view.frameSteps?.delete(stepGarageDoors);
   }
+  function onTwinRebuilt() {
+    view.frameSteps?.delete(stepGarageDoors);
+    view.scene.updateMatrixWorld(true);
+    collectGarageDoors();
+    const states = live.peek(), stale = live.stale();
+    for (const door of garageDoors) {
+      const open = !stale && garageTarget(door.entity, states[door.entity]).open;
+      door.driver.set(open, { animate: false });
+    }
+    garageMounted = !stale;
+  }
+  const host = view.renderer3?.domElement?.parentElement;
+  host?.addEventListener?.('twinrebuilt', onTwinRebuilt);
   function update() {
     // Read without copying the house: this runs on every push (review M3).
     const states = live.peek(), stale = live.stale();
@@ -274,7 +294,7 @@ export function mountModes(view, live) {
       door.driver.set(open, { animate: animateDoors });
       if (animateDoors && door.driver.t !== (open ? 1 : 0)) anyGarageMoving = true;
     }
-    if (!stale) garageMounted = true;
+    garageMounted = !stale;
     if (anyGarageMoving) view.frameSteps.add(stepGarageDoors);
     else view.frameSteps?.delete(stepGarageDoors);
     const resolved = new Map((hasEmitters ? resolveEmitters(layout, stale ? {} : states, view.plan, {looks: live.looks?.() || {}}) : []).map(e => [e.fixture_id, e]));
@@ -424,6 +444,7 @@ export function mountModes(view, live) {
       rgb: [...lamp.rgb], intensity: lamp.intensity, real: lamp.real, baked: !!lamp.baked })),
     stop() {
       for (const timer of timers) clearTimeout(timer);
+      host?.removeEventListener?.('twinrebuilt', onTwinRebuilt);
       view.frameSteps?.delete(stepGarageDoors);
       for (const door of garageDoors) door.driver.set(false, { animate: false });
       for (const flame of flames) flame.visible = false;

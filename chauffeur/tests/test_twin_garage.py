@@ -76,7 +76,9 @@ class GarageTests(unittest.TestCase):
             'device': 'dev_garage_left', 'host': {'opening': 'g1', 'side': 'in'}}, ha_catalogue=LIVE)
         states = [{'entity_id': 'cover.left_garage_door', 'state': 'open', 'attributes': {'device_class': 'garage'}}]
         client = TestClient(main.app)
-        with patch.object(main, '_house_ha_context', return_value=(model, deepcopy(LIVE))), \
+        live = deepcopy(LIVE)
+        next(d for d in live['devices'] if d['device_id'] == 'dev_garage_left')['device_class'] = 'garage'
+        with patch.object(main, '_house_ha_context', return_value=(model, live)), \
                 patch.object(ha_api, 'get_states', return_value=states):
             response = client.get('/api/house/live', headers=headers)
             self.assertEqual(response.status_code, 200, response.text)
@@ -86,6 +88,7 @@ class GarageTests(unittest.TestCase):
                 self.assertEqual(cover['host'], {'opening': 'g1', 'side': 'in'})
                 self.assertEqual(cover['building'], 'B1')
                 self.assertEqual(cover['entity_id'], 'cover.left_garage_door')
+                self.assertEqual(cover['device_class'], 'garage')
             with patch.object(main, '_house_ha_context', return_value=(model, {'available': False, 'areas': [], 'floors': [], 'devices': []})):
                 body = client.get('/api/house/live', headers=headers).json()
                 self.assertFalse(body['available'])

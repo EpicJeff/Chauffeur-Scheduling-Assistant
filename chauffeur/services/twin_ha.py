@@ -42,6 +42,12 @@ def device_accessories(device, states):
     return out
 
 
+def _entity_device_class(entity, registry=None):
+    attrs = (entity.get('_state') or {}).get('attributes') or {}
+    row = registry or {}
+    return attrs.get('device_class') or row.get('device_class') or row.get('original_device_class')
+
+
 def _entity_kind(entity, registry=None):
     domain = entity['domain']
     if domain == 'switch':
@@ -88,11 +94,15 @@ def catalogue() -> dict:
     for device_id, members in grouped.items():
         members.sort(key=lambda e: order.get(e['entity_id'], len(order)))
         primary = min(members, key=lambda e: _KINDS.index(kind(e)))
-        devices.append({'device_id': device_id,
-                        'name': primary.get('_device_name') or primary['name'],
-                        'area_id': area_by_name.get(primary.get('area')),
-                        'kind': kind(primary), 'entity_id': primary['entity_id'],
-                        'entities': [e['entity_id'] for e in members]})
+        row = {'device_id': device_id,
+               'name': primary.get('_device_name') or primary['name'],
+               'area_id': area_by_name.get(primary.get('area')),
+               'kind': kind(primary), 'entity_id': primary['entity_id'],
+               'entities': [e['entity_id'] for e in members]}
+        device_class = _entity_device_class(primary, rows.get(primary['entity_id']))
+        if device_class:
+            row['device_class'] = device_class
+        devices.append(row)
     return {'available': bool(areas), 'areas': areas, 'floors': floors, 'devices': devices}
 
 

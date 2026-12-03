@@ -114,6 +114,39 @@ aim([18,13,1.33]);const rim=real.pick(event([18,13,1.33],1,1));near(rim.at,[18,1
   assert.ok(hit,kind);assert.equal(hit.anchor?.host.kind,kind);assert.equal(hit.anchor.host.id,id);assert.equal(hit.anchor.host.building,'house');
   frameChecks.push({plan:housePlan,anchor:hit.anchor,at:hit.at});console.log(`ok real generated ${kind} edge anchors to house/${id}`);
  }
+ // N2: generated garage door SkinnedMesh snaps at its bind (closed) pose while other SkinnedMeshes stay ignored.
+ {
+  const {garagePose}=await import(file('static/twin/garage_door.js'));
+  const gb=structuredClone(b);
+  gb.openings=[{id:'g1',wall:'wall',kind:'garage',at:5,width:8,sill:0,head:7}];
+  const gPlan={units:'ft',materials:{},buildings:[gb],site:{terraces:[]}},gTwin=buildTwin(gPlan,input.kit,'low');await gTwin.ready;
+  let garageGroup=null;gTwin.root.traverse(o=>{if(o.userData.garageOpening)garageGroup=o;});
+  assert.ok(garageGroup,'generated garage door group present');
+  garagePose(garageGroup,1);
+  gTwin.root.updateMatrixWorld(true);
+  const isolated=new THREE.Group();
+  let target=null;
+  for(const mesh of garageGroup.children){
+   const pos=mesh.geometry.attributes.position;
+   for(let i=0;i<pos.count;i++){
+    const v=new THREE.Vector3().fromBufferAttribute(pos,i).applyMatrix4(mesh.matrixWorld);
+    if(!target||v.y>target.y)target=v;
+   }
+  }
+  isolated.add(gTwin.root);
+  const otherSkinned=new THREE.SkinnedMesh(new THREE.BoxGeometry(2,2,2),material);
+  otherSkinned.position.set(100,1,0);isolated.add(otherSkinned);
+  view.scene=isolated;
+  camera.position.copy(target).add(new THREE.Vector3(0,0,5));camera.up.set(0,1,0);camera.lookAt(target);camera.updateMatrixWorld(true);
+  const p=[target.x/.3048,-target.z/.3048,target.y/.3048],hit=createPointSnap(view,()=>gPlan).pick(event(p));
+  assert.ok(hit,'point snap hits garage door bind pose');
+  assert.equal(hit.anchor?.host.kind,'opening');assert.equal(hit.anchor.host.id,'g1');assert.equal(hit.anchor.host.building,'house');
+  // Non-garage SkinnedMesh alone produces no snap.
+  const onlyOther=new THREE.Group();onlyOther.add(otherSkinned);view.scene=onlyOther;
+  camera.position.set(100,1,5);camera.lookAt(100,1,0);camera.updateMatrixWorld(true);
+  assert.equal(createPointSnap(view,()=>gPlan).pick(event([101/.3048,1/.3048,2/.3048])),null,'non-garage SkinnedMesh stays ignored');
+  console.log('ok garage door SkinnedMesh snaps at bind pose while non-garage SkinnedMesh is ignored');
+ }
 }
 }
 console.log('FRAME_CHECKS '+JSON.stringify(frameChecks));

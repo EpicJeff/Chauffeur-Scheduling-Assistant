@@ -6,29 +6,31 @@ export const GARAGE_TRACK_RADIUS = 1.25;
 // Overhead sectional track in door-group local feet (pivot at head: y = 0 at
 // head, y = -height at sill, closed door plane at z = 0, inward = ±1):
 //   - vertical leg from sill (y = -height) to head (y = 0) at z = 0;
-//   - quarter arc of radius 1.25 ft (15 in) centred at (y = 0, z = inward * R);
-//   - horizontal leg at y = +R (head + 1.25 ft) running inward.
+//   - quarter arc of radius R (default 1.25 ft / 15 in, reduced for low ceilings)
+//     centred at (y = 0, z = inward * R);
+//   - horizontal leg at y = +R (head + R) running inward.
 // Each section's bottom and top rollers lie on the path at exact chord length
 // sectionHeight, so adjacent rollers coincide and rigid sections never overlap.
-export function garageTrack({ height, sections, inward = -1, setback = .4 } = {}) {
-  const R = GARAGE_TRACK_RADIUS;
+export function garageTrack({ height, sections, inward = -1, setback = .4, radius = GARAGE_TRACK_RADIUS, margin = 0 } = {}) {
+  const R = Number.isFinite(radius) ? radius : GARAGE_TRACK_RADIUS;
   const dir = inward < 0 ? -1 : 1;
-  const sectionHeight = height / sections;
+  const verticalLen = height - margin;
+  const sectionHeight = (height - 2 * margin) / sections;
   const arcLen = Math.PI * R / 2;
-  const horizStart = height + arcLen;
+  const horizStart = verticalLen + arcLen;
   const openTravel = horizStart + Math.max(0, setback - R);
 
   function pointAt(s) {
-    if (s <= height) return [-height + s, 0];
+    if (s <= verticalLen) return [-verticalLen + s, 0];
     if (s <= horizStart) {
-      const phi = (s - height) / R;
+      const phi = (s - verticalLen) / R;
       return [R * Math.sin(phi), dir * R * (1 - Math.cos(phi))];
     }
     return [R, dir * (R + (s - horizStart))];
   }
 
   function nextRoller(s0) {
-    if (s0 + sectionHeight <= height || s0 >= horizStart) return s0 + sectionHeight;
+    if (s0 + sectionHeight <= verticalLen || s0 >= horizStart) return s0 + sectionHeight;
     const [y0, z0] = pointAt(s0);
     let lo = s0 + sectionHeight, hi = s0 + sectionHeight + Math.max(sectionHeight, arcLen);
     for (let i = 0; i < 48; i++) {
@@ -59,14 +61,15 @@ export function garageTrack({ height, sections, inward = -1, setback = .4 } = {}
 
 // Feet, with the pivot at the head. One skinned mesh per material part, one
 // bone per section (indexed bottom-to-top) sharing one Skeleton.
-export function buildGarageDoor(opening, { material, inward = -1, setback = .4 } = {}) {
+export function buildGarageDoor(opening, { material, inward = -1, setback = .4, headroom } = {}) {
   const width = opening.width, height = opening.head - opening.sill;
   const sections = Math.max(3, Math.round(height / (21 / 12)));
   const columns = opening.panels > 1 ? opening.panels : Math.max(2, Math.round(width / 4));
-  const style = opening.style || 'raised', depth = 2 / 12, joint = .025, frame = .12;
+  const style = opening.style || 'raised', depth = 2 / 12, joint = .025, frame = .12, margin = .08;
+  const radius = Number.isFinite(headroom) ? Math.max(.5, Math.min(GARAGE_TRACK_RADIUS, headroom - depth / 2 - .05)) : GARAGE_TRACK_RADIUS;
   const group = new THREE.Group(), parts = new Map();
   group.position.y = height;
-  const track = garageTrack({ height, sections, inward, setback });
+  const track = garageTrack({ height, sections, inward, setback, radius, margin });
   const bones = Array.from({ length: sections }, () => new THREE.Bone());
   const bindPoses = track.pose(0);
   for (let k = 0; k < sections; k++) {
@@ -135,7 +138,6 @@ export function buildGarageDoor(opening, { material, inward = -1, setback = .4 }
     geometries.forEach(g => g.dispose());
     geometry.userData.bakeExcluded = true;
     const mesh = new THREE.SkinnedMesh(geometry, material(part));
-    mesh.frustumCulled = false;
     mesh.userData.garageDoor = true; mesh.userData.part = part;
     mesh.castShadow = !mesh.material.transparent; mesh.receiveShadow = true;
     group.add(mesh);
@@ -168,14 +170,20 @@ export function garagePose(group, t) {
 
 // Contract for the garage link and motion build (docs/design/garage-door-ha-link.md).
 // What drives a door: the entity picked on the opening wins, else a device placed
-// on it (a garage cover, or a binary_sensor). `plan` is the house plan.
+// on it (a garage cover, or a door-like binary_sensor). `plan` is the house plan.
 // Returns { entity: string|null, source: 'picked'|'placed'|null, device: string|null }.
+const DOOR_SENSOR_CLASSES = new Set(['garage_door', 'door', 'opening']);
+function isPlacedDoorSensor(device) {
+  if (!device.entity_id?.startsWith('binary_sensor.')) return false;
+  const deviceClass = device.device_class ?? device.attributes?.device_class;
+  return !deviceClass || DOOR_SENSOR_CLASSES.has(deviceClass);
+}
 export function garageLink(layout, plan, building, opening) {
   const picked = plan?.buildings?.find(b => b.id === building)?.openings?.find(o => o.id === opening)?.entity;
   if (picked) return { entity: picked, source: 'picked', device: null };
   const placed = (layout?.devices || layout?.markers || []).find(device => device.building === building
     && device.host?.opening === opening && (device.kind === 'garage' && device.entity_id?.startsWith('cover.')
-      || device.entity_id?.startsWith('binary_sensor.')));
+      || isPlacedDoorSensor(device)));
   return placed ? { entity: placed.entity_id, source: 'placed', device: placed.device_id ?? null }
     : { entity: null, source: null, device: null };
 }
@@ -214,8 +222,4 @@ export function garageDriver(group) {
     },
     get t() { return travel; },
   };
-}
-
-export function garageEntity(layout, building, opening) {
-  return garageLink(layout, {}, building, opening).entity;
 }

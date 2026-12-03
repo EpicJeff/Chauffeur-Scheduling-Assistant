@@ -78,10 +78,13 @@ await test('closed_equals_bind_pose_and_skinning_invariants',async()=>{
  const approx=(a,b,eps=1e-6)=>assert.ok(Math.abs(a-b)<=eps,`expected ${a} ≈ ${b} (diff ${Math.abs(a-b)})`);
  for(const style of ['raised','flat','carriage','full_view']){
   const door=D.buildGarageDoor({...spec(16),style,lites:'top'},{material,inward:-1,setback:.41});
-  const {sections,skeleton,bones}=door.userData.garageOpening;
+  const {sections,skeleton,bones,track}=door.userData.garageOpening;
   assert.equal(bones.length,sections);assert.equal(skeleton.bones.length,sections);
+  approx(track.sectionHeight,(7-.16)/sections);
+  const boneBounds=Array.from({length:sections},()=>({minY:Infinity,maxY:-Infinity}));
   for(const mesh of door.children){
    assert.equal(mesh.isSkinnedMesh,true,'part is a SkinnedMesh');
+   assert.equal(mesh.frustumCulled,true,'frustum culling enabled on garage SkinnedMesh');
    assert.equal(mesh.skeleton,skeleton,'parts share one Skeleton');
    const pos=mesh.geometry.attributes.position,si=mesh.geometry.attributes.skinIndex,sw=mesh.geometry.attributes.skinWeight;
    assert.equal(si.itemSize,4);assert.equal(sw.itemSize,4);
@@ -95,7 +98,15 @@ await test('closed_equals_bind_pose_and_skinning_invariants',async()=>{
     if(i%36===0){for(let j=i+1;j<i+36;j++)assert.equal(si.getX(j),b,'box never spans two bones');}
     bind.fromBufferAttribute(pos,i);mesh.getVertexPosition(i,v);
     approx(v.x,bind.x);approx(v.y,bind.y);approx(v.z,bind.z);
+    boneBounds[b].minY=Math.min(boneBounds[b].minY,bind.y);
+    boneBounds[b].maxY=Math.max(boneBounds[b].maxY,bind.y);
    }
+  }
+  // N3: each geometry row is centred on its own bone segment [bot, top].
+  for(let k=0;k<sections;k++){
+   const bot=bones[k].position.y,top=bot+track.sectionHeight;
+   assert.ok(boneBounds[k].minY>=bot-1e-6&&boneBounds[k].maxY<=top+1e-6,`row ${k} fits inside its bone segment`);
+   approx((boneBounds[k].minY+boneBounds[k].maxY)/2,(bot+top)/2,1e-5);
   }
   const closed=new THREE.Box3().setFromObject(door);
   const xInset=style==='raised'||style==='full_view'?.0125:0;
@@ -174,6 +185,61 @@ await test('garageTrack_rollers_on_path_and_no_overlap',async()=>{
   assert.ok(inward===-1?p1[sections-1].position[1]<p1[0].position[1]:p1[sections-1].position[1]>p1[0].position[1],'top section furthest inward');
  }
 });
+await test('low_ceiling_headroom_clamps_radius_and_frustum_bounds_follow_pose',async()=>{
+ const approx=(a,b,eps=1e-5)=>assert.ok(Math.abs(a-b)<=eps,`expected ${a} ≈ ${b}`);
+ // S1: 7 ft door under 8 ft ceiling (headroom = 1 ft) stays below ceiling when open.
+ const low=D.buildGarageDoor({...spec(16),lites:'top'},{material,inward:-1,setback:.41,headroom:1});
+ approx(low.userData.garageOpening.track.radius,1-1/12-.05);
+ const lowClosed=new THREE.Box3().setFromObject(low);
+ D.garagePose(low,1);
+ const lowOpen=new THREE.Box3().setFromObject(low);
+ assert.ok(lowOpen.max.y<=8,`open door max.y (${lowOpen.max.y}) must stay <= 8 ft ceiling`);
+ D.garagePose(low,0);
+ const lowBack=new THREE.Box3().setFromObject(low);
+ for(const axis of ['x','y','z']){approx(lowBack.min[axis],lowClosed.min[axis]);approx(lowBack.max[axis],lowClosed.max[axis]);}
+ // Tall ceiling keeps R = GARAGE_TRACK_RADIUS (1.25 ft).
+ const tall=D.buildGarageDoor(spec(16),{material,inward:-1,setback:.41,headroom:3});
+ assert.equal(tall.userData.garageOpening.track.radius,D.GARAGE_TRACK_RADIUS);
+ // Very small headroom clamps to 0.5 ft minimum.
+ const tiny=D.buildGarageDoor(spec(16),{material,inward:-1,setback:.41,headroom:.2});
+ assert.equal(tiny.userData.garageOpening.track.radius,.5);
+ // Generator passes headroom from level ceiling / wall top minus opening head.
+ const p=fixture(),b=p.buildings[0],o=b.openings.find(x=>x.id==='garage');
+ b.levels[0].ceiling=8;for(const w of b.walls)w.height=8;o.sill=0;o.head=7;
+ const out=await build(p);const genDoor=moving(out).find(g=>g.userData.garageOpening.building==='a');
+ assert.ok(genDoor.userData.garageOpening.track.radius<D.GARAGE_TRACK_RADIUS);
+ D.garagePose(genDoor,1);
+ const genBox=new THREE.Box3().setFromObject(genDoor);
+ const ceilingY=((b.base||0)+(b.levels[0].elevation||0)+8)*.3048;
+ assert.ok(genBox.max.y<=ceilingY+1e-5,`generated 7ft door under 8ft ceiling stays <= ceiling (${genBox.max.y/.3048} ft vs ${ceilingY/.3048} ft)`);
+ // Frustum culling: bounds after garagePose(g, 1) contain the open door and intersect an overhead frustum.
+ const door=D.buildGarageDoor({...spec(16),lites:'top'},{material,inward:-1,setback:.41});
+ for(const t of [0,.5,1]){
+  D.garagePose(door,t);
+  for(const mesh of door.children){
+   assert.equal(mesh.frustumCulled,true);
+   assert.equal(mesh.boundingBox,null);assert.equal(mesh.boundingSphere,null);
+   mesh.computeBoundingBox();mesh.computeBoundingSphere();
+   const pos=mesh.geometry.attributes.position,v=new THREE.Vector3();
+   for(let i=0;i<pos.count;i++){
+    mesh.getVertexPosition(i,v);
+    assert.ok(mesh.boundingBox.containsPoint(v),`boundingBox contains vertex ${i} at t=${t}`);
+    assert.ok(mesh.boundingSphere.distanceToPoint(v)<=1e-4,`boundingSphere contains vertex ${i} at t=${t}`);
+   }
+  }
+ }
+ // Camera looking only at the open overhead door (inward z = -5, y = 8.25) sees it; looking away culls it.
+ D.garagePose(door,1);
+ const cam=new THREE.PerspectiveCamera(40,1,.1,50);
+ cam.position.set(0,8.25,-12);cam.lookAt(0,8.25,-5);cam.updateMatrixWorld(true);
+ const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse));
+ for(const mesh of door.children)assert.equal(frustum.intersectsObject(mesh),true,'open door visible in overhead frustum');
+ cam.position.set(0,8.25,20);cam.lookAt(0,8.25,40);cam.updateMatrixWorld(true);
+ frustum.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse));
+ for(const mesh of door.children)assert.equal(frustum.intersectsObject(mesh),false,'door culled when behind camera');
+ // N4: unused garageEntity export is removed.
+ assert.equal('garageEntity' in D,false);
+});
 await test('garageDriver_travel_reverse_jump_and_rest',async()=>{
  const door=D.buildGarageDoor({...spec(16),lites:'top'},{material,inward:-1,setback:.41});
  const driver=D.garageDriver(door);
@@ -226,6 +292,15 @@ await test('garageLink_precedence_and_legacy_markers',async()=>{
  assert.deepEqual(D.garageLink({},p,b.id,o.id),none);
  o.entity='';assert.deepEqual(D.garageLink({},p,b.id,o.id),none);
  assert.deepEqual(D.garageLink({devices:[{...sensor,device_id:undefined}]},{},b.id,o.id),{entity:'binary_sensor.x',source:'placed',device:null});
+ // N1: placed binary_sensor must be door-like (garage_door, door, opening, or missing device_class); picked is always trusted.
+ const motion={...sensor,device_id:'m',entity_id:'binary_sensor.motion',device_class:'motion'};
+ assert.deepEqual(D.garageLink({devices:[motion]},p,b.id,o.id),none,'placed motion sensor does not drive');
+ for(const dc of ['garage_door','door','opening',undefined,null,'']){
+  const ok={...sensor,device_id:'ok',entity_id:'binary_sensor.ok',device_class:dc};
+  assert.deepEqual(D.garageLink({devices:[ok]},p,b.id,o.id),{entity:'binary_sensor.ok',source:'placed',device:'ok'},`placed ${dc} drives`);
+ }
+ o.entity='binary_sensor.motion';
+ assert.deepEqual(D.garageLink({devices:[motion]},p,b.id,o.id),{entity:'binary_sensor.motion',source:'picked',device:null},'picked motion sensor still drives');
 });
 await test('garageTarget_state_mapping',async()=>{
  for(const [entity,state,open,moving] of [
@@ -240,8 +315,8 @@ const garageRows=[{entity_id:'cover.blind',name:'A blind',state:'closed',device_
  {entity_id:'cover.g',name:'Garage cover',state:'opening',device_class:'garage'},
  {entity_id:'binary_sensor.other',name:'Other sensor',state:'on'},
  {entity_id:'binary_sensor.x',name:'Door sensor',state:'on',device_class:'door'}];
-async function garageCard({entity,placed=false,editable=true,rows=garageRows,fail=false,saveError=null,waitForSave=null}={}){
- const operations=[],errors=[],b=fixture().buildings[0],piece={...b.openings.find(o=>o.id==='garage'),entity};
+async function garageCard({entity,model=null,placed=false,editable=true,rows=garageRows,fail=false,saveError=null,waitForSave=null}={}){
+ const operations=[],errors=[],b=fixture().buildings[0],piece={...b.openings.find(o=>o.id==='garage'),entity,model};
  b.openings=b.openings.map(o=>o.id===piece.id?piece:o);
  if(placed)b.devices=[{device:'g',host:{opening:piece.id}}];
  const urls=[];globalThis.fetch=async url=>{urls.push(String(url));const ha=String(url).includes('domain=');if(fail&&ha)throw new Error('offline');return new Response(JSON.stringify(ha?rows.filter(r=>r.entity_id.startsWith(String(url).split('domain=')[1]+'.')):[]));};
@@ -276,7 +351,7 @@ await test('garage_card_refused_save_restores_saved_link_and_input',async()=>{
   assert.equal(status.textContent,before);assert.equal(input.value,options.entity||'');assert.equal(clear.hidden,hidden);
   await click(clear);await flush();
   assert.equal(status.textContent,before);assert.equal(input.value,options.entity||'');assert.equal(clear.hidden,hidden);
-  assert.deepEqual(errors,[saveError,saveError]);
+  assert.deepEqual(errors,options.entity?[saveError,saveError]:[saveError]);
  }
 });
 await test('garage_card_pick_clear_empty_and_suggestion_order',async()=>{
@@ -289,8 +364,22 @@ await test('garage_card_pick_clear_empty_and_suggestion_order',async()=>{
  const expected=entity=>({op:'set_object',building:b.id,id:piece.id,properties:{entity}});
  assert.deepEqual(operations,[expected('binary_sensor.x')]);assert.equal(clear.hidden,false);
  assert.equal(host.querySelector('[aria-live="polite"]').textContent,'Follows Door sensor (picked here) · Open');
+ // N7: unchanged trimmed value sends no op.
+ input.value='  binary_sensor.x  ';await fire(input,'change');await flush();
+ assert.deepEqual(operations,[expected('binary_sensor.x')]);assert.equal(input.value,'binary_sensor.x');
  await click(clear);await flush();assert.deepEqual(operations.at(-1),expected(null));assert.equal(input.value,'');assert.ok(clear.hidden);
- input.value='';await fire(input,'change');await flush();assert.deepEqual(operations,[expected('binary_sensor.x'),expected(null),expected(null)]);
+ input.value='   ';await fire(input,'change');await flush();assert.deepEqual(operations,[expected('binary_sensor.x'),expected(null)]);assert.equal(input.value,'');
+});
+await test('garage_card_library_model_appends_note_and_keeps_picker',async()=>{
+ const note=' · A Library model does not open; clear the model to animate.';
+ const linked=await garageCard({entity:'binary_sensor.x',model:'import-garage'});
+ assert.equal(linked.host.querySelector('[aria-live="polite"]').textContent,'Follows Door sensor (picked here) · Open'+note);
+ const input=linked.host.querySelector('[aria-label="Open/closed from"]');assert.ok(input&&!input.disabled);
+ input.value='cover.g';await fire(input,'change');await flush();
+ assert.equal(linked.operations.at(-1).properties.entity,'cover.g');
+ assert.equal(linked.host.querySelector('[aria-live="polite"]').textContent,'Follows Garage cover (picked here) · Open'+note);
+ const unlinked=await garageCard({model:'import-garage'});
+ assert.equal(unlinked.host.querySelector('[aria-live="polite"]').textContent,'Not linked. Pick a sensor, or drag a garage door device onto it.'+note);
 });
 await test('garage_card_status_and_offline_and_readonly',async()=>{
  for(const [options,text] of [
@@ -336,14 +425,16 @@ await test('live_modes_follow_picked_sensor_placed_sensor_and_existing_cover',as
    assert.equal(travel(),1,'first update after mount jumps to initial state');
    assert.equal(frameSteps.size,0,'no frame step after initial jump');
    stale=true;modes.update();assert.equal(travel(),0,'stale jumps closed');assert.equal(frameSteps.size,0);
-   stale=false;modes.update();assert.equal(travel(),0,'later change animates instead of jumping');assert.equal(frameSteps.size,1);
-   step(6);assert.ok(Math.abs(travel()-.5)<1e-6);assert.equal(frameSteps.size,1);
-   step(6);assert.equal(travel(),1);assert.equal(frameSteps.size,0,'deregisters when at rest');
+   stale=false;modes.update();assert.equal(travel(),1,'recovery after stale jumps to current state');assert.equal(frameSteps.size,0);
    states[entity].state=entity.startsWith('cover.')?'closing':'off';modes.update();
-   assert.equal(travel(),1,'closing animates');assert.equal(frameSteps.size,1);
-   step(6);assert.ok(Math.abs(travel()-.5)<1e-6);
+   assert.equal(travel(),1,'fresh -> fresh change animates');assert.equal(frameSteps.size,1);
+   step(6);assert.ok(Math.abs(travel()-.5)<1e-6);assert.equal(frameSteps.size,1);
+   step(6);assert.equal(travel(),0);assert.equal(frameSteps.size,0,'deregisters when at rest');
    states[entity].state=entity.startsWith('cover.')?'open':'on';modes.update();
-   step(3);assert.ok(Math.abs(travel()-.75)<1e-6,'reverses mid-travel');
+   assert.equal(travel(),0,'opening animates');assert.equal(frameSteps.size,1);
+   step(6);assert.ok(Math.abs(travel()-.5)<1e-6);
+   states[entity].state=entity.startsWith('cover.')?'closing':'off';modes.update();
+   step(3);assert.ok(Math.abs(travel()-.25)<1e-6,'reverses mid-travel');
    states[entity].state='unavailable';modes.update();assert.equal(frameSteps.size,1);
    step(12);assert.equal(travel(),0);assert.equal(frameSteps.size,0);
    // Mid-travel stop() jumps closed and removes the frame step.
@@ -353,6 +444,39 @@ await test('live_modes_follow_picked_sensor_placed_sensor_and_existing_cover',as
   assert.equal(travel(),0,'stop jumps closed');
   assert.equal(frameSteps.size,0,'stop removes frame step');
  }
+});
+await test('live_modes_recollects_garage_doors_on_twinrebuilt_and_removes_listener_on_stop',async()=>{
+ const {mountModes}=await import(file('static/twin/live/modes.js'));
+ const p=fixture(),b=p.buildings[0],o=b.openings.find(o=>o.id==='garage');o.entity='cover.g';
+ const scene=new THREE.Scene();
+ const makeDoor=()=>{const d=D.buildGarageDoor(o,{material});Object.assign(d.userData.garageOpening,{building:b.id,opening:o.id});return d;};
+ const first=makeDoor();scene.add(first);
+ const host=document.createElement('main'),canvas=document.createElement('canvas');host.append(canvas);document.body.append(host);
+ const frameSteps=new Set();
+ const step=s=>{for(const fn of [...frameSteps])fn(s);};
+ const view={scene,tier:'low',frameSteps,renderer3:{domElement:canvas},camera:new THREE.PerspectiveCamera(),controls:{target:new THREE.Vector3()},groups:{levels:{}},plan:p};
+ const states={'cover.g':{state:'closed'}};
+ const live={layout:()=>({markers:[],rooms:[]}),peek:()=>states,state:id=>states[id],stale:()=>false,rooms:()=>[],subscribe:()=>()=>{},energy:()=>({}),setMode(){},getMode:()=>'all'};
+ const modes=mountModes(view,live);
+ try{
+  // Start opening so a frameStep is active when twinrebuilt fires.
+  states['cover.g'].state='open';modes.update();step(3);
+  assert.ok(first.userData.garageOpening.travel>0&&frameSteps.size===1);
+  // Simulate viewer rebuild replacing the door group.
+  scene.remove(first);const rebuilt=makeDoor();scene.add(rebuilt);
+  assert.equal(rebuilt.userData.garageOpening.travel,0,'fresh rebuilt door starts closed');
+  host.dispatchEvent(new Event('twinrebuilt'));
+  assert.equal(rebuilt.userData.garageOpening.travel,1,'twinrebuilt jumps new door to current target');
+  assert.equal(frameSteps.size,0,'twinrebuilt drops old animation step');
+  // Later fresh change animates the rebuilt door.
+  states['cover.g'].state='closed';modes.update();
+  assert.equal(frameSteps.size,1);step(6);
+  assert.ok(Math.abs(rebuilt.userData.garageOpening.travel-.5)<1e-6,'rebuilt door animates on next change');
+ }finally{modes.stop();host.remove();}
+ // Listener removed in stop(): dispatching twinrebuilt after stop must not touch a new door.
+ const afterStop=makeDoor();scene.add(afterStop);states['cover.g'].state='open';
+ host.dispatchEvent(new Event('twinrebuilt'));
+ assert.equal(afterStop.userData.garageOpening.travel,0,'stop() removed twinrebuilt listener');
 });
 finish();
 """

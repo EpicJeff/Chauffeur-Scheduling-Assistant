@@ -546,6 +546,21 @@ def test_light_keeps_priority_over_power():
 def test_garage_keeps_priority_over_camera():
     row = _mixed_device(('camera.front', {}), ('cover.front', {'device_class': 'garage'}))
     check(row['kind'] == 'garage' and row['entity_id'] == 'cover.front', row)
+    check(row.get('device_class') == 'garage', row)
+
+
+def test_catalogue_carries_device_class_when_present():
+    motion = _mixed_device(('binary_sensor.hall_motion', {'device_class': 'motion'}))
+    check(motion['kind'] == 'sensor' and motion.get('device_class') == 'motion', motion)
+    door = _mixed_device(('binary_sensor.garage_contact', {'device_class': 'garage_door'}))
+    check(door['kind'] == 'sensor' and door.get('device_class') == 'garage_door', door)
+    plain = _mixed_device(('binary_sensor.generic', {}))
+    check('device_class' not in plain, plain)
+    with FakeHA():
+        by_id = {d['device_id']: d for d in twin_ha.catalogue()['devices']}
+        check(by_id['dG'].get('device_class') == 'garage', by_id['dG'])
+        check(by_id['dS'].get('device_class') == 'shade', by_id['dS'])
+        check('device_class' not in by_id['dM'], by_id['dM'])
 
 
 TESTS = (
@@ -553,6 +568,7 @@ TESTS = (
     test_lock_keeps_priority_over_battery,
     test_light_keeps_priority_over_power,
     test_garage_keeps_priority_over_camera,
+    test_catalogue_carries_device_class_when_present,
     test_floor_registry_reads_floors_and_is_empty_without_ha,
     test_catalogue_groups_entities_by_device,
     test_catalogue_without_ha_is_empty_and_quiet,
