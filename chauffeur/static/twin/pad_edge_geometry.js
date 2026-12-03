@@ -269,9 +269,18 @@ export function buildPadEdge(plan, pad, index, emit, emitTop = null) {
   const stair = edge.stair;
   if (!stair) return;
   const lift = stairTopLift(plan, pad, index).inches;
-  const top0 = pad.height + lift / 12;
+  stairFlight(plan, frame, pad.height + lift / 12, stair, emit, emitTop, pad.height);
+}
+
+// Shared pad/porch flight, in lot feet with absolute ground heights. Keep the
+// pad's initial low separate from its lifted top so its geometry stays exact.
+export function stairFlight(plan, frame, top0, stair, emit, emitTop = null, low0 = top0) {
+  const { a, length, axis, out } = frame;
+  const at = (u, v, h) => [a[0] + axis[0] * u + out[0] * v, a[1] + axis[1] * u + out[1] * v, h];
+  const rail = (value, start, end, embed = 0) => buildRailing(start, end, value,
+    g => emit(g, 'rail', 'black_metal', value.materials?.rail), embed);
   const samples = Math.max(1, Math.ceil(length));
-  let low = pad.height;
+  let low = low0;
   for (const p of groundSamples(plan, at(0, 1e-5, 0), at(length, 1e-5, 0))) low = Math.min(low, groundAt(plan, p[0], p[1]));
   const drop = top0 - low, count = Math.max(1, Math.ceil(drop / ((stair.riser_in ?? 7) / 12)));
   const riser = drop / count, tread = (stair.tread_in ?? 11) / 12, run = tread * count;

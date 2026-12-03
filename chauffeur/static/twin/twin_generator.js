@@ -8,6 +8,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { applyPartMaterials, modelMaterialKit, modelMaterialInputs, kitMaterial, materialSlot, materialKey, loadModel, disposeObject, cacheModelMaterials, currentMaterial, manifest, modelAssetKey, offsetSurfaceUvs, offsetSurfaceUvParts, alphaModeOf, copyMaterialParams } from './twin_library.js';
 import { postRef } from './porch_posts.js';
+import { porchStairFrame, stairRef } from './porch_stairs.js';
+import { stairFlight } from './pad_edge_geometry.js';
 import { resolveSurfaceMaterial } from './surface_material.js';
 import { supportMaterialSurface } from './support_material.js';
 import { undersideMaterialSurface } from './underside_material.js';
@@ -93,7 +95,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       bakeMatrix(g, new THREE.Matrix4().multiplyMatrices(inverse, o.matrixWorld));
       // Models can use stand-ins/LODs: never fold their render-only geometry
       // into the same receiver as a house surface with a shared material.
-      const owner = o.userData.kind === 'porch_post' ? o.userData.parentPieceId : o.userData.pieceId;
+      const owner = o.userData.kind === 'porch_post' || o.userData.kind === 'porch_stair' ? o.userData.parentPieceId : o.userData.pieceId;
       const key = `${o.material.uuid}:${!!o.geometry.userData.bakeExcluded}:${perPiece ? owner || '' : ''}`;
       if (!buckets.has(key)) buckets.set(key, []);
       buckets.get(key).push({ geometry: g, mesh: o });
@@ -457,7 +459,9 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   if (b.openings?.length) for (const r of ['window_frame', 'trim', 'door']) roles.add(r);
   if (b.stairs?.length) roles.add('porch_ceiling');
   const porches = allPorches(b);
+  const porchStairs = porches.flatMap(p => p.stairs || []);
   if (porches.length) for (const r of ['base', 'trim', 'lattice', 'patio_concrete', 'porch_ceiling']) roles.add(r);
+  if (porchStairs.some(s => s.rail)) roles.add('black_metal');
   for (const f of b.fixtures || []) {
     if (['counter', 'vanity'].includes(f.kind) && !f.top) roles.add('counter');
     if (['fridge', 'grill'].includes(f.kind)) roles.add('stainless');
@@ -502,6 +506,11 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     const role = materialKit.materials[ref.id] ? ref.id : Object.keys(materialKit.materials).find(r => materialKit.materials[r].asset === ref.id);
     finishes.push([slot, ref, role, resolved(role || ref.id), known[ref.id]]);
   }
+  for (const stair of porchStairs) {
+    for (const part of ['riser', 'tread']) if (stair.materials?.[part])
+      finishes.push(['porch-stair', part, resolved('patio_concrete', stair.materials[part])]);
+    if (stair.rail?.materials?.rail) finishes.push(['porch-stair', 'rail', resolved('black_metal', stair.rail.materials.rail)]);
+  }
   // Existing kit roles already participate above. Append only authored new
   // kinds, including level defaults, to preserve every legacy key when unset.
   for (const row of KINDS) if (row.scope === 'building' && !roles.has(row.kind)) {
@@ -516,9 +525,30 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   const angle = (b.rotation || 0) * Math.PI / 180, pos = b.position || [0, 0];
   const points = (local.length ? local : [[0, 0]]).map(([x, y]) => [pos[0] + x * Math.cos(angle) - y * Math.sin(angle), pos[1] + x * Math.sin(angle) + y * Math.cos(angle)]);
   const bounds = [0, 1].map(i => [Math.min(...points.map(p => p[i])), Math.max(...points.map(p => p[i]))]);
-  const grade = (plan.site?.terraces || []).filter(p => [0, 1].every(i =>
-    Math.max(...p.polygon.map(q => q[i])) + (p.blend ?? 6) >= bounds[i][0] &&
-    Math.min(...p.polygon.map(q => q[i])) - (p.blend ?? 6) <= bounds[i][1]))
+  // Flights reach beyond the porch bounds and sample their entire run for
+  // buried footings. Include terrain there too; retain legacy keys when absent.
+  const terraces = plan.site?.terraces || [];
+  const flightBounds = [];
+  if (porchStairs.length) {
+    const lowest = Math.min(0, ...terraces.map(p => p.height));
+    const lotPoint = ([x,y]) => [pos[0]+x*Math.cos(angle)-y*Math.sin(angle), pos[1]+x*Math.sin(angle)+y*Math.cos(angle)];
+    for (const porch of porches) {
+      const room = b.rooms?.find(r => r.id === porch.id) || {...porch,kind:'porch'};
+      const floor = (porch.floor ?? b.levels?.find(l => l.id === room.level)?.elevation ?? 0) + (room.floor_offset_ft || 0);
+      const run = Math.ceil(Math.max(0, buildingBase(plan,b)+floor-lowest)/(4/12))*(24/12);
+      for (const stair of porch.stairs || []) {
+        const frame = porchStairFrame(b,room,stair);
+        if (!frame) continue;
+        const corners = [frame.a, frame.a.map((v,i) => v+frame.axis[i]*frame.length)];
+        corners.push(...corners.map(p => p.map((v,i) => v+frame.out[i]*run)));
+        const lot = corners.map(lotPoint);
+        flightBounds.push([0,1].map(i => [Math.min(...lot.map(p=>p[i])),Math.max(...lot.map(p=>p[i]))]));
+      }
+    }
+  }
+  const grade = terraces.filter(p => [bounds,...flightBounds].some(rect => [0, 1].every(i =>
+    Math.max(...p.polygon.map(q => q[i])) + (p.blend ?? 6) >= rect[i][0] &&
+    Math.min(...p.polygon.map(q => q[i])) - (p.blend ?? 6) <= rect[i][1])))
     .map(p => [p.polygon, p.height, p.blend, p.edges?.map(e => e.edge)]);
   const models = [...(b.items || []).filter(i => i.asset).map(i => i.asset.replace(/^polyhaven:/, '')),
     ...(b.openings || []).filter(o => o.model).map(o => o.model)].map(id => [id, modelAssetKey(id, kit)]);
@@ -1354,7 +1384,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       if ((!retained || ref?.uv) && !data.ghost && activePiece && !geometry.userData.modelPartOverride) {
         const uv = (ref || surfaceRef(material.name, levels[activeSurface?.level])).uv;
         if (uv) uvParts.push({geometry, material, seed: seed || key, offset: uv,
-          key: JSON.stringify([part.startsWith('roof-plane:') ? b.id : data.kind === 'porch_post' ? seed : key, part || material.name, uv])});
+          key: JSON.stringify([part.startsWith('roof-plane:') ? b.id : ['porch_post','porch_stair'].includes(data.kind) ? seed : key, part || material.name, uv])});
         else offsetSurfaceUvs(geometry, material, seed || key);
       }
       const object = retained || addMesh(group, geometry, data.ghost ? ghost : material);
@@ -2437,6 +2467,33 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           Math.max(slab.min.z+c.at[1],0,-c.at[1]-slab.max.z)) : 0;
         if (outside <= 4) porchColumnBounds.get(porchId).union(bounds);
         use(po, 'porch', porchId);
+      }
+      for (const [stairIndex, stair] of (po.stairs || []).entries()) {
+        const frame = porchStairFrame(b, room || { ...po, kind: 'porch', level: po.level || first.id }, stair);
+        if (!frame) continue;
+        // Sample the actual lot terrain, then return the emitted geometry to
+        // the same building-local group as the slab (including its base).
+        const angle = (b.rotation || 0) * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+        const rotate = p => [cos * p[0] - sin * p[1], sin * p[0] + cos * p[1]];
+        const a = rotate(frame.a), worldFrame = { ...frame,
+          a: [a[0] + position[0], a[1] + position[1]], axis: rotate(frame.axis), out: rotate(frame.out) };
+        const porchPiece = activePiece;
+        activePiece = { ...porchPiece, kind: 'porch_stair', pieceId: stairRef(po, stairIndex), parentPieceId: porchPiece.pieceId, part: 'stair' };
+        stairFlight(plan, worldFrame, base + floor, stair, (geometry, part, role, stairSlot) => {
+          geometry.translate(-position[0], -base, position[1]).rotateY(-angle);
+          // Unslotted bodies share the solid foundation (or the porch slab
+          // for post foundations); treads share the slab's finish and UVs.
+          const foundationBody = !stairSlot && part === 'riser' && solid;
+          const slabPart = !stairSlot && part !== 'rail' && !foundationBody;
+          const slabLevel = room ? levels[room.level] : null;
+          const ref = foundationBody ? surfaceRef('base', null, foundation.materials.solid)
+            : slabPart ? surfaceRef('patio_concrete', slabLevel, room?.floor_material) : surfaceRef(role, null, stairSlot);
+          const finish = foundationBody ? slot('solid', 'base') : slabPart ? mat('patio_concrete', slabLevel, room?.floor_material)
+            : material(() => materialSlot(stairSlot, role, materialKit, tier, materials, mat));
+          tagPart(mesh(local[first.id], geometry, finish, null, `${b.id}:${porchPiece.pieceId}`,
+            ref, `stair:${part}`), 'stair');
+        });
+        activePiece = porchPiece;
       }
       const porchWalls = b.walls.filter(w => w.exterior && (levels[w.level]?.elevation ?? 0) <= floor
         && (levels[w.level]?.elevation ?? 0) + w.height > floor);

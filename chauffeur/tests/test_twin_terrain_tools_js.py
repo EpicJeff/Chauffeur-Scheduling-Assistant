@@ -180,6 +180,7 @@ change('Edge 1 Tread depth (in)',12);await new Promise(r=>setTimeout(r,0));
 change('Edge 1 Railing','panel');await new Promise(r=>setTimeout(r,0));
 assert.deepEqual(ops.at(-1).edges[0].stair,{riser_in:6,tread_in:12,treads:true,rail:{style:'panel'}});
 change('Edge 1 Railing','');await new Promise(r=>setTimeout(r,0));assert.ok(!has('Edge 1 Railing height (in)'));
+assert.ok(!('rail' in ops.at(-1).edges[0].stair),'clearing pad rails removes the key for the server validator');
 change('Edge 1 Type','wall');await new Promise(r=>setTimeout(r,0));
 // Existing enum values survive edits, though the Type control no longer selects them.
 plan.site.terraces[0].edges[0].wall.material='timber';terrain.refresh();

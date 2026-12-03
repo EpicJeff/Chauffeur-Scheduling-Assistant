@@ -5,6 +5,7 @@ import { allPorches } from '../gutter_presence.js';
 // Room-focus navigation lives in createRoomSelection (kept compatible with callers
 // passing `{ view, getModel }` to createSelection).
 import { porchPosts, postRef } from '../porch_posts.js';
+import { porchStairs, stairRef } from '../porch_stairs.js';
 
 function refKey(ref) {
   if (!ref) return null;
@@ -21,6 +22,8 @@ function normalizeRef(ref) {
   const buildingId = ref.buildingId ?? ref.building ?? null;
   const out = { kind: ref.kind ?? null, pieceId };
   if (buildingId !== null && buildingId !== undefined) out.buildingId = buildingId;
+  if (ref.edge !== undefined) out.edge = ref.edge;
+  if (ref.porch !== undefined) out.porch = ref.porch;
   if (ref.level !== undefined && ref.level !== null) out.level = ref.level;
   if (ref.slots !== undefined) out.slots = Array.isArray(ref.slots) ? [...new Set(ref.slots)] : ref.slots;
   if (ref.entity_id !== undefined) out.entity_id = ref.entity_id;
@@ -44,7 +47,7 @@ function sameSlots(a, b) {
 }
 
 function sameRef(a, b) {
-  return refKey(a) === refKey(b) && (a.kind ?? null) === (b.kind ?? null) && sameSlots(a.slots, b.slots);
+  return refKey(a) === refKey(b) && (a.kind ?? null) === (b.kind ?? null) && a.edge === b.edge && sameSlots(a.slots, b.slots);
 }
 
 function sameList(a, b) {
@@ -176,6 +179,7 @@ function toViewPick(ref) {
     building: ref.buildingId ?? ref.building ?? null,
     buildingId: ref.buildingId ?? ref.building ?? null,
     level: ref.level ?? null,
+    ...(ref.edge !== undefined ? {edge:ref.edge,porch:ref.porch} : {}),
   };
   if (ref.entity_id !== undefined) out.entity_id = ref.entity_id;
   if (ref.poolId !== undefined) out.poolId = ref.poolId;
@@ -193,6 +197,7 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
     id: pick.id ?? pick.pieceId ?? null,
     building: pick.building ?? pick.buildingId ?? null,
     level: pick.level ?? null,
+    ...(pick.edge !== undefined ? {edge:pick.edge,porch:pick.porch} : {}),
     ...(pick.porchId !== undefined || pick.parentPieceId !== undefined ? { porchId: pick.porchId ?? pick.parentPieceId } : {}),
   };
   const building = id => getModel?.()?.buildings?.find(b => b.id === id) || getPlan?.()?.buildings?.find(b => b.id === id);
@@ -203,9 +208,10 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
       const ids = new Set([pick.id, ...(view?.levelFocusMembers?.(b.id, pick.id) || [])]);
       for (const list of ['walls', 'rooms', 'joints', 'fixtures', 'lights', 'stairs', 'awnings', 'porches', 'solar_zones'])
         for (const p of b[list] || []) if (p.level === pick.id) ids.add(p.id);
-      for (const post of porchPosts(b)) if ((b.rooms?.find(r=>r.id===post.porchId)?.level || post.porch.level || b.levels[0]?.id) === pick.id) ids.add(post.id);
+      for (const post of [...porchPosts(b), ...porchStairs(b)]) if ((b.rooms?.find(r=>r.id===post.porchId)?.level || post.porch.level || b.levels[0]?.id) === pick.id) ids.add(post.id);
       for (const detail of b.porches_detail || []) if ((b.rooms?.find(r=>r.id===detail.id)?.level || detail.level || b.levels[0]?.id) === pick.id)
-        for (let i=0;i<(detail.columns || []).length;i++) ids.add(postRef(detail,i));
+        { for (let i=0;i<(detail.columns || []).length;i++) ids.add(postRef(detail,i));
+          for (let i=0;i<(detail.stairs || []).length;i++) ids.add(stairRef(detail,i)); }
       for (const list of ['openings', 'anchors', 'items']) for (const p of b[list] || [])
         if (p.level === pick.id || ids.has(p.wall || p.host?.wall || p.host?.floor || p.host?.ceiling)) ids.add(p.id);
       return { kind: 'level', id: pick.id, building: b.id, level: pick.id, walls: [], allowed: [...ids] };
@@ -222,9 +228,12 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
     }
     const sources = [getModel?.()?.buildings?.find(x => x.id === pick.building), getPlan?.()?.buildings?.find(x => x.id === pick.building)].filter(Boolean);
     for (const src of sources) {
-      for (const post of porchPosts(src)) if (post.porchId === r.id) ids.add(post.id);
+      for (const post of [...porchPosts(src), ...porchStairs(src)]) if (post.porchId === r.id) ids.add(post.id);
       for (const detail of src.porches_detail || []) {
-        if (detail?.id === r.id) for (let i = 0; i < (detail.columns || []).length; i++) ids.add(postRef(detail, i));
+        if (detail?.id === r.id) {
+          for (let i = 0; i < (detail.columns || []).length; i++) ids.add(postRef(detail, i));
+          for (let i = 0; i < (detail.stairs || []).length; i++) ids.add(stairRef(detail, i));
+        }
       }
     }
     return {
@@ -248,6 +257,7 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
 
   function current() {
     return {
+      ...(selected?.edge !== undefined ? {edge:selected.edge,porch:selected.porch} : {}),
       kind: selected?.kind ?? null,
       id: selected?.id ?? null,
       pieceId: selected?.id ?? null,

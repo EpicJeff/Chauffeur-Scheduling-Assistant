@@ -21,6 +21,7 @@ import { siteShapeKinds, siteShapeLabels } from '../objects.js';
 import { drawSiteShapeShelf, yardRoomFeatures } from './site_shape_shelf.js';
 import { propertyPath } from './dock.js';
 import { drawPorchPostShelf, drawPorchPostFooter, drawPorchPostsSection, porchPostTitle } from './porch_post_shelf.js';
+import { drawPorchStairShelf, drawPorchStairFooter } from './porch_stair_shelf.js';
 import { drawMoveToButton } from './move_to_action.js';
 import { gutterSnapshot, eaveEdges, edgeOperation, downspoutValues, addDownspout, gutterLocation, isExact, entryFraction, placedFraction, nearestFreeCandidate, roundAt, sameDownspoutEntry, isMergedEntry } from './gutter_controls.js';
 
@@ -67,6 +68,8 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
   const title = record => {
     const { kind, piece, building } = record;
     if (kind === 'porch_post') return porchPostTitle(record);
+    if (kind === 'porch_stair') return `Stairs ${record.index + 1}`;
+    if (kind === 'porch_side') return 'Porch side';
     const name = kind==='solar_zone'?'Solar zone':kind==='anchor' && ['meter','electric_panel','charger','parking'].includes(piece.kind)?(piece.name || ({meter:'Meter',electric_panel:'Electric panel',charger:'Charger',parking:'Parking spot'}[piece.kind])):kind === 'opening' ? (piece.kind === 'window' ? 'Window' : 'Door')
       : piece.name || piece.preset || siteShapeLabels[kind] || (kind === 'roof' ? isSupported(piece) ? 'Awning' : 'Roof section' : kind[0].toUpperCase() + kind.slice(1));
     if (!['wall', 'opening'].includes(kind)) return name;
@@ -135,7 +138,11 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       return;
     }
     if (next?.pieceId !== selection?.pieceId || next?.buildingId !== selection?.buildingId) edgeIndex = null;
-    const record = next && findPiece(getPlan(), next.pieceId, next.buildingId);
+    let record = next && findPiece(getPlan(), next.pieceId, next.buildingId);
+    if (record && next.kind === 'porch_side') {
+      const porch = record.building.porches?.find(p => p.id === record.piece.id) || record.piece;
+      record = { ...record, kind:'porch_side', porchId:record.piece.id, porch, room:record.piece, edge:next.edge };
+    }
     if (record?.kind === 'proposal') { host.hidden = true; dock?.properties.clear(host); return; }
     if (record) dock?.properties.render(host, { ...propertyPath(record, getSelection(), select),
       reveal: next?.pieceId !== selection?.pieceId || next?.buildingId !== selection?.buildingId });
@@ -159,7 +166,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       : '';
     const garageLayout = record?.kind === 'opening' && record.piece.kind === 'garage'
       ? JSON.stringify([record.building.devices, haLink?.state()?.devices?.map(d => [d.device_id, d.kind, d.entity_id])]) : '';
-    const nextLayout = JSON.stringify([getSelection().room, members.map(ref => ref.slots), roomFeatures, record?.kind === 'yard_rooms' ? !!haLink?.state()?.available : null, record?.kind === 'building' ? `building:${JSON.stringify([record.piece.foundation, record.piece.materials, getPlan().materials, canEdit()])}` : record?.kind === 'roof' ? `${record.piece.kind}:${record.piece.ridge}:${JSON.stringify(flags)}` : ['solar_zone', 'stair'].includes(record?.kind)?JSON.stringify([record.piece, canEdit()]):record?.kind==='anchor'?`${record.kind}:${record.piece.kind}`:record?.kind, materials, canEdit(), record && siteShapeKinds.includes(record.kind) ? [record.piece, canEdit()] : record && (isObject(record) || record.kind === 'opening') ? record.piece : null,
+    const nextLayout = JSON.stringify([getSelection().room, members.map(ref => ref.slots), roomFeatures, record?.kind === 'yard_rooms' ? !!haLink?.state()?.available : null, record?.kind === 'building' ? `building:${JSON.stringify([record.piece.foundation, record.piece.materials, getPlan().materials, canEdit()])}` : record?.kind === 'roof' ? `${record.piece.kind}:${record.piece.ridge}:${JSON.stringify(flags)}` : record?.kind === 'porch_stair' ? JSON.stringify([record.porchId,!!record.piece.rail,record.piece.materials,record.piece.rail?.materials,record.room?.polygon,canEdit()]) : ['solar_zone', 'stair', 'porch_side'].includes(record?.kind)?JSON.stringify([record.piece, record.edge, record.porch?.stairs, canEdit()]):record?.kind==='anchor'?`${record.kind}:${record.piece.kind}`:record?.kind, materials, canEdit(), record && siteShapeKinds.includes(record.kind) ? [record.piece, canEdit()] : record && (isObject(record) || record.kind === 'opening') ? record.piece : null,
       roof && [roof.edges, roof.support, roof.host, roof.thickness_ft, roof.fascia, roof.plate, roof.area, roof.roof_frame, roof.ends, roof.underside, record.building.walls], record && [record.piece.gutter, record.building?.porches?.map(p => [p.id, p.gutter])]]);
     host.hidden = !record;
     // Object properties participate in the layout signature. A completed Size
@@ -200,6 +207,11 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
         await op({ op: 'update_stair', building: building.id, id: piece.id, [field]: value });
         layout = null; draw();
       }) });
+    if (['porch_stair','porch_side'].includes(kind)) {
+      drawPorchStairShelf(host, record, {getPlan,getKit,canEdit,queue,op,report,ownSlot,select,library,visibility,onSaved:()=>draw()});
+      drawPorchStairFooter(host,record,{select});
+      if (kind === 'porch_side') return;
+    }
     if (kind === 'porch_post') drawPorchPostShelf(host, record, { getPlan, canEdit, queue, op, report, ownSlot, onSaved: () => draw() });
     if (selectionStore) drawMaterialsList(host, materialOptions(members));
     for (const material of materials) {
@@ -442,6 +454,10 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     else host.append(button('Delete', remove));
   }
   async function remove() {
+    if (selection?.kind === 'porch_side') {
+      host.querySelector('[role="status"]').textContent = 'Select the porch to delete it.';
+      return;
+    }
     const setRemoval = removeSelection?.();
     if (setRemoval) return setRemoval;
     const record = selection && findPiece(getPlan(), selection.pieceId, selection.buildingId);
@@ -449,17 +465,17 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     const { kind, piece, building } = record;
       if (!canEdit()) return;
       const count = kind === 'yard_rooms' ? (getPlan().site?.devices || []).filter(d => d.host?.yard_room === piece.id).length : 0;
-      const askTitle = kind === 'porch_post' ? 'Delete this post?' : `Delete ${getLabel(selection)}?`;
+      const askTitle = kind === 'porch_stair' ? 'Delete these stairs?' : kind === 'porch_post' ? 'Delete this post?' : `Delete ${getLabel(selection)}?`;
       const askBody = kind === 'yard_rooms'
         ? `${count} device${count === 1 ? '' : 's'} will be unplaced and remain in Home Assistant. Undo restores the room and its placements.`
-        : kind === 'porch_post' ? 'Undo restores the post.'
+        : kind === 'porch_stair' ? 'Undo restores the stairs.' : kind === 'porch_post' ? 'Undo restores the post.'
           : 'Attached doors or windows may also be removed. The timeline keeps the earlier house.';
       const deleted = selection;
       if (!await window.promptConfirm(askTitle, askBody, 'Delete', 'Cancel')) return;
       await pending;
       const operation = deleteOperation(getPlan(), deleted, getModel?.());
       await (operation.piece || !op ? edit : op)(operation);
-      select(kind === 'porch_post' ? { pieceId: record.porchId, buildingId: building.id, fallbackFrom: [deleted] } : null);
+      select(['porch_post','porch_stair'].includes(kind) ? { pieceId: record.porchId, buildingId: building.id, fallbackFrom: [deleted] } : null);
 
   }
   function drawEdge(next, record, roof) {
