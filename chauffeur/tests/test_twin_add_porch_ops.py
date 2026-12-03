@@ -33,6 +33,24 @@ def add(client, roof='shed', **kwargs):
 def run():
     client = _client()
     with _enforced():
+        for roof_kind in ('shed', 'none'):
+            for polygon, expected in [
+                ([[2, 0], [11.25, 0], [11.25, -6], [2, -6]],
+                 [[2, 0], [12, 0], [12, -6], [2, -6]]),
+                ([[.6, 0], [8, 0], [8, -6], [.6, -6]],
+                 [[0, 0], [8, 0], [8, -6], [0, -6]]),
+                ([[2, .5], [10, .5], [10, -6], [2, -6]], POLYGON),
+                (POLYGON, POLYGON),
+            ]:
+                seed()
+                result = post(client, dict(op='add_porch', building='B1', level='L1',
+                                           polygon=polygon, roof=roof_kind))
+                room = next(r for r in _b(result['model'])['rooms'] if r['kind'] == 'porch')
+                assert {tuple(p) for p in room['polygon']} == {tuple(p) for p in expected}, room
+                saved_room = next(r for r in _b(ts.current_model())['rooms'] if r['kind'] == 'porch')
+                assert saved_room['polygon'] == room['polygon']
+            print('  ok', roof_kind, 'corner snaps keep both ends square and distant corners unchanged')
+
         for roof_kind, pitch in [('shed', 3), ('gable', 6), ('none', None)]:
             seed(); before = ts.current_model(); count = len(ts.rounds()); base = ts.current_id()
             result = add(client, roof_kind, host_wall='s1')
@@ -85,6 +103,7 @@ def run():
 
         seed(); before = ts.current_model(); count = len(ts.rounds())
         for polygon, words in [
+            ([[.2, 0], [.8, 0], [.8, -.5], [.2, -.5]], 'Draw a closed porch without crossing its edges.'),
             ([[30, 0], [38, 0], [38, -6], [30, -6]], 'Draw the porch against an outside wall.'),
             ([[2, 0], [5, 0], [5, -6], [2, -6]], 'A porch needs at least 4 by 4 feet.'),
             ([[2, 0], [10, 0], [10, 6], [2, 6]], 'That overlaps a room on this floor.'),

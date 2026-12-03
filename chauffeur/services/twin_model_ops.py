@@ -1865,6 +1865,60 @@ def _porch_detail(building, room):
         detail.setdefault('materials', {}).update(room.pop('porch_materials'))
 
 
+def _snap_porch_corners(building, level_id, polygon):
+    """Preview _joint's snap without creating joints; shared axes move together."""
+    joints = [j['at'] for j in building['joints'] if j['level'] == level_id]
+    positions = _positions(building, level_id)
+    targets = []
+    for point in polygon:
+        candidates = [p for p in joints if math.dist(p, point) < 1]
+        target = min(candidates, key=lambda p: math.dist(p, point)) if candidates else None
+        if target is None:
+            projections = []
+            for wall in building['walls']:
+                if wall['level'] != level_id or wall.get('state') == 'ghost':
+                    continue
+                a, b = (positions[j] for j in wall['joints'])
+                vector = graph._delta(a, b)
+                length2 = sum(v * v for v in vector)
+                if length2 <= _EPS:
+                    continue
+                t = sum((point[i] - a[i]) * vector[i] for i in (0, 1)) / length2
+                projected = [a[i] + t * vector[i] for i in (0, 1)]
+                distance = math.dist(point, projected)
+                if 0 < t < 1 and distance < 1:
+                    projections.append((distance, projected))
+            if projections:
+                target = min(projections, key=lambda row: row[0])[1]
+                # _joint checks for an existing joint again after projecting.
+                candidates = [p for p in joints if math.dist(p, target) < 1]
+                if candidates:
+                    target = min(candidates, key=lambda p: math.dist(p, target))
+        targets.append(target)
+
+    snapped = [list(p) for p in polygon]
+    for axis in (0, 1):
+        remaining = set(range(len(polygon)))
+        for index, point in enumerate(polygon):
+            if index not in remaining:
+                continue
+            shared = [i for i in sorted(remaining) if abs(polygon[i][axis] - point[axis]) <= _EPS]
+            remaining.difference_update(shared)
+            candidates = [i for i in shared if targets[i] is not None]
+            if candidates:
+                nearest = min(candidates, key=lambda i: math.dist(polygon[i], targets[i]))
+                for i in shared:
+                    snapped[i][axis] = targets[nearest][axis]
+
+    outline = []
+    for point in snapped:
+        if not outline or any(abs(point[i] - outline[-1][i]) > _EPS for i in (0, 1)):
+            outline.append(point)
+    if len(outline) > 1 and all(abs(outline[0][i] - outline[-1][i]) <= _EPS for i in (0, 1)):
+        outline.pop()
+    return outline
+
+
 def _porch_outline(building, op):
     level = _find(building, 'levels', op.get('level'))
     polygon = op.get('polygon')
@@ -1873,6 +1927,7 @@ def _porch_outline(building, op):
     polygon = [_point(p) for p in polygon]
     if polygon[0] == polygon[-1]:
         polygon.pop()
+    polygon = _snap_porch_corners(building, level['id'], polygon)
     segments = roofs._segments(polygon)
     if (len(polygon) < 3 or twin_model._area(polygon) <= _EPS
             or len({tuple(p) for p in polygon}) != len(polygon)
