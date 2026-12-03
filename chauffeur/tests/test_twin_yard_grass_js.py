@@ -52,6 +52,13 @@ const compile=(m,kind='standard')=>{const s={uniforms:{},vertexShader:THREE.Shad
 const P=await import(file('static/twin/paver_layout.js'));
 const {pathSurfacePolygons}=await import(file('static/twin/path_shapes.js'));
 const paverPlan=()=>({buildings:[],site:{lot:square(0,0,40,30),hardscape:[{id:'pavers',kind:'path',points:[[5,15],[35,15]],width:5,pavers:{...P.PAVER_DEFAULTS}}]}});
+await test('flared_path_curb_grass_cover',()=>{
+ const h={kind:'path',points:[[0,0],[10,0],[20,0]],width:4,widths:[4,4,10],width_blend:'straight',edging:'curb',pavers:{...P.PAVER_DEFAULTS}};
+ const covers=B.grassCovers({site:{hardscape:[h]}}).filter(p=>!p.paver);
+ for(const [x,half] of [[0,2],[10,2],[20,5]])for(const sign of [-1,1]){
+  assert.ok(covers.some(p=>p.polygon.some(v=>Math.abs(v[0]-x)<1e-8&&Math.abs(v[1]-sign*(half+.5))<1e-8)),'outer curb follows local half');
+ }
+});
 await test('paver_covers_follow_joint_fill_and_cap_fallback_warns_once',async()=>{
  const p=paverPlan(),h=p.site.hardscape[0],layout=P.paverLayout(h);
  assert.deepEqual(B.grassCovers(p),layout.pavers.map(p=>({polygon:p.polygon,margin:0,paver:true})));

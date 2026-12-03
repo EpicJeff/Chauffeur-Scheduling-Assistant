@@ -14,9 +14,9 @@ export const pathPresets = {
   driveway: { width: 10, material: 'patio_concrete', corner: 'mitred', smooth: false, edging: 'none' },
 };
 
-export function pathCentreline(path) {
+function centrelineData(path) {
   const ps = (path.points || []).filter((p, i, all) => !i || length(sub(p, all[i - 1])) > 1e-8);
-  if (ps.length < 2) return ps;
+  if (ps.length < 2) return { points: ps, knots: ps.map((_, i) => i) };
   if (path.smooth) {
     const dense = [ps[0]], knots = new Set();
     for (let i = 0; i < ps.length - 1; i++) {
@@ -29,36 +29,99 @@ export function pathCentreline(path) {
       knots.add(dense.length - 1);
     }
     // Walk the dense curve at one-foot distances, preserving the final point.
-    const out = [dense[0]]; let remaining = 1, previous = dense[0];
+    const out = [dense[0]], sampleKnots = [0]; let remaining = 1, previous = dense[0];
     for (let i = 1; i < dense.length; i++) {
       const target = dense[i];
       let gap = length(sub(target, previous));
       while (gap >= remaining) { previous = add(previous, mul(unit(sub(target, previous)), remaining)); out.push(previous); gap = length(sub(target, previous)); remaining = 1; }
       remaining -= gap; previous = target;
-      if (knots.has(i)) { if (length(sub(out.at(-1), target)) > 1e-8) out.push(target); remaining = 1; }
+      if (knots.has(i)) { if (length(sub(out.at(-1), target)) > 1e-8) out.push(target); sampleKnots.push(out.length - 1); remaining = 1; }
     }
     if (length(sub(out.at(-1), ps.at(-1))) > 1e-8) out.push(ps.at(-1));
-    return out;
+    return { points: out, knots: sampleKnots };
   }
-  if (path.corner !== 'rounded' || ps.length < 3) return ps;
-  const out = [ps[0]];
+  if (path.corner !== 'rounded' || ps.length < 3) return { points: ps, knots: ps.map((_, i) => i) };
+  const out = [ps[0]], sampleKnots = [0];
   for (let i = 1; i < ps.length - 1; i++) {
     const p = ps[i], incoming = unit(sub(p, ps[i - 1])), outgoing = unit(sub(ps[i + 1], p));
     const turn = Math.atan2(cross(incoming, outgoing), incoming[0] * outgoing[0] + incoming[1] * outgoing[1]);
-    if (Math.abs(turn) < 1e-5 || Math.abs(turn) > Math.PI - .01) { out.push(p); continue; }
+    if (Math.abs(turn) < 1e-5 || Math.abs(turn) > Math.PI - .01) { out.push(p); sampleKnots.push(out.length - 1); continue; }
     const tangent = Math.tan(Math.abs(turn) / 2), radius = path.radius ?? path.width ?? 3;
     const cut = Math.min(radius * tangent, length(sub(p, ps[i - 1])) * .49, length(sub(ps[i + 1], p)) * .49);
     const r = cut / tangent, start = sub(p, mul(incoming, cut)), centre = add(start, mul(normal(incoming), Math.sign(turn) * r));
     const angle = Math.atan2(start[1] - centre[1], start[0] - centre[0]), n = Math.max(2, Math.ceil(Math.abs(turn) * r / .5));
+    sampleKnots.push(out.length + Math.floor(n / 2));
     for (let j = 0; j <= n; j++) out.push(add(centre, [Math.cos(angle + turn * j / n) * r, Math.sin(angle + turn * j / n) * r]));
   }
-  out.push(ps.at(-1)); return out;
+  out.push(ps.at(-1)); sampleKnots.push(out.length - 1); return { points: out, knots: sampleKnots };
 }
 
-export function pathBoundaries(path, half = (path.width ?? 3) / 2) {
-  const ps = pathCentreline(path);
+export function pathCentreline(path) { return centrelineData(path).points; }
+
+function stationedLine(path) {
+  const { points, knots } = centrelineData(path), distances = [0];
+  for (let i = 1; i < points.length; i++) distances.push(distances[i - 1] + length(sub(points[i], points[i - 1])));
+  let index = -1;
+  const stations = (path.points || []).map((p, i, all) => {
+    if (!i || length(sub(p, all[i - 1])) > 1e-8) index++;
+    return distances[knots[index]] ?? 0;
+  });
+  return { points, distances, stations };
+}
+
+export function pathHasWidths(path) {
+  return Array.isArray(path.widths) && path.widths.some(w => w != null && w !== (path.width ?? 3));
+}
+
+function widthFunction(path, stations) {
+  const base = path.width ?? 3;
+  return s => {
+    if (!stations.length || !Array.isArray(path.widths)) return base;
+    const width = i => path.widths[i] ?? base;
+    if (s <= stations[0]) return width(0);
+    if (s >= stations.at(-1)) return width(stations.length - 1);
+    let low = 0, high = stations.length - 2;
+    while (low < high) { const mid = (low + high) >> 1; if (stations[mid + 1] < s) low = mid + 1; else high = mid; }
+    const span = stations[low + 1] - stations[low];
+    let t = span > 0 ? (s - stations[low]) / span : 0;
+    if (path.width_blend !== 'straight') t = t * t * (3 - 2 * t);
+    return width(low) + (width(low + 1) - width(low)) * t;
+  };
+}
+
+export function pathWidthAt(path) {
+  const { stations } = stationedLine(path);
+  return { stations, widthAt: widthFunction(path, stations) };
+}
+
+export function pathSamples(path) {
+  const { points, distances, stations } = stationedLine(path), widthAt = widthFunction(path, stations);
+  return points.map((at, i) => ({ at, s: distances[i], half: widthAt(distances[i]) / 2 }));
+}
+
+export function pathWidthsAfterEdit(path, nextPoints, { index, insert, remove } = {}) {
+  if (!Array.isArray(path.widths)) return undefined;
+  const widths = [...path.widths];
+  if (remove) widths.splice(index, 1);
+  else if (insert) {
+    const samples = pathSamples(path), p = nextPoints[index];
+    let closest = Infinity, station = 0;
+    for (let i = 1; i < samples.length; i++) {
+      const a = samples[i - 1], b = samples[i], d = sub(b.at, a.at), size = length(d) ** 2;
+      const t = size ? Math.max(0, Math.min(1, sub(p, a.at).reduce((n, v, k) => n + v * d[k], 0) / size)) : 0;
+      const distance = length(sub(p, add(a.at, mul(d, t))));
+      if (distance < closest) { closest = distance; station = a.s + t * (b.s - a.s); }
+    }
+    widths.splice(index, 0, pathWidthAt(path).widthAt(station));
+  }
+  return widths;
+}
+
+export function pathBoundaries(path, extra = 0) {
+  const samples = pathSamples(path), ps = samples.map(p => p.at);
   if (ps.length < 2) return { left: [], right: [] };
   const side = sign => ps.flatMap((p, i) => {
+    const half = samples[i].half + extra;
     const a = unit(sub(p, ps[Math.max(0, i - 1)])), b = unit(sub(ps[Math.min(ps.length - 1, i + 1)], p));
     if (!i || i === ps.length - 1) return [add(p, mul(normal(!i ? b : a), half * sign))];
     const na = mul(normal(a), half * sign), nb = mul(normal(b), half * sign), den = cross(a, b);
@@ -94,12 +157,15 @@ export function simpleOutline(poly) {
 export function pathSurfacePolygons(path) {
   const outline = pathOutline(path);
   if (outline.length >= 4 && simpleOutline(outline)) return [outline];
-  const ps = pathCentreline(path), half = (path.width ?? 3) / 2, parts = [];
-  const normals = ps.slice(1).map((p, i) => mul(normal(unit(sub(p, ps[i]))), half));
+  const samples = pathSamples(path), ps = samples.map(p => p.at), parts = [];
+  const normals = ps.slice(1).map((p, i) => normal(unit(sub(p, ps[i]))));
+  const offsets = normals.map((n, i) => mul(n, samples[i].half));
   normals.forEach((n, i) => {
-    parts.push([add(ps[i], n), sub(ps[i], n), sub(ps[i + 1], n), add(ps[i + 1], n)]);
+    const start = offsets[i], end = samples[i].half === samples[i + 1].half ? start : mul(n, samples[i + 1].half);
+    parts.push([add(ps[i], start), sub(ps[i], start), sub(ps[i + 1], end), add(ps[i + 1], end)]);
     if (i) {
-      const a = normals[i - 1], b = n, p = ps[i];
+      const half = samples[i].half, p = ps[i];
+      const a = samples[i - 1].half === half ? offsets[i - 1] : mul(normals[i - 1], half), b = offsets[i];
       const turn = cross(sub(ps[i], ps[i - 1]), sub(ps[i + 1], ps[i]));
       const sign = turn >= 0 ? -1 : 1, na = mul(a, sign), nb = mul(b, sign);
       const dot = (a[0] * b[0] + a[1] * b[1]) / (half * half), factor = 1 / Math.max(1e-8, 1 + dot), m = mul(add(na, nb), factor);

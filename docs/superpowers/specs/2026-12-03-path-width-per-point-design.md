@@ -23,7 +23,7 @@ Sidewalks, paver paths and driveways can widen or narrow along their length.
 - **Python side:** the outline mirror in `twin_fixtures.py`, validation, the lot warning (each point's own radius) and the paver estimate (mean width) all follow.
 
 ## Cost
-- No new draws, materials, shaders or texture units. The vertex count matches today's for the same centre line.
+- No new draws, materials, shaders or texture units. A path without width changes keeps today's vertex count. Where a Smooth width change runs along a straight stretch, the edge gains samples at most 1 ft apart (capped at 64 per stretch) so the flare is visibly curved. Straight tapers need none.
 - Outline cost is one extra lookup per sample.
 
 ## Not in this build

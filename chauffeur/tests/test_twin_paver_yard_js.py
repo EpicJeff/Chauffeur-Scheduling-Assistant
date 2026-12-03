@@ -18,6 +18,16 @@ const plan=h=>({buildings:[],site:{hardscape:[h]}});
 const meshes=async(h,p=plan(h))=>(await buildYard(p,kit,'low')).group.children.filter(o=>o.userData.yardPart==='hardscape');
 const triangles=g=>(g.index?.count||g.attributes.position.count)/3;
 assert.deepEqual(pathPresets.paver.pavers,PAVER_DEFAULTS);
+{
+ const h={...path,points:[[0,0],[10,0],[20,0]],width:4,widths:[4,4,10],width_blend:'straight',edging:'curb'};
+ const curbs=(await meshes(h)).filter(o=>o.material.name==='patio_concrete');
+ assert.ok(curbs.length);
+ const vertices=curbs.flatMap(o=>{const a=o.geometry.attributes.position;return Array.from({length:a.count},(_,i)=>[a.getX(i),-a.getZ(i)]);});
+ for(const [x,half] of [[0,2],[10,2],[20,5]])for(const sign of [-1,1])for(const offset of [0,.5])
+  assert.ok(vertices.some(v=>Math.abs(v[0]-x)<1e-6&&Math.abs(v[1]-sign*(half+offset))<1e-6),'curb follows flare');
+ const changed={...h,widths:[4,4,8]};
+ assert.notEqual(yardPartKeys(plan(h),kit,'low').hardscape,yardPartKeys(plan(changed),kit,'low').hardscape);
+}
 const blocks=await meshes(path),layout=paverLayout(path);
 assert.equal(paverGeometry(plan(path),path,layout).userData.paverPath,true);
 assert.equal(blocks.length,1,'one surface and no continuous slab');

@@ -1,4 +1,4 @@
-import { pathCentreline } from './path_shapes.js';
+import { pathCentreline, pathWidthAt, pathSamples, pathHasWidths } from './path_shapes.js';
 import { PAVER_DEFAULTS } from './paver_defaults.js';
 export { PAVER_DEFAULTS } from './paver_defaults.js';
 
@@ -19,7 +19,13 @@ export function paverEstimate(path) {
   const p = paverSettings(path);
   if (!p) return 0;
   const ps = pathCentreline(path), length = ps.slice(1).reduce((sum, v, i) => sum + Math.hypot(...sub(v, ps[i])), 0);
-  return Math.ceil(length * (p.layout === 'stepping' ? p.width_in / 12 : path.width ?? 3)
+  let mean = path.width ?? 3;
+  if (pathHasWidths(path) && length) {
+    const { stations, widthAt } = pathWidthAt(path);
+    // Smoothstep and a straight blend both integrate to the endpoint mean.
+    mean = stations.slice(1).reduce((sum, s, i) => sum + (s - stations[i]) * (widthAt(s) + widthAt(stations[i])) / 2, 0) / length;
+  }
+  return Math.ceil(length * (p.layout === 'stepping' ? p.width_in / 12 : mean)
     / (((p.length_in + p.gap_in) / 12) * ((p.width_in + p.gap_in) / 12)));
 }
 
@@ -131,17 +137,29 @@ export function paverLayout(path) {
   const l = settings.length_in / 12, w = settings.width_in / 12, gap = settings.gap_in / 12, pavers = [];
   const herring = settings.layout === 'herringbone' && Math.abs(l - w) > EPS;
   const angle = settings.rotation * Math.PI / 180 + (settings.layout === 'diagonal' || herring ? Math.PI / 4 : 0);
-  const stepping = settings.layout === 'stepping', single = stepping || ['grid', 'running_bond'].includes(settings.layout) && (path.width ?? 3) < w;
+  const varying = pathHasWidths(path), widthAt = varying ? pathWidthAt(path).widthAt : () => path.width ?? 3;
+  const maxWidth = Math.max(...(path.widths || [path.width ?? 3]).map(w => w ?? path.width ?? 3));
+  const stepping = settings.layout === 'stepping', single = stepping || ['grid', 'running_bond'].includes(settings.layout) && maxWidth < w;
   // The explicit one-across exception keeps an oversized whole stone visible.
   const across = Math.abs(l * Math.sin(angle)) + Math.abs(w * Math.cos(angle));
-  const half = stepping ? across / 2 : single && settings.edge === 'whole' ? Math.max(path.width ?? 3, across) / 2 : (path.width ?? 3) / 2;
+  const half = stepping ? across / 2 : single && settings.edge === 'whole' ? Math.max(maxWidth, across) / 2 : maxWidth / 2;
   const boundary = [[0, -half], [line.length, -half], [line.length, half], [0, half]], grid = spatial(Math.hypot(l, w) + gap);
+  const halfAt = s => stepping || !varying ? half : widthAt(s) / 2;
+  // Convex strip pieces: use the piece containing the stone centre. This keeps
+  // clipping valid even when the full strip polygon has a concave waist.
+  const samples = varying && !stepping ? pathSamples(path) : [];
+  const stripPiece = s => {
+    let low = 0, high = samples.length - 2;
+    while (low < high) { const mid = (low + high) >> 1; if (samples[mid + 1].s < s) low = mid + 1; else high = mid; }
+    const a = samples[low], b = samples[low + 1];
+    return [[a.s, -a.half], [b.s, -b.half], [b.s, b.half], [a.s, a.half]];
+  };
   let index = 0;
   const place = (centre, a = angle, length = l, width = w) => {
     const id = index++;
     let local = rectangle(length, width).map(p => add(centre, turn(p, a)));
-    if (settings.edge === 'cut') { local = clip(local, boundary); if (area(local) < length * width / 10 - EPS) return; }
-    else if (local.some(([s, t]) => s < -EPS || s > line.length + EPS || Math.abs(t) > half + EPS)) return;
+    if (settings.edge === 'cut') { local = clip(local, samples.length > 1 ? stripPiece(centre[0]) : boundary); if (area(local) < length * width / 10 - EPS) return; }
+    else if (local.some(([s, t]) => s < -EPS || s > line.length + EPS || Math.abs(t) > halfAt(s) + EPS)) return;
     const frame = line.frame(centre[0]), polygon = local.map(p => add(frame.at, turn(sub(p, [centre[0], 0]), frame.angle)));
     const size = area(polygon);
     if (grid.near(polygon).some(p => area(clip(polygon, p.polygon)) > .1 * Math.min(size, area(p.polygon)) + EPS)) return;
@@ -160,7 +178,7 @@ export function paverLayout(path) {
     for (const [centre, a] of [[[A / 2, B / 2], angle], [[A + B / 2, A / 2], angle + Math.PI / 2]])
       lattice(turn(centre, angle), u, v, line.length, half, Math.hypot(l, w), p => place(p, a, long, short));
   } else {
-    const count = Math.max(1, Math.floor(((path.width ?? 3) + gap + EPS) / (w + gap)));
+    const count = Math.max(1, Math.floor((maxWidth + gap + EPS) / (w + gap)));
     const origin = [l / 2, -(count - 1) * (w + gap) / 2];
     const u = turn([l + gap, settings.layout === 'running_bond' ? (w + gap) / 2 : 0], angle), v = turn([0, w + gap], angle);
     lattice(origin, u, v, line.length, half, Math.hypot(l, w), p => place(p));

@@ -23,6 +23,23 @@ function intersection(a,b){
  }
  return area(out);
 }
+const {pathWidthAt}=await import(file('static/twin/path_shapes.js'));
+const taper={points:[[0,0],[10,0],[20,0]],width:4,widths:[8,2,8],width_blend:'straight',pavers:{layout:'grid',edge:'whole',length_in:12,width_in:12,gap_in:0}};
+for(const edge of ['whole','cut']){
+ const h={...taper,pavers:{...taper.pavers,edge}},ps=paverLayout(h).pavers,half=s=>pathWidthAt(h).widthAt(s)/2;
+ assert.ok(ps.length);
+ ps.forEach(p=>p.polygon.forEach(([s,t])=>assert.ok(s>=-1e-8&&s<=20+1e-8&&Math.abs(t)<=half(s)+1e-8,edge+' local edge')));
+ if(edge==='cut')for(const end of [0,20])assert.ok(ps.some(p=>p.polygon.some(([s,t])=>Math.abs(s-end)<1e-8&&Math.abs(Math.abs(t)-half(s))<1e-8)),'cut reaches each wide end');
+}
+near(paverEstimate(taper),100);
+const unequal={...taper,points:[[0,0],[5,0],[20,0]],widths:[8,2,4]};
+near(paverEstimate(unequal),70);
+const {yardPaverLayout}=await import(file('static/twin/paver_path.js'));
+const cachedPath=structuredClone(taper),beforeWidths=yardPaverLayout(cachedPath);
+cachedPath.widths=[4,2,4];
+assert.notDeepEqual(yardPaverLayout(cachedPath),beforeWidths,'point widths invalidate the shared paver cache');
+const beforeBlend=yardPaverLayout(cachedPath);cachedPath.width_blend='smooth';
+assert.notEqual(yardPaverLayout(cachedPath),beforeBlend,'blend changes invalidate the shared paver cache');
 const path={points:[[0,0],[20,0]],width:6,pavers:{layout:'grid',length_in:24,width_in:24,gap_in:3}};
 const layout=(pavers={},other={})=>paverLayout({...path,...other,pavers:{...path.pavers,...pavers}});
 const inStrip=(p,width=6,length=20)=>p.polygon.every(([x,y])=>x>=-1e-6&&x<=length+1e-6&&Math.abs(y)<=width/2+1e-6);

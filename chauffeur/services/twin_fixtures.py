@@ -221,6 +221,7 @@ def _path_outline(path):
     ps = [p for i, p in enumerate(raw) if not i or math.dist(p, raw[i-1]) > 1e-8]
     if len(ps) < 2:
         return []
+    sample_knots = list(range(len(ps)))
     if path.get('smooth'):
         dense, knots = [ps[0]], set()
         for i in range(len(ps)-1):
@@ -232,6 +233,7 @@ def _path_outline(path):
                                                    +(-a[k]+3*b[k]-3*c[k]+d[k])*t*t*t) for k in (0, 1)])
             knots.add(len(dense)-1)
         out, remaining, previous = [dense[0]], 1, dense[0]
+        sample_knots = [0]
         for i, target in enumerate(dense[1:], 1):
             gap = math.dist(target, previous)
             while gap >= remaining:
@@ -243,18 +245,21 @@ def _path_outline(path):
             if i in knots:
                 if math.dist(out[-1], target) > 1e-8:
                     out.append(target)
+                sample_knots.append(len(out)-1)
                 remaining = 1
         if math.dist(out[-1], ps[-1]) > 1e-8:
             out.append(ps[-1])
         ps = out
     elif path.get('corner') == 'rounded' and len(ps) >= 3:
         out = [ps[0]]
+        sample_knots = [0]
         for i in range(1, len(ps)-1):
             p = ps[i]
             incoming, outgoing = unit(sub(p, ps[i-1])), unit(sub(ps[i+1], p))
             turn = math.atan2(cross(incoming, outgoing), sum(a*b for a, b in zip(incoming, outgoing)))
             if abs(turn) < 1e-5 or abs(turn) > math.pi-.01:
                 out.append(p)
+                sample_knots.append(len(out)-1)
                 continue
             tangent = math.tan(abs(turn)/2)
             cut = min(path.get('radius', path.get('width', 3))*tangent, math.dist(p, ps[i-1])*.49, math.dist(ps[i+1], p)*.49)
@@ -263,13 +268,38 @@ def _path_outline(path):
             centre = add(start, mul(normal(incoming), math.copysign(radius, turn)))
             angle = math.atan2(start[1]-centre[1], start[0]-centre[0])
             n = max(2, math.ceil(abs(turn)*radius/.5))
+            sample_knots.append(len(out) + n//2)
             out.extend(add(centre, [math.cos(angle+turn*j/n)*radius, math.sin(angle+turn*j/n)*radius]) for j in range(n+1))
         ps = [*out, ps[-1]]
-    half = path.get('width', 3)/2
+        sample_knots.append(len(ps)-1)
+    distances = [0]
+    for a, b in zip(ps, ps[1:]):
+        distances.append(distances[-1] + math.dist(a, b))
+    index, stations = -1, []
+    for i, p in enumerate(raw):
+        if not i or math.dist(p, raw[i-1]) > 1e-8:
+            index += 1
+        stations.append(distances[sample_knots[index]])
+    from bisect import bisect_left
+    base = path.get('width', 3)
+    widths = [base if w is None else w for w in path.get('widths', [base] * len(raw))]
+
+    def half_at(s):
+        if s <= stations[0]:
+            return widths[0]/2
+        if s >= stations[-1]:
+            return widths[-1]/2
+        i = min(len(stations)-2, max(0, bisect_left(stations, s)-1))
+        span = stations[i+1]-stations[i]
+        t = (s-stations[i])/span if span > 0 else 0
+        if path.get('width_blend') != 'straight':
+            t = t*t*(3-2*t)
+        return (widths[i]+(widths[i+1]-widths[i])*t)/2
 
     def side(sign):
         out = []
         for i, p in enumerate(ps):
+            half = half_at(distances[i])
             a, b = unit(sub(p, ps[max(0, i-1)])), unit(sub(ps[min(len(ps)-1, i+1)], p))
             if i == 0 or i == len(ps)-1:
                 out.append(add(p, mul(normal(b if i == 0 else a), half*sign)))

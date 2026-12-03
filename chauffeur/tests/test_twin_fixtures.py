@@ -634,6 +634,23 @@ def test_path_boundary_math_matches_existing_render_geometry():
         assert all(abs(x-y) < 1e-8 for a, b in zip(actual, expected) for x, y in zip(a, b))
 
 
+def test_point_width_boundaries_match_javascript():
+    from services import twin_fixtures as tf
+    paths = [
+        {'points': [[0, 0], [10, 0], [10, 10]], 'width': 4, 'widths': [None, 6, 10], 'smooth': True},
+        {'points': [[0, 0], [10, 0], [10, 10]], 'width': 4, 'widths': [4, 6, 10], 'corner': 'rounded', 'radius': 2},
+        {'points': [[0, 0], [10, 0], [20, 0]], 'width': 4, 'widths': [10, 6, 2], 'width_blend': 'straight'},
+    ]
+    module = (Path(__file__).resolve().parents[1] / 'static/twin/path_shapes.js').as_uri()
+    script = f'import {{pathOutline}} from {json.dumps(module)}; console.log(JSON.stringify({json.dumps(paths)}.map(pathOutline)));'
+    result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    for path, expected in zip(paths, json.loads(result.stdout)):
+        actual = tf._path_outline(path)
+        assert len(actual) == len(expected)
+        assert all(abs(x-y) < 1e-8 for a, b in zip(actual, expected) for x, y in zip(a, b))
+
+
 def test_update_can_change_shape_while_keeping_stable_id():
     seed()
     with Ctx() as c:
