@@ -31,7 +31,14 @@ def _prepare_demo(_):
 
 @contextmanager
 def _page():
-    with patch.object(M, '_prepare', _prepare_demo) if HOUSE == 'demo' else nullcontext():
+    open_editor = H.open_editor
+
+    def tracked_open(page, *args, **kwargs):
+        page.add_init_script('(' + WARM_INSTRUMENT + ')()')
+        return open_editor(page, *args, **kwargs)
+
+    with (patch.object(M, '_prepare', _prepare_demo) if HOUSE == 'demo' else nullcontext(),
+          patch.object(H, 'open_editor', tracked_open)):
         with _fixture_page() as page:
             yield page
 
@@ -40,17 +47,60 @@ def _building(page):
     return page.evaluate('(id) => window.__twin.plan.buildings.find(b => b.id === id)', POOL)
 
 
+WARM_INSTRUMENT = """() => {
+      // Install before navigation/boot so an in-flight load-time compile is
+      // still visible if it overlaps a later measurement window.
+      const warm=window.__parityWarm={pending:0,log:[]};
+      let twin;
+      Object.defineProperty(window,'__twin',{configurable:true,get:()=>twin,set:v=>{
+        twin=v;if(!v)return;
+        for(const [owner,name] of [[v.renderer3,'compileAsync'],[v,'compileBehind'],[v,'compileModelMaterials']]){
+          if(typeof owner?.[name]!=='function')continue;
+          const original=owner[name].bind(owner);
+          owner[name]=async(...args)=>{
+            const row={source:name,start:performance.now(),end:null};
+            warm.log.push(row);++warm.pending;
+            try{return await original(...args);}finally{row.end=performance.now();--warm.pending;}
+          };
+        }
+      }});
+    }"""
+
+
 INSTRUMENT = """async () => {
       const v=window.__twin, refresh=v.refreshBuildings.bind(v);
       const {beginEdit}=await import('/static/twin/edit_timing.js');
       const rebuild=v.rebuild.bind(v);
       window.__parityRefresh=[];
       window.__parityRebuild=[];window.__parityRefreshing=0;
+      window.__paritySettles=[];
+      const settle=v.settle.bind(v);
+      v.settle=async(plan,options={})=>{
+        const row={phase:options.op==null?'correction':'release',start:performance.now(),end:null,path:null};
+        window.__paritySettles.push(row);
+        const index=window.__parityRebuild.length;
+        try{
+          const result=await settle(plan,options);row.path=result.path;return result;
+        }finally{
+          row.end=performance.now();
+          for(const rebuild of window.__parityRebuild.slice(index))rebuild.path=row.path;
+        }
+      };
+      const fetchAnswer=window.fetch.bind(window);
+      window.fetch=async(...args)=>{
+        const m=window.__parityMeasure,response=await fetchAnswer(...args);
+        if(m && !m.done && String(args[0]?.url ?? args[0]).split('?')[0].endsWith('/api/house/editor/op')){
+          // The editor consumes text(), then parses the authoritative answer.
+          const read=response.text.bind(response);
+          response.text=async()=>{const body=await read();if(response.ok)m.answer_at=performance.now();return body;};
+        }
+        return response;
+      };
       v.rebuild=async (plan,options={})=>{
         const timing=options.timing || beginEdit({op:'parity_refresh'}),start=performance.now();
         await rebuild(plan,{...options,timing});
         window.__parityRebuild.push({start,end:performance.now(),rebuilt:timing.buildings_rebuilt,
-          reused:timing.buildings_reused,yard_reused:timing.yard_reused,
+          reused:timing.buildings_reused,path:window.__parityRefreshing?'refresh':null,yard_reused:timing.yard_reused,
           // Deferred yard work updates timing after the building promise ends.
           get yard_rebuilt_parts(){return timing.yard_rebuilt_parts;}});
       };
@@ -68,6 +118,7 @@ INSTRUMENT = """async () => {
         m.long_tasks_ms=tasks.reduce((sum,t)=>sum+Math.max(0,
           Math.min(t.startTime+t.duration,m.end)-Math.max(t.startTime,m.release)),0);
         m.max_long_task_ms=Math.max(0,...tasks.map(t=>t.duration));
+        m.long_tasks=tasks.map(t=>[t.startTime-m.release,t.duration]);
         m.buildings=v.plan.buildings.length;m.triangles=v.stats().triangles;
       };
       v.refreshBuildings=async (...args)=>{
@@ -85,7 +136,14 @@ INSTRUMENT = """async () => {
 
 
 START_MEASURE = """() => {
-      const m=window.__parityMeasure={release:null,last:null,worst_frame_ms:0,tasks:[],done:false};
+      const v=window.__twin,warm=window.__parityWarm,bake=v.bake?.state?.();
+      const m=window.__parityMeasure={release:null,last:null,worst_frame_ms:0,tasks:[],done:false,
+        measure_start:performance.now(),answer_at:null,
+        shader_warmup_finished:window.__editor?.ready===true && warm.pending===0,
+        bake_finished:bake?!!bake.key && !bake.baking && !bake.paused && !bake.error
+          && bake.done>=bake.total && !bake.stale?.length:null,
+        bake_state:bake?{baking:bake.baking,done:bake.done,total:bake.total,
+          stale:bake.stale?.length ?? 0,paused:!!bake.paused,error:!!bake.error}:null};
       // Install before release; start counting at the real pointerup boundary.
       m.frame=t=>{if(m.release!==null){
         if(m.last!==null)m.worst_frame_ms=Math.max(m.worst_frame_ms,t-m.last);
@@ -94,13 +152,33 @@ START_MEASURE = """() => {
       const frame=t=>{m.frame(t);if(!m.done)m.raf=requestAnimationFrame(frame);};
       m.raf=requestAnimationFrame(frame);
       try{m.observer=new PerformanceObserver(list=>m.tasks.push(...list.getEntries()));
-        m.observer.observe({type:'longtask',buffered:false});}catch{m.observer=null;}
+        m.observer.observe({type:'longtask',buffered:true});}catch{m.observer=null;}
       const released=event=>{
         if(event.target!==window.__twin.renderer3.domElement)return;
         m.release=performance.now();m.last=m.release;
         document.removeEventListener('pointerup',released,true);
       };
       document.addEventListener('pointerup',released,{capture:true});
+    }"""
+
+
+SAMPLE = """() => {
+      const m=window.__parityMeasure,relative=t=>t==null?null:t-m.release;
+      const inWindow=row=>row.start<m.end && (row.end??m.end)>=m.release;
+      const settles=window.__paritySettles.filter(inWindow).map(row=>({...row,start:relative(row.start),end:relative(row.end)}));
+      const correction=settles.filter(row=>row.phase==='correction').at(-1);
+      return {released:m.release,worst_frame_ms:m.worst_frame_ms,long_tasks_ms:m.long_tasks_ms,
+        max_long_task_ms:m.max_long_task_ms,long_tasks:m.long_tasks,
+        measure_start:m.measure_start,shader_warmup_finished:m.shader_warmup_finished,
+        bake_finished:m.bake_finished,bake_state:m.bake_state,
+        shader_log:window.__parityWarm.log.filter(inWindow).map(row=>({...row,start:relative(row.start),end:relative(row.end)})),
+        answer_at:relative(m.answer_at),correction_path:correction?.path??null,settles,
+        settle_start:Object.fromEntries(['release','correction'].map(phase=>[phase,settles.find(row=>row.phase===phase)?.start??null])),
+        settle_end:Object.fromEntries(['release','correction'].map(phase=>[phase,settles.filter(row=>row.phase===phase).at(-1)?.end??null])),
+        rebuild_log:window.__parityRebuild.filter(inWindow).map(row=>({...row,start:relative(row.start),end:relative(row.end)})),
+        refresh_start:window.__parityRefresh.filter(inWindow).map(row=>relative(row.start)),
+        refresh_end:window.__parityRefresh.filter(inWindow).map(row=>relative(row.end)),
+        buildings:m.buildings,triangles:m.triangles};
     }"""
 
 
@@ -118,21 +196,18 @@ def _assert_after_release(page, release, expected):
     # Never start the cold parity check while that work is pending/in flight.
     page.wait_for_function("""() => window.__editor.editRefreshIdle()
         && !window.__parityRefreshing && !window.__twin.yardSettling""", timeout=60000)
-    if not proven:
-        assert page.evaluate('(before)=>window.__parityRefresh.length>before', before), 'Unproven edit did not refresh'
     M._wait_settled(page)
     page.evaluate('async()=>window.__parityStop()')
-    sample = page.evaluate("""() => {
-      const m=window.__parityMeasure;
-      return {released:m.release,worst_frame_ms:m.worst_frame_ms,long_tasks_ms:m.long_tasks_ms,
-        max_long_task_ms:m.max_long_task_ms,
-        buildings:m.buildings,triangles:m.triangles};
-    }""")
+    sample = page.evaluate(SAMPLE)
+    if not proven:
+        assert (page.evaluate('(before)=>window.__parityRefresh.length>before', before)
+                or any(row['path'] == 'rebuild' for row in sample['settles'])), 'Unproven edit had no cold repair'
     result = page.evaluate('async()=>window.__twin.verifyParity()')
     assert result['ok'] is True, result
     timing = page.evaluate('(before)=>window.__parityRefresh.length>before?window.__parityRefresh.at(-1):null', before)
     refreshes = page.evaluate('(before)=>window.__parityRefresh.slice(before)', before)
-    print('LIVE_PARITY ' + json.dumps({'op': expected, 'house': HOUSE,
+    print('LIVE_PARITY ' + json.dumps({**{key: value for key, value in sample.items() if key != 'released'},
+                                     'op': expected, 'house': HOUSE,
                                      'refresh_ms': timing['end']-timing['start'] if timing else None,
                                      'release_to_refresh_ms': timing['painted']-sample['released'] if timing else None,
                                      'worst_frame_ms': sample['worst_frame_ms'],
@@ -140,7 +215,8 @@ def _assert_after_release(page, release, expected):
                                      'max_long_task_ms': sample['max_long_task_ms'],
                                      'refresh_count': len(refreshes), 'refreshes': refreshes,
                                      'buildings': sample['buildings'], 'triangles': sample['triangles'],
-                                     'proven': proven, 'settle_ms': record['settle']}))
+                                     'proven': proven, 'settle_ms': record['settle'],
+                                     'refresh_in_settle': record.get('refresh_in_settle')}))
 
 
 def _sliding_window(building, level='L1', distance=.5):

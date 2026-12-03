@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import tempfile
+import shutil
 from twin_live_node_rig import run
 from test_twin_edit_queue_editor_js import DRIVER as QUEUE_DRIVER, STUBS
 
@@ -137,9 +138,12 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
   await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[14,16,3]}});
   await wait(750);assert.equal(refreshes.length,1,'cold settle skips duplicate refresh');
   // A top-level deformation repairs generated effects without invalidating buildings.
+  window.__editor.clickPiece('w','b');
   editorView.settle=async(p,info)=>{editorView.plan=p;return {path:'deform',selection:info.selection,buildings:[]};};
   await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[16,16,3]}});
   await until(()=>refreshes.length===2);assert.deepEqual(refreshes[1],[]);
+  await hooks.op({op:'update_light_fixture',entity_id:'light.test',id:'light-test',change:{at:[24,26,4]}});
+  await until(()=>refreshes.length===3);assert.deepEqual(refreshes[2],[],'selected wall does not scope a top-level light edit');
   assert.deepEqual(alerts,[]);window.dispatchEvent(new Event('pagehide'));console.log('Preview short circuit, missing-local net, cold settle and top-level repair passed');process.exit(0);
  }
  if(config.localFailure){
@@ -232,9 +236,13 @@ def post_answer(correction=False):
 
 if __name__ == '__main__':
     sys.path.insert(0, str(ROOT))
-    os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='chauffeur_post_answer_')
-    ids = sorted(set(re.findall(r'id="([\w-]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))) | {'piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect', 'editor-save-state', 'rail-select', 'rail-move', 'rail-rotate', 'rail-scale', 'rail-library'})
-    failed = 0
-    for options in ({}, {'persisted': True}, {'retries': True}, {'safety': True}, {'refreshFailures': True}, {'refreshCap': True}, {'correction': True}, {'preview': True}, {'localFailure': True}, {'serverPost': post_answer()}, {'serverPost': post_answer(True), 'correctPost': True}):
-        failed += bool(run(DRIVER, {'stubs': STUBS, 'ids': ids, 'case': 'check_edits', **options}, timeout=45))
+    data_dir = tempfile.mkdtemp(prefix='chauffeur_post_answer_')
+    os.environ['CHAUFFEUR_DATA_DIR'] = data_dir
+    try:
+        ids = sorted(set(re.findall(r'id="([\w-]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))) | {'piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect', 'editor-save-state', 'rail-select', 'rail-move', 'rail-rotate', 'rail-scale', 'rail-library'})
+        failed = 0
+        for options in ({}, {'persisted': True}, {'retries': True}, {'safety': True}, {'refreshFailures': True}, {'refreshCap': True}, {'correction': True}, {'preview': True}, {'localFailure': True}, {'serverPost': post_answer()}, {'serverPost': post_answer(True), 'correctPost': True}):
+            failed += bool(run(DRIVER, {'stubs': STUBS, 'ids': ids, 'case': 'check_edits', **options}, timeout=45))
+    finally:
+        shutil.rmtree(data_dir)
     sys.exit(bool(failed))

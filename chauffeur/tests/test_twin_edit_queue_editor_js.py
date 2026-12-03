@@ -8,7 +8,7 @@ from twin_live_node_rig import run
 from test_twin_editor_history_js import DRIVER as HISTORY_DRIVER, STUBS
 
 ROOT = Path(__file__).resolve().parents[1]
-STUBS = STUBS.replace('return {select,selected:', 'return {clearDragFrame(){},select,selected:').replace('const cards=createCards', 'globalThis.sceneOptions=options;const cards=createCards').replace(
+STUBS = STUBS.replace('refreshCard(){cards.draw(selection);}', 'refreshCard(){globalThis.onRefreshCard?.();cards.draw(selection);}').replace('return {select,selected:', 'return {clearDragFrame(){},select,selected:').replace('const cards=createCards', 'globalThis.sceneOptions=options;const cards=createCards').replace(
     'export const createDraw=()=>({cancel(){}});', 'export const createDraw=options=>(globalThis.drawOptions=options,{cancel(){}});').replace(
     'export const createTimeline=()=>({sync(){},preview:()=>null});', 'export const createTimeline=()=>({sync(){},preview:()=>null,now:async()=>{}});').replace(
     'export const createSteps=()=>({render(){}});', 'export const createSteps=()=>({render(){},close(){}});').replace(
@@ -33,6 +33,8 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
     "record();return response(200,{...state(),words:'Saved the change.',summary:'Saved the change.'});",
     "record();const answer={...state(),round:rounds.at(-1).id,words:'Saved the change.',summary:'Saved the change.'};if(holdAnswer){answerReady=true;await holdAnswer.promise;}return response(200,answer);") + r"""
  // Real applyOpNow queue scenarios (also the common boot boundary for check-mode tests).
+ // Count this release's settles independently of the initial boot/state draw.
+ settles=0;
  const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
  for(const id of ['houses-panel','cc-confirm-modal','cc-input-modal','cc-choice-modal']){
   const node=document.getElementById(id);if(node){node.hidden=true;node.classList.add('hidden');}
@@ -48,8 +50,19 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  // Real kept gestures have already installed this preview on the view.
  if(config.case!=='outline_object_settles')editorView.plan=structuredClone(local);
  const gate=deferred();holdResponse=gate;
+ const refreshGate=deferred();let refreshStarted=false,idleRefresh,idleTimer;
+ if(config.case.startsWith('timing_')){
+  editorView.refreshBuildings=async()=>{refreshStarted=true;await refreshGate.promise;};
+  const realSetTimeout=globalThis.setTimeout;
+  globalThis.setTimeout=(fn,ms,...args)=>{
+   const timer=realSetTimeout(fn,ms,...args);
+   if(ms===600){idleRefresh=fn;idleTimer=timer;}
+   return timer;
+  };
+ }
  let correctionSettles=[];
  if(config.case==='server_correction_remaps_selection'){
+  assert.equal(settles,0,'kept release has only scheduled its refresh');
   window.__editor.clickPiece('w','b');editorView.plan=structuredClone(local);
   editorView.settle=async(p,info)=>{
    if(JSON.stringify(p)===JSON.stringify(editorView.plan))return {path:'deform',selection:info.selection,buildings:[]};
@@ -62,7 +75,32 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  const save=hooks.op(operation,{drag:true,...(config.case==='outline_object_settles'?{}:{local}),label:'Moving the wall',selection});
  save.then(()=>completed=true,()=>{});save.catch(()=>{});
  await until(()=>writes.length===1);
+ if(config.case==='installed_answer_updates_signature'){
+  plan.buildings[0].name='Installed answer';editorView.plan=applyLocal(plan,operation).plan;
+  gate.resolve();await save;await until(()=>window.__twinEditTiming?.length===1);
+  window.dispatchEvent(new Event('focus'));await wait(40);
+  assert.equal(settles,0,'content-equal onChange advances lastScene for subsequent state reads');
+  assert.equal(rebuilds.length,0);
+ }
+ if(config.case==='timing_refresh_in_lane'){
+  await until(()=>refreshStarted);
+  gate.resolve();await save;await wait(30);
+  assert.equal(window.__twinEditTiming?.length||0,0,'answer waits the refresh already in its lane');
+  refreshGate.resolve();await until(()=>window.__twinEditTiming?.length===1);
+  assert.equal(window.__twinEditTiming[0].refresh_in_settle,true);
+ }
+ if(config.case==='timing_later_refresh_excluded'){
+  // Run the captured idle callback during answer UI drawing, after the lane
+  // snapshot and before the settle measurement starts awaiting that snapshot.
+  globalThis.onRefreshCard=()=>{globalThis.onRefreshCard=null;clearTimeout(idleTimer);void idleRefresh();};
+  gate.resolve();await save;await until(()=>refreshStarted);
+  await until(()=>window.__twinEditTiming?.length===1);
+  assert.equal(window.__twinEditTiming[0].refresh_in_settle,false,'later refresh is outside the frozen answer lane');
+  assert.ok(Number.isFinite(window.__twinEditTiming[0].settle));
+  refreshGate.resolve();await wait(20);
+ }
  if(config.case==='server_correction_remaps_selection'){
+  assert.equal(settles,0,'kept release skipped its local settle');
   // Force the accepted answer to differ from the held preview. The queue's
   // real onChange enters settleView(plan, {}) after replay.
   plan.buildings[0].rooms.push({id:'correction',level:'L1',polygon:[[0,0],[2,0],[0,2]]});
@@ -71,6 +109,8 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
   assert.deepEqual(correctionSettles[0].selection,{pieceId:'w',buildingId:'b'});
   assert.deepEqual(window.__editor.selected(),{pieceId:'w-new',buildingId:'b',kind:'wall'});
   assert.equal(rebuilds.length,0);
+  await wait(800);assert.deepEqual(globalThis.safetyRefreshes||[],[],'correction rebuild cancels the kept release refresh');
+  assert.equal(window.__editor.editRefreshIdle(),true,'cancelled refresh leaves the idle lane clear');
  }
  if(config.case==='outline_object_settles'){
   assert.equal(rebuilds.length,1,'outline-only object preview must settle before its answer');assert.equal(editorView.plan.site.furniture[0].scale,2);
@@ -83,7 +123,7 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
   gate.resolve();await save;await wait(25);
   assert.equal(rebuilds.length,0);assert.equal(document.getElementById('editor-save-state').textContent,'Saved');
   await until(()=>globalThis.safetyRefreshes?.length===1);
-  assert.ok(settles<=1,'release settles at most once, or skips an installed preview');
+  assert.equal(settles,0,'installed preview skips release settle');
   assert.deepEqual(safetyRefreshes,[['b']],'one scheduled building safety refresh');
   window.dispatchEvent(new Event('focus'));await wait(30);assert.equal(rebuilds.length,0);
   assert.ok(Number.isFinite(window.__twinEditTiming.at(-1).settle));
@@ -201,7 +241,7 @@ def template_ids():
 if __name__ == '__main__':
     started = time.perf_counter()
     failed = 0
-    cases = ('outline_object_settles', 'server_correction_remaps_selection', 'kept_release_draws_once', 'stale_poll_ignored', 'refusal_notice_and_selection', 'dropped_dependencies_share_one_notice',
+    cases = ('installed_answer_updates_signature', 'timing_refresh_in_lane', 'timing_later_refresh_excluded', 'outline_object_settles', 'server_correction_remaps_selection', 'kept_release_draws_once', 'stale_poll_ignored', 'refusal_notice_and_selection', 'dropped_dependencies_share_one_notice',
                  'undo_waits_for_in_flight_step', 'undo_refuses_over_foreign_round_after_replay',
                  'second_release_is_local_while_first_saves', 'multi_round_gesture_keeps_its_history_turn',
                  'signed_out_401', 'signed_out_403', 'raw_sender_does_not_alert', 'start_over_clears_the_queue_base', 'leaving_with_unsaved_warns')

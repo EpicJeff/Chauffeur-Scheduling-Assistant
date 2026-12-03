@@ -1,6 +1,7 @@
 """Every local operation, including the kept gesture path, against a cold build."""
 from pathlib import Path
 import json
+import re
 import sys
 import time
 from twin_test_pool import PRIORITY, run_cases
@@ -10,7 +11,8 @@ from test_twin_scene_parity_js import PREFIX
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRIORITY + PREFIX + r"""
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
-const {fingerprintScene,PARITY_PROVEN}=await import(file('static/twin/scene_parity.js'));
+const {fingerprintScene,PARITY_PROVEN,planContentKey}=await import(file('static/twin/scene_parity.js'));
+const {yardKey}=await import(file('static/twin/twin_yard.js'));
 // Furnishings must have real, asymmetric geometry: missing assets cannot prove a transform.
 const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
 kit.manifest['test-chair']={model:'model.gltf',files:{'model.gltf':true}};
@@ -34,6 +36,12 @@ function corpusFixture(){
  b.anchors=[{id:'anchor',kind:'outlet',host:{wall:'w3',at:5,height:2},position:[0,7,2]}];
  b.porches=[{id:'porch',level:'L1',polygon:[[0,-5],[12,-5],[12,0],[0,0]],floor:0,screened:false,
   columns:[{id:'post:porch:0',at:[1,-4],size:.5},{id:'post:porch:1',at:[11,-4],size:.5}]}];
+ // Main added porch-stair ops after the original corpus. Give those cases a
+ // raised porch so both their settled and handle-preview paths draw real steps.
+ if(input.case?.includes('_porch_stair')){
+  b.porches[0].floor=2;
+  b.porches[0].stairs=[{id:'pstair:porch:0',at:[3,-5],width_ft:3,riser_in:7,tread_in:11,treads:true}];
+ }
  p.light_fixtures={'light.test':[{id:'lamp',shape:'point',ref:'ceiling',building:'a',level:'L1',at:[6,6,0]}]};
  p.effect_fixtures=[{id:'effect',type:'fountain',shape:'point',ref:'ground',at:[25,25,0]}];
  p.site={lot:square(-10,-10,80),terraces:[{id:'pad',polygon:square(18,0,6),height:.5,blend:0}],
@@ -44,6 +52,9 @@ function corpusFixture(){
  return p;
 }
 const cases={
+ add_porch_stair:{op:'add_porch_stair',building:'a',porch:'porch',id:'pstair:porch:1',at:[9,-5],width_ft:3,riser_in:7,tread_in:11,treads:true},
+ update_porch_stair:{op:'update_porch_stair',building:'a',porch:'porch',stair:'pstair:porch:0',at:[4,-5]},
+ delete_porch_stair:{op:'delete_porch_stair',building:'a',porch:'porch',stair:'pstair:porch:0'},
  add_porch_post:{op:'add_porch_post',building:'a',porch:'porch',at:[6,-4],size:.5},
  delete_porch_post:{op:'delete_porch_post',building:'a',porch:'porch',post:'post:porch:0'},
  move_hosted_opening:{op:'move_hosted',building:'a',id:'door',at:5},
@@ -75,6 +86,10 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "add_porch_stair": true,
+  "update_porch_stair": true,
+  "update_porch_stair_kept": true,
+  "delete_porch_stair": true,
   "add_porch_post": true,
   "delete_porch_post": true,
   "move_hosted_opening": false,
@@ -114,7 +129,7 @@ const expected={
   "move_site_item": true,
   "batch": false
 };
-const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post','set_object']);
+const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post','update_porch_stair','set_object']);
 const variants=Object.entries(cases).flatMap(([name,operation])=>(keptOps.has(operation.op)?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
 assert.deepEqual(variants.map(v=>v.id).sort(),Object.keys(expected).sort(),'explicit table covers every variant exactly');
 if(input.list){console.log('CASES '+JSON.stringify(variants.map(v=>v.id)));process.exit(0);}
@@ -130,21 +145,31 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   for(const owner of ['a:item','a:roof-item']) {
    assert.ok([...fingerprintScene(v.scene).values()].some(r=>r.owner===owner),'fixture draws '+owner);
   }
+  if(id.includes('_porch_stair'))assert.ok([...fingerprintScene(v.scene).values()].some(r=>r.owner==='a:pstair:porch:0'),'fixture draws stairs');
   const local=applyLocal(plan,operation);assert.ok(local,'local case '+id);assert.notDeepEqual(local.plan,plan,'case must edit '+id);
   if(kept && local.building)v.rebuildLevel(local.building,local.level||'L1',local.plan,
-   operation.op==='update_porch_post'?{columns:[operation.post]}:local.touched,
+   operation.op==='update_porch_post'?{columns:[operation.post]}:
+    operation.op==='update_porch_stair'?{porch_stairs:[operation.stair]}:local.touched,
    operation.op==='update_porch_post'?{postPreview:true}:{});
-  const settled=await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
+  const settled=planContentKey(v.plan)===planContentKey(local.plan)?{path:'installed'}:
+   await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
   await yardIdle(v);const result=await v.verifyParity();
   assert.notEqual(result.ok,null,id+' must settle');
   let refresh_ms=null;
   if(!result.ok){
    console.log('DIFF '+id+' '+JSON.stringify(result.diffs));const t=performance.now();
    const other=v.groups.levels['b:L1'],yard=v.scene.getObjectByName('yard');
+   const expectedYard=yardKey(local.plan,kit,'low',{viewing:false,stage:v.stage});
+   const yardCurrent=yard.userData.yardKey===expectedYard;
    await v.refreshBuildings(local.building?[local.building]:[]);await yardIdle(v);
    refresh_ms=performance.now()-t;const repaired=await v.verifyParity();assert.equal(repaired.ok,true,'refresh '+id+' '+JSON.stringify(repaired.diffs));
-   assert.equal(v.groups.levels['b:L1'],other,'refresh retains the untouched building');
-   assert.equal(v.scene.getObjectByName('yard'),yard,'refresh retains the settled yard');
+   // Compare identities as booleans: dumping a differing Three.js graph in
+   // assert.equal's error formatter can exhaust Node's buffer allocation.
+   assert.ok(v.groups.levels['b:L1']===other,'refresh retains the untouched building');
+   const refreshedYard=v.scene.getObjectByName('yard');
+   assert.ok(yardCurrent?refreshedYard===yard:refreshedYard!==yard,
+    yardCurrent?'refresh retains the settled yard':'refresh replaces the stale kept-preview yard');
+   assert.equal(refreshedYard.userData.yardKey,expectedYard,'refresh installs the final yard');
   }
   rows.push({case:id,op:operation.op,ok:result.ok,path:settled.path,owners:[...new Set(result.diffs.map(d=>d.owner))],ms:performance.now()-start,refresh_ms});
  }finally{v?.dispose();}
@@ -184,7 +209,6 @@ if __name__ == '__main__':
     proven = sorted(op for op in {r['op'] for r in rows} if all(r['ok'] for r in rows if r['op'] == op))
     # Exact membership is derived across every variant, never a single happy path.
     source = (ROOT / 'static/twin/scene_parity.js').read_text(encoding='utf-8')
-    import re
     declared = json.loads(re.search(r'PARITY_PROVEN = new Set\((\[.*?\])\)', source).group(1))
     if sorted(declared) != proven:
         failed = True

@@ -53,7 +53,7 @@ export async function boot() {
   let checkAttempts = 0;
   const checkPointers = new Set();
   const refreshPending = new Set();
-  let refreshTopLevel = false, refreshAttempts = 0;
+  let refreshTopLevel = false, refreshAttempts = 0, refreshInLane = 0;
   const provenOp = op => {
     const names = Array.isArray(op) ? op : [op];
     return names.length > 0 && names.every(name => PARITY_PROVEN.has(name));
@@ -85,8 +85,10 @@ export async function boot() {
       const label = lastEditLabel || 'The last change';
       try {
         if (refreshPending.size || refreshTopLevel) {
+          ++refreshInLane;
           sceneWork = sceneWork.catch(report).then(async () => {
             if (version !== checkRevision || lifecycle.signal.aborted || checkPointers.size || tools?.dragging() || lot?.dragging()) return;
+            if (!refreshPending.size && !refreshTopLevel) return;
             const ids = [...refreshPending], topLevel = refreshTopLevel;
             refreshPending.clear(); refreshTopLevel = false;
             try {
@@ -100,7 +102,7 @@ export async function boot() {
               refreshTopLevel ||= topLevel;
               ++refreshAttempts;
             }
-          });
+          }).finally(() => { --refreshInLane; });
           await sceneWork;
         } else await sceneWork;
         if (version !== checkRevision || lifecycle.signal.aborted) return;
@@ -314,7 +316,7 @@ export async function boot() {
       if (!pushing && optimistic && change.plan && planContentKey(change.plan) !== lastScene) {
         sceneWork = sceneWork.catch(report).then(async () => {
           const plan = queue.shown(), signature = planContentKey(plan);
-          if (signature === planContentKey(view.plan)) return;
+          if (signature === planContentKey(view.plan)) { lastScene = signature; return; }
           await settleView(plan, { op: null, correction: true });
           lastScene = signature;
           tools?.refresh(); library?.refresh(); devices?.refresh();
@@ -354,6 +356,10 @@ export async function boot() {
     const result = await view.settle(plan, { buildingId, levelId: info.levelId ?? piece?.level ?? null,
       touched: info.touched ?? null, selection, timing: info.timing ?? null, op: info.op ?? null });
     lastScene = planContentKey(plan);
+    if (result.path === 'rebuild') {
+      refreshPending.clear(); refreshTopLevel = false;
+      cancelEditCheck();
+    }
     if (result.path === 'deform' && !provenOp(info.op ?? null)) {
       // Top-level effects/yard edits can also leave generated geometry stale.
       // With no level owner, rebuild against the current plan to refresh those domains.
@@ -455,7 +461,7 @@ export async function boot() {
       sceneWork = localWork.catch(() => {});
       const settled = await localWork;
       if (settled?.path !== 'rebuild' && !provenOp(info.op)) {
-        const building = selection?.buildingId ?? selection?.building;
+        const building = operation.building != null ? selection?.buildingId ?? selection?.building ?? operation.building : null;
         scheduleBuildingRefresh(building != null ? [building] : (localPlan.buildings || [])
           .filter(b => planContentKey(beforeEdit?.buildings?.find(old => old.id === b.id)) !== planContentKey(b)).map(b => b.id));
       }
@@ -476,6 +482,9 @@ export async function boot() {
       if (local) --optimistic;
       throw error;
     }
+    // Freeze the answer's lane before idle work can append a later refresh.
+    const answerSceneWork = sceneWork;
+    timing.refresh_in_settle = refreshInLane > 0;
     Object.assign(step, { before: info.before, after: info.after });
     saved?.(result);
     // The card shows the saved change at once (a device reads Placed); the
@@ -499,7 +508,7 @@ export async function boot() {
       // settle differing pieces without a whole-house rebuild.
       (async () => {
         try {
-          await sceneWork;
+          await answerSceneWork;
           const settled = view.afterNextRender ? view.afterNextRender() : new Promise(resolve => requestAnimationFrame(resolve));
           await Promise.all([frame, settled]);
           timing.settle = performance.now() - info.answer;
