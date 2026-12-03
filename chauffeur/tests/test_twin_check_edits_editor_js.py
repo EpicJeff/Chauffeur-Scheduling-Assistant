@@ -1,0 +1,44 @@
+"""Check-mode persistence, idle cancellation and status through the real editor boot."""
+from pathlib import Path
+import re
+import sys
+from twin_live_node_rig import run
+from test_twin_edit_queue_editor_js import DRIVER as QUEUE_DRIVER, STUBS
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=', " const storage=new Map(config.persisted ? [['twin-check-edits','true']] : []);globalThis.localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}; const {boot}=") + r"""
+ for(const id of ['houses-panel','cc-confirm-modal','cc-input-modal','cc-choice-modal']){const n=document.getElementById(id);if(n){n.hidden=true;n.classList.add('hidden');}}
+ const toggle=document.getElementById('editor-check-edits');
+ if(config.persisted){assert.equal(toggle.checked,true);window.dispatchEvent(new Event('pagehide'));console.log('Stored check-mode preference restored on boot');process.exit(0);}
+ assert.equal(toggle.checked,false);let calls=0;const tables=[];
+ console.table=rows=>tables.push(rows);
+ const diffs=[{owner:'b:w',material:'wall',kind:'changed'}];
+ editorView.verifyParity=async()=>{calls++;return {ok:false,diffs,ms:1};};
+ toggle.checked=true;toggle.dispatchEvent(new Event('change',{bubbles:true}));
+ assert.equal(localStorage.getItem('twin-check-edits'),'true');
+ const save=hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[14,16,3]}},{label:'Moving the wall'});
+ await save;await wait(350);assert.equal(calls,0,'wait for idle');
+ document.body.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'a'}));
+ await wait(350);assert.equal(calls,0,'key input restarts idle');
+ const pointer=new PointerEvent('pointerdown',{bubbles:true,pointerId:9,buttons:1});document.body.dispatchEvent(pointer);
+ await wait(650);assert.equal(calls,0,'a held pointer never runs parity');
+ document.body.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerId:9,buttons:0}));
+ await until(()=>calls===1);assert.equal(document.getElementById('editor-status').textContent,'Edit check: Moving the wall left 1 pieces out of date');assert.deepEqual(tables,[diffs]);
+ editorView.verifyParity=async()=>{calls++;return {ok:true,diffs:[],ms:1};};
+ document.getElementById('editor-status').textContent='Keep this status';
+ await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[16,16,3]}},{label:'Another wall move'});
+ await until(()=>calls===2);assert.equal(document.getElementById('editor-status').textContent,'Keep this status');
+ await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[18,16,3]}});
+ toggle.checked=false;toggle.dispatchEvent(new Event('change',{bubbles:true}));
+ assert.equal(localStorage.getItem('twin-check-edits'),'false');await wait(700);assert.equal(calls,2,'turning off cancels pending check');
+ assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
+ window.dispatchEvent(new Event('pagehide'));console.log('Check-mode persistence, idle, drag, mismatch, pass and cancellation passed');process.exit(0);
+}catch(error){console.error(error);process.exit(1);}
+"""
+
+if __name__ == '__main__':
+    ids = sorted(set(re.findall(r'id="([\w-]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))) | {'piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect', 'editor-save-state', 'rail-select', 'rail-move', 'rail-rotate', 'rail-scale', 'rail-library'})
+    failed = 0
+    for persisted in (False, True):
+        failed += bool(run(DRIVER, {'stubs': STUBS, 'ids': ids, 'case': 'check_edits', 'persisted': persisted}, timeout=45))
+    sys.exit(bool(failed))

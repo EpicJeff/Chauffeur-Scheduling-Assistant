@@ -17,7 +17,7 @@ stale until an unrelated rebuild. Known: moving a porch post, moving an opening.
 **A fast path must produce the same scene as a cold full build of the same plan.**
 Until a path is proven, it is followed by a full rebuild of the touched building.
 
-## 1. Scene fingerprint (`static/twin/scene_fingerprint.js`)
+## 1. Scene fingerprint (`static/twin/scene_parity.js`)
 
 - `fingerprintScene(roots)` walks render-layer Mesh / InstancedMesh / LineSegments
   (skips pick proxies, selection and focus overlays, helpers, invisible parents).
@@ -49,7 +49,7 @@ way the editor does (real handlers, kept local preview, server answer), then ass
 ## 4. Safety net
 
 `settle` takes the op name. Ops proven by the corpus are listed in
-`PARITY_PROVEN` (in `scene_fingerprint.js`). Any other op, and every kept drag,
+`PARITY_PROVEN` (in `scene_parity.js`). Any other op, and every kept drag,
 schedules `view.rebuild` for the touched building 600 ms after input goes idle
 (cancelled by a newer edit, never during a drag). The kept-drag `lastScene` shortcut
 is removed: the editor records a plan as drawn only after the view settles it.

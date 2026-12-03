@@ -1,3 +1,4 @@
+import { fingerprintScene, diffFingerprints } from './scene_parity.js';
 import { gutterPlacement } from './gutters.js';
 import { porchPosts, postRef } from './porch_posts.js';
 import { createSelectionFocus } from './selection_focus.js';
@@ -176,7 +177,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       porches.map(p=>[p.id,p.polygon]),
     ]);
   };
-  let rebuildWork = null;
+  let rebuildWork = null, parityWork = null;
   const materialBindings = new Map();
   scene.environment = environment;
   scene.background = sky.clearCube;
@@ -2012,6 +2013,80 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       startBake();
       return { path: 'deform', selection };
     },
+    verifyParity() {
+      if (parityWork) return parityWork;
+      if (!view.ready || disposed || rebuildWork || view.yardSettling)
+        return Promise.resolve({ ok: null, reason: 'The scene is not ready or is rebuilding.' });
+      const stamp = revision, sourcePlan = structuredClone(plan), started = performance.now();
+      const work = (async () => {
+        let cold;
+        try {
+          cold = buildTwin(sourcePlan, kit, tier, { showAnchors: !!view.showAnchors, viewing: !editor, previous: null });
+          addIncompletePieces(cold, sourcePlan);
+          const yard = await buildYard(sourcePlan, kit, tier, { viewing: !editor,
+            stage: stageForPlan(sourcePlan), previous: null, materials: new Map(), skyCover: cold.skyCover });
+          cold.groups.site.add(yard.group);
+          await cold.ready;
+          if (disposed || stamp !== revision || rebuildWork || !view.ready || view.yardSettling)
+            return { ok: null, reason: 'The scene changed during the check.' };
+          const reference = fingerprintScene(cold.root);
+          // Suspend presentation without destroying its clones or starting an async
+          // repaint. Nothing yields or renders until all exact references are restored.
+          pieceVisibility?.restore();
+          unlit.restore();
+          const objects = [], groups = new Map(), visibility = new Map();
+          const reveal = (live, base) => {
+            if (!live || !base) return;
+            visibility.set(live, live.visible); live.visible = base.visible;
+          };
+          let live;
+          try {
+            twin.root.traverse(object => {
+              if (!object.material) return;
+              objects.push([object, object.material]);
+              if (object.geometry && !groups.has(object.geometry)) groups.set(object.geometry, object.geometry.groups);
+              object.dispatchEvent({ type: 'bakepresentationstart' });
+              object.material = faded.get(object) || focusStyle.baseMaterial(object) || selectedMaterials.get(object) || object.material;
+            });
+            for (const key of Object.keys(twin.groups.levels)) reveal(twin.groups.levels[key], cold.groups.levels[key]);
+            for (const domain of ['roof', 'gableFull', 'gableCut']) {
+              reveal(twin.groups[domain], cold.groups[domain]);
+              for (const child of twin.groups[domain].children)
+                reveal(child, cold.groups[domain].children.find(c => c.userData.buildingId === child.userData.buildingId));
+            }
+            const measure = () => fingerprintScene(twin.root, { skip: object => object.userData.kind === 'sheet' });
+            live = viewing ? viewing.neutralPresentation(measure) : measure();
+          } finally {
+            for (const [object] of objects) object.dispatchEvent({ type: 'bakepresentationend' });
+            for (const [object, material] of objects) object.material = material;
+            for (const [geometry, saved] of groups) geometry.groups = saved;
+            for (const [object, visible] of visibility) object.visible = visible;
+            if (state.unlit) unlit.apply(twin.root);
+            pieceVisibility?.apply(scene);
+          }
+          const diffs = diffFingerprints(reference, live);
+          return { ok: !diffs.length, diffs, ms: performance.now() - started };
+        } finally {
+          if (cold) {
+            const materials = new Set(twin?.materials.values()), geometries = new Set();
+            // Cached imports and plant resources may be shared even on a cold build.
+            scene.traverse(o => {
+              if (o.geometry) geometries.add(o.geometry);
+              for (const m of [].concat(o.material || [], faded.get(o) || [], focusStyle.baseMaterial(o) || [])) {
+                materials.add(m); if (m.userData?.unlitSource) materials.add(m.userData.unlitSource);
+              }
+            });
+            for (const m of yardGroup?.userData.materials?.values() || []) materials.add(m);
+            release(cold, materials, geometries);
+          }
+        }
+      })();
+      parityWork = work.then(result => {
+        if (result.ok !== null) result.ms = performance.now() - started;
+        return result;
+      }).finally(() => { parityWork = null; });
+      return parityWork;
+    },
     syncBake() { if (bakeSignature !== JSON.stringify(plan) || !view.bake?.active?.()) startBake(); },
     rebuild(nextPlan, { preserveYard = false, timing = null, yardLater = false, force = false } = {}) {
       const work = (async () => {
@@ -2031,53 +2106,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const yardMaterials = reuseYard ? yardGroup?.userData.materials : new Map(yardGroup?.userData.materials);
       const keepMaterials = expandKeepMaterials([...(yardMaterials?.values() || []), ...(twin?.materials.values() || [])]);
       next.editableLevel = null;
-      const extras = new Map();
       try {
-        // The generator's structural floors cover room polygons; unattached
-        // ghost openings cannot go through its wall-hole builder. Keep those
-        // saved pieces visible and identifiable while the house is incomplete.
-        for (const building of nextPlan.buildings || []) {
-          for (const [kind, pieces] of [['room', building.rooms || []], ['opening', building.openings || []]]) {
-            for (const piece of pieces) {
-              const key = `${building.id}:${piece.id}`;
-              if (next.pieces.has(key)) continue;
-              const level = building.levels.find(l => l.id === piece.level);
-              const group = next.groups.levels[`${building.id}:${piece.level}`]?.children.find(g => g.userData.buildingId === building.id);
-              if (!level || !group || (kind === 'opening' && !piece.position)) continue;
-              if (!extras.has(group)) { const extra = new THREE.Group(); group.add(extra); extras.set(group, extra); }
-              const renderGroup = extras.get(group);
-              const ghost = piece.state === 'ghost', data = { pieceId: piece.id, buildingId: building.id, kind, ghost };
-              const buildingMaterials = next.buildings.get(building.id).model.materials;
-              const material = buildingMaterials.get(ghost ? 'ghost#38bdf8' : 'floor');
-              const objects = [];
-              const add = geometry => {
-                const mesh = new THREE.Mesh(geometry, material);
-                Object.assign(mesh.userData, data, { pieceObjects: objects }); renderGroup.add(mesh); objects.push(mesh);
-                if (ghost) {
-                  const edge = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), buildingMaterials.get('ghostEdges'));
-                  edge.computeLineDistances(); Object.assign(edge.userData, data); renderGroup.add(edge); objects.push(edge);
-                }
-              };
-              if (kind === 'room') {
-                const holes = stairHoles(building, level).filter(h => h.every(p => contains(piece.polygon, p)));
-                add(polygon(piece.polygon, roomFloor(level, piece) + .012, roomFloor(level, piece) + .012, holes));
-              } else {
-                const [x, y] = piece.position, height = piece.head - piece.sill;
-                const wall = building.walls.find(w => w.id === piece.wall);
-                const angle = wall ? Math.atan2(wall.to[1] - wall.from[1], wall.to[0] - wall.from[0]) : 0;
-                add(new THREE.BoxGeometry(piece.width, height, .08).rotateY(angle)
-                  .translate(x, level.elevation + (wall ? openingFloor(building, wall, piece.at).offset : 0) + piece.sill + height / 2, -y));
-              }
-              next.pieces.set(key, objects);
-              const geometry = objects[0].geometry; geometry.computeBoundingBox();
-              next.pieceBounds.set(key, { box: geometry.boundingBox.clone(), group, data });
-              const proxy = new THREE.Mesh(geometry.clone(), buildingMaterials.get('pick'));
-              Object.assign(proxy.userData, data); proxy.layers.set(PICK_LAYER); group.add(proxy); next.pickObjects.set(key, proxy);
-            }
-          }
-        }
         const stopBatch = editSpan(detail, 'batch');
-        for (const [parent, group] of extras) mergeStatic(group);
+        addIncompletePieces(next, nextPlan);
         stopBatch();
         if (!reuseYard && !yardLater) {
           const stopYard = editSpan(detail, 'yard');
@@ -2291,14 +2322,61 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       } finally { if (version === revision) view.yardSettling = false; }
     }, 0);
   }
-  function release(model, keepMaterials = new Set()) {
+  function addIncompletePieces(next, nextPlan) {
+    const extras = new Map();
+    // The generator's structural floors cover room polygons; unattached
+    // ghost openings cannot go through its wall-hole builder. Keep those
+    // saved pieces visible and identifiable while the house is incomplete.
+    for (const building of nextPlan.buildings || []) {
+      for (const [kind, pieces] of [['room', building.rooms || []], ['opening', building.openings || []]]) {
+        for (const piece of pieces) {
+          const key = `${building.id}:${piece.id}`;
+          if (next.pieces.has(key)) continue;
+          const level = building.levels.find(l => l.id === piece.level);
+          const group = next.groups.levels[`${building.id}:${piece.level}`]?.children.find(g => g.userData.buildingId === building.id);
+          if (!level || !group || (kind === 'opening' && !piece.position)) continue;
+          if (!extras.has(group)) { const extra = new THREE.Group(); group.add(extra); extras.set(group, extra); }
+          const renderGroup = extras.get(group);
+          const ghost = piece.state === 'ghost', data = { pieceId: piece.id, buildingId: building.id, kind, ghost };
+          const buildingMaterials = next.buildings.get(building.id).model.materials;
+          const material = buildingMaterials.get(ghost ? 'ghost#38bdf8' : 'floor');
+          const objects = [];
+          const add = geometry => {
+            const mesh = new THREE.Mesh(geometry, material);
+            Object.assign(mesh.userData, data, { pieceObjects: objects }); renderGroup.add(mesh); objects.push(mesh);
+            if (ghost) {
+              const edge = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), buildingMaterials.get('ghostEdges'));
+              edge.computeLineDistances(); Object.assign(edge.userData, data); renderGroup.add(edge); objects.push(edge);
+            }
+          };
+          if (kind === 'room') {
+            const holes = stairHoles(building, level).filter(h => h.every(p => contains(piece.polygon, p)));
+            add(polygon(piece.polygon, roomFloor(level, piece) + .012, roomFloor(level, piece) + .012, holes));
+          } else {
+            const [x, y] = piece.position, height = piece.head - piece.sill;
+            const wall = building.walls.find(w => w.id === piece.wall);
+            const angle = wall ? Math.atan2(wall.to[1] - wall.from[1], wall.to[0] - wall.from[0]) : 0;
+            add(new THREE.BoxGeometry(piece.width, height, .08).rotateY(angle)
+              .translate(x, level.elevation + (wall ? openingFloor(building, wall, piece.at).offset : 0) + piece.sill + height / 2, -y));
+          }
+          next.pieces.set(key, objects);
+          const geometry = objects[0].geometry; geometry.computeBoundingBox();
+          next.pieceBounds.set(key, { box: geometry.boundingBox.clone(), group, data });
+          const proxy = new THREE.Mesh(geometry.clone(), buildingMaterials.get('pick'));
+          Object.assign(proxy.userData, data); proxy.layers.set(PICK_LAYER); group.add(proxy); next.pickObjects.set(key, proxy);
+        }
+      }
+    }
+    for (const group of extras.values()) mergeStatic(group);
+  }
+  function release(model, keepMaterials = new Set(), keepGeometries = new Set()) {
     const keep = expandKeepMaterials(keepMaterials);
     const disposed = new Set();
     model.root.traverse(o => {
       const released = o.userData.releasePlants?.(keep);
       if (released) for (const m of released) disposed.add(m);
     });
-    disposeObject(model.root, { keepMaterials: keep, skipMaterials: disposed });
+    disposeObject(model.root, { keepMaterials: keep, keepGeometries, skipMaterials: disposed });
     // Materials with no geometry (e.g. an empty polygon) still own requests.
     model.materials.forEach(m => { if (!keep.has(m) && !disposed.has(m)) { disposed.add(m); m.dispose(); } });
   }

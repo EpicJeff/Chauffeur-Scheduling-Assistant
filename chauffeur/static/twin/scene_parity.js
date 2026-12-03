@@ -1,0 +1,85 @@
+import { Matrix3, Matrix4, Vector3 } from 'three';
+
+// Only corpus-proven fast paths belong here (populated by the later parity task).
+export const PARITY_PROVEN = new Set();
+const PICK_MASK = (1 << 31) >>> 0;
+const rounded = (value, precision) => Math.round(value * precision) / precision || 0;
+const materialKey = m => JSON.stringify([m.userData?.materialKey ?? m.name ?? m.type,
+  m.color?.getHexString() ?? null, !!m.transparent, rounded(m.opacity ?? 1, 100), m.side ?? null, !!m.map]);
+const named = o => o.name || `${o.type}[${o.parent ? o.parent.children.filter(c => c.type === o.type).indexOf(o) : 0}]`;
+
+export function fingerprintScene(roots, { skip } = {}) {
+  const buckets = new Map(), point = new Vector3(), normal = new Vector3();
+  const instance = new Matrix4(), world = new Matrix4(), normalMatrix = new Matrix3();
+  function visit(object, path) {
+    if (object.visible === false || object.layers.mask === PICK_MASK || object.userData.selectionKey
+      || object.userData.focusOverlay || object.userData.helper || skip?.(object)) return;
+    const geometry = object.geometry, position = geometry?.attributes.position;
+    if (position && (object.isMesh || object.isLine || object.isPoints)) {
+      const index = geometry.index, size = index?.count ?? position.count;
+      const ranges = [...(object.userData.snapRanges ?? geometry.userData.snapRanges ?? [])].sort((a, b) => a.start - b.start);
+      const data = object.userData, normals = geometry.attributes.normal, weather = geometry.attributes.weatherOpen;
+      const step = object.isPoints ? 1 : object.isLine ? 2 : 3;
+      const stride = object.isLine && !object.isLineSegments ? 1 : step;
+      const start = Math.max(0, geometry.drawRange.start), end = Math.min(size, start + geometry.drawRange.count);
+      for (let n = 0; n < (object.isInstancedMesh ? object.count : 1); n++) {
+        world.copy(object.matrixWorld);
+        if (object.isInstancedMesh) { object.getMatrixAt(n, instance); world.multiply(instance); }
+        normalMatrix.getNormalMatrix(world);
+        for (let i = start; i + step <= end; i += stride) {
+          const vertices = Array.from({ length: step }, (_, j) => index ? index.getX(i + j) : i + j);
+          // Ownership ranges can number in the thousands in a merged house.
+          // Binary lookup avoids scanning them for every triangle.
+          const lowVertex = Math.min(...vertices), highVertex = Math.max(...vertices);
+          let lo = 0, hi = ranges.length;
+          while (lo < hi) { const mid = (lo + hi) >>> 1; if (ranges[mid].start <= lowVertex) lo = mid + 1; else hi = mid; }
+          const candidate = ranges[lo - 1];
+          const range = candidate && highVertex < candidate.start + candidate.count ? candidate : null;
+          const ownerData = range || data;
+          const owner = ownerData.buildingId != null && ownerData.pieceId != null
+            ? `${ownerData.buildingId}:${ownerData.pieceId}` : path;
+          const group = geometry.groups.find(g => i >= g.start && i + step <= g.start + g.count);
+          const material = Array.isArray(object.material) ? object.material[group?.materialIndex ?? 0] : object.material;
+          if (!material || material.visible === false || Array.isArray(object.material) && geometry.groups.length && !group) continue;
+          const keyMaterial = materialKey(material), key = `${owner}|${keyMaterial}`;
+          if (!buckets.has(key)) buckets.set(key, { owner, material: keyMaterial, records: [] });
+          const record = vertices.map(v => {
+            point.fromBufferAttribute(position, v).applyMatrix4(world);
+            const values = point.toArray().map(x => rounded(x, 1000));
+            if (normals) { normal.fromBufferAttribute(normals, v).applyNormalMatrix(normalMatrix); values.push(...normal.toArray().map(x => rounded(x, 100))); }
+            if (weather) values.push(rounded(weather.getX(v), 100));
+            return values.join(',');
+          });
+          // Cyclic triangle rotations and segment direction do not change the primitive.
+          const variants = record.map((_, j) => record.slice(j).concat(record.slice(0, j)).join(';'));
+          buckets.get(key).records.push(`${step}:${variants.sort()[0]}`);
+        }
+      }
+    }
+    for (const child of object.children) visit(child, `${path}/${named(child)}`);
+  }
+  for (const root of Array.isArray(roots) ? roots : [roots]) {
+    if (!root) continue;
+    let hidden = false;
+    for (let p = root.parent; p; p = p.parent) if (p.visible === false) hidden = true;
+    if (hidden) continue;
+    root.updateWorldMatrix(true, true);
+    visit(root, root.name || 'root');
+  }
+  return new Map([...buckets].sort(([a], [b]) => a.localeCompare(b)).map(([key, { owner, material, records }]) => {
+    let hash = 0x811c9dc5;
+    const joined = records.sort().join('\n');
+    for (let i = 0; i < joined.length; i++) hash = Math.imul(hash ^ joined.charCodeAt(i), 0x01000193) >>> 0;
+    return [key, { owner, material, hash, count: records.length }];
+  }));
+}
+
+// a is the cold reference; b is the live edited scene.
+export function diffFingerprints(a, b) {
+  return [...new Set([...a.keys(), ...b.keys()])].sort().flatMap(key => {
+    const before = a.get(key), after = b.get(key);
+    const kind = !before ? 'extra' : !after ? 'missing'
+      : before.hash !== after.hash || before.count !== after.count ? 'changed' : null;
+    return kind ? [{ owner: (before || after).owner, material: (before || after).material, kind }] : [];
+  });
+}

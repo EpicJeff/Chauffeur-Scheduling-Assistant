@@ -4,7 +4,7 @@ Design: `docs/superpowers/specs/2026-12-03-edit-parity-design.md`. Paths below a
 Jobs run one at a time; each later task builds on the committed earlier ones.
 
 ## Task 1. Fingerprint, diff, verifyParity (Codex)
-- New `static/twin/scene_fingerprint.js`:
+- New `static/twin/scene_parity.js`:
   - `fingerprintScene(roots, { skip } = {})` -> `Map<bucketKey, {owner, material, hash, triangles}>`.
     Walks visible Mesh / InstancedMesh / LineSegments under each root (any ancestor
     `visible === false` skips), skipping layer `PICK_LAYER` (31) objects and anything with
@@ -23,7 +23,7 @@ Jobs run one at a time; each later task builds on the committed earlier ones.
   no reuse) off-scene, awaits `ready`, fingerprints the live `twin.root` (yard included)
   and the cold root, disposes the cold copy without touching shared materials, returns
   `{ok, diffs}`. Serialized: a second call waits for the first.
-- Tests first: `tests/test_twin_scene_fingerprint_js.py` (node, rig of
+- Tests first: `tests/test_twin_scene_parity_js.py` (node, rig of
   `test_twin_building_reuse_js`): batch order does not change the hash; a moved vertex,
   a changed material, a hidden mesh each show as one diff with the right owner; a fresh
   mount has `verifyParity().ok`; a full `view.rebuild` of an edited plan is ok.
@@ -53,7 +53,7 @@ Jobs run one at a time; each later task builds on the committed earlier ones.
 Moving/resizing an opening recuts wall hole, trim, reveal, sill/head; cases pass; add to
 `PARITY_PROVEN`.
 
-## Task 5. Porch post parity (Gemini)
+## Task 5. Porch post parity (Codex)
 Move/size/add/delete post updates post geometry, screens, beam bearing, rain cover;
 cases pass; add to `PARITY_PROVEN`.
 
@@ -63,4 +63,4 @@ Small fixes here; large ones stay on the safety net and are listed for the famil
 ## Task 7. Ship (Claude)
 Capabilities entry, version bump, final review, land, queue the family builds.
 
-Reviews: Gemini reviews Codex work, Codex reviews Gemini work.
+Reviews: Claude review jobs (Gemini unavailable until 2026-12-08).

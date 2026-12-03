@@ -47,6 +47,49 @@ export async function boot() {
   let buildGhosts = null, checks = null, houses = null, drawingStarted = false;
   const statusChip = createStatusChip(el('editor-chip')), seenBuildRounds = new Set();
   const lifecycle = new AbortController();
+  const checkEditsToggle = el('editor-check-edits');
+  let checkEdits = false, checkTimer = null, checkPending = false, checkRevision = 0, lastEditLabel = '';
+  const checkPointers = new Set();
+  try { checkEdits = localStorage.getItem('twin-check-edits') === 'true'; } catch { /* Keep the opt-in in memory. */ }
+  checkEditsToggle.checked = checkEdits;
+  function cancelEditCheck() {
+    ++checkRevision; clearTimeout(checkTimer); checkTimer = null; checkPending = false;
+  }
+  function scheduleEditCheck() {
+    clearTimeout(checkTimer);
+    if (!checkEdits || lifecycle.signal.aborted) return;
+    checkPending = true;
+    const version = ++checkRevision;
+    checkTimer = setTimeout(async () => {
+      checkTimer = null;
+      if (version !== checkRevision || !checkEdits) return;
+      if (checkPointers.size || tools?.dragging() || lot?.dragging()) { scheduleEditCheck(); return; }
+      const label = lastEditLabel || 'The last change';
+      try {
+        const result = await view?.verifyParity();
+        if (version !== checkRevision || !checkEdits || lifecycle.signal.aborted) return;
+        if (result?.ok === null) { scheduleEditCheck(); return; }
+        checkPending = false;
+        if (result?.ok === false) {
+          el('editor-status').textContent = `Edit check: ${label} left ${result.diffs.length} pieces out of date`;
+          console.table(result.diffs);
+        }
+      } catch (error) { if (version === checkRevision) checkPending = false; console.warn('Edit check failed', error); }
+    }, 600);
+  }
+  checkEditsToggle.addEventListener('change', () => {
+    checkEdits = checkEditsToggle.checked;
+    try { localStorage.setItem('twin-check-edits', String(checkEdits)); } catch { /* Keep in memory. */ }
+    cancelEditCheck();
+  }, { signal: lifecycle.signal });
+  const checkActivity = event => {
+    if (event.type === 'pointerdown') checkPointers.add(event.pointerId);
+    if (event.type === 'pointerup' || event.type === 'pointercancel') checkPointers.delete(event.pointerId);
+    if (checkPending) scheduleEditCheck();
+  };
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'keydown', 'keyup', 'input'])
+    document.addEventListener(type, checkActivity, { capture: true, signal: lifecycle.signal });
+  window.addEventListener('blur', () => { checkPointers.clear(); if (checkPending) scheduleEditCheck(); }, { signal: lifecycle.signal });
   let visibilityHouse = 'current', visibilityLoaded = false;
   try { visibilityHouse = localStorage.getItem('chauffeur.editor.visibility.house') || 'current'; } catch { /* Storage can be unavailable. */ }
   const visibility = createVisibility({ houseId: visibilityHouse });
@@ -259,6 +302,7 @@ export async function boot() {
     const result = await view.settle(plan, { buildingId, levelId: info.levelId ?? piece?.level ?? null,
       touched: info.touched ?? null, selection, timing: info.timing ?? null });
     if (result.selection !== selection) tools?.select(result.selection);
+    scheduleEditCheck();
     return result;
   }
   function summary(text) {
@@ -276,6 +320,7 @@ export async function boot() {
   };
   const applyBatch = (ops, options = {}) => applyOp({ op: 'batch', ops }, { label: 'The selected pieces', ...options });
   async function editNow(change) {
+    cancelEditCheck(); lastEditLabel = '';
     if (!canEdit()) throw new Error('Use Back to now before changing your house.');
     let result;
     for (const op of Array.isArray(change) ? change : [change]) {
@@ -302,6 +347,7 @@ export async function boot() {
       move_site_item: operation.list === 'planting' ? 'Moving the plant' : 'Moving the item',
       move_opening: 'Moving the opening', move_anchor: 'Moving the anchor', move_item: 'Moving the item' };
     label ||= labels[operation.op] || 'That change';
+    cancelEditCheck(); lastEditLabel = label;
     selection ||= tools?.selected?.() || null;
     info.selection = selection;
     if (operation.op === 'batch') info.members = tools?.selectedMembers?.();
@@ -334,6 +380,7 @@ export async function boot() {
       if (!kept || ['move_site_item', 'update_site_shape', 'batch'].includes(operation.op)) await settleView(queue.shown(), { selection });
       view?.syncBake?.();
       lastScene = JSON.stringify(queue.shown());
+      scheduleEditCheck();
       frame = api.observeEditFrame(view, timing);
       frame.catch(report);
       tools?.refreshCard();
@@ -514,6 +561,7 @@ export async function boot() {
     // Read the Home Assistant link beside the scene, never before it: a slow or
     // unreachable Home Assistant must not hold the editor's start, a poll or a save.
     tools?.refreshLink(changed).then(() => { devices?.refresh(); place?.refreshLink?.().catch(report); }).catch(report);
+    if (changed) scheduleEditCheck();
   }
   async function refreshModels() {
     // Model revisions participate in the building/yard keys even when the
@@ -836,6 +884,7 @@ export async function boot() {
   };
   window.fetch = watchAnswers;
   window.addEventListener('pagehide', () => {
+    cancelEditCheck();
     polling.stop(); buildGhosts?.clear(); view?.dispose(); lifecycle.abort(); panel.dispose();
     window.removeEventListener('editor-signed-out', signedOut);
     document.removeEventListener('visibilitychange', foreground);

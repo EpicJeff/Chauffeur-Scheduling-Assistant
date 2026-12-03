@@ -1,0 +1,107 @@
+"""Cold/live scene parity, exercised through the real generator and mounted view."""
+from pathlib import Path
+import sys
+from twin_editor_dom import run_node
+from test_twin_building_reuse_js import DRIVER as BUILDING_DRIVER
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = BUILDING_DRIVER.split('await test(', 1)[0] + r"""
+const {fingerprintScene:fp,diffFingerprints:diff,PARITY_PROVEN}=await import(file('static/twin/scene_parity.js'));
+const geometry=()=>new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute([0,0,0,1,0,0,0,1,0],3));
+const mesh=(id='wall')=>{const m=new T.Mesh(geometry(),new T.MeshStandardMaterial({name:'wall',color:0xabcdef}));Object.assign(m.userData,{buildingId:'a',pieceId:id});return m;};
+await test('batch_order_and_indexing',()=>{
+ const a=mesh(),b=mesh();b.geometry.setIndex([0,1,2]);b.position.x=2;
+ const root=new T.Group().add(a,b),other=new T.Group().add(b.clone(),a.clone());
+ assert.deepEqual(fp(root),fp(other));assert.equal([...fp(root).values()][0].count,2);assert.equal(PARITY_PROVEN.size,0);
+ const batch=reverse=>{
+  const g=new T.BufferGeometry(),positions=[],ranges=[];
+  for(const id of reverse?['right','left']:['left','right']){
+   const start=positions.length/3,x=id==='right'?3:0;positions.push(x,0,0,x+1,0,0,x,1,0);
+   ranges.push({start,count:3,buildingId:'a',pieceId:id});
+  }
+  g.setAttribute('position',new T.Float32BufferAttribute(positions,3));g.userData.snapRanges=ranges;
+  return new T.Mesh(g,a.material);
+ };
+ assert.deepEqual(fp(batch(false)),fp(batch(true)));
+});
+await test('moved_vertex_hidden_and_material',()=>{
+ const a=mesh(),before=fp(a);a.geometry.attributes.position.setX(0,.1);
+ assert.deepEqual(diff(before,fp(a)).map(({owner,kind})=>({owner,kind})),[{owner:'a:wall',kind:'changed'}]);
+ a.visible=false;assert.deepEqual(diff(before,fp(a)).map(({owner,kind})=>({owner,kind})),[{owner:'a:wall',kind:'missing'}]);
+ a.visible=true;a.material.color.set(0xff0000);
+ // A material is part of the bucket identity: replacing it removes and adds a bucket.
+ assert.deepEqual(diff(before,fp(a)).map(d=>d.kind).sort(),['extra','missing']);
+});
+await test('pick_selection_and_hidden_ancestors',()=>{
+ const root=new T.Group(),pick=mesh();pick.layers.set(31);root.add(pick);
+ const line=new T.LineSegments(geometry(),new T.LineBasicMaterial());line.userData.selectionKey='wall';root.add(line);
+ const hidden=new T.Group();hidden.visible=false;hidden.add(mesh());root.add(hidden);
+ assert.equal(fp(root).size,0);assert.equal(fp([mesh()],{skip:()=>true}).size,0);
+});
+await test('groups_ranges_instances_lines_points_and_world_normals',()=>{
+ const g=geometry();g.setAttribute('normal',new T.Float32BufferAttribute([0,0,1,0,0,1,0,0,1],3));
+ g.setAttribute('weatherOpen',new T.Float32BufferAttribute([.2,.2,.2],1));
+ g.setIndex([0,1,2]);g.addGroup(0,3,1);
+ const materials=[new T.MeshStandardMaterial({name:'unused'}),new T.MeshStandardMaterial({name:'used'})];
+ const inst=new T.InstancedMesh(g,materials,3);inst.count=2;
+ inst.userData.snapRanges=[{start:0,count:3,buildingId:'a',pieceId:'instance'}];
+ inst.setMatrixAt(0,new T.Matrix4());inst.setMatrixAt(1,new T.Matrix4().makeTranslation(2,0,0));
+ const single=new T.Group();for(let x of [0,2]){const m=new T.Mesh(g,materials);m.position.x=x;Object.assign(m.userData,{buildingId:'a',pieceId:'instance'});single.add(m);}
+ assert.deepEqual(fp(inst),fp(single));
+ const lines=new T.LineSegments(new T.BufferGeometry().setFromPoints([new T.Vector3(),new T.Vector3(1,0,0)]),materials[1]);
+ assert.equal([...fp(lines).values()][0].count,1);
+ const points=new T.Points(g,materials[1]);assert.equal([...fp(points).values()][0].count,3);
+ const before=fp(inst);g.attributes.weatherOpen.setX(0,.8);assert.equal(diff(before,fp(inst))[0].kind,'changed');
+});
+async function mount(p=fixture()){location.search='?test=1';const shell=new Element();shell.className='editor-shell';const host=new Element();shell.append(host);return mountTwin(host,{plan:p,kit,tier:'low',bake:false});}
+await test('fresh_rebuild_and_settle_observation',async()=>{
+ const v=await mount();try{
+  assert.deepEqual(await v.verifyParity().then(r=>({ok:r.ok,diffs:r.diffs})),{ok:true,diffs:[]});
+  const p=structuredClone(v.plan);p.buildings[0].walls[1].from[0]++;p.buildings[0].walls[1].to[0]++;p.buildings[0].openings[0].at++;
+  await v.rebuild(p);const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));console.log('FIXTURE_PARITY_MS '+result.ms);
+  const next=structuredClone(v.plan);next.buildings[0].openings[0].at++;
+  await v.settle(next);while(v.yardSettling)await new Promise(r=>setTimeout(r,5));
+  console.log('DOOR_SETTLE_PARITY '+JSON.stringify(await v.verifyParity()));
+ }finally{v.dispose();}
+});
+await test('presentation_and_resources_survive_and_calls_serialize',async()=>{
+ const v=await mount();try{
+  v.showLevels(['a:L1'],{faint:['b:L1']});
+  v.setSelection({selected:{pieceId:'door',buildingId:'a',kind:'opening'}});await v.selectionReady;
+  v.setUnlit(true);v.setHiddenPieces(['w0'],[]);
+  const snapshot=()=>{const rows=[];v.scene.traverse(o=>{if(o.geometry)rows.push([o,o.material,o.visible,JSON.stringify(o.geometry.groups)]);});return rows;};
+  const before=snapshot(),materials=new Set(before.flatMap(r=>[].concat(r[1]||[]))),geometries=new Set(before.map(r=>r[0].geometry));let disposed=0;
+  for(const resource of [...materials,...geometries])resource.addEventListener('dispose',()=>disposed++);
+  const [a,b]=await Promise.all([v.verifyParity(),v.verifyParity()]);assert.equal(a.ok,true,JSON.stringify(a));assert.deepEqual(a,b);assert.deepEqual(snapshot(),before);assert.equal(disposed,0);
+  const work=v.rebuild(structuredClone(v.plan));assert.equal((await v.verifyParity()).ok,null);await work;
+ }finally{v.dispose();}
+ assert.equal((await v.verifyParity()).ok,null);
+});
+await test('room_focus_and_ghost_extras',async()=>{
+ const p=fixture();p.buildings[0].openings.push({id:'loose',level:'L1',kind:'door',position:[7,7],width:2,sill:0,head:7,state:'ghost'});
+ const v=await mount(p);try{
+  v.setSelection({selected:{pieceId:'room',buildingId:'a',kind:'room'},room:{id:'room',building:'a',level:'L1',allowed:['room','door'],walls:['w0','w1','w2','w3']}});
+  await v.selectionReady;
+  const objects=[];v.scene.traverse(o=>{if(o.material)objects.push([o,o.material,JSON.stringify(o.geometry?.groups)]);});
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result));
+  for(const [o,m,g] of objects){assert.equal(o.material,m);assert.equal(JSON.stringify(o.geometry?.groups),g);}
+ }finally{v.dispose();}
+});
+await test('viewer_presentation',async()=>{
+ location.search='?test=1';const host=new Element();const v=await mountTwin(host,{plan:fixture(),kit,tier:'low',bake:false});
+ try{const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result));}finally{v.dispose();}
+});
+await test('shared_geometry_material_and_texture_keep_sets',()=>{
+ const source=mesh(),texture=new T.DataTexture(new Uint8Array([255,255,255,255]),1,1);source.material.map=texture;
+ const cold=source.clone(),released=[];
+ for(const r of [source.geometry,source.material,texture])r.addEventListener('dispose',()=>released.push(r));
+ disposeObject(cold,{keepMaterials:new Set([source.material]),keepGeometries:new Set([source.geometry])});
+ assert.equal(released.length,0);disposeObject(source);assert.equal(released.length,3);
+});
+finish();
+"""
+
+if __name__ == '__main__':
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=120)
+    print(out)
+    sys.exit(code or 0)
