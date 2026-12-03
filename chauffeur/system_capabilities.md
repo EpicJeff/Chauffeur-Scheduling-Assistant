@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1034 (2026-12-03).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1035 (2026-12-03).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1035 (2026-12-03, NOT device-verified; one rebake per house): every room and porch has a flat ceiling by default. A per-room Flat ceiling switch turns it off to get today's vaulted ceiling that follows the roof. Every ceiling now takes baked light.**
+
+Design `docs/design/room-flat-ceilings.md`; plan `docs/design/room-flat-ceilings-plan.md`.
+
+- **Model.** Room field `flat_ceiling` (absent or true = on; only `false` is stored). Porches are rooms of kind `porch` and carry the same field. Edit path `services/twin_edit.py` / `twin_model_ops.py`; cleanup in `twin_plan.py`. Off = the old vaulted path (`ceilingPatches`) unchanged.
+- **Geometry** (`static/twin/twin_ceilings.js` `flatCeilingPatches`; `static/twin/ceiling_slots.js` `flatCeilingOn`, `vaultedCeilingSlot`, import-free so the bake worker can load it). A room's ceiling sits at level elevation + level ceiling over the room polygon. Where a roof or slab underside is lower, the ceiling follows that underside (knee-wall strips). A porch ceiling sits at the lower of the level ceiling line and the lowest roof underside over it, including supported flat awnings. An active porch owns its footprint under a supported flat awning (the awning underside is cut there); ghost and proposal porches leave it whole. Finish = `ceiling_material`, else the plain kit `ceiling` look (porches: `porch_ceiling`). The single-floor view cuts ceilings, and a top-floor ceiling hides with the roof.
+- **Editor.** Flat ceiling switch on the room card and the porch card (`static/twin/editor/cards.js`, `selection_fields.js`). Ceiling picking and ceiling-hosted lamps use the drawn flat ceiling.
+- **Argyle.** The room update tool takes `flat_ceiling` (`services/agent_tools_v2.py`); the switch is the hand path.
+- **Bake.** Every ceiling is a bake receiver and static occluder: lone ceilings are marked `merged` like batches. Proposal and ghost ceilings stay out of batches and the bake. The neutral bake source keeps a `ceiling_material: {}` presence marker for vaulted rooms with a slot, so the viewer and editor atlas keys match. Before this, lone ceilings got only unshadowed hemisphere light (an olive tint).
+- **Cost.** Ceilings batch per parent group and material. Owner house: draws 85 -> 93 (+8, ceiling draws 8), triangles 94,274 -> 95,273 (+999). No new programs or samplers. A supported awning level still costs at most 3 draws, plus at most one porch-ceiling split draw.
+- **Demo.** Opt-in `demo_capture.py --shot twin-flat-ceiling` (room card with the switch off) on invented data from `demo_seed.seed_flat_ceiling`.
+- **Tests:** new `test_twin_flat_ceilings_js.py`, `test_twin_flat_ceiling_field.py`, `test_twin_flat_ceiling_card_js.py`; plus `test_twin_ceiling_roof_slots_js.py`, `test_twin_ceiling_pick_js.py`, `test_twin_edit.py`, `test_twin_import_maps.py`, `test_twin_bake_tier_key_js.py`, `test_twin_plain_selection_js.py`, `test_twin_untouched_house_js.py`, `test_twin_awning_independence_js.py` (6 failures also on main), `test_demo_capture.py`. Baseline fixtures that predate default ceilings opt out with `flat_ceiling: false`.
 
 **v2.499.1034 (2026-12-03, NOT device-verified): a path can change width along its length. Each drawn point may carry its own width, evenly on both sides of the centre line, and the path blends between them (Smooth or Straight), so a driveway flares into an apron or a walk narrows between beds.**
 
