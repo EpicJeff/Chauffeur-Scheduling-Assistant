@@ -118,6 +118,16 @@ await test('real_yard_ownership_hides_plants_beds_edges_and_pad_triangles',async
  v.set([],[]);v.apply(yard);assert.equal(terrain.geometry,original);assert.equal(plant.visible,true);for(const [o,a] of saved)assert.deepEqual(Array.from(o.geometry.attributes.position.array),a);
  const {disposeObject}=await import(file('static/twin/twin_library.js'));yard.userData.releasePlants?.();disposeObject(yard);
 });
+await test('restore_skips_disposed_owned_ranges',()=>{
+ const root=new T.Group(),mesh=new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial()),v=createPieceVisibility();
+ const range={pieceId:'fix-1',kind:'fixture',start:0,count:3},calls=[];
+ mesh.userData.snapRanges=[range];
+ mesh.userData.setRangeVisibility=(r,vis)=>calls.push([r,vis]);
+ root.add(mesh);
+ v.set(['fix-1'],[]);v.apply(root);assert.deepEqual(calls,[[range,false]]);
+ mesh.userData.disposed=true;calls.length=0;
+ v.restore();assert.deepEqual(calls,[],'restore must skip disposed ownedRanges');
+});
 finish();
 """
 

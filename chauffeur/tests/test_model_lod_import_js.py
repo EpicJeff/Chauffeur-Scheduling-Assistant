@@ -256,6 +256,66 @@ backgroundLife.abort();
 assert.equal(backgroundUploads,2);assert.equal(workerStarts-workersBefore,2);
 assert.deepEqual(background.lods.map(l=>l.name),['lod1.glb','lod2.glb']);
 console.log('ok existing-import background job uses the same worker, real exporter and derived upload path');
+
+// Early file picks (!canEdit) and picks while another import is busy must show
+// a status line in #library-status, clear picker.value, never open a dialog,
+// and never start an upload.
+{
+  for (const name of ['alert', 'confirm', 'prompt']) window[name] = () => { throw new Error('browser dialog forbidden'); };
+  window.showGlobalAlert = msg => { throw new Error('unexpected global alert: ' + msg); };
+  let editable = false, uploadRequests = 0, releaseHeldSettings;
+  const heldSettings = new Promise(resolve => { releaseHeldSettings = resolve; });
+  let settingsCalls = 0;
+  globalThis.fetch = async (input, opts = {}) => {
+    const url = typeof input === 'string' ? input : input.url;
+    const json = value => new Response(JSON.stringify(value));
+    if (url.endsWith('/import-settings')) {
+      settingsCalls++;
+      // Call 1 is mountImports initial fetch; call 2 is the first active add() call held to keep busy=true.
+      if (settingsCalls === 2) await heldSettings;
+      return json({ limit_mb: 50, unpacked_limit_mb: 200 });
+    }
+    if (url.endsWith('/imports')) return json([]);
+    if (url.includes('/imports/uploads')) {
+      uploadRequests++;
+      return json({ upload_id: 'unexpected', chunk_bytes: 4194304 });
+    }
+    throw new Error('unexpected guard request ' + url);
+  };
+  const guardLife = new AbortController();
+  status.textContent = 'Opening the library…';
+  mountImports({ canvas, kit: {}, canEdit: () => editable, signal: guardLife.signal, changed: async () => {} });
+  await new Promise(r => setTimeout(r, 10));
+
+  // 1) canEdit() false: status message shown, picker cleared, no upload.
+  picker.value = 'C:\\fakepath\\early.glb';
+  picker.files = [new File([modelBytes], 'early.glb')];
+  picker.dispatchEvent(new Event('change'));
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(uploadRequests, 0, 'canEdit false must not start an upload');
+  assert.equal(picker.value, '', 'canEdit false clears picker.value so the same file can be picked again');
+  assert.match(status.textContent, /Importing is paused/i, 'canEdit false shows a paused status message');
+
+  // 2) busy true: start one import held in flight, then pick another file -> status message + picker cleared.
+  editable = true;
+  picker.value = 'C:\\fakepath\\first.glb';
+  picker.files = [new File([modelBytes], 'first.glb')];
+  picker.dispatchEvent(new Event('change'));
+  await new Promise(r => setTimeout(r, 10));
+
+  picker.value = 'C:\\fakepath\\second.glb';
+  picker.files = [new File([modelBytes], 'second.glb')];
+  picker.dispatchEvent(new Event('change'));
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(uploadRequests, 0, 'busy pick must not start an upload');
+  assert.equal(picker.value, '', 'busy pick clears picker.value so the same file can be picked again');
+  assert.match(status.textContent, /already running/i, 'busy pick shows an import-already-running status message');
+
+  guardLife.abort();
+  releaseHeldSettings();
+  await new Promise(r => setTimeout(r, 20));
+  console.log('ok early (!canEdit) and busy file picks show #library-status, clear picker.value and skip upload');
+}
 '''
 
 if __name__ == '__main__':

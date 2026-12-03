@@ -1,10 +1,13 @@
 // Plan-only placement identity, extended by the shared model-record contract.
 import { FT } from '../twin_light_math.js';
 import { hostPoint } from '../twin_hosts.js';
-import { buildingGround, groundAt } from '../twin_ground.js';
+import { buildingBase, buildingGround, groundAt } from '../twin_ground.js';
 import { fingerprint } from './geometry_key.js';
 import { occluderInputs } from '../model_parts.js';
 import { bakeHTTPError } from './bake_lock.js';
+import { Euler } from '../../vendor/three-r187/three.module.js';
+import { buildingTransformToWorld, fixtureModelTransform, hostedLampTransform } from '../model_anchors.js';
+import { resolveFixture } from '../live/emitters.js';
 
 export const MODEL_REACH_MARGIN_M = 5;
 
@@ -22,10 +25,11 @@ export async function modelRecords(api) {
   } catch (error) { if (error.status === 401) throw error; return null; }
 }
 
-export const copyInputs = (records = {}, materialsById = {}) => copy =>
-  occluderInputs(records[copy.asset], copy.model_materials, materialsById);
+export const copyInputs = (records = {}, materialsById = {}) => copy => {
+  return occluderInputs(records[copy.asset], copy.model_materials, materialsById);
+};
 
-export function placedCopies(plan) {
+export function placedCopies(plan, records = {}) {
   const copies = [];
   const add = (id, piece, at, yaw = 0) => {
     const axes = piece.scale_axes || [1, 1, 1], scale = piece.scale ?? 1;
@@ -44,6 +48,18 @@ export function placedCopies(plan) {
       let point;
       try { point = hostPoint(b, item.host, item.offset || 0); }
       catch { continue; } // The builder also skips models with unavailable hosts.
+      const asset = item.asset.replace(/^polyhaven:/, '');
+      const frame = records?.[item.asset] || records?.[asset] || item.model_frame || null;
+      const mounted = hostedLampTransform(b, item, point, frame);
+      if (mounted) {
+        const world = buildingTransformToWorld(b, buildingBase(plan, b), mounted);
+        const rotation = new Euler().setFromQuaternion(world.quaternion);
+        copies.push({ id: `item:${b.id}:${item.id}`, asset: item.asset, at: world.position.toArray(),
+          rot: [rotation.x, rotation.y, rotation.z].map(v => v * 180 / Math.PI),
+          scale: world.scale, castsShadow: item.casts_shadow !== false,
+          ...(item.model_materials ? {model_materials: item.model_materials} : {}) });
+        continue;
+      }
       const [x, y, z] = point;
       add(`item:${b.id}:${item.id}`, item, [
         (pos[0] + cos * x - sin * y) * FT,
@@ -91,6 +107,16 @@ export function placedCopies(plan) {
       const [x, y] = piece.at;
       add(`${kind}:${piece.id}`, piece, [x * FT, (groundAt(plan, x, y) + (piece.elevation || 0)) * FT, -y * FT]);
     }
+  }
+  for (const fixture of Object.values(plan.light_fixtures || {}).flat()) {
+    if (fixture.shape !== 'model' || !fixture.model) continue;
+    // The live root uses this exact metre transform, beneath cancelling
+    // site-feet/model-metres scales. No loaded bounds enter placement identity.
+    const {position, quaternion} = fixtureModelTransform(resolveFixture(fixture, plan), fixture.model_frame);
+    const rotation = new Euler().setFromQuaternion(quaternion);
+    copies.push({id: `fixture:${fixture.id}`, asset: fixture.model, at: position.toArray(),
+      rot: [rotation.x, rotation.y, rotation.z].map(v => v * 180 / Math.PI),
+      scale: [1, 1, 1], castsShadow: fixture.casts_shadow !== false});
   }
   return copies;
 }

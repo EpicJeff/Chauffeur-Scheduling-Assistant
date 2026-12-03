@@ -32,9 +32,10 @@ const copyId = d => d.pieceId == null ? null : ['item', 'opening'].includes(d.ki
   ? `${d.kind}:${d.buildingId}:${d.pieceId}`
   : ['furniture', 'planting'].includes(d.kind) ? `${d.kind}:${d.pieceId}` : null;
 const opaque = m => m && !Array.isArray(m) && (!m.transparent || m.userData.viewingOpaque)
-  && !(m.alphaTest > 0) && !['fixture', 'glass'].includes(m.name);
+  && !(m.alphaTest > 0) && !['fixture', 'glass'].includes(m.name)
+  && !m.userData.fixtureModelGlow && m.userData.castsShadow !== false;
 
-export function modelOccluderMeshes(root, plan, source, range) {
+export function modelOccluderMeshes(root, plan, source, range, ownCopyId = null) {
   if (!root) return [];
   root.updateWorldMatrix(true, true);
   const casts = new Map(placedCopies(plan).map(c => [c.id, c.castsShadow]));
@@ -42,16 +43,17 @@ export function modelOccluderMeshes(root, plan, source, range) {
   for (const b of plan.buildings || []) for (const o of b.openings || [])
     casts.set(`opening:${b.id}:${o.id}`, o.casts_shadow !== false);
   const copies = new Map();
-  function visit(node) {
+  function visit(node, fixtureId = null) {
+    if (node.userData.fixtureModel != null) fixtureId = `fixture:${node.userData.fixtureModel}`;
     if (node.isLOD) {
       const mid = node.levels[1] || node.levels[0];
-      if (mid) visit(mid.object);
+      if (mid) visit(mid.object, fixtureId);
       return; // Never walk the other detail levels, even when they are visible.
     }
-    if (node.isMesh && node.geometry?.userData.bakeExcluded && !node.layers.isEnabled(31)) {
+    if (node.isMesh && (fixtureId || node.geometry?.userData.bakeExcluded) && !node.layers.isEnabled(31)) {
       const g = node.geometry, total = g.index?.count || g.attributes.position?.count || 0;
-      for (const r of node.userData.snapRanges || g.userData.snapRanges || [{ ...node.userData, start: 0, count: total }]) {
-        const id = copyId(r);
+      for (const r of (fixtureId ? [{start: 0, count: total}] : node.userData.snapRanges || g.userData.snapRanges || [{ ...node.userData, start: 0, count: total }])) {
+        const id = fixtureId || copyId(r);
         if (!id || casts.get(id) === false || !total) continue;
         const start = Math.max(0, r.start), count = Math.min(r.count, total - start);
         if (!(count > 0)) continue;
@@ -62,14 +64,14 @@ export function modelOccluderMeshes(root, plan, source, range) {
         if (opaque(node.material)) copy.meshes.push({ node, r, geometry: entry.geometry });
       }
     }
-    for (const child of node.children) visit(child);
+    for (const child of node.children) visit(child, fixtureId);
   }
   visit(root);
   const sphere = new THREE.Sphere(source, range), meshes = [];
   for (const [id, copy] of copies) {
     // Containment belongs to the whole copy, including parts in other material
-    // batches. A bulb inside a shade must never black out its own room.
-    if (copy.bounds.containsPoint(source) || !copy.bounds.intersectsSphere(sphere)) continue;
+    // batches. Only a fixture's own shade may shadow a source inside it.
+    if ((id !== ownCopyId && copy.bounds.containsPoint(source)) || !copy.bounds.intersectsSphere(sphere)) continue;
     for (const { node, r, geometry } of copy.meshes) {
       const mesh = new THREE.Mesh(geometry, node.material);
       mesh.userData = { ...r, modelCopyId: id };

@@ -22,6 +22,7 @@ import main
 API = '/api/house/models'
 BUILTIN = 'mid_century_lounge_chair'
 PARTS = [dict(key='Wood', name='Wood', triangles=1, has_uv=True, opaque=True)]
+ANCHORS = [dict(id='bulb', kind='light', name='Bulb', at=[0, .5, 0], dir=[0, -2, 0])]
 
 
 def glb():
@@ -98,6 +99,57 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(row['fix'], {'height_m': .8, 'turn': 90})
         self.assertEqual(row['materials'], self.override())
         self.assertEqual(self.get(), row)
+
+    def test_anchors_and_glow_round_trip_and_history(self):
+        row = self.change({'anchors': ANCHORS, 'glow': ['Wood', 'Wood']})
+        self.assertEqual(row['anchors'][0]['dir'], [0, -1, 0])
+        self.assertEqual(row['glow'], ['Wood'])
+        self.assertEqual(self.get(), row)
+        changed = self.change({'anchors': [], 'glow': []})
+        for action, expected in [('undo', row), ('redo', changed), ('undo', row), ('reset', {})]:
+            response = self.client.post(f'{API}/{self.asset}/{action}', headers=self.parent,
+                                        json={'revision': self.get()['revision']})
+            self.assertEqual(response.status_code, 200, response.text)
+            for key in ('anchors', 'glow'):
+                self.assertEqual(response.json().get(key), expected.get(key))
+        response = self.client.post(f'{API}/{self.asset}/undo', headers=self.parent,
+                                    json={'revision': self.get()['revision']})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['anchors'], row['anchors'])
+        self.assertEqual(response.json()['glow'], ['Wood'])
+
+    def test_invalid_anchors_and_glow_do_not_write(self):
+        before = self.get()
+        for changes in ({'anchors': [dict(ANCHORS[0], dir=[0, 0, 0])]},
+                        {'glow': ['Missing']}, {'glow': 'Wood'}):
+            self.change(changes, status=400)
+            self.assertEqual(self.get(), before)
+
+    def test_parts_change_prunes_glow_and_validates_new_parts_first(self):
+        self.change({'glow': ['Wood']})
+        parts = [dict(PARTS[0], key='Metal')]
+        self.assertEqual(self.change({'parts': parts})['glow'], [])
+        # JSON order must not matter: the newly stamped part is valid for glow.
+        self.assertEqual(self.change({'glow': ['Wood'], 'parts': PARTS})['glow'], ['Wood'])
+
+    def test_builtin_accepts_anchors_and_glow(self):
+        row = self.change({'glow': ['Wood'], 'anchors': ANCHORS, 'parts': PARTS}, asset=BUILTIN)
+        self.assertTrue(row['builtin'])
+        self.assertEqual(self.get(BUILTIN), row)
+        self.assertEqual(row['glow'], ['Wood'])
+        self.assertEqual(row['anchors'][0]['id'], 'bulb')
+
+    def test_history_after_parts_change_keeps_glow_inside_parts(self):
+        self.change({'glow': ['Wood']})
+        self.assertEqual(self.change({'parts': [dict(PARTS[0], key='Metal')]})['glow'], [])
+        for action in ('undo', 'redo', 'reset', 'undo'):
+            response = self.client.post(f'{API}/{self.asset}/{action}', headers=self.parent,
+                                        json={'revision': self.get()['revision']})
+            self.assertEqual(response.status_code, 200, response.text)
+            row = response.json()
+            self.assertEqual([part['key'] for part in row['parts']], ['Metal'])
+            self.assertEqual(row.get('glow', []), [])
+            self.assertEqual(self.get(), row)
 
     def test_revision_conflict_409(self):
         before = self.get()

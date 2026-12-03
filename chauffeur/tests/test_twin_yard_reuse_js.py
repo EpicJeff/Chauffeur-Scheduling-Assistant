@@ -234,13 +234,16 @@ for(const editor of [true,false]) {
   assert.ok(releases>0,'retained resources are released at final disposal');
  });
  await test(`yard_rebuilt_when_site_changes (${editor?'editor':'live'})`,async()=>{
-  const v=await mount(fixture(),editor),group=yard(v);let disposed=0;
+  const v=await mount(fixture(),editor),group=yard(v);let disposed=0,matDisposed=0;
   group.traverse(o=>o.geometry?.addEventListener('dispose',()=>disposed++));
+  for(const m of new Set(group.userData.materials.values()))m.addEventListener('dispose',()=>matDisposed++);
   try{
    v.plan.site.fence[0].polyline[1][0]+=1;
    const record=beginEdit({op:'move'});await v.rebuild(v.plan,{timing:record});
    assert.notEqual(yard(v),group);assert.equal(record.yard_reused,false);assert.ok(record.detail.yard>0);assert.ok(disposed>0);
-   assert.equal(yard(v).userData.materials,group.userData.materials,'geometry edits retain compatible materials');
+   assert.notEqual(yard(v).userData.materials,group.userData.materials,'replacement yard owns its own material map snapshot');
+   assert.equal(matDisposed,0,'geometry edits do not dispose compatible materials');
+   for(const [k,m] of group.userData.materials)assert.equal(yard(v).userData.materials.get(k),m,'geometry edits retain compatible materials');
    for(const name of ['terrain','grass','plants','fences','hardscape','pool','fire_pits','retaining_walls','cards','batch','models','materials'])
     assert.ok(Number.isFinite(record.detail['yard_'+name]),name);
    assert.ok(Object.entries(record.detail).filter(([k])=>k.startsWith('yard_')).reduce((n,[,v])=>n+v,0)<=record.detail.yard+1);

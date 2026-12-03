@@ -11,10 +11,12 @@ export const visibilityKind = kind => KIND_ALIASES[kind] || kind;
 // the plan: restore before a deform, then take fresh backups of the result.
 export function createPieceVisibility() {
   let ids = new Set(), kinds = new Set();
+  let currentRoot = null;
   let seen = new WeakMap();
-  const ownerFields = ['pieceId', 'id', 'kind', 'visibilityKind', 'parentPieceId', 'buildingId', 'building', 'levelId', 'levelKey'];
+  const ownerFields = ['pieceId', 'id', 'fixtureId', 'kind', 'visibilityKind', 'parentPieceId', 'buildingId', 'building', 'levelId', 'levelKey'];
   const positions = new Map(), instances = new Map(), objects = new Map(), geometries = new Map();
-  const hidden = data => ids.has(data.pieceId ?? data.id) || ids.has(data.parentPieceId) || ids.has(data.buildingId ?? data.building)
+  const ownedRanges = new Map();
+  const hidden = data => ids.has(data.pieceId ?? data.id) || ids.has(data.fixtureId) || ids.has(data.parentPieceId) || ids.has(data.buildingId ?? data.building)
     || kinds.has(visibilityKind(data.visibilityKind ?? data.kind));
   function restore() {
     for (const [attribute, ranges] of positions) {
@@ -29,9 +31,18 @@ export function createPieceVisibility() {
       if (object.isLight) object.intensity = value;
       else object.visible = value;
     }
+    for (const [object, ranges] of ownedRanges) if (!object.userData?.disposed) for (const range of ranges) object.userData.setRangeVisibility(range, true);
+    // A rebuild may replace the recorded batch before the next frame enforces
+    // visibility. Re-sync its current ranges after restoring source objects.
+    currentRoot?.traverse(object => {
+      if (object.userData.setRangeVisibility && !object.userData.disposed) for (const range of object.userData.snapRanges || [])
+        object.userData.setRangeVisibility(range, true);
+    });
     for (const [object, original] of geometries) { object.geometry.dispose(); object.geometry = original; }
     positions.clear(); instances.clear(); objects.clear();
     geometries.clear();
+    ownedRanges.clear();
+    currentRoot = null;
     seen = new WeakMap();
   }
   function suppress(object) {
@@ -44,7 +55,7 @@ export function createPieceVisibility() {
   }
   function enforce(root) {
     // Optional imports and editor marker layers can arrive after rebuild.
-    if (root && (ids.size || kinds.size)) root.traverse(visit);
+    if (root && (ids.size || kinds.size)) { currentRoot = root; root.traverse(visit); }
     // Effect poses and editor marker draws own visible on every frame.
     for (const object of objects.keys()) {
       if (object.isLight) object.intensity = 0;
@@ -54,6 +65,7 @@ export function createPieceVisibility() {
   function apply(root) {
     restore();
     if (!root || !ids.size && !kinds.size) return;
+    currentRoot = root;
     root.traverse(visit);
   }
   function visit(object) {
@@ -87,6 +99,12 @@ export function createPieceVisibility() {
         }
         if (rows.length) { instances.set(object, rows); object.instanceMatrix.needsUpdate = true; }
       } else if (ranges && object.geometry?.attributes.position) {
+        if (data.setRangeVisibility) {
+          const rows = ranges.filter(range => range.count && hidden(range));
+          for (const range of rows) data.setRangeVisibility(range, false);
+          if (rows.length) ownedRanges.set(object, rows);
+          return;
+        }
         const attribute = object.geometry.attributes.position, rows = [];
         // Multiple registry entries can point at the same material batch.
         if (positions.has(attribute)) return;

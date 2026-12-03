@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { PICK_LAYER } from './twin_generator.js';
+import { SOURCE_LAYER } from './fixture_models.js';
 import { scaleStyledFadeAlpha } from './twin_library.js';
 
 // Presentation owns materials and draw groups, never receiving topology. Geometry
@@ -81,7 +82,7 @@ export function createSelectionFocus({ compile, render, failed, warmState = () =
       for (const object of pieces?.get(`${building}:${id}`) || []) eligible.add(object);
     const grouped = new Map();
     for (const object of eligible) {
-      if (!object.material || !object.geometry || object.layers.isEnabled(PICK_LAYER)) continue;
+      if (!object.material || !object.geometry || object.layers.isEnabled(PICK_LAYER) || object.layers.isEnabled(SOURCE_LAYER)) continue;
       let geometry = object.geometry;
       if (!grouped.has(geometry)) grouped.set(geometry, { groups: geometry.groups, baking: 0 });
       let geometryBase = grouped.get(geometry);

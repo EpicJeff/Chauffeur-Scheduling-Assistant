@@ -2,6 +2,7 @@ import { roomFloor, roomAt, cutHeight } from './twin_floors.js';
 // Viewing LOD uses lot feet (x, y, height). No work here depends on frame rate.
 import * as THREE from 'three';
 import { copyMaterialParams } from './twin_library.js';
+import { sourceMaterialOf } from './objects.js';
 
 const smooth = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
 export { cutHeight };
@@ -59,7 +60,7 @@ const modelFamilies = new WeakMap(), familyOwners = new WeakMap();
 export function createViewing(view, model, ground, changed, {explicit = false} = {}) {
   const owner = {}, transferred = new Set();
   const channels = [], buildings = [], obstacles = [];
-  const bindings = new Map(), replacements = [];
+  const bindings = new Map(), replacements = [], derivedListeners = new Map();
   let pinned = null, active = false, signature = '', selected = 'ext', transition = 0, previous = 0;
   let pinnedDistance = 0;
   const distanceToTarget = () => view.camera.position.distanceTo(view.controls.target) / .3048;
@@ -69,6 +70,32 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
   // editor's old sloped gable cuts. Keep the public domain flags meaningful.
   model.groups.gableCut.children.forEach(group => { group.visible = false; });
   const vector = p => [p.x / .3048, -p.z / .3048, p.y / .3048];
+  function refresh(source) {
+    const changed = [];
+    for (const [material, record] of bindings) if (record.source === source && record.parameters !== false) {
+      copyMaterialParams(source, material);
+      const binding = record.binding;
+      binding.opacity = material.userData.viewingOpacity; binding.depth = material.userData.viewingDepthWrite;
+      material.opacity = binding.opacity * binding.alpha;
+      material.depthWrite = binding.depth && binding.alpha > .999;
+      changed.push(material);
+    }
+    // Async model owners stage replacements. Updating their installed clone's
+    // shader inputs here would expose a cold program in the next frame.
+    for (const material of changed) material.dispatchEvent({type:'materialparamschange'});
+  }
+  function watchDerived(source) {
+    if (!sourceMaterialOf(source) || derivedListeners.has(source)) return;
+    const onChange = () => refresh(source);
+    const stop = () => {
+      source.removeEventListener('materialparamschange', onChange);
+      source.removeEventListener('dispose', stop);
+      derivedListeners.delete(source);
+    };
+    source.addEventListener('materialparamschange', onChange);
+    source.addEventListener('dispose', stop);
+    derivedListeners.set(source, stop);
+  }
   function channel(group, skipWalls = false) {
     const plane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1e6);
     const materials = [], originals = new Map(), shadows = [];
@@ -81,6 +108,7 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
           if (family) {
             if (!transferred.has(family)) {
               transferred.add(family);
+              watchDerived(family.source);
               for (const [m, previous] of family.members) {
                 const binding = {...previous.binding, m};
                 m.clippingPlanes = [plane]; materials.push(binding);
@@ -98,6 +126,7 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
             if (source.alphaTest > 0) m.forceSinglePass = true;
             const binding = {m, opacity: source.opacity, depth: source.depthWrite, alpha: 1};
             originals.set(source, m); materials.push(binding); bindings.set(m, {materials, binding, plane, source});
+            watchDerived(source);
           }
           return originals.get(source);
         };
@@ -257,20 +286,7 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
       for (const [plane] of saved) plane.constant = 1e6 * .3048;
       return () => saved.forEach(([plane, constant]) => { plane.constant = constant; });
     },
-    refresh(source) {
-      const changed = [];
-      for (const [material, record] of bindings) if (record.source === source && record.parameters !== false) {
-        copyMaterialParams(source, material);
-        const binding = record.binding;
-        binding.opacity = material.userData.viewingOpacity; binding.depth = material.userData.viewingDepthWrite;
-        material.opacity = binding.opacity * binding.alpha;
-        material.depthWrite = binding.depth && binding.alpha > .999;
-        changed.push(material);
-      }
-      // Async model owners stage replacements. Updating their installed clone's
-      // shader inputs here would expose a cold program in the next frame.
-      for (const material of changed) material.dispatchEvent({type:'materialparamschange'});
-    },
+    refresh,
     adopt(source, material, {parameters = true} = {}) {
       const record = bindings.get(source); if (!record) return;
       const binding = {...record.binding, m: material};
@@ -292,6 +308,7 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
       });
     },
     dispose({ deferMaterials = false } = {}) {
+      for (const stop of [...derivedListeners.values()]) stop();
       domainVisibility.forEach(([group, visible]) => { group.visible = visible; });
       for (const {object, source, next} of replacements) {
         const current = [].concat(object.material || []);

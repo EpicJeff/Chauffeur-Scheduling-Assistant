@@ -13,8 +13,8 @@ DRIVER = FIX1_DRIVER.split("await check('A_program_keys")[0].replace(
 ).replace(
     "source:r.source.toString()+'",
     """source:r.source.toString().replace(
-     'export function disposeObject(root, { keepMaterials = new Set() } = {}) {',
-     'export function disposeObject(root, { keepMaterials = new Set() } = {}) { globalThis.__disposedCopies?.push(root);')+'"""
+     'export function disposeObject(root, { keepMaterials = new Set(), skipMaterials = null } = {}) {',
+     'export function disposeObject(root, { keepMaterials = new Set(), skipMaterials = null } = {}) { globalThis.__disposedCopies?.push(root);')+'"""
 ).replace(
     " if(url.endsWith('/twin_yard.js?baseline'))",
     """ if(url.endsWith('/static/twin/twin_generator.js')){

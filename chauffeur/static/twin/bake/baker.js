@@ -50,7 +50,7 @@ export function bakeLayout(atlas, layout, lights, history, published = {}, recor
     // a rebuild of every light; none of its published channels can be trusted.
     prior = new Map(); ownershipReset = true; published = {};
   }
-  const copies = placedCopies(atlas.room.plan);
+  const copies = placedCopies(atlas.room.plan, records);
   const modelInputs = copyInputs(records, materialsById);
   lights = reachLights(atlas.room, lights).map(l => ({...l,
     occluders: occluderHash(copies, lightSource(atlas.room.plan, l).source, l.range, modelInputs),
@@ -506,7 +506,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       const result = await settleManifest();
       if (enabled && manifest && packed && valid()) {
         try {
-          const copies = placedCopies(plan);
+          const copies = placedCopies(plan, records || {});
           if (runGrids.size || copies.length) {
             runGridLayout ||= gridLayout(plan);
             const totals = {points:0, bytes:0, ms:0, maskMs:0, foldedOrDropped:0};

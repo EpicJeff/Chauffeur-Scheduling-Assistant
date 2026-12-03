@@ -1,5 +1,6 @@
 import { Box3, Matrix4, Vector3 } from 'three';
 import { PICK_LAYER } from '../twin_generator.js';
+import { SOURCE_LAYER } from '../fixture_models.js';
 
 // Single bounds source for marquee selection and view outlines:
 // structural proxies already retain their boxes; yard batches and instanced
@@ -210,7 +211,7 @@ function normalizeOwnerRef(ref, plan, ghostYardIds) {
 
 function visitSubtree(object, inherited, visible, onBox, targetId = null) {
   if (!object || !visible(object) || object.isLine || object.isSprite) return;
-  if (object.layers?.isEnabled?.(PICK_LAYER)) return;
+  if (object.layers?.isEnabled?.(PICK_LAYER) || object.layers?.isEnabled?.(SOURCE_LAYER)) return;
   const ud = object.userData || {};
   // Never walk or allocate per lawn/edge grass blade, and skip ghosts.
   if (ud.yardGrass || ud.yardPart === 'grass' || ud.ghost) return;
@@ -263,6 +264,10 @@ export function selectionBoxFor({ yard, scene, plan, visible = () => true, piece
     if (!box) { box = itemBox.clone(); matchedRef = ref; }
     else box.union(itemBox);
   };
+  if (kind === 'light_fixture' && yard && visible(yard)) {
+    visitSubtree(yard, {}, visible, collect, pieceId);
+    if (matchedRef) return {...matchedRef, box};
+  }
   if (kind === 'light_fixture' || kind === 'effect_fixture' || buildingId) {
     for (const marker of fixtureMarkerObjects(scene)) {
       const id = marker.userData.effectId || marker.userData.fixtureId;
