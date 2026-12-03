@@ -722,7 +722,8 @@ def scenario_draw_routes_and_coverage():
         with mock.patch.object(sa, 'update_unit', return_value={'status': 'waiting', 'retry_at': '2026-12-03T00:00:00'}) as upd:
             res = req('POST', 'tests/empty-exam/draw', {'member_id': 'student'})
             check(upd.call_count == 1 and upd.call_args.kwargs.get('foreground') is True, 'one foreground update_unit')
-            check(res == {'status': 'waiting', 'retry_at': '2026-12-03T00:00:00'}, 'waiting propagated when still empty')
+            check(res == {'status': 'waiting', 'retry_at': '2026-12-03T00:00:00',
+                          'message': 'The AI provider is busy.'}, 'provider wait and retry propagated when still empty')
         ss.update_material(empty_material['id'], {'digested_hash': empty_material['text_hash']})
         with mock.patch.object(sa, 'update_unit', side_effect=AssertionError('No work to build')) as upd:
             res = req('POST', 'tests/empty-exam/draw', {'member_id': 'student'})
@@ -891,7 +892,109 @@ def scenario_draw_service_outcomes_and_guard_cleanup():
               'non-none draw passes through unchanged')
 
 
+def scenario_draw_provider_failure_message():
+    from services import model_pools
+    seed()
+    with mock.patch.object(model_pools, 'credentials', return_value=('test-model', 'test-provider-key')), \
+            mock.patch.object(model_pools, 'call_pool_json', side_effect=RuntimeError('wire failure')) as pool, \
+            mock.patch.object(auth, 'enforcing', return_value=False), \
+            mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        response = TestClient(main.app).post('/api/study/tests/exam/draw',
+            json={'member_id': 'student'}, headers={'x-member-token': 'student'})
+    check(response.status_code == 200 and pool.call_count == 1, 'real foreground update handles provider error')
+    check(response.json() == dict(status='waiting', retry_at=None,
+          message='Building the question pool from the unit. Try again in a minute.'),
+          'provider error does not claim an allowance wait')
+    check(not sa.test_build_running('exam'), 'provider failure releases draw guard')
+
+
+def scenario_draw_busy_unit_message():
+    u, *_ = seed()
+    with sa._UNIT_LOCK:
+        sa._UPDATING_UNITS.add(u['id'])
+    try:
+        result = sa.draw_or_build('exam', 'student')
+        check(result == dict(status='waiting', retry_at=None,
+              message='Building the question pool from the unit. Try again in a minute.'),
+              'real busy-unit update does not claim an allowance wait')
+        check(u['id'] in sa._UPDATING_UNITS, 'busy update preserves the other updater guard')
+    finally:
+        with sa._UNIT_LOCK:
+            sa._UPDATING_UNITS.discard(u['id'])
+    check(not sa.test_build_running('exam'), 'busy unit releases draw guard')
+
+
+def scenario_draw_provider_retry_message():
+    from services import model_pools
+    seed()
+    retry = (dt.datetime.now().astimezone() + dt.timedelta(minutes=5)).isoformat()
+    with mock.patch.object(model_pools, 'credentials', return_value=('test-model', 'test-provider-key')), \
+            mock.patch.object(model_pools, 'call_pool_json', return_value={'deferred': True, 'retry_at': retry}):
+        result = sa.draw_or_build('exam', 'student')
+    check(result == dict(status='waiting', retry_at=retry, message='The AI provider is busy.'),
+          'real provider retry gets a busy message and keeps retry time')
+
+
+def scenario_draw_requires_eligible_taught_material():
+    for reason in ('untaught', 'hidden', 'unreadable', 'empty'):
+        u, m, *_ = seed()
+        # This unit's other material is past the taught line. Neither unit may build.
+        if reason == 'untaught':
+            ss.update_material(m['id'], {'meta': {}})
+            ss.update_unit(u['id'], {'hand_line': 0})
+        else:
+            ss.update_unit(u['id'], {'hand_line': 1})
+            if reason == 'unreadable':
+                ss.upsert_canvas_material(u['id'], 'student', m['canvas_item_id'], type='Page',
+                    title=m['title'], position=m['position'], text=m['text'],
+                    canvas_updated=None, readable=False)
+            else:
+                ss.update_material(m['id'], {'hidden': True} if reason == 'hidden' else {'text': ''})
+        other = ss.create_unit('student', 'science', 'Untaught')
+        ss.upsert_canvas_material(other['id'], 'student', '3', type='Page', title='Future',
+            position=1, text='Future cells.', canvas_updated=None, readable=True,
+            meta={'drip': True, 'unlock_at': '2099-01-01T00:00:00Z'})
+        sa.set_test_units('exam', [u['id'], other['id']])
+        p = ss.add_point(u['id'], m['id'], 'Cells', 'Cells have membranes.')
+        ss.add_question(u['id'], p['id'], m['id'], 'recall', 'What surrounds cells?',
+                        {'kind': 'term', 'correct': SECRET})
+        with mock.patch.object(sa, 'update_unit', side_effect=AssertionError('No drawable material')) as upd:
+            result = sa.draw_or_build('exam', 'student')
+        check(result == dict(status='none', retry_at=None) and upd.call_count == 0,
+              reason + ' material neither draws nor starts any linked-unit build')
+
+
+def scenario_draw_time_budget():
+    for multi_unit in (False, True):
+        u, *_ = seed()
+        if multi_unit:
+            other = ss.create_unit('student', 'science', 'Second')
+            ss.add_scan_material(other['id'], 'student', 'Reading', 'Cells divide.')
+            sa.set_test_units('exam', [u['id'], other['id']])
+        clock = mock.Mock(return_value=100.0)
+        def build(uid, *, foreground):
+            clock.return_value = 145.0
+            return {'status': 'updated'}
+        with mock.patch.object(sa, 'update_unit', side_effect=build) as upd:
+            result = sa.draw_or_build('exam', 'student', monotonic=clock)
+        check(upd.call_count == 1 and result == dict(status='waiting', retry_at=None,
+              message='Building the question pool from the unit. Try again in a minute.'),
+              '45-second budget prevents another call within or across linked units')
+        check(not sa.test_build_running('exam'), 'time budget releases draw guard')
+    # Start the clock at the tap, including the initial draw and lookups.
+    seed()
+    clock = mock.Mock(side_effect=[100.0, 146.0])
+    with mock.patch.object(sa, 'update_unit', side_effect=AssertionError('Budget already spent')) as upd:
+        result = sa.draw_or_build('exam', 'student', budget_s=45, monotonic=clock)
+    check(upd.call_count == 0 and result['status'] == 'waiting', 'initial work counts against tap budget')
+
+
 if __name__ == '__main__':
+    scenario_draw_provider_failure_message()
+    scenario_draw_busy_unit_message()
+    scenario_draw_provider_retry_message()
+    scenario_draw_requires_eligible_taught_material()
+    scenario_draw_time_budget()
     scenario_empty_pool_builds_until_draw_or_bound()
     scenario_empty_pool_bound_and_inflight_messages()
     scenario_draw_service_outcomes_and_guard_cleanup()

@@ -173,7 +173,23 @@ def scenario_empty_pool_builds_for_argyle():
           'Argyle uses the honest service waiting message')
 
 
+def scenario_empty_pool_wait_messages_for_argyle():
+    from services import model_pools
+    for reply in (RuntimeError('wire failure'), {'deferred': True, 'retry_at': '2099-01-01T00:00:00Z'}):
+        seed()
+        with mock.patch.object(model_pools, 'credentials', return_value=('test-model', 'test-provider-key')), \
+                mock.patch.object(model_pools, 'call_pool_json', side_effect=reply if isinstance(reply, Exception) else None,
+                                  return_value=reply) as pool:
+            result = tools.execute_tool('make_practice_test', {'test_name': 'Cell test'},
+                                        actor=storage.get_member('student'))
+        expected = ('Building the question pool from the unit. Try again in a minute.'
+                    if isinstance(reply, Exception) else 'The AI provider is busy.')
+        check(pool.call_count == 1 and result['message'] == expected,
+              'Argyle passes the real foreground service wait message through')
+
+
 if __name__ == '__main__':
+    scenario_empty_pool_wait_messages_for_argyle()
     scenario_empty_pool_builds_for_argyle()
     scenario_summary_cost_and_parity()
     scenario_blank_and_ambiguous_inputs()

@@ -60,7 +60,7 @@ and to the material item it came from.
 ## Building against the list
 
 - **Build step** (`study_unit` workflow, reworked): the input is the
-  uncovered points (id, topic and text), at most 40 per call. The points carry
+  uncovered points (id, topic and text), at most 25 per call. The points carry
   the facts, so raw material is not re-sent. The output is:
   - `bullets: [{point_id, text}]`;
   - `cards: [{point_id, front, answer}]`: 1 to 3 per point;

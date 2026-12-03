@@ -12,6 +12,7 @@ import math
 import random
 import re
 import threading
+import time
 import unicodedata
 
 from services import deletion, storage, study_check, study_store
@@ -1091,6 +1092,9 @@ def _update_unit(unit_id, *, foreground=False, now=None, settings=None):
     payload = dict(unit=unit['name'], course=_unit_course_name(unit))
     materials = {m['id']: m for m in study_store.list_materials(unit_id)}
     if pending:
+        if foreground:
+            line = _compute_line(unit, list(materials.values()), now)
+            pending.sort(key=lambda m: not is_taught(m, line))
         sent = _input_materials(pending, whole=True, max_chars=OUTLINE_CHUNK_CHARS)
         payload.update(
             instruction='Outline every fact and idea covered by these chunks. Return '
@@ -1143,17 +1147,22 @@ def _update_unit(unit_id, *, foreground=False, now=None, settings=None):
     return result
 
 
+def _taught_pool_materials(unit_id, now):
+    """Readable, non-empty, visible materials eligible for a taught pool draw."""
+    unit = study_store.get_unit(unit_id)
+    if unit is None:
+        return {}
+    materials = study_store.list_materials(unit_id)
+    line = _compute_line(unit, materials, now)
+    return {m['id']: m for m in materials
+            if m.get('readable') and m.get('text') and is_taught(m, line)}
+
+
 def _pool_candidates(unit_ids, now):
     """Read-only eligible pool questions and per-topic first point order across units."""
     candidates, topic_order = [], {}
     for unit_index, unit_id in enumerate(unit_ids):
-        unit = study_store.get_unit(unit_id)
-        if unit is None:
-            continue
-        materials = study_store.list_materials(unit_id)
-        line = _compute_line(unit, materials, now)
-        taught = {m['id']: m for m in materials
-                  if m.get('readable') and not m.get('hidden') and is_taught(m, line)}
+        taught = _taught_pool_materials(unit_id, now)
         points = study_store.list_points(unit_id, include_hidden=False)
         for point in points:
             order = (unit_index, point['seq'])
@@ -1268,8 +1277,10 @@ def draw_practice_test(task_id, member_id, *, now=None, rng=None):
     return study_store.save_draw(task_id, member_id, unit_ids, drawn, today=now.date())
 
 
-def draw_or_build(task_id, member_id, *, max_calls=4):
+def draw_or_build(task_id, member_id, *, max_calls=4, budget_s=45, monotonic=None):
     """Draw immediately, or make bounded foreground progress on an empty pool."""
+    monotonic = time.monotonic if monotonic is None else monotonic
+    deadline = monotonic() + budget_s
     result = draw_practice_test(task_id, member_id)
     if result.get('id') or result.get('status') != 'none':
         return result
@@ -1277,7 +1288,8 @@ def draw_or_build(task_id, member_id, *, max_calls=4):
     if not task or task.get('member_id') != member_id:
         return dict(status='none', retry_at=None)
     unit_ids = link_test(task)
-    if not unit_ids:
+    now = _now()
+    if not any(_taught_pool_materials(uid, now) for uid in unit_ids):
         return dict(status='none', retry_at=None)
     with _BUILD_LOCK:
         if task_id in _BUILDING_TESTS:
@@ -1285,11 +1297,13 @@ def draw_or_build(task_id, member_id, *, max_calls=4):
         _BUILDING_TESTS.add(task_id)
     try:
         calls = 0
-        while calls < max_calls:
+        while calls < max_calls and monotonic() < deadline:
             worked = False
             for uid in unit_ids:
                 if not (_pending(uid) or _buildable(uid)):
                     continue
+                if monotonic() >= deadline:
+                    break
                 worked = True
                 outcome = update_unit(uid, foreground=True)
                 calls += 1
@@ -1300,8 +1314,9 @@ def draw_or_build(task_id, member_id, *, max_calls=4):
                     return dict(status='no key', retry_at=None)
                 if outcome.get('status') == 'waiting':
                     waiting = dict(status='waiting', retry_at=outcome.get('retry_at'))
-                    if outcome.get('message'):
-                        waiting['message'] = outcome['message']
+                    waiting['message'] = outcome.get('message') or (
+                        'The AI provider is busy.' if waiting['retry_at'] else
+                        'Building the question pool from the unit. Try again in a minute.')
                     return waiting
                 if calls >= max_calls:
                     break

@@ -262,9 +262,11 @@ def scenario_daily_retry_marker():
     u = unit()
     m = material(u)
     retry = NOW + dt.timedelta(minutes=5)
+    outlines = iter([{'deferred': True, 'retry_at': retry.timestamp()}, outline(m)])
+    def reply(*args, **kw):
+        return next(outlines) if kw['workflow'] == 'study_outline' else build(ss.list_points(u['id']))
     with mock.patch.object(storage, 'get_all_members', return_value=[dict(id=u['member_id'])]), \
-            mock.patch.object(model_pools, 'call_pool_json', side_effect=[
-                {'deferred': True, 'retry_at': retry.timestamp()}, {}, {}]) as pool:
+            mock.patch.object(model_pools, 'call_pool_json', side_effect=reply) as pool:
         sa.run_daily(NOW, settings={})
         check(storage.get_app_state('study_daily_run') == dict(
             date=TODAY.isoformat(), retry_at=retry.timestamp()), 'same-day retry marker')
@@ -273,8 +275,11 @@ def scenario_daily_retry_marker():
             check(sa.run_daily(retry - dt.timedelta(seconds=1)) == dict(tests=0, units=0), 'early retry idle')
             read.assert_called_once_with('study_daily_run')
         check(pool.call_count == 1, 'waiting does not call pool')
-        check(sa.run_daily(retry, settings={}) == dict(tests=0, units=2), 'retry runs at deadline with one empty-outline retry')
+        check(sa.run_daily(retry, settings={}) == dict(tests=0, units=2), 'retry runs outline and build at deadline')
         check(pool.call_count == 3 and storage.get_app_state('study_daily_run') == TODAY.isoformat(), 'retry completed')
+        check([p['text'] for p in ss.list_points(u['id'], False)] == ['Cells have membranes.'],
+              'retried pass writes real outline points')
+        check(sa.coverage(u['id'])['covered'] == 1, 'retried pass builds all pieces for its point')
 
 
 def scenario_daily_final_deferrals():
@@ -1642,7 +1647,21 @@ def scenario_empty_outline_success_and_edit_reset():
           and changed['meta'].get('outline_empty') == 1, 'edited text gets a fresh empty retry')
 
 
-SCENARIOS += [scenario_empty_outline_retries_same_chunk_once, scenario_empty_outline_success_and_edit_reset]
+def scenario_foreground_outline_prioritizes_taught():
+    for foreground in (False, True):
+        reset()
+        u = unit()
+        later = material(u, 2, text='Later ' * 2400, drip=True, unlock_at='2099-01-01T00:00:00Z')
+        taught = material(u, 1, text='Taught ' * 2000, today=TODAY + dt.timedelta(days=1), completed=True)
+        with mock.patch.object(model_pools, 'call_pool_json', return_value={}) as pool:
+            update(u, foreground=foreground)
+        sent = json.loads(pool.call_args.args[3])['materials']
+        check([m['id'] for m in sent] == [taught['id'] if foreground else later['id']],
+              'foreground outlines taught material first; daily keeps its existing order')
+
+
+SCENARIOS += [scenario_empty_outline_retries_same_chunk_once, scenario_empty_outline_success_and_edit_reset,
+              scenario_foreground_outline_prioritizes_taught]
 
 
 if __name__ == '__main__':
