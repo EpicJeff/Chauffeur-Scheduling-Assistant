@@ -27,7 +27,7 @@ The Python twin of the frame lives in `services/twin_porch_stairs.py` (task 3) a
 | 3 | Porch stair model, ops, follow-on-move, local ops, Argyle | Codex |
 | 4 | Shared `stairFlight`, porch stair geometry and picking | Codex (Gemini out until Dec 8) |
 | 5 | Porch stair editor: side select, Stairs card, stair handles, Scene tree | Codex |
-| 7 | Porch corners: add (+) and remove (Alt-click) | Codex |
+| 7 | Porch corners: moved to the next build | - |
 | 6 | Look check, cost numbers, demo shot, capabilities, version | Claude (runs last) |
 
 ### 2. Side handles and side drag (Codex)
@@ -79,7 +79,9 @@ The Python twin of the frame lives in `services/twin_porch_stairs.py` (task 3) a
   - Neighbours: `test_twin_scene_tree_js.py`, `test_twin_porch_posts_editor_js.py`.
   - After any template class change, run `tools/build_tailwind.py`.
 
-### 7. Porch corners: add and remove (Codex, after task 5)
+### 7. Porch corners: add and remove (moved to the next build)
+
+Owner, 2026-12-03: lands with clipping at the house in the next build. Kept as its starting plan.
 
 Design part 3. Runs after task 5 because both touch `handles.js`. Also: the free-span and overlap checks are per edge, so at a concave corner of an L a stair on one side can overlap a flight on the adjacent side; check overlap across adjacent sides (task 3 review nit 4).
 

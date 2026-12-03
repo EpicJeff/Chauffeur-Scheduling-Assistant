@@ -6,7 +6,7 @@ Hub items: `drag-side-of-porch`, `add-porch-stairs`. One build.
 
 - Select a room or porch and drag any side straight in or out by its middle handle. Corners on that side move together, so the side stays straight. Posts, doors, windows, wall items and porch stairs on that side go with it. One undo step.
 - Select a porch side and add stairs from the porch floor down to the ground. Choose width, position along the side, rise and run, rails and materials. Move the stairs along the side by dragging them. Stairs follow later side and corner drags.
-- Add a corner to a porch by tapping or dragging a **+** on an open side, and remove one with Alt-click, like a yard pad.
+- Porch corners (Part 3) moved to the next build, with clipping at the house (owner, 2026-12-03).
 
 ## Part 1: side handles
 
@@ -76,6 +76,8 @@ The stairs are emitted with the porch foundation pieces, in the generator's exis
 - Side drag: editor-only work on pointer move (the existing wall-drag preview). No render or bake change beyond the moved geometry.
 
 ## Part 3: add and remove porch corners (owner ask, folded in 2026-12-03)
+
+**Moved to the next build** (owner, 2026-12-03), together with clipping the porch at the house walls. Kept here as that build's starting point.
 
 **Today.** A porch's corners can be dragged one at a time, but a porch can't gain or lose a corner, so an L-shaped or notched porch must be drawn that way from the start. Pads already do this: tap or drag a **+** to add a corner, Alt-click a corner to remove it.
 
