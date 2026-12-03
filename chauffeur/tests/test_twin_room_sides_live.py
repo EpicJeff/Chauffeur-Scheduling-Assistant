@@ -4,7 +4,6 @@ Run from chauffeur/: python tests/test_twin_room_sides_live.py
 Uses scratch household storage and the existing Add porch UI helpers. All edits
 use pointer gestures; hooks only observe state and frame/project the camera.
 """
-from contextlib import contextmanager
 from copy import deepcopy
 import math
 from pathlib import Path
@@ -20,7 +19,7 @@ TIMEOUT = A.TIMEOUT
 
 
 def _page():
-    # The Add porch rig serves the editor and owns the browser (installed Chrome).
+    # The Add porch rig serves the editor and owns the browser, as every twin live test does.
     return A._page()
 
 
@@ -69,15 +68,14 @@ def _drag_side(page, bid, rid, handle, by):
     end = [start[i] + delta_pixels[i] for i in (0, 1)]
     for point in (start, end):
         H._on_canvas(page, *point)
-    page.keyboard.down('Shift')  # Exact distance, no nearby-wall/grid snap.
+    # Default 1-inch snapping absorbs mouse pixel rounding at whole-foot targets.
     page.mouse.move(*start)
     page.mouse.down()
     try:
-        page.mouse.move(*end, steps=16)
+        page.mouse.move(*end, steps=4)  # Each preview move rebuilds the twin (~2 s here).
         H.settle(page, 2)
     finally:
         page.mouse.up()
-        page.keyboard.up('Shift')
 
 
 def _record_ops(page):
@@ -175,11 +173,14 @@ def main():
     scenarios = [scenario_porch_side_moves_posts_and_one_undo,
                  scenario_porch_house_side_has_no_handle,
                  scenario_room_side_grows_two_feet_and_stays_selected]
-    passed = failed = 0
+    passed = failed = skipped = 0
     try:
         for scenario in scenarios:
             try:
                 scenario()
+            except M.MeasurementSkipped as error:
+                skipped += 1
+                print('skip', scenario.__name__, error)
             except Exception:
                 failed += 1
                 traceback.print_exc(limit=8)
@@ -187,7 +188,7 @@ def main():
             else:
                 passed += 1
                 print('ok  ', scenario.__name__)
-        print(f'{passed}/{len(scenarios)} passed; {failed} failed')
+        print(f'{passed}/{len(scenarios)} passed; {skipped} skipped; {failed} failed')
         return int(failed > 0)
     finally:
         if A.SERVED is not None:

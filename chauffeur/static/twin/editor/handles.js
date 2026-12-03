@@ -106,8 +106,9 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       let centre = [0, 1].map(i => room.polygon.reduce((n, p) => n + p[i], 0) / room.polygon.length);
       if (!contains(room.polygon, centre)) centre = room.polygon[0].map((v, i) => v * .99 + centre[i] * .01);
       add('room', room.id, [...centre, z], room.level);
-      for (const edge of sideHandleEdges(building, room))
-        add('room_side', room.id, [...roomSide(room, edge).middle, z], room.level, { edge });
+      if (selected.kind === 'room' && selected.id === room.id && room.joints?.length)
+        for (const edge of sideHandleEdges(building, room))
+          add('room_side', room.id, [...roomSide(room, edge).middle, z], room.level, { edge });
     }
     const wall = building.walls.find(w => selected.kind === 'wall' && w.id === selected.id);
     const stair = building.stairs?.find(s => selected.kind === 'stair' && s.id === selected.id);
@@ -216,7 +217,12 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       row.node.style.transform = '';
       if (handle.kind === 'room_side') {
         const room = building.rooms.find(r => r.id === handle.id), side = roomSide(room, handle.edge);
-        const a = project(building, [...side.a, handle.at[2]], false), b = project(building, [...side.b, handle.at[2]], false);
+        let a = project(building, [...side.a, handle.at[2]], false), b = project(building, [...side.b, handle.at[2]], false);
+        if (!a || !b) {
+          const reach = Math.min(0.5, side.length / 2);
+          a = project(building, [...side.middle.map((v, i) => v - side.axis[i] * reach), handle.at[2]], false);
+          b = project(building, [...side.middle.map((v, i) => v + side.axis[i] * reach), handle.at[2]], false);
+        }
         const angle = a && b ? Math.atan2(b[1] - a[1], b[0] - a[0]) : 0;
         row.node.style.transform = `translate(-50%, -50%) rotate(${angle}rad)`;
       }
@@ -335,7 +341,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       const floorOffset = handle.at[2] - (building.levels.find(l => l.id === handle.level)?.elevation || 0);
       const start = view.floorAt(event.clientX, event.clientY, `${building.id}:${handle.level}`, floorOffset);
       const selection = handle.kind === 'room_side'
-        ? { kind: 'side', building: building.id, id: handle.id, room: handle.id, edge: handle.edge }
+        ? { kind: 'side', building: building.id, id: handle.id, room: handle.id, edge: handle.edge, level: handle.level }
         : { ...getSelection(), ...handle };
       if (!drag.begin(selection, start)) return false;
       if (handle.kind === 'room_side') typed.show('length', 0, [event.clientX, event.clientY]);

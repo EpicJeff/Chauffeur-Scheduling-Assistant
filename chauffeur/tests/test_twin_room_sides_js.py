@@ -61,7 +61,8 @@ function editor(plan, {refuse = false} = {}) {
   const abort=new AbortController();
   handles=createHandles({view,getPlan:()=>plan,getSelection:()=>selected,canEdit:()=>true,
     drag,onCommit:async op=>ops.push(op),signal:abort.signal});
-  return {b,host,handles,drag,ops,rebuilds,view,event,selection:()=>selected,
+  return {b,host,handles,drag,ops,rebuilds,view,event,world,selection:()=>selected,
+    select(value){selected=value;},
     cleanup(){abort.abort();host.remove();}};
 }
 const selection={kind:'side',building:'b',id:'r',room:'r',edge:0};
@@ -82,6 +83,39 @@ const selection={kind:'side',building:'b',id:'r',room:'r',edge:0};
     assert.equal(t.handles.handles().filter(h=>h.kind==='room_side').length,0);
   }
   t.cleanup();ok('porch house side, ghost and proposal have no side handles');
+}
+{
+  const t=editor(fixture());
+  t.select({kind:'wall',building:'b',id:'w0',room:'r',level:'L1'});
+  assert.equal(t.handles.handles().filter(h=>h.kind==='room_side').length,0);
+  const hit=t.handles.hit(t.event([6,0,0]));
+  assert.equal(hit.kind,'wall');assert.equal(hit.id,'w0');
+  t.cleanup();ok('focused room wall keeps its midpoint handle without side bars');
+}
+{
+  const t=editor(fixture(true));
+  const id='post:r:1';
+  t.select({kind:'porch_post',building:'b',id,room:'r',level:'L1'});
+  assert.equal(t.handles.handles().filter(h=>h.kind==='room_side').length,0);
+  const hit=t.handles.hit(t.event([6,0,0]));
+  assert.equal(hit.kind,'porch_post');assert.equal(hit.id,id);
+  t.cleanup();ok('focused porch mid-side post keeps its own handle hit');
+}
+{
+  for(const joints of [undefined,[]]) {
+    const p=fixture();p.buildings[0].rooms[0].joints=joints;
+    const t=editor(p);
+    assert.equal(t.handles.handles().filter(h=>h.kind==='room_side').length,0);
+    assert.throws(()=>moveGesture(p,selection),LocalMissing);
+    assert.equal(t.drag.begin(selection,[6,0]),false);
+    t.cleanup();
+  }
+  for(const mutate of [b=>{delete b.joints;},b=>{b.joints=[];},
+    b=>{b.rooms[0].joints=['stale'];},b=>{b.rooms[0].joints=['j2','j3'];}]) {
+    const p=fixture();mutate(p.buildings[0]);
+    assert.throws(()=>moveGesture(p,selection),LocalMissing);
+  }
+  ok('missing room joints hide side bars; missing/stale/off-side joints reject side gestures');
 }
 {
   const p=fixture(false,true), g=moveGesture(p,selection);
@@ -109,7 +143,10 @@ const selection={kind:'side',building:'b',id:'r',room:'r',edge:0};
 }
 {
   const t=editor(fixture()), start=t.event([6,0,0]);
+  const begin=t.drag.begin;let dragSelection;
+  t.drag.begin=(s,p)=>{dragSelection=s;return begin(s,p);};
   assert.ok(t.handles.begin(start));await t.handles.finish(false,true);assert.equal(t.ops.length,0);
+  assert.equal(dragSelection.level,'L1');
   assert.ok(t.handles.begin(start));t.handles.update(t.event([9,0,0]),{free:true});
   await t.handles.finish();assert.equal(t.ops.length,0);assert.equal(t.selection().kind,'room');
   assert.ok(t.handles.begin(start));await t.handles.commit(.0005);assert.equal(t.ops.length,0);
@@ -162,6 +199,31 @@ const selection={kind:'side',building:'b',id:'r',room:'r',edge:0};
   const visible=t.host.querySelectorAll('.editor-handle-room_side');assert.equal(visible.length,2);
   visible.forEach(node=>near(Math.sin(parseFloat(node.style.transform.match(/rotate\((.*)rad\)/)[1])+25*Math.PI/180),0));
   t.cleanup();ok('side bar keeps its angle when its endpoints extend outside the viewport');
+}
+{
+  const p=fixture(), b=p.buildings[0];b.rotation=25;
+  const stretch=point=>{point[0]=(point[0]-6)*30+6;};
+  b.rooms[0].polygon.forEach(stretch);b.joints.forEach(j=>stretch(j.at));
+  b.walls.forEach(w=>{stretch(w.from);stretch(w.to);});
+  const t=editor(p), side=roomSide(b.rooms[0],0), middle=t.world([...side.middle,0]);
+  t.view.camera.position.copy(middle).add(new THREE.Vector3(0,3,4));
+  t.view.camera.lookAt(middle);t.view.camera.far=10;
+  t.view.camera.updateProjectionMatrix();t.view.camera.updateMatrixWorld(true);
+  const depth=point=>t.world([...point,0]).project(t.view.camera).z;
+  assert.ok(Math.abs(depth(side.a))>1 || Math.abs(depth(side.b))>1);
+  assert.ok(Math.abs(depth(side.middle))<1);
+  const a=t.event([...side.middle.map((v,i)=>v-side.axis[i]*.5),0]);
+  const c=t.event([...side.middle.map((v,i)=>v+side.axis[i]*.5),0]);
+  const expected=Math.atan2(c.clientY-a.clientY,c.clientX-a.clientX);
+  assert.ok(Math.abs(expected)>.1,'Fallback must distinguish an angled bar from zero radians');
+  t.handles.refresh();
+  const node=t.host.querySelectorAll('.editor-handle-room_side').find(n=>{
+    const e=t.event([...side.middle,0]);
+    return Math.hypot(parseFloat(n.style.left)-e.clientX,parseFloat(n.style.top)-e.clientY)<1e-7;
+  });
+  assert.ok(node,'The side midpoint remains visible');
+  near(parseFloat(node.style.transform.match(/rotate\((.*)rad\)/)[1]),expected);
+  t.cleanup();ok('depth-clipped endpoints use nearby midpoint projections for bar angle');
 }
 assert.deepEqual(domErrors,[]);console.log(`${passed}/${passed} passed`);
 """

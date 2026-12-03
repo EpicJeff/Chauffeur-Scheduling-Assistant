@@ -115,12 +115,13 @@ export function moveGesture(plan, selection) {
     normal = side.out; origin = side.middle;
     moved.clear();
     const cycle = new Set(piece.joints || []);
-    for (const joint of building.joints) {
+    for (const joint of building.joints || []) {
       if (!cycle.has(joint.id)) continue;
       const v = delta(joint.at, side.a), along = dot(v, side.axis);
       if (Math.abs(dot(v, normal)) <= 1e-5 && along >= -1e-6 && along <= side.length + 1e-6)
         moved.add(joint.id);
     }
+    if (!moved.size) throw new LocalMissing(`Missing side joints: ${selection.edge}`);
   }
   if (selection.kind === 'wall') {
     const d = delta(piece.to, piece.from), length = Math.hypot(...d);
