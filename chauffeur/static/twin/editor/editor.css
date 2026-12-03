@@ -192,7 +192,8 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 .editor-handles { pointer-events: none; }
 .editor-handle { position: fixed; z-index: 3; width: 10px; height: 10px; transform: translate(-50%, -50%); border: 1px solid var(--editor-accent); border-radius: 50%; background: var(--editor-panel); backdrop-filter: blur(16px); }
 .editor-handle-joint { background: var(--editor-accent); }
-.editor-handle-porch_post { width: 14px; height: 14px; border-width: 2px; background: var(--editor-accent); }
+.editor-handle-room_side { width: 18px; height: 6px; border-radius: 3px; background: var(--editor-accent); }
+.editor-handle-porch_post, .editor-handle-porch_stair_middle { width: 14px; height: 14px; border-width: 2px; background: var(--editor-accent); }
 .editor-dimensions button { position: fixed; z-index: 3; pointer-events: auto; transform: translate(-50%, -50%); background: var(--editor-panel); backdrop-filter: blur(16px); color: var(--editor-accent); border: 1px solid var(--editor-accent); border-radius: 12px; padding: 6px 8px; font-size: 12px; white-space: nowrap; }
 #editor-drag-layer { position: fixed; inset: 0; width: 100vw; height: 100dvh; pointer-events: none; z-index: 3; }
 #editor-drag-outline { fill: color-mix(in srgb, var(--twinCyan) 13.33%, transparent); stroke: var(--twinCyan); stroke-width: 3; stroke-dasharray: 8 4; }

@@ -201,7 +201,7 @@ def corner_targets(before, after, old, room):
 
 
 def follow_posts(before, after):
-    """Transport existing posts once, only after explicit corner moves."""
+    """Transport posts and stairs once, with one shared corner/side rule."""
     from services.twin_model_ops import _person
     old_rooms = {r['id']: r for r in before.get('rooms', []) if r.get('kind') == 'porch'}
     for room in after.get('rooms', []):
@@ -224,13 +224,13 @@ def follow_posts(before, after):
         vectors = [[q[i]-p[i] for i in (0,1)] for p,q in zip(a,targets)]
         translation = all(math.dist(v,vectors[0]) <= 1e-8 for v in vectors)
         moved = False
-        for column in detail.get('columns', []):
+        for column in [*detail.get('columns', []), *detail.get('stairs', [])]:
             point = column['at']
             if translation:
                 by = vectors[0]
             else:
                 corner = min(range(len(a)), key=lambda i:math.dist(point,a[i]))
-                if math.dist(point,a[corner]) <= 1 + column['size']/2:
+                if math.dist(point,a[corner]) <= 1 + column.get('size', 0)/2:
                     by = vectors[corner]
                 else:
                     hits = [_project(point,c,d) for c,d in zip(a,a[1:]+a[:1])]

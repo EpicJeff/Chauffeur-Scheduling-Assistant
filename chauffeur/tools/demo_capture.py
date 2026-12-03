@@ -49,7 +49,7 @@ OPT_IN_SHOTS = (
     'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete', 'board_tray_complete_child',
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-    'twin-garage-link', 'path_widths',
+    'twin-garage-link', 'path_widths', 'twin-porch-stairs',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
@@ -70,7 +70,8 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'board Find more over monthly research limit', 'pad wall edge focus',
                                       'yard look cards', 'lawn species and blade counter',
                                       'study unit', 'study unit covers', 'study practice test',
-                                      'library model pieces', 'lamp models', 'garage entity card', 'path widths')))
+                                      'library model pieces', 'lamp models', 'garage entity card', 'path widths',
+                                      'porch stair card and handles')))
 SURFACE_LABELS.update({name: 'path widths' for name in PATH_WIDTH_STILLS})
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
@@ -104,6 +105,8 @@ ROOM_FOCUS_CAMERA = dict(position=[-6.5, 11.2, 13.0], target=[7.2, 1.0, -2.5])
 # Garden-side close-up of Post 1 at (6.5, -7.5, 0.5) plan feet.
 # Scene axes are (x, elevation, -y), in metres; look up the post from outside.
 POST_CARD_CAMERA = dict(position=[-0.6, 2.4, 5.2], target=[2.15, 1.15, 2.286])
+# Garden-side framing of the front porch and its stair at (14, -8) plan feet.
+PORCH_STAIRS_CAMERA = dict(position=[1.2, 3.8, 7.5], target=[4.2672, 0.15, 2.4384])
 
 # Evaluated both in Chromium and in the no-browser DOM regression. A ready
 # scene alone says nothing about an authentication overlay covering its canvas.
@@ -164,6 +167,13 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && window.__editor.selected()?.pieceId === (shot.startsWith('twin-awning-') ? 'demo-awning' : shot === 'twin-posts' ? 'front-porch' : 'r1');
     if (shot === 'twin-posts' && final) ready = ready && [...document.querySelectorAll('#piece-card button')]
       .some(button => visible(button) && button.textContent === 'Move posts to the roof');
+  }
+  if (shot === 'twin-porch-stairs') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) ready = ready && seen('#piece-card [aria-label="Width (ft)"]')
+      && window.__editor.selected()?.kind === 'porch_stair'
+      && window.__editor.selected()?.pieceId === 'pstair:front-porch:0'
+      && seen('.editor-handle-porch_stair_middle') && seen('.editor-handle-porch_stair_end');
   }
   if (shot === 'twin-downspout-hand') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -807,6 +817,14 @@ def _restrict_browser(context, served, guard):
 
 
 def _select_demo_post(page):
+    _select_demo_porch_child(page, 'post:front-porch:0', 'post:front-porch:1')
+
+
+def _select_demo_porch_stair(page):
+    _select_demo_porch_child(page, 'pstair:front-porch:0')
+
+
+def _select_demo_porch_child(page, piece_id, following_id=None):
     """Use Scene disclosures and selection, including its virtual-row mounting path."""
     def frames():
         _ready_evaluate(page, 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
@@ -840,10 +858,11 @@ def _select_demo_post(page):
         if disclosure.count():
             disclosure.click()
             frames()
-    first = mount(host.locator('[data-scene-id="post:front-porch:0"]'))
+    first = mount(host.locator(f'[data-scene-id="{piece_id}"]'))
     first.locator('[data-scene-select]').click()
     frames()
-    mount(host.locator('[data-scene-id="post:front-porch:1"]'))
+    if following_id:
+        mount(host.locator(f'[data-scene-id="{following_id}"]'))
     page.wait_for_selector('#piece-card', state='visible')
     page.evaluate("""() => {
       document.getElementById('editor-sidebar').scrollTop = 0;
@@ -1074,7 +1093,7 @@ def _capture_pages(served, data, token, out, shots):
                         delete window.__demoOrigPerfNow;
                       }
                     }""")
-        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-garage-link', 'path_widths') if name in shots]
+        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-garage-link', 'path_widths', 'twin-porch-stairs') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -1163,6 +1182,16 @@ def _capture_pages(served, data, token, out, shots):
                             editor.wait_for_function("""() => document.querySelector('#piece-card [aria-live="polite"]')?.textContent
                               === 'Follows Demo garage sensor (picked here) · Closed'""", timeout=READY_TIMEOUT)
                             editor.locator('#piece-card [aria-label="Home Assistant"]').scroll_into_view_if_needed()
+                        elif shot == 'twin-porch-stairs':
+                            _select_demo_porch_stair(editor)
+                            _ready_evaluate(editor, 'window.__twin.selectionReady')
+                            editor.evaluate("""(pose) => {
+                              window.__twin.setView('ext');
+                              window.__twin.setCameraState(pose);
+                              window.__twin.render();
+                            }""", PORCH_STAIRS_CAMERA)
+                            editor.wait_for_selector('.editor-handle-porch_stair_middle', state='visible')
+                            editor.wait_for_selector('.editor-handle-porch_stair_end', state='visible')
                         elif shot == 'twin-post-card':
                             _select_demo_post(editor)
                             _ready_evaluate(editor, 'window.__twin.selectionReady')

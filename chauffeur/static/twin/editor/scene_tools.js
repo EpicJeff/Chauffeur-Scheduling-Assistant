@@ -29,6 +29,7 @@ import { createClipboard, clipboardKey } from './clipboard.js';
 import { dialogOpen } from './dialog.js';
 import { contextPoint } from './library.js';
 import { findPost } from '../porch_posts.js';
+import { findPorchStair, stairSide, stairHandleChange } from '../porch_stairs.js';
 
 const rotatePoint = (p, angle) => {
   const a = angle * Math.PI / 180;
@@ -105,6 +106,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const label = getSheets().piece_labels?.find(p => p.piece === item.pieceId && p.building === item.buildingId)?.label;
     const record = findPiece(getPlan(), item.pieceId, item.buildingId);
     if (record?.kind === 'porch_post') return `Post ${record.index + 1}`;
+    if (record?.kind === 'porch_stair') return `Stairs ${record.index + 1}`;
     return label || record?.piece.name || `${record?.kind || 'piece'} ${item.pieceId}`;
   };
   const isDelegateKind = kind => ['terraces', 'light_fixture', 'effect_fixture', 'device'].includes(kind);
@@ -157,7 +159,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (!selectedRoom || state.building !== roofRoomBuilding || !roofRooms.has(selectedRoom)) {
       roofRooms = new Set(selectedRoom ? [selectedRoom] : []); roofRoomBuilding = state.building;
     }
-    selection = state.id ? { pieceId: state.id, buildingId: state.building, kind: state.kind, room: state.room } : null;
+    selection = state.id ? { pieceId: state.id, buildingId: state.building, kind: state.kind, room: state.room, ...(state.edge !== undefined ? {edge:state.edge,porch:state.porch} : {}) } : null;
     if (!selection) panel.clearSelection();
     if (state.level) levelKey = `${state.building}:${state.level}`;
     if (selectionStore.members().length > 1) {
@@ -250,7 +252,8 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const building = picked.buildingId ?? picked.building ?? null;
     const record = findPiece(getPlan(), id, building);
     if (record) {
-      const ref = { kind: record.kind, pieceId: record.piece.id };
+      const ref = { kind: picked.kind === 'porch_side' ? 'porch_side' : record.kind, pieceId: record.piece.id,
+        ...(picked.kind === 'porch_side' ? {edge:picked.edge,porch:record.piece.id} : {}) };
       if (record.building) {
         ref.buildingId = record.building.id;
         const level = record.kind === 'level' ? record.piece.id
@@ -319,7 +322,10 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   signal?.addEventListener('abort', () => cards.dispose(), { once: true });
   const handleSelection = () => isPickable(roomSelection.current()) ? roomSelection.current() : {};
   handles = createHandles({ view, getPlan, getSelection: () => selectionStore.members().length > 1 ? {} : handleSelection(), getTool: () => tool, canEdit, drag, onCommit: (operation, options) => op(operation, { ...options, drag: true, selection }),
-    onPreview: drawDimensions, onClick: cards.showRoofEdge, signal });
+    onPreview: drawDimensions, onClick: handle => {
+      if (handle.kind === 'room_side') select({kind:'porch_side',pieceId:handle.id,buildingId:handle.building,porch:handle.id,edge:handle.edge});
+      else cards.showRoofEdge(handle);
+    }, signal });
   const gizmoLayer = document.createElement('div'); gizmoLayer.className = 'editor-handles'; canvas.parentElement.append(gizmoLayer);
   gizmo = createGizmo({ view, layer: gizmoLayer, getPlan, getSelection: handleSelection, getMembers: () => selectionStore.members(), isPickable, getStructuralHandles: () => handles.handles(), getTool: () => tool, canEdit, applyBatch,
     onPreview: plan => delegate?.preview?.(plan),
@@ -336,7 +342,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   }
   signal.addEventListener('abort', () => { gizmo.finish(true); gizmoLayer.remove(); view.controls.removeEventListener('change', gizmo.draw); }, { once: true });
   const hasHandles = ({ kind, piece, building }) => piece.state !== 'ghost'
-    && (['wall', 'joint', 'room', 'roof', 'dormer', 'solar_zone', 'stair', 'porch_post'].includes(kind)
+    && (['wall', 'joint', 'room', 'roof', 'dormer', 'solar_zone', 'stair', 'porch_post', 'porch_stair'].includes(kind)
       || kind === 'opening' && building.walls.some(w => w.id === piece.wall)
       || ['anchor', 'item'].includes(kind) && !!piece.host);
   const listen = (node, event, fn, options = {}) => node.addEventListener(event, fn, { ...options, signal });
@@ -367,7 +373,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       || (record.porchId && record.building.rooms?.find(r => r.id === record.porchId)?.level)
       || record.building.walls.find(w => w.id === (record.piece.wall || record.piece.host?.wall))?.level;
     if (['roof', 'dormer', 'solar_zone', 'building', 'level'].includes(record.kind) && roomSelection.current().room) roomSelection.clear();
-    const nextPick = { kind: record.kind, id: record.piece.id, building: record.building.id, level, ...(record.porchId ? { porchId: record.porchId } : {}) };
+    const nextPick = { ...(item.kind === 'porch_side' ? {edge:item.edge,porch:record.piece.id} : {}), kind: item.kind === 'porch_side' ? 'porch_side' : record.kind, id: record.piece.id, building: record.building.id, level, ...(record.porchId ? { porchId: record.porchId } : {}) };
     if (item.fallbackFrom) {
       fallingBack = true;
       try {
@@ -402,12 +408,12 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       const hits = view.pickAll(x, y).filter(Boolean).map(item => {
         const id = item.id ?? item.pieceId, building = item.building ?? item.buildingId ?? null;
         const norm = { ...item, id, pieceId: id, building, buildingId: building };
-        if (norm.kind === 'porch_post' && (norm.parentPieceId || norm.porchId)) norm.porchId = norm.porchId ?? norm.parentPieceId;
+        if (['porch_post','porch_stair'].includes(norm.kind) && (norm.parentPieceId || norm.porchId)) norm.porchId = norm.porchId ?? norm.parentPieceId;
         return norm;
       }).filter(isPickable);
       const postDist = new Map();
       return hits.map(item => {
-        if (item.kind === 'porch_post' && item.porchId && Number.isFinite(item.distance)) {
+        if (['porch_post','porch_stair'].includes(item.kind) && item.porchId && Number.isFinite(item.distance)) {
           const k = JSON.stringify([item.building ?? null, item.porchId]);
           if (!postDist.has(k)) postDist.set(k, item.distance);
           return sceneCandidate(item);
@@ -439,7 +445,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   // A locked piece cannot be clicked in the view; when it is the nearest thing under the
   // pointer, say so instead of silently selecting what lies behind it (owner report 2026-11-19).
   const LOCKED_WORDS = { roof: 'This roof section', dormer: 'This dormer', wall: 'This wall', room: 'This room', opening: 'This opening',
-    stair: 'This stair', item: 'This item', anchor: 'This anchor', solar_zone: 'This solar zone', porch_post: 'This post' };
+    stair: 'This stair', item: 'This item', anchor: 'This anchor', solar_zone: 'This solar zone', porch_post: 'This post', porch_stair: 'These stairs' };
   function lockedHint(x, y, picked) {
     const status = document.getElementById('editor-status');
     if (!status || !visibility?.isLocked) return;
@@ -449,14 +455,14 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     });
     const nearestId = nearest?.id ?? nearest?.pieceId;
     const parentId = nearest?.parentPieceId ?? nearest?.porchId
-      ?? (nearest?.kind === 'porch_post' ? findPiece(getPlan(), nearestId, nearest.building ?? nearest.buildingId)?.porchId : null);
+      ?? (['porch_post','porch_stair'].includes(nearest?.kind) ? findPiece(getPlan(), nearestId, nearest.building ?? nearest.buildingId)?.porchId : null);
     const locked = nearest && (visibility.isLocked(nearestId, nearest.kind)
       || !!(parentId && visibility.isLocked(parentId))
       || !!(nearest.building && visibility.isLocked(nearest.building))
       || !!(nearest.level && visibility.isLocked(nearest.level)));
     if (!locked) { delete status.dataset.lockedHint; return; }
     if (picked && (picked.id ?? picked.pieceId) === nearestId) return;
-    status.textContent = `${LOCKED_WORDS[nearest.kind] || 'This piece'} is locked. Unlock it in Layers or the Scene tree to select it here.`;
+    status.textContent = `${LOCKED_WORDS[nearest.kind] || 'This piece'} ${nearest.kind === 'porch_stair' ? 'are' : 'is'} locked. Unlock it in Layers or the Scene tree to select it here.`;
     status.dataset.lockedHint = nearestId;
   }
   // Context actions use the same ranked picker, but retain the actual piece
@@ -543,7 +549,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
           return canEdit() && latest && op(objectOperation(latest, { [field]: !latest.piece[field] }));
         })));
     }
-    if (['wall', 'room', 'opening', 'item', 'anchor', 'porch_post'].includes(record.kind) || !record.building)
+    if (['wall', 'room', 'opening', 'item', 'anchor', 'porch_post', 'porch_stair'].includes(record.kind) || !record.building)
       result.push(action('Delete', () => cards.remove()));
     return [...result, ...visibilityActions(target.id, record.piece.device ? 'device' : record.piece.object_kind === 'lamp' ? 'fixture' : record.kind)];
   }
@@ -588,8 +594,9 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (!canEdit()) return;
     const refs = selectionStore.members();
     if (refs.length < 2) return cards.remove();
-    const allPosts = refs.every(r => r.kind === 'porch_post');
-    if (!await window.promptConfirm(`Delete ${refs.length} selected ${allPosts ? 'posts' : 'pieces'}?`,
+    const allPosts = refs.every(r => ['porch_post','porch_stair'].includes(r.kind));
+    const allStairs = refs.every(r => r.kind === 'porch_stair');
+    if (!await window.promptConfirm(`Delete ${refs.length} selected ${allStairs ? 'stairs' : allPosts ? 'posts' : 'pieces'}?`,
       allPosts ? 'Undo restores the whole selection.' : 'Attached doors or windows may also be removed. Undo restores the whole selection.', 'Delete', 'Cancel')) return;
     const postPorches = allPosts
       ? new Set(refs.map(r => JSON.stringify([r.buildingId ?? null, r.porchId ?? findPiece(getPlan(), r.pieceId, r.buildingId)?.porchId ?? null])))
@@ -1012,7 +1019,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       if (g.source === handles && g.started) {
         handles.finish(cancel || !g.moved, !cancel && !g.moved).catch(report);
         // A click (no drag) on a post's handle cycles picking to the piece behind it (e.g. its porch).
-        if (!cancel && !g.moved && g.handle?.kind === 'porch_post') {
+        if (!cancel && !g.moved && ['porch_post','porch_stair_middle','porch_stair_end'].includes(g.handle?.kind)) {
           roofRooms.clear();
           const picked = picker.click(event.clientX, event.clientY);
           lockedHint(event.clientX, event.clientY, picked);
@@ -1030,7 +1037,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
           let nearest = null;
           try { nearest = picker.at(event.clientX, event.clientY)[0] || null; }
           finally { contextPicking = false; }
-          if (nearest?.kind === 'porch_post') {
+          if (['porch_post','porch_stair'].includes(nearest?.kind)) {
             roofRooms.clear();
             const ref = toSelectionRef(nearest);
             if (ref) selectionStore.toggle(ref);
@@ -1113,9 +1120,27 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
           : action === 'rotate' ? { angle: event.shiftKey ? -15 : 15 } : { factor: key === '[' ? 1 / 1.1 : 1.1 }));
       }).catch(report); return;
     }
+    if (selection?.kind === 'porch_side' && event.key === 'Delete') {
+      event.preventDefault(); cards.remove().catch(report); return;
+    }
     const record = selection && findPiece(getPlan(), selection.pieceId, selection.buildingId);
-    if (!record || !isObject(record) && record.kind !== 'opening' && record.kind !== 'porch_post' && record.building) return;
+    if (!record || !isObject(record) && record.kind !== 'opening' && !['porch_post','porch_stair'].includes(record.kind) && record.building) return;
     if (event.key === 'Delete') { event.preventDefault(); cards.remove().catch(report); return; }
+    if (record.kind === 'porch_stair' && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) {
+      event.preventDefault();
+      const direction = ['ArrowLeft','ArrowDown'].includes(event.key) ? -1 : 1;
+      const target = {building:record.building.id,stair:record.piece.id};
+      cards.queue(() => {
+        if (!canEdit()) return;
+        const b = getPlan().buildings.find(b => b.id === target.building), current = b && findPorchStair(b,target.stair);
+        const room = current && (b.rooms?.find(r => r.id === current.porchId) || current.porch);
+        const side = current && stairSide(b,room,current.piece);
+        if (!side) return;
+        const patch = stairHandleChange(side,current.piece,'porch_stair_middle',direction*(event.shiftKey?1:1/12),true);
+        if (patch.at.every((v,i) => Math.abs(v-current.piece.at[i])<1e-8)) return;
+        return op({op:'update_porch_stair',building:b.id,porch:current.porchId,stair:current.id,...patch});
+      }).catch(report);return;
+    }
     if (record.kind === 'porch_post' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
       event.preventDefault();
       const by = [{ ArrowLeft: -1, ArrowRight: 1 }[event.key] || 0, { ArrowDown: -1, ArrowUp: 1 }[event.key] || 0];
@@ -1260,7 +1285,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       const surviving = currentMembers.filter(ref => pieceExists(plan, ref));
       if (surviving.length !== currentMembers.length) {
         if (!surviving.length) {
-          const postPorches = currentMembers.every(r => r.kind === 'porch_post')
+          const postPorches = currentMembers.every(r => ['porch_post','porch_stair'].includes(r.kind))
             ? new Set(currentMembers.map(r => JSON.stringify([r.buildingId ?? null, r.porchId ?? null])))
             : null;
           if (postPorches?.size === 1) {
