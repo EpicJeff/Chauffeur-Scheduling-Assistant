@@ -17,8 +17,7 @@ import { snapValue } from './snap.js';
 import { createTypedValue } from './typed_value.js';
 import { gutterSnapshot, downspoutValues, downspoutIndex, edgeOperation, freeCandidates, snapOrExact, entryFraction, isExact, sameDownspoutEntry } from './gutter_controls.js';
 import { findPost } from '../porch_posts.js';
-import { roomSide, sideHandleEdges, findPorchStair, stairSide } from '../porch_stairs.js';
-import { stairHandleChange } from './porch_stair_shelf.js';
+import { roomSide, sideHandleEdges, findPorchStair, stairSide, stairHandleChange } from '../porch_stairs.js';
 import { buildPostSnapTargets, snapPostPoint } from './porch_post_shelf.js';
 
 const FT = .3048;

@@ -454,7 +454,10 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     else host.append(button('Delete', remove));
   }
   async function remove() {
-    if (selection?.kind === 'porch_side') return;
+    if (selection?.kind === 'porch_side') {
+      host.querySelector('[role="status"]').textContent = 'Select the porch to delete it.';
+      return;
+    }
     const setRemoval = removeSelection?.();
     if (setRemoval) return setRemoval;
     const record = selection && findPiece(getPlan(), selection.pieceId, selection.buildingId);

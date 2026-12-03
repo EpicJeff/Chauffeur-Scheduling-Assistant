@@ -29,8 +29,7 @@ import { createClipboard, clipboardKey } from './clipboard.js';
 import { dialogOpen } from './dialog.js';
 import { contextPoint } from './library.js';
 import { findPost } from '../porch_posts.js';
-import { findPorchStair, stairSide } from '../porch_stairs.js';
-import { stairHandleChange } from './porch_stair_shelf.js';
+import { findPorchStair, stairSide, stairHandleChange } from '../porch_stairs.js';
 
 const rotatePoint = (p, angle) => {
   const a = angle * Math.PI / 180;
@@ -1120,6 +1119,9 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
         if (group) return applyBatch(transformOperations(group, arrows[event.key] ? { by: arrows[event.key] }
           : action === 'rotate' ? { angle: event.shiftKey ? -15 : 15 } : { factor: key === '[' ? 1 / 1.1 : 1.1 }));
       }).catch(report); return;
+    }
+    if (selection?.kind === 'porch_side' && event.key === 'Delete') {
+      event.preventDefault(); cards.remove().catch(report); return;
     }
     const record = selection && findPiece(getPlan(), selection.pieceId, selection.buildingId);
     if (!record || !isObject(record) && record.kind !== 'opening' && !['porch_post','porch_stair'].includes(record.kind) && record.building) return;

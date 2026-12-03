@@ -12,8 +12,7 @@ from test_twin_porch_posts_editor_js import DRIVER as POSTS_DRIVER
 
 # Share the real editor mount rather than maintaining a second mock editor.
 DRIVER = POSTS_DRIVER.split('// ---------------------------------------------------------------------------\n// 1.')[0] + r"""
-const {defaultSideStair, stairHandleChange} = await import(file('static/twin/editor/porch_stair_shelf.js'));
-const {roomSide, stairSide, findPorchStair} = await import(file('static/twin/porch_stairs.js'));
+const {defaultSideStair, stairHandleChange, roomSide, stairSide, findPorchStair} = await import(file('static/twin/porch_stairs.js'));
 const {visibilityKind} = await import(file('static/twin/twin_visibility.js'));
 const {createSelectionFocus} = await import(file('static/twin/selection_focus.js'));
 const {deleteOperation} = await import(file('static/twin/editor/piece_operations.js'));
@@ -48,6 +47,11 @@ await test('side still click, add, all fields, delete and parent selection',asyn
     assert.ok(h.tools.handles().some(x=>x.kind==='room_side'));
     const card=document.getElementById('piece-card');
     assert.equal(card.querySelector('h3').textContent,'Porch side');
+    fire(document.body,'keydown',{key:'Delete'});await flush();
+    assert.equal(card.querySelector('[role="status"]').textContent,'Select the porch to delete it.');
+    assert.equal(h.ops.length,0,'Delete on a side sends no operation');
+    assert.equal(h.confirms.length,0,'Delete on a side asks no delete confirmation');
+    assert.equal(h.tools.selection().kind,'porch_side');
     fire([...card.querySelectorAll('button')].find(b=>b.textContent==='Add stairs'),'click');await flush();
     assert.deepEqual(h.ops[0],{op:'add_porch_stair',building:bid,porch:'patio',at:[8,0],width_ft:4});
     assert.equal(h.tools.selected().kind,'porch_stair');
@@ -88,6 +92,8 @@ await test('stair record, tree, visibility and constrained middle/end handles',a
   const side=roomSide(b.rooms[0],0),s=po.stairs[0];
   assert.deepEqual(stairHandleChange(side,s,'porch_stair_middle',2.04),{at:[10,0]});
   assert.deepEqual(stairHandleChange(side,s,'porch_stair_middle',100),{at:[14,0]});
+  assert.deepEqual(stairHandleChange(side,{...s,width_ft:20},'porch_stair_middle',100),{at:[8,0]},
+    'a stair wider than its side stays centred on the side');
   assert.deepEqual(stairHandleChange(side,s,'porch_stair_middle',.04,true),{at:[8.04,0]});
   assert.deepEqual(stairHandleChange(side,s,'porch_stair_end',1,false,1),{width_ft:6});
   const h=await mountRealEditor(p);
