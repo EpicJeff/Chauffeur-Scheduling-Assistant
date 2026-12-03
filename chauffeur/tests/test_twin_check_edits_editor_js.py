@@ -12,6 +12,44 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
  if(config.persisted){assert.equal(toggle.checked,true);window.dispatchEvent(new Event('pagehide'));console.log('Stored check-mode preference restored on boot');process.exit(0);}
  assert.equal(toggle.checked,false);let calls=0;const tables=[];
  console.table=rows=>tables.push(rows);
+ if(config.safety){
+  const refreshes=[],seen=[],order=[];
+  editorView.settle=async(p,info)=>{seen.push(info.op);editorView.plan=p;return {path:'deform',selection:info.selection,buildings:[info.op==='update_light_fixture'?'other':'b']};};
+  editorView.refreshBuildings=async ids=>{refreshes.push(ids);order.push('refresh');};
+  editorView.verifyParity=async()=>{calls++;order.push('check');return {ok:true,diffs:[]};};
+  await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[14,16,3]}});
+  await wait(300);
+  await hooks.op({op:'update_light_fixture',entity_id:'light.test',id:'light-test',change:{at:[24,26,4]}});
+  await wait(350);assert.equal(refreshes.length,0,'new edit restarts idle');
+  document.body.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'a'}));
+  await wait(350);assert.equal(refreshes.length,0,'key input restarts idle with checks off');
+  document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerId:9,buttons:1}));
+  await wait(700);assert.equal(refreshes.length,0,'held pointer blocks refresh');
+  document.body.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerId:9,buttons:0}));
+  await until(()=>refreshes.length===1);
+  assert.deepEqual(refreshes[0].sort(),['b','other']);assert.equal(calls,0,'parity remains opt-in');
+  assert.deepEqual(seen,['update_effect_fixture','update_light_fixture']);
+  toggle.checked=true;toggle.dispatchEvent(new Event('change',{bubbles:true}));
+  order.length=0;
+  await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[16,16,3]}});
+  await until(()=>calls===1);assert.deepEqual(order,['refresh','check']);
+  // A kept gesture has already moved view.plan, so settle reports no changed levels.
+  editorView.settle=async(p,info)=>{seen.push(info.op);editorView.plan=p;return {path:'deform',selection:info.selection,buildings:[]};};
+  const operation={op:'move_wall',building:'b',wall:'w',by:1};
+  const local=(await import(file('static/twin/editor/local_ops.js'))).applyLocal(sceneOptions.getPlan(),operation).plan;
+  editorView.plan=local;
+  await hooks.op(operation,{drag:true,local,selection:{pieceId:'w',buildingId:'b'}});
+  await until(()=>refreshes.length===3);assert.deepEqual(refreshes[2],['b']);
+  assert.equal(seen.at(-1),'move_wall');
+  await hooks.op({op:'batch',ops:[{op:'update_effect_fixture',id:'effect-test',change:{at:[18,16,3]}},
+   {op:'update_light_fixture',entity_id:'light.test',id:'light-test',change:{at:[25,26,4]}}]});
+  await until(()=>refreshes.length===4);
+  assert.deepEqual(seen.find(Array.isArray),['update_effect_fixture','update_light_fixture'],'batch passes its member op names');
+  plan.effect_fixtures[0].at[0]++;record();window.dispatchEvent(new Event('focus'));
+  await until(()=>refreshes.length===5);assert.equal(seen.at(-1),null,'foreign polls are unproven');
+  assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
+  window.dispatchEvent(new Event('pagehide'));console.log('Safety-net idle, union, held input, op forwarding, kept release and refresh-before-check passed');process.exit(0);
+ }
  if(config.retries){
   const waitForCheck=async predicate=>{for(let i=0;i<200&&!predicate();i++)await wait(50);assert.ok(predicate(),'edit check completes within 10 seconds');};
   editorView.verifyParity=async()=>{calls++;return {ok:null,reason:'Not ready'};};
@@ -24,6 +62,7 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
   await wait(750);assert.equal(calls,10,'retry limit clears the pending check');
   editorView.verifyParity=async()=>{calls++;return calls===11?{ok:null}:{ok:true,diffs:[],ms:1};};
   await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[16,16,3]}},{label:'Another wall move'});
+  await wait(100); // Let the save's background state refresh finish before testing parity's status.
   document.getElementById('editor-status').textContent='Keep this status after retry';
   await waitForCheck(()=>calls===12);await wait(750);assert.equal(calls,12,'new edit resets the retry count');
   assert.equal(document.getElementById('editor-status').textContent,'Keep this status after retry');
@@ -46,8 +85,9 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
  await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[15,16,3]}},{label:'Moving two pieces'});
  await until(()=>calls===2);assert.equal(document.getElementById('editor-status').textContent,'Edit check: Moving two pieces left 2 pieces out of date');
  editorView.verifyParity=async()=>{calls++;return {ok:true,diffs:[],ms:1};};
- document.getElementById('editor-status').textContent='Keep this status';
  await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[16,16,3]}},{label:'Another wall move'});
+ await wait(100); // The state poll owns its own status update.
+ document.getElementById('editor-status').textContent='Keep this status';
  await until(()=>calls===3);assert.equal(document.getElementById('editor-status').textContent,'Keep this status');
  await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[18,16,3]}});
  toggle.checked=false;toggle.dispatchEvent(new Event('change',{bubbles:true}));
@@ -60,6 +100,6 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
 if __name__ == '__main__':
     ids = sorted(set(re.findall(r'id="([\w-]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))) | {'piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect', 'editor-save-state', 'rail-select', 'rail-move', 'rail-rotate', 'rail-scale', 'rail-library'})
     failed = 0
-    for options in ({}, {'persisted': True}, {'retries': True}):
+    for options in ({}, {'persisted': True}, {'retries': True}, {'safety': True}):
         failed += bool(run(DRIVER, {'stubs': STUBS, 'ids': ids, 'case': 'check_edits', **options}, timeout=45))
     sys.exit(bool(failed))

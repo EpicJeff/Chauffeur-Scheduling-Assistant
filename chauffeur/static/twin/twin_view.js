@@ -1870,7 +1870,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       sun.shadow.needsUpdate = true; reflections.request(); render();
       el.dispatchEvent(new CustomEvent('twinlevelrebuilt', { detail: { buildingId, levelId } }));
     },
-    async settle(nextPlan, { buildingId = null, levelId = null, touched = null, selection = null, timing = null } = {}) {
+    refreshBuildings(ids) {
+      for (const id of ids) {
+        const building = twin?.buildings?.get(id);
+        if (building) building.model.stale = true;
+      }
+      return view.rebuild(plan, { yardLater: true });
+    },
+    async settle(nextPlan, { buildingId = null, levelId = null, touched = null, selection = null, timing = null, op = null } = {}) {
       const beforePlan = plan, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       const deformable = new Set(['at', 'wall', 'host', 'offset', 'position', 'width', 'sill', 'head']);
       const hostedShape = b => ['openings', 'items', 'anchors'].map(list => (b[list] || [])
@@ -1952,7 +1959,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (rebuild) {
         // rebuild owns the single bake restart on this path.
         await view.rebuild(nextPlan, { yardLater: true, timing });
-        return { path: 'rebuild', selection };
+        return { path: 'rebuild', selection, buildings: [] };
       }
       const version = ++revision;
       view.yardSettling = false; view.yardError = null;
@@ -2011,7 +2018,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (effectsChanged) render();
       deferYard(nextPlan, version);
       startBake();
-      return { path: 'deform', selection };
+      return { path: 'deform', selection, buildings: [...new Set(changed.map(c => c.buildingId))] };
     },
     verifyParity() {
       if (parityWork) return parityWork.catch(() => {}).then(() => view.verifyParity());

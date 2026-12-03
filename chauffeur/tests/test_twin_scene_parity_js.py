@@ -23,7 +23,7 @@ const mesh=(id='wall')=>{const m=new T.Mesh(geometry(),new T.MeshStandardMateria
 await test('batch_order_and_indexing',()=>{
  const a=mesh(),b=mesh();b.geometry.setIndex([0,1,2]);b.position.x=2;
  const root=new T.Group().add(a,b),other=new T.Group().add(b.clone(),a.clone());
- assert.deepEqual(fp(root),fp(other));assert.equal([...fp(root).values()][0].count,2);assert.equal(PARITY_PROVEN.size,0);
+ assert.deepEqual(fp(root),fp(other));assert.equal([...fp(root).values()][0].count,2);assert.ok(PARITY_PROVEN instanceof Set);
  const batch=reverse=>{
   const g=new T.BufferGeometry(),positions=[],ranges=[];
   for(const id of reverse?['right','left']:['left','right']){

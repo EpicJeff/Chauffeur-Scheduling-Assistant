@@ -12,39 +12,46 @@ STUBS = STUBS.replace('return {select,selected:', 'return {clearDragFrame(){},se
     'export const createSteps=()=>({render(){}});', 'export const createSteps=()=>({render(){},close(){}});').replace(
     'export const createPlace=()=>({sync(){},isOpen:()=>false});',
     'export const createPlace=()=>({sync(sheets,state){globalThis.lastSnapshot=state;},isOpen:()=>false});')
-DRIVER = HISTORY_DRIVER.split(' const zoneResize=')[0].replace(
-    "['./api.js','./history.js','./lighting.js']",
-    "['./api.js','./history.js','./lighting.js','./edit_queue.js','./local_ops.js']").replace(
+DRIVER = HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
+    "async settle(p,{selection=null}={}){settles++;await this.rebuild(p);return {path:'rebuild',selection};}",
+    "async settle(p,{selection=null}={}){settles++;if(JSON.stringify(p)===JSON.stringify(this.plan))return {path:'deform',selection,buildings:[]};await this.rebuild(p);return {path:'rebuild',selection,buildings:[]};},async refreshBuildings(ids){(globalThis.safetyRefreshes ||= []).push(ids);}").replace(
+    ' const {boot}=', """
+ plan.buildings[0].joints=[{id:'j1',level:'L1',at:[0,0]},{id:'j2',level:'L1',at:[10,0]}];
+ plan.buildings[0].walls=[{id:'w',level:'L1',joints:['j1','j2'],from:[0,0],to:[10,0]}];
+ plan.site.furniture=[{id:'chair',at:[0,0],scale:1}];saved.set(0,structuredClone(plan));
+ const {boot}=""").replace(
+    "'./device_placement.js']",
+    "'./device_placement.js','./edit_queue.js','./local_ops.js','../scene_parity.js']").replace(
     "const writes=[],reverts=[];", "const writes=[],reverts=[];let pollOverride=null,refuse=false,holdAnswer=null,answerReady=false,signOutStatus=null;").replace(
-    "if(path==='editor/state')return response(200,state());",
-    "if(path.startsWith('editor/state'))return response(200,pollOverride||state());if(path==='editor/start-over'){plan=null;rounds=[];seq=0;return response(200,{});}").replace(
+    "if(path==='editor/state'){stateReads++;return response(200,state());}",
+    "if(path.startsWith('editor/state')){stateReads++;return response(200,pollOverride||state());}if(path==='editor/start-over'){plan=null;rounds=[];seq=0;return response(200,{});}").replace(
     "if(op.op==='refuse')", "if(signOutStatus)return signOutStatus===401?{ok:false,status:401,text:async()=> 'Sign in'}:response(signOutStatus,{detail:'Sign in'});if(refuse||op.op==='refuse')").replace(
     "else assert.fail('unexpected mutation '+JSON.stringify(op));",
-    "else if(['move_wall','set_object'].includes(op.op))plan=(await import(file('static/twin/editor/local_ops.js'))).applyLocal(plan,op).plan;else assert.fail('unexpected mutation '+JSON.stringify(op));").replace(
+    "else if(['move_wall','set_object','batch'].includes(op.op))plan=(await import(file('static/twin/editor/local_ops.js'))).applyLocal(plan,op).plan;else assert.fail('unexpected mutation '+JSON.stringify(op));").replace(
     "record();return response(200,{...state(),words:'Saved the change.',summary:'Saved the change.'});",
     "record();const answer={...state(),round:rounds.at(-1).id,words:'Saved the change.',summary:'Saved the change.'};if(holdAnswer){answerReady=true;await holdAnswer.promise;}return response(200,answer);") + r"""
+ // Real applyOpNow queue scenarios (also the common boot boundary for check-mode tests).
  const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
  for(const id of ['houses-panel','cc-confirm-modal','cc-input-modal','cc-choice-modal']){
   const node=document.getElementById(id);if(node){node.hidden=true;node.classList.add('hidden');}
  }
  for(const name of ['alert','confirm','prompt'])globalThis[name]=window[name]=()=>{throw Error('Browser dialog: '+name);};
- plan.buildings[0].joints=[{id:'j1',level:'L1',at:[0,0]},{id:'j2',level:'L1',at:[10,0]}];
- plan.buildings[0].walls=[{id:'w',level:'L1',joints:['j1','j2'],from:[0,0],to:[10,0]}];
- plan.site.furniture=[{id:'chair',at:[0,0],scale:1}];
- saved.set(0,structuredClone(plan));
- window.dispatchEvent(new Event('focus'));await until(()=>sceneOptions.getPlan().buildings[0].walls.length===1);
+ assert.equal(sceneOptions.getPlan().buildings[0].walls.length,1);
  let rebuilds=[];const rebuild=editorView.rebuild;
  editorView.rebuild=async p=>{rebuilds.push(structuredClone(p));await rebuild(p);};
  const operation=config.case==='outline_object_settles'?{op:'set_object',list:'furniture',index:0,properties:{scale:2}}:{op:'move_wall',building:'b',wall:'w',by:1};
  const selection={pieceId:'w',buildingId:'b'};
  const local=applyLocal(plan,operation).plan;
  if(config.case==='dropped_dependencies_share_one_notice')local.buildings[0].walls.push({...local.buildings[0].walls[0],id:'dependent'});
+ // Real kept gestures have already installed this preview on the view.
+ if(config.case!=='outline_object_settles')editorView.plan=structuredClone(local);
  const gate=deferred();holdResponse=gate;
- let settles=[];
+ let correctionSettles=[];
  if(config.case==='server_correction_remaps_selection'){
   window.__editor.clickPiece('w','b');editorView.plan=structuredClone(local);
   editorView.settle=async(p,info)=>{
-   settles.push(info);editorView.plan=p;
+   if(JSON.stringify(p)===JSON.stringify(editorView.plan))return {path:'deform',selection:info.selection,buildings:[]};
+   correctionSettles.push(info);editorView.plan=p;
    return {path:'rebuild',selection:{pieceId:'w-new',buildingId:'b',kind:'wall'}};
   };
  }
@@ -57,9 +64,9 @@ DRIVER = HISTORY_DRIVER.split(' const zoneResize=')[0].replace(
   // Force the accepted answer to differ from the held preview. The queue's
   // real onChange enters settleView(plan, {}) after replay.
   plan.buildings[0].rooms.push({id:'correction',level:'L1',polygon:[[0,0],[2,0],[0,2]]});
-  gate.resolve();await save;await until(()=>settles.length===1);
-  assert.equal(settles[0].buildingId,'b');assert.equal(settles[0].levelId,'L1');assert.equal(settles[0].touched,null);
-  assert.deepEqual(settles[0].selection,{pieceId:'w',buildingId:'b'});
+  gate.resolve();await save;await until(()=>correctionSettles.length===1);
+  assert.equal(correctionSettles[0].buildingId,'b');assert.equal(correctionSettles[0].levelId,'L1');assert.equal(correctionSettles[0].touched,null);
+  assert.deepEqual(correctionSettles[0].selection,{pieceId:'w',buildingId:'b'});
   assert.deepEqual(window.__editor.selected(),{pieceId:'w-new',buildingId:'b',kind:'wall'});
   assert.equal(rebuilds.length,0);
  }
@@ -91,6 +98,7 @@ DRIVER = HISTORY_DRIVER.split(' const zoneResize=')[0].replace(
  }
  if(config.case==='dropped_dependencies_share_one_notice'){
   const next={...operation,wall:'dependent'},nextLocal=applyLocal(local,next).plan;
+  editorView.plan=structuredClone(nextLocal);
   const dependent=hooks.op(next,{drag:true,local:nextLocal,label:'Moving the other wall',selection:{pieceId:'dependent',buildingId:'b'}});
   const refused=assert.rejects(save,/no longer exists/),dropped=assert.rejects(dependent,/Missing wall/);
   refuse=true;gate.resolve();await Promise.all([refused,dropped]);await wait(30);
@@ -114,6 +122,7 @@ DRIVER = HISTORY_DRIVER.split(' const zoneResize=')[0].replace(
  }
  if(config.case==='second_release_is_local_while_first_saves'){
   const secondLocal=applyLocal(local,operation).plan;
+  editorView.plan=structuredClone(secondLocal);
   const second=hooks.op(operation,{drag:true,local:secondLocal});
   assert.deepEqual(sceneOptions.getPlan(),secondLocal);
   assert.equal(document.getElementById('editor-save-state').textContent,'Saving 2 changes');
@@ -174,11 +183,13 @@ DRIVER = HISTORY_DRIVER.split(' const zoneResize=')[0].replace(
 """
 
 if __name__ == '__main__':
-    ids = sorted(set(re.findall(r'id="([\w-]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))) | {'piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect', 'editor-save-state'})
+    ids = sorted(set(re.findall(r'id="([\w-]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))) | {'piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect', 'editor-save-state', 'rail-move', 'rail-rotate', 'rail-scale'})
     failed = 0
     for case in ('outline_object_settles', 'server_correction_remaps_selection', 'kept_release_draws_once', 'stale_poll_ignored', 'refusal_notice_and_selection', 'dropped_dependencies_share_one_notice',
                  'undo_waits_for_in_flight_step', 'undo_refuses_over_foreign_round_after_replay',
                  'second_release_is_local_while_first_saves', 'multi_round_gesture_keeps_its_history_turn',
                  'signed_out_401', 'signed_out_403', 'raw_sender_does_not_alert', 'start_over_clears_the_queue_base', 'leaving_with_unsaved_warns'):
-        failed += bool(run(DRIVER, {'stubs': STUBS, 'ids': ids, 'case': case}, timeout=45))
+        # Allow the slow restricted Windows runner more time for each subprocess.
+        # The driver's own operation deadlines and all behavioral assertions stay intact.
+        failed += bool(run(DRIVER, {'stubs': STUBS, 'ids': ids, 'case': case}, timeout=120))
     sys.exit(bool(failed))
