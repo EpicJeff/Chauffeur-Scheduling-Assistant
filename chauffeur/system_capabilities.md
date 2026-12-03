@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1031 (2026-12-02).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1032 (2026-12-03).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1032 (2026-12-03, NOT device-verified): Add porch snaps to the house. A dragged porch folds outward, snaps to house corners and stops flush at rooms; the preview is the porch that saves, and "That overlaps a room on this floor." no longer fires falsely.**
+
+Design `docs/design/porch-snap-to-walls.md`; plan `docs/design/porch-snap-to-walls-plan.md`.
+
+- **Cause.** Saving a porch draws its edges with `_draw`, whose `_joint(snap=True)` moves each corner to a joint (else onto a wall) within 1 ft. The checks ran on the unsnapped outline, so the post-derive `_same_outline` check refused a porch ending near a house corner with the overlap words. The editor drag also left the far corner free, so a drag into the house or across an inside corner drew a real overlap.
+- **Server.** `_snap_porch_corners` (`services/twin_model_ops.py`) computes the same targets as `_joint(snap=True)` without creating joints; corners sharing a coordinate move together, so outlines stay square. `_porch_outline` snaps before the crossing, roof, host, size and overlap checks. Real overlaps keep the old words; Argyle's `add_porch` gets the same snap.
+- **Editor.** `porchRect(floor, press, drag)` in `static/twin/editor/porch_snap.js` (pure): host = nearest outside wall within 1 ft of the press; depth = outward distance of the drag (an inward drag folds out), span and depth rounded to 1 in; the same per-axis corner snap as the server; clamp against non-ghost, non-proposal rooms (depth cut or far-end cut, the larger 4x4-or-bigger option wins); wrapping past the house corner into open ground stays allowed. Reasons: "Draw the porch against an outside wall.", "A porch needs at least 4 by 4 feet.", "Not enough room for a porch here: it needs 4 by 4 feet clear of rooms." `draw.js` uses it for the drag preview and save; corner-by-corner porch drawing keeps its own path (the server snap covers it).
+- **Cost.** Editor-only geometry on pointer move (one host wall, a clip against the floor's rooms). No render, shader or bake change.
+- **Tests:** `test_twin_porch_snap_js.py` (13), `test_twin_add_porch_js.py`, `test_twin_add_porch_ops.py`, `test_twin_add_porch_live.py` (7, real Chromium, incl. near-corner and into-house drags), `test_twin_draw_js.py`, `test_twin_porch_posts_model.py`, `test_twin_porch_foundation.py`, `test_twin_awning_model.py`. `test_twin_porches.py` rear-porch roof support case fails on the base too.
 
 **v2.499.1031 (2026-12-02, NOT device-verified): a garage door follows the Home Assistant entity picked on its card (a cover or a contact sensor), opens the right way round, and rolls along a curved overhead track instead of snapping.**
 
