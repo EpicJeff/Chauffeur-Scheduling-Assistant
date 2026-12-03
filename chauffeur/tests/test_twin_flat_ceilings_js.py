@@ -212,28 +212,30 @@ await test('vaulted_bake_source_keeps_surface_presence_at_every_finish_scope', a
     if (scope === 'room') room.ceiling_material = ref;
     else (scope === 'level' ? b.levels[0] : scope === 'building' ? b : p).materials = { ceiling: ref };
     const neutral = withoutSurfaceMaterials(p);
-    if (scope === 'room' || scope === 'level') for (const tier of ['low', 'high']) {
+    if (scope === 'room' || scope === 'level') {
       const k = kit();
       const source = G.buildTwin(neutral, { ...k, manifest: {} }, BAKE_SOURCE_TIER,
         { viewing: true, bakeSource: true }); await source.ready;
-      assert.equal(ceilingMeshes(source).length, 1, `${scope} ${tier} neutral source draws the vaulted ceiling`);
-      let viewerKey;
-      for (const editableLevel of [null, 'a:L1']) {
-        const out = G.buildTwin(p, k, tier, { viewing: !editableLevel, editableLevel }); await out.ready;
-        if (editableLevel) registerBakeSource(out.root, () => source.root);
-        out.root.updateMatrixWorld(true);
-        const cs = ceilingMeshes(out);
-        assert.equal(cs.length, 1, `${scope} ${tier} editable=${editableLevel} draws the vaulted ceiling`);
-        A.prepareReceivers(out.root, p);
-        const atlas = A.buildAtlas(out.root, p, layout);
-        viewerKey ??= atlas.key;
-        assert.equal(atlas.key, viewerKey, `${scope} ${tier} editor and viewer atlas keys match`);
-        for (const c of cs) {
-          const pages = c.geometry.attributes.lmLightPage;
-          assert.ok(pages, 'vaulted ceiling has lightmap addressing');
-          assert.equal(pages.count, c.geometry.attributes.position.count);
-          assert.ok(Array.from(pages.array).every(page => page >= 0),
-            `${scope} ${tier} editable=${editableLevel} every vaulted ceiling vertex is paged`);
+      assert.equal(ceilingMeshes(source).length, 1, `${scope} neutral source draws the vaulted ceiling`);
+      for (const tier of ['low', 'high']) {
+        let viewerKey;
+        for (const editableLevel of [null, 'a:L1']) {
+          const out = G.buildTwin(p, k, tier, { viewing: !editableLevel, editableLevel }); await out.ready;
+          if (editableLevel) registerBakeSource(out.root, () => source.root);
+          out.root.updateMatrixWorld(true);
+          const cs = ceilingMeshes(out);
+          assert.equal(cs.length, 1, `${scope} ${tier} editable=${editableLevel} draws the vaulted ceiling`);
+          A.prepareReceivers(out.root, p);
+          const atlas = A.buildAtlas(out.root, p, layout);
+          viewerKey ??= atlas.key;
+          assert.equal(atlas.key, viewerKey, `${scope} ${tier} editor and viewer atlas keys match`);
+          for (const c of cs) {
+            const pages = c.geometry.attributes.lmLightPage;
+            assert.ok(pages, 'vaulted ceiling has lightmap addressing');
+            assert.equal(pages.count, c.geometry.attributes.position.count);
+            assert.ok(Array.from(pages.array).every(page => page >= 0),
+              `${scope} ${tier} editable=${editableLevel} every vaulted ceiling vertex is paged`);
+          }
         }
       }
     }

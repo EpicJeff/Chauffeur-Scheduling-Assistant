@@ -1,7 +1,7 @@
 // Streaming geometry identity, shared by atlas and local reach keys.
 // Authored receiving geometry invalidates the atlas. Device and placed-model
 // placement belong to each light's key, never the atlas.
-import { vaultedCeilingSlot } from '../twin_ceilings.js';
+import { vaultedCeilingSlot } from '../ceiling_slots.js';
 
 const renderMetadata = new Set(['tier', 'lod', 'lods', 'src', 'name', 'label', 'notes', 'plane_edges', 'gutter_ack']);
 const finishes = new Set(['materials', 'model_materials', 'material', 'plane_materials', 'floor_material', 'ceiling_material', 'wall_material', 'tint']);

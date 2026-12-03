@@ -1,10 +1,7 @@
 import * as THREE from 'three';
 import { clipHalf, cutPolygons } from './pool_features.js';
 
-export const flatCeilingOn = room => room?.flat_ceiling !== false;
-
-export const vaultedCeilingSlot = (plan, building, level, room) => room?.ceiling_material
-  || (level?.materials?.ceiling ?? building?.materials?.ceiling) || plan?.materials?.ceiling;
+export { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
 
 const SLIVER_AREA = 1e-3;
 const DEGEN_AREA = 1e-9;
