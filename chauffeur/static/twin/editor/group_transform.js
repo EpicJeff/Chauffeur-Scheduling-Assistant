@@ -186,7 +186,6 @@ export function transformOperations(g, { by = [0, 0], angle = 0, factor = 1 } = 
       const origin = shapeCentre(p), centre = transform(origin);
       const change = transformShape(p, { centre, ...(g.tool === 'rotate' ? { rotation: wrap((p.rotation || 0) + angle) } : {}), ...(g.tool === 'scale' ? { scale: [factor, factor] } : {}) });
       if (g.tool === 'scale' && p.radius) change.radius = p.radius * factor;
-      if (g.tool === 'scale' && r.kind === 'hardscape' && p.kind === 'path') change.width = (p.width ?? 3) * factor;
       ops.push(r.kind === 'terraces' ? { op: 'update_pad', id: p.id, ...change } : { ...shapeOperation(r, change), id: p.id });
     } else {
       const target = toLocal(r, transform(toWorld(r, position)));

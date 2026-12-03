@@ -39,6 +39,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   const { piece, kind } = record;
   const section = document.createElement('section'); section.setAttribute('aria-label', 'Object properties'); host.append(section);
   const advanced = document.createElement('details'), summary = document.createElement('summary'); summary.textContent = 'Advanced'; advanced.append(summary);
+  advanced.dataset.keepPlace = 'advanced';
   const save = properties => queue(() => canEdit() && op(objectOperation(record, properties))).catch(report);
   const s = schema();
   if (!s) return;

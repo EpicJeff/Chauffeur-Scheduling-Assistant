@@ -33,7 +33,8 @@ export function effectsKey(plan) {
     lot: site.lot,
     fence: rows(site.fence).filter(p => hosts.some(h => h.kind === 'fence' && h.id === p.id)).map(p => pick(p, ['id','polyline'])),
     hardscape: rows(site.hardscape).filter(p => hosts.some(h => h.kind === 'hardscape' && h.id === p.id))
-      .map(p => pick(p, ['id','kind','polygon','points','width','smooth','corner','radius'])),
+      .map(p => [...pick(p, ['id','kind','polygon','points','width','smooth','corner','radius']),
+        ...(p.widths !== undefined || p.width_blend !== undefined ? [p.widths, p.width_blend] : [])]),
     buildings: buildings.map(b => [b.id, b.base, buildingGround(plan,b), b.position, b.rotation,
       (b.levels || []).map(l => pick(l, ['id','elevation'])),
       (b.walls || []).map(w => pick(w, ['id','level','from','to'])),
