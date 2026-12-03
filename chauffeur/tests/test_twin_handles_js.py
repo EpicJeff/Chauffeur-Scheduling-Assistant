@@ -322,12 +322,12 @@ view.setCameraState({position:world([7,11,5]).toArray(),target:world([.5,16.6,4]
 const projected=world(point).project(view.camera);
 assert.equal(view.pick((projected.x+1)*720,(1-projected.y)*450)?.id,'anchor:t12-switch',
   'the switch wins over its hosting wall on a real perspective ray');
+// A room selection no longer enters room focus. The contextual title below
+// needs the same explicit focus action used by the room card in the editor.
+tools.focusRoom({id:K,building:B});
 tools.select({pieceId:'anchor:t12-switch',buildingId:B});
 view.controls.dispatchEvent({type:'change'});tools.handles();
 assert.equal(tools.selection().id,'anchor:t12-switch');
-// A room selection no longer enters room focus. The contextual title needs
-// the same explicit focus action used by the room card in the real editor.
-tools.focusRoom({id:K,building:B});
 tools.select({pieceId:'opening:4009c0058fbc4f09bd0edbc4b2b0e4b5',buildingId:B});
 assert.equal(nodes.get('piece-card').children[0].textContent,"Window, emma's room north wall");
 abort.abort();view.dispose();
