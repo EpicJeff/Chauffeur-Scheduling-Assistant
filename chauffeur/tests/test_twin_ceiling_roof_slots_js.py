@@ -10,7 +10,7 @@ DRIVER = COMMON + r"""
 const {materialLines,surfaceOperation}=await import(file('static/twin/editor/library.js'));
 const ceilingPlan=({flat=false}={})=>{const p=fixture();p.buildings=[p.buildings[0]];const b=p.buildings[0];
  b.base=0;b.porches=[];b.stairs=[];b.rooms[0].polygon=square(1,1,18,22);
- if(!flat)for(const r of b.rooms)r.flat_ceiling=false;
+ for(const r of b.rooms){if(flat)delete r.flat_ceiling;else r.flat_ceiling=false;}
  return p;};
 const ceilings=out=>meshes(out).filter(o=>o.material.name==='ceiling');
 const near=(a,b)=>assert.ok(Math.abs(a-b)<2e-5,`${a} != ${b}`);

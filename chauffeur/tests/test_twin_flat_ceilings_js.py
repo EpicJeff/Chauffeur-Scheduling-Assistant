@@ -85,6 +85,32 @@ function pointInTri2D(pt, tri) {
 
 const ceilingMeshes = out => rendered(out).filter(o => o.userData.part === 'ceiling');
 
+// Same generator with only ceiling batching disabled: geometry and capture
+// comparisons exercise the real pipeline without a second implementation.
+registerHooks({ resolve(spec, ctx, next) {
+  if (spec === 'unbatched-generator') return { url: file('static/twin/twin_generator.js') + '?unbatched', shortCircuit: true };
+  return next(spec, ctx);
+}, load(url, ctx, next) {
+  if (!url.endsWith('?unbatched')) return next(url, ctx);
+  const result = next(url.slice(0, -10), ctx);
+  return { ...result, source: result.source.replace('if (!o.isMesh ||', "if (!o.isMesh || o.userData.part === 'ceiling' ||") };
+} });
+const unbatched = await import('unbatched-generator');
+
+await test('ceiling_bucket_never_absorbs_other_parts_with_the_same_material', () => {
+  const group = new THREE.Group(), material = new THREE.MeshStandardMaterial();
+  for (const [pieceId, part] of [['r1', 'ceiling'], ['r2', 'ceiling'], ['wall', 'body']]) {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), material);
+    Object.assign(mesh.userData, { pieceId, part, buildingId: 'a', kind: 'room' });
+    group.add(mesh);
+  }
+  G.mergeStatic(group, { perPiece: true });
+  assert.equal(group.children.length, 2);
+  const ceiling = group.children.find(o => o.userData.part === 'ceiling');
+  assert.deepEqual(ceiling.userData.snapRanges.map(r => r.pieceId), ['r1', 'r2']);
+  assert.equal(ceiling.material, material, 'existing material instance retained');
+});
+
 function simplePlan({ rooms, levels, roofSections = [], porches = [], stairs = [], roofs = [], buildingMaterials = {} } = {}) {
   const useLevels = levels || [{ id: 'L1', elevation: 0, ceiling: 9, outline: square(0, 0, 20, 16) }];
   const useRooms = rooms || [{ id: 'r1', level: 'L1', polygon: square(0, 0, 20, 16), state: 'settled' }];
@@ -106,6 +132,86 @@ function simplePlan({ rooms, levels, roofSections = [], porches = [], stairs = [
     site: { lot: square(-20, -20, 80, 80), hardscape: [], planting: [], furniture: [], terraces: [] },
   };
 }
+
+await test('ceiling_batches_preserve_room_geometry_ownership_capture_and_visibility', async () => {
+  const { createPieceVisibility } = await import(file('static/twin/twin_visibility.js'));
+  const p = simplePlan({
+    levels: [
+      { id: 'L1', elevation: 0, ceiling: 9, outline: square(0, 0, 30, 16) },
+      { id: 'L2', elevation: 9, ceiling: 8, outline: square(0, 0, 30, 16) },
+    ],
+    rooms: ['L1', 'L2'].flatMap(level => [0, 1, 2].map(i => ({
+      id: `${level}r${i}`, level, polygon: square(i * 10, 0, 10, 16), state: 'settled',
+      ...(level === 'L2' && i === 2 ? { ceiling_material: { id: 'choice' } } : {}),
+    }))),
+    roofSections: [{ id: 'rf', kind: 'gable', rect: [0, 0, 30, 16], plate: 16, pitch: 6, ridge: 'x', overhang: 1, level: 'L2' }],
+  });
+  for (const editableLevel of [null, 'a:L2']) {
+    const before = unbatched.buildTwin(p, kit(), 'low', { editableLevel }); await before.ready;
+    const out = G.buildTwin(p, kit(), 'low', { editableLevel }); await out.ready;
+    out.root.updateMatrixWorld(true);
+    const cs = ceilingMeshes(out), originals = ceilingMeshes(before);
+    assert.equal(originals.length, 6, 'unbatched control has six room ceilings');
+    assert.equal(cs.length, 3, 'one ceiling batch per parent/material, including in editable level');
+    for (const c of cs) {
+      assert.equal(cs.filter(o => o.parent.name === c.parent.name && o.material === c.material).length, 1);
+      assert.equal(c.userData.buildingId, 'a');
+      assert.ok(c.userData.snapRanges.length);
+      assert.deepEqual(c.geometry.userData.snapRanges, c.userData.snapRanges);
+      for (const r of c.userData.snapRanges) {
+        assert.equal(r.part, 'ceiling'); assert.equal(r.buildingId, 'a');
+        assert.ok(r.surfaceRef?.id, 'resolved surface ref retained per room');
+        const original = originals.find(o => o.userData.pieceId === r.pieceId);
+        assert.equal(c.parent.name, original.parent.name, 'support domain retained');
+        const pos = c.geometry.attributes.position.array.slice(r.start * 3, (r.start + r.count) * 3);
+        const originalPositions = original.geometry.attributes.position.array;
+        assert.equal(pos.length, originalPositions.length);
+        assert.ok(pos.every((v, i) => v === originalPositions[i]), 'room triangles unchanged (signed zero is equivalent)');
+        assert.ok(out.pieces.get(`a:${r.pieceId}`).includes(c), 'piece registry points at live batch');
+        assert.ok(out.pieces.get(`a:${r.pieceId}`).every(o => o.parent), 'no detached render objects');
+      }
+    }
+    assert.equal(cs.flatMap(meshTris2D).length, originals.flatMap(meshTris2D).length);
+    near(cs.flatMap(meshTris2D).reduce((s,t) => s+t.area,0), 960, 1e-4, 'covered area unchanged');
+    assert.equal(new Set(rendered(out).map(o => o.material)).size, new Set(rendered(before).map(o => o.material)).size);
+    assert.deepEqual(out.roofSurfaces.get('a').slabPositions, before.roofSurfaces.get('a').slabPositions);
+    assert.deepEqual(out.roofSurfaces.get('a').coverPositions, before.roofSurfaces.get('a').coverPositions);
+    const saved = cs.map(c => c.geometry.attributes.position.array.slice());
+    const visibility = createPieceVisibility(); visibility.set(['L2r0'], []); visibility.apply(out.root);
+    cs.forEach((c, i) => {
+      const p = c.geometry.attributes.position.array;
+      for (const r of c.userData.snapRanges) {
+        const values = p.slice(r.start * 3, (r.start + r.count) * 3);
+        const original = saved[i].slice(r.start * 3, (r.start + r.count) * 3);
+        if (r.pieceId === 'L2r0') {
+          assert.notDeepEqual(values, original, 'hidden room range collapses');
+          for (let j = 3; j < values.length; j++) assert.equal(values[j], values[j % 3]);
+        } else assert.deepEqual(values, original, 'neighbour room is unchanged');
+      }
+    });
+    visibility.restore(); cs.forEach((c, i) => assert.deepEqual(c.geometry.attributes.position.array, saved[i]));
+  }
+  // Real view picking still refines each room's original tagged part, even
+  // though its render registry now refers to a shared batch.
+  const { mountTwin } = await import(file('static/twin/twin_view.js'));
+  const shell = new Element(); shell.className = 'editor-shell';
+  const host = new Element(); shell.append(host); document.body.append(shell);
+  const view = await mountTwin(host, { plan: p, kit: kit(), tier: 'low', bake: false });
+  try {
+    view.controls.minPolarAngle = 0; view.controls.maxPolarAngle = Math.PI;
+    for (const room of p.buildings[0].rooms) {
+      const x = room.polygon[0][0] + 4, y = 7, z = room.level === 'L1' ? 7 : 16;
+      view.setCameraState({ position: [x * G.FT, z * G.FT, -y * G.FT], target: [(x+.1)*G.FT, (z+1)*G.FT, -y*G.FT] });
+      const rect = view.renderer3.domElement.getBoundingClientRect();
+      const hit = view.pick(rect.left + rect.width/2, rect.top + rect.height/2);
+      assert.equal(hit?.id, room.id, `pick resolves ${room.id}`);
+      assert.equal(hit?.part, 'ceiling', 'pick hits drawn ceiling');
+      view.setHiddenPieces([room.id], []);
+      assert.notEqual(view.pick(rect.left + rect.width/2, rect.top + rect.height/2)?.id, room.id, 'hidden ceiling cannot be picked');
+      view.setHiddenPieces([], []);
+    }
+  } finally { view.dispose(); shell.remove(); }
+});
 
 await test('pure_flatCeilingPatches_gable_clip_and_lowestSupportHeight', () => {
   // Gable roof over 20x16 room: plate=7, ridge along x at y=8, pitch=6 (slope 0.5), thickness already removed:
@@ -623,7 +729,11 @@ await test('domain_grouping_under_upper_floor_vs_roof', async () => {
       ],
     });
     const out = await build(p);
-    const r1Cs = ceilingMeshes(out).filter(o => o.userData.pieceId === 'r1');
+    const r1Cs = ceilingMeshes(out).flatMap(o => (o.userData.snapRanges || []).filter(r => r.pieceId === 'r1').map(r => {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(o.geometry.attributes.position.array.slice(r.start * 3, (r.start + r.count) * 3), 3));
+      return { parent: o.parent, geometry };
+    }));
     assert.equal(r1Cs.length, 2, `l2Elev=${l2Elev}: r1 splits across L2 slab group and roof group`);
     const underL2 = r1Cs.find(o => out.groups.levels['a:L2'].children.includes(o.parent));
     const underRoof = r1Cs.find(o => out.groups.roof.children.includes(o.parent));

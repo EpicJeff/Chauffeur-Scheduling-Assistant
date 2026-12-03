@@ -66,7 +66,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     // Independently faded viewing domains must never merge into their parent.
     for (let p = o.parent; p && p !== group; p = p.parent)
       if (p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel || p.userData.fixtureModelBatch) return;
-    if (!o.isMesh || o.userData.fixtureModel || o.userData.fixtureModelBatch || o.userData.part === 'ceiling' || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
+    if (!o.isMesh || o.userData.fixtureModel || o.userData.fixtureModelBatch || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
         !o.geometry?.attributes.position || Object.keys(o.geometry.morphAttributes || {}).length) return;
     let g;
     try {
@@ -94,13 +94,26 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       // Models can use stand-ins/LODs: never fold their render-only geometry
       // into the same receiver as a house surface with a shared material.
       const owner = o.userData.kind === 'porch_post' ? o.userData.parentPieceId : o.userData.pieceId;
-      const key = `${o.material.uuid}:${!!o.geometry.userData.bakeExcluded}:${perPiece ? owner || '' : ''}`;
+      // Ceilings keep their own bucket and viewing domain even when a wall or
+      // slab shares their finish. Tagged source parts retain exact room picks;
+      // snapRanges handle per-room hiding, including on the editable floor.
+      const ceiling = o.userData.part === 'ceiling';
+      const key = `${ceiling ? 'ceiling:' : ''}${o.material.uuid}:${!!o.geometry.userData.bakeExcluded}:${perPiece && !ceiling ? owner || '' : ''}`;
       if (!buckets.has(key)) buckets.set(key, []);
       buckets.get(key).push({ geometry: g, mesh: o });
     } catch { g?.dispose(); } // An odd optional model stays independently drawn.
   });
   const old = new Set();
   for (const entries of buckets.values()) {
+    // A lone ceiling already costs one draw. Keep its geometry (including
+    // signed zero and bake metadata) so batching cannot churn its atlas key.
+    const single = entries.length === 1 && entries[0].mesh;
+    if (single && single.userData.part === 'ceiling' && !single.geometry.index) {
+      entries[0].geometry.dispose();
+      single.userData.snapRanges ||= [{ ...single.userData, start: 0, count: single.geometry.attributes.position.count }];
+      single.geometry.userData.snapRanges = single.userData.snapRanges;
+      continue;
+    }
     const mat = entries[0].mesh.material;
     let geometry;
     try { geometry = mergeGeometries(entries.map(e => e.geometry)); }
@@ -116,6 +129,15 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     const mesh = new THREE.Mesh(geometry, mat);
     geometry.userData.bakeExcluded = !!entries[0].mesh.geometry.userData.bakeExcluded;
     mesh.userData.merged = true;
+    if (entries[0].mesh.userData.part === 'ceiling') {
+      const data = entries[0].mesh.userData;
+      mesh.userData.part = 'ceiling';
+      mesh.userData.buildingId = data.buildingId;
+      if (entries.every(e => e.mesh.userData.pieceId === data.pieceId)) {
+        mesh.userData.pieceId = data.pieceId;
+        mesh.userData.kind = data.kind;
+      }
+    }
     if (entries.every(e => e.mesh.userData.surfaceKind === 'gutter')) mesh.userData.surfaceKind = 'gutter';
     // Preserve ownership through material batching, without splitting draw calls.
     // Ranges refer to the merged non-indexed position buffer.
@@ -123,7 +145,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     mesh.userData.snapRanges = entries.flatMap(e => {
       const d = e.mesh.userData, count = e.geometry.attributes.position.count;
       const ranges = d.snapRanges?.map(r => ({...r, start: r.start + start}))
-        || [{start, count, kind: d.kind, visibilityKind: d.visibilityKind, pieceId: d.pieceId, parentPieceId: d.parentPieceId, buildingId: d.buildingId, part: d.part, partKey: d.partKey, bakePart:d.bakePart, ghost: d.ghost, terrain: d.terrain, ...(d.surfaceKind ? { surfaceKind: d.surfaceKind } : {})}];
+        || [{start, count, kind: d.kind, visibilityKind: d.visibilityKind, pieceId: d.pieceId, parentPieceId: d.parentPieceId, buildingId: d.buildingId, part: d.part, partKey: d.partKey, bakePart:d.bakePart, ghost: d.ghost, terrain: d.terrain, ...(d.surfaceKind ? { surfaceKind: d.surfaceKind } : {}), ...(d.surfaceRef ? { surfaceRef: d.surfaceRef } : {})}];
       start += count; return ranges;
     });
     geometry.userData.snapRanges = mesh.userData.snapRanges;
@@ -350,7 +372,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   if (b.stairs?.length) roles.add('porch_ceiling');
   const porches = allPorches(b);
   if (porches.length) for (const r of ['base', 'trim', 'lattice', 'patio_concrete', 'porch_ceiling']) roles.add(r);
-  if ((b.rooms || []).some(r => r.kind === 'porch')) roles.add('porch_ceiling');
+  if ((b.rooms || []).some(r => r.kind === 'porch' && flatCeilingOn(r))) roles.add('porch_ceiling');
   const levelMap = Object.fromEntries((b.levels || []).map(l => [l.id, l]));
   if ((b.rooms || []).some(r => r.kind !== 'porch' && levelMap[r.level] && r.polygon?.length >= 3 && flatCeilingOn(r)
       && !r.ceiling_material && !resolveSlot('ceiling', { building: b, level: levelMap[r.level] }) && !plan.materials?.ceiling))
@@ -1256,6 +1278,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const object = retained || addMesh(group, geometry, data.ghost ? ghost : material);
       if (retained && data.ghost) object.material = ghost;
       Object.assign(object.userData, data);
+      if (part === 'ceiling' && ref) object.userData.surfaceRef = ref;
       if (geometry.userData.partKey) object.userData.partKey = geometry.userData.partKey;
       if(part && !geometry.userData.bakePlaneSurface)object.userData.bakePart=part;
       if (!pieces.has(key)) pieces.set(key, []);

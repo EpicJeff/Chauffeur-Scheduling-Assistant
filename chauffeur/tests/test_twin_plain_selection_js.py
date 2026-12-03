@@ -339,6 +339,8 @@ await test('editor_and_viewer_generation_matches_main_high_and_low_with_viewer_o
   load(url,ctx,next){return url===baselineURL?{source:input.mainGenerator,format:'module',shortCircuit:true}:next(url,ctx);}});
  const {buildTwin}=await import(file('static/twin/twin_generator.js')),baseline=await import('baseline-generator');
  const plan={buildings:[building('b')],site:{},materials:{}};
+ // Default flat ceilings are new on this branch; opt out so main stays the reference.
+ for(const room of plan.buildings[0].rooms)room.flat_ceiling=false;
  plan.buildings[0].lights.push({id:'viewer-lamp',at:[5,5],level:'L1',visible_in:['viewer']});
  plan.buildings[0].fixtures=[{id:'viewer-table',kind:'table',level:'L1',rect:[1,1,4,4],height:3,visible_in:['viewer']}];
  const count=model=>{let meshes=0,lights=0;model.root.traverse(o=>{meshes+=!!o.isMesh;lights+=!!o.isRectAreaLight;});
