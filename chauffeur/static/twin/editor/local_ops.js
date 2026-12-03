@@ -3,6 +3,7 @@ import { hostPoint } from '../twin_hosts.js';
 import { sitePieces } from '../objects.js';
 import { allPorches } from '../gutter_presence.js';
 import { postRef, commonPostSize } from '../porch_posts.js';
+import { roomSide } from '../porch_stairs.js';
 import { normalizeLook, YARD_LOOK_FIELDS } from '../yard_look.js';
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
@@ -103,11 +104,24 @@ export class LocalMissing extends Error {
 export function moveGesture(plan, selection) {
   const building = plan?.buildings?.find(b => b.id === selection.building);
   if (!building) throw new LocalMissing(`Missing building: ${selection.building}`);
-  const list = { wall: 'walls', joint: 'joints', room: 'rooms' }[selection.kind];
-  const piece = building?.[list]?.find(p => p.id === selection.id);
+  const list = { wall: 'walls', joint: 'joints', room: 'rooms', side: 'rooms' }[selection.kind];
+  const piece = building?.[list]?.find(p => p.id === (selection.kind === 'side' ? selection.room ?? selection.id : selection.id));
   if (!piece || piece.state === 'ghost') throw new LocalMissing(`Missing ${selection.kind}: ${selection.id}`);
   const moved = new Set(piece.joints || [piece.id]);
-  let normal = null;
+  let normal = null, origin = null;
+  if (selection.kind === 'side') {
+    const side = roomSide(piece, selection.edge);
+    if (!side || piece.state === 'proposal') throw new LocalMissing(`Missing side: ${selection.edge}`);
+    normal = side.out; origin = side.middle;
+    moved.clear();
+    const cycle = new Set(piece.joints || []);
+    for (const joint of building.joints) {
+      if (!cycle.has(joint.id)) continue;
+      const v = delta(joint.at, side.a), along = dot(v, side.axis);
+      if (Math.abs(dot(v, normal)) <= 1e-5 && along >= -1e-6 && along <= side.length + 1e-6)
+        moved.add(joint.id);
+    }
+  }
   if (selection.kind === 'wall') {
     const d = delta(piece.to, piece.from), length = Math.hypot(...d);
     if (length) {
@@ -122,7 +136,7 @@ export function moveGesture(plan, selection) {
   }
   const touched = piecesOnMovedJoints(building, moved);
   const oldWalls = new Map(building.walls.map(w => [w.id, w]));
-  return { building, piece, moved, touched, oldWalls, normal };
+  return { building, piece, moved, touched, oldWalls, normal, origin };
 }
 
 export function movePreview(plan, gesture, by, follow = true) {
