@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1032 (2026-12-03).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1033 (2026-12-03).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1033 (2026-12-03, NOT device-verified): a light fixture placed on a ceiling lands on the drawn ceiling under the cursor, or nothing is placed. It no longer lands in mid-air, outside the house, upstairs or on the outside roof depending on the camera angle.**
+
+Design `docs/design/ceiling-fixture-placement.md`; plan `docs/design/ceiling-fixture-placement-plan.md`.
+
+- **Pick** (`static/twin/twin_view.js`). Room proxy hits are ranked by the drawn surfaces they reach, not by proxy box distance, and compete with nearer walls, objects, roofs and openings on the same ray (a far room's ceiling never wins through a wall). An empty proxy side exit never beats an adjoining room's drawn ceiling (open plan); solid slabs still block. A slab hit from below is the ceiling of the room beneath, from above the floor of the room above. Roof-group ceilings hidden by the roof toggle stay pickable from inside. Refinement is bounded by the box entry distance.
+- **Placement** (`static/twin/editor/library.js` `surfaceAt`/`ceilingAt`, `static/twin/editor/fixtures.js`). Where a room's ceiling is drawn, only an exact hit on it counts; the level's nominal ceiling plane is a fallback only where the ceiling is not drawn (floor cutaways, faded roof or upper levels), and its point must fall inside the room (`view.allowCeilingPlaneFallback`). An upward click from inside a room that finds no drawn ceiling, or reaches the roof from below, places nothing and says "Click a ceiling, wall or floor" (was: the ground, the infinite ceiling plane, or the outside roof). Roofs clicked from outside still take fixtures.
+- **Cost.** Pick, 200 picks on the two-storey demo house: Chrome 0.173 ms (base 0.179), Node 0.190 ms (base 0.711). No new meshes, draws, programs or samplers.
+- **Tests:** new `test_twin_ceiling_pick_js.py` (12: shallow click under an upper floor, vaulted ceiling under a roof, open plan across rooms, missed vault, wall between rooms, roof from inside plus outside control, roof-hidden ceilings, refusal), plus `test_twin_fixture_editor_js.py`, `test_twin_line_fixture_tool_js.py`, `test_twin_ceiling_roof_slots_js.py`, `test_twin_point_anchors.py`, `test_twin_plain_selection_js.py`, `test_twin_awning_box_js.py`, `test_twin_yard_rooms_editor_js.py`.
 
 **v2.499.1032 (2026-12-03, NOT device-verified): Add porch snaps to the house. A dragged porch folds outward, snaps to house corners and stops flush at rooms; the preview is the porch that saves (client and server reach the same snap fixed point), and a valid-looking porch is no longer refused as "That overlaps a room on this floor."**
 
