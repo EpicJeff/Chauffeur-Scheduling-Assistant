@@ -74,6 +74,22 @@ plan=structuredClone(config.plan);await press(el('rail-add-porch'));
 const near=a.map((v,i)=>v+config.normal[i]*.75);await drag(near,b);
 assert.deepEqual(writes.at(-1).polygon,polygon);
 console.log('  ok snaps an attached edge within one foot of the exterior wall');
+// A drag ending inside the house folds to the outside of the host wall.
+plan=structuredClone(config.plan);await press(el('rail-add-porch'));
+const outwardDepth=(b[0]-a[0])*config.normal[0]+(b[1]-a[1])*config.normal[1];
+const inward=b.map((v,i)=>v-config.normal[i]*2*outwardDepth);
+draw.pointerDown(event(a));
+draw.pointerMove(event([a[0]+2,a[1]+config.normal[1]*2]));
+assert.equal(el('draw-note').textContent,'A porch needs at least 4 by 4 feet.');
+assert.ok(el('editor-drag-outline').getAttribute('points').length>0);
+draw.pointerMove(event(inward));
+assert.equal(el('editor-drag-outline').getAttribute('points'),polygon.map(p=>[p[0]*20,p[1]*20].join(',')).join(' '));
+assert.equal(el('draw-note').textContent,'Drag out from an outside wall.');
+draw.pointerUp(event(inward),false);await wait(40);
+assert.equal(writes.at(-1).op,'add_porch');
+assert.deepEqual(writes.at(-1).polygon,polygon);
+assert.ok(writes.at(-1).polygon.every(p=>(p[0]-a[0])*config.normal[0]+(p[1]-a[1])*config.normal[1]>=-1e-9));
+console.log('  ok drag ending inside the house folds outside in preview and sends add_porch');
 // Room Type retains the same Properties scroll and focused field on rebuild.
 for(const kind of ['room','porch']){
  const input=el('piece-card').querySelector('select[aria-label="Type"]');assert.ok(input);

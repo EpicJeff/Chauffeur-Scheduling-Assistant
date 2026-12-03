@@ -5,6 +5,7 @@ import { snapTo } from './snap.js';
 import { hostPoint } from '../twin_hosts.js';
 import { contains } from '../twin_generator.js';
 import { stairShelf } from './stair_shelf.js';
+import { porchRect } from './porch_snap.js';
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const drawingTools = ['draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking'];
@@ -115,6 +116,14 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     }));
     saving = result.catch(() => {});
     return result;
+  }
+  function porchFloor() {
+    const { building, level } = tools.floor();
+    return {
+      walls: (building.walls || []).filter(w => w.level === level.id),
+      joints: (building.joints || []).filter(j => j.level === level.id),
+      rooms: (building.rooms || []).filter(r => r.level === level.id),
+    };
   }
   function savePorch(polygon) {
     const { building, level } = tools.floor();
@@ -314,8 +323,20 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       if (!tool) return false;
       const p = view.floorAt(event.clientX, event.clientY, tools.floor().key); if (!p) return true;
       if (['draw-room', 'add-porch'].includes(tool) && press && !points.length && Math.hypot(event.clientX - press.x, event.clientY - press.y) >= 3) {
-        const a = snap(press.p), b = snap(p);
-        outline([a, [b[0], a[1]], b, [a[0], b[1]]]);
+        if (tool === 'add-porch') {
+          const result = porchRect(porchFloor(), press.p, p);
+          if (result.polygon) {
+            outline(result.polygon);
+            note('Drag out from an outside wall.');
+          } else {
+            const a = snap(press.p), b = snap(p);
+            outline([a, [b[0], a[1]], b, [a[0], b[1]]]);
+            note(result.reason);
+          }
+        } else {
+          const a = snap(press.p), b = snap(p);
+          outline([a, [b[0], a[1]], b, [a[0], b[1]]]);
+        }
       } else if (points.length) outline([...points, snap(p, points.at(-1))]);
       return true;
     },
@@ -325,11 +346,17 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       const start = press, p = view.floorAt(event.clientX, event.clientY, tools.floor().key); release();
       if (cancelled || !p) return true;
       if (['draw-room', 'add-porch'].includes(tool) && !points.length && Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 3) {
-        const a = snap(start.p), b = snap(p), { building, level } = tools.floor(); outline([]);
-        if (tool === 'add-porch') savePorch([a, [b[0], a[1]], b, [a[0], b[1]]]);
-        else if (Math.abs(a[0] - b[0]) >= 1 && Math.abs(a[1] - b[1]) >= 1)
-          save({ op: 'draw_room', building: building.id, level: level.id,
-            polygon: [a, [b[0], a[1]], b, [a[0], b[1]]] }).catch(report);
+        const { building, level } = tools.floor(); outline([]);
+        if (tool === 'add-porch') {
+          const result = porchRect(porchFloor(), start.p, p);
+          if (result.reason) note(result.reason);
+          else save({ op: 'add_porch', building: building.id, level: level.id, polygon: result.polygon, roof: porchRoof, host_wall: result.host }).catch(report);
+        } else {
+          const a = snap(start.p), b = snap(p);
+          if (Math.abs(a[0] - b[0]) >= 1 && Math.abs(a[1] - b[1]) >= 1)
+            save({ op: 'draw_room', building: building.id, level: level.id,
+              polygon: [a, [b[0], a[1]], b, [a[0], b[1]]] }).catch(report);
+        }
       } else if (['draw-room', 'add-porch', 'draw-wall'].includes(tool)) click(p);
       else {
         if(['add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking'].includes(tool)){

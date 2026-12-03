@@ -1,0 +1,243 @@
+"""Unit tests for static/twin/editor/porch_snap.js through Node."""
+import os
+from pathlib import Path
+import shutil
+import sys
+
+os.environ.pop('HA_BASE_URL', None)
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from twin_live_node_rig import run
+
+DRIVER = r"""
+const { porchRect } = await import(file('static/twin/editor/porch_snap.js'));
+
+function twoRooms() {
+  const joints = [
+    { id: 'j1', at: [0, 0] },
+    { id: 'jm0', at: [12, 0] },
+    { id: 'j2', at: [20, 0] },
+    { id: 'j3', at: [20, 10] },
+    { id: 'jm1', at: [12, 10] },
+    { id: 'j4', at: [0, 10] },
+  ];
+  const walls = [
+    { id: 's1', from: [0, 0], to: [12, 0], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 's2', from: [12, 0], to: [20, 0], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'e', from: [20, 0], to: [20, 10], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'n1', from: [20, 10], to: [12, 10], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'n2', from: [12, 10], to: [0, 10], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'w', from: [0, 10], to: [0, 0], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'mid', from: [12, 0], to: [12, 10], exterior: false, kind: 'solid', state: 'settled' },
+  ];
+  const rooms = [
+    { id: 'kitchen', kind: 'room', state: 'settled', polygon: [[0, 0], [12, 0], [12, 10], [0, 10]] },
+    { id: 'dining', kind: 'room', state: 'settled', polygon: [[12, 0], [20, 0], [20, 10], [12, 10]] },
+  ];
+  return { walls, joints, rooms };
+}
+
+function withEastWing(wingX0 = 20) {
+  const floor = twoRooms();
+  floor.joints.push(
+    { id: 'w1', at: [wingX0, -8] },
+    { id: 'w2', at: [26, -8] },
+    { id: 'w3', at: [26, 10] },
+  );
+  if (wingX0 !== 20) {
+    floor.joints.push(
+      { id: 'w0', at: [wingX0, 0] },
+      { id: 'w4', at: [wingX0, 10] },
+    );
+  }
+  floor.walls.push(
+    { id: 'wing-w', from: [wingX0, 0], to: [wingX0, -8], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'wing-s', from: [wingX0, -8], to: [26, -8], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'wing-e', from: [26, -8], to: [26, 10], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'wing-n', from: [26, 10], to: [wingX0, 10], exterior: true, kind: 'solid', state: 'settled' },
+  );
+  floor.rooms.push({
+    id: 'wing', kind: 'room', state: 'settled',
+    polygon: [[wingX0, -8], [26, -8], [26, 10], [wingX0, 10]],
+  });
+  return floor;
+}
+
+function bounds(polygon) {
+  const xs = polygon.map(p => p[0]), ys = polygon.map(p => p[1]);
+  return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+}
+
+function assertRect(result, [x0, x1, y0, y1], host) {
+  assert.ok(result && result.polygon && !result.reason, `expected polygon, got ${JSON.stringify(result)}`);
+  assert.equal(result.polygon.length, 4, `expected 4 corners: ${JSON.stringify(result.polygon)}`);
+  assert.deepEqual(bounds(result.polygon), [x0, x1, y0, y1], `bounds mismatch: ${JSON.stringify(result.polygon)}`);
+  if (host !== undefined) assert.equal(result.host, host);
+  // Ensure clean coordinates (no -0 or float dust).
+  for (const [x, y] of result.polygon) {
+    assert.ok(!Object.is(x, -0) && !Object.is(y, -0), `unexpected -0 in ${JSON.stringify(result.polygon)}`);
+  }
+}
+
+// 1. Press (4, 0.3), drag (9, -6): x 4..9, y 0..-6, host is south wall s1.
+{
+  const r = porchRect(twoRooms(), [4, 0.3], [9, -6]);
+  assertRect(r, [4, 9, -6, 0], 's1');
+  console.log('  ok case 1: press near south wall snaps to wall and sets host');
+}
+
+// 2. Press (4, 0), drag (9, +6) (into the house): folds outward to y 0..-6.
+{
+  const r = porchRect(twoRooms(), [4, 0], [9, 6]);
+  assertRect(r, [4, 9, -6, 0], 's1');
+  console.log('  ok case 2: inward drag folds outward');
+}
+
+// 3. Press (4, 0), drag (11.4, -6): x snaps to 12.
+{
+  const r = porchRect(twoRooms(), [4, 0], [11.4, -6]);
+  assertRect(r, [4, 12, -6, 0], 's1');
+  console.log('  ok case 3: corner within 1 ft of house joint snaps to x=12');
+}
+
+// 4. Press (4, 0), drag (25, -6): runs past the corner to x 25 (allowed).
+{
+  const r = porchRect(twoRooms(), [4, 0], [25, -6]);
+  assertRect(r, [4, 25, -6, 0], 's1');
+  console.log('  ok case 4: wrap past house corner stays allowed');
+}
+
+// 5. L case: east wing x 20..26, y -8..10. Press (14, 0), drag (24, -6): clamps at x=20.
+{
+  const r = porchRect(withEastWing(20), [14, 0], [24, -6]);
+  assertRect(r, [14, 20, -6, 0], 's2');
+  console.log('  ok case 5: inside corner L-wing clamps span at x=20');
+}
+
+// 6. Press (4, 0), drag (6, -6): drawn smaller than 4x4.
+{
+  const r = porchRect(twoRooms(), [4, 0], [6, -6]);
+  assert.deepEqual(r, { reason: 'A porch needs at least 4 by 4 feet.' });
+  console.log('  ok case 6: drawn under 4x4 gives size reason');
+}
+
+// 7. Wing moved to x 17..26, press at (15, 0), drag (24, -6): clamped-small reason.
+{
+  const r = porchRect(withEastWing(17), [15, 0], [24, -6]);
+  assert.deepEqual(r, { reason: 'Not enough room for a porch here: it needs 4 by 4 feet clear of rooms.' });
+  console.log('  ok case 7: clamped under 4x4 gives clamped-small reason');
+}
+
+// 8. Press (40, -30) away from any wall: outside-wall reason.
+{
+  const r = porchRect(twoRooms(), [40, -30], [48, -36]);
+  assert.deepEqual(r, { reason: 'Draw the porch against an outside wall.' });
+  console.log('  ok case 8: press away from outside wall gives outside-wall reason');
+}
+
+// Extra: Option A (depth cut) vs Option B (span cut) picks the larger area >= 4x4.
+{
+  const floor = twoRooms();
+  floor.rooms.push({
+    id: 'shed', kind: 'room', state: 'settled',
+    polygon: [[8, -10], [14, -10], [14, -5], [8, -5]],
+  });
+  // Drag x 4..12, y 0..-8: Option A gives depth 5 (8x5=40), Option B gives span 4..8 (4x8=32). A wins.
+  const rA = porchRect(floor, [4, 0], [12, -8]);
+  assertRect(rA, [4, 12, -5, 0], 's1');
+  // Drag x 4..12, y 0..-10: Option A gives depth 5 (8x5=40), Option B gives span 4..8 (4x10=40) -> both 40.
+  // Move shed to x 10..14, y -10..-4: Option A gives 8x4=32, Option B gives 6x8=48. B wins.
+  const floorB = twoRooms();
+  floorB.rooms.push({
+    id: 'shed', kind: 'room', state: 'settled',
+    polygon: [[10, -10], [14, -10], [14, -4], [10, -4]],
+  });
+  const rB = porchRect(floorB, [4, 0], [12, -8]);
+  assertRect(rB, [4, 10, -8, 0], 's1');
+  console.log('  ok option A vs option B picks larger area >= 4x4');
+}
+
+// Extra: Ghost and proposal rooms are ignored during clamping; separator/ghost walls are not hosts.
+{
+  const floor = twoRooms();
+  floor.rooms.push(
+    { id: 'ghost-wing', kind: 'room', state: 'ghost', polygon: [[8, -8], [14, -8], [14, 0], [8, 0]] },
+    { id: 'prop-wing', kind: 'room', state: 'proposal', polygon: [[8, -8], [14, -8], [14, 0], [8, 0]] },
+  );
+  const r = porchRect(floor, [4, 0], [12, -6]);
+  assertRect(r, [4, 12, -6, 0], 's1');
+
+  const sepOnly = {
+    walls: [
+      { id: 'sep', from: [0, 0], to: [12, 0], exterior: true, kind: 'separator', state: 'settled' },
+      { id: 'gh', from: [0, 0], to: [12, 0], exterior: true, kind: 'solid', state: 'ghost' },
+    ],
+    joints: [{ at: [0, 0] }, { at: [12, 0] }],
+    rooms: [],
+  };
+  assert.deepEqual(porchRect(sepOnly, [4, 0], [10, -6]), { reason: 'Draw the porch against an outside wall.' });
+  console.log('  ok ghost/proposal rooms and ghost/separator walls ignored');
+}
+
+// Extra: Vertical exterior wall (west wall x=0) folds inward drag outward (x<0) and snaps to corner y=10.
+{
+  const r = porchRect(twoRooms(), [0, 2], [6, 9.4]);
+  assertRect(r, [-6, 0, 2, 10], 'w');
+  console.log('  ok vertical wall folds inward drag outward and snaps to corner');
+}
+
+// Extra: Concave single L-shaped room touching y=0 and extending south clamps cleanly.
+{
+  const floor = {
+    joints: [
+      { at: [0, 0] }, { at: [12, 0] }, { at: [12, -8] },
+      { at: [20, -8] }, { at: [20, 10] }, { at: [0, 10] },
+    ],
+    walls: [
+      { id: 's1', from: [0, 0], to: [12, 0], exterior: true, kind: 'solid', state: 'settled' },
+      { id: 'wing-w', from: [12, 0], to: [12, -8], exterior: true, kind: 'solid', state: 'settled' },
+      { id: 'wing-s', from: [12, -8], to: [20, -8], exterior: true, kind: 'solid', state: 'settled' },
+      { id: 'e', from: [20, -8], to: [20, 10], exterior: true, kind: 'solid', state: 'settled' },
+      { id: 'n', from: [20, 10], to: [0, 10], exterior: true, kind: 'solid', state: 'settled' },
+      { id: 'w', from: [0, 10], to: [0, 0], exterior: true, kind: 'solid', state: 'settled' },
+    ],
+    rooms: [
+      {
+        id: 'l-room', kind: 'room', state: 'settled',
+        polygon: [[0, 10], [0, 0], [12, 0], [12, -8], [20, -8], [20, 10]],
+      },
+    ],
+  };
+  const r = porchRect(floor, [4, 0], [16, -6]);
+  assertRect(r, [4, 12, -6, 0], 's1');
+  console.log('  ok concave L-shaped single room clamps span without false boundary hits');
+}
+
+// Extra: Dragging left (-u direction) into a west wing clamps at the wing's east edge.
+{
+  const floor = twoRooms();
+  floor.joints.push({ at: [-6, -8] }, { at: [0, -8] }, { at: [-6, 10] });
+  floor.walls.push(
+    { id: 'ww-e', from: [0, 0], to: [0, -8], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'ww-s', from: [0, -8], to: [-6, -8], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'ww-w', from: [-6, -8], to: [-6, 10], exterior: true, kind: 'solid', state: 'settled' },
+    { id: 'ww-n', from: [-6, 10], to: [0, 10], exterior: true, kind: 'solid', state: 'settled' },
+  );
+  floor.rooms.push({
+    id: 'west-wing', kind: 'room', state: 'settled',
+    polygon: [[-6, -8], [0, -8], [0, 10], [-6, 10]],
+  });
+  const r = porchRect(floor, [8, 0], [-4, -6]);
+  assertRect(r, [0, 8, -6, 0], 's1');
+  console.log('  ok leftward drag into west wing clamps at x=0');
+}
+
+assert.deepEqual(domErrors, []);
+assert.deepEqual(escaped, []);
+"""
+
+
+if __name__ == '__main__':
+    assert shutil.which('node'), 'Node is required'
+    sys.exit(run(DRIVER, {}, timeout=45))
