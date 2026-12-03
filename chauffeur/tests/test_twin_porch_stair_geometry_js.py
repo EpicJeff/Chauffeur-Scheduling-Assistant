@@ -20,7 +20,8 @@ const geometryRow = g => ({attributes:Object.fromEntries(Object.keys(g.attribute
   [k,Array.from(g.attributes[k].array)])), index:g.index ? Array.from(g.index.array) : null});
 const fixture = (floor=3) => {
   const polygon=square(0,-6,12,0);
-  const room={id:'patio',kind:'porch',level:'L1',polygon, floor_offset_ft:0};
+  // Pin the pre-ceiling porch geometry so this golden isolates the stairs feature.
+  const room={id:'patio',kind:'porch',level:'L1',polygon, floor_offset_ft:0,flat_ceiling:false};
   const po={id:'patio',level:'L1',polygon,floor,columns:[{at:[1,-5],size:.5}],foundation:{type:'solid'}};
   const b={id:'b',position:[0,0],rotation:0,base:0,levels:[{id:'L1',elevation:floor,ceiling:9,outline:square(0,0,12,10)}],
     walls:[],rooms:[room],openings:[],roof:{sections:[]},porches:[po],stairs:[],anchors:[],items:[],fixtures:[]};
@@ -177,7 +178,8 @@ if __name__ == '__main__':
     # Captured from the unmodified task-4 worktree before factoring the flight.
     baseline = {
         'noStairs': {'count': 6, 'digest': 'fe275bcd8af6a3bc60d613673005d7824393f9b5a7f829efd6ff4ff62deaf731'},
-        'key': 'fd0a3393cc03af662098c8d03d8db511da768995505d92cb11828b0d23c39ad5',
+        # The key includes the fixture's explicit flat-ceiling opt-out.
+        'key': '1321b2672e5cb8fd0935088ba15577fa0f7e93520d971a379114bf0bdb79edba',
         'pads': [
             'af0ac854a9ec32b60bdeb690fc5317c513e85260ecdb919c9cfe3b80ee00502f',
             'f61a5fe39a82fae2c237dcc469b61920f175036d75abd623b5c8ad723372a2bf',
