@@ -46,6 +46,17 @@ function planFlat1({ ceiling = true } = {}) {
   };
 }
 
+function planOpenPlanTwoRooms({ r1Ceiling = true, r2Ceiling = true } = {}) {
+  const p = planFlat1({ ceiling: false });
+  p.buildings[0].rooms = [
+    { id: 'r1', level: 'L1', polygon: square(0, 0, 10, 16), state: 'settled',
+      ...(r1Ceiling ? { ceiling_material: { id: 'interior_wall' } } : {}) },
+    { id: 'r2', level: 'L1', polygon: square(10, 0, 10, 16), state: 'settled',
+      ...(r2Ceiling ? { ceiling_material: { id: 'interior_wall' } } : {}) },
+  ];
+  return p;
+}
+
 function planVault1() {
   const p = planFlat1({ ceiling: true });
   p.buildings[0].roof.sections = [{
@@ -302,6 +313,105 @@ await test('floor_hit_from_above_stays_floor', async () => {
     assert.equal(surf.surface, 'floor');
     near(surf.point[2], 9.0, 0.05, 'floor z');
   } finally { s.dispose(); }
+});
+
+await test('open_plan_two_room_adjoining_ceiling_is_picked_and_places_fixture_on_L1', async () => {
+  const plan = planOpenPlanTwoRooms({ r1Ceiling: true, r2Ceiling: true });
+  const s = await mountScene(plan);
+  const sent = [], errors = [];
+  const bar = document.getElementById('device-tools'); bar.replaceChildren();
+  const done = document.createElement('button'); done.id = 'device-cancel';
+  const note = document.getElementById('device-note');
+  bar.append(note, done);
+  const editor = createFixtureEditor({
+    view: s.view, tools: s.tools, library: s.library, getPlan: () => plan,
+    op: async o => { sent.push(o); }, canEdit: () => true, signal: s.signal.signal,
+    report: e => errors.push(e),
+  });
+  try {
+    // Camera inside r1 looking across the open boundary at r2's drawn ceiling (z = 8.73)
+    s.look([5, 8, 4], [15, 8, 8.73]);
+    const ev = s.centerEvent();
+
+    const picked = s.view.pick(ev.clientX, ev.clientY);
+    assert.ok(picked, 'pick should hit r2 ceiling');
+    assert.equal(picked.kind, 'room');
+    assert.equal(picked.id, 'r2', `expected adjoining room r2, got ${picked.id}`);
+    assert.equal(picked.part, 'ceiling', `expected part ceiling, got ${picked.part}`);
+    assert.equal(picked.level, 'L1');
+
+    const surf = s.library.surfaceAt(ev, { modelParts: false });
+    assert.ok(surf, 'surfaceAt should resolve on adjoining room ceiling');
+    assert.equal(surf.kind, 'room');
+    assert.equal(surf.piece.id, 'r2');
+    assert.equal(surf.level, 'L1');
+    assert.equal(surf.surface, 'ceiling');
+    near(surf.point[0], 15, 0.1, 'r2 ceiling x');
+    near(surf.point[1], 8, 0.1, 'r2 ceiling y');
+    near(surf.point[2], 8.73, 0.05, 'r2 drawn ceiling z');
+
+    editor.add('light.a', 'point');
+    assert.equal(editor.pointerDown(ev), true);
+    await editor.pointerUp(ev);
+    assert.equal(sent.length, 1, `expected exactly 1 add op, got ${sent.length}`);
+    assert.equal(sent[0].op, 'add_light_fixture');
+    assert.equal(sent[0].fixture.level, 'L1');
+    near(sent[0].fixture.at[0], 15, 0.1, 'fixture x');
+    near(sent[0].fixture.at[1], 8, 0.1, 'fixture y');
+    near(sent[0].fixture.at[2], 8.73 - 1 / 12, 0.05, 'fixture z (1 in below drawn ceiling)');
+    assert.deepEqual(errors, []);
+  } finally { s.dispose(); }
+});
+
+await test('room_ranking_preserves_nearest_proxy_without_drawn_hit_and_overlapping_upper_ceiling', async () => {
+  // 1) No room has any drawn hit (cutaway hides both ceilings): nearest proxy (r1) still wins.
+  const open = planOpenPlanTwoRooms({ r1Ceiling: true, r2Ceiling: true });
+  const s1 = await mountScene(open);
+  try {
+    s1.view.setView('h:L1');
+    s1.look([5, 8, 4], [15, 8, 8.73]);
+    const ev = s1.centerEvent();
+    const cutPick = s1.view.pick(ev.clientX, ev.clientY);
+    assert.equal(cutPick?.kind, 'room');
+    assert.equal(cutPick?.id, 'r1', 'when no room has a drawn hit, nearest proxy stays selected');
+    assert.equal(cutPick?.part, undefined);
+  } finally { s1.dispose(); }
+
+  // 2) Partial two-storey: camera inside L2 r2 (also inside L1 r1's tall vaulted proxy box)
+  // looking up at r2's vaulted ceiling must pick r2's drawn ceiling, not r1's empty proxy exit.
+  const partial = planTwoStorey({ partial: true, r1Ceiling: true, r2Ceiling: true });
+  const s2 = await mountScene(partial);
+  try {
+    s2.look([8, 6.5, 10], [8, 8, 20.73]);
+    const ev = s2.centerEvent();
+    const picked = s2.view.pick(ev.clientX, ev.clientY);
+    assert.equal(picked?.kind, 'room');
+    assert.equal(picked?.id, 'r2', `expected upper room r2 ceiling, got ${picked?.id}`);
+    assert.equal(picked?.part, 'ceiling');
+    assert.equal(picked?.level, 'L2');
+  } finally { s2.dispose(); }
+
+  // 3) Solid floor slab from below (r2 on L2) still intercepts the ray even when an
+  // adjoining L1 room (r1b) has a drawn ceiling farther along the same ray.
+  const stacked = planTwoStorey({ partial: true, r1Ceiling: false, r2Ceiling: true });
+  stacked.buildings[0].rooms = [
+    { id: 'r1a', level: 'L1', polygon: square(0, 0, 16, 16), state: 'settled' },
+    { id: 'r1b', level: 'L1', polygon: square(16, 0, 12, 16), state: 'settled', ceiling_material: { id: 'interior_wall' } },
+    { id: 'r2', level: 'L2', polygon: square(0, 0, 16, 16), state: 'settled', ceiling_material: { id: 'interior_wall' } },
+  ];
+  const s3 = await mountScene(stacked);
+  try {
+    // From inside r1a looking up toward r1b's vaulted ceiling, ray hits r2's solid slab bottom at x~14.2, z=8.2 first.
+    s3.look([8, 8, 4], [20, 8, 12.1]);
+    const ev = s3.centerEvent();
+    const surf = s3.library.surfaceAt(ev, { modelParts: false });
+    assert.ok(surf, 'slab from below must still intercept ray');
+    assert.equal(surf.kind, 'room');
+    assert.equal(surf.piece.id, 'r1a', `solid L2 slab must resolve to lower room r1a, not ${surf.piece.id}`);
+    assert.equal(surf.level, 'L1');
+    assert.equal(surf.surface, 'ceiling');
+    near(surf.point[2], 8.2, 0.05, 'slab underside z');
+  } finally { s3.dispose(); }
 });
 
 finish();

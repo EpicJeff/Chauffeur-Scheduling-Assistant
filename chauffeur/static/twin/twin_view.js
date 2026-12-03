@@ -226,6 +226,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   reflections.setMirrorStillHz(stage?.mirror_still_hz ?? 10);
   reflections.setProbeCloudSeconds(stage?.probe_cloud_s ?? 30);
   const raycaster = new THREE.Raycaster(); raycaster.layers.set(PICK_LAYER);
+  const pickInv = new THREE.Matrix4(), pickLocalPt = new THREE.Vector3(), pickLocalRay = new THREE.Ray();
   const visible = object => { for (let o = object; o; o = o.parent) if (!o.visible) return false; return true; };
   const faded = new Map();
   const fadeCopies = new Map();
@@ -1108,56 +1109,110 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           && state.view === 'ext' && (!viewing || viewing.roofAlpha(object.userData.buildingId) >= .5)
           && visible(proxy);
       };
+      let cachedParent = null;
+      const syncParent = parent => {
+        if (parent === cachedParent) return;
+        cachedParent = parent;
+        pickInv.copy(parent.matrixWorld).invert();
+        pickLocalRay.copy(raycaster.ray).applyMatrix4(pickInv);
+      };
       const slabFromBelow = roomHit => {
         if (roomHit.object.userData.kind !== 'room' || raycaster.ray.direction.y <= 0) return false;
         const { buildingId, pieceId } = roomHit.object.userData;
         const bounds = twin.pieceBounds.get(`${buildingId}:${pieceId}`);
-        if (!bounds || !roomHit.object.parent) return false;
-        const pt = roomHit.object.parent.worldToLocal(roomHit.point.clone());
+        const parent = roomHit.object.parent;
+        if (!bounds || !parent) return false;
+        syncParent(parent);
+        const pt = pickLocalPt.copy(roomHit.point).applyMatrix4(pickInv);
         if (Math.abs(pt.y - bounds.box.min.y) > .05) return false;
         const b = plan.buildings.find(x => x.id === buildingId);
-        const room = b?.rooms?.find(r => r.id === pieceId);
-        const lv = b?.levels?.find(l => l.id === room?.level);
-        return !(b && lv && stairHoles(b, lv).some(h => contains(h, [pt.x, -pt.z])));
+        if (!b?.stairs?.length) return true;
+        const room = b.rooms?.find(r => r.id === pieceId);
+        const lv = b.levels?.find(l => l.id === room?.level);
+        return !(lv && stairHoles(b, lv).some(h => contains(h, [pt.x, -pt.z])));
       };
-      const refineHit = candidate => {
+      const slabFromAbove = roomHit => {
+        if (roomHit.object.userData.kind !== 'room' || raycaster.ray.direction.y >= 0) return false;
+        const { buildingId, pieceId } = roomHit.object.userData;
+        const parent = roomHit.object.parent;
+        if (!parent) return false;
+        const b = plan.buildings.find(x => x.id === buildingId);
+        const room = b?.rooms?.find(r => r.id === pieceId);
+        if (!room || room.kind === 'porch') return false;
+        const lv = b.levels?.find(l => l.id === room.level);
+        if (!lv) return false;
+        syncParent(parent);
+        const pt = pickLocalPt.copy(roomHit.point).applyMatrix4(pickInv);
+        if (pt.y > lv.elevation + (room.floor_offset_ft || 0) + .05) return false;
+        return !(b.stairs?.length && stairHoles(b, lv).some(h => contains(h, [pt.x, -pt.z])));
+      };
+      const refineHit = (candidate, skipCeiling) => {
         const proxy = candidate.object;
-        const skipCeiling = slabFromBelow(candidate);
+        const parts = proxy.userData.partObjects;
+        if (!parts?.length) return null;
+        if (skipCeiling === undefined) skipCeiling = slabFromBelow(candidate);
         const partHits = [];
-        for (const { object, group } of proxy.userData.partObjects || []) {
+        for (const { object, group } of parts) {
           if (skipCeiling && object.userData.part === 'ceiling') continue;
           if (!partPickable(object, group, proxy)) continue;
           object.matrixWorld.multiplyMatrices(group.matrixWorld, object.matrix);
           object.raycast(raycaster, partHits);
         }
-        partHits.sort((a, b) => a.distance - b.distance);
+        if (!partHits.length) return null;
+        if (partHits.length > 1) partHits.sort((a, b) => a.distance - b.distance);
         return partHits.find(h => !viewing || h.point.y <= viewing.cutAt(h.object) + .02) || null;
       };
       // Room boxes overlap across storeys and extend above sloped ceilings.
       // Rank room hits (and roof/floor proxies behind a drawn ceiling) by their
-      // exact drawn surfaces so the nearest visible ceiling or slab wins.
+      // exact drawn surfaces or solid slabs, never an empty proxy side exit.
+      // Bound refinement by each proxy box's entry distance along the ray.
       let exact = null;
       if (['room', 'roof', 'floor'].includes(hit.object.userData.kind)) {
         const seenRooms = new Set();
         const roomHits = hits.filter(h => h.object.userData.kind === 'room' && !seenRooms.has(h.object) && (seenRooms.add(h.object), true));
-        if (hit.object.userData.kind === 'room') {
+        if (hit.object.userData.kind === 'room' && roomHits.length <= 1) {
           exact = refineHit(hit);
-          let bestDist = exact ? exact.distance : hit.distance;
-          for (const other of roomHits) {
-            if (other.object === hit.object) continue;
-            const otherExact = refineHit(other);
-            const otherDist = otherExact ? otherExact.distance : other.distance;
-            const nearTie = Math.abs(other.distance - hit.distance) <= FT;
-            if ((otherExact || nearTie) && otherDist < bestDist - 1e-6) {
-              hit = other; exact = otherExact; bestDist = otherDist;
+        } else if (roomHits.length) {
+          const entryDistOf = roomHit => {
+            const { buildingId, pieceId } = roomHit.object.userData;
+            const bounds = twin.pieceBounds.get(`${buildingId}:${pieceId}`);
+            const parent = roomHit.object.parent;
+            if (!bounds || !parent) return 0;
+            syncParent(parent);
+            if (bounds.box.containsPoint(pickLocalRay.origin)) return 0;
+            const hitPt = pickLocalRay.intersectBox(bounds.box, pickLocalPt);
+            return hitPt ? Math.min(roomHit.distance, hitPt.applyMatrix4(parent.matrixWorld).distanceTo(raycaster.ray.origin)) : 0;
+          };
+          if (hit.object.userData.kind === 'room') {
+            const ordered = roomHits
+              .map(roomHit => ({ roomHit, entryDist: entryDistOf(roomHit) }))
+              .sort((a, b) => a.entryDist - b.entryDist);
+            let bestHit = null, bestExact = null, bestDist = Infinity;
+            for (const { roomHit, entryDist } of ordered) {
+              if (entryDist > bestDist + 1e-4) break;
+              const fromBelow = slabFromBelow(roomHit);
+              const candExact = refineHit(roomHit, fromBelow);
+              const isSolidSlab = fromBelow || (!candExact && slabFromAbove(roomHit));
+              const candDist = candExact ? candExact.distance : isSolidSlab ? roomHit.distance : Infinity;
+              if (candDist < bestDist - 1e-6) {
+                bestHit = roomHit; bestExact = candExact; bestDist = candDist;
+              }
             }
-          }
-        } else {
-          let bestDist = hit.distance;
-          for (const other of roomHits) {
-            const otherExact = refineHit(other);
-            if (otherExact?.object.userData.part === 'ceiling' && otherExact.distance < bestDist - 1e-6) {
-              hit = other; exact = otherExact; bestDist = otherExact.distance;
+            if (bestHit) { hit = bestHit; exact = bestExact; }
+          } else {
+            let bestDist = hit.distance;
+            const ceilingRooms = roomHits.filter(h => h.object.userData.partObjects?.some(p => p.object.userData.part === 'ceiling'));
+            if (ceilingRooms.length) {
+              const ordered = ceilingRooms
+                .map(roomHit => ({ roomHit, entryDist: entryDistOf(roomHit) }))
+                .sort((a, b) => a.entryDist - b.entryDist);
+              for (const { roomHit, entryDist } of ordered) {
+                if (entryDist > bestDist + 1e-4) break;
+                const otherExact = refineHit(roomHit);
+                if (otherExact?.object.userData.part === 'ceiling' && otherExact.distance < bestDist - 1e-6) {
+                  hit = roomHit; exact = otherExact; bestDist = otherExact.distance;
+                }
+              }
             }
           }
         }
