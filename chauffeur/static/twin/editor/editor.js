@@ -54,6 +54,9 @@ export async function boot() {
   const checkPointers = new Set();
   const refreshPending = new Set();
   let refreshTopLevel = false, refreshAttempts = 0, refreshInLane = 0;
+  // A late answer may regenerate the same building. Failed requests release
+  // this guard during retry backoff, so offline previews still get repaired.
+  let answersPending = 0;
   const provenOp = op => {
     const names = Array.isArray(op) ? op : [op];
     return names.length > 0 && names.every(name => PARITY_PROVEN.has(name));
@@ -81,18 +84,18 @@ export async function boot() {
     checkTimer = setTimeout(async () => {
       checkTimer = null;
       if (version !== checkRevision || lifecycle.signal.aborted) return;
-      if (checkPointers.size || tools?.dragging() || lot?.dragging()) { scheduleEditCheck(checkAttempts); return; }
+      if (answersPending || checkPointers.size || tools?.dragging() || lot?.dragging()) { scheduleEditCheck(checkAttempts); return; }
       const label = lastEditLabel || 'The last change';
       try {
         if (refreshPending.size || refreshTopLevel) {
           ++refreshInLane;
           sceneWork = sceneWork.catch(report).then(async () => {
-            if (version !== checkRevision || lifecycle.signal.aborted || checkPointers.size || tools?.dragging() || lot?.dragging()) return;
+            if (version !== checkRevision || lifecycle.signal.aborted || answersPending || checkPointers.size || tools?.dragging() || lot?.dragging()) return;
             if (!refreshPending.size && !refreshTopLevel) return;
             const ids = [...refreshPending], topLevel = refreshTopLevel;
             refreshPending.clear(); refreshTopLevel = false;
             try {
-              await view.refreshBuildings(ids);
+              await view.refreshBuildings(ids, shownPlan());
               refreshAttempts = 0;
               lastScene = planContentKey(view.plan);
               tools?.refresh(); library?.refresh(); devices?.refresh();
@@ -289,6 +292,7 @@ export async function boot() {
       await info.ready;
       info.before = currentRound();
       let result;
+      ++answersPending;
       try { result = await api.sendOp(operation, info.timing); }
       catch (error) {
         error.shown = true;
@@ -299,6 +303,7 @@ export async function boot() {
         }
         throw error;
       }
+      finally { --answersPending; }
       info.answer = performance.now();
       info.haveRound = result.round;
       const round = roundOf(result);

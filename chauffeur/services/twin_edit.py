@@ -938,8 +938,9 @@ def save(edit, actor_id, reason=''):
                     raise
         # A model update_model just published is already normalized: skip the second pass.
         preserve_polygons = twin_model_ops.preserves_room_geometry(edit)
+        building_ids = twin_model_ops.normalization_buildings(edit)
         normalized = ((deepcopy(current), []) if twin_store.current_is_normalized()
-                      else twin_model.normalize(current, preserve_room_polygons=preserve_polygons))
+                      else twin_model.normalize(current, preserve_room_polygons=preserve_polygons, building_ids=building_ids))
         column_changes = []
         model, summary = apply_model(current, edit, ha_catalogue=ha_catalogue, _normalized=normalized, _column_changes=column_changes)
         if model == current and (edit.get('op') == 'set_roof_support' or twin_model_ops.roof_support_noop(current, edit)):
@@ -1025,7 +1026,7 @@ def save(edit, actor_id, reason=''):
                 row['sources'] = place_row['sources']
         round_id, written_model = twin_store.update_model(
             lambda current: model, 'edit', note=summary, changes=changes, state_mutator=metadata,
-            return_model=True, preserve_room_polygons=preserve_polygons)
+            return_model=True, preserve_room_polygons=preserve_polygons, building_ids=building_ids)
         for tombstone in tombstones:
             twin_store.add_tombstone({**tombstone, 'round': round_id})
         for member in members:

@@ -543,15 +543,16 @@ def current_model(*, settings=None) -> dict | None:
 
 
 def prime_reads(round_id, model, plan):
-    """Cache a just-published normalized edit and its flat view, privately."""
+    """Cache a just-published edit and its flat view, retaining its validation scope."""
     with _LOCK:
         global _READ_KEY, _READ_MODEL, _READ_PLAN, _READ_NORMALIZED
         row = _state()
         if row['current'] != round_id:
             return
+        normalized = _READ_NORMALIZED and _READ_KEY == _read_key(row)
         _READ_KEY = _read_key(row)
         _READ_MODEL, _READ_PLAN = deepcopy(model), deepcopy(plan)
-        _READ_NORMALIZED = True
+        _READ_NORMALIZED = normalized
 
 
 def current_id() -> int | None:
@@ -782,7 +783,7 @@ def _director_json(value):
 
 def update_model(mutator, kind='edit', note='', changes=(), generation=None, *, state_mutator=None,
                  return_model=False, preserve_room_polygons=False, cost=None, run=None,
-                 base=None, building_fields=None) -> int | None | tuple[int | None, dict]:
+                 base=None, building_fields=None, building_ids=None) -> int | None | tuple[int | None, dict]:
     """Publish a connected edit; validated building_fields preserve the raw house."""
     with LIFECYCLE, _LOCK:
         row = _state()
@@ -831,8 +832,8 @@ def update_model(mutator, kind='edit', note='', changes=(), generation=None, *, 
             checked = _director_normalize(model)
             normalized = _director_json(model) == _director_json(checked)
         else:
-            model, _ = twin_model.normalize(mutator(before), preserve_room_polygons=preserve_room_polygons)
-            normalized = True
+            model, _ = twin_model.normalize(mutator(before), preserve_room_polygons=preserve_room_polygons, building_ids=building_ids)
+            normalized = building_ids is None
         if state_mutator is not None:
             state_mutator(row)
         if kind == 'director':

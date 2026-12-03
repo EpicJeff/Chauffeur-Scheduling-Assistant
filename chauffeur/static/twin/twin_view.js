@@ -1888,12 +1888,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       sun.shadow.needsUpdate = true; reflections.request(); render();
       el.dispatchEvent(new CustomEvent('twinlevelrebuilt', { detail: { buildingId, levelId } }));
     },
-    refreshBuildings(ids) {
+    refreshBuildings(ids, nextPlan = plan) {
       for (const id of ids) {
         const building = twin?.buildings?.get(id);
         if (building) building.model.stale = true;
       }
-      return view.rebuild(plan, { yardLater: true });
+      return view.rebuild(nextPlan, { yardLater: true });
     },
     async settle(nextPlan, { buildingId = null, levelId = null, touched = null, selection = null, timing = null, op = null } = {}) {
       const beforePlan = plan, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);

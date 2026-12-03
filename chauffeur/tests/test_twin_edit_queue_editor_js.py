@@ -24,14 +24,14 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  const {boot}=""").replace(
     "'./device_placement.js']",
     "'./device_placement.js','./edit_queue.js','./local_ops.js','../scene_parity.js']").replace(
-    "const writes=[],reverts=[];", "const writes=[],reverts=[];let pollOverride=null,refuse=false,holdAnswer=null,answerReady=false,signOutStatus=null;").replace(
+    "const writes=[],reverts=[];", "const writes=[],reverts=[];let pollOverride=null,refuse=false,holdAnswer=null,answerReady=false,signOutStatus=null,failResponse=false;").replace(
     "if(path==='editor/state'){stateReads++;return response(200,state());}",
     "if(path.startsWith('editor/state')){stateReads++;return response(200,pollOverride||state());}if(path==='editor/start-over'){plan=null;rounds=[];seq=0;return response(200,{});}").replace(
     "if(op.op==='refuse')", "if(signOutStatus)return signOutStatus===401?{ok:false,status:401,text:async()=> 'Sign in'}:response(signOutStatus,{detail:'Sign in'});if(refuse||op.op==='refuse')").replace(
     "else assert.fail('unexpected mutation '+JSON.stringify(op));",
     "else if(['move_wall','set_object','batch'].includes(op.op))plan=(await import(file('static/twin/editor/local_ops.js'))).applyLocal(plan,op).plan;else assert.fail('unexpected mutation '+JSON.stringify(op));").replace(
     "record();return response(200,{...state(),words:'Saved the change.',summary:'Saved the change.'});",
-    "record();const answer={...state(),round:rounds.at(-1).id,words:'Saved the change.',summary:'Saved the change.'};if(holdAnswer){answerReady=true;await holdAnswer.promise;}return response(200,answer);") + r"""
+    "record();const answer={...state(),round:rounds.at(-1).id,words:'Saved the change.',summary:'Saved the change.'};if(holdAnswer){answerReady=true;await holdAnswer.promise;}if(failResponse){failResponse=false;throw Error('Offline');}return response(200,answer);") + r"""
  // Real applyOpNow queue scenarios (also the common boot boundary for check-mode tests).
  // Count this release's settles independently of the initial boot/state draw.
  settles=0;
@@ -82,12 +82,12 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
   assert.equal(settles,0,'content-equal onChange advances lastScene for subsequent state reads');
   assert.equal(rebuilds.length,0);
  }
- if(config.case==='timing_refresh_in_lane'){
-  await until(()=>refreshStarted);
+ if(config.case==='timing_refresh_waits_for_answer'){
+  await wait(750);assert.equal(refreshStarted,false,'expired idle timer waits for the answer');
   gate.resolve();await save;await wait(30);
-  assert.equal(window.__twinEditTiming?.length||0,0,'answer waits the refresh already in its lane');
-  refreshGate.resolve();await until(()=>window.__twinEditTiming?.length===1);
-  assert.equal(window.__twinEditTiming[0].refresh_in_settle,true);
+  await until(()=>window.__twinEditTiming?.length===1);
+  assert.equal(window.__twinEditTiming[0].refresh_in_settle,false,'deferred refresh is outside the answer lane');
+  await until(()=>refreshStarted);refreshGate.resolve();await wait(20);
  }
  if(config.case==='timing_later_refresh_excluded'){
   // Run the captured idle callback during answer UI drawing, after the lane
@@ -111,6 +111,27 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
   assert.equal(rebuilds.length,0);
   await wait(800);assert.deepEqual(globalThis.safetyRefreshes||[],[],'correction rebuild cancels the kept release refresh');
   assert.equal(window.__editor.editRefreshIdle(),true,'cancelled refresh leaves the idle lane clear');
+ }
+ if(config.case==='idle_answer_rebuild' || config.case==='idle_answer_kept'){
+  let refreshedPlan=null;
+  editorView.refreshBuildings=async(ids,answered)=>{refreshedPlan=answered;(globalThis.safetyRefreshes ||= []).push(ids);};
+  await wait(750);
+  assert.deepEqual(globalThis.safetyRefreshes||[],[],'600 ms timer never refreshes an outstanding request');
+  if(config.case==='idle_answer_rebuild')plan.buildings[0].rooms.push({id:'correction',level:'L1',polygon:[[0,0],[2,0],[0,2]]});
+  gate.resolve();await save;await wait(800);
+  assert.equal(rebuilds.length,config.case==='idle_answer_rebuild'?1:0,'correction builds once');
+  assert.deepEqual(globalThis.safetyRefreshes||[],config.case==='idle_answer_rebuild'?[]:[['b']],
+   'rebuild cancels refresh; equal answer refreshes once after the answer');
+  if(config.case==='idle_answer_kept')assert.equal(refreshedPlan,sceneOptions.getPlan(),'refresh uses the answered queue plan');
+ }
+ if(config.case==='idle_failed_request'){
+  // Failure must release the idle guard during the queue's retry backoff.
+  await wait(750);assert.deepEqual(globalThis.safetyRefreshes||[],[]);
+  failResponse=true;gate.resolve();
+  await until(()=>globalThis.safetyRefreshes?.length===1);
+  assert.equal(completed,false,'offline request is still queued for retry');
+  assert.deepEqual(safetyRefreshes,[['b']],'offline preview still gets its repair');
+  await save;
  }
  if(config.case==='outline_object_settles'){
   assert.equal(rebuilds.length,1,'outline-only object preview must settle before its answer');assert.equal(editorView.plan.site.furniture[0].scale,2);
@@ -241,7 +262,7 @@ def template_ids():
 if __name__ == '__main__':
     started = time.perf_counter()
     failed = 0
-    cases = ('installed_answer_updates_signature', 'timing_refresh_in_lane', 'timing_later_refresh_excluded', 'outline_object_settles', 'server_correction_remaps_selection', 'kept_release_draws_once', 'stale_poll_ignored', 'refusal_notice_and_selection', 'dropped_dependencies_share_one_notice',
+    cases = ('installed_answer_updates_signature', 'timing_refresh_waits_for_answer', 'timing_later_refresh_excluded', 'idle_answer_rebuild', 'idle_answer_kept', 'idle_failed_request', 'outline_object_settles', 'server_correction_remaps_selection', 'kept_release_draws_once', 'stale_poll_ignored', 'refusal_notice_and_selection', 'dropped_dependencies_share_one_notice',
                  'undo_waits_for_in_flight_step', 'undo_refuses_over_foreign_round_after_replay',
                  'second_release_is_local_while_first_saves', 'multi_round_gesture_keeps_its_history_turn',
                  'signed_out_401', 'signed_out_403', 'raw_sender_does_not_alert', 'start_over_clears_the_queue_base', 'leaving_with_unsaved_warns')

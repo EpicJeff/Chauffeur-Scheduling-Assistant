@@ -225,7 +225,7 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
                     twin_porch_stairs.validate_target(model, {**member, 'op':'add_porch_stair'})
                 except ValueError as exc:
                     raise BatchRefused(index, member, exc) from exc
-    original = (twin_model.normalize(model, preserve_room_polygons=preserves_room_geometry(op))
+    original = (twin_model.normalize(model, preserve_room_polygons=preserves_room_geometry(op), building_ids=normalization_buildings(op))
                 if _normalized is None else _normalized)
 
     def checked(value, member, index, normalized, inplace=False):
@@ -2282,6 +2282,21 @@ def preserves_room_geometry(op):
     return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, *twin_porch_stairs.OPS, 'move_posts_to_roof', 'set_yard_look') or op.get('op') == 'set' and op.get('field') == 'name')
 
 
+def normalization_buildings(op):
+    """Wall/host moves own one building's graph; other operations keep full validation."""
+    if not isinstance(op, dict):
+        return None
+    if op.get('op') == 'batch':
+        members = op.get('ops')
+        if not isinstance(members, list) or not members:
+            return None
+        scopes = [normalization_buildings(member) for member in members]
+        return set().union(*scopes) if scopes and all(scope is not None for scope in scopes) else None
+    if op.get('op') in ('move_wall', 'move_hosted') and isinstance(op.get('building'), str):
+        return {op['building']}
+    return None
+
+
 def _already_walled(roof, op):
     # Walls on Walls ignores accompanying support/settings fields, for every caller.
     return (op.get('op') == 'set_roof_support' and isinstance(op.get('support'), dict)
@@ -2359,7 +2374,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     if _batch_inplace:
         notes = []
     else:
-        model, notes = twin_model.normalize(model, preserve_room_polygons=preserves_room_geometry(op)) if _normalized is None else deepcopy(_normalized)
+        model, notes = twin_model.normalize(model, preserve_room_polygons=preserves_room_geometry(op), building_ids=normalization_buildings(op)) if _normalized is None else deepcopy(_normalized)
     if kind in twin_porch_stairs.OPS:
         return model, twin_porch_stairs.apply_op(model, op, actor)
     if kind in twin_porch_posts.OPS:
