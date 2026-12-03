@@ -28,7 +28,7 @@ The Python twin of the frame lives in `services/twin_porch_stairs.py` (task 3) a
 | 4 | Shared `stairFlight`, porch stair geometry and picking | Codex (Gemini out until Dec 8) |
 | 5 | Porch stair editor: side select, Stairs card, stair handles, Scene tree | Codex |
 | 7 | Porch corners: add (+) and remove (Alt-click) | Codex |
-| 6 | Look check, cost numbers, demo shot, capabilities, version | Claude |
+| 6 | Look check, cost numbers, demo shot, capabilities, version | Claude (runs last) |
 
 ### 2. Side handles and side drag (Codex)
 
@@ -81,7 +81,7 @@ The Python twin of the frame lives in `services/twin_porch_stairs.py` (task 3) a
 
 ### 7. Porch corners: add and remove (Codex, after task 5)
 
-Design part 3. Runs after task 5 because both touch `handles.js`.
+Design part 3. Runs after task 5 because both touch `handles.js`. Also: the free-span and overlap checks are per edge, so at a concave corner of an L a stair on one side can overlap a flight on the adjacent side; check overlap across adjacent sides (task 3 review nit 4).
 
 - **Files:**
   - `services/twin_model_ops.py`: `split_wall` takes an optional `to: [x, y]` and moves the new joint there through the normal joint-move path (crossing promotion, `hosts.follow`, `follow_posts`), all in one op. Refuse a split point inside a porch stair's span. In `_merge_joint`, carry stairs on either merged porch side to the nearest point on the merged side, and refuse if one runs off it or overlaps another. Refuse a joint delete that leaves under three corners or a self-crossing outline.

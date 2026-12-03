@@ -294,9 +294,9 @@ function mintStairs(porch) {
   for (const [i,s] of (porch.stairs || []).entries()) s.id ||= refs[i];
   return true;
 }
-function mintStairId(porch) {
-  const refs = new Set((porch.stairs || []).map((s,i) => stairRef(porch,i)));
-  let n = refs.size;
+function mintStairId(building, porch) {
+  const refs = new Set(allPorches(building).flatMap(p => (p.stairs || []).map((s,i) => stairRef(p,i))));
+  let n = (porch.stairs || []).length;
   while (refs.has(`pstair:${porch.id}:${n}`)) ++n;
   return `pstair:${porch.id}:${n}`;
 }
@@ -425,6 +425,9 @@ function applyOne(plan, operation, mutable = false) {
     if ([porch,room].some(p => ['ghost','proposal'].includes(p?.state))) return null;
     const detail = porch || {id:room.id, polygon:structuredClone(room.polygon), level:room.level,
       floor:building.levels.find(l => l.id === room.level).elevation, columns:[]};
+    if (!room && (!Array.isArray(detail.polygon) || detail.polygon.length < 3
+      || !detail.polygon.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))))
+      throw new LocalMissing('That porch is missing.');
     const outline = room || {...detail, kind:'porch'};
     const records = detail.stairs || [], adding = operation.op === 'add_porch_stair';
     const index = records.findIndex((s,i) => stairRef(detail,i) === operation.stair);
@@ -433,7 +436,7 @@ function applyOne(plan, operation, mutable = false) {
     if (!mintStairs(detail)) return null;
     if (operation.op === 'delete_porch_stair') records.splice(index,1);
     else {
-      const record = adding ? {id:operation.id ?? mintStairId(detail)} : structuredClone(records[index]);
+      const record = adding ? {id:operation.id ?? mintStairId(building,detail)} : structuredClone(records[index]);
       for (const key of STAIR_FIELDS) if (key in operation) record[key] = structuredClone(operation[key]);
       if (adding && allPorches(building).some(p => (p.stairs || []).some((s,i) => stairRef(p,i) === record.id))) return null;
       const defaulting = adding && record.at == null;

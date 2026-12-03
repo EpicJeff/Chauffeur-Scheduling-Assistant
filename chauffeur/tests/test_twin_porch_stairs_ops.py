@@ -102,20 +102,47 @@ class Stairs(unittest.TestCase):
                 ops.apply(model, command('add', id=ref))
             self.assertEqual(model, saved)
 
+    def test_minted_id_skips_other_porches(self):
+        model = house()
+        other = copy.deepcopy(detail(model))
+        other.update(id='other-patio', stairs=[dict(id='pstair:patio:0', at=[8, 0])])
+        model['buildings'][0]['porches_detail'].append(other)
+        saved = copy.deepcopy(model)
+        after, words = ops.apply(model, command('add'))
+        self.assertEqual(words, 'Added the stairs.')
+        self.assertEqual(detail(after)['stairs'][0]['id'], 'pstair:patio:1')
+        self.assertEqual(model, saved)
+
+    def test_detail_only_bad_polygon_refused(self):
+        model = house()
+        model['buildings'][0]['porches_detail'].append(
+            dict(id='missing-room', level='L1', polygon=[0, 'bad', None], stairs=[]))
+        saved = copy.deepcopy(model)
+        with self.assertRaisesRegex(ops.Refused, r'^That porch is missing\.$'):
+            ops.apply(model, {**command('add'), 'porch': 'missing-room'})
+        self.assertEqual(model, saved)
+
+    def test_add_null_id_means_absent(self):
+        for model in (house(), ops.apply(house(), command('add'))[0]):
+            absent, _ = ops.apply(model, command('add'))
+            explicit_null, _ = ops.apply(model, command('add', id=None))
+            self.assertEqual(explicit_null, absent)
+
     def test_js_default_add_parity(self):
         cases = []
-        def add(model, operation, refused=False):
+        def add(model, operation, refused=False, missing=False):
             # The preview receives the normalized read model, including legacy stair defaults.
             model, _ = twin_model.normalize(model)
             saved = copy.deepcopy(model)
             if refused:
-                with self.assertRaises(ops.Refused): ops.apply(model, operation)
+                with self.assertRaises(ops.Refused) as caught: ops.apply(model, operation)
+                if missing: self.assertEqual(str(caught.exception), 'That porch is missing.')
                 expected = None
             else:
                 after, _ = ops.apply(model, operation)
                 expected = detail(after)['stairs']
             self.assertEqual(model, saved)
-            cases.append(dict(plan=bridge.flatten(model), op=operation, stairs=expected))
+            cases.append(dict(plan=bridge.flatten(model), op=operation, stairs=expected, missing=missing))
             return model if refused else after
         model = add(house(), command('add', at=None))
         model = add(model, command('add'))
@@ -134,10 +161,26 @@ class Stairs(unittest.TestCase):
             other = copy.deepcopy(detail(model)); other.update(id='other-patio', stairs=[record])
             model['buildings'][0]['porches_detail'].append(other)
             add(model, command('add', id=ref), refused=True)
+        model = house()
+        other = copy.deepcopy(detail(model))
+        other.update(id='other-patio', stairs=[dict(id='pstair:patio:0', at=[8, 0])])
+        model['buildings'][0]['porches_detail'].append(other)
+        after = add(model, command('add'))
+        self.assertEqual(detail(after)['stairs'][0]['id'], 'pstair:patio:1')
+        model = house()
+        model['buildings'][0]['porches_detail'].append(
+            dict(id='missing-room', level='L1', polygon=[0, 'bad', None], stairs=[]))
+        add(model, {**command('add'), 'porch': 'missing-room'}, refused=True, missing=True)
+        add(house(), command('add', id=None))
         self.assertEqual(run(r'''
 const {applyLocal} = await import(file('static/twin/editor/local_ops.js'));
 for(const c of config.cases) {
-  const before=structuredClone(c.plan), result=applyLocal(c.plan,c.op);
+  const before=structuredClone(c.plan);
+  if(c.missing) {
+    assert.throws(()=>applyLocal(c.plan,c.op),{name:'LocalMissing',message:'That porch is missing.'});
+    assert.deepEqual(c.plan,before); continue;
+  }
+  const result=applyLocal(c.plan,c.op);
   assert.deepEqual(c.plan,before);
   if(c.stairs === null) { assert.equal(result,null); continue; }
   assert.ok(result,JSON.stringify(c.op));

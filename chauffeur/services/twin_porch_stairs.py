@@ -167,9 +167,10 @@ def mint_stairs(detail):
         stair.setdefault('id', stair_ref(detail, i))
 
 
-def next_id(detail):
-    used = {stair_ref(detail, i) for i in range(len(detail.get('stairs', [])))}
-    n = len(used)
+def next_id(detail, building=None):
+    used = _used_ids(building) if building is not None else set()
+    used.update(stair_ref(detail, i) for i in range(len(detail.get('stairs', []))))
+    n = len(detail.get('stairs', []))
     while f"pstair:{detail['id']}:{n}" in used:
         n += 1
     return f"pstair:{detail['id']}:{n}"
@@ -204,6 +205,7 @@ def _used_ids(building):
 
 def apply_op(model, op, actor='person'):
     from services.twin_model_ops import _person
+    from services.twin_plan import _polygon
     building, detail, room, index = validate_target(model, op)
     kind = op['op']
     adding = kind == 'add_porch_stair'
@@ -213,6 +215,8 @@ def apply_op(model, op, actor='person'):
     candidate = deepcopy(detail) if detail is not None else dict(
         id=room['id'], level=room['level'], polygon=deepcopy(room['polygon']),
         floor=next(l['elevation'] for l in building['levels'] if l['id'] == room['level']), columns=[])
+    if room is None and not _polygon(candidate.get('polygon')):
+        _fail('That porch is missing.')
     room = room or dict(candidate, kind='porch')
     mint_stairs(candidate)
     records = candidate.setdefault('stairs', [])
@@ -222,7 +226,7 @@ def apply_op(model, op, actor='person'):
         record = {} if adding else deepcopy(records[index])
         record.update({k: deepcopy(op[k]) for k in FIELDS if k in op})
         if adding:
-            record['id'] = op.get('id', next_id(candidate))
+            record['id'] = op.get('id') or next_id(candidate, building)
         defaulting = adding and record.get('at') is None
         if defaulting:
             record['at'] = [0, 0]  # Validate settings before choosing a span and clamping width.

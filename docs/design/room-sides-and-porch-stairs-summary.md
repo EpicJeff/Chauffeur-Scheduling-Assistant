@@ -5,7 +5,6 @@ Full design: `docs/design/room-sides-and-porch-stairs.md`.
 **When this lands you can:**
 - Select a room or porch and drag any side straight in or out by a handle at its middle. Posts, doors, windows, wall items and porch stairs on that side move with it. One undo step.
 - Select a porch side and add stairs from the porch floor down to the ground. Set the width, the position along the side, rise, run, rails and materials. Slide the stairs along the side and set their width by dragging. They follow later side and corner drags.
-
 - Add a porch corner by tapping or dragging a **+** on an open side; remove one with Alt-click. Same as a yard pad. *(New since approval.)*
 
 **Porch corners (new)**
