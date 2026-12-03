@@ -1053,7 +1053,7 @@ class Settings(BaseModel):
     # phone-less kids see it on the wall panel. Kids with nothing tomorrow
     # get nothing.
     kid_digest_enabled: bool = True
-    study_daily_calls: Optional[int] = 6
+    study_daily_calls: Optional[int] = 20
     kid_digest_time: str = "19:30"    # HH:MM, server-local time
     # When the kiosk digest strip flips from TODAY to TOMORROW (family
     # request 2026-08-06: a "Tomorrow" board at 3pm answers the wrong

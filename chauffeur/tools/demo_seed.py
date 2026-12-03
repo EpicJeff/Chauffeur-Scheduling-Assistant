@@ -1906,12 +1906,10 @@ def seed_mixed_board():
 
 
 def seed_study(today=None):
-    """Seed an invented Sky science unit, cards, practice test and attempt for Pip."""
-    import hashlib
-
+    """Seed an invented Sky science unit, points, cards, pool, draw and attempt for Pip."""
     root = _require_demo_storage('demo study seed')
     from models.schemas import KidTask
-    from services import storage, study_aids, study_check, study_store
+    from services import storage, study_aids, study_store
     from tools.demo_isolation import assert_household
 
     if not storage.get_member('pip'):
@@ -1949,17 +1947,43 @@ def seed_study(today=None):
             'Cumulus clouds look like fluffy white puffs.',
             'Stratus clouds spread in low grey layers.',
             'Cirrus clouds are high, wispy ice streaks.',
-        ]),
+        ], (0, 1, 2)),
         (1, 'How rain forms', [
             'Warm sun turns water into invisible vapour.',
             'Cool air condenses vapour into cloud droplets.',
             'Heavy droplets join and fall as rain.',
-        ]),
+        ], (3, 4, 5)),
         (3, 'Rainbow light', [
             'Sunlight splits into 7 colours inside raindrops.',
             'Look away from the sun to spot a rainbow.',
-        ]),
+        ], (7, 8)),
     ]
+    point_spec = [
+        (0, 'Cloud kinds', 'Cumulus clouds look like fluffy white puffs.', 0),
+        (0, 'Cloud kinds', 'Stratus clouds spread in low grey layers.', 0),
+        (0, 'Cloud kinds', 'Cirrus clouds are high, wispy ice streaks.', 0),
+        (1, 'How rain forms', 'Warm sun turns water into invisible vapour.', 0),
+        (1, 'How rain forms', 'Cool air condenses vapour into cloud droplets.', 0),
+        (1, 'How rain forms', 'Heavy droplets join and fall as rain.', 0),
+        # Left off the study sheet with tries=2 so a named gap shows on the unit page.
+        (2, 'Puddles', 'Runoff moves rain into puddles and streams.', 2),
+        (3, 'Rainbow light', 'Sunlight splits into 7 colours inside raindrops.', 0),
+        (3, 'Rainbow light', 'Look away from the sun to spot a rainbow.', 0),
+    ]
+    card_point_indices = (0, 1, 2, 2, 3, 4, 5, 4, 6, 6, 6, 6, 7, 8, 7)
+    pool_spec = (
+        (0, 0, 'recall'),
+        (1, 1, 'recall'),
+        (2, 3, 'recall'),
+        (3, 4, 'recall'),
+        (4, 5, 'recall'),
+        (5, 6, 'why'),
+        (6, 11, 'recall'),
+        (7, 12, 'recall'),
+        (8, 13, 'recall'),
+    )
+    draw_pool_indices = (0, 2, 3, 4, 5, 6)
+
     card_spec = [
         # 12 taught cards across materials 0, 1, 2 (4 choice, 4 number, 4 term)
         (0, 'Which cloud kind looks like fluffy white puffs?', {
@@ -2014,12 +2038,12 @@ def seed_study(today=None):
             'kind': 'term', 'correct': 'Raindrops', 'accept': ['water drops'],
             'why': 'Falling raindrops bend and split white sunlight.'}),
     ]
-    test_indices = (0, 3, 4, 5, 6, 11)
-
     words = {class_name, unit_name, test_title}
     for _pos, title, text, _unlock_offset in material_spec:
         words.update((title, text))
-    for _idx, heading, bullets in section_spec:
+    for _idx, topic, text, _tries in point_spec:
+        words.update((topic, text))
+    for _idx, heading, bullets, _pt_indices in section_spec:
         words.add(heading)
         words.update(bullets)
     for _idx, front, ans in card_spec:
@@ -2075,12 +2099,27 @@ def seed_study(today=None):
         raise RuntimeError(f'demo study taught line mismatch: {line}')
     unit = study_store.get_unit(unit['id'])
 
-    for mat_idx, heading, bullets in section_spec:
-        study_store.add_section(unit['id'], heading, bullets, [materials[mat_idx]['id']], today=today)
+    points = []
+    for mat_idx, topic, text, tries in point_spec:
+        point = study_store.add_point(unit['id'], materials[mat_idx]['id'], topic, text, today=today)
+        if point is None:
+            raise RuntimeError(f'demo study point rejected: {text}')
+        if tries:
+            point = study_store.update_point(point['id'], {'tries': tries})
+        points.append(point)
+
+    for mat_idx, heading, bullets, pt_indices in section_spec:
+        study_store.add_section(
+            unit['id'], heading, bullets, [materials[mat_idx]['id']], today=today,
+            topic=heading, bullet_points=[[points[pi]['id']] for pi in pt_indices],
+        )
 
     cards = []
-    for mat_idx, front, ans in card_spec:
-        card = study_store.add_card(unit['id'], materials[mat_idx]['id'], front, ans, today=today)
+    for (mat_idx, front, ans), pt_idx in zip(card_spec, card_point_indices):
+        card = study_store.add_card(
+            unit['id'], materials[mat_idx]['id'], front, ans, today=today,
+            point_id=points[pt_idx]['id'],
+        )
         if card is None:
             raise RuntimeError(f'demo study card rejected: {front}')
         cards.append(card)
@@ -2109,28 +2148,47 @@ def seed_study(today=None):
     storage.add_kid_task(task)
     study_store.set_test_units(task['id'], [unit['id']], by_hand=True)
 
-    questions = []
-    for q_num, card_idx in enumerate(test_indices, 1):
+    pool_questions = []
+    for pt_idx, card_idx, style in pool_spec:
         mat_idx, prompt, raw_ans = card_spec[card_idx]
-        answer = study_check.sanitize_answer(raw_ans)
-        if answer is None:
-            raise RuntimeError(f'demo study question rejected: {prompt}')
+        pq = study_store.add_question(
+            unit['id'], points[pt_idx]['id'], materials[mat_idx]['id'], style, prompt, raw_ans, today=today,
+        )
+        if pq is None:
+            raise RuntimeError(f'demo study pool question rejected: {prompt}')
+        pool_questions.append(pq)
+
+    questions = []
+    for q_num, pool_idx in enumerate(draw_pool_indices, 1):
+        pq = pool_questions[pool_idx]
+        pt = next(p for p in points if p['id'] == pq['point_id'])
         questions.append({
             'id': f'q{q_num}',
-            'prompt': prompt,
-            'answer': answer,
-            'material_id': materials[mat_idx]['id'],
+            'pool_id': pq['id'],
+            'point_id': pq['point_id'],
+            'material_id': pq['material_id'],
+            'topic': pt['topic'],
+            'style': pq['style'],
+            'prompt': pq['prompt'],
+            'answer': copy.deepcopy(pq['answer']),
         })
-    taught_hashes = sorted(m['text_hash'] for m in materials[:3])
-    material_hash = hashlib.sha256(''.join(taught_hashes).encode('utf-8')).hexdigest()
-    test = study_store.save_test(task['id'], [unit['id']], questions, material_hash,
-                                 today=today - timedelta(days=2))
+    test = study_store.save_draw(
+        task['id'], 'pip', [unit['id']], questions,
+        today=today - timedelta(days=2),
+    )
     attempt_at = dt.datetime.combine(today - timedelta(days=2), dt.time(16, 15))
+    missed_ids = ['q4', 'q6']
     attempt = study_store.add_attempt('pip', test['id'], right=4, total=6,
-                                      missed=['q4', 'q6'], pending=[], now=attempt_at)
+                                      missed=missed_ids, pending=[], now=attempt_at)
+    for q in questions:
+        study_store.put_question_seen(
+            'pip', q['pool_id'], q['id'] not in missed_ids,
+            today=today - timedelta(days=2), attempt_id=attempt['id'],
+        )
 
     # Confirm the seeded vocabulary matches INVENTED_TEXT via the shared collector as well.
-    seeded_payload = dict(cls=cls, unit=unit, materials=materials, cards=cards, task=task, test=test)
+    seeded_payload = dict(cls=cls, unit=unit, materials=materials, points=points,
+                          cards=cards, pool_questions=pool_questions, task=task, test=test)
     if not visible_strings(seeded_payload) <= INVENTED_TEXT:
         raise RuntimeError('demo study seed text is outside the invented vocabulary')
     assert_household(storage, root)

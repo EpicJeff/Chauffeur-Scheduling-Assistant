@@ -13,7 +13,7 @@ from tinydb import Query
 
 from services import deletion, storage, study_check
 
-CARD_RULES = 2
+CARD_RULES = 3
 
 
 def _date(value=None):
@@ -134,6 +134,8 @@ def delete_unit(unit_id):
         for material in list_materials(unit_id):
             delete_material(material['id'])
         _delete_cards(Query().unit_id == unit_id)
+        _delete_questions(Query().unit_id == unit_id)
+        _remove(storage.study_points_table, Query().unit_id == unit_id)
         _remove(storage.study_sections_table, Query().unit_id == unit_id)
         _remove(storage.study_test_units_table, Query().unit_id == unit_id)
         _remove(storage.study_units_table, Query().id == unit_id)
@@ -159,12 +161,15 @@ def upsert_canvas_material(unit_id, member_id, canvas_item_id, *, type, title,
             if changed:
                 fields.update(chunk_hash=None, chunk_at=0)
                 fields['meta'] = dict(row.get('meta') or {}) if meta is None else dict(meta)
-                if meta is None or 'kept_cards' not in meta:
-                    fields['meta'].pop('kept_cards', None)
+                for key in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred', 'outline_empty'):
+                    fields['meta'].pop(key, None)
             # Canvas refresh owns its metadata, but must retain digest bookkeeping
             # across daily refreshes of the same text.
-            if not changed and meta is not None and 'kept_cards' in (row.get('meta') or {}):
-                fields['meta'] = dict(meta, kept_cards=row['meta']['kept_cards'])
+            if not changed and meta is not None:
+                fields['meta'] = dict(meta)
+                for key in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred', 'outline_empty'):
+                    if key in (row.get('meta') or {}):
+                        fields['meta'][key] = row['meta'][key]
             if (row.get('meta') or {}).get('rebuild') or (fields.get('meta') or {}).get('rebuild'):
                 fields['meta'] = dict(fields.get('meta', row.get('meta')) or {})
                 if readable and text:
@@ -217,8 +222,8 @@ def update_material(material_id, fields):
                 fields.update(chunk_hash=None, chunk_at=0)
                 meta = fields.get('meta')
                 fields['meta'] = dict(row.get('meta') or {}) if meta is None else dict(meta)
-                if meta is None or 'kept_cards' not in meta:
-                    fields['meta'].pop('kept_cards', None)
+                for key in ('kept_cards', 'outline_hash', 'outline_points', 'outline_deferred', 'outline_empty'):
+                    fields['meta'].pop(key, None)
         return _update(storage.study_materials_table, Query().id == material_id,
                        fields, fields.keys())
 
@@ -237,7 +242,7 @@ def move_material(material_id, unit_id, position=None):
             position = _next(storage.study_materials_table, 'position', Query().unit_id == unit_id)
         fields = {'unit_id': unit_id, 'digested_hash': None, 'chunk_hash': None, 'chunk_at': 0,
                   'meta': {k: v for k, v in (current.get('meta') or {}).items()
-                           if k not in {'kept_cards', 'rebuild'}},
+                           if k not in {'kept_cards', 'rebuild', 'outline_hash', 'outline_points', 'outline_deferred', 'outline_empty'}},
                   'position': position}
         row = _update(storage.study_materials_table, Query().id == material_id, fields, fields.keys())
         cards = sorted(_rows(storage.study_cards_table, Query().material_id == material_id),
@@ -246,6 +251,11 @@ def move_material(material_id, unit_id, position=None):
         for i, card in enumerate(cards):
             _update(storage.study_cards_table, Query().id == card['id'],
                     {'unit_id': unit_id, 'seq': next_seq + i}, {'unit_id', 'seq'})
+        for table in (storage.study_points_table, storage.study_questions_table):
+            rows = sorted(_rows(table, Query().material_id == material_id), key=lambda r: r['seq'])
+            seq = _next(table, 'seq', Query().unit_id == unit_id)
+            for i, child in enumerate(rows):
+                _update(table, Query().id == child['id'], {'unit_id': unit_id, 'seq': seq + i}, {'unit_id', 'seq'})
         _drop_material_from_sections(material_id)
         return row
 
@@ -255,8 +265,18 @@ def _drop_material_from_sections(material_id):
     for section in _rows(storage.study_sections_table, Query().material_ids.any([material_id])):
         remaining = [mid for mid in section['material_ids'] if mid != material_id]
         if remaining:
+            point_ids = {r['id'] for r in storage.study_points_table.search(Query().material_id == material_id)}
+            pairs = [(bullet, [pid for pid in ids if pid not in point_ids])
+                     for bullet, ids in zip(section['bullets'], section.get('bullet_points') or [])]
+            fields = {'material_ids': remaining}
+            if section.get('topic'):
+                fields.update(bullets=[b for b, ids in pairs if ids],
+                              bullet_points=[ids for b, ids in pairs if ids])
+                if not fields['bullets']:
+                    _remove(storage.study_sections_table, Query().id == section['id'])
+                    continue
             _update(storage.study_sections_table, Query().id == section['id'],
-                    {'material_ids': remaining}, {'material_ids'})
+                    fields, fields.keys())
         else:
             _remove(storage.study_sections_table, Query().id == section['id'])
 
@@ -271,16 +291,22 @@ def delete_material(material_id):
                 _remove(storage.study_pending_table, (Query().test_id == test['id'])
                         & Query().question_id.one_of(ids))
         _delete_cards(Query().material_id == material_id)
+        questions = _rows(storage.study_questions_table, Query().material_id == material_id)
+        if questions:
+            _remove(storage.study_question_seen_table, Query().question_id.one_of([q['id'] for q in questions]))
         _drop_material_from_sections(material_id)
+        _remove(storage.study_questions_table, Query().material_id == material_id)
+        _remove(storage.study_points_table, Query().material_id == material_id)
         _remove(storage.study_materials_table, Query().id == material_id)
         return True
 
 
-def add_section(unit_id, heading, bullets, material_ids, today=None):
+def add_section(unit_id, heading, bullets, material_ids, today=None, *, topic=None, bullet_points=None):
     with storage.db_lock:
         return _insert(storage.study_sections_table, {
             'id': uuid.uuid4().hex, 'unit_id': unit_id, 'heading': heading,
             'bullets': list(bullets), 'material_ids': list(material_ids), 'added_on': _date(today),
+            'topic': topic, 'bullet_points': deepcopy(bullet_points or [[] for _ in bullets]),
             'seq': _next(storage.study_sections_table, 'seq', Query().unit_id == unit_id)})
 
 
@@ -292,8 +318,9 @@ def list_sections(unit_id):
 
 def update_section(section_id, fields):
     with storage.db_lock:
-        fields = {key: list(value) if key in ('bullets', 'material_ids') else value
-                  for key, value in fields.items() if key in {'heading', 'bullets', 'material_ids'}}
+        fields = {key: list(value) if key in ('bullets', 'material_ids', 'bullet_points') else deepcopy(value)
+                  for key, value in fields.items()
+                  if key in {'heading', 'bullets', 'material_ids', 'topic', 'bullet_points'}}
         return _update(storage.study_sections_table, Query().id == section_id, fields, fields.keys())
 
 
@@ -302,7 +329,7 @@ def delete_section(section_id):
         return bool(_remove(storage.study_sections_table, Query().id == section_id))
 
 
-def add_card(unit_id, material_id, front, answer, today=None):
+def add_card(unit_id, material_id, front, answer, today=None, *, point_id=None):
     answer = study_check.sanitize_answer(answer)
     front = front.strip()[:study_check.MAX_TEXT] if isinstance(front, str) else ''
     if answer is None or not front:
@@ -310,6 +337,7 @@ def add_card(unit_id, material_id, front, answer, today=None):
     with storage.db_lock:
         return _insert(storage.study_cards_table, {
             'id': uuid.uuid4().hex, 'unit_id': unit_id, 'material_id': material_id,
+            'point_id': point_id,
             'front': front, 'answer': answer, 'added_on': _date(today), 'hidden': False,
             'seq': _next(storage.study_cards_table, 'seq', Query().unit_id == unit_id)})
 
@@ -317,6 +345,93 @@ def add_card(unit_id, material_id, front, answer, today=None):
 def get_card(card_id):
     with storage.db_lock:
         return _first(storage.study_cards_table, Query().id == card_id)
+
+
+def tag_card(card_id, point_id):
+    with storage.db_lock:
+        return _update(storage.study_cards_table, Query().id == card_id, {'point_id': point_id}, {'point_id'})
+
+
+def add_point(unit_id, material_id, topic, text, today=None):
+    if (not isinstance(topic, str) or not 1 <= len(topic.strip()) <= 80
+            or not isinstance(text, str) or not 1 <= len(text.strip()) <= 200):
+        return None
+    with storage.db_lock:
+        return _insert(storage.study_points_table, dict(
+            id=uuid.uuid4().hex, unit_id=unit_id, material_id=material_id, topic=topic.strip(),
+            text=text.strip(), seq=_next(storage.study_points_table, 'seq', Query().unit_id == unit_id),
+            added_on=_date(today), hidden=False, tries=0))
+
+
+def list_points(unit_id, include_hidden=True):
+    with storage.db_lock:
+        rows = _rows(storage.study_points_table, Query().unit_id == unit_id)
+        return sorted((r for r in rows if include_hidden or not r.get('hidden')), key=lambda r: r['seq'])
+
+
+def update_point(point_id, fields):
+    with storage.db_lock:
+        return _update(storage.study_points_table, Query().id == point_id, fields, {'topic', 'hidden', 'tries'})
+
+
+def add_question(unit_id, point_id, material_id, style, prompt, answer, today=None):
+    answer = study_check.sanitize_answer(answer)
+    if (style not in ('recall', 'why') or answer is None or not isinstance(prompt, str)
+            or not 1 <= len(prompt.strip()) <= 600):
+        return None
+    with storage.db_lock:
+        return _insert(storage.study_questions_table, dict(
+            id=uuid.uuid4().hex, unit_id=unit_id, point_id=point_id, material_id=material_id,
+            style=style, prompt=prompt.strip(), answer=answer, added_on=_date(today), hidden=False,
+            seq=_next(storage.study_questions_table, 'seq', Query().unit_id == unit_id)))
+
+
+def list_questions(unit_id, include_hidden=True):
+    with storage.db_lock:
+        rows = _rows(storage.study_questions_table, Query().unit_id == unit_id)
+        return sorted((r for r in rows if include_hidden or not r.get('hidden')), key=lambda r: r['seq'])
+
+
+def set_question_hidden(question_id, hidden):
+    with storage.db_lock:
+        return _update(storage.study_questions_table, Query().id == question_id,
+                       {'hidden': bool(hidden)}, {'hidden'})
+
+
+def put_question_seen(member_id, question_id, right, today=None, *, attempt_id=None):
+    if right is not None and type(right) is not bool:
+        raise ValueError('A question result must be true, false or pending.')
+    with storage.db_lock:
+        condition = (Query().member_id == member_id) & (Query().question_id == question_id)
+        fields = dict(seen_on=_date(today), right=right)
+        if attempt_id is not None:
+            fields['attempt_id'] = attempt_id
+        existing = _first(storage.study_question_seen_table, condition)
+        if existing:
+            if attempt_id is None and 'attempt_id' in existing:
+                deletion.check()
+                def _replace(doc):
+                    doc.update(fields)
+                    doc.pop('attempt_id', None)
+                storage.study_question_seen_table.update(_replace, condition)
+                return _first(storage.study_question_seen_table, condition)
+            return _update(storage.study_question_seen_table, condition, fields, fields.keys())
+        return _insert(storage.study_question_seen_table, dict(member_id=member_id, question_id=question_id, **fields))
+
+
+def list_question_seen(member_id, question_ids=None):
+    with storage.db_lock:
+        condition = Query().member_id == member_id
+        if question_ids is not None:
+            condition &= Query().question_id.one_of(list(question_ids))
+        return _rows(storage.study_question_seen_table, condition)
+
+
+def _delete_questions(condition):
+    ids = [r['id'] for r in storage.study_questions_table.search(condition)]
+    if ids:
+        _remove(storage.study_question_seen_table, Query().question_id.one_of(ids))
+        _remove(storage.study_questions_table, condition)
 
 
 def update_card_answer(card_id, answer):
@@ -377,6 +492,13 @@ def save_test(task_id, unit_ids, questions, material_hash, today=None):
         return _insert(storage.study_tests_table, {
             'id': uuid.uuid4().hex, 'task_id': task_id, 'unit_ids': list(unit_ids),
             'questions': list(questions), 'built_on': _date(today), 'material_hash': material_hash})
+
+
+def save_draw(task_id, member_id, unit_ids, questions, today=None):
+    with storage.db_lock:
+        return _insert(storage.study_tests_table, dict(
+            id=uuid.uuid4().hex, task_id=task_id, member_id=member_id, unit_ids=list(unit_ids),
+            questions=deepcopy(list(questions)), built_on=_date(today), draw=True, material_hash=None))
 
 
 def latest_test(task_id):
@@ -495,6 +617,13 @@ def attach_pending(attempt):
         storage.study_pending_table.update({'attempt_id': attempt['id']}, condition)
 
 
+def _is_latest_pool_attempt(member_id, pool_id, attempt):
+    """Return True if attempt is still the latest answered occurrence of pool_id for member_id."""
+    seen = _first(storage.study_question_seen_table,
+                  (Query().member_id == member_id) & (Query().question_id == pool_id))
+    return bool(seen and seen.get('attempt_id') == attempt['id'])
+
+
 def resolve_pending_question(row, status):
     """Resolve only the saved member's pending question, once. Caller holds db_lock."""
     with storage.db_lock:
@@ -506,6 +635,17 @@ def resolve_pending_question(row, status):
                           right=attempt['right'] + int(status == 'right'),
                           missed=list(dict.fromkeys(attempt['missed'] + ([qid] if status == 'wrong' else []))))
             _update(storage.study_attempts_table, condition, fields, fields.keys())
+            test = get_test(row['test_id'])
+            if test and test.get('draw'):
+                question = next((q for q in test.get('questions') or [] if q.get('id') == qid), None)
+                pool_id = question.get('pool_id') if question else None
+                if pool_id and status in ('right', 'wrong') and _is_latest_pool_attempt(
+                        row['member_id'], pool_id, attempt):
+                    attempt_date = dt.datetime.fromisoformat(attempt['taken_at']).date()
+                    put_question_seen(row['member_id'], pool_id, status == 'right',
+                                      today=attempt_date, attempt_id=attempt['id'])
+            return True
+        return False
 
 
 def delete_member_study(member_id):
@@ -514,14 +654,18 @@ def delete_member_study(member_id):
         tables = (storage.study_units_table, storage.study_materials_table,
                   storage.study_sections_table, storage.study_cards_table,
                   storage.study_reviews_table, storage.study_tests_table,
-                  storage.study_attempts_table, storage.study_test_units_table, storage.study_pending_table)
+                  storage.study_attempts_table, storage.study_test_units_table, storage.study_pending_table,
+                  storage.study_points_table, storage.study_questions_table, storage.study_question_seen_table)
         before = sum(len(table) for table in tables)
         for unit in list_units(member_id):
             delete_unit(unit['id'])
         # Include materials whose unit was already removed, and their descendants.
         for material in _rows(storage.study_materials_table, Query().member_id == member_id):
             delete_material(material['id'])
+            _delete_questions(Query().material_id == material['id'])
+            _remove(storage.study_points_table, Query().material_id == material['id'])
         _remove(storage.study_reviews_table, Query().member_id == member_id)
         _remove(storage.study_attempts_table, Query().member_id == member_id)
         _remove(storage.study_pending_table, Query().member_id == member_id)
+        _remove(storage.study_question_seen_table, Query().member_id == member_id)
         return before - sum(len(table) for table in tables)
