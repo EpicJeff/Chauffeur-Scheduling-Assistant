@@ -1294,7 +1294,10 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person'):
     if checked is None:
         raise Refused('That piece is missing.')
     twin_edit._set(kind, checked, flat, op.get('field'), op.get('value'), ha_catalogue)
-    piece[op['field']] = deepcopy(checked[op['field']])
+    if op['field'] in checked:
+        piece[op['field']] = deepcopy(checked[op['field']])
+    else:
+        piece.pop(op['field'], None)
     if kind == 'building' and op['field'] in ('position', 'rotation'):
         piece['position_from'] = 'person'
     if kind == 'opening':

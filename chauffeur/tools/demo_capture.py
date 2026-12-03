@@ -18,6 +18,7 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot library-model-pieces --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-lamp-models --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-garage-link --timeout 240 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-flat-ceiling --timeout 240 --out "<dir>"
 
 All service imports live in the isolated worker. The supervisor owns its data
 directory and process tree, including a browser that fails during launch.
@@ -49,7 +50,7 @@ OPT_IN_SHOTS = (
     'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete', 'board_tray_complete_child',
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-    'twin-garage-link',
+    'twin-garage-link', 'twin-flat-ceiling',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
@@ -69,7 +70,7 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'board Find more over monthly research limit', 'pad wall edge focus',
                                       'yard look cards', 'lawn species and blade counter',
                                       'study unit', 'study unit covers', 'study practice test',
-                                      'library model pieces', 'lamp models', 'garage entity card')))
+                                      'library model pieces', 'lamp models', 'garage entity card', 'flat ceiling switch')))
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -177,6 +178,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && window.__twinEditor?.selection?.()?.room === 'rm1'
       && [...document.querySelectorAll('#piece-card button')]
         .some(button => visible(button) && button.textContent === 'Leave room');
+  }
+  if (shot === 'twin-flat-ceiling') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) ready = ready && seen('#piece-card')
+      && [...document.querySelectorAll('#piece-card label')].some(label =>
+        label.textContent === 'Flat ceiling' && visible(label) && label.querySelector('input')?.checked === false);
   }
   if (shot === 'twin-garage-link') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -582,7 +589,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-garage-link')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-garage-link', 'twin-flat-ceiling')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -1061,7 +1068,7 @@ def _capture_pages(served, data, token, out, shots):
                         delete window.__demoOrigPerfNow;
                       }
                     }""")
-        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-garage-link') if name in shots]
+        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-garage-link', 'twin-flat-ceiling') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -1133,6 +1140,12 @@ def _capture_pages(served, data, token, out, shots):
                               v.render();
                             }""")
                             editor.wait_for_selector('#terrain-card details[data-edge="1"][open]', state='visible', timeout=READY_TIMEOUT)
+                        elif shot == 'twin-flat-ceiling':
+                            editor.evaluate("() => window.__editor.clickPiece('rm1', 'synth-house')")
+                            ceiling = editor.get_by_label('Flat ceiling', exact=True)
+                            ceiling.wait_for(state='visible', timeout=READY_TIMEOUT)
+                            ceiling.scroll_into_view_if_needed()
+                            assert not ceiling.is_checked(), 'Demo room has its flat ceiling turned off'
                         elif shot == 'twin-garage-link':
                             editor.evaluate("() => window.__editor.clickPiece('door1', 'synth-house')")
                             editor.wait_for_selector('#piece-card [aria-label="Open/closed from"]', state='visible', timeout=READY_TIMEOUT)
@@ -1655,6 +1668,9 @@ def _run_worker(out, shots, now, guard):
         from tools.demo_seed import seed
         import house_editor_model_harness as H
         data, fake = seed(now.date())
+        if 'twin-flat-ceiling' in shots:
+            from tools.demo_seed import seed_flat_ceiling
+            seed_flat_ceiling()
         if 'twin-garage-link' in shots:
             from tools.demo_seed import seed_garage_link
             seed_garage_link(fake)

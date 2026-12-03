@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { clipHalf, cutPolygons } from './pool_features.js';
 
+export const flatCeilingOn = room => room?.flat_ceiling !== false;
+
 // Clip the room to the actual downward faces of its supporting slabs/roof.
 // Nearer slabs claim their footprint first; stair holes and partial storeys
 // leave the remainder for the roof. Each patch stays in its support's domain.

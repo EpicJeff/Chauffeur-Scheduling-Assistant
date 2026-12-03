@@ -12,7 +12,7 @@ from services.twin_model_supports import CHOICE_FIELDS, carry_fields, edge_pairs
 EDITABLE = {
     'wall': ('height', 'thickness', 'exterior'),
     'opening': ('width', 'sill', 'head', 'kind', 'panels', 'at'),
-    'room': ('name', 'ha_area', 'floor_offset_ft'),
+    'room': ('name', 'ha_area', 'floor_offset_ft', 'flat_ceiling'),
     'roof': ('kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends'),
     'building': ('name', 'position', 'rotation', 'base'),
     'level': ('name', 'elevation', 'ceiling'),
@@ -86,7 +86,7 @@ def _mark(piece):
 FIELD_LABELS = {
     'ha_area': 'Home Assistant area', 'low_side': 'Low side', 'at': 'Distance along the wall',
     'sill': 'Height above floor', 'head': 'Top of opening', 'plate': 'Wall height under the roof',
-    'base': 'Height above ground', 'elevation': 'Height above ground',
+    'base': 'Height above ground', 'elevation': 'Height above ground', 'flat_ceiling': 'Flat ceiling',
 }
 
 
@@ -186,9 +186,9 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
             raise ValueError(f'{field} must be text.')
     elif field == 'position':
         value = _point(value, field)
-    elif field == 'exterior':
+    elif field in ('exterior', 'flat_ceiling'):
         if type(value) is not bool:
-            raise ValueError('exterior must be true or false.')
+            raise ValueError(f'{field} must be true or false.')
     elif field == 'ends':
         allowed = (f"{piece.get('ridge')}0", f"{piece.get('ridge')}1")
         if (piece['kind'] not in ('gable', 'hip') or not isinstance(value, dict)
@@ -224,10 +224,14 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
         elif field == 'rotation':
             value %= 360
             value = 0 if value == 360 else value
-    if piece.get(field) == value and field != 'ha_area':
+    if (piece.get(field) == value and field != 'ha_area'
+            and not (field == 'flat_ceiling' and value is True)):
         raise ValueError('Nothing changed')
     old_roof = deepcopy(piece) if kind == 'roof' and field == 'kind' else None
-    piece[field] = deepcopy(value)
+    if field == 'flat_ceiling' and value is True:
+        piece.pop(field, None)
+    else:
+        piece[field] = deepcopy(value)
     if kind == 'roof':
         closed = {k:v for k,v in piece.get('ends', {}).items() if k.isdigit()}
         if field == 'ridge' and piece.get('ends'):
@@ -524,7 +528,8 @@ def _apply_legacy(plan, edit, ha_catalogue=None):
             field = edit.get('field')
             _set(kind, piece, building, field, edit.get('value'), ha_catalogue)
             field_label = FIELD_LABELS.get(field, field.capitalize()).lower()
-            summary = f'Set {label}\'s {field_label} to {_value_words(field, piece[field])}'
+            value = piece.get(field, True) if field == 'flat_ceiling' else piece[field]
+            summary = f'Set {label}\'s {field_label} to {_value_words(field, value)}'
         elif op == 'rotate':
             about = _point(edit['about'], 'about') if 'about' in edit else None
             fixed = twin_register.to_world(building, about) if about is not None else None

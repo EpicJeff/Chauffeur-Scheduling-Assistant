@@ -8126,6 +8126,7 @@ class HouseDesignTool(BaseModel):
     edit: Optional[dict] = Field(None, description=(
         "One op object; ? means optional. Feet, degrees, pitch in 12. Include building id for connected edits. "
         "set (id or legacy piece, field, value); move (piece, by:[dx,dy]); rotate (building, to); "
+        "Room fields: name, ha_area, floor_offset_ft, flat_ceiling (true/false; turn off for a vaulted ceiling; applies to porches too). "
         "delete (id or legacy piece); accept (pieces); registration (source, page, level, reg); "
         "move_joint (joint, to:[x,y]); move_wall (wall, by:distance); move_room (room, by:[dx,dy]); "
         "split_wall (wall, at); add_wall (level, from:[x,y], to:[x,y], kind?, exterior?); "
@@ -10273,8 +10274,9 @@ def handle_house_design(args: dict, actor=None) -> dict:
                                      for key, item in value.items())
                 return str(value)
 
+            described = {**piece, 'flat_ceiling': piece.get('flat_ceiling') is not False} if kind == 'room' else piece
             fields = '; '.join(f"{key.replace('_', ' ')}: {words(key, value)}"
-                               for key, value in piece.items() if key != 'src')
+                               for key, value in described.items() if key != 'src')
             out = {'status': 'ok', 'summary': f"{kind.capitalize()} in {building['id']}: {fields}."}
             if posts is not None:
                 out['posts'] = posts
