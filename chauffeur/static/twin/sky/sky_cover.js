@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { buildingBase, buildingFootprint, inPolygon } from '../twin_ground.js';
-import { roofMeshGroups } from '../twin_roof.js';
+import { buildingRoofMesh } from './eave_streams.js';
 import { setFixtureWeatherOpen } from '../fixture_models.js';
 
 const FT=.3048, EDGE=.6, EPS=.002;
@@ -195,7 +195,7 @@ export function createSkyCover(plan={},roofs=new Map()) {
   // The grid stores offsets; no nested point arrays survive construction.
   const roofInputs=new Map();let capacity=0;
   for(const b of plan.buildings||[]){
-    const surfaces=roofs.get(b.id),positions=surfaces?.coverPositions||roofMeshGroups(b.roof?.sections||[]).positions;
+    const surfaces=roofs.get(b.id),positions=surfaces?.coverPositions||buildingRoofMesh(b).positions;
     roofInputs.set(b,positions);capacity+=(positions.length+(surfaces?.slabPositions?.length||0))/9;
   }
   const triangles=new Float64Array(capacity*16);let triangleEnd=0;

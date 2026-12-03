@@ -102,7 +102,9 @@ await check('supported energy places do not steal a point closer to a walled roo
  b.levels=[{id:'L1',elevation:0,ceiling:8,outline:[[0,0],[20,0],[20,12],[0,12]]}];
  const before=energyPlace(plan(b),[10,4,11]);assert.deepEqual(before,{roof:'b'});
  b.roof.sections=[main,aw];assert.deepEqual(energyPlace(plan(b),[10,4,11]),before);
- assert.deepEqual(energyPlace(plan(b),[10,4,9]),{level:'b:L1'},'the nearer awning still uses its floor');
+ // This awning lies wholly under the walled roof, inside its walls: the solid
+ // join removes it, so the point falls to the walled roof like drawing does.
+ assert.deepEqual(energyPlace(plan(b),[10,4,9]),before,'an awning hidden inside the walls is not a place');
  assert.deepEqual(energyPlace(plan(b),[10,4,10]),before,'a tied walled plane retains its identity');
  b.roof.sections=[aw,main];assert.deepEqual(energyPlace(plan(b),[10,4,11]),before,'input order does not choose a roof');
  assert.deepEqual(energyPlace(plan(b),[10,4,10]),before,'ties are independent of input order');
