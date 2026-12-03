@@ -142,6 +142,13 @@ const observed={noStairs:snapshot(baseline),key:hash(buildingKey(noStairs,noStai
     const footKey=buildingKey(plan,plan.buildings[0],input.kit,'low');
     plan.site.terraces[0].height=-3;
     assert.notEqual(buildingKey(plan,plan.buildings[0],input.kit,'low'),footKey,'terrain under flight invalidates footing');
+    const far={id:'far',polygon:square(1000,1000,1010,1010),height:0,blend:0};
+    plan.site.terraces.push(far);
+    const farKey=buildingKey(plan,plan.buildings[0], input.kit,'low');
+    far.height=1;
+    assert.equal(buildingKey(plan,plan.buildings[0],input.kit,'low'),farKey,'far terrace must not invalidate stair house');
+    far.height=-1;
+    assert.equal(buildingKey(plan,plan.buildings[0],input.kit,'low'),farKey,'remote lower terrain within existing bound stays unrelated');
     console.log('PASS rail/slot material and outlying flight terrain cache invalidation');
   }
   {

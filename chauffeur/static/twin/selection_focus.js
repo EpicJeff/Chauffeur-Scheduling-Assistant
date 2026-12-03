@@ -61,7 +61,7 @@ export function createSelectionFocus({ compile, render, failed, warmState = () =
     const stamp = revision, pending = [], warm = new THREE.Group(), warmKeys = new Set();
     const allowed = new Set(room?.allowed || []), walls = new Set(room?.walls || []), eligible = new Set();
     const selectedIds = new Map(), buildings = new Set();
-    const selectsPost = members.some(m=>m.kind==='porch_post');
+    const selectsPorchChild = members.some(m=>['porch_post','porch_stair'].includes(m.kind));
     for (const member of members) {
       if (member.kind === 'building') buildings.add(member.building);
       else {
@@ -104,10 +104,10 @@ export function createSelectionFocus({ compile, render, failed, warmState = () =
       };
       const mode = data => {
         const selected=selectedIds.get(data.buildingId ?? null)?.has(data.pieceId)
-          || buildings.has(data.buildingId) && data.kind !== 'porch_post';
+          || buildings.has(data.buildingId) && !['porch_post','porch_stair'].includes(data.kind);
         if (!room) return selected ? ['tint',accent] : [null,null];
         const inside=data.buildingId===room.building && (allowed.has(data.pieceId) || allowed.has(data.parentPieceId));
-        if (inside || room.kind==='level' && data.kind!=='porch_post' && inLevel())
+        if (inside || room.kind==='level' && !['porch_post','porch_stair'].includes(data.kind) && inLevel())
           return selected || data.pieceId===room.id ? ['tint',accent] : walls.has(data.pieceId) ? ['tint',wallTint] : [null,null];
         return ['ghost',null];
       };
@@ -116,13 +116,13 @@ export function createSelectionFocus({ compile, render, failed, warmState = () =
         const sources = [].concat(source), baseGroups = geometryBase.groups;
         const owned = object.userData.snapRanges || geometry.userData.snapRanges || [];
         // Preserve main's batch tint for ordinary pieces. Partition ownership
-        // when selecting posts or excluding them from a building selection.
-        if (!room && !selectsPost && !buildings.size)
+        // when selecting porch children or excluding them from a building selection.
+        if (!room && !selectsPorchChild && !buildings.size)
           return {groups:baseGroups,materials:sources.map(material=>variant(material,'tint',accent))};
         // Ordinary selection needs boundaries only at selected owners. The
         // unselected ownership intervals all keep their authored draw groups.
         const ranges = room ? owned : owned.filter(r=>selectedIds.get(r.buildingId ?? null)?.has(r.pieceId)
-          || buildings.has(r.buildingId) && r.kind !== 'porch_post');
+          || buildings.has(r.buildingId) && !['porch_post','porch_stair'].includes(r.kind));
         const count = geometry.index?.count ?? geometry.attributes.position?.count ?? 0;
         const groups = [], materials = [], indices = new Map();
         // Ownership and authored draw groups are ordered, disjoint intervals.

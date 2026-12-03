@@ -419,9 +419,28 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   const bounds = [0, 1].map(i => [Math.min(...points.map(p => p[i])), Math.max(...points.map(p => p[i]))]);
   // Flights reach beyond the porch bounds and sample their entire run for
   // buried footings. Include terrain there too; retain legacy keys when absent.
-  const grade = (plan.site?.terraces || []).filter(p => porchStairs.length || [0, 1].every(i =>
-    Math.max(...p.polygon.map(q => q[i])) + (p.blend ?? 6) >= bounds[i][0] &&
-    Math.min(...p.polygon.map(q => q[i])) - (p.blend ?? 6) <= bounds[i][1]))
+  const terraces = plan.site?.terraces || [];
+  const flightBounds = [];
+  if (porchStairs.length) {
+    const lowest = Math.min(0, ...terraces.map(p => p.height));
+    const lotPoint = ([x,y]) => [pos[0]+x*Math.cos(angle)-y*Math.sin(angle), pos[1]+x*Math.sin(angle)+y*Math.cos(angle)];
+    for (const porch of porches) {
+      const room = b.rooms?.find(r => r.id === porch.id) || {...porch,kind:'porch'};
+      const floor = (porch.floor ?? b.levels?.find(l => l.id === room.level)?.elevation ?? 0) + (room.floor_offset_ft || 0);
+      const run = Math.ceil(Math.max(0, buildingBase(plan,b)+floor-lowest)/(4/12))*(24/12);
+      for (const stair of porch.stairs || []) {
+        const frame = porchStairFrame(b,room,stair);
+        if (!frame) continue;
+        const corners = [frame.a, frame.a.map((v,i) => v+frame.axis[i]*frame.length)];
+        corners.push(...corners.map(p => p.map((v,i) => v+frame.out[i]*run)));
+        const lot = corners.map(lotPoint);
+        flightBounds.push([0,1].map(i => [Math.min(...lot.map(p=>p[i])),Math.max(...lot.map(p=>p[i]))]));
+      }
+    }
+  }
+  const grade = terraces.filter(p => [bounds,...flightBounds].some(rect => [0, 1].every(i =>
+    Math.max(...p.polygon.map(q => q[i])) + (p.blend ?? 6) >= rect[i][0] &&
+    Math.min(...p.polygon.map(q => q[i])) - (p.blend ?? 6) <= rect[i][1])))
     .map(p => [p.polygon, p.height, p.blend, p.edges?.map(e => e.edge)]);
   const models = [...(b.items || []).filter(i => i.asset).map(i => i.asset.replace(/^polyhaven:/, '')),
     ...(b.openings || []).filter(o => o.model).map(o => o.model)].map(id => [id, modelAssetKey(id, kit)]);
@@ -1254,7 +1273,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       if ((!retained || ref?.uv) && !data.ghost && activePiece && !geometry.userData.modelPartOverride) {
         const uv = (ref || surfaceRef(material.name, levels[activeSurface?.level])).uv;
         if (uv) uvParts.push({geometry, material, seed: seed || key, offset: uv,
-          key: JSON.stringify([part.startsWith('roof-plane:') ? b.id : data.kind === 'porch_post' ? seed : key, part || material.name, uv])});
+          key: JSON.stringify([part.startsWith('roof-plane:') ? b.id : ['porch_post','porch_stair'].includes(data.kind) ? seed : key, part || material.name, uv])});
         else offsetSurfaceUvs(geometry, material, seed || key);
       }
       const object = retained || addMesh(group, geometry, data.ghost ? ghost : material);

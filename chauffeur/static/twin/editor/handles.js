@@ -17,7 +17,8 @@ import { snapValue } from './snap.js';
 import { createTypedValue } from './typed_value.js';
 import { gutterSnapshot, downspoutValues, downspoutIndex, edgeOperation, freeCandidates, snapOrExact, entryFraction, isExact, sameDownspoutEntry } from './gutter_controls.js';
 import { findPost } from '../porch_posts.js';
-import { roomSide, sideHandleEdges } from '../porch_stairs.js';
+import { roomSide, sideHandleEdges, findPorchStair, stairSide } from '../porch_stairs.js';
+import { stairHandleChange } from './porch_stair_shelf.js';
 import { buildPostSnapTargets, snapPostPoint } from './porch_post_shelf.js';
 
 const FT = .3048;
@@ -37,7 +38,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
   const layer = document.createElement('div'); layer.className = 'editor-handles'; host.append(layer);
   const typed = createTypedValue(layer);
   const raycaster = new THREE.Raycaster();
-  let rows = [], gesture = null, preview = null, lastFrameMs = null;
+  let rows = [], gesture = null, preview = null, lastFrameMs = null, highlightedSide = false;
   const plan = () => preview || getPlan();
   function world(building, point) {
     const a = (building.rotation || 0) * Math.PI / 180, [x, y, z] = point, p = building.position || [0, 0];
@@ -96,7 +97,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       if (view.groups?.levels[`${building.id}:${level}`]?.visible === false) return;
       result.push({ kind, id, at, building: building.id, level, ...extra });
     };
-    const room = building.rooms.find(r => r.id === selected.room || selected.kind === 'room' && r.id === selected.id);
+    const room = building.rooms.find(r => r.id === selected.room || ['room','porch_side'].includes(selected.kind) && r.id === selected.id);
     if (room && room.state !== 'ghost') {
       const z = roomFloor(building.levels.find(l => l.id === room.level), room);
       for (const id of room.joints || []) {
@@ -106,7 +107,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       let centre = [0, 1].map(i => room.polygon.reduce((n, p) => n + p[i], 0) / room.polygon.length);
       if (!contains(room.polygon, centre)) centre = room.polygon[0].map((v, i) => v * .99 + centre[i] * .01);
       add('room', room.id, [...centre, z], room.level);
-      if (selected.kind === 'room' && selected.id === room.id && room.joints?.length)
+      if (['room','porch_side'].includes(selected.kind) && selected.id === room.id && room.joints?.length)
         for (const edge of sideHandleEdges(building, room))
           add('room_side', room.id, [...roomSide(room, edge).middle, z], room.level, { edge });
     }
@@ -189,6 +190,20 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         add('hosted', hosted.id, hosted.kind==='parking'?parkingPoint(building,hosted,plan(),hosted.offset || 0,groundAt):hostPoint(building, hosted.host, hosted.offset || 0), surface?.level || selected.level || building.levels[0]?.id);
       } catch { /* Lost hosts are represented by their existing flags. */ }
     }
+    if (selected.kind === 'porch_stair') {
+      const stair = findPorchStair(building,selected.id);
+      if (stair && !['ghost','proposal'].includes(stair.porch.state)) {
+        const room = building.rooms?.find(r => r.id === stair.porchId) || stair.porch;
+        const side = stairSide(building,room,stair.piece);
+        const levelId = room.level || stair.porch.level || building.levels?.[0]?.id;
+        if (side && !['ghost','proposal'].includes(room.state)) {
+          const z = (stair.porch.floor ?? building.levels?.find(l => l.id === levelId)?.elevation ?? 0) + (room.floor_offset_ft || 0);
+          add('porch_stair_middle',stair.id,[...stair.piece.at,z],levelId);
+          for (const end of [-1,1]) add('porch_stair_end',stair.id,
+            [...stair.piece.at.map((v,i) => v+side.axis[i]*(stair.piece.width_ft ?? 4)/2*end),z],levelId,{end});
+        }
+      }
+    }
     if (selected.kind === 'porch_post') {
       const post = findPost(building, selected.id);
       if (post && post.porch.state !== 'ghost') {
@@ -232,6 +247,14 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       else row.node.textContent = '';
     }
     while (rows.length > count) rows.pop().node.remove();
+    const selected = getSelection();
+    if (!gesture && (selected.kind === 'porch_side' || highlightedSide)) {
+      const room = building.rooms?.find(r => r.id === selected.id), side = selected.kind === 'porch_side' && roomSide(room,selected.edge);
+      const z = side && roomFloor(building.levels.find(l => l.id === room.level),room);
+      const points = side ? [side.a,side.b].map(p => project(building,[...p,z],false)).filter(Boolean) : [];
+      document.getElementById('editor-drag-outline')?.setAttribute('points',points.map(p => p.join(',')).join(' '));
+      highlightedSide = !!side;
+    }
   }
   function hit(event) {
     refresh();
@@ -264,6 +287,17 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     if (!canEdit() || !handle) return false;
     lastFrameMs = null; drag.clearDragFrame?.();
     const source = getPlan(), building = coordinateBuilding(handle.building);
+    if (handle.kind.startsWith('porch_stair_')) {
+      const stair = findPorchStair(building,handle.id);
+      const room = stair && (building.rooms?.find(r => r.id === stair.porchId) || stair.porch);
+      const side = room && stairSide(building,room,stair.piece);
+      if (!side || ['ghost','proposal'].includes(room.state) || ['ghost','proposal'].includes(stair.porch.state)) return false;
+      const normal = [0,0,1], start = onPlane(event,building,handle.at,normal);
+      if (!start) return false;
+      gesture = {handle,source,building,piece:stair.piece,stair,side,normal,start,event,operation:null};
+      typed.show('length',handle.kind === 'porch_stair_end' ? stair.piece.width_ft ?? 4 : 0,[event.clientX,event.clientY]);
+      return true;
+    }
     if (handle.kind === 'porch_post') {
       const post = findPost(building, handle.id);
       if (!post) return false;
@@ -405,6 +439,18 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       showValue('length', drag.value()); return;
     }
     let point = onPlane(event, building, handle.at, g.normal); if (!point) return;
+    if (handle.kind.startsWith('porch_stair_')) {
+      const delta = point.slice(0,2).reduce((n,v,i) => n+(v-g.start[i])*g.side.axis[i],0);
+      const patch = stairHandleChange(g.side,piece,handle.kind,delta,free,handle.end,exact);
+      g.operation = Object.entries(patch).every(([k,v]) => sameValue(v,piece[k] ?? (k === 'width_ft' ? 4 : undefined))) ? null
+        : {op:'update_porch_stair',building:building.id,porch:g.stair.porchId,stair:g.stair.id,...patch};
+      const local = g.operation && applyLocal(g.source,g.operation);
+      preview = local?.plan || g.source;
+      view.rebuildLevel(building.id,handle.level,preview,{porch_stairs:[g.stair.id]});
+      showValue('length',handle.kind === 'porch_stair_end' ? patch.width_ft :
+        patch.at.reduce((n,v,i) => n+(v-piece.at[i])*g.side.axis[i],0));
+      onPreview?.(preview,getSelection());refresh();lastFrameMs=Math.max(.001,performance.now()-started);return;
+    }
     if (handle.kind === 'porch_post') {
       let raw = point.slice(0, 2).map((v, i) => handle.at[i] + (v - g.start[i]));
       if (Number.isFinite(exact)) {
@@ -610,6 +656,17 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     const g = gesture, released = preview; gesture = null; preview = null;
     typed.hide();
     if (!g) return;
+    if (g.handle.kind.startsWith('porch_stair_')) {
+      const saving = !cancel && canEdit() && g.operation;
+      if (saving) preview = released;
+      try { if (saving) await onCommit(g.operation,{local:released}); }
+      finally {
+        if (preview === released) preview = null;
+        view.rebuildLevel(g.building.id,g.handle.level,getPlan(),{porch_stairs:[g.stair.id]});
+        onPreview?.(plan(),getSelection());refresh();
+      }
+      return;
+    }
     if (g.handle.kind === 'porch_post') {
       document.getElementById('editor-drag-outline')?.setAttribute('points', '');
       const saving = !cancel && canEdit() && g.operation;
@@ -661,7 +718,9 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       return;
     }
     if (['wall', 'joint', 'room', 'room_side'].includes(g.handle.kind)) {
-      try { await drag.finish(cancel, exact); }
+      if (clicked && g.handle.kind === 'room_side' && g.building.rooms.find(r => r.id === g.handle.id)?.kind === 'porch')
+        onClick?.(g.handle);
+      try { await drag.finish(cancel || clicked, exact); }
       finally { preview = null; refresh(); }
       return;
     }
@@ -695,6 +754,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       return [...rows.map(({ handle }) => handle).filter(h => h.kind !== 'roof_edge' && !h.kind.startsWith('dormer_')), ...roof]
         .map(handle => ({ kind: handle.kind, id: handle.id, at: [...handle.at],
           ...(handle.kind === 'room_side' ? { edge: handle.edge } : {}),
+          ...(handle.kind.startsWith('porch_stair_') ? {building:handle.building,level:handle.level,...(handle.end !== undefined ? {end:handle.end} : {})} : {}),
           ...(handle.offset ? { offset: [...handle.offset] } : {}),
           ...(handle.kind === 'downspout' ? { building: handle.building, edge: handle.edge, spout: handle.spout,
             ...(Number.isInteger(handle.authoredIndex) ? { authoredIndex: handle.authoredIndex } : {}) } : {}) }));

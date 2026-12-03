@@ -169,8 +169,84 @@ def scenario_room_side_grows_two_feet_and_stays_selected():
         _assert_selected(page, bid, rid)
 
 
+def scenario_stairs_slide_follow_side_and_each_undo():
+    with _page() as page:
+        bid, rid, _, _ = A._add_porch(page)
+        room = _frame_room(page, bid, rid)
+        outer = min(p[0] for p in room['polygon'])
+        handle = next(h for h in _sides(page, rid) if abs(h['at'][0] - outer) < 1e-6)
+        index = next(i for i, h in enumerate(_sides(page, rid)) if h['edge'] == handle['edge'])
+        before = deepcopy(H.model())
+        ops = _record_ops(page)
+        # Handles ignore pointer events; the canvas hit-tests them, so press at the bar's centre.
+        bar = page.locator('.editor-handle-room_side').nth(index).bounding_box()
+        assert bar, 'Side bar is not visible'
+        page.mouse.click(bar['x'] + bar['width'] / 2, bar['y'] + bar['height'] / 2)
+        A._settled(page)
+        assert H.editor_state(page, 'selection')['kind'] == 'porch_side'
+        assert not ops, 'A side click must send no operation'
+        A._operation(page, 'add_porch_stair', lambda: page.get_by_role('button', name='Add stairs', exact=True).click())
+        after_add = deepcopy(H.model())
+        porch = lambda model: next(p for p in A._building(model, bid)['porches_detail'] if p['id'] == rid)
+        stair = porch(after_add)['stairs'][0]
+        assert H.editor_state(page, 'selection')['kind'] == 'porch_stair'
+        polygon = room['polygon']
+        a, b = polygon[handle['edge']], polygon[(handle['edge'] + 1) % len(polygon)]
+        length = math.dist(a, b)
+        axis = [(b[i] - a[i]) / length for i in (0, 1)]
+        middle = next(h for h in H.editor_state(page, 'handles') if h['kind'] == 'porch_stair_middle')
+        box = page.locator('.editor-handle-porch_stair_middle').bounding_box()
+        assert box
+        start = [box['x'] + box['width']/2, box['y'] + box['height']/2]
+        level = next(l for l in A._building(A._plan(page), bid)['levels'] if l['id'] == room['level'])
+        delta = page.evaluate("""([at,axis,key,offset]) => {
+            const a=window.__twin.screenOfFloor(at[0],at[1],key,offset);
+            const b=window.__twin.screenOfFloor(at[0]+2*axis[0],at[1]+2*axis[1],key,offset);
+            return [b[0]-a[0],b[1]-a[1]];
+        }""", [middle['at'], axis, f'{bid}:{room["level"]}', middle['at'][2] - level['elevation']])
+        end = [start[i] + delta[i] for i in (0, 1)]
+
+        def slide():
+            page.mouse.move(*start)
+            page.mouse.down()
+            try:
+                page.mouse.move(*end, steps=4)
+                H.settle(page, 2)
+            finally:
+                page.mouse.up()
+
+        A._operation(page, 'update_porch_stair', slide)
+        after_slide = deepcopy(H.model())
+        expected = [stair['at'][i] + 2*axis[i] for i in (0, 1)]
+        assert math.dist(porch(after_slide)['stairs'][0]['at'], expected) < 1e-5
+        A._select_scene(page, bid, room['level'], rid)
+        page.click('#rail-select')
+        handle = next(h for h in _sides(page, rid) if h['edge'] == handle['edge'])
+        A._operation(page, 'move_joints', lambda: _drag_side(page, bid, rid, handle, [-3, 0]))
+        assert math.dist(porch(H.model())['stairs'][0]['at'], [expected[0]-3, expected[1]]) < 1e-5
+        assert [op['op'] for op in ops] == ['add_porch_stair', 'update_porch_stair', 'move_joints']
+        for step, model in zip(('move', 'slide', 'add'), (after_slide, after_add, before)):
+            # Each Undo must reach the server before the next one is pressed.
+            page.wait_for_function("() => !document.getElementById('rail-undo').disabled", timeout=TIMEOUT)
+            with page.expect_response(lambda r: r.request.method == 'POST' and r.url.split('?')[0].endswith('/revert'),
+                                      timeout=TIMEOUT) as pending:
+                page.get_by_role('button', name='Undo', exact=True).click()
+            assert pending.value.status == 200, pending.value.text()
+            A._settled(page)
+            now = H.model()
+            if now != model:
+                got, want = A._building(now, bid), A._building(model, bid)
+                diff = {k: (got.get(k), want.get(k)) for k in set(got) | set(want) if got.get(k) != want.get(k)}
+                for key, (g, w) in list(diff.items()):
+                    if isinstance(g, list) and isinstance(w, list) and all(isinstance(x, dict) and 'id' in x for x in g + w):
+                        g, w = {x['id']: x for x in g}, {x['id']: x for x in w}
+                        diff[key] = {i: (g.get(i), w.get(i)) for i in set(g) | set(w) if g.get(i) != w.get(i)}
+                raise AssertionError(f'Undo of {step} is not exactly one step: {diff}' if diff else f'Undo of {step}: difference outside the building')
+
+
 def main():
     scenarios = [scenario_porch_side_moves_posts_and_one_undo,
+                 scenario_stairs_slide_follow_side_and_each_undo,
                  scenario_porch_house_side_has_no_handle,
                  scenario_room_side_grows_two_feet_and_stays_selected]
     passed = failed = skipped = 0
