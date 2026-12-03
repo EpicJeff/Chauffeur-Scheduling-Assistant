@@ -29,7 +29,7 @@ import { mountDialogs } from './dialog.js';
 import { createContextMenu } from './context_menu.js';
 import { houseMaterialsShelf } from './house_materials.js';
 import { createVisibility, existingPostIds, postParentId } from './visibility.js';
-import { PARITY_PROVEN } from '../scene_parity.js';
+import { PARITY_PROVEN, planContentKey } from '../scene_parity.js';
 
 const el = id => document.getElementById(id);
 const notSaved = label => `${label} ${label === 'The selected pieces' ? 'were' : 'was'} not saved`;
@@ -92,7 +92,7 @@ export async function boot() {
             try {
               await view.refreshBuildings(ids);
               refreshAttempts = 0;
-              lastScene = JSON.stringify(view.plan);
+              lastScene = planContentKey(view.plan);
               tools?.refresh(); library?.refresh(); devices?.refresh();
             } catch (error) {
               console.warn('Building refresh failed', error);
@@ -311,11 +311,11 @@ export async function boot() {
     onChange(change) {
       syncSaveState();
       rollback = false;
-      if (!pushing && optimistic && change.plan && JSON.stringify(change.plan) !== lastScene) {
+      if (!pushing && optimistic && change.plan && planContentKey(change.plan) !== lastScene) {
         sceneWork = sceneWork.catch(report).then(async () => {
-          const plan = queue.shown(), signature = JSON.stringify(plan);
-          if (signature === lastScene) return;
-          await settleView(plan, { op: null });
+          const plan = queue.shown(), signature = planContentKey(plan);
+          if (signature === planContentKey(view.plan)) return;
+          await settleView(plan, { op: null, correction: true });
           lastScene = signature;
           tools?.refresh(); library?.refresh(); devices?.refresh();
         });
@@ -353,12 +353,21 @@ export async function boot() {
       .flatMap(list => building?.[list] || []).find(p => p.id === id);
     const result = await view.settle(plan, { buildingId, levelId: info.levelId ?? piece?.level ?? null,
       touched: info.touched ?? null, selection, timing: info.timing ?? null, op: info.op ?? null });
-    lastScene = JSON.stringify(plan);
+    lastScene = planContentKey(plan);
     if (result.path === 'deform' && !provenOp(info.op ?? null)) {
       // Top-level effects/yard edits can also leave generated geometry stale.
       // With no level owner, rebuild against the current plan to refresh those domains.
-      const planChanged = JSON.stringify(before) !== JSON.stringify(plan);
-      scheduleBuildingRefresh(result.buildings || [], !result.buildings?.length && planChanged);
+      if (info.correction) {
+        // A replay/answer is unproven, but only genuine record corrections need
+        // the net. Settle's level list can include serialization-only changes.
+        const previous = new Map((before?.buildings || []).map(b => [b.id, b]));
+        const ids = (plan.buildings || []).filter(b => planContentKey(previous.get(b.id)) !== planContentKey(b)).map(b => b.id);
+        const outside = ({ buildings, ...rest }) => rest;
+        scheduleBuildingRefresh(ids, planContentKey(outside(before)) !== planContentKey(outside(plan)));
+      } else {
+        const planChanged = planContentKey(before) !== planContentKey(plan);
+        scheduleBuildingRefresh(result.buildings || [], !result.buildings?.length && planChanged);
+      }
     }
     if (result.selection !== selection) tools?.select(result.selection);
     scheduleEditCheck();
@@ -437,8 +446,8 @@ export async function boot() {
       // still need a settle; both paths need the unproven-operation safety net.
       const localPlan = queue.shown();
       const localWork = sceneWork.catch(report).then(() => {
-        const signature = JSON.stringify(localPlan);
-        if (JSON.stringify(view.plan) === signature) { lastScene = signature; return null; }
+        const signature = planContentKey(localPlan);
+        if (planContentKey(view.plan) === signature) { lastScene = signature; return null; }
         return settleView(localPlan, { selection, op: info.op });
       });
       // The caller owns reporting this failure. Keep the shared lane resolved
@@ -448,7 +457,7 @@ export async function boot() {
       if (settled?.path !== 'rebuild' && !provenOp(info.op)) {
         const building = selection?.buildingId ?? selection?.building;
         scheduleBuildingRefresh(building != null ? [building] : (localPlan.buildings || [])
-          .filter(b => JSON.stringify(beforeEdit?.buildings?.find(old => old.id === b.id)) !== JSON.stringify(b)).map(b => b.id));
+          .filter(b => planContentKey(beforeEdit?.buildings?.find(old => old.id === b.id)) !== planContentKey(b)).map(b => b.id));
       }
       view?.syncBake?.();
       scheduleEditCheck();
@@ -602,7 +611,7 @@ export async function boot() {
     view?.setSite?.(snapshot.site);
     if (tools?.dragging() || lot?.dragging()) return;
     await view?.setStage?.(snapshot.stage);
-    const plan = timeline?.preview() || previewPlan(), signature = JSON.stringify(plan);
+    const plan = timeline?.preview() || previewPlan(), signature = planContentKey(plan);
     const changed = signature !== lastScene;
     if (view && changed) {
       await settleView(plan, { timing, op });
@@ -639,7 +648,7 @@ export async function boot() {
     // house plan is unchanged. Retain every unaffected group and part.
     const plan = timeline?.preview() || previewPlan();
     await view.rebuild(plan);
-    lastScene = JSON.stringify(plan);
+    lastScene = planContentKey(plan);
     await renderScene();
   }
   function drawFloors() {
@@ -1088,6 +1097,7 @@ export async function boot() {
     if (new URLSearchParams(location.search).get('test') === '1') Object.assign(hooks, {
       clickPiece: (pieceId, buildingId) => { onInteract(); tools.select({ pieceId, buildingId }); },
       selected: tools.selected, lastSummary: () => lastSummary,
+      editRefreshIdle: () => !checkPending && !refreshPending.size && !refreshTopLevel,
       dragPiece: tools.dragPiece, rotateBuilding: tools.rotateBuilding,
       cameraKind: view.cameraKind, screenOfFloor: view.screenOfFloor,
       screenOfGhostUV: pauses.screenOfGhostUV, screenOfSheetUV: pauses.screenOfSheetUV,

@@ -1,17 +1,48 @@
 """Check-mode persistence, idle cancellation and status through the real editor boot."""
 from pathlib import Path
+import copy
+import os
 import re
 import sys
+import tempfile
 from twin_live_node_rig import run
 from test_twin_edit_queue_editor_js import DRIVER as QUEUE_DRIVER, STUBS
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=', " const storage=new Map(config.persisted ? [['twin-check-edits','true']] : []);globalThis.localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}; const {boot}=") + r"""
+DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=', " if(config.serverPost){plan=structuredClone(config.serverPost.before);saved.set(0,structuredClone(plan));} const storage=new Map(config.persisted ? [['twin-check-edits','true']] : []);globalThis.localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}; const {boot}=").replace(
+    "['move_wall','set_object','batch']", "['move_wall','set_object','batch','update_porch_post']").replace(
+    'record();const answer=', 'if(config.serverPost)plan=structuredClone(config.serverPost.answer);record();const answer=') + r"""
  for(const id of ['houses-panel','cc-confirm-modal','cc-input-modal','cc-choice-modal']){const n=document.getElementById(id);if(n){n.hidden=true;n.classList.add('hidden');}}
  const toggle=document.getElementById('editor-check-edits');
  if(config.persisted){assert.equal(toggle.checked,true);window.dispatchEvent(new Event('pagehide'));console.log('Stored check-mode preference restored on boot');process.exit(0);}
  assert.equal(toggle.checked,false);let calls=0;const tables=[];
  console.table=rows=>tables.push(rows);
+ if(config.serverPost){
+  const seen=[],refreshes=[];
+  const {before,answer,operation}=config.serverPost;
+  const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+  const {planContentKey}=await import(file('static/twin/scene_parity.js'));
+  const local=applyLocal(before,operation).plan;
+  assert.notEqual(JSON.stringify(local),JSON.stringify(answer),'real bridge answer has different object insertion order');
+  assert.equal(planContentKey(local)===planContentKey(answer),!config.correctPost);
+  editorView.settle=async(p,info)=>{seen.push(info.op);editorView.plan=p;
+   return {path:'deform',selection:info.selection,buildings:p.buildings.map(b=>b.id)};};
+  editorView.refreshBuildings=async ids=>refreshes.push(ids);
+  await hooks.op(operation);
+  if(config.correctPost){
+   await until(()=>refreshes.length===1);
+   assert.deepEqual(seen,['update_porch_post',null]);
+   assert.deepEqual(refreshes,[['garden-shed']],'only the building actually corrected gets the net');
+  }else{
+   await wait(800);assert.deepEqual(seen,['update_porch_post']);assert.deepEqual(refreshes,[]);
+   // Later state reads must not mistake serialization noise for an unseen plan.
+   window.dispatchEvent(new Event('focus'));await wait(800);
+   assert.deepEqual(seen,['update_porch_post']);assert.deepEqual(refreshes,[]);
+  }
+  assert.deepEqual(alerts,[]);assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
+  window.dispatchEvent(new Event('pagehide'));
+  console.log(config.correctPost?'Real post answer correction refreshes only the shed':'Content-equal real post answer, reordered keys and sub-fingerprint float noise schedule no refresh');process.exit(0);
+ }
  if(config.safety){
   const refreshes=[],seen=[],order=[];
   editorView.settle=async(p,info)=>{seen.push(info.op);editorView.plan=p;return {path:'deform',selection:info.selection,buildings:[info.op==='update_light_fixture'?'other':'b']};};
@@ -173,9 +204,37 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
 }catch(error){console.error(error);process.exit(1);}
 """
 
+def post_answer(correction=False):
+    """Invented records through the same model op/flat bridge as the server."""
+    from tools.demo_seed import synthetic_plan
+    from services import twin_plan, twin_model_bridge as bridge, twin_model_ops
+    plan, _ = twin_plan.normalize(synthetic_plan())
+    model, _ = bridge.assemble(plan)
+    before = bridge.flatten(model)
+    building = before['buildings'][0]
+    porch = building['porches'][0]
+    column = porch['columns'][0]
+    operation = dict(op='update_porch_post', building=building['id'], porch=porch['id'],
+                     post=column.get('id', f"post:{porch['id']}:0"), at=[column['at'][0]+1, column['at'][1]])
+    edited, _ = twin_model_ops.apply(model, operation)
+    answer = bridge.flatten(edited)
+    # Transport order is irrelevant at every nesting depth, not just src's slot.
+    def reorder(value):
+        if isinstance(value, dict):
+            return {k: reorder(v) for k, v in reversed(list(value.items()))}
+        return [reorder(v) for v in value] if isinstance(value, list) else value
+    answer = reorder(answer)
+    answer['buildings'][1]['walls'][0]['from'][0] += .000001
+    if correction:
+        answer['buildings'][1]['walls'][0]['from'][0] += .25
+    return copy.deepcopy(dict(before=before, operation=operation, answer=answer))
+
+
 if __name__ == '__main__':
+    sys.path.insert(0, str(ROOT))
+    os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='chauffeur_post_answer_')
     ids = sorted(set(re.findall(r'id="([\w-]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))) | {'piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect', 'editor-save-state', 'rail-select', 'rail-move', 'rail-rotate', 'rail-scale', 'rail-library'})
     failed = 0
-    for options in ({}, {'persisted': True}, {'retries': True}, {'safety': True}, {'refreshFailures': True}, {'refreshCap': True}, {'correction': True}, {'preview': True}, {'localFailure': True}):
+    for options in ({}, {'persisted': True}, {'retries': True}, {'safety': True}, {'refreshFailures': True}, {'refreshCap': True}, {'correction': True}, {'preview': True}, {'localFailure': True}, {'serverPost': post_answer()}, {'serverPost': post_answer(True), 'correctPost': True}):
         failed += bool(run(DRIVER, {'stubs': STUBS, 'ids': ids, 'case': 'check_edits', **options}, timeout=45))
     sys.exit(bool(failed))

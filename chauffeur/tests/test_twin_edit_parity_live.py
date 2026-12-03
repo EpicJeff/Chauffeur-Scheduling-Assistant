@@ -16,7 +16,6 @@ def _prepare_demo(_):
     # The invented two-building gutter demo is also used by test_twin_gutters_live.
     # Seed scratch auth directly: H.seed() would read the household fixture first.
     from services import maps, storage, twin_library, twin_plan, twin_store
-    from services.twin_model_bridge import assemble
     from tools.demo_seed import synthetic_plan
     maps.get_mapbox_api_key = lambda: ''
     twin_library._urlopen = H.p0view._stub_urlopen
@@ -26,8 +25,8 @@ def _prepare_demo(_):
         storage.set_member_password(H.PARENT['id'], 'correct horse battery staple')
         H.STATE['token'] = storage.create_member_token(H.PARENT['id'])
     plan, _warnings = twin_plan.normalize(synthetic_plan())
-    model, _warnings = assemble(plan)
-    twin_store.update_model(lambda _: model, kind='build')
+    # A fresh page (and start_over between cases) has no current round to mutate.
+    twin_store.push_round(plan, kind='build')
 
 
 @contextmanager
@@ -41,40 +40,58 @@ def _building(page):
     return page.evaluate('(id) => window.__twin.plan.buildings.find(b => b.id === id)', POOL)
 
 
-def _instrument(page):
-    page.evaluate("""() => {
+INSTRUMENT = """async () => {
       const v=window.__twin, refresh=v.refreshBuildings.bind(v);
+      const {beginEdit}=await import('/static/twin/edit_timing.js');
+      const rebuild=v.rebuild.bind(v);
       window.__parityRefresh=[];
+      window.__parityRebuild=[];window.__parityRefreshing=0;
+      v.rebuild=async (plan,options={})=>{
+        const timing=options.timing || beginEdit({op:'parity_refresh'}),start=performance.now();
+        await rebuild(plan,{...options,timing});
+        window.__parityRebuild.push({start,end:performance.now(),rebuilt:timing.buildings_rebuilt,
+          reused:timing.buildings_reused,yard_reused:timing.yard_reused,
+          // Deferred yard work updates timing after the building promise ends.
+          get yard_rebuilt_parts(){return timing.yard_rebuilt_parts;}});
+      };
       window.__parityMeasure=null;
       window.__parityStop=async()=>{
         const m=window.__parityMeasure;
         if(!m || m.done)return;
-        // Include the first painted frame after the refresh, so a synchronous
-        // build that ends between callbacks cannot hide its blocking interval.
+        // Keep sampling through paint. Explicitly count this callback's delta:
+        // it may run before the sampler's callback in the same rAF batch.
         await new Promise(requestAnimationFrame);
+        await new Promise(resolve=>requestAnimationFrame(t=>{m.frame(t);resolve();}));
         m.end=performance.now();m.done=true;cancelAnimationFrame(m.raf);
         if(m.observer){m.tasks.push(...m.observer.takeRecords());m.observer.disconnect();}
-        m.long_tasks_ms=m.tasks.reduce((sum,t)=>sum+Math.max(0,
+        const tasks=m.tasks.filter(t=>t.startTime<m.end && t.startTime+t.duration>m.release);
+        m.long_tasks_ms=tasks.reduce((sum,t)=>sum+Math.max(0,
           Math.min(t.startTime+t.duration,m.end)-Math.max(t.startTime,m.release)),0);
+        m.max_long_task_ms=Math.max(0,...tasks.map(t=>t.duration));
         m.buildings=v.plan.buildings.length;m.triangles=v.stats().triangles;
       };
       v.refreshBuildings=async (...args)=>{
-        const start=performance.now();await refresh(...args);
-        await window.__parityStop();
-        window.__parityRefresh.push({ids:args[0],start,end:performance.now()});
+        const start=performance.now(),index=window.__parityRebuild.length;
+        ++window.__parityRefreshing;
+        try{
+          await refresh(...args);
+          const end=performance.now();
+          await v.afterNextRender();await new Promise(requestAnimationFrame);
+          window.__parityRefresh.push({ids:args[0],start,end,painted:performance.now(),
+            rebuilds:window.__parityRebuild.slice(index)});
+        }finally{--window.__parityRefreshing;}
       };
-    }""")
+    }"""
 
 
-def _assert_after_release(page, release, expected):
-    before = page.evaluate('window.__parityRefresh.length')
-    page.evaluate("""() => {
+START_MEASURE = """() => {
       const m=window.__parityMeasure={release:null,last:null,worst_frame_ms:0,tasks:[],done:false};
       // Install before release; start counting at the real pointerup boundary.
-      const frame=t=>{if(m.release!==null){
+      m.frame=t=>{if(m.release!==null){
         if(m.last!==null)m.worst_frame_ms=Math.max(m.worst_frame_ms,t-m.last);
         m.last=t;
-      }if(!m.done)m.raf=requestAnimationFrame(frame);};
+      }};
+      const frame=t=>{m.frame(t);if(!m.done)m.raf=requestAnimationFrame(frame);};
       m.raf=requestAnimationFrame(frame);
       try{m.observer=new PerformanceObserver(list=>m.tasks.push(...list.getEntries()));
         m.observer.observe({type:'longtask',buffered:false});}catch{m.observer=null;}
@@ -84,29 +101,44 @@ def _assert_after_release(page, release, expected):
         document.removeEventListener('pointerup',released,true);
       };
       document.addEventListener('pointerup',released,{capture:true});
-    }""")
+    }"""
+
+
+def _instrument(page):
+    page.evaluate(INSTRUMENT)
+
+
+def _assert_after_release(page, release, expected):
+    before = page.evaluate('window.__parityRefresh.length')
+    page.evaluate(START_MEASURE)
     record, refused = M._release_record(page, release, expected)
     assert refused is None, refused
     proven = page.evaluate("async op=>(await import('/static/twin/scene_parity.js')).PARITY_PROVEN.has(op)", expected)
-    if proven:
-        page.wait_for_timeout(750)
-    else:
-        page.wait_for_function('(before)=>window.__parityRefresh.length>before', arg=before, timeout=60000)
+    # Both proven corrections and unproven edits may have a delayed refresh.
+    # Never start the cold parity check while that work is pending/in flight.
+    page.wait_for_function("""() => window.__editor.editRefreshIdle()
+        && !window.__parityRefreshing && !window.__twin.yardSettling""", timeout=60000)
+    if not proven:
+        assert page.evaluate('(before)=>window.__parityRefresh.length>before', before), 'Unproven edit did not refresh'
     M._wait_settled(page)
     page.evaluate('async()=>window.__parityStop()')
     sample = page.evaluate("""() => {
       const m=window.__parityMeasure;
       return {released:m.release,worst_frame_ms:m.worst_frame_ms,long_tasks_ms:m.long_tasks_ms,
+        max_long_task_ms:m.max_long_task_ms,
         buildings:m.buildings,triangles:m.triangles};
     }""")
     result = page.evaluate('async()=>window.__twin.verifyParity()')
     assert result['ok'] is True, result
     timing = page.evaluate('(before)=>window.__parityRefresh.length>before?window.__parityRefresh.at(-1):null', before)
+    refreshes = page.evaluate('(before)=>window.__parityRefresh.slice(before)', before)
     print('LIVE_PARITY ' + json.dumps({'op': expected, 'house': HOUSE,
                                      'refresh_ms': timing['end']-timing['start'] if timing else None,
-                                     'release_to_refresh_ms': timing['end']-sample['released'] if timing else None,
+                                     'release_to_refresh_ms': timing['painted']-sample['released'] if timing else None,
                                      'worst_frame_ms': sample['worst_frame_ms'],
                                      'long_tasks_ms': sample['long_tasks_ms'],
+                                     'max_long_task_ms': sample['max_long_task_ms'],
+                                     'refresh_count': len(refreshes), 'refreshes': refreshes,
                                      'buildings': sample['buildings'], 'triangles': sample['triangles'],
                                      'proven': proven, 'settle_ms': record['settle']}))
 

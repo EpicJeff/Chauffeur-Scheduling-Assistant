@@ -4,6 +4,16 @@ import { Matrix3, Matrix4, Vector3 } from 'three';
 export const PARITY_PROVEN = new Set(["add_porch_post", "delete_porch_post", "move_joints", "move_site_item", "set_room_kind", "set_yard_look", "split_wall", "update_pool_feature", "update_porch_post", "update_site_shape"]);
 const PICK_MASK = (1 << 31) >>> 0;
 const rounded = (value, precision) => Math.round(value * precision) / precision || 0;
+// Compare plan records at the position fingerprint's precision. Object insertion
+// order is transport detail; array order and every authored field still count.
+export function planContentKey(value) {
+  return JSON.stringify(value, (_key, item) => {
+    if (typeof item === 'number') return rounded(item, 1000);
+    if (item && typeof item === 'object' && !Array.isArray(item))
+      return Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]));
+    return item;
+  });
+}
 const materialKey = m => JSON.stringify([m.userData?.materialKey || m.name || m.type,
   m.color?.getHexString() ?? null, !!m.transparent, rounded(m.opacity ?? 1, 100), m.side ?? null, !!m.map]);
 const named = o => o.name || `${o.type}[${o.parent ? o.parent.children.filter(c => c.type === o.type).indexOf(o) : 0}]`;
