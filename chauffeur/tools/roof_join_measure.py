@@ -22,7 +22,7 @@ import twin_editor_dom as DOM
 PATHS = ['static/twin/' + p for p in
          ('twin_roof.js', 'twin_generator.js', 'gutters.js', 'sky/eave_streams.js',
           'sky/sky_cover.js', 'twin_solar.js')]
-METRICS = ('roofSolids', 'solidPieces', 'roofRemovedPolygons', 'trimRoofPart',
+METRICS = ('joinedSections', 'roofSolids', 'solidPieces', 'roofRemovedPolygons', 'trimRoofPart',
            'splitRoofEdges', 'roofValleyEdge', 'visibleRoofAt',
            'eave_streams.buildingRoofMesh', 'gutters.buildingRoofMesh')
 TESTS = ['test_twin_' + p for p in (

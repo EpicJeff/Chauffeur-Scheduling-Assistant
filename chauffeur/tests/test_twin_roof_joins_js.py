@@ -190,6 +190,94 @@ await test('cold sky cover and solar agree with drawing inside a walled roof',as
   assert.equal(cold.open(...point),drawn.open(...point));
  }dispose(out);
 });
+const pool=()=>[gable('house',[0,0,31,22],{pitch:11}),shed('patio',[29.5,0,38,22])];
+async function unextended(b){try{globalThis.__roofJoinDisabledForTests=true;return await build(b);}
+ finally{delete globalThis.__roofJoinDisabledForTests;}}
+function checkPoolJoin(out,ss,rotate=p=>p){
+ const mesh=out.roofSurfaces.get('b'),x=28.375;
+ for(const y of [1,5,11,17,21]){
+  const p=rotate([x,y]);
+  assert.ok(hit(mesh,0,...rotate([x-.002,y])),'gable reaches the join');
+  assert.ok(hit(mesh,1,...rotate([x+.002,y])),'shed reaches the join without a plan gap');
+  const vertices=Array.from(mesh.section).flatMap((s,t)=>s===1?tri(mesh,t):[]);
+  const edge=vertices.filter(q=>Math.abs((q[0]-p[0])*(rotate([x,22])[1]-rotate([x,0])[1])-(q[1]-p[1])*(rotate([x,22])[0]-rotate([x,0])[0]))<1e-3);
+  assert.ok(edge.length>=2,'shed has a real intersection edge');
+  for(const q of edge)assert.ok(Math.abs(q[2]-Math.min(...R.planes(ss[0]).map(v=>v[0]*q[0]+v[1]*q[1]+v[2])))<1e-3,'edge lies on gable top');
+ }
+ for(const t of triangles(out,'patio')){
+  const local=t.map(p=>ss[1].roof_frame?RPoint(p,ss[1]):p);
+  if(local.every(p=>Math.abs(p[0]-x)<1e-3))assert.ok(Math.max(...local.map(p=>p[2]))-Math.min(...local.map(p=>p[2]))<1e-3,'no vertical step or band on join');
+ }
+}
+const {roofPoint:RPointImpl}=await import(file('static/twin/roof_supports.js'));
+const RPoint=(p,s)=>RPointImpl(s,p,true);
+await test('high edge joins the pool gable without mutating the plan',async()=>{
+ const ss=pool(),b=building(ss,rect(0,0,31,22)),before=structuredClone(b),out=await build(b);
+ checkPoolJoin(out,ss);assert.deepEqual(b,before);assert.deepEqual(E.buildingRoofMesh(b).positions,out.roofSurfaces.get('b').positions);dispose(out);
+});
+await test('extension keeps its plane, closes the full slab and recomputes after edits',()=>{
+ const ss=pool(),joined=R.joinedSections(ss);
+ assert.equal(joined[0],ss[0]);assert.ok(Math.abs(joined[1].rect[0]-28.375)<1e-9);
+ assert.deepEqual(R.planes(joined[1]),R.planes(ss[1]),'low-edge anchoring preserves slope and height');
+ assert.equal(R.joinedSections([ss[1]])[0],ss[1],'deleting target removes extension');
+ assert.equal(R.joinedSections([ss[0],{...ss[1],roof:'house'}])[1].rect,ss[1].rect,'same roof is excluded');
+ ss[0].rect=[-50,0,-19,22];assert.equal(R.joinedSections(ss)[1],ss[1],'moving target removes extension');
+ const thin=[gable('house',[0,0,31,22],{pitch:11}),shed('patio',[28.5,0,38,22])];
+ assert.ok(R.joinedSections(thin)[1].rect[0]<28.5,'a slab already straddling the top still closes');
+ // Each uphill direction must grow only the high coordinate, through soffit contact.
+ for(const [side,r,other,edge,sign] of [
+  ['x1',[11,2,19,18],[0,0,10,20],0,-1],['x0',[-19,2,-11,18],[-10,0,0,20],2,1],
+  ['y1',[2,11,18,19],[0,0,20,10],1,-1],['y0',[2,-19,18,-11],[0,-10,20,0],3,1]]){
+  const a=shed('a',r,{low_side:side,pitch:12,plate:2}),b=gable('b',other,{kind:'flat',plate:12,pitch:0});
+  const j=R.joinedSections([a,b])[0];assert.ok(Math.abs(j.rect[edge]-(r[edge]+sign*2.25))<1e-9,side);
+  assert.deepEqual(R.planes(j),R.planes(a));assert.equal(j.rect.filter((v,i)=>v!==r[i]).length,1);
+ }
+});
+await test('high edge four feet away and a join beyond six feet stay byte identical',async()=>{
+ for(const ss of [[gable('house',[0,0,31,22],{pitch:11}),shed('patio',[35,0,43,22])],
+  [gable('house',[0,0,31,22],{pitch:11,plate:20}),shed('patio',[29.5,0,38,22])]]){
+  assert.equal(R.joinedSections(ss)[1],ss[1]);
+  const b=building(ss),off=await unextended(b),on=await build(b);
+  assert.deepEqual(buffers(on,'patio'),buffers(off,'patio'));dispose(on);dispose(off);
+ }
+});
+await test('supported shed extends only the slab, keeping authored underside ends and supports',async()=>{
+ for(const kind of ['post','bracket']){
+  const ss=[gable('house',[0,0,20,20],{pitch:3,plate:12}),shed('shade',[21,2,29,18],{
+   plate:3,pitch:12,support:{kind,count:2},underside:{kind:'flat',drop_ft:.5},ends:{0:'closed',1:'closed',2:'closed',3:'closed'}})];
+  const b=building(ss),before=structuredClone(b);
+  const joined=R.joinedSections(ss);assert.ok(joined[1].rect[0]<20,'slab reaches house');
+  const q=[joined[1].rect[0],10];assert.ok(Math.abs(R.sectionHeight(joined[1],...q)-.25-R.sectionHeight(ss[0],...q))<1e-6,'soffit reaches gable top');
+  const off=await unextended(b),on=await build(b),m=on.roofSurfaces.get('b');
+  assert.ok(Array.from(m.section).some((s,t)=>s===1&&tri(m,t).some(p=>p[0]<21)));
+  const contacts=Array.from(m.section).flatMap((s,t)=>s===1?tri(m,t):[])
+   .filter(p=>p[0]<=20&&Math.abs(p[2]-(R.sectionHeight(ss[0],...p)??Infinity))<1e-3);
+  assert.ok(contacts.length>=2,'built slab has a real edge on the gable top');
+  const parts=out=>{const rows=[];out.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;
+   const ranges=o.userData.snapRanges||[];for(const r of ranges)if(r.pieceId==='shade'&&!String(r.part||r.bakePart||'').startsWith('roof-plane:')){
+    // Explicit part ranges survive batching; roof material is the slab.
+    if(o.material.name==='roof')continue;
+    // weatherOpen is a derived exposure sample: the new slab correctly shelters
+    // the existing parts. Their intrinsic geometry buffers must be unchanged.
+    rows.push([o.material.name,Object.entries(o.geometry.attributes).filter(([k])=>k!=='weatherOpen').map(([k,a])=>[k,Array.from(a.array.slice(r.start*a.itemSize,(r.start+r.count)*a.itemSize))])]);
+   }});return rows;};
+  const actual=parts(on),expected=parts(off);assert.ok(actual.length,'checked real assembly buffers');
+  assert.equal(actual.length,expected.length,'assembly part count');
+  actual.forEach((row,i)=>{assert.equal(row[0],expected[i][0]);row[1].forEach(([name,a],j)=>assert.deepEqual(a,expected[i][1][j][1],`assembly ${i} ${row[0]} ${name}`));});
+  assert.deepEqual(b,before);dispose(on);dispose(off);
+ }
+});
+await test('rotated high edge gives the same pool join',async()=>{
+ const angle=.63,c=Math.cos(angle),s=Math.sin(angle),rotate=([x,y])=>[c*x-s*y,s*x+c*y];
+ const ss=pool().map(v=>({...v,roof_frame:{origin:[0,0],angle}})),b=building(ss,rect(0,0,31,22).map(rotate)),out=await build(b);
+ checkPoolJoin(out,ss,rotate);dispose(out);
+});
+await test('wall hung migration awning does not extend',async()=>{
+ const ss=[gable('main',[0,0,20,12],{ridge:'x',plate:8,pitch:4,overhang:1}),
+  shed('shade',[3,-3,15,0],{low_side:'y0',plate:7,pitch:3,support:{kind:'bracket',count:2}})];
+ assert.equal(R.joinedSections(ss)[1],ss[1]);const b=building(ss,rect(0,0,20,12)),off=await unextended(b),on=await build(b);
+ assert.deepEqual(buffers(on,'shade'),buffers(off,'shade'));dispose(on);dispose(off);
+});
 finish();
 """
 

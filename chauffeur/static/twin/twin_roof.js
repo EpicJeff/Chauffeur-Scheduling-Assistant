@@ -218,6 +218,99 @@ const polygonBounds = polygon => [Math.min(...polygon.map(p=>p[0])), Math.min(..
   Math.max(...polygon.map(p=>p[0])), Math.max(...polygon.map(p=>p[1]))];
 const boundsOverlap = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 
+/** Grow only the uphill footprint, leaving the low-edge anchored plane alone.
+ * Probe authored sections so joins never depend on section iteration order. */
+export function joinedSections(sections) {
+  if (globalThis.__roofJoinDisabledForTests === true || sections.length < 2
+      || !sections.some(s => s.kind === 'shed')) return sections;
+  let result = sections;
+  const rects = sections.map(bounds), faceCache = new Map();
+  for (let index = 0; index < sections.length; index++) {
+    const section = sections[index];
+    if (section.kind !== 'shed' || !section.low_side) continue;
+    const axis = section.low_side[0] === 'x' ? 0 : 1, across = 1-axis;
+    const sign = section.low_side[1] === '0' ? 1 : -1;
+    const local = section.roof_frame ? {...section, roof_frame:null} : section;
+    const r = bounds(local), edge = axis + (sign > 0 ? 2 : 0);
+    const ends = [r[across], r[across+2]].map(u => {
+      const p = [0,0];p[axis]=r[edge];p[across]=u;return roofPoint(section,p);
+    });
+    const highBounds = polygonBounds(ends);
+    // Unrelated roofs never create planes, faces or shell repair work.
+    const nearby = sections.filter((other,j) => j !== index && roofOwner(other) !== roofOwner(section)
+      && (isSupported(section) || !isSupported(other))
+      && rects[j][0] <= highBounds[2]+3 && rects[j][2] >= highBounds[0]-3
+      && rects[j][1] <= highBounds[3]+3 && rects[j][3] >= highBounds[1]-3);
+    if (!nearby.length) continue;
+    const plane = planes(section)[0], origin = roofPoint(section,[0,0]);
+    const step = [0,0];step[axis]=sign;
+    const direction = roofPoint(section,step).map((v,i)=>v-origin[i]);
+    const rise = plane[0]*direction[0]+plane[1]*direction[1];
+    if (rise <= EPS) continue;
+    const thickness = isSupported(section) ? section.thickness_ft ?? .25 : .25;
+    let distance = 0;
+    for (const other of nearby) {
+      // Exact segment-to-footprint distance after the cheap world bounds test.
+      const otherLocal = other.roof_frame ? {...other,roof_frame:null} : other;
+      const footprint = rectangle(bounds(otherLocal)).map(p=>roofPoint(other,p));
+      if (!nearRoofEdge(ends, footprint, 3)) continue;
+      const samples=[ends[0],ends[0].map((v,i)=>(v+ends[1][i])/2),ends[1]];
+      // An awning already tucked beneath a house eave keeps its authored wall
+      // connection, including slightly skewed wall frames from migration.
+      if (isSupported(section) && !isSupported(other) && samples.every(p=>{
+        const z=sectionHeight(other,...p);
+        return z!==null && valueAt(plane,...p)-thickness<=z+EPS;
+      })) continue;
+      if (!faceCache.has(other)) faceCache.set(other,sectionFaces(other,0));
+      for (const p of samples) {
+        const top = [], soffit = [];
+        for (const face of faceCache.get(other)) {
+          const slope = rise-face.plane[0]*direction[0]-face.plane[1]*direction[1];
+          if (Math.abs(slope)<=EPS) continue;
+          for (const [depth,hits] of [[0,top],[thickness,soffit]]) {
+            const d=(valueAt(face.plane,...p)-valueAt(plane,...p)+depth)/slope;
+            if (d < -EPS || d > 6+EPS) continue;
+            const q=p.map((v,i)=>v+direction[i]*d);
+            if (insidePolygon(face.polygon,...q)) hits.push(Math.max(0,d));
+          }
+        }
+        // If the authored slab already straddles the other top, its soffit
+        // contact is behind the edge; only the forward top contact is needed.
+        const start=sectionHeight(other,...p),own=valueAt(plane,...p);
+        if (!soffit.length && start!==null && own>=start-EPS && own-thickness<=start+EPS) soffit.push(0);
+        if (top.length && soffit.length) {
+          const needed=Math.max(Math.min(...top),Math.min(...soffit));
+          if (needed>EPS && needed<=6+EPS) distance=Math.max(distance,needed);
+        }
+      }
+    }
+    if (distance>EPS) {
+      if (result===sections) result=[...sections];
+      const rect=[...section.rect];rect[edge]+=sign*distance;
+      result[index]={...section,rect};
+    }
+  }
+  return result;
+}
+
+function nearRoofEdge([p,q], polygon, distance) {
+  if ([p,q].some(v=>insidePolygon(polygon,...v))) return true;
+  const pointDistance = (v,a,b) => {
+    const dx=b[0]-a[0],dy=b[1]-a[1],length=dx*dx+dy*dy;
+    const t=length ? Math.max(0,Math.min(1,((v[0]-a[0])*dx+(v[1]-a[1])*dy)/length)) : 0;
+    return Math.hypot(v[0]-a[0]-t*dx,v[1]-a[1]-t*dy);
+  };
+  const cross=(a,b,v)=>(b[0]-a[0])*(v[1]-a[1])-(b[1]-a[1])*(v[0]-a[0]);
+  return polygon.some((a,j)=>{
+    const b=polygon[(j+1)%polygon.length];
+    const intersects=cross(p,q,a)*cross(p,q,b)<=0 && cross(a,b,p)*cross(a,b,q)<=0
+      && Math.max(Math.min(a[0],b[0]),Math.min(p[0],q[0]))<=Math.min(Math.max(a[0],b[0]),Math.max(p[0],q[0]))
+      && Math.max(Math.min(a[1],b[1]),Math.min(p[1],q[1]))<=Math.min(Math.max(a[1],b[1]),Math.max(p[1],q[1]));
+    return intersects || Math.min(pointDistance(p,a,b),pointDistance(q,a,b),
+      pointDistance(a,p,q),pointDistance(b,p,q))<=distance+EPS;
+  });
+}
+
 /** One clipping rule for skins, shells and plan-only rain/gutter consumers.
  * Different roofs keep their top or pass below the other slab outside walls.
  * Authored partitions of the same roof keep roofMesh's envelope ownership. */
@@ -265,14 +358,16 @@ function solidPieces(face, section, pieces, faces, { interior, thickness }, remo
 }
 
 /** A valley edge has no exposed vertical shell, regardless of finish. */
-export function roofValleyEdge(section, a, b, sections) {
+export function roofValleyEdge(section, a, b, sections, inset = 0) {
   const mid = a.map((v, i) => (v + b[i]) / 2);
   return sections.some(other => other !== section && roofOwner(other) !== roofOwner(section)
     && (isSupported(section) || !isSupported(other))
     && covers(bounds(other), mid[0], mid[1])
     && [a, mid, b].every(p => {
-      const z = sectionHeight(other, p[0], p[1]);
-      return z !== null && Math.abs(z - p[2]) < 1e-3;
+      // Float32 mesh corners can land a few ulps outside a rotated footprint.
+      const q=inset ? p.map((v,i)=>v+(mid[i]-v)*inset) : p;
+      const z = sectionHeight(other, q[0], q[1]);
+      return z !== null && Math.abs(z - q[2]) < 1e-3;
     }));
 }
 

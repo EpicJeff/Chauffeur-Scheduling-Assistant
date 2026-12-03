@@ -13,7 +13,7 @@ def instrument(src):
     wrapped = set()
     for p, s in src.items():
         wrappers = []
-        for name in ('roofSolids', 'solidPieces', 'roofRemovedPolygons', 'trimRoofPart',
+        for name in ('joinedSections', 'roofSolids', 'solidPieces', 'roofRemovedPolygons', 'trimRoofPart',
                      'roofValleyEdge', 'buildingRoofMesh', 'splitRoofEdges', 'visibleRoofAt'):
             pattern = r'(export )?function ' + name + r'\('
             m = re.search(pattern, s)

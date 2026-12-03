@@ -45,6 +45,7 @@ if(input.signatures){
  await test('nonoverlapping buildings run no solid cuts or shell repair',async()=>{
   const b=house();b.roof.sections.push(supported([30,2,38,18]));globalThis.__roofProfile={};
   await build(b);
+  assert.equal(globalThis.__roofProfile.joinedSections[1],1,'one extension pass per building');
   for(const name of ['solidPieces','roofRemovedPolygons','trimRoofPart','splitRoofEdges','roofValleyEdge','visibleRoofAt'])
    assert.equal(globalThis.__roofProfile[name]?.[1]||0,0,name+' must stay cold');
  });
@@ -82,7 +83,7 @@ def main():
     rows = []
     paths = ['static/twin/' + p for p in ('twin_roof.js', 'twin_generator.js', 'gutters.js', 'sky/eave_streams.js')]
     profiled, wrapped = instrument({p: (ROOT / p).read_text(encoding='utf-8') for p in paths})
-    expected = {'solidPieces', 'roofRemovedPolygons', 'trimRoofPart', 'splitRoofEdges', 'roofValleyEdge', 'visibleRoofAt'}
+    expected = {'joinedSections', 'solidPieces', 'roofRemovedPolygons', 'trimRoofPart', 'splitRoofEdges', 'roofValleyEdge', 'visibleRoofAt'}
     assert expected <= wrapped, f'Missing profiling wrappers: {expected - wrapped}'
     for join_off in (True, False):
         code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), roofSources=profiled, joinOff=join_off,
