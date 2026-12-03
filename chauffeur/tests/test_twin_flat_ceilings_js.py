@@ -1,4 +1,5 @@
 """Flat room & porch ceiling geometry, clipping, stair holes, finishes and domain grouping."""
+import json
 import os
 from pathlib import Path
 import sys
@@ -85,6 +86,29 @@ function pointInTri2D(pt, tri) {
 
 const ceilingMeshes = out => rendered(out).filter(o => o.userData.part === 'ceiling');
 
+await test('household_courtyard_keeps_floor_level_cover_with_default_ceilings', async () => {
+  const out = await build(input.household);
+  const { createSkyCover } = await import(file('static/twin/sky/sky_cover.js'));
+  const b = input.household.buildings.find(b => b.id === 'main-house');
+  const angle = b.rotation * Math.PI / 180;
+  const world = (x, y) => [(b.position[0] + x * Math.cos(angle) - y * Math.sin(angle)) * .3048,
+    -(b.position[1] + x * Math.sin(angle) + y * Math.cos(angle)) * .3048];
+  const cover = createSkyCover(input.household, out.roofSurfaces);
+  const points = [[31.7, 62.5], [31.7, 64], [42.3, 62.5], [42.3, 64]].map(([x, y]) => world(x, y));
+  points.push([15.43, -28.754]); // Review's reported courtyard probe.
+  for (const [wx, wz] of points) {
+    const top = cover.coverTop(wx, wz), open = cover.open(wx, .5, wz);
+    console.log(`  courtyard (${wx}, ${wz}): coverTop=${top}, open(.5)=${open}`);
+    assert.ok(open > 0, 'courtyard notch remains open to weather');
+    assert.ok(top <= .01, `courtyard proxy stays at floor level: ${top}`);
+  }
+  const [x, z] = world(38, 50);
+  assert.equal(cover.open(x, .5, z), 0, 'inside the room stays covered');
+  const proxy = out.pickObjects.get(`${b.id}:room:6ce76d8d66c442c1a48afbab91c7bd5e`);
+  proxy.geometry.computeBoundingBox();
+  assert.ok(proxy.geometry.boundingBox.max.y >= 10, 'full ceiling height retained for picking');
+});
+
 // Same generator with only ceiling batching disabled: geometry and capture
 // comparisons exercise the real pipeline without a second implementation.
 registerHooks({ resolve(spec, ctx, next) {
@@ -140,6 +164,48 @@ function simplePlan({ rooms, levels, roofSections = [], porches = [], stairs = [
     site: { lot: square(-20, -20, 80, 80), hardscape: [], planting: [], furniture: [], terraces: [] },
   };
 }
+
+await test('porch_post_refresh_keeps_ceiling_out_of_concave_room_cover', async () => {
+  const poly = [[0, 0], [20, 0], [20, 8], [10, 8], [10, 16], [0, 16]];
+  const porch = { id: 'p1', level: 'L1', polygon: poly, floor: 0,
+    columns: [{ at: [1, 1], size: .5 }] };
+  const p = simplePlan({ levels: [{ id: 'L1', elevation: 0, ceiling: 9, outline: poly }],
+    rooms: [{ id: 'p1', kind: 'porch', level: 'L1', polygon: poly, state: 'settled' }], porches: [porch],
+    roofSections: [[0, 0, 20, 8], [0, 8, 10, 16]].map((rect, i) => ({
+      id: `roof${i}`, kind: 'gable', rect, plate: 10, pitch: 6, ridge: 'x', overhang: 0, level: 'L1',
+    })) });
+  const out = await build(p), model = out.buildings.get('a').model;
+  const { createSkyCover } = await import(file('static/twin/sky/sky_cover.js'));
+  const proxy = out.pickObjects.get('a:p1'), fullBox = out.pieceBounds.get('a:p1').box.clone();
+  const check = label => {
+    const cover = createSkyCover(p, out.roofSurfaces), x = 16 * .3048, z = -13 * .3048;
+    const top = cover.coverTop(x, z), open = cover.open(x, .5, z);
+    console.log(`  porch ${label}: coverTop=${top}, open(.5)=${open}`);
+    assert.ok(open > 0, `${label}: notch stays open`);
+    assert.ok(top <= .01, `${label}: notch cover stays at floor level: ${top}`);
+    assert.equal(cover.open(5 * .3048, .5, -5 * .3048), 0, `${label}: drawn ceiling still covers room`);
+    assert.ok(out.pieceBounds.get('a:p1').box.equals(fullBox), 'picking and framing keep full bounds');
+    assert.equal(Object.keys(proxy.userData).includes('coverPositions'), false, 'cover buffer is non-enumerable');
+  };
+  const initial = createSkyCover(p, out.roofSurfaces);
+  assert.ok(initial.coverTop(16 * .3048, -13 * .3048) > .01, 'near post retains legacy expanded porch cover');
+  // A near post historically expands the whole cover box to its top.
+  // Move it beyond the 4 ft vicinity so that only the floor box should remain.
+  porch.columns[0].at = [40, 40];
+  const generate = model.postGeometry.get('p1');
+  for (const [id, geometry] of generate.columns(porch)) {
+    geometry.computeBoundingBox();
+    out.pieceBounds.get(`a:${id}`).box.copy(geometry.boundingBox);
+    geometry.dispose();
+  }
+  generate.refreshCover(porch);
+  assert.equal(out.roofSurfaces.get('a').refreshPostCover(), true);
+  check('after remote post move');
+  porch.columns = [];
+  generate.refreshCover(porch);
+  assert.equal(out.roofSurfaces.get('a').refreshPostCover(), true);
+  check('after last post removed');
+});
 
 for (const singleton of [true, false]) await test(`ceiling_bake_receivers_${singleton ? 'singletons' : 'batch'}_match_editor_viewer_and_tiers`, async () => {
   const { materialParts } = await import(file('static/twin/bake/bindings.js'));
@@ -1046,6 +1112,7 @@ finish();
 """
 
 if __name__ == '__main__':
-    code, output = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=180)
+    household = json.loads((ROOT / 'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf-8'))
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'household': household}, timeout=180)
     print(output)
     sys.exit(code if code is not None else 1)

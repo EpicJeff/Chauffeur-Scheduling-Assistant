@@ -1407,7 +1407,15 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         positions: new Float32Array([...roofEnvelope(own).walled.positions, ...envelope.positions]) }];
     }));
     let activePiece = null, activeSurface = null;
-    const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map();
+    const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map(), roomCoverBounds = new Map();
+    const setProxyCover = (proxy, cover, box) => {
+      if (cover.equals(box)) { delete proxy.userData.coverPositions; return; }
+      const size = cover.getSize(new THREE.Vector3()), centre = cover.getCenter(new THREE.Vector3());
+      const geometry = boxGeometry(Math.max(.01, size.x), Math.max(.01, size.y), Math.max(.01, size.z)).translate(...centre.toArray());
+      const expanded = geometry.toNonIndexed();
+      Object.defineProperty(proxy.userData, 'coverPositions', { value: expanded.attributes.position.array, writable: true, configurable: true });
+      geometry.dispose(); expanded.dispose();
+    };
     const use = (piece, kind, fallback) => { activeSurface = piece; activePiece = { pieceId: piece.id || fallback, kind, visibilityKind: piece.device ? 'device' : piece.object_kind === 'lamp' ? 'fixture' : undefined, buildingId: b.id, ghost: piece.state === 'ghost' }; };
     // seed: a random-offset origin shared by several pieces (one per level for floors).
     const mesh = (group, geometry, material, retained = null, seed = null, ref = null, part = '') => {
@@ -2581,18 +2589,13 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }, refreshCover(next) {
         const slab=pieceBounds.get(`${b.id}:${po.id}`)?.box, proxy=pickObjects.get(`${b.id}:${po.id}`);
         if (!slab || !proxy) return;
-        const cover=slab.clone();
+        const base=roomCoverBounds.get(po.id) || slab, cover=base.clone();
         for (const [i,c] of (next.columns || []).entries()) {
           const bounds=pieceBounds.get(`${b.id}:${postRef(next,i)}`)?.box;
-          const outside=Math.hypot(Math.max(slab.min.x-c.at[0],0,c.at[0]-slab.max.x),Math.max(slab.min.z+c.at[1],0,-c.at[1]-slab.max.z));
+          const outside=Math.hypot(Math.max(base.min.x-c.at[0],0,c.at[0]-base.max.x),Math.max(base.min.z+c.at[1],0,-c.at[1]-base.max.z));
           if (bounds && outside<=4) cover.union(bounds);
         }
-        if (cover.equals(slab)) { delete proxy.userData.coverPositions; return; }
-        const size=cover.getSize(new THREE.Vector3()),centre=cover.getCenter(new THREE.Vector3());
-        const geometry=boxGeometry(Math.max(.01,size.x),Math.max(.01,size.y),Math.max(.01,size.z)).translate(...centre.toArray());
-        const expanded=geometry.toNonIndexed();
-        Object.defineProperty(proxy.userData,'coverPositions',{value:expanded.attributes.position.array,writable:true,configurable:true});
-        geometry.dispose();expanded.dispose();
+        setProxyCover(proxy, cover, slab);
       }, screenKey: next => JSON.stringify(screenSpans(next).map(({c,d,start,end})=>[c.at,d.at,start,end])) });
       for (const [columnIndex, c] of (po.columns || []).entries()) {
         const geometry=columnGeometry(c);
@@ -2859,18 +2862,22 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         } else geometry = boxGeometry(Math.max(0.01, size.x), Math.max(0.01, size.y), Math.max(0.01, size.z)).translate(...center.toArray());
         const proxy = new THREE.Mesh(geometry, pickMaterial);
         Object.assign(proxy.userData, data); proxy.layers.set(PICK_LAYER);
-        if (data.kind === 'room' && porchColumnBounds.has(data.pieceId)) {
-          const coverBox = box.clone().union(porchColumnBounds.get(data.pieceId));
-          if (!coverBox.equals(box)) {
-            // Sky cover historically consumed the room proxy, including its
-            // columns. Preserve that CPU-only input while picking/framing use
-            // the smaller porch slab. No extra drawn surface or retained mesh.
-            const extent = coverBox.getSize(new THREE.Vector3()), middle = coverBox.getCenter(new THREE.Vector3());
-            const legacy = boxGeometry(Math.max(.01, extent.x), Math.max(.01, extent.y), Math.max(.01, extent.z)).translate(...middle.toArray());
-            const expanded = legacy.toNonIndexed();
-            Object.defineProperty(proxy.userData, 'coverPositions', { value: expanded.attributes.position.array, writable: true, configurable: true });
-            legacy.dispose(); expanded.dispose();
+        if (data.kind === 'room') {
+          // Floor meshes are untagged, so include the full piece list rather
+          // than only partObjects. Flat/vaulted ceilings (including their knee
+          // strips) are all tagged 'ceiling' and enter cover separately.
+          const base = new THREE.Box3();
+          for (const object of pieces.get(key) || []) if (object.userData.part !== 'ceiling') {
+            object.geometry.computeBoundingBox();
+            base.union(object.geometry.boundingBox);
           }
+          if (base.isEmpty()) base.copy(box);
+          roomCoverBounds.set(data.pieceId, base);
+          const coverBox = base.clone(), columns = porchColumnBounds.get(data.pieceId);
+          if (columns) coverBox.union(columns);
+          // Preserve legacy porch-column cover while picks/framing keep the
+          // full room height. The same base survives live post moves.
+          setProxyCover(proxy, coverBox, box);
         }
         if (outlinePositions) Object.defineProperty(proxy.userData, 'outlinePositions', { value: outlinePositions });
         if (data.kind === 'roof' && (partObjects || []).some(p => (p.object.userData.part || '').startsWith('support:'))) proxy.userData.supportPick = true;
