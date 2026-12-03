@@ -44,6 +44,16 @@ await test('porch_card_exposes_default_checkbox',async()=>{
  // the porch card; without a room owner the control cannot write a detail field.
  const s=setup('porch',true);assert.ok(checkbox(s));assert.equal(checkbox(s).checked,true);
  assert.equal(checkbox(s).disabled,true,'no room record to edit');
+ checkbox(s).checked=false;await fire(checkbox(s),'change');await settle();assert.deepEqual(s.sent,[]);
+});
+await test('checking_again_after_room_returns_to_default_sends_nothing',async()=>{
+ const s=setup(),input=checkbox(s);
+ s.room.flat_ceiling=false;s.cards.draw();assert.equal(input.checked,false);
+ input.focus();
+ try {
+  delete s.room.flat_ceiling;s.cards.draw();assert.equal(input.checked,false,'focused value stays put');
+  input.checked=true;await fire(input,'change');await settle();assert.deepEqual(s.sent,[]);
+ } finally {input.blur();}
 });
 await test('porch_piece_card_reads_and_saves_its_room_not_detail',async()=>{
  const s=setup('porch');s.b.porches=[{...s.room,floor:0,columns:[],flat_ceiling:false}];

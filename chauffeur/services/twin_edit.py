@@ -224,8 +224,11 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
         elif field == 'rotation':
             value %= 360
             value = 0 if value == 360 else value
-    if (piece.get(field) == value and field != 'ha_area'
-            and not (field == 'flat_ceiling' and value is True)):
+    unchanged = (
+        ('flat_ceiling' not in piece if value is True else piece.get(field) is False)
+        if field == 'flat_ceiling' else piece.get(field) == value and field != 'ha_area'
+    )
+    if unchanged:
         raise ValueError('Nothing changed')
     old_roof = deepcopy(piece) if kind == 'roof' and field == 'kind' else None
     if field == 'flat_ceiling' and value is True:

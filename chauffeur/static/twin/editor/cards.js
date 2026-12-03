@@ -409,7 +409,9 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
               if (JSON.stringify(current[field] ?? (field === 'scale' ? 1 : 0)) !== JSON.stringify(value))
                 await op(field === 'offset' ? { op: 'move_hosted', building: building.id, id: piece.id, offset: value }
                   : { op: 'set', building: building.id, id: piece.id, field, value });
-            } else if (current && JSON.stringify(current[savedField]) !== JSON.stringify(savedValue))
+            } else if (current && (savedField === 'flat_ceiling'
+              ? flatCeilingOn(current) !== savedValue
+              : JSON.stringify(current[savedField]) !== JSON.stringify(savedValue)))
               await edit({ op: 'set', building: building.id, piece: piece.id, field: savedField, value: savedValue });
             state.baseline = typed;
           }).catch(report).finally(() => {

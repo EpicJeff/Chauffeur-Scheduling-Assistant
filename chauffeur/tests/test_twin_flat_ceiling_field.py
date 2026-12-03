@@ -38,6 +38,100 @@ def edit_for(plan, value, modern=False):
 
 
 class FlatCeilingField(unittest.TestCase):
+    def test_unchanged_effective_state_is_refused_without_mutation(self):
+        for kind in ('room', 'porch'):
+            for modern in (False, True):
+                with self.subTest(kind=kind, modern=modern):
+                    before = house(kind)
+                    room(before).pop('src', None)
+                    if modern:
+                        before, _ = twin_model_bridge.assemble(before)
+                    apply = twin_model_ops.apply if modern else twin_edit.apply
+
+                    def unchanged(plan, value):
+                        snapshot = copy.deepcopy(plan)
+                        with self.assertRaisesRegex(ValueError, '^Nothing changed$'):
+                            apply(plan, edit_for(plan, value, modern))
+                        self.assertEqual(plan, snapshot)
+
+                    unchanged(before, True)
+                    off, _ = apply(before, edit_for(before, False, modern))
+                    unchanged(off, False)
+                    on, _ = apply(off, edit_for(off, True, modern))
+                    self.assertNotIn('flat_ceiling', room(on))
+                    unchanged(on, True)
+
+    def test_unchanged_saves_do_not_push_history(self):
+        for kind in ('room', 'porch'):
+            for modern in (False, True):
+                with self.subTest(kind=kind, modern=modern):
+                    seed(house(kind))
+
+                    def unchanged(value):
+                        before = twin_store.current_model()
+                        rounds = copy.deepcopy(twin_store.rounds())
+                        current_id = twin_store.current_id()
+                        with self.assertRaisesRegex(ValueError, '^Nothing changed$'):
+                            twin_edit.save(edit_for(before, value, modern), 'test-parent')
+                        self.assertEqual(twin_store.rounds(), rounds)
+                        self.assertEqual(twin_store.current_id(), current_id)
+                        self.assertEqual(twin_store.current_model(), before)
+
+                    unchanged(True)
+                    twin_edit.save(edit_for(twin_store.current_model(), False, modern), 'test-parent')
+                    unchanged(False)
+                    twin_edit.save(edit_for(twin_store.current_model(), True, modern), 'test-parent')
+                    self.assertNotIn('flat_ceiling', room(twin_store.current_model()))
+                    unchanged(True)
+
+    def test_set_removes_stray_explicit_true(self):
+        plan = house()
+        piece = room(plan)
+        piece['flat_ceiling'] = True
+        twin_edit._set('room', piece, plan['buildings'][0], 'flat_ceiling', True)
+        self.assertNotIn('flat_ceiling', piece)
+
+    def test_porch_room_edit_leaves_matching_detail_untouched(self):
+        for modern in (False, True):
+            with self.subTest(modern=modern):
+                before, _ = twin_model_bridge.assemble(house('porch'))
+                building = before['buildings'][0]
+                building['porches_detail'] = [{
+                    'id': room(before)['id'], 'name': 'Porch detail',
+                    'level': room(before)['level'], 'polygon': copy.deepcopy(room(before)['polygon']),
+                    'floor': 0, 'columns': [],
+                }]
+                snapshot = copy.deepcopy(before)
+                details = copy.deepcopy(building['porches_detail'])
+                apply = twin_model_ops.apply if modern else twin_edit.apply
+                off, _ = apply(before, edit_for(before, False, modern))
+                self.assertIs(room(off)['flat_ceiling'], False)
+                self.assertEqual(off['buildings'][0]['porches_detail'], details)
+                on, _ = apply(off, edit_for(off, True, modern))
+                self.assertNotIn('flat_ceiling', room(on))
+                self.assertEqual(on['buildings'][0]['porches_detail'], details)
+                self.assertEqual(before, snapshot)
+
+    def test_detail_only_porch_edit_is_refused(self):
+        for modern in (False, True):
+            with self.subTest(modern=modern):
+                before = house()
+                if modern:
+                    before, _ = twin_model_bridge.assemble(before)
+                building = before['buildings'][0]
+                detail = {'id': 'detail-only-porch', 'name': 'Detail only',
+                          'level': room(before)['level'], 'polygon': [[20, 0], [30, 0], [30, 10], [20, 10]],
+                          'floor': 0, 'columns': []}
+                building['porches_detail'] = [copy.deepcopy(detail)]
+                building['porches'] = [copy.deepcopy(detail)]
+                snapshot = copy.deepcopy(before)
+                edit = edit_for(before, False, modern)
+                edit['id' if modern else 'piece'] = detail['id']
+                apply = twin_model_ops.apply if modern else twin_edit.apply
+                with self.assertRaisesRegex(ValueError, 'Unknown piece|missing'):
+                    apply(before, edit)
+                self.assertEqual(before, snapshot)
+
     def test_hand_edit_false_and_true_are_sparse_and_leave_input_unchanged(self):
         for kind in ('room', 'porch'):
             with self.subTest(kind=kind):
