@@ -65,8 +65,11 @@ export function buildGarageDoor(opening, { material, inward = -1, setback = .4, 
   const width = opening.width, height = opening.head - opening.sill;
   const sections = Math.max(3, Math.round(height / (21 / 12)));
   const columns = opening.panels > 1 ? opening.panels : Math.max(2, Math.round(width / 4));
-  const style = opening.style || 'raised', depth = 2 / 12, joint = .025, frame = .12, margin = .08;
-  const radius = Number.isFinite(headroom) ? Math.max(.5, Math.min(GARAGE_TRACK_RADIUS, headroom - depth / 2 - .05)) : GARAGE_TRACK_RADIUS;
+  const style = opening.style || 'raised', depth = 2 / 12, joint = .025, frame = .12, margin = .08, hardwareDepth = .07;
+  // When open on the horizontal track, inward < 0 turns the +z face up (where carriage hardware sits)
+  // and inward >= 0 turns the -z face up.
+  const upExtent = depth / 2 + (style === 'carriage' && inward < 0 ? hardwareDepth : 0);
+  const radius = Number.isFinite(headroom) ? Math.max(.5, Math.min(GARAGE_TRACK_RADIUS, headroom - upExtent - .05)) : GARAGE_TRACK_RADIUS;
   const group = new THREE.Group(), parts = new Map();
   group.position.y = height;
   const track = garageTrack({ height, sections, inward, setback, radius, margin });
@@ -124,12 +127,12 @@ export function buildGarageDoor(opening, { material, inward = -1, setback = .4, 
     // Split the vertical strap and the seam-straddling cross-bar at section joints
     // so no box spans two bones while preserving the closed door bounds exactly.
     for (let row = 0; row < sections; row++) {
-      box('garage_door', sections - 1 - row, 0, -.08 - sectionHeight * (row + .5), .3, sectionHeight, .07, depth / 2 + .035);
+      box('garage_door', sections - 1 - row, 0, -.08 - sectionHeight * (row + .5), .3, sectionHeight, hardwareDepth, depth / 2 + hardwareDepth / 2);
     }
     for (const side of [-1, 1]) {
       const cx = side * (width - .16 + .3) / 4, cw = (width - .16 - .3) / 2;
-      box('garage_door', sections - 1, cx, -.08 - sectionHeight + .075, cw, .15, .07, depth / 2 + .035);
-      box('garage_door', sections - 2, cx, -.08 - sectionHeight - .075, cw, .15, .07, depth / 2 + .035);
+      box('garage_door', sections - 1, cx, -.08 - sectionHeight + .075, cw, .15, hardwareDepth, depth / 2 + hardwareDepth / 2);
+      box('garage_door', sections - 2, cx, -.08 - sectionHeight - .075, cw, .15, hardwareDepth, depth / 2 + hardwareDepth / 2);
     }
   }
   const skeleton = new THREE.Skeleton(bones), meshes = [];

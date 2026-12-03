@@ -240,6 +240,35 @@ await test('low_ceiling_headroom_clamps_radius_and_frustum_bounds_follow_pose',a
  // N4: unused garageEntity export is removed.
  assert.equal('garageEntity' in D,false);
 });
+await test('low_ceiling_headroom_clears_ceiling_for_all_styles_and_inward_signs',async()=>{
+ const approx=(a,b,eps=1e-5)=>assert.ok(Math.abs(a-b)<=eps,`expected ${a} ≈ ${b}`);
+ for(const style of ['raised','flat','carriage','full_view']){
+  for(const lites of style==='full_view'?['none']:['top','none']){
+   for(const inward of [-1,1]){
+    const door=D.buildGarageDoor({...spec(16),style,lites},{material,inward,setback:.41,headroom:1});
+    D.garagePose(door,1);
+    let maxY=-Infinity;
+    const v=new THREE.Vector3();
+    for(const mesh of door.children){
+     const pos=mesh.geometry.attributes.position;
+     for(let i=0;i<pos.count;i++){
+      mesh.getVertexPosition(i,v);
+      v.applyMatrix4(mesh.matrixWorld);
+      if(v.y>maxY)maxY=v.y;
+     }
+    }
+    assert.ok(maxY<=8,`${style} lites=${lites} inward=${inward}: open max y (${maxY}) must stay <= 8 ft`);
+    assert.ok(maxY-door.position.y<=1,`${style} lites=${lites} inward=${inward}: max y relative to head (${maxY-door.position.y}) must stay <= 1.0 ft`);
+    approx(maxY,7.95,1e-5);
+    const expectedUp=1/12+(style==='carriage'&&inward<0?.07:0);
+    approx(door.userData.garageOpening.track.radius,1-expectedUp-.05);
+   }
+  }
+ }
+ // Min (0.5 ft) and max (1.25 ft) radius clamps still apply to carriage doors.
+ assert.equal(D.buildGarageDoor({...spec(16),style:'carriage',lites:'top'},{material,inward:-1,setback:.41,headroom:.2}).userData.garageOpening.track.radius,.5);
+ assert.equal(D.buildGarageDoor({...spec(16),style:'carriage',lites:'top'},{material,inward:-1,setback:.41,headroom:3}).userData.garageOpening.track.radius,D.GARAGE_TRACK_RADIUS);
+});
 await test('garageDriver_travel_reverse_jump_and_rest',async()=>{
  const door=D.buildGarageDoor({...spec(16),lites:'top'},{material,inward:-1,setback:.41});
  const driver=D.garageDriver(door);
