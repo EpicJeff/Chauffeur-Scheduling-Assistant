@@ -165,6 +165,81 @@ assert.equal(ops.at(-1).op,'update_solar_zone');near(ops.at(-1).rect[0],6+2/12);
 ops.length=0;handles.show(null);down(solarPoint([0,.5,15],[15,10],.15));handles.update(event(solarPoint([0,.5,15],[17,10],.15)));await handles.finish();
 near(ops[0].rect[2],17);near(ops[0].rect[0],5);
 ok('five solar handles move and resize in roof coordinates with inch snapping');
+// Path width handles: one per drawn point at left normal * half, drag snaps & clamps, insert/remove keep widths in step.
+const outlineNode = new Element();
+const oldGetById = document.getElementById;
+document.getElementById = id => id === 'editor-drag-outline' ? outlineNode : oldGetById(id);
+const worldSite = p => new THREE.Vector3(p[0]*.3048, (p[2]||0)*.3048, -p[1]*.3048);
+const lookSite = (eye, target) => {
+  view.camera.position.copy(worldSite(eye)); view.camera.lookAt(worldSite(target)); view.camera.updateMatrixWorld(true);
+};
+const eventSite = p => {
+  const pt = worldSite(p).project(view.camera);
+  return {clientX:(pt.x+1)*720, clientY:(1-pt.y)*450};
+};
+const downSite = (p, extra={}) => assert.ok(handles.begin({...eventSite(p), ...extra}), 'site handle answers its model point: '+p);
+flat.site.hardscape = [{id:'path:widths', kind:'path', points:[[0,0],[10,0],[10,10]], width:4, material:'patio_concrete'}];
+selected = {kind:'hardscape', id:'path:widths', building:null};
+lookSite([5,5,80], [5,5,0]); handles.show(null); ops.length = 0;
+let pw = handles.handles().filter(h => h.kind === 'path_width');
+assert.equal(pw.length, 3, 'one path_width handle per drawn point');
+near(pw[0].at[0], 0); near(pw[0].at[1], 2);
+const invSq2 = 1 / Math.SQRT2;
+near(pw[1].at[0], 10 - 2*invSq2); near(pw[1].at[1], 2*invSq2);
+near(pw[2].at[0], 8); near(pw[2].at[1], 10);
+ok('path_width handles sit one per point at point + left normal * half');
+// Dragging point 0 handle on a path without widths initializes [value, null, null], snaps to inch, previews outline, posts once.
+outlineNode.points = '';
+downSite(pw[0].at);
+handles.update(eventSite([0, 3.04, 0])); // 2 * 3.04 = 6.08 -> snaps to 6 + 1/12 = 6.083333...
+assert.equal(ops.length, 0);
+assert.ok(outlineNode.points && outlineNode.points.length > 0, 'path_width drag previews outline');
+await handles.finish();
+assert.equal(ops.length, 1);
+assert.equal(ops[0].op, 'update_site_shape');
+assert.equal(ops[0].list, 'hardscape');
+assert.equal(ops[0].widths.length, 3);
+near(ops[0].widths[0], 6 + 1/12, 1e-6);
+assert.equal(ops[0].widths[1], null);
+assert.equal(ops[0].widths[2], null);
+// Clamping: below 1 clamps to 1, above 30 clamps to 30.
+ops.length = 0; handles.show(null);
+downSite(pw[0].at); handles.update(eventSite([0, 0.1, 0])); await handles.finish();
+assert.equal(ops[0].widths[0], 1, 'clamps min to 1 ft');
+ops.length = 0; handles.show(null);
+downSite(pw[0].at); handles.update(eventSite([0, 25, 0])); await handles.finish();
+assert.equal(ops[0].widths[0], 30, 'clamps max to 30 ft');
+ok('path_width drag posts snapped, clamped widths once on release and previews outline');
+// Insert and remove on a path WITHOUT widths post no widths field.
+ops.length = 0; handles.show(null);
+const insPlain = handles.handles().find(h => h.kind === 'site_insert');
+downSite(insPlain.at); await handles.finish();
+assert.equal(ops.length, 1); assert.equal(ops[0].points.length, 4);
+assert.equal('widths' in ops[0], false, 'insert on plain path sends no widths');
+ops.length = 0; handles.show(null);
+const vtxPlain = handles.handles().find(h => h.kind === 'site_vertex');
+downSite(vtxPlain.at, {altKey:true}); await handles.finish();
+assert.equal(ops.length, 1); assert.equal(ops[0].points.length, 2);
+assert.equal('widths' in ops[0], false, 'remove on plain path sends no widths');
+// Insert and remove on a path WITH widths post matching widths; vertex move keeps widths unchanged.
+flat.site.hardscape[0].widths = [4, 6, 10];
+flat.site.hardscape[0].width_blend = 'straight';
+ops.length = 0; handles.show(null);
+pw = handles.handles().filter(h => h.kind === 'path_width');
+near(pw[2].at[0], 5); near(pw[2].at[1], 10); // width 10 -> half 5 along [-1, 0]
+const insWeighted = handles.handles().find(h => h.kind === 'site_insert');
+downSite(insWeighted.at); await handles.finish();
+assert.equal(ops.length, 1); assert.equal(ops[0].points.length, 4); assert.equal(ops[0].widths.length, 4);
+near(ops[0].widths[0], 4); near(ops[0].widths[1], 5); near(ops[0].widths[2], 6); near(ops[0].widths[3], 10);
+ops.length = 0; handles.show(null);
+const vtxWeighted = handles.handles().filter(h => h.kind === 'site_vertex')[1];
+downSite(vtxWeighted.at, {altKey:true}); await handles.finish();
+assert.equal(ops.length, 1); assert.equal(ops[0].points.length, 2); assert.deepEqual(ops[0].widths, [4, 10]);
+ops.length = 0; handles.show(null);
+downSite(vtxWeighted.at); handles.update(eventSite([11, 0, 0])); await handles.finish();
+assert.equal(ops.length, 1); assert.equal('widths' in ops[0], false, 'moving a vertex leaves widths untouched');
+ok('insert and remove keep widths in step and omit widths on plain paths');
+document.getElementById = oldGetById;
 abort.abort();view.dispose();
 console.log(`${passed}/${passed} passed`);
 """
@@ -180,6 +255,7 @@ const B='pool-house', K='room:5d7de10ca48340ae85c407d22337c6f7', W='wall:17ec2a8
 const nodes=new Map();
 Element.prototype.getAttribute=function(k){return this[k];};
 Element.prototype.querySelectorAll=function(){return [];};
+Element.prototype.querySelector=function(){return null;};
 const doc=new Element();
 doc.createElement=tag=>{const node=new Element();if(tag==='button')node.getBoundingClientRect=()=>({width:47,height:44});return node;};
 doc.getElementById=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
@@ -249,6 +325,9 @@ assert.equal(view.pick((projected.x+1)*720,(1-projected.y)*450)?.id,'anchor:t12-
 tools.select({pieceId:'anchor:t12-switch',buildingId:B});
 view.controls.dispatchEvent({type:'change'});tools.handles();
 assert.equal(tools.selection().id,'anchor:t12-switch');
+// A room selection no longer enters room focus. The contextual title needs
+// the same explicit focus action used by the room card in the real editor.
+tools.focusRoom({id:K,building:B});
 tools.select({pieceId:'opening:4009c0058fbc4f09bd0edbc4b2b0e4b5',buildingId:B});
 assert.equal(nodes.get('piece-card').children[0].textContent,"Window, emma's room north wall");
 abort.abort();view.dispose();
@@ -271,7 +350,7 @@ def run():
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', suffix=suffix, prefix='chauffeur_handles_', delete=False) as f:
                 paths.append(Path(f.name))
                 f.write(content)
-        for driver, timeout in [(BOOT_DRIVER, 20), (DRIVER, 60)]:
+        for driver, timeout in [(DRIVER, 60), (BOOT_DRIVER, 20)]:
             paths[0].write_text(driver, encoding='utf-8')
             result = subprocess.run([shutil.which('node'), str(paths[0]), str(paths[1])], capture_output=True, text=True, timeout=timeout)
             print(result.stdout, end='')

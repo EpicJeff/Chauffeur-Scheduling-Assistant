@@ -88,14 +88,14 @@ await test('every_free_kind_and_pool_feature_carries_its_recipe',async()=>{
  const samples=[
  ['furniture',{id:'copy-chair',asset:'chair',at:[20,20],object_kind:'decor',scale:1.2,tint:'#abcdef',rotation:25,scale_axes:[2,1,1],casts_shadow:false}],
  ['beds',{id:'copy-bed',polygon:[[20,20],[24,20],[24,24],[20,24]],material:'mulch',elevation:1.5,rotation:15,materials:{fill:{id:'mulch',color:'#123456',uv:{u:.2,v:.3,rot:180}}}}],
- ['hardscape',{id:'copy-path',kind:'path',points:[[20,20],[24,20]],width:3,corner:'mitred',smooth:false,edging:'none',material:'paving',joins:['other-path'],pavers:{length_in:12,width_in:6,gap_in:0,layout:'running_bond',rotation:0,edge:'whole',joint:'grass',lay:'ground'}}],
+ ['hardscape',{id:'copy-path',kind:'path',points:[[20,20],[24,20]],width:3,widths:[3,6],width_blend:'straight',corner:'mitred',smooth:false,edging:'none',material:'paving',joins:['other-path'],pavers:{length_in:12,width_in:6,gap_in:0,layout:'running_bond',rotation:0,edge:'whole',joint:'grass',lay:'ground'}}],
  ['fence',{id:'copy-fence',polyline:[[20,20],[24,20]],height:6,type:'plank',joins:['neighbour']}],
  ['fire_pit',{id:'copy-pit',shape:'round',at:[20,20],radius:2,fuel:'gas',body:'stone',top:'granite',height_in:18,glass:'blue',entity:'switch.fire'}],
  ['terraces',{id:'copy-pad',polygon:[[20,20],[26,20],[26,26],[20,26]],height:1,blend:1,edges:[{edge:'sharp',wall:{material:'block',thickness_in:8,above_in:0,materials:{face:{id:'base',uv:{u:.2,v:.4,rot:90}}}}},{edge:'slope'},{edge:'slope'},{edge:'slope'}]}],
  ];
  for(const [kind,p] of samples){const r=rig();r.plan.site[kind]=[p];r.raw.site[kind]=[structuredClone(p)];const refs=[ref(kind,p.id)];r.selection.set(refs);assert.equal(r.c.copy(refs).ok,true);
   if(kind==='terraces')assert.equal(r.c.canPaste({kind:'room',pieceId:b.rooms[0].id,buildingId:bid}).ok,false);
-  assert.equal((await r.c.paste({mode:1,target:{kind:'ground'},point:[30,30]})).ok,true,r.status());const op=r.posts[0].ops[0];assert.ok(!op.joins);for(const k of ['materials','edges','pavers','asset','tint','scale_axes','entity'])if(p[k]!==undefined)assert.deepEqual(op[k],p[k]);packet(r,kind);}
+  assert.equal((await r.c.paste({mode:1,target:{kind:'ground'},point:[30,30]})).ok,true,r.status());const op=r.posts[0].ops[0];assert.ok(!op.joins);for(const k of ['materials','edges','pavers','widths','width_blend','asset','tint','scale_axes','entity'])if(p[k]!==undefined)assert.deepEqual(op[k],p[k]);packet(r,kind);}
  for(const kind of ['spa','ledge','steps']) {const r=rig(),pool=r.plan.site.pool,outline=pool.polygon;const xs=outline.map(p=>p[0]),ys=outline.map(p=>p[1]),x=Math.min(...xs)+2,y=Math.min(...ys)+5;
   const p={id:`copy-${kind}`,kind,polygon:[[x,y],[x+3,y],[x+3,y+3],[x,y+3]],materials:{interior:{id:'black_metal',color:'#abcdef',uv:{u:.3,v:.4,rot:90}}},...(kind==='spa'?{mode:'raised',raise_in:12,depth_in:36,bench_in:18,bench_width_in:18,spillover:false}:kind==='ledge'?{depth_in:8}:{treads:3,entry_edge:0})};
   pool.features=[p];r.raw.site.pool.features=[structuredClone(p)];const refs=[ref(kind,p.id)];r.c.copy(refs);assert.equal((await r.c.paste({mode:3})).ok,true,r.status());assert.deepEqual(r.posts[0].ops[0].materials,p.materials);assert.equal(r.c.canPaste({kind:'ground'}).ok,false);packet(r,kind);}
@@ -289,7 +289,7 @@ def main():
                             saved = find(after, pid)
                             assert pid and saved is not None, (case['name'], 'explicit id lost', pid)
                             recipe = op.get('fixture') or op
-                            for field in ('asset', 'model', 'width', 'head', 'sill', 'panels', 'glass', 'hinge', 'swing', 'style', 'lites',
+                            for field in ('asset', 'model', 'width', 'widths', 'width_blend', 'head', 'sill', 'panels', 'glass', 'hinge', 'swing', 'style', 'lites',
                                           'scale', 'scale_axes', 'rotation', 'tint', 'height', 'seed', 'casts_shadow', 'visible_in', 'elevation', 'facing_deg',
                                           'materials', 'pavers', 'edges', 'power', 'car', 'entity', 'sensor', 'strength'):
                                 if field in recipe:

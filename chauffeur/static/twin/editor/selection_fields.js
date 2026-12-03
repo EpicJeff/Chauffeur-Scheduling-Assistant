@@ -1,6 +1,7 @@
 import { findPiece } from './piece_operations.js';
-import { schema, propertyFields, objectOperation, siteShapeKinds, sitePieces } from '../objects.js';
+import { schema, propertyFields, objectOperation, siteShapeKinds, sitePieces, sitePoints } from '../objects.js';
 import { shapeCentre, shapeSize, transformShape, shapeOperation } from './site_shapes.js';
+import { pathHasWidths } from '../path_shapes.js';
 import { paverSettings, PAVER_DEFAULTS } from '../paver_layout.js';
 import { firePitOptions, roundPit } from '../fire_pits.js';
 import { EFFECT_TYPES } from '../effects/driver.js';
@@ -269,7 +270,16 @@ function shapeFields(record, add) {
       for (const [key, label, choices] of [ ['layout', 'Layout', ['stepping', 'grid', 'running_bond', 'diagonal', 'herringbone']], ['edge', 'Edges', [['whole', 'Whole pavers only'], ['cut', 'Cut at the edge']]], ['joint', 'Joints', ['grass', 'gravel', 'sand', 'none']], ['lay', 'Lay', [['ground', 'Follow the ground'], ['level', 'Level']]] ]) select(`pavers.${key}`, label, pavers[key], choices, value => change(key, value));
       for (const [key, label] of [['length_in', 'Paver length (in)'], ['width_in', 'Paver width (in)'], ['gap_in', 'Gap (in)'], ['rotation', 'Rotation (degrees)']]) field(`pavers.${key}`, label, pavers[key], value => change(key, value));
     }
-    field('width', 'Width (ft)', p.width ?? 3);
+    field('width', 'Width (ft)', p.width ?? 3, undefined, { hint: 'Points without their own width' });
+    select('width_blend', 'Width change', p.width_blend || 'smooth', [['smooth', 'Smooth'], ['straight', 'Straight']]);
+    const pts = sitePoints(p), widthsGroup = pts.length > 12 ? 'Point widths' : undefined;
+    pts.forEach((_, index) => field(`widths.${index}`, `Point ${index + 1} (ft)`, p.widths?.[index] ?? null, value => {
+      const widths = Array.isArray(p.widths) ? [...p.widths] : sitePoints(p).map(() => null);
+      widths[index] = value;
+      return { widths };
+    }, { placeholder: String(p.width ?? 3), parse: value => String(value).trim() ? bounded(value, 1, 30) : null,
+      ...(widthsGroup ? { group: widthsGroup } : {}) }));
+    if (pathHasWidths(p)) add('widths_reset', 'Reset widths', false, () => save({ widths: null }), { type: 'action' });
     select('corner', 'Corner style', p.corner || 'mitred', ['mitred', 'rounded']);
     field('radius', 'Corner radius (ft)', p.radius ?? p.width ?? 3);
     select('smooth', 'Smooth curve', p.smooth ? 'yes' : 'no', [['no', 'No'], ['yes', 'Yes']], value => ({ smooth: value === 'yes' }));

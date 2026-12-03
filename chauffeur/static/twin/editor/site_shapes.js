@@ -19,6 +19,7 @@ export function shapeSize(piece) {
   return [0, 1].map(i => Math.max(...points.map(p => p[i])) - Math.min(...points.map(p => p[i])));
 }
 const clean = v => Math.round(v * 1e9) / 1e9;
+const clampWidth = v => Math.max(1, Math.min(30, clean(v)));
 export function transformShape(piece, { rotation, scale = [1, 1], centre = shapeCentre(piece) } = {}) {
   const origin = shapeCentre(piece), angle = ((rotation ?? piece.rotation ?? 0) - (piece.rotation || 0)) * Math.PI / 180;
   const key = shapeKey(piece);
@@ -27,8 +28,13 @@ export function transformShape(piece, { rotation, scale = [1, 1], centre = shape
     return [clean(centre[0] + x * Math.cos(angle) - y * Math.sin(angle)), clean(centre[1] + x * Math.sin(angle) + y * Math.cos(angle))];
   };
   const points = sitePoints(piece).map(placed);
+  const uniformPath = piece.kind === 'path' && Math.abs(scale[0] - scale[1]) < 1e-12 && Math.abs(scale[0] - 1) > 1e-12;
   return { ...(key ? { [key]: points } : { at: points[0] }),
     ...(piece.features ? { features: piece.features.map(f => ({ ...f, polygon: f.polygon.map(placed) })) } : {}),
+    ...(uniformPath ? {
+      width: clampWidth((piece.width ?? 3) * scale[0]),
+      ...(Array.isArray(piece.widths) ? { widths: piece.widths.map(w => w == null ? null : clampWidth(w * scale[0])) } : {}),
+    } : {}),
     ...(rotation === undefined ? {} : { rotation: (rotation % 360 + 360) % 360 }) };
 }
 export const shapeOperation = (record, change) => ['ledge', 'steps', 'spa'].includes(record.kind)

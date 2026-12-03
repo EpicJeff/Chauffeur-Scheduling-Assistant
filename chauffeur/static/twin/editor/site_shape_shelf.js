@@ -3,7 +3,7 @@ import { editVertex } from './polygon_handles.js';
 import { shapeKey, shapeCentre, shapeSize, transformShape, shapeOperation, closedShape } from './site_shapes.js';
 import { roundPit, firePitOptions } from '../fire_pits.js';
 import { linkEntityPicker } from './object_shelf.js';
-import { pathOutline } from '../path_shapes.js';
+import { pathOutline, pathHasWidths, pathWidthsAfterEdit } from '../path_shapes.js';
 import { PAVER_DEFAULTS, paverSettings } from '../paver_layout.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
@@ -93,8 +93,9 @@ export function drawSiteShapeShelf(host, record, { library, ownSlot, canEdit, qu
     const input = document.createElement('input'); input.type = numeric ? 'number' : 'text'; input.step = 'any'; input.value = value; input.disabled = !canEdit(); input.setAttribute('aria-label', text);
     input.addEventListener('change', () => {
       if (!canEdit()) return;
-      if (!allowEmpty && !input.value.trim() || numeric && !Number.isFinite(Number(input.value))) { report(new Error('Use a finite number.')); onSaved(); return; }
-      save(p => change(p, numeric ? Number(input.value) : input.value));
+      const empty = !String(input.value).trim();
+      if (!allowEmpty && empty || numeric && !empty && !Number.isFinite(Number(input.value))) { report(new Error('Use a finite number.')); onSaved(); return; }
+      save(p => change(p, numeric ? (empty ? null : Number(input.value)) : input.value));
     });
     label.append(input); parent.append(label); return input;
   }
@@ -165,6 +166,29 @@ export function drawSiteShapeShelf(host, record, { library, ownSlot, canEdit, qu
       choice('Lay', pavers.lay, [['ground', 'Follow the ground'], ['level', 'Level']], lay => p => change(p,{lay}));
     }
     const width = field('Width (ft)', piece.width ?? 3, (_, width) => ({ width })); width.min = '1'; width.max = '30';
+    const widthHint = document.createElement('p'); widthHint.textContent = 'Points without their own width'; section.append(widthHint);
+    choice('Width change', piece.width_blend || 'smooth', [['smooth', 'Smooth'], ['straight', 'Straight']], width_blend => ({ width_blend }));
+    const pts = sitePoints(piece);
+    let widthsHost = section;
+    if (pts.length > 12) {
+      const details = document.createElement('details'), sum = document.createElement('summary');
+      sum.textContent = 'Point widths'; details.append(sum); section.append(details); widthsHost = details;
+    }
+    pts.forEach((_, index) => {
+      const current = piece.widths?.[index];
+      const input = field(`Point ${index + 1} (ft)`, current == null ? '' : current, (p, value) => {
+        const widths = Array.isArray(p.widths) ? [...p.widths] : sitePoints(p).map(() => null);
+        widths[index] = value;
+        return { widths };
+      }, widthsHost, true, true);
+      input.min = '1'; input.max = '30'; input.placeholder = String(piece.width ?? 3);
+    });
+    if (pathHasWidths(piece)) {
+      const reset = document.createElement('button'); reset.type = 'button'; reset.textContent = 'Reset widths';
+      reset.disabled = !canEdit();
+      reset.addEventListener('click', () => save(() => ({ widths: null })));
+      section.append(reset);
+    }
     choice('Corner style', piece.corner || 'mitred', [['mitred', 'Mitred'], ['rounded', 'Rounded']], corner => ({ corner }));
     field('Corner radius (ft)', piece.radius ?? piece.width ?? 3, (_, radius) => ({ radius }));
     choice('Smooth curve', piece.smooth ? 'yes' : 'no', [['no', 'No'], ['yes', 'Yes']], smooth => ({ smooth: smooth === 'yes' }));
@@ -198,7 +222,12 @@ export function drawSiteShapeShelf(host, record, { library, ownSlot, canEdit, qu
       for (const [axis, text] of ['X', 'Y'].entries()) field(`Point ${index + 1} ${text} (ft)`, point[axis], (p, v) => ({ [shapeKey(p)]: editVertex(sitePoints(p), { index }, sitePoints(p)[index].map((n, i) => i === axis ? v : n)) }), advanced);
       const button = document.createElement('button'); button.type = 'button'; button.textContent = `Remove corner ${index + 1}`;
       button.disabled = !canEdit() || sitePoints(piece).length <= (closedShape(record) ? 3 : 2);
-      button.addEventListener('click', () => save(p => ({ [shapeKey(p)]: editVertex(sitePoints(p), { index }, point, { remove: true, closed: closedShape(record) }) }))); advanced.append(button);
+      button.addEventListener('click', () => save(p => {
+        const nextPoints = editVertex(sitePoints(p), { index }, point, { remove: true, closed: closedShape(record) });
+        const widths = p.kind === 'path' && nextPoints.length !== sitePoints(p).length
+          ? pathWidthsAfterEdit(p, nextPoints, { index, remove: true }) : undefined;
+        return { [shapeKey(p)]: nextPoints, ...(widths !== undefined ? { widths } : {}) };
+      })); advanced.append(button);
     });
   }
   if (kind === 'pool') {

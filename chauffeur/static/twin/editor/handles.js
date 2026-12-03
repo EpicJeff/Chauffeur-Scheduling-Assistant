@@ -10,7 +10,7 @@ import { roofEdge } from './roof_tools.js';
 import { isSupported, supportPoints, roofPoint } from '../roof_supports.js';
 import { vertexHandles, editVertex } from './polygon_handles.js';
 import { shapeKey, shapeCentre, transformShape, shapeOperation, closedShape } from './site_shapes.js';
-import { pathOutline } from '../path_shapes.js';
+import { pathOutline, pathWidthAt, pathWidthsAfterEdit } from '../path_shapes.js';
 import { roundPit, firePitOutline } from '../fire_pits.js';
 import { HANDLE_HIT_PX } from './picking.js';
 import { snapValue } from './snap.js';
@@ -28,6 +28,20 @@ const basis = wall => {
   const d = wall.to.map((v, i) => v - wall.from[i]), length = Math.hypot(...d);
   return { length, axis: d.map(v => v / length), normal: [-d[1] / length, d[0] / length, 0] };
 };
+function pathPointNormal(points, i) {
+  const dir = (a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+    return len > 1e-8 ? [dx / len, dy / len] : null;
+  };
+  const incoming = i > 0 ? dir(points[i - 1], points[i]) : null;
+  const outgoing = i < points.length - 1 ? dir(points[i], points[i + 1]) : null;
+  let axis = incoming && outgoing ? [incoming[0] + outgoing[0], incoming[1] + outgoing[1]] : (outgoing || incoming);
+  if (axis) {
+    const len = Math.hypot(axis[0], axis[1]);
+    axis = len > 1e-8 ? [axis[0] / len, axis[1] / len] : (outgoing || incoming);
+  }
+  return axis ? [-axis[1], axis[0]] : [0, 1];
+}
 
 // Screen affordances and hit testing share the same model points. Structural
 // previews stay in drag.js; the server alone decides whether a release fits.
@@ -89,6 +103,13 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       const result = [add('site_move', move)];
       if (round) return [...result, add('site_radius', [centre[0] + radius, centre[1]])];
       result.push(...vertexHandles(ps, closedShape(record)).map(({ at, ...h }) => add(h.insert ? 'site_insert' : 'site_vertex', at, h)));
+      if (record.kind === 'hardscape' && record.piece.kind === 'path' && ps.length >= 2) {
+        const { stations, widthAt } = pathWidthAt(record.piece);
+        ps.forEach((p, index) => {
+          const n = pathPointNormal(ps, index), half = widthAt(stations[index]) / 2;
+          result.push(add('path_width', [p[0] + n[0] * half, p[1] + n[1] * half], { index, origin: [...p], normal: n }));
+        });
+      }
       return result;
     }
     const result = [], add = (kind, id, at, level, extra = {}) => {
@@ -211,6 +232,13 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       row.node.className = `editor-handle editor-handle-${handle.kind}`;
       row.node.style.left = `${pixel[0]}px`; row.node.style.top = `${pixel[1]}px`;
       row.node.setAttribute('aria-hidden', 'true');
+      if (handle.kind === 'path_width') {
+        const origin = project(building, [...handle.origin, handle.at[2]]);
+        const tip = origin ? null : project(building, [handle.at[0] + handle.normal[0], handle.at[1] + handle.normal[1], handle.at[2]]);
+        const angle = origin ? Math.atan2(pixel[1] - origin[1], pixel[0] - origin[0])
+          : tip ? Math.atan2(tip[1] - pixel[1], tip[0] - pixel[0]) : 0;
+        row.node.style.transform = `translate(-50%, -50%) rotate(${angle}rad)`;
+      } else row.node.style.transform = '';
       if (handle.kind === 'roof_height') row.node.textContent = '\u2195';
       else if (handle.kind === 'site_insert') row.node.textContent = '+';
       else row.node.textContent = '';
@@ -312,7 +340,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       const start = onPlane(event, building, handle.at, normal); if (!start) return false;
       gesture = { handle, source, building, piece, normal, start, operation: null }; return true;
     }
-    if (handle.kind.startsWith('site_')) {
+    if (handle.kind.startsWith('site_') || handle.kind === 'path_width') {
       const start = onPlane(event, building, handle.at, [0, 0, 1]); if (!start) return false;
       const record = siteRecord(source, handle.id);
       gesture = { handle, source, building, record, piece: record.piece, start, normal: [0, 0, 1], operation: null, remove: !!event.altKey };
@@ -468,10 +496,19 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       document.getElementById('editor-drag-outline')?.setAttribute('points', points.map(p => p.join(',')).join(' '));
       onPreview?.(preview, getSelection()); refresh(); lastFrameMs = Math.max(.001, performance.now() - started); return;
     }
-    if (handle.kind.startsWith('site_')) {
+    if (handle.kind.startsWith('site_') || handle.kind === 'path_width') {
       const centre = handle.centre, b = point.slice(0, 2).map((v, i) => v - centre[i]);
       let change;
-      if (handle.kind === 'site_move') {
+      if (handle.kind === 'path_width') {
+        const dot = (point[0] - handle.origin[0]) * handle.normal[0] + (point[1] - handle.origin[1]) * handle.normal[1];
+        const raw = Number.isFinite(exact) ? exact : inch(2 * Math.abs(dot));
+        const value = Math.max(1, Math.min(30, raw));
+        const widths = Array.isArray(piece.widths) ? [...piece.widths] : sitePoints(piece).map(() => null);
+        widths[handle.index] = value;
+        change = { widths };
+        showValue('length', value);
+      }
+      else if (handle.kind === 'site_move') {
         const by = point.slice(0, 2).map((v, i) => move(v - g.start[i]));
         change = transformShape(piece, { centre: centre.slice(0, 2).map((v, i) => v + by[i]) });
         showValue('length', Math.hypot(...by));
@@ -481,7 +518,13 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         // Snap the movement, preserving an already rotated corner's coordinates.
         const target = handle.kind === 'site_vertex' ? sitePoints(piece)[handle.index].map((v, i) => v + inch(point[i] - g.start[i]))
           : point.slice(0, 2).map(v => inch(v) || 0);
-        change = { [shapeKey(piece)]: editVertex(sitePoints(piece), { ...handle, insert: handle.kind === 'site_insert' }, target, { remove: g.remove, closed: closedShape(g.record) }) };
+        const insert = handle.kind === 'site_insert';
+        const nextPoints = editVertex(sitePoints(piece), { ...handle, insert }, target, { remove: g.remove, closed: closedShape(g.record) });
+        change = { [shapeKey(piece)]: nextPoints };
+        if (g.record.kind === 'hardscape' && piece.kind === 'path' && nextPoints.length !== sitePoints(piece).length) {
+          const widths = pathWidthsAfterEdit(piece, nextPoints, { index: insert ? handle.index + 1 : handle.index, insert, remove: g.remove });
+          if (widths !== undefined) change.widths = widths;
+        }
       }
       g.operation = handle.kind === 'site_move'
         ? { op: 'move_site_item', list: g.record.kind, index: g.record.index, by: point.slice(0, 2).map((v, i) => move(v - g.start[i])) }
@@ -617,7 +660,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       finally { if (preview === released) preview = null; onPreview?.(plan(), getSelection()); refresh(); }
       return;
     }
-    if (g.handle.kind.startsWith('site_')) {
+    if (g.handle.kind.startsWith('site_') || g.handle.kind === 'path_width') {
       document.getElementById('editor-drag-outline')?.setAttribute('points', '');
       const cornerClick = clicked && (g.handle.kind === 'site_insert' || g.handle.kind === 'site_vertex' && g.remove);
       const changed = g.operation && (g.operation.op === 'move_site_item' ? g.operation.by.some(v => Math.abs(v) > 1e-8)
@@ -675,6 +718,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       return [...rows.map(({ handle }) => handle).filter(h => h.kind !== 'roof_edge' && !h.kind.startsWith('dormer_')), ...roof]
         .map(handle => ({ kind: handle.kind, id: handle.id, at: [...handle.at],
           ...(handle.offset ? { offset: [...handle.offset] } : {}),
+          ...(handle.kind === 'path_width' ? { index: handle.index } : {}),
           ...(handle.kind === 'downspout' ? { building: handle.building, edge: handle.edge, spout: handle.spout,
             ...(Number.isInteger(handle.authoredIndex) ? { authoredIndex: handle.authoredIndex } : {}) } : {}) }));
     },
