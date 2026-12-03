@@ -40,25 +40,40 @@ def _assert_after_release(page, release, expected):
                                      'proven': proven, 'settle_ms': record['settle']}))
 
 
+def _sliding_window(building, level='L1', distance=.5):
+    # The flat scene plan has wall openings (wall/at) and roof-gable openings
+    # (section/gable/x or y). Only the former have opening_middle handles.
+    walls = {w['id']: w for w in building['walls']}
+    for piece in building['openings']:
+        wall = walls.get(piece.get('wall'))
+        if (piece.get('kind') != 'window' or piece.get('state') == 'ghost'
+                or wall is None or wall.get('state') == 'ghost' or wall['level'] != level):
+            continue
+        length = math.dist(wall['from'], wall['to'])
+        for by in (distance, -distance):
+            if piece['width']/2 <= piece['at'] + by <= length - piece['width']/2:
+                return piece, wall, by
+    raise AssertionError(f'Fixture has no wall-hosted window with {distance} ft of travel on {level}')
+
+
 def opening():
     with _page() as page:
         _instrument(page)
         building = _building(page)
         # A window has a clear middle handle and room to slide along its wall.
-        piece = next(o for o in building['openings'] if o['kind'] == 'window'
-                     and next(w for w in building['walls'] if w['id'] == o['wall'])['level'] == 'L1')
-        wall = next(w for w in building['walls'] if w['id'] == piece['wall'])
+        piece, wall, by = _sliding_window(building)
         H.choose_floor(page, POOL + ':L1')
         centre = [(a+b)/2 for a,b in zip(wall['from'], wall['to'])]
         H.look_at(page, POOL, (centre[0]+15, centre[1]-22, 20), (*centre, 4))
         page.evaluate('([id,bid])=>window.__editor.clickPiece(id,bid)', [piece['id'], POOL])
         H.settle(page)
-        handle = next(h for h in H.editor_state(page, 'handles') if h['kind'] == 'opening_middle')
+        handle = next(h for h in H.editor_state(page, 'handles')
+                      if h['kind'] == 'opening_middle' and h['id'] == piece['id'])
         axis = [b-a for a,b in zip(wall['from'], wall['to'])]
         length = math.hypot(*axis)
         start = H.screen_of_world(page, *handle['at'], POOL)
-        end = H.screen_of_world(page, handle['at'][0]+axis[0]/length*.5,
-                                handle['at'][1]+axis[1]/length*.5, handle['at'][2], POOL)
+        end = H.screen_of_world(page, handle['at'][0]+axis[0]/length*by,
+                                handle['at'][1]+axis[1]/length*by, handle['at'][2], POOL)
         _assert_after_release(page, lambda: M._mouse_release(page, start, end), 'move_hosted')
 
 
@@ -68,13 +83,18 @@ def post():
         building = _building(page)
         porch = next(p for p in building['porches'] if p.get('columns'))
         column = porch['columns'][0]
-        pid = column.get('id', 'post:' + porch['id'] + ':0')
-        H.choose_floor(page, POOL + ':' + porch.get('level', 'L1'))
-        x,y = column['at']; z = porch.get('floor', 0)
+        pid = column.get('id') or 'post:' + porch['id'] + ':0'
+        room = next((r for r in building['rooms'] if r['id'] == porch['id']), {})
+        level_id = porch.get('level') or room.get('level') or building['levels'][0]['id']
+        level = next(l for l in building['levels'] if l['id'] == level_id)
+        H.choose_floor(page, POOL + ':' + level_id)
+        x,y = column['at']
+        z = porch.get('floor', level.get('elevation', 0)) + room.get('floor_offset_ft', 0)
         H.look_at(page, POOL, (x+10,y-14,z+12), (x,y,z+2))
         page.evaluate('([id,bid])=>window.__editor.clickPiece(id,bid)', [pid, POOL])
         H.settle(page)
-        handle = next(h for h in H.editor_state(page, 'handles') if h['kind'] == 'porch_post')
+        handle = next(h for h in H.editor_state(page, 'handles')
+                      if h['kind'] == 'porch_post' and h['id'] == pid)
         start = H.screen_of_world(page, *handle['at'], POOL)
         end = H.screen_of_world(page, handle['at'][0]+1, handle['at'][1], handle['at'][2], POOL)
         _assert_after_release(page, lambda: M._mouse_release(page, start, end), 'update_porch_post')
