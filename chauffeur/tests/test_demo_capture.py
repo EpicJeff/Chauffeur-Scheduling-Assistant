@@ -20,10 +20,53 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
          'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
          'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-         'twin-garage-link', 'path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers']
+         'twin-garage-link', 'path_widths', 'twin-porch-stairs', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers']
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_porch_stairs_seed_matches_read_normalization(self):
+        from copy import deepcopy
+        sys.path.insert(0, str(ROOT))
+        from tools.demo_seed import synthetic_plan
+        from services import twin_porch_stairs as stairs
+        building = synthetic_plan()['buildings'][0]
+        porch = building['porches'][0]
+        expected = [{'id': 'pstair:front-porch:0', 'at': [14, -8], 'width_ft': 4,
+                     'riser_in': 7, 'tread_in': 11, 'treads': True}]
+        self.assertEqual(porch['polygon'], [[6, -8], [22, -8], [22, 0], [6, 0]])
+        self.assertEqual(porch['floor'], 0.5)
+        self.assertEqual(porch['stairs'], expected)
+        normalized, notes = deepcopy(porch), []
+        stairs.normalize(normalized, None, building, notes)
+        self.assertEqual(normalized, porch)
+        self.assertEqual(notes, [])
+        side = stairs.stair_side(building, dict(porch, kind='porch'), expected[0])
+        self.assertEqual(side['edge'], 0)
+        self.assertEqual(side['out'], [0, -1])
+
+    def test_porch_stairs_capture_uses_scene_selection_and_twin_settle(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        import house_editor_model_harness as harness
+        data = dict(capture_time=demo_seed.demo_morning().isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())
+        desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(harness, 'open_editor') as open_editor, patch.object(demo, '_wait_surface'), \
+             patch.object(demo, '_select_demo_porch_stair') as select_stair, \
+             patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['twin-porch-stairs'])
+        open_editor.assert_called_once_with(page, served, timeout=demo.TWIN_READY_TIMEOUT)
+        select_stair.assert_called_once_with(page)
+        self.assertTrue(any('Promise.resolve(window.__twin.selectionReady)' in str(call.args[0])
+                            for call in page.evaluate.call_args_list))
+        self.assertTrue(any(call.args[-1] == demo.PORCH_STAIRS_CAMERA for call in page.evaluate.call_args_list))
+        page.wait_for_selector.assert_any_call('.editor-handle-porch_stair_middle', state='visible')
+        page.wait_for_selector.assert_any_call('.editor-handle-porch_stair_end', state='visible')
+        save.assert_called_once_with(page, 'twin-porch-stairs', Path('unused'), data, True, before_shot=None)
+
     def test_path_widths_captures_four_views_with_existing_camera_api(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo, demo_seed
@@ -307,11 +350,11 @@ window.__demoGutterFrame = {run:'demo-run', spout:'demo-spout'};
 for (const shot of input.shots) {
   window.innerHeight = 900; window.innerWidth = 1600;
   window.__twin.state.time = ['twin-lit-models', 'twin-lamp-models'].includes(shot) ? 'night' : 'auto';
-  window.__editor.selected = () => ({pieceId:shot.startsWith('twin-awning-')?'demo-awning':shot==='twin-posts'?'front-porch':shot==='twin-room-focus'?'rm1':'r1',buildingId:'synth-house'});
+  window.__editor.selected = () => ({pieceId:shot.startsWith('twin-awning-')?'demo-awning':shot==='twin-porch-stairs'?'pstair:front-porch:0':shot==='twin-posts'?'front-porch':shot==='twin-room-focus'?'rm1':'r1',buildingId:'synth-house',kind:shot==='twin-porch-stairs'?'porch_stair':'roof'});
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
     kind:'porch_post', id:'post:front-porch:0'});
   nodes.clear();
-  globalThis.location = {pathname: shot.startsWith('path_widths') ? '/house/editor' : shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades','twin-garage-link'].includes(shot)?'editor':'twin')
+  globalThis.location = {pathname: shot.startsWith('path_widths') ? '/house/editor' : shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-porch-stairs','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades','twin-garage-link'].includes(shot)?'editor':'twin')
      : ['library-models','library-model-pieces'].includes(shot)?'/house/library':shot==='wall-board'?'/home':'/app'};
   for(const selector of ['.pwa-brief-greet','.pwa-brief-day [data-kind]',
      '#plan-head .pwa-plan-title','.pwa-tl .pwa-ev','[x-data="homeBoard()"]',
@@ -323,6 +366,11 @@ for (const shot of input.shots) {
   }
   const postsButton = {...node, textContent:'Move posts to the roof'};
   if(shot==='twin-posts')nodes.set('#piece-card button',postsButton);
+  if(shot==='twin-porch-stairs') {
+    nodes.set('#piece-card [aria-label="Width (ft)"]',node);
+    nodes.set('.editor-handle-porch_stair_middle',node);
+    nodes.set('.editor-handle-porch_stair_end',[node,node]);
+  }
   const leaveRoomButton = {...node, textContent:'Leave room'};
   if(shot==='twin-room-focus')nodes.set('#piece-card button',leaveRoomButton);
   const placedNote = {...node, textContent:'Placed by hand'};
@@ -865,6 +913,20 @@ for (const shot of input.shots) {
       window.__editor.selected = () => null;
     }
   }
+  if(shot==='twin-porch-stairs') {
+    for(const selector of ['#piece-card [aria-label="Width (ft)"]',
+        '.editor-handle-porch_stair_middle','.editor-handle-porch_stair_end']) {
+      const original=nodes.get(selector);nodes.delete(selector);
+      assert.equal(check({shot,final:true}).ready,false,'stair shot requires its card and handles');
+      nodes.set(selector,original);
+    }
+    for(const selection of [{kind:'porch',pieceId:'front-porch'},
+        {kind:'porch_stair',pieceId:'pstair:front-porch:1'},null]) {
+      window.__editor.selected=()=>selection;
+      assert.equal(check({shot,final:true}).ready,false,'stair shot requires the selected demo stair');
+    }
+    window.__editor.selected=()=>({kind:'porch_stair',pieceId:'pstair:front-porch:0'});
+  }
   if(shot==='twin-posts') {
     nodes.delete('#piece-card button');
     assert.equal(check({shot,final:true}).ready,false,'posts shot requires the actual action');
@@ -1132,7 +1194,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
             'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
             'board_tray_complete_child', 'board_search_over_month',
             'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-            'twin-garage-link', 'path_widths',
+            'twin-garage-link', 'path_widths', 'twin-porch-stairs',
         )
         for name in opt_in:
             self.assertNotIn(name, demo.SHOTS)
@@ -1699,7 +1761,7 @@ print('library import, revisions, defaults, guards, GLB geometry and browser par
 
     def test_post_selection_uses_scene_disclosures(self):
         sys.path.insert(0, str(ROOT))
-        from tools.demo_capture import _select_demo_post, _show_demo_post_rows
+        from tools.demo_capture import _select_demo_post, _select_demo_porch_stair, _show_demo_post_rows
         events = []
         expanded = set()
         selected = []
@@ -1720,7 +1782,7 @@ print('library import, revisions, defaults, guards, GLB geometry and browser par
                 self_outer.assertEqual(selector, '[data-scene-select]')
 
             def count(self):
-                if 'post:front-porch:' in self.key:
+                if 'post:front-porch:' in self.key or 'pstair:front-porch:' in self.key:
                     return int(len(expanded) == 3)
                 return 1
 
@@ -1750,6 +1812,17 @@ print('library import, revisions, defaults, guards, GLB geometry and browser par
         self.assertIn(('scroll', '[data-scene-id="post:front-porch:1"]'), events)
         # A repeated shot leaves already-open ancestors alone.
         _select_demo_post(page)
+        self.assertEqual(sum(action == 'expand' for action, key in events), 3)
+        page.wait_for_selector.assert_called_with('#piece-card', state='visible')
+
+        events.clear()
+        expanded.clear()
+        selected.clear()
+        _select_demo_porch_stair(page)
+        self.assertEqual(selected, ['[data-scene-id="pstair:front-porch:0"]'])
+        self.assertEqual([key for action, key in events if action == 'expand'], [
+            '[data-scene-id="synth-house"]', '[data-floor="synth-house:L1"]', '[data-scene-id="front-porch"]'])
+        _select_demo_porch_stair(page)
         self.assertEqual(sum(action == 'expand' for action, key in events), 3)
         page.wait_for_selector.assert_called_with('#piece-card', state='visible')
 

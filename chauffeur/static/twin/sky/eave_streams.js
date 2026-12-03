@@ -1,10 +1,10 @@
 // Roof envelope -> exposed downhill edges -> immutable GPU instances. All plan
 // queries and downward rays happen on rebuild, never in update(). No lit patch.
 import * as THREE from 'three';
-import { roofMeshGroups, roofBounds, planes, sectionHeight } from '../twin_roof.js';
+import { joinedSections, roofMeshGroups, roofInteriors, roofBounds, planes, sectionHeight } from '../twin_roof.js';
 import { isSupported, roofPoint } from '../roof_supports.js';
 import { buildingBase, groundAt, inPolygon, segmentIntersection, poolDatum } from '../twin_ground.js';
-import { allPorches } from '../twin_generator.js';
+import { allPorches, roofFloorCutters } from '../twin_generator.js';
 import { resolveSurfaceMaterial } from '../surface_material.js';
 import { collectHardSurfaces } from './precipitation.js';
 import { collectCapSurfaces, createCapSurfaceIndex } from './wet_caps.js';
@@ -40,12 +40,38 @@ function eavePattern(plan,b,s,edge,kit={}) {
 }
 export function eavePitch(plan,b,s,edge,kit={}) {return eavePattern(plan,b,s,edge,kit).pitch;}
 
+/** Cold consumers use the same solid joins and occupied outlines as drawing. */
+export function buildingRoofMesh(building, sections = building.roof?.sections || []) {
+  sections = joinedSections(sections);
+  let interior;
+  return {...roofMeshGroups(sections, { interior: section => {
+    interior ||= roofInteriors(building.levels || [], roofFloorCutters(building));
+    return interior(section);
+  } }), sections};
+}
+
+// Rebuild-local snapshots: the extractor, clipper, landing and catchment
+// queries share one mesh. A later call recomputes it, including in-place edits.
+function completeRoofSnapshots(buildings, roofs) {
+  // Lookup-only providers may resolve snapshots lazily; preserve that contract.
+  if (roofs && !roofs[Symbol.iterator]) return roofs;
+  const result = new Map(roofs || []);
+  for (const b of buildings) if (!result.has(b.id)) {
+    result.set(b.id, buildingRoofMesh(b));
+  }
+  return result;
+}
+
 export function extractEaves(plan={},roofs=new Map(),kit={}) {
+  roofs = completeRoofSnapshots(plan.buildings || [], roofs);
   const frames=(plan.buildings||[]).map(b=>buildingFrame(plan,b)),result=[],seen=new Set();
   for(const frame of frames){
-    const {b}=frame,sections=roofs?.get(b.id)?.sections||b.roof?.sections||[];
+    const {b}=frame;
+    let sections=roofs?.get(b.id)?.sections||b.roof?.sections||[];
     if(!sections.length)continue;
-    const envelope=roofs?.get(b.id)||{...roofMeshGroups(sections),sections},groups=new Map();
+    const envelope=roofs?.get(b.id)||buildingRoofMesh(b,sections);
+    sections=envelope.sections||sections;
+    const groups=new Map();
     for(let t=0;t<envelope.section.length;t++){
       const index=envelope.section[t],s=sections[index];
       if(!s||s.kind==='flat'||s.position&&s.why)continue;
@@ -135,7 +161,7 @@ export function createEaveClipper(frames,roofs) {
   // interval. One midpoint for an entire edge misses partial abutments.
   const roofsWorld=[],walls=[];
   for(const frame of frames){
-    const snapshot=roofs?.get(frame.b.id)||roofMeshGroups(frame.b.roof?.sections||[]),positions=snapshot.coverPositions||snapshot.positions;
+    const snapshot=roofs?.get(frame.b.id)||buildingRoofMesh(frame.b),positions=snapshot.coverPositions||snapshot.positions;
     for(let t=0;t<positions.length;t+=9){
       const p=[0,3,6].map(i=>frame.world(Array.from(positions.slice(t+i,t+i+3))));
       roofsWorld.push({polygon:p.map(v=>[v[0],v[2]]),p:p.map(v=>new THREE.Vector3(...v)),top:Math.max(...p.map(v=>v[1]))});
@@ -184,7 +210,7 @@ export function createEaveLandingSampler(plan={},roofs=new Map(),{roofDetails=fa
   const caps=lazyCaps?null:collectCapSurfaces(plan);
   const capsAt=lazyCaps?createCapSurfaceIndex(plan):()=>caps;
   for(const b of plan.buildings||[]){
-    const f=buildingFrame(plan,b),roof=roofs?.get(b.id)||roofMeshGroups(b.roof?.sections||[]);
+    const f=buildingFrame(plan,b),roof=roofs?.get(b.id)||buildingRoofMesh(b);
     // section[] indexes positions[], never the renderer's independently
     // ordered coverPositions. Placement uses that canonical mesh plus known
     // attachment geometry; ordinary stream rays retain their existing cover.
@@ -322,8 +348,9 @@ function buildCatchmentContexts(plan, roofs) {
   const contexts = new Map();
   for (const b of plan.buildings || []) {
     const frame = buildingFrame(plan, b);
-    const sections = roofs?.get(b.id)?.sections || b.roof?.sections || [];
-    const envelope = roofs?.get(b.id) || (sections.length ? { ...roofMeshGroups(sections), sections } : null);
+    let sections = roofs?.get(b.id)?.sections || b.roof?.sections || [];
+    const envelope = roofs?.get(b.id) || (sections.length ? buildingRoofMesh(b,sections) : null);
+    sections = envelope?.sections || sections;
     const tris = [];
     let wx0 = Infinity, wx1 = -Infinity, wz0 = Infinity, wz1 = -Infinity, wy0 = Infinity, wy1 = -Infinity;
     const addTri = (a, bPt, c, meta) => {
@@ -590,6 +617,7 @@ export const _eaveCatchmentStats = {
 };
 
 export function eaveInstances(plan={},roofs=new Map(),kit={},gutters=null) {
+  roofs = completeRoofSnapshots(plan.buildings || [], roofs);
   const rawEaves=extractEaves(plan,roofs,kit),sample=createEaveLandingSampler(plan,roofs),instances=[],pours=[];
   const contexts=buildCatchmentContexts(plan,roofs);
   const hasGutters=gutters?(gutters.runs?.length>0||gutters.spouts?.length>0):planHasGutters(plan);

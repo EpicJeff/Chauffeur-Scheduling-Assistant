@@ -12,6 +12,7 @@ import { placedPit, firePitOutline } from '../fire_pits.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
 import { retainingWallRole } from '../twin_retaining_wall.js';
+import { drawStairFields, drawRailFields } from './stair_fields.js';
 import { stairTopLift } from '../pad_edge_geometry.js';
 import { contains } from '../twin_generator.js';
 import { DRAG_THRESHOLD_PX, HANDLE_HIT_PX } from './picking.js';
@@ -402,7 +403,11 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         }), [['', 'None'], ['wall', 'Wall'], ['stair', 'Stair']]);
         if (!kind) return;
         const value = edge[kind], latest = () => structuredClone(current().edges[i][kind]);
-        const change = patch => updateEdge({ [kind]: { ...latest(), ...patch } });
+        const change = patch => {
+          const next = { ...latest(), ...patch };
+          if (next.rail === null) delete next.rail;
+          return updateEdge({ [kind]: next });
+        };
         const number = (title, value, min, max, save) => {
           const input = edgeField(`Edge ${i + 1} ${title}`, value, save); input.min = String(min); input.max = String(max); return input;
         };
@@ -435,36 +440,29 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
           slot('Wall face', 'face', value.material[0].toUpperCase() + value.material.slice(1));
           if (value.cap) slot('Cap', 'cap', 'Concrete');
         } else {
-          number('Step height (in)', value.riser_in ?? 7, 4, 8, riser_in => change({ riser_in }));
-          const topLift = lift || stairTopLift(getPlan(), piece, i);
-          const manualTop = typeof value.above_in === 'number';
-          const topInput = number('Top above pad (in)', manualTop ? value.above_in : topLift.inches, 0, 36, above_in => change({ above_in }));
-          topInput.step = '0.1';
-          if (!manualTop) {
-            const note = node('p', topLift.inches > 0
-              ? `Auto · ${formatInches(topLift.inches)} in (${topLift.source})`
-              : 'Auto · flush');
-            note.className = 'place-muted';
-            row.append(note);
-          } else if (canEdit()) {
-            row.append(button('Auto', () => {
-              const next = latest(); delete next.above_in;
-              return updateEdge({ stair: next });
-            }));
-          }
-          number('Tread depth (in)', value.tread_in ?? 11, 9, 24, tread_in => change({ tread_in }));
-          edgeCheckbox(`Edge ${i + 1} Treads`, value.treads !== false, treads => change({ treads }));
-          slot('Risers', 'riser', 'Concrete');
-          if (value.treads !== false) slot('Treads material', 'tread', 'Concrete');
+          drawStairFields({value,latest,change,number,checkbox:edgeCheckbox,field:edgeField,slot,
+            treadsLabel:`Edge ${i + 1} Treads`,railLabel:`Edge ${i + 1} Railing`,
+            afterRise: () => {
+              const topLift = lift || stairTopLift(getPlan(), piece, i);
+              const manualTop = typeof value.above_in === 'number';
+              const topInput = number('Top above pad (in)', manualTop ? value.above_in : topLift.inches, 0, 36, above_in => change({ above_in }));
+              topInput.step = '0.1';
+              if (!manualTop) {
+                const note = node('p', topLift.inches > 0
+                  ? `Auto · ${formatInches(topLift.inches)} in (${topLift.source})`
+                  : 'Auto · flush');
+                note.className = 'place-muted';
+                row.append(note);
+              } else if (canEdit()) {
+                row.append(button('Auto', () => {
+                  const next = latest(); delete next.above_in;
+                  return updateEdge({ stair: next });
+                }));
+              }
+            } });
         }
-        edgeField(`Edge ${i + 1} Railing`, value.rail?.style || '', style => {
-          const next = latest(); if (style) next.rail = { ...next.rail, style }; else delete next.rail;
-          return updateEdge({ [kind]: next });
-        }, [['', 'None'], ['pickets', 'Pickets'], ['cable', 'Cable'], ['panel', 'Panel']]);
-        if (value.rail) {
-          number('Railing height (in)', value.rail.height_in ?? 36, 24, 48, height_in => change({ rail: { ...latest().rail, height_in } }));
-          slot('Railing material', 'rail', 'Black metal', true);
-        }
+        if (kind === 'wall') drawRailFields({value,latest,change,field:edgeField,number,slot,
+          railLabel:`Edge ${i + 1} Railing`});
       });
       card.append(node('p', 'Drag corners to reshape. Tap + to add a corner. Alt-click a corner to remove it (at least three remain).'));
     }

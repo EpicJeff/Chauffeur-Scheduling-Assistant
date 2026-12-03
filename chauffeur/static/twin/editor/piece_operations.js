@@ -1,6 +1,7 @@
 import { allPorches } from '../twin_generator.js';
 import { siteRecord, siteRecords } from '../objects.js';
 import { findPost } from '../porch_posts.js';
+import { findPorchStair } from '../porch_stairs.js';
 
 // A set resolves many owners against one immutable plan. Build the yard index
 // once; retain findPiece's precedence and fallback for all building records.
@@ -33,6 +34,8 @@ export function findPiece(plan, pieceId, buildingId) {
   if (porch) return { piece: porch, building, kind: 'porch' };
   const post = findPost(building, pieceId);
   if (post) return { piece: { ...post.piece, id: post.id }, column: post.piece, building, kind: 'porch_post', porch: post.porch, porchId: post.porchId, index: post.index };
+  const stair = findPorchStair(building, pieceId);
+  if (stair) return { ...stair, piece: { ...stair.piece, id: stair.id }, stair: stair.piece, room: building.rooms?.find(r => r.id === stair.porchId) || stair.porch, building };
   const section = building.roof?.sections?.find(p => p.id === pieceId);
   const dormer = building.dormers?.find(p => p.id === pieceId);
   if (dormer) return { piece: section || dormer, building, kind: 'dormer' };
@@ -45,6 +48,7 @@ export function findPiece(plan, pieceId, buildingId) {
 const MODEL_LISTS = ['walls', 'joints', 'rooms', 'openings', 'anchors', 'items', 'roofs', 'dormers', 'extensions', 'stairs', 'solar_zones'];
 // The card and selection set must choose the same model/legacy hand path.
 export function deleteOperation(plan, ref, model = null) {
+  if (ref.kind === 'porch_side') throw new Error('Select the porch to delete it.');
   const id = ref.pieceId ?? ref.id, bid = ref.buildingId ?? ref.building;
   if (['light_fixture', 'effect_fixture'].includes(ref.kind)) {
     const effect = ref.kind === 'effect_fixture';
@@ -61,6 +65,7 @@ export function deleteOperation(plan, ref, model = null) {
   if (!record && !bid) return { op: 'delete_site_item', list: ref.kind, id };
   if (!record) throw new Error(`Missing ${ref.kind}: ${id}`);
   const { kind, piece, building } = record;
+  if (kind === 'porch_stair') return { op: 'delete_porch_stair', building: building.id, porch: record.porchId, stair: piece.id };
   if (kind === 'porch_post') return { op: 'delete_porch_post', building: building.id, porch: record.porchId, post: piece.id };
   if (record.poolId) return { op: 'delete_pool_feature', id };
   if (!building) return { op: 'delete_site_item', list: kind, id, index: record.index };

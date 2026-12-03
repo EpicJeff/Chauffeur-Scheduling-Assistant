@@ -4,6 +4,7 @@ import { contains } from '../twin_generator.js';
 import { isSupported } from '../roof_supports.js';
 import { allPorches } from '../gutter_presence.js';
 import { porchPosts } from '../porch_posts.js';
+import { porchStairs } from '../porch_stairs.js';
 
 const label = (piece, kind) => piece.name || (kind === 'roof' && isSupported(piece) ? `Awning ${piece.id}` : `${kind[0].toUpperCase() + kind.slice(1).replaceAll('_', ' ')} ${piece.id}`);
 const list = value => Array.isArray(value) ? value : value ? [value] : [];
@@ -54,7 +55,13 @@ export function sceneRows(plan) {
     for (const post of porchPosts(b)) if (post.porchId) {
       const parent = rooms.get(post.porchId) || porchRows.get(post.porchId) || levels.get(post.porch.level) || building;
       add({ ...post.piece, id: post.id }, 'porch_post', parent, b.id, `Post ${post.index + 1}`, {
-        piece: post.piece, porchId: post.porchId, postIndex: post.index,
+        piece: post.piece, porchId: post.porchId, postIndex: post.index, level: b.rooms?.find(r => r.id === post.porchId)?.level || post.porch.level || b.levels?.[0]?.id,
+      });
+    }
+    for (const stair of porchStairs(b)) {
+      const parent = rooms.get(stair.porchId) || porchRows.get(stair.porchId) || levels.get(stair.porch.level) || building;
+      add({ ...stair.piece, id: stair.id }, 'porch_stair', parent, b.id, `Stairs ${stair.index + 1}`, {
+        piece: stair.piece, porchId: stair.porchId, stairIndex: stair.index, level: b.rooms?.find(r => r.id === stair.porchId)?.level || stair.porch.level || b.levels?.[0]?.id,
       });
     }
     for (const p of fixtures.filter(p => p.building === b.id)) {
@@ -120,14 +127,14 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     if (visibility?.isLocked(r.id, r.visibilityKind || r.kind)) return true;
     for (let p = r.parent; p; p = p.parent) {
       if (['building', 'level', 'group'].includes(p.kind) && visibility?.isLocked(p.id)) return true;
-      if (r.kind === 'porch_post' && p.id === r.porchId && visibility?.isLocked(p.id, p.visibilityKind || p.kind)) return true;
+      if (['porch_post','porch_stair'].includes(r.kind) && p.id === r.porchId && visibility?.isLocked(p.id, p.visibilityKind || p.kind)) return true;
     }
     return false;
   };
   const rowToRef = r => {
     const ref = { kind: r.kind, pieceId: r.id };
     if (r.building != null) ref.buildingId = r.building;
-    const level = r.kind === 'level' ? r.id : r.piece?.level ?? (r.kind === 'porch_post' ? r.parent?.piece?.level ?? (r.parent?.kind === 'level' ? r.parent.id : null) : null);
+    const level = r.kind === 'level' ? r.id : r.level ?? r.piece?.level ?? (['porch_post','porch_stair'].includes(r.kind) ? r.parent?.piece?.level ?? (r.parent?.kind === 'level' ? r.parent.id : null) : null);
     if (level != null) ref.level = level;
     if (r.piece?.entity_id !== undefined) ref.entity_id = r.piece.entity_id;
     if (r.poolId !== undefined) ref.poolId = r.poolId;

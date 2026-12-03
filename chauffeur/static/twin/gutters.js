@@ -61,8 +61,8 @@
 // Hangs are emergency stubs (flags 'hang', 'stub'), with no kick-out geometry.
 // Their outlet.at is just below the gutter, not at the receiving surface: the
 // renderer must use the landing sampler to find the falling water's length.
-import { extractEaves, clipExposedEdges, createEaveClipper, createEaveLandingSampler } from './sky/eave_streams.js';
-import { roofMeshGroups, supportedRoofAbove, supportedRoofCutters, roofBounds, endKind, heightAt, sectionHeight, authoredRoofShape } from './twin_roof.js';
+import { extractEaves, clipExposedEdges, createEaveClipper, createEaveLandingSampler, buildingRoofMesh } from './sky/eave_streams.js';
+import { supportedRoofAbove, supportedRoofCutters, roofBounds, endKind, heightAt, sectionHeight, authoredRoofShape } from './twin_roof.js';
 import { prepareUnderside } from './roof_underside.js';
 import { isSupported, roofPoint, supportPoints } from './roof_supports.js';
 import { allPorches, buildingHasGutters, planHasGutters } from './gutter_presence.js';
@@ -283,7 +283,7 @@ function source(b,s,side){
 function snapshots(contexts,provided){
   const result=new Map();
   for(const {b} of contexts.values()){
-    const cached=provided?.get(b.id),sections=cached?.sections||b.roof?.sections||[],base=cached?.positions?cached:roofMeshGroups(sections);
+    const cached=provided?.get(b.id),sections=cached?.sections||b.roof?.sections||[],base=cached?.positions?cached:buildingRoofMesh(b,sections);
     const eaveAttachments=cached?.eaveAttachments||[];
     result.set(b.id,{...base,...cached,sections,eaveAttachments,
       coverPositions:cached?.coverPositions||[...base.positions,...eaveAttachments.flatMap(a=>Array.from(a.positions))]});

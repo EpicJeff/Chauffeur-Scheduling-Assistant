@@ -8,6 +8,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { applyPartMaterials, modelMaterialKit, modelMaterialInputs, kitMaterial, materialSlot, materialKey, loadModel, disposeObject, cacheModelMaterials, currentMaterial, manifest, modelAssetKey, offsetSurfaceUvs, offsetSurfaceUvParts, alphaModeOf, copyMaterialParams } from './twin_library.js';
 import { postRef } from './porch_posts.js';
+import { porchStairFrame, stairRef } from './porch_stairs.js';
+import { stairFlight } from './pad_edge_geometry.js';
 import { resolveSurfaceMaterial } from './surface_material.js';
 import { supportMaterialSurface } from './support_material.js';
 import { undersideMaterialSurface } from './underside_material.js';
@@ -15,7 +17,7 @@ import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint } from './twin_hosts.js';
-import { roofEnvelope, roofMesh, roofBounds, heightAt, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
+import { joinedSections, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofTrianglePieces, roofBounds, heightAt, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
 import { GUTTER, gutterPlacement, buildingHasGutters, _gutterPlacementStats } from './gutters.js';
@@ -93,7 +95,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       bakeMatrix(g, new THREE.Matrix4().multiplyMatrices(inverse, o.matrixWorld));
       // Models can use stand-ins/LODs: never fold their render-only geometry
       // into the same receiver as a house surface with a shared material.
-      const owner = o.userData.kind === 'porch_post' ? o.userData.parentPieceId : o.userData.pieceId;
+      const owner = o.userData.kind === 'porch_post' || o.userData.kind === 'porch_stair' ? o.userData.parentPieceId : o.userData.pieceId;
       const key = `${o.material.uuid}:${!!o.geometry.userData.bakeExcluded}:${perPiece ? owner || '' : ''}`;
       if (!buckets.has(key)) buckets.set(key, []);
       buckets.get(key).push({ geometry: g, mesh: o });
@@ -196,6 +198,114 @@ function footprints(walls) {
     if (chain.length > 3 && near(chain[0], chain.at(-1))) out.push(chain.slice(0, -1));
   }
   return out;
+}
+
+/** Convex occupied floor outlines, shared with plan-only roof consumers. */
+export function roofFloorCutters(building, outlines = null) {
+  return new Map((building.levels || []).map(level => [level.id,
+    (outlines?.get(level.id) || (level.outline?.length >= 3 ? [level.outline]
+      : footprints((building.walls || []).filter(w => w.level === level.id && w.from && w.to))))
+      .flatMap(poly => THREE.ShapeUtils.triangulateShape(poly.map(p => new THREE.Vector2(...p)), []).map(indices => {
+        const triangle = indices.map(i => poly[i]);
+        if (THREE.ShapeUtils.isClockWise(triangle.map(p => new THREE.Vector2(...p)))) triangle.reverse();
+        return triangle;
+      }))]));
+}
+
+// Preserve every authored surface attribute while clipping box undersides and
+// ends to the slab's removed footprint. Replaces geometry within its existing
+// material batch; no extra scene mesh or material is created.
+function trimRoofPart(geometry, cutters, sections) {
+  if (!cutters.length) return geometry;
+  const p = geometry.attributes.position;
+  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+  for (let i=0;i<p.count;i++) {
+    x0=Math.min(x0,p.getX(i));x1=Math.max(x1,p.getX(i));
+    y0=Math.min(y0,-p.getZ(i));y1=Math.max(y1,-p.getZ(i));
+  }
+  // Keep untouched parts' original indices and attributes, including fascia
+  // just proud of the slab. The nearest-perimeter query below moves at most
+  // three proudFt, so include that margin in this conservative prefilter.
+  const margin=FASCIA.proudFt*3;
+  cutters=cutters.filter(poly=>Math.min(...poly.map(p=>p[0]))<=x1+margin
+    &&Math.max(...poly.map(p=>p[0]))>=x0-margin&&Math.min(...poly.map(p=>p[1]))<=y1+margin
+    &&Math.max(...poly.map(p=>p[1]))>=y0-margin);
+  if (!cutters.length) return geometry;
+  const attributes = Object.entries(geometry.attributes), output = Object.fromEntries(attributes.map(([name])=>[name,[]]));
+  const indices = geometry.index?.array || Array.from({length:p.count},(_,i)=>i);
+  for (let t=0;t<indices.length;t+=3) {
+    const ids = Array.from(indices.slice(t,t+3));
+    const triangle = ids.map(i=>{
+      const point=[p.getX(i),-p.getZ(i),p.getY(i)];
+      // Fascia mitres sit 0.01 ft proud of the slab. Query their nearest slab
+      // perimeter while retaining the authored position in the output.
+      if (heightAt(sections,point[0],point[1]) === null) {
+        let distance=FASCIA.proudFt*3, nearest=null;
+        for (const section of sections) {
+          const local=roofPoint(section,point,true),r=roofBounds({...section,roof_frame:null});
+          const q=roofPoint(section,[Math.max(r[0],Math.min(r[2],local[0])),Math.max(r[1],Math.min(r[3],local[1]))]);
+          const d=Math.hypot(q[0]-point[0],q[1]-point[1]);
+          if (d<distance) { distance=d;nearest=q; }
+        }
+        if (nearest) return [...nearest,point[2]];
+      }
+      return point;
+    });
+    for (const piece of roofTrianglePieces(triangle,cutters)) for (let i=1;i+1<piece.length;i++) {
+      for (const [u,v] of [piece[0],piece[i],piece[i+1]]) for (const [name,attribute] of attributes)
+        for (let k=0;k<attribute.itemSize;k++) output[name].push(
+          (1-u-v)*attribute.array[ids[0]*attribute.itemSize+k]
+          +u*attribute.array[ids[1]*attribute.itemSize+k]+v*attribute.array[ids[2]*attribute.itemSize+k]);
+    }
+  }
+  geometry.setIndex(null);
+  for (const [name,attribute] of attributes)
+    geometry.setAttribute(name,new THREE.Float32BufferAttribute(output[name],attribute.itemSize,attribute.normalized));
+  return geometry;
+}
+
+// Only joined sections need T-junction repair. Query nearby plan-space cells
+// along each edge; unrelated vertices never enter the collinearity test.
+function splitRoofEdges(edges, edgeKey) {
+  const boundary = [...edges.values()], vertices = new Map();
+  for (const [a,c] of boundary) for (const p of [a,c]) vertices.set(edgeKey(p,p), p);
+  const points = [...vertices.values()];
+  if (!points.length) return;
+  const x0 = Math.min(...points.map(p=>p[0])), y0 = Math.min(...points.map(p=>p[1]));
+  const span = Math.max(...points.map(p=>Math.max(p[0]-x0,p[1]-y0)));
+  const size = Math.max(1e-4, span/Math.max(1,Math.sqrt(points.length))), cells = new Map();
+  const cell = p => [Math.floor((p[0]-x0)/size),Math.floor((p[1]-y0)/size)];
+  for (const p of points) {
+    const key = cell(p).join(',');
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(p);
+  }
+  edges.clear();
+  for (const [a,c,finish,triangle] of boundary) {
+    const d = c.map((v,i)=>v-a[i]), length2 = d.reduce((n,v)=>n+v*v,0);
+    if (length2 < 1e-12) continue;
+    const cuts = [{t:0,p:a},{t:1,p:c}], nearby = new Set(), visited = new Set();
+    const steps = Math.max(1,Math.ceil(Math.max(Math.abs(d[0]),Math.abs(d[1]))/size));
+    for (let i=0;i<=steps;i++) {
+      const [x,y] = cell([a[0]+d[0]*i/steps,a[1]+d[1]*i/steps]);
+      for (let dx=-1;dx<=1;dx++) for (let dy=-1;dy<=1;dy++) {
+        const key = `${x+dx},${y+dy}`;
+        if (visited.has(key)) continue;
+        visited.add(key);
+        for (const p of cells.get(key) || []) nearby.add(p);
+      }
+    }
+    for (const p of nearby) {
+      const t = d.reduce((n,v,i)=>n+(p[i]-a[i])*v,0)/length2;
+      if (t > 1e-6 && t < 1-1e-6 && Math.hypot(...p.map((v,i)=>v-a[i]-t*d[i])) < 1e-5) cuts.push({t,p});
+    }
+    cuts.sort((p,q)=>p.t-q.t);
+    const split = cuts.filter((p,i)=>!i || p.t-cuts[i-1].t > 1e-6);
+    for (let i=0;i+1<split.length;i++) {
+      const p=split[i].p,q=split[i+1].p,key=edgeKey(p,q);
+      if (edges.has(key)) edges.delete(key); else edges.set(key,[p,q,finish,triangle]);
+    }
+  }
 }
 
 // Include edges: a wall on the next floor's outline supports its slab too.
@@ -349,7 +459,9 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   if (b.openings?.length) for (const r of ['window_frame', 'trim', 'door']) roles.add(r);
   if (b.stairs?.length) roles.add('porch_ceiling');
   const porches = allPorches(b);
+  const porchStairs = porches.flatMap(p => p.stairs || []);
   if (porches.length) for (const r of ['base', 'trim', 'lattice', 'patio_concrete', 'porch_ceiling']) roles.add(r);
+  if (porchStairs.some(s => s.rail)) roles.add('black_metal');
   for (const f of b.fixtures || []) {
     if (['counter', 'vanity'].includes(f.kind) && !f.top) roles.add('counter');
     if (['fridge', 'grill'].includes(f.kind)) roles.add('stainless');
@@ -394,6 +506,11 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     const role = materialKit.materials[ref.id] ? ref.id : Object.keys(materialKit.materials).find(r => materialKit.materials[r].asset === ref.id);
     finishes.push([slot, ref, role, resolved(role || ref.id), known[ref.id]]);
   }
+  for (const stair of porchStairs) {
+    for (const part of ['riser', 'tread']) if (stair.materials?.[part])
+      finishes.push(['porch-stair', part, resolved('patio_concrete', stair.materials[part])]);
+    if (stair.rail?.materials?.rail) finishes.push(['porch-stair', 'rail', resolved('black_metal', stair.rail.materials.rail)]);
+  }
   // Existing kit roles already participate above. Append only authored new
   // kinds, including level defaults, to preserve every legacy key when unset.
   for (const row of KINDS) if (row.scope === 'building' && !roles.has(row.kind)) {
@@ -408,9 +525,30 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   const angle = (b.rotation || 0) * Math.PI / 180, pos = b.position || [0, 0];
   const points = (local.length ? local : [[0, 0]]).map(([x, y]) => [pos[0] + x * Math.cos(angle) - y * Math.sin(angle), pos[1] + x * Math.sin(angle) + y * Math.cos(angle)]);
   const bounds = [0, 1].map(i => [Math.min(...points.map(p => p[i])), Math.max(...points.map(p => p[i]))]);
-  const grade = (plan.site?.terraces || []).filter(p => [0, 1].every(i =>
-    Math.max(...p.polygon.map(q => q[i])) + (p.blend ?? 6) >= bounds[i][0] &&
-    Math.min(...p.polygon.map(q => q[i])) - (p.blend ?? 6) <= bounds[i][1]))
+  // Flights reach beyond the porch bounds and sample their entire run for
+  // buried footings. Include terrain there too; retain legacy keys when absent.
+  const terraces = plan.site?.terraces || [];
+  const flightBounds = [];
+  if (porchStairs.length) {
+    const lowest = Math.min(0, ...terraces.map(p => p.height));
+    const lotPoint = ([x,y]) => [pos[0]+x*Math.cos(angle)-y*Math.sin(angle), pos[1]+x*Math.sin(angle)+y*Math.cos(angle)];
+    for (const porch of porches) {
+      const room = b.rooms?.find(r => r.id === porch.id) || {...porch,kind:'porch'};
+      const floor = (porch.floor ?? b.levels?.find(l => l.id === room.level)?.elevation ?? 0) + (room.floor_offset_ft || 0);
+      const run = Math.ceil(Math.max(0, buildingBase(plan,b)+floor-lowest)/(4/12))*(24/12);
+      for (const stair of porch.stairs || []) {
+        const frame = porchStairFrame(b,room,stair);
+        if (!frame) continue;
+        const corners = [frame.a, frame.a.map((v,i) => v+frame.axis[i]*frame.length)];
+        corners.push(...corners.map(p => p.map((v,i) => v+frame.out[i]*run)));
+        const lot = corners.map(lotPoint);
+        flightBounds.push([0,1].map(i => [Math.min(...lot.map(p=>p[i])),Math.max(...lot.map(p=>p[i]))]));
+      }
+    }
+  }
+  const grade = terraces.filter(p => [bounds,...flightBounds].some(rect => [0, 1].every(i =>
+    Math.max(...p.polygon.map(q => q[i])) + (p.blend ?? 6) >= rect[i][0] &&
+    Math.min(...p.polygon.map(q => q[i])) - (p.blend ?? 6) <= rect[i][1])))
     .map(p => [p.polygon, p.height, p.blend, p.edges?.map(e => e.edge)]);
   const models = [...(b.items || []).filter(i => i.asset).map(i => i.asset.replace(/^polyhaven:/, '')),
     ...(b.openings || []).filter(o => o.model).map(o => o.model)].map(id => [id, modelAssetKey(id, kit)]);
@@ -1118,9 +1256,10 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         local[l.id].add(group); mergeGroups.push(group);
       }
     }
-    const allSections = b.roof?.sections || [], sections = [], supportedSections = [], sectionIndices = [], supportedIndices = [];
+    const authoredSections = b.roof?.sections || [], allSections = joinedSections(authoredSections);
+    const sections = [], supportedSections = [], sectionIndices = [], supportedIndices = [];
     allSections.forEach((section, index) => {
-      if (isSupported(section)) { supportedSections.push(section); supportedIndices.push(index); }
+      if (isSupported(section)) { supportedSections.push(authoredSections[index]); supportedIndices.push(index); }
       else { sections.push(section); sectionIndices.push(index); }
     });
     const roofSidePlanes = sections.map(planes);
@@ -1137,7 +1276,6 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const identity = JSON.stringify([mat('roof', roofLevel(section), ref).uuid, ref.uv || null]);
       roofIdentities.set(key, identity); return identity;
     };
-    const envelope = roofEnvelope(sections, { materialKey: roofIdentity }).walled;
     const outlines = new Map(ordered.map(l => [l.id, l.outline?.length >= 3 ? [l.outline] : footprints(b.walls.filter(w => w.level === l.id))]));
     const uvParts = [];
     // This belongs to the lowest floor domain, including its viewing fade and
@@ -1173,22 +1311,17 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     }
     // Triangulate concave floor outlines into convex roof cutters. A floor at
     // the roof's plate also occupies the space above that roof (e.g. L2).
-    const floorCutters = new Map(ordered.map(l => [l.id, outlines.get(l.id).flatMap(poly => {
-      const contour = poly.map(p => new THREE.Vector2(...p));
-      return THREE.ShapeUtils.triangulateShape(contour, []).map(indices => {
-        const triangle = indices.map(i => poly[i]);
-        if (THREE.ShapeUtils.isClockWise(triangle.map(p => new THREE.Vector2(...p)))) triangle.reverse();
-        return triangle;
-      });
-    })]));
+    const floorCutters = roofFloorCutters(b);
+    const interior = roofInteriors(ordered, floorCutters);
+    const envelope = roofEnvelope(sections, { materialKey: roofIdentity, interior }).walled;
     const exclude = sections.map(s => ordered.filter(l => l.elevation >= s.plate)
       .flatMap(l => floorCutters.get(l.id)));
-    // Retained lower roofs serve walls under overhangs, never upper rooms;
-    // the visible envelope remains above occupied attic outlines.
-    const roofLayers = roofEnvelope(sections, { retainLower: true, exclude, materialKey: roofIdentity }).walled;
+    // Lower slabs survive below upper eaves outside occupied walls; all shell
+    // surfaces follow these solid-clipped triangles.
+    const roofLayers = roofEnvelope(sections, { retainLower: true, exclude, materialKey: roofIdentity, interior }).walled;
     const visibleRoof = envelope;
-    // Supported roofs retain their own envelopes, even below another roof.
-    // Stored floors own visibility. Only storeys reaching the slab cut it.
+    // Supported groups keep their own batching and floor visibility, with
+    // walled and other supported slabs supplied as cutters.
     const roofGroups = [{ sections, indices: sectionIndices, roofLayers, visibleRoof, exclude,
       roofSidePlanes, roofIdentity, supported: false, group: local.roof }];
     const supportedGroups = new Map(), supportedLevels = new Map(), supportCuts = new Map();
@@ -1215,8 +1348,16 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         const cutters = supportedRoofCutters(section, ordered, floorCutters, section.thickness_ft ?? ROOF_THICKNESS);
         supportCuts.set(section, cutters); return cutters;
       });
-      const mesh = roofMesh(entry.sections, { exclude: cuts, cutAll: true, materialKey: identity });
+      const slabSections = entry.indices.map(i => allSections[i]);
+      const extended = slabSections.some((s,i) => s !== entry.sections[i]);
+      const mesh = roofSolids(slabSections, { cutters: allSections, interior,
+        exclude: cuts, cutAll: true, materialKey: identity });
+      // The slab and its bottom grow; the ceiling, ends and supports stay authored.
+      const assemblyCutters = extended ? allSections.map((s,i) => entry.indices.includes(i) ? authoredSections[i] : s) : allSections;
+      const assembly = extended ? roofSolids(entry.sections, { cutters: assemblyCutters, interior,
+        exclude: cuts, cutAll: true, materialKey: identity }) : mesh;
       roofGroups.push({ ...entry, roofLayers: mesh, visibleRoof: mesh, exclude: cuts,
+        assembly, assemblyCutters,
         roofSidePlanes: entry.sections.map(planes), roofIdentity: identity, supported: true, group });
     }
     const combinedRoof = field => {
@@ -1243,7 +1384,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       if ((!retained || ref?.uv) && !data.ghost && activePiece && !geometry.userData.modelPartOverride) {
         const uv = (ref || surfaceRef(material.name, levels[activeSurface?.level])).uv;
         if (uv) uvParts.push({geometry, material, seed: seed || key, offset: uv,
-          key: JSON.stringify([part.startsWith('roof-plane:') ? b.id : data.kind === 'porch_post' ? seed : key, part || material.name, uv])});
+          key: JSON.stringify([part.startsWith('roof-plane:') ? b.id : ['porch_post','porch_stair'].includes(data.kind) ? seed : key, part || material.name, uv])});
         else offsetSurfaceUvs(geometry, material, seed || key);
       }
       const object = retained || addMesh(group, geometry, data.ghost ? ghost : material);
@@ -1691,7 +1832,8 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         for(const i of [0,1,2,0,2,3])empty.push(...p[i]);
         const object=mesh(roofGroup,roofGeometry(empty),plain('solar_zone','#285888')); object.material.transparent=true; object.material.opacity=.2;}
     }
-    for (const {sections, indices, roofLayers, visibleRoof, exclude, roofSidePlanes, roofIdentity, supported, group: roofGroup} of roofGroups) {
+    for (const {sections, indices, roofLayers, visibleRoof, assembly = roofLayers, assemblyCutters = allSections, exclude, roofSidePlanes, roofIdentity, supported, group: roofGroup} of roofGroups) {
+    const removed = assembly.removed?.some(pieces => pieces.length) ? roofRemovedPolygons(sections, assembly) : [];
     const boxSection = supported ? sections[sections.length - 1] : null;
     const boxRecord = boxSection ? b.roofs?.find(r => r.id === (boxSection.roof || boxSection.id)) || boxSection : null;
     const boxThickness = boxSection?.thickness_ft ?? ROOF_THICKNESS;
@@ -1721,6 +1863,8 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     if (prepared?.hasFlat) supportedCeilings.set(boxSection.roof || boxSection.id, prepared.ceilingZ);
     for (let index = 0; index < sections.length; index++) {
       const section = sections[index], positions = [];
+      const extended = allSections[indices[index]] !== authoredSections[indices[index]];
+      const joined = extended || !!roofLayers.removed?.[index]?.length;
       const thickness = supported ? section.thickness_ft ?? ROOF_THICKNESS : ROOF_THICKNESS;
       const bare = supported && section.fascia === false;
       const supRec = supported ? (b.roofs?.find(r => r.id === (section.roof || section.id)) || section) : null;
@@ -1766,11 +1910,11 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         mesh(roofGroup,geometry,finish.material,null,null,finish.ref,planePart(finish.edge));
       } else for (const finish of finishes.values()) if (finish.positions.length)
         mesh(roofGroup, roofGeometry(finish.positions), finish.material, null, null, finish.ref, planePart(finish.edge));
-      const block = section.block || section.rect;
+      const authored = authoredSections[indices[index]], block = authored.block || authored.rect;
       // Editor only: the live house view and wall panels never show the check marker (user,
       // 2026-11-14: "no idea why it shows on the panel").
       if (!viewing && positions.length && !section.dormer_of
-          && section.rect.every((v, i) => Math.abs(v - block[i]) <= 1)
+          && authored.rect.every((v, i) => Math.abs(v - block[i]) <= 1)
           && Array.isArray(b.roof?.flags) && b.roof.flags.some(flag => Array.isArray(flag?.block_rect)
             && flag.block_rect.length === 4 && typeof flag.text === 'string'
             && flag.block_rect.every((v, i) => Number.isFinite(v) && Math.abs(v - block[i]) <= 1))) {
@@ -1798,6 +1942,10 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           if (edges.has(key)) edges.delete(key); else edges.set(key, [a, c, triangleFinishes[t/9], triangle]);
         }
       }
+      // Convex cuts can leave a long triangle edge opposite several shorter
+      // edges. Split those T junctions before cancelling shared shell edges;
+      // otherwise triangulation seams incorrectly acquire thickness bands.
+      if (joined) splitRoofEdges(edges, edgeKey);
       for (const [a, c, finish, triangle] of edges.values()) {
         const identity = JSON.stringify([finish.material.uuid,finish.ref.uv || null]);
         const shared = sections.some((other,j) => j !== index && roofSidePlanes[j].some(plane => {
@@ -1810,36 +1958,63 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         }));
         // A shared coplanar material seam has no exposed thickness. Two bands
         // here would occupy the same plane (and fight for double-sided looks).
-        if (!shared) band(a, c, finish.stitching);
+        let valley = false;
+        if (!shared && joined) {
+          const r = roofBounds(section.roof_frame ? {...section,roof_frame:null} : section);
+          const localEdge = section.roof_frame ? [a,c].map(p=>roofPoint(section,p,true)) : [a,c];
+          const perimeter = [0,1].some(axis => [r[axis],r[axis+2]].some(end => localEdge.every(p=>Math.abs(p[axis]-end)<1e-5)));
+          valley = (!perimeter || extended) && roofValleyEdge(section, a, c, allSections, extended ? 1e-5 : 0);
+        }
+        if (!shared && !valley) band(a, c, finish.stitching);
       }
-      if (!boxed && !coplanarFlatUnderside && !fullyClosedShedBox && underside.length) mesh(roofGroup, roofGeometry(underside), bare ? mat('roof', roofLevel(section), roofRef(section)) : kindMat('soffit', section), null, null, bare ? roofRef(section) : kindRef('soffit', section), bare ? planePart(finishes.values().next().value?.edge) : '');
+      if (!boxed && !coplanarFlatUnderside && (!fullyClosedShedBox || extended) && underside.length) mesh(roofGroup, roofGeometry(underside), bare ? mat('roof', roofLevel(section), roofRef(section)) : kindMat('soffit', section), null, null, bare ? roofRef(section) : kindRef('soffit', section), bare ? planePart(finishes.values().next().value?.edge) : '');
       // These outward-facing shell edges are the visible covering thickness.
       for (const finish of finishes.values()) if (!boxed && finish.stitching.length)
         mesh(roofGroup, roofGeometry(finish.stitching), finish.material, null, null, finish.ref, planePart(finish.edge));
       // Only exposed section perimeters receive fascia / rake boards. Face
       // intersections and triangulation edges never grow decorative trim.
       const rect = roofBounds(section.roof_frame ? {...section, roof_frame:null} : section);
-      for (let t = 0; !bare && t < visibleRoof.section.length; t++) {
-        if (visibleRoof.section[t] !== index) continue;
-        const triangle = [0, 3, 6].map(i => Array.from(visibleRoof.positions.slice(t * 9 + i, t * 9 + i + 3)));
-        for (let i = 0; i < 3; i++) {
-          const a = triangle[i], c = triangle[(i + 1) % 3];
-          const edgeA = section.roof_frame ? roofPoint(section,a,true) : a,
-            edgeC = section.roof_frame ? roofPoint(section,c,true) : c;
-          for (let axis = 0; axis < 2; axis++) for (const sign of [-1, 1]) {
-            if (framedEndAt(edgeA, edgeC, axis, sign)) continue;
-            const end = rect[axis + (sign > 0 ? 2 : 0)];
-            if (Math.abs(edgeA[axis] - end) > 1e-5 || Math.abs(edgeC[axis] - end) > 1e-5) continue;
-            const mid = [(edgeA[0] + edgeC[0]) / 2, (edgeA[1] + edgeC[1]) / 2];
-            mid[axis] += sign * 1e-4;
-            const outside = heightAt(sections, ...(section.roof_frame ? roofPoint(section,mid) : mid));
-            if (outside !== null && outside >= (a[2] + c[2]) / 2 - 1e-3) continue;
-            // Keep the finish just proud of the solid shell's edge so the
-            // roof and trim materials never occupy the same vertical plane.
-            const proud = p => section.roof_frame
-              ? roofPoint(section,roofPoint(section,p,true).map((v,i)=>i===axis?v+sign*FASCIA.proudFt:v))
-              : p.map((v, i) => i === axis ? v + sign * FASCIA.proudFt : v);
-            band(proud(a), proud(c), trim, FASCIA.depthFt);
+      const grownSupported = supported && extended;
+      const highAxis = section.low_side?.[0] === 'x' ? 0 : 1;
+      const highSign = section.low_side?.[1] === '0' ? 1 : -1;
+      const highEnd = rect[highAxis + (highSign > 0 ? 2 : 0)];
+      // Keep authored perimeter trim except the buried high edge. Add only the
+      // new rake segments from the slab, without moving closed-end framing.
+      const trimSources = grownSupported ? [[assembly, false], [visibleRoof, true]] : [[visibleRoof, false]];
+      for (const [trimRoof, strip] of trimSources) {
+        for (let t = 0; !bare && t < trimRoof.section.length; t++) {
+          if (trimRoof.section[t] !== index) continue;
+          const triangle = [0, 3, 6].map(i => Array.from(trimRoof.positions.slice(t * 9 + i, t * 9 + i + 3)));
+          for (let i = 0; i < 3; i++) {
+            let a = triangle[i], c = triangle[(i + 1) % 3];
+            let edgeA = section.roof_frame ? roofPoint(section,a,true) : a,
+              edgeC = section.roof_frame ? roofPoint(section,c,true) : c;
+            if (strip) {
+              const da = highSign * (edgeA[highAxis] - highEnd), dc = highSign * (edgeC[highAxis] - highEnd);
+              if (Math.max(da, dc) <= 1e-5) continue;
+              if (Math.min(da, dc) < 0) {
+                const p = a.map((v,k) => v + (c[k]-v) * da/(da-dc));
+                if (da < 0) a = p; else c = p;
+                edgeA = section.roof_frame ? roofPoint(section,a,true) : a;
+                edgeC = section.roof_frame ? roofPoint(section,c,true) : c;
+              }
+            }
+            for (let axis = 0; axis < 2; axis++) for (const sign of [-1, 1]) {
+              if (grownSupported && axis === highAxis && (strip || sign === highSign)) continue;
+              if (!strip && framedEndAt(edgeA, edgeC, axis, sign)) continue;
+              const end = rect[axis + (sign > 0 ? 2 : 0)];
+              if (Math.abs(edgeA[axis] - end) > 1e-5 || Math.abs(edgeC[axis] - end) > 1e-5) continue;
+              const mid = [(edgeA[0] + edgeC[0]) / 2, (edgeA[1] + edgeC[1]) / 2];
+              mid[axis] += sign * 1e-4;
+              const outside = heightAt(supported && joined ? assemblyCutters : sections, ...(section.roof_frame ? roofPoint(section,mid) : mid));
+              if (outside !== null && outside >= (a[2] + c[2]) / 2 - 1e-3) continue;
+              // Keep the finish just proud of the solid shell's edge so the
+              // roof and trim materials never occupy the same vertical plane.
+              const proud = p => section.roof_frame
+                ? roofPoint(section,roofPoint(section,p,true).map((v,i)=>i===axis?v+sign*FASCIA.proudFt:v))
+                : p.map((v, i) => i === axis ? v + sign * FASCIA.proudFt : v);
+              band(proud(a), proud(c), trim, FASCIA.depthFt);
+            }
           }
         }
       }
@@ -1856,7 +2031,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           return direction > 0 ? poly : poly.reverse();
         });
       });
-      const steps = supported ? [] : stepFaces(sections, { section: index, exclude, wallCover });
+      const steps = supported ? [] : stepFaces(sections, { section: index, exclude, wallCover, visible: roofLayers });
       if (steps.length) mesh(roofGroup, roofGeometry(steps), mat('siding'));
       // Clip standing seams to each face triangle, running down its gradient.
       // Adjacent triangles meet at the same seam spacing in plan feet.
@@ -1992,6 +2167,8 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           cuts: exclude.flat(), recordEdges: record.edges, sidingIsBatten, _prepared: prepared,
         }) : [];
         for (const part of underParts) {
+          if (removed.length) trimRoofPart(part.geometry, removed, sections);
+          if (!part.geometry.attributes.position.count) { part.geometry.dispose(); continue; }
           let partRef, partMat;
           if (part.slot === 'underside') {
             const ownRef = resolveSlot('underside', { item: record, building: b, level: roofLevel(section) }) || plan.materials?.underside;
@@ -2290,6 +2467,33 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           Math.max(slab.min.z+c.at[1],0,-c.at[1]-slab.max.z)) : 0;
         if (outside <= 4) porchColumnBounds.get(porchId).union(bounds);
         use(po, 'porch', porchId);
+      }
+      for (const [stairIndex, stair] of (po.stairs || []).entries()) {
+        const frame = porchStairFrame(b, room || { ...po, kind: 'porch', level: po.level || first.id }, stair);
+        if (!frame) continue;
+        // Sample the actual lot terrain, then return the emitted geometry to
+        // the same building-local group as the slab (including its base).
+        const angle = (b.rotation || 0) * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+        const rotate = p => [cos * p[0] - sin * p[1], sin * p[0] + cos * p[1]];
+        const a = rotate(frame.a), worldFrame = { ...frame,
+          a: [a[0] + position[0], a[1] + position[1]], axis: rotate(frame.axis), out: rotate(frame.out) };
+        const porchPiece = activePiece;
+        activePiece = { ...porchPiece, kind: 'porch_stair', pieceId: stairRef(po, stairIndex), parentPieceId: porchPiece.pieceId, part: 'stair' };
+        stairFlight(plan, worldFrame, base + floor, stair, (geometry, part, role, stairSlot) => {
+          geometry.translate(-position[0], -base, position[1]).rotateY(-angle);
+          // Unslotted bodies share the solid foundation (or the porch slab
+          // for post foundations); treads share the slab's finish and UVs.
+          const foundationBody = !stairSlot && part === 'riser' && solid;
+          const slabPart = !stairSlot && part !== 'rail' && !foundationBody;
+          const slabLevel = room ? levels[room.level] : null;
+          const ref = foundationBody ? surfaceRef('base', null, foundation.materials.solid)
+            : slabPart ? surfaceRef('patio_concrete', slabLevel, room?.floor_material) : surfaceRef(role, null, stairSlot);
+          const finish = foundationBody ? slot('solid', 'base') : slabPart ? mat('patio_concrete', slabLevel, room?.floor_material)
+            : material(() => materialSlot(stairSlot, role, materialKit, tier, materials, mat));
+          tagPart(mesh(local[first.id], geometry, finish, null, `${b.id}:${porchPiece.pieceId}`,
+            ref, `stair:${part}`), 'stair');
+        });
+        activePiece = porchPiece;
       }
       const porchWalls = b.walls.filter(w => w.exterior && (levels[w.level]?.elevation ?? 0) <= floor
         && (levels[w.level]?.elevation ?? 0) + w.height > floor);

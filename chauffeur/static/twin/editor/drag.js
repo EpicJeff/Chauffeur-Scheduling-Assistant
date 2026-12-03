@@ -18,7 +18,7 @@ export function createDrag({ view, model, onPreview, onCommit }) {
     let move;
     try { move = moveGesture(source, selection); }
     catch (error) { if (error instanceof LocalMissing) return false; throw error; }
-    if (selection.kind === 'wall' && !move.normal) return false;
+    if (['wall', 'side'].includes(selection.kind) && !move.normal) return false;
     lastDragFrameMs = null;
     gesture = { source, ...move, selection, start: [...start], by: [0, 0], preview: null };
     return true;
@@ -34,8 +34,8 @@ export function createDrag({ view, model, onPreview, onCommit }) {
     const anchors = (b.anchors || []).flatMap(a => {
       try { return [hostPoint(b, a.host).slice(0, 2)]; } catch { return []; }
     });
-    const origin = g.normal ? g.piece.from.map((v, i) => (v + g.piece.to[i]) / 2)
-      : g.piece.at || b.joints.find(j => j.id === g.piece.joints[0]).at;
+    const origin = g.origin || (g.normal ? g.piece.from.map((v, i) => (v + g.piece.to[i]) / 2)
+      : g.piece.at || b.joints.find(j => j.id === g.piece.joints[0]).at);
     if (g.normal) by = g.normal.map(v => v * dot(by, g.normal));
     g.direction = [...by];
     const destination = shifted(origin, by);
@@ -46,7 +46,7 @@ export function createDrag({ view, model, onPreview, onCommit }) {
     const join = !free && g.selection.kind === 'joint' && joinTarget(g.source, b.id, level.id, g.piece.id, destination);
     const snap = free ? { point: destination } : join ? { point: join.at } : snapTo(destination, { joints, walls, anchors, reach,
       below: b.walls.filter(w => w.level === below?.id) });
-    // A wall has one degree of freedom. Reject a snap that would pull it along itself.
+    // A wall or room side has one degree of freedom. Reject tangential snaps.
     const correction = delta(snap.point, destination);
     if (!g.normal || Math.abs(correction[0] * g.normal[1] - correction[1] * g.normal[0]) < 1e-5)
       by = delta(snap.point, origin);
@@ -78,7 +78,9 @@ export function createDrag({ view, model, onPreview, onCommit }) {
       return;
     }
     const { kind, id, building } = g.selection;
-    const operation = kind === 'joint' ? { op: 'move_joint', building, joint: id, to: shifted(g.piece.at, g.by) }
+    const operation = kind === 'side' ? { op: 'move_joints', building,
+      joints: g.building.joints.filter(j => g.moved.has(j.id)).map(j => ({ joint: j.id, to: shifted(j.at, g.by) })) }
+      : kind === 'joint' ? { op: 'move_joint', building, joint: id, to: shifted(g.piece.at, g.by) }
       : { op: kind === 'wall' ? 'move_wall' : 'move_room', building, [kind]: id, by: g.by };
     // Release the welded graph too: the drag buffers still contain both ends.
     const released = applyLocal(g.source, operation)?.plan;

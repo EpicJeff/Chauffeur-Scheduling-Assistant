@@ -8154,6 +8154,8 @@ class HouseDesignTool(BaseModel):
         "add_level (name, elevation, ceiling); move_building (to:[x,y] in lot feet); "
         "rotate_building (rotation, about?:[x,y] in lot feet); "
         "add_porch_post(building,porch,at?,size?,id?); update_porch_post(building,porch,post,at?,size?); delete_porch_post(building,porch,post). "
+        "add_porch_stair(building,porch,at?,width_ft?,riser_in?,tread_in?,treads?,rail?,materials?); update_porch_stair(building,porch,stair,...same fields); delete_porch_stair(building,porch,stair). Stairs sit on an open porch side and run down to the ground. "
+        "To move one side of a room or porch straight, move_joints every corner on that side by the same perpendicular offset. "
         "move_posts_to_roof (building, porch, roof): only by explicit request after explaining posts move to the roof, the porch floor stays, and the roof stops shaping walls and gables under it; requires porch columns, an overlapping shed roof on the same floor, and no existing roof supports; keeps positions, size and column material; one undo step. "
         "set_material (target:{wall, side}|{room, surface:floor|ceiling|walls}|{roof}|{roof, part:support}|{roof, part:underside}|{level, role}|{building, role}, "
         "material:{id, color} or null clears override); "
