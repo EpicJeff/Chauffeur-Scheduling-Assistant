@@ -120,7 +120,8 @@ def _batch_preflight(model, members):
                         else:
                             module.mint_columns(buildings[scope],post_details[porch_key])
                     detail = post_details[porch_key]
-                    ref = member.get('id',module.next_id(detail))
+                    ref = ((member.get('id') if member.get('id') is not None else module.next_id(detail, buildings[scope]))
+                           if stair else member.get('id',module.next_id(detail)))
                     if isinstance(ref,str):
                         added_posts.add((scope,member.get('porch'),ref))
                         detail.setdefault(collection,[]).append({'id':ref})

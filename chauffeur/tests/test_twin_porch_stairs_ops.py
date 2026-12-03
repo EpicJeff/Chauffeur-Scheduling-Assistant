@@ -113,6 +113,20 @@ class Stairs(unittest.TestCase):
         self.assertEqual(detail(after)['stairs'][0]['id'], 'pstair:patio:1')
         self.assertEqual(model, saved)
 
+    def test_batch_add_then_update_uses_minted_id(self):
+        model = house()
+        other = copy.deepcopy(detail(model))
+        other.update(id='other-patio', stairs=[dict(id='pstair:patio:0', at=[8, 0])])
+        model['buildings'][0]['porches_detail'].append(other)
+        after, _ = ops.apply(model, dict(op='batch', ops=[command('add'), command('update', stair='pstair:patio:1', width_ft=5)]))
+        self.assertEqual([(s['id'], s['width_ft']) for s in detail(after)['stairs']], [('pstair:patio:1', 5)])
+        after, _ = ops.apply(house(), dict(op='batch', ops=[command('add', id=None), command('update', stair='pstair:patio:0', width_ft=5)]))
+        self.assertEqual([(s['id'], s['width_ft']) for s in detail(after)['stairs']], [('pstair:patio:0', 5)])
+
+    def test_empty_id_refused(self):
+        with self.assertRaises(ops.Refused):
+            ops.apply(house(), command('add', id=''))
+
     def test_detail_only_bad_polygon_refused(self):
         model = house()
         model['buildings'][0]['porches_detail'].append(

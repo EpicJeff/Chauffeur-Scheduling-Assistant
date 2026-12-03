@@ -167,8 +167,8 @@ def mint_stairs(detail):
         stair.setdefault('id', stair_ref(detail, i))
 
 
-def next_id(detail, building=None):
-    used = _used_ids(building) if building is not None else set()
+def next_id(detail, building):
+    used = _used_ids(building)
     used.update(stair_ref(detail, i) for i in range(len(detail.get('stairs', []))))
     n = len(detail.get('stairs', []))
     while f"pstair:{detail['id']}:{n}" in used:
@@ -226,7 +226,7 @@ def apply_op(model, op, actor='person'):
         record = {} if adding else deepcopy(records[index])
         record.update({k: deepcopy(op[k]) for k in FIELDS if k in op})
         if adding:
-            record['id'] = op.get('id') or next_id(candidate, building)
+            record['id'] = op['id'] if op.get('id') is not None else next_id(candidate, building)
         defaulting = adding and record.get('at') is None
         if defaulting:
             record['at'] = [0, 0]  # Validate settings before choosing a span and clamping width.

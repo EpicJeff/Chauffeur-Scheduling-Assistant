@@ -425,6 +425,7 @@ function applyOne(plan, operation, mutable = false) {
     if ([porch,room].some(p => ['ghost','proposal'].includes(p?.state))) return null;
     const detail = porch || {id:room.id, polygon:structuredClone(room.polygon), level:room.level,
       floor:building.levels.find(l => l.id === room.level).elevation, columns:[]};
+    // Python source of truth: services.twin_plan._polygon.
     if (!room && (!Array.isArray(detail.polygon) || detail.polygon.length < 3
       || !detail.polygon.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))))
       throw new LocalMissing('That porch is missing.');
