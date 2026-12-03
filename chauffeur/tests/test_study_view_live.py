@@ -678,7 +678,7 @@ def check_final_review_fixes(served, review_shots=None):
             errors, dialogs = _open(served, page, 'kid')
             study = page.locator('#pwa-study-body')
 
-            # 1. Two upcoming tests linked to one unit: second test goes straight to Make practice test
+            # 1. Two upcoming tests linked to one unit: second test goes straight to New practice test
             #    (no picker and no GET /api/study/units).
             unit_gets = []
             units_pat = '**/api/study/units?*'
@@ -690,7 +690,7 @@ def check_final_review_fixes(served, review_shots=None):
                 )
                 study.locator('[data-study-make-test]').wait_for()
                 second_text = study.inner_text()
-                assert 'Make practice test' in second_text, second_text
+                assert 'New practice test' in second_text, second_text
                 assert 'Which unit is this test on?' not in second_text, second_text
                 assert not unit_gets, f'Linked test should not fetch units: {unit_gets}'
             finally:
@@ -1108,6 +1108,620 @@ def check_round2_fixes(served):
         study_check.grade = orig_grade
 
 
+def check_full_coverage_and_draws(served):
+    """Full coverage UI and practice test draw flow:
+    - Unit page shows coverage line and Covers lines; tapping Covers expands topics, counts,
+      coming up badge, and a named gap, and folds back on second tap.
+    - Coverage line shows both 'being built' and 'not covered' when both apply.
+    - Practice test: New practice test POSTs /draw (not /build); small_pool message appears when pool < 10;
+      finishing a draw and tapping Take another draws a different 15-question set from a pool > 15.
+    """
+    from models.schemas import KidTask
+
+    u_cov = ss.create_unit('kid', 'bio_101', 'Ecology')
+    mc1, _ = ss.upsert_canvas_material(
+        u_cov['id'], 'kid', 'eco_1', type='Page', title='Food Webs and Carbon', position=1,
+        text='Producers capture energy. Decomposers recycle carbon.',
+        canvas_updated=None, readable=True, meta={'drip': True})
+    mc2, _ = ss.upsert_canvas_material(
+        u_cov['id'], 'kid', 'eco_2', type='Page', title='Water Movement', position=2,
+        text='Evaporation, condensation, precipitation, and transpiration cycle water.',
+        canvas_updated=None, readable=True, meta={'drip': True})
+    mc3, _ = ss.upsert_canvas_material(
+        u_cov['id'], 'kid', 'eco_3', type='Page', title='Major Biomes', position=3,
+        text='Desert biomes receive very little yearly rainfall.',
+        canvas_updated=None, readable=True, meta={'drip': True})
+    ss.update_unit(u_cov['id'], {'hand_line': 2})
+
+    gap_text = 'Transpiration releases water vapour from plant leaves.'
+    point_defs = [
+        (mc1, 'Food Webs', 'Producers convert sunlight into food energy.', True, 0),
+        (mc1, 'Food Webs', 'Consumers obtain energy by eating other organisms.', True, 0),
+        (mc1, 'Carbon Cycle', 'Plants take in carbon dioxide during photosynthesis.', True, 0),
+        (mc1, 'Carbon Cycle', 'Respiration releases carbon dioxide back to the air.', True, 0),
+        (mc1, 'Carbon Cycle', 'Decomposers return carbon from dead matter to soil.', True, 0),
+        (mc2, 'Water Cycle', 'Evaporation turns liquid water into water vapour.', True, 0),
+        (mc2, 'Water Cycle', 'Condensation forms clouds from cooling water vapour.', True, 0),
+        (mc2, 'Water Cycle', 'Precipitation falls as rain, snow, sleet, or hail.', True, 0),
+        (mc2, 'Water Cycle', gap_text, False, 2),
+        (mc3, 'Biomes', 'Deserts receive less than 25 cm of rain each year.', True, 0),
+    ]
+    by_topic = {}
+    q_seq = 0
+    for mat, topic, text, has_bullet, tries in point_defs:
+        pt = ss.add_point(u_cov['id'], mat['id'], topic, text)
+        if tries:
+            ss.update_point(pt['id'], {'tries': tries})
+        if has_bullet:
+            by_topic.setdefault(topic, []).append((mat['id'], pt['id'], text))
+        ans = {
+            'kind': 'choice', 'choices': [f'Fact {q_seq + 1}', 'Unrelated A', 'Unrelated B'],
+            'correct_index': 0, 'correct': f'Fact {q_seq + 1}', 'why': text,
+        }
+        ss.add_card(u_cov['id'], mat['id'], f'Card for {text}', ans, point_id=pt['id'])
+        per_point = 2 if mat['id'] != mc3['id'] else 1
+        for k in range(per_point):
+            q_seq += 1
+            q_ans = {
+                'kind': 'choice', 'choices': [f'Right {q_seq}', f'Wrong A {q_seq}', f'Wrong B {q_seq}'],
+                'correct_index': 0, 'correct': f'Right {q_seq}', 'why': text,
+            }
+            ss.add_question(
+                u_cov['id'], pt['id'], mat['id'], 'why' if k else 'recall',
+                f'Pool Q{q_seq} ({topic}): {text}', q_ans,
+            )
+    for topic, entries in by_topic.items():
+        ss.add_section(
+            u_cov['id'], topic,
+            [t for _, _, t in entries],
+            list(dict.fromkeys(mid for mid, _, _ in entries)),
+            topic=topic, bullet_points=[[pid] for _, pid, _ in entries],
+        )
+
+    eco_task = KidTask(
+        id='eco_unit_test', member_id='kid', source='ics', title='Ecology Unit Test',
+        due_date=_d(3), kind='test', course_key='bio_101', course_label='BIO.101').model_dump()
+    storage.add_kid_task(eco_task)
+    ss.set_test_units('eco_unit_test', [u_cov['id']], by_hand=True)
+
+    # Small-pool unit with both 'being built' and 'not covered' points.
+    u_small = ss.create_unit('kid', 'bio_101', 'Weather Tools')
+    ms1, _ = ss.upsert_canvas_material(
+        u_small['id'], 'kid', 'wt_1', type='Page', title='Gauges', position=1,
+        text='Thermometers measure temperature. Barometers measure pressure. Anemometers measure wind.',
+        canvas_updated=None, readable=True, meta={})
+    sp1 = ss.add_point(u_small['id'], ms1['id'], 'Instruments', 'Thermometers measure air temperature.')
+    sp2 = ss.add_point(u_small['id'], ms1['id'], 'Instruments', 'Barometers measure air pressure.')
+    sp3 = ss.add_point(u_small['id'], ms1['id'], 'Instruments', 'Anemometers measure wind speed.')
+    ss.update_point(sp3['id'], {'tries': 2})
+    ss.add_section(u_small['id'], 'Instruments', [sp1['text']], [ms1['id']],
+                   topic='Instruments', bullet_points=[[sp1['id']]])
+    for i, sp in enumerate((sp1, sp2, sp3), 1):
+        ans = {'kind': 'choice', 'choices': [f'Tool {i}', 'Other'], 'correct_index': 0, 'correct': f'Tool {i}', 'why': sp['text']}
+        if sp['id'] == sp1['id']:
+            ss.add_card(u_small['id'], ms1['id'], f'Card {i}?', ans, point_id=sp['id'])
+        ss.add_question(u_small['id'], sp['id'], ms1['id'], 'recall', f'Small Q{i}?', ans)
+    small_task = KidTask(
+        id='eco_small_quiz', member_id='kid', source='ics', title='Weather Tools Quiz',
+        due_date=_d(4), kind='test', course_key='bio_101', course_label='BIO.101').model_dump()
+    storage.add_kid_task(small_task)
+    ss.set_test_units('eco_small_quiz', [u_small['id']], by_hand=True)
+
+    with _browser_ctx(served) as page:
+        errors, dialogs = _open(served, page, 'kid')
+        study = page.locator('#pwa-study-body')
+
+        # 1. Unit page shows coverage line and Covers lines; tapping expands & folds.
+        page.evaluate(f"pwaStudyOpenUnit('kid', '{u_cov['id']}')")
+        study.locator('[data-study-coverage]').wait_for()
+        cov_text = study.locator('[data-study-coverage]').inner_text()
+        assert cov_text.strip() == '10 points · 1 not covered', f'Unexpected coverage line: {cov_text!r}'
+
+        sheet_covers = study.locator('[data-study-covers="sheet"]')
+        sheet_btn = sheet_covers.locator('[data-study-covers-toggle]')
+        sheet_list = sheet_covers.locator('[data-study-covers-list]')
+        assert sheet_btn.evaluate('el => el.tagName') == 'BUTTON', 'Covers toggle must be a real button'
+        assert sheet_btn.get_attribute('aria-expanded') == 'false'
+        assert not sheet_list.is_visible(), 'Covers list must start folded'
+        summary_text = sheet_btn.inner_text()
+        assert 'Covers: Food Webs, Carbon Cycle, Water Cycle, +1 more · 1 gap' in summary_text, summary_text
+
+        cards_covers = study.locator('[data-study-covers="cards"]')
+        cards_summary = cards_covers.locator('[data-study-covers-toggle]').inner_text()
+        assert 'Covers: Food Webs, Carbon Cycle, Water Cycle, +1 more' in cards_summary, cards_summary
+        assert 'gap' not in cards_summary, cards_summary
+
+        # Tap to expand Study sheet Covers.
+        sheet_btn.click()
+        assert sheet_btn.get_attribute('aria-expanded') == 'true'
+        sheet_list.wait_for(state='visible')
+        expanded_text = sheet_list.inner_text()
+        assert 'Food Webs' in expanded_text and '2 points' in expanded_text, expanded_text
+        assert 'Carbon Cycle' in expanded_text and '3 points' in expanded_text, expanded_text
+        assert 'Water Cycle' in expanded_text and '4 points' in expanded_text, expanded_text
+        assert gap_text in expanded_text, expanded_text
+        assert 'Biomes' in expanded_text and 'coming up' in expanded_text and '1 point' in expanded_text, expanded_text
+
+        # Tap again to fold.
+        sheet_btn.click()
+        assert sheet_btn.get_attribute('aria-expanded') == 'false'
+        assert not sheet_list.is_visible(), 'Second tap must fold Covers list'
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+        # 1b. Unit with both building and not_covered points shows both parts.
+        page.evaluate(f"pwaStudyOpenUnit('kid', '{u_small['id']}')")
+        study.locator('[data-study-coverage]').wait_for()
+        small_cov = study.locator('[data-study-coverage]').inner_text().strip()
+        assert small_cov == '3 points · 1 being built · 1 not covered', small_cov
+        for kind in ('sheet', 'cards'):
+            covers = study.locator(f'[data-study-covers="{kind}"]')
+            covers.locator('[data-study-covers-toggle]').click()
+            missing = covers.locator('[data-study-covers-missing]').inner_text()
+            assert f"Being built: {sp2['text']}" in missing, missing
+            assert f"Not covered: {sp3['text']}" in missing, missing
+            assert f"Not covered: {sp2['text']}" not in missing, missing
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+        # 2. Small-pool practice test: New practice test draws and shows small_pool notice.
+        page.evaluate(
+            f"pwaStudyOpenTest('kid', 'eco_small_quiz', "
+            f"{{title: 'Weather Tools Quiz', due_date: '{_d(4)}', class_key: 'bio_101'}})"
+        )
+        study.locator('[data-study-make-test]').wait_for()
+        assert 'New practice test' in study.locator('[data-study-make-test]').inner_text()
+        study.locator('[data-study-make-test]').click()
+        study.locator('[data-study-small-pool]').wait_for()
+        sp_text = study.locator('[data-study-small-pool]').inner_text()
+        assert 'Only 3 questions so far; more come as the unit is taught.' in sp_text, sp_text
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+        # 3. Practice test with pool > 15: New practice test POSTs /draw, finish, Take another gives different set.
+        post_urls = []
+        def _watch_req(req):
+            if '/api/study/tests/eco_unit_test/' in req.url and req.method == 'POST':
+                post_urls.append(req.url)
+        page.on('request', _watch_req)
+        try:
+            page.evaluate(
+                f"pwaStudyOpenTest('kid', 'eco_unit_test', "
+                f"{{title: 'Ecology Unit Test', due_date: '{_d(3)}', class_key: 'bio_101'}})"
+            )
+            study.locator('[data-study-make-test]').wait_for()
+            assert 'New practice test' in study.locator('[data-study-make-test]').inner_text()
+            with page.expect_response(
+                lambda r: r.url.endswith('/api/study/tests/eco_unit_test/draw') and r.request.method == 'POST'
+            ) as draw1_info:
+                study.locator('[data-study-make-test]').click()
+            draw1 = draw1_info.value.json()
+            study.locator('[data-study-start-test]').wait_for()
+            assert len(post_urls) == 1 and post_urls[0].endswith('/draw'), post_urls
+            assert all('/build' not in u for u in post_urls), post_urls
+            assert study.locator('[data-study-small-pool]').count() == 0, 'Pool of 18 must not show small_pool note'
+
+            test_covers = study.locator('[data-study-covers="test"]')
+            test_covers.wait_for()
+            assert 'Covers:' in test_covers.inner_text(), test_covers.inner_text()
+
+            # Complete all 15 questions of Draw 1.
+            study.locator('[data-study-start-test]').click()
+            study.locator('[data-study-covers="test"]').wait_for()
+            for i in range(15):
+                study.locator('[data-study-counter]', has_text=f'{i + 1} of 15').wait_for()
+                study.locator('[data-study-choice="0"]').click()
+                study.locator('[data-study-next]').wait_for()
+                study.locator('[data-study-next]').click()
+
+            study.locator('[data-study-attempt-line]').wait_for()
+            take_another = study.locator('[data-study-take-another]')
+            take_another.wait_for()
+            assert 'Take another' in take_another.inner_text()
+            with page.expect_response(
+                lambda r: r.url.endswith('/api/study/tests/eco_unit_test/draw') and r.request.method == 'POST'
+            ) as draw2_info:
+                take_another.click()
+            draw2 = draw2_info.value.json()
+            study.locator('[data-study-start-test]').wait_for()
+
+            assert len(post_urls) == 2 and post_urls[1].endswith('/draw'), post_urls
+            assert draw1['test_id'] != draw2['test_id'], 'Take another must create a new draw'
+            set1 = {q['prompt'] for q in draw1['questions']}
+            set2 = {q['prompt'] for q in draw2['questions']}
+            assert len(set1) == 15 and len(set2) == 15, (len(set1), len(set2))
+            assert set1 != set2, 'Take another with pool > 15 must give a different question set'
+        finally:
+            page.remove_listener('request', _watch_req)
+
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+        _assert_guards(page, errors, dialogs)
+
+
+def check_draw_race_guard(served):
+    """Delayed /draw must disable conflicting run actions and never replace an active run.
+    - On intro: tapping New practice test disables Start and New practice test while /draw is out;
+      releasing /draw shows the new intro with controls re-enabled.
+    - Forced active run while /draw is out: late /draw response never replaces the in-progress run
+      or clears runStarted/runTestId/results.
+    - On done: tapping Take another disables Try the missed ones and Take another while /draw is out;
+      releasing /draw shows the new intro, and a forced retry run is never replaced by a late response.
+    """
+    from models.schemas import KidTask
+
+    u_race = ss.create_unit('kid', 'bio_101', 'Cell Transport')
+    m_race, _ = ss.upsert_canvas_material(
+        u_race['id'], 'kid', 'tr_1', type='Page', title='Transport Notes', position=1,
+        text='Diffusion moves solutes down a gradient. Active transport requires ATP energy.',
+        canvas_updated=None, readable=True, meta={})
+    pts = [
+        ss.add_point(u_race['id'], m_race['id'], 'Diffusion', 'Diffusion moves solutes from high to low concentration.'),
+        ss.add_point(u_race['id'], m_race['id'], 'Active Transport', 'Active transport uses ATP energy to move molecules.'),
+    ]
+    ss.add_section(
+        u_race['id'], 'Transport',
+        [p['text'] for p in pts], [m_race['id']],
+        topic='Transport', bullet_points=[[p['id']] for p in pts],
+    )
+    for idx, pt in enumerate(pts, 1):
+        ans = {
+            'kind': 'choice',
+            'choices': [f'Correct {idx}', f'Distractor A {idx}', f'Distractor B {idx}'],
+            'correct_index': 0, 'correct': f'Correct {idx}', 'why': pt['text'],
+        }
+        ss.add_card(u_race['id'], m_race['id'], f'Transport Card {idx}?', ans, point_id=pt['id'])
+        ss.add_question(u_race['id'], pt['id'], m_race['id'], 'recall', f'Transport Q{idx}: {pt["text"]}', ans)
+
+    race_task = KidTask(
+        id='bio_transport_test', member_id='kid', source='ics', title='Cell Transport Test',
+        due_date=_d(3), kind='test', course_key='bio_101', course_label='BIO.101').model_dump()
+    storage.add_kid_task(race_task)
+    ss.set_test_units('bio_transport_test', [u_race['id']], by_hand=True)
+
+    draw_pat = '**/api/study/tests/bio_transport_test/draw'
+
+    with _browser_ctx(served) as page:
+        errors, dialogs = _open(served, page, 'kid')
+        study = page.locator('#pwa-study-body')
+
+        # Open and create initial draw so we start on intro with an existing test.
+        page.evaluate(
+            f"pwaStudyOpenTest('kid', 'bio_transport_test', "
+            f"{{title: 'Cell Transport Test', due_date: '{_d(3)}', class_key: 'bio_101'}})"
+        )
+        study.locator('[data-study-make-test]').wait_for()
+        study.locator('[data-study-make-test]').click()
+        study.locator('[data-study-start-test]').wait_for()
+        first_test_id = page.evaluate('pwaStudyTopFrame().testId')
+        assert first_test_id, 'Initial draw must populate testId'
+
+        # 1. Delay /draw from intro: Start and New practice test must be disabled while out;
+        #    releasing /draw shows the new intro with controls enabled.
+        held_draw = []
+        page.route(draw_pat, lambda r: held_draw.append(r))
+        try:
+            study.locator('[data-study-new-test]').click()
+            _wait_held(page, held_draw, count=1)
+            assert study.locator('[data-study-start-test]').is_disabled(), (
+                'Start must be disabled while a /draw request is in flight'
+            )
+            assert study.locator('[data-study-new-test]').is_disabled(), (
+                'New practice test must be disabled while a /draw request is in flight'
+            )
+            assert 'Making your practice test' in study.locator('[data-study-new-test]').inner_text()
+            # Even a forced click on Start must not enter a run while /draw is in flight.
+            study.locator('[data-study-start-test]').click(force=True)
+            assert page.evaluate("pwaStudyTopFrame().stage") == 'intro', (
+                'Forced click on disabled Start must not enter run while draw is in flight'
+            )
+            held_draw.pop(0).continue_()
+            page.wait_for_function(
+                f"(() => {{ const f = pwaStudyTopFrame(); return !!f && f.stage === 'intro' "
+                f"&& !f.drawing && f.testId && f.testId !== {json.dumps(first_test_id)}; }})()"
+            )
+            assert not study.locator('[data-study-start-test]').is_disabled(), 'Start must re-enable after draw completes'
+            assert not study.locator('[data-study-new-test]').is_disabled(), 'New practice test must re-enable after draw completes'
+            assert 'New practice test' in study.locator('[data-study-new-test]').inner_text()
+        finally:
+            while held_draw:
+                held_draw.pop(0).continue_()
+            page.unroute(draw_pat)
+
+        second_test_id = page.evaluate('pwaStudyTopFrame().testId')
+        assert second_test_id and second_test_id != first_test_id
+
+        # 2. Active run already in progress (forced via page state while /draw is held)
+        #    must NEVER be replaced when the late /draw response arrives.
+        held_draw = []
+        page.route(draw_pat, lambda r: held_draw.append(r))
+        try:
+            study.locator('[data-study-new-test]').click()
+            _wait_held(page, held_draw, count=1)
+            assert study.locator('[data-study-start-test]').is_disabled()
+
+            # Force the frame directly into an active run (bypassing the disabled button).
+            page.evaluate("""(() => {
+                const st = pwaStudyTopFrame();
+                st.runStarted = true;
+                st.runTestId = st.testId;
+                st.runQuestions = st.questions.slice();
+                st.runCovers = st.covers || null;
+                st.isRetry = false;
+                st.index = 0;
+                st.results = [];
+                st.missedItems = [];
+                st.reveal = null;
+                st.busy = false;
+                st.checking = false;
+                st.draft = '';
+                st.stage = 'run';
+                studyRenderTest('kid', st);
+            })()""")
+            study.locator('[data-study-counter]', has_text='1 of 2').wait_for()
+
+            # Answer Q1 wrong so answers & missedItems exist in the active run.
+            study.locator('[data-study-choice="1"]').click()
+            study.locator('text=Not quite').wait_for()
+
+            # Now release the late /draw response; active run and its answer must stay intact.
+            with page.expect_response(lambda r: r.url.endswith('/api/study/tests/bio_transport_test/draw')):
+                held_draw.pop(0).continue_()
+            page.wait_for_timeout(250)
+
+            snap = page.evaluate("""(() => {
+                const st = pwaStudyTopFrame();
+                return {
+                    stage: st.stage,
+                    runStarted: st.runStarted,
+                    runTestId: st.runTestId,
+                    resultsLen: (st.results || []).length,
+                    missedLen: (st.missedItems || []).length,
+                    drawing: !!st.drawing,
+                };
+            })()""")
+            assert snap['stage'] == 'run', f'Late draw replaced active run: {snap!r}'
+            assert snap['runStarted'] is True, f'Late draw cleared runStarted: {snap!r}'
+            assert snap['runTestId'] == second_test_id, f'Late draw changed runTestId: {snap!r}'
+            assert snap['resultsLen'] == 1 and snap['missedLen'] == 1, f'Late draw lost answers: {snap!r}'
+            assert snap['drawing'] is False, f'Late draw left drawing flag stuck true: {snap!r}'
+            assert study.locator('[data-study-start-test]').count() == 0, 'Late draw rendered intro over active run'
+            assert study.locator('[data-study-next]').is_visible(), 'Active run Next button disappeared after late draw'
+        finally:
+            while held_draw:
+                held_draw.pop(0).continue_()
+            page.unroute(draw_pat)
+
+        # Finish Q2 (right) to reach 'done' with 1 missed question (both Try the missed ones and Take another visible).
+        study.locator('[data-study-next]').click()
+        study.locator('[data-study-counter]', has_text='2 of 2').wait_for()
+        study.locator('[data-study-choice="0"]').click()
+        study.locator('text=Right').wait_for()
+        study.locator('[data-study-next]').click()
+        study.locator('[data-study-attempt-line]').wait_for()
+        study.locator('[data-study-retry-missed]').wait_for()
+        study.locator('[data-study-take-another]').wait_for()
+
+        # 3. On done: Take another with delayed /draw disables Try the missed ones and Take another,
+        #    and a forced retry run is never replaced by the late response.
+        held_draw = []
+        page.route(draw_pat, lambda r: held_draw.append(r))
+        try:
+            study.locator('[data-study-take-another]').click()
+            _wait_held(page, held_draw, count=1)
+            assert study.locator('[data-study-take-another]').is_disabled(), (
+                'Take another must be disabled while /draw is in flight'
+            )
+            assert study.locator('[data-study-retry-missed]').is_disabled(), (
+                'Try the missed ones must be disabled while Take another /draw is in flight'
+            )
+            study.locator('[data-study-retry-missed]').click(force=True)
+            assert page.evaluate("pwaStudyTopFrame().stage") == 'done', (
+                'Forced click on disabled Try the missed ones must not start retry run while draw is in flight'
+            )
+
+            # Force retry run in progress through page state and release late /draw response.
+            page.evaluate("""(() => {
+                const st = pwaStudyTopFrame();
+                st.runQuestions = (st.missedItems || []).map(m => m.question);
+                st.isRetry = true;
+                st.index = 0;
+                st.results = [];
+                st.reveal = null;
+                st.busy = false;
+                st.checking = false;
+                st.draft = '';
+                st.stage = 'run';
+                studyRenderTest('kid', st);
+            })()""")
+            study.locator('[data-study-counter]', has_text='1 of 1').wait_for()
+
+            with page.expect_response(lambda r: r.url.endswith('/api/study/tests/bio_transport_test/draw')):
+                held_draw.pop(0).continue_()
+            page.wait_for_timeout(250)
+
+            retry_snap = page.evaluate("""(() => {
+                const st = pwaStudyTopFrame();
+                return {stage: st.stage, isRetry: !!st.isRetry, runTestId: st.runTestId, drawing: !!st.drawing};
+            })()""")
+            assert retry_snap['stage'] == 'run' and retry_snap['isRetry'] is True, (
+                f'Late Take another draw replaced active retry run: {retry_snap!r}'
+            )
+            assert retry_snap['runTestId'] == second_test_id, retry_snap
+            assert retry_snap['drawing'] is False, retry_snap
+        finally:
+            while held_draw:
+                held_draw.pop(0).continue_()
+            page.unroute(draw_pat)
+
+        # Finish the 1-question retry to reach retry_done, then verify Take another with delayed /draw settles cleanly to intro.
+        study.locator('[data-study-choice="0"]').click()
+        study.locator('text=Right').wait_for()
+        study.locator('[data-study-next]').click()
+        study.locator('[data-study-take-another]').wait_for()
+        assert page.evaluate("pwaStudyTopFrame().stage") == 'retry_done'
+
+        held_draw = []
+        page.route(draw_pat, lambda r: held_draw.append(r))
+        try:
+            study.locator('[data-study-take-another]').click()
+            _wait_held(page, held_draw, count=1)
+            assert study.locator('[data-study-take-another]').is_disabled()
+            held_draw.pop(0).continue_()
+            study.locator('[data-study-start-test]').wait_for()
+            assert not study.locator('[data-study-start-test]').is_disabled()
+            assert page.evaluate("pwaStudyTopFrame().stage") == 'intro'
+        finally:
+            while held_draw:
+                held_draw.pop(0).continue_()
+            page.unroute(draw_pat)
+
+        page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+        page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+        _assert_guards(page, errors, dialogs)
+
+
+def check_draw_deferred_recovery(served):
+    """Recovery GET landing while /draw is out must apply if /draw fails or returns waiting."""
+    from models.schemas import KidTask
+
+    u_def = ss.create_unit('kid', 'bio_101', 'Cellular Respiration')
+    m_def, _ = ss.upsert_canvas_material(
+        u_def['id'], 'kid', 'resp_1', type='Page', title='ATP Notes', position=1,
+        text='Cellular respiration breaks down glucose to release ATP energy.',
+        canvas_updated=None, readable=True, meta={})
+    def_task = KidTask(
+        id='bio_resp_deferred', member_id='kid', source='ics', title='Respiration Quiz',
+        due_date=_d(3), kind='test', course_key='bio_101', course_label='BIO.101').model_dump()
+    storage.add_kid_task(def_task)
+    ss.set_test_units('bio_resp_deferred', [u_def['id']], by_hand=True)
+    def_test = ss.save_test('bio_resp_deferred', [u_def['id']], [
+        {'id': 'q_resp', 'prompt': 'Explain how cells release energy from glucose.',
+         'answer': {'kind': 'explain', 'correct': 'Cellular respiration breaks down glucose to make ATP.',
+                    'key_points': ['glucose', 'ATP'], 'why': 'Cells use ATP for energy.'},
+         'material_id': m_def['id']},
+    ], 'resp-hash')
+
+    get_pat = '**/api/study/tests/bio_resp_deferred?*'
+    draw_pat = '**/api/study/tests/bio_resp_deferred/draw'
+    pend_pat = '**/api/study/pending/check'
+
+    orig_grade = study_check.grade
+    try:
+        study_check.grade = lambda q, a, g, **kw: {
+            'status': 'right', 'by': 'grader', 'note': 'Good.',
+            'missing': [], 'correct': a.get('correct', ''), 'why': a.get('why', ''),
+        }
+        with _browser_ctx(served) as page:
+            errors, dialogs = _open(served, page, 'kid')
+            study = page.locator('#pwa-study-body')
+
+            for mode in ('error', 'waiting'):
+                ss.save_pending('kid', 'question', 'Cellular respiration breaks down glucose to make ATP.',
+                                test_id=def_test['id'], question_id='q_resp')
+                att = study_aids.record_attempt('kid', def_test['id'], [{'question_id': 'q_resp', 'status': 'pending'}])
+                ss.attach_pending(att)
+
+                get_count = [0]
+                held_recovery = []
+                held_draw = []
+                pend_posts = []
+
+                def _route_get(route):
+                    get_count[0] += 1
+                    if get_count[0] == 1:
+                        route.continue_()
+                    else:
+                        held_recovery.append(route)
+
+                page.route(get_pat, _route_get)
+                page.route(draw_pat, lambda r: held_draw.append(r))
+                page.route(pend_pat, lambda r: (pend_posts.append(r.request.url), r.continue_()))
+                try:
+                    page.evaluate(
+                        f"pwaStudyOpenTest('kid', 'bio_resp_deferred', "
+                        f"{{title: 'Respiration Quiz', due_date: '{_d(3)}', class_key: 'bio_101'}})"
+                    )
+                    study.locator('[data-study-new-test]').wait_for()
+                    _wait_held(page, held_recovery, count=1)
+
+                    assert page.evaluate('pwaStudyTopFrame().pendingCount') == 1, f'[{mode}] Expected initial pendingCount 1'
+                    init_last = page.evaluate('pwaStudyTopFrame().lastAttempt') or ''
+                    assert 'not checked yet' in init_last, f'[{mode}] Expected unchecked initial lastAttempt, got {init_last!r}'
+
+                    study.locator('[data-study-new-test]').click()
+                    _wait_held(page, held_draw, count=1)
+                    assert study.locator('[data-study-new-test]').is_disabled(), f'[{mode}] New practice test must disable while drawing'
+                    assert study.locator('[data-study-start-test]').is_disabled(), f'[{mode}] Start must disable while drawing'
+
+                    with page.expect_response(
+                        lambda r: '/api/study/tests/bio_resp_deferred?' in r.url and r.request.method == 'GET'
+                    ) as rec_info:
+                        held_recovery.pop(0).continue_()
+                    rec_json = rec_info.value.json()
+                    assert rec_json.get('pending_count') == 0 and rec_json.get('last_attempt') == '1 of 1, today', rec_json
+                    page.wait_for_timeout(150)
+
+                    # Recovery must stay deferred while /draw is still in flight.
+                    assert study.locator('[data-study-new-test]').is_disabled(), f'[{mode}] Deferred recovery must not apply while drawing'
+                    assert page.evaluate('pwaStudyTopFrame().drawing') is True
+                    assert page.evaluate('pwaStudyTopFrame().pendingCount') == 1
+
+                    if mode == 'error':
+                        held_draw.pop(0).fulfill(status=500, json={'detail': 'Draw service unavailable'})
+                    else:
+                        held_draw.pop(0).fulfill(status=200, json={'status': 'waiting'})
+
+                    page.wait_for_function("(() => { const f = pwaStudyTopFrame(); return !!f && !f.drawing; })()")
+                    intro_text = study.inner_text()
+                    assert 'Last practice: 1 of 1, today' in intro_text, (
+                        f'[{mode}] Expected recovered Last practice line in {intro_text!r}'
+                    )
+                    assert 'not checked yet' not in intro_text, (
+                        f'[{mode}] Stale unchecked text remained in {intro_text!r}'
+                    )
+                    snap = page.evaluate("""(() => {
+                        const f = pwaStudyTopFrame();
+                        return {
+                            stage: f.stage,
+                            lastAttempt: f.lastAttempt,
+                            pendingCount: f.pendingCount,
+                            drawing: !!f.drawing,
+                            deferredRecovery: f.deferredRecovery || null,
+                        };
+                    })()""")
+                    assert snap['stage'] == 'intro', f'[{mode}] {snap!r}'
+                    assert snap['lastAttempt'] == '1 of 1, today', f'[{mode}] {snap!r}'
+                    assert snap['pendingCount'] == 0, f'[{mode}] {snap!r}'
+                    assert snap['drawing'] is False, f'[{mode}] {snap!r}'
+                    assert snap['deferredRecovery'] is None, f'[{mode}] {snap!r}'
+                    assert not study.locator('[data-study-new-test]').is_disabled(), (
+                        f'[{mode}] New practice test must re-enable after draw settles'
+                    )
+                    assert not study.locator('[data-study-start-test]').is_disabled(), (
+                        f'[{mode}] Start must re-enable after draw settles'
+                    )
+                    assert 'New practice test' in study.locator('[data-study-new-test]').inner_text()
+                    if mode == 'waiting':
+                        assert "Waiting for today's AI allowance." in study.locator('[data-study-build-msg]').inner_text()
+                    page.wait_for_timeout(150)
+                    assert len(pend_posts) == 1, f'[{mode}] Expected 1 pending/check POST, got {len(pend_posts)}'
+                finally:
+                    while held_recovery:
+                        held_recovery.pop(0).abort()
+                    while held_draw:
+                        held_draw.pop(0).abort()
+                    page.unroute(get_pat)
+                    page.unroute(draw_pat)
+                    page.unroute(pend_pat)
+                page.locator('#pwa-study-overlay [aria-label="Close"]').click()
+                page.wait_for_function("!document.getElementById('pwa-study-overlay')")
+
+            _assert_guards(page, errors, dialogs)
+    finally:
+        study_check.grade = orig_grade
+
+
 def run():
     ha_api.get_states = lambda *a, **kw: []
     ha_api.get_state = lambda *a, **kw: None
@@ -1153,6 +1767,12 @@ def run():
     print('PASS  final review: today wrapper, linked second test, pending check, honest waiting + refresh')
     check_round2_fixes(served)
     print('PASS  round 2 fixes: active test snapshot preserved across Start, one pending/check per unit open')
+    check_full_coverage_and_draws(served)
+    print('PASS  full coverage & draws: coverage line, Covers expand/fold, small_pool, /draw + Take another')
+    check_draw_race_guard(served)
+    print('PASS  draw race guard: delayed /draw disables conflicting controls and never replaces an active run')
+    check_draw_deferred_recovery(served)
+    print('PASS  draw deferred recovery: pending-check refresh applies when /draw fails or waits')
 
 
 if __name__ == '__main__':

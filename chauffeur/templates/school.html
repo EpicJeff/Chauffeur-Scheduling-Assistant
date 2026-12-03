@@ -406,12 +406,12 @@
             <span class="font-bold text-gray-300">📚 Study aids</span>
             <div class="flex items-center gap-2 flex-wrap">
                 <label class="text-sm text-gray-400 font-semibold" for="study-daily-calls">Automatic AI calls per day</label>
-                <input type="number" id="study-daily-calls" min="0" max="30" step="1"
+                <input type="number" id="study-daily-calls" min="0" step="1"
                     x-model.number="studyDailyCalls" @change="saveStudy()"
                     class="bg-gray-700 border border-gray-600 text-gray-200 text-sm rounded-lg px-3 py-1.5 focus:outline-none focus:border-blue-500 w-24">
             </div>
             <p class="text-sm text-gray-500">
-                How many AI calls a day may build flashcards, study sheets and practice tests on
+                How many AI calls a day may build flashcards, study sheets and question pools on
                 their own, across the whole family. 0 turns automatic building off. Tapping
                 Update now on a unit is not counted.
             </p>
@@ -447,7 +447,7 @@
                 schoolCalendarId: '',
                 schoolYearStart: '',
                 schoolYearEnd: '',
-                studyDailyCalls: 6,
+                studyDailyCalls: 20,
                 schoolClosedKeywords: '',
                 schoolHalfDayKeywords: '',
                 schoolDelayedKeywords: '',
@@ -503,7 +503,7 @@
                         this.schoolCalendarId = data.school_calendar_id || '';
                         this.schoolYearStart = data.school_year_start || '';
                         this.schoolYearEnd = data.school_year_end || '';
-                        this.studyDailyCalls = Number.isInteger(data.study_daily_calls) ? Math.max(0, Math.min(30, data.study_daily_calls)) : 6;
+                        this.studyDailyCalls = Number.isInteger(data.study_daily_calls) ? Math.max(0, data.study_daily_calls) : 20;
                         this.keywordFields.forEach(w => {
                             this[w.model] = data[w.key] || this.wordDefaults[w.key] || '';
                         });
@@ -572,7 +572,7 @@
                 async saveStudy() {
                     const raw = this.studyDailyCalls;
                     const n = (raw === '' || raw === null || raw === undefined) ? NaN : Math.round(Number(raw));
-                    this.studyDailyCalls = Number.isFinite(n) ? Math.max(0, Math.min(30, n)) : 6;
+                    this.studyDailyCalls = Number.isFinite(n) ? Math.max(0, n) : 20;
                     await this.postSettings({ study_daily_calls: this.studyDailyCalls });
                 },
                 async loadSchoolStatus() {
