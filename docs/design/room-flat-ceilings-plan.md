@@ -25,5 +25,12 @@ Design: `docs/design/room-flat-ceilings.md` (approved 2026-12-03).
 - Views and pick (`static/twin/twin_view.js`): the single-floor cutaway hides the ceiling; a top-floor ceiling hides with the roof; ceiling picks land on the flat ceiling.
 - Tests first: update `tests/test_twin_ceiling_roof_slots_js.py` (no longer "no ceiling when unset") and add flat-ceiling cases; extend `tests/test_twin_ceiling_pick_js.py`; porch shed-roof case.
 
+## Task 4: ceiling draw batching (Codex)
+Measured on the owner's exported house: default ceilings add 57 draws (85 to 142) for 999 triangles. Ceilings are kept out of `mergeStatic` since v2.499.882, so every patch is its own draw. They fall into 8 groups by parent and material.
+- Batch ceiling meshes that share a parent group and material into one draw, keeping the parent so cutaway and roof fade still work per domain. Keep per-room ownership through `snapRanges` (piece id, `part: 'ceiling'`), so picking, lamp placement, hover/selection, piece hiding, bake capture and the weather-open capture still see each room's ceiling.
+- First find and keep whatever the v2.499.882 exclusion protects (material reuse refresh, ceiling flag on reused materials).
+- Target on the owner's house: ceiling draws at most 8; triangles unchanged.
+- `tests/test_twin_untouched_house_js.py`: the fixture opts its rooms and porch out (`flat_ceiling: false`) so it still guards everything else byte for byte against main.
+
 ## Landing (EM)
 Screenshots of the owner's usual views (overview, building focus, room close-up, porch) on demo data; draws and triangles before/after on the owner's exported house; capabilities entry; version bump; final review; land.
