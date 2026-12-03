@@ -477,6 +477,50 @@ for (const metadataOnly of [false,true]) {
  releasePrevious(old,next);releasePrevious(next,stable);lib.disposeObject(stable.root);
  ok((metadataOnly?'changed model metadata':'changed item asset')+' refreshes imported materials while unchanged assets retain them');
 }
+
+// Garage door Skeleton disposal: deduped across part meshes, never disposes a reused door.
+const {buildGarageDoor} = await import(pathToFileURL(path.join(job.twin, 'garage_door.js')).href);
+{
+  const door = buildGarageDoor({id:'g', kind:'garage', width:16, sill:0, head:7, lites:'top'},
+    {material: part => new THREE.MeshStandardMaterial({name: part})});
+  assert.equal(door.children.length, 2, 'two SkinnedMesh parts share one skeleton');
+  const skeleton = door.userData.garageOpening.skeleton;
+  skeleton.computeBoneTexture();
+  assert.ok(skeleton.boneTexture?.isDataTexture, 'bone texture allocated');
+  let boneTextureDisposes = 0;
+  skeleton.boneTexture.addEventListener('dispose', () => boneTextureDisposes++);
+  lib.disposeObject(door);
+  assert.equal(boneTextureDisposes, 1, 'shared skeleton bone texture disposed exactly once');
+  assert.equal(skeleton.boneTexture, null, 'skeleton drops reference to disposed bone texture');
+}
+{
+  const garageBuilding = {id:'house', levels:[{id:'L1', elevation:0, ceiling:9}],
+    walls:[{id:'w0', level:'L1', from:[0,0], to:[20,0], height:9, thickness:.5, exterior:true}],
+    rooms:[{id:'room', level:'L1', polygon:[[0,0],[20,0],[20,10],[0,10]]}],
+    openings:[{id:'garage', wall:'w0', level:'L1', kind:'garage', at:10, width:16, sill:0, head:7, lites:'top'}]};
+  const garagePlan = {buildings:[garageBuilding, otherBuilding], materials:{}};
+  const first = buildTwin(garagePlan, {}, 'low'); await first.ready;
+  let door; first.root.traverse(o => { if (o.userData.garageOpening) door = o; });
+  assert.ok(door, 'garage door built in twin');
+  const skeleton = door.userData.garageOpening.skeleton;
+  skeleton.computeBoneTexture();
+  let boneTextureDisposes = 0;
+  skeleton.boneTexture.addEventListener('dispose', () => boneTextureDisposes++);
+  const editOther = structuredClone(garagePlan); editOther.buildings[1].levels[0].ceiling = 10;
+  const reused = buildTwin(editOther, {}, 'low', {previous: first}); await reused.ready;
+  assert.deepEqual(reused.buildingsReused, ['house']);
+  reused.adoptBuildings(); releasePrevious(first, reused);
+  assert.equal(boneTextureDisposes, 0, 'reused building keeps its live garage skeleton');
+  assert.ok(skeleton.boneTexture?.isDataTexture, 'reused door bone texture still live');
+  const editGarage = structuredClone(editOther); editGarage.buildings[0].openings[0].width = 14;
+  const rebuilt = buildTwin(editGarage, {}, 'low', {previous: reused}); await rebuilt.ready;
+  assert.deepEqual(rebuilt.buildingsRebuilt, ['house']);
+  rebuilt.adoptBuildings(); releasePrevious(reused, rebuilt);
+  assert.equal(boneTextureDisposes, 1, 'rebuilt building disposes replaced door skeleton once');
+  assert.equal(skeleton.boneTexture, null);
+  lib.disposeObject(rebuilt.root);
+}
+ok('disposeObject releases shared garage door skeleton once and preserves reused doors');
 console.log(`${passed}/${passed} passed`);
 
 """

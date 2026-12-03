@@ -171,6 +171,34 @@ check('real household fixture: indoor pool-house camera clips inside room and ne
   assert.ok(maxY<=ceilingY+.35,`indoor cone stops at room ceiling/roof (${(maxY/FT).toFixed(2)} ft vs ${(ceilingY/FT).toFixed(2)} ft)`);
  }finally{layer.stop();}
 });
+check('closed garage SkinnedMesh occludes camera cone at bind pose while other SkinnedMeshes stay skipped',async()=>{
+ const {buildGarageDoor,garagePose}=await import(file('static/twin/garage_door.js'));
+ const {collectStaticOccluders}=await import(file('static/twin/live/cone_occluder.js'));
+ const scene=new THREE.Scene(),canvas=new El('canvas'),host=new El('main');host.append(canvas);
+ const door=buildGarageDoor({id:'g',kind:'garage',style:'flat',width:16,sill:0,head:7},{material:part=>new THREE.MeshStandardMaterial({name:part})});
+ const holder=new THREE.Group();holder.scale.setScalar(FT);holder.position.set(0,0,-8*FT);holder.add(door);scene.add(holder);
+ // Pose open: occluder still uses bind (closed) geometry at z = -8 ft.
+ garagePose(door,1);
+ // A non-garage SkinnedMesh must remain excluded.
+ const otherSkinned=new THREE.SkinnedMesh(new THREE.BoxGeometry(20*FT,10*FT,.5*FT),new THREE.MeshStandardMaterial({name:'other'}));
+ otherSkinned.position.set(0,3*FT,-4*FT);scene.add(otherSkinned);
+ const occluders=collectStaticOccluders(scene);
+ assert.ok(occluders.some(m=>m.userData.garageDoor),'garage door SkinnedMesh is collected');
+ assert.ok(!occluders.includes(otherSkinned),'non-garage SkinnedMesh stays excluded');
+ const marker={kind:'camera',device_id:'cam-g',entity_id:'camera.garage',at:[0,0,2.6],building:null};
+ const layout={markers:[marker],rooms:[],camera_views:{'camera.garage':{aim:[0,20,2.6],fov_deg:10}}};
+ const view={scene,renderer3:{domElement:canvas},plan:{buildings:[],site:{}}};
+ const live={layout:()=>layout,stale:()=>false,state:()=>({state:'idle'}),peek:()=>({})};
+ const layer=mountSecurity({view,live});
+ try{
+  const cone=layer.warmObjects().find(o=>o.userData.cameraCone);
+  assert.ok(cone.userData.cameraCone.hits>0,'garage door stops camera cone rays');
+  const pos=cone.children[1].geometry.attributes.position;
+  let minZ=Infinity;
+  for(let i=1;i<pos.count;i++)minZ=Math.min(minZ,pos.getZ(i));
+  assert.ok(minZ>=-8.2*FT,`cone stops at closed garage door at z=-8 ft (minZ=${(minZ/FT).toFixed(2)} ft)`);
+ }finally{layer.stop();}
+});
 let failed=0;for(const[n,f]of checks)try{await f();console.log('  ok '+n);}catch(e){failed++;console.log('  FAIL '+n+' '+e.stack);}
 assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);console.log(`${checks.length-failed}/${checks.length} security checks passed`);process.exit(failed?1:0);
 """

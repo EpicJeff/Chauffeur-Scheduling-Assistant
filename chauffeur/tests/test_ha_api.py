@@ -96,7 +96,7 @@ def scenario_states_cache_and_stale_fallback():
 def scenario_get_entities_filters_and_sorts():
     os.environ["SUPERVISOR_TOKEN"] = "t"
     states = [
-        {"entity_id": "person.zed", "state": "home", "attributes": {"friendly_name": "Zed"}},
+        {"entity_id": "person.zed", "state": "home", "attributes": {"friendly_name": "Zed", "device_class": "test_class"}},
         {"entity_id": "person.amy", "state": "away", "attributes": {"friendly_name": "Amy"}},
         {"entity_id": "media_player.kitchen", "state": "idle", "attributes": {"friendly_name": "Kitchen"}},
         {"entity_id": "personal.not_a_person", "state": "x", "attributes": {}},
@@ -105,6 +105,8 @@ def scenario_get_entities_filters_and_sorts():
         persons = ha_api.get_entities('person')
         check([p['entity_id'] for p in persons] == ['person.amy', 'person.zed'],
               f"person domain filtered exactly + sorted by name, got {persons}")
+        check(persons[1]['device_class'] == 'test_class' and persons[0]['device_class'] is None,
+              'device_class is exposed from attributes, including absent classes')
         players = ha_api.get_entities('media_player')
         check(len(players) == 1 and players[0]['name'] == 'Kitchen', "media_player filtered")
 

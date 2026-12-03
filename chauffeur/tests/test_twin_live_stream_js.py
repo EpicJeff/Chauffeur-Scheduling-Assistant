@@ -141,9 +141,9 @@ const DEVICES = [
   {device_id:'lamp', name:'Counter lamp', entity_id:'light.counter_lamp', kind:'light', state:'off', attributes:{}},
 ];
 
-async function mount() {
+async function mount({emptyStates=false, openings=[]} = {}) {
   ticks = []; sources.length = 0; escaped.length = 0;
-  const states = Object.fromEntries(DEVICES.map(d => [d.entity_id, {entity_id:d.entity_id, state:d.state, attributes:{...d.attributes}}]));
+  const states = emptyStates ? {} : Object.fromEntries(DEVICES.map(d => [d.entity_id, {entity_id:d.entity_id, state:d.state, attributes:{...d.attributes}}]));
   const devices = DEVICES.map(d => ({device_id:d.device_id, name:d.name, entity_id:d.entity_id, entities:[d.entity_id],
     kind:d.kind, offered:true, area_id:'kitchen'}));
   const layout = {available:true,
@@ -167,7 +167,7 @@ async function mount() {
   const view = {ready:true, scene:new THREE.Scene(), renderer3:{domElement:canvas}, camera, controls:{target:new THREE.Vector3()},
     groups:{levels:{'b:L1':new THREE.Group()}},
     plan:{buildings:[{id:'b', position:[0,0], rotation:0, base:0, levels:[{id:'L1', elevation:0}],
-      rooms:[{id:'r', level:'L1', polygon}], stairs:[]}]},
+      rooms:[{id:'r', level:'L1', polygon}], stairs:[], openings}]},
     pick: () => ({kind:'room', building:'b', id:'r'}),
     render() { this.live?.draw(); }};
   t.view = view;
@@ -186,6 +186,29 @@ const roomCard = () => {
 
 const checks = [];
 const check = (name, fn) => checks.push([name, fn]);
+
+check('picked_garage_pushes_survive_a_missed_initial_poll_and_later_picks', async () => {
+  const t = await mount({emptyStates:true, openings:[
+    {id:'garage', kind:'garage', entity:'binary_sensor.picked_garage'},
+    {id:'ghost', kind:'garage', state:'ghost', entity:'binary_sensor.ghost_garage'},
+    {id:'door', kind:'door', entity:'binary_sensor.ordinary_door'},
+  ]});
+  try {
+    const es=sources.at(-1), polls=statePolls(t).length;
+    assert.ok(es, 'stream opens after the missed state poll');
+    assert.equal(t.live.state('binary_sensor.picked_garage'), undefined);
+    const push = entity_id => es.emit({entity_id,state:{entity_id,state:'on',attributes:{}}});
+    push('binary_sensor.picked_garage');push('binary_sensor.ghost_garage');push('binary_sensor.ordinary_door');push('binary_sensor.unrelated');
+    await wait(60);
+    assert.equal(t.live.state('binary_sensor.picked_garage')?.state, 'on', 'picked garage hears push without poll data');
+    for(const id of ['binary_sensor.ghost_garage','binary_sensor.ordinary_door','binary_sensor.unrelated'])assert.equal(t.live.state(id),undefined,'unrelated and ghost entities stay filtered');
+    t.view.plan.buildings[0].openings[0].entity='cover.later_pick';
+    push('cover.later_pick');await wait(60);
+    assert.equal(t.live.state('cover.later_pick')?.state, 'on', 'new pick is accepted by the existing stream');
+    assert.equal(statePolls(t).length,polls,'no state poll needed');
+    assert.deepEqual(escaped,[]);
+  } finally { t.cleanup(); }
+});
 
 check('live_layer_subscribes_and_updates_without_waiting_for_the_poll', async () => {
   const t = await mount();

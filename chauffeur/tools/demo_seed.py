@@ -22,7 +22,7 @@ INVENTED_TEXT = frozenset((
     'Moonkite team practice', 'Cloud orchestra', 'Paper comet workshop', 'Pretend Meadow',
     'Imaginary music loft', 'Make-believe craft studio', 'Moonbeam lantern', 'Starlight floor lamp',
     'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning',
-    'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak',
+    'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo garage sensor',
     'Seat', 'Frame', 'Cushion', 'Glass',
     'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
     'Demo wall sconce', 'Demo twin lamp', 'Brass', 'Shade', 'Mount', 'Bulb', 'Lower bulb', 'Upper bulb',
@@ -226,6 +226,23 @@ def demo_plan(gutters_on=True):
     main['name'] = 'Demo cottage'
     main['rooms'][0]['ha_area'] = 'demo-living'
     return plan
+
+
+def seed_garage_link(fake):
+    """Picked contact sensor for the garage Properties shot, in isolated demo data."""
+    _require_demo_storage('demo garage link seed')
+    from services import twin_store
+
+    def place(before):
+        model = copy.deepcopy(before)
+        door = next(o for o in model['buildings'][0]['openings'] if o['id'] == 'door1')
+        door.update(kind='garage', width=8, entity='binary_sensor.demo_garage')
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo garage entity card')
+    fake.states['binary_sensor.demo_garage'] = {
+        'entity_id': 'binary_sensor.demo_garage', 'state': 'off',
+        'attributes': {'friendly_name': 'Demo garage sensor', 'device_class': 'garage_door'}}
 
 
 def seed_yard_look():

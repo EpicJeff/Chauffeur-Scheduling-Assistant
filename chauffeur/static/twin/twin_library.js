@@ -35,6 +35,9 @@ const modelCache = new Map(), skyCache = new Map(), textureCache = new Map();
 const partOriginals = new WeakMap(), sharedPartMaterials = new WeakSet(), partMaterialCaches = new WeakMap();
 // Scene slots are shared too, but retain the scene's normal disposal lifetime.
 const standalonePartMaterials = new WeakSet();
+// Cached models share their Skeleton across cloned instances; only disposing the
+// cached root itself (e.g. forgetImport) may release its bone texture.
+const cachedSkeletons = new WeakMap();
 const partUvGeometries = new WeakSet();
 const partUvModes = new WeakMap();
 const partUvVariants = new WeakMap();
@@ -789,7 +792,9 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     model.userData.modelParts = parts;
     model.userData.modelSize = fullSize || authoredSize;
     model.updateMatrixWorld(true);
-    model.traverse(o => { if (o.isMesh && !Array.isArray(o.material)) {
+    model.traverse(o => {
+      if (!source && o.isSkinnedMesh && o.skeleton) cachedSkeletons.set(o.skeleton, model);
+      if (o.isMesh && !Array.isArray(o.material)) {
       o.userData.partKey = o.material.userData.partKey;
       o.geometry.userData.bakeExcluded = true;
       // Project in the fixed model's metre coordinates, before a placement
@@ -951,7 +956,7 @@ export function cacheModelMaterials(root, key, cache) {
 
 export function disposeObject(root, { keepMaterials = new Set(), skipMaterials = null } = {}) {
   const keep = expandKeepMaterials(keepMaterials);
-  const geometries = new Set(), materials = new Set(), textures = new Set(), keepTextures = new Set();
+  const geometries = new Set(), materials = new Set(), textures = new Set(), keepTextures = new Set(), skeletons = new Set();
   const keepMaps = material => {
     for (const value of Object.values(material)) if (value?.isTexture) keepTextures.add(value);
   };
@@ -961,6 +966,7 @@ export function disposeObject(root, { keepMaterials = new Set(), skipMaterials =
     if (o.userData.disposeResources) { o.userData.disposeResources({keepMaterials: keep}); return; }
     o.userData.disposed = true;
     if (o.isInstancedMesh) o.dispose();
+    if (o.isSkinnedMesh && o.skeleton && (!cachedSkeletons.has(o.skeleton) || cachedSkeletons.get(o.skeleton) === root)) skeletons.add(o.skeleton);
     if (o.geometry) geometries.add(o.geometry);
     for (const m of o.material ? [].concat(o.material) : []) {
       if (keep.has(m) || standalonePartMaterials.has(m)) { keepMaps(m); continue; }
@@ -973,6 +979,7 @@ export function disposeObject(root, { keepMaterials = new Set(), skipMaterials =
     for (const child of o.children) collect(child);
   };
   collect(root);
+  skeletons.forEach(s => s.dispose());
   geometries.forEach(g => g.dispose());
   materials.forEach(m => { skipMaterials?.add(m); m.dispose(); });
   textures.forEach(t => { if (!keepTextures.has(t)) t.dispose(); });

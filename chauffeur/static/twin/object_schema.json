@@ -27,6 +27,7 @@
     "other": {}
   },
   "opening": {
+    "entity": {"type":"ha_entity", "kind":"garage", "label":"Open/closed from", "domains":["cover","binary_sensor"], "default":null},
     "model_materials": {"type":"object", "default":{}},
     "glass": {"type":"choice", "kind":"door", "label":"Door glass", "choices":["none","half"], "labels":{"none":"None","half":"Half glass"}, "default":"none"},
     "model": {"type":"model", "default":null},

@@ -11,7 +11,7 @@ import { registerClimate, resolveClimateZones, climateRoomKey, climateColors } f
 import { registerEnergy } from './energy.js';
 import { registerSecurity } from './security.js';
 import { svgIcon } from './glance_icons.js';
-import { garageEntity, garagePose } from '../garage_door.js';
+import { garageLink, garageTarget, garageDriver } from '../garage_door.js';
 import { modeShows, modeName, readModes, saveModes } from './mode_state.js';
 import { mountModeKey } from './mode_key.js';
 export { modeShows } from './mode_state.js';
@@ -146,11 +146,18 @@ export function mountModes(view, live) {
   const fixtureMaterials = new Map();
   const flames = [];
   const garageDoors = [];
+  function collectGarageDoors() {
+    garageDoors.length = 0;
+    const currentLayout = live.layout();
+    view.scene.traverse(mesh => {
+      if (mesh.userData.garageOpening) {
+        const { building, opening } = mesh.userData.garageOpening;
+        garageDoors.push({ group: mesh, entity: garageLink(currentLayout, view.plan, building, opening).entity, driver: garageDriver(mesh) });
+      }
+    });
+  }
+  collectGarageDoors();
   view.scene.traverse(mesh => {
-    if (mesh.userData.garageOpening) {
-      const { building, opening } = mesh.userData.garageOpening;
-      garageDoors.push({ group: mesh, entity: garageEntity(layout, building, opening) });
-    }
     if (mesh.userData.fireFlame) flames.push(mesh);
     for (const material of mesh.material ? [].concat(mesh.material) : []) {
       const object = material.userData?.objectLight;
@@ -256,6 +263,7 @@ export function mountModes(view, live) {
       if (ready) pending.push(ready);
     };
     const extras = [...flames, ...lamps.map(lamp => lamp.bulb).filter(Boolean), ...floors.map(floor => floor.group),
+      ...garageDoors.map(door => door.group),
       ...[...effects.values()].flatMap(effect => effect.warmObjects?.() || [])];
     const shown = extras.map(object => object.visible), poolShown = rig.shown?.();
     rig.show(true); for (const object of extras) object.visible = true;
@@ -274,10 +282,38 @@ export function mountModes(view, live) {
   }
   warm();
   view.onTimeLook = warm;
+  let garageMounted = false;
+  function stepGarageDoors(dt) {
+    let moving = false;
+    for (const door of garageDoors) if (door.driver.step(dt)) moving = true;
+    if (!moving) view.frameSteps?.delete(stepGarageDoors);
+  }
+  function onTwinRebuilt() {
+    view.frameSteps?.delete(stepGarageDoors);
+    view.scene.updateMatrixWorld(true);
+    collectGarageDoors();
+    const states = live.peek(), stale = live.stale();
+    for (const door of garageDoors) {
+      const open = !stale && garageTarget(door.entity, states[door.entity]).open;
+      door.driver.set(open, { animate: false });
+    }
+    garageMounted = !stale;
+  }
+  const host = view.renderer3?.domElement?.parentElement;
+  host?.addEventListener?.('twinrebuilt', onTwinRebuilt);
   function update() {
     // Read without copying the house: this runs on every push (review M3).
     const states = live.peek(), stale = live.stale();
-    for (const door of garageDoors) garagePose(door.group, !stale && ['open', 'opening'].includes(states[door.entity]?.state));
+    const animateDoors = garageMounted && !stale && !!view.frameSteps;
+    let anyGarageMoving = false;
+    for (const door of garageDoors) {
+      const open = !stale && garageTarget(door.entity, states[door.entity]).open;
+      door.driver.set(open, { animate: animateDoors });
+      if (animateDoors && door.driver.t !== (open ? 1 : 0)) anyGarageMoving = true;
+    }
+    garageMounted = !stale;
+    if (anyGarageMoving) view.frameSteps.add(stepGarageDoors);
+    else view.frameSteps?.delete(stepGarageDoors);
     const resolved = new Map((hasEmitters ? resolveEmitters(layout, stale ? {} : states, view.plan, {looks: live.looks?.() || {}}) : []).map(e => [e.fixture_id, e]));
     for (const flame of flames) flame.visible = !stale && states[flame.material.userData.objectLight.entity]?.state === 'on';
     legacyRooms = !realLighting && !stale ? live.rooms() : [];
@@ -427,7 +463,9 @@ export function mountModes(view, live) {
       rgb: [...lamp.rgb], intensity: lamp.intensity, real: lamp.real, baked: !!lamp.baked })),
     stop() {
       for (const timer of timers) clearTimeout(timer);
-      for (const door of garageDoors) garagePose(door.group, false);
+      host?.removeEventListener?.('twinrebuilt', onTwinRebuilt);
+      view.frameSteps?.delete(stepGarageDoors);
+      for (const door of garageDoors) door.driver.set(false, { animate: false });
       for (const flame of flames) flame.visible = false;
       for (const lamp of lamps) if (lamp.baked) view.bake?.light(lamp.emitter && !lamp.emitter.legacy ? lamp.emitter.entity_id : lamp.marker.device_id, lamp.rgb, 0);
       unsubscribe(); modeKey.stop(); strip.remove(); climateLabels.remove();

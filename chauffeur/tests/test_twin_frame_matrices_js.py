@@ -132,7 +132,9 @@ await test('garage, car, camera, sky, effects and live lights remain automatic i
  const view=await mountTwin(new Element(),{plan,kit:{materials:{}},tier:'high',bake:false});
  try{
   let garage;view.scene.traverse(o=>{if(o.userData.garageOpening)garage=o;});assert.ok(garage);assert.equal(garage.matrixAutoUpdate,true);
-  const {garagePose}=await import(file('static/twin/garage_door.js'));const closed=garage.matrix.clone();garagePose(garage,true);view.render();assert.ok(!garage.matrix.equals(closed));
+  const {garagePose}=await import(file('static/twin/garage_door.js'));const bones=garage.userData.garageOpening.bones;assert.ok(bones.length>=3);
+  for(const o of [...garage.children,...bones])assert.equal(o.matrixAutoUpdate,true);
+  const closed=bones.map(b=>b.matrix.clone());garagePose(garage,true);view.render();bones.forEach((b,i)=>assert.ok(!b.matrix.equals(closed[i])));
   const {placeCarModel}=await import(file('static/twin/live/cars.js'));
   const car=placeCarModel(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial()),{at:[1,2],width:6,depth:12});view.scene.add(car);
   const sky=view.scene.getObjectByName('sky-bodies');assert.ok(sky);

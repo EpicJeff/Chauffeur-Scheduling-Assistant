@@ -1515,14 +1515,17 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           } else openingBox('door', cu, cv, width - fw, height - fw, 0.15);
         } else if (h.kind === 'garage') {
           if (profile.cutaway) continue;
+          // The floor's shared body owns the door in both full and cut views.
+          const doorLevel = h.level || b.walls.find(w => w.id === h.wall)?.level;
+          const wallTop = Math.min(top(h.u0, cu), top(cu), top(h.u1, cu));
+          const levelCeiling = levels[doorLevel]?.ceiling;
+          const ceiling = Number.isFinite(levelCeiling) ? Math.min(levelCeiling, wallTop) : wallTop;
           const door = buildGarageDoor({ ...h, width, head: height, sill: 0 }, {
-            material: part => kindMat(part, h), inward: -sign, setback: thickness / 2 + .16,
+            material: part => kindMat(part, h), inward: -sign, setback: thickness / 2 + .16, headroom: ceiling - h.v1,
           });
           door.userData.garageOpening.building = b.id;
           const placement = new THREE.Group();
           placement.applyMatrix4(matrix.clone().multiply(new THREE.Matrix4().makeTranslation(cu, h.v0, offset)));
-          // The floor's shared body owns the door in both full and cut views.
-          const doorLevel = h.level || b.walls.find(w => w.id === h.wall)?.level;
           placement.add(door); (local[doorLevel] || group).add(placement);
           door.updateWorldMatrix(true, true);
           for (const object of door.children) tagPart(mesh(group, object.geometry, object.material, object, null,

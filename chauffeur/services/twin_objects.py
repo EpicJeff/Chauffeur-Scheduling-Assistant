@@ -79,6 +79,12 @@ def validate(field, value, spec):
         valid = isinstance(value, list) and len(value) == len(set(str(v) for v in value)) and all(v in ('viewer', 'editor') for v in value)
     elif t == 'light':
         valid = value is None or isinstance(value, str) and re.fullmatch(r'light\.[a-z0-9_]+', value)
+    elif t == 'ha_entity':
+        if value == '':
+            value = None
+        valid = value is None or (isinstance(value, str)
+            and re.fullmatch(r'(cover|binary_sensor)\.[a-z0-9_]+', value)
+            and value.split('.')[0] in spec['domains'])
     elif t == 'choice':
         valid = value in spec['choices']
     elif t == 'object':

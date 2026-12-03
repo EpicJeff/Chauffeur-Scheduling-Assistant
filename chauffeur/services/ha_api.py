@@ -127,7 +127,7 @@ def get_script_config(object_id: str) -> dict | None:
 
 
 def get_entities(domain: str) -> list:
-    """[{entity_id, name, state}] for a domain ('person', 'media_player', ...),
+    """[{entity_id, name, state, device_class}] for a domain ('person', 'media_player', ...),
     sorted by friendly name. Backed by the states cache."""
     prefix = domain.rstrip('.') + '.'
     out = []
@@ -138,6 +138,7 @@ def get_entities(domain: str) -> list:
                 'entity_id': eid,
                 'name': (s.get('attributes') or {}).get('friendly_name') or eid,
                 'state': s.get('state'),
+                'device_class': (s.get('attributes') or {}).get('device_class'),
             })
     return sorted(out, key=lambda e: (e['name'] or '').lower())
 

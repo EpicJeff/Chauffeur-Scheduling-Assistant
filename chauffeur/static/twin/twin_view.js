@@ -746,7 +746,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const observer = new ResizeObserver(resize); observer.observe(el);
   const view = {
     ready: false, scene, post, clouds, cloudShadow, weatherSurface, roofWater, precipitation, eaves, seasonTouches, emitterGain: post ? EMITTER_GAIN : 1, renderer: rendererName(renderer3.getContext()), renderer3, camera, controls, state, tier,
-    groups: null, roomLights: [], plan, round,
+    groups: null, roomLights: [], plan, round, frameSteps: new Set(),
     weather:neutralWeather(), season:seasonState(clockNow(),resolveSite(site,clockNow()).lat,{}, {neutral:editor}), seasons,
     refreshWeather:()=>weatherPoll?.refresh(),
     weatherChanged:id=>weatherPoll?.changed(id),
@@ -2063,7 +2063,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (probeRun) {
         probeRun.reject(new Error('The twin was disposed during the probe.')); probeRun = null;
       }
-      renderer3.setAnimationLoop(null); view.looping = false; observer.disconnect(); controls.dispose();
+      renderer3.setAnimationLoop(null); view.looping = false; view.frameSteps.clear(); observer.disconnect(); controls.dispose();
       view.editorCamera?.dispose();
       clearSheet(); sheetSpec = null;
       restoreSelection();
@@ -2409,6 +2409,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     view.materialWatcher = watchMaterialCatalogue(view);
     // Live pushes draw through this loop instead of rendering a second time.
     view.looping = true;
+    let lastFrame = performance.now();
     renderer3.setAnimationLoop(() => {
       const now = performance.now(), run = probeRun;
       if(!compiling || now-holdSince>=HOLD_MS) {
@@ -2434,6 +2435,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         view.editorCamera?.frame(now);
         controls.update();
       }
+      if (view.frameSteps.size) {
+        const dt = Math.min(.1, Math.max(0, (now - lastFrame) / 1000));
+        for (const step of [...view.frameSteps]) step(dt);
+      }
+      lastFrame = now;
       const drawn = view.meter ? performance.now() : 0;
       render();
       // Captures belong only to animation frames, never synchronous editor
