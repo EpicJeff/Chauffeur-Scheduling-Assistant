@@ -26,7 +26,7 @@ import { groundAt, buildingBase, foundationShape } from './twin_ground.js';
 import { PORCH_SLAB_FT, POST_SLAB_FT, porchFoundation, porchOnGrade, porchSupportGeometry, porchPlinthGeometry } from './twin_porch_foundation.js';
 import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
-import { ceilingPatches } from './twin_ceilings.js';
+import { flatCeilingOn, ceilingPatches, flatCeilingPatches, lowestSupportHeight } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { buildFixtureModels } from './fixture_models.js';
@@ -350,6 +350,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   if (b.stairs?.length) roles.add('porch_ceiling');
   const porches = allPorches(b);
   if (porches.length) for (const r of ['base', 'trim', 'lattice', 'patio_concrete', 'porch_ceiling']) roles.add(r);
+  if ((b.rooms || []).some(r => r.kind === 'porch')) roles.add('porch_ceiling');
   for (const f of b.fixtures || []) {
     if (['counter', 'vanity'].includes(f.kind) && !f.top) roles.add('counter');
     if (['fridge', 'grill'].includes(f.kind)) roles.add('stainless');
@@ -1037,11 +1038,13 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       if (slot && resolution.source.kind === 'kit' && !fallback.role && fallback.look && !kit.materials?.[slot.id] && !manifest(kit)[slot.id]
           && slot.id === fallback.look) {
         if (kind === 'counter') return mat('counter', level, slot);
+        if (kind === 'ceiling') return plain('ceiling', slot.color || '#f4f4f2');
         return plain(kind === 'cabinet' ? 'cabinet' : 'ceramic', slot.color || (kind === 'cabinet' ? '#3a4a52' : '#f4f4f2'));
       }
       if (!slot) {
         if (fallback.role) return mat(fallback.role, kind === 'garage_door' ? level : null);
         if (fallback.builtin) return fallback.builtin === 'screen' ? screen : glass;
+        if (kind === 'ceiling') return kit.materials?.ceiling ? mat('ceiling', level) : plain('ceiling', '#f4f4f2');
         if (kind === 'cabinet') return plain('cabinet', '#3a4a52');
         return plain('ceramic', '#f4f4f2');
       }
@@ -1290,7 +1293,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     const roofHeight = (x, y) => heightAt(sections, x, y) ?? Infinity;
     // Row 5: preserve the walled query exactly; only a lower covering
     // supported roof above this floor may replace it with its underside.
-    const supportedCeilings = new Map();
+    const supportedCeilings = new Map(), supportedFlatCovers = [], supportedRoofUndersides = [];
     const supportCap = (x, y, floor, currentHeight) => {
       if (!supportedSections.length) return currentHeight;
       const height = supportedRoofAbove(supportedSections, x, y, floor, currentHeight,
@@ -1718,7 +1721,24 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     const prepared = underShape ? prepareUnderside(underShape, {
       THREE, slabBottomAt: rawSlabBottomAt, wallFaceAt: supportWallFaceAt, recordEdges: boxRecord.edges,
     }) : null;
-    if (prepared?.hasFlat) supportedCeilings.set(boxSection.roof || boxSection.id, prepared.ceilingZ);
+    const activeSupported = supported && !['ghost', 'proposal'].includes(boxSection?.state)
+      && !['ghost', 'proposal'].includes(boxRecord?.state);
+    if (prepared?.hasFlat) {
+      supportedCeilings.set(boxSection.roof || boxSection.id, prepared.ceilingZ);
+      if (activeSupported && Number.isFinite(prepared.ceilingZ) && prepared.drawnPoly?.length >= 3) {
+        supportedFlatCovers.push({
+          poly: prepared.drawnPoly.map(p => roofPoint(underShape, p)),
+          ceilingZ: prepared.ceilingZ,
+          group: roofGroup,
+        });
+      }
+    } else if (activeSupported && roofLayers.positions.length) {
+      supportedRoofUndersides.push({
+        group: roofGroup,
+        plate: boxSection?.plate ?? Infinity,
+        positions: Array.from(roofLayers.positions, (v, i) => i % 3 === 2 ? v - boxThickness : v),
+      });
+    }
     for (let index = 0; index < sections.length; index++) {
       const section = sections[index], positions = [];
       const thickness = supported ? section.thickness_ft ?? ROOF_THICKNESS : ROOF_THICKNESS;
@@ -2148,7 +2168,8 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     }
     const porches = allPorches(b);
     const ceilingSlabs = [];
-    const hasCeilings = (b.rooms || []).some(r => r.ceiling_material || resolveSlot('ceiling', { building: b, level: levels[r.level] }) || plan.materials?.ceiling);
+    const hasCeilings = (b.rooms || []).some(r => flatCeilingOn(r) || r.ceiling_material || resolveSlot('ceiling', { building: b, level: levels[r.level] }) || plan.materials?.ceiling)
+      || porches.some(po => po.polygon?.length >= 3 && flatCeilingOn(po));
     const porchRoom = po => (b.rooms || []).find(r => r.kind === 'porch' && r.polygon?.length >= 3
       && (r.level === (po.level || first.id)) && (r.id === po.id
         || r.polygon.every(p => contains(po.polygon, p)) && po.polygon.every(p => contains(r.polygon, p))));
@@ -2205,28 +2226,78 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
       stopLevel();
     }
-    for (const room of b.rooms || []) {
-      const level = levels[room.level], slot = room.ceiling_material || resolveSlot('ceiling', { building: b, level }) || plan.materials?.ceiling;
-      if (!slot || !level || !(room.polygon?.length >= 3)) continue;
-      const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > roomFloor(level, room))
+    const roofUndersides = new Map();
+    const roofUndersideFor = level => {
+      if (!roofUndersides.has(level.id)) {
+        const roof = roofEnvelope(sections.filter(s => s.plate > level.elevation + .5)).walled;
+        roofUndersides.set(level.id, Array.from(roof.positions, (v, i) => i % 3 === 2 ? v - ROOF_THICKNESS : v));
+      }
+      return roofUndersides.get(level.id);
+    };
+    const drawFlatCeiling = (piece, pieceKind, fallbackId, level, floorZ, isPorch) => {
+      const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > floorZ)
         .sort((a, c) => a.elevation - c.elevation);
-      const roof = roofEnvelope(sections.filter(s => s.plate > level.elevation + .5)).walled;
-      const positions = Array.from(roof.positions, (v, i) => i % 3 === 2 ? v - ROOF_THICKNESS : v);
-      supports.push({ group: local.roof, positions });
-      use(room, 'room', room.id);
-      for (const [group, patch] of ceilingPatches(room, supports)) {
-        const ceiling = mesh(group, roofGeometry(patch), kindMat('ceiling', room), null, null, kindRef('ceiling', room), 'ceiling');
+      const roofSupport = { group: local.roof, positions: roofUndersideFor(level) };
+      const porchSupSupports = isPorch ? supportedRoofUndersides.filter(s => s.plate > floorZ + .5) : [];
+      const roofSupports = [roofSupport, ...porchSupSupports];
+      supports.push(...roofSupports);
+      const levelLine = level.elevation + level.ceiling;
+      let flatZ = levelLine;
+      if (isPorch) {
+        const lowestRoof = lowestSupportHeight(piece.polygon, roofSupports);
+        if (Number.isFinite(lowestRoof)) flatZ = Math.min(levelLine, lowestRoof);
+      }
+      const nextLevel = ordered.find(l => l.elevation > level.elevation);
+      const stairZ = nextLevel && nextLevel.elevation < flatZ ? nextLevel.elevation : flatZ;
+      const cuts = stairHoles(b, { elevation: stairZ }).filter(h => h.every(p => contains(piece.polygon, p)));
+      if (isPorch && supportedFlatCovers.length) {
+        for (const cover of supportedFlatCovers) {
+          if (cover.ceilingZ <= flatZ + 1e-3 && cover.poly.length >= 3) cuts.push(cover.poly);
+        }
+      }
+      const ceilingMat = isPorch ? mat('porch_ceiling', level, piece.ceiling_material) : kindMat('ceiling', piece);
+      const ceilingRef = isPorch ? surfaceRef('porch_ceiling', level, piece.ceiling_material) : kindRef('ceiling', piece);
+      use(piece, pieceKind, fallbackId);
+      for (const [group, patch] of flatCeilingPatches(piece, supports, flatZ, { cuts, fallbackGroup: local.roof })) {
+        const ceiling = mesh(group, roofGeometry(patch), ceilingMat, null, null, ceilingRef, 'ceiling');
         tagPart(ceiling, 'ceiling');
       }
+    };
+    for (const room of b.rooms || []) {
+      const level = levels[room.level];
+      if (!level || !(room.polygon?.length >= 3)) continue;
+      if (!flatCeilingOn(room)) {
+        const slot = room.ceiling_material || resolveSlot('ceiling', { building: b, level }) || plan.materials?.ceiling;
+        if (!slot) continue;
+        const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > roomFloor(level, room))
+          .sort((a, c) => a.elevation - c.elevation);
+        supports.push({ group: local.roof, positions: roofUndersideFor(level) });
+        use(room, 'room', room.id);
+        for (const [group, patch] of ceilingPatches(room, supports)) {
+          const ceiling = mesh(group, roofGeometry(patch), kindMat('ceiling', room), null, null, kindRef('ceiling', room), 'ceiling');
+          tagPart(ceiling, 'ceiling');
+        }
+        continue;
+      }
+      const isPorch = room.kind === 'porch';
+      const porch = isPorch && porches.find(po => po.polygon && porchRoom(po) === room);
+      const floorZ = porch ? (porch.floor ?? level.elevation) + (room.floor_offset_ft || 0) : roomFloor(level, room);
+      drawFlatCeiling(room, 'room', room.id, level, floorZ, isPorch);
     }
     for (const [index, po] of porches.entries()) {
       if (!po.polygon) continue;
-      use(po, 'porch', po === b.porch ? 'porch' : `porch:${index}`);
+      const porchId = po === b.porch ? 'porch' : `porch:${index}`;
+      use(po, 'porch', porchId);
       const room = porchRoom(po), foundation = porchFoundation(po.foundation), solid = foundation.type === 'solid';
       const floor = po.floor + (room?.floor_offset_ft || 0);
       const slabBottom = floor - (solid ? PORCH_SLAB_FT : POST_SLAB_FT);
       const slot = (name, role) => material(() => materialSlot(foundation.materials[name], role, materialKit, tier, materials, mat));
-      if (!room) mesh(local[first.id], polygon(po.polygon, slabBottom, floor), mat('patio_concrete'));
+      if (!room) {
+        mesh(local[first.id], polygon(po.polygon, slabBottom, floor), mat('patio_concrete'));
+        if (po.polygon.length >= 3 && flatCeilingOn(po)) {
+          drawFlatCeiling(po, 'porch', porchId, levels[po.level || first.id] || first, floor, true);
+        }
+      }
       if (solid || porchOnGrade(plan, b, po, floor, base)) {
         mesh(local[first.id], porchPlinthGeometry(plan, b, po, slabBottom, base),
           solid ? slot('solid', 'base') : mat('patio_concrete'), null, null,

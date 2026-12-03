@@ -27,7 +27,7 @@ const kit = () => ({
   manifest: {},
 });
 
-function planFlat1({ ceiling = true } = {}) {
+function planFlat1({ ceiling = true, flat = true } = {}) {
   const mat = ceiling ? { ceiling: { id: 'interior_wall' } } : {};
   return {
     materials: mat,
@@ -35,6 +35,7 @@ function planFlat1({ ceiling = true } = {}) {
       id: 'h', position: [0, 0], rotation: 0, base: 0, materials: mat,
       levels: [{ id: 'L1', elevation: 0, ceiling: 9, outline: square(0, 0, 20, 16) }],
       rooms: [{ id: 'r1', level: 'L1', polygon: square(0, 0, 20, 16), state: 'settled',
+        ...(flat ? {} : { flat_ceiling: false }),
         ...(ceiling ? { ceiling_material: { id: 'interior_wall' } } : {}) }],
       walls: wallsFor('L1', 0, 0, 20, 16, 9),
       openings: [],
@@ -46,19 +47,21 @@ function planFlat1({ ceiling = true } = {}) {
   };
 }
 
-function planOpenPlanTwoRooms({ r1Ceiling = true, r2Ceiling = true } = {}) {
+function planOpenPlanTwoRooms({ r1Ceiling = true, r2Ceiling = true, r1Flat = true, r2Flat = true } = {}) {
   const p = planFlat1({ ceiling: false });
   p.buildings[0].rooms = [
     { id: 'r1', level: 'L1', polygon: square(0, 0, 10, 16), state: 'settled',
+      ...(r1Flat ? {} : { flat_ceiling: false }),
       ...(r1Ceiling ? { ceiling_material: { id: 'interior_wall' } } : {}) },
     { id: 'r2', level: 'L1', polygon: square(10, 0, 10, 16), state: 'settled',
+      ...(r2Flat ? {} : { flat_ceiling: false }),
       ...(r2Ceiling ? { ceiling_material: { id: 'interior_wall' } } : {}) },
   ];
   return p;
 }
 
-function planVault1() {
-  const p = planFlat1({ ceiling: true });
+function planVault1({ ceiling = true, flat = false } = {}) {
+  const p = planFlat1({ ceiling, flat });
   p.buildings[0].roof.sections = [{
     id: 'rf1', kind: 'gable', rect: [0, 0, 20, 16], plate: 9, pitch: 6, ridge: 'x', overhang: 1, level: 'L1',
   }];
@@ -95,8 +98,8 @@ function planTwoStorey({ partial = false, r1Ceiling = true, r2Ceiling = true } =
   };
 }
 
-async function mountScene(plan) {
-  const shell = new Element(); shell.className = 'editor-shell';
+async function mountScene(plan, { editor = true } = {}) {
+  const shell = new Element(); if (editor) shell.className = 'editor-shell';
   const host = new Element(); shell.append(host); document.body.append(shell);
   const view = await mountTwin(host, { plan, kit: kit(), tier: 'low', bake: false });
   const signal = new AbortController();
@@ -214,8 +217,9 @@ await test('vaulted_sloped_ceiling_beats_roof_proxy_from_inside', async () => {
 });
 
 await test('floor_slab_hit_from_below_resolves_to_ceiling_of_room_beneath', async () => {
-  // Lower room r1 has NO ceiling material; upper room r2 HAS floor slab at z=8.2..9.0 and ceiling at z=16.73..20.73.
+  // Lower room r1 has NO ceiling (flat_ceiling: false, no material); upper room r2 HAS floor slab at z=8.2..9.0.
   const plan = planTwoStorey({ partial: false, r1Ceiling: false, r2Ceiling: true });
+  plan.buildings[0].rooms[0].flat_ceiling = false;
   const s = await mountScene(plan);
   try {
     s.look([10, 6.5, 4], [10, 8, 8.2]);
@@ -395,8 +399,8 @@ await test('room_ranking_preserves_nearest_proxy_without_drawn_hit_and_overlappi
   // adjoining L1 room (r1b) has a drawn ceiling farther along the same ray.
   const stacked = planTwoStorey({ partial: true, r1Ceiling: false, r2Ceiling: true });
   stacked.buildings[0].rooms = [
-    { id: 'r1a', level: 'L1', polygon: square(0, 0, 16, 16), state: 'settled' },
-    { id: 'r1b', level: 'L1', polygon: square(16, 0, 12, 16), state: 'settled', ceiling_material: { id: 'interior_wall' } },
+    { id: 'r1a', level: 'L1', polygon: square(0, 0, 16, 16), state: 'settled', flat_ceiling: false },
+    { id: 'r1b', level: 'L1', polygon: square(16, 0, 12, 16), state: 'settled', flat_ceiling: false, ceiling_material: { id: 'interior_wall' } },
     { id: 'r2', level: 'L2', polygon: square(0, 0, 16, 16), state: 'settled', ceiling_material: { id: 'interior_wall' } },
   ];
   const s3 = await mountScene(stacked);
@@ -415,7 +419,7 @@ await test('room_ranking_preserves_nearest_proxy_without_drawn_hit_and_overlappi
 });
 
 await test('missed_vaulted_ceiling_never_falls_back_to_nominal_plane_while_cutaway_still_does', async () => {
-  const plan = planOpenPlanTwoRooms({ r1Ceiling: true, r2Ceiling: false });
+  const plan = planOpenPlanTwoRooms({ r1Ceiling: true, r2Ceiling: false, r1Flat: false, r2Flat: false });
   plan.buildings[0].roof.sections = [{
     id: 'rf1', kind: 'gable', rect: [0, 0, 20, 16], plate: 9, pitch: 6, ridge: 'x', overhang: 1, level: 'L1',
   }];
@@ -528,7 +532,7 @@ await test('solid_wall_occludes_farther_room_ceiling_on_same_ray', async () => {
 });
 
 await test('upward_click_on_roof_from_inside_room_refuses_while_outside_roof_click_still_places', async () => {
-  const plan = planFlat1({ ceiling: false });
+  const plan = planFlat1({ ceiling: false, flat: false });
   const s = await mountScene(plan);
   const sent = [], errors = [];
   const bar = document.getElementById('device-tools'); bar.replaceChildren();
@@ -580,6 +584,86 @@ await test('upward_click_on_roof_from_inside_room_refuses_while_outside_roof_cli
     near(sent[0].fixture.at[2], 9, 0.1, 'exterior roof fixture z');
     assert.deepEqual(errors, []);
   } finally { s.dispose(); }
+});
+
+await test('default_flat_ceiling_pick_cutaway_and_roof_fade', async () => {
+  // 1) Default flat ceiling (no ceiling_material, flat_ceiling omitted) under a gable roof:
+  // upward click from inside lands on the flat ceiling at z = 9.0, not vaulted 12.73 or roof.
+  const plan = planVault1({ ceiling: false, flat: true });
+  const s = await mountScene(plan);
+  const sent = [], errors = [];
+  const bar = document.getElementById('device-tools'); bar.replaceChildren();
+  const done = document.createElement('button'); done.id = 'device-cancel';
+  const note = document.getElementById('device-note');
+  bar.append(note, done);
+  const editor = createFixtureEditor({
+    view: s.view, tools: s.tools, library: s.library, getPlan: () => plan,
+    op: async o => { sent.push(o); }, canEdit: () => true, signal: s.signal.signal,
+    report: e => errors.push(e),
+  });
+  try {
+    s.look([10, 6, 4], [10, 8, 9]);
+    const ev = s.centerEvent();
+    const picked = s.view.pick(ev.clientX, ev.clientY);
+    assert.equal(picked?.kind, 'room');
+    assert.equal(picked?.id, 'r1');
+    assert.equal(picked?.part, 'ceiling', 'click lands on the default flat ceiling');
+    const surf = s.library.surfaceAt(ev, { modelParts: false });
+    assert.equal(surf?.kind, 'room');
+    assert.equal(surf?.surface, 'ceiling');
+    near(surf.point[2], 9.0, 0.05, 'flat ceiling z at level.ceiling');
+
+    editor.add('light.a', 'point');
+    assert.equal(editor.pointerDown(ev), true);
+    await editor.pointerUp(ev);
+    assert.equal(sent.length, 1);
+    near(sent[0].fixture.at[2], 9.0 - 1 / 12, 0.05, 'lamp placed 1 in below flat ceiling');
+    assert.deepEqual(errors, []);
+
+    // Single-floor cutaway hides the flat ceiling and makes it unpickable
+    s.view.setView('h:L1');
+    const cs = [];
+    s.view.scene.traverse(o => { if (o.isMesh && o.userData.part === 'ceiling') cs.push(o); });
+    assert.equal(cs.length, 1);
+    const shown = o => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
+    assert.ok(!shown(cs[0]), 'single-floor cutaway hides flat ceiling');
+    s.look([10, 6, 4], [10, 8, 9]);
+    const cutPick = s.view.pick(s.centerEvent().clientX, s.centerEvent().clientY);
+    assert.notEqual(cutPick?.part, 'ceiling', 'flat ceiling hidden in cutaway stays unpickable');
+  } finally { s.dispose(); }
+
+  // 2) Viewer mode (viewing enabled): roof fade hides and unpicks top-floor flat ceiling
+  const v = await mountScene(plan, { editor: false });
+  try {
+    const cs = [];
+    v.view.scene.traverse(o => { if (o.isMesh && o.userData.part === 'ceiling') cs.push(o); });
+    assert.equal(cs.length, 1);
+    assert.ok(v.view.groups.roof.children.includes(cs[0].parent), 'top-floor flat ceiling is in roof group');
+    // Select L1 in viewing mode -> fades roof; test both partial fade (0 < alpha < 0.5) and full fade (alpha = 0)
+    const realNow = performance.now;
+    try {
+      let fakeNow = realNow.call(performance);
+      performance.now = () => fakeNow;
+      v.view.setView('h:L1');
+      // Step to partial fade where roofAlpha is between 0.001 and 0.5 (roof group still visible, but faded)
+      fakeNow += 60;
+      v.view.render();
+      if (v.view.roofShown('h')) { fakeNow += 40; v.view.render(); }
+      assert.ok(!v.view.roofShown('h'), 'roof faded below 0.5');
+      v.look([10, 6, 4], [10, 8, 9]);
+      const partialPick = v.view.pick(v.centerEvent().clientX, v.centerEvent().clientY);
+      assert.notEqual(partialPick?.part, 'ceiling', 'top-floor flat ceiling unpickable even while roof is partially faded (<0.5)');
+
+      // Complete fade -> roof group hidden
+      fakeNow += 400;
+      v.view.render();
+      assert.ok(!v.view.roofShown('h'), 'roof faded out');
+      assert.ok(!cs[0].parent.visible, 'top-floor flat ceiling hidden when roof fades out');
+      v.look([10, 6, 4], [10, 8, 9]);
+      const fadedPick = v.view.pick(v.centerEvent().clientX, v.centerEvent().clientY);
+      assert.notEqual(fadedPick?.part, 'ceiling', 'top-floor flat ceiling unpickable when roof is faded');
+    } finally { performance.now = realNow; }
+  } finally { v.dispose(); }
 });
 
 finish();
