@@ -1,6 +1,257 @@
 import * as THREE from 'three';
 import { clipHalf, cutPolygons } from './pool_features.js';
 
+export { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
+
+const SLIVER_AREA = 1e-3;
+const DEGEN_AREA = 1e-9;
+const HEIGHT_EPS = 1e-5;
+
+function signedArea(poly) {
+  let sum = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    sum += a[0] * b[1] - a[1] * b[0];
+  }
+  return sum * 0.5;
+}
+
+const polyArea = poly => Math.abs(signedArea(poly));
+
+function isConvex(poly) {
+  if (poly.length < 3) return false;
+  let sign = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length], c = poly[(i + 2) % poly.length];
+    const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if (Math.abs(cross) <= 1e-9) continue;
+    const s = Math.sign(cross);
+    if (sign && s !== sign) return false;
+    sign = s;
+  }
+  return sign !== 0;
+}
+
+function triangulate2D(poly) {
+  if (!(poly?.length >= 3)) return [];
+  return THREE.ShapeUtils.triangulateShape(poly.map(p => new THREE.Vector2(p[0], p[1])), [])
+    .map(ids => ids.map(i => poly[i]));
+}
+
+export function polygonsOverlap(polyA, polyB) {
+  if (!(polyA?.length >= 3) || !(polyB?.length >= 3)) return false;
+  let ax0 = Infinity, ay0 = Infinity, ax1 = -Infinity, ay1 = -Infinity;
+  for (const p of polyA) {
+    if (p[0] < ax0) ax0 = p[0]; if (p[0] > ax1) ax1 = p[0];
+    if (p[1] < ay0) ay0 = p[1]; if (p[1] > ay1) ay1 = p[1];
+  }
+  let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+  for (const p of polyB) {
+    if (p[0] < bx0) bx0 = p[0]; if (p[0] > bx1) bx1 = p[0];
+    if (p[1] < by0) by0 = p[1]; if (p[1] > by1) by1 = p[1];
+  }
+  if (ax1 <= bx0 + 1e-6 || bx1 <= ax0 + 1e-6 || ay1 <= by0 + 1e-6 || by1 <= ay0 + 1e-6) return false;
+  const trisA = triangulate2D(polyA), trisB = triangulate2D(polyB);
+  for (const ta of trisA) {
+    for (const tb of trisB) {
+      const sign = Math.sign(signedArea(tb));
+      if (!sign) continue;
+      let poly = ta;
+      for (let j = 0; j < 3 && poly.length; j++) poly = clipHalf(poly, tb[j], tb[(j + 1) % 3], sign);
+      if (poly.length >= 3 && polyArea(poly) > 1e-6) return true;
+    }
+  }
+  return false;
+}
+
+function simplifyConvex(poly) {
+  if (poly.length < 3) return [];
+  let pts = [];
+  for (const p of poly) {
+    const prev = pts.at(-1);
+    if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-8) pts.push(p);
+  }
+  while (pts.length > 1 && Math.hypot(pts[0][0] - pts.at(-1)[0], pts[0][1] - pts.at(-1)[1]) <= 1e-8) pts.pop();
+  if (pts.length < 3) return [];
+  let changed = true;
+  while (changed && pts.length >= 3) {
+    changed = false;
+    const next = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[(i + pts.length - 1) % pts.length], b = pts[i], c = pts[(i + 1) % pts.length];
+      const len = Math.hypot(c[0] - a[0], c[1] - a[1]);
+      const cross = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+      if (len < 1e-8 || cross / len < 1e-8) { changed = true; continue; }
+      next.push(b);
+    }
+    pts = next;
+  }
+  return pts.length >= 3 && polyArea(pts) > DEGEN_AREA ? pts : [];
+}
+
+function clipLinear(poly, evalFn, keepPositive) {
+  const sign = keepPositive ? 1 : -1;
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i], q = poly[(i + 1) % poly.length];
+    const sp = sign * evalFn(p), sq = sign * evalFn(q);
+    if (sp >= -1e-9) out.push(p);
+    if ((sp > 1e-9 && sq < -1e-9) || (sp < -1e-9 && sq > 1e-9)) {
+      const t = sp / (sp - sq);
+      out.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]);
+    }
+  }
+  const clean = out.filter((p, i) => {
+    const prev = out[(i + out.length - 1) % out.length];
+    return Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-8;
+  });
+  return clean.length >= 3 && polyArea(clean) > DEGEN_AREA ? clean : [];
+}
+
+function emitPoly(output, poly, heightFn) {
+  const clean = simplifyConvex(poly);
+  if (clean.length < 3) return;
+  const ccw = THREE.ShapeUtils.isClockWise(clean.map(p => new THREE.Vector2(...p))) ? [...clean].reverse() : clean;
+  const n = ccw.length;
+  let apex = 0;
+  if (n > 3) {
+    let bestMin = -1;
+    for (let i = 0; i < n; i++) {
+      let minA = Infinity;
+      const a = ccw[i];
+      for (let j = 1; j + 1 < n; j++) {
+        const b = ccw[(i + j + 1) % n], c = ccw[(i + j) % n];
+        const area = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) * 0.5;
+        if (area < minA) minA = area;
+      }
+      if (minA > bestMin) { bestMin = minA; apex = i; }
+    }
+  }
+  const a = ccw[apex];
+  for (let j = 1; j + 1 < n; j++) {
+    const b = ccw[(apex + j + 1) % n], c = ccw[(apex + j) % n];
+    const area = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) * 0.5;
+    if (area <= DEGEN_AREA) continue;
+    for (const p of [a, b, c]) output.push(p[0], p[1], heightFn(p));
+  }
+}
+
+function emitClipped(output, poly, height, flatZ) {
+  let minD = Infinity, maxD = -Infinity;
+  for (const p of poly) {
+    const d = height(p) - flatZ;
+    if (d < minD) minD = d;
+    if (d > maxD) maxD = d;
+  }
+  if (minD >= -HEIGHT_EPS) { emitPoly(output, poly, () => flatZ); return; }
+  if (maxD <= HEIGHT_EPS) { emitPoly(output, poly, p => Math.min(flatZ, height(p))); return; }
+  const below = clipLinear(poly, p => height(p) - flatZ, false);
+  const above = clipLinear(poly, p => height(p) - flatZ, true);
+  if (!below.length || polyArea(below) < SLIVER_AREA) { emitPoly(output, poly, () => flatZ); return; }
+  if (!above.length || polyArea(above) < SLIVER_AREA) { emitPoly(output, poly, p => Math.min(flatZ, height(p))); return; }
+  emitPoly(output, below, p => Math.min(flatZ, height(p)));
+  emitPoly(output, above, () => flatZ);
+}
+
+function initialPieces(outline, cuts = []) {
+  const parts = !cuts.length && outline.length <= 4 && isConvex(outline)
+    ? [outline] : cutPolygons(outline, cuts);
+  return parts.filter(p => polyArea(p) > DEGEN_AREA);
+}
+
+// Lowest support underside height (minus support.offset, default 0.02 ft) over
+// a polygon, used to seat porch flat ceilings at the lowest overhead underside.
+export function lowestSupportHeight(polygon, supports, cuts = []) {
+  if (!(polygon?.length >= 3) || !supports?.length) return Infinity;
+  const pieces = initialPieces(polygon, cuts);
+  if (!pieces.length) return Infinity;
+  let minZ = Infinity;
+  for (const { positions, offset = 0.02 } of supports) {
+    for (let i = 0; i < positions.length; i += 9) {
+      const tri = [0, 3, 6].map(j => positions.slice(i + j, i + j + 3));
+      const [a, b, c] = tri;
+      const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+      if (Math.abs(cross) < 1e-8) continue;
+      const sign = Math.sign(cross);
+      const height = p => {
+        const u = ((p[0] - a[0]) * (c[1] - a[1]) - (p[1] - a[1]) * (c[0] - a[0])) / cross;
+        const v = ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / cross;
+        return a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]) - offset;
+      };
+      for (const part of pieces) {
+        let poly = part;
+        for (let j = 0; j < 3 && poly.length; j++) poly = clipHalf(poly, tri[j], tri[(j + 1) % 3], sign);
+        if (poly.length < 3 || polyArea(poly) <= DEGEN_AREA) continue;
+        for (const p of poly) {
+          const z = height(p);
+          if (z < minZ) minZ = z;
+        }
+      }
+    }
+  }
+  return minZ;
+}
+
+// Flat ceiling at flatZ over room.polygon minus cuts (stair holes / exclusions).
+// Wherever a support underside (already -0.02) dips below flatZ, the ceiling
+// follows that support instead; everywhere else it is flat at flatZ. Each part
+// stays in the domain group of the support above it (or fallbackGroup).
+export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackGroup = null } = {}) {
+  const patches = new Map();
+  if (!(room?.polygon?.length >= 3) || !Number.isFinite(flatZ)) return patches;
+  let remaining = initialPieces(room.polygon, cuts);
+  if (!remaining.length) return patches;
+
+  const outputFor = group => {
+    if (!group) return null;
+    if (!patches.has(group)) patches.set(group, []);
+    return patches.get(group);
+  };
+
+  for (const { group, positions, offset = 0.02 } of supports) {
+    if (!remaining.length) break;
+    const output = outputFor(group);
+    for (let i = 0; i < positions.length && remaining.length; i += 9) {
+      const tri = [0, 3, 6].map(j => positions.slice(i + j, i + j + 3));
+      const [a, b, c] = tri;
+      const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+      if (Math.abs(cross) < 1e-8) continue;
+      const sign = Math.sign(cross);
+      const height = p => {
+        const u = ((p[0] - a[0]) * (c[1] - a[1]) - (p[1] - a[1]) * (c[0] - a[0])) / cross;
+        const v = ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / cross;
+        return a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]) - offset;
+      };
+      const nextRemaining = [];
+      for (const part of remaining) {
+        let inside = part;
+        const outsides = [];
+        for (let j = 0; j < 3 && inside.length; j++) {
+          const p0 = tri[j], p1 = tri[(j + 1) % 3];
+          const out = clipHalf(inside, p0, p1, -sign);
+          if (out.length && polyArea(out) > DEGEN_AREA) outsides.push(out);
+          inside = clipHalf(inside, p0, p1, sign);
+        }
+        if (!inside.length || polyArea(inside) <= DEGEN_AREA) {
+          nextRemaining.push(part);
+          continue;
+        }
+        nextRemaining.push(...outsides);
+        if (output) emitClipped(output, inside, height, flatZ);
+      }
+      remaining = nextRemaining;
+    }
+  }
+
+  const fallback = fallbackGroup || supports.at(-1)?.group || null;
+  if (remaining.length && fallback) {
+    const output = outputFor(fallback);
+    for (const part of remaining) emitPoly(output, part, () => flatZ);
+  }
+  for (const [group, output] of [...patches]) if (!output.length) patches.delete(group);
+  return patches;
+}
+
 // Clip the room to the actual downward faces of its supporting slabs/roof.
 // Nearer slabs claim their footprint first; stair holes and partial storeys
 // leave the remainder for the roof. Each patch stays in its support's domain.

@@ -8,11 +8,16 @@ from twin_editor_dom import run_node
 
 DRIVER = COMMON + r"""
 const {materialLines,surfaceOperation}=await import(file('static/twin/editor/library.js'));
-const ceilingPlan=()=>{const p=fixture();p.buildings=[p.buildings[0]];const b=p.buildings[0];
- b.base=0;b.porches=[];b.stairs=[];b.rooms[0].polygon=square(1,1,18,22);return p;};
+const ceilingPlan=({flat=false}={})=>{const p=fixture();p.buildings=[p.buildings[0]];const b=p.buildings[0];
+ b.base=0;b.porches=[];b.stairs=[];b.rooms[0].polygon=square(1,1,18,22);
+ for(const r of b.rooms){if(flat)delete r.flat_ceiling;else r.flat_ceiling=false;}
+ return p;};
 const ceilings=out=>meshes(out).filter(o=>o.material.name==='ceiling');
 const near=(a,b)=>assert.ok(Math.abs(a-b)<2e-5,`${a} != ${b}`);
-await test('no_ceiling_surface_when_unset',async()=>{const out=await build(ceilingPlan());assert.equal(ceilings(out).length,0);});
+await test('default_flat_ceiling_when_unset_and_none_when_flat_off',async()=>{
+ const def=await build(ceilingPlan({flat:true}));assert.equal(ceilings(def).length,2);
+ const off=await build(ceilingPlan({flat:false}));assert.equal(ceilings(off).length,0);
+});
 await test('room_ceiling_material_adds_one_surface_under_the_slab',async()=>{
  const p=ceilingPlan();p.buildings[0].rooms[0].ceiling_material={id:'choice'};
  const a=await build(ceilingPlan()),out=await build(p),cs=ceilings(out);assert.equal(cs.length,1);

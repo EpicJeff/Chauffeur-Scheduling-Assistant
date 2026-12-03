@@ -28,7 +28,8 @@ import { groundAt, buildingBase, foundationShape } from './twin_ground.js';
 import { PORCH_SLAB_FT, POST_SLAB_FT, porchFoundation, porchOnGrade, porchSupportGeometry, porchPlinthGeometry } from './twin_porch_foundation.js';
 import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
-import { ceilingPatches } from './twin_ceilings.js';
+import { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
+import { ceilingPatches, flatCeilingPatches, lowestSupportHeight, polygonsOverlap } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { buildFixtureModels } from './fixture_models.js';
@@ -68,7 +69,8 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     // Independently faded viewing domains must never merge into their parent.
     for (let p = o.parent; p && p !== group; p = p.parent)
       if (p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel || p.userData.fixtureModelBatch) return;
-    if (!o.isMesh || o.userData.fixtureModel || o.userData.fixtureModelBatch || o.userData.part === 'ceiling' || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
+    if (o.userData.part === 'ceiling' && o.userData.proposal) return;
+    if (!o.isMesh || o.userData.fixtureModel || o.userData.fixtureModelBatch || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
         !o.geometry?.attributes.position || Object.keys(o.geometry.morphAttributes || {}).length) return;
     let g;
     try {
@@ -96,13 +98,28 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       // Models can use stand-ins/LODs: never fold their render-only geometry
       // into the same receiver as a house surface with a shared material.
       const owner = o.userData.kind === 'porch_post' || o.userData.kind === 'porch_stair' ? o.userData.parentPieceId : o.userData.pieceId;
-      const key = `${o.material.uuid}:${!!o.geometry.userData.bakeExcluded}:${perPiece ? owner || '' : ''}`;
+      // Ceilings keep their own bucket and viewing domain even when a wall or
+      // slab shares their finish. Tagged source parts retain exact room picks;
+      // snapRanges handle per-room hiding, including on the editable floor.
+      const ceiling = o.userData.part === 'ceiling';
+      const key = `${ceiling ? 'ceiling:' : ''}${o.material.uuid}:${!!o.geometry.userData.bakeExcluded}:${perPiece && !ceiling ? owner || '' : ''}`;
       if (!buckets.has(key)) buckets.set(key, []);
       buckets.get(key).push({ geometry: g, mesh: o });
     } catch { g?.dispose(); } // An odd optional model stays independently drawn.
   });
   const old = new Set();
   for (const entries of buckets.values()) {
+    // A lone ceiling already costs one draw. Keep its geometry (including
+    // signed zero and bake metadata) so batching cannot churn its atlas key.
+    const single = entries.length === 1 && entries[0].mesh;
+    if (single && single.userData.part === 'ceiling' && !single.geometry.index) {
+      entries[0].geometry.dispose();
+      // Same static receiver contract as a ceiling batch, without replacing geometry.
+      single.userData.snapRanges ||= [{ ...single.userData, start: 0, count: single.geometry.attributes.position.count }];
+      single.userData.merged = true;
+      single.geometry.userData.snapRanges = single.userData.snapRanges;
+      continue;
+    }
     const mat = entries[0].mesh.material;
     let geometry;
     try { geometry = mergeGeometries(entries.map(e => e.geometry)); }
@@ -118,6 +135,15 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     const mesh = new THREE.Mesh(geometry, mat);
     geometry.userData.bakeExcluded = !!entries[0].mesh.geometry.userData.bakeExcluded;
     mesh.userData.merged = true;
+    if (entries[0].mesh.userData.part === 'ceiling') {
+      const data = entries[0].mesh.userData;
+      mesh.userData.part = 'ceiling';
+      mesh.userData.buildingId = data.buildingId;
+      if (entries.every(e => e.mesh.userData.pieceId === data.pieceId)) {
+        mesh.userData.pieceId = data.pieceId;
+        mesh.userData.kind = data.kind;
+      }
+    }
     if (entries.every(e => e.mesh.userData.surfaceKind === 'gutter')) mesh.userData.surfaceKind = 'gutter';
     // Preserve ownership through material batching, without splitting draw calls.
     // Ranges refer to the merged non-indexed position buffer.
@@ -125,7 +151,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     mesh.userData.snapRanges = entries.flatMap(e => {
       const d = e.mesh.userData, count = e.geometry.attributes.position.count;
       const ranges = d.snapRanges?.map(r => ({...r, start: r.start + start}))
-        || [{start, count, kind: d.kind, visibilityKind: d.visibilityKind, pieceId: d.pieceId, parentPieceId: d.parentPieceId, buildingId: d.buildingId, part: d.part, partKey: d.partKey, bakePart:d.bakePart, ghost: d.ghost, terrain: d.terrain, ...(d.surfaceKind ? { surfaceKind: d.surfaceKind } : {})}];
+        || [{start, count, kind: d.kind, visibilityKind: d.visibilityKind, pieceId: d.pieceId, parentPieceId: d.parentPieceId, buildingId: d.buildingId, part: d.part, partKey: d.partKey, bakePart:d.bakePart, ghost: d.ghost, terrain: d.terrain, ...(d.surfaceKind ? { surfaceKind: d.surfaceKind } : {}), ...(d.surfaceRef ? { surfaceRef: d.surfaceRef } : {})}];
       start += count; return ranges;
     });
     geometry.userData.snapRanges = mesh.userData.snapRanges;
@@ -461,6 +487,11 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   const porches = allPorches(b);
   const porchStairs = porches.flatMap(p => p.stairs || []);
   if (porches.length) for (const r of ['base', 'trim', 'lattice', 'patio_concrete', 'porch_ceiling']) roles.add(r);
+  if ((b.rooms || []).some(r => r.kind === 'porch' && flatCeilingOn(r))) roles.add('porch_ceiling');
+  const levelMap = Object.fromEntries((b.levels || []).map(l => [l.id, l]));
+  if ((b.rooms || []).some(r => r.kind !== 'porch' && levelMap[r.level] && r.polygon?.length >= 3 && flatCeilingOn(r)
+      && !r.ceiling_material && !resolveSlot('ceiling', { building: b, level: levelMap[r.level] }) && !plan.materials?.ceiling))
+    roles.add('ceiling');
   if (porchStairs.some(s => s.rail)) roles.add('black_metal');
   for (const f of b.fixtures || []) {
     if (['counter', 'vanity'].includes(f.kind) && !f.top) roles.add('counter');
@@ -1175,11 +1206,13 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       if (slot && resolution.source.kind === 'kit' && !fallback.role && fallback.look && !kit.materials?.[slot.id] && !manifest(kit)[slot.id]
           && slot.id === fallback.look) {
         if (kind === 'counter') return mat('counter', level, slot);
+        if (kind === 'ceiling') return plain('ceiling', slot.color || '#f4f4f2');
         return plain(kind === 'cabinet' ? 'cabinet' : 'ceramic', slot.color || (kind === 'cabinet' ? '#3a4a52' : '#f4f4f2'));
       }
       if (!slot) {
         if (fallback.role) return mat(fallback.role, kind === 'garage_door' ? level : null);
         if (fallback.builtin) return fallback.builtin === 'screen' ? screen : glass;
+        if (kind === 'ceiling') return kit.materials?.ceiling ? mat('ceiling', level) : plain('ceiling', '#f4f4f2');
         if (kind === 'cabinet') return plain('cabinet', '#3a4a52');
         return plain('ceramic', '#f4f4f2');
       }
@@ -1374,7 +1407,15 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         positions: new Float32Array([...roofEnvelope(own).walled.positions, ...envelope.positions]) }];
     }));
     let activePiece = null, activeSurface = null;
-    const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map();
+    const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map(), roomCoverBounds = new Map();
+    const setProxyCover = (proxy, cover, box) => {
+      if (cover.equals(box)) { delete proxy.userData.coverPositions; return; }
+      const size = cover.getSize(new THREE.Vector3()), centre = cover.getCenter(new THREE.Vector3());
+      const geometry = boxGeometry(Math.max(.01, size.x), Math.max(.01, size.y), Math.max(.01, size.z)).translate(...centre.toArray());
+      const expanded = geometry.toNonIndexed();
+      Object.defineProperty(proxy.userData, 'coverPositions', { value: expanded.attributes.position.array, writable: true, configurable: true });
+      geometry.dispose(); expanded.dispose();
+    };
     const use = (piece, kind, fallback) => { activeSurface = piece; activePiece = { pieceId: piece.id || fallback, kind, visibilityKind: piece.device ? 'device' : piece.object_kind === 'lamp' ? 'fixture' : undefined, buildingId: b.id, ghost: piece.state === 'ghost' }; };
     // seed: a random-offset origin shared by several pieces (one per level for floors).
     const mesh = (group, geometry, material, retained = null, seed = null, ref = null, part = '') => {
@@ -1390,6 +1431,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const object = retained || addMesh(group, geometry, data.ghost ? ghost : material);
       if (retained && data.ghost) object.material = ghost;
       Object.assign(object.userData, data);
+      if (part === 'ceiling' && ref) object.userData.surfaceRef = ref;
       if (geometry.userData.partKey) object.userData.partKey = geometry.userData.partKey;
       if(part && !geometry.userData.bakePlaneSurface)object.userData.bakePart=part;
       if (!pieces.has(key)) pieces.set(key, []);
@@ -1410,6 +1452,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     // These are the meshes already made above, never extra scene meshes.
     const tagPart = (object, part) => {
       object.userData.part = part;
+      if (part === 'ceiling' && activeSurface?.state === 'proposal') object.userData.proposal = true;
       const key = `${b.id}:${object.userData.pieceId}`, record = records.get(key);
       (record.partObjects ||= []).push({ object, group: object.parent });
       return object;
@@ -1431,7 +1474,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     const roofHeight = (x, y) => heightAt(sections, x, y) ?? Infinity;
     // Row 5: preserve the walled query exactly; only a lower covering
     // supported roof above this floor may replace it with its underside.
-    const supportedCeilings = new Map();
+    const supportedCeilings = new Map(), supportedFlatCovers = [], supportedRoofUndersides = [];
     const supportCap = (x, y, floor, currentHeight) => {
       if (!supportedSections.length) return currentHeight;
       const height = supportedRoofAbove(supportedSections, x, y, floor, currentHeight,
@@ -1832,6 +1875,28 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         for(const i of [0,1,2,0,2,3])empty.push(...p[i]);
         const object=mesh(roofGroup,roofGeometry(empty),plain('solar_zone','#285888')); object.material.transparent=true; object.material.opacity=.2;}
     }
+    const porches = allPorches(b);
+    const porchRoom = po => (b.rooms || []).find(r => r.kind === 'porch' && r.polygon?.length >= 3
+      && (r.level === (po.level || first.id)) && (r.id === po.id
+        || r.polygon.every(p => contains(po.polygon, p)) && po.polygon.every(p => contains(r.polygon, p))));
+    const coverOverPorch = (porch, coverPoly, coverZ) =>
+      coverZ > porch.floorZ + .5 && coverZ <= porch.levelLine + 2 && polygonsOverlap(porch.polygon, coverPoly);
+    const porchOwnsCover = (porch, coverPoly, coverZ) =>
+      !['ghost', 'proposal'].includes(porch.state) && flatCeilingOn(porch) && coverOverPorch(porch, coverPoly, coverZ);
+    const flatCeilingPorches = [];
+    for (const r of b.rooms || []) {
+      if (r.kind !== 'porch' || !flatCeilingOn(r)) continue;
+      const level = levels[r.level];
+      if (!level || !(r.polygon?.length >= 3)) continue;
+      const porch = porches.find(po => po.polygon && porchRoom(po) === r);
+      const floorZ = porch ? (porch.floor ?? level.elevation) + (r.floor_offset_ft || 0) : roomFloor(level, r);
+      flatCeilingPorches.push({ state: r.state, flat_ceiling: r.flat_ceiling, polygon: r.polygon, floorZ, levelLine: level.elevation + level.ceiling });
+    }
+    for (const po of porches) {
+      if (!(po.polygon?.length >= 3) || !flatCeilingOn(po) || porchRoom(po)) continue;
+      const level = levels[po.level || first.id] || first;
+      flatCeilingPorches.push({ state: po.state, flat_ceiling: po.flat_ceiling, polygon: po.polygon, floorZ: po.floor ?? level.elevation, levelLine: level.elevation + level.ceiling });
+    }
     for (const {sections, indices, roofLayers, visibleRoof, assembly = roofLayers, assemblyCutters = allSections, exclude, roofSidePlanes, roofIdentity, supported, group: roofGroup} of roofGroups) {
     const removed = assembly.removed?.some(pieces => pieces.length) ? roofRemovedPolygons(sections, assembly) : [];
     const boxSection = supported ? sections[sections.length - 1] : null;
@@ -1860,7 +1925,32 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     const prepared = underShape ? prepareUnderside(underShape, {
       THREE, slabBottomAt: rawSlabBottomAt, wallFaceAt: supportWallFaceAt, recordEdges: boxRecord.edges,
     }) : null;
-    if (prepared?.hasFlat) supportedCeilings.set(boxSection.roof || boxSection.id, prepared.ceilingZ);
+    const activeSupported = supported && !['ghost', 'proposal'].includes(boxSection?.state)
+      && !['ghost', 'proposal'].includes(boxRecord?.state);
+    let coverPoly = null;
+    if (prepared?.hasFlat) {
+      supportedCeilings.set(boxSection.roof || boxSection.id, prepared.ceilingZ);
+      if (activeSupported && Number.isFinite(prepared.ceilingZ) && prepared.drawnPoly?.length >= 3) {
+        coverPoly = prepared.drawnPoly.map(p => roofPoint(underShape, p));
+        const coverPositions = [];
+        for (const idx of THREE.ShapeUtils.triangulateShape(coverPoly.map(p => new THREE.Vector2(p[0], p[1])), [])) {
+          for (const k of idx) coverPositions.push(coverPoly[k][0], coverPoly[k][1], prepared.ceilingZ);
+        }
+        supportedFlatCovers.push({
+          poly: coverPoly,
+          ceilingZ: prepared.ceilingZ,
+          group: roofGroup,
+          positions: coverPositions,
+          offset: 0,
+        });
+      }
+    } else if (activeSupported && roofLayers.positions.length) {
+      supportedRoofUndersides.push({
+        group: roofGroup,
+        plate: boxSection?.plate ?? Infinity,
+        positions: Array.from(roofLayers.positions, (v, i) => i % 3 === 2 ? v - boxThickness : v),
+      });
+    }
     for (let index = 0; index < sections.length; index++) {
       const section = sections[index], positions = [];
       const extended = allSections[indices[index]] !== authoredSections[indices[index]];
@@ -2161,10 +2251,15 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           const wx = position[0] + x * cosB - y * sinB, wy = position[1] + x * sinB + y * cosB;
           return groundAt(plan, wx, wy) - base;
         };
+        const porchDownwardCuts = coverPoly
+          ? flatCeilingPorches
+            .filter(po => porchOwnsCover(po, coverPoly, prepared.ceilingZ))
+            .map(po => po.polygon)
+          : [];
         const underParts = prepared ? undersideGeometry(underShape, {
           THREE, groundAt: supportGroundAt, wallTopAt: supportWallTopAt,
           slabBottomAt: rawSlabBottomAt, wallFaceAt: supportWallFaceAt,
-          cuts: exclude.flat(), recordEdges: record.edges, sidingIsBatten, _prepared: prepared,
+          cuts: exclude.flat(), downwardCuts: porchDownwardCuts, recordEdges: record.edges, sidingIsBatten, _prepared: prepared,
         }) : [];
         for (const part of underParts) {
           if (removed.length) trimRoofPart(part.geometry, removed, sections);
@@ -2323,12 +2418,9 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         if (gutterGeo.userData.snapRanges) gMesh.userData.snapRanges = gutterGeo.userData.snapRanges;
       }
     }
-    const porches = allPorches(b);
     const ceilingSlabs = [];
-    const hasCeilings = (b.rooms || []).some(r => r.ceiling_material || resolveSlot('ceiling', { building: b, level: levels[r.level] }) || plan.materials?.ceiling);
-    const porchRoom = po => (b.rooms || []).find(r => r.kind === 'porch' && r.polygon?.length >= 3
-      && (r.level === (po.level || first.id)) && (r.id === po.id
-        || r.polygon.every(p => contains(po.polygon, p)) && po.polygon.every(p => contains(r.polygon, p))));
+    const hasCeilings = (b.rooms || []).some(r => flatCeilingOn(r) || r.ceiling_material || resolveSlot('ceiling', { building: b, level: levels[r.level] }) || plan.materials?.ceiling)
+      || porches.some(po => po.polygon?.length >= 3 && flatCeilingOn(po));
     // A half-storey gets its own outline-based slab just like a full level.
     for (const l of ordered) {
       const stopLevel = levelSpan(l.id, 'floors');
@@ -2382,28 +2474,87 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
       stopLevel();
     }
-    for (const room of b.rooms || []) {
-      const level = levels[room.level], slot = room.ceiling_material || resolveSlot('ceiling', { building: b, level }) || plan.materials?.ceiling;
-      if (!slot || !level || !(room.polygon?.length >= 3)) continue;
-      const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > roomFloor(level, room))
+    const roofUndersides = new Map();
+    const roofUndersideFor = level => {
+      if (!roofUndersides.has(level.id)) {
+        const roof = roofEnvelope(sections.filter(s => s.plate > level.elevation + .5)).walled;
+        roofUndersides.set(level.id, Array.from(roof.positions, (v, i) => i % 3 === 2 ? v - ROOF_THICKNESS : v));
+      }
+      return roofUndersides.get(level.id);
+    };
+    const drawFlatCeiling = (piece, pieceKind, fallbackId, level, floorZ, isPorch) => {
+      const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > floorZ)
         .sort((a, c) => a.elevation - c.elevation);
-      const roof = roofEnvelope(sections.filter(s => s.plate > level.elevation + .5)).walled;
-      const positions = Array.from(roof.positions, (v, i) => i % 3 === 2 ? v - ROOF_THICKNESS : v);
-      supports.push({ group: local.roof, positions });
-      use(room, 'room', room.id);
-      for (const [group, patch] of ceilingPatches(room, supports)) {
-        const ceiling = mesh(group, roofGeometry(patch), kindMat('ceiling', room), null, null, kindRef('ceiling', room), 'ceiling');
+      const levelLine = level.elevation + level.ceiling;
+      const porchSpec = isPorch ? { state: piece.state, flat_ceiling: piece.flat_ceiling, polygon: piece.polygon, floorZ, levelLine } : null;
+      const overheadFlatCovers = porchSpec
+        ? supportedFlatCovers
+          .filter(c => porchOwnsCover(porchSpec, c.poly, c.ceilingZ))
+          .sort((a, c) => a.ceilingZ - c.ceilingZ)
+        : [];
+      const unownedFlatCovers = porchSpec
+        ? supportedFlatCovers
+          .filter(c => coverOverPorch(porchSpec, c.poly, c.ceilingZ) && !porchOwnsCover(porchSpec, c.poly, c.ceilingZ))
+        : [];
+      const roofSupport = { group: local.roof, positions: roofUndersideFor(level) };
+      const porchSupSupports = isPorch ? supportedRoofUndersides.filter(s => s.plate > floorZ + .5) : [];
+      const roofSupports = [...overheadFlatCovers, roofSupport, ...porchSupSupports];
+      supports.push(...roofSupports);
+      let flatZ = levelLine;
+      if (isPorch) {
+        const lowestRoof = lowestSupportHeight(piece.polygon, roofSupports);
+        if (Number.isFinite(lowestRoof)) flatZ = Math.min(levelLine, lowestRoof);
+      }
+      const nextLevel = ordered.find(l => l.elevation > level.elevation);
+      const stairZ = nextLevel && nextLevel.elevation < flatZ ? nextLevel.elevation : flatZ;
+      const cuts = stairHoles(b, { elevation: stairZ }).filter(h => h.every(p => contains(piece.polygon, p)));
+      for (const cover of unownedFlatCovers) {
+        if (cover.poly.length >= 3) cuts.push(cover.poly);
+      }
+      const ceilingMat = isPorch ? mat('porch_ceiling', level, piece.ceiling_material) : kindMat('ceiling', piece);
+      const ceilingRef = isPorch ? surfaceRef('porch_ceiling', level, piece.ceiling_material) : kindRef('ceiling', piece);
+      use(piece, pieceKind, fallbackId);
+      for (const [group, patch] of flatCeilingPatches(piece, supports, flatZ, { cuts, fallbackGroup: local.roof })) {
+        const ceiling = mesh(group, roofGeometry(patch), ceilingMat, null, null, ceilingRef, 'ceiling');
         tagPart(ceiling, 'ceiling');
       }
+    };
+    for (const room of b.rooms || []) {
+      const level = levels[room.level];
+      if (!level || !(room.polygon?.length >= 3)) continue;
+      if (!flatCeilingOn(room)) {
+        const slot = vaultedCeilingSlot(plan, b, level, room);
+        if (!slot) continue;
+        const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > roomFloor(level, room))
+          .sort((a, c) => a.elevation - c.elevation);
+        supports.push({ group: local.roof, positions: roofUndersideFor(level) });
+        use(room, 'room', room.id);
+        for (const [group, patch] of ceilingPatches(room, supports)) {
+          const ceiling = mesh(group, roofGeometry(patch), kindMat('ceiling', room), null, null, kindRef('ceiling', room), 'ceiling');
+          tagPart(ceiling, 'ceiling');
+        }
+        continue;
+      }
+      const isPorch = room.kind === 'porch';
+      const porch = isPorch && porches.find(po => po.polygon && porchRoom(po) === room);
+      const floorZ = porch ? (porch.floor ?? level.elevation) + (room.floor_offset_ft || 0) : roomFloor(level, room);
+      drawFlatCeiling(room, 'room', room.id, level, floorZ, isPorch);
     }
     for (const [index, po] of porches.entries()) {
       if (!po.polygon) continue;
-      use(po, 'porch', po === b.porch ? 'porch' : `porch:${index}`);
+      const porchId = po === b.porch ? 'porch' : `porch:${index}`;
+      use(po, 'porch', porchId);
       const room = porchRoom(po), foundation = porchFoundation(po.foundation), solid = foundation.type === 'solid';
       const floor = po.floor + (room?.floor_offset_ft || 0);
       const slabBottom = floor - (solid ? PORCH_SLAB_FT : POST_SLAB_FT);
       const slot = (name, role) => material(() => materialSlot(foundation.materials[name], role, materialKit, tier, materials, mat));
-      if (!room) mesh(local[first.id], polygon(po.polygon, slabBottom, floor), mat('patio_concrete'));
+      if (!room) {
+        mesh(local[first.id], polygon(po.polygon, slabBottom, floor), mat('patio_concrete'));
+        if (po.polygon.length >= 3 && flatCeilingOn(po)) {
+          const porchLevel = levels[po.level || first.id] || first;
+          drawFlatCeiling(po, 'porch', porchId, porchLevel, po.floor ?? porchLevel.elevation, true);
+        }
+      }
       if (solid || porchOnGrade(plan, b, po, floor, base)) {
         mesh(local[first.id], porchPlinthGeometry(plan, b, po, slabBottom, base),
           solid ? slot('solid', 'base') : mat('patio_concrete'), null, null,
@@ -2438,18 +2589,13 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }, refreshCover(next) {
         const slab=pieceBounds.get(`${b.id}:${po.id}`)?.box, proxy=pickObjects.get(`${b.id}:${po.id}`);
         if (!slab || !proxy) return;
-        const cover=slab.clone();
+        const base=roomCoverBounds.get(po.id) || slab, cover=base.clone();
         for (const [i,c] of (next.columns || []).entries()) {
           const bounds=pieceBounds.get(`${b.id}:${postRef(next,i)}`)?.box;
-          const outside=Math.hypot(Math.max(slab.min.x-c.at[0],0,c.at[0]-slab.max.x),Math.max(slab.min.z+c.at[1],0,-c.at[1]-slab.max.z));
+          const outside=Math.hypot(Math.max(base.min.x-c.at[0],0,c.at[0]-base.max.x),Math.max(base.min.z+c.at[1],0,-c.at[1]-base.max.z));
           if (bounds && outside<=4) cover.union(bounds);
         }
-        if (cover.equals(slab)) { delete proxy.userData.coverPositions; return; }
-        const size=cover.getSize(new THREE.Vector3()),centre=cover.getCenter(new THREE.Vector3());
-        const geometry=boxGeometry(Math.max(.01,size.x),Math.max(.01,size.y),Math.max(.01,size.z)).translate(...centre.toArray());
-        const expanded=geometry.toNonIndexed();
-        Object.defineProperty(proxy.userData,'coverPositions',{value:expanded.attributes.position.array,writable:true,configurable:true});
-        geometry.dispose();expanded.dispose();
+        setProxyCover(proxy, cover, slab);
       }, screenKey: next => JSON.stringify(screenSpans(next).map(({c,d,start,end})=>[c.at,d.at,start,end])) });
       for (const [columnIndex, c] of (po.columns || []).entries()) {
         const geometry=columnGeometry(c);
@@ -2716,18 +2862,22 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         } else geometry = boxGeometry(Math.max(0.01, size.x), Math.max(0.01, size.y), Math.max(0.01, size.z)).translate(...center.toArray());
         const proxy = new THREE.Mesh(geometry, pickMaterial);
         Object.assign(proxy.userData, data); proxy.layers.set(PICK_LAYER);
-        if (data.kind === 'room' && porchColumnBounds.has(data.pieceId)) {
-          const coverBox = box.clone().union(porchColumnBounds.get(data.pieceId));
-          if (!coverBox.equals(box)) {
-            // Sky cover historically consumed the room proxy, including its
-            // columns. Preserve that CPU-only input while picking/framing use
-            // the smaller porch slab. No extra drawn surface or retained mesh.
-            const extent = coverBox.getSize(new THREE.Vector3()), middle = coverBox.getCenter(new THREE.Vector3());
-            const legacy = boxGeometry(Math.max(.01, extent.x), Math.max(.01, extent.y), Math.max(.01, extent.z)).translate(...middle.toArray());
-            const expanded = legacy.toNonIndexed();
-            Object.defineProperty(proxy.userData, 'coverPositions', { value: expanded.attributes.position.array, writable: true, configurable: true });
-            legacy.dispose(); expanded.dispose();
+        if (data.kind === 'room') {
+          // Floor meshes are untagged, so include the full piece list rather
+          // than only partObjects. Flat/vaulted ceilings (including their knee
+          // strips) are all tagged 'ceiling' and enter cover separately.
+          const base = new THREE.Box3();
+          for (const object of pieces.get(key) || []) if (object.userData.part !== 'ceiling') {
+            object.geometry.computeBoundingBox();
+            base.union(object.geometry.boundingBox);
           }
+          if (base.isEmpty()) base.copy(box);
+          roomCoverBounds.set(data.pieceId, base);
+          const coverBox = base.clone(), columns = porchColumnBounds.get(data.pieceId);
+          if (columns) coverBox.union(columns);
+          // Preserve legacy porch-column cover while picks/framing keep the
+          // full room height. The same base survives live post moves.
+          setProxyCover(proxy, coverBox, box);
         }
         if (outlinePositions) Object.defineProperty(proxy.userData, 'outlinePositions', { value: outlinePositions });
         if (data.kind === 'roof' && (partObjects || []).some(p => (p.object.userData.part || '').startsWith('support:'))) proxy.userData.supportPick = true;

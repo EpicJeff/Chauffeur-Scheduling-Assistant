@@ -121,11 +121,15 @@ const disposeTwin = twin => {
 // Roof solid joins trim the household's overlapping walled roofs (main house
 // ~123 ft², pool house ~28 ft²; no awning changes): 67978 -> 66636 triangles.
 // With the join forced off the previous values (67978, 110f5efa...bb612) return.
-const EXPECTED_HOUSEHOLD_TRIS = 66636;
+// Default flat ceilings (v2.499.1037) add the household's ceilings: 66636 -> 67635;
+// Room cover excludes ceilings: 29 courtyard streams again hit room 6ce76's
+// floor-level pick box (roof @ +0.005 ft), rather than terrain after the
+// full-height pick box rose above their eaves. The pre-ceiling stream hash returns.
+const EXPECTED_HOUSEHOLD_TRIS = 67635;
 // Task 4 moves the supported slab/brackets into their own level batches. The
 // traversal order changes; the owner geometry proof retains every vertex exactly.
 // Previous traversal hash: ba229fe1cb8a11951a92d25779ecd88c46e6506826af93d3ceacb577de75d94f.
-const EXPECTED_HOUSEHOLD_HASH = '90120d00ff8c0fe3020f62c3e888052c73e4aff0bd975d3887720f441c37b628';
+const EXPECTED_HOUSEHOLD_HASH = '9b375b11d16c8469ba717bbdbd08f728074402260ac17910e367620ef378aac1';
 const EXPECTED_STREAM_COUNT = 1088;
 const EXPECTED_STREAM_HASH = '2b02e0aacdb8dc31f2ffc5d59bbe32771e087fa41dea365a1679a69bc2869535';
 
