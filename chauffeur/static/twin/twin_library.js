@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { modelLoader, colladaTexturesReady, dropEdgeLines } from './import_loaders.js';
-import { normaliseModel, modelBudget, mergeByMaterial, singlePassMaterial, heavyStandIn } from './objects.js';
+import { normaliseModel, modelBudget, mergeByMaterial, singlePassMaterial, heavyStandIn, reapplyObjectMaterials, expandKeepMaterials } from './objects.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { tierModel } from './model_lods.js';
 import { BUILTIN_LOOKS, builtinMaterial } from './surface_kinds.js';
@@ -282,8 +282,9 @@ export function refreshMaterials(ids, known = null) {
 }
 
 export function currentMaterial(material, known) {
-  const id = material.userData.materialId;
-  return !id || material.userData.materialRevision === known[id]?.revision;
+  const id = material.userData.materialId || material.userData.sourceMaterialId;
+  const revision = material.userData.materialId ? material.userData.materialRevision : material.userData.sourceMaterialRevision;
+  return !id || revision === known[id]?.revision;
 }
 
 // Fragment alpha includes opacity: retain the source cutout threshold while fading.
@@ -296,7 +297,8 @@ export function scaleStyledFadeAlpha(source, target) {
 export function copyMaterialParams(source, target) {
   for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'alphaMap',
     'roughness', 'metalness', 'aoMapIntensity', 'alphaTest', 'side']) target[key] = source[key];
-  target.color.copy(source.color); target.normalScale.copy(source.normalScale);
+  target.color.copy(source.color);
+  if (source.normalScale && target.normalScale) target.normalScale.copy(source.normalScale);
   if (target.userData.viewingOpaque !== undefined) {
     target.userData.viewingOpacity = source.opacity;
     target.userData.viewingDepthWrite = source.depthWrite;
@@ -306,6 +308,8 @@ export function copyMaterialParams(source, target) {
   if (target.userData.styledFade) scaleStyledFadeAlpha(source, target);
   for (const key of ['materialId', 'materialRevision', 'materialKey', 'materialRef', 'materialRole', 'randomOffset', 'alphaMode', 'bakeMaterialId'])
     target.userData[key] = source.userData[key];
+  for (const key of ['sourceMaterialId', 'sourceMaterialRevision', 'sourceMaterialKey'])
+    if (source.userData[key] !== undefined) target.userData[key] = source.userData[key];
   target.needsUpdate = true;
 }
 
@@ -602,6 +606,19 @@ export async function importedModels(refresh = false) {
   }).catch(error => { importRead = null; throw error; });
   return importRead;
 }
+// Present a heavy stand-in in the same copy frame as a loaded model: identity
+// root for placement transforms, fix scale/turn applied once on the child.
+function fixedStandIn(size, fix, kind) {
+  const inner = heavyStandIn(size, kind);
+  inner.scale.setScalar(fixScale(fix, size));
+  inner.rotation.y = fixTurnRadians(fix);
+  const root = new THREE.Group();
+  root.userData.heavyStandIn = true;
+  root.userData.modelSize = [...size];
+  root.add(inner);
+  return root;
+}
+
 export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure } = {}) {
   // Optional models may arrive late or use a tier-specific stand-in/LOD.
   // They remain visible and cast shadows, but cannot own shared lightmap UVs.
@@ -655,9 +672,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     return null;
   }
   if (!source && !editor && !lodName && isImport && tier === 'low' && fullTriangles > 300000 && asset?.size) {
-    const standIn = heavyStandIn(asset.size, kind || asset.kind);
-    standIn.scale.setScalar(fixScale(asset.fix, asset.size)); standIn.rotation.y = fixTurnRadians(asset.fix);
-    return renderOnly(standIn);
+    return renderOnly(fixedStandIn(asset.size, asset.fix, kind || asset.kind));
   }
   const name = lodName || (!source && full?.name) || asset?.model || Object.keys(asset?.files || {}).find(n => /\.(gltf|glb|dae|kmz)$/i.test(n));
   if (!name) return null;
@@ -790,7 +805,10 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     return model;
   }, model => {
     if (!source && !editor && !lodName && isImport && tier === 'low' && fullTriangles > 300000) {
-      return renderOnly(heavyStandIn(new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).toArray(), kind || asset.kind));
+      const size = model.userData.modelSize;
+      return renderOnly(size
+        ? fixedStandIn(size, asset?.fix, kind || asset.kind)
+        : heavyStandIn(new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).toArray(), kind || asset.kind));
     }
     const copy = source ? model : shared ? model.clone(true) : copyModel(model);
     copy.userData.modelTier = tier;
@@ -824,7 +842,7 @@ export function applyPartMaterials(root, record = root?.userData.modelRecord || 
     if (resolved?.material && ((!Object.hasOwn(BUILTIN_LOOKS, resolved.material) && !known[resolved.material]) || known[resolved.material]?.archived)) { warn(key); resolved = null; }
     // No override leaves today's tint/lamp material and attributes untouched.
     if (!resolved?.material) {
-      if (sharedPartMaterials.has(mesh.material) || resolved?.source === 'copy') mesh.material = original.material;
+      if (sharedPartMaterials.has(mesh.material) || mesh.material.userData?.borrowedMaps || resolved?.source === 'copy') mesh.material = original.material;
       if (partUvGeometries.has(mesh.geometry)) {
         mesh.geometry = original.geometry;
       }
@@ -874,6 +892,7 @@ export function applyPartMaterials(root, record = root?.userData.modelRecord || 
     }
     geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   });
+  reapplyObjectMaterials(root, record);
 }
 
 // Bind model overrides to the receiving scene's existing wall/slot cache.
@@ -916,7 +935,8 @@ export function cacheModelMaterials(root, key, cache) {
       if (!seen.has(m)) {
         const part = m.userData.partKey, n = partCounts.get(part) || 0;
         if (part) partCounts.set(part, n + 1);
-        const id = `model:${key}:${part ? JSON.stringify([part,n]) : seen.size}`, cached = cache.get(id);
+        const sourceKey = m.userData.sourceMaterialKey;
+        const id = `model:${key}:${part ? JSON.stringify([part,n]) : seen.size}${sourceKey ? ':' + sourceKey : ''}`, cached = cache.get(id);
         if (cached && cached !== m) retired.add(m);
         const material = cached || m; cache.set(id, material); seen.set(m, material);
       }
@@ -924,31 +944,43 @@ export function cacheModelMaterials(root, key, cache) {
     };
     if (o.material) o.material = Array.isArray(o.material) ? o.material.map(reuse) : reuse(o.material);
   });
-  const keepTextures = new Set([...cache.values()].flatMap(m => Object.values(m).filter(v => v?.isTexture)));
+  const keepTextures = new Set([...expandKeepMaterials(cache.values())].flatMap(m => Object.values(m).filter(v => v?.isTexture)));
   const textures = new Set();
   for (const m of retired) {
-    for (const value of Object.values(m)) if (value?.isTexture && !keepTextures.has(value)) textures.add(value);
+    if (!m.userData?.borrowedMaps)
+      for (const value of Object.values(m)) if (value?.isTexture && !keepTextures.has(value)) textures.add(value);
     m.dispose();
   }
   textures.forEach(t => t.dispose()); return root;
 }
 
-export function disposeObject(root, { keepMaterials = new Set() } = {}) {
-  const geometries = new Set(), materials = new Set(), textures = new Set(), skeletons = new Set();
-  root.traverse(o => {
+export function disposeObject(root, { keepMaterials = new Set(), skipMaterials = null } = {}) {
+  const keep = expandKeepMaterials(keepMaterials);
+  const geometries = new Set(), materials = new Set(), textures = new Set(), keepTextures = new Set(), skeletons = new Set();
+  const keepMaps = material => {
+    for (const value of Object.values(material)) if (value?.isTexture) keepTextures.add(value);
+  };
+  keep.forEach(keepMaps);
+  const collect = o => {
+    // Shared model placements own their subtree's resource lifetime.
+    if (o.userData.disposeResources) { o.userData.disposeResources({keepMaterials: keep}); return; }
     o.userData.disposed = true;
     if (o.isInstancedMesh) o.dispose();
     if (o.isSkinnedMesh && o.skeleton && (!cachedSkeletons.has(o.skeleton) || cachedSkeletons.get(o.skeleton) === root)) skeletons.add(o.skeleton);
     if (o.geometry) geometries.add(o.geometry);
     for (const m of o.material ? [].concat(o.material) : []) {
-      if (keepMaterials.has(m) || standalonePartMaterials.has(m)) continue;
+      if (keep.has(m) || standalonePartMaterials.has(m)) { keepMaps(m); continue; }
+      if (skipMaterials?.has(m)) continue;
       materials.add(m);
+      if (m.userData?.borrowedMaps) continue;
       // An environment map belongs to the view (the sky, a reflection probe), never to the surface.
       for (const [key, value] of Object.entries(m)) if (value?.isTexture && key !== 'envMap') textures.add(value);
     }
-  });
+    for (const child of o.children) collect(child);
+  };
+  collect(root);
   skeletons.forEach(s => s.dispose());
   geometries.forEach(g => g.dispose());
-  materials.forEach(m => m.dispose());
-  textures.forEach(t => t.dispose());
+  materials.forEach(m => { skipMaterials?.add(m); m.dispose(); });
+  textures.forEach(t => { if (!keepTextures.has(t)) t.dispose(); });
 }

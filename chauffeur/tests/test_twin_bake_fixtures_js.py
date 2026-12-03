@@ -43,6 +43,16 @@ const group=rows=>RT.bakeLights(fixtureLayout(rows),null,plan)[0];
 const panel=()=>fixture('panel','area',{size_ft:[4,4],facing:'down'});
 const V=(x,y,z)=>new THREE.Vector3(x,y,z);
 const close=(a,b,e=1e-7)=>assert.ok(Math.abs(a-b)<=e,`${a} != ${b}`);
+check('model_emitter_samples_keep_own_fixture_link',()=>{
+  const rows=['a','b'].map((id,i)=>({id,shape:'model',model:'lamp',ref:'absolute',at:[i*6,0,4],model_frame:{anchors:[
+   {id:'one',kind:'light',at:[0,.1,0]}, {id:'two',kind:'light',at:[.2,.1,0]}]}}));
+  const light=group(rows);assert.equal(light.emitters.length,4);assert.equal(light.kind,3);
+  for(const sample of F.bakeSamples(plan,light)) {
+    const emitter=light.emitters[sample.emitter];
+    assert.ok(rows.some(f=>f.id===emitter.model_fixture_id));
+    assert.ok(emitter.fixture_id.startsWith(emitter.model_fixture_id+'#'));
+  }
+});
 // Preprocess the generated shader and bundled chunks to count declarations,
 // including both branches of the live-area/fallback LTC binding contract.
 function samplerBudget(source, areas, clearcoat=false) {

@@ -3,12 +3,17 @@ import {
   libUrl, materialUrl, rememberImport, forgetImport, loadModel,
   applyPartMaterials, modelMaterialKit, kitMaterial, disposeObject,
 } from '../twin_library.js';
-import { uploadFiles, buildLevels, pendingLevels } from '../model_levels.js';
+import { uploadFiles, buildLevels, pendingLevels, thumbnail as modelThumbnail } from '../model_levels.js';
+import { findPieces, exportPiece, safePieceFilename } from '../model_pieces.js';
 import { DEFAULT_LOD_PERCENT, resolvePart } from '../model_parts.js';
+import { modelPoint, modelDir } from '../model_anchors.js';
 import { modelBudget, suggestKind } from '../objects.js';
 import { createThumbnailRenderer } from '../model_thumbnails.js';
 import { createSlotRow, slotDragTarget, sendSlotDrag } from '../editor/slot_row.js';
 import { createPreview } from './preview.js';
+import { pickPieces } from './piece_grid.js';
+import { DIRECTIONS, newAnchorId, withAnchor } from './anchors.js';
+import { mountAnchorsSection, snapMountNormal } from './anchors_section.js';
 import { node, button } from './properties.js';
 
 const KINDS = [
@@ -88,18 +93,25 @@ export function mountModels(root, {
   uploadFiles: uploadFilesFn = uploadFiles,
   loadModel: loadModelFn = loadModel,
   createPreview: createPreviewFn = createPreview,
+  pickPieces: pickPiecesFn = pickPieces,
 } = {}) {
   const abort = new AbortController(), { signal } = abort;
   let stopped = false, importing = false, rows = [], materialRows = [...(initialMaterials || [])];
   let materialsLoaded = (initialMaterials || []).length > 0;
-  let current = null, currentLevel = 0, currentObject = null, currentObjectRecord = null, currentObjectLease = null, loadedTriangles = null;
+  let current = null, currentLevel = 0, currentObject = null, currentObjectRecord = null, currentObjectLease = null, displayedFrame = null, loadedTriangles = null;
   let selectTurn = 0, previewTurn = 0, previewPending = false, materialGen = 0, cacheGen = 0;
   let gridAbort = null, paletteAbort = null, propAbort = null;
   let selectedMaterial = null, dragState = null;
+  let placingAnchorKind = null, selectedAnchorId = null, placePointer = null, lastPlacePointerUp = 0;
+  let anchorsSection = null;
   let writeChain = Promise.resolve(), thumbQueue = Promise.resolve();
   let propsSignature = null, propSyncFns = [];
   const slotRows = [], slotSubscribers = new Set();
-  const buildState = new Map(); // id -> { token, controller }
+  const buildState = new Map(); // id -> { token, controller, source }
+  const buildQueue = [];
+  let buildRunning = false;
+  const pieceCounts = new Map(); // id -> number
+  const pieceProbes = new Map(); // id -> Promise<number>
   const originalBytes = new Map(); // id -> number
   const localThumbs = new Map(); // id -> { url, key }
   const gridImages = new Map(); // id -> img element
@@ -396,6 +408,9 @@ export function mountModels(root, {
     preview.highlightPart(key);
   }, { signal });
   document.addEventListener('pointerup', event => {
+    if (placePointer && (placePointer.id == null || event.pointerId == null || placePointer.id === event.pointerId) && event.target !== canvas) {
+      placePointer = null;
+    }
     if (!dragState || dragState.pointer !== event.pointerId) return;
     const state = dragState; dragState = null;
     const prevRow = hoveredSlotRow; hoveredSlotRow = null;
@@ -405,6 +420,142 @@ export function mountModels(root, {
     const key = preview.partAt(event.clientX, event.clientY);
     preview.highlightPart(null);
     if (key) applyPartMaterial(key, state.entry.id);
+  }, { signal });
+
+  function snapshotFrame(record) {
+    if (!record) return null;
+    return {
+      id: record.id,
+      fix: record.fix ? structuredClone(record.fix) : null,
+      size: Array.isArray(record.size) ? [...record.size] : null,
+    };
+  }
+
+  const currentDisplayedFrame = () => (
+    currentObject && displayedFrame && current && displayedFrame.id === current.id
+      ? displayedFrame
+      : null
+  );
+  const loadedCurrentObject = () => (currentDisplayedFrame() ? currentObject : null);
+
+  function syncAnchorMarkers() {
+    const model = loadedCurrentObject();
+    const frame = currentDisplayedFrame();
+    if (!current || !model || !frame) {
+      preview.setAnchors?.([], { frame: null, dimmed: false, selectedId: null });
+      return;
+    }
+    const anchors = current.anchors || [];
+    if (selectedAnchorId && !anchors.some(a => a.id === selectedAnchorId)) selectedAnchorId = null;
+    if (anchors.length > 0) {
+      preview.setAnchors?.(anchors, { frame, dimmed: false, selectedId: selectedAnchorId });
+    } else {
+      const suggested = anchorsSection?.getSuggested() || [];
+      preview.setAnchors?.(suggested, { frame, dimmed: true, selectedId: null });
+    }
+  }
+
+  function setPlacingAnchor(kind) {
+    const next = kind === 'light' || kind === 'mount' ? kind : null;
+    if (next && !currentDisplayedFrame()) {
+      status.textContent = 'Wait for the model to load';
+      if (placingAnchorKind !== null) {
+        placingAnchorKind = null;
+        placePointer = null;
+        canvas.classList.remove('library-canvas-placing');
+        anchorsSection?.sync();
+      }
+      return;
+    }
+    if (next === placingAnchorKind) return;
+    placingAnchorKind = next;
+    placePointer = null;
+    canvas.classList.toggle('library-canvas-placing', !!placingAnchorKind);
+    anchorsSection?.sync();
+  }
+
+  function setSelectedAnchor(id) {
+    const next = id || null;
+    if (next === selectedAnchorId) return;
+    selectedAnchorId = next;
+    anchorsSection?.sync();
+    syncAnchorMarkers();
+  }
+
+  function nextLightName(anchors) {
+    const used = new Set((anchors || []).map(a => a.name));
+    if (!used.has('Light')) return 'Light';
+    let n = 2;
+    while (used.has(`Light ${n}`)) n++;
+    return `Light ${n}`;
+  }
+
+  async function placeAnchorAt(kind, clientX, clientY) {
+    if (!current || stopped) return;
+    const frame = currentDisplayedFrame();
+    if (!frame) {
+      status.textContent = 'Wait for the model to load';
+      return;
+    }
+    const hit = preview.hitAt?.(clientX, clientY);
+    if (!hit || !hit.point) return;
+    const copyDirVec = kind === 'mount'
+      ? snapMountNormal(hit.normal)
+      : new THREE.Vector3(...DIRECTIONS.down);
+    const targetId = frame.id;
+    const at = modelPoint(frame, hit.point);
+    const dir = modelDir(frame, copyDirVec);
+    setPlacingAnchor(null);
+    let placedId = null;
+    await patchModel(latest => {
+      if (latest.id !== targetId) {
+        if (current?.id === latest.id) status.textContent = 'Model changed before anchor was saved';
+        return null;
+      }
+      const existing = latest.anchors || [];
+      const hasMount = existing.some(a => a.kind === 'mount');
+      if (existing.length >= 32 && !(kind === 'mount' && hasMount)) return null;
+      const id = kind === 'mount'
+        ? newAnchorId('mount', existing.filter(a => a.kind !== 'mount'))
+        : newAnchorId('light', existing);
+      placedId = id;
+      const anchor = {
+        id,
+        kind,
+        name: kind === 'mount' ? 'Mount' : nextLightName(existing),
+        at,
+        dir,
+        ...(kind === 'light' ? { share: 1 } : {}),
+      };
+      return { anchors: withAnchor(existing, anchor) };
+    }, { targetId });
+    if (placedId && current?.id === targetId && current?.anchors?.some(a => a.id === placedId)) {
+      setSelectedAnchor(placedId);
+    }
+  }
+
+  canvas.addEventListener('pointerdown', event => {
+    if (!placingAnchorKind || dragState) return;
+    if (event.button != null && event.button !== 0) return;
+    placePointer = { id: event.pointerId ?? null, x: event.clientX, y: event.clientY };
+  }, { signal });
+  canvas.addEventListener('pointerup', event => {
+    if (!placePointer) return;
+    const start = placePointer;
+    if (start.id != null && event.pointerId != null && start.id !== event.pointerId) return;
+    placePointer = null;
+    lastPlacePointerUp = Date.now();
+    if (!placingAnchorKind || dragState) return;
+    const dist = Math.hypot((event.clientX ?? 0) - (start.x ?? 0), (event.clientY ?? 0) - (start.y ?? 0));
+    if (dist >= 5) return;
+    placeAnchorAt(placingAnchorKind, event.clientX, event.clientY);
+  }, { signal });
+  canvas.addEventListener('pointercancel', () => { placePointer = null; }, { signal });
+  canvas.addEventListener('click', event => {
+    if (Date.now() - lastPlacePointerUp < 400) return;
+    if (!placingAnchorKind || dragState) return;
+    if (event.clientX == null || event.clientY == null) return;
+    placeAnchorAt(placingAnchorKind, event.clientX, event.clientY);
   }, { signal });
 
   function updateRow(record) {
@@ -483,6 +634,7 @@ export function mountModels(root, {
     const turn = ++previewTurn;
     const selTurn = selectTurn;
     const record = current;
+    const loadedFrame = snapshotFrame(record);
     if (currentLevel > 0 && !record.lods?.some(l => l.name === LOD_FILES[currentLevel])) {
       currentLevel = 0;
     }
@@ -510,11 +662,14 @@ export function mountModels(root, {
       currentObject = loaded;
       currentObjectRecord = record;
       currentObjectLease = lease;
+      displayedFrame = loadedFrame;
       pendingObject = null;
       leaseTransferred = true;
       preview.setModel(loaded, { refit });
       releaseModelObject(oldObject, oldRecord, oldLease?.kit || lease.kit);
       oldLease?.release();
+      anchorsSection?.sync();
+      syncAnchorMarkers();
       paintLevelBar();
       // If this model has no cached/saved thumbnail for its current visuals, populate its card from the live preview.
       const expectedKey = visualKey(record, materialGen);
@@ -591,15 +746,15 @@ export function mountModels(root, {
     }
   }
 
-  async function patchModel(makeChanges, { rebuildLevels = false, rerenderThumb = false, refitPreview = false } = {}) {
+  async function patchModel(makeChanges, { rebuildLevels = false, rerenderThumb = false, refitPreview = false, targetId: forcedTargetId = null } = {}) {
     if (!current || stopped) return null;
-    const targetId = current.id, targetTurn = selectTurn;
+    const targetId = forcedTargetId || current.id, targetTurn = selectTurn;
     return queueWrite(async () => {
       if (stopped) return null;
       const latest = latestRecord(targetId);
       if (!latest) return null;
       const changes = typeof makeChanges === 'function' ? makeChanges(latest) : makeChanges;
-      if (!changes || !Object.keys(changes).length) return latest;
+      if (!changes || !Object.keys(changes).length) return null;
       if (isSelected(targetId, targetTurn)) status.textContent = 'Saving…';
       try {
         const updated = await api('models/' + encodeURIComponent(targetId), 'PATCH', { revision: latest.revision || 0, ...changes });
@@ -711,85 +866,284 @@ export function mountModels(root, {
     }, { rerenderThumb: true });
   }
 
+  async function setPartGlow(partKey, on) {
+    if (!current || !partKey) return;
+    await patchModel(latest => {
+      const parts = latest.parts || [];
+      if (!parts.some(p => p.key === partKey)) return null;
+      const prevSet = new Set(latest.glow || []);
+      if (prevSet.has(partKey) === !!on) return null;
+      const nextSet = new Set(prevSet);
+      if (on) nextSet.add(partKey);
+      else nextSet.delete(partKey);
+      return { glow: parts.map(p => p.key).filter(k => nextSet.has(k)) };
+    });
+  }
+
   function cancelBuild(id) {
     const existing = buildState.get(id);
     if (!existing) return;
     existing.controller.abort();
+    const qIdx = buildQueue.indexOf(existing);
+    if (qIdx !== -1) {
+      buildQueue.splice(qIdx, 1);
+      if (existing.source) { disposeObject(existing.source); existing.source = null; }
+      buildState.delete(id);
+    }
+  }
+
+  async function drainBuilds() {
+    if (buildRunning) return;
+    buildRunning = true;
+    try {
+      while (buildQueue.length && !stopped) {
+        const job = buildQueue.shift();
+        const { record, token, controller } = job;
+        const isCurrent = () => !stopped && buildState.get(record.id)?.token === token;
+        if (controller.signal.aborted || !isCurrent()) {
+          if (job.source) { disposeObject(job.source); job.source = null; }
+          continue;
+        }
+        const onAbort = () => controller.abort();
+        signal.addEventListener('abort', onAbort, { once: true });
+        let source = job.source;
+        job.source = null;
+        const lease = acquireKit();
+        try {
+          if (current?.id === record.id) progressOut.textContent = 'Preparing lighter versions…';
+          source ||= await loadModelFn(record.id, lease.kit, undefined, { editor: true, source: true });
+          if (!source || !isCurrent()) continue;
+          const result = await buildLevelsFn(record, source, {
+            signal: controller.signal,
+            progress: text => {
+              if (isCurrent() && current?.id === record.id) progressOut.textContent = text;
+            },
+            patch: async changes => {
+              const latest = latestRecord(record.id) || record;
+              const res = await api('models/' + encodeURIComponent(record.id), 'PATCH', { revision: latest.revision || 0, ...changes });
+              rememberImport(res);
+              updateRow(res);
+              if (isCurrent() && current?.id === record.id) { current = res; syncOrRenderProperties(); }
+              return res;
+            },
+            upload: (files, prog, sig, derived) => uploadFilesFn(files, prog, sig, sendEditor, derived),
+            levelReady: async (_model, level, updated) => {
+              if (!isCurrent()) return;
+              rememberImport(updated);
+              updateRow(updated);
+              if (current?.id === record.id) {
+                current = updated;
+                paintLevelBar();
+                if (level === currentLevel) await showPreview({ refit: false });
+              }
+            },
+          });
+          if (!isCurrent()) continue;
+          if (result) {
+            rememberImport(result);
+            updateRow(result);
+            if (current?.id === record.id) {
+              current = result;
+              syncOrRenderProperties();
+              await showPreview({ refit: false });
+            }
+          }
+          if (current?.id === record.id) progressOut.textContent = '';
+        } catch (error) {
+          if (!isCurrent() || error?.cancelled) continue;
+          if (error?.status === 409) {
+            const latest = latestRecord(record.id);
+            if (latest && JSON.stringify(latest.lod_percent) !== JSON.stringify(record.lod_percent)) continue;
+            await handleConflict(record.id, selectTurn, error);
+            continue;
+          }
+          if (current?.id === record.id) progressOut.textContent = error.message || 'Lighter versions could not be made.';
+          if (!error?.lodSkipped) report(error);
+        } finally {
+          signal.removeEventListener('abort', onAbort);
+          if (source) disposeObject(source);
+          lease.release();
+          if (buildState.get(record.id)?.token === token) buildState.delete(record.id);
+        }
+      }
+    } finally {
+      buildRunning = false;
+    }
   }
 
   function startBuildLevels(record, preloadedSource = null) {
-    if (stopped || !record) return;
+    if (stopped || !record) {
+      if (preloadedSource) disposeObject(preloadedSource);
+      return;
+    }
     const prev = buildState.get(record.id);
-    prev?.controller.abort();
+    if (prev) {
+      prev.controller.abort();
+      const qIdx = buildQueue.indexOf(prev);
+      if (qIdx !== -1) {
+        buildQueue.splice(qIdx, 1);
+        if (prev.source) { disposeObject(prev.source); prev.source = null; }
+      }
+    }
     const token = (prev?.token || 0) + 1;
     const controller = new AbortController();
-    const state = { token, controller };
+    const state = { record, token, controller, source: preloadedSource };
     buildState.set(record.id, state);
-    const isCurrent = () => !stopped && buildState.get(record.id)?.token === token;
+    buildQueue.push(state);
+    drainBuilds();
+  }
 
-    const onAbort = () => controller.abort();
-    signal.addEventListener('abort', onAbort, { once: true });
-
-    (async () => {
-      let source = preloadedSource;
+  function probePieceCount(record, selTurn) {
+    if (!record || record.builtin || stopped || pieceCounts.has(record.id)) return;
+    if (pieceProbes.has(record.id)) return;
+    const probe = (async () => {
       const lease = acquireKit();
+      let source = null;
       try {
-        if (current?.id === record.id) progressOut.textContent = 'Preparing lighter versions…';
-        source ||= await loadModelFn(record.id, lease.kit, undefined, { editor: true, source: true });
-        if (!source || !isCurrent()) return;
-        const result = await buildLevelsFn(record, source, {
-          signal: controller.signal,
-          progress: text => {
-            if (isCurrent() && current?.id === record.id) progressOut.textContent = text;
-          },
-          patch: async changes => {
-            const latest = latestRecord(record.id) || record;
-            const res = await api('models/' + encodeURIComponent(record.id), 'PATCH', { revision: latest.revision || 0, ...changes });
-            rememberImport(res);
-            updateRow(res);
-            if (isCurrent() && current?.id === record.id) { current = res; syncOrRenderProperties(); }
-            return res;
-          },
-          upload: (files, prog, sig, derived) => uploadFilesFn(files, prog, sig, sendEditor, derived),
-          levelReady: async (_model, level, updated) => {
-            if (!isCurrent()) return;
-            rememberImport(updated);
-            updateRow(updated);
-            if (current?.id === record.id) {
-              current = updated;
-              paintLevelBar();
-              if (level === currentLevel) await showPreview({ refit: false });
-            }
-          },
-        });
-        if (!isCurrent()) return;
-        if (result) {
-          rememberImport(result);
-          updateRow(result);
-          if (current?.id === record.id) {
-            current = result;
-            syncOrRenderProperties();
-            await showPreview({ refit: false });
-          }
-        }
-        if (current?.id === record.id) progressOut.textContent = '';
-      } catch (error) {
-        if (!isCurrent() || error?.cancelled) return;
-        if (error?.status === 409) {
-          const latest = latestRecord(record.id);
-          if (latest && JSON.stringify(latest.lod_percent) !== JSON.stringify(record.lod_percent)) return;
-          await handleConflict(record.id, selectTurn, error);
-          return;
-        }
-        if (current?.id === record.id) progressOut.textContent = error.message || 'Lighter versions could not be made.';
-        if (!error?.lodSkipped) report(error);
+        source = await loadModelFn(record.id, lease.kit, undefined, { editor: true, source: true });
+        const count = source ? findPieces(source).length : 0;
+        pieceCounts.set(record.id, count);
+        if (isSelected(record.id, selTurn)) syncOrRenderProperties();
+        return count;
+      } catch {
+        return 0;
       } finally {
-        signal.removeEventListener('abort', onAbort);
         if (source) disposeObject(source);
         lease.release();
-        if (buildState.get(record.id)?.token === token) buildState.delete(record.id);
+        pieceProbes.delete(record.id);
       }
     })();
+    pieceProbes.set(record.id, probe);
+  }
+
+  function partialPieceMessage(addedCount, totalCount, failed) {
+    const reason = failed.error?.message || String(failed.error);
+    return `${addedCount} of ${totalCount} pieces added; ${failed.name} failed: ${reason}`;
+  }
+
+  async function importSelectedPieces(picked, lease) {
+    const created = [];
+    let failed = null;
+    try {
+      for (let i = 0; i < picked.length; i++) {
+        if (stopped) break;
+        const { piece, name, kind } = picked[i];
+        let pieceEntry = null, pieceSource = null, pieceAccepted = false;
+        try {
+          status.textContent = `Exporting piece ${i + 1} of ${picked.length}: ${name}…`;
+          const buffer = await exportPiece(piece.node);
+          if (stopped) break;
+          const pieceFile = new File([buffer], safePieceFilename(name, i), { type: 'model/gltf-binary' });
+          pieceEntry = await uploadFilesFn([pieceFile], text => {
+            if (!stopped) status.textContent = `Piece ${i + 1} of ${picked.length}: ${text}`;
+          }, signal, sendEditor);
+          if (stopped) break;
+          rememberImport(pieceEntry);
+          pieceSource = await loadModelFn(pieceEntry.id, lease.kit, undefined, { editor: true, source: true });
+          if (stopped) break;
+          if (!pieceSource) throw new Error(`Could not load exported piece "${name}".`);
+          const budget = modelBudget(pieceSource, { resizeTextures: false });
+          const size = new THREE.Box3().setFromObject(pieceSource).getSize(new THREE.Vector3()).toArray();
+          let thumbUrl = null;
+          try {
+            const rendered = modelThumbnail(pieceSource);
+            if (typeof rendered === 'string' && rendered.startsWith('data:image/png;base64,')) thumbUrl = rendered;
+          } catch { /* Canvas-less test environments skip inline thumbnail. */ }
+          const patched = await api('editor/imports/' + encodeURIComponent(pieceEntry.id), 'PATCH', {
+            name, kind, size, triangles: Math.round(budget.triangles),
+            ...(thumbUrl ? { thumbnail: thumbUrl } : {}),
+          });
+          if (stopped) break;
+          const fullEntry = { ...pieceEntry, ...patched, builtin: false };
+          pieceCounts.set(fullEntry.id, findPieces(pieceSource).length);
+          rememberImport(fullEntry);
+          updateRow(fullEntry);
+          pieceAccepted = true;
+          created.push(fullEntry);
+          disposeObject(pieceSource);
+          pieceSource = null;
+        } catch (error) {
+          failed = { name, error };
+          throw error;
+        } finally {
+          if (pieceSource) disposeObject(pieceSource);
+          if (pieceEntry && !pieceAccepted) {
+            await api('editor/imports/' + encodeURIComponent(pieceEntry.id), 'DELETE').catch(() => {});
+            forgetImport(pieceEntry.id);
+          }
+        }
+      }
+    } catch (error) {
+      if (!created.length) throw error;
+    } finally {
+      // Queue lighter-version builds after all piece uploads finish so derived LOD
+      // uploads never compete with piece uploads against the server's 2-upload cap.
+      if (!stopped) {
+        for (const entry of created) startBuildLevels(entry, null);
+      }
+    }
+    return { created, failed };
+  }
+
+  async function splitCurrent() {
+    if (!current || current.builtin || stopped || importing) return;
+    const record = current;
+    importing = true;
+    importButton.disabled = true;
+    syncOrRenderProperties();
+    let source = null;
+    const lease = acquireKit();
+    try {
+      status.textContent = 'Reading model pieces…';
+      source = await loadModelFn(record.id, lease.kit, undefined, { editor: true, source: true });
+      if (stopped) return;
+      if (!source) throw new Error('Could not load this model.');
+      const pieces = findPieces(source);
+      pieceCounts.set(record.id, pieces.length);
+      if (pieces.length <= 1) {
+        if (!stopped) status.textContent = 'This model has only one piece.';
+        return;
+      }
+      const picked = await pickPiecesFn(root, pieces, {
+        signal,
+        title: `Split ${record.name} (${pieces.length} pieces)`,
+        allowWhole: false,
+      });
+      if (stopped) return;
+      if (!picked || picked === 'whole') {
+        status.textContent = 'Split cancelled';
+        return;
+      }
+      if (!picked.length) {
+        status.textContent = 'No pieces selected';
+        return;
+      }
+      const { created, failed } = await importSelectedPieces(picked, lease);
+      if (stopped) return;
+      if (created.length) {
+        search.value = ''; sourceFilter.value = 'all'; kindFilter.value = 'all';
+        drawGrid();
+        await select(created[0].id, created[0], { skipAutoBuild: true });
+        if (stopped) return;
+        if (!created[0].thumbnail) await refreshThumbnail(current, selectTurn);
+        if (failed) {
+          const message = partialPieceMessage(created.length, picked.length, failed);
+          if (!stopped) status.textContent = message;
+          if (!failed.error?.cancelled) report(new Error(message));
+        } else if (!stopped) {
+          status.textContent = `Split into ${created.length} ${created.length === 1 ? 'model' : 'models'}`;
+        }
+      }
+    } catch (error) {
+      if (!stopped) status.textContent = 'Model split failed';
+      report(error);
+    } finally {
+      if (source) disposeObject(source);
+      lease.release();
+      importing = false;
+      importButton.disabled = false;
+      syncOrRenderProperties();
+    }
   }
 
   async function importModel(files) {
@@ -805,7 +1159,8 @@ export function mountModels(root, {
     }
     importing = true;
     importButton.disabled = true;
-    let entry = null, source = null, handedOff = false;
+    syncOrRenderProperties();
+    let entry = null, source = null, handedOff = false, accepted = false;
     const lease = acquireKit();
     try {
       status.textContent = 'Uploading model…';
@@ -816,6 +1171,38 @@ export function mountModels(root, {
       source = await loadModelFn(entry.id, lease.kit, undefined, { editor: true, source: true });
       if (stopped) return;
       if (!source) throw new Error('Could not load this model. Check that its buffers and textures are included.');
+      const pieces = findPieces(source);
+      if (pieces.length > 1) {
+        const picked = await pickPiecesFn(root, pieces, { signal });
+        if (stopped) return;
+        if (picked === null) {
+          status.textContent = 'Model import cancelled';
+          return;
+        }
+        if (picked !== 'whole') {
+          if (!picked.length) {
+            status.textContent = 'No pieces selected';
+            return;
+          }
+          const { created, failed } = await importSelectedPieces(picked, lease);
+          if (stopped) return;
+          if (created.length) {
+            search.value = ''; sourceFilter.value = 'all'; kindFilter.value = 'all';
+            drawGrid();
+            await select(created[0].id, created[0], { skipAutoBuild: true });
+            if (stopped) return;
+            if (!created[0].thumbnail) await refreshThumbnail(current, selectTurn);
+            if (failed) {
+              const message = partialPieceMessage(created.length, picked.length, failed);
+              if (!stopped) status.textContent = message;
+              if (!failed.error?.cancelled) report(new Error(message));
+            } else if (!stopped) {
+              status.textContent = created.length === 1 ? 'Model imported' : `${created.length} models imported`;
+            }
+          }
+          return;
+        }
+      }
       const budget = modelBudget(source, { resizeTextures: false });
       const size = new THREE.Box3().setFromObject(source).getSize(new THREE.Vector3()).toArray();
       const suggested = suggestKind(size);
@@ -824,6 +1211,8 @@ export function mountModels(root, {
       });
       if (stopped) return;
       const fullEntry = { ...entry, ...patched, builtin: false };
+      accepted = true;
+      pieceCounts.set(fullEntry.id, pieces.length);
       rememberImport(fullEntry);
       updateRow(fullEntry);
       search.value = ''; sourceFilter.value = 'all'; kindFilter.value = 'all';
@@ -841,9 +1230,14 @@ export function mountModels(root, {
       report(error);
     } finally {
       if (source && !handedOff) disposeObject(source);
+      if (entry && !accepted) {
+        await api('editor/imports/' + encodeURIComponent(entry.id), 'DELETE').catch(() => {});
+        forgetImport(entry.id);
+      }
       lease.release();
       importing = false;
       importButton.disabled = false;
+      syncOrRenderProperties();
     }
   }
 
@@ -862,12 +1256,16 @@ export function mountModels(root, {
       if (stopped) return;
       forgetImport(record.id);
       localThumbs.delete(record.id);
+      pieceCounts.delete(record.id);
       rows = rows.filter(r => r.id !== record.id);
       if (isSelected(record.id, turn)) {
         ++previewTurn;
         previewPending = false;
+        placingAnchorKind = null; selectedAnchorId = null; placePointer = null;
+        canvas.classList.remove('library-canvas-placing');
+        anchorsSection?.dispose(); anchorsSection = null;
         const oldObj = currentObject, oldRec = currentObjectRecord, oldLease = currentObjectLease;
-        current = null; currentObject = null; currentObjectRecord = null; currentObjectLease = null; propsSignature = null;
+        current = null; currentObject = null; currentObjectRecord = null; currentObjectLease = null; displayedFrame = null; propsSignature = null;
         preview.setModel(null);
         releaseModelObject(oldObj, oldRec, oldLease?.kit);
         oldLease?.release();
@@ -901,6 +1299,7 @@ export function mountModels(root, {
 
   function renderProperties() {
     for (const row of slotRows.splice(0)) row.dispose();
+    anchorsSection?.dispose(); anchorsSection = null;
     propAbort?.abort(); propAbort = new AbortController();
     propSyncFns = [];
     propsSignature = propertiesShapeKey(current);
@@ -917,7 +1316,14 @@ export function mountModels(root, {
       button('Reset', 'reset', () => runHistoryAction('reset'), ps),
     );
     if (!record.builtin) {
-      actionsBar.append(button('Delete', 'delete', () => deleteCurrent(), ps));
+      const splitBtn = button('Split into pieces', 'split-pieces', () => splitCurrent(), ps);
+      const syncSplit = () => {
+        splitBtn.hidden = !(pieceCounts.get(current?.id) > 1);
+        splitBtn.disabled = importing;
+      };
+      syncSplit();
+      propSyncFns.push(syncSplit);
+      actionsBar.append(splitBtn, button('Delete', 'delete', () => deleteCurrent(), ps));
     }
 
     propsHost.append(node('h2', 'Properties'));
@@ -1175,7 +1581,14 @@ export function mountModels(root, {
         }, { signal: ps });
         tilesWrap.append(tilesInput);
         texBar.append(realBtn, ownBtn, tilesWrap);
-        wrap.append(slot.element, texBar);
+        const glowLabel = node('label', 'Glows when on');
+        const glowInput = node('input');
+        glowInput.type = 'checkbox';
+        glowInput.dataset.partGlow = part.key;
+        glowInput.setAttribute('aria-label', `${label} glows when on`);
+        glowInput.addEventListener('change', () => setPartGlow(part.key, glowInput.checked), { signal: ps });
+        glowLabel.prepend(glowInput);
+        wrap.append(slot.element, texBar, glowLabel);
         partsSection.append(wrap);
 
         const syncPart = () => {
@@ -1186,12 +1599,34 @@ export function mountModels(root, {
           ownBtn.disabled = !part.has_uv;
           tilesWrap.hidden = r.texture !== 'model';
           if (document.activeElement !== tilesInput) tilesInput.value = String(r.tiles || 1);
+          glowInput.checked = !!(current?.glow || []).includes(part.key);
         };
         syncPart();
         propSyncFns.push(syncPart);
       }
     }
     propsHost.append(partsSection);
+
+    // Anchors section (built-in and imported models alike), synced in place via propSyncFns.
+    anchorsSection = mountAnchorsSection(propsHost, {
+      getRecord: () => current,
+      getModel: loadedCurrentObject,
+      getFrame: currentDisplayedFrame,
+      patchModel: (makeChanges, opts) => patchModel(makeChanges, opts),
+      getPlacing: () => placingAnchorKind,
+      setPlacing: setPlacingAnchor,
+      getSelectedId: () => selectedAnchorId,
+      setSelectedId: setSelectedAnchor,
+      setStatus: text => { if (!stopped) status.textContent = text; },
+      report,
+      signal: ps,
+    });
+    const syncAnchors = () => {
+      anchorsSection?.sync();
+      syncAnchorMarkers();
+    };
+    syncAnchors();
+    propSyncFns.push(syncAnchors);
   }
 
   function drawGrid() {
@@ -1286,12 +1721,19 @@ export function mountModels(root, {
 
   async function select(id, entry = null, { skipAutoBuild = false } = {}) {
     const turn = ++selectTurn;
+    placingAnchorKind = null;
+    placePointer = null;
+    canvas.classList.remove('library-canvas-placing');
     const record = entry || await api('models/' + encodeURIComponent(id));
     if (stopped || turn !== selectTurn) return;
     rememberImport(record);
     current = record;
     currentLevel = 0;
     loadedTriangles = null;
+    placingAnchorKind = null;
+    selectedAnchorId = null;
+    placePointer = null;
+    canvas.classList.remove('library-canvas-placing');
     updateRow(record);
     syncOrRenderProperties();
     paintLevelBar();
@@ -1299,6 +1741,7 @@ export function mountModels(root, {
     ensureOriginalBytes(record);
     await showPreview({ refit: true });
     if (stopped || turn !== selectTurn) return;
+    probePieceCount(record, turn);
     if (!skipAutoBuild && (!record.parts_version || (!record.builtin && pendingLevels(record).length))) {
       if (!buildState.has(record.id)) startBuildLevels(record);
     }
@@ -1355,13 +1798,19 @@ export function mountModels(root, {
       ++previewTurn;
       ++materialGen;
       previewPending = false;
-      for (const state of buildState.values()) state.controller.abort();
+      for (const state of buildState.values()) {
+        state.controller.abort();
+        if (state.source) { disposeObject(state.source); state.source = null; }
+      }
       buildState.clear();
+      buildQueue.length = 0;
       for (const row of slotRows.splice(0)) row.dispose();
+      placingAnchorKind = null; selectedAnchorId = null; placePointer = null;
+      anchorsSection?.dispose(); anchorsSection = null;
       abort.abort(); gridAbort?.abort(); paletteAbort?.abort(); propAbort?.abort();
       preview.setModel(null);
       const oldObj = currentObject, oldRec = currentObjectRecord, oldLease = currentObjectLease;
-      currentObject = null; currentObjectRecord = null; currentObjectLease = null;
+      currentObject = null; currentObjectRecord = null; currentObjectLease = null; displayedFrame = null;
       releaseModelObject(oldObj, oldRec, oldLease?.kit);
       oldLease?.release();
       thumbRenderer.dispose();

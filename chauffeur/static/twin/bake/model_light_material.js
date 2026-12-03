@@ -4,13 +4,14 @@
 // and zero on non-model materials; one program regardless of emitter count (1..8).
 import { MODEL_LIGHT_LAYOUT } from './model_bricks.js';
 
-export const MODEL_LIGHT_CACHE_SUFFIX = '|mv-1';
+export const MODEL_LIGHT_CACHE_SUFFIX = '|mv-1|copy-index-1';
 
 const L = MODEL_LIGHT_LAYOUT;
 const INV_PACK_STRIDE = (1 / L.EMITTER_PACK_STRIDE).toFixed(12); // exact power-of-two 2^-12
 const INJECT_GUARD = 'uniform highp sampler3D mvBricks;';
 
 const VERTEX_DECL = `attribute float mvBrick;
+uniform float mvCopy;
 flat varying float vMvBrick;
 varying vec3 vMvWorldPos;`;
 
@@ -24,7 +25,7 @@ vec4 mvWp = vec4( transformed, 1.0 );
 #endif
 mvWp = modelMatrix * mvWp;
 vMvWorldPos = mvWp.xyz;
-vMvBrick = mvBrick;`;
+vMvBrick = mvCopy > 0.5 ? mvCopy : mvBrick;`;
 
 const FRAGMENT_DECL = `${INJECT_GUARD}
 uniform sampler2D mvLamps;
@@ -154,6 +155,7 @@ export function patchModelLighting(material, shared) {
     mvBricks: wrapUniform(shared.mvBricks),
     mvLamps: wrapUniform(shared.mvLamps),
     mvSize: wrapUniform(shared.mvSize),
+    mvCopy: wrapUniform(shared.mvCopy ?? 0),
   };
 
   // Always ensure mvBrick defaults to 0 on every patched material.

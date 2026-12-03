@@ -1,7 +1,7 @@
 import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
 import { reflectionMaterial } from './reflection_probes.js';
-import { applyObject, bakeMatrix, fitOpening, objectShown, objectMaterialKey } from './objects.js';
+import { applyObject, bakeMatrix, fitOpening, objectShown, objectMaterialKey, objectLightFrame, syncObjectLight } from './objects.js';
 // Plan -> geometry. Plan x/y map to world X/-Z; heights are world Y.
 // All geometry is in plan feet; only the returned root converts to metres.
 import * as THREE from 'three';
@@ -29,6 +29,8 @@ import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cu
 import { ceilingPatches } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildEffects, effectsKey } from './effects/index.js';
+import { buildFixtureModels } from './fixture_models.js';
+import { hostedLampTransform } from './model_anchors.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
@@ -63,8 +65,8 @@ export function mergeStatic(group, { perPiece = false } = {}) {
   group.traverse(o => {
     // Independently faded viewing domains must never merge into their parent.
     for (let p = o.parent; p && p !== group; p = p.parent)
-      if (p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof) return;
-    if (!o.isMesh || o.userData.part === 'ceiling' || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
+      if (p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel || p.userData.fixtureModelBatch) return;
+    if (!o.isMesh || o.userData.fixtureModel || o.userData.fixtureModelBatch || o.userData.part === 'ceiling' || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
         !o.geometry?.attributes.position || Object.keys(o.geometry.morphAttributes || {}).length) return;
     let g;
     try {
@@ -105,6 +107,11 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     catch { /* Keep the originals if a model cannot be merged. */ }
     finally { entries.forEach(e => e.geometry.dispose()); }
     if (!geometry) continue;
+    const light = mat.userData?.objectLight;
+    if (light?.lightAt) {
+      const frame = objectLightFrame(entries[0].mesh, light);
+      light.lightAt = new THREE.Vector3(...light.lightAt).applyMatrix4(frame.matrixWorld).applyMatrix4(inverse).toArray();
+    }
     entries.forEach(e => { e.mesh.removeFromParent(); old.add(e.mesh.geometry); });
     const mesh = new THREE.Mesh(geometry, mat);
     geometry.userData.bakeExcluded = !!entries[0].mesh.geometry.userData.bakeExcluded;
@@ -448,6 +455,8 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   const effects = buildEffects(plan, {tier, editor: !opts.viewing});
   if (effects) root.add(effects.group);
   const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan) };
+  next.fixtureModels = buildFixtureModels(plan, kit, tier, {...opts, previous: previous?.fixtureModels, materials: next.materials});
+  groups.site.add(next.fixtureModels.group);
   for (const name of registries) next[name] = new BuildingRegistry();
   if (!opts.bakeSource) { _gutterPlacementStats.lastPlacementMs = 0; _gutterPlacementStats.lastGeometryMs = 0; }
   const placement = opts.gutters ?? resolveGutterPlacement(plan, opts.timing);
@@ -498,11 +507,12 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   next.adoptBuildings = () => {
     if (adopted) return;
     for (const id of reused) { const entry = next.buildings.get(id); copy(entry, previous); attach(entry); }
+    next.fixtureModels.adopt();
     writeWeatherOpen(root, next.skyCover);
     adopted = true;
     previous = null; // Do not retain a chain of disposed twins across edits.
   };
-  next.ready = Promise.all([...next.buildings.values()].map(e => e.model.ready)).then(() => {
+  next.ready = Promise.all([next.fixtureModels.ready, ...[...next.buildings.values()].map(e => e.model.ready)]).then(() => {
     if (!adopted) for (const entry of next.buildings.values()) copy(entry, reused.includes(entry.id) ? previous : entry.model);
     // Import discovery may fill in model metadata during the asset wait. Never
     // certify a changed manifest/plan as the input that generated these buffers.
@@ -2586,18 +2596,27 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         if (group === holder) local[level.id].add(holder);
         if (source) {
           const model = source;
-          applyObject(model, item, { id: `${b.id}:${item.id}` });
+          const record = model.userData.modelRecord || {};
+          const size = record.size || model.userData.modelSize || model.levels?.[0]?.object?.userData?.modelSize;
+          const frame = size && size !== record.size ? { ...record, size } : record;
+          const mounted = hostedLampTransform(b, item, point, frame);
           applyPartMaterials(model, model.userData.modelRecord, item.model_materials || {}, modelKit);
+          applyObject(model, item, { id: `${b.id}:${item.id}`, rotate: !mounted });
           // Structural finish reuse must not give a replacement asset the old
           // item's imported materials (even when its piece id is unchanged).
           cacheModelMaterials(model, 'item:' + b.id + ':' + item.id + ':' + JSON.stringify([asset, model.userData.modelMaterialKey])
-            + ':' + objectMaterialKey(item, `${b.id}:${item.id}`) + ':' + JSON.stringify(item.model_materials || {}), materials);
-          model.position.set(point[0], point[2] + (item.elevation || 0), -point[1]);
+            + ':' + objectMaterialKey(item, `${b.id}:${item.id}`, model.userData.modelRecord) + ':' + JSON.stringify(item.model_materials || {}), materials);
+          if (mounted) {
+            model.quaternion.copy(mounted.quaternion);
+            model.position.copy(mounted.position).divideScalar(FT);
+          } else model.position.set(point[0], point[2] + (item.elevation || 0), -point[1]);
           model.updateMatrixWorld(true);
           use(item, 'item', item.id);
           if (model.isLOD) {
+            syncObjectLight(model);
             retainLod(group, model); registerRecords(); return;
           }
+          syncObjectLight(model, model.matrixWorld);
           model.traverse(object => {
             if (object.isMesh) {
               const geometry = bakeMatrix(object.geometry.clone(), object.matrixWorld);

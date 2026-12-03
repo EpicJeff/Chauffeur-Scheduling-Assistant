@@ -90,10 +90,11 @@ export function occluderInputs(record, copyMaterials = {}, materialsById = {}) {
   const revision = (record.lods || []).find(l => l.name === 'lod1.glb')?.revision ?? null;
   if (percent !== DEFAULT_LOD_PERCENT[1] || revision > 1) out.mid = [percent, revision];
   const parts = record.parts || [];
+  const glow = new Set(record.glow || []);
   let differs = false;
   const shadow = parts.map(part => {
     const resolved = resolvePart(part, record.materials, copyMaterials);
-    const casts = resolved.material == null ? part.opaque !== false : materialCastsShadow(materialsById[resolved.material], resolved.material);
+    const casts = !glow.has(part.key) && (resolved.material == null ? part.opaque !== false : materialCastsShadow(materialsById[resolved.material], resolved.material));
     if (casts !== (part.opaque !== false)) differs = true;
     return casts ? '1' : '0';
   }).join('');

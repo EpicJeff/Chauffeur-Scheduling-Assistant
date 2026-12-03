@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { twinGlass, twinText } from './palette.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
+import { anchorsOf, copyPoint } from './model_anchors.js';
 
 const FT = .3048;
 export const siteShapeLabels = { beds: 'Planting bed', hardscape: 'Path / hardscape', edges: 'Edge planting', pool: 'Pool', fire_pit: 'Fire pit', fence: 'Fence', yard_rooms: 'Yard room' };
@@ -27,8 +28,9 @@ export function propertyFields(piece, collection) {
 }
 export const propertyValue = (piece, field, collection) => piece[field] ?? propertyFields(piece, collection)[field]?.default;
 export const objectShown = (piece, editor) => (piece.visible_in || ['viewer', 'editor']).includes(editor ? 'editor' : 'viewer');
-export const objectMaterialKey = (piece, id) => JSON.stringify([piece.tint, piece.casts_shadow,
-  piece.object_kind === 'lamp' ? [id, piece.emissive, piece.emissive_color, piece.light_entity] : null]);
+export const objectMaterialKey = (piece, id, record = null) => JSON.stringify([piece.tint, piece.casts_shadow,
+  piece.object_kind === 'lamp' ? [id, piece.emissive, piece.emissive_color, piece.light_entity,
+    ...(record?.glow?.length ? [record.glow] : [])] : null]);
 
 // glTF is metres, Y up. A wrapper preserves authored transforms and places the
 // origin at bottom-centre without changing the model's physical size.
@@ -202,35 +204,200 @@ export function fitOpening(model, width, height, thickness) {
   return wrapper;
 }
 
-// Shared by the editor, viewer, yard and opening builders. Clone material
-// instances before multiplying colour: changing one chair never tints another.
-export function applyObject(model, piece, { units = 1 / FT, id = piece.id, rotate = true } = {}) {
-  const axes = piece.scale_axes || [1, 1, 1], scale = piece.scale ?? 1;
-  model.scale.multiply(new THREE.Vector3(axes[0] * scale * units * (piece.mirror_x ? -1 : 1),
-    axes[1] * scale * units, axes[2] * scale * units * (piece.mirror_y ? -1 : 1)));
-  if (rotate) model.rotation.set(THREE.MathUtils.degToRad(piece.pitch || 0), THREE.MathUtils.degToRad(piece.rotation || 0), THREE.MathUtils.degToRad(piece.roll || 0), 'YXZ');
-  const copies = new Map();
+// Copy-frame centroid of a model record's light anchors, or null when none exist.
+export function objectLightCentroid(model, record = model?.userData?.modelRecord) {
+  const lights = anchorsOf(record, 'light');
+  if (!lights.length) return null;
+  const size = record?.size || model?.userData?.modelSize || model?.levels?.[0]?.object?.userData?.modelSize;
+  const frame = size && size !== record.size ? { ...record, size } : record;
+  const sum = new THREE.Vector3();
+  for (const a of lights) {
+    const point = copyPoint(frame, a.at);
+    sum.add(new THREE.Vector3(point.x, point.y, point.z));
+  }
+  return sum.multiplyScalar(1 / lights.length).toArray();
+}
+
+export function objectLightFrame(mesh, object) {
+  for (let p = mesh; p; p = p.parent) {
+    if (p.userData?.objectLightRoot === object?.id) return p;
+  }
+  return mesh;
+}
+
+// Shared by bake/runtime.js and live/modes.js so baked and live object lights agree.
+export function objectLightAt(mesh, object) {
+  if (object?.fireLightAt) return mesh.parent.localToWorld(new THREE.Vector3(...object.fireLightAt));
+  if (object?.lightAt) return objectLightFrame(mesh, object).localToWorld(new THREE.Vector3(...object.lightAt));
+  return null;
+}
+
+export function resolveObjectLightPosition(position, box, object = null) {
+  if (position) return position.clone();
+  const fallback = box.getCenter(new THREE.Vector3());
+  fallback.y = object?.ceiling ? box.min.y - .05 : box.max.y + .05;
+  return fallback;
+}
+
+// Refresh cached lamp materials with the current placement's local light point and ceiling flag.
+export function syncObjectLight(model, matrix = null) {
+  const base = model?.userData?.objectLightAt;
+  const next = base ? (matrix ? new THREE.Vector3(...base).applyMatrix4(matrix).toArray() : [...base]) : null;
+  const ceiling = !!model?.userData?.objectLightCeiling;
+  const seen = new Set();
+  model?.traverse(o => {
+    for (const material of o.material ? [].concat(o.material) : []) {
+      const tag = material?.userData?.objectLight;
+      if (!tag || seen.has(material)) continue;
+      seen.add(material);
+      if (next) tag.lightAt = [...next];
+      else delete tag.lightAt;
+      if (ceiling) tag.ceiling = true;
+      else delete tag.ceiling;
+    }
+  });
+}
+
+const MATERIAL_IDENTITY = ['releaseMaterialParams', 'materialId', 'materialRevision', 'materialRef', 'materialKey', 'ready'];
+const appliedObjectState = new WeakMap();
+const appliedObjectMaterials = new WeakSet();
+const borrowedSources = new WeakMap();
+
+export function sourceMaterialOf(material) {
+  return (material && (borrowedSources.get(material) || material.userData?.sourceMaterial)) || null;
+}
+
+export function expandKeepMaterials(keepMaterials) {
+  const expanded = new Set(keepMaterials || []);
+  for (const material of expanded) {
+    const dependency = sourceMaterialOf(material);
+    if (dependency && !expanded.has(dependency)) expanded.add(dependency);
+  }
+  return expanded;
+}
+
+function syncOverrideMaterial(source, target, tint) {
+  for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'alphaMap',
+    'roughness', 'metalness', 'aoMapIntensity', 'alphaTest', 'side']) target[key] = source[key];
+  if (source.color && target.color) {
+    target.color.copy(source.color);
+    if (tint) target.color.multiply(new THREE.Color(tint));
+  }
+  if (source.normalScale && target.normalScale) target.normalScale.copy(source.normalScale);
+  if (target.userData.viewingOpaque !== undefined) {
+    target.userData.viewingOpacity = source.opacity;
+    target.userData.viewingDepthWrite = source.depthWrite;
+  } else if (!target.userData.styledFade) {
+    for (const key of ['transparent', 'opacity', 'depthWrite']) target[key] = source[key];
+  }
+  if (target.userData.styledFade) target.alphaTest = source.alphaTest * target.opacity;
+  if (source.userData?.materialId) {
+    target.userData.sourceMaterialId = source.userData.materialId;
+    target.userData.sourceMaterialRevision = source.userData.materialRevision;
+  }
+  const sourceKey = source.userData?.materialKey || source.userData?.materialId || source.userData?.bakeMaterialId;
+  if (sourceKey) target.userData.sourceMaterialKey = sourceKey;
+  if (source.userData && 'alphaMode' in source.userData) target.userData.alphaMode = source.userData.alphaMode;
+  target.needsUpdate = true;
+  target.dispatchEvent({ type: 'materialparamschange' });
+}
+
+export function applyObjectMaterials(model, piece, { id = piece.id, record = model.userData?.modelRecord } = {}) {
+  const isLamp = piece.object_kind === 'lamp';
+  const lightAt = isLamp ? objectLightCentroid(model, record) : null;
+  if (lightAt) {
+    model.userData.objectLightRoot = id;
+    model.userData.objectLightAt = lightAt;
+  } else if (isLamp) {
+    delete model.userData.objectLightRoot;
+    delete model.userData.objectLightAt;
+  }
+  if (isLamp) {
+    if (piece.host?.ceiling) model.userData.objectLightCeiling = true;
+    else delete model.userData.objectLightCeiling;
+  }
+  const glow = isLamp && !model.userData?.heavyStandIn && record?.glow?.length ? new Set(record.glow) : null;
+  const copies = new Map(), glowCopies = new Map();
   model.traverse(o => {
     if (!o.isMesh) return;
     o.castShadow = piece.casts_shadow ?? true;
     const copy = source => {
-      if (!piece.tint && piece.casts_shadow !== false && piece.object_kind !== 'lamp') return source;
-      if (!copies.has(source)) {
+      if (appliedObjectMaterials.has(source)) return source;
+      const lightsUp = isLamp && (!glow || glow.has(o.userData.partKey || source.userData?.partKey));
+      if (!piece.tint && piece.casts_shadow !== false && !lightsUp) return source;
+      const bucket = lightsUp ? glowCopies : copies;
+      if (!bucket.has(source)) {
         const material = source.clone();
+        for (const hook of ['onBeforeCompile', 'customProgramCacheKey'])
+          if (Object.hasOwn(source, hook)) material[hook] = source[hook];
+        const sourceId = source.userData?.materialId;
+        const sourceKey = source.userData?.materialKey || sourceId || source.userData?.bakeMaterialId;
+        const isSharedSource = !!(sourceId || source.userData?.materialKey || source.userData?.bakeMaterialId);
+        if (isSharedSource) {
+          for (const key of MATERIAL_IDENTITY) delete material.userData[key];
+          material.userData.borrowedMaps = true;
+          borrowedSources.set(material, source);
+          Object.defineProperty(material.userData, 'sourceMaterial', {
+            value: source,
+            configurable: true,
+            enumerable: false,
+          });
+          if (sourceKey) material.userData.sourceMaterialKey = sourceKey;
+          if (sourceId) {
+            material.userData.sourceMaterialId = sourceId;
+            material.userData.sourceMaterialRevision = source.userData.materialRevision;
+          }
+          if (sourceId || source.userData?.ready) {
+            let disposed = false, version = source.version;
+            const sync = () => {
+              if (disposed) return;
+              version = source.version;
+              syncOverrideMaterial(source, material, piece.tint);
+            };
+            source.addEventListener('materialparamschange', sync);
+            source.userData.ready?.then?.(() => {
+              if (!disposed && source.version !== version) sync();
+            }, () => {});
+            material.addEventListener('dispose', () => {
+              disposed = true;
+              source.removeEventListener('materialparamschange', sync);
+            });
+          }
+        }
         material.userData.castsShadow = piece.casts_shadow ?? true;
         if (piece.tint && material.color) material.color.multiply(new THREE.Color(piece.tint));
-        if (piece.object_kind === 'lamp' && material.emissive) {
+        if (lightsUp && material.emissive) {
           material.emissive.set(piece.emissive_color || '#ffd89a');
           material.emissiveIntensity = piece.light_entity ? 0 : piece.emissive ? 1 : 0;
-          material.userData.objectLight = { id, entity: piece.light_entity, on: !!piece.emissive, color: piece.emissive_color || '#ffd89a' };
+          material.userData.objectLight = { id, entity: piece.light_entity, on: !!piece.emissive, color: piece.emissive_color || '#ffd89a',
+            ...(piece.host?.ceiling ? { ceiling: true } : {}),
+            ...(lightAt ? { lightAt: [...lightAt] } : {}) };
         }
-        copies.set(source, material);
+        appliedObjectMaterials.add(material);
+        bucket.set(source, material);
       }
-      return copies.get(source);
+      return bucket.get(source);
     };
     if (o.material) o.material = Array.isArray(o.material) ? o.material.map(copy) : copy(o.material);
   });
+  appliedObjectState.set(model, { piece, id, record });
   return model;
+}
+
+export function reapplyObjectMaterials(model, record = model?.userData?.modelRecord) {
+  const state = model && appliedObjectState.get(model);
+  if (!state) return model;
+  return applyObjectMaterials(model, state.piece, { id: state.id, record: state.record || record });
+}
+
+// Shared by the editor, viewer, yard and opening builders. Clone material
+// instances before multiplying colour: changing one chair never tints another.
+export function applyObject(model, piece, { units = 1 / FT, id = piece.id, rotate = true, record = model.userData?.modelRecord } = {}) {
+  const axes = piece.scale_axes || [1, 1, 1], scale = piece.scale ?? 1;
+  model.scale.multiply(new THREE.Vector3(axes[0] * scale * units * (piece.mirror_x ? -1 : 1),
+    axes[1] * scale * units, axes[2] * scale * units * (piece.mirror_y ? -1 : 1)));
+  if (rotate) model.rotation.set(THREE.MathUtils.degToRad(piece.pitch || 0), THREE.MathUtils.degToRad(piece.rotation || 0), THREE.MathUtils.degToRad(piece.roll || 0), 'YXZ');
+  return applyObjectMaterials(model, piece, { id, record });
 }
 
 export function objectOperation(record, properties) {

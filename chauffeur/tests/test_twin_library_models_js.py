@@ -52,6 +52,8 @@ const FOUR_PARTS = [
 
 const lib = await import(file('static/twin/twin_library.js'));
 const { frameThumbnailCamera } = await import(file('static/twin/model_thumbnails.js'));
+const { modelPoint, copyPoint } = await import(file('static/twin/model_anchors.js'));
+const { suggestAnchors } = await import(file('static/twin/library_page/anchors.js'));
 const { mountLibraryPage } = await import(file('static/twin/library_page/page.js'));
 const { mountModels } = await import(file('static/twin/library_page/models.js'));
 
@@ -116,6 +118,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
   for (const name of ['alert', 'confirm', 'prompt']) window[name] = () => { throw Error('browser dialog'); };
 
   const uploads = new Map();
+  const uploadedBytes = new Map();
   let uploadSeq = 0;
 
   globalThis.fetch = async (input) => {
@@ -124,6 +127,11 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
     if (m) {
       const rec = models.get(decodeURIComponent(m[1]));
       return new Response(JSON.stringify(rec || { detail: 'No such model.' }), { status: rec ? 200 : 404 });
+    }
+    const imp = url.match(/\/api\/house\/twin\/imports\/([^/]+)\//);
+    if (imp) {
+      const bytes = uploadedBytes.get(decodeURIComponent(imp[1]));
+      if (bytes) return new Response(bytes, { status: 200, headers: { 'Content-Length': String(bytes.byteLength) } });
     }
     return new Response(FOUR_PART_BYTES, { status: 200, headers: { 'Content-Length': String(FOUR_PART_BYTES.byteLength) } });
   };
@@ -165,7 +173,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         throw Object.assign(new Error('This model changed in another tab.'), { status: 409, record: clone(rec) });
       }
       const h = history.get(id) || { undo: [], redo: [] };
-      const snap = r => ({ lod_percent: clone(r.lod_percent), fix: clone(r.fix), materials: clone(r.materials) });
+      const snap = r => ({ lod_percent: clone(r.lod_percent), fix: clone(r.fix), materials: clone(r.materials), glow: clone(r.glow || []), anchors: clone(r.anchors || []) });
       if (op === 'undo') {
         const prev = h.undo.pop();
         if (!prev) throw Object.assign(new Error('No model undo is available.'), { status: 400 });
@@ -178,7 +186,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         Object.assign(rec, next);
       } else if (op === 'reset') {
         h.undo.push(snap(rec)); h.redo = [];
-        rec.lod_percent = [100, 25, 5]; rec.fix = { turn: 0 }; rec.materials = {};
+        rec.lod_percent = [100, 25, 5]; rec.fix = { turn: 0 }; rec.materials = {}; rec.glow = []; rec.anchors = [];
       }
       rec.revision += 1;
       return clone(rec);
@@ -197,7 +205,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
           throw Object.assign(new Error('This model changed in another tab. Reload its current record.'), { status: 409, record: clone(rec) });
         }
         const h = history.get(id) || { undo: [], redo: [] };
-        h.undo.push({ lod_percent: clone(rec.lod_percent), fix: clone(rec.fix), materials: clone(rec.materials) });
+        h.undo.push({ lod_percent: clone(rec.lod_percent), fix: clone(rec.fix), materials: clone(rec.materials), glow: clone(rec.glow || []), anchors: clone(rec.anchors || []) });
         h.redo = [];
         if ('parts' in body) rec.parts = clone(body.parts);
         if ('parts_version' in body) rec.parts_version = body.parts_version;
@@ -213,6 +221,8 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         }
         if ('fix' in body) rec.fix = clone(body.fix);
         if ('materials' in body) rec.materials = clone(body.materials);
+        if ('glow' in body) rec.glow = clone(body.glow);
+        if ('anchors' in body) rec.anchors = clone(body.anchors);
         rec.revision += 1;
         return clone(rec);
       }
@@ -247,7 +257,16 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         rec.revision += 1;
         return clone(rec);
       }
-      const created = makeModel(IMPORTED_ID, {
+      const id = IMPORTED_ID + (models.has(IMPORTED_ID) ? '-' + (++uploadSeq) : '');
+      if (up.chunks.length) {
+        const parts = await Promise.all(up.chunks.map(ch => ch.arrayBuffer()));
+        const total = parts.reduce((n, b) => n + b.byteLength, 0);
+        const merged = new Uint8Array(total);
+        let off = 0;
+        for (const b of parts) { merged.set(new Uint8Array(b), off); off += b.byteLength; }
+        uploadedBytes.set(id, merged.buffer);
+      }
+      const created = makeModel(id, {
         name: up.meta.name || 'Imported', revision: 1, lods: [], parts: [], parts_version: undefined,
         files: { 'original.glb': true },
       });
@@ -305,6 +324,15 @@ await test('import_on_models_tab', async () => {
   const right = c.host.querySelector('.library-properties');
   assert.ok(right, 'Models right panel exists');
   await fire(right, 'drop', { dataTransfer: { files: [glbFile], types: ['Files'] } });
+  // FOUR_PART_BYTES has four sibling meshes, so the piece grid opens; Keep as one model keeps the single-model path.
+  for (let i = 0; i < 40 && !c.host.querySelector('[data-action="keep-whole"]'); i++) {
+    tick();
+    await pause(10);
+  }
+  const keepWhole = c.host.querySelector('[data-action="keep-whole"]');
+  assert.ok(keepWhole, 'multi-piece GLB opens piece grid with Keep as one model');
+  assert.equal(c.host.querySelectorAll('[data-piece-row]').length, 4, 'four piece rows shown');
+  await click(keepWhole);
   for (let i = 0; i < 80 && (c.models.get(IMPORTED_ID)?.lods?.length || 0) < 2; i++) {
     tick();
     await pause(15);
@@ -1119,6 +1147,810 @@ await test('builtin_thumbnail_generated_and_refreshed_without_server_save', asyn
   } finally {
     Renderer.prototype.render = origRender;
   }
+});
+
+await test('import_multi_piece_select_and_cancel', async () => {
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(30);
+  const glbFile = new File([FOUR_PART_BYTES], 'lamp_pack.glb', { type: 'model/gltf-binary' });
+  const right = c.host.querySelector('.library-properties');
+  await fire(right, 'drop', { dataTransfer: { files: [glbFile], types: ['Files'] } });
+  for (let i = 0; i < 40 && !c.host.querySelector('[data-piece-grid]'); i++) { tick(); await pause(10); }
+  assert.equal(c.host.querySelectorAll('[data-piece-row]').length, 4);
+
+  // Keep 2 of 4 pieces with custom names and kind.
+  c.host.querySelector('[data-piece-name="0"]').value = 'Lamp Alpha';
+  c.host.querySelector('[data-piece-kind="0"]').value = 'lamp';
+  c.host.querySelector('[data-piece-name="1"]').value = 'Lamp Beta';
+  c.host.querySelector('[data-piece-kind="1"]').value = 'lamp';
+  c.host.querySelector('[data-piece-check="2"]').checked = false;
+  c.host.querySelector('[data-piece-check="3"]').checked = false;
+  await click(c.host.querySelector('[data-action="import-selected"]'));
+
+  for (let i = 0; i < 120; i++) {
+    tick();
+    const added = [...c.models.values()].filter(m => m.name === 'Lamp Alpha' || m.name === 'Lamp Beta');
+    if (added.length === 2 && added.every(m => (m.lods?.length || 0) >= 2)) break;
+    await pause(15);
+  }
+  const added = [...c.models.values()].filter(m => m.name === 'Lamp Alpha' || m.name === 'Lamp Beta');
+  assert.equal(added.length, 2, 'two kept pieces imported');
+  assert.ok(added.every(m => m.kind === 'lamp'), 'edited kind persisted');
+  assert.ok(added.every(m => (m.lods?.length || 0) === 2), 'each imported piece built its LODs');
+  assert.equal(c.models.has(IMPORTED_ID), false, 'original multi-piece upload deleted after split');
+
+  // Cancel deletes original upload and adds nothing.
+  const countBeforeCancel = c.models.size;
+  await fire(right, 'drop', { dataTransfer: { files: [glbFile], types: ['Files'] } });
+  for (let i = 0; i < 40 && !c.host.querySelector('[data-piece-grid]'); i++) { tick(); await pause(10); }
+  await click(c.host.querySelector('[data-action="cancel"]'));
+  await pause(40);
+  assert.equal(c.models.size, countBeforeCancel, 'Cancel deletes the temporary upload');
+  c.cleanup(page);
+});
+
+await test('import_multi_piece_partial_failure_builds_accepted_and_reports_status', async () => {
+  let nonDerivedUploads = 0;
+  const c = createHarness({
+    initialSearch: '?model=' + MODEL_ID,
+    hooks: {
+      async finishUpload(meta) {
+        if (!meta.asset_id) {
+          nonDerivedUploads++;
+          // Upload 1 is the pack, upload 2 is piece 1, upload 3 is piece 2 -> fail piece 2.
+          if (nonDerivedUploads === 3) {
+            throw Object.assign(new Error('Upload quota reached'), { status: 500 });
+          }
+        }
+        return undefined;
+      },
+    },
+  });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(30);
+  const glbFile = new File([FOUR_PART_BYTES], 'lamp_pack.glb', { type: 'model/gltf-binary' });
+  const right = c.host.querySelector('.library-properties');
+  await fire(right, 'drop', { dataTransfer: { files: [glbFile], types: ['Files'] } });
+  for (let i = 0; i < 40 && !c.host.querySelector('[data-piece-grid]'); i++) { tick(); await pause(10); }
+  assert.equal(c.host.querySelectorAll('[data-piece-row]').length, 4);
+
+  c.host.querySelector('[data-piece-name="0"]').value = 'Lamp One';
+  c.host.querySelector('[data-piece-name="1"]').value = 'Lamp Two';
+  c.host.querySelector('[data-piece-name="2"]').value = 'Lamp Three';
+  c.host.querySelector('[data-piece-check="3"]').checked = false;
+  await click(c.host.querySelector('[data-action="import-selected"]'));
+
+  for (let i = 0; i < 120; i++) {
+    tick();
+    const one = [...c.models.values()].find(m => m.name === 'Lamp One');
+    if (one && one.parts_version === 1 && (one.lods?.length || 0) >= 2) break;
+    await pause(15);
+  }
+  const one = [...c.models.values()].find(m => m.name === 'Lamp One');
+  assert.ok(one, 'accepted piece 1 remains in catalogue');
+  assert.equal(one.parts_version, 1, 'accepted piece 1 still gets its parts stamped');
+  assert.equal(one.lods.length, 2, 'accepted piece 1 still gets its LODs built');
+  assert.equal([...c.models.values()].some(m => m.name === 'Lamp Two' || m.name === 'Lamp Three'), false, 'later pieces not added');
+  assert.equal(c.models.has(IMPORTED_ID), false, 'temporary pack upload deleted');
+  const statusText = c.host.querySelector('[role="status"]').textContent;
+  assert.match(statusText, /1 of 3 pieces added/, 'status reports partial success count');
+  assert.match(statusText, /Lamp Two/, 'status names failed piece');
+  assert.match(statusText, /Upload quota reached/, 'status includes failure reason');
+  c.cleanup(page);
+});
+
+await test('split_existing_model_keeps_original_and_hides_on_builtin', async () => {
+  const c = createHarness({ initialSearch: '?model=' + BUILTIN_ID });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(40);
+  assert.equal(c.host.querySelector('[data-action="split-pieces"]'), null, 'built-in never renders Split into pieces');
+
+  await click(c.host.querySelector(`[data-model="${MODEL_ID}"]`));
+  for (let i = 0; i < 40 && !shown(c.host.querySelector('[data-action="split-pieces"]')); i++) {
+    tick();
+    await pause(15);
+  }
+  const splitBtn = c.host.querySelector('[data-action="split-pieces"]');
+  assert.ok(shown(splitBtn), 'Split into pieces appears on imported multi-piece model');
+
+  const splitPromise = click(splitBtn);
+  for (let i = 0; i < 40 && !c.host.querySelector('[data-piece-grid]'); i++) { tick(); await pause(10); }
+  assert.equal(c.host.querySelectorAll('[data-piece-row]').length, 4);
+  assert.equal(c.host.querySelector('[data-action="keep-whole"]'), null, 'Split omits Keep as one model');
+  c.host.querySelector('[data-piece-name="0"]').value = 'Split Part A';
+  c.host.querySelector('[data-piece-check="1"]').checked = false;
+  c.host.querySelector('[data-piece-check="2"]').checked = false;
+  c.host.querySelector('[data-piece-check="3"]').checked = false;
+  await click(c.host.querySelector('[data-action="import-selected"]'));
+  await splitPromise;
+  for (let i = 0; i < 80 && ![...c.models.values()].some(m => m.name === 'Split Part A'); i++) {
+    tick();
+    await pause(15);
+  }
+  assert.ok(c.models.has(MODEL_ID), 'original model stays after Split into pieces');
+  assert.ok([...c.models.values()].some(m => m.name === 'Split Part A'), 'split piece added beside original');
+  c.cleanup(page);
+});
+
+await test('imported_multi_mesh_piece_shows_split_into_pieces', async () => {
+  const packRoot = new THREE.Group();
+  const lamp = new THREE.Group();
+  lamp.name = 'TableLamp';
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.2, 0.4, 8), new THREE.MeshStandardMaterial({ name: 'Brass' }));
+  base.name = 'Base';
+  const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.35, 0.3, 8), new THREE.MeshStandardMaterial({ name: 'Linen' }));
+  shade.name = 'Shade';
+  shade.position.y = 0.4;
+  lamp.add(base, shade);
+  const stool = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.45, 0.4), new THREE.MeshStandardMaterial({ name: 'Oak' }));
+  stool.name = 'Stool';
+  stool.position.x = 1;
+  packRoot.add(lamp, stool);
+  const packBytes = await new GLTFExporter().parseAsync(packRoot, { binary: true });
+
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(30);
+
+  const right = c.host.querySelector('.library-properties');
+  await fire(right, 'drop', { dataTransfer: { files: [new File([packBytes], 'room_pack.glb', { type: 'model/gltf-binary' })], types: ['Files'] } });
+  for (let i = 0; i < 40 && !c.host.querySelector('[data-piece-grid]'); i++) { tick(); await pause(10); }
+  assert.equal(c.host.querySelectorAll('[data-piece-row]').length, 2, 'pack has two top-level pieces (TableLamp and Stool)');
+  await click(c.host.querySelector('[data-action="import-selected"]'));
+
+  for (let i = 0; i < 120; i++) {
+    tick();
+    const lampRec = [...c.models.values()].find(m => m.name === 'TableLamp');
+    const stoolRec = [...c.models.values()].find(m => m.name === 'Stool');
+    if (lampRec && stoolRec && c.host.querySelector(`[data-model="${lampRec.id}"]`)?.getAttribute('aria-pressed') === 'true') break;
+    await pause(15);
+  }
+  await pause(40);
+  const lampRec = [...c.models.values()].find(m => m.name === 'TableLamp');
+  const stoolRec = [...c.models.values()].find(m => m.name === 'Stool');
+  assert.ok(lampRec && stoolRec, 'both pieces imported');
+  assert.equal(shown(c.host.querySelector('[data-action="split-pieces"]')), true, 'Split into pieces shows for imported two-mesh lamp group');
+
+  await click(c.host.querySelector(`[data-model="${stoolRec.id}"]`));
+  await pause(40);
+  assert.equal(shown(c.host.querySelector('[data-action="split-pieces"]')), false, 'Split into pieces stays hidden for single-mesh stool');
+  c.cleanup(page);
+});
+
+await test('part_glows_when_on_toggle', async () => {
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(30);
+
+  const glassRow = c.host.querySelector('[data-model-part="Glass"]');
+  const woodRow = c.host.querySelector('[data-model-part="Wood"]');
+  const glassBox = glassRow.querySelector('[data-part-glow]');
+  const woodBox = woodRow.querySelector('[data-part-glow]');
+  assert.ok(glassBox && woodBox, 'each part row has a Glows when on checkbox');
+  assert.equal(glassBox.type, 'checkbox');
+  assert.match(glassBox.closest('label').textContent, /Glows when on/);
+  assert.equal(glassBox.checked, false);
+
+  const revBefore = c.models.get(MODEL_ID).revision;
+  c.calls.length = 0;
+  await edit(glassBox, 'change', { checked: true });
+  await pause(40);
+  const firstPatch = c.calls.find(x => x.path === `models/${MODEL_ID}` && x.method === 'PATCH');
+  assert.deepEqual(firstPatch.body, { revision: revBefore, glow: ['Glass'] });
+  assert.equal(glassBox.checked, true, 'checkbox stays checked after response');
+
+  // Ticking an earlier part keeps record.parts order (Wood before Glass).
+  const revAfterGlass = c.models.get(MODEL_ID).revision;
+  c.calls.length = 0;
+  await edit(woodBox, 'change', { checked: true });
+  await pause(40);
+  const secondPatch = c.calls.find(x => x.path === `models/${MODEL_ID}` && x.method === 'PATCH');
+  assert.deepEqual(secondPatch.body, { revision: revAfterGlass, glow: ['Wood', 'Glass'] });
+  assert.equal(woodBox.checked, true);
+  assert.equal(glassBox.checked, true);
+
+  // Unticking both sends glow: [] on the last untick.
+  await edit(woodBox, 'change', { checked: false });
+  await pause(40);
+  const revBeforeEmpty = c.models.get(MODEL_ID).revision;
+  c.calls.length = 0;
+  await edit(glassBox, 'change', { checked: false });
+  await pause(40);
+  const clearPatch = c.calls.find(x => x.path === `models/${MODEL_ID}` && x.method === 'PATCH');
+  assert.deepEqual(clearPatch.body, { revision: revBeforeEmpty, glow: [] });
+  assert.equal(glassBox.checked, false);
+
+  // Built-in model also supports Glows when on.
+  await click(c.host.querySelector(`[data-model="${BUILTIN_ID}"]`));
+  await pause(40);
+  const builtinGlass = c.host.querySelector('[data-model-part="Glass"] [data-part-glow]');
+  assert.ok(builtinGlass, 'built-in part row also has Glows when on');
+  const builtinRev = c.models.get(BUILTIN_ID).revision;
+  c.calls.length = 0;
+  await edit(builtinGlass, 'change', { checked: true });
+  await pause(40);
+  const builtinPatch = c.calls.find(x => x.path === `models/${BUILTIN_ID}` && x.method === 'PATCH');
+  assert.deepEqual(builtinPatch.body, { revision: builtinRev, glow: ['Glass'] });
+  assert.equal(builtinGlass.checked, true);
+  c.cleanup(page);
+});
+
+await test('anchors_place_light_in_model_frame_and_ignore_drag', async () => {
+  // Record with height 2x (size[1]=0.4 -> height_m=0.8) and turn 90.
+  const fixedModel = makeModel(MODEL_ID, {
+    size: [1.9, 0.4, 0.4],
+    fix: { height_m: 0.8, turn: 90 },
+    anchors: [],
+  });
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID, models: [fixedModel] });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(40);
+
+  const preview = page.modelsView.preview;
+  const canvas = c.host.querySelector('.library-preview canvas');
+  const hitCopyPoint = new THREE.Vector3(0.4, 0.6, -0.2);
+  let nextHit = null;
+  preview.hitAt = () => nextHit;
+
+  // Enter light placing state.
+  await click(c.host.querySelector('[data-action="add-light-anchor"]'));
+  assert.equal(shown(c.host.querySelector('[data-anchor-placing]')), true, 'placing banner shown');
+  assert.match(textOf(c.host.querySelector('[data-anchor-placing]')), /Click the model to place the light point/);
+
+  // A drag (pointer moved 20 px) does NOT place.
+  c.calls.length = 0;
+  nextHit = { point: hitCopyPoint.clone(), normal: new THREE.Vector3(0, 0, 1) };
+  await fire(canvas, 'pointerdown', { pointerId: 1, button: 0, clientX: 100, clientY: 100 });
+  await fire(canvas, 'pointermove', { pointerId: 1, button: 0, clientX: 120, clientY: 100 });
+  await fire(canvas, 'pointerup', { pointerId: 1, button: 0, clientX: 120, clientY: 100 });
+  await fire(canvas, 'click', { clientX: 120, clientY: 100 });
+  await pause(30);
+  assert.equal(c.calls.filter(x => x.method === 'PATCH').length, 0, '20 px drag must not place anchor');
+  assert.equal(shown(c.host.querySelector('[data-anchor-placing]')), true, 'still in placing state after drag');
+
+  // A click that misses the model does nothing and stays in placing state.
+  nextHit = null;
+  await fire(canvas, 'pointerdown', { pointerId: 2, button: 0, clientX: 100, clientY: 100 });
+  await fire(canvas, 'pointerup', { pointerId: 2, button: 0, clientX: 101, clientY: 100 });
+  await pause(30);
+  assert.equal(c.calls.filter(x => x.method === 'PATCH').length, 0, 'miss must not place anchor');
+  assert.equal(shown(c.host.querySelector('[data-anchor-placing]')), true, 'miss stays in placing state');
+
+  // A real click on the model places the light in the model frame (un-turned -90 deg, un-scaled 1/2).
+  const revBefore = c.models.get(MODEL_ID).revision;
+  nextHit = { point: hitCopyPoint.clone(), normal: new THREE.Vector3(0, 0, 1) };
+  await fire(canvas, 'pointerdown', { pointerId: 3, button: 0, clientX: 200, clientY: 200 });
+  await fire(canvas, 'pointerup', { pointerId: 3, button: 0, clientX: 202, clientY: 201 });
+  await pause(40);
+
+  const patch = c.calls.find(x => x.path === `models/${MODEL_ID}` && x.method === 'PATCH');
+  assert.ok(patch, 'click sent PATCH');
+  assert.equal(patch.body.revision, revBefore, 'revision sent');
+  assert.equal(patch.body.anchors.length, 1, 'one light anchor saved');
+  const placed = patch.body.anchors[0];
+  assert.equal(placed.kind, 'light');
+  const expectedAt = modelPoint(fixedModel, hitCopyPoint);
+  for (let i = 0; i < 3; i++) {
+    assert.ok(Math.abs(placed.at[i] - expectedAt[i]) < 1e-6, `axis ${i}: ${placed.at[i]} != ${expectedAt[i]}`);
+  }
+  assert.ok(Math.abs(placed.at[1] - 0.3) < 1e-6, 'height 2x un-scaled to model frame y=0.3');
+  assert.deepEqual(placed.dir.map(v => Math.round(v * 1e6) / 1e6), [0, -1, 0], 'light defaults to dir down');
+  assert.equal(shown(c.host.querySelector('[data-anchor-placing]')), false, 'placing state exited after placement');
+
+  // Esc cancels placing state.
+  await click(c.host.querySelector('[data-action="add-light-anchor"]'));
+  assert.equal(shown(c.host.querySelector('[data-anchor-placing]')), true);
+  await fire(document, 'keydown', { key: 'Escape' });
+  assert.equal(shown(c.host.querySelector('[data-anchor-placing]')), false, 'Escape exits placing state');
+  c.cleanup(page);
+});
+
+await test('anchors_add_mount_replaces_existing_and_snaps_normal', async () => {
+  const existingMount = { id: 'mount', kind: 'mount', name: 'Mount', at: [0, 0, 0], dir: [0, -1, 0] };
+  const rec = makeModel(MODEL_ID, { anchors: [existingMount] });
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID, models: [rec] });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(40);
+
+  const addMountBtn = c.host.querySelector('[data-action="add-mount-anchor"]');
+  assert.match(addMountBtn.title, /replace/i, 'button title says adding a mount replaces existing');
+
+  const preview = page.modelsView.preview;
+  const canvas = c.host.querySelector('.library-preview canvas');
+  // Normal 10 deg off Back [0, 0, -1] -> snaps to exact [0, 0, -1].
+  const nearBack = new THREE.Vector3(Math.sin(10 * Math.PI / 180), 0, -Math.cos(10 * Math.PI / 180));
+  preview.hitAt = () => ({ point: new THREE.Vector3(0, 0.2, -0.1), normal: nearBack });
+
+  c.calls.length = 0;
+  await click(addMountBtn);
+  await fire(canvas, 'pointerdown', { pointerId: 1, button: 0, clientX: 150, clientY: 150 });
+  await fire(canvas, 'pointerup', { pointerId: 1, button: 0, clientX: 150, clientY: 150 });
+  await pause(40);
+
+  const patch = c.calls.find(x => x.path === `models/${MODEL_ID}` && x.method === 'PATCH');
+  assert.ok(patch, 'mount placement sent PATCH');
+  const mounts = patch.body.anchors.filter(a => a.kind === 'mount');
+  assert.equal(mounts.length, 1, 'exactly one mount after replacing');
+  assert.ok(Math.abs(mounts[0].at[2] - (-0.1)) < 1e-6);
+  assert.deepEqual(mounts[0].dir.map(v => Math.round(v * 1e6) / 1e6), [0, 0, -1], 'normal within 20 deg snapped to Back');
+  c.cleanup(page);
+});
+
+await test('anchors_edit_inches_spot_share_and_delete', async () => {
+  const initial = [
+    { id: 'light-1', kind: 'light', name: 'Main bulb', at: [0, 0.254, 0], dir: [0, -1, 0], share: 1 },
+    { id: 'mount', kind: 'mount', name: 'Mount', at: [0, 0, 0], dir: [0, -1, 0] },
+  ];
+  const rec = makeModel(MODEL_ID, { anchors: initial });
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID, models: [rec] });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(40);
+
+  const lightRow = c.host.querySelector('[data-anchor-row="light-1"]');
+  assert.ok(lightRow, 'light row rendered');
+  const xInput = lightRow.querySelector('[data-anchor-axis="0"]');
+  const yInput = lightRow.querySelector('[data-anchor-axis="1"]');
+  assert.equal(xInput.value, '0.0', 'x shown in inches with one decimal');
+  assert.equal(yInput.value, '10.0', '0.254 m shown as 10.0 in');
+
+  // Selecting row highlights its marker (selectedId) and keeps row element intact across saves.
+  await click(lightRow);
+  assert.equal(lightRow.getAttribute('aria-selected'), 'true');
+  const marker = page.modelsView.preview.anchorGroup.children.find(g => g.userData.anchorId === 'light-1');
+  assert.equal(marker?.userData.selected, true, 'selecting row highlights its marker');
+
+  // Edit X in inches: 12 in -> 0.3048 m.
+  c.calls.length = 0;
+  await edit(xInput, 'change', { value: '12' });
+  await pause(40);
+  const xPatch = c.calls.find(x => x.path === `models/${MODEL_ID}` && x.method === 'PATCH');
+  assert.ok(xPatch, 'editing X sent PATCH');
+  assert.ok(Math.abs(xPatch.body.anchors[0].at[0] - 0.3048) < 1e-6, '12 in saved as 0.3048 m');
+  assert.equal(c.host.querySelector('[data-anchor-row="light-1"]'), lightRow, 'save syncs in place without rebuilding row');
+
+  // Spot on sends cone_deg: 60; off removes cone_deg.
+  const spotBox = lightRow.querySelector('[data-anchor-spot]');
+  assert.equal(spotBox.checked, false);
+  assert.equal(shown(lightRow.querySelector('[data-anchor-cone]')), false, 'cone input hidden while spot off');
+  c.calls.length = 0;
+  await edit(spotBox, 'change', { checked: true });
+  await pause(40);
+  const spotOnPatch = c.calls.find(x => x.path === `models/${MODEL_ID}` && x.method === 'PATCH');
+  assert.equal(spotOnPatch.body.anchors[0].cone_deg, 60, 'Spot on sends cone_deg: 60');
+  assert.equal(shown(lightRow.querySelector('[data-anchor-cone]')), true, 'cone input shown while spot on');
+
+  c.calls.length = 0;
+  await edit(spotBox, 'change', { checked: false });
+  await pause(40);
+  const spotOffPatch = c.calls.find(x => x.path === `models/${MODEL_ID}` && x.method === 'PATCH');
+  assert.equal('cone_deg' in spotOffPatch.body.anchors[0], false, 'Spot off removes cone_deg');
+
+  // Delete removes the row.
+  c.calls.length = 0;
+  await click(lightRow.querySelector('[data-action="delete-anchor"]'));
+  await pause(40);
+  const delPatch = c.calls.find(x => x.path === `models/${MODEL_ID}` && x.method === 'PATCH');
+  assert.equal(delPatch.body.anchors.length, 1);
+  assert.equal(delPatch.body.anchors[0].id, 'mount');
+  assert.equal(c.host.querySelector('[data-anchor-row="light-1"]'), null, 'deleted row removed from DOM');
+  c.cleanup(page);
+});
+
+await test('anchors_suggestion_shown_never_saved_until_clicked', async () => {
+  const rec = makeModel(MODEL_ID, { anchors: [] });
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID, models: [rec] });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(50);
+
+  const suggestBox = c.host.querySelector('[data-anchor-suggestion]');
+  assert.equal(shown(suggestBox), true, 'suggestion block shown when model has no anchors');
+  assert.match(textOf(suggestBox), /Suggested: one light point and a mount/);
+  assert.equal(c.calls.filter(x => x.method === 'PATCH').length, 0, 'nothing saved before clicking Use suggestion');
+  const dimmedMarkers = page.modelsView.preview.anchorGroup.children;
+  assert.equal(dimmedMarkers.length, 2, 'suggested markers drawn');
+  assert.equal(dimmedMarkers.every(g => g.userData.dimmed === true), true, 'suggested markers are dimmed');
+
+  const expected = suggestAnchors(page.modelsView.preview.currentModel, c.models.get(MODEL_ID));
+  await click(c.host.querySelector('[data-action="use-anchor-suggestion"]'));
+  await pause(40);
+
+  const patch = c.calls.find(x => x.path === `models/${MODEL_ID}` && x.method === 'PATCH');
+  assert.ok(patch, 'Use suggestion sent PATCH');
+  assert.deepEqual(patch.body.anchors, expected, 'saves exactly what suggestAnchors returns');
+  assert.equal(shown(suggestBox), false, 'suggestion block hides once anchors exist');
+  assert.equal(page.modelsView.preview.anchorGroup.children.every(g => g.userData.dimmed === false), true, 'saved markers are no longer dimmed');
+  c.cleanup(page);
+});
+
+await test('anchors_inside_warning_toggles_with_glow', async () => {
+  // Build a closed box GLB with part 'Shade' around (0, 0.2, 0).
+  const boxScene = new THREE.Group();
+  const shade = new THREE.Mesh(
+    new THREE.BoxGeometry(0.4, 0.4, 0.4),
+    new THREE.MeshStandardMaterial({ name: 'Shade' }),
+  );
+  shade.position.set(0, 0.2, 0);
+  boxScene.add(shade);
+  const boxBytes = await new GLTFExporter().parseAsync(boxScene, { binary: true });
+
+  const boxModel = makeModel(MODEL_ID, {
+    size: [0.4, 0.4, 0.4],
+    parts: [{ key: 'Shade', name: 'Shade', triangles: 12, has_uv: true, opaque: true }],
+    glow: [],
+    anchors: [{ id: 'light-1', kind: 'light', name: 'Bulb', at: [0, 0.2, 0], dir: [0, -1, 0], share: 1 }],
+  });
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID, models: [boxModel] });
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input.url;
+    if (url.includes(MODEL_ID) && !url.includes('/api/house/models/')) {
+      return new Response(boxBytes, { status: 200, headers: { 'Content-Length': String(boxBytes.byteLength) } });
+    }
+    return origFetch(input);
+  };
+
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(60);
+
+  const warning = c.host.querySelector('[data-anchor-row="light-1"] [data-anchor-inside-warning]');
+  assert.ok(warning, 'inside warning element exists');
+  assert.equal(shown(warning), true, 'inside warning shows for light inside closed box part');
+  assert.match(textOf(warning), /This light point is inside the model\. Light will be blocked unless the part around it glows\./);
+
+  // Mark Shade as glowing -> warning hides.
+  const glowBox = c.host.querySelector('[data-model-part="Shade"] [data-part-glow]');
+  await edit(glowBox, 'change', { checked: true });
+  await pause(40);
+  assert.equal(shown(warning), false, 'inside warning hides when surrounding part glows');
+  c.cleanup(page);
+});
+
+await test('preview_set_anchors_helpers_ignored_by_part_at_and_disposed', async () => {
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(40);
+  tick();
+
+  const preview = page.modelsView.preview;
+  const pt = preview.partScreenPoint('Wood');
+  assert.ok(pt, 'Wood part screen point resolved');
+  const woodHit = preview.hitAt(pt.x, pt.y);
+  assert.ok(woodHit && woodHit.point && woodHit.normal, 'hitAt returns point and world normal');
+  assert.ok(Math.abs(woodHit.normal.length() - 1) < 1e-5, 'hitAt normal is unit length');
+
+  // Place a spot light marker directly at the Wood hit point and a mount beside it.
+  preview.setAnchors([
+    { id: 'light-1', kind: 'light', name: 'Spot', at: woodHit.point.toArray(), dir: [0, -1, 0], cone_deg: 60, share: 1 },
+    { id: 'mount', kind: 'mount', name: 'Mount', at: [0, 0, 0], dir: [0, 0, -1] },
+  ], { frame: c.models.get(MODEL_ID), dimmed: false, selectedId: 'light-1' });
+
+  const ag = preview.anchorGroup;
+  assert.equal(ag.userData.helper, true, 'anchorGroup tagged helper');
+  assert.equal(ag.children.length, 2, 'two marker groups added');
+  const firstGeos = new Set(), firstMats = new Set(), disposedGeos = new Set(), disposedMats = new Set();
+  ag.traverse(o => {
+    assert.equal(o.userData.helper, true, 'every anchor object tagged helper');
+    if (o.geometry && !firstGeos.has(o.geometry)) {
+      firstGeos.add(o.geometry);
+      o.geometry.addEventListener('dispose', () => disposedGeos.add(o.geometry));
+    }
+    if (o.material) {
+      for (const m of [].concat(o.material)) {
+        if (!firstMats.has(m)) {
+          firstMats.add(m);
+          assert.equal(m.depthTest, false, 'marker material has depthTest: false');
+          m.addEventListener('dispose', () => disposedMats.add(m));
+        }
+      }
+    }
+  });
+  assert.ok(firstGeos.size >= 4 && firstMats.size >= 4, 'marker geometries and materials tracked');
+
+  // partAt and hitAt still pick the Wood mesh and ignore anchor markers.
+  assert.equal(preview.partAt(pt.x, pt.y), 'Wood', 'partAt ignores anchor helper objects');
+  const hitAfter = preview.hitAt(pt.x, pt.y);
+  assert.ok(hitAfter && hitAfter.point.distanceTo(woodHit.point) < 1e-4, 'hitAt ignores anchor helper objects');
+
+  // Redraw disposes every previous marker geometry and material.
+  preview.setAnchors([
+    { id: 'light-2', kind: 'light', name: 'Point', at: [0, 0.2, 0], dir: [0, 1, 0], share: 1 },
+  ], { frame: c.models.get(MODEL_ID), dimmed: false, selectedId: null });
+  assert.equal(disposedGeos.size, firstGeos.size, 'redraw disposes all old marker geometries');
+  assert.equal(disposedMats.size, firstMats.size, 'redraw disposes all old marker materials');
+
+  // Track second batch and confirm preview.dispose() disposes them too.
+  const secondGeos = new Set(), secondMats = new Set(), disposed2G = new Set(), disposed2M = new Set();
+  ag.traverse(o => {
+    if (o.geometry && !secondGeos.has(o.geometry)) {
+      secondGeos.add(o.geometry);
+      o.geometry.addEventListener('dispose', () => disposed2G.add(o.geometry));
+    }
+    if (o.material) for (const m of [].concat(o.material)) if (!secondMats.has(m)) {
+      secondMats.add(m);
+      m.addEventListener('dispose', () => disposed2M.add(m));
+    }
+  });
+  c.cleanup(page);
+  assert.equal(disposed2G.size, secondGeos.size, 'preview dispose frees marker geometries');
+  assert.equal(disposed2M.size, secondMats.size, 'preview dispose frees marker materials');
+});
+
+// Finding 1 regression: placing an anchor while a 90-degree turn save is still in flight
+// converts the hit with the unturned frame actually displayed, not the pending turned record.
+await test('anchors_place_uses_displayed_frame_during_delayed_turn', async () => {
+  let releaseTurn;
+  const turnGate = new Promise(r => { releaseTurn = r; });
+  const unturned = makeModel(MODEL_ID, {
+    size: [1.9, 0.4, 0.4],
+    fix: { turn: 0 },
+    anchors: [],
+  });
+  const c = createHarness({
+    initialSearch: '?model=' + MODEL_ID,
+    models: [unturned],
+    hooks: {
+      async patch(id, body) {
+        if (id === MODEL_ID && body.fix?.turn === 90) await turnGate;
+        return undefined;
+      },
+    },
+  });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(40);
+  tick();
+
+  const preview = page.modelsView.preview;
+  const canvas = c.host.querySelector('.library-preview canvas');
+  const pt = preview.partScreenPoint('Wood');
+  assert.ok(pt, 'Wood screen point resolved on unturned preview');
+  const displayedHit = preview.hitAt(pt.x, pt.y);
+  assert.ok(displayedHit && displayedHit.point, 'hitAt hits displayed unturned Wood mesh');
+  const expectedAt = modelPoint(unturned, displayedHit.point);
+  const wrongTurnedAt = modelPoint({ ...unturned, fix: { turn: 90 } }, displayedHit.point);
+  assert.ok(
+    Math.hypot(expectedAt[0] - wrongTurnedAt[0], expectedAt[2] - wrongTurnedAt[2]) > 0.3,
+    'unturned and turned-90 conversions are clearly distinct',
+  );
+
+  // Start a delayed 90-degree turn save while preview still shows the unturned model.
+  const turnClick = click(c.host.querySelector('[data-turn="90"]'));
+  await pause(15);
+
+  // Enter light placing mode and click the still-displayed unturned model.
+  await click(c.host.querySelector('[data-action="add-light-anchor"]'));
+  await fire(canvas, 'pointerdown', { pointerId: 1, button: 0, clientX: pt.x, clientY: pt.y });
+  await fire(canvas, 'pointerup', { pointerId: 1, button: 0, clientX: pt.x, clientY: pt.y });
+  await pause(15);
+
+  releaseTurn();
+  await turnClick;
+  await pause(60);
+
+  const saved = c.models.get(MODEL_ID);
+  assert.equal(saved.fix.turn, 90, '90-degree turn saved');
+  assert.equal(saved.anchors.length, 1, 'placed light saved');
+  for (let i = 0; i < 3; i++) {
+    assert.ok(
+      Math.abs(saved.anchors[0].at[i] - expectedAt[i]) < 1e-5,
+      `axis ${i}: saved ${saved.anchors[0].at[i]} != displayed-frame ${expectedAt[i]}`,
+    );
+  }
+  c.cleanup(page);
+});
+
+// Finding 2 regression: while replacement model B is still loading (preview still shows A),
+// placement is disabled and clicking A's visible surface sends no PATCH to B.
+await test('anchors_block_placement_while_replacement_model_loads', async () => {
+  const recA = makeModel(MODEL_ID, { name: 'Chair A', thumbnail: '.thumbnail.png', anchors: [] });
+  const recB = makeModel(MODEL_B_ID, { name: 'Chair B', thumbnail: '.thumbnail.png', anchors: [] });
+  const c = createHarness({ initialSearch: '?model=' + MODEL_ID, models: [recA, recB] });
+
+  let releaseB, bLoadStarted = false;
+  const bGate = new Promise(r => { releaseB = r; });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const view = mountModels(host, {
+    api: c.api,
+    initialModelId: MODEL_ID,
+    materials: [...c.materials.values()].map(clone),
+    loadModel: async (id, kit, onLate, opts) => {
+      if (id === MODEL_B_ID && !opts?.source) {
+        bLoadStarted = true;
+        await bGate;
+      }
+      return lib.loadModel(id, kit, onLate, opts);
+    },
+  });
+  await view.ready;
+  await pause(40);
+  tick();
+
+  const canvas = host.querySelector('.library-preview canvas');
+  const pt = view.preview.partScreenPoint('Wood');
+  assert.ok(pt && view.preview.hitAt(pt.x, pt.y), 'A surface is visible and hittable');
+
+  // Switch to B while holding B's 3D load.
+  const selectB = click(host.querySelector(`[data-model="${MODEL_B_ID}"]`));
+  for (let i = 0; i < 30 && !bLoadStarted; i++) await pause(10);
+  assert.equal(bLoadStarted, true, 'model B load is held in flight');
+  assert.equal(host.querySelector('[data-model-field="name"]').value, 'Chair B', 'B properties are active while B preview loads');
+
+  c.calls.length = 0;
+  const addLightBtn = host.querySelector('[data-action="add-light-anchor"]');
+  const addMountBtn = host.querySelector('[data-action="add-mount-anchor"]');
+  assert.equal(addLightBtn.disabled, true, 'Add light point disabled while B loads');
+  assert.equal(addMountBtn.disabled, true, 'Add mount point disabled while B loads');
+
+  // Even if click events fire while B is loading, clicking A's visible surface must not PATCH B.
+  await click(addLightBtn);
+  assert.match(host.querySelector('[role="status"]').textContent, /Wait for the model to load/);
+  await fire(canvas, 'pointerdown', { pointerId: 1, button: 0, clientX: pt.x, clientY: pt.y });
+  await fire(canvas, 'pointerup', { pointerId: 1, button: 0, clientX: pt.x, clientY: pt.y });
+  await pause(40);
+
+  assert.equal(
+    c.calls.filter(x => x.path === `models/${MODEL_B_ID}` && x.method === 'PATCH').length,
+    0,
+    'no PATCH to B while B is loading',
+  );
+  assert.equal((c.models.get(MODEL_B_ID).anchors || []).length, 0, 'B still has no anchors');
+
+  // Once B finishes loading, placement re-enables for B.
+  releaseB();
+  await selectB;
+  await pause(40);
+  assert.equal(addLightBtn.disabled, false, 'Add light point enabled once B loads');
+  assert.equal(addMountBtn.disabled, false, 'Add mount point enabled once B loads');
+  view.stop();
+  host.remove();
+  c.host.remove();
+});
+
+// Finding 3 regression: clicking Use suggestion on A while A's glow PATCH is held,
+// then selecting turned-180 model B before releasing, never uses B's geometry for A.
+await test('anchors_use_suggestion_bound_to_clicked_model', async () => {
+  let releaseGlowA;
+  const glowGate = new Promise(r => { releaseGlowA = r; });
+  const recA = makeModel(MODEL_ID, { name: 'Lamp A', fix: { turn: 0 }, glow: [], anchors: [] });
+  const recB = makeModel(MODEL_B_ID, { name: 'Lamp B', fix: { turn: 180 }, glow: [], anchors: [] });
+  const c = createHarness({
+    initialSearch: '?model=' + MODEL_ID,
+    models: [recA, recB],
+    hooks: {
+      async patch(id, body) {
+        if (id === MODEL_ID && 'glow' in body) await glowGate;
+        return undefined;
+      },
+    },
+  });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(50);
+
+  const expectedA = suggestAnchors(page.modelsView.preview.currentModel, c.models.get(MODEL_ID));
+  const expectedLightX = expectedA.find(a => a.kind === 'light').at[0];
+
+  // Delay a glow save on A, click A's Use suggestion, then select B (turned 180) before releasing.
+  const glowClick = edit(c.host.querySelector('[data-model-part="Glass"] [data-part-glow]'), 'change', { checked: true });
+  await pause(15);
+  const suggestClick = click(c.host.querySelector('[data-action="use-anchor-suggestion"]'));
+  await pause(15);
+  await click(c.host.querySelector(`[data-model="${MODEL_B_ID}"]`));
+  await pause(50);
+
+  releaseGlowA();
+  await Promise.all([glowClick, suggestClick]);
+  await pause(60);
+
+  assert.equal((c.models.get(MODEL_B_ID).anchors || []).length, 0, 'B receives no anchors');
+  const savedA = c.models.get(MODEL_ID).anchors || [];
+  if (savedA.length > 0) {
+    const lightA = savedA.find(a => a.kind === 'light');
+    assert.ok(lightA, 'A has light anchor');
+    assert.ok(
+      Math.abs(lightA.at[0] - expectedLightX) < 1e-5,
+      `A saved light x=${lightA.at[0]} must match A's own ${expectedLightX}, never B's turned geometry`,
+    );
+  }
+  c.cleanup(page);
+});
+
+// Finding 4 regression: Spot on with a held PATCH response, then Spot off,
+// captures spotInput.checked in the handler so the final saved light has no cone_deg.
+await test('anchors_spot_toggle_captures_value_during_held_patch', async () => {
+  let releaseFirst, patchNum = 0;
+  const firstGate = new Promise(r => { releaseFirst = r; });
+  const initial = [
+    { id: 'light-1', kind: 'light', name: 'Main bulb', at: [0, 0.254, 0], dir: [0, -1, 0], share: 1 },
+  ];
+  const rec = makeModel(MODEL_ID, { anchors: initial });
+  const c = createHarness({
+    initialSearch: '?model=' + MODEL_ID,
+    models: [rec],
+    hooks: {
+      async patch(id, body) {
+        if (id === MODEL_ID && 'anchors' in body && ++patchNum === 1) await firstGate;
+        return undefined;
+      },
+    },
+  });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(40);
+
+  const spotBox = c.host.querySelector('[data-anchor-row="light-1"] [data-anchor-spot]');
+  assert.equal(spotBox.checked, false, 'Spot starts off');
+
+  // Toggle Spot on (PATCH held), then immediately toggle Spot off before the first reply arrives.
+  const onClick = edit(spotBox, 'change', { checked: true });
+  await pause(15);
+  const offClick = edit(spotBox, 'change', { checked: false });
+  await pause(15);
+
+  releaseFirst();
+  await Promise.all([onClick, offClick]);
+  await pause(60);
+
+  const savedLight = c.models.get(MODEL_ID).anchors.find(a => a.id === 'light-1');
+  assert.ok(savedLight, 'light anchor still present');
+  assert.equal('cone_deg' in savedLight, false, 'final saved light must have no cone_deg after Spot on -> off');
+  assert.equal(spotBox.checked, false, 'Spot checkbox ends unchecked');
+  c.cleanup(page);
+});
+
+// Finding 4 (preset capture): clicking a direction preset while a 90-degree turn save is held
+// converts with the displayed unturned frame, not the pending turned record.
+await test('anchors_direction_preset_captures_displayed_frame_during_delayed_turn', async () => {
+  let releaseTurn;
+  const turnGate = new Promise(r => { releaseTurn = r; });
+  const initial = [
+    { id: 'light-1', kind: 'light', name: 'Main bulb', at: [0, 0.254, 0], dir: [0, -1, 0], share: 1 },
+  ];
+  const rec = makeModel(MODEL_ID, { fix: { turn: 0 }, anchors: initial });
+  const c = createHarness({
+    initialSearch: '?model=' + MODEL_ID,
+    models: [rec],
+    hooks: {
+      async patch(id, body) {
+        if (id === MODEL_ID && body.fix?.turn === 90) await turnGate;
+        return undefined;
+      },
+    },
+  });
+  const page = mountLibraryPage(c.host, { api: c.api });
+  await page.ready;
+  await pause(40);
+
+  // Start delayed 90-degree turn save, then click Out ([0, 0, 1] in displayed unturned copy frame).
+  const turnClick = click(c.host.querySelector('[data-turn="90"]'));
+  await pause(15);
+  const outClick = click(c.host.querySelector('[data-anchor-row="light-1"] [data-anchor-dir="out"]'));
+  await pause(15);
+
+  releaseTurn();
+  await Promise.all([turnClick, outClick]);
+  await pause(60);
+
+  const savedLight = c.models.get(MODEL_ID).anchors.find(a => a.id === 'light-1');
+  assert.deepEqual(
+    savedLight.dir.map(v => Math.round(v * 1e6) / 1e6),
+    [0, 0, 1],
+    'Out preset captured displayed unturned frame direction [0, 0, 1]',
+  );
+  c.cleanup(page);
 });
 
 finish();

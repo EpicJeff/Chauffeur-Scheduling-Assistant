@@ -9,6 +9,7 @@ import { firePitOptions, firePitLayout, gasTableLayout } from '../fire_pits.js';
 import { lightIntensity } from './real_lights.js';
 import { resolveLightColour } from './light_colours.js';
 import { effectTarget, EFFECT_TYPES } from '../effects/driver.js';
+import { modelLightSources } from '../model_anchors.js';
 
 export const DEFAULT_OUTPUT_LM = 503;
 const pieces = value => Array.isArray(value) ? value : value ? [value] : [];
@@ -239,7 +240,14 @@ export function resolveEmitters(layout, states = {}, plan = {}, {firePits = true
   const stateOf = entity => emission(stale ? null : readings[entity], domainOf(entity), looks[entity]);
   const fixtures = layout.light_fixtures || {}, devices = layout.devices || layout.markers || [];
   const groups = new Map(Object.entries(fixtures).filter(([, rows]) => rows.length).map(([entity, rows]) =>
-    [entity, rows.map(f => resolveFixture(f, plan))]));
+    [entity, rows.flatMap(f => {
+      const placement = resolveFixture(f, plan);
+      if (f.shape !== 'model') return [placement];
+      return modelLightSources(placement, f.model_frame).map(source => ({
+        ...placement, ...source, share: weight(placement) * source.share, model_fixture_id: f.id,
+        ...(source.shape === 'spot' ? {cone_deg: source.cone_deg ?? 90, softness: source.softness ?? .3} : {}),
+      }));
+    })]));
   // Pit ids follow twin_yard.js, which names an unnamed pit by its index.
   const pits = firePits ? pieces(plan.site?.fire_pit) : [];
   for (const [index, pit] of pits.entries()) if (pit.entity) {

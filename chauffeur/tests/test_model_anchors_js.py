@@ -1,0 +1,116 @@
+"""Model anchors contract, client side: frames, fixture model transform, light sources."""
+from pathlib import Path
+import sys
+import tempfile
+
+from twin_live_node_rig import run
+
+
+DRIVER = r'''
+const m = await import(file('static/twin/model_anchors.js'));
+const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
+const nearV = (a, b, eps = 1e-6) => b.forEach((v, i) => near(a[i], v, eps));
+
+// copy_frame_applies_fix: height fix doubles, quarter turn maps +x to -z
+const frame = { fix: { height_m: 2, turn: 90 }, size: [1, 1, 1], anchors: [] };
+const p = m.copyPoint(frame, [1, 1, 0]);
+nearV(p.toArray(), [0, 2, -2]);
+nearV(m.copyDir(frame, [1, 0, 0]).toArray(), [0, 0, -1]);
+console.log('ok copy_frame_applies_fix');
+
+// model_frame_round_trip: a clicked copy-frame point and direction come back to the model frame
+nearV(m.modelPoint(frame, m.copyPoint(frame, [0.3, 0.7, -0.2])), [0.3, 0.7, -0.2]);
+nearV(m.modelDir(frame, m.copyDir(frame, [0, 0.6, 0.8])), [0, 0.6, 0.8]);
+nearV(m.modelPoint({}, m.copyPoint({}, [1, 2, 3])), [1, 2, 3]);
+console.log('ok model_frame_round_trip');
+
+// default_mount_stands_on_floor: no anchors, floor normal up -> identity, root at the fixture
+const t0 = m.fixtureModelTransform({ at: [10, 20, 3], mount_normal: [0, 0, 1] }, {});
+nearV(t0.position.toArray(), m.lotToWorld([10, 20, 3]).toArray());
+near(Math.abs(t0.quaternion.w), 1);
+console.log('ok default_mount_stands_on_floor');
+
+// wall_sconce_backs_onto_wall: mount on the back (-z, 0.1 m behind), wall normal +x in the lot
+const sconce = { fix: {}, size: [0.3, 0.4, 0.2], anchors: [
+  { id: 'mount', kind: 'mount', at: [0, 0.2, -0.1], dir: [0, 0, -1] },
+  { id: 'bulb', kind: 'light', at: [0, 0.3, 0.05], dir: [0, 1, 0], share: 1 },
+  { id: 'down', kind: 'light', at: [0, 0.1, 0.05], dir: [0, -1, 0], cone_deg: 60, share: 3 },
+] };
+const fixture = { id: 'fixture:x', at: [5, 5, 6], mount_normal: [1, 0, 0] };
+const t = m.fixtureModelTransform(fixture, sconce);
+// mount point lands on `at`
+nearV(m.worldToLot(m.copyPoint(sconce, [0, 0.2, -0.1]).applyQuaternion(t.quaternion).add(t.position)), [5, 5, 6]);
+// the mount direction points into the wall (-x in the lot)
+nearV(m.worldToLot(m.copyDir(sconce, [0, 0, -1]).applyQuaternion(t.quaternion)).map(v => v * 0.3048), [-1, 0, 0]);
+// up stays up on a wall mount
+nearV(m.copyDir(sconce, [0, 1, 0]).applyQuaternion(t.quaternion).toArray(), [0, 1, 0]);
+console.log('ok wall_sconce_backs_onto_wall');
+
+// light_sources_split_share_and_aim
+const sources = m.modelLightSources(fixture, sconce);
+assert.deepEqual(sources.map(s => [s.id, s.shape]), [['fixture:x#bulb', 'point'], ['fixture:x#down', 'spot']]);
+near(sources[0].share, 0.25); near(sources[1].share, 0.75);
+// bulb: 0.15 m in front of the mount along +x, 0.1 m above it
+nearV(sources[0].at, [5 + 0.15 / 0.3048, 5, 6 + 0.1 / 0.3048], 1e-5);
+// spot aims straight down, 10 ft away
+nearV(sources[1].aim, [sources[1].at[0], sources[1].at[1], sources[1].at[2] - 10], 1e-5);
+assert.equal(sources[1].cone_deg, 60);
+console.log('ok light_sources_split_share_and_aim');
+
+// spin_about_normal: ceiling pendant turned 90 degrees keeps its mount on `at`
+const pendant = { anchors: [{ id: 'mount', kind: 'mount', at: [0, 1, 0], dir: [0, 1, 0] },
+  { id: 'arm', kind: 'light', at: [0.5, 0.5, 0], dir: [0, -1, 0] }] };
+const hung = { id: 'fixture:p', at: [0, 0, 9], mount_normal: [0, 0, -1], rotation_deg: 90 };
+const [arm] = m.modelLightSources(hung, pendant);
+near(arm.at[2], 9 - 0.5 / 0.3048, 1e-5);
+near(Math.hypot(arm.at[0], arm.at[1]), 0.5 / 0.3048, 1e-5);
+const unturned = m.modelLightSources({ ...hung, rotation_deg: 0 }, pendant)[0];
+near(unturned.at[0] * arm.at[0] + unturned.at[1] * arm.at[1], 0, 1e-5);
+console.log('ok spin_about_normal');
+
+// no_light_points_light_from_mount
+assert.deepEqual(m.modelLightSources({ id: 'fixture:n', at: [1, 2, 3] }, {}),
+  [{ id: 'fixture:n#mount', shape: 'point', ref: 'absolute', at: [1, 2, 3], share: 1 }]);
+console.log('ok no_light_points_light_from_mount');
+
+// wall default mount & hostedLampTransform share mountTransform with fixtureModelTransform
+assert.deepEqual(m.DEFAULT_WALL_MOUNT.at, [0, 0, 0]);
+assert.deepEqual(m.DEFAULT_WALL_MOUNT.dir, [0, 0, -1]);
+assert.equal(m.mountOf({}, m.DEFAULT_WALL_MOUNT), m.DEFAULT_WALL_MOUNT);
+assert.deepEqual(m.mountOf(sconce, m.DEFAULT_WALL_MOUNT), sconce.anchors[0]);
+const bldg = { position: [10, 20], rotation: 90, walls: [{ id: 'w1', from: [0, 0], to: [10, 0], thickness: 0.5 }] };
+nearV(m.hostSurfaceNormal(bldg, { wall: 'w1', side: 'left', at: 5, z: 6 }), [0, 1, 0]);
+nearV(m.hostSurfaceNormal(bldg, { wall: 'w1', side: 'right', at: 5, z: 6 }), [0, -1, 0]);
+nearV(m.hostSurfaceNormal(bldg, { ceiling: 'r1', u: 0.5, v: 0.5 }), [0, 0, -1]);
+assert.equal(m.hostSurfaceNormal(bldg, { floor: 'r1', u: 0.5, v: 0.5 }), null);
+assert.equal(m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { floor: 'r1', u: 0.5, v: 0.5 } }, [5, 5, 0], sconce), null);
+assert.equal(m.hostedLampTransform(bldg, { object_kind: 'furniture', host: { wall: 'w1', side: 'left', at: 5, z: 6 } }, [5, 0.25, 6], sconce), null);
+const wLamp = m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { wall: 'w1', side: 'left', at: 5, z: 6 }, rotation: 0 }, [5, 0.25, 6], sconce);
+assert.ok(wLamp);
+// Mount point lands on wall face [5, 0.25, 6]
+nearV(m.worldToLot(m.copyPoint(sconce, [0, 0.2, -0.1]).applyQuaternion(wLamp.quaternion).add(wLamp.position)), [5, 0.25, 6]);
+// Mount dir points into the wall (-y in plan -> +z in three)
+nearV(m.copyDir(sconce, [0, 0, -1]).applyQuaternion(wLamp.quaternion).toArray(), [0, 0, 1]);
+// Up stays up
+nearV(m.copyDir(sconce, [0, 1, 0]).applyQuaternion(wLamp.quaternion).toArray(), [0, 1, 0]);
+// No-mount wall default: -z faces into the wall (+z in three for left side of east-west wall)
+const wDefault = m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { wall: 'w1', side: 'left', at: 5, z: 6 }, rotation: 0 }, [5, 0.25, 6], {});
+nearV(m.copyDir({}, [0, 0, -1]).applyQuaternion(wDefault.quaternion).toArray(), [0, 0, 1]);
+nearV(m.copyDir({}, [0, 1, 0]).applyQuaternion(wDefault.quaternion).toArray(), [0, 1, 0]);
+nearV(m.worldToLot(wDefault.position), [5, 0.25, 6]);
+// With model bounds, default wall mount uses back centre [0, size[1]/2, -size[2]/2] in anchor frame
+assert.deepEqual(m.defaultWallMount({ size: [0.2, 0.4, 0.2] }).at, [0, 0.2, -0.1]);
+assert.deepEqual(m.mountOf({ size: [0.2, 0.4, 0.2] }, m.DEFAULT_WALL_MOUNT).at, [0, 0.2, -0.1]);
+const wSized = m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { wall: 'w1', side: 'left', at: 5, z: 6 }, rotation: 0 }, [5, 0.25, 6], { size: [0.2, 0.4, 0.2] });
+nearV(m.worldToLot(m.copyPoint({ size: [0.2, 0.4, 0.2] }, [0, 0.2, -0.1]).applyQuaternion(wSized.quaternion).add(wSized.position)), [5, 0.25, 6]);
+// No-mount ceiling default: bottom centre on ceiling, flipped upside down so model hangs below ceiling
+const cDefault = m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { ceiling: 'r1', u: 0.5, v: 0.5 }, rotation: 0 }, [5, 5, 9], {});
+nearV(m.worldToLot(cDefault.position), [5, 5, 9]);
+nearV(m.copyDir({}, [0, 1, 0]).applyQuaternion(cDefault.quaternion).toArray(), [0, -1, 0]);
+console.log('ok hostedLampTransform_wall_ceiling_and_defaults');
+'''
+
+
+if __name__ == '__main__':
+    tempfile.tempdir = str(Path(__file__).resolve().parents[2])
+    sys.exit(run(DRIVER, {}, prefix='.model_anchors_', timeout=60))

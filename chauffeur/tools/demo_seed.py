@@ -13,6 +13,7 @@ NAMES = ('Avery', 'Jordan', 'Pip', 'Milo')
 PANEL_NAME = 'Moonkite demo panel'
 DEMO_LAMP_ENTITY = 'light.demo_floor_lamp'
 DEMO_LAMP_FIXTURE_ID = 'fixture:3c5a6c72-9b4a-4e2d-8f12-71c0a9d4e801'
+DEMO_SCONCE_FIXTURE_ID = 'fixture:7a1e8f24-6c3b-4d19-9a04-28b5e1c3f902'
 DEMO_PAID_KEY = 'demo-paid-key-placeholder'
 # Explicit reviewed vocabulary, independent of the data collector below.
 INVENTED_TEXT = frozenset((
@@ -23,6 +24,8 @@ INVENTED_TEXT = frozenset((
     'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning',
     'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo garage sensor',
     'Seat', 'Frame', 'Cushion', 'Glass',
+    'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
+    'Demo wall sconce', 'Demo twin lamp', 'Brass', 'Shade', 'Mount', 'Bulb', 'Lower bulb', 'Upper bulb',
     'Ground', 'Living', 'Storage', 'Demo patio', 'Return moonkite books', 'Collect craft paper',
     'Pick up starfruit', 'Pretend market', 'Demo pantry', 'Oat clouds', 'Starfruit',
     'Rainbow pasta', 'Paper napkins', 'Water the moonflowers', 'Sort the craft shelf', 'Moonkite demo panel',
@@ -806,6 +809,87 @@ def _pack_glb(materials, parts):
     return header + json_chunk + bin_chunk
 
 
+def _pack_glb_nodes(materials, named_parts):
+    """Pack named multi-piece groups into a binary glTF 2.0 (.glb) for collection splitting."""
+    blob = bytearray()
+    buffer_views = []
+    accessors = []
+    meshes = []
+    nodes = [{'name': 'DemoCollection', 'children': []}]
+
+    def append_bytes(data, target=None):
+        while len(blob) % 4:
+            blob.append(0)
+        offset = len(blob)
+        blob.extend(data)
+        bv = {'buffer': 0, 'byteOffset': offset, 'byteLength': len(data)}
+        if target is not None:
+            bv['target'] = target
+        idx = len(buffer_views)
+        buffer_views.append(bv)
+        return idx
+
+    for piece_name, translation, parts in named_parts:
+        primitives = []
+        for part in parts:
+            if not part.indices:
+                continue
+            pos_data = struct.pack(f'<{len(part.positions) * 3}f', *(c for p in part.positions for c in p))
+            nrm_data = struct.pack(f'<{len(part.normals) * 3}f', *(c for n in part.normals for c in n))
+            col_data = struct.pack(f'<{len(part.colors) * 3}f', *(c for col in part.colors for c in col))
+            use_u32 = len(part.positions) > 65535
+            idx_fmt = 'I' if use_u32 else 'H'
+            idx_type = 5125 if use_u32 else 5123
+            idx_data = struct.pack(f'<{len(part.indices)}{idx_fmt}', *part.indices)
+            pos_bv = append_bytes(pos_data, 34962)
+            nrm_bv = append_bytes(nrm_data, 34962)
+            col_bv = append_bytes(col_data, 34962)
+            idx_bv = append_bytes(idx_data, 34963)
+            mins = [min(p[k] for p in part.positions) for k in range(3)]
+            maxs = [max(p[k] for p in part.positions) for k in range(3)]
+            pos_acc = len(accessors)
+            accessors.append({'bufferView': pos_bv, 'componentType': 5126, 'count': len(part.positions),
+                              'type': 'VEC3', 'min': mins, 'max': maxs})
+            nrm_acc = len(accessors)
+            accessors.append({'bufferView': nrm_bv, 'componentType': 5126, 'count': len(part.normals), 'type': 'VEC3'})
+            col_acc = len(accessors)
+            accessors.append({'bufferView': col_bv, 'componentType': 5126, 'count': len(part.colors), 'type': 'VEC3'})
+            idx_acc = len(accessors)
+            accessors.append({'bufferView': idx_bv, 'componentType': idx_type, 'count': len(part.indices), 'type': 'SCALAR'})
+            primitives.append({'attributes': {'POSITION': pos_acc, 'NORMAL': nrm_acc, 'COLOR_0': col_acc},
+                               'indices': idx_acc, 'material': part.material})
+        mesh_index = len(meshes)
+        meshes.append({'name': piece_name, 'primitives': primitives})
+        node_index = len(nodes)
+        node = {'name': piece_name, 'mesh': mesh_index}
+        if translation:
+            node['translation'] = list(translation)
+        nodes.append(node)
+        nodes[0]['children'].append(node_index)
+
+    while len(blob) % 4:
+        blob.append(0)
+    doc = {
+        'asset': {'version': '2.0', 'generator': 'chauffeur-demo-seed'},
+        'scene': 0,
+        'scenes': [{'nodes': [0]}],
+        'nodes': nodes,
+        'meshes': meshes,
+        'materials': materials,
+        'buffers': [{'byteLength': len(blob)}],
+        'bufferViews': buffer_views,
+        'accessors': accessors,
+    }
+    json_bytes = json.dumps(doc, separators=(',', ':')).encode('utf-8')
+    while len(json_bytes) % 4:
+        json_bytes += b' '
+    total = 12 + 8 + len(json_bytes) + 8 + len(blob)
+    header = struct.pack('<4sII', b'glTF', 2, total)
+    json_chunk = struct.pack('<II', len(json_bytes), 0x4E4F534A) + json_bytes
+    bin_chunk = struct.pack('<II', len(blob), 0x004E4942) + bytes(blob)
+    return header + json_chunk + bin_chunk
+
+
 def _pbr(rgb, roughness=0.75, metallic=0.0, emissive=None):
     mat = {'pbrMetallicRoughness': {'baseColorFactor': [*rgb, 1.0],
                                     'metallicFactor': metallic, 'roughnessFactor': roughness}}
@@ -1046,6 +1130,233 @@ def furnish_demo_room():
         return model
 
     twin_store.update_model(place, 'edit', note='demo living room furniture and floor lamp')
+    return assets
+
+
+def _wall_sconce_parts():
+    """Invented brass and frosted-shade wall sconce (metres, +y up, bottom-centred, back at z=-0.11)."""
+    materials = [
+        dict(_pbr((0.36, 0.27, 0.14), roughness=0.32, metallic=0.78), name='Brass'),
+        dict(_pbr((0.97, 0.92, 0.80), roughness=0.55, metallic=0.0, emissive=(0.45, 0.34, 0.18)), name='Shade'),
+    ]
+    brass, shade = _MeshPart(0), _MeshPart(1)
+    # Backplate spans z=-0.11..-0.09, y=0.0..0.28 so bottom-centre sits at (0,0,0) with shade max z=+0.11.
+    brass.add_beveled_box(0.0, 0.14, -0.10, 0.11, 0.28, 0.02, bevel=0.006, steps=2)
+    # Horizontal arm from backplate to socket collar at (0, 0.14, 0.03).
+    brass.add_beveled_box(0.0, 0.14, -0.035, 0.024, 0.024, 0.13, bevel=0.005, steps=1)
+    # Vertical socket cup supporting the lantern shade.
+    brass.add_frustum(0.0, 0.125, 0.03, 0.028, 0.0, 0.175, 0.03, 0.036, segs=18)
+    # Open tapered lantern shade centred at (0, 0.17..0.41, 0.03) with max z = 0.03 + 0.08 = +0.11.
+    shade.add_hollow_shade(0.0, 0.17, 0.03, 0.062, 0.41, 0.080, wall=0.010, segs=24)
+    return materials, [brass, shade]
+
+
+def demo_wall_sconce_glb():
+    """Invented wall sconce GLB with distinct Brass and glowing Shade parts."""
+    materials, parts = _wall_sconce_parts()
+    return _pack_glb(materials, parts)
+
+
+def _twin_lamp_parts():
+    """Invented two-shade brass floor lamp parts (metres, +y up, bottom-centred, height 1.72 m)."""
+    materials = [
+        dict(_pbr((0.30, 0.23, 0.13), roughness=0.34, metallic=0.72), name='Brass'),
+        dict(_pbr((0.97, 0.91, 0.78), roughness=0.75, metallic=0.0, emissive=(0.65, 0.48, 0.24)), name='Shade'),
+    ]
+    brass, shade = _MeshPart(0), _MeshPart(1)
+    brass.add_frustum(0.0, 0.0, 0.0, 0.17, 0.0, 0.03, 0.0, 0.155, segs=24)
+    brass.add_frustum(0.0, 0.03, 0.0, 0.065, 0.0, 0.055, 0.0, 0.034, segs=18)
+    brass.add_frustum(0.0, 0.05, 0.0, 0.016, 0.0, 1.66, 0.0, 0.014, segs=16)
+    brass.add_frustum(0.0, 1.66, 0.0, 0.026, 0.0, 1.72, 0.0, 0.008, segs=14)
+    # Two offset horizontal arms carrying staggered glowing drum shades.
+    brass.add_beveled_box(0.10, 1.16, 0.0, 0.20, 0.02, 0.02, bevel=0.004, steps=1)
+    brass.add_beveled_box(-0.10, 1.42, 0.0, 0.20, 0.02, 0.02, bevel=0.004, steps=1)
+    brass.add_frustum(0.20, 1.15, 0.0, 0.024, 0.20, 1.19, 0.0, 0.030, segs=16)
+    brass.add_frustum(-0.20, 1.41, 0.0, 0.024, -0.20, 1.45, 0.0, 0.030, segs=16)
+    shade.add_hollow_shade(0.20, 1.17, 0.0, 0.11, 1.35, 0.09, wall=0.010, segs=24)
+    shade.add_hollow_shade(-0.20, 1.43, 0.0, 0.11, 1.61, 0.09, wall=0.010, segs=24)
+    return materials, [brass, shade]
+
+
+def demo_twin_lamp_glb():
+    """Invented two-shade brass floor lamp (metres, +y up, bottom-centred, height 1.72 m)."""
+    materials, parts = _twin_lamp_parts()
+    return _pack_glb(materials, parts)
+
+
+def demo_collection_glb():
+    """Invented 4-piece lighting & decor collection GLB for Library piece splitting."""
+    materials = [
+        dict(_pbr((0.36, 0.27, 0.14), roughness=0.35, metallic=0.72), name='Brass'),
+        dict(_pbr((0.96, 0.90, 0.78), roughness=0.72, metallic=0.0, emissive=(0.35, 0.26, 0.14)), name='Shade'),
+        dict(_pbr((1.0, 1.0, 1.0), roughness=0.68, metallic=0.0), name='Body'),
+    ]
+    # Piece 1: Wall sconce
+    sconce_brass, sconce_shade = _MeshPart(0), _MeshPart(1)
+    sconce_brass.add_beveled_box(0.0, 0.14, -0.10, 0.11, 0.28, 0.02, bevel=0.006, steps=2)
+    sconce_brass.add_beveled_box(0.0, 0.14, -0.035, 0.024, 0.024, 0.13, bevel=0.005, steps=1)
+    sconce_shade.add_hollow_shade(0.0, 0.17, 0.03, 0.062, 0.41, 0.080, wall=0.010, segs=20)
+    # Piece 2: Table lamp
+    lamp_body, lamp_shade = _MeshPart(2), _MeshPart(1)
+    lamp_body.add_frustum(0.0, 0.0, 0.0, 0.09, 0.0, 0.18, 0.0, 0.12, segs=18, color=(0.18, 0.46, 0.52))
+    lamp_body.add_frustum(0.0, 0.18, 0.0, 0.12, 0.0, 0.34, 0.0, 0.055, segs=18, color=(0.18, 0.46, 0.52))
+    lamp_shade.add_hollow_shade(0.0, 0.32, 0.0, 0.18, 0.56, 0.14, wall=0.010, segs=20)
+    # Piece 3: Side table
+    table = _MeshPart(2)
+    table.add_frustum(0.0, 0.52, 0.0, 0.28, 0.0, 0.56, 0.0, 0.28, segs=20, color=(0.42, 0.26, 0.14))
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            table.add_frustum(sx * 0.17, 0.0, sz * 0.17, 0.016, sx * 0.14, 0.52, sz * 0.14, 0.022, segs=10, color=(0.28, 0.17, 0.09))
+    # Piece 4: Planter
+    planter = _MeshPart(2)
+    planter.add_frustum(0.0, 0.0, 0.0, 0.13, 0.0, 0.30, 0.0, 0.18, segs=18, color=(0.68, 0.36, 0.24))
+    planter.add_beveled_box(0.0, 0.44, 0.0, 0.32, 0.28, 0.32, bevel=0.11, steps=2, color=(0.24, 0.48, 0.26))
+    return _pack_glb_nodes(materials, [
+        ('Wall sconce', (-1.05, 0.0, 0.0), [sconce_brass, sconce_shade]),
+        ('Table lamp', (-0.35, 0.0, 0.0), [lamp_body, lamp_shade]),
+        ('Side table', (0.35, 0.0, 0.0), [table]),
+        ('Planter', (1.05, 0.0, 0.0), [planter]),
+    ])
+
+
+def seed_library_collection():
+    """Import an invented 4-piece collection into the isolated demo folder."""
+    from pathlib import Path
+    import os
+
+    data_dir = os.environ.get('CHAUFFEUR_DATA_DIR')
+    if not data_dir:
+        raise RuntimeError('demo collection seed requires a chauffeur_demo_ folder')
+    root = Path(data_dir).resolve()
+    if not root.name.startswith('chauffeur_demo_') or not root.is_dir():
+        raise RuntimeError('demo collection seed refused non-demo folder')
+    from services import storage, twin_imports, twin_store
+    if not Path(storage.DB_PATH).resolve().is_relative_to(root):
+        raise RuntimeError('demo collection seed refused non-demo storage')
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo collection seed refused non-demo twin store')
+
+    label = 'Demo lighting pack'
+    piece_names = ('Wall sconce', 'Table lamp', 'Side table', 'Planter')
+    if not {label, *piece_names} <= INVENTED_TEXT:
+        raise RuntimeError('demo collection text outside invented vocabulary')
+    entry = twin_imports.create({'demo_lighting_pack.glb': demo_collection_glb()}, label, 'furniture')
+    return entry['id']
+
+
+def seed_lamp_models():
+    """Seed a modelled wall sconce fixture and a placed lamp object with light anchors in Demo cottage."""
+    from pathlib import Path
+    import os
+
+    data_dir = os.environ.get('CHAUFFEUR_DATA_DIR')
+    if not data_dir:
+        raise RuntimeError('demo lamp models seed requires a chauffeur_demo_ folder')
+    root = Path(data_dir).resolve()
+    if not root.name.startswith('chauffeur_demo_') or not root.is_dir():
+        raise RuntimeError('demo lamp models seed refused non-demo folder')
+    from services import storage, twin_imports, twin_model_records, twin_store
+    if not Path(storage.DB_PATH).resolve().is_relative_to(root):
+        raise RuntimeError('demo lamp models seed refused non-demo storage')
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo lamp models seed refused non-demo twin store')
+
+    # Furnish the living corner with existing invented furniture so shadows and scale read clearly.
+    glbs = demo_furniture_glbs()
+    assets = {}
+    for key in ('sofa', 'coffee_table', 'armchair'):
+        label, filename, payload = glbs[key]
+        if label not in INVENTED_TEXT:
+            raise RuntimeError(f'demo furniture label outside invented vocabulary: {label}')
+        assets[key] = twin_imports.create({filename: payload}, label, 'furniture')['id']
+
+    sconce_materials, sconce_parts = _wall_sconce_parts()
+    sconce_label = 'Demo wall sconce'
+    if not {sconce_label, *(m['name'] for m in sconce_materials), 'Mount', 'Bulb'} <= INVENTED_TEXT:
+        raise RuntimeError('demo wall sconce text outside invented vocabulary')
+    sconce_entry = twin_imports.create(
+        {'demo_wall_sconce.glb': _pack_glb(sconce_materials, sconce_parts)}, sconce_label, 'lamp')
+    sconce_stamped = twin_model_records.update(sconce_entry['id'], {
+        'parts': [dict(key=mat['name'], name=mat['name'], triangles=len(part.indices) // 3,
+                       has_uv=part.uvs is not None, opaque=mat.get('alphaMode', 'OPAQUE') == 'OPAQUE')
+                  for mat, part in zip(sconce_materials, sconce_parts)],
+        'parts_version': 1,
+    }, sconce_entry['revision'])
+    twin_model_records.update(sconce_entry['id'], {
+        'glow': ['Shade'],
+        'anchors': [
+            {'id': 'mount', 'kind': 'mount', 'name': 'Mount', 'at': [0.0, 0.14, -0.11], 'dir': [0.0, 0.0, -1.0]},
+            {'id': 'bulb', 'kind': 'light', 'name': 'Bulb', 'at': [0.0, 0.28, 0.03], 'dir': [0.0, 1.0, 0.0], 'share': 1.0},
+        ],
+    }, sconce_stamped['revision'])
+    assets['wall_sconce'] = sconce_entry['id']
+
+    twin_materials, twin_parts = _twin_lamp_parts()
+    twin_label = 'Demo twin lamp'
+    if not {twin_label, *(m['name'] for m in twin_materials), 'Lower bulb', 'Upper bulb'} <= INVENTED_TEXT:
+        raise RuntimeError('demo twin lamp text outside invented vocabulary')
+    twin_entry = twin_imports.create(
+        {'demo_twin_lamp.glb': _pack_glb(twin_materials, twin_parts)}, twin_label, 'lamp')
+    twin_stamped = twin_model_records.update(twin_entry['id'], {
+        'parts': [dict(key=mat['name'], name=mat['name'], triangles=len(part.indices) // 3,
+                       has_uv=part.uvs is not None, opaque=mat.get('alphaMode', 'OPAQUE') == 'OPAQUE')
+                  for mat, part in zip(twin_materials, twin_parts)],
+        'parts_version': 1,
+    }, twin_entry['revision'])
+    twin_model_records.update(twin_entry['id'], {
+        'glow': ['Shade'],
+        'anchors': [
+            {'id': 'lower', 'kind': 'light', 'name': 'Lower bulb', 'at': [0.20, 1.25, 0.0], 'dir': [0.0, -1.0, 0.0], 'share': 1.0},
+            {'id': 'upper', 'kind': 'light', 'name': 'Upper bulb', 'at': [-0.20, 1.51, 0.0], 'dir': [0.0, -1.0, 0.0], 'share': 1.0},
+        ],
+    }, twin_stamped['revision'])
+    assets['twin_lamp'] = twin_entry['id']
+
+    items = [
+        {'id': 'demo-sofa', 'name': 'Demo sofa', 'asset': assets['sofa'], 'object_kind': 'furniture',
+         'host': {'floor': 'rm1', 'u': 13.0 / 36.0, 'v': 18.2 / 22.0}, 'rotation': 0, 'scale': 1.0,
+         'casts_shadow': True},
+        {'id': 'demo-coffee-table', 'name': 'Demo coffee table', 'asset': assets['coffee_table'], 'object_kind': 'furniture',
+         'host': {'floor': 'rm1', 'u': 13.0 / 36.0, 'v': 12.6 / 22.0}, 'rotation': 0, 'scale': 1.0,
+         'casts_shadow': True},
+        {'id': 'demo-armchair', 'name': 'Demo armchair', 'asset': assets['armchair'], 'object_kind': 'furniture',
+         'host': {'floor': 'rm1', 'u': 6.8 / 36.0, 'v': 11.4 / 22.0}, 'rotation': 115, 'scale': 1.0,
+         'casts_shadow': True},
+        {'id': 'demo-twin-lamp', 'name': 'Demo twin lamp', 'asset': assets['twin_lamp'], 'object_kind': 'lamp',
+         'emissive': True, 'emissive_color': '#ffd89a',
+         'host': {'floor': 'rm1', 'u': 7.5 / 36.0, 'v': 18.0 / 22.0}, 'rotation': 25, 'scale': 1.0,
+         'casts_shadow': True},
+    ]
+    if not visible_strings(items) <= INVENTED_TEXT:
+        raise RuntimeError('demo lamp models items contain text outside invented vocabulary')
+
+    sconce_fixture = {
+        'id': DEMO_SCONCE_FIXTURE_ID,
+        'shape': 'model',
+        'model': assets['wall_sconce'],
+        'ref': 'floor',
+        'building': 'synth-house',
+        'level': 'L1',
+        'at': [13.0, 21.75, 5.6],
+        'mount_normal': [0.0, -1.0, 0.0],
+        'rotation_deg': 0.0,
+        'offset_ft': 0.0,
+    }
+
+    def place(before):
+        model = copy.deepcopy(before)
+        main = next(b for b in model['buildings'] if b['id'] == 'synth-house')
+        existing_ids = {item['id'] for item in items}
+        main['items'] = [i for i in main.get('items', []) if i.get('id') not in existing_ids] + items
+        fixtures = dict(model.get('light_fixtures') or {})
+        fixtures[DEMO_LAMP_ENTITY] = [sconce_fixture]
+        model['light_fixtures'] = fixtures
+        meta = dict(model.get('light_fixtures_meta') or {})
+        meta[DEMO_LAMP_ENTITY] = {'output_lm': 260}
+        model['light_fixtures_meta'] = meta
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo modelled wall sconce and anchored lamp object')
     return assets
 
 

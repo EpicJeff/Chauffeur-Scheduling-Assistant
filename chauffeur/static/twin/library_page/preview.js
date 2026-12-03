@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { alphaModeOf, applyMaterialParams, kitMaterial } from '../twin_library.js';
 import { frameThumbnailCamera } from '../model_thumbnails.js';
+import { copyPoint, copyDir } from '../model_anchors.js';
 import { BUILTIN_LOOKS, builtinMaterial } from '../surface_kinds.js';
 import { sunPosition } from '../sky/ephemeris.js';
 import { resolveSite, previewDate, modelDirection, lookAt } from '../sky/look.js';
 
 // Preview geometry uses feet just like generator UVs. World positions are metres.
 const FT = .3048;
+const Y_UP = new THREE.Vector3(0, 1, 0);
 const FALLBACK_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const mapProperties = { base_color: ['map'], normal: ['normalMap'], roughness: ['roughnessMap'],
   metalness: ['metalnessMap'], ao: ['aoMap'], orm: ['aoMap', 'roughnessMap', 'metalnessMap'], opacity: ['alphaMap'] };
@@ -17,6 +19,13 @@ function meshPartKey(mesh, face) {
   if (mesh.userData?.partKey) return mesh.userData.partKey;
   const mat = Array.isArray(mesh.material) ? mesh.material[face?.materialIndex || 0] : mesh.material;
   return mat?.userData?.partKey || null;
+}
+
+function collectModelMeshes(root, out = []) {
+  if (!root || !root.visible || root.userData?.helper) return out;
+  if (root.isMesh && root.geometry) out.push(root);
+  for (const child of root.children || []) collectModelMeshes(child, out);
+  return out;
 }
 
 export function createPreview(canvas, { onPartDrop = null } = {}) {
@@ -53,6 +62,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
   const modelHolder = new THREE.Group(); modelHolder.name = 'library-model-holder'; scene.add(modelHolder);
   const wireGroup = new THREE.Group(); wireGroup.userData.helper = true; scene.add(wireGroup);
   const highlightGroup = new THREE.Group(); highlightGroup.userData.helper = true; scene.add(highlightGroup);
+  const anchorGroup = new THREE.Group(); anchorGroup.name = 'library-anchor-markers'; anchorGroup.userData.helper = true; scene.add(anchorGroup);
   const wireMaterial = new THREE.MeshBasicMaterial({ color: '#38bdf8', wireframe: true, transparent: true, opacity: .55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
   const highlightFillMat = new THREE.MeshBasicMaterial({ color: '#22d3ee', transparent: true, opacity: .42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const highlightOutlineMat = new THREE.MeshBasicMaterial({ color: '#00f0ff', side: THREE.BackSide, depthWrite: false });
@@ -112,6 +122,134 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       highlightGroup.add(outline);
     });
   }
+  function clearAnchorGroup() {
+    const geometries = new Set(), materials = new Set();
+    anchorGroup.traverse(o => {
+      if (o.geometry) geometries.add(o.geometry);
+      if (o.material) for (const m of [].concat(o.material)) if (m) materials.add(m);
+    });
+    anchorGroup.clear();
+    geometries.forEach(g => g.dispose());
+    materials.forEach(m => m.dispose());
+  }
+  function setAnchors(list, { frame = null, dimmed = false, selectedId = null } = {}) {
+    clearAnchorGroup();
+    if (!Array.isArray(list) || !list.length) return;
+    let span = 1;
+    if (currentModel) {
+      modelHolder.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(currentModel);
+      if (!box.isEmpty()) {
+        const size = box.getSize(new THREE.Vector3());
+        span = Math.max(size.x, size.y, size.z) || 1;
+      }
+    }
+    const baseRadius = Math.min(0.08, Math.max(0.015, 0.03 * span));
+    for (const a of list) {
+      if (!a || (a.kind !== 'light' && a.kind !== 'mount')) continue;
+      if (!Array.isArray(a.at) || a.at.length !== 3 || !Array.isArray(a.dir) || a.dir.length !== 3) continue;
+      const pos = copyPoint(frame, a.at);
+      const dir = copyDir(frame, a.dir);
+      if (dir.lengthSq() <= 1e-12) dir.set(0, -1, 0);
+      const selected = !!selectedId && a.id === selectedId;
+      const r = selected ? baseRadius * 1.25 : baseRadius;
+      const opacity = dimmed ? 0.45 : selected ? 1 : 0.9;
+      const transparent = dimmed || opacity < 1;
+      const order = selected ? 32 : 24;
+
+      const marker = new THREE.Group();
+      marker.userData = { helper: true, anchorId: a.id, anchorKind: a.kind, dimmed: !!dimmed, selected };
+
+      if (a.kind === 'light') {
+        const bulbColor = selected ? 0xfff59d : dimmed ? 0xfde68a : 0xfbbf24;
+        const arrowColor = selected ? 0xffffff : dimmed ? 0xfde68a : 0xf59e0b;
+        const bulb = new THREE.Mesh(
+          new THREE.SphereGeometry(r, 16, 12),
+          new THREE.MeshBasicMaterial({ color: bulbColor, depthTest: false, depthWrite: false, transparent, opacity, toneMapped: false }),
+        );
+        bulb.position.copy(pos);
+        bulb.renderOrder = order;
+        bulb.userData.helper = true;
+        marker.add(bulb);
+
+        const arrowLen = baseRadius * 4.5;
+        const arrow = new THREE.ArrowHelper(dir, pos, arrowLen, arrowColor, arrowLen * 0.28, arrowLen * 0.18);
+        arrow.userData.helper = true;
+        for (const part of [arrow.line, arrow.cone]) {
+          part.material.depthTest = false;
+          part.material.depthWrite = false;
+          part.material.transparent = transparent;
+          part.material.opacity = opacity;
+          part.material.toneMapped = false;
+          part.renderOrder = order - 1;
+          part.userData.helper = true;
+        }
+        marker.add(arrow);
+
+        if (Number.isFinite(a.cone_deg) && a.cone_deg > 0) {
+          const halfRad = THREE.MathUtils.degToRad(Math.min(160, Math.max(10, a.cone_deg)) * 0.5);
+          const sideLen = baseRadius * 6;
+          const ringY = Math.cos(halfRad) * sideLen;
+          const ringR = Math.sin(halfRad) * sideLen;
+          const segs = 16;
+          const pts = [];
+          for (let i = 0; i < segs; i++) {
+            const a0 = (i / segs) * Math.PI * 2;
+            const a1 = ((i + 1) / segs) * Math.PI * 2;
+            const x0 = Math.cos(a0) * ringR, z0 = Math.sin(a0) * ringR;
+            const x1 = Math.cos(a1) * ringR, z1 = Math.sin(a1) * ringR;
+            pts.push(x0, ringY, z0, x1, ringY, z1);
+            if (i % 4 === 0) pts.push(0, 0, 0, x0, ringY, z0);
+          }
+          const coneGeo = new THREE.BufferGeometry();
+          coneGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+          const coneMat = new THREE.LineBasicMaterial({
+            color: selected ? 0xffffff : 0xfde047,
+            depthTest: false, depthWrite: false, transparent: true, opacity: dimmed ? 0.35 : 0.85, toneMapped: false,
+          });
+          const cone = new THREE.LineSegments(coneGeo, coneMat);
+          cone.position.copy(pos);
+          cone.quaternion.setFromUnitVectors(Y_UP, dir);
+          cone.renderOrder = order - 2;
+          cone.userData.helper = true;
+          marker.add(cone);
+        }
+      } else {
+        const mountColor = selected ? 0xa5f3fc : dimmed ? 0x7dd3fc : 0x38bdf8;
+        const mountObj = new THREE.Group();
+        mountObj.position.copy(pos);
+        mountObj.quaternion.setFromUnitVectors(Y_UP, dir);
+        mountObj.userData.helper = true;
+
+        const plateGeo = new THREE.BoxGeometry(r * 2.8, r * 0.35, r * 2.8);
+        const plateMat = new THREE.MeshBasicMaterial({ color: mountColor, depthTest: false, depthWrite: false, transparent, opacity, toneMapped: false });
+        const plate = new THREE.Mesh(plateGeo, plateMat);
+        plate.renderOrder = order;
+        plate.userData.helper = true;
+
+        const edgeGeo = new THREE.EdgesGeometry(plateGeo);
+        const edgeMat = new THREE.LineBasicMaterial({
+          color: selected ? 0xffffff : 0xe0f2fe,
+          depthTest: false, depthWrite: false, transparent: true, opacity: dimmed ? 0.4 : 0.95, toneMapped: false,
+        });
+        const edges = new THREE.LineSegments(edgeGeo, edgeMat);
+        edges.renderOrder = order + 1;
+        edges.userData.helper = true;
+
+        const stemLen = r * 2.4;
+        const stemGeo = new THREE.CylinderGeometry(r * 0.24, r * 0.24, stemLen, 8);
+        const stemMat = new THREE.MeshBasicMaterial({ color: selected ? 0xffffff : mountColor, depthTest: false, depthWrite: false, transparent, opacity, toneMapped: false });
+        const stem = new THREE.Mesh(stemGeo, stemMat);
+        stem.position.y = stemLen * 0.5;
+        stem.renderOrder = order;
+        stem.userData.helper = true;
+
+        mountObj.add(plate, edges, stem);
+        marker.add(mountObj);
+      }
+      anchorGroup.add(marker);
+    }
+  }
   function setModel(object3d, { refit = false } = {}) {
     activeHighlight = null;
     highlightGroup.clear();
@@ -137,27 +275,42 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       }
       syncWireframe();
     } else {
+      clearAnchorGroup();
       figure.position.x = -2;
       controls.minDistance = 1; controls.maxDistance = 15;
     }
   }
   function setWireframe(on) { wireframe = !!on; syncWireframe(); }
-  function partAt(x, y) {
-    if (!currentModel) return null;
+  function raycastModel(x, y) {
+    if (!currentModel) return [];
     const rect = canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return null;
-    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return null;
+    if (!rect.width || !rect.height) return [];
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return [];
     const ndc = new THREE.Vector2(((x - rect.left) / rect.width) * 2 - 1, -((y - rect.top) / rect.height) * 2 + 1);
     camera.updateMatrixWorld(true);
     modelHolder.updateMatrixWorld(true);
     raycaster.setFromCamera(ndc, camera);
-    const meshes = [];
-    currentModel.traverse(o => { if (o.isMesh && o.visible && o.geometry) meshes.push(o); });
-    for (const hit of raycaster.intersectObjects(meshes, false)) {
+    return raycaster.intersectObjects(collectModelMeshes(currentModel), false);
+  }
+  function partAt(x, y) {
+    for (const hit of raycastModel(x, y)) {
       const key = meshPartKey(hit.object, hit.face);
       if (key) return key;
     }
     return null;
+  }
+  function hitAt(x, y) {
+    const hits = raycastModel(x, y);
+    if (!hits.length) return null;
+    const hit = hits[0];
+    const point = hit.point.clone();
+    const normal = new THREE.Vector3(0, 1, 0);
+    if (hit.face?.normal) {
+      const normalMatrix = new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld);
+      const n = hit.face.normal.clone().applyMatrix3(normalMatrix);
+      if (n.lengthSq() > 1e-12) normal.copy(n).normalize();
+    }
+    return { point, normal };
   }
   function highlightPart(partKey) {
     const next = partKey || null;
@@ -186,8 +339,8 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
     const thumbCamera = new THREE.PerspectiveCamera(36, 160 / 128, .01, 100);
     frameThumbnailCamera(box, thumbCamera);
     const prevBg = scene.background, prevRatio = renderer.getPixelRatio();
-    const prevFigure = figure.visible, prevFloor = floor.visible, prevWire = wireGroup.visible, prevHi = highlightGroup.visible;
-    figure.visible = floor.visible = wireGroup.visible = highlightGroup.visible = false;
+    const prevFigure = figure.visible, prevFloor = floor.visible, prevWire = wireGroup.visible, prevHi = highlightGroup.visible, prevAnchors = anchorGroup.visible;
+    figure.visible = floor.visible = wireGroup.visible = highlightGroup.visible = anchorGroup.visible = false;
     scene.background = null;
     let url = FALLBACK_PNG;
     try {
@@ -197,7 +350,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       renderer.render(scene, thumbCamera);
       if (typeof canvas.toDataURL === 'function') url = canvas.toDataURL('image/png') || FALLBACK_PNG;
     } finally {
-      figure.visible = prevFigure; floor.visible = prevFloor; wireGroup.visible = prevWire; highlightGroup.visible = prevHi;
+      figure.visible = prevFigure; floor.visible = prevFloor; wireGroup.visible = prevWire; highlightGroup.visible = prevHi; anchorGroup.visible = prevAnchors;
       scene.background = prevBg;
       renderer.setClearAlpha(1);
       renderer.setPixelRatio(prevRatio);
@@ -330,13 +483,15 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
   setShape('sphere'); setLight('studio'); draw();
   return {
     setMaterial, setShape, setLight, setModel, setWireframe, isWireframe: () => wireframe,
-    partAt, highlightPart, highlightedPart: () => activeHighlight, partScreenPoint,
+    partAt, hitAt, setAnchors, highlightPart, highlightedPart: () => activeHighlight, partScreenPoint,
     captureThumbnail, setDropHandler: fn => { dropHandler = fn; }, setActive, resize,
     get currentModel() { return currentModel; },
+    get anchorGroup() { return anchorGroup; },
     dispose() {
       stopped = true; ++generation; cancelAnimationFrame(frame); frame = null;
       canvasAbort.abort(); observer.disconnect(); controls.dispose();
       // Detach borrowed model & overlays before disposing preview-owned geometries.
+      clearAnchorGroup();
       modelHolder.clear(); wireGroup.clear(); highlightGroup.clear(); currentModel = null;
       material.dispose(); wireMaterial.dispose(); highlightFillMat.dispose(); highlightOutlineMat.dispose(); highlightEdgeMat.dispose();
       const geometries = new Set();

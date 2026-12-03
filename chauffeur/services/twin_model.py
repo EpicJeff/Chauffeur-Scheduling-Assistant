@@ -694,6 +694,8 @@ def normalize(model: dict, *, persist_t_splits=True, preserve_room_polygons=Fals
             'solar_source_roof': model.get('solar_source_roof') if any(
                 r['id'] == model.get('solar_source_roof') for b in buildings for r in b.get('roofs', [])) else None}
     from services import twin_fixtures
+    # This result also feeds persistence. Attach derived model frames only on
+    # outbound response copies, after the normalized model leaves the store.
     for key in ('light_fixtures', 'light_fixtures_meta', 'camera_views', 'climate_zones', 'effect_fixtures'):
         if key in model:
             result[key] = model[key]

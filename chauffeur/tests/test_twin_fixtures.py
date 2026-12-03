@@ -23,6 +23,7 @@ OP = '/api/house/editor/op'
 def fixture(shape='point', **values):
     fields = {
         'point': {'at': [10, 10, 1]},
+        'model': {'at': [10, 10, 1], 'model': 'mid_century_lounge_chair'},
         'spot': {'at': [10, 10, 6], 'aim': [12, 12, 0]},
         'line': {'path': [[10, 10, 2], [20, 10, 2]]},
         'area': {'at': [10, 10, 4], 'size_ft': [4, 2]},
@@ -64,7 +65,7 @@ def snapped(c, **values):
 
 
 def test_add_update_delete_each_shape_round_trip():
-    for shape in ('point', 'spot', 'line', 'area'):
+    for shape in ('point', 'spot', 'line', 'area', 'model'):
         seed()
         with Ctx() as c:
             f = add(c, fixture(shape))
@@ -75,7 +76,8 @@ def test_add_update_delete_each_shape_round_trip():
                 assert f['width_in'] == .5 and f['facing'] == 'down' and f['detached'] is False
             added = ts.current_id()
             changes = {'point': {'at': [15, 15, 1]}, 'spot': {'aim': [15, 15, 0]},
-                       'line': {'path': [[11, 10, 2], [21, 10, 2]]}, 'area': {'size_ft': [6, 3]}}
+                       'line': {'path': [[11, 10, 2], [21, 10, 2]]}, 'area': {'size_ft': [6, 3]},
+                       'model': {'mount_normal': [0, 1, 0]}}
             m = post(c, {'op': 'update_light_fixture', 'entity_id': ENTITY, 'id': f['id'], 'change': {'share': 2, **changes[shape]}})
             assert m['light_fixtures'][ENTITY][0]['share'] == 2
             assert all(m['light_fixtures'][ENTITY][0][k] == v for k, v in changes[shape].items())
@@ -85,7 +87,263 @@ def test_add_update_delete_each_shape_round_trip():
             assert ENTITY not in m.get('light_fixtures', {}), 'last deletion restores legacy resolution'
             response = c.client.post('/api/house/twin/revert', headers=c.mum, json={'round': added})
             assert response.status_code == 200, response.text
-            assert ts.current_model()['light_fixtures'][ENTITY] == [f]
+            stored = copy.deepcopy(f)
+            stored.pop('model_frame', None)
+            assert ts.current_model()['light_fixtures'][ENTITY] == [stored]
+
+
+def test_model_validation_and_derived_input():
+    from services import twin_fixtures as tf
+    raw = fixture('model', mount_normal=[0, 3, 4], rotation_deg=-90, model_frame={'anchors': ['forged']})
+    original = copy.deepcopy(raw)
+    clean = tf.validate(raw)
+    assert clean['mount_normal'] == [0, .6, .8] and clean['rotation_deg'] == 270
+    assert 'model_frame' not in clean and raw == original
+    assert tf.validate(fixture('model'))['mount_normal'] == [0, 0, 1]
+    assert tf.validate(fixture('model', mount_normal=[0, 0, 1e-12]))['mount_normal'] == [0, 0, 1]
+    assert tf.validate(fixture('model', model='polyhaven:mid_century_lounge_chair'))['model'] == 'mid_century_lounge_chair'
+    assert tf.validate(clean) == clean
+    for changes in ({'model': None}, {'model': []}, {'model': ''}, {'model': '../lamp'},
+                    {'model': '/tmp/lamp.glb'}, {'model': 'https://example.com/lamp'},
+                    {'mount_normal': [0, 0, 0]}, {'mount_normal': [0, True, 1]},
+                    {'mount_normal': [0, float('nan'), 1]}, {'mount_normal': [1, 2]}):
+        try:
+            tf.validate(fixture('model', **changes))
+        except ValueError as exc:
+            assert str(exc)
+        else:
+            raise AssertionError(changes)
+
+
+def test_model_frames_are_isolated_cached_and_missing_is_safe():
+    from services import twin_fixtures as tf, twin_model_records as records
+    record = {'anchors': [{'id': 'bulb', 'at': [0, 1, 0]}], 'glow': ['Bulb'], 'fix': {}, 'size': [1, 2, 1]}
+    source = {ENTITY: [fixture('model'), fixture('model'), fixture()],
+              'light.missing': [fixture('model', model='missing_lamp')]}
+    original = copy.deepcopy(source)
+    def lookup(asset):
+        if asset == 'missing_lamp':
+            raise KeyError(asset)
+        return record
+    with patch.object(records, 'get', side_effect=lookup) as get:
+        result = tf.attach_model_frames(source)
+        assert get.call_count == 2
+    assert result['light.missing'][0]['model_frame'] is None
+    assert 'model_frame' not in result[ENTITY][2]
+    result[ENTITY][0]['model_frame']['anchors'][0]['at'][0] = 99
+    assert record['anchors'][0]['at'][0] == 0
+    assert result[ENTITY][1]['model_frame']['anchors'][0]['at'][0] == 0
+    assert source == original
+
+
+def test_model_fixture_placements_use_canonical_assets():
+    from services import twin_objects
+    model = {'light_fixtures': {
+        ENTITY: [fixture(), fixture('model', model='polyhaven:mid_century_lounge_chair')],
+        'light.other': [fixture('model', model='other_lamp')],
+    }}
+    assert twin_objects.placements(model, 'mid_century_lounge_chair') == [f'Light fixture: {ENTITY}']
+    assert twin_objects.placements(model, 'polyhaven:mid_century_lounge_chair') == [f'Light fixture: {ENTITY}']
+
+
+def test_imported_model_fixture_refuses_delete_and_kind_change():
+    from services import twin_imports
+    from test_twin_objects import glb
+    seed()
+    with Ctx() as c:
+        asset = twin_imports.create({'lamp.glb': glb()}, 'Test lamp', 'lamp')['id']
+        add(c, fixture('model', model=asset))
+        url = '/api/house/editor/imports/' + asset
+        response = c.client.delete(url, headers=c.mum)
+        assert response.status_code == 400, response.text
+        assert f'Light fixture: {ENTITY}' in response.text
+        response = c.client.patch(url, headers=c.mum, json={'name': 'Test chair', 'kind': 'furniture'})
+        assert response.status_code == 400, response.text
+        assert twin_imports.get(asset)['kind'] == 'lamp'
+        response = c.client.patch(url, headers=c.mum, json={'name': 'Renamed lamp'})
+        assert response.status_code == 200, response.text
+        assert (twin_imports.root() / asset / 'lamp.glb').read_bytes() == glb()
+
+
+def test_imported_model_fixture_in_earlier_round_archives_on_delete():
+    from services import twin_imports
+    from test_twin_objects import glb
+    seed()
+    with Ctx() as c:
+        asset = twin_imports.create({'lamp.glb': glb()}, 'Test lamp', 'lamp')['id']
+        f = add(c, fixture('model', model=asset))
+        placed_round = ts.current_id()
+        post(c, {'op': 'delete_light_fixture', 'entity_id': ENTITY, 'id': f['id']})
+        response = c.client.delete('/api/house/editor/imports/' + asset, headers=c.mum)
+        assert response.status_code == 200, response.text
+        entry = twin_imports.get(asset)
+        assert entry and entry['archived'] is True
+        assert (twin_imports.root() / asset / 'lamp.glb').read_bytes() == glb()
+        response = c.client.post('/api/house/twin/revert', headers=c.mum, json={'round': placed_round})
+        assert response.status_code == 200, response.text
+        assert ts.current_model()['light_fixtures'][ENTITY][0]['model'] == asset
+
+
+def test_editor_response_reads_each_model_record_once():
+    from services import twin_model_records as records
+    seed()
+    with Ctx() as c:
+        add(c, fixture('model'))
+        with patch.object(records, 'get', wraps=records.get) as get:
+            response = c.client.get('/api/house/editor/state', headers=c.mum)
+        assert response.status_code == 200, response.text
+        get.assert_called_once_with('mid_century_lounge_chair')
+        result = response.json()
+        for key in ('plan', 'model'):
+            assert 'model_frame' in result[key]['light_fixtures'][ENTITY][0]
+        result['plan']['light_fixtures'][ENTITY][0]['model_frame']['anchors'].append({'id': 'test'})
+        assert result['model']['light_fixtures'][ENTITY][0]['model_frame']['anchors'] == []
+
+
+def test_model_frame_served_fresh_and_never_stored():
+    from services import twin_model_records as records, twin_fixtures as tf
+    seed()
+    with Ctx() as c:
+        f = add(c, fixture('model', model_frame={'forged': True}))
+        assert f['model_frame']['anchors'] == []
+        stored = ts.current_model()
+        assert 'model_frame' not in stored['light_fixtures'][ENTITY][0]
+        disk = ts._read_round(ts._state(), ts.current_id())
+        assert 'model_frame' not in disk['light_fixtures'][ENTITY][0]
+        before = c.client.get(LIVE, headers=c.mum).json()['light_fixtures_signatures'][ENTITY]
+        assert c.client.get(LIVE, headers=c.mum).json()['light_fixtures_signatures'][ENTITY] == before
+        asset = f['model']
+        anchors = [{'id': 'bulb', 'kind': 'light', 'at': [0, 1, 0], 'dir': [0, -1, 0]}]
+        changed = records.update(asset, {'anchors': anchors}, records.get(asset)['revision'])
+        after = c.client.get(LIVE, headers=c.mum).json()
+        assert after['light_fixtures_signatures'][ENTITY] != before
+        assert after['light_fixtures'][ENTITY][0]['model_frame']['anchors'] == changed['anchors']
+        edited = post(c, {'op': 'update_light_fixture', 'entity_id': ENTITY, 'id': f['id'],
+                          'change': {'rotation_deg': 45, 'model_frame': {'forged': True}}})
+        assert edited['light_fixtures'][ENTITY][0]['model_frame']['anchors'] == changed['anchors']
+        assert 'model_frame' not in ts.current_model()['light_fixtures'][ENTITY][0]
+        for url in ('/api/house/twin', '/api/house/editor/state', f'/api/house/twin/rounds/{ts.current_id()}'):
+            response = c.client.get(url, headers=c.mum)
+            assert response.status_code == 200, response.text
+            for key in ('plan', 'model'):
+                if key in response.json():
+                    assert response.json()[key]['light_fixtures'][ENTITY][0]['model_frame']['anchors'] == changed['anchors']
+        # Normalization and the read bridge feed persistence, so must stay frame-free.
+        from services import twin_model_bridge as bridge
+        normalized, _ = twin_model.normalize(stored)
+        assembled, _ = bridge.assemble(bridge.flatten(stored), previous=stored)
+        for model in (stored, normalized, assembled, ts.current_model()):
+            assert 'model_frame' not in model['light_fixtures'][ENTITY][0]
+        missing = {**stored, 'light_fixtures': {ENTITY: [fixture('model', model='missing_lamp')]}}
+        assert tf.live_layout(missing)['light_fixtures'][ENTITY][0]['model_frame'] is None
+
+
+def test_model_signature_tracks_each_frame_field_and_asset():
+    from services import twin_fixtures as tf, twin_model_records as records
+    f = fixture('model')
+    model = {'light_fixtures': {ENTITY: [f]}}
+    record = {'anchors': [], 'glow': [], 'fix': {}, 'size': [1, 1, 1]}
+    def signature():
+        return tf.live_layout(model)['light_fixtures_signatures'][ENTITY]
+    with patch.object(records, 'get', return_value=record):
+        before = signature()
+        for key, value in [('anchors', [{'id': 'bulb', 'at': [0, 1, 0]}]), ('glow', ['Bulb']),
+                           ('fix', {'turn': 90}), ('size', [1, 2, 1])]:
+            record[key] = value
+            changed = signature()
+            assert changed != before and signature() == changed
+            before = changed
+        f['model'] = 'another_lamp'
+        assert signature() != before
+
+
+def test_model_frames_on_legacy_plan_responses():
+    from services import twin_draft, twin_director
+    seed()
+    with Ctx() as c:
+        f = add(c, fixture('model'))
+        stored = ts.current_model()
+        for url, module, result in (
+                ('/api/house/twin/draft', twin_draft, ({'plan': stored}, [], None)),
+                ('/api/house/twin/critique', twin_director, ({'plan': stored}, None))):
+            operation = 'draft' if module is twin_draft else 'critique'
+            with patch.object(module, operation, return_value=result):
+                response = c.client.post(url, headers=c.mum, json={})
+            assert response.status_code == 200, response.text
+            frame = response.json()['result']['plan']['light_fixtures'][ENTITY][0]['model_frame']
+            assert frame == f['model_frame']
+            assert 'model_frame' not in stored['light_fixtures'][ENTITY][0]
+        response = c.client.post('/api/house/editor/edit', headers=c.mum, json={'edit': {
+            'op': 'update_light_fixture', 'entity_id': ENTITY, 'id': f['id'],
+            'change': {'rotation_deg': 90}}})
+        assert response.status_code == 200, response.text
+        for key in ('plan', 'model'):
+            assert response.json()[key]['light_fixtures'][ENTITY][0]['model_frame'] == f['model_frame']
+        assert 'model_frame' not in ts._read_round(ts._state(), ts.current_id())['light_fixtures'][ENTITY][0]
+
+
+def test_model_conversion_keeps_identity_and_drops_incompatible_fields():
+    seed()
+    with Ctx() as c:
+        before = add(c, fixture('spot', rotation_deg=30, offset_ft=.25, share=2))
+        model = post(c, {'op': 'update_light_fixture', 'entity_id': ENTITY, 'id': before['id'],
+                         'change': {'shape': 'model', 'model': 'mid_century_lounge_chair',
+                                    'mount_normal': [0, 4, 0]}})
+        lamp = model['light_fixtures'][ENTITY][0]
+        for key in ('id', 'at', 'rotation_deg', 'offset_ft', 'share', 'ref'):
+            assert lamp[key] == before[key]
+        assert lamp['mount_normal'] == [0, 1, 0]
+        assert not {'aim', 'cone_deg', 'softness'} & lamp.keys()
+        model = post(c, {'op': 'update_light_fixture', 'entity_id': ENTITY, 'id': lamp['id'],
+                         'change': {'shape': 'point'}})
+        point = model['light_fixtures'][ENTITY][0]
+        assert point == {key: value for key, value in before.items()
+                         if key not in ('shape', 'aim', 'cone_deg', 'softness')} | {'shape': 'point'}
+        assert not {'model', 'model_frame', 'mount_normal'} & point.keys()
+        assert ts.current_model()['light_fixtures'][ENTITY][0] == point
+
+
+def test_apply_op_strips_frames_and_missing_model_is_served_over_http():
+    from services import twin_fixtures as tf
+    seed()
+    model = ts.current_model()
+    value = fixture('model', model='missing_lamp', model_frame={'forged': True})
+    tf.apply_op(model, {'op': 'add_light_fixture', 'entity_id': ENTITY, 'fixture': value})
+    assert 'model_frame' not in model['light_fixtures'][ENTITY][0]
+    ts.update_model(lambda _: model)
+    with Ctx() as c:
+        response = c.client.get(LIVE, headers=c.mum)
+        assert response.status_code == 200, response.text
+        assert response.json()['light_fixtures'][ENTITY][0]['model_frame'] is None
+    assert 'model_frame' not in ts._read_round(ts._state(), ts.current_id())['light_fixtures'][ENTITY][0]
+
+
+def test_model_placement_context_and_host_move_match_point():
+    from services import twin_model_ops as ops, twin_fixtures as tf
+    seed()
+    model = ts.current_model()
+    point = fixture(ref='floor', building='B1', level='L1')
+    lamp = fixture('model', ref='floor', building='B1', level='L1')
+    model['light_fixtures'] = {ENTITY: [point, lamp]}
+    for op in ({'op': 'move_building', 'building': 'B1', 'to': [20, 30]},
+               {'op': 'rotate_building', 'building': 'B1', 'rotation': 90},
+               {'op': 'set_foundation', 'building': 'B1', 'foundation': {'mode': 'fixed', 'offset_ft': 3, 'thickness_ft': 1}}):
+        model, _ = ops.apply(model, op)
+        a, b = model['light_fixtures'][ENTITY]
+        assert a['at'] == b['at']
+        assert tf._reference(model, a, a['at']) == tf._reference(model, b, b['at'])
+    # A changed host elevation must actually lift both absolute positions;
+    # parity alone would also pass if neither reference followed the host.
+    before = copy.deepcopy(model)
+    model['buildings'][0]['base'] += 4
+    tf.follow_host_moves(before, model)
+    for old, new in zip(before['light_fixtures'][ENTITY], model['light_fixtures'][ENTITY]):
+        old_z = old['at'][2] + tf._reference(before, old, old['at'])
+        new_z = new['at'][2] + tf._reference(model, new, new['at'])
+        assert new_z == old_z + 4
+    with Ctx() as c:
+        for value in (fixture('model', at=[300, 0, 1]), fixture('model', ref='floor', building='gone', level='L1')):
+            post(c, {'op': 'add_light_fixture', 'entity_id': ENTITY, 'fixture': value}, 400)
 
 
 def test_limits_refused():

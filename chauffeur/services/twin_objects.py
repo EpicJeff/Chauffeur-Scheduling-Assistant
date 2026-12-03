@@ -193,4 +193,8 @@ def placements(model, asset_id):
         for i, piece in enumerate((model or {}).get('site', {}).get(name, [])):
             if canonical_asset_id(piece.get('asset')) == asset_id:
                 found.append(f"Yard: {piece.get('name') or piece.get('id', str(i + 1))}")
+    for entity, rows in (model or {}).get('light_fixtures', {}).items():
+        for row in rows:
+            if row.get('shape') == 'model' and canonical_asset_id(row.get('model')) == asset_id:
+                found.append(f"Light fixture: {entity}")
     return found

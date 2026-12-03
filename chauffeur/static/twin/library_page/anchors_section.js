@@ -1,0 +1,503 @@
+// Anchors section for the Library Models properties panel.
+// Re-synced in place via propSyncFns so saves never rebuild the panel or steal focus.
+import * as THREE from 'three';
+import { copyPoint, copyDir, modelDir } from '../model_anchors.js';
+import {
+  DIRECTIONS, suggestAnchors, pointInside, withoutAnchor, movedAnchor,
+  inchesToMetres, metresToInches,
+} from './anchors.js';
+import { node, button } from './properties.js';
+
+const MAX_ANCHORS = 32;
+const MAX_COORD_M = 1e4;
+const SNAP_COS = Math.cos(20 * Math.PI / 180);
+
+const DIRECTION_PRESETS = Object.freeze([
+  ['down', 'Down', new THREE.Vector3(...DIRECTIONS.down)],
+  ['up', 'Up', new THREE.Vector3(...DIRECTIONS.up)],
+  ['out', 'Out', new THREE.Vector3(...DIRECTIONS.out)],
+  ['back', 'Back', new THREE.Vector3(...DIRECTIONS.back)],
+]);
+
+const KIND_LABELS = Object.freeze({ light: 'Light', mount: 'Mount' });
+
+export function snapMountNormal(normal) {
+  const unit = normal ? normal.clone() : new THREE.Vector3(...DIRECTIONS.down);
+  if (unit.lengthSq() <= 1e-12) return new THREE.Vector3(...DIRECTIONS.down);
+  unit.normalize();
+  let best = null, bestDot = SNAP_COS;
+  for (const [, , vec] of DIRECTION_PRESETS) {
+    const dot = unit.dot(vec);
+    if (dot >= bestDot) { bestDot = dot; best = vec; }
+  }
+  return best ? best.clone() : unit;
+}
+
+function formatInches(metres) {
+  const value = metresToInches(Number(metres) || 0);
+  const rounded = Math.round(value * 10) / 10;
+  return (Object.is(rounded, -0) ? 0 : rounded).toFixed(1);
+}
+
+function roundMetres(inches) {
+  return Math.round(inchesToMetres(inches) * 1e6) / 1e6;
+}
+
+export function mountAnchorsSection(host, {
+  getRecord,
+  getModel,
+  getFrame = () => getRecord(),
+  patchModel,
+  getPlacing,
+  setPlacing,
+  getSelectedId,
+  setSelectedId,
+  setStatus = () => {},
+  report = () => {},
+  signal,
+}) {
+  const section = node('section', null, 'library-map library-anchors');
+  section.dataset.modelAnchors = '';
+  section.append(node('h3', 'Anchors'));
+
+  const actionBar = node('div', null, 'editor-actions library-anchor-actions');
+  const addLightBtn = button('Add light point', 'add-light-anchor', () => {
+    setPlacing(getPlacing() === 'light' ? null : 'light');
+  }, signal);
+  const addMountBtn = button('Add mount point', 'add-mount-anchor', () => {
+    setPlacing(getPlacing() === 'mount' ? null : 'mount');
+  }, signal);
+  actionBar.append(addLightBtn, addMountBtn);
+  section.append(actionBar);
+
+  const placingBar = node('div', null, 'library-anchor-placing');
+  placingBar.dataset.anchorPlacing = '';
+  placingBar.hidden = true;
+  const placingText = node('span', '');
+  const cancelPlaceBtn = button('Cancel', 'cancel-anchor-place', () => setPlacing(null), signal);
+  placingBar.append(placingText, cancelPlaceBtn);
+  section.append(placingBar);
+
+  const suggestBox = node('div', null, 'library-anchor-suggest');
+  suggestBox.dataset.anchorSuggestion = '';
+  suggestBox.hidden = true;
+  const suggestText = node('p', 'Suggested: one light point and a mount', 'place-muted');
+  const useSuggestBtn = button('Use suggestion', 'use-anchor-suggestion', async () => {
+    setPlacing(null);
+    const record = getRecord();
+    const model = getModel();
+    const frame = getFrame();
+    if (!record || !model || !frame || frame.id !== record.id) {
+      setStatus('Wait for the model to load');
+      return;
+    }
+    const targetId = frame.id;
+    const suggestionRecord = { ...record, id: frame.id, fix: frame.fix, size: frame.size };
+    const suggested = suggestAnchors(model, suggestionRecord);
+    if (!suggested.length) return;
+    await patchModel(latest => {
+      if (latest.id !== targetId) {
+        setStatus('Model changed before suggestion was saved');
+        return null;
+      }
+      return { anchors: suggested };
+    }, { targetId });
+  }, signal);
+  suggestBox.append(suggestText, useSuggestBtn);
+  section.append(suggestBox);
+
+  const listHost = node('div', null, 'library-anchor-list');
+  listHost.dataset.anchorList = '';
+  section.append(listHost);
+  host.append(section);
+
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && getPlacing()) {
+      setPlacing(null);
+    }
+  }, { signal });
+
+  const rowMap = new Map(); // id -> { kind, el, abort, sync(anchor, record, selected, inside) }
+  let lastInsideKey = null, lastInsideModel = null;
+  const insideById = new Map();
+  let lastSuggestKey = null, lastSuggestModel = null, cachedSuggestions = [];
+
+  function computeInside(record, model, frame) {
+    const key = JSON.stringify([
+      (record?.anchors || []).filter(a => a.kind === 'light').map(a => [a.id, a.at]),
+      record?.glow || [],
+      frame?.id || null,
+      frame?.fix || null,
+      frame?.size || null,
+    ]);
+    if (model === lastInsideModel && key === lastInsideKey) return;
+    lastInsideModel = model;
+    lastInsideKey = key;
+    insideById.clear();
+    if (!model || !record || !frame || frame.id !== record.id) return;
+    const skipParts = record.glow || [];
+    for (const a of record.anchors || []) {
+      if (a.kind !== 'light') continue;
+      insideById.set(a.id, pointInside(model, copyPoint(frame, a.at), { skipParts }));
+    }
+  }
+
+  function computeSuggestions(record, model, frame) {
+    if (!model || !record || !frame || frame.id !== record.id || (record.anchors || []).length > 0) {
+      lastSuggestKey = null;
+      lastSuggestModel = null;
+      cachedSuggestions = [];
+      return cachedSuggestions;
+    }
+    const key = JSON.stringify([
+      record.id, record.name || '', record.kind || '',
+      record.glow || [], frame.fix || null, frame.size || null,
+      (record.parts || []).map(p => [p.key, p.name]),
+    ]);
+    if (model !== lastSuggestModel || key !== lastSuggestKey) {
+      lastSuggestModel = model;
+      lastSuggestKey = key;
+      cachedSuggestions = suggestAnchors(model, { ...record, id: frame.id, fix: frame.fix, size: frame.size });
+    }
+    return cachedSuggestions;
+  }
+
+  function createRow(initialAnchor) {
+    const anchorId = initialAnchor.id;
+    const kind = initialAnchor.kind;
+    const rowAbort = new AbortController();
+    const rs = rowAbort.signal;
+
+    const el = node('div', null, 'library-anchor-row');
+    el.dataset.anchorRow = anchorId;
+    el.dataset.anchorKind = kind;
+    el.setAttribute('aria-selected', 'false');
+
+    const selectSelf = event => {
+      if (event?.target?.closest?.('[data-action="delete-anchor"]')) return;
+      if (getSelectedId() !== anchorId) setSelectedId(anchorId);
+    };
+    el.addEventListener('click', selectSelf, { signal: rs });
+    el.addEventListener('focusin', selectSelf, { signal: rs });
+
+    // Row header: editable name, kind label, Delete button.
+    const head = node('div', null, 'library-anchor-head');
+    const nameInput = node('input');
+    nameInput.type = 'text';
+    nameInput.maxLength = 60;
+    nameInput.dataset.anchorField = 'name';
+    nameInput.setAttribute('aria-label', `${KIND_LABELS[kind] || kind} anchor name`);
+    nameInput.addEventListener('change', () => {
+      const targetId = getRecord()?.id;
+      if (!targetId) return;
+      const nextName = nameInput.value.trim().slice(0, 60);
+      patchModel(latest => {
+        if (latest.id !== targetId) {
+          setStatus('Model changed before anchor was updated');
+          return null;
+        }
+        if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
+        return { anchors: movedAnchor(latest.anchors, anchorId, { name: nextName }) };
+      }, { targetId });
+    }, { signal: rs });
+
+    const kindBadge = node('span', KIND_LABELS[kind] || kind, 'library-anchor-kind');
+    kindBadge.dataset.anchorKindLabel = '';
+
+    const deleteBtn = button('Delete', 'delete-anchor', () => {
+      const targetId = getRecord()?.id;
+      if (!targetId) return;
+      if (getSelectedId() === anchorId) setSelectedId(null);
+      patchModel(latest => {
+        if (latest.id !== targetId) {
+          setStatus('Model changed before anchor was deleted');
+          return null;
+        }
+        if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
+        return { anchors: withoutAnchor(latest.anchors, anchorId) };
+      }, { targetId });
+    }, rs);
+    deleteBtn.dataset.anchorDelete = anchorId;
+    head.append(nameInput, kindBadge, deleteBtn);
+
+    // X / Y / Z fields in inches (model frame, one decimal).
+    const coordsRow = node('div', null, 'library-anchor-coords');
+    const axisInputs = ['X', 'Y', 'Z'].map((axisName, axisIndex) => {
+      const label = node('label', `${axisName} (in)`);
+      const input = node('input');
+      input.type = 'number';
+      input.step = '0.1';
+      input.dataset.anchorAxis = String(axisIndex);
+      input.setAttribute('aria-label', `${axisName} position in inches`);
+      input.addEventListener('change', () => {
+        const inches = Number(input.value);
+        const metres = Number.isFinite(inches) ? roundMetres(inches) : NaN;
+        if (!Number.isFinite(metres) || Math.abs(metres) > MAX_COORD_M) {
+          report(new Error('Enter a valid position in inches.'));
+          sync();
+          return;
+        }
+        const targetId = getRecord()?.id;
+        if (!targetId) return;
+        patchModel(latest => {
+          if (latest.id !== targetId) {
+            setStatus('Model changed before anchor was moved');
+            return null;
+          }
+          const existing = (latest.anchors || []).find(a => a.id === anchorId);
+          if (!existing) return null;
+          const nextAt = [...existing.at];
+          nextAt[axisIndex] = metres;
+          return { anchors: movedAnchor(latest.anchors, anchorId, { at: nextAt }) };
+        }, { targetId });
+      }, { signal: rs });
+      label.append(input);
+      coordsRow.append(label);
+      return input;
+    });
+
+    // Direction preset buttons (Down / Up / Out / Back).
+    const dirRow = node('div', null, 'editor-actions library-anchor-dirs');
+    dirRow.setAttribute('role', 'group');
+    dirRow.setAttribute('aria-label', 'Anchor direction');
+    const dirButtons = DIRECTION_PRESETS.map(([key, label, vec]) => {
+      const btn = button(label, `anchor-dir-${key}`, () => {
+        const record = getRecord();
+        const frame = getFrame() || record;
+        if (!record || !frame || frame.id !== record.id) {
+          setStatus('Wait for the model to load');
+          return;
+        }
+        const targetId = frame.id;
+        const dir = modelDir(frame, vec);
+        patchModel(latest => {
+          if (latest.id !== targetId) {
+            setStatus('Model changed before anchor direction was saved');
+            return null;
+          }
+          if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
+          return { anchors: movedAnchor(latest.anchors, anchorId, { dir }) };
+        }, { targetId });
+      }, rs);
+      btn.dataset.anchorDir = key;
+      btn.setAttribute('aria-pressed', 'false');
+      dirRow.append(btn);
+      return [key, vec, btn];
+    });
+
+    el.append(head, coordsRow, dirRow);
+
+    // Light-specific controls: Spot toggle, Cone angle (10-160), Share (> 0), inside warning.
+    let spotInput = null, coneWrap = null, coneInput = null, shareInput = null, warningEl = null;
+    if (kind === 'light') {
+      const lightOpts = node('div', null, 'library-anchor-light-opts');
+      const spotLabel = node('label', 'Spot', 'library-anchor-spot');
+      spotInput = node('input');
+      spotInput.type = 'checkbox';
+      spotInput.dataset.anchorSpot = '';
+      spotInput.setAttribute('aria-label', 'Spot light');
+      spotInput.addEventListener('change', () => {
+        const targetId = getRecord()?.id;
+        if (!targetId) return;
+        const coneDeg = spotInput.checked ? 60 : null;
+        patchModel(latest => {
+          if (latest.id !== targetId) {
+            setStatus('Model changed before anchor was updated');
+            return null;
+          }
+          if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
+          return { anchors: movedAnchor(latest.anchors, anchorId, { cone_deg: coneDeg }) };
+        }, { targetId });
+      }, { signal: rs });
+      spotLabel.prepend(spotInput);
+
+      coneWrap = node('label', 'Cone (°)', 'library-anchor-cone');
+      coneInput = node('input');
+      coneInput.type = 'number';
+      coneInput.min = '10';
+      coneInput.max = '160';
+      coneInput.step = '1';
+      coneInput.dataset.anchorCone = '';
+      coneInput.setAttribute('aria-label', 'Spot cone angle in degrees');
+      coneInput.addEventListener('change', () => {
+        const deg = Number(coneInput.value);
+        if (!Number.isFinite(deg) || deg < 10 || deg > 160) {
+          report(new Error('Cone angle must be from 10 to 160 degrees.'));
+          sync();
+          return;
+        }
+        const targetId = getRecord()?.id;
+        if (!targetId) return;
+        patchModel(latest => {
+          if (latest.id !== targetId) {
+            setStatus('Model changed before anchor was updated');
+            return null;
+          }
+          if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
+          return { anchors: movedAnchor(latest.anchors, anchorId, { cone_deg: deg }) };
+        }, { targetId });
+      }, { signal: rs });
+      coneWrap.append(coneInput);
+
+      const shareWrap = node('label', 'Share', 'library-anchor-share');
+      shareInput = node('input');
+      shareInput.type = 'number';
+      shareInput.min = '0.1';
+      shareInput.max = '1000';
+      shareInput.step = '0.1';
+      shareInput.dataset.anchorShare = '';
+      shareInput.setAttribute('aria-label', 'Light share');
+      shareInput.addEventListener('change', () => {
+        const val = Number(shareInput.value);
+        if (!Number.isFinite(val) || val <= 0 || val > 1000) {
+          report(new Error('Share must be above 0 and at most 1000.'));
+          sync();
+          return;
+        }
+        const targetId = getRecord()?.id;
+        if (!targetId) return;
+        patchModel(latest => {
+          if (latest.id !== targetId) {
+            setStatus('Model changed before anchor was updated');
+            return null;
+          }
+          if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
+          return { anchors: movedAnchor(latest.anchors, anchorId, { share: val }) };
+        }, { targetId });
+      }, { signal: rs });
+      shareWrap.append(shareInput);
+
+      lightOpts.append(spotLabel, coneWrap, shareWrap);
+
+      warningEl = node(
+        'p',
+        'This light point is inside the model. Light will be blocked unless the part around it glows.',
+        'library-anchor-warning',
+      );
+      warningEl.dataset.anchorInsideWarning = '';
+      warningEl.hidden = true;
+
+      el.append(lightOpts, warningEl);
+    }
+
+    function syncRow(anchor, record, selected, inside) {
+      el.classList.toggle('is-selected', !!selected);
+      el.setAttribute('aria-selected', String(!!selected));
+      if (document.activeElement !== nameInput) nameInput.value = anchor.name || '';
+      const at = anchor.at || [0, 0, 0];
+      axisInputs.forEach((input, i) => {
+        if (document.activeElement !== input) input.value = formatInches(at[i]);
+      });
+      const currentCopyDir = copyDir(record, anchor.dir || DIRECTIONS.down);
+      for (const [, vec, btn] of dirButtons) {
+        btn.setAttribute('aria-pressed', String(currentCopyDir.dot(vec) > 0.999));
+      }
+      if (kind === 'light') {
+        const isSpot = anchor.cone_deg != null;
+        spotInput.checked = isSpot;
+        coneWrap.hidden = !isSpot;
+        if (document.activeElement !== coneInput) coneInput.value = String(anchor.cone_deg ?? 60);
+        if (document.activeElement !== shareInput) shareInput.value = String(anchor.share ?? 1);
+        warningEl.hidden = !inside;
+      }
+    }
+
+    return { kind, el, abort: rowAbort, sync: syncRow };
+  }
+
+  function sync() {
+    const record = getRecord();
+    const model = getModel();
+    const frame = getFrame();
+    const modelReady = !!(model && record && frame && frame.id === record.id);
+    const anchors = record?.anchors || [];
+    const placing = getPlacing();
+    const selectedId = getSelectedId();
+
+    const hasMount = anchors.some(a => a.kind === 'mount');
+    const atLimit = anchors.length >= MAX_ANCHORS;
+    addLightBtn.disabled = !modelReady || atLimit;
+    addLightBtn.title = !modelReady
+      ? 'Wait for the model to load'
+      : atLimit ? `At most ${MAX_ANCHORS} anchors per model` : '';
+    addLightBtn.setAttribute('aria-pressed', String(placing === 'light'));
+
+    addMountBtn.disabled = !modelReady || (atLimit && !hasMount);
+    addMountBtn.title = !modelReady
+      ? 'Wait for the model to load'
+      : hasMount
+        ? 'Replaces the existing mount point'
+        : atLimit ? `At most ${MAX_ANCHORS} anchors per model` : '';
+    addMountBtn.setAttribute('aria-pressed', String(placing === 'mount'));
+
+    placingBar.hidden = !placing;
+    if (placing) {
+      placingText.textContent = placing === 'mount'
+        ? 'Click the model to place the mount point'
+        : 'Click the model to place the light point';
+    }
+
+    computeSuggestions(record, model, frame);
+    suggestBox.hidden = anchors.length > 0;
+    useSuggestBtn.disabled = !modelReady;
+
+    computeInside(record, model, frame);
+
+    const activeIds = new Set(anchors.map(a => a.id));
+    for (const [id, entry] of [...rowMap.entries()]) {
+      if (!activeIds.has(id)) {
+        entry.abort.abort();
+        entry.el.remove();
+        rowMap.delete(id);
+      }
+    }
+
+    const desiredEls = [];
+    for (const anchor of anchors) {
+      let entry = rowMap.get(anchor.id);
+      if (entry && entry.kind !== anchor.kind) {
+        entry.abort.abort();
+        entry.el.remove();
+        rowMap.delete(anchor.id);
+        entry = null;
+      }
+      if (!entry) {
+        entry = createRow(anchor);
+        rowMap.set(anchor.id, entry);
+      }
+      entry.sync(anchor, modelReady ? frame : record, selectedId === anchor.id, !!insideById.get(anchor.id));
+      desiredEls.push(entry.el);
+    }
+
+    // Only touch DOM order if needed so focused elements stay focused.
+    const curChildren = Array.from(listHost.children);
+    const sameOrder = curChildren.length === desiredEls.length
+      && desiredEls.every((el, i) => curChildren[i] === el);
+    if (!sameOrder) {
+      for (let i = 0; i < desiredEls.length; i++) {
+        const el = desiredEls[i];
+        const at = listHost.children[i];
+        if (at !== el) listHost.insertBefore(el, at || null);
+      }
+    }
+  }
+
+  function dispose() {
+    for (const entry of rowMap.values()) {
+      entry.abort.abort();
+      entry.el.remove();
+    }
+    rowMap.clear();
+  }
+
+  signal?.addEventListener('abort', dispose, { once: true });
+
+  return {
+    sync,
+    getSuggested: () => {
+      const record = getRecord();
+      return (record?.anchors || []).length === 0 ? cachedSuggestions : [];
+    },
+    dispose,
+  };
+}
