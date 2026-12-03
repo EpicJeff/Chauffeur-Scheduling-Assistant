@@ -531,6 +531,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
         role = surface === 'floor' ? 'floor' : piece.kind === 'porch' ? 'porch_ceiling' : 'ceiling';
         if (picked.part === 'ceiling' && hitLocal) point = hitLocal;
         else {
+          if (surface === 'ceiling' && view.allowCeilingPlaneFallback?.(building.id, piece.id) === false) return null;
           point = r.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -elevation - (surface === 'ceiling' ? pieceLevel.ceiling : (piece.floor_offset_ft || 0))), new THREE.Vector3());
           if (surface === 'ceiling' && (!point || (piece.polygon?.length >= 3 && !contains(piece.polygon, [point.x, point.y])))) return null;
         }
@@ -623,6 +624,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
   function ceilingAt(event, fromBelow = false) {
     const { building, room } = roomInQuestion(getPlan(), tools.selection()) || {};
     if (!room) return null;
+    if (fromBelow && view.allowCeilingPlaneFallback?.(building.id, room.id) === false) return null;
     const level = building.levels.find(l => l.id === room.level);
     if (!level) return null;
     const worldRay = ray(event), origin = local(building, worldRay.origin);

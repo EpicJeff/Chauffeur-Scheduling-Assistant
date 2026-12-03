@@ -226,8 +226,18 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   reflections.setMirrorStillHz(stage?.mirror_still_hz ?? 10);
   reflections.setProbeCloudSeconds(stage?.probe_cloud_s ?? 30);
   const raycaster = new THREE.Raycaster(); raycaster.layers.set(PICK_LAYER);
-  const pickInv = new THREE.Matrix4(), pickLocalPt = new THREE.Vector3(), pickLocalRay = new THREE.Ray();
+  const pickInv = new THREE.Matrix4(), pickLocalPt = new THREE.Vector3(), pickFloorPt = new THREE.Vector3(), pickLocalRay = new THREE.Ray();
   const visible = object => { for (let o = object; o; o = o.parent) if (!o.visible) return false; return true; };
+  const partPickable = (object, group, proxy) => {
+    if (!object.visible || pieceVisibility?.hidden(object.userData)) return false;
+    if (visible(group) && !viewing?.faded(group)) return true;
+    // Top-floor ceilings live in the roof group. Keep a drawn, visible
+    // ceiling pickable when only its roof group was hidden, while a
+    // ceiling hidden in a floor cutaway (state.view !== 'ext') stays off.
+    return object.userData.part === 'ceiling' && group.parent === twin.groups.roof
+      && state.view === 'ext' && (!viewing || viewing.roofAlpha(object.userData.buildingId) >= .5)
+      && visible(proxy);
+  };
   const faded = new Map();
   const fadeCopies = new Map();
   let editableLevel = null, selectionStyle = null, boundsCache = null, selectionBoundsRevision = 0;
@@ -804,6 +814,20 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // building's roof counts as shown while it is more than half faded in.
     levelShown(key) { return !viewing || viewing.levelAlpha(key) > .5; },
     roofShown(id) { return !viewing || viewing.roofAlpha(id) > .5; },
+    allowCeilingPlaneFallback(buildingId, pieceId) {
+      const proxy = twin?.pickObjects.get(`${buildingId}:${pieceId}`);
+      if (proxy?.userData.partObjects?.some(({ object, group }) =>
+        object.userData.part === 'ceiling' && partPickable(object, group, proxy))) return false;
+      if (state.view !== 'ext' || visibleLevels !== null) return true;
+      if (viewing) {
+        if (viewing.roofAlpha(buildingId) < .5) return true;
+        const b = plan.buildings.find(x => x.id === buildingId);
+        const room = b?.rooms?.find(r => r.id === pieceId);
+        const lv = room && b.levels?.find(l => l.id === room.level);
+        if (lv && b.levels.some(l => l.elevation > lv.elevation + 1e-4 && viewing.levelAlpha(`${buildingId}:${l.id}`) < .5)) return true;
+      }
+      return false;
+    },
     get site() { return site; },
     get materialManifest() { return manifest(kit); },
     async refreshMaterials(ids) {
@@ -1099,16 +1123,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         return { kind, id: pieceId, pieceId, part, point: water.point.toArray() };
       }
       if (!hit) return null;
-      const partPickable = (object, group, proxy) => {
-        if (!object.visible || pieceVisibility?.hidden(object.userData)) return false;
-        if (visible(group) && !viewing?.faded(group)) return true;
-        // Top-floor ceilings live in the roof group. Keep a drawn, visible
-        // ceiling pickable when only its roof group was hidden, while a
-        // ceiling hidden in a floor cutaway (state.view !== 'ext') stays off.
-        return object.userData.part === 'ceiling' && group.parent === twin.groups.roof
-          && state.view === 'ext' && (!viewing || viewing.roofAlpha(object.userData.buildingId) >= .5)
-          && visible(proxy);
-      };
       let cachedParent = null;
       const syncParent = parent => {
         if (parent === cachedParent) return;
@@ -1131,20 +1145,33 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const lv = b.levels?.find(l => l.id === room?.level);
         return !(lv && stairHoles(b, lv).some(h => contains(h, [pt.x, -pt.z])));
       };
-      const slabFromAbove = roomHit => {
-        if (roomHit.object.userData.kind !== 'room' || raycaster.ray.direction.y >= 0) return false;
+      const floorSlabDist = roomHit => {
+        if (roomHit.object.userData.kind !== 'room' || raycaster.ray.direction.y >= 0) return Infinity;
         const { buildingId, pieceId } = roomHit.object.userData;
         const parent = roomHit.object.parent;
-        if (!parent) return false;
+        if (!parent) return Infinity;
         const b = plan.buildings.find(x => x.id === buildingId);
         const room = b?.rooms?.find(r => r.id === pieceId);
-        if (!room || room.kind === 'porch') return false;
+        if (!room) return Infinity;
         const lv = b.levels?.find(l => l.id === room.level);
-        if (!lv) return false;
+        if (!lv) return Infinity;
+        const floorY = lv.elevation + (room.floor_offset_ft || 0);
         syncParent(parent);
         const pt = pickLocalPt.copy(roomHit.point).applyMatrix4(pickInv);
-        if (pt.y > lv.elevation + (room.floor_offset_ft || 0) + .05) return false;
-        return !(b.stairs?.length && stairHoles(b, lv).some(h => contains(h, [pt.x, -pt.z])));
+        if (pt.y <= floorY + .05) {
+          if (b.stairs?.length && stairHoles(b, lv).some(h => contains(h, [pt.x, -pt.z]))) return Infinity;
+          return roomHit.distance;
+        }
+        if (pickLocalRay.direction.y >= -1e-6) return Infinity;
+        const t = (floorY - pickLocalRay.origin.y) / pickLocalRay.direction.y;
+        if (t < 0) return Infinity;
+        const px = pickLocalRay.origin.x + pickLocalRay.direction.x * t;
+        const pz = pickLocalRay.origin.z + pickLocalRay.direction.z * t;
+        if (room.polygon?.length >= 3 && !contains(room.polygon, [px, -pz])) return Infinity;
+        if (b.stairs?.length && stairHoles(b, lv).some(h => contains(h, [px, -pz]))) return Infinity;
+        const worldPt = pickLocalPt.set(px, floorY, pz).applyMatrix4(parent.matrixWorld);
+        if (viewing && worldPt.y > viewing.cutAt(roomHit.object) + .02) return Infinity;
+        return worldPt.distanceTo(raycaster.ray.origin);
       };
       const refineHit = (candidate, skipCeiling) => {
         const proxy = candidate.object;
@@ -1163,16 +1190,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         return partHits.find(h => !viewing || h.point.y <= viewing.cutAt(h.object) + .02) || null;
       };
       // Room boxes overlap across storeys and extend above sloped ceilings.
-      // Rank room hits (and roof/floor proxies behind a drawn ceiling) by their
-      // exact drawn surfaces or solid slabs, never an empty proxy side exit.
-      // Bound refinement by each proxy box's entry distance along the ray.
+      // Rank room hits alongside nearer non-room occluders (walls, objects,
+      // roofs, openings) by their exact drawn surfaces or solid slabs, never
+      // an empty proxy side exit. Bound refinement by box entry distance.
       let exact = null;
       if (['room', 'roof', 'floor'].includes(hit.object.userData.kind)) {
         const seenRooms = new Set();
         const roomHits = hits.filter(h => h.object.userData.kind === 'room' && !seenRooms.has(h.object) && (seenRooms.add(h.object), true));
-        if (hit.object.userData.kind === 'room' && roomHits.length <= 1) {
-          exact = refineHit(hit);
-        } else if (roomHits.length) {
+        if (roomHits.length) {
           const entryDistOf = roomHit => {
             const { buildingId, pieceId } = roomHit.object.userData;
             const bounds = twin.pieceBounds.get(`${buildingId}:${pieceId}`);
@@ -1184,21 +1209,35 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             return hitPt ? Math.min(roomHit.distance, hitPt.applyMatrix4(parent.matrixWorld).distanceTo(raycaster.ray.origin)) : 0;
           };
           if (hit.object.userData.kind === 'room') {
-            const ordered = roomHits
-              .map(roomHit => ({ roomHit, entryDist: entryDistOf(roomHit) }))
-              .sort((a, b) => a.entryDist - b.entryDist);
-            let bestHit = null, bestExact = null, bestDist = Infinity;
+            const firstOther = hits.find(h => h.object.userData.kind !== 'room') || null;
+            let bestHit = firstOther, bestExact = null, bestDist = firstOther ? firstOther.distance : Infinity;
+            let bestFloorPt = null;
+            const ordered = roomHits.length === 1
+              ? [{ roomHit: roomHits[0], entryDist: entryDistOf(roomHits[0]) }]
+              : roomHits.map(roomHit => ({ roomHit, entryDist: entryDistOf(roomHit) })).sort((a, b) => a.entryDist - b.entryDist);
             for (const { roomHit, entryDist } of ordered) {
               if (entryDist > bestDist + 1e-4) break;
               const fromBelow = slabFromBelow(roomHit);
               const candExact = refineHit(roomHit, fromBelow);
-              const isSolidSlab = fromBelow || (!candExact && slabFromAbove(roomHit));
-              const candDist = candExact ? candExact.distance : isSolidSlab ? roomHit.distance : Infinity;
+              let candDist = Infinity, floorPt = null;
+              if (candExact) candDist = candExact.distance;
+              else if (fromBelow) candDist = roomHit.distance;
+              else {
+                const fDist = floorSlabDist(roomHit);
+                if (fDist < Infinity) {
+                  candDist = fDist;
+                  if (fDist !== roomHit.distance) floorPt = pickLocalPt;
+                }
+              }
               if (candDist < bestDist - 1e-6) {
                 bestHit = roomHit; bestExact = candExact; bestDist = candDist;
+                bestFloorPt = floorPt ? pickFloorPt.copy(floorPt) : null;
               }
             }
-            if (bestHit) { hit = bestHit; exact = bestExact; }
+            if (bestHit) {
+              hit = bestFloorPt ? { ...bestHit, distance: bestDist, point: bestFloorPt.clone() } : bestHit;
+              exact = bestExact;
+            }
           } else {
             let bestDist = hit.distance;
             const ceilingRooms = roomHits.filter(h => h.object.userData.partObjects?.some(p => p.object.userData.part === 'ceiling'));

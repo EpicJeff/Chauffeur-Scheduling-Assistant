@@ -414,6 +414,174 @@ await test('room_ranking_preserves_nearest_proxy_without_drawn_hit_and_overlappi
   } finally { s3.dispose(); }
 });
 
+await test('missed_vaulted_ceiling_never_falls_back_to_nominal_plane_while_cutaway_still_does', async () => {
+  const plan = planOpenPlanTwoRooms({ r1Ceiling: true, r2Ceiling: false });
+  plan.buildings[0].roof.sections = [{
+    id: 'rf1', kind: 'gable', rect: [0, 0, 20, 16], plate: 9, pitch: 6, ridge: 'x', overhang: 1, level: 'L1',
+  }];
+  const s = await mountScene(plan);
+  const sent = [], errors = [];
+  const bar = document.getElementById('device-tools'); bar.replaceChildren();
+  const done = document.createElement('button'); done.id = 'device-cancel';
+  const note = document.getElementById('device-note');
+  bar.append(note, done);
+  const editor = createFixtureEditor({
+    view: s.view, tools: s.tools, library: s.library, getPlan: () => plan,
+    op: async o => { sent.push(o); }, canEdit: () => true, signal: s.signal.signal,
+    report: e => errors.push(e),
+  });
+  try {
+    // Review Repro 1 exact camera: leaves r1 open side at x=10, z=10.67 below the 12.73 ft vaulted ceiling.
+    s.look([2, 8, 4], [8, 8, 9]);
+    const ev = s.centerEvent();
+
+    // (a) Roof visible: pick hits the roof deck behind r2 (never r1's missed ceiling); fixture click refuses.
+    const pickedRoof = s.view.pick(ev.clientX, ev.clientY);
+    assert.equal(pickedRoof?.kind, 'roof', `expected roof behind open side, got ${pickedRoof?.kind}:${pickedRoof?.id}`);
+    const surfRoof = s.library.surfaceAt(ev, { modelParts: false });
+    assert.equal(surfRoof?.kind, 'roof', 'surfaceAt must not invent r1 nominal ceiling at z=9');
+
+    editor.add('light.a', 'point');
+    assert.equal(editor.pointerDown(ev), true);
+    await editor.pointerUp(ev);
+    assert.equal(sent.length, 0, 'missed vaulted ceiling with roof behind must emit 0 ops');
+    assert.equal(document.getElementById('device-note').textContent, 'Click a ceiling, wall or floor');
+
+    // (b) Roof hidden in whole-house view: pick returns r1 proxy without ceiling part; surfaceAt MUST return null.
+    s.view.groups.roof.visible = false;
+    const pickedRoom = s.view.pick(ev.clientX, ev.clientY);
+    assert.equal(pickedRoom?.kind, 'room');
+    assert.equal(pickedRoom?.id, 'r1');
+    assert.equal(pickedRoom?.part, undefined);
+    assert.equal(s.library.surfaceAt(ev, { modelParts: false }), null,
+      'missed drawn vaulted ceiling must not fall back to nominal level ceiling plane');
+
+    // Even with r1 selected, implicit fromBelow ceilingAt must not invent the nominal plane while ceiling is drawn.
+    s.tools.selection = () => ({ kind: 'room', id: 'r1', building: 'h' });
+    editor.add('light.a', 'point');
+    assert.equal(editor.pointerDown(ev), true);
+    await editor.pointerUp(ev);
+    assert.equal(sent.length, 0, 'missed drawn vaulted ceiling with roof hidden must emit 0 ops');
+    assert.equal(document.getElementById('device-note').textContent, 'Click a ceiling, wall or floor');
+
+    // (c) Deliberate floor cutaway keeps the bounded nominal-plane fallback when ceiling is not drawn.
+    s.view.setView('h:L1');
+    s.look([2, 8, 4], [8, 8, 9]);
+    const cutSurf = s.library.surfaceAt(s.centerEvent(), { modelParts: false });
+    assert.ok(cutSurf, 'cutaway view keeps bounded nominal-plane fallback');
+    assert.equal(cutSurf.kind, 'room');
+    assert.equal(cutSurf.piece.id, 'r1');
+    assert.equal(cutSurf.surface, 'ceiling');
+    near(cutSurf.point[0], 8, 0.1, 'cutaway nominal x');
+    near(cutSurf.point[1], 8, 0.1, 'cutaway nominal y');
+    near(cutSurf.point[2], 9, 0.05, 'cutaway nominal z');
+    assert.deepEqual(errors, []);
+  } finally { s.dispose(); }
+});
+
+await test('solid_wall_occludes_farther_room_ceiling_on_same_ray', async () => {
+  const plan = planOpenPlanTwoRooms();
+  plan.buildings[0].rooms = [
+    { id: 'r1', level: 'L1', polygon: square(0, 0, 10, 16), state: 'settled', ceiling_material: { id: 'interior_wall' } },
+    { id: 'hall', level: 'L1', polygon: square(10, 0, 4, 16), state: 'settled', ceiling_material: { id: 'interior_wall' } },
+    { id: 'r3', level: 'L1', polygon: square(14, 0, 6, 16), state: 'settled', ceiling_material: { id: 'interior_wall' } },
+  ];
+  plan.buildings[0].walls.push({
+    id: 'middle', level: 'L1', from: [14, 0], to: [14, 16], height: 9, thickness: 0.5, exterior: false, state: 'settled',
+  });
+  const s = await mountScene(plan);
+  const sent = [], errors = [];
+  const bar = document.getElementById('device-tools'); bar.replaceChildren();
+  const done = document.createElement('button'); done.id = 'device-cancel';
+  const note = document.getElementById('device-note');
+  bar.append(note, done);
+  const editor = createFixtureEditor({
+    view: s.view, tools: s.tools, library: s.library, getPlan: () => plan,
+    op: async o => { sent.push(o); }, canEdit: () => true, signal: s.signal.signal,
+    report: e => errors.push(e),
+  });
+  try {
+    // Review Repro 2 exact camera: looks through open r1/hall boundary into solid wall at x=14 before r3's ceiling.
+    s.look([5, 8, 4], [18, 8, 8.73]);
+    const ev = s.centerEvent();
+
+    const picked = s.view.pick(ev.clientX, ev.clientY);
+    assert.ok(picked, 'pick must hit the intervening wall');
+    assert.equal(picked.kind, 'wall', `nearer solid wall must occlude r3 ceiling, got ${picked.kind}:${picked.id}`);
+    assert.equal(picked.id, 'middle');
+
+    const surf = s.library.surfaceAt(ev, { modelParts: false });
+    assert.ok(surf);
+    assert.equal(surf.kind, 'wall');
+    assert.equal(surf.piece.id, 'middle');
+
+    editor.add('light.a', 'point');
+    assert.equal(editor.pointerDown(ev), true);
+    await editor.pointerUp(ev);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].op, 'add_light_fixture');
+    // Fixture lands on the near face of wall `middle` (x = 14 - 0.25 - 1/12 = 13.67), never on r3's ceiling (x ~ 18).
+    near(sent[0].fixture.at[0], 14 - 0.25 - 1 / 12, 0.1, 'fixture must land on wall middle, not r3 ceiling');
+    assert.ok(sent[0].fixture.at[0] < 14, 'no fixture past the solid wall on r3');
+    assert.deepEqual(errors, []);
+  } finally { s.dispose(); }
+});
+
+await test('upward_click_on_roof_from_inside_room_refuses_while_outside_roof_click_still_places', async () => {
+  const plan = planFlat1({ ceiling: false });
+  const s = await mountScene(plan);
+  const sent = [], errors = [];
+  const bar = document.getElementById('device-tools'); bar.replaceChildren();
+  const done = document.createElement('button'); done.id = 'device-cancel';
+  const note = document.getElementById('device-note');
+  bar.append(note, done);
+  const editor = createFixtureEditor({
+    view: s.view, tools: s.tools, library: s.library, getPlan: () => plan,
+    op: async o => { sent.push(o); }, canEdit: () => true, signal: s.signal.signal,
+    report: e => errors.push(e),
+  });
+  try {
+    // Review Repro 3 exact camera: inside unceilinged r1 looking up at flat roof rf1 (plate 9).
+    s.look([10, 8, 4], [10, 8, 9]);
+    const ev = s.centerEvent();
+
+    const picked = s.view.pick(ev.clientX, ev.clientY);
+    assert.equal(picked?.kind, 'roof');
+    assert.equal(picked?.id, 'rf1');
+
+    const surf = s.library.surfaceAt(ev, { modelParts: false });
+    assert.equal(surf?.kind, 'roof');
+    assert.equal(surf?.piece.id, 'rf1');
+
+    editor.add('light.a', 'point');
+    assert.equal(editor.pointerDown(ev), true);
+    await editor.pointerUp(ev);
+    assert.equal(sent.length, 0, 'upward roof click from inside room must emit 0 ops');
+    assert.equal(document.getElementById('device-note').textContent, 'Click a ceiling, wall or floor');
+
+    // Positive control: clicking the same roof rf1 from outside still places on the roof.
+    s.look([10, -15, 25], [10, 8, 9]);
+    const extEv = s.centerEvent();
+    const extPick = s.view.pick(extEv.clientX, extEv.clientY);
+    assert.equal(extPick?.kind, 'roof');
+    assert.equal(extPick?.id, 'rf1');
+    const extSurf = s.library.surfaceAt(extEv, { modelParts: false });
+    assert.equal(extSurf?.kind, 'roof');
+
+    editor.add('light.a', 'point');
+    assert.equal(editor.pointerDown(extEv), true);
+    await editor.pointerUp(extEv);
+    assert.equal(sent.length, 1, 'clicking the same roof from outside must still place a fixture');
+    assert.equal(sent[0].op, 'add_light_fixture');
+    assert.equal(sent[0].fixture.building, 'h');
+    assert.equal(sent[0].fixture.level, 'L1');
+    near(sent[0].fixture.at[0], 10, 0.2, 'exterior roof fixture x');
+    near(sent[0].fixture.at[1], 8, 0.2, 'exterior roof fixture y');
+    near(sent[0].fixture.at[2], 9, 0.1, 'exterior roof fixture z');
+    assert.deepEqual(errors, []);
+  } finally { s.dispose(); }
+});
+
 finish();
 """
 

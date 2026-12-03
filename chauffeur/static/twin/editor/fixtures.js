@@ -17,6 +17,7 @@ import { anchorsOf } from '../model_anchors.js';
 import { libraryModelHref } from './library.js';
 import { fixtureModelHit, SOURCE_LAYER } from '../fixture_models.js';
 import { PICK_LAYER, contains } from '../twin_generator.js';
+import { heightAt } from '../twin_roof.js';
 
 const FT = .3048;
 const MOUNT_HINT = 'Use Move to set the mounting surface.';
@@ -389,25 +390,29 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     return f.ref === 'floor' && level ? (b.base || 0) + buildingGround(getPlan(), b) + level.elevation : 0;
   }
   const absolute = (f, p) => [p[0], p[1], p[2] + height(f, p)];
-  function upwardInRoom(event) {
+  function upwardInRoom(event, hit = null) {
     if (!view.camera) return false;
     view.camera.updateMatrixWorld(true);
     screenRay(ray, view, event);
     if (!(ray.ray.direction.y > 0)) return false;
-    const picked = view.pick?.(event.clientX, event.clientY);
-    if (['room', 'floor'].includes(picked?.kind)) return true;
+    if (!hit) {
+      const picked = view.pick?.(event.clientX, event.clientY);
+      if (['room', 'floor'].includes(picked?.kind)) return true;
+    }
     const plan = getPlan();
     for (const b of plan?.buildings || []) {
       const a = -(b.rotation || 0) * Math.PI / 180, pos = b.position || [0, 0];
       const ox = ray.ray.origin.x / FT - pos[0], oy = -ray.ray.origin.z / FT - pos[1];
       const lx = Math.cos(a) * ox - Math.sin(a) * oy, ly = Math.sin(a) * ox + Math.cos(a) * oy;
       const lz = ray.ray.origin.y / FT - (b.base || 0) - buildingGround(plan, b);
+      const roofZ = b.roof?.sections?.length ? heightAt(b.roof.sections, lx, ly) : null;
       for (const r of b.rooms || []) {
         if (r.state === 'ghost' || !(r.polygon?.length >= 3)) continue;
+        if (r.kind === 'porch' && roofZ == null) continue;
         const lv = b.levels?.find(l => l.id === r.level);
         if (!lv) continue;
         const lo = lv.elevation + (r.floor_offset_ft || 0) - .05;
-        const hi = lv.elevation + (lv.ceiling || 9) + 12;
+        const hi = roofZ != null ? roofZ + .05 : lv.elevation + (lv.ceiling || 9) + 12;
         if (lz >= lo && lz <= hi && contains(r.polygon, [lx, ly])) return true;
       }
     }
@@ -417,6 +422,13 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     const { standOff: gap = false, onSurface = gap } = typeof standOff === 'object' && standOff
       ? standOff : { standOff: !!standOff, onSurface: !!standOff };
     const hit = library.surfaceAt(event) || library.ceilingAt?.(event, true);
+    if ((!hit || ['roof', 'dormer'].includes(hit.kind)) && upwardInRoom(event, hit)) {
+      if (!aiming) {
+        const note = el('device-note');
+        if (note) note.textContent = 'Click a ceiling, wall or floor';
+      }
+      return null;
+    }
     // Pool and spa water answer the pick with no building: that is a ground placement.
     if (hit?.building) {
       const b = hit.building, a = (b.rotation || 0) * Math.PI / 180, p = b.position || [0, 0];
@@ -435,13 +447,6 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
         z + (b.base || 0) + buildingGround(getPlan(), b)], building: b.id, level: hit.level, normal,
         ceiling: hit.kind === 'room' && hit.surface === 'ceiling', floor: (b.levels.find(l => l.id === hit.level)?.elevation || 0)
           + (hit.room?.floor_offset_ft || 0) + (b.base || 0) + buildingGround(getPlan(), b) };
-    }
-    if (!hit && upwardInRoom(event)) {
-      if (!aiming) {
-        const note = el('device-note');
-        if (note) note.textContent = 'Click a ceiling, wall or floor';
-      }
-      return null;
     }
     const p = library.ground(event); return p && { at: [...p, groundAt(getPlan(), ...p)], ground: true, normal: [0, 0, 1] };
   }
