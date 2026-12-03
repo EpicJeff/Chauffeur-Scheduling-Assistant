@@ -12,7 +12,25 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
  if(config.persisted){assert.equal(toggle.checked,true);window.dispatchEvent(new Event('pagehide'));console.log('Stored check-mode preference restored on boot');process.exit(0);}
  assert.equal(toggle.checked,false);let calls=0;const tables=[];
  console.table=rows=>tables.push(rows);
- const diffs=[{owner:'b:w',material:'wall',kind:'changed'}];
+ if(config.retries){
+  const waitForCheck=async predicate=>{for(let i=0;i<200&&!predicate();i++)await wait(50);assert.ok(predicate(),'edit check completes within 10 seconds');};
+  editorView.verifyParity=async()=>{calls++;return {ok:null,reason:'Not ready'};};
+  toggle.checked=true;toggle.dispatchEvent(new Event('change',{bubbles:true}));
+  await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[14,16,3]}},{label:'Moving the wall'});
+  const skipped='Edit check skipped: the scene did not settle';
+  await waitForCheck(()=>document.getElementById('editor-status').textContent===skipped);
+  assert.equal(calls,10);
+  document.body.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'a'}));
+  await wait(750);assert.equal(calls,10,'retry limit clears the pending check');
+  editorView.verifyParity=async()=>{calls++;return calls===11?{ok:null}:{ok:true,diffs:[],ms:1};};
+  await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[16,16,3]}},{label:'Another wall move'});
+  document.getElementById('editor-status').textContent='Keep this status after retry';
+  await waitForCheck(()=>calls===12);await wait(750);assert.equal(calls,12,'new edit resets the retry count');
+  assert.equal(document.getElementById('editor-status').textContent,'Keep this status after retry');
+  assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
+  window.dispatchEvent(new Event('pagehide'));console.log('Not-ready checks stop after 10 attempts and a new edit resets the limit');process.exit(0);
+ }
+ const diffs=[{owner:'b:w',material:'wall',kind:'changed'},{owner:'b:w',material:'trim',kind:'missing'}];
  editorView.verifyParity=async()=>{calls++;return {ok:false,diffs,ms:1};};
  toggle.checked=true;toggle.dispatchEvent(new Event('change',{bubbles:true}));
  assert.equal(localStorage.getItem('twin-check-edits'),'true');
@@ -23,14 +41,17 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
  const pointer=new PointerEvent('pointerdown',{bubbles:true,pointerId:9,buttons:1});document.body.dispatchEvent(pointer);
  await wait(650);assert.equal(calls,0,'a held pointer never runs parity');
  document.body.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerId:9,buttons:0}));
- await until(()=>calls===1);assert.equal(document.getElementById('editor-status').textContent,'Edit check: Moving the wall left 1 pieces out of date');assert.deepEqual(tables,[diffs]);
+ await until(()=>calls===1);assert.equal(document.getElementById('editor-status').textContent,'Edit check: Moving the wall left 1 piece out of date');assert.deepEqual(tables,[diffs]);
+ diffs.push({owner:'b:door',material:'door',kind:'changed'});
+ await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[15,16,3]}},{label:'Moving two pieces'});
+ await until(()=>calls===2);assert.equal(document.getElementById('editor-status').textContent,'Edit check: Moving two pieces left 2 pieces out of date');
  editorView.verifyParity=async()=>{calls++;return {ok:true,diffs:[],ms:1};};
  document.getElementById('editor-status').textContent='Keep this status';
  await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[16,16,3]}},{label:'Another wall move'});
- await until(()=>calls===2);assert.equal(document.getElementById('editor-status').textContent,'Keep this status');
+ await until(()=>calls===3);assert.equal(document.getElementById('editor-status').textContent,'Keep this status');
  await hooks.op({op:'update_effect_fixture',id:'effect-test',change:{at:[18,16,3]}});
  toggle.checked=false;toggle.dispatchEvent(new Event('change',{bubbles:true}));
- assert.equal(localStorage.getItem('twin-check-edits'),'false');await wait(700);assert.equal(calls,2,'turning off cancels pending check');
+ assert.equal(localStorage.getItem('twin-check-edits'),'false');await wait(700);assert.equal(calls,3,'turning off cancels pending check');
  assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
  window.dispatchEvent(new Event('pagehide'));console.log('Check-mode persistence, idle, drag, mismatch, pass and cancellation passed');process.exit(0);
 }catch(error){console.error(error);process.exit(1);}
@@ -39,6 +60,6 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
 if __name__ == '__main__':
     ids = sorted(set(re.findall(r'id="([\w-]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))) | {'piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect', 'editor-save-state', 'rail-select', 'rail-move', 'rail-rotate', 'rail-scale', 'rail-library'})
     failed = 0
-    for persisted in (False, True):
-        failed += bool(run(DRIVER, {'stubs': STUBS, 'ids': ids, 'case': 'check_edits', 'persisted': persisted}, timeout=45))
+    for options in ({}, {'persisted': True}, {'retries': True}):
+        failed += bool(run(DRIVER, {'stubs': STUBS, 'ids': ids, 'case': 'check_edits', **options}, timeout=45))
     sys.exit(bool(failed))

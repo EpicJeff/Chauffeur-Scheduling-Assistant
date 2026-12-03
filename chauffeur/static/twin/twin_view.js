@@ -2014,10 +2014,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return { path: 'deform', selection };
     },
     verifyParity() {
-      if (parityWork) return parityWork;
+      if (parityWork) return parityWork.catch(() => {}).then(() => view.verifyParity());
       if (!view.ready || disposed || rebuildWork || view.yardSettling)
         return Promise.resolve({ ok: null, reason: 'The scene is not ready or is rebuilding.' });
-      const stamp = revision, sourcePlan = structuredClone(plan), started = performance.now();
+      const stamp = revision, shown = plan, sourcePlan = structuredClone(plan), started = performance.now();
       const work = (async () => {
         let cold;
         try {
@@ -2027,7 +2027,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             stage: stageForPlan(sourcePlan), previous: null, materials: new Map(), skyCover: cold.skyCover });
           cold.groups.site.add(yard.group);
           await cold.ready;
-          if (disposed || stamp !== revision || rebuildWork || !view.ready || view.yardSettling)
+          if (disposed || stamp !== revision || plan !== shown || rebuildWork || !view.ready || view.yardSettling)
             return { ok: null, reason: 'The scene changed during the check.' };
           const reference = fingerprintScene(cold.root);
           // Suspend presentation without destroying its clones or starting an async

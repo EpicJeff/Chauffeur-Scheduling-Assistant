@@ -4,7 +4,7 @@ import { Matrix3, Matrix4, Vector3 } from 'three';
 export const PARITY_PROVEN = new Set();
 const PICK_MASK = (1 << 31) >>> 0;
 const rounded = (value, precision) => Math.round(value * precision) / precision || 0;
-const materialKey = m => JSON.stringify([m.userData?.materialKey ?? m.name ?? m.type,
+const materialKey = m => JSON.stringify([m.userData?.materialKey || m.name || m.type,
   m.color?.getHexString() ?? null, !!m.transparent, rounded(m.opacity ?? 1, 100), m.side ?? null, !!m.map]);
 const named = o => o.name || `${o.type}[${o.parent ? o.parent.children.filter(c => c.type === o.type).indexOf(o) : 0}]`;
 

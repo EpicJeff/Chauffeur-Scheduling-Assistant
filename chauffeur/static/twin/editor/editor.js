@@ -49,29 +49,38 @@ export async function boot() {
   const lifecycle = new AbortController();
   const checkEditsToggle = el('editor-check-edits');
   let checkEdits = false, checkTimer = null, checkPending = false, checkRevision = 0, lastEditLabel = '';
+  let checkAttempts = 0;
   const checkPointers = new Set();
   try { checkEdits = localStorage.getItem('twin-check-edits') === 'true'; } catch { /* Keep the opt-in in memory. */ }
   checkEditsToggle.checked = checkEdits;
   function cancelEditCheck() {
     ++checkRevision; clearTimeout(checkTimer); checkTimer = null; checkPending = false;
+    checkAttempts = 0;
   }
-  function scheduleEditCheck() {
+  function scheduleEditCheck(attempts = 0) {
     clearTimeout(checkTimer);
     if (!checkEdits || lifecycle.signal.aborted) return;
+    checkAttempts = attempts;
     checkPending = true;
     const version = ++checkRevision;
     checkTimer = setTimeout(async () => {
       checkTimer = null;
       if (version !== checkRevision || !checkEdits) return;
-      if (checkPointers.size || tools?.dragging() || lot?.dragging()) { scheduleEditCheck(); return; }
+      if (checkPointers.size || tools?.dragging() || lot?.dragging()) { scheduleEditCheck(checkAttempts); return; }
       const label = lastEditLabel || 'The last change';
       try {
         const result = await view?.verifyParity();
         if (version !== checkRevision || !checkEdits || lifecycle.signal.aborted) return;
-        if (result?.ok === null) { scheduleEditCheck(); return; }
+        if (result?.ok === null) {
+          if (++checkAttempts < 10) { scheduleEditCheck(checkAttempts); return; }
+          checkPending = false;
+          el('editor-status').textContent = 'Edit check skipped: the scene did not settle';
+          return;
+        }
         checkPending = false;
         if (result?.ok === false) {
-          el('editor-status').textContent = `Edit check: ${label} left ${result.diffs.length} pieces out of date`;
+          const count = new Set(result.diffs.map(d => d.owner)).size;
+          el('editor-status').textContent = `Edit check: ${label} left ${count} ${count === 1 ? 'piece' : 'pieces'} out of date`;
           console.table(result.diffs);
         }
       } catch (error) { if (version === checkRevision) checkPending = false; console.warn('Edit check failed', error); }
@@ -85,11 +94,11 @@ export async function boot() {
   const checkActivity = event => {
     if (event.type === 'pointerdown') checkPointers.add(event.pointerId);
     if (event.type === 'pointerup' || event.type === 'pointercancel') checkPointers.delete(event.pointerId);
-    if (checkPending) scheduleEditCheck();
+    if (checkPending) scheduleEditCheck(checkAttempts);
   };
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'keydown', 'keyup', 'input'])
     document.addEventListener(type, checkActivity, { capture: true, signal: lifecycle.signal });
-  window.addEventListener('blur', () => { checkPointers.clear(); if (checkPending) scheduleEditCheck(); }, { signal: lifecycle.signal });
+  window.addEventListener('blur', () => { checkPointers.clear(); if (checkPending) scheduleEditCheck(checkAttempts); }, { signal: lifecycle.signal });
   let visibilityHouse = 'current', visibilityLoaded = false;
   try { visibilityHouse = localStorage.getItem('chauffeur.editor.visibility.house') || 'current'; } catch { /* Storage can be unavailable. */ }
   const visibility = createVisibility({ houseId: visibilityHouse });

@@ -5,7 +5,18 @@ from twin_editor_dom import run_node
 from test_twin_building_reuse_js import DRIVER as BUILDING_DRIVER
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER = BUILDING_DRIVER.split('await test(', 1)[0] + r"""
+PREFIX = BUILDING_DRIVER.split('await test(', 1)[0].replace('return next(spec, ctx);', """
+  if (spec === './twin_generator.js') return {url:data(`
+    export * from '${file('static/twin/twin_generator.js')}';
+    import {buildTwin as build} from '${file('static/twin/twin_generator.js')}';
+    export function buildTwin(...args) {
+      const twin=build(...args);
+      if(globalThis.parityReadyGate) twin.ready=Promise.all([twin.ready,globalThis.parityReadyGate]);
+      globalThis.parityPlans?.push(args[0]);
+      return twin;
+    }`),shortCircuit:true};
+  return next(spec, ctx);""")
+DRIVER = PREFIX + r"""
 const {fingerprintScene:fp,diffFingerprints:diff,PARITY_PROVEN}=await import(file('static/twin/scene_parity.js'));
 const geometry=()=>new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute([0,0,0,1,0,0,0,1,0],3));
 const mesh=(id='wall')=>{const m=new T.Mesh(geometry(),new T.MeshStandardMaterial({name:'wall',color:0xabcdef}));Object.assign(m.userData,{buildingId:'a',pieceId:id});return m;};
@@ -31,6 +42,14 @@ await test('moved_vertex_hidden_and_material',()=>{
  a.visible=true;a.material.color.set(0xff0000);
  // A material is part of the bucket identity: replacing it removes and adds a bucket.
  assert.deepEqual(diff(before,fp(a)).map(d=>d.kind).sort(),['extra','missing']);
+});
+await test('unnamed_materials_fall_back_to_type',()=>{
+ const a=mesh(),b=mesh();
+ a.material=new T.MeshStandardMaterial({color:0xabcdef});
+ b.material=new T.MeshBasicMaterial({color:0xabcdef});
+ a.material.userData.materialKey='';b.material.userData.materialKey='';
+ assert.notDeepEqual(fp(a),fp(b));
+ assert.deepEqual(diff(fp(a),fp(b)).map(d=>d.kind).sort(),['extra','missing']);
 });
 await test('pick_selection_and_hidden_ancestors',()=>{
  const root=new T.Group(),pick=mesh();pick.layers.set(31);root.add(pick);
@@ -72,10 +91,30 @@ await test('presentation_and_resources_survive_and_calls_serialize',async()=>{
   const snapshot=()=>{const rows=[];v.scene.traverse(o=>{if(o.geometry)rows.push([o,o.material,o.visible,JSON.stringify(o.geometry.groups)]);});return rows;};
   const before=snapshot(),materials=new Set(before.flatMap(r=>[].concat(r[1]||[]))),geometries=new Set(before.map(r=>r[0].geometry));let disposed=0;
   for(const resource of [...materials,...geometries])resource.addEventListener('dispose',()=>disposed++);
-  const [a,b]=await Promise.all([v.verifyParity(),v.verifyParity()]);assert.equal(a.ok,true,JSON.stringify(a));assert.deepEqual(a,b);assert.deepEqual(snapshot(),before);assert.equal(disposed,0);
+  const first=v.verifyParity(),second=v.verifyParity();assert.notEqual(first,second);
+  const [a,b]=await Promise.all([first,second]);assert.equal(a.ok,true,JSON.stringify(a));assert.equal(b.ok,true,JSON.stringify(b));assert.deepEqual(a.diffs,b.diffs);assert.deepEqual(snapshot(),before);assert.equal(disposed,0);
   const work=v.rebuild(structuredClone(v.plan));assert.equal((await v.verifyParity()).ok,null);await work;
  }finally{v.dispose();}
  assert.equal((await v.verifyParity()).ok,null);
+});
+await test('kept_drag_invalidates_pending_check_and_next_caller_checks_current_plan',async()=>{
+ const v=await mount();let release;
+ try{
+  globalThis.parityPlans=[];
+  globalThis.parityReadyGate=new Promise(resolve=>release=resolve);
+  const first=v.verifyParity();assert.equal(parityPlans.length,1);
+  const next=structuredClone(v.plan);next.buildings[0].openings[0].at++;
+  const before=v.worldBox('door','a');
+  v.rebuildLevel('a','L1',next,{openings:['door']},{keep:true});
+  assert.equal(v.plan,next);assert.notDeepEqual(v.worldBox('door','a'),before);
+  const second=v.verifyParity();assert.notEqual(first,second);
+  assert.equal(parityPlans.length,1,'second caller waits before building');
+  delete globalThis.parityReadyGate;release();
+  assert.deepEqual(await first,{ok:null,reason:'The scene changed during the check.'});
+  const result=await second;assert.notEqual(result.ok,null);
+  assert.equal(parityPlans.length,2);assert.deepEqual(parityPlans[1],next);
+  const current=await v.verifyParity();assert.equal(result.ok,current.ok);assert.deepEqual(result.diffs,current.diffs);
+ }finally{release?.();delete globalThis.parityReadyGate;delete globalThis.parityPlans;v.dispose();}
 });
 await test('room_focus_and_ghost_extras',async()=>{
  const p=fixture();p.buildings[0].openings.push({id:'loose',level:'L1',kind:'door',position:[7,7],width:2,sill:0,head:7,state:'ghost'});
