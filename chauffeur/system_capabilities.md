@@ -14,6 +14,7 @@ Design `docs/design/room-flat-ceilings.md`; plan `docs/design/room-flat-ceilings
 - **Cost.** Ceilings batch per parent group and material. Owner house: draws 85 -> 93 (+8, ceiling draws 8), triangles 94,274 -> 95,273 (+999). No new programs or samplers. A supported awning level still costs at most 3 draws, plus at most one porch-ceiling split draw.
 - **Demo.** Opt-in `demo_capture.py --shot twin-flat-ceiling` (room card with the switch off) on invented data from `demo_seed.seed_flat_ceiling`.
 - **Tests:** new `test_twin_flat_ceilings_js.py`, `test_twin_flat_ceiling_field.py`, `test_twin_flat_ceiling_card_js.py`; plus `test_twin_ceiling_roof_slots_js.py`, `test_twin_ceiling_pick_js.py`, `test_twin_edit.py`, `test_twin_import_maps.py`, `test_twin_bake_tier_key_js.py`, `test_twin_plain_selection_js.py`, `test_twin_untouched_house_js.py`, `test_twin_awning_independence_js.py` (6 failures also on main), `test_demo_capture.py`. Baseline fixtures that predate default ceilings opt out with `flat_ceiling: false`.
+
 **v2.499.1036 (2026-12-03, NOT device-verified): roofs join cleanly. Where two roofs meet, each is trimmed by the other as a solid slab, so no roof pokes through, hangs under or stands proud of another; and a shed roof whose high edge stops just short of another roof runs up its own slope to meet it, with no step or band at the join.**
 
 Design `docs/design/roof-joins.md` (summary `roof-joins-summary.md`); plan `docs/design/roof-joins-plan.md`.
