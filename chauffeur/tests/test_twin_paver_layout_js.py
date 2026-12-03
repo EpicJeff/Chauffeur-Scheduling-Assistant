@@ -23,6 +23,127 @@ function intersection(a,b){
  }
  return area(out);
 }
+const {pathWidthAt,pathSamples}=await import(file('static/twin/path_shapes.js'));
+// The local edge is the drawn, piecewise-linear sampled boundary. Check every
+// stone edge too: corners alone miss a waist passing through a long stone.
+const sampledHalf=path=>{
+ const samples=pathSamples(path);
+ return s=>{let i=1;while(i<samples.length-1&&samples[i].s<s)i++;
+  const a=samples[i-1],b=samples[i],t=Math.max(0,Math.min(1,(s-a.s)/(b.s-a.s)));
+  return a.half+(b.half-a.half)*t;};
+};
+const sliceExtent=(poly,s)=>{
+ const ts=[];
+ poly.forEach((a,i)=>{const b=poly[(i+1)%poly.length];
+  if(Math.abs(a[0]-s)<1e-8)ts.push(a[1]);
+  if((a[0]<s&&s<b[0])||(b[0]<s&&s<a[0]))ts.push(a[1]+(b[1]-a[1])*(s-a[0])/(b[0]-a[0]));
+ });
+ return ts.length?[Math.min(...ts),Math.max(...ts)]:null;
+};
+const waistFailures=[];
+for(const [widths,width_blend,width_in] of [[[8,3,8],'straight',6],[[17,2,17],'smooth',3]])for(const edge of ['whole','cut']){
+ const path={points:[[0,0],[10,0],[20,0]],width:4,widths,width_blend,pavers:{layout:'grid',edge,length_in:48,width_in,gap_in:0}};
+ const half=sampledHalf(path),samples=pathSamples(path),ps=paverLayout(path).pavers;
+ try{
+  assert.ok(ps.length,'waist has stones');
+  for(const p of ps){
+   for(const [s,t] of p.polygon)assert.ok(s>=-1e-6&&s<=20+1e-6&&Math.abs(t)<=half(s)+1e-6,'piece vertex inside strip');
+   for(const sample of samples){
+    const extent=sliceExtent(p.polygon,sample.s);
+    if(extent)assert.ok(extent[0]>=-sample.half-1e-6&&extent[1]<=sample.half+1e-6,`piece slice inside strip at ${sample.s}`);
+   }
+  }
+ }catch(error){waistFailures.push(`${width_blend} ${edge}: ${error.message}`);}
+}
+assert.deepEqual(waistFailures,[]);
+console.log('ok waist_slice_containment');
+const smoothNarrow={points:[[0,0],[10,0],[20,0]],width:4,widths:[8,5,3],width_blend:'smooth',pavers:{layout:'grid',edge:'cut',length_in:24,width_in:24,gap_in:3}};
+// Integrate the actual sampled strip independently, including candidates that
+// disappeared entirely. Group fragments by the original stone's lattice id.
+const clippedArea=(path,p)=>{
+ const half=sampledHalf(path),[length,width]=p.size,[s,t]=p.centre;
+ const low=Math.max(0,s-length/2),high=Math.min(20,s+length/2),ds=(high-low)/200;
+ let result=0;
+ for(let i=0;i<200;i++){
+  const h=half(low+(i+.5)*ds);
+  result+=Math.max(0,Math.min(t+width/2,h)-Math.max(t-width/2,-h))*ds;
+ }
+ return result;
+};
+const hull=points=>{
+ const sorted=points.slice().sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+ const chain=ps=>{const out=[];for(const p of ps){while(out.length>1&&cross(out.at(-2),out.at(-1),p)<=1e-10)out.pop();out.push(p);}return out.slice(0,-1);};
+ return [...chain(sorted),...chain(sorted.slice().reverse())];
+};
+const smoothFlare={...smoothNarrow,widths:[4,4,10]};
+const areaFailures=[];
+for(const [name,path] of [['narrow',smoothNarrow],['flare square',smoothFlare],['flare long',{...smoothFlare,pavers:{...smoothFlare.pavers,length_in:48,width_in:12,gap_in:0}}]]){
+ const emitted=paverLayout(path).pavers;
+ const candidates=paverLayout({...path,width:Math.max(...path.widths),widths:undefined}).pavers;
+ try{
+  let edgeStones=0;
+  for(const p of candidates){
+   const expected=clippedArea(path,p),full=p.size[0]*p.size[1],pieces=emitted.filter(q=>q.index===p.index),actual=pieces.reduce((sum,q)=>sum+area(q.polygon),0);
+   if(expected<full/10-1e-6){near(actual,0);continue;}
+   assert.ok(Math.abs(actual-expected)<=expected*.01,`${name} stone ${p.centre}: ${actual} vs ${expected}`);
+   if(expected<full-1e-6)edgeStones++;
+   for(let i=0;i<pieces.length;i++){
+    const poly=pieces[i].polygon;
+    assert.ok(poly.every((a,k)=>cross(a,poly[(k+1)%poly.length],poly[(k+2)%poly.length])>=-1e-8),'render pieces stay convex');
+    for(let j=0;j<i;j++)assert.ok(area(hull([...poly,...pieces[j].polygon]))>area(poly)+area(pieces[j].polygon)+1e-8,'adjacent convex fragments must merge');
+   }
+  }
+  assert.ok(edgeStones>=4,'area checks include edge stones');
+  if(name==='narrow')for(const s of [7.75,16.75,19])for(const t of [-2.25,2.25])assert.ok(emitted.some(p=>Math.abs(p.centre[0]-s)<1e-6&&Math.abs(p.centre[1]-t)<1e-6),`keep narrow edge stone ${s},${t}`);
+ }catch(error){areaFailures.push(error.message);}
+}
+assert.deepEqual(areaFailures,[]);
+console.log('ok smooth_edge_stone_area_and_convex_merges');
+const narrowStones=paverLayout(smoothNarrow).pavers,narrowHalf=sampledHalf(smoothNarrow);
+assert.ok(narrowStones.length);
+for(const p of narrowStones){
+ p.polygon.forEach(([s,t])=>assert.ok(s>=-1e-8&&s<=20+1e-8&&Math.abs(t)<=narrowHalf(s)+1e-8,'Smooth cut vertex follows local edge'));
+ const touches=p.polygon.some(([s,t])=>s<1e-7||s>20-1e-7||Math.abs(Math.abs(t)-narrowHalf(s))<1e-7);
+ if(!touches)near(area(p.polygon),p.size[0]*p.size[1]);
+}
+// A stone spanning many samples in the middle stays a single full rectangle.
+assert.ok(narrowStones.some(p=>p.centre[0]>4&&p.centre[0]<16&&area(p.polygon)>3.999999),'no sample-line splits through interior stones');
+for(const edge of ['cut','whole'])for(const rotation of [0,17,45]){
+ const waist={...smoothNarrow,widths:[8,3,8],pavers:{...smoothNarrow.pavers,edge,rotation,length_in:48,width_in:12,gap_in:0}},half=sampledHalf(waist),ps=paverLayout(waist).pavers;
+ assert.ok(ps.length,'waist has stones');
+ for(const p of ps)for(let i=0;i<p.polygon.length;i++){
+  assert.ok(cross(p.polygon[i],p.polygon[(i+1)%p.polygon.length],p.polygon[(i+2)%p.polygon.length])>=-1e-8,'cut pieces remain convex for stone rendering and joints');
+  const a=p.polygon[i],b=p.polygon[(i+1)%p.polygon.length],steps=Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/.1);
+  for(let j=0;j<=steps;j++){
+   const s=a[0]+(b[0]-a[0])*j/steps,t=a[1]+(b[1]-a[1])*j/steps;
+   assert.ok(s>=-1e-7&&s<=20+1e-7&&Math.abs(t)<=half(s)+1e-7,`${edge} waist edge at ${s},${t}`);
+  }
+ }
+}
+console.log('ok smooth_cuts_and_waist_edges');
+const waistWitness={...smoothNarrow,widths:[8,3,8],pavers:{...smoothNarrow.pavers,edge:'whole',length_in:48,width_in:8.4,gap_in:0}};
+const witnessHalf=sampledHalf(waistWitness),witness=[[8,1.05],[12,1.05],[12,1.75],[8,1.75]];
+assert.ok(witness.every(([s,t])=>t<witnessHalf(s)),'witness corners all fit');
+assert.ok(inside(witness,[10,witnessHalf(10)]),'waist sample enters the witness stone');
+const isWitness=p=>Math.abs(p.centre[0]-10)<1e-7&&Math.abs(p.centre[1]-1.4)<1e-7;
+assert.ok(!paverLayout(waistWitness).pavers.some(isWitness),'Whole rejects a waist crossing despite fitting corners');
+assert.ok(paverLayout({...waistWitness,pavers:{...waistWitness.pavers,edge:'cut'}}).pavers.some(isWitness),'Cut retains the clipped waist stone');
+const taper={points:[[0,0],[10,0],[20,0]],width:4,widths:[8,2,8],width_blend:'straight',pavers:{layout:'grid',edge:'whole',length_in:12,width_in:12,gap_in:0}};
+for(const edge of ['whole','cut']){
+ const h={...taper,pavers:{...taper.pavers,edge}},ps=paverLayout(h).pavers,half=s=>pathWidthAt(h).widthAt(s)/2;
+ assert.ok(ps.length);
+ ps.forEach(p=>p.polygon.forEach(([s,t])=>assert.ok(s>=-1e-8&&s<=20+1e-8&&Math.abs(t)<=half(s)+1e-8,edge+' local edge')));
+ if(edge==='cut')for(const end of [0,20])assert.ok(ps.some(p=>p.polygon.some(([s,t])=>Math.abs(s-end)<1e-8&&Math.abs(Math.abs(t)-half(s))<1e-8)),'cut reaches each wide end');
+}
+near(paverEstimate(taper),100);
+const unequal={...taper,points:[[0,0],[5,0],[20,0]],widths:[8,2,4]};
+near(paverEstimate(unequal),70);
+const {yardPaverLayout}=await import(file('static/twin/paver_path.js'));
+const cachedPath=structuredClone(taper),beforeWidths=yardPaverLayout(cachedPath);
+cachedPath.widths=[4,2,4];
+assert.notDeepEqual(yardPaverLayout(cachedPath),beforeWidths,'point widths invalidate the shared paver cache');
+const beforeBlend=yardPaverLayout(cachedPath);cachedPath.width_blend='smooth';
+assert.notEqual(yardPaverLayout(cachedPath),beforeBlend,'blend changes invalidate the shared paver cache');
 const path={points:[[0,0],[20,0]],width:6,pavers:{layout:'grid',length_in:24,width_in:24,gap_in:3}};
 const layout=(pavers={},other={})=>paverLayout({...path,...other,pavers:{...path.pavers,...pavers}});
 const inStrip=(p,width=6,length=20)=>p.polygon.every(([x,y])=>x>=-1e-6&&x<=length+1e-6&&Math.abs(y)<=width/2+1e-6);
@@ -35,6 +156,10 @@ const stepping=layout({layout:'stepping'},{width:10});assert.equal(stepping.pave
 console.log('ok stepping_ignores_width');
 const narrow=layout({edge:'whole'},{width:1});assert.equal(narrow.pavers.length,9);narrow.pavers.forEach(p=>near(p.centre[1],0));
 const narrowCut=layout({edge:'cut'},{width:1});assert.ok(narrowCut.pavers.length);narrowCut.pavers.forEach(p=>assert.ok(inStrip(p,1)));
+const oversized={points:[[0,0],[20,0]],width:2.5,pavers:{layout:'grid',edge:'whole',length_in:24,width_in:36,gap_in:3}};
+const oversizedRow=paverLayout(oversized);
+assert.equal(oversizedRow.pavers.length,9);
+assert.deepEqual(paverLayout({...oversized,width:2,widths:[1.5,2.5]}),oversizedRow,'varying narrow path keeps the same oversized Whole row');
 console.log('ok at_least_one_across');
 const bond=layout({layout:'running_bond'}).pavers,bondRows=[...new Set(bond.map(p=>p.centre[0]))];
 for(let i=1;i<bondRows.length;i++){const first=s=>Math.min(...bond.filter(p=>p.centre[0]===s).map(p=>p.centre[1]));near(Math.abs(first(bondRows[i])-first(bondRows[i-1])),27/24);}

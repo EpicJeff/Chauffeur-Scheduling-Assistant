@@ -342,6 +342,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     }
     const form = document.createElement('form'); form.addEventListener('submit', event => event.preventDefault()); host.append(form);
     const more = document.createElement('details'), summary = document.createElement('summary'); summary.textContent = 'More'; more.append(summary);
+    more.dataset.keepPlace = 'more';
     const cardFields = (kind === 'roof' && roof && !piece.rect ? []
       : fields[kind === 'dormer' && piece.rect ? 'roof' : kind] || []).flatMap(field => field !== 'ends' ? [field]
       : ['gable', 'hip'].includes(piece.kind) ? [`ends.${piece.ridge}0`, `ends.${piece.ridge}1`] : []);

@@ -170,6 +170,138 @@ console.log(`${passed}/${passed} passed`);
 """
 
 
+WIDTH_DRIVER = DRAG_DRIVER.split('const {createDrag, piecesOnMovedJoints}')[0] + r"""
+const THREE=await import(three);
+const {createHandles}=await import(file('static/twin/editor/handles.js'));
+const {mountTwin}=await import(file('static/twin/twin_view.js'));
+flat.buildings=[];flat.site={hardscape:[]};
+const abort=new AbortController(),ops=[];
+let passed=0,selected;
+const ok=text=>{passed++;console.log('  ok '+text);};
+const near=(a,b,tolerance=1e-6)=>assert.ok(Math.abs(a-b)<tolerance,`${a} near ${b}`);
+const view=await mountTwin(new Element(),{plan:flat,kit,tier:'low',preserveCamera:true});
+const handles=createHandles({view,getPlan:()=>flat,getSelection:()=>selected,canEdit:()=>true,
+ drag:{},onCommit:op=>ops.push(op),signal:abort.signal});
+// Path width handles: one per drawn point at left normal * half, drag snaps & clamps, insert/remove keep widths in step.
+const outlineNode = new Element();
+const oldGetById = document.getElementById;
+document.getElementById = id => id === 'editor-drag-outline' ? outlineNode : oldGetById(id);
+const worldSite = p => new THREE.Vector3(p[0]*.3048, (p[2]||0)*.3048, -p[1]*.3048);
+const lookSite = (eye, target) => {
+  view.camera.position.copy(worldSite(eye)); view.camera.lookAt(worldSite(target)); view.camera.updateMatrixWorld(true);
+};
+const eventSite = p => {
+  const pt = worldSite(p).project(view.camera);
+  return {clientX:(pt.x+1)*720, clientY:(1-pt.y)*450};
+};
+const downSite = (p, extra={}) => assert.ok(handles.begin({...eventSite(p), ...extra}), 'site handle answers its model point: '+p);
+flat.site.hardscape = [{id:'path:widths', kind:'path', points:[[0,0],[10,0],[10,10]], width:4, material:'patio_concrete'}];
+selected = {kind:'hardscape', id:'path:widths', building:null};
+lookSite([5,5,80], [5,5,0]); handles.show(null); ops.length = 0;
+let pw = handles.handles().filter(h => h.kind === 'path_width');
+assert.equal(pw.length, 3, 'one path_width handle per drawn point');
+near(pw[0].at[0], 0); near(pw[0].at[1], 2);
+const invSq2 = 1 / Math.SQRT2;
+near(pw[1].at[0], 10 - 2*invSq2); near(pw[1].at[1], 2*invSq2);
+near(pw[2].at[0], 8); near(pw[2].at[1], 10);
+ok('path_width handles sit one per point at point + left normal * half');
+// Regression checks collect both defects before failing, with a clean source per case.
+const widthFailures=[];
+async function widthCheck(name,work){try{await work();ok(name);}catch(e){widthFailures.push(name+': '+e.message);await handles.finish(true);}}
+for(const widths of [undefined,[null,6,null]])await widthCheck('sub-inch width jitter preserves inherited width '+JSON.stringify(widths),async()=>{
+ const p=flat.site.hardscape[0];if(widths)p.widths=widths;else delete p.widths;
+ ops.length=0;handles.show(null);
+ const grip=handles.handles().find(h=>h.kind==='path_width'&&h.index===0);
+ downSite(grip.at);handles.update(eventSite([grip.at[0],grip.at[1]+.01,grip.at[2]]));await handles.finish();
+ assert.equal(ops.length,0,'no effective width change posts no override or history operation');
+});
+delete flat.site.hardscape[0].widths;
+await widthCheck('sub-inch width jitter preserves non-inch inherited width',async()=>{
+ const p=flat.site.hardscape[0];p.width=3.3;
+ try {
+  ops.length=0;handles.show(null);
+  const grip=handles.handles().find(h=>h.kind==='path_width'&&h.index===0);
+  downSite(grip.at);handles.update(eventSite([grip.at[0],grip.at[1]+.01,grip.at[2]]));await handles.finish();
+  assert.equal(ops.length,0,'non-inch effective width jitter posts no override or history operation');
+ } finally {p.width=4;}
+});
+const {pathBoundaries,pathSamples,pathWidthAt}=await import(file('static/twin/path_shapes.js'));
+for(const turn of [1,-1])await widthCheck('rounded corner grip lies on drawn edge and measures from arc '+turn,async()=>{
+ const p=flat.site.hardscape[0];p.points=[[0,0],[10,0],[10,turn*10]];p.corner='rounded';p.radius=3;
+ ops.length=0;handles.show(null);
+ const grip=handles.handles().find(h=>h.kind==='path_width'&&h.index===1);
+ const edge=pathBoundaries(p).left.reduce((a,b)=>Math.hypot(a[0]-grip.at[0],a[1]-grip.at[1])<Math.hypot(b[0]-grip.at[0],b[1]-grip.at[1])?a:b);
+ assert.ok(Math.hypot(edge[0]-grip.at[0],edge[1]-grip.at[1])<.01,'grip within 0.01 ft of left edge');
+ downSite(grip.at);handles.update(eventSite([...edge,grip.at[2]]));await handles.finish();
+ assert.equal(ops.length,0,'dragging to drawn edge reads unchanged path width');
+ const origin=pathSamples(p).find(sample=>Math.abs(sample.s-pathWidthAt(p).stations[1])<1e-8).at;
+ downSite(grip.at);handles.update(eventSite([origin[0]+2*(grip.at[0]-origin[0]),origin[1]+2*(grip.at[1]-origin[1]),grip.at[2]]));await handles.finish();
+ assert.equal(ops.length,1);near(ops[0].widths[1],8);
+});
+flat.site.hardscape[0].points=[[0,0],[10,0],[10,10]];delete flat.site.hardscape[0].corner;delete flat.site.hardscape[0].radius;
+await widthCheck('interior averaged-normal drag posts a normal history operation',async()=>{
+ ops.length=0;handles.show(null);const grip=handles.handles().find(h=>h.kind==='path_width'&&h.index===1);
+ downSite(grip.at);handles.update(eventSite([10-3*invSq2,3*invSq2,0]));await handles.finish();
+ assert.deepEqual(ops,[{op:'update_site_shape',list:'hardscape',index:0,widths:[null,6,null]}]);
+});
+assert.deepEqual(widthFailures,[]);
+ops.length=0;handles.show(null);
+// Dragging point 0 handle on a path without widths initializes [value, null, null], snaps to inch, previews outline, posts once.
+outlineNode.points = '';
+downSite(pw[0].at);
+handles.update(eventSite([0, 3.04, 0])); // 2 * 3.04 = 6.08 -> snaps to 6 + 1/12 = 6.083333...
+assert.equal(ops.length, 0);
+assert.ok(outlineNode.points && outlineNode.points.length > 0, 'path_width drag previews outline');
+await handles.finish();
+assert.equal(ops.length, 1);
+assert.equal(ops[0].op, 'update_site_shape');
+assert.equal(ops[0].list, 'hardscape');
+assert.equal(ops[0].widths.length, 3);
+near(ops[0].widths[0], 6 + 1/12, 1e-6);
+assert.equal(ops[0].widths[1], null);
+assert.equal(ops[0].widths[2], null);
+// Clamping: below 1 clamps to 1, above 30 clamps to 30.
+ops.length = 0; handles.show(null);
+downSite(pw[0].at); handles.update(eventSite([0, 0.1, 0])); await handles.finish();
+assert.equal(ops[0].widths[0], 1, 'clamps min to 1 ft');
+ops.length = 0; handles.show(null);
+downSite(pw[0].at); handles.update(eventSite([0, 25, 0])); await handles.finish();
+assert.equal(ops[0].widths[0], 30, 'clamps max to 30 ft');
+ok('path_width drag posts snapped, clamped widths once on release and previews outline');
+// Insert and remove on a path WITHOUT widths post no widths field.
+ops.length = 0; handles.show(null);
+const insPlain = handles.handles().find(h => h.kind === 'site_insert');
+downSite(insPlain.at); await handles.finish();
+assert.equal(ops.length, 1); assert.equal(ops[0].points.length, 4);
+assert.equal('widths' in ops[0], false, 'insert on plain path sends no widths');
+ops.length = 0; handles.show(null);
+const vtxPlain = handles.handles().find(h => h.kind === 'site_vertex');
+downSite(vtxPlain.at, {altKey:true}); await handles.finish();
+assert.equal(ops.length, 1); assert.equal(ops[0].points.length, 2);
+assert.equal('widths' in ops[0], false, 'remove on plain path sends no widths');
+// Insert and remove on a path WITH widths post matching widths; vertex move keeps widths unchanged.
+flat.site.hardscape[0].widths = [4, 6, 10];
+flat.site.hardscape[0].width_blend = 'straight';
+ops.length = 0; handles.show(null);
+pw = handles.handles().filter(h => h.kind === 'path_width');
+near(pw[2].at[0], 5); near(pw[2].at[1], 10); // width 10 -> half 5 along [-1, 0]
+const insWeighted = handles.handles().find(h => h.kind === 'site_insert');
+downSite(insWeighted.at); await handles.finish();
+assert.equal(ops.length, 1); assert.equal(ops[0].points.length, 4); assert.equal(ops[0].widths.length, 4);
+near(ops[0].widths[0], 4); near(ops[0].widths[1], 5); near(ops[0].widths[2], 6); near(ops[0].widths[3], 10);
+ops.length = 0; handles.show(null);
+const vtxWeighted = handles.handles().filter(h => h.kind === 'site_vertex')[1];
+downSite(vtxWeighted.at, {altKey:true}); await handles.finish();
+assert.equal(ops.length, 1); assert.equal(ops[0].points.length, 2); assert.deepEqual(ops[0].widths, [4, 10]);
+ops.length = 0; handles.show(null);
+downSite(vtxWeighted.at); handles.update(eventSite([11, 0, 0])); await handles.finish();
+assert.equal(ops.length, 1); assert.equal('widths' in ops[0], false, 'moving a vertex leaves widths untouched');
+ok('insert and remove keep widths in step and omit widths on plain paths');
+document.getElementById = oldGetById;
+abort.abort();view.dispose();
+console.log(`${passed}/${passed} passed`);
+"""
+
 # Match the editor's order: mount an empty scene, attach its tools, then load
 # the model. This runs in a separate Node process with a hard deadline.
 BOOT_DRIVER = DRAG_DRIVER.split('const {createDrag, piecesOnMovedJoints}')[0] + r"""
@@ -180,6 +312,7 @@ const B='pool-house', K='room:5d7de10ca48340ae85c407d22337c6f7', W='wall:17ec2a8
 const nodes=new Map();
 Element.prototype.getAttribute=function(k){return this[k];};
 Element.prototype.querySelectorAll=function(){return [];};
+Element.prototype.querySelector=function(){return null;};
 const doc=new Element();
 doc.createElement=tag=>{const node=new Element();if(tag==='button')node.getBoundingClientRect=()=>({width:47,height:44});return node;};
 doc.getElementById=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
@@ -246,6 +379,9 @@ view.setCameraState({position:world([7,11,5]).toArray(),target:world([.5,16.6,4]
 const projected=world(point).project(view.camera);
 assert.equal(view.pick((projected.x+1)*720,(1-projected.y)*450)?.id,'anchor:t12-switch',
   'the switch wins over its hosting wall on a real perspective ray');
+// A room selection no longer enters room focus. The contextual title below
+// needs the same explicit focus action used by the room card in the editor.
+tools.focusRoom({id:K,building:B});
 tools.select({pieceId:'anchor:t12-switch',buildingId:B});
 view.controls.dispatchEvent({type:'change'});tools.handles();
 assert.equal(tools.selection().id,'anchor:t12-switch');
@@ -271,7 +407,7 @@ def run():
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', suffix=suffix, prefix='chauffeur_handles_', delete=False) as f:
                 paths.append(Path(f.name))
                 f.write(content)
-        for driver, timeout in [(BOOT_DRIVER, 20), (DRIVER, 60)]:
+        for driver, timeout in [(WIDTH_DRIVER, 60), (DRIVER, 60), (BOOT_DRIVER, 20)]:
             paths[0].write_text(driver, encoding='utf-8')
             result = subprocess.run([shutil.which('node'), str(paths[0]), str(paths[1])], capture_output=True, text=True, timeout=timeout)
             print(result.stdout, end='')

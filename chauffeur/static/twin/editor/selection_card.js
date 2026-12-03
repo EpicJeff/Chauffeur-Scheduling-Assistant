@@ -147,6 +147,7 @@ export function drawSelectionCard(host, options) {
   function refreshField(state, field) {
     state.field = field;
     const { input } = state;
+    if (field.type === 'action') { input.disabled = !canEdit(); return; }
     if (!state.queued && document.activeElement !== input && (state.baseline === undefined || raw(input) === state.baseline)) {
       if (field.type === 'select') {
         input.replaceChildren();
@@ -160,13 +161,42 @@ export function drawSelectionCard(host, options) {
         state.mixed.hidden = !field.mixed;
       } else {
         input.type = field.mixed ? 'text' : field.type || 'text';
-        input.value = field.mixed ? '' : field.format(field.value); input.placeholder = field.mixed ? 'Mixed' : '';
+        input.value = field.mixed ? '' : field.format(field.value); input.placeholder = field.mixed ? 'Mixed' : (field.placeholder ?? '');
       }
       state.baseline = raw(input);
     }
     input.disabled = !canEdit();
   }
+  const groupHosts = new Map();
   for (const field of data.fields) {
+    let targetHost = fieldHost;
+    if (field.group) {
+      if (!groupHosts.has(field.group)) {
+        const details = document.createElement('details'), sum = document.createElement('summary');
+        details.dataset.keepPlace = field.group === 'Point widths' ? 'point-widths' : field.group;
+        sum.textContent = field.group; details.append(sum); fieldHost.append(details); groupHosts.set(field.group, details);
+      }
+      targetHost = groupHosts.get(field.group);
+    }
+    if (field.type === 'action') {
+      const input = document.createElement('button'); input.type = 'button'; input.textContent = field.label;
+      input.dataset.field = field.key;
+      const state = { input, field, baseline: undefined, queued: false, submitted: null };
+      refreshField(state, field); fieldStates.set(field.key, state);
+      input.addEventListener('click', () => {
+        if (!canEdit() || state.queued) return;
+        state.queued = true;
+        const owners = refs;
+        Promise.resolve(runQueue(async () => {
+          if (!canEdit()) return;
+          const fresh = selectionFields(getPlan(), owners, { getModel, getFieldLabels }).find(candidate => candidate.key === field.key);
+          if (!fresh) return;
+          const ops = await fresh.operations(true);
+          if (canEdit() && ops.length) await applyBatch(ops);
+        })).catch(report).finally(() => { state.queued = false; onSaved(); });
+      });
+      targetHost.append(input); continue;
+    }
     const label = document.createElement('label'); label.textContent = field.label;
     const input = document.createElement(field.type === 'select' ? 'select' : 'input');
     input.dataset.field = field.key; input.setAttribute('aria-label', field.label);
@@ -194,7 +224,8 @@ export function drawSelectionCard(host, options) {
     };
     input.addEventListener('change', save);
     input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); save(); } });
-    label.append(input); fieldHost.append(label);
+    label.append(input); targetHost.append(label);
+    if (field.hint) { const hint = document.createElement('p'); hint.textContent = field.hint; targetHost.append(hint); }
   }
   function renderMaterials() {
     const owners = refs;

@@ -1,4 +1,4 @@
-import { pathCentreline } from './path_shapes.js';
+import { pathCentreline, pathWidthAt, pathSamples, pathHasWidths } from './path_shapes.js';
 import { PAVER_DEFAULTS } from './paver_defaults.js';
 export { PAVER_DEFAULTS } from './paver_defaults.js';
 
@@ -19,7 +19,13 @@ export function paverEstimate(path) {
   const p = paverSettings(path);
   if (!p) return 0;
   const ps = pathCentreline(path), length = ps.slice(1).reduce((sum, v, i) => sum + Math.hypot(...sub(v, ps[i])), 0);
-  return Math.ceil(length * (p.layout === 'stepping' ? p.width_in / 12 : path.width ?? 3)
+  let mean = path.width ?? 3;
+  if (pathHasWidths(path) && length) {
+    const { stations, widthAt } = pathWidthAt(path);
+    // Smoothstep and a straight blend both integrate to the endpoint mean.
+    mean = stations.slice(1).reduce((sum, s, i) => sum + (s - stations[i]) * (widthAt(s) + widthAt(stations[i])) / 2, 0) / length;
+  }
+  return Math.ceil(length * (p.layout === 'stepping' ? p.width_in / 12 : mean)
     / (((p.length_in + p.gap_in) / 12) * ((p.width_in + p.gap_in) / 12)));
 }
 
@@ -34,6 +40,44 @@ function clip(poly, boundary) {
     });
   }
   return poly.filter((p, i) => Math.hypot(...sub(p, poly[(i + poly.length - 1) % poly.length])) > EPS);
+}
+
+function joinConvex(a, b) {
+  const same = (p, q) => Math.hypot(...sub(p, q)) < EPS;
+  for (let i = 0; i < a.length; i++) for (let j = 0; j < b.length; j++) {
+    if (!same(a[i], b[(j + 1) % b.length]) || !same(a[(i + 1) % a.length], b[j])) continue;
+    const joined = [...a.map((_, k) => a[(i + 1 + k) % a.length]),
+      ...b.slice(2).map((_, k) => b[(j + 2 + k) % b.length])];
+    const clean = joined.filter((p, k) => Math.abs(cross(sub(p, joined[(k + joined.length - 1) % joined.length]), sub(joined[(k + 1) % joined.length], p))) > EPS);
+    if (clean.length >= 3 && clean.every((p, k) => cross(sub(clean[(k + 1) % clean.length], p), sub(clean[(k + 2) % clean.length], clean[(k + 1) % clean.length])) >= -EPS)) return clean;
+  }
+  return null;
+}
+
+// A symmetric strip is convex while its half-width slopes do not increase.
+// Split only at concave edge samples, then reunite clipped pieces wherever
+// their union is convex. Interior stones take the uncut fast path below.
+function clipStrip(stone, samples, halfAt, length) {
+  const low = Math.max(0, Math.min(...stone.map(p => p[0]))), high = Math.min(length, Math.max(...stone.map(p => p[0])));
+  if (high - low < EPS) return [];
+  const window = [{ s: low, half: halfAt(low) }, ...samples.filter(p => p.s > low + EPS && p.s < high - EPS), { s: high, half: halfAt(high) }];
+  const pieces = [];
+  const append = run => {
+    const boundary = [...run.map(p => [p.s, -p.half]), ...run.slice().reverse().map(p => [p.s, p.half])];
+    const part = clip(stone, boundary);
+    if (part.length < 3 || area(part) < EPS) return;
+    const joined = pieces.length && joinConvex(pieces.at(-1), part);
+    if (joined) pieces[pieces.length - 1] = joined; else pieces.push(part);
+  };
+  let start = 0;
+  for (let i = 1; i < window.length - 1; i++) {
+    const a = window[i - 1], b = window[i], c = window[i + 1];
+    if ((c.half - b.half) / (c.s - b.s) > (b.half - a.half) / (b.s - a.s) + EPS) {
+      append(window.slice(start, i + 1)); start = i;
+    }
+  }
+  append(window.slice(start));
+  return pieces;
 }
 
 function centreline(path) {
@@ -131,24 +175,65 @@ export function paverLayout(path) {
   const l = settings.length_in / 12, w = settings.width_in / 12, gap = settings.gap_in / 12, pavers = [];
   const herring = settings.layout === 'herringbone' && Math.abs(l - w) > EPS;
   const angle = settings.rotation * Math.PI / 180 + (settings.layout === 'diagonal' || herring ? Math.PI / 4 : 0);
-  const stepping = settings.layout === 'stepping', single = stepping || ['grid', 'running_bond'].includes(settings.layout) && (path.width ?? 3) < w;
+  const varying = pathHasWidths(path);
+  const maxWidth = Math.max(...(path.widths || [path.width ?? 3]).map(w => w ?? path.width ?? 3));
+  const stepping = settings.layout === 'stepping', single = stepping || ['grid', 'running_bond'].includes(settings.layout) && maxWidth < w;
   // The explicit one-across exception keeps an oversized whole stone visible.
   const across = Math.abs(l * Math.sin(angle)) + Math.abs(w * Math.cos(angle));
-  const half = stepping ? across / 2 : single && settings.edge === 'whole' ? Math.max(path.width ?? 3, across) / 2 : (path.width ?? 3) / 2;
+  const half = stepping ? across / 2 : single && settings.edge === 'whole' ? Math.max(maxWidth, across) / 2 : maxWidth / 2;
   const boundary = [[0, -half], [line.length, -half], [line.length, half], [0, half]], grid = spatial(Math.hypot(l, w) + gap);
+  const samples = varying && !stepping && !(single && settings.edge === 'whole') ? pathSamples(path) : [];
+  const halfAt = s => {
+    if (samples.length < 2) return half;
+    let low = 0, high = samples.length - 2;
+    while (low < high) { const mid = (low + high) >> 1; if (samples[mid + 1].s < s) low = mid + 1; else high = mid; }
+    const a = samples[low], b = samples[low + 1];
+    const t = Math.max(0, Math.min(1, (s - a.s) / (b.s - a.s)));
+    return a.half + (b.half - a.half) * t;
+  };
+  const fits = stone => {
+    if (stone.some(([s, t]) => s < -EPS || s > line.length + EPS || Math.abs(t) > halfAt(s) + EPS)) return false;
+    const low = Math.min(...stone.map(p => p[0])), high = Math.max(...stone.map(p => p[0]));
+    // Corners can fit on wider flanks while the waist lies below the entire
+    // stone. Check its full cross-section at every interior strip sample.
+    for (const p of samples) {
+      if (p.s <= low || p.s >= high) continue;
+      const ts = [];
+      stone.forEach((a, i) => {
+        const b = stone[(i + 1) % stone.length], ds = b[0] - a[0];
+        if (Math.abs(ds) < EPS) {
+          if (Math.abs(p.s - a[0]) < EPS) ts.push(a[1], b[1]);
+        } else {
+          const t = (p.s - a[0]) / ds;
+          if (t >= 0 && t <= 1) ts.push(a[1] + t * (b[1] - a[1]));
+        }
+      });
+      if (Math.min(...ts) < -p.half - EPS || Math.max(...ts) > p.half + EPS) return false;
+    }
+    return true;
+  };
   let index = 0;
   const place = (centre, a = angle, length = l, width = w) => {
     const id = index++;
-    let local = rectangle(length, width).map(p => add(centre, turn(p, a)));
-    if (settings.edge === 'cut') { local = clip(local, boundary); if (area(local) < length * width / 10 - EPS) return; }
-    else if (local.some(([s, t]) => s < -EPS || s > line.length + EPS || Math.abs(t) > half + EPS)) return;
-    const frame = line.frame(centre[0]), polygon = local.map(p => add(frame.at, turn(sub(p, [centre[0], 0]), frame.angle)));
-    const size = area(polygon);
-    if (grid.near(polygon).some(p => area(clip(polygon, p.polygon)) > .1 * Math.min(size, area(p.polygon)) + EPS)) return;
-    // `size` is the whole stone along `angle` and across it, before any cut.
-    const p = { polygon, centre: add(frame.at, turn([0, centre[1]], frame.angle)), angle: frame.angle + a, size: [length, width], index: id };
-    pavers.push(p); grid.put(p);
-    if (pavers.length > MAX_PAVERS) throw new Error('Use larger pavers or a shorter path.');
+    const local = rectangle(length, width).map(p => add(centre, turn(p, a)));
+    let pieces = [local];
+    if (settings.edge === 'cut') {
+      pieces = samples.length > 1 ? fits(local) ? [local] : clipStrip(local, samples, halfAt, line.length) : [clip(local, boundary)];
+    } else if (!fits(local)) return;
+    // The minimum belongs to the original stone, not each convex fragment
+    // needed to render a concave edge. Keep all its nondegenerate in-path area.
+    if (pieces.reduce((sum, piece) => sum + area(piece), 0) < length * width / 10 - EPS) return;
+    const frame = line.frame(centre[0]);
+    for (const piece of pieces) {
+      if (area(piece) < EPS) continue;
+      const polygon = piece.map(p => add(frame.at, turn(sub(p, [centre[0], 0]), frame.angle)));
+      const size = area(polygon);
+      if (grid.near(polygon).some(p => area(clip(polygon, p.polygon)) > .1 * Math.min(size, area(p.polygon)) + EPS)) continue;
+      // `size` is the whole stone along `angle` and across it, before any cut.
+      const p = { polygon, centre: add(frame.at, turn([0, centre[1]], frame.angle)), angle: frame.angle + a, size: [length, width], index: id };
+      pavers.push(p); grid.put(p);
+      if (pavers.length > MAX_PAVERS) throw new Error('Use larger pavers or a shorter path.');
+    }
   };
   if (single) {
     for (let s = l / 2; s <= line.length + l / 2; s += l + gap) place([s, 0]);
@@ -160,7 +245,7 @@ export function paverLayout(path) {
     for (const [centre, a] of [[[A / 2, B / 2], angle], [[A + B / 2, A / 2], angle + Math.PI / 2]])
       lattice(turn(centre, angle), u, v, line.length, half, Math.hypot(l, w), p => place(p, a, long, short));
   } else {
-    const count = Math.max(1, Math.floor(((path.width ?? 3) + gap + EPS) / (w + gap)));
+    const count = Math.max(1, Math.floor((maxWidth + gap + EPS) / (w + gap)));
     const origin = [l / 2, -(count - 1) * (w + gap) / 2];
     const u = turn([l + gap, settings.layout === 'running_bond' ? (w + gap) / 2 : 0], angle), v = turn([0, w + gap], angle);
     lattice(origin, u, v, line.length, half, Math.hypot(l, w), p => place(p));

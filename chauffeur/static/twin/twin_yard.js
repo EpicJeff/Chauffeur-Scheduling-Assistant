@@ -261,7 +261,8 @@ function yardSiteInputs(site) {
   return [site.lot, (site.terraces || []).map(p => [p.id, p.polygon, p.height, p.blend,
     (p.edges || []).map(e => [e.edge, e.wall && fields(e.wall, 'material thickness_in above_in materials cap rail'),
       e.stair && fields(e.stair, 'riser_in tread_in treads above_in materials rail')])]),
-    (site.hardscape || []).map(h => fields(h, 'id kind polygon points width corner smooth radius edging elevation material materials pavers')),
+    (site.hardscape || []).map(h => [...fields(h, 'id kind polygon points width corner smooth radius edging elevation material materials pavers'),
+      ...(h.widths !== undefined || h.width_blend !== undefined ? [h.widths, h.width_blend] : [])]),
     site.pool && fields(site.pool, 'id polygon depth coping elevation material materials features'),
     sitePieces(site.fire_pit).map(f => fields(f, 'id shape at radius rotation polygon fuel body top height_in glass entity elevation materials')),
     (site.beds || []).map(b => fields(b, 'id polygon elevation material materials')),
@@ -341,7 +342,7 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // rails slots; resolved fence role/slot refs, aliases and manifest revisions.
     fences: key(tier, grade, own[7], finishes(['fence'])),
     // hardscape: tier; ground grade; pool polygon/spa holes; hardscape kind/
-    // polygon/points/width/corner/smooth/radius/edging/elevation/material/slots;
+    // polygon/points/width/widths/width_blend/corner/smooth/radius/edging/elevation/material/slots;
     // beds polygon/elevation/material/fill; edges polygon/elevation/material/
     // strip (points/polyline are blades only); all resolved surface finishes.
     hardscape: key(tier, grade, site.pool?.polygon, spaHoles, own[2], own[5],
@@ -611,7 +612,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             }
           }
           if (h.edging === 'curb') {
-            const inner = pathBoundaries(h), outer = pathBoundaries(h, (h.width ?? 3) / 2 + .5);
+            const inner = pathBoundaries(h), outer = pathBoundaries(h, .5);
             const curbBase = mat('patio_concrete', h.materials?.edging);
             for (const side of ['left', 'right']) for (let i = 1; i < inner[side].length; i++) {
               const poly = [inner[side][i - 1], inner[side][i], outer[side][i], outer[side][i - 1]];

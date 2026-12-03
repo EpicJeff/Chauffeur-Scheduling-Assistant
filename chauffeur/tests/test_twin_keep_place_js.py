@@ -65,6 +65,28 @@ assert.equal(scroller.scrollTop, 500, 'the late restore keeps the place');
 // Content that shrinks below the old offset clamps instead of overshooting.
 keepPlace(card, () => { card.replaceChildren(); card.append(new Node('p')); });
 assert.ok(scroller.scrollTop <= Math.max(0, scroller.scrollHeight - scroller.clientHeight));
+// Only keyed disclosures restore; repeated keys stay distinct and labels may change.
+function disclosures(renamed=false) {
+  card.replaceChildren();
+  for(let i=0;i<4;i++) {
+    const detail=new Node('details');
+    if(i>0)detail.dataset={keepPlace:i===3?'point-widths':'advanced'};
+    detail.append(new Node('summary',{},i===3?(renamed?'Renamed widths':'Point widths'):'Advanced'));
+    const label=new Node('label',{},`Width ${i}`),input=new Node('input',{'data-field':`widths.${i}`});
+    input.focus=()=>{assert.ok(detail.open,'disclosure reopened before focus');document.activeElement=input;};
+    label.append(input);detail.append(label);card.append(detail);
+  }
+}
+disclosures();
+card.children[0].open=true;card.children[2].open=true;card.children[3].open=true;
+card.querySelectorAll('input')[3].focus();
+keepPlace(card,()=>disclosures(true));
+assert.ok(!card.children[0].open,'unkeyed disclosure stays closed after rebuild');
+assert.ok(!card.children[1].open,'repeated key does not open the wrong block');
+assert.ok(card.children[2].open,'occurrence index restores the open repeated key');
+assert.ok(card.children[3].open,'stable data key survives summary changes');
+assert.equal(document.activeElement.getAttribute('data-field'),'widths.3');
+console.log('  ok only keyed details restored before focus, with repeated keys kept distinct');
 console.log('  ok a rebuilt card keeps its scroll offset and focus; short content clamps');
 """
 

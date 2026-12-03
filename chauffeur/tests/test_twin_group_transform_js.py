@@ -88,6 +88,19 @@ plan.site.hardscape=[{id:'test:path',kind:'path',points:[[0,0],[10,0]],width:3,r
 const pathGroup=groupTransform(plan,[ref('hardscape','test:path'),tree],'scale');
 const pathOps=transformOperations(pathGroup,{factor:2}),pathPreview=applyLocal(plan,{op:'batch',ops:pathOps}).plan;
 assert.equal(pathPreview.site.hardscape[0].width,6,'footprint scaling includes path width');assert.equal(pathPreview.site.hardscape[0].radius,2);
+// Uniform scale multiplies non-null point widths and clamps to 1..30; axis-only scale leaves widths unchanged.
+const {transformShape}=await import(file('static/twin/editor/site_shapes.js'));
+plan.site.hardscape=[{id:'test:flare',kind:'path',points:[[0,0],[10,0],[20,0]],width:4,widths:[null,6,20],width_blend:'smooth'}];
+const flareGroup=groupTransform(plan,[ref('hardscape','test:flare'),tree],'scale');
+const flareUp=transformOperations(flareGroup,{factor:2}),flareUpPreview=applyLocal(plan,{op:'batch',ops:flareUp}).plan;
+assert.equal(flareUpPreview.site.hardscape[0].width,8);
+assert.deepEqual(flareUpPreview.site.hardscape[0].widths,[null,12,30],'uniform scale multiplies widths and clamps max to 30');
+const flareDown=transformOperations(flareGroup,{factor:.2}),flareDownPreview=applyLocal(plan,{op:'batch',ops:flareDown}).plan;
+assert.equal(flareDownPreview.site.hardscape[0].width,1,'clamps base width min to 1');
+assert.deepEqual(flareDownPreview.site.hardscape[0].widths,[null,1.2,4],'uniform scale down clamps and keeps nulls');
+const axisOnly=transformShape(plan.site.hardscape[0],{scale:[2,1]});
+assert.equal('width' in axisOnly,false,'axis-only scale leaves width unchanged');
+assert.equal('widths' in axisOnly,false,'axis-only scale leaves widths unchanged');
 // Selected wall hosts already carry selected props through a turn.
 const tiny={buildings:[{id:'tiny',position:[0,0],levels:[{id:'L',elevation:0}],joints:[{id:'a',at:[0,0]},{id:'z',at:[10,0]}],walls:[{id:'w',level:'L',joints:['a','z'],from:[0,0],to:[10,0]}],rooms:[],items:[{id:'chair',host:{wall:'w',at:2,z:3}}],anchors:[]}],site:{}};
 const tg=groupTransform(tiny,[ref('wall','w','tiny'),ref('item','chair','tiny')],'rotate');

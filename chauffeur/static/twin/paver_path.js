@@ -6,7 +6,8 @@ const layouts = new WeakMap();
 const warned = new Set();
 export function yardPaverLayout(path) {
   if (!paverSettings(path)) return null;
-  const key = JSON.stringify([path.id, path.points, path.width, path.corner, path.radius, path.smooth, path.pavers]);
+  const key = JSON.stringify([path.id, path.points, path.width, path.corner, path.radius, path.smooth, path.pavers,
+    ...(path.widths !== undefined || path.width_blend !== undefined ? [path.widths, path.width_blend] : [])]);
   const old = layouts.get(path);
   if (old?.key === key) return old.layout;
   let layout;
