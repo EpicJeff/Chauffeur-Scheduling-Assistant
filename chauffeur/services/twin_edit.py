@@ -58,6 +58,7 @@ def _entries(plan):
                     continue  # The anchor below owns this read fixture's tombstone.
                 yield kind, piece, building, building[name]
         room_ids = {room['id'] for room in building.get('rooms', [])}
+        # Room-less porch ids share the legacy _find namespace with other pieces.
         for piece in building.get('porches', []):
             if piece.get('id') not in room_ids:
                 yield 'porch', piece, building, building['porches']
@@ -378,6 +379,8 @@ def _register(plan, edit):
             piece_level = section.get('level')
         if src.get('sheet') == source and src.get('page') == page and piece_level == level:
             selected.append((kind, piece, building))
+    if any(kind == 'porch' for kind, _, _ in selected):
+        raise ValueError('Cannot change registration for a room-less porch.')
     # Capture centres before transforming walls; an opening may have different provenance.
     centres = {}
     moved_openings = set()
@@ -478,6 +481,8 @@ def _apply_legacy(plan, edit, ha_catalogue=None):
             raise ValueError('Accept needs a list of piece ids.')
         for pid in ids:
             kind, piece, building, _ = _find(result, pid, scope)
+            if kind == 'porch':
+                raise ValueError('Cannot accept a room-less porch.')
             if kind == 'roof':
                 _choose_roof(building, piece)
             if kind == 'opening':
@@ -675,11 +680,11 @@ def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=N
         if op in ('add_wall', 'add_opening') or op == 'set' and kind != 'roof':
             result, _ = ops.apply(model, translated, ha_catalogue=ha_catalogue, _normalized=_normalized, _batch_inplace=_batch_inplace)
             return result, summary
-        if op == 'delete' and kind in ('wall', 'room', 'opening', 'roof'):
+        if op == 'delete' and kind in ('wall', 'room', 'opening', 'roof', 'porch'):
             # The legacy delete explicitly removes its dependants. New model
             # deletes retain lost hosts as ghosts, preserving the new UI's path.
             result, words = ops.apply(model, translated, _normalized=_normalized, _batch_inplace=_batch_inplace)
-            if kind == 'roof' and words.startswith('Deleted the roof and its solar zones.'):
+            if kind == 'porch' or kind == 'roof' and words.startswith('Deleted the roof and its solar zones.'):
                 summary = words
             building = next(b for b in result['buildings'] if b['id'] == bid)
             removed = {p['id'] for _, p, b in _removed(flat, legacy) if b['id'] == bid}

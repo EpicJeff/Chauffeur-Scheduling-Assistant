@@ -144,6 +144,95 @@ class FlatCeilingField(unittest.TestCase):
                         apply(before, {**edit, 'value': bad})
                 self.assertEqual(before, snapshot)
 
+    def test_detail_only_porch_delete_saves_once_and_stays_deleted_on_reread(self):
+        from services import twin_build
+        for modern in (False, True):
+            with self.subTest(modern=modern):
+                seed(house())
+                twin_store.update_model(lambda _: self.detail_only(True))
+                before = twin_store.current_model()
+                building = twin_model_bridge.flatten(before)['buildings'][0]
+                incoming = copy.deepcopy(building['porches'][0])
+                rounds = len(twin_store.rounds())
+                out = twin_edit.save(
+                    {'op': 'delete', 'building': building['id'],
+                     'id' if modern else 'piece': incoming['id']}, 'test-parent')
+                self.assertEqual(twin_store.current_model()['buildings'][0]['porches_detail'], [])
+                self.assertEqual(out['model']['buildings'][0]['porches_detail'], [])
+                self.assertEqual(len(twin_store.rounds()), rounds + 1)
+                self.assertEqual(out['summary'], 'Deleted the porch.')
+                stones = twin_store.tombstones()
+                self.assertEqual(len(stones), 1, stones)
+                self.assertEqual(stones[0]['kind'], 'porch')
+                self.assertEqual(stones[0]['geometry'], {'polygon': incoming['polygon']})
+                self.assertEqual(stones[0]['round'], out['round'])
+                reread_house = twin_store.current()['buildings'][0]
+                incoming.update(id='reread-porch', src={'step': 'draft'})
+                args = (reread_house['porches'], [incoming], 'porch', reread_house,
+                        {'existing': True}, {'id': 'draft', 'reread': True})
+                self.assertEqual(len(twin_build._merge_list(*args, tombstones=[])), 1)
+                self.assertEqual(twin_build._merge_list(*args, tombstones=stones), [])
+
+    def test_detail_only_porch_legacy_accept_refuses_without_saving(self):
+        seed(house())
+        plan = self.detail_only(True)
+        plan['buildings'][0]['porches_detail'][0]['state'] = 'ghost'
+        # A supported piece before the porch must not be partly accepted either.
+        opening = next(p for p in plan['buildings'][0]['openings'] if p['id'] == 'opening-1')
+        opening['state'] = 'ghost'
+        twin_store.update_model(lambda _: plan)
+        before = twin_store.current_model()
+        self.assertEqual(next(p for p in before['buildings'][0]['openings']
+                              if p['id'] == opening['id'])['state'], 'ghost')
+        self.assertEqual(before['buildings'][0]['porches_detail'][0]['state'], 'ghost')
+        rounds = copy.deepcopy(twin_store.rounds())
+        current_id = twin_store.current_id()
+        fixes = twin_store.fixes()
+        edit = {'op': 'accept', 'building': plan['buildings'][0]['id'],
+                'pieces': [opening['id'], 'detail-only-porch']}
+        with self.assertRaisesRegex(ValueError, 'Cannot accept a room-less porch'):
+            twin_edit.save(edit, 'test-parent')
+        self.assertEqual(twin_store.current_model(), before)
+        self.assertEqual(twin_store.rounds(), rounds)
+        self.assertEqual(twin_store.current_id(), current_id)
+        self.assertEqual(twin_store.fixes(), fixes)
+        self.assertEqual(twin_store.tombstones(), [])
+
+    def test_detail_only_porch_registration_refuses_without_saving(self):
+        import io
+        import pypdfium2 as pdfium
+        from services import twin_register
+        seed(house())
+        doc = pdfium.PdfDocument.new()
+        doc.new_page(100, 100)
+        buf = io.BytesIO()
+        doc.save(buf)
+        doc.close()
+        source = twin_store.save_source('drawing', 'porch.pdf', buf.getvalue())
+        plan = self.detail_only(True)
+        building = plan['buildings'][0]
+        detail = building['porches_detail'][0]
+        detail['src'] = {'sheet': source, 'page': 1, 'step': 'draft'}
+        room(plan)['src'] = copy.deepcopy(detail['src'])
+        twin_store.update_model(lambda _: plan)
+        old_reg = twin_register.make(.05)
+        twin_store.set_registration(source, 1, detail['level'], old_reg)
+        before = twin_store.current_model()
+        rounds = copy.deepcopy(twin_store.rounds())
+        current_id = twin_store.current_id()
+        fixes = twin_store.fixes()
+        edit = {'op': 'registration', 'building': building['id'], 'source': source,
+                'page': 1, 'level': detail['level'],
+                'reg': twin_register.make(.05, offset=(1, 0))}
+        with self.assertRaisesRegex(ValueError, 'Cannot change registration for a room-less porch'):
+            twin_edit.save(edit, 'test-parent')
+        self.assertEqual(twin_store.current_model(), before)
+        self.assertEqual(twin_store.rounds(), rounds)
+        self.assertEqual(twin_store.current_id(), current_id)
+        self.assertEqual(twin_store.fixes(), fixes)
+        self.assertEqual(twin_store.tombstones(), [])
+        self.assertEqual(twin_store.registration(source, 1, detail['level']), old_reg)
+
     def test_detail_only_porch_cleanup(self):
         for modern in (False, True):
             for value in (True, False, None, 0, 1, 'false', [], {}):
@@ -158,12 +247,17 @@ class FlatCeilingField(unittest.TestCase):
                     else:
                         self.assertNotIn('flat_ceiling', detail)
                     self.assertEqual(any('flat_ceiling' in note for note in notes), type(value) is not bool)
+                    if type(value) is not bool:
+                        self.assertIn('Porch Detail only: dropped invalid flat_ceiling.', notes)
 
     def test_argyle_detail_only_porch_edit_and_description(self):
         from services import agent_tools_v2
         for modern in (False, True):
             seed(house())
-            twin_store.update_model(lambda _: self.detail_only(True))
+            fixture = self.detail_only(True)
+            fixture['buildings'][0]['porches_detail'][0]['columns'] = [
+                {'at': [20, 0], 'size': .5}]
+            twin_store.update_model(lambda _: fixture)
             plan = twin_store.current_model()
             edit = edit_for(plan, False, modern)
             edit['id' if modern else 'piece'] = 'detail-only-porch'
@@ -182,6 +276,12 @@ class FlatCeilingField(unittest.TestCase):
                      'piece': 'detail-only-porch'}, actor=actor)
                 self.assertEqual(described.get('status'), 'ok', described)
                 self.assertIn('flat ceiling: ' + ('yes' if value else 'no'), described['summary'])
+                self.assertEqual(len(described['posts']), 1)
+                self.assertEqual(described['posts'][0]['at'], [20, 0])
+                self.assertEqual(described['posts'][0]['size'], .5)
+                self.assertTrue(described['posts'][0]['ref'])
+                self.assertIn('Posts:', described['summary'])
+                self.assertNotIn('columns:', described['summary'])
                 history = copy.deepcopy(twin_store.rounds())
                 current_id = twin_store.current_id()
                 with self.assertRaisesRegex(ValueError, '^Nothing changed$'):
