@@ -21,7 +21,7 @@ export function solarUV(plane, point) {
 const planeCache = new WeakMap();
 export function solarPlanes(building, envelope = null) {
   if(!envelope && planeCache.get(building)?.sections===building.roof?.sections)return planeCache.get(building)?.result || [];
-  const sections = building.roof?.sections || [], mesh = envelope || buildingRoofMesh(building), groups = new Map();
+  const mesh = envelope || buildingRoofMesh(building), sections = mesh.sections || building.roof?.sections || [], groups = new Map();
   for (let i=0; i<mesh.positions.length; i+=9) {
     const p=[0,3,6].map(j=>Array.from(mesh.positions.slice(i+j,i+j+3))), n=cross(p[1].map((v,j)=>v-p[0][j]),p[2].map((v,j)=>v-p[0][j]));
     if (Math.abs(n[2])<1e-8) continue;

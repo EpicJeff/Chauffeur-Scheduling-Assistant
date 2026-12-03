@@ -1,5 +1,6 @@
 // Roof geometry in plan feet, with z up. No renderer or browser dependencies.
 import { isSupported, roofPoint } from './roof_supports.js';
+import { ROOF_THICKNESS } from './trim_dims.js';
 
 const EPS = 1e-9;
 const AREA_EPS = 1e-10;
@@ -247,7 +248,7 @@ export function joinedSections(sections) {
     const direction = roofPoint(section,step).map((v,i)=>v-origin[i]);
     const rise = plane[0]*direction[0]+plane[1]*direction[1];
     if (rise <= EPS) continue;
-    const thickness = isSupported(section) ? section.thickness_ft ?? .25 : .25;
+    const thickness = isSupported(section) ? section.thickness_ft ?? ROOF_THICKNESS : ROOF_THICKNESS;
     let distance = 0;
     for (const other of nearby) {
       // Exact segment-to-footprint distance after the cheap world bounds test.
@@ -265,6 +266,7 @@ export function joinedSections(sections) {
       for (const p of samples) {
         const top = [], soffit = [];
         for (const face of faceCache.get(other)) {
+          if (valueAt(plane,...p) < valueAt(face.plane,...p) - EPS) continue;
           const slope = rise-face.plane[0]*direction[0]-face.plane[1]*direction[1];
           if (Math.abs(slope)<=EPS) continue;
           for (const [depth,hits] of [[0,top],[thickness,soffit]]) {

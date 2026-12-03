@@ -1322,12 +1322,12 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const extended = slabSections.some((s,i) => s !== entry.sections[i]);
       const mesh = roofSolids(slabSections, { cutters: allSections, interior,
         exclude: cuts, cutAll: true, materialKey: identity });
-      // Only the slab uses grown rects. Existing authored geometry/cuts still
-      // own the ceiling, closed ends, supports, brackets and decorative trim.
-      const assembly = extended ? roofSolids(entry.sections, { cutters: authoredSections, interior,
+      // The slab and its bottom grow; the ceiling, ends and supports stay authored.
+      const assemblyCutters = extended ? allSections.map((s,i) => entry.indices.includes(i) ? authoredSections[i] : s) : allSections;
+      const assembly = extended ? roofSolids(entry.sections, { cutters: assemblyCutters, interior,
         exclude: cuts, cutAll: true, materialKey: identity }) : mesh;
       roofGroups.push({ ...entry, roofLayers: mesh, visibleRoof: mesh, exclude: cuts,
-        assembly,
+        assembly, assemblyCutters,
         roofSidePlanes: entry.sections.map(planes), roofIdentity: identity, supported: true, group });
     }
     const combinedRoof = field => {
@@ -1802,7 +1802,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         for(const i of [0,1,2,0,2,3])empty.push(...p[i]);
         const object=mesh(roofGroup,roofGeometry(empty),plain('solar_zone','#285888')); object.material.transparent=true; object.material.opacity=.2;}
     }
-    for (const {sections, indices, roofLayers, visibleRoof, assembly = roofLayers, exclude, roofSidePlanes, roofIdentity, supported, group: roofGroup} of roofGroups) {
+    for (const {sections, indices, roofLayers, visibleRoof, assembly = roofLayers, assemblyCutters = allSections, exclude, roofSidePlanes, roofIdentity, supported, group: roofGroup} of roofGroups) {
     const removed = assembly.removed?.some(pieces => pieces.length) ? roofRemovedPolygons(sections, assembly) : [];
     const boxSection = supported ? sections[sections.length - 1] : null;
     const boxRecord = boxSection ? b.roofs?.find(r => r.id === (boxSection.roof || boxSection.id)) || boxSection : null;
@@ -1880,11 +1880,11 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         mesh(roofGroup,geometry,finish.material,null,null,finish.ref,planePart(finish.edge));
       } else for (const finish of finishes.values()) if (finish.positions.length)
         mesh(roofGroup, roofGeometry(finish.positions), finish.material, null, null, finish.ref, planePart(finish.edge));
-      const block = section.block || section.rect;
+      const authored = authoredSections[indices[index]], block = authored.block || authored.rect;
       // Editor only: the live house view and wall panels never show the check marker (user,
       // 2026-11-14: "no idea why it shows on the panel").
       if (!viewing && positions.length && !section.dormer_of
-          && section.rect.every((v, i) => Math.abs(v - block[i]) <= 1)
+          && authored.rect.every((v, i) => Math.abs(v - block[i]) <= 1)
           && Array.isArray(b.roof?.flags) && b.roof.flags.some(flag => Array.isArray(flag?.block_rect)
             && flag.block_rect.length === 4 && typeof flag.text === 'string'
             && flag.block_rect.every((v, i) => Number.isFinite(v) && Math.abs(v - block[i]) <= 1))) {
@@ -1906,15 +1906,11 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       };
       for (let t = 0; t < positions.length; t += 9) {
         const triangle = [0, 3, 6].map(i => positions.slice(t + i, t + i + 3));
-        if (assembly === roofLayers) underside.push(...below(triangle[0]), ...below(triangle[2]), ...below(triangle[1]));
+        underside.push(...below(triangle[0]), ...below(triangle[2]), ...below(triangle[1]));
         for (let i = 0; i < 3; i++) {
           const a = triangle[i], c = triangle[(i + 1) % 3], key = edgeKey(a, c);
           if (edges.has(key)) edges.delete(key); else edges.set(key, [a, c, triangleFinishes[t/9], triangle]);
         }
-      }
-      if (assembly !== roofLayers) for (let t=0; t<assembly.section.length; t++) if (assembly.section[t]===index) {
-        const triangle=[0,3,6].map(i=>Array.from(assembly.positions.slice(t*9+i,t*9+i+3)));
-        underside.push(...below(triangle[0]),...below(triangle[2]),...below(triangle[1]));
       }
       // Convex cuts can leave a long triangle edge opposite several shorter
       // edges. Split those T junctions before cancelling shared shell edges;
@@ -1941,35 +1937,54 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         }
         if (!shared && !valley) band(a, c, finish.stitching);
       }
-      if (!boxed && !coplanarFlatUnderside && !fullyClosedShedBox && underside.length) mesh(roofGroup, roofGeometry(underside), bare ? mat('roof', roofLevel(section), roofRef(section)) : kindMat('soffit', section), null, null, bare ? roofRef(section) : kindRef('soffit', section), bare ? planePart(finishes.values().next().value?.edge) : '');
+      if (!boxed && !coplanarFlatUnderside && (!fullyClosedShedBox || extended) && underside.length) mesh(roofGroup, roofGeometry(underside), bare ? mat('roof', roofLevel(section), roofRef(section)) : kindMat('soffit', section), null, null, bare ? roofRef(section) : kindRef('soffit', section), bare ? planePart(finishes.values().next().value?.edge) : '');
       // These outward-facing shell edges are the visible covering thickness.
       for (const finish of finishes.values()) if (!boxed && finish.stitching.length)
         mesh(roofGroup, roofGeometry(finish.stitching), finish.material, null, null, finish.ref, planePart(finish.edge));
       // Only exposed section perimeters receive fascia / rake boards. Face
       // intersections and triangulation edges never grow decorative trim.
       const rect = roofBounds(section.roof_frame ? {...section, roof_frame:null} : section);
-      const trimRoof = supported && assembly !== roofLayers ? assembly : visibleRoof;
-      for (let t = 0; !bare && t < trimRoof.section.length; t++) {
-        if (trimRoof.section[t] !== index) continue;
-        const triangle = [0, 3, 6].map(i => Array.from(trimRoof.positions.slice(t * 9 + i, t * 9 + i + 3)));
-        for (let i = 0; i < 3; i++) {
-          const a = triangle[i], c = triangle[(i + 1) % 3];
-          const edgeA = section.roof_frame ? roofPoint(section,a,true) : a,
-            edgeC = section.roof_frame ? roofPoint(section,c,true) : c;
-          for (let axis = 0; axis < 2; axis++) for (const sign of [-1, 1]) {
-            if (framedEndAt(edgeA, edgeC, axis, sign)) continue;
-            const end = rect[axis + (sign > 0 ? 2 : 0)];
-            if (Math.abs(edgeA[axis] - end) > 1e-5 || Math.abs(edgeC[axis] - end) > 1e-5) continue;
-            const mid = [(edgeA[0] + edgeC[0]) / 2, (edgeA[1] + edgeC[1]) / 2];
-            mid[axis] += sign * 1e-4;
-            const outside = heightAt(supported && joined ? (assembly !== roofLayers ? authoredSections : allSections) : sections, ...(section.roof_frame ? roofPoint(section,mid) : mid));
-            if (outside !== null && outside >= (a[2] + c[2]) / 2 - 1e-3) continue;
-            // Keep the finish just proud of the solid shell's edge so the
-            // roof and trim materials never occupy the same vertical plane.
-            const proud = p => section.roof_frame
-              ? roofPoint(section,roofPoint(section,p,true).map((v,i)=>i===axis?v+sign*FASCIA.proudFt:v))
-              : p.map((v, i) => i === axis ? v + sign * FASCIA.proudFt : v);
-            band(proud(a), proud(c), trim, FASCIA.depthFt);
+      const grownSupported = supported && extended;
+      const highAxis = section.low_side?.[0] === 'x' ? 0 : 1;
+      const highSign = section.low_side?.[1] === '0' ? 1 : -1;
+      const highEnd = rect[highAxis + (highSign > 0 ? 2 : 0)];
+      // Keep authored perimeter trim except the buried high edge. Add only the
+      // new rake segments from the slab, without moving closed-end framing.
+      const trimSources = grownSupported ? [[assembly, false], [visibleRoof, true]] : [[visibleRoof, false]];
+      for (const [trimRoof, strip] of trimSources) {
+        for (let t = 0; !bare && t < trimRoof.section.length; t++) {
+          if (trimRoof.section[t] !== index) continue;
+          const triangle = [0, 3, 6].map(i => Array.from(trimRoof.positions.slice(t * 9 + i, t * 9 + i + 3)));
+          for (let i = 0; i < 3; i++) {
+            let a = triangle[i], c = triangle[(i + 1) % 3];
+            let edgeA = section.roof_frame ? roofPoint(section,a,true) : a,
+              edgeC = section.roof_frame ? roofPoint(section,c,true) : c;
+            if (strip) {
+              const da = highSign * (edgeA[highAxis] - highEnd), dc = highSign * (edgeC[highAxis] - highEnd);
+              if (Math.max(da, dc) <= 1e-5) continue;
+              if (Math.min(da, dc) < 0) {
+                const p = a.map((v,k) => v + (c[k]-v) * da/(da-dc));
+                if (da < 0) a = p; else c = p;
+                edgeA = section.roof_frame ? roofPoint(section,a,true) : a;
+                edgeC = section.roof_frame ? roofPoint(section,c,true) : c;
+              }
+            }
+            for (let axis = 0; axis < 2; axis++) for (const sign of [-1, 1]) {
+              if (grownSupported && axis === highAxis && (strip || sign === highSign)) continue;
+              if (!strip && framedEndAt(edgeA, edgeC, axis, sign)) continue;
+              const end = rect[axis + (sign > 0 ? 2 : 0)];
+              if (Math.abs(edgeA[axis] - end) > 1e-5 || Math.abs(edgeC[axis] - end) > 1e-5) continue;
+              const mid = [(edgeA[0] + edgeC[0]) / 2, (edgeA[1] + edgeC[1]) / 2];
+              mid[axis] += sign * 1e-4;
+              const outside = heightAt(supported && joined ? assemblyCutters : sections, ...(section.roof_frame ? roofPoint(section,mid) : mid));
+              if (outside !== null && outside >= (a[2] + c[2]) / 2 - 1e-3) continue;
+              // Keep the finish just proud of the solid shell's edge so the
+              // roof and trim materials never occupy the same vertical plane.
+              const proud = p => section.roof_frame
+                ? roofPoint(section,roofPoint(section,p,true).map((v,i)=>i===axis?v+sign*FASCIA.proudFt:v))
+                : p.map((v, i) => i === axis ? v + sign * FASCIA.proudFt : v);
+              band(proud(a), proud(c), trim, FASCIA.depthFt);
+            }
           }
         }
       }

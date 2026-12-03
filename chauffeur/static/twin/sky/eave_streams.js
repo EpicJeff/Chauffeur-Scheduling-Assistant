@@ -42,11 +42,12 @@ export function eavePitch(plan,b,s,edge,kit={}) {return eavePattern(plan,b,s,edg
 
 /** Cold consumers use the same solid joins and occupied outlines as drawing. */
 export function buildingRoofMesh(building, sections = building.roof?.sections || []) {
+  sections = joinedSections(sections);
   let interior;
-  return roofMeshGroups(joinedSections(sections), { interior: section => {
+  return {...roofMeshGroups(sections, { interior: section => {
     interior ||= roofInteriors(building.levels || [], roofFloorCutters(building));
     return interior(section);
-  } });
+  } }), sections};
 }
 
 // Rebuild-local snapshots: the extractor, clipper, landing and catchment
@@ -56,8 +57,7 @@ function completeRoofSnapshots(buildings, roofs) {
   if (roofs && !roofs[Symbol.iterator]) return roofs;
   const result = new Map(roofs || []);
   for (const b of buildings) if (!result.has(b.id)) {
-    const sections = b.roof?.sections || [];
-    result.set(b.id, {...buildingRoofMesh(b, sections), sections});
+    result.set(b.id, buildingRoofMesh(b));
   }
   return result;
 }
@@ -66,9 +66,12 @@ export function extractEaves(plan={},roofs=new Map(),kit={}) {
   roofs = completeRoofSnapshots(plan.buildings || [], roofs);
   const frames=(plan.buildings||[]).map(b=>buildingFrame(plan,b)),result=[],seen=new Set();
   for(const frame of frames){
-    const {b}=frame,sections=roofs?.get(b.id)?.sections||b.roof?.sections||[];
+    const {b}=frame;
+    let sections=roofs?.get(b.id)?.sections||b.roof?.sections||[];
     if(!sections.length)continue;
-    const envelope=roofs?.get(b.id)||{...buildingRoofMesh(b,sections),sections},groups=new Map();
+    const envelope=roofs?.get(b.id)||buildingRoofMesh(b,sections);
+    sections=envelope.sections||sections;
+    const groups=new Map();
     for(let t=0;t<envelope.section.length;t++){
       const index=envelope.section[t],s=sections[index];
       if(!s||s.kind==='flat'||s.position&&s.why)continue;
@@ -345,8 +348,9 @@ function buildCatchmentContexts(plan, roofs) {
   const contexts = new Map();
   for (const b of plan.buildings || []) {
     const frame = buildingFrame(plan, b);
-    const sections = roofs?.get(b.id)?.sections || b.roof?.sections || [];
-    const envelope = roofs?.get(b.id) || (sections.length ? { ...buildingRoofMesh(b,sections), sections } : null);
+    let sections = roofs?.get(b.id)?.sections || b.roof?.sections || [];
+    const envelope = roofs?.get(b.id) || (sections.length ? buildingRoofMesh(b,sections) : null);
+    sections = envelope?.sections || sections;
     const tris = [];
     let wx0 = Infinity, wx1 = -Infinity, wz0 = Infinity, wz1 = -Infinity, wy0 = Infinity, wy1 = -Infinity;
     const addTri = (a, bPt, c, meta) => {

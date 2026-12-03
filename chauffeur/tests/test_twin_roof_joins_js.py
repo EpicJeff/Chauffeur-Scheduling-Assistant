@@ -46,11 +46,11 @@ function buffers(out,id){
   })]);
  }return rows;
 }
-function triangles(out,id){const result=[];
+function triangles(out,id,include=()=>true){const result=[];
  for(const o of out.pieces.get('b:'+id)||[]){if(!o.isMesh||o.layers.isEnabled(31))continue;
  const g=o.geometry,p=g.attributes.position,ii=g.index?.array||Array.from({length:p.count},(_,i)=>i);
  const ranges=o.userData.snapRanges?.filter(r=>r.pieceId===id)||[{start:0,count:ii.length}];
- for(const range of ranges)for(let t=range.start;t<range.start+range.count;t+=3)
+ for(const range of ranges)if(include(o,range))for(let t=range.start;t<range.start+range.count;t+=3)
   result.push(Array.from(ii.slice(t,t+3),i=>[p.getX(i),-p.getZ(i),p.getY(i)]));
  }return result;
 }
@@ -215,6 +215,14 @@ await test('high edge joins the pool gable without mutating the plan',async()=>{
  const ss=pool(),b=building(ss,rect(0,0,31,22)),before=structuredClone(b),out=await build(b);
  checkPoolJoin(out,ss);assert.deepEqual(b,before);assert.deepEqual(E.buildingRoofMesh(b).positions,out.roofSurfaces.get('b').positions);dispose(out);
 });
+await test('cold roof snapshots carry the joined sections used by their mesh',async()=>{
+ const {solarPlanes}=await import(file('static/twin/twin_solar.js'));
+ const b=building(pool(),rect(0,0,31,22)),out=await build(b),cold=E.buildingRoofMesh(b),hot=out.roofSurfaces.get('b');
+ assert.deepEqual(cold.sections,hot.sections);assert.deepEqual(cold.sections,R.joinedSections(b.roof.sections));
+ assert.notDeepEqual(cold.sections[1].rect,b.roof.sections[1].rect);
+ assert.deepEqual(solarPlanes(b),solarPlanes(b,hot));
+ assert.deepEqual(E.extractEaves(plan(b)),E.extractEaves(plan(b),out.roofSurfaces));dispose(out);
+});
 await test('extension keeps its plane, closes the full slab and recomputes after edits',()=>{
  const ss=pool(),joined=R.joinedSections(ss);
  assert.equal(joined[0],ss[0]);assert.ok(Math.abs(joined[1].rect[0]-28.375)<1e-9);
@@ -228,10 +236,20 @@ await test('extension keeps its plane, closes the full slab and recomputes after
  for(const [side,r,other,edge,sign] of [
   ['x1',[11,2,19,18],[0,0,10,20],0,-1],['x0',[-19,2,-11,18],[-10,0,0,20],2,1],
   ['y1',[2,11,18,19],[0,0,20,10],1,-1],['y0',[2,-19,18,-11],[0,-10,20,0],3,1]]){
-  const a=shed('a',r,{low_side:side,pitch:12,plate:2}),b=gable('b',other,{kind:'flat',plate:12,pitch:0});
-  const j=R.joinedSections([a,b])[0];assert.ok(Math.abs(j.rect[edge]-(r[edge]+sign*2.25))<1e-9,side);
+  const a=shed('a',r,{low_side:side,pitch:12,plate:2}),b=gable('b',other,{plate:10,pitch:24,ridge:side[0]==='x'?'y':'x'});
+  const j=R.joinedSections([a,b])[0];assert.ok(Math.abs(j.rect[edge]-(r[edge]+sign*2))<1e-9,side);
   assert.deepEqual(R.planes(j),R.planes(a));assert.equal(j.rect.filter((v,i)=>v!==r[i]).length,1);
  }
+});
+for(const [label,ss] of [
+  ['walled',[gable('house',[0,0,10,20],{kind:'flat',plate:12,pitch:0}),shed('shade',[11,2,19,18],{pitch:12,plate:2})]],
+  ['supported',[gable('house',[0,0,20,20],{pitch:4,plate:12,overhang:1}),shed('shade',[22,2,30,18],{pitch:12,plate:3,support:{kind:'post',count:2}})]]
+ ])await test(`from-below ${label} shed keeps authored sections and geometry`,async()=>{
+  const joined=R.joinedSections(ss);ss.forEach((s,i)=>assert.equal(joined[i],s,'from-below section identity'));
+  const outline=rect(...ss[0].rect),b=building(ss,outline);
+  b.walls=outline.map((from,i)=>({id:'w'+i,from,to:outline[(i+1)%4],level:'L1',height:12,thickness:.5,exterior:true}));
+  const off=await unextended(b),on=await build(b);
+  assert.deepEqual(buffers(on,'shade'),buffers(off,'shade'),'from-below build unchanged');dispose(on);dispose(off);
 });
 await test('high edge four feet away and a join beyond six feet stay byte identical',async()=>{
  for(const ss of [[gable('house',[0,0,31,22],{pitch:11}),shed('patio',[35,0,43,22])],
@@ -241,27 +259,38 @@ await test('high edge four feet away and a join beyond six feet stay byte identi
   assert.deepEqual(buffers(on,'patio'),buffers(off,'patio'));dispose(on);dispose(off);
  }
 });
-await test('supported shed extends only the slab, keeping authored underside ends and supports',async()=>{
+await test('supported shed grows a closed slab and rake trim, keeping authored ceiling ends and supports',async()=>{
  for(const kind of ['post','bracket']){
-  const ss=[gable('house',[0,0,20,20],{pitch:3,plate:12}),shed('shade',[21,2,29,18],{
+  const ss=[gable('house',[0,0,20,20],{pitch:24,plate:11}),shed('shade',[21,2,29,18],{
    plate:3,pitch:12,support:{kind,count:2},underside:{kind:'flat',drop_ft:.5},ends:{0:'closed',1:'closed',2:'closed',3:'closed'}})];
   const b=building(ss),before=structuredClone(b);
   const joined=R.joinedSections(ss);assert.ok(joined[1].rect[0]<20,'slab reaches house');
-  const q=[joined[1].rect[0],10];assert.ok(Math.abs(R.sectionHeight(joined[1],...q)-.25-R.sectionHeight(ss[0],...q))<1e-6,'soffit reaches gable top');
+  const q=[joined[1].rect[0],10];assert.ok(Math.abs(R.sectionHeight(joined[1],...q)-R.sectionHeight(ss[0],...q))<1e-6,'top reaches gable top');
   const off=await unextended(b),on=await build(b),m=on.roofSurfaces.get('b');
   assert.ok(Array.from(m.section).some((s,t)=>s===1&&tri(m,t).some(p=>p[0]<21)));
-  const contacts=Array.from(m.section).flatMap((s,t)=>s===1?tri(m,t):[])
-   .filter(p=>p[0]<=20&&Math.abs(p[2]-(R.sectionHeight(ss[0],...p)??Infinity))<1e-3);
-  assert.ok(contacts.length>=2,'built slab has a real edge on the gable top');
+  assert.ok(hit(m,1,20.5,10),'built slab covers the grown strip outside the house');
+  const slabBottom=triangles(on,'shade').filter(t=>t.every(p=>Math.abs(p[2]-(R.sectionHeight(joined[1],p[0],p[1])-.25))<1e-4));
+  assert.ok(slabBottom.some(t=>contains([20.5,10],t)),'slab bottom covers the grown strip outside the house');
+  const shell=triangles(on,'shade',o=>o.material.name==='roof');
+  for(const y of [2,18])assert.ok(shell.some(t=>t.every(p=>Math.abs(p[1]-y)<1e-4)
+   &&contains([20.5,R.sectionHeight(joined[1],20.5,y)-.125],t.map(p=>[p[0],p[2]]))), 'thickness band covers grown side');
+  const fascia=triangles(on,'shade',(o,r)=>o.material.name==='trim'&&!/^(underside|end:|support:)/.test(r.part||r.bakePart||''));
+  assert.ok(!fascia.some(t=>t.every(p=>Math.abs(p[0]-20.99)<1e-4)),'no fascia on authored high edge');
+  for(const y of [1.99,18.01])assert.ok(fascia.some(t=>t.every(p=>Math.abs(p[1]-y)<1e-4)&&t.some(p=>p[0]<20.5)), 'rake trim covers grown side');
   const parts=out=>{const rows=[];out.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;
-   const ranges=o.userData.snapRanges||[];for(const r of ranges)if(r.pieceId==='shade'&&!String(r.part||r.bakePart||'').startsWith('roof-plane:')){
-    // Explicit part ranges survive batching; roof material is the slab.
-    if(o.material.name==='roof')continue;
+   const ranges=o.userData.snapRanges||[];for(const r of ranges)if(r.pieceId==='shade'&&/^(underside|end:|support:)/.test(r.part||r.bakePart||'')){
     // weatherOpen is a derived exposure sample: the new slab correctly shelters
     // the existing parts. Their intrinsic geometry buffers must be unchanged.
-    rows.push([o.material.name,Object.entries(o.geometry.attributes).filter(([k])=>k!=='weatherOpen').map(([k,a])=>[k,Array.from(a.array.slice(r.start*a.itemSize,(r.start+r.count)*a.itemSize))])]);
-   }});return rows;};
+    // A new slab face can make batching expand an indexed assembly mesh.
+    // Compare the same triangle vertex order in both builds, byte for byte.
+    const vertices=Array.from({length:r.count},(_,i)=>o.geometry.index?.array[r.start+i]??r.start+i);
+    rows.push([(r.part||r.bakePart)+':'+o.material.name,Object.entries(o.geometry.attributes).filter(([k])=>k!=='weatherOpen').sort(([a],[b])=>a.localeCompare(b)).map(([k,a])=>{
+     const values=new a.array.constructor(vertices.flatMap(i=>Array.from(a.array.slice(i*a.itemSize,(i+1)*a.itemSize))));
+     return [k,Buffer.from(values.buffer).toString('hex')];
+    })]);
+   }});return rows.sort((a,b)=>a[0].localeCompare(b[0]));};
   const actual=parts(on),expected=parts(off);assert.ok(actual.length,'checked real assembly buffers');
+  for(const prefix of ['underside:','end:','support:'])assert.ok(actual.some(r=>r[0].startsWith(prefix)),`checked ${kind} ${prefix} buffers`);
   assert.equal(actual.length,expected.length,'assembly part count');
   actual.forEach((row,i)=>{assert.equal(row[0],expected[i][0]);row[1].forEach(([name,a],j)=>assert.deepEqual(a,expected[i][1][j][1],`assembly ${i} ${row[0]} ${name}`));});
   assert.deepEqual(b,before);dispose(on);dispose(off);
