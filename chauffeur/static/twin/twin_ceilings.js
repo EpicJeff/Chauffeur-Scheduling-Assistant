@@ -4,6 +4,7 @@ import { clipHalf, cutPolygons } from './pool_features.js';
 export const flatCeilingOn = room => room?.flat_ceiling !== false;
 
 const SLIVER_AREA = 1e-3;
+const DEGEN_AREA = 1e-9;
 const HEIGHT_EPS = 1e-5;
 
 function signedArea(poly) {
@@ -31,14 +32,46 @@ function isConvex(poly) {
   return sign !== 0;
 }
 
+function triangulate2D(poly) {
+  if (!(poly?.length >= 3)) return [];
+  return THREE.ShapeUtils.triangulateShape(poly.map(p => new THREE.Vector2(p[0], p[1])), [])
+    .map(ids => ids.map(i => poly[i]));
+}
+
+export function polygonsOverlap(polyA, polyB) {
+  if (!(polyA?.length >= 3) || !(polyB?.length >= 3)) return false;
+  let ax0 = Infinity, ay0 = Infinity, ax1 = -Infinity, ay1 = -Infinity;
+  for (const p of polyA) {
+    if (p[0] < ax0) ax0 = p[0]; if (p[0] > ax1) ax1 = p[0];
+    if (p[1] < ay0) ay0 = p[1]; if (p[1] > ay1) ay1 = p[1];
+  }
+  let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+  for (const p of polyB) {
+    if (p[0] < bx0) bx0 = p[0]; if (p[0] > bx1) bx1 = p[0];
+    if (p[1] < by0) by0 = p[1]; if (p[1] > by1) by1 = p[1];
+  }
+  if (ax1 <= bx0 + 1e-6 || bx1 <= ax0 + 1e-6 || ay1 <= by0 + 1e-6 || by1 <= ay0 + 1e-6) return false;
+  const trisA = triangulate2D(polyA), trisB = triangulate2D(polyB);
+  for (const ta of trisA) {
+    for (const tb of trisB) {
+      const sign = Math.sign(signedArea(tb));
+      if (!sign) continue;
+      let poly = ta;
+      for (let j = 0; j < 3 && poly.length; j++) poly = clipHalf(poly, tb[j], tb[(j + 1) % 3], sign);
+      if (poly.length >= 3 && polyArea(poly) > 1e-6) return true;
+    }
+  }
+  return false;
+}
+
 function simplifyConvex(poly) {
   if (poly.length < 3) return [];
   let pts = [];
   for (const p of poly) {
     const prev = pts.at(-1);
-    if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-5) pts.push(p);
+    if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-8) pts.push(p);
   }
-  while (pts.length > 1 && Math.hypot(pts[0][0] - pts.at(-1)[0], pts[0][1] - pts.at(-1)[1]) <= 1e-5) pts.pop();
+  while (pts.length > 1 && Math.hypot(pts[0][0] - pts.at(-1)[0], pts[0][1] - pts.at(-1)[1]) <= 1e-8) pts.pop();
   if (pts.length < 3) return [];
   let changed = true;
   while (changed && pts.length >= 3) {
@@ -48,12 +81,12 @@ function simplifyConvex(poly) {
       const a = pts[(i + pts.length - 1) % pts.length], b = pts[i], c = pts[(i + 1) % pts.length];
       const len = Math.hypot(c[0] - a[0], c[1] - a[1]);
       const cross = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
-      if (len < 1e-5 || cross / len < 1e-5) { changed = true; continue; }
+      if (len < 1e-8 || cross / len < 1e-8) { changed = true; continue; }
       next.push(b);
     }
     pts = next;
   }
-  return pts.length >= 3 && polyArea(pts) >= SLIVER_AREA ? pts : [];
+  return pts.length >= 3 && polyArea(pts) > DEGEN_AREA ? pts : [];
 }
 
 function clipLinear(poly, evalFn, keepPositive) {
@@ -70,9 +103,9 @@ function clipLinear(poly, evalFn, keepPositive) {
   }
   const clean = out.filter((p, i) => {
     const prev = out[(i + out.length - 1) % out.length];
-    return Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-7;
+    return Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-8;
   });
-  return clean.length >= 3 && polyArea(clean) > 1e-8 ? clean : [];
+  return clean.length >= 3 && polyArea(clean) > DEGEN_AREA ? clean : [];
 }
 
 function emitPoly(output, poly, heightFn) {
@@ -98,7 +131,7 @@ function emitPoly(output, poly, heightFn) {
   for (let j = 1; j + 1 < n; j++) {
     const b = ccw[(apex + j + 1) % n], c = ccw[(apex + j) % n];
     const area = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) * 0.5;
-    if (area < 1e-6) continue;
+    if (area <= DEGEN_AREA) continue;
     for (const p of [a, b, c]) output.push(p[0], p[1], heightFn(p));
   }
 }
@@ -123,17 +156,17 @@ function emitClipped(output, poly, height, flatZ) {
 function initialPieces(outline, cuts = []) {
   const parts = !cuts.length && outline.length <= 4 && isConvex(outline)
     ? [outline] : cutPolygons(outline, cuts);
-  return parts.filter(p => polyArea(p) >= SLIVER_AREA);
+  return parts.filter(p => polyArea(p) > DEGEN_AREA);
 }
 
-// Lowest support underside height (already minus the 0.02 ft separation) over
-// a polygon, used to seat porch flat ceilings at the lowest roof plate line.
+// Lowest support underside height (minus support.offset, default 0.02 ft) over
+// a polygon, used to seat porch flat ceilings at the lowest overhead underside.
 export function lowestSupportHeight(polygon, supports, cuts = []) {
   if (!(polygon?.length >= 3) || !supports?.length) return Infinity;
   const pieces = initialPieces(polygon, cuts);
   if (!pieces.length) return Infinity;
   let minZ = Infinity;
-  for (const { positions } of supports) {
+  for (const { positions, offset = 0.02 } of supports) {
     for (let i = 0; i < positions.length; i += 9) {
       const tri = [0, 3, 6].map(j => positions.slice(i + j, i + j + 3));
       const [a, b, c] = tri;
@@ -143,12 +176,12 @@ export function lowestSupportHeight(polygon, supports, cuts = []) {
       const height = p => {
         const u = ((p[0] - a[0]) * (c[1] - a[1]) - (p[1] - a[1]) * (c[0] - a[0])) / cross;
         const v = ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / cross;
-        return a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]) - .02;
+        return a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]) - offset;
       };
       for (const part of pieces) {
         let poly = part;
         for (let j = 0; j < 3 && poly.length; j++) poly = clipHalf(poly, tri[j], tri[(j + 1) % 3], sign);
-        if (poly.length < 3 || polyArea(poly) < SLIVER_AREA) continue;
+        if (poly.length < 3 || polyArea(poly) <= DEGEN_AREA) continue;
         for (const p of poly) {
           const z = height(p);
           if (z < minZ) minZ = z;
@@ -175,7 +208,7 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
     return patches.get(group);
   };
 
-  for (const { group, positions } of supports) {
+  for (const { group, positions, offset = 0.02 } of supports) {
     if (!remaining.length) break;
     const output = outputFor(group);
     for (let i = 0; i < positions.length && remaining.length; i += 9) {
@@ -187,7 +220,7 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
       const height = p => {
         const u = ((p[0] - a[0]) * (c[1] - a[1]) - (p[1] - a[1]) * (c[0] - a[0])) / cross;
         const v = ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / cross;
-        return a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]) - .02;
+        return a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]) - offset;
       };
       const nextRemaining = [];
       for (const part of remaining) {
@@ -196,10 +229,10 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
         for (let j = 0; j < 3 && inside.length; j++) {
           const p0 = tri[j], p1 = tri[(j + 1) % 3];
           const out = clipHalf(inside, p0, p1, -sign);
-          if (out.length && polyArea(out) >= SLIVER_AREA) outsides.push(out);
+          if (out.length && polyArea(out) > DEGEN_AREA) outsides.push(out);
           inside = clipHalf(inside, p0, p1, sign);
         }
-        if (!inside.length || polyArea(inside) < SLIVER_AREA) {
+        if (!inside.length || polyArea(inside) <= DEGEN_AREA) {
           nextRemaining.push(part);
           continue;
         }

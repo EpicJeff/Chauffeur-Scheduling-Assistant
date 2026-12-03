@@ -347,26 +347,69 @@ export function undersideGeometry(roof, ctx) {
       const localCuts = ctx.cuts.map(poly => poly.map(p => roofPoint(roof, p, true)));
       for (const cut of localCuts) pieces = pieces.flatMap(tri => subtractConvex(tri, cut));
     }
+    let downPieces = pieces;
+    const hasDownwardCuts = Array.isArray(ctx?.downwardCuts) && ctx.downwardCuts.length > 0;
+    if (hasDownwardCuts) {
+      for (const poly of ctx.downwardCuts) {
+        if (!(poly?.length >= 3)) continue;
+        const localPoly = poly.map(p => roofPoint(roof, p, true));
+        const cutTris = THREE.ShapeUtils.triangulateShape(localPoly.map(p => new THREE.Vector2(p[0], p[1])), [])
+          .map(idx => idx.map(k => localPoly[k]));
+        for (const cutTri of cutTris) downPieces = downPieces.flatMap(tri => subtractConvex(tri, cutTri));
+      }
+    }
     const minX = Math.min(...ceilPoly.map(p => p[0])), minY = Math.min(...ceilPoly.map(p => p[1]));
     const emitUpBack = hasAnyOpenEnd && maxSlabBot > ceilingZ + BACK_OFFSET_FT * 2;
     const builder = createSurfaceBuilder();
-    for (const poly of pieces) {
-      for (let i = 1; i + 1 < poly.length; i++) {
-        let a = poly[0], b = poly[i], c = poly[i + 1];
-        const area2 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-        if (Math.abs(area2) <= 1e-8) continue;
-        if (area2 > 0) [b, c] = [c, b]; // CW in plan -> downward normal (0, -1, 0)
-        const uvA = [a[0] - minX, a[1] - minY], uvB = [b[0] - minX, b[1] - minY], uvC = [c[0] - minX, c[1] - minY];
-        builder.addTri(
-          toWorld3(a[0], a[1], ceilingZ), toWorld3(b[0], b[1], ceilingZ), toWorld3(c[0], c[1], ceilingZ),
-          uvA, uvB, uvC,
-        );
-        if (emitUpBack) {
-          const zBack = ceilingZ + BACK_OFFSET_FT;
+    if (!hasDownwardCuts) {
+      for (const poly of pieces) {
+        for (let i = 1; i + 1 < poly.length; i++) {
+          let a = poly[0], b = poly[i], c = poly[i + 1];
+          const area2 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+          if (Math.abs(area2) <= 1e-8) continue;
+          if (area2 > 0) [b, c] = [c, b]; // CW in plan -> downward normal (0, -1, 0)
+          const uvA = [a[0] - minX, a[1] - minY], uvB = [b[0] - minX, b[1] - minY], uvC = [c[0] - minX, c[1] - minY];
           builder.addTri(
-            toWorld3(a[0], a[1], zBack), toWorld3(c[0], c[1], zBack), toWorld3(b[0], b[1], zBack),
-            uvA, uvC, uvB,
+            toWorld3(a[0], a[1], ceilingZ), toWorld3(b[0], b[1], ceilingZ), toWorld3(c[0], c[1], ceilingZ),
+            uvA, uvB, uvC,
           );
+          if (emitUpBack) {
+            const zBack = ceilingZ + BACK_OFFSET_FT;
+            builder.addTri(
+              toWorld3(a[0], a[1], zBack), toWorld3(c[0], c[1], zBack), toWorld3(b[0], b[1], zBack),
+              uvA, uvC, uvB,
+            );
+          }
+        }
+      }
+    } else {
+      for (const poly of downPieces) {
+        for (let i = 1; i + 1 < poly.length; i++) {
+          let a = poly[0], b = poly[i], c = poly[i + 1];
+          const area2 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+          if (Math.abs(area2) <= 1e-8) continue;
+          if (area2 > 0) [b, c] = [c, b]; // CW in plan -> downward normal (0, -1, 0)
+          const uvA = [a[0] - minX, a[1] - minY], uvB = [b[0] - minX, b[1] - minY], uvC = [c[0] - minX, c[1] - minY];
+          builder.addTri(
+            toWorld3(a[0], a[1], ceilingZ), toWorld3(b[0], b[1], ceilingZ), toWorld3(c[0], c[1], ceilingZ),
+            uvA, uvB, uvC,
+          );
+        }
+      }
+      if (emitUpBack) {
+        const zBack = ceilingZ + BACK_OFFSET_FT;
+        for (const poly of pieces) {
+          for (let i = 1; i + 1 < poly.length; i++) {
+            let a = poly[0], b = poly[i], c = poly[i + 1];
+            const area2 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if (Math.abs(area2) <= 1e-8) continue;
+            if (area2 > 0) [b, c] = [c, b]; // swap so (a, c, b) is CCW -> upward normal (0, +1, 0)
+            const uvA = [a[0] - minX, a[1] - minY], uvB = [b[0] - minX, b[1] - minY], uvC = [c[0] - minX, c[1] - minY];
+            builder.addTri(
+              toWorld3(a[0], a[1], zBack), toWorld3(c[0], c[1], zBack), toWorld3(b[0], b[1], zBack),
+              uvA, uvC, uvB,
+            );
+          }
         }
       }
     }

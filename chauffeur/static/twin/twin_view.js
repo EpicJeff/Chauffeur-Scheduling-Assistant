@@ -230,7 +230,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const visible = object => { for (let o = object; o; o = o.parent) if (!o.visible) return false; return true; };
   const partPickable = (object, group, proxy) => {
     if (!object.visible || pieceVisibility?.hidden(object.userData)) return false;
-    if (group.parent === twin.groups.roof && viewing && viewing.roofAlpha(object.userData.buildingId) < .5) return false;
+    if (object.userData.part === 'ceiling' && group.parent === twin.groups.roof
+      && viewing && viewing.roofAlpha(object.userData.buildingId) < .5) return false;
     if (visible(group) && !viewing?.faded(group)) return true;
     // Top-floor ceilings live in the roof group. Keep a drawn, visible
     // ceiling pickable when only its roof group was hidden, while a

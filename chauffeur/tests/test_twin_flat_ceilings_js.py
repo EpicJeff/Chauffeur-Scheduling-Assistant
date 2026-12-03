@@ -361,7 +361,7 @@ await test('porch_under_shed_roof_flat_at_plate_and_false_gives_underside_only',
   nrCs[0].geometry.computeBoundingBox();
   near(nrCs[0].geometry.boundingBox.min.y, 10, 1e-4, 'unroofed porch uses level ceiling line');
 
-  // 6) Porch under a supported roof with prepared.hasFlat -> draws only ONE flat ceiling (no z-fighting)
+  // 6) Porch under a supported roof with prepared.hasFlat -> porch ceiling owns its footprint at cover height (no z-fighting)
   const supAwning = {
     id: 'aw1', roof: 'aw1', level: 'L1', kind: 'shed', low_side: 'y0', pitch: 3, plate: 8.5, overhang: 0,
     thickness_ft: 0.3, fascia: true, rect: [4, -8, 16, 0], area: porchPoly,
@@ -381,9 +381,228 @@ await test('porch_under_shed_roof_flat_at_plate_and_false_gives_underside_only',
     roofs: [supAwning],
   });
   const outSupFlat = await build(pSupFlat);
-  // Roof's own undersideGeometry flat ceiling draws; room flat ceiling is suppressed over that area
-  assert.equal(ceilingMeshes(outSupFlat).filter(o => o.userData.pieceId === 'p1').length, 0,
-    'supported roof with hasFlat owns the single flat ceiling (no duplicate/z-fighting)');
+  const supPorchCs = ceilingMeshes(outSupFlat).filter(o => o.userData.pieceId === 'p1');
+  assert.equal(supPorchCs.length, 1, 'porch ceiling owns its footprint under a supported flat cover');
+  assert.equal(supPorchCs[0].material.name, 'porch_ceiling', 'porch uses porch_ceiling role under supported flat cover');
+  supPorchCs[0].geometry.computeBoundingBox();
+  near(supPorchCs[0].geometry.boundingBox.min.y, 8.2, 1e-4, 'porch ceiling sits at cover height 8.2');
+  near(supPorchCs[0].geometry.boundingBox.max.y, 8.2, 1e-4);
+  const downwardTris = mesh => {
+    const p = mesh.geometry.attributes.position, n = mesh.geometry.attributes.normal, idx = mesh.geometry.index;
+    const count = idx ? idx.count : p.count, tris = [];
+    for (let i = 0; i < count; i += 3) {
+      const i0 = idx ? idx.getX(i) : i;
+      if (n && n.getY(i0) > -0.99) continue;
+      const pts = [0, 1, 2].map(k => {
+        const j = idx ? idx.getX(i + k) : i + k;
+        return [p.getX(j), -p.getZ(j), p.getY(j)];
+      });
+      const area2 = (pts[1][0] - pts[0][0]) * (pts[2][1] - pts[0][1]) - (pts[1][1] - pts[0][1]) * (pts[2][0] - pts[0][0]);
+      tris.push({ pts, area: Math.abs(area2) * 0.5 });
+    }
+    return tris;
+  };
+  const awningDownTris = rendered(outSupFlat)
+    .filter(o => o.userData.part !== 'ceiling')
+    .flatMap(downwardTris)
+    .filter(t => t.pts.every(pt => pt[1] <= 1e-4 && Math.abs(pt[2] - 8.2) < 0.05));
+  assert.equal(awningDownTris.length, 0, 'awning underside has no downward faces over full-overlap porch');
+  const porchSupTris = supPorchCs.flatMap(downwardTris);
+  near(porchSupTris.reduce((s, t) => s + t.area, 0), 12 * 8, 1e-4, 'full porch area covered once');
+  assert.ok(maxOverlapArea(porchSupTris) < 1e-6, 'no duplicate/overlapping downward surfaces');
+});
+
+await test('lower_storey_supported_flat_awning_does_not_affect_upper_storey_porch', async () => {
+  // Two-storey case: L1 supported flat awning at plate 8.5 (ceilingZ 8.2); L2 porch at elevation 12, ceiling 9 (level line 21)
+  const porchPoly = [[4, -8], [16, -8], [16, 0], [4, 0]];
+  const supAwning = {
+    id: 'aw1', roof: 'aw1', level: 'L1', kind: 'shed', low_side: 'y0', pitch: 3, plate: 8.5, overhang: 0,
+    thickness_ft: 0.3, fascia: true, rect: [4, -8, 16, 0], area: porchPoly,
+    edges: porchPoly.map((_, i) => ({ setting: i === 0 ? 'sloped' : 'gable', pitch: 3, overhang_ft: 0 })),
+    host: { wall: 'L1w0', edge: 2 },
+    support: { kind: 'brace', style: 'arched', count: 2, inset_ft: 0.8 },
+    underside: { kind: 'flat', drop_ft: 0 },
+  };
+  const main = { id: 'rf', roof: 'rf', kind: 'gable', ridge: 'x', pitch: 6, plate: 21, overhang: 0, level: 'L2', rect: [0, 0, 20, 16] };
+  const p = simplePlan({
+    levels: [
+      { id: 'L1', elevation: 0, ceiling: 12, outline: square(0, 0, 20, 16) },
+      { id: 'L2', elevation: 12, ceiling: 9, outline: square(0, 0, 20, 16) },
+    ],
+    rooms: [
+      { id: 'r1', level: 'L1', polygon: square(0, 0, 20, 16), state: 'settled' },
+      { id: 'r2', level: 'L2', polygon: square(0, 0, 20, 16), state: 'settled' },
+      { id: 'p2', kind: 'porch', level: 'L2', polygon: porchPoly, state: 'settled' },
+    ],
+    porches: [{ id: 'p2', level: 'L2', polygon: porchPoly, floor: 12, columns: [] }],
+    roofSections: [main, supAwning],
+    roofs: [supAwning],
+  });
+  const out = await build(p);
+  const p2Cs = ceilingMeshes(out).filter(o => o.userData.pieceId === 'p2');
+  assert.ok(p2Cs.length >= 1, 'L2 porch keeps its ceiling');
+  const p2Tris = p2Cs.flatMap(meshTris2D);
+  near(p2Tris.reduce((s, t) => s + t.area, 0), 12 * 8, 1e-4, 'full L2 porch area covered');
+  assert.ok(maxOverlapArea(p2Tris) < 1e-6, 'no overlap on L2 porch ceiling');
+  for (const t of p2Tris) for (const pt of t.pts) near(pt[2], 21, 1e-4, 'L2 porch ceiling stays at 21 ft');
+  // L1 awning underside stays intact at 8.2 ft (check rendered downward flat triangles around z=8.2)
+  const awDown = rendered(out)
+    .filter(o => o.userData.part !== 'ceiling')
+    .flatMap(m => {
+      const pos = m.geometry.attributes.position, norm = m.geometry.attributes.normal, idx = m.geometry.index;
+      const count = idx ? idx.count : pos.count, tris = [];
+      for (let i = 0; i < count; i += 3) {
+        const i0 = idx ? idx.getX(i) : i;
+        if (!norm || norm.getY(i0) > -0.999) continue;
+        const pts = [0, 1, 2].map(k => { const j = idx ? idx.getX(i + k) : i + k; return [pos.getX(j), -pos.getZ(j), pos.getY(j)]; });
+        if (!pts.every(pt => pt[1] <= 1e-4 && Math.abs(pt[2] - 8.2) < 1e-3)) continue;
+        const a2 = (pts[1][0] - pts[0][0]) * (pts[2][1] - pts[0][1]) - (pts[1][1] - pts[0][1]) * (pts[2][0] - pts[0][0]);
+        tris.push({ pts, area: Math.abs(a2) * 0.5 });
+      }
+      return tris;
+    });
+  near(awDown.reduce((s, t) => s + t.area, 0), 12 * 8, 1e-4, 'L1 awning keeps full underside');
+});
+
+await test('porch_ceiling_material_under_supported_flat_cover_full_and_partial_overlap', async () => {
+  const main = { id: 'rf', roof: 'rf', kind: 'gable', ridge: 'x', pitch: 6, plate: 10, overhang: 1, level: 'L1', rect: [0, 0, 20, 16] };
+  const downwardTagged = (out, minZ = 5) => {
+    const rows = [];
+    for (const m of rendered(out)) {
+      const pos = m.geometry.attributes.position, norm = m.geometry.attributes.normal, idx = m.geometry.index;
+      const count = idx ? idx.count : pos.count;
+      for (let i = 0; i < count; i += 3) {
+        const i0 = idx ? idx.getX(i) : i;
+        if (!norm || norm.getY(i0) > -0.999) continue;
+        const pts = [0, 1, 2].map(k => { const j = idx ? idx.getX(i + k) : i + k; return [pos.getX(j), -pos.getZ(j), pos.getY(j)]; });
+        if (!pts.every(pt => pt[2] >= minZ)) continue;
+        const a2 = (pts[1][0] - pts[0][0]) * (pts[2][1] - pts[0][1]) - (pts[1][1] - pts[0][1]) * (pts[2][0] - pts[0][0]);
+        rows.push({ pts, area: Math.abs(a2) * 0.5, mesh: m });
+      }
+    }
+    return rows;
+  };
+
+  for (const [label, porchRect, expectedPorchArea] of [
+    ['full_overlap', [4, -8, 16, 0], 12 * 8],
+    ['partial_overlap', [4, -8, 20, 0], 16 * 8],
+  ]) {
+    const [px0, py0, px1, py1] = porchRect;
+    const porchPoly = [[px0, py0], [px1, py0], [px1, py1], [px0, py1]];
+    const coverPoly = [[4, -8], [16, -8], [16, 0], [4, 0]];
+    // Give awning 1 ft front overhang (y = -9..-8) to verify overhang stays in underside while porch keeps override
+    const supAwning = {
+      id: 'aw1', roof: 'aw1', level: 'L1', kind: 'shed', low_side: 'y0', pitch: 3, plate: 8.5, overhang: 0,
+      thickness_ft: 0.3, fascia: true, rect: [4, -8, 16, 0], area: coverPoly,
+      edges: coverPoly.map((_, i) => ({ setting: i === 0 ? 'sloped' : 'gable', pitch: 3, overhang_ft: i === 0 ? 1 : 0 })),
+      host: { wall: 'L1w0', edge: 2 },
+      support: { kind: 'brace', style: 'arched', count: 2, inset_ft: 0.8 },
+      underside: { kind: 'flat', drop_ft: 0 },
+    };
+    const p = simplePlan({
+      levels: [{ id: 'L1', elevation: 0, ceiling: 10, outline: square(0, 0, 20, 16) }],
+      rooms: [
+        { id: 'r1', level: 'L1', polygon: square(0, 0, 20, 16), state: 'settled' },
+        { id: 'p1', kind: 'porch', level: 'L1', polygon: porchPoly, state: 'settled', ceiling_material: { id: 'choice' } },
+      ],
+      porches: [{ id: 'p1', level: 'L1', polygon: porchPoly, floor: 0.5, columns: [] }],
+      roofSections: [main, supAwning],
+      roofs: [supAwning],
+    });
+    const out = await build(p);
+    const porchCs = ceilingMeshes(out).filter(o => o.userData.pieceId === 'p1');
+    assert.ok(porchCs.length >= 1, `${label}: porch ceiling drawn`);
+    for (const c of porchCs) assert.equal(c.material.userData.materialId, 'choice', `${label}: porch ceiling wears override`);
+
+    // Check every rendered horizontal downward triangle (ceiling + merged underside) at ceiling plane in porch + overhang (y <= 0)
+    const expectedZ = 8.5 - 3 / 12 - 0.3; // 7.95
+    const exteriorDown = downwardTagged(out, 5).filter(t => t.pts.every(pt => pt[1] <= 1e-4 && Math.abs(pt[2] - expectedZ) < 0.05));
+    const porchDown = exteriorDown.filter(t => t.mesh.userData.part === 'ceiling' && t.mesh.userData.pieceId === 'p1');
+    const awningDown = exteriorDown.filter(t => t.mesh.userData.part !== 'ceiling');
+    near(porchDown.reduce((s, t) => s + t.area, 0), expectedPorchArea, 1e-4, `${label}: porch covered once`);
+    for (const t of porchDown) for (const pt of t.pts) near(pt[2], expectedZ, 1e-4, `${label}: porch vertex flush at cover height`);
+    for (const t of awningDown) for (const pt of t.pts) near(pt[2], expectedZ, 1e-4, `${label}: awning overhang vertex at cover height`);
+    near(awningDown.reduce((s, t) => s + t.area, 0), 12 * 1, 1e-4, `${label}: awning keeps 1 ft overhang outside porch`);
+    // Zero overlap between porch ceiling and awning underside
+    assert.ok(maxOverlapArea(exteriorDown) < 1e-6, `${label}: zero z-fighting between porch ceiling and awning underside`);
+    // Every downward triangle overlapping porch interior wears 'choice'
+    for (const t of exteriorDown) {
+      const cx = (t.pts[0][0] + t.pts[1][0] + t.pts[2][0]) / 3;
+      const cy = (t.pts[0][1] + t.pts[1][1] + t.pts[2][1]) / 3;
+      if (cx > px0 + 1e-4 && cx < px1 - 1e-4 && cy > py0 + 1e-4 && cy < py1 - 1e-4) {
+        assert.equal(t.mesh.material.userData.materialId, 'choice', `${label}: interior triangle wears override`);
+      }
+    }
+  }
+});
+
+await test('partial_supported_flat_cover_keeps_porch_ceiling_one_flat_plane_without_step', async () => {
+  // Review case: porch x=4..20, y=-8..0; cover x=4..16 at 8.2 ft; level line 10
+  const porchPoly = [[4, -8], [20, -8], [20, 0], [4, 0]];
+  const coverPoly = [[4, -8], [16, -8], [16, 0], [4, 0]];
+  const main = { id: 'rf', roof: 'rf', kind: 'gable', ridge: 'x', pitch: 6, plate: 10, overhang: 1, level: 'L1', rect: [0, 0, 20, 16] };
+  const supAwning = {
+    id: 'aw1', roof: 'aw1', level: 'L1', kind: 'shed', low_side: 'y0', pitch: 3, plate: 8.5, overhang: 0,
+    thickness_ft: 0.3, fascia: true, rect: [4, -8, 16, 0], area: coverPoly,
+    edges: coverPoly.map((_, i) => ({ setting: i === 0 ? 'sloped' : 'gable', pitch: 3, overhang_ft: 0 })),
+    host: { wall: 'L1w0', edge: 2 },
+    support: { kind: 'brace', style: 'arched', count: 2, inset_ft: 0.8 },
+    underside: { kind: 'flat', drop_ft: 0 },
+  };
+  const p = simplePlan({
+    levels: [{ id: 'L1', elevation: 0, ceiling: 10, outline: square(0, 0, 20, 16) }],
+    rooms: [
+      { id: 'r1', level: 'L1', polygon: square(0, 0, 20, 16), state: 'settled' },
+      { id: 'p1', kind: 'porch', level: 'L1', polygon: porchPoly, state: 'settled' },
+    ],
+    porches: [{ id: 'p1', level: 'L1', polygon: porchPoly, floor: 0.5, columns: [] }],
+    roofSections: [main, supAwning],
+    roofs: [supAwning],
+  });
+  const out = await build(p);
+  const pCs = ceilingMeshes(out).filter(o => o.userData.pieceId === 'p1');
+  assert.ok(pCs.length >= 1, 'porch ceiling drawn');
+  const tris = pCs.flatMap(meshTris2D);
+  for (const t of tris) for (const pt of t.pts) near(pt[2], 8.2, 1e-4, 'every porch ceiling vertex at 8.2 ft');
+  near(tris.reduce((s, t) => s + t.area, 0), 16 * 8, 1e-4, 'full porch area 128 ft2 covered once');
+  assert.ok(maxOverlapArea(tris) < 1e-6, 'no overlapping porch ceiling triangles');
+});
+
+await test('tiny_remainder_strip_preserves_full_room_area_within_1e_6', () => {
+  // Review case: 10x10 room with coplanar support starting at x=0.00005
+  const room = { id: 'r1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]] };
+  const supportPos = [
+    0.00005, 0, 9.02, 10, 0, 9.02, 10, 10, 9.02,
+    0.00005, 0, 9.02, 10, 10, 9.02, 0.00005, 10, 9.02,
+  ];
+  for (const [label, sameGroup] of [['same_group', true], ['split_group', false]]) {
+    const g1 = { name: 'g1' }, g2 = sameGroup ? g1 : { name: 'g2' };
+    const patches = flatCeilingPatches(room, [{ group: g1, positions: supportPos }], 9.0, { fallbackGroup: g2 });
+    const tris = [...patches.values()].flatMap(posTris2D);
+    const totalArea = tris.reduce((s, t) => s + t.area, 0);
+    near(totalArea, 100, 1e-6, `${label}: emitted area equals 100 ft2 within 1e-6`);
+    assert.ok(maxOverlapArea(tris) < 1e-9, `${label}: zero overlap`);
+  }
+});
+
+await test('buildingKey_changes_when_default_kit_ceiling_colour_changes', () => {
+  const p = simplePlan({
+    roofSections: [{ id: 'rf', kind: 'gable', rect: [0, 0, 20, 16], plate: 12, pitch: 4, ridge: 'x', overhang: 1, level: 'L1' }],
+  });
+  const b = p.buildings[0];
+  const k = kit();
+  k.materials.ceiling = { asset: 'ceiling', color: '#f4f4f2' };
+  k.manifest.ceiling = { revision: 1 };
+  const before = G.buildingKey(p, b, k, 'low');
+  k.materials.ceiling.color = '#ddeeff';
+  const afterColor = G.buildingKey(p, b, k, 'low');
+  assert.notEqual(afterColor, before, 'changing kit ceiling colour changes buildingKey');
+  k.manifest.ceiling.revision = 2;
+  const afterRev = G.buildingKey(p, b, k, 'low');
+  assert.notEqual(afterRev, afterColor, 'changing kit ceiling manifest revision changes buildingKey');
+  k.materials.ceiling.color = '#f4f4f2';
+  k.manifest.ceiling.revision = 1;
+  assert.equal(G.buildingKey(p, b, k, 'low'), before, 'restoring kit ceiling restores buildingKey');
 });
 
 await test('domain_grouping_under_upper_floor_vs_roof', async () => {
