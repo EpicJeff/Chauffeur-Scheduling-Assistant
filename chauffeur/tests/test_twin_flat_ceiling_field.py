@@ -198,7 +198,7 @@ class FlatCeilingField(unittest.TestCase):
         self.assertEqual(twin_store.fixes(), fixes)
         self.assertEqual(twin_store.tombstones(), [])
 
-    def test_detail_only_porch_registration_refuses_without_saving(self):
+    def test_detail_only_porch_registration_moves_other_pieces_and_leaves_porch_unchanged(self):
         import io
         import pypdfium2 as pdfium
         from services import twin_register
@@ -214,24 +214,49 @@ class FlatCeilingField(unittest.TestCase):
         detail = building['porches_detail'][0]
         detail['src'] = {'sheet': source, 'page': 1, 'step': 'draft'}
         room(plan)['src'] = copy.deepcopy(detail['src'])
+        for wall in building['walls']:
+            if wall['level'] == detail['level']:
+                wall['src'] = copy.deepcopy(detail['src'])
+        opening = next(p for p in building['openings'] if p['id'] == 'opening-1')
+        opening['src'] = copy.deepcopy(detail['src'])
         twin_store.update_model(lambda _: plan)
         old_reg = twin_register.make(.05)
         twin_store.set_registration(source, 1, detail['level'], old_reg)
         before = twin_store.current_model()
-        rounds = copy.deepcopy(twin_store.rounds())
+        before_flat = twin_model_bridge.flatten(before)['buildings'][0]
+        rounds = len(twin_store.rounds())
         current_id = twin_store.current_id()
-        fixes = twin_store.fixes()
         edit = {'op': 'registration', 'building': building['id'], 'source': source,
                 'page': 1, 'level': detail['level'],
                 'reg': twin_register.make(.05, offset=(1, 0))}
-        with self.assertRaisesRegex(ValueError, 'Cannot change registration for a room-less porch'):
-            twin_edit.save(edit, 'test-parent')
-        self.assertEqual(twin_store.current_model(), before)
-        self.assertEqual(twin_store.rounds(), rounds)
-        self.assertEqual(twin_store.current_id(), current_id)
-        self.assertEqual(twin_store.fixes(), fixes)
+        out = twin_edit.save(edit, 'test-parent')
+        after = twin_store.current_model()
+        after_flat = twin_model_bridge.flatten(after)['buildings'][0]
+        self.assertEqual(after['buildings'][0]['porches_detail'], before['buildings'][0]['porches_detail'])
+        self.assertEqual(out['model'], after)
+        for wall in before_flat['walls']:
+            moved = next(w for w in after_flat['walls'] if w['id'] == wall['id'])
+            if wall['level'] == detail['level']:
+                for end in ('from', 'to'):
+                    self.assertEqual(moved[end], [wall[end][0] + 1, wall[end][1]])
+            else:
+                self.assertEqual(moved, wall)
+        self.assertEqual(room(after)['polygon'], [[x + 1, y] for x, y in room(before)['polygon']])
+
+        def opening_centre(flat):
+            opening = next(p for p in flat['openings'] if p['id'] == 'opening-1')
+            wall = next(w for w in flat['walls'] if w['id'] == opening['wall'])
+            unit, _ = twin_edit._wall_vector(wall)
+            return [wall['from'][i] + unit[i] * opening['at'] for i in (0, 1)]
+
+        x, y = opening_centre(before_flat)
+        self.assertEqual(opening_centre(after_flat), [x + 1, y])
+        self.assertEqual(len(twin_store.rounds()), rounds + 1)
+        self.assertNotEqual(twin_store.current_id(), current_id)
+        self.assertTrue(out['summary'].startswith('Lined up the drawing'))
         self.assertEqual(twin_store.tombstones(), [])
-        self.assertEqual(twin_store.registration(source, 1, detail['level']), old_reg)
+        self.assertEqual(twin_store.registration(source, 1, detail['level']),
+                         {**edit['reg'], 'source': 'person'})
 
     def test_detail_only_porch_cleanup(self):
         for modern in (False, True):

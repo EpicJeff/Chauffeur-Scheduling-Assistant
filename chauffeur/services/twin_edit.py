@@ -379,8 +379,7 @@ def _register(plan, edit):
             piece_level = section.get('level')
         if src.get('sheet') == source and src.get('page') == page and piece_level == level:
             selected.append((kind, piece, building))
-    if any(kind == 'porch' for kind, _, _ in selected):
-        raise ValueError('Cannot change registration for a room-less porch.')
+    selected = [s for s in selected if s[0] != 'porch']
     # Capture centres before transforming walls; an opening may have different provenance.
     centres = {}
     moved_openings = set()
@@ -684,7 +683,7 @@ def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=N
             # The legacy delete explicitly removes its dependants. New model
             # deletes retain lost hosts as ghosts, preserving the new UI's path.
             result, words = ops.apply(model, translated, _normalized=_normalized, _batch_inplace=_batch_inplace)
-            if kind == 'porch' or kind == 'roof' and words.startswith('Deleted the roof and its solar zones.'):
+            if kind == 'porch' or (kind == 'roof' and words.startswith('Deleted the roof and its solar zones.')):
                 summary = words
             building = next(b for b in result['buildings'] if b['id'] == bid)
             removed = {p['id'] for _, p, b in _removed(flat, legacy) if b['id'] == bid}
