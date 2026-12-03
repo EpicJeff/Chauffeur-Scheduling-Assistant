@@ -206,6 +206,100 @@ const opposite = line => line.map(v => -v);
 const difference = (a, b) => a.map((v, i) => v - b[i]);
 const samePlane = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < EPS);
 
+/** Occupied storey outlines for each walled cutter, in convex CCW pieces. */
+export function roofInteriors(levels, polygons) {
+  return section => isSupported(section) ? [] : levels.filter(level =>
+    level.elevation + 0.5 < section.plate && section.plate <= level.elevation + level.ceiling + 2)
+    .flatMap(level => polygons.get(level.id) || []);
+}
+
+const roofOwner = section => section.roof || section.id;
+const polygonBounds = polygon => [Math.min(...polygon.map(p=>p[0])), Math.min(...polygon.map(p=>p[1])),
+  Math.max(...polygon.map(p=>p[0])), Math.max(...polygon.map(p=>p[1]))];
+const boundsOverlap = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+
+/** One clipping rule for skins, shells and plan-only rain/gutter consumers.
+ * Different roofs keep their top or pass below the other slab outside walls.
+ * Authored partitions of the same roof keep roofMesh's envelope ownership. */
+export function roofSolids(sections, { cutters = sections, interior = () => [], thickness = 0.25, ...options } = {}) {
+  if (globalThis.__roofJoinDisabledForTests === true) return roofMesh(sections, options);
+  const rects = cutters.map(bounds), candidates = new Map();
+  for (const section of sections) {
+    const rect = bounds(section), supported = isSupported(section);
+    const others = cutters.filter((other, i) => section !== other && roofOwner(section) !== roofOwner(other)
+      && (supported || !isSupported(other)) && boundsOverlap(rect, rects[i]));
+    if (others.length) candidates.set(section, others);
+  }
+  // Preserve the old geometry and skip all join/face work for unrelated roofs.
+  return roofMesh(sections, { ...options, join: candidates.size ? { candidates, interior, thickness } : null });
+}
+
+function solidPieces(face, section, pieces, faces, { interior, thickness }, removed) {
+  const rect = polygonBounds(face.polygon);
+  for (const other of faces) {
+    const cutterSection = other.owner;
+    if (section === cutterSection || roofOwner(section) === roofOwner(cutterSection)
+        || (!isSupported(section) && isSupported(cutterSection))) continue;
+    if (!boundsOverlap(rect, other.bounds)) continue;
+    const delta = difference(other.plane, face.plane);
+    // Equal tops are allowed; legacy coplanar ownership still resolves seams.
+    if (samePlane(other.plane, face.plane)) continue;
+    const below = clip(other.polygon, delta);
+    if (!below.length) continue;
+    const depth = isSupported(cutterSection) ? cutterSection.thickness_ft ?? thickness : thickness;
+    const slabLine = [-delta[0], -delta[1], depth - delta[2]];
+    // A whole face exactly on the soffit passes fully below it.
+    const slab = Math.hypot(slabLine[0], slabLine[1]) < EPS && slabLine[2] <= EPS
+      ? [] : clip(below, slabLine);
+    for (const outline of interior(cutterSection)) {
+      let occupied = below;
+      for (const line of insideEdges(outline)) occupied = clip(occupied, line);
+      if (occupied.length) pieces = pieces.flatMap(piece => subtract(piece, occupied, removed));
+    }
+    // Wall-hung awnings keep their connection under the house eave outside walls.
+    if (slab.length && !(isSupported(section) && !isSupported(cutterSection)))
+      pieces = pieces.flatMap(piece => subtract(piece, slab, removed));
+    if (!pieces.length) break;
+  }
+  return pieces;
+}
+
+/** A valley edge has no exposed vertical shell, regardless of finish. */
+export function roofValleyEdge(section, a, b, sections) {
+  const mid = a.map((v, i) => (v + b[i]) / 2);
+  return sections.some(other => other !== section && roofOwner(other) !== roofOwner(section)
+    && (isSupported(section) || !isSupported(other))
+    && covers(bounds(other), mid[0], mid[1])
+    && [a, mid, b].every(p => {
+      const z = sectionHeight(other, p[0], p[1]);
+      return z !== null && Math.abs(z - p[2]) < 1e-3;
+    }));
+}
+
+/** Removed plan area, derived from the actual trimmed mesh. Box ceilings and
+ * end panels use this too; they must not reconstruct a second join rule. */
+export function roofRemovedPolygons(sections, mesh) {
+  if (!mesh.removed) throw new Error('Roof cuts must come from the solid join mesh');
+  return mesh.removed.flat();
+}
+
+/** Clip any 3D triangle in its own barycentric plane. This also handles
+ * vertical end panels, whose plan projection has zero area. Returned points
+ * are weights of the second/third vertices; the first weight is 1-u-v. */
+export function roofTrianglePieces(triangle, cutters) {
+  const [a,b,c] = triangle;
+  let pieces = [[[0,0],[1,0],[0,1]]];
+  for (const cutter of cutters) {
+    let overlap = [[0,0],[1,0],[0,1]];
+    for (const line of insideEdges(cutter)) overlap = clip(overlap, [
+      line[0]*(b[0]-a[0])+line[1]*(b[1]-a[1]),
+      line[0]*(c[0]-a[0])+line[1]*(c[1]-a[1]), valueAt(line,a[0],a[1])]);
+    if (overlap.length) pieces = pieces.flatMap(piece=>subtract(piece,overlap));
+    if (!pieces.length) break;
+  }
+  return pieces;
+}
+
 function insideEdges(polygon) {
   return polygon.map((p, i) => {
     const q = polygon[(i + 1) % polygon.length];
@@ -213,14 +307,34 @@ function insideEdges(polygon) {
   });
 }
 
+// The visible mesh is immutable during a rebuild. Share its plan triangles
+// across step candidates instead of copying/scanning the whole mesh per probe.
+const visibleTriangles = new WeakMap();
+function visibleRoofAt(mesh, section, point) {
+  let groups = visibleTriangles.get(mesh);
+  if (!groups) {
+    groups = new Map();
+    for (let t = 0; t < mesh.section.length; t++) {
+      const index = mesh.section[t], triangle = [0,3,6].map(i =>
+        [mesh.positions[t*9+i], mesh.positions[t*9+i+1]]);
+      if (!groups.has(index)) groups.set(index, []);
+      groups.get(index).push({ triangle, bounds: polygonBounds(triangle) });
+    }
+    visibleTriangles.set(mesh, groups);
+  }
+  return (groups.get(section) || []).some(row => covers(row.bounds, ...point)
+    && insidePolygon(row.triangle, ...point));
+}
+
 // Convex minus convex: each outside slice is final, while the inside remainder
 // proceeds to the next edge. The resulting convex pieces have disjoint interiors.
-function subtract(polygon, cutter) {
+function subtract(polygon, cutter, removed = null) {
   if (!cutter.length) return [polygon];
   const edges = insideEdges(cutter);
   let overlap = polygon;
   for (const edge of edges) overlap = clip(overlap, edge);
   if (!overlap.length) return [polygon];
+  if (removed) removed.push(overlap);
   const pieces = [];
   let remainder = polygon;
   for (const edge of edges) {
@@ -319,7 +433,7 @@ function gableEnds(sections, index) {
 /** Vertical drops of the upper envelope, facing the lower roof. Free edges
  * have no lower roof and are left to the roof shell. Convex exclusions use
  * the same per-section convention as roofMesh (occupied upper floors). */
-export function stepFaces(sections, { section: only = null, exclude = [], wallCover = () => [] } = {}) {
+export function stepFaces(sections, { section: only = null, exclude = [], wallCover = () => [], visible = null } = {}) {
   if (sections.some(isSupported)) {
     const indices = sections.flatMap((s, i) => isSupported(s) ? [] : [i]);
     if (only !== null && !indices.includes(only)) return new Float32Array();
@@ -371,6 +485,11 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
         if (Math.max(ga, gb) <= 0.05) continue;
         if (ga < 0.05) a += (b - a) * (0.05 - ga) / (gb - ga);
         else if (gb < 0.05) b = a + (b - a) * (ga - 0.05) / (ga - gb);
+        if (visible && (visible.removed?.[index]?.length || visible.removed?.[lower.index]?.length)) {
+          const point = xy((a+b)/2), inside = [...point], outside = [...point];
+          inside[axis] -= sign * 1e-4; outside[axis] += sign * 1e-4;
+          if (!visibleRoofAt(visible, index, inside) || !visibleRoofAt(visible, lower.index, outside)) continue;
+        }
         let pieces = [[[a, height(lower.index, a)], [b, height(lower.index, b)],
           [b, height(index, b)], [a, height(index, a)]]];
         for (const cutter of exclude[index] || []) {
@@ -406,15 +525,30 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
 
 /** Upper envelope and gable ends; optionally retain lower roofs. Per-section
  * convex exclusions cut retained lower pieces, or every piece with cutAll. */
-export function roofMesh(sections, { retainLower = false, exclude = [], materialKey = null, cutAll = false } = {}) {
-  const faces = sections.flatMap(sectionFaces);
+export function roofMesh(sections, { retainLower = false, exclude = [], materialKey = null, cutAll = false, join = null } = {}) {
+  const faces = sections.flatMap(sectionFaces).map(face => ({...face, bounds: polygonBounds(face.polygon)}));
+  const solidFaces = new Map(), removed = sections.map(() => []);
+  if (join) {
+    const bySection = new Map(sections.map((s, i) => [s, faces.filter(f => f.section === i)]));
+    const interiors = new Map();
+    const interior = join.interior;
+    join = {...join, interior: section => {
+      if (!interiors.has(section)) interiors.set(section, interior(section));
+      return interiors.get(section);
+    }};
+    for (const [section, candidates] of join.candidates) solidFaces.set(section, candidates.flatMap(other => {
+      if (!bySection.has(other)) bySection.set(other, sectionFaces(other, 0)
+        .map(face => ({...face, bounds: polygonBounds(face.polygon)})));
+      return bySection.get(other).map(face => ({...face, owner: other}));
+    }));
+  }
   const positions = [], labels = [], sides = [], edges = [], gables = [];
   for (const face of faces) {
     const partitioned = materialKey && faces.some(other => other.section !== face.section
       && samePlane(other.plane, face.plane) && materialKey(other) !== materialKey(face));
     let pieces = [face.polygon];
     for (const other of faces) {
-      if (other.section === face.section) continue;
+      if (other.section === face.section || !boundsOverlap(face.bounds, other.bounds)) continue;
       let cutter;
       if (samePlane(other.plane, face.plane)) {
         // Deterministic ownership of coincident surfaces prevents z-fighting.
@@ -462,7 +596,7 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
       // cut to find the visible pieces, which occupied floors must not erase.
       let envelopePieces = pieces;
       for (const other of faces) {
-        if (other.section === face.section || samePlane(other.plane, face.plane)) continue;
+        if (other.section === face.section || !boundsOverlap(face.bounds, other.bounds) || samePlane(other.plane, face.plane)) continue;
         const cutter = clip(other.polygon, difference(other.plane, face.plane));
         if (cutter.length) envelopePieces = envelopePieces.flatMap(piece => subtract(piece, cutter));
         if (!envelopePieces.length) break;
@@ -476,6 +610,8 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
       }
       pieces = [...envelopePieces, ...remainder];
     }
+    const candidates = solidFaces.get(sections[face.section]);
+    if (candidates) pieces = solidPieces(face, sections[face.section], pieces, candidates, join, removed[face.section]);
     for (const piece of pieces) {
       const start = labels.length;
       triangulate(piece, ([x, y]) => [x, y, valueAt(face.plane, x, y)], positions, labels, face.section);
@@ -488,22 +624,23 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
     const ends = gableEnds(sections, index);
     if (ends.length) gables.push({ section: index, positions: new Float32Array(ends) });
   });
-  return { positions: new Float32Array(positions), section: new Int32Array(labels),
-    side: sides, edge: new Int32Array(edges), gables };
+  // Non-enumerable on purpose: consumer snapshots do not need shell-repair cuts.
+  return Object.defineProperty({ positions: new Float32Array(positions), section: new Int32Array(labels),
+    side: sides, edge: new Int32Array(edges), gables }, 'removed', {value: removed});
 }
 
 /** Independent envelopes; section labels are local to each group's input. */
 export function roofEnvelope(sections, options) {
   return {
-    walled: roofMesh(sections.filter(section => !isSupported(section)), options),
-    supported: roofMesh(sections.filter(isSupported), options),
+    walled: roofSolids(sections.filter(section => !isSupported(section)), options),
+    supported: roofSolids(sections.filter(isSupported), { ...options, cutters: sections }),
   };
 }
 
 /** Consumer mesh with independent support groups and original section labels.
  * Concave sections of one authored supported roof still share an envelope. */
 export function roofMeshGroups(sections, options = {}) {
-  if (!sections.some(isSupported)) return roofMesh(sections, options);
+  if (!sections.some(isSupported)) return roofSolids(sections, options);
   const groups = new Map([['walled', []]]);
   sections.forEach((section, index) => {
     const key = isSupported(section) ? `supported:${section.roof || section.id || index}` : 'walled';
@@ -511,7 +648,7 @@ export function roofMeshGroups(sections, options = {}) {
     groups.get(key).push(index);
   });
   const meshes = [...groups.values()].map(indices => {
-    const mesh = roofMesh(indices.map(i => sections[i]), { ...options,
+    const mesh = roofSolids(indices.map(i => sections[i]), { ...options, cutters: sections,
       exclude: indices.map(i => options.exclude?.[i] || []),
       materialKey: options.materialKey ? face => options.materialKey({ ...face, section: indices[face.section] }) : null });
     return { ...mesh, section: Int32Array.from(mesh.section, i => indices[i]),

@@ -42,7 +42,10 @@ two roofs overlap in plan, the one that runs into the other is trimmed:
   underside, fascia/rake boards and gutters. No band, fascia or gutter runs
   along a line where a roof dies into another roof.
 - A supported roof meeting a house roof is always the one trimmed. A house
-  roof is never trimmed by an awning.
+  roof is never trimmed by an awning. An awning is cut only inside the house
+  walls, where the house roof is above it. Outside the walls it is never cut:
+  an awning tucked under an eave keeps its full extent and stays on its wall,
+  even where it grazes the house slab (owner call 2026-12-03).
 - Overdrawing is the intended way to join: draw a roof into another and the
   result is clean, with no gap and nothing showing inside.
 
