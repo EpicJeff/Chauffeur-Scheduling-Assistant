@@ -118,14 +118,15 @@ function assertRect(result, [x0, x1, y0, y1], host) {
 // 6. Press (4, 0), drag (6, -6): drawn smaller than 4x4.
 {
   const r = porchRect(twoRooms(), [4, 0], [6, -6]);
-  assert.deepEqual(r, { reason: 'A porch needs at least 4 by 4 feet.' });
+  assert.equal(r.reason, 'A porch needs at least 4 by 4 feet.');
+  assert.deepEqual(r.preview, [[4,0],[6,0],[6,-6],[4,-6]]);
   console.log('  ok case 6: drawn under 4x4 gives size reason');
 }
 
 // 7. Wing moved to x 17..26, press at (15, 0), drag (24, -6): clamped-small reason.
 {
   const r = porchRect(withEastWing(17), [15, 0], [24, -6]);
-  assert.deepEqual(r, { reason: 'Not enough room for a porch here: it needs 4 by 4 feet clear of rooms.' });
+  assert.equal(r.reason, 'Not enough room for a porch here: it needs 4 by 4 feet clear of rooms.');
   console.log('  ok case 7: clamped under 4x4 gives clamped-small reason');
 }
 
@@ -231,6 +232,49 @@ function assertRect(result, [x0, x1, y0, y1], host) {
   const r = porchRect(floor, [8, 0], [-4, -6]);
   assertRect(r, [0, 8, -6, 0], 's1');
   console.log('  ok leftward drag into west wing clamps at x=0');
+}
+
+// Far-corner targets must move their shared axis even when the host end is on a wall.
+for (const scenario of ['joint', 'wall']) {
+  const floor = twoRooms();
+  const [a, b] = scenario === 'joint' ? [[3.3, -6.6], [0, -10]] : [[10.5, -2], [10.5, -12]];
+  floor.joints.push({at:a}, {at:b});
+  floor.walls.push({id:'garden', from:a, to:b, state:'settled'});
+  const result = porchRect(floor, [4, 0], [10, -6], {roof:'none'});
+  assertRect(result, scenario === 'joint' ? [3.3, 10, -6.6, 0] : [4, 10.5, -6, 0], 's1');
+  const {snapPorchCorners} = await import(file('static/twin/editor/porch_snap.js'));
+  assert.deepEqual(snapPorchCorners(floor.walls, floor.joints.map(j=>j.at), result.polygon), result.polygon);
+  console.log(`  ok ${scenario} far-corner snap is a fixed point`);
+}
+
+{
+  const floor = twoRooms();
+  floor.joints.push({at:[11.5,-6.6]}, {at:[0,-10]});
+  floor.walls.push({id:'garden', from:[11.5,-6.6], to:[0,-10]});
+  const result = porchRect(floor, [4,0], [11.4,-6], {roof:'none'});
+  assert.equal(result.reason, 'A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.');
+  assert.ok(result.preview.every(p=>p[1]<=0), 'invalid preview stays folded outward');
+  console.log('  ok conflicting targets give the honest snap reason after bounded passes');
+}
+
+{
+  const floor = twoRooms();
+  floor.joints.push({at:[9.5,-6.5], derived:true});
+  assertRect(porchRect(floor, [4,0], [10,-6]), [4,10,-6,0], 's1');
+  const result = porchRect(twoRooms(), [4,0], [6,6]);
+  assert.equal(result.reason, 'A porch needs at least 4 by 4 feet.');
+  assert.deepEqual(result.preview, [[4,0],[6,0],[6,-6],[4,-6]]);
+  console.log('  ok derived joints ignored and invalid inward drag previews folded rectangle');
+}
+
+{
+  const floor = {walls:[{id:'angle', from:[0,0], to:[12,12], exterior:true}], joints:[], rooms:[]};
+  for (const roof of ['shed', 'gable']) {
+    assert.equal(porchRect(floor, [4,4], [14,2], {roof}).reason,
+      'On an angled wall, choose None for the porch roof.');
+  }
+  assert.ok(porchRect(floor, [4,4], [14,2], {roof:'none'}).polygon);
+  console.log('  ok angled host requires None for the roof');
 }
 
 assert.deepEqual(domErrors, []);

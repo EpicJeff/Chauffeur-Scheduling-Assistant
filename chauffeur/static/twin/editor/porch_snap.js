@@ -9,6 +9,8 @@ const MIN_SIZE = 4;
 const REASON_NO_HOST = 'Draw the porch against an outside wall.';
 const REASON_TOO_SMALL = 'A porch needs at least 4 by 4 feet.';
 const REASON_CLAMPED_SMALL = 'Not enough room for a porch here: it needs 4 by 4 feet clear of rooms.';
+const REASON_UNSETTLED = 'A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.';
+const REASON_ANGLED_ROOF = 'On an angled wall, choose None for the porch roof.';
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const roundInch = v => Math.round(v * 12) / 12;
@@ -99,8 +101,8 @@ function outwardNormal(wall, len, uHat, uClamped, proj, press, drag, rooms) {
   return dPress >= 0 ? nLeft : nRight;
 }
 
-function snapPorchCorners(walls, joints, polygon) {
-  const targets = polygon.map(point => {
+export function snapPorchCorners(walls, joints, polygon) {
+  const targetsAt = points => points.map(point => {
     let target = null;
     let exactAxes = [false, false];
     let bestDist = Infinity;
@@ -117,7 +119,7 @@ function snapPorchCorners(walls, joints, polygon) {
       let bestProjDist = Infinity;
       let bestProjExact = [false, false];
       for (const wall of walls) {
-        if (wall.state === 'ghost') continue;
+        if (wall.state === 'ghost' || wall.state === 'proposal') continue;
         const a = wall.from, b = wall.to;
         const vx = b[0] - a[0], vy = b[1] - a[1];
         const len2 = vx * vx + vy * vy;
@@ -153,39 +155,50 @@ function snapPorchCorners(walls, joints, polygon) {
     return target ? { point: target, exact: exactAxes } : null;
   });
 
-  const snapped = polygon.map(p => [p[0], p[1]]);
-  const exact = polygon.map(() => [false, false]);
-  for (const axis of [0, 1]) {
-    const remaining = new Set(polygon.map((_, i) => i));
-    for (let index = 0; index < polygon.length; index++) {
-      if (!remaining.has(index)) continue;
-      const shared = [...remaining].sort((a, b) => a - b)
-        .filter(i => Math.abs(polygon[i][axis] - polygon[index][axis]) <= EPS);
-      for (const i of shared) remaining.delete(i);
-      const candidates = shared.filter(i => targets[i] !== null);
-      if (candidates.length) {
-        let nearest = candidates[0];
-        let bestD = dist(polygon[nearest], targets[nearest].point);
-        for (let k = 1; k < candidates.length; k++) {
-          const idx = candidates[k];
-          const d = dist(polygon[idx], targets[idx].point);
-          if (d < bestD) {
-            bestD = d;
-            nearest = idx;
+  let cleaned;
+  for (let pass = 0; pass < 4; pass++) {
+    const targets = targetsAt(polygon);
+    const snapped = polygon.map(p => [p[0], p[1]]);
+    const exact = polygon.map(() => [false, false]);
+    for (const axis of [0, 1]) {
+      const remaining = new Set(polygon.map((_, i) => i));
+      for (let index = 0; index < polygon.length; index++) {
+        if (!remaining.has(index)) continue;
+        const shared = [...remaining].sort((a, b) => a - b)
+          .filter(i => Math.abs(polygon[i][axis] - polygon[index][axis]) <= EPS);
+        for (const i of shared) remaining.delete(i);
+        let candidates = shared.filter(i => targets[i] !== null);
+        if (candidates.length) {
+          // Prefer an actual move on this axis over an on-wall zero move.
+          const moving = candidates.filter(i => Math.abs(polygon[i][axis] - targets[i].point[axis]) > EPS);
+          if (moving.length) candidates = moving;
+          let nearest = candidates[0];
+          let bestD = dist(polygon[nearest], targets[nearest].point);
+          for (let k = 1; k < candidates.length; k++) {
+            const idx = candidates[k];
+            const d = dist(polygon[idx], targets[idx].point);
+            if (d < bestD) {
+              bestD = d;
+              nearest = idx;
+            }
           }
-        }
-        for (const i of shared) {
-          snapped[i][axis] = targets[nearest].point[axis];
-          exact[i][axis] = targets[nearest].exact[axis];
+          for (const i of shared) {
+            snapped[i][axis] = targets[nearest].point[axis];
+            exact[i][axis] = targets[nearest].exact[axis];
+          }
         }
       }
     }
-  }
 
-  const cleaned = snapped.map((p, i) => [
-    exact[i][0] ? cleanExact(p[0]) : clean(p[0]),
-    exact[i][1] ? cleanExact(p[1]) : clean(p[1]),
-  ]);
+    cleaned = snapped.map((p, i) => [
+      exact[i][0] ? cleanExact(p[0]) : clean(p[0]),
+      exact[i][1] ? cleanExact(p[1]) : clean(p[1]),
+    ]);
+    const nextTargets = targetsAt(cleaned);
+    if (cleaned.every((p, i) => !nextTargets[i] || dist(p, nextTargets[i].point) <= EPS)) break;
+    if (pass === 3) return null;
+    polygon = cleaned;
+  }
 
   const outline = [];
   for (const point of cleaned) {
@@ -216,7 +229,15 @@ function clampAtRooms(u0, u1, v0, v1, roomsUV) {
 
   if (!firstOverlap(u1, v1)) return { clamped: false, failed: false, u1, v1 };
 
+  const memo = new Map();
   function solve(curU1, curV1, budget) {
+    const key = `${curU1},${curV1}`;
+    if (memo.has(key)) return memo.get(key);
+    const result = solveUncached(curU1, curV1, budget);
+    memo.set(key, result);
+    return result;
+  }
+  function solveUncached(curU1, curV1, budget) {
     const uMin = Math.min(u0, curU1), uMax = Math.max(u0, curU1);
     if (uMax - uMin < MIN_SIZE - EPS || curV1 - v0 < MIN_SIZE - EPS) return null;
     const overlap = firstOverlap(curU1, curV1);
@@ -269,16 +290,16 @@ function collinearOverlap(wall, polygon) {
   return best;
 }
 
-export function porchRect(floor, press, drag) {
+export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
   const walls = floor?.walls || [];
-  const joints = (floor?.joints || []).map(j => j.at ?? j);
+  const joints = (floor?.joints || []).filter(j => !j.derived).map(j => j.at ?? j);
   const rooms = (floor?.rooms || []).filter(
     r => r.state !== 'ghost' && r.state !== 'proposal' && r.polygon?.length >= 3
   );
   const outsideWalls = walls.filter(
-    w => w.exterior && w.kind !== 'separator' && w.state !== 'ghost'
+    w => w.exterior && w.kind !== 'separator' && w.state !== 'ghost' && w.state !== 'proposal'
   );
-  const solidWalls = walls.filter(w => w.state !== 'ghost');
+  const solidWalls = walls.filter(w => w.state !== 'ghost' && w.state !== 'proposal');
 
   // 1. Host wall: nearest outside wall within 1 ft of press.
   const hostCandidates = [];
@@ -332,8 +353,13 @@ export function porchRect(floor, press, drag) {
     toPlan(uDrag, depth),
     toPlan(uPress, depth),
   ];
+  const invalid = (reason, preview = initialPoly) => ({ reason, preview });
+  if (roof !== 'none' && Math.abs(uHat[0]) > EPS && Math.abs(uHat[1]) > EPS) {
+    return invalid(REASON_ANGLED_ROOF);
+  }
   const snapped1 = snapPorchCorners(solidWalls, joints, initialPoly);
-  if (snapped1.length !== 4) return { reason: REASON_TOO_SMALL };
+  if (!snapped1) return invalid(REASON_UNSETTLED);
+  if (snapped1.length !== 4) return invalid(REASON_TOO_SMALL);
 
   const uv0 = toUV(snapped1[0]);
   const uv1 = toUV(snapped1[1]);
@@ -345,13 +371,13 @@ export function porchRect(floor, press, drag) {
   const v1 = Math.max(uv2[1], uv3[1]);
 
   if (Math.abs(u1 - u0) < MIN_SIZE - EPS || v1 - v0 < MIN_SIZE - EPS) {
-    return { reason: REASON_TOO_SMALL };
+    return invalid(REASON_TOO_SMALL, snapped1);
   }
 
   // 4. Clamp against non-ghost, non-proposal rooms.
   const roomsUV = rooms.map(r => r.polygon.map(toUV));
   const clamp = clampAtRooms(u0, u1, v0, v1, roomsUV);
-  if (clamp.failed) return { reason: REASON_CLAMPED_SMALL };
+  if (clamp.failed) return invalid(REASON_CLAMPED_SMALL, snapped1);
 
   // 5. Build plan rectangle and run corner snap last so it matches the server.
   const rectPoly = clamp.clamped
@@ -364,14 +390,15 @@ export function porchRect(floor, press, drag) {
     : snapped1;
 
   const finalPoly = snapPorchCorners(solidWalls, joints, rectPoly);
+  if (!finalPoly) return invalid(REASON_UNSETTLED, rectPoly);
   if (finalPoly.length !== 4) {
-    return { reason: clamp.clamped ? REASON_CLAMPED_SMALL : REASON_TOO_SMALL };
+    return invalid(clamp.clamped ? REASON_CLAMPED_SMALL : REASON_TOO_SMALL, rectPoly);
   }
 
   const finalSpan = dist(finalPoly[0], finalPoly[1]);
   const finalDepth = dist(finalPoly[1], finalPoly[2]);
   if (Math.min(finalSpan, finalDepth) < MIN_SIZE - EPS) {
-    return { reason: clamp.clamped ? REASON_CLAMPED_SMALL : REASON_TOO_SMALL };
+    return invalid(clamp.clamped ? REASON_CLAMPED_SMALL : REASON_TOO_SMALL, finalPoly);
   }
 
   // Ensure the final snapped polygon still does not overlap any room.
@@ -381,7 +408,7 @@ export function porchRect(floor, press, drag) {
   for (const poly of roomsUV) {
     const clipped = clipToRect(poly, fUMin + 1e-7, fUMax - 1e-7, fVMin + 1e-7, fVMax - 1e-7);
     if (clipped.length >= 3 && polygonArea(clipped) > 1e-6) {
-      return { reason: REASON_CLAMPED_SMALL };
+      return invalid(REASON_CLAMPED_SMALL, finalPoly);
     }
   }
 
@@ -397,7 +424,7 @@ export function porchRect(floor, press, drag) {
         hostId = wall.id;
       }
     }
-    if (!hostId) return { reason: REASON_NO_HOST };
+    if (!hostId) return invalid(REASON_NO_HOST, finalPoly);
   }
 
   return { polygon: finalPoly, host: hostId };

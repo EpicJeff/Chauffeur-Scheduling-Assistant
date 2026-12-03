@@ -121,7 +121,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     const { building, level } = tools.floor();
     return {
       walls: (building.walls || []).filter(w => w.level === level.id),
-      joints: (building.joints || []).filter(j => j.level === level.id),
+      joints: (building.joints || []).filter(j => j.level === level.id && !j.derived),
       rooms: (building.rooms || []).filter(r => r.level === level.id),
     };
   }
@@ -324,13 +324,12 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       const p = view.floorAt(event.clientX, event.clientY, tools.floor().key); if (!p) return true;
       if (['draw-room', 'add-porch'].includes(tool) && press && !points.length && Math.hypot(event.clientX - press.x, event.clientY - press.y) >= 3) {
         if (tool === 'add-porch') {
-          const result = porchRect(porchFloor(), press.p, p);
+          const result = porchRect(porchFloor(), press.p, p, { roof: porchRoof });
           if (result.polygon) {
             outline(result.polygon);
             note('Drag out from an outside wall.');
           } else {
-            const a = snap(press.p), b = snap(p);
-            outline([a, [b[0], a[1]], b, [a[0], b[1]]]);
+            outline(result.preview || []);
             note(result.reason);
           }
         } else {
@@ -348,7 +347,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       if (['draw-room', 'add-porch'].includes(tool) && !points.length && Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 3) {
         const { building, level } = tools.floor(); outline([]);
         if (tool === 'add-porch') {
-          const result = porchRect(porchFloor(), start.p, p);
+          const result = porchRect(porchFloor(), start.p, p, { roof: porchRoof });
           if (result.reason) note(result.reason);
           else save({ op: 'add_porch', building: building.id, level: level.id, polygon: result.polygon, roof: porchRoof, host_wall: result.host }).catch(report);
         } else {
