@@ -236,6 +236,7 @@ await test('fixture_reports_supported_roof_cost_with_existing_materials',async()
  // Default porch ceilings may split between overhead groups. Count only
  // awning-owned batches so their extra ceiling draw cannot mask roof costs.
  const supportedDraws=supportedDrawsPerLevel(b,['awning']);
+ if(flatCeilings)assert.ok(delta.draws<=supportedDraws['b:L1']+1,'default porch ceiling adds at most one split draw');
  assert.ok(supportedDraws['b:L1']>0&&supportedDraws['b:L1']<=3,
   'supported roof domain costs at most three draws, including with default ceilings');
  console.log('AWNING_FIXTURE_COST '+JSON.stringify({flat_ceilings:flatCeilings,before,after,delta,supported_draws:supportedDraws,

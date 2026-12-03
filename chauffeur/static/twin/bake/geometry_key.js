@@ -1,11 +1,13 @@
 // Streaming geometry identity, shared by atlas and local reach keys.
 // Authored receiving geometry invalidates the atlas. Device and placed-model
 // placement belong to each light's key, never the atlas.
+import { vaultedCeilingSlot } from '../twin_ceilings.js';
+
 const renderMetadata = new Set(['tier', 'lod', 'lods', 'src', 'name', 'label', 'notes', 'plane_edges', 'gutter_ack']);
 const finishes = new Set(['materials', 'model_materials', 'material', 'plane_materials', 'floor_material', 'ceiling_material', 'wall_material', 'tint']);
 // Keep geometry records intact; only authored finish slots leave the bake domain.
 // In particular an opening's model/asset and a pad's edge kind remain geometry.
-// Empty material maps and absent maps have the same meaning.
+// A vaulted room's ceiling_material: {} is a presence marker, retained below.
 function stripSurfaceMaterials(value) {
   if (Array.isArray(value)) return value.map(stripSurfaceMaterials);
   if (!value || typeof value !== 'object') return value;
@@ -20,8 +22,7 @@ export function withoutSurfaceMaterials(value) {
   for (const [i, building] of (value?.buildings || []).entries()) {
     const levels = new Map((building.levels || []).map(level => [level.id, level]));
     for (const [j, room] of (building.rooms || []).entries()) {
-      const slot = room.ceiling_material || (levels.get(room.level)?.materials?.ceiling
-        ?? building.materials?.ceiling) || value.materials?.ceiling;
+      const slot = vaultedCeilingSlot(value, building, levels.get(room.level), room);
       if (room.flat_ceiling === false && slot) neutral.buildings[i].rooms[j].ceiling_material = {};
     }
   }

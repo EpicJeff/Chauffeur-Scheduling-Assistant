@@ -26,7 +26,7 @@ import { groundAt, buildingBase, foundationShape } from './twin_ground.js';
 import { PORCH_SLAB_FT, POST_SLAB_FT, porchFoundation, porchOnGrade, porchSupportGeometry, porchPlinthGeometry } from './twin_porch_foundation.js';
 import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
-import { flatCeilingOn, ceilingPatches, flatCeilingPatches, lowestSupportHeight, polygonsOverlap } from './twin_ceilings.js';
+import { flatCeilingOn, vaultedCeilingSlot, ceilingPatches, flatCeilingPatches, lowestSupportHeight, polygonsOverlap } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { buildFixtureModels } from './fixture_models.js';
@@ -112,8 +112,8 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     if (single && single.userData.part === 'ceiling' && !single.geometry.index) {
       entries[0].geometry.dispose();
       // Same static receiver contract as a ceiling batch, without replacing geometry.
-      single.userData.merged = true;
       single.userData.snapRanges ||= [{ ...single.userData, start: 0, count: single.geometry.attributes.position.count }];
+      single.userData.merged = true;
       single.geometry.userData.snapRanges = single.userData.snapRanges;
       continue;
     }
@@ -2337,7 +2337,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const level = levels[room.level];
       if (!level || !(room.polygon?.length >= 3)) continue;
       if (!flatCeilingOn(room)) {
-        const slot = room.ceiling_material || resolveSlot('ceiling', { building: b, level }) || plan.materials?.ceiling;
+        const slot = vaultedCeilingSlot(plan, b, level, room);
         if (!slot) continue;
         const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > roomFloor(level, room))
           .sort((a, c) => a.elevation - c.elevation);

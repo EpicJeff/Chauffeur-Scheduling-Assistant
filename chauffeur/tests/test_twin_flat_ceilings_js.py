@@ -89,13 +89,21 @@ const ceilingMeshes = out => rendered(out).filter(o => o.userData.part === 'ceil
 // comparisons exercise the real pipeline without a second implementation.
 registerHooks({ resolve(spec, ctx, next) {
   if (spec === 'unbatched-generator') return { url: file('static/twin/twin_generator.js') + '?unbatched', shortCircuit: true };
+  if (spec === 'ghost-observed-generator') return { url: file('static/twin/twin_generator.js') + '?ghost-observed', shortCircuit: true };
   return next(spec, ctx);
 }, load(url, ctx, next) {
+  if (url.endsWith('?ghost-observed')) {
+    const result = next(url.slice(0, -15), ctx);
+    const anchor = '    for (const [key, { data }] of records) if (data.ghost)';
+    assert.ok(result.source.includes(anchor), 'observe ceilings before ghost presentation batching');
+    return { ...result, source: result.source.replace(anchor, '    globalThis.__ghostCeilingCapture?.(root);\n' + anchor) };
+  }
   if (!url.endsWith('?unbatched')) return next(url, ctx);
   const result = next(url.slice(0, -10), ctx);
   return { ...result, source: result.source.replace('if (!o.isMesh ||', "if (!o.isMesh || o.userData.part === 'ceiling' ||") };
 } });
 const unbatched = await import('unbatched-generator');
+const ghostObserved = await import('ghost-observed-generator');
 
 await test('ceiling_bucket_never_absorbs_other_parts_with_the_same_material', () => {
   const group = new THREE.Group(), material = new THREE.MeshStandardMaterial();
@@ -193,6 +201,7 @@ await test('vaulted_and_porch_singleton_ceilings_receive_baked_light', async () 
 
 await test('vaulted_bake_source_keeps_surface_presence_at_every_finish_scope', async () => {
   const { withoutSurfaceMaterials } = await import(file('static/twin/bake/geometry_key.js'));
+  const { registerBakeSource, BAKE_SOURCE_TIER } = await import(file('static/twin/bake/source.js'));
   for (const scope of ['room', 'level', 'building', 'house']) {
     const p = simplePlan({
       rooms: [{ id: 'vault', level: 'L1', polygon: square(0, 0, 20, 16), state: 'settled', flat_ceiling: false }],
@@ -203,6 +212,31 @@ await test('vaulted_bake_source_keeps_surface_presence_at_every_finish_scope', a
     if (scope === 'room') room.ceiling_material = ref;
     else (scope === 'level' ? b.levels[0] : scope === 'building' ? b : p).materials = { ceiling: ref };
     const neutral = withoutSurfaceMaterials(p);
+    if (scope === 'room' || scope === 'level') for (const tier of ['low', 'high']) {
+      const k = kit();
+      const source = G.buildTwin(neutral, { ...k, manifest: {} }, BAKE_SOURCE_TIER,
+        { viewing: true, bakeSource: true }); await source.ready;
+      assert.equal(ceilingMeshes(source).length, 1, `${scope} ${tier} neutral source draws the vaulted ceiling`);
+      let viewerKey;
+      for (const editableLevel of [null, 'a:L1']) {
+        const out = G.buildTwin(p, k, tier, { viewing: !editableLevel, editableLevel }); await out.ready;
+        if (editableLevel) registerBakeSource(out.root, () => source.root);
+        out.root.updateMatrixWorld(true);
+        const cs = ceilingMeshes(out);
+        assert.equal(cs.length, 1, `${scope} ${tier} editable=${editableLevel} draws the vaulted ceiling`);
+        A.prepareReceivers(out.root, p);
+        const atlas = A.buildAtlas(out.root, p, layout);
+        viewerKey ??= atlas.key;
+        assert.equal(atlas.key, viewerKey, `${scope} ${tier} editor and viewer atlas keys match`);
+        for (const c of cs) {
+          const pages = c.geometry.attributes.lmLightPage;
+          assert.ok(pages, 'vaulted ceiling has lightmap addressing');
+          assert.equal(pages.count, c.geometry.attributes.position.count);
+          assert.ok(Array.from(pages.array).every(page => page >= 0),
+            `${scope} ${tier} editable=${editableLevel} every vaulted ceiling vertex is paged`);
+        }
+      }
+    }
     assert.deepEqual(neutral.buildings[0].rooms[0].ceiling_material, {}, scope + ' retains presence only');
     assert.deepEqual(withoutSurfaceMaterials(neutral), neutral, 'normalization is idempotent');
     const out = await build(p), cs = ceilingMeshes(out);
@@ -220,10 +254,21 @@ for (const state of ['ghost', 'proposal']) await test(`${state}_ceilings_stay_ou
     rooms: [0, 1].map(i => ({ id: `r${i}`, level: 'L1', polygon: square(i * 10, 0, 10, 16), state })),
     porches: [{ id: 'porch', level: 'L1', polygon: square(0, -8, 16, 8), floor: 0, columns: [], state }],
   });
-  const out = await build(p);
-  const cs = state === 'ghost' ? rendered(out).filter(o => o.userData.ghost) : ceilingMeshes(out);
-  assert.ok(cs.length, 'nonsettled geometry is drawn');
-  for (const c of cs) {
+  let ghostCeilings;
+  // Ghost presentation batches floors and ceilings together, retaining the
+  // first part's tag. Observe the real ceilings before that presentation step.
+  globalThis.__ghostCeilingCapture = root => {
+    ghostCeilings = ceilingMeshes({ root }).filter(o => o.userData.ghost);
+  };
+  let out;
+  try { out = await build(p, kit(), state === 'ghost' ? ghostObserved : G); }
+  finally { delete globalThis.__ghostCeilingCapture; }
+  const cs = state === 'ghost' ? ghostCeilings : ceilingMeshes(out);
+  assert.ok(cs.length, `${state} ceiling is drawn`);
+  // Check the final ghost presentation batches too: they include those ceiling
+  // vertices even though they no longer retain individual part tags.
+  const receivers = state === 'ghost' ? [...cs, ...rendered(out).filter(o => o.userData.ghost)] : cs;
+  for (const c of receivers) {
     assert.ok(!c.userData.merged, 'nonsettled ceilings stay outside static merging');
     assert.equal(A.atlasMesh(c), false, 'nonsettled ceiling is not a receiver');
   }
