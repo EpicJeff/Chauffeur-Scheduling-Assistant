@@ -455,12 +455,13 @@ function applyOne(plan, operation, mutable = false) {
       touched: list ? { [list]: [piece.id] } : { site: [operation.list] } };
   }
   if (operation.op === 'update_site_shape') {
-    if (Object.keys(operation).some(k => !['op', 'list', 'index', 'id', 'polygon', 'points', 'polyline', 'at', 'radius', 'width', 'rotation', 'features'].includes(k))) return null;
+    if (Object.keys(operation).some(k => !['op', 'list', 'index', 'id', 'polygon', 'points', 'polyline', 'at', 'radius', 'width', 'widths', 'width_blend', 'rotation', 'features'].includes(k))) return null;
     const preview = copy();
     const pieces = sitePieces(preview.site?.[operation.list]);
     const index = operation.id ? pieces.findIndex(p => p.id === operation.id) : operation.index ?? 0, piece = pieces[index];
     if (!piece) throw new LocalMissing(`Missing site shape: ${operation.id || operation.list}`);
     for (const [key, value] of Object.entries(operation)) if (!['op', 'list', 'index', 'id'].includes(key)) piece[key] = structuredClone(value);
+    if (piece.widths === null) delete piece.widths;
     return { plan: preview, building: null, level: null, touched: { site: [operation.list] } };
   }
   if (['update_light_fixture', 'update_effect_fixture'].includes(operation.op)) {

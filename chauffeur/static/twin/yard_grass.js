@@ -70,7 +70,7 @@ export function grassCovers(plan, outline = p => p) {
       if (layout) {
         for (const p of layout.pavers) covers.push({polygon:p.polygon, margin:0, paver:true});
         if (h.edging === 'curb') {
-          const inner=pathBoundaries(h), outer=pathBoundaries(h,(h.width ?? 3)/2+.5);
+          const inner=pathBoundaries(h), outer=pathBoundaries(h,.5);
           for (const side of ['left','right']) for (let i=1;i<inner[side].length;i++)
             add([inner[side][i-1],inner[side][i],outer[side][i],outer[side][i-1]]);
         }

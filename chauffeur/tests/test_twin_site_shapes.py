@@ -86,7 +86,46 @@ def paver_checks():
     print('Paver defaults, replacement, removal, field validation, cap and joint material passed')
 
 
+def point_width_checks():
+    from services import twin_site_shapes as shapes
+    base = {'kind': 'path', 'points': [[5, 5], [15, 5], [25, 5]], 'width': 4}
+    path, _ = shapes.create('hardscape', dict(base, widths=[None, 6, 10], width_blend='straight'), None)
+    assert path['widths'] == [None, 6, 10]
+    for bad in ([1], [1, .99, 2], [1, 2, 31], [1, True, 2], [1, float('nan'), 2], [1, float('inf'), 2], 'wide', None):
+        for action in ('create', 'update', 'validate'):
+            if action == 'update' and bad is None:
+                continue
+            try:
+                if action == 'create': shapes.create('hardscape', dict(base, widths=bad), None)
+                elif action == 'update': shapes.update('hardscape', copy.deepcopy(path), {'widths': bad}, None)
+                else: shapes.validate('hardscape', dict(base, widths=bad))
+            except ValueError as exc:
+                assert str(exc) == 'Choose point widths from 1 to 30 feet.'
+            else: raise AssertionError((action, bad))
+    for bad in ('curved', None, [], True):
+        try: shapes.validate('hardscape', dict(base, width_blend=bad))
+        except ValueError: pass
+        else: raise AssertionError(bad)
+    original = copy.deepcopy(path)
+    try: shapes.update('hardscape', path, {'points': [[5, 5], [25, 5]]}, None)
+    except ValueError as exc: assert str(exc) == 'Send point widths with the new points.'
+    else: raise AssertionError('mismatched point edit accepted')
+    assert path == original
+    shapes.update('hardscape', path, {'rotation': 20}, None)
+    assert path['widths'] == original['widths']
+    shapes.update('hardscape', path, {'widths': None, 'points': base['points'][:2]}, None)
+    assert 'widths' not in path
+    lot = [[0, 0], [30, 0], [30, 30], [0, 30]]
+    _, words = shapes.create('hardscape', dict(base, widths=[4, 4, 12]), lot)
+    assert 'outside the lot' in words
+    _, words = shapes.create('hardscape', dict(base, width=20, widths=[4, 4, 4]), lot)
+    assert 'outside the lot' not in words
+    assert shapes.paver_estimate(dict(base, widths=[4, 4, 10]), shapes.pavers({'gap_in': 0})) == 30
+    print('Per-point width validation, edit, rotation, lot warning and estimate passed')
+
+
 def run():
+    point_width_checks()
     paver_checks()
     fixture = json.loads((ROOT / 'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf-8'))
     model = bridge.assemble(fixture)[0]
@@ -301,6 +340,19 @@ def run():
             assert response.status_code == 403 and twin_store.current_id() == before
             response = client.post('/api/house/editor/op', headers=tokens['parent'], json={'op': draw_op})
             assert response.status_code == 200, response.text
+        flared_op = dict(path_op, widths=[4, None, 6, 10], width_blend='straight')
+        response = client.post('/api/house/editor/op', headers=tokens['parent'], json={'op': flared_op})
+        assert response.status_code == 200, response.text
+        flared = response.json()['plan']['site']['hardscape'][-1]
+        assert flared['widths'] == flared_op['widths'] and flared['width_blend'] == 'straight'
+        edit = {'op': 'update_site_shape', 'list': 'hardscape', 'id': flared['id']}
+        before = twin_store.current_id()
+        response = client.post('/api/house/editor/op', headers=tokens['parent'], json={'op': dict(edit, points=[[5, 5], [15, 5]])})
+        assert response.status_code == 400 and twin_store.current_id() == before
+        assert response.json()['error'] == 'Send point widths with the new points.'
+        response = client.post('/api/house/editor/op', headers=tokens['parent'], json={'op': dict(edit, widths=None)})
+        assert response.status_code == 200, response.text
+        assert 'widths' not in response.json()['plan']['site']['hardscape'][-1]
         before = twin_store.current_id()
         response = client.post('/api/house/editor/op', headers=tokens['parent'], json={'op': dict(path_op, width=31)})
         assert response.status_code == 400 and twin_store.current_id() == before
