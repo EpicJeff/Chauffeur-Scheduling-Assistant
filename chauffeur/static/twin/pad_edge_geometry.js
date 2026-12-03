@@ -73,7 +73,7 @@ function hardscapeBound(h) {
     // oversized whole stones and any rotation). Union with the surface bound so both
     // lay:'level' stones and lay:'ground' / cap-fallback surfaces stay contained.
     const diag = Math.hypot(pavers.length_in || 0, pavers.width_in || 0) / 12;
-    const half = Math.max(0, (h.width ?? 3) / 2, diag / 2);
+    const half = Math.max(0, ...(h.widths || [h.width ?? 3]).map(w => (w ?? h.width ?? 3) / 2), diag / 2);
     const stoneReach = Math.hypot(diag / 2, half) + 1e-6;
     box = mergeBoxes(box, polygonsBounds([pathCentreline(h)], stoneReach + STAIR_TOUCH_FT));
   }

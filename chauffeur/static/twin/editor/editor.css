@@ -404,6 +404,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 .object-model-grid img { width: 96px; height: 64px; object-fit: contain; }
 .editor-handle-site_radius { width: 14px; height: 14px; border-radius: 2px; }
 .editor-handle-site_insert { text-align: center; line-height: 10px; color: var(--twinText); }
+.editor-handle-path_width { width: 14px; height: 5px; border-radius: 2px; background: var(--editor-accent); }
 .editor-site-ring { pointer-events: none; }
 .editor-site-ring > span { position: fixed; z-index: 2; border-top: 1px solid var(--twinMarkerRing); transform-origin: left center; }
 #library-panel > label, #library-panel > p, #library-import-settings { grid-column: 1 / -1; }

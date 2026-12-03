@@ -323,7 +323,7 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
     if (e.kind === 'terraces') return { ...fields(p, ['polygon', 'height', 'blend', 'edges']), op: 'add_pad', id };
     if (shapes.includes(e.kind)) return { ...fields(p, ['rotation', 'elevation']), ...fields(p, e.kind === 'fence' ? ['polyline', 'height', 'style', 'type', 'materials']
       : e.kind === 'fire_pit' ? ['shape', 'polygon', 'at', 'radius', 'fuel', 'body', 'top', 'height_in', 'glass', 'entity', 'materials']
-        : p.kind === 'path' ? ['kind', 'points', 'width', 'corner', 'radius', 'smooth', 'material', 'edging', 'preset', 'pavers', 'materials']
+        : p.kind === 'path' ? ['kind', 'points', 'width', 'widths', 'width_blend', 'corner', 'radius', 'smooth', 'material', 'edging', 'preset', 'pavers', 'materials']
           : ['polygon', 'material', 'materials']), op: 'add_site_shape', list: e.kind, id };
     return { ...without(p, ['id', 'src', 'state']), op: 'add_site_item', list: e.kind, id, asset: p.asset || p.preset };
   }
