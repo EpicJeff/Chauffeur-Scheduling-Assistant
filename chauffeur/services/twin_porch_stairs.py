@@ -93,7 +93,8 @@ def validate_target(model, op):
     building = next((b for b in model['buildings'] if b['id'] == op.get('building')), None)
     if building is None:
         _fail('That building is missing.')
-    detail = next((p for p in building.get('porches_detail', []) if p['id'] == op.get('porch')), None)
+    detail = next((p for p in building.get('porches_detail', [])
+                   if isinstance(p, dict) and isinstance(p.get('id'), str) and p['id'] == op.get('porch')), None)
     room = next((r for r in building.get('rooms', []) if r['id'] == op.get('porch') and r.get('kind') == 'porch'), None)
     if detail is None and room is None:
         _fail('That porch is missing.')
@@ -174,6 +175,33 @@ def next_id(detail):
     return f"pstair:{detail['id']}:{n}"
 
 
+def default_at(building, room, records, width):
+    """Centre on the longest gap left by the existing stairs' frames."""
+    sides = [room_side(room, edge) for edge in side_handle_edges(building, room)]
+    if not sides:
+        _fail(OPEN)
+    frames = [frame for stair in records if (frame := porch_stair_frame(building, room, stair))]
+    best = None
+    for side in sides:
+        intervals = sorted((f['start'], f['start'] + f['length']) for f in frames if f['edge'] == side['edge'])
+        cursor = 0
+        for start, end in intervals + [(side['length'], side['length'])]:
+            gap = start - cursor
+            if gap >= 2 and (best is None or gap > best[0]):
+                best = gap, side, (cursor + start) / 2
+            cursor = max(cursor, end)
+    if best is None:
+        _fail('Those stairs overlap other stairs on this porch.')
+    gap, side, along = best
+    return [side['a'][i] + side['axis'][i]*along for i in (0, 1)], min(width, gap)
+
+
+def _used_ids(building):
+    return {stair_ref(p, i) for p in building.get('porches_detail', [])
+            if isinstance(p, dict) and isinstance(p.get('id'), str)
+            for i in range(len(p.get('stairs', [])))}
+
+
 def apply_op(model, op, actor='person'):
     from services.twin_model_ops import _person
     building, detail, room, index = validate_target(model, op)
@@ -195,16 +223,16 @@ def apply_op(model, op, actor='person'):
         record.update({k: deepcopy(op[k]) for k in FIELDS if k in op})
         if adding:
             record['id'] = op.get('id', next_id(candidate))
-        if 'at' not in record:
-            sides = [room_side(room, edge) for edge in side_handle_edges(building, room)]
-            if not sides:
-                _fail(OPEN)
-            record['at'] = max(sides, key=lambda s: s['length'])['middle']
+        defaulting = adding and record.get('at') is None
+        if defaulting:
+            record['at'] = [0, 0]  # Validate settings before choosing a span and clamping width.
         error = record_error(record)
         if error:
             _fail(error)
-        if adding and record['id'] in {s['id'] for s in records}:
+        if adding and record['id'] in _used_ids(building):
             _fail('That stair id is already in use.')
+        if defaulting:
+            record['at'], record['width_ft'] = default_at(building, room, records, record['width_ft'])
         side = stair_side(building, room, record)
         if side is None:
             _fail(OPEN)
@@ -231,8 +259,12 @@ def apply_op(model, op, actor='person'):
 
 
 def normalize(porch_detail, room, building, notes):
-    if 'stairs' not in porch_detail:
+    from services.twin_plan import _polygon
+    if (not isinstance(porch_detail, dict) or not isinstance(porch_detail.get('id'), str)
+            or 'stairs' not in porch_detail):
         return
+    if room is None and _polygon(porch_detail.get('polygon')):
+        room = dict(porch_detail, kind='porch')
     records = porch_detail['stairs']
     if not isinstance(records, list):
         porch_detail['stairs'] = []
@@ -249,6 +281,6 @@ def normalize(porch_detail, room, building, notes):
             continue
         used.add(ref)
         kept.append(record)
-        if stair_side(building, room or dict(porch_detail, kind='porch'), record) is None:
+        if room is not None and stair_side(building, room, record) is None:
             notes.append(f'Porch stair {ref} is lost: more than 1 ft from an open side.')
     porch_detail['stairs'] = kept

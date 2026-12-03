@@ -451,6 +451,8 @@ def _pieces(building, notes):
             twin_plan._gutter_flag(piece, notes)
     from services import twin_porch_stairs
     for porch in building.get('porches_detail', []):
+        if not isinstance(porch, dict) or not isinstance(porch.get('id'), str):
+            continue
         room = next((r for r in building['rooms'] if r['id'] == porch['id'] and r.get('kind') == 'porch'), None)
         twin_porch_stairs.normalize(porch, room, building, notes)
     walls = {w['id']: w for w in building['walls']}

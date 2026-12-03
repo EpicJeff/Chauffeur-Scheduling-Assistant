@@ -25,8 +25,9 @@ The Python twin of the frame lives in `services/twin_porch_stairs.py` (task 3) a
 | 1 | Contract module and test | Claude (done) |
 | 2 | Side handles and side drag for rooms and porches | Codex |
 | 3 | Porch stair model, ops, follow-on-move, local ops, Argyle | Codex |
-| 4 | Shared `stairFlight`, porch stair geometry and picking | Gemini |
+| 4 | Shared `stairFlight`, porch stair geometry and picking | Codex (Gemini out until Dec 8) |
 | 5 | Porch stair editor: side select, Stairs card, stair handles, Scene tree | Codex |
+| 7 | Porch corners: add (+) and remove (Alt-click) | Codex |
 | 6 | Look check, cost numbers, demo shot, capabilities, version | Claude |
 
 ### 2. Side handles and side drag (Codex)
@@ -78,6 +79,23 @@ The Python twin of the frame lives in `services/twin_porch_stairs.py` (task 3) a
   - Neighbours: `test_twin_scene_tree_js.py`, `test_twin_porch_posts_editor_js.py`.
   - After any template class change, run `tools/build_tailwind.py`.
 
+### 7. Porch corners: add and remove (Codex, after task 5)
+
+Design part 3. Runs after task 5 because both touch `handles.js`.
+
+- **Files:**
+  - `services/twin_model_ops.py`: `split_wall` takes an optional `to: [x, y]` and moves the new joint there through the normal joint-move path (crossing promotion, `hosts.follow`, `follow_posts`), all in one op. Refuse a split point inside a porch stair's span. In `_merge_joint`, carry stairs on either merged porch side to the nearest point on the merged side, and refuse if one runs off it or overlaps another. Refuse a joint delete that leaves under three corners or a self-crossing outline.
+  - `services/twin_porch_stairs.py`: helpers for the span check and the re-attach.
+  - `static/twin/editor/local_ops.js`: the local `splitWall` honours `to`; the local joint delete mirrors the stair carry.
+  - `static/twin/editor/handles.js`: a `porch_insert` **+** at the quarter points of each `sideHandleEdges` side of a selected porch (none on sides under 4 ft). Tap sends `split_wall` with `at`; a drag previews and sends `split_wall` with `at` and `to`. Alt-click on a porch `joint` handle sends `delete` for that joint (the scene_tools Alt-click defer path must accept `joint` handles of a porch).
+  - The porch card's hint line (`porch_post_shelf.js` or the card that holds the porch hint).
+  - `services/agent_tools_v2.py`: one line on `split_wall` `to` and joint delete for porch corners.
+- **Tests:**
+  - New `tests/test_twin_porch_corners.py` (Python): split with `to` is one step and undoes in one; refusals; stairs carried or refused on merge; posts at an added and a removed corner; the house-side corner refuses.
+  - New `tests/test_twin_porch_corners_js.py` (node): `+` descriptors (quarter points, open sides only, none under 4 ft), tap and drag op shapes, Alt-click op, local apply matches the server on the same inputs.
+  - Extend `test_twin_room_sides_live.py`: drag a **+** 4 ft out to make an L, then Alt-click it away; one undo each.
+  - Neighbours: `test_twin_room_sides_js.py`, `test_twin_porch_stairs_ops.py`, `test_twin_porch_posts_model.py`, `test_twin_local_ops_js.py`.
+
 ### 6. Finish (Claude)
 
 - Look check in the owner's views: default overview, porch focus, stair close-up.
@@ -85,4 +103,4 @@ The Python twin of the frame lives in `services/twin_porch_stairs.py` (task 3) a
 - Add the `twin-porch-stairs` shot to `tools/demo_capture.py` and `tools/demo_seed.py`.
 - Write the `system_capabilities.md` entry and bump the version before the final review.
 
-Reviews: each Codex task is reviewed by Gemini, and the Gemini task by Codex.
+Reviews: Claude jobs review every task while Gemini is out (until Dec 8).

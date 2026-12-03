@@ -301,6 +301,7 @@ function mintStairId(porch) {
   return `pstair:${porch.id}:${n}`;
 }
 function stairMaterials(value, allowed) {
+  // Python source of truth: services.twin_library.normalize_material_slot.
   if (!Object.hasOwn(value, 'materials')) return true;
   const slots = value.materials;
   if (!slots || typeof slots !== 'object' || Array.isArray(slots) || Object.keys(slots).some(k => !allowed.includes(k))) return false;
@@ -322,6 +323,22 @@ function stairMaterials(value, allowed) {
   }
   if (Object.keys(clean).length) value.materials = clean; else delete value.materials;
   return true;
+}
+function defaultStairAt(building, room, records, width) {
+  const frames = records.map(s => porchStairFrame(building,room,s)).filter(Boolean);
+  let best = null;
+  for (const edge of sideHandleEdges(building,room)) {
+    const side = roomSide(room,edge), intervals = frames.filter(f => f.edge === edge)
+      .map(f => [f.start,f.start+f.length]).sort((a,b) => a[0]-b[0] || a[1]-b[1]);
+    let cursor = 0;
+    for (const [start,end] of [...intervals,[side.length,side.length]]) {
+      const gap = start-cursor;
+      if (gap >= 2 && (!best || gap > best.gap)) best = {gap,side,along:(cursor+start)/2};
+      cursor = Math.max(cursor,end);
+    }
+  }
+  if (!best) return null;
+  return {at:shifted(best.side.a,best.side.axis.map(v => v*best.along)),width_ft:Math.min(width,best.gap)};
 }
 function validStair(record) {
   if (!Array.isArray(record.at) || record.at.length !== 2 || !record.at.every(v => Number.isFinite(v) && Math.abs(v) <= 1e5)) return false;
@@ -418,13 +435,15 @@ function applyOne(plan, operation, mutable = false) {
     else {
       const record = adding ? {id:operation.id ?? mintStairId(detail)} : structuredClone(records[index]);
       for (const key of STAIR_FIELDS) if (key in operation) record[key] = structuredClone(operation[key]);
-      if (adding && records.some(s => s.id === record.id)) return null;
-      if (!('at' in record)) {
-        const sides = sideHandleEdges(building,outline).map(edge => roomSide(outline,edge)).sort((a,b) => b.length-a.length);
-        if (!sides.length) return null;
-        record.at = sides[0].middle;
-      }
+      if (adding && allPorches(building).some(p => (p.stairs || []).some((s,i) => stairRef(p,i) === record.id))) return null;
+      const defaulting = adding && record.at == null;
+      if (defaulting) record.at = [0,0];
       if (!validStair(record)) return null;
+      if (defaulting) {
+        const placement = defaultStairAt(building,outline,records,record.width_ft);
+        if (!placement) return null;
+        Object.assign(record,placement);
+      }
       const side = stairSide(building,outline,record);
       if (!side) return null;
       record.at = shifted(side.a,side.axis.map(v => v*side.along));

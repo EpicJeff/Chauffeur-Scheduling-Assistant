@@ -34,6 +34,119 @@ def detail(model):
 
 
 class Stairs(unittest.TestCase):
+    def test_malformed_details_load_and_edit(self):
+        model = house()
+        bad = [None, {'stairs': [dict(at=[8, 0])]},
+               dict(id='missing-room', polygon=[0, 'bad', None], stairs=[dict(at=[8, 0])])]
+        model['buildings'][0]['porches_detail'][:0] = copy.deepcopy(bad)
+        saved = copy.deepcopy(model)
+        normalized, notes = twin_model.normalize(model)
+        self.assertEqual(model, saved)
+        self.assertFalse(any('lost' in n.lower() for n in notes))
+        after, words = ops.apply(normalized, command('add'))
+        self.assertEqual(words, 'Added the stairs.')
+        self.assertEqual(after['buildings'][0]['porches_detail'][-1]['stairs'][0]['at'], [8, 0])
+        for value in (None, {}, {'id': 42, 'stairs': [dict(at=[8, 0])]}, bad[-1]):
+            notes = []
+            stairs.normalize(copy.deepcopy(value), None, model['buildings'][0], notes)
+            self.assertFalse(any('lost' in n.lower() for n in notes))
+        fallback = dict(id='missing-room', level='L1', polygon=[[0, 0], [16, 0], [16, 8], [0, 8]],
+                        stairs=[dict(at=[8, -3])])
+        notes = []
+        stairs.normalize(fallback, None, model['buildings'][0], notes)
+        self.assertTrue(any('lost' in n.lower() for n in notes))
+
+    def test_default_add_uses_longest_free_span(self):
+        first, _ = ops.apply(house(), command('add'))
+        second, _ = ops.apply(first, command('add'))
+        self.assertEqual([s['at'] for s in detail(second)['stairs']], [[8, 0], [16, 4]])
+        self.assertEqual([s['width_ft'] for s in detail(second)['stairs']], [4, 4])
+        # With only the bottom side open, fill both free intervals and then refuse.
+        model = house()
+        for edge in (1, 3): model['buildings'][0]['walls'][edge]['kind'] = 'solid'
+        for width, at, fitted in ((4, [8, 0], 4), (40, [3, 0], 6), (40, [13, 0], 6)):
+            model, _ = ops.apply(model, command('add', width_ft=width))
+            self.assertEqual(detail(model)['stairs'][-1]['at'], at)
+            self.assertEqual(detail(model)['stairs'][-1]['width_ft'], fitted)
+        saved = copy.deepcopy(model)
+        with self.assertRaisesRegex(ops.Refused, '^Those stairs overlap other stairs on this porch\\.$'):
+            ops.apply(model, command('add'))
+        self.assertEqual(model, saved)
+        # A remaining gap under 2 ft is also too narrow.
+        detail(model)['stairs'] = [dict(at=[8, 0], width_ft=13)]
+        with self.assertRaisesRegex(ops.Refused, '^Those stairs overlap other stairs on this porch\\.$'):
+            ops.apply(model, command('add'))
+        # Exactly 2 ft fits, including a requested width clamped to that gap.
+        detail(model)['stairs'] = [dict(at=[8, 0], width_ft=12)]
+        fitted, _ = ops.apply(model, command('add', width_ft=40))
+        self.assertEqual(detail(fitted)['stairs'][-1]['at'], [1, 0])
+        self.assertEqual(detail(fitted)['stairs'][-1]['width_ft'], 2)
+
+    def test_add_null_at_means_absent(self):
+        for model in (house(), ops.apply(house(), command('add'))[0]):
+            absent, _ = ops.apply(model, command('add'))
+            explicit_null, _ = ops.apply(model, command('add', at=None))
+            self.assertEqual(explicit_null, absent)
+        first, _ = ops.apply(house(), command('add'))
+        with self.assertRaisesRegex(ops.Refused, '^Choose a finite stair position\\.$'):
+            ops.apply(first, command('update', stair='pstair:patio:0', at=None))
+
+    def test_stair_ids_unique_across_building(self):
+        for record, ref in ((dict(id='pstair:shared', at=[8, 0]), 'pstair:shared'),
+                            (dict(at=[8, 0]), 'pstair:other-patio:0')):
+            model = house()
+            other = copy.deepcopy(detail(model)); other.update(id='other-patio', stairs=[record])
+            model['buildings'][0]['porches_detail'].append(other)
+            saved = copy.deepcopy(model)
+            with self.subTest(ref=ref), self.assertRaisesRegex(ops.Refused, '^That stair id is already in use\\.$'):
+                ops.apply(model, command('add', id=ref))
+            self.assertEqual(model, saved)
+
+    def test_js_default_add_parity(self):
+        cases = []
+        def add(model, operation, refused=False):
+            # The preview receives the normalized read model, including legacy stair defaults.
+            model, _ = twin_model.normalize(model)
+            saved = copy.deepcopy(model)
+            if refused:
+                with self.assertRaises(ops.Refused): ops.apply(model, operation)
+                expected = None
+            else:
+                after, _ = ops.apply(model, operation)
+                expected = detail(after)['stairs']
+            self.assertEqual(model, saved)
+            cases.append(dict(plan=bridge.flatten(model), op=operation, stairs=expected))
+            return model if refused else after
+        model = add(house(), command('add', at=None))
+        model = add(model, command('add'))
+        add(model, command('add', at=None))
+        model = house()
+        for edge in (1, 3): model['buildings'][0]['walls'][edge]['kind'] = 'solid'
+        for width in (4, 40, 40): model = add(model, command('add', width_ft=width))
+        add(model, command('add'), refused=True)
+        detail(model)['stairs'] = [dict(at=[8, 0], width_ft=13)]
+        add(model, command('add'), refused=True)
+        detail(model)['stairs'] = [dict(at=[8, 0], width_ft=12)]
+        add(model, command('add', width_ft=40))
+        for record, ref in ((dict(id='pstair:shared', at=[8, 0]), 'pstair:shared'),
+                            (dict(at=[8, 0]), 'pstair:other-patio:0')):
+            model = house()
+            other = copy.deepcopy(detail(model)); other.update(id='other-patio', stairs=[record])
+            model['buildings'][0]['porches_detail'].append(other)
+            add(model, command('add', id=ref), refused=True)
+        self.assertEqual(run(r'''
+const {applyLocal} = await import(file('static/twin/editor/local_ops.js'));
+for(const c of config.cases) {
+  const before=structuredClone(c.plan), result=applyLocal(c.plan,c.op);
+  assert.deepEqual(c.plan,before);
+  if(c.stairs === null) { assert.equal(result,null); continue; }
+  assert.ok(result,JSON.stringify(c.op));
+  for(const name of ['porches','porches_detail']) assert.deepEqual(result.plan.buildings[0][name][0].stairs,c.stairs);
+}
+console.log(`  ok ${config.cases.length} Python/JS default stair and id cases`);
+assert.deepEqual(domErrors, []); assert.deepEqual(escaped, []);
+''', dict(cases=cases), timeout=45), 0)
+
     def test_default_and_projection(self):
         before = house(); saved = copy.deepcopy(before)
         after, words = ops.apply(before, command('add'))
@@ -145,7 +258,7 @@ class Stairs(unittest.TestCase):
         for actor in ('person', 'agent'):
             for fields in (dict(width_ft=2, riser_in=4, tread_in=9, rail={'style': 'pickets', 'height_in': 24}),
                            dict(width_ft=40, riser_in=8, tread_in=24, rail={'style': 'panel', 'height_in': 48})):
-                result, _ = ops.apply(house(), command('add', **fields), actor)
+                result, _ = ops.apply(house(), command('add', at=[8, 0], **fields), actor)
                 self.assertEqual(detail(result)['stairs'][0]['width_ft'], fields['width_ft'])
                 self.assertTrue(detail(result)['src']['person'])
         closed = house()
