@@ -274,7 +274,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         const angle = origin ? Math.atan2(pixel[1] - origin[1], pixel[0] - origin[0])
           : tip ? Math.atan2(tip[1] - pixel[1], tip[0] - pixel[0]) : 0;
         row.node.style.transform = `translate(-50%, -50%) rotate(${angle}rad)`;
-      } else row.node.style.transform = '';
+      }
       if (handle.kind === 'roof_height') row.node.textContent = '\u2195';
       else if (handle.kind === 'site_insert') row.node.textContent = '+';
       else row.node.textContent = '';
