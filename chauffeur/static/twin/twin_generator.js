@@ -1702,19 +1702,23 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     const porchRoom = po => (b.rooms || []).find(r => r.kind === 'porch' && r.polygon?.length >= 3
       && (r.level === (po.level || first.id)) && (r.id === po.id
         || r.polygon.every(p => contains(po.polygon, p)) && po.polygon.every(p => contains(r.polygon, p))));
+    const coverOverPorch = (porch, coverPoly, coverZ) =>
+      coverZ > porch.floorZ + .5 && coverZ <= porch.levelLine + 2 && polygonsOverlap(porch.polygon, coverPoly);
+    const porchOwnsCover = (porch, coverPoly, coverZ) =>
+      !['ghost', 'proposal'].includes(porch.state) && flatCeilingOn(porch) && coverOverPorch(porch, coverPoly, coverZ);
     const flatCeilingPorches = [];
     for (const r of b.rooms || []) {
-      if (r.kind !== 'porch' || ['ghost', 'proposal'].includes(r.state) || !flatCeilingOn(r)) continue;
+      if (r.kind !== 'porch' || !flatCeilingOn(r)) continue;
       const level = levels[r.level];
       if (!level || !(r.polygon?.length >= 3)) continue;
       const porch = porches.find(po => po.polygon && porchRoom(po) === r);
       const floorZ = porch ? (porch.floor ?? level.elevation) + (r.floor_offset_ft || 0) : roomFloor(level, r);
-      flatCeilingPorches.push({ polygon: r.polygon, floorZ, levelLine: level.elevation + level.ceiling });
+      flatCeilingPorches.push({ state: r.state, flat_ceiling: r.flat_ceiling, polygon: r.polygon, floorZ, levelLine: level.elevation + level.ceiling });
     }
     for (const po of porches) {
-      if (['ghost', 'proposal'].includes(po.state) || !(po.polygon?.length >= 3) || !flatCeilingOn(po) || porchRoom(po)) continue;
+      if (!(po.polygon?.length >= 3) || !flatCeilingOn(po) || porchRoom(po)) continue;
       const level = levels[po.level || first.id] || first;
-      flatCeilingPorches.push({ polygon: po.polygon, floorZ: po.floor ?? level.elevation, levelLine: level.elevation + level.ceiling });
+      flatCeilingPorches.push({ state: po.state, flat_ceiling: po.flat_ceiling, polygon: po.polygon, floorZ: po.floor ?? level.elevation, levelLine: level.elevation + level.ceiling });
     }
     for (const {sections, indices, roofLayers, visibleRoof, exclude, roofSidePlanes, roofIdentity, supported, group: roofGroup} of roofGroups) {
     const boxSection = supported ? sections[sections.length - 1] : null;
@@ -2038,7 +2042,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         };
         const porchDownwardCuts = coverPoly
           ? flatCeilingPorches
-            .filter(po => prepared.ceilingZ > po.floorZ + .5 && prepared.ceilingZ <= po.levelLine + 2 && polygonsOverlap(po.polygon, coverPoly))
+            .filter(po => porchOwnsCover(po, coverPoly, prepared.ceilingZ))
             .map(po => po.polygon)
           : [];
         const underParts = prepared ? undersideGeometry(underShape, {
@@ -2269,10 +2273,15 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > floorZ)
         .sort((a, c) => a.elevation - c.elevation);
       const levelLine = level.elevation + level.ceiling;
-      const overheadFlatCovers = isPorch
+      const porchSpec = isPorch ? { state: piece.state, flat_ceiling: piece.flat_ceiling, polygon: piece.polygon, floorZ, levelLine } : null;
+      const overheadFlatCovers = porchSpec
         ? supportedFlatCovers
-          .filter(c => c.ceilingZ > floorZ + .5 && c.ceilingZ <= levelLine + 2 && polygonsOverlap(piece.polygon, c.poly))
+          .filter(c => porchOwnsCover(porchSpec, c.poly, c.ceilingZ))
           .sort((a, c) => a.ceilingZ - c.ceilingZ)
+        : [];
+      const unownedFlatCovers = porchSpec
+        ? supportedFlatCovers
+          .filter(c => coverOverPorch(porchSpec, c.poly, c.ceilingZ) && !porchOwnsCover(porchSpec, c.poly, c.ceilingZ))
         : [];
       const roofSupport = { group: local.roof, positions: roofUndersideFor(level) };
       const porchSupSupports = isPorch ? supportedRoofUndersides.filter(s => s.plate > floorZ + .5) : [];
@@ -2286,6 +2295,9 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const nextLevel = ordered.find(l => l.elevation > level.elevation);
       const stairZ = nextLevel && nextLevel.elevation < flatZ ? nextLevel.elevation : flatZ;
       const cuts = stairHoles(b, { elevation: stairZ }).filter(h => h.every(p => contains(piece.polygon, p)));
+      for (const cover of unownedFlatCovers) {
+        if (cover.poly.length >= 3) cuts.push(cover.poly);
+      }
       const ceilingMat = isPorch ? mat('porch_ceiling', level, piece.ceiling_material) : kindMat('ceiling', piece);
       const ceilingRef = isPorch ? surfaceRef('porch_ceiling', level, piece.ceiling_material) : kindRef('ceiling', piece);
       use(piece, pieceKind, fallbackId);
@@ -2326,7 +2338,8 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       if (!room) {
         mesh(local[first.id], polygon(po.polygon, slabBottom, floor), mat('patio_concrete'));
         if (po.polygon.length >= 3 && flatCeilingOn(po)) {
-          drawFlatCeiling(po, 'porch', porchId, levels[po.level || first.id] || first, floor, true);
+          const porchLevel = levels[po.level || first.id] || first;
+          drawFlatCeiling(po, 'porch', porchId, porchLevel, po.floor ?? porchLevel.elevation, true);
         }
       }
       if (solid || porchOnGrade(plan, b, po, floor, base)) {

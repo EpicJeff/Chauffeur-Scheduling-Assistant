@@ -658,6 +658,126 @@ await test('concave_l_shaped_room_exact_area_no_overlap', async () => {
   assert.ok(tris.every(t => t.area >= 1e-3), 'L-room no slivers under 1e-3 ft2');
 });
 
+await test('proposal_and_ghost_porches_under_supported_flat_cover_cut_ceiling_no_zfight', async () => {
+  const main = { id: 'rf', roof: 'rf', kind: 'gable', ridge: 'x', pitch: 6, plate: 10, overhang: 1, level: 'L1', rect: [0, 0, 20, 16] };
+  const coverPoly = [[4, -8], [16, -8], [16, 0], [4, 0]];
+  const supAwning = {
+    id: 'aw1', roof: 'aw1', level: 'L1', kind: 'shed', low_side: 'y0', pitch: 3, plate: 8.5, overhang: 0,
+    thickness_ft: 0.3, fascia: true, rect: [4, -8, 16, 0], area: coverPoly,
+    edges: coverPoly.map((_, i) => ({ setting: i === 0 ? 'sloped' : 'gable', pitch: 3, overhang_ft: 0 })),
+    host: { wall: 'L1w0', edge: 2 },
+    support: { kind: 'brace', style: 'arched', count: 2, inset_ft: 0.8 },
+    underside: { kind: 'flat', drop_ft: 0 },
+  };
+  const downwardFacesAbove = (out, minZ = 5) => {
+    const rows = [];
+    for (const m of rendered(out)) {
+      const pos = m.geometry.attributes.position, norm = m.geometry.attributes.normal, idx = m.geometry.index;
+      const rawCount = idx ? idx.count : pos.count;
+      const start = m.geometry.drawRange?.start || 0;
+      const count = Number.isFinite(m.geometry.drawRange?.count)
+        ? Math.min(rawCount - start, m.geometry.drawRange.count)
+        : rawCount - start;
+      for (let i = start; i < start + count; i += 3) {
+        const i0 = idx ? idx.getX(i) : i;
+        if (!norm || norm.getY(i0) > -0.999) continue;
+        const pts = [0, 1, 2].map(k => {
+          const j = idx ? idx.getX(i + k) : i + k;
+          return [pos.getX(j), -pos.getZ(j), pos.getY(j)];
+        });
+        if (!pts.every(pt => pt[2] >= minZ)) continue;
+        const a2 = (pts[1][0] - pts[0][0]) * (pts[2][1] - pts[0][1]) - (pts[1][1] - pts[0][1]) * (pts[2][0] - pts[0][0]);
+        const range = Array.isArray(m.userData.snapRanges)
+          ? m.userData.snapRanges.find(r => i0 >= r.start && i0 < r.start + r.count)
+          : null;
+        const meta = range || m.userData;
+        rows.push({
+          pts, area: Math.abs(a2) * 0.5, mesh: m,
+          pieceId: meta.pieceId, kind: meta.kind, part: meta.part || meta.bakePart, ghost: !!meta.ghost,
+        });
+      }
+    }
+    return rows;
+  };
+
+  const cases = [
+    {
+      name: 'room_proposal',
+      buildPlan: porchPoly => simplePlan({
+        levels: [{ id: 'L1', elevation: 0, ceiling: 10, outline: square(0, 0, 20, 16) }],
+        rooms: [
+          { id: 'r1', level: 'L1', polygon: square(0, 0, 20, 16), state: 'settled' },
+          { id: 'p1', kind: 'porch', level: 'L1', polygon: porchPoly, state: 'proposal' },
+        ],
+        porches: [{ id: 'p1', level: 'L1', polygon: porchPoly, floor: 0.5, columns: [] }],
+        roofSections: [main, supAwning],
+        roofs: [supAwning],
+      }),
+      isGhost: false,
+    },
+    {
+      name: 'detail_proposal',
+      buildPlan: porchPoly => simplePlan({
+        levels: [{ id: 'L1', elevation: 0, ceiling: 10, outline: square(0, 0, 20, 16) }],
+        rooms: [{ id: 'r1', level: 'L1', polygon: square(0, 0, 20, 16), state: 'settled' }],
+        porches: [{ id: 'p1', level: 'L1', polygon: porchPoly, floor: 0.5, state: 'proposal', columns: [] }],
+        roofSections: [main, supAwning],
+        roofs: [supAwning],
+      }),
+      isGhost: false,
+    },
+    {
+      name: 'room_ghost',
+      buildPlan: porchPoly => simplePlan({
+        levels: [{ id: 'L1', elevation: 0, ceiling: 10, outline: square(0, 0, 20, 16) }],
+        rooms: [
+          { id: 'r1', level: 'L1', polygon: square(0, 0, 20, 16), state: 'settled' },
+          { id: 'p1', kind: 'porch', level: 'L1', polygon: porchPoly, state: 'ghost' },
+        ],
+        porches: [{ id: 'p1', level: 'L1', polygon: porchPoly, floor: 0.5, columns: [] }],
+        roofSections: [main, supAwning],
+        roofs: [supAwning],
+      }),
+      isGhost: true,
+    },
+  ];
+
+  for (const tc of cases) {
+    // 1) Full-overlap fixture: porch == cover [4, -8]..[16, 0]
+    const outFull = await build(tc.buildPlan(coverPoly));
+    const fullDown = downwardFacesAbove(outFull, 5);
+    const fullHits = fullDown.filter(t => pointInTri2D([9.31, -5.77], t.pts));
+    assert.equal(fullHits.length, 1, `${tc.name} full: exactly one downward face at (9.31, -5.77)`);
+    assert.equal(fullHits[0].pieceId, 'aw1', `${tc.name} full: face belongs to cover aw1`);
+    assert.equal(fullHits[0].kind, 'roof', `${tc.name} full: face kind is roof`);
+    assert.equal(fullHits[0].part, 'underside', `${tc.name} full: face is cover underside`);
+    assert.equal(fullHits[0].ghost, false, `${tc.name} full: face is not ghost`);
+    for (const pt of fullHits[0].pts) near(pt[2], 8.2, 1e-4, `${tc.name} full: underside at 8.2 ft`);
+    assert.equal(fullDown.filter(t => t.pieceId === 'p1').length, 0, `${tc.name} full: no porch ceiling drawn under cover`);
+    const fullCoverDown = fullDown.filter(t => t.pieceId === 'aw1' && t.part === 'underside');
+    near(fullCoverDown.reduce((s, t) => s + t.area, 0), 12 * 8, 1e-4, `${tc.name} full: cover keeps full 96 ft2 underside`);
+
+    // 2) Partial-overlap variant: porch extends to x=20 beyond cover x=16
+    const partialPoly = [[4, -8], [20, -8], [20, 0], [4, 0]];
+    const outPart = await build(tc.buildPlan(partialPoly));
+    const partDown = downwardFacesAbove(outPart, 5);
+    const partCoverHits = partDown.filter(t => pointInTri2D([9.31, -5.77], t.pts));
+    assert.equal(partCoverHits.length, 1, `${tc.name} partial: exactly one downward face at (9.31, -5.77)`);
+    assert.equal(partCoverHits[0].pieceId, 'aw1', `${tc.name} partial: face under cover is aw1`);
+    assert.equal(partCoverHits[0].part, 'underside', `${tc.name} partial: face under cover is underside`);
+    const outsideHits = partDown.filter(t => pointInTri2D([18.17, -4.31], t.pts));
+    assert.equal(outsideHits.length, 1, `${tc.name} partial: area outside cover gets one porch ceiling face`);
+    assert.equal(outsideHits[0].pieceId, 'p1', `${tc.name} partial: outside ceiling belongs to porch p1`);
+    if (tc.isGhost) assert.equal(outsideHits[0].ghost, true, `${tc.name} partial: ghost ceiling stays ghost`);
+    else assert.equal(outsideHits[0].part, 'ceiling', `${tc.name} partial: proposal outside face is ceiling`);
+    const partPorchDown = partDown.filter(t => t.pieceId === 'p1');
+    const partAwDown = partDown.filter(t => t.pieceId === 'aw1' && t.part === 'underside');
+    near(partPorchDown.reduce((s, t) => s + t.area, 0), 4 * 8, 1e-4, `${tc.name} partial: porch area outside cover is 32 ft2`);
+    near(partAwDown.reduce((s, t) => s + t.area, 0), 12 * 8, 1e-4, `${tc.name} partial: cover keeps full 96 ft2 underside`);
+    assert.ok(maxOverlapArea([...partAwDown, ...partPorchDown]) < 1e-6, `${tc.name} partial: zero overlap between cover underside and porch ceiling`);
+  }
+});
+
 finish();
 """
 
