@@ -2946,25 +2946,32 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         const ceiling = mesh(group, roofGeometry(patch, true), ceilingMat, null, null, ceilingRef, 'ceiling');
         tagPart(ceiling, 'ceiling');
       };
+      const headFloors = new Map();
+      const headFloor = level => {
+        if (!headFloors.has(level.id)) {
+          // Match slab ownership, including ghost rooms and array order.
+          const room = (b.rooms || []).find(r => r.level === level.id && r.polygon?.length >= 3
+            && contains(r.polygon, stair.to));
+          headFloors.set(level.id, level.elevation + (room?.floor_offset_ft || 0));
+        }
+        return headFloors.get(level.id);
+      };
       for (const cutLevel of ordered.filter(l => l.elevation > lower.elevation && l.elevation <= stair.rise_to)) {
         // This also closes an opening left out of upstairs room polygons,
         // where no individual slab contains a complete cutout. A flight can
         // cut more than one storey; every actual cut needs its thickness face.
         if (!(outlines.get(cutLevel.id) || []).some(poly => opening.every(p => contains(poly, p)))) continue;
-        const room = (b.rooms || []).find(r => r.level === cutLevel.id && r.polygon?.length >= 3
-          && contains(r.polygon, stair.to));
-        const floor = cutLevel.elevation + (room?.floor_offset_ft || 0);
+        const floor = headFloor(cutLevel);
         // Extruded slabs already wall holes and room notches. Sit the finish
         // just inside the opening so it hides those faces without z-fighting.
         draw(local[cutLevel.id], stairHoleEdges(stairOpening(stair, .01), floor - FLOOR_SLAB_FT, floor));
       }
       if (stair.ceiling === 'sloped' && underUpper) {
-        const room = upperRooms.find(r => contains(r.polygon, stair.to));
         const roof = roofUndersideFor(upper, true, true);
         if (!ceilingCaps.has(roof)) ceilingCaps.set(roof, prepareCeilingCaps(roof));
         const { soffit, sides, foot } = stairwellSoffit(stair, lower.elevation + lower.ceiling,
-          upper.elevation + upper.ceiling, upper.elevation + (room?.floor_offset_ft || 0) - FLOOR_SLAB_FT,
-          { preparedCaps: ceilingCaps.get(roof), floorZ: stair.rise_to });
+          upper.elevation + upper.ceiling, headFloor(upper) - FLOOR_SLAB_FT,
+          { preparedCaps: ceilingCaps.get(roof), floorZ: stair.rise_to, closureInset: .01 });
         draw(local[upper.id], [...soffit, ...sides, ...foot]);
       } else {
         const level = underUpper ? upper : lower;

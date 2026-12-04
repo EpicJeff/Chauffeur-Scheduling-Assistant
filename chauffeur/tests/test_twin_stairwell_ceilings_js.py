@@ -11,7 +11,7 @@ from test_twin_flat_ceilings_js import owner_plan
 from twin_editor_dom import run_node
 
 DRIVER = COMMON + r"""
-const {flatCeilingPatches, prepareCeilingCaps, stairwellSoffit, stairHoleEdges} = await import(file('static/twin/twin_ceilings.js'));
+const {flatCeilingPatches, prepareCeilingCaps, stairwellSoffit, stairHoleEdges, stairOpening} = await import(file('static/twin/twin_ceilings.js'));
 const {cutPolygons,clipHalf} = await import(file('static/twin/pool_features.js'));
 const near=(a,b,e=.0001)=>assert.ok(Math.abs(a-b)<e,`${a} != ${b}`);
 const tris=positions=>Array.from({length:positions.length/9},(_,i)=>[0,3,6].map(j=>positions.slice(i*9+j,i*9+j+3)));
@@ -62,7 +62,7 @@ function cutEdgeOverlaps(out,b,s){
  const slabs=slabTriangles(out,b.id);assert.ok(slabs.length,'actual slab triangles inspected');
  const edges=tris(positionsFor(out,s.id,b.id)).filter(t=>area(t.flat())<1e-8&&floors.some(l=>{
   const floor=l.elevation+(b.rooms.find(r=>r.level===l.id&&G.contains(r.polygon,s.to))?.floor_offset_ft||0);
-  const lo=Math.min(...t.map(p=>p[2])),hi=Math.max(...t.map(p=>p[2]));return Math.abs(hi-floor)<1e-4&&Math.abs(lo-(floor-.8))<1e-4;
+  const lo=Math.min(...t.map(p=>p[2])),hi=Math.max(...t.map(p=>p[2]));return s.ceiling==='sloped'||Math.abs(hi-floor)<1e-4&&Math.abs(lo-(floor-.8))<1e-4;
  }));
  assert.ok(edges.length,'actual cut-edge triangles inspected');
  return edges.reduce((sum,t)=>sum+slabs.filter(slab=>coplanarOverlap(t,slab)>1e-6).length,0);
@@ -88,19 +88,83 @@ function aboveRoof(out,b,s){let max=0,checked=0;const roofs=drawnRoofs.get(b.id)
  }assert.ok(checked,'stair vertices, midpoints and centroids checked against drawn roof');return max;}
 await test('cut_edges_do_not_overlap_hole_or_notched_slab',async()=>{
  let total=0;
- for(const notch of [false,true]){const p=fixtureStair(),b=p.buildings[0];if(!notch)b.rooms[1].polygon=square(0,0,20);
- const overlaps=cutEdgeOverlaps(await build(p),b,b.stairs[0]);console.log(JSON.stringify({notch,cutEdgeSlabOverlaps:overlaps}));total+=overlaps;}
+ for(const notch of [false,true])for(const ceiling of ['flat','sloped']){const p=fixtureStair(),b=p.buildings[0];if(!notch)b.rooms[1].polygon=square(0,0,20);
+ b.stairs[0].ceiling=ceiling;
+ const overlaps=cutEdgeOverlaps(await build(p),b,b.stairs[0]);console.log(JSON.stringify({notch,ceiling,cutEdgeSlabOverlaps:overlaps}));total+=overlaps;}
  assert.equal(total,0);
+});
+// Slice the actual closure triangles at each sampled point, then check their
+// union covers the entire vertical interval. Vertex contact alone misses a
+// whole absent side, and two triangles can share a sample's vertical span.
+function assertClosureCoverage(result,s,lo,hi,slab,caps,inset=0){
+ const polygon=stairOpening(s,inset),dx=s.to[0]-s.from[0],dy=s.to[1]-s.from[1],run2=dx*dx+dy*dy;
+ for(const edge of [0,2,3]){
+  const a=polygon[edge],b=polygon[(edge+1)%4],ex=b[0]-a[0],ey=b[1]-a[1],len2=ex*ex+ey*ey;
+  const faces=tris(edge===3?result.foot:result.sides).filter(t=>t.every(v=>Math.abs(ex*(v[1]-a[1])-ey*(v[0]-a[0]))<1e-5*Math.sqrt(len2)));
+  const along=v=>((v[0]-a[0])*ex+(v[1]-a[1])*ey)/len2;
+  for(let i=0;i<200;i++){
+   const u=(i+.5)/200,p=[a[0]+u*ex,a[1]+u*ey];
+   const roof=Math.min(Infinity,...caps.filter(c=>containsTriangle(p,c.tri)).map(c=>c.height(p)));
+   const bottom=Math.min(slab,roof),top=Math.min(lo+(hi-lo)*((p[0]-s.from[0])*dx+(p[1]-s.from[1])*dy)/run2,roof);
+   const spans=[];
+   for(const t of faces){const zs=[];
+    for(let j=0;j<3;j++){
+     const v=t[j],w=t[(j+1)%3],tv=along(v),tw=along(w);
+     if(Math.abs(tv-u)<1e-9)zs.push(v[2]);
+     if(Math.abs(tw-tv)>1e-9&&u>=Math.min(tv,tw)-1e-9&&u<=Math.max(tv,tw)+1e-9)zs.push(v[2]+(w[2]-v[2])*(u-tv)/(tw-tv));
+    }
+    if(zs.length)spans.push([Math.min(...zs),Math.max(...zs)]);
+   }
+   let covered=Math.min(bottom,top);
+   for(const [low,high] of spans.sort((a,b)=>a[0]-b[0]))if(low<=covered+1e-5)covered=Math.max(covered,high);
+   assert.ok(covered>=Math.max(bottom,top)-1e-5,`edge ${edge} sample ${i}: closure stops at ${covered}, expected ${top}`);
+  }
+ }
+}
+const gable=(ridge,height)=>{
+ const p=(x,y)=>[x,y,height-.5*Math.abs(y-ridge)];
+ return [...p(0,0),...p(20,0),...p(20,ridge),...p(0,0),...p(20,ridge),...p(0,ridge),
+  ...p(0,ridge),...p(20,ridge),...p(20,20),...p(0,ridge),...p(20,20),...p(0,20)];
+};
+for(const ridge of [5.47,5.45,2.53])await test(`sloped_ridge_near_edge_${ridge}_keeps_whole_soffit_and_closures`,()=>{
+ const caps=prepareCeilingCaps(gable(ridge,16));
+ for(const inset of [0,.01]){
+  const result=stairwellSoffit(stair,9,18,8.2,{preparedCaps:caps,closureInset:inset});
+  assertClosureCoverage(result,stair,9,18,8.2,caps,inset);
+  near(area(result.soffit),36,1e-3);
+ }
+});
+const rotated={...stair,from:[3,15],to:[15,6]},diagonal={...stair,from:[2,2],to:[12,16]};
+const shed=[0,0,7,20,0,17,20,20,17,0,0,7,20,20,17,0,20,7],lowGrid=[];
+for(let i=0;i<40;i++)for(let j=0;j<40;j++){
+ const p=(x,y)=>[x,y,10-.4*Math.abs(y-20)];
+ lowGrid.push(...p(i,j),...p(i+1,j),...p(i+1,j+1),...p(i,j),...p(i+1,j+1),...p(i,j+1));
+}
+for(const [name,s,lo,hi,roof] of [['rotated_shed_8_19',rotated,8,19,shed],['rotated_shed_9_18',rotated,9,18,shed],['diagonal_low_roof',diagonal,9,18,lowGrid]])
+await test(`sloped_corner_slivers_${name}`,()=>{
+ const result=stairwellSoffit(s,lo,hi,8.2,{preparedCaps:prepareCeilingCaps(roof)});
+ const surfaces=tris(result.soffit).filter(t=>area(t.flat())>1e-9).map(t=>t.map(v=>v.slice(0,2)));
+ const missing=cutPolygons(stairOpening(s),surfaces).reduce((sum,poly)=>sum+Math.abs(poly.reduce((sum,p,i)=>{const q=poly[(i+1)%poly.length];return sum+p[0]*q[1]-p[1]*q[0];},0))/2,0);
+ console.log(JSON.stringify({cornerSliver:name,missingArea:missing}));near(missing,0,1e-4);
+});
+await test('sloped_ghost_head_room_offset_matches_cut_edges',async()=>{
+ const p=fixtureStair(),b=p.buildings[0];b.stairs[0].ceiling='sloped';
+ b.rooms[1].floor_offset_ft=.2;
+ b.rooms.unshift({id:'ghost',level:'L2',polygon:square(0,0,20),state:'ghost',floor_offset_ft:.6});
+ const out=await build(p),faces=tris(positionsFor(out,'stair')).filter(t=>area(t.flat())<1e-8);
+ const closures=faces.filter(t=>Math.max(...t.map(p=>p[2]))>9.6+1e-4);
+ assert.ok(closures.length);near(Math.min(...closures.flat().map(p=>p[2])),8.8);
+ assert.equal(cutEdgeOverlaps(out,b,b.stairs[0]),0);
 });
 await test('sloped_low_roof_clamps_soffit_and_closures',async()=>{
  const p=fixtureStair(),b=p.buildings[0];b.roof.sections[0].plate=11;b.roof.sections[0].ridge='x';b.stairs[0].ceiling='sloped';
  const out=await build(p,kit(),probe),positions=positionsFor(out,'stair'),surfaces=tris(positions).filter(t=>area(t.flat())>1e-8),faces=tris(positions).filter(t=>area(t.flat())<1e-8);
  const above=aboveRoof(out,b,b.stairs[0]);console.log(JSON.stringify({lowRoofSlopedMaxAbove:above}));assert.ok(above<1e-4,'sloped stair stays below roof');
  near(area(surfaces.flat(2)),36,.01);
- // Every soffit boundary interval on either long side or the foot has a
- // closing face reaching it, including roof/soffit exchange vertices.
- for(const t of surfaces)for(const a of t){if(!(Math.abs(a[1]-2.5)<1e-4||Math.abs(a[1]-5.5)<1e-4||Math.abs(a[0]-2)<1e-4))continue;
- assert.ok(faces.some(t=>t.some(v=>Math.hypot(...v.map((n,i)=>n-a[i]))<.01)),'clamped soffit meets side/foot');}
+ // The full opening stays covered; shaft faces sit .01 ft inside its edge.
+ // Sample complete vertical spans there against the independently drawn roof.
+ const caps=drawnRoofs.get(b.id).map(r=>({tri:r.t,height:r.height}));
+ assertClosureCoverage({sides:faces.flat(2),foot:faces.flat(2)},b.stairs[0],9,18,8.2,caps,.01);
 });
 await test('roof_below_slab_clips_both_ends_of_closing_faces',()=>{
  const roof=[0,0,7,20,0,17,20,20,17,0,0,7,20,20,17,0,20,7];
@@ -200,9 +264,9 @@ await test('household_and_owner_batches_and_materials_unchanged',async()=>{
  assert.deepEqual(slopedCounts,before,'sloped ceilings keep the existing draw/material budget');
  let eligible=0,closed=0;
  for(const b of p.buildings)for(const s of b.stairs||[]){
- const overlaps=cutEdgeOverlaps(out,b,s),flatAbove=aboveRoof(out,b,s),slopedAbove=aboveRoof(slopedOut,b,s);
- console.log(JSON.stringify({fixture:name,stair:eligible+1,cutEdgeSlabOverlaps:overlaps,flatMaxAbove:flatAbove,slopedMaxAbove:slopedAbove}));
- assert.equal(overlaps,0);assert.ok(flatAbove<1e-4&&slopedAbove<1e-4,'Flat and Sloped stay under drawn roof');
+ const overlaps=cutEdgeOverlaps(out,b,s),slopedOverlaps=cutEdgeOverlaps(slopedOut,b,{...s,ceiling:'sloped'}),flatAbove=aboveRoof(out,b,s),slopedAbove=aboveRoof(slopedOut,b,s);
+ console.log(JSON.stringify({fixture:name,stair:eligible+1,cutEdgeSlabOverlaps:overlaps,slopedClosureSlabOverlaps:slopedOverlaps,flatMaxAbove:flatAbove,slopedMaxAbove:slopedAbove}));
+ assert.equal(overlaps,0);assert.equal(slopedOverlaps,0);assert.ok(flatAbove<1e-4&&slopedAbove<1e-4,'Flat and Sloped stay under drawn roof');
  const pos=positionsFor(out,s.id,b.id);assert.ok(pos.every(Number.isFinite));
  const upper=b.levels.find(l=>l.id===s.to_level)||b.levels.find(l=>Math.abs(l.elevation-s.rise_to)<1e-5);
  const {stairOpening}=await import(file('static/twin/twin_ceilings.js'));

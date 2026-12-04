@@ -58,9 +58,12 @@ export function stairHoleEdges(polygon, slabBottom, floorTop) {
 
 // Straight soffit and the two long sides plus foot. Endpoint ceiling lines
 // are authoritative; equal storey ceiling heights give constant headroom.
-export function stairwellSoffit(stair, lowerCeiling, upperCeiling, slabBottom, { preparedCaps = [], floorZ = -Infinity } = {}) {
+export function stairwellSoffit(stair, lowerCeiling, upperCeiling, slabBottom, { preparedCaps = [], floorZ = -Infinity, closureInset = 0 } = {}) {
   const soffit = [], sides = [], foot = [], polygon = stairOpening(stair);
   if (!polygon.length || ![lowerCeiling, upperCeiling, slabBottom].every(Number.isFinite)) return { soffit, sides, foot };
+  // Keep the soffit across the full opening, but seat shaft faces just inside
+  // the slab's hole walls, like the cut-edge finish, to avoid coplanar faces.
+  const closingPolygon = closureInset ? stairOpening(stair, closureInset) : polygon;
   const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], run2 = dx * dx + dy * dy;
   const height = p => lowerCeiling + (upperCeiling - lowerCeiling)
     * ((p[0] - stair.from[0]) * dx + (p[1] - stair.from[1]) * dy) / run2;
@@ -74,28 +77,35 @@ export function stairwellSoffit(stair, lowerCeiling, upperCeiling, slabBottom, {
     return tri.length ? [{ ...cap, tri }] : [];
   });
   if (caps.length) {
-    const group = {}, options = { fallbackGroup: group, preparedCaps: caps };
+    const group = {}, options = { fallbackGroup: group, preparedCaps: caps, keepEdgeStrips: true };
     const capped = flatCeilingPatches({ polygon }, [{ group, positions: soffit, offset: 0 }],
       Math.max(lowerCeiling, upperCeiling), options).get(group) || [];
     // Both ends of a closing face must stay below the roof, even if the
-    // roof dips below the slab. Partition each boundary at the vertices of
-    // both capped surfaces so every face remains on a single roof plane.
+    // roof dips below the slab. Intersect each closing edge with both capped
+    // surfaces so inset faces split at the actual roof/soffit exchanges too.
     const bottom = flatCeilingPatches({ polygon }, [], slabBottom, options).get(group) || [];
-    for (const edge of [0, 2, 3]) {
-      const a = polygon[edge], b = polygon[(edge + 1) % 4], ex = b[0] - a[0], ey = b[1] - a[1], length2 = ex * ex + ey * ey;
+    for (const edge of closingPolygon.length ? [0, 2, 3] : []) {
+      const a = closingPolygon[edge], b = closingPolygon[(edge + 1) % 4], ex = b[0] - a[0], ey = b[1] - a[1];
       const intervals = positions => {
         const result = [];
         for (let i = 0; i < positions.length; i += 9) {
           const tri = [0, 3, 6].map(j => positions.slice(i + j, i + j + 3));
           if (polyArea(tri) < DEGEN_AREA) continue;
+          const sign = Math.sign(signedArea(tri));
+          let lo = 0, hi = 1;
           for (let j = 0; j < 3; j++) {
             const p = tri[j], q = tri[(j + 1) % 3];
-            if ([p, q].some(v => Math.abs(ex * (v[1] - a[1]) - ey * (v[0] - a[0])) > 1e-7 * Math.sqrt(length2))) continue;
-            const t = v => ((v[0] - a[0]) * ex + (v[1] - a[1]) * ey) / length2;
-            const tp = t(p), tq = t(q);
-            if (Math.abs(tp - tq) < 1e-8) continue;
-            result.push({ lo: Math.min(tp, tq), hi: Math.max(tp, tq), height: v => p[2] + (q[2] - p[2]) * (t(v) - tp) / (tq - tp) });
+            const start = sign * ((q[0] - p[0]) * (a[1] - p[1]) - (q[1] - p[1]) * (a[0] - p[0]));
+            const delta = sign * ((q[0] - p[0]) * ey - (q[1] - p[1]) * ex);
+            if (Math.abs(delta) < 1e-10) { if (start < -1e-9) hi = -1; }
+            else if (delta > 0) lo = Math.max(lo, -start / delta);
+            else hi = Math.min(hi, -start / delta);
           }
+          if (hi - lo < 1e-8) continue;
+          const [p, q, r] = tri, cross = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+          const dx = ((q[2] - p[2]) * (r[1] - p[1]) - (r[2] - p[2]) * (q[1] - p[1])) / cross;
+          const dy = ((q[0] - p[0]) * (r[2] - p[2]) - (r[0] - p[0]) * (q[2] - p[2])) / cross;
+          result.push({ lo, hi, height: v => p[2] + dx * (v[0] - p[0]) + dy * (v[1] - p[1]) });
         }
         return result;
       };
@@ -108,8 +118,10 @@ export function stairwellSoffit(stair, lowerCeiling, upperCeiling, slabBottom, {
     }
     return { soffit: capped, sides, foot };
   }
-  for (const i of [0, 2]) stairClosingFace(sides, polygon[i], polygon[(i + 1) % 4], height, () => slabBottom);
-  stairClosingFace(foot, polygon[3], polygon[0], height, () => slabBottom);
+  if (closingPolygon.length) {
+    for (const i of [0, 2]) stairClosingFace(sides, closingPolygon[i], closingPolygon[(i + 1) % 4], height, () => slabBottom);
+    stairClosingFace(foot, closingPolygon[3], closingPolygon[0], height, () => slabBottom);
+  }
   return { soffit, sides, foot };
 }
 
@@ -334,7 +346,7 @@ export function prepareCeilingCaps(positions) {
 // Support order owns domains; roof caps also limit slab-owned parts. Parts
 // below floorZ are clipped; requireSupport drops uncovered parts on roofed
 // building levels. Unroofed levels and porches retain the flat fallback.
-export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackGroup = null, requireSupport = false, roofCaps = [], preparedCaps = null, floorZ = -Infinity } = {}) {
+export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackGroup = null, requireSupport = false, roofCaps = [], preparedCaps = null, floorZ = -Infinity, keepEdgeStrips = false } = {}) {
   const patches = new Map();
   if (!(room?.polygon?.length >= 3) || !Number.isFinite(flatZ)) return patches;
   let remaining = initialPieces(room.polygon, cuts);
@@ -378,7 +390,8 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
     // contribute a floor-to-ceiling step in the wall plane.
     // Edge midpoints too: a strip crossing a narrow room touches walls only
     // at its ends and must stay.
-    if (clipped.some(p => height(p) < flatZ - .02) && clipped.every((p, i) => {
+    // Shaft edges are exposed: their strips also supply the closing faces.
+    if (!keepEdgeStrips && clipped.some(p => height(p) < flatZ - .02) && clipped.every((p, i) => {
       const q = clipped[(i + 1) % clipped.length];
       return boundaryDistance(p) < .05 && boundaryDistance([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]) < .05;
     }) && clipped.some((a, i) => {
