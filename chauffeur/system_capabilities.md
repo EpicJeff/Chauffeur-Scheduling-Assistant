@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1038 (2026-12-04).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1039 (2026-12-04).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1039 (2026-12-04, NOT device-verified; one rebake per house with stairs): stairwell ceilings. The hole a stair cuts in the floor above is closed: a flat ceiling over the opening by default, or a sloped ceiling that follows the flight. Every floor a stair cuts through gets finished edge faces.**
+
+Design `docs/design/wall-tops-and-covered-patio.md` (Stairwell ceilings); plan Task 5.
+
+- **Field.** Building stairs take `ceiling: flat|sloped` (absent = flat; choosing Flat removes the key). Add stair and the stair selection card show a Ceiling select beside Style; Argyle `add_stair`/`update_stair` accept it. Any other value refuses: "Choose a flat or sloped stair ceiling." Plan normalisation drops an invalid key with a note.
+- **Flat** (`static/twin/twin_ceilings.js` `stairOpening`, generator stairwell block). The opening is closed by `flatCeilingPatches` at the upper storey's ceiling line, under the same roof and slab rules as room ceilings; upstairs room ceilings already drawn are cut out so nothing doubles. With no storey above, the lower storey's rules apply.
+- **Sloped** (`stairwellSoffit`). A straight soffit from the lower storey's ceiling line at the foot to the upper storey's at the head, with both long sides and the foot closed down to the slab underside. Equal storey heights give constant headroom; unequal heights follow the two ceiling lines.
+- **Floor cut edges** (`stairHoleEdges`). Every storey a flight cuts gets 0.8 ft thickness faces facing into the opening. Porch and open-air destinations are unchanged.
+- **Bake.** `BAKE_GENERATOR_VERSION` = `stairwell-ceilings-1` for houses with a settled stair; stair-free houses keep `roof-ceilings-1`. Household digest 69234 -> 69258 tris.
+- **Cost.** Same draws, ceiling batches and material sets with Flat or Sloped (household 59 draws, owner structure 42); no new material, sampler or shader.
+- **Tests:** new `test_twin_stairwell_ceilings_js.py` (owner export with `--read`), `test_twin_stair_ceiling_field.py`; extended `test_twin_stair_editor_js.py`, `test_twin_flat_ceilings_js.py`, `test_demo_capture.py` (opt-in shot `twin-stairwell-ceiling`). `test_twin_stairs.py` schema-length guard (10482 > 6000) and `test_twin_local_ops_js.py` missing-opening case already fail without this change.
 
 **v2.499.1038 (2026-12-04, NOT device-verified; one rebake per house): wall tops and ceilings under the roof. Walls under a lower roof stop at that roof; a walled roof tucked under another same-storey roof is clipped there; flat ceilings never rise above or past the roof over them.**
 
