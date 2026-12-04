@@ -1532,7 +1532,34 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         cuts.push(...crossings); cuts.sort((a, c) => a - c);
       }
       const wallMat = role ? mat(role) : mat(exterior ? 'siding' : 'interior_wall');
+      // A wall crossing a gable can step up at its end plane. Keep the
+      // gable's carry there and subtract only its covered area from the
+      // coplanar wall cap, retaining the strip below the roof contact.
+      const separateGableContact = geo => {
+        if (!profile.gableContacts?.length || profile.cutaway || role) return geo;
+        const attrs = Object.entries(geo.attributes), p = geo.attributes.position;
+        const values = Object.fromEntries(attrs.map(([name]) => [name, []]));
+        const point = new THREE.Vector3(); let changed = false;
+        for (let i = 0; i < p.count; i += 3) {
+          const triangle = [i, i + 1, i + 2].map(j => {
+            point.fromBufferAttribute(p, j).applyMatrix4(matrix);
+            return [point.x, -point.z, point.y];
+          });
+          const contacts = profile.gableContacts.filter(({ axis, end }) =>
+            triangle.every(v => Math.abs(v[axis] - end) < 1e-5));
+          const pieces = contacts.length ? roofTrianglePieces(triangle.map(v => [v[1 - contacts[0].axis], v[2]]), contacts.flatMap(c => c.polygons))
+            : [[[0, 0], [1, 0], [0, 1]]];
+          if (pieces.length !== 1 || pieces[0].length !== 3 || pieces[0].some(([u, v], j) => u !== (j === 1 ? 1 : 0) || v !== (j === 2 ? 1 : 0))) changed = true;
+          for (const poly of pieces) for (let j = 1; j + 1 < poly.length; j++) for (const [u, v] of [poly[0], poly[j], poly[j + 1]])
+            for (const [name, attr] of attrs) for (let k = 0; k < attr.itemSize; k++)
+              values[name].push((1 - u - v) * attr.getComponent(i, k) + u * attr.getComponent(i + 1, k) + v * attr.getComponent(i + 2, k));
+        }
+        if (changed) for (const [name, attr] of attrs)
+          geo.setAttribute(name, new THREE.Float32BufferAttribute(values[name], attr.itemSize));
+        return geo;
+      };
       const panel = (geo, material, ref = null, side = '') => {
+        separateGableContact(geo);
         if (!profile.cutaway) return mesh(group, geo.applyMatrix4(matrix), material, null, null, ref, side);
         // Cut variants have plain solid tops, without cladding relief. Batch
         // these triangles into one plan-tone draw per floor at construction.
@@ -1639,9 +1666,9 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
             const shape = new THREE.Shape([[a, lo], [c, lo], [c, Math.max(lo, tc)], [a, Math.max(lo, ta)]].map(p => new THREE.Vector2(...p)));
             const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.09, bevelEnabled: false, steps: 1 });
             separateRoofContact(geo, a, c, top(a, mid), top(c, mid), offset + sign * (thickness / 2 + 0.045) - 0.045);
-            geo.translate(0, 0, offset + sign * (thickness / 2 + 0.045) - 0.045).applyMatrix4(matrix);
+            geo.translate(0, 0, offset + sign * (thickness / 2 + 0.045) - 0.045);
             const side = sign > 0 ? 'right' : 'left';
-            mesh(group, geo, profile.materials?.[side] || wallMat, null, null, profile.refs?.[side], side);
+            panel(geo, profile.materials?.[side] || wallMat, profile.refs?.[side], side);
           }
         }
       }
@@ -1920,6 +1947,30 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
       return released;
     };
+    const gableContacts = new Map();
+    const crossingGables = w => sections.flatMap((section, index) => {
+      if (!['gable', 'hip'].includes(section.kind)) return [];
+      const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis;
+      // Only a perpendicular crossing has a coplanar panel end. Aligned
+      // walls retain the existing ownsGable/window ownership path.
+      if (Math.abs(w.to[other] - w.from[other]) > 1e-5) return [];
+      if (w.from[other] + w.thickness < section.rect[other] || w.from[other] - w.thickness > section.rect[other + 2]) return [];
+      return [section.rect[axis], section.rect[axis + 2]].flatMap((end, i) => {
+        if (endKind(section, `${section.ridge}${i}`) === 'hip' ||
+            (w.from[axis] - end) * (w.to[axis] - end) >= -1e-8) return [];
+        if (!gableContacts.has(section)) gableContacts.set(section,
+          gableEnds(sections, index, (roofLevel(section) || first).elevation + .5));
+        const positions = gableContacts.get(section), polygons = [];
+        for (let j = 0; j < positions.length; j += 9) {
+          if (![0, 3, 6].every(k => Math.abs(positions[j + k + axis] - end) < 1e-5)) continue;
+          const poly = [0, 3, 6].map(k => [positions[j + k + other], positions[j + k + 2]]);
+          if ((poly[1][0] - poly[0][0]) * (poly[2][1] - poly[0][1]) -
+              (poly[1][1] - poly[0][1]) * (poly[2][0] - poly[0][0]) < 0) poly.reverse();
+          polygons.push(poly);
+        }
+        return polygons.length ? [{ axis, end, polygons }] : [];
+      });
+    });
     // Half-storey knee walls use this same path and retain the roof caps.
     for (const w of b.walls) {
       if (w.kind === 'separator') continue;
@@ -1978,6 +2029,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const top = (u, toward = u) => Math.max(0, Math.min(...limits(u, toward)));
       const floorProfile = wallFloorProfile(b, w);
       const profile = { bottom: floorProfile.bottom, floorCuts: floorProfile.cuts,
+        gableContacts: crossingGables(w),
         offset: w.footprint ? 0 : w.exterior ? -sign * w.thickness / 2 : 0, sign,
         slabCap: next ? next.elevation - 0.8 : NaN,
         slabOutlines: above,
@@ -2507,7 +2559,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
             .filter(([low, high]) => high > low + 1e-8));
         }
         if (!released.length) continue;
-        carry ??= gableEnds(sections, gable.section, (roofLevel(section) || first).elevation + .5);
+        carry ??= gableContacts.get(section) ?? gableEnds(sections, gable.section, (roofLevel(section) || first).elevation + .5);
         const endPositions = [];
         for (let i = 0; i < carry.length; i += 9) if (Math.abs(carry[i + axis] - end) < 1e-4) {
           for (const [low, high] of released) {

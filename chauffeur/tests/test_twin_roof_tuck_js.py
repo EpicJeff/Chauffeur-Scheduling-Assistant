@@ -108,6 +108,34 @@ await test('rotated tucks and area partitions respect the actual authored footpr
  near(R.sectionHeight(m.sections[0],5,5),8,'empty area corner remains');
  assert.equal(JSON.stringify(b.roof.sections),before,'authored data unchanged');
 });
+await test('crossing side-wall caps leave both gable ends covered exactly once',async()=>{
+ for(const rear of [false,true])for(const transpose of [false,true])for(const centred of [false,true]){
+  const b=fixture();b.levels[0].outline=[[0,1],[5,1],[5,0],[15,0],[15,1],[20,1],[20,20],[0,20]];
+  b.walls=[wall('left',[5,1],[5,0]),wall('right',[15,0],[15,1])];
+  b.roof.sections[1]=roof('low',[5,0,15,1],{kind:'hip',plate:10,pitch:4,overhang:.5});
+  if(centred)for(const w of b.walls){
+   const dx=w.to[0]-w.from[0],dy=w.to[1]-w.from[1],length=Math.hypot(dx,dy),offset=[-dy/length*.25,dx/length*.25];
+   w.footprint=[w.from.map((v,i)=>v+offset[i]),w.to.map((v,i)=>v+offset[i]),
+    w.to.map((v,i)=>v-offset[i]),w.from.map((v,i)=>v-offset[i])];
+  }
+  const move=([x,y])=>{if(rear)y=20-y;return transpose?[y,x]:[x,y];};
+  b.levels[0].outline=b.levels[0].outline.map(move);
+  for(const w of b.walls){w.from=move(w.from);w.to=move(w.to);if(w.footprint)w.footprint=w.footprint.map(move);}
+  for(const s of b.roof.sections){
+   const corners=[move(s.rect.slice(0,2)),move(s.rect.slice(2))];
+   s.rect=[...corners[0].map((v,i)=>Math.min(v,corners[1][i])),...corners[0].map((v,i)=>Math.max(v,corners[1][i]))];
+   if(transpose)s.ridge='x';
+  }
+  const out=await build(b),project=tris=>transpose?tris.map(t=>t.map(p=>[p[1],p[0],p[2]])):tris;
+  const walls=project(triangles(out,['left','right'])),fill=project(triangles(out,['high'],'gableFull')),end=rear?19.4:.6;
+  for(const a of walls)for(const c of fill)assert.ok(overlapArea(a,c,end)<1e-7,'no coplanar wall/gable coverage');
+  for(const x of [5.1,14.9]){
+   const p=move([x,.6]),low=R.sectionHeight(b.roof.sections[1],...p),high=R.sectionHeight(b.roof.sections[0],...p);
+   for(const z of [low-.04,low+.002,low+.1,high-.1])
+    assert.ok(covers(walls,x,end,z)||covers(fill,x,end,z),'cap and carry meet without a gap');
+  }
+ }
+});
 await test('the plate window, rather than level tags, selects shared storeys',()=>{
  const b=pool();b.roof.sections[1].level='different-label';
  let m=E.buildingRoofMesh(b);assert.equal(R.sectionHeight(m.sections[0],30.9,11),null);
