@@ -43,14 +43,16 @@ export function setWaterDriveGains(uniforms, gains, driven = gains != null) {
 export function waterLookUniforms(uniforms) {
   const state = waterWaveStates.get(uniforms);
   if (!state?.driven) return uniforms;
-  if (state.gpu) return state.gpu;
-  const a = new THREE.Vector4();
-  return state.gpu = {...uniforms, waterLookA: {
-    get value() {
-      const raw = uniforms.waterLookA.value;
-      return a.copy(raw).setW(waterWaveStates.get(uniforms)?.drive?.caustics ?? raw.w);
-    },
-  }};
+  if (!state.gpuLookA) {
+    const a = new THREE.Vector4();
+    state.gpuLookA = {
+      get value() {
+        const raw = uniforms.waterLookA.value;
+        return a.copy(raw).setW(state.drive?.caustics ?? raw.w);
+      },
+    };
+  }
+  return {...uniforms, waterLookA: state.gpuLookA};
 }
 
 export function updateWaterLook(rows, look, weather, seconds, tier, state = null) {

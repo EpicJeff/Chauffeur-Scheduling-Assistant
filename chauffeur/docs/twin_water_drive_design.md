@@ -17,7 +17,8 @@ spa on its own. It works the same way an effect fixture's sensor works.
 - **Level (%)**, default 100, is used when no sensor is linked or the value is not numeric.
 - **Waves at full** and **Caustics at full** (0..1, the Water look's own scale). At 0 the body shows the
   house Water look's Wave intensity and Caustics intensity. At 1 it shows the "at full" values. In between
-  it blends. Switch off, stale or unavailable, or no Home Assistant: the plain Water look.
+  it blends. Switch off or unavailable, global stale, or a sensor-only link with an unavailable sensor:
+  the plain Water look. With a linked switch on, an unavailable, unknown or missing sensor uses Level.
 - Changes ease over about a second. **Low tier shows the still pose** at the right level.
 - Wind gusts still multiply the waves on top. Flow, colour, clarity and the other look fields stay
   house-wide.

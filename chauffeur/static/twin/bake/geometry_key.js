@@ -12,6 +12,7 @@ function stripSurfaceMaterials(value) {
   if (Array.isArray(value)) return value.map(stripSurfaceMaterials);
   if (!value || typeof value !== 'object') return value;
   const wall = value.from !== undefined && value.to !== undefined && value.level !== undefined;
+  // Only pool and spa features own drive (a live sensor link, not geometry); any future geometric drive key must be renamed or handled here.
   return Object.fromEntries(Object.entries(value).filter(([k]) => k !== 'drive' && !finishes.has(k) && !(wall && k === 'faces'))
     .map(([k, v]) => [k, stripSurfaceMaterials(v)]));
 }

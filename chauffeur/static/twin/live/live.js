@@ -166,7 +166,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   const clusterPool = [];
   const raycaster = new THREE.Raycaster(), projected = new THREE.Vector3(), scratch = new THREE.Vector3();
   let states = {}, stopped = false, stale = true, timer = null, polling = Promise.resolve();
-  let stream = null, pollChanges = null, pushed = false, warned = false, energyStreamKey = '';
+  let stream = null, subscribed = false, pollChanges = null, pushed = false, warned = false, energyStreamKey = '';
   let selected = null, sheetKey = null, sheetStatus = null;
   let roomPanel = null, modes = null, ring = null, rows = [], levelKeys = [], resizeObserver = null;
   let cards = null, previousClusters = new Map(), fan = null, flight = null;
@@ -673,12 +673,13 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   const waterEntities = () => waterDrives(view.plan).flatMap(({drive}) => [drive.entity, drive.sensor]).filter(Boolean);
   let waterStreamKey = JSON.stringify([...new Set(waterEntities())].sort());
   const syncWaterStream = () => {
+    if (!subscribed || stopped) return;
     const key = JSON.stringify([...new Set(waterEntities())].sort());
     if (key === waterStreamKey || stopped) return;
     waterStreamKey = key; stream?.close(); stream = null; subscribeStates();
   };
   function subscribeStates() {
-    if (stopped || stream || typeof EventSource !== 'function') return;
+    if (!subscribed || stopped || stream || typeof EventSource !== 'function') return;
     const entities = new Set([...Object.keys(states), ...(live.glanceEntities || []), ...energyEntities(), ...waterEntities(), ...rows.map(row => row.entity_id), ...devices.flatMap(row => row.entities || [row.entity_id]),
       ...Object.keys(layout.light_fixtures || {}), ...(layout.rooms || []).flatMap(room => room.lights || [])].filter(Boolean));
     if (!entities.size) return;
@@ -885,6 +886,8 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   }
   void readLooks();
   await refresh();
+  subscribed = true;
+  waterStreamKey = JSON.stringify([...new Set(waterEntities())].sort());
   view.glance?.attach(live);
   view.glanceSettings?.refreshChoices();
   view.energySettings?.refreshChoices();

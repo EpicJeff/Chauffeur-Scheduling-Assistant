@@ -1,7 +1,5 @@
 import { linkEntityPicker } from './object_shelf.js';
-
-const SWITCHES = ['switch', 'light', 'input_boolean', 'fan', 'binary_sensor', 'climate', 'water_heater'];
-const SENSORS = ['sensor', 'number', 'input_number', 'fan', 'climate', 'water_heater', 'light', 'cover', 'valve'];
+import { EFFECT_SWITCH_DOMAINS, EFFECT_SENSOR_DOMAINS } from './effect_domains.js';
 const numeric = value => {
   if (!String(value).trim() || !Number.isFinite(Number(value))) throw new Error('Use a finite number.');
   return Number(value);
@@ -42,7 +40,7 @@ export function waterDriveFields(piece, save, add) {
   const field = (key, label, value, options = {}) => add('drive.' + key, label, value,
     value => change({[key]:value}), {group:'Water drive', ...options});
   const text = value => String(value).trim() || null;
-  field('entity', 'Switch', drive.entity || '', {type:'text', parse:text, setup:input => linkEntityPicker(input, SWITCHES)});
+  field('entity', 'Switch', drive.entity || '', {type:'text', parse:text, setup:input => linkEntityPicker(input, EFFECT_SWITCH_DOMAINS)});
   add('drive.sensor', 'Sensor', drive.sensor || '', async (sensor, shared = {}) => {
     if (!sensor) return change({sensor:null, sensor_attribute:null, sensor_min:null, sensor_max:null});
     const ask = async (key, title, detail, value) => {
@@ -65,7 +63,7 @@ export function waterDriveFields(piece, save, add) {
     if (min === max) throw new Error('Sensor min and max must differ.');
     return change({sensor, sensor_min:min, sensor_max:max, sensor_attribute:attribute || null});
   }, {group:'Water drive', type:'text', parse:value => String(value).trim(), asyncOperation:true,
-    setup:input => linkEntityPicker(input, SENSORS)});
+    setup:input => linkEntityPicker(input, EFFECT_SENSOR_DOMAINS)});
   if (drive.sensor) {
     field('sensor_attribute', 'Attribute', drive.sensor_attribute || '', {type:'text', parse:text,
       setup:input => attributes(input, drive.sensor)});
@@ -77,7 +75,7 @@ export function waterDriveFields(piece, save, add) {
       }});
     }
   }
-  field('strength', 'Level (%)', drive.strength ?? 1, {format:value => String(value * 100), parse:value => bounded(value, 100) / 100});
+  field('strength', 'Level (%)', drive.strength ?? 1, {format:value => String(Math.round(value * 1e4) / 100), parse:value => bounded(value, 100) / 100});
   field('waves_max', 'Waves at full', drive.waves_max ?? 1, {parse:value => bounded(value, 1)});
   field('caustics_max', 'Caustics at full', drive.caustics_max ?? 1, {parse:value => bounded(value, 1)});
   if (piece.drive != null) add('drive.clear', 'Clear water drive', false, () => save({drive:null}), {group:'Water drive', type:'action'});

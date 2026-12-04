@@ -1028,7 +1028,23 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         let lookColor = waterLook.color ? new THREE.Color(waterLook.color) : null;
         const lookState = { clock: null, gust: 1 };
         let currentPlan = plan;
-        const drivers = new Map();
+        const drivers = new Map(), gains = new Map();
+        const waterRows = [...surfaces, ...submerged];
+        const updateDrives = (nextPlan, states, stale, seconds) => {
+          const pool = nextPlan?.site?.pool, features = pool?.features;
+          let hasDrive = pool?.drive != null;
+          for (let i = 0; !hasDrive && i < (features?.length || 0); i++) {
+            hasDrive = features[i].kind === 'spa' && features[i].drive != null;
+          }
+          if (!hasDrive && !drivers.size) return;
+          gains.clear();
+          if (hasDrive) for (const {bodyId, drive} of waterDrives(nextPlan)) {
+            if (!drivers.has(bodyId)) drivers.set(bodyId, createWaterDrive(drive, {low:tier === 'low'}));
+            const t = drivers.get(bodyId).update(states, stale, seconds, drive);
+            gains.set(bodyId, driveGains(waterLook, drive, t));
+          }
+          for (const row of waterRows) setWaterDriveGains(row.uniforms, gains.get(row.bodyId) || null);
+        };
         const applyTint = () => {
           for (const row of submerged) {
             if (row.uniforms.waterTint && row.tint) row.uniforms.waterTint.value.copy(lookColor || row.tint);
@@ -1042,16 +1058,10 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             applyTint();
           },
           update(fixtures, seconds, {renderer, camera, sun = 3, sunDirection, weather, states = {}, stale = true, plan: nextPlan = currentPlan} = {}) {
-            const gains = new Map();
-            for (const {bodyId, drive} of waterDrives(nextPlan)) {
-              if (!drivers.has(bodyId)) drivers.set(bodyId, createWaterDrive(drive, {low:tier === 'low'}));
-              const t = drivers.get(bodyId).update(states, stale, seconds, drive);
-              gains.set(bodyId, driveGains(waterLook, drive, t));
-            }
-            for (const row of [...surfaces, ...submerged]) setWaterDriveGains(row.uniforms, gains.get(row.bodyId) || null);
+            updateDrives(nextPlan, states, stale, seconds);
             updateRipples(rows, fixtures, seconds, tier);
             updateChop(rows, fixtures, seconds, tier);
-            updateWaterLook([...surfaces, ...submerged], waterLook, weather, seconds, tier, lookState);
+            updateWaterLook(waterRows, waterLook, weather, seconds, tier, lookState);
             for (const {material, uniforms} of surfaces) {
               // A live Library edit can restore the slot's opaque parameters.
               // The water interface always retains its Fresnel alpha contract.
@@ -1060,7 +1070,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
               }
               uniforms.waterBaseOpacity.value = Math.max(.0001, material.opacity);
             }
-            for (const row of [...surfaces, ...submerged]) {
+            for (const row of waterRows) {
               row.uniforms.waterTime.value = tier === 'low' ? 0 : seconds;
               if (row.uniforms.waterSun) row.uniforms.waterSun.value = sun;
               if (row.uniforms.waterSunDirection && sunDirection) row.uniforms.waterSunDirection.value.copy(sunDirection);

@@ -15,10 +15,7 @@ export function createWaterDrive(drive, {low = false} = {}) {
     update(states, stale, seconds, current = drive) {
       for (const key of Object.keys(fixture)) delete fixture[key];
       Object.assign(fixture, current);
-      const sensor = states?.[fixture.sensor];
-      const unavailable = fixture.sensor && (!sensor || sensor.stale || sensor.reachable === false
-        || ['unknown', 'unavailable'].includes(sensor.state));
-      const pose = driver.update(states, stale || unavailable, seconds);
+      const pose = driver.update(states, stale, seconds);
       // Opacity is the shared driver's eased switch/availability gate.
       return pose.t * pose.opacity;
     },

@@ -20,6 +20,7 @@ await test('pool and spa group, validated values, single shape ops and no mutati
  for(const kind of ['pool','spa']){
   const before=JSON.stringify(plan),rows=fields(kind);assert.deepEqual(rows.map(r=>r.label),['Switch','Sensor','Level (%)','Waves at full','Caustics at full']);
   const level=field(kind,'strength');assert.equal(level.format(level.value),'100');assert.equal(level.parse('25'),.25);
+  assert.equal(level.format(.07),'7');
   const operation=level.operations(.25)[0];assert.equal(operation.op,kind==='pool'?'update_site_shape':'update_pool_feature');
   assert.equal(operation.drive.strength,.25);assert.equal(JSON.stringify(plan),before);
   for(const key of ['strength','waves_max','caustics_max'])assert.throws(()=>field(kind,key).parse('101'));

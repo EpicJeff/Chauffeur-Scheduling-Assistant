@@ -14,7 +14,10 @@ const states=(value='2000',state='on')=>({'switch.pool':{state},'sensor.rpm':{st
 await test('blend, defaults, inversion, switch, stale, unavailable and Level',()=>{
  const blend=D.driveGains({waves:.2,caustics:.4},{waves_max:1,caustics_max:0},.5);near(blend.waves,1.2);near(blend.caustics,.4);
  for(const [drive,rows,stale,t] of [[link,states(),false,.5],[link,states('2000','off'),false,0],
-  [link,states(),true,0],[link,{},false,0],[link,states('unavailable'),false,0],
+  [link,states(),true,0],[link,{},false,0],[link,states('unavailable'),false,1],
+  [link,states('unknown'),false,1],[link,{'switch.pool':{state:'on'}},false,1],
+  [{sensor:'sensor.rpm',sensor_min:1000,sensor_max:3000},states('unavailable'),false,0],
+  [link,states('2000','unavailable'),false,0],
   [{...link,sensor_min:3000,sensor_max:1000},states('1500'),false,.75],
   [{strength:.3},{},false,.3],[{entity:'switch.pool',strength:.4},states(),false,.4],
   [link,states('nonnumeric'),false,1]]){
@@ -43,6 +46,13 @@ await test('material split, raw stores, GPU getters, program and shader budgets,
  near(surface.uniforms.waterLookB.value.x,.4);near(floor.uniforms.waterLookA.value.w,.6);
  assert.ok(surface.uniforms.waterLookWave.value.x>=2);
  near(compile(floor.material).uniforms.waterLookA.value.w,1.8);
+ const oldTime=floor.uniforms.waterTime;
+ floor.uniforms.waterTime={value:42};
+ floor.uniforms.lateUniform={value:7};
+ const recompiled=compile(floor.material);
+ assert.equal(recompiled.uniforms.waterTime,floor.uniforms.waterTime);
+ assert.equal(recompiled.uniforms.lateUniform,floor.uniforms.lateUniform);
+ floor.uniforms.waterTime=oldTime;delete floor.uniforms.lateUniform;
  near(floor.uniforms.waterLookA.value.w,.6);
  for(const [rows,old] of [[water.surfaces,base.group.userData.water.surfaces],[water.submerged,base.group.userData.water.submerged]]){
   const oldKeys=new Set(old.map(r=>r.material.customProgramCacheKey()));
@@ -60,6 +70,10 @@ await test('material split, raw stores, GPU getters, program and shader budgets,
  const undriven=water.surfaces.find(r=>r.bodyId!=='pool');
  near(surface.uniforms.waterLookWave.value.x/undriven.uniforms.waterLookWave.value.x,(.2+.25*(.8-.2))/.2);
  near(compile(floor.material).uniforms.waterLookA.value.w,.45);
+ const cleared=structuredClone(next);delete cleared.site.pool.drive;
+ water.update([],4,{plan:cleared,states:{},stale:false});
+ near(compile(floor.material).uniforms.waterLookA.value.w,.6);
+ near(surface.uniforms.waterLookWave.value.x/undriven.uniforms.waterLookWave.value.x,1);
  p.site.pool.features[0].drive={strength:.5};assert.equal(authoredGeometry(p),bake);
  assert.deepEqual(D.waterDrives(p).map(r=>r.bodyId),['pool','spa1']);
  delete p.site.pool.drive;delete p.site.pool.features[0].drive;assert.equal(authoredGeometry(p),bake);
@@ -107,6 +121,33 @@ await test('mounted frame loop reads live states and current plan without rebuil
   view.render();assert.equal(view.scene.getObjectByName('yard').userData.water,w);near(s.uniforms.waterLookWave.value.x,1.2);
   view.live.stale=()=>true;view.render();near(s.uniforms.waterLookWave.value.x,.4);
  }finally{view.live=null;view.dispose();}
+});
+await test('drive edit during initial refresh waits for the complete state subscription',async()=>{
+ const {mountTwin}=await import(file('static/twin/twin_view.js'));
+ const {mountLive}=await import(file('static/twin/live/live.js'));
+ const sources=[];globalThis.EventSource=class {constructor(url){if(String(url).includes('api/ha/stream'))sources.push(this);}close(){this.closed=true;}};
+ const host=new Element(),p=plan();p.site.pool.drive=link;
+ location.search='?test=1&tier=low';const view=await mountTwin(host,{plan:p,kit:kit(),tier:'low',bake:false});
+ let live,release,requested;
+ const pending=new Promise(resolve=>release=resolve),reading=new Promise(resolve=>requested=resolve);
+ const frames=setInterval(tick,1);
+ try{
+  const api=async path=>{
+   if(path.startsWith('api/ha/card/states')){requested();await pending;return {ok:true,json:async()=>({states:{'sensor.initial':{state:'1'}},reachable:true})};}
+   return {ok:true,json:async()=>path==='api/house/live'?{available:true,markers:[],devices:[],rooms:[]}:{}};
+  };
+  const mounting=mountLive(view,{api});await reading;
+  view.plan=structuredClone(p);view.plan.site.pool.drive.sensor='number.other';
+  host.dispatchEvent(new Event('twinyardrebuilt'));
+  assert.equal(sources.length,0,'rebuild must wait for the initial state response');
+  release();live=await mounting;
+  assert.equal(sources.length,1,'mount opens one stream');
+  for(const entity_id of ['sensor.initial','number.other']){
+   sources[0].onmessage({data:JSON.stringify({entity_id,state:{state:'2'}})});
+   assert.equal(live.peek()[entity_id].state,'2');
+  }
+  host.dispatchEvent(new Event('twinyardrebuilt'));assert.equal(sources.length,1);
+ }finally{release();clearInterval(frames);live?.stop();view.dispose();delete globalThis.EventSource;}
 });
 await test('drive-only stream opens, accepts missed initial states, and reconnects for edited links',async()=>{
  const {mountTwin}=await import(file('static/twin/twin_view.js'));
