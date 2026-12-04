@@ -85,6 +85,23 @@ await test('overhang alone and different storeys cannot create a tuck',async()=>
  b.roof.sections[1].plate=10;b.roof.sections[1].support={kind:'post'};
  m=E.buildingRoofMesh(b);assert.notEqual(R.sectionHeight(m.sections[0],30.9,11),null,'supported roofs never tuck a house');
 });
+await test('overlapping plate windows assign each roof to its lowest storey only',async()=>{
+ const b=fixture();b.levels.push({id:'L2',elevation:11.08,ceiling:10,outline:rect(0,25,20,40)});
+ b.walls=[wall('rear',[20,20.75],[0,20.75])];
+ b.roof.sections=[roof('wing',[0,0,20,20],{plate:11.583}),
+  roof('upper',[0,20.5,20,40],{plate:20,level:'L2'})];
+ const alone=structuredClone(b);alone.roof.sections.pop();
+ const before=await build(alone),out=await build(b),m=out.roofSurfaces.get('b');
+ near(R.sectionHeight(m.sections[0],1,20.75),12.583,'L1 rake overhang survives L2 roof');
+ near(surfaceTop(triangles(out,['rear']),1,20.75),surfaceTop(triangles(before,['rear']),1,20.75),'L1 wall top unchanged');
+ // Both plates lie in both windows, but both are carried by L1 walls.
+ b.roof.sections[1].plate=11.9;
+ const shared=E.buildingRoofMesh(b);
+ assert.equal(R.sectionHeight(shared.sections[0],1,20.75),null,'two overlap-band L1 roofs still tuck');
+ // Level order in saved input cannot change the lowest-storey assignment.
+ b.levels.reverse();
+ assert.equal(R.sectionHeight(E.buildingRoofMesh(b).sections[0],1,20.75),null);
+});
 await test('tuck footprint stays authored when the high edge grows and cold gutters retain joined sections',()=>{
  const b=pool(1),m=E.buildingRoofMesh(b);
  assert.ok(m.sections[1].rect[0]<29.5,'fixture actually grows');

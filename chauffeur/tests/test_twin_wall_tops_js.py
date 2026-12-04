@@ -125,6 +125,38 @@ await test('partly owned gable retains the window cut in its owning wall span',a
  assert.ok(!covers(triangles(out,['bay','high']),2,0,11),'window remains open in the owned span');
  assert.ok((out.pieces.get('b:window')||[]).some(o=>o.isMesh),'window frame remains drawn');
 });
+await test('a partial wall leaves both single-roof gable wings filled without overlap',async()=>{
+ const b=fixture();b.roof.sections=[roof('only',[0,0,20,20],{overhang:0})];
+ b.walls=[wall('partial',[4,0],[16,0])];
+ const out=await build(b),walls=triangles(out,['partial']),fill=triangles(out,['only'],'gableFull');
+ const {Raycaster,Vector3}=await import('three');out.root.updateMatrixWorld(true);
+ const targets=[...new Set(['partial','only'].flatMap(id=>out.pieces.get('b:'+id)||[]))]
+  .filter(o=>o.isMesh&&!o.layers.isEnabled(31)&&o.parent?.name!=='b:gableCut');
+ assert.ok(fill.length,'actual full-view gable fill checked');
+ for(const x of [.1,2,3.99,4,4.01,15.99,16,16.01,18,19.9]){
+  const top=R.sectionHeight(b.roof.sections[0],x,0);
+  for(const z of [10.09,10.08+(top-10.08)*.5,top-.1]){
+   if(z<10.08)continue;
+   assert.ok(covers(walls,x,0,z)||covers(fill,x,0,z),`outside gap at ${x},${z}`);
+   const ray=new Raycaster(new Vector3(x*.3048,z*.3048,5*.3048),new Vector3(0,0,-1));
+   assert.ok(ray.intersectObjects(targets,false).some(h=>Math.abs(h.distance-5*.3048)<1e-4),`outside ray reaches siding at ${x},${z}`);
+  }
+ }
+ for(const x of [2,3.99,16.01,18])assert.ok(covers(fill,x,0,10.5),'released wing is filled');
+ for(const x of [4.01,10,15.99])assert.ok(!covers(fill,x,0,11),'wall span has no fill');
+ for(const a of walls)for(const c of fill)assert.ok(overlapArea(a,c,0)<1e-7,'no coplanar wall/fill overlap');
+});
+await test('a shed grown strip does not claim a wall outside its authored footprint',async()=>{
+ const b=fixture();b.levels[0].outline=rect(0,-1,38,23);
+ b.roof.sections=[roof('main',[0,0,31,22],{plate:10,pitch:11,overhang:1}),
+  roof('shed',[29.5,-1,38,23],{kind:'shed',low_side:'x1',plate:10,pitch:3,overhang:1}),
+  roof('over',[28,0,40,22],{plate:11.9,pitch:12,overhang:1})];
+ b.walls=[wall('strip',[29.39,-.75],[29.41,-.75],{thickness:.1,height:30})];
+ const out=await build(b),ss=out.roofSurfaces.get('b').sections;
+ assert.ok(ss[1].rect[0]<29.39,'shed actually grows across the wall');
+ assert.ok(29.41<b.roof.sections[1].rect[0],'both wall faces outside authored shed');
+ near(surfaceTop(triangles(out,['strip']),29.4,-.75),R.sectionHeight(ss[2],29.4,-.75)-.08,'higher overhang caps the unclaimed wall');
+});
 await test('gable outside the wall storey contributes its own off-centre ridge cut',async()=>{
  const b=fixture();b.walls=[wall('bay',[0,0],[20,0])];
  b.roof.sections=[roof('high',[0,0,20,20],{plate:.1,pitches:{x0:240,x1:240/19},overhang:0}),
@@ -189,9 +221,15 @@ await test('gable carry ignores a roof entirely below its supporting floor',()=>
  const ss=[roof('upper',[0,0,20,20],{plate:20,level:'L2'}),roof('below',[5,0,15,8],{kind:'flat',plate:8,pitch:0})];
  assert.deepEqual(R.gableEnds(ss,0,11.5),R.gableEnds(ss,0),'no floating carry to a roof below this floor');
 });
-await test('gable carry ignores a roof sloping through its supporting floor',()=>{
+await test('gable carry clips a roof sloping through its supporting floor',()=>{
  const ss=[roof('upper',[0,0,20,20],{plate:20,level:'L2'}),roof('below',[5,0,15,8],{kind:'shed',plate:8,pitch:6,low_side:'x0',overhang:0})];
- assert.deepEqual(R.gableEnds(ss,0,10),R.gableEnds(ss,0),'no floating strip when an endpoint dips below the floor');
+ const positions=R.gableEnds(ss,0,10),tris=[];
+ for(let i=0;i<positions.length;i+=9)tris.push([0,3,6].map(k=>positions.slice(i+k,i+k+3)));
+ assert.ok(covers(tris,10,0,11),'carry present over the above-floor part');
+ assert.ok(covers(tris,14,0,13),'carry follows the rising contact');
+ assert.ok(!covers(tris,8,0,11),'no carry over the below-floor part');
+ assert.ok(!covers(tris,10,0,10.25),'no strip below the other roof');
+ for(const t of tris)for(const p of t)assert.ok(p[2]>=10-1e-6,'no floating strip below the floor');
 });
 await test('interior wall between flat rooms stops at their lower ceiling',async()=>{
  const b=fixture();b.walls=[wall('inside',[10,1],[10,19],{exterior:false})];
@@ -233,15 +271,51 @@ await test('24 sections and 72 walls retain exterior triangle count within 1.15x
  }
  const count=out=>b.walls.filter(w=>w.exterior).reduce((n,w)=>n+triangles(out,[w.id]).length,0);
  const times=[[],[]],counts=[[],[]];
- for(let i=0;i<4;i++)for(const k of i%2?[1,0]:[0,1]){
+  for(let i=0;i<7;i++)for(const k of i%2?[1,0]:[0,1]){
   const start=performance.now(),out=await build(b,k?G:old),elapsed=performance.now()-start;
-  if(i){times[k].push(elapsed);counts[k].push(count(out));}
+   if(i>=2){times[k].push(elapsed);counts[k].push(count(out));}
   out.root.traverse(o=>{if(o.isMesh)o.geometry.dispose();});
  }
- const median=xs=>xs.sort((a,b)=>a-b)[1],before=median(times[0]),after=median(times[1]);
+  const median=xs=>xs.sort((a,b)=>a-b)[Math.floor(xs.length/2)],before=median(times[0]),after=median(times[1]);
  console.log('COST '+JSON.stringify({before_ms:before,after_ms:after,ratio:after/before,before_triangles:counts[0],after_triangles:counts[1]}));
  assert.deepEqual(counts[1],counts[0],'unchanged exterior triangle count');
  assert.ok(after<=before*1.15,`build ratio ${after/before} exceeds 1.15`);
+});
+finish();
+"""
+
+TUCK_COST = SETUP.split('// Both complete pre-change modules')[0] + r"""
+registerHooks({resolve(spec,ctx,next){
+ if(spec==='tuck-off-generator')return {url:file('static/twin/twin_generator.js')+'?tuckoff',shortCircuit:true};
+ if(ctx.parentURL?.endsWith('?tuckoff')&&spec==='./twin_roof.js')return {url:file('static/twin/twin_roof.js')+'?tuckoff',shortCircuit:true};
+ return next(spec,ctx);},load(url,ctx,next){
+ if(!url.endsWith('?tuckoff'))return next(url,ctx);
+ const source=readFileSync(new URL(url),'utf8');
+ return {format:'module',shortCircuit:true,source:source.replace(
+  'export function tuckedSections(sections, levels, authored = sections) {',
+  'export function tuckedSections(sections, levels, authored = sections) { return sections;')};
+}});
+const off=await import('tuck-off-generator');
+await test('overlapping shed and crossing gables build within 1.15x tuck-off time',async()=>{
+ const b=fixture();b.levels[0].outline=rect(0,0,70,24);
+ b.roof.sections=[roof('pool',[0,0,31,22],{plate:10,pitch:11}),
+  roof('patio',[29.5,0,38,22],{kind:'shed',low_side:'x1',plate:10,pitch:3}),
+  roof('crossY',[42,0,62,24],{plate:10,pitch:8}),
+  roof('crossX',[40,6,68,18],{ridge:'x',plate:10,pitch:10})];
+ b.walls=[wall('front',[0,0],[38,0]),wall('rear',[38,22],[0,22]),
+  wall('crossFront',[42,0],[62,0]),wall('crossRear',[62,24],[42,24]),
+  wall('crossLeft',[40,6],[40,18]),wall('crossRight',[68,18],[68,6]),
+  wall('crossInside',[50,2],[50,22],{exterior:false})];
+ assert.ok(tucked(b).filter(s=>R.roofTuckPolygons(s).length).length>=3,'fixture exercises shed and crossing tucks');
+ const times=[[],[]];
+ for(let i=0;i<6;i++)for(const k of i%2?[1,0]:[0,1]){
+  const start=performance.now(),out=await build(b,k?G:off),elapsed=performance.now()-start;
+  if(i)times[k].push(elapsed);
+  out.root.traverse(o=>{if(o.isMesh)o.geometry.dispose();});
+ }
+ const median=xs=>[...xs].sort((a,b)=>a-b)[Math.floor(xs.length/2)],before=median(times[0]),after=median(times[1]);
+ console.log('TUCK_COST '+JSON.stringify({off_ms:before,on_ms:after,ratio:after/before,samples:times}));
+ assert.ok(after<=before*1.15,`tuck build ratio ${after/before} exceeds 1.15`);
 });
 finish();
 """
@@ -250,7 +324,7 @@ if __name__ == '__main__':
     baseline = {name: subprocess.check_output(
         ['git', 'show', f'89d9275d:chauffeur/static/twin/{name}'], cwd=ROOT,
         encoding='utf-8') for name in ('twin_generator.js', 'twin_roof.js')}
-    for driver in (DRIVER, COST):
+    for driver in (DRIVER, COST, TUCK_COST):
         code, output = run_node(driver, {'root': ROOT.as_posix(), 'baseline': baseline}, timeout=240)
         print(output)
         if code:

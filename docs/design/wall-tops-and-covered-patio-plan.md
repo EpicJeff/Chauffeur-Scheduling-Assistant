@@ -21,6 +21,25 @@ tasks in order; Claude reviews each (Gemini is out until Dec 8).
   `test_twin_roof_js.py`, `test_twin_flat_ceilings_js.py`,
   `test_twin_roof_join_cost_js.py`, `test_house_twin_wall_live.py`.
 
+## Task 4 (Codex): flat ceilings stay under the roof
+
+- Diagnose first on the owner export (offline Node build): every flat ceiling
+  vertex above the visible roof underside over it, or outside every roof's
+  plan coverage on a top floor, with its room, level and the code path that
+  drew it (`flatCeilingPatches` fallback, support set from `roofUndersideFor`
+  and its `plate > elevation + .5` storey filter, vertical vs square-to-slope
+  thickness, envelope vs drawn/tucked roof).
+- Fix in `chauffeur/static/twin/twin_generator.js` (`roofUndersideFor`,
+  `drawFlatCeiling`) and `chauffeur/static/twin/twin_ceilings.js`
+  (`flatCeilingPatches`). Roof undersides come from the tucked sections.
+- Tests first: invented cases in `tests/test_twin_flat_ceilings_js.py` that
+  fail today for each cause found (1.5-storey roof whose plate is at the
+  upper floor, steep pitch, tucked roof), plus an owner-export check that
+  skips when the export is absent.
+- Gate: `test_twin_flat_ceilings_js.py`, `test_twin_ceiling_roof_slots_js.py`,
+  `test_twin_flat_ceiling_card_js.py`, `test_twin_roof_join_cost_js.py`,
+  `test_twin_roof_tuck_js.py`, `test_twin_wall_tops_js.py`.
+
 ## Task 2 (Codex): Closed end on a walled roof over an open porch side
 
 - Contract `chauffeur/static/twin/roof_box_contract.js`: `allowedEndIndices`

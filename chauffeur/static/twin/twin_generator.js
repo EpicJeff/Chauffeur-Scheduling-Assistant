@@ -1290,6 +1290,9 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
     }
     const authoredSections = b.roof?.sections || [], allSections = tuckedSections(joinedSections(authoredSections), ordered, authoredSections);
+    const wallRoofBounds = new Map(allSections.map((s, i) => [s, {
+      authored: authoredSections[i].rect, coverage: roofBounds({ ...s, roof_frame: null }),
+    }]));
     const sections = [], supportedSections = [], sectionIndices = [], supportedIndices = [];
     allSections.forEach((section, index) => {
       if (isSupported(section)) { supportedSections.push(authoredSections[index]); supportedIndices.push(index); }
@@ -1778,7 +1781,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     // Restrict a line to the authored footprint (membership faces), or to the old
     // overhang coverage (one face). Work in the roof frame for rotated roofs.
     const roofInterval = (s, w, faces, footprint) => {
-      const r = footprint ? s.rect : roofBounds({ ...s, roof_frame: null });
+      const bounds = wallRoofBounds.get(s), r = footprint ? bounds.authored : bounds.coverage;
       let low = 0, high = Math.hypot(w.to[0] - w.from[0], w.to[1] - w.from[1]);
       for (const face of faces) {
         const a = roofPoint(s, w.from.map((v, i) => v + face[i]), true);
@@ -1949,6 +1952,8 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     };
     const gableContacts = new Map();
     const crossingGables = w => sections.flatMap((section, index) => {
+      // Rotated gables never match this plan-axis contact; retain the step face.
+      if (section.roof_frame) return [];
       if (!['gable', 'hip'].includes(section.kind)) return [];
       const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis;
       // Only a perpendicular crossing has a coplanar panel end. Aligned
