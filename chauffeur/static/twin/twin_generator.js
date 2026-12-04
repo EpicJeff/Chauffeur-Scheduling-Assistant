@@ -17,7 +17,7 @@ import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint } from './twin_hosts.js';
-import { joinedSections, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofTrianglePieces, roofBounds, heightAt, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
+import { joinedSections, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofTrianglePieces, roofBounds, heightAt, lowestRoofAbove, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
 import { GUTTER, gutterPlacement, buildingHasGutters, _gutterPlacementStats } from './gutters.js';
@@ -1404,7 +1404,11 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     const storeyRoofs = new Map(ordered.map(l => {
       const own = sections.filter(s => l.elevation + 0.5 < s.plate && s.plate <= l.elevation + l.ceiling + 2);
       return [l.id, { sections: own,
-        positions: new Float32Array([...roofEnvelope(own).walled.positions, ...envelope.positions]) }];
+        ceilingSections: sections.filter(s => s.plate > l.elevation + .5),
+        // The upper envelope hides a lower hip's face boundaries. Keep them
+        // as wall cuts too, so a wall follows that hip without bridging it.
+        positions: new Float32Array([...roofEnvelope(own).walled.positions, ...envelope.positions,
+          ...(own.length > 1 ? own.flatMap(s => Array.from(roofEnvelope([s]).walled.positions)) : [])]) }];
     }));
     let activePiece = null, activeSurface = null;
     const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map(), roomCoverBounds = new Map();
@@ -1739,9 +1743,35 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     const opening = (o, at = o.at) => ({ ...o, u0: at - o.width / 2, u1: at + o.width / 2, v0: o.sill, v1: o.head });
     const ownsGable = (w, section, end) => {
       const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis;
-      return w.kind !== 'separator' && w.state !== 'ghost' && w.level === ordered.at(-1).id &&
+      const aligned = w.kind !== 'separator' && w.state !== 'ghost' && w.level === ordered.at(-1).id &&
         Math.abs(w.from[axis] - end) < 1e-4 && Math.abs(w.to[axis] - end) < 1e-4 &&
         Math.max(w.from[other], w.to[other]) > section.rect[other] && Math.min(w.from[other], w.to[other]) < section.rect[other + 2];
+      if (!aligned) return false;
+      const l = levels[w.level], own = storeyRoofs.get(w.level).sections;
+      const low = Math.max(section.rect[other], Math.min(w.from[other], w.to[other]));
+      const high = Math.min(section.rect[other + 2], Math.max(w.from[other], w.to[other]));
+      // Every roof plane and footprint boundary partitions this line into
+      // linear spans. Test both faces: a wall capped by a lower roof cannot
+      // suppress the siding above that roof at the upper gable end.
+      const { outward } = wallNormal(w);
+      const offsets = w.exterior && !w.footprint ? [0, -w.thickness] : [-w.thickness / 2, w.thickness / 2];
+      const cuts = [low, high];
+      for (const s of own) {
+        const bounds = roofBounds(s); cuts.push(bounds[other], bounds[other + 2]);
+        const ps = planes(s);
+        for (const p of ps) for (const q of ps) {
+          const slope = p[other] - q[other];
+          if (Math.abs(slope) > 1e-8) cuts.push(-((p[axis] - q[axis]) * end + p[2] - q[2]) / slope);
+        }
+      }
+      const spans = [...new Set(cuts.filter(u => u >= low && u <= high))].sort((a, b) => a - b);
+      return spans.flatMap((u, i) => i ? [u, (u + spans[i - 1]) / 2] : [u]).every(u => offsets.every(offset => {
+        const p = axis ? [u, end] : [end, u];
+        p[0] += outward[0] * offset; p[1] += outward[1] * offset;
+        const target = heightAt([section], ...p), first = lowestRoofAbove(own, ...p, l.elevation + .5);
+        const top = first === null ? l.elevation + w.height + .08 : first;
+        return target === null || top >= target - 1e-5;
+      }));
     };
     // Half-storey knee walls use this same path and retain the roof caps.
     for (const w of b.walls) {
@@ -1781,15 +1811,22 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         // boundary, without moving the actual wall vertices off that boundary.
         const sample = u + Math.sign(toward - u) * Math.min(1e-6, Math.abs(toward - u) / 2);
         const points = faces.map(face => at(sample, face));
-        const heights = points.map(p => heightAt(storeyRoof.sections, ...p));
+        const heights = points.map(p => lowestRoofAbove(storeyRoof.sections, ...p, l.elevation + 0.5));
         const roof = heights[0] === null ? [w.height]
           : heights.filter(h => h !== null).map(h => h - l.elevation - 0.08);
+        // Keep the individual linear limits as well: their intersections
+        // split spans where two covering roofs exchange which one is lowest.
+        const roofCrossings = storeyRoof.sections.length > 1 && heights[0] !== null
+          ? points.flatMap(p => storeyRoof.sections.map(s => (lowestRoofAbove([s], ...p, l.elevation + .5) ?? Infinity) - l.elevation - .08)) : [];
         // R9: even an otherwise uncovered knee wall cannot pierce the visible
         // roof. Apply the all-section envelope cap after R5's storey rule.
         const visible = points.map(p => heightAt(sections, ...p)).filter(h => h !== null)
           .map(h => h - l.elevation - 0.08);
         const cap = next && points.some(p => above.some(poly => contains(poly, p))) ? next.elevation - 0.8 - l.elevation : Infinity;
-        return [...roof, ...visible, cap];
+        const rooms = !w.exterior && points.map(p => roomAt(b, l.id, p));
+        const ceilings = rooms && rooms.every(r => r && flatCeilingOn(r))
+          ? points.map(p => Math.min(l.ceiling, (heightAt(storeyRoof.ceilingSections, ...p) ?? Infinity) - l.elevation - ROOF_THICKNESS - .02)) : [];
+        return [...roof, ...visible, cap, ...ceilings, ...roofCrossings];
       };
       const top = (u, toward = u) => Math.max(0, Math.min(...limits(u, toward)));
       const floorProfile = wallFloorProfile(b, w);
@@ -1798,7 +1835,8 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         slabCap: next ? next.elevation - 0.8 : NaN,
         slabOutlines: above,
         extendStart: extension(w.from), extendEnd: extension(w.to), faces, limits, positions: storeyRoof.positions,
-        edges: above.flatMap(poly => poly.map((p, i) => [p, poly[(i + 1) % poly.length]])), panels: [] };
+        edges: [...above, ...(!w.exterior ? (b.rooms || []).filter(r => r.level === l.id && r.state !== 'ghost' && flatCeilingOn(r)).map(r => r.polygon || []) : [])]
+          .flatMap(poly => poly.map((p, i) => [p, poly[(i + 1) % poly.length]])), panels: [] };
       const sideRef = side => {
         const direction = side === 'left' ? 1 : -1;
         const mid = [(w.from[0] + w.to[0]) / 2 - direction * dy * (w.thickness / 2 + 0.05),
@@ -2299,6 +2337,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     }
     for (const gable of envelope.gables) {
       const section = sections[gable.section], [x0, y0, x1, y1] = section.rect;
+      const carry = gableEnds(sections, gable.section, (roofLevel(section) || first).elevation + .5);
       const alongX = section.ridge !== 'y';
       use(section, 'roof', `roof:${sectionIndices[gable.section]}`);
       for (const end of (alongX ? [x0, x1] : [y0, y1])) {
@@ -2308,7 +2347,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         const owned = b.walls.some(w => ownsGable(w, section, end));
         if (owned) continue;
         const endPositions = [];
-        for (let i = 0; i < gable.positions.length; i += 9) if (Math.abs(gable.positions[i + axis] - end) < 1e-4) endPositions.push(...gable.positions.slice(i, i + 9));
+        for (let i = 0; i < carry.length; i += 9) if (Math.abs(carry[i + axis] - end) < 1e-4) endPositions.push(...carry.slice(i, i + 9));
         if (!endPositions.length) continue;
         const front = end === (alongX ? x0 : y0);
         // Retain P0's gable plate and corner trim on the supporting floor.
@@ -2331,6 +2370,12 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           const openings = holes.map(o => opening(o, (o[alongX ? 'y' : 'x'] - from[other]) * direction));
           wall(local.gableFull, from, to, section.plate, 0.5, top, openings, true);
           wall(local.gableCut, from, to, section.plate, 0.5, u => Math.min(8, top(u)), openings.filter(o => o.v1 <= 8), true);
+          const base = [];
+          for (let i = 0; i < endPositions.length; i += 9) {
+            const triangle = endPositions.slice(i, i + 9);
+            if ([2, 5, 8].every(j => triangle[j] <= section.plate + 1e-5)) base.push(...triangle);
+          }
+          if (base.length) for (const group of [local.gableFull, local.gableCut]) mesh(group, roofGeometry(base), mat('siding'));
         } else {
           mesh(local.gableFull, roofGeometry(endPositions), mat('siding'));
           // Clip each triangle to the same eight-foot cutaway used by P0.

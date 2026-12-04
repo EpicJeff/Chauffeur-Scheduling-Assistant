@@ -473,7 +473,9 @@ function triangulate(polygon, pointAt, output, labels, section) {
   }
 }
 
-function gableEnds(sections, index) {
+// The generator can carry a gable down to a lower roof below its plate.
+// Roof meshes keep the original plate-only ends unless a floor is supplied.
+export function gableEnds(sections, index, floor = null) {
   const section = sections[index];
   const [x0, y0, x1, y1] = section.rect;
   const alongX = section.ridge !== 'y';
@@ -489,6 +491,26 @@ function gableEnds(sections, index) {
     if (endKind(section, `${alongX ? 'x' : 'y'}${i}`) === 'hip') continue;
     const xy = u => alongX ? [end, start + u] : [start + u, end];
     let pieces = [[[0, plate], [width, plate], [apex, plate + apex * slope0]]];
+    if (floor !== null) for (let j = 0; j < sections.length; j++) {
+      if (j === index || isSupported(sections[j])) continue;
+      const other = sections[j], rect = bounds(other);
+      if (end < rect[alongX ? 0 : 1] || end > rect[alongX ? 2 : 3]) continue;
+      const low = Math.max(0, rect[alongX ? 1 : 0] - start);
+      const high = Math.min(width, rect[alongX ? 3 : 2] - start);
+      if (high <= low) continue;
+      const heights = [low, high].map(u => sectionHeight(other, ...xy(u)));
+      if (heights.some(z => z === null)) continue;
+      const bottom = Math.max(floor, Math.min(...heights));
+      if (bottom >= plate) continue;
+      // Union the below-plate rectangles before the usual roof-solid cuts.
+      // Those cuts give the carry its exact sloping lower edge, without
+      // overlapping siding where several lower roofs cover the same end.
+      let strips = [[[low, bottom], [high, bottom], [high, plate], [low, plate]]];
+      for (const plane of planes(other)) strips = strips.map(strip => clip(strip,
+        [alongX ? plane[1] : plane[0], 0, valueAt(plane, ...xy(0)) - floor])).filter(strip => strip.length);
+      for (const piece of pieces) strips = strips.flatMap(strip => subtract(strip, piece));
+      pieces.push(...strips);
+    }
     for (const plane of planes(section)) {
       pieces = pieces.map(piece => clip(piece,
         [alongX ? plane[1] : plane[0], -1, valueAt(plane, ...xy(0))])).filter(piece => piece.length);
