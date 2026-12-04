@@ -17,7 +17,7 @@ import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint } from './twin_hosts.js';
-import { joinedSections, tuckedSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofTrianglePieces, roofBounds, heightAt, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
+import { joinedSections, tuckedSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
 import { GUTTER, gutterPlacement, buildingHasGutters, _gutterPlacementStats } from './gutters.js';
@@ -88,7 +88,13 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       // glTF may supply interleaved, quantized or normalized attributes. Merge
       // a common float layout, including normals on position-only primitives.
       for (const key of ['position', 'normal', 'uv']) {
-        const attr = g.attributes[key], data = new Float32Array(count * attr.itemSize);
+        const attr = g.attributes[key];
+        // g is already a private clone/non-indexed copy. Procedural float
+        // attributes have the common layout; decoding and copying them again
+        // cannot change a component and dominates large cold patch batches.
+        if (!attr.isInterleavedBufferAttribute && !attr.normalized && !attr.isFloat16BufferAttribute
+            && attr.array instanceof Float32Array) continue;
+        const data = new Float32Array(count * attr.itemSize);
         for (let i = 0; i < count; i++) for (let c = 0; c < attr.itemSize; c++) data[i * attr.itemSize + c] = attr.getComponent(i, c);
         g.setAttribute(key, new THREE.Float32BufferAttribute(data, attr.itemSize));
       }
@@ -775,7 +781,8 @@ function buildGutterGeometry(b, base, runs, spouts, resolveFinish) {
       buckets.set(info.key, bucket);
     }
     cur = bucket;
-    gutterOwner = info.supportedRoof || null;
+    gutterOwner = info.owner || info.supportedRoof || null;
+    if (gutterOwner) bucket.ranges ||= [];
   };
   const pushTri = (a, bPt, c, ua, ub, uc) => {
     if (gutterOwner) {
@@ -1110,8 +1117,8 @@ function buildGutterGeometry(b, base, runs, spouts, resolveFinish) {
     if (bucket.supportedRoof) geometry.userData.supportedRoof = bucket.supportedRoof;
     if (bucket.supportedLevel) {
       geometry.userData.supportedLevel = bucket.supportedLevel;
-      geometry.userData.snapRanges = bucket.ranges;
     }
+    if (bucket.ranges) geometry.userData.snapRanges = bucket.ranges;
     parts.push({ geometry, mat: bucket.mat, ref: bucket.ref, seed: bucket.seed });
   }
   return parts;
@@ -1123,14 +1130,16 @@ export function buildOpeningPatch(plan, building, walls, kit, tier, options = {}
   return generateTwin({ ...plan, buildings: [building] }, kit, tier, { ...options, openingWalls: new Set(walls) });
 }
 
-// A structural patch uses the same wall, floor and ceiling builders as a cold
-// scene. The complete building remains available for mitres and ceiling supports.
+// A structural patch uses the cold wall, floor, ceiling and scoped roof builders.
+// Complete read context remains available for mitres, roof joins and supports.
 export function buildStructurePatch(plan, building, patch, kit, tier, options = {}) {
   return generateTwin({...plan, buildings: [building]}, kit, tier,
-    {...options, patch, openingWalls: patch.walls, openingChildren: patch.children});
+    {...options, gutters: options.gutters ?? sliceForBuilding(resolveGutterPlacement(plan, options.timing), building.id),
+      patch, openingWalls: patch.walls, openingChildren: patch.children});
 }
 
 function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, patch = null } = {}) {
+  const heightAt = createRoofHeightQuery();
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
   const detail = timing?.detail;
@@ -2156,7 +2165,8 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     };
     // Retain the actual envelope geometry for diagnostics after it is merged.
     roofSurfaces.set(b.id, { sections: allSections, positions: allEnvelope.positions, section: allEnvelope.section, side: allEnvelope.side, edge: allEnvelope.edge });
-    for (const {zone,panels} of patch ? [] : solarZones(b,allEnvelope)) {
+    for (const {zone,panels} of solarZones(b,allEnvelope)) {
+      if (patch && !patch.owners.has(zone.id)) continue;
       const roofGroup = zone.roof !== undefined && roofGroups.find(g => g.supported && g.sections.some(s => (s.roof || s.id) === zone.roof))?.group || local.roof;
       const positions=[];
       for(const rect of panels){const corners=solarRect(rect).map(p=>solarPoint(zone.plane,p,.15));
@@ -2190,7 +2200,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const level = levels[po.level || first.id] || first;
       flatCeilingPorches.push({ state: po.state, flat_ceiling: po.flat_ceiling, polygon: po.polygon, floorZ: po.floor ?? level.elevation, levelLine: level.elevation + level.ceiling });
     }
-    for (const {sections, indices, roofLayers, visibleRoof, assembly = roofLayers, assemblyCutters = allSections, exclude, roofSidePlanes, roofIdentity, supported, group: roofGroup} of patch ? [] : roofGroups) {
+    for (const {sections, indices, roofLayers, visibleRoof, assembly = roofLayers, assemblyCutters = allSections, exclude, roofSidePlanes, roofIdentity, supported, group: roofGroup} of roofGroups) {
     const removed = assembly.removed?.some(pieces => pieces.length) ? roofRemovedPolygons(sections, assembly) : [];
     const boxSection = supported ? sections[sections.length - 1] : null;
     const boxRecord = boxSection ? b.roofs?.find(r => r.id === (boxSection.roof || boxSection.id)) || boxSection : null;
@@ -2246,6 +2256,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     }
     for (let index = 0; index < sections.length; index++) {
       const section = sections[index], positions = [];
+      if (patch && !patch.roofs?.has(section.id)) continue;
       const extended = allSections[indices[index]] !== authoredSections[indices[index]];
       const joined = extended || !!roofLayers.removed?.[index]?.length;
       const thickness = supported ? section.thickness_ft ?? ROOF_THICKNESS : ROOF_THICKNESS;
@@ -2308,6 +2319,9 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         geometry.dispose();
         Object.assign(marker.userData, activePiece);
         marker.computeLineDistances(); roofGroup.add(marker);
+        // Roof check outlines belong to the same replaceable owner as their
+        // shell. Keep them in its registry so a patch removes the old line.
+        pieces.get(`${b.id}:${activePiece.pieceId}`).push(marker);
       }
       const underside = [], edges = new Map(), trim = [];
       const below = p => [p[0], p[1], p[2] - thickness];
@@ -2590,8 +2604,9 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
     }
     }
-    for (const gable of patch ? [] : envelope.gables) {
+    for (const gable of envelope.gables) {
       const section = sections[gable.section], [x0, y0, x1, y1] = section.rect;
+      if (patch && !patch.roofs?.has(section.id)) continue;
       let carry = null;
       const alongX = section.ridge !== 'y';
       use(section, 'roof', `roof:${sectionIndices[gable.section]}`);
@@ -2681,7 +2696,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         }
       }
     }
-    if (!patch && buildingHasGutters(b, allSections)) {
+    if ((!patch || patch.roofs?.size || patch.porches?.size) && buildingHasGutters(b, allSections)) {
       const sections = allSections;
       const slice = gutters || sliceForBuilding(resolveGutterPlacement(plan, timing), b.id);
       const bAngle = (b.rotation || 0) * Math.PI / 180, cosB = Math.cos(bAngle), sinB = Math.sin(bAngle);
@@ -2720,7 +2735,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
             return sec ? withLevel(sec) : po;
           }
         }
-        return null;
+        return withLevel(pickClosest(sections));
       };
       const gStart = performance.now();
       const gutterParts = buildGutterGeometry(b, base, slice.runs, slice.spouts, seg => {
@@ -2729,6 +2744,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         const supportedRoof = owner && isSupported(owner) ? owner.roof || owner.id : null;
         const supportedLevel = supportedRoof ? roofLevel(owner).id : null;
         return { mat: matGutter, ref: refGutter, key: `${matGutter.uuid}:${JSON.stringify(refGutter?.uv || null)}${supportedLevel ? ':supported:' + supportedLevel : ''}`,
+          owner: owner?.id || 'gutters',
           seed: `${b.id}:gutter:${owner?.id || 'default'}`, supportedRoof, supportedLevel };
       });
       const gMs = performance.now() - gStart;
@@ -2737,6 +2753,21 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       for (const { geometry: gutterGeo, mat: matGutter, ref: refGutter, seed } of gutterParts) {
         if (refGutter?.uv) uvParts.push({ geometry: gutterGeo, material: matGutter, seed, offset: refGutter.uv, key: JSON.stringify([b.id, seed, refGutter.uv]) });
         else offsetSurfaceUvs(gutterGeo, matGutter, seed);
+        if (patch) {
+          const ranges = gutterGeo.userData.snapRanges || [];
+          const kept = ranges.filter(r => patch.owners.has(r.pieceId));
+          if (!kept.length) { gutterGeo.dispose(); continue; }
+          // Generate complete runs for their mitres, caps, offsets and spouts,
+          // then keep only the affected sections' contributions.
+          for (const [name, attr] of Object.entries(gutterGeo.attributes)) {
+            const values = new attr.array.constructor(kept.reduce((n, r) => n + r.count, 0) * attr.itemSize);
+            let offset = 0;
+            for (const r of kept) { values.set(attr.array.subarray(r.start * attr.itemSize, (r.start + r.count) * attr.itemSize), offset); offset += r.count * attr.itemSize; }
+            gutterGeo.setAttribute(name, new THREE.BufferAttribute(values, attr.itemSize, attr.normalized));
+          }
+          let start = 0;
+          gutterGeo.userData.snapRanges = kept.map(r => { const next = {...r, start}; start += r.count; return next; });
+        }
         const roofGroup = supportedLevels.get(gutterGeo.userData.supportedLevel) || local.roof;
         const gMesh = addMesh(roofGroup, gutterGeo, matGutter);
         gMesh.userData.surfaceKind = 'gutter';
@@ -2745,6 +2776,13 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         gMesh.userData.part = 'gutter';
         gMesh.userData.bakePart = 'gutter';
         if (gutterGeo.userData.snapRanges) gMesh.userData.snapRanges = gutterGeo.userData.snapRanges;
+        const lists = new Set();
+        for (const id of new Set((gMesh.userData.snapRanges || []).map(r => r.pieceId))) {
+          const key = `${b.id}:${id}`;
+          if (!pieces.has(key)) pieces.set(key, []);
+          pieces.get(key).push(gMesh); lists.add(pieces.get(key));
+        }
+        Object.defineProperty(gMesh.userData, 'pieceObjectLists', {value: lists});
       }
     }
     const ceilingSlabs = [];
@@ -2990,9 +3028,10 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
     }
     // Stairwell ceilings end
-    for (const [index, po] of (patch ? [] : porches).entries()) {
+    for (const [index, po] of porches.entries()) {
       if (!po.polygon) continue;
       const porchId = po === b.porch ? 'porch' : `porch:${index}`;
+      if (patch && !patch.porches?.has(po.id || porchId)) continue;
       use(po, 'porch', porchId);
       const room = porchRoom(po), foundation = porchFoundation(po.foundation), solid = foundation.type === 'solid';
       const floor = po.floor + (room?.floor_offset_ft || 0);
@@ -3028,7 +3067,10 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         const top=topAt(...c.at);
         return solid && top<=floor ? null : boxRect(c.at[0]-c.size/2,c.at[1]-c.size/2,c.at[0]+c.size/2,c.at[1]+c.size/2,floor,top);
       };
-      postGeometry.set(po.id, { group:local[first.id], material:()=>kindMat('column',po), columns(next) {
+      const postContext = {pieceBounds, pickObjects};
+      postGeometry.set(po.id, { group:local[first.id], adopt(group, bounds, picks) {
+        this.group = group; postContext.pieceBounds = bounds; postContext.pickObjects = picks;
+      }, material:()=>kindMat('column',po), columns(next) {
         const result=new Map(), rows=[], finish=kindMat('column',po), ref=kindRef('column',po), seed=`${b.id}:${po.id}`;
         for (const [i,c] of (next.columns || []).entries()) {
           const geometry=columnGeometry(c);result.set(postRef(next,i),geometry);if(!geometry)continue;
@@ -3037,11 +3079,11 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         }
         offsetSurfaceUvParts(rows);return result;
       }, refreshCover(next) {
-        const slab=pieceBounds.get(`${b.id}:${po.id}`)?.box, proxy=pickObjects.get(`${b.id}:${po.id}`);
+        const slab=postContext.pieceBounds.get(`${b.id}:${po.id}`)?.box, proxy=postContext.pickObjects.get(`${b.id}:${po.id}`);
         if (!slab || !proxy) return;
         const base=roomCoverBounds.get(po.id) || slab, cover=base.clone();
         for (const [i,c] of (next.columns || []).entries()) {
-          const bounds=pieceBounds.get(`${b.id}:${postRef(next,i)}`)?.box;
+          const bounds=postContext.pieceBounds.get(`${b.id}:${postRef(next,i)}`)?.box;
           const outside=Math.hypot(Math.max(base.min.x-c.at[0],0,c.at[0]-base.max.x),Math.max(base.min.z+c.at[1],0,-c.at[1]-base.max.z));
           if (bounds && outside<=4) cover.union(bounds);
         }
@@ -3337,7 +3379,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           // full room height. The same base survives live post moves.
           setProxyCover(proxy, coverBox, box);
         }
-        if (outlinePositions) Object.defineProperty(proxy.userData, 'outlinePositions', { value: outlinePositions });
+        if (outlinePositions) Object.defineProperty(proxy.userData, 'outlinePositions', { value: outlinePositions, writable: true, configurable: true });
         if (data.kind === 'roof' && (partObjects || []).some(p => (p.object.userData.part || '').startsWith('support:'))) proxy.userData.supportPick = true;
         if (partObjects) Object.defineProperty(proxy.userData, 'partObjects', { value: partObjects });
         group.add(proxy); pickObjects.set(key, proxy);

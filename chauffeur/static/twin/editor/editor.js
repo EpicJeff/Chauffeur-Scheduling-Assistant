@@ -347,7 +347,12 @@ export async function boot() {
       const plan = queue.shown(), signature = planContentKey(plan);
       // A released fallback can wait through the next live gesture. Its
       // answer must not restore that gesture's start under the pointer.
-      if ((deferredOnly || signature === lastScene) && (tools?.dragging?.() || lot?.dragging?.())) return;
+      if (tools?.dragging?.() || lot?.dragging?.()) {
+        // A corrected answer is just as expensive as an equal-plan settle.
+        // Keep the pointer's preview and pay this debt at gesture end.
+        if (signature !== lastScene) deferredAnswer = true;
+        return;
+      }
       if (signature === planContentKey(view.plan) && !view.hasPendingPreview?.()) {
         deferredFallback = deferredAnswer = false; lastScene = signature; return;
       }
@@ -1025,6 +1030,7 @@ export async function boot() {
         : view?.bakePlan && JSON.stringify(view.bakePlan) !== JSON.stringify(snapshot.plan || emptyPlan())
           ? 'Saving edits; bake when they land' : '' }, stage:snapshot.stage });
     view.isPiecePickable = isPickable;
+    view.isGestureActive = () => !!(tools?.dragging?.() || lot?.dragging?.());
     const hiddenState = visibility.snapshot(); view.setHiddenPieces?.(hiddenState.hidden, hiddenState.hiddenKinds);
     mountLighting(view, el('editor-lighting'), { signal: lifecycle.signal });
     buildGhosts = createBuildGhosts(view);
@@ -1060,7 +1066,11 @@ export async function boot() {
       },
     });
     tools = createSceneTools({ dock, view, visibility, isPickable, openHouseMaterials, getPlan: () => timeline?.preview() || shownPlan(),
-      onGestureEnd() {
+      async onGestureEnd() {
+        if (!deferredAnswer || tools?.dragging?.() || lot?.dragging?.()) return;
+        // Release commits can reach applyOp through promise lanes after this
+        // callback. Let them enqueue their settle before paying correction debt.
+        await new Promise(resolve => setTimeout(resolve, 0));
         if (!deferredAnswer || tools?.dragging?.() || lot?.dragging?.()) return;
         const work = queueSceneCorrection(true);
         sceneWork = work.catch(() => {});

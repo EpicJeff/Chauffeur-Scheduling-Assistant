@@ -116,6 +116,29 @@ function uncutSectionHeight(section, x, y) {
   return Math.min(...planes(section).map(plane => valueAt(plane, x, y)));
 }
 
+// A generation-local sampler: planes and bounds are constant while one cold
+// build emits its many wall strips. Callers create a new query for each build,
+// so editing a section in place can never reuse an older plan's coefficients.
+export function createRoofHeightQuery() {
+  const prepared = new WeakMap();
+  return (sections, x, y) => {
+    let height = null;
+    for (const section of sections) {
+      let row = prepared.get(section);
+      if (!row) {
+        row = {bounds: bounds(section.roof_frame ? {...section, roof_frame: null} : section), planes: planes(section)};
+        prepared.set(section, row);
+      }
+      const local = section.roof_frame ? roofPoint(section, [x, y], true) : [x, y];
+      if (!covers(row.bounds, ...local) || roofClippedAt(section, x, y)) continue;
+      let z = Infinity;
+      for (const plane of row.planes) z = Math.min(z, valueAt(plane, x, y));
+      if (height === null || z > height) height = z;
+    }
+    return height;
+  };
+}
+
 /** Upper envelope, including overhangs. */
 export function heightAt(sections, x, y) {
   let height = null;

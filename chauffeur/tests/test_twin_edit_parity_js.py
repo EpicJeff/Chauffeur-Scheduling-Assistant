@@ -38,15 +38,38 @@ function corpusFixture(){
  b.items=[{id:'item',asset:'test-chair',host:{wall:'w2',at:4,height:4},position:[8,12,4]}];
  b.roofs=[{id:'roof',level:'L2',area:square(0,0),edges:[{setting:'sloped',pitch:6},{setting:'gable'},{setting:'sloped',pitch:6},{setting:'gable'}]}];
  b.items.push({id:'roof-item',asset:'test-chair',host:{roof:'roof',edge:0,at:4,z:1}});
+ if(input.case?.includes('_roof_')){
+  b.rooms.find(r=>r.id==='upper').joints=['upper-j0','upper-j1','upper-j2','upper-j3'];
+  b.levels[1].footprint=['upper-j0','upper-j1','upper-j2','upper-j3'];
+  b.openings.push({id:'gable-window',kind:'window',section:'roof',gable:'rear',x:12,y:6,width:2,sill:1,head:3});
+  if(input.case.includes('_roof_hip'))b.roof.sections[0].kind='hip';
+  if(input.case.includes('_roof_join'))b.roof.sections.push({id:'join',roof:'join',kind:'shed',rect:[10.5,0,16,12],plate:13,pitch:3,low_side:'x1',overhang:.5});
+  if(input.case.includes('_roof_awning')){
+   const support={kind:'post',count:2,size_ft:.5};
+   b.roof.sections.push({id:'awning',roof:'awning',level:'L2',kind:'shed',rect:[12,0,18,12],area:[[12,0],[18,0],[18,12],[12,12]],plate:16,pitch:3,low_side:'x1',overhang:.5,support});
+   b.roofs.push({id:'awning',level:'L2',area:[[12,0],[18,0],[18,12],[12,12]],kind:'shed',support,host:{edge:3}});
+  }
+ }
  b.anchors=[{id:'anchor',kind:'outlet',host:{wall:'w3',at:5,height:2},position:[0,7,2]}];
  b.porches=[{id:'porch',level:'L1',polygon:[[0,-5],[12,-5],[12,0],[0,0]],floor:0,screened:false,
   columns:[{id:'post:porch:0',at:[1,-4],size:.5},{id:'post:porch:1',at:[11,-4],size:.5}]}];
+ if(input.case?.includes('_porch_room')){
+  b.joints.push({id:'pj0',level:'L1',at:[0,-5]},{id:'pj1',level:'L1',at:[12,-5]});
+  b.rooms.push({id:'porch',kind:'porch',level:'L1',joints:['pj0','pj1','j1','j0'],polygon:structuredClone(b.porches[0].polygon),state:'settled'});
+  for(const [i,joints] of [['0',['pj0','pj1']],['1',['pj1','j1']],['2',['j0','pj0']]]){
+   const positions=new Map(b.joints.map(j=>[j.id,j.at]));
+   b.walls.push({id:'porch-edge'+i,kind:'separator',level:'L1',joints,from:positions.get(joints[0]),to:positions.get(joints[1]),exterior:false,height:8,thickness:.5,state:'settled'});
+  }
+  b.porches[0].floor=1;
+  b.porches[0].stairs=[{id:'pstair:porch:0',at:[3,-5],width_ft:3,riser_in:7,tread_in:11,treads:true}];
+  b.roof.sections.push({id:'porch-roof',kind:'gable',rect:[0,-5,12,0],plate:8,pitch:4,ridge:'y',overhang:.5,gable_beam:true});
+ }
  // Edge posts split real screen panels; the front gable beam bears over them.
  // Keep the unscreened fixture intact so both variants must prove each op.
- if(input.case?.includes('_porch_post_screened')){
+ if(input.case?.includes('_porch_post_screened') || input.case?.includes('_porch_room_screened')){
   b.porches[0].screened=true;
   b.porches[0].columns.forEach(c=>c.at[1]=-5);
-  b.roof.sections.push({id:'porch-roof',kind:'gable',rect:[0,-5,12,0],plate:8,pitch:4,ridge:'y',overhang:.5,gable_beam:true});
+  if(!b.roof.sections.some(s=>s.id==='porch-roof'))b.roof.sections.push({id:'porch-roof',kind:'gable',rect:[0,-5,12,0],plate:8,pitch:4,ridge:'y',overhang:.5,gable_beam:true});
  }
  // Main added porch-stair ops after the original corpus. Give those cases a
  // raised porch so both their settled and handle-preview paths draw real steps.
@@ -84,6 +107,15 @@ function corpusFixture(){
  return p;
 }
 const cases={
+ move_wall_porch_room:{op:'move_wall',building:'a',wall:'w0',by:-1},
+ move_joint_porch_room:{op:'move_joint',building:'a',joint:'j0',to:[-1,0]},
+ move_room_porch_room:{op:'move_room',building:'a',room:'room',by:[1,0]},
+ move_wall_porch_room_screened:{op:'move_wall',building:'a',wall:'w0',by:-1},
+ move_wall_roof_gable:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
+ move_wall_roof_hip:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
+ move_joint_roof_join:{op:'move_joint',building:'a',joint:'upper-j2',to:[13,13]},
+ move_wall_roof_awning:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
+ move_room_roof_room:{op:'move_room',building:'a',room:'upper',by:[1,0]},
  resize_opening_gable:{op:'resize_opening',building:'a',id:'upwin',width:3},
  move_hosted_gable:{op:'move_hosted',building:'a',id:'upwin',sill:2,head:4},
  move_wall_lower_roof:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
@@ -130,6 +162,24 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "move_wall_porch_room": true,
+  "move_wall_porch_room_kept": true,
+  "move_joint_porch_room": true,
+  "move_joint_porch_room_kept": true,
+  "move_room_porch_room": true,
+  "move_room_porch_room_kept": true,
+  "move_wall_porch_room_screened": true,
+  "move_wall_porch_room_screened_kept": true,
+  "move_wall_roof_gable": true,
+  "move_wall_roof_gable_kept": true,
+  "move_wall_roof_hip": true,
+  "move_wall_roof_hip_kept": true,
+  "move_joint_roof_join": true,
+  "move_joint_roof_join_kept": true,
+  "move_wall_roof_awning": true,
+  "move_wall_roof_awning_kept": true,
+  "move_room_roof_room": true,
+  "move_room_roof_room_kept": true,
   "resize_opening_gable": true,
   "resize_opening_gable_kept": true,
   "move_hosted_gable": true,
@@ -282,7 +332,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.ok(v.groups.levels['b:L1']===retainedBuilding,'transform retains the neighbour');
   }
   if(['move_wall','move_joint','move_room'].includes(operation.op)){
-   const fallback=id.includes('_auto_terrace') || id.includes('_lower_roof');
+   const fallback=id.includes('_auto_terrace');
    assert.equal(settled.path,fallback?'rebuild':'patch','scoped wall/room generation or building fallback');
    assert.equal(v.hasPendingPreview(),false,'release clears deferred work');
    assert.equal(v.groups.levels['a:L1']===retainedLevel,!fallback,'only a patch retains the edited level');
@@ -292,14 +342,14 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   }
   if(id.startsWith('move_wall_lower_roof')){
    const {structurePatch}=await import(file('static/twin/structure_patch.js'));
-   assert.equal(structurePatch(plan.buildings[0],local.plan.buildings[0]).fallback,'roof wall cuts');
+   assert.equal(structurePatch(plan.buildings[0],local.plan.buildings[0]).fallback,null);
   }
   if(id.startsWith('resize_opening_lower_roof')){
    assert.equal(settled.path,kept?'installed':'deform','wall-hosted opening uses its opening patch');
    assert.ok(v.groups.levels['a:L1']===retainedLevel,'opening patch retains the building');
    assert.ok(v.groups.levels['b:L1']===retainedBuilding,'opening patch retains the neighbour');
   }
-  if(id.includes('_gable')){
+  if(id.startsWith('resize_opening_gable') || id.startsWith('move_hosted_gable')){
    assert.equal(settled.path,'rebuild','gable openings recut both wall and roof-owned fill');
    assert.equal(v.hasPendingPreview(),false,'release clears gable preview work');
    assert.ok(v.groups.levels['b:L1']===retainedBuilding,'gable edit retains the neighbour');

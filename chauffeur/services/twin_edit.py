@@ -954,7 +954,7 @@ def save(edit, actor_id, reason=''):
                         raise twin_model_ops.BatchRefused(index, member, exc) from exc
                     raise
         # A model update_model just published is already normalized: skip the second pass.
-        preserve_polygons = twin_model_ops.preserves_room_geometry(edit)
+        preserve_polygons = twin_model_ops.normalization_preserves_room_polygons(edit)
         building_ids = twin_model_ops.normalization_buildings(edit, current)
         normalized = ((deepcopy(current), []) if twin_store.current_is_normalized()
                       else twin_model.normalize(current, preserve_room_polygons=preserve_polygons, building_ids=building_ids))
