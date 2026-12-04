@@ -11,8 +11,8 @@ from test_twin_flat_ceilings_js import owner_plan
 from twin_editor_dom import run_node
 
 DRIVER = COMMON + r"""
-const {flatCeilingPatches, stairwellSoffit, stairHoleEdges} = await import(file('static/twin/twin_ceilings.js'));
-const {cutPolygons} = await import(file('static/twin/pool_features.js'));
+const {flatCeilingPatches, prepareCeilingCaps, stairwellSoffit, stairHoleEdges} = await import(file('static/twin/twin_ceilings.js'));
+const {cutPolygons,clipHalf} = await import(file('static/twin/pool_features.js'));
 const near=(a,b,e=.0001)=>assert.ok(Math.abs(a-b)<e,`${a} != ${b}`);
 const tris=positions=>Array.from({length:positions.length/9},(_,i)=>[0,3,6].map(j=>positions.slice(i*9+j,i*9+j+3)));
 const area=positions=>tris(positions).reduce((s,[a,b,c])=>s+Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))/2,0);
@@ -41,6 +41,86 @@ function positionsFor(out,id,bid=null,kind='stair'){const result=[];out.root.tra
  for(const r of o.userData.snapRanges||[])if(r.pieceId===id&&r.kind===kind&&(!bid||r.buildingId===bid))for(let i=r.start;i<r.start+r.count;i++)result.push(pos.getX(i),-pos.getZ(i),pos.getY(i));
  });return result;}
 function counts(out){const m=rendered(out);return {draws:m.length,ceilingDraws:m.filter(o=>o.userData.part==='ceiling').length,materialCount:new Set(m.map(o=>o.material.uuid)).size,materials:[...new Set(m.map(o=>o.material.name))].sort()};}
+function slabTriangles(out,bid){const result=[];out.root.traverse(o=>{
+ if(!o.isMesh||o.layers.isEnabled(31)||o.material.name!=='interior_wall')return;
+ const p=o.geometry.attributes.position,idx=o.geometry.index;
+ for(const r of o.userData.snapRanges||[])if(r.buildingId===bid&&['room','floor'].includes(r.kind))
+  for(let i=r.start;i<r.start+r.count;i+=3)result.push([0,1,2].map(k=>{const j=idx?idx.getX(i+k):i+k;return [p.getX(j),-p.getZ(j),p.getY(j)];}));
+ });return result;}
+function coplanarOverlap(a,b){
+ const n=new THREE.Vector3(...a[1]).sub(new THREE.Vector3(...a[0])).cross(new THREE.Vector3(...a[2]).sub(new THREE.Vector3(...a[0]))).normalize();
+ if(b.some(p=>Math.abs(n.dot(new THREE.Vector3(...p).sub(new THREE.Vector3(...a[0]))))>1e-4))return 0;
+ const axis=[0,1,2].sort((i,j)=>Math.abs(n.getComponent(j))-Math.abs(n.getComponent(i)))[0];
+ const project=t=>t.map(p=>p.filter((_,i)=>i!==axis));let poly=project(a);const clip=project(b);
+ const sign=Math.sign((clip[1][0]-clip[0][0])*(clip[2][1]-clip[0][1])-(clip[1][1]-clip[0][1])*(clip[2][0]-clip[0][0]));
+ if(!sign)return 0;
+ for(let i=0;i<3&&poly.length;i++)poly=clipHalf(poly,clip[i],clip[(i+1)%3],sign);
+ return Math.abs(poly.reduce((s,p,i)=>{const q=poly[(i+1)%poly.length];return s+p[0]*q[1]-p[1]*q[0];},0))/2/Math.abs(n.getComponent(axis));
+}
+function cutEdgeOverlaps(out,b,s){
+ const floors=b.levels.filter(l=>l.elevation>(b.levels.find(l=>l.id===s.level)?.elevation??Infinity)&&l.elevation<=s.rise_to);
+ const slabs=slabTriangles(out,b.id);assert.ok(slabs.length,'actual slab triangles inspected');
+ const edges=tris(positionsFor(out,s.id,b.id)).filter(t=>area(t.flat())<1e-8&&floors.some(l=>{
+  const floor=l.elevation+(b.rooms.find(r=>r.level===l.id&&G.contains(r.polygon,s.to))?.floor_offset_ft||0);
+  const lo=Math.min(...t.map(p=>p[2])),hi=Math.max(...t.map(p=>p[2]));return Math.abs(hi-floor)<1e-4&&Math.abs(lo-(floor-.8))<1e-4;
+ }));
+ assert.ok(edges.length,'actual cut-edge triangles inspected');
+ return edges.reduce((sum,t)=>sum+slabs.filter(slab=>coplanarOverlap(t,slab)>1e-6).length,0);
+}
+// Capture the actual drawn roof layers, before material batching, independently
+// of the stair geometry. No owner labels or other household data are printed.
+const drawnRoofs=new Map();
+globalThis.__stairRoofProbe=(b,roof,sections)=>drawnRoofs.set(b.id,tris(Array.from(roof.positions)).map((t,i)=>{
+ const [a,b,c]=t,den=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);if(Math.abs(den)<1e-8)return null;
+ const dx=((b[2]-a[2])*(c[1]-a[1])-(c[2]-a[2])*(b[1]-a[1]))/den,dy=((b[0]-a[0])*(c[2]-a[2])-(c[0]-a[0])*(b[2]-a[2]))/den;
+ const section=sections[roof.section[i]],thickness=section.support?.kind&&section.support.kind!=='walls'?section.thickness_ft??.25:.25;
+ return {t,height:p=>a[2]+dx*(p[0]-a[0])+dy*(p[1]-a[1])-thickness*Math.hypot(1,dx,dy)-.02};
+}).filter(Boolean));
+registerHooks({resolve(spec,ctx,next){return spec==='stair-roof-probe'?{url:file('static/twin/twin_generator.js')+'?stair-roof-probe',shortCircuit:true}:next(spec,ctx);},
+ load(url,ctx,next){if(!url.endsWith('?stair-roof-probe'))return next(url,ctx);const r=next(url.split('?')[0],ctx);
+ const anchor="    const allEnvelope = combinedRoof('visibleRoof'), allRoofLayers = combinedRoof('roofLayers');";assert.ok(r.source.includes(anchor));
+ return {...r,source:r.source.replace(anchor,anchor+'\n    globalThis.__stairRoofProbe(b,allRoofLayers,allSections);')};}});
+const probe=await import('stair-roof-probe');
+function containsTriangle(p,t){const signs=t.map((a,i)=>{const b=t[(i+1)%3];return (b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]);});return signs.every(v=>v>=-1e-5)||signs.every(v=>v<=1e-5);}
+function aboveRoof(out,b,s){let max=0,checked=0;const roofs=drawnRoofs.get(b.id);
+ for(const t of tris(positionsFor(out,s.id,b.id)))for(const p of [...t,...t.map((a,i)=>a.map((v,j)=>(v+t[(i+1)%3][j])/2)),[0,1,2].map(j=>t.reduce((sum,p)=>sum+p[j],0)/3)]){
+  const hits=roofs.filter(r=>containsTriangle(p,r.t));if(!hits.length)continue;checked++;max=Math.max(max,p[2]-Math.min(...hits.map(r=>r.height(p))));
+ }assert.ok(checked,'stair vertices, midpoints and centroids checked against drawn roof');return max;}
+await test('cut_edges_do_not_overlap_hole_or_notched_slab',async()=>{
+ let total=0;
+ for(const notch of [false,true]){const p=fixtureStair(),b=p.buildings[0];if(!notch)b.rooms[1].polygon=square(0,0,20);
+ const overlaps=cutEdgeOverlaps(await build(p),b,b.stairs[0]);console.log(JSON.stringify({notch,cutEdgeSlabOverlaps:overlaps}));total+=overlaps;}
+ assert.equal(total,0);
+});
+await test('sloped_low_roof_clamps_soffit_and_closures',async()=>{
+ const p=fixtureStair(),b=p.buildings[0];b.roof.sections[0].plate=11;b.roof.sections[0].ridge='x';b.stairs[0].ceiling='sloped';
+ const out=await build(p,kit(),probe),positions=positionsFor(out,'stair'),surfaces=tris(positions).filter(t=>area(t.flat())>1e-8),faces=tris(positions).filter(t=>area(t.flat())<1e-8);
+ const above=aboveRoof(out,b,b.stairs[0]);console.log(JSON.stringify({lowRoofSlopedMaxAbove:above}));assert.ok(above<1e-4,'sloped stair stays below roof');
+ near(area(surfaces.flat(2)),36,.01);
+ // Every soffit boundary interval on either long side or the foot has a
+ // closing face reaching it, including roof/soffit exchange vertices.
+ for(const t of surfaces)for(const a of t){if(!(Math.abs(a[1]-2.5)<1e-4||Math.abs(a[1]-5.5)<1e-4||Math.abs(a[0]-2)<1e-4))continue;
+ assert.ok(faces.some(t=>t.some(v=>Math.hypot(...v.map((n,i)=>n-a[i]))<.01)),'clamped soffit meets side/foot');}
+});
+await test('roof_below_slab_clips_both_ends_of_closing_faces',()=>{
+ const roof=[0,0,7,20,0,17,20,20,17,0,0,7,20,20,17,0,20,7];
+ const result=stairwellSoffit(stair,9,18,8.2,{preparedCaps:prepareCeilingCaps(roof)});
+ near(area(result.soffit),36,.01);
+ for(const t of tris([...result.soffit,...result.sides,...result.foot]))for(const p of t)assert.ok(p[2]<=7+.5*p[0]-.02+1e-5);
+ for(const p of tris(result.soffit).flat())near(p[2],7+.5*p[0]-.02);
+ assert.equal(result.foot.length,0,'foot closes at roof when roof is below slab');
+ assert.ok(tris(result.sides).flat().some(p=>Math.abs(p[2]-8.2)<1e-5),'side still meets slab where roof is higher');
+});
+await test('sloped_storey_visibility_head_room_offset_and_empty_flight',async()=>{
+ const p=fixtureStair(),b=p.buildings[0];b.stairs[0].ceiling='sloped';b.rooms[1].floor_offset_ft=.6;
+ const out=await build(p),pos=positionsFor(out,'stair'),surfaces=tris(pos).filter(t=>area(t.flat())>1e-8);
+ assert.ok(surfaces.length);near(Math.min(...tris(pos).flat().map(p=>p[2])),8.8);
+ for(const z of [8.8,9.6])assert.ok(tris(pos).flat().some(p=>Math.abs(p[2]-z)<1e-4),'cut edges follow offset');
+ out.groups.roof.visible=false;
+ const visible=[];out.root.traverseVisible(o=>{if(o.isMesh&&(o.userData.snapRanges||[]).some(r=>r.pieceId==='stair')&&o.userData.part==='ceiling')visible.push(o);});
+ assert.ok(visible.some(o=>o.parent.name==='a:L2'&&tris(positionsFor({root:o},'stair')).some(t=>area(t.flat())>1e-8)),'soffit stays visible with roof hidden');
+ b.stairs[0].to=[...b.stairs[0].from];assert.deepEqual(G.stairHoles(b,b.levels[1]),[]);
+});
 await test('flat_patch_area_line_and_room_overlap',()=>{
  const p=flatten(flatCeilingPatches({polygon:hole},[roof],18,{cuts:[],fallbackGroup:'roof'}));near(area(p),36,.01);
  for(const t of tris(p))for(const v of t)near(v[2],18);
@@ -113,13 +193,16 @@ await test('generator_low_roof_caps_flat_patch_and_every_crossed_floor_has_edges
 await test('household_and_owner_batches_and_materials_unchanged',async()=>{
  for(const [name,p] of [['fixture',fixtureStair()],['household',input.household],['owner',input.owner]]){
  if(!p){console.log('SKIP owner export absent; pass --read');continue;}
- const before=counts(await build(p,kit(),old)),out=await build(p),after=counts(out);
+ const before=counts(await build(p,kit(),old)),out=await build(p,kit(),probe),after=counts(out);
  console.log(JSON.stringify({name,before,after}));assert.deepEqual(after,before,'no extra draws or material names');
  const sloped=structuredClone(p);for(const b of sloped.buildings)for(const s of b.stairs||[])s.ceiling='sloped';
- const slopedCounts=counts(await build(sloped));console.log(JSON.stringify({name,sloped:slopedCounts}));
+ const slopedOut=await build(sloped,kit(),probe),slopedCounts=counts(slopedOut);console.log(JSON.stringify({name,sloped:slopedCounts}));
  assert.deepEqual(slopedCounts,before,'sloped ceilings keep the existing draw/material budget');
  let eligible=0,closed=0;
  for(const b of p.buildings)for(const s of b.stairs||[]){
+ const overlaps=cutEdgeOverlaps(out,b,s),flatAbove=aboveRoof(out,b,s),slopedAbove=aboveRoof(slopedOut,b,s);
+ console.log(JSON.stringify({fixture:name,stair:eligible+1,cutEdgeSlabOverlaps:overlaps,flatMaxAbove:flatAbove,slopedMaxAbove:slopedAbove}));
+ assert.equal(overlaps,0);assert.ok(flatAbove<1e-4&&slopedAbove<1e-4,'Flat and Sloped stay under drawn roof');
  const pos=positionsFor(out,s.id,b.id);assert.ok(pos.every(Number.isFinite));
  const upper=b.levels.find(l=>l.id===s.to_level)||b.levels.find(l=>Math.abs(l.elevation-s.rise_to)<1e-5);
  const {stairOpening}=await import(file('static/twin/twin_ceilings.js'));
@@ -129,9 +212,13 @@ await test('household_and_owner_batches_and_materials_unchanged',async()=>{
  // authored head height. Count those actual upstairs ceiling faces too.
  const overhead=tris([...pos,...roomPositions]).filter(t=>area(t.flat())>1e-8).map(t=>t.map(v=>v.slice(0,2)));
  const missing=cutPolygons(opening,overhead).reduce((sum,poly)=>sum+Math.abs(poly.reduce((s,a,i)=>{const q=poly[(i+1)%poly.length];return s+a[0]*q[1]-a[1]*q[0];},0))/2,0);
+ const slopedOverhead=tris([...positionsFor(slopedOut,s.id,b.id),...(b.rooms||[]).filter(r=>r.level===upper?.id).flatMap(r=>positionsFor(slopedOut,r.id,b.id,'room'))])
+  .filter(t=>area(t.flat())>1e-8).map(t=>t.map(v=>v.slice(0,2)));
+ const slopedMissing=cutPolygons(opening,slopedOverhead).reduce((sum,poly)=>sum+Math.abs(poly.reduce((s,a,i)=>{const q=poly[(i+1)%poly.length];return s+a[0]*q[1]-a[1]*q[0];},0))/2,0);
  eligible++;if(missing<.01)closed++;
- console.log(JSON.stringify({fixture:name,stair:eligible,closureArea:area(pos),roomArea:area(roomPositions),missing,rise:s.rise_to,height:pos.length?[Math.min(...tris(pos).flat().map(v=>v[2])),Math.max(...tris(pos).flat().map(v=>v[2]))]:null}));
+ console.log(JSON.stringify({fixture:name,stair:eligible,closureArea:area(pos),roomArea:area(roomPositions),missing,slopedMissing,rise:s.rise_to,height:pos.length?[Math.min(...tris(pos).flat().map(v=>v[2])),Math.max(...tris(pos).flat().map(v=>v[2]))]:null}));
  assert.ok(missing<.01,`${name} building stair has ${missing} sq ft without an overhead closure`);
+ assert.ok(slopedMissing<.01,`${name} Sloped stair has ${slopedMissing} sq ft without an overhead closure`);
  }
  console.log(`${name}: stair openings with closure=${closed}, generated=${eligible}, stored stairs=${p.buildings.reduce((n,b)=>n+(b.stairs||[]).length,0)}`);
  if(name==='owner')assert.ok(closed>0,'owner building stairs closed');

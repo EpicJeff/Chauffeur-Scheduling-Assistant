@@ -128,13 +128,15 @@ const disposeTwin = twin => {
 // Wall tops, roof tucks and ceilings under the roof (build 079509) add
 // closed ceiling steps and refit wall tops: 67635 -> 69234 tris, no new draws.
 // Stairwell ceilings add floor cut edge faces for the 3 stairs: 69234 -> 69258.
+// Inset stair cut finishes by .01 ft to hide slab walls: still 69258 tris, new position hash.
 const EXPECTED_HOUSEHOLD_TRIS = 69258;
 // Task 4 moves the supported slab/brackets into their own level batches. The
 // traversal order changes; the owner geometry proof retains every vertex exactly.
 // Previous traversal hash: ba229fe1cb8a11951a92d25779ecd88c46e6506826af93d3ceacb577de75d94f.
 // Hash before build 079509: 9b375b11d16c8469ba717bbdbd08f728074402260ac17910e367620ef378aac1.
 // Hash before stairwell ceilings: 4d17754a6457106d80fbd304c413a52a5eaa94d61f958588e8fbf097aa6e62c3.
-const EXPECTED_HOUSEHOLD_HASH = '4346d10b135d218589c2da699d87d1ed1507d671ae3d4d31d304e83cb9cd9d81';
+// Hash before the stair cut inset: 4346d10b135d218589c2da699d87d1ed1507d671ae3d4d31d304e83cb9cd9d81.
+const EXPECTED_HOUSEHOLD_HASH = 'd0ef724f00a4e0e7bbd037e2c7852b7f343f365925714c87b98fae54822c5402';
 const EXPECTED_STREAM_COUNT = 1088;
 const EXPECTED_STREAM_HASH = '2b02e0aacdb8dc31f2ffc5d59bbe32771e087fa41dea365a1679a69bc2869535';
 
