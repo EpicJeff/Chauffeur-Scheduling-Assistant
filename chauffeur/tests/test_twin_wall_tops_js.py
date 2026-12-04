@@ -16,9 +16,10 @@ const fixture=()=>({id:'b',base:0,position:[0,0],rotation:0,
  walls:[wall('bay',[5,0],[15,0])],rooms:[],openings:[],roofs:[],porches:[],stairs:[],fixtures:[],items:[],anchors:[],lights:[],
  roof:{sections:[roof('high',[0,.6,20,20]),roof('low',[5,0,15,8],{kind:'hip',plate:10,pitch:4,overhang:0})],flags:[],extensions:[]}});
 async function build(b,module=G){const out=module.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{});await out.ready;return out;}
-function triangles(out,ids){const result=[];
+function triangles(out,ids,domain=null){const result=[];
  for(const id of ids)for(const o of out.pieces.get('b:'+id)||[]){
   if(!o.isMesh||o.layers.isEnabled(31))continue;
+  if(domain&&o.parent?.name!=='b:'+domain)continue;
   const p=o.geometry.attributes.position,ii=o.geometry.index?.array||Array.from({length:p.count},(_,i)=>i);
   const ranges=o.userData.snapRanges?.filter(r=>r.pieceId===id)||[{start:0,count:ii.length}];
   for(const range of ranges)for(let t=range.start;t<range.start+range.count;t+=3)
@@ -68,6 +69,31 @@ DRIVER = SETUP + r"""
 await test('bay wall takes its low hip instead of the higher overhanging gable',async()=>{
  const b=fixture(),out=await build(b),tris=triangles(out,['bay']);
  for(const x of [5.1,6.7,10,13.3,14.9])near(surfaceTop(tris,x,0),R.sectionHeight(b.roof.sections[1],x,0)-.08,'lower roof underside');
+});
+await test('centred exterior bay faces belong to the shallow hip through their inside face',async()=>{
+ const b=fixture();b.levels[0].outline=[[0,1],[5,1],[5,0],[15,0],[15,1],[20,1],[20,20],[0,20]];
+ const centred=(id,from,to)=>{
+  const w=wall(id,from,to),dx=to[0]-from[0],dy=to[1]-from[1],length=Math.hypot(dx,dy);
+  const offset=[-dy/length*.25,dx/length*.25];
+  return {...w,footprint:[from.map((v,i)=>v+offset[i]),to.map((v,i)=>v+offset[i]),
+   to.map((v,i)=>v-offset[i]),from.map((v,i)=>v-offset[i])]};
+ };
+ b.walls=[centred('front',[5,0],[15,0]),centred('left',[5,1],[5,0]),centred('right',[15,0],[15,1])];
+ b.roof.sections[1]=roof('low',[5,0,15,1],{kind:'hip',plate:10,pitch:4,overhang:.5});
+ const out=await build(b),low=b.roof.sections[1];
+ for(const x of [5.1,6.7,10,13.3,14.9])for(const y of [-.25,.25])
+  assert.ok(surfaceTop(triangles(out,['front']),x,y)<=R.sectionHeight(low,x,y)+1e-5,`front hip cap at ${x},${y}`);
+ for(const [id,x] of [['left',5],['right',15]])for(const face of [x-.25,x+.25]){
+  const turned=triangles(out,[id]).map(t=>t.map(p=>[p[1],p[0],p[2]]));
+  for(const y of [.26,.5,.74])assert.ok(surfaceTop(turned,y,face)<=R.sectionHeight(low,face,y)+1e-5,`${id} hip cap at ${face},${y}`);
+ }
+ await noGap(b,.6);
+ const walls=triangles(out,b.walls.map(w=>w.id)),fill=triangles(out,['high'],'gableFull');
+ assert.ok(fill.length,'full upper gable geometry checked independently of its hidden cutaway');
+ for(let i=0;i<fill.length;i++)for(let j=i+1;j<fill.length;j++)
+  assert.ok(overlapArea(fill[i],fill[j],.6)<1e-7,'upper gable has no double coverage');
+ for(const y of [-.25,.25,.6])for(const a of walls)for(const c of fill)
+  assert.ok(overlapArea(a,c,y)<1e-7,'centred bay and gable fill have no coplanar overlap');
 });
 await test('single roof wall buffers remain byte identical to heightAt',async()=>{
  for(const kind of ['gable','hip','shed']){const b=fixture();b.roof.sections=[roof('only',[0,0,20,20],{kind,low_side:'x1',plate:10})];

@@ -1748,7 +1748,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       if (!sectionPlanes.has(s)) sectionPlanes.set(s, planes(s));
       return sectionPlanes.get(s);
     };
-    // Restrict a line to the authored footprint (both faces), or to the old
+    // Restrict a line to the authored footprint (membership faces), or to the old
     // overhang coverage (one face). Work in the roof frame for rotated roofs.
     const roofInterval = (s, w, faces, footprint) => {
       const r = footprint ? s.rect : roofBounds({ ...s, roof_frame: null });
@@ -1773,6 +1773,10 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const l = levels[w.level], storey = storeyRoofs.get(w.level), { outward } = wallNormal(w);
       const faces = w.exterior && !w.footprint ? [[0, 0], outward.map(v => -v * w.thickness)]
         : [-.5, .5].map(f => outward.map(v => v * w.thickness * f));
+      // Exterior walls belong to a lower roof through their room-side face.
+      // Connected walls straddle the line; legacy walls put the outside on it.
+      // Interior walls still require both faces under the authored footprint.
+      const membership = w.exterior ? [faces[w.footprint ? 0 : 1]] : faces;
       const length = Math.hypot(w.to[0] - w.from[0], w.to[1] - w.from[1]);
       const direction = w.to.map((v, i) => (v - w.from[i]) / length);
       const at = (u, face) => w.from.map((v, i) => v + direction[i] * u + face[i]);
@@ -1785,7 +1789,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const line = (p, face) => [p[0] * direction[0] + p[1] * direction[1],
         p[0] * (w.from[0] + face[0]) + p[1] * (w.from[1] + face[1]) + p[2]];
       const value = (p, u) => p[0] * u + p[1];
-      const rows = covering.map(s => ({ s, interval: roofInterval(s, w, faces, true),
+      const rows = covering.map(s => ({ s, interval: roofInterval(s, w, membership, true),
         faces: faces.map(face => ({ interval: roofInterval(s, w, [face], false), lines: roofPlanes(s).map(p => line(p, face)) })) }));
       const lower = rows.filter(row => row.interval && rows.some(other => other !== row && faces.some((face, f) => {
         const interval = other.faces[f].interval;
@@ -1825,6 +1829,8 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           if (value(p, u) > height) { best = p; height = value(p, u); }
         }
         for (const row of lower) if (u >= row.interval[0] && u <= row.interval[1]) {
+          const interval = row.faces[f].interval;
+          if (!interval || u < interval[0] || u > interval[1]) continue;
           const p = row.faces[f].lines.reduce((a, c) => value(a, u) <= value(c, u) ? a : c), z = value(p, u);
           if (z > l.elevation + .5 && z < height) { best = p; height = z; }
         }
