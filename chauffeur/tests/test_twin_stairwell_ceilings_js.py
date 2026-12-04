@@ -64,8 +64,16 @@ function cutEdgeOverlaps(out,b,s){
   const floor=l.elevation+(b.rooms.find(r=>r.level===l.id&&G.contains(r.polygon,s.to))?.floor_offset_ft||0);
   const lo=Math.min(...t.map(p=>p[2])),hi=Math.max(...t.map(p=>p[2]));return s.ceiling==='sloped'||Math.abs(hi-floor)<1e-4&&Math.abs(lo-(floor-.8))<1e-4;
  }));
- assert.ok(edges.length,'actual cut-edge triangles inspected');
+ assert.ok(edges.length,'actual vertical stair ceiling faces inspected');
  return edges.reduce((sum,t)=>sum+slabs.filter(slab=>coplanarOverlap(t,slab)>1e-6).length,0);
+}
+function stairFaceOverlaps(out,b,s){
+ const faces=tris(positionsFor(out,s.id,b.id)).filter(t=>area(t.flat())<1e-8&&area3D(t.flat())>1e-8);
+ const normal=t=>new THREE.Vector3(...t[1]).sub(new THREE.Vector3(...t[0])).cross(new THREE.Vector3(...t[2]).sub(new THREE.Vector3(...t[0]))).normalize();
+ let pairs=0;
+ for(let i=0;i<faces.length;i++)for(let j=i+1;j<faces.length;j++)
+  if(normal(faces[i]).dot(normal(faces[j]))>.99&&coplanarOverlap(faces[i],faces[j])>1e-6)pairs++;
+ return pairs;
 }
 // Capture the actual drawn roof layers, before material batching, independently
 // of the stair geometry. No owner labels or other household data are printed.
@@ -93,6 +101,15 @@ await test('cut_edges_do_not_overlap_hole_or_notched_slab',async()=>{
  const overlaps=cutEdgeOverlaps(await build(p),b,b.stairs[0]);console.log(JSON.stringify({notch,ceiling,cutEdgeSlabOverlaps:overlaps}));total+=overlaps;}
  assert.equal(total,0);
 });
+await test('closures_do_not_overlap_cut_edges_with_or_without_head_offset',async()=>{
+ let total=0;
+ for(const offset of [0,.6])for(const ceiling of ['flat','sloped']){
+  const p=fixtureStair(),b=p.buildings[0];b.rooms[1].floor_offset_ft=offset;b.stairs[0].ceiling=ceiling;
+  const overlaps=stairFaceOverlaps(await build(p),b,b.stairs[0]);
+  console.log(JSON.stringify({offset,ceiling,stairFaceOverlaps:overlaps}));total+=overlaps;
+ }
+ assert.equal(total,0,'closures and cut edges have no same-facing coplanar overlap');
+});
 // Slice the actual closure triangles at each sampled point, then check their
 // union covers the entire vertical interval. Vertex contact alone misses a
 // whole absent side, and two triangles can share a sample's vertical span.
@@ -115,7 +132,7 @@ function assertClosureCoverage(result,s,lo,hi,slab,caps,inset=0){
     }
     if(zs.length)spans.push([Math.min(...zs),Math.max(...zs)]);
    }
-   let covered=Math.min(bottom,top);
+   let covered=bottom;
    for(const [low,high] of spans.sort((a,b)=>a[0]-b[0]))if(low<=covered+1e-5)covered=Math.max(covered,high);
    assert.ok(covered>=Math.max(bottom,top)-1e-5,`edge ${edge} sample ${i}: closure stops at ${covered}, expected ${top}`);
   }
@@ -134,7 +151,28 @@ for(const ridge of [5.47,5.45,2.53])await test(`sloped_ridge_near_edge_${ridge}_
   near(area(result.soffit),36,1e-3);
  }
 });
+await test('raised_head_floor_clips_closures_at_the_soffit_crossing',()=>{
+ const caps=prepareCeilingCaps(roof.positions),result=stairwellSoffit(stair,9,18,9.6,{preparedCaps:caps,closureInset:.01});
+ near(area(result.soffit),36,.001);
+ assertClosureCoverage(result,stair,9,18,9.6,caps,.01);
+ assert.equal(result.foot.length,0,'cut edge owns the foot below the raised floor');
+ for(const t of tris([...result.sides,...result.foot]))for(const p of t)
+  assert.ok(p[2]>=9.6-1e-5,'closures stay above the floor top');
+});
 const rotated={...stair,from:[3,15],to:[15,6]},diagonal={...stair,from:[2,2],to:[12,16]};
+await test('sloped_lean_to_step_within_edge_strip_has_no_open_seam',()=>{
+ const stepY=5.47,p=(x,y)=>[x,y,12+.1*x];
+ const lean=[...p(0,stepY),...p(20,stepY),...p(20,20),...p(0,stepY),...p(20,20),...p(0,20)];
+ const caps=prepareCeilingCaps([...lean,...roof.positions]);
+ const result=stairwellSoffit(stair,9,18,9,{preparedCaps:caps,closureInset:.01});
+ near(area(result.soffit),36,.001);
+ const faces=tris(result.soffit).filter(t=>t.every(v=>Math.abs(v[1]-stepY)<1e-6));
+ const low=x=>caps[0].height([x,stepY]),high=x=>9+.75*(x-2);
+ const expected=[[10,low(10)],[13,low(13)],[13,high(13)],[10,high(10)]];
+ const missing=cutPolygons(expected,faces.map(t=>t.map(v=>[v[0],v[2]])))
+  .reduce((sum,poly)=>sum+Math.abs(poly.reduce((s,p,i)=>{const q=poly[(i+1)%poly.length];return s+p[0]*q[1]-p[1]*q[0];},0))/2,0);
+ near(missing,0,1e-5);
+});
 const shed=[0,0,7,20,0,17,20,20,17,0,0,7,20,20,17,0,20,7],lowGrid=[];
 for(let i=0;i<40;i++)for(let j=0;j<40;j++){
  const p=(x,y)=>[x,y,10-.4*Math.abs(y-20)];
@@ -153,7 +191,7 @@ await test('sloped_ghost_head_room_offset_matches_cut_edges',async()=>{
  b.rooms.unshift({id:'ghost',level:'L2',polygon:square(0,0,20),state:'ghost',floor_offset_ft:.6});
  const out=await build(p),faces=tris(positionsFor(out,'stair')).filter(t=>area(t.flat())<1e-8);
  const closures=faces.filter(t=>Math.max(...t.map(p=>p[2]))>9.6+1e-4);
- assert.ok(closures.length);near(Math.min(...closures.flat().map(p=>p[2])),8.8);
+ assert.ok(closures.length);near(Math.min(...closures.flat().map(p=>p[2])),9.6);
  assert.equal(cutEdgeOverlaps(out,b,b.stairs[0]),0);
 });
 await test('sloped_low_roof_clamps_soffit_and_closures',async()=>{
@@ -164,16 +202,19 @@ await test('sloped_low_roof_clamps_soffit_and_closures',async()=>{
  // The full opening stays covered; shaft faces sit .01 ft inside its edge.
  // Sample complete vertical spans there against the independently drawn roof.
  const caps=drawnRoofs.get(b.id).map(r=>({tri:r.t,height:r.height}));
- assertClosureCoverage({sides:faces.flat(2),foot:faces.flat(2)},b.stairs[0],9,18,8.2,caps,.01);
+ const isCutEdge=t=>Math.abs(Math.min(...t.map(p=>p[2]))-8.2)<1e-4&&Math.abs(Math.max(...t.map(p=>p[2]))-9)<1e-4;
+ const cutEdges=faces.filter(isCutEdge),closures=faces.filter(t=>!isCutEdge(t));
+ assert.ok(cutEdges.length&&closures.length,'cut edges and closures inspected separately');
+ assertClosureCoverage({sides:closures.flat(2),foot:closures.flat(2)},b.stairs[0],9,18,9,caps,.01);
 });
 await test('roof_below_slab_clips_both_ends_of_closing_faces',()=>{
  const roof=[0,0,7,20,0,17,20,20,17,0,0,7,20,20,17,0,20,7];
- const result=stairwellSoffit(stair,9,18,8.2,{preparedCaps:prepareCeilingCaps(roof)});
+ const result=stairwellSoffit(stair,9,18,9,{preparedCaps:prepareCeilingCaps(roof)});
  near(area(result.soffit),36,.01);
  for(const t of tris([...result.soffit,...result.sides,...result.foot]))for(const p of t)assert.ok(p[2]<=7+.5*p[0]-.02+1e-5);
  for(const p of tris(result.soffit).flat())near(p[2],7+.5*p[0]-.02);
  assert.equal(result.foot.length,0,'foot closes at roof when roof is below slab');
- assert.ok(tris(result.sides).flat().some(p=>Math.abs(p[2]-8.2)<1e-5),'side still meets slab where roof is higher');
+ assert.ok(tris(result.sides).flat().some(p=>Math.abs(p[2]-9)<1e-5),'side still meets floor top where roof is higher');
 });
 await test('sloped_storey_visibility_head_room_offset_and_empty_flight',async()=>{
  const p=fixtureStair(),b=p.buildings[0];b.stairs[0].ceiling='sloped';b.rooms[1].floor_offset_ft=.6;
@@ -254,9 +295,9 @@ await test('generator_low_roof_caps_flat_patch_and_every_crossed_floor_has_edges
  const vertical=tris(pos).filter(t=>area(t.flat())<1e-8);
  for(const floor of [9,18])for(const z of [floor-.8,floor])assert.ok(vertical.flat().some(v=>Math.abs(v[2]-z)<.01),`floor ${floor} closed to ${z}`);
 });
-await test('household_and_owner_batches_and_materials_unchanged',async()=>{
- for(const [name,p] of [['fixture',fixtureStair()],['household',input.household],['owner',input.owner]]){
- if(!p){console.log('SKIP owner export absent; pass --read');continue;}
+for(const [name,p] of [['fixture',fixtureStair()],['household',input.household],['owner',input.owner]])
+await test(name+'_batches_materials_closure_and_overlaps',async()=>{
+ if(!p){console.log('SKIP owner export absent; pass --read');return;}
  const before=counts(await build(p,kit(),old)),out=await build(p,kit(),probe),after=counts(out);
  console.log(JSON.stringify({name,before,after}));assert.deepEqual(after,before,'no extra draws or material names');
  const sloped=structuredClone(p);for(const b of sloped.buildings)for(const s of b.stairs||[])s.ceiling='sloped';
@@ -265,7 +306,9 @@ await test('household_and_owner_batches_and_materials_unchanged',async()=>{
  let eligible=0,closed=0;
  for(const b of p.buildings)for(const s of b.stairs||[]){
  const overlaps=cutEdgeOverlaps(out,b,s),slopedOverlaps=cutEdgeOverlaps(slopedOut,b,{...s,ceiling:'sloped'}),flatAbove=aboveRoof(out,b,s),slopedAbove=aboveRoof(slopedOut,b,s);
- console.log(JSON.stringify({fixture:name,stair:eligible+1,cutEdgeSlabOverlaps:overlaps,slopedClosureSlabOverlaps:slopedOverlaps,flatMaxAbove:flatAbove,slopedMaxAbove:slopedAbove}));
+ const flatStairOverlaps=stairFaceOverlaps(out,b,s),slopedStairOverlaps=stairFaceOverlaps(slopedOut,b,s);
+ console.log(JSON.stringify({fixture:name,stair:eligible+1,cutEdgeSlabOverlaps:overlaps,slopedClosureSlabOverlaps:slopedOverlaps,flatStairOverlaps,slopedStairOverlaps,flatMaxAbove:flatAbove,slopedMaxAbove:slopedAbove}));
+ assert.equal(flatStairOverlaps,0);assert.equal(slopedStairOverlaps,0);
  assert.equal(overlaps,0);assert.equal(slopedOverlaps,0);assert.ok(flatAbove<1e-4&&slopedAbove<1e-4,'Flat and Sloped stay under drawn roof');
  const pos=positionsFor(out,s.id,b.id);assert.ok(pos.every(Number.isFinite));
  const upper=b.levels.find(l=>l.id===s.to_level)||b.levels.find(l=>Math.abs(l.elevation-s.rise_to)<1e-5);
@@ -289,7 +332,6 @@ await test('household_and_owner_batches_and_materials_unchanged',async()=>{
  if(name==='fixture'){
  const explicit=structuredClone(p);explicit.buildings[0].stairs[0].ceiling='flat';assert.deepEqual(signature(out),signature(await build(explicit)));
  explicit.buildings[0].stairs[0].ceiling='sloped';assert.deepEqual(counts(await build(explicit)),before);
- }
  }
 });
 await test('porch_and_open_air_target_unchanged',async()=>{

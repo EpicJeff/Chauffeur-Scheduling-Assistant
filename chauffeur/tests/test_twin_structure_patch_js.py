@@ -35,6 +35,64 @@ function raw(root,owners){
      [name,a.array.constructor.name,a.itemSize,a.normalized,Array.from(new Uint8Array(a.array.buffer,a.array.byteOffset+r.start*a.itemSize*a.array.BYTES_PER_ELEMENT,r.count*a.itemSize*a.array.BYTES_PER_ELEMENT))])]));
  });return out.sort();
 }
+function stairFixture(ceiling){
+ const p=corpusFixture(),b=p.buildings[0];
+ b.stairs=[{id:'stairs',level:'L1',to_level:'L2',from:[2,4],to:[8,4],width:2,rise_to:9,risers:12,state:'settled',ceiling}];
+ b.rooms.find(r=>r.id==='upper').polygon=[[0,0],[12,0],[12,12],[0,12],[0,5],[8,5],[8,3],[0,3]];
+ return p;
+}
+for(const ceiling of ['flat','sloped'])for(const edit of ['floor_offset','cover_opening'])
+await test(`stairwell_dependency_${ceiling}_${edit}`,async()=>{
+ const p=stairFixture(ceiling),v=await mount(p);
+ try{
+  assert.equal((await v.verifyParity()).ok,true,'fixture cold parity');
+  const next=structuredClone(p),upper=next.buildings[0].rooms.find(r=>r.id==='upper');
+  if(edit==='floor_offset')upper.floor_offset_ft=.5;else upper.polygon=square(0,0);
+  const scope=structurePatch(p.buildings[0],next.buildings[0]);
+  const result=await v.settle(next);await idle(v);
+  const parity=await v.verifyParity();
+  console.log(JSON.stringify({ceiling,edit,fallback:scope.fallback,path:result.path,parity:parity.ok}));
+  assert.equal(scope.fallback,'stairwell dependencies');assert.equal(result.path,'rebuild');
+  assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+ }finally{v.dispose();}
+});
+await test('room_below_stairwell_dependencies_still_patches',async()=>{
+ const p=stairFixture('sloped'),v=await mount(p);
+ try{
+  const next=structuredClone(p);next.buildings[0].rooms.find(r=>r.id==='room').floor_offset_ft=.5;
+  assert.equal(structurePatch(p.buildings[0],next.buildings[0]).fallback,null);
+  assert.equal((await v.settle(next)).path,'patch');await idle(v);
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+ }finally{v.dispose();}
+});
+await test('stairwell_dependency_scope_includes_cut_head_and_before_after_rooms',()=>{
+ for(const variant of ['intermediate','explicit_head','inferred_head','no_upper','removed_room','room_leaves_level','room_enters_level','floor_only']){
+  const b=stairFixture('sloped').buildings[0];b.roof.sections=[];
+  let room='upper';
+  if(variant==='intermediate'){
+   b.levels.push({id:'L3',elevation:18,ceiling:8});b.stairs[0].to_level='L3';b.stairs[0].rise_to=18;
+  }
+  if(variant==='explicit_head')b.stairs[0].rise_to=8;
+  if(variant==='inferred_head')delete b.stairs[0].to_level;
+  if(variant==='no_upper'){delete b.stairs[0].to_level;b.stairs[0].rise_to=7;room='room';}
+  const next=structuredClone(b),changed=next.rooms.find(r=>r.id===room);
+  if(variant==='removed_room')next.rooms=next.rooms.filter(r=>r.id!==room);
+  else if(variant==='room_leaves_level')changed.level='L1';
+  else if(variant==='room_enters_level')next.rooms.find(r=>r.id==='room').level='L2';
+  else if(variant==='floor_only'){
+   // No room references this wall: the dependency must come from floors.
+   next.walls.push({id:'remote',level:'L2',from:[24,0],to:[24,12],height:8,thickness:.5,exterior:true,state:'settled'});
+  }else changed.floor_offset_ft=.5;
+  const scope=structurePatch(b,next);
+  assert.equal(scope.fallback,'stairwell dependencies',variant);
+  if(variant==='floor_only')assert.ok(!scope.rooms.has('upper'));
+ }
+ for(const state of ['ghost','proposal']){
+  const b=stairFixture('sloped').buildings[0];b.stairs[0].state=state;
+  const next=structuredClone(b);next.rooms.find(r=>r.id==='upper').floor_offset_ft=.5;
+  assert.equal(structurePatch(b,next).fallback,null,state+' stair does not own stairwell geometry');
+ }
+});
 await test('room_scope_covers_old_and_new_polygon_bounds',()=>{
  const b=corpusFixture().buildings[0],room=b.rooms.find(r=>r.id==='upper');
  room.joints=['upper-j0','upper-j1','upper-j2','upper-j3'];
@@ -367,14 +425,16 @@ await test('removed_wall_and_new_topology_patch_owners_equal_cold',async()=>{
   const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
  }finally{v.dispose();}
 });
-await test('vaulted_ceiling_and_stair_holes_use_the_cold_room_builder',async()=>{
+await test('vaulted_ceiling_and_stair_without_head_storey_rebuild',async()=>{
  input.case='move_room_vaulted';const p=corpusFixture();delete input.case;
  p.buildings[0].stairs=[{id:'stairs',level:'L1',from:[4,4],to:[8,4],width:2,rise_to:18,risers:12}];
  const v=await mount(p);
  try{
   const local=applyLocal(p,{op:'move_room',building:'a',room:'room',by:[1,0]});
-  assert.equal((await v.settle(local.plan)).path,'patch');await idle(v);
-  await check(v,new Set(['a:room','a:foundation']));
+  assert.equal(structurePatch(p.buildings[0],local.plan.buildings[0]).fallback,'stairwell dependencies');
+  assert.equal((await v.settle(local.plan)).path,'rebuild');await idle(v);
+  await check(v,new Set(['a:room','a:foundation','a:stairs']));
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
  }finally{v.dispose();}
 });
 await test('newer_preview_supersedes_an_awaiting_patch',async()=>{

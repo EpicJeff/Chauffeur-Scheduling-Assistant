@@ -2949,7 +2949,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const headFloors = new Map();
       const headFloor = level => {
         if (!headFloors.has(level.id)) {
-          // Match slab ownership, including ghost rooms and array order.
+          // First room containing the head, like the slab's room order.
           const room = (b.rooms || []).find(r => r.level === level.id && r.polygon?.length >= 3
             && contains(r.polygon, stair.to));
           headFloors.set(level.id, level.elevation + (room?.floor_offset_ft || 0));
@@ -2970,7 +2970,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         const roof = roofUndersideFor(upper, true, true);
         if (!ceilingCaps.has(roof)) ceilingCaps.set(roof, prepareCeilingCaps(roof));
         const { soffit, sides, foot } = stairwellSoffit(stair, lower.elevation + lower.ceiling,
-          upper.elevation + upper.ceiling, headFloor(upper) - FLOOR_SLAB_FT,
+          upper.elevation + upper.ceiling, headFloor(upper),
           { preparedCaps: ceilingCaps.get(roof), floorZ: stair.rise_to, closureInset: .01 });
         draw(local[upper.id], [...soffit, ...sides, ...foot]);
       } else {
