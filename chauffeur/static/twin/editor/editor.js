@@ -29,7 +29,7 @@ import { mountDialogs } from './dialog.js';
 import { createContextMenu } from './context_menu.js';
 import { houseMaterialsShelf } from './house_materials.js';
 import { createVisibility, existingPostIds, postParentId } from './visibility.js';
-import { PARITY_PROVEN, planContentKey } from '../scene_parity.js';
+import { PARITY_PROVEN, planContentKey, planRenderKey } from '../scene_parity.js';
 
 const el = id => document.getElementById(id);
 const notSaved = label => `${label} ${label === 'The selected pieces' ? 'were' : 'was'} not saved`;
@@ -371,12 +371,12 @@ export async function boot() {
       // Top-level effects/yard edits can also leave generated geometry stale.
       // With no level owner, rebuild against the current plan to refresh those domains.
       if (info.correction) {
-        // A replay/answer is unproven, but only genuine record corrections need
-        // the net. Settle's level list can include serialization-only changes.
+        // Corrections remain unproven. Only render changes need the net:
+        // settle already accepts authorship provenance on deformable records.
         const previous = new Map((before?.buildings || []).map(b => [b.id, b]));
-        const ids = (plan.buildings || []).filter(b => planContentKey(previous.get(b.id)) !== planContentKey(b)).map(b => b.id);
+        const ids = (plan.buildings || []).filter(b => planRenderKey(previous.get(b.id)) !== planRenderKey(b)).map(b => b.id);
         const outside = ({ buildings, ...rest }) => rest;
-        scheduleBuildingRefresh(ids, planContentKey(outside(before)) !== planContentKey(outside(plan)));
+        scheduleBuildingRefresh(ids, planRenderKey(outside(before)) !== planRenderKey(outside(plan)));
       } else {
         const planChanged = planContentKey(before) !== planContentKey(plan);
         scheduleBuildingRefresh(result.buildings || [], !result.buildings?.length && planChanged);

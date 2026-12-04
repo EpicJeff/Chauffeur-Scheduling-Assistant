@@ -1,4 +1,4 @@
-import { fingerprintScene, diffFingerprints } from './scene_parity.js';
+import { fingerprintScene, diffFingerprints, renderRecord } from './scene_parity.js';
 import { gutterPlacement } from './gutters.js';
 import { porchStairs, stairSide } from './porch_stairs.js';
 import { porchPosts, postRef } from './porch_posts.js';
@@ -1958,9 +1958,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     async settle(nextPlan, { buildingId = null, levelId = null, touched = null, selection = null, timing = null, op = null } = {}) {
       if (openingJobs.size) await Promise.all([...openingJobs]);
       const beforePlan = plan, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-      const deformable = new Set(['at', 'wall', 'host', 'offset', 'position', 'width', 'sill', 'head', 'src']);
+      const deformable = new Set(['at', 'wall', 'host', 'offset', 'position', 'width', 'sill', 'head']);
       const hostedShape = b => ['openings', 'items', 'anchors'].map(list => (b[list] || [])
-        .map(p => ({ ...Object.fromEntries(Object.entries(p).filter(([k]) => !deformable.has(k))
+        .map(p => ({ ...Object.fromEntries(Object.entries(renderRecord(p)).filter(([k]) => !deformable.has(k))
           .sort(([a], [b]) => a.localeCompare(b))),
           ...(list === 'items' && p.object_kind === 'lamp' ? { __hostKind: p.host?.wall ? 'wall' : p.host?.ceiling ? 'ceiling' : 'other' } : {}) }))
         .sort((a, b) => String(a.id).localeCompare(String(b.id))));
@@ -2006,7 +2006,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (!before || !same(ids(before.levels || []), ids(after.levels || []))) { rebuild = true; continue; }
         // Changes outside the deformable level records still need the complete
         // generator (roofs, placement, materials, fixtures, and so on).
-        const withoutPosts = ({columns,src,...porch}) => porch;
+        const withoutPosts = record => { const {columns,...porch} = renderRecord(record); return porch; };
         const fixed = b => Object.fromEntries(Object.entries(b).filter(([k]) => !['walls', 'rooms', 'openings', 'anchors', 'items', 'joints'].includes(k)).map(([k,v])=>[k,['porches','porches_detail'].includes(k) ? v.map(withoutPosts) : k==='porch' && v ? withoutPosts(v) : v]));
         if (!same(fixed(before), fixed(after))) rebuild = true;
         // Only these placement/size fields can be deformed. Model, asset,

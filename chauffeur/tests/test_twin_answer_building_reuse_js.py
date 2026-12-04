@@ -22,6 +22,14 @@ from twin_test_pool import PRIORITY
 DRIVER = PRIORITY + PREFIX + r"""
 globalThis.__THREE_MESH=T.Mesh;globalThis.__THREE_BOX=T.BoxGeometry;globalThis.__THREE_STD=T.MeshStandardMaterial;
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {planContentKey,planRenderKey}=await import(file('static/twin/scene_parity.js'));
+function answerDiff(before,after,path=''){
+ if(before===after)return [];
+ if(before&&after&&typeof before==='object'&&typeof after==='object')
+  return [...new Set([...Object.keys(before),...Object.keys(after)])]
+   .flatMap(key=>answerDiff(before[key],after[key],path+'/'+key));
+ return [{path,before,after}];
+}
 for(const {before,operation,answer} of input.answers){
  await test(operation.op+'_real_answer_retains_other_building',async()=>{
   location.search='?test=1';
@@ -31,6 +39,11 @@ for(const {before,operation,answer} of input.answers){
    await v.setEditableLevel('pool-house:L1');
    const other=v.groups.levels['main-house:L1'];
    const local=applyLocal(before,operation).plan;
+   if(['move_hosted','resize_opening'].includes(operation.op)){
+    console.log('OPENING_ANSWER_DIFF '+JSON.stringify({op:operation.op,diffs:answerDiff(local,answer)}));
+    assert.notEqual(planContentKey(local),planContentKey(answer),'real answer changes provenance');
+    assert.equal(planRenderKey(local),planRenderKey(answer),'opening answer has no render correction');
+   }
    const previewStart=performance.now();
    v.rebuildLevel('pool-house','L1',local,null,{keep:true});
    const previewMs=performance.now()-previewStart;

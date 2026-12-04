@@ -4,16 +4,23 @@ import { Matrix3, Matrix4, Vector3 } from 'three';
 export const PARITY_PROVEN = new Set(["add_porch_post", "add_porch_stair", "batch", "delete_porch_post", "delete_porch_stair", "move_hosted", "move_joints", "move_site_item", "resize_opening", "set_room_kind", "set_yard_look", "split_wall", "update_pool_feature", "update_porch_post", "update_porch_stair", "update_site_shape"]);
 const PICK_MASK = (1 << 31) >>> 0;
 const rounded = (value, precision) => Math.round(value * precision) / precision || 0;
+// Authorship provenance never changes generated geometry. Share this rule with
+// settle's deformable-record comparison and the editor's correction safety net.
+export const renderRecord = record => Object.fromEntries(Object.entries(record).filter(([key]) => key !== 'src'));
 // Compare plan records at the position fingerprint's precision. Object insertion
 // order is transport detail; array order and every authored field still count.
-export function planContentKey(value) {
+function contentKey(value, renderOnly) {
   return JSON.stringify(value, (_key, item) => {
     if (typeof item === 'number') return rounded(item, 1000);
-    if (item && typeof item === 'object' && !Array.isArray(item))
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      if (renderOnly) item = renderRecord(item);
       return Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]));
+    }
     return item;
   });
 }
+export const planContentKey = value => contentKey(value, false);
+export const planRenderKey = value => contentKey(value, true);
 const materialKey = m => JSON.stringify([m.userData?.materialKey || m.name || m.type,
   m.color?.getHexString() ?? null, !!m.transparent, rounded(m.opacity ?? 1, 100), m.side ?? null, !!m.map]);
 const named = o => o.name || `${o.type}[${o.parent ? o.parent.children.filter(c => c.type === o.type).indexOf(o) : 0}]`;

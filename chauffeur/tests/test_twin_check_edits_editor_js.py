@@ -18,6 +18,33 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
  if(config.persisted){assert.equal(toggle.checked,true);window.dispatchEvent(new Event('pagehide'));console.log('Stored check-mode preference restored on boot');process.exit(0);}
  assert.equal(toggle.checked,false);let calls=0;const tables=[];
  console.table=rows=>tables.push(rows);
+ if(config.openingCorrection){
+  const seen=[],refreshes=[];
+  const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+  editorView.settle=async(p,info)=>{seen.push(info.op);editorView.plan=p;
+   return {path:'deform',selection:info.selection,buildings:['b']};};
+  editorView.refreshBuildings=async ids=>refreshes.push(ids);
+  const operation=config.openingCorrection==='unproven_geometry'
+   ? {op:'move_wall',building:'b',wall:'w',by:1}
+   : {op:'resize_opening',building:'b',id:'door',width:4};
+  // The drag preview is already installed, as in the live opening release.
+  const local=applyLocal(sceneOptions.getPlan(),operation).plan;
+  editorView.plan=structuredClone(local);
+  const gate=deferred();holdResponse=gate;
+  const save=hooks.op(operation,{drag:true,local,selection:{pieceId:'door',buildingId:'b'}});
+  await until(()=>writes.length===1);
+  plan.buildings[0].openings[0].src={person:true};
+  if(config.openingCorrection==='proven_opening_geometry')plan.buildings[0].openings[0].at+=.5;
+  if(config.openingCorrection==='proven_wall_geometry'||config.openingCorrection==='unproven_geometry')
+   plan.buildings[0].walls[0].from[0]+=.5;
+  gate.resolve();await save;await wait(800);
+  assert.deepEqual(seen,[null],'answer deforms without claiming the correction is proven');
+  assert.deepEqual(refreshes,config.openingCorrection==='proven_src'?[]:[['b']],
+   'provenance alone needs no net; corrected geometry still gets the net');
+  assert.deepEqual(alerts,[]);assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
+  assert.equal(window.__editor.editRefreshIdle(),true);
+  window.dispatchEvent(new Event('pagehide'));console.log('Opening correction '+config.openingCorrection+' passed');process.exit(0);
+ }
  if(config.serverPost){
   const seen=[],refreshes=[];
   const {before,answer,operation}=config.serverPost;
@@ -241,7 +268,8 @@ if __name__ == '__main__':
     try:
         ids = sorted(set(re.findall(r'id="([\w-]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))) | {'piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect', 'editor-save-state', 'rail-select', 'rail-move', 'rail-rotate', 'rail-scale', 'rail-library'})
         failed = 0
-        for options in ({}, {'persisted': True}, {'retries': True}, {'safety': True}, {'refreshFailures': True}, {'refreshCap': True}, {'correction': True}, {'preview': True}, {'localFailure': True}, {'serverPost': post_answer()}, {'serverPost': post_answer(True), 'correctPost': True}):
+        for options in ({}, {'persisted': True}, {'retries': True}, {'safety': True}, {'refreshFailures': True}, {'refreshCap': True}, {'correction': True}, {'preview': True}, {'localFailure': True}, {'serverPost': post_answer()}, {'serverPost': post_answer(True), 'correctPost': True},
+                        *({'openingCorrection': case} for case in ('proven_src', 'proven_opening_geometry', 'proven_wall_geometry', 'unproven_geometry'))):
             failed += bool(run(DRIVER, {'stubs': STUBS, 'ids': ids, 'case': 'check_edits', **options}, timeout=45))
     finally:
         shutil.rmtree(data_dir)

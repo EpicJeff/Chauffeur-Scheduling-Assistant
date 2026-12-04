@@ -206,6 +206,8 @@ def _assert_after_release(page, release, expected):
     assert result['ok'] is True, result
     timing = page.evaluate('(before)=>window.__parityRefresh.length>before?window.__parityRefresh.at(-1):null', before)
     refreshes = page.evaluate('(before)=>window.__parityRefresh.slice(before)', before)
+    if expected == 'move_hosted' and HOUSE in ('fixture', 'demo'):
+        assert not refreshes, f'Proven opening move scheduled {len(refreshes)} safety refreshes'
     print('LIVE_PARITY ' + json.dumps({**{key: value for key, value in sample.items() if key != 'released'},
                                      'op': expected, 'house': HOUSE,
                                      'refresh_ms': timing['end']-timing['start'] if timing else None,

@@ -17,9 +17,19 @@ PREFIX = BUILDING_DRIVER.split('await test(', 1)[0].replace('return next(spec, c
     }`),shortCircuit:true};
   return next(spec, ctx);""")
 DRIVER = PREFIX + r"""
-const {fingerprintScene:fp,diffFingerprints:diff,PARITY_PROVEN}=await import(file('static/twin/scene_parity.js'));
+const {fingerprintScene:fp,diffFingerprints:diff,PARITY_PROVEN,planContentKey,planRenderKey}=await import(file('static/twin/scene_parity.js'));
 const geometry=()=>new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute([0,0,0,1,0,0,0,1,0],3));
 const mesh=(id='wall')=>{const m=new T.Mesh(geometry(),new T.MeshStandardMaterial({name:'wall',color:0xabcdef}));Object.assign(m.userData,{buildingId:'a',pieceId:id});return m;};
+await test('render_key_ignores_provenance_but_retains_geometry',()=>{
+ const before={buildings:[{id:'a',openings:[{id:'window',at:4,width:3,src:{step:'draft'}}]}]};
+ const answer={buildings:[{openings:[{src:{person:true},width:3,at:4,id:'window'}],id:'a'}]};
+ assert.notEqual(planContentKey(before),planContentKey(answer));
+ assert.equal(planRenderKey(before),planRenderKey(answer));
+ for(const field of ['at','width','wall','model','materials','future_shape']){
+  const corrected=structuredClone(answer);corrected.buildings[0].openings[0][field]='changed';
+  assert.notEqual(planRenderKey(answer),planRenderKey(corrected),field+' must still invalidate');
+ }
+});
 await test('batch_order_and_indexing',()=>{
  const a=mesh(),b=mesh();b.geometry.setIndex([0,1,2]);b.position.x=2;
  const root=new T.Group().add(a,b),other=new T.Group().add(b.clone(),a.clone());
