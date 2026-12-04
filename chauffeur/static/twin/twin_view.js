@@ -64,6 +64,24 @@ import { freezeViewerMatrices } from './static_matrices.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { fixtureModelsKey } from './fixture_models.js';
 
+// A recut owns both host walls, including the wall an opening just left.
+function changedOpeningWalls(before, after, levelId = null) {
+  const walls = new Set(), oldOpenings = new Map((before.openings || []).map(o => [o.id, o]));
+  for (const opening of after.openings || []) {
+    const old = oldOpenings.get(opening.id);
+    if (!old || ['wall', 'at', 'width', 'sill', 'head'].every(k => old[k] === opening[k])) continue;
+    for (const id of [old.wall, opening.wall])
+      if (after.walls.some(w => w.id === id && (levelId === null || w.level === levelId))) walls.add(id);
+  }
+  return walls;
+}
+function openingPatchHasGhost(before, after, walls) {
+  return [before, after].some(b =>
+    b.walls.some(w => walls.has(w.id) && w.state === 'ghost')
+    || (b.openings || []).some(o => walls.has(o.wall) && o.state === 'ghost')
+    || (b.anchors || []).some(a => walls.has(a.host?.wall) && a.state === 'ghost'));
+}
+
 export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, bake = true, site = {}, stage = null } = {}) {
   kit = kit || {};
   kit.manifest ||= manifest(kit);
@@ -1556,27 +1574,31 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // Keep selection materials alive throughout a gesture. Replacing every
       // tinted/ghosted material per update churns the renderer's shader cache.
       const changedPieces = new Set();
+      let patchedOpeningObjects = null;
       const wallsBefore = new Map(before.walls.map(w => [w.id, w]));
       const roomsBefore = new Map(before.rooms.map(r => [r.id, r]));
+      const openingWalls = changedOpeningWalls(before, after, levelId);
       const affected = (list, pieces) => touched && !(openingWalls.size && ['anchors', 'items'].includes(list))
         ? pieces.filter(p => touched[list]?.includes(p.id)) : pieces;
       const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-      const openingWalls = new Set();
-      const oldOpenings = new Map((before.openings || []).map(o => [o.id, o]));
-      for (const o of after.openings || []) {
-        const old = oldOpenings.get(o.id);
-        if (!old || same([old.wall, old.at, old.width, old.sill, old.head], [o.wall, o.at, o.width, o.sill, o.head])) continue;
-        for (const id of [old.wall, o.wall]) if (after.walls.some(w => w.id === id && w.level === levelId)) openingWalls.add(id);
-      }
       // A later imported preview may arrive before the previous wall job is
       // ready. Its final patch must include every still-pending wall, including
       // the old wall of an opening that was rehosted during the gesture.
-      if (openingWalls.size) for (const id of pendingOpeningWalls.get(buildingId) || []) openingWalls.add(id);
+      for (const id of pendingOpeningWalls.get(buildingId) || []) openingWalls.add(id);
       const regenerated = new Set(openingWalls);
       for (const o of [...(before.openings || []), ...(after.openings || [])]) if (openingWalls.has(o.wall)) regenerated.add(o.id);
       const openingChildren = new Set((after.anchors || []).filter(p => openingWalls.has(p.host?.wall)).map(p => p.id));
       for (const id of openingChildren) regenerated.add(id);
       if (openingWalls.size) {
+        // Ghost batching owns both a mesh and dashed lines (and its animation
+        // closure). The small patch omits that pass; regenerate this building.
+        if (openingPatchHasGhost(before, after, openingWalls)) {
+          openingVersions.set(buildingId, (openingVersions.get(buildingId) || 0) + 1);
+          pendingOpeningWalls.delete(buildingId);
+          const work = view.refreshBuildings([buildingId], flat).finally(() => openingJobs.delete(work));
+          openingJobs.add(work);
+          return;
+        }
         restoreSelection(); focusStyle.restore(); unlit.restore();
         const model = twin.buildings.get(buildingId).model, owner = twin;
         const patch = buildOpeningPatch(flat, after, openingWalls, kit, tier, {
@@ -1586,14 +1608,19 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const stamp = (openingVersions.get(buildingId) || 0) + 1; openingVersions.set(buildingId, stamp);
         pendingOpeningWalls.set(buildingId, openingWalls);
         const keys = new Set([...regenerated].map(id => `${buildingId}:${id}`));
+        const imported = (after.openings || []).some(o => openingWalls.has(o.wall) && o.model);
         const install = () => {
           if (!disposed && twin === owner && openingVersions.get(buildingId) === stamp) {
             pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore();
-            installOpeningPatch(model, patch, keys);
+            const patched = installOpeningPatch(model, patch, keys);
             pendingOpeningWalls.delete(buildingId);
             for (const [name, material] of patch.materials) { model.materials.set(name, material); twin.materials.set(name, material); }
-            captureBakeMaterials(twin.root);
-            writeWeatherOpen(twin.root, twin.skyCover);
+            for (const object of patched) {
+              captureBakeMaterials(object);
+              // Async imports install after the cover block below has run.
+              if (imported) writeWeatherOpen(object, twin.skyCover);
+            }
+            if (!imported) patchedOpeningObjects = patched;
             pieceVisibility?.apply(scene); paintSelection(); invalidateSelectionBounds();
             sun.shadow.needsUpdate = true; reflections.request(); render();
           }
@@ -1601,10 +1628,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         };
         // Procedural openings update synchronously during a handle drag. Imported
         // models finish off-scene, and stale jobs never overwrite a newer drag.
-        if ((after.openings || []).some(o => openingWalls.has(o.wall) && o.model)) {
+        if (imported) {
           const work = patch.ready.then(install).finally(() => openingJobs.delete(work));
           openingJobs.add(work);
         } else install();
+        // Even a kept, cold-exact patch leaves the building's generation key
+        // and registered bake-source snapshot at the pre-patch plan. buildTwin
+        // must not reuse that mutated model for the old key (e.g. Undo).
         model.stale = true;
         for (const key of keys) changedPieces.add(key);
       }
@@ -1924,8 +1954,15 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         // boundary vertices (including roofs) on the real house fixture.
         if (!openingOnly) refreshSlabCover(twin.root, flat, twin.roofSurfaces, buildingId,
           {postsOnly: postsOnly || !changedPieces.size && pendingPostCover.has(buildingId)});
-        twin.skyCover = createSkyCover(flat, twin.roofSurfaces);
-        writeWeatherOpen(twin.root, twin.skyCover);
+        const nextCover = createSkyCover(flat, twin.roofSurfaces);
+        const sameCover = nextCover.key === twin.skyCover.key;
+        twin.skyCover = nextCover;
+        // A batch or a preview overtaking an import may also move an occluder.
+        // Only an unchanged cover lets us restrict weather to the patched meshes.
+        if (!openingOnly || !sameCover) writeWeatherOpen(twin.root, twin.skyCover);
+        else if (patchedOpeningObjects) {
+          for (const object of patchedOpeningObjects) writeWeatherOpen(object, twin.skyCover);
+        }
         pendingPostCover.delete(buildingId);
       }
       // A gesture deforms retained buffers in place; the next full rebuild
@@ -2012,6 +2049,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         // Only these placement/size fields can be deformed. Model, asset,
         // finishes and any future shape fields need selective regeneration.
         if (!same(hostedShape(before), hostedShape(after))) rebuild = true;
+        const openingWalls = changedOpeningWalls(before, after);
+        if (openingWalls.size && openingPatchHasGhost(before, after, openingWalls)) rebuild = true;
         for (const level of after.levels || []) {
           for (const list of ['walls', 'rooms', 'openings'])
             if (!same(ids(onLevel(before, list, level.id)), ids(onLevel(after, list, level.id)))) rebuild = true;

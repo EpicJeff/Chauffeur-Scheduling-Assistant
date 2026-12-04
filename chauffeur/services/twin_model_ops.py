@@ -2285,7 +2285,11 @@ def material_only(op):
 
 
 def preserves_room_geometry(op):
-    """Edits that leave the wall graph intact retain cached room polygons."""
+    """Edits that retain room outlines can reuse cached room polygons.
+
+    Moving/resizing a hosted opening can change persisted T-junction splits,
+    but splitting a straight boundary does not change the room outline.
+    """
     if isinstance(op, dict) and op.get('op') == 'batch':
         return bool(op.get('ops')) and isinstance(op['ops'], list) and all(preserves_room_geometry(member) for member in op['ops'])
     return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, *twin_porch_stairs.OPS, 'move_posts_to_roof', 'set_yard_look', 'move_hosted', 'resize_opening') or op.get('op') == 'set' and op.get('field') == 'name')

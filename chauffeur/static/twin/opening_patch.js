@@ -1,9 +1,12 @@
 import * as THREE from 'three';
+import { disposeObject } from './twin_library.js';
 
 // Replace generated owners inside retained material batches. Base attributes in
 // neighbouring ranges survive byte-for-byte; the new ranges get cold-build UVs
 // and bake ownership, never stretched trim or an old lightmap allocation.
 export function installOpeningPatch(model, patch, owners) {
+  const keepMaterials = new Set([...model.materials.values(), ...patch.materials.values()]);
+  const patched = new Set();
   const objects = new Set([...owners].flatMap(key => model.pieces.get(key) || []));
   const destinations = new Map();
   for (const key of owners) {
@@ -36,7 +39,7 @@ export function installOpeningPatch(model, patch, owners) {
   }
   for (const object of objects) {
     const geometry = object.geometry, ranges = object.userData.snapRanges;
-    if (!ranges) { object.removeFromParent(); geometry?.dispose(); continue; }
+    if (!ranges) { object.removeFromParent(); disposeObject(object, {keepMaterials}); continue; }
     const kept = ranges.filter(r => !owners.has(`${r.buildingId}:${r.pieceId}`));
     const fresh = additions.get(object) || [];
     const chunks = [...kept.map(range => ({geometry, range})), ...fresh.flatMap(o =>
@@ -50,23 +53,36 @@ export function installOpeningPatch(model, patch, owners) {
       if (['uv2', 'uv3', 'lmRoom', 'lmSkyPage', 'lmLightPage'].includes(name)) continue;
       const sample = chunks.find(c => c.geometry.attributes[name]).geometry.attributes[name];
       const values = new sample.array.constructor(chunks.reduce((n, c) => n + c.range.count, 0) * sample.itemSize);
+      const Attribute = sample.isFloat16BufferAttribute ? THREE.Float16BufferAttribute : THREE.BufferAttribute;
+      const output = new Attribute(values, sample.itemSize, sample.normalized).setUsage(sample.usage ?? sample.data?.usage ?? THREE.StaticDrawUsage);
       let start = 0;
       for (const {geometry: source, range} of chunks) {
         const attribute = source.attributes[name];
-        for (let i = 0; i < range.count; i++) for (let c = 0; c < sample.itemSize; c++)
-          values[(start + i) * sample.itemSize + c] = attribute ? attribute.getComponent(range.start + i, c) : 0;
+        if (attribute && !attribute.isInterleavedBufferAttribute && !attribute.isFloat16BufferAttribute
+            && attribute.normalized === sample.normalized && attribute.itemSize === sample.itemSize
+            && attribute.array.constructor === values.constructor) {
+          // Copy raw storage, including normalized integers, without decoding it.
+          values.set(attribute.array.subarray(range.start * sample.itemSize,
+            (range.start + range.count) * sample.itemSize), start * sample.itemSize);
+        } else if (attribute) {
+          // Interleaved or differently encoded attributes need decoded components;
+          // setComponent encodes them in the destination's normalized storage.
+          for (let i = 0; i < range.count; i++) for (let c = 0; c < sample.itemSize; c++)
+            output.setComponent(start + i, c, attribute.getComponent(range.start + i, c));
+        }
         start += range.count;
       }
-      next.setAttribute(name, new THREE.BufferAttribute(values, sample.itemSize, sample.normalized).setUsage(sample.usage));
+      next.setAttribute(name, output);
     }
     let start = 0;
     for (const {range} of chunks) { nextRanges.push({...range, start}); start += range.count; }
     next.userData = {...geometry.userData, snapRanges: nextRanges};
     next.computeBoundingBox(); next.computeBoundingSphere();
+    patched.add(object);
     object.geometry = next; object.userData.snapRanges = nextRanges;
     geometry.dispose();
   }
-  for (const [object, destination] of loose) destination.add(object);
+  for (const [object, destination] of loose) { destination.add(object); patched.add(object); }
   // Re-index live batches, including shared ones, once all replacements exist.
   for (const key of owners) {
     if (model.pieces.has(key)) model.pieces.get(key).length = 0;
@@ -99,4 +115,5 @@ export function installOpeningPatch(model, patch, owners) {
     model.pieceBounds.set(key, {...fresh, group});
   }
   model.pieces.touch();
+  return patched;
 }

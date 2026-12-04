@@ -99,6 +99,22 @@ for(const [kind,start,end,field,amount] of [
   await view.rebuild(flat);view.setView(B+':L1');
 }
 ok('five exact opening points slide, keep opposite edges fixed, and change head/sill');
+// Pointer bursts recut once per frame, and release flushes the final preview.
+select('opening',O);look([-25,at(opening.at)[1],at(opening.at)[2]+1],at(opening.at));
+const originalRebuildLevel=view.rebuildLevel.bind(view);let recuts=0;
+view.rebuildLevel=(...args)=>{++recuts;return originalRebuildLevel(...args);};
+down(at(opening.at));
+handles.update(event(at(opening.at+.5)));handles.update(event(at(opening.at+1)));
+assert.equal(recuts,0,'no synchronous recut for pointer bursts');
+// This harness has no rAF: the timer fallback must also coalesce deterministically.
+await new Promise(resolve=>setTimeout(resolve,0));
+assert.equal(recuts,1);near(view.plan.buildings.find(b=>b.id===B).openings.find(o=>o.id===O).at,opening.at+1);
+handles.update(event(at(opening.at+1.5)));await handles.finish();
+assert.equal(recuts,2,'release flushes latest preview exactly once');
+await new Promise(resolve=>setTimeout(resolve,0));assert.equal(recuts,2,'cancelled callback cannot recut after release');
+view.rebuildLevel=originalRebuildLevel;await reset();
+ok('opening pointer bursts coalesce and release flushes the latest preview');
+
 
 await reset();select('anchor','switch:t12');
 look([7,11,5],[.5,16.6,4]);

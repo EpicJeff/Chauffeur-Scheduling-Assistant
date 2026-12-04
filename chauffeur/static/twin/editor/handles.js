@@ -53,6 +53,19 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
   const raycaster = new THREE.Raycaster();
   let rows = [], gesture = null, preview = null, lastFrameMs = null, highlightedSide = false;
   const plan = () => preview || getPlan();
+  let openingFrame = null, openingPreview = null;
+  const scheduleFrame = globalThis.requestAnimationFrame?.bind(globalThis) || (fn => setTimeout(fn, 0));
+  const cancelFrame = globalThis.cancelAnimationFrame?.bind(globalThis) || clearTimeout;
+  function flushOpeningPreview() {
+    if (openingFrame !== null) cancelFrame(openingFrame);
+    openingFrame = null;
+    const args = openingPreview; openingPreview = null;
+    if (args) {
+      const started = performance.now();
+      view.rebuildLevel(...args);
+      lastFrameMs = Math.max(.001, performance.now() - started);
+    }
+  }
   function world(building, point) {
     const a = (building.rotation || 0) * Math.PI / 180, [x, y, z] = point, p = building.position || [0, 0];
     return new THREE.Vector3((Math.cos(a) * x - Math.sin(a) * y + p[0]) * FT,
@@ -696,14 +709,20 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     else if (next.host) { next.host.at = next.at; next.host.sill = next.sill; }
     // Keep the last drawable buffers if an edge passes its opposite edge.
     // Still send the release unchanged so refusal and its words come from the server.
-    if (g.list !== 'openings' || next.width > 0 && next.head > next.sill)
-      view.rebuildLevel(building.id, handle.level, preview, { [g.list]: [piece.id] });
+    if (g.list === 'openings') {
+      // Multiple pointer events in one frame share the latest drawable recut.
+      if (next.width > 0 && next.head > next.sill) {
+        openingPreview = [building.id, handle.level, preview, { [g.list]: [piece.id] }];
+        if (openingFrame === null) openingFrame = scheduleFrame(flushOpeningPreview);
+      }
+    } else view.rebuildLevel(building.id, handle.level, preview, { [g.list]: [piece.id] });
     onPreview?.(preview, getSelection()); refresh();
     lastFrameMs = Math.max(.001, performance.now() - started);
   }
   async function finish(cancel = false, clicked = false, exact) {
     if (!cancel && Number.isFinite(exact) && gesture?.event && !['wall', 'joint', 'room', 'room_side'].includes(gesture.handle.kind))
       update(gesture.event, { free: true, typed: exact });
+    flushOpeningPreview();
     const g = gesture, released = preview; gesture = null; preview = null;
     typed.hide();
     if (!g) return;
@@ -784,7 +803,10 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
   view.controls.addEventListener('change', refresh);
   host.addEventListener('twinrebuilt', refresh, { signal });
   window.addEventListener('resize', refresh, { signal });
-  signal.addEventListener('abort', () => { typed.hide(); view.controls.removeEventListener('change', refresh); layer.remove(); }, { once: true });
+  signal.addEventListener('abort', () => {
+    if (openingFrame !== null) cancelFrame(openingFrame);
+    openingFrame = openingPreview = null;
+    typed.hide(); view.controls.removeEventListener('change', refresh); layer.remove(); }, { once: true });
   async function removeAt(event) {
     if (!canEdit() || gesture) return false;
     const handle = hit(event); if (handle?.kind !== 'downspout') return false;

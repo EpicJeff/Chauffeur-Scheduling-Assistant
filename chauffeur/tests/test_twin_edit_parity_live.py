@@ -138,24 +138,37 @@ INSTRUMENT = """async () => {
 START_MEASURE = """() => {
       const v=window.__twin,warm=window.__parityWarm,bake=v.bake?.state?.();
       const m=window.__parityMeasure={release:null,last:null,worst_frame_ms:0,tasks:[],done:false,
-        measure_start:performance.now(),answer_at:null,
+        measure_start:performance.now(),answer_at:null,drag_start:null,drag_last:null,drag_frames:[],
         shader_warmup_finished:window.__editor?.ready===true && warm.pending===0,
         bake_finished:bake?!!bake.key && !bake.baking && !bake.paused && !bake.error
           && bake.done>=bake.total && !bake.stale?.length:null,
         bake_state:bake?{baking:bake.baking,done:bake.done,total:bake.total,
           stale:bake.stale?.length ?? 0,paused:!!bake.paused,error:!!bake.error}:null};
       // Install before release; start counting at the real pointerup boundary.
-      m.frame=t=>{if(m.release!==null){
-        if(m.last!==null)m.worst_frame_ms=Math.max(m.worst_frame_ms,t-m.last);
-        m.last=t;
-      }};
+      m.frame=t=>{
+        if(m.drag_start!==null && m.release===null){
+          if(m.drag_last!==null)m.drag_frames.push(Math.max(0,t-m.drag_last));
+          m.drag_last=t;
+        }
+        if(m.release!==null){
+          if(m.last!==null)m.worst_frame_ms=Math.max(m.worst_frame_ms,t-m.last);
+          m.last=t;
+        }
+      };
       const frame=t=>{m.frame(t);if(!m.done)m.raf=requestAnimationFrame(frame);};
       m.raf=requestAnimationFrame(frame);
       try{m.observer=new PerformanceObserver(list=>m.tasks.push(...list.getEntries()));
         m.observer.observe({type:'longtask',buffered:true});}catch{m.observer=null;}
+      const pressed=event=>{
+        if(event.target!==window.__twin.renderer3.domElement)return;
+        m.drag_start=performance.now();m.drag_last=m.drag_start;
+        document.removeEventListener('pointerdown',pressed,true);
+      };
+      document.addEventListener('pointerdown',pressed,{capture:true});
       const released=event=>{
         if(event.target!==window.__twin.renderer3.domElement)return;
         m.release=performance.now();m.last=m.release;
+        if(m.drag_last!==null)m.drag_frames.push(Math.max(0,m.release-m.drag_last));
         document.removeEventListener('pointerup',released,true);
       };
       document.addEventListener('pointerup',released,{capture:true});
@@ -167,7 +180,10 @@ SAMPLE = """() => {
       const inWindow=row=>row.start<m.end && (row.end??m.end)>=m.release;
       const settles=window.__paritySettles.filter(inWindow).map(row=>({...row,start:relative(row.start),end:relative(row.end)}));
       const correction=settles.filter(row=>row.phase==='correction').at(-1);
-      return {released:m.release,worst_frame_ms:m.worst_frame_ms,long_tasks_ms:m.long_tasks_ms,
+      const drag=m.drag_frames.slice().sort((a,b)=>a-b),n=drag.length;
+      const drag_frames_ms={count:n,median:n?(drag[Math.floor((n-1)/2)]+drag[Math.floor(n/2)])/2:null,
+        p95:n?drag[Math.ceil(n*.95)-1]:null,max:n?drag[n-1]:null};
+      return {drag_frames_ms,released:m.release,worst_frame_ms:m.worst_frame_ms,long_tasks_ms:m.long_tasks_ms,
         max_long_task_ms:m.max_long_task_ms,long_tasks:m.long_tasks,
         measure_start:m.measure_start,shader_warmup_finished:m.shader_warmup_finished,
         bake_finished:m.bake_finished,bake_state:m.bake_state,
