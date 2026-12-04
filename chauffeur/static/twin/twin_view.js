@@ -190,6 +190,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let twin = null, disposed = false, revision = 0, bakeSignature = null;
   let generatedPorches = new Map(), generatedColumns = new Map();
   const pendingPostCover = new Set();
+  const pendingItemPlans = new Map();
   const openingJobs = new Set(), openingVersions = new Map(), pendingOpeningWalls = new Map();
   const ghostOpeningPreviews = new Set(), ghostOpeningJobs = new Map();
   const porchGeometry = building => {
@@ -1563,9 +1564,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
       }
     },
-    // A post preview installs its plan but leaves screens and rain cover for
-    // release, so an unchanged plan still needs a settle.
-    hasPendingPreview() { return pendingPostCover.size > 0; },
+    // Previews may install a plan with deferred cover or an item change that
+    // needs generation. An unchanged release plan must still finish that work.
+    hasPendingPreview() { return pendingPostCover.size > 0 || pendingItemPlans.size > 0; },
     rebuildLevel(buildingId, levelId, flat, touched = null, { keep = false, postPreview = false } = {}) {
       const key = `${buildingId}:${levelId}`, group = twin?.groups.levels[key];
       const before = plan.buildings.find(b => b.id === buildingId), after = flat.buildings.find(b => b.id === buildingId);
@@ -1589,6 +1590,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const affected = (list, pieces) => touched && !(openingWalls.size && ['anchors', 'items'].includes(list))
         ? pieces.filter(p => touched[list]?.includes(p.id)) : pieces;
       const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      // Only ordinary item placement, uniform scale and yaw deform here.
+      // Preserve generation for lamp mounts, axis scales, finishes and future
+      // shape fields even when a preview already installed the release plan.
+      const itemShape = b => (b.items || []).map(p => Object.fromEntries(Object.entries(renderRecord(p))
+        .filter(([k]) => !['host', 'position', 'offset', ...(p.object_kind !== 'lamp' ? ['scale', 'rotation'] : [])].includes(k))));
+      const itemBaseline = pendingItemPlans.get(buildingId) || before;
+      if (!same(itemShape(itemBaseline), itemShape(after))) pendingItemPlans.set(buildingId, itemBaseline);
+      else pendingItemPlans.delete(buildingId);
       // A later imported preview may arrive before the previous wall job is
       // ready. Its final patch must include every still-pending wall, including
       // the old wall of an opening that was rehosted during the gesture.
@@ -1651,7 +1660,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const x = wall.to[0] - wall.from[0], y = wall.to[1] - wall.from[1], length = Math.hypot(x, y);
         return { x: x / length, y: y / length, length };
       };
-      const update = (id, deform, room = null) => {
+      const update = (id, deform, room = null, normalTransform = null) => {
         const piece = `${buildingId}:${id}`, record = twin.pieceBounds.get(piece);
         if (!record) return;
         changedPieces.add(piece);
@@ -1741,7 +1750,19 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
               if (owned) positions.addUpdateRange(range.start * 3, range.count * 3);
             }
             positions.needsUpdate = true;
-            if (owned) {
+            if (normalTransform && geometry.attributes.normal) {
+              // Imported models retain authored smooth normals. An object
+              // transform rotates them rather than flattening each triangle.
+              const normal = geometry.attributes.normal, n = new THREE.Vector3();
+              for (const r of owned || [{start: 0, count: normal.count}]) {
+                for (let i = r.start; i < r.start + r.count; i++) {
+                  n.fromBufferAttribute(normal, i).applyMatrix3(normalTransform).normalize();
+                  normal.setXYZ(i, n.x, n.y, n.z);
+                }
+                normal.addUpdateRange(r.start * 3, r.count * 3);
+              }
+              normal.needsUpdate = true;
+            } else if (owned) {
               // snapRanges describe non-indexed triangles. Recompute only
               // their normals, preserving every neighbour's attributes.
               const normal = geometry.attributes.normal;
@@ -1930,21 +1951,28 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             while (parent && !parent.userData.levelKey) parent = parent.parent;
             const wallId = piece.host?.wall || piece.wall;
             const oldWall = wallsBefore.get(old.host?.wall || old.wall), wall = after.walls.find(w => w.id === wallId);
-            const angle = (list !== 'items' || piece.object_kind === 'lamp') && oldWall && wall ? Math.atan2(wall.to[1] - wall.from[1], wall.to[0] - wall.from[0])
+            let angle = (list !== 'items' || piece.object_kind === 'lamp') && oldWall && wall ? Math.atan2(wall.to[1] - wall.from[1], wall.to[0] - wall.from[0])
               - Math.atan2(oldWall.to[1] - oldWall.from[1], oldWall.to[0] - oldWall.from[0])
               + ((old.host?.side === 'right') !== (piece.host?.side === 'right') ? Math.PI : 0) : 0;
+            const itemTransform = list === 'items' && piece.object_kind !== 'lamp';
+            const scale = itemTransform ? (piece.scale ?? 1) / (old.scale ?? 1) : 1;
+            if (itemTransform) angle += ((piece.rotation || 0) - (old.rotation || 0)) * Math.PI / 180;
             const resized = list === 'openings' && !same([old.width, old.sill, old.head], [piece.width, piece.sill, piece.head]);
-            if (!a || !b || same(a, b) && !angle && !resized || parent?.userData.levelKey !== key) continue;
+            if (!a || !b || same(a, b) && !angle && scale === 1 && !resized || parent?.userData.levelKey !== key) continue;
             const c = Math.cos(angle), s = Math.sin(angle);
             update(piece.id, (x, y, z) => {
               let dx = x - a[0], dy = y - a[1], dz = z - a[2];
+              if (itemTransform) {
+                dx *= scale; dy *= scale;
+                dz = (dz - (old.elevation || 0)) * scale + (piece.elevation || 0);
+              }
               if (list === 'openings' && oldWall) {
                 const axis = direction(oldWall), extra = (dx * axis.x + dy * axis.y) * (piece.width / old.width - 1);
                 dx += axis.x * extra; dy += axis.y * extra;
                 dz *= (piece.head - piece.sill) / (old.head - old.sill);
               }
               return [b[0] + dx * c - dy * s, b[1] + dx * s + dy * c, b[2] + dz];
-            });
+            }, null, itemTransform ? new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRotationY(angle)) : null);
           } catch { /* Missing hosts keep their ghost geometry. */ }
         }
       }
@@ -2026,7 +2054,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     async settle(nextPlan, { buildingId = null, levelId = null, touched = null, selection = null, timing = null, op = null } = {}) {
       if (openingJobs.size) await Promise.all([...openingJobs]);
-      const beforePlan = plan, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const beforePlan = pendingItemPlans.size ? {...plan, buildings: plan.buildings.map(b => pendingItemPlans.get(b.id) || b)} : plan;
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       const deformable = new Set(['at', 'wall', 'host', 'offset', 'position', 'width', 'sill', 'head']);
       const hostedShape = b => ['openings', 'items', 'anchors'].map(list => (b[list] || [])
         .map(p => ({ ...Object.fromEntries(Object.entries(renderRecord(p)).filter(([k]) => !deformable.has(k))
@@ -2138,7 +2167,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           twin.effects.group.removeFromParent();
           disposeObject(twin.effects.group);
         }
-        if (effects) twin.root.add(effects.group);
+        if (effects) {
+          twin.root.add(effects.group);
+          // Match buildTwin's adoption: new effect meshes need exposure too.
+          writeWeatherOpen(effects.group, twin.skyCover);
+        }
         twin.effects = effects;
         twin.effectsKey = nextEffectsKey;
       }
@@ -2312,6 +2345,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       generatedPorches = new Map(nextPlan.buildings.map(b => [b.id,porchGeometry(b)]));
       generatedColumns = new Map(nextPlan.buildings.map(b => [b.id,structuredClone(allPorches(b))]));
       pendingPostCover.clear();
+      pendingItemPlans.clear();
       pendingOpeningWalls.clear(); ghostOpeningPreviews.clear();
       freezeViewerMatrices(twin, {editor});
       // A roof edit can reuse the entire yard. Its cover still follows the

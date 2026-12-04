@@ -256,6 +256,40 @@ await test('unfocused_batch_without_ranges_is_skipped',async()=>{
   for(const {o,values} of batches)assert.deepEqual(Array.from(o.geometry.attributes.position.array),values);
  }finally{v.dispose();}
 });
+await test('item_preview_scale_rotation_and_cancel_match_cold_without_generation',async()=>{
+ const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
+ const original=GLTFLoader.prototype.loadAsync,fetchBefore=globalThis.fetch;
+ const asset='test-preview-object';kit.manifest[asset]={model:'model.gltf',files:{'model.gltf':true}};
+ window.location={href:'http://test/house/twin'};globalThis.fetch=async()=>({ok:false,status:404});
+ GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(
+  new T.SphereGeometry(1,8,6).scale(1,2,3),new T.MeshStandardMaterial({name:'preview-object'})))});
+ let v;
+ try{
+  const p=fixture();p.buildings[0].items=[
+   {id:'moving',asset,host:{floor:'room',u:.3,v:.5}},
+   {id:'neighbour',asset,host:{floor:'room',u:.7,v:.5}}];
+  v=await mount(p);const group=v.groups.levels['a:L1'],other=v.groups.levels['b:L1'];
+  const buffers=[];group.traverse(o=>{if(o.userData.snapRanges?.some(r=>r.pieceId==='moving'))buffers.push({o,g:o.geometry,
+   arrays:Object.fromEntries(Object.entries(o.geometry.attributes).map(([name,a])=>[name,a.array]))});});
+  assert.ok(buffers.length,'real smooth model geometry');
+  const baseline=structuredClone(v.plan);
+  for(const properties of [{scale:1.2},{scale:.8,rotation:45},{}]){
+   const next=structuredClone(baseline);Object.assign(next.buildings[0].items[0],properties);reset();
+   v.rebuildLevel('a','L1',next,{items:['moving']});
+   assert.equal(generations,0);assert.equal(v.groups.levels['a:L1'],group);assert.equal(v.groups.levels['b:L1'],other);
+   assert.equal(v.hasPendingPreview(),false);
+   for(const {o,g,arrays} of buffers){assert.equal(o.geometry,g);for(const [name,array] of Object.entries(arrays))assert.equal(g.attributes[name].array,array);}
+   const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+  }
+  // Axis-scale and other unsupported preview shapes still use generation;
+  // proving uniform scale/yaw must not remove their previous safety repair.
+  const next=structuredClone(baseline);next.buildings[0].items[0].scale_axes=[1.3,1,1];reset();
+  v.rebuildLevel('a','L1',next,{items:['moving']});assert.equal(v.hasPendingPreview(),true);
+  assert.equal((await v.settle(next)).path,'rebuild');assert.equal(generations,1);
+  assert.equal(v.hasPendingPreview(),false);assert.equal(v.groups.levels['b:L1'],other);
+  const settled=await v.verifyParity();assert.equal(settled.ok,true,JSON.stringify(settled.diffs));
+ }finally{v?.dispose();delete kit.manifest[asset];GLTFLoader.prototype.loadAsync=original;globalThis.fetch=fetchBefore;}
+});
 await test('batched_room_drag_reuses_arrays_and_preserves_neighbours',async()=>{
  const plan=fixture();plan.buildings[0].rooms.push({id:'neighbour',level:'L1',polygon:square(20,0),state:'settled'});
  const v=await mount(plan,null);try{

@@ -122,9 +122,9 @@ const expected={
   "resize_opening": true,
   "resize_opening_kept": true,
   "set_object": true,
-  "set_object_kept": false,
+  "set_object_kept": true,
   "set_object_rotate": true,
-  "set_object_rotate_kept": false,
+  "set_object_rotate_kept": true,
   "set_object_site": true,
   "set_object_site_kept": true,
   "move_hosted_roof": true,
@@ -133,9 +133,9 @@ const expected={
   "set_room_kind": true,
   "set_yard_look": true,
   "split_wall": true,
-  "update_effect_fixture": false,
-  "update_light_fixture": false,
-  "update_pad": false,
+  "update_effect_fixture": true,
+  "update_light_fixture": true,
+  "update_pad": true,
   "update_pool_feature": true,
   "update_porch_post": true,
   "update_porch_post_kept": true,
@@ -190,15 +190,24 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   if(id.includes('_porch_stair'))assert.ok([...fingerprintScene(v.scene).values()].some(r=>r.owner==='a:pstair:porch:0'),'fixture draws stairs');
   if(id.includes('_porch_post_screened'))assertScreenedCoverage(v.scene);
   const local=applyLocal(plan,operation);assert.ok(local,'local case '+id);assert.notDeepEqual(local.plan,plan,'case must edit '+id);
+  const previewStart=performance.now();
+  const retainedLevel=v.groups.levels['a:L1'],retainedBuilding=v.groups.levels['b:L1'];
   if(kept && local.building)v.rebuildLevel(local.building,local.level||'L1',local.plan,
    operation.op==='update_porch_post'?{columns:[operation.post]}:
     operation.op==='update_porch_stair'?{porch_stairs:[operation.stair]}:local.touched,
    operation.op==='update_porch_post'?{postPreview:true}:{});
+  const preview_ms=performance.now()-previewStart,releaseStart=performance.now();
   // Mirror the editor: post previews install the plan but leave screens and
   // rain cover pending, so release settles while the view reports that.
   const settled=planContentKey(v.plan)===planContentKey(local.plan) && !v.hasPendingPreview()?{path:'installed'}:
    await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
-  await yardIdle(v);const result=await v.verifyParity();
+  await yardIdle(v);const release_ms=performance.now()-releaseStart;
+  if(['set_object_kept','set_object_rotate_kept'].includes(id)){
+   assert.equal(settled.path,'installed','object transforms finish in the preview');
+   assert.ok(v.groups.levels['a:L1']===retainedLevel,'transform retains the edited level');
+   assert.ok(v.groups.levels['b:L1']===retainedBuilding,'transform retains the neighbour');
+  }
+  const result=await v.verifyParity();
   assert.notEqual(result.ok,null,id+' must settle');
   let refresh_ms=null;
   if(!result.ok){
@@ -216,7 +225,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
     yardCurrent?'refresh retains the settled yard':'refresh replaces the stale kept-preview yard');
    assert.equal(refreshedYard.userData.yardKey,expectedYard,'refresh installs the final yard');
   }
-  rows.push({case:id,op:operation.op,ok:result.ok,path:settled.path,owners:[...new Set(result.diffs.map(d=>d.owner))],ms:performance.now()-start,refresh_ms});
+  rows.push({case:id,op:operation.op,ok:result.ok,path:settled.path,owners:[...new Set(result.diffs.map(d=>d.owner))],ms:performance.now()-start,preview_ms,release_ms,refresh_ms});
  }finally{v?.dispose();}
 }
 console.log('CORPUS '+JSON.stringify(rows));
@@ -246,11 +255,11 @@ if __name__ == '__main__':
         failed |= bool(code)
         rows.extend(json.loads(line[7:]) for line in out.splitlines() if line.startswith('CORPUS '))
     rows = [r for group in rows for r in group]
-    print('| case | parity | path | diff owners | total ms | refresh ms |')
-    print('|---|---|---|---|---:|---:|')
+    print('| case | parity | path | diff owners | total ms | preview ms | release ms | refresh ms |')
+    print('|---|---|---|---|---:|---:|---:|---:|')
     for r in rows:
         refresh = '-' if r['refresh_ms'] is None else f"{r['refresh_ms']:.1f}"
-        print(f"| {r['case']} | {'pass' if r['ok'] else 'fail'} | {r['path']} | {', '.join(r['owners']) or '-'} | {r['ms']:.1f} | {refresh} |")
+        print(f"| {r['case']} | {'pass' if r['ok'] else 'fail'} | {r['path']} | {', '.join(r['owners']) or '-'} | {r['ms']:.1f} | {r['preview_ms']:.1f} | {r['release_ms']:.1f} | {refresh} |")
     proven = sorted(op for op in {r['op'] for r in rows} if all(r['ok'] for r in rows if r['op'] == op))
     # Exact membership is derived across every variant, never a single happy path.
     source = (ROOT / 'static/twin/scene_parity.js').read_text(encoding='utf-8')
