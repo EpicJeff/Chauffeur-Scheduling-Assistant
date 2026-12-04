@@ -60,4 +60,30 @@ class GableEnds(unittest.TestCase):
                       walls=[dict(id='w',level='L1',exterior=True,thickness=.5,**{'from':point([0,0]),'to':point([12,0])})])
         self.assertEqual(roofs.walled_gable_end_choices(section,building),{'y0':['open','closed','pent'],'y1':['open','pent']})
 
+    def test_shed_refuses_pent_but_saves_closed_on_both_rakes(self):
+        for low_side in ['x0', 'x1']:
+            before=self.model(); b=before['buildings'][0]
+            b['roofs']=[roofs.from_section(dict(id='r',kind='shed',low_side=low_side,rect=[0,-6,20,0],plate=10,pitch=6,overhang=1))]
+            for side in ['y0', 'y1']:
+                op=dict(op='set',building=b['id'],id='r',field='gable_ends',value={side:'pent'})
+                with self.assertRaisesRegex(ValueError, 'roof across'):
+                    ops.apply(before,op)
+            after,_=ops.apply(before,{**op,'value':{'y0':'closed'}})
+            self.assertEqual(after['buildings'][0]['roofs'][0]['gable_ends'],{'y0':'closed'})
+
+    def test_empty_edit_refused(self):
+        before=self.model(); b=before['buildings'][0]
+        b['roofs']=[roofs.from_section(dict(id='r',kind='gable',ridge='y',rect=[0,-6,20,0],plate=10,pitch=6,overhang=1))]
+        op=dict(op='set',building=b['id'],id='r',field='gable_ends',value={})
+        with self.assertRaisesRegex(ValueError, 'Open'):
+            ops.apply(before,op)
+
+    def test_stale_choices_pruned(self):
+        before=self.model(); b=before['buildings'][0]
+        b['roofs']=[roofs.from_section(dict(id='r',kind='gable',ridge='y',rect=[0,-6,20,0],plate=10,pitch=6,overhang=1))]
+        op=dict(op='set',building=b['id'],id='r',field='gable_ends')
+        b['roofs'][0]['gable_ends']={'x0':'pent','y1':'closed','y0':'pent'}
+        after,_=ops.apply(before,{**op,'value':{'y0':'closed'}})
+        self.assertEqual(after['buildings'][0]['roofs'][0]['gable_ends'],{'y0':'closed'})
+
 if __name__=='__main__':unittest.main()

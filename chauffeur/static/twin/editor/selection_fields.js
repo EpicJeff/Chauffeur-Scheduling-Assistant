@@ -8,6 +8,7 @@ import { EFFECT_TYPES } from '../effects/driver.js';
 import { porchFoundation } from '../twin_porch_foundation.js';
 import { POST_SIZE } from '../porch_posts.js';
 import { walledGableEndChoices } from '../roof_box_contract.js';
+import { flatCeilingOn } from '../ceiling_slots.js';
 import { facingOptions } from './line_fixture_tool.js';
 import { facingNormal } from '../live/fixture_geometry.js';
 
@@ -125,7 +126,7 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
       const owner = ['flat_ceiling', 'porch_beam'].includes(field) && kind === 'porch' ? building.rooms?.find(room => room.id === piece.id) ?? piece : piece;
       if (!owner) continue;
       const value = field === 'length' ? Math.hypot(...piece.to.map((n, i) => n - piece.from[i]))
-        : ['flat_ceiling', 'porch_beam'].includes(field) ? owner[field] !== false
+        : field === 'flat_ceiling' ? flatCeilingOn(owner) : field === 'porch_beam' ? owner.porch_beam !== false
         : field === 'kind' && kind === 'room' ? piece.kind || 'room' : hosted && ['rotation', 'scale'].includes(field) ? piece[field] ?? (field === 'scale' ? 1 : 0) : piece[field] ?? (field === 'floor_offset_ft' ? 0 : '');
       const choices = field === 'kind' ? (kind === 'room' ? ['room', 'porch'] : effectiveKind === 'roof' ? ['hip', 'gable', 'shed', 'flat'] : ['window', 'door', 'slider', 'bifold', 'passage', 'garage'])
         : field === 'ridge' ? ['x', 'y'] : field === 'low_side' ? ['x0', 'x1', 'y0', 'y1'] : null;

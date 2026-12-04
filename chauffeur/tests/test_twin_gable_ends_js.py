@@ -21,6 +21,18 @@ await test('contract allows closed only over an open porch rake, pent over walls
  assert.equal(walledGableEndChoices(s,b).x0,undefined);
  s.support={kind:'post'};assert.deepEqual(walledGableEndChoices(s,b),{});
 });
+await test('shed rakes exclude pent and old pent values still draw closed walls',async()=>{
+ for(const low_side of ['x0','x1']){
+  const b=fixture('shed'),s=b.roof.sections[0];s.low_side=low_side;
+  assert.deepEqual(walledGableEndChoices(s,b),{y0:['open','closed'],y1:['open']});
+  for(const style of ['closed','pent']){
+   s.gable_ends={y0:style};const out=await build(b);
+   assert.ok(parts(out,'gable-end-wall').length,'stored '+style+' keeps shed wall');
+   assert.equal(parts(out,'gable-pent').length,0);
+   assert.equal(parts(out,'gable-pent-soffit').length,0);
+  }
+ }
+});
 await test('closed wall follows aligned wall plane, thickness and roof underside',async()=>{
  const b=fixture('shed'),s=b.roof.sections[0];s.rect=[-4,-6.6,12,0];s.gable_ends={y0:'closed'};
  b.walls.push({id:'aligned',level:'L1',from:[-4,-6],to:[0,-6],height:8,thickness:.8,exterior:true});
@@ -34,6 +46,15 @@ await test('pent fills only rake overhang on porch and walled gable',async()=>{
  const b=fixture();b.roof.sections[0].gable_ends={[side]:'pent'};
  const out=await build(b),rows=parts(out,'gable-pent');assert.ok(rows.length);
  const box=bounds(rows);near(box[0][0],-1);near(box[0][1],13);
+ const soffit=parts(out,'gable-pent-soffit');assert.ok(soffit.length,'pent has an underside');
+ const under=bounds(soffit);for(const k of [0,1])for(const end of [0,1])near(under[k][end],box[k][end]);
+ const area=rows=>rows.reduce((sum,row)=>{for(let i=0;i<row.v.length;i+=3){const [a,b,c]=row.v.slice(i,i+3);
+  sum+=Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))/2;}return sum;},0);
+ near(area(soffit),area(rows));
+ for(const row of soffit)for(let i=0;i<row.v.length;i+=3){
+  const [a,b,c]=row.v.slice(i,i+3);
+  assert.ok((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])<0,'soffit faces down');
+ }
  if(side==='y0'){near(box[1][0],-7);near(box[1][1],-6);}else{near(box[1][0],0);near(box[1][1],1);}
  // The actual eave fascia follows the signed-slope overhang: 10 - 1 * 6/12.
  near(box[2][0],9.5);near(box[2][1],10);
@@ -42,6 +63,37 @@ await test('pent fills only rake overhang on porch and walled gable',async()=>{
  assert.ok(out.roofSurfaces.get('b').eaveAttachments.length,'pent is a weather roof attachment');
  assert.ok(extractEaves({buildings:[b]},out.roofSurfaces).some(e=>e.kind==='attachment'),'pent low edge drips without a gutter');
  }
+});
+await test('pent uses the wall-plane row even when a different row comes first',async()=>{
+ const b=fixture(),s=b.roof.sections[0];s.gable_ends={y0:'pent'};
+ const p=b.porches[0];b.porches=[{...structuredClone(p),id:'first',polygon:rect(0,-5.2,3,0)},
+  {...p,polygon:rect(6,-6,12,0)}];
+ b.walls.push({id:'aligned',level:'L1',from:[6,-6.8],to:[12,-6.8],thickness:.5,exterior:true});
+ const {porchRoofEdges}=await import(file('static/twin/porch_beams.js'));
+ const rows=porchRoofEdges(b,[s]).filter(r=>r.side==='y0');
+ assert.ok(!rows[0].wall);assert.ok(rows.some(r=>r.wall));
+ near(bounds(parts(await build(b),'gable-pent'))[1][1],-6.8);
+});
+await test('walled roof piece and multiple-selection panels show each Ends choice once',async()=>{
+ const {createCards}=await import(file('static/twin/editor/cards.js'));
+ const {roofArea,roofEdges}=await import(file('static/twin/roof_box_contract.js'));
+ const fromSection=s=>({...s,area:roofArea(s),edges:roofEdges(s)});
+ const b=fixture(),s=b.roof.sections[0];b.roofs=[fromSection(s)];
+ const plan={buildings:[b],site:{}},host=document.getElementById('piece-card');
+ const make=selectionStore=>createCards({getPlan:()=>plan,getModel:()=>plan,getLabel:()=>'',canEdit:()=>true,
+  select(){},ask(){},op:async()=>{},edit:async()=>{},selectionStore});
+ make().draw({pieceId:'r',buildingId:'b',kind:'roof'});
+ assert.equal(host.querySelectorAll('h4').filter(n=>textOf(n)==='Ends').length,1);
+ assert.equal(host.querySelectorAll('[aria-label="Front end"]').length,1);
+ assert.equal(host.querySelectorAll('[aria-label="Back end"]').length,1);
+ const s2={...structuredClone(s),id:'r2',roof:'r2'};b.roof.sections.push(s2);b.roofs.push(fromSection(s2));
+ const refs=['r','r2'].map(pieceId=>({pieceId,buildingId:'b',kind:'roof'}));
+ make({members:()=>refs,kinds:()=>['roof'],clear(){}}).draw(refs[0]);
+ const {selectionFields}=await import(file('static/twin/editor/selection_fields.js'));
+ const fields=selectionFields(plan,refs,{getModel:()=>plan});
+ for(const side of ['y0','y1'])assert.equal(fields.filter(f=>f.key==='gable_ends.'+side).length,1);
+ const fillControls=host.querySelectorAll('[aria-label="Front end"]').filter(n=>n.children.some(c=>c.value==='open'));
+ assert.equal(fillControls.length,1,'one fill control, alongside the existing roof-shape control');
 });
 await test('turned walled roof keeps end choices and geometry in its frame',async()=>{
  const {roofPoint}=await import(file('static/twin/roof_supports.js'));

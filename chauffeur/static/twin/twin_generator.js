@@ -2943,7 +2943,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           : boxRect(line-BEAM_WIDTH/2,low,line+BEAM_WIDTH/2,high,z-BEAM_DEPTH,z)),kindMat('trim',porch),null,null,kindRef('trim',porch),'porch-beam');
         const bounds=roofBounds(plainSection),sign=row.side[1]==='0'?-1:1,fasciaLine=bounds[axis+(sign>0?2:0)]+sign*FASCIA.proudFt;
         const apron=[],p=u=>edgePoint(row,u,fasciaLine-sign*FASCIA.proudFt,0);
-        const top=u=>Math.max(z,Math.min(section.plate,heightAt([plainSection],...p(u).slice(0,2)) ?? section.plate));
+        const top=u=>Math.max(z,Math.min(section.plate,heightAt([plainSection],...p(u).slice(0,2)) ?? section.plate)-FASCIA.depthFt);
         // Include the ridge so an apron never crosses a pitched roof shell.
         const cuts=[low,high,(low+high)/2].sort((a,c)=>a-c);
         for(let i=0;i+1<cuts.length;i++){
@@ -2983,12 +2983,12 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       tagPart(mesh(local.roof,roofGeometry(roofFramePositions(section,positions),true),mat('siding',level,siding),null,null,surfaceRef('siding',level,siding),'gable-end-wall'),'gable-end-wall');
     }
     for(const section of patch ? [] : allSections)for(const side of rakeSides(section)) {
-      if(section.gable_ends?.[side]!=='pent')continue;
+      if(section.kind==='shed' || section.gable_ends?.[side]!=='pent')continue;
       const plainSection=section.roof_frame?{...section,roof_frame:null}:section,framed=porchRoofFrame(b,section);
       const axis=side[0]==='x'?0:1,other=1-axis,sign=side[1]==='0'?-1:1,bounds=roofBounds(plainSection);
       const rows=porchEdges.filter(r=>r.section===section&&r.side===side),edge=section.rect[axis+(sign>0?2:0)];
       const aligned=alignedEndWall(framed,(roofLevel(section)||first).id,axis,edge,section.rect[other],section.rect[other+2]);
-      const line=rows[0]?.line ?? aligned?.from[axis] ?? edge,outer=bounds[axis+(sign>0?2:0)];
+      const line=rows.find(r=>r.wall)?.line ?? aligned?.from[axis] ?? rows[0]?.line ?? edge,outer=bounds[axis+(sign>0?2:0)];
       if(sign*(outer-line)<=1e-5)continue;
       const row={axis},low=bounds[other],high=bounds[other+2],slope=(section.pitch || 0)/12;
       const eave=axis ? [bounds[0],(section.rect[1]+section.rect[3])/2] : [(section.rect[0]+section.rect[2])/2,bounds[1]];
@@ -3012,6 +3012,10 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       use(section,'roof',section.id);
       const pent=tagPart(mesh(local.roof,roofGeometry(roofFramePositions(section,top)),mat('roof',roofLevel(section),roofRef(section)),null,null,roofRef(section),'gable-pent'),'gable-pent');
       pent.userData.eaveAttachment=allSections.indexOf(section);
+      const underside=[];
+      for(let i=0;i<top.length;i+=9)
+        for(const start of [i,i+6,i+3])underside.push(top[start],top[start+1],top[start+2]-FASCIA.depthFt);
+      tagPart(mesh(local.roof,roofGeometry(roofFramePositions(section,underside)),kindMat('soffit',section),null,null,kindRef('soffit',section),'gable-pent-soffit'),'gable-pent-soffit');
       const fascia=[];
       for(let i=0;i<polygon.length;i++){
         const p=polygon[i],q=polygon[(i+1)%polygon.length];

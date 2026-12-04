@@ -88,10 +88,12 @@ function corpusFixture(){
    features:[{id:'ledge',kind:'ledge',polygon:square(20,20,2),depth_in:10}]},
   furniture:[{id:'chair',asset:'test-chair',at:[30,0]}],look:{lawn:{tint:'#224422',amount:.2}}};
  if(input.case?.includes('_auto_terrace'))p.site.terraces.push({id:'raised',polygon:square(12.5,0,14),height:2,blend:0});
+ if(input.case?.includes('_porch_beam_room'))b.rooms.push({...structuredClone(b.porches[0]),kind:'porch'});
  return p;
 }
 const cases={
  set_porch_beam:{op:'set',building:'a',id:'porch',field:'porch_beam',value:false},
+ set_porch_beam_room:{op:'set',building:'a',id:'porch',field:'porch_beam',value:false},
  set_gable_ends:{op:'set',building:'a',id:'porch-roof',field:'gable_ends',value:{y0:'pent'}},
  set_closed_end_wall:{op:'set',building:'a',id:'end-source',field:'thickness',value:.8},
  resize_opening_gable:{op:'resize_opening',building:'a',id:'upwin',width:3},
@@ -141,6 +143,7 @@ for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
   "set_porch_beam": true,
+  "set_porch_beam_room": true,
   "set_gable_ends": true,
   "set_closed_end_wall": true,
   "resize_opening_gable": true,
@@ -279,11 +282,18 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   let local;
   if(operation.op==='set'){
    const next=structuredClone(plan),b=next.buildings.find(b=>b.id===operation.building);
-   for(const list of ['porches','walls','roofs'])for(const p of b[list]||[])if(p.id===operation.id)p[operation.field]=operation.value;
+   const lists=id.includes('_porch_beam_room')?['rooms']:['porches','walls','roofs'];
+   for(const list of lists)for(const p of b[list]||[])if(p.id===operation.id)p[operation.field]=operation.value;
    for(const s of b.roof.sections)if(s.id===operation.id)s[operation.field]=operation.value;
    local={plan:next,building:b.id,level:'L1',touched:{}};
   }else local=applyLocal(plan,operation);
   assert.ok(local,'local case '+id);assert.notDeepEqual(local.plan,plan,'case must edit '+id);
+  if(id.includes('_porch_beam_room')){
+   const b=local.plan.buildings[0];assert.equal(b.rooms.find(r=>r.id==='porch').porch_beam,false);
+   assert.equal(b.porches[0].porch_beam,undefined,'only room owns the saved value');
+   let beams=0;v.scene.traverse(o=>{beams+=(o.userData.snapRanges||[]).filter(r=>r.buildingId==='a'&&r.pieceId==='porch'&&(r.part||r.bakePart)==='porch-beam').length;});
+   assert.ok(beams>0,'fixture draws beams before the room edit');
+  }
   const previewStart=performance.now();
   const retainedLevel=v.groups.levels['a:L1'],retainedBuilding=v.groups.levels['b:L1'];
   if(kept && local.building)v.rebuildLevel(local.building,local.level||'L1',local.plan,
@@ -328,6 +338,10 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.ok(v.groups.levels['b:L1']===retainedBuilding,'gable edit retains the neighbour');
   }
   const result=await v.verifyParity();
+  if(id.includes('_porch_beam_room')){
+   let beams=0;v.scene.traverse(o=>{beams+=(o.userData.snapRanges||[]).filter(r=>r.buildingId==='a'&&r.pieceId==='porch'&&(r.part||r.bakePart)==='porch-beam').length;});
+   assert.equal(beams,0,'room-owned false removes porch beams after settle');
+  }
   assert.notEqual(result.ok,null,id+' must settle');
   let refresh_ms=null;
   if(!result.ok){

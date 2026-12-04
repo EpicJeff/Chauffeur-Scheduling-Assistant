@@ -27,6 +27,15 @@ await test('open edges only, dimensions and flat ceiling height',async()=>{
  const front=beams.find(row=>bounds([row])[1][1]<-5);assert.ok(front);assert.deepEqual(bounds([front]).slice(0,2),[[0,12],[-6.25,-5.75]]);
  assert.equal(parts(out,'porch-fascia-extension').length>0,true,'fascia meets beam');
  const connections=parts(out,'porch-fascia-extension');near(bounds(connections)[2][0],8);
+ const {FASCIA}=await import(file('static/twin/trim_dims.js'));
+ const {heightAt}=await import(file('static/twin/twin_roof.js'));
+ for(const row of connections)for(const [x,y,z] of row.v){
+  const axis=bounds([row])[1][1]-bounds([row])[1][0]<1e-5?1:0;
+  const p=axis?[x,y+FASCIA.proudFt]:[x+(x<0?1:-1)*FASCIA.proudFt,y];
+  p[0]=Math.max(-1,Math.min(13,p[0]));p[1]=Math.max(-7,Math.min(1,p[1]));
+  const bottom=Math.min(10,heightAt(b.roof.sections,...p))-FASCIA.depthFt;
+  assert.ok(z<=Math.max(8,bottom)+2e-5,`apron stops at fascia bottom: ${[x,y,z]} > ${bottom}`);
+ }
 });
 await test('switch off removes beam and extensions; legacy beam is not doubled',async()=>{
  const b=fixture();b.roof.sections[0].gable_beam=true;

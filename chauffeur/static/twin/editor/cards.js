@@ -4,6 +4,7 @@ import { drawObjectShelf, isObject } from './object_shelf.js';
 import { solarLayout } from '../twin_solar.js';
 import { isSupported } from '../roof_supports.js';
 import { roofSupportShelf } from './roof_support_shelf.js';
+import { flatCeilingOn } from '../ceiling_slots.js';
 import { roofArea, roofEdges } from '../roof_box_contract.js';
 import { contains } from '../twin_generator.js';
 import { materialLines } from './library.js';
@@ -186,7 +187,8 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
         const { input } = state;
         if (document.activeElement !== input && raw(input) === state.baseline && !state.queued) {
           if (field === 'exterior') input.checked = !!record.piece[field];
-          else if (['flat_ceiling', 'porch_beam'].includes(field)) input.checked = fieldPiece(record, field)?.[field] !== false;
+          else if (field === 'flat_ceiling') input.checked = flatCeilingOn(fieldPiece(record, field));
+          else if (field === 'porch_beam') input.checked = fieldPiece(record, field)?.porch_beam !== false;
           else input.value = display(field, fieldValue(record.piece, field), hosted(record.kind) && record.kind);
           state.baseline = raw(input);
         }
@@ -387,7 +389,8 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       if (kind === 'room' && field === 'kind') input.setAttribute('aria-label', 'Type');
       input.value = display(field, initial, hosted(kind) && kind);
       if (field === 'exterior') input.checked = !!initial;
-      if (['flat_ceiling', 'porch_beam'].includes(field)) input.checked = owner?.[field] !== false;
+      if (field === 'flat_ceiling') input.checked = flatCeilingOn(owner);
+      if (field === 'porch_beam') input.checked = owner?.porch_beam !== false;
       input.disabled = !canEdit() || field === 'length' && !piece.joints?.[1] || ['flat_ceiling', 'porch_beam'].includes(field) && !owner;
       const state = { input, baseline: raw(input), queued: 0, lastQueued: undefined };
       inputs.set(field, state);

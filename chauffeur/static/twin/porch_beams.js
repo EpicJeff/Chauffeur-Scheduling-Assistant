@@ -6,6 +6,14 @@ import { isSupported, roofPoint } from './roof_supports.js';
 export const BEAM_WIDTH = .5, BEAM_DEPTH = .75;
 const EPS = 1e-5;
 const active = p => !['ghost', 'proposal'].includes(p.state);
+function endPorches(building) {
+  // Flat plans carry porches; canonical models carry porches_detail. An
+  // explicitly present collection wins, including an empty collection.
+  const rows=allPorches({...building,porches:building.porches ?? building.porches_detail ?? []});
+  for(const room of building.rooms || [])
+    if(room.kind==='porch' && !rows.some(p=>p.id===room.id))rows.push(room);
+  return rows;
+}
 export function porchOwner(building, porch) {
   return building.rooms?.find(r => r.id === porch.id && r.kind === 'porch') || porch;
 }
@@ -29,12 +37,12 @@ export function alignedEndWall(building, level, axis, line, low, high) {
 export function porchRoofFrame(building, section) {
   if (!section.roof_frame) return building;
   const point=p=>roofPoint(section,p,true),piece=p=>({...p,polygon:p.polygon?.map(point)});
-  return {...building,porch:building.porch&&piece(building.porch),porches:allPorches(building).map(piece),
+  return {...building,porch:building.porch&&piece(building.porch),porches:endPorches(building).map(piece),
     rooms:(building.rooms || []).map(piece),walls:(building.walls || []).map(w=>({...w,from:w.from&&point(w.from),to:w.to&&point(w.to)}))};
 }
 export function porchRoofEdges(building, sections) {
   const rows=[];
-  for (const porch of allPorches(building)) {
+  for (const porch of endPorches(building)) {
     if (!active(porch) || !porch.polygon?.length) continue;
     const owner=porchOwner(building,porch),level=owner.level || porch.level || building.levels?.[0]?.id;
     if (!active(owner)) continue;
@@ -83,7 +91,7 @@ export function porchRoofEdges(building, sections) {
   for(const section of sections.filter(s=>s.roof_frame)){
     const framed=porchRoofFrame(building,section),plain={...section,roof_frame:null};
     for(const row of porchRoofEdges(framed,[plain])){
-      const index=framed.porches.indexOf(row.porch),porch=allPorches(building)[index];
+      const index=framed.porches.indexOf(row.porch),porch=endPorches(building)[index];
       rows.push({...row,porch,owner:porchOwner(building,porch),section,
         sourceWall:row.wall&&(building.walls || []).find(w=>w.id===row.wall.id)});
     }
@@ -94,5 +102,5 @@ export function porchRoofEdges(building, sections) {
 export function gableEndChoices(section, building) {
   const rows=porchRoofEdges(building,[section]);
   return Object.fromEntries(rakeSides(section).map(side=>[side,
-    ['open',...(rows.some(r=>r.side===side)?['closed']:[]),'pent']]));
+    ['open',...(rows.some(r=>r.side===side)?['closed']:[]),...(section.kind==='shed'?[]:['pent'])]]));
 }

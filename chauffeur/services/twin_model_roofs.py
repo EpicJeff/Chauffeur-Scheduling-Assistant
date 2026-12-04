@@ -13,6 +13,7 @@ _SIDES = ('y0', 'x1', 'y1', 'x0')
 
 def walled_gable_end_choices(section, building):
     """Same rectangular rake/open-porch contract as roof_box_contract.js."""
+    eps = 1e-5  # Same plan-space tolerance as porch_beams.js.
     if section.get('roof_frame'):
         frame = section['roof_frame']
         c, s = math.cos(-frame['angle']), math.sin(-frame['angle'])
@@ -23,6 +24,7 @@ def walled_gable_end_choices(section, building):
         def piece(p):
             return {**p, **({'polygon': [point(v) for v in p['polygon']]} if p.get('polygon') else {})}
         local = {**building, 'joints': [{**j, 'at': point(j['at'])} for j in building.get('joints', [])],
+                 'porch': piece(building['porch']) if building.get('porch') else None,
                  'rooms': [piece(p) for p in building.get('rooms', [])],
                  'walls': [{**w, **({key: point(w[key]) for key in ('from', 'to')} if 'from' in w else {})} for w in building.get('walls', [])]}
         for key in ('porches', 'porches_detail'):
@@ -40,6 +42,10 @@ def walled_gable_end_choices(section, building):
     else:
         return {}
     porches = list(building.get('porches', building.get('porches_detail', [])))
+    alias = building.get('porch')
+    if alias and not any(p.get('id') == alias.get('id') if p.get('id') and alias.get('id')
+                         else p.get('polygon') == alias.get('polygon') for p in porches):
+        porches.insert(0, alias)
     for room in building.get('rooms', []):
         if room.get('kind') == 'porch' and not any(p.get('id') == room.get('id') for p in porches):
             porches.append(room)
@@ -52,19 +58,24 @@ def walled_gable_end_choices(section, building):
         for porch in porches:
             if porch.get('state') in ('ghost', 'proposal') or not porch.get('polygon'):
                 continue
-            level = porch.get('level', building.get('levels', [{}])[0].get('id'))
             owner = next((r for r in building.get('rooms', []) if r.get('id') == porch.get('id') and r.get('kind') == 'porch'), porch)
+            level = owner.get('level') or porch.get('level') or next(iter(building.get('levels', [])), {}).get('id')
             lv = next((l for l in building.get('levels', []) if l.get('id') == level), {})
-            if owner.get('state') in ('ghost', 'proposal') or section.get('level', level) != level:
+            if owner.get('state') in ('ghost', 'proposal') or section.get('state') in ('ghost', 'proposal'):
                 continue
-            if not section.get('level') and not lv.get('elevation', 0)+.5 < section['plate'] <= lv.get('elevation', 0)+lv.get('ceiling', 8)+2:
+            if section['plate'] <= lv.get('elevation', 0)+.5:
+                continue
+            if section.get('level'):
+                if section['level'] != level:
+                    continue
+            elif lv and not lv.get('elevation', 0)+.5 < section['plate'] <= lv.get('elevation', 0)+lv.get('ceiling', 8)+2:
                 continue
             for a, c in _segments(porch['polygon']):
-                if abs(a[axis]-c[axis]) > _EPS or abs(a[axis]-edge) > 1+_EPS:
+                if abs(a[axis]-c[axis]) > eps or abs(a[axis]-edge) > 1+eps:
                     continue
                 lo = max(min(a[other], c[other]), section['rect'][other])
                 hi = min(max(a[other], c[other]), section['rect'][other+2])
-                spans = [(lo, hi)] if hi > lo+_EPS else []
+                spans = [(lo, hi)] if hi > lo+eps else []
                 for wall in building.get('walls', []):
                     if wall.get('state') in ('ghost', 'proposal') or wall.get('level') != level or wall.get('kind') in ('porch', 'separator'):
                         continue
@@ -72,24 +83,24 @@ def walled_gable_end_choices(section, building):
                     if p is None or q is None:
                         joints = {j['id']:j['at'] for j in building.get('joints', [])}
                         p, q = [joints[j] for j in wall['joints']]
-                    if abs(p[axis]-q[axis]) > _EPS or abs(p[axis]-a[axis]) > (wall.get('thickness', .5)/2+.05):
+                    if abs(p[axis]-q[axis]) > eps or abs(p[axis]-a[axis]) > (wall.get('thickness', .5)/2+.05):
                         continue
                     start, end = sorted((p[other],q[other]))
-                    spans = [(l,h) for low,high in spans for l,h in ((low,min(high,start)),(max(low,end),high)) if h>l+_EPS]
+                    spans = [(l,h) for low,high in spans for l,h in ((low,min(high,start)),(max(low,end),high)) if h>l+eps]
                 if spans:
                     open_side = True
-        choices[side] = ['open', *(['closed'] if open_side else []), 'pent']
+        choices[side] = ['open', *(['closed'] if open_side else []), *([] if kind == 'shed' else ['pent'])]
     return choices
 
 
 def gable_end_edit(section, building, value):
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or not value:
         raise ValueError('Gable ends must name a rake side and Open, Closed or Closed with roof across.')
     choices = walled_gable_end_choices(section, building)
     if any(side not in choices or style not in choices[side] for side, style in value.items()):
         raise ValueError('Closed needs an open porch rake side; a roof across needs a walled gable or clipped end.')
-    result = {**section.get('gable_ends', {}), **value} if value else {}
-    return {side: style for side, style in result.items() if style != 'open'}
+    result = {**section.get('gable_ends', {}), **value}
+    return {side: style for side, style in result.items() if style != 'open' and style in choices.get(side, [])}
 
 
 def _segments(area):
