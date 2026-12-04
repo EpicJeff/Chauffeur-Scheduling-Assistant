@@ -573,12 +573,12 @@ const key = (node, name) => node.dispatchEvent(new KeyboardEvent('keydown', {bub
 """
 
 
-def run(driver, config=None, prefix='chauffeur_twin_node_', timeout=180, args=()):
+def run(driver, config=None, prefix='chauffeur_twin_node_', timeout=180, args=(), capture=False):
     """Run PRELUDE + driver under node; print its output; return its exit code (0 when node is missing)."""
     node = shutil.which('node')
     if not node:
         print('  skip  node is unavailable')
-        return 0
+        return (0, '  skip  node is unavailable\n') if capture else 0
     paths = []
     try:
         cfg = {'root': ROOT.as_posix(), **(config or {})}
@@ -588,6 +588,8 @@ def run(driver, config=None, prefix='chauffeur_twin_node_', timeout=180, args=()
                 f.write(content)
         result = subprocess.run([node, str(paths[0]), str(paths[1]), *args], capture_output=True, text=True,
                                 encoding='utf-8', timeout=timeout)
+        if capture:
+            return result.returncode, result.stdout + (result.stderr[-3000:] if result.returncode else '')
         print(result.stdout, end='')
         if result.returncode:
             print(result.stderr[-3000:], end='')

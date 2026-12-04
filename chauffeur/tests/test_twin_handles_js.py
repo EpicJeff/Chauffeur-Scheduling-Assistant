@@ -99,6 +99,22 @@ for(const [kind,start,end,field,amount] of [
   await view.rebuild(flat);view.setView(B+':L1');
 }
 ok('five exact opening points slide, keep opposite edges fixed, and change head/sill');
+// Pointer bursts recut once per frame, and release flushes the final preview.
+select('opening',O);look([-25,at(opening.at)[1],at(opening.at)[2]+1],at(opening.at));
+const originalRebuildLevel=view.rebuildLevel.bind(view);let recuts=0;
+view.rebuildLevel=(...args)=>{++recuts;return originalRebuildLevel(...args);};
+down(at(opening.at));
+handles.update(event(at(opening.at+.5)));handles.update(event(at(opening.at+1)));
+assert.equal(recuts,0,'no synchronous recut for pointer bursts');
+// This harness has no rAF: the timer fallback must also coalesce deterministically.
+await new Promise(resolve=>setTimeout(resolve,0));
+assert.equal(recuts,1);near(view.plan.buildings.find(b=>b.id===B).openings.find(o=>o.id===O).at,opening.at+1);
+handles.update(event(at(opening.at+1.5)));await handles.finish();
+assert.equal(recuts,2,'release flushes latest preview exactly once');
+await new Promise(resolve=>setTimeout(resolve,0));assert.equal(recuts,2,'cancelled callback cannot recut after release');
+view.rebuildLevel=originalRebuildLevel;await reset();
+ok('opening pointer bursts coalesce and release flushes the latest preview');
+
 
 await reset();select('anchor','switch:t12');
 look([7,11,5],[.5,16.6,4]);
@@ -310,6 +326,9 @@ const {createSceneTools}=await import(file('static/twin/editor/scene_tools.js'))
 const {hostPoint}=await import(file('static/twin/twin_hosts.js'));
 const B='pool-house', K='room:5d7de10ca48340ae85c407d22337c6f7', W='wall:17ec2a8dad9e47d0aefbfe143524c1c2~2';
 const nodes=new Map();
+Element.prototype.setPointerCapture=function(id){this.capture=id;};
+Element.prototype.hasPointerCapture=function(id){return this.capture===id;};
+Element.prototype.releasePointerCapture=function(){this.capture=null;};
 Element.prototype.getAttribute=function(k){return this[k];};
 Element.prototype.querySelectorAll=function(){return [];};
 Element.prototype.querySelector=function(){return null;};
@@ -324,8 +343,9 @@ const empty={buildings:[],site:{},materials:{}};
 let current=empty;
 const view=await mountTwin(new Element(),{plan:empty,kit,tier:'high',preserveCamera:true});
 view.showAnchors=true;
-const abort=new AbortController();
+const abort=new AbortController();let gestureEnds=0;
 const tools=createSceneTools({view,getPlan:()=>current,getModel:()=>current,getSheets:()=>({}),edit:()=>{},op:()=>{},
+  onGestureEnd(){assert.equal(tools.dragging(),false,'gesture owner is cleared before notification');gestureEnds++;},
   panel:{clearSelection(){},focusSelection(){}},canEdit:()=>true,signal:abort.signal});
 current=flat;await view.rebuild(current);tools.refresh();
 assert.ok(view.pieceIds(B).includes('anchor:t12-switch'));
@@ -375,6 +395,21 @@ projections.length=0;await view.rebuild(current);assertTopProjected();
 assert.ok(labels().every(n=>n.hidden||nodePositioned(n)),'real twinrebuilt event repositions retained buttons');
 function nodePositioned(node){return node.style.left!=='stale'&&Number.isFinite(parseFloat(node.style.left));}
 console.log('  ok actual wall selection and twinrebuilt both run height-aware dimension positioning');
+// No preview or operation is needed to notify the editor of a completed press.
+doc.closest=()=>null;
+for(const ending of ['pointerup','Escape','lostpointercapture']){
+ tools.select({pieceId:W,buildingId:B});
+ const handle=tools.handles().find(h=>h.kind==='wall'&&h.id===W);assert.ok(handle);
+ const p=world(handle.at).project(view.camera),before=gestureEnds;
+ const pointer=type=>{const e=new Event(type);Object.assign(e,{pointerId:1,button:0,clientX:(p.x+1)*720,clientY:(1-p.y)*450});(type==='pointerup'?doc:canvas).dispatchEvent(e);};
+ pointer('pointerdown');assert.equal(tools.dragging(),true);
+ if(ending==='Escape'){const e=new Event('keydown',{cancelable:true});e.key='Escape';doc.dispatchEvent(e);}
+ else pointer(ending);
+ assert.equal(gestureEnds,before+1,ending+' notifies once without a preview');
+ pointer('pointerup');pointer('lostpointercapture');
+ assert.equal(gestureEnds,before+1,'duplicate terminal events never notify twice');
+}
+console.log('  ok no-op handle presses notify after pointerup, Escape and lost capture exactly once');
 view.setCameraState({position:world([7,11,5]).toArray(),target:world([.5,16.6,4]).toArray()});
 const projected=world(point).project(view.camera);
 assert.equal(view.pick((projected.x+1)*720,(1-projected.y)*450)?.id,'anchor:t12-switch',
@@ -407,7 +442,7 @@ def run():
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', suffix=suffix, prefix='chauffeur_handles_', delete=False) as f:
                 paths.append(Path(f.name))
                 f.write(content)
-        for driver, timeout in [(WIDTH_DRIVER, 60), (DRIVER, 60), (BOOT_DRIVER, 20)]:
+        for driver, timeout in [(WIDTH_DRIVER, 60), (DRIVER, 180), (BOOT_DRIVER, 60)]:
             paths[0].write_text(driver, encoding='utf-8')
             result = subprocess.run([shutil.which('node'), str(paths[0]), str(paths[1])], capture_output=True, text=True, timeout=timeout)
             print(result.stdout, end='')

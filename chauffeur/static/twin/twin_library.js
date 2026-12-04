@@ -954,7 +954,7 @@ export function cacheModelMaterials(root, key, cache) {
   textures.forEach(t => t.dispose()); return root;
 }
 
-export function disposeObject(root, { keepMaterials = new Set(), skipMaterials = null } = {}) {
+export function disposeObject(root, { keepMaterials = new Set(), keepGeometries = new Set(), skipMaterials = null } = {}) {
   const keep = expandKeepMaterials(keepMaterials);
   const geometries = new Set(), materials = new Set(), textures = new Set(), keepTextures = new Set(), skeletons = new Set();
   const keepMaps = material => {
@@ -967,7 +967,7 @@ export function disposeObject(root, { keepMaterials = new Set(), skipMaterials =
     o.userData.disposed = true;
     if (o.isInstancedMesh) o.dispose();
     if (o.isSkinnedMesh && o.skeleton && (!cachedSkeletons.has(o.skeleton) || cachedSkeletons.get(o.skeleton) === root)) skeletons.add(o.skeleton);
-    if (o.geometry) geometries.add(o.geometry);
+    if (o.geometry && !keepGeometries.has(o.geometry)) geometries.add(o.geometry);
     for (const m of o.material ? [].concat(o.material) : []) {
       if (keep.has(m) || standalonePartMaterials.has(m)) { keepMaps(m); continue; }
       if (skipMaterials?.has(m)) continue;

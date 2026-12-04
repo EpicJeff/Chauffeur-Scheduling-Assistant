@@ -29,6 +29,7 @@ import { mountDialogs } from './dialog.js';
 import { createContextMenu } from './context_menu.js';
 import { houseMaterialsShelf } from './house_materials.js';
 import { createVisibility, existingPostIds, postParentId } from './visibility.js';
+import { PARITY_PROVEN, planContentKey, planRenderKey } from '../scene_parity.js';
 
 const el = id => document.getElementById(id);
 const notSaved = label => `${label} ${label === 'The selected pieces' ? 'were' : 'was'} not saved`;
@@ -47,6 +48,106 @@ export async function boot() {
   let buildGhosts = null, checks = null, houses = null, drawingStarted = false;
   const statusChip = createStatusChip(el('editor-chip')), seenBuildRounds = new Set();
   const lifecycle = new AbortController();
+  const checkEditsToggle = el('editor-check-edits');
+  let checkEdits = false, checkTimer = null, checkPending = false, checkRevision = 0, lastEditLabel = '';
+  let checkAttempts = 0;
+  const checkPointers = new Set();
+  const refreshPending = new Set();
+  let refreshTopLevel = false, refreshAttempts = 0, refreshInLane = 0;
+  // A late answer may regenerate the same building. Failed requests release
+  // this guard during retry backoff, so offline previews still get repaired.
+  let answersPending = 0;
+  const provenOp = op => {
+    const names = Array.isArray(op) ? op : [op];
+    return names.length > 0 && names.every(name => PARITY_PROVEN.has(name));
+  };
+  const operationNames = operation => operation.op === 'batch'
+    ? [...new Set(operation.ops.flatMap(operationNames))] : [operation.op];
+  function scheduleBuildingRefresh(ids, topLevel = false) {
+    for (const id of ids || []) if (id != null) refreshPending.add(id);
+    refreshTopLevel ||= topLevel;
+    refreshAttempts = 0;
+    if (refreshPending.size || refreshTopLevel) scheduleEditCheck();
+  }
+  try { checkEdits = localStorage.getItem('twin-check-edits') === 'true'; } catch { /* Keep the opt-in in memory. */ }
+  checkEditsToggle.checked = checkEdits;
+  function cancelEditCheck() {
+    ++checkRevision; clearTimeout(checkTimer); checkTimer = null; checkPending = false;
+    checkAttempts = 0; refreshAttempts = 0;
+  }
+  function scheduleEditCheck(attempts = 0) {
+    clearTimeout(checkTimer);
+    if ((!checkEdits && !refreshPending.size && !refreshTopLevel) || lifecycle.signal.aborted) return;
+    checkAttempts = attempts;
+    checkPending = true;
+    const version = ++checkRevision;
+    checkTimer = setTimeout(async () => {
+      checkTimer = null;
+      if (version !== checkRevision || lifecycle.signal.aborted) return;
+      // Include queued steps waiting for their history turn, before send starts.
+      // A hung fetch defers refresh until the browser gives up; backoff releases it.
+      if (answersPending || queue.state().saving || checkPointers.size || tools?.dragging() || lot?.dragging()) { scheduleEditCheck(checkAttempts); return; }
+      const label = lastEditLabel || 'The last change';
+      try {
+        if (refreshPending.size || refreshTopLevel) {
+          ++refreshInLane;
+          sceneWork = sceneWork.catch(report).then(async () => {
+            if (version !== checkRevision || lifecycle.signal.aborted || answersPending || queue.state().saving || checkPointers.size || tools?.dragging() || lot?.dragging()) return;
+            if (!refreshPending.size && !refreshTopLevel) return;
+            const ids = [...refreshPending], topLevel = refreshTopLevel;
+            refreshPending.clear(); refreshTopLevel = false;
+            try {
+              await view.refreshBuildings(ids, shownPlan());
+              refreshAttempts = 0;
+              lastScene = planContentKey(view.plan);
+              tools?.refresh(); library?.refresh(); devices?.refresh();
+            } catch (error) {
+              console.warn('Building refresh failed', error);
+              for (const id of ids) refreshPending.add(id);
+              refreshTopLevel ||= topLevel;
+              ++refreshAttempts;
+            }
+          }).finally(() => { --refreshInLane; });
+          await sceneWork;
+        } else await sceneWork;
+        if (version !== checkRevision || lifecycle.signal.aborted) return;
+        if (refreshPending.size || refreshTopLevel) {
+          if (refreshAttempts <= 10) scheduleEditCheck(checkAttempts);
+          else checkPending = false;
+          return;
+        }
+        if (!checkEdits) { checkPending = false; return; }
+        const result = await view?.verifyParity();
+        if (version !== checkRevision || !checkEdits || lifecycle.signal.aborted) return;
+        if (result?.ok === null) {
+          if (++checkAttempts < 10) { scheduleEditCheck(checkAttempts); return; }
+          checkPending = false;
+          el('editor-status').textContent = 'Edit check skipped: the scene did not settle';
+          return;
+        }
+        checkPending = false;
+        if (result?.ok === false) {
+          const count = new Set(result.diffs.map(d => d.owner)).size;
+          el('editor-status').textContent = `Edit check: ${label} left ${count} ${count === 1 ? 'piece' : 'pieces'} out of date`;
+          console.table(result.diffs);
+        }
+      } catch (error) { if (version === checkRevision) checkPending = false; console.warn('Edit check failed', error); }
+    }, 600);
+  }
+  checkEditsToggle.addEventListener('change', () => {
+    checkEdits = checkEditsToggle.checked;
+    try { localStorage.setItem('twin-check-edits', String(checkEdits)); } catch { /* Keep in memory. */ }
+    cancelEditCheck();
+    if (refreshPending.size || refreshTopLevel) scheduleEditCheck();
+  }, { signal: lifecycle.signal });
+  const checkActivity = event => {
+    if (event.type === 'pointerdown') checkPointers.add(event.pointerId);
+    if (event.type === 'pointerup' || event.type === 'pointercancel') checkPointers.delete(event.pointerId);
+    if (checkPending) scheduleEditCheck(checkAttempts);
+  };
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'keydown', 'keyup', 'input'])
+    document.addEventListener(type, checkActivity, { capture: true, signal: lifecycle.signal });
+  window.addEventListener('blur', () => { checkPointers.clear(); if (checkPending) scheduleEditCheck(checkAttempts); }, { signal: lifecycle.signal });
   let visibilityHouse = 'current', visibilityLoaded = false;
   try { visibilityHouse = localStorage.getItem('chauffeur.editor.visibility.house') || 'current'; } catch { /* Storage can be unavailable. */ }
   const visibility = createVisibility({ houseId: visibilityHouse });
@@ -187,12 +288,14 @@ export async function boot() {
   const roundOf = state => state.current_round ?? state.round ?? [...(state.rounds || [])].reverse().find(row => !row.stale)?.id ?? null;
   const opInfo = new WeakMap();
   let pushing = false, optimistic = 0, sceneWork = Promise.resolve(), refusedSelection = null, refusedMembers = null, queueSignedOut = false, rollback = false;
+  let deferredFallback = false, deferredAnswer = false;
   const queueOptions = {
     async send(operation) {
       const info = opInfo.get(operation);
       await info.ready;
       info.before = currentRound();
       let result;
+      ++answersPending;
       try { result = await api.sendOp(operation, info.timing); }
       catch (error) {
         error.shown = true;
@@ -203,6 +306,7 @@ export async function boot() {
         }
         throw error;
       }
+      finally { --answersPending; }
       info.answer = performance.now();
       info.haveRound = result.round;
       const round = roundOf(result);
@@ -217,14 +321,10 @@ export async function boot() {
     onChange(change) {
       syncSaveState();
       rollback = false;
-      if (!pushing && optimistic && change.plan && JSON.stringify(change.plan) !== lastScene) {
-        sceneWork = sceneWork.catch(report).then(async () => {
-          const plan = queue.shown(), signature = JSON.stringify(plan);
-          if (signature === lastScene) return;
-          await settleView(plan, {});
-          lastScene = signature;
-          tools?.refresh(); library?.refresh(); devices?.refresh();
-        });
+      if (change.state.saved && deferredFallback) deferredAnswer = true;
+      if (!pushing && optimistic && change.plan && (planContentKey(change.plan) !== lastScene
+          || deferredAnswer && !tools?.dragging?.() && !lot?.dragging?.())) {
+        queueSceneCorrection();
       }
       if (change.refused.length || change.dropped.length) {
         const first = change.refused[0];
@@ -241,6 +341,22 @@ export async function boot() {
   };
   let queue = createEditQueue(queueOptions);
   const shownPlan = () => queue.shown() || snapshot.plan;
+  function queueSceneCorrection(deferredOnly = false) {
+    sceneWork = sceneWork.catch(report).then(async () => {
+      if (deferredOnly && !deferredAnswer) return;
+      const plan = queue.shown(), signature = planContentKey(plan);
+      // A released fallback can wait through the next live gesture. Its
+      // answer must not restore that gesture's start under the pointer.
+      if ((deferredOnly || signature === lastScene) && (tools?.dragging?.() || lot?.dragging?.())) return;
+      if (signature === planContentKey(view.plan) && !view.hasPendingPreview?.()) {
+        deferredFallback = deferredAnswer = false; lastScene = signature; return;
+      }
+      const result = await settleView(plan, { op: null, correction: true });
+      if (result.path === 'superseded') return;
+      tools?.refresh(); library?.refresh(); devices?.refresh();
+    });
+    return sceneWork;
+  }
   function syncSaveState() {
     const state = queue.state(), count = state.unsaved || state.saving;
     el('editor-save-state').textContent = state.saved ? 'Saved'
@@ -250,6 +366,7 @@ export async function boot() {
     view?.bake?.syncBlocked?.();
   }
   async function settleView(plan, info) {
+    const before = view.plan;
     const selection = info.selection ?? tools?.selected?.() ?? null;
     const buildingId = info.buildingId ?? selection?.buildingId ?? selection?.building ?? null;
     const building = view.plan?.buildings?.find(b => b.id === buildingId);
@@ -257,8 +374,31 @@ export async function boot() {
     const piece = ['walls', 'rooms', 'openings', 'joints', 'anchors', 'items']
       .flatMap(list => building?.[list] || []).find(p => p.id === id);
     const result = await view.settle(plan, { buildingId, levelId: info.levelId ?? piece?.level ?? null,
-      touched: info.touched ?? null, selection, timing: info.timing ?? null });
+      touched: info.touched ?? null, selection, timing: info.timing ?? null, op: info.op ?? null });
+    if (result.path === 'superseded') return result;
+    if (!view.hasPendingPreview?.()) deferredFallback = deferredAnswer = false;
+    lastScene = planContentKey(plan);
+    if (result.path === 'rebuild') {
+      refreshPending.clear(); refreshTopLevel = false;
+      cancelEditCheck();
+    }
+    if (result.path === 'deform' && !provenOp(info.op ?? null)) {
+      // Top-level effects/yard edits can also leave generated geometry stale.
+      // With no level owner, rebuild against the current plan to refresh those domains.
+      if (info.correction) {
+        // Corrections remain unproven. Only render changes need the net:
+        // settle already accepts authorship provenance on deformable records.
+        const previous = new Map((before?.buildings || []).map(b => [b.id, b]));
+        const ids = (plan.buildings || []).filter(b => planRenderKey(previous.get(b.id)) !== planRenderKey(b)).map(b => b.id);
+        const outside = ({ buildings, ...rest }) => rest;
+        scheduleBuildingRefresh(ids, planRenderKey(outside(before)) !== planRenderKey(outside(plan)));
+      } else {
+        const planChanged = planContentKey(before) !== planContentKey(plan);
+        scheduleBuildingRefresh(result.buildings || [], !result.buildings?.length && planChanged);
+      }
+    }
     if (result.selection !== selection) tools?.select(result.selection);
+    scheduleEditCheck();
     return result;
   }
   function summary(text) {
@@ -276,6 +416,8 @@ export async function boot() {
   };
   const applyBatch = (ops, options = {}) => applyOp({ op: 'batch', ops }, { label: 'The selected pieces', ...options });
   async function editNow(change) {
+    cancelEditCheck(); lastEditLabel = '';
+    if (refreshPending.size || refreshTopLevel) scheduleEditCheck();
     if (!canEdit()) throw new Error('Use Back to now before changing your house.');
     let result;
     for (const op of Array.isArray(change) ? change : [change]) {
@@ -296,16 +438,18 @@ export async function boot() {
     const timing = api.beginEdit(operation);
     timing.drag_frame = drag ? tools?.lastDragFrameMs ?? null : null;
     if (drag) tools?.clearDragFrame?.();
-    const info = { ready, timing };
+    const info = { ready, timing, op: operation.op === 'batch' ? operationNames(operation) : operation.op };
     operation = { ...operation }; opInfo.set(operation, info);
     const labels = { move_wall: 'Moving the wall', move_joint: 'Moving the corner', move_room: 'Moving the room',
       move_site_item: operation.list === 'planting' ? 'Moving the plant' : 'Moving the item',
       move_opening: 'Moving the opening', move_anchor: 'Moving the anchor', move_item: 'Moving the item' };
     label ||= labels[operation.op] || 'That change';
+    cancelEditCheck(); lastEditLabel = label;
+    if (refreshPending.size || refreshTopLevel) scheduleEditCheck();
     selection ||= tools?.selected?.() || null;
     info.selection = selection;
     if (operation.op === 'batch') info.members = tools?.selectedMembers?.();
-    const kept = !!local;
+    const beforeEdit = shownPlan();
     // Missing local targets are judged by the queue, which drops dependencies.
     if (!local) {
       try { local = applyLocal(shownPlan(), operation)?.plan || null; }
@@ -326,14 +470,30 @@ export async function boot() {
     pushing = false;
     let frame = null;
     if (local) {
-      // Walls and hosted pieces already have drawable preview buffers. Site
-      // gestures have only an outline, so settle their local geometry now.
-      // A shape's vertex, turn or size drag also draws only an outline: without
-      // this settle an equal answer never redrew it (owner, 2026-11-18: pavers
-      // stayed put after moving a path point).
-      if (!kept || ['move_site_item', 'update_site_shape', 'batch'].includes(operation.op)) await settleView(queue.shown(), { selection });
+      // Drawable previews already installed the plan. Outline-only gestures
+      // still need a settle; both paths need the unproven-operation safety net.
+      const localPlan = queue.shown();
+      const localWork = sceneWork.catch(report).then(() => {
+        const signature = planContentKey(localPlan);
+        // Only released fallback debt is payable by an equal answer. If an
+        // earlier answer waited through this gesture, pay it at this release.
+        if (!deferredAnswer && planContentKey(view.plan) === signature && !view.hasPendingPreview?.({release: true})) {
+          deferredFallback ||= !!view.hasPendingPreview?.();
+          lastScene = signature; return null;
+        }
+        return settleView(localPlan, { selection, op: info.op });
+      });
+      // The caller owns reporting this failure. Keep the shared lane resolved
+      // so a later edit cannot report the same error again.
+      sceneWork = localWork.catch(() => {});
+      const settled = await localWork;
+      if (settled?.path !== 'rebuild' && !provenOp(info.op)) {
+        const building = operation.building ?? null;
+        scheduleBuildingRefresh([...new Set([...(building != null ? [building] : []), ...(localPlan.buildings || [])
+          .filter(b => planContentKey(beforeEdit?.buildings?.find(old => old.id === b.id)) !== planContentKey(b)).map(b => b.id)])]);
+      }
       view?.syncBake?.();
-      lastScene = JSON.stringify(queue.shown());
+      scheduleEditCheck();
       frame = api.observeEditFrame(view, timing);
       frame.catch(report);
       tools?.refreshCard();
@@ -349,6 +509,9 @@ export async function boot() {
       if (local) --optimistic;
       throw error;
     }
+    // Freeze the answer's lane before idle work can append a later refresh.
+    const answerSceneWork = sceneWork;
+    timing.refresh_in_settle = refreshInLane > 0;
     Object.assign(step, { before: info.before, after: info.after });
     saved?.(result);
     // The card shows the saved change at once (a device reads Placed); the
@@ -363,7 +526,7 @@ export async function boot() {
     };
     const rebuild = async () => {
       const stop = api.span(timing, 'rebuild');
-      try { await sceneWork; await renderScene(timing); }
+      try { await sceneWork; await renderScene(timing, info.op); }
       finally { stop(); }
       return { frame: api.observeEditFrame(view, timing) };
     };
@@ -372,7 +535,7 @@ export async function boot() {
       // settle differing pieces without a whole-house rebuild.
       (async () => {
         try {
-          await sceneWork;
+          await answerSceneWork;
           const settled = view.afterNextRender ? view.afterNextRender() : new Promise(resolve => requestAnimationFrame(resolve));
           await Promise.all([frame, settled]);
           timing.settle = performance.now() - info.answer;
@@ -478,16 +641,16 @@ export async function boot() {
     }
     return plan;
   }
-  async function renderScene(timing = null) {
+  async function renderScene(timing = null, op = null) {
     if (view) { view.round = currentRound(); view.lighting = snapshot.lighting ?? null; }
     view?.bake?.syncBlocked?.();
     view?.setSite?.(snapshot.site);
     if (tools?.dragging() || lot?.dragging()) return;
     await view?.setStage?.(snapshot.stage);
-    const plan = timeline?.preview() || previewPlan(), signature = JSON.stringify(plan);
+    const plan = timeline?.preview() || previewPlan(), signature = planContentKey(plan);
     const changed = signature !== lastScene;
     if (view && changed) {
-      await settleView(plan, { timing });
+      await settleView(plan, { timing, op });
       view.scene.background?.set?.('#171e27');
       lastScene = signature;
       // The first view of the house: from the street, past the yard's plants (M3).
@@ -514,13 +677,14 @@ export async function boot() {
     // Read the Home Assistant link beside the scene, never before it: a slow or
     // unreachable Home Assistant must not hold the editor's start, a poll or a save.
     tools?.refreshLink(changed).then(() => { devices?.refresh(); place?.refreshLink?.().catch(report); }).catch(report);
+    if (changed) scheduleEditCheck();
   }
   async function refreshModels() {
     // Model revisions participate in the building/yard keys even when the
     // house plan is unchanged. Retain every unaffected group and part.
     const plan = timeline?.preview() || previewPlan();
     await view.rebuild(plan);
-    lastScene = JSON.stringify(plan);
+    lastScene = planContentKey(plan);
     await renderScene();
   }
   function drawFloors() {
@@ -836,6 +1000,9 @@ export async function boot() {
   };
   window.fetch = watchAnswers;
   window.addEventListener('pagehide', () => {
+    cancelEditCheck();
+    refreshPending.clear();
+    refreshTopLevel = false;
     polling.stop(); buildGhosts?.clear(); view?.dispose(); lifecycle.abort(); panel.dispose();
     window.removeEventListener('editor-signed-out', signedOut);
     document.removeEventListener('visibilitychange', foreground);
@@ -892,7 +1059,20 @@ export async function boot() {
         loadVisibility(result.houseId, snapshot.plan);
       },
     });
-    tools = createSceneTools({ dock, view, visibility, isPickable, openHouseMaterials, getPlan: () => timeline?.preview() || shownPlan(), getModel: () => snapshot.model, getKit: () => kit, getSheets: () => sheets,
+    tools = createSceneTools({ dock, view, visibility, isPickable, openHouseMaterials, getPlan: () => timeline?.preview() || shownPlan(),
+      onGestureEnd() {
+        if (!deferredAnswer || tools?.dragging?.() || lot?.dragging?.()) return;
+        const work = queueSceneCorrection(true);
+        sceneWork = work.catch(() => {});
+        return work;
+      },
+      onSettle() {
+        // Read the model inside the lane: a queued correction may replace it
+        // after Escape restores its synchronous preview.
+        const work = sceneWork.catch(report).then(() => settleView(timeline?.preview() || shownPlan(), {correction: true}));
+        sceneWork = work.catch(() => {});
+        return work;
+      }, getModel: () => snapshot.model, getKit: () => kit, getSheets: () => sheets,
       surfaceAt: (event, target) => library?.contextSurfaceAt(event, target),
       groundPoint: event => library?.ground(event),
       siteHits: (x, y) => library?.siteHits(x, y) || [],
@@ -966,6 +1146,7 @@ export async function boot() {
     if (new URLSearchParams(location.search).get('test') === '1') Object.assign(hooks, {
       clickPiece: (pieceId, buildingId) => { onInteract(); tools.select({ pieceId, buildingId }); },
       selected: tools.selected, lastSummary: () => lastSummary,
+      editRefreshIdle: () => !checkPending && !refreshPending.size && !refreshTopLevel,
       dragPiece: tools.dragPiece, rotateBuilding: tools.rotateBuilding,
       cameraKind: view.cameraKind, screenOfFloor: view.screenOfFloor,
       screenOfGhostUV: pauses.screenOfGhostUV, screenOfSheetUV: pauses.screenOfSheetUV,

@@ -50,6 +50,8 @@ The editor kept the meshes `rebuildLevel` had already deformed during the drag, 
 | interior wall, 1 ft, three times | 33, 32, 23 | 111, 59, 54 | 982, 716, 856 |
 | exterior wall, 1 ft, three times | 34, 27, 28 | 57, 58, 45 | 970, 788, 762 |
 
+`timing.settle` measures the answer-to-settled-frame lane. `refresh_in_settle` is usually false: the safety refresh waits for the answer and normally runs outside that lane. A constant false does not mean the refresh is broken.
+
 ### What the picture gets wrong
 
 Screenshots of the kept result against a forced full rebuild from the same camera, top and perspective, for both walls:

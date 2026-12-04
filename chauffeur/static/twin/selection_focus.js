@@ -220,7 +220,12 @@ export function createSelectionFocus({ compile, render, failed, warmState = () =
         : !changed.has(`${object.userData.buildingId}:${object.userData.pieceId}`)) continue;
       const next=base.partition();
       if (!applied.has(object.geometry)) {object.geometry.groups=next.groups;applied.add(object.geometry);}
-      object.material=display(next.materials);
+      // Refreshing owner ranges often leaves the same material partition.
+      // Preserve its array identity throughout the gesture as well as the
+      // cached materials themselves.
+      const current=object.material;
+      if (!Array.isArray(current) || current.length!==next.materials.length
+          || next.materials.some((material,i)=>material!==current[i])) object.material=display(next.materials);
     }
   }
   const baseMaterial=object=>originals.get(object)?.material;

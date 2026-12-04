@@ -1106,7 +1106,28 @@ def test_legacy_edit_ops_still_work():
     check(run.returncode == 0, f'tests/test_twin_edit.py exited {run.returncode}: {tail}')
 
 
+def test_move_hosted_across_t_junction_preserves_full_derived_room_polygons():
+    from test_twin_model import t_box, model as wrap_model, kitchen_dining
+    building = t_box(rooms=kitchen_dining())
+    for wall in building['walls']:
+        wall['height'] = 9
+    building['openings'] = [dict(id='door', wall='b', at=4, width=3,
+                                sill=0, head=7, kind='door', state='settled')]
+    model, _ = _model.normalize(wrap_model(building))
+    check(_by_id(_b(model)['walls'], 'b')['joints'] == ['c0', 'c1'],
+          'opening spanning the T keeps its host wall whole')
+    moved = _apply(model, dict(op='move_hosted', building='main', id='door', at=7))
+    derived, _ = _model.normalize(moved)
+    check(_by_id(_b(derived)['walls'], 'b')['joints'] != ['c0', 'c1'],
+          'moving across the T allows a persisted split on full normalization')
+    polygons = lambda m: {r['id']: r['polygon'] for r in _b(m)['rooms']}
+    check(polygons(moved) == polygons(derived),
+          'cached room polygons match full derivation after moving across the T')
+    check(polygons(moved) == polygons(model), 'hosted move retains room outlines')
+
+
 TESTS = (
+    test_move_hosted_across_t_junction_preserves_full_derived_room_polygons,
     test_site_material_target_sets_and_clears_water,
     test_item_turn_and_size_and_anchor_offset_have_card_ops,
     test_level_and_building_materials_set_and_clear,

@@ -809,6 +809,19 @@ function clipHorizontalToCover(g,o,effective,cover) {
   return clipped;
 }
 
+// Structural patches replace owners before applying the final cover. Start
+// from the retained cold base: re-clipping an old clipped neighbour introduces
+// extra boundary triangles when the footprint changes.
+export function restoreWeatherBase(object) {
+  const saved = unclipped.get(object);
+  if (!saved) return;
+  const previous = object.geometry;
+  object.geometry = saved.base;
+  if (saved.snapRanges) object.userData.snapRanges = saved.snapRanges.map(r => ({...r}));
+  unclipped.delete(object); written.delete(object);
+  if (previous !== saved.base) previous.dispose();
+}
+
 // Run only at generation, adoption, late import or editor deformation. Each
 // instance has its own exposure; regular batches retain one float per vertex.
 export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null) {

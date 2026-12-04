@@ -542,8 +542,8 @@ def current_model(*, settings=None) -> dict | None:
         return deepcopy(_READ_MODEL)
 
 
-def prime_reads(round_id, model, plan):
-    """Cache a just-published normalized edit and its flat view, privately."""
+def prime_reads(round_id, model, plan, normalized):
+    """Cache a just-published edit and its flat view, retaining its validation scope."""
     with _LOCK:
         global _READ_KEY, _READ_MODEL, _READ_PLAN, _READ_NORMALIZED
         row = _state()
@@ -551,7 +551,7 @@ def prime_reads(round_id, model, plan):
             return
         _READ_KEY = _read_key(row)
         _READ_MODEL, _READ_PLAN = deepcopy(model), deepcopy(plan)
-        _READ_NORMALIZED = True
+        _READ_NORMALIZED = normalized
 
 
 def current_id() -> int | None:
@@ -782,10 +782,11 @@ def _director_json(value):
 
 def update_model(mutator, kind='edit', note='', changes=(), generation=None, *, state_mutator=None,
                  return_model=False, preserve_room_polygons=False, cost=None, run=None,
-                 base=None, building_fields=None) -> int | None | tuple[int | None, dict]:
+                 base=None, building_fields=None, building_ids=None) -> int | None | tuple[int | None, dict, bool]:
     """Publish a connected edit; validated building_fields preserve the raw house."""
     with LIFECYCLE, _LOCK:
         row = _state()
+        was_normalized = _READ_NORMALIZED and _READ_KEY == _read_key(row)
         if generation is not None and generation != row['generation']:
             raise StaleGeneration('The house was started over. Discard this result.')
         if kind not in _KINDS:
@@ -831,20 +832,20 @@ def update_model(mutator, kind='edit', note='', changes=(), generation=None, *, 
             checked = _director_normalize(model)
             normalized = _director_json(model) == _director_json(checked)
         else:
-            model, _ = twin_model.normalize(mutator(before), preserve_room_polygons=preserve_room_polygons)
-            normalized = True
+            model, _ = twin_model.normalize(mutator(before), preserve_room_polygons=preserve_room_polygons, building_ids=building_ids)
+            normalized = building_ids is None or was_normalized
         if state_mutator is not None:
             state_mutator(row)
         if kind == 'director':
             twin_plan.assert_director_preserved(before, model)
             if _director_json(before) == _director_json(model):
-                return (None, deepcopy(before)) if return_model else None
+                return (None, deepcopy(before), was_normalized) if return_model else None
         elif building_fields is None:
             _follow_place(row, model)
         round_id = _append_round(row, model, kind, note=note, changes=changes, normalized=normalized,
                                  cost=cost, run=run, base=base,
                                  raw_building_edit=tuple(building_fields or ()))
-        return (round_id, deepcopy(_READ_MODEL)) if return_model else round_id
+        return (round_id, deepcopy(_READ_MODEL), normalized) if return_model else round_id
 
 
 def _restore_load_state(row, target):
