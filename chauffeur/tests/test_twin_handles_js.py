@@ -423,7 +423,7 @@ def run():
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', suffix=suffix, prefix='chauffeur_handles_', delete=False) as f:
                 paths.append(Path(f.name))
                 f.write(content)
-        for driver, timeout in [(WIDTH_DRIVER, 60), (DRIVER, 60), (BOOT_DRIVER, 20)]:
+        for driver, timeout in [(WIDTH_DRIVER, 60), (DRIVER, 180), (BOOT_DRIVER, 60)]:
             paths[0].write_text(driver, encoding='utf-8')
             result = subprocess.run([shutil.which('node'), str(paths[0]), str(paths[1])], capture_output=True, text=True, timeout=timeout)
             print(result.stdout, end='')

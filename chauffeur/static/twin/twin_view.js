@@ -191,6 +191,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let generatedPorches = new Map(), generatedColumns = new Map();
   const pendingPostCover = new Set();
   const openingJobs = new Set(), openingVersions = new Map(), pendingOpeningWalls = new Map();
+  const ghostOpeningPreviews = new Set(), ghostOpeningJobs = new Map();
   const porchGeometry = building => {
     const porches=allPorches(building),ids=new Set(porches.map(p=>p.id));
     return JSON.stringify([
@@ -1566,6 +1567,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const key = `${buildingId}:${levelId}`, group = twin?.groups.levels[key];
       const before = plan.buildings.find(b => b.id === buildingId), after = flat.buildings.find(b => b.id === buildingId);
       if (!group || !before || !after) return;
+      // Every preview, including a non-opening deform, invalidates an older
+      // asynchronous ghost fallback for this building.
+      const stamp = (openingVersions.get(buildingId) || 0) + 1;
+      openingVersions.set(buildingId, stamp);
       pieceVisibility?.restore();
       // A drag preview is reversible. Its detached bake keeps the authored plan
       // and waits on the gesture; committing it calls syncBake below.
@@ -1590,14 +1595,15 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const openingChildren = new Set((after.anchors || []).filter(p => openingWalls.has(p.host?.wall)).map(p => p.id));
       for (const id of openingChildren) regenerated.add(id);
       if (openingWalls.size) {
-        // Ghost batching owns both a mesh and dashed lines (and its animation
-        // closure). The small patch omits that pass; regenerate this building.
+        // Live frames use the plain patch. Ghost batching (including its dashed
+        // lines and animation closure) is restored once input stops.
         if (openingPatchHasGhost(before, after, openingWalls)) {
-          openingVersions.set(buildingId, (openingVersions.get(buildingId) || 0) + 1);
-          pendingOpeningWalls.delete(buildingId);
-          const work = view.refreshBuildings([buildingId], flat).finally(() => openingJobs.delete(work));
-          openingJobs.add(work);
-          return;
+          ghostOpeningPreviews.add(buildingId);
+          if (!keep) {
+            pendingOpeningWalls.delete(buildingId);
+            plan = flat; view.plan = flat;
+            return view.finishOpeningPreview(buildingId);
+          }
         }
         restoreSelection(); focusStyle.restore(); unlit.restore();
         const model = twin.buildings.get(buildingId).model, owner = twin;
@@ -1605,7 +1611,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor, reuseMaterials: model.materials,
           openingChildren,
         });
-        const stamp = (openingVersions.get(buildingId) || 0) + 1; openingVersions.set(buildingId, stamp);
         pendingOpeningWalls.set(buildingId, openingWalls);
         const keys = new Set([...regenerated].map(id => `${buildingId}:${id}`));
         const imported = (after.openings || []).some(o => openingWalls.has(o.wall) && o.model);
@@ -1985,12 +1990,35 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       sun.shadow.needsUpdate = true; reflections.request(); render();
       el.dispatchEvent(new CustomEvent('twinlevelrebuilt', { detail: { buildingId, levelId } }));
     },
-    refreshBuildings(ids, nextPlan = plan) {
+    async finishOpeningPreview(buildingId = null) {
+      const ids = buildingId === null ? [...ghostOpeningPreviews] : [buildingId];
+      await Promise.all(ids.map(async id => {
+        if (!ghostOpeningPreviews.has(id) || disposed) return;
+        const stamp = openingVersions.get(id);
+        const pending = ghostOpeningJobs.get(id) || rebuildWork;
+        if (pending) {
+          await pending;
+          // A second release can wait for the old build, but a new live frame
+          // must wait for its own release rather than starting a build here.
+          if (openingVersions.get(id) === stamp && ghostOpeningPreviews.has(id))
+            await view.finishOpeningPreview(id);
+          return;
+        }
+        const nextPlan = plan;
+        const previewCurrent = () => openingVersions.get(id) === stamp && plan === nextPlan;
+        const work = view.refreshBuildings([id], nextPlan, { previewCurrent }).finally(() => {
+          ghostOpeningJobs.delete(id); openingJobs.delete(work);
+        });
+        ghostOpeningJobs.set(id, work); openingJobs.add(work);
+        await work;
+      }));
+    },
+    refreshBuildings(ids, nextPlan = plan, { previewCurrent = null } = {}) {
       for (const id of ids) {
         const building = twin?.buildings?.get(id);
         if (building) building.model.stale = true;
       }
-      return view.rebuild(nextPlan, { yardLater: true });
+      return view.rebuild(nextPlan, { yardLater: true, previewCurrent });
     },
     async settle(nextPlan, { buildingId = null, levelId = null, touched = null, selection = null, timing = null, op = null } = {}) {
       if (openingJobs.size) await Promise.all([...openingJobs]);
@@ -2011,7 +2039,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const ids = list => list.map(p => p.id).sort();
       const changed = [];
       let nextGutters=null;
-      let rebuild = previous.size !== (nextPlan.buildings || []).length || !same(beforePlan.materials, nextPlan.materials)
+      let rebuild = ghostOpeningPreviews.size > 0 || previous.size !== (nextPlan.buildings || []).length || !same(beforePlan.materials, nextPlan.materials)
         || fixtureModelsKey(beforePlan, kit, tier, {viewing: !editor}) !== fixtureModelsKey(nextPlan, kit, tier, {viewing: !editor});
       for (const after of nextPlan.buildings || []) {
         if (generatedPorches.get(after.id) !== porchGeometry(after)) {
@@ -2215,7 +2243,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return parityWork;
     },
     syncBake() { if (bakeSignature !== JSON.stringify(plan) || !view.bake?.active?.()) startBake(); },
-    rebuild(nextPlan, { preserveYard = false, timing = null, yardLater = false, force = false } = {}) {
+    rebuild(nextPlan, { preserveYard = false, timing = null, yardLater = false, force = false, previewCurrent = null } = {}) {
       const work = (async () => {
       const version = ++revision; view.ready = false;
       view.yardSettling = false; view.yardError = null;
@@ -2247,7 +2275,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         await next.ready;
         stopAssets();
       } catch (error) { release(next, keepMaterials); throw error; }
-      if (disposed || version !== revision) { release(next, keepMaterials); return; }
+      if (disposed || version !== revision || previewCurrent && !previewCurrent()) { release(next, keepMaterials); return; }
       next.yardGroup?.userData.adoptParts?.();
       // Both caches now own exactly the resources surviving the accepted build.
       const keepAfter = expandKeepMaterials([...((next.yardGroup || yardGroup)?.userData.materials?.values() || []), ...next.materials.values()]);
@@ -2280,7 +2308,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       generatedPorches = new Map(nextPlan.buildings.map(b => [b.id,porchGeometry(b)]));
       generatedColumns = new Map(nextPlan.buildings.map(b => [b.id,structuredClone(allPorches(b))]));
       pendingPostCover.clear();
-      pendingOpeningWalls.clear(); openingVersions.clear();
+      pendingOpeningWalls.clear(); ghostOpeningPreviews.clear();
       freezeViewerMatrices(twin, {editor});
       // A roof edit can reuse the entire yard. Its cover still follows the
       // accepted building geometry, including furniture and pool features.

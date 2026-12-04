@@ -712,17 +712,20 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     if (g.list === 'openings') {
       // Multiple pointer events in one frame share the latest drawable recut.
       if (next.width > 0 && next.head > next.sill) {
-        openingPreview = [building.id, handle.level, preview, { [g.list]: [piece.id] }];
+        openingPreview = [building.id, handle.level, preview, { [g.list]: [piece.id] }, { keep: true }];
         if (openingFrame === null) openingFrame = scheduleFrame(flushOpeningPreview);
       }
     } else view.rebuildLevel(building.id, handle.level, preview, { [g.list]: [piece.id] });
     onPreview?.(preview, getSelection()); refresh();
-    lastFrameMs = Math.max(.001, performance.now() - started);
+    if (g.list !== 'openings') lastFrameMs = Math.max(.001, performance.now() - started);
   }
   async function finish(cancel = false, clicked = false, exact) {
     if (!cancel && Number.isFinite(exact) && gesture?.event && !['wall', 'joint', 'room', 'room_side'].includes(gesture.handle.kind))
       update(gesture.event, { free: true, typed: exact });
-    flushOpeningPreview();
+    if (cancel) {
+      if (openingFrame !== null) cancelFrame(openingFrame);
+      openingFrame = openingPreview = null;
+    } else flushOpeningPreview();
     const g = gesture, released = preview; gesture = null; preview = null;
     typed.hide();
     if (!g) return;
@@ -796,7 +799,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     }
     const restore = () => { view.rebuildLevel(g.building.id, g.handle.level, g.source, { [g.list]: [g.piece.id] }); onPreview?.(g.source, getSelection()); refresh(); };
     if (cancel || !g.operation) { restore(); return; }
-    try { await onCommit(g.operation, { local: released }); }
+    try { await Promise.all([onCommit(g.operation, { local: released }), view.finishOpeningPreview?.(g.building.id)]); }
     catch (error) { if (!error.refused && !error.dropped) restore(); throw error; }
     refresh();
   }

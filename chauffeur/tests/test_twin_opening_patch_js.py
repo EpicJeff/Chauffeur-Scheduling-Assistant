@@ -102,9 +102,54 @@ await test('ghost_opening_move_parity',async()=>{
  try{
   const local=applyLocal(v.plan,{op:'move_hosted',building:'a',id:'door',at:5});
   v.rebuildLevel('a','L1',local.plan,local.touched,{keep:true});
+  await v.finishOpeningPreview('a');
   const r=await v.verifyParity();console.log('GHOST_OPENING '+JSON.stringify({ok:r.ok,diffs:(r.diffs||[]).slice(0,6)}));
   assert.equal(r.ok,true);
  }finally{v.dispose();}
+});
+for(const ghost of ['opening','wall'])await test(`ghost_${ghost}_drag_defers_one_fallback_until_release`,async()=>{
+ const p=fixture(),b=p.buildings[0];
+ if(ghost==='opening')b.openings[0].state='ghost';
+ else b.walls.find(w=>w.id===b.openings[0].wall).state='ghost';
+ const v=await mount(p),other=v.groups.levels['b:L1'];
+ try{
+  globalThis.parityPlans=[];
+  for(const at of [4,5,6]){
+   const local=applyLocal(v.plan,{op:'move_hosted',building:'a',id:'door',at});
+   v.rebuildLevel('a','L1',local.plan,local.touched,{keep:true});
+   await new Promise(r=>setTimeout(r,0));
+   assert.equal(parityPlans.length,0,'live frames never run buildTwin');
+   assert.equal(v.plan.buildings[0].openings[0].at,at,'plain patch follows each frame');
+  }
+  await Promise.all([v.finishOpeningPreview('a'),v.finishOpeningPreview('a')]);
+  assert.equal(parityPlans.length,1,'concurrent kept releases share one fallback');
+  assert.equal(parityPlans[0],v.plan);assert.equal(v.plan.buildings[0].openings[0].at,6);
+  assert.equal(v.groups.levels['b:L1'],other);
+  const dashed=[];v.scene.traverse(o=>{if(o.isLineSegments&&o.material?.isLineDashedMaterial)dashed.push(o);});
+  assert.ok(dashed.length,'release restores the dashed ghost outline');
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+ }finally{delete globalThis.parityPlans;v.dispose();}
+});
+await test('pending_ghost_fallback_cannot_adopt_over_later_non_ghost_preview',async()=>{
+ const p=fixture(),b=p.buildings[0];b.openings[0].state='ghost';
+ b.openings.push({id:'window',wall:'w1',level:'L1',kind:'window',at:6,width:3,sill:2,head:6,state:'settled'});
+ const v=await mount(p),shown=v.groups.levels['a:L1'];let release;
+ try{
+  const ghost=applyLocal(v.plan,{op:'move_hosted',building:'a',id:'door',at:5});
+  v.rebuildLevel('a','L1',ghost.plan,ghost.touched,{keep:true});
+  globalThis.parityPlans=[];
+  globalThis.parityReadyGate=new Promise(resolve=>release=resolve);
+  const fallback=v.finishOpeningPreview('a');assert.equal(parityPlans.length,1);
+  const later=applyLocal(v.plan,{op:'move_hosted',building:'a',id:'window',at:7});
+  v.rebuildLevel('a','L1',later.plan,later.touched,{keep:true});
+  delete globalThis.parityReadyGate;release();await fallback;
+  assert.equal(v.plan,later.plan,'stale fallback cannot put back its old plan');
+  assert.equal(v.groups.levels['a:L1'],shown,'stale fallback never adopts its geometry');
+  assert.equal(parityPlans.length,1,'later live frame did not start another fallback');
+  await v.finishOpeningPreview('a');assert.equal(parityPlans.length,2);
+  assert.equal(parityPlans[1],later.plan,'next release rebuilds the latest plan');
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+ }finally{release?.();delete globalThis.parityReadyGate;delete globalThis.parityPlans;v.dispose();}
 });
 await test('ghost_opening_typed_edit_settles_by_building_rebuild',async()=>{
  const p=fixture();p.buildings[0].openings[0].state='ghost';
@@ -117,12 +162,27 @@ await test('ghost_opening_typed_edit_settles_by_building_rebuild',async()=>{
   assert.equal(v.groups.levels['b:L1'],other);
  }finally{v.dispose();}
 });
+await test('ghost_kept_preview_settles_once_without_a_server_change',async()=>{
+ const p=fixture();p.buildings[0].openings[0].state='ghost';const v=await mount(p);
+ try{
+  const local=applyLocal(v.plan,{op:'move_hosted',building:'a',id:'door',at:5});
+  v.rebuildLevel('a','L1',local.plan,local.touched,{keep:true});
+  globalThis.parityPlans=[];
+  // A release may receive exactly the already-drawn local plan.
+  const settling=v.settle(local.plan);
+  await Promise.all([settling,v.finishOpeningPreview('a')]);
+  assert.equal((await settling).path,'rebuild');assert.equal(parityPlans.length,1);
+  while(v.yardSettling)await new Promise(r=>setTimeout(r,5));
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+ }finally{delete globalThis.parityPlans;v.dispose();}
+});
 await test('ghost_wall_opening_move_parity',async()=>{
  const p=fixture();const b=p.buildings[0];const w=b.walls.find(w=>w.id===b.openings[0].wall);w.state='ghost';
  const v=await mount(p);
  try{
   const local=applyLocal(v.plan,{op:'move_hosted',building:'a',id:'door',at:5});
   v.rebuildLevel('a','L1',local.plan,local.touched,{keep:true});
+  await v.finishOpeningPreview('a');
   const r=await v.verifyParity();console.log('GHOST_WALL '+JSON.stringify({ok:r.ok,diffs:(r.diffs||[]).slice(0,6)}));
   assert.equal(r.ok,true);
  }finally{v.dispose();}
@@ -133,6 +193,7 @@ await test('ghost_anchor_on_recut_wall_uses_building_fallback',async()=>{
  try{
   const local=applyLocal(v.plan,{op:'move_hosted',building:'a',id:'door',at:5});
   v.rebuildLevel('a','L1',local.plan,local.touched,{keep:true});
+  await v.finishOpeningPreview('a');
   const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
   assert.equal(v.groups.levels['b:L1'],other,'ghost fallback rebuilds only its building');
  }finally{v.dispose();}
@@ -165,9 +226,10 @@ await test('pending_imported_opening_then_wall_move_uses_latest_geometry',async(
   assert.equal(v.plan.buildings[0].walls.find(w=>w.id==='isolated').from[1],wall.from[1]);
  }finally{v.dispose();}
 });
-await test('opening_handle_raf_coalesces_and_release_flushes_latest',async()=>{
+for(const ghost of [false,true])await test(`${ghost?'ghost_wall_':''}opening_handle_raf_coalesces_and_release_flushes_latest`,async()=>{
  const {createHandles}=await import(file('static/twin/editor/handles.js'));
- const p=fixture(),v=await mount(p),abort=new AbortController(),committed=[];
+ const p=fixture();if(ghost)p.buildings[0].walls[0].state='ghost';
+ const v=await mount(p),abort=new AbortController(),committed=[];
  const savedRaf=globalThis.requestAnimationFrame,savedCancel=globalThis.cancelAnimationFrame;
  const frames=new Map();let frameId=0,recuts=0;
  const rebuild=v.rebuildLevel.bind(v);
@@ -194,10 +256,20 @@ await test('opening_handle_raf_coalesces_and_release_flushes_latest',async()=>{
   for(const fn of [...frames.values()])fn();
   assert.equal(recuts,1);assert.equal(frames.size,0);
   assert.equal(v.plan.buildings[0].openings[0].at,4,'latest pointer in frame wins');
+  const frameMs=handles.lastDragFrameMs;
   handles.update(event([middle.at[0]+2,...middle.at.slice(1)]));
+  assert.equal(handles.lastDragFrameMs,frameMs,'queued pointer handling preserves measured recut time');
   assert.equal(frames.size,1);await handles.finish();
   assert.equal(recuts,2);assert.equal(frames.size,0,'release cancels the queued callback');
   assert.equal(committed[0].at,5);await check(v,new Set(['a:w0','a:door']));
+  assert.equal(handles.begin(event(middle.at),{...middle,building:'a',level:'L1'}),true);
+  handles.update(event([middle.at[0]+1,...middle.at.slice(1)]));
+  assert.equal(frames.size,1);
+  await handles.finish(true);
+  assert.equal(recuts,3,'Escape restores without flushing the abandoned preview');
+  assert.equal(frames.size,0,'Escape cancels the queued frame');
+  assert.equal(committed.length,1);assert.equal(v.plan,p);
+  await check(v,new Set(['a:w0','a:door']));
  }finally{
   globalThis.requestAnimationFrame=savedRaf;globalThis.cancelAnimationFrame=savedCancel;
   abort.abort();v.dispose();
@@ -226,6 +298,26 @@ await test('patch_copies_normalized_and_interleaved_attributes_and_disposes_grou
  assert.deepEqual([...old.geometry.attributes.color.array],[0,128,255,255,128,0,0,128,255,64,64,64]);
  assert.equal(freed,1,'LOD child geometry disposed');
  assert.equal(materialDisposals,0,'shared material retained');
+});
+await test('float16_patch_copies_mixed_uint16_storage_into_the_live_attribute',async()=>{
+ const {installOpeningPatch}=await import(file('static/twin/opening_patch.js'));
+ const group=new T.Group(),material=new T.MeshBasicMaterial(),owners=new Set(['a:door']);
+ const make=(parent,attribute,ranges)=>{
+  const geometry=new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute([0,0,0,1,0,0,0,1,0],3));
+  geometry.setAttribute('sample',attribute);
+  const mesh=new T.Mesh(geometry,material);mesh.userData.snapRanges=ranges;parent.add(mesh);return mesh;
+ };
+ const half=new T.Float16BufferAttribute(new Uint16Array(3),1);
+ half.setX(0,.5);half.setX(1,1);half.setX(2,2);
+ const old=make(group,half,[{buildingId:'a',pieceId:'neighbour',start:0,count:1},{buildingId:'a',pieceId:'door',start:1,count:2}]);
+ const model={materials:new Map([['m',material]]),pieces:new Map([['a:door',[old]]]),pieceBounds:new Map([['a:door',{group}]]),pickObjects:new Map(),groups:{levels:{}}};
+ model.pieces.touch=()=>{};
+ const patchGroup=new T.Group();
+ make(patchGroup,new T.Uint16BufferAttribute([123,456,789],1),[{buildingId:'a',pieceId:'door',start:0,count:3}]);
+ const patch={materials:model.materials,pieceBounds:new Map([['a:door',{group:patchGroup}]]),pickObjects:new Map()};
+ installOpeningPatch(model,patch,owners);
+ assert.ok(old.geometry.attributes.sample.isFloat16BufferAttribute);
+ assert.deepEqual([...old.geometry.attributes.sample.array],[half.array[0],123,456,789]);
 });
 finish();
 """

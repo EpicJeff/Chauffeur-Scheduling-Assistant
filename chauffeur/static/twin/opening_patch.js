@@ -52,9 +52,10 @@ export function installOpeningPatch(model, patch, owners) {
     for (const name of names) {
       if (['uv2', 'uv3', 'lmRoom', 'lmSkyPage', 'lmLightPage'].includes(name)) continue;
       const sample = chunks.find(c => c.geometry.attributes[name]).geometry.attributes[name];
-      const values = new sample.array.constructor(chunks.reduce((n, c) => n + c.range.count, 0) * sample.itemSize);
+      const storage = new sample.array.constructor(chunks.reduce((n, c) => n + c.range.count, 0) * sample.itemSize);
       const Attribute = sample.isFloat16BufferAttribute ? THREE.Float16BufferAttribute : THREE.BufferAttribute;
-      const output = new Attribute(values, sample.itemSize, sample.normalized).setUsage(sample.usage ?? sample.data?.usage ?? THREE.StaticDrawUsage);
+      const output = new Attribute(storage, sample.itemSize, sample.normalized).setUsage(sample.usage ?? sample.data?.usage ?? THREE.StaticDrawUsage);
+      const values = output.array;
       let start = 0;
       for (const {geometry: source, range} of chunks) {
         const attribute = source.attributes[name];
