@@ -45,7 +45,7 @@ const sectionReadBounds = (b, s) => {
 // Spatial read dependencies, evaluated in BOTH plans. Solid joins, high-edge
 // growth (up to six feet), tucks and shared authored roofs form a closure.
 // These are conservative read bounds, not a second geometry implementation.
-function affectedRoofs(before, after, walls, rooms) {
+function affectedRoofs(before, after, walls, rooms, porches) {
   const roofs = new Set(), sections = [before, after].flatMap(b => b.roof?.sections || []);
   const boxes = new Map(sections.map(s => [s, sectionBounds(s)]));
   // Compare the exact generator inputs for each section's porch additions.
@@ -61,7 +61,17 @@ function affectedRoofs(before, after, walls, rooms) {
   };
   const oldPorches = porchReads(before), newPorches = porchReads(after);
   for (const id of new Set([...oldPorches.keys(), ...newPorches.keys()]))
-    if (!same(oldPorches.get(id), newPorches.get(id))) roofs.add(id);
+    if (!same(oldPorches.get(id), newPorches.get(id))) {
+      roofs.add(id);
+      // Beams belong to the porch, even when the aligned wall or roof end
+      // lies outside its spatial bounds. Keep owners from BOTH plans.
+      for (const [b, rows] of [[before, oldPorches.get(id)], [after, newPorches.get(id)]])
+        for (const {porch, owner} of rows || []) {
+          const index = allPorches(b).indexOf(porch);
+          porches.add(porch.id || (porch === b.porch ? 'porch' : `porch:${index}`));
+          if (b.rooms?.includes(owner)) rooms.add(owner.id);
+        }
+    }
   const floorOutline = (b, l) => l?.outline?.length >= 3 ? l.outline
     : (b.walls || []).filter(w => w.level === l?.id && w.exterior).flatMap(w => [w.from, w.to]);
   for (const [b, other] of [[before, after], [after, before]]) {
@@ -158,7 +168,8 @@ export function structurePatch(before, after, stretched = null) {
   // A moved upper slab clips ceilings below it. Those rooms need exact ceiling
   // generation too, even if their own polygons did not change.
   const topologyRooms = new Set(rooms);
-  const roofs = affectedRoofs(before, after, walls, rooms);
+  const porches = new Set();
+  const roofs = affectedRoofs(before, after, walls, rooms, porches);
   // Roof changes can recut every wall top and ceiling below their old/new
   // coverage. Complete wall profiles are also inputs to roof step faces and
   // supported-roof brackets. Never infer them from already stretched buffers.
@@ -170,18 +181,18 @@ export function structurePatch(before, after, stretched = null) {
   const highest = Math.max(...after.levels.filter(l => levels.has(l.id)).map(l => l.elevation));
   for (const r of after.rooms || []) if (after.levels.find(l => l.id === r.level)?.elevation < highest) rooms.add(r.id);
   const children = new Set();
-  const owners = new Set([...walls, ...rooms, ...roofs]);
-  const porches = new Set();
+  const owners = new Set([...walls, ...rooms, ...roofs, ...porches]);
   // Porch screens subtract exterior wall spans; posts sample roof/support
   // heights. Slabs, footings and flights read the matched room's floor and
   // outline (including legacy polygon matching). Read both plans so leaving
   // a former match also replaces the porch's now independently drawn slab.
-  for (const b of [before, after]) for (const [index, po] of endPorches(b).entries()) {
+  for (const b of [before, after]) for (const po of endPorches(b)) {
+    const index = allPorches(b).indexOf(po);
     const id = po.id || (po === b.porch ? 'porch' : `porch:${index}`);
     const box = bounds([...(po.polygon || []), ...(po.columns || []).map(c => c.at)]);
     const matched = (b.rooms || []).some(r => rooms.has(r.id) && r.kind === 'porch'
       && (r.id === po.id || overlaps(bounds(r.polygon), box, .6)));
-    if (matched || (b.walls || []).some(w => walls.has(w.id) && overlaps(bounds([w.from, w.to]), box, (w.thickness || .5) + .6))
+    if (porches.has(id) || matched || (b.walls || []).some(w => walls.has(w.id) && overlaps(bounds([w.from, w.to]), box, (w.thickness || .5) + .6))
         || (b.roof?.sections || []).some(s => roofs.has(s.id) && overlaps(sectionReadBounds(b, s), box, (s.overhang || 0) + .6))) {
       porches.add(id); owners.add(id);
       for (const [i] of (po.columns || []).entries()) owners.add(postRef(po, i));

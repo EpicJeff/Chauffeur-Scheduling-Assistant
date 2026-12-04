@@ -9,7 +9,7 @@ await test('walled roof Ends shelf exposes and saves only allowed choices',async
  const {roofSupportShelf}=await import(file('static/twin/editor/roof_support_shelf.js'));
  const b=fixture(),roof=b.roof.sections[0],host=new Element(),sent=[];
  roofSupportShelf(host,roof,b,{canEdit:()=>true,save:async()=>{},move:async()=>{},setPlate:async()=>{},setGableEnds:async v=>sent.push(v),report:e=>{throw e;}});
- const front=host.querySelector('[aria-label="Front end"]'),back=host.querySelector('[aria-label="Back end"]');
+ const front=host.querySelector('[aria-label="Front end fill"]'),back=host.querySelector('[aria-label="Back end fill"]');
  assert.ok(front);assert.deepEqual(front.children.map(c=>c.value),['open','closed','pent']);assert.deepEqual(back.children.map(c=>c.value),['open','pent']);
  front.value='pent';await fire(front,'change');assert.deepEqual(sent,[{y0:'pent'}]);
 });
@@ -20,7 +20,7 @@ await test('stored shed pent is displayed consistently in both panels',async()=>
   const b=fixture('shed'),s=b.roof.sections[0];s.low_side=low_side;s.gable_ends={y0:'pent',y1:'pent'};
   const host=new Element();roofSupportShelf(host,s,b,{canEdit:()=>true,save:async()=>{},move:async()=>{},setPlate:async()=>{},setGableEnds:async()=>{},report:e=>{throw e;}});
   const fields=selectionFields({buildings:[b]},[{pieceId:'r',buildingId:'b',kind:'roof'}]);
-  for(const [side,label,value] of [['y0','Front end','closed'],['y1','Back end','open']]){
+  for(const [side,label,value] of [['y0','Front end fill','closed'],['y1','Back end fill','open']]){
    const control=host.querySelector('[aria-label="'+label+'"]');assert.ok(control);
    assert.equal(control.value,value);assert.ok(control.children.some(c=>c.value===control.value));
    assert.equal(fields.find(f=>f.key==='gable_ends.'+side).value,value);
@@ -98,8 +98,8 @@ await test('walled roof piece and multiple-selection panels show each Ends choic
   select(){},ask(){},op:async()=>{},edit:async()=>{},selectionStore});
  make().draw({pieceId:'r',buildingId:'b',kind:'roof'});
  assert.equal(host.querySelectorAll('h4').filter(n=>textOf(n)==='Ends').length,1);
- assert.equal(host.querySelectorAll('[aria-label="Front end"]').length,1);
- assert.equal(host.querySelectorAll('[aria-label="Back end"]').length,1);
+ assert.equal(host.querySelectorAll('[aria-label="Front end fill"]').length,1);
+ assert.equal(host.querySelectorAll('[aria-label="Back end fill"]').length,1);
  const s2={...structuredClone(s),id:'r2',roof:'r2'};b.roof.sections.push(s2);b.roofs.push(fromSection(s2));
  const refs=['r','r2'].map(pieceId=>({pieceId,buildingId:'b',kind:'roof'}));
  make({members:()=>refs,kinds:()=>['roof'],clear(){}}).draw(refs[0]);

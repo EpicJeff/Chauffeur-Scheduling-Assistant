@@ -75,7 +75,7 @@ export function roofSupportShelf(host, roof, building, { canEdit, save, move, se
     const ends = Object.entries(walledGableEndChoices(section, building));
     if (ends.length) {
       const heading=document.createElement('h4');heading.textContent='Ends';host.append(heading);
-      for(const [side,choices] of ends) field(({x0:'Left end',x1:'Right end',y0:'Front end',y1:'Back end'})[side],gableEndValue(section,side,choices,roof.gable_ends?.[side]),value=>setGableEnds({[side]:value}),
+      for(const [side,choices] of ends) field(({x0:'Left end fill',x1:'Right end fill',y0:'Front end fill',y1:'Back end fill'})[side],gableEndValue(section,side,choices,roof.gable_ends?.[side]),value=>setGableEnds({[side]:value}),
         {choices:choices.map(value=>[value,({open:'Open',closed:'Closed',pent:'Closed with roof across'})[value]])});
     }
   }
