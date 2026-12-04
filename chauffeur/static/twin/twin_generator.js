@@ -17,7 +17,7 @@ import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint } from './twin_hosts.js';
-import { joinedSections, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofTrianglePieces, roofBounds, heightAt, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
+import { joinedSections, tuckedSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofTrianglePieces, roofBounds, heightAt, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
 import { GUTTER, gutterPlacement, buildingHasGutters, _gutterPlacementStats } from './gutters.js';
@@ -1289,7 +1289,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         local[l.id].add(group); mergeGroups.push(group);
       }
     }
-    const authoredSections = b.roof?.sections || [], allSections = joinedSections(authoredSections);
+    const authoredSections = b.roof?.sections || [], allSections = tuckedSections(joinedSections(authoredSections), ordered, authoredSections);
     const sections = [], supportedSections = [], sectionIndices = [], supportedIndices = [];
     allSections.forEach((section, index) => {
       if (isSupported(section)) { supportedSections.push(authoredSections[index]); supportedIndices.push(index); }
@@ -1402,7 +1402,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     };
     const allEnvelope = combinedRoof('visibleRoof'), allRoofLayers = combinedRoof('roofLayers');
     const storeyRoofs = new Map(ordered.map(l => {
-      const own = sections.filter(s => l.elevation + 0.5 < s.plate && s.plate <= l.elevation + l.ceiling + 2);
+      const own = sections.filter(s => roofInStorey(s, l));
       return [l.id, { sections: own,
         ceilingSections: sections.filter(s => s.plate > l.elevation + .5),
         positions: new Float32Array([...roofEnvelope(own).walled.positions, ...envelope.positions]),
@@ -1512,7 +1512,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       // Partition the surface at opening edges. This treats doors touching the
       // floor as notches (not invalid polygon holes), and clips all upper pieces
       // under the sampled roof, including gable windows near a slope.
-      const cuts = [...new Set([start, end, ...samples, ...(profile.floorCuts || []), ...holes.flatMap(h => [h.u0, h.u1])].filter(u => u >= start && u <= end))].sort((a, c) => a - c);
+      const cuts = [...new Set([start, end, ...samples, ...(profile.roofBoundaries || []), ...(profile.floorCuts || []), ...holes.flatMap(h => [h.u0, h.u1])].filter(u => u >= start && u <= end))].sort((a, c) => a - c);
       if (profile.roofSplits) {
         const crossings = cuts.slice(1).flatMap((c, i) => profile.roofSplits(cuts[i], c));
         cuts.push(...crossings); cuts.sort((a, c) => a - c);
@@ -1811,11 +1811,14 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       })));
       const query = (u, points = faces.map(face => at(u, face))) => {
         const result = heights(u, points);
-        for (const row of lower) if (u >= row.interval[0] - 1e-8 && u <= row.interval[1] + 1e-8)
+        for (const row of lower) {
+          if (u < row.interval[0] - 1e-8 || u > row.interval[1] + 1e-8
+              || membership.some(face => roofClippedAt(row.s, ...at(u, face)))) continue;
           faces.forEach((face, f) => {
             const z = heightAt([row.s], ...points[f]);
             if (z !== null && z > l.elevation + .5 && (result[f] === null || z < result[f])) result[f] = z;
           });
+        }
         return result;
       };
       // Only the winning pair can introduce a new kink. The upper envelope's
@@ -1824,11 +1827,12 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         let best = null, height = -Infinity;
         for (const row of rows) {
           const { interval, lines } = row.faces[f];
-          if (!interval || u < interval[0] || u > interval[1]) continue;
+          if (!interval || u < interval[0] || u > interval[1] || roofClippedAt(row.s, ...at(u, faces[f]))) continue;
           const p = lines.reduce((a, c) => value(a, u) <= value(c, u) ? a : c);
           if (value(p, u) > height) { best = p; height = value(p, u); }
         }
         for (const row of lower) if (u >= row.interval[0] && u <= row.interval[1]) {
+          if (membership.some(face => roofClippedAt(row.s, ...at(u, face)))) continue;
           const interval = row.faces[f].interval;
           if (!interval || u < interval[0] || u > interval[1]) continue;
           const p = row.faces[f].lines.reduce((a, c) => value(a, u) <= value(c, u) ? a : c), z = value(p, u);
@@ -1853,6 +1857,17 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         return Array.from(storey.sectionPositions.get(s));
       })]) : storey.positions;
       const boundaries = lower.flatMap(row => row.interval);
+      // The tuck may change membership on the inside face before it changes
+      // the visible roof above the outside face. Split at those exact cuts.
+      for (const row of rows) for (const polygon of roofTuckPolygons(row.s)) for (const face of membership)
+        for (let i = 0; i < polygon.length; i++) {
+          const p = polygon[i], q = polygon[(i + 1) % polygon.length], a = at(0, face);
+          const ex = q[0] - p[0], ey = q[1] - p[1], d = direction[0] * ey - direction[1] * ex;
+          if (Math.abs(d) < 1e-10) continue;
+          const u = ((p[0] - a[0]) * ey - (p[1] - a[1]) * ex) / d;
+          const t = ((p[0] - a[0]) * direction[1] - (p[1] - a[1]) * direction[0]) / d;
+          if (u > 0 && u < length && t >= 0 && t <= 1) boundaries.push(u);
+        }
       const result = { heights: lower.length ? query : heights, positions, boundaries, splits: lower.length ? splits : null };
       wallRoofQueries.set(w, result); return result;
     };
@@ -1967,7 +1982,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         slabCap: next ? next.elevation - 0.8 : NaN,
         slabOutlines: above,
         extendStart: extension(w.from), extendEnd: extension(w.to), faces, limits,
-        positions: roofQuery.positions, roofSplits: roofQuery.splits,
+        positions: roofQuery.positions, roofSplits: roofQuery.splits, roofBoundaries: roofQuery.boundaries,
         edges: [...above, ...(!w.exterior ? (b.rooms || []).filter(r => r.level === l.id && r.state !== 'ghost' && flatCeilingOn(r)).map(r => r.polygon || []) : [])]
           .flatMap(poly => poly.map((p, i) => [p, poly[(i + 1) % poly.length]])), panels: [] };
       const sideRef = side => {

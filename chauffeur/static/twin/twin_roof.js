@@ -5,6 +5,11 @@ import { ROOF_THICKNESS } from './trim_dims.js';
 const EPS = 1e-9;
 const AREA_EPS = 1e-10;
 const valueAt = (plane, x, y) => plane[0] * x + plane[1] * y + plane[2];
+// Rebuild-local derived cuts. Never add transient geometry to the saved plan.
+const tuckCuts = new WeakMap();
+export const roofTuckPolygons = section => tuckCuts.get(section) || [];
+export const roofClippedAt = (section, x, y) => tuckCuts.get(section)
+  ?.some(polygon => insidePolygon(polygon, x, y)) || false;
 
 // Indexed choices and their outline must always come from the same record.
 // Plane form/heights remain derived from the partition section.
@@ -94,6 +99,11 @@ export function planes(section) {
 
 /** Height of one section, including its signed-slope overhang. */
 export function sectionHeight(section, x, y) {
+  if (roofClippedAt(section, x, y)) return null;
+  return uncutSectionHeight(section, x, y);
+}
+
+function uncutSectionHeight(section, x, y) {
   const local=section.roof_frame?roofPoint(section,[x,y],true):[x,y];
   if (!covers(section.roof_frame?bounds({...section,roof_frame:null}):bounds(section), ...local)) return null;
   return Math.min(...planes(section).map(plane => valueAt(plane, x, y)));
@@ -209,9 +219,49 @@ const samePlane = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < EPS);
 
 /** Occupied storey outlines for each walled cutter, in convex CCW pieces. */
 export function roofInteriors(levels, polygons) {
-  return section => isSupported(section) ? [] : levels.filter(level =>
-    level.elevation + 0.5 < section.plate && section.plate <= level.elevation + level.ceiling + 2)
+  return section => isSupported(section) ? [] : levels.filter(level => roofInStorey(section, level))
     .flatMap(level => polygons.get(level.id) || []);
+}
+
+export const roofInStorey = (section, level) => level.elevation + .5 < section.plate
+  && section.plate <= level.elevation + level.ceiling + 2;
+
+/** A lower walled roof stops inside the authored footprint of a higher roof
+ * in the same plate window. Keep these cuts on the sections shared by wall,
+ * mesh and water queries; high-edge growth does not move the cutter outline.
+ * Walled area roofs arrive as authored rectangular partitions from the bridge. */
+export function tuckedSections(sections, levels, authored = sections) {
+  if (globalThis.__roofJoinDisabledForTests === true || sections.length < 2) return sections;
+  const rects = sections.map(bounds), memberships = sections.map(s =>
+    isSupported(s) ? [] : levels.filter(l => roofInStorey(s, l)));
+  const faces = new Map(), getFaces = s => {
+    if (!faces.has(s)) faces.set(s, sectionFaces(s, 0));
+    return faces.get(s);
+  };
+  let result = sections;
+  sections.forEach((section, i) => {
+    if (!memberships[i].length) return;
+    const cuts = [];
+    sections.forEach((other, j) => {
+      if (i === j || roofOwner(section) === roofOwner(other)
+          || !memberships[i].some(l => memberships[j].includes(l))
+          || !boundsOverlap(rects[i], rects[j])) return;
+      const outline = rectangle(authored[j].rect).map(p => roofPoint(authored[j], p));
+      for (const face of getFaces(section)) for (const upper of getFaces(other)) {
+        const delta = difference(upper.plane, face.plane);
+        // Equal surfaces retain the existing coplanar ownership rule.
+        delta[2] -= EPS;
+        let polygon = clip(face.polygon, delta);
+        for (const line of [...insideEdges(upper.polygon), ...insideEdges(outline)]) polygon = clip(polygon, line);
+        if (polygon.length) cuts.push(polygon);
+      }
+    });
+    if (cuts.length) {
+      if (result === sections) result = [...sections];
+      result[i] = {...section}; tuckCuts.set(result[i], cuts);
+    }
+  });
+  return result;
 }
 
 const roofOwner = section => section.roof || section.id;
@@ -498,7 +548,9 @@ export function gableEnds(sections, index, floor = null) {
       const low = Math.max(0, rect[alongX ? 1 : 0] - start);
       const high = Math.min(width, rect[alongX ? 3 : 2] - start);
       if (high <= low) continue;
-      const heights = [low, high].map(u => sectionHeight(other, ...xy(u)));
+      // At an authored tuck boundary the lower roof still approaches this
+      // plane from outside. Carry to that contact, including below the plate.
+      const heights = [low, high].map(u => uncutSectionHeight(other, ...xy(u)));
       if (heights.some(z => z === null)) continue;
       if (Math.min(...heights) < floor) continue;
       const bottom = Math.min(...heights);
@@ -732,6 +784,8 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
     }
     const candidates = solidFaces.get(sections[face.section]);
     if (candidates) pieces = solidPieces(face, sections[face.section], pieces, candidates, join, removed[face.section]);
+    for (const cutter of roofTuckPolygons(sections[face.section]))
+      pieces = pieces.flatMap(piece => subtract(piece, cutter, removed[face.section]));
     for (const piece of pieces) {
       const start = labels.length;
       triangulate(piece, ([x, y]) => [x, y, valueAt(face.plane, x, y)], positions, labels, face.section);

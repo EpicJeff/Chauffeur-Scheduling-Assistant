@@ -26,6 +26,8 @@ function triangles(out,ids,domain=null){const result=[];
    result.push(Array.from(ii.slice(t,t+3),i=>[p.getX(i),-p.getZ(i),p.getY(i)]));
  }return result;
 }
+// Expectations read the roofs the generator keeps: same-storey tucks removed.
+const tucked=b=>R.tuckedSections(R.joinedSections(b.roof.sections),b.levels,b.roof.sections);
 const near=(a,b,msg='')=>assert.ok(Math.abs(a-b)<2e-4,`${msg}: ${a} != ${b}`);
 function covers(tris,x,y,z){return tris.some(t=>{
  if(!t.every(p=>Math.abs(p[1]-y)<1e-4))return false;
@@ -85,7 +87,8 @@ await test('centred exterior bay faces belong to the shallow hip through their i
   assert.ok(surfaceTop(triangles(out,['front']),x,y)<=R.sectionHeight(low,x,y)+1e-5,`front hip cap at ${x},${y}`);
  for(const [id,x] of [['left',5],['right',15]])for(const face of [x-.25,x+.25]){
   const turned=triangles(out,[id]).map(t=>t.map(p=>[p[1],p[0],p[2]]));
-  for(const y of [.26,.5,.74])assert.ok(surfaceTop(turned,y,face)<=R.sectionHeight(low,face,y)+1e-5,`${id} hip cap at ${face},${y}`);
+  // y >= .6 lies inside the gable's footprint, where the tucked hip is gone.
+  for(const y of [.26,.5])assert.ok(surfaceTop(turned,y,face)<=R.sectionHeight(low,face,y)+1e-5,`${id} hip cap at ${face},${y}`);
  }
  await noGap(b,.6);
  const walls=triangles(out,b.walls.map(w=>w.id)),fill=triangles(out,['high'],'gableFull');
@@ -157,7 +160,7 @@ await test('hidden hip boundaries split the wall rather than interpolating acros
  const b=fixture();b.walls=[wall('bay',[0,2],[20,2])];
  const tris=triangles(await build(b),['bay']);
  for(const x of [4.99,5.01,5.2,6.49,6.51,10,13.49,14.8,14.99,15.01]){
-  const z=Math.min(...[2,1.5].map(y=>R.lowestRoofAbove(b.roof.sections,x,y,.5)))-.08;
+  const z=Math.min(...[2,1.5].map(y=>R.lowestRoofAbove(tucked(b),x,y,.5)))-.08;
   near(surfaceTop(tris,x,2),z,`hidden hip x=${x}`);
  }
 });
@@ -166,7 +169,7 @@ await test('two sloping roofs split at their lowest-roof exchange',async()=>{
  b.roof.sections=[roof('a',[0,0,20,20],{kind:'shed',low_side:'x0',plate:8,pitch:6,overhang:0}),
   roof('b',[0,0,20,20],{kind:'shed',low_side:'x1',plate:5.3,pitch:6,overhang:0})];
  const tris=triangles(await build(b),['bay']);
- for(const x of [7.1,7.29,7.3,7.31,7.5])near(surfaceTop(tris,x,0),R.lowestRoofAbove(b.roof.sections,x,0,.5)-.08,'roof exchange');
+ for(const x of [7.1,7.29,7.3,7.31,7.5])near(surfaceTop(tris,x,0),R.lowestRoofAbove(tucked(b),x,0,.5)-.08,'roof exchange');
 });
 await test('uncovered first face retains authored wall height',async()=>{
  const b=fixture();b.walls[0].height=7;
