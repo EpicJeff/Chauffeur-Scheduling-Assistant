@@ -99,6 +99,10 @@ export function structurePatch(before, after) {
   // Roof trim uses supporting walls, floor cutters and porch support geometry.
   // Until scoped roof patches exist, regenerate that building conservatively.
   const sections = [...before.roof?.sections || [], ...after.roof?.sections || []];
+  // A low wall can supply thickness/siding to a closed porch end even when
+  // its top never reaches the roof-wall cut threshold below.
+  if (changedWalls.size && sections.some(s => Object.values(s.gable_ends || {}).some(v => v === 'closed' || v === 'pent')))
+    fallback = 'gable end wall dependencies';
   if (sections.some(isSupported)) fallback = 'supported roof dependencies';
   for (const b of [before, after]) for (const w of b.walls || []) if (changedWalls.has(w.id)) {
     const l = b.levels.find(l => l.id === w.level);

@@ -48,6 +48,13 @@ function corpusFixture(){
   b.porches[0].columns.forEach(c=>c.at[1]=-5);
   b.roof.sections.push({id:'porch-roof',kind:'gable',rect:[0,-5,12,0],plate:8,pitch:4,ridge:'y',overhang:.5,gable_beam:true});
  }
+ if(input.case?.includes('_porch_beam') || input.case?.includes('_gable_ends') || input.case?.includes('_closed_end_wall')){
+  b.roof.sections.push({id:'porch-roof',roof:'porch-roof',level:'L1',kind:'gable',rect:[0,-5,12,0],plate:8,pitch:4,ridge:'y',overhang:.5,
+   ...(input.case.includes('_closed_end_wall')?{gable_ends:{y0:'closed'}}:{})});
+  b.roofs.push({id:'porch-roof',level:'L1',kind:'gable',plate:8,pitch:4,ridge:'y',area:[[0,-5],[12,-5],[12,0],[0,0]],edges:[{setting:'gable'},{setting:'sloped'},{setting:'gable'},{setting:'sloped'}],
+   ...(input.case.includes('_closed_end_wall')?{gable_ends:{y0:'closed'}}:{})});
+  b.walls.push({id:'end-source',level:'L1',from:[-4,-5],to:[0,-5],height:3,thickness:.5,exterior:true,state:'settled'});
+ }
  // Main added porch-stair ops after the original corpus. Give those cases a
  // raised porch so both their settled and handle-preview paths draw real steps.
  if(input.case?.includes('_porch_stair')){
@@ -84,6 +91,9 @@ function corpusFixture(){
  return p;
 }
 const cases={
+ set_porch_beam:{op:'set',building:'a',id:'porch',field:'porch_beam',value:false},
+ set_gable_ends:{op:'set',building:'a',id:'porch-roof',field:'gable_ends',value:{y0:'pent'}},
+ set_closed_end_wall:{op:'set',building:'a',id:'end-source',field:'thickness',value:.8},
  resize_opening_gable:{op:'resize_opening',building:'a',id:'upwin',width:3},
  move_hosted_gable:{op:'move_hosted',building:'a',id:'upwin',sill:2,head:4},
  move_wall_lower_roof:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
@@ -130,6 +140,9 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "set_porch_beam": true,
+  "set_gable_ends": true,
+  "set_closed_end_wall": true,
   "resize_opening_gable": true,
   "resize_opening_gable_kept": true,
   "move_hosted_gable": true,
@@ -207,7 +220,7 @@ function assertScreenedCoverage(scene){
   if(!o.isMesh || o.layers.isEnabled(31))return;
   const g=o.geometry,p=g.attributes.position;
   for(const r of o.userData.snapRanges || [{...o.userData,start:0,count:g.index?.count ?? p.count}]){
-   let label=r.part==='screen'?'screen':r.kind==='porch_post'?'post':null;
+   let label=r.part==='screen'?'screen':r.bakePart==='porch-beam'?'beam':r.kind==='porch_post'?'post':null;
    // The untagged gable beam is the wide box between plate-.65 and plate.
    if(r.pieceId==='porch-roof' && o.material.name==='trim'){
     const vertices=Array.from({length:r.count},(_,i)=>g.index?g.index.getX(r.start+i):r.start+i);
@@ -261,7 +274,16 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    v.rebuildLevel('a','L1',drag.plan,drag.touched,{keep:true});
    v.rebuildLevel('a','L1',plan,drag.touched,{keep:true});
   }
-  const local=applyLocal(plan,operation);assert.ok(local,'local case '+id);assert.notDeepEqual(local.plan,plan,'case must edit '+id);
+  // These field edits arrive as saved server plans; they have no gesture or
+  // applyLocal path. Exercise the same mounted settle/cold comparison.
+  let local;
+  if(operation.op==='set'){
+   const next=structuredClone(plan),b=next.buildings.find(b=>b.id===operation.building);
+   for(const list of ['porches','walls','roofs'])for(const p of b[list]||[])if(p.id===operation.id)p[operation.field]=operation.value;
+   for(const s of b.roof.sections)if(s.id===operation.id)s[operation.field]=operation.value;
+   local={plan:next,building:b.id,level:'L1',touched:{}};
+  }else local=applyLocal(plan,operation);
+  assert.ok(local,'local case '+id);assert.notDeepEqual(local.plan,plan,'case must edit '+id);
   const previewStart=performance.now();
   const retainedLevel=v.groups.levels['a:L1'],retainedBuilding=v.groups.levels['b:L1'];
   if(kept && local.building)v.rebuildLevel(local.building,local.level||'L1',local.plan,
@@ -275,6 +297,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   const settled=planContentKey(v.plan)===planContentKey(local.plan) && !v.hasPendingPreview() && !id.includes('_auto_terrace')?{path:'installed'}:
    await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
   const settle_ms=performance.now()-releaseStart;
+  if(operation.op==='set')assert.equal(settled.path,'rebuild','porch/roof and closed-end wall edits rebuild');
   await yardIdle(v);const release_ms=performance.now()-releaseStart;
   if(['set_object_kept','set_object_rotate_kept'].includes(id)){
    assert.equal(settled.path,'installed','object transforms finish in the preview');
@@ -357,7 +380,7 @@ if __name__ == '__main__':
     for r in rows:
         refresh = '-' if r['refresh_ms'] is None else f"{r['refresh_ms']:.1f}"
         print(f"| {r['case']} | {'pass' if r['ok'] else 'fail'} | {r['path']} | {', '.join(r['owners']) or '-'} | {r['ms']:.1f} | {r['preview_ms']:.1f} | {r['release_ms']:.1f} | {refresh} |")
-    proven = sorted(op for op in {r['op'] for r in rows} if all(r['ok'] for r in rows if r['op'] == op))
+    proven = sorted(op for op in {r['op'] for r in rows} if op != 'set' and all(r['ok'] for r in rows if r['op'] == op))
     # Exact membership is derived across every variant, never a single happy path.
     source = (ROOT / 'static/twin/scene_parity.js').read_text(encoding='utf-8')
     declared = json.loads(re.search(r'PARITY_PROVEN = new Set\((\[.*?\])\)', source).group(1))

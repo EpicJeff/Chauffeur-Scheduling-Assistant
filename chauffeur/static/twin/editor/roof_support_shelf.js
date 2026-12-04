@@ -1,6 +1,6 @@
 import { SUPPORT_KINDS, isSupported, supportPoints, roofPoint } from '../roof_supports.js';
 import { parseLength } from './selection_fields.js';
-import { SUPPORT_STYLES, normalizeRoofBox, roofEndLabels, roofArea } from '../roof_box_contract.js';
+import { SUPPORT_STYLES, normalizeRoofBox, roofEndLabels, roofArea, walledGableEndChoices } from '../roof_box_contract.js';
 
 const sizes = { bracket: .3, corbel: .5, brace: .45, cable: .08, post: .5 };
 const precise = value => `${Number(value.toFixed(10))} ft`;
@@ -39,7 +39,7 @@ export function roofHostChoices(roof, building) {
   return candidates;
 }
 
-export function roofSupportShelf(host, roof, building, { canEdit, save, move, setPlate, report }) {
+export function roofSupportShelf(host, roof, building, { canEdit, save, move, setPlate, setGableEnds, report }) {
   roof = normalizeRoofBox({...roof});
   const field = (text, value, change, { choices, number, check, length, validate } = {}) => {
     const label = document.createElement('label'); label.textContent = text;
@@ -69,6 +69,15 @@ export function roofSupportShelf(host, roof, building, { canEdit, save, move, se
   const bounded = (lo, hi, text) => value => { if (!Number.isFinite(value) || value < lo || value > hi) throw new Error(`${text} must be from ${lo} to ${hi} ft.`); };
   field('Support kind', roof.support?.kind || 'walls', kind => save({ support: { kind } }),
     { choices: SUPPORT_KINDS.map(kind => [kind, ({ walls: 'Walls', bracket: 'Straight brackets', corbel: 'Corbels', brace: 'Braces', cable: 'Cables', post: 'Posts' })[kind]]) });
+  if (!isSupported(roof) && setGableEnds) {
+    const section = building.roof?.sections?.find(s => s.roof === roof.id || s.id === roof.id) || roof;
+    const ends = Object.entries(walledGableEndChoices(section, building));
+    if (ends.length) {
+      const heading=document.createElement('h4');heading.textContent='Ends';host.append(heading);
+      for(const [side,choices] of ends) field(({x0:'Left end',x1:'Right end',y0:'Front end',y1:'Back end'})[side],roof.gable_ends?.[side] || 'open',value=>setGableEnds({[side]:value}),
+        {choices:choices.map(value=>[value,({open:'Open',closed:'Closed',pent:'Closed with roof across'})[value]])});
+    }
+  }
   if (isSupported(roof)) {
     const s = roof.support;
     const count = field('Support count', s.count ?? 2, count => save({ support: { count } }), { number: true,

@@ -242,6 +242,24 @@ def seed_flat_ceiling():
     twin_store.update_model(place, 'edit', note='demo flat ceiling switch')
 
 
+def porch_ends_demo_model():
+    """Invented porch gable with a pent, for the Ends and automatic beam shot."""
+    from services import twin_model_bridge, twin_model_roofs
+    plan = synthetic_plan(gutters_on=False)
+    building = plan['buildings'][0]
+    section = dict(id='r2', roof='r2', kind='gable', ridge='y', rect=[6, -8, 22, 0],
+                   plate=9, pitch=6, overhang=1, level='L1', gable_ends={'y0': 'pent'})
+    building['roof']['sections'] = [s if s['id'] != 'r2' else section for s in building['roof']['sections']]
+    building['roofs'] = [r if r['id'] != 'r2' else twin_model_roofs.from_section(section) for r in building['roofs']]
+    return twin_model_bridge.assemble(plan)[0]
+
+
+def seed_porch_ends():
+    _require_demo_storage('demo porch ends seed')
+    from services import twin_store
+    twin_store.update_model(lambda before: porch_ends_demo_model(), 'edit', note='demo porch beams and gable ends')
+
+
 def stairwell_demo_model():
     """Invented two-storey box, with the upstairs room leaving the flight out."""
     from services.twin_model_bridge import assemble

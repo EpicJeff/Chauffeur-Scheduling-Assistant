@@ -7,9 +7,9 @@ import { firePitOptions, roundPit } from '../fire_pits.js';
 import { EFFECT_TYPES } from '../effects/driver.js';
 import { porchFoundation } from '../twin_porch_foundation.js';
 import { POST_SIZE } from '../porch_posts.js';
+import { walledGableEndChoices } from '../roof_box_contract.js';
 import { facingOptions } from './line_fixture_tool.js';
 import { facingNormal } from '../live/fixture_geometry.js';
-import { flatCeilingOn } from '../ceiling_slots.js';
 
 // Shared with the ordinary Properties card: set fields accept the same units.
 export function feetInches(value) {
@@ -29,14 +29,14 @@ export function parseLength(text) {
 
 const ordinaryFields = {
   wall: ['length', 'height', 'thickness', 'exterior'], opening: ['width', 'sill', 'head', 'kind', 'panels', 'at'],
-  room: ['name', 'kind', 'floor_offset_ft', 'flat_ceiling'], porch: ['flat_ceiling'], roof: ['kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side'],
+  room: ['name', 'kind', 'floor_offset_ft', 'flat_ceiling', 'porch_beam'], porch: ['flat_ceiling', 'porch_beam'], roof: ['kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side'],
   building: ['name', 'position', 'rotation', 'base'], level: ['name', 'elevation', 'ceiling'],
   anchor: ['offset'], item: ['rotation', 'scale', 'offset'],
 };
 const lengths = new Set(['length', 'height', 'thickness', 'width', 'sill', 'head', 'at', 'plate', 'overhang', 'base', 'elevation', 'ceiling', 'offset', 'floor_offset_ft']);
 const labels = { low_side: 'Low side', at: 'Distance along the wall', ridge: 'Ridge', sill: 'Height above floor',
   head: 'Top of opening', plate: 'Wall height under the roof', base: 'Height above ground', elevation: 'Height above ground',
-  offset: 'Distance from surface', floor_offset_ft: 'Floor height (relative to this floor)', flat_ceiling: 'Flat ceiling' };
+  offset: 'Distance from surface', floor_offset_ft: 'Floor height (relative to this floor)', flat_ceiling: 'Flat ceiling', porch_beam: 'Beam' };
 const objectLabels = { rotation: 'Yaw (degrees)', pitch: 'Pitch (degrees)', roll: 'Roll (degrees)', scale: 'Scale (factor)',
   scale_axes: 'X, Y, Z scale', mirror_x: 'Mirror left-right', mirror_y: 'Mirror front-back', casts_shadow: 'Casts shadow',
   visible_in: 'Visible in', tint: 'Material tint', elevation: 'Height above surface (ft)', emissive: 'Emissive',
@@ -121,17 +121,17 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
     const effectiveKind = kind === 'dormer' && piece.rect ? 'roof' : kind;
     const ordinary = effectiveKind === 'roof' && building.roofs?.some(roof => roof.id === piece.id) && !piece.rect ? [] : ordinaryFields[effectiveKind] || [];
     for (const field of ordinary) {
-      if (field === 'length' && !piece.joints?.[1]) continue;
-      const owner = field === 'flat_ceiling' && kind === 'porch' ? building.rooms?.find(room => room.id === piece.id) ?? piece : piece;
+      if (field === 'length' && !piece.joints?.[1] || field === 'porch_beam' && kind === 'room' && piece.kind !== 'porch') continue;
+      const owner = ['flat_ceiling', 'porch_beam'].includes(field) && kind === 'porch' ? building.rooms?.find(room => room.id === piece.id) ?? piece : piece;
       if (!owner) continue;
       const value = field === 'length' ? Math.hypot(...piece.to.map((n, i) => n - piece.from[i]))
-        : field === 'flat_ceiling' ? flatCeilingOn(owner)
+        : ['flat_ceiling', 'porch_beam'].includes(field) ? owner[field] !== false
         : field === 'kind' && kind === 'room' ? piece.kind || 'room' : hosted && ['rotation', 'scale'].includes(field) ? piece[field] ?? (field === 'scale' ? 1 : 0) : piece[field] ?? (field === 'floor_offset_ft' ? 0 : '');
       const choices = field === 'kind' ? (kind === 'room' ? ['room', 'porch'] : effectiveKind === 'roof' ? ['hip', 'gable', 'shed', 'flat'] : ['window', 'door', 'slider', 'bifold', 'passage', 'garage'])
         : field === 'ridge' ? ['x', 'y'] : field === 'low_side' ? ['x0', 'x1', 'y0', 'y1'] : null;
       const label = kind === 'room' && field === 'kind' ? 'Type' : field === 'base' && kind === 'building' ? 'Fixed base above lot datum'
         : hosted && ({ rotation: 'Turn', scale: 'Size' })[field] || getFieldLabels()[field] || labels[field] || title(field);
-      const parse = ['exterior', 'flat_ceiling'].includes(field) ? v => !!v : lengths.has(field) ? parseLength
+      const parse = ['exterior', 'flat_ceiling', 'porch_beam'].includes(field) ? v => !!v : lengths.has(field) ? parseLength
         : field === 'position' ? input => { const value = String(input).split(',').map(parseLength); if (value.length !== 2) throw new Error('Use two distances, separated by a comma.'); return value; }
           : ['pitch', 'rotation', 'panels', 'scale'].includes(field) ? input => {
             let value = numeric(String(input).replace(/[°%]/g, ''));
@@ -149,11 +149,17 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
         if (kind === 'room' && field === 'kind') return { op: 'set_room_kind', building: building.id, room: piece.id, kind: next };
         if (hosted && field === 'offset') return { op: 'move_hosted', building: building.id, id: piece.id, offset: next };
         return set(field, next);
-      }, { type: choices ? 'select' : ['exterior', 'flat_ceiling'].includes(field) ? 'checkbox' : 'text', choices, parse, format });
+      }, { type: choices ? 'select' : ['exterior', 'flat_ceiling', 'porch_beam'].includes(field) ? 'checkbox' : 'text', choices, parse, format });
     }
     if (effectiveKind === 'roof' && ['hip', 'gable'].includes(piece.kind)) for (const end of [`${piece.ridge}0`, `${piece.ridge}1`]) {
       add(`ends.${end}`, ({ x0: 'Left end', x1: 'Right end', y0: 'Front end', y1: 'Back end' })[end], piece.ends?.[end] ?? piece.kind,
         next => set('ends', { ...piece.ends, [end]: next }), { type: 'select', choices: ['gable', 'hip', 'clip'] });
+    }
+    if (effectiveKind === 'roof') {
+      const section = building.roof?.sections?.find(s => s.roof === piece.id || s.id === piece.id) || piece;
+      for (const [side, choices] of Object.entries(walledGableEndChoices(section,building)))
+        add(`gable_ends.${side}`, ({x0:'Left end',x1:'Right end',y0:'Front end',y1:'Back end'})[side], piece.gable_ends?.[side] || 'open',
+          next => set('gable_ends',{[side]:next}), {type:'select',choices:choices.map(v=>[v,({open:'Open',closed:'Closed',pent:'Closed with roof across'})[v]])});
     }
     const object = ['planting', 'furniture', 'item'].includes(kind) || kind === 'anchor' && !piece.device;
     if ((object || kind === 'opening') && schema()) {
