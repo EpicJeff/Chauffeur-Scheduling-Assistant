@@ -281,7 +281,12 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
     if (!clipped.length) return;
     // Discard hairline surface strips at walls and holes before they can
     // contribute a floor-to-ceiling step in the wall plane.
-    if (clipped.some(p => height(p) < flatZ - .02) && clipped.every(p => boundaryDistance(p) < .05) && clipped.some((a, i) => {
+    // Edge midpoints too: a strip crossing a narrow room touches walls only
+    // at its ends and must stay.
+    if (clipped.some(p => height(p) < flatZ - .02) && clipped.every((p, i) => {
+      const q = clipped[(i + 1) % clipped.length];
+      return boundaryDistance(p) < .05 && boundaryDistance([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]) < .05;
+    }) && clipped.some((a, i) => {
       const b = clipped[(i + 1) % clipped.length], dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
       return len > 1e-8 && Math.max(...clipped.map(p => Math.abs(dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / len)) < .05;
     })) return;

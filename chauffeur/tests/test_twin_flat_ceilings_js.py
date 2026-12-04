@@ -1420,6 +1420,18 @@ await test('thin_lowered_triangle_touching_wall_at_one_vertex_stays_closed',()=>
  // Prove the independent surface check catches an absent closing face.
  assert.ok(openStepCount(tris.filter(t=>!isBulkhead(t)),[polygon])>0);
 });
+await test('thin_lowered_strip_from_wall_to_wall_stays_closed',()=>{
+ const group={},polygon=square(0,0,20),quad=(x0,x1,z)=>[x0,0,z,x1,0,z,x1,20,z,x0,0,z,x1,20,z,x0,20,z];
+ const result=flatCeilingPatches({polygon},[{group,positions:quad(9.985,10.015,9.8),offset:0},
+  {group,positions:quad(0,9.985,9.85),offset:0},{group,positions:quad(0,20,10),offset:0}],10,
+  {fallbackGroup:group,floorZ:0}).get(group);
+ const tris=posTris2D(result),stats=bulkheadStats(tris,[polygon]);
+ near(tris.filter(t=>!isBulkhead(t)&&t.pts.every(p=>p[2]<9.81)).reduce((s,t)=>s+t.area,0),.6,1e-4,'strip kept, no crack');
+ assert.ok(stats.bulkheadArea>3,'both strip edges are closed');
+ assertBulkheads([stats]);
+ assert.equal(openStepCount(tris,[polygon]),0);
+ assert.ok(openStepCount(tris.filter(t=>!isBulkhead(t)),[polygon])>0);
+});
 await test('open_step_proof_crosses_hairline_gaps_and_requires_full_height',()=>{
  const polygon=square(0,0,10);
  const surfaces=posTris2D([0,0,8,5,0,8,5,10,8,0,0,8,5,10,8,0,10,8,
