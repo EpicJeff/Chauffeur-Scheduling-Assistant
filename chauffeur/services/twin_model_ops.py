@@ -1229,10 +1229,10 @@ def _follow_dormers(building, before):
 def _set_field(building, op, ha_catalogue=None, *, actor='person'):
     from services import twin_edit, twin_model_bridge, twin_plan
     # A matching room owns the switch; only room-less porches edit the detail.
-    if op.get('field') == 'flat_ceiling' and not any(r['id'] == op.get('id') for r in building['rooms']):
+    if op.get('field') in ('flat_ceiling', 'porch_beam') and not any(r['id'] == op.get('id') for r in building['rooms']):
         detail = next((p for p in building.get('porches_detail', []) if p.get('id') == op.get('id')), None)
         if detail is not None:
-            twin_edit._set('porch', detail, building, 'flat_ceiling', op.get('value'), ha_catalogue)
+            twin_edit._set('porch', detail, building, op['field'], op.get('value'), ha_catalogue)
             return
     if op.get('field') in ('gutter', 'gutter_ack'):
         field = op['field']
@@ -1300,7 +1300,7 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person'):
         section = next(s for s in flat['roof']['sections'] if s['id'] == sections[0]['id'])
         twin_edit._set(kind, section, flat, op.get('field'), op.get('value'))
         updated = roofs.from_section(section)
-        for key in ('kind', 'pitch', 'ridge', 'low_side', 'pitch_source', 'plate', 'overhang'):
+        for key in ('kind', 'pitch', 'ridge', 'low_side', 'pitch_source', 'plate', 'overhang', 'gable_ends'):
             if key in updated:
                 piece[key] = updated[key]
             else:

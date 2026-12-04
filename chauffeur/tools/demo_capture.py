@@ -50,7 +50,7 @@ OPT_IN_SHOTS = (
     'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete', 'board_tray_complete_child',
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-    'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-stairs', 'twin-stairwell-ceiling',
+    'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
@@ -72,7 +72,7 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'yard look cards', 'lawn species and blade counter',
                                       'study unit', 'study unit covers', 'study practice test',
                                       'library model pieces', 'lamp models', 'garage entity card', 'flat ceiling switch', 'path widths',
-                                      'porch stair card and handles', 'stairwell ceiling choice')))
+                                      'porch stair card and handles', 'stairwell ceiling choice', 'porch beams and gable ends')))
 SURFACE_LABELS.update({name: 'path widths' for name in PATH_WIDTH_STILLS})
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
@@ -196,6 +196,11 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('#piece-card')
       && [...document.querySelectorAll('#piece-card label')].some(label =>
         label.textContent === 'Flat ceiling' && visible(label) && label.querySelector('input')?.checked === false);
+  }
+  if (shot === 'twin-porch-ends') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) ready = ready && seen('#piece-card [aria-label="Front end fill"]')
+      && document.querySelector('#piece-card [aria-label="Front end fill"]')?.value === 'pent';
   }
   if (shot === 'twin-stairwell-ceiling') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -613,7 +618,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'path_widths')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -1105,7 +1110,7 @@ def _capture_pages(served, data, token, out, shots):
                         delete window.__demoOrigPerfNow;
                       }
                     }""")
-        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'path_widths', 'twin-porch-stairs') if name in shots]
+        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-stairs') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -1183,6 +1188,12 @@ def _capture_pages(served, data, token, out, shots):
                             ceiling.wait_for(state='visible', timeout=READY_TIMEOUT)
                             ceiling.scroll_into_view_if_needed()
                             assert ceiling.input_value() == 'sloped', 'Demo stair has a sloped ceiling'
+                        elif shot == 'twin-porch-ends':
+                            editor.evaluate("() => { window.__twin.setView('ext'); window.__editor.clickPiece('r2', 'synth-house'); window.__twin.setCameraState({position:[11, 6, 9], target:[4.3, 2.5, 1]}); }")
+                            end = editor.get_by_label('Front end fill', exact=True)
+                            end.wait_for(state='visible', timeout=READY_TIMEOUT)
+                            end.scroll_into_view_if_needed()
+                            assert end.input_value() == 'pent', 'Demo porch end has a roof across'
                         elif shot == 'twin-flat-ceiling':
                             editor.evaluate("() => window.__editor.clickPiece('rm1', 'synth-house')")
                             ceiling = editor.get_by_label('Flat ceiling', exact=True)
@@ -1748,6 +1759,9 @@ def _run_worker(out, shots, now, guard):
         from tools.demo_seed import seed
         import house_editor_model_harness as H
         data, fake = seed(now.date())
+        if 'twin-porch-ends' in shots:
+            from tools.demo_seed import seed_porch_ends
+            seed_porch_ends()
         if 'twin-flat-ceiling' in shots:
             from tools.demo_seed import seed_flat_ceiling
             seed_flat_ceiling()

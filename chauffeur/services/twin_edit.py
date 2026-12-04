@@ -12,9 +12,9 @@ from services.twin_model_supports import CHOICE_FIELDS, carry_fields, edge_pairs
 EDITABLE = {
     'wall': ('height', 'thickness', 'exterior'),
     'opening': ('width', 'sill', 'head', 'kind', 'panels', 'at'),
-    'room': ('name', 'ha_area', 'floor_offset_ft', 'flat_ceiling'),
-    'porch': ('flat_ceiling',),
-    'roof': ('kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends'),
+    'room': ('name', 'ha_area', 'floor_offset_ft', 'flat_ceiling', 'porch_beam'),
+    'porch': ('flat_ceiling', 'porch_beam'),
+    'roof': ('kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends', 'gable_ends'),
     'building': ('name', 'position', 'rotation', 'base'),
     'level': ('name', 'elevation', 'ceiling'),
 }
@@ -92,7 +92,7 @@ def _mark(piece):
 FIELD_LABELS = {
     'ha_area': 'Home Assistant area', 'low_side': 'Low side', 'at': 'Distance along the wall',
     'sill': 'Height above floor', 'head': 'Top of opening', 'plate': 'Wall height under the roof',
-    'base': 'Height above ground', 'elevation': 'Height above ground', 'flat_ceiling': 'Flat ceiling',
+    'base': 'Height above ground', 'elevation': 'Height above ground', 'flat_ceiling': 'Flat ceiling', 'porch_beam': 'Beam', 'gable_ends': 'Ends',
 }
 
 
@@ -192,9 +192,14 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
             raise ValueError(f'{field} must be text.')
     elif field == 'position':
         value = _point(value, field)
-    elif field in ('exterior', 'flat_ceiling'):
+    elif field in ('exterior', 'flat_ceiling', 'porch_beam'):
+        if field == 'porch_beam' and kind == 'room' and piece.get('kind') != 'porch':
+            raise ValueError('Choose a porch for its Beam switch.')
         if type(value) is not bool:
             raise ValueError(f'{field} must be true or false.')
+    elif field == 'gable_ends':
+        from services.twin_model_roofs import gable_end_edit
+        value = gable_end_edit(piece, building, value)
     elif field == 'ends':
         allowed = (f"{piece.get('ridge')}0", f"{piece.get('ridge')}1")
         if (piece['kind'] not in ('gable', 'hip') or not isinstance(value, dict)
@@ -231,13 +236,13 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
             value %= 360
             value = 0 if value == 360 else value
     unchanged = (
-        ('flat_ceiling' not in piece if value is True else piece.get(field) is False)
-        if field == 'flat_ceiling' else piece.get(field) == value and field != 'ha_area'
+        (field not in piece if value is True else piece.get(field) is False)
+        if field in ('flat_ceiling', 'porch_beam') else piece.get(field, {} if field == 'gable_ends' else None) == value and field != 'ha_area'
     )
     if unchanged:
         raise ValueError('Nothing changed')
     old_roof = deepcopy(piece) if kind == 'roof' and field == 'kind' else None
-    if field == 'flat_ceiling' and value is True:
+    if field in ('flat_ceiling', 'porch_beam') and value is True or field == 'gable_ends' and not value:
         piece.pop(field, None)
     else:
         piece[field] = deepcopy(value)
@@ -417,9 +422,9 @@ def _register(plan, edit):
 
 
 def _value_words(field, value):
-    if field == 'ends':
+    if field in ('ends', 'gable_ends'):
         sides = {'x0': 'left', 'x1': 'right', 'y0': 'front', 'y1': 'back'}
-        styles = {'gable': 'gable', 'hip': 'hip', 'clip': 'clipped gable'}
+        styles = {'gable': 'gable', 'hip': 'hip', 'clip': 'clipped gable', 'closed': 'closed', 'pent': 'closed with roof across', 'open': 'open'}
         return ', '.join(f'{sides[end]} {styles[style]}' for end, style in value.items()) or 'the roof defaults'
     if field == 'ridge':
         return {'x': 'left to right', 'y': 'front to back'}.get(value, value)
@@ -540,7 +545,7 @@ def _apply_legacy(plan, edit, ha_catalogue=None):
             field = edit.get('field')
             _set(kind, piece, building, field, edit.get('value'), ha_catalogue)
             field_label = FIELD_LABELS.get(field, field.capitalize()).lower()
-            value = piece.get(field, True) if field == 'flat_ceiling' else piece[field]
+            value = piece.get(field, True) if field in ('flat_ceiling', 'porch_beam') else piece.get(field, {}) if field == 'gable_ends' else piece[field]
             summary = f'Set {label}\'s {field_label} to {_value_words(field, value)}'
         elif op == 'rotate':
             about = _point(edit['about'], 'about') if 'about' in edit else None

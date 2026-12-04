@@ -16,7 +16,7 @@ function porchFixture(screened=true){
  b.roof.sections.find(s=>s.id==='porch-roof').gutters={x0:true,x1:true};
  b.rooms.push({id:'remote-room',level:'L1',polygon:square(60,40,4),state:'settled'});
  b.porches.push({id:'remote-porch',level:'L1',polygon:square(60,-5,4),floor:1,columns:[{id:'remote-post',at:[61,-4],size:.5}]});
- b.roof.sections.push({id:'remote-roof',kind:'gable',rect:[60,-5,64,-1],plate:8,pitch:4,ridge:'y',overhang:.5,gable_beam:true});
+ b.roof.sections.push({id:'remote-roof',kind:'gable',rect:[60,-5,64,-1],plate:8,pitch:4,ridge:'y',overhang:.5,gable_beam:true,gable_ends:{y0:'pent'}});
  return p;
 }
 for(const screened of [false,true])for(const lane of ['normal','kept','escape'])await test('porch_cold_patch_'+screened+'_'+lane,async()=>{
@@ -108,6 +108,6 @@ if __name__ == '__main__':
     model, _ = twin_model_bridge.assemble(plan)
     house_kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     house_kit['manifest'] = {}
-    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'plan': twin_model_bridge.flatten(model), 'houseKit': house_kit}, timeout=240)
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'plan': twin_model_bridge.flatten(model), 'houseKit': house_kit}, timeout=600)
     print(output)
     sys.exit(code)

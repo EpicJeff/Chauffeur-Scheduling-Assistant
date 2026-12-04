@@ -1,5 +1,6 @@
 // Stored box choices, shared by editor consumers; geometry stays with the renderer.
 import { roofPoint } from './roof_supports.js';
+export { gableEndChoices as walledGableEndChoices } from './porch_beams.js';
 export const SUPPORT_STYLES = {bracket: [['plain','Straight']], corbel: [['scroll','Scroll'],['plain','Stepped']], brace: [['plain','Straight'],['arched','Arched']], cable: [], post: []};
 
 export function roofEdges(roof) {

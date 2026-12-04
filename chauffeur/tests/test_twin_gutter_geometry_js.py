@@ -129,14 +129,21 @@ const disposeTwin = twin => {
 // closed ceiling steps and refit wall tops: 67635 -> 69234 tris, no new draws.
 // Stairwell ceilings add floor cut edge faces for the 3 stairs: 69234 -> 69258.
 // Inset stair cut finishes by .01 ft to hide slab walls: still 69258 tris, new position hash.
-const EXPECTED_HOUSEHOLD_TRIS = 69258;
+// Porch beams (+486) and fascia aprons (+40): 69258 -> 69784 triangles.
+// Beam cover stays independent of the room/column proxy: all 1088 streams
+// retain their pre-beam landing heights and digest exactly.
+// Geometric clip order for porch/deck receivers re-triangulates five porch
+// meshes (26 + 64 + 22 + 12 + 2 fewer triangles): 69784 -> 69658.
+const EXPECTED_HOUSEHOLD_TRIS = 69658;
 // Task 4 moves the supported slab/brackets into their own level batches. The
 // traversal order changes; the owner geometry proof retains every vertex exactly.
 // Previous traversal hash: ba229fe1cb8a11951a92d25779ecd88c46e6506826af93d3ceacb577de75d94f.
 // Hash before build 079509: 9b375b11d16c8469ba717bbdbd08f728074402260ac17910e367620ef378aac1.
 // Hash before stairwell ceilings: 4d17754a6457106d80fbd304c413a52a5eaa94d61f958588e8fbf097aa6e62c3.
 // Hash before the stair cut inset: 4346d10b135d218589c2da699d87d1ed1507d671ae3d4d31d304e83cb9cd9d81.
-const EXPECTED_HOUSEHOLD_HASH = 'd0ef724f00a4e0e7bbd037e2c7852b7f343f365925714c87b98fae54822c5402';
+// Before porch beams/aprons: d0ef724f00a4e0e7bbd037e2c7852b7f343f365925714c87b98fae54822c5402.
+// Before universal geometric clip order: 47ad5ea2e1bc8900aaec7d84b1cfb6903083cb1fa6f2c2521c3ccf14de5b6da9.
+const EXPECTED_HOUSEHOLD_HASH = '204c01b9ca2b353460c500be4ed71d0e5d5a064296241e3dacdc134dcf34e547';
 const EXPECTED_STREAM_COUNT = 1088;
 const EXPECTED_STREAM_HASH = '2b02e0aacdb8dc31f2ffc5d59bbe32771e087fa41dea365a1679a69bc2869535';
 
@@ -542,13 +549,24 @@ await test('test_drains_to_runs_get_no_pour', async () => {
 });
 
 await test('test_generator_version_bumped', async () => {
-  // Wall tops and ceilings under the roof changed receivers on every house;
-  // stairwell ceilings change only houses with a settled stair.
-  assert.equal(BAKE_GENERATOR_VERSION, 'stairwell-ceilings-1');
-  assert.equal(keyInputs({plan:house()}).generator,'roof-ceilings-1');
-  assert.equal(keyInputs({plan:input.plan}).generator,'stairwell-ceilings-1');
-  const ghost = {buildings:[{stairs:[{state:'ghost'}]}]};
-  assert.equal(keyInputs({plan:ghost}).generator,'roof-ceilings-1');
+  // Yard clip order changes hardscape even on plain and stair-only houses.
+  // Gutter preferences and inactive pieces do not control the universal stamp.
+  assert.equal(BAKE_GENERATOR_VERSION, 'porch-beams-1');
+  assert.equal(keyInputs({plan:house()}).generator,BAKE_GENERATOR_VERSION);
+  const stamp = building => keyInputs({plan:{buildings:[building]}}).generator;
+  assert.equal(stamp({stairs:[{}]}),BAKE_GENERATOR_VERSION);
+  for (const state of ['ghost','proposal']) {
+    assert.equal(stamp({stairs:[{state}]}),BAKE_GENERATOR_VERSION);
+    assert.equal(stamp({porches:[{state}]}),BAKE_GENERATOR_VERSION);
+    assert.equal(stamp({rooms:[{kind:'porch',state}]}),BAKE_GENERATOR_VERSION);
+  }
+  for (const building of [{porch:{}}, {porches:[{}]}, {porches_detail:[{}]},
+    {rooms:[{kind:'porch'}]}, {roof:{sections:[{gable_ends:{x0:'closed'}}]}}]) {
+    assert.equal(stamp(building),'porch-beams-1');
+    assert.equal(stamp({...building,stairs:[{}]}),'porch-beams-1');
+  }
+  assert.equal(stamp({roof:{sections:[{gable_ends:{}}]}}),BAKE_GENERATOR_VERSION);
+  assert.equal(keyInputs({plan:input.plan}).generator,'porch-beams-1');
 });
 
 await test('test_two_building_garage_under_eave_pipe_and_pour_agree', async () => {

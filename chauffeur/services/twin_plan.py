@@ -541,6 +541,12 @@ def _rooms(building, levels, notes):
 
 def _room_flat_ceiling(room, notes, kind='Room'):
     """Keep the default implicit on room and porch records."""
+    if 'porch_beam' in room:
+        value = room['porch_beam']
+        if value is not False or kind != 'Porch' and room.get('kind') != 'porch':
+            if type(value) is not bool:
+                notes.append(f"{kind} {room.get('id')}: dropped invalid porch_beam.")
+            room.pop('porch_beam', None)
     if 'flat_ceiling' not in room:
         return
     value = room['flat_ceiling']

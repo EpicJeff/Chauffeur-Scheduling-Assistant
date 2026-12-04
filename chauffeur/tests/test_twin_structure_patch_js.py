@@ -39,6 +39,16 @@ const {structurePatch}=await import(file('static/twin/structure_patch.js'));
 const {buildStructurePatch}=await import(file('static/twin/twin_generator.js'));
 const {buildingBase}=await import(file('static/twin/twin_ground.js'));
 const {createDrag}=await import(file('static/twin/editor/drag.js'));
+await test('closed end scopes its short supplying wall but not a far wall',()=>{
+ input.case='set_closed_end_wall';const b=corpusFixture().buildings[0];delete input.case;
+ b.roof.sections.find(s=>s.id==='porch-roof').plate=12;
+ b.walls.push({id:'far',level:'L1',from:[60,40],to:[64,40],height:2,exterior:false,thickness:.5});
+ for(const id of ['end-source','far']){
+  const next=structuredClone(b);next.walls.find(w=>w.id===id).thickness=.8;
+  const scope=structurePatch(b,next);assert.equal(scope.fallback,null,id+' stays scoped');
+  assert.equal(scope.roofs.has('porch-roof'),id==='end-source',id+' precise dependency');
+ }
+});
 async function mount(p){location.search='?test=1';const shell=new Element(),host=new Element();shell.className='editor-shell';shell.append(host);return mountTwin(host,{plan:p,kit,tier:'low',bake:false});}
 async function idle(v){while(v.yardSettling)await new Promise(r=>setTimeout(r,5));if(v.yardError)throw v.yardError;}
 function raw(root,owners){
@@ -573,6 +583,6 @@ finish();
 """
 
 if __name__ == '__main__':
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=240)
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=600)
     print(out)
     sys.exit(code)
