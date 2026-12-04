@@ -76,7 +76,7 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  }
  let correctionSettles=[];
  let dragging=false;
- if(['fallback_release_waits_for_equal_answer','fallback_answer_during_next_gesture','equal_answer_during_next_gesture','fallback_answer_after_click','fallback_answer_during_lot_gesture','gesture_end_without_debt'].includes(config.case)){
+ if(['fallback_release_waits_for_equal_answer','corrected_answer_committing_release','corrected_answer_during_next_gesture','fallback_answer_during_next_gesture','equal_answer_during_next_gesture','fallback_answer_after_click','fallback_answer_during_lot_gesture','gesture_end_without_debt'].includes(config.case)){
   PARITY_PROVEN.add('move_wall');
   let pending=!['equal_answer_during_next_gesture','gesture_end_without_debt'].includes(config.case);
   globalThis.queueTestSetPending=value=>{pending=value;};
@@ -107,11 +107,11 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  save.then(()=>completed=true,()=>{});save.catch(()=>{});
  await until(()=>writes.length===1);
  if(['fallback_answer_after_click','fallback_answer_during_lot_gesture','gesture_end_without_debt'].includes(config.case)){
-  dragging=true;gate.resolve();await save;await wait(30);
+  dragging=true;assert.equal(editorView.isGestureActive(),true);gate.resolve();await save;await wait(30);
   assert.equal(correctionSettles.length,0,'equal answer waits through tool and lot gestures');
   await sceneOptions.onGestureEnd();await wait(25);
   assert.equal(correctionSettles.length,0,'gesture-end callback cannot settle while either owner is dragging');
-  dragging=false;
+  dragging=false;assert.equal(editorView.isGestureActive(),false);
   await Promise.all([sceneOptions.onGestureEnd(),sceneOptions.onGestureEnd()]);await wait(30);
   assert.equal(correctionSettles.length,config.case==='gesture_end_without_debt'?0:1,'a no-op release pays deferred debt exactly once');
   assert.equal(editorView.hasPendingPreview(),false);assert.equal(writes.length,1,'no second edit is required');
@@ -130,6 +130,38 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
   assert.equal(correctionSettles.length,config.case==='fallback_answer_during_next_gesture'?1:0,'only deliberately deferred debt is payable before this answer');
   secondGate.resolve();await second;await wait(30);assert.equal(correctionSettles.length,1);
   assert.equal(editorView.hasPendingPreview(),false);
+ }
+ if(config.case==='corrected_answer_committing_release'){
+  const nextLocal=applyLocal(local,operation).plan;
+  dragging=true;queueTestSetPending(true);editorView.plan=nextLocal;
+  plan.buildings[0].rooms.push({id:'corrected',level:'L1',polygon:[[0,0],[2,0],[0,2]]});
+  gate.resolve();await save;await wait(30);
+  assert.equal(correctionSettles.length,0,'corrected answer stays deferred under the pointer');
+  const expected=applyLocal(sceneOptions.getPlan(),operation).plan,settledPlans=[];
+  const settle=editorView.settle;
+  editorView.settle=async(p,info)=>{settledPlans.push(structuredClone(p));return settle(p,info);};
+  dragging=false;
+  const ended=sceneOptions.onGestureEnd();
+  const secondGate=deferred();holdResponse=secondGate;
+  // The commit can enter after the gesture-end callback through promise lanes.
+  const second=Promise.resolve().then(()=>{}).then(()=>hooks.op(operation,{drag:true,selection}));
+  await until(()=>writes.length===2);await ended;await wait(30);
+  assert.equal(settledPlans.length,1,'committing release pays correction exactly once');
+  assert.deepEqual(settledPlans[0],expected,'only the corrected plan including the committed move may settle');
+  assert.deepEqual(editorView.plan,expected,'no snap back to the pre-release wall position');
+  secondGate.resolve();await second;await wait(30);
+  assert.equal(settledPlans.length,1,'equal answer adds no second settle');
+ }
+ if(config.case==='corrected_answer_during_next_gesture'){
+  const nextLocal=applyLocal(local,operation).plan;
+  dragging=true;queueTestSetPending(true);editorView.plan=nextLocal;
+  plan.buildings[0].rooms.push({id:'corrected',level:'L1',polygon:[[0,0],[2,0],[0,2]]});
+  gate.resolve();await save;await wait(30);
+  assert.equal(correctionSettles.length,0,'an unequal answer cannot cold-settle during a later drag');
+  assert.equal(editorView.plan,nextLocal,'the pointer retains its stretched preview');
+  dragging=false;await sceneOptions.onGestureEnd();await wait(30);
+  assert.equal(correctionSettles.length,1,'gesture end pays the corrected answer exactly once');
+  assert.equal(editorView.plan,sceneOptions.getPlan(),'the settle reads the latest authoritative plan');
  }
  if(config.case==='drag_cancel_serialises_with_correction'){
   const correction=deferred(),calls=[];
@@ -365,7 +397,7 @@ if __name__ == '__main__':
                  'undo_waits_for_in_flight_step', 'undo_refuses_over_foreign_round_after_replay',
                  'second_release_is_local_while_first_saves', 'multi_round_gesture_keeps_its_history_turn',
                  'signed_out_401', 'signed_out_403', 'raw_sender_does_not_alert', 'start_over_clears_the_queue_base', 'leaving_with_unsaved_warns')
-    cases = ('fallback_answer_after_click', 'fallback_answer_during_lot_gesture', 'gesture_end_without_debt', 'fallback_answer_during_next_gesture', 'equal_answer_during_next_gesture', 'drag_cancel_serialises_with_correction') + cases
+    cases = ('corrected_answer_committing_release', 'corrected_answer_during_next_gesture', 'fallback_answer_after_click', 'fallback_answer_during_lot_gesture', 'gesture_end_without_debt', 'fallback_answer_during_next_gesture', 'equal_answer_during_next_gesture', 'drag_cancel_serialises_with_correction') + cases
     for case, code, output, elapsed in run_cases(run_case, cases):
         print(f'{case}: {elapsed:.2f}s (timeout 45s)')
         print(output, end='')

@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = CORPUS.split('const cases={', 1)[0] + 'function attributes(' + OPENING.split('function attributes(', 1)[1].split('await test(', 1)[0]
 DRIVER = DRIVER.replace("import {buildTwin as build}", "import {buildStructurePatch as structureBuild,buildTwin as build}").replace(
     'export function buildTwin(...args)', r'''export function buildStructurePatch(...args) {
+      globalThis.structuralPatchCalls?.push(args[2]);
       const patch=structureBuild(...args);
       if(globalThis.rejectStructurePatch){
         globalThis.failedStructurePatch=patch;
@@ -19,6 +20,20 @@ DRIVER = DRIVER.replace("import {buildTwin as build}", "import {buildStructurePa
       return patch;
     }
     export function buildTwin(...args)''').replace('const twin=build(...args);', 'const twin=build(...args);globalThis.parityBuilt=twin;')
+DRIVER = DRIVER.replace("  return url.startsWith('file:')", r"""
+  if(url.endsWith('/twin_yard.js')){
+    const loaded=next(url,{...ctx,format:'module'});
+    return {...loaded,format:'module',source:String(loaded.source).replace(
+      /export async function buildYard\([^\r\n]+\) \{/,
+      '$& globalThis.watchedYardBuilds?.push(plan);')};
+  }
+  if(url.endsWith('/structure_patch.js')){
+    const loaded=next(url,{...ctx,format:'module'});
+    return {...loaded,format:'module',source:String(loaded.source).replace(
+      'export function structurePatch(before, after, stretched = null) {',
+      'export function structurePatch(before, after, stretched = null) { if(globalThis.rejectFullPreviewScope)throw Error("Full scope during pointer input");')};
+  }
+  return url.startsWith('file:')""")
 DRIVER += r"""
 const {structurePatch}=await import(file('static/twin/structure_patch.js'));
 const {buildStructurePatch}=await import(file('static/twin/twin_generator.js'));
@@ -101,6 +116,8 @@ await test('stairwell_dependency_scope_includes_cut_head_and_before_after_rooms'
 });
 await test('room_scope_covers_old_and_new_polygon_bounds',()=>{
  const b=corpusFixture().buildings[0],room=b.rooms.find(r=>r.id==='upper');
+ // Isolate the room's wall-face lookup from the new roof read closure.
+ b.roof.sections=[];
  room.joints=['upper-j0','upper-j1','upper-j2','upper-j3'];
  const island=(id,x,extra={})=>({id,level:'L2',from:[x,6],to:[x+4,6],height:8,thickness:.5,exterior:false,...extra});
  b.walls.push(island('old-island',4),island('new-island',24),island('outside',44),
@@ -170,8 +187,8 @@ await test('roof_wall_escape_counts_generation_and_checks_restored_bytes',async(
   drag.begin({kind:'wall',id:'w1',building:'a',level:'L1'},[12,6]);
   globalThis.parityPlans=[];drag.update([13,6],{free:true});await drag.finish(true);await idle(v);
   console.log('  Escape restored byte-exact='+restoredExact+' generations='+parityPlans.length);
-  assert.equal(restoredExact,false,'restore deformation is not byte-exact: fallback remains required');
-  assert.equal(parityPlans.length,1);assert.equal(v.hasPendingPreview(),false);
+  assert.equal(restoredExact,false,'stretch restore still needs a cold patch');
+  assert.equal(parityPlans.length,0,'Escape restores by patch, without buildTwin');assert.equal(v.hasPendingPreview(),false);
   assert.deepEqual(raw(v.scene,neighbours),before,'Escape retains neighbouring building bytes');
   await check(v,owners);
  }finally{v.dispose();delete globalThis.parityPlans;}
@@ -201,13 +218,15 @@ await test('authorship_outside_pending_scope_does_not_regenerate',async()=>{
  }finally{v.dispose();delete globalThis.parityPlans;}
 });
 await test('newer_preview_supersedes_a_failed_patch_rebuild_fallback',async()=>{
- const p=corpusFixture(),b=p.buildings[0];
+ const p=stairFixture('sloped'),b=p.buildings[0];b.roof.sections[0].plate=8;
  b.joints.push({id:'remote-j0',level:'L1',at:[24,0]},{id:'remote-j1',level:'L1',at:[24,12]});
  b.walls.push({id:'remote-wall',level:'L1',joints:['remote-j0','remote-j1'],from:[24,0],to:[24,12],height:8,thickness:.5,exterior:true,state:'settled'});
  const v=await mount(p),other=v.groups.levels['b:L1'];
  try{
   const first=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
   const latest=applyLocal(first.plan,{op:'move_wall',building:'a',wall:'remote-wall',by:-2});
+   const scope=structurePatch(b,first.plan.buildings[0]);
+   assert.equal(scope.fallback,null);assert.ok(scope.rooms.has('upper'),'cold release includes unchanged roof readers on the stair head floor');
   v.rebuildLevel('a','L1',first.plan,first.touched);
   const rebuild=v.rebuild.bind(v);let fallbackStarted=false;
   v.rebuild=(...args)=>{
@@ -298,29 +317,58 @@ await test('pending_scope_unions_earlier_preview_owners',async()=>{
   const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
  }finally{v.dispose();}
 });
-await test('roof_bearing_release_and_equal_answer_generate_once',async()=>{
+await test('released_fallback_debt_does_not_hold_yard_or_parity_readiness',async()=>{
+ const p=stairFixture('sloped'),v=await mount(p);
+ try{
+  const next=structuredClone(p);next.site.fence=[{polyline:[[0,0],[10,0]],height:4}];
+  await v.rebuild(next,{yardLater:true});
+  const local=applyLocal(next,{op:'move_wall',building:'a',wall:'upper-w1',by:-1});
+  v.rebuildLevel('a','L2',local.plan,local.touched);
+  assert.equal(v.hasPendingPreview(),true);assert.equal(v.hasPendingPreview({release:true}),false);
+  v.isGestureActive=()=>false;
+  for(let i=0;i<100&&v.yardSettling;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(v.yardSettling,false,'released fallback may wait forever for an answer without holding the yard');
+  assert.equal(v.hasPendingPreview(),true,'no answer paid the fallback debt');
+  assert.notEqual((await v.verifyParity()).ok,null,'parity is ready even while fallback debt awaits its answer');
+ }finally{v.dispose();}
+});
+await test('release_eligibility_handles_a_building_removed_during_preview',async()=>{
+ const p=corpusFixture(),v=await mount(p);
+ try{
+  const local=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
+  v.rebuildLevel('a','L1',local.plan,local.touched);
+  v.plan.buildings=v.plan.buildings.filter(b=>b.id!=='a');
+  assert.equal(v.hasPendingPreview({release:true}),false,'a vanished building has no payable release');
+ }finally{v.dispose();}
+});
+await test('roof_bearing_release_patches_once_and_equal_answer_reuses_it',async()=>{
  const p=corpusFixture();p.buildings[0].roof.sections[0].plate=8;
  const v=await mount(p);
  try{
   const local=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
   v.rebuildLevel('a','L1',local.plan,local.touched);
-  globalThis.parityPlans=[];
-  assert.equal(v.hasPendingPreview(),true,'answer still owes fallback work');
-  if(v.hasPendingPreview({release:true}))await v.settle(local.plan);
+  globalThis.parityPlans=[];globalThis.structuralPatchCalls=[];
+  assert.equal(v.hasPendingPreview(),true,'release owes cold roof geometry');
+  assert.equal(v.hasPendingPreview({release:true}),true,'roof patch can settle at release');
+  assert.equal((await v.settle(local.plan)).path,'patch');
   const release=parityPlans.length;
-  assert.equal(release,0,'fallback work waits for the authoritative answer');
+  assert.equal(release,0,'release never regenerates the building');
+  assert.equal(structuralPatchCalls.length,1,'one scoped cold patch on release');
   const answer=structuredClone(local.plan);
   answer.buildings[0].walls.find(w=>w.id==='w1').src={step:'answer'};
   await v.settle(answer);await idle(v);
   console.log('  roof generations release='+release+' answer='+(parityPlans.length-release));
-  assert.equal(parityPlans.length,1,'release plus equal rendered answer generates one building');
+  assert.equal(parityPlans.length,0,'release plus equal rendered answer never calls buildTwin');
+  assert.equal(structuralPatchCalls.length,1,'provenance-only answer reuses the settled patch');
   assert.equal((await v.verifyParity()).ok,true);
- }finally{v.dispose();delete globalThis.parityPlans;}
+ }finally{v.dispose();delete globalThis.parityPlans;delete globalThis.structuralPatchCalls;}
 });
-await test('legacy_polygon_matched_porch_room_refuses_patch',()=>{
+await test('legacy_polygon_matched_porch_room_has_scoped_cold_owners',()=>{
  const b=corpusFixture().buildings[0];b.rooms[0].kind='porch';
  const next=structuredClone(b);next.rooms[0].polygon[1][0]++;
- assert.equal(structurePatch(b,next).fallback,'porch room dependencies');
+ const scope=structurePatch(b,next);
+ assert.equal(scope.fallback,null);assert.ok(scope.porches.has('porch'));
+ for(const id of ['porch','post:porch:0','post:porch:1'])assert.ok(scope.owners.has(id));
 });
 await test('failed_patch_disposes_roots_and_pays_debt_once',async()=>{
  const p=corpusFixture(),v=await mount(p),other=v.groups.levels['b:L1'];
@@ -401,16 +449,16 @@ await test('kept_cancellation_regenerates_from_authored_baseline',async()=>{
   assert.equal(v.hasPendingPreview(),false);await check(v,new Set(['a:room','a:w0','a:w1','a:w2','a:w3','a:foundation']));
  }finally{v.dispose();}
 });
-await test('roof_dependent_move_falls_back_only_for_edited_building',async()=>{
+await test('roof_dependent_move_patches_only_edited_building',async()=>{
  const p=corpusFixture(),b=p.buildings[0];b.roof.sections[0].plate=8;
  const v=await mount(p),other=v.groups.levels['b:L1'];
  try{
   const local=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
-  assert.equal(structurePatch(b,local.plan.buildings[0]).fallback,'roof wall cuts');
+  assert.equal(structurePatch(b,local.plan.buildings[0]).fallback,null);
   v.rebuildLevel('a','L1',local.plan,local.touched,{keep:true});
   globalThis.parityPlans=[];
-  assert.equal((await v.settle(local.plan)).path,'rebuild');await idle(v);
-  assert.equal(parityPlans.length,1);assert.ok(v.groups.levels['b:L1']===other);
+  assert.equal((await v.settle(local.plan)).path,'patch');await idle(v);
+  assert.equal(parityPlans.length,0);assert.ok(v.groups.levels['b:L1']===other);
   assert.equal(v.hasPendingPreview(),false);assert.equal((await v.verifyParity()).ok,true);
  }finally{v.dispose();delete globalThis.parityPlans;}
 });
@@ -475,6 +523,57 @@ await test('viewer_wall_domains_patch_with_cold_parity',async()=>{
   const picks=[];v.scene.traverse(o=>{if(o.layers.isEnabled(31)&&o.userData.kind==='foundation')picks.push(o);});
   assert.equal(picks.length,0,'foundation ownership adds no pick surface');
  }finally{v.dispose();}
+});
+await test('wet_structural_preview_retains_rain_context_until_release',async()=>{
+ const p=corpusFixture(),originalNow=Date.now;let stamp=originalNow(),v;
+ Date.now=()=>stamp;
+ try{
+  v=await mount(p);const drag=createDrag({view:v,model:()=>p,onCommit:(_operation,{local})=>v.settle(local)});
+  v.setWeatherPreview('pouring');stamp+=90000;v.render();
+  assert.ok(v.weather.wetness>.5 && v.weather.rate>0,'exercise wet runoff '+JSON.stringify({wetness:v.weather.wetness,rate:v.weather.rate,preview:v.weather.preview}));
+  const reads={eaves:0,precipitation:0,seasonTouches:0};
+  for(const name of Object.keys(reads)){
+   const setPlan=v[name].setPlan.bind(v[name]);
+   v[name].setPlan=(...args)=>{reads[name]++;return setPlan(...args);};
+  }
+  drag.begin({kind:'wall',id:'w1',building:'a',level:'L1'},[12,6]);
+  for(const x of [13,14,13]){drag.update([x,6],{free:true});v.render();}
+  assert.deepEqual(reads,{eaves:0,precipitation:0,seasonTouches:0},'no cold weather context or idle bake reset during pointer frames');
+  await drag.finish();await idle(v);v.render();
+  assert.ok(Object.values(reads).every(n=>n>0),'release rebuilds weather from the accepted cold surfaces '+JSON.stringify(reads));
+ }finally{v?.dispose();Date.now=originalNow;}
+});
+await test('pointer_frames_defer_full_scope_even_on_return_to_start',async()=>{
+ const p=corpusFixture(),v=await mount(p);
+ const drag=createDrag({view:v,model:()=>p,onCommit:()=>{}});
+ try{
+  drag.begin({kind:'wall',id:'w1',building:'a',level:'L1'},[12,6]);
+  globalThis.rejectFullPreviewScope=true;
+  for(const x of [13,14,12])drag.update([x,6],{free:true});
+  assert.equal(v.hasPendingPreview(),true);
+  delete globalThis.rejectFullPreviewScope;
+  await drag.finish(true);await idle(v);
+  assert.equal(v.hasPendingPreview(),false);
+  assert.equal((await v.verifyParity()).ok,true);
+ }finally{delete globalThis.rejectFullPreviewScope;v.dispose();}
+});
+await test('deferred_yard_waits_through_a_later_structural_gesture',async()=>{
+ const p=corpusFixture(),v=await mount(p);
+ try{
+  const next=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:1}).plan;
+  await v.settle(next);
+  globalThis.watchedYardBuilds=[];
+  const drag=createDrag({view:v,model:()=>next,onCommit:()=>{}});
+  v.isGestureActive=()=>drag.active();
+  drag.begin({kind:'wall',id:'w1',building:'a',level:'L1'},[13,6]);
+  drag.update([14,6],{free:true});
+  await new Promise(r=>setTimeout(r,100));
+  assert.equal(watchedYardBuilds.length,0,'the prior answer cannot start heavy yard work during a later drag');
+  assert.equal(v.yardSettling,true,'deferred debt remains visible to completion checks');
+  await drag.finish(true);await idle(v);
+  assert.ok(watchedYardBuilds.length>0,'release pays the current yard debt');
+  assert.equal((await v.verifyParity()).ok,true);
+ }finally{delete globalThis.watchedYardBuilds;v.dispose();}
 });
 finish();
 """

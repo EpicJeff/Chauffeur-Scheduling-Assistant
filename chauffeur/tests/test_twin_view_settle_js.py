@@ -325,14 +325,39 @@ await test('same_topology_deforms',async()=>{
   assert.notDeepEqual(v.worldBox('room','a'),old);assert.equal(v.plan,p);
  }finally{v.dispose();}
 });
-await test('split_rebuilds_and_keeps_selection',async()=>{
+await test('roof_wall_split_patches_and_keeps_selection',async()=>{
  const v=await mount();try{
+  const group=v.groups.levels['a:L1'],other=v.groups.levels['b:L1'];
   const p=structuredClone(v.plan);split(p);
   const selection={id:'w1',building:'a',kind:'wall'};
   const result=await v.settle(p,{buildingId:'a',levelId:'L1',selection});
-  assert.equal(result.path,'rebuild');assert.equal(result.selection.id,'w1b');assert.equal(result.selection.building,'a');
-  assert.ok(generations>0);assert.equal(v.plan,p);assert.ok(v.worldBox('w1b','a'));
+  assert.equal(result.path,'patch');assert.equal(result.selection.id,'w1b');assert.equal(result.selection.building,'a');
+  assert.equal(generations,0);assert.equal(v.plan,p);assert.ok(v.worldBox('w1b','a'));
+  assert.equal(v.groups.levels['a:L1'],group);assert.equal(v.groups.levels['b:L1'],other);
+  while(v.yardSettling)await new Promise(r=>setTimeout(r,5));
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
  }finally{v.dispose();}
+});
+for(const kind of ['item','post','lot'])for(const duringBuild of [false,true])
+await test(`yard_waits_for_active_${kind}_${duringBuild?'adoption':'build'}`,async()=>{
+ const v=await mount();let unblock;
+ try{
+  let active=!duringBuild;v.isGestureActive=()=>active;
+  const old=yard(v),p=structuredClone(v.plan);p.site.fence=[{polyline:[[0,0],[10,0]],height:4}];
+  if(duringBuild)globalThis.yardGate=new Promise(r=>unblock=r);
+  await v.rebuild(p,{yardLater:true});
+  if(duringBuild){
+   for(let i=0;i<40&&!yardCalls;i++)await new Promise(r=>setTimeout(r,5));
+   assert.equal(yardCalls,1);active=true;globalThis.yardGate=null;unblock();
+  }
+  await new Promise(r=>setTimeout(r,75));
+  assert.ok(yard(v)===old,'active gesture holds adoption');assert.equal(v.yardSettling,true);
+  if(!duringBuild)assert.equal(yardCalls,0,'active gesture also holds synchronous yard construction');
+  active=false;
+  for(let i=0;i<100&&v.yardSettling;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(v.yardSettling,false);assert.notEqual(yard(v),old);
+  assert.equal((await v.verifyParity()).ok,true);
+ }finally{globalThis.yardGate=null;unblock?.();v.dispose();}
 });
 await test('yard_later_does_not_hold_ready',async()=>{
  const v=await mount();try{
@@ -368,7 +393,7 @@ await test('unhinted_topology_change_and_pieceId_selection',async()=>{
  const v=await mount();try{
   const p=structuredClone(v.plan);split(p);
   const result=await v.settle(p,{selection:{pieceId:'w1',buildingId:'a',kind:'wall'}});
-  assert.equal(result.path,'rebuild');assert.equal(result.selection.pieceId,'w1b');
+  assert.equal(result.path,'patch');assert.equal(result.selection.pieceId,'w1b');
   assert.equal(result.selection.buildingId,'a');
  }finally{v.dispose();}
 });

@@ -22,6 +22,87 @@ const FT=.3048,close=(a,b)=>assert.ok(Math.abs(a-b)<1e-5,`${a} != ${b}`);
 const plan={buildings:[{id:'b',position:[10,20],rotation:30,levels:[{id:'L1',elevation:0,ceiling:10,outline:[[0,0],[10,0],[10,10],[0,10]]}],
  rooms:[],walls:[],roof:{sections:[{id:'r',kind:'gable',rect:[0,0,10,10],plate:10,pitch:4,overhang:2,ridge:'x'}]}}]};
 const world=(x,y,z)=>{const a=Math.PI/6;return [(10+x*Math.cos(a)-y*Math.sin(a))*FT,z*FT,-(20+x*Math.sin(a)+y*Math.cos(a))*FT];};
+await test('incremental_drip_graph_equals_cold_for_disconnected_and_joining_components',async()=>{
+ const {buildingRoofMesh}=await import(file('static/twin/sky/eave_streams.js'));
+ const building=(id,x)=>({id,position:[x,0],levels:[{id:'L1',elevation:0,ceiling:8,outline:[[0,0],[12,0],[12,12],[0,12]]}],
+  rooms:[],walls:[],roof:{sections:[{id:'r',kind:'flat',rect:[0,0,12,12],plate:8,overhang:.5}]}});
+ let p={buildings:[building('left',0),building('right',40)]};
+ const left=buildingRoofMesh(p.buildings[0]);
+ const snapshots=()=>new Map(p.buildings.map((b,i)=>[b.id,{coverPositions:(i?buildingRoofMesh(b):left).positions,slabPositions:[]}]));
+ let roofs=snapshots(),cover=createSkyCover(p,roofs);
+ const make=()=>{const root=new THREE.Group(),mesh=new THREE.Mesh(new THREE.PlaneGeometry(24,10).rotateX(-Math.PI/2).translate(8,0,-2),new THREE.MeshStandardMaterial());
+  mesh.userData.kind='porch';root.add(mesh);return root;};
+ const live=make();writeWeatherOpen(live,cover);
+ const edges=c=>c.clipEdges().outer.map(e=>JSON.stringify(e)).sort();
+ for(const [x,plate] of [[41,8],[41,9],[12,8],[11.5,8],[40,8]]){
+  p=structuredClone(p);p.buildings[1].position[0]=x;p.buildings[1].roof.sections[0].plate=plate;
+  roofs=snapshots();cover=createSkyCover(p,roofs);writeWeatherOpen(live,cover);
+  const copied=new Map([...roofs].map(([id,s])=>[id,{coverPositions:s.coverPositions.slice(),slabPositions:[]} ]));
+  const coldCover=createSkyCover(p,copied),cold=make();writeWeatherOpen(cold,coldCover);
+  assert.deepEqual(edges(cover),edges(coldCover),'exact cold edge graph after move/height/join');
+  const a=live.children[0].geometry,b=cold.children[0].geometry;
+  for(const name of ['position','normal','uv','weatherOpen'])assert.deepEqual([...a.attributes[name].array],[...b.attributes[name].array],name+' after reclip');
+ }
+});
+await test('retained_duplicate_raw_edges_keep_each_source_and_detect_removed_copies',async()=>{
+ registerHooks({load(url,ctx,next){
+  const loaded=next(url,ctx);
+  return url.endsWith('/sky_cover.js?edge-retention')?{...loaded,source:String(loaded.source)+'\nexport {retainedEdgePieces,packPieces};'}:loaded;
+ }});
+ const {retainedEdgePieces,packPieces}=await import(file('static/twin/sky/sky_cover.js')+'?edge-retention');
+ const edge={ax:0,az:0,bx:2,bz:0},other={ax:20,az:0,bx:22,bz:0};
+ const raw=[edge,edge,other],pieces=raw.map((e,source)=>({a:[e.ax,e.az],b:[e.bx,e.bz],tx:1,tz:0,nx:0,nz:1,len:2,coverX:e.ax,coverZ:0,source,highY:3}));
+ const reuse={raw:new Float64Array(raw.flatMap(e=>[e.ax,e.az,e.bx,e.bz])),pieces:packPieces(pieces),dirty:[[19,23,-1,1]]};
+ const retained=retainedEdgePieces(raw,reuse,()=>4);
+ assert.deepEqual(retained.pieces.map(p=>p.source),[0,1],'duplicate old sources retain distinct new sources');
+ assert.deepEqual(retained.affected,[false,false,true]);
+ const dirtyDuplicates=retainedEdgePieces(raw,{...reuse,dirty:[[-1,3,-1,1]]},()=>4);
+ assert.deepEqual(dirtyDuplicates.affected,[true,true,false],'both duplicate sources recompute when dirty');
+ assert.deepEqual(dirtyDuplicates.pieces.map(p=>p.source),[2]);
+ const reordered=retainedEdgePieces([other,edge,edge],reuse,()=>4);
+ assert.deepEqual(reordered.pieces.map(p=>p.source),[1,2],'source matching follows reordered duplicate occurrences');
+ const removed=retainedEdgePieces([edge,other],reuse,()=>4);
+ assert.equal(removed.affected[0],true,'removing one duplicate dirties the surviving source for recomputation');
+});
+await test('deferred_yard_branch_receives_the_same_final_exposure',()=>{
+ const cover=createSkyCover(plan),root=new THREE.Group(),yard=new THREE.Group();root.add(yard);
+ const mesh=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial());yard.add(mesh);
+ let syncs=0;yard.userData.syncBakeCover=()=>syncs++;
+ writeWeatherOpen(root,cover,1,null,{exclude:yard});assert.equal(syncs,0);assert.equal(mesh.geometry.attributes.weatherOpen,undefined);
+ writeWeatherOpen(yard,cover);assert.equal(syncs,1);assert.ok(mesh.geometry.attributes.weatherOpen);
+});
+await test('patch_retains_owner_history_and_resamples_only_dirty_ranges',async()=>{
+ const {retainWeatherRanges}=await import(file('static/twin/sky/sky_cover.js'));
+ const make=()=>{
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute([0,0,0,1,0,0,0,0,1, 20,0,0,21,0,0,20,0,1, 40,0,0,41,0,0,40,0,1],3));
+  const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial());mesh.userData.kind='room';
+  mesh.userData.snapRanges=['edited','reader','reader'].map((pieceId,i)=>({buildingId:'b',pieceId,kind:'room',start:i*3,count:3}));
+  return new THREE.Group().add(mesh);
+ };
+ const root=make(),mesh=root.children[0],p={buildings:[]},cover=createSkyCover(p);
+ writeWeatherOpen(root,cover);
+ const retain=retainWeatherRanges(mesh,new Set(['b:edited'])),old=mesh.geometry;
+ mesh.geometry=old.clone();mesh.geometry.attributes.position.setY(0,1);mesh.geometry.attributes.position.needsUpdate=true;
+ retain();old.dispose();
+ let samples=0;const sample=cover.staticOpen;cover.staticOpen=(...args)=>{samples++;return sample(...args);};
+ writeWeatherOpen(root,cover);assert.equal(samples,3,'only replaced owner sampled after buffer replacement');
+ const before=Array.from(mesh.geometry.attributes.weatherOpen.array);
+ // A slab change covers an unpatched receiver. Its retained base samples must
+ // still be valid when the slab leaves again on the following edit.
+ const roofPlan={buildings:[{id:'b',position:[0,0],levels:[{id:'L1',elevation:0,ceiling:10,outline:[[60,0],[61,0],[61,1],[60,1]]}],rooms:[],walls:[],roof:{sections:[]}}]};
+ const slab=[19/FT,1/FT,3/FT,22/FT,1/FT,3/FT,19/FT,-2/FT,3/FT,22/FT,1/FT,3/FT,22/FT,-2/FT,3/FT,19/FT,-2/FT,3/FT];
+ for(const positions of [slab,[]]){
+  const next=createSkyCover(roofPlan,new Map([['b',{coverPositions:[],slabPositions:positions}]]));
+  const rebuilt=make();rebuilt.children[0].geometry.attributes.position.setY(0,1);
+  rebuilt.children[0].geometry.attributes.position.needsUpdate=true;
+  writeWeatherOpen(rebuilt,next,1,root);
+  writeWeatherOpen(root,next);
+  const cold=make();cold.children[0].geometry.attributes.position.setY(0,1);writeWeatherOpen(cold,createSkyCover(roofPlan,new Map([['b',{coverPositions:[],slabPositions:positions}]])));
+  assert.deepEqual([...mesh.geometry.attributes.weatherOpen.array],[...cold.children[0].geometry.attributes.weatherOpen.array],'unpatched changed-cover receiver equals cold');
+  assert.deepEqual([...rebuilt.children[0].geometry.attributes.weatherOpen.array],[...cold.children[0].geometry.attributes.weatherOpen.array],'a new attribute receives retained range values as well as sample history');
+ }
+ assert.deepEqual([...mesh.geometry.attributes.weatherOpen.array],before,'removed cover restores exposure from retained static samples');
+});
 await test('rotated real roof overhang, .6 metre edge, indoor volume and upward roof faces',()=>{
  const cover=createSkyCover(plan);
  close(cover.open(...world(5,5,1)),0);close(cover.open(...world(-1,5,0)),0);
