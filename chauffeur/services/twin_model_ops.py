@@ -1228,6 +1228,12 @@ def _follow_dormers(building, before):
 
 def _set_field(building, op, ha_catalogue=None, *, actor='person'):
     from services import twin_edit, twin_model_bridge, twin_plan
+    # A matching room owns the switch; only room-less porches edit the detail.
+    if op.get('field') == 'flat_ceiling' and not any(r['id'] == op.get('id') for r in building['rooms']):
+        detail = next((p for p in building.get('porches_detail', []) if p.get('id') == op.get('id')), None)
+        if detail is not None:
+            twin_edit._set('porch', detail, building, 'flat_ceiling', op.get('value'), ha_catalogue)
+            return
     if op.get('field') in ('gutter', 'gutter_ack'):
         field = op['field']
         if field == 'gutter' and type(op.get('value')) is not bool:
@@ -1314,7 +1320,10 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person'):
     if checked is None:
         raise Refused('That piece is missing.')
     twin_edit._set(kind, checked, flat, op.get('field'), op.get('value'), ha_catalogue)
-    piece[op['field']] = deepcopy(checked[op['field']])
+    if op['field'] in checked:
+        piece[op['field']] = deepcopy(checked[op['field']])
+    else:
+        piece.pop(op['field'], None)
     if kind == 'building' and op['field'] in ('position', 'rotation'):
         piece['position_from'] = 'person'
     if kind == 'opening':

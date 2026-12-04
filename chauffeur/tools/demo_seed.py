@@ -228,6 +228,20 @@ def demo_plan(gutters_on=True):
     return plan
 
 
+def seed_flat_ceiling():
+    """A vaulted demo room for the Flat ceiling Properties switch shot."""
+    _require_demo_storage('demo flat ceiling seed')
+    from services import twin_store
+
+    def place(before):
+        model = copy.deepcopy(before)
+        room = next(r for r in model['buildings'][0]['rooms'] if r['id'] == 'rm1')
+        room['flat_ceiling'] = False
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo flat ceiling switch')
+
+
 def seed_garage_link(fake):
     """Picked contact sensor for the garage Properties shot, in isolated demo data."""
     _require_demo_storage('demo garage link seed')

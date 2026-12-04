@@ -23,6 +23,7 @@ import { propertyPath } from './dock.js';
 import { drawPorchPostShelf, drawPorchPostFooter, drawPorchPostsSection, porchPostTitle } from './porch_post_shelf.js';
 import { drawPorchStairShelf, drawPorchStairFooter } from './porch_stair_shelf.js';
 import { drawMoveToButton } from './move_to_action.js';
+import { flatCeilingOn } from '../ceiling_slots.js';
 import { gutterSnapshot, eaveEdges, edgeOperation, downspoutValues, addDownspout, gutterLocation, isExact, entryFraction, placedFraction, nearestFreeCandidate, roundAt, sameDownspoutEntry, isMergedEntry } from './gutter_controls.js';
 
 const report = error => {
@@ -33,7 +34,7 @@ const report = error => {
 // moving the second joint; it is never sent as a legacy set-field edit.
 const fields = {
   wall: ['length', 'height', 'thickness', 'exterior'], opening: ['width', 'sill', 'head', 'kind', 'panels', 'at'],
-  room: ['name', 'kind', 'floor_offset_ft'], roof: ['kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends'],
+  room: ['name', 'kind', 'floor_offset_ft', 'flat_ceiling'], porch: ['flat_ceiling'], roof: ['kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends'],
   building: ['name', 'position', 'rotation', 'base'], level: ['name', 'elevation', 'ceiling'],
   // Hosted pieces save through model ops (twin_model_ops: set, move_hosted).
   anchor: ['offset'], item: ['rotation', 'scale', 'offset'],
@@ -41,7 +42,7 @@ const fields = {
 const lengths = new Set(['length', 'height', 'thickness', 'width', 'sill', 'head', 'at', 'plate', 'overhang', 'base', 'elevation', 'ceiling', 'offset', 'floor_offset_ft']);
 const labels = { low_side: 'Low side', at: 'Distance along the wall', ridge: 'Ridge',
   sill: 'Height above floor', head: 'Top of opening', plate: 'Wall height under the roof', base: 'Height above ground', elevation: 'Height above ground',
-  offset: 'Distance from surface', floor_offset_ft: 'Floor height (relative to this floor)' };
+  offset: 'Distance from surface', floor_offset_ft: 'Floor height (relative to this floor)', flat_ceiling: 'Flat ceiling' };
 const hostedLabels = { rotation: 'Turn', scale: 'Size' };
 const units = { pitch: 'in 12', rotation: '°', scale: '%' };
 export function createCards({ getPlan, getModel = () => null, getKit = () => ({}), getLabel, getSelection = () => ({}), getFieldLabels = () => ({}), edit, op, addDormer, ask, canEdit, select, library = idleLibrary, haLink, preview, onDrawFeature, splitWall, loadMaterialNames = null, dock, openHouseMaterials, removeSelection, selectionStore, applyBatch = ops => op({ op: 'batch', ops }), visibility, view, chooseDestination, focusRoom, leaveRoom }) {
@@ -65,6 +66,9 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
   const endNames = { x0: 'Left end', x1: 'Right end', y0: 'Front end', y1: 'Back end' };
   const fieldValue = (piece, field) => field === 'length' ? Math.hypot(...piece.to.map((v, i) => v - piece.from[i]))
     : field.startsWith('ends.') ? (piece.ends?.[field.slice(5)] ?? piece.kind) : piece[field];
+  // A matching room owns the switch; room-less porches use their drawing detail.
+  const fieldPiece = (record, field) => field === 'flat_ceiling' && record?.kind === 'porch'
+    ? record.building.rooms?.find(room => room.id === record.piece.id) ?? record.piece : record?.piece;
   const title = record => {
     const { kind, piece, building } = record;
     if (kind === 'porch_post') return porchPostTitle(record);
@@ -183,10 +187,12 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
         const { input } = state;
         if (document.activeElement !== input && raw(input) === state.baseline && !state.queued) {
           if (field === 'exterior') input.checked = !!record.piece[field];
+          else if (field === 'flat_ceiling') input.checked = flatCeilingOn(fieldPiece(record, field));
           else input.value = display(field, fieldValue(record.piece, field), hosted(record.kind) && record.kind);
           state.baseline = raw(input);
         }
-        input.disabled = !canEdit() || field === 'length' && !record.piece.joints?.[1];
+        input.disabled = !canEdit() || field === 'length' && !record.piece.joints?.[1]
+          || field === 'flat_ceiling' && !fieldPiece(record, field);
       }
       slots.forEach(row => row.refresh());
       drawHaSection(record);
@@ -375,20 +381,22 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
             bifold: 'Folding door', passage: 'Open passage', garage: 'Garage door' })[value];
           input.append(option);
         });
-      } else { input = document.createElement('input'); input.type = field === 'exterior' ? 'checkbox' : 'text'; }
-      const initial = fieldValue(piece, field);
+      } else { input = document.createElement('input'); input.type = ['exterior', 'flat_ceiling'].includes(field) ? 'checkbox' : 'text'; }
+      const owner = fieldPiece(record, field);
+      const initial = owner && fieldValue(owner, field);
       if (kind === 'room' && field === 'kind') input.setAttribute('aria-label', 'Type');
       input.value = display(field, initial, hosted(kind) && kind);
       if (field === 'exterior') input.checked = !!initial;
-      input.disabled = !canEdit() || field === 'length' && !piece.joints?.[1];
+      if (field === 'flat_ceiling') input.checked = flatCeilingOn(owner);
+      input.disabled = !canEdit() || field === 'length' && !piece.joints?.[1] || field === 'flat_ceiling' && !owner;
       const state = { input, baseline: raw(input), queued: 0, lastQueued: undefined };
       inputs.set(field, state);
       const save = () => {
-        if (!canEdit()) return;
+        if (!canEdit() || input.disabled) return;
         const typed = raw(input);
         if (typed === (state.queued ? state.lastQueued : state.baseline)) return;
         try {
-          let value = field === 'exterior' ? input.checked : lengths.has(field) ? parseLength(input.value)
+          let value = ['exterior', 'flat_ceiling'].includes(field) ? input.checked : lengths.has(field) ? parseLength(input.value)
             : field === 'position' ? input.value.split(',').map(parseLength)
               : ['pitch', 'rotation', 'panels', 'scale'].includes(field) ? Number(input.value.replace(/[°%]/g, '')) : input.value;
           if (['pitch', 'rotation', 'panels', 'scale'].includes(field) && (!input.value.trim() || !Number.isFinite(value)))
@@ -399,7 +407,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
           if (field === 'length' && (!(value > 0) || !piece.joints?.[1])) throw new Error('Use a positive length for a wall with two ends.');
           ++state.queued; state.lastQueued = typed;
           pending = pending.then(async () => {
-            const current = findPiece(getPlan(), piece.id, building.id)?.piece;
+            const current = fieldPiece(findPiece(getPlan(), piece.id, building.id), field);
             const savedField = end ? 'ends' : field;
             const savedValue = end ? { ...current?.ends, [end]: value } : value;
             if (current && field === 'length') {
@@ -414,7 +422,9 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
               if (JSON.stringify(current[field] ?? (field === 'scale' ? 1 : 0)) !== JSON.stringify(value))
                 await op(field === 'offset' ? { op: 'move_hosted', building: building.id, id: piece.id, offset: value }
                   : { op: 'set', building: building.id, id: piece.id, field, value });
-            } else if (current && JSON.stringify(current[savedField]) !== JSON.stringify(savedValue))
+            } else if (current && (savedField === 'flat_ceiling'
+              ? flatCeilingOn(current) !== savedValue
+              : JSON.stringify(current[savedField]) !== JSON.stringify(savedValue)))
               await edit({ op: 'set', building: building.id, piece: piece.id, field: savedField, value: savedValue });
             state.baseline = typed;
           }).catch(report).finally(() => {

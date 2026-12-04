@@ -117,7 +117,11 @@ await test('household_draw_calls_do_not_increase_after_building_reuse',async()=>
   const old=buildTwin(input.household,input.householdKit,'high',{viewing});await old.ready;const before=calls(old.root);
   const p=structuredClone(input.household);p.buildings[0].openings[0].width+=.1;
   const next=buildTwin(p,input.householdKit,'high',{viewing,previous:old});await next.ready;next.adoptBuildings();
-  assert.deepEqual(next.buildingsReused,['pool-house']);assert.equal(calls(next.root),before);assert.equal(before,viewing?73:44,'v2.499.885 baseline structure submissions: v2.499.861 plus one moving door per garage');
+  // v2.499.1037 default flat ceilings add 7 household draws in either mode;
+  // this fixture has 7 visible ceiling batches (traverseVisible structure count);
+  // capabilities' +8 is the separate live owner-house renderer measurement.
+  // with every flat_ceiling false the v2.499.885 viewer/editor counts (73/44) return.
+  assert.deepEqual(next.buildingsReused,['pool-house']);assert.equal(calls(next.root),before);assert.equal(before,viewing?80:51,'v2.499.1037 baseline structure submissions: v2.499.885 plus 7 household ceiling draws');
   console.log(`  household ${viewing?'viewer':'editor'} structure: ${before} -> ${calls(next.root)} calls`);
  }
 });

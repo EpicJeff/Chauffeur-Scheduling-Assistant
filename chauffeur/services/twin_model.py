@@ -677,6 +677,10 @@ def normalize(model: dict, *, persist_t_splits=True, preserve_room_polygons=Fals
                 notes.append(f"Room {room['id']}: defaulted invalid floor_offset_ft to 0.")
                 value = 0
             room['floor_offset_ft'] = value
+            twin_plan._room_flat_ceiling(room, notes)
+        for porch in building.get('porches_detail', []):
+            if isinstance(porch, dict):  # Malformed details load as they are.
+                twin_plan._room_flat_ceiling(porch, notes, 'Porch')
         if any(e.get('kind') in ('awning', 'shed_continuation') for e in building.get('extensions', [])):
             from services.twin_awning_migration import migrate_awnings
             migrated, migration_notes = migrate_awnings({'schema': SCHEMA, 'materials': model.get('materials', {}), 'buildings': [building]})
