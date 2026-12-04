@@ -40,7 +40,9 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  // This rig deliberately omits real structural settling. Exercise the safety
  // lane with an unproven operation even after the wall corpus earns parity.
  const {PARITY_PROVEN}=await import(file('static/twin/scene_parity.js'));
+ const hadWallParity=PARITY_PROVEN.has('move_wall');
  PARITY_PROVEN.delete('move_wall');
+ try {
  const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
  for(const id of ['houses-panel','cc-confirm-modal','cc-input-modal','cc-choice-modal']){
   const node=document.getElementById(id);if(node){node.hidden=true;node.classList.add('hidden');}
@@ -71,6 +73,15 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
   };
  }
  let correctionSettles=[];
+ if(config.case==='fallback_release_waits_for_equal_answer'){
+  PARITY_PROVEN.add('move_wall');
+  let pending=true;
+  editorView.hasPendingPreview=({release=false}={})=>pending&&!release;
+  editorView.settle=async(p,info)=>{
+   correctionSettles.push(info);pending=false;editorView.plan=p;
+   return {path:'rebuild',selection:info.selection,buildings:[]};
+  };
+ }
  if(config.case==='server_correction_remaps_selection'){
   assert.equal(settles,0,'kept release has only scheduled its refresh');
   window.__editor.clickPiece('w','b');editorView.plan=structuredClone(local);
@@ -85,6 +96,12 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  const save=hooks.op(operation,{drag:true,...(config.case==='outline_object_settles'?{}:{local}),label:'Moving the wall',selection});
  save.then(()=>completed=true,()=>{});save.catch(()=>{});
  await until(()=>writes.length===1);
+ if(config.case==='fallback_release_waits_for_equal_answer'){
+  await wait(25);assert.equal(correctionSettles.length,0,'fallback never generates on release');
+  gate.resolve();await save;await until(()=>correctionSettles.length===1);
+  await wait(30);assert.equal(correctionSettles.length,1,'equal answer settles fallback exactly once');
+  assert.equal(editorView.hasPendingPreview(),false);assert.deepEqual(globalThis.safetyRefreshes||[],[]);
+ }
  if(config.case==='cross_building_refresh'){
   gate.resolve();await save;await until(()=>globalThis.safetyRefreshes?.length===1);
   assert.deepEqual(safetyRefreshes,[['b','other']],'refresh includes named building and released device building');
@@ -275,7 +292,9 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  }
  ok(config.case);ok('no_browser_dialogs');
  assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
- window.dispatchEvent(new Event('pagehide'));console.log(`${passed}/${passed} queue editor checks passed`);process.exit(0);
+ window.dispatchEvent(new Event('pagehide'));console.log(`${passed}/${passed} queue editor checks passed`);
+ } finally { if(hadWallParity)PARITY_PROVEN.add('move_wall');else PARITY_PROVEN.delete('move_wall'); }
+ process.exit(0);
 }catch(error){console.error(error);process.exit(1);}
 """
 
@@ -293,7 +312,7 @@ def template_ids():
 if __name__ == '__main__':
     started = time.perf_counter()
     failed = 0
-    cases = ('cross_building_refresh', 'queued_unsent_holds_refresh', 'installed_answer_updates_signature', 'timing_refresh_waits_for_answer', 'timing_later_refresh_excluded', 'idle_answer_rebuild', 'idle_answer_kept', 'idle_failed_request', 'outline_object_settles', 'server_correction_remaps_selection', 'kept_release_draws_once', 'stale_poll_ignored', 'refusal_notice_and_selection', 'dropped_dependencies_share_one_notice',
+    cases = ('fallback_release_waits_for_equal_answer', 'cross_building_refresh', 'queued_unsent_holds_refresh', 'installed_answer_updates_signature', 'timing_refresh_waits_for_answer', 'timing_later_refresh_excluded', 'idle_answer_rebuild', 'idle_answer_kept', 'idle_failed_request', 'outline_object_settles', 'server_correction_remaps_selection', 'kept_release_draws_once', 'stale_poll_ignored', 'refusal_notice_and_selection', 'dropped_dependencies_share_one_notice',
                  'undo_waits_for_in_flight_step', 'undo_refuses_over_foreign_round_after_replay',
                  'second_release_is_local_while_first_saves', 'multi_round_gesture_keeps_its_history_turn',
                  'signed_out_401', 'signed_out_403', 'raw_sender_does_not_alert', 'start_over_clears_the_queue_base', 'leaving_with_unsaved_warns')

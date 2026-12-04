@@ -10,10 +10,10 @@ import { mountEditorCamera } from './editor/camera_controls.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { buildTwin, buildOpeningPatch, buildStructurePatch, FT, PICK_LAYER, polygon, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
 import { installOpeningPatch } from './opening_patch.js';
-import { structurePatch, installPatchCover } from './structure_patch.js';
+import { structurePatch, unionStructureScopes, installPatchCover } from './structure_patch.js';
 import { span as editSpan } from './edit_timing.js';
 import { heightAt } from './twin_roof.js';
-import { groundAt, buildingGround } from './twin_ground.js';
+import { groundAt, buildingGround, buildingBase } from './twin_ground.js';
 import { buildYard, yardKey, yardMaterialKey, yardPartKeys } from './twin_yard.js';
 import { applyYardLook } from './yard_look.js';
 import { applyWaterLook } from './effects/water_surface.js';
@@ -1569,7 +1569,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     // Previews may install a plan with deferred cover or an item change that
     // needs generation. An unchanged release plan must still finish that work.
-    hasPendingPreview() { return pendingPostCover.size > 0 || pendingItemPlans.size > 0 || pendingStructurePlans.size > 0; },
+    // Fallback scopes stay pending for the answer; a local release must not
+    // generate them before authoritative topology arrives.
+    hasPendingPreview({release = false} = {}) { return pendingPostCover.size > 0 || pendingItemPlans.size > 0
+      || [...pendingStructureScopes.values()].some(scope => !release || !scope.fallback); },
     rebuildLevel(buildingId, levelId, flat, touched = null, { keep = false, postPreview = false } = {}) {
       const key = `${buildingId}:${levelId}`, group = twin?.groups.levels[key];
       const before = plan.buildings.find(b => b.id === buildingId), after = flat.buildings.find(b => b.id === buildingId);
@@ -1588,21 +1591,17 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const changedPieces = new Set();
       let patchedOpeningObjects = null;
       const structureBaseline = pendingStructurePlans.get(buildingId) || before;
-      const structural = structurePatch(structureBaseline, after) || structurePatch(before, after) || pendingStructureScopes.get(buildingId);
+      const structural = unionStructureScopes(structurePatch(structureBaseline, after), structurePatch(before, after), pendingStructureScopes.get(buildingId));
       if (structural) {
+        if (buildingBase(plan, structureBaseline) !== buildingBase(flat, after)) structural.fallback = 'building base changed';
         pendingStructurePlans.set(buildingId, structureBaseline);
-        const prior = pendingStructureScopes.get(buildingId);
-        if (prior) {
-          for (const name of ['walls', 'rooms', 'floors', 'children', 'owners'])
-            for (const id of prior[name]) structural[name].add(id);
-          structural.foundation ||= prior.foundation;
-          structural.fallback ||= prior.fallback;
-        }
         pendingStructureScopes.set(buildingId, structural);
       }
       const wallsBefore = new Map(before.walls.map(w => [w.id, w]));
       const roomsBefore = new Map(before.rooms.map(r => [r.id, r]));
-      const openingWalls = structural ? new Set() : changedOpeningWalls(before, after, levelId);
+      // A structural preview stretches its own openings with their walls.
+      // Unrelated opening walls must still be recut while old debt exists.
+      const openingWalls = new Set([...changedOpeningWalls(before, after, levelId)].filter(id => !structural?.walls.has(id)));
       const affected = (list, pieces) => touched && !(openingWalls.size && ['anchors', 'items'].includes(list))
         ? pieces.filter(p => touched[list]?.includes(p.id)) : pieces;
       const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -2005,7 +2004,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         // Recutting a wall cannot change floor/ceiling cover. Retain the cold
         // snapshot: resampling already-batched slabs changes weather values at
         // boundary vertices (including roofs) on the real house fixture.
-        if (!openingOnly) refreshSlabCover(twin.root, flat, twin.roofSurfaces, buildingId,
+        const coverChanged = !same(slabShape(before), slabShape(after)) || postsChanged || pendingPostCover.has(buildingId);
+        if (!openingOnly && coverChanged) refreshSlabCover(twin.root, flat, twin.roofSurfaces, buildingId,
           {postsOnly: postsOnly || !changedPieces.size && pendingPostCover.has(buildingId)});
         const nextCover = createSkyCover(flat, twin.roofSurfaces);
         const sameCover = nextCover.key === twin.skyCover.key;
@@ -2119,8 +2119,20 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
         const before = previous.get(after.id);
         if (!before || !same(ids(before.levels || []), ids(after.levels || []))) { rebuild = true; continue; }
-        const structural = structurePatch(before, after) || pendingStructureScopes.get(after.id);
+        const structural = unionStructureScopes(structurePatch(before, after), pendingStructureScopes.get(after.id));
         if (structural) {
+          if (buildingBase(beforePlan, before) !== buildingBase(nextPlan, after)) structural.fallback = 'building base changed';
+          // Old drag debt cannot swallow an unrelated edit. These records have
+          // their own deform/recut paths; regenerate selectively if the union
+          // cannot own their complete result.
+          const uncovered = ['openings', 'items', 'anchors', 'fixtures'].some(list => {
+            const old = new Map((before[list] || []).map(p => [p.id, p]));
+            const next = new Map((after[list] || []).map(p => [p.id, p]));
+            return [...new Set([...old.keys(), ...next.keys()])].some(id =>
+              !same(old.get(id), next.get(id)) && !structural.owners.has(id));
+          });
+          const unscopedOpening = [...changedOpeningWalls(before, after)].some(id => !structural.walls.has(id));
+          if (uncovered || unscopedOpening || columnKey(allPorches(before)) !== columnKey(allPorches(after))) structural.fallback = 'changes outside structural scope';
           structuralPatches.set(after.id, structural);
           if (structural.fallback) rebuild = true;
         }
@@ -2180,7 +2192,23 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           });
           patches.push({id, scope, entry, patch, stamp: openingVersions.get(id)});
         }
-        await Promise.all(patches.map(p => p.patch.ready));
+        try { await Promise.all(patches.map(p => p.patch.ready)); }
+        catch (error) {
+          // Wait for every builder before disposing borrowed materials. One
+          // failed patch must not leak roots or leave debt to retry forever.
+          await Promise.allSettled(patches.map(p => p.patch.ready));
+          for (const {entry, patch} of patches) disposeObject(patch.root, {keepMaterials: new Set(entry.model.materials.values())});
+          if (disposed || version !== revision || plan !== shownPlan
+              || patches.some(p => openingVersions.get(p.id) !== p.stamp))
+            return {path: 'superseded', selection, buildings: []};
+          for (const {id, entry} of patches) {
+            entry.model.stale = true;
+            pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); pendingItemPlans.delete(id);
+          }
+          console.error('Structural patch failed; regenerating affected buildings', error);
+          await view.rebuild(nextPlan, {yardLater: true, timing});
+          return {path: 'rebuild', selection, buildings: []};
+        }
         if (disposed || version !== revision || plan !== shownPlan
             || patches.some(p => openingVersions.get(p.id) !== p.stamp)) {
           for (const {entry, patch} of patches) disposeObject(patch.root, {keepMaterials: new Set(entry.model.materials.values())});

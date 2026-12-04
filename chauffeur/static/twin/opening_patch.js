@@ -15,16 +15,25 @@ export function installOpeningPatch(model, patch, owners, {domains = null} = {})
     const old = model.pieceBounds.get(key), fresh = patch.pieceBounds.get(key);
     if (old && fresh) destinations.set(fresh.group, old.group);
   }
+  // Level containers and their local children share a name. Index the deepest
+  // matching domain once, explicitly preserving that local destination.
+  const domainGroups = new Map();
+  if (domains) {
+    const candidates = [...Object.values(model.groups.levels), ...Object.values(domains).flat()];
+    const index = (g, depth) => {
+      if (g.isGroup && g.name) {
+        const key = JSON.stringify([g.name, g.userData.viewingWalls ?? null]);
+        if (!domainGroups.has(key) || depth > domainGroups.get(key).depth) domainGroups.set(key, {group: g, depth});
+      }
+      for (const child of g.children) index(child, depth + 1);
+    };
+    for (const top of candidates) index(top, 0);
+  }
   const targetGroup = group => {
     if (!group) return null;
     if (domains) {
-      const candidates = [...Object.values(model.groups.levels), ...Object.values(domains).flat()];
-      for (const top of candidates) {
-        let match = null;
-        top.traverse(g => { if (g.isGroup && g.name === group.name && group.name
-          && g.userData.viewingWalls === group.userData.viewingWalls) match = g; });
-        if (match) return match;
-      }
+      const match = domainGroups.get(JSON.stringify([group.name, group.userData.viewingWalls ?? null]));
+      if (match) return match.group;
       return targetGroup(group.parent);
     }
     if (destinations.has(group)) return destinations.get(group);

@@ -3067,6 +3067,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     const supportedIds = new Set((b.roof?.sections || []).flatMap((s, i) => isSupported(s) ? [s.id || `roof:${i}`] : []));
     const coverParts = new Map();
     const positions = [...(ghostRoofCover.get(b.id) || [])], slabs = [], slabProxies = [], attachments = new Map(), a = new THREE.Vector3(), c = new THREE.Vector3(), d = new THREE.Vector3(), n = new THREE.Vector3();
+    if (positions.length) coverParts.set(`${b.id}:ghostRoofCover`, {roof: [...positions], slab: []});
     const capture = (o, target, ceiling = false, space = domain) => {
       if (!o.isMesh || o.userData.ghost || o.userData.surfaceKind === 'gutter' || !o.geometry?.attributes.position) return;
       const p = o.userData.coverPositions ? new THREE.BufferAttribute(o.userData.coverPositions, 3) : o.geometry.attributes.position;

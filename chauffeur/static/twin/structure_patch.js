@@ -1,4 +1,15 @@
 import { isSupported } from './roof_supports.js';
+import { buildingFootprint } from './twin_ground.js';
+
+export function unionStructureScopes(...scopes) {
+  const present = scopes.filter(Boolean);
+  if (!present.length) return null;
+  return Object.fromEntries([
+    ...['walls', 'rooms', 'floors', 'children', 'owners'].map(name => [name, new Set(present.flatMap(s => [...s[name]]))]),
+    ['foundation', present.some(s => s.foundation)],
+    ['fallback', present.find(s => s.fallback)?.fallback || null],
+  ]);
+}
 
 const key = value => JSON.stringify(value, (_name, item) => item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).filter(k => k !== 'src').sort().map(k => [k, item[k]])) : item);
@@ -55,7 +66,7 @@ export function structurePatch(before, after) {
       }
   }
   const lowest = [...after.levels].sort((a, b) => a.elevation - b.elevation)[0];
-  const foundation = levels.has(lowest?.id);
+  const foundation = levels.has(lowest?.id) || !same(buildingFootprint(before), buildingFootprint(after));
   if (foundation) owners.add('foundation');
   for (const id of levels) owners.add(`floor:${id}`);
   let fallback = null;
@@ -80,6 +91,7 @@ export function structurePatch(before, after) {
   // Legacy fixtures/lights infer their host from space rather than a model
   // host. Keep their established complete-generation behaviour.
   if ([before, after].some(b => b.lights?.length || b.fixtures?.some(f => !f.host))) fallback = 'implicit fixture hosts';
+  if ([before, after].some(b => b.rooms?.some(r => rooms.has(r.id) && r.kind === 'porch'))) fallback = 'porch room dependencies';
   return {walls, rooms, floors: levels, children, owners, foundation, fallback};
 }
 

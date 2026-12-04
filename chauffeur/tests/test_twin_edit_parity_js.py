@@ -75,9 +75,12 @@ function corpusFixture(){
   hardscape:[{id:'path',kind:'path',points:[[16,0],[16,15]],width:2}],pool:{polygon:square(20,20,10),depth:5,
    features:[{id:'ledge',kind:'ledge',polygon:square(20,20,2),depth_in:10}]},
   furniture:[{id:'chair',asset:'test-chair',at:[30,0]}],look:{lawn:{tint:'#224422',amount:.2}}};
+ if(input.case?.includes('_auto_terrace'))p.site.terraces.push({id:'raised',polygon:square(12.5,0,14),height:2,blend:0});
  return p;
 }
 const cases={
+ update_porch_post_cancelled:{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4],size:.75},
+ move_joint_auto_terrace:{op:'move_joint',building:'a',joint:'j2',to:[13,13]},
  add_porch_stair:{op:'add_porch_stair',building:'a',porch:'porch',id:'pstair:porch:1',at:[9,-5],width_ft:3,riser_in:7,tread_in:11,treads:true},
  update_porch_stair:{op:'update_porch_stair',building:'a',porch:'porch',stair:'pstair:porch:0',at:[4,-5]},
  delete_porch_stair:{op:'delete_porch_stair',building:'a',porch:'porch',stair:'pstair:porch:0'},
@@ -118,6 +121,10 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "update_porch_post_cancelled": true,
+  "update_porch_post_cancelled_kept": true,
+  "move_joint_auto_terrace": true,
+  "move_joint_auto_terrace_kept": true,
   "move_joint_shared": true,
   "move_joint_shared_kept": true,
   "move_wall_shared": true,
@@ -217,6 +224,11 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   }
   if(id.includes('_porch_stair'))assert.ok([...fingerprintScene(v.scene).values()].some(r=>r.owner==='a:pstair:porch:0'),'fixture draws stairs');
   if(id.includes('_porch_post_screened'))assertScreenedCoverage(v.scene);
+  if(id.includes('_cancelled')){
+   const drag=applyLocal(plan,{op:'move_wall',building:'a',wall:'w1',by:-1});
+   v.rebuildLevel('a','L1',drag.plan,drag.touched,{keep:true});
+   v.rebuildLevel('a','L1',plan,drag.touched,{keep:true});
+  }
   const local=applyLocal(plan,operation);assert.ok(local,'local case '+id);assert.notDeepEqual(local.plan,plan,'case must edit '+id);
   const previewStart=performance.now();
   const retainedLevel=v.groups.levels['a:L1'],retainedBuilding=v.groups.levels['b:L1'];
@@ -225,10 +237,10 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
     operation.op==='update_porch_stair'?{porch_stairs:[operation.stair]}:local.touched,
    operation.op==='update_porch_post'?{postPreview:true}:{});
   const preview_ms=performance.now()-previewStart,releaseStart=performance.now();
-  if(kept && ['move_wall','move_joint','move_room'].includes(operation.op))assert.equal(v.hasPendingPreview(),true,'structural preview defers cold work');
+  if(kept && ['move_wall','move_joint','move_room'].includes(operation.op))assert.equal(v.hasPendingPreview(),true,'structural preview owes exact generation');
   // Mirror the editor: post previews install the plan but leave screens and
   // rain cover pending, so release settles while the view reports that.
-  const settled=planContentKey(v.plan)===planContentKey(local.plan) && !v.hasPendingPreview()?{path:'installed'}:
+  const settled=planContentKey(v.plan)===planContentKey(local.plan) && !v.hasPendingPreview() && !id.includes('_auto_terrace')?{path:'installed'}:
    await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
   const settle_ms=performance.now()-releaseStart;
   await yardIdle(v);const release_ms=performance.now()-releaseStart;
@@ -238,9 +250,9 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.ok(v.groups.levels['b:L1']===retainedBuilding,'transform retains the neighbour');
   }
   if(['move_wall','move_joint','move_room'].includes(operation.op)){
-   assert.equal(settled.path,'patch','scoped wall/room generation');
+   assert.equal(settled.path,id.includes('_auto_terrace')?'rebuild':'patch','scoped wall/room generation or base fallback');
    assert.equal(v.hasPendingPreview(),false,'release clears deferred work');
-   assert.ok(v.groups.levels['a:L1']===retainedLevel,'patch retains the edited level');
+   assert.equal(v.groups.levels['a:L1']===retainedLevel,!id.includes('_auto_terrace'),'only a patch retains the edited level');
    assert.ok(v.groups.levels['b:L1']===retainedBuilding,'patch retains the untouched building');
    if(id.includes('_shared'))for(const room of ['room','right'])
     assert.notDeepEqual(local.plan.buildings[0].rooms.find(r=>r.id===room).polygon,plan.buildings[0].rooms.find(r=>r.id===room).polygon,'both shared-wall rooms follow');

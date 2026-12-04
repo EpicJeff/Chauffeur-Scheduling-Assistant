@@ -320,10 +320,10 @@ export async function boot() {
     onChange(change) {
       syncSaveState();
       rollback = false;
-      if (!pushing && optimistic && change.plan && planContentKey(change.plan) !== lastScene) {
+      if (!pushing && optimistic && change.plan && (planContentKey(change.plan) !== lastScene || change.state.saved && view.hasPendingPreview?.())) {
         sceneWork = sceneWork.catch(report).then(async () => {
           const plan = queue.shown(), signature = planContentKey(plan);
-          if (signature === planContentKey(view.plan)) { lastScene = signature; return; }
+          if (signature === planContentKey(view.plan) && !view.hasPendingPreview?.()) { lastScene = signature; return; }
           await settleView(plan, { op: null, correction: true });
           lastScene = signature;
           tools?.refresh(); library?.refresh(); devices?.refresh();
@@ -460,7 +460,9 @@ export async function boot() {
       const localPlan = queue.shown();
       const localWork = sceneWork.catch(report).then(() => {
         const signature = planContentKey(localPlan);
-        if (planContentKey(view.plan) === signature && !view.hasPendingPreview?.()) { lastScene = signature; return null; }
+        // Roof/base fallbacks wait for the answer. Default pending checks in
+        // onChange still settle them when that answer equals the preview.
+        if (planContentKey(view.plan) === signature && !view.hasPendingPreview?.({release: true})) { lastScene = signature; return null; }
         return settleView(localPlan, { selection, op: info.op });
       });
       // The caller owns reporting this failure. Keep the shared lane resolved

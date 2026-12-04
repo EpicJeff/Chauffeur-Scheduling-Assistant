@@ -9,9 +9,21 @@ ROOT = Path(__file__).resolve().parents[1]
 # Reuse the real asymmetric-model corpus, not a second imitation generator.
 # Include the shared attribute/UV checker without its opening scenarios.
 DRIVER = CORPUS.split('const cases={', 1)[0] + 'function attributes(' + OPENING.split('function attributes(', 1)[1].split('await test(', 1)[0]
+DRIVER = DRIVER.replace("import {buildTwin as build}", "import {buildStructurePatch as structureBuild,buildTwin as build}").replace(
+    'export function buildTwin(...args)', r'''export function buildStructurePatch(...args) {
+      const patch=structureBuild(...args);
+      if(globalThis.rejectStructurePatch){
+        globalThis.failedStructurePatch=patch;
+        patch.ready=patch.ready.then(()=>{throw Error('test patch failure');});
+      }
+      return patch;
+    }
+    export function buildTwin(...args)''').replace('const twin=build(...args);', 'const twin=build(...args);globalThis.parityBuilt=twin;')
 DRIVER += r"""
 const {structurePatch}=await import(file('static/twin/structure_patch.js'));
 const {buildStructurePatch}=await import(file('static/twin/twin_generator.js'));
+const {buildingBase}=await import(file('static/twin/twin_ground.js'));
+const {createDrag}=await import(file('static/twin/editor/drag.js'));
 async function mount(p){location.search='?test=1';const shell=new Element(),host=new Element();shell.className='editor-shell';shell.append(host);return mountTwin(host,{plan:p,kit,tier:'low',bake:false});}
 async function idle(v){while(v.yardSettling)await new Promise(r=>setTimeout(r,5));if(v.yardError)throw v.yardError;}
 function raw(root,owners){
@@ -23,6 +35,139 @@ function raw(root,owners){
      [name,a.array.constructor.name,a.itemSize,a.normalized,Array.from(new Uint8Array(a.array.buffer,a.array.byteOffset+r.start*a.itemSize*a.array.BYTES_PER_ELEMENT,r.count*a.itemSize*a.array.BYTES_PER_ELEMENT))])]));
  });return out.sort();
 }
+for(const ending of ['escape','back_to_start','refused'])await test('drag_restores_and_pays_debt_'+ending,async()=>{
+ const p=corpusFixture(),v=await mount(p);
+ try{
+  const drag=createDrag({view:v,model:()=>p,onCommit:()=>{throw Object.assign(Error('refused'),{refused:true});}});
+  assert.equal(drag.begin({kind:'wall',id:'w1',building:'a',level:'L1'},[12,6]),true);
+  drag.update([13,6],{free:true});assert.equal(v.hasPendingPreview(),true);
+  if(ending==='back_to_start')drag.update([12,6],{free:true});
+  if(ending==='refused')await assert.rejects(drag.finish(),e=>e.refused);
+  else await drag.finish(ending==='escape');
+  await idle(v);assert.equal(v.hasPendingPreview(),false);
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+ }finally{v.dispose();}
+});
+for(const cancelFirst of [false,true])for(const upper of [false,true])await test((upper?'upper_window':'post')+(cancelFirst?'_after_cancelled_wall_drag':'_control'),async()=>{
+ const p=corpusFixture();
+ if(upper)p.buildings[0].openings.push({id:'upper-window',wall:'upper-w1',level:'L2',kind:'window',at:6,width:3,sill:3,head:6,state:'settled'});
+ const v=await mount(p);
+ try{
+  if(cancelFirst){
+   const drag=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
+   v.rebuildLevel('a','L1',drag.plan,drag.touched);
+   v.rebuildLevel('a','L1',p,drag.touched);
+  }
+  const op=upper?{op:'move_hosted',building:'a',id:'upper-window',at:4}:
+   {op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4],size:.75};
+  const local=applyLocal(p,op);
+  await v.settle(local.plan,{op:op.op,buildingId:'a',levelId:local.level,touched:local.touched});await idle(v);
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+  assert.equal(v.hasPendingPreview(),false);
+ }finally{v.dispose();}
+});
+for(const auto of [false,true])await test('joint_move_onto_terrace_'+(auto?'auto':'fixed'),async()=>{
+ const p=corpusFixture(),b=p.buildings[0];b.foundation={mode:auto?'auto':'fixed',offset_ft:.5,thickness_ft:1};
+ p.site.terraces.push({id:'raised',polygon:square(12.5,0,14),height:2,blend:0});
+ const v=await mount(p),other=v.groups.levels['b:L1'];
+ try{
+  const local=applyLocal(p,{op:'move_joint',building:'a',joint:'j2',to:[13,13]});
+  assert.equal(buildingBase(local.plan,local.plan.buildings[0])-buildingBase(p,b),auto?2:0);
+  const result=await v.settle(local.plan);await idle(v);
+  assert.equal(result.path,auto?'rebuild':'patch');assert.ok(v.groups.levels['b:L1']===other);
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+ }finally{v.dispose();}
+});
+await test('cancelled_scope_cannot_swallow_an_owned_openings_new_wall',async()=>{
+ const p=corpusFixture(),v=await mount(p);
+ try{
+  const drag=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
+  v.rebuildLevel('a','L1',drag.plan,drag.touched);v.rebuildLevel('a','L1',p,drag.touched);
+  const next=structuredClone(p),opening=next.buildings[0].openings.find(o=>o.id==='window');
+  opening.wall='upper-w1';opening.level='L2';opening.at=4;
+  await v.settle(next);await idle(v);
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+ }finally{v.dispose();}
+});
+await test('upper_wall_without_outline_updates_foundation',async()=>{
+ const p=corpusFixture();delete p.buildings[0].levels[0].outline;
+ const next=structuredClone(p),w=next.buildings[0].walls.find(w=>w.id==='upper-w1');w.from[0]+=2;w.to[0]+=2;
+ assert.ok(structurePatch(p.buildings[0],next.buildings[0]).owners.has('foundation'));
+ const v=await mount(p);
+ try{await v.settle(next);await idle(v);const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));}
+ finally{v.dispose();}
+});
+await test('pending_scope_unions_earlier_preview_owners',async()=>{
+ const p=corpusFixture(),v=await mount(p);
+ try{
+  const earlier=applyLocal(p,{op:'move_wall',building:'a',wall:'upper-w1',by:-1});
+  v.rebuildLevel('a','L2',earlier.plan,earlier.touched,{keep:true});
+  const answer=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
+  await v.settle(answer.plan);await idle(v);
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+ }finally{v.dispose();}
+});
+await test('roof_bearing_release_and_equal_answer_generate_once',async()=>{
+ const p=corpusFixture();p.buildings[0].roof.sections[0].plate=8;
+ const v=await mount(p);
+ try{
+  const local=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
+  v.rebuildLevel('a','L1',local.plan,local.touched);
+  globalThis.parityPlans=[];
+  assert.equal(v.hasPendingPreview(),true,'answer still owes fallback work');
+  if(v.hasPendingPreview({release:true}))await v.settle(local.plan);
+  const release=parityPlans.length;
+  assert.equal(release,0,'fallback work waits for the authoritative answer');
+  const answer=structuredClone(local.plan);
+  answer.buildings[0].walls.find(w=>w.id==='w1').src={step:'answer'};
+  await v.settle(answer);await idle(v);
+  console.log('  roof generations release='+release+' answer='+(parityPlans.length-release));
+  assert.equal(parityPlans.length,1,'release plus equal rendered answer generates one building');
+  assert.equal((await v.verifyParity()).ok,true);
+ }finally{v.dispose();delete globalThis.parityPlans;}
+});
+await test('legacy_polygon_matched_porch_room_refuses_patch',()=>{
+ const b=corpusFixture().buildings[0];b.rooms[0].kind='porch';
+ const next=structuredClone(b);next.rooms[0].polygon[1][0]++;
+ assert.equal(structurePatch(b,next).fallback,'porch room dependencies');
+});
+await test('failed_patch_disposes_roots_and_pays_debt_once',async()=>{
+ const p=corpusFixture(),v=await mount(p),other=v.groups.levels['b:L1'];
+ const log=console.error,errors=[];console.error=(...args)=>errors.push(args);
+ try{
+  const local=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
+  v.rebuildLevel('a','L1',local.plan,local.touched,{keep:true});
+  globalThis.rejectStructurePatch=true;globalThis.parityPlans=[];
+  assert.equal((await v.settle(local.plan)).path,'rebuild');await idle(v);
+  assert.equal(failedStructurePatch.root.userData.disposed,true);
+  assert.equal(v.hasPendingPreview(),false);assert.equal(errors.length,1);
+  assert.equal(parityPlans.length,1);assert.ok(v.groups.levels['b:L1']===other);
+  await v.settle(structuredClone(local.plan));await idle(v);
+  assert.equal(parityPlans.length,1,'equal later release cannot retry a rejected patch');
+  assert.equal((await v.verifyParity()).ok,true);
+ }finally{console.error=log;v.dispose();delete globalThis.rejectStructurePatch;delete globalThis.failedStructurePatch;delete globalThis.parityPlans;}
+});
+await test('ghost_cover_contributions_equal_cold_arrays',async()=>{
+ const p=corpusFixture();p.buildings[0].roof.sections=[{id:'ghost-cover',kind:'flat',level:'L1',rect:[16,-5,24,0],plate:8,overhang:0,state:'ghost',support:{kind:'post'}}];
+ const cold=buildTwin(p,kit,'low');await cold.ready;
+ try{
+  assert.ok(cold.roofSurfaces.get('a').coverParts.get('a:ghostRoofCover')?.roof.length,'fixture exercises the ghost seed');
+  for(const surface of cold.roofSurfaces.values()){
+   assert.equal([...surface.coverParts.values()].reduce((n,p)=>n+p.roof.length,0),surface.coverPositions.length);
+   assert.equal([...surface.coverParts.values()].reduce((n,p)=>n+p.slab.length,0),surface.slabPositions.length);
+  }
+ }finally{disposeObject(cold.root);}
+});
+await test('hosted_roof_move_retains_unchanged_cold_slab_cover',async()=>{
+ const p=corpusFixture(),v=await mount(p),surface=parityBuilt.roofSurfaces.get('a');
+ const slabs=[...surface.slabPositions];
+ try{
+  const local=applyLocal(p,{op:'move_hosted',building:'a',id:'roof-item',host:{roof:'roof',edge:0,at:7,z:1}});
+  await v.settle(local.plan);await idle(v);
+  assert.deepEqual(surface.slabPositions,slabs,'hosted-only changes never resample clipped/rounded slab meshes');
+  assert.equal((await v.verifyParity()).ok,true);
+ }finally{v.dispose();delete globalThis.parityBuilt;}
+});
 await test('structural_release_retains_neighbour_bytes_and_matches_cold_uvs',async()=>{
  const p=corpusFixture(),b=p.buildings[0];
  b.rooms.push({id:'distant',level:'L1',polygon:square(28,28,4),state:'settled'});

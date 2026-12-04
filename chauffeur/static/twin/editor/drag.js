@@ -74,7 +74,10 @@ export function createDrag({ view, model, onPreview, onCommit }) {
     // Clear the advisory before the server answers, keeping the released plan.
     if (g.preview) onPreview?.(g.preview, g.selection, null);
     if (cancel || !g.preview || Math.hypot(...g.by) < .001) {
-      if (g.preview) { view.rebuildLevel(g.building.id, g.piece.level, g.source, g.touched); onPreview?.(g.source, g.selection); }
+      if (g.preview) {
+        view.rebuildLevel(g.building.id, g.piece.level, g.source, g.touched); onPreview?.(g.source, g.selection);
+        await view.settle?.(g.source);
+      }
       return;
     }
     const { kind, id, building } = g.selection;
@@ -89,8 +92,13 @@ export function createDrag({ view, model, onPreview, onCommit }) {
     if (local !== g.preview) { view.rebuildLevel(building, g.piece.level, local, g.touched); onPreview?.(local, g.selection); }
     try { await onCommit(operation, { local }); }
     catch (error) {
-      if (!error.refused && !error.dropped) {
+      if (error.refused) {
+        // The queue has replayed any later edits by now. Pay remaining debt
+        // against that restored model, never overwrite it with the old source.
+        await view.settle?.(flat());
+      } else if (!error.dropped) {
         view.rebuildLevel(building, g.piece.level, g.source, g.touched); onPreview?.(g.source, g.selection);
+        await view.settle?.(g.source);
       }
       throw error;
     }
