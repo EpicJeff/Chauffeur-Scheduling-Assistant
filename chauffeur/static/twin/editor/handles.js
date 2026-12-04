@@ -799,8 +799,11 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     }
     const restore = () => { view.rebuildLevel(g.building.id, g.handle.level, g.source, { [g.list]: [g.piece.id] }); onPreview?.(g.source, getSelection()); refresh(); };
     if (cancel || !g.operation) { restore(); return; }
-    try { await Promise.all([onCommit(g.operation, { local: released }), view.finishOpeningPreview?.(g.building.id)]); }
+    // The ghost outline rebuild runs beside the save but never decides its outcome.
+    const fallback = view.finishOpeningPreview?.(g.building.id)?.catch(error => console.error('Ghost outline rebuild failed', error));
+    try { await onCommit(g.operation, { local: released }); }
     catch (error) { if (!error.refused && !error.dropped) restore(); throw error; }
+    await fallback;
     refresh();
   }
   view.controls.addEventListener('change', refresh);

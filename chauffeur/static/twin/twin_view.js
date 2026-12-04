@@ -1602,7 +1602,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           if (!keep) {
             pendingOpeningWalls.delete(buildingId);
             plan = flat; view.plan = flat;
-            return view.finishOpeningPreview(buildingId);
+            // Callers do not await rebuildLevel; report a failed rebuild here.
+            return view.finishOpeningPreview(buildingId).catch(error => console.error('Ghost outline rebuild failed', error));
           }
         }
         restoreSelection(); focusStyle.restore(); unlit.restore();

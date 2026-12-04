@@ -299,7 +299,7 @@ await test('patch_copies_normalized_and_interleaved_attributes_and_disposes_grou
  assert.equal(freed,1,'LOD child geometry disposed');
  assert.equal(materialDisposals,0,'shared material retained');
 });
-await test('float16_patch_copies_mixed_uint16_storage_into_the_live_attribute',async()=>{
+await test('float16_patch_decodes_mixed_uint16_values_into_the_live_attribute',async()=>{
  const {installOpeningPatch}=await import(file('static/twin/opening_patch.js'));
  const group=new T.Group(),material=new T.MeshBasicMaterial(),owners=new Set(['a:door']);
  const make=(parent,attribute,ranges)=>{
@@ -317,7 +317,8 @@ await test('float16_patch_copies_mixed_uint16_storage_into_the_live_attribute',a
  const patch={materials:model.materials,pieceBounds:new Map([['a:door',{group:patchGroup}]]),pickObjects:new Map()};
  installOpeningPatch(model,patch,owners);
  assert.ok(old.geometry.attributes.sample.isFloat16BufferAttribute);
- assert.deepEqual([...old.geometry.attributes.sample.array],[half.array[0],123,456,789]);
+ const sample=old.geometry.attributes.sample;
+ assert.deepEqual([0,1,2,3].map(i=>sample.getX(i)),[.5,123,456,789]);
 });
 finish();
 """

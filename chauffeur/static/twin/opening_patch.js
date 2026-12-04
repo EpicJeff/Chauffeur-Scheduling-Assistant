@@ -60,16 +60,18 @@ export function installOpeningPatch(model, patch, owners) {
       for (const {geometry: source, range} of chunks) {
         const attribute = source.attributes[name];
         if (attribute && !attribute.isInterleavedBufferAttribute && !attribute.isFloat16BufferAttribute
-            && attribute.normalized === sample.normalized && attribute.itemSize === sample.itemSize
+            && !sample.isFloat16BufferAttribute && attribute.normalized === sample.normalized && attribute.itemSize === sample.itemSize
             && attribute.array.constructor === values.constructor) {
           // Copy raw storage, including normalized integers, without decoding it.
           values.set(attribute.array.subarray(range.start * sample.itemSize,
             (range.start + range.count) * sample.itemSize), start * sample.itemSize);
         } else if (attribute) {
-          // Interleaved or differently encoded attributes need decoded components;
-          // setComponent encodes them in the destination's normalized storage.
-          for (let i = 0; i < range.count; i++) for (let c = 0; c < sample.itemSize; c++)
-            output.setComponent(start + i, c, attribute.getComponent(range.start + i, c));
+          // Interleaved or differently encoded attributes need decoded components.
+          // getX/setX (not get/setComponent) also decode and encode half floats.
+          for (let i = 0; i < range.count; i++) for (let c = 0; c < sample.itemSize; c++) {
+            if (c < 4) output['set' + 'XYZW'[c]](start + i, attribute['get' + 'XYZW'[c]](range.start + i));
+            else output.setComponent(start + i, c, attribute.getComponent(range.start + i, c));
+          }
         }
         start += range.count;
       }
