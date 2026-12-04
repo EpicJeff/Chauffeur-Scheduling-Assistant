@@ -1,10 +1,11 @@
 """Lowest-roof wall tops and closed gable carries, using invented plans only."""
 from pathlib import Path
+import subprocess
 
 from twin_editor_dom import PRELUDE, run_node
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER = PRELUDE + r"""
+SETUP = PRELUDE + r"""
 const R=await import(file('static/twin/twin_roof.js'));
 const G=await import(file('static/twin/twin_generator.js'));
 const rect=(x,y,X,Y)=>[[x,y],[X,y],[X,Y],[x,Y]];
@@ -31,25 +32,43 @@ function covers(tris,x,y,z){return tris.some(t=>{
  const area=(t[1][0]-t[0][0])*(t[2][2]-t[0][2])-(t[1][2]-t[0][2])*(t[2][0]-t[0][0]);
  return Math.abs(area)>1e-7&&(signs.every(s=>s>=-1e-5)||signs.every(s=>s<=1e-5));
  });}
+function overlapArea(a,b,y){
+ if(![...a,...b].every(p=>Math.abs(p[1]-y)<1e-4))return 0;
+ let poly=a.map(p=>[p[0],p[2]]);const clip=b.map(p=>[p[0],p[2]]);
+ const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+ const sign=Math.sign(cross(...clip));if(!sign)return 0;
+ for(let i=0;i<3&&poly.length;i++){
+  const next=[],a=clip[i],b=clip[(i+1)%3];let p=poly.at(-1),dp=sign*cross(a,b,p);
+  for(const q of poly){const dq=sign*cross(a,b,q);
+   if((dp>=0)!==(dq>=0))next.push(p.map((v,k)=>v+dp/(dp-dq)*(q[k]-v)));
+   if(dq>=0)next.push(q);p=q;dp=dq;
+  }poly=next;
+ }
+ return Math.abs(poly.reduce((sum,p,i)=>{const q=poly[(i+1)%poly.length];return sum+p[0]*q[1]-p[1]*q[0];},0))/2;
+}
 function surfaceTop(tris,x,y){const hits=[];
  for(const t of tris){if(!t.every(p=>Math.abs(p[1]-y)<1e-4))continue;
   for(let i=0;i<3;i++){const a=t[i],b=t[(i+1)%3];if(Math.abs(a[0]-b[0])<1e-8)continue;
    const u=(x-a[0])/(b[0]-a[0]);if(u>=-1e-6&&u<=1+1e-6)hits.push(a[2]+u*(b[2]-a[2]));}
  }assert.ok(hits.length,'sample hits actual wall face');return Math.max(...hits);}
+// Both complete pre-change modules come from the named baseline commit.
+registerHooks({resolve(spec,ctx,next){
+ if(spec==='old-wall-generator')return {url:file('static/twin/twin_generator.js')+'?baseline',shortCircuit:true};
+ if(ctx.parentURL?.endsWith('?baseline')&&spec==='./twin_roof.js')return {url:file('static/twin/twin_roof.js')+'?baseline',shortCircuit:true};
+ return next(spec,ctx);},load(url,ctx,next){
+ if(!url.endsWith('?baseline'))return next(url,ctx);
+ const name=url.includes('twin_generator.js')?'twin_generator.js':'twin_roof.js';
+ return {format:'module',source:input.baseline[name],shortCircuit:true};}});
+const old=await import('old-wall-generator');
+function buffers(out,id){return (out.pieces.get('b:'+id)||[]).filter(o=>o.isMesh&&!o.layers.isEnabled(31)).map(o=>
+ [...Object.entries(o.geometry.attributes),['index',o.geometry.index]].filter(([,a])=>a).map(([name,a])=>[name,Buffer.from(a.array.buffer,a.array.byteOffset,a.array.byteLength).toString('hex')]));}
+"""
+
+DRIVER = SETUP + r"""
 await test('bay wall takes its low hip instead of the higher overhanging gable',async()=>{
  const b=fixture(),out=await build(b),tris=triangles(out,['bay']);
  for(const x of [5.1,6.7,10,13.3,14.9])near(surfaceTop(tris,x,0),R.sectionHeight(b.roof.sections[1],x,0)-.08,'lower roof underside');
 });
-// Compare every wall vertex attribute with the old query through the real generator.
-registerHooks({resolve(spec,ctx,next){return spec==='old-wall-generator'?{url:file('static/twin/twin_generator.js')+'?old-wall',shortCircuit:true}:next(spec,ctx);},
- load(url,ctx,next){if(!url.endsWith('?old-wall'))return next(url,ctx);
- const result=next(url.slice(0,-9),{...ctx,format:'module'});
- const source=result.source.toString(),anchor='lowestRoofAbove(storeyRoof.sections, ...p, l.elevation + 0.5)';
- assert.ok(source.includes(anchor),'legacy comparison replaces the actual wall query');
- return {...result,format:'module',source:source.replace(anchor,'heightAt(storeyRoof.sections, ...p)')};}});
-const old=await import('old-wall-generator');
-function buffers(out,id){return (out.pieces.get('b:'+id)||[]).filter(o=>o.isMesh&&!o.layers.isEnabled(31)).map(o=>
- Object.entries(o.geometry.attributes).map(([name,a])=>[name,Buffer.from(a.array.buffer,a.array.byteOffset,a.array.byteLength).toString('hex')]));}
 await test('single roof wall buffers remain byte identical to heightAt',async()=>{
  for(const kind of ['gable','hip','shed']){const b=fixture();b.roof.sections=[roof('only',[0,0,20,20],{kind,low_side:'x1',plate:10})];
   const out=await build(b),before=await build(b,old);assert.deepEqual(buffers(out,'bay'),buffers(before,'bay'));
@@ -65,6 +84,37 @@ await test('unowned gable meets the low roof even below its plate',()=>noGap(fix
 await test('wall stopped by a low roof relinquishes the upper gable fill',async()=>{
  const b=fixture();b.roof.sections[0].rect[1]=0;b.walls[0].from=[0,0];b.walls[0].to=[20,0];
  await noGap(b,0);
+ const out=await build(b),walls=triangles(out,['bay']),fill=triangles(out,['high']);
+ for(const a of walls)for(const c of fill)assert.ok(overlapArea(a,c,0)<1e-7,'wall and gable fill have no coplanar overlap');
+ for(let x=.13;x<20;x+=.37)for(let z=10.11;z<R.sectionHeight(b.roof.sections[0],x,0)-.1;z+=.43)
+  assert.ok(!(covers(walls,x,0,z)&&covers(fill,x,0,z)),`double siding at ${x},${z}`);
+});
+await test('partly owned gable retains the window cut in its owning wall span',async()=>{
+ const b=fixture();b.roof.sections[0].rect[1]=0;b.walls=[wall('bay',[0,0],[20,0])];
+ b.openings=[{id:'window',section:'high',gable:'front',x:2,width:1,sill:.3,head:1.3,kind:'window'}];
+ const out=await build(b);
+ assert.ok(!covers(triangles(out,['bay','high']),2,0,11),'window remains open in the owned span');
+ assert.ok((out.pieces.get('b:window')||[]).some(o=>o.isMesh),'window frame remains drawn');
+});
+await test('gable outside the wall storey contributes its own off-centre ridge cut',async()=>{
+ const b=fixture();b.walls=[wall('bay',[0,0],[20,0])];
+ b.roof.sections=[roof('high',[0,0,20,20],{plate:.1,pitches:{x0:240,x1:240/19},overhang:0}),
+  roof('low',[0,0,20,20],{kind:'flat',plate:10,pitch:0,overhang:0})];
+ const out=await build(b);
+ assert.ok(covers(triangles(out,['high']),1,0,15),'fill closes the peak missed by endpoint and midpoint samples');
+});
+await test('a lean-to touching one face cannot lower the eave wall, with or without overhang',async()=>{
+ for(const overhang of [0,1]){
+  const b=fixture();b.walls=[wall('eave',[20,0],[20,20])];
+  b.roof.sections=[roof('main',[0,0,20,20],{plate:10,overhang:1}),
+   roof('porch',[20,5,28,15],{kind:'shed',low_side:'x1',plate:7.5,pitch:3,overhang})];
+  assert.deepEqual(buffers(await build(b),'eave'),buffers(await build(b,old),'eave'));
+ }
+});
+await test('two roofs with no lower roof covering the wall preserve every wall buffer',async()=>{
+ const b=fixture();b.walls=[wall('eave',[0,0],[0,20])];
+ b.roof.sections=[roof('main',[0,0,20,20],{plate:10}),roof('remote',[30,2,38,18],{kind:'hip',plate:7.5,pitch:3})];
+ assert.deepEqual(buffers(await build(b),'eave'),buffers(await build(b,old),'eave'));
 });
 await test('upper-storey wall behind the bay leaves no open strip at the gable plane',async()=>{
  const b=fixture();b.levels.push({id:'L2',elevation:12,ceiling:8,outline:rect(0,1,20,20)});
@@ -110,6 +160,10 @@ await test('gable carry ignores a roof entirely below its supporting floor',()=>
  const ss=[roof('upper',[0,0,20,20],{plate:20,level:'L2'}),roof('below',[5,0,15,8],{kind:'flat',plate:8,pitch:0})];
  assert.deepEqual(R.gableEnds(ss,0,11.5),R.gableEnds(ss,0),'no floating carry to a roof below this floor');
 });
+await test('gable carry ignores a roof sloping through its supporting floor',()=>{
+ const ss=[roof('upper',[0,0,20,20],{plate:20,level:'L2'}),roof('below',[5,0,15,8],{kind:'shed',plate:8,pitch:6,low_side:'x0',overhang:0})];
+ assert.deepEqual(R.gableEnds(ss,0,10),R.gableEnds(ss,0),'no floating strip when an endpoint dips below the floor');
+});
 await test('interior wall between flat rooms stops at their lower ceiling',async()=>{
  const b=fixture();b.walls=[wall('inside',[10,1],[10,19],{exterior:false})];
  b.rooms=[{id:'left',level:'L1',polygon:rect(0,0,10,20)},{id:'right',level:'L1',polygon:rect(10,0,20,20)}];
@@ -122,10 +176,53 @@ await test('flat interior ceilings cap a wall below a taller single roof',async(
  b.roof.sections=[roof('high',[0,0,20,20],{plate:12})];
  near(Math.max(...triangles(await build(b),['inside']).flat().map(p=>p[2])),10,'flat ceiling line');
 });
+await test('an offset room keeps the wall cap in the actual drawn flat ceiling plane',async()=>{
+ const b=fixture();b.walls=[wall('inside',[10,1],[10,19],{exterior:false})];
+ b.rooms=[{id:'left',level:'L1',polygon:rect(0,0,10,20),floor_offset_ft:-2},
+  {id:'right',level:'L1',polygon:rect(10,0,20,20),floor_offset_ft:1}];
+ b.roof.sections=[roof('high',[0,0,20,20],{plate:12})];
+ const out=await build(b),walls=triangles(out,['inside']);
+ near(Math.max(...walls.flat().map(p=>p[2])),10,'level ceiling line despite floor offsets');
+ for(const id of ['left','right']){
+  const ceiling=(out.pieces.get('b:'+id)||[]).filter(o=>o.isMesh&&o.userData.part==='ceiling');
+  assert.ok(ceiling.length,'actual ceiling geometry present');
+  for(const o of ceiling)for(let i=0;i<o.geometry.attributes.position.count;i++)near(o.geometry.attributes.position.getY(i),10,'drawn ceiling');
+ }
+});
+finish();
+"""
+
+# Benchmark in a fresh process, so the functional cases cannot leave either
+# generator with a different amount of collectible geometry or JIT warmup.
+COST = SETUP + r"""
+await test('24 sections and 72 walls retain exterior triangle count within 1.15x baseline time',async()=>{
+ const b=fixture();b.levels[0].outline=rect(0,0,200,40);b.roof.sections=[];b.walls=[];
+ for(let i=0;i<24;i++){
+  const x=i*200/24,X=(i+1)*200/24;
+  b.roof.sections.push(roof('r'+i,[x,0,X,40],{kind:i%2?'hip':'gable',plate:10,pitch:6,overhang:0}));
+  b.walls.push(wall('front'+i,[x,0],[X,0]),wall('back'+i,[X,40],[x,40]),wall('inside'+i,[(x+X)/2,1],[(x+X)/2,39],{exterior:false}));
+ }
+ const count=out=>b.walls.filter(w=>w.exterior).reduce((n,w)=>n+triangles(out,[w.id]).length,0);
+ const times=[[],[]],counts=[[],[]];
+ for(let i=0;i<4;i++)for(const k of i%2?[1,0]:[0,1]){
+  const start=performance.now(),out=await build(b,k?G:old),elapsed=performance.now()-start;
+  if(i){times[k].push(elapsed);counts[k].push(count(out));}
+  out.root.traverse(o=>{if(o.isMesh)o.geometry.dispose();});
+ }
+ const median=xs=>xs.sort((a,b)=>a-b)[1],before=median(times[0]),after=median(times[1]);
+ console.log('COST '+JSON.stringify({before_ms:before,after_ms:after,ratio:after/before,before_triangles:counts[0],after_triangles:counts[1]}));
+ assert.deepEqual(counts[1],counts[0],'unchanged exterior triangle count');
+ assert.ok(after<=before*1.15,`build ratio ${after/before} exceeds 1.15`);
+});
 finish();
 """
 
 if __name__ == '__main__':
-    code, output = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=180)
-    print(output)
-    raise SystemExit(code)
+    baseline = {name: subprocess.check_output(
+        ['git', 'show', f'89d9275d:chauffeur/static/twin/{name}'], cwd=ROOT,
+        encoding='utf-8') for name in ('twin_generator.js', 'twin_roof.js')}
+    for driver in (DRIVER, COST):
+        code, output = run_node(driver, {'root': ROOT.as_posix(), 'baseline': baseline}, timeout=240)
+        print(output)
+        if code:
+            raise SystemExit(code)

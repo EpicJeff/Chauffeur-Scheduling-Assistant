@@ -500,7 +500,8 @@ export function gableEnds(sections, index, floor = null) {
       if (high <= low) continue;
       const heights = [low, high].map(u => sectionHeight(other, ...xy(u)));
       if (heights.some(z => z === null)) continue;
-      const bottom = Math.max(floor, Math.min(...heights));
+      if (Math.min(...heights) < floor) continue;
+      const bottom = Math.min(...heights);
       if (bottom >= plate) continue;
       // Union the below-plate rectangles before the usual roof-solid cuts.
       // Those cuts give the carry its exact sloping lower edge, without
