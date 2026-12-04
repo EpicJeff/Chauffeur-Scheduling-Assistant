@@ -20,6 +20,20 @@ DRIVER = DRIVER.replace("import {buildTwin as build}", "import {buildStructurePa
       return patch;
     }
     export function buildTwin(...args)''').replace('const twin=build(...args);', 'const twin=build(...args);globalThis.parityBuilt=twin;')
+DRIVER = DRIVER.replace("  return url.startsWith('file:')", r"""
+  if(url.endsWith('/twin_yard.js')){
+    const loaded=next(url,{...ctx,format:'module'});
+    return {...loaded,format:'module',source:String(loaded.source).replace(
+      /export async function buildYard\([^\r\n]+\) \{/,
+      '$& globalThis.watchedYardBuilds?.push(plan);')};
+  }
+  if(url.endsWith('/structure_patch.js')){
+    const loaded=next(url,{...ctx,format:'module'});
+    return {...loaded,format:'module',source:String(loaded.source).replace(
+      'export function structurePatch(before, after, stretched = null) {',
+      'export function structurePatch(before, after, stretched = null) { if(globalThis.rejectFullPreviewScope)throw Error("Full scope during pointer input");')};
+  }
+  return url.startsWith('file:')""")
 DRIVER += r"""
 const {structurePatch}=await import(file('static/twin/structure_patch.js'));
 const {buildStructurePatch}=await import(file('static/twin/twin_generator.js'));
@@ -477,6 +491,56 @@ await test('viewer_wall_domains_patch_with_cold_parity',async()=>{
   const picks=[];v.scene.traverse(o=>{if(o.layers.isEnabled(31)&&o.userData.kind==='foundation')picks.push(o);});
   assert.equal(picks.length,0,'foundation ownership adds no pick surface');
  }finally{v.dispose();}
+});
+await test('wet_structural_preview_retains_rain_context_until_release',async()=>{
+ const p=corpusFixture(),originalNow=Date.now;let stamp=originalNow(),v;
+ Date.now=()=>stamp;
+ try{
+  v=await mount(p);const drag=createDrag({view:v,model:()=>p,onCommit:(_operation,{local})=>v.settle(local)});
+  v.setWeatherPreview('pouring');stamp+=90000;v.render();
+  assert.ok(v.weather.wetness>.5 && v.weather.rate>0,'exercise wet runoff '+JSON.stringify({wetness:v.weather.wetness,rate:v.weather.rate,preview:v.weather.preview}));
+  const reads={eaves:0,precipitation:0,seasonTouches:0};
+  for(const name of Object.keys(reads)){
+   const setPlan=v[name].setPlan.bind(v[name]);
+   v[name].setPlan=(...args)=>{reads[name]++;return setPlan(...args);};
+  }
+  drag.begin({kind:'wall',id:'w1',building:'a',level:'L1'},[12,6]);
+  for(const x of [13,14,13]){drag.update([x,6],{free:true});v.render();}
+  assert.deepEqual(reads,{eaves:0,precipitation:0,seasonTouches:0},'no cold weather context or idle bake reset during pointer frames');
+  await drag.finish();await idle(v);v.render();
+  assert.ok(Object.values(reads).every(n=>n>0),'release rebuilds weather from the accepted cold surfaces '+JSON.stringify(reads));
+ }finally{v?.dispose();Date.now=originalNow;}
+});
+await test('pointer_frames_defer_full_scope_even_on_return_to_start',async()=>{
+ const p=corpusFixture(),v=await mount(p);
+ const drag=createDrag({view:v,model:()=>p,onCommit:()=>{}});
+ try{
+  drag.begin({kind:'wall',id:'w1',building:'a',level:'L1'},[12,6]);
+  globalThis.rejectFullPreviewScope=true;
+  for(const x of [13,14,12])drag.update([x,6],{free:true});
+  assert.equal(v.hasPendingPreview(),true);
+  delete globalThis.rejectFullPreviewScope;
+  await drag.finish(true);await idle(v);
+  assert.equal(v.hasPendingPreview(),false);
+  assert.equal((await v.verifyParity()).ok,true);
+ }finally{delete globalThis.rejectFullPreviewScope;v.dispose();}
+});
+await test('deferred_yard_waits_through_a_later_structural_gesture',async()=>{
+ const p=corpusFixture(),v=await mount(p);
+ try{
+  const next=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:1}).plan;
+  await v.settle(next);
+  globalThis.watchedYardBuilds=[];
+  const drag=createDrag({view:v,model:()=>next,onCommit:()=>{}});
+  drag.begin({kind:'wall',id:'w1',building:'a',level:'L1'},[13,6]);
+  drag.update([14,6],{free:true});
+  await new Promise(r=>setTimeout(r,100));
+  assert.equal(watchedYardBuilds.length,0,'the prior answer cannot start heavy yard work during a later drag');
+  assert.equal(v.yardSettling,true,'deferred debt remains visible to completion checks');
+  await drag.finish(true);await idle(v);
+  assert.ok(watchedYardBuilds.length>0,'release pays the current yard debt');
+  assert.equal((await v.verifyParity()).ok,true);
+ }finally{delete globalThis.watchedYardBuilds;v.dispose();}
 });
 finish();
 """

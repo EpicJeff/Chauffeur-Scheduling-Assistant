@@ -275,6 +275,30 @@ for(const ghost of [false,true])await test(`${ghost?'ghost_wall_':''}opening_han
   abort.abort();v.dispose();
  }
 });
+await test('same_topology_patch_preserves_buffers_and_neighbour_ranges',async()=>{
+ const {installOpeningPatch}=await import(file('static/twin/opening_patch.js'));
+ const material=new T.MeshStandardMaterial(),group=new T.Group(),freshGroup=new T.Group();
+ const make=(parent,rows,values)=>{
+  const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(values,3));
+  g.setAttribute('normal',new T.Float32BufferAttribute(values.map(()=>0),3));
+  const m=new T.Mesh(g,material);m.userData.snapRanges=rows;parent.add(m);return m;
+ };
+ const row=(pieceId,start)=>({buildingId:'a',pieceId,kind:'wall',start,count:3});
+ const old=make(group,[row('neighbour',0),row('edited',3)],[0,0,0,1,0,0,0,1,0,2,0,0,3,0,0,2,1,0]);
+ const fresh=make(freshGroup,[row('edited',0)],[4,0,0,5,0,0,4,1,0]);
+ const geometry=old.geometry,positions=geometry.attributes.position,neighbour=positions.array.slice(0,9);
+ const model={materials:new Map(),pieces:new Map([['a:edited',[old]]]),pieceBounds:new Map([['a:edited',{group}]]),pickObjects:new Map()};model.pieces.touch=()=>{};
+ const patch={materials:new Map(),pieces:new Map([['a:edited',[fresh]]]),pieceBounds:new Map([['a:edited',{group:freshGroup}]]),pickObjects:new Map()};
+ installOpeningPatch(model,patch,new Set(['a:edited']));
+ assert.equal(old.geometry,geometry);assert.equal(old.geometry.attributes.position,positions);
+ assert.deepEqual(positions.array.slice(0,9),neighbour);
+ assert.deepEqual([...positions.array.slice(9)],[4,0,0,5,0,0,4,1,0]);
+ assert.deepEqual(positions.updateRanges,[{start:9,count:9}]);
+ geometry.setAttribute('uv2',new T.Float32BufferAttribute(new Float32Array(12),2));
+ installOpeningPatch(model,patch,new Set(['a:edited']));
+ assert.notEqual(old.geometry,geometry,'atlas-bound buffers retain the replacement path');
+ assert.equal(old.geometry.attributes.uv2,undefined);
+});
 await test('patch_copies_normalized_and_interleaved_attributes_and_disposes_groups',async()=>{
  const {installOpeningPatch}=await import(file('static/twin/opening_patch.js'));
  const group=new T.Group(),material=new T.MeshBasicMaterial(),owners=new Set(['a:door']);

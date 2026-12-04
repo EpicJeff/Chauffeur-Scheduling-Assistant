@@ -10,6 +10,21 @@ const {solarPlanes}=await import(file('static/twin/twin_solar.js'));
 const {extractEaves}=await import(file('static/twin/sky/eave_streams.js'));
 const {gutterPlacement}=await import(file('static/twin/gutters.js'));
 const {structureGuttersCovered}=await import(file('static/twin/structure_patch.js'));
+await test('generation_height_query_matches_cold_roofs_and_refreshes_between_builds',async()=>{
+ const {createRoofHeightQuery,heightAt,joinedSections,tuckedSections}=await import(file('static/twin/twin_roof.js'));
+ for(const kind of ['gable','hip','shed','flat']){
+  const authored=[{id:'low',kind,rect:[0,0,12,12],plate:8,pitch:4,ridge:'x',low_side:'x0',overhang:.5},
+   {id:'high',kind:'shed',rect:[6,0,14,12],plate:11,pitch:3,low_side:'y0',overhang:.5}];
+  const sections=tuckedSections(joinedSections(authored),[{id:'L1',elevation:0,ceiling:8}],authored);
+  const query=createRoofHeightQuery();
+  for(let x=-1;x<=15;x+=.25)for(let y=-1;y<=13;y+=.5)assert.equal(query(sections,x,y),heightAt(sections,x,y));
+ }
+ const s={id:'rotated',kind:'gable',rect:[0,0,12,12],plate:8,pitch:4,ridge:'x',overhang:.5,roof_frame:{angle:.3,origin:[6,6]}};
+ for(const plate of [8,12]){
+  s.plate=plate;const query=createRoofHeightQuery();
+  for(let x=-1;x<=15;x+=.5)for(let y=-1;y<=13;y+=.5)assert.equal(query([s],x,y),heightAt([s],x,y));
+ }
+});
 function roofFixture(){
  input.case='move_wall_roof_join';const p=corpusFixture();delete input.case;
  const b=p.buildings[0];b.porches=[];

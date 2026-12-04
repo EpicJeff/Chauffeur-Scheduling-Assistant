@@ -17,7 +17,7 @@ import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint } from './twin_hosts.js';
-import { joinedSections, tuckedSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofTrianglePieces, roofBounds, heightAt, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
+import { joinedSections, tuckedSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
 import { GUTTER, gutterPlacement, buildingHasGutters, _gutterPlacementStats } from './gutters.js';
@@ -88,7 +88,13 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       // glTF may supply interleaved, quantized or normalized attributes. Merge
       // a common float layout, including normals on position-only primitives.
       for (const key of ['position', 'normal', 'uv']) {
-        const attr = g.attributes[key], data = new Float32Array(count * attr.itemSize);
+        const attr = g.attributes[key];
+        // g is already a private clone/non-indexed copy. Procedural float
+        // attributes have the common layout; decoding and copying them again
+        // cannot change a component and dominates large cold patch batches.
+        if (!attr.isInterleavedBufferAttribute && !attr.normalized && !attr.isFloat16BufferAttribute
+            && attr.array instanceof Float32Array) continue;
+        const data = new Float32Array(count * attr.itemSize);
         for (let i = 0; i < count; i++) for (let c = 0; c < attr.itemSize; c++) data[i * attr.itemSize + c] = attr.getComponent(i, c);
         g.setAttribute(key, new THREE.Float32BufferAttribute(data, attr.itemSize));
       }
@@ -1133,6 +1139,7 @@ export function buildStructurePatch(plan, building, patch, kit, tier, options = 
 }
 
 function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, patch = null } = {}) {
+  const heightAt = createRoofHeightQuery();
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
   const detail = timing?.detail;

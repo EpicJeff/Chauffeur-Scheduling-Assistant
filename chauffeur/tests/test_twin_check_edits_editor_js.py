@@ -17,6 +17,12 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
  const toggle=document.getElementById('editor-check-edits');
  if(config.persisted){assert.equal(toggle.checked,true);window.dispatchEvent(new Event('pagehide'));console.log('Stored check-mode preference restored on boot');process.exit(0);}
  assert.equal(toggle.checked,false);let calls=0;const tables=[];
+ // Renderer doubles below intentionally leave geometry stale. Keep those
+ // safety-net scenarios unproven even as the real geometry corpus earns parity.
+ if(config.safety||config.refreshFailures||config.refreshCap||config.preview){
+  const {PARITY_PROVEN}=await import(file('static/twin/scene_parity.js'));
+  for(const name of ['move_wall','update_effect_fixture','update_light_fixture'])PARITY_PROVEN.delete(name);
+ }
  console.table=rows=>tables.push(rows);
  if(config.openingCorrection){
   const seen=[],refreshes=[];
@@ -24,6 +30,11 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
   editorView.settle=async(p,info)=>{seen.push(info.op);editorView.plan=p;
    return {path:'deform',selection:info.selection,buildings:['b']};};
   editorView.refreshBuildings=async ids=>refreshes.push(ids);
+  // Exercise an unproven lane explicitly: wall moves earned parity in task 8.
+  if(config.openingCorrection==='unproven_geometry'){
+   const {PARITY_PROVEN}=await import(file('static/twin/scene_parity.js'));
+   PARITY_PROVEN.delete('move_wall');
+  }
   const operation=config.openingCorrection==='unproven_geometry'
    ? {op:'move_wall',building:'b',wall:'w',by:1}
    : {op:'resize_opening',building:'b',id:'door',width:4};
@@ -35,8 +46,10 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
   await until(()=>writes.length===1);
   plan.buildings[0].openings[0].src={person:true};
   if(config.openingCorrection==='proven_opening_geometry')plan.buildings[0].openings[0].at+=.5;
-  if(config.openingCorrection==='proven_wall_geometry'||config.openingCorrection==='unproven_geometry')
-   plan.buildings[0].walls[0].from[0]+=.5;
+  if(config.openingCorrection==='proven_wall_geometry')plan.buildings[0].walls[0].from[0]+=.5;
+  // The real local wall op derives endpoints from joints; correct its input,
+  // so the transport double cannot erase the correction while applying it.
+  if(config.openingCorrection==='unproven_geometry')plan.buildings[0].joints[0].at[0]+=.5;
   gate.resolve();await save;await wait(800);
   assert.deepEqual(seen,[null],'answer deforms without claiming the correction is proven');
   assert.deepEqual(refreshes,config.openingCorrection==='proven_src'?[]:[['b']],

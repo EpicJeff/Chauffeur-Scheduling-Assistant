@@ -10,6 +10,7 @@ export function unionStructureScopes(...scopes) {
   return Object.fromEntries([
     ...['walls', 'rooms', 'floors', 'children', 'owners', 'roofs', 'porches'].map(name => [name, new Set(present.flatMap(s => [...s[name] || []]))]),
     ['foundation', present.some(s => s.foundation)],
+    ['preview', present.some(s => s.preview)],
     ['fallback', present.find(s => s.fallback)?.fallback || null],
   ]);
 }
@@ -76,11 +77,20 @@ function affectedRoofs(before, after, walls, rooms) {
   return roofs;
 }
 
-// Compute from the complete plan diff, never the editor's optional touched hint.
-// Room boundaries also change the adjacent walls' mitres, caps and floor steps.
-export function structurePatch(before, after) {
+// During input, record only the ranges which can actually be stretched. Roof,
+// porch and drainage read closure belongs to release, never a pointer frame.
+export function structurePreview(before, after) {
   const walls = changedIds(before.walls || [], after.walls || []);
   const rooms = changedIds(before.rooms || [], after.rooms || []);
+  if (!walls.size && !rooms.size) return null;
+  return {walls, rooms, owners: new Set([...walls, ...rooms]), preview: true};
+}
+
+// Compute from the complete plan diff, never the editor's optional touched hint.
+// Room boundaries also change the adjacent walls' mitres, caps and floor steps.
+export function structurePatch(before, after, stretched = null) {
+  const walls = new Set([...changedIds(before.walls || [], after.walls || []), ...stretched?.walls || []]);
+  const rooms = new Set([...changedIds(before.rooms || [], after.rooms || []), ...stretched?.rooms || []]);
   if (!walls.size && !rooms.size) return null;
   const levels = new Set();
   const changedJoints = changedIds(before.joints || [], after.joints || []);

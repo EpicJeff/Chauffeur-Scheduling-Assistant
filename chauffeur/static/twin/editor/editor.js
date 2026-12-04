@@ -347,7 +347,12 @@ export async function boot() {
       const plan = queue.shown(), signature = planContentKey(plan);
       // A released fallback can wait through the next live gesture. Its
       // answer must not restore that gesture's start under the pointer.
-      if ((deferredOnly || signature === lastScene) && (tools?.dragging?.() || lot?.dragging?.())) return;
+      if (tools?.dragging?.() || lot?.dragging?.()) {
+        // A corrected answer is just as expensive as an equal-plan settle.
+        // Keep the pointer's preview and pay this debt at gesture end.
+        if (signature !== lastScene) deferredAnswer = true;
+        return;
+      }
       if (signature === planContentKey(view.plan) && !view.hasPendingPreview?.()) {
         deferredFallback = deferredAnswer = false; lastScene = signature; return;
       }

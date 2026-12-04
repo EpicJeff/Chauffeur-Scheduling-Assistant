@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { disposeObject } from './twin_library.js';
-import { restoreWeatherBase } from './sky/sky_cover.js';
+import { restoreWeatherBase, retainWeatherRanges } from './sky/sky_cover.js';
 
 // Replace generated owners inside retained material batches. Base attributes in
 // neighbouring ranges survive byte-for-byte; the new ranges get cold-build UVs
@@ -9,6 +9,7 @@ export function installOpeningPatch(model, patch, owners, {domains = null} = {})
   const keepMaterials = new Set([...model.materials.values(), ...patch.materials.values()]);
   const patched = new Set();
   const objects = new Set([...owners].flatMap(key => model.pieces.get(key) || []));
+  const retainExposure = domains ? [...objects].map(object => retainWeatherRanges(object, owners)).filter(Boolean) : [];
   if (domains) for (const object of objects) restoreWeatherBase(object);
   const destinations = new Map();
   for (const key of owners) {
@@ -74,6 +75,45 @@ export function installOpeningPatch(model, patch, owners, {domains = null} = {})
     const chunks = [...kept.map(range => ({geometry, range})), ...fresh.flatMap(o =>
       o.userData.snapRanges.map(range => ({geometry: o.geometry, range})))];
     if (!chunks.length) { object.removeFromParent(); geometry.dispose(); continue; }
+    // Most wall releases preserve strip topology. Keep the retained buffers
+    // and copy only replacement ranges when their layout/counts still fit.
+    // Atlas-bound buffers retain the established replacement/disposal path.
+    const atlasNames = new Set(['uv2', 'uv3', 'lmRoom', 'lmSkyPage', 'lmLightPage']);
+    const rangeKey = r => JSON.stringify([r.buildingId,r.pieceId,r.kind,r.parentPieceId,r.part,r.partKey,r.bakePart,r.surfaceKind]);
+    const incoming = new Map();
+    for (const source of fresh) for (const range of source.userData.snapRanges) {
+      const key = rangeKey(range);
+      if (!incoming.has(key)) incoming.set(key, []);
+      incoming.get(key).push({geometry: source.geometry, range});
+    }
+    const replacements = ranges.map(range => owners.has(`${range.buildingId}:${range.pieceId}`)
+      ? incoming.get(rangeKey(range))?.shift() : null);
+    const fits = !geometry.index && !geometry.groups.length && ![...atlasNames].some(name => geometry.hasAttribute(name))
+      && [...incoming.values()].every(rows => !rows.length)
+      && ranges.every((range,i) => !owners.has(`${range.buildingId}:${range.pieceId}`) || replacements[i]?.range.count === range.count)
+      && replacements.every(source => !source || [...new Set([...Object.keys(geometry.attributes), ...Object.keys(source.geometry.attributes)])]
+        .filter(name => !atlasNames.has(name)).every(name => {
+          const a = geometry.attributes[name], b = source.geometry.attributes[name];
+          return a && b && !a.isInterleavedBufferAttribute && !b.isInterleavedBufferAttribute
+            && !a.isFloat16BufferAttribute && !b.isFloat16BufferAttribute && a.itemSize === b.itemSize
+            && a.normalized === b.normalized && a.array.constructor === b.array.constructor;
+        }));
+    if (fits) {
+      const nextRanges = ranges.map((range,i) => replacements[i] ? {...replacements[i].range,start:range.start} : range);
+      for (const name of atlasNames) geometry.deleteAttribute(name);
+      for (let i = 0; i < ranges.length; i++) if (replacements[i]) {
+        const {geometry: source, range} = replacements[i];
+        for (const [name, attribute] of Object.entries(geometry.attributes)) {
+          const size = attribute.itemSize, start = ranges[i].start * size;
+          attribute.array.set(source.attributes[name].array.subarray(range.start * size, (range.start + range.count) * size), start);
+          attribute.addUpdateRange(start, range.count * size); attribute.needsUpdate = true;
+        }
+      }
+      geometry.userData.snapRanges = object.userData.snapRanges = nextRanges;
+      geometry.computeBoundingBox(); geometry.computeBoundingSphere();
+      patched.add(object);
+      continue;
+    }
     const next = new THREE.BufferGeometry(), nextRanges = [];
     // Atlas attributes are invalid after a wall recut. syncBake rebinds them;
     // position/normal/base UV and weather stay attributable to each owner.
@@ -115,6 +155,7 @@ export function installOpeningPatch(model, patch, owners, {domains = null} = {})
     geometry.dispose();
   }
   for (const [object, destination] of loose) { destination.add(object); patched.add(object); }
+  for (const retain of retainExposure) retain();
   // Re-index live batches, including shared ones, once all replacements exist.
   for (const key of owners) {
     if (model.pieces.has(key)) model.pieces.get(key).length = 0;
