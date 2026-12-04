@@ -36,12 +36,14 @@ const cards=createCards({getPlan:()=>plan,getLabel:()=> 'Stair',canEdit:()=>writ
 await fire(document.getElementById('rail-add-stair'),'click');await settle();
 cards.draw(null);assert.equal(card.hidden,false,'selection polling preserves the Add stair card');
 assert.equal(card.hidden,false);assert.equal(field('Rails').value,'both');
+assert.equal(field('Ceiling').value,'flat');
 field('Style').value='open';await fire(field('Style'),'change');await settle();
+field('Ceiling').value='sloped';await fire(field('Ceiling'),'change');await settle();
 await clickPoint(2,4);assert.equal(calls.length,0);
 await clickPoint(14,4);assert.equal(calls.length,1);
-assert.deepEqual(calls[0],{op:'add_stair',building:'b',level:'L1',width:3,to_level:'L2',style:'open',rail:'both',from:[2,4],to:[14,4]});
+assert.deepEqual(calls[0],{op:'add_stair',building:'b',level:'L1',width:3,to_level:'L2',style:'open',ceiling:'sloped',rail:'both',from:[2,4],to:[14,4]});
 cards.draw({pieceId:'s',buildingId:'b'});
-for(const [title,value,key] of [['Width (ft)','4','width'],['To level','L3','to_level'],['Style','solid','style'],['Rails','left','rail']]){
+for(const [title,value,key] of [['Width (ft)','4','width'],['To level','L3','to_level'],['Style','solid','style'],['Ceiling','sloped','ceiling'],['Ceiling','flat','ceiling'],['Rails','left','rail']]){
  const before=calls.length;field(title).value=value;await fire(field(title),'change');await settle();await cards.queue(async()=>{});
  assert.equal(calls.length,before+1);assert.deepEqual(calls.at(-1),{op:'update_stair',building:'b',id:'s',[key]:key==='width'?4:value});
 }
@@ -68,6 +70,11 @@ assert.ok(card.querySelectorAll('input, select').every(n=>n.disabled));
 field('Style').value='open';await fire(field('Style'),'change');await settle();await cards.queue(async()=>{});assert.equal(calls.length,before);
 await fire(document.getElementById('rail-add-stair'),'click');await settle();assert.equal(draw.pointerDown({clientX:20,clientY:20,pointerId:1}),false);
 assert.deepEqual(errors,[]);
+const {selectionFields}=await import(file('static/twin/editor/selection_fields.js'));
+const ceilingRow=selectionFields(plan,[{kind:'stair',id:'s',building:'b'}]).find(r=>r.key==='ceiling');
+assert.equal(ceilingRow.type,'select');assert.equal(ceilingRow.value,'flat');
+assert.deepEqual(ceilingRow.choices.map(c=>c.value),['flat','sloped']);
+assert.deepEqual(ceilingRow.operations(ceilingRow.parse('sloped')),[{op:'update_stair',building:'b',id:'s',ceiling:'sloped'}]);
 console.log('Passed: two clicks one add op, shared defaults/card updates, validation, both endpoint drags one op, cancel/no-op, read-only fields and no handles');
 """
 

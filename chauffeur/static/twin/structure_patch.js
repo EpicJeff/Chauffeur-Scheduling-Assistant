@@ -81,6 +81,19 @@ export function structurePatch(before, after) {
   let fallback = null;
   if (!same(before.levels.map(({outline, footprint, ...l}) => l), after.levels.map(({outline, footprint, ...l}) => l))
       || !same(before.stairs, after.stairs)) fallback = 'level or stair changes';
+  // Stair-owned ceilings and cut edges depend on the complete upper slabs
+  // and room coverage, which a structural patch does not regenerate.
+  if (!fallback && [before, after].some(b => (b.stairs || []).some(stair => {
+    if (stair.state === 'ghost' || stair.state === 'proposal') return false;
+    const lower = b.levels.find(l => l.id === stair.level);
+    if (!lower) return false;
+    const upper = b.levels.find(l => l.id === stair.to_level)
+      || b.levels.find(l => Math.abs(l.elevation - stair.rise_to) < 1e-5);
+    const affected = new Set(b.levels.filter(l => l.elevation > lower.elevation && l.elevation <= stair.rise_to).map(l => l.id));
+    affected.add(upper?.id ?? lower.id);
+    return [...levels].some(id => affected.has(id))
+      || (b.rooms || []).some(r => rooms.has(r.id) && affected.has(r.level));
+  }))) fallback = 'stairwell dependencies';
   if (!same(before.roof, after.roof) || !same(before.roofs, after.roofs)) fallback = 'roof changes';
   if (['porch', 'porches', 'porches_detail'].some(k => !same(before[k], after[k]))) fallback = 'porch dependencies';
   // Roof trim uses supporting walls, floor cutters and porch support geometry.

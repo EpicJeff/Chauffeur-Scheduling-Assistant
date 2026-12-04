@@ -242,6 +242,35 @@ def seed_flat_ceiling():
     twin_store.update_model(place, 'edit', note='demo flat ceiling switch')
 
 
+def stairwell_demo_model():
+    """Invented two-storey box, with the upstairs room leaving the flight out."""
+    from services.twin_model_bridge import assemble
+    plan = synthetic_plan()
+    building = plan['buildings'][0]
+    outline = [[0, 0], [20, 0], [20, 20], [0, 20]]
+    building.update(
+        levels=[dict(id='L1', name='Ground', elevation=0, ceiling=9, outline=outline),
+                dict(id='L2', name='Storage', elevation=9, ceiling=9, outline=outline)],
+        rooms=[dict(id='rm1', name='Living', level='L1', polygon=outline),
+               dict(id='stairwell-upper', name='Storage', level='L2',
+                    polygon=[[0, 0], [20, 0], [20, 20], [0, 20], [0, 5.5], [14, 5.5], [14, 2.5], [0, 2.5]])],
+        walls=[dict(id=f'{level}-stairwall-{i}', level=level, **{'from': point, 'to': outline[(i + 1) % 4]},
+                    height=9, thickness=.5, exterior=True, state='settled')
+               for level in ('L1', 'L2') for i, point in enumerate(outline)],
+        stairs=[dict(id='demo-stairwell', level='L1', to_level='L2', **{'from': [2, 4], 'to': [14, 4]},
+                     width=3, rise_to=9, risers=15, style='solid', rail='both', ceiling='sloped', state='settled')],
+        openings=[], porches=[], roofs=[],
+        roof={'sections': [dict(id='stairwell-roof', kind='gable', level='L2', rect=[0, 0, 20, 20],
+                                plate=18, pitch=6, ridge='y', overhang=1)], 'extensions': []})
+    return assemble(plan)[0]
+
+
+def seed_stairwell_ceiling():
+    _require_demo_storage('demo stairwell ceiling seed')
+    from services import twin_store
+    twin_store.update_model(lambda before: stairwell_demo_model(), 'edit', note='demo stairwell ceiling choice')
+
+
 def seed_garage_link(fake):
     """Picked contact sensor for the garage Properties shot, in isolated demo data."""
     _require_demo_storage('demo garage link seed')
