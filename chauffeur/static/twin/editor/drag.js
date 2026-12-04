@@ -9,9 +9,10 @@ const shifted = (p, by) => p.map((v, i) => v + by[i]);
 export { piecesOnMovedJoints } from './local_ops.js';
 
 // Flat-plan preview only. The op response supplies authoritative topology on release.
-export function createDrag({ view, model, onPreview, onCommit }) {
+export function createDrag({ view, model, onPreview, onCommit, onSettle }) {
   let gesture = null, lastDragFrameMs = null;
   const flat = () => typeof model === 'function' ? model() : model;
+  const settle = () => onSettle ? onSettle() : view.settle?.(flat());
   function begin(selection, start) {
     if (gesture || !start) return false;
     const source = flat();
@@ -75,8 +76,9 @@ export function createDrag({ view, model, onPreview, onCommit }) {
     if (g.preview) onPreview?.(g.preview, g.selection, null);
     if (cancel || !g.preview || Math.hypot(...g.by) < .001) {
       if (g.preview) {
-        view.rebuildLevel(g.building.id, g.piece.level, g.source, g.touched); onPreview?.(g.source, g.selection);
-        await view.settle?.(g.source);
+        const restored = flat();
+        view.rebuildLevel(g.building.id, g.piece.level, restored, g.touched); onPreview?.(restored, g.selection);
+        await settle();
       }
       return;
     }
@@ -95,10 +97,11 @@ export function createDrag({ view, model, onPreview, onCommit }) {
       if (error.refused) {
         // The queue has replayed any later edits by now. Pay remaining debt
         // against that restored model, never overwrite it with the old source.
-        await view.settle?.(flat());
+        await settle();
       } else if (!error.dropped) {
-        view.rebuildLevel(building, g.piece.level, g.source, g.touched); onPreview?.(g.source, g.selection);
-        await view.settle?.(g.source);
+        const restored = flat();
+        view.rebuildLevel(building, g.piece.level, restored, g.touched); onPreview?.(restored, g.selection);
+        await settle();
       }
       throw error;
     }

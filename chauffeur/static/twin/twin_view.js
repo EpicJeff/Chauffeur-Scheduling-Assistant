@@ -2072,7 +2072,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (openingJobs.size) await Promise.all([...openingJobs]);
       const beforePlan = pendingItemPlans.size || pendingStructurePlans.size
         ? {...plan, buildings: plan.buildings.map(b => pendingStructurePlans.get(b.id) || pendingItemPlans.get(b.id) || b)} : plan;
-      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const key = value => JSON.stringify(value, (_name, item) => item && typeof item === 'object' && !Array.isArray(item)
+        ? Object.fromEntries(Object.keys(item).filter(k => k !== 'src').sort().map(k => [k, item[k]])) : item);
+      const same = (a, b) => key(a) === key(b);
       const deformable = new Set(['at', 'wall', 'host', 'offset', 'position', 'width', 'sill', 'head']);
       const hostedShape = b => ['openings', 'items', 'anchors'].map(list => (b[list] || [])
         .map(p => ({ ...Object.fromEntries(Object.entries(renderRecord(p)).filter(([k]) => !deformable.has(k))
@@ -2173,7 +2175,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (rebuild) {
         for (const id of structuralPatches.keys()) if (twin?.buildings.has(id)) twin.buildings.get(id).model.stale = true;
         // rebuild owns the single bake restart on this path.
-        await view.rebuild(nextPlan, { yardLater: true, timing });
+        const shownPlan = plan, version = revision + 1;
+        await view.rebuild(nextPlan, { yardLater: true, timing, previewCurrent: () => plan === shownPlan });
+        if (disposed || revision !== version || plan !== nextPlan) return {path: 'superseded', selection, buildings: []};
         return { path: 'rebuild', selection, buildings: [] };
       }
       const version = ++revision;
@@ -2206,7 +2210,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); pendingItemPlans.delete(id);
           }
           console.error('Structural patch failed; regenerating affected buildings', error);
-          await view.rebuild(nextPlan, {yardLater: true, timing});
+          const rebuildVersion = revision + 1;
+          await view.rebuild(nextPlan, {yardLater: true, timing, previewCurrent: () => plan === shownPlan});
+          if (disposed || revision !== rebuildVersion || plan !== nextPlan) return {path: 'superseded', selection, buildings: []};
           return {path: 'rebuild', selection, buildings: []};
         }
         if (disposed || version !== revision || plan !== shownPlan

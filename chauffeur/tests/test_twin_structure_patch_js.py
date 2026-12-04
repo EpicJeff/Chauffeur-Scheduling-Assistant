@@ -48,6 +48,81 @@ for(const ending of ['escape','back_to_start','refused'])await test('drag_restor
   const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
  }finally{v.dispose();}
 });
+for(const ending of ['escape','back_to_start','failed','refused'])await test('drag_restores_newer_model_'+ending,async()=>{
+ const p=corpusFixture(),v=await mount(p);let shown=p,settleCalls=0;
+ try{
+  const useLane=['failed','refused'].includes(ending);
+  const drag=createDrag({view:v,model:()=>shown,
+   onSettle:useLane?()=>{settleCalls++;return v.settle(shown);}:undefined,
+   onCommit:()=>{throw Object.assign(Error('save failed'),{refused:ending==='refused'});}});
+  assert.equal(drag.begin({kind:'wall',id:'w1',building:'a',level:'L1'},[12,6]),true);
+  drag.update([13,6],{free:true});
+  shown=applyLocal(p,{op:'move_wall',building:'a',wall:'upper-w1',by:-1}).plan;
+  await v.settle(shown);
+  if(ending==='back_to_start')drag.update([12,6],{free:true});
+  if(['failed','refused'].includes(ending))await assert.rejects(drag.finish(),/save failed/);
+  else await drag.finish(ending==='escape');
+  await idle(v);assert.equal(v.plan,shown,'restore follows the model at finish, not begin');
+  assert.equal(settleCalls,useLane?1:0,'drag delegates to the supplied settle lane');
+  assert.equal(v.hasPendingPreview(),false);
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+ }finally{v.dispose();}
+});
+await test('roof_wall_escape_counts_generation_and_checks_restored_bytes',async()=>{
+ const p=corpusFixture();p.buildings[0].roof.sections[0].plate=8;
+ const v=await mount(p),neighbours=new Set(['b:w0','b:room']);
+ try{
+  const before=raw(v.scene,neighbours),owners=new Set(['a:w0','a:w1','a:w2','a:w3','a:room','a:foundation','a:window','a:door']);
+  const baseline=raw(v.scene,owners),rebuildLevel=v.rebuildLevel.bind(v);let restoredExact=null;
+  v.rebuildLevel=(bid,lid,next,...args)=>{rebuildLevel(bid,lid,next,...args);if(next===p)restoredExact=JSON.stringify(raw(v.scene,owners))===JSON.stringify(baseline);};
+  const drag=createDrag({view:v,model:()=>p,onCommit:()=>assert.fail('Escape cannot save')});
+  drag.begin({kind:'wall',id:'w1',building:'a',level:'L1'},[12,6]);
+  globalThis.parityPlans=[];drag.update([13,6],{free:true});await drag.finish(true);await idle(v);
+  console.log('  Escape restored byte-exact='+restoredExact+' generations='+parityPlans.length);
+  assert.equal(restoredExact,false,'restore deformation is not byte-exact: fallback remains required');
+  assert.equal(parityPlans.length,1);assert.equal(v.hasPendingPreview(),false);
+  assert.deepEqual(raw(v.scene,neighbours),before,'Escape retains neighbouring building bytes');
+  await check(v,owners);
+ }finally{v.dispose();delete globalThis.parityPlans;}
+});
+await test('lower_porch_room_ceiling_scope_does_not_force_fallback',async()=>{
+ const p=corpusFixture(),b=p.buildings[0];b.rooms[0].kind='porch';b.roof.sections=[];
+ const local=applyLocal(p,{op:'move_wall',building:'a',wall:'upper-w1',by:-1});
+ const scope=structurePatch(b,local.plan.buildings[0]);assert.ok(scope.rooms.has('room'));assert.equal(scope.fallback,null);
+ const v=await mount(p);
+ try{
+  globalThis.parityPlans=[];v.rebuildLevel('a','L2',local.plan,local.touched);
+  assert.equal((await v.settle(local.plan)).path,'patch');await idle(v);
+  assert.equal(parityPlans.length,0);await check(v,new Set([...scope.owners].map(id=>'a:'+id)));
+ }finally{v.dispose();delete globalThis.parityPlans;}
+});
+await test('authorship_outside_pending_scope_does_not_regenerate',async()=>{
+ const p=corpusFixture();p.buildings[0].roof.sections=[];
+ const v=await mount(p);
+ try{
+  const local=applyLocal(p,{op:'move_wall',building:'a',wall:'upper-w1',by:-1});
+  const scope=structurePatch(p.buildings[0],local.plan.buildings[0]);
+  assert.equal(scope.fallback,null);assert.equal(scope.owners.has('door'),false);
+  v.rebuildLevel('a','L2',local.plan,local.touched);
+  const answer=structuredClone(local.plan);answer.buildings[0].openings.find(o=>o.id==='door').src={step:'answer'};
+  globalThis.parityPlans=[];assert.equal((await v.settle(answer)).path,'patch');await idle(v);
+  assert.equal(parityPlans.length,0);assert.equal((await v.verifyParity()).ok,true);
+ }finally{v.dispose();delete globalThis.parityPlans;}
+});
+await test('newer_preview_supersedes_an_awaiting_rebuild_fallback',async()=>{
+ const p=corpusFixture();p.buildings[0].roof.sections[0].plate=8;
+ const v=await mount(p),other=v.groups.levels['b:L1'];
+ try{
+  const first=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
+  v.rebuildLevel('a','L1',first.plan,first.touched);
+  const pending=v.settle(first.plan);
+  const latest=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-2});
+  v.rebuildLevel('a','L1',latest.plan,latest.touched);
+  assert.equal((await pending).path,'superseded');assert.equal(v.plan,latest.plan);assert.equal(v.hasPendingPreview(),true);
+  await v.settle(latest.plan);await idle(v);assert.equal(v.hasPendingPreview(),false);
+  assert.equal(v.groups.levels['b:L1'],other);assert.equal((await v.verifyParity()).ok,true);
+ }finally{v.dispose();}
+});
 for(const cancelFirst of [false,true])for(const upper of [false,true])await test((upper?'upper_window':'post')+(cancelFirst?'_after_cancelled_wall_drag':'_control'),async()=>{
  const p=corpusFixture();
  if(upper)p.buildings[0].openings.push({id:'upper-window',wall:'upper-w1',level:'L2',kind:'window',at:6,width:3,sill:3,head:6,state:'settled'});

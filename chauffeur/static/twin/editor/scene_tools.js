@@ -36,7 +36,7 @@ const rotatePoint = (p, angle) => {
   return [Math.cos(a) * p[0] - Math.sin(a) * p[1], Math.sin(a) * p[0] + Math.cos(a) * p[1]];
 };
 
-export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, edit, op, applyBatch = (ops, options) => op({ op: 'batch', ops }, options), panel, canEdit, signal, onInteract, addDormer, siteHits, pickSite, padHits, fixtureHits, isPickable = () => true, visibility, library, api, onDrawFeature, dock, openHouseMaterials, surfaceAt, groundPoint }) {
+export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, edit, op, onSettle, applyBatch = (ops, options) => op({ op: 'batch', ops }, options), panel, canEdit, signal, onInteract, addDormer, siteHits, pickSite, padHits, fixtureHits, isPickable = () => true, visibility, library, api, onDrawFeature, dock, openHouseMaterials, surfaceAt, groundPoint }) {
   const el = id => document.getElementById(id), canvas = view.renderer3.domElement;
   const measureLayer = document.createElement('div'); measureLayer.className = 'editor-measure'; canvas.parentElement.append(measureLayer);
   const measure = createMeasure({ view, getPlan, layer: measureLayer });
@@ -92,7 +92,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
         && w.joints?.some(id => state.kind === 'joint' ? id === state.id : room?.joints?.includes(id))));
     dimensions.show({ building, piece, room, problem });
   }
-  const drag = createDrag({ view, model: getPlan, onPreview(plan, state, problem) {
+  const drag = createDrag({ view, model: getPlan, onSettle, onPreview(plan, state, problem) {
     handles?.show(plan); drawDimensions(plan, state, problem);
   }, onCommit(operation, options) {
     if (operation.op === 'move_wall') {

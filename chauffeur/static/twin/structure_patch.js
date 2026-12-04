@@ -54,6 +54,7 @@ export function structurePatch(before, after) {
   }
   // A moved upper slab clips ceilings below it. Those rooms need exact ceiling
   // generation too, even if their own polygons did not change.
+  const topologyRooms = new Set(rooms);
   const highest = Math.max(...after.levels.filter(l => levels.has(l.id)).map(l => l.elevation));
   for (const r of after.rooms || []) if (after.levels.find(l => l.id === r.level)?.elevation < highest) rooms.add(r.id);
   const children = new Set();
@@ -91,7 +92,7 @@ export function structurePatch(before, after) {
   // Legacy fixtures/lights infer their host from space rather than a model
   // host. Keep their established complete-generation behaviour.
   if ([before, after].some(b => b.lights?.length || b.fixtures?.some(f => !f.host))) fallback = 'implicit fixture hosts';
-  if ([before, after].some(b => b.rooms?.some(r => rooms.has(r.id) && r.kind === 'porch'))) fallback = 'porch room dependencies';
+  if ([before, after].some(b => b.rooms?.some(r => topologyRooms.has(r.id) && r.kind === 'porch'))) fallback = 'porch room dependencies';
   return {walls, rooms, floors: levels, children, owners, foundation, fallback};
 }
 

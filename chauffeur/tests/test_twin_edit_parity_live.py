@@ -166,12 +166,16 @@ START_MEASURE = """() => {
       };
       document.addEventListener('pointerdown',pressed,{capture:true});
       const released=event=>{
-        if(event.target!==window.__twin.renderer3.domElement)return;
+        if(m.release!==null)return;
+        if(event.type==='keydown' ? event.key!=='Escape' : event.target!==window.__twin.renderer3.domElement)return;
         m.release=performance.now();m.last=m.release;
         if(m.drag_last!==null)m.drag_frames.push(Math.max(0,m.release-m.drag_last));
         document.removeEventListener('pointerup',released,true);
+        window.removeEventListener('keydown',released,true);
       };
       document.addEventListener('pointerup',released,{capture:true});
+      // Scene tools stop Escape at document capture, so observe it above them.
+      window.addEventListener('keydown',released,{capture:true});
     }"""
 
 
@@ -297,13 +301,55 @@ def post():
         _assert_after_release(page, lambda: M._mouse_release(page, start, end), 'update_porch_post')
 
 
+def _wall_operation(page):
+    return ({'op':'move_wall','building':POOL,'wall':next(w['id'] for w in _building(page)['walls']
+             if w.get('exterior') and w['level']=='L1'),'by':1}
+            if HOUSE == 'demo' else _wall_op(_move_walls(page)[1]))
+
+
 def wall():
     with _page() as page:
         _instrument(page)
-        op = ({'op':'move_wall','building':POOL,'wall':next(w['id'] for w in _building(page)['walls']
-               if w.get('exterior') and w['level']=='L1'),'by':1}
-              if HOUSE == 'demo' else _wall_op(_move_walls(page)[1]))
-        _assert_after_release(page, lambda: M._wall_drag(page, op), 'move_wall')
+        _assert_after_release(page, lambda: M._wall_drag(page, _wall_operation(page)), 'move_wall')
+
+
+def wall_escape():
+    with _page() as page:
+        M._track_view_work(page)
+        _instrument(page)
+        baseline = page.evaluate("async()=>(await import('/static/twin/scene_parity.js')).planRenderKey(window.__twin.plan)")
+
+        def escape_drag(page, start, end):
+            # Match the wall release gesture, ending at the real Escape boundary.
+            for x, y in (start, end):
+                assert page.evaluate('([x,y])=>document.elementFromPoint(x,y)===window.__twin.renderer3.domElement', [x, y])
+            assert math.dist(start, end) >= 3
+            page.mouse.move(*start)
+            page.mouse.down()
+            try:
+                page.mouse.move(*end, steps=10)
+                H.settle(page)
+                assert page.evaluate('window.__twin.hasPendingPreview()'), 'Escape needs real structural preview debt'
+                page.keyboard.press('Escape')
+            finally:
+                page.mouse.up()
+
+        page.evaluate(START_MEASURE)
+        with patch.object(M, '_mouse_release', escape_drag):
+            M._wall_drag(page, _wall_operation(page))
+        page.wait_for_function("""() => window.__editor.editRefreshIdle()
+            && !window.__parityRefreshing && !window.__twin.yardSettling
+            && !window.__twin.hasPendingPreview()""", timeout=60000)
+        M._wait_settled(page)
+        page.evaluate('async()=>window.__parityStop()')
+        sample = page.evaluate(SAMPLE)
+        assert sample['released'] is not None
+        assert sample['answer_at'] is None, 'Escape must not send an edit'
+        assert page.evaluate("async()=>(await import('/static/twin/scene_parity.js')).planRenderKey(window.__twin.plan)") == baseline
+        result = page.evaluate('async()=>window.__twin.verifyParity()')
+        assert result['ok'] is True, result
+        print('LIVE_PARITY ' + json.dumps({**{k: v for k, v in sample.items() if k != 'released'},
+                                          'op': 'wall_escape', 'house': HOUSE}))
 
 
 if __name__ == '__main__':
@@ -313,7 +359,7 @@ if __name__ == '__main__':
     HOUSE = parser.parse_args().house
     POOL = 'synth-house' if HOUSE == 'demo' else FIXTURE_BUILDING
     failures = 0
-    for case in (opening, post, wall):
+    for case in (opening, post, wall, wall_escape):
         try:
             case()
             print('PASS ' + case.__name__)

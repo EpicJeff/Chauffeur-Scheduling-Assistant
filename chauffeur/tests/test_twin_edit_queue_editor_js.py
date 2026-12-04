@@ -13,7 +13,8 @@ STUBS = STUBS.replace('refreshCard(){cards.draw(selection);}', 'refreshCard(){gl
     'export const createTimeline=()=>({sync(){},preview:()=>null});', 'export const createTimeline=()=>({sync(){},preview:()=>null,now:async()=>{}});').replace(
     'export const createSteps=()=>({render(){}});', 'export const createSteps=()=>({render(){},close(){}});').replace(
     'export const createPlace=()=>({sync(){},isOpen:()=>false});',
-    'export const createPlace=()=>({sync(sheets,state){globalThis.lastSnapshot=state;},isOpen:()=>false});')
+    'export const createPlace=()=>({sync(sheets,state){globalThis.lastSnapshot=state;},isOpen:()=>false});').replace(
+    'dragging:()=>false', 'dragging:()=>globalThis.editorTestDragging?.()||false', 1)
 DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
     "async settle(p,{selection=null}={}){settles++;await this.rebuild(p);return {path:'rebuild',selection};}",
     "async settle(p,{selection=null}={}){settles++;if(JSON.stringify(p)===JSON.stringify(this.plan))return {path:'deform',selection,buildings:[]};await this.rebuild(p);return {path:'rebuild',selection,buildings:[]};},async refreshBuildings(ids){(globalThis.safetyRefreshes ||= []).push(ids);}").replace(
@@ -73,10 +74,13 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
   };
  }
  let correctionSettles=[];
- if(config.case==='fallback_release_waits_for_equal_answer'){
+ let dragging=false;
+ if(['fallback_release_waits_for_equal_answer','fallback_answer_during_next_gesture','equal_answer_during_next_gesture'].includes(config.case)){
   PARITY_PROVEN.add('move_wall');
-  let pending=true;
+  let pending=config.case!=='equal_answer_during_next_gesture';
+  globalThis.queueTestSetPending=value=>{pending=value;};
   editorView.hasPendingPreview=({release=false}={})=>pending&&!release;
+  globalThis.editorTestDragging=()=>dragging;
   editorView.settle=async(p,info)=>{
    correctionSettles.push(info);pending=false;editorView.plan=p;
    return {path:'rebuild',selection:info.selection,buildings:[]};
@@ -96,6 +100,35 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  const save=hooks.op(operation,{drag:true,...(config.case==='outline_object_settles'?{}:{local}),label:'Moving the wall',selection});
  save.then(()=>completed=true,()=>{});save.catch(()=>{});
  await until(()=>writes.length===1);
+ if(['fallback_answer_during_next_gesture','equal_answer_during_next_gesture'].includes(config.case)){
+  await wait(25);assert.equal(correctionSettles.length,0);
+  const nextLocal=applyLocal(local,operation).plan;
+  dragging=true;queueTestSetPending(true);editorView.plan=nextLocal;
+  gate.resolve();await save;await wait(30);
+  assert.equal(correctionSettles.length,0,'equal answer cannot settle the next gesture mid-drag');
+  assert.equal(editorView.plan,nextLocal);
+  dragging=false;
+  const secondGate=deferred();holdResponse=secondGate;
+  const second=hooks.op(operation,{drag:true,local:nextLocal,selection});
+  await until(()=>writes.length===2);await wait(25);
+  assert.equal(correctionSettles.length,config.case==='fallback_answer_during_next_gesture'?1:0,'only deliberately deferred debt is payable before this answer');
+  secondGate.resolve();await second;await wait(30);assert.equal(correctionSettles.length,1);
+  assert.equal(editorView.hasPendingPreview(),false);
+ }
+ if(config.case==='drag_cancel_serialises_with_correction'){
+  const correction=deferred(),calls=[];
+  editorView.settle=async(p,info)=>{
+   calls.push(p);if(calls.length===1)await correction.promise;
+   editorView.plan=p;return {path:'deform',selection:info.selection,buildings:[]};
+  };
+  plan.buildings[0].name='Correction during drag';
+  gate.resolve();await until(()=>calls.length===1);
+  const cancel=sceneOptions.onSettle();await wait(25);
+  assert.equal(calls.length,1,'cancel waits behind the correction in sceneWork');
+  correction.resolve();await cancel;await save;
+  assert.equal(calls.length,2);assert.deepEqual(calls[1],sceneOptions.getPlan(),'lane reads the current model');
+  assert.equal(editorView.plan.buildings[0].name,'Correction during drag');
+ }
  if(config.case==='fallback_release_waits_for_equal_answer'){
   await wait(25);assert.equal(correctionSettles.length,0,'fallback never generates on release');
   gate.resolve();await save;await until(()=>correctionSettles.length===1);
@@ -316,6 +349,7 @@ if __name__ == '__main__':
                  'undo_waits_for_in_flight_step', 'undo_refuses_over_foreign_round_after_replay',
                  'second_release_is_local_while_first_saves', 'multi_round_gesture_keeps_its_history_turn',
                  'signed_out_401', 'signed_out_403', 'raw_sender_does_not_alert', 'start_over_clears_the_queue_base', 'leaving_with_unsaved_warns')
+    cases = ('fallback_answer_during_next_gesture', 'equal_answer_during_next_gesture', 'drag_cancel_serialises_with_correction') + cases
     for case, code, output, elapsed in run_cases(run_case, cases):
         print(f'{case}: {elapsed:.2f}s (timeout 45s)')
         print(output, end='')

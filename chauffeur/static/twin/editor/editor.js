@@ -288,6 +288,7 @@ export async function boot() {
   const roundOf = state => state.current_round ?? state.round ?? [...(state.rounds || [])].reverse().find(row => !row.stale)?.id ?? null;
   const opInfo = new WeakMap();
   let pushing = false, optimistic = 0, sceneWork = Promise.resolve(), refusedSelection = null, refusedMembers = null, queueSignedOut = false, rollback = false;
+  let deferredFallback = false, deferredAnswer = false;
   const queueOptions = {
     async send(operation) {
       const info = opInfo.get(operation);
@@ -320,12 +321,19 @@ export async function boot() {
     onChange(change) {
       syncSaveState();
       rollback = false;
-      if (!pushing && optimistic && change.plan && (planContentKey(change.plan) !== lastScene || change.state.saved && view.hasPendingPreview?.())) {
+      if (change.state.saved && deferredFallback) deferredAnswer = true;
+      if (!pushing && optimistic && change.plan && (planContentKey(change.plan) !== lastScene
+          || deferredAnswer && !tools?.dragging?.())) {
         sceneWork = sceneWork.catch(report).then(async () => {
           const plan = queue.shown(), signature = planContentKey(plan);
-          if (signature === planContentKey(view.plan) && !view.hasPendingPreview?.()) { lastScene = signature; return; }
-          await settleView(plan, { op: null, correction: true });
-          lastScene = signature;
+          // A released fallback can wait through the next live gesture. Its
+          // answer must not restore that gesture's start under the pointer.
+          if (signature === lastScene && tools?.dragging?.()) return;
+          if (signature === planContentKey(view.plan) && !view.hasPendingPreview?.()) {
+            deferredFallback = deferredAnswer = false; lastScene = signature; return;
+          }
+          const result = await settleView(plan, { op: null, correction: true });
+          if (result.path === 'superseded') return;
           tools?.refresh(); library?.refresh(); devices?.refresh();
         });
       }
@@ -362,6 +370,8 @@ export async function boot() {
       .flatMap(list => building?.[list] || []).find(p => p.id === id);
     const result = await view.settle(plan, { buildingId, levelId: info.levelId ?? piece?.level ?? null,
       touched: info.touched ?? null, selection, timing: info.timing ?? null, op: info.op ?? null });
+    if (result.path === 'superseded') return result;
+    if (!view.hasPendingPreview?.()) deferredFallback = deferredAnswer = false;
     lastScene = planContentKey(plan);
     if (result.path === 'rebuild') {
       refreshPending.clear(); refreshTopLevel = false;
@@ -460,9 +470,12 @@ export async function boot() {
       const localPlan = queue.shown();
       const localWork = sceneWork.catch(report).then(() => {
         const signature = planContentKey(localPlan);
-        // Roof/base fallbacks wait for the answer. Default pending checks in
-        // onChange still settle them when that answer equals the preview.
-        if (planContentKey(view.plan) === signature && !view.hasPendingPreview?.({release: true})) { lastScene = signature; return null; }
+        // Only released fallback debt is payable by an equal answer. If an
+        // earlier answer waited through this gesture, pay it at this release.
+        if (!deferredAnswer && planContentKey(view.plan) === signature && !view.hasPendingPreview?.({release: true})) {
+          deferredFallback ||= !!view.hasPendingPreview?.();
+          lastScene = signature; return null;
+        }
         return settleView(localPlan, { selection, op: info.op });
       });
       // The caller owns reporting this failure. Keep the shared lane resolved
@@ -1041,7 +1054,14 @@ export async function boot() {
         loadVisibility(result.houseId, snapshot.plan);
       },
     });
-    tools = createSceneTools({ dock, view, visibility, isPickable, openHouseMaterials, getPlan: () => timeline?.preview() || shownPlan(), getModel: () => snapshot.model, getKit: () => kit, getSheets: () => sheets,
+    tools = createSceneTools({ dock, view, visibility, isPickable, openHouseMaterials, getPlan: () => timeline?.preview() || shownPlan(),
+      onSettle() {
+        // Read the model inside the lane: a queued correction may replace it
+        // after Escape restores its synchronous preview.
+        const work = sceneWork.catch(report).then(() => settleView(timeline?.preview() || shownPlan(), {correction: true}));
+        sceneWork = work.catch(() => {});
+        return work;
+      }, getModel: () => snapshot.model, getKit: () => kit, getSheets: () => sheets,
       surfaceAt: (event, target) => library?.contextSurfaceAt(event, target),
       groundPoint: event => library?.ground(event),
       siteHits: (x, y) => library?.siteHits(x, y) || [],
