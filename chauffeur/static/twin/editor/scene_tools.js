@@ -36,7 +36,7 @@ const rotatePoint = (p, angle) => {
   return [Math.cos(a) * p[0] - Math.sin(a) * p[1], Math.sin(a) * p[0] + Math.cos(a) * p[1]];
 };
 
-export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, edit, op, onSettle, applyBatch = (ops, options) => op({ op: 'batch', ops }, options), panel, canEdit, signal, onInteract, addDormer, siteHits, pickSite, padHits, fixtureHits, isPickable = () => true, visibility, library, api, onDrawFeature, dock, openHouseMaterials, surfaceAt, groundPoint }) {
+export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, edit, op, onSettle, onGestureEnd, applyBatch = (ops, options) => op({ op: 'batch', ops }, options), panel, canEdit, signal, onInteract, addDormer, siteHits, pickSite, padHits, fixtureHits, isPickable = () => true, visibility, library, api, onDrawFeature, dock, openHouseMaterials, surfaceAt, groundPoint }) {
   const el = id => document.getElementById(id), canvas = view.renderer3.domElement;
   const measureLayer = document.createElement('div'); measureLayer.className = 'editor-measure'; canvas.parentElement.append(measureLayer);
   const measure = createMeasure({ view, getPlan, layer: measureLayer });
@@ -961,11 +961,19 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     let delta = (Math.atan2(end[1] - g.centre[1], end[0] - g.centre[0]) - Math.atan2(g.start[1] - g.centre[1], g.start[0] - g.centre[0])) * 180 / Math.PI;
     delta = (delta + 540) % 360 - 180; return delta;
   }
+  function gestureEnded() {
+    try { Promise.resolve(onGestureEnd?.()).catch(report); }
+    catch (error) { report(error); }
+  }
   const finish = (event, cancel = false, typedOwner = null) => {
     const tracked = pointers.delete(event.pointerId);
     if (event.pointerId !== pointerId) { if (ownsGesture && tracked) event.stopImmediatePropagation(); return; }
     const owned = ownsGesture, g = gesture;
     pointerId = null; ownsGesture = false; gesture = null;
+    try { finishReleasedGesture(event, cancel, typedOwner, owned, g); }
+    finally { gestureEnded(); }
+  };
+  function finishReleasedGesture(event, cancel, typedOwner, owned, g) {
     el('editor-drag-hint').hidden = true;
     el('editor-drag-outline').setAttribute('points', '');
     if (g?.altOrbit) {
@@ -1082,7 +1090,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (cancel || Math.hypot(event.clientX - g.x, event.clientY - g.y) < DRAG_THRESHOLD_PX) return;
     const end = view.floorAt(event.clientX, event.clientY, g.key);
     if (end) (tool === 'rotate' ? rotate(g.item.buildingId, turn(g, end)) : move(g.item, g.start, end)).catch(report);
-  };
+  }
   listen(canvas, 'pointerup', finish);
   listen(canvas, 'pointercancel', event => finish(event, true));
   listen(window, 'pointerup', finish, { capture: true });
@@ -1196,6 +1204,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       gesture = null; pointerId = null; ownsGesture = false;
       if (g) view.controls.enabled = g.enabled;
       if (pid !== null && canvas.hasPointerCapture(pid)) canvas.releasePointerCapture(pid);
+      gestureEnded();
       event.preventDefault(); event.stopImmediatePropagation(); return;
     }
     if (ownsGesture && pointerId !== null && !event.defaultPrevented && (canEdit() || event.key === 'Escape')) {

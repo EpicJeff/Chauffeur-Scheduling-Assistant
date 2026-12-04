@@ -459,10 +459,22 @@ await test('selection_midpoint_uses_point_zero_five_feet_and_same_level',async()
   }finally{v.dispose();}
  }
 });
+await test('rebuild_reports_adoption_and_supersession_explicitly',async()=>{
+ const v=await mount();try{
+  const p=structuredClone(v.plan);p.buildings[0].name='Accepted rebuild';
+  assert.deepEqual(await v.rebuild(p),{adopted:true});assert.equal(v.plan,p);
+  // Even the same object must report rejection when the preview guard fails.
+  assert.deepEqual(await v.rebuild(p,{previewCurrent:()=>false}),{adopted:false});
+  const older=v.rebuild(p),latest=structuredClone(p);latest.buildings[0].name='Latest rebuild';
+  const newer=v.rebuild(latest);
+  assert.deepEqual(await older,{adopted:false});assert.deepEqual(await newer,{adopted:true});
+  assert.equal(v.plan,latest);
+ }finally{v.dispose();}
+});
 await test('deform_cancels_older_candidate_and_restores_ready',async()=>{
  const v=await mount();try{
   const pending=v.rebuild(v.plan),p=structuredClone(v.plan);p.buildings[0].rooms[0].polygon[1][0]=14;
-  const result=await v.settle(p);await pending;
+  const result=await v.settle(p);assert.deepEqual(await pending,{adopted:false});
   assert.equal(result.path,'patch');assert.equal(v.ready,true);assert.equal(v.plan,p);assert.equal(bakeStarts,1);
  }finally{v.dispose();}
 });

@@ -14,7 +14,8 @@ STUBS = STUBS.replace('refreshCard(){cards.draw(selection);}', 'refreshCard(){gl
     'export const createSteps=()=>({render(){}});', 'export const createSteps=()=>({render(){},close(){}});').replace(
     'export const createPlace=()=>({sync(){},isOpen:()=>false});',
     'export const createPlace=()=>({sync(sheets,state){globalThis.lastSnapshot=state;},isOpen:()=>false});').replace(
-    'dragging:()=>false', 'dragging:()=>globalThis.editorTestDragging?.()||false', 1)
+    'dragging:()=>false', 'dragging:()=>globalThis.editorTestDragging?.()||false', 1).replace(
+    'dragging:()=>false', 'dragging:()=>globalThis.editorTestLotDragging?.()||false', 1)
 DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
     "async settle(p,{selection=null}={}){settles++;await this.rebuild(p);return {path:'rebuild',selection};}",
     "async settle(p,{selection=null}={}){settles++;if(JSON.stringify(p)===JSON.stringify(this.plan))return {path:'deform',selection,buildings:[]};await this.rebuild(p);return {path:'rebuild',selection,buildings:[]};},async refreshBuildings(ids){(globalThis.safetyRefreshes ||= []).push(ids);}").replace(
@@ -75,16 +76,21 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  }
  let correctionSettles=[];
  let dragging=false;
- if(['fallback_release_waits_for_equal_answer','fallback_answer_during_next_gesture','equal_answer_during_next_gesture'].includes(config.case)){
+ if(['fallback_release_waits_for_equal_answer','fallback_answer_during_next_gesture','equal_answer_during_next_gesture','fallback_answer_after_click','fallback_answer_during_lot_gesture','gesture_end_without_debt'].includes(config.case)){
   PARITY_PROVEN.add('move_wall');
-  let pending=config.case!=='equal_answer_during_next_gesture';
+  let pending=!['equal_answer_during_next_gesture','gesture_end_without_debt'].includes(config.case);
   globalThis.queueTestSetPending=value=>{pending=value;};
   editorView.hasPendingPreview=({release=false}={})=>pending&&!release;
-  globalThis.editorTestDragging=()=>dragging;
+  globalThis.editorTestDragging=()=>dragging&&config.case!=='fallback_answer_during_lot_gesture';
+  globalThis.editorTestLotDragging=()=>dragging&&config.case==='fallback_answer_during_lot_gesture';
   editorView.settle=async(p,info)=>{
    correctionSettles.push(info);pending=false;editorView.plan=p;
    return {path:'rebuild',selection:info.selection,buildings:[]};
   };
+ }
+ if(config.case==='gesture_end_without_debt'){
+  await sceneOptions.onGestureEnd();await wait(25);
+  assert.equal(correctionSettles.length,0,'a plain gesture end never settles without deferred debt');
  }
  if(config.case==='server_correction_remaps_selection'){
   assert.equal(settles,0,'kept release has only scheduled its refresh');
@@ -100,6 +106,16 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  const save=hooks.op(operation,{drag:true,...(config.case==='outline_object_settles'?{}:{local}),label:'Moving the wall',selection});
  save.then(()=>completed=true,()=>{});save.catch(()=>{});
  await until(()=>writes.length===1);
+ if(['fallback_answer_after_click','fallback_answer_during_lot_gesture','gesture_end_without_debt'].includes(config.case)){
+  dragging=true;gate.resolve();await save;await wait(30);
+  assert.equal(correctionSettles.length,0,'equal answer waits through tool and lot gestures');
+  await sceneOptions.onGestureEnd();await wait(25);
+  assert.equal(correctionSettles.length,0,'gesture-end callback cannot settle while either owner is dragging');
+  dragging=false;
+  await Promise.all([sceneOptions.onGestureEnd(),sceneOptions.onGestureEnd()]);await wait(30);
+  assert.equal(correctionSettles.length,config.case==='gesture_end_without_debt'?0:1,'a no-op release pays deferred debt exactly once');
+  assert.equal(editorView.hasPendingPreview(),false);assert.equal(writes.length,1,'no second edit is required');
+ }
  if(['fallback_answer_during_next_gesture','equal_answer_during_next_gesture'].includes(config.case)){
   await wait(25);assert.equal(correctionSettles.length,0);
   const nextLocal=applyLocal(local,operation).plan;
@@ -349,7 +365,7 @@ if __name__ == '__main__':
                  'undo_waits_for_in_flight_step', 'undo_refuses_over_foreign_round_after_replay',
                  'second_release_is_local_while_first_saves', 'multi_round_gesture_keeps_its_history_turn',
                  'signed_out_401', 'signed_out_403', 'raw_sender_does_not_alert', 'start_over_clears_the_queue_base', 'leaving_with_unsaved_warns')
-    cases = ('fallback_answer_during_next_gesture', 'equal_answer_during_next_gesture', 'drag_cancel_serialises_with_correction') + cases
+    cases = ('fallback_answer_after_click', 'fallback_answer_during_lot_gesture', 'gesture_end_without_debt', 'fallback_answer_during_next_gesture', 'equal_answer_during_next_gesture', 'drag_cancel_serialises_with_correction') + cases
     for case, code, output, elapsed in run_cases(run_case, cases):
         print(f'{case}: {elapsed:.2f}s (timeout 45s)')
         print(output, end='')

@@ -2175,9 +2175,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (rebuild) {
         for (const id of structuralPatches.keys()) if (twin?.buildings.has(id)) twin.buildings.get(id).model.stale = true;
         // rebuild owns the single bake restart on this path.
-        const shownPlan = plan, version = revision + 1;
-        await view.rebuild(nextPlan, { yardLater: true, timing, previewCurrent: () => plan === shownPlan });
-        if (disposed || revision !== version || plan !== nextPlan) return {path: 'superseded', selection, buildings: []};
+        const shownPlan = plan;
+        const result = await view.rebuild(nextPlan, { yardLater: true, timing, previewCurrent: () => plan === shownPlan });
+        // A wrapper that drops rebuild's result falls back to the plan check.
+        if (result?.adopted === false || !result && plan !== nextPlan) return {path: 'superseded', selection, buildings: []};
         return { path: 'rebuild', selection, buildings: [] };
       }
       const version = ++revision;
@@ -2205,14 +2206,23 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           if (disposed || version !== revision || plan !== shownPlan
               || patches.some(p => openingVersions.get(p.id) !== p.stamp))
             return {path: 'superseded', selection, buildings: []};
-          for (const {id, entry} of patches) {
+          for (const {id, entry, scope} of patches) {
             entry.model.stale = true;
-            pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); pendingItemPlans.delete(id);
+            // A newer preview must still compare with the cold generation if
+            // it supersedes this fallback. rebuildLevel unions its scope here.
+            if (!pendingStructurePlans.has(id)) pendingStructurePlans.set(id, previous.get(id));
+            pendingStructureScopes.set(id, unionStructureScopes(scope, pendingStructureScopes.get(id)));
           }
           console.error('Structural patch failed; regenerating affected buildings', error);
-          const rebuildVersion = revision + 1;
-          await view.rebuild(nextPlan, {yardLater: true, timing, previewCurrent: () => plan === shownPlan});
-          if (disposed || revision !== rebuildVersion || plan !== nextPlan) return {path: 'superseded', selection, buildings: []};
+          let result;
+          try { result = await view.rebuild(nextPlan, {yardLater: true, timing, previewCurrent: () => plan === shownPlan}); }
+          catch (error) {
+            for (const {id} of patches) {
+              pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); pendingItemPlans.delete(id);
+            }
+            throw error;
+          }
+          if (result?.adopted === false || !result && plan !== nextPlan) return {path: 'superseded', selection, buildings: []};
           return {path: 'rebuild', selection, buildings: []};
         }
         if (disposed || version !== revision || plan !== shownPlan
@@ -2406,7 +2416,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         await next.ready;
         stopAssets();
       } catch (error) { release(next, keepMaterials); throw error; }
-      if (disposed || version !== revision || previewCurrent && !previewCurrent()) { release(next, keepMaterials); return; }
+      if (disposed || version !== revision || previewCurrent && !previewCurrent()) { release(next, keepMaterials); return {adopted: false}; }
       next.yardGroup?.userData.adoptParts?.();
       // Both caches now own exactly the resources surviving the accepted build.
       const keepAfter = expandKeepMaterials([...((next.yardGroup || yardGroup)?.userData.materials?.values() || []), ...next.materials.values()]);
@@ -2503,13 +2513,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       paintSelection();
       try { await viewing?.warm(); }
       finally { releaseViewing?.(); }
-      if (disposed || version !== revision) return;
+      if (disposed || version !== revision || plan !== nextPlan) return {adopted: false};
       view.ready = true;
       pieceVisibility?.apply(scene);
       reflections.request();
       if (yardLater && !reuseYard) deferYard(nextPlan, version, timing);
       startBake();
       el.dispatchEvent(new CustomEvent('twinrebuilt', { detail: view }));
+      return {adopted: !disposed && version === revision && plan === nextPlan};
       } finally { if (version === revision) view.ready = !disposed && !!twin; }
       })();
       rebuildWork = work;

@@ -323,19 +323,8 @@ export async function boot() {
       rollback = false;
       if (change.state.saved && deferredFallback) deferredAnswer = true;
       if (!pushing && optimistic && change.plan && (planContentKey(change.plan) !== lastScene
-          || deferredAnswer && !tools?.dragging?.())) {
-        sceneWork = sceneWork.catch(report).then(async () => {
-          const plan = queue.shown(), signature = planContentKey(plan);
-          // A released fallback can wait through the next live gesture. Its
-          // answer must not restore that gesture's start under the pointer.
-          if (signature === lastScene && tools?.dragging?.()) return;
-          if (signature === planContentKey(view.plan) && !view.hasPendingPreview?.()) {
-            deferredFallback = deferredAnswer = false; lastScene = signature; return;
-          }
-          const result = await settleView(plan, { op: null, correction: true });
-          if (result.path === 'superseded') return;
-          tools?.refresh(); library?.refresh(); devices?.refresh();
-        });
+          || deferredAnswer && !tools?.dragging?.() && !lot?.dragging?.())) {
+        queueSceneCorrection();
       }
       if (change.refused.length || change.dropped.length) {
         const first = change.refused[0];
@@ -352,6 +341,22 @@ export async function boot() {
   };
   let queue = createEditQueue(queueOptions);
   const shownPlan = () => queue.shown() || snapshot.plan;
+  function queueSceneCorrection(deferredOnly = false) {
+    sceneWork = sceneWork.catch(report).then(async () => {
+      if (deferredOnly && !deferredAnswer) return;
+      const plan = queue.shown(), signature = planContentKey(plan);
+      // A released fallback can wait through the next live gesture. Its
+      // answer must not restore that gesture's start under the pointer.
+      if ((deferredOnly || signature === lastScene) && (tools?.dragging?.() || lot?.dragging?.())) return;
+      if (signature === planContentKey(view.plan) && !view.hasPendingPreview?.()) {
+        deferredFallback = deferredAnswer = false; lastScene = signature; return;
+      }
+      const result = await settleView(plan, { op: null, correction: true });
+      if (result.path === 'superseded') return;
+      tools?.refresh(); library?.refresh(); devices?.refresh();
+    });
+    return sceneWork;
+  }
   function syncSaveState() {
     const state = queue.state(), count = state.unsaved || state.saving;
     el('editor-save-state').textContent = state.saved ? 'Saved'
@@ -1055,6 +1060,12 @@ export async function boot() {
       },
     });
     tools = createSceneTools({ dock, view, visibility, isPickable, openHouseMaterials, getPlan: () => timeline?.preview() || shownPlan(),
+      onGestureEnd() {
+        if (!deferredAnswer || tools?.dragging?.() || lot?.dragging?.()) return;
+        const work = queueSceneCorrection(true);
+        sceneWork = work.catch(() => {});
+        return work;
+      },
       onSettle() {
         // Read the model inside the lane: a queued correction may replace it
         // after Escape restores its synchronous preview.

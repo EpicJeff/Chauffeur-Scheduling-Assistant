@@ -98,11 +98,13 @@ INSTRUMENT = """async () => {
       };
       v.rebuild=async (plan,options={})=>{
         const timing=options.timing || beginEdit({op:'parity_refresh'}),start=performance.now();
-        await rebuild(plan,{...options,timing});
+        const result=await rebuild(plan,{...options,timing});
         window.__parityRebuild.push({start,end:performance.now(),rebuilt:timing.buildings_rebuilt,
           reused:timing.buildings_reused,path:window.__parityRefreshing?'refresh':null,yard_reused:timing.yard_reused,
           // Deferred yard work updates timing after the building promise ends.
           get yard_rebuilt_parts(){return timing.yard_rebuilt_parts;}});
+        // settle reads the adoption result.
+        return result;
       };
       window.__parityMeasure=null;
       window.__parityStop=async()=>{

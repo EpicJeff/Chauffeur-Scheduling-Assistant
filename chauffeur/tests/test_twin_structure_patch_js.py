@@ -109,6 +109,31 @@ await test('authorship_outside_pending_scope_does_not_regenerate',async()=>{
   assert.equal(parityPlans.length,0);assert.equal((await v.verifyParity()).ok,true);
  }finally{v.dispose();delete globalThis.parityPlans;}
 });
+await test('newer_preview_supersedes_a_failed_patch_rebuild_fallback',async()=>{
+ const p=corpusFixture(),b=p.buildings[0];
+ b.joints.push({id:'remote-j0',level:'L1',at:[24,0]},{id:'remote-j1',level:'L1',at:[24,12]});
+ b.walls.push({id:'remote-wall',level:'L1',joints:['remote-j0','remote-j1'],from:[24,0],to:[24,12],height:8,thickness:.5,exterior:true,state:'settled'});
+ const v=await mount(p),other=v.groups.levels['b:L1'];
+ try{
+  const first=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
+  const latest=applyLocal(first.plan,{op:'move_wall',building:'a',wall:'remote-wall',by:-2});
+  v.rebuildLevel('a','L1',first.plan,first.touched);
+  const rebuild=v.rebuild.bind(v);let fallbackStarted=false;
+  v.rebuild=(...args)=>{
+   fallbackStarted=true;const work=rebuild(...args);
+   v.rebuildLevel('a','L1',latest.plan,latest.touched);
+   return work;
+  };
+  globalThis.rejectStructurePatch=true;
+  assert.equal((await v.settle(first.plan)).path,'superseded');
+  assert.equal(fallbackStarted,true,'failure reached the rebuild fallback');
+  assert.equal(v.plan,latest.plan);assert.equal(v.hasPendingPreview(),true);
+  globalThis.rejectStructurePatch=false;v.rebuild=rebuild;
+  assert.equal((await v.settle(latest.plan)).path,'patch');await idle(v);
+  assert.equal(v.hasPendingPreview(),false);assert.equal(v.groups.levels['b:L1'],other);
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+ }finally{v.dispose();delete globalThis.rejectStructurePatch;delete globalThis.failedStructurePatch;}
+});
 await test('newer_preview_supersedes_an_awaiting_rebuild_fallback',async()=>{
  const p=corpusFixture();p.buildings[0].roof.sections[0].plate=8;
  const v=await mount(p),other=v.groups.levels['b:L1'];
