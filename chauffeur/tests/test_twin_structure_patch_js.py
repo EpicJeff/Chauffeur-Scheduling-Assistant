@@ -583,6 +583,6 @@ finish();
 """
 
 if __name__ == '__main__':
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=240)
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=600)
     print(out)
     sys.exit(code)

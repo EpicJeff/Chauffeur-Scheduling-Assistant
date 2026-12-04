@@ -3493,10 +3493,12 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         Object.assign(proxy.userData, data); proxy.layers.set(PICK_LAYER);
         if (data.kind === 'room') {
           // Floor meshes are untagged, so include the full piece list rather
-          // than only partObjects. Flat/vaulted ceilings (including their knee
-          // strips) are all tagged 'ceiling' and enter cover separately.
+          // than only partObjects. Ceilings and roof-domain porch beams enter
+          // cover separately. A beam must not widen the room's cover box:
+          // unioning that footprint with tall posts invents a high flat roof.
           const base = new THREE.Box3();
-          for (const object of pieces.get(key) || []) if (object.userData.part !== 'ceiling') {
+          for (const object of pieces.get(key) || []) if (object.userData.part !== 'ceiling'
+              && object.userData.bakePart !== 'porch-beam') {
             object.geometry.computeBoundingBox();
             base.union(object.geometry.boundingBox);
           }
@@ -3652,6 +3654,9 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     if (positions.length) coverParts.set(`${b.id}:ghostRoofCover`, {roof: [...positions], slab: []});
     const capture = (o, target, ceiling = false, space = domain) => {
       if (!o.isMesh || o.userData.ghost || o.userData.surfaceKind === 'gutter' || !o.geometry?.attributes.position) return;
+      // A standalone porch's first piece can now be a roof-domain beam, which
+      // places its generic pick box here too. Only its actual surfaces cover.
+      if (o.layers.isEnabled(PICK_LAYER) && o.userData.kind === 'porch') return;
       const p = o.userData.coverPositions ? new THREE.BufferAttribute(o.userData.coverPositions, 3) : o.geometry.attributes.position;
       const index = o.userData.coverPositions ? null : o.geometry.index;
       // Stay in building-local feet. Updating parent world matrices here

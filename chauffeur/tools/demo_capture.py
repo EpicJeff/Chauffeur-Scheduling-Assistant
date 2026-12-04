@@ -199,8 +199,8 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   }
   if (shot === 'twin-porch-ends') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
-    if (final) ready = ready && seen('#piece-card [aria-label="Front end"]')
-      && document.querySelector('#piece-card [aria-label="Front end"]')?.value === 'pent';
+    if (final) ready = ready && seen('#piece-card [aria-label="Front end fill"]')
+      && document.querySelector('#piece-card [aria-label="Front end fill"]')?.value === 'pent';
   }
   if (shot === 'twin-stairwell-ceiling') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -1190,7 +1190,7 @@ def _capture_pages(served, data, token, out, shots):
                             assert ceiling.input_value() == 'sloped', 'Demo stair has a sloped ceiling'
                         elif shot == 'twin-porch-ends':
                             editor.evaluate("() => { window.__twin.setView('ext'); window.__editor.clickPiece('r2', 'synth-house'); window.__twin.setCameraState({position:[11, 6, 9], target:[4.3, 2.5, 1]}); }")
-                            end = editor.get_by_label('Front end', exact=True)
+                            end = editor.get_by_label('Front end fill', exact=True)
                             end.wait_for(state='visible', timeout=READY_TIMEOUT)
                             end.scroll_into_view_if_needed()
                             assert end.input_value() == 'pent', 'Demo porch end has a roof across'

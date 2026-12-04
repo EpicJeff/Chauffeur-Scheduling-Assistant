@@ -22,6 +22,33 @@ const FT=.3048,close=(a,b)=>assert.ok(Math.abs(a-b)<1e-5,`${a} != ${b}`);
 const plan={buildings:[{id:'b',position:[10,20],rotation:30,levels:[{id:'L1',elevation:0,ceiling:10,outline:[[0,0],[10,0],[10,10],[0,10]]}],
  rooms:[],walls:[],roof:{sections:[{id:'r',kind:'gable',rect:[0,0,10,10],plate:10,pitch:4,overhang:2,ridge:'x'}]}}]};
 const world=(x,y,z)=>{const a=Math.PI/6;return [(10+x*Math.cos(a)-y*Math.sin(a))*FT,z*FT,-(20+x*Math.sin(a)+y*Math.cos(a))*FT];};
+await test('owner_regrouped_cover_keeps_cold_yard_clip_bytes',()=>{
+ for(const yardPart of ['terrain','hardscape']){
+ const b={id:'b',position:[0,0],levels:[],rooms:[],walls:[],roof:{sections:[]}};
+ const rectangle=(x0,z0,x1,z1,h)=>[x0,z0,h,x1,z0,h,x1,z1,h,x0,z0,h,x1,z1,h,x0,z1,h];
+ const roof=[...rectangle(0,0,4,5,8),...rectangle(3,3,9,7,9)];
+ const slab=[...rectangle(1,-2,6,1,3),...rectangle(7,4,11,9,4)];
+ const cover=(r,s)=>createSkyCover({buildings:[b]},new Map([['b',{coverPositions:r,slabPositions:s}]]));
+ const make=()=>{
+  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(6,6).rotateX(-Math.PI/2).translate(1,0,-1),new THREE.MeshStandardMaterial());
+  const root=new THREE.Group().add(mesh);root.userData.yardPart=yardPart;return root;
+ };
+ const coldCover=cover(roof,slab),cold=make();writeWeatherOpen(cold,coldCover);
+ const reverse=a=>Array.from({length:a.length/9},(_,i)=>a.slice(i*9,i*9+9)).reverse().flat();
+ const live=make();writeWeatherOpen(live,coldCover);
+ for(const next of [cover(reverse(roof),slab),cover(roof,reverse(slab)),cover(reverse(roof),reverse(slab))]){
+  const fresh=make();writeWeatherOpen(fresh,next);writeWeatherOpen(live,next);
+  const edges=c=>c.clipEdges().outer.map(e=>JSON.stringify(e)).sort();
+  assert.deepEqual(edges(next),edges(coldCover),'owner regrouping keeps the same drip lines');
+  for(const root of [fresh,live]){
+   const actual=root.children[0].geometry,expected=cold.children[0].geometry;
+   assert.deepEqual([...actual.index.array],[...expected.index.array],'triangle indices keep exact cold yard bytes');
+   for(const name of ['position','normal','uv','weatherOpen'])
+    assert.deepEqual([...actual.attributes[name].array],[...expected.attributes[name].array],name+' keeps exact cold yard bytes');
+  }
+ }
+ }
+});
 await test('incremental_drip_graph_equals_cold_for_disconnected_and_joining_components',async()=>{
  const {buildingRoofMesh}=await import(file('static/twin/sky/eave_streams.js'));
  const building=(id,x)=>({id,position:[x,0],levels:[{id:'L1',elevation:0,ceiling:8,outline:[[0,0],[12,0],[12,12],[0,12]]}],

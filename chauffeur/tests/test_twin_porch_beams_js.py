@@ -48,11 +48,40 @@ await test('room-only porch beams keep a valid room pick',async()=>{
   assert.equal(picked.piece,b.rooms[0]);assert.equal(picked.kind,row.r.kind);
  }
 });
+await test('beams do not widen a room cover box up to the tallest post',async()=>{
+ const {createEaveLandingSampler}=await import(file('static/twin/sky/eave_streams.js'));
+ const b=fixture();
+ // A central post reaches the ridge. Its legacy room cover stays over the
+ // porch footprint; the beam's quarter-foot projection must not spread it.
+ b.porches[0].columns=[{at:[6,-6],size:.5}];
+ b.rooms=[{id:'p',kind:'porch',level:'L1',polygon:rect(0,-6,12,0)}];
+ const p={buildings:[b],materials:{},site:{}},out=await build(b);
+ const FT=.3048,probe=[-.15*FT,15*FT,3*FT];
+ const hit=createEaveLandingSampler(p,out.roofSurfaces)(probe);
+ assert.equal(hit.kind,'roof');near(hit.height/FT,9.925);
+ const belowRoof=createEaveLandingSampler(p,out.roofSurfaces)([probe[0],9*FT,probe[2]]);
+ assert.equal(belowRoof.kind,'roof');near(belowRoof.height/FT,8); // Actual beam top still receives rain.
+ b.rooms[0].porch_beam=false;
+ const off=await build(b),bare=createEaveLandingSampler(p,off.roofSurfaces)(probe);
+ near(hit.height,bare.height);
+ assert.equal(parts(out,'porch-beam').length,3,'real beams remain in the scene');
+});
 await test('switch off removes beam and extensions; legacy beam is not doubled',async()=>{
  const b=fixture();b.roof.sections[0].gable_beam=true;
  assert.equal(parts(await build(b),'porch-beam').length,3);
  b.porches[0].porch_beam=false;const off=await build(b);
  assert.equal(parts(off,'porch-beam').length,0);assert.equal(parts(off,'porch-fascia-extension').length,0);
+});
+await test('a standalone vaulted porch has no flat pick-box rain receiver',async()=>{
+ const {createEaveLandingSampler}=await import(file('static/twin/sky/eave_streams.js'));
+ const b=fixture();b.porches[0].flat_ceiling=false;
+ const out=await build(b),p={buildings:[b],materials:{},site:{}},FT=.3048;
+ const sample=createEaveLandingSampler(p,out.roofSurfaces);
+ // Below the vaulted ceiling, the centre is open down to the porch deck.
+ const interior=sample([6*FT,9*FT,3*FT]);
+ assert.equal(interior.kind,'deck');near(interior.height,0);
+ const beam=sample([-.15*FT,9*FT,3*FT]);
+ assert.equal(beam.kind,'roof');near(beam.height/FT,8);
 });
 await test('no roof no beam; supported roof beams share trim batches',async()=>{
  const b=fixture();b.roof.sections=[];assert.equal(parts(await build(b),'porch-beam').length,0);

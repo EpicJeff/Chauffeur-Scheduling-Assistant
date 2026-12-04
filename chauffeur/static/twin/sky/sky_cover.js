@@ -744,7 +744,11 @@ function clipHorizontalToCover(g,o,effective,cover) {
         found.add(e);
       }
     }
-    return found;
+    // Scoped patches regroup identical cover by owner. Yard clipping must
+    // apply its planes in geometric order so that regrouping cannot change
+    // lawn/path triangulation. Keep the established building surface order.
+    return yardPart==='terrain'||yardPart==='hardscape'
+      ?[...found].sort((a,b)=>a.a[0]-b.a[0]||a.a[1]-b.a[1]||a.b[0]-b.b[0]||a.b[1]-b.b[1]):found;
   };
   const triCrosses=(x0,z0,x1,z1,x2,z2,e,offset)=>{
     const ax=e.a[0],az=e.a[1],nx=e.nx,nz=e.nz,tx=e.tx,tz=e.tz;
