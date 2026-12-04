@@ -621,8 +621,8 @@ await test('porch_under_shed_roof_flat_at_plate_and_false_gives_underside_only',
   const pc = pCs[0];
   pc.geometry.computeBoundingBox();
   const bb = pc.geometry.boundingBox;
-  near(bb.min.y, 8.5 - 0.25 - 0.02, 1e-4, 'porch flat ceiling at plate underside');
-  near(bb.max.y, 8.5 - 0.25 - 0.02, 1e-4, 'porch ceiling is completely flat');
+  near(bb.min.y, 8.5 - 0.25 * Math.hypot(1, 3 / 12) - 0.02, 1e-4, 'porch flat ceiling at slope-normal underside');
+  near(bb.max.y, 8.5 - 0.25 * Math.hypot(1, 3 / 12) - 0.02, 1e-4, 'porch ceiling is completely flat');
   near(bb.min.x, 4, 1e-4); near(bb.max.x, 16, 1e-4);
   near(bb.min.z, 0, 1e-4); near(bb.max.z, 8, 1e-4);
   assert.equal(pc.material.name, 'porch_ceiling', 'default porch ceiling uses porch_ceiling role');
@@ -659,8 +659,8 @@ await test('porch_under_shed_roof_flat_at_plate_and_false_gives_underside_only',
   const uCs = ceilingMeshes(outUnlinked).filter(o => o.userData.pieceId === 'p-only');
   assert.equal(uCs.length, 1, 'detail-only porch gets flat ceiling');
   uCs[0].geometry.computeBoundingBox();
-  near(uCs[0].geometry.boundingBox.min.y, 8.23, 1e-4);
-  near(uCs[0].geometry.boundingBox.max.y, 8.23, 1e-4);
+  near(uCs[0].geometry.boundingBox.min.y, 8.5 - .25 * Math.hypot(1, .25) - .02, 1e-4);
+  near(uCs[0].geometry.boundingBox.max.y, 8.5 - .25 * Math.hypot(1, .25) - .02, 1e-4);
   assert.equal(uCs[0].material.name, 'porch_ceiling');
 
   const { authoredGeometry, withoutSurfaceMaterials } = await import(file('static/twin/bake/geometry_key.js'));
@@ -770,7 +770,10 @@ await test('lower_storey_supported_flat_awning_does_not_affect_upper_storey_porc
   const p2Tris = p2Cs.flatMap(meshTris2D);
   near(p2Tris.reduce((s, t) => s + t.area, 0), 12 * 8, 1e-4, 'full L2 porch area covered');
   assert.ok(maxOverlapArea(p2Tris) < 1e-6, 'no overlap on L2 porch ceiling');
-  for (const t of p2Tris) for (const pt of t.pts) near(pt[2], 21, 1e-4, 'L2 porch ceiling stays at 21 ft');
+  for (const t of p2Tris) for (const pt of t.pts) {
+    const roofLimit = 21 - .25 * Math.hypot(1, .5) - .02;
+    near(pt[2], roofLimit, 1e-4, 'porch stays flat at its touching upper roof, unaffected by the L1 awning');
+  }
   // L1 awning underside stays intact at 8.2 ft (check rendered downward flat triangles around z=8.2)
   const awDown = rendered(out)
     .filter(o => o.userData.part !== 'ceiling')
@@ -965,7 +968,7 @@ await test('domain_grouping_under_upper_floor_vs_roof', async () => {
     near(underRoof.geometry.boundingBox.min.x, 20, 1e-4);
     near(underRoof.geometry.boundingBox.max.x, 40, 1e-4);
     const expectedUnderL2Z = l2Elev === 9 ? 9 - 0.8 - 0.02 : 9.0;
-    near(underL2.geometry.boundingBox.min.y, expectedUnderL2Z, 1e-4, `l2Elev=${l2Elev} under-L2 height`);
+    near(underL2.geometry.boundingBox.min.y, Math.min(expectedUnderL2Z, 9 - .25 * Math.hypot(1, .5) - .02), 1e-4, `l2Elev=${l2Elev} under-L2 height capped by touching lower roof`);
     near(underL2.geometry.boundingBox.max.y, expectedUnderL2Z, 1e-4);
   }
 });
@@ -1108,11 +1111,153 @@ await test('proposal_and_ghost_porches_under_supported_flat_cover_cut_ceiling_no
   }
 });
 
+
+const {cutPolygons, clipHalf} = await import(file('static/twin/pool_features.js'));
+const drawnRoofs = new Map(), ceilingInputs = new Map();
+registerHooks({resolve(spec,ctx,next){
+ if(spec==='ceiling-probe-generator')return {url:file('static/twin/twin_generator.js')+'?ceiling-probe',shortCircuit:true};
+ return next(spec,ctx);
+},load(url,ctx,next){
+ if(!url.endsWith('?ceiling-probe'))return next(url,ctx);
+ const result=next(url.slice(0,-14),ctx);
+ let source=result.source.replace('if (!o.isMesh ||', "if (!o.isMesh || o.userData.part === 'ceiling' ||");
+ const anchor="    const allEnvelope = combinedRoof('visibleRoof'), allRoofLayers = combinedRoof('roofLayers');";
+ assert.ok(source.includes(anchor));
+ source=source.replace(anchor,anchor+'\n    globalThis.__ceilingRoofProbe(b, allRoofLayers, allSections);');
+ source=source.replace('      use(piece, pieceKind, fallbackId);', '      globalThis.__ceilingInputProbe?.(b, piece, level, supports, flatZ);\n      use(piece, pieceKind, fallbackId);');
+ return {...result,source};
+}});
+const probeGenerator=await import('ceiling-probe-generator');
+globalThis.__ceilingRoofProbe=(b,roof,sections)=>drawnRoofs.set(b.id,posTris2D(Array.from(roof.positions)).map((t,i)=>({
+ ...t, thickness:sections[roof.section[i]].thickness_ft??.25,
+})));
+globalThis.__ceilingInputProbe=(b,piece,level,supports,flatZ)=>ceilingInputs.set(b.id+':'+piece.id,{supports,flatZ});
+function plane(t,thickness=.25) {
+ const [a,b,c]=t, cross=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+ const dx=((b[2]-a[2])*(c[1]-a[1])-(c[2]-a[2])*(b[1]-a[1]))/cross;
+ const dy=((b[0]-a[0])*(c[2]-a[2])-(c[0]-a[0])*(b[2]-a[2]))/cross;
+ return {height:p=>a[2]+dx*(p[0]-a[0])+dy*(p[1]-a[1]),depth:thickness*Math.hypot(1,dx,dy)};
+}
+const area=poly=>Math.abs(poly.reduce((sum,p,i)=>{const q=poly[(i+1)%poly.length];return sum+p[0]*q[1]-q[0]*p[1];},0))/2;
+async function ceilingProbe(plan) {
+ drawnRoofs.clear(); const out=await build(plan,kit(),probeGenerator), rows=[];
+ for(const b of plan.buildings){
+  const roofs=(drawnRoofs.get(b.id)||[]).filter(t=>t.area>1e-8).map(t=>({...t,...plane(t.pts,t.thickness)}));
+  const top=Math.max(...b.levels.map(l=>l.elevation));
+  for(const mesh of ceilingMeshes(out).filter(m=>m.userData.buildingId===b.id)){
+   const id=mesh.userData.pieceId,room=b.rooms.find(r=>r.id===id)||b.porches.find(p=>p.id===id);
+   const level=b.levels.find(l=>l.id===room?.level)||b.levels[0];
+   const floor=level.elevation+(room?.floor_offset_ft||0);
+   const roofSet=roofs.filter(t=>Math.max(...t.pts.map(p=>p[2]))>floor);
+   const tris=meshTris2D(mesh);let above=0,outside=0,verticalAbove=0,slabAbove=0,missingSupport=0,maxAbove=0;
+   const original=ceilingInputs.get(b.id+':'+id);
+   const supportTris=original.supports.flatMap(s=>posTris2D(Array.from(s.positions)));
+   for(const tri of tris){
+    for(const p of tri.pts){
+     const covering=roofSet.filter(r=>pointInTri2D(p,r.pts)),hits=covering.map(r=>r.height(p)-r.depth);
+     if(hits.length&&p[2]>Math.min(...hits)+.01){above++;maxAbove=Math.max(maxAbove,p[2]-Math.min(...hits));
+      if(covering.some(r=>p[2]>r.height(p)-.25+.01))verticalAbove++;
+      if(mesh.parent.name!==b.id+':roof')slabAbove++;
+      if(!supportTris.some(t=>pointInTri2D(p,t.pts)))missingSupport++;
+     }
+    }
+    if(level.elevation===top)outside+=cutPolygons(tri.pts.map(p=>p.slice(0,2)),roofSet.map(r=>r.pts.map(p=>p.slice(0,2)))).reduce((s,p)=>s+area(p),0);
+   }
+   rows.push({building:b.id,id,level:level.id,kind:room?.kind||'room',flat:room?.flat_ceiling!==false,
+    area:tris.reduce((s,t)=>s+t.area,0),triangles:tris.length,above,outside,verticalAbove,slabAbove,missingSupport,maxAbove,domain:mesh.parent.name,
+    minZ:Math.min(...tris.flatMap(t=>t.pts.map(p=>p[2]))),maxZ:Math.max(...tris.flatMap(t=>t.pts.map(p=>p[2])))});
+  }
+ }
+ return rows;
+}
+
+
+function assertUnderDrawnRoofs(rows) {
+  assert.ok(rows.length, 'real generator drew ceiling meshes');
+  assert.equal(rows.reduce((s,r)=>s+r.above,0),0, 'vertices above drawn square-to-slope underside: '+JSON.stringify(rows.filter(r=>r.above)));
+  assert.ok(rows.reduce((s,r)=>s+r.outside,0)<1e-5,'top-floor area outside drawn roof coverage');
+}
+const gable=(extra={})=>({id:'cape',roof:'cape',kind:'gable',rect:[0,0,20,16],plate:7,pitch:6,ridge:'x',overhang:0,level:'L1',...extra});
+await test('cape_roof_plated_at_upper_floor_clips_slopes_and_coverage',async()=>{
+ const p=simplePlan({levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,20,16)},
+   {id:'L2',elevation:10,ceiling:8,outline:square(-2,-2,24,20)}],
+   rooms:[{id:'upper',level:'L2',polygon:square(-2,-2,24,20),state:'settled'}],
+   roofSections:[gable({plate:10.003,pitch:12,level:'L2'})]});
+ const rows=await ceilingProbe(p); assertUnderDrawnRoofs(rows);
+ near(rows.reduce((s,r)=>s+r.area,0),320,.001,'roof footprint only');
+ near(Math.min(...rows.map(r=>r.minZ)),10.003-.25*Math.SQRT2-.02,.0001,'cape eave follows underside');
+ near(Math.max(...rows.map(r=>r.maxZ)),18.003-.25*Math.SQRT2-.02,.0001,'cape ridge follows underside');
+ assert.ok(rows.some(r=>r.triangles>2),'roof-following strips exist');
+});
+await test('steep_gable_ceiling_uses_normal_roof_thickness',async()=>{
+ assertUnderDrawnRoofs(await ceilingProbe(simplePlan({roofSections:[gable({pitch:12})]})));
+});
+await test('top_floor_without_roof_has_no_fallback_ceiling',async()=>{
+ const rows=await ceilingProbe(simplePlan());assert.equal(rows.length,0);
+});
+await test('tucked_roof_ceiling_follows_only_surviving_slabs',async()=>{
+ const p=simplePlan({levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,38,22)}],
+   rooms:[{id:'r1',level:'L1',polygon:square(0,0,38,22),state:'settled'}],
+   roofSections:[gable({rect:[0,0,31,22],ridge:'y',plate:7,pitch:11}),
+    gable({id:'shed',roof:'shed',kind:'shed',low_side:'x1',rect:[29.5,0,38,22],plate:7,pitch:3})]});
+ const rows=await ceilingProbe(p);assertUnderDrawnRoofs(rows);
+ near(rows.reduce((s,r)=>s+r.area,0),38*22,.001,'tuck leaves continuous coverage');
+});
+await test('retained_lower_roof_caps_ceiling_below_upper_envelope',async()=>{
+ const p=simplePlan({roofSections:[gable({plate:7}),gable({id:'upper',roof:'upper',plate:25,level:'L2'})]});
+ assertUnderDrawnRoofs(await ceilingProbe(p));
+});
+await test('slab_domain_cannot_hide_a_lower_drawn_roof',async()=>{
+ const p=simplePlan({levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,20,16)},
+   {id:'L2',elevation:10,ceiling:8,outline:square(0,0,20,16)}],
+   rooms:[{id:'lower',level:'L1',polygon:square(0,0,20,16),state:'settled'},
+    {id:'upper',level:'L2',polygon:square(0,0,20,16),state:'settled'}],
+   roofSections:[gable({plate:7,pitch:12,level:'L2'})]});
+ // Ceiling below a slab remains in the slab's visibility domain.
+ const rows=await ceilingProbe(p);assertUnderDrawnRoofs(rows);
+ assert.ok(rows.some(r=>r.id==='lower'&&r.domain==='a:L2'));
+});
+await test('owner_export_ceilings_stay_below_drawn_roofs',async()=>{
+ if(!input.owner){console.log('SKIP owner export absent; set TWIN_OWNER_EXPORT');return;}
+ const rows=await ceilingProbe(input.owner);
+ console.log(JSON.stringify({ceilingTriangles:rows.reduce((s,r)=>s+r.triangles,0),
+   aboveVertices:rows.reduce((s,r)=>s+r.above,0),outsideArea:rows.reduce((s,r)=>s+r.outside,0),
+   ids:rows.filter(r=>r.above||r.outside>1e-5).map(r=>r.id)}));
+ assertUnderDrawnRoofs(rows);
+});
+
 finish();
 """
 
+def owner_plan(path):
+    from services.twin_model_bridge import flatten
+
+    raw = json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    model = raw.get('model', raw)
+    # Keep structural input only. Never forward personal labels, assets or state.
+    blocked = {'name', 'label', 'description', 'src', 'notes', 'flags', 'materials',
+               'ceiling_material', 'floor_material', 'wall_material', 'material',
+               'items', 'anchors', 'lights', 'fixtures', 'entities', 'devices',
+               'proposals', 'annotations', 'evidence', 'summary', 'state_history'}
+    def clean(v):
+        if isinstance(v, dict):
+            return {k: clean(x) for k, x in v.items() if k not in blocked}
+        if isinstance(v, list):
+            return [clean(x) for x in v]
+        return v
+    fields = {'id', 'base', 'position', 'rotation', 'levels', 'walls', 'joints', 'rooms',
+              'roofs', 'dormers', 'porches', 'porches_detail', 'stairs', 'extensions',
+              'roof', 'foundation'}
+    model = {'schema': model.get('schema'), 'buildings': [
+        clean({k: v for k, v in b.items() if k in fields}) for b in model['buildings']], 'site': {}}
+    return flatten(model)
+
+
 if __name__ == '__main__':
     household = json.loads((ROOT / 'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf-8'))
-    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'household': household}, timeout=180)
+    sys.path.insert(0, str(ROOT))
+    owner_path = Path(os.environ.get('TWIN_OWNER_EXPORT', 'E:/repositories/Product-Hub/state/builds/20261203-120846-chauffeur-ad6eae/attachments/209de91bdd3c.txt'))
+    owner = owner_plan(owner_path) if owner_path.is_file() else None
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'household': household, 'owner': owner}, timeout=180)
     print(output)
     sys.exit(code if code is not None else 1)

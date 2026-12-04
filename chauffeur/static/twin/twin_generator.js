@@ -2760,12 +2760,34 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       stopLevel();
     }
     const roofUndersides = new Map();
-    const roofUndersideFor = level => {
-      if (!roofUndersides.has(level.id)) {
-        const roof = roofEnvelope(sections.filter(s => s.plate > level.elevation + .5)).walled;
-        roofUndersides.set(level.id, Array.from(roof.positions, (v, i) => i % 3 === 2 ? v - ROOF_THICKNESS : v));
+    const roofUndersideFor = (level, flat = false, all = false) => {
+      const key = `${level.id}:${flat}:${all}`;
+      if (!roofUndersides.has(key)) {
+        if (!flat) {
+          // Preserve the authored vaulted-ceiling path.
+          const roof = roofEnvelope(sections.filter(s => s.plate > level.elevation + .5)).walled;
+          roofUndersides.set(key, Array.from(roof.positions, (v, i) => i % 3 === 2 ? v - ROOF_THICKNESS : v));
+        } else {
+          const positions = [];
+          const drawn = all ? allRoofLayers : roofLayers;
+          // Use the very triangles drawn above, including tucks, solid joins
+          // and retained lower roofs. A cape's plate can sit at its floor.
+          for (let i = 0; i < drawn.positions.length; i += 9) {
+            const tri = Array.from(drawn.positions.slice(i, i + 9));
+            if (Math.max(tri[2], tri[5], tri[8]) <= level.elevation) continue;
+            const ux = tri[3] - tri[0], uy = tri[4] - tri[1], uz = tri[5] - tri[2];
+            const vx = tri[6] - tri[0], vy = tri[7] - tri[1], vz = tri[8] - tri[2];
+            const nz = ux * vy - uy * vx;
+            if (Math.abs(nz) < 1e-8) continue;
+            const section = (all ? allSections : sections)[drawn.section[i / 9]];
+            const thickness = isSupported(section) ? section.thickness_ft ?? ROOF_THICKNESS : ROOF_THICKNESS;
+            const depth = thickness * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, nz) / Math.abs(nz);
+            positions.push(...tri.map((v, j) => j % 3 === 2 ? v - depth : v));
+          }
+          roofUndersides.set(key, positions);
+        }
       }
-      return roofUndersides.get(level.id);
+      return roofUndersides.get(key);
     };
     const drawFlatCeiling = (piece, pieceKind, fallbackId, level, floorZ, isPorch) => {
       const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > floorZ)
@@ -2781,7 +2803,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         ? supportedFlatCovers
           .filter(c => coverOverPorch(porchSpec, c.poly, c.ceilingZ) && !porchOwnsCover(porchSpec, c.poly, c.ceilingZ))
         : [];
-      const roofSupport = { group: local.roof, positions: roofUndersideFor(level) };
+      const roofSupport = { group: local.roof, positions: roofUndersideFor(level, true) };
       const porchSupSupports = isPorch ? supportedRoofUndersides.filter(s => s.plate > floorZ + .5) : [];
       const roofSupports = [...overheadFlatCovers, roofSupport, ...porchSupSupports];
       supports.push(...roofSupports);
@@ -2799,7 +2821,12 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const ceilingMat = isPorch ? mat('porch_ceiling', level, piece.ceiling_material) : kindMat('ceiling', piece);
       const ceilingRef = isPorch ? surfaceRef('porch_ceiling', level, piece.ceiling_material) : kindRef('ceiling', piece);
       use(piece, pieceKind, fallbackId);
-      for (const [group, patch] of flatCeilingPatches(piece, supports, flatZ, { cuts, fallbackGroup: local.roof })) {
+      for (const [group, patch] of flatCeilingPatches(piece, supports, flatZ, {
+        cuts, fallbackGroup: local.roof, requireSupport: !isPorch,
+        // Supported porch covers keep their explicit flat soffit/ownership
+        // rule. Rooms also close against supported roofs at contact edges.
+        roofCaps: isPorch ? roofSupport.positions : roofUndersideFor(level, true, true),
+      })) {
         const ceiling = mesh(group, roofGeometry(patch), ceilingMat, null, null, ceilingRef, 'ceiling');
         tagPart(ceiling, 'ceiling');
       }
