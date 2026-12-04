@@ -42,6 +42,10 @@ VIEWS = {
     'garage-valley': ('main-house', (82.0, -22.0, 58.0), (48.0, 22.0, 18.0)),
     'office-wall': ('main-house', (100.0, 48.0, 22.0), (59.0, 49.0, 17.0)),
     'front-bay': ('main-house', (78.0, -30.0, 30.0), (48.0, 1.0, 16.0)),
+    # Upper-floor rooms whose flat ceilings step where the roof comes down.
+    'upper-ceiling-east': ('main-house', (25.0, 17.0, 16.5), (39.0, 27.0, 19.5)),
+    'upper-ceiling-north': ('main-house', (39.0, 17.0, 16.0), (39.5, 34.0, 19.5)),
+    'upper-ceiling-hall': ('main-house', (16.0, 33.0, 16.5), (39.0, 37.0, 19.5)),
 }
 # Close-ups sit inside the orbit limits a viewer level sets; lift them for the shot.
 # The place markers (3D icons and their DOM labels) draw through walls; hide them too.
