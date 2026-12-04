@@ -1952,7 +1952,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     };
     const gableContacts = new Map();
     const crossingGables = w => sections.flatMap((section, index) => {
-      // Rotated gables never match this plan-axis contact; retain the step face.
+      // Any roof_frame (even a zero turn) skips this plan-axis contact and keeps the step face.
       if (section.roof_frame) return [];
       if (!['gable', 'hip'].includes(section.kind)) return [];
       const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis;

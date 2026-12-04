@@ -271,12 +271,13 @@ await test('24 sections and 72 walls retain exterior triangle count within 1.15x
  }
  const count=out=>b.walls.filter(w=>w.exterior).reduce((n,w)=>n+triangles(out,[w.id]).length,0);
  const times=[[],[]],counts=[[],[]];
-  for(let i=0;i<7;i++)for(const k of i%2?[1,0]:[0,1]){
+  for(let i=0;i<11;i++)for(const k of i%2?[1,0]:[0,1]){
   const start=performance.now(),out=await build(b,k?G:old),elapsed=performance.now()-start;
    if(i>=2){times[k].push(elapsed);counts[k].push(count(out));}
   out.root.traverse(o=>{if(o.isMesh)o.geometry.dispose();});
  }
-  const median=xs=>xs.sort((a,b)=>a-b)[Math.floor(xs.length/2)],before=median(times[0]),after=median(times[1]);
+  // Fastest of nine: machine load only ever adds time, so the minimum is the stable cost.
+  const fastest=xs=>Math.min(...xs),before=fastest(times[0]),after=fastest(times[1]);
  console.log('COST '+JSON.stringify({before_ms:before,after_ms:after,ratio:after/before,before_triangles:counts[0],after_triangles:counts[1]}));
  assert.deepEqual(counts[1],counts[0],'unchanged exterior triangle count');
  assert.ok(after<=before*1.15,`build ratio ${after/before} exceeds 1.15`);
@@ -308,12 +309,14 @@ await test('overlapping shed and crossing gables build within 1.15x tuck-off tim
   wall('crossInside',[50,2],[50,22],{exterior:false})];
  assert.ok(tucked(b).filter(s=>R.roofTuckPolygons(s).length).length>=3,'fixture exercises shed and crossing tucks');
  const times=[[],[]];
- for(let i=0;i<6;i++)for(const k of i%2?[1,0]:[0,1]){
-  const start=performance.now(),out=await build(b,k?G:off),elapsed=performance.now()-start;
+ for(let i=0;i<8;i++)for(const k of i%2?[1,0]:[0,1]){
+  // Five builds per sample: one ~200 ms build is too short to time against machine noise.
+  const start=performance.now(),outs=[];for(let r=0;r<5;r++)outs.push(await build(b,k?G:off));
+  const elapsed=performance.now()-start;
   if(i)times[k].push(elapsed);
-  out.root.traverse(o=>{if(o.isMesh)o.geometry.dispose();});
+  for(const out of outs)out.root.traverse(o=>{if(o.isMesh)o.geometry.dispose();});
  }
- const median=xs=>[...xs].sort((a,b)=>a-b)[Math.floor(xs.length/2)],before=median(times[0]),after=median(times[1]);
+ const fastest=xs=>Math.min(...xs),before=fastest(times[0]),after=fastest(times[1]);
  console.log('TUCK_COST '+JSON.stringify({off_ms:before,on_ms:after,ratio:after/before,samples:times}));
  assert.ok(after<=before*1.15,`tuck build ratio ${after/before} exceeds 1.15`);
 });
@@ -324,8 +327,10 @@ if __name__ == '__main__':
     baseline = {name: subprocess.check_output(
         ['git', 'show', f'89d9275d:chauffeur/static/twin/{name}'], cwd=ROOT,
         encoding='utf-8') for name in ('twin_generator.js', 'twin_roof.js')}
+    failed = 0
     for driver in (DRIVER, COST, TUCK_COST):
         code, output = run_node(driver, {'root': ROOT.as_posix(), 'baseline': baseline}, timeout=240)
         print(output)
-        if code:
-            raise SystemExit(code)
+        failed = failed or code
+    if failed:
+        raise SystemExit(failed)
