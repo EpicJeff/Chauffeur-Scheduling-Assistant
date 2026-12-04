@@ -1,11 +1,14 @@
 import { isSupported, roofPoint, supportPoints } from './roof_supports.js';
 import { buildingFootprint } from './twin_ground.js';
+import { allPorches } from './gutter_presence.js';
+import { postRef } from './porch_posts.js';
+import { stairRef } from './porch_stairs.js';
 
 export function unionStructureScopes(...scopes) {
   const present = scopes.filter(Boolean);
   if (!present.length) return null;
   return Object.fromEntries([
-    ...['walls', 'rooms', 'floors', 'children', 'owners', 'roofs'].map(name => [name, new Set(present.flatMap(s => [...s[name] || []]))]),
+    ...['walls', 'rooms', 'floors', 'children', 'owners', 'roofs', 'porches'].map(name => [name, new Set(present.flatMap(s => [...s[name] || []]))]),
     ['foundation', present.some(s => s.foundation)],
     ['fallback', present.find(s => s.fallback)?.fallback || null],
   ]);
@@ -129,6 +132,28 @@ export function structurePatch(before, after) {
   for (const r of after.rooms || []) if (after.levels.find(l => l.id === r.level)?.elevation < highest) rooms.add(r.id);
   const children = new Set();
   const owners = new Set([...walls, ...rooms, ...roofs]);
+  const porches = new Set();
+  // Porch screens subtract exterior wall spans; posts sample roof/support
+  // heights. Slabs, footings and flights read the matched room's floor and
+  // outline (including legacy polygon matching). Read both plans so leaving
+  // a former match also replaces the porch's now independently drawn slab.
+  for (const b of [before, after]) for (const [index, po] of allPorches(b).entries()) {
+    const id = po.id || (po === b.porch ? 'porch' : `porch:${index}`);
+    const box = bounds([...(po.polygon || []), ...(po.columns || []).map(c => c.at)]);
+    const matched = (b.rooms || []).some(r => rooms.has(r.id) && r.kind === 'porch'
+      && (r.id === po.id || overlaps(bounds(r.polygon), box, .6)));
+    if (matched || (b.walls || []).some(w => walls.has(w.id) && overlaps(bounds([w.from, w.to]), box, (w.thickness || .5) + .6))
+        || (b.roof?.sections || []).some(s => roofs.has(s.id) && overlaps(sectionReadBounds(b, s), box, (s.overhang || 0) + .6))) {
+      porches.add(id); owners.add(id);
+      for (const [i] of (po.columns || []).entries()) owners.add(postRef(po, i));
+      for (const [i] of (po.stairs || []).entries()) owners.add(stairRef(po, i));
+      // The porch may share its owner with a room, or acquire/lose a legacy
+      // polygon match. Emit those rooms too, not just the porch assembly.
+      for (const r of b.rooms || []) if (r.kind === 'porch' && (r.id === po.id || overlaps(bounds(r.polygon), box, .6))) {
+        rooms.add(r.id); owners.add(r.id);
+      }
+    }
+  }
   for (const b of [before, after]) {
     for (const p of b.openings || []) if (walls.has(p.wall)) owners.add(p.id);
     for (const p of b.openings || []) if (roofs.has(p.section)) owners.add(p.id);
@@ -147,7 +172,9 @@ export function structurePatch(before, after) {
   if (!same(before.levels.map(({outline, footprint, ...l}) => l), after.levels.map(({outline, footprint, ...l}) => l))
       || !same(before.stairs, after.stairs)) fallback = 'level or stair changes';
   // Stair-owned ceilings and cut edges depend on the complete upper slabs
-  // and room coverage, which a structural patch does not regenerate.
+  // and room coverage, which a structural patch does not regenerate. Roof
+  // emission alone can pull unchanged upstairs rooms into the scope: those
+  // do not change the stairwell's slabs or ceiling-coverage cuts.
   if (!fallback && [before, after].some(b => (b.stairs || []).some(stair => {
     if (stair.state === 'ghost' || stair.state === 'proposal') return false;
     const lower = b.levels.find(l => l.id === stair.level);
@@ -157,25 +184,38 @@ export function structurePatch(before, after) {
     const affected = new Set(b.levels.filter(l => l.elevation > lower.elevation && l.elevation <= stair.rise_to).map(l => l.id));
     affected.add(upper?.id ?? lower.id);
     return [...levels].some(id => affected.has(id))
-      || (b.rooms || []).some(r => rooms.has(r.id) && affected.has(r.level));
+      || (b.rooms || []).some(r => topologyRooms.has(r.id) && affected.has(r.level));
   }))) fallback = 'stairwell dependencies';
   if (!same(before.roof, after.roof) || !same(before.roofs, after.roofs)) fallback = 'roof changes';
-  if (['porch', 'porches', 'porches_detail'].some(k => !same(before[k], after[k]))) fallback = 'porch dependencies';
+  if (!structurePorchesCovered(before, after, {porches})) fallback = 'porch configuration changes';
   if ([before, after].some(b => (b.roof?.sections || []).some(s => !validSection(s))
       || new Set((b.roof?.sections || []).map(s => s.id)).size !== (b.roof?.sections || []).length)) fallback = 'ambiguous roof ownership';
-  if (roofs.size && [before, after].some(b => b.roof?.sections?.some(s => roofs.has(s.id) && s.gable_beam)
-      || b.rooms?.some(r => rooms.has(r.id) && r.kind === 'porch')
-      || [b.porch, ...b.porches || [], ...b.porches_detail || [], ...b.roof?.extensions || []].some(p => p?.gutter))) fallback = 'porch roof dependencies';
   for (const list of ['items', 'anchors', 'fixtures'])
     if ([...changedIds(before[list] || [], after[list] || [])].some(id => !children.has(id))) fallback = 'unscoped hosted changes';
   if ([before, after].some(b => [...b.walls || [], ...b.rooms || [], ...b.openings || [], ...b.items || [], ...b.anchors || [],
-      ...b.roof?.sections || [], ...(b.roofs || []).filter(r => b.roof?.sections?.some(s => roofs.has(s.id) && (s.roof || s.id) === r.id))]
+      ...b.roof?.sections || [], ...allPorches(b).flatMap(p => [p, ...p.columns || [], ...p.stairs || []]),
+      ...(b.roofs || []).filter(r => b.roof?.sections?.some(s => roofs.has(s.id) && (s.roof || s.id) === r.id))]
       .some(p => (owners.has(p.id) || b.roof?.sections?.some(s => roofs.has(s.id) && s.roof === p.id)) && p.state === 'ghost'))) fallback = 'ghost geometry';
   // Legacy fixtures/lights infer their host from space rather than a model
   // host. Keep their established complete-generation behaviour.
   if ([before, after].some(b => b.lights?.length || b.fixtures?.some(f => !f.host))) fallback = 'implicit fixture hosts';
-  if ([before, after].some(b => b.rooms?.some(r => topologyRooms.has(r.id) && r.kind === 'porch'))) fallback = 'porch room dependencies';
-  return {walls, rooms, floors: levels, children, owners, roofs, foundation, fallback};
+  return {walls, rooms, floors: levels, children, owners, roofs, porches, foundation, fallback};
+}
+
+// A wall/room move can carry the porch polygon, posts and stair anchors.
+// Their complete cold owners are in scope; authored assembly/shape changes
+// still belong to the explicit porch editing paths.
+export function structurePorchesCovered(before, after, scope) {
+  const shape = p => p && Object.fromEntries(Object.entries(p).filter(([k]) => !['polygon', 'read_geometry'].includes(k))
+    .map(([k, v]) => [k, ['columns', 'stairs'].includes(k) ? v.map(({at, ...piece}) => piece) : v]));
+  for (const name of ['porch', 'porches', 'porches_detail']) {
+    const list = b => name === 'porch' ? b[name] ? [b[name]] : [] : b[name] || [];
+    const old = list(before), fresh = list(after);
+    if (old.length !== fresh.length) return false;
+    for (let i = 0; i < old.length; i++) if (!same(old[i], fresh[i])
+        && (!scope.porches?.has(old[i].id || (name === 'porch' ? 'porch' : `porch:${i}`)) || !same(shape(old[i]), shape(fresh[i])))) return false;
+  }
+  return true;
 }
 
 // Drainage can read a distant mount or share an outlet across runs. If its
@@ -187,15 +227,16 @@ export function structureGuttersCovered(previous, next, before, after, scope) {
   const rows = placement => {
     const runs = new Map((placement?.runs || []).map(r => [r.id, r]));
     return new Map([...(placement?.runs || []).map(run => [run.id, {row: run, building: run.building,
-      roofs: (run.segments || []).map(s => s.roof)}]), ...(placement?.spouts || []).map(spout => [spout.id, {
-        row: spout, building: runs.get(spout.run)?.building, roofs: [spout.edge?.roof],
+      segments: run.segments || []}]), ...(placement?.spouts || []).map(spout => [spout.id, {
+        row: spout, building: runs.get(spout.run)?.building, segments: [spout.edge],
       }])]);
   };
   const old = rows(previous), fresh = rows(next);
   for (const id of new Set([...old.keys(), ...fresh.keys()])) {
     if (same(old.get(id)?.row, fresh.get(id)?.row)) continue;
     for (const value of [old.get(id), fresh.get(id)].filter(Boolean)) {
-      if (value.building !== after.id || value.roofs.some(id => !roofIds.has(id))) return false;
+      if (value.building !== after.id || value.segments.some(s => !s || (s.roof != null
+          ? !roofIds.has(s.roof) : !scope.porches?.has(s.porch)))) return false;
     }
   }
   return true;

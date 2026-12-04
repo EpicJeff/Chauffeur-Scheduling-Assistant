@@ -2312,6 +2312,9 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         geometry.dispose();
         Object.assign(marker.userData, activePiece);
         marker.computeLineDistances(); roofGroup.add(marker);
+        // Roof check outlines belong to the same replaceable owner as their
+        // shell. Keep them in its registry so a patch removes the old line.
+        pieces.get(`${b.id}:${activePiece.pieceId}`).push(marker);
       }
       const underside = [], edges = new Map(), trim = [];
       const below = p => [p[0], p[1], p[2] - thickness];
@@ -2686,7 +2689,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         }
       }
     }
-    if ((!patch || patch.roofs?.size) && buildingHasGutters(b, allSections)) {
+    if ((!patch || patch.roofs?.size || patch.porches?.size) && buildingHasGutters(b, allSections)) {
       const sections = allSections;
       const slice = gutters || sliceForBuilding(resolveGutterPlacement(plan, timing), b.id);
       const bAngle = (b.rotation || 0) * Math.PI / 180, cosB = Math.cos(bAngle), sinB = Math.sin(bAngle);
@@ -3018,9 +3021,10 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
     }
     // Stairwell ceilings end
-    for (const [index, po] of (patch ? [] : porches).entries()) {
+    for (const [index, po] of porches.entries()) {
       if (!po.polygon) continue;
       const porchId = po === b.porch ? 'porch' : `porch:${index}`;
+      if (patch && !patch.porches?.has(po.id || porchId)) continue;
       use(po, 'porch', porchId);
       const room = porchRoom(po), foundation = porchFoundation(po.foundation), solid = foundation.type === 'solid';
       const floor = po.floor + (room?.floor_offset_ft || 0);
@@ -3056,7 +3060,10 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         const top=topAt(...c.at);
         return solid && top<=floor ? null : boxRect(c.at[0]-c.size/2,c.at[1]-c.size/2,c.at[0]+c.size/2,c.at[1]+c.size/2,floor,top);
       };
-      postGeometry.set(po.id, { group:local[first.id], material:()=>kindMat('column',po), columns(next) {
+      const postContext = {pieceBounds, pickObjects};
+      postGeometry.set(po.id, { group:local[first.id], adopt(group, bounds, picks) {
+        this.group = group; postContext.pieceBounds = bounds; postContext.pickObjects = picks;
+      }, material:()=>kindMat('column',po), columns(next) {
         const result=new Map(), rows=[], finish=kindMat('column',po), ref=kindRef('column',po), seed=`${b.id}:${po.id}`;
         for (const [i,c] of (next.columns || []).entries()) {
           const geometry=columnGeometry(c);result.set(postRef(next,i),geometry);if(!geometry)continue;
@@ -3065,11 +3072,11 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         }
         offsetSurfaceUvParts(rows);return result;
       }, refreshCover(next) {
-        const slab=pieceBounds.get(`${b.id}:${po.id}`)?.box, proxy=pickObjects.get(`${b.id}:${po.id}`);
+        const slab=postContext.pieceBounds.get(`${b.id}:${po.id}`)?.box, proxy=postContext.pickObjects.get(`${b.id}:${po.id}`);
         if (!slab || !proxy) return;
         const base=roomCoverBounds.get(po.id) || slab, cover=base.clone();
         for (const [i,c] of (next.columns || []).entries()) {
-          const bounds=pieceBounds.get(`${b.id}:${postRef(next,i)}`)?.box;
+          const bounds=postContext.pieceBounds.get(`${b.id}:${postRef(next,i)}`)?.box;
           const outside=Math.hypot(Math.max(base.min.x-c.at[0],0,c.at[0]-base.max.x),Math.max(base.min.z+c.at[1],0,-c.at[1]-base.max.z));
           if (bounds && outside<=4) cover.union(bounds);
         }

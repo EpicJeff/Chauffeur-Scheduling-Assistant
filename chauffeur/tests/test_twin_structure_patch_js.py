@@ -317,10 +317,12 @@ await test('roof_bearing_release_patches_once_and_equal_answer_reuses_it',async(
   assert.equal((await v.verifyParity()).ok,true);
  }finally{v.dispose();delete globalThis.parityPlans;delete globalThis.structuralPatchCalls;}
 });
-await test('legacy_polygon_matched_porch_room_refuses_patch',()=>{
+await test('legacy_polygon_matched_porch_room_has_scoped_cold_owners',()=>{
  const b=corpusFixture().buildings[0];b.rooms[0].kind='porch';
  const next=structuredClone(b);next.rooms[0].polygon[1][0]++;
- assert.equal(structurePatch(b,next).fallback,'porch room dependencies');
+ const scope=structurePatch(b,next);
+ assert.equal(scope.fallback,null);assert.ok(scope.porches.has('porch'));
+ for(const id of ['porch','post:porch:0','post:porch:1'])assert.ok(scope.owners.has(id));
 });
 await test('failed_patch_disposes_roots_and_pays_debt_once',async()=>{
  const p=corpusFixture(),v=await mount(p),other=v.groups.levels['b:L1'];

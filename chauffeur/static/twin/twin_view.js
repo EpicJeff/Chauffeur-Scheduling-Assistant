@@ -10,7 +10,7 @@ import { mountEditorCamera } from './editor/camera_controls.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { buildTwin, buildOpeningPatch, buildStructurePatch, FT, PICK_LAYER, polygon, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
 import { installOpeningPatch } from './opening_patch.js';
-import { structurePatch, unionStructureScopes, installPatchCover, structureGuttersCovered } from './structure_patch.js';
+import { structurePatch, unionStructureScopes, installPatchCover, structureGuttersCovered, structurePorchesCovered } from './structure_patch.js';
 import { span as editSpan } from './edit_timing.js';
 import { heightAt } from './twin_roof.js';
 import { groundAt, buildingGround, buildingBase } from './twin_ground.js';
@@ -2099,14 +2099,16 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       let rebuild = ghostOpeningPreviews.size > 0 || previous.size !== (nextPlan.buildings || []).length || !same(beforePlan.materials, nextPlan.materials)
         || fixtureModelsKey(beforePlan, kit, tier, {viewing: !editor}) !== fixtureModelsKey(nextPlan, kit, tier, {viewing: !editor});
       for (const after of nextPlan.buildings || []) {
-        if (generatedPorches.get(after.id) !== porchGeometry(after)) {
+        const before = previous.get(after.id);
+        const structural = before && unionStructureScopes(structurePatch(before, after), pendingStructureScopes.get(after.id));
+        if (!structural && generatedPorches.get(after.id) !== porchGeometry(after)) {
           rebuild = true;
           // Preview deforms do not regenerate screens, foundations or gutter
           // mounts. Invalidate only this building's retained generation.
           if (twin?.buildings?.has(after.id)) twin.buildings.get(after.id).model.stale = true;
         }
         const priorColumns=generatedColumns.get(after.id) || [], posts=allPorches(after);
-        if(columnKey(priorColumns)!==columnKey(posts)) {
+        if(!structural && columnKey(priorColumns)!==columnKey(posts)) {
           const oldIds=priorColumns.flatMap(p=>(p.columns || []).map((c,i)=>postRef(p,i))).sort();
           const newIds=posts.flatMap(p=>(p.columns || []).map((c,i)=>postRef(p,i))).sort();
           let regenerate=!same(oldIds,newIds);
@@ -2124,10 +2126,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             if(twin?.buildings.has(after.id))twin.buildings.get(after.id).model.stale=true;
           }
         }
-        const before = previous.get(after.id);
         if (!before || !same(ids(before.levels || []), ids(after.levels || []))) { rebuild = true; continue; }
         if (!same(gableOpenings(before), gableOpenings(after))) rebuild = true;
-        const structural = unionStructureScopes(structurePatch(before, after), pendingStructureScopes.get(after.id));
         if (structural) {
           if (buildingBase(beforePlan, before) !== buildingBase(nextPlan, after)) structural.fallback = 'building base changed';
           if (!structural.fallback) {
@@ -2144,14 +2144,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
               !same(old.get(id), next.get(id)) && !structural.owners.has(id));
           });
           const unscopedOpening = [...changedOpeningWalls(before, after)].some(id => !structural.walls.has(id));
-          if (uncovered || unscopedOpening || columnKey(allPorches(before)) !== columnKey(allPorches(after))) structural.fallback = 'changes outside structural scope';
+          if (uncovered || unscopedOpening || !structurePorchesCovered(before, after, structural)) structural.fallback ||= 'changes outside structural scope';
           structuralPatches.set(after.id, structural);
           if (structural.fallback) rebuild = true;
         }
         // Changes outside the deformable level records still need the complete
         // generator (roofs, placement, materials, fixtures, and so on).
         const withoutPosts = record => { const {columns,...porch} = renderRecord(record); return porch; };
-        const fixed = b => Object.fromEntries(Object.entries(b).filter(([k]) => !['walls', 'rooms', 'openings', 'anchors', 'items', 'joints'].includes(k)).map(([k,v])=>[k,['porches','porches_detail'].includes(k) ? v.map(withoutPosts) : k==='porch' && v ? withoutPosts(v) : k==='levels' && structural ? v.map(({outline,footprint,...l})=>l) : v]));
+        const fixed = b => Object.fromEntries(Object.entries(b).filter(([k]) => !['walls', 'rooms', 'openings', 'anchors', 'items', 'joints', ...(structural ? ['porch', 'porches', 'porches_detail'] : [])].includes(k)).map(([k,v])=>[k,['porches','porches_detail'].includes(k) ? v.map(withoutPosts) : k==='porch' && v ? withoutPosts(v) : k==='levels' && structural ? v.map(({outline,footprint,...l})=>l) : v]));
         if (!same(fixed(before), fixed(after))) rebuild = true;
         // Only these placement/size fields can be deformed. Model, asset,
         // finishes and any future shape fields need selective regeneration.
@@ -2294,6 +2294,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         twin.effects = effects;
         twin.effectsKey = nextEffectsKey;
       }
+      generatedPorches = new Map(nextPlan.buildings.map(b => [b.id, porchGeometry(b)]));
       generatedColumns=new Map(nextPlan.buildings.map(b=>[b.id,structuredClone(allPorches(b))]));
       pieceVisibility?.apply(scene);
       invalidateSelectionBounds();

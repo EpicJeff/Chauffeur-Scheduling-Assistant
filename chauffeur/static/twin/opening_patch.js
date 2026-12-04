@@ -121,7 +121,7 @@ export function installOpeningPatch(model, patch, owners, {domains = null} = {})
     else model.pieces.set(key, []);
   }
   const live = new Set([...objects].filter(o => o.parent));
-  for (const [object] of loose) object.traverse(o => { if (o.isMesh) live.add(o); });
+  for (const [object] of loose) object.traverse(o => { if (o.isMesh || o.isLine) live.add(o); });
   for (const object of live) {
     const keys = object.userData.snapRanges?.map(r => `${r.buildingId}:${r.pieceId}`)
       || [`${object.userData.buildingId}:${object.userData.pieceId}`];
@@ -158,5 +158,13 @@ export function installOpeningPatch(model, patch, owners, {domains = null} = {})
     model.pieceBounds.set(key, {...fresh, group});
   }
   model.pieces.touch();
+  // A structural porch patch also replaces the cold post-height/screen read
+  // context. Its later manual post edits must target the retained live maps,
+  // not the off-scene generation which the caller is about to dispose.
+  for (const [id, generator] of patch.postGeometry || []) {
+    if (!owners.has(`${generator.group.userData.buildingId}:${id}`)) continue;
+    generator.adopt(targetGroup(generator.group), model.pieceBounds, model.pickObjects);
+    model.postGeometry.set(id, generator);
+  }
   return patched;
 }

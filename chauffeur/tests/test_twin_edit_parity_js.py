@@ -53,12 +53,23 @@ function corpusFixture(){
  b.anchors=[{id:'anchor',kind:'outlet',host:{wall:'w3',at:5,height:2},position:[0,7,2]}];
  b.porches=[{id:'porch',level:'L1',polygon:[[0,-5],[12,-5],[12,0],[0,0]],floor:0,screened:false,
   columns:[{id:'post:porch:0',at:[1,-4],size:.5},{id:'post:porch:1',at:[11,-4],size:.5}]}];
+ if(input.case?.includes('_porch_room')){
+  b.joints.push({id:'pj0',level:'L1',at:[0,-5]},{id:'pj1',level:'L1',at:[12,-5]});
+  b.rooms.push({id:'porch',kind:'porch',level:'L1',joints:['pj0','pj1','j1','j0'],polygon:structuredClone(b.porches[0].polygon),state:'settled'});
+  for(const [i,joints] of [['0',['pj0','pj1']],['1',['pj1','j1']],['2',['j0','pj0']]]){
+   const positions=new Map(b.joints.map(j=>[j.id,j.at]));
+   b.walls.push({id:'porch-edge'+i,kind:'separator',level:'L1',joints,from:positions.get(joints[0]),to:positions.get(joints[1]),exterior:false,height:8,thickness:.5,state:'settled'});
+  }
+  b.porches[0].floor=1;
+  b.porches[0].stairs=[{id:'pstair:porch:0',at:[3,-5],width_ft:3,riser_in:7,tread_in:11,treads:true}];
+  b.roof.sections.push({id:'porch-roof',kind:'gable',rect:[0,-5,12,0],plate:8,pitch:4,ridge:'y',overhang:.5,gable_beam:true});
+ }
  // Edge posts split real screen panels; the front gable beam bears over them.
  // Keep the unscreened fixture intact so both variants must prove each op.
- if(input.case?.includes('_porch_post_screened')){
+ if(input.case?.includes('_porch_post_screened') || input.case?.includes('_porch_room_screened')){
   b.porches[0].screened=true;
   b.porches[0].columns.forEach(c=>c.at[1]=-5);
-  b.roof.sections.push({id:'porch-roof',kind:'gable',rect:[0,-5,12,0],plate:8,pitch:4,ridge:'y',overhang:.5,gable_beam:true});
+  if(!b.roof.sections.some(s=>s.id==='porch-roof'))b.roof.sections.push({id:'porch-roof',kind:'gable',rect:[0,-5,12,0],plate:8,pitch:4,ridge:'y',overhang:.5,gable_beam:true});
  }
  // Main added porch-stair ops after the original corpus. Give those cases a
  // raised porch so both their settled and handle-preview paths draw real steps.
@@ -96,6 +107,10 @@ function corpusFixture(){
  return p;
 }
 const cases={
+ move_wall_porch_room:{op:'move_wall',building:'a',wall:'w0',by:-1},
+ move_joint_porch_room:{op:'move_joint',building:'a',joint:'j0',to:[-1,0]},
+ move_room_porch_room:{op:'move_room',building:'a',room:'room',by:[1,0]},
+ move_wall_porch_room_screened:{op:'move_wall',building:'a',wall:'w0',by:-1},
  move_wall_roof_gable:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
  move_wall_roof_hip:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
  move_joint_roof_join:{op:'move_joint',building:'a',joint:'upper-j2',to:[13,13]},
@@ -147,6 +162,14 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "move_wall_porch_room": true,
+  "move_wall_porch_room_kept": true,
+  "move_joint_porch_room": true,
+  "move_joint_porch_room_kept": true,
+  "move_room_porch_room": true,
+  "move_room_porch_room_kept": true,
+  "move_wall_porch_room_screened": true,
+  "move_wall_porch_room_screened_kept": true,
   "move_wall_roof_gable": true,
   "move_wall_roof_gable_kept": true,
   "move_wall_roof_hip": true,
