@@ -174,10 +174,10 @@ await test('effects_key_tracks_lamps_only_for_active_wet_effects_with_water',asy
  }
 });
 await test('unrelated_wall_slide_keeps_effects_group',async()=>{
- const p=fixture();p.effect_fixtures=[effect()];const v=await mount(p);try{
+ const p=fixture();p.effect_fixtures=[effect()];p.buildings[0].roof.sections[0].plate=17;const v=await mount(p);try{
   const old=v.effects,next=structuredClone(v.plan);next.buildings[0].walls[0].from[1]++;next.buildings[0].walls[0].to[1]++;
   const result=await v.settle(next);
-  assert.equal(result.path,'deform');assert.equal(generations,0);assert.equal(v.effects,old);
+  assert.equal(result.path,'patch');assert.equal(generations,0);assert.equal(v.effects,old);
  }finally{v.dispose();}
 });
 await test('first_effect_added_and_last_removed_on_deform_path',async()=>{
@@ -236,11 +236,11 @@ await test('drag_preview_draws_on_unfocused_level',async()=>{
   }
  }finally{v.dispose();}
 });
-await test('unfocused_keep_does_not_mark_building_stale',async()=>{
+await test('unfocused_structural_keep_defers_patch_and_invalidates_cached_generation',async()=>{
  const v=await mount(fixture(),null);try{
   const p=structuredClone(v.plan);p.buildings[0].walls[0].from[1]++;p.buildings[0].walls[0].to[1]++;
   v.rebuildLevel('a','L1',p,{walls:['w0']},{keep:true});
-  assert.equal(v.plan,p);assert.ok(!lastTwin.buildings.get('a').model.stale);
+  assert.equal(v.plan,p);assert.equal(lastTwin.buildings.get('a').model.stale,true);assert.equal(v.hasPendingPreview(),true);
   assert.equal(lastTwin.editableLevel,null);assert.equal(generations,0);
  }finally{v.dispose();}
 });
@@ -321,7 +321,7 @@ await test('same_topology_deforms',async()=>{
   const group=v.groups.levels['a:L1'],old=v.worldBox('room','a'),p=structuredClone(v.plan);
   p.buildings[0].rooms[0].polygon[1][0]=14;
   const result=await v.settle(p,{buildingId:'a',levelId:'L1',touched:{rooms:['room']}});
-  assert.equal(result.path,'deform');assert.equal(generations,0);assert.equal(v.groups.levels['a:L1'],group);
+  assert.equal(result.path,'patch');assert.equal(generations,0);assert.equal(v.groups.levels['a:L1'],group);
   assert.notDeepEqual(v.worldBox('room','a'),old);assert.equal(v.plan,p);
  }finally{v.dispose();}
 });
@@ -357,7 +357,7 @@ await test('unhinted_settle_deforms_every_changed_level',async()=>{
   const before=p.buildings.map(b=>v.worldBox('room',b.id));
   for(const b of p.buildings)b.rooms[0].polygon[1][0]=15;
   const result=await v.settle(p);
-  assert.equal(result.path,'deform');assert.equal(generations,0);assert.equal(bakeStarts,1);
+  assert.equal(result.path,'patch');assert.equal(generations,0);assert.equal(bakeStarts,1);
   for(const [i,b] of p.buildings.entries()){
    assert.equal(v.groups.levels[b.id+':L1'],groups[i]);assert.notDeepEqual(v.worldBox('room',b.id),before[i]);
   }
@@ -396,7 +396,7 @@ await test('hints_do_not_hide_server_room_corrections',async()=>{
  const v=await mount();try{
   const old=v.worldBox('room','a'),p=structuredClone(v.plan);p.buildings[0].rooms[0].polygon[1][0]=14;
   const result=await v.settle(p,{buildingId:'a',levelId:'L1',touched:{walls:['w1']}});
-  assert.equal(result.path,'deform');assert.notDeepEqual(v.worldBox('room','a'),old);
+  assert.equal(result.path,'patch');assert.notDeepEqual(v.worldBox('room','a'),old);
  }finally{v.dispose();}
 });
 await test('batched_room_retriangulation_preserves_neighbours_and_draw_calls',async()=>{
@@ -441,9 +441,9 @@ await test('yard_failure_keeps_complete_previous_yard',async()=>{
  }finally{globalThis.yardGate=null;v.dispose();}
 });
 await test('unchanged_host_records_follow_deformed_walls',async()=>{
- const v=await mount();try{
+ const p0=fixture();p0.buildings[0].roof.sections[0].plate=17;const v=await mount(p0);try{
   const old=v.worldBox('door','a'),p=structuredClone(v.plan);p.buildings[0].walls[0].from[1]+=1;p.buildings[0].walls[0].to[1]+=1;
-  await v.settle(p,{buildingId:'a',levelId:'L1',touched:{walls:['w0']}});
+  assert.equal((await v.settle(p,{buildingId:'a',levelId:'L1',touched:{walls:['w0']}})).path,'patch');
   assert.notDeepEqual(v.worldBox('door','a'),old);assert.equal(generations,0);
  }finally{v.dispose();}
 });
@@ -463,7 +463,7 @@ await test('deform_cancels_older_candidate_and_restores_ready',async()=>{
  const v=await mount();try{
   const pending=v.rebuild(v.plan),p=structuredClone(v.plan);p.buildings[0].rooms[0].polygon[1][0]=14;
   const result=await v.settle(p);await pending;
-  assert.equal(result.path,'deform');assert.equal(v.ready,true);assert.equal(v.plan,p);assert.equal(bakeStarts,1);
+  assert.equal(result.path,'patch');assert.equal(v.ready,true);assert.equal(v.plan,p);assert.equal(bakeStarts,1);
  }finally{v.dispose();}
 });
 finish();

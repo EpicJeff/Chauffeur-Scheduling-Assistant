@@ -1,26 +1,42 @@
 import * as THREE from 'three';
 import { disposeObject } from './twin_library.js';
+import { restoreWeatherBase } from './sky/sky_cover.js';
 
 // Replace generated owners inside retained material batches. Base attributes in
 // neighbouring ranges survive byte-for-byte; the new ranges get cold-build UVs
 // and bake ownership, never stretched trim or an old lightmap allocation.
-export function installOpeningPatch(model, patch, owners) {
+export function installOpeningPatch(model, patch, owners, {domains = null} = {}) {
   const keepMaterials = new Set([...model.materials.values(), ...patch.materials.values()]);
   const patched = new Set();
   const objects = new Set([...owners].flatMap(key => model.pieces.get(key) || []));
+  if (domains) for (const object of objects) restoreWeatherBase(object);
   const destinations = new Map();
   for (const key of owners) {
     const old = model.pieceBounds.get(key), fresh = patch.pieceBounds.get(key);
     if (old && fresh) destinations.set(fresh.group, old.group);
   }
   const targetGroup = group => {
+    if (!group) return null;
+    if (domains) {
+      const candidates = [...Object.values(model.groups.levels), ...Object.values(domains).flat()];
+      for (const top of candidates) {
+        let match = null;
+        top.traverse(g => { if (g.isGroup && g.name === group.name && group.name
+          && g.userData.viewingWalls === group.userData.viewingWalls) match = g; });
+        if (match) return match;
+      }
+      return targetGroup(group.parent);
+    }
     if (destinations.has(group)) return destinations.get(group);
     // A passage may have no frame/record before resizing it.
     const level = group.userData.levelKey;
     return model.groups.levels[level]?.children.find(g => g.userData.levelKey === level);
   };
   const additions = new Map(), loose = [];
-  for (const group of new Set([...patch.pieceBounds.values()].map(r => r.group))) {
+  const patchGroups = domains
+    ? new Set([...patch.pieces.values()].flat().map(o => o.parent))
+    : new Set([...patch.pieceBounds.values()].map(r => r.group));
+  for (const group of patchGroups) {
     const destination = targetGroup(group);
     if (!destination) continue;
     for (const object of [...group.children]) {
@@ -104,15 +120,26 @@ export function installOpeningPatch(model, patch, owners) {
   }
   for (const key of owners) {
     const fresh = patch.pieceBounds.get(key), proxy = patch.pickObjects.get(key), oldProxy = model.pickObjects.get(key);
-    if (!fresh || !proxy) continue;
+    if (!fresh || !proxy) {
+      if (oldProxy) { oldProxy.removeFromParent(); oldProxy.geometry.dispose(); }
+      model.pickObjects.delete(key);
+      if (fresh) model.pieceBounds.set(key, {...fresh, group: targetGroup(fresh.group)});
+      else model.pieceBounds.delete(key);
+      continue;
+    }
     const group = targetGroup(fresh.group);
     if (oldProxy) {
       oldProxy.geometry.dispose(); oldProxy.geometry = proxy.geometry.clone();
       Object.assign(oldProxy.userData, proxy.userData);
+      for (const name of ['coverPositions', 'outlinePositions']) {
+        if (proxy.userData[name]) Object.defineProperty(oldProxy.userData, name,
+          {value: proxy.userData[name], writable: true, configurable: true});
+        else if (name === 'coverPositions') delete oldProxy.userData[name];
+      }
       if (proxy.userData.partObjects) {
         if (oldProxy.userData.partObjects) oldProxy.userData.partObjects.splice(0, oldProxy.userData.partObjects.length, ...proxy.userData.partObjects);
         else Object.defineProperty(oldProxy.userData, 'partObjects', {value: proxy.userData.partObjects});
-      }
+      } else oldProxy.userData.partObjects?.splice(0);
       if (oldProxy.parent !== group) group.add(oldProxy);
     } else { group.add(proxy); model.pickObjects.set(key, proxy); }
     model.pieceBounds.set(key, {...fresh, group});

@@ -49,6 +49,25 @@ function corpusFixture(){
   b.porches[0].floor=2;
   b.porches[0].stairs=[{id:'pstair:porch:0',at:[3,-5],width_ft:3,riser_in:7,tread_in:11,treads:true}];
  }
+ // A real shared partition: both room loops contain its endpoints.
+ if(input.case?.includes('_shared')){
+  b.joints.push({id:'j4',level:'L1',at:[6,0]},{id:'j5',level:'L1',at:[6,12]});
+  const w0=b.walls.find(w=>w.id==='w0'),w2=b.walls.find(w=>w.id==='w2');
+  b.walls.push({...structuredClone(w0),id:'w0b',from:[6,0],joints:['j4','j1']},
+   {...structuredClone(w2),id:'w2b',from:[6,12],joints:['j5','j3']},
+   {id:'shared',level:'L1',from:[6,0],to:[6,12],joints:['j4','j5'],height:8,thickness:.5,exterior:false,state:'settled'});
+  w0.to=[6,0];w0.joints=['j0','j4'];w2.to=[6,12];w2.joints=['j2','j5'];
+  b.rooms[0].joints=['j0','j4','j5','j3'];b.rooms[0].polygon=[[0,0],[6,0],[6,12],[0,12]];
+  b.rooms.push({id:'right',level:'L1',joints:['j4','j1','j2','j5'],polygon:[[6,0],[12,0],[12,12],[6,12]],state:'settled'});
+  b.levels[0].footprint=['j0','j4','j1','j2','j5','j3'];
+ }
+ // Move the upper slab clear so this room has an actual sloped roof ceiling.
+ if(input.case?.includes('_vaulted')){
+  b.rooms[0].flat_ceiling=false;b.rooms[0].ceiling_material={id:'ceramic'};
+  b.rooms.find(r=>r.id==='upper').polygon=square(30,0);b.levels[1].outline=square(30,0);
+  for(const w of b.walls.filter(w=>w.level==='L2')){w.from[0]+=30;w.to[0]+=30;}
+  for(const j of b.joints.filter(j=>j.level==='L2'))j.at[0]+=30;
+ }
  p.light_fixtures={'light.test':[{id:'lamp',shape:'point',ref:'ceiling',building:'a',level:'L1',at:[6,6,0]}]};
  p.effect_fixtures=[{id:'effect',type:'fountain',shape:'point',ref:'ground',at:[25,25,0]}];
  p.site={lot:square(-10,-10,80),terraces:[{id:'pad',polygon:square(18,0,6),height:.5,blend:0}],
@@ -71,6 +90,9 @@ const cases={
  move_hosted_item:{op:'move_hosted',building:'a',id:'item',host:{wall:'w2',at:6,height:4}},
  move_hosted_anchor:{op:'move_hosted',building:'a',id:'anchor',host:{wall:'w3',at:7,height:2}},
  move_hosted_roof:{op:'move_hosted',building:'a',id:'roof-item',host:{roof:'roof',edge:0,at:7,z:1}},
+ move_joint_shared:{op:'move_joint',building:'a',joint:'j5',to:[7,12]},
+ move_wall_shared:{op:'move_wall',building:'a',wall:'shared',by:-1},
+ move_room_vaulted:{op:'move_room',building:'a',room:'room',by:[1,0]},
  move_joint:{op:'move_joint',building:'a',joint:'j2',to:[13,13]},
  move_joints:{op:'move_joints',building:'a',joints:[{joint:'j2',to:[13,12]}]},
  move_room:{op:'move_room',building:'a',room:'room',by:[1,0]},
@@ -96,6 +118,12 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "move_joint_shared": true,
+  "move_joint_shared_kept": true,
+  "move_wall_shared": true,
+  "move_wall_shared_kept": true,
+  "move_room_vaulted": true,
+  "move_room_vaulted_kept": true,
   "add_porch_stair": true,
   "update_porch_stair": true,
   "update_porch_stair_kept": true,
@@ -113,12 +141,12 @@ const expected={
   "move_hosted_anchor": true,
   "move_hosted_anchor_kept": true,
   "move_joint": true,
-  "move_joint_kept": false,
+  "move_joint_kept": true,
   "move_joints": true,
   "move_room": true,
-  "move_room_kept": false,
+  "move_room_kept": true,
   "move_wall": true,
-  "move_wall_kept": false,
+  "move_wall_kept": true,
   "resize_opening": true,
   "resize_opening_kept": true,
   "set_object": true,
@@ -197,15 +225,25 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
     operation.op==='update_porch_stair'?{porch_stairs:[operation.stair]}:local.touched,
    operation.op==='update_porch_post'?{postPreview:true}:{});
   const preview_ms=performance.now()-previewStart,releaseStart=performance.now();
+  if(kept && ['move_wall','move_joint','move_room'].includes(operation.op))assert.equal(v.hasPendingPreview(),true,'structural preview defers cold work');
   // Mirror the editor: post previews install the plan but leave screens and
   // rain cover pending, so release settles while the view reports that.
   const settled=planContentKey(v.plan)===planContentKey(local.plan) && !v.hasPendingPreview()?{path:'installed'}:
    await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
+  const settle_ms=performance.now()-releaseStart;
   await yardIdle(v);const release_ms=performance.now()-releaseStart;
   if(['set_object_kept','set_object_rotate_kept'].includes(id)){
    assert.equal(settled.path,'installed','object transforms finish in the preview');
    assert.ok(v.groups.levels['a:L1']===retainedLevel,'transform retains the edited level');
    assert.ok(v.groups.levels['b:L1']===retainedBuilding,'transform retains the neighbour');
+  }
+  if(['move_wall','move_joint','move_room'].includes(operation.op)){
+   assert.equal(settled.path,'patch','scoped wall/room generation');
+   assert.equal(v.hasPendingPreview(),false,'release clears deferred work');
+   assert.ok(v.groups.levels['a:L1']===retainedLevel,'patch retains the edited level');
+   assert.ok(v.groups.levels['b:L1']===retainedBuilding,'patch retains the untouched building');
+   if(id.includes('_shared'))for(const room of ['room','right'])
+    assert.notDeepEqual(local.plan.buildings[0].rooms.find(r=>r.id===room).polygon,plan.buildings[0].rooms.find(r=>r.id===room).polygon,'both shared-wall rooms follow');
   }
   const result=await v.verifyParity();
   assert.notEqual(result.ok,null,id+' must settle');
@@ -225,7 +263,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
     yardCurrent?'refresh retains the settled yard':'refresh replaces the stale kept-preview yard');
    assert.equal(refreshedYard.userData.yardKey,expectedYard,'refresh installs the final yard');
   }
-  rows.push({case:id,op:operation.op,ok:result.ok,path:settled.path,owners:[...new Set(result.diffs.map(d=>d.owner))],ms:performance.now()-start,preview_ms,release_ms,refresh_ms});
+  rows.push({case:id,op:operation.op,ok:result.ok,path:settled.path,owners:[...new Set(result.diffs.map(d=>d.owner))],ms:performance.now()-start,preview_ms,settle_ms,release_ms,refresh_ms});
  }finally{v?.dispose();}
 }
 console.log('CORPUS '+JSON.stringify(rows));

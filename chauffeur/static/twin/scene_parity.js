@@ -2,7 +2,7 @@ import { Matrix3, Matrix4, Vector3 } from 'three';
 
 // Every normal and kept case for these operations passes test_twin_edit_parity_js.
 // "batch" is a corpus-only label; the editor checks each expanded member op.
-export const PARITY_PROVEN = new Set(["add_porch_post", "add_porch_stair", "batch", "delete_porch_post", "delete_porch_stair", "move_hosted", "move_joints", "move_site_item", "resize_opening", "set_object", "set_room_kind", "set_yard_look", "split_wall", "update_effect_fixture", "update_light_fixture", "update_pad", "update_pool_feature", "update_porch_post", "update_porch_stair", "update_site_shape"]);
+export const PARITY_PROVEN = new Set(["add_porch_post", "add_porch_stair", "batch", "delete_porch_post", "delete_porch_stair", "move_hosted", "move_joint", "move_joints", "move_room", "move_wall", "move_site_item", "resize_opening", "set_object", "set_room_kind", "set_yard_look", "split_wall", "update_effect_fixture", "update_light_fixture", "update_pad", "update_pool_feature", "update_porch_post", "update_porch_stair", "update_site_shape"]);
 const PICK_MASK = (1 << 31) >>> 0;
 const rounded = (value, precision) => Math.round(value * precision) / precision || 0;
 // Authorship provenance never changes generated geometry. Share this rule with

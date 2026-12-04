@@ -1,0 +1,147 @@
+"""Wall/room release patches use cold surfaces and retain neighbouring ranges."""
+from pathlib import Path
+import sys
+from twin_editor_dom import run_node
+from test_twin_edit_parity_js import DRIVER as CORPUS
+from test_twin_opening_patch_js import DRIVER as OPENING
+
+ROOT = Path(__file__).resolve().parents[1]
+# Reuse the real asymmetric-model corpus, not a second imitation generator.
+# Include the shared attribute/UV checker without its opening scenarios.
+DRIVER = CORPUS.split('const cases={', 1)[0] + 'function attributes(' + OPENING.split('function attributes(', 1)[1].split('await test(', 1)[0]
+DRIVER += r"""
+const {structurePatch}=await import(file('static/twin/structure_patch.js'));
+const {buildStructurePatch}=await import(file('static/twin/twin_generator.js'));
+async function mount(p){location.search='?test=1';const shell=new Element(),host=new Element();shell.className='editor-shell';shell.append(host);return mountTwin(host,{plan:p,kit,tier:'low',bake:false});}
+async function idle(v){while(v.yardSettling)await new Promise(r=>setTimeout(r,5));if(v.yardError)throw v.yardError;}
+function raw(root,owners){
+ const out=[];
+ root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;
+  for(const r of o.userData.snapRanges||[])if(owners.has(`${r.buildingId}:${r.pieceId}`))
+   out.push(JSON.stringify([r.buildingId,r.pieceId,r.part||'',r.bakePart||'',o.material.name,
+    Object.entries(o.geometry.attributes).filter(([k])=>['position','normal','uv','weatherOpen'].includes(k)).sort().map(([name,a])=>
+     [name,a.array.constructor.name,a.itemSize,a.normalized,Array.from(new Uint8Array(a.array.buffer,a.array.byteOffset+r.start*a.itemSize*a.array.BYTES_PER_ELEMENT,r.count*a.itemSize*a.array.BYTES_PER_ELEMENT))])]));
+ });return out.sort();
+}
+await test('structural_release_retains_neighbour_bytes_and_matches_cold_uvs',async()=>{
+ const p=corpusFixture(),b=p.buildings[0];
+ b.rooms.push({id:'distant',level:'L1',polygon:square(28,28,4),state:'settled'});
+ const v=await mount(p);await v.setEditableLevel(null);
+ try{
+  const other=v.groups.levels['b:L1'],level=v.groups.levels['a:L1'];
+  const neighbours=new Set(['a:distant','a:upper-w0','a:upper-w1','b:w0','b:room']);
+  const before=raw(v.scene,neighbours);assert.ok(before.length);
+  globalThis.parityPlans=[];
+  let next=v.plan;
+  for(const by of [-.5,-1]){
+   const local=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by});
+   next=local.plan;v.rebuildLevel('a','L1',next,local.touched,{keep:true});
+   assert.equal(v.hasPendingPreview(),true);assert.equal(parityPlans.length,0,'drag never generates a building');
+  }
+  const scope=structurePatch(p.buildings[0],next.buildings[0]);
+  assert.equal(scope.fallback,null);
+  const patch=buildStructurePatch(next,next.buildings[0],scope,kit,'low');await patch.ready;
+  for(const key of patch.pieces.keys())assert.ok(scope.owners.has(key.slice(2)),'generator emits only named owners: '+key);
+  assert.equal(patch.groups.roof.children[0].children.some(o=>o.userData.kind==='roof'),false,'patch emits no roof');
+  disposeObject(patch.root,{keepMaterials:new Set(lastMaterials(v))});
+  const result=await v.settle(next);await idle(v);
+  assert.equal(result.path,'patch');assert.equal(parityPlans.length,0,'release never calls buildTwin');
+  assert.equal(v.hasPendingPreview(),false);
+  assert.ok(v.groups.levels['a:L1']===level);assert.ok(v.groups.levels['b:L1']===other);
+  assert.deepEqual(raw(v.scene,neighbours),before,'neighbour ranges remain byte identical');
+  await check(v,new Set([...scope.owners].map(id=>'a:'+id)));
+  // Undo must not reuse a model which was patched under an old generation key.
+  await v.rebuild(p);await idle(v);assert.equal((await v.verifyParity()).ok,true);
+ }finally{v.dispose();delete globalThis.parityPlans;}
+});
+await test('kept_cancellation_regenerates_from_authored_baseline',async()=>{
+ const p=corpusFixture(),v=await mount(p);
+ try{
+  const next=applyLocal(p,{op:'move_room',building:'a',room:'room',by:[1,0]});
+  v.rebuildLevel('a','L1',next.plan,next.touched,{keep:true});
+  v.rebuildLevel('a','L1',p,next.touched,{keep:true});
+  assert.equal(v.hasPendingPreview(),true,'cancellation still owes exact geometry after stretching');
+  const result=await v.settle(p);await idle(v);assert.equal(result.path,'patch');
+  assert.equal(v.hasPendingPreview(),false);await check(v,new Set(['a:room','a:w0','a:w1','a:w2','a:w3','a:foundation']));
+ }finally{v.dispose();}
+});
+await test('roof_dependent_move_falls_back_only_for_edited_building',async()=>{
+ const p=corpusFixture(),b=p.buildings[0];b.roof.sections[0].plate=8;
+ const v=await mount(p),other=v.groups.levels['b:L1'];
+ try{
+  const local=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
+  assert.equal(structurePatch(b,local.plan.buildings[0]).fallback,'roof wall cuts');
+  v.rebuildLevel('a','L1',local.plan,local.touched,{keep:true});
+  globalThis.parityPlans=[];
+  assert.equal((await v.settle(local.plan)).path,'rebuild');await idle(v);
+  assert.equal(parityPlans.length,1);assert.ok(v.groups.levels['b:L1']===other);
+  assert.equal(v.hasPendingPreview(),false);assert.equal((await v.verifyParity()).ok,true);
+ }finally{v.dispose();delete globalThis.parityPlans;}
+});
+await test('stair_and_level_changes_refuse_structural_patch',()=>{
+ const b=corpusFixture().buildings[0],next=structuredClone(b);next.rooms[0].polygon[1][0]++;
+ next.stairs.push({id:'s',level:'L1',from:[2,2],to:[2,8]});
+ assert.equal(structurePatch(b,next).fallback,'level or stair changes');
+ next.stairs=[];next.levels[0].elevation++;
+ assert.equal(structurePatch(b,next).fallback,'level or stair changes');
+});
+await test('removed_wall_and_new_topology_patch_owners_equal_cold',async()=>{
+ const p=corpusFixture(),v=await mount(p);
+ try{
+  const next=structuredClone(p),b=next.buildings[0];
+  b.walls=b.walls.filter(w=>w.id!=='w1');b.openings=b.openings.filter(o=>o.wall!=='w1');
+  assert.equal((await v.settle(next)).path,'patch');await idle(v);
+  assert.equal(v.worldBox('w1','a'),null);
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+ }finally{v.dispose();}
+});
+await test('vaulted_ceiling_and_stair_holes_use_the_cold_room_builder',async()=>{
+ input.case='move_room_vaulted';const p=corpusFixture();delete input.case;
+ p.buildings[0].stairs=[{id:'stairs',level:'L1',from:[4,4],to:[8,4],width:2,rise_to:18,risers:12}];
+ const v=await mount(p);
+ try{
+  const local=applyLocal(p,{op:'move_room',building:'a',room:'room',by:[1,0]});
+  assert.equal((await v.settle(local.plan)).path,'patch');await idle(v);
+  await check(v,new Set(['a:room','a:foundation']));
+ }finally{v.dispose();}
+});
+await test('newer_preview_supersedes_an_awaiting_patch',async()=>{
+ const p=corpusFixture(),v=await mount(p);
+ try{
+  const first=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
+  const pending=v.settle(first.plan);
+  const latest=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-2});
+  v.rebuildLevel('a','L1',latest.plan,latest.touched,{keep:true});
+  assert.equal((await pending).path,'superseded');assert.equal(v.plan,latest.plan);
+  assert.equal((await v.settle(latest.plan)).path,'patch');await idle(v);
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+ }finally{v.dispose();}
+});
+await test('post_cover_remains_cold_exact_after_a_wall_patch',async()=>{
+ const p=corpusFixture(),v=await mount(p);
+ try{
+  const wall=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
+  await v.settle(wall.plan);await idle(v);
+  const post=applyLocal(v.plan,{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4],size:.75});
+  v.rebuildLevel('a','L1',post.plan,{columns:['post:porch:0']},{postPreview:true});
+  await v.settle(post.plan);await idle(v);
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+ }finally{v.dispose();}
+});
+await test('viewer_wall_domains_patch_with_cold_parity',async()=>{
+ const p=corpusFixture(),v=await mountTwin(new Element(),{plan:p,kit,tier:'low',bake:false});
+ try{
+  const local=applyLocal(p,{op:'move_joint',building:'a',joint:'j2',to:[13,13]});
+  assert.equal((await v.settle(local.plan)).path,'patch');await idle(v);
+  const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+  const picks=[];v.scene.traverse(o=>{if(o.layers.isEnabled(31)&&o.userData.kind==='foundation')picks.push(o);});
+  assert.equal(picks.length,0,'foundation ownership adds no pick surface');
+ }finally{v.dispose();}
+});
+finish();
+"""
+
+if __name__ == '__main__':
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=240)
+    print(out)
+    sys.exit(code)

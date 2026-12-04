@@ -1127,7 +1127,14 @@ export function buildOpeningPatch(plan, building, walls, kit, tier, options = {}
   return generateTwin({ ...plan, buildings: [building] }, kit, tier, { ...options, openingWalls: new Set(walls) });
 }
 
-function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null } = {}) {
+// A structural patch uses the same wall, floor and ceiling builders as a cold
+// scene. The complete building remains available for mitres and ceiling supports.
+export function buildStructurePatch(plan, building, patch, kit, tier, options = {}) {
+  return generateTwin({...plan, buildings: [building]}, kit, tier,
+    {...options, patch, openingWalls: patch.walls, openingChildren: patch.children});
+}
+
+function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, patch = null } = {}) {
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
   const detail = timing?.detail;
@@ -1327,33 +1334,6 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     // peel. Its finish never inherits siding or room wall materials.
     const foundation = foundationShape(plan, b);
     const lowered = (b.rooms || []).filter(r => r.level === first.id && r.state !== 'ghost' && r.floor_offset_ft);
-    if (!openingWalls && foundation.polygon.length >= 3 && foundation.top > foundation.bottom) {
-      const triangles = THREE.ShapeUtils.triangulateShape(foundation.polygon.map(p => new THREE.Vector2(...p)), [])
-        .map(indices => indices.map(i => foundation.polygon[i]));
-      const parts = lowered.length ? foundationPieces(b, first, triangles) : [{polygon: foundation.polygon, top: 0}];
-      const slab = b.foundation?.materials?.slab;
-      const finish = material(() => materialSlot(slab, 'patio_concrete', materialKit, tier, materials, mat));
-      const add = geometry => {
-        const uv = surfaceRef('patio_concrete', null, slab).uv;
-        if (slab || uv) {
-          const seed = `${b.id}:foundation`;
-          if (uv) uvParts.push({geometry,material:finish,seed,offset:uv,key:seed});
-          else offsetSurfaceUvs(geometry, finish, seed);
-        }
-        addMesh(local[first.id], geometry, finish);
-      };
-      // The slab stops just under the floor finish, like every upper slab, so the two never share a plane.
-      for (const {polygon: area, top} of parts)
-        add(polygon(area, Math.min(foundation.bottom - base, top - (b.foundation?.thickness_ft ?? 1)), top - FLOOR_GAP_FT));
-      // Exterior walls stand on the slab itself: their mitred footprints carry it up to the floor line.
-      for (const wall of b.walls.filter(w => w.level === first.id && w.exterior
-        && w.kind !== 'separator' && w.state !== 'ghost' && w.footprint?.length === 4)) {
-        const strip = THREE.ShapeUtils.triangulateShape(wall.footprint.map(p => new THREE.Vector2(...p)), [])
-          .map(indices => indices.map(i => wall.footprint[i]));
-        for (const {polygon: area, top} of lowered.length ? foundationPieces(b, first, strip) : [{polygon: wall.footprint, top: 0}])
-          add(polygon(area, top - FLOOR_GAP_FT, top));
-      }
-    }
     // Triangulate concave floor outlines into convex roof cutters. A floor at
     // the roof's plate also occupies the space above that roof (e.g. L2).
     const floorCutters = roofFloorCutters(b);
@@ -1474,6 +1454,34 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       model.traverse(o => { if (o.isMesh && o.userData.partKey) o.geometry.userData.partKey = o.userData.partKey; });
       model.traverse(object => { if (object.isMesh) mesh(group, object.geometry, object.material, object); });
     };
+    if ((!openingWalls || patch?.foundation) && foundation.polygon.length >= 3 && foundation.top > foundation.bottom) {
+      use({id: 'foundation'}, 'foundation', 'foundation');
+      const triangles = THREE.ShapeUtils.triangulateShape(foundation.polygon.map(p => new THREE.Vector2(...p)), [])
+        .map(indices => indices.map(i => foundation.polygon[i]));
+      const parts = lowered.length ? foundationPieces(b, first, triangles) : [{polygon: foundation.polygon, top: 0}];
+      const slab = b.foundation?.materials?.slab;
+      const finish = material(() => materialSlot(slab, 'patio_concrete', materialKit, tier, materials, mat));
+      const add = geometry => {
+        const uv = surfaceRef('patio_concrete', null, slab).uv;
+        if (slab || uv) {
+          const seed = `${b.id}:foundation`;
+          if (uv) uvParts.push({geometry,material:finish,seed,offset:uv,key:seed});
+          else offsetSurfaceUvs(geometry, finish, seed);
+        }
+        mesh(local[first.id], geometry, finish, addMesh(local[first.id], geometry, finish));
+      };
+      // The slab stops just under the floor finish, like every upper slab, so the two never share a plane.
+      for (const {polygon: area, top} of parts)
+        add(polygon(area, Math.min(foundation.bottom - base, top - (b.foundation?.thickness_ft ?? 1)), top - FLOOR_GAP_FT));
+      // Exterior walls stand on the slab itself: their mitred footprints carry it up to the floor line.
+      for (const wall of b.walls.filter(w => w.level === first.id && w.exterior
+        && w.kind !== 'separator' && w.state !== 'ghost' && w.footprint?.length === 4)) {
+        const strip = THREE.ShapeUtils.triangulateShape(wall.footprint.map(p => new THREE.Vector2(...p)), [])
+          .map(indices => indices.map(i => wall.footprint[i]));
+        for (const {polygon: area, top} of lowered.length ? foundationPieces(b, first, strip) : [{polygon: wall.footprint, top: 0}])
+          add(polygon(area, top - FLOOR_GAP_FT, top));
+      }
+    }
     const center = b.walls.length ? b.walls.reduce((a, w) => [a[0] + w.from[0] / b.walls.length, a[1] + w.from[1] / b.walls.length], [0, 0]) : [0, 0];
     const wallNormal = w => {
       const length = Math.hypot(w.to[0] - w.from[0], w.to[1] - w.from[1]);
@@ -1862,7 +1870,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       if (w.exterior && l.elevation > 0 && w.level === first.id) wall(local[w.level], w.from, w.to, 0, w.thickness + 0.12, () => l.elevation, [], false, 'base', false, profile);
       stopLevel();
     }
-    if (openingWalls) {
+    if (openingWalls && !patch) {
       drawAnchors();
       // Doorway floor transitions are owned by the opening, too.
       for (const o of b.openings || []) if (openingWalls.has(o.wall)) {
@@ -1891,7 +1899,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     };
     // Retain the actual envelope geometry for diagnostics after it is merged.
     roofSurfaces.set(b.id, { sections: allSections, positions: allEnvelope.positions, section: allEnvelope.section, side: allEnvelope.side, edge: allEnvelope.edge });
-    for (const {zone,panels} of solarZones(b,allEnvelope)) {
+    for (const {zone,panels} of patch ? [] : solarZones(b,allEnvelope)) {
       const roofGroup = zone.roof !== undefined && roofGroups.find(g => g.supported && g.sections.some(s => (s.roof || s.id) === zone.roof))?.group || local.roof;
       const positions=[];
       for(const rect of panels){const corners=solarRect(rect).map(p=>solarPoint(zone.plane,p,.15));
@@ -1925,7 +1933,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const level = levels[po.level || first.id] || first;
       flatCeilingPorches.push({ state: po.state, flat_ceiling: po.flat_ceiling, polygon: po.polygon, floorZ: po.floor ?? level.elevation, levelLine: level.elevation + level.ceiling });
     }
-    for (const {sections, indices, roofLayers, visibleRoof, assembly = roofLayers, assemblyCutters = allSections, exclude, roofSidePlanes, roofIdentity, supported, group: roofGroup} of roofGroups) {
+    for (const {sections, indices, roofLayers, visibleRoof, assembly = roofLayers, assemblyCutters = allSections, exclude, roofSidePlanes, roofIdentity, supported, group: roofGroup} of patch ? [] : roofGroups) {
     const removed = assembly.removed?.some(pieces => pieces.length) ? roofRemovedPolygons(sections, assembly) : [];
     const boxSection = supported ? sections[sections.length - 1] : null;
     const boxRecord = boxSection ? b.roofs?.find(r => r.id === (boxSection.roof || boxSection.id)) || boxSection : null;
@@ -2325,7 +2333,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
     }
     }
-    for (const gable of envelope.gables) {
+    for (const gable of patch ? [] : envelope.gables) {
       const section = sections[gable.section], [x0, y0, x1, y1] = section.rect;
       const alongX = section.ridge !== 'y';
       use(section, 'roof', `roof:${sectionIndices[gable.section]}`);
@@ -2380,7 +2388,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         }
       }
     }
-    if (buildingHasGutters(b, allSections)) {
+    if (!patch && buildingHasGutters(b, allSections)) {
       const sections = allSections;
       const slice = gutters || sliceForBuilding(resolveGutterPlacement(plan, timing), b.id);
       const bAngle = (b.rotation || 0) * Math.PI / 180, cosB = Math.cos(bAngle), sinB = Math.sin(bAngle);
@@ -2458,6 +2466,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const surfaces = rooms.length ? rooms : floorOutlines.map(polygon => ({ polygon }));
       const holes = stairHoles(b, l);
       for (const room of surfaces) {
+        const selected = !patch || (room.id ? patch.rooms.has(room.id) : patch.floors.has(l.id));
         const poly = room.polygon;
         const porch = room.kind === 'porch' && porches.find(po => po.polygon && porchRoom(po) === room);
         const elevation = (porch ? porch.floor : l.elevation) + (room.floor_offset_ft || 0);
@@ -2473,7 +2482,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         if (slabBottom < elevation - FLOOR_GAP_FT) {
           const slab = polygon(poly, slabBottom, elevation - FLOOR_GAP_FT, cuts);
           // A porch slab's edges show, so they wear the floor's own finish.
-          mesh(local[l.id], slab, porch ? mat('patio_concrete', l, room.floor_material)
+          if (selected) mesh(local[l.id], slab, porch ? mat('patio_concrete', l, room.floor_material)
             : mat(l.id === first.id ? 'patio_concrete' : 'interior_wall'), null, floorSeed,
             porch ? surfaceRef('patio_concrete', l, room.floor_material) : null);
           // Keep only bottom faces, in plan x/y/z feet, before static merging.
@@ -2484,14 +2493,15 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
             if (g !== slab) g.dispose();
             ceilingSlabs.push({ group: local[l.id], level: l, elevation: slabBottom, positions });
           }
+          if (!selected) slab.dispose();
         }
         const role = porch ? 'patio_concrete' : 'floor';
-        mesh(local[l.id], polygon(poly, elevation, elevation, cuts), mat(role, l, room.floor_material), null, floorSeed,
+        if (selected) mesh(local[l.id], polygon(poly, elevation, elevation, cuts), mat(role, l, room.floor_material), null, floorSeed,
           surfaceRef(role, l, room.floor_material));
       }
       // Room boundaries stop at the wall lines. Their slab plus these mitred
       // wall footprints fills the level through to its exterior faces.
-      if (l.id !== first.id) for (const wall of b.walls.filter(w => w.level === l.id && w.exterior
+      if (l.id !== first.id && (!patch || patch.floors.has(l.id))) for (const wall of b.walls.filter(w => w.level === l.id && w.exterior
         && w.kind !== 'separator' && w.state !== 'ghost' && w.footprint?.length === 4)) {
         use({ ...l, id: `floor:${l.id}` }, 'floor', `floor:${l.id}`);
         const triangles = THREE.ShapeUtils.triangulateShape(wall.footprint.map(p => new THREE.Vector2(...p)), [])
@@ -2548,6 +2558,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
     };
     for (const room of b.rooms || []) {
+      if (patch && !patch.rooms.has(room.id)) continue;
       const level = levels[room.level];
       if (!level || !(room.polygon?.length >= 3)) continue;
       if (!flatCeilingOn(room)) {
@@ -2568,7 +2579,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const floorZ = porch ? (porch.floor ?? level.elevation) + (room.floor_offset_ft || 0) : roomFloor(level, room);
       drawFlatCeiling(room, 'room', room.id, level, floorZ, isPorch);
     }
-    for (const [index, po] of porches.entries()) {
+    for (const [index, po] of (patch ? [] : porches).entries()) {
       if (!po.polygon) continue;
       const porchId = po === b.porch ? 'porch' : `porch:${index}`;
       use(po, 'porch', porchId);
@@ -2712,12 +2723,13 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         tagPart(mesh(local[first.id], new THREE.ShapeGeometry(shape).applyMatrix4(basis.matrix), kindMat('screen', po), null, null, kindRef('screen', po), 'screen'), 'screen');
       }
     }
-    for (const [index, s] of (b.stairs || []).entries()) {
+    for (const [index, s] of (patch ? [] : b.stairs || []).entries()) {
       use(s, 'stair', `stair:${index}`);
       const l = levels[s.level] || first;
       for (const part of stairGeometry(s, l.elevation, boxGeometry)) tagPart(mesh(local[l.id], part.geometry, kindMat(part.kind, s), null, null, kindRef(part.kind, s), part.kind), part.kind);
     }
     for (const opening of b.openings || []) {
+      if (patch && !patch.walls.has(opening.wall)) continue;
       use(opening, 'opening', `opening:${opening.wall}:${opening.at}`);
       for (const step of doorwaySteps(b, opening)) mesh(local[step.level], polygon(step.polygon, step.bottom, step.top),
         mat('floor', levels[step.level], step.room.floor_material), null, null,
@@ -2760,10 +2772,11 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
     };
     for (const [index, f] of (b.fixtures || []).entries()) {
+      if (patch && !patch.children.has(f.id)) continue;
       if (itemIds.has(f.id)) fixtureFallbacks.set(f.id, { piece: f, index });
       else drawFixture(f, index);
     }
-    for (const [index, l] of (b.lights || []).entries()) {
+    for (const [index, l] of (patch ? [] : b.lights || []).entries()) {
       if (!l.device && !objectShown(l, showAnchors || !!editableLevel)) continue;
       use(l, 'light', `light:${index}`);
       const level = levels[l.level] || first;
@@ -2858,6 +2871,8 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       for (const [key, { data, group, box, partObjects }] of records) {
         if (box.isEmpty() || pieceBounds.has(key)) continue;
         pieceBounds.set(key, { box: box.clone(), group, data });
+        // Foundation ownership supports patch replacement; it adds no new pick.
+        if (data.kind === 'foundation') continue;
         const size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
         const wall = b.walls.find(w => w.id === data.pieceId);
         let geometry, outlinePositions;
@@ -2946,7 +2961,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     });
     for (const [key, { data }] of records) if (data.ghost) ghostBatches.push(batchGhost(root, pieces.get(key), ghost, ghostEdges));
     const models = new Map(), lateItems = new Map(), itemGroups = new Map();
-    const jobs = (b.items || []).filter(item => item.asset && objectShown(item, showAnchors || !!editableLevel)).map(async item => {
+    const jobs = (b.items || []).filter(item => (!patch || patch.children.has(item.id)) && item.asset && objectShown(item, showAnchors || !!editableLevel)).map(async item => {
       const asset = item.asset.replace(/^polyhaven:/, '');
       let point, source;
       try { point = hostPoint(b, item.host, item.offset || 0); }
@@ -3050,6 +3065,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
   for (const b of plan.buildings || []) {
     const domain = groups.roof.children.find(g => g.userData.buildingId === b.id);
     const supportedIds = new Set((b.roof?.sections || []).flatMap((s, i) => isSupported(s) ? [s.id || `roof:${i}`] : []));
+    const coverParts = new Map();
     const positions = [...(ghostRoofCover.get(b.id) || [])], slabs = [], slabProxies = [], attachments = new Map(), a = new THREE.Vector3(), c = new THREE.Vector3(), d = new THREE.Vector3(), n = new THREE.Vector3();
     const capture = (o, target, ceiling = false, space = domain) => {
       if (!o.isMesh || o.userData.ghost || o.userData.surfaceKind === 'gutter' || !o.geometry?.attributes.position) return;
@@ -3064,11 +3080,18 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         chain.push(parent.matrix);
       }
       for (let i = chain.length - 1; i >= 0; i--) matrix.multiply(chain[i]);
+      const start = target.length;
       for (let i = 0; i < (index?.count ?? p.count); i += 3) {
         for (const [v, j] of [[a, 0], [c, 1], [d, 2]]) v.fromBufferAttribute(p, index ? index.getX(i+j) : i+j).applyMatrix4(matrix);
         THREE.Triangle.getNormal(a, c, d, n);
         if (ceiling ? Math.abs(n.y) <= .001 : n.y <= .001) continue;
         for (const v of [a, c, d]) target.push(v.x, -v.z, v.y);
+      }
+      if (target === positions || target === slabs) {
+        const key = `${b.id}:${o.userData.pieceId}`;
+        if (!coverParts.has(key)) coverParts.set(key, {roof: [], slab: []});
+        const part = coverParts.get(key)[target === positions ? 'roof' : 'slab'];
+        for (let i = start; i < target.length; i++) part.push(target[i]);
       }
     };
     domain?.traverse(o => {
@@ -3091,7 +3114,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           if (o.userData.kind === 'room' && o.layers.isEnabled(PICK_LAYER)) slabProxies.push({object:o,space,start,count:slabs.length-start});
         }
       });
-    if (roofSurfaces.has(b.id)) Object.assign(roofSurfaces.get(b.id), {coverPositions: positions, slabPositions: slabs,
+    if (roofSurfaces.has(b.id)) Object.assign(roofSurfaces.get(b.id), {coverPositions: positions, slabPositions: slabs, coverParts,
       refreshPostCover() {
         const surface=roofSurfaces.get(b.id),previous=surface.slabPositions;
         if (previous.length!==slabs.length) return false;

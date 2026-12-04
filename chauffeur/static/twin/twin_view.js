@@ -8,8 +8,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mountEditorCamera } from './editor/camera_controls.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
-import { buildTwin, buildOpeningPatch, FT, PICK_LAYER, polygon, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
+import { buildTwin, buildOpeningPatch, buildStructurePatch, FT, PICK_LAYER, polygon, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
 import { installOpeningPatch } from './opening_patch.js';
+import { structurePatch, installPatchCover } from './structure_patch.js';
 import { span as editSpan } from './edit_timing.js';
 import { heightAt } from './twin_roof.js';
 import { groundAt, buildingGround } from './twin_ground.js';
@@ -191,6 +192,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let generatedPorches = new Map(), generatedColumns = new Map();
   const pendingPostCover = new Set();
   const pendingItemPlans = new Map();
+  const pendingStructurePlans = new Map();
+  const pendingStructureScopes = new Map();
   const openingJobs = new Set(), openingVersions = new Map(), pendingOpeningWalls = new Map();
   const ghostOpeningPreviews = new Set(), ghostOpeningJobs = new Map();
   const porchGeometry = building => {
@@ -1566,7 +1569,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     // Previews may install a plan with deferred cover or an item change that
     // needs generation. An unchanged release plan must still finish that work.
-    hasPendingPreview() { return pendingPostCover.size > 0 || pendingItemPlans.size > 0; },
+    hasPendingPreview() { return pendingPostCover.size > 0 || pendingItemPlans.size > 0 || pendingStructurePlans.size > 0; },
     rebuildLevel(buildingId, levelId, flat, touched = null, { keep = false, postPreview = false } = {}) {
       const key = `${buildingId}:${levelId}`, group = twin?.groups.levels[key];
       const before = plan.buildings.find(b => b.id === buildingId), after = flat.buildings.find(b => b.id === buildingId);
@@ -1584,9 +1587,22 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // tinted/ghosted material per update churns the renderer's shader cache.
       const changedPieces = new Set();
       let patchedOpeningObjects = null;
+      const structureBaseline = pendingStructurePlans.get(buildingId) || before;
+      const structural = structurePatch(structureBaseline, after) || structurePatch(before, after) || pendingStructureScopes.get(buildingId);
+      if (structural) {
+        pendingStructurePlans.set(buildingId, structureBaseline);
+        const prior = pendingStructureScopes.get(buildingId);
+        if (prior) {
+          for (const name of ['walls', 'rooms', 'floors', 'children', 'owners'])
+            for (const id of prior[name]) structural[name].add(id);
+          structural.foundation ||= prior.foundation;
+          structural.fallback ||= prior.fallback;
+        }
+        pendingStructureScopes.set(buildingId, structural);
+      }
       const wallsBefore = new Map(before.walls.map(w => [w.id, w]));
       const roomsBefore = new Map(before.rooms.map(r => [r.id, r]));
-      const openingWalls = changedOpeningWalls(before, after, levelId);
+      const openingWalls = structural ? new Set() : changedOpeningWalls(before, after, levelId);
       const affected = (list, pieces) => touched && !(openingWalls.size && ['anchors', 'items'].includes(list))
         ? pieces.filter(p => touched[list]?.includes(p.id)) : pieces;
       const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -1985,7 +2001,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         && same(slabShape(before), slabShape(after)) && after.walls.length === before.walls.length
         && after.walls.every(w => same([w.from, w.to], [wallsBefore.get(w.id)?.from, wallsBefore.get(w.id)?.to]));
       if (postPreview && postsOnly) pendingPostCover.add(buildingId);
-      else if (!stairsOnly && changedPieces.size || pendingPostCover.has(buildingId)) {
+      else if (!structural && (!stairsOnly && changedPieces.size || pendingPostCover.has(buildingId))) {
         // Recutting a wall cannot change floor/ceiling cover. Retain the cold
         // snapshot: resampling already-batched slabs changes weather values at
         // boundary vertices (including roofs) on the real house fixture.
@@ -2004,7 +2020,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
       // A gesture deforms retained buffers in place; the next full rebuild
       // must regenerate this building from its final authoritative record.
-      if (twin.buildings?.has(buildingId) && (!keep || postsChanged)) twin.buildings.get(buildingId).model.stale = true;
+      if (twin.buildings?.has(buildingId) && (!keep || postsChanged || structural)) twin.buildings.get(buildingId).model.stale = true;
       for (const line of selectionLines) {
         const key = line.userData.selectionKey;
         if (!changedPieces.has(key)) continue;
@@ -2054,7 +2070,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     async settle(nextPlan, { buildingId = null, levelId = null, touched = null, selection = null, timing = null, op = null } = {}) {
       if (openingJobs.size) await Promise.all([...openingJobs]);
-      const beforePlan = pendingItemPlans.size ? {...plan, buildings: plan.buildings.map(b => pendingItemPlans.get(b.id) || b)} : plan;
+      const beforePlan = pendingItemPlans.size || pendingStructurePlans.size
+        ? {...plan, buildings: plan.buildings.map(b => pendingStructurePlans.get(b.id) || pendingItemPlans.get(b.id) || b)} : plan;
       const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       const deformable = new Set(['at', 'wall', 'host', 'offset', 'position', 'width', 'sill', 'head']);
       const hostedShape = b => ['openings', 'items', 'anchors'].map(list => (b[list] || [])
@@ -2070,7 +2087,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           || b.roofs?.find(r => r.id === p.host?.roof)?.level
           || b.levels?.[0]?.id) === id);
       const ids = list => list.map(p => p.id).sort();
-      const changed = [];
+      const changed = [], structuralPatches = new Map();
       let nextGutters=null;
       let rebuild = ghostOpeningPreviews.size > 0 || previous.size !== (nextPlan.buildings || []).length || !same(beforePlan.materials, nextPlan.materials)
         || fixtureModelsKey(beforePlan, kit, tier, {viewing: !editor}) !== fixtureModelsKey(nextPlan, kit, tier, {viewing: !editor});
@@ -2102,19 +2119,24 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
         const before = previous.get(after.id);
         if (!before || !same(ids(before.levels || []), ids(after.levels || []))) { rebuild = true; continue; }
+        const structural = structurePatch(before, after) || pendingStructureScopes.get(after.id);
+        if (structural) {
+          structuralPatches.set(after.id, structural);
+          if (structural.fallback) rebuild = true;
+        }
         // Changes outside the deformable level records still need the complete
         // generator (roofs, placement, materials, fixtures, and so on).
         const withoutPosts = record => { const {columns,...porch} = renderRecord(record); return porch; };
-        const fixed = b => Object.fromEntries(Object.entries(b).filter(([k]) => !['walls', 'rooms', 'openings', 'anchors', 'items', 'joints'].includes(k)).map(([k,v])=>[k,['porches','porches_detail'].includes(k) ? v.map(withoutPosts) : k==='porch' && v ? withoutPosts(v) : v]));
+        const fixed = b => Object.fromEntries(Object.entries(b).filter(([k]) => !['walls', 'rooms', 'openings', 'anchors', 'items', 'joints'].includes(k)).map(([k,v])=>[k,['porches','porches_detail'].includes(k) ? v.map(withoutPosts) : k==='porch' && v ? withoutPosts(v) : k==='levels' && structural ? v.map(({outline,footprint,...l})=>l) : v]));
         if (!same(fixed(before), fixed(after))) rebuild = true;
         // Only these placement/size fields can be deformed. Model, asset,
         // finishes and any future shape fields need selective regeneration.
-        if (!same(hostedShape(before), hostedShape(after))) rebuild = true;
+        if (!structural && !same(hostedShape(before), hostedShape(after))) rebuild = true;
         const openingWalls = changedOpeningWalls(before, after);
         if (openingWalls.size && openingPatchHasGhost(before, after, openingWalls)) rebuild = true;
         for (const level of after.levels || []) {
           for (const list of ['walls', 'rooms', 'openings'])
-            if (!same(ids(onLevel(before, list, level.id)), ids(onLevel(after, list, level.id)))) rebuild = true;
+            if (!structural && !same(ids(onLevel(before, list, level.id)), ids(onLevel(after, list, level.id)))) rebuild = true;
           const lists = ['walls', 'rooms', 'openings', 'anchors', 'items'];
           if (lists.some(list => !same(onLevel(before, list, level.id), onLevel(after, list, level.id))))
             changed.push({ buildingId: after.id, levelId: level.id });
@@ -2135,16 +2157,54 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         });
         selection = replacement ? { ...selection, [selection.pieceId !== undefined ? 'pieceId' : 'id']: replacement.id } : null;
       }
+      if (structuralPatches.size && !same(beforePlan.site, nextPlan.site)) rebuild = true;
       if (rebuild) {
+        for (const id of structuralPatches.keys()) if (twin?.buildings.has(id)) twin.buildings.get(id).model.stale = true;
         // rebuild owns the single bake restart on this path.
         await view.rebuild(nextPlan, { yardLater: true, timing });
         return { path: 'rebuild', selection, buildings: [] };
       }
       const version = ++revision;
       view.yardSettling = false; view.yardError = null;
+      // Generate off-scene once on release, including equal-plan kept releases.
+      // Never feed already stretched buffers back into the cold builders.
+      if (structuralPatches.size) {
+        pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore();
+        const shownPlan = plan;
+        const patches = [];
+        for (const [id, scope] of structuralPatches) {
+          const entry = twin.buildings.get(id), after = nextPlan.buildings.find(b => b.id === id);
+          const patch = buildStructurePatch(nextPlan, after, scope, kit, tier, {
+            showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor,
+            reuseMaterials: entry.model.materials,
+          });
+          patches.push({id, scope, entry, patch, stamp: openingVersions.get(id)});
+        }
+        await Promise.all(patches.map(p => p.patch.ready));
+        if (disposed || version !== revision || plan !== shownPlan
+            || patches.some(p => openingVersions.get(p.id) !== p.stamp)) {
+          for (const {entry, patch} of patches) disposeObject(patch.root, {keepMaterials: new Set(entry.model.materials.values())});
+          return {path: 'superseded', selection, buildings: []};
+        }
+        for (const {id, scope, entry, patch} of patches) {
+          const keys = new Set([...scope.owners].map(owner => `${id}:${owner}`));
+          const objects = installOpeningPatch(entry.model, patch, keys, {domains: entry.domains});
+          installPatchCover(twin.roofSurfaces.get(id), patch.roofSurfaces.get(id), keys);
+          for (const [name, material] of patch.materials) { entry.model.materials.set(name, material); twin.materials.set(name, material); }
+          for (const object of objects) captureBakeMaterials(object);
+          entry.model.stale = true;
+          pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); pendingItemPlans.delete(id);
+          disposeObject(patch.root, {keepMaterials: new Set([...entry.model.materials.values(), ...twin.materials.values()])});
+        }
+        twin.skyCover = createSkyCover(nextPlan, twin.roofSurfaces);
+        writeWeatherOpen(twin.root, twin.skyCover);
+        reflections.rebuild(nextPlan, twin.root);
+        paintSelection();
+      }
       // Each level compares against the same shown plan; rebuildLevel updates
       // plan itself, so restore that baseline between synchronous deforms.
       for (const change of changed) {
+        if (structuralPatches.has(change.buildingId)) continue;
         plan = beforePlan;
         const after = nextPlan.buildings.find(b => b.id === change.buildingId);
         // Hosts may move without changing a hosted record. Visit the level's
@@ -2202,7 +2262,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (effectsChanged) render();
       deferYard(nextPlan, version);
       startBake();
-      return { path: 'deform', selection, buildings: [...new Set(changed.map(c => c.buildingId))] };
+      return { path: structuralPatches.size ? 'patch' : 'deform', selection, buildings: [...new Set(changed.map(c => c.buildingId))] };
     },
     verifyParity() {
       if (openingJobs.size) return Promise.all([...openingJobs]).then(() => view.verifyParity());
@@ -2346,6 +2406,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       generatedColumns = new Map(nextPlan.buildings.map(b => [b.id,structuredClone(allPorches(b))]));
       pendingPostCover.clear();
       pendingItemPlans.clear();
+      pendingStructurePlans.clear();
+      pendingStructureScopes.clear();
       pendingOpeningWalls.clear(); ghostOpeningPreviews.clear();
       freezeViewerMatrices(twin, {editor});
       // A roof edit can reuse the entire yard. Its cover still follows the

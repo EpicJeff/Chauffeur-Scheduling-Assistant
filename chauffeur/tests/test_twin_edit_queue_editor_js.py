@@ -37,6 +37,10 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  // Real applyOpNow queue scenarios (also the common boot boundary for check-mode tests).
  // Count this release's settles independently of the initial boot/state draw.
  settles=0;
+ // This rig deliberately omits real structural settling. Exercise the safety
+ // lane with an unproven operation even after the wall corpus earns parity.
+ const {PARITY_PROVEN}=await import(file('static/twin/scene_parity.js'));
+ PARITY_PROVEN.delete('move_wall');
  const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
  for(const id of ['houses-panel','cc-confirm-modal','cc-input-modal','cc-choice-modal']){
   const node=document.getElementById(id);if(node){node.hidden=true;node.classList.add('hidden');}
