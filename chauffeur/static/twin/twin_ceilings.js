@@ -3,10 +3,9 @@ import { clipHalf, cutPolygons } from './pool_features.js';
 
 export { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
 
-const SLIVER_AREA = 1e-3;
 const DEGEN_AREA = 1e-9;
 const HEIGHT_EPS = 1e-5;
-const ROOF_EDGE_EPS = 1e-4; // Feet: close Float32 seams without bending a whole ceiling triangle.
+const BOUNDS_EPS = 1e-4; // Bounds culling tolerance only; never expand a roof footprint.
 
 function signedArea(poly) {
   let sum = 0;
@@ -137,21 +136,20 @@ function emitPoly(output, poly, heightFn) {
   }
 }
 
-function emitClipped(output, poly, height, flatZ) {
+function emitClipped(output, poly, height, flatZ, emit = emitPoly) {
   let minD = Infinity, maxD = -Infinity;
   for (const p of poly) {
     const d = height(p) - flatZ;
     if (d < minD) minD = d;
     if (d > maxD) maxD = d;
   }
-  if (minD >= -HEIGHT_EPS) { emitPoly(output, poly, () => flatZ); return; }
-  if (maxD <= HEIGHT_EPS) { emitPoly(output, poly, p => Math.min(flatZ, height(p))); return; }
+  if (minD >= -HEIGHT_EPS) { emit(output, poly, () => flatZ); return; }
+  if (maxD <= HEIGHT_EPS) { emit(output, poly, height); return; }
   const below = clipLinear(poly, p => height(p) - flatZ, false);
   const above = clipLinear(poly, p => height(p) - flatZ, true);
-  if (!below.length) { emitPoly(output, poly, () => flatZ); return; }
-  if (!above.length || polyArea(above) < SLIVER_AREA) { emitPoly(output, poly, p => Math.min(flatZ, height(p))); return; }
-  emitPoly(output, below, p => Math.min(flatZ, height(p)));
-  emitPoly(output, above, () => flatZ);
+  if (!below.length) { emit(output, poly, () => flatZ); return; }
+  emit(output, below, height);
+  if (above.length) emit(output, above, () => flatZ);
 }
 
 function initialPieces(outline, cuts = []) {
@@ -206,12 +204,27 @@ export function lowestSupportHeight(polygon, supports, cuts = []) {
   return minZ;
 }
 
-// Flat ceiling at flatZ over room.polygon minus cuts (stair holes / exclusions).
-// Wherever a support underside (already -0.02) dips below flatZ, the ceiling
-// follows that support instead; everywhere else it is flat at flatZ. Each part
-// stays in the domain group of the support above it (or fallbackGroup).
-// requireSupport drops uncovered parts; roofCaps also limits slab-owned parts.
-export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackGroup = null, requireSupport = false, roofCaps = [] } = {}) {
+// Prepare shared roof planes once per generator build, then filter per room.
+export function prepareCeilingCaps(positions) {
+  const caps = [];
+  for (let i = 0; i < positions.length; i += 9) {
+    const tri = [0, 3, 6].map(j => positions.slice(i + j, i + j + 3));
+    const [a, b, c] = tri;
+    const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if (Math.abs(cross) < 1e-8) continue;
+    const dx = ((b[2] - a[2]) * (c[1] - a[1]) - (c[2] - a[2]) * (b[1] - a[1])) / cross;
+    const dy = ((b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2])) / cross;
+    caps.push({ tri, sign: Math.sign(cross), minHeight: Math.min(a[2], b[2], c[2]) - .02,
+      height: p => a[2] + dx * (p[0] - a[0]) + dy * (p[1] - a[1]) - .02,
+      bounds: [Math.min(a[0], b[0], c[0]), Math.min(a[1], b[1], c[1]), Math.max(a[0], b[0], c[0]), Math.max(a[1], b[1], c[1])] });
+  }
+  return caps;
+}
+
+// Flat ceiling over room.polygon minus cuts, limited by support undersides.
+// Support order owns domains; roof caps also limit slab-owned parts. Parts
+// below floorZ are clipped; requireSupport drops uncovered parts.
+export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackGroup = null, requireSupport = false, roofCaps = [], preparedCaps = null, floorZ = -Infinity } = {}) {
   const patches = new Map();
   if (!(room?.polygon?.length >= 3) || !Number.isFinite(flatZ)) return patches;
   let remaining = initialPieces(room.polygon, cuts);
@@ -226,36 +239,50 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
   // Support order owns visibility (a slab above still owns its ceiling), but
   // must not let that ceiling pass through a lower, retained roof. Partition
   // at the actual roof triangles and their height exchanges before emitting.
-  const caps = [];
-  for (let i = 0; i < roofCaps.length; i += 9) {
-    const tri = [0, 3, 6].map(j => roofCaps.slice(i + j, i + j + 3));
-    const [a, b, c] = tri;
-    const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-    if (Math.abs(cross) < 1e-8) continue;
-    const dx = ((b[2] - a[2]) * (c[1] - a[1]) - (c[2] - a[2]) * (b[1] - a[1])) / cross;
-    const dy = ((b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2])) / cross;
-    caps.push({ tri, sign: Math.sign(cross), minHeight: Math.min(a[2], b[2], c[2]) - .02,
-      height: p => a[2] + dx * (p[0] - a[0]) + dy * (p[1] - a[1]) - .02,
-      bounds: [Math.min(a[0], b[0], c[0]), Math.min(a[1], b[1], c[1]), Math.max(a[0], b[0], c[0]), Math.max(a[1], b[1], c[1])] });
+  const roomBounds = [0, 1].map(axis => Math.min(...room.polygon.map(p => p[axis])))
+    .concat([0, 1].map(axis => Math.max(...room.polygon.map(p => p[axis]))));
+  const caps = [], edges = [];
+  const emitSurface = (output, poly, height) => {
+    const clipped = Number.isFinite(floorZ) ? clipLinear(poly, p => height(p) - floorZ, true) : poly;
+    if (!clipped.length) return;
+    emitPoly(output, clipped, height);
+    // Keep polygon boundaries (not triangulation diagonals). Opposite sides
+    // of a shared interval can meet at different heights, including T joins.
+    const winding = Math.sign(signedArea(clipped));
+    for (let i = 0; i < clipped.length; i++) {
+      const a = clipped[i], b = clipped[(i + 1) % clipped.length];
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (length < 1e-6) continue;
+      const forward = b[0] - a[0] > 1e-8 || (Math.abs(b[0] - a[0]) <= 1e-8 && b[1] > a[1]) ? 1 : -1;
+      const dx = forward * (b[0] - a[0]) / length, dy = forward * (b[1] - a[1]) / length;
+      const offset = dx * a[1] - dy * a[0];
+      const ta = dx * a[0] + dy * a[1], tb = dx * b[0] + dy * b[1];
+      edges.push({ output, height, dx, dy, offset, a, side: winding * forward, lo: Math.min(ta, tb), hi: Math.max(ta, tb) });
+    }
+  };
+  for (const cap of preparedCaps || prepareCeilingCaps(roofCaps)) {
+    const { tri, height, bounds, minHeight } = cap;
+    // Filter once per room, before partitioning each support patch.
+    if (flatZ <= minHeight + HEIGHT_EPS || [0, 1].some(axis => bounds[axis] > roomBounds[axis + 2] + BOUNDS_EPS
+      || bounds[axis + 2] < roomBounds[axis] - BOUNDS_EPS)) continue;
+    const eligible = Number.isFinite(floorZ) ? clipLinear(tri, p => height(p) + .02 - floorZ, true) : tri;
+    if (!eligible.length) continue;
+    caps.push({ ...cap, tri: eligible });
   }
   const emit = (output, poly, height) => {
     let parts = [{ poly, height }];
     for (const cap of caps) {
-      if (flatZ <= cap.minHeight + HEIGHT_EPS) continue;
       const next = [];
       for (const part of parts) {
         if (part.poly.every(p => part.height(p) <= cap.height(p) + HEIGHT_EPS)
-            || [0, 1].some(axis => part.poly.every(p => p[axis] < cap.bounds[axis] - ROOF_EDGE_EPS)
-              || part.poly.every(p => p[axis] > cap.bounds[axis + 2] + ROOF_EDGE_EPS))) {
+            || [0, 1].some(axis => part.poly.every(p => p[axis] < cap.bounds[axis] - BOUNDS_EPS)
+              || part.poly.every(p => p[axis] > cap.bounds[axis + 2] + BOUNDS_EPS))) {
           next.push(part); continue;
         }
         let inside = part.poly;
         const outside = [];
-        for (let j = 0; j < 3 && inside.length; j++) {
-          const p = cap.tri[j], q = cap.tri[(j + 1) % 3];
-          const dx = q[0] - p[0], dy = q[1] - p[1], length = Math.hypot(dx, dy);
-          const shift = [cap.sign * dy / length * ROOF_EDGE_EPS, -cap.sign * dx / length * ROOF_EDGE_EPS];
-          const a = p.map((v, k) => v + (shift[k] || 0)), b = q.map((v, k) => v + (shift[k] || 0));
+        for (let j = 0; j < cap.tri.length && inside.length; j++) {
+          const a = cap.tri[j], b = cap.tri[(j + 1) % cap.tri.length];
           const out = clipHalf(inside, a, b, -cap.sign);
           if (out.length && polyArea(out) > DEGEN_AREA) outside.push(out);
           inside = clipHalf(inside, a, b, cap.sign);
@@ -273,27 +300,17 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
       }
       parts = next;
     }
-    const start = output.length;
-    for (const part of parts) emitClipped(output, part.poly, part.height, flatZ);
-    // Adjacent roof footprints can have different underside heights at their
-    // shared edge. Close that edge at the lower limit too; Float32 roof cuts
-    // and room coordinates can otherwise leave a vertex on the wrong side.
-    for (let i = start; i < output.length; i += 3) {
-      const p = output.slice(i, i + 2).map(Math.fround);
-      for (const cap of caps) {
-        if ([0, 1].some(axis => p[axis] < cap.bounds[axis] - 1e-6 || p[axis] > cap.bounds[axis + 2] + 1e-6)) continue;
-        if (cap.tri.every((a, j) => {
-          const b = cap.tri[(j + 1) % 3];
-          return cap.sign * ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) >= -1e-6;
-        })) output[i + 2] = Math.min(output[i + 2], cap.height(p));
-      }
-    }
+    for (const part of parts) emitClipped(output, part.poly, part.height, flatZ, emitSurface);
   };
 
   for (const { group, positions, offset = 0.02 } of supports) {
     if (!remaining.length) break;
     const output = outputFor(group);
     for (let i = 0; i < positions.length && remaining.length; i += 9) {
+      if (Math.max(positions[i], positions[i + 3], positions[i + 6]) < roomBounds[0] - BOUNDS_EPS
+        || Math.min(positions[i], positions[i + 3], positions[i + 6]) > roomBounds[2] + BOUNDS_EPS
+        || Math.max(positions[i + 1], positions[i + 4], positions[i + 7]) < roomBounds[1] - BOUNDS_EPS
+        || Math.min(positions[i + 1], positions[i + 4], positions[i + 7]) > roomBounds[3] + BOUNDS_EPS) continue;
       const tri = [0, 3, 6].map(j => positions.slice(i + j, i + j + 3));
       const [a, b, c] = tri;
       const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
@@ -304,12 +321,14 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
         const v = ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / cross;
         return a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]) - offset;
       };
+      const eligible = Number.isFinite(floorZ) ? clipLinear(tri, p => height(p) + offset - floorZ, true) : tri;
+      if (!eligible.length) continue;
       const nextRemaining = [];
       for (const part of remaining) {
         let inside = part;
         const outsides = [];
-        for (let j = 0; j < 3 && inside.length; j++) {
-          const p0 = tri[j], p1 = tri[(j + 1) % 3];
+        for (let j = 0; j < eligible.length && inside.length; j++) {
+          const p0 = eligible[j], p1 = eligible[(j + 1) % eligible.length];
           const out = clipHalf(inside, p0, p1, -sign);
           if (out.length && polyArea(out) > DEGEN_AREA) outsides.push(out);
           inside = clipHalf(inside, p0, p1, sign);
@@ -329,6 +348,28 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
   if (remaining.length && fallback && !requireSupport) {
     const output = outputFor(fallback);
     for (const part of remaining) emit(output, part, () => flatZ);
+  }
+  // Close only real discontinuities. The faces use the upper patch's existing
+  // output/domain, so batching, finish, draws and samplers are unchanged.
+  for (let i = 0; i < edges.length; i++) for (let j = i + 1; j < edges.length; j++) {
+    const a = edges[i], b = edges[j];
+    if (a.side === b.side || Math.abs(a.dx * b.dy - a.dy * b.dx) > 1e-5
+      || Math.abs(a.dx * b.a[1] - a.dy * b.a[0] - a.offset) > 1e-5) continue;
+    const lo = Math.max(a.lo, b.lo), hi = Math.min(a.hi, b.hi);
+    if (hi - lo < 1e-6) continue;
+    const point = t => [a.dx * t - a.dy * a.offset, a.dy * t + a.dx * a.offset];
+    const p = point(lo), q = point(hi), dp = a.height(p) - b.height(p), dq = a.height(q) - b.height(q);
+    if (Math.max(Math.abs(dp), Math.abs(dq)) <= .02) continue;
+    const cuts = dp * dq < 0 ? [lo, lo + (hi - lo) * dp / (dp - dq), hi] : [lo, hi];
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      let p = point(cuts[k]), q = point(cuts[k + 1]);
+      const low = a.height(point((cuts[k] + cuts[k + 1]) / 2)) < b.height(point((cuts[k] + cuts[k + 1]) / 2)) ? a : b;
+      const high = low === a ? b : a;
+      if (low.side < 0) [p, q] = [q, p];
+      const v = [p[0], p[1], low.height(p)], w = [q[0], q[1], low.height(q)];
+      const x = [p[0], p[1], high.height(p)], y = [q[0], q[1], high.height(q)];
+      high.output.push(...v, ...x, ...y, ...v, ...y, ...w);
+    }
   }
   for (const [group, output] of [...patches]) if (!output.length) patches.delete(group);
   return patches;

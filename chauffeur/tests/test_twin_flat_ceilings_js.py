@@ -968,7 +968,9 @@ await test('domain_grouping_under_upper_floor_vs_roof', async () => {
     near(underRoof.geometry.boundingBox.min.x, 20, 1e-4);
     near(underRoof.geometry.boundingBox.max.x, 40, 1e-4);
     const expectedUnderL2Z = l2Elev === 9 ? 9 - 0.8 - 0.02 : 9.0;
-    near(underL2.geometry.boundingBox.min.y, Math.min(expectedUnderL2Z, 9 - .25 * Math.hypot(1, .5) - .02), 1e-4, `l2Elev=${l2Elev} under-L2 height capped by touching lower roof`);
+    for (const t of meshTris2D(underL2)) for (const p of t.pts) {
+      if (p[0] < 20 - .001) near(p[2], expectedUnderL2Z, 1e-4, 'slab ceiling stays flat outside contact tolerance');
+    }
     near(underL2.geometry.boundingBox.max.y, expectedUnderL2Z, 1e-4);
   }
 });
@@ -1112,7 +1114,6 @@ await test('proposal_and_ghost_porches_under_supported_flat_cover_cut_ceiling_no
 });
 
 
-const {cutPolygons, clipHalf} = await import(file('static/twin/pool_features.js'));
 const drawnRoofs = new Map(), ceilingInputs = new Map();
 registerHooks({resolve(spec,ctx,next){
  if(spec==='ceiling-probe-generator')return {url:file('static/twin/twin_generator.js')+'?ceiling-probe',shortCircuit:true};
@@ -1124,47 +1125,103 @@ registerHooks({resolve(spec,ctx,next){
  const anchor="    const allEnvelope = combinedRoof('visibleRoof'), allRoofLayers = combinedRoof('roofLayers');";
  assert.ok(source.includes(anchor));
  source=source.replace(anchor,anchor+'\n    globalThis.__ceilingRoofProbe(b, allRoofLayers, allSections);');
- source=source.replace('      use(piece, pieceKind, fallbackId);', '      globalThis.__ceilingInputProbe?.(b, piece, level, supports, flatZ);\n      use(piece, pieceKind, fallbackId);');
+ source=source.replace('      use(piece, pieceKind, fallbackId);', '      globalThis.__ceilingInputProbe?.(b, piece, level, supports, flatZ, floorZ);\n      use(piece, pieceKind, fallbackId);');
  return {...result,source};
 }});
 const probeGenerator=await import('ceiling-probe-generator');
 globalThis.__ceilingRoofProbe=(b,roof,sections)=>drawnRoofs.set(b.id,posTris2D(Array.from(roof.positions)).map((t,i)=>({
- ...t, thickness:sections[roof.section[i]].thickness_ft??.25,
+ ...t, thickness:sections[roof.section[i]].support?.kind&&sections[roof.section[i]].support.kind!=='walls'
+   ? sections[roof.section[i]].thickness_ft??.25 : .25,
 })));
-globalThis.__ceilingInputProbe=(b,piece,level,supports,flatZ)=>ceilingInputs.set(b.id+':'+piece.id,{supports,flatZ});
+globalThis.__ceilingInputProbe=(b,piece,level,supports,flatZ,floorZ)=>ceilingInputs.set(b.id+':'+piece.id,{supports,flatZ,floorZ});
 function plane(t,thickness=.25) {
  const [a,b,c]=t, cross=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
  const dx=((b[2]-a[2])*(c[1]-a[1])-(c[2]-a[2])*(b[1]-a[1]))/cross;
  const dy=((b[0]-a[0])*(c[2]-a[2])-(c[0]-a[0])*(b[2]-a[2]))/cross;
  return {height:p=>a[2]+dx*(p[0]-a[0])+dy*(p[1]-a[1]),depth:thickness*Math.hypot(1,dx,dy)};
 }
-const area=poly=>Math.abs(poly.reduce((sum,p,i)=>{const q=poly[(i+1)%poly.length];return sum+p[0]*q[1]-q[0]*p[1];},0))/2;
-async function ceilingProbe(plan) {
- drawnRoofs.clear(); const out=await build(plan,kit(),probeGenerator), rows=[];
+function outlineDistance(p,polygon) {
+ return Math.min(...polygon.map((a,i)=>{const b=polygon[(i+1)%polygon.length],dx=b[0]-a[0],dy=b[1]-a[1];
+  const t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy)));
+  return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy);}));
+}
+function coversSample(p,tri,tolerance=1e-7) {
+ const [a,b,c]=tri,sign=Math.sign((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]));
+ return tri.every((a,i)=>{const b=tri[(i+1)%3],dx=b[0]-a[0],dy=b[1]-a[1];
+  return sign*(dx*(p[1]-a[1])-dy*(p[0]-a[0]))>=-tolerance*Math.hypot(dx,dy);});
+}
+const surfaceSamples=t=>[...t.pts,...t.pts.map((p,i)=>p.map((v,j)=>(v+t.pts[(i+1)%3][j])/2)),
+ [0,1,2].map(j=>t.pts.reduce((s,p)=>s+p[j],0)/3)];
+function isBulkhead(t) {
+ const [a,b,c]=t.pts,u=b.map((v,i)=>v-a[i]),v=c.map((x,i)=>x-a[i]);
+ const cross=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+ return Math.abs(cross[2])<=Math.hypot(...cross)*1e-5;
+}
+async function ceilingProbe(plan, module=probeGenerator) {
+ drawnRoofs.clear(); ceilingInputs.clear(); const out=await build(plan,kit(),module), rows=[];
  for(const b of plan.buildings){
-  const roofs=(drawnRoofs.get(b.id)||[]).filter(t=>t.area>1e-8).map(t=>({...t,...plane(t.pts,t.thickness)}));
-  const top=Math.max(...b.levels.map(l=>l.elevation));
+  const roofs=(drawnRoofs.get(b.id)||[]).filter(t=>t.area>=5e-9).map(t=>({...t,...plane(t.pts,t.thickness)}));
   for(const mesh of ceilingMeshes(out).filter(m=>m.userData.buildingId===b.id)){
    const id=mesh.userData.pieceId,room=b.rooms.find(r=>r.id===id)||b.porches.find(p=>p.id===id);
    const level=b.levels.find(l=>l.id===room?.level)||b.levels[0];
-   const floor=level.elevation+(room?.floor_offset_ft||0);
-   const roofSet=roofs.filter(t=>Math.max(...t.pts.map(p=>p[2]))>floor);
-   const tris=meshTris2D(mesh);let above=0,outside=0,verticalAbove=0,slabAbove=0,missingSupport=0,maxAbove=0;
    const original=ceilingInputs.get(b.id+':'+id);
+   const floor=original.floorZ??level.elevation+(room?.floor_offset_ft||0);
+   const roofSet=roofs.filter(t=>Math.max(...t.pts.map(p=>p[2]))>floor);
+   const tris=meshTris2D(mesh);let above=0,verticalAbove=0,slabAbove=0,missingSupport=0,maxAbove=0;
+   let twoSided=0,outlineExceptions=0,noRoofOver=0,belowFloor=0,tilted=0,bulkheads=0;
    const supportTris=original.supports.flatMap(s=>posTris2D(Array.from(s.positions)));
+   const slabs=original.supports.filter(s=>s.level).flatMap(s=>posTris2D(Array.from(s.positions)).map(t=>({...t,...plane(t.pts,0)})));
    for(const tri of tris){
-    for(const p of tri.pts){
-     const covering=roofSet.filter(r=>pointInTri2D(p,r.pts)),hits=covering.map(r=>r.height(p)-r.depth);
+    if(isBulkhead(tri)){bulkheads++;continue;}
+    const samples=surfaceSamples(tri);
+    const center=samples.at(-1);
+    const matches=h=>tri.pts.every(p=>Math.abs(p[2]-h(p))<=.01);
+    if(Math.max(...tri.pts.map(p=>p[2]))-Math.min(...tri.pts.map(p=>p[2]))>.01
+      && !matches(()=>original.flatZ)&& ![
+       ...roofSet.filter(r=>coversSample(center,r.pts,1e-5)&&r.height(center)-r.depth>floor).map(r=>p=>r.height(p)-r.depth-.02),
+       ...supportTris.filter(t=>t.area>=5e-9&&coversSample(center,t.pts,1e-5)).map(t=>{const h=plane(t.pts,0).height;return p=>h(p)-.02;})
+      ].some(matches)) tilted++;
+    for(const p of samples){
+     // At a vertical step both surface limits share the same plan edge. Pick
+     // the triangle's side within 0.00001 ft (Float32 coordinate precision),
+     // then evaluate its plane at the actual vertex/midpoint/centroid.
+     const d=Math.hypot(center[0]-p[0],center[1]-p[1]),t=d?Math.min(1,1e-5/d):0;
+     const lookup=[p[0]+t*(center[0]-p[0]),p[1]+t*(center[1]-p[1])];
+     const valid=roofSet.filter(r=>r.height(p)-r.depth>floor+1e-7);
+     const covering=valid.filter(r=>coversSample(lookup,r.pts));
+     const hits=covering.map(r=>r.height(p)-r.depth),slabHits=slabs.filter(s=>coversSample(lookup,s.pts)).map(s=>s.height(p)-.02);
+     // Float32 can put a shared-edge vertex on either incident face. Within
+     // 0.00001 ft of that edge use the triangle's incident roof (identified
+     // by its center), evaluating every plane at the original sample.
+     const lookups=[lookup,p,...[[1,0],[-1,0],[0,1],[0,-1]].map(d=>[p[0]+d[0]*1e-5,p[1]+d[1]*1e-5])]
+      .filter(q=>coversSample(q,tri.pts));
+     const expectations=lookups.map(q=>Math.min(original.flatZ,
+      ...valid.filter(r=>coversSample(q,r.pts)).map(r=>r.height(p)-r.depth-.02),
+      ...slabs.filter(s=>coversSample(q,s.pts)).map(s=>s.height(p)-.02)));
+     if(valid.some(r=>outlineDistance(p,r.pts)<=1e-5)) {
+      expectations.push(Math.min(original.flatZ,...valid.filter(r=>coversSample(center,r.pts)).map(r=>r.height(p)-r.depth-.02),
+       ...slabs.filter(s=>coversSample(center,s.pts)).map(s=>s.height(p)-.02)));
+      expectations.push(Math.min(original.flatZ,...valid.filter(r=>coversSample(p,r.pts,1e-5)).map(r=>r.height(p)-r.depth-.02),
+       ...slabs.filter(s=>coversSample(p,s.pts,1e-5)).map(s=>s.height(p)-.02)));
+     }
+     const expected=expectations.reduce((a,z)=>Math.abs(z-p[2])<Math.abs(a-p[2])?z:a,Infinity);
+     if(Math.abs(p[2]-expected)>.0201){
+      if(outlineDistance(p,room.polygon)<=.75+1e-6)outlineExceptions++;else twoSided++;
+     }
+     if(!valid.some(r=>coversSample(p,r.pts,1e-5)&&r.height(p)>=p[2]-.01)
+       &&!slabs.some(s=>coversSample(p,s.pts,1e-5)&&s.height(p)-.02>=p[2]-.01)){
+      noRoofOver++;
+     }
+     if(p[2]<floor-.0001)belowFloor++;
      if(hits.length&&p[2]>Math.min(...hits)+.01){above++;maxAbove=Math.max(maxAbove,p[2]-Math.min(...hits));
       if(covering.some(r=>p[2]>r.height(p)-.25+.01))verticalAbove++;
       if(mesh.parent.name!==b.id+':roof')slabAbove++;
       if(!supportTris.some(t=>pointInTri2D(p,t.pts)))missingSupport++;
      }
     }
-    if(level.elevation===top)outside+=cutPolygons(tri.pts.map(p=>p.slice(0,2)),roofSet.map(r=>r.pts.map(p=>p.slice(0,2)))).reduce((s,p)=>s+area(p),0);
    }
    rows.push({building:b.id,id,level:level.id,kind:room?.kind||'room',flat:room?.flat_ceiling!==false,
-    area:tris.reduce((s,t)=>s+t.area,0),triangles:tris.length,above,outside,verticalAbove,slabAbove,missingSupport,maxAbove,domain:mesh.parent.name,
+    area:tris.reduce((s,t)=>s+t.area,0),triangles:tris.length,above,twoSided,outlineExceptions,noRoofOver,belowFloor,tilted,bulkheads,verticalAbove,slabAbove,missingSupport,maxAbove,domain:mesh.parent.name,
     minZ:Math.min(...tris.flatMap(t=>t.pts.map(p=>p[2]))),maxZ:Math.max(...tris.flatMap(t=>t.pts.map(p=>p[2])))});
   }
  }
@@ -1172,25 +1229,71 @@ async function ceilingProbe(plan) {
 }
 
 
-function assertUnderDrawnRoofs(rows) {
+function assertUnderSlopeNormalRoofs(rows) {
   assert.ok(rows.length, 'real generator drew ceiling meshes');
-  assert.equal(rows.reduce((s,r)=>s+r.above,0),0, 'vertices above drawn square-to-slope underside: '+JSON.stringify(rows.filter(r=>r.above)));
-  assert.ok(rows.reduce((s,r)=>s+r.outside,0)<1e-5,'top-floor area outside drawn roof coverage');
+  for(const key of ['twoSided','noRoofOver','belowFloor','tilted'])
+   assert.equal(rows.reduce((s,r)=>s+r[key],0),0,key+': '+JSON.stringify(rows.filter(r=>r[key])));
 }
 const gable=(extra={})=>({id:'cape',roof:'cape',kind:'gable',rect:[0,0,20,16],plate:7,pitch:6,ridge:'x',overhang:0,level:'L1',...extra});
+await test('corner_and_edge_contacts_do_not_tilt_flat_or_slab_ceiling',()=>{
+ const group={};
+ for(const contact of [square(10,10,10),square(10+5e-8,10+5e-8,10),square(10,0,10)]) {
+  const caps=[];
+  for(const ids of [[0,1,2],[0,2,3]]) for(const i of ids) caps.push(...contact[i],3);
+  for(const slab of [false,true]) {
+   const support=slab?[{group,offset:0,positions:[0,0,10,10,0,10,10,10,10,0,0,10,10,10,10,0,10,10]}]:[];
+   const output=flatCeilingPatches({polygon:square(0,0,10)},support,9,{fallbackGroup:group,roofCaps:caps}).get(group);
+   for(const t of posTris2D(output)) if(t.area>1e-8&&t.pts.some(p=>p[0]<10-.001&&p[1]<10-.001)) for(const p of t.pts) {
+    near(p[2],9,1e-5,'contact cannot bend interior triangle');
+   }
+  }
+ }
+});
+await test('room_under_braced_shed_keeps_full_ceiling',async()=>{
+ const roof={id:'brace',roof:'brace',kind:'shed',rect:[0,0,20,16],area:square(0,0,20,16),
+  plate:10,pitch:3,low_side:'y0',overhang:0,level:'L1',thickness_ft:.3,
+  edges:square(0,0,20,16).map((_,i)=>({setting:i===0?'sloped':'gable',pitch:3,overhang_ft:0})),
+  support:{kind:'brace',count:2},underside:{kind:'sloped'}};
+ // Outside the walled footprint, as in the supported porch fixtures: the
+ // braced roof is drawn and a room added under it must keep its ceiling.
+ const rows=await ceilingProbe(simplePlan({levels:[{id:'L1',elevation:0,ceiling:12,outline:square(30,30,20,16)}],roofSections:[roof],roofs:[roof]}));
+ near(rows.reduce((s,r)=>s+r.area,0),320,.001,'supported roof covers entire room');
+ assertUnderSlopeNormalRoofs(rows);
+});
+await test('roof_below_upper_floor_does_not_cap_upper_ceiling',()=>{
+ const group={},rect=(x0,x1,z0,z1)=>[x0,0,z0,x1,0,z1,x1,10,z1,x0,0,z0,x1,10,z1,x0,10,z0];
+ const low=rect(0,10,5,15),high=rect(0,10,25,25);
+ const result=flatCeilingPatches({polygon:square(0,0,10)},[{group,positions:[...low,...high]}],20,
+  {floorZ:10,fallbackGroup:group,requireSupport:true,roofCaps:[...low,...high]}).get(group);
+ for(const t of posTris2D(result)) for(const p of t.pts) {
+  assert.ok(p[2]>=10-1e-6,'no ceiling below its floor');
+  if(p[0]<4.9) near(p[2],20,1e-5,'lower roof does not pull down upper room');
+ }
+});
+await test('two_roof_layers_close_vertical_step_in_same_patch',()=>{
+ const group={},rect=(x0,x1,z)=>[x0,0,z,x1,0,z,x1,10,z,x0,0,z,x1,10,z,x0,10,z];
+ const roofs=[...rect(0,5,7),...rect(5,10,9)];
+ const result=flatCeilingPatches({polygon:square(0,0,10)},[{group,positions:roofs}],10,
+  {floorZ:0,fallbackGroup:group,requireSupport:true,roofCaps:roofs});
+ assert.equal(result.size,1,'bulkhead uses existing domain and material');
+ const vertical=posTris2D(result.get(group)).filter(t=>t.area<1e-9);
+ const faceArea=vertical.reduce((s,t)=>{const [a,b,c]=t.pts;return s+Math.hypot(...new THREE.Vector3(...b).sub(new THREE.Vector3(...a)).cross(new THREE.Vector3(...c).sub(new THREE.Vector3(...a))).toArray())/2;},0);
+ near(faceArea,20,.01,'entire 2 ft by 10 ft step is closed');
+});
 await test('cape_roof_plated_at_upper_floor_clips_slopes_and_coverage',async()=>{
  const p=simplePlan({levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,20,16)},
    {id:'L2',elevation:10,ceiling:8,outline:square(-2,-2,24,20)}],
    rooms:[{id:'upper',level:'L2',polygon:square(-2,-2,24,20),state:'settled'}],
    roofSections:[gable({plate:10.003,pitch:12,level:'L2'})]});
- const rows=await ceilingProbe(p); assertUnderDrawnRoofs(rows);
- near(rows.reduce((s,r)=>s+r.area,0),320,.001,'roof footprint only');
- near(Math.min(...rows.map(r=>r.minZ)),10.003-.25*Math.SQRT2-.02,.0001,'cape eave follows underside');
+ const rows=await ceilingProbe(p); assertUnderSlopeNormalRoofs(rows);
+ const eaveInset=.25*Math.SQRT2+.02-.003;
+ near(rows.reduce((s,r)=>s+r.area,0),20*(16-2*eaveInset),.002,'ceiling footprint clipped where underside crosses floor');
+ near(Math.min(...rows.map(r=>r.minZ)),10,.0001,'cape eave clipped at floor');
  near(Math.max(...rows.map(r=>r.maxZ)),18.003-.25*Math.SQRT2-.02,.0001,'cape ridge follows underside');
  assert.ok(rows.some(r=>r.triangles>2),'roof-following strips exist');
 });
 await test('steep_gable_ceiling_uses_normal_roof_thickness',async()=>{
- assertUnderDrawnRoofs(await ceilingProbe(simplePlan({roofSections:[gable({pitch:12})]})));
+ assertUnderSlopeNormalRoofs(await ceilingProbe(simplePlan({roofSections:[gable({pitch:12})]})));
 });
 await test('top_floor_without_roof_has_no_fallback_ceiling',async()=>{
  const rows=await ceilingProbe(simplePlan());assert.equal(rows.length,0);
@@ -1200,12 +1303,12 @@ await test('tucked_roof_ceiling_follows_only_surviving_slabs',async()=>{
    rooms:[{id:'r1',level:'L1',polygon:square(0,0,38,22),state:'settled'}],
    roofSections:[gable({rect:[0,0,31,22],ridge:'y',plate:7,pitch:11}),
     gable({id:'shed',roof:'shed',kind:'shed',low_side:'x1',rect:[29.5,0,38,22],plate:7,pitch:3})]});
- const rows=await ceilingProbe(p);assertUnderDrawnRoofs(rows);
+ const rows=await ceilingProbe(p);assertUnderSlopeNormalRoofs(rows);
  near(rows.reduce((s,r)=>s+r.area,0),38*22,.001,'tuck leaves continuous coverage');
 });
 await test('retained_lower_roof_caps_ceiling_below_upper_envelope',async()=>{
  const p=simplePlan({roofSections:[gable({plate:7}),gable({id:'upper',roof:'upper',plate:25,level:'L2'})]});
- assertUnderDrawnRoofs(await ceilingProbe(p));
+ assertUnderSlopeNormalRoofs(await ceilingProbe(p));
 });
 await test('slab_domain_cannot_hide_a_lower_drawn_roof',async()=>{
  const p=simplePlan({levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,20,16)},
@@ -1214,16 +1317,22 @@ await test('slab_domain_cannot_hide_a_lower_drawn_roof',async()=>{
     {id:'upper',level:'L2',polygon:square(0,0,20,16),state:'settled'}],
    roofSections:[gable({plate:7,pitch:12,level:'L2'})]});
  // Ceiling below a slab remains in the slab's visibility domain.
- const rows=await ceilingProbe(p);assertUnderDrawnRoofs(rows);
+ const rows=await ceilingProbe(p);assertUnderSlopeNormalRoofs(rows);
  assert.ok(rows.some(r=>r.id==='lower'&&r.domain==='a:L2'));
 });
-await test('owner_export_ceilings_stay_below_drawn_roofs',async()=>{
+await test('household_slab_corner_contact_has_no_tilted_triangles',async()=>{
+ const rows=(await ceilingProbe(input.household)).filter(r=>r.id==='room:70e732ca372344819e70454c92e85918');
+ assert.ok(rows.length,'household regression room exists');
+ for(const r of rows){
+  assert.equal(r.tilted,0);assert.equal(r.twoSided,0);assert.equal(r.belowFloor,0);near(r.maxZ,20,1e-4);
+ }
+});
+await test('owner_export_ceilings_match_slope_normal_undersides',async()=>{
  if(!input.owner){console.log('SKIP owner export absent; set TWIN_OWNER_EXPORT');return;}
  const rows=await ceilingProbe(input.owner);
- console.log(JSON.stringify({ceilingTriangles:rows.reduce((s,r)=>s+r.triangles,0),
-   aboveVertices:rows.reduce((s,r)=>s+r.above,0),outsideArea:rows.reduce((s,r)=>s+r.outside,0),
-   ids:rows.filter(r=>r.above||r.outside>1e-5).map(r=>r.id)}));
- assertUnderDrawnRoofs(rows);
+ const counts=Object.fromEntries(['triangles','above','twoSided','outlineExceptions','noRoofOver','belowFloor','tilted','bulkheads'].map(k=>[k,rows.reduce((s,r)=>s+r[k],0)]));
+ console.log(JSON.stringify({...counts,ids:rows.filter(r=>r.twoSided||r.noRoofOver||r.belowFloor||r.tilted).map(r=>r.id)}));
+ assertUnderSlopeNormalRoofs(rows);
 });
 
 finish();

@@ -39,6 +39,26 @@ tasks in order; Claude reviews each (Gemini is out until Dec 8).
 - Gate: `test_twin_flat_ceilings_js.py`, `test_twin_ceiling_roof_slots_js.py`,
   `test_twin_flat_ceiling_card_js.py`, `test_twin_roof_join_cost_js.py`,
   `test_twin_roof_tuck_js.py`, `test_twin_wall_tops_js.py`.
+- Owner decision: a building with no drawn roof keeps the flat fallback
+  (folded into the next fix round with a test).
+
+## Task 5 (Codex): stairwell ceilings (own piece, after Tasks 1+4 land)
+
+- Field `ceiling: 'flat'|'sloped'` on building stairs, default flat when
+  absent: `services/twin_model_ops.py` (~1438-1466, add/update stair),
+  `services/twin_plan.py` (~621 validation), Argyle tool text in
+  `services/agent_tools_v2.py` (~8135), stair card `static/twin/editor/stair_shelf.js`
+  / `selection_fields.js`.
+- Geometry in `twin_generator.js` near `drawFlatCeiling` (stair cuts ~2816)
+  and `twin_ceilings.js`: Flat = patch over the stair opening at the upper
+  level's ceiling line (roof rule applies), minus upstairs room ceilings;
+  Sloped = soffit from lower ceiling line at `from` to upper ceiling line at
+  `to`, plus side and foot closing faces; both draw the floor cut's edge
+  faces. Ceiling material, existing ceiling batches.
+- Tests first: field validation (server + local ops), Flat patch height and
+  coverage, Sloped soffit plane and constant headroom, no gaps along the
+  shaft, batch count unchanged.
+- Gate: flat ceilings, ceiling slots/card/field/pick tests, stair tests.
 
 ## Task 2 (Codex): porch beams and gable ends
 

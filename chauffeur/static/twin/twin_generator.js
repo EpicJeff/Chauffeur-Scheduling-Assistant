@@ -29,7 +29,7 @@ import { PORCH_SLAB_FT, POST_SLAB_FT, porchFoundation, porchOnGrade, porchSuppor
 import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
 import { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
-import { ceilingPatches, flatCeilingPatches, lowestSupportHeight, polygonsOverlap } from './twin_ceilings.js';
+import { ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { buildFixtureModels } from './fixture_models.js';
@@ -2759,7 +2759,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
       stopLevel();
     }
-    const roofUndersides = new Map();
+    const roofUndersides = new Map(), ceilingCaps = new Map();
     const roofUndersideFor = (level, flat = false, all = false) => {
       const key = `${level.id}:${flat}:${all}`;
       if (!roofUndersides.has(key)) {
@@ -2774,7 +2774,6 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           // and retained lower roofs. A cape's plate can sit at its floor.
           for (let i = 0; i < drawn.positions.length; i += 9) {
             const tri = Array.from(drawn.positions.slice(i, i + 9));
-            if (Math.max(tri[2], tri[5], tri[8]) <= level.elevation) continue;
             const ux = tri[3] - tri[0], uy = tri[4] - tri[1], uz = tri[5] - tri[2];
             const vx = tri[6] - tri[0], vy = tri[7] - tri[1], vz = tri[8] - tri[2];
             const nz = ux * vy - uy * vx;
@@ -2803,7 +2802,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         ? supportedFlatCovers
           .filter(c => coverOverPorch(porchSpec, c.poly, c.ceilingZ) && !porchOwnsCover(porchSpec, c.poly, c.ceilingZ))
         : [];
-      const roofSupport = { group: local.roof, positions: roofUndersideFor(level, true) };
+      const roofSupport = { group: local.roof, positions: roofUndersideFor(level, true, !isPorch) };
       const porchSupSupports = isPorch ? supportedRoofUndersides.filter(s => s.plate > floorZ + .5) : [];
       const roofSupports = [...overheadFlatCovers, roofSupport, ...porchSupSupports];
       supports.push(...roofSupports);
@@ -2820,12 +2819,14 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
       const ceilingMat = isPorch ? mat('porch_ceiling', level, piece.ceiling_material) : kindMat('ceiling', piece);
       const ceilingRef = isPorch ? surfaceRef('porch_ceiling', level, piece.ceiling_material) : kindRef('ceiling', piece);
+      const capPositions = isPorch ? roofSupport.positions : roofUndersideFor(level, true, true);
+      if (!ceilingCaps.has(capPositions)) ceilingCaps.set(capPositions, prepareCeilingCaps(capPositions));
       use(piece, pieceKind, fallbackId);
       for (const [group, patch] of flatCeilingPatches(piece, supports, flatZ, {
-        cuts, fallbackGroup: local.roof, requireSupport: !isPorch,
+        cuts, fallbackGroup: local.roof, requireSupport: !isPorch, floorZ,
         // Supported porch covers keep their explicit flat soffit/ownership
         // rule. Rooms also close against supported roofs at contact edges.
-        roofCaps: isPorch ? roofSupport.positions : roofUndersideFor(level, true, true),
+        preparedCaps: ceilingCaps.get(capPositions),
       })) {
         const ceiling = mesh(group, roofGeometry(patch), ceilingMat, null, null, ceilingRef, 'ceiling');
         tagPart(ceiling, 'ceiling');

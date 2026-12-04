@@ -63,12 +63,43 @@ roof's underside, and no part is drawn outside the roof's plan coverage on a
 top floor. The ceiling meets the roof underside measured square to the slope,
 so a steep roof does not let it show through.
 
+**Not roofed yet (owner, 2026-12-04).** A building with no roof drawn over a
+level keeps flat ceilings there while it is being modelled. Once a roof is
+drawn over that building, ceilings stop at it and no part runs outside it.
+
 **Why it failed before.** The flat-ceilings build had this rule, proved on
 invented houses only. The fix starts on the owner's export: find which
 ceiling pieces break the rule and which code path drew them (for example a
 roof left out of the room's roof set by the storey filter, so the room falls
 back to a flat slab), fix that path, and keep an offline owner-export check
 in the tests so it cannot regress unseen.
+
+## Stairwell ceilings (owner request, added to this build)
+
+**Seen.** A stair cuts its opening through the ceiling below and the floor
+above, and the rooms upstairs usually leave the stair out of their outline.
+Nothing closes the opening: looking up the stair you see the floor's raw cut
+and whatever roof is above.
+
+**Rule.** Each stair gets a `ceiling` choice on the stair card (and through
+Argyle's `update_stair`):
+- **Flat** (default, also for existing stairs): a ceiling over the stair
+  opening at the upper floor's ceiling line, under the same roof rule as any
+  ceiling (never above the roof underside). Drawn only where no upstairs room
+  ceiling already covers it.
+- **Sloped**: a soffit parallel to the flight, from the lower floor's ceiling
+  line at the foot of the stair to the upper floor's ceiling line at the head,
+  so headroom stays constant. Short closing faces fill the sides and the foot
+  between the soffit and the cut floor, so the shaft reads closed.
+- Both: the floor cut gets its edge faces (slab thickness) so no raw cut
+  shows. All of it in the ceiling material, in the existing ceiling batches:
+  no new draws, materials or samplers. Stairs whose upper level is a porch or
+  open air keep today's behaviour.
+- Stairs are straight flights today. A stair whose opening is not under any
+  upstairs level (open to a vaulted room) draws Flat at the roof.
+
+**Piece.** Lands as its own piece after the ceilings piece: the owner can
+pick Flat or Sloped per stair and see the stairwell closed.
 
 ## Piece 4: porch beams and gable ends (revised, owner photo of the front)
 
