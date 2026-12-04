@@ -216,6 +216,8 @@ for(const kind of ['opening','anchor'])await test(kind+'_drag_without_focus_matc
  const before=drawn(v,'b',id),other=drawn(v,'c','w1');
  let rebuilds=0;v.rebuild=()=>{rebuilds++;throw Error('full rebuild during hosted drag');};
  assert.ok(handles.begin(pixel(descriptor.at),h));handles.update(pixel([descriptor.at[0]+1,descriptor.at[1],descriptor.at[2]]),{free:true});
+ // Opening previews draw on the next animation frame; the rig runs frames on tick().
+ tick();
  assert.ok(previews.length);assert.notDeepEqual(drawn(v,'b',id),before);assert.deepEqual(drawn(v,'c','w1'),other);
  await handles.finish();assert.equal(ops.length,1);assert.equal(rebuilds,0);results.push(ops[0]);
  }finally{abort.abort();v.dispose();}}
@@ -314,7 +316,12 @@ await test('yard_deform_settle_keeps_authored_receivers_and_light_layout_in_ever
    if(presentation==='faint')v.showLevels(['b:L1','c:L1'],{faint:['b:L1']});
    if(presentation==='unlit')v.setUnlit(true);
    await v.selectionReady;
-   const next=structuredClone(plan);next.buildings[0].rooms[0].polygon=next.buildings[0].rooms[0].polygon.map(([x,y],i)=>[i===1?13:x,y]);next.site.hardscape[0].polygon[1][0]=25;
+   // A room edit installs a structure patch, and a structure patch with a
+   // site change in the same settle rebuilds; settle them one at a time.
+   const room=structuredClone(plan);room.buildings[0].rooms[0].polygon=room.buildings[0].rooms[0].polygon.map(([x,y],i)=>[i===1?13:x,y]);
+   const patched=await v.settle(room);assert.notEqual(patched.path,'superseded');
+   while(v.yardSettling)await new Promise(r=>setTimeout(r,1));
+   const next=structuredClone(room);next.site.hardscape[0].polygon[1][0]=25;
    const settled=await v.settle(next);assert.equal(settled.path,'deform');
    while(v.yardSettling)await new Promise(r=>setTimeout(r,1));
    if(presentation==='focus-leave')s.leaveRoom();

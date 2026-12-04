@@ -22,7 +22,7 @@ PREFIX = PREFIX.replace("return url.startsWith('file:')", """
   if (url.endsWith('/twin_generator.js') || url.endsWith('/twin_view.js')) {
     const loaded=next(url,{...ctx,format:'module'});
     let source=String(loaded.source);
-    source=source.replace(/(function generateTwin\\([^\\n]+\\{)\\r?\\n/, '$1\\n globalThis.generations++;\\n');
+    source=source.replace(/(function generateTwin\\([^\\n]+\\{)\\r?\\n/, '$1\\n if(openingWalls)globalThis.openingPatches=(globalThis.openingPatches||0)+1;else globalThis.generations++;\\n');
     source=source.replace('function startBake() {', 'function startBake() { globalThis.bakeStarts++;');
     source=source.replace('next.editableLevel = null;', 'next.editableLevel = null; globalThis.lastTwin = next;');
     return {...loaded,format:'module',source};
@@ -32,7 +32,7 @@ DRIVER = PREFIX + r"""
 globalThis.__THREE_MESH=T.Mesh;globalThis.__THREE_BOX=T.BoxGeometry;globalThis.__THREE_STD=T.MeshStandardMaterial;
 const yard=v=>v.scene.getObjectByName('yard');
 const hosts=new WeakMap();
-const reset=()=>{globalThis.generations=0;globalThis.bakeStarts=0;globalThis.yardCalls=0;};
+const reset=()=>{globalThis.generations=0;globalThis.openingPatches=0;globalThis.bakeStarts=0;globalThis.yardCalls=0;};
 async function mount(plan=fixture(),editable='a:L1'){
  reset();location.search='?test=1';const shell=new Element();shell.className='editor-shell';const host=new Element();shell.append(host);
  const v=await mountTwin(host,{plan,kit,tier:'low',bake:false});
@@ -100,6 +100,7 @@ await test('opening_slide_still_deforms_without_generation',async()=>{
   p.buildings[0].openings[0].at++;
   const result=await v.settle(p);
   assert.equal(result.path,'deform');assert.equal(generations,0);assert.equal(v.groups.levels['a:L1'],group);
+  assert.equal(openingPatches,1,'only the affected wall generator runs');
   assert.notDeepEqual(v.worldBox('door','a'),old);
  }finally{v.dispose();}
 });
@@ -173,10 +174,10 @@ await test('effects_key_tracks_lamps_only_for_active_wet_effects_with_water',asy
  }
 });
 await test('unrelated_wall_slide_keeps_effects_group',async()=>{
- const p=fixture();p.effect_fixtures=[effect()];const v=await mount(p);try{
+ const p=fixture();p.effect_fixtures=[effect()];p.buildings[0].roof.sections[0].plate=17;const v=await mount(p);try{
   const old=v.effects,next=structuredClone(v.plan);next.buildings[0].walls[0].from[1]++;next.buildings[0].walls[0].to[1]++;
   const result=await v.settle(next);
-  assert.equal(result.path,'deform');assert.equal(generations,0);assert.equal(v.effects,old);
+  assert.equal(result.path,'patch');assert.equal(generations,0);assert.equal(v.effects,old);
  }finally{v.dispose();}
 });
 await test('first_effect_added_and_last_removed_on_deform_path',async()=>{
@@ -235,11 +236,11 @@ await test('drag_preview_draws_on_unfocused_level',async()=>{
   }
  }finally{v.dispose();}
 });
-await test('unfocused_keep_does_not_mark_building_stale',async()=>{
+await test('unfocused_structural_keep_defers_patch_and_invalidates_cached_generation',async()=>{
  const v=await mount(fixture(),null);try{
   const p=structuredClone(v.plan);p.buildings[0].walls[0].from[1]++;p.buildings[0].walls[0].to[1]++;
   v.rebuildLevel('a','L1',p,{walls:['w0']},{keep:true});
-  assert.equal(v.plan,p);assert.ok(!lastTwin.buildings.get('a').model.stale);
+  assert.equal(v.plan,p);assert.equal(lastTwin.buildings.get('a').model.stale,true);assert.equal(v.hasPendingPreview(),true);
   assert.equal(lastTwin.editableLevel,null);assert.equal(generations,0);
  }finally{v.dispose();}
 });
@@ -254,6 +255,40 @@ await test('unfocused_batch_without_ranges_is_skipped',async()=>{
   v.rebuildLevel('a','L1',p,{walls:['w0']});assert.equal(v.plan,p);
   for(const {o,values} of batches)assert.deepEqual(Array.from(o.geometry.attributes.position.array),values);
  }finally{v.dispose();}
+});
+await test('item_preview_scale_rotation_and_cancel_match_cold_without_generation',async()=>{
+ const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
+ const original=GLTFLoader.prototype.loadAsync,fetchBefore=globalThis.fetch;
+ const asset='test-preview-object';kit.manifest[asset]={model:'model.gltf',files:{'model.gltf':true}};
+ window.location={href:'http://test/house/twin'};globalThis.fetch=async()=>({ok:false,status:404});
+ GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(
+  new T.SphereGeometry(1,8,6).scale(1,2,3),new T.MeshStandardMaterial({name:'preview-object'})))});
+ let v;
+ try{
+  const p=fixture();p.buildings[0].items=[
+   {id:'moving',asset,host:{floor:'room',u:.3,v:.5}},
+   {id:'neighbour',asset,host:{floor:'room',u:.7,v:.5}}];
+  v=await mount(p);const group=v.groups.levels['a:L1'],other=v.groups.levels['b:L1'];
+  const buffers=[];group.traverse(o=>{if(o.userData.snapRanges?.some(r=>r.pieceId==='moving'))buffers.push({o,g:o.geometry,
+   arrays:Object.fromEntries(Object.entries(o.geometry.attributes).map(([name,a])=>[name,a.array]))});});
+  assert.ok(buffers.length,'real smooth model geometry');
+  const baseline=structuredClone(v.plan);
+  for(const properties of [{scale:1.2},{scale:.8,rotation:45},{}]){
+   const next=structuredClone(baseline);Object.assign(next.buildings[0].items[0],properties);reset();
+   v.rebuildLevel('a','L1',next,{items:['moving']});
+   assert.equal(generations,0);assert.equal(v.groups.levels['a:L1'],group);assert.equal(v.groups.levels['b:L1'],other);
+   assert.equal(v.hasPendingPreview(),false);
+   for(const {o,g,arrays} of buffers){assert.equal(o.geometry,g);for(const [name,array] of Object.entries(arrays))assert.equal(g.attributes[name].array,array);}
+   const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+  }
+  // Axis-scale and other unsupported preview shapes still use generation;
+  // proving uniform scale/yaw must not remove their previous safety repair.
+  const next=structuredClone(baseline);next.buildings[0].items[0].scale_axes=[1.3,1,1];reset();
+  v.rebuildLevel('a','L1',next,{items:['moving']});assert.equal(v.hasPendingPreview(),true);
+  assert.equal((await v.settle(next)).path,'rebuild');assert.equal(generations,1);
+  assert.equal(v.hasPendingPreview(),false);assert.equal(v.groups.levels['b:L1'],other);
+  const settled=await v.verifyParity();assert.equal(settled.ok,true,JSON.stringify(settled.diffs));
+ }finally{v?.dispose();delete kit.manifest[asset];GLTFLoader.prototype.loadAsync=original;globalThis.fetch=fetchBefore;}
 });
 await test('batched_room_drag_reuses_arrays_and_preserves_neighbours',async()=>{
  const plan=fixture();plan.buildings[0].rooms.push({id:'neighbour',level:'L1',polygon:square(20,0),state:'settled'});
@@ -286,7 +321,7 @@ await test('same_topology_deforms',async()=>{
   const group=v.groups.levels['a:L1'],old=v.worldBox('room','a'),p=structuredClone(v.plan);
   p.buildings[0].rooms[0].polygon[1][0]=14;
   const result=await v.settle(p,{buildingId:'a',levelId:'L1',touched:{rooms:['room']}});
-  assert.equal(result.path,'deform');assert.equal(generations,0);assert.equal(v.groups.levels['a:L1'],group);
+  assert.equal(result.path,'patch');assert.equal(generations,0);assert.equal(v.groups.levels['a:L1'],group);
   assert.notDeepEqual(v.worldBox('room','a'),old);assert.equal(v.plan,p);
  }finally{v.dispose();}
 });
@@ -322,7 +357,7 @@ await test('unhinted_settle_deforms_every_changed_level',async()=>{
   const before=p.buildings.map(b=>v.worldBox('room',b.id));
   for(const b of p.buildings)b.rooms[0].polygon[1][0]=15;
   const result=await v.settle(p);
-  assert.equal(result.path,'deform');assert.equal(generations,0);assert.equal(bakeStarts,1);
+  assert.equal(result.path,'patch');assert.equal(generations,0);assert.equal(bakeStarts,1);
   for(const [i,b] of p.buildings.entries()){
    assert.equal(v.groups.levels[b.id+':L1'],groups[i]);assert.notDeepEqual(v.worldBox('room',b.id),before[i]);
   }
@@ -361,7 +396,7 @@ await test('hints_do_not_hide_server_room_corrections',async()=>{
  const v=await mount();try{
   const old=v.worldBox('room','a'),p=structuredClone(v.plan);p.buildings[0].rooms[0].polygon[1][0]=14;
   const result=await v.settle(p,{buildingId:'a',levelId:'L1',touched:{walls:['w1']}});
-  assert.equal(result.path,'deform');assert.notDeepEqual(v.worldBox('room','a'),old);
+  assert.equal(result.path,'patch');assert.notDeepEqual(v.worldBox('room','a'),old);
  }finally{v.dispose();}
 });
 await test('batched_room_retriangulation_preserves_neighbours_and_draw_calls',async()=>{
@@ -406,9 +441,9 @@ await test('yard_failure_keeps_complete_previous_yard',async()=>{
  }finally{globalThis.yardGate=null;v.dispose();}
 });
 await test('unchanged_host_records_follow_deformed_walls',async()=>{
- const v=await mount();try{
+ const p0=fixture();p0.buildings[0].roof.sections[0].plate=17;const v=await mount(p0);try{
   const old=v.worldBox('door','a'),p=structuredClone(v.plan);p.buildings[0].walls[0].from[1]+=1;p.buildings[0].walls[0].to[1]+=1;
-  await v.settle(p,{buildingId:'a',levelId:'L1',touched:{walls:['w0']}});
+  assert.equal((await v.settle(p,{buildingId:'a',levelId:'L1',touched:{walls:['w0']}})).path,'patch');
   assert.notDeepEqual(v.worldBox('door','a'),old);assert.equal(generations,0);
  }finally{v.dispose();}
 });
@@ -424,11 +459,23 @@ await test('selection_midpoint_uses_point_zero_five_feet_and_same_level',async()
   }finally{v.dispose();}
  }
 });
+await test('rebuild_reports_adoption_and_supersession_explicitly',async()=>{
+ const v=await mount();try{
+  const p=structuredClone(v.plan);p.buildings[0].name='Accepted rebuild';
+  assert.deepEqual(await v.rebuild(p),{adopted:true});assert.equal(v.plan,p);
+  // Even the same object must report rejection when the preview guard fails.
+  assert.deepEqual(await v.rebuild(p,{previewCurrent:()=>false}),{adopted:false});
+  const older=v.rebuild(p),latest=structuredClone(p);latest.buildings[0].name='Latest rebuild';
+  const newer=v.rebuild(latest);
+  assert.deepEqual(await older,{adopted:false});assert.deepEqual(await newer,{adopted:true});
+  assert.equal(v.plan,latest);
+ }finally{v.dispose();}
+});
 await test('deform_cancels_older_candidate_and_restores_ready',async()=>{
  const v=await mount();try{
   const pending=v.rebuild(v.plan),p=structuredClone(v.plan);p.buildings[0].rooms[0].polygon[1][0]=14;
-  const result=await v.settle(p);await pending;
-  assert.equal(result.path,'deform');assert.equal(v.ready,true);assert.equal(v.plan,p);assert.equal(bakeStarts,1);
+  const result=await v.settle(p);assert.deepEqual(await pending,{adopted:false});
+  assert.equal(result.path,'patch');assert.equal(v.ready,true);assert.equal(v.plan,p);assert.equal(bakeStarts,1);
  }finally{v.dispose();}
 });
 finish();

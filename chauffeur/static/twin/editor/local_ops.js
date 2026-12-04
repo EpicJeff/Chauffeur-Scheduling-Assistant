@@ -598,7 +598,8 @@ function applyOne(plan, operation, mutable = false) {
       try { piece.position = hostPoint(building, piece.host, piece.offset || 0); } catch { /* Server judges missing hosts. */ }
     }
     return { plan: preview, building: building?.id || null, level: building?.walls.find(w => w.id === (piece.wall || piece.host?.wall))?.level
-      || building?.rooms.find(r => r.id === (piece.host?.floor || piece.host?.ceiling))?.level || building?.levels[0]?.id || null,
+      || building?.rooms.find(r => r.id === (piece.host?.floor || piece.host?.ceiling))?.level
+      || building?.roofs?.find(r => r.id === piece.host?.roof)?.level || building?.levels[0]?.id || null,
       touched: list ? { [list]: [piece.id] } : { site: [operation.list] } };
   }
   if (operation.op === 'update_site_shape') {

@@ -609,15 +609,28 @@ def _ha_display(value, notes):
 
 
 @_edit_timed('normalize')
-def normalize(model: dict, *, persist_t_splits=True, preserve_room_polygons=False) -> tuple[dict, list[str]]:
+def normalize(model: dict, *, persist_t_splits=True, preserve_room_polygons=False, building_ids=None) -> tuple[dict, list[str]]:
     """Validate and derive rooms, optionally retaining whole flat-read walls."""
     model = deepcopy(model)
     if not isinstance(model, dict) or model.get('units') != 'ft':
         raise ValueError('Twin plan units must be ft.')
     from services import twin_objects
     twin_objects.validate_plan_model_materials(model)
+    # A building-local edit cannot repair/re-derive a different stored building.
+    # Keep its complete record (including cached reader polygons and key order).
+    records = model.get('buildings')
+    retained = {b['id']: b for b in records
+                if isinstance(b, dict) and isinstance(b.get('id'), str) and b['id'] not in building_ids
+                } if building_ids is not None and isinstance(records, list) else {}
+    if retained:
+        # _list validates top-level provenance in place. Give it shallow shells
+        # so even that metadata cannot rewrite a retained record's bytes.
+        model['buildings'] = [dict(b) if isinstance(b, dict) and b.get('id') in retained else b for b in records]
     notes, buildings = [], []
     for building in _list(model, 'buildings', notes, 'building'):
+        if building['id'] in retained:
+            buildings.append(retained[building['id']])
+            continue
         levels = twin_plan._levels(building, notes)
         if not levels:
             notes.append(f"Dropped building {building['id']}: no valid levels.")
@@ -679,7 +692,10 @@ def normalize(model: dict, *, persist_t_splits=True, preserve_room_polygons=Fals
         twin_floors.derive_openings(building)
         filter_checked_flags(building)
         buildings.append(building)
-    _unique_devices(buildings, notes)
+    # Scoped building edits cannot change device ownership. Revalidating the
+    # untouched records here would itself rewrite their stored device lists.
+    if building_ids is None:
+        _unique_devices(buildings, notes)
     site = model.get('site', {})
     if not isinstance(site, dict):
         site = {}

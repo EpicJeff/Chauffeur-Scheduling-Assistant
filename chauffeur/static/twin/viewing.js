@@ -278,6 +278,22 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
       const b = buildings.find(b => b.b.id === object.userData.buildingId);
       return !!b?.roofs.length && Math.max(...b.roofs.map(c => c.alpha)) < .5;
     },
+    // Synchronous inspection only: preserve fades, clipping and navigation state.
+    neutralPresentation(inspect) {
+      const saved = replacements.map(({object}) => [object, object.material]);
+      const visibility = channels.map(c => [c.group, c.group.visible]);
+      try {
+        for (const {object, source} of replacements) {
+          const sourceOf = m => bindings.get(m)?.source || m;
+          object.material = Array.isArray(source) ? source.map(sourceOf) : sourceOf(source);
+        }
+        for (const c of channels) c.group.visible = true;
+        return inspect();
+      } finally {
+        for (const [object, material] of saved) object.material = material;
+        for (const [group, visible] of visibility) group.visible = visible;
+      }
+    },
     snapshot() { return {selected, pinned, channels: channels.map(c => ({name: c.group.name, alpha: c.alpha, target: c.to}))}; },
     // The whole house for one pass (a reflection capture): the cut planes lift
     // without changing any program. Returns the undo.

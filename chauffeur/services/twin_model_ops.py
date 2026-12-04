@@ -225,7 +225,7 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
                     twin_porch_stairs.validate_target(model, {**member, 'op':'add_porch_stair'})
                 except ValueError as exc:
                     raise BatchRefused(index, member, exc) from exc
-    original = (twin_model.normalize(model, preserve_room_polygons=preserves_room_geometry(op))
+    original = (twin_model.normalize(model, preserve_room_polygons=preserves_room_geometry(op), building_ids=normalization_buildings(op, model))
                 if _normalized is None else _normalized)
 
     def checked(value, member, index, normalized, inplace=False):
@@ -2285,10 +2285,91 @@ def material_only(op):
 
 
 def preserves_room_geometry(op):
-    """A rename, like a slot write, must not re-derive cached room polygons."""
+    """Edits that retain room outlines can reuse cached room polygons.
+
+    Moving/resizing a hosted opening can change persisted T-junction splits,
+    but splitting a straight boundary does not change the room outline.
+    """
     if isinstance(op, dict) and op.get('op') == 'batch':
         return bool(op.get('ops')) and isinstance(op['ops'], list) and all(preserves_room_geometry(member) for member in op['ops'])
-    return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, *twin_porch_stairs.OPS, 'move_posts_to_roof', 'set_yard_look') or op.get('op') == 'set' and op.get('field') == 'name')
+    return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, *twin_porch_stairs.OPS, 'move_posts_to_roof', 'set_yard_look', 'move_hosted', 'resize_opening') or op.get('op') == 'set' and op.get('field') == 'name')
+
+
+_BUILDING_LOCAL_OPS = frozenset((
+    'move_joint', 'move_joints', 'move_wall', 'move_room', 'split_wall',
+    'add_wall', 'draw_room', 'split_room', 'move_hosted', 'resize_opening', 'add_opening',
+    'set_room_kind', 'add_porch', *twin_porch_posts.OPS, *twin_porch_stairs.OPS,
+    'move_posts_to_roof', 'set_porch_foundation', 'set_foundation',
+    'add_stair', 'update_stair', 'add_solar_zone', 'update_solar_zone',
+    'set_roof_support', 'move_roof', 'draw_roof', 'roof_over', 'set_roof_edge',
+    'move_roof_edge', 'add_dormer', 'move_dormer', 'add_level',
+    'move_building', 'rotate_building', 'add_item', 'dismiss_proposal',
+    'rotate',
+))
+
+
+def normalization_buildings(op, model=None):
+    """Scope edits that cannot change another building, the site or device ownership.
+
+    The shared follows derive only the selected building. Device placement,
+    HA-area assignment, house fixtures and yard operations require full validation.
+    Ambiguous legacy targets and proposal/device deletes stay conservative.
+    """
+    if not isinstance(op, dict):
+        return None
+    if op.get('op') == 'batch':
+        members = op.get('ops')
+        if not isinstance(members, list) or not members:
+            return None
+        scopes = [normalization_buildings(member, model) for member in members]
+        return set().union(*scopes) if scopes and all(scope is not None for scope in scopes) else None
+    if not isinstance(op.get('building'), str):
+        return None
+    kind = op.get('op')
+    local = kind in _BUILDING_LOCAL_OPS
+    if kind in ('add_anchor', 'add_equipment'):
+        local = not op.get('device')  # Binding can unplace a device in another building.
+    elif kind == 'set_material':
+        local = isinstance(op.get('target'), dict) and 'site' not in op['target']
+    elif kind == 'set_object':
+        local = op.get('list') not in ('planting', 'furniture')
+    elif kind == 'set':
+        # Legacy roof-section sets take the whole-plan bridge fallback, which
+        # derives every building. The other legacy sets translate to direct ops.
+        local = 'id' in op and op.get('field') != 'ha_area'
+        if not local and op.get('field') != 'ha_area' and model is not None:
+            building = next((b for b in model['buildings'] if b['id'] == op['building']), {})
+            local = op.get('piece') == building.get('id') or any(
+                p.get('id') == op.get('piece') for name in ('walls', 'rooms', 'openings', 'levels', 'anchors', 'items')
+                for p in building.get(name, []))
+    elif kind == 'move' and model is not None:
+        building = next((b for b in model['buildings'] if b['id'] == op['building']), {})
+        local = op.get('piece') == building.get('id') or any(
+            p.get('id') == op.get('piece') for name in ('walls', 'rooms', 'openings') for p in building.get(name, []))
+    elif kind in ('delete', 'accept_proposal') and model is not None:
+        building = next((b for b in model['buildings'] if b['id'] == op['building']), {})
+        pid = op.get('id', op.get('piece'))
+        if kind == 'delete':
+            # Direct connected deletes cannot delete the building itself.
+            local = 'id' in op and any(p.get('id') == pid for name in (
+                'joints', 'walls', 'rooms', 'openings', 'anchors', 'items', 'roofs',
+                'dormers', 'extensions', 'stairs', 'solar_zones', 'porches_detail')
+                for p in building.get(name, [])) and not any(
+                    p.get('id') == pid and p.get('device') for p in building.get('anchors', []))
+            if 'id' not in op:
+                # These legacy targets translate to direct deletes. Legacy
+                # building/level/section deletion instead traverses the house.
+                # Keep dependent device releases on the full validation path.
+                local = any(p.get('id') == pid for name in ('walls', 'rooms', 'openings', 'roofs', 'anchors')
+                            for p in building.get(name, [])) and not any(p.get('device') for p in building.get('anchors', []))
+        else:
+            proposal = next((p for p in building.get('proposals', []) if p.get('id') == pid), {})
+            piece = proposal.get('piece')
+            local = isinstance(piece, dict) and not piece.get('device') and not any(
+                p.get('id') == proposal.get('against') and p.get('device') for p in building.get('anchors', []))
+    if local:
+        return {op['building']}
+    return None
 
 
 def _already_walled(roof, op):
@@ -2368,7 +2449,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     if _batch_inplace:
         notes = []
     else:
-        model, notes = twin_model.normalize(model, preserve_room_polygons=preserves_room_geometry(op)) if _normalized is None else deepcopy(_normalized)
+        model, notes = twin_model.normalize(model, preserve_room_polygons=preserves_room_geometry(op), building_ids=normalization_buildings(op, model)) if _normalized is None else deepcopy(_normalized)
     if kind in twin_porch_stairs.OPS:
         return model, twin_porch_stairs.apply_op(model, op, actor)
     if kind in twin_porch_posts.OPS:
