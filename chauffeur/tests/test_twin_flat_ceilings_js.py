@@ -1295,8 +1295,86 @@ await test('cape_roof_plated_at_upper_floor_clips_slopes_and_coverage',async()=>
 await test('steep_gable_ceiling_uses_normal_roof_thickness',async()=>{
  assertUnderSlopeNormalRoofs(await ceilingProbe(simplePlan({roofSections:[gable({pitch:12})]})));
 });
-await test('top_floor_without_roof_has_no_fallback_ceiling',async()=>{
- const rows=await ceilingProbe(simplePlan());assert.equal(rows.length,0);
+await test('building_without_roofs_keeps_full_flat_ceilings_on_every_level',async()=>{
+ const p=simplePlan({
+  levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,40,16)},
+   {id:'L2',elevation:9,ceiling:8,outline:square(0,0,20,16)}],
+  rooms:[{id:'lower',level:'L1',polygon:square(0,0,40,16),state:'settled'},
+   {id:'upper',level:'L2',polygon:square(0,0,20,16),state:'settled'}],
+ });
+ const cs=ceilingMeshes(await build(p,kit(),probeGenerator));
+ for(const [id,area] of [['lower',640],['upper',320]])
+  near(cs.filter(m=>m.userData.pieceId===id).flatMap(meshTris2D).reduce((s,t)=>s+t.area,0),area,.001,'entire '+id+' room covered');
+ for(const mesh of cs){
+  const expected=mesh.userData.pieceId==='upper'?17:mesh.parent.name==='a:L2'?8.18:9;
+  // A vertical bulkhead closes the step between the slab and flat fallback.
+  for(const t of meshTris2D(mesh).filter(t=>!isBulkhead(t))) for(const v of t.pts)
+   near(v[2],expected,.0001,'flat ceiling or slab underside');
+ }
+});
+await test('upper_roof_makes_lower_unroofed_wing_strict',async()=>{
+ const rows=await ceilingProbe(simplePlan({
+  levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,40,16)},
+   {id:'L2',elevation:10,ceiling:8,outline:square(0,0,20,16)}],
+  rooms:[{id:'lowerHalfNoRoof',level:'L1',polygon:square(0,0,40,16),state:'settled'},
+   {id:'upper',level:'L2',polygon:square(0,0,20,16),state:'settled'}],
+  roofSections:[gable({plate:18,level:'L2'})],
+ }));
+ assertUnderSlopeNormalRoofs(rows);
+ for(const id of ['lowerHalfNoRoof','upper'])
+  near(rows.filter(r=>r.id===id).reduce((s,r)=>s+r.area,0),320,.001,id+' covered only under roof or slab');
+});
+await test('partial_roof_makes_all_rooms_on_both_levels_strict',async()=>{
+ const rows=await ceilingProbe(simplePlan({
+  levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,40,16)},
+   {id:'L2',elevation:10,ceiling:8,outline:square(0,0,40,16)}],
+  rooms:[{id:'lower',level:'L1',polygon:square(0,0,40,16),state:'settled'},
+   {id:'upperCovered',level:'L2',polygon:square(0,0,10,16),state:'settled'},
+   {id:'upperUncovered',level:'L2',polygon:square(20,0,20,16),state:'settled'}],
+  roofSections:[gable({rect:[0,0,10,16],plate:18,level:'L2'})],
+ }));
+ assertUnderSlopeNormalRoofs(rows);
+ assert.ok(!rows.some(r=>r.id==='upperUncovered'),'roof elsewhere on the level disables room fallback');
+ near(rows.filter(r=>r.id==='upperCovered').reduce((s,r)=>s+r.area,0),160,.001);
+ near(rows.filter(r=>r.id==='lower').reduce((s,r)=>s+r.area,0),480,.001,'slab above still covers unroofed upper room');
+});
+await test('roof_below_level_floor_leaves_that_level_flat',async()=>{
+ const rows=await ceilingProbe(simplePlan({
+  levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,20,16)},
+   {id:'L2',elevation:20,ceiling:8,outline:square(30,0,20,16)}],
+  rooms:[{id:'lower',level:'L1',polygon:square(0,0,20,16),state:'settled'},
+   {id:'upper',level:'L2',polygon:square(30,0,20,16),state:'settled'}],
+  roofSections:[gable({plate:7,level:'L1'})],
+ }));
+ const upper=rows.filter(r=>r.id==='upper');
+ near(upper.reduce((s,r)=>s+r.area,0),320,.001,'lower roof does not disable upper fallback');
+ for(const r of upper){near(r.minZ,28,.0001);near(r.maxZ,28,.0001);}
+});
+await test('supported_roof_makes_only_levels_below_its_underside_strict',async()=>{
+ const roof={id:'brace',roof:'brace',kind:'shed',rect:[0,0,20,16],area:square(0,0,20,16),
+  plate:10,pitch:3,low_side:'y0',overhang:0,level:'L1',thickness_ft:.3,
+  edges:square(0,0,20,16).map((_,i)=>({setting:i===0?'sloped':'gable',pitch:3,overhang_ft:0})),
+  support:{kind:'brace',count:2},underside:{kind:'sloped'}};
+ const rows=await ceilingProbe(simplePlan({
+  levels:[{id:'L1',elevation:0,ceiling:12,outline:square(50,50,20,16)},
+   {id:'L2',elevation:20,ceiling:8,outline:square(50,50,20,16)}],
+  rooms:[{id:'lower',level:'L1',polygon:square(0,0,40,16),state:'settled'},
+   {id:'upper',level:'L2',polygon:square(50,0,40,16),state:'settled'}],
+  roofSections:[roof],roofs:[roof],
+ }));
+ const lower=rows.filter(r=>r.id==='lower'),upper=rows.filter(r=>r.id==='upper');
+ assertUnderSlopeNormalRoofs(lower);
+ near(lower.reduce((s,r)=>s+r.area,0),320,.001,'supported roof disables fallback outside coverage');
+ near(upper.reduce((s,r)=>s+r.area,0),640,.001,'supported roof below floor does not disable fallback');
+ for(const r of upper){near(r.minZ,28,.0001);near(r.maxZ,28,.0001);}
+});
+await test('roof_in_another_building_does_not_disable_flat_fallback',async()=>{
+ const p=simplePlan({roofSections:[gable()]});
+ const unroofed=simplePlan().buildings[0];unroofed.id='b';p.buildings.push(unroofed);
+ const rows=await ceilingProbe(p),unroofedRows=rows.filter(r=>r.building==='b');
+ assertUnderSlopeNormalRoofs(rows.filter(r=>r.building==='a'));
+ near(unroofedRows.reduce((s,r)=>s+r.area,0),320,.001,'other building stays fully covered');
+ for(const r of unroofedRows){near(r.minZ,9,.0001);near(r.maxZ,9,.0001);}
 });
 await test('tucked_roof_ceiling_follows_only_surviving_slabs',async()=>{
  const p=simplePlan({levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,38,22)}],

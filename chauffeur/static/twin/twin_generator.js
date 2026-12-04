@@ -2759,7 +2759,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
       stopLevel();
     }
-    const roofUndersides = new Map(), ceilingCaps = new Map();
+    const roofUndersides = new Map(), ceilingCaps = new Map(), roofedLevels = new Map();
     const roofUndersideFor = (level, flat = false, all = false) => {
       const key = `${level.id}:${flat}:${all}`;
       if (!roofUndersides.has(key)) {
@@ -2787,6 +2787,15 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         }
       }
       return roofUndersides.get(key);
+    };
+    const hasRoofOverLevel = level => {
+      if (!roofedLevels.has(level.id)) {
+        // The whole building level becomes strict once any drawn walled or
+        // supported underside reaches above its floor, even over another room.
+        const positions = roofUndersideFor(level, true, true);
+        roofedLevels.set(level.id, positions.some((v, i) => i % 3 === 2 && v > level.elevation + 1e-7));
+      }
+      return roofedLevels.get(level.id);
     };
     const drawFlatCeiling = (piece, pieceKind, fallbackId, level, floorZ, isPorch) => {
       const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > floorZ)
@@ -2823,7 +2832,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       if (!ceilingCaps.has(capPositions)) ceilingCaps.set(capPositions, prepareCeilingCaps(capPositions));
       use(piece, pieceKind, fallbackId);
       for (const [group, patch] of flatCeilingPatches(piece, supports, flatZ, {
-        cuts, fallbackGroup: local.roof, requireSupport: !isPorch, floorZ,
+        cuts, fallbackGroup: local.roof, requireSupport: !isPorch && hasRoofOverLevel(level), floorZ,
         // Supported porch covers keep their explicit flat soffit/ownership
         // rule. Rooms also close against supported roofs at contact edges.
         preparedCaps: ceilingCaps.get(capPositions),

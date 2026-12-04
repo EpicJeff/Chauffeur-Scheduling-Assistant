@@ -223,7 +223,8 @@ export function prepareCeilingCaps(positions) {
 
 // Flat ceiling over room.polygon minus cuts, limited by support undersides.
 // Support order owns domains; roof caps also limit slab-owned parts. Parts
-// below floorZ are clipped; requireSupport drops uncovered parts.
+// below floorZ are clipped; requireSupport drops uncovered parts on roofed
+// building levels. Unroofed levels and porches retain the flat fallback.
 export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackGroup = null, requireSupport = false, roofCaps = [], preparedCaps = null, floorZ = -Infinity } = {}) {
   const patches = new Map();
   if (!(room?.polygon?.length >= 3) || !Number.isFinite(flatZ)) return patches;
