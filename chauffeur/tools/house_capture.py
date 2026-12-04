@@ -41,6 +41,7 @@ VIEWS = {
     'front-porch-roofs': ('main-house', (27.0, -20.0, 38.0), (25.0, 13.0, 16.0)),
     'garage-valley': ('main-house', (82.0, -22.0, 58.0), (48.0, 22.0, 18.0)),
     'office-wall': ('main-house', (100.0, 48.0, 22.0), (59.0, 49.0, 17.0)),
+    'front-bay': ('main-house', (78.0, -30.0, 30.0), (48.0, 1.0, 16.0)),
 }
 # Close-ups sit inside the orbit limits a viewer level sets; lift them for the shot.
 # The place markers (3D icons and their DOM labels) draw through walls; hide them too.
