@@ -84,13 +84,15 @@ export async function boot() {
     checkTimer = setTimeout(async () => {
       checkTimer = null;
       if (version !== checkRevision || lifecycle.signal.aborted) return;
-      if (answersPending || checkPointers.size || tools?.dragging() || lot?.dragging()) { scheduleEditCheck(checkAttempts); return; }
+      // Include queued steps waiting for their history turn, before send starts.
+      // A hung fetch defers refresh until the browser gives up; backoff releases it.
+      if (answersPending || queue.state().saving || checkPointers.size || tools?.dragging() || lot?.dragging()) { scheduleEditCheck(checkAttempts); return; }
       const label = lastEditLabel || 'The last change';
       try {
         if (refreshPending.size || refreshTopLevel) {
           ++refreshInLane;
           sceneWork = sceneWork.catch(report).then(async () => {
-            if (version !== checkRevision || lifecycle.signal.aborted || answersPending || checkPointers.size || tools?.dragging() || lot?.dragging()) return;
+            if (version !== checkRevision || lifecycle.signal.aborted || answersPending || queue.state().saving || checkPointers.size || tools?.dragging() || lot?.dragging()) return;
             if (!refreshPending.size && !refreshTopLevel) return;
             const ids = [...refreshPending], topLevel = refreshTopLevel;
             refreshPending.clear(); refreshTopLevel = false;
@@ -466,7 +468,7 @@ export async function boot() {
       sceneWork = localWork.catch(() => {});
       const settled = await localWork;
       if (settled?.path !== 'rebuild' && !provenOp(info.op)) {
-        const building = operation.building != null ? selection?.buildingId ?? selection?.building ?? operation.building : null;
+        const building = operation.building ?? null;
         scheduleBuildingRefresh(building != null ? [building] : (localPlan.buildings || [])
           .filter(b => planContentKey(beforeEdit?.buildings?.find(old => old.id === b.id)) !== planContentKey(b)).map(b => b.id));
       }

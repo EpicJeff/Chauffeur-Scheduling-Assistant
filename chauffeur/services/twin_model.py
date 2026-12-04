@@ -619,9 +619,13 @@ def normalize(model: dict, *, persist_t_splits=True, preserve_room_polygons=Fals
     # A building-local edit cannot repair/re-derive a different stored building.
     # Keep its complete record (including cached reader polygons and key order).
     records = model.get('buildings')
-    retained = {b['id']: deepcopy(b) for b in records
+    retained = {b['id']: b for b in records
                 if isinstance(b, dict) and isinstance(b.get('id'), str) and b['id'] not in building_ids
                 } if building_ids is not None and isinstance(records, list) else {}
+    if retained:
+        # _list validates top-level provenance in place. Give it shallow shells
+        # so even that metadata cannot rewrite a retained record's bytes.
+        model['buildings'] = [dict(b) if isinstance(b, dict) and b.get('id') in retained else b for b in records]
     notes, buildings = [], []
     for building in _list(model, 'buildings', notes, 'building'):
         if building['id'] in retained:
@@ -684,7 +688,7 @@ def normalize(model: dict, *, persist_t_splits=True, preserve_room_polygons=Fals
         twin_floors.derive_openings(building)
         filter_checked_flags(building)
         buildings.append(building)
-    # Scoped wall/host moves cannot change device ownership. Revalidating the
+    # Scoped building edits cannot change device ownership. Revalidating the
     # untouched records here would itself rewrite their stored device lists.
     if building_ids is None:
         _unique_devices(buildings, notes)

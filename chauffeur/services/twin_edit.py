@@ -938,14 +938,15 @@ def save(edit, actor_id, reason=''):
                     raise
         # A model update_model just published is already normalized: skip the second pass.
         preserve_polygons = twin_model_ops.preserves_room_geometry(edit)
-        building_ids = twin_model_ops.normalization_buildings(edit)
+        building_ids = twin_model_ops.normalization_buildings(edit, current)
         normalized = ((deepcopy(current), []) if twin_store.current_is_normalized()
                       else twin_model.normalize(current, preserve_room_polygons=preserve_polygons, building_ids=building_ids))
         column_changes = []
         model, summary = apply_model(current, edit, ha_catalogue=ha_catalogue, _normalized=normalized, _column_changes=column_changes)
         if model == current and (edit.get('op') == 'set_roof_support' or twin_model_ops.roof_support_noop(current, edit)):
             round_id = twin_store._state()['current']
-            return {'round': round_id, 'lighting': twin_store.round_lighting(round_id), 'summary': summary, 'model': current}
+            return {'round': round_id, 'lighting': twin_store.round_lighting(round_id), 'summary': summary,
+                    'model': current, 'normalized': twin_store.current_is_normalized()}
         after = twin_model_bridge.flatten(model)
         # The fix log compares against the house as every op sees it (normalized),
         # so a pass's own re-derive is never logged as the person's fix.
@@ -1024,7 +1025,7 @@ def save(edit, actor_id, reason=''):
             if place_row is not None:
                 row['place'], row['page_roles'] = place_row['place'], place_row['page_roles']
                 row['sources'] = place_row['sources']
-        round_id, written_model = twin_store.update_model(
+        round_id, written_model, published_normalized = twin_store.update_model(
             lambda current: model, 'edit', note=summary, changes=changes, state_mutator=metadata,
             return_model=True, preserve_room_polygons=preserve_polygons, building_ids=building_ids)
         for tombstone in tombstones:
@@ -1034,4 +1035,4 @@ def save(edit, actor_id, reason=''):
                 member['reg']['source'] = 'person'
                 twin_store.set_registration(member['source'], member['page'], member['level'], member['reg'])
         return {'round': round_id, 'lighting': twin_store.round_lighting(round_id),
-                'summary': summary, 'model': written_model}
+                'summary': summary, 'model': written_model, 'normalized': published_normalized}

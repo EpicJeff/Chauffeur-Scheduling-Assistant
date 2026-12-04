@@ -212,6 +212,23 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
   await until(()=>finished);
   assert.deepEqual(writes.map(w=>w.op.op),['move_wall','resize_opening','resize_opening','move_wall']);
  }
+ if(config.case==='queued_unsent_holds_refresh'){
+  gate.resolve();await save;
+  const entered=deferred(),release=deferred();
+  // Own the history lane without an in-flight fetch. The next op is already
+  // shown/queued, but send() is still awaiting its history-ready promise.
+  const group=drawOptions.gesture(async()=>{entered.resolve();await release.promise;});
+  await entered.promise;
+  const laterLocal=applyLocal(local,operation).plan;editorView.plan=structuredClone(laterLocal);
+  const later=hooks.op(operation,{drag:true,local:laterLocal,
+    selection:{pieceId:'w',buildingId:'another-building'}});
+  await wait(800);
+  assert.equal(writes.length,1,'queued step has not sent');
+  assert.deepEqual(globalThis.safetyRefreshes||[],[],'queued unsent step holds refresh');
+  release.resolve();await Promise.all([group,later]);
+  await until(()=>globalThis.safetyRefreshes?.length===1);
+  assert.deepEqual(safetyRefreshes,[['b']],'operation building wins over stale selection');
+ }
  if(config.case.startsWith('signed_out_')){
   const later=hooks.op(operation,{drag:true,local:applyLocal(local,operation).plan});
   signOutStatus=Number(config.case.slice(-3));gate.resolve();
@@ -262,7 +279,7 @@ def template_ids():
 if __name__ == '__main__':
     started = time.perf_counter()
     failed = 0
-    cases = ('installed_answer_updates_signature', 'timing_refresh_waits_for_answer', 'timing_later_refresh_excluded', 'idle_answer_rebuild', 'idle_answer_kept', 'idle_failed_request', 'outline_object_settles', 'server_correction_remaps_selection', 'kept_release_draws_once', 'stale_poll_ignored', 'refusal_notice_and_selection', 'dropped_dependencies_share_one_notice',
+    cases = ('queued_unsent_holds_refresh', 'installed_answer_updates_signature', 'timing_refresh_waits_for_answer', 'timing_later_refresh_excluded', 'idle_answer_rebuild', 'idle_answer_kept', 'idle_failed_request', 'outline_object_settles', 'server_correction_remaps_selection', 'kept_release_draws_once', 'stale_poll_ignored', 'refusal_notice_and_selection', 'dropped_dependencies_share_one_notice',
                  'undo_waits_for_in_flight_step', 'undo_refuses_over_foreign_round_after_replay',
                  'second_release_is_local_while_first_saves', 'multi_round_gesture_keeps_its_history_turn',
                  'signed_out_401', 'signed_out_403', 'raw_sender_does_not_alert', 'start_over_clears_the_queue_base', 'leaving_with_unsaved_warns')
