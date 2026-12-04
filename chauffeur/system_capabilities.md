@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1037 (2026-12-03).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1038 (2026-12-04).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1038 (2026-12-04, NOT device-verified; one rebake per house): wall tops and ceilings under the roof. Walls under a lower roof stop at that roof; a walled roof tucked under another same-storey roof is clipped there; flat ceilings never rise above or past the roof over them.**
+
+Design `docs/design/wall-tops-and-covered-patio.md`; plan `docs/design/wall-tops-and-covered-patio-plan.md`.
+
+- **Wall tops** (`static/twin/twin_generator.js` wall limits, `ownsGable`, gable fill). A lower roof caps an exterior wall when its authored footprint holds the wall's room-side face; an interior wall needs both faces inside. A lean-to never caps its host wall. A perpendicular wall yields the gable plane so the gable fill carries. Owner front bay walls: 21.0 -> 9.795 ft.
+- **Roof tucks** (`static/twin/twin_roof.js` `tuckedSections`). A walled roof section lying under another walled roof's footprint on the same storey is clipped there (the pool-house roof stops at the patio shed; its gable wall runs on to the shed underside). Other storeys never tuck.
+- **Ceilings** (`static/twin/twin_ceilings.js` `flatCeilingPatches`). Ceiling = min(flat line, slope-normal roof underside); only roofs above the room's floor count; supported roofs cover rooms; where two heights meet, a closed vertical step face in the ceiling material faces the high side, with wall-plane UVs, closed once, never on the outline. "Flat until roofed": a level of a building with no walled roof above its floor keeps flat ceilings; once one exists, uncovered parts are not drawn. Supported porch roofs use pointwise floor eligibility (replaces the plate > floor + 0.5 ft filter). Owner export proof: 0 ceiling area above a roof (two-sided), 0 open steps, 0 tilted or zero-area triangles.
+- **Bake.** `BAKE_GENERATOR_VERSION` = `roof-ceilings-1` for every house (was `gutters-2` for guttered houses only); every house rebakes once.
+- **Cost.** Owner house High: draws 427 -> 427, triangles 2,425,508 -> 2,431,386, programs 190 -> 186, textures 88 -> 88. Wall cost gate 1.14x, tuck 0.90x; ceiling module +13 ms on a ~3.5 s owner Low build.
+- **Tests:** new `test_twin_wall_tops_js.py`, `test_twin_roof_tuck_js.py`; extended `test_twin_flat_ceilings_js.py` (51 cases incl. owner export when present); re-pinned `test_twin_gutter_geometry_js.py` household digest (67635 -> 69234 tris). `test_twin_surface_slots_household_js.py` and `test_twin_bake_editor_budget_js.py` already fail on main (stale pins / patched signature).
 
 **v2.499.1037 (2026-12-03, NOT device-verified; one rebake per house): every room and porch has a flat ceiling by default. A per-room Flat ceiling switch turns it off to get today's vaulted ceiling that follows the roof. Every ceiling now takes baked light.**
 

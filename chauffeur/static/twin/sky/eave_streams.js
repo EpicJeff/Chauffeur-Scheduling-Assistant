@@ -1,7 +1,7 @@
 // Roof envelope -> exposed downhill edges -> immutable GPU instances. All plan
 // queries and downward rays happen on rebuild, never in update(). No lit patch.
 import * as THREE from 'three';
-import { joinedSections, roofMeshGroups, roofInteriors, roofBounds, planes, sectionHeight } from '../twin_roof.js';
+import { joinedSections, tuckedSections, roofMeshGroups, roofInteriors, roofBounds, planes, sectionHeight } from '../twin_roof.js';
 import { isSupported, roofPoint } from '../roof_supports.js';
 import { buildingBase, groundAt, inPolygon, segmentIntersection, poolDatum } from '../twin_ground.js';
 import { allPorches, roofFloorCutters } from '../twin_generator.js';
@@ -42,7 +42,7 @@ export function eavePitch(plan,b,s,edge,kit={}) {return eavePattern(plan,b,s,edg
 
 /** Cold consumers use the same solid joins and occupied outlines as drawing. */
 export function buildingRoofMesh(building, sections = building.roof?.sections || []) {
-  sections = joinedSections(sections);
+  sections = tuckedSections(joinedSections(sections), building.levels || [], building.roof?.sections || sections);
   let interior;
   return {...roofMeshGroups(sections, { interior: section => {
     interior ||= roofInteriors(building.levels || [], roofFloorCutters(building));
