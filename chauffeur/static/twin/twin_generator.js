@@ -2098,13 +2098,25 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       if (w.exterior && l.elevation > 0 && w.level === first.id) wall(local[w.level], w.from, w.to, 0, w.thickness + 0.12, () => l.elevation, [], false, 'base', false, profile);
       stopLevel();
     }
-    const roofGeometry = positions => {
+    const roofGeometry = (positions, verticalUvs = false) => {
       const geometry = new THREE.BufferGeometry(), mapped = [], uv = [];
       geometry.userData.bakePlaneSurface=true;
       for (let i = 0; i < positions.length; i += 3) {
         // This is a rotation, with determinant +1: upward winding survives.
         mapped.push(positions[i], positions[i + 2], -positions[i + 1]);
         uv.push(positions[i], positions[i + 1]);
+      }
+      if (verticalUvs) for (let i = 0; i < positions.length; i += 9) {
+        const dx = positions[i + 3] - positions[i], dy = positions[i + 4] - positions[i + 1];
+        const ex = positions[i + 6] - positions[i], ey = positions[i + 7] - positions[i + 1];
+        if (Math.abs(dx * ey - dy * ex) > 1e-8) continue;
+        const run = Math.hypot(dx, dy) > 1e-8 ? [dx, dy] : [ex, ey], len = Math.hypot(...run);
+        if (len < 1e-8) continue;
+        if (run[0] < -1e-8 || (Math.abs(run[0]) <= 1e-8 && run[1] < 0)) { run[0] *= -1; run[1] *= -1; }
+        for (let j = i; j < i + 9; j += 3) {
+          uv[j / 3 * 2] = (positions[j] * run[0] + positions[j + 1] * run[1]) / len;
+          uv[j / 3 * 2 + 1] = positions[j + 2];
+        }
       }
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(mapped, 3));
       geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
@@ -2790,9 +2802,9 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     };
     const hasRoofOverLevel = level => {
       if (!roofedLevels.has(level.id)) {
-        // The whole building level becomes strict once any drawn walled or
-        // supported underside reaches above its floor, even over another room.
-        const positions = roofUndersideFor(level, true, true);
+        // Only a walled roof makes the building level strict. A supported
+        // cover still caps ceilings locally without roofing the whole level.
+        const positions = roofUndersideFor(level, true, false);
         roofedLevels.set(level.id, positions.some((v, i) => i % 3 === 2 && v > level.elevation + 1e-7));
       }
       return roofedLevels.get(level.id);
@@ -2812,12 +2824,12 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           .filter(c => coverOverPorch(porchSpec, c.poly, c.ceilingZ) && !porchOwnsCover(porchSpec, c.poly, c.ceilingZ))
         : [];
       const roofSupport = { group: local.roof, positions: roofUndersideFor(level, true, !isPorch) };
-      const porchSupSupports = isPorch ? supportedRoofUndersides.filter(s => s.plate > floorZ + .5) : [];
+      const porchSupSupports = isPorch ? supportedRoofUndersides : [];
       const roofSupports = [...overheadFlatCovers, roofSupport, ...porchSupSupports];
       supports.push(...roofSupports);
       let flatZ = levelLine;
       if (isPorch) {
-        const lowestRoof = lowestSupportHeight(piece.polygon, roofSupports);
+        const lowestRoof = lowestSupportHeight(piece.polygon, roofSupports, [], floorZ);
         if (Number.isFinite(lowestRoof)) flatZ = Math.min(levelLine, lowestRoof);
       }
       const nextLevel = ordered.find(l => l.elevation > level.elevation);
@@ -2837,7 +2849,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         // rule. Rooms also close against supported roofs at contact edges.
         preparedCaps: ceilingCaps.get(capPositions),
       })) {
-        const ceiling = mesh(group, roofGeometry(patch), ceilingMat, null, null, ceilingRef, 'ceiling');
+        const ceiling = mesh(group, roofGeometry(patch, true), ceilingMat, null, null, ceilingRef, 'ceiling');
         tagPart(ceiling, 'ceiling');
       }
     };

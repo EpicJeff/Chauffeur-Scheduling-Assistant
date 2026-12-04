@@ -452,6 +452,10 @@ await test('pure_flatCeilingPatches_gable_clip_and_lowestSupportHeight', () => {
   const shedPositions = [6, -9, 8.0, 22, -9, 8.0, 22, 0, 10.25, 6, -9, 8.0, 22, 0, 10.25, 6, 0, 10.25];
   const minH = lowestSupportHeight([[6, -8], [22, -8], [22, 0], [6, 0]], [{ group, positions: shedPositions }]);
   near(minH, 8.25 - 0.02, 1e-4, 'lowestSupportHeight ignores overhang outside porch polygon');
+  assert.equal(lowestSupportHeight(square(0,0,10),[{group,positions:[0,0,5,10,0,5,10,10,5]}],[],10),Infinity,
+    'roof wholly below floor does not lower porch flat line');
+  near(lowestSupportHeight(square(0,0,10),[{group,offset:0,positions:[0,0,5,10,0,15,10,10,15]}],[],10),10,1e-5,
+    'partly eligible slope is clipped pointwise at floor');
 });
 
 await test('default_flat_ceiling_at_level_line_with_no_material', async () => {
@@ -791,6 +795,11 @@ await test('lower_storey_supported_flat_awning_does_not_affect_upper_storey_porc
       return tris;
     });
   near(awDown.reduce((s, t) => s + t.area, 0), 12 * 8, 1e-4, 'L1 awning keeps full underside');
+  const lowerGable = {id:'low',roof:'low',kind:'gable',ridge:'x',pitch:4,plate:8,overhang:0,level:'L1',rect:[4,-8,16,0]};
+  p.buildings[0].roof.sections=[main,lowerGable];p.buildings[0].roofs=[];
+  const gableTris=ceilingMeshes(await build(p)).filter(o=>o.userData.pieceId==='p2').flatMap(meshTris2D);
+  near(gableTris.reduce((s,t)=>s+t.area,0),96,1e-4,'L2 porch over lower walled gable keeps full ceiling');
+  for(const t of gableTris)for(const pt of t.pts)near(pt[2],21-.25*Math.hypot(1,.5)-.02,1e-4);
 });
 
 await test('porch_ceiling_material_under_supported_flat_cover_full_and_partial_overlap', async () => {
@@ -1125,7 +1134,7 @@ registerHooks({resolve(spec,ctx,next){
  const anchor="    const allEnvelope = combinedRoof('visibleRoof'), allRoofLayers = combinedRoof('roofLayers');";
  assert.ok(source.includes(anchor));
  source=source.replace(anchor,anchor+'\n    globalThis.__ceilingRoofProbe(b, allRoofLayers, allSections);');
- source=source.replace('      use(piece, pieceKind, fallbackId);', '      globalThis.__ceilingInputProbe?.(b, piece, level, supports, flatZ, floorZ);\n      use(piece, pieceKind, fallbackId);');
+ source=source.replace('      use(piece, pieceKind, fallbackId);', '      globalThis.__ceilingInputProbe?.(b, piece, level, supports, flatZ, floorZ, cuts);\n      use(piece, pieceKind, fallbackId);');
  return {...result,source};
 }});
 const probeGenerator=await import('ceiling-probe-generator');
@@ -1133,7 +1142,7 @@ globalThis.__ceilingRoofProbe=(b,roof,sections)=>drawnRoofs.set(b.id,posTris2D(A
  ...t, thickness:sections[roof.section[i]].support?.kind&&sections[roof.section[i]].support.kind!=='walls'
    ? sections[roof.section[i]].thickness_ft??.25 : .25,
 })));
-globalThis.__ceilingInputProbe=(b,piece,level,supports,flatZ,floorZ)=>ceilingInputs.set(b.id+':'+piece.id,{supports,flatZ,floorZ});
+globalThis.__ceilingInputProbe=(b,piece,level,supports,flatZ,floorZ,cuts)=>ceilingInputs.set(b.id+':'+piece.id,{supports,flatZ,floorZ,cuts});
 function plane(t,thickness=.25) {
  const [a,b,c]=t, cross=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
  const dx=((b[2]-a[2])*(c[1]-a[1])-(c[2]-a[2])*(b[1]-a[1]))/cross;
@@ -1156,6 +1165,42 @@ function isBulkhead(t) {
  const [a,b,c]=t.pts,u=b.map((v,i)=>v-a[i]),v=c.map((x,i)=>x-a[i]);
  const cross=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
  return Math.abs(cross[2])<=Math.hypot(...cross)*1e-5;
+}
+function bulkheadStats(tris, boundaries) {
+ const result={facingHigh:0,facingLow:0,facingUnknown:0,outlineBulkheads:0,overlappingPairs:0};
+ const surfaces=tris.filter(t=>t.area>1e-8), faces=[];
+ for(const t of tris.filter(isBulkhead)) {
+  const [a,b,c]=t.pts,u=new THREE.Vector3(...b).sub(new THREE.Vector3(...a)),v=new THREE.Vector3(...c).sub(new THREE.Vector3(...a));
+  const n=u.cross(v),len=Math.hypot(n.x,n.y);if(len<1e-7)continue;
+  const dx=n.y/len,dy=-n.x/len,offset=dx*a[1]-dy*a[0];
+  const pts=t.pts.map(p=>[dx*p[0]+dy*p[1],p[2]]);
+  const ends=[Math.min(...pts.map(p=>p[0])),Math.max(...pts.map(p=>p[0]))].map(run=>[dx*run-dy*offset,dy*run+dx*offset]);
+  const mid=ends[0].map((x,i)=>(x+ends[1][i])/2);
+  if([...ends,mid].every(p=>Math.min(...boundaries.map(poly=>outlineDistance(p,poly)))<.05+1e-5))result.outlineBulkheads++;
+  const center=[0,1].map(i=>t.pts.reduce((s,p)=>s+p[i],0)/3);
+  const height=side=>{
+   for(const distance of [.0001,.001,.01]) {
+    const q=[center[0]+side*n.x/len*distance,center[1]+side*n.y/len*distance];
+    const hits=surfaces.filter(s=>coversSample(q,s.pts,1e-7));
+    if(hits.length)return Math.min(...hits.map(s=>plane(s.pts,0).height(center)));
+   }
+   return NaN;
+  };
+  const front=height(1),back=height(-1);
+  if(!Number.isFinite(front)||!Number.isFinite(back)||Math.abs(front-back)<1e-5)result.facingUnknown++;
+  else if(front>back)result.facingHigh++;else result.facingLow++;
+  for(const other of faces) {
+   if(Math.abs(dx*other.dy-dy*other.dx)>1e-5 || Math.abs(dx*other.a[1]-dy*other.a[0]-offset)>1e-5)continue;
+   const projected=other.tri.pts.map(p=>[dx*p[0]+dy*p[1],p[2]]);
+   if(clipTriToTri2D(pts,projected)>1e-6)result.overlappingPairs++;
+  }
+  faces.push({tri:t,dx,dy,a});
+ }
+ return result;
+}
+function assertBulkheads(rows) {
+ for(const key of ['facingLow','facingUnknown','outlineBulkheads','overlappingPairs'])
+  assert.equal(rows.reduce((s,r)=>s+r[key],0),0,key+': '+JSON.stringify(rows.filter(r=>r[key])));
 }
 async function ceilingProbe(plan, module=probeGenerator) {
  drawnRoofs.clear(); ceilingInputs.clear(); const out=await build(plan,kit(),module), rows=[];
@@ -1220,7 +1265,11 @@ async function ceilingProbe(plan, module=probeGenerator) {
      }
     }
    }
-   rows.push({building:b.id,id,level:level.id,kind:room?.kind||'room',flat:room?.flat_ceiling!==false,
+   const allRoomTris=ceilingMeshes(out).filter(m=>m.userData.buildingId===b.id&&m.userData.pieceId===id).flatMap(meshTris2D);
+   // Count vertical proof once per room, across visibility-domain meshes.
+   const firstMesh=ceilingMeshes(out).find(m=>m.userData.buildingId===b.id&&m.userData.pieceId===id)===mesh;
+   const verticalStats=firstMesh?bulkheadStats(allRoomTris,[room.polygon,...original.cuts]):Object.fromEntries(['facingHigh','facingLow','facingUnknown','outlineBulkheads','overlappingPairs'].map(k=>[k,0]));
+   rows.push({...verticalStats,building:b.id,id,level:level.id,kind:room?.kind||'room',flat:room?.flat_ceiling!==false,
     area:tris.reduce((s,t)=>s+t.area,0),triangles:tris.length,above,twoSided,outlineExceptions,noRoofOver,belowFloor,tilted,bulkheads,verticalAbove,slabAbove,missingSupport,maxAbove,domain:mesh.parent.name,
     minZ:Math.min(...tris.flatMap(t=>t.pts.map(p=>p[2]))),maxZ:Math.max(...tris.flatMap(t=>t.pts.map(p=>p[2])))});
   }
@@ -1272,13 +1321,47 @@ await test('roof_below_upper_floor_does_not_cap_upper_ceiling',()=>{
 });
 await test('two_roof_layers_close_vertical_step_in_same_patch',()=>{
  const group={},rect=(x0,x1,z)=>[x0,0,z,x1,0,z,x1,10,z,x0,0,z,x1,10,z,x0,10,z];
+ for(const transform of [(x,y)=>[x,y],(x,y)=>[10-x,y],(x,y)=>[y,x],(x,y)=>[y,10-x],(x,y)=>[(x-y)/Math.SQRT2,(x+y)/Math.SQRT2]]) {
  const roofs=[...rect(0,5,7),...rect(5,10,9)];
- const result=flatCeilingPatches({polygon:square(0,0,10)},[{group,positions:roofs}],10,
-  {floorZ:0,fallbackGroup:group,requireSupport:true,roofCaps:roofs});
+ const polygon=square(0,0,10).map(p=>transform(...p));
+ const positions=posTris2D(roofs).flatMap(t=>t.pts.flatMap(p=>[...transform(p[0],p[1]),p[2]]));
+ const result=flatCeilingPatches({polygon},[{group,positions}],10,
+  {floorZ:0,fallbackGroup:group,requireSupport:true,roofCaps:positions});
  assert.equal(result.size,1,'bulkhead uses existing domain and material');
  const vertical=posTris2D(result.get(group)).filter(t=>t.area<1e-9);
  const faceArea=vertical.reduce((s,t)=>{const [a,b,c]=t.pts;return s+Math.hypot(...new THREE.Vector3(...b).sub(new THREE.Vector3(...a)).cross(new THREE.Vector3(...c).sub(new THREE.Vector3(...a))).toArray())/2;},0);
- near(faceArea,20,.01,'entire 2 ft by 10 ft step is closed');
+ near(faceArea,20,.01,'entire 2 ft by 10 ft step is closed '+JSON.stringify(polygon));
+ const stats=bulkheadStats(posTris2D(result.get(group)),[polygon]);
+ assert.equal(stats.facingHigh,2);assertBulkheads([stats]);
+ }
+});
+await test('roof_just_above_floor_at_wall_drops_sliver_and_outline_bulkhead',()=>{
+ const group={};
+ for(const withCut of [false,true]) {
+  const polygon=square(0,0,10),cuts=withCut?[square(0,0,4,10)]:[],z=withCut?14.025:10.025;
+  const roof=[0,0,z,10,0,z-10,10,10,z-10,0,0,z,10,10,z-10,0,10,z];
+  const result=flatCeilingPatches({polygon},[{group,positions:roof},{group,positions:[0,0,30,10,0,30,10,10,30,0,0,30,10,10,30,0,10,30]}],20,
+   {floorZ:10,fallbackGroup:group,roofCaps:roof,cuts}).get(group);
+  const tris=posTris2D(result);assertBulkheads([bulkheadStats(tris,[polygon,...cuts])]);
+  assert.ok(tris.filter(t=>t.area>1e-8).every(t=>t.pts.every(p=>p[2]>19.9)),'floor-height wall sliver removed');
+ }
+});
+await test('bulkhead_uvs_keep_edge_distance_and_height_in_feet',async()=>{
+ const p=simplePlan({rooms:[{id:'r1',level:'L1',polygon:square(0,0,20,16),state:'settled'}],
+  roofSections:[gable({rect:[0,0,10,16],plate:7,pitch:0}),gable({id:'high',roof:'high',rect:[10,0,20,16],plate:8,pitch:0})]});
+ const out=await build(p,kit(),probeGenerator);let count=0;
+ for(const mesh of ceilingMeshes(out)){
+  const uv=mesh.geometry.attributes.uv,idx=mesh.geometry.index;
+  const tris=meshTris2D(mesh);
+  for(let i=0;i<tris.length;i++)if(isBulkhead(tris[i])){
+   const pts=tris[i].pts,u=new THREE.Vector3(...pts[1]).sub(new THREE.Vector3(...pts[0])),v=new THREE.Vector3(...pts[2]).sub(new THREE.Vector3(...pts[0]));
+   const worldArea=u.cross(v).length()/2;if(worldArea<1e-7)continue;
+   const q=[0,1,2].map(k=>{const j=idx?idx.getX(i*3+k):i*3+k;return [uv.getX(j),uv.getY(j)];});
+   const uvArea=Math.abs((q[1][0]-q[0][0])*(q[2][1]-q[0][1])-(q[1][1]-q[0][1])*(q[2][0]-q[0][0]))/2;
+   near(uvArea,worldArea,1e-4,'vertical UV area uses feet');count++;
+  }
+ }
+ assert.ok(count>=2,'real generator emitted textured bulkheads');
 });
 await test('cape_roof_plated_at_upper_floor_clips_slopes_and_coverage',async()=>{
  const p=simplePlan({levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,20,16)},
@@ -1350,7 +1433,7 @@ await test('roof_below_level_floor_leaves_that_level_flat',async()=>{
  near(upper.reduce((s,r)=>s+r.area,0),320,.001,'lower roof does not disable upper fallback');
  for(const r of upper){near(r.minZ,28,.0001);near(r.maxZ,28,.0001);}
 });
-await test('supported_roof_makes_only_levels_below_its_underside_strict',async()=>{
+await test('supported_roof_caps_locally_and_keeps_unroofed_levels_flat_elsewhere',async()=>{
  const roof={id:'brace',roof:'brace',kind:'shed',rect:[0,0,20,16],area:square(0,0,20,16),
   plate:10,pitch:3,low_side:'y0',overhang:0,level:'L1',thickness_ft:.3,
   edges:square(0,0,20,16).map((_,i)=>({setting:i===0?'sloped':'gable',pitch:3,overhang_ft:0})),
@@ -1363,8 +1446,8 @@ await test('supported_roof_makes_only_levels_below_its_underside_strict',async()
   roofSections:[roof],roofs:[roof],
  }));
  const lower=rows.filter(r=>r.id==='lower'),upper=rows.filter(r=>r.id==='upper');
- assertUnderSlopeNormalRoofs(lower);
- near(lower.reduce((s,r)=>s+r.area,0),320,.001,'supported roof disables fallback outside coverage');
+ assert.equal(lower.reduce((s,r)=>s+r.twoSided+r.belowFloor+r.tilted,0),0);
+ near(lower.reduce((s,r)=>s+r.area,0),640,.001,'supported roof preserves fallback outside coverage');
  near(upper.reduce((s,r)=>s+r.area,0),640,.001,'supported roof below floor does not disable fallback');
  for(const r of upper){near(r.minZ,28,.0001);near(r.maxZ,28,.0001);}
 });
@@ -1375,6 +1458,17 @@ await test('roof_in_another_building_does_not_disable_flat_fallback',async()=>{
  assertUnderSlopeNormalRoofs(rows.filter(r=>r.building==='a'));
  near(unroofedRows.reduce((s,r)=>s+r.area,0),320,.001,'other building stays fully covered');
  for(const r of unroofedRows){near(r.minZ,9,.0001);near(r.maxZ,9,.0001);}
+});
+await test('one_supported_porch_awning_leaves_distant_unroofed_rooms_flat',async()=>{
+ const poly=square(30,0,12,8),roof={id:'awning',roof:'awning',level:'L1',kind:'shed',pitch:3,plate:10,overhang:0,
+  rect:[30,0,42,8],area:poly,low_side:'y0',thickness_ft:.3,
+  edges:poly.map((_,i)=>({setting:i===0?'sloped':'gable',pitch:3,overhang_ft:0})),support:{kind:'posts',count:2},underside:{kind:'sloped'}};
+ const p=simplePlan({rooms:[{id:'room',level:'L1',polygon:square(0,0,20,16),state:'settled'},
+  {id:'porch',kind:'porch',level:'L1',polygon:poly,state:'settled'}],
+  porches:[{id:'porch',level:'L1',polygon:poly,floor:0,columns:[]}],roofSections:[roof],roofs:[roof]});
+ const tris=ceilingMeshes(await build(p)).filter(m=>m.userData.pieceId==='room').flatMap(meshTris2D);
+ near(tris.reduce((s,t)=>s+t.area,0),320,.001);
+ for(const t of tris)for(const pt of t.pts)near(pt[2],9,1e-4);
 });
 await test('tucked_roof_ceiling_follows_only_surviving_slabs',async()=>{
  const p=simplePlan({levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,38,22)}],
@@ -1399,7 +1493,10 @@ await test('slab_domain_cannot_hide_a_lower_drawn_roof',async()=>{
  assert.ok(rows.some(r=>r.id==='lower'&&r.domain==='a:L2'));
 });
 await test('household_slab_corner_contact_has_no_tilted_triangles',async()=>{
- const rows=(await ceilingProbe(input.household)).filter(r=>r.id==='room:70e732ca372344819e70454c92e85918');
+ const all=await ceilingProbe(input.household);
+ console.log(JSON.stringify(Object.fromEntries(['triangles','bulkheads','facingHigh','facingLow','facingUnknown','outlineBulkheads','overlappingPairs'].map(k=>[k,all.reduce((s,r)=>s+r[k],0)]))));
+ assertBulkheads(all);
+ const rows=all.filter(r=>r.id==='room:70e732ca372344819e70454c92e85918');
  assert.ok(rows.length,'household regression room exists');
  for(const r of rows){
   assert.equal(r.tilted,0);assert.equal(r.twoSided,0);assert.equal(r.belowFloor,0);near(r.maxZ,20,1e-4);
@@ -1408,9 +1505,11 @@ await test('household_slab_corner_contact_has_no_tilted_triangles',async()=>{
 await test('owner_export_ceilings_match_slope_normal_undersides',async()=>{
  if(!input.owner){console.log('SKIP owner export absent; set TWIN_OWNER_EXPORT');return;}
  const rows=await ceilingProbe(input.owner);
- const counts=Object.fromEntries(['triangles','above','twoSided','outlineExceptions','noRoofOver','belowFloor','tilted','bulkheads'].map(k=>[k,rows.reduce((s,r)=>s+r[k],0)]));
+ const counts=Object.fromEntries(['triangles','twoSided','outlineExceptions','noRoofOver','belowFloor','tilted','bulkheads','facingHigh','facingLow','facingUnknown','outlineBulkheads','overlappingPairs'].map(k=>[k,rows.reduce((s,r)=>s+r[k],0)]));
+ counts.diagnosticAbove=rows.reduce((s,r)=>s+r.above,0);
  console.log(JSON.stringify({...counts,ids:rows.filter(r=>r.twoSided||r.noRoofOver||r.belowFloor||r.tilted).map(r=>r.id)}));
  assertUnderSlopeNormalRoofs(rows);
+ assertBulkheads(rows);
 });
 
 finish();

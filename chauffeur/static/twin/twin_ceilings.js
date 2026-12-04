@@ -132,6 +132,10 @@ function emitPoly(output, poly, heightFn) {
     const b = ccw[(apex + j + 1) % n], c = ccw[(apex + j) % n];
     const area = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) * 0.5;
     if (area <= DEGEN_AREA) continue;
+    // A triangle thinner than plan Float32 precision collapses into a
+    // spurious vertical face when the geometry buffer is built.
+    if (2 * area < 1e-5 * Math.max(Math.hypot(b[0] - a[0], b[1] - a[1]),
+      Math.hypot(c[0] - a[0], c[1] - a[1]), Math.hypot(c[0] - b[0], c[1] - b[1]))) continue;
     for (const p of [a, b, c]) output.push(p[0], p[1], heightFn(p));
   }
 }
@@ -160,7 +164,7 @@ function initialPieces(outline, cuts = []) {
 
 // Lowest support underside height (minus support.offset, default 0.02 ft) over
 // a polygon, used to seat porch flat ceilings at the lowest overhead underside.
-export function lowestSupportHeight(polygon, supports, cuts = []) {
+export function lowestSupportHeight(polygon, supports, cuts = [], floorZ = -Infinity) {
   if (!(polygon?.length >= 3) || !supports?.length) return Infinity;
   const pieces = initialPieces(polygon, cuts);
   if (!pieces.length) return Infinity;
@@ -191,9 +195,10 @@ export function lowestSupportHeight(polygon, supports, cuts = []) {
             });
           };
           const contact = [...part.filter(p => within(tri, p)), ...tri.filter(p => within(part, p))];
-          for (const p of contact) minZ = Math.min(minZ, height(p));
+          for (const p of contact) if (height(p) + offset > floorZ + 1e-7) minZ = Math.min(minZ, height(p));
           continue;
         }
+        if (Number.isFinite(floorZ)) poly = clipLinear(poly, p => height(p) + offset - floorZ - 1e-7, true);
         for (const p of poly) {
           const z = height(p);
           if (z < minZ) minZ = z;
@@ -242,19 +247,35 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
   // at the actual roof triangles and their height exchanges before emitting.
   const roomBounds = [0, 1].map(axis => Math.min(...room.polygon.map(p => p[axis])))
     .concat([0, 1].map(axis => Math.max(...room.polygon.map(p => p[axis]))));
-  const caps = [], edges = [];
+  const caps = [], edges = [], surfaces = [];
+  const boundaries = [room.polygon, ...cuts];
+  const boundaryDistance = p => Math.min(...boundaries.flatMap(poly => poly.map((a, i) => {
+    const b = poly[(i + 1) % poly.length], dx = b[0] - a[0], dy = b[1] - a[1];
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  })));
+  const nearBoundary = (a, b) => [a, b, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]]
+    .every(p => boundaryDistance(p) < .05 + 1e-7);
   const emitSurface = (output, poly, height) => {
     const clipped = Number.isFinite(floorZ) ? clipLinear(poly, p => height(p) - floorZ, true) : poly;
     if (!clipped.length) return;
+    // Discard hairline surface strips at walls and holes before they can
+    // contribute a floor-to-ceiling step in the wall plane.
+    if (clipped.some(p => height(p) < flatZ - .02) && clipped.some(p => boundaryDistance(p) < .05) && clipped.some((a, i) => {
+      const b = clipped[(i + 1) % clipped.length], dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+      return len > 1e-8 && Math.max(...clipped.map(p => Math.abs(dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / len)) < .05;
+    })) return;
     emitPoly(output, clipped, height);
+    surfaces.push({ poly: clipped, height, output, sign: Math.sign(signedArea(clipped)) });
     // Keep polygon boundaries (not triangulation diagonals). Opposite sides
     // of a shared interval can meet at different heights, including T joins.
     const winding = Math.sign(signedArea(clipped));
     for (let i = 0; i < clipped.length; i++) {
       const a = clipped[i], b = clipped[(i + 1) % clipped.length];
       const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (length < 1e-6) continue;
-      const forward = b[0] - a[0] > 1e-8 || (Math.abs(b[0] - a[0]) <= 1e-8 && b[1] > a[1]) ? 1 : -1;
+      if (length < 1e-6 || nearBoundary(a, b)) continue;
+      const forward = (b[0] - a[0]) / length > 1e-5
+        || (Math.abs(b[0] - a[0]) / length <= 1e-5 && b[1] > a[1]) ? 1 : -1;
       const dx = forward * (b[0] - a[0]) / length, dy = forward * (b[1] - a[1]) / length;
       const offset = dx * a[1] - dy * a[0];
       const ta = dx * a[0] + dy * a[1], tb = dx * b[0] + dy * b[1];
@@ -352,6 +373,7 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
   }
   // Close only real discontinuities. The faces use the upper patch's existing
   // output/domain, so batching, finish, draws and samplers are unchanged.
+  const closed = [];
   for (let i = 0; i < edges.length; i++) for (let j = i + 1; j < edges.length; j++) {
     const a = edges[i], b = edges[j];
     if (a.side === b.side || Math.abs(a.dx * b.dy - a.dy * b.dx) > 1e-5
@@ -360,16 +382,43 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
     if (hi - lo < 1e-6) continue;
     const point = t => [a.dx * t - a.dy * a.offset, a.dy * t + a.dx * a.offset];
     const p = point(lo), q = point(hi), dp = a.height(p) - b.height(p), dq = a.height(q) - b.height(q);
+    if (nearBoundary(p, q)) continue;
     if (Math.max(Math.abs(dp), Math.abs(dq)) <= .02) continue;
     const cuts = dp * dq < 0 ? [lo, lo + (hi - lo) * dp / (dp - dq), hi] : [lo, hi];
     for (let k = 0; k + 1 < cuts.length; k++) {
-      let p = point(cuts[k]), q = point(cuts[k + 1]);
-      const low = a.height(point((cuts[k] + cuts[k + 1]) / 2)) < b.height(point((cuts[k] + cuts[k + 1]) / 2)) ? a : b;
-      const high = low === a ? b : a;
-      if (low.side < 0) [p, q] = [q, p];
-      const v = [p[0], p[1], low.height(p)], w = [q[0], q[1], low.height(q)];
-      const x = [p[0], p[1], high.height(p)], y = [q[0], q[1], high.height(q)];
-      high.output.push(...v, ...x, ...y, ...v, ...y, ...w);
+      const p = point(cuts[k]), q = point(cuts[k + 1]);
+      const center = point((cuts[k] + cuts[k + 1]) / 2);
+      // At coincident/T edges several incident polygons may be present.
+      // Use the visible (lowest) surface on each side, rather than pairing
+      // a hidden polygon into a second or oppositely facing closing face.
+      const neighbour = side => {
+        const sample = [center[0] - side * a.dy * 1e-5, center[1] + side * a.dx * 1e-5];
+        return surfaces.filter(s => s.poly.every((p, i) => {
+          const q = s.poly[(i + 1) % s.poly.length];
+          return s.sign * ((q[0] - p[0]) * (sample[1] - p[1]) - (q[1] - p[1]) * (sample[0] - p[0])) >= -1e-10;
+        })).sort((s, t) => s.height(center) - t.height(center))[0];
+      };
+      const left = neighbour(1), right = neighbour(-1);
+      if (!left || !right || Math.abs(left.height(center) - right.height(center)) < .00001) continue;
+      const low = { ...(left.height(center) < right.height(center) ? left : right), side: left.height(center) < right.height(center) ? 1 : -1 };
+      const high = low.side === 1 ? right : left;
+      const face = [[cuts[k], low.height(p)], [cuts[k + 1], low.height(q)],
+        [cuts[k + 1], high.height(q)], [cuts[k], high.height(p)]];
+      // Subtract already closed areas in (distance along edge, height), so
+      // overlapping T joins close each interval exactly once.
+      let line = closed.find(c => Math.abs(c.dx * a.dy - c.dy * a.dx) < 1e-5
+        && Math.abs(c.dx * a.a[1] - c.dy * a.a[0] - c.offset) < 1e-5);
+      if (!line) { line = { dx: a.dx, dy: a.dy, offset: a.offset, faces: [] }; closed.push(line); }
+      const canonical = face.map(([t, z]) => { const p = point(t); return [line.dx * p[0] + line.dy * p[1], z]; });
+      const parts = line.faces.length ? cutPolygons(canonical, line.faces) : [canonical];
+      for (const part of parts) for (const tri of triangulate2D(part)) {
+        const twiceArea = Math.abs(signedArea(tri)) * 2;
+        if (twiceArea < 1e-5 * Math.max(...tri.map((p, i) => Math.hypot(p[0] - tri[(i + 1) % 3][0], p[1] - tri[(i + 1) % 3][1])))) continue;
+        // CCW in (run,z) faces the right side of the canonical plan edge.
+        if (Math.sign(signedArea(tri)) !== low.side) tri.reverse();
+        for (const [t, z] of tri) high.output.push(line.dx * t - line.dy * line.offset, line.dy * t + line.dx * line.offset, z);
+      }
+      line.faces.push(canonical);
     }
   }
   for (const [group, output] of [...patches]) if (!output.length) patches.delete(group);
