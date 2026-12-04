@@ -220,7 +220,8 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
       const targets = building.levels.filter(level => level.elevation > from.elevation).sort((a, b) => a.elevation - b.elevation);
       for (const [field, label, value, choices] of [['width', 'Width (ft)', piece.width ?? 3, null],
         ['to_level', 'To level', piece.to_level || targets.find(level => level.elevation === piece.rise_to)?.id || '', targets.map(level => [level.id, level.name || level.id])],
-        ['style', 'Style', piece.style || 'solid', ['solid', 'open']], ['rail', 'Rails', piece.rail || 'none', ['none', 'left', 'right', 'both']]]) {
+        ['style', 'Style', piece.style || 'solid', ['solid', 'open']],
+        ['ceiling', 'Ceiling', piece.ceiling || 'flat', ['flat', 'sloped']], ['rail', 'Rails', piece.rail || 'none', ['none', 'left', 'right', 'both']]]) {
         add(field, label, value, next => ({ op: 'update_stair', building: building.id, id: piece.id, [field]: next }),
           { type: choices ? 'select' : 'number', choices, parse: choices ? String : value => bounded(value, 2, 8) });
       }

@@ -572,11 +572,16 @@ await test('stair_hole_cut_from_flat_ceiling', async () => {
     stairs: [{ id: 'st1', level: 'L1', from: [4, 6], to: [14, 6], width: 3, risers: 14, rise_to: 9, style: 'open', rail: 'both', state: 'settled' }],
   });
   const out = await build(p);
-  const r1Ceilings = ceilingMeshes(out).filter(o => o.userData.pieceId === 'r1');
-  const r2Ceilings = ceilingMeshes(out).filter(o => o.userData.pieceId === 'r2');
-  assert.ok(r1Ceilings.length >= 1 && r2Ceilings.length >= 1);
-
-  const r1Tris = r1Ceilings.flatMap(meshTris2D);
+  // Stair cut-edge faces now share the existing room ceiling batch. Inspect
+  // ownership ranges so the same room assertions exclude the stair's faces.
+  const roomTris = id => ceilingMeshes(out).flatMap(o => {
+    const triangles = meshTris2D(o);
+    const ranges = o.userData.snapRanges?.filter(r => r.pieceId === id) || [];
+    return ranges.length ? ranges.flatMap(r => triangles.slice(r.start / 3, (r.start + r.count) / 3))
+      : o.userData.pieceId === id ? triangles : [];
+  });
+  const r1Tris = roomTris('r1'), r2Tris = roomTris('r2');
+  assert.ok(r1Tris.length >= 1 && r2Tris.length >= 1);
   const r1Area = r1Tris.reduce((s, t) => s + t.area, 0);
   const expectedR1Area = 20 * 16 - 10 * 3; // 320 - 30 = 290
   assert.ok(Math.abs(r1Area - expectedR1Area) <= expectedR1Area * 0.005, `r1 area ${r1Area} vs ${expectedR1Area}`);
@@ -585,7 +590,6 @@ await test('stair_hole_cut_from_flat_ceiling', async () => {
   assert.ok(maxOverlapArea(r1Tris) < 1e-6, 'no overlapping triangles around stair hole');
 
   // L2 ceiling (z=17) must NOT have the L1->L2 stair cut out of it!
-  const r2Tris = r2Ceilings.flatMap(meshTris2D);
   const r2Area = r2Tris.reduce((s, t) => s + t.area, 0);
   assert.ok(Math.abs(r2Area - 320) <= 320 * 0.005, `r2 full ceiling area ${r2Area} vs 320`);
   assert.ok(r2Tris.some(t => pointInTri2D([9, 6], t.pts)), 'L2 ceiling stays continuous above L1->L2 stair');
@@ -1278,7 +1282,9 @@ async function ceilingProbe(plan, module=probeGenerator) {
  drawnRoofs.clear(); ceilingInputs.clear(); const out=await build(plan,kit(),module), rows=[];
  for(const b of plan.buildings){
   const roofs=(drawnRoofs.get(b.id)||[]).filter(t=>t.area>=5e-9).map(t=>({...t,...plane(t.pts,t.thickness)}));
-  for(const mesh of ceilingMeshes(out).filter(m=>m.userData.buildingId===b.id)){
+  // This probe captures room/porch inputs. Stair soffits and cut faces have
+  // their own independent geometry/coverage proof in the stairwell tests.
+  for(const mesh of ceilingMeshes(out).filter(m=>m.userData.buildingId===b.id&&m.userData.kind!=='stair')){
    const id=mesh.userData.pieceId,room=b.rooms.find(r=>r.id===id)||b.porches.find(p=>p.id===id);
    const level=b.levels.find(l=>l.id===room?.level)||b.levels[0];
    const original=ceilingInputs.get(b.id+':'+id);

@@ -29,7 +29,7 @@ import { PORCH_SLAB_FT, POST_SLAB_FT, porchFoundation, porchOnGrade, porchSuppor
 import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
 import { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
-import { ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap } from './twin_ceilings.js';
+import { ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, stairOpening, stairHoleEdges, stairwellSoffit } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { buildFixtureModels } from './fixture_models.js';
@@ -195,6 +195,7 @@ export function boxRect(x0, y0, x1, y1, z0, z1) {
 }
 // A structural slab tops out this far under the floor finish laid on it.
 const FLOOR_GAP_FT = 0.02;
+const FLOOR_SLAB_FT = 0.8;
 export function polygon(poly, z0, z1 = z0, holes = []) {
   const s = new THREE.Shape(poly.map(p => new THREE.Vector2(...p)));
   holes.filter(h => h.length >= 3).forEach(h => s.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(...p)))));
@@ -355,12 +356,7 @@ export function contains(poly, [x, y]) {
 // The same stair cutouts serve authoritative floors and drag previews.
 export function stairHoles(building, level) {
   return (building.stairs || []).filter(s => s.rise_to >= level.elevation
-    && level.elevation > (building.levels.find(l => l.id === s.level)?.elevation ?? Infinity)).map(s => {
-    const dx = s.to[0] - s.from[0], dy = s.to[1] - s.from[1], length = Math.hypot(dx, dy);
-    const nx = -dy / length * s.width / 2, ny = dx / length * s.width / 2;
-    return [[s.from[0] + nx, s.from[1] + ny], [s.to[0] + nx, s.to[1] + ny],
-      [s.to[0] - nx, s.to[1] - ny], [s.from[0] - nx, s.from[1] - ny]];
-  });
+    && level.elevation > (building.levels.find(l => l.id === s.level)?.elevation ?? Infinity)).map(s => stairOpening(s)).filter(h => h.length >= 3);
 }
 
 // One render mesh and one dashed line per ghost, even when wall openings or
@@ -2771,7 +2767,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         // Only insert stair holes fully contained in this footprint.
         const cuts = holes.filter(h => h.every(p => contains(poly, p)));
         const slabBottom = porch ? elevation - (porchFoundation(porch.foundation).type === 'solid' ? PORCH_SLAB_FT : POST_SLAB_FT)
-          : l.id === first.id && !room.floor_offset_ft ? 0 : elevation - .8;
+          : l.id === first.id && !room.floor_offset_ft ? 0 : elevation - FLOOR_SLAB_FT;
         // Rooms stay their own pieces for selection; the level is one floor origin, so a
         // finish running through several rooms stays continuous.
         const floorSeed = `${b.id}:floor:${l.id}`;
@@ -2805,7 +2801,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           .map(indices => indices.map(i => wall.footprint[i]));
         const parts = rooms.some(r => r.floor_offset_ft) ? foundationPieces(b, l, triangles)
           : [{polygon: wall.footprint, top: l.elevation}];
-        for (const {polygon: area, top} of parts) mesh(local[l.id], polygon(area, top - .8, top), mat('siding', l));
+        for (const {polygon: area, top} of parts) mesh(local[l.id], polygon(area, top - FLOOR_SLAB_FT, top), mat('siding', l));
       }
       stopLevel();
     }
@@ -2847,6 +2843,20 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
       return roofedLevels.get(level.id);
     };
+    const roomCeilingCoverage = new Map();
+    const polygonBounds = poly => [0, 1].map(axis => Math.min(...poly.map(p => p[axis])))
+      .concat([0, 1].map(axis => Math.max(...poly.map(p => p[axis]))));
+    const boundsOverlap = (a, c) => [0, 1].every(axis => a[axis] <= c[axis + 2] && c[axis] <= a[axis + 2]);
+    const rememberRoomCeiling = (level, patch, piece) => {
+      if (!b.stairs?.length || piece.state === 'ghost' || piece.state === 'proposal') return;
+      if (!roomCeilingCoverage.has(level.id)) roomCeilingCoverage.set(level.id, []);
+      const polygons = roomCeilingCoverage.get(level.id);
+      for (let i = 0; i < patch.length; i += 9) {
+        const tri = [0, 3, 6].map(j => [patch[i + j], patch[i + j + 1]]);
+        if (Math.abs((tri[1][0] - tri[0][0]) * (tri[2][1] - tri[0][1])
+          - (tri[1][1] - tri[0][1]) * (tri[2][0] - tri[0][0])) > 1e-8) polygons.push({ polygon: tri, bounds: polygonBounds(tri) });
+      }
+    };
     const drawFlatCeiling = (piece, pieceKind, fallbackId, level, floorZ, isPorch) => {
       const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > floorZ)
         .sort((a, c) => a.elevation - c.elevation);
@@ -2887,6 +2897,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         // rule. Rooms also close against supported roofs at contact edges.
         preparedCaps: ceilingCaps.get(capPositions),
       })) {
+        rememberRoomCeiling(level, patch, piece);
         const ceiling = mesh(group, roofGeometry(patch, true), ceilingMat, null, null, ceilingRef, 'ceiling');
         tagPart(ceiling, 'ceiling');
       }
@@ -2903,6 +2914,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         supports.push({ group: local.roof, positions: roofUndersideFor(level) });
         use(room, 'room', room.id);
         for (const [group, patch] of ceilingPatches(room, supports)) {
+          rememberRoomCeiling(level, patch, room);
           const ceiling = mesh(group, roofGeometry(patch), kindMat('ceiling', room), null, null, kindRef('ceiling', room), 'ceiling');
           tagPart(ceiling, 'ceiling');
         }
@@ -2913,6 +2925,71 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const floorZ = porch ? (porch.floor ?? level.elevation) + (room.floor_offset_ft || 0) : roomFloor(level, room);
       drawFlatCeiling(room, 'room', room.id, level, floorZ, isPorch);
     }
+    // Stairwell ceilings begin
+    // Structure patches skip stairs (as below), so they keep their stairwell too.
+    for (const stair of patch ? [] : b.stairs || []) {
+      if (stair.state === 'ghost' || stair.state === 'proposal') continue;
+      const lower = levels[stair.level], opening = stairOpening(stair);
+      if (!lower || !opening.length) continue;
+      const upper = levels[stair.to_level] || ordered.find(l => Math.abs(l.elevation - stair.rise_to) < 1e-5);
+      const openingBounds = polygonBounds(opening);
+      const upperRooms = (b.rooms || []).filter(r => r.level === upper?.id && r.polygon?.length >= 3 && r.state !== 'ghost');
+      const openKinds = ['porch', 'open_air', 'open-air', 'outdoor'];
+      if (openKinds.includes(upper?.kind) || upperRooms.some(r => openKinds.includes(r.kind)
+        && polygonsOverlap(r.polygon, opening)) || porches.some(po => ((upper && po.level === upper.id) || Math.abs(po.floor - stair.rise_to) < 1e-5)
+        && po.polygon?.length >= 3 && polygonsOverlap(po.polygon, opening))) continue;
+      const underUpper = upper && (outlines.get(upper.id) || []).some(poly => opening.every(p => contains(poly, p)));
+      const ceilingMat = kindMat('ceiling', stair), ceilingRef = kindRef('ceiling', stair);
+      use(stair, 'stair', stair.id);
+      const draw = (group, patch) => {
+        if (!patch.length) return;
+        const ceiling = mesh(group, roofGeometry(patch, true), ceilingMat, null, null, ceilingRef, 'ceiling');
+        tagPart(ceiling, 'ceiling');
+      };
+      const headFloors = new Map();
+      const headFloor = level => {
+        if (!headFloors.has(level.id)) {
+          // First room containing the head, like the slab's room order.
+          const room = (b.rooms || []).find(r => r.level === level.id && r.polygon?.length >= 3
+            && contains(r.polygon, stair.to));
+          headFloors.set(level.id, level.elevation + (room?.floor_offset_ft || 0));
+        }
+        return headFloors.get(level.id);
+      };
+      for (const cutLevel of ordered.filter(l => l.elevation > lower.elevation && l.elevation <= stair.rise_to)) {
+        // This also closes an opening left out of upstairs room polygons,
+        // where no individual slab contains a complete cutout. A flight can
+        // cut more than one storey; every actual cut needs its thickness face.
+        if (!(outlines.get(cutLevel.id) || []).some(poly => opening.every(p => contains(poly, p)))) continue;
+        const floor = headFloor(cutLevel);
+        // Extruded slabs already wall holes and room notches. Sit the finish
+        // just inside the opening so it hides those faces without z-fighting.
+        draw(local[cutLevel.id], stairHoleEdges(stairOpening(stair, .01), floor - FLOOR_SLAB_FT, floor));
+      }
+      if (stair.ceiling === 'sloped' && underUpper) {
+        const roof = roofUndersideFor(upper, true, true);
+        if (!ceilingCaps.has(roof)) ceilingCaps.set(roof, prepareCeilingCaps(roof));
+        const { soffit, sides, foot } = stairwellSoffit(stair, lower.elevation + lower.ceiling,
+          upper.elevation + upper.ceiling, headFloor(upper),
+          { preparedCaps: ceilingCaps.get(roof), floorZ: stair.rise_to, closureInset: .01 });
+        draw(local[upper.id], [...soffit, ...sides, ...foot]);
+      } else {
+        const level = underUpper ? upper : lower;
+        const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > stair.rise_to)
+          .sort((a, c) => a.elevation - c.elevation);
+        const roof = roofUndersideFor(level, true, true);
+        supports.push({ group: local.roof, positions: roof });
+        if (!ceilingCaps.has(roof)) ceilingCaps.set(roof, prepareCeilingCaps(roof));
+        for (const [group, patch] of flatCeilingPatches({ polygon: opening }, supports,
+          underUpper ? upper.elevation + upper.ceiling : 1e9, {
+            cuts: underUpper ? (roomCeilingCoverage.get(upper.id) || [])
+              .filter(c => boundsOverlap(c.bounds, openingBounds)).map(c => c.polygon) : [],
+            fallbackGroup: local.roof, requireSupport: underUpper ? hasRoofOverLevel(upper) : true,
+            floorZ: stair.rise_to, preparedCaps: ceilingCaps.get(roof),
+          })) draw(group, patch);
+      }
+    }
+    // Stairwell ceilings end
     for (const [index, po] of (patch ? [] : porches).entries()) {
       if (!po.polygon) continue;
       const porchId = po === b.porch ? 'porch' : `porch:${index}`;
