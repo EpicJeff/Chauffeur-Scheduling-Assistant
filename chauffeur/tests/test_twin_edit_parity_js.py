@@ -92,8 +92,8 @@ const expected={
   "delete_porch_stair": true,
   "add_porch_post": true,
   "delete_porch_post": true,
-  "move_hosted_opening": false,
-  "move_hosted_opening_kept": false,
+  "move_hosted_opening": true,
+  "move_hosted_opening_kept": true,
   "move_hosted_item": true,
   "move_hosted_item_kept": true,
   "move_hosted_anchor": true,
@@ -105,8 +105,8 @@ const expected={
   "move_room_kept": false,
   "move_wall": true,
   "move_wall_kept": false,
-  "resize_opening": false,
-  "resize_opening_kept": false,
+  "resize_opening": true,
+  "resize_opening_kept": true,
   "set_object": true,
   "set_object_kept": false,
   "set_object_rotate": true,
@@ -114,7 +114,7 @@ const expected={
   "set_object_site": true,
   "set_object_site_kept": true,
   "move_hosted_roof": true,
-  "move_hosted_roof_kept": false,
+  "move_hosted_roof_kept": true,
   "update_site_shape_bed": true,
   "set_room_kind": true,
   "set_yard_look": true,
@@ -127,7 +127,7 @@ const expected={
   "update_porch_post_kept": true,
   "update_site_shape": true,
   "move_site_item": true,
-  "batch": false
+  "batch": true
 };
 const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post','update_porch_stair','set_object']);
 const variants=Object.entries(cases).flatMap(([name,operation])=>(keptOps.has(operation.op)?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));

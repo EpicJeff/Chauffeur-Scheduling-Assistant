@@ -20,7 +20,9 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
     ' const {boot}=', """
  plan.buildings[0].joints=[{id:'j1',level:'L1',at:[0,0]},{id:'j2',level:'L1',at:[10,0]}];
  plan.buildings[0].walls=[{id:'w',level:'L1',joints:['j1','j2'],from:[0,0],to:[10,0]}];
- plan.site.furniture=[{id:'chair',at:[0,0],scale:1}];saved.set(0,structuredClone(plan));
+ plan.site.furniture=[{id:'chair',at:[0,0],scale:1}];
+ if(config.case==='cross_building_refresh')plan.buildings.push({...structuredClone(plan.buildings[0]),id:'other',anchors:[{id:'old',device:'test-device'}]});
+ saved.set(0,structuredClone(plan));
  const {boot}=""").replace(
     "'./device_placement.js']",
     "'./device_placement.js','./edit_queue.js','./local_ops.js','../scene_parity.js']").replace(
@@ -29,7 +31,7 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
     "if(path.startsWith('editor/state')){stateReads++;return response(200,pollOverride||state());}if(path==='editor/start-over'){plan=null;rounds=[];seq=0;return response(200,{});}").replace(
     "if(op.op==='refuse')", "if(signOutStatus)return signOutStatus===401?{ok:false,status:401,text:async()=> 'Sign in'}:response(signOutStatus,{detail:'Sign in'});if(refuse||op.op==='refuse')").replace(
     "else assert.fail('unexpected mutation '+JSON.stringify(op));",
-    "else if(['move_wall','set_object','batch'].includes(op.op))plan=(await import(file('static/twin/editor/local_ops.js'))).applyLocal(plan,op).plan;else assert.fail('unexpected mutation '+JSON.stringify(op));").replace(
+    "else if(op.op==='place_device')plan=structuredClone(globalThis.crossBuildingLocal);else if(['move_wall','set_object','batch'].includes(op.op))plan=(await import(file('static/twin/editor/local_ops.js'))).applyLocal(plan,op).plan;else assert.fail('unexpected mutation '+JSON.stringify(op));").replace(
     "record();return response(200,{...state(),words:'Saved the change.',summary:'Saved the change.'});",
     "record();const answer={...state(),round:rounds.at(-1).id,words:'Saved the change.',summary:'Saved the change.'};if(holdAnswer){answerReady=true;await holdAnswer.promise;}if(failResponse){failResponse=false;throw Error('Offline');}return response(200,answer);") + r"""
  // Real applyOpNow queue scenarios (also the common boot boundary for check-mode tests).
@@ -43,9 +45,13 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  assert.equal(sceneOptions.getPlan().buildings[0].walls.length,1);
  let rebuilds=[];const rebuild=editorView.rebuild;
  editorView.rebuild=async p=>{rebuilds.push(structuredClone(p));await rebuild(p);};
- const operation=config.case==='outline_object_settles'?{op:'set_object',list:'furniture',index:0,properties:{scale:2}}:{op:'move_wall',building:'b',wall:'w',by:1};
+ const operation=config.case==='cross_building_refresh'?{op:'place_device',building:'b',device:'test-device'}:config.case==='outline_object_settles'?{op:'set_object',list:'furniture',index:0,properties:{scale:2}}:{op:'move_wall',building:'b',wall:'w',by:1};
  const selection={pieceId:'w',buildingId:'b'};
- const local=applyLocal(plan,operation).plan;
+ const local=config.case==='cross_building_refresh'?structuredClone(plan):applyLocal(plan,operation).plan;
+ if(config.case==='cross_building_refresh'){
+  local.buildings[0].anchors=[{id:'new',device:'test-device'}];local.buildings[1].anchors=[{id:'old'}];
+  globalThis.crossBuildingLocal=local;
+ }
  if(config.case==='dropped_dependencies_share_one_notice')local.buildings[0].walls.push({...local.buildings[0].walls[0],id:'dependent'});
  // Real kept gestures have already installed this preview on the view.
  if(config.case!=='outline_object_settles')editorView.plan=structuredClone(local);
@@ -75,6 +81,10 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
  const save=hooks.op(operation,{drag:true,...(config.case==='outline_object_settles'?{}:{local}),label:'Moving the wall',selection});
  save.then(()=>completed=true,()=>{});save.catch(()=>{});
  await until(()=>writes.length===1);
+ if(config.case==='cross_building_refresh'){
+  gate.resolve();await save;await until(()=>globalThis.safetyRefreshes?.length===1);
+  assert.deepEqual(safetyRefreshes,[['b','other']],'refresh includes named building and released device building');
+ }
  if(config.case==='installed_answer_updates_signature'){
   plan.buildings[0].name='Installed answer';editorView.plan=applyLocal(plan,operation).plan;
   gate.resolve();await save;await until(()=>window.__twinEditTiming?.length===1);
@@ -279,7 +289,7 @@ def template_ids():
 if __name__ == '__main__':
     started = time.perf_counter()
     failed = 0
-    cases = ('queued_unsent_holds_refresh', 'installed_answer_updates_signature', 'timing_refresh_waits_for_answer', 'timing_later_refresh_excluded', 'idle_answer_rebuild', 'idle_answer_kept', 'idle_failed_request', 'outline_object_settles', 'server_correction_remaps_selection', 'kept_release_draws_once', 'stale_poll_ignored', 'refusal_notice_and_selection', 'dropped_dependencies_share_one_notice',
+    cases = ('cross_building_refresh', 'queued_unsent_holds_refresh', 'installed_answer_updates_signature', 'timing_refresh_waits_for_answer', 'timing_later_refresh_excluded', 'idle_answer_rebuild', 'idle_answer_kept', 'idle_failed_request', 'outline_object_settles', 'server_correction_remaps_selection', 'kept_release_draws_once', 'stale_poll_ignored', 'refusal_notice_and_selection', 'dropped_dependencies_share_one_notice',
                  'undo_waits_for_in_flight_step', 'undo_refuses_over_foreign_round_after_replay',
                  'second_release_is_local_while_first_saves', 'multi_round_gesture_keeps_its_history_turn',
                  'signed_out_401', 'signed_out_403', 'raw_sender_does_not_alert', 'start_over_clears_the_queue_base', 'leaving_with_unsaved_warns')

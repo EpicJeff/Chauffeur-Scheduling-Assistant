@@ -2285,10 +2285,10 @@ def material_only(op):
 
 
 def preserves_room_geometry(op):
-    """A rename, like a slot write, must not re-derive cached room polygons."""
+    """Edits that leave the wall graph intact retain cached room polygons."""
     if isinstance(op, dict) and op.get('op') == 'batch':
         return bool(op.get('ops')) and isinstance(op['ops'], list) and all(preserves_room_geometry(member) for member in op['ops'])
-    return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, *twin_porch_stairs.OPS, 'move_posts_to_roof', 'set_yard_look') or op.get('op') == 'set' and op.get('field') == 'name')
+    return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, *twin_porch_stairs.OPS, 'move_posts_to_roof', 'set_yard_look', 'move_hosted', 'resize_opening') or op.get('op') == 'set' and op.get('field') == 'name')
 
 
 _BUILDING_LOCAL_OPS = frozenset((

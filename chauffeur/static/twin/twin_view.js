@@ -8,7 +8,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mountEditorCamera } from './editor/camera_controls.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
-import { buildTwin, FT, PICK_LAYER, polygon, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
+import { buildTwin, buildOpeningPatch, FT, PICK_LAYER, polygon, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
+import { installOpeningPatch } from './opening_patch.js';
 import { span as editSpan } from './edit_timing.js';
 import { heightAt } from './twin_roof.js';
 import { groundAt, buildingGround } from './twin_ground.js';
@@ -29,7 +30,7 @@ import { mountGlanceSettings } from './live/glance_settings.js';
 import { mountEnergySettings } from './live/energy_settings.js';
 import { mountBake } from './bake/runtime.js';
 import { isModelLightMaterial } from './bake/model_light_material.js';
-import { registerBakeSource, bakeAuthoredMaterial, BAKE_SOURCE_TIER } from './bake/source.js';
+import { registerBakeSource, captureBakeMaterials, bakeAuthoredMaterial, BAKE_SOURCE_TIER } from './bake/source.js';
 import { withoutSurfaceMaterials } from './bake/geometry_key.js';
 import { atlasMesh } from './bake/atlas.js';
 import { sunPosition, moonPosition, moonIllumination, localSiderealTime } from './sky/ephemeris.js';
@@ -171,6 +172,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let twin = null, disposed = false, revision = 0, bakeSignature = null;
   let generatedPorches = new Map(), generatedColumns = new Map();
   const pendingPostCover = new Set();
+  const openingJobs = new Set(), openingVersions = new Map(), pendingOpeningWalls = new Map();
   const porchGeometry = building => {
     const porches=allPorches(building),ids=new Set(porches.map(p=>p.id));
     return JSON.stringify([
@@ -1556,8 +1558,56 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const changedPieces = new Set();
       const wallsBefore = new Map(before.walls.map(w => [w.id, w]));
       const roomsBefore = new Map(before.rooms.map(r => [r.id, r]));
-      const affected = (list, pieces) => touched ? pieces.filter(p => touched[list]?.includes(p.id)) : pieces;
+      const affected = (list, pieces) => touched && !(openingWalls.size && ['anchors', 'items'].includes(list))
+        ? pieces.filter(p => touched[list]?.includes(p.id)) : pieces;
       const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const openingWalls = new Set();
+      const oldOpenings = new Map((before.openings || []).map(o => [o.id, o]));
+      for (const o of after.openings || []) {
+        const old = oldOpenings.get(o.id);
+        if (!old || same([old.wall, old.at, old.width, old.sill, old.head], [o.wall, o.at, o.width, o.sill, o.head])) continue;
+        for (const id of [old.wall, o.wall]) if (after.walls.some(w => w.id === id && w.level === levelId)) openingWalls.add(id);
+      }
+      // A later imported preview may arrive before the previous wall job is
+      // ready. Its final patch must include every still-pending wall, including
+      // the old wall of an opening that was rehosted during the gesture.
+      if (openingWalls.size) for (const id of pendingOpeningWalls.get(buildingId) || []) openingWalls.add(id);
+      const regenerated = new Set(openingWalls);
+      for (const o of [...(before.openings || []), ...(after.openings || [])]) if (openingWalls.has(o.wall)) regenerated.add(o.id);
+      const openingChildren = new Set((after.anchors || []).filter(p => openingWalls.has(p.host?.wall)).map(p => p.id));
+      for (const id of openingChildren) regenerated.add(id);
+      if (openingWalls.size) {
+        restoreSelection(); focusStyle.restore(); unlit.restore();
+        const model = twin.buildings.get(buildingId).model, owner = twin;
+        const patch = buildOpeningPatch(flat, after, openingWalls, kit, tier, {
+          showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor, reuseMaterials: model.materials,
+          openingChildren,
+        });
+        const stamp = (openingVersions.get(buildingId) || 0) + 1; openingVersions.set(buildingId, stamp);
+        pendingOpeningWalls.set(buildingId, openingWalls);
+        const keys = new Set([...regenerated].map(id => `${buildingId}:${id}`));
+        const install = () => {
+          if (!disposed && twin === owner && openingVersions.get(buildingId) === stamp) {
+            pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore();
+            installOpeningPatch(model, patch, keys);
+            pendingOpeningWalls.delete(buildingId);
+            for (const [name, material] of patch.materials) { model.materials.set(name, material); twin.materials.set(name, material); }
+            captureBakeMaterials(twin.root);
+            writeWeatherOpen(twin.root, twin.skyCover);
+            pieceVisibility?.apply(scene); paintSelection(); invalidateSelectionBounds();
+            sun.shadow.needsUpdate = true; reflections.request(); render();
+          }
+          disposeObject(patch.root, {keepMaterials: new Set([...model.materials.values(), ...owner.materials.values()])});
+        };
+        // Procedural openings update synchronously during a handle drag. Imported
+        // models finish off-scene, and stale jobs never overwrite a newer drag.
+        if ((after.openings || []).some(o => openingWalls.has(o.wall) && o.model)) {
+          const work = patch.ready.then(install).finally(() => openingJobs.delete(work));
+          openingJobs.add(work);
+        } else install();
+        model.stale = true;
+        for (const key of keys) changedPieces.add(key);
+      }
       const direction = wall => {
         const x = wall.to[0] - wall.from[0], y = wall.to[1] - wall.from[1], length = Math.hypot(x, y);
         return { x: x / length, y: y / length, length };
@@ -1712,6 +1762,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
       };
       for (const wall of affected('walls', after.walls).filter(w => w.level === levelId)) {
+        if (regenerated.has(wall.id)) continue;
         const old = wallsBefore.get(wall.id);
         if (!old || same([old.from, old.to], [wall.from, wall.to])) continue;
         const a = direction(old), b = direction(wall);
@@ -1825,6 +1876,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       for (const list of ['openings', 'anchors', 'items']) {
         const piecesBefore = new Map((before[list] || []).map(p => [p.id, p]));
         for (const piece of affected(list, after[list] || [])) {
+          if (regenerated.has(piece.id)) continue;
           const old = piecesBefore.get(piece.id);
           if (!old) continue;
           const point = (building, p) => {
@@ -1861,9 +1913,16 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const postsChanged = [...changedPieces].some(key => twin.pieceBounds.get(key)?.data.kind === 'porch_post');
       const postsOnly = postsChanged && [...changedPieces].every(key => twin.pieceBounds.get(key)?.data.kind === 'porch_post');
       const stairsOnly = changedPieces.size && [...changedPieces].every(key => twin.pieceBounds.get(key)?.data.kind === 'porch_stair');
+      const slabShape = b => (b.rooms || []).map(r => [r.id, r.level, r.polygon, r.floor_offset_ft, r.flat_ceiling, r.kind, r.state]);
+      const openingOnly = openingWalls.size && !postsChanged && !pendingPostCover.has(buildingId)
+        && same(slabShape(before), slabShape(after)) && after.walls.length === before.walls.length
+        && after.walls.every(w => same([w.from, w.to], [wallsBefore.get(w.id)?.from, wallsBefore.get(w.id)?.to]));
       if (postPreview && postsOnly) pendingPostCover.add(buildingId);
       else if (!stairsOnly && changedPieces.size || pendingPostCover.has(buildingId)) {
-        refreshSlabCover(twin.root, flat, twin.roofSurfaces, buildingId,
+        // Recutting a wall cannot change floor/ceiling cover. Retain the cold
+        // snapshot: resampling already-batched slabs changes weather values at
+        // boundary vertices (including roofs) on the real house fixture.
+        if (!openingOnly) refreshSlabCover(twin.root, flat, twin.roofSurfaces, buildingId,
           {postsOnly: postsOnly || !changedPieces.size && pendingPostCover.has(buildingId)});
         twin.skyCover = createSkyCover(flat, twin.roofSurfaces);
         writeWeatherOpen(twin.root, twin.skyCover);
@@ -1897,8 +1956,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return view.rebuild(nextPlan, { yardLater: true });
     },
     async settle(nextPlan, { buildingId = null, levelId = null, touched = null, selection = null, timing = null, op = null } = {}) {
+      if (openingJobs.size) await Promise.all([...openingJobs]);
       const beforePlan = plan, same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-      const deformable = new Set(['at', 'wall', 'host', 'offset', 'position', 'width', 'sill', 'head']);
+      const deformable = new Set(['at', 'wall', 'host', 'offset', 'position', 'width', 'sill', 'head', 'src']);
       const hostedShape = b => ['openings', 'items', 'anchors'].map(list => (b[list] || [])
         .map(p => ({ ...Object.fromEntries(Object.entries(p).filter(([k]) => !deformable.has(k))
           .sort(([a], [b]) => a.localeCompare(b))),
@@ -1994,6 +2054,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             ...onLevel(after, list, change.levelId).map(p => p.id)])]]));
         view.rebuildLevel(change.buildingId, change.levelId, nextPlan, hint, { keep: true });
       }
+      if (openingJobs.size) await Promise.all([...openingJobs]);
       plan = nextPlan; view.plan = nextPlan; syncStage(plan);
       applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan); render();
       const nextEffectsKey = effectsKey(nextPlan);
@@ -2040,6 +2101,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return { path: 'deform', selection, buildings: [...new Set(changed.map(c => c.buildingId))] };
     },
     verifyParity() {
+      if (openingJobs.size) return Promise.all([...openingJobs]).then(() => view.verifyParity());
       if (parityWork) return parityWork.catch(() => {}).then(() => view.verifyParity());
       if (!view.ready || disposed || rebuildWork || view.yardSettling)
         return Promise.resolve({ ok: null, reason: 'The scene is not ready or is rebuilding.' });
@@ -2179,6 +2241,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       generatedPorches = new Map(nextPlan.buildings.map(b => [b.id,porchGeometry(b)]));
       generatedColumns = new Map(nextPlan.buildings.map(b => [b.id,structuredClone(allPorches(b))]));
       pendingPostCover.clear();
+      pendingOpeningWalls.clear(); openingVersions.clear();
       freezeViewerMatrices(twin, {editor});
       // A roof edit can reuse the entire yard. Its cover still follows the
       // accepted building geometry, including furniture and pool features.

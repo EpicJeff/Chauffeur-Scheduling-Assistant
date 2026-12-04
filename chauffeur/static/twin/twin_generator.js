@@ -156,14 +156,20 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     });
     geometry.userData.snapRanges = mesh.userData.snapRanges;
     // Keep the piece registry pointing at live render objects after batching.
+    const pieceObjectLists = new Set();
     entries.forEach(e => {
-      const objects = e.mesh.userData.pieceObjects;
-      if (objects) {
+      const lists = e.mesh.userData.pieceObjectLists || (e.mesh.userData.pieceObjects ? [e.mesh.userData.pieceObjects] : []);
+      for (const objects of lists) {
+        pieceObjectLists.add(objects);
         const index = objects.indexOf(e.mesh);
         if (index >= 0) objects.splice(index, 1);
         if (!objects.includes(mesh)) objects.push(mesh);
       }
     });
+    // Imported openings can batch the level again after the initial build.
+    // Retain every owner list so that rebatching never leaves detached meshes
+    // in the registry used by the next opening edit.
+    Object.defineProperty(mesh.userData, 'pieceObjectLists', {value: pieceObjectLists});
     mesh.castShadow = (mat.userData?.castsShadow ?? true) && !mat.transparent;
     mesh.receiveShadow = true;
     group.add(mesh);
@@ -1115,7 +1121,13 @@ function buildGutterGeometry(b, base, runs, spouts, resolveFinish) {
   return parts;
 }
 
-function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier } = {}) {
+// Use the cold wall builder, including its imported opening jobs, without
+// generating roofs, rooms, porches or unrelated wall segments.
+export function buildOpeningPatch(plan, building, walls, kit, tier, options = {}) {
+  return generateTwin({ ...plan, buildings: [building] }, kit, tier, { ...options, openingWalls: new Set(walls) });
+}
+
+function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null } = {}) {
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
   const detail = timing?.detail;
@@ -1315,7 +1327,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     // peel. Its finish never inherits siding or room wall materials.
     const foundation = foundationShape(plan, b);
     const lowered = (b.rooms || []).filter(r => r.level === first.id && r.state !== 'ghost' && r.floor_offset_ft);
-    if (foundation.polygon.length >= 3 && foundation.top > foundation.bottom) {
+    if (!openingWalls && foundation.polygon.length >= 3 && foundation.top > foundation.bottom) {
       const triangles = THREE.ShapeUtils.triangulateShape(foundation.polygon.map(p => new THREE.Vector2(...p)), [])
         .map(indices => indices.map(i => foundation.polygon[i]));
       const parts = lowered.length ? foundationPieces(b, first, triangles) : [{polygon: foundation.polygon, top: 0}];
@@ -1745,6 +1757,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     };
     // Half-storey knee walls use this same path and retain the roof caps.
     for (const w of b.walls) {
+      if (openingWalls && !openingWalls.has(w.id)) continue;
       if (w.kind === 'separator') continue;
       const l = levels[w.level]; if (!l) continue;
       use(w, 'wall', w.id);
@@ -1848,6 +1861,21 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       if (w.exterior && w.state !== 'ghost') supportingWalls.push({ w, l, outward, dx, dy, panels: profile.panels });
       if (w.exterior && l.elevation > 0 && w.level === first.id) wall(local[w.level], w.from, w.to, 0, w.thickness + 0.12, () => l.elevation, [], false, 'base', false, profile);
       stopLevel();
+    }
+    if (openingWalls) {
+      drawAnchors();
+      // Doorway floor transitions are owned by the opening, too.
+      for (const o of b.openings || []) if (openingWalls.has(o.wall)) {
+        use(o, 'opening', o.id);
+        for (const step of doorwaySteps(b, o)) mesh(local[step.level], polygon(step.polygon, step.bottom, step.top),
+          mat('floor', levels[step.level], step.room.floor_material), null, null,
+          surfaceRef('floor', levels[step.level], step.room.floor_material));
+      }
+      registerRecords();
+      for (const g of mergeGroups) batch(g, { perPiece: !!editableLevel && g.userData.levelKey === editableLevel });
+      materials.set('ghostEdges', ghostEdges); materials.set('pick', pickMaterial);
+      return { root, groups, pieces, pieceBounds, pickObjects, materials,
+        ready: Promise.all(pendingModels).then(() => Promise.all([...materials.values()].map(m => m.userData.ready))) };
     }
     const roofGeometry = positions => {
       const geometry = new THREE.BufferGeometry(), mapped = [], uv = [];
@@ -2758,13 +2786,15 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       object.position.set(l.at[0], y + (l.elevation || 0), -l.at[1]); object.updateMatrixWorld(true);
       bakeMatrix(geometry, object.matrixWorld); mesh(local[level.id], geometry, object.material);
     }
-    const hostLevel = host => {
+    function hostLevel(host) {
       const surface = 'wall' in host ? b.walls.find(w => w.id === host.wall)
         : 'floor' in host || 'ceiling' in host ? (b.rooms || []).find(r => r.id === (host.floor ?? host.ceiling))
         : (b.roofs || []).find(r => r.id === host.roof);
       return levels[surface?.level] || first;
-    };
+    }
+    function drawAnchors() {
     for (const anchor of b.anchors || []) {
+      if (openingWalls && !openingChildren?.has(anchor.id)) continue;
       if (!anchor.device && !objectShown(anchor, showAnchors || !!editableLevel)) continue;
       const equipment=['meter','electric_panel','charger'].includes(anchor.kind);
       if(!showAnchors && !equipment)continue;
@@ -2819,9 +2849,11 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         mesh(local[hostLevel(anchor.host).id],dial,plain('meter_dial','#e7e9e5'));
       }
     }
+    }
+    drawAnchors();
     // Proxies retain identity after settled render meshes are merged. Their
     // layer is never enabled on a rendering camera (including shadow cameras).
-    const registerRecords = () => {
+    function registerRecords() {
       offsetSurfaceUvParts(uvParts.splice(0));
       for (const [key, { data, group, box, partObjects }] of records) {
         if (box.isEmpty() || pieceBounds.has(key)) continue;
@@ -2885,7 +2917,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         group.add(proxy); pickObjects.set(key, proxy);
       }
       pieces.touch();
-    };
+    }
     registerRecords();
     // Ghost batching disposes its source meshes. Retain the drawn slab and
     // seams for rain first: legacy ghost awnings still intercepted rain,

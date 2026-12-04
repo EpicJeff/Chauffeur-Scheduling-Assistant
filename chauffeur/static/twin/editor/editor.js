@@ -469,8 +469,8 @@ export async function boot() {
       const settled = await localWork;
       if (settled?.path !== 'rebuild' && !provenOp(info.op)) {
         const building = operation.building ?? null;
-        scheduleBuildingRefresh(building != null ? [building] : (localPlan.buildings || [])
-          .filter(b => planContentKey(beforeEdit?.buildings?.find(old => old.id === b.id)) !== planContentKey(b)).map(b => b.id));
+        scheduleBuildingRefresh([...new Set([...(building != null ? [building] : []), ...(localPlan.buildings || [])
+          .filter(b => planContentKey(beforeEdit?.buildings?.find(old => old.id === b.id)) !== planContentKey(b)).map(b => b.id)])]);
       }
       view?.syncBake?.();
       scheduleEditCheck();

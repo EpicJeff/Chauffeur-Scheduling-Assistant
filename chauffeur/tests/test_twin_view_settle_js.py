@@ -22,7 +22,7 @@ PREFIX = PREFIX.replace("return url.startsWith('file:')", """
   if (url.endsWith('/twin_generator.js') || url.endsWith('/twin_view.js')) {
     const loaded=next(url,{...ctx,format:'module'});
     let source=String(loaded.source);
-    source=source.replace(/(function generateTwin\\([^\\n]+\\{)\\r?\\n/, '$1\\n globalThis.generations++;\\n');
+    source=source.replace(/(function generateTwin\\([^\\n]+\\{)\\r?\\n/, '$1\\n if(openingWalls)globalThis.openingPatches=(globalThis.openingPatches||0)+1;else globalThis.generations++;\\n');
     source=source.replace('function startBake() {', 'function startBake() { globalThis.bakeStarts++;');
     source=source.replace('next.editableLevel = null;', 'next.editableLevel = null; globalThis.lastTwin = next;');
     return {...loaded,format:'module',source};
@@ -32,7 +32,7 @@ DRIVER = PREFIX + r"""
 globalThis.__THREE_MESH=T.Mesh;globalThis.__THREE_BOX=T.BoxGeometry;globalThis.__THREE_STD=T.MeshStandardMaterial;
 const yard=v=>v.scene.getObjectByName('yard');
 const hosts=new WeakMap();
-const reset=()=>{globalThis.generations=0;globalThis.bakeStarts=0;globalThis.yardCalls=0;};
+const reset=()=>{globalThis.generations=0;globalThis.openingPatches=0;globalThis.bakeStarts=0;globalThis.yardCalls=0;};
 async function mount(plan=fixture(),editable='a:L1'){
  reset();location.search='?test=1';const shell=new Element();shell.className='editor-shell';const host=new Element();shell.append(host);
  const v=await mountTwin(host,{plan,kit,tier:'low',bake:false});
@@ -100,6 +100,7 @@ await test('opening_slide_still_deforms_without_generation',async()=>{
   p.buildings[0].openings[0].at++;
   const result=await v.settle(p);
   assert.equal(result.path,'deform');assert.equal(generations,0);assert.equal(v.groups.levels['a:L1'],group);
+  assert.equal(openingPatches,1,'only the affected wall generator runs');
   assert.notDeepEqual(v.worldBox('door','a'),old);
  }finally{v.dispose();}
 });
