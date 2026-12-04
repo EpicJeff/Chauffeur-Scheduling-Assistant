@@ -28,6 +28,16 @@ generator already draws for an unowned gable end. Where that wall starts
 above the bay roof, it reaches down to meet the bay roof so no strip is
 open. The captures prove it.
 
+**A roof tucked under another stops there (owner, after approval).** Where a
+walled roof runs under another walled roof of the same storey (the pool house
+gable under the patio shed, x 29.5 to 31), the lower roof is clipped at the
+upper roof's footprint, as on the real pool house: one roof over the patio,
+and the gable wall runs continuously up to the shed's underside. Gutters, eave
+streams and rain follow the clipped roof. The wall rule only counts the roof
+that is actually there, so those pool-house end walls keep their full height.
+The front bay is unaffected: the bay's front strip lies outside the gable's
+footprint (under its overhang only).
+
 ## Piece 4: covered patio with closed ends
 
 **Owner's case.** The pool house patio is a walled shed roof (x 29.5 to 38,
