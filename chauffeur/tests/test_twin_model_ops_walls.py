@@ -846,7 +846,47 @@ def test_drawn_T_inside_a_window_span_stays_derived():
     check(opening(b, 'win').get('state') != 'ghost', opening(b, 'win'))
 
 
+def test_moves_keep_cached_room_polygons_on_untouched_floors():
+    from services import twin_model
+    model = box()
+    building = bld(model)
+    upper = copy.deepcopy(building)
+    building['levels'].append(dict(id='L2', name='Upper', elevation=10, ceiling=9))
+    for name in ('joints', 'walls', 'rooms'):
+        for piece in upper[name]:
+            piece['id'] = 'upper-' + piece['id']
+            piece['level'] = 'L2'
+            if 'joints' in piece:
+                piece['joints'] = ['upper-' + jid for jid in piece['joints']]
+        building[name].extend(upper[name])
+    model = twin_model.normalize(model)[0]
+    cached = [[.1, .1], [9.9, .1], [9.9, 9.9], [.1, 9.9]]
+    next(r for r in bld(model)['rooms'] if r['level'] == 'L2')['polygon'] = copy.deepcopy(cached)
+    original = copy.deepcopy(model)
+    moves = [dict(op='move_wall', wall='s', by=1),
+             dict(op='move_joint', joint='j1', to=[0, 1]),
+             dict(op='move_joints', joints=[dict(joint='j1', to=[0, 1])]),
+             dict(op='move_room', room='kitchen', by=[1, 0])]
+    for move in moves:
+        operation = dict(move, building='B1')
+        for edit in (operation, dict(op='batch', ops=[operation])):
+            result, _ = ops.apply(model, edit)
+            # The store's publication pass must keep the operation's derived
+            # edited floor and the untouched floor's deliberately cached read.
+            published = twin_model.normalize(result, preserve_room_polygons=ops.normalization_preserves_room_polygons(edit))[0]
+            check(next(r for r in bld(published)['rooms'] if r['level'] == 'L2')['polygon'] == cached,
+                  move['op'] + ' repaired an untouched floor')
+            check(next(r for r in bld(published)['rooms'] if r['level'] == 'L1')['polygon']
+                  != next(r for r in bld(model)['rooms'] if r['level'] == 'L1')['polygon'],
+                  move['op'] + ' did not derive the edited floor')
+    result, _ = ops.apply(model, dict(op='move_wall', building='B1', wall='upper-s', by=1))
+    check(next(r for r in bld(result)['rooms'] if r['level'] == 'L2')['polygon'] != cached,
+          'an edit to the cached floor must derive its new outline')
+    check(model == original, 'moves mutated their input')
+
+
 TESTS = (
+    test_moves_keep_cached_room_polygons_on_untouched_floors,
     test_delete_joint_between_different_kinds_is_refused,
     test_household_overshoot_corner_drags,
     test_drawn_T_inside_a_window_span_stays_derived,

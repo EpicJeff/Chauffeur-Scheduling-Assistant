@@ -2151,7 +2151,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         // Changes outside the deformable level records still need the complete
         // generator (roofs, placement, materials, fixtures, and so on).
         const withoutPosts = record => { const {columns,...porch} = renderRecord(record); return porch; };
-        const fixed = b => Object.fromEntries(Object.entries(b).filter(([k]) => !['walls', 'rooms', 'openings', 'anchors', 'items', 'joints', ...(structural ? ['porch', 'porches', 'porches_detail'] : [])].includes(k)).map(([k,v])=>[k,['porches','porches_detail'].includes(k) ? v.map(withoutPosts) : k==='porch' && v ? withoutPosts(v) : k==='levels' && structural ? v.map(({outline,footprint,...l})=>l) : v]));
+        const fixed = b => Object.fromEntries(Object.entries(b).filter(([k]) => !['walls', 'rooms', 'openings', 'anchors', 'items', 'joints', ...(structural ? ['porch', 'porches', 'porches_detail', 'roof', 'roofs'] : [])].includes(k)).map(([k,v])=>[k,['porches','porches_detail'].includes(k) ? v.map(withoutPosts) : k==='porch' && v ? withoutPosts(v) : k==='levels' && structural ? v.map(({outline,footprint,...l})=>l) : v]));
         if (!same(fixed(before), fixed(after))) rebuild = true;
         // Only these placement/size fields can be deformed. Model, asset,
         // finishes and any future shape fields need selective regeneration.

@@ -45,6 +45,32 @@ await test('ambiguous_roof_ownership_keeps_fallback',()=>{
  const next=structuredClone(b);next.walls[0].height=7;
  assert.equal(structurePatch(b,next).fallback,'ambiguous roof ownership');
 });
+await test('carried_roof_coordinates_require_existing_scoped_owners',()=>{
+ const b=roofFixture().buildings[0];
+ const edited=()=>{const next=structuredClone(b);next.walls.find(w=>w.id==='upper-w1').height=7;return next;};
+ const carried=edited();carried.roof.sections.find(s=>s.id==='roof').rect[2]--;
+ carried.roofs[0].area[1][0]--;carried.roofs[0].area[2][0]--;
+ assert.equal(structurePatch(b,carried).fallback,null,'scoped cold roof owns carried coordinates');
+ const remote=edited();remote.roof.sections.find(s=>s.id==='remote-roof').rect[2]++;
+ assert.equal(structurePatch(b,remote).fallback,'roof changes','remote envelope is not silently retained');
+ for(const field of ['pitch','plate','materials','support']){
+  const next=edited();next.roof.sections[0][field]=field==='materials'?{roof:{color:'#ff0000'}}:field==='support'?{kind:'post',count:2}:42;
+  assert.equal(structurePatch(b,next).fallback,'roof changes',field+' still needs the explicit roof path');
+ }
+ for(const remove of [false,true]){
+  const next=edited();if(remove)next.roof.sections.pop();else next.roof.sections.push({...next.roof.sections[0],id:'added'});
+  assert.equal(structurePatch(b,next).fallback,'roof changes','section ownership must remain stable');
+ }
+});
+await test('explicit_roof_geometry_edit_without_structure_still_rebuilds',async()=>{
+ const p=roofFixture(),v=await mount(p);
+ try{
+  const next=structuredClone(p);next.buildings[0].roof.sections[0].rect[2]--;
+  assert.equal(structurePatch(p.buildings[0],next.buildings[0]),null);
+  assert.equal((await v.settle(next)).path,'rebuild');await idle(v);
+  assert.equal((await v.verifyParity()).ok,true);
+ }finally{v.dispose();}
+});
 await test('supported_roof_scope_reads_authored_posts_beyond_the_slab',()=>{
  input.case='move_wall_roof_awning';const p=corpusFixture();delete input.case;
  const b=p.buildings[0],roof=b.roofs.find(r=>r.id==='awning');roof.support.at={'0':[40,6]};

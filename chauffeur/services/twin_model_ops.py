@@ -225,7 +225,7 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
                     twin_porch_stairs.validate_target(model, {**member, 'op':'add_porch_stair'})
                 except ValueError as exc:
                     raise BatchRefused(index, member, exc) from exc
-    original = (twin_model.normalize(model, preserve_room_polygons=preserves_room_geometry(op), building_ids=normalization_buildings(op, model))
+    original = (twin_model.normalize(model, preserve_room_polygons=normalization_preserves_room_polygons(op), building_ids=normalization_buildings(op, model))
                 if _normalized is None else _normalized)
 
     def checked(value, member, index, normalized, inplace=False):
@@ -2299,6 +2299,18 @@ def preserves_room_geometry(op):
     return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, *twin_porch_stairs.OPS, 'move_posts_to_roof', 'set_yard_look', 'move_hosted', 'resize_opening') or op.get('op') == 'set' and op.get('field') == 'name')
 
 
+_ROOM_MOVES = frozenset(('move_joint', 'move_joints', 'move_wall', 'move_room'))
+
+
+def normalization_preserves_room_polygons(op):
+    """Moves derive their edited floors themselves; normalization must keep
+    that result and the cached outlines of floors whose graph did not move."""
+    if isinstance(op, dict) and op.get('op') == 'batch':
+        members = op.get('ops')
+        return isinstance(members, list) and bool(members) and all(normalization_preserves_room_polygons(member) for member in members)
+    return preserves_room_geometry(op) or isinstance(op, dict) and op.get('op') in _ROOM_MOVES
+
+
 _BUILDING_LOCAL_OPS = frozenset((
     'move_joint', 'move_joints', 'move_wall', 'move_room', 'split_wall',
     'add_wall', 'draw_room', 'split_room', 'move_hosted', 'resize_opening', 'add_opening',
@@ -2453,7 +2465,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     if _batch_inplace:
         notes = []
     else:
-        model, notes = twin_model.normalize(model, preserve_room_polygons=preserves_room_geometry(op), building_ids=normalization_buildings(op, model)) if _normalized is None else deepcopy(_normalized)
+        model, notes = twin_model.normalize(model, preserve_room_polygons=normalization_preserves_room_polygons(op), building_ids=normalization_buildings(op, model)) if _normalized is None else deepcopy(_normalized)
     if kind in twin_porch_stairs.OPS:
         return model, twin_porch_stairs.apply_op(model, op, actor)
     if kind in twin_porch_posts.OPS:
@@ -2772,7 +2784,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         _split_drawing(building, actor)
         hosts.carry_split(building, before)
     if not preserves_room_geometry(op):
-        notes.extend(twin_model.derive(building))
+        notes.extend(twin_model.derive(building, previous=previous if kind in _ROOM_MOVES else None))
     if kind in twin_porch_posts.FOLLOW_OPS:
         twin_porch_posts.follow_posts(previous, building)
     if kind == 'add_porch':

@@ -186,7 +186,7 @@ export function structurePatch(before, after) {
     return [...levels].some(id => affected.has(id))
       || (b.rooms || []).some(r => topologyRooms.has(r.id) && affected.has(r.level));
   }))) fallback = 'stairwell dependencies';
-  if (!same(before.roof, after.roof) || !same(before.roofs, after.roofs)) fallback = 'roof changes';
+  if (!structureRoofsCovered(before, after, {roofs})) fallback = 'roof changes';
   if (!structurePorchesCovered(before, after, {porches})) fallback = 'porch configuration changes';
   if ([before, after].some(b => (b.roof?.sections || []).some(s => !validSection(s))
       || new Set((b.roof?.sections || []).map(s => s.id)).size !== (b.roof?.sections || []).length)) fallback = 'ambiguous roof ownership';
@@ -200,6 +200,30 @@ export function structurePatch(before, after) {
   // host. Keep their established complete-generation behaviour.
   if ([before, after].some(b => b.lights?.length || b.fixtures?.some(f => !f.host))) fallback = 'implicit fixture hosts';
   return {walls, rooms, floors: levels, children, owners, roofs, porches, foundation, fallback};
+}
+
+// Wall/room answers carry attached roof edges (and supported-roof frames).
+// Their old/new envelopes already close the cold read scope above. Accept
+// those coordinates only for existing scoped owners; authored roof settings,
+// additions/removals and changes outside that scope still require a rebuild.
+export function structureRoofsCovered(before, after, scope) {
+  const shape = record => record && Object.fromEntries(Object.entries(record)
+    .filter(([k]) => !['area', 'rect', 'roof_frame'].includes(k))
+    .map(([k, v]) => [k, k === 'edges' ? v.map(({wall_offset, wall_along_offset, ...edge}) => edge)
+      : k === 'support' && v ? Object.fromEntries(Object.entries(v).filter(([name]) => name !== 'at')) : v]));
+  const envelope = roof => roof && Object.fromEntries(Object.entries(roof).filter(([k]) => !['sections', 'choices'].includes(k)));
+  if (!same(envelope(before.roof), envelope(after.roof))) return false;
+  for (const name of ['sections', 'roofs']) {
+    const list = b => name === 'sections' ? b.roof?.sections || [] : b.roofs || [];
+    const old = new Map(list(before).map(r => [r.id, r])), fresh = new Map(list(after).map(r => [r.id, r]));
+    for (const id of changedIds(list(before), list(after))) {
+      if (!old.has(id) || !fresh.has(id) || !same(shape(old.get(id)), shape(fresh.get(id)))) return false;
+      const sections = name === 'sections' ? [id] : [before, after].flatMap(b =>
+        (b.roof?.sections || []).filter(s => (s.roof || s.id) === id).map(s => s.id));
+      if (!sections.length || sections.some(id => !scope.roofs?.has(id))) return false;
+    }
+  }
+  return true;
 }
 
 // A wall/room move can carry the porch polygon, posts and stair anchors.

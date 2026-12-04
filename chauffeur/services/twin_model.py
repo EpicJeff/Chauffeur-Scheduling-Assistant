@@ -353,10 +353,21 @@ def _derive(building, notes, *, persist_t_splits=True):
     return building
 
 
-def derive(building: dict, *, persist_t_splits=True) -> list[str]:
+def derive(building: dict, *, persist_t_splits=True, previous=None) -> list[str]:
     """Rebuild room caches; flat-read assembly can keep T-splits derived (R31)."""
+    # A move on one floor must not repair the reader's cached outlines on
+    # another. Keep those polygons while still deriving the edited graph.
+    unchanged = {level['id'] for level in building.get('levels', []) if previous is not None and all(
+        [p for p in building.get(name, []) if p.get('level') == level['id']]
+        == [p for p in previous.get(name, []) if p.get('level') == level['id']]
+        for name in ('joints', 'walls'))}
+    polygons = {r['id']: deepcopy(r['polygon']) for r in building.get('rooms', [])
+                if r.get('level') in unchanged and twin_plan._polygon(r.get('polygon'))}
     notes = []
     _derive(building, notes, persist_t_splits=persist_t_splits)
+    for room in building.get('rooms', []):
+        if room['id'] in polygons:
+            room['polygon'] = polygons[room['id']]
     filter_checked_flags(building)
     return notes
 
