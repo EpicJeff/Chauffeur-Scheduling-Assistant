@@ -1,3 +1,4 @@
+import { gableEndValue } from '../porch_beams.js';
 import { findPiece } from './piece_operations.js';
 import { schema, propertyFields, objectOperation, siteShapeKinds, sitePieces, sitePoints } from '../objects.js';
 import { shapeCentre, shapeSize, transformShape, shapeOperation } from './site_shapes.js';
@@ -159,7 +160,7 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
     if (effectiveKind === 'roof') {
       const section = building.roof?.sections?.find(s => s.roof === piece.id || s.id === piece.id) || piece;
       for (const [side, choices] of Object.entries(walledGableEndChoices(section,building)))
-        add(`gable_ends.${side}`, ({x0:'Left end',x1:'Right end',y0:'Front end',y1:'Back end'})[side], piece.gable_ends?.[side] || 'open',
+        add(`gable_ends.${side}`, ({x0:'Left end fill',x1:'Right end fill',y0:'Front end fill',y1:'Back end fill'})[side], gableEndValue(section,side,choices,piece.gable_ends?.[side]),
           next => set('gable_ends',{[side]:next}), {type:'select',choices:choices.map(v=>[v,({open:'Open',closed:'Closed',pent:'Closed with roof across'})[v]])});
     }
     const object = ['planting', 'furniture', 'item'].includes(kind) || kind === 'anchor' && !piece.device;

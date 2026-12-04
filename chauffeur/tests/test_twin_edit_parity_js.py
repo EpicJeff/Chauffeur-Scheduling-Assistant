@@ -357,7 +357,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   const settled=planContentKey(v.plan)===planContentKey(local.plan) && !v.hasPendingPreview() && !id.includes('_auto_terrace')?{path:'installed'}:
    await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
   const settle_ms=performance.now()-releaseStart;
-  if(operation.op==='set')assert.equal(settled.path,'rebuild','porch/roof and closed-end wall edits rebuild');
+  if(operation.op==='set')assert.equal(settled.path,['set_porch_beam_room','set_closed_end_wall'].includes(id)?'patch':'rebuild','room beam and supplying wall patch; authored porch/roof edits rebuild');
   await yardIdle(v);const release_ms=performance.now()-releaseStart;
   if(['set_object_kept','set_object_rotate_kept'].includes(id)){
    assert.equal(settled.path,'installed','object transforms finish in the preview');

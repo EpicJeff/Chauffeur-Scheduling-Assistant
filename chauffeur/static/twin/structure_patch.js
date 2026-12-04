@@ -1,3 +1,4 @@
+import { porchRoofEdges, porchRoofFrame, rakeSides, alignedEndWall, endPorches } from './porch_beams.js';
 import { isSupported, roofPoint, supportPoints } from './roof_supports.js';
 import { buildingFootprint } from './twin_ground.js';
 import { allPorches } from './gutter_presence.js';
@@ -47,6 +48,20 @@ const sectionReadBounds = (b, s) => {
 function affectedRoofs(before, after, walls, rooms) {
   const roofs = new Set(), sections = [before, after].flatMap(b => b.roof?.sections || []);
   const boxes = new Map(sections.map(s => [s, sectionBounds(s)]));
+  // Compare the exact generator inputs for each section's porch additions.
+  // This catches removed spans and short supplying walls in either plan,
+  // without making an unrelated wall a closed-end dependency.
+  const porchReads = b => {
+    const rows = new Map();
+    for (const row of porchRoofEdges(b, b.roof?.sections || [])) {
+      if (!rows.has(row.section.id)) rows.set(row.section.id, []);
+      rows.get(row.section.id).push(row);
+    }
+    return rows;
+  };
+  const oldPorches = porchReads(before), newPorches = porchReads(after);
+  for (const id of new Set([...oldPorches.keys(), ...newPorches.keys()]))
+    if (!same(oldPorches.get(id), newPorches.get(id))) roofs.add(id);
   const floorOutline = (b, l) => l?.outline?.length >= 3 ? l.outline
     : (b.walls || []).filter(w => w.level === l?.id && w.exterior).flatMap(w => [w.from, w.to]);
   for (const [b, other] of [[before, after], [after, before]]) {
@@ -59,6 +74,20 @@ function affectedRoofs(before, after, walls, rooms) {
     const floorReads = b.levels.filter(l => !same(floorOutline(b, l), floorOutline(other, other.levels.find(p => p.id === l.id))))
       .map(l => ({elevation: l.elevation, box: bounds(floorOutline(b, l))}));
     for (const s of b.roof?.sections || []) {
+      // Pents can exist over a walled gable without a porch. Use exactly the
+      // generator's framed one-foot alignment and nearest supplying wall.
+      if (Object.values(s.gable_ends || {}).includes('pent') && s.kind !== 'shed') {
+        const framed = porchRoofFrame(b, s);
+        // roofLevel in the generator uses the highest floor below the plate,
+        // including tall gables outside the ordinary storey ceiling band.
+        const ordered = [...b.levels].sort((a,b) => b.elevation - a.elevation);
+        const level = b.levels.find(l => l.id === s.level) || ordered.find(l => l.elevation + .5 < s.plate) || ordered.at(-1);
+        for (const side of rakeSides(s)) if (s.gable_ends?.[side] === 'pent') {
+          const axis = side[0] === 'x' ? 0 : 1, other = 1 - axis;
+          const wall = alignedEndWall(framed, level?.id, axis, s.rect[axis + (side[1] === '1' ? 2 : 0)], s.rect[other], s.rect[other + 2]);
+          if (walls.has(wall?.id)) roofs.add(s.id);
+        }
+      }
       const box = sectionReadBounds(b, s), pad = (s.overhang || 0) + .6;
       if (wallReads.some(w => overlaps(w.box, box, pad + w.thickness) && (isSupported(s) || w.reach >= s.plate - .01))
           || isSupported(s) && roomReads.some(r => overlaps(r, box, pad))
@@ -147,7 +176,7 @@ export function structurePatch(before, after, stretched = null) {
   // heights. Slabs, footings and flights read the matched room's floor and
   // outline (including legacy polygon matching). Read both plans so leaving
   // a former match also replaces the porch's now independently drawn slab.
-  for (const b of [before, after]) for (const [index, po] of allPorches(b).entries()) {
+  for (const b of [before, after]) for (const [index, po] of endPorches(b).entries()) {
     const id = po.id || (po === b.porch ? 'porch' : `porch:${index}`);
     const box = bounds([...(po.polygon || []), ...(po.columns || []).map(c => c.at)]);
     const matched = (b.rooms || []).some(r => rooms.has(r.id) && r.kind === 'porch'
@@ -200,11 +229,6 @@ export function structurePatch(before, after, stretched = null) {
   if (!structurePorchesCovered(before, after, {porches})) fallback = 'porch configuration changes';
   if ([before, after].some(b => (b.roof?.sections || []).some(s => !validSection(s))
       || new Set((b.roof?.sections || []).map(s => s.id)).size !== (b.roof?.sections || []).length)) fallback = 'ambiguous roof ownership';
-  // A changed wall can supply thickness/siding to a closed porch end even
-  // when scoped roof and porch patches cover the rest of the edit.
-  if (walls.size && [before, after].some(b => (b.roof?.sections || []).some(s =>
-      Object.values(s.gable_ends || {}).some(v => v === 'closed' || v === 'pent'))))
-    fallback = 'gable end wall dependencies';
   for (const list of ['items', 'anchors', 'fixtures'])
     if ([...changedIds(before[list] || [], after[list] || [])].some(id => !children.has(id))) fallback = 'unscoped hosted changes';
   if ([before, after].some(b => [...b.walls || [], ...b.rooms || [], ...b.openings || [], ...b.items || [], ...b.anchors || [],
@@ -292,6 +316,14 @@ export function installPatchCover(surface, fresh, owners) {
   surface.coverPositions = [...surface.coverParts.values()].flatMap(p => p.roof);
   surface.slabPositions = [...surface.coverParts.values()].flatMap(p => p.slab);
   surface.refreshPostCover = null;
+  // Pent attachments are emitted only for scoped sections. Retain rain edges
+  // belonging to other sections and remove an old attachment when it clears.
+  surface.eaveAttachmentParts ||= new Map();
+  for (const key of owners) {
+    if (fresh.eaveAttachmentParts?.has(key)) surface.eaveAttachmentParts.set(key, fresh.eaveAttachmentParts.get(key));
+    else surface.eaveAttachmentParts.delete(key);
+  }
+  surface.eaveAttachments = [...surface.eaveAttachmentParts.values()].sort((a,b) => a.section - b.section);
   // Envelope arrays are complete read context even in a scoped generation.
-  for (const name of ['sections', 'positions', 'section', 'side', 'edge', 'eaveAttachments']) surface[name] = fresh[name];
+  for (const name of ['sections', 'positions', 'section', 'side', 'edge']) surface[name] = fresh[name];
 }

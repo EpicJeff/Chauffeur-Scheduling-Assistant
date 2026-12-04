@@ -28,13 +28,24 @@ await test('open edges only, dimensions and flat ceiling height',async()=>{
  assert.equal(parts(out,'porch-fascia-extension').length>0,true,'fascia meets beam');
  const connections=parts(out,'porch-fascia-extension');near(bounds(connections)[2][0],8);
  const {FASCIA}=await import(file('static/twin/trim_dims.js'));
- const {heightAt}=await import(file('static/twin/twin_roof.js'));
+ const {heightAt,roofBounds}=await import(file('static/twin/twin_roof.js'));
  for(const row of connections)for(const [x,y,z] of row.v){
   const axis=bounds([row])[1][1]-bounds([row])[1][0]<1e-5?1:0;
   const p=axis?[x,y+FASCIA.proudFt]:[x+(x<0?1:-1)*FASCIA.proudFt,y];
   p[0]=Math.max(-1,Math.min(13,p[0]));p[1]=Math.max(-7,Math.min(1,p[1]));
   const bottom=Math.min(10,heightAt(b.roof.sections,...p))-FASCIA.depthFt;
   assert.ok(z<=Math.max(8,bottom)+2e-5,`apron stops at fascia bottom: ${[x,y,z]} > ${bottom}`);
+ }
+});
+await test('room-only porch beams keep a valid room pick',async()=>{
+ const {findPiece}=await import(file('static/twin/editor/piece_operations.js'));
+ const b=fixture();b.rooms=[{...b.porches[0],kind:'porch'}];b.porches=[];
+ const out=await build(b),beams=parts(out,'porch-beam');assert.equal(beams.length,3);
+ assert.ok(out.pieces.has('b:p'));assert.ok(out.pickObjects.has('b:p'));assert.equal(out.pickObjects.get('b:p').userData.kind,'room');
+ for(const row of beams){
+  assert.equal(row.r.pieceId,'p');assert.equal(row.r.kind,'room');
+  const picked=findPiece({buildings:[b]},row.r.pieceId,row.r.buildingId);
+  assert.equal(picked.piece,b.rooms[0]);assert.equal(picked.kind,row.r.kind);
  }
 });
 await test('switch off removes beam and extensions; legacy beam is not doubled',async()=>{

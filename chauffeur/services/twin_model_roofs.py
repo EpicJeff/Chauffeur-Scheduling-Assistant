@@ -29,7 +29,7 @@ def walled_gable_end_choices(section, building):
                  'walls': [{**w, **({key: point(w[key]) for key in ('from', 'to')} if 'from' in w else {})} for w in building.get('walls', [])]}
         for key in ('porches', 'porches_detail'):
             if key in building:
-                local[key] = [piece(p) for p in building[key]]
+                local[key] = None if building[key] is None else [piece(p) for p in building[key]]
         return walled_gable_end_choices({**section, 'roof_frame': None}, local)
     if is_supported(section) or 'rect' not in section:
         return {}
@@ -41,7 +41,7 @@ def walled_gable_end_choices(section, building):
         sides = [side for side in (ridge+'0', ridge+'1') if section.get('ends', {}).get(side, kind) in ('gable', 'clip')]
     else:
         return {}
-    porches = list(building.get('porches', building.get('porches_detail', [])))
+    porches = list(building.get('porches') if building.get('porches') is not None else building.get('porches_detail') or [])
     alias = building.get('porch')
     if alias and not any(p.get('id') == alias.get('id') if p.get('id') and alias.get('id')
                          else p.get('polygon') == alias.get('polygon') for p in porches):
@@ -68,7 +68,7 @@ def walled_gable_end_choices(section, building):
             if section.get('level'):
                 if section['level'] != level:
                     continue
-            elif lv and not lv.get('elevation', 0)+.5 < section['plate'] <= lv.get('elevation', 0)+lv.get('ceiling', 8)+2:
+            elif lv and ('ceiling' not in lv or not lv.get('elevation', 0)+.5 < section['plate'] <= lv.get('elevation', 0)+lv['ceiling']+2):
                 continue
             for a, c in _segments(porch['polygon']):
                 if abs(a[axis]-c[axis]) > eps or abs(a[axis]-edge) > 1+eps:

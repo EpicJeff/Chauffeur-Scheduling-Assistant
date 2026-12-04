@@ -6,7 +6,7 @@ import { isSupported, roofPoint } from './roof_supports.js';
 export const BEAM_WIDTH = .5, BEAM_DEPTH = .75;
 const EPS = 1e-5;
 const active = p => !['ghost', 'proposal'].includes(p.state);
-function endPorches(building) {
+export function endPorches(building) {
   // Flat plans carry porches; canonical models carry porches_detail. An
   // explicitly present collection wins, including an empty collection.
   const rows=allPorches({...building,porches:building.porches ?? building.porches_detail ?? []});
@@ -24,7 +24,10 @@ export function rakeSides(section) {
   return [`${section.ridge || 'x'}0`,`${section.ridge || 'x'}1`].filter(s => ['gable','clip'].includes(endKind(section,s)));
 }
 function walls(building, level) {
-  return (building.walls || []).filter(w => active(w) && w.level === level && w.from && w.to && !['porch','separator'].includes(w.kind));
+  const joints=new Map((building.joints || []).map(j=>[j.id,j.at]));
+  return (building.walls || []).filter(w => active(w) && w.level === level && !['porch','separator'].includes(w.kind))
+    .map(w => w.from && w.to ? w : {...w,from:w.from || joints.get(w.joints?.[0]),to:w.to || joints.get(w.joints?.[1])})
+    .filter(w => w.from && w.to);
 }
 export function alignedEndWall(building, level, axis, line, low, high) {
   // A continuation can meet the open span at its endpoint (the patio case).
@@ -37,7 +40,7 @@ export function alignedEndWall(building, level, axis, line, low, high) {
 export function porchRoofFrame(building, section) {
   if (!section.roof_frame) return building;
   const point=p=>roofPoint(section,p,true),piece=p=>({...p,polygon:p.polygon?.map(point)});
-  return {...building,porch:building.porch&&piece(building.porch),porches:endPorches(building).map(piece),
+  return {...building,joints:(building.joints || []).map(j=>({...j,at:point(j.at)})),porch:building.porch&&piece(building.porch),porches:endPorches(building).map(piece),
     rooms:(building.rooms || []).map(piece),walls:(building.walls || []).map(w=>({...w,from:w.from&&point(w.from),to:w.to&&point(w.to)}))};
 }
 export function porchRoofEdges(building, sections) {
@@ -103,4 +106,11 @@ export function gableEndChoices(section, building) {
   const rows=porchRoofEdges(building,[section]);
   return Object.fromEntries(rakeSides(section).map(side=>[side,
     ['open',...(rows.some(r=>r.side===side)?['closed']:[]),...(section.kind==='shed'?[]:['pent'])]]));
+}
+
+// Old shed pent values still render a closed wall. Both editor panels show
+// that effective fill, or Open when the edge no longer admits a closed wall.
+export function gableEndValue(section, side, choices, stored = section.gable_ends?.[side]) {
+  const value = section.kind === 'shed' && stored === 'pent' ? 'closed' : stored || 'open';
+  return choices.includes(value) ? value : 'open';
 }

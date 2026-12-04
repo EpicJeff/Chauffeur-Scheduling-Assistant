@@ -13,6 +13,20 @@ await test('walled roof Ends shelf exposes and saves only allowed choices',async
  assert.ok(front);assert.deepEqual(front.children.map(c=>c.value),['open','closed','pent']);assert.deepEqual(back.children.map(c=>c.value),['open','pent']);
  front.value='pent';await fire(front,'change');assert.deepEqual(sent,[{y0:'pent'}]);
 });
+await test('stored shed pent is displayed consistently in both panels',async()=>{
+ const {roofSupportShelf}=await import(file('static/twin/editor/roof_support_shelf.js'));
+ const {selectionFields}=await import(file('static/twin/editor/selection_fields.js'));
+ for(const low_side of ['x0','x1']){
+  const b=fixture('shed'),s=b.roof.sections[0];s.low_side=low_side;s.gable_ends={y0:'pent',y1:'pent'};
+  const host=new Element();roofSupportShelf(host,s,b,{canEdit:()=>true,save:async()=>{},move:async()=>{},setPlate:async()=>{},setGableEnds:async()=>{},report:e=>{throw e;}});
+  const fields=selectionFields({buildings:[b]},[{pieceId:'r',buildingId:'b',kind:'roof'}]);
+  for(const [side,label,value] of [['y0','Front end','closed'],['y1','Back end','open']]){
+   const control=host.querySelector('[aria-label="'+label+'"]');assert.ok(control);
+   assert.equal(control.value,value);assert.ok(control.children.some(c=>c.value===control.value));
+   assert.equal(fields.find(f=>f.key==='gable_ends.'+side).value,value);
+  }
+ }
+});
 await test('contract allows closed only over an open porch rake, pent over walls',()=>{
  const b=fixture(),s=b.roof.sections[0];
  assert.ok(walledGableEndChoices(s,b).y0.includes('closed'));
@@ -92,8 +106,7 @@ await test('walled roof piece and multiple-selection panels show each Ends choic
  const {selectionFields}=await import(file('static/twin/editor/selection_fields.js'));
  const fields=selectionFields(plan,refs,{getModel:()=>plan});
  for(const side of ['y0','y1'])assert.equal(fields.filter(f=>f.key==='gable_ends.'+side).length,1);
- const fillControls=host.querySelectorAll('[aria-label="Front end"]').filter(n=>n.children.some(c=>c.value==='open'));
- assert.equal(fillControls.length,1,'one fill control, alongside the existing roof-shape control');
+ for(const label of ['Front end','Back end','Front end fill','Back end fill'])assert.equal(host.querySelectorAll('[aria-label="'+label+'"]').length,1,label+' appears once');
 });
 await test('turned walled roof keeps end choices and geometry in its frame',async()=>{
  const {roofPoint}=await import(file('static/twin/roof_supports.js'));

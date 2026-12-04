@@ -39,11 +39,15 @@ const {structurePatch}=await import(file('static/twin/structure_patch.js'));
 const {buildStructurePatch}=await import(file('static/twin/twin_generator.js'));
 const {buildingBase}=await import(file('static/twin/twin_ground.js'));
 const {createDrag}=await import(file('static/twin/editor/drag.js'));
-await test('closed end uses a short wall below roof cut height',()=>{
- const b=corpusFixture().buildings[0];b.roof.sections[0].gable_ends={x0:'closed'};
- b.walls[0].height=2;b.levels[0].ceiling=2;
- const next=structuredClone(b);next.walls[0].thickness=.8;
- assert.equal(structurePatch(b,next).fallback,'gable end wall dependencies');
+await test('closed end scopes its short supplying wall but not a far wall',()=>{
+ input.case='set_closed_end_wall';const b=corpusFixture().buildings[0];delete input.case;
+ b.roof.sections.find(s=>s.id==='porch-roof').plate=12;
+ b.walls.push({id:'far',level:'L1',from:[60,40],to:[64,40],height:2,exterior:false,thickness:.5});
+ for(const id of ['end-source','far']){
+  const next=structuredClone(b);next.walls.find(w=>w.id===id).thickness=.8;
+  const scope=structurePatch(b,next);assert.equal(scope.fallback,null,id+' stays scoped');
+  assert.equal(scope.roofs.has('porch-roof'),id==='end-source',id+' precise dependency');
+ }
 });
 async function mount(p){location.search='?test=1';const shell=new Element(),host=new Element();shell.className='editor-shell';shell.append(host);return mountTwin(host,{plan:p,kit,tier:'low',bake:false});}
 async function idle(v){while(v.yardSettling)await new Promise(r=>setTimeout(r,5));if(v.yardError)throw v.yardError;}

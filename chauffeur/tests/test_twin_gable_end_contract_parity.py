@@ -41,6 +41,7 @@ def fixtures():
         s.pop('level');s['plate']=9.5;b['porches'][0]['level']='L2'
     add('inferred storey excludes plate at lower boundary',inferred,bare)
     add('room owns storey',lambda s,b:b['rooms'].append({**b['porches'][0],'kind':'porch','level':'L2'}),bare)
+    add('null porches fall through to detail',lambda s,b:b.update(porches=None,porches_detail=[porch]),base)
     add('detail only',lambda s,b:b.update(porches_detail=b.pop('porches')),base)
     add('porches win over detail',lambda s,b:b.update(porches_detail=[{**porch,'state':'ghost'}]),base)
     add('empty porches win over detail',lambda s,b:b.update(porches=[],porches_detail=[porch]),bare)
@@ -56,7 +57,24 @@ def fixtures():
         def point(p):return [math.cos(angle)*p[0]-math.sin(angle)*p[1],math.sin(angle)*p[0]+math.cos(angle)*p[1]]
         b['porches'][0]['polygon']=[point(p) for p in b['porches'][0]['polygon']]
         for w in b['walls']:w.update({'from':point(w['from']),'to':point(w['to'])})
+    def joint_wall(s,b):
+        w=b['walls'][0]
+        b['joints']=[dict(id='j0',at=w.pop('from')),dict(id='j1',at=w.pop('to'))]
+        w['joints']=['j0','j1']
+        b['porches'][0]['polygon']=copy.deepcopy(porch['polygon'])
+    add('joint wall covering back edge',joint_wall,base)
+    def joint_front(s,b):
+        joint_wall(s,b)
+        b['joints'][0]['at']=[0,-6];b['joints'][1]['at']=[12,-6]
+    add('joint wall covering front edge',joint_front,{'y0':['open','pent'],'y1':['open','closed','pent']})
+    def no_ceiling(s,b):
+        s.pop('level');s['plate']=8;b['levels'][0].pop('ceiling')
+    add('inferred storey without ceiling',no_ceiling,bare)
+    add('explicit storey without ceiling',lambda s,b:b['levels'][0].pop('ceiling'),base)
     add('turned roof',turn,base)
+    def turn_null(s,b):
+        turn(s,b);b['porches_detail']=b.pop('porches');b['porches']=None
+    add('turned null porches',turn_null,base)
     def turn_alias(s,b):
         turn(s,b);b['porch']=b.pop('porches')[0]
     add('turned legacy alias',turn_alias,base)
