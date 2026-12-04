@@ -12,6 +12,7 @@ import { walledGableEndChoices } from '../roof_box_contract.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
 import { facingOptions } from './line_fixture_tool.js';
 import { facingNormal } from '../live/fixture_geometry.js';
+import { waterDriveFields } from './water_drive.js';
 
 // Shared with the ordinary Properties card: set fields accept the same units.
 export function feetInches(value) {
@@ -311,6 +312,7 @@ function shapeFields(record, add) {
     if ((p.mode ?? 'raised') === 'raised') field('raise_in', 'Raise above deck (in)', p.raise_in ?? 12);
     select('spillover', 'Spillover', (p.spillover ?? true) ? 'yes' : 'no', [['yes', 'Yes'], ['no', 'No']], value => ({ spillover: value === 'yes' }));
   }
+  if (['pool', 'spa'].includes(kind)) waterDriveFields(p, save, add);
   if (kind === 'fence') { select('type', 'Fence type', p.type || 'plank', [['plank', 'Wood plank'], ['picket', 'Picket'], ['metal', 'Metal picket'], ['panel', 'Panel']]); field('height', 'Height (ft)', p.height ?? 6); if ('style' in p) field('style', 'Style', p.style, undefined, { type: 'text' }); }
 }
 

@@ -12,7 +12,7 @@ function stripSurfaceMaterials(value) {
   if (Array.isArray(value)) return value.map(stripSurfaceMaterials);
   if (!value || typeof value !== 'object') return value;
   const wall = value.from !== undefined && value.to !== undefined && value.level !== undefined;
-  return Object.fromEntries(Object.entries(value).filter(([k]) => !finishes.has(k) && !(wall && k === 'faces'))
+  return Object.fromEntries(Object.entries(value).filter(([k]) => k !== 'drive' && !finishes.has(k) && !(wall && k === 'faces'))
     .map(([k, v]) => [k, stripSurfaceMaterials(v)]));
 }
 export function withoutSurfaceMaterials(value) {

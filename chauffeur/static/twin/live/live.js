@@ -1,3 +1,4 @@
+import { waterDrives } from '../effects/water_drive.js';
 import { roomFloor } from '../twin_floors.js';
 import * as THREE from 'three';
 import { base } from '../twin_library.js';
@@ -669,9 +670,16 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   // Older saved rows omit Drive's fuel/range bindings. Accept those pushes
   // even when the entity had no reading in the initial state response.
   const energyEntities = () => [...mappedEntities(view.energySources?.mapping), ...mappedEntities({cars:view.energySources?.cars})];
+  const waterEntities = () => waterDrives(view.plan).flatMap(({drive}) => [drive.entity, drive.sensor]).filter(Boolean);
+  let waterStreamKey = JSON.stringify([...new Set(waterEntities())].sort());
+  const syncWaterStream = () => {
+    const key = JSON.stringify([...new Set(waterEntities())].sort());
+    if (key === waterStreamKey || stopped) return;
+    waterStreamKey = key; stream?.close(); stream = null; subscribeStates();
+  };
   function subscribeStates() {
     if (stopped || stream || typeof EventSource !== 'function') return;
-    const entities = new Set([...Object.keys(states), ...(live.glanceEntities || []), ...energyEntities(), ...rows.map(row => row.entity_id), ...devices.flatMap(row => row.entities || [row.entity_id]),
+    const entities = new Set([...Object.keys(states), ...(live.glanceEntities || []), ...energyEntities(), ...waterEntities(), ...rows.map(row => row.entity_id), ...devices.flatMap(row => row.entities || [row.entity_id]),
       ...Object.keys(layout.light_fixtures || {}), ...(layout.rooms || []).flatMap(room => room.lights || [])].filter(Boolean));
     if (!entities.size) return;
     try {
@@ -685,7 +693,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
         try { change = JSON.parse(event.data); } catch { return; }
         if(typeof change?.entity_id==='string' && Object.hasOwn(change,'state'))view.weatherChanged?.(change.entity_id);
         if (!change || typeof change.entity_id !== 'string' ||
-          !(entities.has(change.entity_id) || energyEntities().includes(change.entity_id) ||
+          !(entities.has(change.entity_id) || energyEntities().includes(change.entity_id) || waterEntities().includes(change.entity_id) ||
           view.plan?.buildings?.some(b=>b.solar_zones?.some(z=>z.state!=='ghost' && z.entity===change.entity_id)
             || b.openings?.some(o=>o.kind==='garage' && o.state!=='ghost' && o.entity===change.entity_id)) || change.entity_id.startsWith('weather.') || isEnergyEntity(change.entity_id, change.state)) || !Object.hasOwn(change, 'state')) return;
         const state = change.state;
@@ -814,6 +822,8 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   // it built so far is removed and the house carries on without markers (review M5).
   try {
     view.scene.add(root); host.append(labels); document.body.append(sheet);
+    host.addEventListener('twinrebuilt', syncWaterStream, {signal:events.signal});
+    host.addEventListener('twinyardrebuilt', syncWaterStream, {signal:events.signal});
     cards = mountRoomCards(host, (building, room) => {
       if (stale) window.showGlobalAlert(unreachable);
       else tapRoom(building, room);

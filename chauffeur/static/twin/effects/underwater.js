@@ -1,11 +1,11 @@
 import * as THREE from 'three';
-import {WATER_VERTEX, WATER_POSITION, WAVE_GLSL, FIELD_GLSL, waterReplace, keepWaterHook, attachWaterLookUniforms} from './water_surface.js';
+import {WATER_VERTEX, WATER_POSITION, WAVE_GLSL, FIELD_GLSL, waterReplace, keepWaterHook, attachWaterLookUniforms, waterLookUniforms} from './water_surface.js';
 
 export const CHOP_CAUSTIC_CONTRAST_GAIN = .9;
 export const CHOP_CAUSTIC_SPEED_GAIN = .8;
 export const CHOP_FLOOR_WOBBLE_GAIN = .4;
 
-// One clone per source/level (source/body with a field), cached by the pool owner.
+// One clone per source/level (source/body with a field or drive), cached by the pool owner.
 export function underwaterMaterial(source, body, {tier = 'medium', simulation = null, tint = '#7fd0e6', motion = null, regions = []} = {}) {
   const material = source.clone(), before = source.onBeforeCompile, key = source.customProgramCacheKey();
   const uniforms = {waterTime:{value:0}, waterMotion:motion || {value:new THREE.Vector3()}, waterLevel:{value:body.height * .3048},
@@ -39,7 +39,7 @@ ${regionTests}return waterMotion;
   const iterations = tier === 'max' ? 5 : tier === 'high' ? 4 : 3;
   const prepare = (shader, renderer, unlit) => {
     if (!unlit) before.call(material, shader, renderer);
-    Object.assign(shader.uniforms, uniforms);
+    Object.assign(shader.uniforms, waterLookUniforms(uniforms));
     shader.vertexShader = WATER_VERTEX + shader.vertexShader;
     waterReplace(shader, 'vertexShader', '#include <project_vertex>', WATER_POSITION + '\n#include <project_vertex>');
     shader.fragmentShader = WATER_VERTEX + WAVE_GLSL + motionGlsl + (simulation ? FIELD_GLSL : '') + `

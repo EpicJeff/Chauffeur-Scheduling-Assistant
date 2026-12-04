@@ -16,7 +16,7 @@ const waterBaseTints = new WeakMap();
 const scratchWaterTint = new THREE.Color();
 
 export function attachWaterLookUniforms(uniforms) {
-  const waveState = { gust: 1, flowX: 0, flowZ: 0 };
+  const waveState = { gust: 1, flowX: 0, flowZ: 0, drive: null };
   const waveLook = new THREE.Vector4(1, 1, 0, 0);
   uniforms.waterLookA = { value: new THREE.Vector4(1, 0, 1, 1) };
   uniforms.waterLookB = { value: new THREE.Vector4(1, 1, 0, 0) };
@@ -26,11 +26,31 @@ export function attachWaterLookUniforms(uniforms) {
   uniforms.waterLookWave = {
     get value() {
       const b = uniforms.waterLookB.value;
-      return waveLook.set(b.x * waveState.gust, b.y, waveState.flowX, waveState.flowZ);
+      return waveLook.set((waveState.drive?.waves ?? b.x) * waveState.gust, b.y, waveState.flowX, waveState.flowZ);
     },
   };
   waterWaveStates.set(uniforms, waveState);
   return waveState;
+}
+
+export function setWaterDriveGains(uniforms, gains, driven = gains != null) {
+  const state = waterWaveStates.get(uniforms);
+  if (state) { state.drive = gains; state.driven ||= driven; }
+}
+
+// Raw A/B remain the writable look stores. Only the GPU upload derives A.w;
+// the shader uses exactly the same vectors and programs as undriven water.
+export function waterLookUniforms(uniforms) {
+  const state = waterWaveStates.get(uniforms);
+  if (!state?.driven) return uniforms;
+  if (state.gpu) return state.gpu;
+  const a = new THREE.Vector4();
+  return state.gpu = {...uniforms, waterLookA: {
+    get value() {
+      const raw = uniforms.waterLookA.value;
+      return a.copy(raw).setW(waterWaveStates.get(uniforms)?.drive?.caustics ?? raw.w);
+    },
+  }};
 }
 
 export function updateWaterLook(rows, look, weather, seconds, tier, state = null) {
@@ -252,7 +272,7 @@ export function surfaceMaterial(source, body = null, {tier = 'medium', simulatio
   material.transparent = true; material.depthWrite = false; material.premultipliedAlpha = true;
   const compile = (shader, renderer, unlit = false) => {
     if (!unlit) before.call(material, shader, renderer);
-    Object.assign(shader.uniforms, uniforms);
+    Object.assign(shader.uniforms, waterLookUniforms(uniforms));
     shader.vertexShader = WATER_VERTEX + shader.vertexShader;
     waterReplace(shader, 'vertexShader', '#include <project_vertex>', WATER_POSITION + '\n#include <project_vertex>');
     shader.fragmentShader = '#define WEATHER_SURFACE_POOL\n#define WATER_PACKED_MOTION_TIME\nuniform vec4 waterMotionTime;\n#define waterMotion waterMotionTime.xyz\n#define waterTime waterMotionTime.w\n' + WATER_VERTEX + WAVE_GLSL + (sourced ? '' : 'uniform float waterBaseOpacity;\n') + (sourced ? RIPPLE_GLSL : '') + (simulation ? FIELD_GLSL : '') + shader.fragmentShader;

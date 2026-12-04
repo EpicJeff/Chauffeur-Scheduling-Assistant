@@ -289,6 +289,28 @@ def seed_stairwell_ceiling():
     twin_store.update_model(lambda before: stairwell_demo_model(), 'edit', note='demo stairwell ceiling choice')
 
 
+def seed_water_drive(fake):
+    """Invented pool pump, only in isolated demo storage."""
+    _require_demo_storage('demo water drive seed')
+    from services import twin_store
+
+    def place(before):
+        model = copy.deepcopy(before)
+        pool = model['site'].get('pool')
+        if not pool:
+            pool = model['site']['pool'] = dict(id='demo-pool',
+                polygon=[[34, 8], [60, 8], [60, 26], [34, 26]], depth=5, coping=1)
+        pool['drive'] = dict(entity='switch.demo_pool_pump', sensor='sensor.demo_pool_rpm',
+            sensor_min=1000, sensor_max=3450, strength=1, waves_max=1, caustics_max=1)
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo water drive card')
+    for entity, state, name in [('switch.demo_pool_pump', 'on', 'Demo pool pump'),
+                                 ('sensor.demo_pool_rpm', '2200', 'Demo pool pump speed')]:
+        fake.states[entity] = dict(entity_id=entity, state=state,
+            attributes={'friendly_name': name, **({'unit_of_measurement': 'rpm'} if entity.startswith('sensor.') else {})})
+
+
 def seed_garage_link(fake):
     """Picked contact sensor for the garage Properties shot, in isolated demo data."""
     _require_demo_storage('demo garage link seed')

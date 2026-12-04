@@ -226,6 +226,7 @@ export function drawSelectionCard(host, options) {
     input.addEventListener('change', save);
     input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); save(); } });
     label.append(input); targetHost.append(label);
+    field.setup?.(input);
     if (field.hint) { const hint = document.createElement('p'); hint.textContent = field.hint; targetHost.append(hint); }
   }
   function renderMaterials() {

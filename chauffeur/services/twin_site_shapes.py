@@ -47,6 +47,15 @@ def _contained(outline, poly):
     return True
 
 
+def _water_drive(piece):
+    if 'drive' in piece:
+        if piece['drive'] is None:
+            piece.pop('drive')
+        else:
+            from services.twin_effect_fixtures import water_drive
+            piece['drive'] = water_drive(piece['drive'])
+
+
 def pool_feature(pool, value):
     """Validate one drawn feature and return its canonical defaults, in lot feet."""
     from copy import deepcopy
@@ -55,7 +64,7 @@ def pool_feature(pool, value):
     piece = deepcopy(value)
     kind = piece['kind']
     allowed = {'id', 'kind', 'polygon', 'materials'} | {'ledge': {'depth_in'}, 'steps': {'treads', 'entry_edge'},
-        'spa': {'mode', 'raise_in', 'depth_in', 'bench_in', 'bench_width_in', 'spillover', 'materials'}}[kind]
+        'spa': {'mode', 'raise_in', 'depth_in', 'bench_in', 'bench_width_in', 'spillover', 'materials', 'drive'}}[kind]
     if set(piece) - allowed or not isinstance(piece.get('id'), str) or not 1 <= len(piece['id']) <= 100:
         raise ValueError('Use a pool feature id and supported properties.')
     validate('beds', {'polygon': piece.get('polygon')})
@@ -67,6 +76,7 @@ def pool_feature(pool, value):
     if kind != 'spa' and not _contained(outline, poly):
         raise ValueError('Draw the ledge or steps inside the pool.')
     if kind == 'spa':
+        _water_drive(piece)
         touching = (any(terrain.inside(outline, p) for p in poly) or any(terrain.inside(poly, p) for p in outline)
                     or any(terrain.intersects(a, b, c, d) for a, b in _segments(poly) for c, d in _segments(outline)))
         distance = min(_edge_distance(p, a, b) for points, edges in ((poly, outline), (outline, poly))
@@ -245,7 +255,7 @@ def create(name, values, lot, *, require_inside=False):
         allowed = {'polygon', 'name', 'ha_area', 'feature'}
     if name == 'pool':
         defaults.update(depth=5, coping=1, material='paving')
-        allowed |= {'depth', 'coping', 'features'}
+        allowed |= {'depth', 'coping', 'features', 'drive'}
     if name == 'fire_pit':
         shape = values.get('shape', 'round')
         if shape not in ('round', 'square', 'rect', 'outline'):
@@ -370,8 +380,10 @@ def validate(name, piece, *, legacy_height=False):
         raise ValueError('Choose Wood plank, Picket, Metal picket or Panel.')
     if 'materials' in piece:
         material_slots(name, piece['materials'])
-    if name == 'pool' and 'features' in piece:
-        pool_features(piece)
+    if name == 'pool':
+        _water_drive(piece)
+        if 'features' in piece:
+            pool_features(piece)
     return points
 
 
@@ -390,7 +402,7 @@ def update(name, piece, change, lot, *, require_inside=False):
     if name == 'hardscape' and piece.get('kind') == 'path':
         allowed |= {'width', 'corner', 'radius', 'smooth', 'edging', 'pavers', 'widths', 'width_blend'}
     if name == 'pool':
-        allowed |= {'depth', 'coping', 'features'}
+        allowed |= {'depth', 'coping', 'features', 'drive'}
     if name == 'fire_pit':
         allowed |= FIRE_FIELDS
         if piece.get('shape', 'round') == 'round':

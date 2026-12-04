@@ -9,6 +9,7 @@ import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
 import { resolveSurfaceMaterial } from '../surface_material.js';
 import { porchFoundationRole } from '../twin_porch_foundation.js';
+import { drawWaterDrive } from './water_drive.js';
 
 const title = word => word[0].toUpperCase() + word.slice(1);
 const ROLE_WORDS = { patio_concrete: 'Concrete', paving: 'Pavers', base: 'Stone', fence: 'Wood', mulch: 'Mulch', granite: 'Granite', lawn: 'Grass' };
@@ -107,6 +108,7 @@ export function drawSiteShapeShelf(host, record, { library, ownSlot, canEdit, qu
     label.append(input); section.append(label);
   }
   const { piece, kind } = record, centre = shapeCentre(piece), size = shapeSize(piece);
+  if (['pool', 'spa'].includes(kind)) drawWaterDrive(section, {getRecord, canEdit, queue, op, report, onSaved, shapeOperation});
   const poolFeature = ['ledge', 'steps', 'spa'].includes(kind);
   const path = piece.kind === 'path';
   if (!poolFeature && kind !== 'yard_rooms')
