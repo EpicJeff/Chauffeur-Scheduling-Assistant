@@ -1,14 +1,14 @@
 import { fingerprint } from './geometry_key.js';
-import { planHasGutters } from '../gutter_presence.js';
 
 // Shared with the exact atlas/cache keys. Advance the generator stamp whenever
 // generated receiving geometry changes (including changes outside atlas.js).
 export const ATLAS_VERSION = 'reach-atlas-13';
 export const ATLAS_WORKER_VERSION = 'atlas-worker-reach-13';
-export const BAKE_GENERATOR_VERSION = 'gutters-2';
+export const BAKE_GENERATOR_VERSION = 'roof-ceilings-1';
 
 // The freshness fast path can reuse a persisted bake before hashing geometry.
-// Invalidate guttered houses only; gutter-free stamps stay byte-identical.
+// Wall tops, roof tucks and ceilings under the roof change receivers on every
+// house, so one stamp covers all of them (gutters-2 covered guttered houses only).
 
 const hash = value => { const h = fingerprint(); h.add(JSON.stringify(value)); return h.key(); };
 export function keyInputs(view) {
@@ -20,7 +20,7 @@ export function keyInputs(view) {
       e.params?.opacity ?? null, e.params?.alpha_cutoff ?? null]);
   // Site (lat/lon/bearing) only drives sun and sky; it never feeds the atlas key.
   const stage = view.stage;
-  return { atlas: ATLAS_VERSION, worker: ATLAS_WORKER_VERSION, generator: planHasGutters(plan) ? BAKE_GENERATOR_VERSION : 'gutters-1',
+  return { atlas: ATLAS_VERSION, worker: ATLAS_WORKER_VERSION, generator: BAKE_GENERATOR_VERSION,
     planGenerator: plan?.generatorVersion ?? null, materials: hash(materials),
     stage: hash([stage?.centre ?? null, stage?.radius ?? null]) };
 }

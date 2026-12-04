@@ -1,8 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1038 (2026-12-04).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1039 (2026-12-04).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1038 (2026-12-04, NOT device-verified): every editor edit now shows its full result the moment it settles. Moving a porch post or an opening, and dragging walls, joints, rooms, objects, fixtures and pads, no longer leaves stale holes, trim, ceilings, screens or rain cover until an unrelated rebuild.**
+**v2.499.1039 (2026-12-04, NOT device-verified): every editor edit now shows its full result the moment it settles. Moving a porch post or an opening, and dragging walls, joints, rooms, objects, fixtures and pads, no longer leaves stale holes, trim, ceilings, screens or rain cover until an unrelated rebuild.**
 
 Design `docs/superpowers/specs/2026-12-03-edit-parity-design.md`; plan `docs/superpowers/plans/2026-12-03-edit-parity.md`.
 
@@ -14,6 +14,17 @@ Design `docs/superpowers/specs/2026-12-03-edit-parity-design.md`; plan `docs/sup
 - **Check every edit** (editor Settings, off by default): runs `verifyParity()` after each settle when input is idle and reports mismatching owners in the status bar and console.
 - **Cost** (live Chrome, longest main-thread task): window move 123 ms on the large fixture house (was 3.1 s), 68 ms demo; porch post 83 ms fixture, no refresh; roof-bearing wall move still regenerates its building once, when the server answers (never mid-gesture): 1.8 s fixture / 0.56 s demo; Escape on that drag regenerates it once to restore exact geometry: 0.87 s fixture / 0.28 s demo. No new draws, programs or samplers.
 - **Tests:** new `test_twin_edit_parity_js.py`, `test_twin_scene_parity_js.py`, `test_twin_structure_patch_js.py`, `test_twin_opening_patch_js.py`, `test_twin_answer_building_reuse_js.py`, `test_twin_edit_parity_live.py` (Chromium, `--house fixture|demo`); plus `test_twin_view_settle_js.py` (33/33, room-drag neighbour regression from flat ceilings fixed), `test_twin_edit_queue_editor_js.py`, `test_twin_handles_js.py`, `test_twin_objects_js.py`, `test_twin_sky_cover_js.py`, `test_twin_flat_ceilings_js.py`. Known on this PC, not this build: `test_twin_building_reuse_js.py` sparse case, `test_twin_edit_fast_live.py` `split_keeps_selection` (stale since plain selection).
+
+**v2.499.1038 (2026-12-04, NOT device-verified; one rebake per house): wall tops and ceilings under the roof. Walls under a lower roof stop at that roof; a walled roof tucked under another same-storey roof is clipped there; flat ceilings never rise above or past the roof over them.**
+
+Design `docs/design/wall-tops-and-covered-patio.md`; plan `docs/design/wall-tops-and-covered-patio-plan.md`.
+
+- **Wall tops** (`static/twin/twin_generator.js` wall limits, `ownsGable`, gable fill). A lower roof caps an exterior wall when its authored footprint holds the wall's room-side face; an interior wall needs both faces inside. A lean-to never caps its host wall. A perpendicular wall yields the gable plane so the gable fill carries. Owner front bay walls: 21.0 -> 9.795 ft.
+- **Roof tucks** (`static/twin/twin_roof.js` `tuckedSections`). A walled roof section lying under another walled roof's footprint on the same storey is clipped there (the pool-house roof stops at the patio shed; its gable wall runs on to the shed underside). Other storeys never tuck.
+- **Ceilings** (`static/twin/twin_ceilings.js` `flatCeilingPatches`). Ceiling = min(flat line, slope-normal roof underside); only roofs above the room's floor count; supported roofs cover rooms; where two heights meet, a closed vertical step face in the ceiling material faces the high side, with wall-plane UVs, closed once, never on the outline. "Flat until roofed": a level of a building with no walled roof above its floor keeps flat ceilings; once one exists, uncovered parts are not drawn. Supported porch roofs use pointwise floor eligibility (replaces the plate > floor + 0.5 ft filter). Owner export proof: 0 ceiling area above a roof (two-sided), 0 open steps, 0 tilted or zero-area triangles.
+- **Bake.** `BAKE_GENERATOR_VERSION` = `roof-ceilings-1` for every house (was `gutters-2` for guttered houses only); every house rebakes once.
+- **Cost.** Owner house High: draws 427 -> 427, triangles 2,425,508 -> 2,431,386, programs 190 -> 186, textures 88 -> 88. Wall cost gate 1.14x, tuck 0.90x; ceiling module +13 ms on a ~3.5 s owner Low build.
+- **Tests:** new `test_twin_wall_tops_js.py`, `test_twin_roof_tuck_js.py`; extended `test_twin_flat_ceilings_js.py` (51 cases incl. owner export when present); re-pinned `test_twin_gutter_geometry_js.py` household digest (67635 -> 69234 tris). `test_twin_surface_slots_household_js.py` and `test_twin_bake_editor_budget_js.py` already fail on main (stale pins / patched signature).
 
 **v2.499.1037 (2026-12-03, NOT device-verified; one rebake per house): every room and porch has a flat ceiling by default. A per-room Flat ceiling switch turns it off to get today's vaulted ceiling that follows the roof. Every ceiling now takes baked light.**
 

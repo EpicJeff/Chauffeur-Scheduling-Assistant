@@ -285,7 +285,7 @@ function snapshots(contexts,provided){
   for(const {b} of contexts.values()){
     const cached=provided?.get(b.id),sections=cached?.sections||b.roof?.sections||[],base=cached?.positions?cached:buildingRoofMesh(b,sections);
     const eaveAttachments=cached?.eaveAttachments||[];
-    result.set(b.id,{...base,...cached,sections,eaveAttachments,
+    result.set(b.id,{...base,...cached,sections:base.sections||sections,eaveAttachments,
       coverPositions:cached?.coverPositions||[...base.positions,...eaveAttachments.flatMap(a=>Array.from(a.positions))]});
   }
   return result;
