@@ -2304,7 +2304,9 @@ _ROOM_MOVES = frozenset(('move_joint', 'move_joints', 'move_wall', 'move_room'))
 
 def normalization_preserves_room_polygons(op):
     """Moves derive their edited floors themselves; normalization must keep
-    that result and the cached outlines of floors whose graph did not move."""
+    that result and the cached reader outlines of untouched floors on purpose.
+    add_wall/split_room/draw_room instead re-derive every floor.
+    """
     if isinstance(op, dict) and op.get('op') == 'batch':
         members = op.get('ops')
         return isinstance(members, list) and bool(members) and all(normalization_preserves_room_polygons(member) for member in members)

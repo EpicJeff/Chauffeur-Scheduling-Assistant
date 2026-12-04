@@ -212,13 +212,15 @@ await test('authorship_outside_pending_scope_does_not_regenerate',async()=>{
  }finally{v.dispose();delete globalThis.parityPlans;}
 });
 await test('newer_preview_supersedes_a_failed_patch_rebuild_fallback',async()=>{
- const p=corpusFixture(),b=p.buildings[0];
+ const p=stairFixture('sloped'),b=p.buildings[0];b.roof.sections[0].plate=8;
  b.joints.push({id:'remote-j0',level:'L1',at:[24,0]},{id:'remote-j1',level:'L1',at:[24,12]});
  b.walls.push({id:'remote-wall',level:'L1',joints:['remote-j0','remote-j1'],from:[24,0],to:[24,12],height:8,thickness:.5,exterior:true,state:'settled'});
  const v=await mount(p),other=v.groups.levels['b:L1'];
  try{
   const first=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
   const latest=applyLocal(first.plan,{op:'move_wall',building:'a',wall:'remote-wall',by:-2});
+   const scope=structurePatch(b,first.plan.buildings[0]);
+   assert.equal(scope.fallback,null);assert.ok(scope.rooms.has('upper'),'cold release includes unchanged roof readers on the stair head floor');
   v.rebuildLevel('a','L1',first.plan,first.touched);
   const rebuild=v.rebuild.bind(v);let fallbackStarted=false;
   v.rebuild=(...args)=>{
@@ -307,6 +309,30 @@ await test('pending_scope_unions_earlier_preview_owners',async()=>{
   const answer=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
   await v.settle(answer.plan);await idle(v);
   const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+ }finally{v.dispose();}
+});
+await test('released_fallback_debt_does_not_hold_yard_or_parity_readiness',async()=>{
+ const p=stairFixture('sloped'),v=await mount(p);
+ try{
+  const next=structuredClone(p);next.site.fence=[{polyline:[[0,0],[10,0]],height:4}];
+  await v.rebuild(next,{yardLater:true});
+  const local=applyLocal(next,{op:'move_wall',building:'a',wall:'upper-w1',by:-1});
+  v.rebuildLevel('a','L2',local.plan,local.touched);
+  assert.equal(v.hasPendingPreview(),true);assert.equal(v.hasPendingPreview({release:true}),false);
+  v.isGestureActive=()=>false;
+  for(let i=0;i<100&&v.yardSettling;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(v.yardSettling,false,'released fallback may wait forever for an answer without holding the yard');
+  assert.equal(v.hasPendingPreview(),true,'no answer paid the fallback debt');
+  assert.notEqual((await v.verifyParity()).ok,null,'parity is ready even while fallback debt awaits its answer');
+ }finally{v.dispose();}
+});
+await test('release_eligibility_handles_a_building_removed_during_preview',async()=>{
+ const p=corpusFixture(),v=await mount(p);
+ try{
+  const local=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
+  v.rebuildLevel('a','L1',local.plan,local.touched);
+  v.plan.buildings=v.plan.buildings.filter(b=>b.id!=='a');
+  assert.equal(v.hasPendingPreview({release:true}),false,'a vanished building has no payable release');
  }finally{v.dispose();}
 });
 await test('roof_bearing_release_patches_once_and_equal_answer_reuses_it',async()=>{
@@ -532,6 +558,7 @@ await test('deferred_yard_waits_through_a_later_structural_gesture',async()=>{
   await v.settle(next);
   globalThis.watchedYardBuilds=[];
   const drag=createDrag({view:v,model:()=>next,onCommit:()=>{}});
+  v.isGestureActive=()=>drag.active();
   drag.begin({kind:'wall',id:'w1',building:'a',level:'L1'},[13,6]);
   drag.update([14,6],{free:true});
   await new Promise(r=>setTimeout(r,100));

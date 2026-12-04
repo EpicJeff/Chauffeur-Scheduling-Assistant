@@ -1030,6 +1030,7 @@ export async function boot() {
         : view?.bakePlan && JSON.stringify(view.bakePlan) !== JSON.stringify(snapshot.plan || emptyPlan())
           ? 'Saving edits; bake when they land' : '' }, stage:snapshot.stage });
     view.isPiecePickable = isPickable;
+    view.isGestureActive = () => !!(tools?.dragging?.() || lot?.dragging?.());
     const hiddenState = visibility.snapshot(); view.setHiddenPieces?.(hiddenState.hidden, hiddenState.hiddenKinds);
     mountLighting(view, el('editor-lighting'), { signal: lifecycle.signal });
     buildGhosts = createBuildGhosts(view);
@@ -1065,7 +1066,11 @@ export async function boot() {
       },
     });
     tools = createSceneTools({ dock, view, visibility, isPickable, openHouseMaterials, getPlan: () => timeline?.preview() || shownPlan(),
-      onGestureEnd() {
+      async onGestureEnd() {
+        if (!deferredAnswer || tools?.dragging?.() || lot?.dragging?.()) return;
+        // Release commits can reach applyOp through promise lanes after this
+        // callback. Let them enqueue their settle before paying correction debt.
+        await new Promise(resolve => setTimeout(resolve, 0));
         if (!deferredAnswer || tools?.dragging?.() || lot?.dragging?.()) return;
         const work = queueSceneCorrection(true);
         sceneWork = work.catch(() => {});

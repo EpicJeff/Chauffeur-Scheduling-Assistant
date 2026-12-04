@@ -79,11 +79,15 @@ function retainedEdgePieces(raw,reuse,coverTop) {
   const old=[];
   for(let i=0;i<reuse.raw.length;i+=4)old.push({ax:reuse.raw[i],az:reuse.raw[i+1],bx:reuse.raw[i+2],bz:reuse.raw[i+3]});
   const key=e=>JSON.stringify([e.ax,e.az,e.bx,e.bz]);
-  const previous=new Map(old.map((e,i)=>[key(e),i])),next=new Map(raw.map((e,i)=>[key(e),i]));
+  // Match occurrences by source index: equal directed edges still own
+  // distinct subdivisions, and removing a duplicate changes the raw graph.
+  const next=new Map();
+  raw.forEach((e,i)=>{const k=key(e);if(!next.has(k))next.set(k,[]);next.get(k).push(i);});
+  const sources=old.map(e=>next.get(key(e))?.shift()),matched=new Set(sources);
   const boxes=reuse.dirty.map(b=>[b[0],b[1],b[2],b[3]]);
   const rect=e=>[Math.min(e.ax,e.bx)-.02,Math.max(e.ax,e.bx)+.02,Math.min(e.az,e.bz)-.02,Math.max(e.az,e.bz)+.02];
-  for(const e of old)if(!next.has(key(e)))addDirty(boxes,rect(e));
-  for(const e of raw)if(!previous.has(key(e)))addDirty(boxes,rect(e));
+  old.forEach((e,i)=>{if(sources[i]===undefined)addDirty(boxes,rect(e));});
+  raw.forEach((e,i)=>{if(!matched.has(i))addDirty(boxes,rect(e));});
   const touches=(e,b)=>Math.max(e.ax,e.bx)>=b[0]&&Math.min(e.ax,e.bx)<=b[1]
     &&Math.max(e.az,e.bz)>=b[2]&&Math.min(e.az,e.bz)<=b[3];
   const pending=[...old,...raw];
@@ -95,7 +99,7 @@ function retainedEdgePieces(raw,reuse,coverTop) {
   }
   const affected=raw.map(e=>boxes.some(b=>touches(e,b))),pieces=[];
   for(const piece of restorePieces(reuse.pieces,coverTop,reuse.heightDirty)){
-    const source=next.get(key(old[piece.source]));
+    const source=sources[piece.source];
     if(source!==undefined&&!affected[source])pieces.push({...piece,source});
   }
   return {affected,pieces};

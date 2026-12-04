@@ -44,6 +44,26 @@ await test('incremental_drip_graph_equals_cold_for_disconnected_and_joining_comp
   for(const name of ['position','normal','uv','weatherOpen'])assert.deepEqual([...a.attributes[name].array],[...b.attributes[name].array],name+' after reclip');
  }
 });
+await test('retained_duplicate_raw_edges_keep_each_source_and_detect_removed_copies',async()=>{
+ registerHooks({load(url,ctx,next){
+  const loaded=next(url,ctx);
+  return url.endsWith('/sky_cover.js?edge-retention')?{...loaded,source:String(loaded.source)+'\nexport {retainedEdgePieces,packPieces};'}:loaded;
+ }});
+ const {retainedEdgePieces,packPieces}=await import(file('static/twin/sky/sky_cover.js')+'?edge-retention');
+ const edge={ax:0,az:0,bx:2,bz:0},other={ax:20,az:0,bx:22,bz:0};
+ const raw=[edge,edge,other],pieces=raw.map((e,source)=>({a:[e.ax,e.az],b:[e.bx,e.bz],tx:1,tz:0,nx:0,nz:1,len:2,coverX:e.ax,coverZ:0,source,highY:3}));
+ const reuse={raw:new Float64Array(raw.flatMap(e=>[e.ax,e.az,e.bx,e.bz])),pieces:packPieces(pieces),dirty:[[19,23,-1,1]]};
+ const retained=retainedEdgePieces(raw,reuse,()=>4);
+ assert.deepEqual(retained.pieces.map(p=>p.source),[0,1],'duplicate old sources retain distinct new sources');
+ assert.deepEqual(retained.affected,[false,false,true]);
+ const dirtyDuplicates=retainedEdgePieces(raw,{...reuse,dirty:[[-1,3,-1,1]]},()=>4);
+ assert.deepEqual(dirtyDuplicates.affected,[true,true,false],'both duplicate sources recompute when dirty');
+ assert.deepEqual(dirtyDuplicates.pieces.map(p=>p.source),[2]);
+ const reordered=retainedEdgePieces([other,edge,edge],reuse,()=>4);
+ assert.deepEqual(reordered.pieces.map(p=>p.source),[1,2],'source matching follows reordered duplicate occurrences');
+ const removed=retainedEdgePieces([edge,other],reuse,()=>4);
+ assert.equal(removed.affected[0],true,'removing one duplicate dirties the surviving source for recomputation');
+});
 await test('deferred_yard_branch_receives_the_same_final_exposure',()=>{
  const cover=createSkyCover(plan),root=new THREE.Group(),yard=new THREE.Group();root.add(yard);
  const mesh=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial());yard.add(mesh);

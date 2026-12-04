@@ -1581,6 +1581,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const payable = [...pendingStructureScopes].some(([id, scope]) => {
         if (!release || !scope.preview) return !release || !scope.fallback;
         const before = pendingStructurePlans.get(id), after = plan.buildings.find(b => b.id === id);
+        if (!before || !after) return false;
         const resolved = structurePatch(before, after, scope);
         if (buildingBase(plan, before) !== buildingBase(plan, after)) resolved.fallback = 'building base changed';
         // Eligibility is a read. Feeding this expanded read closure back as
@@ -2234,12 +2235,15 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           if (disposed || version !== revision || plan !== shownPlan
               || patches.some(p => openingVersions.get(p.id) !== p.stamp))
             return {path: 'superseded', selection, buildings: []};
-          for (const {id, entry, scope} of patches) {
+          for (const {id, entry} of patches) {
             entry.model.stale = true;
             // A newer preview must still compare with the cold generation if
-            // it supersedes this fallback. rebuildLevel unions its scope here.
+            // it supersedes this fallback. Keep only stretched preview debt;
+            // roof-expanded readers must not become topology on the next settle.
             if (!pendingStructurePlans.has(id)) pendingStructurePlans.set(id, previous.get(id));
-            pendingStructureScopes.set(id, unionStructureScopes(scope, pendingStructureScopes.get(id)));
+            pendingStructureScopes.set(id, unionStructureScopes(
+              structurePreview(pendingStructurePlans.get(id), nextPlan.buildings.find(b => b.id === id)),
+              pendingStructureScopes.get(id)));
           }
           console.error('Structural patch failed; regenerating affected buildings', error);
           let result;
@@ -2607,7 +2611,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (disposed || version !== revision) return;
       // A later gesture may start before this task gets its turn. Keep heavy
       // yard/neutral-cover work out of that pointer lane too.
-      if (pendingStructureScopes.size) { deferred = true; setTimeout(run, 50); return; }
+      if (view.isGestureActive?.()) { deferred = true; setTimeout(run, 50); return; }
       if (yardGroup?.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan) })) {
         writeWeatherOpen(yardGroup, twin.skyCover);
         sun.shadow.needsUpdate = true; reflections.request(); render();
@@ -2623,7 +2627,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         // Even a completely reused yard resolves in microtasks. Its live and
         // neutral exposure/adoption must have their own task after building.
         await new Promise(resolve => setTimeout(resolve, 0));
-        if (disposed || version !== revision || pendingStructureScopes.size) {
+        if (disposed || version !== revision || view.isGestureActive?.()) {
           const keep = retained(), released = group.userData.releasePlants?.(keep);
           disposeObject(group, { keepMaterials: keep, skipMaterials: released });
           if (!disposed && version === revision) { deferred = true; setTimeout(run, 50); }

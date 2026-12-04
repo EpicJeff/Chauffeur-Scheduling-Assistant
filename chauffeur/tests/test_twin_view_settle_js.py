@@ -338,6 +338,27 @@ await test('roof_wall_split_patches_and_keeps_selection',async()=>{
   const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
  }finally{v.dispose();}
 });
+for(const kind of ['item','post','lot'])for(const duringBuild of [false,true])
+await test(`yard_waits_for_active_${kind}_${duringBuild?'adoption':'build'}`,async()=>{
+ const v=await mount();let unblock;
+ try{
+  let active=!duringBuild;v.isGestureActive=()=>active;
+  const old=yard(v),p=structuredClone(v.plan);p.site.fence=[{polyline:[[0,0],[10,0]],height:4}];
+  if(duringBuild)globalThis.yardGate=new Promise(r=>unblock=r);
+  await v.rebuild(p,{yardLater:true});
+  if(duringBuild){
+   for(let i=0;i<40&&!yardCalls;i++)await new Promise(r=>setTimeout(r,5));
+   assert.equal(yardCalls,1);active=true;globalThis.yardGate=null;unblock();
+  }
+  await new Promise(r=>setTimeout(r,75));
+  assert.ok(yard(v)===old,'active gesture holds adoption');assert.equal(v.yardSettling,true);
+  if(!duringBuild)assert.equal(yardCalls,0,'active gesture also holds synchronous yard construction');
+  active=false;
+  for(let i=0;i<100&&v.yardSettling;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(v.yardSettling,false);assert.notEqual(yard(v),old);
+  assert.equal((await v.verifyParity()).ok,true);
+ }finally{globalThis.yardGate=null;unblock?.();v.dispose();}
+});
 await test('yard_later_does_not_hold_ready',async()=>{
  const v=await mount();try{
   const old=yard(v),p=structuredClone(v.plan);split(p);p.site.fence=[{polyline:[[0,0],[10,0]],height:4}];
