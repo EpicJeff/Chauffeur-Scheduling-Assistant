@@ -38,9 +38,17 @@ export function structurePatch(before, after) {
     for (const w of b.walls || []) if (w.joints?.some(id => changedJoints.has(id))) walls.add(w.id);
     for (const r of b.rooms || []) if (rooms.has(r.id)) {
       levels.add(r.level);
+      // Interior wall tops depend on the rooms at both faces even when the
+      // wall has its own joints. Conservatively include polygon bounds in
+      // both plans so a changed ceiling or containment recuts those tops.
+      const bounds = r.polygon?.length ? [0, 1].map(axis => [
+        Math.min(...r.polygon.map(p => p[axis])), Math.max(...r.polygon.map(p => p[axis])),
+      ]) : null;
       // Derived room.wall ids and joint loops cover both model representations.
       for (const w of b.walls || []) if (w.level === r.level &&
-          (r.walls?.includes(w.id) || w.rooms?.includes(r.id) || w.joints?.some(id => r.joints?.includes(id)))) walls.add(w.id);
+          (r.walls?.includes(w.id) || w.rooms?.includes(r.id) || w.joints?.some(id => r.joints?.includes(id))
+            || !w.exterior && bounds && bounds.every(([lo, hi], axis) =>
+              Math.max(w.from[axis], w.to[axis]) >= lo && Math.min(w.from[axis], w.to[axis]) <= hi))) walls.add(w.id);
       // Legacy plans have polygons but no topology. All walls of that level
       // can contribute to its floor/ceiling caps.
       if (!r.walls?.length && !r.joints?.length)

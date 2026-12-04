@@ -76,6 +76,10 @@ function changedOpeningWalls(before, after, levelId = null) {
   }
   return walls;
 }
+// Gable holes span wall geometry and roof-owned fill, so a wall patch cannot
+// recut them. Keep additions, removals and rehosts in the comparison too.
+const gableOpenings = building => (building.openings || []).filter(o => o.section || o.gable)
+  .map(renderRecord).sort((a, b) => String(a.id).localeCompare(String(b.id)));
 function openingPatchHasGhost(before, after, walls) {
   return [before, after].some(b =>
     b.walls.some(w => walls.has(w.id) && w.state === 'ghost')
@@ -1611,7 +1615,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const itemShape = b => (b.items || []).map(p => Object.fromEntries(Object.entries(renderRecord(p))
         .filter(([k]) => !['host', 'position', 'offset', ...(p.object_kind !== 'lamp' ? ['scale', 'rotation'] : [])].includes(k))));
       const itemBaseline = pendingItemPlans.get(buildingId) || before;
-      if (!same(itemShape(itemBaseline), itemShape(after))) pendingItemPlans.set(buildingId, itemBaseline);
+      if (!same(itemShape(itemBaseline), itemShape(after))
+          || !same(gableOpenings(itemBaseline), gableOpenings(after))) pendingItemPlans.set(buildingId, itemBaseline);
       else pendingItemPlans.delete(buildingId);
       // A later imported preview may arrive before the previous wall job is
       // ready. Its final patch must include every still-pending wall, including
@@ -2121,6 +2126,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
         const before = previous.get(after.id);
         if (!before || !same(ids(before.levels || []), ids(after.levels || []))) { rebuild = true; continue; }
+        if (!same(gableOpenings(before), gableOpenings(after))) rebuild = true;
         const structural = unionStructureScopes(structurePatch(before, after), pendingStructureScopes.get(after.id));
         if (structural) {
           if (buildingBase(beforePlan, before) !== buildingBase(nextPlan, after)) structural.fallback = 'building base changed';

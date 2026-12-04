@@ -35,6 +35,33 @@ function raw(root,owners){
      [name,a.array.constructor.name,a.itemSize,a.normalized,Array.from(new Uint8Array(a.array.buffer,a.array.byteOffset+r.start*a.itemSize*a.array.BYTES_PER_ELEMENT,r.count*a.itemSize*a.array.BYTES_PER_ELEMENT))])]));
  });return out.sort();
 }
+await test('room_scope_covers_old_and_new_polygon_bounds',()=>{
+ const b=corpusFixture().buildings[0],room=b.rooms.find(r=>r.id==='upper');
+ room.joints=['upper-j0','upper-j1','upper-j2','upper-j3'];
+ const island=(id,x,extra={})=>({id,level:'L2',from:[x,6],to:[x+4,6],height:8,thickness:.5,exterior:false,...extra});
+ b.walls.push(island('old-island',4),island('new-island',24),island('outside',44),
+  island('exterior',4,{exterior:true}),island('other-level',4,{level:'L1'}));
+ const next=structuredClone(b);next.rooms.find(r=>r.id==='upper').polygon=square(20,0);
+ const scope=structurePatch(b,next);
+ for(const id of ['old-island','new-island'])assert.ok(scope.walls.has(id),'room scopes '+id);
+ for(const id of ['outside','exterior','other-level'])assert.ok(!scope.walls.has(id),'room excludes '+id);
+});
+await test('room_ceiling_change_recuts_unlinked_interior_wall',async()=>{
+ const p=corpusFixture(),b=p.buildings[0];
+ b.rooms.find(r=>r.id==='upper').joints=['upper-j0','upper-j1','upper-j2','upper-j3'];
+ b.joints.push({id:'ij0',level:'L2',at:[4,6]},{id:'ij1',level:'L2',at:[8,6]});
+ b.walls.push({id:'island',level:'L2',from:[4,6],to:[8,6],joints:['ij0','ij1'],exterior:false,height:8,thickness:.5,state:'settled'});
+ const v=await mount(p),other=v.groups.levels['b:L1'];
+ try{
+  assert.equal((await v.verifyParity()).ok,true,'fixture cold parity');
+  const next=structuredClone(p);next.buildings[0].rooms.find(r=>r.id==='upper').flat_ceiling=false;
+  const result=await v.settle(next);await idle(v);assert.equal(result.path,'patch');
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+  assert.ok(v.groups.levels['b:L1']===other,'room patch retains the other building');
+  const scope=structurePatch(b,next.buildings[0]);assert.ok(scope.walls.has('island'));
+  await check(v,new Set([...scope.owners].map(id=>'a:'+id)));
+ }finally{v.dispose();}
+});
 for(const ending of ['escape','back_to_start','refused'])await test('drag_restores_and_pays_debt_'+ending,async()=>{
  const p=corpusFixture(),v=await mount(p);
  try{

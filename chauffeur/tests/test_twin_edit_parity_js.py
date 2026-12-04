@@ -30,6 +30,11 @@ function corpusFixture(){
  b.joints.push(...b.joints.map(j=>({...structuredClone(j),id:'upper-'+j.id,level:'L2'})));
  b.roof.sections[0].plate=17;
  b.openings.push({id:'window',wall:'w1',level:'L1',kind:'window',at:6,width:3,sill:3,head:6,state:'settled'});
+ if(input.case?.includes('_gable'))b.openings.push({id:'upwin',kind:'window',section:'roof',gable:'rear',x:12,y:6,width:2,sill:1,head:3});
+ if(input.case?.includes('_lower_roof')){
+  b.roof.sections.push({id:'lean',roof:'roof',kind:'shed',rect:[10.5,0,16,12],plate:13,pitch:3,low_side:'x1',overhang:.5});
+  b.openings.push({id:'upwin',wall:'upper-w1',level:'L2',kind:'window',at:6,width:3,sill:1,head:3});
+ }
  b.items=[{id:'item',asset:'test-chair',host:{wall:'w2',at:4,height:4},position:[8,12,4]}];
  b.roofs=[{id:'roof',level:'L2',area:square(0,0),edges:[{setting:'sloped',pitch:6},{setting:'gable'},{setting:'sloped',pitch:6},{setting:'gable'}]}];
  b.items.push({id:'roof-item',asset:'test-chair',host:{roof:'roof',edge:0,at:4,z:1}});
@@ -79,6 +84,10 @@ function corpusFixture(){
  return p;
 }
 const cases={
+ resize_opening_gable:{op:'resize_opening',building:'a',id:'upwin',width:3},
+ move_hosted_gable:{op:'move_hosted',building:'a',id:'upwin',sill:2,head:4},
+ move_wall_lower_roof:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
+ resize_opening_lower_roof:{op:'resize_opening',building:'a',id:'upwin',width:4},
  update_porch_post_cancelled:{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4],size:.75},
  move_joint_auto_terrace:{op:'move_joint',building:'a',joint:'j2',to:[13,13]},
  add_porch_stair:{op:'add_porch_stair',building:'a',porch:'porch',id:'pstair:porch:1',at:[9,-5],width_ft:3,riser_in:7,tread_in:11,treads:true},
@@ -121,6 +130,14 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "resize_opening_gable": true,
+  "resize_opening_gable_kept": true,
+  "move_hosted_gable": true,
+  "move_hosted_gable_kept": true,
+  "move_wall_lower_roof": true,
+  "move_wall_lower_roof_kept": true,
+  "resize_opening_lower_roof": true,
+  "resize_opening_lower_roof_kept": true,
   "update_porch_post_cancelled": true,
   "update_porch_post_cancelled_kept": true,
   "move_joint_auto_terrace": true,
@@ -224,6 +241,21 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   }
   if(id.includes('_porch_stair'))assert.ok([...fingerprintScene(v.scene).values()].some(r=>r.owner==='a:pstair:porch:0'),'fixture draws stairs');
   if(id.includes('_porch_post_screened'))assertScreenedCoverage(v.scene);
+  if(id.includes('_lower_roof')){
+   const points=[];
+   v.scene.traverse(o=>{
+    if(!o.isMesh || o.layers.isEnabled(31))return;
+    const g=o.geometry,p=g.attributes.position;
+    for(const r of o.userData.snapRanges || [])if(r.buildingId==='a' && r.pieceId==='upper-w1')
+     for(let i=r.start;i<r.start+r.count;i++){
+      const index=g.index?g.index.getX(i):i;points.push([p.getX(index),p.getY(index)]);
+     }
+   });
+   assert.ok(points.length,'lower roof fixture draws its capped wall');
+   const inside=Math.min(...points.map(p=>p[0]));
+   const top=Math.max(...points.filter(p=>Math.abs(p[0]-inside)<1e-4).map(p=>p[1]));
+   assert.ok(Math.abs(top-13.92)<.02,'inside wall face stops near 13.92 ft, below the upper gable: '+top);
+  }
   if(id.includes('_cancelled')){
    const drag=applyLocal(plan,{op:'move_wall',building:'a',wall:'w1',by:-1});
    v.rebuildLevel('a','L1',drag.plan,drag.touched,{keep:true});
@@ -250,12 +282,27 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.ok(v.groups.levels['b:L1']===retainedBuilding,'transform retains the neighbour');
   }
   if(['move_wall','move_joint','move_room'].includes(operation.op)){
-   assert.equal(settled.path,id.includes('_auto_terrace')?'rebuild':'patch','scoped wall/room generation or base fallback');
+   const fallback=id.includes('_auto_terrace') || id.includes('_lower_roof');
+   assert.equal(settled.path,fallback?'rebuild':'patch','scoped wall/room generation or building fallback');
    assert.equal(v.hasPendingPreview(),false,'release clears deferred work');
-   assert.equal(v.groups.levels['a:L1']===retainedLevel,!id.includes('_auto_terrace'),'only a patch retains the edited level');
+   assert.equal(v.groups.levels['a:L1']===retainedLevel,!fallback,'only a patch retains the edited level');
    assert.ok(v.groups.levels['b:L1']===retainedBuilding,'patch retains the untouched building');
    if(id.includes('_shared'))for(const room of ['room','right'])
     assert.notDeepEqual(local.plan.buildings[0].rooms.find(r=>r.id===room).polygon,plan.buildings[0].rooms.find(r=>r.id===room).polygon,'both shared-wall rooms follow');
+  }
+  if(id.startsWith('move_wall_lower_roof')){
+   const {structurePatch}=await import(file('static/twin/structure_patch.js'));
+   assert.equal(structurePatch(plan.buildings[0],local.plan.buildings[0]).fallback,'roof wall cuts');
+  }
+  if(id.startsWith('resize_opening_lower_roof')){
+   assert.equal(settled.path,kept?'installed':'deform','wall-hosted opening uses its opening patch');
+   assert.ok(v.groups.levels['a:L1']===retainedLevel,'opening patch retains the building');
+   assert.ok(v.groups.levels['b:L1']===retainedBuilding,'opening patch retains the neighbour');
+  }
+  if(id.includes('_gable')){
+   assert.equal(settled.path,'rebuild','gable openings recut both wall and roof-owned fill');
+   assert.equal(v.hasPendingPreview(),false,'release clears gable preview work');
+   assert.ok(v.groups.levels['b:L1']===retainedBuilding,'gable edit retains the neighbour');
   }
   const result=await v.verifyParity();
   assert.notEqual(result.ok,null,id+' must settle');
