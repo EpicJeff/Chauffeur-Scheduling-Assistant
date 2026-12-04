@@ -71,3 +71,12 @@ edit and is off by default. No new draws, shaders or texture units.
 
 Recorded-input generator (later builds), bake/lightmap freshness (already restarts on
 settle), viewer page (no edits).
+
+## Pieces (owner 2026-12-04: land a piece and continue)
+
+1. **Edits always show** (v2.499.1038): every corpus op is proven; openings, walls, joints
+   and rooms patch with the cold generator; walls that carry a roof regenerate their building.
+   The owner can edit anything and see the true result at once.
+2. **Roof-bearing walls patch too**: a wall, joint or room edit under a roof regenerates
+   only the affected roofs (with their gutters, rain, solar and cover) instead of the
+   whole building, so wall moves on the real house stop freezing for seconds.
