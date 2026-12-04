@@ -49,6 +49,10 @@ export function installOpeningPatch(model, patch, owners, {domains = null} = {})
     const destination = targetGroup(group);
     if (!destination) continue;
     for (const object of [...group.children]) {
+      // Nested switchable domains (supported roofs) are visited themselves.
+      // Moving their container as a loose piece would install their original
+      // meshes as well as the replacement ranges copied below.
+      if (domains && object.isGroup && patchGroups.has(object)) continue;
       if (object.layers.isEnabled(31)) continue;
       const ranges = object.userData.snapRanges;
       if (!ranges) { loose.push([object, destination]); continue; }

@@ -325,13 +325,17 @@ await test('same_topology_deforms',async()=>{
   assert.notDeepEqual(v.worldBox('room','a'),old);assert.equal(v.plan,p);
  }finally{v.dispose();}
 });
-await test('split_rebuilds_and_keeps_selection',async()=>{
+await test('roof_wall_split_patches_and_keeps_selection',async()=>{
  const v=await mount();try{
+  const group=v.groups.levels['a:L1'],other=v.groups.levels['b:L1'];
   const p=structuredClone(v.plan);split(p);
   const selection={id:'w1',building:'a',kind:'wall'};
   const result=await v.settle(p,{buildingId:'a',levelId:'L1',selection});
-  assert.equal(result.path,'rebuild');assert.equal(result.selection.id,'w1b');assert.equal(result.selection.building,'a');
-  assert.ok(generations>0);assert.equal(v.plan,p);assert.ok(v.worldBox('w1b','a'));
+  assert.equal(result.path,'patch');assert.equal(result.selection.id,'w1b');assert.equal(result.selection.building,'a');
+  assert.equal(generations,0);assert.equal(v.plan,p);assert.ok(v.worldBox('w1b','a'));
+  assert.equal(v.groups.levels['a:L1'],group);assert.equal(v.groups.levels['b:L1'],other);
+  while(v.yardSettling)await new Promise(r=>setTimeout(r,5));
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
  }finally{v.dispose();}
 });
 await test('yard_later_does_not_hold_ready',async()=>{
@@ -368,7 +372,7 @@ await test('unhinted_topology_change_and_pieceId_selection',async()=>{
  const v=await mount();try{
   const p=structuredClone(v.plan);split(p);
   const result=await v.settle(p,{selection:{pieceId:'w1',buildingId:'a',kind:'wall'}});
-  assert.equal(result.path,'rebuild');assert.equal(result.selection.pieceId,'w1b');
+  assert.equal(result.path,'patch');assert.equal(result.selection.pieceId,'w1b');
   assert.equal(result.selection.buildingId,'a');
  }finally{v.dispose();}
 });

@@ -10,7 +10,7 @@ import { mountEditorCamera } from './editor/camera_controls.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { buildTwin, buildOpeningPatch, buildStructurePatch, FT, PICK_LAYER, polygon, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
 import { installOpeningPatch } from './opening_patch.js';
-import { structurePatch, unionStructureScopes, installPatchCover } from './structure_patch.js';
+import { structurePatch, unionStructureScopes, installPatchCover, structureGuttersCovered } from './structure_patch.js';
 import { span as editSpan } from './edit_timing.js';
 import { heightAt } from './twin_roof.js';
 import { groundAt, buildingGround, buildingBase } from './twin_ground.js';
@@ -2130,6 +2130,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const structural = unionStructureScopes(structurePatch(before, after), pendingStructureScopes.get(after.id));
         if (structural) {
           if (buildingBase(beforePlan, before) !== buildingBase(nextPlan, after)) structural.fallback = 'building base changed';
+          if (!structural.fallback) {
+            nextGutters ||= gutterPlacement(nextPlan);
+            if (!structureGuttersCovered(twin.gutters, nextGutters, before, after, structural)) structural.fallback = 'unscoped gutter dependencies';
+          }
           // Old drag debt cannot swallow an unrelated edit. These records have
           // their own deform/recut paths; regenerate selectively if the union
           // cannot own their complete result.
@@ -2195,11 +2199,15 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore();
         const shownPlan = plan;
         const patches = [];
+        // Placement reads the complete site and neighbouring buildings. Feed
+        // that same cold snapshot to each scoped generator, as buildTwin does.
+        nextGutters ||= gutterPlacement(nextPlan);
         for (const [id, scope] of structuralPatches) {
           const entry = twin.buildings.get(id), after = nextPlan.buildings.find(b => b.id === id);
           const patch = buildStructurePatch(nextPlan, after, scope, kit, tier, {
             showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor,
             reuseMaterials: entry.model.materials,
+            gutters: nextGutters,
           });
           patches.push({id, scope, entry, patch, stamp: openingVersions.get(id)});
         }
@@ -2247,6 +2255,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           disposeObject(patch.root, {keepMaterials: new Set([...entry.model.materials.values(), ...twin.materials.values()])});
         }
         twin.skyCover = createSkyCover(nextPlan, twin.roofSurfaces);
+        twin.gutters = nextGutters;
         writeWeatherOpen(twin.root, twin.skyCover);
         reflections.rebuild(nextPlan, twin.root);
         paintSelection();

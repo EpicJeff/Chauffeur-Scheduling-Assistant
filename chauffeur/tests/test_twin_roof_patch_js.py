@@ -1,0 +1,118 @@
+"""Scoped cold roof generation: retained neighbours, covers and release lanes."""
+from pathlib import Path
+import sys
+from twin_editor_dom import run_node
+from test_twin_structure_patch_js import DRIVER as STRUCTURE
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = STRUCTURE.split("for(const ceiling of", 1)[0] + r"""
+const {solarPlanes}=await import(file('static/twin/twin_solar.js'));
+const {extractEaves}=await import(file('static/twin/sky/eave_streams.js'));
+const {gutterPlacement}=await import(file('static/twin/gutters.js'));
+const {structureGuttersCovered}=await import(file('static/twin/structure_patch.js'));
+function roofFixture(){
+ input.case='move_wall_roof_join';const p=corpusFixture();delete input.case;
+ const b=p.buildings[0];b.porches=[];
+ b.roofs[0].edges.forEach(e=>{if(e.setting==='sloped')e.gutter=true;});
+ b.roof.sections.push({id:'remote-roof',roof:'remote-roof',kind:'gable',rect:[40,0,52,12],plate:17,pitch:6,ridge:'x',overhang:1});
+ const plane=solarPlanes(b).find(p=>p.roof==='roof');
+ // This lies on a real face and must survive every test, not an empty zone.
+ const centre=[0,1].map(axis=>plane.triangles[0].reduce((n,p)=>n+p[axis]/3,0));
+ b.solar_zones=[{id:'solar',roof:'roof',plane:plane.plane,rect:[centre[0]-.15,centre[1]-.15,centre[0]+.15,centre[1]+.15],panel_width:.1,panel_height:.1,gap:0}];
+ return p;
+}
+await test('room_scope_pads_unlinked_wall_faces',()=>{
+ const b=corpusFixture().buildings[0];b.roof.sections=[];
+ b.rooms[1].joints=['upper-j0','upper-j1','upper-j2','upper-j3'];
+ b.walls.push({id:'touching',level:'L2',from:[12.2,4],to:[12.2,8],thickness:.5,exterior:false,height:8});
+ const next=structuredClone(b);next.rooms[1].flat_ceiling=false;
+ assert.ok(structurePatch(b,next).walls.has('touching'),'wall face reaches the room beyond its centreline');
+});
+await test('roof_scope_covers_join_partners_but_excludes_remote_section',()=>{
+ const p=roofFixture(),local=applyLocal(p,{op:'move_wall',building:'a',wall:'upper-w1',by:-1});
+ const scope=structurePatch(p.buildings[0],local.plan.buildings[0]);
+ assert.equal(scope.fallback,null);assert.deepEqual([...scope.roofs].sort(),['join','roof']);
+ for(const id of ['gable-window','solar','roof-item'])assert.ok(scope.owners.has(id),id);
+});
+await test('roof_scope_reads_old_and_new_upper_floor_cutters',()=>{
+ const p=roofFixture(),b=p.buildings[0];b.roof.sections.find(s=>s.id==='remote-roof').plate=8;
+ const next=structuredClone(b);next.levels[1].outline=square(40,0);next.walls[0].height=7;
+ const scope=structurePatch(b,next);
+ assert.equal(scope.fallback,null);assert.ok(scope.roofs.has('remote-roof'),'new slab coverage cuts a roof remote from the changed wall');
+});
+await test('ambiguous_roof_ownership_keeps_fallback',()=>{
+ const b=corpusFixture().buildings[0];delete b.roof.sections[0].rect;
+ const next=structuredClone(b);next.walls[0].height=7;
+ assert.equal(structurePatch(b,next).fallback,'ambiguous roof ownership');
+});
+await test('supported_roof_scope_reads_authored_posts_beyond_the_slab',()=>{
+ input.case='move_wall_roof_awning';const p=corpusFixture();delete input.case;
+ const b=p.buildings[0],roof=b.roofs.find(r=>r.id==='awning');roof.support.at={'0':[40,6]};
+ b.rooms.push({id:'remote-ground',level:'L1',joints:['rg0','rg1','rg2','rg3'],polygon:square(38,4,4),state:'settled'});
+ const next=structuredClone(b);next.rooms.find(r=>r.id==='remote-ground').floor_offset_ft=.5;
+ const scope=structurePatch(b,next);
+ assert.equal(scope.fallback,null);assert.ok(scope.roofs.has('awning'),'post footing samples the edited room');
+});
+await test('drainage_changes_outside_scoped_roofs_keep_fallback',()=>{
+ const p=roofFixture();p.buildings[1].roof.sections[0].gutters={y0:true,y1:true};
+ const local=applyLocal(p,{op:'move_wall',building:'a',wall:'upper-w1',by:-1}),scope=structurePatch(p.buildings[0],local.plan.buildings[0]);
+ assert.equal(structureGuttersCovered(gutterPlacement(p),gutterPlacement(local.plan),p.buildings[0],local.plan.buildings[0],scope),true);
+ const other=structuredClone(local.plan);other.buildings[1].position[0]++;
+ assert.ok(gutterPlacement(other).runs.some(r=>r.building==='b'),'neighbour has real gutter geometry');
+ assert.notDeepEqual(gutterPlacement(other),gutterPlacement(local.plan),'new immutable plan moves neighbour drainage');
+ assert.equal(structureGuttersCovered(gutterPlacement(p),gutterPlacement(other),p.buildings[0],other.buildings[0],scope),false);
+});
+for(const lane of ['non-kept','equal-plan','escape'])await test('roof_patch_'+lane,async()=>{
+ const p=roofFixture(),v=await mount(p),other=v.groups.levels['b:L1'],level=v.groups.levels['a:L2'];
+ try{
+  const neighbours=new Set(['a:remote-roof','b:w0','b:room','b:roof']);
+  const bytes=raw(v.scene,neighbours),remoteSurface=v.roofSurfaces.get('b');
+  const remoteObjects=[];v.scene.traverse(o=>{if(o.userData.snapRanges?.some(r=>r.pieceId==='remote-roof'))remoteObjects.push(o);});
+  const initial=await v.verifyParity();assert.equal(initial.ok,true,JSON.stringify(initial.diffs));
+  // Pin real panels, gutters and the gable window in the drawn fixture.
+  const fp=fingerprintScene(v.scene);
+  assert.ok([...fp.values()].some(r=>r.owner==='a:solar'),'fixture draws solar panels');
+  assert.ok([...fp.values()].some(r=>r.owner==='a:gable-window'),'fixture draws gable opening');
+  assert.ok(gutterPlacement(p).runs.length,'fixture draws gutter runs');
+  globalThis.parityPlans=[];
+  const local=applyLocal(p,{op:'move_wall',building:'a',wall:'upper-w1',by:-1});
+  if(lane!=='non-kept'){
+   v.rebuildLevel('a','L2',local.plan,local.touched,{keep:true});
+   assert.equal(parityPlans.length,0,'preview performs no regeneration');
+  }
+  if(lane==='escape')v.rebuildLevel('a','L2',p,local.touched,{keep:true});
+  const next=lane==='escape'?p:local.plan;
+  assert.equal((await v.settle(next)).path,'patch');await idle(v);
+  assert.equal(parityPlans.length,0);assert.equal(v.hasPendingPreview(),false);
+  assert.equal(v.groups.levels['b:L1'],other);assert.equal(v.groups.levels['a:L2'],level);
+  assert.equal(v.roofSurfaces.get('b'),remoteSurface);
+  assert.deepEqual(raw(v.scene,neighbours),bytes,'retained CPU arrays are byte identical');
+  for(const object of remoteObjects)assert.ok(object.parent,'untouched section render object retained');
+  const cold=buildTwin(next,kit,'low');await cold.ready;
+  try{
+   assert.deepEqual(extractEaves(next,v.roofSurfaces,kit),extractEaves(next,cold.roofSurfaces,kit),'rain receives complete cold envelope');
+   const expected=cold.roofSurfaces.get('a'),actual=v.roofSurfaces.get('a');
+   for(const name of ['positions','section','side','edge'])assert.deepEqual(actual[name],expected[name],name);
+   for(const owner of ['a:roof','a:join','a:solar'])assert.deepEqual(actual.coverParts.get(owner),expected.coverParts.get(owner),owner+' cover');
+  }finally{disposeObject(cold.root,{keepMaterials:new Set(lastMaterials(v))});}
+  await check(v,new Set(['a:roof','a:join','a:gable-window','a:solar','a:upper-w1','a:upper']));
+ }finally{v.dispose();delete globalThis.parityPlans;}
+});
+await test('supported_roof_repeated_patches_do_not_duplicate_nested_domains',async()=>{
+ input.case='move_wall_roof_awning';const p=corpusFixture();delete input.case;
+ const v=await mount(p);
+ try{
+  for(const by of [-1,-2,0]){
+   const local=by?applyLocal(p,{op:'move_wall',building:'a',wall:'upper-w1',by}):{plan:p};
+   assert.equal((await v.settle(local.plan)).path,'patch');await idle(v);
+   await check(v,new Set(['a:awning','a:roof','a:upper-w1']));
+  }
+ }finally{v.dispose();}
+});
+finish();
+"""
+
+if __name__ == '__main__':
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=180)
+    print(output)
+    sys.exit(code)
