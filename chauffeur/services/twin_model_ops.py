@@ -1437,7 +1437,7 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         adding = kind == 'add_stair'
         piece = ({'id': _id(building, 'stair'), 'width': 3, 'style': 'solid', 'rail': 'both'}
                  if adding else _find(building, 'stairs', op.get('id')))
-        for field in ('level', 'from', 'to', 'width', 'to_level', 'rise_to', 'style', 'rail'):
+        for field in ('level', 'from', 'to', 'width', 'to_level', 'rise_to', 'style', 'rail', 'ceiling'):
             if field in op:
                 piece[field] = deepcopy(op[field])
         level = _find(building, 'levels', piece.get('level'))
@@ -1464,6 +1464,10 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
             raise Refused('Choose solid or open stairs.')
         if piece.get('rail', 'none') not in ('none', 'left', 'right', 'both'):
             raise Refused('Choose rails: none, left, right or both.')
+        if piece.get('ceiling', 'flat') not in ('flat', 'sloped'):
+            raise Refused('Choose a flat or sloped stair ceiling.')
+        if piece.get('ceiling') == 'flat':
+            piece.pop('ceiling')
         piece['risers'] = math.ceil(rise / (7.5 / 12))
         piece['state'] = 'settled'
         if adding:

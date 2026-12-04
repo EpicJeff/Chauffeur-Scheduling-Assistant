@@ -18,6 +18,56 @@ function signedArea(poly) {
 
 const polyArea = poly => Math.abs(signedArea(poly));
 
+// Plan x/y/z feet, like flatCeilingPatches. The opening has clockwise winding.
+export function stairOpening(stair) {
+  const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], run = Math.hypot(dx, dy);
+  if (!(run > 0 && stair.width > 0)) return [];
+  const nx = -dy / run * stair.width / 2, ny = dx / run * stair.width / 2;
+  return [[stair.from[0] + nx, stair.from[1] + ny], [stair.to[0] + nx, stair.to[1] + ny],
+    [stair.to[0] - nx, stair.to[1] - ny], [stair.from[0] - nx, stair.from[1] - ny]];
+}
+
+// Close an edge between two height functions, facing into the opening. Split
+// height crossings first: a crossing quad would otherwise fold over itself.
+function stairClosingFace(output, a, b, heightA, heightB, clockwise = true) {
+  const da = heightA(a) - heightB(a), db = heightA(b) - heightB(b);
+  if (da * db < 0 && Math.abs(da) > 1e-8 && Math.abs(db) > 1e-8) {
+    const t = da / (da - db), mid = a.map((v, i) => v + t * (b[i] - v));
+    stairClosingFace(output, a, mid, heightA, heightB, clockwise);
+    stairClosingFace(output, mid, b, heightA, heightB, clockwise);
+    return;
+  }
+  const lower = p => [p[0], p[1], Math.min(heightA(p), heightB(p))];
+  const upper = p => [p[0], p[1], Math.max(heightA(p), heightB(p))];
+  const points = [lower(a), lower(b), upper(b), upper(a)];
+  for (const ids of [[0, 1, 2], [0, 2, 3]]) {
+    const triangle = ids.map(i => points[i]);
+    emitTriangle(output, ...(clockwise ? triangle : triangle.reverse()));
+  }
+}
+
+export function stairHoleEdges(polygon, slabBottom, floorTop) {
+  const positions = [];
+  if (!(polygon?.length >= 3 && floorTop > slabBottom)) return positions;
+  for (let i = 0; i < polygon.length; i++)
+    stairClosingFace(positions, polygon[i], polygon[(i + 1) % polygon.length], () => slabBottom, () => floorTop, signedArea(polygon) < 0);
+  return positions;
+}
+
+// Straight soffit and the two long sides plus foot. Endpoint ceiling lines
+// are authoritative; equal storey ceiling heights give constant headroom.
+export function stairwellSoffit(stair, lowerCeiling, upperCeiling, slabBottom) {
+  const soffit = [], sides = [], foot = [], polygon = stairOpening(stair);
+  if (!polygon.length || ![lowerCeiling, upperCeiling, slabBottom].every(Number.isFinite)) return { soffit, sides, foot };
+  const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], run2 = dx * dx + dy * dy;
+  const height = p => lowerCeiling + (upperCeiling - lowerCeiling)
+    * ((p[0] - stair.from[0]) * dx + (p[1] - stair.from[1]) * dy) / run2;
+  emitPoly(soffit, polygon, height);
+  for (const i of [0, 2]) stairClosingFace(sides, polygon[i], polygon[(i + 1) % 4], height, () => slabBottom);
+  stairClosingFace(foot, polygon[3], polygon[0], height, () => slabBottom);
+  return { soffit, sides, foot };
+}
+
 function isConvex(poly) {
   if (poly.length < 3) return false;
   let sign = 0;

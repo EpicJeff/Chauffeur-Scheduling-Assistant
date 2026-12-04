@@ -20,10 +20,25 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
          'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
          'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-         'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-stairs', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers']
+         'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers']
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_stairwell_seed_and_isolated_capture(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_seed, demo_capture as demo
+        from services.twin_model_bridge import flatten
+        plan = flatten(demo_seed.stairwell_demo_model())
+        building = plan['buildings'][0]
+        stair = building['stairs'][0]
+        self.assertEqual(stair['ceiling'], 'sloped')
+        self.assertEqual(stair['to_level'], 'L2')
+        self.assertEqual(len(building['levels']), 2)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-stairwell-ceiling'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list],
+                             [['twin-overview'], ['twin-stairwell-ceiling']])
+
     def test_porch_stairs_seed_matches_read_normalization(self):
         from copy import deepcopy
         sys.path.insert(0, str(ROOT))
@@ -400,7 +415,7 @@ for (const shot of input.shots) {
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
     kind:'porch_post', id:'post:front-porch:0'});
   nodes.clear();
-  globalThis.location = {pathname: shot.startsWith('path_widths') ? '/house/editor' : shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-porch-stairs','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades','twin-garage-link','twin-flat-ceiling'].includes(shot)?'editor':'twin')
+  globalThis.location = {pathname: shot.startsWith('path_widths') ? '/house/editor' : shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-porch-stairs','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades','twin-garage-link','twin-flat-ceiling','twin-stairwell-ceiling'].includes(shot)?'editor':'twin')
      : ['library-models','library-model-pieces'].includes(shot)?'/house/library':shot==='wall-board'?'/home':'/app'};
   for(const selector of ['.pwa-brief-greet','.pwa-brief-day [data-kind]',
      '#plan-head .pwa-plan-title','.pwa-tl .pwa-ev','[x-data="homeBoard()"]',
@@ -420,6 +435,7 @@ for (const shot of input.shots) {
   const leaveRoomButton = {...node, textContent:'Leave room'};
   if(shot==='twin-room-focus')nodes.set('#piece-card button',leaveRoomButton);
   const placedNote = {...node, textContent:'Placed by hand'};
+  if(shot==='twin-stairwell-ceiling')nodes.set('#piece-card [aria-label="Ceiling"]',{...node,value:'sloped'});
   if(shot==='twin-flat-ceiling') {
     const input = {checked:false};
     nodes.set('#piece-card label', {...node, textContent:'Flat ceiling',
@@ -1252,6 +1268,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         self.assertEqual(demo.SURFACE_LABELS['twin-lamp-models'], 'lamp models')
         self.assertEqual(demo.SURFACE_LABELS['twin-garage-link'], 'garage entity card')
         self.assertEqual(demo.SURFACE_LABELS['twin-flat-ceiling'], 'flat ceiling switch')
+        self.assertEqual(demo.SURFACE_LABELS['twin-stairwell-ceiling'], 'stairwell ceiling choice')
         expected = [*demo.SHOTS, *(f'{name} (opt-in)' for name in demo.OPT_IN_SHOTS)]
         result = self.cli('--list')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1267,7 +1284,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
             'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
             'board_tray_complete_child', 'board_search_over_month',
             'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-            'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-stairs',
+            'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-stairs', 'twin-stairwell-ceiling',
         )
         for name in opt_in:
             self.assertNotIn(name, demo.SHOTS)
