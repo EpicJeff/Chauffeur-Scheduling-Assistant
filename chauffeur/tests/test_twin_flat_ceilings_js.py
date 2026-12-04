@@ -1166,13 +1166,85 @@ function isBulkhead(t) {
  const cross=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
  return Math.abs(cross[2])<=Math.hypot(...cross)*1e-5;
 }
+function triangleArea3D(t) {
+ const [a,b,c]=t.pts;
+ return new THREE.Vector3(...b).sub(new THREE.Vector3(...a))
+  .cross(new THREE.Vector3(...c).sub(new THREE.Vector3(...a))).length()/2;
+}
+// Inspect surfaces, including edges with no emitted face. Search across small
+// clipping gaps and compare planes at the edge, so slopes are not false steps.
+function openStepCount(tris,boundaries) {
+ const surfaces=tris.filter(t=>!isBulkhead(t)&&t.area>1e-8);
+ const faces=tris.filter(t=>isBulkhead(t)&&triangleArea3D(t)>=1e-6);
+ const height=(p,center)=>{
+  const hits=surfaces.filter(t=>coversSample(p,t.pts,1e-8));
+  return hits.length?Math.min(...hits.map(t=>plane(t.pts,0).height(center))):NaN;
+ };
+ let open=0;
+ for(const surface of surfaces)for(let i=0;i<3;i++) {
+  const a=surface.pts[i],b=surface.pts[(i+1)%3],len=Math.hypot(b[0]-a[0],b[1]-a[1]);
+  if(len<1e-5)continue;
+  const dx=(b[0]-a[0])/len,dy=(b[1]-a[1])/len;
+  // Partition at nearby geometry vertices, covering every constant incident
+  // interval rather than checking just the middle of a long edge.
+  const stops=[0,len];
+  for(const t of tris)for(const p of t.pts) {
+   const run=dx*(p[0]-a[0])+dy*(p[1]-a[1]);
+   if(run>1e-5&&run<len-1e-5&&Math.abs(dx*(p[1]-a[1])-dy*(p[0]-a[0]))<=.05)stops.push(run);
+  }
+  stops.sort((a,b)=>a-b);
+  for(let j=0;j+1<stops.length;j++) {
+   if(stops[j+1]-stops[j]<1e-5)continue;
+   const run=(stops[j]+stops[j+1])/2,center=[a[0]+dx*run,a[1]+dy*run];
+   if(Math.min(...boundaries.map(poly=>outlineDistance(center,poly)))<.05+1e-5)continue;
+   const across=side=>{
+    for(const d of [1e-5,1e-4,.001,.005,.01,.025,.05]) {
+     const z=height([center[0]-side*dy*d,center[1]+side*dx*d],center);
+     if(Number.isFinite(z))return z;
+    }
+    return NaN;
+   };
+   const left=across(1),right=across(-1);
+   // Mesh positions are Float32; an authored 0.02 ft seam may round up.
+   if(!Number.isFinite(left)||!Number.isFinite(right)||Math.abs(left-right)<=.02+1e-5)continue;
+   const intervals=[];
+   for(const face of faces) {
+    // Intersect the actual face with the across-edge sample ray. Near a T
+    // vertex its closing face can turn a corner rather than follow this edge.
+    const pts=face.pts.map(p=>[dx*(p[0]-a[0])+dy*(p[1]-a[1]),p[2],dx*(p[1]-a[1])-dy*(p[0]-a[0])]),zs=[];
+    for(let k=0;k<3;k++) {
+     const p=pts[k],q=pts[(k+1)%3];
+     // The generator snaps closing lines within 1e-4 ft; allow that same
+     // endpoint displacement without extrapolating a skinny face's slope.
+     if(run<Math.min(p[0],q[0])-1e-4||run>Math.max(p[0],q[0])+1e-4)continue;
+     if(Math.abs(q[0]-p[0])<1e-8) {
+      if(Math.abs(p[2])<=.05+1e-5)zs.push(p[1]);
+      if(Math.abs(q[2])<=.05+1e-5)zs.push(q[1]);
+     } else {
+      const t=Math.max(0,Math.min(1,(run-p[0])/(q[0]-p[0])));
+      if(Math.abs(p[2]+t*(q[2]-p[2]))<=.05+1e-5)zs.push(p[1]+t*(q[1]-p[1]));
+     }
+    }
+    if(zs.length)intervals.push([Math.min(...zs),Math.max(...zs)]);
+   }
+   intervals.sort((a,b)=>a[0]-b[0]);
+   let covered=Math.min(left,right);
+   for(const [lo,hi] of intervals)if(lo<=covered+1e-4)covered=Math.max(covered,hi);
+   if(covered<Math.max(left,right)-1e-4)open++;
+  }
+ }
+ return open;
+}
 function bulkheadStats(tris, boundaries) {
- const result={facingHigh:0,facingLow:0,facingUnknown:0,outlineBulkheads:0,overlappingPairs:0};
+ const result={facingHigh:0,facingLow:0,facingUnknown:0,outlineBulkheads:0,overlappingPairs:0,
+  openSteps:openStepCount(tris,boundaries),zeroArea:tris.filter(t=>triangleArea3D(t)<1e-6).length,
+  bulkheadArea:tris.filter(isBulkhead).reduce((s,t)=>s+triangleArea3D(t),0)};
  const surfaces=tris.filter(t=>t.area>1e-8), faces=[];
  for(const t of tris.filter(isBulkhead)) {
   const [a,b,c]=t.pts,u=new THREE.Vector3(...b).sub(new THREE.Vector3(...a)),v=new THREE.Vector3(...c).sub(new THREE.Vector3(...a));
   const n=u.cross(v),len=Math.hypot(n.x,n.y);if(len<1e-7)continue;
-  const dx=n.y/len,dy=-n.x/len,offset=dx*a[1]-dy*a[0];
+   const forward=n.y/len>1e-5||(Math.abs(n.y/len)<=1e-5&&-n.x>0)?1:-1;
+   const dx=forward*n.y/len,dy=-forward*n.x/len,offset=dx*a[1]-dy*a[0];
   const pts=t.pts.map(p=>[dx*p[0]+dy*p[1],p[2]]);
   const ends=[Math.min(...pts.map(p=>p[0])),Math.max(...pts.map(p=>p[0]))].map(run=>[dx*run-dy*offset,dy*run+dx*offset]);
   const mid=ends[0].map((x,i)=>(x+ends[1][i])/2);
@@ -1190,7 +1262,7 @@ function bulkheadStats(tris, boundaries) {
   if(!Number.isFinite(front)||!Number.isFinite(back)||Math.abs(front-back)<1e-5)result.facingUnknown++;
   else if(front>back)result.facingHigh++;else result.facingLow++;
   for(const other of faces) {
-   if(Math.abs(dx*other.dy-dy*other.dx)>1e-5 || Math.abs(dx*other.a[1]-dy*other.a[0]-offset)>1e-5)continue;
+    if(Math.abs(dx*other.dy-dy*other.dx)>1e-5 || Math.abs(dx*other.a[1]-dy*other.a[0]-offset)>1e-4)continue;
    const projected=other.tri.pts.map(p=>[dx*p[0]+dy*p[1],p[2]]);
    if(clipTriToTri2D(pts,projected)>1e-6)result.overlappingPairs++;
   }
@@ -1199,7 +1271,7 @@ function bulkheadStats(tris, boundaries) {
  return result;
 }
 function assertBulkheads(rows) {
- for(const key of ['facingLow','facingUnknown','outlineBulkheads','overlappingPairs'])
+  for(const key of ['facingLow','facingUnknown','outlineBulkheads','overlappingPairs','openSteps','zeroArea'])
   assert.equal(rows.reduce((s,r)=>s+r[key],0),0,key+': '+JSON.stringify(rows.filter(r=>r[key])));
 }
 async function ceilingProbe(plan, module=probeGenerator) {
@@ -1268,7 +1340,7 @@ async function ceilingProbe(plan, module=probeGenerator) {
    const allRoomTris=ceilingMeshes(out).filter(m=>m.userData.buildingId===b.id&&m.userData.pieceId===id).flatMap(meshTris2D);
    // Count vertical proof once per room, across visibility-domain meshes.
    const firstMesh=ceilingMeshes(out).find(m=>m.userData.buildingId===b.id&&m.userData.pieceId===id)===mesh;
-   const verticalStats=firstMesh?bulkheadStats(allRoomTris,[room.polygon,...original.cuts]):Object.fromEntries(['facingHigh','facingLow','facingUnknown','outlineBulkheads','overlappingPairs'].map(k=>[k,0]));
+    const verticalStats=firstMesh?bulkheadStats(allRoomTris,[room.polygon,...original.cuts]):Object.fromEntries(['facingHigh','facingLow','facingUnknown','outlineBulkheads','overlappingPairs','openSteps','zeroArea','bulkheadArea'].map(k=>[k,0]));
    rows.push({...verticalStats,building:b.id,id,level:level.id,kind:room?.kind||'room',flat:room?.flat_ceiling!==false,
     area:tris.reduce((s,t)=>s+t.area,0),triangles:tris.length,above,twoSided,outlineExceptions,noRoofOver,belowFloor,tilted,bulkheads,verticalAbove,slabAbove,missingSupport,maxAbove,domain:mesh.parent.name,
     minZ:Math.min(...tris.flatMap(t=>t.pts.map(p=>p[2]))),maxZ:Math.max(...tris.flatMap(t=>t.pts.map(p=>p[2])))});
@@ -1333,6 +1405,42 @@ await test('two_roof_layers_close_vertical_step_in_same_patch',()=>{
  near(faceArea,20,.01,'entire 2 ft by 10 ft step is closed '+JSON.stringify(polygon));
  const stats=bulkheadStats(posTris2D(result.get(group)),[polygon]);
  assert.equal(stats.facingHigh,2);assertBulkheads([stats]);
+ }
+});
+await test('thin_lowered_triangle_touching_wall_at_one_vertex_stays_closed',()=>{
+ const group={},polygon=square(0,0,20);
+ const low=[0,10,9.8,10,9.998,9.8,10,10.002,9.8];
+ const high=[0,0,10,20,0,10,20,20,10,0,0,10,20,20,10,0,20,10];
+ const result=flatCeilingPatches({polygon},[{group,positions:low,offset:0},{group,positions:high,offset:0}],10,
+  {fallbackGroup:group,floorZ:0}).get(group);
+ const tris=posTris2D(result),stats=bulkheadStats(tris,[polygon]);
+ near(tris.filter(t=>!isBulkhead(t)&&t.pts.every(p=>p[2]<9.9)).reduce((s,t)=>s+t.area,0),.02,1e-6);
+ near(stats.bulkheadArea,4.0008,.001,'both 10 ft edges and the end are closed');
+ assertBulkheads([stats]);
+ // Prove the independent surface check catches an absent closing face.
+ assert.ok(openStepCount(tris.filter(t=>!isBulkhead(t)),[polygon])>0);
+});
+await test('open_step_proof_crosses_hairline_gaps_and_requires_full_height',()=>{
+ const polygon=square(0,0,10);
+ const surfaces=posTris2D([0,0,8,5,0,8,5,10,8,0,0,8,5,10,8,0,10,8,
+  5.04,0,10,10,0,10,10,10,10,5.04,0,10,10,10,10,5.04,10,10]);
+ const faces=posTris2D([5,0,8,5,10,8,5,10,10,5,0,8,5,10,10,5,0,10]);
+ assert.ok(openStepCount(surfaces,[polygon])>0,'find step across a 0.04 ft gap');
+ assert.ok(openStepCount([...surfaces,faces[0]],[polygon])>0,'one triangle leaves part of the height open');
+ assert.equal(openStepCount([...surfaces,...faces],[polygon]),0,'whole face covers the gap');
+});
+await test('overlap_proof_detects_nearby_planes_in_either_direction',()=>{
+ const face=[[5,0,8],[5,10,8],[5,10,10]];
+ for(const reverse of [false,true]) {
+  const other=face.map(p=>[p[0]+.00005,p[1],p[2]]);
+  if(reverse)other.reverse();
+  assert.equal(bulkheadStats(posTris2D([...face.flat(),...other.flat()]),[square(0,0,20)]).overlappingPairs,1);
+ }
+});
+await test('emission_skips_tiny_and_float32_collapsed_triangles',()=>{
+ const group={};
+ for(const polygon of [square(0,0,.0005),square(1e6,1e6,.02,1)]) {
+  assert.equal(flatCeilingPatches({polygon},[],10,{fallbackGroup:group}).size,0);
  }
 });
 await test('roof_just_above_floor_at_wall_drops_sliver_and_outline_bulkhead',()=>{
@@ -1494,7 +1602,9 @@ await test('slab_domain_cannot_hide_a_lower_drawn_roof',async()=>{
 });
 await test('household_slab_corner_contact_has_no_tilted_triangles',async()=>{
  const all=await ceilingProbe(input.household);
- console.log(JSON.stringify(Object.fromEntries(['triangles','bulkheads','facingHigh','facingLow','facingUnknown','outlineBulkheads','overlappingPairs'].map(k=>[k,all.reduce((s,r)=>s+r[k],0)]))));
+ console.log(JSON.stringify(Object.fromEntries(['triangles','bulkheads','facingHigh','facingLow','facingUnknown','outlineBulkheads','overlappingPairs','openSteps','zeroArea','bulkheadArea'].map(k=>[k,all.reduce((s,r)=>s+r[k],0)]))));
+ const stepId='room:942bc5d1218848bcac98523057e20e11',stepRows=all.filter(r=>r.id===stepId);
+ console.log(JSON.stringify({id:stepId,...Object.fromEntries(['bulkheads','bulkheadArea','facingHigh','openSteps'].map(k=>[k,stepRows.reduce((s,r)=>s+r[k],0)]))}));
  assertBulkheads(all);
  const rows=all.filter(r=>r.id==='room:70e732ca372344819e70454c92e85918');
  assert.ok(rows.length,'household regression room exists');
@@ -1505,9 +1615,14 @@ await test('household_slab_corner_contact_has_no_tilted_triangles',async()=>{
 await test('owner_export_ceilings_match_slope_normal_undersides',async()=>{
  if(!input.owner){console.log('SKIP owner export absent; set TWIN_OWNER_EXPORT');return;}
  const rows=await ceilingProbe(input.owner);
- const counts=Object.fromEntries(['triangles','twoSided','outlineExceptions','noRoofOver','belowFloor','tilted','bulkheads','facingHigh','facingLow','facingUnknown','outlineBulkheads','overlappingPairs'].map(k=>[k,rows.reduce((s,r)=>s+r[k],0)]));
+ const counts=Object.fromEntries(['triangles','twoSided','outlineExceptions','noRoofOver','belowFloor','tilted','bulkheads','facingHigh','facingLow','facingUnknown','outlineBulkheads','overlappingPairs','openSteps','zeroArea','bulkheadArea'].map(k=>[k,rows.reduce((s,r)=>s+r[k],0)]));
  counts.diagnosticAbove=rows.reduce((s,r)=>s+r.above,0);
  console.log(JSON.stringify({...counts,ids:rows.filter(r=>r.twoSided||r.noRoofOver||r.belowFloor||r.tilted).map(r=>r.id)}));
+ for(const id of ['room:1180b750bcf44feca0b126aebf7f7077','room:ba5c5bc074764af3bdca788b8bece7e1']) {
+  const roomRows=rows.filter(r=>r.id===id);
+  assert.ok(roomRows.length,'owner regression room exists');
+  console.log(JSON.stringify({id,...Object.fromEntries(['triangles','bulkheads','bulkheadArea','facingHigh','openSteps'].map(k=>[k,roomRows.reduce((s,r)=>s+r[k],0)]))}));
+ }
  assertUnderSlopeNormalRoofs(rows);
  assertBulkheads(rows);
 });
