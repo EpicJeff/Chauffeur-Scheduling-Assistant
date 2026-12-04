@@ -40,32 +40,48 @@ tasks in order; Claude reviews each (Gemini is out until Dec 8).
   `test_twin_flat_ceiling_card_js.py`, `test_twin_roof_join_cost_js.py`,
   `test_twin_roof_tuck_js.py`, `test_twin_wall_tops_js.py`.
 
-## Task 2 (Codex): Closed end on a walled roof over an open porch side
+## Task 2 (Codex): porch beams and gable ends
 
-- Contract `chauffeur/static/twin/roof_box_contract.js`: `allowedEndIndices`
-  and `normalizeRoofBox` keep `ends[i] = 'closed'` for a walled roof on a
-  gable/clip edge that lies over an open porch side (porch edge with no house
-  wall under it). New exported helper `closableWalledEnds(roof, building)`.
-- Server: `chauffeur/twin_model_ops.py` (ends update ~1654) and
-  `chauffeur/twin_model_roofs.py` (~64) accept and validate the same rule;
-  refuse on an eave or a walled side; Open removes the key. Argyle uses the
-  same roof edit.
-- Card: `chauffeur/static/twin/editor/roof_support_shelf.js` shows Ends
-  Open/Closed for those walled roofs.
-- Generator: beam 0.5 x 0.75 ft, top at the porch flat ceiling (`flatZ`
-  ~2503), trim material, house wall to post; wall on the beam to the roof
-  underside with the house wall's thickness and siding, following the slope;
-  placed in the house outer wall plane when within 1 ft, else on the porch
-  edge (`screenSpans` ~2646 is the span model). Batched with existing siding
-  and trim. Weather cover and bake treat it as wall.
-- Tests first: `tests/test_twin_closed_porch_ends_js.py` (geometry, plane,
-  heights, refusals in the contract) and
-  `tests/test_twin_closed_porch_ends_ops.py` (server validation, Open clears).
-- Gate: those two plus `test_twin_awning_box_js.py`,
+- **Porch beam (generator, automatic).** For every porch whose `porch_beam` is
+  not `false`: on each porch polygon edge with no house wall under it that lies
+  under a roof edge (eave or rake, walled or supported roof), a beam 0.5 x 0.75
+  ft, top at the porch flat ceiling line (`drawFlatCeiling` flatZ), post to
+  post / wall to post, trim material, batched with trim. Rake and eave fascia
+  extend down to the beam top so no gap is left. Reuse or retire the legacy
+  `section.gable_beam` box (`twin_generator.js` ~2585) so one beam is drawn.
+- **Beam switch.** `porch_beam: false` stored only; field on the porch card
+  beside Flat ceiling (`static/twin/editor/cards.js` / `selection_fields.js`),
+  server field handling as `flat_ceiling` (`services/twin_model_ops.py`
+  ~1232, `twin_edit.py`), Argyle through the same field edit.
+- **Gable ends.** Walled section field `gable_ends: {side: 'closed'|'pent'}`
+  (sides x0/x1/y0/y1; `ends` already holds gable/clip/hip so it is not reused).
+  Closed is valid only on a gable/clip side over an open porch side; pent on
+  any walled gable/clip side. Validation in a shared helper in
+  `static/twin/roof_box_contract.js` (`walledGableEndChoices(section, building)`)
+  and on the server (`services/twin_model_roofs.py`, `twin_model_ops.py`);
+  refuse elsewhere; Open removes the key. Card: Ends Open / Closed / Closed
+  with roof across on the walled roof card (`roof_support_shelf.js` or the
+  walled roof card, whichever shows roof edits).
+- **Closed geometry.** Wall on the beam up to the roof underside, house wall
+  thickness and siding, following the slope like a gable end, in the house
+  outer wall plane when within 1 ft else on the porch edge; batched with
+  siding; weather cover and bake treat it as wall.
+- **Pent geometry.** Fills the rake overhang only: from the gable wall plane
+  out to the rake fascia line, rake edge to rake edge, low edge on the main
+  roof's eave line, main roof pitch and material, eave-matching fascia, drip
+  edge, no gutter. Never past the rake fascia.
+- Tests first: `tests/test_twin_porch_beams_js.py` (beam on open sides only,
+  height, no fascia gap, switch off removes it, no double beam with
+  gable_beam), `tests/test_twin_gable_ends_js.py` (closed wall plane and
+  heights, pent extent flush with overhang on a porch gable and on a gable over
+  a wall, refusals in the contract), `tests/test_twin_gable_ends_ops.py`
+  (server validation, Open clears, porch_beam field).
+- Gate: those three plus `test_twin_awning_box_js.py`,
   `test_twin_awning_box_ops.py`, `test_twin_awning_editor_js.py`,
   `test_twin_roof_ends.py`, `test_twin_model_roofs.py`,
   `test_twin_porch_posts_js.py`, `test_twin_flat_ceilings_js.py`,
-  `test_twin_roof_join_cost_js.py`.
+  `test_twin_flat_ceiling_field.py`, `test_twin_roof_join_cost_js.py`,
+  `test_twin_wall_tops_js.py`, `test_twin_roof_water_js.py`.
 
 ## Then (Claude)
 

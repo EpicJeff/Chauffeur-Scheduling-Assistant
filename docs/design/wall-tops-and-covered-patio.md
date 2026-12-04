@@ -104,8 +104,9 @@ it the same way.
   carried across the gable flush with the roof. Fascia matches the eaves. Offered on any walled gable end, so it also works on
   a gable over a wall, like the upper centre gable.
 
-Stored as awnings store theirs: `ends: {"<edge>": "closed" | "pent"}`, open
-when absent. Argyle sets it through the same roof edit. Nothing but the beam
+Stored on the walled section as `gable_ends: {"<side>": "closed" | "pent"}`
+(side x0/x1/y0/y1), open when absent. Walled sections already use `ends` for
+gable/clip/hip per side, so the awning key cannot be reused. Argyle sets it through the same roof edit. Nothing but the beam
 is added on its own.
 
 Rain, sky light and the bake treat the wall as ordinary wall, and the small
