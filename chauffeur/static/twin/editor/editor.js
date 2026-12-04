@@ -460,7 +460,7 @@ export async function boot() {
       const localPlan = queue.shown();
       const localWork = sceneWork.catch(report).then(() => {
         const signature = planContentKey(localPlan);
-        if (planContentKey(view.plan) === signature) { lastScene = signature; return null; }
+        if (planContentKey(view.plan) === signature && !view.hasPendingPreview?.()) { lastScene = signature; return null; }
         return settleView(localPlan, { selection, op: info.op });
       });
       // The caller owns reporting this failure. Keep the shared lane resolved

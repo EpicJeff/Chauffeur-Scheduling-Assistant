@@ -1563,6 +1563,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
       }
     },
+    // A post preview installs its plan but leaves screens and rain cover for
+    // release, so an unchanged plan still needs a settle.
+    hasPendingPreview() { return pendingPostCover.size > 0; },
     rebuildLevel(buildingId, levelId, flat, touched = null, { keep = false, postPreview = false } = {}) {
       const key = `${buildingId}:${levelId}`, group = twin?.groups.levels[key];
       const before = plan.buildings.find(b => b.id === buildingId), after = flat.buildings.find(b => b.id === buildingId);

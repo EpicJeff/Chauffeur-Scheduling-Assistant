@@ -36,6 +36,13 @@ function corpusFixture(){
  b.anchors=[{id:'anchor',kind:'outlet',host:{wall:'w3',at:5,height:2},position:[0,7,2]}];
  b.porches=[{id:'porch',level:'L1',polygon:[[0,-5],[12,-5],[12,0],[0,0]],floor:0,screened:false,
   columns:[{id:'post:porch:0',at:[1,-4],size:.5},{id:'post:porch:1',at:[11,-4],size:.5}]}];
+ // Edge posts split real screen panels; the front gable beam bears over them.
+ // Keep the unscreened fixture intact so both variants must prove each op.
+ if(input.case?.includes('_porch_post_screened')){
+  b.porches[0].screened=true;
+  b.porches[0].columns.forEach(c=>c.at[1]=-5);
+  b.roof.sections.push({id:'porch-roof',kind:'gable',rect:[0,-5,12,0],plate:8,pitch:4,ridge:'y',overhang:.5,gable_beam:true});
+ }
  // Main added porch-stair ops after the original corpus. Give those cases a
  // raised porch so both their settled and handle-preview paths draw real steps.
  if(input.case?.includes('_porch_stair')){
@@ -57,6 +64,9 @@ const cases={
  delete_porch_stair:{op:'delete_porch_stair',building:'a',porch:'porch',stair:'pstair:porch:0'},
  add_porch_post:{op:'add_porch_post',building:'a',porch:'porch',at:[6,-4],size:.5},
  delete_porch_post:{op:'delete_porch_post',building:'a',porch:'porch',post:'post:porch:0'},
+ add_porch_post_screened:{op:'add_porch_post',building:'a',porch:'porch',at:[6,-5],size:.5},
+ delete_porch_post_screened:{op:'delete_porch_post',building:'a',porch:'porch',post:'post:porch:0'},
+ update_porch_post_screened:{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-5],size:.75},
  move_hosted_opening:{op:'move_hosted',building:'a',id:'door',at:5},
  move_hosted_item:{op:'move_hosted',building:'a',id:'item',host:{wall:'w2',at:6,height:4}},
  move_hosted_anchor:{op:'move_hosted',building:'a',id:'anchor',host:{wall:'w3',at:7,height:2}},
@@ -92,6 +102,10 @@ const expected={
   "delete_porch_stair": true,
   "add_porch_post": true,
   "delete_porch_post": true,
+  "add_porch_post_screened": true,
+  "delete_porch_post_screened": true,
+  "update_porch_post_screened": true,
+  "update_porch_post_screened_kept": true,
   "move_hosted_opening": true,
   "move_hosted_opening_kept": true,
   "move_hosted_item": true,
@@ -135,6 +149,34 @@ assert.deepEqual(variants.map(v=>v.id).sort(),Object.keys(expected).sort(),'expl
 if(input.list){console.log('CASES '+JSON.stringify(variants.map(v=>v.id)));process.exit(0);}
 const rows=[];
 const yardIdle=async v=>{while(v.yardSettling)await new Promise(r=>setTimeout(r,5));if(v.yardError)throw v.yardError;};
+function assertScreenedCoverage(scene){
+ const pieces=new Map(),before=fingerprintScene(scene);
+ scene.traverseVisible(o=>{
+  if(!o.isMesh || o.layers.isEnabled(31))return;
+  const g=o.geometry,p=g.attributes.position;
+  for(const r of o.userData.snapRanges || [{...o.userData,start:0,count:g.index?.count ?? p.count}]){
+   let label=r.part==='screen'?'screen':r.kind==='porch_post'?'post':null;
+   // The untagged gable beam is the wide box between plate-.65 and plate.
+   if(r.pieceId==='porch-roof' && o.material.name==='trim'){
+    const vertices=Array.from({length:r.count},(_,i)=>g.index?g.index.getX(r.start+i):r.start+i);
+    const xs=vertices.map(i=>p.getX(i)),ys=vertices.map(i=>p.getY(i));
+    if(Math.max(...xs)-Math.min(...xs)>12 && Math.abs(Math.min(...ys)-7.35)<1e-4 && Math.abs(Math.max(...ys)-8)<1e-4)label='beam';
+   }
+   if(label && !pieces.has(label))pieces.set(label,{g,index:g.index?g.index.getX(r.start):r.start});
+  }
+ });
+ for(const label of ['screen','beam','post']){
+  assert.ok(pieces.has(label),'screened fixture draws '+label);
+  const {g,index}=pieces.get(label);
+  for(const name of ['position','weatherOpen']){
+   const attr=g.attributes[name];assert.ok(attr,label+' has '+name);
+   const value=attr.getX(index);attr.setX(index,value+.25);
+   try{assert.notDeepEqual(fingerprintScene(scene),before,label+' '+name+' reaches fingerprint');}
+   finally{attr.setX(index,value);}
+  }
+ }
+ assert.deepEqual(fingerprintScene(scene),before,'coverage probes restore geometry and weather');
+}
 for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
  const start=performance.now();let v;
  console.log('CASE '+id);
@@ -146,12 +188,15 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.ok([...fingerprintScene(v.scene).values()].some(r=>r.owner===owner),'fixture draws '+owner);
   }
   if(id.includes('_porch_stair'))assert.ok([...fingerprintScene(v.scene).values()].some(r=>r.owner==='a:pstair:porch:0'),'fixture draws stairs');
+  if(id.includes('_porch_post_screened'))assertScreenedCoverage(v.scene);
   const local=applyLocal(plan,operation);assert.ok(local,'local case '+id);assert.notDeepEqual(local.plan,plan,'case must edit '+id);
   if(kept && local.building)v.rebuildLevel(local.building,local.level||'L1',local.plan,
    operation.op==='update_porch_post'?{columns:[operation.post]}:
     operation.op==='update_porch_stair'?{porch_stairs:[operation.stair]}:local.touched,
    operation.op==='update_porch_post'?{postPreview:true}:{});
-  const settled=planContentKey(v.plan)===planContentKey(local.plan)?{path:'installed'}:
+  // Mirror the editor: post previews install the plan but leave screens and
+  // rain cover pending, so release settles while the view reports that.
+  const settled=planContentKey(v.plan)===planContentKey(local.plan) && !v.hasPendingPreview()?{path:'installed'}:
    await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
   await yardIdle(v);const result=await v.verifyParity();
   assert.notEqual(result.ok,null,id+' must settle');
