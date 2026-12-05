@@ -47,28 +47,10 @@ def _entity(value, domains, label):
     return value
 
 
-def validate(fixture):
-    """Return canonical effect data; placement validation stays with lights."""
-    if not isinstance(fixture, dict) or not isinstance(fixture.get('type'), str) or fixture['type'] not in TYPES:
-        raise ValueError('Choose a supported effect type.')
-    f = deepcopy(fixture)
-    f.pop('orphaned', None)
-    f.pop('orphan_reason', None)
-    kind, shape = f['type'], f.get('shape')
-    if shape not in TYPES[kind]['shapes']:
-        raise ValueError('Choose ' + ' or '.join(TYPES[kind]['shapes']) + ' for ' + kind + '.')
-    allowed = _COMMON | ({'path', 'snap', 'anchors', 'detached', 'facing'} if shape == 'line' else {'at'})
-    if kind in ('waterfall', 'sheer'):
-        allowed.add('drop_ft')
-    if set(f) - allowed:
-        raise ValueError('Choose supported effect fixture properties.')
-    fid = f.get('id')
-    try:
-        if not isinstance(fid, str) or not fid.startswith('effect:') or str(UUID(fid[7:])) != fid[7:]:
-            raise ValueError()
-    except (ValueError, AttributeError):
-        raise ValueError('An effect fixture needs a canonical effect:<uuid> id.') from None
-    set_placement(f, fixtures.validate(placement(f)))
+def sensor_link(value):
+    """Canonical switch/sensor fields shared by effects and water bodies."""
+    keys = {'entity', 'sensor', 'sensor_attribute', 'sensor_min', 'sensor_max'}
+    f = {k: deepcopy(v) for k, v in value.items() if k in keys}
     attribute = f.get('sensor_attribute')
     if attribute is None or attribute == '':
         f.pop('sensor_attribute', None)
@@ -91,6 +73,48 @@ def validate(fixture):
             raise ValueError('Sensor min and max must differ.')
     elif 'sensor_min' in f or 'sensor_max' in f:
         raise ValueError('Link a sensor before setting its min and max.')
+    return f
+
+
+def water_drive(value):
+    """Validate a complete, live-only water drive; null is handled by its owner."""
+    allowed = {'entity', 'sensor', 'sensor_attribute', 'sensor_min', 'sensor_max',
+               'strength', 'waves_max', 'caustics_max'}
+    if not isinstance(value, dict) or set(value) - allowed:
+        raise ValueError('Choose supported water drive properties.')
+    result = sensor_link(value)
+    for key in ('strength', 'waves_max', 'caustics_max'):
+        result[key] = fixtures._number(value.get(key, 1), key.replace('_', ' '), 0, 1)
+    return result
+
+
+def validate(fixture):
+    """Return canonical effect data; placement validation stays with lights."""
+    if not isinstance(fixture, dict) or not isinstance(fixture.get('type'), str) or fixture['type'] not in TYPES:
+        raise ValueError('Choose a supported effect type.')
+    f = deepcopy(fixture)
+    f.pop('orphaned', None)
+    f.pop('orphan_reason', None)
+    kind, shape = f['type'], f.get('shape')
+    if shape not in TYPES[kind]['shapes']:
+        raise ValueError('Choose ' + ' or '.join(TYPES[kind]['shapes']) + ' for ' + kind + '.')
+    allowed = _COMMON | ({'path', 'snap', 'anchors', 'detached', 'facing'} if shape == 'line' else {'at'})
+    if kind in ('waterfall', 'sheer'):
+        allowed.add('drop_ft')
+    if set(f) - allowed:
+        raise ValueError('Choose supported effect fixture properties.')
+    fid = f.get('id')
+    try:
+        if not isinstance(fid, str) or not fid.startswith('effect:') or str(UUID(fid[7:])) != fid[7:]:
+            raise ValueError()
+    except (ValueError, AttributeError):
+        raise ValueError('An effect fixture needs a canonical effect:<uuid> id.') from None
+    set_placement(f, fixtures.validate(placement(f)))
+    link = sensor_link(f)
+    f.update(link)
+    for key in ('entity', 'sensor', 'sensor_attribute'):
+        if key not in link:
+            f.pop(key, None)
     for key, default in zip(('size_min', 'size_max'), TYPES[kind]['size']):
         f[key] = fixtures._number(f.get(key, default), key.replace('_', ' '), 0, 30)
     f['strength'] = fixtures._number(f.get('strength', 1), 'effect strength', 0, 1)

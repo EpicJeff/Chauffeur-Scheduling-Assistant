@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1042 (2026-12-04).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1043 (2026-12-04).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1043 (2026-12-04, NOT device-verified; no rebake): water drive. The pool and each spa can link a Home Assistant switch and sensor (for example a pump and its speed) that drives that body's waves and caustics, from the house Water look up to its own "at full" values.**
+
+Design `docs/twin_water_drive_design.md`; plan `docs/twin_water_drive_plan.md`.
+
+- **Field.** `drive` on `site.pool` and on spa features: `entity` (switch), `sensor`, `sensor_attribute`, `sensor_min`/`sensor_max`, `strength` (Level, 0..1, default 1), `waves_max`, `caustics_max` (0..1, default 1). Ledges and steps refuse it; `drive: null` clears it and undo restores it. Validation shares `sensor_link` with effect fixtures. Whole-house stream ids include drive entities.
+- **Rules.** The effect fixture rules unchanged: sensor or attribute min..max gives t, Level when no sensor is linked, or when a linked switch is on and its sensor is unavailable or not numeric; switch off or unavailable, stale, or a sensor-only link without a numeric value gives the plain Water look. About 1 s ease; Low shows the still pose. Waves gain = lerp(look waves, waves_max, t) / 0.5, times the gust gain; caustics gain = lerp(look caustics, caustics_max, t) / 0.5. Colour, clarity and flow stay house-wide.
+- **Properties.** A Water drive group on the pool and spa (Switch, Sensor, Attribute, Sensor min/max, Level (%), Waves at full, Caustics at full, Clear water drive), the same entity domains as effect fixtures (`editor/effect_domains.js`), in-app dialogs only.
+- **Bake.** `drive` is outside every bake key; the pool part key adds the driven body ids only when there is one, so undriven houses do not rebuild. Value-only edits reuse the pool part.
+- **Cost.** A driven body gets its own surface, floor and waterline materials: +3 draws per driven body (design estimate was +2), triangles and programs unchanged, no new uniform vectors (water surface program stays 224/224), samplers or program keys. Demo house High in Chrome: overview 65 -> 68 draws, 2,354,940 tris both; pool close-up 60 -> 63. Undriven houses: no change.
+- **Tests:** new `test_twin_water_drive.py`, `test_twin_water_drive_js.py`, `test_twin_water_drive_editor_js.py`; demo shot `twin-water-drive` (`tools/demo_capture.py`, `tools/demo_seed.py`).
 
 **v2.499.1042 (2026-12-04, NOT device-verified; one rebake per house): porch beams and gable ends. Every roof edge over an open porch side sits on a beam, so the fascia meets the porch ceiling; each walled gable/hip end over a porch can be Open, Closed or a small pent roof, and shed ends Open or Closed.**
 

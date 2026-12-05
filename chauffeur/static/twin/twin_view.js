@@ -682,7 +682,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     yardGroup?.userData.water?.update(twin?.effects?.fixtures || [], performance.now() / 1000, {
       renderer: renderer3, camera, sun: timeLook?.sunClear ?? 3,
       sunDirection: sun.position.clone().sub(sun.target.position).normalize(),
-      weather: view.weather,
+      weather: view.weather, plan: view.plan, states: view.live?.peek?.() || {}, stale: view.live?.stale?.() ?? true,
     });
     yardGroup?.userData.grass?.update(performance.now() / 1000,view.weather,site.front_bearing_deg ?? 180,camera);
     const weatherNow = performance.now() / 1000;

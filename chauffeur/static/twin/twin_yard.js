@@ -64,6 +64,8 @@ export function presetTree(preset, seed) {
 import { FT, addMesh, boxGeometry, boxRect, polygon, mergeStatic, allPorches } from './twin_generator.js';
 import { applyPartMaterials, modelMaterialKit, modelMaterialInputs, kitMaterial, materialSlot, materialKey, loadModel, disposeObject, cacheModelMaterials, manifest, modelAssetKey, offsetSurfaceUvs, offsetSurfaceUvParts, copyMaterialParams } from './twin_library.js';
 import { resolveSurfaceMaterial } from './surface_material.js';
+import { waterDrives, createWaterDrive, driveGains } from './effects/water_drive.js';
+import { setWaterDriveGains } from './effects/water_surface.js';
 import { withoutSurfaceMaterials } from './bake/geometry_key.js';
 import { bakeAuthoredMaterial, captureBakeMaterials, registerBakeSource } from './bake/source.js';
 import { groundAt, poolDatum, POOL_SEAT, buildingBase, buildingFootprint } from './twin_ground.js';
@@ -263,7 +265,7 @@ function yardSiteInputs(site) {
       e.stair && fields(e.stair, 'riser_in tread_in treads above_in materials rail')])]),
     (site.hardscape || []).map(h => [...fields(h, 'id kind polygon points width corner smooth radius edging elevation material materials pavers'),
       ...(h.widths !== undefined || h.width_blend !== undefined ? [h.widths, h.width_blend] : [])]),
-    site.pool && fields(site.pool, 'id polygon depth coping elevation material materials features'),
+    site.pool && fields({...site.pool, ...(site.pool.features ? {features:site.pool.features.map(({drive, ...feature}) => feature)} : {})}, 'id polygon depth coping elevation material materials features'),
     sitePieces(site.fire_pit).map(f => fields(f, 'id shape at radius rotation polygon fuel body top height_in glass entity elevation materials')),
     (site.beds || []).map(b => fields(b, 'id polygon elevation material materials')),
     (site.edges || []).map(e => fields(e, 'id polygon points polyline elevation material materials')),
@@ -350,7 +352,8 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // pool: tier; ground grade; polygon/depth/coping/elevation/material/slots;
     // features kind/polygon/depth_in/bench_in/bench_width_in/treads/entry_edge/mode/raise_in/spillover/
     // materials, including spa coping/interior/wall inheritance and revisions.
-    pool: key(tier, grade, own[3], finishes(['pool']), ...(ripples.length ? [ripples] : [])),
+    pool: key(tier, grade, own[3], finishes(['pool']), ...(ripples.length ? [ripples] : []),
+      ...(!bakeSource && waterDrives(plan).length ? [waterDrives(plan).map(row => row.bodyId).sort()] : [])),
     // fire_pits: tier; ground grade; id/shape/at/radius/rotation/polygon/fuel/
     // body/top/height_in/glass/entity/elevation/materials; resolved finishes.
     fire_pits: key(tier, grade, own[4], finishes(['fire_pit'])),
@@ -932,7 +935,10 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       reused.set(name, previous.children.filter(o => o.userData.yardPart === name));
       if (name === 'grass') Object.defineProperty(root.userData, 'grass', {value:previous.userData.grass});
       if (name === 'pool') root.userData.waterSurfaces = previous.userData.waterSurfaces;
-      if (name === 'pool' && previous.userData.water) Object.defineProperty(root.userData, 'water', {value: previous.userData.water});
+      if (name === 'pool' && previous.userData.water) {
+        previous.userData.water.setPlan(plan);
+        Object.defineProperty(root.userData, 'water', {value: previous.userData.water});
+      }
       if (name === 'pool' && previous.userData.ripples) Object.defineProperty(root.userData, 'ripples', {value: previous.userData.ripples});
       continue;
     }
@@ -953,21 +959,26 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         const holes = body.id === poolBody?.id ? bodies.filter(b => b !== poolBody).map(b => b.polygon) : [];
         simulations.set(body.id, createWaterSimulation({...body, holes}));
       }
+      const driven = new Set(bakeSource ? [] : waterDrives(plan).map(row => row.bodyId));
       const sourced = new Map();
       for (const mesh of root.userData.waterSurfaces) {
-        const source = mesh.material, body = receiving.get(mesh.userData.pieceId);
+        const source = mesh.material, id = mesh.userData.pieceId;
+        const body = receiving.get(id), separate = !!body || driven.has(id);
         await source.userData.ready;
-        let row = body && sourced.get(body.id);
+        let row = separate && sourced.get(id);
         const cacheKey = 'water-surface:' + source.uuid + ':' + tier;
-        if (!row && !body && mats.has(cacheKey)) {
+        if (!row && !separate && mats.has(cacheKey)) {
           const material = mats.get(cacheKey);
           row = {material, uniforms:material.userData.waterSurface};
         }
         if (!row) {
           row = surfaceMaterial(source, body, {tier, simulation:simulations.get(body?.id)});
-          mats.set(body ? 'water-ripples:' + body.id : cacheKey, row.material);
+          row.bodyId = separate ? id : null;
+          if (driven.has(id)) setWaterDriveGains(row.uniforms, null, true);
+          mats.set(separate ? 'water-ripples:' + id : cacheKey, row.material);
+          if (separate) sourced.set(id, row);
           if (body) {
-            sourced.set(body.id, row); rows.push(row);
+            rows.push(row);
             row.mesh = mesh;
             if (row.simulation) row.material.addEventListener('dispose', () => row.simulation.dispose());
           }
@@ -995,11 +1006,12 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         const body = bodies.find(b => b.id === mesh.userData.waterBody) || poolBody;
         const simulation = simulations.get(body.id), source = mesh.material;
         const peers = simulation ? [] : bodies.filter(b => b.height === body.height && !simulations.has(b.id));
-        const moving = peers.filter(b => sourced.has(b.id));
+        const moving = peers.filter(b => receiving.has(b.id));
         const regions = moving.length && peers.length > 1 ? peers.map(b => ({polygon:b.polygon,
           motion:sourced.get(b.id)?.uniforms.waterMotion || {value:new THREE.Vector3()}})) : [];
         const key = 'underwater:' + source.uuid + ':' + (bakeSource ? 'bake' : tier) + ':' + (simulation ? body.id + ':' + sourced.get(body.id).material.uuid : body.height)
-          + (moving.length ? ':chop:' + moving.map(b => sourced.get(b.id).material.uuid).join(':') : '');
+          + (moving.length ? ':chop:' + moving.map(b => sourced.get(b.id).material.uuid).join(':') : '')
+          + (driven.has(body.id) ? ':drive:' + body.id : '');
         let material = mats.get(key);
         if (!material) {
           const row = underwaterMaterial(source, body, {tier, simulation, tint:tints.get(body.id) || tints.get(poolBody.id),
@@ -1007,28 +1019,49 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           material = row.material; mats.set(key, material);
         }
         mesh.material = material;
-        if (!submerged.some(s => s.material === material)) submerged.push({material, uniforms:material.userData.underwater,
+        if (driven.has(body.id)) setWaterDriveGains(material.userData.underwater, null, true);
+        if (!submerged.some(s => s.material === material)) submerged.push({material, bodyId:driven.has(body.id) ? body.id : null, uniforms:material.userData.underwater,
           tint:tints.get(body.id) || tints.get(poolBody.id)});
       });
       if (surfaces.length) {
         let waterLook = resolvedLook('water', site.look?.water);
         let lookColor = waterLook.color ? new THREE.Color(waterLook.color) : null;
         const lookState = { clock: null, gust: 1 };
+        let currentPlan = plan;
+        const drivers = new Map(), gains = new Map();
+        const waterRows = [...surfaces, ...submerged];
+        const updateDrives = (nextPlan, states, stale, seconds) => {
+          const pool = nextPlan?.site?.pool, features = pool?.features;
+          let hasDrive = pool?.drive != null;
+          for (let i = 0; !hasDrive && i < (features?.length || 0); i++) {
+            hasDrive = features[i].kind === 'spa' && features[i].drive != null;
+          }
+          if (!hasDrive && !drivers.size) return;
+          gains.clear();
+          if (hasDrive) for (const {bodyId, drive} of waterDrives(nextPlan)) {
+            if (!drivers.has(bodyId)) drivers.set(bodyId, createWaterDrive(drive, {low:tier === 'low'}));
+            const t = drivers.get(bodyId).update(states, stale, seconds, drive);
+            gains.set(bodyId, driveGains(waterLook, drive, t));
+          }
+          for (const row of waterRows) setWaterDriveGains(row.uniforms, gains.get(row.bodyId) || null);
+        };
         const applyTint = () => {
           for (const row of submerged) {
             if (row.uniforms.waterTint && row.tint) row.uniforms.waterTint.value.copy(lookColor || row.tint);
           }
         };
         const water = {rows, surfaces, submerged, simulations,
+          setPlan(nextPlan) { currentPlan = nextPlan; },
           setLook(nextLook) {
             waterLook = resolvedLook('water', nextLook);
             lookColor = waterLook.color ? new THREE.Color(waterLook.color) : null;
             applyTint();
           },
-          update(fixtures, seconds, {renderer, camera, sun = 3, sunDirection, weather} = {}) {
+          update(fixtures, seconds, {renderer, camera, sun = 3, sunDirection, weather, states = {}, stale = true, plan: nextPlan = currentPlan} = {}) {
+            updateDrives(nextPlan, states, stale, seconds);
             updateRipples(rows, fixtures, seconds, tier);
             updateChop(rows, fixtures, seconds, tier);
-            updateWaterLook([...surfaces, ...submerged], waterLook, weather, seconds, tier, lookState);
+            updateWaterLook(waterRows, waterLook, weather, seconds, tier, lookState);
             for (const {material, uniforms} of surfaces) {
               // A live Library edit can restore the slot's opaque parameters.
               // The water interface always retains its Fresnel alpha contract.
@@ -1037,7 +1070,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
               }
               uniforms.waterBaseOpacity.value = Math.max(.0001, material.opacity);
             }
-            for (const row of [...surfaces, ...submerged]) {
+            for (const row of waterRows) {
               row.uniforms.waterTime.value = tier === 'low' ? 0 : seconds;
               if (row.uniforms.waterSun) row.uniforms.waterSun.value = sun;
               if (row.uniforms.waterSunDirection && sunDirection) row.uniforms.waterSunDirection.value.copy(sunDirection);

@@ -2,6 +2,7 @@ import { linkEntityPicker } from './object_shelf.js';
 import { EFFECT_TYPES } from '../effects/driver.js';
 import { effectLanding } from '../effects/water_ripples.js';
 import { resolveFixture } from '../live/emitters.js';
+import { EFFECT_SWITCH_DOMAINS, EFFECT_SENSOR_DOMAINS } from './effect_domains.js';
 
 export const effectLabels = Object.fromEntries(Object.entries(EFFECT_TYPES).map(([type, row]) => [type, row.label]));
 // A placed effect keeps its shape, so the card offers only the types that shape can be.
@@ -29,7 +30,7 @@ export function effectCard({ id, getPlan, canEdit, op, onMove, removeSelection, 
   select.value = f.type; select.disabled = !canEdit(); select.addEventListener('change', () => change({ type: select.value })); options.append(select); root.append(options);
   field(root, 'Name', f.name || '', v => change({ name: v.trim() || null }), { type: 'text', locked: !canEdit() }).maxLength = 80;
   const switchInput = field(root, 'Switch', f.entity || '', v => change({ entity: v.trim() || null }), { type: 'text', locked: !canEdit() });
-  linkEntityPicker(switchInput, ['switch', 'light', 'input_boolean', 'fan', 'binary_sensor', 'climate', 'water_heater']); switchInput.placeholder = 'Optional switch or heater';
+  linkEntityPicker(switchInput, EFFECT_SWITCH_DOMAINS); switchInput.placeholder = 'Optional switch or heater';
   button(actions(root), 'Clear switch', () => change({ entity: null }), !canEdit());
   const sensorInput = field(root, 'Sensor', f.sensor || '', v => save(async () => {
     const sensor = v.trim();
@@ -51,7 +52,7 @@ export function effectCard({ id, getPlan, canEdit, op, onMove, removeSelection, 
     if (sensor_min === sensor_max) throw new Error('Sensor minimum and maximum must differ.');
     await op({ op: 'update_effect_fixture', id, change: { sensor, sensor_min, sensor_max, ...(attribute ? { sensor_attribute: attribute } : {}) } });
   }), { type: 'text', locked: !canEdit() });
-  linkEntityPicker(sensorInput, ['sensor', 'number', 'input_number', 'fan', 'climate', 'water_heater', 'light', 'cover', 'valve']); sensorInput.placeholder = 'Optional numeric sensor';
+  linkEntityPicker(sensorInput, EFFECT_SENSOR_DOMAINS); sensorInput.placeholder = 'Optional numeric sensor';
   const attributeInput = field(root, 'Attribute', f.sensor_attribute || '', v => change({ sensor_attribute: v.trim() || null }), { type: 'text', locked: !canEdit() || !f.sensor });
   attributeInput.placeholder = 'Empty reads the sensor state';
   const attributes = element('datalist'); attributes.id = 'effect-attributes-' + id.slice(7);

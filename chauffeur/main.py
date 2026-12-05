@@ -12807,6 +12807,9 @@ def _house_stream_entities(area: str | None = None) -> set:
         from services import twin_site_shapes
         ids.update(p['entity'] for p in twin_site_shapes.pieces(model.get('site', {}).get('fire_pit')) if p.get('entity'))
         ids.update(f[key] for f in model.get('effect_fixtures', []) for key in ('entity', 'sensor') if f.get(key))
+        pool = model.get('site', {}).get('pool') or {}
+        ids.update(body['drive'][key] for body in [pool, *(f for f in pool.get('features', []) if f.get('kind') == 'spa')]
+                   if body.get('drive') for key in ('entity', 'sensor') if body['drive'].get(key))
         ids.update(z['entity'] for b in model.get('buildings', []) for z in b.get('solar_zones', [])
                    if z.get('entity') and z.get('state') != 'ghost')
         ids.update(p['power'] for b in model.get('buildings', []) for p in b.get('anchors', [])
