@@ -527,6 +527,22 @@ def list_tests(task_id=None, member_id=None):
                 and (member_id is None or r.get('member_id') == member_id)]
 
 
+def list_pending_reviews():
+    """Read only the delivery queue, without copying historical test payloads."""
+    with storage.db_lock:
+        return _rows(storage.study_tests_table,
+                     (Query().delivery_pending == True) & (Query().kind == 'review'))
+
+
+def mark_review_opened(test_id):
+    with storage.db_lock:
+        test = get_test(test_id)
+        if test and test.get('kind') == 'review' and not test.get('opened_at'):
+            return _update(storage.study_tests_table, Query().id == test_id,
+                           {'opened_at': dt.datetime.now().isoformat()}, {'opened_at'})
+        return test
+
+
 def update_review_delivery(test_id, fields):
     with storage.db_lock:
         return _update(storage.study_tests_table, Query().id == test_id, fields,
@@ -535,7 +551,8 @@ def update_review_delivery(test_id, fields):
 
 def latest_test(task_id):
     with storage.db_lock:
-        rows = _rows(storage.study_tests_table, Query().task_id == task_id)
+        rows = [r for r in _rows(storage.study_tests_table, Query().task_id == task_id)
+                if r.get('kind') != 'review']
         return max(reversed(rows), key=lambda r: r['built_on'], default=None)
 
 

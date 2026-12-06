@@ -402,7 +402,11 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     ready = path.endsWith('/app') && rows.length === 2 && rows.every(visible)
       && rows.some(row => row.textContent.includes('Send short review'))
       && rows.some(row => row.textContent.includes('Pick unit'))
-      && rows.every(row => row.textContent.includes('Pip') && row.textContent.includes('Sky science'));
+      && rows.some(row => row.textContent.includes('Clouds quiz'))
+      && rows.some(row => row.textContent.includes('Rain quiz'))
+      && rows.every(row => shot === 'study-test-eve-school'
+        ? !row.textContent.includes('Pip · ') && row.textContent.includes('Sky science')
+        : row.textContent.includes('Pip · ') && !row.textContent.includes('practice'));
   }
   if (shot === 'study-unit' || shot === 'study-unit-covers') {
     const body = document.querySelector('#pwa-study-body');

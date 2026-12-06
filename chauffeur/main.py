@@ -770,7 +770,7 @@ def _send_tomorrow_digests(subs):
     Argyle DM (persistent, scrollable; the chat fan-out pushes it too) — the
     raw web-push is only the fallback for drivers with no linked member
     record."""
-    from services import storage, family_digest
+    from services import storage, family_digest, study_aids
 
     digest = family_digest.build_drive_digests()
     weather_line = digest.get("weather")
@@ -806,7 +806,11 @@ def _send_tomorrow_digests(subs):
         for m in storage.get_all_members():
             if m.get('role') not in ('parent', 'adult') or m.get('system'):
                 continue
-            briefing = family_digest.build_household_briefing(viewer=m)
+            try:
+                briefing = family_digest.build_household_briefing(viewer=m)
+            except Exception:
+                logger.warning('Household briefing failed for member %s; falling back to per-driver', m['id'], exc_info=True)
+                continue
             study = briefing.get('study') or {}
             if not briefing.get('lines') and not study.get('lines'):
                 continue
@@ -816,9 +820,9 @@ def _send_tomorrow_digests(subs):
                 b_lines += ['Tests coming up'] + study['lines']
                 card = {'kind': 'study_eve', 'tests': [
                     {'task_id': r['task_id'], 'member_id': r['member_id'],
-                     'label': line,
+                     'label': study_aids.test_eve_card_label(r),
                      'action': 'review' if r['unit_ids'] else 'pick_unit'}
-                    for r, line in zip(study['tests'], study['lines'])]}
+                    for r in study['tests']]}
             opens = briefing.get('open_count') or 0
             b_title = (f"🏠 {briefing['label']}: {opens} thing"
                        f"{'s' if opens != 1 else ''} still open"
@@ -17233,7 +17237,10 @@ def study_get_test(task_id: str, request: Request, member_id: str):
     import datetime as dt
     _study_identity(request, member_id)
     task = _study_owned('task', task_id, member_id)
-    test = next((t for t in study_store.list_tests(task_id, member_id) if t['id'] == request.query_params['test_id']), None) if request.query_params.get('test_id') else study_store.latest_test(task_id)
+    with storage.db_lock:
+        test = next((t for t in study_store.list_tests(task_id, member_id) if t['id'] == request.query_params['test_id']), None) if request.query_params.get('test_id') else study_store.latest_test(task_id)
+        if test and request.query_params.get('test_id'):
+            study_store.mark_review_opened(test['id'])
     if not test:
         units = []
         if (task.get('status') != 'done' and task.get('kind') == 'test'
@@ -17279,6 +17286,11 @@ def study_answer_question(test_id: str, request: Request, body: dict):
     if not question:
         raise HTTPException(status_code=404, detail='Question not found.')
     given = _study_given(body)
+    # Self-drawn reviews can start straight from the POST response, without
+    # an exact-id GET. Protect that run before the potentially slow grader.
+    with storage.db_lock:
+        _study_owned('test', test_id, member_id)
+        study_store.mark_review_opened(test_id)
     result = study_check.check(question['prompt'], question['answer'], given)
     with storage.db_lock, storage.db.transaction():
         _study_owned('test', test_id, member_id)

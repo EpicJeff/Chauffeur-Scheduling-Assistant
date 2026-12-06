@@ -19,7 +19,7 @@ let pwaStudyFrameSeq = 0;
 const STUDY_FIELD = 'w-full bg-gray-950 border border-gray-700 rounded-xl p-3 text-gray-100 text-[16px] focus:outline-none focus:border-blue-500 disabled:opacity-60';
 const STUDY_BTN_PRIMARY = 'px-4 py-2.5 min-h-[44px] rounded-xl bg-indigo-600 text-white text-sm font-bold disabled:opacity-60';
 const STUDY_BTN_GREEN = 'px-4 py-2.5 min-h-[44px] rounded-xl bg-green-600 text-white text-sm font-bold disabled:opacity-60';
-const STUDY_BTN_SEC = 'px-3 py-2 min-h-[44px] rounded-xl bg-gray-800 border border-gray-700 text-gray-200 text-sm font-bold disabled:opacity-60';
+const STUDY_BTN_SEC = 'study-btn-secondary px-3 py-2 min-h-[44px] rounded-xl bg-gray-800 border border-gray-700 text-gray-200 text-sm font-bold disabled:opacity-60';
 const STUDY_BTN_SM = 'px-3 py-2 min-h-[44px] rounded-lg bg-gray-700 text-gray-100 text-xs font-bold disabled:opacity-60';
 
 // One row builder for the briefing card and a parent's School list.
@@ -28,11 +28,16 @@ function studyEveKey(row) {
     return JSON.stringify([selectedMemberId, new Date().toDateString(), row.member_id, row.task_id]);
 }
 
-function studyEveRowHtml(row) {
+function studyEveRowHtml(row, options = {}) {
     const state = studyEveStates.get(studyEveKey(row)) || {};
     const review = row.action === 'review';
-    return `<div data-study-eve-row class="rounded-xl bg-gray-800 p-3 flex flex-col gap-2">
-        <div class="text-sm text-gray-100 leading-snug">${mfEscape(row.label || '')}</div>
+    const school = options.surface === 'school';
+    const prefix = row.member_name ? `${row.member_name} · ` : '';
+    let label = row.label || '';
+    if (school && prefix && label.startsWith(prefix)) label = label.slice(prefix.length);
+    const cardClass = school ? 'rounded-lg bg-gray-800 px-2.5 py-1.5' : 'rounded-xl bg-gray-800 p-3';
+    return `<div data-study-eve-row data-study-eve-surface="${school ? 'school' : 'card'}" class="${cardClass} flex flex-col gap-2">
+        <div class="text-sm text-gray-100 leading-snug">${mfEscape(label)}</div>
         <button type="button" data-study-eve-action="${review ? 'review' : 'pick_unit'}"
             data-member-id="${mfEscape(row.member_id)}" data-task-id="${mfEscape(row.task_id)}"
             onclick="studyEveAct(this)" ${(state.busy || state.sent) && review ? 'disabled' : ''}
@@ -41,9 +46,9 @@ function studyEveRowHtml(row) {
     </div>`;
 }
 
-function renderStudyEveRows(tests) {
+function renderStudyEveRows(tests, options = {}) {
     if (!Array.isArray(tests) || !tests.length) return '';
-    return `<div data-study-eve class="flex flex-col gap-2 mb-3">${tests.map(studyEveRowHtml).join('')}</div>`;
+    return `<div data-study-eve class="flex flex-col gap-2 mb-3">${tests.map(row => studyEveRowHtml(row, options)).join('')}</div>`;
 }
 
 function studyEveSync(row) {
@@ -94,9 +99,9 @@ function studyEveSchoolHtml(data) {
     if (!['parent', 'adult'].includes(currentMemberRole())) return '';
     if (data?.error) return `<div class="text-sm text-gray-300 mb-3">Could not load the test check. <button type="button" onclick="pwaSchoolLoad()" class="${STUDY_BTN_SEC}">Retry</button></div>`;
     return renderStudyEveRows((data?.rows || []).map((row, i) => ({
-        task_id: row.task_id, member_id: row.member_id, label: data.lines[i],
+        task_id: row.task_id, member_id: row.member_id, label: data.lines[i], member_name: row.member?.name,
         action: row.ready === 'no_aids' ? 'pick_unit' : 'review'
-    })));
+    })), {surface: 'school'});
 }
 
 function studyDateLabel(iso) {

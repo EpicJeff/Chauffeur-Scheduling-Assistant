@@ -36,7 +36,11 @@ with tempfile.TemporaryDirectory(prefix='chauffeur_demo_') as folder, tempfile.T
         card = messages[-1]['card']
         assert card['kind'] == 'study_eve'
         assert {t['action'] for t in card['tests']} == {'review', 'pick_unit'}
-        assert [t['label'] for t in card['tests']] == [study_aids.test_eve_line(r) for r in rows]
+        assert [t['label'] for t in card['tests']] == [study_aids.test_eve_card_label(r) for r in rows]
+        assert all(study_aids.test_eve_line(r) in messages[-1]['body'] for r in rows)
+        assert {row['test_title'] for row in rows} == {'Clouds quiz', 'Rain quiz'}
+        assert {row['course'] for row in rows} == {'Sky science'}
+        assert all('practice' not in t['label'] and 'Sky science' not in t['label'] for t in card['tests'])
         assert all(t['member_id'] == 'pip' for t in card['tests'])
         storage.db.close()
 print('PASS isolated test-eve demo seed')

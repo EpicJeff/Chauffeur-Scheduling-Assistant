@@ -8,6 +8,7 @@ import datetime as dt
 from contextvars import ContextVar
 import hashlib
 import json
+import logging
 import math
 import random
 import re
@@ -17,6 +18,7 @@ import unicodedata
 
 from services import deletion, storage, study_check, study_store
 
+logger = logging.getLogger(__name__)
 
 BOX_INTERVALS = {1: 1, 2: 2, 3: 4, 4: 7, 5: 14}
 _CANVAS_PATH = re.compile(r'/courses/(\d+)/(?:assignments|quizzes|discussion_topics)/(\d+)')
@@ -1408,8 +1410,18 @@ def test_eve_rows(today=None, days_before=None, member_ids=None):
     return sorted(rows, key=lambda r: (r['due_date'], r['member_id'], r['task_id']))
 
 
+def test_eve_title(row):
+    title = row.get('test_title') or 'Test'
+    course = row.get('course') or ''
+    return f'{title} ({course})' if course and course.casefold() != title.casefold() else title
+
+
+def test_eve_card_label(row):
+    return f"{row['member']['name']} · {row['test_title']}"
+
+
 def test_eve_line(row):
-    title = f"{row['course']} test" if row.get('course') else row['test_title']
+    title = test_eve_title(row)
     day = dt.date.fromisoformat(row['due_date']).strftime('%a')
     head = f"{row['member']['name']} · {title} {day}: "
     if row['ready'] == 'no_aids':
@@ -1430,10 +1442,12 @@ def short_review(task_id, member_id, n=None, sent_by=None):
     task = storage.get_kid_task(task_id)
     if not task or task.get('member_id') != member_id or task.get('kind') != 'test':
         raise ValueError('Choose a test belonging to this child.')
+    now = _now()
+    if task.get('status') == 'done' or (task.get('due_date') and task['due_date'] < now.date().isoformat()):
+        raise ValueError('This test is done or its date has passed.')
     settings = storage.get_settings() or {}
     size = _study_setting(settings if n is None else {'n': n},
                           'study_review_questions' if n is None else 'n', 5, 3, 15)
-    now = _now()
     with storage.db_lock:
         ids = [uid for uid in link_test(task) if (study_store.get_unit(uid) or {}).get('member_id') == member_id]
         candidates, topic_order = _pool_candidates(ids, now)
@@ -1469,8 +1483,9 @@ def short_review(task_id, member_id, n=None, sent_by=None):
         questions = [dict(id=f'q{i}', pool_id=c['id'], **{k: deepcopy(c[k]) for k in
                      ('point_id', 'material_id', 'topic', 'style', 'prompt', 'answer')}) for i, c in enumerate(chosen, 1)]
         for old in study_store.list_tests(task_id, member_id):
-            if old.get('kind') == 'review' and old['built_on'] == now.date().isoformat() \
-                    and not study_store.list_attempts(member_id, old['id']):
+            if old.get('kind') == 'review' and not old.get('opened_at') \
+                    and not study_store.list_attempts(member_id, old['id']) \
+                    and not study_store.list_pending(member_id, old['id']):
                 study_store.delete_test(old['id'])
         review = study_store.save_draw(task_id, member_id, ids, questions, today=now.date(), kind='review', sent_by=sent_by)
         if sent_by:
@@ -1482,16 +1497,22 @@ def short_review(task_id, member_id, n=None, sent_by=None):
 
 def short_review_rows(member_id):
     rows = []
-    for test in study_store.list_tests(member_id=member_id):
+    today = _today().isoformat()
+    newest = {}
+    # Later insertion wins ties on the day-only built_on field.
+    for test in sorted(study_store.list_tests(member_id=member_id), key=lambda t: t['built_on']):
         task = storage.get_kid_task(test['task_id'])
         if test.get('kind') != 'review' or not task or task.get('status') == 'done' \
+                or (task.get('due_date') and task['due_date'] < today) \
                 or study_store.list_attempts(member_id, test['id']):
             continue
-        decorated = storage.decorate_kid_tasks([task])[0]
-        course = decorated.get('course_name') or task.get('title') or 'Test'
+        newest[task['id']] = test
+    for test in newest.values():
+        task = storage.get_kid_task(test['task_id'])
+        title = task.get('title') or 'Test'
         rows.append(dict(test_id=test['id'], task_id=task['id'], member_id=member_id,
                          sent_by=test.get('sent_by'), built_on=test['built_on'], count=len(test['questions']),
-                         label=f"Short review: {course}, {len(test['questions'])} questions"))
+                         label=f"Short review: {title}, {len(test['questions'])} questions"))
     return rows
 
 
@@ -1504,24 +1525,28 @@ def deliver_short_reviews(now=None):
     from services.agent_tools_v2 import _post_chat_message
     count = 0
     with storage.db_lock:
-        for test in study_store.list_tests():
-            if test.get('kind') != 'review' or not test.get('delivery_pending'):
-                continue
+        for test in study_store.list_pending_reviews():
             task = storage.get_kid_task(test['task_id'])
             member = storage.get_member(test['member_id'])
-            if not task or not member or task.get('status') == 'done' or study_store.list_attempts(test['member_id'], test['id']):
+            if not task or not member or task.get('status') == 'done' \
+                    or (task.get('due_date') and task['due_date'] < now.date().isoformat()) \
+                    or study_store.list_attempts(test['member_id'], test['id']):
                 study_store.update_review_delivery(test['id'], {'delivery_pending': False})
                 continue
-            course = storage.decorate_kid_tasks([task])[0].get('course_name') or task.get('title') or 'Test'
+            course = storage.decorate_kid_tasks([task])[0].get('course_name') or ''
+            title = test_eve_title({'test_title': task.get('title'), 'course': course})
             try:
                 argyle = storage.ensure_argyle_member()
                 dm = storage.get_or_create_dm(argyle['id'], test['member_id'])
-                message = _post_chat_message(dm, argyle, f"📝 Short review for {course}: {len(test['questions'])} questions")
+                message = _post_chat_message(dm, argyle, f"📝 Short review for {title}: {len(test['questions'])} questions")
                 if message:
                     study_store.update_review_delivery(test['id'], {'delivery_pending': False, 'delivered_at': now.isoformat()})
                     count += 1
+                else:
+                    logger.warning('Short review DM failed for test %s: no message returned; will retry', test['id'])
             except Exception:
                 # The saved row is retried by the next push-loop pass.
+                logger.warning('Short review DM failed for test %s; will retry', test['id'], exc_info=True)
                 continue
     return count
 

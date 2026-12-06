@@ -26,6 +26,8 @@ module.exports = {
         './templates/**/*.html',
         // The PWA's school view draws its markup from JS (K4d).
         './static/pwa_school.js',
+        // Study also builds shared briefing and School rows in JS.
+        './static/pwa_study.js',
     ],
     theme: {
         extend: {

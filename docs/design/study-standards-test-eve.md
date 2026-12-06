@@ -50,10 +50,10 @@ topic with the most recent miss. A later right answer clears a miss.
 
 Text, one line per test, no names beyond the kid's first name:
 
-- `Sam · Science test Thu: practice 11/14 (Tue), shaky on cell walls, photosynthesis`
-- `Sam · Science test Thu: no practice yet, 12 of 40 cards known`
-- `Sam · Science test Thu: ready, practice 14/14 (Wed)`
-- `Sam · Spelling test Thu: no study aids linked` (with "Pick unit" on the card)
+- `Sam · Clouds quiz (Science) Thu: practice 11/14 (Tue), shaky on cell walls, photosynthesis`
+- `Sam · Clouds quiz (Science) Thu: no practice yet, 12 of 40 cards known`
+- `Sam · Clouds quiz (Science) Thu: ready, practice 14/14 (Wed)`
+- `Sam · Clouds quiz (Science) Thu: no study aids linked` (with "Pick unit" on the card)
 
 ### Where it shows
 
@@ -75,12 +75,14 @@ oldest seen, from the linked units' taught pool. Stored as a draw test row with
 `kind='review'` and `sent_by`. If the pool is empty it says so and offers
 New practice test instead; it never starts an AI build from the brief.
 
-The kid gets it as a My Day row ("Short review: Science, 5 questions") and an
+The kid gets it as a My Day row ("Short review: Clouds quiz, 5 questions") and an
 Argyle DM line, outside kid quiet hours (queued to the morning otherwise). It
 opens in the existing test player; results count as a practice attempt.
 The kid can also start one themselves: **Short review** beside New practice
-test on the test's Study page. Sending again the same evening replaces an
-unstarted review rather than stacking.
+test on the test's Study page. Sending again replaces an unopened review
+without attempts or pending answers,
+regardless of its build day. Opened reviews are retained; My Day shows only
+the newest unattempted review for each test until its due date has passed.
 
 ### Tests first
 

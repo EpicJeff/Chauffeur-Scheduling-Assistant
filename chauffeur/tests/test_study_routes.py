@@ -1017,11 +1017,15 @@ def scenario_test_eve_routes():
             check(made.json()['sent_by'] == ('parent' if actor == 'parent' else None), 'caller supplies sender identity')
         review_id = made.json()['test_id']
         newer = ss.save_draw('exam', 'student', [u['id']], [dict(questions[0], id='q-new')])
+        sa.short_review('exam', 'student')
+        # The old unstarted review was replaced, so open the surviving id.
+        review_id = sa.short_review_rows('student')[0]['test_id']
         exact = client.get('/api/study/tests/exam?member_id=student&test_id=' + review_id,
                            headers={'x-member-token': 'student'})
         check(exact.status_code == 200 and exact.json()['test_id'] == review_id, 'saved review opens after newer draw')
         latest = client.get('/api/study/tests/exam?member_id=student', headers={'x-member-token': 'student'})
         check(latest.json()['test_id'] == newer['id'], 'ordinary test page still opens latest draw')
+        check(ss.get_test(review_id).get('opened_at'), 'saved review GET marks first open')
         ss.save_draw('foreign-task', 'sibling', [u['id']], [], today=dt.date.today())
         foreign = ss.list_tests('foreign-task')[0]
         refused = client.get('/api/study/tests/exam?member_id=student&test_id=' + foreign['id'],
@@ -1040,6 +1044,12 @@ def scenario_test_eve_routes():
         check({r['member_id'] for r in r.json()['rows']} == {'student'}, 'unfiltered kid read is own only')
         r = client.post('/api/study/tests/exam/short-review', json={'member_id': 'sibling'}, headers={'x-member-token': 'student'})
         check(r.status_code == 403, 'kid cannot send to sibling')
+        for fields in ({'status': 'done'}, {'status': 'open', 'due_date': (dt.date.today()-dt.timedelta(days=1)).isoformat()}):
+            storage.update_kid_task('exam', fields)
+            before = snapshots()
+            r = client.post('/api/study/tests/exam/short-review', json={'member_id': 'student'}, headers={'x-member-token': 'parent'})
+            check(r.status_code == 400 and r.json()['detail'] == 'This test is done or its date has passed.', 'stale short review route 400')
+            check(before == snapshots(), 'stale send does not create or delete reviews')
         storage.members_table.update({'scope': {'sees_people': {'kind': 'chosen', 'ids': ['sibling']}}}, storage.Query().id == 'parent')
         r = client.post('/api/study/tests/exam/short-review', json={'member_id': 'student'}, headers={'x-member-token': 'parent'})
         check(r.status_code == 403, 'parent subject scope enforced')

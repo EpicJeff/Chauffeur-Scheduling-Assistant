@@ -23,7 +23,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const input = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
 let role = 'parent', calls = [], response = {test_id:'review-1', questions:[{id:'q1',prompt:'Clouds?'}]};
-let fail = false, resolveRequest, defer = false, alerts = [], requests = [];
+let fail = false, failStatus = 500, failDetail = 'Try again later.', resolveRequest, defer = false, alerts = [], requests = [];
 const buttons = [];
 class Body {
  constructor(){this.html='';this.nodes={};}
@@ -53,22 +53,29 @@ const context={console,Date,Map,Set,Number,JSON,Array,Math,encodeURIComponent,
   if(url.includes('kid-tasks'))return {ok:true,json:async()=>[]};
   calls.push([url,opts]);
   if(defer)return new Promise(resolve=>{resolveRequest=()=>resolve({ok:true,json:async()=>response});});
-  if(fail)return {ok:false,status:500,json:async()=>({detail:'Try again later.'})};
+  if(fail)return {ok:false,status:failStatus,json:async()=>({detail:failDetail})};
   return {ok:true,json:async()=>response};
  }};
 vm.createContext(context);
 vm.runInContext(input.study+'\n'+input.school+'\n'+input.app,context);
 const run=code=>vm.runInContext(code,context);
-const row={task_id:'exam"<>',member_id:'kid',label:'Pip <clouds> "test"',action:'review'};
+const row={task_id:'exam"<>',member_id:'kid',label:'Pip · Clouds quiz',action:'review'};
 context.row=row;
 const html=run('renderCard({kind:"study_eve",tests:[row,{...row,task_id:"pick",action:"pick_unit"}]})');
-assert.ok(html.includes('Pip &lt;clouds&gt; &quot;test&quot;'));
+assert.ok(html.includes('Pip · Clouds quiz'));
+assert.ok(run('renderStudyEveRows([{...row,label:\'Pip <clouds> "test"\'}])').includes('Pip &lt;clouds&gt; &quot;test&quot;'));
 assert.equal((html.match(/data-study-eve-action=/g)||[]).length,2);
 assert.ok(html.includes('Send short review')&&html.includes('Pick unit'));
 assert.equal(run('renderCard({kind:"study_eve",tests:[]})'),'');
 assert.equal(run('renderCard(null)'),'');
 assert.equal(run('renderCard({kind:"unknown"})'),'');
-assert.equal(run('studyEveSchoolHtml({rows:[{...row,ready:"shaky"}],lines:[row.label]})'),run('renderStudyEveRows([row])'));
+const schoolRow=run('studyEveSchoolHtml({rows:[{...row,member:{name:"Pip"},ready:"shaky"}],lines:["Pip · Clouds quiz (Sky science) Thu: practice 11/14"]})');
+assert.ok(!schoolRow.includes('Pip · '));
+assert.ok(schoolRow.includes('Clouds quiz (Sky science) Thu: practice 11/14'));
+assert.ok(schoolRow.includes('data-study-eve-surface="school"'));
+assert.ok(schoolRow.includes('rounded-lg bg-gray-800 px-2.5 py-1.5'));
+assert.ok(schoolRow.includes(run('STUDY_BTN_SEC')));
+assert.ok(html.includes('data-study-eve-surface="card"'));
 const msg={hidden:true,textContent:''};
 const button=()=>({dataset:{memberId:row.member_id,taskId:row.task_id,studyEveAction:'review'},
  closest:()=>({querySelector:()=>msg})});
@@ -87,6 +94,8 @@ await run('studyEveAct(btn)');assert.equal(msg.textContent,response.message);ass
 assert.equal(b.disabled,false);assert.equal(b.textContent,'Send short review');
 assert.ok(run('renderStudyEveRows([row])').includes('No questions &lt;yet&gt;.'));
 fail=true;await run('studyEveAct(btn)');assert.equal(alerts.pop(),'Try again later.');assert.equal(b.disabled,false);fail=false;
+fail=true;failStatus=400;failDetail='This test is done or its date has passed.';
+await run('studyEveAct(btn)');assert.equal(alerts.pop(),failDetail);assert.equal(b.disabled,false);fail=false;
 run('pwaStudyOpenTest=(...args)=>{globalThis.opened=args}');b.dataset.studyEveAction='pick_unit';
 await run('studyEveAct(btn)');assert.deepEqual([...context.opened].slice(0,2),[row.member_id,row.task_id]);
 assert.equal(context.opened[2].pick_units,true);
@@ -131,6 +140,12 @@ run('pwaStudyGen++');resolveRequest();await late;defer=false;assert.equal(run('s
 const day=run('renderStudyReviewRows([{task_id:"exam",test_id:"saved-review",label:"Short review: Sky science, 5 questions"}],"kid")');
 assert.ok(day.includes('Short review: Sky science, 5 questions'));
 assert.ok(day.includes('saved-review'));assert.equal(run('renderStudyReviewRows([],"kid")'),'');
+assert.ok(day.includes('Start your short review'));
+role='parent';
+const parentDay=run('renderStudyReviewRows([{task_id:"exam",test_id:"saved-review",label:"Short review: Clouds quiz, 5 questions"}],"kid")');
+assert.ok(parentDay.includes('Sent'));
+assert.ok(!parentDay.includes('onclick')&&!parentDay.includes('<button')&&!parentDay.includes('Start'));
+role='child';
 response={test_id:'saved-review',questions:[{id:'q1',prompt:'Clouds?'}]};
 run('pwaStudyOpenReview("kid","exam","saved-review")');
 await new Promise(r=>setImmediate(r));

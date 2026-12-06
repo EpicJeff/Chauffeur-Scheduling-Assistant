@@ -1408,7 +1408,7 @@
                     const arrow = typeof pwaIcon === 'function' ? pwaIcon('arrow') : '›';
                     return `<button type="button" data-study-review-row onclick="${action}" class="child-agenda-row"><span><strong>📝 ${label}</strong><small>Start your short review</small></span>${arrow}</button>`;
                 }
-                return `<button type="button" data-study-review-row onclick="${action}" class="w-full text-left bg-gray-900 border border-gray-800 rounded-xl px-4 py-3 mb-1 flex items-center justify-between gap-3 min-h-[44px] active:opacity-70"><span class="text-[15px] font-bold text-gray-100">📝 ${label}</span><span class="text-xs font-bold text-indigo-300">Start →</span></button>`;
+                return `<div data-study-review-row class="w-full text-left bg-gray-900 border border-gray-800 rounded-xl px-4 py-3 mb-1 flex items-center justify-between gap-3 min-h-[44px]"><span class="text-[15px] font-bold text-gray-100">📝 ${label}</span><span class="text-xs font-bold text-indigo-300">Sent</span></div>`;
             }).join('');
         }
 
