@@ -12,9 +12,11 @@ from the Argyle system member, so SSE + push/HA fan-out come free and the
 recap is readable by everyone, forever, in the thread.
 """
 import datetime
+import logging
 
 from services import storage, access
 
+logger = logging.getLogger(__name__)
 
 def _minutes(ev):
     try:
@@ -368,7 +370,7 @@ def in_member_quiet_hours(member: dict, now: datetime.datetime = None) -> bool:
     return t >= start or t < end       # wraps midnight
 
 
-def build_household_briefing(target_date: datetime.date = None) -> dict:
+def build_household_briefing(target_date: datetime.date = None, viewer=None) -> dict:
     """Tomorrow for the WHOLE household, for every adult (load arc A6).
 
     The per-driver digest shows each adult only their own drives, so the
@@ -477,8 +479,15 @@ def build_household_briefing(target_date: datetime.date = None) -> dict:
     if school_lines:
         lines.append("School:")
         lines += school_lines
+    study = {'lines': [], 'tests': []}
+    if viewer is not None:
+        try:
+            from services import study_aids
+            study = study_aids.test_eve_block(viewer, tomorrow - datetime.timedelta(days=1))
+        except Exception:
+            logger.warning('Briefing study block failed; continuing without study', exc_info=True)
     return {'date': tomorrow.isoformat(), 'label': label,
-            'lines': lines, 'open_count': len(open_lines)}
+            'lines': lines, 'open_count': len(open_lines), 'study': study}
 
 
 def build_drive_digests(target_date: datetime.date = None) -> dict:

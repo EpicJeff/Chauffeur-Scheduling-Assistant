@@ -60,7 +60,7 @@ INVENTED_TEXT = frozenset((
     'Pleated midi skirt', 'MIDI SKIRT',
     'I put together two dress looks and two separates looks.',
     # Study aids demo seed
-    'Sky science', 'Clouds and rain', 'Clouds quiz',
+    'Sky science', 'Clouds and rain', 'Clouds quiz', 'Rain quiz',
     'Cloud kinds', 'How rain forms', 'Puddles', 'Rainbow light',
     'Cumulus clouds are fluffy white puffs. Stratus clouds form low grey layers. Cirrus clouds are high wispy ice streaks. There are 3 main cloud kinds on our chart.',
     'Sun warmth evaporates water into vapour. Rising vapour cools and condenses into cloud droplets. Heavy droplets fall as rain. Water freezes at 0 C and boils at 100 C.',
@@ -2031,6 +2031,37 @@ def seed_mixed_board():
         'tights_item_id': dress_look[1]['id'],
         'shoes_item_id': dress_look[2]['id'],
     }
+
+
+def seed_study_test_eve(today=None):
+    """Two invented upcoming tests and a real briefing card in Avery's DM."""
+    root = _require_demo_storage('demo test-eve seed')
+    from models.schemas import ChatMessage, KidTask
+    from services import storage, study_aids
+    from tools.demo_isolation import assert_household
+
+    today = today or demo_morning().date()
+    meta = seed_study(today)
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    storage.update_kid_task(meta['task_id'], {'due_date': tomorrow})
+    storage.add_kid_task(KidTask(
+        id='demo-rain-quiz', member_id='pip', source='manual', title='Rain quiz',
+        due_date=tomorrow, kind='test', kind_locked=True,
+        course_key=storage.get_kid_task(meta['task_id'])['course_key'], course_label='Sky science',
+    ).model_dump())
+    rows = study_aids.test_eve_rows(today, member_ids=['pip'])
+    tests = [dict(task_id=r['task_id'], member_id=r['member_id'],
+                  label=study_aids.test_eve_card_label(r),
+                  action='pick_unit' if r['ready'] == 'no_aids' else 'review') for r in rows]
+    dm = storage.get_or_create_dm(storage.ARGYLE_MEMBER_ID, 'avery')
+    storage.add_chat_message(ChatMessage(
+        channel_id=dm['id'], sender_member_id=storage.ARGYLE_MEMBER_ID,
+        ts=dt.datetime.combine(today, dt.time(8, 10), tzinfo=ZoneInfo(DEMO_TIMEZONE)).timestamp(),
+        body='Tests coming up\n' + '\n'.join(study_aids.test_eve_line(r) for r in rows),
+        card={'kind': 'study_eve', 'tests': tests},
+    ).model_dump())
+    assert_household(storage, root)
+    return dict(meta, channel_id=dm['id'])
 
 
 def seed_study(today=None):

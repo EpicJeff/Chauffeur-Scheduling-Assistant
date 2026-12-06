@@ -1054,6 +1054,8 @@ class Settings(BaseModel):
     # get nothing.
     kid_digest_enabled: bool = True
     study_daily_calls: Optional[int] = 20
+    study_eve_days_before: Optional[int] = 1
+    study_review_questions: Optional[int] = 5
     kid_digest_time: str = "19:30"    # HH:MM, server-local time
     # When the kiosk digest strip flips from TODAY to TOMORROW (family
     # request 2026-08-06: a "Tomorrow" board at 3pm answers the wrong

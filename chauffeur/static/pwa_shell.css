@@ -815,6 +815,12 @@ html[data-audience="adult"] [data-pwa-skin] #pwa-school-body .rounded-xl.border 
 html[data-audience="adult"] [data-pwa-skin] #pwa-school-body .bg-gray-800.rounded-lg {
   background: var(--pwa-skin-muted-fill); border-radius: 14px;
 }
+/* Study's secondary action keeps its boxed affordance inside the School skin. */
+html[data-audience="adult"] [data-pwa-skin] #pwa-school-body button.study-btn-secondary.rounded-xl.border {
+  background: var(--pwa-skin-muted-fill); color: var(--pwa-ink);
+  border: 1px solid var(--pwa-msg-muted); border-radius: 14px;
+  padding: 10px 14px; min-height: 44px;
+}
 html[data-audience="adult"] [data-pwa-skin] #pwa-school-body .bg-gray-800.rounded-lg:has(> [role="button"]) { min-height: 44px; }
 html[data-audience="adult"] [data-pwa-skin] #pwa-school-body .text-\[15px\] { font-size: 16px; font-weight: 600; }
 html[data-audience="adult"] [data-pwa-skin] #pwa-school-body > .flex:has(> [onclick^="pwaSchoolMode"]) {

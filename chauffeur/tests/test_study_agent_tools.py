@@ -1,7 +1,7 @@
 """Role-aware Argyle study tools, exercising registration and dispatch."""
 from unittest import mock
 from contextlib import ExitStack
-from test_study_routes import seed, SECRET, summary_fixture
+from test_study_routes import seed, SECRET, summary_fixture, pool_fixture
 from harness import check
 from services import storage, study_aids as sa, study_store as ss, agent_tools_v2 as tools
 
@@ -188,7 +188,39 @@ def scenario_empty_pool_wait_messages_for_argyle():
               'Argyle passes the real foreground service wait message through')
 
 
+def scenario_test_eve_tools():
+    from services import agent_router, voice_tools
+    pool_fixture(6)
+    for name in ('study_test_eve', 'send_short_review'):
+        check(name in tools.TOOL_HANDLERS and name in tools.TOOL_SCHEMAS and name in voice_tools.PRIVATE, 'registered private tool')
+        for actor in ('parent', 'student', 'helper'):
+            with mock.patch.object(tools, '_post_chat_message', return_value={'id': 'sent'}), \
+                    mock.patch('services.model_pools.call_pool_json', side_effect=AssertionError('No AI')):
+                result = tools.execute_tool(name, {'member_name': 'Student', 'test_name': 'Cell test'}, actor=storage.get_member(actor))
+            check((result['status'] == 'error') == (actor == 'helper'), 'tool role permission')
+            check(SECRET not in str(result), 'tool never gives answers')
+        result = tools.execute_tool(name, {'member_name': 'Sibling', 'test_name': 'Other'}, actor=storage.get_member('student'))
+        check(result['status'] == 'error', 'kid scope tool refusal')
+    check('study_test_eve' in agent_router.PROPOSE_ONLY_READS and 'send_short_review' not in agent_router.PROPOSE_ONLY_READS, 'read rail classification')
+    read = tools.execute_tool('study_test_eve', {'days': 7}, actor=storage.get_member('parent'))
+    check(read['rows'][0]['task_id'] == 'exam' and read['lines'], 'read uses shared builder')
+    from services import ha_api
+    with ExitStack() as stack:
+        for method, result in [('get_states', []), ('get_entity_registry', []), ('get_area_map', []),
+                               ('get_device_registry', []), ('get_exposed', {})]:
+            stack.enter_context(mock.patch.object(ha_api, method, return_value=result))
+        stack.enter_context(mock.patch('services.model_pools.call_pool_json', side_effect=AssertionError('No AI')))
+        for name in ('study_test_eve', 'send_short_review'):
+            reply = {'message': '', 'tool_calls': [{'name': name, 'arguments': {'test_name': 'Cell test'}}]}
+            with mock.patch.object(agent_router, 'call_gemma_with_fallback', return_value=reply), \
+                    mock.patch.object(tools, 'execute_tool', wraps=tools.execute_tool) as dispatch:
+                result = agent_router.process_agent_request('Study please', source='pwa', acting_member=storage.get_member('student'))
+                check(dispatch.call_count == 1 and dispatch.call_args.kwargs['actor']['id'] == 'student', 'router carries actor for new tool')
+                check(result['status'] == 'success' and SECRET not in str(result), 'router completes private study tool')
+
+
 if __name__ == '__main__':
+    scenario_test_eve_tools()
     scenario_empty_pool_wait_messages_for_argyle()
     scenario_empty_pool_builds_for_argyle()
     scenario_summary_cost_and_parity()

@@ -51,6 +51,7 @@ OPT_IN_SHOTS = (
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
+    'study-test-eve',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
@@ -74,6 +75,7 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'library model pieces', 'lamp models', 'water drive properties', 'garage entity card', 'flat ceiling switch', 'path widths',
                                       'porch stair card and handles', 'stairwell ceiling choice', 'porch beams and gable ends')))
 SURFACE_LABELS.update({name: 'path widths' for name in PATH_WIDTH_STILLS})
+SURFACE_LABELS.update({'study-test-eve': 'test check briefing', 'study-test-eve-school': 'parent School test check'})
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -394,6 +396,18 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && visible(findMore)
       && (findMore.textContent || '').trim() === "Find more (over this month's research limit)";
   }
+  if (shot === 'study-test-eve' || shot === 'study-test-eve-school') {
+    const host = shot === 'study-test-eve-school' ? '#pwa-school-body' : '#thread-messages';
+    const rows = [...document.querySelectorAll(host + ' [data-study-eve-row]')];
+    ready = path.endsWith('/app') && rows.length === 2 && rows.every(visible)
+      && rows.some(row => row.textContent.includes('Send short review'))
+      && rows.some(row => row.textContent.includes('Pick unit'))
+      && rows.some(row => row.textContent.includes('Clouds quiz'))
+      && rows.some(row => row.textContent.includes('Rain quiz'))
+      && rows.every(row => shot === 'study-test-eve-school'
+        ? !row.textContent.includes('Pip · ') && row.textContent.includes('Sky science')
+        : row.textContent.includes('Pip · ') && !row.textContent.includes('practice'));
+  }
   if (shot === 'study-unit' || shot === 'study-unit-covers') {
     const body = document.querySelector('#pwa-study-body');
     const sheet = document.querySelector('#pwa-study-overlay .pwa-sheet');
@@ -624,7 +638,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'study-test-eve')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -637,7 +651,8 @@ def capture(out, shots, timeout=82):
 
 
 def _still_names(shots):
-    return [name for shot in shots for name in (PATH_WIDTH_STILLS if shot == 'path_widths' else (shot,))]
+    return [name for shot in shots for name in (PATH_WIDTH_STILLS if shot == 'path_widths' else
+            ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else (shot,))]
 
 
 def _clear_shots(out, shots):
@@ -1545,6 +1560,27 @@ def _capture_pages(served, data, token, out, shots):
                                  f'app?shot=board_tray_complete_child#{board_hash}')
                         _assert_surface(child_page, 'board_tray_complete_child', final=True)
                         save(child_page, 'board_tray_complete_child')
+        if 'study-test-eve' in shots:
+            from tools import demo_seed
+            with _shot_stage('study-test-eve', 'test check seed'):
+                eve = demo_seed.seed_study_test_eve(now.date())
+            with desktop.context.browser.new_context(viewport=dict(width=430, height=932),
+                    device_scale_factor=2, is_mobile=True, has_touch=True,
+                    reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
+                page = phone.new_page()
+                prepare(page)
+                with _shot_stage('study-test-eve', 'parent briefing'):
+                    goto_retry(page, served.url('app'), timeout=READY_TIMEOUT)
+                    if page.locator('#pin-modal-skip').is_visible():
+                        page.locator('#pin-modal-skip').click()
+                    page.wait_for_function("() => typeof openChannel === 'function' && membersData.length > 0", timeout=READY_TIMEOUT)
+                    page.evaluate('(id) => openChannel(id)', eve['channel_id'])
+                    _wait_surface(page, 'study-test-eve')
+                    save(page, 'study-test-eve')
+                with _shot_stage('study-test-eve-school', 'parent School rows'):
+                    page.evaluate("() => pwaSchoolOpen('pip')")
+                    _wait_surface(page, 'study-test-eve-school')
+                    save(page, 'study-test-eve-school')
         study_shots = [name for name in ('study-unit', 'study-unit-covers', 'study-test') if name in shots]
         if study_shots:
             from tools import demo_seed

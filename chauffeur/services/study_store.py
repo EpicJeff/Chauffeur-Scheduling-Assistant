@@ -404,6 +404,15 @@ def put_question_seen(member_id, question_id, right, today=None, *, attempt_id=N
     with storage.db_lock:
         condition = (Query().member_id == member_id) & (Query().question_id == question_id)
         fields = dict(seen_on=_date(today), right=right)
+        if right is not None:
+            attempt = _first(storage.study_attempts_table, Query().id == attempt_id) if attempt_id else None
+            stamp = dt.datetime.now() if today is None or _date(today) == _date() else dt.datetime.combine(dt.date.fromisoformat(_date(today)), dt.time())
+            fields.update(checked_right=right, checked_at=(attempt or {}).get('checked_at')
+                          or (attempt or {}).get('taken_at') or stamp.isoformat(timespec='microseconds'))
+        else:
+            previous = _first(storage.study_question_seen_table, condition)
+            if previous and previous.get('right') is not None and 'checked_right' not in previous:
+                fields.update(checked_right=previous['right'], checked_at=previous['seen_on'])
         if attempt_id is not None:
             fields['attempt_id'] = attempt_id
         existing = _first(storage.study_question_seen_table, condition)
@@ -419,12 +428,17 @@ def put_question_seen(member_id, question_id, right, today=None, *, attempt_id=N
         return _insert(storage.study_question_seen_table, dict(member_id=member_id, question_id=question_id, **fields))
 
 
-def list_question_seen(member_id, question_ids=None):
+def list_question_seen(member_id, question_ids=None, *, include_checked=False):
     with storage.db_lock:
         condition = Query().member_id == member_id
         if question_ids is not None:
             condition &= Query().question_id.one_of(list(question_ids))
-        return _rows(storage.study_question_seen_table, condition)
+        rows = _rows(storage.study_question_seen_table, condition)
+        if not include_checked:
+            for row in rows:
+                row.pop('checked_right', None)
+                row.pop('checked_at', None)
+        return rows
 
 
 def _delete_questions(condition):
@@ -472,7 +486,11 @@ def put_review(member_id, card_id, *, box, due_on, last_status, today=None):
     with storage.db_lock:
         condition = (Query().member_id == member_id) & (Query().card_id == card_id)
         row = _first(storage.study_reviews_table, condition)
-        fields = {'box': max(1, min(5, box)), 'due_on': _date(due_on), 'last_status': last_status}
+        stamp = today if isinstance(today, dt.datetime) else dt.datetime.now() if today is None or _date(today) == _date() else dt.datetime.combine(dt.date.fromisoformat(_date(today)), dt.time())
+        fields = {'box': max(1, min(5, box)), 'due_on': _date(due_on), 'last_status': last_status,
+                  'reviewed_at': stamp.isoformat(timespec='microseconds')}
+        if last_status == 'wrong':
+            fields['last_miss_at'] = fields['reviewed_at']
         if row is not None:
             return _update(storage.study_reviews_table, condition, fields, fields.keys())
         fields.update(member_id=member_id, card_id=card_id, first_seen=_date(today))
@@ -494,16 +512,47 @@ def save_test(task_id, unit_ids, questions, material_hash, today=None):
             'questions': list(questions), 'built_on': _date(today), 'material_hash': material_hash})
 
 
-def save_draw(task_id, member_id, unit_ids, questions, today=None):
+def save_draw(task_id, member_id, unit_ids, questions, today=None, *, kind=None, sent_by=None):
     with storage.db_lock:
         return _insert(storage.study_tests_table, dict(
             id=uuid.uuid4().hex, task_id=task_id, member_id=member_id, unit_ids=list(unit_ids),
-            questions=deepcopy(list(questions)), built_on=_date(today), draw=True, material_hash=None))
+            questions=deepcopy(list(questions)), built_on=_date(today), draw=True, material_hash=None,
+            kind=kind, sent_by=sent_by))
+
+
+def list_tests(task_id=None, member_id=None):
+    with storage.db_lock:
+        return [deepcopy(dict(r)) for r in storage.study_tests_table.all()
+                if (task_id is None or r.get('task_id') == task_id)
+                and (member_id is None or r.get('member_id') == member_id)]
+
+
+def list_pending_reviews():
+    """Read only the delivery queue, without copying historical test payloads."""
+    with storage.db_lock:
+        return _rows(storage.study_tests_table,
+                     (Query().delivery_pending == True) & (Query().kind == 'review'))
+
+
+def mark_review_opened(test_id):
+    with storage.db_lock:
+        test = get_test(test_id)
+        if test and test.get('kind') == 'review' and not test.get('opened_at'):
+            return _update(storage.study_tests_table, Query().id == test_id,
+                           {'opened_at': dt.datetime.now().isoformat()}, {'opened_at'})
+        return test
+
+
+def update_review_delivery(test_id, fields):
+    with storage.db_lock:
+        return _update(storage.study_tests_table, Query().id == test_id, fields,
+                       {'delivery_pending', 'delivered_at'})
 
 
 def latest_test(task_id):
     with storage.db_lock:
-        rows = _rows(storage.study_tests_table, Query().task_id == task_id)
+        rows = [r for r in _rows(storage.study_tests_table, Query().task_id == task_id)
+                if r.get('kind') != 'review']
         return max(reversed(rows), key=lambda r: r['built_on'], default=None)
 
 
@@ -519,7 +568,7 @@ def delete_test(test_id):
         return bool(_remove(storage.study_tests_table, Query().id == test_id))
 
 
-def add_attempt(member_id, test_id, *, right, total, missed, pending, now=None):
+def add_attempt(member_id, test_id, *, right, total, missed, pending, now=None, answered=None):
     if now is None:
         now = dt.datetime.now()
     elif isinstance(now, str):
@@ -530,7 +579,9 @@ def add_attempt(member_id, test_id, *, right, total, missed, pending, now=None):
         return _insert(storage.study_attempts_table, {
             'id': uuid.uuid4().hex, 'member_id': member_id, 'test_id': test_id,
             'taken_at': now.isoformat(timespec='seconds'), 'right': right, 'total': total,
-            'missed': list(missed), 'pending': list(pending)})
+            'checked_at': now.isoformat(timespec='microseconds'),
+            'missed': list(missed), 'pending': list(pending),
+            'answered': list(answered) if answered is not None else None})
 
 
 def list_attempts(member_id, test_id=None):

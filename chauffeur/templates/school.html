@@ -415,6 +415,20 @@
                 their own, across the whole family. 0 turns automatic building off. Tapping
                 Update now on a unit is not counted.
             </p>
+            <div class="flex items-center gap-2 flex-wrap">
+                <label class="text-sm text-gray-400 font-semibold" for="study-eve-days-before">Test check starts</label>
+                <input type="number" id="study-eve-days-before" min="1" max="7" step="1"
+                    x-model.number="studyEveDaysBefore" @change="saveStudy()"
+                    class="bg-gray-700 border border-gray-600 text-gray-200 text-sm rounded-lg px-3 py-1.5 focus:outline-none focus:border-blue-500 w-24">
+                <span class="text-sm text-gray-400">evenings before</span>
+            </div>
+            <p class="text-sm text-gray-500">Check each evening until the test. 1 checks only the evening before.</p>
+            <div class="flex items-center gap-2 flex-wrap">
+                <label class="text-sm text-gray-400 font-semibold" for="study-review-questions">Short review questions</label>
+                <input type="number" id="study-review-questions" min="3" max="15" step="1"
+                    x-model.number="studyReviewQuestions" @change="saveStudy()"
+                    class="bg-gray-700 border border-gray-600 text-gray-200 text-sm rounded-lg px-3 py-1.5 focus:outline-none focus:border-blue-500 w-24">
+            </div>
         </div>
         {% endcall %}
         {% endcall %}
@@ -448,6 +462,8 @@
                 schoolYearStart: '',
                 schoolYearEnd: '',
                 studyDailyCalls: 20,
+                studyEveDaysBefore: 1,
+                studyReviewQuestions: 5,
                 schoolClosedKeywords: '',
                 schoolHalfDayKeywords: '',
                 schoolDelayedKeywords: '',
@@ -504,6 +520,8 @@
                         this.schoolYearStart = data.school_year_start || '';
                         this.schoolYearEnd = data.school_year_end || '';
                         this.studyDailyCalls = Number.isInteger(data.study_daily_calls) ? Math.max(0, data.study_daily_calls) : 20;
+                        this.studyEveDaysBefore = Number.isInteger(data.study_eve_days_before) ? Math.max(1, Math.min(7, data.study_eve_days_before)) : 1;
+                        this.studyReviewQuestions = Number.isInteger(data.study_review_questions) ? Math.max(3, Math.min(15, data.study_review_questions)) : 5;
                         this.keywordFields.forEach(w => {
                             this[w.model] = data[w.key] || this.wordDefaults[w.key] || '';
                         });
@@ -573,7 +591,12 @@
                     const raw = this.studyDailyCalls;
                     const n = (raw === '' || raw === null || raw === undefined) ? NaN : Math.round(Number(raw));
                     this.studyDailyCalls = Number.isFinite(n) ? Math.max(0, n) : 20;
-                    await this.postSettings({ study_daily_calls: this.studyDailyCalls });
+                    const clamp = (raw, lo, hi, fallback) => raw === '' || raw === null || raw === undefined || !Number.isFinite(Number(raw))
+                        ? fallback : Math.max(lo, Math.min(hi, Math.round(Number(raw))));
+                    this.studyEveDaysBefore = clamp(this.studyEveDaysBefore, 1, 7, 1);
+                    this.studyReviewQuestions = clamp(this.studyReviewQuestions, 3, 15, 5);
+                    await this.postSettings({ study_daily_calls: this.studyDailyCalls,
+                        study_eve_days_before: this.studyEveDaysBefore, study_review_questions: this.studyReviewQuestions });
                 },
                 async loadSchoolStatus() {
                     try {

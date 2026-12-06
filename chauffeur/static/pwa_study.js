@@ -19,8 +19,90 @@ let pwaStudyFrameSeq = 0;
 const STUDY_FIELD = 'w-full bg-gray-950 border border-gray-700 rounded-xl p-3 text-gray-100 text-[16px] focus:outline-none focus:border-blue-500 disabled:opacity-60';
 const STUDY_BTN_PRIMARY = 'px-4 py-2.5 min-h-[44px] rounded-xl bg-indigo-600 text-white text-sm font-bold disabled:opacity-60';
 const STUDY_BTN_GREEN = 'px-4 py-2.5 min-h-[44px] rounded-xl bg-green-600 text-white text-sm font-bold disabled:opacity-60';
-const STUDY_BTN_SEC = 'px-3 py-2 min-h-[44px] rounded-xl bg-gray-800 border border-gray-700 text-gray-200 text-sm font-bold disabled:opacity-60';
+const STUDY_BTN_SEC = 'study-btn-secondary px-3 py-2 min-h-[44px] rounded-xl bg-gray-800 border border-gray-700 text-gray-200 text-sm font-bold disabled:opacity-60';
 const STUDY_BTN_SM = 'px-3 py-2 min-h-[44px] rounded-lg bg-gray-700 text-gray-100 text-xs font-bold disabled:opacity-60';
+
+// One row builder for the briefing card and a parent's School list.
+const studyEveStates = new Map();
+function studyEveKey(row) {
+    return JSON.stringify([selectedMemberId, new Date().toDateString(), row.member_id, row.task_id]);
+}
+
+function studyEveRowHtml(row, options = {}) {
+    const state = studyEveStates.get(studyEveKey(row)) || {};
+    const review = row.action === 'review';
+    const school = options.surface === 'school';
+    const prefix = row.member_name ? `${row.member_name} · ` : '';
+    let label = row.label || '';
+    if (school && prefix && label.startsWith(prefix)) label = label.slice(prefix.length);
+    const cardClass = school ? 'rounded-lg bg-gray-800 px-2.5 py-1.5' : 'rounded-xl bg-gray-800 p-3';
+    return `<div data-study-eve-row data-study-eve-surface="${school ? 'school' : 'card'}" class="${cardClass} flex flex-col gap-2">
+        <div class="text-sm text-gray-100 leading-snug">${mfEscape(label)}</div>
+        <button type="button" data-study-eve-action="${review ? 'review' : 'pick_unit'}"
+            data-member-id="${mfEscape(row.member_id)}" data-task-id="${mfEscape(row.task_id)}"
+            onclick="studyEveAct(this)" ${(state.busy || state.sent) && review ? 'disabled' : ''}
+            class="${STUDY_BTN_SEC}">${review ? (state.sent ? 'Sent' : state.busy ? 'Sending…' : 'Send short review') : 'Pick unit'}</button>
+        <div data-study-eve-message role="status" class="text-xs text-gray-300" ${state.message ? '' : 'hidden'}>${mfEscape(state.message || '')}</div>
+    </div>`;
+}
+
+function renderStudyEveRows(tests, options = {}) {
+    if (!Array.isArray(tests) || !tests.length) return '';
+    return `<div data-study-eve class="flex flex-col gap-2 mb-3">${tests.map(row => studyEveRowHtml(row, options)).join('')}</div>`;
+}
+
+function studyEveSync(row) {
+    const state = studyEveStates.get(studyEveKey(row)) || {};
+    document.querySelectorAll('[data-study-eve-action="review"]').forEach(btn => {
+        if (btn.dataset.memberId !== row.member_id || btn.dataset.taskId !== row.task_id) return;
+        btn.disabled = !!(state.busy || state.sent);
+        btn.textContent = state.sent ? 'Sent' : state.busy ? 'Sending…' : 'Send short review';
+        const message = btn.closest('[data-study-eve-row]')?.querySelector('[data-study-eve-message]');
+        if (message) {
+            message.hidden = !state.message;
+            message.textContent = state.message || '';
+        }
+    });
+}
+
+async function studyEveAct(btn) {
+    const row = {member_id: btn.dataset.memberId, task_id: btn.dataset.taskId};
+    if (btn.dataset.studyEveAction === 'pick_unit') {
+        // The test page owns linking, its class filter and the empty-unit path.
+        pwaStudyOpenTest(row.member_id, row.task_id, {pick_units: true});
+        return;
+    }
+    const key = studyEveKey(row);
+    const state = studyEveStates.get(key) || {};
+    if (state.busy || state.sent) return;
+    state.busy = true;
+    state.message = '';
+    studyEveStates.set(key, state);
+    studyEveSync(row);
+    try {
+        const result = await studyFetchJson(`tests/${encodeURIComponent(row.task_id)}/short-review`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({member_id: row.member_id})
+        });
+        if (result.status === 'empty') state.message = result.message;
+        else if (result.test_id) state.sent = true;
+        else throw new Error('Could not send the short review.');
+    } catch (e) {
+        showGlobalAlert(studyErrorMessage(e, 'Could not send the short review.'));
+    } finally {
+        state.busy = false;
+        studyEveSync(row);
+    }
+}
+
+function studyEveSchoolHtml(data) {
+    if (!['parent', 'adult'].includes(currentMemberRole())) return '';
+    if (data?.error) return `<div class="text-sm text-gray-300 mb-3">Could not load the test check. <button type="button" onclick="pwaSchoolLoad()" class="${STUDY_BTN_SEC}">Retry</button></div>`;
+    return renderStudyEveRows((data?.rows || []).map((row, i) => ({
+        task_id: row.task_id, member_id: row.member_id, label: data.lines[i], member_name: row.member?.name,
+        action: row.ready === 'no_aids' ? 'pick_unit' : 'review'
+    })), {surface: 'school'});
+}
 
 function studyDateLabel(iso) {
     if (!iso) return '';
@@ -1107,12 +1189,22 @@ function pwaStudyOpenTest(memberId, taskId, info) {
     pwaStudyPush(memberId, {
         type: 'test', key: `test:${taskId}`,
         taskId, info: info || {},
+        reviewId: info?.test_id || null,
         stage: 'load',
         drawing: false,
         drawSeq: 0,
         interactionSeq: 0,
         deferredRecovery: null,
     });
+}
+
+function pwaStudyOpenReview(memberId, taskId, testId) {
+    pwaStudyOpenTest(memberId, taskId, {title: 'Short review', test_id: testId});
+}
+
+function studyTestReadPath(memberId, state) {
+    return `tests/${encodeURIComponent(state.taskId)}?member_id=${encodeURIComponent(memberId)}`
+        + (state.reviewId ? `&test_id=${encodeURIComponent(state.reviewId)}` : '');
 }
 
 function studyApplyTestPayload(state, data) {
@@ -1127,6 +1219,16 @@ function studyApplyTestPayload(state, data) {
 
 function studyTestRunActive(state) {
     return !!(state && state.stage === 'run');
+}
+
+function studyShortReviewButton(memberId, state) {
+    if (currentMemberRole() !== 'child' || memberId !== selectedMemberId) return '';
+    return `<button type="button" data-study-short-review ${state.drawing || studyTestRunActive(state) ? 'disabled' : ''} class="${STUDY_BTN_SEC} w-full">Short review</button>`;
+}
+
+function studyBindShortReview(body, memberId, state) {
+    const btn = body.querySelector('[data-study-short-review]');
+    if (btn) btn.onclick = () => studyDrawTest(memberId, state, true);
 }
 
 function studyDrawIsCurrent(state, tok, drawSeq) {
@@ -1151,7 +1253,7 @@ function studyApplyDeferredRecovery(state) {
     }
 }
 
-async function studyDrawTest(memberId, state) {
+async function studyDrawTest(memberId, state, shortReview = false) {
     if (!state || state.drawing || studyTestRunActive(state)) return;
     const tok = studyCaptureToken(state);
     const drawSeq = (state.interactionSeq || 0) + 1;
@@ -1160,7 +1262,7 @@ async function studyDrawTest(memberId, state) {
     state.drawing = true;
     studyRenderTest(memberId, state);
     try {
-        const res = await studyFetchJson(`tests/${encodeURIComponent(state.taskId)}/draw`, {
+        const res = await studyFetchJson(`tests/${encodeURIComponent(state.taskId)}/${shortReview ? 'short-review' : 'draw'}`, {
             method: 'POST', headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({member_id: memberId})
         });
@@ -1173,12 +1275,17 @@ async function studyDrawTest(memberId, state) {
             state.pendingCheck = null;
             state.deferredRecovery = null;
             studyApplyTestPayload(state, res);
+            state.reviewId = shortReview ? state.testId : null;
             state.lastAttempt = null;
             state.buildMsg = '';
             state.runStarted = false;
             state.runTestId = null;
             state.runCovers = null;
             state.stage = 'intro';
+            studyRenderTest(memberId, state);
+        } else if (res.status === 'empty') {
+            studyApplyDeferredRecovery(state);
+            state.buildMsg = res.message;
             studyRenderTest(memberId, state);
         } else if (res.status === 'waiting') {
             studyApplyDeferredRecovery(state);
@@ -1230,7 +1337,7 @@ async function studyRenderTest(memberId, state) {
         body.innerHTML = `${pwaStudyHeaderHtml(title)}<p class="text-xs text-gray-500 italic">Loading…</p>`;
         let data;
         try {
-            data = await studyFetchJson(`tests/${encodeURIComponent(state.taskId)}?member_id=${encodeURIComponent(memberId)}`);
+            data = await studyFetchJson(studyTestReadPath(memberId, state));
         } catch (e) {
             if (!studyIsAlive(tok)) return;
             studyRenderReadError(body, title, e, 'Could not load this practice test.', () => {
@@ -1241,11 +1348,11 @@ async function studyRenderTest(memberId, state) {
         }
         if (!studyIsAlive(tok)) return;
 
-        if (data.status === 'waiting') {
+        if (data.status === 'waiting' && !state.info?.pick_units) {
             state.stage = 'waiting';
             state.waitMsg = 'Your practice test is being made. Check back soon.';
-        } else if (data.status === 'none') {
-            const unitIds = Array.isArray(data.unit_ids) ? data.unit_ids : [];
+        } else if (data.status === 'none' || state.info?.pick_units) {
+            const unitIds = !state.info?.pick_units && Array.isArray(data.unit_ids) ? data.unit_ids : [];
             const classKey = (state.info?.class_key || data.class_key || '').trim();
             if (unitIds.length > 0) {
                 state.buildMsg = (data.message || '').trim();
@@ -1328,6 +1435,8 @@ async function studyRenderTest(memberId, state) {
                         body: JSON.stringify({member_id: memberId, unit_ids: unitIds})
                     });
                     if (!studyIsAlive(tok)) return;
+                    state.info.pick_units = false;
+                    if (typeof pwaSchool !== 'undefined' && pwaSchool?.owner === memberId) pwaSchoolLoad();
                     state.stage = 'load';
                     studyRenderTest(memberId, state);
                 } catch (e) {
@@ -1375,11 +1484,13 @@ async function studyRenderTest(memberId, state) {
                 <p class="text-sm text-gray-300 leading-snug">Ready to draw a practice test from the taught material in this unit.</p>
                 ${state.buildMsg ? `<div class="rounded-lg bg-amber-500/20 px-3 py-2 text-xs font-semibold text-amber-300" data-study-build-msg>${mfEscape(state.buildMsg)}</div>` : ''}
                 <button type="button" data-study-make-test ${drawDis} class="${STUDY_BTN_PRIMARY} w-full">${state.drawing ? 'Making your practice test…' : 'New practice test'}</button>
+                ${studyShortReviewButton(memberId, state)}
             </div>`;
         const makeBtn = body.querySelector('[data-study-make-test]');
         if (makeBtn) {
             makeBtn.onclick = () => studyDrawTest(memberId, state);
         }
+        studyBindShortReview(body, memberId, state);
         return;
     }
 
@@ -1406,8 +1517,10 @@ async function studyRenderTest(memberId, state) {
                 </div>
                 <button type="button" data-study-start-test ${count && !state.drawing ? '' : 'disabled'} class="${STUDY_BTN_PRIMARY} w-full">Start</button>
                 <button type="button" data-study-new-test ${drawDis} class="${STUDY_BTN_SEC} w-full">${state.drawing ? 'Making your practice test…' : 'New practice test'}</button>
+                ${studyShortReviewButton(memberId, state)}
             </div>`;
         studyBindCovers(body);
+        studyBindShortReview(body, memberId, state);
         const startBtn = body.querySelector('[data-study-start-test]');
         if (startBtn) {
             startBtn.onclick = () => {
@@ -1435,7 +1548,7 @@ async function studyRenderTest(memberId, state) {
         }
         const loadGen = state.loadGen || 0;
         studyEnsurePendingCheck(memberId, state, pendingCount, () => {
-            studyFetchJson(`tests/${encodeURIComponent(state.taskId)}?member_id=${encodeURIComponent(memberId)}`)
+            studyFetchJson(studyTestReadPath(memberId, state))
                 .then(fresh => {
                     if (!studyIsFrameActive(memberId, state)) return;
                     if ((state.loadGen || 0) !== loadGen) return;

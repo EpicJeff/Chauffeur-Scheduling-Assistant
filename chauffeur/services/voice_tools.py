@@ -59,7 +59,7 @@ SPEAKABLE = frozenset({
     'edit_trip_flight', 'delete_trip_flight', 'challenge_pet_battle', 'award_pet_xp', 'get_pet_status',
 })
 PRIVATE = frozenset({
-    'get_study_units', 'get_study_aids', 'make_practice_test', 'set_taught_line',
+    'get_study_units', 'get_study_aids', 'make_practice_test', 'set_taught_line', 'study_test_eve', 'send_short_review',
     'get_assist_coverage', 'negotiate_day', 'list_programs', 'program_progress',
     'manage_car',  # Locating a family car also reveals a person's whereabouts.
     'answer_request', 'start_ask', 'mark_ask_sent', 'answer_ask',

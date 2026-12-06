@@ -3496,6 +3496,40 @@ def _study_unit_summaries(member_id, units):
         yield unit, line, counts, due, sorted(tests[uid], key=lambda t: t['due_date'])
 
 
+def study_test_eve(member_name='', days=None, acting_member=None):
+    from services import study_aids
+    children, error = _study_members(member_name, acting_member)
+    if error:
+        return _study_reply(error, True)
+    visible = {m['id'] for m in study_aids.visible_study_members(acting_member)}
+    rows = study_aids.test_eve_rows(days_before=days, member_ids=[m['id'] for m in children if m['id'] in visible])
+    lines = [study_aids.test_eve_line(r) for r in rows]
+    return dict(_study_reply('\n'.join(lines) or 'No tests coming up.'), rows=rows, lines=lines)
+
+
+def send_short_review(member_name='', test_name='', task_id='', n=None, acting_member=None):
+    from services import storage, study_aids
+    children, error = _study_members(member_name, acting_member)
+    if error:
+        return _study_reply(error, True)
+    visible = {m['id'] for m in study_aids.visible_study_members(acting_member)}
+    tasks = [t for m in children if m['id'] in visible for t in storage.get_kid_tasks(m['id']) if t.get('kind') == 'test']
+    if task_id:
+        task = next((t for t in tasks if t['id'] == task_id), None)
+        error = None if task else 'I could not find that test.'
+    else:
+        task, error = _study_match(tasks, test_name, 'title', 'test', children)
+    if error:
+        return _study_reply(error, True)
+    actor = acting_member or {}
+    sender = actor.get('id') if actor.get('role') in ('parent', 'adult') else None
+    result = study_aids.short_review(task['id'], task['member_id'], n, sender)
+    if not result.get('id'):
+        return result
+    return dict(_study_reply(f"Short review ready: {len(result['questions'])} questions."),
+                test_id=result['id'], task_id=task['id'], member_id=task['member_id'], kind='review', sent_by=sender)
+
+
 def get_study_units(member_name='', class_name='', acting_member=None):
     from services import storage, study_store
     children, error = _study_members(member_name, acting_member)
@@ -6128,6 +6162,16 @@ def get_available_tools() -> List[Dict]:
             "name": "get_study_units",
             "description": "Read study units with next test, taught line and progress. Children read their own; parents may name a child or read every child. Never includes answers.",
             "parameters": {"type": "object", "properties": {"member_name": {"type": "string"}, "class_name": {"type": "string"}}, "required": []}
+        },
+        {
+            "name": "study_test_eve",
+            "description": "Read upcoming tests and practice readiness for visible children. No answers.",
+            "parameters": {"type": "object", "properties": {"member_name": {"type": "string"}, "days": {"type": "integer"}}, "required": []}
+        },
+        {
+            "name": "send_short_review",
+            "description": "Send a short review for a child's test, or start your own. Draws existing taught questions without AI.",
+            "parameters": {"type": "object", "properties": {"member_name": {"type": "string"}, "test_name": {"type": "string"}, "task_id": {"type": "string"}, "n": {"type": "integer"}}, "required": []}
         },
         {
             "name": "get_study_aids",
@@ -9718,6 +9762,15 @@ def handle_get_study_units(args: dict, actor=None) -> dict:
     return get_study_units(args.get('member_name') or '', args.get('class_name') or '', acting_member=actor)
 
 
+def handle_study_test_eve(args: dict, actor=None) -> dict:
+    return study_test_eve(args.get('member_name') or '', args.get('days'), acting_member=actor)
+
+
+def handle_send_short_review(args: dict, actor=None) -> dict:
+    return send_short_review(args.get('member_name') or '', args.get('test_name') or '',
+                             args.get('task_id') or '', args.get('n'), acting_member=actor)
+
+
 def handle_get_study_aids(args: dict, actor=None) -> dict:
     return get_study_aids(args.get('member_name') or '', args.get('unit_name') or '', args.get('test_name') or '', acting_member=actor)
 
@@ -10609,6 +10662,8 @@ TOOL_HANDLERS = {
     "ungroup_event": handle_ungroup_event,
     "get_kid_tasks": handle_get_kid_tasks,
     "get_study_units": handle_get_study_units,
+    "study_test_eve": handle_study_test_eve,
+    "send_short_review": handle_send_short_review,
     "get_study_aids": handle_get_study_aids,
     "make_practice_test": handle_make_practice_test,
     "set_taught_line": handle_set_taught_line,
