@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1045 (2026-12-06).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1046 (2026-12-06).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1046 (2026-12-06, NOT device-verified): usage events. Chauffeur keeps a local count log of how the app is used (page opens, panel loads, phone app tabs, Argyle requests, house editor saves) for the Product Hub's Usage tab; no names, ids or free text.**
+
+Design `docs/design/usage-events.md`; plan `docs/design/usage-events-plan.md`.
+
+- **Log.** `services/usage_log.py` `log(type, category)`: JSON Lines, one row `{"ts": local ISO with offset, "type", "category"?}` per event, appended to `<dir>/YYYY-MM.jsonl` under a lock. Types are a fixed set (`page_open`, `panel_open`, `app_tab`, `argyle_request`, `editor_save`); categories must be lowercase slugs up to 32 characters, anything else is refused. Never raises; a failed write is dropped with one generic warning per process.
+- **Folder.** `CHAUFFEUR_USAGE_DIR`, else `/share/chauffeur_usage` (add-on share map; `\\homeassistant.local\share\chauffeur_usage` from the PC), else `<data dir>/usage`. The first write of a month deletes month files older than 13 months.
+- **Hooks.** Middleware: a successful `text/html` GET of a route in `main.USAGE_PAGE_SLUGS` queues `page_open`/`<slug>`, or `panel_open` with `?panel=true`, on a dedicated one-worker executor (`usage_log.log_soon`, never awaited, so a page never waits on it). Route templates only, so board slugs log as `board`; page shells are public, so signed-out loads count too. `process_agent_request` logs `argyle_request` with `voice`/`panel`/`dm`/`chat`/`editor` (the house editor's Argyle)/`other`, not for propose-only calls. A successful `PUT /api/house/twin/plan` logs `editor_save`/`house`. The phone app POSTs `api/usage` `{type: app_tab, category: <view>}` on each real view change (fire and forget).
+- **`POST /api/usage`.** WALL tier; only client types (`app_tab`), 204, else 400.
+- **Setting.** `usage_log_enabled` (default on), Settings page > Privacy > Usage log (`/settings#privacy`), parents only (others read "Only a parent can change this."); off writes nothing and prunes nothing, existing files are kept. A failed prune never fails the write.
+- **Cost.** One small file append per event; no table, package or page.
+- **Tests:** new `test_usage_log.py`; extended `test_demo_capture.py`; demo shot `usage-privacy`.
 
 **v2.499.1045 (2026-12-06, NOT device-verified): grade standards. Study aids know each kid's grade, the household's state and each class's subject, and pitch outlines, cards and questions at that grade; each class can load its state grade standards (Common Standards Project lookup with a key, or a parent's link), units are matched to them, and thin units gain points from the matched standards.**
 
