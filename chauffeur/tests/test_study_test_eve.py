@@ -94,6 +94,19 @@ def scenario_short_reviews():
     check(sa.short_review('exam', 'student') == {'status': 'empty', 'message': 'No questions are ready yet. Make a practice test first.'}, 'empty never builds')
 
 
+def scenario_resend_cancels_kept_delivery():
+    pool_fixture()
+    with mock.patch.object(sa, 'deliver_short_reviews'):
+        opened = sa.short_review('exam', 'student', sent_by='parent')
+        ss.mark_review_opened(opened['id'])
+        started = sa.short_review('exam', 'student', sent_by='parent')
+        sa.record_attempt('student', started['id'], [{'question_id': 'q1', 'status': 'right'}])
+        newest = sa.short_review('exam', 'student', sent_by='parent')
+    check(ss.get_test(opened['id'])['delivery_pending'] is False, 'opened old review no duplicate DM')
+    check(ss.get_test(started['id'])['delivery_pending'] is False, 'started old review no duplicate DM')
+    check(newest['delivery_pending'] is True, 'new review still queued')
+
+
 def scenario_visibility_delivery_and_brief():
     import main
     from services import family_digest as fd, agent_tools_v2 as tools
@@ -330,6 +343,7 @@ def scenario_window_and_states():
 
 
 if __name__ == '__main__':
+    scenario_resend_cancels_kept_delivery()
     scenario_review_lifecycle_and_latest()
     scenario_pending_delivery_failures()
     scenario_briefing_isolation()

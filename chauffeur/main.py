@@ -11617,12 +11617,17 @@ def get_members(request: Request = None, include_archived: bool = False,
         if m.get('role') == 'child':
             pub['stage'] = stages.stage_of(m)
             pub['capabilities'] = stages.capabilities(m)
+            from services import standards
+            pub['school_grade_current'] = standards.current_grade(m)
         out.append(pub)
     return out
 
 @app.post("/api/members")
 def create_member(member: FamilyMember):
     data = member.model_dump()
+    if data.get('school_grade') is not None:
+        from services import standards
+        data['school_grade_year'] = standards.school_year()
     # Family-network S1: PUT enforced the role whitelist, POST didn't — a
     # create could mint a role no preset knows. Same list, same door, and
     # is_child stays in step with role the way PUT keeps it.
@@ -11641,6 +11646,12 @@ def update_member_endpoint(member_id: str, updates: dict):
     # endpoints — never via blind PUT.
     for field in ('id', 'doc_id', 'driver', 'passenger', 'pin_hash', 'pin_salt', 'pin_length', 'has_pin', 'pin'):
         updates.pop(field, None)
+    updates.pop('school_grade_year', None)
+    updates.pop('school_grade_current', None)
+    if 'school_grade' in updates:
+        from services import standards
+        updates['school_grade'] = _study_call(standards.validate_grade, updates['school_grade'])
+        updates['school_grade_year'] = standards.school_year() if updates['school_grade'] is not None else None
     # Calendars go through set_member_calendars, never a blind write: it also
     # rewrites the driver/passenger mirrors and drops the schedule caches.
     cal_ids = updates.pop('calendar_ids', None)
@@ -17023,6 +17034,102 @@ def _study_test_summary(task):
     return {'task_id': task['id'], 'title': task.get('title'), 'due_date': task.get('due_date')}
 
 
+def _standards_identity(request, member_id, *, write=False, body=None):
+    """Same child audience as the test-eve builder; standards edits are adult only."""
+    from services import auth, study_aids
+    if body:
+        request.state.study_actor_id = body.get('actor_id')
+    actor_id = _study_identity(request, member_id)
+    actor = storage.get_member(actor_id) if actor_id else None
+    if actor and (member_id not in {m['id'] for m in study_aids.visible_study_members(actor)}
+                  or (write and actor.get('role') not in ('parent', 'adult'))):
+        raise HTTPException(status_code=403, detail='You cannot manage this child\'s standards.' if write else 'You cannot read this child\'s standards.')
+    if write and not actor:
+        # Only an authenticated parent/adult can change a child profile/source.
+        raise HTTPException(status_code=403, detail='Sign in as a parent or adult.')
+    return actor_id
+
+
+def _standards_class(request, class_id, *, write=False, body=None):
+    cls = storage.get_school_class(class_id)
+    if not cls:
+        raise HTTPException(status_code=404, detail='School class not found.')
+    _standards_identity(request, cls['member_id'], write=write, body=body)
+    return cls
+
+
+@app.put('/api/members/{member_id}/school-grade')
+def study_school_grade(member_id: str, request: Request, body: dict):
+    from services import standards
+    _standards_identity(request, member_id, write=True, body=body)
+    if 'grade' not in body:
+        raise HTTPException(status_code=400, detail='Supply a grade or null to clear it.')
+    return _study_call(standards.set_grade, member_id, body['grade'])
+
+
+@app.get('/api/study/classes/{class_id}/standards')
+def study_class_standards(class_id: str, request: Request):
+    from services import standards
+    cls = _standards_class(request, class_id)
+    return standards.class_info(cls['member_id'], class_id)
+
+
+@app.put('/api/study/classes/{class_id}/subject')
+def study_class_subject(class_id: str, request: Request, body: dict):
+    from services import standards
+    cls = _standards_class(request, class_id, write=True, body=body)
+    subject = body.get('subject')
+    if subject is not None and (not isinstance(subject, str) or subject not in standards.SUBJECTS):
+        raise HTTPException(status_code=400, detail='Choose a school subject or null to use the guess.')
+    storage.update_school_class(class_id, {'subject': subject})
+    return standards.class_info(cls['member_id'], class_id)
+
+
+@app.post('/api/study/classes/{class_id}/standards/lookup')
+def study_class_standards_lookup(class_id: str, request: Request, body: dict = None):
+    from services import standards
+    cls = _standards_class(request, class_id, write=True, body=body)
+    return _study_call(standards.find_sets, cls['member_id'], class_id)
+
+
+@app.post('/api/study/classes/{class_id}/standards/pick')
+def study_class_standards_pick(class_id: str, request: Request, body: dict):
+    from services import standards
+    cls = _standards_class(request, class_id, write=True, body=body)
+    return _study_call(standards.apply_set, cls['member_id'], class_id, body.get('set_id'))
+
+
+@app.post('/api/study/classes/{class_id}/standards/link')
+def study_class_standards_link(class_id: str, request: Request, body: dict):
+    from services import standards
+    cls = _standards_class(request, class_id, write=True, body=body)
+    return _study_call(standards.read_standards_link, cls['member_id'], class_id, body.get('url'))
+
+
+@app.post('/api/study/classes/{class_id}/standards/refresh')
+def study_class_standards_refresh(class_id: str, request: Request, body: dict = None):
+    from services import standards
+    cls = _standards_class(request, class_id, write=True, body=body)
+    return _study_call(standards.refresh, cls['member_id'], class_id)
+
+
+@app.delete('/api/study/classes/{class_id}/standards')
+def study_class_standards_clear(class_id: str, request: Request):
+    from services import standards
+    cls = _standards_class(request, class_id, write=True)
+    return _study_call(standards.clear, cls['member_id'], class_id)
+
+
+@app.delete('/api/study/units/{unit_id}/standards/{code}')
+def study_unit_standard_remove(unit_id: str, code: str, request: Request):
+    from services import standards, study_store
+    unit = study_store.get_unit(unit_id)
+    if not unit:
+        raise HTTPException(status_code=404, detail='Study unit not found.')
+    _standards_identity(request, unit['member_id'], write=True)
+    return _study_call(standards.remove_match, unit_id, code)
+
+
 @app.get('/api/study/test-eve')
 def study_test_eve(request: Request, member_id: Optional[str] = None):
     from services import auth, study_aids
@@ -17076,7 +17183,7 @@ def study_units(request: Request, member_id: str, class_key: Optional[str] = Non
 
 @app.get('/api/study/units/{unit_id}')
 def study_unit(unit_id: str, request: Request, member_id: str):
-    from services import study_store, study_aids
+    from services import study_store, study_aids, standards
     from services.agent_tools_v2 import _study_card_state
     import datetime as dt
     _study_identity(request, member_id)
@@ -17106,7 +17213,10 @@ def study_unit(unit_id: str, request: Request, member_id: str):
             if attempt:
                 row['last_attempt'] = study_aids.attempt_line(attempt)
         tests.append(row)
-    return {'unit': unit, 'sections': sections, 'cards': cards,
+    matched = [{k: r[k] for k in ('code', 'text')} for r in standards.unit_standards(unit)]
+    return {'unit': dict(unit, standards=matched), 'standards': matched,
+            'points': [dict(p, source=p.get('source')) for p in study_store.list_points(unit_id, False)],
+            'sections': sections, 'cards': cards,
             'materials': [{**{k: m[k] for k in ('id', 'title', 'source', 'type', 'readable', 'position')},
                            'meta': m.get('meta') or {},
                            'hidden': bool(m.get('hidden')),
@@ -22313,7 +22423,8 @@ def paid_fallback_switch(req: PaidFallbackSwitch, x_member_token: Optional[str] 
 
 @app.get("/api/settings")
 def get_settings():
-    settings = storage.get_settings()
+    settings = dict(storage.get_settings() or {})
+    settings['standards_api_key_set'] = bool(settings.pop('standards_api_key', None))
     
     # Merge map options from options.json so UI reflects effective settings
     import json
@@ -22355,6 +22466,9 @@ def update_settings(settings: Settings, background_tasks: BackgroundTasks):
     # intake mailbox credentials on every config-page save.
     incoming = settings.model_dump(exclude_unset=True)
     current = storage.get_settings() or {}
+    if 'school_state' in incoming:
+        from services import standards
+        incoming['school_state'] = _study_call(standards.validate_state, incoming['school_state'])
     # AN EMPTY BOARD LIST NEVER REPLACES A REAL ONE.
     #
     # `panel_pages` is every board the household has, and once it is set it

@@ -154,6 +154,7 @@ RULES = [
     (ANY, '/api/members/{member_id}/pin/clear', PARENTS, None),
     (ANY, '/api/members/{member_id}/pin', SIGNED_IN, None),   # own PIN; S4 tightens
     ('POST', '/api/members/*', PARENTS, None),                # create/edit members
+    ('PUT', '/api/members/{member_id}/school-grade', SIGNED_IN, 'lists.kid_tasks'),  # adult/child ownership in handler
     ('PUT', '/api/members/*', PARENTS, None),
     ('PATCH', '/api/members/*', PARENTS, None),
     ('DELETE', '/api/members/*', PARENTS, None),
@@ -657,6 +658,14 @@ RULES = [
     (ANY, '/api/calendar/*', SIGNED_IN, 'calendar.events'),
     (ANY, '/api/school/*', SIGNED_IN, 'lists.kid_tasks'),
     ('GET', '/api/study/test-eve', SIGNED_IN, 'lists.kid_tasks'),
+    ('GET', '/api/study/classes/{class_id}/standards', SIGNED_IN, 'lists.kid_tasks'),
+    ('PUT', '/api/study/classes/{class_id}/subject', SIGNED_IN, 'lists.kid_tasks'),
+    ('POST', '/api/study/classes/{class_id}/standards/lookup', SIGNED_IN, 'lists.kid_tasks'),
+    ('POST', '/api/study/classes/{class_id}/standards/pick', SIGNED_IN, 'lists.kid_tasks'),
+    ('POST', '/api/study/classes/{class_id}/standards/link', SIGNED_IN, 'lists.kid_tasks'),
+    ('POST', '/api/study/classes/{class_id}/standards/refresh', SIGNED_IN, 'lists.kid_tasks'),
+    ('DELETE', '/api/study/classes/{class_id}/standards', SIGNED_IN, 'lists.kid_tasks'),
+    ('DELETE', '/api/study/units/{unit_id}/standards/{code}', SIGNED_IN, 'lists.kid_tasks'),
     ('POST', '/api/study/tests/{task_id}/short-review', SIGNED_IN, 'lists.kid_tasks'),
     (ANY, '/api/study/*', SIGNED_IN, 'lists.kid_tasks'),
     (ANY, '/api/drive_status/*', SIGNED_IN, 'drives.status_writes'),

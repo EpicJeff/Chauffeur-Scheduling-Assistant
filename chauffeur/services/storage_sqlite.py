@@ -33,7 +33,7 @@ INDEX_SPEC = {
     "study_sections": [["unit_id"]],
     "study_cards": [["id"], ["unit_id"], ["material_id"]],
     "study_reviews": [["member_id"], ["card_id"]],
-    "study_tests": [["id"], ["task_id"]],
+    "study_tests": [["id"], ["task_id"], ["member_id"]],
     "study_attempts": [["member_id"], ["test_id"]],
     "study_test_units": [["task_id"], ["unit_id"]],
     "study_pending": [["member_id"]],

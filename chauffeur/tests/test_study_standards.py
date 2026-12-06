@@ -1,0 +1,319 @@
+"""Grade standards: isolated storage, patched transports and model only."""
+import datetime as dt
+import json
+from unittest import mock
+
+from harness import check
+from fastapi.testclient import TestClient
+from test_study_routes import seed
+from services import auth, model_pools, storage, study_aids as sa, study_store as ss
+from services import standards as st
+import main
+
+NOW = dt.datetime(2026, 12, 6, 12).astimezone()
+SETTINGS = {'school_state': 'TN', 'standards_api_key': 'test-only-key'}
+STANDARD = {'code': '7.LS1.1', 'text': 'Cells have membranes.', 'topic': 'Cells'}
+
+
+def fixture():
+    u, m, *_ = seed()
+    storage.update_member('student', {'school_grade': '7', 'school_grade_year': 2026})
+    return u, m, storage.get_school_classes('student')[0]
+
+
+def scenario_grade_and_subject():
+    kid = {'school_grade': 'K', 'school_grade_year': 2025}
+    with mock.patch.object(storage, 'get_settings', return_value={'school_year_start': '2025-09-03'}):
+        check(st.current_grade(kid, dt.date(2026, 9, 2)) == 'K', 'before year start')
+        check(st.current_grade(kid, dt.date(2026, 9, 3)) == '1', 'year start roll')
+        check(st.current_grade(kid, dt.date(2026, 9, 3)) == '1' and kid['school_grade'] == 'K', 'lazy, never twice')
+    check(st.current_grade({'school_grade': '11', 'school_grade_year': 2025}, NOW.date()) == '12', 'cap')
+    check(st.current_grade({}, NOW.date()) is None, 'unset')
+    for name, subject in [('Science 7', 'Science'), ('Algebra I', 'Math'), ('ELA', 'English Language Arts'),
+                          ('Language Arts', 'English Language Arts'), ('World History', 'History'),
+                          ('Social Studies', 'Social Studies'), ('PE', 'Physical Education'),
+                          ('Computer Science', 'Computer Science'), ('Advisory', None)]:
+        check(st.guess_subject(name) == subject, name)
+    check(st.student_context({'school_grade': 'K', 'school_grade_year': 2026}, None, NOW.date(), {}) == 'Student: kindergarten.', 'K context')
+    check(st.student_context({}, None, NOW.date(), {}) is None, 'no context')
+    check(len(st.STATES) == 51 and st.validate_state('dc') == 'DC', '50 states and DC')
+
+
+def api_transport(url, **kw):
+    check(url.startswith(st.API_BASE + '/') and kw['timeout'] == 15 and not kw['allow_redirects'], 'fixed transport')
+    check(kw['headers']['Api-Key'] == SETTINGS['standards_api_key'], 'key header')
+    if url.endswith('/jurisdictions'):
+        data = {'data': [{'id': 'tn', 'title': 'Tennessee'}]}
+    elif url.endswith('/jurisdictions/tn'):
+        data = {'data': {'standardSets': [
+            {'id': 'science7', 'title': 'Science 7', 'subject': 'Science', 'educationLevels': ['07']},
+            {'id': 'math7', 'title': 'Math 7', 'subject': 'Mathematics', 'educationLevels': ['7']},
+            {'id': 'science8', 'title': 'Science 8', 'subject': 'Science', 'educationLevels': ['08']}]}}
+    else:
+        data = {'data': {'standards': {
+            'heading': {'depth': 0, 'statementNotation': 'LS', 'description': 'Cells'},
+            'one': {'depth': 1, 'statementNotation': STANDARD['code'], 'description': STANDARD['text'], 'parent': 'heading'},
+            'empty': {'depth': 1, 'description': 'No code'}}}}
+    return mock.Mock(status_code=200, json=lambda: data, close=lambda: None)
+
+
+def scenario_api():
+    u, m, c = fixture()
+    with mock.patch.object(storage, 'get_settings', return_value=SETTINGS), mock.patch.object(st.requests, 'get', side_effect=api_transport) as net:
+        result = st.find_sets('student', c['id'], now=NOW)
+        check(result['status'] == 'applied' and result['sets'] == [{'id': 'science7', 'title': 'Science 7'}], 'one applied')
+        saved = storage.get_school_class(c['id'])
+        check(saved['standards'] == [STANDARD] and saved['standards_source'] == 'api:science7', 'notation and heading persisted')
+        check(net.call_count == 3, 'jurisdiction, sets, standards')
+        storage.update_school_class(c['id'], {'subject': 'Math'})
+        check(st._available_sets('student', c['id'], SETTINGS, NOW.date())[1] == [{'id': 'math7', 'title': 'Math 7'}], 'stored subject wins, mathematics alias, unpadded grade')
+    with mock.patch.object(st.requests, 'get') as net:
+        check(st._api_get('/jurisdictions', {})[0] == 'no key' and not net.called, 'no key no request')
+        check(st._api_get('https://wrong.example/x', SETTINGS)[0] == 'refused' and not net.called, 'wrong host refused')
+    for code in (301, 401, 403):
+        with mock.patch.object(st.requests, 'get', return_value=mock.Mock(status_code=code, headers={'Location': 'https://evil.example/'})):
+            check(st._api_get('/jurisdictions', SETTINGS)[0] == 'refused', 'redirect/auth refused')
+    with mock.patch.object(st.requests, 'get', side_effect=RuntimeError('transport')):
+        check(st._api_get('/jurisdictions', SETTINGS)[0] == 'error', 'transport error stays plain')
+    with mock.patch.object(storage, 'get_settings', return_value=SETTINGS), mock.patch.object(st, '_available_sets', return_value=('ok', [{'id': 'a', 'title': 'A'}, {'id': 'b', 'title': 'B'}])), mock.patch.object(st, 'apply_set') as apply:
+        check(len(st.find_sets('student', c['id'])['sets']) == 2 and not apply.called, 'several offered')
+
+
+def scenario_link_and_match():
+    u, m, c = fixture()
+    text = 'x' * 60001
+    raw = {'standards': [STANDARD, STANDARD, {'code': '', 'text': 'empty'},
+                         {'code': 'b' * 50, 'text': 't' * 500, 'topic': 'p' * 100}]}
+    with mock.patch.object(storage, 'get_settings', return_value=SETTINGS), mock.patch.object(st.study_canvas, '_fetch_public', return_value=(b'doc', 'text/html', 'https://public.example/standards')) as fetch, mock.patch.object(st.study_canvas, 'extract_text', return_value=text), mock.patch.object(sa, '_pool_call', return_value=raw) as pool:
+        check(st.read_standards_link('student', c['id'], 'https://public.example/standards', now=NOW)['status'] == 'applied', 'link applied')
+        check(fetch.call_args.kwargs['max_bytes'] == 5 * 1024 * 1024, '5 MB cap')
+        check(pool.call_count == 5 and all(len(json.loads(call.args[1])['text']) == 12000 for call in pool.call_args_list), '60k cap, five chunks')
+        check(all(call.args[0] == 'study_standards_split' and call.args[2] for call in pool.call_args_list), 'foreground split')
+    saved = storage.get_school_class(c['id'])['standards']
+    check(len(saved) == 2 and len(saved[1]['code']) == 40 and len(saved[1]['text']) == 400 and len(saved[1]['topic']) == 80, 'bounded and deduped')
+    ss.add_point(u['id'], m['id'], 'Cells', 'Cells have membranes.')
+    with mock.patch.object(sa, '_pool_call', return_value={'codes': [STANDARD['code'], 'UNKNOWN']}) as pool:
+        check(st.match_unit(u['id'], now=NOW, settings={})['status'] == 'matched', 'match written')
+        check(ss.get_unit(u['id'])['standards'] == [STANDARD['code']], 'unknown excluded')
+        st.match_unit(u['id'], now=NOW, settings={})
+        check(pool.call_count == 1, 'unchanged topics no match')
+        st.remove_match(u['id'], STANDARD['code'])
+        ss.add_point(u['id'], m['id'], 'Energy', 'Cells use energy.')
+        st.match_unit(u['id'], now=NOW, settings={})
+        check(ss.get_unit(u['id'])['standards'] == [] and pool.call_count == 2, 'removed never readded')
+
+
+def scenario_thin_and_retire():
+    u, m, c = fixture()
+    for i in range(7):
+        ss.add_point(u['id'], m['id'], 'Cells', f'Fact {i}.')
+    ss.update_material(m['id'], {'text': 'a' * 1500})
+    check(sa.thin_unit(u['id'], NOW), '7 points thin')
+    ss.add_point(u['id'], m['id'], 'Cells', 'Fact 7.')
+    check(not sa.thin_unit(u['id'], NOW), '8 points and 1500 chars enough')
+    ss.update_material(m['id'], {'text': 'a' * 1499})
+    check(sa.thin_unit(u['id'], NOW), '1499 chars thin')
+    storage.update_school_class(c['id'], {'standards': [STANDARD]})
+    ss.update_unit(u['id'], {'standards': [STANDARD['code']]})
+    st.queue_standard_material(u['id'], NOW)
+    pseudo = next(m for m in ss.list_materials(u['id']) if m['source'] == 'standard')
+    check(sa.is_taught(pseudo, {'effective': 0}), 'standard material always taught')
+    p = ss.add_point(u['id'], pseudo['id'], 'Cells', STANDARD['text'], source='standard')
+    card = ss.add_card(u['id'], pseudo['id'], 'Membrane?', {'kind': 'term', 'correct': 'cell'}, point_id=p['id'])
+    ss.add_question(u['id'], p['id'], pseudo['id'], 'recall', 'Cell?', {'kind': 'term', 'correct': 'cell'})
+    fresh = ss.get_material(m['id'])
+    sa._write_outline(u['id'], [fresh], [{'id': m['id'], 'text': fresh['text']}],
+                      [{'material_id': m['id'], 'topic': 'Cells', 'text': STANDARD['text']}], NOW.date())
+    check(next(p for p in ss.list_points(u['id']) if p['id'] == card['point_id'])['hidden'], 'standard point retired')
+    check(ss.get_card(card['id'])['hidden'] and ss.list_questions(u['id'])[0]['hidden'], 'aids hidden, retained')
+    check(any(p['material_id'] == m['id'] and p['text'] == STANDARD['text'] for p in ss.list_points(u['id'], False)), 'material wins')
+
+
+def scenario_prompt_and_routes():
+    u, m, c = fixture()
+    with mock.patch.object(model_pools, 'credentials', return_value=('fake', 'fake')), mock.patch.object(model_pools, 'call_pool_json', return_value={'topics': []}) as pool:
+        sa.update_unit(u['id'], foreground=True, now=NOW, settings=SETTINGS)
+        check(json.loads(pool.call_args.args[3])['student'] == 'Student: grade 7, Tennessee. Subject: Science.', 'student payload')
+        check('Pitch vocabulary' in pool.call_args.args[2], 'grade system rule')
+    storage.update_member('student', {'school_grade': None})
+    storage.update_school_class(c['id'], {'name': 'Advisory', 'label': 'Advisory'})
+    with mock.patch.object(model_pools, 'credentials', return_value=('fake', 'fake')), mock.patch.object(model_pools, 'call_pool_json', return_value={'topics': []}) as pool:
+        sa.update_unit(u['id'], foreground=True, now=NOW, settings={})
+        payload = json.loads(pool.call_args.args[3])
+        check('student' not in payload and pool.call_args.args[2] == sa._OUTLINE_SYSTEM, 'unset system byte identical')
+        check(set(payload) == {'unit', 'course', 'instruction', 'existing_topics', 'materials'}, 'unset payload identical keys')
+        expected = dict(unit='Cells', course='Advisory',
+            instruction='Outline every fact and idea covered by these chunks. Return '
+                        '{topics: [{name, material_id, points: [text]}]}. Each point is one '
+                        'self-contained sentence of at most 200 characters. Reuse existing_topics. '
+                        'No lesson-plan points. At most 80 points.', existing_topics=[],
+            materials=[{k: row[k] for k in ('id', 'title', 'text')} for row in ss.list_materials(u['id'])])
+        check(pool.call_args.args[3] == json.dumps(expected, ensure_ascii=False), 'unset payload byte identical')
+    with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member), mock.patch.object(storage, 'get_settings', return_value=dict(SETTINGS)):
+        client = TestClient(main.app)
+        base = f'/api/study/classes/{c["id"]}'
+        for role in ('student', 'parent'):
+            r = client.get(base + '/standards', headers={'x-member-token': role})
+            check(r.status_code == 200 and r.json()['has_key'] and SETTINGS['standards_api_key'] not in r.text, 'safe class read')
+        for role in ('student', 'sibling', 'helper'):
+            check(client.put(base + '/subject', json={'subject': 'Math'}, headers={'x-member-token': role}).status_code == 403, 'parent writes only')
+        check(client.get(base + '/standards', headers={'x-member-token': 'sibling'}).status_code == 403, 'other child read refused')
+        check(client.get(base + '/standards', headers={'x-member-token': 'helper'}).status_code == 403, 'helper refused')
+        check(client.put(base + '/subject', json={'subject': 'Math'}, headers={'x-member-token': 'parent'}).status_code == 200, 'subject editable')
+        check(client.put('/api/members/student/school-grade', json={'grade': 'K'}, headers={'x-member-token': 'parent'}).status_code == 200, 'grade editable')
+        check(storage.get_member('student')['school_grade_year'] == st.school_year(dt.date.today()), 'grade anchored')
+        check(client.put('/api/members/student/school-grade', json={'grade': '13'}, headers={'x-member-token': 'parent'}).status_code == 400, 'invalid grade')
+        check(SETTINGS['standards_api_key'] not in client.get('/api/settings').text, 'settings write only')
+        check(SETTINGS['standards_api_key'] not in client.get('/api/settings/index').text, 'index masked')
+
+
+def scenario_normal_pipeline_and_removal():
+    u, m, c = fixture()
+    storage.update_school_class(c['id'], {'standards': [STANDARD, dict(STANDARD, code='7.LS1.2', text='Cells use energy.')]})
+    calls = []
+    def model(tier, key, system, user, **kw):
+        payload = json.loads(user)
+        calls.append(kw['workflow'])
+        if kw['workflow'] == 'study_standards_match':
+            return {'codes': ['7.LS1.1', '7.LS1.2', 'made-up']}
+        if kw['workflow'] == 'study_outline':
+            mid = payload['materials'][0]['id']
+            if ss.get_material(mid)['source'] == 'standard':
+                return {'topics': [{'name': 'Cells', 'material_id': mid, 'standard_code': '7.LS1.1', 'points': ['Membranes surround cells.']},
+                                   {'name': 'Cells', 'material_id': mid, 'standard_code': '7.LS1.2', 'points': ['Cells need energy.']},
+                                   {'name': 'Cells', 'material_id': mid, 'standard_code': 'made-up', 'points': ['Reject this.']}]}
+            return {'topics': [{'name': 'Cells', 'material_id': mid, 'points': ['Cells are living units.']}]}
+        answer = {'kind': 'term', 'correct': 'cell', 'why': 'Cells are living units.'}
+        return {kind: [dict(point_id=p['id'], **fields) for p in payload['points']] for kind, fields in
+                [('bullets', {'text': 'Cells are living units.'}), ('cards', {'front': 'Cell?', 'answer': answer}),
+                 ('questions', {'style': 'recall', 'prompt': 'Name a living unit?', 'answer': answer})]}
+    with mock.patch.object(model_pools, 'credentials', return_value=('fake', 'fake')), mock.patch.object(model_pools, 'call_pool_json', side_effect=model):
+        sa.run_daily(NOW, settings={'study_daily_calls': 20})
+    points = ss.list_points(u['id'], False)
+    supplemental = [p for p in points if p.get('source') == 'standard']
+    check(len(supplemental) == 2 and calls.count('study_standards_match') == 1, 'outline then one match then supplement')
+    check(sa.coverage(u['id'])['points'] == len(points), 'supplement in coverage')
+    candidates, _ = sa._pool_candidates([u['id']], NOW)
+    check({p['id'] for p in supplemental} <= {q['point_id'] for q in candidates}, 'supplement in taught draw pool')
+    check(any(p['id'] in ids for s in ss.list_sections(u['id']) for ids in s['bullet_points'] for p in supplemental), 'supplement on sheet')
+    st.remove_match(u['id'], '7.LS1.1')
+    retired = next(p for p in supplemental if p['standard_code'] == '7.LS1.1')
+    check(next(p for p in ss.list_points(u['id']) if p['id'] == retired['id'])['hidden'], 'removed code retires points immediately')
+    check(not any(q['point_id'] == retired['id'] for q in sa._pool_candidates([u['id']], NOW)[0]), 'removed code out of draw')
+
+
+def scenario_refresh_and_legacy_tests():
+    u, m, c = fixture()
+    storage.update_school_class(c['id'], {'standards_source': 'api:set7', 'standards_grade': '7', 'standards': [STANDARD]})
+    with mock.patch.object(st, 'find_sets') as find, mock.patch.object(sa, '_pool_call', side_effect=AssertionError('No AI refresh')):
+        st.refresh_grades(now=NOW, settings=SETTINGS)
+        check(not find.called, 'same grade no refresh')
+        storage.update_member('student', {'school_grade': '8'})
+        find.return_value = {'status': 'not found', 'sets': []}
+        sa.run_daily(NOW, settings={'study_daily_calls': 0})
+        check(find.call_count == 1, 'grade change refresh even AI allowance zero')
+    storage.update_school_class(c['id'], {'standards_source': 'link:https://public.example/standards'})
+    with mock.patch.object(st.study_canvas, '_fetch_public', side_effect=AssertionError('No daily link fetch')):
+        st.refresh_grades(now=NOW, settings=SETTINGS)
+    check(storage.get_school_class(c['id'])['standards_status'] == 'Grade changed: check the standards link', 'link needs parent check')
+    test = ss.latest_test('exam')
+    storage.study_tests_table.update(lambda row: row.pop('member_id', None), storage.Query().id == test['id'])
+    with mock.patch.object(storage.study_tests_table, 'all', side_effect=AssertionError('No whole-table copy')):
+        check(test['id'] in {r['id'] for r in ss.list_tests(member_id='student')}, 'legacy tests remain scoped')
+        check(test['id'] not in {r['id'] for r in ss.list_tests(member_id='sibling')}, 'legacy tests exclude sibling')
+
+
+def scenario_link_failure_and_public_guard():
+    u, m, c = fixture()
+    storage.update_school_class(c['id'], {'standards_source': 'api:old', 'standards': [STANDARD]})
+    with mock.patch.object(st.study_canvas, '_resolve_addresses', return_value=[(2, 1, 6, '', ('127.0.0.1', 443))]), mock.patch.object(st.requests, 'get') as net:
+        check(st.read_standards_link('student', c['id'], 'https://private.example/file')['status'] == 'refused' and not net.called, 'private address guard reused')
+    with mock.patch.object(st.study_canvas, '_fetch_public', return_value=(b'x', 'text/plain', 'https://public.example/s')), mock.patch.object(st.study_canvas, 'extract_text', return_value='x' * 24000), mock.patch.object(sa, '_pool_call', side_effect=[{'standards': [STANDARD]}, {'error': 'provider'}]):
+        check(st.read_standards_link('student', c['id'], 'https://public.example/s')['status'] == 'error', 'partial split fails atomically')
+    check(storage.get_school_class(c['id'])['standards_source'] == 'api:old', 'failed read preserves source')
+
+
+def scenario_source_routes_and_settings():
+    u, m, c = fixture()
+    with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member), mock.patch.object(storage, 'get_settings', return_value=dict(SETTINGS)), mock.patch.object(st.requests, 'get', side_effect=api_transport):
+        client = TestClient(main.app)
+        base = f'/api/study/classes/{c["id"]}/standards'
+        headers = {'x-member-token': 'parent'}
+        check(client.post(base + '/lookup', headers=headers).json()['status'] == 'applied', 'lookup route')
+        check(client.post(base + '/pick', json={'set_id': 'science7'}, headers=headers).json()['status'] == 'applied', 'pick route')
+        check(client.post(base + '/pick', json={'set_id': 'other'}, headers=headers).json()['status'] == 'refused', 'arbitrary set refused')
+        check(client.post(base + '/refresh', headers=headers).json()['status'] == 'applied', 'refresh route')
+        with mock.patch.object(st, 'read_standards_link', return_value={'status': 'applied'}) as read:
+            check(client.post(base + '/link', json={'url': 'https://public.example/s'}, headers=headers).status_code == 200 and read.called, 'link route dispatch')
+        ss.update_unit(u['id'], {'standards': [STANDARD['code']]})
+        detail = client.get(f'/api/study/units/{u["id"]}?member_id=student', headers={'x-member-token': 'student'}).json()
+        check(detail['standards'] == [{'code': STANDARD['code'], 'text': STANDARD['text']}], 'unit standard texts')
+        check(client.delete(f'/api/study/units/{u["id"]}/standards/{STANDARD["code"]}', headers=headers).status_code == 200, 'remove route')
+        check(client.delete(base, headers=headers).json()['status'] == 'cleared', 'clear route')
+        with mock.patch.object(storage, 'update_settings') as save:
+            check(client.post('/api/settings', json={'school_state': 'zz'}).status_code == 400 and not save.called, 'invalid state not saved')
+            check(client.post('/api/settings', json={'school_state': 'tn', 'standards_api_key': 'replacement-test-key'}).status_code == 200, 'settings save')
+            check(save.call_args.args[0]['school_state'] == 'TN' and save.call_args.args[0]['standards_api_key'] == 'replacement-test-key', 'normalized state and write only key stored')
+
+
+def scenario_enforced_visibility():
+    u, m, c = fixture()
+    storage.add_member({'id': 'adult', 'name': 'Adult', 'role': 'adult'})
+    base = f'/api/study/classes/{c["id"]}'
+    with mock.patch.object(auth, 'enforcing', return_value=True), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        client = TestClient(main.app)
+        for actor in ('parent', 'adult', 'student'):
+            check(client.get(base + '/standards', headers={'x-member-token': actor}).status_code == 200, 'authorized enforced read')
+        for actor in ('parent', 'adult'):
+            headers = {'x-member-token': actor}
+            check(client.put(base + '/subject', json={'subject': 'Science'}, headers=headers).status_code == 200, 'adult enforced write')
+            check(client.put('/api/members/student/school-grade', json={'grade': '7'}, headers=headers).status_code == 200, 'adult grade rule')
+        for actor in ('student', 'sibling', 'helper'):
+            headers = {'x-member-token': actor}
+            check(client.put(base + '/subject', json={'subject': 'Science'}, headers=headers).status_code == 403, 'enforced write denied')
+            check(client.post(base + '/standards/lookup', headers=headers).status_code == 403, 'enforced lookup denied')
+            check(client.delete(base + '/standards', headers=headers).status_code == 403, 'enforced clear denied')
+        storage.update_member('parent', {'scope': {'sees_people': {'kind': 'chosen', 'ids': ['sibling']}}})
+        headers = {'x-member-token': 'parent'}
+        check(client.get(base + '/standards', headers=headers).status_code == 403, 'parent outside child audience')
+        check(client.put(base + '/subject', json={'subject': 'Math'}, headers=headers).status_code == 403, 'scope on writes too')
+
+
+def scenario_build_context_and_semantic_cover():
+    u, m, c = fixture()
+    ss.add_point(u['id'], m['id'], 'Cells', 'Cells are living units.')
+    for material in ss.list_materials(u['id']):
+        ss.update_material(material['id'], {'digested_hash': material['text_hash']})
+    with mock.patch.object(model_pools, 'credentials', return_value=('fake', 'fake')), mock.patch.object(model_pools, 'call_pool_json', return_value={}) as pool:
+        sa.update_unit(u['id'], foreground=True, now=NOW, settings=SETTINGS)
+        known = json.loads(pool.call_args.args[3])
+        check(pool.call_args.kwargs['workflow'] == 'study_unit' and known.pop('student') == 'Student: grade 7, Tennessee. Subject: Science.', 'build has context')
+        check(pool.call_args.args[2] == sa._GENERATION_SYSTEM + ' ' + st.CONTEXT_RULE, 'build grade rule')
+        storage.update_member('student', {'school_grade': None})
+        storage.update_school_class(c['id'], {'name': 'Advisory'})
+        known['course'] = 'Advisory'
+        sa.update_unit(u['id'], foreground=True, now=NOW, settings={})
+        check(pool.call_args.args[3] == json.dumps(known, ensure_ascii=False) and pool.call_args.args[2] == sa._GENERATION_SYSTEM, 'unset build payload and system byte identical')
+    storage.update_school_class(c['id'], {'standards': [STANDARD]})
+    ss.update_unit(u['id'], {'standards': [STANDARD['code']]})
+    st.queue_standard_material(u['id'], NOW)
+    pseudo = next(row for row in ss.list_materials(u['id']) if row['source'] == 'standard')
+    p = ss.add_point(u['id'], pseudo['id'], 'Cells', 'Membranes surround cells.', source='standard', standard_code=STANDARD['code'])
+    ss.update_material(pseudo['id'], {'digested_hash': pseudo['text_hash']})
+    m = ss.update_material(m['id'], {'text': 'A membrane wraps each cell.'})
+    raw = {'topics': [{'name': 'Cells', 'material_id': m['id'], 'points': ['Each cell has an outer membrane.'], 'covers_standard_points': [p['id']]}]}
+    with mock.patch.object(sa, '_pool_call', return_value=raw):
+        sa.update_unit(u['id'], foreground=True, now=NOW, settings={})
+    retired = next(row for row in ss.list_points(u['id']) if row['id'] == p['id'])
+    check(retired['hidden'] and retired['superseded'], 'paraphrased material coverage retires supplement')
+    fresh = ss.get_material(pseudo['id'])
+    sa._write_outline(u['id'], [fresh], [{'id': fresh['id'], 'text': fresh['text']}],
+                      [{'material_id': fresh['id'], 'topic': 'Cells', 'text': p['text'], 'standard_code': STANDARD['code']}], NOW.date())
+    check(next(row for row in ss.list_points(u['id']) if row['id'] == p['id'])['hidden'], 'covered supplement stays retired on later outline')
+
+
+if __name__ == '__main__':
+    for name, function in list(globals().items()):
+        if name.startswith('scenario_'):
+            function()
+            print('PASS', name)

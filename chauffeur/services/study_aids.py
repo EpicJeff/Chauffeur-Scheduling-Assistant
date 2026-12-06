@@ -58,7 +58,7 @@ def _compute_line(unit, materials, now):
     drip = False
     for material in materials:
         meta = material.get('meta') or {}
-        if material.get('hidden') or meta.get('gone'):
+        if material.get('hidden') or meta.get('gone') or material.get('source') == 'standard':
             continue
         drip = drip or bool(meta.get('drip'))
         if ((meta.get('drip') and _has_passed(meta.get('unlock_at'), now))
@@ -83,7 +83,7 @@ def taught_line(unit_id, now=None):
 
 def is_taught(material, line):
     return not material.get('hidden', False) and (
-        line['effective'] is None or material['position'] <= line['effective'])
+        material.get('source') == 'standard' or line['effective'] is None or material['position'] <= line['effective'])
 
 
 def set_hand_line(unit_id, position):
@@ -574,8 +574,17 @@ def _pool_call(workflow, user, foreground, now, settings):
             # scheduled work cannot overspend the household's automatic cap.
             storage.set_app_state('study_calls', dict(date=date, count=count + 1))
     try:
+        system = _OUTLINE_SYSTEM if workflow == 'study_outline' else _GENERATION_SYSTEM
+        if workflow in ('study_standards_split', 'study_standards_match'):
+            from services import standards
+            system = standards.SPLIT_SYSTEM if workflow == 'study_standards_split' else standards.MATCH_SYSTEM
+        elif workflow in ('study_outline', 'study_unit'):
+            # Preserve the original system byte for byte without optional context.
+            if json.loads(user).get('student'):
+                from services import standards
+                system += ' ' + standards.CONTEXT_RULE
         reply = model_pools.call_pool_json(
-            'heavy', api_key, _OUTLINE_SYSTEM if workflow == 'study_outline' else _GENERATION_SYSTEM, user,
+            'heavy', api_key, system, user,
             background=not foreground, workflow=workflow, strict_json=True,
             timeout_s=90, settings=settings)
     except deletion.Cancelled:
@@ -772,7 +781,12 @@ def sanitize_outline_output(raw, material_ids, existing_topics):
             if not key or key in seen:
                 continue
             seen.add(key)
-            points.append(dict(material_id=mid, topic=name, text=text.strip()))
+            item = dict(material_id=mid, topic=name, text=text.strip())
+            if isinstance(row.get('standard_code'), str):
+                item['standard_code'] = row['standard_code']
+            if isinstance(row.get('covers_standard_points'), list):
+                item['covers_standard_points'] = [pid for pid in row['covers_standard_points'] if isinstance(pid, str)]
+            points.append(item)
             if len(points) == 80:
                 return points
     return points
@@ -937,6 +951,19 @@ def _write_outline(unit_id, pending, sent, clean, today):
         kept = set(meta.get('outline_points') or []) if meta.get('outline_hash') == material['text_hash'] else set()
         deferred = list(meta.get('outline_deferred') or []) if meta.get('outline_hash') == material['text_hash'] else []
         points = study_store.list_points(unit_id)
+        # Real material wins over a supplement, including paraphrases explicitly
+        # identified by this existing outline call. Never retire on a failed write.
+        if material.get('source') != 'standard':
+            for item in clean:
+                if item['material_id'] != material['id']:
+                    continue
+                for point in points:
+                    if (not point['hidden'] and point.get('source') == 'standard'
+                            and (_front(point['text']) == _front(item['text'])
+                                 or point['id'] in item.get('covers_standard_points', []))):
+                        _retire_point(unit_id, point, bool(meta.get('rebuild')))
+                        study_store.update_point(point['id'], {'superseded': True})
+            points = study_store.list_points(unit_id)
         own = {_front(p['text']): p for p in points if p['material_id'] == material['id']}
         other = {_front(p['text']) for p in points if not p['hidden'] and p['material_id'] != material['id']}
         visible = sum(not p['hidden'] for p in points)
@@ -944,6 +971,8 @@ def _write_outline(unit_id, pending, sent, clean, today):
             if point['material_id'] != material['id'] or _front(point['text']) in other:
                 continue
             old = own.get(_front(point['text']))
+            if old and material.get('source') == 'standard' and old.get('superseded'):
+                continue
             if old:
                 if old['hidden'] and visible >= 600:
                     if len(deferred) < 600 and not any(_front(p['text']) == _front(point['text']) for p in deferred):
@@ -955,7 +984,9 @@ def _write_outline(unit_id, pending, sent, clean, today):
                 visible += int(old['hidden'])
                 kept.add(old['id'])
             elif visible < 600:
-                saved = study_store.add_point(unit_id, material['id'], point['topic'], point['text'], today)
+                saved = study_store.add_point(unit_id, material['id'], point['topic'], point['text'], today,
+                    source='standard' if material.get('source') == 'standard' else None,
+                    standard_code=point.get('standard_code'))
                 own[_front(point['text'])] = saved
                 kept.add(saved['id'])
                 visible += 1
@@ -980,11 +1011,15 @@ def _write_outline(unit_id, pending, sent, clean, today):
                 if key in keys:
                     continue
                 old = own.get(key)
+                if old and material.get('source') == 'standard' and old.get('superseded'):
+                    continue
                 if old:
                     study_store.update_point(old['id'], dict(topic=point['topic'], hidden=False, tries=0))
                     saved = old
                 else:
-                    saved = study_store.add_point(unit_id, material['id'], point['topic'], point['text'], today)
+                    saved = study_store.add_point(unit_id, material['id'], point['topic'], point['text'], today,
+                        source='standard' if material.get('source') == 'standard' else None,
+                        standard_code=point.get('standard_code'))
                 kept.add(saved['id'])
                 keys.add(key)
                 visible += 1
@@ -1080,19 +1115,42 @@ def _finish_rebuild_sections(unit_id):
             study_store.update_unit(unit_id, {'rebuild_sections': []})
 
 
+def thin_unit(unit_id, now=None):
+    unit = study_store.get_unit(unit_id)
+    if not unit:
+        return False
+    materials = study_store.list_materials(unit_id)
+    line = _compute_line(unit, materials, _now(now))
+    taught = {m['id']: m for m in materials if m.get('source') != 'standard'
+              and m.get('readable') and m.get('text') and is_taught(m, line)}
+    points = [p for p in study_store.list_points(unit_id, False)
+              if p['material_id'] in taught and p.get('source') != 'standard']
+    return len(points) < 8 or sum(len(m['text'].strip()) for m in taught.values()) < 1500
+
+
 def _update_unit(unit_id, *, foreground=False, now=None, settings=None):
+    from services import standards
     result = dict(status='nothing new', retry_at=None, sections=0, cards=0, kept=0)
     unit = study_store.get_unit(unit_id)
     if unit is None:
         return result
+    if unit.get('standards'):
+        standards.queue_standard_material(unit_id, now)
     pending = _pending(unit_id)
     points = _buildable(unit_id)
     if not pending and not points:
+        if standards.needs_match(unit):
+            matched = standards.match_unit(unit_id, now=now, settings=settings)
+            result['status'] = 'updated' if matched['status'] == 'matched' else 'waiting'
+            result['retry_at'] = matched.get('retry_at')
         _finish_rebuild_sections(unit_id)
         return result
     now = _now(now)
     settings = (storage.get_settings() or {}) if settings is None else settings
     payload = dict(unit=unit['name'], course=_unit_course_name(unit))
+    context = standards.student_context(storage.get_member(unit['member_id']), standards.unit_class(unit), now.date(), settings)
+    if context:
+        payload['student'] = context
     materials = {m['id']: m for m in study_store.list_materials(unit_id)}
     if pending:
         if foreground:
@@ -1106,6 +1164,21 @@ def _update_unit(unit_id, *, foreground=False, now=None, settings=None):
                         'No lesson-plan points. At most 80 points.',
             existing_topics=list(dict.fromkeys(p['topic'] for p in study_store.list_points(unit_id, False))),
             materials=sent)
+        supplemental = [p for p in study_store.list_points(unit_id, False) if p.get('source') == 'standard']
+        if supplemental:
+            payload['standard_points'] = [dict(id=p['id'], text=p['text']) for p in supplemental]
+            payload['instruction'] += (' When real material covers a standard point, include its id in '
+                                       'covers_standard_points on that topic, only when the returned points cover its idea.')
+        standard_mids = {mid for mid, m in materials.items() if m.get('source') == 'standard'}
+        if any(m['id'] in standard_mids for m in sent):
+            payload['matched_standards'] = standards.unit_standards(unit)
+            payload['instruction'] += (' For standards material, use only the matched standards text; '
+                                       'do not add outside knowledge. Include standard_code on each topic. '
+                                       'Stay inside the existing unit topics.')
+            payload['material_points'] = [dict(topic=p['topic'], text=p['text'])
+                                          for p in study_store.list_points(unit_id, False)
+                                          if p.get('source') != 'standard']
+            payload['instruction'] += ' Do not duplicate ideas already covered by material_points.'
         workflow = 'study_outline'
     else:
         line = _compute_line(unit, list(materials.values()), now)
@@ -1140,12 +1213,19 @@ def _update_unit(unit_id, *, foreground=False, now=None, settings=None):
             return result
         if pending:
             clean = sanitize_outline_output(reply, [m['id'] for m in sent], payload['existing_topics'])
+            if any(m['id'] in standard_mids for m in sent):
+                allowed = {r['code'] for r in standards.unit_standards(study_store.get_unit(unit_id))}
+                topic_names = {t.casefold() for t in payload['existing_topics']}
+                clean = [p for p in clean if p['material_id'] not in standard_mids
+                         or (p.get('standard_code') in allowed and p['topic'].casefold() in topic_names)]
             _write_outline(unit_id, pending, sent, clean, now.date())
         else:
             clean = sanitize_build_output(reply, [p['id'] for p in sent])
             _write_build(unit_id, sent, clean, materials, now.date(), result)
         _finish_rebuild_sections(unit_id)
         study_store.update_unit(unit_id, {'status_line': ''})
+    if pending:
+        standards.match_unit(unit_id, now=now, settings=settings)
     result['status'] = 'updated'
     return result
 
@@ -1387,7 +1467,7 @@ def test_eve_rows(today=None, days_before=None, member_ids=None):
         tasks = [t for t in storage.get_kid_tasks(mid) if t.get('kind') == 'test'
                  and t.get('status') != 'done' and start <= (t.get('due_date') or '') <= end]
         attempts = study_store.list_attempts(mid) if tasks else []
-        tests = {t['id']: t for t in study_store.list_tests()} if tasks else {}
+        tests = {t['id']: t for t in study_store.list_tests(member_id=mid)} if tasks else {}
         for task in storage.decorate_kid_tasks(tasks):
             ids = [uid for uid in link_test(task) if (study_store.get_unit(uid) or {}).get('member_id') == mid]
             history = [a for a in attempts if tests.get(a['test_id'], {}).get('task_id') == task['id']]
@@ -1487,6 +1567,8 @@ def short_review(task_id, member_id, n=None, sent_by=None):
                     and not study_store.list_attempts(member_id, old['id']) \
                     and not study_store.list_pending(member_id, old['id']):
                 study_store.delete_test(old['id'])
+            elif old.get('kind') == 'review':
+                study_store.update_review_delivery(old['id'], {'delivery_pending': False})
         review = study_store.save_draw(task_id, member_id, ids, questions, today=now.date(), kind='review', sent_by=sent_by)
         if sent_by:
             study_store.update_review_delivery(review['id'], {'delivery_pending': True})
@@ -1683,6 +1765,8 @@ def run_daily(now=None, settings=None):
             hide_plan_cards()
             storage.set_app_state('study_plan_cards_v2', True)
         settings = (storage.get_settings() or {}) if settings is None else settings
+        from services import standards
+        standards.refresh_grades(now=now, settings=settings)
         cap = _daily_cap(settings)
         if cap == 0:
             return counts
@@ -1705,9 +1789,11 @@ def run_daily(now=None, settings=None):
                     for uid in ids:
                         soonest[uid] = min(soonest.get(uid, task['due_date']), task['due_date'])
                 for unit in units:
+                    if unit.get('standards'):
+                        standards.queue_standard_material(unit['id'], now)
                     rows = _pending(unit['id'])
                     points = _buildable(unit['id'])
-                    if rows or points:
+                    if rows or points or standards.needs_match(unit):
                         oldest = min((r['added_on'] for r in rows + points), default=today)
                         pending.append((unit, oldest))
             pending.sort(key=lambda pair: (pair[0]['id'] not in soonest,
