@@ -3,6 +3,10 @@ from copy import deepcopy
 import math
 import re
 
+from services.twin_fixtures import _building_base
+from services.twin_register import to_world
+from services.twin_terrain import ground_at
+
 OPS = ('add_porch_stair', 'update_porch_stair', 'delete_porch_stair')
 FIELDS = ('at', 'width_ft', 'riser_in', 'tread_in', 'treads', 'rail', 'materials')
 EPS = 1e-6
@@ -84,19 +88,23 @@ def porch_stair_frame(building, room, stair):
                 axis=side['axis'], out=side['out'], length=width, start=start)
 
 
-def porch_stair_footprint(building, room, stair, porch=None, ground_height=0):
-    """Flight rectangle in local feet, using the read floor-to-grade height.
+def porch_stair_footprint(building, room, stair, porch=None, ground_height=None, *, model=None):
+    """Flight rectangle in local feet, using the rendered base and lot ground.
 
-    Without a ground sample, grade is zero, as on the flat read path. Keep
-    the riser count and tread run in step with stairFlight and porch_stairs.js.
+    An explicit ground sample overrides the terrain lookup. Without a model,
+    the lot is flat. Keep the riser count in step with porch_stairs.js.
     """
     frame = porch_stair_frame(building, room, stair)
     if frame is None:
         return None
     porch = porch or room
     level = next((l for l in building.get('levels', []) if l['id'] == room.get('level')), {})
-    floor = porch.get('floor', level.get('elevation', 0)) + room.get('floor_offset_ft', 0)
-    drop = max(0, building.get('base', 0) + floor - ground_height)
+    floor = porch.get('floor')
+    floor = (level.get('elevation', 0) if floor is None else floor) + room.get('floor_offset_ft', 0)
+    model = model or {}
+    if ground_height is None:
+        ground_height = ground_at(model.get('site', {}).get('terraces', []), to_world(building, stair['at']))
+    drop = max(0, _building_base(model, building) + floor - ground_height)
     count = max(1, math.ceil(drop / (stair.get('riser_in', 7) / 12)))
     run = count * stair.get('tread_in', 11) / 12
     def point(u, v):
@@ -111,14 +119,14 @@ def _footprints_overlap(a, b):
             length = math.dist(p, q)
             axis = [-(q[1]-p[1])/length, (q[0]-p[0])/length]
             first, second = ([_dot(v, axis) for v in points] for points in (a, b))
-            if min(max(first), max(second)) - max(min(first), min(second)) <= 1e-9:
+            if min(max(first), max(second)) - max(min(first), min(second)) <= EPS:
                 return False
     return True
 
 
-def porch_stair_overlap_error(building, room, porch):
+def porch_stair_overlap_error(building, room, porch, *, model=None):
     footprints = [f for stair in porch.get('stairs', [])
-                  if (f := porch_stair_footprint(building, room, stair, porch)) is not None]
+                  if (f := porch_stair_footprint(building, room, stair, porch, model=model)) is not None]
     if any(_footprints_overlap(f, other) for i, f in enumerate(footprints) for other in footprints[:i]):
         return 'Those stairs would run into each other.'
 

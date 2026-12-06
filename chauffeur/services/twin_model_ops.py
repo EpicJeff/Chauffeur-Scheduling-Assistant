@@ -7,6 +7,7 @@ from services import twin_model, twin_model_graph as graph
 from services import twin_model_hosts as hosts, twin_model_roofs as roofs
 from services.twin_model_supports import carry_fields, edge_pairs, normalize_host, normalize_support, is_supported
 from services import twin_porch_posts, twin_porch_stairs
+from services.twin_terrain import intersects
 
 
 _EPS = 1e-9
@@ -813,7 +814,6 @@ def _merge_joint(building, joint, before):
                 graph._delta(polygon[i-1], p), graph._delta(p, polygon[(i+1) % len(polygon)]))) > _EPS]
             if len(corners) < 3:
                 raise Refused('A porch needs at least three corners.')
-            from services.twin_terrain import intersects
             if any(intersects(a, b, c, d)
                    for i, (a, b) in enumerate(roofs._segments(polygon))
                    for j, (c, d) in enumerate(roofs._segments(polygon))
@@ -825,9 +825,18 @@ def _merge_joint(building, joint, before):
             a, b = (positions[j] for j in ends)
             length = math.dist(a, b)
             for stair in detail.get('stairs', []):
-                side = twin_porch_stairs.stair_side(building, room, stair)
-                if side is None or not any(_collinear_overlap(side['a'], side['b'],
-                         *(positions[j] for j in w['joints'])) is not None for w in walls):
+                # A derived side can span several collinear walls. Attach by
+                # the foot itself, so an untouched wall keeps its stairs.
+                nearest = None
+                for wall in building['walls']:
+                    if not _bounds_wall(room, wall, positions):
+                        continue
+                    distance, t, _ = twin_porch_posts._project(
+                        stair['at'], *(positions[j] for j in wall['joints']))
+                    if (_EPS < t < 1 - _EPS and distance <= 1 + twin_porch_stairs.EPS
+                            and (nearest is None or distance < nearest[0])):
+                        nearest = distance, wall
+                if nearest is None or nearest[1] not in walls:
                     continue
                 _, t, point = twin_porch_posts._project(stair['at'], a, b)
                 half = stair.get('width_ft', 4)/2
@@ -2848,7 +2857,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             if old_room and twin_model._same_outline(old_room['polygon'], room['polygon']):
                 continue
             detail = next((p for p in building.get('porches_detail', []) if p.get('id') == room['id']), {})
-            if reason := twin_porch_stairs.porch_stair_overlap_error(building, room, detail):
+            if reason := twin_porch_stairs.porch_stair_overlap_error(building, room, detail, model=model):
                 raise Refused(reason)
     if kind == 'add_porch':
         room = _find(building, 'rooms', porch_id)

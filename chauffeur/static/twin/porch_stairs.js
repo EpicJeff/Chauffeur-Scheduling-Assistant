@@ -2,6 +2,7 @@
 // handles and the porch stair card (docs/design/room-sides-and-porch-stairs.md).
 // Pure plan geometry in building-local feet; no THREE, no DOM.
 import { allPorches } from './gutter_presence.js';
+import { buildingBase, groundAt } from './twin_ground.js';
 
 export const PORCH_STAIR = {
   width_ft: { min: 2, fallback: 4 },
@@ -101,33 +102,38 @@ export function porchStairFrame(building, room, stair) {
     axis: side.axis, out: side.out, length: width, start };
 }
 
-// Mirror twin_porch_stairs: the read floor-to-grade height, one tread minimum.
-// Callers with a ground sample can supply its world height; flat grade is zero.
-export function porchStairFootprint(building, room, stair, porch = room, groundHeight = 0) {
+// Mirror twin_porch_stairs: the rendered base and lot ground, one tread minimum.
+// An explicit ground sample overrides the terrain lookup; no plan means flat grade.
+export function porchStairFootprint(building, room, stair, porch = room, groundHeight = null, plan = null) {
   const frame = porchStairFrame(building, room, stair);
   if (!frame) return null;
   const level = building.levels?.find(l => l.id === room.level);
   const floor = (porch.floor ?? level?.elevation ?? 0) + (room.floor_offset_ft || 0);
-  const drop = Math.max(0, (building.base || 0) + floor - groundHeight);
+  if (groundHeight == null) {
+    const angle = (building.rotation || 0) * Math.PI / 180, pos = building.position || [0, 0];
+    const [x, y] = stair.at, c = Math.cos(angle), s = Math.sin(angle);
+    groundHeight = groundAt(plan, pos[0] + x * c - y * s, pos[1] + x * s + y * c);
+  }
+  const drop = Math.max(0, buildingBase(plan, building) + floor - groundHeight);
   const count = Math.max(1, Math.ceil(drop / ((stair.riser_in ?? 7) / 12)));
   const run = count * (stair.tread_in ?? 11) / 12;
-  const point = (u,v) => frame.a.map((n,i) => n + frame.axis[i]*u + frame.out[i]*v);
-  return [point(0,0),point(frame.length,0),point(frame.length,run),point(0,run)];
+  const point = (u, v) => frame.a.map((n, i) => n + frame.axis[i] * u + frame.out[i] * v);
+  return [point(0, 0), point(frame.length, 0), point(frame.length, run), point(0, run)];
 }
 
-function footprintsOverlap(a,b) {
-  for (const polygon of [a,b]) for (const [i,p] of polygon.entries()) {
-    const q=polygon[(i+1)%polygon.length],length=Math.hypot(...sub(q,p));
-    const axis=[-(q[1]-p[1])/length,(q[0]-p[0])/length];
-    const first=a.map(p=>dot(p,axis)),second=b.map(p=>dot(p,axis));
-    if(Math.min(Math.max(...first),Math.max(...second))-Math.max(Math.min(...first),Math.min(...second))<=1e-9) return false;
+function footprintsOverlap(a, b) {
+  for (const polygon of [a, b]) for (const [i, p] of polygon.entries()) {
+    const q = polygon[(i + 1) % polygon.length], length = Math.hypot(...sub(q, p));
+    const axis = [-(q[1] - p[1]) / length, (q[0] - p[0]) / length];
+    const first = a.map(p => dot(p, axis)), second = b.map(p => dot(p, axis));
+    if (Math.min(Math.max(...first), Math.max(...second)) - Math.max(Math.min(...first), Math.min(...second)) <= EPS) return false;
   }
   return true;
 }
 
-export function porchStairOverlapError(building, room, porch) {
-  const footprints=(porch.stairs || []).map(s=>porchStairFootprint(building,room,s,porch)).filter(Boolean);
-  return footprints.some((f,i)=>footprints.slice(0,i).some(other=>footprintsOverlap(f,other)))
+export function porchStairOverlapError(building, room, porch, plan = null) {
+  const footprints = (porch.stairs || []).map(s => porchStairFootprint(building, room, s, porch, null, plan)).filter(Boolean);
+  return footprints.some((f, i) => footprints.slice(0, i).some(other => footprintsOverlap(f, other)))
     ? 'Those stairs would run into each other.' : null;
 }
 

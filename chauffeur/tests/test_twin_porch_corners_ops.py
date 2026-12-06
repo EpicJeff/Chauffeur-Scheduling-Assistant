@@ -103,6 +103,14 @@ class Corners(unittest.TestCase):
         after, _ = ops.apply(model, edit('delete', id='j1'))
         self.assertEqual(len(after['buildings'][0]['rooms'][0]['polygon']), 4)
         self.assertEqual([s['at'] for s in detail(after)['stairs']], [[4, 0], [12, 0]])
+        # A derived room side spans the tap-split joint, but only the stair
+        # whose own foot is on a merged wall should be carried.
+        for at, expected in (([4, 0], [4, 0]), ([12, 0], [10, 2])):
+            with self.subTest(at=at):
+                model = outline([[0, 0], [8, 0], [16, 0], [16, 8], [0, 8]],
+                                [dict(at=at, width_ft=2)])
+                after, _ = ops.apply(model, edit('delete', id='j2'))
+                self.assertEqual(detail(after)['stairs'][0]['at'], expected)
 
     def test_new_inside_corner_and_later_side_moves(self):
         model = house()
@@ -176,11 +184,53 @@ for(const c of input.cases) {
         removed, _ = ops.apply(pulled, edit('delete', id=new_joint))
         self.assertEqual(detail(removed)['columns'], detail(pulled)['columns'])
         fixtures = []
-        for m in (model, outline(L, [dict(at=[8, 4], width_ft=2), dict(at=[6, 6], width_ft=2)])):
+        flat = outline(L, [dict(at=[8, 4], width_ft=2), dict(at=[6, 6], width_ft=2)])
+        raised = copy.deepcopy(flat)
+        high = copy.deepcopy(flat)
+        from services.twin_register import to_world
+        for m, polygon, height in (
+                (raised, [[-1, -1], [13, -1], [13, 13], [-1, 13]], 2.5),
+                (high, [[1, 1], [3, 1], [3, 3], [1, 3]], 4)):
             b = m['buildings'][0]
-            fixtures.append(dict(building=bridge.flatten(m)['buildings'][0], room=b['rooms'][0], porch=detail(m),
-                                 footprints=[stairs.porch_stair_footprint(b, b['rooms'][0], s, detail(m)) for s in detail(m)['stairs']],
-                                 error=stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(m))))
+            b.update(position=[40, 20], rotation=90)
+            m['site']['terraces'] = [dict(polygon=[to_world(b, p) for p in polygon], height=height, blend=0)]
+        high['buildings'][0]['foundation'] = dict(mode='auto', offset_ft=1)
+        detail(high)['stairs'] = [dict(at=[11, 4], width_ft=2), dict(at=[6, 11], width_ft=2)]
+        saved_base = copy.deepcopy(high['buildings'][0])
+        saved_base.pop('foundation')
+        self.assertIsNone(stairs.porch_stair_overlap_error(saved_base, saved_base['rooms'][0], detail(high), model=high))
+        # Keep the raised lot below a valid fixed plinth while retaining the
+        # same absolute porch top as the flat fixture (3 ft).
+        raised['buildings'][0]['base'] = 3
+        detail(raised)['floor'] = 0
+        null_floor = copy.deepcopy(flat)
+        detail(null_floor)['floor'] = None
+        null_floor['buildings'][0]['levels'][0]['elevation'] = 3
+        for m, expected_run, expected_overlap in (
+                (flat, 6 * 11/12, True), (raised, 11/12, False),
+                (high, 14 * 11/12, True), (null_floor, 6 * 11/12, True)):
+            b = m['buildings'][0]
+            footprint = stairs.porch_stair_footprint(b, b['rooms'][0], detail(m)['stairs'][0], detail(m), model=m)
+            self.assertAlmostEqual(math.dist(footprint[0], footprint[-1]), expected_run)
+            self.assertEqual(bool(stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(m), model=m)), expected_overlap)
+            if m['site'].get('terraces'):
+                terrain_op = edit('move_joint', joint='j0', to=[-1, 0])
+                if expected_overlap:
+                    self.refused(m, terrain_op, 'Those stairs would run into each other.')
+                else:
+                    ops.apply(m, terrain_op)
+        touching = []
+        for penetration in (0, .5e-6, 2e-6):
+            m = outline(L, [dict(at=[7, 4], width_ft=2), dict(at=[6, 5+11/12-penetration], width_ft=2)])
+            detail(m)['floor'] = 0
+            b = m['buildings'][0]
+            self.assertEqual(bool(stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(m))), penetration > 1e-6)
+            touching.append(m)
+        for m in (model, flat, raised, high, null_floor, *touching):
+            b = m['buildings'][0]
+            fixtures.append(dict(plan=bridge.flatten(m), room=b['rooms'][0], porch=detail(m),
+                                 footprints=[stairs.porch_stair_footprint(b, b['rooms'][0], s, detail(m), model=m) for s in detail(m)['stairs']],
+                                 error=stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(m), model=m)))
         code, output = run_node(PRELUDE + r'''
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
 const stair=await import(file('static/twin/porch_stairs.js'));
@@ -191,9 +241,14 @@ for(const name of ['porches','porches_detail']) {
  assert.deepEqual(p.stairs,input.expected.stairs);assert.deepEqual(p.columns,input.expected.columns);
 }
 for(const f of input.fixtures) {
- const actual=f.porch.stairs.map(s=>stair.porchStairFootprint(f.building,f.room,s,f.porch));
+ const b=f.plan.buildings[0];
+ const actual=f.porch.stairs.map(s=>stair.porchStairFootprint(b,f.room,s,f.porch,null,f.plan));
  assert.deepEqual(actual,f.footprints);
- assert.equal(stair.porchStairOverlapError(f.building,f.room,f.porch),f.error);
+ assert.equal(stair.porchStairOverlapError(b,f.room,f.porch,f.plan),f.error);
+ if(f.plan.site.terraces?.length) {
+  const op={op:'move_joint',building:b.id,joint:'j0',to:[-1,0]};
+  assert.equal(applyLocal(f.plan,op)===null,!!f.error,'terrain-aware preview refusal');
+ }
 }
 const layouts=input.plans.map(plan=>{
  const b=plan.buildings[0],p=b.porches[0];
