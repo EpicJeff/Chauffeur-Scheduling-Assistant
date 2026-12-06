@@ -219,8 +219,10 @@ const drag={button:0,pointerId:2,clientX:h.screen[0],clientY:h.screen[1]};
 const beforeClick=ops.length;assert.ok(terrain.pointerDown(drag));terrain.pointerUp(drag,false);assert.equal(ops.length,beforeClick,'a corner click creates no history round');
 const dragMaterials=new THREE.MeshStandardMaterial().id;
 assert.ok(terrain.pointerDown(drag));terrain.pointerMove({...drag,clientX:drag.clientX+15});
+assert.equal(terrain.dragging(),true,'terrain vertex drag blocks scene work');
 assert.equal(new THREE.MeshStandardMaterial().id,dragMaterials+1,'wall-bearing pad drag creates no material');
 terrain.pointerUp({...drag,clientX:drag.clientX+15},false);
+assert.equal(terrain.dragging(),false);
 await new Promise(r=>setTimeout(r,0));assert.equal(ops.at(-1).op,'update_pad');assert.notDeepEqual(ops.at(-1).polygon,ops[0].polygon);
 plan.site.terraces.push({id:'upper',polygon:[[14,14],[27,14],[27,27],[14,27]],height:0,blend:6},
   {id:'distant',polygon:[[32,32],[36,32],[36,36],[32,36]],height:2,blend:0});
@@ -257,15 +259,18 @@ const layoutRows=()=>padRows().map((row,i)=>{row.getBoundingClientRect=()=>({top
 let rows=layoutRows(),beforeList=ops.length;
 listPointer(rows[0],'pointerdown',22);assert.equal(rows[0].capture,31);
 listPointer(rows[0],'pointermove',149);
+assert.equal(terrain.dragging(),true,'pad reorder drag also blocks scene work');
 assert.equal(ops.length,beforeList,'moving previews only');
 assert.equal(descendants(card).find(n=>n.className==='editor-pad-drop').hidden,false,'visible drop line');
 listPointer(rows[0],'pointerup',149);await tick();
+assert.equal(terrain.dragging(),false);
 assert.deepEqual(ops.slice(beforeList),[{op:'reorder_pad',id:'distant',to:0}],'one drop, one history operation');
 assert.deepEqual(plan.site.terraces.map(p=>p.id),['distant','pad','upper']);
 rows=layoutRows();beforeList=ops.length;
 listPointer(rows[0],'pointerdown',22);listPointer(rows[0],'pointermove',40);listPointer(rows[0],'pointerup',40);await tick();
 assert.equal(ops.length,beforeList,'drop in place creates no history');
 listPointer(rows[0],'pointerdown',22);listPointer(rows[0],'pointermove',149);listPointer(rows[0],'pointercancel',149);await tick();
+assert.equal(terrain.dragging(),false,'cancel clears drag activity');
 assert.equal(ops.length,beforeList,'cancel creates no history');assert.equal(rows[0].capture,null);
 // Reverse-direction drag and a synthesized post-drag click must also be safe.
 listPointer(rows[2],'pointerdown',122);listPointer(rows[2],'pointermove',0);listPointer(rows[2],'pointerup',0);

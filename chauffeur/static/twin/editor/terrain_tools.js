@@ -657,6 +657,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   listen(canvas.parentElement, 'twinrebuilt', refresh);
   signal.addEventListener('abort', () => { disposeSlots(); cancelPadDrag(); if (gesture) pointerUp({ pointerId: gesture.pointer }, true); clearStatus(); dock?.properties.clear(card); clearGraphics(); previewLine.geometry.dispose(); group.removeFromParent(); material.dispose(); focusedMaterial.dispose(); layer.remove(); card.remove(); if (!existingOpen) open.remove(); view.controls.removeEventListener('change', graphics); }, { once: true });
   return { show, choose, startDrawing, refresh, hit, begin, padHits, pointerArmedDown, pointerDown, pointerMove, pointerUp,
+    dragging: () => !!(gesture?.moved || padDrag?.moved),
     visibilitySelection: () => chosen && {id:chosen.id,kind:'pad'},
     selectionChanged(state) { if (state.id && chosen) close(); }, cancel: close, handles: () => handles };
 }

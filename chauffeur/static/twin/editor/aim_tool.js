@@ -35,7 +35,7 @@ export function aimTool({ at, aim, cone_deg = 90, onCommit }) {
     try { await onCommit(next); saved = next; } catch (error) { restore(); throw error; }
   }
   draw();
-  return { preview, begin() { if (!stopped) dragging = true; },
+  return { preview, dragging: () => dragging, begin() { if (!stopped) dragging = true; },
     move(value) { if (dragging && !stopped && value?.every(Number.isFinite) && Math.hypot(...value.map((v, i) => v - at[i])) > 1e-8) { current.aim = [...value]; draw(); } },
     cone(value) { if (!stopped && Number.isFinite(value) && value >= 10 && value <= 160) { current.cone_deg = value; draw(); } },
     async end(cancel = false) { if (!dragging) return; dragging = false; if (cancel) restore(); else await commit(); },

@@ -56,6 +56,25 @@ await test('sends_in_order_one_at_a_time',async()=>{
   assert.deepEqual(h.queue.state(),{saved:true,saving:0,unsaved:0});
 });
 
+await test('history_owned_rounds_precede_waiting_releases_without_blocking_send',async()=>{
+  const h=setup(),ready=deferred(),later=move('W'),owned=move('V');
+  const waiting=h.queue.push({op:later,label:'Later release',ready:ready.promise});
+  await flush();assert.equal(h.calls.length,0,'history wait never occupies send');
+  const first=h.queue.push({op:owned,label:'Owned round',inLane:true});
+  await flush();assert.equal(h.calls.length,1);assert.equal(h.calls[0].op,owned);
+  const ownedPlan=apply(h.initial,owned);
+  assert.deepEqual(h.queue.shown(),apply(ownedPlan,later),'preview replays in history order');
+  h.calls[0].resolve(answer(2,ownedPlan));await first.saved;await flush();
+  assert.equal(h.calls.length,1,'later release still waits for history');
+  const second=h.queue.push({op:owned,label:'Second owned round',inLane:true});
+  const bothOwned=apply(ownedPlan,owned);
+  h.calls[1].resolve(answer(3,bothOwned));await second.saved;await flush();
+  assert.equal(h.calls.length,2);
+  ready.resolve();await flush();assert.equal(h.calls[2].op,later);
+  const final=apply(bothOwned,later);h.calls[2].resolve(answer(4,final));await waiting.saved;
+  assert.deepEqual(h.queue.shown(),final);assert.equal(h.maxActive,1);
+});
+
 await test('second_step_builds_on_first',async()=>{
   const h=setup(), op=move(), first=apply(h.initial,op), second=apply(first,op);
   const a=h.push(op,'First',first), b=h.push(op,'Second');

@@ -66,7 +66,7 @@ export function createEditQueue({ send, onChange, onSignedOut,
 
   async function drain() {
     try {
-      while (steps.length && !stopped) {
+      while (steps.length && steps[0].ready && !stopped) {
         const step = steps[0];
         inFlight = step;
         let result;
@@ -100,19 +100,24 @@ export function createEditQueue({ send, onChange, onSignedOut,
   }
 
   function start() {
-    if (running || stopped || !steps.length) return;
+    if (running || stopped || !steps.length || !steps[0].ready) return;
     running = true;
     void drain();
   }
 
-  function push({ op, label, selection, local = null }) {
+  function push({ op, label, selection, local = null, ready = null, inLane = false }) {
     let resolve, reject;
     const saved = new Promise((a, b) => { resolve = a; reject = b; });
     // Keep the original rejecting promise for callers, even when nobody awaits it.
     saved.catch(() => {});
     const id = `${now()}-${++sequence}`;
-    const step = { id, op, label, selection, resolve, reject, attempt: 0 };
-    steps.push(step);
+    const step = { id, op, label, selection, resolve, reject, attempt: 0, ready: !ready };
+    // A multi-round gesture already owns history. Its next round precedes
+    // releases still waiting for that lane, even if they have local previews.
+    // Waiting releases must not occupy send() and block that next round.
+    const waitingIndex = inLane ? steps.findIndex(other => !other.ready) : -1;
+    if (waitingIndex < 0) steps.push(step);
+    else steps.splice(waitingIndex, 0, step);
     // A step that names a piece the shown house lacks still goes to the server,
     // which refuses it in its own words. Only a step that applied here can later
     // be dropped as depending on a refused one.
@@ -120,6 +125,8 @@ export function createEditQueue({ send, onChange, onSignedOut,
     catch (error) {
       if (!(error instanceof LocalMissing)) console.warn('Local preview failed', error);
     }
+    if (waitingIndex >= 0) replay();
+    if (ready) ready.then(() => { step.ready = true; start(); });
     changed(); start();
     return { id, saved };
   }
