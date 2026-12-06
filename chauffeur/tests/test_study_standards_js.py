@@ -68,7 +68,7 @@ assert.ok(run('schoolStandardsCard(null,{error:"offline"})').includes('Retry'));
 context.rows=[{code:'7.DEMO.1',text:'Water <changes> "state".'},{code:'7.DEMO.2',text:'Ice melts.'}];
 for(const role of ['parent','adult','child','helper']) {
  context.role=role;html=run('studyUnitStandardsHtml(rows,role)');
- assert.ok(html.includes('Standards:')&&!html.includes('<details')&&html.includes('flex flex-wrap items-center gap-1.5'));
+ assert.ok(html.includes('Standards:')&&!html.includes('<details')&&html.includes('flex flex-wrap items-center gap-x-1.5 gap-y-3'));
  assert.equal((html.match(/data-study-standard-text/g)||[]).length,1);
  assert.equal((html.match(/data-study-standard-code=/g)||[]).length,2);
  assert.ok(/data-study-standard-code=[\s\S]*?class="relative -m-2 mr-0 p-2"/.test(html));

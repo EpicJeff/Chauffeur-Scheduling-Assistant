@@ -387,10 +387,19 @@ def scenario_untaught_supplement():
                 if row['source'] != 'standard':
                     ss.update_material(row['id'], {'hidden': True} if reason == 'hidden' else {'meta': {'gone': True}})
         # Read paths must be safe even before the next queue pass hides it.
-        with mock.patch.object(sa, '_pool_call', side_effect=AssertionError('No standards-only practice build')):
-            check(not sa._pool_candidates([u['id']], NOW)[0], reason + ': no candidates')
-            check(sa.build_practice_test('exam', now=NOW)['status'] == 'none', reason + ': practice none')
-            check(sa.draw_or_build('exam', 'student')['status'] == 'none', reason + ': ensure none')
+        check(not sa._pool_candidates([u['id']], NOW)[0], reason + ': no supplement candidates')
+        if reason == 'gone':
+            reply = {'questions': [dict(prompt=f'Cell {i}?', material_id=m['id'],
+                answer={'kind': 'term', 'correct': 'cell'}) for i in range(5)]}
+            with mock.patch.object(sa, '_pool_call', return_value=reply) as pool:
+                check(sa.build_practice_test('exam', foreground=True, now=NOW).get('id'), 'gone: practice built')
+            sent = json.loads(pool.call_args.args[1])['materials']
+            check(sent and all(ss.get_material(row['id'])['source'] != 'standard' for row in sent), 'gone: no standards material sent')
+            check(STANDARD['text'] not in pool.call_args.args[1], 'gone: no standards text sent')
+        else:
+            with mock.patch.object(sa, '_pool_call', side_effect=AssertionError('No standards-only practice build')):
+                check(sa.build_practice_test('exam', now=NOW)['status'] == 'none', reason + ': practice none')
+                check(sa.draw_or_build('exam', 'student')['status'] == 'none', reason + ': ensure none')
         st.queue_standard_material(u['id'], NOW)
         check(ss.get_material(pseudo['id'])['hidden'], reason + ': old supplement hidden')
         if reason == 'line':
@@ -479,6 +488,19 @@ def scenario_gone_canvas_cards_stay_taught():
     check(not next(row for row in detail['materials'] if row['id'] == m['id'])['coming_up'], 'gone material is not coming up')
     check(not next(row for row in detail['cards'] if row['id'] == card['id'])['coming_up'], 'gone card is not coming up')
     check(not next(row for row in detail['sections'] if m['id'] in row['material_ids'])['coming_up'], 'gone section is not coming up')
+    # A non-standards unit also keeps practice when every Canvas item is gone.
+    for row in ss.list_materials(u['id']):
+        ss.update_material(row['id'], {'meta': {'gone': True}})
+    check(set(sa._taught_pool_materials(u['id'], NOW)) == {row['id'] for row in ss.list_materials(u['id'])}, 'gone-only real material stays eligible')
+    reply = {'questions': [dict(prompt=f'Cell {i}?', material_id=m['id'],
+        answer={'kind': 'term', 'correct': 'cell'}) for i in range(5)]}
+    with mock.patch.object(sa, '_pool_call', return_value=reply) as pool:
+        check(sa.build_practice_test('exam', foreground=True, now=NOW).get('id'), 'gone-only practice built')
+    check({row['id'] for row in json.loads(pool.call_args.args[1])['materials']} == set(sa._taught_pool_materials(u['id'], NOW)), 'gone-only practice uses retained material')
+    point = ss.add_point(u['id'], m['id'], 'Cells', 'Cells are living units.')
+    ss.add_question(u['id'], point['id'], m['id'], 'recall', 'Cell?', {'kind': 'term', 'correct': 'cell'})
+    with mock.patch.object(sa, '_pool_call', side_effect=AssertionError('Draw uses existing pool')):
+        check(sa.draw_or_build('exam', 'student').get('id'), 'gone-only pool draw available')
     # Gone material remains in a pool when another real material is taught.
     ss.add_scan_material(u['id'], 'student', 'Current lesson', 'More cells.')
     check(m['id'] in sa._taught_pool_materials(u['id'], NOW), 'gone material remains eligible alongside live taught material')
@@ -488,17 +510,26 @@ def scenario_grade_save_refreshes_standards():
     for route, field in [('/api/members/student/school-grade', 'grade'), ('/api/members/student', 'school_grade')]:
         u, m, c = fixture()
         storage.update_school_class(c['id'], {'standards_source': 'api:science7', 'standards_grade': '7'})
+        response_sent = []
+        async def observed_app(scope, receive, send):
+            async def observed_send(message):
+                await send(message)
+                if message['type'] == 'http.response.body' and not message.get('more_body', False):
+                    response_sent.append(True)
+            await main.app(scope, receive, observed_send)
         def transport(*args, **kwargs):
+            check(response_sent, 'response sent before standards network lookup')
             check(storage.get_member('student')['school_grade'] == '8', 'grade saved before standards refresh')
             return api_transport(*args, **kwargs)
         with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member), \
                 mock.patch.object(storage, 'get_settings', return_value=dict(SETTINGS)), \
                 mock.patch.object(st.requests, 'get', side_effect=transport) as api, \
                 mock.patch.object(model_pools, 'call_pool_json', side_effect=AssertionError('Grade save must not call AI')) as ai:
-            client = TestClient(main.app)
+            client = TestClient(observed_app)
             response = client.put(route, json={field: '8'}, headers={'x-member-token': 'parent'})
             check(response.status_code == 200, response.text)
-            check(api.call_count == 3 and not ai.called, 'immediate API-only refresh')
+            # TestClient waits for FastAPI background tasks before returning.
+            check(api.call_count == 3 and not ai.called, 'background API-only refresh')
             saved = storage.get_school_class(c['id'])
             check(saved['standards_source'] == 'api:science8' and saved['standards_grade'] == '8', 'new grade standards saved')
             with mock.patch.object(st, 'refresh_grade', side_effect=RuntimeError('offline')) as refresh:

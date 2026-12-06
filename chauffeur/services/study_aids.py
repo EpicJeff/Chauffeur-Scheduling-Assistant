@@ -1251,7 +1251,9 @@ def _taught_pool_materials(unit_id, now):
               if m.get('readable') and m.get('text') and is_taught(m, line)}
     if not any(m.get('source') != 'standard' and not (m.get('meta') or {}).get('gone')
                for m in taught.values()):
-        return {}
+        # Retained Canvas text stays usable after unpublishing; only the
+        # standards supplement needs a live, taught real material.
+        return {key: m for key, m in taught.items() if m.get('source') != 'standard'}
     return taught
 
 

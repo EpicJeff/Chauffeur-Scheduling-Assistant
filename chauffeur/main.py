@@ -11641,7 +11641,7 @@ def create_member(member: FamilyMember):
     return {"id": data['id'], "status": "created"}
 
 @app.put("/api/members/{member_id}")
-def update_member_endpoint(member_id: str, updates: dict):
+def update_member_endpoint(member_id: str, updates: dict, background_tasks: BackgroundTasks):
     # Partial update; id/links are managed via merge/split, PINs via the pin
     # endpoints — never via blind PUT.
     for field in ('id', 'doc_id', 'driver', 'passenger', 'pin_hash', 'pin_salt', 'pin_length', 'has_pin', 'pin'):
@@ -11679,7 +11679,7 @@ def update_member_endpoint(member_id: str, updates: dict):
         if m and m.get('driver_id'):
             storage.update_driver_fields(m['driver_id'], {'color_code': updates['color_code']})
     if grade_changed:
-        _study_refresh_grade(member_id)
+        background_tasks.add_task(_study_refresh_grade, member_id)
     return {"status": "updated"}
 
 class MemberStatusRequest(BaseModel):
@@ -17076,13 +17076,13 @@ def _study_refresh_grade(member_id):
 
 
 @app.put('/api/members/{member_id}/school-grade')
-def study_school_grade(member_id: str, request: Request, body: dict):
+def study_school_grade(member_id: str, request: Request, body: dict, background_tasks: BackgroundTasks):
     from services import standards
     _standards_identity(request, member_id, write=True, body=body)
     if 'grade' not in body:
         raise HTTPException(status_code=400, detail='Supply a grade or null to clear it.')
     result = _study_call(standards.set_grade, member_id, body['grade'])
-    _study_refresh_grade(member_id)
+    background_tasks.add_task(_study_refresh_grade, member_id)
     return result
 
 

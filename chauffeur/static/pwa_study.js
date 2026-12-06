@@ -622,7 +622,7 @@ function studyUnitStandardsHtml(rows, role) {
     if (!rows || !rows.length) return '';
     const canRemove = ['parent', 'adult'].includes(role);
     return `<div class="text-xs text-gray-300" data-study-standards>
-        <div class="flex flex-wrap items-center gap-1.5"><span>Standards:</span>
+        <div class="flex flex-wrap items-center gap-x-1.5 gap-y-3"><span>Standards:</span>
         ${rows.map(row => `<span class="inline-flex items-center rounded-full bg-gray-800 px-2 py-0.5">
             <button type="button" data-study-standard-code="${mfEscape(row.code)}" aria-expanded="false"
                 class="relative -m-2 mr-0 p-2">${mfEscape(row.code)}</button>

@@ -486,7 +486,9 @@ def _queue_standard_material(unit_id, now=None):
     if not study_aids.thin_unit(unit_id, now):
         return
     taught = study_aids._taught_pool_materials(unit_id, study_aids._now(now))
-    if not any(p['material_id'] in taught and p.get('source') != 'standard'
+    if not any(p['material_id'] in taught
+               and not (taught[p['material_id']].get('meta') or {}).get('gone')
+               and p.get('source') != 'standard'
                for p in study_store.list_points(unit_id, False)):
         if old:
             study_store.update_material(old['id'], {'hidden': True})
