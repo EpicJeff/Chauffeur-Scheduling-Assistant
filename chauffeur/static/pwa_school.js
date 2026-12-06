@@ -230,13 +230,17 @@ async function pwaSchoolLoad() {
     if (!pwaSchool) return;
     const owner = pwaSchool.owner;
     try {
-        const [tr, cr] = await Promise.all([
+        const [tr, cr, eve] = await Promise.all([
             fetch(`${apiBase}api/kid-tasks?member_id=${encodeURIComponent(owner)}`),
-            fetch(`${apiBase}api/kid-tasks/classes?member_id=${encodeURIComponent(owner)}`)]);
+            fetch(`${apiBase}api/kid-tasks/classes?member_id=${encodeURIComponent(owner)}`),
+            ['parent', 'adult'].includes(currentMemberRole())
+                ? studyFetchJson(`test-eve?member_id=${encodeURIComponent(owner)}`).catch(() => ({error: true}))
+                : Promise.resolve(null)]);
         if (!tr.ok) throw new Error();
         if (!pwaSchool || pwaSchool.owner !== owner) return;
         pwaSchool.tasks = (await tr.json()).map(schoolRemember);
         pwaSchool.classes = cr.ok ? await cr.json() : [];
+        pwaSchool.testEve = eve;
     } catch (e) {
         const body = document.getElementById('pwa-school-body');
         if (body) body.innerHTML = '<p class="text-xs text-gray-500 italic">Could not load the school list.</p>';
@@ -577,6 +581,7 @@ function pwaSchoolRender() {
             <div class="text-gray-100 font-bold text-lg">${mine ? 'School' : mfEscape((who?.name || '') + '’s school list')}</div>
             <button type="button" onclick="pwaSchoolClose()" class="pwa-sheet-close text-gray-400 text-xl px-2" aria-label="Close">&#215;</button>
         </div>
+        ${studyEveSchoolHtml(s.testEve)}
         <div class="flex gap-1 bg-gray-800 rounded-xl p-1 mb-3">${tab('agenda', 'Agenda')}${tab('month', 'Month')}</div>
         <div class="flex gap-2 mb-3">
             ${schoolCanWrite(s.owner) ? `<div role="button" tabindex="0" onclick="pwaSchoolAdd()" data-add-task

@@ -1015,6 +1015,18 @@ def scenario_test_eve_routes():
             check(made.status_code == 200 and made.json()['kind'] == 'review', 'short-review real request')
             check(SECRET not in made.text, 'review never leaks answers')
             check(made.json()['sent_by'] == ('parent' if actor == 'parent' else None), 'caller supplies sender identity')
+        review_id = made.json()['test_id']
+        newer = ss.save_draw('exam', 'student', [u['id']], [dict(questions[0], id='q-new')])
+        exact = client.get('/api/study/tests/exam?member_id=student&test_id=' + review_id,
+                           headers={'x-member-token': 'student'})
+        check(exact.status_code == 200 and exact.json()['test_id'] == review_id, 'saved review opens after newer draw')
+        latest = client.get('/api/study/tests/exam?member_id=student', headers={'x-member-token': 'student'})
+        check(latest.json()['test_id'] == newer['id'], 'ordinary test page still opens latest draw')
+        ss.save_draw('foreign-task', 'sibling', [u['id']], [], today=dt.date.today())
+        foreign = ss.list_tests('foreign-task')[0]
+        refused = client.get('/api/study/tests/exam?member_id=student&test_id=' + foreign['id'],
+                             headers={'x-member-token': 'student'})
+        check('test_id' not in refused.json(), 'saved id from another task cannot disclose a test')
         with mock.patch.object(storage, 'get_cached_schedule', return_value={'events': [], 'assignments': {}}):
             day = client.get('/api/members/student/day', headers={'x-member-token': 'student'})
         check(day.status_code == 200 and day.json()['study_reviews'][0]['task_id'] == 'exam', 'My Day exposes review source')

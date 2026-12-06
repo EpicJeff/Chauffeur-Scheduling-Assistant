@@ -17233,7 +17233,7 @@ def study_get_test(task_id: str, request: Request, member_id: str):
     import datetime as dt
     _study_identity(request, member_id)
     task = _study_owned('task', task_id, member_id)
-    test = study_store.latest_test(task_id)
+    test = next((t for t in study_store.list_tests(task_id, member_id) if t['id'] == request.query_params['test_id']), None) if request.query_params.get('test_id') else study_store.latest_test(task_id)
     if not test:
         units = []
         if (task.get('status') != 'done' and task.get('kind') == 'test'

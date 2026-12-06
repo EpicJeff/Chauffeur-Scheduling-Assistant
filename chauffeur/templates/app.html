@@ -1399,6 +1399,19 @@
             return `<button type="button" data-study-due-row onclick="pwaStudyOpenToday(${mfEscape(JSON.stringify(memberId))})" class="w-full text-left bg-gray-900 border border-gray-800 rounded-xl px-4 py-3 mb-1 flex items-center justify-between gap-3 min-h-[44px] active:opacity-70"><span class="text-[15px] font-bold text-gray-100">📚 ${mfEscape(label)}</span><span class="text-xs font-bold text-indigo-300">Practice →</span></button>`;
         }
 
+        function renderStudyReviewRows(reviews, memberId) {
+            if (!memberId || typeof pwaStudyOpenReview !== 'function') return '';
+            return (reviews || []).map(review => {
+                const action = `pwaStudyOpenReview(${[memberId, review.task_id, review.test_id].map(v => mfEscape(JSON.stringify(v))).join(',')})`;
+                const label = mfEscape(review.label || 'Short review');
+                if (currentMemberRole() === 'child') {
+                    const arrow = typeof pwaIcon === 'function' ? pwaIcon('arrow') : '›';
+                    return `<button type="button" data-study-review-row onclick="${action}" class="child-agenda-row"><span><strong>📝 ${label}</strong><small>Start your short review</small></span>${arrow}</button>`;
+                }
+                return `<button type="button" data-study-review-row onclick="${action}" class="w-full text-left bg-gray-900 border border-gray-800 rounded-xl px-4 py-3 mb-1 flex items-center justify-between gap-3 min-h-[44px] active:opacity-70"><span class="text-[15px] font-bold text-gray-100">📝 ${label}</span><span class="text-xs font-bold text-indigo-300">Start →</span></button>`;
+            }).join('');
+        }
+
         async function clearPastKidTasks(ownerId, n) {
             const ok = await promptConfirm(`Check off ${n} older item${n === 1 ? '' : 's'}?`, 'Use this when they were already handed in.', 'Check off');
             if (!ok) return;
@@ -3178,7 +3191,7 @@
                     routineHtml = renderRoutineSection(routineData, requestedOffset);
                 }
                 const dueSoonHtml = renderDueSoonSection(data.due_soon, data.still_open);
-                const studyDueHtml = renderStudyDueRow(data.study_due, requestedMember);
+                const studyDueHtml = renderStudyDueRow(data.study_due, requestedMember) + renderStudyReviewRows(data.study_reviews, requestedMember);
                 const launchHtml = !data.launch ? '' : `
                     <div class="bg-indigo-950/60 border border-indigo-800/60 rounded-xl p-3 mb-1 flex items-center gap-2">
                         <span class="text-lg">🚀</span>
@@ -5790,6 +5803,7 @@
         function renderCard(card) {
             if (!card) return '';
             if (card.kind === 'ask') return renderAskCard(card);
+            if (card.kind === 'study_eve') return renderStudyEveRows(card.tests);
             if (card.kind === 'board') return renderBoardCard(card);
             if (card.kind === 'mission_ask') return renderMissionAskCard(card);
             if (card.kind === 'mission_done') return renderMissionDoneCard(card);
