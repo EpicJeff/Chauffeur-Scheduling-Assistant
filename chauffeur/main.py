@@ -17196,7 +17196,8 @@ def study_unit(unit_id: str, request: Request, member_id: str):
     raw_sections = study_store.list_sections(unit_id)
     sections = [dict(s, topic=s.get('topic'), coming_up=coming_up(s['material_ids'])) for s in raw_sections]
     raw_cards = study_store.list_cards(unit_id)
-    cards = [dict(_study_question(c, 'front'), hidden=bool(c.get('hidden')),
+    cards = [dict(_study_question(c, 'front'),
+                  source=(by_id.get(c.get('material_id')) or {}).get('source'), hidden=bool(c.get('hidden')),
                   coming_up=coming_up([c.get('material_id')])) for c in raw_cards]
     reviews = {r['card_id']: r for r in study_store.list_reviews(member_id)}
     counts, _ = _study_card_state(materials, raw_cards, line, reviews, dt.date.today().isoformat())

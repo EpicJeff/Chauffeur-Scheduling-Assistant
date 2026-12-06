@@ -423,7 +423,7 @@ const assert = require('node:assert/strict');
         const page = {...methods, studyDailyCalls: raw, postSettings: async p => { payload = p; }};
         await page.saveStudy();
         assert.equal(page.studyDailyCalls, expected, 'saved input ' + raw);
-        assert.deepEqual(payload, {study_daily_calls: expected});
+        assert.equal(payload.study_daily_calls, expected);
     }
 })().catch(e => { console.error(e); process.exitCode = 1; });
 ''')

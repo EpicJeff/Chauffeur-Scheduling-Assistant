@@ -64,6 +64,13 @@
                             class="bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-bold px-5 py-2 rounded transition-colors shadow-md">Save</button>
                     </div>
 
+                    <label class="block text-gray-400 mb-1 text-sm">Grade
+                        <select :value="k.grade" @change="saveGrade(k, $event.target.value, $event.target)" :disabled="!!k.gradeBusy"
+                            data-school-grade class="bg-gray-900 border border-gray-600 rounded p-3 text-white">
+                            <option value="">Not set</option>
+                            <template x-for="grade in grades" :key="grade"><option :value="grade" :selected="grade === k.grade" x-text="grade"></option></template>
+                        </select>
+                    </label>
                     <div class="flex gap-4 items-end flex-wrap">
                         <div>
                             <label class="block text-gray-400 mb-1 text-sm">🏫 School hours
@@ -256,7 +263,8 @@
                             everywhere. Clearing a name goes back to Canvas's, then to the feed's code.</p>
                         <div class="space-y-1.5">
                             <template x-for="c in (k.classes || [])" :key="c.id">
-                                <div class="flex items-center gap-2 bg-gray-900 border border-gray-700 rounded-lg px-3 py-2" data-class>
+                                <div class="bg-gray-900 border border-gray-700 rounded-lg px-3 py-2" data-class>
+                                    <div class="flex items-center gap-2">
                                     <input type="color" :value="c.color || '#6366f1'" @change="saveClass(k, c, { color: $event.target.value })"
                                         class="bg-gray-900 border border-gray-600 rounded p-0.5 h-8 w-10 shrink-0" aria-label="Class color">
                                     <input type="text" :value="c.name || ''" @change="saveClass(k, c, { name: $event.target.value })"
@@ -265,6 +273,16 @@
                                     <span class="text-xs text-gray-500 truncate max-w-[12rem]" x-show="c.label" x-text="c.label"></span>
                                     <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-gray-700 text-gray-300"
                                         x-text="c.open_count + ' open'"></span>
+                                    </div>
+                                    <label class="block text-gray-400 mb-1 text-sm mt-4">Subject
+                                        <select :value="c.subject || ''" @change="saveSubject(k, c, $event.target.value, $event.target)" :disabled="!!c.standardsBusy"
+                                            class="bg-gray-900 border border-gray-600 rounded p-3 text-white">
+                                            <option value="" x-text="c.standardsInfo && c.standardsInfo.subject_guess ? 'Use guess: ' + c.standardsInfo.subject_guess : 'Not set'"></option>
+                                            <template x-for="subject in subjects" :key="subject"><option :value="subject" :selected="subject === c.subject" x-text="subject"></option></template>
+                                        </select>
+                                    </label>
+                                    <div class="mt-4" @click="standardsClick(k, c, $event)"
+                                        x-html="standardsCard(c)"></div>
                                 </div>
                             </template>
                         </div>
@@ -429,11 +447,32 @@
                     x-model.number="studyReviewQuestions" @change="saveStudy()"
                     class="bg-gray-700 border border-gray-600 text-gray-200 text-sm rounded-lg px-3 py-1.5 focus:outline-none focus:border-blue-500 w-24">
             </div>
+            <label class="block text-gray-400 mb-1 text-sm">State
+                <select id="school-state" x-model="schoolState" @change="saveStandardsState()"
+                    class="bg-gray-900 border border-gray-600 rounded p-3 text-white">
+                    <option value="">Not set</option>
+                    <template x-for="(name, code) in states" :key="code"><option :value="code" x-text="name"></option></template>
+                </select>
+            </label>
+            <div class="flex flex-col gap-2">
+                <label for="standards-api-key" class="text-sm text-gray-400">Standards API key
+                    <span x-text="standardsKeySet ? 'Set' : 'Not set'"></span>
+                </label>
+                <input id="standards-api-key" type="password" x-model="standardsApiKey" :disabled="!!standardsKeyBusy" autocomplete="new-password"
+                    placeholder="New API key" class="bg-gray-900 border border-gray-600 rounded p-3 text-white">
+                <div class="flex gap-2">
+                    <button type="button" @click="saveStandardsKey(false)" :disabled="!!standardsKeyBusy || !standardsApiKey.trim()"
+                        class="bg-blue-600 text-white font-bold px-5 py-2 rounded">Save key</button>
+                    <button type="button" @click="saveStandardsKey(true)" :disabled="!!standardsKeyBusy || !standardsKeySet"
+                        class="bg-gray-700 text-gray-200 text-sm rounded-lg px-3 py-1.5">Clear</button>
+                </div>
+            </div>
         </div>
         {% endcall %}
         {% endcall %}
     </div>
 
+    <script src="{{ 'static/school_standards.js'|ver }}"></script>
     <script>
         // Evenings left School for Rhythms (v2.499.256) and Growing up for
         // Config > People (v2.499.285): they are about the child, not about
@@ -461,6 +500,8 @@
                 schoolCalendarId: '',
                 schoolYearStart: '',
                 schoolYearEnd: '',
+                grades: SCHOOL_GRADES, subjects: SCHOOL_SUBJECTS, states: SCHOOL_STATES,
+                schoolState: '', standardsKeySet: false, standardsApiKey: '', standardsKeyBusy: false,
                 studyDailyCalls: 20,
                 studyEveDaysBefore: 1,
                 studyReviewQuestions: 5,
@@ -515,6 +556,8 @@
                         const res = await fetch(`${this.apiBase}api/settings`);
                         if (!res.ok) return;
                         const data = await res.json();
+                        this.schoolState = data.school_state || '';
+                        this.standardsKeySet = !!data.standards_api_key_set;
                         this.calendarIds = data.calendar_ids || [];
                         this.schoolCalendarId = data.school_calendar_id || '';
                         this.schoolYearStart = data.school_year_start || '';
@@ -668,7 +711,7 @@
                     this.kids = (this.members || [])
                         .filter(m => m.role === 'child' && !m.system && m.status !== 'archived')
                         .map(m => ({
-                            id: m.id, name: m.name, color_code: m.color_code,
+                            id: m.id, name: m.name, color_code: m.color_code, grade: m.school_grade_current || '', gradeBusy: false,
                             form: this.buildChildForm(m),
                             feedUrl: '', feedBusy: false, saving: false, saved: false,
                             diagnosing: false, diagnosis: null,
@@ -899,7 +942,94 @@
                     try {
                         const res = await fetch(`${this.apiBase}api/kid-tasks/classes?member_id=${encodeURIComponent(k.id)}`);
                         k.classes = res.ok ? await res.json() : [];
+                        await Promise.all(k.classes.map(c => this.loadStandards(c)));
                     } catch (e) { k.classes = []; }
+                },
+                async saveGrade(k, grade, select) {
+                    if (k.gradeBusy) return;
+                    k.gradeBusy = true;
+                    try {
+                        const res = await fetch(`${this.apiBase}api/members/${encodeURIComponent(k.id)}/school-grade`, {
+                            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ grade: grade || null }) });
+                        const data = await res.json();
+                        if (!res.ok) throw new Error(data.detail || 'Could not save grade');
+                        k.grade = data.grade || '';
+                        await this.loadClasses(k);
+                    } catch (e) {
+                        if (select) select.value = k.grade;
+                        showGlobalAlert(e.message || 'Could not save grade');
+                    } finally { k.gradeBusy = false; }
+                },
+                async saveStandardsState() {
+                    if (await this.postSettings({ school_state: this.schoolState || null }))
+                        await Promise.all(this.kids.map(k => this.loadClasses(k)));
+                },
+                async saveStandardsKey(clear) {
+                    if (this.standardsKeyBusy) return;
+                    this.standardsKeyBusy = true;
+                    try {
+                        const value = clear ? '' : this.standardsApiKey.trim();
+                        if (!clear && !value) return;
+                        if (await this.postSettings({ standards_api_key: value })) {
+                            this.standardsApiKey = '';
+                            this.standardsKeySet = !!value;
+                            await Promise.all(this.kids.map(k => this.loadClasses(k)));
+                        }
+                    } finally { this.standardsKeyBusy = false; }
+                },
+                standardsCard(c) {
+                    return schoolStandardsCard(c.standardsInfo, { busy: c.standardsBusy, error: c.standardsError,
+                        status: c.standardsStatus, sets: c.standardsSets, url: c.standardsUrl });
+                },
+                async loadStandards(c) {
+                    try {
+                        const res = await fetch(`${this.apiBase}api/study/classes/${encodeURIComponent(c.id)}/standards`);
+                        const data = await res.json();
+                        if (!res.ok) throw new Error(data.detail || 'Could not load standards');
+                        c.standardsInfo = data;
+                        c.standardsError = '';
+                    } catch (e) { c.standardsError = e.message || 'Could not load standards'; }
+                },
+                async saveSubject(k, c, subject, select) {
+                    if (c.standardsBusy) return;
+                    await this.changeStandards(c, 'subject', { subject: subject || null }, 'PUT');
+                    if (!c.standardsError) c.subject = subject || null;
+                    else if (select) select.value = c.subject || '';
+                },
+                async standardsClick(k, c, event) {
+                    const button = event.target.closest('[data-standards-action]');
+                    if (!button || c.standardsBusy) return;
+                    const action = button.dataset.standardsAction;
+                    if (action === 'reload') return this.loadStandards(c);
+                    if (action === 'remove' && !await promptConfirm('Remove standards', 'Remove the standards for this class?', 'Remove')) return;
+                    if (action === 'link') c.standardsUrl = event.currentTarget.querySelector('[data-standards-url]').value;
+                    const payload = action === 'pick' ? { set_id: button.dataset.setId }
+                        : action === 'link' ? { url: (c.standardsUrl || '').trim() } : {};
+                    if (action === 'link' && !payload.url) { c.standardsError = 'Enter a standards URL'; return; }
+                    await this.changeStandards(c, action === 'remove' ? '' : 'standards/' + action,
+                        payload, action === 'remove' ? 'DELETE' : 'POST');
+                },
+                async changeStandards(c, path, payload, method) {
+                    if (c.standardsBusy) return;
+                    c.standardsBusy = true;
+                    c.standardsError = '';
+                    c.standardsStatus = '';
+                    c.standardsSets = [];
+                    try {
+                        const suffix = path || 'standards';
+                        const res = await fetch(`${this.apiBase}api/study/classes/${encodeURIComponent(c.id)}/${suffix}`, {
+                            method, headers: { 'Content-Type': 'application/json' },
+                            ...(method === 'DELETE' ? {} : {body: JSON.stringify(payload)}) });
+                        const data = await res.json();
+                        if (!res.ok) throw new Error(data.detail || 'error');
+                        c.standardsSets = data.sets || [];
+                        c.standardsStatus = data.status === 'ok' && c.standardsSets.length > 1
+                            ? 'Choose a standards set' : data.status || '';
+                        await this.loadStandards(c);
+                        if (['applied', 'cleared'].includes(data.status)) c.standardsUrl = '';
+                    } catch (e) { c.standardsError = e.message || 'error'; }
+                    finally { c.standardsBusy = false; }
                 },
                 async saveClass(k, c, body) {
                     try {

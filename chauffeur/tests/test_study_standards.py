@@ -246,8 +246,13 @@ def scenario_source_routes_and_settings():
         with mock.patch.object(st, 'read_standards_link', return_value={'status': 'applied'}) as read:
             check(client.post(base + '/link', json={'url': 'https://public.example/s'}, headers=headers).status_code == 200 and read.called, 'link route dispatch')
         ss.update_unit(u['id'], {'standards': [STANDARD['code']]})
+        supplemental = ss.add_standard_material(u['id'], 'student', STANDARD['text'])
+        point = ss.add_point(u['id'], supplemental['id'], 'Cells', 'Cells use energy.', source='standard', standard_code=STANDARD['code'])
+        standard_card = ss.add_card(u['id'], supplemental['id'], 'What uses energy?',
+            {'kind': 'term', 'correct': 'Cells', 'accept': ['Cells']}, point_id=point['id'])
         detail = client.get(f'/api/study/units/{u["id"]}?member_id=student', headers={'x-member-token': 'student'}).json()
         check(detail['standards'] == [{'code': STANDARD['code'], 'text': STANDARD['text']}], 'unit standard texts')
+        check(next(c for c in detail['cards'] if c['id'] == standard_card['id'])['source'] == 'standard', 'unit card exposes standard origin')
         check(client.delete(f'/api/study/units/{u["id"]}/standards/{STANDARD["code"]}', headers=headers).status_code == 200, 'remove route')
         check(client.delete(base, headers=headers).json()['status'] == 'cleared', 'clear route')
         with mock.patch.object(storage, 'update_settings') as save:

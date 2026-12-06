@@ -59,6 +59,10 @@ INVENTED_TEXT = frozenset((
     'Knit cardigan, pleated midi skirt, warm tights, block heel',
     'Pleated midi skirt', 'MIDI SKIRT',
     'I put together two dress looks and two separates looks.',
+    # Invented grade standards demo
+    'Water cycle', 'From the standards',
+    'Explain how water changes between vapour, cloud droplets and rain.',
+    'Describe the cloud kinds on a classroom weather chart.',
     # Study aids demo seed
     'Sky science', 'Clouds and rain', 'Clouds quiz', 'Rain quiz',
     'Cloud kinds', 'How rain forms', 'Puddles', 'Rainbow light',
@@ -2031,6 +2035,38 @@ def seed_mixed_board():
         'tights_item_id': dress_look[1]['id'],
         'shoes_item_id': dress_look[2]['id'],
     }
+
+
+def seed_study_standards(today=None):
+    """Invented grade, public-link source and one supplemental study point."""
+    root = _require_demo_storage('demo standards seed')
+    from services import storage, standards, study_store
+    from tools.demo_isolation import assert_household
+
+    today = today or demo_morning().date()
+    meta = seed_study(today)
+    standards.set_grade('pip', '7', today)
+    storage.update_settings({**(storage.get_settings() or {}), 'school_state': 'TN'})
+    cls = next(c for c in storage.get_school_classes('pip') if c['key'] == 'course_900101')
+    # Invented example codes and wording, not a claim about a real curriculum.
+    rows = [dict(code='7.DEMO.1', text='Explain how water changes between vapour, cloud droplets and rain.', topic='Water cycle'),
+            dict(code='7.DEMO.2', text='Describe the cloud kinds on a classroom weather chart.', topic='Cloud kinds')]
+    if not {'Water cycle', *(r['text'] for r in rows)} <= INVENTED_TEXT:
+        raise RuntimeError('demo standards text outside invented vocabulary')
+    storage.update_school_class(cls['id'], dict(subject='Science', standards_source='link:https://curriculum.example/science-7',
+        standards=rows, standards_read_at=dt.datetime.combine(today, dt.time(8), tzinfo=ZoneInfo(DEMO_TIMEZONE)).isoformat(),
+        standards_grade='7', standards_status=''))
+    study_store.update_unit(meta['unit_id'], {'standards': [r['code'] for r in rows]})
+    material = study_store.add_standard_material(meta['unit_id'], 'pip', rows[0]['text'], today=today)
+    point = study_store.add_point(meta['unit_id'], material['id'], 'Water cycle', rows[0]['text'],
+        today=today, source='standard', standard_code=rows[0]['code'])
+    study_store.add_section(meta['unit_id'], 'Water cycle', [rows[0]['text']], [material['id']],
+        today=today, topic='Water cycle', bullet_points=[[point['id']]])
+    # Keep the supplemental point in the initial viewport of the unit still.
+    storage.study_sections_table.update({'seq': -1}, doc_ids=[next(r.doc_id for r in storage.study_sections_table.all()
+        if r['unit_id'] == meta['unit_id'] and r['topic'] == 'Water cycle')])
+    assert_household(storage, root)
+    return dict(meta, class_id=cls['id'])
 
 
 def seed_study_test_eve(today=None):

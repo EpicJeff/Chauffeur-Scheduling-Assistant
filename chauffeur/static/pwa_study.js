@@ -614,6 +614,52 @@ async function studyNewUnit(memberId, frame) {
 
 // --- 2. Unit page ----------------------------------------------------------
 
+function studyStandardTag(source) {
+    return source === 'standard' ? '<span class="text-xs font-semibold text-gray-400" data-study-standard-tag>From the standard</span>' : '';
+}
+
+function studyUnitStandardsHtml(rows, role) {
+    if (!rows || !rows.length) return '';
+    const canRemove = ['parent', 'adult'].includes(role);
+    return `<div class="text-xs text-gray-300" data-study-standards>Standards:
+        ${rows.map(row => `<div class="flex items-start gap-2">
+            <details class="flex-1"><summary class="cursor-pointer min-h-[44px]">${mfEscape(row.code)}</summary>
+                <p class="text-sm text-gray-300">${mfEscape(row.text)}</p></details>
+            ${canRemove ? `<button type="button" data-study-standard-remove="${mfEscape(row.code)}"
+                aria-label="Remove ${mfEscape(row.code)}" class="min-h-[44px] px-3 text-gray-400">×</button>` : ''}
+        </div>`).join('')}
+    </div>`;
+}
+
+function studySectionHtml(section, points) {
+    const fromStandard = new Set((points || []).filter(p => p.source === 'standard').map(p => p.id));
+    return `<div class="rounded-xl bg-gray-800 p-3 flex flex-col gap-1.5">
+        <div class="text-sm font-bold text-gray-100">${mfEscape(section.heading)} ${studyStandardTag(section.source)}</div>
+        <ul class="list-disc pl-5 space-y-1 text-sm text-gray-200 leading-snug">
+            ${(section.bullets || []).map((bullet, i) => `<li>${mfEscape(bullet)}
+                ${studyStandardTag((section.bullet_points?.[i] || []).some(id => fromStandard.has(id)) ? 'standard' : null)}</li>`).join('')}
+        </ul></div>`;
+}
+
+function studyBindUnitStandards(body, memberId, frame) {
+    body.querySelectorAll('[data-study-standard-remove]').forEach(button => {
+        button.onclick = async () => {
+            if (button.disabled) return;
+            const token = studyCaptureToken(frame);
+            button.disabled = true;
+            try {
+                await studyFetchJson(`units/${encodeURIComponent(frame.unitId)}/standards/${encodeURIComponent(button.dataset.studyStandardRemove)}?member_id=${encodeURIComponent(memberId)}`,
+                    {method: 'DELETE'});
+                if (studyIsAlive(token)) studyRenderUnit(memberId, frame);
+            } catch (e) {
+                if (!studyIsAlive(token)) return;
+                button.disabled = false;
+                showGlobalAlert(studyErrorMessage(e, 'Could not remove standard.'));
+            }
+        };
+    });
+}
+
 function pwaStudyOpenUnit(memberId, unitId) {
     if (!memberId || !unitId) return;
     pwaStudyEnsureSheet('Unit');
@@ -659,13 +705,7 @@ async function studyRenderUnit(memberId, frame, bannerText) {
     }
     topMetaParts.push(lineWords);
 
-    const renderSectionBlock = s => `
-        <div class="rounded-xl bg-gray-800 p-3 flex flex-col gap-1.5">
-            <div class="text-sm font-bold text-gray-100">${mfEscape(s.heading)}</div>
-            <ul class="list-disc pl-5 space-y-1 text-sm text-gray-200 leading-snug">
-                ${(s.bullets || []).map(b => `<li>${mfEscape(b)}</li>`).join('')}
-            </ul>
-        </div>`;
+    const renderSectionBlock = s => studySectionHtml(s, data.points);
 
     const testsHtml = tests.length ? `
         <div class="flex flex-col gap-1.5">
@@ -704,7 +744,7 @@ async function studyRenderUnit(memberId, frame, bannerText) {
                 ${line.hand !== null && line.hand !== undefined
                     ? `<button type="button" data-study-auto-line class="${STUDY_BTN_SM} w-full">Use automatic line</button>` : ''}
                 ${materials.length ? materials.map(m => {
-                    const icon = m.source === 'scan' ? '📷 Worksheet' : '📄 Canvas';
+                    const icon = m.source === 'standard' ? 'From the standard' : m.source === 'scan' ? '📷 Worksheet' : '📄 Canvas';
                     const isScan = m.source === 'scan';
                     const reason = (m.meta || {}).unread_reason;
                     const reasonLabel = {'sign-in': 'needs sign-in', video: 'video', tool: 'Canvas tool', 'too large': 'too large'}[reason];
@@ -745,6 +785,7 @@ async function studyRenderUnit(memberId, frame, bannerText) {
                 ${studyProgressHtml(data.progress)}
                 ${studyCoverageLineHtml(data.coverage)}
             </div>
+            ${studyUnitStandardsHtml(data.standards || unit.standards, currentMemberRole())}
             ${studyPendingSlotHtml(pendingBanner)}
             ${unit.status_line ? `<div class="rounded-lg bg-amber-500/20 px-3 py-2 text-xs font-semibold text-amber-300" data-study-status-line>${mfEscape(unit.status_line)}</div>` : ''}
             ${bannerText ? `<div class="rounded-lg bg-gray-800 px-3 py-2 text-xs font-semibold text-gray-200" data-study-update-banner>${mfEscape(bannerText)}</div>` : ''}
@@ -761,6 +802,7 @@ async function studyRenderUnit(memberId, frame, bannerText) {
                     <div class="text-xs font-black uppercase tracking-widest text-gray-500">Flashcards</div>
                     ${studyCoversHtml(data.coverage?.cards, 'cards')}
                 </div>
+                ${playableCards.some(c => c.source === 'standard') ? studyStandardTag('standard') : ''}
                 <button type="button" data-study-practice-cards ${playableCards.length ? '' : 'disabled'}
                     class="${STUDY_BTN_PRIMARY} w-full">
                     ${playableCards.length ? `Practice ${playableCards.length} card${playableCards.length === 1 ? '' : 's'}` : 'No flashcards ready yet'}
@@ -777,6 +819,7 @@ async function studyRenderUnit(memberId, frame, bannerText) {
         </div>`;
 
     studyBindCovers(body);
+    studyBindUnitStandards(body, memberId, frame);
 
     const practiceBtn = body.querySelector('[data-study-practice-cards]');
     if (practiceBtn && playableCards.length) {
@@ -1083,7 +1126,7 @@ function studyRenderCards(memberId, state) {
         <div class="flex flex-col gap-3">
             ${studyPendingSlotHtml(pendingBanner)}
             <div class="text-xs font-bold text-gray-400" data-study-counter>${mfEscape(progressLabel)}</div>
-            <div class="rounded-xl bg-gray-800 p-4 text-base font-bold text-gray-100 leading-snug">${mfEscape(card.front)}</div>
+            <div class="rounded-xl bg-gray-800 p-4 text-base font-bold text-gray-100 leading-snug">${mfEscape(card.front)} ${studyStandardTag(card.source)}</div>
             ${answerUi}
         </div>`;
 

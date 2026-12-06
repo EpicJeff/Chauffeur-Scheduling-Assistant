@@ -15,6 +15,7 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-unit --timeout 170 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-unit-covers --timeout 170 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-test --timeout 170 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-standards --timeout 170 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot library-model-pieces --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-lamp-models --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-garage-link --timeout 240 --out "<dir>"
@@ -51,7 +52,7 @@ OPT_IN_SHOTS = (
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
-    'study-test-eve',
+    'study-test-eve', 'study-standards',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
@@ -76,6 +77,7 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'porch stair card and handles', 'stairwell ceiling choice', 'porch beams and gable ends')))
 SURFACE_LABELS.update({name: 'path widths' for name in PATH_WIDTH_STILLS})
 SURFACE_LABELS.update({'study-test-eve': 'test check briefing', 'study-test-eve-school': 'parent School test check'})
+SURFACE_LABELS.update({'study-standards': 'class standards card', 'study-standards-unit': 'unit standards and source tag'})
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -396,6 +398,17 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && visible(findMore)
       && (findMore.textContent || '').trim() === "Find more (over this month's research limit)";
   }
+  if (shot === 'study-standards') {
+    const card = document.querySelector('[data-child="pip"] [data-standards-card]');
+    ready = path.endsWith('/school') && visible(card)
+      && card.textContent.includes('curriculum.example') && card.textContent.includes('2 standards');
+  }
+  if (shot === 'study-standards-unit') {
+    const line = document.querySelector('#pwa-study-body [data-study-standards]');
+    const tag = document.querySelector('#pwa-study-body [data-study-standard-tag]');
+    ready = path.endsWith('/app') && visible(line) && visible(tag)
+      && line.textContent.includes('7.DEMO.1') && line.textContent.includes('7.DEMO.2');
+  }
   if (shot === 'study-test-eve' || shot === 'study-test-eve-school') {
     const host = shot === 'study-test-eve-school' ? '#pwa-school-body' : '#thread-messages';
     const rows = [...document.querySelectorAll(host + ' [data-study-eve-row]')];
@@ -638,7 +651,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'study-test-eve')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'study-test-eve', 'study-standards')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -652,7 +665,8 @@ def capture(out, shots, timeout=82):
 
 def _still_names(shots):
     return [name for shot in shots for name in (PATH_WIDTH_STILLS if shot == 'path_widths' else
-            ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else (shot,))]
+            ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else
+            ('study-standards', 'study-standards-unit') if shot == 'study-standards' else (shot,))]
 
 
 def _clear_shots(out, shots):
@@ -1560,6 +1574,28 @@ def _capture_pages(served, data, token, out, shots):
                                  f'app?shot=board_tray_complete_child#{board_hash}')
                         _assert_surface(child_page, 'board_tray_complete_child', final=True)
                         save(child_page, 'board_tray_complete_child')
+        if 'study-standards' in shots:
+            from tools import demo_seed
+            with _shot_stage('study-standards', 'standards seed'):
+                standards = demo_seed.seed_study_standards(now.date())
+            page = desktop
+            prepare(page)
+            goto_retry(page, served.url('school'), timeout=READY_TIMEOUT)
+            _wait_surface(page, 'study-standards')
+            page.locator('[data-child="pip"] [data-standards-card]').scroll_into_view_if_needed()
+            save(page, 'study-standards')
+            with desktop.context.browser.new_context(viewport=dict(width=430, height=1120),
+                    device_scale_factor=2, is_mobile=True, has_touch=True,
+                    reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
+                page = phone.new_page()
+                prepare(page)
+                goto_retry(page, served.url('app'), timeout=READY_TIMEOUT)
+                if page.locator('#pin-modal-skip').is_visible():
+                    page.locator('#pin-modal-skip').click()
+                page.wait_for_function("() => typeof pwaStudyOpenUnit === 'function' && membersData.length > 0", timeout=READY_TIMEOUT)
+                page.evaluate("(id) => pwaStudyOpenUnit('pip', id)", standards['unit_id'])
+                _wait_surface(page, 'study-standards-unit')
+                save(page, 'study-standards-unit')
         if 'study-test-eve' in shots:
             from tools import demo_seed
             with _shot_stage('study-test-eve', 'test check seed'):
