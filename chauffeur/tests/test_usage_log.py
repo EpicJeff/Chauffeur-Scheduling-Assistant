@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -80,6 +81,43 @@ class UsageLogTests(unittest.TestCase):
             with patch('services.usage_log.os.path.exists', return_value=False):
                 self.assertEqual(Path(usage_log.usage_dir()), Path(storage.DB_PATH).parent / 'usage')
 
+    def test_retention_at_year_boundaries(self):
+        for now, removed, kept in (
+                (datetime(2027, 1, 3).astimezone(), '2025-11', ('2025-12', '2026-12')),
+                (datetime(2026, 12, 3).astimezone(), '2025-10', ('2025-11',))):
+            with self.subTest(now=now):
+                folder = self.folder / now.strftime('%Y-%m')
+                folder.mkdir()
+                for month in (removed, *kept):
+                    (folder / f'{month}.jsonl').write_text('', encoding='utf-8')
+                with patch.dict(os.environ, CHAUFFEUR_USAGE_DIR=str(folder)), \
+                        patch('services.usage_log.datetime') as clock:
+                    clock.now.return_value = now
+                    self.assertTrue(usage_log.log('page_open'))
+                self.assertFalse((folder / f'{removed}.jsonl').exists())
+                self.assertTrue(all((folder / f'{month}.jsonl').exists() for month in kept))
+
+    def test_prune_failure_preserves_success_and_warning(self):
+        old = self.folder / '2000-01.jsonl'
+        old.write_text('', encoding='utf-8')
+        with patch.object(usage_log, '_warned', False), \
+                patch.object(usage_log._logger, 'warning') as warning, \
+                patch('services.usage_log.Path.unlink', side_effect=PermissionError) as unlink:
+            self.assertTrue(usage_log.log('page_open', 'meals'))
+            unlink.assert_called_once()
+            warning.assert_not_called()
+            self.assertFalse(usage_log._warned)
+        self.assertEqual([(row['type'], row['category']) for row in self.rows()],
+                         [('page_open', 'meals')])
+        self.assertTrue(old.exists())
+
+    def test_log_soon_submit_failure_never_raises(self):
+        with ThreadPoolExecutor(max_workers=1) as stopped:
+            pass
+        with patch.object(usage_log, '_executor', stopped):
+            self.assertIsNone(usage_log.log_soon('page_open', 'meals'))
+        self.assertEqual(self.rows(), [])
+
     def test_off_after_cached_write_and_back_on(self):
         self.assertTrue(usage_log.log('app_tab'))
         storage.patch_settings({'usage_log_enabled': False})
@@ -134,6 +172,7 @@ class UsageLogTests(unittest.TestCase):
             self.assertEqual(client.get('/health').status_code, 200)
             self.assertEqual(client.get('/api/settings/index').status_code, 200)
             self.assertEqual(client.get('/not-a-page').status_code, 404)
+            usage_log._executor.submit(lambda: None).result(timeout=5)
             self.assertEqual([(r['type'], r['category']) for r in self.rows()],
                              [('page_open', 'meals'), ('panel_open', 'meals')])
             with patch.object(twin_store, 'save_hand_edit', return_value=1) as save:
@@ -145,7 +184,33 @@ class UsageLogTests(unittest.TestCase):
                 self.assertEqual(client.put('/api/house/twin/plan', json={}).status_code, 400)
             self.assertEqual(len(self.rows()), 3)
             client.get('/board/synthetic-personal-title?panel=true')
+            usage_log._executor.submit(lambda: None).result(timeout=5)
             self.assertEqual(self.rows()[-1]['category'], 'board')
+
+    def test_page_returns_while_log_is_blocked(self):
+        entered, release = threading.Event(), threading.Event()
+        log = usage_log.log
+
+        def blocked_log(*args):
+            entered.set()
+            if not release.wait(timeout=10):
+                raise TimeoutError('test did not release the usage worker')
+            return log(*args)
+
+        with patch.object(storage, 'get_member_by_token', return_value={'id': 'test', 'role': 'parent'}), \
+                patch.object(usage_log, 'log', side_effect=blocked_log):
+            client = self.client()
+            with ThreadPoolExecutor(max_workers=1) as requests:
+                response = requests.submit(client.get, '/meals')
+                try:
+                    self.assertTrue(entered.wait(timeout=5), 'page did not queue its usage event')
+                    self.assertEqual(response.result(timeout=2).status_code, 200)
+                    self.assertEqual(self.rows(), [], 'the log must still be blocked')
+                finally:
+                    release.set()
+                    usage_log._executor.submit(lambda: None).result(timeout=5)
+        self.assertEqual([(row['type'], row['category']) for row in self.rows()],
+                         [('page_open', 'meals')])
 
     def test_agent_channels_and_proposal_exclusion(self):
         from services import agent_router
@@ -154,12 +219,13 @@ class UsageLogTests(unittest.TestCase):
         with patch.object(agent_router, 'call_gemma_with_fallback', return_value={'message': 'Done.', 'tool_calls': []}) as model:
             for source, at_panel, category in [('voice', False, 'voice'), ('admin', True, 'panel'),
                                               ('family', False, 'dm'), ('pwa', False, 'chat'),
-                                              ('admin', False, 'chat'), ('unknown', False, 'other')]:
+                                              ('admin', False, 'chat'), ('house_editor', False, 'editor'),
+                                              ('unknown', False, 'other')]:
                 agent_router.process_agent_request('test', source=source, at_panel=at_panel, voice_context=voice)
                 self.assertEqual(self.rows()[-1]['category'], category)
-            self.assertEqual(model.call_count, 6)
+            self.assertEqual(model.call_count, 7)
             agent_router.process_agent_request('test', propose_only=True)
-        self.assertEqual(len(self.rows()), 6)
+        self.assertEqual(len(self.rows()), 7)
         self.assertTrue(all(row['type'] == 'argyle_request' for row in self.rows()))
 
     def test_privacy_toggle_route_and_save(self):
@@ -168,6 +234,7 @@ class UsageLogTests(unittest.TestCase):
                 patch.object(main, 'trigger_background_refresh'):
             client = self.client()
             page = client.get('/settings')
+            usage_log._executor.submit(lambda: None).result(timeout=5)
             self.assertEqual(page.status_code, 200)
             self.assertIn('x-model="usage_log_enabled"', page.text)
             self.assertEqual(client.post('/api/settings', json={'usage_log_enabled': False}).status_code, 200)

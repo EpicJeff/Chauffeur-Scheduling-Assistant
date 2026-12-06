@@ -1461,9 +1461,8 @@ async def record_page_usage(request, call_next):
     if (request.method == 'GET' and response.status_code == 200 and category
             and response.headers.get('content-type', '').split(';')[0] == 'text/html'):
         from services import usage_log
-        await asyncio.to_thread(usage_log.log,
-                                'panel_open' if request.query_params.get('panel') == 'true' else 'page_open',
-                                category)
+        usage_log.log_soon('panel_open' if request.query_params.get('panel') == 'true' else 'page_open',
+                           category)
     return response
 
 

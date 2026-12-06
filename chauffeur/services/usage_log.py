@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -17,6 +18,7 @@ _settings_root = None
 _settings_generation = 0
 _warned = False
 _logger = logging.getLogger(__name__)
+_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='usage-log')
 
 
 def valid_category(category) -> bool:
@@ -39,6 +41,14 @@ def invalidate_settings() -> None:
     global _settings_generation
     # No usage lock while a caller may hold storage.db_lock (lock ordering).
     _settings_generation += 1
+
+
+def log_soon(type: str, category: str | None = None) -> None:
+    """Queue a write without holding up a page or using its shared worker pool."""
+    try:
+        _executor.submit(log, type, category)
+    except Exception:
+        pass
 
 
 def log(type: str, category: str | None = None) -> bool:
@@ -65,12 +75,15 @@ def log(type: str, category: str | None = None) -> bool:
             with target.open('a', encoding='utf-8') as file:
                 file.write(json.dumps(row, separators=(',', ':')) + '\n')
             if new_month:
-                cutoff = now.year * 12 + now.month - 1 - 13
-                for file in folder.iterdir():
-                    if _MONTH.fullmatch(file.name) and file.is_file() and not file.is_symlink():
-                        year, month = map(int, file.stem.split('-'))
-                        if year * 12 + month - 1 < cutoff:
-                            file.unlink()
+                try:
+                    cutoff = now.year * 12 + now.month - 1 - 13
+                    for file in folder.iterdir():
+                        if _MONTH.fullmatch(file.name) and file.is_file() and not file.is_symlink():
+                            year, month = map(int, file.stem.split('-'))
+                            if year * 12 + month - 1 < cutoff:
+                                file.unlink()
+                except Exception:
+                    pass
         return True
     except Exception:
         # No paths, exception text, or caller data in diagnostics, either.

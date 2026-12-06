@@ -30,13 +30,20 @@
             </p>
 
             <section id="privacy" class="mb-5">
-                <h3 class="text-sm font-semibold text-gray-200">Privacy</h3>
-                <label class="block bg-gray-800 rounded-xl border border-gray-700 px-4 py-2.5">
-                    <input type="checkbox" x-model="usage_log_enabled" @change="saveUsage()"
-                        :disabled="!!privacySaving || !privacyLoaded">
-                    <span class="text-sm font-semibold text-gray-200">Usage log</span>
-                    <span class="block text-[11px] text-gray-300 mt-0.5">Keep local counts of pages, phone tabs, Argyle requests and house saves. No names or message text. Files older than 13 months are removed.</span>
-                </label>
+                <h3 class="text-xs font-black uppercase tracking-widest text-pink-200 mb-2">Privacy</h3>
+                <template x-if="privacyLoaded">
+                    <label class="flex items-center gap-3 bg-gray-800 rounded-xl border border-gray-700 px-4 py-2.5">
+                        <input type="checkbox" x-model="usage_log_enabled" @change="saveUsage()"
+                            :disabled="!!privacySaving">
+                        <span>
+                            <span class="text-sm font-semibold text-gray-200">Usage log</span>
+                            <span class="block text-[11px] text-gray-300 mt-0.5">Keep local counts of pages, phone tabs, Argyle requests and house saves. No names or message text. Files older than 13 months are removed while the log is on.</span>
+                        </span>
+                    </label>
+                </template>
+                <template x-if="!privacyLoaded">
+                    <p class="text-sm text-gray-500">Only a parent can change this.</p>
+                </template>
                 <p role="status" class="text-sm text-gray-300" x-text="privacyStatus"></p>
             </section>
 
