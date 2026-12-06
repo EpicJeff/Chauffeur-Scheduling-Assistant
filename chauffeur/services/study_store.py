@@ -114,7 +114,8 @@ def update_unit(unit_id, fields):
     with storage.db_lock:
         return _update(storage.study_units_table, Query().id == unit_id, fields,
                        {'name', 'position', 'auto_line', 'hand_line', 'last_read', 'status_line',
-                        'card_rules', 'rebuild_sections', 'rebuild_hidden'})
+                        'card_rules', 'rebuild_sections', 'rebuild_hidden', 'standards',
+                        'standards_removed', 'standards_topics_hash'})
 
 
 def _delete_cards(condition):
@@ -200,6 +201,18 @@ def add_scan_material(unit_id, member_id, title, text, today=None, position=None
 def get_material(material_id):
     with storage.db_lock:
         return _first(storage.study_materials_table, Query().id == material_id)
+
+
+def add_standard_material(unit_id, member_id, text, today=None):
+    """Standards supplement: always taught, but never moves the taught line."""
+    with storage.db_lock:
+        return _insert(storage.study_materials_table, {
+            'id': uuid.uuid4().hex, 'unit_id': unit_id, 'member_id': member_id,
+            'source': 'standard', 'canvas_item_id': None, 'canvas_updated': None,
+            'type': 'standard', 'title': 'From the standards', 'position': 0,
+            'text': text, 'text_hash': _hash(text), 'readable': True,
+            'added_on': _date(today), 'hidden': False, 'digested_hash': None,
+            'chunk_hash': None, 'chunk_at': 0, 'meta': {}})
 
 
 def list_materials(unit_id, include_hidden=True):
@@ -352,7 +365,7 @@ def tag_card(card_id, point_id):
         return _update(storage.study_cards_table, Query().id == card_id, {'point_id': point_id}, {'point_id'})
 
 
-def add_point(unit_id, material_id, topic, text, today=None):
+def add_point(unit_id, material_id, topic, text, today=None, *, source=None, standard_code=None):
     if (not isinstance(topic, str) or not 1 <= len(topic.strip()) <= 80
             or not isinstance(text, str) or not 1 <= len(text.strip()) <= 200):
         return None
@@ -360,7 +373,7 @@ def add_point(unit_id, material_id, topic, text, today=None):
         return _insert(storage.study_points_table, dict(
             id=uuid.uuid4().hex, unit_id=unit_id, material_id=material_id, topic=topic.strip(),
             text=text.strip(), seq=_next(storage.study_points_table, 'seq', Query().unit_id == unit_id),
-            added_on=_date(today), hidden=False, tries=0))
+            added_on=_date(today), hidden=False, tries=0, source=source, standard_code=standard_code))
 
 
 def list_points(unit_id, include_hidden=True):
@@ -371,7 +384,8 @@ def list_points(unit_id, include_hidden=True):
 
 def update_point(point_id, fields):
     with storage.db_lock:
-        return _update(storage.study_points_table, Query().id == point_id, fields, {'topic', 'hidden', 'tries'})
+        return _update(storage.study_points_table, Query().id == point_id, fields,
+                       {'topic', 'hidden', 'tries', 'superseded'})
 
 
 def add_question(unit_id, point_id, material_id, style, prompt, answer, today=None):
@@ -507,8 +521,10 @@ def list_reviews(member_id, card_ids=None):
 
 def save_test(task_id, unit_ids, questions, material_hash, today=None):
     with storage.db_lock:
+        task = storage.get_kid_task(task_id) or {}
         return _insert(storage.study_tests_table, {
             'id': uuid.uuid4().hex, 'task_id': task_id, 'unit_ids': list(unit_ids),
+            'member_id': task.get('member_id'),
             'questions': list(questions), 'built_on': _date(today), 'material_hash': material_hash})
 
 
@@ -522,9 +538,25 @@ def save_draw(task_id, member_id, unit_ids, questions, today=None, *, kind=None,
 
 def list_tests(task_id=None, member_id=None):
     with storage.db_lock:
-        return [deepcopy(dict(r)) for r in storage.study_tests_table.all()
-                if (task_id is None or r.get('task_id') == task_id)
-                and (member_id is None or r.get('member_id') == member_id)]
+        tasks = {t['id'] for t in storage.get_kid_tasks(member_id, include_done=True)} if member_id is not None else set()
+        if task_id is not None:
+            rows = _rows(storage.study_tests_table, Query().task_id == task_id)
+        elif member_id is not None:
+            rows = _rows(storage.study_tests_table, Query().member_id == member_id)
+            seen = {r['id'] for r in rows}
+            # Old AI-built tests predate member_id. Use indexed task lookups;
+            # exists/one_of would fall back to decoding the whole SQLite table.
+            for tid in sorted(tasks):
+                for row in _rows(storage.study_tests_table, Query().task_id == tid):
+                    if row['id'] not in seen and row.get('member_id') in (None, member_id):
+                        rows.append(row)
+                        seen.add(row['id'])
+        else:
+            rows = [deepcopy(dict(r)) for r in storage.study_tests_table.all()]
+        if member_id is not None:
+            rows = [r for r in rows if r.get('member_id') == member_id
+                    or (not r.get('member_id') and r.get('task_id') in tasks)]
+        return rows
 
 
 def list_pending_reviews():

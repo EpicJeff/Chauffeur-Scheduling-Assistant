@@ -77,6 +77,16 @@
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet button:not(:disabled):hover { background: var(--pwa-wash); }
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet button:disabled { opacity: .45; cursor: default; }
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet button svg { width: 20px; height: 20px; flex-shrink: 0; }
+/* Inline standards share one pill; sheet and child-stage button chrome must not enlarge them. */
+:is([data-audience="adult"], [data-child-stage]) .pwa-sheet [data-study-standards] button,
+:is([data-audience="adult"], [data-child-stage]) .pwa-sheet [data-study-standards] button:not(:disabled):hover {
+  min-height: 0; padding: 8px; margin: -8px; border: 0; border-radius: 999px;
+  background: transparent; color: inherit; font: inherit; line-height: inherit;
+}
+:is([data-audience="adult"], [data-child-stage]) .pwa-sheet [data-study-standards] [data-study-standard-code],
+:is([data-audience="adult"], [data-child-stage]) .pwa-sheet [data-study-standards] [data-study-standard-code]:not(:disabled):hover { margin-right: 0; }
+:is([data-audience="adult"], [data-child-stage]) .pwa-sheet [data-study-standards] [data-study-standard-remove],
+:is([data-audience="adult"], [data-child-stage]) .pwa-sheet [data-study-standards] [data-study-standard-remove]:not(:disabled):hover { margin-left: 0; color: rgb(var(--c-gray-400)); }
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet :is(input, textarea) { min-height: 46px; border: 1px solid rgb(var(--c-gray-800)); border-radius: 8px; background: rgb(var(--c-gray-950)); color: rgb(var(--c-gray-100)); }
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet-head { align-items: center; justify-content: space-between; margin-bottom: 5px; }
 :is([data-audience="adult"], [data-child-stage]) :is(.pwa-sheet-head > span, .pwa-sheet-eyebrow) { font-size: 11px; letter-spacing: .09em; text-transform: uppercase; color: rgb(var(--c-gray-400)); }

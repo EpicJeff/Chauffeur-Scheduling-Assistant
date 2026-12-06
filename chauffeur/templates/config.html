@@ -1870,6 +1870,16 @@
                                                 <option value="guest">Guest (extended family)</option>
                                             </select>
                                         </div>
+                                        <label x-show="member.role === 'child'" class="block text-gray-400 mb-1 text-sm">Grade
+                                            <select :value="member.school_grade_current || ''" @change="saveMemberGrade(member, $event.target)"
+                                                :disabled="!!member.gradeBusy" data-school-grade
+                                                class="bg-gray-900 border border-gray-600 rounded p-3 text-white">
+                                                <option value="">Not set</option>
+                                                {% for grade in ['K'] + range(1, 13)|list %}
+                                                <option value="{{ grade }}">{{ grade }}</option>
+                                                {% endfor %}
+                                            </select>
+                                        </label>
                                         <!-- Family-network S14 (§9): the editor. A parent picks a
                                              preset and, in the overwhelming majority of cases, stops
                                              there; the disclosure below holds the deviations, so an
@@ -4557,6 +4567,20 @@
                     }
                 },
 
+                async saveMemberGrade(member, select) {
+                    member.gradeBusy = true;
+                    try {
+                        const res = await fetch(`${this.apiBase}api/members/${encodeURIComponent(member.id)}/school-grade`, {
+                            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ grade: select.value || null }) });
+                        const data = await res.json();
+                        if (!res.ok) throw new Error(data.detail || 'Could not save grade');
+                        member.school_grade_current = data.grade;
+                    } catch (e) {
+                        select.value = member.school_grade_current || '';
+                        showGlobalAlert(e.message || 'Could not save grade');
+                    } finally { member.gradeBusy = false; }
+                },
                 async saveMember(member) {
                     const updates = { ...this.memberEdit };
                     // The whole scope, composed: preset + deviations +

@@ -161,8 +161,10 @@ def _no_public_auth(request):
     return request
 
 
-def _fetch_public(url):
+def _fetch_public(url, *, max_bytes=None):
     """Fetch without credentials, checking every redirect and bounding the body."""
+    if max_bytes is None:
+        max_bytes = MAX_FILE_BYTES
     try:
         for hop in range(6):
             parsed = urlsplit(url)
@@ -195,11 +197,11 @@ def _fetch_public(url):
                     length = int(response.headers.get('Content-Length', ''))
                 except (TypeError, ValueError):
                     length = None
-                if length is not None and length > MAX_FILE_BYTES:
+                if length is not None and length > max_bytes:
                     return 'too large'
                 content = bytearray()
                 for chunk in response.iter_content(65536):
-                    if len(content) + len(chunk) > MAX_FILE_BYTES:
+                    if len(content) + len(chunk) > max_bytes:
                         return 'too large'
                     content.extend(chunk)
                 return bytes(content), response.headers.get('Content-Type', ''), url

@@ -1249,7 +1249,13 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
     def test_list(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
-        self.assertEqual(list(demo.SURFACE_LABELS), NAMES)
+        # NAMES also names the DOM fixtures in the surface-guard driver. The
+        # CLI inventory includes later shots with their own focused tests.
+        inventory = list(NAMES)
+        inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
+        inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit'])
+        self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')
         self.assertEqual(demo.SURFACE_LABELS['board'], 'presentation board')

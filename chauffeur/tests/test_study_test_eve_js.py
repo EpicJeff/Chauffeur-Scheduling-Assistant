@@ -178,7 +178,7 @@ console.log('PASS shared eve rows, chat actions, School visibility, draw guards 
 if __name__ == '__main__':
     settings = (ROOT / 'templates/school.html').read_text(encoding='utf-8')
     settings = settings[settings.index('        function schoolPage()'):settings.index('    </script>', settings.index('        function schoolPage()'))]
-    settings = settings.replace('{{ (school_word_defaults or {})|tojson }}', '{}')
+    settings = (ROOT / 'static/school_standards.js').read_text(encoding='utf-8') + '\n' + settings.replace('{{ (school_word_defaults or {})|tojson }}', '{}')
     payload = dict(study=(ROOT / 'static/pwa_study.js').read_text(encoding='utf-8'),
                    school=(ROOT / 'static/pwa_school.js').read_text(encoding='utf-8'),
                    settings=settings,

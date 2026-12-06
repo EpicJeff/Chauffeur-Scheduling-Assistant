@@ -188,6 +188,8 @@ class FamilyMember(BaseModel):
     # participation, no admin. child: family + kid lens + points economy.
     # helper: external (hired driver/nanny) — driving surfaces only.
     role: str = 'adult'
+    school_grade: Optional[Literal['K', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12']] = None
+    school_grade_year: Optional[int] = None
     # Family-network S5: the member's scope — {'preset': ..., 'overrides':
     # {...}, 'sees_people': ...} — read by services/scope.py. None means the
     # role's preset with no deviations, which is every member predating the
@@ -443,6 +445,13 @@ class SchoolClass(BaseModel):
     label: Optional[str] = None        # what the feed calls it
     name: Optional[str] = None         # what the family calls it
     canvas_name: Optional[str] = None  # Canvas's own name (needs a token)
+    subject: Optional[str] = None
+    standards_source: Optional[str] = None
+    standards: List[dict] = Field(default_factory=list)
+    standards_read_at: Optional[str] = None
+    standards_grade: Optional[str] = None
+    standards_grade_checked: Optional[str] = None
+    standards_status: str = ''
     color: Optional[str] = None
     created_at: float = Field(default_factory=time.time)
 
@@ -1054,6 +1063,8 @@ class Settings(BaseModel):
     # get nothing.
     kid_digest_enabled: bool = True
     study_daily_calls: Optional[int] = 20
+    school_state: Optional[str] = None
+    standards_api_key: Optional[str] = None
     study_eve_days_before: Optional[int] = 1
     study_review_questions: Optional[int] = 5
     kid_digest_time: str = "19:30"    # HH:MM, server-local time

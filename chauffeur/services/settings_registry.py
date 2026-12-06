@@ -365,6 +365,10 @@ ENTRIES: List[dict] = [
        'How many automatic AI calls a day may build flashcards, study sheets and question pools '
        'across the household (default 20, 0 turns automatic building off). '
        'Tapped actions like Update now are not counted.', page='school', anchor='study'),
+    _e('school_state', 'kids', 'School state',
+       'Two-letter US state or DC for grade standards.', page='school', anchor='study'),
+    _e('standards_api_key', 'kids', 'Standards API key',
+       'Common Standards Project key for standards lookup; write-only.', page='school', anchor='study'),
     _e('study_eve_days_before', 'kids', 'Test-eve check days before',
        'Evenings before a test to show readiness (1 to 7, default 1).', page='school', anchor='study'),
     _e('study_review_questions', 'kids', 'Short review questions',
