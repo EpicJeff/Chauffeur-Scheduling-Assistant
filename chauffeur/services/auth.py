@@ -63,6 +63,7 @@ ROBOTS = frozenset({SERVICE, PARENT})             # Argyle, and a human debuggin
 ANY = '*'
 
 RULES = [
+    ('POST', '/api/usage', WALL, None),
     # --- public: the things that must answer before anyone can sign in ------
     (ANY, '/health', ANYONE, None),
     (ANY, '/manifest.json', ANYONE, None),

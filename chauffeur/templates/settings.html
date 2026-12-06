@@ -29,6 +29,17 @@
                 have to remember which page you left something on.
             </p>
 
+            <section id="privacy" class="mb-5">
+                <h3 class="text-sm font-semibold text-gray-200">Privacy</h3>
+                <label class="block bg-gray-800 rounded-xl border border-gray-700 px-4 py-2.5">
+                    <input type="checkbox" x-model="usage_log_enabled" @change="saveUsage()"
+                        :disabled="!!privacySaving || !privacyLoaded">
+                    <span class="text-sm font-semibold text-gray-200">Usage log</span>
+                    <span class="block text-[11px] text-gray-300 mt-0.5">Keep local counts of pages, phone tabs, Argyle requests and house saves. No names or message text. Files older than 13 months are removed.</span>
+                </label>
+                <p role="status" class="text-sm text-gray-300" x-text="privacyStatus"></p>
+            </section>
+
             <input x-model="q" @input.debounce.200ms="load()" type="search"
                 placeholder="oven, quiet hours, shop day, api key…"
                 class="w-full bg-gray-800 border border-gray-700 rounded-xl px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:border-pink-400/60 mb-5">
@@ -75,6 +86,7 @@
             return {
                 apiBase: window.location.pathname.endsWith('/') ? '../' : '',
                 groups: [], q: '', loading: true,
+                usage_log_enabled: true, privacySaving: false, privacyLoaded: false, privacyStatus: '',
 
                 async load() {
                     this.loading = true;
@@ -82,8 +94,32 @@
                         const r = await fetch(this.apiBase + 'api/settings/index?q='
                             + encodeURIComponent(this.q));
                         this.groups = r.ok ? (await r.json()).groups : [];
+                        if (r.ok && !this.privacyLoaded && !this.q) {
+                            const setting = this.groups.flatMap(g => g.settings).find(s => s.key === 'usage_log_enabled');
+                            if (setting) {
+                                this.usage_log_enabled = setting.value ?? true;
+                                this.privacyLoaded = true;
+                            }
+                        }
                     } catch (e) { this.groups = []; }
                     this.loading = false;
+                },
+
+                async saveUsage() {
+                    this.privacySaving = true;
+                    this.privacyStatus = 'Saving…';
+                    try {
+                        const r = await fetch(this.apiBase + 'api/settings', {
+                            method: 'POST', headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({usage_log_enabled: this.usage_log_enabled})
+                        });
+                        if (!r.ok) throw new Error('save failed');
+                        this.privacyStatus = 'Saved';
+                        await this.load();
+                    } catch (_) {
+                        this.usage_log_enabled = !this.usage_log_enabled;
+                        this.privacyStatus = 'Could not save. Please try again.';
+                    } finally { this.privacySaving = false; }
                 },
 
                 pageName(p) {

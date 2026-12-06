@@ -916,7 +916,16 @@
                 }
             }
             if (view === currentView && !focusMemberId) return;
+            const usageViewChanged = currentView !== view;
             currentView = view;
+            if (usageViewChanged) {
+                try {
+                    fetch(apiBase + 'api/usage', {
+                        method: 'POST', headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({type: 'app_tab', category: view}), keepalive: true
+                    }).catch(() => {});
+                } catch (_) {}
+            }
             localStorage.setItem('chauffeur_view', view);
             updateTabBar();
             applyViewVisibility();
