@@ -145,7 +145,7 @@ PROPOSE_ONLY_READS = {
     "get_weather",
     "get_household_tasks", "get_household_load",
     "get_shopping_list_items", "get_kid_tasks",
-    "get_study_units", "get_study_aids",
+    "get_study_units", "get_study_aids", "study_test_eve",
     "get_family_messages", "get_requests",
     "get_assist_coverage", "get_routine_status",
     "get_drive_digest", "get_run_sheet",
@@ -644,7 +644,7 @@ sending or claiming, and never pass from_member/member_name for them.
                              "claim_chore", "get_routine_status",
                              "post_weekly_digest", "get_drive_digest",
                              "get_kid_tasks", "add_kid_task", "complete_kid_task",
-                             "get_study_units", "get_study_aids", "make_practice_test", "set_taught_line",
+                             "get_study_units", "get_study_aids", "make_practice_test", "set_taught_line", "study_test_eve", "send_short_review",
                              # Shopping list (M1): adds/checks are actions, and
                              # the read's message IS the complete spoken answer.
                              "add_shopping_items", "get_shopping_list_items",
@@ -1383,7 +1383,7 @@ sending or claiming, and never pass from_member/member_name for them.
                         res = complete_route(driver_id, args.get("event_name", ""),
                                              args.get("action", "completed"), args.get("target_date", "today"))
                     if res.get("message"): agent_message = res["message"]
-                elif func_name in ('get_study_units', 'get_study_aids', 'make_practice_test', 'set_taught_line'):
+                elif func_name in ('get_study_units', 'get_study_aids', 'make_practice_test', 'set_taught_line', 'study_test_eve', 'send_short_review'):
                     from services import agent_tools_v2 as _atv2
                     actor = acting_member
                     if actor is None and driver:

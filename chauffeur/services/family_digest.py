@@ -368,7 +368,7 @@ def in_member_quiet_hours(member: dict, now: datetime.datetime = None) -> bool:
     return t >= start or t < end       # wraps midnight
 
 
-def build_household_briefing(target_date: datetime.date = None) -> dict:
+def build_household_briefing(target_date: datetime.date = None, viewer=None) -> dict:
     """Tomorrow for the WHOLE household, for every adult (load arc A6).
 
     The per-driver digest shows each adult only their own drives, so the
@@ -477,8 +477,10 @@ def build_household_briefing(target_date: datetime.date = None) -> dict:
     if school_lines:
         lines.append("School:")
         lines += school_lines
+    from services import study_aids
+    study = study_aids.test_eve_block(viewer, tomorrow - datetime.timedelta(days=1))
     return {'date': tomorrow.isoformat(), 'label': label,
-            'lines': lines, 'open_count': len(open_lines)}
+            'lines': lines, 'open_count': len(open_lines), 'study': study}
 
 
 def build_drive_digests(target_date: datetime.date = None) -> dict:

@@ -377,6 +377,12 @@ async def push_notification_loop():
             except Exception as kde:
                 print(f"Kid digest error: {kde}")
 
+            try:
+                from services import study_aids
+                study_aids.deliver_short_reviews()
+            except Exception as sre:
+                print(f"Short review delivery error: {sre}")
+
             # --- School-day-end pickup push (K4c): per child with school
             # hours set, school days only (school_in_session: weekdays, and
             # when configured the school-year bounds + no-school calendar
@@ -797,24 +803,34 @@ def _send_tomorrow_digests(subs):
     # no business receiving this household's whole picture.
     briefed_member_ids = set()
     try:
-        briefing = family_digest.build_household_briefing()
-        if briefing.get('lines'):
-            b_lines = ([weather_line] if weather_line else []) + briefing['lines']
+        for m in storage.get_all_members():
+            if m.get('role') not in ('parent', 'adult') or m.get('system'):
+                continue
+            briefing = family_digest.build_household_briefing(viewer=m)
+            study = briefing.get('study') or {}
+            if not briefing.get('lines') and not study.get('lines'):
+                continue
+            b_lines = ([weather_line] if weather_line else []) + list(briefing['lines'])
+            card = None
+            if study.get('lines'):
+                b_lines += ['Tests coming up'] + study['lines']
+                card = {'kind': 'study_eve', 'tests': [
+                    {'task_id': r['task_id'], 'member_id': r['member_id'],
+                     'label': line,
+                     'action': 'review' if r['unit_ids'] else 'pick_unit'}
+                    for r, line in zip(study['tests'], study['lines'])]}
             opens = briefing.get('open_count') or 0
             b_title = (f"🏠 {briefing['label']}: {opens} thing"
                        f"{'s' if opens != 1 else ''} still open"
                        if opens else f"🏠 {briefing['label']}, all handled")
             from services.agent_tools_v2 import _post_chat_message
             argyle = storage.ensure_argyle_member()
-            for m in storage.get_all_members():
-                if m.get('role') not in ('parent', 'adult') or m.get('system'):
-                    continue
-                try:
-                    dm = storage.get_or_create_dm(argyle['id'], m['id'])
-                    _post_chat_message(dm, argyle, b_title + "\n" + "\n".join(b_lines))
-                    briefed_member_ids.add(m['id'])
-                except Exception as be:
-                    print(f"Briefing DM failed for {m.get('name')}: {be}")
+            try:
+                dm = storage.get_or_create_dm(argyle['id'], m['id'])
+                _post_chat_message(dm, argyle, b_title + "\n" + "\n".join(b_lines), card=card)
+                briefed_member_ids.add(m['id'])
+            except Exception as be:
+                print(f"Briefing DM failed for {m.get('name')}: {be}")
     except Exception as bfe:
         print(f"Household briefing failed (falling back to per-driver): {bfe}")
 
@@ -16665,6 +16681,8 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
             study_count = min(30, len(study_aids.todays_cards(member_id))) if study_store.list_units(member_id) else 0
             if study_count:
                 payload['study_due'] = {'count': study_count}
+            if not viewer or member_id in {m['id'] for m in study_aids.visible_study_members(viewer)}:
+                payload['study_reviews'] = study_aids.short_review_rows(member_id)
         except Exception as se:
             logger.warning('Study due resolve failed: %s', se)
     # Family-network S9 (§8.3): the day welds rides, per-leg driver identity,
@@ -16687,6 +16705,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
             payload['due_soon'] = []
             payload['still_open'] = []
             payload.pop('study_due', None)
+            payload.pop('study_reviews', None)
         if _scope.reach(viewer, 'presence.status') == _scope.NONE:
             payload['status_days'] = []
     return payload
@@ -16998,6 +17017,40 @@ def _study_question(row, prompt_key):
 
 def _study_test_summary(task):
     return {'task_id': task['id'], 'title': task.get('title'), 'due_date': task.get('due_date')}
+
+
+@app.get('/api/study/test-eve')
+def study_test_eve(request: Request, member_id: Optional[str] = None):
+    from services import auth, study_aids
+    acting = auth.acting_member(request.headers, request.query_params, request.query_params.get('actor_id'))
+    if auth.impersonation_refused(acting):
+        raise HTTPException(status_code=403, detail='You can only act as the person signed in.')
+    actor = acting.get('member') or {}
+    if actor.get('role') in ('helper', 'guest'):
+        raise HTTPException(status_code=403, detail='Helpers cannot access study aids.')
+    kids = study_aids.visible_study_members(acting.get('member'))
+    if member_id:
+        _study_identity(request, member_id)
+        if member_id not in {m['id'] for m in kids}:
+            raise HTTPException(status_code=403, detail='Study aids are outside your scope.')
+        kids = [m for m in kids if m['id'] == member_id]
+    rows = study_aids.test_eve_rows(member_ids=[m['id'] for m in kids])
+    return {'rows': rows, 'lines': [study_aids.test_eve_line(r) for r in rows]}
+
+
+@app.post('/api/study/tests/{task_id}/short-review')
+def study_short_review(task_id: str, request: Request, body: dict):
+    from services import study_aids
+    member_id, actor_id = _study_body(request, body)
+    actor = storage.get_member(actor_id) if actor_id else None
+    if member_id not in {m['id'] for m in study_aids.visible_study_members(actor)}:
+        raise HTTPException(status_code=403, detail='Study aids are outside your scope.')
+    task = _study_owned('task', task_id, member_id)
+    sent_by = actor_id if actor and actor.get('role') in ('parent', 'adult') else None
+    result = _study_call(study_aids.short_review, task_id, member_id, body.get('n'), sent_by)
+    if result.get('id'):
+        return dict(_study_test_response(member_id, task, result), kind='review', sent_by=sent_by)
+    return result
 
 
 @app.get('/api/study/units')
@@ -22399,6 +22452,10 @@ def update_settings(settings: Settings, background_tasks: BackgroundTasks):
     if 'study_daily_calls' in incoming:
         from services import study_aids
         incoming['study_daily_calls'] = study_aids._daily_cap(incoming)
+    for key, default, low, high in (('study_eve_days_before', 1, 1, 7), ('study_review_questions', 5, 3, 15)):
+        if key in incoming:
+            from services import study_aids
+            incoming[key] = study_aids._study_setting(incoming, key, default, low, high)
     current_before = dict(current)
     current.update(incoming)
     storage.update_settings(current)

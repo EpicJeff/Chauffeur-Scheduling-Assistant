@@ -184,11 +184,12 @@ def record_card(member_id, card_id, result, today=None):
     review = study_store.get_review(member_id, card_id)
     if status == 'pending':
         return review
+    stamp = today
     today = _today(today)
     box = 1 if status == 'wrong' else min(5, (review['box'] if review else 1) + 1)
     return study_store.put_review(
         member_id, card_id, box=box, due_on=today + dt.timedelta(days=BOX_INTERVALS[box]),
-        last_status=status, today=today)
+        last_status=status, today=stamp)
 
 
 def _unit_deck(member_id, unit, materials=None):
@@ -296,9 +297,9 @@ def record_attempt(member_id, test_id, results, now=None):
     now = _now(now)
     missed = [qid for qid, status in kept.items() if status == 'wrong']
     pending = [qid for qid, status in kept.items() if status == 'pending']
-    _reset_missed_cards(member_id, test, [questions[qid] for qid in missed], now.date())
+    _reset_missed_cards(member_id, test, [questions[qid] for qid in missed], now)
     attempt = study_store.add_attempt(member_id, test_id, right=sum(s == 'right' for s in kept.values()),
-                                      total=len(kept), missed=missed, pending=pending, now=now)
+                                      total=len(kept), missed=missed, pending=pending, now=now, answered=kept)
     if test.get('draw'):
         for qid, status in kept.items():
             pool_id = questions[qid].get('pool_id')
@@ -1275,6 +1276,254 @@ def draw_practice_test(task_id, member_id, *, now=None, rng=None):
         for i, (_, _, c) in enumerate(chosen, 1)
     ]
     return study_store.save_draw(task_id, member_id, unit_ids, drawn, today=now.date())
+
+
+def _study_setting(settings, key, default, low, high):
+    try:
+        value = settings.get(key, default)
+        value = default if isinstance(value, bool) else int(value)
+    except (ValueError, TypeError, OverflowError):
+        value = default
+    return max(low, min(high, value))
+
+
+def visible_study_members(actor=None):
+    """One child audience for HTTP, tools and per-recipient briefings."""
+    from services import scope
+    members = storage.get_all_members()
+    kids = [m for m in members if m.get('role') == 'child' and not m.get('system')]
+    if actor is None:  # trusted internal/admin callers, as for existing study tools
+        return kids
+    if actor.get('role') not in ('child', 'parent', 'adult'):
+        return []
+    reach = scope.reach(actor, 'lists.kid_tasks')
+    if reach == scope.NONE:
+        return []
+    allowed = scope.sees_people(actor, members)
+    return [m for m in kids if (allowed is None or m['id'] in allowed)
+            and (actor.get('role') != 'child' and reach != scope.OWN or m['id'] == actor['id'])]
+
+
+def _stamp(value):
+    try:
+        return _now(value).timestamp() if value else 0
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 0
+
+
+def shaky_points(member_id, unit_ids):
+    """Latest *checked* point evidence wins across questions and visible cards."""
+    points, evidence = {}, {}
+    question_points = {}
+    for uid in unit_ids:
+        unit = study_store.get_unit(uid)
+        if not unit or unit['member_id'] != member_id:
+            continue
+        taught = _taught_pool_materials(uid, _now())
+        for point in study_store.list_points(uid, include_hidden=False):
+            if point.get('material_id') in taught:
+                points[point['id']] = point
+        for q in study_store.list_questions(uid, include_hidden=False):
+            if q.get('point_id') in points:
+                question_points[q['id']] = q['point_id']
+        for card in unit_deck(member_id, uid):
+            pid = card.get('point_id')
+            review = study_store.get_review(member_id, card['id'])
+            if pid in points and review:
+                at = _stamp(review.get('reviewed_at') or review.get('first_seen'))
+                # Learning is evidence after a review, even if the card was just right.
+                miss = _stamp(review.get('last_miss_at')) or (at if review.get('last_status') == 'wrong' else 0)
+                evidence.setdefault(pid, []).append((at, review.get('last_status') == 'wrong' or review['box'] < 3, miss))
+    for seen in study_store.list_question_seen(member_id, question_points, include_checked=True):
+        right = seen.get('checked_right', seen.get('right'))
+        if right is not None:
+            at = _stamp(seen.get('checked_at') or seen.get('seen_on'))
+            evidence.setdefault(question_points[seen['question_id']], []).append((at, not right, at if not right else 0))
+    # Retained attempts recover checked evidence from older rows and from a
+    # question whose latest seen row is pending. Only explicitly answered IDs
+    # count on new partial attempts; legacy full attempts keep their history.
+    for attempt in study_store.list_attempts(member_id):
+        test = study_store.get_test(attempt['test_id'])
+        if not test or not set(test.get('unit_ids') or []) & set(unit_ids):
+            continue
+        answered = attempt.get('answered')
+        questions = test.get('questions') or []
+        for q in questions:
+            pid = q.get('point_id') or question_points.get(q.get('pool_id'))
+            qid = q['id']
+            if pid not in points or qid in attempt.get('pending', []):
+                continue
+            if answered is not None and qid not in answered:
+                continue
+            if answered is None and attempt['total'] != len(questions) and qid not in attempt['missed']:
+                continue
+            at = _stamp(attempt.get('checked_at') or attempt['taken_at'])
+            wrong = qid in attempt['missed']
+            evidence.setdefault(pid, []).append((at, wrong, at if wrong else 0))
+    shaky = []
+    for pid, events in evidence.items():
+        at, wrong, miss = max(events, key=lambda e: (e[0], not e[1]))
+        if wrong:
+            shaky.append(dict(points[pid], last_miss=miss))
+    counts, recent = {}, {}
+    for p in shaky:
+        topic = p['topic']
+        counts[topic] = counts.get(topic, 0) + 1
+        recent[topic] = max(recent.get(topic, 0), p['last_miss'])
+    return sorted(shaky, key=lambda p: (-counts[p['topic']], -recent[p['topic']], p['topic'], p['seq']))
+
+
+def test_eve_rows(today=None, days_before=None, member_ids=None):
+    today = _today(today)
+    settings = storage.get_settings() or {}
+    days = _study_setting(settings if days_before is None else {'days': days_before},
+                          'study_eve_days_before' if days_before is None else 'days', 1, 1, 7)
+    kids = {m['id']: m for m in visible_study_members() if member_ids is None or m['id'] in member_ids}
+    start, end = (today + dt.timedelta(days=1)).isoformat(), (today + dt.timedelta(days=days)).isoformat()
+    rows = []
+    for mid, member in kids.items():
+        tasks = [t for t in storage.get_kid_tasks(mid) if t.get('kind') == 'test'
+                 and t.get('status') != 'done' and start <= (t.get('due_date') or '') <= end]
+        attempts = study_store.list_attempts(mid) if tasks else []
+        tests = {t['id']: t for t in study_store.list_tests()} if tasks else {}
+        for task in storage.decorate_kid_tasks(tasks):
+            ids = [uid for uid in link_test(task) if (study_store.get_unit(uid) or {}).get('member_id') == mid]
+            history = [a for a in attempts if tests.get(a['test_id'], {}).get('task_id') == task['id']]
+            last = history[0] if history else None
+            best = max(history, key=lambda a: (a['right'] / max(1, a['total']), a['right']), default=None)
+            def score(a):
+                return None if a is None else dict({k: a[k] for k in ('right', 'total', 'taken_at')},
+                                                  day=_now(a['taken_at']).strftime('%a'))
+            cards = dict(known=0, learning=0, not_started=0, total=0)
+            for uid in ids:
+                for key, value in progress(mid, uid).items():
+                    cards[key] += value
+            shaky = list(dict.fromkeys(p['topic'] for p in shaky_points(mid, ids)))[:3]
+            rows.append(dict(member={'id': mid, 'name': ((member.get('name') or '').split() or [''])[0]},
+                member_id=mid, task_id=task['id'], course=task.get('course_name') or '',
+                test_title=task.get('title') or 'Test', due_date=task['due_date'],
+                days_away=(dt.date.fromisoformat(task['due_date']) - today).days, unit_ids=ids,
+                practice=dict(count=len(history), best=score(best), last=score(last)), cards=cards, shaky=shaky,
+                ready='no_aids' if not ids else 'no_practice' if not history else 'shaky' if shaky else 'solid'))
+    return sorted(rows, key=lambda r: (r['due_date'], r['member_id'], r['task_id']))
+
+
+def test_eve_line(row):
+    title = f"{row['course']} test" if row.get('course') else row['test_title']
+    day = dt.date.fromisoformat(row['due_date']).strftime('%a')
+    head = f"{row['member']['name']} · {title} {day}: "
+    if row['ready'] == 'no_aids':
+        return head + 'no study aids linked'
+    last = row['practice']['last']
+    if last is None:
+        return head + f"no practice yet, {row['cards']['known']} of {row['cards']['total']} cards known"
+    practice = f"practice {last['right']}/{last['total']} ({_now(last['taken_at']).strftime('%a')})"
+    return head + ('ready, ' + practice if row['ready'] == 'solid' else practice + ', shaky on ' + ', '.join(row['shaky']))
+
+
+def test_eve_block(actor=None, today=None, days_before=None):
+    rows = test_eve_rows(today, days_before, [m['id'] for m in visible_study_members(actor)])
+    return {'lines': [test_eve_line(r) for r in rows], 'tests': rows}
+
+
+def short_review(task_id, member_id, n=None, sent_by=None):
+    task = storage.get_kid_task(task_id)
+    if not task or task.get('member_id') != member_id or task.get('kind') != 'test':
+        raise ValueError('Choose a test belonging to this child.')
+    settings = storage.get_settings() or {}
+    size = _study_setting(settings if n is None else {'n': n},
+                          'study_review_questions' if n is None else 'n', 5, 3, 15)
+    now = _now()
+    with storage.db_lock:
+        ids = [uid for uid in link_test(task) if (study_store.get_unit(uid) or {}).get('member_id') == member_id]
+        candidates, topic_order = _pool_candidates(ids, now)
+        if not candidates:
+            return {'status': 'empty', 'message': 'No questions are ready yet. Make a practice test first.'}
+        shaky = shaky_points(member_id, ids)
+        pids = {p['id'] for p in shaky}
+        topics = list(dict.fromkeys(p['topic'] for p in shaky))
+        seen = {r['question_id']: r for r in study_store.list_question_seen(member_id)}
+        def rank(c):
+            row = seen.get(c['id'])
+            return (0 if row is None else 1 if row.get('right') is False else 2,
+                    (row or {}).get('seen_on', ''), c['unit_index'], c['seq'])
+        chosen, used = [], set()
+        for phase in (True, False):
+            order = topics if phase else sorted(topic_order, key=topic_order.get)
+            buckets = {topic: [c for c in candidates if c['topic'] == topic
+                       and c['id'] not in {q['id'] for q in chosen}
+                       and (not phase or c['point_id'] in pids)] for topic in order}
+            while len(chosen) < size:
+                picked = False
+                for topic in order:
+                    if len(chosen) >= size:
+                        break
+                    if buckets[topic]:
+                        c = min(buckets[topic], key=lambda c: (c['point_id'] in used, rank(c)))
+                        buckets[topic].remove(c)
+                        chosen.append(c)
+                        used.add(c['point_id'])
+                        picked = True
+                if not picked:
+                    break
+        questions = [dict(id=f'q{i}', pool_id=c['id'], **{k: deepcopy(c[k]) for k in
+                     ('point_id', 'material_id', 'topic', 'style', 'prompt', 'answer')}) for i, c in enumerate(chosen, 1)]
+        for old in study_store.list_tests(task_id, member_id):
+            if old.get('kind') == 'review' and old['built_on'] == now.date().isoformat() \
+                    and not study_store.list_attempts(member_id, old['id']):
+                study_store.delete_test(old['id'])
+        review = study_store.save_draw(task_id, member_id, ids, questions, today=now.date(), kind='review', sent_by=sent_by)
+        if sent_by:
+            study_store.update_review_delivery(review['id'], {'delivery_pending': True})
+    if sent_by:
+        deliver_short_reviews(now)
+    return study_store.get_test(review['id'])
+
+
+def short_review_rows(member_id):
+    rows = []
+    for test in study_store.list_tests(member_id=member_id):
+        task = storage.get_kid_task(test['task_id'])
+        if test.get('kind') != 'review' or not task or task.get('status') == 'done' \
+                or study_store.list_attempts(member_id, test['id']):
+            continue
+        decorated = storage.decorate_kid_tasks([task])[0]
+        course = decorated.get('course_name') or task.get('title') or 'Test'
+        rows.append(dict(test_id=test['id'], task_id=task['id'], member_id=member_id,
+                         sent_by=test.get('sent_by'), built_on=test['built_on'], count=len(test['questions']),
+                         label=f"Short review: {course}, {len(test['questions'])} questions"))
+    return rows
+
+
+def deliver_short_reviews(now=None):
+    """Durable pending rows are flushed by the push loop after quiet hours."""
+    from services import family_digest
+    now = _now(now)
+    if family_digest.in_kid_quiet_hours(now, storage.get_settings() or {}):
+        return 0
+    from services.agent_tools_v2 import _post_chat_message
+    count = 0
+    with storage.db_lock:
+        for test in study_store.list_tests():
+            if test.get('kind') != 'review' or not test.get('delivery_pending'):
+                continue
+            task = storage.get_kid_task(test['task_id'])
+            member = storage.get_member(test['member_id'])
+            if not task or not member or task.get('status') == 'done' or study_store.list_attempts(test['member_id'], test['id']):
+                study_store.update_review_delivery(test['id'], {'delivery_pending': False})
+                continue
+            course = storage.decorate_kid_tasks([task])[0].get('course_name') or task.get('title') or 'Test'
+            try:
+                argyle = storage.ensure_argyle_member()
+                dm = storage.get_or_create_dm(argyle['id'], test['member_id'])
+                message = _post_chat_message(dm, argyle, f"📝 Short review for {course}: {len(test['questions'])} questions")
+                if message:
+                    study_store.update_review_delivery(test['id'], {'delivery_pending': False, 'delivered_at': now.isoformat()})
+                    count += 1
+            except Exception:
+                # The saved row is retried by the next push-loop pass.
+                continue
+    return count
 
 
 def draw_or_build(task_id, member_id, *, max_calls=4, budget_s=45, monotonic=None):

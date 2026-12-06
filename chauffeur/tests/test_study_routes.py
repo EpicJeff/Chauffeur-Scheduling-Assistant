@@ -47,6 +47,17 @@ def seed():
     return u, m, card, test, other
 
 
+def pool_fixture(count=20):
+    u, m, *_ = seed()
+    questions, points = [], []
+    for i in range(count):
+        p = ss.add_point(u['id'], m['id'], ['Cells', 'Energy', 'Walls'][i % 3], f'Point {i}')
+        q = ss.add_question(u['id'], p['id'], m['id'], 'recall', f'Question {i}?', {'kind': 'term', 'correct': 'cell'})
+        points.append(p)
+        questions.append(q)
+    return u, m, points, questions
+
+
 def snapshots():
     return {n: json.dumps(getattr(storage, 'study_' + n + '_table').all(), sort_keys=True) for n in TABLES}
 
@@ -989,7 +1000,45 @@ def scenario_draw_time_budget():
     check(upd.call_count == 0 and result['status'] == 'waiting', 'initial work counts against tap budget')
 
 
+def scenario_test_eve_routes():
+    u, m, points, questions = pool_fixture(6)
+    with mock.patch.object(auth, 'enforcing', return_value=True), \
+            mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member), \
+            mock.patch('services.agent_tools_v2._post_chat_message', return_value={'id': 'sent'}), \
+            mock.patch('services.model_pools.call_pool_json', side_effect=AssertionError('No AI')):
+        client = TestClient(main.app)
+        for actor in ('parent', 'student'):
+            headers = {'x-member-token': actor}
+            read = client.get('/api/study/test-eve?member_id=student', headers=headers)
+            check(read.status_code == 200 and read.json()['rows'][0]['task_id'] == 'exam', 'test-eve authorized read')
+            made = client.post('/api/study/tests/exam/short-review', json={'member_id': 'student'}, headers=headers)
+            check(made.status_code == 200 and made.json()['kind'] == 'review', 'short-review real request')
+            check(SECRET not in made.text, 'review never leaks answers')
+            check(made.json()['sent_by'] == ('parent' if actor == 'parent' else None), 'caller supplies sender identity')
+        with mock.patch.object(storage, 'get_cached_schedule', return_value={'events': [], 'assignments': {}}):
+            day = client.get('/api/members/student/day', headers={'x-member-token': 'student'})
+        check(day.status_code == 200 and day.json()['study_reviews'][0]['task_id'] == 'exam', 'My Day exposes review source')
+        for path, method, body in [('/api/study/test-eve?member_id=student', 'get', None),
+                                   ('/api/study/tests/exam/short-review', 'post', {'member_id': 'student'})]:
+            r = client.request(method, path, json=body, headers={'x-member-token': 'helper'})
+            check(r.status_code == 403, 'helper refused')
+        r = client.get('/api/study/test-eve?member_id=sibling', headers={'x-member-token': 'student'})
+        check(r.status_code == 403, 'kid own rows only')
+        r = client.get('/api/study/test-eve', headers={'x-member-token': 'student'})
+        check({r['member_id'] for r in r.json()['rows']} == {'student'}, 'unfiltered kid read is own only')
+        r = client.post('/api/study/tests/exam/short-review', json={'member_id': 'sibling'}, headers={'x-member-token': 'student'})
+        check(r.status_code == 403, 'kid cannot send to sibling')
+        storage.members_table.update({'scope': {'sees_people': {'kind': 'chosen', 'ids': ['sibling']}}}, storage.Query().id == 'parent')
+        r = client.post('/api/study/tests/exam/short-review', json={'member_id': 'student'}, headers={'x-member-token': 'parent'})
+        check(r.status_code == 403, 'parent subject scope enforced')
+        r = client.get('/api/study/test-eve', headers={'x-member-token': 'parent'})
+        check(r.json()['rows'] == [], 'parent scope filters read')
+    check(auth.resolve('GET', '/api/study/test-eve') == auth.SIGNED_IN, 'test-eve tier rule')
+    check(auth.resolve('POST', '/api/study/tests/{task_id}/short-review') == auth.SIGNED_IN, 'review tier rule')
+
+
 if __name__ == '__main__':
+    scenario_test_eve_routes()
     scenario_draw_provider_failure_message()
     scenario_draw_busy_unit_message()
     scenario_draw_provider_retry_message()
