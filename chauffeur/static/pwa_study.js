@@ -625,7 +625,7 @@ function studyUnitStandardsHtml(rows, role) {
         <div class="flex flex-wrap items-center gap-1.5"><span>Standards:</span>
         ${rows.map(row => `<span class="inline-flex items-center rounded-full bg-gray-800 px-2 py-0.5">
             <button type="button" data-study-standard-code="${mfEscape(row.code)}" aria-expanded="false"
-                class="relative -m-2 p-2">${mfEscape(row.code)}</button>
+                class="relative -m-2 mr-0 p-2">${mfEscape(row.code)}</button>
             ${canRemove ? `<button type="button" data-study-standard-remove="${mfEscape(row.code)}"
                 aria-label="Remove ${mfEscape(row.code)}" class="relative -m-2 ml-0 p-2 text-gray-400"><span class="inline-flex items-center justify-center w-5 h-5" aria-hidden="true">×</span></button>` : ''}
         </span>`).join('')}</div>

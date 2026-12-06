@@ -467,6 +467,50 @@ def scenario_missing_context_and_api_cap():
             check(not response.iter_content.called, 'content length rejected before body')
 
 
+def scenario_gone_canvas_cards_stay_taught():
+    u, m, c = fixture()
+    ss.update_material(m['id'], {'meta': {'gone': True}})
+    card = next(row for row in ss.list_cards(u['id']) if row['material_id'] == m['id'])
+    check(card['id'] in {row['id'] for row in sa._unit_deck('student', u)}, 'gone Canvas card stays in deck')
+    with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member):
+        response = TestClient(main.app).get(f'/api/study/units/{u["id"]}?member_id=student', headers={'x-member-token': 'student'})
+    check(response.status_code == 200, response.text)
+    detail = response.json()
+    check(not next(row for row in detail['materials'] if row['id'] == m['id'])['coming_up'], 'gone material is not coming up')
+    check(not next(row for row in detail['cards'] if row['id'] == card['id'])['coming_up'], 'gone card is not coming up')
+    check(not next(row for row in detail['sections'] if m['id'] in row['material_ids'])['coming_up'], 'gone section is not coming up')
+    # Gone material remains in a pool when another real material is taught.
+    ss.add_scan_material(u['id'], 'student', 'Current lesson', 'More cells.')
+    check(m['id'] in sa._taught_pool_materials(u['id'], NOW), 'gone material remains eligible alongside live taught material')
+
+
+def scenario_grade_save_refreshes_standards():
+    for route, field in [('/api/members/student/school-grade', 'grade'), ('/api/members/student', 'school_grade')]:
+        u, m, c = fixture()
+        storage.update_school_class(c['id'], {'standards_source': 'api:science7', 'standards_grade': '7'})
+        def transport(*args, **kwargs):
+            check(storage.get_member('student')['school_grade'] == '8', 'grade saved before standards refresh')
+            return api_transport(*args, **kwargs)
+        with mock.patch.object(auth, 'enforcing', return_value=False), mock.patch.object(storage, 'get_member_by_token', side_effect=storage.get_member), \
+                mock.patch.object(storage, 'get_settings', return_value=dict(SETTINGS)), \
+                mock.patch.object(st.requests, 'get', side_effect=transport) as api, \
+                mock.patch.object(model_pools, 'call_pool_json', side_effect=AssertionError('Grade save must not call AI')) as ai:
+            client = TestClient(main.app)
+            response = client.put(route, json={field: '8'}, headers={'x-member-token': 'parent'})
+            check(response.status_code == 200, response.text)
+            check(api.call_count == 3 and not ai.called, 'immediate API-only refresh')
+            saved = storage.get_school_class(c['id'])
+            check(saved['standards_source'] == 'api:science8' and saved['standards_grade'] == '8', 'new grade standards saved')
+            with mock.patch.object(st, 'refresh_grade', side_effect=RuntimeError('offline')) as refresh:
+                response = client.put(route, json={field: '9'}, headers={'x-member-token': 'parent'})
+                check(response.status_code == 200 and storage.get_member('student')['school_grade'] == '9', 'refresh error cannot fail grade save')
+                refresh.assert_called_once_with('student')
+            with mock.patch.object(st, 'refresh_grade') as refresh:
+                check(client.put(route, json={field: '13'}, headers={'x-member-token': 'parent'}).status_code == 400, 'invalid grade refused')
+                check(client.put('/api/members/student', json={'name': 'Student'}).status_code == 200, 'unrelated member edit saved')
+                check(not refresh.called, 'invalid grade and unrelated updates do not refresh')
+
+
 def scenario_member_grade_role():
     fixture()
     with mock.patch.object(auth, 'enforcing', return_value=False):

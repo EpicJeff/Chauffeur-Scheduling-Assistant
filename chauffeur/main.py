@@ -11648,13 +11648,16 @@ def update_member_endpoint(member_id: str, updates: dict):
         updates.pop(field, None)
     updates.pop('school_grade_year', None)
     updates.pop('school_grade_current', None)
+    previous = storage.get_member(member_id) or {}
     if ('school_grade' in updates
-            and updates.get('role', (storage.get_member(member_id) or {}).get('role')) != 'child'):
+            and updates.get('role', previous.get('role')) != 'child'):
         updates.pop('school_grade', None)
     if 'school_grade' in updates:
         from services import standards
         updates['school_grade'] = _study_call(standards.validate_grade, updates['school_grade'])
         updates['school_grade_year'] = standards.school_year() if updates['school_grade'] is not None else None
+    grade_changed = 'school_grade' in updates and any(
+        updates[key] != previous.get(key) for key in ('school_grade', 'school_grade_year'))
     # Calendars go through set_member_calendars, never a blind write: it also
     # rewrites the driver/passenger mirrors and drops the schedule caches.
     cal_ids = updates.pop('calendar_ids', None)
@@ -11675,6 +11678,8 @@ def update_member_endpoint(member_id: str, updates: dict):
         m = storage.get_member(member_id)
         if m and m.get('driver_id'):
             storage.update_driver_fields(m['driver_id'], {'color_code': updates['color_code']})
+    if grade_changed:
+        _study_refresh_grade(member_id)
     return {"status": "updated"}
 
 class MemberStatusRequest(BaseModel):
@@ -17061,13 +17066,24 @@ def _standards_class(request, class_id, *, write=False, body=None):
     return cls
 
 
+def _study_refresh_grade(member_id):
+    """A standards lookup failure must never undo a saved grade."""
+    try:
+        from services import standards
+        standards.refresh_grade(member_id)
+    except Exception:
+        logger.warning('Could not refresh standards after grade save', exc_info=True)
+
+
 @app.put('/api/members/{member_id}/school-grade')
 def study_school_grade(member_id: str, request: Request, body: dict):
     from services import standards
     _standards_identity(request, member_id, write=True, body=body)
     if 'grade' not in body:
         raise HTTPException(status_code=400, detail='Supply a grade or null to clear it.')
-    return _study_call(standards.set_grade, member_id, body['grade'])
+    result = _study_call(standards.set_grade, member_id, body['grade'])
+    _study_refresh_grade(member_id)
+    return result
 
 
 @app.get('/api/study/classes/{class_id}/standards')

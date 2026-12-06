@@ -82,7 +82,7 @@ def taught_line(unit_id, now=None):
 
 
 def is_taught(material, line):
-    return not material.get('hidden', False) and not (material.get('meta') or {}).get('gone') and (
+    return not material.get('hidden', False) and (
         material.get('source') == 'standard' or line['effective'] is None or material['position'] <= line['effective'])
 
 
@@ -1249,7 +1249,8 @@ def _taught_pool_materials(unit_id, now):
     line = _compute_line(unit, materials, now)
     taught = {m['id']: m for m in materials
               if m.get('readable') and m.get('text') and is_taught(m, line)}
-    if not any(m.get('source') != 'standard' for m in taught.values()):
+    if not any(m.get('source') != 'standard' and not (m.get('meta') or {}).get('gone')
+               for m in taught.values()):
         return {}
     return taught
 

@@ -71,6 +71,7 @@ for(const role of ['parent','adult','child','helper']) {
  assert.ok(html.includes('Standards:')&&!html.includes('<details')&&html.includes('flex flex-wrap items-center gap-1.5'));
  assert.equal((html.match(/data-study-standard-text/g)||[]).length,1);
  assert.equal((html.match(/data-study-standard-code=/g)||[]).length,2);
+ assert.ok(/data-study-standard-code=[\s\S]*?class="relative -m-2 mr-0 p-2"/.test(html));
  assert.ok(!html.includes('Water <changes>'));
  assert.equal(html.includes('data-study-standard-remove'),['parent','adult'].includes(role));
  if(['parent','adult'].includes(role)) assert.ok(html.includes('\u00d7</span></button>')&&html.includes('aria-label="Remove 7.DEMO.1"'));
@@ -126,6 +127,11 @@ context.response=response={source:'api:chosen',subject:'Science',has_key:true,st
 await run('page.loadStandards(cls)');run('page.standardsCard(cls)');
 assert.equal(run('cls.standardsUrl'),'https://curriculum.example/typed');
 assert.equal(run('page.standardsLinkVisible(cls)'),true);
+context.event={target:{closest:()=>({dataset:{standardsAction:'cancel-link'}})}};
+const beforeCancel=requests.length;await run('page.standardsClick(null,cls,event)');
+assert.equal(requests.length,beforeCancel);assert.equal(run('cls.standardsEditingLink'),false);
+assert.equal(run('cls.standardsUrl'),'');assert.equal(run('page.standardsLinkVisible(cls)'),false);
+assert.equal(run('cls.standardsInfo.source'),'api:chosen');
 response={status:'ok',sets:[{id:'a',title:'First'},{id:'b',title:'Second'}]};
 await run('page.changeStandards(cls,"standards/lookup",{},"POST")');
 assert.equal(run('cls.standardsSets.length'),2);assert.equal(run('cls.standardsStatus'),'Choose a standards set');
@@ -168,7 +174,21 @@ console.log('PASS standards card, unit renderer, role controls, tags, busy guard
 
 
 if __name__ == '__main__':
+    css = (ROOT / 'static/pwa_shell.css').read_text(encoding='utf-8')
+    scope = ':is([data-audience="adult"], [data-child-stage]) .pwa-sheet [data-study-standards] '
+    reset = re.search(re.escape(scope + 'button,') + r'\s*'
+                      + re.escape(scope + 'button:not(:disabled):hover') + r'\s*\{([^}]+)\}', css)
+    assert reset, 'Standards reset must override adult, child-stage and hover sheet buttons'
+    for declaration in ('min-height: 0', 'padding: 8px', 'margin: -8px', 'border: 0',
+                        'border-radius: 999px', 'background: transparent', 'font: inherit', 'line-height: inherit'):
+        assert declaration in reset[1], declaration
+    for hook, margin in (('code', 'margin-right: 0'), ('remove', 'margin-left: 0')):
+        selector = scope + '[data-study-standard-' + hook + ']'
+        rule = re.search(re.escape(selector + ',') + r'\s*'
+                         + re.escape(selector + ':not(:disabled):hover') + r'\s*\{([^}]+)\}', css)
+        assert rule and margin in rule[1], 'Code and remove hit areas must not overlap'
     settings = (ROOT / 'templates/school.html').read_text(encoding='utf-8')
+    assert re.search(r'<template x-if="c.standardsEditingLink">\s*<button[^>]+data-standards-action="cancel-link"', settings)
     assert 'x-model="c.standardsUrl"' in settings and '<template x-if="standardsLinkVisible(c)">' in settings
     assert '<div x-html="standardsCard(c)"></div>' in settings
     settings = settings[settings.index('        function schoolPage()'):settings.index('    </script>', settings.index('        function schoolPage()'))]
