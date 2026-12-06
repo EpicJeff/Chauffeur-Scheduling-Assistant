@@ -1435,6 +1435,48 @@ async def deleted_work_response(request: Request, exc):
 from services.http_compress import SelectiveGzipMiddleware
 app.add_middleware(SelectiveGzipMiddleware)
 
+# Route templates, never user-supplied path segments or query text.
+USAGE_PAGE_SLUGS = {
+    '/': 'root', '/dashboard': 'dashboard', '/dashboard_v2': 'schedule',
+    '/home': 'home', '/board/{slug}': 'board', '/app': 'app',
+    '/account/set-password': 'account', '/config': 'config', '/calendar': 'calendar',
+    '/moments': 'moments', '/moment': 'moment', '/errands': 'errands',
+    '/occasions': 'occasions', '/settings': 'settings', '/mind': 'mind',
+    '/rhythms': 'rhythms', '/school': 'school', '/drive_setup': 'drive-setup',
+    '/work': 'work', '/missions': 'missions', '/study': 'study', '/kitchen': 'kitchen',
+    '/house/twin': 'house', '/house/editor': 'house-editor',
+    '/house/library': 'house-library', '/house': 'house', '/threads': 'threads',
+    '/programs': 'programs', '/projects': 'projects', '/library': 'library',
+    '/chores': 'chores', '/meals': 'meals', '/lists': 'lists', '/shopping': 'shopping',
+    '/intake': 'intake', '/routines': 'routines', '/map': 'map', '/music': 'music',
+    '/trips': 'trips', '/trip': 'trip',
+}
+
+
+@app.middleware("http")
+async def record_page_usage(request, call_next):
+    response = await call_next(request)
+    route = request.scope.get('route')
+    category = USAGE_PAGE_SLUGS.get(getattr(route, 'path', None))
+    if (request.method == 'GET' and response.status_code == 200 and category
+            and response.headers.get('content-type', '').split(';')[0] == 'text/html'):
+        from services import usage_log
+        usage_log.log_soon('panel_open' if request.query_params.get('panel') == 'true' else 'page_open',
+                           category)
+    return response
+
+
+@app.post('/api/usage', status_code=204)
+def usage_event(body: Any = Body(default=None)):
+    from services import usage_log
+    if (not isinstance(body, dict) or not isinstance(body.get('type'), str)
+            or body['type'] not in usage_log.CLIENT_TYPES
+            or not usage_log.valid_category(body.get('category'))):
+        raise HTTPException(status_code=400, detail='Invalid usage event.')
+    usage_log.log(body['type'], body.get('category'))
+    return Response(status_code=204)
+
+
 @app.middleware("http")
 async def slow_request_logger(request, call_next):
     """Log any request that takes >1s so slowness reports come with data."""
@@ -8744,6 +8786,8 @@ def house_twin_plan_save(body: dict = Body(default={})):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    from services import usage_log
+    usage_log.log('editor_save', 'house')
     return {'round': round_id}
 
 

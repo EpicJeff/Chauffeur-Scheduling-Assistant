@@ -52,7 +52,7 @@ OPT_IN_SHOTS = (
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
-    'study-test-eve', 'study-standards',
+    'study-test-eve', 'study-standards', 'usage-privacy',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
@@ -78,6 +78,7 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
 SURFACE_LABELS.update({name: 'path widths' for name in PATH_WIDTH_STILLS})
 SURFACE_LABELS.update({'study-test-eve': 'test check briefing', 'study-test-eve-school': 'parent School test check'})
 SURFACE_LABELS.update({'study-standards': 'class standards card', 'study-standards-unit': 'unit standards and source tag'})
+SURFACE_LABELS['usage-privacy'] = 'local usage privacy toggle'
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -397,6 +398,10 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && visible(sheet) && !sheet.hidden
       && visible(findMore)
       && (findMore.textContent || '').trim() === "Find more (over this month's research limit)";
+  }
+  if (shot === 'usage-privacy') {
+    const toggle = document.querySelector('#privacy input[type="checkbox"]');
+    ready = path.endsWith('/settings') && visible(toggle) && !toggle.disabled;
   }
   if (shot === 'study-standards') {
     const card = document.querySelector('[data-child="pip"] [data-standards-card]');
@@ -1072,6 +1077,17 @@ def _capture_pages(served, data, token, out, shots):
                 navigate(page, 'my-day', 'app')
                 save(page, 'my-day')
         prepare(desktop, 'family')
+        if 'usage-privacy' in shots:
+            navigate(desktop, 'usage-privacy', 'settings#privacy')
+            desktop.evaluate("localStorage.setItem('chauffeur_theme', 'dark'); document.documentElement.classList.add('dark')")
+            toggle = desktop.locator('#privacy input[type="checkbox"]')
+            toggle.uncheck()
+            desktop.wait_for_function("document.querySelector('#privacy [role=status]').textContent === 'Saved'")
+            if desktop.evaluate("fetch('api/settings/index?q=usage_log_enabled').then(r => r.json()).then(d => d.groups.flatMap(g => g.settings).find(s => s.key === 'usage_log_enabled').value)"):
+                raise RuntimeError('usage privacy switch did not persist off')
+            toggle.check()
+            desktop.wait_for_function("document.querySelector('#privacy [role=status]').textContent === 'Saved' && !document.querySelector('#privacy input').disabled")
+            save(desktop, 'usage-privacy')
         if 'plan' in shots:
             navigate(desktop, 'plan', 'app')
             save(desktop, 'plan')

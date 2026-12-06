@@ -195,7 +195,12 @@ def process_agent_request(user_prompt: str, context: Optional[Dict] = None, hist
     the thing being talked about under it (services/triage.py); it is handed to
     them at dispatch and never shown to the model as a parameter.
     """
-    from services import access, argyle_style
+    from services import access, argyle_style, usage_log
+    if not propose_only:
+        channel = ('voice' if source == 'voice' else 'panel' if at_panel else
+                   'dm' if source == 'family' else 'chat' if source in ('pwa', 'admin') else
+                   'editor' if source == 'house_editor' else 'other')
+        usage_log.log('argyle_request', channel)
     asked = user_prompt   # the person's words, before history is folded in; the gap log's view
     voice_actor = None
     if source == 'voice':

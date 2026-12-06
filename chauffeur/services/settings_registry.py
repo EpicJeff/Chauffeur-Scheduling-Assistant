@@ -72,6 +72,9 @@ def _e(key, group, label, help_text, page=_CONFIG, anchor='general', ui_marker=N
 # The declarations. Grouped by what a person is trying to DO, not by which
 # model the field happens to sit on.
 ENTRIES: List[dict] = [
+    _e('usage_log_enabled', 'household', 'Usage log',
+       'Keep local anonymous counts of page opens, phone tabs, Argyle requests and house saves. No names or message text.',
+       page='settings', anchor='privacy'),
     # --- the daily schedule
     _e('calendar_ids', 'daily', 'Family calendars',
        'Which Google calendars feed the schedule and the solver.'),

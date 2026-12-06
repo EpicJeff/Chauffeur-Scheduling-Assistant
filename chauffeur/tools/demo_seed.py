@@ -435,7 +435,7 @@ def seed(today=None):
     plan = demo_plan()
     if not visible_strings(dict(data, plan=plan)) <= INVENTED_TEXT:
         raise RuntimeError('demo seed text is outside the invented vocabulary')
-    storage.patch_settings(dict(auth_enforce=True, timezone=DEMO_TIMEZONE,
+    storage.patch_settings(dict(auth_enforce=True, timezone=DEMO_TIMEZONE, usage_log_enabled=True,
         home_location='Demo home', calendar_metadata=data['calendars'],
         panel_house_home=False, panel_screensaver_enabled=False,
         panel_allow_unsafe_controls=False, house_twin_glance=['drives', 'chores', 'lists'],

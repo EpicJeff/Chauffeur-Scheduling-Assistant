@@ -1036,6 +1036,7 @@ class StatusTier(BaseModel):
     threshold: int = 0  # chore ladder: lifetime points earned; routine ladder: best-streak days
 
 class Settings(BaseModel):
+    usage_log_enabled: bool = True
     # Evening push digest listing each driver's assignments for tomorrow.
     tomorrow_digest_enabled: bool = True
     tomorrow_digest_time: str = "20:00"  # HH:MM, server-local time
