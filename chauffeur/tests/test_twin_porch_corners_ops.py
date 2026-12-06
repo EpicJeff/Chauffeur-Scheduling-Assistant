@@ -1,0 +1,212 @@
+"""Porch corner edits through the real ops, history and local preview paths."""
+import copy
+import math
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='porch_corners_')
+os.environ.pop('HA_BASE_URL', None)
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+from test_twin_porch_stairs_ops import house, detail, command
+from services import twin_model, twin_model_ops as ops, twin_model_bridge as bridge
+from services import twin_porch_stairs as stairs
+from twin_editor_dom import PRELUDE, run_node
+
+
+def outline(points, records=()):
+    model = house()
+    b = model['buildings'][0]
+    b['roofs'] = []
+    b['joints'] = [dict(id=f'j{i}', level='L1', at=p) for i, p in enumerate(points)]
+    b['walls'] = [dict(id=f'w{i}', level='L1', joints=[f'j{i}', f'j{(i+1)%len(points)}'],
+                       kind='separator', exterior=True, thickness=.5) for i in range(len(points))]
+    b['rooms'][0].update(polygon=copy.deepcopy(points), joints=[j['id'] for j in b['joints']])
+    detail(model).update(polygon=copy.deepcopy(points), floor=3, stairs=copy.deepcopy(list(records)))
+    return twin_model.normalize(model)[0]
+
+
+def edit(kind, **fields):
+    return dict(op=kind, building='pool-cottage', **fields)
+
+
+L = [[0, 0], [12, 0], [12, 4], [6, 4], [6, 12], [0, 12]]
+
+
+class Corners(unittest.TestCase):
+    def refused(self, model, operation, message):
+        saved = copy.deepcopy(model)
+        with self.assertRaises(ops.Refused) as caught:
+            ops.apply(model, operation)
+        self.assertEqual(str(caught.exception), message)
+        self.assertEqual(model, saved)
+
+    def test_split_pull_and_tap(self):
+        original = house()
+        pulled, _ = ops.apply(original, edit('split_wall', wall='w0', at=8, to=[8, -4]))
+        b = pulled['buildings'][0]
+        self.assertEqual(len(b['rooms'][0]['polygon']), 5)
+        self.assertIn([8, -4], b['rooms'][0]['polygon'])
+        self.assertNotIn([8, 0], b['rooms'][0]['polygon'])
+        straight, _ = ops.apply(original, edit('split_wall', wall='w0', at=8))
+        self.assertIn([8, 0], [j['at'] for j in straight['buildings'][0]['joints']])
+        self.assertEqual(straight['buildings'][0]['rooms'][0]['polygon'], original['buildings'][0]['rooms'][0]['polygon'])
+        self.assertEqual(detail(straight)['columns'], detail(original)['columns'])
+
+    def test_split_stair_span_and_short_refusals(self):
+        model, _ = ops.apply(house(), command('add', at=[8, 0], width_ft=4))
+        for at in (6.01, 8, 9.99):
+            self.refused(model, edit('split_wall', wall='w0', at=at, to=[at, -4]),
+                         'Move or narrow the stairs first.')
+        ops.apply(model, edit('split_wall', wall='w0', at=6))  # Touching is safe.
+        for at in (.5, 15.5):
+            self.refused(house(), edit('split_wall', wall='w0', at=at, to=[8, -4]), ops._SHORT)
+        self.refused(house(), edit('split_wall', wall='w0', at=8, to=[.2, 0]), ops._SHORT)
+
+    def test_split_pull_carries_wall_hosts(self):
+        model = house()
+        b = model['buildings'][0]
+        b['openings'] = [dict(id='window', wall='w0', kind='window', at=12, width=2, sill=3, head=6)]
+        b['items'] = [dict(id='item', asset='chair', host=dict(wall='w0', side='left', at=12, z=1))]
+        after, _ = ops.apply(model, edit('split_wall', wall='w0', at=8, to=[8, -4]))
+        b = after['buildings'][0]
+        opening, item = b['openings'][0], b['items'][0]
+        self.assertEqual(opening['wall'], item['host']['wall'])
+        self.assertNotEqual(opening['wall'], 'w0')
+        self.assertAlmostEqual(opening['at'], 4 + math.sqrt(80) - 8)
+        self.assertAlmostEqual(item['host']['at'], opening['at'])
+
+    def test_flight_overlap_and_touching(self):
+        model = outline(L, [dict(at=[8, 4], width_ft=2), dict(at=[6, 6], width_ft=2)])
+        b = model['buildings'][0]
+        self.assertEqual(stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(model)),
+                         'Those stairs would run into each other.')
+        for operation in (edit('move_joint', joint='j0', to=[-1, 0]),
+                          edit('move_joints', joints=[dict(joint='j0', to=[-1, 0])]),
+                          edit('move_wall', wall='w0', by=-1),
+                          edit('split_wall', wall='w0', at=6, to=[6, -2])):
+            self.refused(model, operation, 'Those stairs would run into each other.')
+        detail(model)['stairs'] = [dict(at=[11, 4], width_ft=2), dict(at=[6, 11], width_ft=2)]
+        self.assertIsNone(stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(model)))
+        ops.apply(model, edit('move_joint', joint='j0', to=[-1, 0]))
+        # At grade each flight still has one tread; touching rectangles do not overlap.
+        detail(model)['floor'] = 0
+        detail(model)['stairs'] = [dict(at=[7, 4], width_ft=2), dict(at=[6, 5+11/12], width_ft=2)]
+        self.assertIsNone(stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(model)))
+
+    def test_delete_corner_projects_stairs(self):
+        model = outline([[0, 0], [8, -4], [16, 0], [16, 8], [0, 8]],
+                        [dict(at=[4, -2], width_ft=2), dict(at=[12, -2], width_ft=2)])
+        after, _ = ops.apply(model, edit('delete', id='j1'))
+        self.assertEqual(len(after['buildings'][0]['rooms'][0]['polygon']), 4)
+        self.assertEqual([s['at'] for s in detail(after)['stairs']], [[4, 0], [12, 0]])
+
+    def test_new_inside_corner_and_later_side_moves(self):
+        model = house()
+        detail(model).update(floor=3, stairs=[dict(at=[5, 0], width_ft=2), dict(at=[11, 0], width_ft=2)])
+        operation = edit('split_wall', wall='w0', at=8, to=[8, 4])
+        cases = [dict(plan=bridge.flatten(model), op=operation, refused=True)]
+        self.refused(model, operation, 'Those stairs would run into each other.')
+        detail(model)['stairs'] = [dict(at=[3, 0], width_ft=2), dict(at=[13, 0], width_ft=2)]
+        cases.append(dict(plan=bridge.flatten(model), op=operation, refused=False))
+        ops.apply(model, operation)
+        model = outline(L, [dict(at=[8, 4], width_ft=2), dict(at=[6, 11], width_ft=2)])
+        b = model['buildings'][0]
+        self.assertIsNone(stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(model)))
+        for operation in (edit('move_joint', joint='j4', to=[6, 9]),
+                          edit('move_joints', joints=[dict(joint='j4', to=[6, 9]), dict(joint='j5', to=[0, 9])]),
+                          edit('move_wall', wall='w4', by=3)):
+            self.refused(model, operation, 'Those stairs would run into each other.')
+            cases.append(dict(plan=bridge.flatten(model), op=operation, refused=True))
+        code, output = run_node(PRELUDE + r'''
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const c of input.cases) {
+ const before=structuredClone(c.plan),result=applyLocal(c.plan,c.op);
+ assert.equal(result===null,c.refused,JSON.stringify(c.op));assert.deepEqual(c.plan,before);
+}
+''', dict(root=ROOT.as_posix(), cases=cases))
+        self.assertEqual(code, 0, output)
+
+    def test_delete_refusals(self):
+        self.refused(outline([[0, 0], [8, -4], [16, 0], [16, 8], [0, 8]],
+                             [dict(at=[.8, -.4], width_ft=4)]), edit('delete', id='j1'),
+                     'The stairs would not fit on the joined side.')
+        self.refused(outline([[0, 0], [8, -4], [16, 0], [16, 8], [0, 8]],
+                             [dict(at=[7, -3.5], width_ft=4), dict(at=[9, -3.5], width_ft=4)]),
+                     edit('delete', id='j1'), 'Those stairs would run into each other.')
+        self.refused(outline([[0, 0], [8, 0], [0, 8]]), edit('delete', id='j1'),
+                     'A porch needs at least three corners.')
+        self.refused(house(), edit('delete', id='j2'),
+                     'Only a joint between two walls of the same kind can be removed.')
+        crossing = outline([[0, 0], [10, 0], [10, 10], [5, 10], [5, 4], [3, 4], [3, 10], [0, 10]])
+        self.refused(crossing, edit('delete', id='j0'), ops._CROSS)
+
+    def test_history_one_step_and_undo(self):
+        from test_twin_house_save_stable import MemoryHouse, TestClient, main
+        from test_twin_model_ops_more import _people
+        from services import twin_store
+        with MemoryHouse(outline([[0, 0], [12, 0], [12, 12], [6, 12], [0, 6]]), persist=True):
+            client = TestClient(main.app)
+            for operation in (edit('split_wall', wall='w3', at=math.sqrt(18), to=[6, 6]),
+                              edit('delete', id='j1')):
+                before = copy.deepcopy(twin_store.current_model())
+                prior, count = twin_store.current_id(), len(twin_store.rounds())
+                response = client.post('/api/house/editor/op', headers=_people()['parent'], json={'op': operation})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(len(twin_store.rounds()), count + 1)
+                if operation['op'] == 'split_wall':
+                    polygon = twin_store.current_model()['buildings'][0]['rooms'][0]['polygon']
+                    self.assertEqual(len(polygon), 6)
+                    self.assertEqual({tuple(p) for p in polygon},
+                                     {(0, 0), (12, 0), (12, 12), (6, 12), (6, 6), (0, 6)})
+                twin_store.revert(prior)
+                self.assertEqual(twin_store.current_model(), before)
+
+    def test_local_transport_footprints_and_derived_posts(self):
+        model, _ = ops.apply(house(), command('add', at=[4, 0], width_ft=2))
+        detail(model)['columns'] = [dict(id='post:hand', at=[4, 1], size=.5)]
+        operation = edit('split_wall', wall='w0', at=8, to=[8, -4])
+        pulled, _ = ops.apply(model, operation)
+        self.assertEqual(detail(pulled)['stairs'][0]['at'], [4, -2])
+        self.assertEqual(detail(pulled)['columns'][0]['id'], 'post:hand')
+        new_joint = next(j['id'] for j in pulled['buildings'][0]['joints'] if j['at'] == [8, -4])
+        removed, _ = ops.apply(pulled, edit('delete', id=new_joint))
+        self.assertEqual(detail(removed)['columns'], detail(pulled)['columns'])
+        fixtures = []
+        for m in (model, outline(L, [dict(at=[8, 4], width_ft=2), dict(at=[6, 6], width_ft=2)])):
+            b = m['buildings'][0]
+            fixtures.append(dict(building=bridge.flatten(m)['buildings'][0], room=b['rooms'][0], porch=detail(m),
+                                 footprints=[stairs.porch_stair_footprint(b, b['rooms'][0], s, detail(m)) for s in detail(m)['stairs']],
+                                 error=stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(m))))
+        code, output = run_node(PRELUDE + r'''
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const stair=await import(file('static/twin/porch_stairs.js'));
+const {porchSupportGeometry}=await import(file('static/twin/twin_porch_foundation.js'));
+const result=applyLocal(input.plan,input.operation); assert.ok(result);
+for(const name of ['porches','porches_detail']) {
+ const p=result.plan.buildings[0][name][0];
+ assert.deepEqual(p.stairs,input.expected.stairs);assert.deepEqual(p.columns,input.expected.columns);
+}
+for(const f of input.fixtures) {
+ const actual=f.porch.stairs.map(s=>stair.porchStairFootprint(f.building,f.room,s,f.porch));
+ assert.deepEqual(actual,f.footprints);
+ assert.equal(stair.porchStairOverlapError(f.building,f.room,f.porch),f.error);
+}
+const layouts=input.plans.map(plan=>{
+ const b=plan.buildings[0],p=b.porches[0];
+ const g=porchSupportGeometry(plan,b,p,3,0);
+ const corners=g.outline.map((at,edge)=>g.posts.some(p=>p.edge===edge&&Math.hypot(p.at[0]-at[0],p.at[1]-at[1])<1e-8));
+ assert.ok(corners.every(Boolean));g.supports?.dispose();g.skirt?.dispose();return g.outline;
+});
+assert.equal(layouts[1].length,5);assert.equal(layouts[2].length,4);
+assert.ok(layouts[1].some(p=>p[1]<-3));assert.ok(layouts[2].every(p=>p[1]>=0));
+''', dict(root=ROOT.as_posix(), plan=bridge.flatten(model), operation=operation,
+          expected=detail(pulled), fixtures=fixtures, plans=[bridge.flatten(m) for m in (model, pulled, removed)]))
+        self.assertEqual(code, 0, output)
+
+
+if __name__ == '__main__':
+    unittest.main()

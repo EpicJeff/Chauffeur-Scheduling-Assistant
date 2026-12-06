@@ -101,6 +101,36 @@ export function porchStairFrame(building, room, stair) {
     axis: side.axis, out: side.out, length: width, start };
 }
 
+// Mirror twin_porch_stairs: the read floor-to-grade height, one tread minimum.
+// Callers with a ground sample can supply its world height; flat grade is zero.
+export function porchStairFootprint(building, room, stair, porch = room, groundHeight = 0) {
+  const frame = porchStairFrame(building, room, stair);
+  if (!frame) return null;
+  const level = building.levels?.find(l => l.id === room.level);
+  const floor = (porch.floor ?? level?.elevation ?? 0) + (room.floor_offset_ft || 0);
+  const drop = Math.max(0, (building.base || 0) + floor - groundHeight);
+  const count = Math.max(1, Math.ceil(drop / ((stair.riser_in ?? 7) / 12)));
+  const run = count * (stair.tread_in ?? 11) / 12;
+  const point = (u,v) => frame.a.map((n,i) => n + frame.axis[i]*u + frame.out[i]*v);
+  return [point(0,0),point(frame.length,0),point(frame.length,run),point(0,run)];
+}
+
+function footprintsOverlap(a,b) {
+  for (const polygon of [a,b]) for (const [i,p] of polygon.entries()) {
+    const q=polygon[(i+1)%polygon.length],length=Math.hypot(...sub(q,p));
+    const axis=[-(q[1]-p[1])/length,(q[0]-p[0])/length];
+    const first=a.map(p=>dot(p,axis)),second=b.map(p=>dot(p,axis));
+    if(Math.min(Math.max(...first),Math.max(...second))-Math.max(Math.min(...first),Math.min(...second))<=1e-9) return false;
+  }
+  return true;
+}
+
+export function porchStairOverlapError(building, room, porch) {
+  const footprints=(porch.stairs || []).map(s=>porchStairFootprint(building,room,s,porch)).filter(Boolean);
+  return footprints.some((f,i)=>footprints.slice(0,i).some(other=>footprintsOverlap(f,other)))
+    ? 'Those stairs would run into each other.' : null;
+}
+
 const along = (side, at) => (at[0] - side.a[0]) * side.axis[0] + (at[1] - side.a[1]) * side.axis[1];
 const point = (side, distance) => side.a.map((v, i) => v + side.axis[i] * distance);
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));

@@ -182,7 +182,7 @@ def apply_op(model, op, actor='person'):
     return {'add_porch_post':'Added the post.', 'update_porch_post':'Changed the post.', 'delete_porch_post':'Deleted the post.'}[kind]
 
 
-FOLLOW_OPS = ('move_room', 'move_joint', 'move_joints', 'move_wall')
+FOLLOW_OPS = ('move_room', 'move_joint', 'move_joints', 'move_wall', 'split_wall')
 
 
 def corner_targets(before, after, old, room):
