@@ -17,14 +17,17 @@ const escape = v => String(v ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;
  .replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 class Body {
  constructor() { this.html=''; this.nodes={}; }
- set innerHTML(value) { this.html=value; this.nodes={}; this.removes=null; }
+ set innerHTML(value) { this.html=value; this.nodes={}; this.removes=null; this.codes=null; }
  get innerHTML() { return this.html; }
  querySelector(selector) {
   const marker=selector.replace(/^\[|\]$/g,'');
   if(!this.html.includes(marker)) return null;
-  return this.nodes[selector] ||= {disabled:false, onclick:null};
+  return this.nodes[selector] ||= {disabled:false, onclick:null, hidden:true, textContent:''};
  }
  querySelectorAll(selector) {
+  if(selector === '[data-study-standard-code]') return this.codes ||= [...this.html.matchAll(/data-study-standard-code="([^"]+)"/g)]
+   .map(m=>({dataset:{studyStandardCode:m[1]},attributes:{'aria-expanded':'false'},
+     getAttribute(k){return this.attributes[k]},setAttribute(k,v){this.attributes[k]=v}}));
   if(selector !== '[data-study-standard-remove]') return [];
   return this.removes ||= [...this.html.matchAll(/data-study-standard-remove="([^"]+)"/g)]
    .map(m=>({dataset:{studyStandardRemove:m[1]},disabled:false}));
@@ -50,7 +53,8 @@ context.info={source:'api:demo',state:'TN',subject:'Science',grade:'7',standards
 let html=run('schoolStandardsCard(info)');
 assert.ok(html.includes('Tennessee · Science · Grade 7')&&html.includes('1 standard'));
 assert.ok(!html.includes('data-standards-action="lookup"'));
-assert.ok(html.includes('Add standards link')&&html.includes('Refresh')&&html.includes('Remove'));
+assert.ok(html.includes('Change link')&&html.includes('Refresh')&&html.includes('Remove'));
+assert.ok(!html.includes('<input')&&!html.includes('Add standards link'));
 context.info.has_key=true;
 html=run('schoolStandardsCard(info,{sets:[{id:"a",title:"First set"},{id:"b",title:"Second <set>"}]})');
 assert.ok(html.includes('Look up')&&html.includes('data-set-id="a"')&&html.includes('Second &lt;set&gt;'));
@@ -61,16 +65,19 @@ context.info.source='link:https://curriculum.example/grade';
 assert.ok(run('schoolStandardsCard(info,{busy:true})').includes('curriculum.example'));
 assert.ok(run('schoolStandardsCard(info,{busy:true})').includes('Reading standards'));
 assert.ok(run('schoolStandardsCard(null,{error:"offline"})').includes('Retry'));
-context.rows=[{code:'7.DEMO.1',text:'Water <changes> "state".'}];
+context.rows=[{code:'7.DEMO.1',text:'Water <changes> "state".'},{code:'7.DEMO.2',text:'Ice melts.'}];
 for(const role of ['parent','adult','child','helper']) {
  context.role=role;html=run('studyUnitStandardsHtml(rows,role)');
- assert.ok(html.includes('Standards:')&&html.includes('<details')&&html.includes('Water &lt;changes&gt; &quot;state&quot;.'));
+ assert.ok(html.includes('Standards:')&&!html.includes('<details')&&html.includes('flex flex-wrap items-center gap-1.5'));
+ assert.equal((html.match(/data-study-standard-text/g)||[]).length,1);
+ assert.equal((html.match(/data-study-standard-code=/g)||[]).length,2);
+ assert.ok(!html.includes('Water <changes>'));
  assert.equal(html.includes('data-study-standard-remove'),['parent','adult'].includes(role));
- if(['parent','adult'].includes(role)) assert.ok(html.includes('\u00d7</button>'));
+ if(['parent','adult'].includes(role)) assert.ok(html.includes('\u00d7</span></button>')&&html.includes('aria-label="Remove 7.DEMO.1"'));
 }
 assert.equal(run('studyUnitStandardsHtml([],"parent")'),'');
 assert.equal(run('studyStandardTag("canvas")'),'');
-html=run('studySectionHtml({heading:"Water",bullets:["One","Two"],bullet_points:[["s"],["c"]]},[{id:"s",source:"standard"},{id:"c",source:"canvas"}])');
+html=run('studySectionHtml({heading:"Water",bullets:["One","Two"],bullet_points:[["s"],["c"]]},["s"])');
 assert.equal((html.match(/data-study-standard-tag/g)||[]).length,1);
 
 // Real unit renderer includes the standards and point tag, binds removal and
@@ -78,13 +85,24 @@ assert.equal((html.match(/data-study-standard-tag/g)||[]).length,1);
 context.body=body;
 context.detail={unit:{id:'u',name:'Water'},standards:context.rows,
  sections:[{heading:'Water',bullets:['Water changes state.'],bullet_points:[['s']]}],
- points:[{id:'s',source:'standard'}],cards:[{id:'c',source:'standard'}],materials:[]};
+ standard_point_ids:['s'],cards:[{id:'c',source:'standard'}],materials:[
+ {id:'standard',source:'standard',title:'From standards',position:0},
+ {id:'canvas',source:'canvas',title:'Lesson',position:1},
+ {id:'scan',source:'scan',title:'Worksheet',position:2}]};
 run(`pwaStudy={memberId:'kid',stack:[]}; pwaStudyGen=1;
  globalThis.frame={id:1,unitId:'u'};pwaStudy.stack=[frame];
  pwaStudyGetBody=()=>body;pwaStudyHeaderHtml=()=>'';studyEnsurePendingCheck=()=>{};
  globalThis.studyRequests=[];studyFetchJson=async(path,options)=>{studyRequests.push([path,options]);return detail;};`);
 await run('studyRenderUnit("kid",frame)');
 assert.ok(body.innerHTML.includes('data-study-standards')&&body.innerHTML.includes('From the standard'));
+const codes=body.querySelectorAll('[data-study-standard-code]'), text=body.querySelector('[data-study-standard-text]');
+codes[0].onclick();assert.equal(text.textContent,'Water <changes> "state".');assert.equal(text.hidden,false);
+codes[1].onclick();assert.equal(text.textContent,'Ice melts.');assert.equal(codes[0].getAttribute('aria-expanded'),'false');
+codes[1].onclick();assert.equal(text.hidden,true);assert.equal(text.textContent,'');
+const standardRow=body.innerHTML.split('data-study-material-id="standard"')[1].split('data-study-material-id="canvas"')[0];
+assert.ok(!standardRow.includes('data-study-line-btn')&&!standardRow.includes('data-study-ws-')&&!standardRow.includes('Hide'));
+assert.equal((body.innerHTML.match(/data-study-line-btn/g)||[]).length,2);
+assert.ok(body.innerHTML.includes('data-study-ws-delete'));
 await body.querySelectorAll('[data-study-standard-remove]')[0].onclick();
 assert.equal(run('studyRequests.find(r=>r[1]?.method==="DELETE")[1].method'),'DELETE');
 assert.ok(run('studyRequests.find(r=>r[1]?.method==="DELETE")[0]').includes('units/u/standards/7.DEMO.1?member_id=kid'));
@@ -97,6 +115,17 @@ assert.ok(!body.innerHTML.includes('data-study-standards'));
 run('globalThis.page=schoolPage();page.kids=[];globalThis.cls={id:"class/a"};');
 context.response=response={subject:'Science',subject_guess:'Science',has_key:true,standards:[]};
 await run('page.loadStandards(cls)');assert.ok(requests.at(-1)[0].includes('class%2Fa/standards'));
+assert.equal(run('page.standardsLinkVisible(cls)'),true);
+run('cls.standardsInfo.source="api:chosen"');
+assert.equal(run('page.standardsLinkVisible(cls)'),false);
+context.event={target:{closest:()=>({dataset:{standardsAction:'change-link'}})}};
+const beforeChange=requests.length;await run('page.standardsClick(null,cls,event)');
+assert.equal(requests.length,beforeChange);assert.equal(run('page.standardsLinkVisible(cls)'),true);
+run('cls.standardsUrl="https://curriculum.example/typed"');
+context.response=response={source:'api:chosen',subject:'Science',has_key:true,standards:[]};
+await run('page.loadStandards(cls)');run('page.standardsCard(cls)');
+assert.equal(run('cls.standardsUrl'),'https://curriculum.example/typed');
+assert.equal(run('page.standardsLinkVisible(cls)'),true);
 response={status:'ok',sets:[{id:'a',title:'First'},{id:'b',title:'Second'}]};
 await run('page.changeStandards(cls,"standards/lookup",{},"POST")');
 assert.equal(run('cls.standardsSets.length'),2);assert.equal(run('cls.standardsStatus'),'Choose a standards set');
@@ -104,9 +133,14 @@ response={status:'refused'};await run('page.changeStandards(cls,"standards/pick"
 assert.ok(requests.some(([url,opts])=>url.endsWith('/pick')&&JSON.parse(opts.body).set_id==='a'));
 assert.ok(run('page.standardsCard(cls)').includes('refused'));
 response={status:'applied'};
-context.event={target:{closest:()=>({dataset:{standardsAction:'link'}})},currentTarget:{querySelector:()=>({value:'https://curriculum.example/input'})}};
+run('cls.standardsUrl="https://curriculum.example/input"');
+context.event={target:{closest:()=>({dataset:{standardsAction:'link'}})}};
 await run('page.standardsClick(null,cls,event)');
 assert.ok(requests.some(([url,opts])=>url.endsWith('/standards/link')&&JSON.parse(opts.body).url==='https://curriculum.example/input'));
+assert.equal(run('cls.standardsEditingLink'),false);assert.equal(run('cls.standardsUrl'),'');
+run('cls.standardsEditingLink=true;cls.standardsUrl="unfinished"');
+response={status:'cleared'};await run('page.changeStandards(cls,"",{},"DELETE")');
+assert.equal(run('cls.standardsEditingLink'),false);assert.equal(run('cls.standardsUrl'),'');
 deferred=true;
 const pending=run('page.changeStandards(cls,"standards/link",{url:"https://curriculum.example/"},"POST")');
 assert.equal(run('cls.standardsBusy'),true);assert.ok(run('page.standardsCard(cls)').includes('Reading standards'));
@@ -135,6 +169,8 @@ console.log('PASS standards card, unit renderer, role controls, tags, busy guard
 
 if __name__ == '__main__':
     settings = (ROOT / 'templates/school.html').read_text(encoding='utf-8')
+    assert 'x-model="c.standardsUrl"' in settings and '<template x-if="standardsLinkVisible(c)">' in settings
+    assert '<div x-html="standardsCard(c)"></div>' in settings
     settings = settings[settings.index('        function schoolPage()'):settings.index('    </script>', settings.index('        function schoolPage()'))]
     settings = settings.replace('{{ (school_word_defaults or {})|tojson }}', '{}')
     config = (ROOT / 'templates/config.html').read_text(encoding='utf-8')

@@ -450,6 +450,7 @@ class SchoolClass(BaseModel):
     standards: List[dict] = Field(default_factory=list)
     standards_read_at: Optional[str] = None
     standards_grade: Optional[str] = None
+    standards_grade_checked: Optional[str] = None
     standards_status: str = ''
     color: Optional[str] = None
     created_at: float = Field(default_factory=time.time)

@@ -11648,6 +11648,9 @@ def update_member_endpoint(member_id: str, updates: dict):
         updates.pop(field, None)
     updates.pop('school_grade_year', None)
     updates.pop('school_grade_current', None)
+    if ('school_grade' in updates
+            and updates.get('role', (storage.get_member(member_id) or {}).get('role')) != 'child'):
+        updates.pop('school_grade', None)
     if 'school_grade' in updates:
         from services import standards
         updates['school_grade'] = _study_call(standards.validate_grade, updates['school_grade'])
@@ -17120,7 +17123,7 @@ def study_class_standards_clear(class_id: str, request: Request):
     return _study_call(standards.clear, cls['member_id'], class_id)
 
 
-@app.delete('/api/study/units/{unit_id}/standards/{code}')
+@app.delete('/api/study/units/{unit_id}/standards/{code:path}')
 def study_unit_standard_remove(unit_id: str, code: str, request: Request):
     from services import standards, study_store
     unit = study_store.get_unit(unit_id)
@@ -17216,7 +17219,7 @@ def study_unit(unit_id: str, request: Request, member_id: str):
         tests.append(row)
     matched = [{k: r[k] for k in ('code', 'text')} for r in standards.unit_standards(unit)]
     return {'unit': dict(unit, standards=matched), 'standards': matched,
-            'points': [dict(p, source=p.get('source')) for p in study_store.list_points(unit_id, False)],
+            'standard_point_ids': [p['id'] for p in study_store.list_points(unit_id, False) if p.get('source') == 'standard'],
             'sections': sections, 'cards': cards,
             'materials': [{**{k: m[k] for k in ('id', 'title', 'source', 'type', 'readable', 'position')},
                            'meta': m.get('meta') or {},

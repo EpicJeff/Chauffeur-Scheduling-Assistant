@@ -30,7 +30,6 @@ function schoolStandardsCard(info, state = {}) {
         try { source = new URL(info.source.slice(5)).hostname; } catch (_) { source = 'Standards link'; }
     }
     const status = state.error || state.status || info.status || '';
-    const count = (info.standards || []).length;
     return `<div class="flex flex-col gap-2" data-standards-card>
         <div class="text-sm font-bold text-gray-300">Standards</div>
         <div class="text-sm text-gray-300" data-standards-source>${esc(source)}</div>
@@ -40,12 +39,7 @@ function schoolStandardsCard(info, state = {}) {
             action('pick', esc(row.title), `data-set-id="${esc(row.id)}"`)).join('')}</div>` : ''}
         <div class="flex gap-2 flex-wrap">
             ${info.has_key ? action('lookup', 'Look up') : ''}
-            ${info.source ? action('refresh', 'Refresh') + action('remove', 'Remove') : ''}
+            ${info.source ? action('refresh', 'Refresh') + action('remove', 'Remove') + action('change-link', 'Change link') : ''}
         </div>
-        <label class="text-sm text-gray-400">Standards URL
-            <input type="url" data-standards-url value="${esc(state.url || '')}" ${state.busy ? 'disabled' : ''}
-                placeholder="https://…" class="w-full bg-gray-900 border border-gray-600 rounded px-3 py-1.5 text-white text-sm">
-        </label>
-        <div>${action('link', 'Add standards link')}</div>
     </div>`;
 }

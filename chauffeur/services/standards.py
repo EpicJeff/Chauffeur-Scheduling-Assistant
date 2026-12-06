@@ -14,6 +14,7 @@ import requests
 from services import storage, study_canvas, study_store
 
 API_BASE = 'https://api.commonstandardsproject.com/api/v1'
+MAX_API_BYTES = 5 * 1024 * 1024
 STATES = dict(zip(
     'AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY'.split(),
     ['Alabama', 'Alaska', 'Arizona', 'Arkansas', 'California', 'Colorado', 'Connecticut',
@@ -165,7 +166,7 @@ def _api_get(path, settings):
             return 'refused', None
         # Refuse all redirects, including same-host ones: the key never follows a Location.
         response = requests.get(url, headers={'Api-Key': key}, auth=study_canvas._no_public_auth,
-                                timeout=15, allow_redirects=False)
+                                timeout=15, stream=True, allow_redirects=False)
         try:
             if response.status_code in (401, 403) or 300 <= response.status_code < 400:
                 return 'refused', None
@@ -173,7 +174,18 @@ def _api_get(path, settings):
                 return 'not found', None
             if response.status_code != 200:
                 return 'error', None
-            raw = response.json()
+            try:
+                length = int(response.headers.get('Content-Length', ''))
+            except (TypeError, ValueError):
+                length = None
+            if length is not None and length > MAX_API_BYTES:
+                return 'error', None
+            content = bytearray()
+            for chunk in response.iter_content(65536):
+                if len(content) + len(chunk) > MAX_API_BYTES:
+                    return 'error', None
+                content.extend(chunk)
+            raw = json.loads(content)
             return 'ok', raw.get('data', raw) if isinstance(raw, dict) else raw
         finally:
             response.close()
@@ -202,12 +214,12 @@ def _subject_key(value):
 
 def _available_sets(member_id, class_id, settings, today=None):
     cls = _owned_class(member_id, class_id)
-    if not settings.get('standards_api_key'):
-        return 'no key', []
     grade = current_grade(storage.get_member(member_id), today, settings)
     state, subject = STATES.get(settings.get('school_state')), class_subject(cls)
     if grade is None or not state or not subject:
-        return 'not found', []
+        return 'Set the grade, state and subject first', []
+    if not settings.get('standards_api_key'):
+        return 'no key', []
     status, raw = _api_get('/jurisdictions', settings)
     if status != 'ok':
         return status, []
@@ -286,6 +298,7 @@ def _save(member_id, class_id, source, rows, now=None):
         _owned_class(member_id, class_id)
         storage.update_school_class(class_id, dict(standards_source=source, standards=rows,
             standards_read_at=now.isoformat(), standards_grade=current_grade(storage.get_member(member_id), now.date()),
+            standards_grade_checked=current_grade(storage.get_member(member_id), now.date()),
             standards_status=''))
         cls = storage.get_school_class(class_id)
         for unit in study_store.list_units(member_id, cls['key']):
@@ -316,11 +329,12 @@ def apply_set(member_id, class_id, set_id, *, now=None, settings=None, available
     return _save(member_id, class_id, 'api:' + set_id, rows, now)
 
 
-def find_sets(member_id, class_id, *, now=None, settings=None):
+def find_sets(member_id, class_id, *, now=None, settings=None, preferred_set_id=None):
     settings = (storage.get_settings() or {}) if settings is None else settings
     status, sets = _available_sets(member_id, class_id, settings, _date(now))
-    if len(sets) == 1:
-        result = apply_set(member_id, class_id, sets[0]['id'], now=now, settings=settings, available=sets)
+    if len(sets) == 1 or preferred_set_id in {r['id'] for r in sets}:
+        set_id = preferred_set_id if preferred_set_id in {r['id'] for r in sets} else sets[0]['id']
+        result = apply_set(member_id, class_id, set_id, now=now, settings=settings, available=sets)
         return dict(result, sets=sets)
     if status != 'ok':
         _failure(class_id, status)
@@ -361,7 +375,7 @@ def read_standards_link(member_id, class_id, url, *, now=None):
 def refresh(member_id, class_id, *, now=None):
     source = _owned_class(member_id, class_id).get('standards_source') or ''
     if source.startswith('api:'):
-        return find_sets(member_id, class_id, now=now)
+        return find_sets(member_id, class_id, now=now, preferred_set_id=source[4:])
     if source.startswith('link:'):
         return read_standards_link(member_id, class_id, source[5:], now=now)
     return {'status': 'not found'}
@@ -371,14 +385,17 @@ def refresh_grade(member_id, *, now=None, settings=None):
     grade = current_grade(storage.get_member(member_id), _date(now), settings)
     for cls in storage.get_school_classes(member_id):
         source = cls.get('standards_source') or ''
-        if cls.get('standards_grade') == grade:
+        if cls.get('standards_grade') == grade or cls.get('standards_grade_checked') == grade:
             continue
-        if source.startswith('api:'):
-            result = find_sets(member_id, cls['id'], now=now, settings=settings)
-            if result['status'] == 'ok' and len(result['sets']) > 1:
-                storage.update_school_class(cls['id'], {'standards_status': 'Grade changed: choose a standards set'})
-        elif source.startswith('link:'):
-            storage.update_school_class(cls['id'], {'standards_status': 'Grade changed: check the standards link'})
+        try:
+            if source.startswith('api:'):
+                result = find_sets(member_id, cls['id'], now=now, settings=settings, preferred_set_id=source[4:])
+                if result['status'] == 'ok' and len(result['sets']) > 1:
+                    storage.update_school_class(cls['id'], {'standards_status': 'Grade changed: choose a standards set'})
+            elif source.startswith('link:'):
+                storage.update_school_class(cls['id'], {'standards_status': 'Grade changed: check the standards link'})
+        finally:
+            storage.update_school_class(cls['id'], {'standards_grade_checked': grade})
 
 
 def refresh_grades(*, now=None, settings=None):
@@ -394,14 +411,15 @@ def _topics(unit_id):
     return sorted({p['topic'] for p in study_store.list_points(unit_id, False) if p.get('source') != 'standard'})
 
 
-def _topics_hash(topics):
-    return hashlib.sha256(json.dumps(topics, ensure_ascii=False).encode('utf-8')).hexdigest()
+def _topics_hash(topics, codes):
+    return hashlib.sha256(json.dumps([topics, sorted(codes)], ensure_ascii=False).encode('utf-8')).hexdigest()
 
 
 def needs_match(unit):
     cls = unit_class(unit)
     topics = _topics(unit['id'])
-    return bool(cls and cls.get('standards') and topics and unit.get('standards_topics_hash') != _topics_hash(topics))
+    return bool(cls and cls.get('standards') and topics and unit.get('standards_topics_hash') !=
+                _topics_hash(topics, [r['code'] for r in cls['standards']]))
 
 
 def match_unit(unit_id, *, now=None, settings=None, foreground=False):
@@ -426,7 +444,7 @@ def match_unit(unit_id, *, now=None, settings=None, foreground=False):
             return {'status': 'waiting'}
         allowed = {r['code'] for r in rows} - set(fresh.get('standards_removed') or [])
         study_store.update_unit(unit_id, {'standards': list(dict.fromkeys(c for c in codes if isinstance(c, str) and c in allowed)),
-                                          'standards_topics_hash': _topics_hash(topics)})
+                                          'standards_topics_hash': _topics_hash(topics, [r['code'] for r in rows])})
     queue_standard_material(unit_id, now)
     return {'status': 'matched'}
 
@@ -470,6 +488,8 @@ def _queue_standard_material(unit_id, now=None):
     taught = study_aids._taught_pool_materials(unit_id, study_aids._now(now))
     if not any(p['material_id'] in taught and p.get('source') != 'standard'
                for p in study_store.list_points(unit_id, False)):
+        if old:
+            study_store.update_material(old['id'], {'hidden': True})
         return
     text = '\n'.join(r['code'] + ': ' + r['text'] for r in rows)
     if old:
@@ -483,6 +503,9 @@ def remove_match(unit_id, code):
         unit = study_store.get_unit(unit_id)
         if not unit:
             raise ValueError('Study unit not found.')
+        allowed = set(unit.get('standards') or []) | {r['code'] for r in (unit_class(unit) or {}).get('standards', [])}
+        if code not in allowed:
+            raise ValueError('Choose a standard from this unit or class.')
         study_store.update_unit(unit_id, {'standards': [c for c in unit.get('standards', []) if c != code],
             'standards_removed': list(dict.fromkeys((unit.get('standards_removed') or []) + [code]))})
         queue_standard_material(unit_id)
@@ -492,7 +515,7 @@ def remove_match(unit_id, code):
 def clear(member_id, class_id):
     _owned_class(member_id, class_id)
     storage.update_school_class(class_id, dict(standards_source=None, standards=[], standards_read_at=None,
-                                             standards_grade=None, standards_status=''))
+                                             standards_grade=None, standards_grade_checked=None, standards_status=''))
     cls = storage.get_school_class(class_id)
     for unit in study_store.list_units(member_id, cls['key']):
         study_store.update_unit(unit['id'], {'standards': [], 'standards_topics_hash': None})

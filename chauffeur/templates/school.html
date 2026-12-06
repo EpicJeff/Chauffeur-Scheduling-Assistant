@@ -281,8 +281,19 @@
                                             <template x-for="subject in subjects" :key="subject"><option :value="subject" :selected="subject === c.subject" x-text="subject"></option></template>
                                         </select>
                                     </label>
-                                    <div class="mt-4" @click="standardsClick(k, c, $event)"
-                                        x-html="standardsCard(c)"></div>
+                                    <div class="mt-4" @click="standardsClick(k, c, $event)">
+                                        <div x-html="standardsCard(c)"></div>
+                                        <template x-if="standardsLinkVisible(c)">
+                                            <div class="flex flex-col gap-2 mt-2">
+                                                <label class="text-sm text-gray-400">Standards URL
+                                                    <input type="url" data-standards-url x-model="c.standardsUrl" :disabled="!!c.standardsBusy"
+                                                        placeholder="https://…" class="w-full bg-gray-900 border border-gray-600 rounded px-3 py-1.5 text-white text-sm">
+                                                </label>
+                                                <div><button type="button" data-standards-action="link" :disabled="!!c.standardsBusy"
+                                                    class="bg-gray-700 text-gray-200 text-sm rounded-lg px-3 py-1.5">Add standards link</button></div>
+                                            </div>
+                                        </template>
+                                    </div>
                                 </div>
                             </template>
                         </div>
@@ -941,7 +952,7 @@
                 async loadClasses(k) {
                     try {
                         const res = await fetch(`${this.apiBase}api/kid-tasks/classes?member_id=${encodeURIComponent(k.id)}`);
-                        k.classes = res.ok ? await res.json() : [];
+                        k.classes = res.ok ? (await res.json()).map(c => ({...c, standardsUrl: '', standardsEditingLink: false})) : [];
                         await Promise.all(k.classes.map(c => this.loadStandards(c)));
                     } catch (e) { k.classes = []; }
                 },
@@ -980,7 +991,10 @@
                 },
                 standardsCard(c) {
                     return schoolStandardsCard(c.standardsInfo, { busy: c.standardsBusy, error: c.standardsError,
-                        status: c.standardsStatus, sets: c.standardsSets, url: c.standardsUrl });
+                        status: c.standardsStatus, sets: c.standardsSets, editingLink: c.standardsEditingLink });
+                },
+                standardsLinkVisible(c) {
+                    return !!c.standardsInfo && (!c.standardsInfo.source || !!c.standardsEditingLink);
                 },
                 async loadStandards(c) {
                     try {
@@ -1002,8 +1016,8 @@
                     if (!button || c.standardsBusy) return;
                     const action = button.dataset.standardsAction;
                     if (action === 'reload') return this.loadStandards(c);
+                    if (action === 'change-link') { c.standardsEditingLink = true; return; }
                     if (action === 'remove' && !await promptConfirm('Remove standards', 'Remove the standards for this class?', 'Remove')) return;
-                    if (action === 'link') c.standardsUrl = event.currentTarget.querySelector('[data-standards-url]').value;
                     const payload = action === 'pick' ? { set_id: button.dataset.setId }
                         : action === 'link' ? { url: (c.standardsUrl || '').trim() } : {};
                     if (action === 'link' && !payload.url) { c.standardsError = 'Enter a standards URL'; return; }
@@ -1027,7 +1041,10 @@
                         c.standardsStatus = data.status === 'ok' && c.standardsSets.length > 1
                             ? 'Choose a standards set' : data.status || '';
                         await this.loadStandards(c);
-                        if (['applied', 'cleared'].includes(data.status)) c.standardsUrl = '';
+                        if (['applied', 'cleared'].includes(data.status)) {
+                            c.standardsUrl = '';
+                            c.standardsEditingLink = false;
+                        }
                     } catch (e) { c.standardsError = e.message || 'error'; }
                     finally { c.standardsBusy = false; }
                 },

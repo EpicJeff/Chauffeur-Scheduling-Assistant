@@ -621,18 +621,20 @@ function studyStandardTag(source) {
 function studyUnitStandardsHtml(rows, role) {
     if (!rows || !rows.length) return '';
     const canRemove = ['parent', 'adult'].includes(role);
-    return `<div class="text-xs text-gray-300" data-study-standards>Standards:
-        ${rows.map(row => `<div class="flex items-start gap-2">
-            <details class="flex-1"><summary class="cursor-pointer min-h-[44px]">${mfEscape(row.code)}</summary>
-                <p class="text-sm text-gray-300">${mfEscape(row.text)}</p></details>
+    return `<div class="text-xs text-gray-300" data-study-standards>
+        <div class="flex flex-wrap items-center gap-1.5"><span>Standards:</span>
+        ${rows.map(row => `<span class="inline-flex items-center rounded-full bg-gray-800 px-2 py-0.5">
+            <button type="button" data-study-standard-code="${mfEscape(row.code)}" aria-expanded="false"
+                class="relative -m-2 p-2">${mfEscape(row.code)}</button>
             ${canRemove ? `<button type="button" data-study-standard-remove="${mfEscape(row.code)}"
-                aria-label="Remove ${mfEscape(row.code)}" class="min-h-[44px] px-3 text-gray-400">×</button>` : ''}
-        </div>`).join('')}
+                aria-label="Remove ${mfEscape(row.code)}" class="relative -m-2 ml-0 p-2 text-gray-400"><span class="inline-flex items-center justify-center w-5 h-5" aria-hidden="true">×</span></button>` : ''}
+        </span>`).join('')}</div>
+        <p data-study-standard-text hidden class="text-sm text-gray-300 mt-1"></p>
     </div>`;
 }
 
-function studySectionHtml(section, points) {
-    const fromStandard = new Set((points || []).filter(p => p.source === 'standard').map(p => p.id));
+function studySectionHtml(section, standardPointIds) {
+    const fromStandard = new Set(standardPointIds || []);
     return `<div class="rounded-xl bg-gray-800 p-3 flex flex-col gap-1.5">
         <div class="text-sm font-bold text-gray-100">${mfEscape(section.heading)} ${studyStandardTag(section.source)}</div>
         <ul class="list-disc pl-5 space-y-1 text-sm text-gray-200 leading-snug">
@@ -641,7 +643,20 @@ function studySectionHtml(section, points) {
         </ul></div>`;
 }
 
-function studyBindUnitStandards(body, memberId, frame) {
+function studyBindUnitStandards(body, memberId, frame, rows) {
+    const text = body.querySelector('[data-study-standard-text]');
+    const codes = body.querySelectorAll('[data-study-standard-code]');
+    codes.forEach(button => {
+        button.onclick = () => {
+            const wasOpen = button.getAttribute('aria-expanded') === 'true';
+            codes.forEach(code => code.setAttribute('aria-expanded', 'false'));
+            button.setAttribute('aria-expanded', String(!wasOpen));
+            if (text) {
+                text.textContent = wasOpen ? '' : (rows || []).find(row => row.code === button.dataset.studyStandardCode)?.text || '';
+                text.hidden = wasOpen;
+            }
+        };
+    });
     body.querySelectorAll('[data-study-standard-remove]').forEach(button => {
         button.onclick = async () => {
             if (button.disabled) return;
@@ -705,7 +720,7 @@ async function studyRenderUnit(memberId, frame, bannerText) {
     }
     topMetaParts.push(lineWords);
 
-    const renderSectionBlock = s => studySectionHtml(s, data.points);
+    const renderSectionBlock = s => studySectionHtml(s, data.standard_point_ids);
 
     const testsHtml = tests.length ? `
         <div class="flex flex-col gap-1.5">
@@ -766,12 +781,12 @@ async function studyRenderUnit(memberId, frame, bannerText) {
                                 ${m.readable === false ? `<span class="text-xs font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">${mfEscape(unreadLabel)}</span>` : ''}
                             </div>
                         </div>
-                        <div class="flex flex-wrap gap-1.5">
+                        ${m.source !== 'standard' ? `<div class="flex flex-wrap gap-1.5">
                             <button type="button" data-study-line-btn data-pos="${mfEscape(String(m.position))}" class="${STUDY_BTN_SM}">Covered up to here</button>
                             ${isScan ? `<button type="button" data-study-ws-rename class="${STUDY_BTN_SM}">Rename</button>` : ''}
                             ${isScan ? `<button type="button" data-study-ws-move class="${STUDY_BTN_SM}">Move</button>` : ''}
                             ${isScan ? `<button type="button" data-study-ws-delete class="${STUDY_BTN_SM} text-red-300">Delete</button>` : ''}
-                        </div>
+                        </div>` : ''}
                     </div>`;
                 }).join('') : '<p class="text-xs text-gray-500 italic">No materials yet.</p>'}
             </div>
@@ -819,7 +834,7 @@ async function studyRenderUnit(memberId, frame, bannerText) {
         </div>`;
 
     studyBindCovers(body);
-    studyBindUnitStandards(body, memberId, frame);
+    studyBindUnitStandards(body, memberId, frame, data.standards || unit.standards);
 
     const practiceBtn = body.querySelector('[data-study-practice-cards]');
     if (practiceBtn && playableCards.length) {

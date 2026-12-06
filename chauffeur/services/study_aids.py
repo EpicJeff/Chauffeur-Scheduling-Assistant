@@ -82,7 +82,7 @@ def taught_line(unit_id, now=None):
 
 
 def is_taught(material, line):
-    return not material.get('hidden', False) and (
+    return not material.get('hidden', False) and not (material.get('meta') or {}).get('gone') and (
         material.get('source') == 'standard' or line['effective'] is None or material['position'] <= line['effective'])
 
 
@@ -965,12 +965,20 @@ def _write_outline(unit_id, pending, sent, clean, today):
                         study_store.update_point(point['id'], {'superseded': True})
             points = study_store.list_points(unit_id)
         own = {_front(p['text']): p for p in points if p['material_id'] == material['id']}
+        superseded_codes, live_codes = set(), set()
+        if material.get('source') == 'standard':
+            for point in points:
+                if point.get('source') == 'standard' and point.get('standard_code'):
+                    (superseded_codes if point.get('superseded') else live_codes).add(point['standard_code'])
+            superseded_codes -= live_codes
         other = {_front(p['text']) for p in points if not p['hidden'] and p['material_id'] != material['id']}
         visible = sum(not p['hidden'] for p in points)
         for point in clean:
             if point['material_id'] != material['id'] or _front(point['text']) in other:
                 continue
             old = own.get(_front(point['text']))
+            if not old and material.get('source') == 'standard' and point.get('standard_code') in superseded_codes:
+                continue
             if old and material.get('source') == 'standard' and old.get('superseded'):
                 continue
             if old:
@@ -1011,6 +1019,8 @@ def _write_outline(unit_id, pending, sent, clean, today):
                 if key in keys:
                     continue
                 old = own.get(key)
+                if not old and material.get('source') == 'standard' and point.get('standard_code') in superseded_codes:
+                    continue
                 if old and material.get('source') == 'standard' and old.get('superseded'):
                     continue
                 if old:
@@ -1140,7 +1150,7 @@ def _update_unit(unit_id, *, foreground=False, now=None, settings=None):
     points = _buildable(unit_id)
     if not pending and not points:
         if standards.needs_match(unit):
-            matched = standards.match_unit(unit_id, now=now, settings=settings)
+            matched = standards.match_unit(unit_id, now=now, settings=settings, foreground=foreground)
             result['status'] = 'updated' if matched['status'] == 'matched' else 'waiting'
             result['retry_at'] = matched.get('retry_at')
         _finish_rebuild_sections(unit_id)
@@ -1225,7 +1235,7 @@ def _update_unit(unit_id, *, foreground=False, now=None, settings=None):
         _finish_rebuild_sections(unit_id)
         study_store.update_unit(unit_id, {'status_line': ''})
     if pending:
-        standards.match_unit(unit_id, now=now, settings=settings)
+        standards.match_unit(unit_id, now=now, settings=settings, foreground=foreground)
     result['status'] = 'updated'
     return result
 
@@ -1237,8 +1247,11 @@ def _taught_pool_materials(unit_id, now):
         return {}
     materials = study_store.list_materials(unit_id)
     line = _compute_line(unit, materials, now)
-    return {m['id']: m for m in materials
-            if m.get('readable') and m.get('text') and is_taught(m, line)}
+    taught = {m['id']: m for m in materials
+              if m.get('readable') and m.get('text') and is_taught(m, line)}
+    if not any(m.get('source') != 'standard' for m in taught.values()):
+        return {}
+    return taught
 
 
 def _pool_candidates(unit_ids, now):
@@ -1711,9 +1724,7 @@ def _build_practice_test(task_id, *, foreground=False, now=None, settings=None):
         if unit is None:
             continue
         unit_names.append(unit['name'])
-        materials = study_store.list_materials(unit_id)
-        line = _compute_line(unit, materials, now)
-        taught.extend(m for m in materials if m['readable'] and m['text'] and is_taught(m, line))
+        taught.extend(_taught_pool_materials(unit_id, now).values())
     if not taught:
         return dict(status='none', retry_at=None)
     material_hash = hashlib.sha256(
@@ -1766,7 +1777,9 @@ def run_daily(now=None, settings=None):
             storage.set_app_state('study_plan_cards_v2', True)
         settings = (storage.get_settings() or {}) if settings is None else settings
         from services import standards
-        standards.refresh_grades(now=now, settings=settings)
+        if storage.get_app_state('study_standards_grade_run') != today:
+            standards.refresh_grades(now=now, settings=settings)
+            storage.set_app_state('study_standards_grade_run', today)
         cap = _daily_cap(settings)
         if cap == 0:
             return counts
