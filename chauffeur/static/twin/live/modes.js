@@ -19,14 +19,6 @@ export { modeShows } from './mode_state.js';
 const registry = new Map();
 export function registerMode(mode) { registry.set(mode.id, mode); return mode; }
 export function modes() { return [...registry.values()]; }
-export const modeForeground = (selection, row, state) => {
-  let owned = false;
-  for (const mode of registry.values()) if (mode.foreground?.(row, state)) {
-    owned = true;
-    if (modeShows(selection, mode.id)) return true;
-  }
-  return !owned;
-};
 const MODE_ICONS = {all: 'layers', lights: 'lightbulb', climate: 'thermometer', energy: 'zap', security: 'shield'};
 
 // All is every visualization at once: lit rooms, active HVAC, energy ribbons, security
