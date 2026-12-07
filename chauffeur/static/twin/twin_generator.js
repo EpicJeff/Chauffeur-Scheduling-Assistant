@@ -2040,10 +2040,14 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         });
       });
       const roofQuery = wallRoofQuery(w);
+      const wallLimits = new Map();
       const limits = (u, toward = u) => {
         // Stay on this side of a discontinuity, including a section rect's
         // boundary, without moving the actual wall vertices off that boundary.
         const sample = u + Math.sign(toward - u) * Math.min(1e-6, Math.abs(toward - u) / 2);
+        // Panel faces, trim and roof contacts repeatedly ask for the same
+        // exact station in this immutable wall context.
+        if (wallLimits.has(sample)) return wallLimits.get(sample);
         const points = faces.map(face => at(sample, face));
         const heights = roofQuery.heights(sample, points);
         const roof = heights[0] === null ? [w.height]
@@ -2056,7 +2060,9 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         const rooms = !w.exterior && points.map(p => roomAt(b, l.id, p));
         const ceilings = rooms && rooms.every(r => r && flatCeilingOn(r))
           ? points.map(p => Math.min(l.ceiling, (heightAt(storeyRoof.ceilingSections, ...p) ?? Infinity) - l.elevation - ROOF_THICKNESS - .02)) : [];
-        return [...roof, ...visible, cap, ...ceilings];
+        const result = [...roof, ...visible, cap, ...ceilings];
+        wallLimits.set(sample, result);
+        return result;
       };
       const top = (u, toward = u) => Math.max(0, Math.min(...limits(u, toward)));
       const floorProfile = wallFloorProfile(b, w);

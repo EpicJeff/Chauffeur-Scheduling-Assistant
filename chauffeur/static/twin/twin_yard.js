@@ -2,7 +2,7 @@ import { grassSpecies, coverageBlades, clumpTriangles } from './yard_grass_speci
 import { applyObject, objectShown, objectMaterialKey, sitePieces, syncObjectLight, sourceMaterialOf, expandKeepMaterials } from './objects.js';
 import * as THREE from 'three';
 import { reflectionMaterial } from './reflection_probes.js';
-import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
+import { createSkyCover, writeWeatherOpen, weatherOpenSteps } from './sky/sky_cover.js';
 import { plantSeason, seasonHash } from './sky/seasons.js';
 import * as EZTree from '@dgreenheck/ez-tree';
 const { Tree } = EZTree;
@@ -1108,11 +1108,11 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   let neutralGroup = null, neutralAdopted = false, neutralReleased = false;
   // Commit only after twin_view's revision check. Until then the live scene
   // owns reused groups and can survive a failed/superseded asynchronous rebuild.
-  root.userData.adoptParts = () => {
+  root.userData.adoptParts = ({exposure = true} = {}) => {
     if (neutralGroup && !neutralAdopted) {
       neutralAdopted = true;
       if (prevNeutral) neutralHandoffs.set(prevNeutral, neutralGroup);
-      neutralGroup.userData.adoptParts?.();
+      neutralGroup.userData.adoptParts?.({exposure});
     }
     for (const objects of reused.values()) for (const object of objects) root.add(object);
     for (const { object, index, position } of plantPlacements) {
@@ -1143,7 +1143,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     };
     root.traverse(o => { for (const m of o.material ? [].concat(bakeAuthoredMaterial(root, o) || o.material) : []) retain(m); });
     for (const [key, material] of [...mats]) if (!used.has(material) && !key.startsWith('tree:') && !key.startsWith('plant_card:')) mats.delete(key);
-    writeWeatherOpen(root, skyCover, root.parent ? 1 : FT);
+    if (exposure) writeWeatherOpen(root, skyCover, root.parent ? 1 : FT);
   };
   const stopMaterials = part('materials');
   await Promise.all([...mats.values()].map(m => m.userData.ready));
@@ -1199,17 +1199,20 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     Object.defineProperty(root.userData, 'bakeNeutral', { value: neutralGroup });
     // Keep the neutral bake copy clipped to the same roof drip line whenever
     // a roof edit reuses the drawn yard and re-runs writeWeatherOpen.
-    root.userData.syncBakeCover = (nextCover, scale, matrixWorld) => {
+    root.userData.bakeCoverSteps = function* (nextCover, scale, matrixWorld) {
       const prevAuto = neutral.group.matrixAutoUpdate, prevMatrix = neutral.group.matrix.clone();
       neutral.group.matrixAutoUpdate = false;
       neutral.group.matrix.copy(matrixWorld);
       neutral.group.matrixWorldNeedsUpdate = true;
-      writeWeatherOpen(neutral.group, nextCover, scale);
-      neutral.group.matrix.copy(prevMatrix);
-      neutral.group.matrixAutoUpdate = prevAuto;
-      neutral.group.matrixWorldNeedsUpdate = true;
-      neutral.group.updateWorldMatrix(true, true);
+      try { yield* weatherOpenSteps(neutral.group, nextCover, scale); }
+      finally {
+        neutral.group.matrix.copy(prevMatrix);
+        neutral.group.matrixAutoUpdate = prevAuto;
+        neutral.group.matrixWorldNeedsUpdate = true;
+        neutral.group.updateWorldMatrix(true, true);
+      }
     };
+    root.userData.syncBakeCover = (...args) => { for (const _ of root.userData.bakeCoverSteps(...args)) {} };
     // Hand bakeSource a fresh geometry clone so atlas preparation and
     // releaseBakeSource never mutate or dispose neutral.group across roof edits.
     // Neutral materials stay shared verbatim (preserving onBeforeCompile,

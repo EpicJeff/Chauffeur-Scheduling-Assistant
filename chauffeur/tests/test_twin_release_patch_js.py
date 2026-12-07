@@ -18,10 +18,27 @@ dom = LIVE_DOM[LIVE_DOM.index('const escaped ='):LIVE_DOM.index('// Serialise a 
 dom += "\nconst Element=class extends El {constructor(tag='div'){super(tag);}};globalThis.ResizeObserver=class {observe(){}disconnect(){}};globalThis.CustomEvent=class extends Event {constructor(n,o){super(n);this.detail=o?.detail;}};\n"
 PREFIX = (PREFIX[:a] + dom + PREFIX[b:]).replace("new Element('canvas')", "document.createElement('canvas')")
 PREFIX = PREFIX.replace("  if(url.endsWith('/twin_yard.js')){", r"""
+  if(['/structure_patch.js','/opening_patch.js'].some(name=>url.endsWith(name))){
+    const loaded=next(url,{...ctx,format:'module'});
+    const name=url.endsWith('/structure_patch.js')?'structurePatch':'installOpeningPatch';
+    const phase=name==='structurePatch'?'scope':'merge';
+    const source=String(loaded.source).replace('export function '+name+'(', 'function '+name+'Impl(');
+    return {...loaded,format:'module',source:source+`
+      export function ${name}(...args){const start=performance.now();try{return ${name}Impl(...args);}
+      finally{globalThis.releasePhases?.push({stage:globalThis.releasePhase||'release-check',phase:'${phase}',ms:performance.now()-start});}}`};
+  }
   if(url.endsWith('/sky/sky_cover.js')){
     const loaded=next(url,{...ctx,format:'module'});
-    const source=String(loaded.source).replace('export function writeWeatherOpen(', 'function writeWeatherOpenImpl(');
+    const source=String(loaded.source).replace('export function writeWeatherOpen(', 'function writeWeatherOpenImpl(')
+      .replace('export function createSkyCover(', 'function createSkyCoverImpl(')
+      .replace('export async function writeWeatherOpenSliced(', 'async function writeWeatherOpenSlicedImpl(');
     return {...loaded,format:'module',source:source+`
+      export function createSkyCover(...args){const start=performance.now();try{return createSkyCoverImpl(...args);}
+       finally{globalThis.releasePhases?.push({stage:globalThis.releasePhase||'yard',phase:'cover',ms:performance.now()-start});}}
+      export function writeWeatherOpenSliced(root,cover,scale,previous,options={}){
+        return writeWeatherOpenSlicedImpl(root,cover,scale,previous,{...options,onSlice:row=>{
+          globalThis.releaseSlices?.push(row);options.onSlice?.(row);}});
+      }
       export function writeWeatherOpen(root,cover,...args){
         if(!globalThis.releaseProfile)return writeWeatherOpenImpl(root,cover,...args);
         const start=performance.now(),row={stage:globalThis.releasePhase||'yard',name:root.name,samples:0,slabs:0,edges_ms:0};
@@ -36,9 +53,9 @@ PREFIX = PREFIX.replace("  if(url.endsWith('/twin_yard.js')){", r"""
   if(url.endsWith('/twin_yard.js')){ """)
 PREFIX = PREFIX.replace('const patch=structureBuild(...args);', "const started=performance.now();const patch=structureBuild(...args);globalThis.releaseGeneration?.push({stage:globalThis.releasePhase,ms:performance.now()-started});")
 PREFIX = PREFIX.replace("'$& globalThis.watchedYardBuilds?.push(plan);')", r"""'$& globalThis.watchedYardBuilds?.push(plan);').replace(
-      'root.userData.adoptParts = () => {', 'const adoptParts = () => {').replace(
+      'root.userData.adoptParts = ({exposure = true} = {}) => {', 'const adoptParts = ({exposure = true} = {}) => {').replace(
       '  const stopMaterials = part(\'materials\');',
-      `  root.userData.adoptParts=()=>{const start=performance.now();try{return adoptParts();}finally{globalThis.releaseAdoptions?.push({stage:globalThis.releasePhase||'yard',ms:performance.now()-start});}};
+      `  root.userData.adoptParts=(...args)=>{const start=performance.now();try{return adoptParts(...args);}finally{globalThis.releaseAdoptions?.push({stage:globalThis.releasePhase||'yard',ms:performance.now()-start});}};
          const stopMaterials = part('materials');`)""")
 DRIVER = PREFIX + r"""
 try {
@@ -54,7 +71,11 @@ globalThis.requestIdleCallback=fn=>{
 };
 globalThis.cancelIdleCallback=timer=>{idleTasks.delete(timer);clearTimeout(timer);};
 globalThis.__THREE_MESH=T.Mesh;globalThis.__THREE_BOX=T.BoxGeometry;globalThis.__THREE_STD=T.MeshStandardMaterial;
-const {before,operation,answer}=input.row;
+const {before,operation}=input.row;
+let answer=input.row.answer;
+if(input.equalAnswer){answer=structuredClone(applyLocal(before,operation).plan);answer.buildings[0].src={person:true};}
+const {planRenderKey}=await import(file('static/twin/scene_parity.js'));
+const equalRender=planRenderKey(answer)===planRenderKey(applyLocal(before,operation).plan);
 const ids=input.ids;for(const id of ids){if(!document.getElementById(id)){const n=document.createElement('div');n.id=id;document.body.append(n);}}
 const v=await mount(before);v.afterNextRender=async()=>{};globalThis.editorView=v;await v.setEditableLevel(operation.building+':L1');
 const stubs=data(input.stubs.replace('CARDS_URL',file('static/twin/editor/cards.js')));
@@ -85,17 +106,28 @@ assert.equal(idleTasks.size,0,'initial weather field is warm before measuring re
 for(const id of ['houses-panel','cc-confirm-modal','cc-input-modal','cc-choice-modal']){const n=document.getElementById(id);if(n){n.hidden=true;n.classList.add('hidden');}}
 const local=applyLocal(before,operation);assert.ok(local);
 v.rebuildLevel(operation.building,'L1',local.plan,local.touched,{keep:true});
-globalThis.releaseProfile=[];globalThis.releaseGeneration=[];globalThis.releaseAdoptions=[];
+globalThis.releaseProfile=[];globalThis.releaseGeneration=[];globalThis.releaseAdoptions=[];globalThis.releasePhases=[];globalThis.releaseSlices=[];
 const stages=[];const settle=v.settle.bind(v);v.settle=async(p,o)=>{const start=performance.now();globalThis.releasePhase=o.op?'local':'answer';try{const result=await settle(p,o);stages.push({phase:releasePhase,path:result.path,ms:performance.now()-start});return result;}finally{globalThis.releasePhase=null;}};
 globalThis.parityPlans=[];globalThis.structuralPatchCalls=[];
+let cpu=null;
+if(input.profileCPU){const {Session}=await import('node:inspector');cpu=new Session();cpu.connect();await new Promise((r,j)=>cpu.post('Profiler.enable',e=>e?j(e):r()));await new Promise((r,j)=>cpu.post('Profiler.start',e=>e?j(e):r()));}
 const save=window.__twinEditor.op(operation,{drag:true,local:local.plan,selection:{pieceId:operation.wall,buildingId:operation.building}});
 for(let i=0;i<400&&!stages.length;i++)await wait(5);
 assert.equal(stages[0]?.path,'patch','the actual editor local release must patch');
-releaseAnswer();await save;for(let i=0;i<1000&&stages.length<2;i++)await wait(5);assert.equal(stages.length,2,'answer settle completes');await idle(v);
+if(cpu){const {profile}=await new Promise((r,j)=>cpu.post('Profiler.stop',(e,v)=>e?j(e):r(v)));cpu.disconnect();const nodes=new Map(profile.nodes.map(n=>[n.id,n.callFrame])),times=new Map();for(let i=0;i<profile.samples.length;i++){const frame=nodes.get(profile.samples[i]),key=frame.functionName+' '+frame.url.split('/').at(-1);times.set(key,(times.get(key)||0)+profile.timeDeltas[i]/1000);}console.log('RELEASE_CPU '+JSON.stringify([...times].sort((a,b)=>b[1]-a[1]).slice(0,25)));}
+const geometryBefore=new Map();v.scene.traverse(o=>{if(!o.geometry)return;for(let p=o;p;p=p.parent)if(p.name==='yard')return;geometryBefore.set(o,o.geometry);});
+releaseAnswer();await save;await wait(50);
+if(equalRender){
+ assert.equal(stages.length,1,'equal-render answer installs nothing, including provenance changes');
+ for(const [o,g] of geometryBefore)assert.equal(o.geometry,g,'equal answer keeps geometry');
+}else{
+ for(let i=0;i<1000&&stages.length<2;i++)await wait(5);assert.equal(stages.length,2,'answer settle completes');
+}
+await idle(v);
 assert.equal(parityPlans.length,0,'no full generation in either editor settle');
 assert.ok(stages.every(s=>s.path!=='rebuild'));
 assert.ok(releaseAdoptions.every(row=>row.stage==='yard'),'yard adoption has its own task outside settles');
-console.log('RELEASE_STAGES '+JSON.stringify({house:input.row.house,siteKeys:Object.keys(before.site||{}),yardChildren:v.scene.getObjectByName('yard')?.children.length,stages,patches:structuralPatchCalls.length,generation:releaseGeneration,weather:releaseProfile,adoptions:releaseAdoptions}));
+console.log('RELEASE_STAGES '+JSON.stringify({house:input.row.house,equalRender,siteKeys:Object.keys(before.site||{}),yardChildren:v.scene.getObjectByName('yard')?.children.length,stages,patches:structuralPatchCalls.length,generation:releaseGeneration,phases:releasePhases,weather:releaseProfile,adoptions:releaseAdoptions,slices:{count:releaseSlices.length,total_ms:releaseSlices.reduce((n,r)=>n+r.ms,0),max_ms:Math.max(0,...releaseSlices.map(r=>r.ms))}}));
 const coldStart=releaseProfile.length;
 const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
 console.log('COLD_EXPOSURE '+JSON.stringify({house:input.row.house,weather:releaseProfile.slice(coldStart)}));
@@ -116,6 +148,12 @@ if __name__ == '__main__':
             print(output, flush=True)
             if code is None or code:
                 sys.exit(code or 1)
+            if row['house'] == 'demo':
+                code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'row': row,
+                    'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS, 'equalAnswer': True}, timeout=300)
+                print(output, flush=True)
+                if code is None or code:
+                    sys.exit(code or 1)
     finally:
         from services import storage
         storage.db.close()

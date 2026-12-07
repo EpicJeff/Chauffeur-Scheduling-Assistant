@@ -358,8 +358,10 @@ export async function boot() {
         if (signature !== lastScene) deferredAnswer = true;
         return;
       }
-      if (signature === planContentKey(view.plan) && !view.hasPendingPreview?.()) {
-        deferredFallback = deferredAnswer = false; lastScene = signature; return;
+      if (planRenderKey(plan) === planRenderKey(view.plan) && !view.hasPendingPreview?.()) {
+        deferredFallback = deferredAnswer = false; lastScene = signature;
+        view.plan = plan;
+        return;
       }
       const result = await settleView(plan, { op: null, correction: true });
       if (result.path === 'superseded') return;

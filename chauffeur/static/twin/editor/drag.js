@@ -1,4 +1,5 @@
 import { snapTo, joinTarget } from './snap.js';
+import { planRenderKey } from '../scene_parity.js';
 import { hostPoint } from '../twin_hosts.js';
 import { applyLocal, LocalMissing, moveGesture, movePreview, moveProblem } from './local_ops.js';
 
@@ -87,10 +88,10 @@ export function createDrag({ view, model, onPreview, onCommit, onSettle }) {
       joints: g.building.joints.filter(j => g.moved.has(j.id)).map(j => ({ joint: j.id, to: shifted(j.at, g.by) })) }
       : kind === 'joint' ? { op: 'move_joint', building, joint: id, to: shifted(g.piece.at, g.by) }
       : { op: kind === 'wall' ? 'move_wall' : 'move_room', building, [kind]: id, by: g.by };
-    // Release the welded graph too: the drag buffers still contain both ends.
+    // Release the complete local contract (roof/host follows and room caches),
+    // as well as welded joints. Pointer frames only carry the cheap preview.
     const released = applyLocal(g.source, operation)?.plan;
-    const welded = released?.buildings.find(b => b.id === building).joints.length < g.building.joints.length;
-    const local = welded ? released : g.preview;
+    const local = released && planRenderKey(released) !== planRenderKey(g.preview) ? released : g.preview;
     if (local !== g.preview) { view.rebuildLevel(building, g.piece.level, local, g.touched); onPreview?.(local, g.selection); }
     try { await onCommit(operation, { local }); }
     catch (error) {

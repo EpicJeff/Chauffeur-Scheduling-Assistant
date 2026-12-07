@@ -47,7 +47,7 @@ import { createRoofWater, eaveRunoff } from './sky/roof_water.js';
 import { seasonState, createSeasonPreview, installSeasons } from './sky/seasons.js';
 import { createPrecipitation } from './sky/precipitation.js';
 import { createEaveStreams } from './sky/eave_streams.js';
-import { createSkyCover, writeWeatherOpen, refreshSlabCover } from './sky/sky_cover.js';
+import { createSkyCover, writeWeatherOpen, writeWeatherOpenSliced, refreshSlabCover } from './sky/sky_cover.js';
 import { createSeasonTouches } from './sky/season_touches.js';
 import { mountTimeScrub, mountNightBrightness } from './sky/time_scrub.js';
 import { defaultStage, mountStageSettings } from './stage_settings.js';
@@ -198,6 +198,17 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const pendingItemPlans = new Map();
   const pendingStructurePlans = new Map();
   const pendingStructureScopes = new Map();
+  // Eligibility and settle inspect the same immutable preview pair. Resolve
+  // the roof/porch read closure once; never feed its expanded owners back as
+  // topology debt on the next comparison.
+  const resolvedStructureScopes = new Map();
+  function resolveStructureScope(before, after, pending) {
+    const cached = resolvedStructureScopes.get(after.id);
+    if (cached?.before === before && cached.after === after && cached.pending === pending) return cached.scope;
+    const scope = structurePatch(before, after, pending);
+    resolvedStructureScopes.set(after.id, {before, after, pending, scope});
+    return scope;
+  }
   const openingJobs = new Set(), openingVersions = new Map(), pendingOpeningWalls = new Map();
   const ghostOpeningPreviews = new Set(), ghostOpeningJobs = new Map();
   const porchGeometry = building => {
@@ -1582,7 +1593,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (!release || !scope.preview) return !release || !scope.fallback;
         const before = pendingStructurePlans.get(id), after = plan.buildings.find(b => b.id === id);
         if (!before || !after) return false;
-        const resolved = structurePatch(before, after, scope);
+        const resolved = resolveStructureScope(before, after, scope);
         if (buildingBase(plan, before) !== buildingBase(plan, after)) resolved.fallback = 'building base changed';
         // Eligibility is a read. Feeding this expanded read closure back as
         // topology debt makes settle expand it a second time (and mistakes
@@ -2115,7 +2126,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       for (const after of nextPlan.buildings || []) {
         const before = previous.get(after.id);
         const pending = pendingStructureScopes.get(after.id);
-        const structural = before && unionStructureScopes(structurePatch(before, after, pending), pending?.preview ? null : pending);
+        const structural = before && unionStructureScopes(resolveStructureScope(before, after, pending), pending?.preview ? null : pending);
         if (!structural && generatedPorches.get(after.id) !== porchGeometry(after)) {
           rebuild = true;
           // Preview deforms do not regenerate screens, foundations or gutter
@@ -2605,6 +2616,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // A task boundary lets the accepted house paint before synchronous yard
     // builders run. The complete old yard stays attached until adoption.
     view.yardSettling = true; view.yardError = null;
+    const expose = root => writeWeatherOpenSliced(root, twin.skyCover, 1, null, {
+      isCurrent: () => !disposed && version === revision,
+      isPaused: () => !!view.isGestureActive?.(),
+    });
     const run = async () => {
       let deferred = false;
       try {
@@ -2613,7 +2628,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // yard/neutral-cover work out of that pointer lane too.
       if (view.isGestureActive?.()) { deferred = true; setTimeout(run, 50); return; }
       if (yardGroup?.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan) })) {
-        writeWeatherOpen(yardGroup, twin.skyCover);
+        if (!await expose(yardGroup)) return;
         sun.shadow.needsUpdate = true; reflections.request(); render();
         return;
       }
@@ -2638,7 +2653,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         // Reused yard parts still carry the old Focus presentation. Restore
         // before adoption/disposal, then style the accepted group below.
         restoreSelection();
-        group.userData.adoptParts?.();
+        group.userData.adoptParts?.({exposure: false});
         twin.groups.site.add(group); twin.yardGroup = group; yardGroup = group;
         applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
         freezeViewerMatrices(twin, {editor});
@@ -2647,6 +2662,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const released = previous.userData.releasePlants?.(keep);
           disposeObject(previous, { keepMaterials: keep, skipMaterials: released });
         }
+        if (!await expose(group)) { releaseViewing?.(); return; }
         if (timing) {
           timing.yard_reused_parts = group.userData.yardReusedParts || [];
           timing.yard_rebuilt_parts = group.userData.yardRebuiltParts || [];

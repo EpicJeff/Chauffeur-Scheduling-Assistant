@@ -962,6 +962,34 @@ export function retainWeatherRanges(object, replaced) {
 // Run only at generation, adoption, late import or editor deformation. Each
 // instance has its own exposure; regular batches retain one float per vertex.
 export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{exclude=null}={}) {
+  for (const _ of weatherOpenSteps(root,cover,worldScale,previousRoot,{exclude})) { /* synchronous cold build */ }
+}
+
+// One iterator owns all scratch/cache state, including the neutral bake copy.
+// The synchronous and sliced paths execute exactly the same object operations.
+export async function writeWeatherOpenSliced(root,cover,worldScale=1,previousRoot=null,{
+  budget=8,now=()=>performance.now(),
+  yieldFrame=()=>new Promise(resolve=>setTimeout(resolve,0)),
+  isCurrent=()=>true,isPaused=()=>false,onSlice=null,...options
+}={}) {
+  const steps=weatherOpenSteps(root,cover,worldScale,previousRoot,options);
+  try {
+    while(isCurrent()) {
+      if(isPaused()){await yieldFrame();continue;}
+      const start=now();let objects=0,done=false;
+      do {
+        const step=steps.next();done=step.done;
+        if(!done)objects++;
+      } while(!done&&isCurrent()&&!isPaused()&&now()-start<budget);
+      onSlice?.({ms:now()-start,objects});
+      if(done)return isCurrent();
+      await yieldFrame();
+    }
+    return false;
+  } finally { steps.return(); }
+}
+
+export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exclude=null}={}) {
   const coverState=coverStates.get(cover);
   if(coverState&&!coverState.ref)coverState.ref=new WeakRef(cover);
   root.updateWorldMatrix(true,true);
@@ -1026,9 +1054,8 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
     }
     return map;
   };
-  const visit=(o,fn)=>{if(o===exclude)return;fn(o);for(const child of o.children)visit(child,fn);};
-  visit(root,o=>{
-    if(o.userData?.syncBakeCover)o.userData.syncBakeCover(cover,worldScale,o.matrixWorld);
+  function* visit(o){if(o===exclude)return;yield o;for(const child of o.children)yield* visit(child);}
+  function* writeObject(o) {
     if(o.userData.fixtureModel && !o.layers.isEnabled(31)){
       // Small fixtures use one world-space bounds-centre sample per copy.
       // Batches receive that scalar through this copy's weatherOpen ranges.
@@ -1101,6 +1128,11 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
     const sameCount=previous?.base.length===(instanceExposure?o.instanceMatrix.count:o.isInstancedMesh?o.count:g.attributes.position.count);
     const sameAttribute=previous?.attribute===(instanceExposure||g.attributes.weatherOpen);
     const samePositions=matched||previous?.position===g.attributes.position;
+    // Yard presentation replaces geometry shells while retaining their exact
+    // buffers. Vertex samples depend on those buffers and the effective frame,
+    // not the disposable shell's identity (especially large grass batches).
+    const sameGeometry=()=>matched||previous?.geometry===g||!!previous&&previous.position===g.attributes.position
+      &&(o.isInstancedMesh||previous.geometry.index===g.index);
     if(!previous?.invalid&&samePositions&&sameCount&&sameFaces&&sameAttribute&&previous?.geometry===g&&previous.stamp===stamp&&previous.coverKey===cover.key){
       // Equal keys certify identical immutable cover inputs. Advance the owner
       // reference too, so successive yard-only edits cannot retain old covers.
@@ -1122,7 +1154,7 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
       (boundByAtlas?previous.staticKey!==cover.staticKey:previous.staticKey!==cover.staticKey||previous.stamp!==stamp));
     if(mayClip&&!baseGeo.boundingBox)baseGeo.computeBoundingBox();
     const clipChanged=mayClip?(sourceState&&changed?.length?changedEdgesAt(sourceState.cover,cover,baseGeo.boundingBox.clone().applyMatrix4(effective)):changed):EMPTY;
-    const sameVertices=!newGeometry&&samePositions&&sameCount&&sameFaces&&samePlace&&(previous.geometry===g||matched)&&previous.positionVersion===g.attributes.position.version;
+    const sameVertices=!newGeometry&&samePositions&&sameCount&&sameFaces&&samePlace&&sameGeometry()&&previous.positionVersion===g.attributes.position.version;
     if(sameVertices&&!previous.invalid){
       if(!g.boundingBox)g.computeBoundingBox();
       // Instanced geometry's box describes a blade, not its world placements.
@@ -1203,7 +1235,7 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
     };
     // Reuse static and slab samples only at unchanged world positions and face
     // classes outside changed cover; partial editor updates keep their ranges.
-    const reuse=samePositions&&sameFaces&&(previous?.geometry===g||matched)&&previous.transform===transform&&previous.base.length===count;
+    const reuse=samePositions&&sameFaces&&sameGeometry()&&previous.transform===transform&&previous.base.length===count;
     const base=reuse?(matched?previous.base.slice():previous.base):new Float32Array(count),faces=reuse?(matched?previous.faces.slice():previous.faces):new Uint8Array(count);
     const moved=!reuse||previous.positionVersion!==g.attributes.position.version||!!previous.invalid;
     let dirty=null;
@@ -1221,6 +1253,21 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
       p.multiplyScalar(worldScale);
     };
     for(let i=0;i<count;i++) {
+      // A merged grass/terrain batch can itself cost hundreds of milliseconds.
+      // Retain the exact loop state and arithmetic, yielding between short
+      // vertex runs as well as between objects.
+      if(i && i%256===0)yield o;
+      const block=i-i%256;
+      if(reuse&&o.isInstancedMesh&&!moved&&i===block){
+        const prior=previous.rangeBounds?.get(block),end=Math.min(count,block+256);
+        if(prior&&!intersects(prior.box,changed)){
+          if(!sameAttribute)for(let j=i;j<end;j++){
+            const value=previous.attribute.getX(j);
+            if(attribute.getX(j)!==value){attribute.setX(j,value);updated=true;}
+          }
+          rangeBounds.set(block,prior);bounds.union(prior.box);i=end-1;continue;
+        }
+      }
       while(rangeIndex<ranges.length&&i>=ranges[rangeIndex].start+ranges[rangeIndex].count)rangeIndex++;
       const range=ranges[rangeIndex];
       if(reuse&&!o.isInstancedMesh&&range?.start===i){
@@ -1241,7 +1288,11 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
       }
       let sample=!reuse||moved&&(!dirty||dirty[i]);
       position(i);
-      if(o.isInstancedMesh)bounds.expandByPoint(p);
+      if(o.isInstancedMesh){
+        bounds.expandByPoint(p);
+        if(!rangeBounds.has(block))rangeBounds.set(block,{box:new THREE.Box3()});
+        rangeBounds.get(block).box.expandByPoint(p);
+      }
       else if(range&&i>=range.start){
         if(!rangeBounds.has(range.start))rangeBounds.set(range.start,{box:new THREE.Box3(),indoor:false});
         rangeBounds.get(range.start).box.expandByPoint(p);
@@ -1291,7 +1342,19 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
     }
     written.set(o,{geometry:g,attribute,stamp:finalStamp,cover:stateOf(cover),coverKey:cover.key,staticKey:cover.staticKey,transform,base,faces,positionVersion:g.attributes.position.version,world:o.matrixWorld.clone(),worldScale,bounds,rangeBounds,
       position:g.attributes.position,normal:g.attributes.normal,normalVersion:g.attributes.normal?.version,kinds:faceKinds()});
-  });
+  }
+  for(const o of visit(root)) {
+    if(o.userData?.bakeCoverSteps)yield* o.userData.bakeCoverSteps(cover,worldScale,o.matrixWorld);
+    else o.userData?.syncBakeCover?.(cover,worldScale,o.matrixWorld);
+    let complete=false;
+    try { yield* writeObject(o); complete=true; }
+    finally {
+      // A cancelled vertex run may have changed the old attribute/base in
+      // place. It cannot certify any reusable samples for the next cover.
+      if(!complete)written.delete(o);
+    }
+    yield o;
+  }
 }
 
 // Drag/settle can replace room triangles inside a retained material batch.

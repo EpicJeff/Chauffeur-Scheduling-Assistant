@@ -1,0 +1,73 @@
+"""Frame-budgeted yard exposure uses the exact one-shot object writer."""
+from pathlib import Path
+import json
+import sys
+from twin_editor_dom import run_node
+from test_twin_structure_patch_js import DRIVER as STRUCTURE
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = STRUCTURE.split('function stairFixture(', 1)[0] + r"""
+const {createSkyCover,writeWeatherOpen,writeWeatherOpenSliced}=await import(file('static/twin/sky/sky_cover.js'));
+Object.assign(kit,input.houseKit);
+globalThis.__THREE_MESH=T.Mesh;globalThis.__THREE_BOX=T.BoxGeometry;globalThis.__THREE_STD=T.MeshStandardMaterial;
+await test('fixture_sliced_exposure_is_byte_exact_and_cancellable',async()=>{
+ const v=await mount(input.plan);
+ try{
+  const yard=v.scene.getObjectByName('yard');assert.ok(yard);
+  const copy=()=>{yard.updateWorldMatrix(true,true);const root=yard.clone(true);
+   root.matrixAutoUpdate=false;root.matrix.copy(yard.matrixWorld);
+   root.traverse(o=>{if(o.geometry)o.geometry=o.geometry.clone();});return root;};
+  const cover=createSkyCover(input.plan,v.roofSurfaces);
+  const bytes=root=>{const rows=[];root.traverse(o=>{if(o.geometry)rows.push([
+   Object.entries(o.geometry.attributes).sort().map(([name,a])=>[name,a.itemSize,a.normalized,[...new Uint8Array(a.array.buffer,a.array.byteOffset,a.array.byteLength)]]),o.userData.snapRanges]);});return rows;};
+  const one=copy(),sliced=copy();writeWeatherOpen(one,cover);
+  let now=0,yields=0,objects=0;
+  // A deterministic clock charges each object 1ms. The scheduler may exceed
+  // 8ms by at most one object's work, independent of machine speed.
+  const result=await writeWeatherOpenSliced(sliced,cover,1,null,{budget:8,now:()=>++now,
+   yieldFrame:async()=>{yields++;},onSlice:row=>{objects+=row.objects;assert.ok(row.ms<=11);}});
+  assert.equal(result,true);assert.ok(yields>1);assert.ok(objects>1);assert.deepEqual(bytes(sliced),bytes(one));
+  // Grass presentation can replace only the geometry shell, retaining every
+  // buffer. That must not throw away tens of thousands of exposure samples.
+  sliced.traverse(o=>{if(!o.geometry)return;const old=o.geometry,g=new T.BufferGeometry();
+   g.attributes={...old.attributes};g.index=o.isInstancedMesh?(old.index?.clone()||new T.BufferAttribute(new Uint16Array([0,1,2]),1)):old.index;g.userData={...old.userData};o.geometry=g;});
+  let samples=0;const sample=cover.staticOpen;cover.staticOpen=(...args)=>{samples++;return sample(...args);};
+  await writeWeatherOpenSliced(sliced,cover);cover.staticOpen=sample;
+  assert.equal(samples,0,'buffer-identical geometry shells reuse exposure');
+  let current=true,cancelYields=0;
+  const cancelled=copy();writeWeatherOpen(cancelled,cover);
+  const changedCover={...cover,key:'cancelled-cover',staticKey:'cancelled-cover',staticOpen:()=>0};
+  assert.equal(await writeWeatherOpenSliced(cancelled,changedCover,1,null,{budget:0,isCurrent:()=>current,
+   yieldFrame:async()=>{if(++cancelYields===16)current=false;}}),false);
+  assert.equal(cancelYields,16,'newer revision stops a partially written vertex run');
+  await writeWeatherOpenSliced(cancelled,cover);
+  assert.deepEqual(bytes(cancelled),bytes(one),'a cancelled run leaves no reusable partial samples');
+  let paused=true,resumed=false;
+  assert.equal(await writeWeatherOpenSliced(copy(),cover,1,null,{isPaused:()=>paused,
+   yieldFrame:async()=>{resumed=true;paused=false;}}),true);assert.ok(resumed,'gesture resumes after yielding');
+ }finally{v.dispose();}
+});
+await test('yard_idle_and_parity_wait_for_all_exposure_slices',async()=>{
+ const v=await mount(input.plan);
+ try{
+  const bid='pool-house',b=input.plan.buildings.find(b=>b.id===bid),wall=b.walls.find(w=>w.exterior&&w.level==='L1');
+  const local=applyLocal(input.plan,{op:'move_wall',building:bid,wall:wall.id,by:1});
+  await v.settle(local.plan);assert.equal(v.yardSettling,true);
+  assert.equal((await v.verifyParity()).ok,null);
+  await idle(v);assert.equal(v.yardSettling,false);
+  assert.equal((await v.verifyParity()).ok,true);
+ }finally{v.dispose();}
+});
+finish();
+"""
+
+if __name__ == '__main__':
+    plan = json.loads((ROOT / 'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf-8'))
+    sys.path.insert(0, str(ROOT))
+    from services import twin_model_bridge as bridge
+    plan = bridge.flatten(bridge.assemble(plan)[0])
+    kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+    kit['manifest'] = {}
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'plan': plan, 'houseKit': kit}, timeout=600)
+    print(output, flush=True)
+    sys.exit(code)
