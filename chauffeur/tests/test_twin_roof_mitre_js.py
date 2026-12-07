@@ -163,6 +163,36 @@ await test('server wraparounds keep the same hip for mesh, rain and both gutter 
   }
  }
 });
+await test('legacy and grouped porch roofs both enter the uncached splash fallback',()=>{
+ const b=porch();b.roof.sections=[{...legs()[0],support:null}];b.roofs=[];
+ b.porches=[{id:'porch',level:'L1',polygon:rect(-12,0,6,6),floor:0}];
+ const legacy=P.createSplashSampler(plan(b),null,{blocked:()=>false});
+ const old=legacy(0, -3*.3048);assert.ok(old);assert.ok(old.position[1]>.3048*9);
+ b.roof.sections[0].roof_group='porch';
+ const grouped=P.createSplashSampler(plan(b),null,{blocked:()=>false});
+ near(grouped(0,-3*.3048).position[1],old.position[1],'group metadata never decides porch coverage');
+ b.rooms=[{...b.porches[0],kind:'porch',state:'settled'}];b.porches=[];
+ delete b.roof.sections[0].roof_group;
+ const roomOnly=P.createSplashSampler(plan(b),null,{blocked:()=>false});
+ near(roomOnly(0,-3*.3048).position[1],old.position[1],'a porch room alone supplies explicit coverage');
+});
+await test('real add_porch pitch and plate edits fall back to ordinary joins',async()=>{
+ for(const fixture of input.editedBuildings){
+  const b=fixture.building;b.id='b';
+  const control=structuredClone(b);
+  for(const r of [...control.roofs,...control.roof.sections])delete r.roof_group;
+  const actual=await build(b),ordinary=await build(control);
+  const sections=actual.roofSurfaces.get('b').sections,expected=ordinary.roofSurfaces.get('b').sections;
+  assert.ok(sections.every(s=>R.roofTuckPolygons(s).length),'both edited legs receive ordinary cuts');
+  let checked=0;
+  for(let x=24.1;x<30;x+=.2)for(let y=-5.9;y<0;y+=.2){
+   assert.equal(R.heightAt(sections,x,y),R.heightAt(expected,x,y),fixture.name+' ordinary join envelope');checked++;
+  }
+  assert.ok(checked>100);
+  const mesh=actual.roofSurfaces.get('b');
+  assert.deepEqual(Array.from(mesh.positions),Array.from(ordinary.roofSurfaces.get('b').positions),'same single surface geometry');
+ }
+});
 await test('shared L roof keeps its whole flat ceiling under the mitred hip',async()=>{
  const b=porch();for(const record of [...b.roofs,...b.roof.sections])record.underside={kind:'flat'};
  const ordinary=horizontalUnderside(await build(b,noMitre)),actual=horizontalUnderside(await build(b));
@@ -174,11 +204,26 @@ await test('shared L roof keeps its whole flat ceiling under the mitred hip',asy
   assert.ok(ceilingCovers(actual,...p),`mitred ceiling covers ${p}`);
  }
 });
-await test('grouped independent records keep their ceilings whole below the hip',async()=>{
+await test('grouped independent records partition their flat ceiling at the hip',async()=>{
  const b=porch();b.roof.sections=b.roof.sections.map(s=>({...s,roof:s.id,roof_group:'porch',underside:{kind:'flat'}}));
  b.roofs=b.roof.sections.map(s=>({...s,area:rect(...s.rect)}));
  const ordinary=horizontalUnderside(await build(b,noMitre)),actual=horizontalUnderside(await build(b));
- near(horizontalArea(actual),horizontalArea(ordinary),'mitre cuts remove no per-record ceiling area');
+ near(horizontalArea(ordinary),432,'control reproduces the doubled corner');
+ near(horizontalArea(actual),360,'ceiling union area including back face');
+ for(const [x,y] of [[3,3],[5,1]]){
+  const hits=actual.filter(t=>ceilingCovers([t],x,y)).map(t=>Math.round(t[0][2]*1e5)/1e5);
+  const heights=[...new Set(hits)];
+  assert.equal(heights.length,2,'one ceiling height and one back face');
+  // Sum interior triangle coverage on each side of a tiny sample square:
+  // exact hip/triangulation boundaries may hit two triangles of one surface.
+  for(const z of heights){
+   const square=rect(x-.001,y-.001,x+.001,y+.001);
+   const area=actual.filter(t=>Math.abs(t[0][2]-z)<1e-5).reduce((sum,t)=>{
+    const poly=t.map(p=>p.slice(0,2));if(signedArea(poly)<0)poly.reverse();
+    return sum+Math.abs(signedArea(intersection(poly,square)));
+   },0);near(area,.000004,'exactly one surface at sample height');
+  }
+ }
  for(const [x,y] of [[1,5],[5,1],[3,3],[5.9,5.9]])assert.ok(ceilingCovers(actual,x,y),'no ceiling hole');
 });
 await test('plain roof fixture keeps the same ceiling coverage as mitre off',async()=>{
@@ -368,6 +413,27 @@ await test('mitre reuses existing draw batches and material types',async()=>{
 finish();
 """
 
+def eave_separation(building):
+    """Real renderer eave endpoints from a server-flat invented building."""
+    import json
+    from twin_editor_dom import PRELUDE
+    code, output = run_node(PRELUDE + r"""
+const E=await import(file('static/twin/sky/eave_streams.js'));
+const eaves=E.extractEaves({buildings:[input.building],site:{}});
+let distance=Infinity;
+for(let i=0;i<eaves.length;i++)for(let j=i+1;j<eaves.length;j++){
+ if(eaves[i].side[0]===eaves[j].side[0])continue;
+ for(const a of [eaves[i].a,eaves[i].b])for(const b of [eaves[j].a,eaves[j].b])
+  distance=Math.min(distance,Math.hypot(...a.map((v,k)=>v-b[k])));
+}
+console.log('SEPARATION '+JSON.stringify(distance));
+""", {'root':ROOT.as_posix(), 'building':building})
+    assert code == 0, output
+    distance = json.loads(next(line[11:] for line in output.splitlines() if line.startswith('SEPARATION ')))
+    assert distance is not None, output
+    return distance
+
+
 if __name__ == '__main__':
     import sys
     sys.path.insert(0, str(ROOT))
@@ -378,12 +444,17 @@ if __name__ == '__main__':
     sections = [s for record in records for s in to_sections(record)]
     from twin_porch_clip_cases import house, wrap_cases
     from services import twin_model_ops as ops, twin_model_bridge as bridge
-    buildings = []
+    buildings, edited = [], []
     for case in wrap_cases():
         if case.get('reason'):
             continue
         model, _ = ops.apply(house(case['house']), dict(op='add_porch', building='B1', level='L1',
                                                        polygon=case['polygon'], roof='shed', host_wall='cw0'))
+        if case['name'] == 'wrap equal':
+            for field,value in [('pitch',5),('plate',model['buildings'][0]['roofs'][0]['plate']+1)]:
+                changed,_ = ops.apply(model, dict(op='set', building='B1',
+                                                  id=model['buildings'][0]['roofs'][0]['id'], field=field, value=value))
+                edited.append(dict(name=field, building=bridge.flatten(changed)['buildings'][0]))
         # Gutters are opt-in per authored eave; exercise both leg records.
         for record in model['buildings'][0]['roofs']:
             for edge in record['edges']:
@@ -391,6 +462,6 @@ if __name__ == '__main__':
                     edge['gutter'] = True
         buildings.append(dict(name=case['name'], building=bridge.flatten(model)['buildings'][0]))
     code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'serverSections': sections,
-                                  'serverBuildings': buildings}, timeout=240)
+                                  'serverBuildings': buildings, 'editedBuildings': edited}, timeout=240)
     print(output)
     raise SystemExit(code)

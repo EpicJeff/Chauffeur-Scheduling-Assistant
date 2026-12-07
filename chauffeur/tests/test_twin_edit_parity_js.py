@@ -71,12 +71,8 @@ function corpusFixture(){
   b.porches[0].polygon=structuredClone(polygon);
   b.porches[0].columns=[{id:'post:porch:0',at:[0,-10],size:.5},{id:'post:porch:1',at:[18,-10],size:.5}];
   if(input.case.includes('_porch_wrap')){
-   for(const [id,r,low_side,pitch] of [['wrap-front',[0,-10,18,0],'y0',3],['wrap-side',[12,-10,18,6],'x1',5]]){
-    const section={id,roof:id,roof_group:'porch',kind:'shed',rect:r,low_side,pitch,plate:8,overhang:1,level:'L1'};
-    b.roof.sections.push(section);
-    const area=[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
-    b.roofs.push({...section,area,edges:['y0','x1','y1','x0'].map(side=>({setting:side===low_side?'sloped':'gable',pitch}))});
-   }
+   b.roof.sections.push(...structuredClone(input.serverWrap.sections));
+   b.roofs.push(...structuredClone(input.serverWrap.records));
   }
  }
  if(input.case?.includes('_porch_room')){
@@ -141,6 +137,7 @@ function corpusFixture(){
  return p;
 }
 const cases={
+ set_porch_wrap_pitch:{op:'set',building:'a',id:'wrap-front',field:'pitch',value:5},
  set_porch_wrap:{op:'set',building:'a',id:'wrap-side',field:'overhang',value:.5},
  move_joint_porch_wrap:{op:'move_joint',building:'a',joint:'j1',to:[13,0]},
  move_joint_porch_clipped:{op:'move_joint',building:'a',joint:'cp2',to:[20,-11]},
@@ -295,7 +292,7 @@ const expected={
   "batch": true
 };
 const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post','update_porch_stair','set_object']);
-Object.assign(expected,{set_porch_wrap:true,move_joint_porch_wrap:true,move_joint_porch_wrap_kept:true});
+Object.assign(expected,{set_porch_wrap_pitch:true,set_porch_wrap:true,move_joint_porch_wrap:true,move_joint_porch_wrap_kept:true});
 const variants=Object.entries(cases).flatMap(([name,operation])=>(keptOps.has(operation.op)?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
 assert.deepEqual(variants.map(v=>v.id).sort(),Object.keys(expected).sort(),'explicit table covers every variant exactly');
 if(input.list){console.log('CASES '+JSON.stringify(variants.map(v=>v.id)));process.exit(0);}
@@ -377,6 +374,11 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    const lists=id.includes('_porch_beam_room')?['rooms']:['porches','walls','roofs'];
    for(const list of lists)for(const p of b[list]||[])if(p.id===operation.id)p[operation.field]=operation.value;
    for(const s of b.roof.sections)if(s.id===operation.id)s[operation.field]=operation.value;
+   if(id.startsWith('set_porch_wrap')){
+    const saved=input.serverWrap.answers[operation.field];
+    b.roof.sections=b.roof.sections.filter(s=>!s.roof_group||s.roof_group!=='porch').concat(structuredClone(saved.sections));
+    b.roofs=b.roofs.filter(r=>!r.roof_group||r.roof_group!=='porch').concat(structuredClone(saved.records));
+   }
    local={plan:next,building:b.id,level:'L1',touched:{}};
   }else local=applyLocal(plan,operation);
   assert.ok(local,'local case '+id);assert.notDeepEqual(local.plan,plan,'case must edit '+id);
@@ -461,15 +463,41 @@ assert.equal(rows[0].ok,expected[rows[0].case],rows[0].case+' observed parity');
 process.exit(0);
 """
 
+def server_wrap():
+    sys.path.insert(0, str(ROOT))
+    from twin_porch_clip_cases import house
+    from services import twin_model_ops as ops, twin_model_bridge as bridge
+    model,_ = ops.apply(house([[0,0],[12,0],[12,12],[0,12]]),
+                        dict(op='add_porch', building='B1', level='L1', host_wall='cw0', roof='shed',
+                             polygon=[[0,0],[0,-10],[18,-10],[18,6],[12,6],[12,0]]))
+    b=model['buildings'][0]
+    for record in b['roofs']:
+        section=ops.roofs.to_sections(record)[0]
+        record['id']='wrap-front' if section['low_side']=='y0' else 'wrap-side'
+        record['roof_group']='porch'
+    def shape(value):
+        return dict(records=value['buildings'][0]['roofs'],
+                    sections=bridge.flatten(value)['buildings'][0]['roof']['sections'])
+    result=shape(model)
+    result['answers']={}
+    for field,rid,value in [('pitch','wrap-front',5),('overhang','wrap-side',.5)]:
+        changed,_=ops.apply(model,dict(op='set',building='B1',id=rid,field=field,value=value))
+        result['answers'][field]=shape(changed)
+    return result
+
+
+SERVER_WRAP = server_wrap()
+
+
 def run_case(case):
     started = time.perf_counter()
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'case': case}, timeout=120)
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}, timeout=120)
     return case, code, out, time.perf_counter() - started
 
 
 if __name__ == '__main__':
     started = time.perf_counter()
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'list': True}, timeout=45)
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'list': True, 'serverWrap': SERVER_WRAP}, timeout=45)
     if code or 'CASES ' not in out:
         print(out)
         sys.exit(code or 1)

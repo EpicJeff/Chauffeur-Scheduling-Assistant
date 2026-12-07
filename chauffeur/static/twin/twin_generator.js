@@ -18,7 +18,7 @@ import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint } from './twin_hosts.js';
-import { joinedSections, mitredSections, tuckedSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
+import { joinedSections, mitredSections, tuckedSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
 import { GUTTER, gutterPlacement, buildingHasGutters, _gutterPlacementStats } from './gutters.js';
@@ -2578,7 +2578,9 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
           slabBottomAt: rawSlabBottomAt, wallFaceAt: supportWallFaceAt,
           cuts: exclude.flat(), downwardCuts: porchDownwardCuts, recordEdges: record.edges, sidingIsBatten, _prepared: prepared,
         }) : [];
+        const ceilingMitres = roofCeilingMitreCuts(sections, supportedAuthored);
         for (const part of underParts) {
+          if (part.slot === 'underside' && ceilingMitres.length) trimRoofPart(part.geometry, ceilingMitres, sections);
           if (removed.length) trimRoofPart(part.geometry, removed, sections);
           if (!part.geometry.attributes.position.count) { part.geometry.dispose(); continue; }
           let partRef, partMat;

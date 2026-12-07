@@ -265,6 +265,7 @@ export const roofInStorey = (section, level) => level.elevation + .5 < section.p
 export function tuckedSections(sections, levels, authored = sections) {
   if (globalThis.__roofJoinDisabledForTests === true || sections.length < 2) return sections;
   // Plate windows overlap: the lowest matching level owns the section once.
+  const {sameRoof} = mitrePlan(sections);
   const ordered = [...levels].sort((a, b) => a.elevation - b.elevation);
   const rects = sections.map(bounds), memberships = sections.map(s =>
     isSupported(s) ? null : ordered.find(l => roofInStorey(s, l)));
@@ -277,7 +278,7 @@ export function tuckedSections(sections, levels, authored = sections) {
     if (!memberships[i]) return;
     const cuts = [];
     sections.forEach((other, j) => {
-      if (i === j || roofOwner(section) === roofOwner(other)
+      if (i === j || sameRoof(section, other)
           || memberships[i] !== memberships[j]
           || !boundsOverlap(rects[i], rects[j])) return;
       const outline = rectangle(authored[j].rect).map(p => roofPoint(authored[j], p));
@@ -292,14 +293,48 @@ export function tuckedSections(sections, levels, authored = sections) {
     });
     if (cuts.length) {
       if (result === sections) result = [...sections];
-      result[i] = {...section};
+      result[i] = roofCopy(section);
       registerCuts(result[i], section, cuts.map(polygon => ({polygon, bounds: polygonBounds(polygon)})));
     }
   });
-  return result;
+  return shareMitrePlan(sections, result);
 }
 
-const roofOwner = section => section.roof_group || section.roof || section.id;
+const recordOwner = section => section.roof || section.id;
+const mitrePlans = new WeakMap(), derivedMitrePlans = new WeakMap(), roofSources = new WeakMap();
+const roofSource = section => roofSources.get(section) || section;
+function roofCopy(section, fields = {}) {
+  const copy = {...section, ...fields};roofSources.set(copy, roofSource(section));return copy;
+}
+// Each geometry pass decides eligible pairs once. Copies and filtered cutter
+// lists reuse that decision; group membership alone never suppresses a join.
+function mitrePlan(sections) {
+  if (mitrePlans.has(sections)) return mitrePlans.get(sections);
+  const shared = sections.length && derivedMitrePlans.get(sections[0]);
+  if (shared && sections.every(s => derivedMitrePlans.get(s) === shared)) {
+    // Mesh groups contain a subset of the already prepared building list.
+    const indices = new Map(sections.map((s,i) => [roofSource(s),i]));
+    const additions = sections.map(s => (shared.rows.get(roofSource(s)) || [])
+      .filter(row => indices.has(row.partnerSource))
+      .map(row => ({...row, partnerIndex:indices.get(row.partnerSource)})));
+    const plan = {...shared, additions};mitrePlans.set(sections,plan);return plan;
+  }
+  const additions = mitreAdditions(sections), partners = new Map();
+  additions.forEach((rows, i) => partners.set(roofSource(sections[i]),
+    new Set(rows.map(row => roofSource(sections[row.partnerIndex])))));
+  const sameRoof = (a,b) => recordOwner(a) === recordOwner(b)
+    || !!partners.get(roofSource(a))?.has(roofSource(b));
+  const rows = new Map(sections.map((s,i) => [roofSource(s), additions[i].map(row =>
+    ({...row, partnerSource:roofSource(sections[row.partnerIndex])}))]));
+  const plan = {additions, sameRoof, rows};mitrePlans.set(sections, plan);return plan;
+}
+function shareMitrePlan(source, result) {
+  if (mitrePlans.has(source)) {
+    const plan = mitrePlans.get(source);mitrePlans.set(result, plan);
+    result.forEach(s => derivedMitrePlans.set(s,plan));
+  }
+  return result;
+}
 const polygonBounds = polygon => [Math.min(...polygon.map(p=>p[0])), Math.min(...polygon.map(p=>p[1])),
   Math.max(...polygon.map(p=>p[0])), Math.max(...polygon.map(p=>p[1]))];
 const boundsOverlap = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
@@ -317,7 +352,7 @@ function registerCuts(copy, source, additions) {
  * and clip its cuts to both legs' authored bounds for supported ceilings and ends. */
 export function mitredSections(sections, { source = null } = {}) {
   if (globalThis.__roofJoinDisabledForTests === true || sections.length < 2) return sections;
-  const rects = sections.map(bounds), additions = sections.map(() => []);
+  const rects = sections.map(bounds);
   if (source) {
     let result = sections;
     sections.forEach((section, i) => {
@@ -329,16 +364,26 @@ export function mitredSections(sections, { source = null } = {}) {
       });
       if (!rows.length) return;
       if (result === sections) result = [...sections];
-      result[i] = {...section};registerCuts(result[i], section, rows);
+      result[i] = roofCopy(section);registerCuts(result[i], section, rows);
     });
-    return result;
+    return shareMitrePlan(source, result);
   }
+  const {additions} = mitrePlan(sections);
+  if (!additions.some(rows => rows.length)) return shareMitrePlan(sections, sections);
+  return shareMitrePlan(sections, sections.map((s, i) => {
+    if (!additions[i].length) return s;
+    const copy = roofCopy(s);registerCuts(copy, s, additions[i]);return copy;
+  }));
+}
+
+function mitreAdditions(sections) {
+  const rects = sections.map(bounds), additions = sections.map(() => []);
   for (let i = 0; i < sections.length; i++) for (let j = i + 1; j < sections.length; j++) {
     const a = sections[i], b = sections[j];
     // Rotated footprints need local polygon intersections, not world AABBs.
     // Leave them unchanged until that case has its own wraparound fixtures.
     if (a.roof_frame || b.roof_frame || a.kind !== 'shed' || b.kind !== 'shed'
-        || roofOwner(a) !== roofOwner(b) || !a.low_side || !b.low_side
+        || (a.roof_group || recordOwner(a)) !== (b.roof_group || recordOwner(b)) || !a.low_side || !b.low_side
         || a.low_side[0] === b.low_side[0] || !boundsOverlap(rects[i], rects[j])) continue;
     const overlap = [Math.max(rects[i][0], rects[j][0]), Math.max(rects[i][1], rects[j][1]),
       Math.min(rects[i][2], rects[j][2]), Math.min(rects[i][3], rects[j][3])];
@@ -378,11 +423,7 @@ export function mitredSections(sections, { source = null } = {}) {
       additions[index].push({polygon, bounds: polygonBounds(polygon), line: comparison, ties,
         partner: sections[partnerIndex].id, partnerIndex});
   }
-  if (!additions.some(rows => rows.length)) return sections;
-  return sections.map((s, i) => {
-    if (!additions[i].length) return s;
-    const copy = {...s};registerCuts(copy, s, additions[i]);return copy;
-  });
+  return additions;
 }
 
 /** Grow only the uphill footprint, leaving the low-edge anchored plane alone.
@@ -390,6 +431,10 @@ export function mitredSections(sections, { source = null } = {}) {
 export function joinedSections(sections) {
   if (globalThis.__roofJoinDisabledForTests === true || sections.length < 2
       || !sections.some(s => s.kind === 'shed')) return sections;
+  // Start a fresh pass even when an editor has changed the input in place.
+  mitrePlans.delete(sections);
+  sections.forEach(s => derivedMitrePlans.delete(s));
+  const {sameRoof} = mitrePlan(sections);
   let result = sections;
   const rects = sections.map(bounds), faceCache = new Map();
   for (let index = 0; index < sections.length; index++) {
@@ -404,7 +449,7 @@ export function joinedSections(sections) {
     });
     const highBounds = polygonBounds(ends);
     // Unrelated roofs never create planes, faces or shell repair work.
-    const nearby = sections.filter((other,j) => j !== index && roofOwner(other) !== roofOwner(section)
+    const nearby = sections.filter((other,j) => j !== index && !sameRoof(other, section)
       && (isSupported(section) || !isSupported(other))
       && rects[j][0] <= highBounds[2]+3 && rects[j][2] >= highBounds[0]-3
       && rects[j][1] <= highBounds[3]+3 && rects[j][3] >= highBounds[1]-3);
@@ -455,7 +500,7 @@ export function joinedSections(sections) {
     if (distance>EPS) {
       if (result===sections) result=[...sections];
       const rect=[...section.rect];rect[edge]+=sign*distance;
-      result[index]={...section,rect};
+      result[index]=roofCopy(section,{rect});
     }
   }
   return result;
@@ -484,22 +529,23 @@ function nearRoofEdge([p,q], polygon, distance) {
  * Authored partitions of the same roof keep roofMesh's envelope ownership. */
 export function roofSolids(sections, { cutters = sections, interior = () => [], thickness = 0.25, ...options } = {}) {
   if (globalThis.__roofJoinDisabledForTests === true) return roofMesh(sections, options);
+  const {sameRoof} = mitrePlan(cutters);
   const rects = cutters.map(bounds), candidates = new Map();
   for (const section of sections) {
     const rect = bounds(section), supported = isSupported(section);
-    const others = cutters.filter((other, i) => section !== other && roofOwner(section) !== roofOwner(other)
+    const others = cutters.filter((other, i) => section !== other && !sameRoof(section, other)
       && (supported || !isSupported(other)) && boundsOverlap(rect, rects[i]));
     if (others.length) candidates.set(section, others);
   }
   // Preserve the old geometry and skip all join/face work for unrelated roofs.
-  return roofMesh(sections, { ...options, join: candidates.size ? { candidates, interior, thickness } : null });
+  return roofMesh(sections, { ...options, join: candidates.size ? { candidates, interior, thickness, sameRoof } : null });
 }
 
-function solidPieces(face, section, pieces, faces, { interior, thickness }, removed) {
+function solidPieces(face, section, pieces, faces, { interior, thickness, sameRoof }, removed) {
   const rect = polygonBounds(face.polygon);
   for (const other of faces) {
     const cutterSection = other.owner;
-    if (section === cutterSection || roofOwner(section) === roofOwner(cutterSection)
+    if (section === cutterSection || sameRoof(section, cutterSection)
         || (!isSupported(section) && isSupported(cutterSection))) continue;
     if (!boundsOverlap(rect, other.bounds)) continue;
     const delta = difference(other.plane, face.plane);
@@ -527,9 +573,10 @@ function solidPieces(face, section, pieces, faces, { interior, thickness }, remo
 
 /** A roof contact (valley or mitred hip) has no exposed vertical shell. */
 export function roofValleyEdge(section, a, b, sections, inset = 0) {
+  const {sameRoof} = mitrePlan(sections);
   const mid = a.map((v, i) => (v + b[i]) / 2);
   return sections.some((other, index) => other !== section
-    && (roofOwner(other) !== roofOwner(section)
+    && (!sameRoof(other, section)
       || tuckCuts.get(section)?.rows.some(row => row.line && row.partnerIndex === index))
     && (isSupported(section) || !isSupported(other))
     && covers(bounds(other), mid[0], mid[1])
@@ -537,10 +584,19 @@ export function roofValleyEdge(section, a, b, sections, inset = 0) {
       // Float32 mesh corners can land a few ulps outside a rotated footprint.
       const q=inset ? p.map((v,i)=>v+(mid[i]-v)*inset) : p;
       // One section owns boundary queries, but both mitred slabs meet here.
-      const z = roofOwner(other) === roofOwner(section)
+      const z = sameRoof(other, section)
         ? uncutSectionHeight(other, q[0], q[1]) : sectionHeight(other, q[0], q[1]);
       return z !== null && Math.abs(z - q[2]) < 1e-3;
     }));
+}
+
+/** Per-record ceilings share their mitred slab's ownership in the corner.
+ * Partitions of one authored record still have one complete shared ceiling. */
+export function roofCeilingMitreCuts(sections, context = sections) {
+  return sections.flatMap(section => (tuckCuts.get(section)?.rows || [])
+    .filter(row => row.line && section.roof_group
+      && recordOwner(section) !== recordOwner(context[row.partnerIndex] || {}))
+    .map(row => row.polygon));
 }
 
 /** Area removed by other roofs/tucks, derived from the actual trimmed mesh.

@@ -361,6 +361,7 @@ export function porchHost(polygon, walls, rooms, roof='none') {
 
 // Exact orthogonal cell grid; mirrors _porch_shed_legs on the server.
 export function porchShedLegs(polygon, rooms, outside) {
+  // Exact coordinates dedupe lines: room polygons use shared joint positions.
   const lines=[];
   for(const room of rooms.filter(r=>r.kind!=='porch'&&r.state!=='ghost'&&r.state!=='proposal')) {
     const winding=signedArea(room.polygon)>0?1:-1;

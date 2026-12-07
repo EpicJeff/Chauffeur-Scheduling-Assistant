@@ -1370,6 +1370,8 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person'):
                 'gutter', 'downspouts', 'overhang_ft', 'wall', 'wall_offset', 'wall_along_offset')})
             if old.get('gutter') and old['setting'] != 'sloped':
                 raise Refused('Remove the gutter before changing that edge to a gable or clipped edge.')
+        if op.get('field') == 'overhang' and piece.get('roof_group'):
+            _porch_group_overhang(building, piece['roof_group'], piece['overhang'])
         return
     flat = twin_model_bridge.flatten({'buildings': [building]})['buildings'][0]
     collection = {'wall': 'walls', 'opening': 'openings', 'room': 'rooms', 'level': 'levels'}.get(kind)
@@ -2013,6 +2015,7 @@ def _porch_shed_legs(polygon, rooms, outside):
     Mirrored by porchShedLegs in editor/porch_snap.js.
     """
     from services import twin_porch_clip as clip
+    # Exact coordinates dedupe lines: room polygons use shared joint positions.
     lines = set()
     for room in rooms:
         if room.get('kind') == 'porch':
@@ -2055,6 +2058,73 @@ def _porch_shed_legs(polygon, rooms, outside):
         if leg['pitch'] > 12 + _EPS:
             raise Refused(_PORCH_SHED_DEPTH)
     return legs
+
+
+def _porch_group_overhang(building, group, overhang):
+    """Keep grouped eaves on one drop; free rakes retain their record offset.
+
+    Derived values carry their previous value so an authored edge override wins.
+    A pitch/plate edit that breaks the hip leaves existing offsets untouched.
+    """
+    legs = []
+    for record in building['roofs']:
+        if record.get('roof_group') != group:
+            continue
+        sections = roofs.to_sections(record)
+        if len(sections) != 1 or sections[0]['kind'] != 'shed':
+            return
+        section = sections[0]
+        axis = 0 if section['low_side'][0] == 'x' else 1
+        away = 1 if section['low_side'][1] == '1' else -1
+        rect = section['rect']
+        legs.append(dict(record=record, rect=rect, axis=axis, away=away,
+                         pitch=section['pitch'], plate=section['plate'],
+                         rise=section['pitch']*(rect[axis+2]-rect[axis])))
+    if len(legs) < 2 or any(abs(leg['plate']-legs[0]['plate']) > _EPS
+                            or abs(leg['rise']-legs[0]['rise']) > _EPS for leg in legs):
+        return
+    for leg in legs:
+        record = leg['record']
+        previous = record.get('derived_overhangs', {})
+        derived = {}
+        segments = roofs._segments(record['area'])
+        winding = 1 if sum(graph._cross(c, d) for c,d in segments) > 0 else -1
+        for index, (edge, (c,d)) in enumerate(zip(record['edges'], segments)):
+            axis = 0 if abs(c[0]-d[0]) <= _EPS else 1
+            normal = winding * (d[1]-c[1] if axis == 0 else c[0]-d[0])
+            away = 1 if normal > 0 else -1
+            eave_leg = None
+            for other in legs:
+                r = other['rect']
+                eave = r[axis+(2 if away > 0 else 0)]
+                if other['axis'] != axis or other['away'] != away:
+                    continue
+                if other is not leg:
+                    # Only a rake on the actual adjoining eave in the common
+                    # corner square, never the free end or a wall-side edge.
+                    if leg['axis'] == axis or not all(
+                            min(leg['rect'][i+2], r[i+2])-max(leg['rect'][i], r[i]) > _EPS
+                            for i in (0,1)):
+                        continue
+                if abs(c[axis]-eave) <= _EPS and abs(d[axis]-eave) <= _EPS:
+                    eave_leg = other
+                    break
+            key = str(index)
+            if 'overhang_ft' in edge and (key not in previous
+                    or abs(edge['overhang_ft']-previous[key]) > _EPS):
+                continue
+            if eave_leg:
+                value = overhang * 3 / eave_leg['pitch']
+                if abs(value-record['overhang']) > _EPS:
+                    edge['overhang_ft'] = value
+                    derived[key] = value
+                    continue
+            if key in previous:
+                edge.pop('overhang_ft', None)
+        if derived:
+            record['derived_overhangs'] = derived
+        else:
+            record.pop('derived_overhangs', None)
 
 
 def _snap_porch_corners(building, level_id, polygon):
@@ -2209,6 +2279,7 @@ def _porch_outline(building, op):
     a, b = (positions[j] for j in host['joints'])
     if clip.too_thin(polygon, a, b):
         raise Refused(_PORCH_CLIP_SIZE if clipped or len(polygon) > 4 else 'A porch needs at least 4 by 4 feet.')
+    legs = None
     if op['roof'] != 'none':
         if any(abs(c[0]-d[0]) > _EPS and abs(c[1]-d[1]) > _EPS for c,d in roofs._segments(polygon)):
             raise Refused('On an angled wall, choose None for the porch roof.')
@@ -2217,9 +2288,9 @@ def _porch_outline(building, op):
         if _porch_turns_corner(polygon, a, b, settled_rooms, outside_edges):
             if op['roof'] == 'gable':
                 raise Refused(_PORCH_TURN)
-            _porch_shed_legs(polygon, settled_rooms, outside_edges)
+            legs = _porch_shed_legs(polygon, settled_rooms, outside_edges)
         polygon = _roof_area(polygon)
-    return polygon, host
+    return polygon, host, legs
 
 
 def _site_op(model, op, actor, *, _batch_inplace=False):
@@ -2942,16 +3013,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     elif kind == 'add_porch':
         if op.get('roof') not in ('shed', 'gable', 'none'):
             raise Refused('Choose Shed, Gable or None for the porch roof.')
-        polygon, porch_host = _porch_outline(building, op)
-        positions = _positions(building, op['level'])
-        solid_rooms = [r for r in building['rooms'] if r['level'] == op['level']
-                       and r.get('state') not in ('ghost', 'proposal')]
-        outside_edges = [tuple(positions[j] for j in w['joints']) for w in building['walls']
-                         if w['level'] == op['level'] and w.get('exterior') and w.get('kind') != 'separator'
-                         and w.get('state') not in ('ghost', 'proposal')]
-        porch_legs = (_porch_shed_legs(polygon, solid_rooms, outside_edges)
-                      if op['roof'] == 'shed' and _porch_turns_corner(polygon,
-                          *(positions[j] for j in porch_host['joints']), solid_rooms, outside_edges) else None)
+        polygon, porch_host, porch_legs = _porch_outline(building, op)
         porch_id = _id(building, 'porch')
         room = {'id': porch_id, 'name': 'Porch', 'kind': 'porch', 'level': op['level'],
                 'polygon': deepcopy(polygon), 'state': 'settled'}
@@ -3066,22 +3128,13 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
                                     'overhang':roof['overhang']}, ha_catalogue)
                     part = building['roofs'][-1]
                     far = leg['rect'][leg['axis']+(2 if leg['away'] > 0 else 0)]
-                    for index,(edge,(c,d)) in enumerate(zip(part['edges'], roofs._segments(part['area']))):
+                    for edge,(c,d) in zip(part['edges'], roofs._segments(part['area'])):
                         edge.update(setting='sloped' if abs(c[leg['axis']]-far) <= _EPS
                                     and abs(d[leg['axis']]-far) <= _EPS else 'gable', pitch=leg['pitch'])
-                        # Keep the common vertical eave drop beyond the wall
-                        # outline too. A steeper leg needs a shorter horizontal
-                        # overhang; adjoining rakes use that same corner offset.
-                        edge_axis, edge_away = ((1,-1),(0,1),(1,1),(0,-1))[index]
-                        eave_leg = (leg if edge_axis == leg['axis'] else
-                                    next((other for other in porch_legs if other['axis'] == edge_axis
-                                          and other['away'] == edge_away),
-                                         next((other for other in porch_legs if other['axis'] == edge_axis), None)))
-                        if eave_leg and abs(eave_leg['pitch']-3) > _EPS:
-                            edge['overhang_ft'] = roof['overhang'] * 3 / eave_leg['pitch']
                     carry_fields(roof, part, overwrite=True)
                     part['roof_group'] = porch_id
                     building['roofs'][-1] = roofs.attach_edges(part, building['walls'], building['joints'])
+                _porch_group_overhang(building, porch_id, roof['overhang'])
             elif op['roof'] == 'shed' and len(sections) > 1:
                 # Native roofs partition concave areas into rectangles. Their
                 # eaves need different heights to share one shed plane.

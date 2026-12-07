@@ -143,6 +143,46 @@ def run():
                     assert error['error'] == sides.OPEN, error
             print('  ok server clipping, Argyle rectangle and house sides:', case['name'])
 
+        from twin_porch_clip_cases import wrap_cases
+        for case in [c for c in wrap_cases() if c['name'] in ('wrap unequal', 'wrap depth limit')]:
+            seed(house(case['house']))
+            result = post(client, dict(op='add_porch', building='B1', level='L1',
+                                      polygon=case['polygon'], roof='shed', host_wall='cw0'))
+            records = _b(result['model'])['roofs']
+            # These free ends formerly inherited another leg's shortened eave.
+            free_axis, free_at = (0, 4) if case['name'] == 'wrap unequal' else (1, 6)
+            found = []
+            for record in records:
+                for edge,(a,b) in zip(record['edges'], ops.roofs._segments(record['area'])):
+                    if abs(a[free_axis]-free_at) < 1e-8 and abs(b[free_axis]-free_at) < 1e-8:
+                        found.append(edge.get('overhang_ft', record['overhang']))
+            assert found and all(v == 1 for v in found), (case['name'], found)
+            steeper = max(records, key=lambda r:r['pitch'])
+            changed = post(client, dict(op='set', building='B1', id=steeper['id'], field='overhang', value=2))
+            record = next(r for r in _b(changed['model'])['roofs'] if r['id'] == steeper['id'])
+            eave = next(e for e in record['edges'] if e['setting'] == 'sloped')
+            assert abs(eave['overhang_ft']-2*3/record['pitch']) < 1e-8, record
+            # Real eave extraction consumes server sections, not reconstructed
+            # test rectangles. The perpendicular endpoints meet in 3D.
+            from test_twin_roof_mitre_js import eave_separation
+            assert eave_separation(_b(changed['plan'])) < 1e-8
+            print('  ok', case['name'], 'free ends stay 1 ft; edited eaves meet at separation 0')
+            # A person changing one derived edge value owns that edge thereafter.
+            edited = deepcopy(_b(changed['model']))
+            personal = next(r for r in edited['roofs'] if r['id'] == steeper['id'])
+            edge = next(e for e in personal['edges'] if e['setting'] == 'sloped')
+            edge['overhang_ft'] = .123
+            ops._porch_group_overhang(edited, personal['roof_group'], 3)
+            assert edge['overhang_ft'] == .123
+            before_offsets = deepcopy([r['edges'] for r in edited['roofs']])
+            personal['pitch'] += 1
+            for edge in personal['edges']:
+                edge['pitch'] = personal['pitch']
+            ops._porch_group_overhang(edited, personal['roof_group'], 4)
+            assert all(
+                a.get('overhang_ft') == b.get('overhang_ft')
+                for old,new in zip(before_offsets, [r['edges'] for r in edited['roofs']]) for a,b in zip(old,new))
+
         # Real exterior risers at steps and bays do not turn behind the host.
         for case in (cases()[0], cases()[1], cases()[3]):
             model = house(case['house'])
@@ -178,8 +218,8 @@ def run():
                 seed(house(case['house'])); before = ts.current_model(); count = len(ts.rounds())
                 result = post(client, dict(op='add_porch', building='B1', level='L1',
                                           polygon=case['polygon'], host_wall=f"cw{case['host']}", roof=roof_kind),
-                              200 if roof_kind == 'none' or roof_kind == 'shed' and case['host'] == 0 else 400)
-                if roof_kind == 'gable' or roof_kind == 'shed' and case['host'] != 0:
+                              case['expected_status'][roof_kind])
+                if case['expected_status'][roof_kind] == 400:
                     from twin_porch_clip_cases import IRREGULAR
                     assert result['error'] == (TURN if roof_kind == 'gable' else IRREGULAR), (case['name'], result)
                     assert ts.current_model() == before and len(ts.rounds()) == count

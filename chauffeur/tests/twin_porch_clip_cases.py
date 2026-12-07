@@ -116,7 +116,7 @@ def turn_cases():
     """Corner-by-corner outlines that extend behind the pressed wall's line."""
     return [
         dict(name='classic front-to-side wrap', house=[[0,0],[24,0],[24,10],[0,10]],
-             host=0, polygon=[[4,0],[24,0],[24,6],[30,6],[30,-6],[4,-6]]),
-        dict(name='bay U from bay front', house=cases()[3]['house'], host=2,
+             host=0, expected_status={'none':200,'shed':200,'gable':400}, polygon=[[4,0],[24,0],[24,6],[30,6],[30,-6],[4,-6]]),
+        dict(name='bay U from bay front', house=cases()[3]['house'], host=2, expected_status={'none':200,'shed':400,'gable':400},
              polygon=cases()[3]['expected']),
     ]
