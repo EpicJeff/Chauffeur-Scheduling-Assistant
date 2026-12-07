@@ -61,7 +61,7 @@ VIEW_MODE_STILLS = (
     'twin-view-modes',
     *(f'twin-view-modes-{frame}-{mode}'
       for frame in ('overview', 'floor', 'closeup')
-      for mode in ('lit', 'unlit', 'wireframe', 'litwire', 'clay')),
+      for mode in ('lit', 'unlit', 'wireframe', 'litwire', 'clay', 'game')),
 )
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 READY_TIMEOUT = 12000
@@ -204,7 +204,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final && shot !== 'twin-view-modes') {
       const mode = shot.split('-').pop();
       ready = ready && !document.getElementById('editor-view-menu')?.open
-        && view.viewMode() === mode;
+        && (mode === 'game' ? view.gameView() && view.viewMode() === 'lit' : !view.gameView() && view.viewMode() === mode);
     }
   }
   if (shot === 'twin-porch-corners') {
@@ -1445,13 +1445,16 @@ def _capture_pages(served, data, token, out, shots):
                             }""", [level_view, select_id, pose])
                             if select_id:
                                 _ready_evaluate(editor, 'window.__twin.selectionReady')
-                            for mode in ('lit', 'unlit', 'wireframe', 'litwire', 'clay'):
+                            for mode in ('lit', 'unlit', 'wireframe', 'litwire', 'clay', 'game'):
                                 name = f'twin-view-modes-{frame_name}-{mode}'
                                 with _shot_stage(name, 'view mode', timeout=READY_TIMEOUT):
                                     editor.evaluate("""async (mode) => {
                                       const v = window.__twin;
                                       const rendered = v.afterNextRender();
-                                      v.setViewMode(mode);
+                                      // Game view is a toggle over Lit, pressed like the owner does (G).
+                                      const game = mode === 'game';
+                                      if (v.gameView() !== game) window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG', bubbles: true }));
+                                      v.setViewMode(game ? 'lit' : mode);
                                       await rendered;
                                       const settled = v.afterNextRender();
                                       v.render();
