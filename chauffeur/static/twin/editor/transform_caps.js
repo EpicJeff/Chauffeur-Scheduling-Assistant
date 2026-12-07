@@ -28,7 +28,7 @@ const objectOp = (r, properties) => ({ ...objectOperation(r, properties), ...(r.
 //
 // Delta shapes (exactly one key):
 //   { move: [dx, dy, dz] }
-//   { rotate: { axis: 'x' | 'y' | 'z', deg } }      z = yaw; x/y = tilt
+//   { rotate: { axis: 'x' | 'y' | 'z', deg, about?: [x, y, z] } }  z = yaw; x/y = tilt (about: optional unit axis in delta frame)
 //   { scale: { axis: 'uniform' | 'x' | 'y' | 'z', factor } }
 
 const none = () => ({ move: { x: false, y: false, z: false }, rotate: { x: false, y: false, z: false }, scale: { uniform: false, x: false, y: false, z: false } });
@@ -145,12 +145,33 @@ export function transformOperation(plan, ref, delta) {
     return batch(ops.filter(op => op.op !== 'move_hosted' || !same(op.host, p.host)));
   }
   if (delta.rotate) {
-    const { axis, deg } = delta.rotate;
+    const { axis, deg, about } = delta.rotate;
     if (r.effect && !p.path) return null;
     if (!c.rotate[axis] || !Number.isFinite(deg)) throw new Error('Choose a supported turn and a finite angle.');
+    let aboutUnit = null;
+    if (about !== undefined) {
+      if (!Array.isArray(about) || about.length !== 3 || !about.every(Number.isFinite))
+        throw new Error('Choose a finite rotation axis.');
+      const len = Math.hypot(about[0], about[1], about[2]);
+      if (len < 1e-8) throw new Error('Choose a non-zero rotation axis.');
+      aboutUnit = [about[0] / len, about[1] / len, about[2] / len];
+    }
     if (wrap(deg) === 0) return null;
     if (axis !== 'z') {
       const n = p.mount_normal || [0, 0, 1], a = deg * Math.PI / 180, s = Math.sin(a), co = Math.cos(a);
+      if (aboutUnit) {
+        const [kx, ky, kz] = aboutUnit;
+        const dot = kx * n[0] + ky * n[1] + kz * n[2];
+        const cx = ky * n[2] - kz * n[1];
+        const cy = kz * n[0] - kx * n[2];
+        const cz = kx * n[1] - ky * n[0];
+        const omc = 1 - co;
+        return fixtureOp({ mount_normal: [
+          n[0] * co + cx * s + kx * dot * omc,
+          n[1] * co + cy * s + ky * dot * omc,
+          n[2] * co + cz * s + kz * dot * omc,
+        ] });
+      }
       return fixtureOp({ mount_normal: axis === 'x' ? [n[0], n[1] * co - n[2] * s, n[1] * s + n[2] * co]
         : [n[0] * co + n[2] * s, n[1], -n[0] * s + n[2] * co] });
     }

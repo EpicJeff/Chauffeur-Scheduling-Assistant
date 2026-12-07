@@ -52,6 +52,12 @@ function mergePositions(geometries) {
   return out;
 }
 
+function positionOnly(geo) {
+  geo.deleteAttribute('normal');
+  geo.deleteAttribute('uv');
+  return geo;
+}
+
 function makeQuadGeo(u, v, u0, u1, v0, v1) {
   const p = (a, b) => [u.x * a + v.x * b, u.y * a + v.y * b, u.z * a + v.z * b];
   const a = p(u0, v0), b = p(u1, v0), c = p(u1, v1), d = p(u0, v1);
@@ -144,6 +150,7 @@ export function createGizmo3d({
   const currentSpace = () => (getSpace ? getSpace() : spaceMode) === 'local' ? 'local' : 'world';
 
   let root = null;
+  let warmGroup = null;
   let items = null; // Map kind -> { visuals: [{ mesh, baseColor, baseOpacity }], picker, localAt }
   let guideMesh = null;
   let arcMesh = null;
@@ -201,7 +208,7 @@ export function createGizmo3d({
     ];
     for (const [kind, u, v, color] of planes) {
       const fill = addVisual(kind, makeQuadGeo(u, v, 0.24, 0.50, 0.24, 0.50), color, 12, {
-        transparent: true, opacity: 0.48, side: THREE.DoubleSide,
+        transparent: true, opacity: 0.48, side: THREE.DoubleSide, forceSinglePass: true,
       });
       const picker = addPicker(kind, makeQuadGeo(u, v, 0.21, 0.53, 0.21, 0.53), 1);
       const localAt = u.clone().multiplyScalar(0.37).addScaledVector(v, 0.37);
@@ -211,7 +218,7 @@ export function createGizmo3d({
     // Centre ball (free move on ground).
     {
       const kind = 'gizmo_move_free';
-      const visual = addVisual(kind, new THREE.SphereGeometry(0.11, 14, 10), COLOR_CENTER, 14);
+      const visual = addVisual(kind, positionOnly(new THREE.SphereGeometry(0.11, 14, 10)), COLOR_CENTER, 14);
       const picker = addPicker(kind, new THREE.SphereGeometry(0.16, 10, 8), 3);
       items.set(kind, { visuals: [visual], picker, localAt: new THREE.Vector3(0, 0, 0) });
     }
@@ -223,7 +230,7 @@ export function createGizmo3d({
       ['gizmo_turn_y', 'y', COLOR_Y, AXIS_LOCAL.z.clone().add(AXIS_LOCAL.x).normalize().multiplyScalar(RING_RADIUS)],
     ];
     for (const [kind, axis, color, localAt] of rings) {
-      const visual = addVisual(kind, makeRingGeo(axis, 0.022, 8, 48), color, 13);
+      const visual = addVisual(kind, positionOnly(makeRingGeo(axis, 0.022, 8, 48)), color, 13);
       const picker = addPicker(kind, makeRingGeo(axis, 0.11, 6, 32), 2);
       items.set(kind, { visuals: [visual], picker, localAt });
     }
@@ -237,14 +244,16 @@ export function createGizmo3d({
     }
     {
       const kind = 'gizmo_scale';
-      const visual = addVisual(kind, new THREE.BoxGeometry(0.18, 0.18, 0.18), COLOR_CENTER, 14);
+      const visual = addVisual(kind, positionOnly(new THREE.BoxGeometry(0.18, 0.18, 0.18)), COLOR_CENTER, 14);
       const picker = addPicker(kind, new THREE.BoxGeometry(0.26, 0.26, 0.26), 3);
       items.set(kind, { visuals: [visual], picker, localAt: new THREE.Vector3(0, 0, 0) });
     }
 
-    // Thin infinite guide line along the active axis during a drag (MeshBasicMaterial, 0 extra programs).
-    const guideGeo = new THREE.CylinderGeometry(0.008, 0.008, 2000, 4);
-    guideMesh = new THREE.Mesh(guideGeo, basicMat(COLOR_HOVER, { transparent: true, opacity: 0.85 }));
+    // Thin infinite guide line along the active axis during a drag (shares transparent single-pass program).
+    const guideGeo = positionOnly(new THREE.CylinderGeometry(0.008, 0.008, 2000, 4));
+    guideMesh = new THREE.Mesh(guideGeo, basicMat(COLOR_HOVER, {
+      transparent: true, opacity: 0.85, side: THREE.DoubleSide, forceSinglePass: true,
+    }));
     guideMesh.renderOrder = 12;
     guideMesh.frustumCulled = false;
     guideMesh.visible = false;
@@ -257,7 +266,7 @@ export function createGizmo3d({
     arcGeo.setAttribute('position', new THREE.BufferAttribute(arcPositions, 3));
     arcGeo.setDrawRange(0, 0);
     arcMesh = new THREE.Mesh(arcGeo, basicMat(COLOR_HOVER, {
-      transparent: true, opacity: 0.34, side: THREE.DoubleSide,
+      transparent: true, opacity: 0.34, side: THREE.DoubleSide, forceSinglePass: true,
     }));
     arcMesh.renderOrder = 12;
     arcMesh.frustumCulled = false;
@@ -266,6 +275,30 @@ export function createGizmo3d({
     root.add(arcMesh);
 
     markEditorOverlay(root);
+
+    // Detached warm-up stand-ins for every rendered visual material (skipping invisible pickerMat).
+    warmGroup = new THREE.Group();
+    warmGroup.name = 'editor-gizmo3d-warm';
+    const seenWarmMat = new Set();
+    for (const entry of items.values()) {
+      for (const v of entry.visuals) {
+        if (!seenWarmMat.has(v.mesh.material)) {
+          seenWarmMat.add(v.mesh.material);
+          warmGroup.add(new THREE.Mesh(v.mesh.geometry, v.mesh.material));
+        }
+      }
+    }
+    warmGroup.add(new THREE.Mesh(guideMesh.geometry, guideMesh.material));
+    warmGroup.add(new THREE.Mesh(arcMesh.geometry, arcMesh.material));
+    markEditorOverlay(warmGroup);
+  }
+
+  function warm() {
+    ensureMeshes();
+    if (!warmGroup || !view?.compileModelMaterials) return null;
+    const ready = view.compileModelMaterials(warmGroup);
+    if (ready && typeof ready.catch === 'function') ready.catch(() => {});
+    return ready;
   }
 
   function planToWorld(building, pt, plan = getPlan()) {
@@ -300,6 +333,12 @@ export function createGizmo3d({
       x * Math.sin(a) + y * Math.cos(a),
       dWorld.y / FT,
     ];
+  }
+
+  function worldDirToPlanDir(building, dirWorld) {
+    const [x, y, z] = worldDeltaToPlanDelta(building, dirWorld);
+    const len = Math.hypot(x, y, z);
+    return len > 1e-12 ? [x / len, y / len, z / len] : [0, 0, 1];
   }
 
   function projectToScreen(building, pt, plan = getPlan()) {
@@ -402,13 +441,13 @@ export function createGizmo3d({
     return { ...rec, ref, caps, building, level };
   }
 
-  function yawFor(r) {
+  function yawFor(r, tool = getTool()) {
     if (r.group) return 0;
     const bRot = r.building?.rotation || 0;
     const localYaw = (r.caps.frame.yaw || 0) + bRot;
-    // Constrained 1-axis horizontal pieces (wall across normal, opening along wall)
-    // must align their single axis with the piece so drags project onto it.
-    const intrinsicLocal = !!r.caps.move.x !== !!r.caps.move.y;
+    // Scale axes in transform_caps are always piece-local; constrained 1-axis
+    // horizontal pieces (wall across normal, opening along wall) also stay local.
+    const intrinsicLocal = tool === 'scale' || (!!r.caps.move.x !== !!r.caps.move.y);
     return (currentSpace() === 'local' || intrinsicLocal) ? localYaw * Math.PI / 180 : 0;
   }
 
@@ -511,7 +550,7 @@ export function createGizmo3d({
 
     view.camera.updateMatrixWorld(true);
     const originWorld = planToWorld(r.building, originPlan, planNow);
-    const yawRad = gesture ? gesture.yawRad : yawFor(r);
+    const yawRad = gesture ? gesture.yawRad : yawFor(r, tool);
     const axes = gizmoAxes(yawRad);
     const outAxis = orthoOutAxis(axes);
 
@@ -671,7 +710,7 @@ export function createGizmo3d({
     if (!r) return false;
     const originPlan = r.group ? r.group.centre : r.caps.frame.origin;
     const originWorld = planToWorld(r.building, originPlan, getPlan());
-    const yawRad = yawFor(r);
+    const yawRad = yawFor(r, tool);
     const axes = gizmoAxes(yawRad);
     const scaleFt = worldScaleAt(originWorld) / FT;
 
@@ -877,7 +916,9 @@ export function createGizmo3d({
       const deg = Number.isFinite(exact) ? exact : snapValue('angle', rawDeg, free);
       live = deg;
       valueKind = 'angle';
-      delta = { rotate: { axis: g.axis, deg } };
+      delta = g.axis === 'z'
+        ? { rotate: { axis: 'z', deg } }
+        : { rotate: { axis: g.axis, deg, about: worldDirToPlanDir(r.building, g.rotNormal) } };
       groupTransformArg = { angle: deg };
       updateArc(g.axis, g.startAngle, deg);
     } else if (g.mode === 'axis_scale') {
@@ -1009,6 +1050,7 @@ export function createGizmo3d({
         if (o.material && !seenMat.has(o.material)) { seenMat.add(o.material); o.material.dispose(); }
       });
       root = null;
+      warmGroup = null;
       items = null;
       guideMesh = null;
       arcMesh = null;
@@ -1017,6 +1059,10 @@ export function createGizmo3d({
     }
   }
 
+  // Create and warm all gizmo materials once at editor start; keep root detached until selection.
+  ensureMeshes();
+  warm();
+
   return {
     hit,
     hover,
@@ -1024,6 +1070,7 @@ export function createGizmo3d({
     update,
     finish,
     draw,
+    warm,
     clear,
     dispose,
     key: typed.key,

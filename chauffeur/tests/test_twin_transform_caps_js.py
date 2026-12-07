@@ -68,6 +68,24 @@ nearAll(op.change.at, [0, 3, 9], 'spot at'); nearAll(op.change.aim, [10, 3, 1], 
 
 op = transformOperation(plan, light(3), { rotate: { axis: 'x', deg: 30 } });
 nearAll(op.change.mount_normal, [0, -.5, Math.sqrt(3) / 2], 'model tilt about x');
+op = transformOperation(plan, light(3), { rotate: { axis: 'x', deg: 30, about: [1, 0, 0] } });
+nearAll(op.change.mount_normal, [0, -.5, Math.sqrt(3) / 2], 'model tilt about [1,0,0] matches x');
+const tiltY = transformOperation(plan, light(3), { rotate: { axis: 'y', deg: 30 } });
+nearAll(tiltY.change.mount_normal, [.5, 0, Math.sqrt(3) / 2], 'model tilt about y');
+op = transformOperation(plan, light(3), { rotate: { axis: 'y', deg: 30, about: [0, 1, 0] } });
+nearAll(op.change.mount_normal, tiltY.change.mount_normal, 'model tilt about [0,1,0] matches y');
+// Tilt about a 30-degree heading axis (Rodrigues, right-handed).
+const h30 = [Math.cos(Math.PI / 6), Math.sin(Math.PI / 6), 0];
+op = transformOperation(plan, light(3), { rotate: { axis: 'x', deg: 30, about: h30 } });
+nearAll(op.change.mount_normal, [.25, -Math.sqrt(3) / 4, Math.sqrt(3) / 2], 'model tilt about 30 deg heading');
+// Non-zero component along about is preserved by Rodrigues.
+const tiltedPlan = structuredClone(plan);
+tiltedPlan.light_fixtures['light.a'][2].mount_normal = [Math.cos(Math.PI / 6), Math.sin(Math.PI / 6), 0];
+assert.equal(transformOperation(tiltedPlan, light(3), { rotate: { axis: 'x', deg: 45, about: h30 } }), null, 'rotating normal about itself is a no-op');
+// Zero or malformed about throws.
+for (const bad of [[0, 0, 0], [0, 0], 'x', null, [NaN, 0, 0], [Infinity, 0, 0]]) {
+  assert.throws(() => transformOperation(plan, light(3), { rotate: { axis: 'x', deg: 30, about: bad } }), /axis/i, `bad about ${JSON.stringify(bad)}`);
+}
 op = transformOperation(plan, light(3), { rotate: { axis: 'z', deg: 45 } });
 near(op.change.rotation_deg, 45, 'model yaw');
 op = transformOperation(plan, light(3), { scale: { axis: 'uniform', factor: 2 } });

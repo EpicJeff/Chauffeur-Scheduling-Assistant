@@ -12,6 +12,7 @@ const { createTypedValue } = await import(file('static/twin/editor/typed_value.j
 const { EDITOR_LAYER } = await import(file('static/twin/view_modes.js'));
 const { applyLocal } = await import(file('static/twin/editor/local_ops.js'));
 const { createEditQueue } = await import(file('static/twin/editor/edit_queue.js'));
+const { areaOutline } = await import(file('static/twin/editor/line_fixture_tool.js'));
 
 const FT = 0.3048;
 const near = (a, b, msg = '') => assert.ok(Math.abs(a - b) < 1e-5, `${msg}: ${a} near ${b}`);
@@ -33,6 +34,7 @@ let activeCamera = persp;
 let cameraState = 'orbit';
 let gameViewOn = false;
 const previews = [];
+const warmedGroups = [];
 const view = {
   scene,
   get camera() { return activeCamera; },
@@ -42,6 +44,7 @@ const view = {
   orthoName: () => activeCamera.isOrthographicCamera && cameraState.startsWith('ortho-') ? cameraState.slice(6) : null,
   gameView: () => gameViewOn,
   rebuildLevel: (b, l, p, touched, opts) => previews.push({ b, l, p, touched, opts }),
+  compileModelMaterials: group => { warmedGroups.push(group); return Promise.resolve(group); },
   groups: { levels: {} },
 };
 
@@ -122,6 +125,28 @@ const gizmo = createGizmo3d({
   getTool: () => tool,
   op: (operation, options) => { ops.push({ operation, options }); },
 });
+
+// 0. Materials are created and warmed at startup while root stays detached from scene.
+assert.equal(warmedGroups.length, 1, 'gizmo warms materials at startup before first draw');
+assert.equal(scene.children.length, 0, 'warm-up keeps gizmo root detached from scene');
+assert.equal(gizmo.root, null, 'gizmo.root stays null while nothing is selected');
+const warmedMaterialIds = new Set();
+let warmedOpaque = 0, warmedTransparentSinglePass = 0;
+warmedGroups[0].traverse(o => {
+  if (!o.isMesh || !o.material) return;
+  assert.notEqual(o.material.visible, false, 'warm-up skips invisible picker material');
+  warmedMaterialIds.add(o.material.uuid);
+  if (o.material.transparent) {
+    assert.equal(o.material.forceSinglePass, true, 'transparent gizmo material uses forceSinglePass');
+    warmedTransparentSinglePass++;
+  } else {
+    assert.equal(o.material.side, THREE.FrontSide, 'opaque gizmo material uses FrontSide');
+    warmedOpaque++;
+  }
+  assert.equal(o.geometry.attributes.normal, undefined, 'warmed gizmo geometry strips unused normals');
+  assert.equal(o.geometry.attributes.uv, undefined, 'warmed gizmo geometry strips unused UVs');
+});
+assert.ok(warmedOpaque > 0 && warmedTransparentSinglePass > 0, 'warm-up covers both opaque and transparent gizmo variants');
 
 function planToWorld(pt, building = null) {
   const a = (building?.rotation || 0) * Math.PI / 180;
@@ -273,6 +298,7 @@ tool = 'rotate'; gizmo.draw();
 assert.deepEqual(gizmo.handles().map(h => h.kind).sort(), ['gizmo_turn_x'], 'Right ortho rotate shows X ring facing camera');
 
 // 7. World vs Local axes (Local = transformYaw + building.rotation).
+// Move/rotate follow World/Local; Scale ALWAYS uses Local axes even in World mode.
 plan.buildings[0].rotation = 30;
 plan.buildings[0].items[0].rotation = 60; // total local yaw = 90 deg in world!
 selected = { kind: 'item', id: 'chair', building: 'b', level: 'L' };
@@ -280,10 +306,14 @@ tool = 'move';
 setOrtho('top', [5, 5, 0]);
 gizmo.setSpace('world');
 gizmo.draw();
-near(gizmo.root.rotation.y, 0, 'World mode yaw is 0');
+near(gizmo.root.rotation.y, 0, 'World mode move yaw is 0');
+tool = 'scale';
+gizmo.draw();
+near(gizmo.root.rotation.y, Math.PI / 2, 'World mode scale still uses local yaw (90 deg)');
+tool = 'move';
 gizmo.setSpace('local');
 gizmo.draw();
-near(gizmo.root.rotation.y, Math.PI / 2, 'Local mode yaw is building.rotation + transformYaw (90 deg)');
+near(gizmo.root.rotation.y, Math.PI / 2, 'Local mode move yaw is building.rotation + transformYaw (90 deg)');
 gizmo.setSpace('world');
 plan.buildings[0].rotation = 0;
 plan.buildings[0].items[0].rotation = 10;
@@ -401,6 +431,105 @@ await gizmo.commit(30);
 assert.equal(arcMesh.visible, false, 'swept arc hidden after finish');
 near(ops.at(-1).operation.change.mount_normal[1], -0.5, 'model lamp X tilt mount_normal y');
 near(ops.at(-1).operation.change.mount_normal[2], Math.sqrt(3) / 2, 'model lamp X tilt mount_normal z');
+
+// Finding 1 regression: rotated model lamp tilt follows the displayed ring axis (90 deg and 30 deg).
+const lampFixture = plan.light_fixtures['light.a'].find(f => f.id === F(3));
+lampFixture.rotation_deg = 90;
+lampFixture.mount_normal = [0, 0, 1];
+selected = { kind: 'light_fixture', id: F(3), entity_id: 'light.a' };
+setPerspective([14, -14, 14], [4, 4, 6]);
+gizmo.setSpace('local');
+tool = 'rotate'; gizmo.draw();
+rx = handle('gizmo_turn_x');
+assert.ok(gizmo.begin(projectEvent(rx.at), rx));
+await gizmo.commit(30);
+near(ops.at(-1).operation.change.mount_normal[0], 0.5, 'lamp 90 deg Local X tilt turns about site +Y (x)');
+near(ops.at(-1).operation.change.mount_normal[1], 0, 'lamp 90 deg Local X tilt turns about site +Y (y)');
+near(ops.at(-1).operation.change.mount_normal[2], Math.sqrt(3) / 2, 'lamp 90 deg Local X tilt turns about site +Y (z)');
+
+// Same model lamp tilt at a 30 deg heading (X and Y rings).
+lampFixture.rotation_deg = 30;
+gizmo.draw();
+rx = handle('gizmo_turn_x');
+assert.ok(gizmo.begin(projectEvent(rx.at), rx));
+await gizmo.commit(30);
+near(ops.at(-1).operation.change.mount_normal[0], 0.25, 'lamp 30 deg Local X tilt x');
+near(ops.at(-1).operation.change.mount_normal[1], -Math.sqrt(3) / 4, 'lamp 30 deg Local X tilt y');
+near(ops.at(-1).operation.change.mount_normal[2], Math.sqrt(3) / 2, 'lamp 30 deg Local X tilt z');
+let ry = handle('gizmo_turn_y');
+assert.ok(gizmo.begin(projectEvent(ry.at), ry));
+await gizmo.commit(30);
+near(ops.at(-1).operation.change.mount_normal[0], Math.sqrt(3) / 4, 'lamp 30 deg Local Y tilt x');
+near(ops.at(-1).operation.change.mount_normal[1], 0.25, 'lamp 30 deg Local Y tilt y');
+near(ops.at(-1).operation.change.mount_normal[2], Math.sqrt(3) / 2, 'lamp 30 deg Local Y tilt z');
+lampFixture.rotation_deg = 0;
+gizmo.setSpace('world');
+
+// Finding 1 regression: area light scale uses Local axes even in World mode (90 deg and 30 deg).
+const areaFixture = plan.light_fixtures['light.a'].find(f => f.id === F(4));
+const extentAlong = (pts, dir) => {
+  const projs = pts.map(p => p[0] * dir[0] + p[1] * dir[1]);
+  return Math.max(...projs) - Math.min(...projs);
+};
+areaFixture.rotation_deg = 90;
+areaFixture.size_ft = [2, 4];
+areaFixture.facing = 'down';
+selected = { kind: 'light_fixture', id: F(4), entity_id: 'light.a' };
+setOrtho('top', [6, 6, 8]);
+gizmo.setSpace('world');
+tool = 'move'; gizmo.draw();
+near(gizmo.root.rotation.y, 0, 'World mode move arrows stay on world axes for 90 deg area light');
+tool = 'scale'; gizmo.draw();
+near(gizmo.root.rotation.y, Math.PI / 2, 'World mode scale handles align with 90 deg area light local axes');
+let sx90 = handle('gizmo_scale_x');
+const dir90 = [sx90.at[0] - sx90.centre[0], sx90.at[1] - sx90.centre[1]];
+const len90 = Math.hypot(...dir90);
+const unit90 = [dir90[0] / len90, dir90[1] / len90];
+near(Math.abs(unit90[0]), 0, '90 deg area scale X handle lies along world Y (dx=0)');
+near(Math.abs(unit90[1]), 1, '90 deg area scale X handle lies along world Y (|dy|=1)');
+const before90 = areaOutline(areaFixture);
+op = await drag('gizmo_scale_x', h => h.at, false, 2);
+assert.deepEqual(op.change.size_ft, [4, 4], '90 deg area X scale x2 changes size_ft[0]');
+const after90 = areaOutline({ ...areaFixture, ...op.change });
+near(extentAlong(before90, unit90), 2, '90 deg area extent along drawn handle before');
+near(extentAlong(after90, unit90), 4, '90 deg area extent along drawn handle doubles');
+near(extentAlong(after90, [-unit90[1], unit90[0]]), 4, '90 deg area perpendicular extent unchanged');
+
+// Area light scale at 30 deg heading in World mode (facing up so fixtureRotation matches +rotation_deg CCW).
+areaFixture.rotation_deg = 30;
+areaFixture.size_ft = [2, 4];
+areaFixture.facing = 'up';
+tool = 'move'; gizmo.draw();
+near(gizmo.root.rotation.y, 0, 'World mode move arrows stay on world axes at 30 deg');
+tool = 'scale'; gizmo.draw();
+near(gizmo.root.rotation.y, Math.PI / 6, 'World mode scale handles align with 30 deg local axes');
+let sx30 = handle('gizmo_scale_x');
+const dir30 = [sx30.at[0] - sx30.centre[0], sx30.at[1] - sx30.centre[1]];
+const len30 = Math.hypot(...dir30);
+const unit30 = [dir30[0] / len30, dir30[1] / len30];
+near(unit30[0], Math.cos(Math.PI / 6), '30 deg area scale X handle cos 30');
+near(unit30[1], Math.sin(Math.PI / 6), '30 deg area scale X handle sin 30');
+const before30 = areaOutline(areaFixture);
+op = await drag('gizmo_scale_x', h => h.at, false, 2);
+assert.deepEqual(op.change.size_ft, [4, 4], '30 deg area X scale x2 changes size_ft[0]');
+const after30 = areaOutline({ ...areaFixture, ...op.change });
+near(extentAlong(before30, unit30), 2, '30 deg area extent along drawn handle before');
+near(extentAlong(after30, unit30), 4, '30 deg area extent along drawn handle doubles');
+near(extentAlong(after30, [-unit30[1], unit30[0]]), 4, '30 deg area perpendicular extent unchanged');
+areaFixture.rotation_deg = 0;
+areaFixture.facing = 'down';
+selected = { kind: 'light_fixture', id: F(3), entity_id: 'light.a' };
+setPerspective([14, -14, 14], [4, 4, 6]);
+
+// Finding 2 regression: no new materials created on first draw or drag across Move, Rotate, Scale.
+for (const t of ['move', 'rotate', 'scale']) {
+  tool = t; gizmo.draw();
+  gizmo.root.traverse(o => {
+    if (o.isMesh && o.material?.visible !== false) {
+      assert.ok(warmedMaterialIds.has(o.material.uuid), `${t} mesh reuses startup-warmed material`);
+    }
+  });
+}
 
 // Infinite guide line visible during axis move drag and hidden on finish.
 tool = 'move'; gizmo.draw();

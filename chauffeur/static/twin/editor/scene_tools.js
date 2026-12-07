@@ -380,7 +380,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     } });
   setSpace(space);
   view.controls.addEventListener('change', gizmo.draw);
-  canvas.parentElement.addEventListener('twinrebuilt', gizmo.draw, { signal });
+  canvas.parentElement.addEventListener('twinrebuilt', () => { gizmo.warm(); gizmo.draw(); }, { signal });
   window.addEventListener('resize', gizmo.draw, { signal });
   // The shell can resize the canvas without a window resize (generation
   // and status rows). Reproject every existing controls-change subscriber.
