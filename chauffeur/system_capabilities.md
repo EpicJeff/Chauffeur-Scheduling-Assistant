@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1056 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1057 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1057 (2026-12-07, NOT device-verified; no rebake): the editor has orthographic views. View menu, Camera row: 3D, Top, Front, Back, Left, Right; select, move, rotate, scale, handles, measure and delete work in every view.**
+
+Design `docs/viewport_options_design.md` (Piece 1); plan `docs/viewport_options_plan.md` Task 1.
+
+- **Views.** Front is the lot's street side (`site.front_bearing_deg`, three +z); Back, Left and Right follow from it; Top matches the plan view (street at the bottom). Entering a view frames the selection, else the focused floor or building, else the lot; moving between ortho views keeps target and scale; 3D restores the last perspective pose. The old 3D presets stay as "3D angles" (Top, Front, Back, Orbit). Ortho Top keeps roofs pickable (roof-first pick).
+- **Controls.** Right- or middle-drag pans, the wheel zooms toward the cursor, left click selects and edits, a right-click without a drag opens the context menu. Plain Alt + left-drag orbits back to 3D from the same angle; Alt+Shift/Ctrl pans. Numpad: 7 Top, 1 Front, Ctrl+1 Back, 3 Right, Ctrl+3 Left, 5 toggles 3D and the last ortho view; ignored while a field has focus.
+- **Drawing.** Floor-plane tools (wall, room, porch, path) draw in Top and 3D; in a side view the status line says "Draw from Top or 3D" with a one-tap Top button.
+- **Sky.** Side views clear to the sky's horizon radiance along the view direction (sampled per lighting/time/weather change, ACES tone-mapped so high/medium post and low tier match the 3D skybox); cube sky and celestial meshes are skipped only for the ortho frame and restored after it. Near/far fit the scene bounds.
+- **Cost.** No new draws, programs or samplers; no per-frame allocation in the ortho background path.
+- **Tests:** `test_twin_editor_ortho_js.py` (23), `test_twin_editor_camera_js.py` (33), `test_demo_capture.py` ortho shots (demo shot `twin-ortho-views`, 4 stills).
 
 **v2.499.1056 (2026-12-07, NOT device-verified; no rebake): stairwell, auto-terrace and yard edits are instant. A wall, room or corner edit on a storey a stair cuts or heads into, a roof edit over a stair, a corner move that raises an automatic terrace base, and pad, path, bed, pool, furniture and planting edits now patch only what they touch instead of rebuilding the building.**
 
