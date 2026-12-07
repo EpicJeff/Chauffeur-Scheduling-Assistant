@@ -274,7 +274,7 @@ export function buildPadEdge(plan, pad, index, emit, emitTop = null) {
 
 // Shared pad/porch flight, in lot feet with absolute ground heights. Keep the
 // pad's initial low separate from its lifted top so its geometry stays exact.
-export function stairFlight(plan, frame, top0, stair, emit, emitTop = null, low0 = top0) {
+export function stairFlight(plan, frame, top0, stair, emit, emitTop = null, low0 = top0, { topTread = true } = {}) {
   const { a, length, axis, out } = frame;
   const at = (u, v, h) => [a[0] + axis[0] * u + out[0] * v, a[1] + axis[1] * u + out[1] * v, h];
   const rail = (value, start, end, embed = 0) => buildRailing(start, end, value,
@@ -282,11 +282,12 @@ export function stairFlight(plan, frame, top0, stair, emit, emitTop = null, low0
   const samples = Math.max(1, Math.ceil(length));
   const low = flightLow(plan, frame, low0);
   const drop = top0 - low, count = Math.max(1, Math.ceil(drop / ((stair.riser_in ?? 7) / 12)));
-  const riser = drop / count, tread = (stair.tread_in ?? 11) / 12, run = tread * count;
+  const riser = drop / count, tread = (stair.tread_in ?? 11) / 12, run = tread * (count - 1);
   // Sample the whole footprint, including the low ground at both open ends.
   // All blocks bury their closed bottoms below the lowest of these samples.
   let footing = low - .5;
-  for (let v = 0; v <= Math.ceil(run); v++) for (const p of groundSamples(plan, at(0, run * v / Math.ceil(run), 0), at(length, run * v / Math.ceil(run), 0)))
+  const runSamples = Math.max(1, Math.ceil(run));
+  for (let v = 0; v <= runSamples; v++) for (const p of groundSamples(plan, at(0, run * v / runSamples, 0), at(length, run * v / runSamples, 0)))
     footing = Math.min(footing, groundAt(plan, p[0], p[1]) - .5);
   for (let u = 0; u <= samples; u++) for (const p of groundSamples(plan, at(length * u / samples, 0, 0), at(length * u / samples, run, 0)))
     footing = Math.min(footing, groundAt(plan, p[0], p[1]) - .5);
@@ -295,22 +296,30 @@ export function stairFlight(plan, frame, top0, stair, emit, emitTop = null, low0
     return boxGeometry(width, height, depth).rotateY(Math.atan2(axis[1], axis[0])).translate(p[0], y, -p[1]);
   };
   const hasTreads = stair.treads !== false, slab = hasTreads ? 1.5 / 12 : 0, nose = 1 / 12;
-  for (let i = 0; i < count; i++) {
+  // The pad/porch is the top step. Its finish stays wholly inside the edge.
+  if (hasTreads && topTread) {
+    const top = top0 + .25 / 12;
+    emit(place(length, slab, tread, length / 2, -tread / 2, top - slab / 2),
+      'tread', 'patio_concrete', stair.materials?.tread);
+    if (emitTop) emitTop([at(0, -tread, top), at(length, -tread, top), at(length, 0, top), at(0, 0, top)]
+      .map(q => q.slice(0, 2)), top);
+  }
+  for (let i = 1; i < count; i++) {
     const top = top0 - i * riser, bodyTop = top - slab;
-    emit(place(length, bodyTop - footing, tread, length / 2, (i + .5) * tread, (bodyTop + footing) / 2),
+    emit(place(length, bodyTop - footing, tread, length / 2, (i - .5) * tread, (bodyTop + footing) / 2),
       'riser', 'patio_concrete', stair.materials?.riser);
-    if (hasTreads) emit(place(length + 2 * nose, slab, tread + nose, length / 2, (i + .5) * tread + nose / 2, top - slab / 2),
+    if (hasTreads) emit(place(length + 2 * nose, slab, tread + nose, length / 2, (i - .5) * tread + nose / 2, top - slab / 2),
       'tread', 'patio_concrete', stair.materials?.tread);
     if (emitTop) {
       const u0 = hasTreads ? -nose : 0, u1 = length - u0;
-      const v0 = i * tread, v1 = (i + 1) * tread + (hasTreads ? nose : 0);
+      const v0 = (i - 1) * tread, v1 = i * tread + (hasTreads ? nose : 0);
       emitTop([at(u0, v0, top), at(u1, v0, top), at(u1, v1, top), at(u0, v1, top)].map(q => q.slice(0, 2)), top);
     }
   }
   // Posts stand a post's width inside the flight, so none hangs off an end or the bottom step.
   const inset = Math.min(1.5 / 12, length / 4, run / 4);
-  if (stair.rail) for (const u of [inset, length - inset]) rail(stair.rail,
-    at(u, inset, top0), at(u, run - inset, low + riser), riser);
+  if (stair.rail && count > 1 && run > 0) for (const u of [inset, length - inset]) rail(stair.rail,
+    at(u, inset, top0 - riser), at(u, run - inset, low + riser), riser);
 }
 
 function capPrism(ring, thickness) {

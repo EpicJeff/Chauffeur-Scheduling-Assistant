@@ -61,6 +61,22 @@ ownerLike.site.terraces.push(
   {edge:'sharp',wall:{cap:{},above_in:9}},
   {edge:'sharp',stair:{treads:true,rail:{height:3}}}]});
 const caps=C.collectCapSurfaces(ownerLike);
+await test('lazy stair sources contain inset, shortened foot and lifted tops in both windings',()=>{
+ for(const reverse of [false,true])for(const height of [.5,3])for(const above_in of [0,36])for(const treads of [false,true]) {
+  const polygon=rect(0,0,8,8);if(reverse)polygon.reverse();
+  const stair={above_in,treads},pad={id:'inset',polygon,height,blend:0,edges:[{edge:'sharp',stair}]};
+  const plan={site:{terraces:[pad]}},eager=C.collectCapSurfaces(plan),at=C.createCapSurfaceIndex(plan);
+  const top0=height+above_in/12,count=Math.max(1,Math.ceil(top0/(7/12)));
+  assert.equal(eager.length,count-1+(treads?1:0));
+  for(const cap of eager) {
+   const centre=cap.polygon.reduce((s,p)=>s.map((v,i)=>v+p[i]/cap.polygon.length),[0,0]);
+   for(const point of [centre,...cap.polygon])
+    assert.ok(at(...point,cap.top+1e-6).some(c=>JSON.stringify(c)===JSON.stringify(cap)),
+     JSON.stringify({reverse,height,above_in,treads,cap,point}));
+  }
+  if(treads)assert.ok(Math.abs(eager[0].top-(top0+.25/12))<1e-9);
+ }
+});
 await test('source boxes and height ranges construct no meshes until hit and cache per source',()=>{
  capBuilds.clear();const sample=E.rawSampler(ownerLike);assert.equal(capBuilds.size,0,'default sampler must be lazy');
  sample([-10000,1000,-10000]);assert.equal(capBuilds.size,0);

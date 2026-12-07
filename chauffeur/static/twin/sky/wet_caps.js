@@ -109,11 +109,16 @@ export function createCapSurfaceIndex(plan={}) {
         Math.max(RETAINING_WALL_PROUD_FT,Math.abs((edge.wall.thickness_in??8)/12))+Math.abs((cap.overhang_in??1)/12));
     } else {
       const stair=edge.stair,nose=stair.treads!==false?1/12:0;
-      const count=Math.max(1,Math.ceil((pad.height-low)/((stair.riser_in??7)/12))),run=(stair.tread_in??11)/12*count;
+      const tread=(stair.tread_in??11)/12;
+      // stairTopLift clamps to 36 in. Bound that lift without doing its terrain
+      // and hardscape work here; exact tops are still built only on a hit.
+      const topBound=pad.height+3;
+      const count=Math.max(1,Math.ceil((topBound-low)/((stair.riser_in??7)/12))),run=tread*(count-1);
       const winding=Math.sign(pad.polygon.reduce((s,p,j)=>{const q=pad.polygon[(j+1)%pad.polygon.length];return s+p[0]*q[1]-p[1]*q[0];},0));
       const out=[(b[1]-a[1])/length*winding,-(b[0]-a[0])/length*winding];
-      add([a,b,...[a,b].map(p=>[p[0]+out[0]*(run+nose),p[1]+out[1]*(run+nose)])],
-        [low,pad.height],()=>padCaps(plan,pad,i),nose);
+      add([...[a,b].map(p=>[p[0]-out[0]*tread,p[1]-out[1]*tread]),
+        ...[b,a].map(p=>[p[0]+out[0]*(run+nose),p[1]+out[1]*(run+nose)])],
+        [low,topBound+.25/12],()=>padCaps(plan,pad,i),nose);
     }
   }
   // Keep source order even when queried out of order. Empty sources are cached

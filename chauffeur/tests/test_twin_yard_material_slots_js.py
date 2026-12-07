@@ -149,15 +149,19 @@ for(const polygon of [square(0,0,10,8),square(0,0,10,8).reverse()]){
  const again=retainingWallGeometry(plan,pad,0);
  for(const key of Object.keys(wallBefore.attributes))assert.deepEqual(again.attributes[key].array,wallBefore.attributes[key].array,'wall bytes unchanged');
  pad.edges[0]={edge:'sharp',stair:{riser_in:7,tread_in:11,treads:false,materials:{riser:BRICK,tread:OAK}}};
- rows=parts(plan,pad);assert.equal(rows.length,6,'3 ft at 7 in gives six solid steps');
- const tops=rows.map(r=>bounds(r.geometry).max.y);assert.deepEqual(tops,[3,2.5,2,1.5,1,.5]);
+ rows=parts(plan,pad);assert.equal(rows.length,5,'3 ft at 7 in gives six risers and five outside blocks');
+ const tops=rows.map(r=>bounds(r.geometry).max.y);assert.deepEqual(tops,[2.5,2,1.5,1,.5]);
  assert.ok(rows.every(r=>r.part==='riser'&&Math.abs(bounds(r.geometry).min.y+.5)<2e-5),'closed blocks reach footing');
  near(groundAt(plan,5,-2),0);near(groundAt(plan,5,2),3);
  let yard=await buildYard(plan,input.kit,'low');assert.ok(colours(yard.group).has('#aa3322'));
  assert.ok(!colours(yard.group).has('#336699'),'blocks only has no tread material mesh');
  pad.edges[0].stair.treads=true;rows=parts(plan,pad);
- assert.equal(rows.filter(r=>r.part==='riser').length,6);assert.equal(rows.filter(r=>r.part==='tread').length,6);
- const tb=bounds(rows.find(r=>r.part==='tread').geometry);near(tb.max.y,3);near(tb.min.y,3-1.5/12);
+ assert.equal(rows.filter(r=>r.part==='riser').length,5);assert.equal(rows.filter(r=>r.part==='tread').length,6);
+ const inset=bounds(rows.find(r=>r.part==='tread').geometry);near(inset.max.y,3+.25/12);near(inset.min.y,3+.25/12-1.5/12);
+ near(inset.min.x,0);near(inset.max.x,10);near(inset.max.z-inset.min.z,11/12);
+ const edgeZ=-polygon[0][1];
+ near(polygon[0][1]===0?inset.max.z:inset.min.z,edgeZ);
+ const tb=bounds(rows.filter(r=>r.part==='tread')[1].geometry);near(tb.max.y,2.5);near(tb.min.y,2.5-1.5/12);
  near(tb.min.x,-1/12);near(tb.max.x,10+1/12);near(tb.max.z-tb.min.z,12/12);
  yard=await buildYard(plan,input.kit,'low');assert.ok(colours(yard.group).has('#aa3322')&&colours(yard.group).has('#336699'));
  const owned=meshes(yard.group);for(const mesh of owned)assert.ok(mesh.userData.kind==='retaining_wall'||mesh.geometry.userData.snapRanges?.every(r=>r.kind==='retaining_wall'),'owner tags survive merging');
@@ -165,7 +169,7 @@ for(const polygon of [square(0,0,10,8),square(0,0,10,8).reverse()]){
   pad.edges[0].stair.rail={style};rows=parts(plan,pad);
   const rails=rows.filter(r=>r.part==='rail');assert.ok(rails.length);
   assert.ok(rails.some(r=>bounds(r.geometry).min.x<.2)&&rails.some(r=>bounds(r.geometry).max.x>9.8),'rails at both open ends');
-  const rb=new THREE.Box3();for(const row of rails)rb.union(bounds(row.geometry));near(rb.max.y,6);
+  const rb=new THREE.Box3();for(const row of rails)rb.union(bounds(row.geometry));near(rb.max.y,5.5);
  }
  delete pad.edges[0].stair.rail;assert.ok(parts(plan,pad).every(r=>r.part!=='rail'));
  // Low ground that falls away under the flight is buried by every block.
@@ -185,7 +189,7 @@ for(const polygon of [square(0,0,10,8),square(0,0,10,8).reverse()]){
   edges:[{edge:'sharp',stair:{treads:false}},...Array.from({length:3},()=>({edge:'sharp'}))]};
  const depression={id:'thin',polygon:square(1.4,-8,1.6,1),height:-1,blend:0,edges:[]};
  const plan=site({terraces:[depression,pad]}),rows=parts(plan,pad);
- assert.equal(rows.length,7,'narrow depression between the one-foot samples sets the largest drop');
+ assert.equal(rows.length,6,'narrow depression sets seven risers and six outer blocks');
  near(bounds(rows[0].geometry).min.y,-1.5);near(bounds(rows.at(-1).geometry).max.y,-1+4/7);
 }
 const {buildRailing}=await import(file('static/twin/fence_geometry.js'));

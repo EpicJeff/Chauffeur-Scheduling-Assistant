@@ -1,4 +1,4 @@
-"""Porch flights through the real generator; pad bytes and stair-free output pinned."""
+"""Inset stair tops through the shared flight and real porch/pad entry points."""
 import json
 import sys
 from pathlib import Path
@@ -57,25 +57,82 @@ const collectPad = (plan,pad,flight=false) => {
   } else buildPadEdge(plan,pad,0,emit,emitTop);
   return {rows,tops};
 };
+const vertices = row => {
+  const p=row.geometry.attributes.position, result=[];
+  for(let i=0;i<p.length;i+=3)result.push([p[i],-p[i+2],p[i+1]]);
+  return result;
+};
+const limits = (row, axis) => {
+  const values=vertices(row).map(p=>p[axis]);return [Math.min(...values),Math.max(...values)];
+};
+// Exercise both callers before comparing goldens: the surface owns the top step.
+for(const direct of [false,true])for(const treads of [true,false]) {
+  const stair={treads,materials:{tread:{id:'floor'}}},length=8,top0=3,riser=.5,tread=11/12;
+  const pad={polygon:square(0,0,length,8),height:top0,edges:[{edge:'sharp',stair}]};
+  const {rows,tops}=collectPad({},pad,direct),blocks=rows.filter(r=>r.part==='riser');
+  assert.equal(blocks.length,5,'six risers leave five outside blocks');
+  near(limits(blocks[0],1)[1],0,'first block starts at the edge');
+  near(limits(blocks.at(-1),1)[0],-5*tread,'shortened run');
+  for(const row of rows)for(const [u,y,h] of vertices(row))if(h>=top0-riser+1e-6)
+    assert.ok(-y<=1e-6,'no top-height solid outside the edge');
+  const inset=rows.filter(r=>r.part==='tread'&&limits(r,2)[1]>top0);
+  assert.equal(inset.length,treads?1:0,'treads off omits inset slab');
+  if(treads) {
+    const row=inset[0];near(limits(row,0)[0],0);near(limits(row,0)[1],length);
+    near(limits(row,1)[0],0);near(limits(row,1)[1],tread);
+    near(limits(row,2)[1],top0+.25/12);near(limits(row,2)[1]-limits(row,2)[0],1.5/12);
+    assert.equal(row.role,'patio_concrete');assert.deepEqual(row.slot,stair.materials.tread);
+    const top=tops.find(t=>t.top>top0);near(top.top,top0+.25/12);
+    assert.deepEqual(top.polygon,[[0,tread],[length,tread],[length,0],[0,0]]);
+  }
+}
+for(const top0 of [0,.5])for(const treads of [false,true]) {
+  const pad={polygon:square(0,0,8,8),height:top0,edges:[{edge:'sharp',stair:{treads,rail:{style:'pickets'}}}]};
+  for(const direct of [false,true]) {
+    const {rows,tops}=collectPad({},pad,direct);
+    assert.equal(rows.length,treads?1:0,'one riser has no outer blocks or stair rail');
+    assert.equal(tops.length,treads?1:0);
+    for(const row of rows)for(const p of vertices(row))assert.ok(p.every(Number.isFinite),'zero-run footing is finite');
+  }
+}
+{
+  const rows=[];
+  stairFlight({}, {a:[0,0],axis:[1,0],out:[0,-1],length:8},3,{rail:{style:'pickets'}},
+    (g,part)=>{rows.push({part,geometry:geometryRow(g)});g.dispose();});
+  const firstPost=rows.find(r=>r.part==='rail');
+  // The post embeds by one riser below its seating height, 2.5 ft.
+  const uphill=vertices(firstPost).filter(p=>-p[1]<=1.5/12).map(p=>p[2]);
+  near(Math.min(...uphill)+.5,2.5);near(Math.max(...uphill),2.5+3);
+  near((limits(firstPost,1)[0]+limits(firstPost,1)[1])/2,-1.5/12);
+}
+const stairMeshes=(out,id='pstair:patio:0')=>(out.pickObjects.get(`b:${id}`)?.userData.partObjects||[]).map(p=>p.object);
+for(const slotted of [false,true])for(const treads of [false,true]) {
+  const plan=fixture(),stair={at:[6,-6],treads,...(slotted?{materials:{tread:{id:'floor'}}}:{})};
+  plan.buildings[0].porches[0].stairs=[stair];
+  const rows=stairMeshes(await build(plan));
+  const inset=rows.filter(o=>{o.geometry.computeBoundingBox();return o.geometry.boundingBox.max.y>3;});
+  assert.equal(inset.length,slotted&&treads?1:0,'porch draws top slab only with its own tread finish');
+  assert.equal(rows.length,5*(treads?2:1)+(slotted&&treads?1:0));
+}
+console.log('PASS inset top bounds/height/material, shortened blocks, zero run, rail seat and real porch tread opt-in');
 const noStairs=fixture(), baseline=await build(noStairs,true);
 const observed={noStairs:snapshot(baseline),key:hash(buildingKey(noStairs,noStairs.buildings[0],input.kit,'low',{editableLevel:'b:L1'})),
   pads:padCases().map(({plan,pad})=>hash(JSON.stringify(collectPad(plan,pad))))};
 {
-  assert.deepEqual(observed,input.baseline,'no-stair meshes/positions/key and legacy pad bytes unchanged');
+  assert.deepEqual(observed,input.baseline,'stair-free meshes/positions/key unchanged and inset pad geometry pinned');
   for(const {plan,pad} of padCases())assert.deepEqual(collectPad(plan,pad,true),collectPad(plan,pad),'shared flight equals pad path');
-  console.log('PASS legacy pad byte parity (five fixtures) and stair-free generator count/positions/key');
+  console.log('PASS shared pad parity (five fixtures), inset goldens and stair-free generator count/positions/key');
   const stairsOf=out=>[...out.pieces].filter(([key])=>key.startsWith('b:pstair:'));
   // The picker retains the exact source parts after static material batching.
-  const stairMeshes=(out,id='pstair:patio:0')=>(out.pickObjects.get(`b:${id}`)?.userData.partObjects||[]).map(p=>p.object);
   const triangles=rows=>rows.reduce((n,o)=>n+(o.geometry.index?.count ?? o.geometry.attributes.position.count)/3,0);
   const renderMeshes=out=>{let n=0;out.root.traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(31))n++;});return n;};
   for(const [height,count] of [[3,6],[0,1]]){
     const plan=fixture(height), po=plan.buildings[0].porches[0]; po.stairs=[{at:[6,-6]}];
     const out=await build(plan,true), rows=stairMeshes(out);
-    assert.equal(rows.length,count*2,'one riser and one tread per drop-derived step');
-    assert.equal(triangles(rows),count*24,'12 triangles per box, two boxes per treaded step');
+    assert.equal(rows.length,(count-1)*2,'one body and tread per outer step, floor is the top step');
+    assert.equal(triangles(rows),(count-1)*24,'12 triangles per box, two boxes per outer step');
     assert.equal(renderMeshes(out),renderMeshes(await build(fixture(height),true)),'default joins porch batch even in edit mode');
-    assert.ok(out.pickObjects.get('b:pstair:patio:0'),'independent stair pick proxy');
+    assert.equal(out.pickObjects.has('b:pstair:patio:0'),count>1,'pick proxy exists when flight has solids');
     for(const o of rows){assert.equal(o.userData.kind,'porch_stair');assert.equal(o.userData.parentPieceId,'patio');assert.equal(o.userData.part,'stair');}
     console.log(`PASS ${height} ft drop: ${count} steps, ${triangles(rows)} triangles, tags/pick and zero added default draws`);
   }
@@ -91,7 +148,7 @@ const observed={noStairs:snapshot(baseline),key:hash(buildingKey(noStairs,noStai
     po.stairs=[{id:'pstair:patio:named',at:[6,-6],treads:false}];
     // The moved porch sits over a raised lot pad; local-origin sampling would see zero.
     plan.site.terraces=[{id:'ground',polygon:square(20,-10,65,50),height:1.25,blend:0}];
-    const out=await build(plan),rows=stairMeshes(out,po.stairs[0].id); assert.equal(rows.length,6);
+    const out=await build(plan),rows=stairMeshes(out,po.stairs[0].id); assert.equal(rows.length,5);
     const frame=porchStairFrame(b,room,po.stairs[0]),angle=b.rotation*Math.PI/180;
     const world=p=>[b.position[0]+Math.cos(angle)*p[0]-Math.sin(angle)*p[1],b.position[1]+Math.sin(angle)*p[0]+Math.cos(angle)*p[1]];
     out.root.updateMatrixWorld(true);const invRoot=out.root.matrixWorld.clone().invert();
@@ -102,11 +159,11 @@ const observed={noStairs:snapshot(baseline),key:hash(buildingKey(noStairs,noStai
     for(let i=0;i<p.count;i++){
       const w=point(first,i),start=world(frame.a),d=[w.x-start[0],-w.z-start[1]];
       const outWorld=[Math.cos(angle)*frame.out[0]-Math.sin(angle)*frame.out[1],Math.sin(angle)*frame.out[0]+Math.cos(angle)*frame.out[1]];
-      if(Math.abs(d[0]*outWorld[0]+d[1]*outWorld[1])<3e-5&&Math.abs(w.y-top)<3e-5)topEdge++;
+      if(Math.abs(d[0]*outWorld[0]+d[1]*outWorld[1])<3e-5&&Math.abs(w.y-(top-.5))<3e-5)topEdge++;
     }
-    assert.ok(topEdge>=2,'flight top edge meets transformed porch side at floor height');
+    assert.ok(topEdge>=2,'first block meets transformed porch side one riser below floor');
     for(const o of rows){o.geometry.computeBoundingBox();near(o.geometry.boundingBox.min.y+buildingBase(plan,b),.75);}
-    const foot=world(frame.a.map((v,i)=>v+frame.axis[i]*frame.length/2+frame.out[i]*6*11/12));
+    const foot=world(frame.a.map((v,i)=>v+frame.axis[i]*frame.length/2+frame.out[i]*5*11/12));
     const last=rows.at(-1);last.geometry.computeBoundingBox();
     near(last.geometry.boundingBox.max.y+buildingBase(plan,b)-.5,groundAt(plan,...foot));
     console.log('PASS moved/rotated building, nonzero base and room offset, lot ground and buried footing');
@@ -127,7 +184,7 @@ const observed={noStairs:snapshot(baseline),key:hash(buildingKey(noStairs,noStai
     po.stairs=[{at:[6,-6],materials:{riser:{id:'granite',color:'#725439'},tread:{id:'floor',uv:{u:.25,v:.5,rotation:20}}},rail:{style:'cable'}}];
     const out=await build(plan),rows=stairMeshes(out);
     assert.ok(rows.some(o=>o.material.name==='black_metal'),'rails use existing black metal role');
-    const first=rows[0],tread=rows[1];assert.notEqual(first.material,tread.material,'authored slots use distinct existing material paths');
+    const first=rows[1],tread=rows[2];assert.notEqual(first.material,tread.material,'authored slots use distinct existing material paths');
     assert.notEqual(first.material,out.materials.get('patio_concrete'));
     const oldKey=buildingKey(plan,plan.buildings[0],input.kit,'low');
     po.stairs[0].riser_in=6;assert.notEqual(buildingKey(plan,plan.buildings[0],input.kit,'low'),oldKey,'stair geometry invalidates key');
@@ -156,7 +213,7 @@ const observed={noStairs:snapshot(baseline),key:hash(buildingKey(noStairs,noStai
     const plan=fixture(),po=plan.buildings[0].porches[0];
     po.stairs=[{at:[3,-6],rail:{style:'pickets'}}];
     const one=await build(plan,true),parts=stairMeshes(one);
-    console.log(`COST default six-step flight: 144 triangles; picket rails: ${triangles(parts)-144} additional triangles`);
+    console.log(`COST default six-riser flight: 120 triangles; picket rails: ${triangles(parts)-120} additional triangles`);
     po.stairs.push({id:'pstair:patio:second',at:[9,-6],rail:{style:'pickets'}});
     const two=await build(plan,true);
     assert.equal(renderMeshes(two),renderMeshes(one),'second flight rails join the existing porch metal batch');
@@ -165,7 +222,7 @@ const observed={noStairs:snapshot(baseline),key:hash(buildingKey(noStairs,noStai
       assert.ok(stairMeshes(two,id).every(o=>o.userData.parentPieceId==='patio'),'parent restored between stairs');
     }
     const legacy=fixture();legacy.buildings[0].rooms=[];legacy.buildings[0].porches[0].stairs=[{at:[6,-6]}];
-    assert.equal(stairMeshes(await build(legacy)).length,12,'legacy porch without matching room still draws stairs');
+    assert.equal(stairMeshes(await build(legacy)).length,10,'legacy porch without matching room still draws stairs');
     console.log('PASS multiple stairs, shared rail batch and legacy porch');
   }
 }
@@ -175,17 +232,17 @@ const observed={noStairs:snapshot(baseline),key:hash(buildingKey(noStairs,noStai
 if __name__ == '__main__':
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     kit['manifest'] = {}
-    # Captured from the unmodified task-4 worktree before factoring the flight.
+    # Stair-free output retained; pad goldens repinned after inset geometry checks passed.
     baseline = {
         'noStairs': {'count': 6, 'digest': 'fe275bcd8af6a3bc60d613673005d7824393f9b5a7f829efd6ff4ff62deaf731'},
         # The key includes the fixture's explicit flat-ceiling opt-out.
         'key': '1321b2672e5cb8fd0935088ba15577fa0f7e93520d971a379114bf0bdb79edba',
         'pads': [
-            'af0ac854a9ec32b60bdeb690fc5317c513e85260ecdb919c9cfe3b80ee00502f',
-            'f61a5fe39a82fae2c237dcc469b61920f175036d75abd623b5c8ad723372a2bf',
-            '08381579a735a25cdf4436a2b09149c60edee0771e90f684637059c6ca064563',
-            'd3ffdb3ea5bc35128be583a0297d6c4470ec7abd9a6322386dc2fe1824565153',
-            'e99b54c26d8144ba10cbf762bae5cb90d80dd95ec1ddd7ba98d1bc753fa7fee9',
+            '1ac43d2ed6ed108d68b4d56712a68d44101e3b741847f4e768c090158f773671',
+            'cce2673b0479478ed8b4a10be366e78661496457a082e6e64445d67cb951e86f',
+            'e0395600cf5b11c659522f7fef646ac1403743b57fdd8e77a11a06414d5a9e32',
+            '1bb7edd03f3d82ec8da3f76347fd1cb1c61cbd28d4a08837c7ec5276ca645061',
+            'af41d2bfa41c7be4d9a73eef7760725281dc93675c2acf5996e134e3c291f573',
         ],
     }
     code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit,

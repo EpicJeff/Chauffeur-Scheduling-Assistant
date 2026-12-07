@@ -102,9 +102,9 @@ export function porchStairFrame(building, room, stair) {
     axis: side.axis, out: side.out, length: width, start };
 }
 
-// Mirror twin_porch_stairs: the rendered base and lot ground, one tread minimum.
+// Mirror twin_porch_stairs: the rendered base and lot ground; one riser has no run.
 // An explicit ground sample overrides the terrain lookup; no plan means flat grade.
-// Keep the riser count in step with stairFlight.
+// Keep the riser count and (count - 1) outer treads in step with stairFlight.
 export function porchStairFootprint(building, room, stair, porch = room, groundHeight = null, plan = null) {
   const frame = porchStairFrame(building, room, stair);
   if (!frame) return null;
@@ -121,7 +121,7 @@ export function porchStairFootprint(building, room, stair, porch = room, groundH
   }
   const drop = Math.max(0, top0 - groundHeight);
   const count = Math.max(1, Math.ceil(drop / ((stair.riser_in ?? 7) / 12)));
-  const run = count * (stair.tread_in ?? 11) / 12;
+  const run = (count - 1) * (stair.tread_in ?? 11) / 12;
   const point = (u, v) => frame.a.map((n, i) => n + frame.axis[i] * u + frame.out[i] * v);
   return [point(0, 0), point(frame.length, 0), point(frame.length, run), point(0, run)];
 }
