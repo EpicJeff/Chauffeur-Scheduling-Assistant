@@ -62,8 +62,10 @@ export function migrateLawnLook(values) {
   return out;
 }
 
+// Old preset names still stored on some plans (yard_look_fields.json aliases).
+const LEGACY_TYPES = { lawn: 'kentucky_bluegrass', fine: 'fine_fescue', thick: 'st_augustine', meadow: 'perennial_ryegrass', tall: 'tall_fescue' };
 export function speciesWidthMm(type) {
-  return SPECIES_WIDTH_MM[type] ?? SPECIES_WIDTH_MM.kentucky_bluegrass;
+  return SPECIES_WIDTH_MM[LEGACY_TYPES[type] ?? type] ?? SPECIES_WIDTH_MM.kentucky_bluegrass;
 }
 export function lawnDensity(look) {
   return finite(look?.blades_per_sqft) ? clamp(look.blades_per_sqft, LAWN_DENSITY_MIN, LAWN_DENSITY_MAX) : LAWN_DENSITY_DEFAULT;
