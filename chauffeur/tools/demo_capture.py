@@ -52,7 +52,7 @@ OPT_IN_SHOTS = (
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
-    'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes',
+    'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
@@ -62,6 +62,15 @@ VIEW_MODE_STILLS = (
     *(f'twin-view-modes-{frame}-{mode}'
       for frame in ('overview', 'floor', 'closeup')
       for mode in ('lit', 'unlit', 'wireframe', 'litwire', 'clay', 'game')),
+)
+GIZMO_STILLS = (
+    'twin-gizmo-overview',
+    'twin-gizmo-building-move',
+    'twin-gizmo-lamp-rotate',
+    'twin-gizmo-area-rotate',
+    'twin-gizmo-item-scale',
+    'twin-gizmo-top-move',
+    'twin-gizmo-game',
 )
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 READY_TIMEOUT = 12000
@@ -91,6 +100,8 @@ SURFACE_LABELS.update({name: 'Camera ' + name.rsplit('-', 1)[-1] for name in ORT
 SURFACE_LABELS['twin-scene-search'] = 'Scene search matches and context'
 SURFACE_LABELS['twin-view-modes'] = 'View menu Mode row'
 SURFACE_LABELS.update({name: 'Mode ' + name.removeprefix('twin-view-modes-').replace('-', ' ') for name in VIEW_MODE_STILLS[1:]})
+SURFACE_LABELS['twin-gizmo'] = '3D transform gizmo'
+SURFACE_LABELS.update({name: 'gizmo ' + name.removeprefix('twin-gizmo-').replace('-', ' ') for name in GIZMO_STILLS})
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -125,6 +136,10 @@ ROOM_FOCUS_CAMERA = dict(position=[-6.5, 11.2, 13.0], target=[7.2, 1.0, -2.5])
 POST_CARD_CAMERA = dict(position=[-0.6, 2.4, 5.2], target=[2.15, 1.15, 2.286])
 # Garden-side framing of the front porch and its stair at (14, -8) plan feet.
 PORCH_STAIRS_CAMERA = dict(position=[1.2, 3.8, 7.5], target=[4.2672, 0.15, 2.4384])
+# Close-up camera poses for the 3D gizmo opt-in stills (scene metres, L1 cutaway).
+GIZMO_LAMP_CAMERA = dict(position=[5.4, 2.35, -4.1], target=[3.9624, 1.7069, -6.6294])
+GIZMO_AREA_CAMERA = dict(position=[7.4, 4.2, -1.3], target=[5.4864, 2.9870, -3.6576])
+GIZMO_ITEM_CAMERA = dict(position=[6.0, 2.1, -3.1], target=[3.9624, 0.45, -5.5474])
 
 # Evaluated both in Chromium and in the no-browser DOM regression. A ready
 # scene alone says nothing about an authentication overlay covering its canvas.
@@ -220,6 +235,36 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       const mode = shot.split('-').pop();
       ready = ready && !document.getElementById('editor-view-menu')?.open
         && (mode === 'game' ? view.gameView() && view.viewMode() === 'lit' : !view.gameView() && view.viewMode() === mode);
+    }
+  }
+  if (shot === 'twin-gizmo' || shot.startsWith('twin-gizmo-')) {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final && shot !== 'twin-gizmo') {
+      const gizmoRoot = view.scene?.getObjectByName?.('editor-gizmo3d');
+      const primary = window.__twinEditor?.selectionStore?.primary?.();
+      const pressed = id => document.getElementById(id)?.getAttribute('aria-pressed') === 'true';
+      if (shot === 'twin-gizmo-overview') {
+        ready = ready && !window.__editor.selected() && !primary && !gizmoRoot && !view.gameView() && !view.orthoName();
+      } else if (shot === 'twin-gizmo-building-move') {
+        ready = ready && primary?.pieceId === 'synth-house' && pressed('rail-move')
+          && !!gizmoRoot && !view.gameView() && !view.orthoName();
+      } else if (shot === 'twin-gizmo-lamp-rotate') {
+        ready = ready && primary?.pieceId === 'fixture:7a1e8f24-6c3b-4d19-9a04-28b5e1c3f902'
+          && pressed('rail-rotate') && pressed('rail-space') && !!gizmoRoot && !view.gameView();
+      } else if (shot === 'twin-gizmo-area-rotate') {
+        ready = ready && primary?.pieceId === 'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'
+          && pressed('rail-rotate') && !!gizmoRoot && !view.gameView();
+      } else if (shot === 'twin-gizmo-item-scale') {
+        ready = ready && primary?.pieceId === 'demo-sofa' && pressed('rail-scale')
+          && !!gizmoRoot && !view.gameView();
+      } else if (shot === 'twin-gizmo-top-move') {
+        ready = ready && primary?.pieceId === 'synth-house' && pressed('rail-move')
+          && view.orthoName() === 'top' && !!gizmoRoot && !view.gameView();
+      } else if (shot === 'twin-gizmo-game') {
+        ready = ready && primary?.pieceId === 'synth-house' && pressed('rail-move')
+          && view.gameView() === true && ((view.camera.layers.mask & (1 << 29)) === 0)
+          && !!document.querySelector('.editor-shell')?.classList.contains('editor-game-view');
+      }
     }
   }
   if (shot === 'twin-porch-corners') {
@@ -711,7 +756,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -727,6 +772,7 @@ def _still_names(shots):
     return [name for shot in shots for name in (PATH_WIDTH_STILLS if shot == 'path_widths' else
             ORTHO_VIEW_STILLS if shot == 'twin-ortho-views' else
             VIEW_MODE_STILLS if shot == 'twin-view-modes' else
+            GIZMO_STILLS if shot == 'twin-gizmo' else
             ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else
             ('study-standards', 'study-standards-unit') if shot == 'study-standards' else (shot,))]
 
@@ -1218,7 +1264,7 @@ def _capture_pages(served, data, token, out, shots):
                         delete window.__demoOrigPerfNow;
                       }
                     }""")
-        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes') if name in shots]
+        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -1226,7 +1272,8 @@ def _capture_pages(served, data, token, out, shots):
             # resetting selection, camera, level, time and scroll before each.
             browser = desktop.context.browser
             first_editor_shot = editor_shots[0] if editor_shots else 'twin-downspout-hand'
-            with browser.new_context(viewport=dict(width=1600, height=900),
+            editor_viewport = dict(width=1280, height=800) if editor_shots == ['twin-gizmo'] else dict(width=1600, height=900)
+            with browser.new_context(viewport=editor_viewport,
                     device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                     service_workers='block') as editor_context:
                 editor = editor_context.new_page()
@@ -1362,6 +1409,79 @@ def _capture_pages(served, data, token, out, shots):
                               v.render();
                             }""", OVERVIEW_CAMERA)
                             editor.locator('#editor-view-menu').evaluate('(node) => node.open = true')
+                        elif shot == 'twin-gizmo':
+                            from tools.demo_seed import DEMO_AREA_FIXTURE_ID, DEMO_LAMP_ENTITY, DEMO_SCONCE_FIXTURE_ID
+                            editor.evaluate("""(baseline) => {
+                              const v = window.__twin;
+                              v.setView('ext');
+                              if (v.gameView()) document.querySelector('[data-editor-game-view]')?.click();
+                              v.setPerspective();
+                              if (baseline?.camera) v.setCameraState(baseline.camera);
+                              document.getElementById('rail-select')?.click();
+                              if (document.getElementById('rail-space')?.getAttribute('aria-pressed') === 'true')
+                                document.getElementById('rail-space').click();
+                              window.__twinEditor.selectionStore.clear();
+                              v.render();
+                            }""", baseline)
+                            save(editor, 'twin-gizmo-overview', True)
+                            base_pose = baseline.get('camera') if isinstance(baseline, dict) else None
+                            gizmo_stages = (
+                                ('twin-gizmo-building-move', dict(
+                                    view='ext', ortho=None, game=False, tool='move', space='world',
+                                    pose=base_pose,
+                                    ref=dict(kind='building', pieceId='synth-house', buildingId='synth-house'),
+                                )),
+                                ('twin-gizmo-lamp-rotate', dict(
+                                    view='synth-house:L1', ortho=None, game=False, tool='rotate', space='local',
+                                    pose=GIZMO_LAMP_CAMERA,
+                                    ref=dict(kind='light_fixture', pieceId=DEMO_SCONCE_FIXTURE_ID,
+                                             entity_id=DEMO_LAMP_ENTITY, buildingId='synth-house', level='L1'),
+                                )),
+                                ('twin-gizmo-area-rotate', dict(
+                                    view='synth-house:L1', ortho=None, game=False, tool='rotate', space='world',
+                                    pose=GIZMO_AREA_CAMERA,
+                                    ref=dict(kind='light_fixture', pieceId=DEMO_AREA_FIXTURE_ID,
+                                             entity_id='light.demo_moonbeam', buildingId='synth-house', level='L1'),
+                                )),
+                                ('twin-gizmo-item-scale', dict(
+                                    view='synth-house:L1', ortho=None, game=False, tool='scale', space='world',
+                                    pose=GIZMO_ITEM_CAMERA,
+                                    ref=dict(kind='item', pieceId='demo-sofa', buildingId='synth-house', level='L1'),
+                                )),
+                                ('twin-gizmo-top-move', dict(
+                                    view='ext', ortho='top', game=False, tool='move', space='world',
+                                    pose=None,
+                                    ref=dict(kind='building', pieceId='synth-house', buildingId='synth-house'),
+                                )),
+                                ('twin-gizmo-game', dict(
+                                    view='ext', ortho=None, game=True, tool='move', space='world',
+                                    pose=base_pose,
+                                    ref=dict(kind='building', pieceId='synth-house', buildingId='synth-house'),
+                                )),
+                            )
+                            for name, cfg in gizmo_stages:
+                                with _shot_stage(name, SURFACE_LABELS[name], timeout=READY_TIMEOUT):
+                                    editor.evaluate("""async (cfg) => {
+                                      const v = window.__twin;
+                                      const spaceBtn = document.getElementById('rail-space');
+                                      const wantLocal = cfg.space === 'local';
+                                      if (spaceBtn && (spaceBtn.getAttribute('aria-pressed') === 'true') !== wantLocal) spaceBtn.click();
+                                      document.getElementById('rail-' + cfg.tool)?.click();
+                                      v.setView(cfg.view);
+                                      window.__twinEditor.selectionStore.set([cfg.ref]);
+                                      if (v.selectionReady) await Promise.resolve(v.selectionReady);
+                                      if (cfg.ortho) v.setOrtho(cfg.ortho);
+                                      else {
+                                        v.setPerspective();
+                                        if (cfg.pose) v.setCameraState(cfg.pose);
+                                      }
+                                      if (v.gameView() !== !!cfg.game) document.querySelector('[data-editor-game-view]')?.click();
+                                      const rendered = v.afterNextRender();
+                                      v.render();
+                                      await rendered;
+                                    }""", cfg)
+                                save(editor, name, True)
+                            continue
                         elif shot == 'twin-porch-corners':
                             editor.evaluate("() => window.__editor.clickPiece('front-porch', 'synth-house')")
                             _ready_evaluate(editor, 'window.__twin.selectionReady')
@@ -2009,6 +2129,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-view-modes' in shots:
             from tools.demo_seed import seed_view_modes
             seed_view_modes()
+        if 'twin-gizmo' in shots:
+            from tools.demo_seed import seed_gizmo
+            seed_gizmo()
         if 'twin-porch-corners' in shots:
             from tools.demo_seed import seed_porch_corners
             seed_porch_corners()

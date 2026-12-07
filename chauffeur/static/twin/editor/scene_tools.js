@@ -202,7 +202,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       cards.draw(selection);
       delegate?.selectionChanged?.(notification);
     }
-    handles?.refresh(); gizmo?.draw();
+    gizmo?.draw(); handles?.refresh();
     drawDimensions(getPlan(), state);
     if (!refreshingSelection || changed) sceneTree?.reveal(state.id, state.building);
   }
@@ -360,7 +360,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     gizmo?.setSpace?.(space);
     return space;
   }
-  handles = createHandles({ view, getPlan, getSelection: () => selectionStore.members().length > 1 ? {} : handleSelection(), getTool: () => tool, canEdit, drag, onCommit: (operation, options) => op(operation, { ...options, drag: true, selection }),
+  handles = createHandles({ view, getPlan, getSelection: () => selectionStore.members().length > 1 ? {} : handleSelection(), getTool: () => tool, hasGizmo: (id, building) => !!gizmo?.attachedTo?.(id, building), canEdit, drag, onCommit: (operation, options) => op(operation, { ...options, drag: true, selection }),
     onPreview: drawDimensions, onClick: handle => {
       if (handle.kind === 'room_side') select({kind:'porch_side',pieceId:handle.id,buildingId:handle.building,porch:handle.id,edge:handle.edge});
       else cards.showRoofEdge(handle);
@@ -689,7 +689,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (name !== 'select') haLink.cancelPlacement();
     tool = name; onInteract?.();
     for (const id of ['select', 'move', 'rotate', 'scale', 'measure', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking']) el(`rail-${id}`)?.setAttribute('aria-pressed', String(id === name));
-    handles.refresh(); gizmo.draw();
+    gizmo.draw(); handles.refresh();
     for (const source of delegate?.handleSources || []) source.draw?.();
     canvas.style.cursor = name === 'move' ? 'grab' : name === 'select' ? '' : 'crosshair';
     if (name === 'measure') measure.arm();
@@ -1364,7 +1364,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   return {
     clipboard,
     visibility,
-    visibilityChanged() { picker.reset(); handles.refresh(); gizmo.draw(); drawDimensions(); delegate?.visibilityChanged?.(); },
+    visibilityChanged() { picker.reset(); gizmo.draw(); handles.refresh(); drawDimensions(); delegate?.visibilityChanged?.(); },
     revealSelection() { sceneTree?.reveal(delegate?.visibilitySelection?.()?.id || selection?.pieceId); },
     openContextMenu: (event, target) => contextMenu.open(event, target),
     pointerArmedDown,

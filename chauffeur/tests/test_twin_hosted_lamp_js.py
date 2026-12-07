@@ -21,6 +21,7 @@ const { placedCopies } = await import(file('static/twin/bake/model_occluders.js'
 const { objectLightsOf } = await import(file('static/twin/bake/runtime.js'));
 const { hostedLampTransform, buildingTransformToWorld, copyPoint } = await import(file('static/twin/model_anchors.js'));
 const { createGizmo } = await import(file('static/twin/editor/gizmo.js'));
+const { createGizmo3d } = await import(file('static/twin/editor/gizmo3d.js'));
 const { createHandles } = await import(file('static/twin/editor/handles.js'));
 const { selectionFields } = await import(file('static/twin/editor/selection_fields.js'));
 
@@ -450,8 +451,13 @@ try {
     assert.ok(gizmo.handles().some(h => h.kind === 'gizmo_turn'), 'gizmo still offers Rotate on wall-hosted item');
 
     camera.position.set(6 * FT, 5 * FT, -12 * FT); camera.lookAt(6 * FT, 5 * FT, 0); camera.updateMatrixWorld(true);
-    const handles = createHandles({ view, getPlan: () => plan, getSelection: () => selected, getTool: () => 'select', canEdit: () => true, drag: {}, onCommit: o => ops.push(o), signal: abort.signal });
+    const gizmo3d = createGizmo3d({ view: { ...view, scene: new THREE.Scene() }, layer: container, getPlan: () => plan,
+      getSelection: () => selected, getTool: () => tool, canEdit: () => true, op: o => ops.push(o) });
+    tool = 'select'; gizmo3d.draw();
+    const handles = createHandles({ view, getPlan: () => plan, getSelection: () => selected, getTool: () => tool,
+      hasGizmo: (id, bid) => gizmo3d.attachedTo(id, bid), canEdit: () => true, drag: {}, onCommit: o => ops.push(o), signal: abort.signal });
     const startPt = hostPoint(b, b.items[0].host);
+    assert.ok(handles.handles().some(h => h.kind === 'hosted'), 'Select tool keeps hosted origin handle');
     assert.ok(handles.begin(project(startPt)), 'handles starts drag on wall lamp');
     handles.update(project([8, startPt[1], 6.5]), { free: true });
     await handles.finish();
@@ -461,7 +467,24 @@ try {
     near(ops[0].host.at, 8, 1e-2, 'wall lamp slid along wall');
     near(ops[0].host.z, 6.5, 1e-2, 'wall lamp moved up on wall');
 
-    // Ceiling lamp slides across ceiling in Move tool
+    // Hosted DOM origin dot hides when Move/Rotate/Scale attaches the 3D gizmo to the same piece, and returns on Select.
+    const hostedDots = () => container.children
+      .filter(n => n.className === 'editor-handles')
+      .flatMap(n => n.children)
+      .filter(n => n.className.includes('editor-handle-hosted'));
+    for (const active of ['move', 'rotate', 'scale']) {
+      tool = active; gizmo3d.draw(); handles.refresh();
+      assert.equal(gizmo3d.attachedTo('w-lamp', 'b1'), true, `3D gizmo attached to wall lamp on ${active}`);
+      assert.equal(handles.handles().some(h => h.kind === 'hosted'), false, `hosted handle hidden while gizmo owns wall lamp on ${active}`);
+      assert.equal(hostedDots().length, 0, `hosted origin dot hidden in DOM on ${active}`);
+    }
+    tool = 'select'; gizmo3d.draw(); handles.refresh();
+    assert.equal(gizmo3d.attachedTo('w-lamp', 'b1'), false, 'gizmo detached on Select');
+    assert.equal(handles.handles().some(h => h.kind === 'hosted'), true, 'hosted handle restored on Select');
+    assert.equal(hostedDots().length, 1, 'hosted origin dot restored in DOM on Select');
+    gizmo3d.dispose();
+
+    // Ceiling lamp slides across ceiling in Select tool
     selected = { kind: 'item', building: 'b1', id: 'c-lamp', level: 'L1' };
     camera.position.set(6 * FT, 25 * FT, -5 * FT); camera.lookAt(6 * FT, 9 * FT, -5 * FT); camera.updateMatrixWorld(true);
     const ceilStart = hostPoint(b, b.items[1].host);

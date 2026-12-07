@@ -161,8 +161,9 @@ export function createLotTools({ view, getPlan, getSheets, getSelection, select,
   // drop); only new gestures and actions wait for it.
   const available = () => canEdit() && document.getElementById('place-view').hidden;
   const enabled = () => available() && !busy;
-  const sceneTool = () => ['select', 'move', 'rotate'].find(id => document.getElementById(`rail-${id}`).getAttribute('aria-pressed') === 'true');
+  const sceneTool = () => ['select', 'move', 'rotate'].find(id => document.getElementById(`rail-${id}`)?.getAttribute('aria-pressed') === 'true');
   const pauseBuilding = () => pauses.lotPlacement()?.building;
+  const badgesVisible = () => !!pauseBuilding() || document.getElementById('rail-select')?.getAttribute('aria-pressed') === 'true';
   function building(id) {
     // The saved plan answers first: the scene may still be rebuilding the last change.
     const built = getPlan()?.buildings.find(b => b.id === id) || view.plan?.buildings.find(b => b.id === id);
@@ -277,6 +278,18 @@ export function createLotTools({ view, getPlan, getSheets, getSelection, select,
       sheet.userData.reflectionExclude = true;
     }, undefined, () => { if (version === sheetVersion) report(new Error('The plot plan image could not load. Try reopening the editor.')); });
   }
+  function syncBadges() {
+    if (disposed) return;
+    const descriptors = badgesVisible() ? handles() : [];
+    while (rows.length < descriptors.length) {
+      const node = document.createElement('span'); node.className = 'editor-handle editor-lot-handle'; layer.append(node); rows.push(node);
+    }
+    while (rows.length > descriptors.length) rows.pop().remove();
+    descriptors.forEach((h, i) => {
+      rows[i].textContent = h.kind === 'move' ? '↔' : '↻'; rows[i].title = h.kind === 'move' ? 'Move building' : 'Turn building';
+      rows[i].style.left = `${h.screen[0]}px`; rows[i].style.top = `${h.screen[1]}px`;
+    });
+  }
   function refresh() {
     if (disposed) return;
     if (dock) {
@@ -300,15 +313,7 @@ export function createLotTools({ view, getPlan, getSheets, getSelection, select,
     if (gesture?.client && (gesture.hit || gesture.drawing)) update({ pointerId: gesture.pointer,
       clientX: gesture.client[0], clientY: gesture.client[1], shiftKey: gesture.free });
     if (openCard?.building && current()?.id !== openCard.building) closeCard();
-    const descriptors = handles();
-    while (rows.length < descriptors.length) {
-      const node = document.createElement('span'); node.className = 'editor-handle editor-lot-handle'; layer.append(node); rows.push(node);
-    }
-    while (rows.length > descriptors.length) rows.pop().remove();
-    descriptors.forEach((h, i) => {
-      rows[i].textContent = h.kind === 'move' ? '↔' : '↻'; rows[i].title = h.kind === 'move' ? 'Move building' : 'Turn building';
-      rows[i].style.left = `${h.screen[0]}px`; rows[i].style.top = `${h.screen[1]}px`;
-    });
+    syncBadges();
     const wasVisible = !card.hidden;
     card.hidden = !openCard || !available();
     if (dock && wasVisible !== !card.hidden) {
@@ -433,6 +438,7 @@ export function createLotTools({ view, getPlan, getSheets, getSelection, select,
   function hit(event) {
     if (view.gameView?.()) return null;
     if (!enabled() || event.button !== 0 || drawing || !pauseBuilding() && !sceneTool()) return null;
+    if (!badgesVisible()) return null;
     return handles().find(h => distance(h.screen, [event.clientX, event.clientY]) <= HANDLE_HIT_PX) || null;
   }
   function begin(event, handle = hit(event)) {
@@ -559,8 +565,9 @@ export function createLotTools({ view, getPlan, getSheets, getSelection, select,
     pointerDown: begin, pointerMove: update, pointerUp: finish, focusBuilding, showLot,
     cancel() { if (gesture) finish({ pointerId: gesture.pointer }, true); drawing = null; selected = null; closeCard(); },
     dragging: () => !!gesture?.hit || !!gesture?.drawing,
+    draw: syncBadges,
     lotHandles: handles,
-    handles: () => handles().map(h => ({ kind: `building_${h.kind}`, id: h.building, at: [...h.at, 0] })),
+    handles: () => (badgesVisible() ? handles() : []).map(h => ({ kind: `building_${h.kind}`, id: h.building, at: [...h.at, 0] })),
     underlay: () => read() && sheet ? { source: read().source, page: read().page, opacity: .6, visible: sheet.visible && !!sheet.parent } : null,
     lotSuggestions: () => { syncGraphics(); return drawnSuggestions.map(s => ({ id: s.id, outline: s.outline, dashed: true })); },
     drawFootprint(id) {

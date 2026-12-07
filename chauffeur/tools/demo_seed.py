@@ -14,6 +14,7 @@ PANEL_NAME = 'Moonkite demo panel'
 DEMO_LAMP_ENTITY = 'light.demo_floor_lamp'
 DEMO_LAMP_FIXTURE_ID = 'fixture:3c5a6c72-9b4a-4e2d-8f12-71c0a9d4e801'
 DEMO_SCONCE_FIXTURE_ID = 'fixture:7a1e8f24-6c3b-4d19-9a04-28b5e1c3f902'
+DEMO_AREA_FIXTURE_ID = 'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'
 DEMO_PAID_KEY = 'demo-paid-key-placeholder'
 # Explicit reviewed vocabulary, independent of the data collector below.
 INVENTED_TEXT = frozenset((
@@ -1513,6 +1514,36 @@ def seed_lamp_models():
         return model
 
     twin_store.update_model(place, 'edit', note='demo modelled wall sconce and anchored lamp object')
+    return assets
+
+
+def seed_gizmo():
+    """Seed demo furniture, modelled wall sconce and a ceiling downward area light for 3D gizmo captures."""
+    assets = seed_lamp_models()
+    from services import twin_store
+
+    area_fixture = {
+        'id': DEMO_AREA_FIXTURE_ID,
+        'shape': 'area',
+        'ref': 'floor',
+        'building': 'synth-house',
+        'level': 'L1',
+        'at': [18.0, 12.0, 9.8],
+        'size_ft': [4.0, 2.0],
+        'facing': 'down',
+        'rotation_deg': 25.0,
+        'offset_ft': 0.0,
+    }
+
+    def place(before):
+        model = copy.deepcopy(before)
+        fixtures = dict(model.get('light_fixtures') or {})
+        existing = [f for f in fixtures.get('light.demo_moonbeam', []) if f.get('id') != DEMO_AREA_FIXTURE_ID]
+        fixtures['light.demo_moonbeam'] = [*existing, area_fixture]
+        model['light_fixtures'] = fixtures
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo gizmo ceiling area light')
     return assets
 
 

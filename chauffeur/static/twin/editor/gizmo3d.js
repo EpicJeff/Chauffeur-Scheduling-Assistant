@@ -154,6 +154,7 @@ export function createGizmo3d({
   const currentSpace = () => (getSpace ? getSpace() : spaceMode) === 'local' ? 'local' : 'world';
 
   let root = null;
+  let pickerRoot = null;
   let warmGroup = null;
   let items = null; // Map kind -> { visuals: [{ mesh, baseColor, baseOpacity }], picker, localAt }
   let guideMesh = null;
@@ -174,8 +175,19 @@ export function createGizmo3d({
     if (root) return;
     root = new THREE.Group();
     root.name = 'editor-gizmo3d';
+    // Keep hit-testing proxies off view.scene so WebGLRenderer and GTAOPass
+    // never visit, occlude against, or compile shaders for invisible pickers.
+    pickerRoot = new THREE.Group();
+    pickerRoot.name = 'editor-gizmo3d-pickers';
     items = new Map();
-    pickerMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
+    pickerMat = new THREE.MeshBasicMaterial({
+      visible: false,
+      side: THREE.DoubleSide,
+      fog: false,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
 
     const addVisual = (kind, geo, color, renderOrder, extra = {}) => {
       const mat = basicMat(color, extra);
@@ -191,7 +203,7 @@ export function createGizmo3d({
       mesh.frustumCulled = false;
       mesh.userData.gizmoKind = kind;
       mesh.userData.gizmoPriority = priority;
-      root.add(mesh);
+      pickerRoot.add(mesh);
       return mesh;
     };
 
@@ -279,6 +291,7 @@ export function createGizmo3d({
     root.add(arcMesh);
 
     markEditorOverlay(root);
+    markEditorOverlay(pickerRoot);
 
     // Detached warm-up stand-ins for every rendered visual material (skipping invisible pickerMat).
     warmGroup = new THREE.Group();
@@ -708,6 +721,9 @@ export function createGizmo3d({
     root.position.copy(originWorld);
     root.quaternion.copy(frame.quaternion);
     root.scale.setScalar(scale);
+    pickerRoot.position.copy(originWorld);
+    pickerRoot.quaternion.copy(frame.quaternion);
+    pickerRoot.scale.setScalar(scale);
 
     const enabledSet = new Set(enabled.map(([k]) => k));
     activePickers = [];
@@ -725,6 +741,7 @@ export function createGizmo3d({
     if (hoveredKind && !enabledSet.has(hoveredKind)) hoveredKind = null;
     applyHighlight();
     root.updateMatrixWorld(true);
+    pickerRoot.updateMatrixWorld(true);
 
     currentHandles = enabled.map(([kind, axis]) => {
       const entry = items.get(kind);
@@ -751,8 +768,8 @@ export function createGizmo3d({
   }
 
   function raycastPickers(event) {
-    if (!mounted || !activePickers.length || !root) return null;
-    root.updateMatrixWorld(true);
+    if (!mounted || !activePickers.length || !root || !pickerRoot) return null;
+    pickerRoot.updateMatrixWorld(true);
     setRay(event);
     const hits = raycaster.intersectObjects(activePickers, false);
     if (!hits.length) return null;
@@ -1204,11 +1221,14 @@ export function createGizmo3d({
     clear();
     if (root) {
       const seenGeo = new Set(), seenMat = new Set();
-      root.traverse(o => {
-        if (o.geometry && !seenGeo.has(o.geometry)) { seenGeo.add(o.geometry); o.geometry.dispose(); }
-        if (o.material && !seenMat.has(o.material)) { seenMat.add(o.material); o.material.dispose(); }
-      });
+      for (const group of [root, pickerRoot]) {
+        group?.traverse(o => {
+          if (o.geometry && !seenGeo.has(o.geometry)) { seenGeo.add(o.geometry); o.geometry.dispose(); }
+          if (o.material && !seenMat.has(o.material)) { seenMat.add(o.material); o.material.dispose(); }
+        });
+      }
       root = null;
+      pickerRoot = null;
       warmGroup = null;
       items = null;
       guideMesh = null;
@@ -1216,6 +1236,14 @@ export function createGizmo3d({
       arcPositions = null;
       pickerMat = null;
     }
+  }
+
+  function attachedTo(id, building = null) {
+    if (!id) return false;
+    draw();
+    return mounted && currentHandles.length > 0
+      && currentHandles[0].id === id
+      && (currentHandles[0].building ?? null) === (building ?? null);
   }
 
   // Create and warm all gizmo materials once at editor start; keep root detached until selection.
@@ -1232,6 +1260,7 @@ export function createGizmo3d({
     warm,
     clear,
     dispose,
+    attachedTo,
     key: typed.key,
     typedValue: typed.value,
     commit: exact => finish(false, exact),

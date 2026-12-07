@@ -260,6 +260,41 @@ lot.pointerMove(event([31,104]));await release([31,104]);
 assert.equal(calls.at(-1).body.footprint_from,'drawn');
 console.log('  ok an unbuilt footprint can move and be redrawn in the scene');
 
+// Building move/turn DOM badges (.editor-lot-handle) show only under Select;
+// Move, Rotate and Scale hand ownership to the 3D gizmo and hide the badges.
+{
+  selected = { kind: 'building', id: b.id };
+  enabled = true; paused = false;
+  look();
+  const setTool = active => {
+    for (const id of ['select', 'move', 'rotate', 'scale'])
+      el(`rail-${id}`).setAttribute('aria-pressed', String(id === active));
+  };
+  const badgeNodes = () => canvas.parentElement.children
+    .filter(n => n.className === 'editor-handles')
+    .flatMap(n => n.children)
+    .filter(n => n.className.includes('editor-lot-handle'));
+  setTool('select');
+  scheduled();
+  assert.equal(badgeNodes().length, 2, 'Select tool shows both building lot badges');
+  const moveHandle = lot.lotHandles().find(h => h.kind === 'move');
+  assert.ok(moveHandle && lot.hit({ clientX: moveHandle.screen[0], clientY: moveHandle.screen[1], button: 0 }),
+    'Select tool keeps building badge hit-testing active');
+  for (const active of ['move', 'rotate', 'scale']) {
+    setTool(active);
+    lot.draw();
+    assert.equal(badgeNodes().length, 0, `${active} tool hides building lot badges synchronously`);
+    scheduled();
+    assert.equal(badgeNodes().length, 0, `${active} tool keeps building lot badges hidden on refresh`);
+    assert.equal(lot.hit({ clientX: moveHandle.screen[0], clientY: moveHandle.screen[1], button: 0 }), null,
+      `${active} tool suppresses building badge hit-testing`);
+  }
+  setTool('select');
+  scheduled();
+  assert.equal(badgeNodes().length, 2, 'returning to Select restores both building lot badges');
+  console.log('  ok building lot badges show on Select, hide on Move/Rotate/Scale, and return on Select');
+}
+
 const labelLayer=labels();abort.abort();assert.equal(sheet.parent,null);assert.equal(captures.size,0);
 assert.ok(!canvas.parentElement.children.includes(labelLayer),'disposal removes the suggestion overlay');view.dispose();
 console.log('  ok cancellation, read-only state and disposal preserve the saved building');

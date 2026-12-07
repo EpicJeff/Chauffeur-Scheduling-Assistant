@@ -49,7 +49,7 @@ function pathPointNormal(points, i) {
 
 // Screen affordances and hit testing share the same model points. Structural
 // previews stay in drag.js; the server alone decides whether a release fits.
-export function createHandles({ view, getPlan, getSelection, getTool = () => 'move', canEdit, drag, onCommit, onPreview, onClick, signal }) {
+export function createHandles({ view, getPlan, getSelection, getTool = () => 'move', hasGizmo = () => false, canEdit, drag, onCommit, onPreview, onClick, signal }) {
   const canvas = view.renderer3.domElement, host = canvas.parentElement;
   const layer = document.createElement('div'); layer.className = 'editor-handles'; host.append(layer);
   const typed = createTypedValue(layer);
@@ -280,7 +280,8 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       addDormer('dormer_edge', dormer.width / 2, 1);
     }
     const hosted = ['anchors', 'items'].flatMap(list => building[list] || []).find(p => p.id === selected.id);
-    if (hosted && hosted.state !== 'ghost') {
+    if (hosted && hosted.state !== 'ghost'
+      && !(['move', 'rotate', 'scale'].includes(getTool()) && hasGizmo(hosted.id, building.id))) {
       try {
         const surface = building.walls.find(w => w.id === hosted.host.wall)
           || building.rooms.find(r => [hosted.host.floor, hosted.host.ceiling].includes(r.id))

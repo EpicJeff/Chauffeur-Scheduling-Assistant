@@ -244,13 +244,17 @@ for (const [sel, t] of [
   const draws = visibleDrawCount(gizmo.root);
   assert.ok(draws > 0 && draws <= 16, `draw count ${draws} <= 16 for ${sel.kind}/${t}`);
   gizmo.root.traverse(o => {
-    if (o.isMesh && o.material?.visible !== false) {
+    if (o.isMesh) {
+      assert.notEqual(o.material?.visible, false, 'invisible picker proxies must stay detached from view.scene');
       assert.equal(o.material.type, 'MeshBasicMaterial', 'MeshBasicMaterial only');
+      assert.equal(o.material.fog, false, 'gizmo visual material disables fog');
       assert.equal(o.material.depthTest, false, 'depthTest false');
       assert.equal(o.material.depthWrite, false, 'depthWrite false');
       assert.ok(o.renderOrder >= 12, `renderOrder ${o.renderOrder} >= 12`);
     }
   });
+  assert.equal(gizmo.attachedTo(sel.id, sel.building ?? null), true, `attachedTo matches ${sel.kind}/${t}`);
+  assert.equal(gizmo.attachedTo('other-id', sel.building ?? null), false, `attachedTo rejects other piece for ${sel.kind}/${t}`);
 }
 
 // 4. Hover turns handle yellow (#ffd23a) and restores on leave.
