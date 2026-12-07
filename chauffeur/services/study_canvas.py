@@ -32,7 +32,7 @@ MAX_ITEM_LINKS = 30
 MAX_UNIT_LINKS = 100
 
 
-def extract_text(content: bytes, mime: str, name: str) -> str | None:
+def extract_text(content: bytes, mime: str, name: str, *, max_chars=MAX_TEXT_CHARS) -> str | None:
     """Extract the supported document formats, preferring MIME over extension."""
     mime = (mime or '').split(';', 1)[0].strip().lower()
     types = {
@@ -78,13 +78,13 @@ def extract_text(content: bytes, mime: str, name: str) -> str | None:
         else:
             return None
         text = text.replace('\r\n', '\n').replace('\r', '\n')
-        return re.sub(r'\n(?:[ \t]*\n){2,}', '\n\n', text).strip()[:MAX_TEXT_CHARS] or None
+        return re.sub(r'\n(?:[ \t]*\n){2,}', '\n\n', text).strip()[:max_chars] or None
     except Exception:
         return None
 
 
-def html_text(html) -> str:
-    return web.html_to_text(html or '')[:MAX_TEXT_CHARS]
+def html_text(html, *, max_chars=MAX_TEXT_CHARS) -> str:
+    return web.html_to_text(html or '')[:max_chars]
 
 
 def _link_url(href, base):
@@ -209,6 +209,43 @@ def _fetch_public(url, *, max_bytes=None):
         return 'failed'
 
 
+def public_export(url) -> tuple[str, str, bool]:
+    """Map public Google links to exports, preserving a valid document tab."""
+    parsed = urlsplit(url)
+    host = (parsed.hostname or '').lower().rstrip('.')
+    export = False
+    name = unquote(parsed.path.rsplit('/', 1)[-1])
+    if host == 'docs.google.com':
+        doc = re.match(r'^/(document|presentation|spreadsheets)(?:/u/\d+)?/d/([\w-]+)(?:/|$)', parsed.path)
+        if doc:
+            suffix, name = {'document': ('/export?format=txt', 'document.txt'),
+                            'presentation': ('/export/txt', 'slides.txt'),
+                            'spreadsheets': ('/export?format=csv', 'sheet.csv')}[doc[1]]
+            url = f'https://docs.google.com/{doc[1]}/d/{doc[2]}{suffix}'
+            if doc[1] == 'document':
+                tab = (parse_qs(parsed.query).get('tab') or [''])[0]
+                if re.fullmatch(r't\.[A-Za-z0-9_-]{1,64}', tab):
+                    url += '&tab=' + tab
+            export = True
+    elif host == 'drive.google.com':
+        file = re.match(r'^/file(?:/u/\d+)?/d/([\w-]+)(?:/|$)', parsed.path)
+        file_id = file[1] if file else None
+        if not file_id and parsed.path == '/open':
+            file_id = (parse_qs(parsed.query).get('id') or [None])[0]
+        if file_id:
+            url = 'https://drive.google.com/uc?export=download&id=' + quote(file_id, safe='')
+            export = True
+    return url, name, export
+
+
+def export_refused(content, mime, final_url, export) -> bool:
+    """Reject Google sign-in and exports returned as HTML instead of a file."""
+    is_html = (mime or '').split(';', 1)[0].strip().lower() in ('text/html', 'application/xhtml+xml')
+    # Some export refusals omit the HTML content type.
+    looks_html = content.lstrip().lower().startswith((b'<!doctype html', b'<html'))
+    return (urlsplit(final_url).hostname or '').lower().rstrip('.') == 'accounts.google.com' or (export and (is_html or looks_html))
+
+
 def read_link(base, token, course_id, url) -> tuple[str, int | None, str | None]:
     """Read a linked resource once; remote failures never escape to its parent."""
     try:
@@ -236,33 +273,14 @@ def read_link(base, token, course_id, url) -> tuple[str, int | None, str | None]
         if any(host == site or host.endswith('.' + site) for site in
                ('youtube.com', 'youtu.be', 'vimeo.com', 'edpuzzle.com', 'loom.com')):
             return '', None, 'video'
-        export = False
-        name = unquote(parsed.path.rsplit('/', 1)[-1])
-        if host == 'docs.google.com':
-            doc = re.match(r'^/(document|presentation|spreadsheets)(?:/u/\d+)?/d/([\w-]+)(?:/|$)', parsed.path)
-            if doc:
-                suffix, name = {'document': ('/export?format=txt', 'document.txt'),
-                                'presentation': ('/export/txt', 'slides.txt'),
-                                'spreadsheets': ('/export?format=csv', 'sheet.csv')}[doc[1]]
-                url = f'https://docs.google.com/{doc[1]}/d/{doc[2]}{suffix}'
-                export = True
-        elif host == 'drive.google.com':
-            file = re.match(r'^/file(?:/u/\d+)?/d/([\w-]+)(?:/|$)', parsed.path)
-            file_id = file[1] if file else None
-            if not file_id and parsed.path == '/open':
-                file_id = (parse_qs(parsed.query).get('id') or [None])[0]
-            if file_id:
-                url = 'https://drive.google.com/uc?export=download&id=' + quote(file_id, safe='')
-                export = True
+        url, name, export = public_export(url)
         fetched = _fetch_public(url)
         if isinstance(fetched, str):
             return '', None, fetched
         content, mime, final_url = fetched
-        is_html = mime.split(';', 1)[0].strip().lower() in ('text/html', 'application/xhtml+xml')
-        # Some export refusals omit the HTML content type.
-        looks_html = content.lstrip().lower().startswith((b'<!doctype html', b'<html'))
-        if urlsplit(final_url).hostname == 'accounts.google.com' or (export and (is_html or looks_html)):
+        if export_refused(content, mime, final_url, export):
             return '', None, 'sign-in'
+        is_html = mime.split(';', 1)[0].strip().lower() in ('text/html', 'application/xhtml+xml')
         if is_html:
             text = html_text(content.decode('utf-8', errors='replace'))
         else:
