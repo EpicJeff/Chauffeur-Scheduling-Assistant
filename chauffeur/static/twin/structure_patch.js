@@ -295,7 +295,7 @@ export function structurePatch(before, after, stretched = null) {
       if (formChanged) explicitRoofEdit = true;
     }
   }
-  const roofGeometryChanged = [...roofs].some(id => {
+  const hasRoofGeometryChanges = () => [...roofs].some(id => {
     const a = before.roof?.sections?.find(s => s.id === id), b = after.roof?.sections?.find(s => s.id === id);
     if (!a || !b) return false;
     const shape = s => Object.fromEntries(Object.entries(s).filter(([k]) => k !== 'gable_ends'));
@@ -380,8 +380,8 @@ export function structurePatch(before, after, stretched = null) {
   const relations = new Map([before, after].map(b => [b, porchRoofRelations(b)]));
   for (const id of porchRoofs(before, after, porches, rooms, relations)) roofs.add(id);
   expandRoofUnits([before, after].flatMap(b => b.roof?.sections || []), roofs);
-  if (topologyChanged || roofGeometryChanged) affectedRoofs(before, after, walls, rooms, porches, roofs);
-  if (explicitRoofEdit || roofGeometryChanged) {
+  if (topologyChanged || hasRoofGeometryChanges()) affectedRoofs(before, after, walls, rooms, porches, roofs);
+  if (explicitRoofEdit || hasRoofGeometryChanges()) {
     let size;
     do {
       size = roofs.size + porches.size;
@@ -391,6 +391,8 @@ export function structurePatch(before, after, stretched = null) {
   } else {
     closePorchRoofs(before, after, porches, rooms, roofs, relations);
   }
+  // Closure includes roof envelopes followed by topology edits.
+  const roofGeometryChanged = hasRoofGeometryChanges();
   // Roof changes can recut every wall top and ceiling below their old/new
   // coverage. Complete wall profiles are also inputs to roof step faces and
   // supported-roof brackets. Never infer them from already stretched buffers.
@@ -404,6 +406,31 @@ export function structurePatch(before, after, stretched = null) {
   for (const wid of gableOpeningWalls) walls.add(wid);
   const children = new Set();
   const owners = new Set([...walls, ...rooms, ...roofs, ...porches]);
+  // A cut/head storey reads the complete slab and room ceiling coverage.
+  // The stair body, rails, soffit and cut-edge finishes share one cold owner.
+  // Read both snapshots so a room leaving the opening cannot strand a finish.
+  const topologyLevels = new Set(levels);
+  for (const b of [before, after]) for (const [index, stair] of (b.stairs || []).entries()) {
+    if (stair.state === 'ghost' || stair.state === 'proposal') continue;
+    const lower = b.levels.find(l => l.id === stair.level);
+    if (!lower) continue;
+    const upper = b.levels.find(l => l.id === stair.to_level)
+      || b.levels.find(l => Math.abs(l.elevation - stair.rise_to) < 1e-5);
+    const affected = new Set(b.levels.filter(l => l.elevation > lower.elevation && l.elevation <= stair.rise_to).map(l => l.id));
+    affected.add(upper?.id ?? lower.id);
+    const higherSlabs = new Set(stair.ceiling !== 'sloped' || !upper
+      ? b.levels.filter(l => l.elevation > Math.max(upper?.elevation ?? lower.elevation, stair.rise_to)).map(l => l.id) : []);
+    const touchesStorey = [...topologyLevels].some(id => affected.has(id) || higherSlabs.has(id))
+      || (b.rooms || []).some(r => topologyRooms.has(r.id) && (affected.has(r.level) || higherSlabs.has(r.level)));
+    const touchesRoof = (explicitRoofEdit || roofGeometryChanged) && stair.from && stair.to
+      && (b.roof?.sections || []).some(s => roofs.has(s.id)
+        && overlaps(bounds([stair.from, stair.to]), sectionReadBounds(b, s), (stair.width || 3) / 2 + 1 + maxOverhang(s)));
+    if (!touchesStorey && !touchesRoof) continue;
+    owners.add(stair.id || `stair:${index}`);
+    affected.add(lower.id);
+    for (const id of affected) if (id != null) { levels.add(id); owners.add(`floor:${id}`); }
+    for (const r of b.rooms || []) if (affected.has(r.level)) { rooms.add(r.id); owners.add(r.id); }
+  }
   // Register edge-matched porches before collecting their child owners below.
   for (const b of [before, after]) for (const row of porchRoofEdges(b, b.roof?.sections || []))
     if (roofs.has(row.section.id)) {
@@ -431,29 +458,6 @@ export function structurePatch(before, after, stretched = null) {
         rooms.add(r.id); owners.add(r.id);
       }
     }
-  }
-  // A cut/head storey reads the complete slab and room ceiling coverage.
-  // The stair body, rails, soffit and cut-edge finishes share one cold owner.
-  // Read both snapshots so a room leaving the opening cannot strand a finish.
-  const topologyLevels = new Set(levels);
-  for (const b of [before, after]) for (const [index, stair] of (b.stairs || []).entries()) {
-    if (stair.state === 'ghost' || stair.state === 'proposal') continue;
-    const lower = b.levels.find(l => l.id === stair.level);
-    if (!lower) continue;
-    const upper = b.levels.find(l => l.id === stair.to_level)
-      || b.levels.find(l => Math.abs(l.elevation - stair.rise_to) < 1e-5);
-    const affected = new Set(b.levels.filter(l => l.elevation > lower.elevation && l.elevation <= stair.rise_to).map(l => l.id));
-    affected.add(upper?.id ?? lower.id);
-    const touchesStorey = [...topologyLevels].some(id => affected.has(id))
-      || (b.rooms || []).some(r => topologyRooms.has(r.id) && affected.has(r.level));
-    const touchesRoof = (explicitRoofEdit || roofGeometryChanged) && stair.from && stair.to
-      && (b.roof?.sections || []).some(s => roofs.has(s.id) && s.plate > lower.elevation + .5
-        && overlaps(bounds([stair.from, stair.to]), sectionReadBounds(b, s), (stair.width || 3) / 2 + 1 + maxOverhang(s)));
-    if (!touchesStorey && !touchesRoof) continue;
-    owners.add(stair.id || `stair:${index}`);
-    affected.add(lower.id);
-    for (const id of affected) if (id != null) { levels.add(id); owners.add(`floor:${id}`); }
-    for (const r of b.rooms || []) if (affected.has(r.level)) { rooms.add(r.id); owners.add(r.id); }
   }
   for (const b of [before, after]) {
     for (const p of b.openings || []) if (walls.has(p.wall)) owners.add(p.id);

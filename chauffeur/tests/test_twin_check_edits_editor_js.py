@@ -180,17 +180,18 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
   assert.deepEqual(alerts,[]);
   window.dispatchEvent(new Event('pagehide'));console.log('Refresh retries capped at ten; next edit resets the cap');process.exit(0);
  }
- if(config.correction){
+ if(config.correction||config.siteCorrection){
   const seen=[],refreshes=[];
-  editorView.settle=async(p,info)=>{seen.push(info.op);editorView.plan=p;return {path:'deform',selection:info.selection,buildings:['b']};};
+  editorView.settle=async(p,info)=>{seen.push(info.op);editorView.plan=p;return {path:config.siteCorrection?'patch':'deform',siteOnly:!!config.siteCorrection,selection:info.selection,buildings:['b']};};
   editorView.refreshBuildings=async ids=>refreshes.push(ids);
   const gate=deferred();holdResponse=gate;
   const save=hooks.op({op:'set_yard_look',part:'lawn',values:{tint:'#335533'}});
   await until(()=>writes.length===1);
-  plan.buildings[0].name='Server correction';gate.resolve();await save;
+  if(config.siteCorrection)plan.site={...plan.site,lot:[[0,0],[20,0],[20,20],[0,20]]};
+  else plan.buildings[0].name='Server correction';gate.resolve();await save;
   await until(()=>refreshes.length===1);
   assert.deepEqual(seen,['set_yard_look',null],'server corrections are unproven even after a proven op');
-  assert.deepEqual(refreshes,[['b']]);assert.deepEqual(alerts,[]);
+  assert.deepEqual(refreshes,config.siteCorrection?[[]]:[['b']]);assert.deepEqual(alerts,[]);
   window.dispatchEvent(new Event('pagehide'));console.log('Proven-op server correction receives the safety net');process.exit(0);
  }
  if(config.preview){
@@ -311,7 +312,7 @@ if __name__ == '__main__':
     try:
         ids = sorted(set(re.findall(r'id="([\w-]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))) | {'piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect', 'editor-save-state', 'rail-select', 'rail-move', 'rail-rotate', 'rail-scale', 'rail-library'})
         failed = 0
-        for options in ({}, {'persisted': True}, {'retries': True}, {'safety': True}, {'refreshFailures': True}, {'refreshCap': True}, {'correction': True}, {'preview': True}, {'localFailure': True}, {'roofSet': True}, {'serverPost': post_answer()}, {'serverPost': post_answer(True), 'correctPost': True},
+        for options in ({}, {'persisted': True}, {'retries': True}, {'safety': True}, {'refreshFailures': True}, {'refreshCap': True}, {'correction': True}, {'siteCorrection': True}, {'preview': True}, {'localFailure': True}, {'roofSet': True}, {'serverPost': post_answer()}, {'serverPost': post_answer(True), 'correctPost': True},
                         *({'openingCorrection': case} for case in ('proven_src', 'proven_opening_geometry', 'proven_wall_geometry', 'unproven_geometry'))):
             failed += bool(run(DRIVER, {'stubs': STUBS, 'ids': ids, 'case': 'check_edits', **options}, timeout=45))
     finally:

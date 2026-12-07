@@ -33,11 +33,19 @@ DRIVER = replace_checked(DRIVER, "  return url.startsWith('file:')", r"""
       /export async function buildYard\([^\r\n]+\) \{/,
       '$& globalThis.watchedYardBuilds?.push(plan);')};
   }
+  if(url.endsWith('/twin_view.js')){
+    const loaded=next(url,{...ctx,format:'module'});
+    return {...loaded,format:'module',source:String(loaded.source).replace(
+      'function paintSelection({ renderNow = true } = {}) {',
+      'function paintSelection({ renderNow = true } = {}) { globalThis.selectionPaints?.push({plan,boundsCache});')};
+  }
   if(url.endsWith('/structure_patch.js')){
     const loaded=next(url,{...ctx,format:'module'});
     return {...loaded,format:'module',source:String(loaded.source).replace(
       'export function structurePatch(before, after, stretched = null) {',
-      'export function structurePatch(before, after, stretched = null) { if(globalThis.rejectFullPreviewScope)throw Error("Full scope during pointer input");')};
+      'export function structurePatch(before, after, stretched = null) { if(globalThis.rejectFullPreviewScope)throw Error("Full scope during pointer input");').replace(
+      'const roofIds = new Set([before, after].flatMap',
+      'globalThis.gutterCoverageInputs?.push({previous,next,id:after.id}); const roofIds = new Set([before, after].flatMap')};
   }
   return url.startsWith('file:')""")
 DRIVER += r"""
@@ -249,6 +257,123 @@ function stairFixture(ceiling){
  b.rooms.find(r=>r.id==='upper').polygon=[[0,0],[12,0],[12,12],[0,12],[0,5],[8,5],[8,3],[0,3]];
  return p;
 }
+for(const level of ['L1','L2'])await test('stairwell_closes_room_backed_porch_'+level,async()=>{
+ const p=stairFixture('sloped'),b=p.buildings[0],po=b.porches[0];
+ po.level=level;po.polygon=square(24,-8,6);po.floor=level==='L1'?1:10;
+ po.columns=[{id:'post:porch:0',at:[24,-8],size:.5}];po.screened=true;
+ po.stairs=[{id:'pstair:porch:0',at:[27,-8],width_ft:3,riser_in:7,tread_in:11,treads:true}];
+ b.rooms.push({id:'porch',kind:'porch',level,polygon:structuredClone(po.polygon),state:'settled'});
+ const next=structuredClone(p);
+ if(level==='L1')next.buildings[0].roof.sections[0].plate++;
+ else next.buildings[0].walls.find(w=>w.id==='upper-w1').thickness=.75;
+ const v=await mount(p),other=v.groups.levels['b:L1'];
+ try{
+  assert.equal((await v.settle(next)).path,'patch');await idle(v);
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+  const scope=structurePatch(b,next.buildings[0]);
+  for(const id of ['porch','post:porch:0','pstair:porch:0','stairs'])assert.ok(scope.owners.has(id),id);
+  assert.ok(scope.porches.has('porch'));assert.equal(v.groups.levels['b:L1'],other);
+ }finally{v.dispose();}
+});
+for(const edit of ['follow','cape'])await test('stairwell_roof_geometry_'+edit,async()=>{
+ const p=stairFixture('sloped'),b=p.buildings[0];b.roof.sections[0].plate=edit==='cape'?0:10;
+ if(edit==='cape')b.roof.sections[0].pitch=24;
+ const next=structuredClone(p),after=next.buildings[0];
+ if(edit==='cape')after.roof.sections[0].pitch+=12;
+ else{
+  // The lower wall carries a roof envelope without changing its form fields.
+  after.walls.find(w=>w.id==='w1').from[0]++;after.walls.find(w=>w.id==='w1').to[0]++;
+  after.roof.sections[0].rect[2]++;
+  after.roofs[0].area[1][0]++;after.roofs[0].area[2][0]++;
+ }
+ const v=await mount(p);
+ try{
+  assert.equal((await v.settle(next)).path,'patch');await idle(v);
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+  assert.ok(structurePatch(b,after).owners.has('stairs'),'changed roof scopes the stair soffit');
+ }finally{v.dispose();}
+});
+await test('flat_stairwell_reads_higher_slab',async()=>{
+ const p=stairFixture('flat'),b=p.buildings[0];
+ b.levels.push({id:'L3',elevation:18,ceiling:8,outline:square(0,0)});
+ b.rooms.push({id:'third',level:'L3',polygon:square(0,0),state:'settled'});
+ b.roof.sections[0].plate=26;
+ const next=structuredClone(p);next.buildings[0].rooms.find(r=>r.id==='third').polygon=square(6,0);
+ const v=await mount(p);
+ try{
+  assert.equal((await v.settle(next)).path,'patch');await idle(v);
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+  assert.ok(structurePatch(b,next.buildings[0]).owners.has('stairs'));
+ }finally{v.dispose();}
+});
+await test('drainage_checks_receive_only_their_building_slice',async()=>{
+ const p=corpusFixture();for(const b of p.buildings){b.roof.sections[0].gutters={y0:true,y1:true};for(const e of b.roofs||[])for(const edge of e.edges||[])if(edge.setting==='sloped')edge.gutter=true;}
+ const next=structuredClone(p);for(const b of next.buildings)b.walls[0].thickness=.75;
+ const v=await mount(p);
+ try{
+  globalThis.gutterCoverageInputs=[];
+  assert.equal((await v.settle(next)).path,'patch');await idle(v);
+  assert.ok(gutterCoverageInputs.length>=2);
+  for(const {previous,next,id} of gutterCoverageInputs)for(const placement of [previous,next]){
+   assert.ok(placement.runs.every(r=>r.building===id),'coverage must not scan neighbour runs');
+   assert.ok(placement.spouts.every(s=>placement.runs.some(r=>r.id===s.run)),'spout stays with its run');
+  }
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+ }finally{delete globalThis.gutterCoverageInputs;v.dispose();}
+});
+await test('site_only_patch_marks_correction_safety_net',async()=>{
+ const p=corpusFixture(),next=structuredClone(p);next.site.furniture[0].at[0]++;
+ const v=await mount(p);
+ try{
+  const result=await v.settle(next);await idle(v);
+  assert.equal(result.path,'patch');assert.equal(result.siteOnly,true);
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+ }finally{v.dispose();}
+});
+await test('rebase_updates_frozen_domain_matrices_and_sheet_height',async()=>{
+ const p=corpusFixture();p.site.terraces.push({id:'under-a',polygon:square(-6,-6,24),height:0,blend:0});
+ const v=await mount(p),entry=parityBuilt.buildings.get('a');
+ const groups=new Set([...Object.values(entry.domains).flat(),...Object.values(entry.model.groups.levels).flatMap(g=>g.children)]);
+ for(const g of groups){g.updateMatrix();g.matrixAutoUpdate=false;}
+ v.setSheet({buildingId:'a',levelId:'L1',url:'test-sheet',masterSize:[12,12],reg:{scale:1,origin_px:[0,0],offset:[0,0]}});
+ const elevation=v.sheetInfo().elevationFt;
+ const next=structuredClone(p);next.site.terraces.find(t=>t.id==='under-a').height=1;
+ try{
+  assert.equal((await v.settle(next)).path,'patch');await idle(v);
+  assert.equal(v.sheetInfo().elevationFt,elevation+1,'sheet metadata follows base delta');
+  for(const g of groups)assert.equal(g.matrix.elements[13],g.position.y,'frozen local matrix follows base delta');
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+ }finally{v.dispose();}
+});
+await test('settle_paints_selection_from_adopted_plan_and_fresh_bounds',async()=>{
+ const p=corpusFixture(),v=await mount(p),next=structuredClone(p);
+ next.buildings[0].rooms[0].floor_offset_ft=.5;
+ try{
+  globalThis.selectionPaints=[];
+  assert.equal((await v.settle(next)).path,'patch');
+  // Check immediately, before a deferred yard repaint can mask stale data.
+  assert.ok(selectionPaints.length);assert.equal(selectionPaints.at(-1).plan,next);
+  assert.equal(selectionPaints.at(-1).boundsCache,null);
+  await idle(v);const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+ }finally{delete globalThis.selectionPaints;v.dispose();}
+});
+for(const field of ['hardscape','beds','pool'])await test('site_drainage_'+field,async()=>{
+ const {gutterPlacement}=await import(file('static/twin/gutters.js'));
+ const p=corpusFixture(),b=p.buildings[0];b.porches=[];b.roof.sections[0].gutters={y0:true,y1:true};for(const edge of b.roofs[0].edges)if(edge.setting==='sloped')edge.gutter=true;
+ const old=gutterPlacement(p);assert.ok(old.spouts.length,'fixture has drainage');
+ const next=structuredClone(p),spout=old.spouts.find(s=>old.runs.find(r=>r.id===s.run)?.building==='a');
+ const x=spout.outlet.at[0]/.3048,y=-spout.outlet.at[2]/.3048,polygon=square(x-2,y-2,4);
+ if(field==='pool')next.site.pool={polygon:square(x-6,y-6,12),depth:5};
+ else next.site[field]=[{id:'landing',kind:'patio',polygon,elevation:2}];
+ assert.notDeepEqual(gutterPlacement(next).spouts,old.spouts,'site edit moves a downspout');
+ const v=await mount(p),other=v.groups.levels['b:L1'];
+ try{
+  const result=await v.settle(next);await idle(v);
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+  assert.ok(result.path==='patch'||result.fallbacks?.a==='unscoped gutter dependencies');
+  assert.equal(v.groups.levels['b:L1'],other);
+ }finally{v.dispose();}
+});
 await test('tall_roof_porch_post_spout_falls_back_with_cold_parity',async()=>{
  const {gutterPlacement}=await import(file('static/twin/gutters.js'));
  const p=corpusFixture(),b=p.buildings[0],po=b.porches[0];

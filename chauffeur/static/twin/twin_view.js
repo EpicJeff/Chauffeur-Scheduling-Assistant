@@ -1,5 +1,6 @@
 import { fingerprintScene, diffFingerprints, renderRecord } from './scene_parity.js';
-import { gutterPlacement } from './gutters.js';
+import { gutterPlacement, GUTTER_SITE_FIELDS } from './gutters.js';
+import { planHasGutters } from './gutter_presence.js';
 import { porchStairs, stairSide } from './porch_stairs.js';
 import { porchPosts, postRef } from './porch_posts.js';
 import { createSelectionFocus } from './selection_focus.js';
@@ -2197,7 +2198,28 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           || b.levels?.[0]?.id) === id);
       const ids = list => list.map(p => p.id).sort();
       const changed = [], structuralPatches = new Map(), rebased = new Map(), groundPatches = new Set();
-      let nextGutters=null;
+      // Drainage verification visits each run/spout only in its building.
+      const partitionGutters = placement => {
+        const slices = new Map(), runBuildings = new Map();
+        for (const run of placement?.runs || []) {
+          if (!slices.has(run.building)) slices.set(run.building, {runs: [], spouts: []});
+          slices.get(run.building).runs.push(run); runBuildings.set(run.id, run.building);
+        }
+        for (const spout of placement?.spouts || []) slices.get(runBuildings.get(spout.run))?.spouts.push(spout);
+        return slices;
+      };
+      const emptyGutters = {runs: [], spouts: []}, previousGutters = partitionGutters(twin.gutters);
+      let nextGutters = null, nextGuttersByBuilding = null;
+      const ensureGutters = () => {
+        if (!nextGutters) {
+          nextGutters = gutterPlacement(nextPlan);
+          nextGuttersByBuilding = partitionGutters(nextGutters);
+        }
+        return nextGutters;
+      };
+      const gutterSlices = id => [previousGutters.get(id) || emptyGutters, nextGuttersByBuilding.get(id) || emptyGutters];
+      const siteGuttersChanged = GUTTER_SITE_FIELDS.some(field => !same(beforePlan.site?.[field], nextPlan.site?.[field]));
+      if (siteGuttersChanged && (planHasGutters(beforePlan) || planHasGutters(nextPlan))) ensureGutters();
       let rebuild = ghostOpeningPreviews.size > 0 || previous.size !== (nextPlan.buildings || []).length || !same(beforePlan.materials, nextPlan.materials)
         || fixtureModelsKey(beforePlan, kit, tier, {viewing: !editor}) !== fixtureModelsKey(nextPlan, kit, tier, {viewing: !editor});
       for (const after of nextPlan.buildings || []) {
@@ -2209,12 +2231,20 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           // Compare the same building record against both sites: topology is
           // already handled by resolveStructureScope, while grade can change
           // foundation/footing geometry without changing the building record.
-          const siteGroundChanged = !same(beforePlan.site?.terraces, nextPlan.site?.terraces)
-            && buildingKey(beforePlan, after, kit, tier) !== buildingKey(nextPlan, after, kit, tier);
+          // Drainage is proved separately below. Supplying empty slices keeps
+          // this same-record comparison about ground/support geometry only.
+          const siteGroundChanged = siteGuttersChanged
+            && buildingKey(beforePlan, after, kit, tier, {gutters: emptyGutters}) !== buildingKey(nextPlan, after, kit, tier, {gutters: emptyGutters});
           if (delta || siteGroundChanged) {
             groundPatches.add(after.id);
             structural = unionStructureScopes(structural, groundStructureScope(before, after));
             if (delta) rebased.set(after.id, delta);
+          }
+          if (siteGuttersChanged && nextGutters && !same(...gutterSlices(after.id))) {
+            // Site receivers can swivel a distant elbow. Include all porch
+            // mounts and roof owners, then prove their complete cold drainage.
+            const roofs = new Set([before, after].flatMap(b => (b.roof?.sections || []).map(s => s.id)));
+            structural = unionStructureScopes(structural, groundStructureScope(before, after), structurePatch(before, after, {roofs}));
           }
         }
         if (!structural && generatedPorches.get(after.id) !== porchGeometry(after)) {
@@ -2235,7 +2265,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             const shown=allPorches(previous.get(after.id) || {}).find(p=>p.id===porch.id);
             if(level && (!same(shown?.columns,porch.columns) || pendingPostCover.has(after.id)) && !changed.some(c=>c.buildingId===after.id && c.levelId===level))changed.push({buildingId:after.id,levelId:level});
           }
-          nextGutters ||= gutterPlacement(nextPlan);
+          ensureGutters();
           if(!same(nextGutters,twin.gutters))regenerate=true;
           if(regenerate) {
             rebuild=true;
@@ -2246,14 +2276,15 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (!structural && !same(gableOpenings(before), gableOpenings(after))) rebuild = true;
         if (structural) {
           if (!structural.fallback) {
-            nextGutters ||= gutterPlacement(nextPlan);
-            if (groundPatches.has(after.id) && !structureGuttersCovered(twin.gutters, nextGutters, before, after, structural, {buildingOnly: true})) {
+            ensureGutters();
+            const [oldDrainage, newDrainage] = gutterSlices(after.id);
+            if (groundPatches.has(after.id) && !structureGuttersCovered(oldDrainage, newDrainage, before, after, structural, {buildingOnly: true})) {
               // Spouts reach ground and share their roof owners. Recut those
               // owners if grade changes placement, then prove coverage.
               const roofs = new Set([before, after].flatMap(b => (b.roof?.sections || []).map(s => s.id)));
               structural = unionStructureScopes(structural, structurePatch(before, after, {roofs}));
             }
-            if (!structureGuttersCovered(twin.gutters, nextGutters, before, after, structural, {buildingOnly: true})) structural.fallback = 'unscoped gutter dependencies';
+            if (!structureGuttersCovered(oldDrainage, newDrainage, before, after, structural, {buildingOnly: true})) structural.fallback = 'unscoped gutter dependencies';
           }
           // Old drag debt cannot swallow an unrelated edit. These records have
           // their own deform/recut paths; regenerate selectively if the union
@@ -2290,10 +2321,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // Each scoped building proves its own drainage. A changed run in a
       // building with no scope must still take the named fallback; scoping
       // one building cannot silently excuse a neighbour's changed spout.
-      if (nextGutters && structuralPatches.size) for (const after of nextPlan.buildings || []) {
+      if (nextGutters && (siteGuttersChanged || structuralPatches.size)) for (const after of nextPlan.buildings || []) {
         const before = previous.get(after.id);
         if (!before || structuralPatches.has(after.id)) continue;
-        if (!structureGuttersCovered(twin.gutters, nextGutters, before, after,
+        if (!structureGuttersCovered(...gutterSlices(after.id), before, after,
             {roofs: new Set(), porches: new Set()}, {buildingOnly: true})) {
           structuralPatches.set(after.id, unionStructureScopes({fallback: 'unscoped gutter dependencies'}));
           rebuild = true;
@@ -2334,7 +2365,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const patches = [];
         // Placement reads the complete site and neighbouring buildings. Feed
         // that same cold snapshot to each scoped generator, as buildTwin does.
-        nextGutters ||= gutterPlacement(nextPlan);
+        ensureGutters();
         const stamps = new Map([...structuralPatches.keys()].map(id => [id, openingVersions.get(id)]));
         const current = () => !disposed && version === revision && plan === shownPlan
           && !view.isGestureActive?.() && [...stamps].every(([id, stamp]) => openingVersions.get(id) === stamp);
@@ -2397,7 +2428,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             const delta = rebased.get(id);
             const domains = new Set([...Object.values(entry.domains).flat(),
               ...Object.values(entry.model.groups.levels).flatMap(g => g.children)]);
-            for (const group of domains) group.position.y += delta;
+            for (const group of domains) {
+              group.position.y += delta;
+              if (!group.matrixAutoUpdate) group.updateMatrix();
+            }
+            if (sheet && sheetSpec?.buildingId === id) sheet.elevationFt += delta;
             const after = nextPlan.buildings.find(b => b.id === id), base = buildingBase(nextPlan, after);
             for (const level of after.levels) {
               const key = `${id}:${level.id}`;
@@ -2433,7 +2468,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           pendingYardExposure = {cover: twin.skyCover};
           reflections.rebuild(nextPlan, twin.root);
         }
-        paintSelection();
       }
       // Each level compares against the same shown plan; rebuildLevel updates
       // plan itself, so restore that baseline between synchronous deforms.
@@ -2473,6 +2507,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       generatedColumns=new Map(nextPlan.buildings.map(b=>[b.id,structuredClone(allPorches(b))]));
       pieceVisibility?.apply(scene);
       invalidateSelectionBounds();
+      paintSelection();
       view.ready = !disposed && !!twin;
       const stripGrassBlades = s => {
         if (!s?.look) return s || null;
@@ -2513,7 +2548,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
       deferYard(nextPlan, version);
       startBake();
-      return { path: structuralPatches.size || !same(beforePlan.site, nextPlan.site) ? 'patch' : 'deform', selection, buildings: [...new Set(changed.map(c => c.buildingId))] };
+      return { path: structuralPatches.size || !same(beforePlan.site, nextPlan.site) ? 'patch' : 'deform', siteOnly: !structuralPatches.size, selection, buildings: [...new Set(changed.map(c => c.buildingId))] };
       } finally { if (version === revision) view.houseSettling = false; }
     },
     verifyParity() {
