@@ -1,5 +1,5 @@
 import { grassSpecies, coverageBlades, clumpTriangles } from './yard_grass_species.js';
-import { lawnDensity, lawnWidthMm, widthGain } from './grass_field.js';
+import { lawnWidthMm, widthGain } from './grass_field.js';
 import { applyObject, objectShown, objectMaterialKey, sitePieces, syncObjectLight, sourceMaterialOf, expandKeepMaterials } from './objects.js';
 import * as THREE from 'three';
 import { reflectionMaterial } from './reflection_probes.js';
@@ -371,19 +371,17 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // floor_offset_ft. These place models on porches, never shape lawn.
     furniture: bakeSource ? key(null) : key(tier, viewing, grade, own[9], (site.planting || []).filter(p => p.asset?.startsWith('import-')).map(p => fields(p, objectFields)),
       buildings, models.map(id => [id, modelAssetKey(id, kit)]), ...(modelFinishes.length ? [modelFinishes] : [])),
-    // Field positions depend only on lot/grade/cover geometry, lawn identity,
-    // and the tile-shaping look fields (seed and density). Keep today's key
-    // unchanged when no seed or density override is set.
+    // Field positions come from the GPU lattice and lawn texture. Density and
+    // seed are uniforms (no rebuild); lot/grade/cover geometry, lawn identity
+    // and species/clump geometry stay in the key.
     grass: (() => {
       if (bakeSource || !TIERS[tier].lawnBlades) return key(null);
       const look = resolvedLook('lawn', site.look?.lawn);
       const species = grassSpecies(look.type), blades = coverageBlades(species, widthGain(species, lawnWidthMm(look)));
       const defaultSpecies = grassSpecies(), defaultBlades = coverageBlades(defaultSpecies, widthGain(defaultSpecies, lawnWidthMm({})));
       const shapeLook = clumpTriangles(species, blades) !== clumpTriangles(defaultSpecies, defaultBlades) ? [[look.type, blades]] : [];
-      const density = Math.max(.25, Math.min(1, lawnDensity(look) / 600));
-      const tileLook = look.seed !== 0 || density !== 1 ? [[look.seed, density]] : [];
       return key(tier, grade, site.lot, grassCovers(plan, canonicalOutline), finishes(['lot']),
-        TIERS[tier].edgeGrass ? (site.edges || []).map(e => e.polygon || e.points || e.polyline || []) : null, ...tileLook, ...shapeLook);
+        TIERS[tier].edgeGrass ? (site.edges || []).map(e => e.polygon || e.points || e.polyline || []) : null, ...shapeLook);
     })(),
   };
 }
@@ -900,31 +898,25 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         }
       }
       if (fringeCount || previous) await yieldMacrotask();
-      const field = await buildGrassAsync(plan, materialKit, tier, TIERS[tier].lawnBlades && site.lot?.length ? mat('lawn') : null, fringeCount);
-      if (!viewing && site.terraces?.length) for(const tile of field.tiles) tile.userData.instancePiece = index => {
-        const matrix = tile.instanceMatrix.array, x = matrix[index * 16 + 12], y = -matrix[index * 16 + 14];
-        const pad = padAt(x, y);
-        return {kind:pad ? 'pad' : undefined, pieceId:pad?.id};
-      };
-      if (field.mesh) { group.add(field.mesh); const material=field.tiles[0].material; mats.set('yard-blades:' + material.uuid, material); }
+      const field = await buildGrassAsync(plan, materialKit, tier, TIERS[tier].lawnBlades && site.lot?.length ? mat('lawn') : null, fringeCount, { cover: skyCover });
+      if (!viewing && site.terraces?.length && field.jointMesh) {
+        const tile = field.jointMesh;
+        tile.userData.instancePiece = index => {
+          const matrix = tile.instanceMatrix.array, x = matrix[index * 16 + 12], y = -matrix[index * 16 + 14];
+          const pad = padAt(x, y);
+          return {kind:pad ? 'pad' : undefined, pieceId:pad?.id};
+        };
+      }
+      if (field.mesh) {
+        group.add(field.mesh);
+        for (const tile of field.tiles) mats.set('yard-blades:' + tile.material.uuid, tile.material);
+      }
       field.instances += fringeCount; field.draws += fringeCount ? 1 : 0;
       Object.defineProperty(root.userData, 'grass', {value:field});
       stopGrass();
-      if (field.tiles.length) {
+      if (field.jointMesh) {
         await yieldMacrotask();
-        let sliceStart = performance.now();
-        for (const tile of field.tiles) {
-          if (tile.count > 6000 && performance.now() - sliceStart >= 8) {
-            await yieldMacrotask();
-            sliceStart = performance.now();
-          }
-          writeWeatherOpen(tile, skyCover, FT);
-          if (performance.now() - sliceStart >= 18) {
-            await yieldMacrotask();
-            sliceStart = performance.now();
-          }
-        }
-        await yieldMacrotask();
+        writeWeatherOpen(field.jointMesh, skyCover, FT);
       }
     },
   };

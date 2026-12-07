@@ -1214,7 +1214,8 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     }
     for(let node=o;node;node=node.parent)if(node.userData.fixtureModel)return;
     if(o.userData.fixtureModelBatch)return;
-    if(!o.isMesh||!o.geometry?.attributes.position||o.layers.isEnabled(31))return;
+    if(typeof o.userData.setSkyCover==='function')o.userData.setSkyCover(cover);
+    if(!o.isMesh||!o.geometry?.attributes.position||o.layers.isEnabled(31)||o.userData.grassField)return;
     let g=o.geometry;
     const instanceExposure=o.userData.weatherInstanceColor?o.instanceColor:null;
     // Key on where the vertices actually land: a yard built unparented with

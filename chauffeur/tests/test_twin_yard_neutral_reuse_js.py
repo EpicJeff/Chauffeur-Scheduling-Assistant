@@ -51,6 +51,7 @@ registerHooks({
 const {buildTwin} = await import(file('static/twin/twin_generator.js'));
 const {buildYard, YARD_PARTS} = await import(file('static/twin/twin_yard.js'));
 const {buildGrass, buildGrassAsync} = await import(file('static/twin/yard_grass.js'));
+const {rasterLawn} = await import(file('static/twin/grass_lawn_texture.js'));
 const {GRASS_SPECIES} = await import(file('static/twin/yard_grass_species.js'));
 const {mountTwin} = await import(file('static/twin/twin_view.js'));
 const {createSkyCover, writeWeatherOpen} = await import(file('static/twin/sky/sky_cover.js'));
@@ -337,32 +338,21 @@ await test('grass_weather_open_samples_each_instance_once_and_matches_single_pas
   p2.site.look = { lawn: { width_mm: 12 } };
   const y2 = await buildYard(p2, k, 'high', { viewing: true, previous: y1.group, skyCover });
   const callsAfterBuild = staticCalls;
-  const tiles = y2.group.userData.grass.tiles;
-  const tileInstanceCount = tiles.reduce((n, t) => n + t.instanceMatrix.count, 0);
-  const edgeMesh = y2.group.children.find(o => o.isInstancedMesh && o.userData.yardPart === 'grass' && o.userData.yardGrass && !o.userData.weatherInstanceColor);
-  const expectedGrassInstances = tileInstanceCount + (edgeMesh ? edgeMesh.count : 0);
-  assert.equal(callsAfterBuild, expectedGrassInstances, 'writeWeatherOpen(tile) + writeWeatherOpen(root) samples each grass instance once');
+  const field = y2.group.userData.grass;
+  const jointCount = field.jointMesh ? field.jointMesh.instanceMatrix.count : 0;
+  const edgeMesh = y2.group.children.find(o => o.isInstancedMesh && o.userData.yardPart === 'grass' && o.userData.yardGrass && !o.userData.grassField && !o.userData.weatherInstanceColor);
+  const expectedGrassInstances = jointCount + (edgeMesh ? edgeMesh.count : 0);
+  assert.equal(callsAfterBuild, expectedGrassInstances, 'writeWeatherOpen skips GPU field meshes and samples only joint/edge meshes once');
 
   y2.group.userData.adoptParts();
-  assert.equal(staticCalls, callsAfterBuild, 'adoptParts does not resample grass tiles');
-  assert.ok(slabCalls <= expectedGrassInstances, 'slabOpen is never called more than once per grass instance');
+  assert.equal(staticCalls, callsAfterBuild, 'adoptParts does not resample grass');
+  assert.ok(slabCalls <= expectedGrassInstances, 'slabOpen is never called more than once per sampled grass instance');
 
-  // Verify tile instanceColor matches a single fresh writeWeatherOpen(root, skyCover, FT) pass.
+  // Verify field lawn texture matches a fresh rasterLawn pass with the same skyCover.
   skyCover.staticOpen = origStatic;
   skyCover.slabOpen = origSlab;
-  const FT = 0.3048;
-  for (const tile of tiles) {
-    const clone = new THREE.InstancedMesh(tile.geometry, tile.material, tile.instanceMatrix.count);
-    clone.instanceMatrix = new THREE.InstancedBufferAttribute(tile.instanceMatrix.array.slice(), 16);
-    const freshFlags = tile.instanceColor.array.slice();
-    for (let i = 0; i < freshFlags.length; i += 3) freshFlags[i] = 1;
-    clone.instanceColor = new THREE.InstancedBufferAttribute(freshFlags, 3);
-    clone.count = tile.count;
-    clone.userData.weatherInstanceColor = true;
-    writeWeatherOpen(clone, skyCover, FT);
-    assert.deepEqual(tile.instanceColor.array, clone.instanceColor.array, 'sliced per-tile weatherOpen matches single pass');
-    clone.dispose();
-  }
+  const freshRaster = rasterLawn(p2, { cover: skyCover, reachSpread: 1 });
+  assert.deepEqual(field.raster.data, freshRaster.data, 'field lawn texture exposure matches fresh rasterLawn');
 
   const keep = new Set(y2.group.userData.materials.values());
   y1.group.userData.releasePlants(keep);
@@ -605,14 +595,15 @@ await test('buildGrassAsync_matches_buildGrass_bit_for_bit_across_yields', async
   assert.equal(asyncField.jointInstances, syncField.jointInstances);
   assert.equal(asyncField.draws, syncField.draws);
   assert.equal(asyncField.limited, syncField.limited);
-  assert.equal(asyncField.tiles.length, syncField.tiles.length);
-  for (let i = 0; i < syncField.tiles.length; i++) {
-    assert.deepEqual(asyncField.tiles[i].instanceMatrix.array, syncField.tiles[i].instanceMatrix.array);
-    assert.deepEqual(asyncField.tiles[i].instanceColor.array, syncField.tiles[i].instanceColor.array);
-    assert.deepEqual(asyncField.tiles[i].userData.grassSeeds, syncField.tiles[i].userData.grassSeeds);
-    assert.ok(asyncField.tiles[i].boundingBox.equals(syncField.tiles[i].boundingBox));
-    assert.ok(asyncField.tiles[i].boundingSphere.equals(syncField.tiles[i].boundingSphere));
-    assert.ok(asyncField.tiles[i].userData.lodBox.equals(syncField.tiles[i].userData.lodBox));
+  assert.equal(asyncField.salt, syncField.salt);
+  assert.deepEqual(asyncField.layout, syncField.layout);
+  assert.deepEqual(asyncField.raster.data, syncField.raster.data);
+  assert.equal(asyncField.levels.length, syncField.levels.length);
+  for (let i = 0; i < syncField.levels.length; i++) {
+    assert.equal(asyncField.levels[i].count, syncField.levels[i].count);
+    assert.deepEqual(asyncField.levels[i].geometry.attributes.grassBlock.array, syncField.levels[i].geometry.attributes.grassBlock.array);
+    assert.ok(asyncField.levels[i].boundingBox.equals(syncField.levels[i].boundingBox));
+    assert.ok(asyncField.levels[i].boundingSphere.equals(syncField.levels[i].boundingSphere));
   }
   disposeObject(syncField.mesh);
   disposeObject(asyncField.mesh);
@@ -627,18 +618,22 @@ await test('grass_async_placements_are_byte_identical_to_sync_across_species_and
     regions: f.regions,
     animated: f.animated,
     limited: f.limited,
-    spread: f.spread,
+    salt: f.salt,
+    layout: f.layout,
+    raster: bufHash(f.raster.data),
     bladesPerClump: f.bladesPerClump,
     trianglesPerClump: f.trianglesPerClump,
-    tiles: f.tiles.map(t => ({
+    levels: f.levels.map(t => ({
       count: t.count,
-      mat: bufHash(t.instanceMatrix.array),
-      col: bufHash(t.instanceColor.array),
-      seeds: bufHash(t.userData.grassSeeds),
+      blocks: bufHash(t.geometry.attributes.grassBlock.array),
       box: [t.boundingBox.min.toArray(), t.boundingBox.max.toArray()],
       sphere: [t.boundingSphere.center.toArray(), t.boundingSphere.radius],
-      lodBox: [t.userData.lodBox.min.toArray(), t.userData.lodBox.max.toArray()],
     })),
+    joint: f.jointMesh ? {
+      count: f.jointMesh.count,
+      mat: bufHash(f.jointMesh.instanceMatrix.array),
+      col: bufHash(f.jointMesh.instanceColor.array),
+    } : null,
   });
   const lawn = new THREE.MeshStandardMaterial({ color: '#58783b' });
   const speciesList = Object.keys(GRASS_SPECIES);

@@ -89,11 +89,11 @@ await test('clump_stats_fall_back_when_tile_geometry_metadata_is_missing', () =>
 });
 await test('species_preview_swaps_geometry_without_instances_or_programs_and_releases_last_user', () => {
   const a=B.buildGrass(make(),kit(),'medium',lawn()), b=B.buildGrass(make(),kit(),'medium',lawn());
-  const old=a.tiles[0].geometry, matrices=a.tiles.map(t=>t.instanceMatrix), colors=a.tiles.map(t=>t.instanceColor);
-  const key=a.tiles[0].material.customProgramCacheKey();let disposed=0;old.addEventListener('dispose',()=>disposed++);
+  const old=a.tiles[0].geometry, oldBase=old.userData.grassBaseGeometry, blocks=a.levels.map(t=>t.geometry.attributes.grassBlock);
+  const key=a.tiles[0].material.customProgramCacheKey();let disposed=0;oldBase.addEventListener('dispose',()=>disposed++);
   L.applyYardLook(a.mesh,{site:{look:{lawn:{type:'zoysia',width_mm:1.5}}}});
   assert.equal(disposed,0);
-  a.tiles.forEach((t,i)=>{assert.notEqual(t.geometry,old);assert.equal(t.instanceMatrix,matrices[i]);assert.equal(t.instanceColor,colors[i]);});
+  a.levels.forEach((t,i)=>{assert.notEqual(t.geometry,old);assert.equal(t.geometry.attributes.grassBlock,blocks[i]);});
   assert.equal(a.bladesPerClump,24);assert.equal(a.trianglesPerClump,72);
   assert.deepEqual(a.tiles[0].material.userData.grassUniforms.grassSpecies.value.toArray(),S.grassSpecies('zoysia').colour);
   assert.equal(a.tiles[0].material.customProgramCacheKey(),key);
@@ -102,20 +102,21 @@ await test('species_preview_swaps_geometry_without_instances_or_programs_and_rel
   L.applyYardLook(b.mesh,{site:{look:{lawn:{type:'fine_fescue'}}}});assert.equal(disposed,1);
   release(a);release(b);
 });
-await test('triangle_budget_reduces_clumps_and_keys_track_only_nondefault_cost', () => {
+await test('clump_size_adapts_cell0_without_tier_cap_and_keys_track_only_nondefault_cost', () => {
   const p={buildings:[],site:{lot:square(0,0,500)}},q={...p,site:{...p.site,look:{lawn:{type:'zoysia',width_mm:1.5}}}};
   const a=B.buildGrass(p,kit(),'medium',lawn()),b=B.buildGrass(q,kit(),'medium',lawn());
-  assert.ok(b.limited&&b.instances<a.instances);assert.ok(b.instances*b.trianglesPerClump<=T.TIERS.medium.lawnBlades*15);
+  assert.equal(b.limited,false);assert.ok(b.layout.cell0>a.layout.cell0,'larger clump keeps same blades/sqft with wider cell0');
   assert.notEqual(Y.yardPartKeys(p,kit(),'medium').grass,Y.yardPartKeys(q,kit(),'medium').grass);
   assert.equal(Y.yardPartKeys(p,kit(),'medium').grass,Y.yardPartKeys({...p,site:{...p.site,look:{lawn:{type:'centipede'}}}},kit(),'medium').grass);
   release(a);release(b);
 });
-await test('mounted_stats_count_kept_and_current_draws_and_hide_on_low', async () => {
+await test('mounted_stats_count_placed_and_drawn_and_hide_on_low', async () => {
   location.search='?test=1';const v=await mountTwin(new Element(),{plan:make(),kit:kit(),tier:'medium',bake:false});
-  try{const f=v.scene.getObjectByName('yard').userData.grass;for(const t of f.tiles)t.count=Math.min(3,t.instanceMatrix.count);
+  try{const f=v.scene.getObjectByName('yard').userData.grass;for(const t of f.tiles)t.count=Math.min(3*256,t.count);
     const drawn=f.tiles.reduce((n,t)=>n+t.count,0);
-    assert.deepEqual(v.grassStats(),{placed:f.instances*15,drawnNow:drawn*15,triangles:drawn*45,limited:f.limited,tier:'medium'});
-    v.previewYardLook({...make(),site:{...make().site,look:{lawn:{type:'zoysia'}}}});assert.equal(v.grassStats().placed,f.instances*24);
+    assert.deepEqual(v.grassStats(),{placed:f.placedClumps()*15,drawnNow:drawn*15,triangles:drawn*45,limited:false,tier:'medium'});
+    v.previewYardLook({...make(),site:{...make().site,look:{lawn:{type:'zoysia'}}}});
+    assert.equal(v.grassStats().placed,f.placedClumps()*24);
   }finally{v.dispose();}
   const low=await mountTwin(new Element(),{plan:make(),kit:kit(),tier:'low',bake:false});
   try{assert.equal(low.grassStats(),null);}finally{low.dispose();}
@@ -124,14 +125,14 @@ await test('mounted_stats_count_kept_and_current_draws_and_hide_on_low', async (
 await test('stats_exclude_fringe_and_follow_geometry_in_unlit',async()=>{
  location.search='?test=1';const p=make();p.site.edges=[{points:[[1,1],[10,1]]}];
  const v=await mountTwin(new Element(),{plan:p,kit:kit(),tier:'high',bake:false});
- try{const f=v.scene.getObjectByName('yard').userData.grass,kept=f.tiles.reduce((n,t)=>n+t.instanceMatrix.count,0);
-   assert.ok(f.instances>kept,'legacy info includes fringe');assert.equal(v.grassStats().placed,kept*15);
+ try{const f=v.scene.getObjectByName('yard').userData.grass,drawn=f.tiles.reduce((n,t)=>n+t.count,0);
+   assert.ok(f.instances>drawn,'legacy info includes fringe');assert.equal(v.grassStats().placed,f.placedClumps()*15);
    v.setUnlit(true);v.previewYardLook({...p,site:{...p.site,look:{lawn:{type:'fine_fescue',width_mm:.5}}}});
-   assert.equal(v.grassStats().placed,kept*36);assert.equal(f.trianglesPerClump,36);
+   assert.equal(v.grassStats().placed,f.placedClumps()*36);assert.equal(f.trianglesPerClump,36);
  }finally{v.dispose();}
 });
 
-await test('no_look_and_default_look_match_today_matrices_and_part_key_exactly', () => {
+await test('no_look_and_default_look_match_today_raster_and_part_key_exactly', () => {
   const plain = make();
   const explicitDefault = make({lawn: {type: 'lawn', seed: 0, cut: .33, width_mm: null, fuzz: .5, blades_per_sqft: 600, tint: null, tint_amount: 0, variation: 1}});
   const uniformOnly = make({lawn: {cut: .9, width_mm: 4.8, fuzz: 1, variation: 1.8, tint: '#aa6622', tint_amount: .6}});
@@ -147,103 +148,78 @@ await test('no_look_and_default_look_match_today_matrices_and_part_key_exactly',
   const fPlain = B.buildGrass(plain, k, 'medium', lawn());
   const fDefault = B.buildGrass(explicitDefault, k, 'medium', lawn());
   assert.equal(fDefault.instances, fPlain.instances);
-  assert.equal(fDefault.tiles.length, fPlain.tiles.length);
-  for (let t = 0; t < fPlain.tiles.length; t++) {
-    assert.deepEqual(fDefault.tiles[t].instanceMatrix.array, fPlain.tiles[t].instanceMatrix.array);
-    assert.deepEqual(fDefault.tiles[t].instanceColor.array, fPlain.tiles[t].instanceColor.array);
+  assert.equal(fDefault.salt, fPlain.salt);
+  assert.deepEqual(fDefault.layout, fPlain.layout);
+  assert.deepEqual(fDefault.raster.data, fPlain.raster.data);
+  assert.equal(fDefault.levels.length, fPlain.levels.length);
+  for (let t = 0; t < fPlain.levels.length; t++) {
+    assert.deepEqual(fDefault.levels[t].geometry.attributes.grassBlock.array, fPlain.levels[t].geometry.attributes.grassBlock.array);
   }
   release(fPlain); release(fDefault);
 });
 
-await test('seed_changes_scatter_positions_at_same_count_and_seed_0_is_exact', () => {
+await test('seed_changes_salt_and_scatter_positions_at_same_layout', () => {
   const k = kit();
   const p0 = make({lawn: {seed: 0}}), p42 = make({lawn: {seed: 42}});
   const f0 = B.buildGrass(p0, k, 'medium', lawn());
   const f42 = B.buildGrass(p42, k, 'medium', lawn());
-  assert.ok(Math.abs(f42.instances - f0.instances) <= Math.max(20, f0.instances * .01),
-    `seed changed count unexpectedly: ${f0.instances} vs ${f42.instances}`);
-  const pos0 = new Set(flatten(f0).map(r => `${r[12].toFixed(4)}:${r[14].toFixed(4)}`));
-  let same = 0;
-  for (const r of flatten(f42)) if (pos0.has(`${r[12].toFixed(4)}:${r[14].toFixed(4)}`)) same++;
-  assert.ok(same < f42.instances * .05, `seed 42 should move clump scatter (same=${same}/${f42.instances})`);
-  // On a large lot, seed keeps the same clump count (modulo <= a handful of skirt corner cells).
-  const capped = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 500, 500)}};
-  const c0 = B.buildGrass(capped, k, 'medium', lawn());
-  const c7 = B.buildGrass({...capped, site: {...capped.site, look: {lawn: {seed: 7}}}}, k, 'medium', lawn());
-  assert.ok(Math.abs(c7.instances - c0.instances) <= 10, `large lot seed changed count: ${c0.instances} vs ${c7.instances}`);
-  release(f0); release(f42); release(c0); release(c7);
+  assert.notEqual(f42.salt, f0.salt, 'seed 42 changes uint32 salt');
+  assert.deepEqual(f42.layout, f0.layout, 'seed keeps identical lattice layout');
+  let moved = 0;
+  for (let ix = 0; ix < 20; ix++) for (let iy = 0; iy < 20; iy++) {
+    const [x0, y0] = F.cellRoot(f0.layout, ix, iy, f0.salt);
+    const [x42, y42] = F.cellRoot(f42.layout, ix, iy, f42.salt);
+    if (Math.hypot(x42 - x0, y42 - y0) > 1e-4) moved++;
+  }
+  assert.ok(moved > 390, `seed 42 should move scatter roots (moved=${moved}/400)`);
+  release(f0); release(f42);
 });
 
-await test('density_halves_count_stays_within_budget_and_lod_agrees_with_gpu_seed', () => {
+await test('density_scales_cell0_and_camera_blocks_without_capping_near', () => {
   const k = kit();
   const full = B.buildGrass(make(), k, 'high', lawn());
   const half = B.buildGrass(make({lawn: {blades_per_sqft: 300}}), k, 'high', lawn());
   const quarter = B.buildGrass(make({lawn: {blades_per_sqft: 150}}), k, 'high', lawn());
-  assert.ok(half.instances <= T.TIERS.high.lawnBlades);
-  assert.ok(Math.abs(half.instances / full.instances - .5) < .02,
-    `density 0.5 gave ${half.instances}/${full.instances}`);
-  assert.ok(Math.abs(quarter.instances / full.instances - .25) < .02,
-    `density 0.25 gave ${quarter.instances}/${full.instances}`);
-  assert.equal(half.draws, half.tiles.length);
-  assert.ok(half.tiles.every(t => t.count > 0 && t.instanceMatrix.count > 0));
-  // Thinning is nested/stable: every quarter clump position exists in half, and every half in full.
-  const keyOf = r => `${r[12].toFixed(4)}:${r[14].toFixed(4)}`;
-  const fullSet = new Set(flatten(full).map(keyOf));
-  const halfSet = new Set(flatten(half).map(keyOf));
-  for (const r of flatten(half)) assert.ok(fullSet.has(keyOf(r)), 'density 0.5 must be subset of 1.0');
-  for (const r of flatten(quarter)) assert.ok(halfSet.has(keyOf(r)), 'density 0.25 must be subset of 0.5');
-  // CPU grassSeeds and GPU instanceColor.g agree across distance LOD updates.
+  assert.ok(Math.abs(half.layout.cell0 / full.layout.cell0 - Math.SQRT2) < 1e-9);
+  assert.ok(Math.abs(quarter.layout.cell0 / full.layout.cell0 - 2) < 1e-9);
+  assert.equal(half.draws, half.levels.length);
+  assert.equal(half.limited, false);
   const FT = .3048;
   half.mesh.scale.setScalar(FT); half.mesh.updateMatrixWorld(true);
   full.mesh.scale.setScalar(FT); full.mesh.updateMatrixWorld(true);
-  const camera = new THREE.PerspectiveCamera();
-  camera.position.set(12, 45, -12);
+  const camera = new THREE.PerspectiveCamera(50, 16 / 9, .1, 500);
+  camera.position.set(40 * FT, 15 * FT, -35 * FT);
+  camera.lookAt(40 * FT, 0, -35 * FT);
+  camera.updateMatrixWorld(true);
   full.update(5, null, 180, camera);
   half.update(5, null, 180, camera);
-  const fullFar = full.tiles.reduce((n, t) => n + t.count, 0);
-  const halfFar = half.tiles.reduce((n, t) => n + t.count, 0);
-  assert.ok(halfFar < fullFar * .6, `overview/far count should also thin (half=${halfFar}, full=${fullFar})`);
-  for (const tile of half.tiles) {
-    const a = tile.instanceMatrix.array, root = new THREE.Vector3();
-    for (let i = 0; i < tile.instanceMatrix.count; i++) {
-      const cpuSeed = tile.userData.grassSeeds[i];
-      const gpuSeed = tile.instanceColor.getY(i);
-      assert.ok(Math.abs(cpuSeed - gpuSeed) < 1e-6, 'CPU seed must match GPU instanceColor.g');
-      if (i > 0) assert.ok(cpuSeed >= tile.userData.grassSeeds[i - 1], 'seeds stay sorted');
-      root.fromArray(a, i * 16 + 12).applyMatrix4(tile.matrixWorld);
-      const keep = B.grassKeep(root.distanceTo(camera.position));
-      if (gpuSeed < keep + B.GRASS_FADE_MARGIN) assert.ok(i < tile.count, 'every visible GPU clump is submitted');
-    }
-  }
+  const fullDrawn = full.levels.reduce((n, t) => n + t.count, 0);
+  const halfDrawn = half.levels.reduce((n, t) => n + t.count, 0);
+  assert.ok(halfDrawn < fullDrawn * .7, `half density draws fewer blocks (half=${halfDrawn}, full=${fullDrawn})`);
   release(full); release(half); release(quarter);
 });
 
-await test('seed_and_density_change_only_grass_part_key_and_reuse_other_parts', async () => {
+await test('seed_and_density_are_uniforms_and_reuse_all_yard_parts', async () => {
   const k = kit(), basePlan = make();
   const baseKeys = Y.yardPartKeys(basePlan, k, 'medium');
   const seedKeys = Y.yardPartKeys(make({lawn: {seed: 9}}), k, 'medium');
   const densKeys = Y.yardPartKeys(make({lawn: {blades_per_sqft: 360}}), k, 'medium');
   for (const part of Y.YARD_PARTS) {
-    if (part === 'grass') {
-      assert.notEqual(seedKeys.grass, baseKeys.grass);
-      assert.notEqual(densKeys.grass, baseKeys.grass);
-    } else {
-      assert.equal(seedKeys[part], baseKeys[part], `seed must not invalidate ${part}`);
-      assert.equal(densKeys[part], baseKeys[part], `density must not invalidate ${part}`);
-    }
+    assert.equal(seedKeys[part], baseKeys[part], `seed must not invalidate ${part}`);
+    assert.equal(densKeys[part], baseKeys[part], `density must not invalidate ${part}`);
   }
   const y0 = await Y.buildYard(basePlan, k, 'medium');
-  const y1 = await Y.buildYard(make({lawn: {seed: 9}}), k, 'medium', {previous: y0.group});
-  assert.deepEqual(y1.group.userData.yardRebuiltParts, ['grass']);
+  const y1 = await Y.buildYard(make({lawn: {seed: 9, blades_per_sqft: 360}}), k, 'medium', {previous: y0.group});
+  assert.deepEqual(y1.group.userData.yardRebuiltParts, []);
   const y2 = await Y.buildYard(make({lawn: {seed: 9, cut: .9, tint: '#886622', tint_amount: .5}}), k, 'medium', {previous: y1.group});
   assert.deepEqual(y2.group.userData.yardRebuiltParts, []);
   disposeObject(y0.group); disposeObject(y1.group); disposeObject(y2.group);
 });
 
-await test('grassLook_uniform_vertex_only_cache_key_5_and_shader_gains', () => {
+await test('grassLook_uniform_vertex_only_field_cache_key_and_shader_gains', () => {
   const src = lawn(), m = B.grassMaterial(src);
-  assert.equal(m.customProgramCacheKey(), 'yard-grass-tiles-5');
-  assert.equal(m.userData.unlitHook.key(), 'yard-grass-tiles-5|matcap');
+  assert.equal(m.customProgramCacheKey(), 'yard-grass-field-1');
+  assert.equal(m.userData.unlitHook.key(), 'yard-grass-field-1|matcap');
   assert.deepEqual(m.userData.grassUniforms.grassLook.value.toArray(), [1, 1, 1, 1]);
 
   const std = compile(m, 'standard');
@@ -340,7 +316,7 @@ await test('tint_applies_on_cpu_without_mutating_source_and_works_on_low_tier_te
   disposeObject(yLow.group);
 });
 
-await test('budget_hook_reports_limited_and_view_grassDensityBudget_matches', async () => {
+await test('budget_hook_never_caps_near_density_on_gpu_field', async () => {
   const k = kit();
   const small = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 30, 30)}};
   const huge = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 400, 400)}};
@@ -348,7 +324,7 @@ await test('budget_hook_reports_limited_and_view_grassDensityBudget_matches', as
   const fHuge = B.buildGrass(huge, k, 'medium', lawn());
   const fLow = B.buildGrass(huge, k, 'low', lawn());
   assert.equal(fSmall.limited, false, 'small high-tier lawn is not budget-limited');
-  assert.equal(fHuge.limited, true, 'huge medium-tier lawn is budget-limited');
+  assert.equal(fHuge.limited, false, 'GPU field never caps near density on large lots');
   assert.equal(fLow.limited, false, 'low tier has no blades so not density-budget-limited');
   release(fSmall); release(fHuge); release(fLow);
 
@@ -356,7 +332,7 @@ await test('budget_hook_reports_limited_and_view_grassDensityBudget_matches', as
   const vSmall = await mountTwin(new Element(), {plan: small, kit: kit(), tier: 'high', bake: false});
   try { assert.equal(vSmall.grassDensityBudget(), null); } finally { vSmall.dispose(); }
   const vHuge = await mountTwin(new Element(), {plan: huge, kit: kit(), tier: 'medium', bake: false});
-  try { assert.deepEqual(vHuge.grassDensityBudget(), {limited: true, tier: 'medium'}); } finally { vHuge.dispose(); }
+  try { assert.equal(vHuge.grassDensityBudget(), null); } finally { vHuge.dispose(); }
   const vLow = await mountTwin(new Element(), {plan: huge, kit: kit(), tier: 'low', bake: false});
   try { assert.equal(vLow.grassDensityBudget(), null); } finally { vLow.dispose(); }
 });
@@ -379,19 +355,13 @@ function rewriteAddXZ(code) {
 
 function buildShaderDeformer(vertexShader) {
   const start = vertexShader.indexOf('float grassBladeA');
-  const end = vertexShader.indexOf('vGrass =');
+  const end = vertexShader.indexOf('transformed *= grassScale;');
   assert.ok(start > 0 && end > start, 'vertex shader must contain grass deformation block');
   const block = rewriteAddXZ(vertexShader.slice(start, end)
     .replace(/^\s*\/\/.*$/gm, '')
     .replace(/\bfloat\s+/g, 'let ')
-    .replace(/\bvec2\s+wind\s*=\s*grassWind\s*\*\s*([^;]+);/g,
-      'let wind = [grassWind.x * ($1), grassWind.y * ($1)];')
-    .replace(/transformed\.xz\s*\+=\s*vec2\(dot\(instanceMatrix\[0\]\.xz,\s*wind\),\s*dot\(instanceMatrix\[2\]\.xz,\s*wind\)\)\s*\/\s*max\(dot\(instanceMatrix\[0\]\.xz,\s*instanceMatrix\[0\]\.xz\),1e-6\);/g,
-      '{ const _d = Math.max(m0x*m0x + m0z*m0z, 1e-6); transformed.x += (m0x*wind[0] + m0z*wind[1]) / _d; transformed.z += (m2x*wind[0] + m2z*wind[1]) / _d; }')
     .replace(/transformed\.xz\s*\*=\s*([^;]+);/g,
-      '{ const _k = ($1); transformed.x *= _k; transformed.z *= _k; }')
-    .replace(/transformed\s*\*=\s*([^;]+);/g,
-      '{ const _k = ($1); transformed.x *= _k; transformed.y *= _k; transformed.z *= _k; }'));
+      '{ const _k = ($1); transformed.x *= _k; transformed.z *= _k; }'));
   return new Function(
     'transformed', 'grassShape', 'grassSeed', 'grassJoint', 'grassKeep', 'grassScale',
     'grassLook', 'grassRoot', 'grassTime', 'grassWind', 'm0x', 'm0z', 'm2x', 'm2z', 'grassBladeRoot',
@@ -493,153 +463,57 @@ await test('unlit_mode_applies_grassLook_and_tint_and_keeps_them_after_unlit_off
   }
 });
 
-await test('distance_lod_uses_todays_footprint_box_not_the_wide_culling_bounds', () => {
+await test('level_bounds_and_spheres_expand_on_max_look_and_restore_without_rebuild', () => {
   const big = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 500, 500)}};
   const f = B.buildGrass(big, kit(), 'medium', lawn());
-  const camera = {getWorldPosition: v => v.set(250, 6, -40)};
-  const p = {x: 250, y: 6, z: -40};
-  const checkLod = (expectWider) => {
-    f.update(1, null, 0, camera);
-    for (const tile of f.tiles) {
-      const lod = tile.userData.lodBox, box = tile.boundingBox;
-      assert.ok(lod && box.containsBox(lod), 'LOD box sits inside the culling box');
-      if (expectWider) {
-        assert.equal(+(box.min.x - lod.min.x).toFixed(6) < 0, true, 'culling box is wider than the LOD box under max look');
-      } else {
-        assert.ok(box.equals(lod), 'at no look, culling box matches today footprint box exactly');
-      }
-      const world = lod.clone().applyMatrix4(tile.matrixWorld);
-      const dx = Math.max(world.min.x - p.x, 0, p.x - world.max.x), dy = Math.max(world.min.y - p.y, 0, p.y - world.max.y);
-      const dz = Math.max(world.min.z - p.z, 0, p.z - world.max.z);
-      assert.equal(tile.count, B.grassCountForDistance(tile.userData.grassSeeds, Math.hypot(dx, dy, dz)));
-    }
-  };
-  checkLod(false);
+  const initialBoxes = f.levels.map(t => t.boundingBox.clone());
+  const initialSpheres = f.levels.map(t => t.boundingSphere.clone());
+  const initialBoxRefs = f.levels.map(t => t.boundingBox);
+  const initialSphereRefs = f.levels.map(t => t.boundingSphere);
+  const initialMats = f.levels.map(t => t.material);
+  const initialBlocks = f.levels.map(t => t.geometry.attributes.grassBlock);
+  const initialProgramKey = f.levels[0].material.customProgramCacheKey();
+  const initialClumpHeight = f.clumpHeight;
+
+  // Applying max look updates bounds and clumpHeight in place without rebuilding materials or block buffers.
   L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, width_mm: 12, fuzz: 1, variation: 2}}}});
-  checkLod(true);
-  release(f);
-});
-
-await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_rebuild', () => {
-  const big = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 500, 500)}};
-  const f = B.buildGrass(big, kit(), 'medium', lawn());
-  const std = compile(f.tiles[0].material, 'standard');
-  const deform = buildShaderDeformer(std.vertexShader);
-
-  // At no look, every tile's boundingBox and boundingSphere match today's exact bounds (2.2 pad, +0.7 top).
-  const todayBox = new THREE.Box3(), todaySphere = new THREE.Sphere();
-  for (const tile of f.tiles) {
-    const arr = tile.instanceMatrix.array;
-    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-    for (let i = 0; i < tile.instanceMatrix.count; i++) {
-      const off = i * 16;
-      const x = arr[off + 12], y = arr[off + 13], z = arr[off + 14];
-      if (x < x0) x0 = x; if (x > x1) x1 = x;
-      if (y < y0) y0 = y; if (y > y1) y1 = y;
-      if (z < z0) z0 = z; if (z > z1) z1 = z;
-    }
-    todayBox.min.set(x0 - 2.2, y0 - .1, z0 - 2.2);
-    todayBox.max.set(x1 + 2.2, y1 + .7, z1 + 2.2);
-    todayBox.getBoundingSphere(todaySphere);
-    assert.ok(tile.boundingBox.equals(todayBox), 'no-look boundingBox equals today (2.2 pad, +0.7 top) exactly');
-    assert.ok(tile.boundingSphere.equals(todaySphere), 'no-look boundingSphere equals today sphere exactly');
-  }
-
-  const initialBoxes = f.tiles.map(t => t.boundingBox.clone());
-  const initialSpheres = f.tiles.map(t => t.boundingSphere.clone());
-  const initialBoxRefs = f.tiles.map(t => t.boundingBox);
-  const initialSphereRefs = f.tiles.map(t => t.boundingSphere);
-  const initialMats = f.tiles.map(t => t.material);
-  const initialMatrices = f.tiles.map(t => t.instanceMatrix);
-  const initialColors = f.tiles.map(t => t.instanceColor);
-  const initialProgramKey = f.tiles[0].material.customProgramCacheKey();
-
-  // Applying max look updates bounds in place without rebuilding geometry, matrices, or programs.
-  L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, width_mm: 12, fuzz: 1, variation: 2}}}});
-  f.tiles.forEach((t, i) => {
+  assert.ok(f.clumpHeight > initialClumpHeight, 'clumpHeight expands for taller look');
+  f.levels.forEach((t, i) => {
     assert.equal(t.geometry.userData.grassGeometry.blades, S.coverageBlades(S.grassSpecies(), F.widthGain(S.grassSpecies(), 12)));
     assert.equal(t.material, initialMats[i], 'material must not rebuild on look change');
     assert.equal(t.material.customProgramCacheKey(), initialProgramKey, 'program key must not change on look change');
-    assert.equal(t.instanceMatrix, initialMatrices[i], 'instanceMatrix must not rebuild on look change');
-    assert.equal(t.instanceColor, initialColors[i], 'instanceColor must not rebuild on look change');
+    assert.equal(t.geometry.attributes.grassBlock, initialBlocks[i], 'grassBlock must not rebuild on look change');
     assert.equal(t.boundingBox, initialBoxRefs[i], 'boundingBox updates in place');
     assert.equal(t.boundingSphere, initialSphereRefs[i], 'boundingSphere updates in place');
     assert.ok(t.boundingBox.containsBox(initialBoxes[i]) && !t.boundingBox.equals(initialBoxes[i]),
-      'max look expands boundingBox past today bounds');
-  });
-  L.applyYardLook(f.mesh, {site: {}});
-  f.tiles.forEach((t, i) => {
-    assert.equal(t.geometry, B.bladeGeometry(S.grassSpecies(), 15), 'reset restores default-width geometry');
-    assert.ok(t.boundingBox.equals(initialBoxes[i]), 'default species reset restores exact today boundingBox');
-    assert.ok(t.boundingSphere.equals(initialSpheres[i]), 'default species reset restores exact today boundingSphere');
+      'max look expands boundingBox past default bounds');
   });
 
-  const windCases = [{x: 0, y: 0}, {x: 1, y: 0}, {x: -1, y: 0}, {x: 0, y: 1}, {x: 0, y: -1}];
-  const m = new THREE.Matrix4(), v = new THREE.Vector3(), shape = {x: 0, y: 0, z: 0, w: 0}, root = {x: 0, y: 0, z: 0}, bladeRoot = {x: 0, y: 0};
+  // Resetting look restores default geometry and bounds without rebuilding.
+  L.applyYardLook(f.mesh, {site: {}});
+  f.levels.forEach((t, i) => {
+    assert.equal(t.geometry.userData.grassBaseGeometry, B.bladeGeometry(S.grassSpecies(), 15), 'reset restores default-width geometry');
+    assert.equal(t.geometry.attributes.grassBlock, initialBlocks[i], 'grassBlock stays unchanged on reset');
+    assert.ok(t.boundingBox.equals(initialBoxes[i]), 'default species reset restores exact default boundingBox');
+    assert.ok(t.boundingSphere.equals(initialSpheres[i]), 'default species reset restores exact default boundingSphere');
+  });
+
+  // Species swap keeps block buffers and updates boxes in place.
   for (const type of Object.keys(S.GRASS_SPECIES)) {
     L.applyYardLook(f.mesh, {site: {look: {lawn: {type, cut: 1, width_mm: 12, fuzz: 1, variation: 2}}}});
-    f.tiles.forEach((tile,i)=>{
-      assert.equal(tile.instanceMatrix,initialMatrices[i],`${type}: matrices retained on species swap`);
-      assert.equal(tile.boundingBox,initialBoxRefs[i],`${type}: box updated in place`);
-      assert.equal(tile.boundingSphere,initialSphereRefs[i],`${type}: sphere updated in place`);
+    f.levels.forEach((tile, i) => {
+      assert.equal(tile.geometry.attributes.grassBlock, initialBlocks[i], `${type}: grassBlock retained on species swap`);
+      assert.equal(tile.boundingBox, initialBoxRefs[i], `${type}: box updated in place`);
+      assert.equal(tile.boundingSphere, initialSphereRefs[i], `${type}: sphere updated in place`);
     });
-    const grassLook = f.tiles[0].material.userData.grassUniforms.grassLook.value;
-    const posAttr = f.tiles[0].geometry.attributes.position;
-    const shapeAttr = f.tiles[0].geometry.attributes.grassShape;
-    const bladeRootAttr = f.tiles[0].geometry.attributes.grassBladeRoot;
-    let outsideBox = 0, outsideSphere = 0, maxBoxOver = 0, maxSphereOver = 0;
-    for (const tile of f.tiles) {
-      const arr = tile.instanceMatrix.array, box = tile.boundingBox, sph = tile.boundingSphere;
-      for (let i = 0; i < tile.instanceMatrix.count; i++) {
-        const off = i * 16;
-        const seed = tile.instanceColor.getY(i);
-        const joint = 1 - tile.instanceColor.getZ(i);
-        root.x = arr[off + 12]; root.y = arr[off + 13]; root.z = arr[off + 14];
-        const m0x = arr[off], m0z = arr[off + 2], m2x = arr[off + 8], m2z = arr[off + 10];
-        m.fromArray(arr, off);
-        for (const wind of windCases) {
-          for (let j = 0; j < posAttr.count; j++) {
-            v.fromBufferAttribute(posAttr, j);
-            shape.x = shapeAttr.getX(j); shape.y = shapeAttr.getY(j); shape.z = shapeAttr.getZ(j); shape.w = shapeAttr.getW(j);
-            bladeRoot.x = bladeRootAttr.getX(j); bladeRoot.y = bladeRootAttr.getY(j);
-            deform(v, shape, seed, joint, B.GRASS_FAR_KEEP, 1.0, grassLook, root, 0, wind, m0x, m0z, m2x, m2z, bladeRoot);
-            v.applyMatrix4(m);
-            if (!box.containsPoint(v)) {
-              outsideBox++;
-              const dx = Math.max(box.min.x - v.x, 0, v.x - box.max.x);
-              const dy = Math.max(box.min.y - v.y, 0, v.y - box.max.y);
-              const dz = Math.max(box.min.z - v.z, 0, v.z - box.max.z);
-              maxBoxOver = Math.max(maxBoxOver, Math.hypot(dx, dy, dz));
-            }
-            if (!sph.containsPoint(v)) {
-              outsideSphere++;
-              maxSphereOver = Math.max(maxSphereOver, v.distanceTo(sph.center) - sph.radius);
-            }
-          }
-        }
-      }
-    }
-    assert.equal(outsideBox, 0, `${type}: ${outsideBox} vertices outside tile boundingBox (max overshoot ${maxBoxOver.toFixed(3)} ft)`);
-    assert.equal(outsideSphere, 0, `${type}: ${outsideSphere} vertices outside tile boundingSphere (max overshoot ${maxSphereOver.toFixed(3)} ft)`);
   }
-  L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, width_mm: 12, fuzz: 1, variation: 2}}}});
 
-  // Moving back to no look restores today's exact bounds without rebuilding.
-  L.applyYardLook(f.mesh, {site: {}});
-  f.tiles.forEach((t, i) => {
-    assert.equal(t.geometry, B.bladeGeometry(S.grassSpecies(), 15), 'reset restores default-width geometry');
-    assert.equal(t.instanceMatrix, initialMatrices[i], 'instanceMatrix stays unchanged on reset');
-    assert.ok(t.boundingBox.equals(initialBoxes[i]), 'moving back to no look restores exact today boundingBox');
-    assert.ok(t.boundingSphere.equals(initialSpheres[i]), 'moving back to no look restores exact today boundingSphere');
-  });
-
-  // A direct build budgets for the new clump cost, so its grid can differ from
-  // the preview grid. Its bounds must equal a reset/re-preview on that same grid.
+  // A direct build with max look produces the same bounds as a reset/re-preview.
   const fBuiltMax = B.buildGrass({...big, site: {...big.site, look: {lawn: {cut: 1, width_mm: 12, fuzz: 1, variation: 2}}}}, kit(), 'medium', lawn());
-  const maxBoxes = fBuiltMax.tiles.map(t => t.boundingBox.clone());
+  const maxBoxes = fBuiltMax.levels.map(t => t.boundingBox.clone());
   L.applyYardLook(fBuiltMax.mesh, {site: {}});
   L.applyYardLook(fBuiltMax.mesh, {site: {look: {lawn: {cut: 1, width_mm: 12, fuzz: 1, variation: 2}}}});
-  fBuiltMax.tiles.forEach((t, i) => {
+  fBuiltMax.levels.forEach((t, i) => {
     assert.ok(t.boundingBox.equals(maxBoxes[i]), 'buildGrass fits bounds to the plan look at build time');
   });
   release(fBuiltMax);
