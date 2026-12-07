@@ -312,10 +312,26 @@ function registerCuts(copy, source, additions) {
 }
 
 /** Outside-corner shed legs keep the lower plane in their shared square.
- * Derived cuts share the tuck store, including its height and shell consumers. */
-export function mitredSections(sections) {
+ * Derived cuts share the tuck store, including its height and shell consumers.
+ * With source (the same sections after joining/mitring), reuse its pair decisions
+ * and clip its cuts to the authored bounds for supported ceilings and ends. */
+export function mitredSections(sections, { source = null } = {}) {
   if (globalThis.__roofJoinDisabledForTests === true || sections.length < 2) return sections;
   const rects = sections.map(bounds), additions = sections.map(() => []);
+  if (source) {
+    let result = sections;
+    sections.forEach((section, i) => {
+      const rows = (tuckCuts.get(source[i])?.rows || []).filter(row => row.line).flatMap(row => {
+        let polygon = row.polygon;
+        for (const edge of insideEdges(rectangle(rects[i]))) polygon = clip(polygon, edge);
+        return polygon.length ? [{...row, polygon, bounds: polygonBounds(polygon)}] : [];
+      });
+      if (!rows.length) return;
+      if (result === sections) result = [...sections];
+      result[i] = {...section};registerCuts(result[i], section, rows);
+    });
+    return result;
+  }
   for (let i = 0; i < sections.length; i++) for (let j = i + 1; j < sections.length; j++) {
     const a = sections[i], b = sections[j];
     // Rotated footprints need local polygon intersections, not world AABBs.
@@ -334,6 +350,8 @@ export function mitredSections(sections) {
     // In a valley the above-plane region instead cuts that continuation on
     // the wall side. Compare the planes at these edges; side names alone
     // cannot distinguish an inside corner from a mirrored outside corner.
+    // The shared overlap's connection edges must reach the same wall-line
+    // height on both legs; otherwise this corner keeps the ordinary join.
     const keepsLeg = (s, r, comparison) => {
       const axis = s.low_side[0] === 'x' ? 0 : 1, across = 1 - axis;
       const edges = [];
@@ -347,8 +365,8 @@ export function mitredSections(sections) {
       }));
     };
     if (!keepsLeg(a, rects[i], line) || !keepsLeg(b, rects[j], opposite(line))) continue;
-    for (const [index, polygon, comparison, ties] of [[i,cuts[0],line,false],[j,cuts[1],opposite(line),true]])
-      additions[index].push({polygon, bounds: polygonBounds(polygon), line: comparison, ties});
+    for (const [index, polygon, comparison, ties, partner] of [[i,cuts[0],line,false,b.id],[j,cuts[1],opposite(line),true,a.id]])
+      additions[index].push({polygon, bounds: polygonBounds(polygon), line: comparison, ties, partner});
   }
   if (!additions.some(rows => rows.length)) return sections;
   return sections.map((s, i) => {
@@ -502,7 +520,7 @@ export function roofValleyEdge(section, a, b, sections, inset = 0) {
   const mid = a.map((v, i) => (v + b[i]) / 2);
   return sections.some(other => other !== section
     && (roofOwner(other) !== roofOwner(section)
-      || (other.id !== section.id && tuckCuts.get(section)?.rows.some(row => row.line)))
+      || (other.id !== section.id && tuckCuts.get(section)?.rows.some(row => row.line && row.partner === other.id)))
     && (isSupported(section) || !isSupported(other))
     && covers(bounds(other), mid[0], mid[1])
     && [a, mid, b].every(p => {

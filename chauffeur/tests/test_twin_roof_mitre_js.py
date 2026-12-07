@@ -69,6 +69,74 @@ await test('inside corner valleys and unrelated roofs keep their original meshes
   assert.deepEqual(R.roofMesh(R.mitredSections(input)).positions,before.positions);
  }
 });
+await test('unequal depths at the same pitch keep the ordinary join unchanged',()=>{
+ const input=legs();input[0].rect[2]=8;input[1].rect[2]=8;
+ const before=R.roofMesh(input),s=R.mitredSections(input);
+ assert.equal(s,input,'unequal wall-line heights fall back without copies');
+ assert.deepEqual(R.roofMesh(s),before,'fallback mesh is byte-identical');
+});
+await test('unequal depths with equal pitch times depth share a non-square hip',()=>{
+ const input=legs();input[0].rect[2]=8;input[1].rect[2]=8;input[1].pitch=2.25;
+ const s=R.mitredSections(input);assert.notEqual(s,input);
+ assert.ok(s.every(s=>R.roofTuckPolygons(s).length),'both legs have cut rows');
+ for(const u of [0,.1,.5,.9,1]){
+  const x=8*u,y=6*u;
+  near(R.sectionHeight(input[0],x,y),R.sectionHeight(input[1],x,y),'hip joins house and porch corners');
+  assert.equal(s.filter(s=>R.sectionHeight(s,x,y)!==null).length,1,'exact diagonal ownership');
+  if(u>0&&u<1){
+   assert.equal(R.sectionHeight(s[0],x+.01,y),null);assert.notEqual(R.sectionHeight(s[1],x+.01,y),null);
+   assert.notEqual(R.sectionHeight(s[0],x-.01,y),null);assert.equal(R.sectionHeight(s[1],x-.01,y),null);
+  }
+ }
+ near(R.heightAt(s,0,0),10.5);near(R.heightAt(s,8,6),9);
+ const mesh=R.roofMesh(s),square=rect(0,0,8,6);
+ const area=Array.from(mesh.section).reduce((sum,_,t)=>{
+  const tri=[0,3,6].map(i=>Array.from(mesh.positions.slice(t*9+i,t*9+i+2)));
+  if(signedArea(tri)<0)tri.reverse();return sum+Math.abs(signedArea(intersection(tri,square)));
+ },0);near(area,48,'complete overlap coverage');
+});
+await test('one-sided uphill growth keeps slab and authored ceiling/ends on the ordinary join',async()=>{
+ const b=porch();
+ for(const s of b.roof.sections)Object.assign(s,{underside:{kind:'flat',drop_ft:.5},ends:{0:'closed',1:'closed',2:'closed',3:'closed'}});
+ b.roof.sections.push(roof('house',[-12,-10,-2,-1],{ridge:'x',pitch:12,plate:10,overhang:0}));
+ // Another valid pair exercises the generator's building-wide authored pass.
+ b.roof.sections.push(...legs().map(s=>({...s,id:'other-'+s.id,roof:'other-porch',rect:s.rect.map(v=>v+40)})));
+ const input=b.roof.sections,joined=R.joinedSections(input);
+ assert.ok(joined[0].rect[1]<input[0].rect[1],'only the first leg grows uphill');assert.equal(joined[1],input[1]);
+ assert.equal(R.mitredSections(joined.slice(0,2))[0],joined[0],'grown pair falls back');
+ registerHooks({load(url,ctx,next){
+  if(!url.endsWith('?without-mitre'))return next(url,ctx);
+  return {format:'module',source:readFileSync(new URL(url),'utf8').replaceAll('mitredSections(', '((sections) => sections)('),shortCircuit:true};
+ }});
+ const noMitre=await import(file('static/twin/twin_generator.js')+'?without-mitre');
+ const actual=await build(b),ordinary=await build(b,noMitre);
+ assert.deepEqual(triangles(actual,['a','b']),triangles(ordinary,['a','b']),'slab, flat ceiling and closed ends match the ordinary join');
+ const parts=[];actual.root.traverse(o=>{for(const r of o.userData.snapRanges||[])if(['a','b'].includes(r.pieceId))parts.push(r.part||r.bakePart||'');});
+ assert.ok(parts.some(p=>p.startsWith('underside:')),'checked real ceiling geometry');
+ assert.ok(parts.some(p=>p.startsWith('end:')),'checked real closed ends');
+});
+await test('coplanar partitions are not mistaken for the mitre partner at shell edges',async()=>{
+ const b=porch();b.roof.sections.push({...legs()[0],id:'partition',rect:[-12,-6,0,0],plate:10.5});
+ const s=R.mitredSections(b.roof.sections),a=[-10,0,10.5],c=[-2,0,10.5];
+ assert.ok(R.roofTuckPolygons(s[0]).length,'first leg has its real hip partner');
+ assert.equal(R.roofValleyEdge(s[0],a,c,s),false,'coplanar partition seam is not a hip');
+ assert.equal(R.roofValleyEdge(s[0],[0,0,10.5],[6,6,9],s),true,'real partner still suppresses the hip shell');
+ const out=await build(b),shell=triangles(out,['a']).filter(t=>t.every(p=>Math.abs(p[1])<1e-5)
+  &&Math.max(...t.map(p=>p[2]))-Math.min(...t.map(p=>p[2]))>.2);
+ assert.ok(shell.some(t=>t.some(p=>p[0]<-2)),'non-hip partition seam retains its eave shell');
+});
+await test('authored cuts follow a joined mitre even when authored bounds alone would reject it',()=>{
+ const input=legs();input[0].rect[1]=1;
+ input.push(roof('house',[-12,-10,-2,1],{ridge:'x',pitch:12,plate:9.5,overhang:0}));
+ assert.equal(R.mitredSections(input),input,'authored pair alone has unequal wall-line heights');
+ const joined=R.joinedSections(input);near(joined[0].rect[1],0,'joining aligns wall-line heights');assert.equal(joined[1],input[1]);
+ const slab=R.mitredSections(joined),authored=R.mitredSections(input,{source:slab});
+ assert.ok([0,1].every(i=>R.roofTuckPolygons(slab[i]).length&&R.roofTuckPolygons(authored[i]).length),'both passes mitre the same pair');
+ for(let x=0;x<=6;x++)for(let y=1;y<=6;y++)for(const i of [0,1])
+  assert.equal(R.sectionHeight(authored[i],x,y),R.sectionHeight(slab[i],x,y),'authored and slab clipping/ownership agree');
+ assert.ok(R.roofTuckPolygons(authored[0]).flat().every(p=>p[1]>=1-1e-9),'authored cuts stay inside the original outline');
+ assert.equal(R.sectionHeight(authored[0],.5,.5),null,'authored ceiling never grows uphill');
+});
 await test('tucking after a mitre preserves both cuts on the copied section',()=>{
  const input=legs().map(s=>({...s,support:null}));
  input.push(roof('upper',[-12,2,-4,4],{kind:'flat',plate:12,pitch:0,overhang:0}));

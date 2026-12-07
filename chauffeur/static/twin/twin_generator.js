@@ -1314,10 +1314,11 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         local[l.id].add(group); mergeGroups.push(group);
       }
     }
-    const authoredSections = b.roof?.sections || [], allSections = tuckedSections(mitredSections(joinedSections(authoredSections)), ordered, authoredSections);
-    // Supported ceilings/ends retain authored bounds, but share the mitre.
-    const supportedAuthored = allSections.some(s => isSupported(s) && roofTuckPolygons(s).length)
-      ? mitredSections(authoredSections) : authoredSections;
+    const authoredSections = b.roof?.sections || [], mitredJoined = mitredSections(joinedSections(authoredSections)),
+      allSections = tuckedSections(mitredJoined, ordered, authoredSections);
+    // Supported ceilings/ends retain authored bounds and the slab's pair decisions.
+    // Reclassifying authored rectangles can disagree after one leg grows uphill.
+    const supportedAuthored = mitredSections(authoredSections, { source: mitredJoined });
     const wallRoofBounds = new Map(allSections.map((s, i) => [s, {
       authored: authoredSections[i].rect, coverage: roofBounds({ ...s, roof_frame: null }),
     }]));
