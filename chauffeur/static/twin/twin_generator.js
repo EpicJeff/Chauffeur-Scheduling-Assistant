@@ -1317,7 +1317,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     const authoredSections = b.roof?.sections || [], mitredJoined = mitredSections(joinedSections(authoredSections)),
       allSections = tuckedSections(mitredJoined, ordered, authoredSections);
     // Supported ceilings/ends retain authored bounds and the slab's pair decisions.
-    // Reclassifying authored rectangles can disagree after one leg grows uphill.
+    // Authored cuts are clipped to both legs' authored footprints after uphill growth.
     const supportedAuthored = mitredSections(authoredSections, { source: mitredJoined });
     const wallRoofBounds = new Map(allSections.map((s, i) => [s, {
       authored: authoredSections[i].rect, coverage: roofBounds({ ...s, roof_frame: null }),

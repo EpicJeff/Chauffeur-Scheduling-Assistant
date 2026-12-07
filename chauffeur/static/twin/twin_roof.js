@@ -314,7 +314,7 @@ function registerCuts(copy, source, additions) {
 /** Outside-corner shed legs keep the lower plane in their shared square.
  * Derived cuts share the tuck store, including its height and shell consumers.
  * With source (the same sections after joining/mitring), reuse its pair decisions
- * and clip its cuts to the authored bounds for supported ceilings and ends. */
+ * and clip its cuts to both legs' authored bounds for supported ceilings and ends. */
 export function mitredSections(sections, { source = null } = {}) {
   if (globalThis.__roofJoinDisabledForTests === true || sections.length < 2) return sections;
   const rects = sections.map(bounds), additions = sections.map(() => []);
@@ -323,7 +323,8 @@ export function mitredSections(sections, { source = null } = {}) {
     sections.forEach((section, i) => {
       const rows = (tuckCuts.get(source[i])?.rows || []).filter(row => row.line).flatMap(row => {
         let polygon = row.polygon;
-        for (const edge of insideEdges(rectangle(rects[i]))) polygon = clip(polygon, edge);
+        for (const index of [i, row.partnerIndex])
+          for (const edge of insideEdges(rectangle(rects[index]))) polygon = clip(polygon, edge);
         return polygon.length ? [{...row, polygon, bounds: polygonBounds(polygon)}] : [];
       });
       if (!rows.length) return;
@@ -365,8 +366,9 @@ export function mitredSections(sections, { source = null } = {}) {
       }));
     };
     if (!keepsLeg(a, rects[i], line) || !keepsLeg(b, rects[j], opposite(line))) continue;
-    for (const [index, polygon, comparison, ties, partner] of [[i,cuts[0],line,false,b.id],[j,cuts[1],opposite(line),true,a.id]])
-      additions[index].push({polygon, bounds: polygonBounds(polygon), line: comparison, ties, partner});
+    for (const [index, polygon, comparison, ties, partnerIndex] of [[i,cuts[0],line,false,j],[j,cuts[1],opposite(line),true,i]])
+      additions[index].push({polygon, bounds: polygonBounds(polygon), line: comparison, ties,
+        partner: sections[partnerIndex].id, partnerIndex});
   }
   if (!additions.some(rows => rows.length)) return sections;
   return sections.map((s, i) => {
@@ -518,9 +520,9 @@ function solidPieces(face, section, pieces, faces, { interior, thickness }, remo
 /** A roof contact (valley or mitred hip) has no exposed vertical shell. */
 export function roofValleyEdge(section, a, b, sections, inset = 0) {
   const mid = a.map((v, i) => (v + b[i]) / 2);
-  return sections.some(other => other !== section
+  return sections.some((other, index) => other !== section
     && (roofOwner(other) !== roofOwner(section)
-      || (other.id !== section.id && tuckCuts.get(section)?.rows.some(row => row.line && row.partner === other.id)))
+      || tuckCuts.get(section)?.rows.some(row => row.line && row.partnerIndex === index))
     && (isSupported(section) || !isSupported(other))
     && covers(bounds(other), mid[0], mid[1])
     && [a, mid, b].every(p => {

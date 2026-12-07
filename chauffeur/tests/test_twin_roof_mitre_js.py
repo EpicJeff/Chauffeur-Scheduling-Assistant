@@ -121,6 +121,11 @@ await test('coplanar partitions are not mistaken for the mitre partner at shell 
  assert.ok(R.roofTuckPolygons(s[0]).length,'first leg has its real hip partner');
  assert.equal(R.roofValleyEdge(s[0],a,c,s),false,'coplanar partition seam is not a hip');
  assert.equal(R.roofValleyEdge(s[0],[0,0,10.5],[6,6,9],s),true,'real partner still suppresses the hip shell');
+ for(const ids of [[undefined,undefined,undefined],['a','b','b']]){
+  const input=b.roof.sections.map((section,i)=>({...section,id:ids[i]})),derived=R.mitredSections(input);
+  assert.equal(R.roofValleyEdge(derived[0],a,c,derived),false,'id-less or shared-id partition is not the partner');
+  assert.equal(R.roofValleyEdge(derived[0],[0,0,10.5],[6,6,9],derived),true,'partner matches by section index');
+ }
  const out=await build(b),shell=triangles(out,['a']).filter(t=>t.every(p=>Math.abs(p[1])<1e-5)
   &&Math.max(...t.map(p=>p[2]))-Math.min(...t.map(p=>p[2]))>.2);
  assert.ok(shell.some(t=>t.some(p=>p[0]<-2)),'non-hip partition seam retains its eave shell');
@@ -134,6 +139,12 @@ await test('authored cuts follow a joined mitre even when authored bounds alone 
  assert.ok([0,1].every(i=>R.roofTuckPolygons(slab[i]).length&&R.roofTuckPolygons(authored[i]).length),'both passes mitre the same pair');
  for(let x=0;x<=6;x++)for(let y=1;y<=6;y++)for(const i of [0,1])
   assert.equal(R.sectionHeight(authored[i],x,y),R.sectionHeight(slab[i],x,y),'authored and slab clipping/ownership agree');
+ const supportedAuthored=authored.slice(0,2),rects=input.slice(0,2).map(s=>s.rect);
+ for(let ix=-120;ix<=60;ix++)for(let iy=-120;iy<=60;iy++){
+  const x=ix/10,y=iy/10;
+  if(!rects.some(([x0,y0,x1,y1])=>x>=x0&&x<=x1&&y>=y0&&y<=y1))continue;
+  assert.equal(supportedAuthored.filter(s=>R.sectionHeight(s,x,y)!==null).length,1,`one authored owner at ${x},${y}`);
+ }
  assert.ok(R.roofTuckPolygons(authored[0]).flat().every(p=>p[1]>=1-1e-9),'authored cuts stay inside the original outline');
  assert.equal(R.sectionHeight(authored[0],.5,.5),null,'authored ceiling never grows uphill');
 });
