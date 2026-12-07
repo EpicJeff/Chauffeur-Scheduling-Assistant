@@ -313,6 +313,7 @@ export function createDevicePlacement({ view, tools, library, getPlan, op, canEd
     sprites.clear(); textures.clear();
   }
   const controller = { anchors, doors, arm, startDrag, pointerDown,
+    dragging: () => !!(drag?.moved || fixtures.dragging()),
     pointerArmedDown: event => !!(armed || fixtures.active()) && pointerDown(event),
     pointerMove: fixtures.pointerMove, pointerUp, cancel, refresh, draw, stop,
     fixtureHits: (x, y) => fixtures.hits?.(x, y) || [],

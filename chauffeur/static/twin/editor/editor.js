@@ -45,6 +45,8 @@ export async function boot() {
   let menuBusy = false, directing = false, downloading = false, advancedBase = null, lastStepKey = '';
   let tools = null, draw = null, history = null, pauses = null, timeline = null, place = null, library = null, previewing = false, lastSummary = '';
   let roofTools = null, lot = null, flags = null, devices = null, terrain = null, aimed = false;
+  const gestureActive = () => !!(tools?.dragging?.() || lot?.dragging?.() || devices?.dragging?.()
+    || terrain?.dragging?.() || library?.dragging?.());
   let buildGhosts = null, checks = null, houses = null, drawingStarted = false;
   const statusChip = createStatusChip(el('editor-chip')), seenBuildRounds = new Set();
   const lifecycle = new AbortController();
@@ -86,13 +88,13 @@ export async function boot() {
       if (version !== checkRevision || lifecycle.signal.aborted) return;
       // Include queued steps waiting for their history turn, before send starts.
       // A hung fetch defers refresh until the browser gives up; backoff releases it.
-      if (answersPending || queue.state().saving || checkPointers.size || tools?.dragging() || lot?.dragging()) { scheduleEditCheck(checkAttempts); return; }
+      if (answersPending || queue.state().saving || checkPointers.size || gestureActive()) { scheduleEditCheck(checkAttempts); return; }
       const label = lastEditLabel || 'The last change';
       try {
         if (refreshPending.size || refreshTopLevel) {
           ++refreshInLane;
           sceneWork = sceneWork.catch(report).then(async () => {
-            if (version !== checkRevision || lifecycle.signal.aborted || answersPending || queue.state().saving || checkPointers.size || tools?.dragging() || lot?.dragging()) return;
+            if (version !== checkRevision || lifecycle.signal.aborted || answersPending || queue.state().saving || checkPointers.size || gestureActive()) return;
             if (!refreshPending.size && !refreshTopLevel) return;
             const ids = [...refreshPending], topLevel = refreshTopLevel;
             refreshPending.clear(); refreshTopLevel = false;
@@ -144,6 +146,9 @@ export async function boot() {
     if (event.type === 'pointerdown') checkPointers.add(event.pointerId);
     if (event.type === 'pointerup' || event.type === 'pointercancel') checkPointers.delete(event.pointerId);
     if (checkPending) scheduleEditCheck(checkAttempts);
+    // Library rows and pad ordering can own a pointer outside the scene
+    // arbiter. Pay deferred answers after their release handlers have run too.
+    if (deferredAnswer && ['pointerup', 'pointercancel', 'keyup'].includes(event.type)) gestureEnded().catch(report);
   };
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'keydown', 'keyup', 'input'])
     document.addEventListener(type, checkActivity, { capture: true, signal: lifecycle.signal });
@@ -299,7 +304,7 @@ export async function boot() {
       try { result = await api.sendOp(operation, info.timing); }
       catch (error) {
         error.shown = true;
-        if (info.ready && [400, 409, 422].includes(error.status)) {
+        if ([400, 409, 422].includes(error.status)) {
           if (!rollback && refusedSelection === null) refusedSelection = info.selection;
           if (info.members) refusedMembers = info.members;
           rollback = true;
@@ -323,7 +328,7 @@ export async function boot() {
       rollback = false;
       if (change.state.saved && deferredFallback) deferredAnswer = true;
       if (!pushing && optimistic && change.plan && (planContentKey(change.plan) !== lastScene
-          || deferredAnswer && !tools?.dragging?.() && !lot?.dragging?.())) {
+          || deferredAnswer && !gestureActive())) {
         queueSceneCorrection();
       }
       if (change.refused.length || change.dropped.length) {
@@ -347,20 +352,32 @@ export async function boot() {
       const plan = queue.shown(), signature = planContentKey(plan);
       // A released fallback can wait through the next live gesture. Its
       // answer must not restore that gesture's start under the pointer.
-      if (tools?.dragging?.() || lot?.dragging?.()) {
+      if (gestureActive()) {
         // A corrected answer is just as expensive as an equal-plan settle.
         // Keep the pointer's preview and pay this debt at gesture end.
         if (signature !== lastScene) deferredAnswer = true;
         return;
       }
-      if (signature === planContentKey(view.plan) && !view.hasPendingPreview?.()) {
-        deferredFallback = deferredAnswer = false; lastScene = signature; return;
+      if (planRenderKey(plan) === planRenderKey(view.plan) && !view.hasPendingPreview?.()) {
+        deferredFallback = deferredAnswer = false; lastScene = signature;
+        view.acceptPlan(plan);
+        return;
       }
       const result = await settleView(plan, { op: null, correction: true });
       if (result.path === 'superseded') return;
       tools?.refresh(); library?.refresh(); devices?.refresh();
     });
     return sceneWork;
+  }
+  async function gestureEnded() {
+    if (!deferredAnswer) return;
+    // A release can commit through promise lanes. Let it enqueue its local
+    // settle before paying correction debt against the current shown plan.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (!deferredAnswer || gestureActive()) return;
+    const work = queueSceneCorrection(true);
+    sceneWork = work.catch(() => {});
+    return work;
   }
   function syncSaveState() {
     const state = queue.state(), count = state.unsaved || state.saving;
@@ -380,7 +397,15 @@ export async function boot() {
       .flatMap(list => building?.[list] || []).find(p => p.id === id);
     const result = await view.settle(plan, { buildingId, levelId: info.levelId ?? piece?.level ?? null,
       touched: info.touched ?? null, selection, timing: info.timing ?? null, op: info.op ?? null });
-    if (result.path === 'superseded') return result;
+    if (result.path === 'superseded') {
+      if (view.hasPendingPreview?.({release: true})) {
+        deferredAnswer = true;
+        // A click/Escape can end before the cancelled generator unwinds.
+        // Recheck here as well as at the gesture-end event.
+        if (!gestureActive()) setTimeout(() => gestureEnded().catch(report), 0);
+      }
+      return result;
+    }
     if (!view.hasPendingPreview?.()) deferredFallback = deferredAnswer = false;
     lastScene = planContentKey(plan);
     if (result.path === 'rebuild') {
@@ -462,16 +487,9 @@ export async function boot() {
     }
     if (local) ++optimistic;
     pushing = true;
-    // Multi-round drawing/lot gestures already own the history lane. Their
-    // remaining rounds must finish before a later release can send; feeding
-    // their answers back as bases also replays that release's local preview.
-    const queued = ready ? queue.push({ op: operation, label, selection, local }) : {
-      saved: queueOptions.send(operation).then(result => { queue.base(result); return result; }).catch(error => {
-        if ([401, 403].includes(error.status)) queueOptions.onSignedOut();
-        else report({ message: `${notSaved(label)}: ${error.message}` });
-        throw error;
-      }),
-    };
+    // Drawing/lot operations already own history; their rounds still use the
+    // same preview, refusal and answer path as an ordinary queued release.
+    const queued = queue.push({ op: operation, label, selection, local, ready, inLane: !ready });
     pushing = false;
     let frame = null;
     if (local) {
@@ -480,6 +498,7 @@ export async function boot() {
       const localPlan = queue.shown();
       const localWork = sceneWork.catch(report).then(() => {
         const signature = planContentKey(localPlan);
+        if (gestureActive()) { deferredAnswer = true; return null; }
         // Only released fallback debt is payable by an equal answer. If an
         // earlier answer waited through this gesture, pay it at this release.
         if (!deferredAnswer && planContentKey(view.plan) === signature && !view.hasPendingPreview?.({release: true})) {
@@ -650,7 +669,7 @@ export async function boot() {
     if (view) { view.round = currentRound(); view.lighting = snapshot.lighting ?? null; }
     view?.bake?.syncBlocked?.();
     view?.setSite?.(snapshot.site);
-    if (tools?.dragging() || lot?.dragging()) return;
+    if (gestureActive()) return;
     await view?.setStage?.(snapshot.stage);
     const plan = timeline?.preview() || previewPlan(), signature = planContentKey(plan);
     const changed = signature !== lastScene;
@@ -1030,7 +1049,7 @@ export async function boot() {
         : view?.bakePlan && JSON.stringify(view.bakePlan) !== JSON.stringify(snapshot.plan || emptyPlan())
           ? 'Saving edits; bake when they land' : '' }, stage:snapshot.stage });
     view.isPiecePickable = isPickable;
-    view.isGestureActive = () => !!(tools?.dragging?.() || lot?.dragging?.());
+    view.isGestureActive = gestureActive;
     const hiddenState = visibility.snapshot(); view.setHiddenPieces?.(hiddenState.hidden, hiddenState.hiddenKinds);
     mountLighting(view, el('editor-lighting'), { signal: lifecycle.signal });
     buildGhosts = createBuildGhosts(view);
@@ -1066,16 +1085,7 @@ export async function boot() {
       },
     });
     tools = createSceneTools({ dock, view, visibility, isPickable, openHouseMaterials, getPlan: () => timeline?.preview() || shownPlan(),
-      async onGestureEnd() {
-        if (!deferredAnswer || tools?.dragging?.() || lot?.dragging?.()) return;
-        // Release commits can reach applyOp through promise lanes after this
-        // callback. Let them enqueue their settle before paying correction debt.
-        await new Promise(resolve => setTimeout(resolve, 0));
-        if (!deferredAnswer || tools?.dragging?.() || lot?.dragging?.()) return;
-        const work = queueSceneCorrection(true);
-        sceneWork = work.catch(() => {});
-        return work;
-      },
+      onGestureEnd: gestureEnded,
       onSettle() {
         // Read the model inside the lane: a queued correction may replace it
         // after Escape restores its synchronous preview.
@@ -1156,7 +1166,8 @@ export async function boot() {
     if (new URLSearchParams(location.search).get('test') === '1') Object.assign(hooks, {
       clickPiece: (pieceId, buildingId) => { onInteract(); tools.select({ pieceId, buildingId }); },
       selected: tools.selected, lastSummary: () => lastSummary,
-      editRefreshIdle: () => !checkPending && !refreshPending.size && !refreshTopLevel,
+      editRefreshIdle: () => !checkPending && !refreshPending.size && !refreshTopLevel
+        && !view?.houseSettling && !view?.exposureSettling && !view?.yardSettling && !view?.hasPendingPreview?.({release: true}),
       dragPiece: tools.dragPiece, rotateBuilding: tools.rotateBuilding,
       cameraKind: view.cameraKind, screenOfFloor: view.screenOfFloor,
       screenOfGhostUV: pauses.screenOfGhostUV, screenOfSheetUV: pauses.screenOfSheetUV,

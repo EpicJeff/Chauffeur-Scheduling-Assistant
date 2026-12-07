@@ -5,6 +5,7 @@ import { allPorches } from '../gutter_presence.js';
 import { postRef, commonPostSize } from '../porch_posts.js';
 import { roomSide, stairRef, stairSide, sideHandleEdges, porchStairFrame, porchStairOverlapError } from '../porch_stairs.js';
 import { normalizeLook, YARD_LOOK_FIELDS } from '../yard_look.js';
+import { isSupported } from '../roof_supports.js';
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
 const delta = (a, b) => a.map((v, i) => v - b[i]);
@@ -164,7 +165,7 @@ export function movePreview(plan, gesture, by, follow = true) {
   for (const l of building.levels) {
     const original = b.levels.find(row => row.id === l.id);
     if (l.footprint?.every(id => positions.has(id))) l.outline = l.footprint.map(id => [...positions.get(id)]);
-    else if (l.outline) l.outline = original.outline.map(p => {
+    else if (l.outline && !b.roofs?.some(r => Number.isFinite(r.plate))) l.outline = original.outline.map(p => {
       const joint = b.joints.find(j => j.level === l.id && g.moved.has(j.id) && Math.hypot(...delta(p, j.at)) < .01);
       return joint ? [...positions.get(joint.id)] : [...p];
     });
@@ -259,6 +260,7 @@ export function applyLocal(plan, operation) {
   if (operation.op !== 'batch') {
     const result = applyOne(plan, operation);
     if (result && FOLLOW_OPS.includes(operation.op)) {
+      if (followLocalStructure(plan, result.plan) === null) return null;
       followLocalPosts(plan, result.plan);
       if (porchOverlapProblem(result.plan, operation.building, plan)) return null;
     }
@@ -281,6 +283,7 @@ export function applyLocal(plan, operation) {
     const next = applyOne(result.plan, member, true);
     if (!next) return null;
     if (before) {
+      if (followLocalStructure(before, next.plan) === null) return null;
       followLocalPosts(before, next.plan);
       if (porchOverlapProblem(next.plan, member.building, before)) return null;
     }
@@ -307,6 +310,79 @@ function mintColumns(building, porch) {
   return true;
 }
 const FOLLOW_OPS = ['move_joint', 'move_joints', 'move_wall', 'move_room'];
+
+// Schema-3 wall moves keep authored level outlines, simplify room cycles,
+// carry wall-relative centres, and follow attached roof edges. Mirror the
+// server's twin_model / twin_model_hosts / twin_model_roofs contracts here;
+// unsupported roof partitions still reconcile through the answer patch.
+function followLocalStructure(before, after) {
+  for (const b of after.buildings || []) {
+    const old = before.buildings.find(p => p.id === b.id);
+    if (!old || !b.roofs?.some(r => Number.isFinite(r.plate))) continue;
+    const same = (a,c) => JSON.stringify(a) === JSON.stringify(c);
+    const walls = new Map(b.walls.map(w => [w.id,w]));
+    const priorWalls = new Map(old.walls.map(w => [w.id,w]));
+    for (const room of b.rooms || []) {
+      const prior = old.rooms.find(r => r.id === room.id);
+      if (!prior || same(prior.polygon,room.polygon)) continue;
+      const polygon=room.polygon;
+      const corners=polygon.filter((p,i)=>Math.abs(cross(delta(p,polygon[(i+polygon.length-1)%polygon.length]),delta(polygon[(i+1)%polygon.length],p)))>EPS);
+      const close=(a,c)=>a.length===c.length && a.every(p=>c.some(q=>Math.hypot(...delta(p,q))<=.01)) && c.every(p=>a.some(q=>Math.hypot(...delta(p,q))<=.01));
+      room.polygon=close(prior.polygon,corners)?structuredClone(prior.polygon):corners;
+    }
+    for (const list of ['openings','anchors','items','devices']) for (const piece of b[list] || []) {
+      const host=list==='openings'?piece:piece.host;
+      const wall=walls.get(host?.wall),prior=priorWalls.get(host?.wall);
+      if (!wall || !prior || same([wall.from,wall.to],[prior.from,prior.to])) continue;
+      const da=delta(wall.from,prior.from),db=delta(wall.to,prior.to),length=Math.hypot(...delta(wall.to,wall.from)),oldLength=Math.hypot(...delta(prior.to,prior.from));
+      let at=host.at;
+      if (Math.hypot(...delta(da,db))>EPS && Math.hypot(...da)>EPS)
+        at=Math.hypot(...db)<=EPS?at+length-oldLength:at*length/oldLength;
+      const lo=MIN_CLEAR+(piece.width||0)/2,hi=length-lo;
+      if (lo>hi+EPS) return null;
+      if (Number.isFinite(at)) host.at=Math.max(lo,Math.min(hi,at));
+    }
+    for (const roof of b.roofs) {
+      const prior=old.roofs?.find(r=>r.id===roof.id);
+      if (!prior || !roof.area || !roof.edges) continue;
+      if (isSupported(roof)) {
+        const i=roof.host?.edge,edge=roof.edges[i],wall=walls.get(roof.host?.wall),oldWall=priorWalls.get(roof.host?.wall);
+        if (!edge || !wall || !oldWall || wall.level!==roof.level) continue;
+        const a=prior.area[i],z=prior.area[(i+1)%prior.area.length],axis=Math.abs(a[0]-z[0])<1e-8?0:1;
+        // Rotating hosts require the full server roof-frame contract. Leave
+        // that correction to settle, rather than inventing a different frame.
+        if (Math.abs(wall.from[axis]-wall.to[axis])>1e-8 || Math.abs(cross(delta(wall.to,wall.from),delta(oldWall.to,oldWall.from)))>EPS) continue;
+        const by=[0,0];by[axis]=wall.from[axis]+(edge.wall_offset||0)-a[axis];
+        by[1-axis]=wall.from[1-axis]+(edge.wall_along_offset??a[1-axis]-wall.from[1-axis])-a[1-axis];
+        roof.area=roof.area.map(p=>shifted(p,by));
+        for (const p of Object.values(roof.support.at||{})) {p[0]+=by[0];p[1]+=by[1];}
+        if (roof.roof_frame) roof.roof_frame.origin=shifted(roof.roof_frame.origin,by);
+      } else for (const [i,edge] of roof.edges.entries()) {
+        const wall=walls.get(edge.wall),a=prior.area[i],z=prior.area[(i+1)%prior.area.length];
+        if (!wall || !Number.isFinite(edge.wall_offset)) continue;
+        const axis=Math.abs(a[0]-z[0])<1e-8?0:1;
+        if (Math.abs(wall.from[axis]-wall.to[axis])>1e-8) continue;
+        roof.area[i][axis]=roof.area[(i+1)%roof.area.length][axis]=wall.from[axis]+edge.wall_offset;
+      }
+      if (same(prior.area,roof.area)) continue;
+      if (['anchors','items','devices'].some(list=>(b[list]||[]).some(p=>p.host?.roof===roof.id))) return null;
+      roof.src={...roof.src,person:true};
+      // Rectangular authored areas retain their partition and plane mapping.
+      if (roof.area.length!==4 || roof.area.some((p,i)=>Math.abs(p[0]-roof.area[(i+1)%4][0])>EPS&&Math.abs(p[1]-roof.area[(i+1)%4][1])>EPS)) continue;
+      const rect=[Math.min(...roof.area.map(p=>p[0])),Math.min(...roof.area.map(p=>p[1])),Math.max(...roof.area.map(p=>p[0])),Math.max(...roof.area.map(p=>p[1]))];
+      const sections=(b.roof?.sections||[]).filter(s=>(s.roof||s.id)===roof.id);
+      if (sections.length===1) { sections[0].rect=rect; sections[0].src={...sections[0].src,person:true}; }
+    }
+    const choices=(b.roof?.sections||[]).filter(s=>s.src?.person&&s.block&&!s.dormer_of&&Math.max(...s.rect.map((v,i)=>Math.abs(v-s.block[i])))<=1)
+      .map(s=>({...Object.fromEntries(['kind','ridge','ends','pitch','plate','overhang','low_side','support','host','thickness_ft','fascia','gable_beam','gable_ends','roof_frame','materials','underside','wall_attachments','edges'].filter(k=>k in s).map(k=>[k,structuredClone(s[k])])),rect:structuredClone(s.block),src:{person:true}}));
+    if (choices.length) b.roof.choices=choices;
+    else if (b.roof) delete b.roof.choices;
+    for (const room of b.rooms || []) if (room.kind==='porch') {
+      const porch=b.porches?.find(p=>p.id===room.id);
+      if (porch) porch.polygon=structuredClone(room.polygon);
+    }
+  }
+}
 function porchOverlapProblem(plan, buildingId, before) {
   const b = plan.buildings.find(b => b.id === buildingId);
   const old = before?.buildings.find(b => b.id === buildingId);

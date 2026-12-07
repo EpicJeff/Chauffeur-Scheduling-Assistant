@@ -51,7 +51,9 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
   // so the transport double cannot erase the correction while applying it.
   if(config.openingCorrection==='unproven_geometry')plan.buildings[0].joints[0].at[0]+=.5;
   gate.resolve();await save;await wait(800);
-  assert.deepEqual(seen,[null],'answer deforms without claiming the correction is proven');
+  // An answer whose render content equals the shown plan installs nothing.
+  assert.deepEqual(seen,config.openingCorrection==='proven_src'?[]:[null],
+   'provenance alone settles nothing; geometry answers deform without claiming proof');
   assert.deepEqual(refreshes,config.openingCorrection==='proven_src'?[]:[['b']],
    'provenance alone needs no net; corrected geometry still gets the net');
   assert.deepEqual(alerts,[]);assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);

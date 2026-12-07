@@ -47,7 +47,7 @@ import { createRoofWater, eaveRunoff } from './sky/roof_water.js';
 import { seasonState, createSeasonPreview, installSeasons } from './sky/seasons.js';
 import { createPrecipitation } from './sky/precipitation.js';
 import { createEaveStreams } from './sky/eave_streams.js';
-import { createSkyCover, writeWeatherOpen, refreshSlabCover } from './sky/sky_cover.js';
+import { createSkyCover, writeWeatherOpen, writeWeatherOpenSliced, refreshSlabCover } from './sky/sky_cover.js';
 import { createSeasonTouches } from './sky/season_touches.js';
 import { mountTimeScrub, mountNightBrightness } from './sky/time_scrub.js';
 import { defaultStage, mountStageSettings } from './stage_settings.js';
@@ -198,6 +198,21 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const pendingItemPlans = new Map();
   const pendingStructurePlans = new Map();
   const pendingStructureScopes = new Map();
+  // Eligibility and settle inspect the same immutable preview pair. Resolve
+  // the roof/porch read closure once; never feed its expanded owners back as
+  // topology debt on the next comparison.
+  const resolvedStructureScopes = new Map();
+  function resolveStructureScope(before, after, pending) {
+    const cached = resolvedStructureScopes.get(after.id);
+    if (cached?.before === before && cached.after === after && cached.pending === pending) return cached.scope;
+    const scope = structurePatch(before, after, pending);
+    resolvedStructureScopes.set(after.id, {before, after, pending, scope});
+    return scope;
+  }
+  const exposureJobs = new Set();
+  let pendingHouseExposure = null;
+  let pendingYardExposure = null;
+  let yardTask = 0;
   const openingJobs = new Set(), openingVersions = new Map(), pendingOpeningWalls = new Map();
   const ghostOpeningPreviews = new Set(), ghostOpeningJobs = new Map();
   const porchGeometry = building => {
@@ -688,9 +703,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const weatherNow = performance.now() / 1000;
     const roofState = roofWater.update(view.weather, weatherNow);
     weatherSurface.update(view.weather, weatherNow, roofState);
-    // A stretch retains cold roof/cover inputs. Resetting these consumers for
-    // every preview also restarts the browser's idle wet-ground field bake.
-    if(!pendingStructureScopes.size && (precipitationPlan!==plan || precipitationRoofs!==twin?.roofSurfaces || precipitationCover!==twin?.skyCover)){
+    // Retain weather consumers through previews and deferred exposure. The
+    // exposure writer prepares exact edge reuse before the wet-field baker
+    // can query the new cover; publishing it earlier builds a cold drip graph.
+    if(!pendingStructureScopes.size && !pendingPostCover.size && !pendingHouseExposure && !pendingYardExposure
+        && (precipitationPlan!==plan || precipitationRoofs!==twin?.roofSurfaces || precipitationCover!==twin?.skyCover)){
       seasonTouches.setPlan(plan,twin?.roofSurfaces,twin?.skyCover);
       precipitation.setPlan(plan,twin?.roofSurfaces,twin?.skyCover);precipitationPlan=plan;precipitationRoofs=twin?.roofSurfaces;precipitationCover=twin?.skyCover;
     }
@@ -840,6 +857,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const local = new Date(+now + located.lon/15*3600000);
       return local.getUTCHours() + local.getUTCMinutes()/60;
     },
+    get exposureSettling() { return exposureJobs.size > 0 || !!pendingHouseExposure; },
+    acceptPlan(nextPlan) { plan = nextPlan; view.plan = nextPlan; },
     get effects() { return twin?.effects; },
     viewingState() {
       return viewing?.snapshot() || {selected: state.view, pinned: state.view === 'ext' ? null : state.view, channels: []};
@@ -1582,7 +1601,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (!release || !scope.preview) return !release || !scope.fallback;
         const before = pendingStructurePlans.get(id), after = plan.buildings.find(b => b.id === id);
         if (!before || !after) return false;
-        const resolved = structurePatch(before, after, scope);
+        const resolved = resolveStructureScope(before, after, scope);
         if (buildingBase(plan, before) !== buildingBase(plan, after)) resolved.fallback = 'building base changed';
         // Eligibility is a read. Feeding this expanded read closure back as
         // topology debt makes settle expand it a second time (and mistakes
@@ -1590,7 +1609,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         return !resolved.fallback;
       });
       return pendingPostCover.size > 0 || pendingItemPlans.size > 0
-        || payable;
+        || !!pendingHouseExposure || !!pendingYardExposure && !view.yardSettling || payable;
     },
     rebuildLevel(buildingId, levelId, flat, touched = null, { keep = false, postPreview = false } = {}) {
       const key = `${buildingId}:${levelId}`, group = twin?.groups.levels[key];
@@ -2026,12 +2045,42 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const coverChanged = !same(slabShape(before), slabShape(after)) || postsChanged || pendingPostCover.has(buildingId);
         if (!openingOnly && coverChanged) refreshSlabCover(twin.root, flat, twin.roofSurfaces, buildingId,
           {postsOnly: postsOnly || !changedPieces.size && pendingPostCover.has(buildingId)});
-        const nextCover = createSkyCover(flat, twin.roofSurfaces);
+        const nextCover = createSkyCover(flat, twin.roofSurfaces, twin.skyCover);
         const sameCover = nextCover.key === twin.skyCover.key;
         twin.skyCover = nextCover;
+        const itemsOnly = changedPieces.size && [...changedPieces].every(key => twin.pieceBounds.get(key)?.data.kind === 'item');
         // A batch or a preview overtaking an import may also move an occluder.
         // Only an unchanged cover lets us restrict weather to the patched meshes.
-        if (!openingOnly || !sameCover) writeWeatherOpen(twin.root, twin.skyCover);
+        if (itemsOnly && sameCover) {
+          // Item placement does not change cover. Keep its immediate preview
+          // exposure by visiting only the moved owner's meshes.
+          const objects = new Set([...changedPieces].flatMap(key => twin.pieces.get(key) || []));
+          for (const object of objects) writeWeatherOpen(object, twin.skyCover);
+        } else if (!openingOnly || !sameCover) {
+          const root = twin.root, cover = twin.skyCover, version = revision;
+          // Without idle callbacks a dry/neutral view never asks for the wet
+          // graph. Keep that unused work lazy rather than delaying its settle.
+          const wet = !view.weather?.neutral && (view.weather?.rate > 0 || view.weather?.wetness > 0 || view.weather?.puddles > 0);
+          const prepareEdges = (postsOnly || pendingPostCover.has(buildingId))
+            && (typeof globalThis.requestIdleCallback === 'function' || wet);
+          const debt = pendingHouseExposure = {root, cover};
+          pendingYardExposure = {cover};
+          const work = (async () => {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            const complete = await writeWeatherOpenSliced(root, cover, 1, null, {
+              exclude: () => yardGroup,
+              prepareEdges,
+              isCurrent: () => !disposed && version === revision && openingVersions.get(buildingId) === stamp,
+              isPaused: () => !!view.isGestureActive?.(),
+            });
+            if (complete) {
+              if (pendingHouseExposure === debt) pendingHouseExposure = null;
+              deferYard(flat, version);
+              sun.shadow.needsUpdate = true; reflections.request(); render();
+            }
+          })().finally(() => { exposureJobs.delete(work); });
+          exposureJobs.add(work);
+        }
         else if (patchedOpeningObjects) {
           for (const object of patchedOpeningObjects) writeWeatherOpen(object, twin.skyCover);
         }
@@ -2088,7 +2137,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return view.rebuild(nextPlan, { yardLater: true, previewCurrent });
     },
     async settle(nextPlan, { buildingId = null, levelId = null, touched = null, selection = null, timing = null, op = null } = {}) {
-      if (openingJobs.size) await Promise.all([...openingJobs]);
+      if (openingJobs.size || exposureJobs.size) await Promise.all([...openingJobs, ...exposureJobs]);
       const beforePlan = pendingItemPlans.size || pendingStructurePlans.size
         ? {...plan, buildings: plan.buildings.map(b => pendingStructurePlans.get(b.id) || pendingItemPlans.get(b.id) || b)} : plan;
       const key = value => JSON.stringify(value, (_name, item) => item && typeof item === 'object' && !Array.isArray(item)
@@ -2115,7 +2164,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       for (const after of nextPlan.buildings || []) {
         const before = previous.get(after.id);
         const pending = pendingStructureScopes.get(after.id);
-        const structural = before && unionStructureScopes(structurePatch(before, after, pending), pending?.preview ? null : pending);
+        const structural = before && unionStructureScopes(resolveStructureScope(before, after, pending), pending?.preview ? null : pending);
         if (!structural && generatedPorches.get(after.id) !== porchGeometry(after)) {
           rebuild = true;
           // Preview deforms do not regenerate screens, foundations or gutter
@@ -2208,21 +2257,26 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
       const version = ++revision;
       view.yardSettling = false; view.yardError = null;
+      view.houseSettling = !!structuralPatches.size || !!pendingHouseExposure;
+      try {
       // Generate off-scene once on release, including equal-plan kept releases.
       // Never feed already stretched buffers back into the cold builders.
       if (structuralPatches.size) {
-        pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore();
         const shownPlan = plan;
         const patches = [];
         // Placement reads the complete site and neighbouring buildings. Feed
         // that same cold snapshot to each scoped generator, as buildTwin does.
         nextGutters ||= gutterPlacement(nextPlan);
+        const stamps = new Map([...structuralPatches.keys()].map(id => [id, openingVersions.get(id)]));
+        const current = () => !disposed && version === revision && plan === shownPlan
+          && !view.isGestureActive?.() && [...stamps].every(([id, stamp]) => openingVersions.get(id) === stamp);
         for (const [id, scope] of structuralPatches) {
           const entry = twin.buildings.get(id), after = nextPlan.buildings.find(b => b.id === id);
           const patch = buildStructurePatch(nextPlan, after, scope, kit, tier, {
             showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor,
             reuseMaterials: entry.model.materials,
             gutters: nextGutters,
+            slices: {isCurrent: current},
           });
           patches.push({id, scope, entry, patch, stamp: openingVersions.get(id)});
         }
@@ -2231,9 +2285,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           // Wait for every builder before disposing borrowed materials. One
           // failed patch must not leak roots or leave debt to retry forever.
           await Promise.allSettled(patches.map(p => p.patch.ready));
-          for (const {entry, patch} of patches) disposeObject(patch.root, {keepMaterials: new Set(entry.model.materials.values())});
-          if (disposed || version !== revision || plan !== shownPlan
-              || patches.some(p => openingVersions.get(p.id) !== p.stamp))
+          for (const {entry, patch} of patches) patch.discard ? patch.discard() : disposeObject(patch.root, {keepMaterials: new Set(entry.model.materials.values())});
+          if (!current())
             return {path: 'superseded', selection, buildings: []};
           for (const {id, entry} of patches) {
             entry.model.stale = true;
@@ -2250,18 +2303,21 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           try { result = await view.rebuild(nextPlan, {yardLater: true, timing, previewCurrent: () => plan === shownPlan}); }
           catch (error) {
             for (const {id} of patches) {
-              pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); pendingItemPlans.delete(id);
+              pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); resolvedStructureScopes.delete(id); pendingItemPlans.delete(id);
             }
             throw error;
           }
           if (result?.adopted === false || !result && plan !== nextPlan) return {path: 'superseded', selection, buildings: []};
           return {path: 'rebuild', selection, buildings: []};
         }
-        if (disposed || version !== revision || plan !== shownPlan
+        if (!current() || patches.some(p => p.patch.cancelled)
             || patches.some(p => openingVersions.get(p.id) !== p.stamp)) {
-          for (const {entry, patch} of patches) disposeObject(patch.root, {keepMaterials: new Set(entry.model.materials.values())});
+          for (const {entry, patch} of patches) patch.discard ? patch.discard() : disposeObject(patch.root, {keepMaterials: new Set(entry.model.materials.values())});
           return {path: 'superseded', selection, buildings: []};
         }
+        // Retain the preview's focus/unlit presentation throughout generation.
+        // Restore canonical materials only for the short installation step.
+        pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore();
         for (const {id, scope, entry, patch} of patches) {
           const keys = new Set([...scope.owners].map(owner => `${id}:${owner}`));
           const objects = installOpeningPatch(entry.model, patch, keys, {domains: entry.domains});
@@ -2269,13 +2325,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           for (const [name, material] of patch.materials) { entry.model.materials.set(name, material); twin.materials.set(name, material); }
           for (const object of objects) captureBakeMaterials(object);
           entry.model.stale = true;
-          pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); pendingItemPlans.delete(id);
-          disposeObject(patch.root, {keepMaterials: new Set([...entry.model.materials.values(), ...twin.materials.values()])});
+          pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); resolvedStructureScopes.delete(id); pendingItemPlans.delete(id);
+          patch.discard ? patch.discard() : disposeObject(patch.root, {keepMaterials: new Set([...entry.model.materials.values(), ...twin.materials.values()])});
         }
         twin.skyCover = createSkyCover(nextPlan, twin.roofSurfaces);
         twin.gutters = nextGutters;
         // The yard (and its neutral bake copy) pays its cover debt in deferYard.
-        writeWeatherOpen(twin.root, twin.skyCover, 1, null, {exclude: yardGroup});
+        pendingHouseExposure = {root: twin.root, cover: twin.skyCover};
+        pendingYardExposure = {cover: twin.skyCover};
         reflections.rebuild(nextPlan, twin.root);
         paintSelection();
       }
@@ -2292,7 +2349,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             ...onLevel(after, list, change.levelId).map(p => p.id)])]]));
         view.rebuildLevel(change.buildingId, change.levelId, nextPlan, hint, { keep: true });
       }
-      if (openingJobs.size) await Promise.all([...openingJobs]);
+      if (openingJobs.size || exposureJobs.size) await Promise.all([...openingJobs, ...exposureJobs]);
       plan = nextPlan; view.plan = nextPlan; syncStage(plan);
       applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan); render();
       const nextEffectsKey = effectsKey(nextPlan);
@@ -2339,15 +2396,33 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         && same(stripGrassBlades(beforePlan?.site), stripGrassBlades(nextPlan?.site));
       if (!grassBladesOnly) { sun.shadow.needsUpdate = true; reflections.request(); }
       if (effectsChanged) render();
+      if (pendingHouseExposure) {
+        // Accept geometry and plan together before yielding: a new preview
+        // deforms this baseline rather than the old plan.
+        render();
+        const debt = pendingHouseExposure, {root, cover} = debt;
+        const stamps = new Map(nextPlan.buildings.map(b => [b.id, openingVersions.get(b.id)]));
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (!await writeWeatherOpenSliced(root, cover, 1, null, {
+          exclude: () => yardGroup,
+          isCurrent: () => !disposed && version === revision && plan === nextPlan
+            && [...stamps].every(([id, stamp]) => openingVersions.get(id) === stamp),
+          isPaused: () => !!view.isGestureActive?.(),
+        })) return {path: 'superseded', selection, buildings: []};
+        if (pendingHouseExposure === debt) pendingHouseExposure = null;
+      }
       deferYard(nextPlan, version);
       startBake();
       return { path: structuralPatches.size ? 'patch' : 'deform', selection, buildings: [...new Set(changed.map(c => c.buildingId))] };
+      } finally { if (version === revision) view.houseSettling = false; }
     },
     verifyParity() {
-      if (openingJobs.size) return Promise.all([...openingJobs]).then(() => view.verifyParity());
+      if (openingJobs.size || exposureJobs.size) return Promise.all([...openingJobs, ...exposureJobs]).then(() => view.verifyParity());
       if (parityWork) return parityWork.catch(() => {}).then(() => view.verifyParity());
-      if (!view.ready || disposed || rebuildWork || view.yardSettling)
-        return Promise.resolve({ ok: null, reason: 'The scene is not ready or is rebuilding.' });
+      // Released fallback scopes await an authoritative answer; only payable
+      // preview work holds readiness. Keep that existing release distinction.
+      if (!view.ready || disposed || rebuildWork || view.yardSettling || view.houseSettling || view.hasPendingPreview({release: true}))
+        return Promise.resolve({ ok: null, reason: 'The scene is not ready or is rebuilding.' + (view.yardError ? ` Yard error: ${view.yardError.message || view.yardError}` : '') });
       const stamp = revision, shown = plan, sourcePlan = structuredClone(plan), started = performance.now();
       const work = (async () => {
         let cold;
@@ -2358,7 +2433,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             stage: stageForPlan(sourcePlan), previous: null, materials: new Map(), skyCover: cold.skyCover });
           cold.groups.site.add(yard.group);
           await cold.ready;
-          if (disposed || stamp !== revision || plan !== shown || rebuildWork || !view.ready || view.yardSettling)
+          if (disposed || stamp !== revision || plan !== shown || rebuildWork || !view.ready || view.yardSettling || view.houseSettling || view.hasPendingPreview({release: true}))
             return { ok: null, reason: 'The scene changed during the check.' };
           const reference = fingerprintScene(cold.root);
           // Suspend presentation without destroying its clones or starting an async
@@ -2421,7 +2496,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     syncBake() { if (bakeSignature !== JSON.stringify(plan) || !view.bake?.active?.()) startBake(); },
     rebuild(nextPlan, { preserveYard = false, timing = null, yardLater = false, force = false, previewCurrent = null } = {}) {
       const work = (async () => {
-      const version = ++revision; view.ready = false;
+      const version = ++revision; view.ready = false; view.houseSettling = false;
+      pendingHouseExposure = null;
+      pendingYardExposure = null;
+      resolvedStructureScopes.clear();
       view.yardSettling = false; view.yardError = null;
       try {
       const detail = timing?.detail;
@@ -2605,15 +2683,26 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // A task boundary lets the accepted house paint before synchronous yard
     // builders run. The complete old yard stays attached until adoption.
     view.yardSettling = true; view.yardError = null;
+    const task = ++yardTask;
+    const current = () => !disposed && version === revision && task === yardTask;
+    const debt = pendingYardExposure, cover = twin.skyCover;
+    const expose = async root => {
+      const complete = await writeWeatherOpenSliced(root, cover, 1, null, {
+      isCurrent: current,
+      isPaused: () => !!view.isGestureActive?.(),
+      });
+      if (complete && pendingYardExposure === debt) pendingYardExposure = null;
+      return complete;
+    };
     const run = async () => {
       let deferred = false;
       try {
-      if (disposed || version !== revision) return;
+      if (!current()) return;
       // A later gesture may start before this task gets its turn. Keep heavy
       // yard/neutral-cover work out of that pointer lane too.
       if (view.isGestureActive?.()) { deferred = true; setTimeout(run, 50); return; }
       if (yardGroup?.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan) })) {
-        writeWeatherOpen(yardGroup, twin.skyCover);
+        if (!await expose(yardGroup)) return;
         sun.shadow.needsUpdate = true; reflections.request(); render();
         return;
       }
@@ -2627,10 +2716,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         // Even a completely reused yard resolves in microtasks. Its live and
         // neutral exposure/adoption must have their own task after building.
         await new Promise(resolve => setTimeout(resolve, 0));
-        if (disposed || version !== revision || view.isGestureActive?.()) {
+        if (!current() || view.isGestureActive?.()) {
           const keep = retained(), released = group.userData.releasePlants?.(keep);
           disposeObject(group, { keepMaterials: keep, skipMaterials: released });
-          if (!disposed && version === revision) { deferred = true; setTimeout(run, 50); }
+          if (current()) { deferred = true; setTimeout(run, 50); }
           return;
         }
         const selected = viewing?.snapshot().pinned;
@@ -2638,7 +2727,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         // Reused yard parts still carry the old Focus presentation. Restore
         // before adoption/disposal, then style the accepted group below.
         restoreSelection();
-        group.userData.adoptParts?.();
+        group.userData.adoptParts?.({exposure: false});
         twin.groups.site.add(group); twin.yardGroup = group; yardGroup = group;
         applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
         freezeViewerMatrices(twin, {editor});
@@ -2647,6 +2736,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const released = previous.userData.releasePlants?.(keep);
           disposeObject(previous, { keepMaterials: keep, skipMaterials: released });
         }
+        if (!await expose(group)) { releaseViewing?.(); return; }
         if (timing) {
           timing.yard_reused_parts = group.userData.yardReusedParts || [];
           timing.yard_rebuilt_parts = group.userData.yardRebuiltParts || [];
@@ -2668,8 +2758,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (!grassOnly) { sun.shadow.needsUpdate = true; reflections.request(); }
         if (selectionStyle) paintSelection(); else if (!view.looping) render();
         el.dispatchEvent(new CustomEvent('twinyardrebuilt', { detail: view }));
-      } catch (error) { if (version === revision) view.yardError = error; el.dispatchEvent(new CustomEvent('twinerror', { detail: error })); }
-      } finally { if (!deferred && version === revision) view.yardSettling = false; }
+      // A failed yard still owes exposure; readiness waits until a later retry succeeds.
+      } catch (error) { if (current()) view.yardError = error; el.dispatchEvent(new CustomEvent('twinerror', { detail: error })); }
+      } finally { if (!deferred && current()) view.yardSettling = false; }
     };
     setTimeout(run, 0);
   }
