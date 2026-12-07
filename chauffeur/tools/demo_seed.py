@@ -247,6 +247,13 @@ def porch_corners_demo_model():
                                           wall=wall['id'], at=at, to=[10, -12]))[0]
 
 
+def seed_ortho_views():
+    """Use the invented cottage and hip wing for the orthographic Camera menu."""
+    _require_demo_storage('demo orthographic views seed')
+    from services import twin_model_bridge, twin_store
+    twin_store.update_model(lambda before: twin_model_bridge.assemble(demo_plan())[0], 'edit', note='demo orthographic views')
+
+
 def seed_porch_corners():
     _require_demo_storage('demo porch corners seed')
     from services import twin_store

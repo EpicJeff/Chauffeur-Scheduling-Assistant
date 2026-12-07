@@ -52,10 +52,11 @@ OPT_IN_SHOTS = (
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
-    'study-test-eve', 'study-standards', 'usage-privacy',
+    'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
+ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 READY_TIMEOUT = 12000
 TWIN_READY_TIMEOUT = 25000
@@ -79,6 +80,8 @@ SURFACE_LABELS.update({name: 'path widths' for name in PATH_WIDTH_STILLS})
 SURFACE_LABELS.update({'study-test-eve': 'test check briefing', 'study-test-eve-school': 'parent School test check'})
 SURFACE_LABELS.update({'study-standards': 'class standards card', 'study-standards-unit': 'unit standards and source tag'})
 SURFACE_LABELS['usage-privacy'] = 'local usage privacy toggle'
+SURFACE_LABELS['twin-ortho-views'] = 'orthographic Camera menu'
+SURFACE_LABELS.update({name: 'Camera ' + name.rsplit('-', 1)[-1] for name in ORTHO_VIEW_STILLS[1:]})
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -173,6 +176,16 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && window.__editor.selected()?.pieceId === (shot.startsWith('twin-awning-') ? 'demo-awning' : shot === 'twin-posts' ? 'front-porch' : 'r1');
     if (shot === 'twin-posts' && final) ready = ready && [...document.querySelectorAll('#piece-card button')]
       .some(button => visible(button) && button.textContent === 'Move posts to the roof');
+  }
+  if (shot === 'twin-ortho-views' || shot.startsWith('twin-ortho-views-')) {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final && shot === 'twin-ortho-views') ready = ready && view.orthoName() === 'front' && seen('#editor-cameras [data-editor-view="front"]')
+      && document.querySelector('#editor-cameras [data-editor-view="front"]')?.getAttribute('aria-pressed') === 'true';
+    if (final && shot !== 'twin-ortho-views') {
+      const name = shot.slice('twin-ortho-views-'.length);
+      ready = ready && !document.getElementById('editor-view-menu')?.open
+        && (name === '3d' ? view.camera.isPerspectiveCamera && !view.orthoName() : view.orthoName() === name);
+    }
   }
   if (shot === 'twin-porch-corners') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -663,7 +676,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -677,6 +690,7 @@ def capture(out, shots, timeout=82):
 
 def _still_names(shots):
     return [name for shot in shots for name in (PATH_WIDTH_STILLS if shot == 'path_widths' else
+            ORTHO_VIEW_STILLS if shot == 'twin-ortho-views' else
             ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else
             ('study-standards', 'study-standards-unit') if shot == 'study-standards' else (shot,))]
 
@@ -1168,7 +1182,7 @@ def _capture_pages(served, data, token, out, shots):
                         delete window.__demoOrigPerfNow;
                       }
                     }""")
-        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs') if name in shots]
+        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-ortho-views') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -1210,7 +1224,7 @@ def _capture_pages(served, data, token, out, shots):
                           }
                           if (baseline.time !== null && v.setTime) v.setTime(baseline.time);
                           v.setClock(noon);
-                          v.setCameraState(baseline.camera);
+                          v.setPerspective(); v.setCameraState(baseline.camera);
                           for (const id of ['piece-card', 'properties-content', 'dock-properties', 'editor-sidebar', 'scene-tree', 'dock-pane-scene']) {
                             const node = document.getElementById(id);
                             if (node) node.scrollTop = 0;
@@ -1283,6 +1297,9 @@ def _capture_pages(served, data, token, out, shots):
                             editor.wait_for_function("""() => document.querySelector('#piece-card [aria-live="polite"]')?.textContent
                               === 'Follows Demo garage sensor (picked here) · Closed'""", timeout=READY_TIMEOUT)
                             editor.locator('#piece-card [aria-label="Home Assistant"]').scroll_into_view_if_needed()
+                        elif shot == 'twin-ortho-views':
+                            editor.evaluate("() => { window.__twin.setView('ext'); window.__twin.setOrtho('front'); }")
+                            editor.locator('#editor-view-menu').evaluate('(node) => node.open = true')
                         elif shot == 'twin-porch-corners':
                             editor.evaluate("() => window.__editor.clickPiece('front-porch', 'synth-house')")
                             _ready_evaluate(editor, 'window.__twin.selectionReady')
@@ -1368,6 +1385,18 @@ def _capture_pages(served, data, token, out, shots):
                         label = 'Support kind' if shot == 'twin-awning-editor' else 'Ceiling underneath'
                         editor.wait_for_selector(f'[aria-label="{label}"]', state='visible', timeout=READY_TIMEOUT)
                     save(editor, shot, True)
+                    if shot == 'twin-ortho-views':
+                        for name in ORTHO_VIEW_STILLS[1:]:
+                            with _shot_stage(name, 'camera framing', timeout=READY_TIMEOUT):
+                                editor.evaluate("""(name) => {
+                                  document.getElementById('editor-view-menu').open = false;
+                                  const v = window.__twin;
+                                  if (name === '3d') v.setPerspective(); else v.setOrtho(name);
+                                  const rendered = v.afterNextRender();
+                                  v.render();
+                                  return rendered;
+                                }""", name.rsplit('-', 1)[-1])
+                            save(editor, name, True)
                     if shot == 'path_widths':
                         # Extra stills belong only to this isolated, opt-in shot.
                         for name, pose in (
@@ -1878,6 +1907,9 @@ def _run_worker(out, shots, now, guard):
         from tools.demo_seed import seed
         import house_editor_model_harness as H
         data, fake = seed(now.date())
+        if 'twin-ortho-views' in shots:
+            from tools.demo_seed import seed_ortho_views
+            seed_ortho_views()
         if 'twin-porch-corners' in shots:
             from tools.demo_seed import seed_porch_corners
             seed_porch_corners()

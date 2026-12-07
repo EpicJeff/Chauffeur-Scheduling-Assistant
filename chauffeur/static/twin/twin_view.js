@@ -141,7 +141,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const orthographic = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000);
   let camera = perspective;
   const clouds = createCloudPass(renderer3, {tier});
-  const post = settings.occlusion ? createPost(renderer3, scene, camera, {samples: settings.antialias ? 4 : 0, clouds, tier}) : null;
+  const post = settings.occlusion ? createPost(renderer3, scene, camera, {samples: settings.antialias ? 4 : 0, clouds, tier, warmOrtho: editor}) : null;
   clouds.warm(post?.target);
   // three keys every program on where it draws. With the composer on, the
   // picture draws into its half-float target (linear, no tone mapping), so a
@@ -174,6 +174,36 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const controls = new OrbitControls(camera, renderer3.domElement);
   controls.maxPolarAngle = Math.PI * 0.49;
   controls.enableDamping = false;
+  let perspectivePose = null, lastOrtho = 'top', perspectiveControls = null;
+  const poseOf = () => ({ camera, position: camera.position.clone(), quaternion: camera.quaternion.clone(),
+    up: camera.up.clone(), target: controls.target.clone(), zoom: camera.zoom,
+    top: camera.top, bottom: camera.bottom, left: camera.left, right: camera.right,
+    near: camera.near, far: camera.far, name: state.camera,
+    controlState: { minPolarAngle: controls.minPolarAngle, maxPolarAngle: controls.maxPolarAngle, zoomToCursor: controls.zoomToCursor } });
+  function useCamera(next, namedOrtho = false) {
+    if (camera.isPerspectiveCamera && next.isOrthographicCamera) perspectiveControls = {
+      minPolarAngle: controls.minPolarAngle, maxPolarAngle: controls.maxPolarAngle, zoomToCursor: controls.zoomToCursor,
+    };
+    const wasOrtho = camera.isOrthographicCamera;
+    camera = next; view.camera = camera; controls.object = camera;
+    controls.enableRotate = !camera.isOrthographicCamera;
+    if (namedOrtho) {
+      controls.minPolarAngle = 0; controls.maxPolarAngle = Math.PI; controls.zoomToCursor = true;
+    } else if ((wasOrtho || camera.isOrthographicCamera) && perspectiveControls) Object.assign(controls, perspectiveControls);
+    // r187 OrbitControls caches the camera-up basis in its constructor. The
+    // shared Top camera has a different up vector, so refresh that basis too.
+    controls._quat?.setFromUnitVectors(camera.up, new THREE.Vector3(0, 1, 0));
+    controls._quatInverse?.copy(controls._quat).invert();
+  }
+  function restorePose(saved) {
+    saved.camera.up.copy(saved.up || new THREE.Vector3(0, 1, 0));
+    useCamera(saved.camera, saved.name?.startsWith('ortho-'));
+    if (saved.controlState) Object.assign(controls, saved.controlState);
+    camera.position.copy(saved.position); controls.target.copy(saved.target);
+    for (const key of ['zoom', 'top', 'bottom', 'left', 'right', 'near', 'far']) if (saved[key] !== undefined) camera[key] = saved[key];
+    state.camera = saved.name; controls.update(); camera.quaternion.copy(saved.quaternion);
+    camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
+  }
   if (!THREE.UniformsLib.LTC_FLOAT_1) RectAreaLightUniformsLib.init();
   const SUN_INTENSITY = 3.0;
   const sun = new THREE.DirectionalLight('#fff0d4', SUN_INTENSITY);
@@ -259,6 +289,29 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let viewing = null;
   let shadowAutoUpdate;
   let clock = null, previewIdle = null, timeTimer = null, timeLook = null, lastShadowUpdate = -Infinity;
+  const ORTHO_HORIZON_DIRS = { front: [0, 0, -1], back: [0, 0, 1], left: [1, 0, 0], right: [-1, 0, 0] };
+  const orthoBackgrounds = {
+    front: new THREE.Color(), back: new THREE.Color(), left: new THREE.Color(), right: new THREE.Color(),
+  };
+  // r187 ACESFilmicToneMapping for Color backgrounds: post.js linearBackground()
+  // inverts ACES before RenderPass and OutputPass re-applies it, while the plain
+  // low-tier canvas clears directly without tone mapping. Pre-tone-mapping the
+  // horizon radiance matches the 3D skybox on both paths.
+  const ACES_INPUT = new THREE.Matrix3().set(.59719, .35458, .04823, .076, .90834, .01566, .0284, .13383, .83777);
+  const ACES_OUTPUT = new THREE.Matrix3().set(1.60475, -.53108, -.07367, -.10208, 1.10813, -.00605, -.00327, -.07276, 1.07602);
+  const orthoToneScratch = new THREE.Vector3();
+  function toneMapOrthoSky(radiance, target) {
+    const clamp = v => Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+    if (renderer3.toneMapping !== THREE.ACESFilmicToneMapping) {
+      return target.setRGB(clamp(radiance.r), clamp(radiance.g), clamp(radiance.b));
+    }
+    const exposure = Number.isFinite(renderer3.toneMappingExposure) ? Math.max(0, renderer3.toneMappingExposure) : 1;
+    orthoToneScratch.set(Math.max(0, radiance.r), Math.max(0, radiance.g), Math.max(0, radiance.b))
+      .multiplyScalar(exposure / .6).applyMatrix3(ACES_INPUT);
+    const fit = x => (x * (x + .0245786) - .000090537) / Math.max(x * (.983729 * x + .432951) + .238081, 1e-4);
+    orthoToneScratch.set(fit(orthoToneScratch.x), fit(orthoToneScratch.y), fit(orthoToneScratch.z)).applyMatrix3(ACES_OUTPUT);
+    return target.setRGB(clamp(orthoToneScratch.x), clamp(orthoToneScratch.y), clamp(orthoToneScratch.z));
+  }
   let nightBrightness = readNightBrightness();
   const clockNow = () => clock ? new Date(clock) : new Date();
   let liveLamps = false;
@@ -704,6 +757,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     if (!disposed && twin && selectionStyle?.room && selectionPiecesRevision !== twin.pieces.revision) { paintSelection(); return; }
     if (disposed) return;
     if (compiling && performance.now() - holdSince < HOLD_MS) return;
+    // Precipitation's volume is centred on the eye, which sits outside the
+    // scene sphere in editor orthographic views. Its bounded volume would rain
+    // beside the house instead of over it; keep surface weather, skip particles.
+    const orthoEditing = camera.isOrthographicCamera && state.camera.startsWith('ortho-');
     // The live keeper can replace its layer. Read its current snapshot, without another stream.
     const weather=currentWeather();
     if (weatherLightingKey(weather) !== lastWeather) applyTimeLook();
@@ -747,7 +804,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const weatherLevel=levelSnap ? (levelSnap.level==='room'&&levelSnap.building==null ? 'house' : levelSnap.level)
       : (state.view==='ext'?'house':'floor');
     precipitation.update(performance.now()/1000,view.weather,camera,{target:controls.target,bearing:site.front_bearing_deg ?? 180,
-      level:weatherLevel,unlit:state.unlit,colour:timeLook?.skyColor,
+      level:weatherLevel,unlit:state.unlit || orthoEditing,colour:timeLook?.skyColor,
       light:leafLight(),sunDirection:splashSunDirection,sunColour:splashSunColour,
       sunVisibility:timeLook?.sunClear>0?sunDiscVisibility(view.weather,timeLook.sun/timeLook.sunClear):0});
     // Eave runoff follows the roof's own drying ladder (roof_water.js), so the
@@ -789,10 +846,19 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     scene.updateMatrixWorld();
     const matrixAuto = scene.matrixWorldAutoUpdate;
     scene.matrixWorldAutoUpdate = false;
+    const background = scene.background, skyVisible = sky.object.visible;
     let picture;
     try {
+      // Cube skyboxes and eye-centred celestial meshes assume perspective.
+      // Use the cached, tone-mapped horizon radiance for the view direction
+      // (sampled once per lighting/time change in applyTimeLook), with no
+      // sky draw or new program. Keep the viewer's sky intact between frames.
+      if (orthoEditing && !state.unlit) {
+        scene.background = orthoBackgrounds[view.orthoName()] || orthoBackgrounds.front;
+        sky.object.visible = false;
+      }
       // The pool's mirror image belongs to this frame's camera.
-      if (!state.unlit) {
+      if (!state.unlit && !orthoEditing) {
         const background=scene.background;
         try {scene.background=sky.cube;reflections.mirror(camera);}
         finally {scene.background=background;}
@@ -802,7 +868,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // not extra house geometry. createPost snapshots the RenderPass counters.
       if (post && !state.unlit) picture = post.render();
       else { renderer3.render(scene, camera); picture = renderer3.info.render; }
-    } finally { scene.matrixWorldAutoUpdate = matrixAuto; }
+    } finally {
+      scene.background = background; sky.object.visible = skyVisible;
+      scene.matrixWorldAutoUpdate = matrixAuto;
+    }
     lastStats = { drawCalls: picture.calls, triangles: picture.triangles, tier, fps };
     if (editFrames.size) {
       let meshes = 0;
@@ -1039,23 +1108,26 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (mesh.material !== expected) return false;
       mesh.material = material; return true;
     },
-    cameraKind() { return camera.isOrthographicCamera ? 'orthographic-top' : 'perspective'; },
+    cameraKind() { return camera.isOrthographicCamera ? `orthographic-${view.orthoName() || 'top'}` : 'perspective'; },
+    orthoName() { return camera.isOrthographicCamera && state.camera.startsWith('ortho-') ? state.camera.slice(6) : null; },
     saveView() {
-      return { camera, position: camera.position.clone(), quaternion: camera.quaternion.clone(), target: controls.target.clone(),
-        zoom: camera.zoom, state: { ...state }, navigation: view.levels?.save(), levels: visibleLevels && [...visibleLevels],
+      return { ...poseOf(), perspectivePose, lastOrtho, perspectiveControls: perspectiveControls && { ...perspectiveControls },
+        state: { ...state }, navigation: view.levels?.save(), levels: visibleLevels && [...visibleLevels],
         faint: [...new Set([...faded.keys()].map(o => { for (let p = o; p; p = p.parent) if (p.userData.levelKey) return p.userData.levelKey; }).filter(Boolean))] };
     },
     restoreView(saved) {
-      camera = saved.camera; view.camera = camera; controls.object = camera; controls.enableRotate = !camera.isOrthographicCamera;
       view.cancelCameraMotion?.();
       if (saved.navigation && view.levels) view.levels.restore(saved.navigation);
       else { view.setView(saved.state.view); view.showLevels(saved.levels, { faint: saved.faint }); }
-      Object.assign(state, saved.state); camera.position.copy(saved.position); controls.target.copy(saved.target);
+      Object.assign(state, saved.state);
       state.weatherPreview=weatherPreview.get()?.preview || null;
       state.seasonPreview=seasonPreview.get();
       // Restoring a camera is a framing change, not an outward zoom gesture.
       viewing?.rebasePin();
-      camera.zoom = saved.zoom; controls.update(); camera.quaternion.copy(saved.quaternion); camera.updateProjectionMatrix(); render();
+      restorePose({ ...saved, name: saved.state.camera });
+      perspectivePose = saved.perspectivePose; lastOrtho = saved.lastOrtho || lastOrtho;
+      perspectiveControls = saved.perspectiveControls || perspectiveControls;
+      render();
     },
     screenOfFloor: projectFloor,
     levelFocusMembers(building, level) {
@@ -1171,10 +1243,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     setPlanCamera(key) {
       const frame = floorFrame(key); if (!frame) return;
       const focus = floorFocus(frame);
-      camera = orthographic; view.camera = camera; controls.object = camera;
+      orthographic.up.set(0, 1, 0); useCamera(orthographic);
       state.camera = 'top';
       orthographic.top = Math.max(20, focus.span * 0.72) * FT; orthographic.bottom = -orthographic.top;
       orthographic.zoom = 1;
+      orthographic.near = .1; orthographic.far = 1000;
       camera.position.set(focus.x * FT, (frame.elevation + 250) * FT, -focus.y * FT);
       controls.target.set(focus.x * FT, frame.elevation * FT, -focus.y * FT);
       controls.enableRotate = false; controls.update(); resize();
@@ -1196,7 +1269,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     pick(clientX, clientY, { skip = [], water = false } = {}) {
       const { hits, waterHits } = pickIntersections(clientX, clientY, { skip, water });
-      const wall = state.camera === 'top' && hits.find(h => h.object.userData.kind === 'wall');
+      const wall = ['top', 'ortho-top'].includes(state.camera) && hits[0]?.object.userData.kind !== 'roof'
+        && hits.find(h => h.object.userData.kind === 'wall');
       const post = hits.find(h => ['porch_post','porch_stair'].includes(h.object.userData.kind));
       let hit = wall && (!post || wall.distance <= hits[0].distance) ? wall : hits[0];
       if (waterHits[0] && (!hit || waterHits[0].distance < hit.distance)) {
@@ -1535,7 +1609,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     setCamera(name) {
       if (!['front', 'back', 'orbit', 'porch', 'rear', 'top'].includes(name)) return;
-      camera = perspective; view.camera = camera; controls.object = camera; controls.enableRotate = true;
+      perspective.up.set(0, 1, 0); useCamera(perspective);
       state.camera = name;
       const { x, y, span } = bounds, k = span / 38;
       const positions = { front: [x - 41 * k, 22 * k, y - 69 * k], porch: [x + 59 * k, 22 * k, y - 45 * k], rear: [x + 27 * k, 34 * k, y + 57 * k], top: [x, 105 * k, y - 0.01] };
@@ -1545,10 +1619,67 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // A named camera is a framing change, not an outward zoom gesture.
       viewing?.rebasePin(); controls.update(); render();
     },
+    setOrtho(name) {
+      const axes = { top: [0, 1, 0], front: [0, 0, 1], back: [0, 0, -1], left: [-1, 0, 0], right: [1, 0, 0] };
+      if (!axes[name]) return;
+      const continuing = !!view.orthoName();
+      if (camera.isPerspectiveCamera) perspectivePose = poseOf();
+      const all = currentSelectionBoxes({ fresh: true }).list;
+      const sceneBox = new THREE.Box3();
+      for (const row of all) sceneBox.union(row.box);
+      for (const [x, y] of plan.site?.lot || []) sceneBox.expandByPoint(new THREE.Vector3(x * FT, 0, -y * FT));
+      if (sceneBox.isEmpty()) sceneBox.setFromCenterAndSize(new THREE.Vector3(bounds.x * FT, 0, -bounds.y * FT), new THREE.Vector3(bounds.span * FT, 10, bounds.span * FT));
+      const focus = new THREE.Box3();
+      const members = selectionStyle?.members?.length ? selectionStyle.members : selectionStyle?.selected ? [selectionStyle.selected] : [];
+      for (const pick of members) { const row = lookupSelectionBox(pick); if (row) focus.union(row.box); }
+      if (focus.isEmpty()) {
+        const key = view.selectionFloor(), frame = floorFrame(key);
+        const selectedBuilding = members.find(p => p.kind === 'building');
+        const building = frame?.building?.id || selectedBuilding?.id || selectedBuilding?.pieceId;
+        for (const row of all) if (building && row.buildingId === building && (!frame || row.level === frame.level.id || row.levelKey === key)) focus.union(row.box);
+        if (focus.isEmpty() && frame) {
+          const f = floorFocus(frame);
+          focus.setFromCenterAndSize(new THREE.Vector3(f.x * FT, (frame.elevation + frame.level.ceiling / 2) * FT, -f.y * FT), new THREE.Vector3(f.span * FT, frame.level.ceiling * FT, f.span * FT));
+        }
+      }
+      if (focus.isEmpty()) focus.copy(sceneBox);
+      const target = continuing ? controls.target.clone() : focus.getCenter(new THREE.Vector3());
+      const sphere = sceneBox.getBoundingSphere(new THREE.Sphere());
+      const radius = Math.max(1, sphere.radius + target.distanceTo(sphere.center)), margin = Math.max(1, radius * .05);
+      orthographic.up.set(...(name === 'top' ? [0, 0, -1] : [0, 1, 0]));
+      useCamera(orthographic, true); state.camera = `ortho-${name}`; lastOrtho = name;
+      controls.target.copy(target); camera.position.copy(target).addScaledVector(new THREE.Vector3(...axes[name]), radius + margin);
+      camera.near = .1; camera.far = 2 * radius + 2 * margin;
+      camera.lookAt(target); camera.updateMatrixWorld(true);
+      if (!continuing) {
+        // Fit the focused bounds in screen space, including height in side views.
+        const inverse = camera.matrixWorldInverse, projected = new THREE.Box3();
+        for (const x of [focus.min.x, focus.max.x]) for (const y of [focus.min.y, focus.max.y]) for (const z of [focus.min.z, focus.max.z])
+          projected.expandByPoint(new THREE.Vector3(x, y, z).applyMatrix4(inverse));
+        const size = projected.getSize(new THREE.Vector3()), aspect = Math.max(1, el.clientWidth) / Math.max(1, el.clientHeight);
+        camera.top = Math.max(.5, size.y * .6, size.x * .6 / aspect); camera.bottom = -camera.top; camera.zoom = 1;
+      }
+      controls.update(); viewing?.rebasePin(); resize();
+      controls.dispatchEvent({ type: 'change' });
+    },
+    setPerspective({ orbit = false } = {}) {
+      if (camera.isPerspectiveCamera) return;
+      if (orbit && camera.isOrthographicCamera) {
+        const target = controls.target.clone(), direction = camera.position.clone().sub(target).normalize();
+        const span = (camera.top - camera.bottom) / camera.zoom;
+        if (view.orthoName() === 'top') direction.set(0, Math.cos(Math.PI / 180), Math.sin(Math.PI / 180));
+        perspective.up.set(0, 1, 0); useCamera(perspective);
+        controls.minPolarAngle = 0; controls.maxPolarAngle = Math.PI;
+        camera.position.copy(target).addScaledVector(direction, span * camera.zoom / (2 * Math.tan(camera.fov * Math.PI / 360)));
+        controls.target.copy(target); state.camera = 'orbit'; controls.update(); render();
+      } else if (perspectivePose) { restorePose(perspectivePose); render(); }
+      else view.setCamera('front');
+      controls.dispatchEvent({ type: 'change' });
+    },
     // Look from one lot point at another (feet; z above the ground). The editor
     // opens this way (M3); later rebuilds keep the camera as it was left.
     aim(position, target) {
-      camera = perspective; view.camera = camera; controls.object = camera; controls.enableRotate = true;
+      perspective.up.set(0, 1, 0); useCamera(perspective);
       cameraMoved = true;
       camera.position.set(position[0] * FT, position[2] * FT, -position[1] * FT);
       controls.target.set(target[0] * FT, target[2] * FT, -target[1] * FT); controls.update(); render();
@@ -1557,8 +1688,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (disposed) throw new Error('This twin has been disposed.');
       width = Math.max(1, Math.floor(width)); height = Math.max(1, Math.floor(height));
       const previous = {
-        camera,
-        position: camera.position.clone(), quaternion: camera.quaternion.clone(), target: controls.target.clone(),
+        ...poseOf(), perspectivePose, lastOrtho, perspectiveControls,
         aspect: camera.aspect, name: state.camera, target3: renderer3.getRenderTarget(),
         size: renderer3.getSize(new THREE.Vector2()), pixelRatio: renderer3.getPixelRatio(),
       };
@@ -1579,10 +1709,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         renderer3.setPixelRatio(previous.pixelRatio); renderer3.setSize(previous.size.x, previous.size.y, false);
         post?.setSize(previous.size.x, previous.size.y, previous.pixelRatio);
         renderer3.setRenderTarget(previous.target3);
-        camera = previous.camera; view.camera = camera; controls.object = camera; controls.enableRotate = !camera.isOrthographicCamera;
-        camera.position.copy(previous.position); controls.target.copy(previous.target); controls.update();
-        camera.quaternion.copy(previous.quaternion); camera.aspect = previous.aspect; camera.updateProjectionMatrix();
-        state.camera = previous.name; render();
+        restorePose(previous); perspectivePose = previous.perspectivePose; lastOrtho = previous.lastOrtho; perspectiveControls = previous.perspectiveControls;
+        camera.aspect = previous.aspect; camera.updateProjectionMatrix(); render();
       }
     },
     stats() { return { ...lastStats }; },
@@ -1592,9 +1720,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (probeRun) throw new Error('A performance probe is already running.');
       if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('Probe seconds must be a positive finite number.');
       const previous = {
-        camera,
-        view: state.view, name: state.camera, position: camera.position.clone(),
-        quaternion: camera.quaternion.clone(), target: controls.target.clone(), enabled: controls.enabled,
+        ...poseOf(), perspectivePose, lastOrtho, perspectiveControls,
+        view: state.view, enabled: controls.enabled,
       };
       try {
         controls.enabled = false;
@@ -1614,9 +1741,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         controls.enabled = previous.enabled;
         if (!disposed) {
           view.setView(previous.view);
-          camera = previous.camera; view.camera = camera; controls.object = camera; controls.enableRotate = !camera.isOrthographicCamera;
-          camera.position.copy(previous.position); controls.target.copy(previous.target); controls.update();
-          camera.quaternion.copy(previous.quaternion); state.camera = previous.name; render();
+          restorePose(previous); perspectivePose = previous.perspectivePose; lastOrtho = previous.lastOrtho; perspectiveControls = previous.perspectiveControls; render();
         }
       }
     },
@@ -2751,7 +2876,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           view.levels.go({level: 'house'}, {immediate: true});
       } else {
         view.setView(twin.groups.levels[state.view] ? state.view : 'ext');
-        if (!(preserveCamera && (framed || cameraMoved))) view.setCamera(state.camera);
+        if (view.orthoName()) view.setOrtho(view.orthoName());
+        else if (!(preserveCamera && (framed || cameraMoved))) view.setCamera(state.camera);
       }
       updateTime();
       if (points.length) framed = true;
@@ -3002,6 +3128,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     ambient.intensity = timeLook.ambient;
     ambient.color.setRGB(...timeLook.skyColor); ambient.groundColor.setRGB(...timeLook.groundColor);
     renderer3.toneMappingExposure = timeLook.exposure;
+    for (const [name, dir] of Object.entries(ORTHO_HORIZON_DIRS)) {
+      toneMapOrthoSky(sky.horizon(dir), orthoBackgrounds[name]);
+    }
     for (const [light, position] of [[sun, solar], [moon, lunar]]) {
       const [x, y, z] = modelDirection(position.azimuth, position.altitude, located.front_bearing_deg);
       const radius = Math.max(bounds.span * FT * 2, 40);

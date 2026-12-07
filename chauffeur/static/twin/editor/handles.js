@@ -4,6 +4,7 @@ import { siteRecord, siteShapeKinds, sitePoints, sitePieces } from '../objects.j
 import { solarPoint, solarFrame, solarUV } from '../twin_solar.js';
 import { contains } from '../twin_generator.js';
 import * as THREE from 'three';
+import { intersectDragPlane, isSideView } from './drag_plane.js';
 import { hostPoint, parkingPoint } from '../twin_hosts.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
 import { roofEdge } from './roof_tools.js';
@@ -88,8 +89,12 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     return new THREE.Ray(origin, local(building, raycaster.ray.origin.clone().add(raycaster.ray.direction)).sub(origin).normalize());
   }
   function onPlane(event, building, at, normal) {
-    return ray(event, building).intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(
-      new THREE.Vector3(...normal), new THREE.Vector3(...at)), new THREE.Vector3())?.toArray();
+    return intersectDragPlane(ray(event, building), new THREE.Vector3(...at), new THREE.Vector3(...normal), isSideView(view))?.toArray();
+  }
+  function onFloor(event, building, handle) {
+    if (isSideView(view)) return onPlane(event, building, handle.at, [0, 0, 1])?.slice(0, 2);
+    const offset = handle.at[2] - (building.levels.find(l => l.id === handle.level)?.elevation || 0);
+    return view.floorAt(event.clientX, event.clientY, `${building.id}:${handle.level}`, offset);
   }
   function project(building, at, clip = true) {
     view.camera.updateMatrixWorld(true);
@@ -491,8 +496,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     }
     if (['wall', 'joint', 'room', 'room_side'].includes(handle.kind)) {
       lastFrameMs = null;
-      const floorOffset = handle.at[2] - (building.levels.find(l => l.id === handle.level)?.elevation || 0);
-      const start = view.floorAt(event.clientX, event.clientY, `${building.id}:${handle.level}`, floorOffset);
+      const start = onFloor(event, building, handle);
       const selection = handle.kind === 'room_side'
         ? { kind: 'side', building: building.id, id: handle.id, room: handle.id, edge: handle.edge, level: handle.level }
         : { ...getSelection(), ...handle };
@@ -611,8 +615,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       return;
     }
     if (['wall', 'joint', 'room', 'room_side'].includes(handle.kind)) {
-      const floorOffset = handle.at[2] - (building.levels.find(l => l.id === handle.level)?.elevation || 0);
-      drag.update(view.floorAt(event.clientX, event.clientY, `${building.id}:${handle.level}`, floorOffset), { free });
+      drag.update(onFloor(event, building, handle), { free });
       showValue('length', drag.value()); return;
     }
     let point = onPlane(event, building, handle.at, g.normal); if (!point) return;

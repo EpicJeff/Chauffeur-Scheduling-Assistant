@@ -7,6 +7,8 @@ import { twinText, twinCyan } from '../palette.js';
 import { siteRecords, siteShapeKinds, siteShapeLabels, sitePieces } from '../objects.js';
 import { vertexHandles, editVertex } from './polygon_handles.js';
 import { createSiteDrawing, snapSitePoint, polygonArea } from './site_drawing.js';
+import { refuseSideDrawing } from './floor_draw_guard.js';
+import { intersectDragPlane, isSideView } from './drag_plane.js';
 import { pathPresets, pathOutline } from '../path_shapes.js';
 import { placedPit, firePitOutline } from '../fire_pits.js';
 import { materialSlot } from './material_slot.js';
@@ -75,6 +77,12 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   }
   function ground(event, height) {
     const r = ray(event), p = new THREE.Vector3();
+    if (isSideView(view) && height !== undefined) {
+      const at = gesture?.handle?.at || hit(event)?.at;
+      const anchor = at ? new THREE.Vector3(at[0] * FT, height * FT, -at[1] * FT) : view.controls.target.clone().setY(height * FT);
+      const point = intersectDragPlane(r, anchor, new THREE.Vector3(0, 1, 0), true);
+      return point && [point.x / FT, -point.z / FT];
+    }
     if (!r.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -(height || 0) * FT), p)) return null;
     if (height === undefined) for (let i = 0; i < 6; i++) r.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -groundAt(getPlan(), p.x / FT, -p.z / FT) * FT), p);
     return [p.x / FT, -p.z / FT];
@@ -470,6 +478,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   }
   function startDrawing(kind, options = {}) {
     if (!canEdit() || busy) return;
+    if (refuseSideDrawing(view)) return;
     prepare(); tools.setTool('select'); view.setView('ext'); tools.select(null);
     if (kind === 'terraces') Object.assign(drawingOptions, options);
     draft.start(kind, kind === 'terraces' ? drawingOptions : { ...options }); drawing = draft.current(); chosen = null; focusedEdge = null; focusedCornerCount = null; menu = false; drawCard(); graphics();
@@ -586,6 +595,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   function pointerArmedDown(event) {
     if (!canEdit() || busy || event.button !== 0 || view.state.view !== 'ext') return false;
     if (!drawing) return false;
+    if (refuseSideDrawing(view)) { draft.cancel(); drawing = null; drawCard(); graphics(); return false; }
     const p = ground(event); if (p) { draft.add(p, event.shiftKey); drawCard(); graphics(); }
     gesture = { kind: 'draw', enabled: view.controls.enabled, pointer: event.pointerId }; view.controls.enabled = false; canvas.setPointerCapture(event.pointerId); return true;
   }

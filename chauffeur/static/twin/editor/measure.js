@@ -4,6 +4,7 @@ import { hostPoint } from '../twin_hosts.js';
 import { DRAG_THRESHOLD_PX } from './picking.js';
 import * as THREE from 'three';
 import { groundAt } from '../twin_ground.js';
+import { isSideView } from './drag_plane.js';
 
 // Ephemeral building-local feet, projected with the same canvas rect as handles.
 // A camera drag remains navigation; only two clicks make the dimension.
@@ -21,14 +22,20 @@ export function createMeasure({ view, getPlan, layer }) {
     return [p.x / .3048, -p.z / .3048];
   }
   function project(p) {
+    if (key === 'side') {
+      view.camera.updateMatrixWorld(true);
+      const q = new THREE.Vector3(...p).project(view.camera), r = canvas.getBoundingClientRect();
+      return q.z < -1 || q.z > 1 ? null : [r.left + (q.x + 1) * r.width / 2, r.top + (1 - q.y) * r.height / 2];
+    }
     if (key !== 'ext') return view.screenOfFloor(...p, key);
     view.camera.updateMatrixWorld(true);
     const q = new THREE.Vector3(p[0] * .3048, groundAt(getPlan(), ...p) * .3048, -p[1] * .3048).project(view.camera);
     if (q.z < -1 || q.z > 1) return null;
     const r = canvas.getBoundingClientRect(); return [r.left + (q.x + 1) * r.width / 2, r.top + (1 - q.y) * r.height / 2];
   }
+  const length = () => Math.hypot(...points[1].map((v, i) => v - points[0][i])) / (key === 'side' ? .3048 : 1);
   const note = () => { if (status()) status().textContent = points.length === 2
-    ? `${feetInches(Math.hypot(...points[1].map((v, i) => v - points[0][i])))}. Esc clears the measurement.`
+    ? `${feetInches(length())}. Esc clears the measurement.`
     : `Click ${points.length ? 'the second' : 'the first'} point to measure. Shift turns snapping off. Esc cancels.`; };
   function draw() {
     layer.replaceChildren();
@@ -41,12 +48,24 @@ export function createMeasure({ view, getPlan, layer }) {
     for (const [i, p] of projected.entries()) for (const [j, axis] of ['x', 'y'].entries()) line.setAttribute(`${axis}${i + 1}`, String(p[j]));
     svg.append(line);
     const label = document.createElement('output'); label.className = 'editor-measure-label';
-    label.textContent = feetInches(Math.hypot(...points[1].map((v, i) => v - points[0][i])));
+    label.textContent = feetInches(length());
     label.style.left = `${(projected[0][0] + projected[1][0]) / 2}px`;
     label.style.top = `${(projected[0][1] + projected[1][1]) / 2}px`;
     layer.append(svg, label);
   }
   function point(event) {
+    if ((!points.length && isSideView(view)) || key === 'side') {
+      const r = canvas.getBoundingClientRect(); view.camera.updateMatrixWorld(true);
+      ray.setFromCamera(new THREE.Vector2((event.clientX - r.left) / r.width * 2 - 1, 1 - (event.clientY - r.top) / r.height * 2), view.camera);
+      // Use the real surface when present, otherwise the screen plane through
+      // the first endpoint (or focus). Side measurements include height.
+      const hit = view.pickAll?.(event.clientX, event.clientY)?.[0];
+      const at = hit?.point ? new THREE.Vector3(...hit.point) : ray.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(
+        view.camera.getWorldDirection(new THREE.Vector3()), points.length ? new THREE.Vector3(...points[0]) : view.controls.target), new THREE.Vector3());
+      if (!at) return null;
+      if (!points.length) key = 'side';
+      return at.toArray();
+    }
     const plan = getPlan();
     const current = points.length ? key : view.state.view;
     const building = plan?.buildings?.find(b => b.levels.some(l => `${b.id}:${l.id}` === current));
