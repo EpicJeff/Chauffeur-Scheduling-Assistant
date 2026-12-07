@@ -510,7 +510,6 @@ process.exit(0);
 """
 
 def server_wrap():
-    sys.path.insert(0, str(ROOT))
     from twin_porch_clip_cases import house
     from services import twin_model_ops as ops, twin_model_bridge as bridge
     model,_ = ops.apply(house([[0,0],[12,0],[12,12],[0,12]]),

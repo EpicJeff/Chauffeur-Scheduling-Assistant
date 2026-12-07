@@ -67,9 +67,35 @@ function house() {
 
 assert.deepEqual(domErrors, []);
 assert.deepEqual(escaped, []);
+for (const c of config.partialCases) {
+  assert.deepEqual(m.openSpans(c.building,c.room,c.edge),c.spans);
+  assert.deepEqual(m.sideHandleEdges(c.building,c.room),c.handles);
+  assert.equal(m.isHouseSide(c.building,c.room,c.edge),c.house);
+  const zeros = value => JSON.parse(JSON.stringify(value)); // Python may serialize -0.0.
+  for (const [stair,frame] of c.frames) assert.deepEqual(zeros(m.porchStairFrame(c.building,c.room,stair)),zeros(frame));
+}
+console.log(`  ok ${config.partialCases.length} Python/JS partial wall coverage cases, both windings`);
 """
 
 
 if __name__ == '__main__':
     assert shutil.which('node'), 'Node is required'
-    sys.exit(run(DRIVER, {}, timeout=45))
+    from services import twin_porch_stairs as stairs
+    cases = []
+    for reverse in (False, True):
+        for covering in ([[0, 10]], [[0, 14.5]], [[0, 6], [4, 10]], [[0, 3], [7, 10]], [[0, 16]]):
+            room = dict(kind='porch', level='L1', polygon=[[0, 0], [16, 0], [16, 8], [0, 8]])
+            if reverse:
+                room['polygon'].reverse()
+            edge = 2 if reverse else 0
+            building = dict(walls=[dict(level='L1', kind='solid', **{'from': [a, 0], 'to': [b, 0]}) for a, b in covering])
+            for field, value in [('state', 'ghost'), ('state', 'proposal'), ('kind', 'separator'), ('level', 'L2')]:
+                building['walls'].append({'level': 'L1', 'kind': 'solid', 'from': [0, 0], 'to': [16, 0], field: value})
+            # Non-collinear coverage is ignored too.
+            building['walls'].append(dict(level='L1', kind='solid', **{'from': [0, .01], 'to': [16, .01]}))
+            frames = [(dict(at=[x, 0], width_ft=w), stairs.porch_stair_frame(building, room, dict(at=[x, 0], width_ft=w)))
+                      for x, w in [(5, 4), (13, 4), (15, 4), (13, 30), (9, 2), (8.9, 2)]]
+            cases.append(dict(building=building, room=room, edge=edge, frames=frames,
+                              spans=stairs.open_spans(building, room, edge), handles=stairs.side_handle_edges(building, room),
+                              house=stairs.is_house_side(building, room, edge)))
+    sys.exit(run(DRIVER, dict(partialCases=cases), timeout=45))

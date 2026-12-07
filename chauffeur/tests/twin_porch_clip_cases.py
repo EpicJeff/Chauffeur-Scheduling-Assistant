@@ -5,13 +5,13 @@ IRREGULAR = "This porch's shape is too irregular for a Shed. Choose None."
 DEPTH = 'The sides of this porch differ too much in depth for one Shed. Choose None.'
 
 
-def house(points):
+def house(points, non_exterior=()):
     from test_twin_add_porch_ops import _house, _b
     model = _house()
     b = _b(model)
     b['joints'] = [dict(id=f'cj{i}', at=p, level='L1') for i, p in enumerate(points)]
     b['walls'] = [dict(id=f'cw{i}', joints=[f'cj{i}', f'cj{(i+1)%len(points)}'],
-                       level='L1', kind='solid', exterior=True, height=9, thickness=.5)
+                       level='L1', kind='solid', exterior=i not in non_exterior, height=9, thickness=.5)
                   for i in range(len(points))]
     b['rooms'] = [dict(id='clip-house', name='House', kind='room', level='L1',
                        polygon=points, joints=[j['id'] for j in b['joints']], state='settled')]
@@ -24,6 +24,10 @@ def cases():
     bay = [[0,0],[12,0],[12,-4],[20,-4],[20,0],[32,0],[32,10],[0,10]]
     split = [[0,0],[12,0],[12,-12],[16,-12],[16,0],[32,0],[32,10],[0,10]]
     angled = [[0,0],[12,0],[16,-4],[24,-4],[24,10],[0,10]]
+    # The bridge above y=0 leaves an open back on the larger, left-hand piece.
+    # A deep pier splits it from a smaller straight porch on the right. Its
+    # left boundary is a real wall but is not marked as an exterior roof host.
+    split_turn = [[0,0],[12,0],[12,-4],[24,-4],[24,4],[32,4],[32,-14],[36,-14],[36,0],[44,0],[44,10],[0,10]]
     return [
         dict(name='step', house=step, press=[4,0], drag=[20,-10],
              expected=[[4,0],[12,0],[12,-4],[20,-4],[20,-10],[4,-10]]),
@@ -65,6 +69,11 @@ def cases():
         dict(name='two pieces Shed', house=split, press=[4,0], drag=[28,-8], roof='shed',
              expected=[[4,0],[12,0],[12,-8],[4,-8]],
              unhosted=[[16,0],[28,0],[28,-8],[16,-8]]),
+        *[dict(name='largest piece turns ' + roof, house=split_turn, press=[4,0], drag=[40,-10],
+               roof=roof, reason=reason, non_exterior=[5],
+               expected=[[4,0],[12,0],[12,-4],[24,-4],[24,0],[32,0],[32,-10],[4,-10]],
+               smaller=[[36,0],[40,0],[40,-10],[36,-10]])
+          for roof, reason in [('gable', TURN), ('shed', IRREGULAR)]],
     ]
 
 

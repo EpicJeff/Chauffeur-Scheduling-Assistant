@@ -200,6 +200,34 @@ await test('canvas tap, drag, Alt-click, Alt-orbit and refusal keep the porch se
     assert.equal(h.ops.length,count,'side delete with missing status is harmless');
   } finally {h.dispose();}
 });
+await test('room and side cards show the corner hint exactly where plus handles exist',async()=>{
+  let editable=true;
+  const p=makePatioPlan(),bid=p.buildings[0].id;
+  p.buildings[0].walls[2].kind='solid';
+  const h=await mountRealEditor(p,{canEditFn:()=>editable});
+  const hint='Tap + to add a corner. Alt-click a corner to remove it.';
+  const check=(side,expected)=>{
+    h.tools.select(side===null?{pieceId:'patio',buildingId:bid}
+      :{kind:'porch_side',pieceId:'patio',buildingId:bid,porch:'patio',edge:side});
+    assert.equal(textOf(document.getElementById('piece-card')).includes(hint),expected,`hint for side ${side}`);
+  };
+  try {
+    check(null,true);check(0,true);check(2,false);
+    editable=false;h.tools.refresh();check(null,false);check(0,false);
+    editable=true;
+    for(const variant of ['short','missing-wall','house','ghost','proposal']) {
+      const next=makePatioPlan(),b=next.buildings[0];
+      if(variant==='short') {
+        for(const r of b.rooms) r.polygon=r.polygon.map(p=>p.map(v=>v/8));
+        for(const j of b.joints) j.at=j.at.map(v=>v/8);
+        for(const w of b.walls) {w.from=w.from.map(v=>v/8);w.to=w.to.map(v=>v/8);}
+      } else if(variant==='missing-wall') for(const w of b.walls)delete w.joints;
+      else if(variant==='house') for(const w of b.walls)w.kind='solid';
+      else b.porches[0].state=variant;
+      await h.setPlan(next);h.tools.refresh();check(null,false);check(0,false);
+    }
+  } finally {h.dispose();}
+});
 finish();
 """
 

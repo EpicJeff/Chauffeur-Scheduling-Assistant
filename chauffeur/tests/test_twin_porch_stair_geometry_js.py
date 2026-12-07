@@ -11,7 +11,7 @@ const THREE = await import(three);
 const {createHash} = await import('node:crypto');
 const {buildTwin, buildingKey} = await import(file('static/twin/twin_generator.js'));
 const {buildPadEdge, stairFlight, stairTopLift} = await import(file('static/twin/pad_edge_geometry.js'));
-const {porchStairFrame} = await import(file('static/twin/porch_stairs.js'));
+const {porchStairFrame, openSpans, isHouseSide, sideHandleEdges, defaultSideStair} = await import(file('static/twin/porch_stairs.js'));
 const {groundAt, buildingBase} = await import(file('static/twin/twin_ground.js'));
 const square = (x,y,X,Y) => [[x,y],[X,y],[X,Y],[x,Y]];
 const near = (a,b) => assert.ok(Math.abs(a-b)<3e-5, `${a} != ${b}`);
@@ -57,6 +57,22 @@ const collectPad = (plan,pad,flight=false) => {
   } else buildPadEdge(plan,pad,0,emit,emitTop);
   return {rows,tops};
 };
+{
+  const room={kind:'porch',level:'L1',polygon:square(0,0,16,8)};
+  const b={walls:[{level:'L1',kind:'solid',from:[0,0],to:[10,0]}]};
+  assert.deepEqual(openSpans(b,room,0),[[10,16]]);
+  assert.ok(sideHandleEdges(b,room).includes(0));
+  assert.equal(isHouseSide(b,room,0),false);
+  assert.deepEqual(defaultSideStair(b,{stairs:[]},room,0),{at:[13,0],width_ft:4});
+  assert.equal(porchStairFrame(b,room,{at:[5,0],width_ft:4}),null,'wall-covered point has no open attachment');
+  const frame=porchStairFrame(b,room,{at:[15,0],width_ft:4});
+  assert.equal(frame.start,12);assert.equal(frame.length,4);assert.deepEqual(frame.span,[10,16]);
+  const wide=porchStairFrame(b,room,{at:[13,0],width_ft:30});
+  assert.equal(wide.length,6);assert.equal(wide.start,10);
+  b.walls[0].to=[14.5,0];
+  assert.deepEqual(openSpans(b,room,0),[]);assert.equal(isHouseSide(b,room,0),true);
+  console.log('PASS partial house side exposes only its six-foot stair span; narrow remnants stay closed');
+}
 const noStairs=fixture(), baseline=await build(noStairs,true);
 const observed={noStairs:snapshot(baseline),key:hash(buildingKey(noStairs,noStairs.buildings[0],input.kit,'low',{editableLevel:'b:L1'})),
   pads:padCases().map(({plan,pad})=>hash(JSON.stringify(collectPad(plan,pad))))};

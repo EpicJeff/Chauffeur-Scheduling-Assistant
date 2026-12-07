@@ -23,8 +23,14 @@ const {ROOF_THICKNESS}=await import(file('static/twin/trim_dims.js'));
 function legs(overhang=0){return [
  roof('a',[-12,0,6,6],{roof:'porch',kind:'shed',low_side:'y1',plate:9,pitch:3,overhang,support:{kind:'posts'},gutters:{y1:true}}),
  roof('b',[0,-12,6,6],{roof:'porch',kind:'shed',low_side:'x1',plate:9,pitch:3,overhang,support:{kind:'posts'},gutters:{x1:true}})];}
-function porch(overhang=0){const b=fixture();b.walls=[];b.levels[0].outline=rect(-30,-30,-20,-20);b.roof.sections=legs(overhang);
- b.roofs=[{...b.roof.sections[0],id:'porch',area:[[-12,0],[0,0],[0,-12],[6,-12],[6,6],[-12,6]]}];return b;}
+function porch(overhang=0){const b=fixture();b.walls=[];b.levels[0].outline=rect(-30,-30,-20,-20);
+ // Canonical records carry area/edge settings; only their flat sections carry rect.
+ // Keep the legacy shared-record hip, with each leg emitted by to_sections.
+ b.roof.sections=input.serverSections.map((s,i)=>({...structuredClone(s),id:i?'b':'a',roof:'porch',
+   plane_edges:input.sharedPlaneEdges[i],overhang,gutters:i?{x1:true}:{y1:true},support:{kind:'posts'}}));
+ b.roofs=[{id:'porch',level:'L1',area:[[-12,0],[0,0],[0,-12],[6,-12],[6,6],[-12,6]],
+   edges:Array.from({length:6},(_,i)=>[3,4].includes(i)?{setting:'sloped',gutter:true}:{setting:'gable'}),
+   plate:9,pitch:3,overhang,support:{kind:'posts'}}];return b;}
 registerHooks({load(url,ctx,next){
  if(!url.endsWith('?without-mitre'))return next(url,ctx);
  return {format:'module',source:readFileSync(new URL(url),'utf8').replaceAll('mitredSections(', '((sections) => sections)('),shortCircuit:true};
@@ -271,6 +277,7 @@ await test('outside corner takes the lower plane and assigns the diagonal once',
  assert.equal(JSON.stringify(input),before,'no stored plan edits');
  assert.equal(R.roofClippedAt(s[0],5,1),true);assert.ok(R.roofTuckPolygons(s[0]).length);
  console.log('COST roof triangles before='+R.roofMesh(input).section.length+' after='+R.roofMesh(s).section.length);
+ assert.equal(R.roofMesh(input).section.length,6);assert.equal(R.roofMesh(s).section.length,4);
 });
 await test('overhang corner is partitioned without a gap or double coverage',()=>{
  const s=R.mitredSections(legs(1));cornerCoverage(R.roofMesh(s),1);
@@ -327,7 +334,7 @@ await test('one-sided uphill growth keeps slab and authored ceiling/ends on the 
  // Another valid pair exercises the generator's building-wide authored pass.
  b.roof.sections.push(...legs().map(s=>({...s,id:'other-'+s.id,roof:'other-porch',rect:s.rect.map(v=>v+40)})));
  const input=b.roof.sections,joined=R.joinedSections(input);
- assert.ok(joined[0].rect[1]<input[0].rect[1],'only the first leg grows uphill');assert.equal(joined[1],input[1]);
+ assert.ok(joined[0].rect[1]<input[0].rect[1],'only the first leg grows uphill');assert.deepEqual(joined[1],input[1],'untouched content survives its pass-owned copy');
  assert.equal(R.mitredSections(joined.slice(0,2))[0],joined[0],'grown pair falls back');
  const actual=await build(b),ordinary=await build(b,noMitre);
  assert.deepEqual(triangles(actual,['a','b']),triangles(ordinary,['a','b']),'slab, flat ceiling and closed ends match the ordinary join');
@@ -427,6 +434,25 @@ await test('wide legs never re-mitre after ordinary partner growth',async()=>{
  ];
  await ordinaryRetry(b,-1,6);
 });
+await test('interleaved joins on raw records cannot replace a yielded pass mitre plan',()=>{
+ const raw=[
+  {...legs()[0],rect:[-12,0,6,6],roof:'a',roof_group:'wrap'},
+  {...legs()[1],rect:[0,-6,6,6],roof:'b',roof_group:'wrap'},
+  roof('house',[-12,-10,-2,0],{ridge:'x',pitch:12,plate:9.75,overhang:0})
+ ],before=structuredClone(raw),first=R.joinedSections(raw);
+ // These are uncached arrays held across generateTwinSteps yield points.
+ const sections=[...first],cutters=[...first];
+ const expected=R.roofSolids([...first],{cutters:[...first],cutAll:true});
+ const second=R.joinedSections(raw);
+ assert.ok(first.every((s,i)=>s!==raw[i] && s!==second[i]),'even the unchanged house has a pass-owned copy');
+ assert.deepEqual(raw,before,'neither join mutates authored records');
+ const mitred=R.mitredSections(sections);
+ assert.ok(mitred.slice(0,2).every(s=>!R.roofTuckPolygons(s).length),'first demotion survives the interleaved call');
+ const solids=R.roofSolids(mitred.slice(0,2),{cutters:[...cutters],cutAll:true});
+ cornerCoverage(solids,0,6);
+ assert.deepEqual(R.roofSolids(sections,{cutters,cutAll:true}),expected,'resumed consumers keep exactly the first pass join');
+ assert.deepEqual(R.roofCeilingMitreCuts(mitred.slice(0,2),mitred),[],'ordinary pair has no hip ceiling cuts');
+});
 await test('coplanar partitions are not mistaken for the mitre partner at shell edges',async()=>{
  const b=porch();b.roof.sections.push({...legs()[0],id:'partition',rect:[-12,-6,0,0],plate:10.5});
  const s=R.mitredSections(b.roof.sections),a=[-10,0,10.5],c=[-2,0,10.5];
@@ -446,7 +472,7 @@ await test('authored cuts follow a joined mitre even when authored bounds alone 
  const input=legs();input[0].rect[1]=1;
  input.push(roof('house',[-12,-10,-2,1],{ridge:'x',pitch:12,plate:9.5,overhang:0}));
  assert.equal(R.mitredSections(input),input,'authored pair alone has unequal wall-line heights');
- const joined=R.joinedSections(input);near(joined[0].rect[1],0,'joining aligns wall-line heights');assert.equal(joined[1],input[1]);
+ const joined=R.joinedSections(input);near(joined[0].rect[1],0,'joining aligns wall-line heights');assert.deepEqual(joined[1],input[1]);
  const slab=R.mitredSections(joined),authored=R.mitredSections(input,{source:slab});
  assert.ok([0,1].every(i=>R.roofTuckPolygons(slab[i]).length&&R.roofTuckPolygons(authored[i]).length),'both passes mitre the same pair');
  for(let x=0;x<=6;x++)for(let y=1;y<=6;y++)for(const i of [0,1])
@@ -508,7 +534,7 @@ await test('warm and cold gutters and streams retain both complete eaves only',a
    assert.deepEqual(eaves.map(e=>e.side).sort(),['x1','y1']);
    for(const e of eaves)assert.ok([e.a,e.b].some(q=>Math.abs(q[0]/.3048-end)<1e-4&&Math.abs(-q[2]/.3048-end)<1e-4),'stream eave reaches corner');
    const segments=U.gutterRuns(p,snapshots).flatMap(r=>r.segments);assert.equal(segments.length,2);
-   assert.deepEqual(segments.map(s=>s.edge).sort(),[1,2]);
+   assert.deepEqual(segments.map(s=>s.edge).sort(),[3,4]);
    for(const s of segments)assert.ok([s.a,s.b].some(q=>Math.abs(q[0]/.3048-end)<1e-4&&Math.abs(-q[2]/.3048-end)<1e-4),'gutter reaches corner');
   }
  }
@@ -524,6 +550,7 @@ await test('mitre reuses existing draw batches and material types',async()=>{
   });return {draws,materials:[...materials].sort()};
  };
  const oldCost=cost(before),newCost=cost(after);
+ assert.equal(oldCost.draws,5);assert.equal(newCost.draws,5);
  assert.ok(newCost.draws<=oldCost.draws,'no additional draw batches');assert.deepEqual(newCost.materials,oldCost.materials);
  console.log('COST scene draw batches before='+oldCost.draws+' after='+newCost.draws);
 });
@@ -559,6 +586,9 @@ if __name__ == '__main__':
                                 rect=rect, plate=9, pitch=3, overhang=0, level='L1'))
                for rid,side,rect in [('leg-a','y1',[-12,0,6,6]),('leg-b','x1',[0,-12,6,6])]]
     sections = [s for record in records for s in to_sections(record)]
+    shared = dict(id='porch', level='L1', area=[[-12,0],[0,0],[0,-12],[6,-12],[6,6],[-12,6]],
+                  edges=[dict(setting='sloped' if i in (3,4) else 'gable') for i in range(6)], pitch=3, plate=9)
+    shared_plane_edges = [s['plane_edges'] for s in to_sections(shared)]
     from twin_porch_clip_cases import house, wrap_cases
     from services import twin_model_ops as ops, twin_model_bridge as bridge
     buildings, edited = [], []
@@ -578,7 +608,7 @@ if __name__ == '__main__':
                 if edge['setting'] == 'sloped':
                     edge['gutter'] = True
         buildings.append(dict(name=case['name'], building=bridge.flatten(model)['buildings'][0]))
-    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'serverSections': sections,
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'serverSections': sections, 'sharedPlaneEdges': shared_plane_edges,
                                   'serverBuildings': buildings, 'editedBuildings': edited}, timeout=240)
     print(output)
     raise SystemExit(code)

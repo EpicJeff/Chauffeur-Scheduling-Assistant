@@ -29,11 +29,43 @@ def command(kind, **kw):
     return dict(op=kind + '_porch_stair', building='pool-cottage', porch='patio', **kw)
 
 
+def partial_house(end=10):
+    model = house()
+    b = model['buildings'][0]
+    b['walls'][2]['kind'] = 'separator'
+    b['joints'].append(dict(id='house-corner', level='L1', at=[end, 0]))
+    b['walls'].append(dict(id='house-front', level='L1', joints=['j0', 'house-corner'],
+                           kind='solid', state='settled', thickness=.5, height=9))
+    return model
+
+
 def detail(model):
     return model['buildings'][0]['porches_detail'][0]
 
 
 class Stairs(unittest.TestCase):
+    def test_partly_house_side_open_spans_and_edits(self):
+        model = partial_house(); b = model['buildings'][0]; room = b['rooms'][0]
+        self.assertEqual(stairs.open_spans(b, room, 0), [[10, 16]])
+        self.assertIn(0, stairs.side_handle_edges(b, room))
+        self.assertFalse(stairs.is_house_side(b, room, 0))
+        # Other sides already hold stairs, so the longest remaining gap is the back's open part.
+        occupied = [dict(at=[16, 4], width_ft=8), dict(at=[8, 8], width_ft=16), dict(at=[0, 4], width_ft=8)]
+        self.assertEqual(stairs.default_at(b, room, occupied, 4), ([13, 0], 4))
+        partly = partial_house(4)['buildings'][0]
+        self.assertEqual(stairs.default_at(partly, partly['rooms'][0], occupied, 4), ([8, 0], 4),
+                         'prefer the whole side middle when it fits in the open span')
+        with self.assertRaisesRegex(ops.Refused, '^' + stairs.OPEN.replace('.', r'\.') + '$'):
+            ops.apply(model, command('add', at=[5, 0]))
+        added, _ = ops.apply(model, command('add', at=[15, 0], width_ft=4))
+        frame = stairs.porch_stair_frame(b, room, detail(added)['stairs'][0])
+        self.assertEqual((frame['start'], frame['length'], frame['span']), (12, 4, [10, 16]))
+        with self.assertRaisesRegex(ops.Refused, '^' + stairs.OPEN.replace('.', r'\.') + '$'):
+            ops.apply(added, command('update', stair='pstair:patio:0', at=[5, 0]))
+        narrow = partial_house(14.5)['buildings'][0]
+        self.assertEqual(stairs.open_spans(narrow, narrow['rooms'][0], 0), [])
+        self.assertTrue(stairs.is_house_side(narrow, narrow['rooms'][0], 0))
+
     def test_malformed_details_load_and_edit(self):
         model = house()
         bad = [None, {'stairs': [dict(at=[8, 0])]},
@@ -186,6 +218,17 @@ class Stairs(unittest.TestCase):
             dict(id='missing-room', level='L1', polygon=[0, 'bad', None], stairs=[]))
         add(model, {**command('add'), 'porch': 'missing-room'}, refused=True, missing=True)
         add(house(), command('add', id=None))
+        model = partial_house()
+        detail(model)['stairs'] = [dict(at=[16, 4], width_ft=8), dict(at=[8, 8], width_ft=16), dict(at=[0, 4], width_ft=8)]
+        after = add(model, command('add', at=None))
+        self.assertEqual(detail(after)['stairs'][-1]['at'], [13, 0])
+        self.assertEqual(detail(after)['stairs'][-1]['width_ft'], 4)
+        model = partial_house(4)
+        detail(model)['stairs'] = [dict(at=[16, 4], width_ft=8), dict(at=[8, 8], width_ft=16), dict(at=[0, 4], width_ft=8)]
+        after = add(model, command('add', at=None))
+        self.assertEqual(detail(after)['stairs'][-1]['at'], [8, 0])
+        add(partial_house(), command('add', at=[5, 0]), refused=True)
+        add(partial_house(), command('add', at=[15, 0], width_ft=4))
         self.assertEqual(run(r'''
 const {applyLocal} = await import(file('static/twin/editor/local_ops.js'));
 for(const c of config.cases) {

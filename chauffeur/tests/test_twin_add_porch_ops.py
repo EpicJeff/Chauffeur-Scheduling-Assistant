@@ -2,6 +2,7 @@
 from copy import deepcopy
 import os
 import json
+import math
 from pathlib import Path
 import sys
 import tempfile
@@ -98,8 +99,23 @@ def run():
                 assert ops.twin_model._same_outline(room['polygon'], case['polygon']), case['name']
             print('  ok unhosted', case['name'], 'prefers a roofable wall')
         for case in cases():
+            if case.get('smaller'):
+                # Both components contact the house. The larger one's 12 ft
+                # contact outranks the smaller one's 10 ft, even though only
+                # the smaller rectangle would accept a simple roof.
+                model = house(case['house'], case.get('non_exterior', ())); b = _b(model); positions = ops._positions(b)
+                contacts = lambda polygon: max(sum((ov[1]-ov[0]) if (ov := ops._collinear_overlap(
+                    *(positions[j] for j in w['joints']), a, z)) else 0 for a,z in ops.roofs._segments(polygon))
+                    for w in b['walls'] if w.get('exterior'))
+                assert contacts(case['expected']) == 12 and contacts(case['smaller']) == 10
+                left_host = b['walls'][2]; small_host = b['walls'][8]
+                assert ops._porch_turns_corner(case['expected'], *(positions[j] for j in left_host['joints']), b['rooms'])
+                assert not ops._porch_turns_corner(case['smaller'], *(positions[j] for j in small_host['joints']), b['rooms'])
+                kept, _ = ops.apply(model, dict(op='add_porch',building='B1',level='L1',polygon=rectangle(case),roof='none'))
+                porch = next(r for r in _b(kept)['rooms'] if r['kind'] == 'porch')
+                assert ops.twin_model._same_outline(porch['polygon'],case['expected'])
             for explicit_host in (False, True):
-                seed(house(case['house'])); before = ts.current_model(); count = len(ts.rounds())
+                seed(house(case['house'], case.get('non_exterior', ()))); before = ts.current_model(); count = len(ts.rounds())
                 operation = dict(op='add_porch', building='B1', level='L1',
                                  polygon=rectangle(case), roof=case.get('roof', 'none'))
                 if explicit_host:
@@ -131,10 +147,20 @@ def run():
                 assert all(ops.twin_model._overlap(room['polygon'], other['polygon']) < 1e-9
                            for other in building['rooms'] if other['id'] != room['id'])
                 positions = ops._positions(building)
-                expected_house = [i for i,(a,b) in enumerate(ops.roofs._segments(room['polygon']))
-                                  if any(ops._collinear_overlap(a,b,*(positions[j] for j in w['joints']))
-                                         for w in building['walls'] if w.get('exterior') and w['kind'] != 'separator')]
-                assert expected_house
+                expected_house = []
+                for i, (a, b) in enumerate(ops.roofs._segments(room['polygon'])):
+                    length = math.dist(a, b)
+                    covered = sorted(ov for w in building['walls'] if w.get('exterior') and w['kind'] != 'separator'
+                                     if (ov := ops._collinear_overlap(a,b,*(positions[j] for j in w['joints']))))
+                    cursor, longest = 0, 0
+                    for lo, hi in covered + [(length,length)]:
+                        longest = max(longest,lo-cursor);cursor = max(cursor,hi)
+                    if longest < 2:
+                        expected_house.append(i)
+                if case['name'].startswith('plain overhang'):
+                    assert not expected_house, 'the partly open back side keeps its handle'
+                else:
+                    assert expected_house
                 assert [i for i in range(len(room['polygon'])) if sides.is_house_side(building,room,i)] == expected_house
                 assert sides.side_handle_edges(building,room) == [i for i in range(len(room['polygon'])) if i not in expected_house]
                 for edge in expected_house:

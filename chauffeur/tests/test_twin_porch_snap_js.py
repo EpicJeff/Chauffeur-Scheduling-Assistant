@@ -287,7 +287,7 @@ for (const scenario of ['joint', 'wall']) {
 for(const c of config.clips) {
   const floor={rooms:[{polygon:c.house,state:'settled'}],
     joints:c.house.map(at=>({at})), walls:c.house.map((from,i)=>({
-      id:'cw'+i,from,to:c.house[(i+1)%c.house.length],exterior:true,kind:'solid',state:'settled'}))};
+      id:'cw'+i,from,to:c.house[(i+1)%c.house.length],exterior:!c.non_exterior?.includes(i),kind:'solid',state:'settled'}))};
   const host=c.polygon&&porchHost(c.polygon,floor.walls,floor.rooms,c.roof);
   const r=c.polygon?{polygon:c.polygon,reason:porchRoofReason(c.polygon,host,floor.rooms,floor.walls,c.roof)}:porchRect(floor,c.press,c.drag,{roof:c.roof||'none'});
   if(c.reason) assert.equal(r.reason,c.reason,c.name);
@@ -299,7 +299,8 @@ for(const c of config.clips) {
     const building={walls:floor.walls.map(w=>({...w,level:'L1'}))};
     const open=sideHandleEdges(building,room);
     for(let edge=0;edge<r.polygon.length;edge++) assert.equal(open.includes(edge),!isHouseSide(building,room,edge));
-    assert.ok(open.length<r.polygon.length,'house contacts excluded');
+    if(c.name.startsWith('plain overhang')) assert.equal(open.length,4,'partly open back side keeps a handle');
+    else assert.ok(open.length<r.polygon.length,'fully covered house contacts excluded');
   }
   console.log('  ok client clipping corpus '+c.name);
 }

@@ -310,6 +310,8 @@ function roofCopy(section, fields = {}) {
 // lists reuse that decision; group membership alone never suppresses a join.
 // Every consumer array has its own plan or consists entirely of sections from
 // one shared plan, including mixed authored/grown cutter lists.
+// Joined passes that bind pair decisions own copies of every section:
+// interleaved calls on raw records must never replace a yielded pass's plan.
 function mitrePlan(sections, ordinary = null) {
   if (!ordinary && mitrePlans.has(sections)) return mitrePlans.get(sections);
   const shared = !ordinary && sections.length && derivedMitrePlans.get(sections[0]);
@@ -426,7 +428,7 @@ function mitreAdditions(sections, ordinary = null) {
         || !keepsLeg(a, ra, line, bearing) || !keepsLeg(b, rb, opposite(line), bearing)) continue;
     for (const [index, polygon, comparison, ties, partnerIndex] of [[i,cuts[0],line,false,j],[j,cuts[1],opposite(line),true,i]])
       additions[index].push({polygon, bounds: polygonBounds(polygon), line: comparison, ties,
-        partner: sections[partnerIndex].id, partnerIndex});
+        partnerIndex});
   }
   return additions;
 }
@@ -434,12 +436,12 @@ function mitreAdditions(sections, ordinary = null) {
 /** Grow only the uphill footprint, leaving the low-edge anchored plane alone.
  * Probe authored sections so joins never depend on section iteration order. */
 export function joinedSections(sections) {
-  // Start a fresh pass even when an editor has changed the input in place.
-  mitrePlans.delete(sections);
-  sections.forEach(s => derivedMitrePlans.delete(s));
   if (globalThis.__roofJoinDisabledForTests === true || sections.length < 2
       || !sections.some(s => s.kind === 'shed')) return sections;
-  const initial = mitrePlan(sections), ordinary = new Map();
+  // Compute afresh on a pass-owned array, bypassing any input section cache.
+  // Never clear or rebind an input's plan while another consumer may use it.
+  sections = [...sections];
+  const ordinary = new Map(), initial = mitrePlan(sections, ordinary);
   const sameRoof = (a,b) => initial.sameRoof(a,b) && !ordinary.get(roofSource(a))?.has(roofSource(b));
   let result;
   for (;;) {
@@ -462,7 +464,12 @@ export function joinedSections(sections) {
     }));
     if (!retry) break;
   }
-  return shareMitrePlan(result,result);
+  // Ordinary joins need no shared pair decisions and retain their old identities.
+  // A mitre (including a demoted retry) owns every section it binds, even an
+  // untouched house roof, so another caller on raw records cannot replace it.
+  const plan = mitrePlans.get(result);
+  if (!initial.additions.some(rows => rows.length) && !plan.additions.some(rows => rows.length)) return result;
+  return shareMitrePlan(result, result.map(s => roofCopy(s)));
 }
 
 function growJoinedSections(sections, sameRoof) {
@@ -602,7 +609,9 @@ function solidPieces(face, section, pieces, faces, { interior, thickness, sameRo
   return pieces;
 }
 
-/** A roof contact (valley or mitred hip) has no exposed vertical shell. */
+/** A roof contact (valley or mitred hip) has no exposed vertical shell.
+ * sections must use the same array/indices the section's mitre plan was computed
+ * on: cut rows look up their partner by index in this array. */
 export function roofValleyEdge(section, a, b, sections, inset = 0) {
   const {sameRoof} = mitrePlan(sections);
   const mid = a.map((v, i) => (v + b[i]) / 2);

@@ -69,7 +69,7 @@ def run():
                     assert ops.twin_model._same_outline(room['polygon'], case['polygon'])
             print('  ok corner-drawn host parity', case['name'])
         for case in clip_cases():
-            seed(house(case['house'])); model = ts.current_model()
+            seed(house(case['house'], case.get('non_exterior', ()))); model = ts.current_model()
             roof = case.get('roof', 'none')
             result = client_rect(model, case.get('press'), case.get('drag'), roof, case.get('polygon'))
             operation = dict(op='add_porch', building='B1', level='L1', roof=roof,

@@ -37,10 +37,14 @@ def _dot(a, b):
     return sum(a[i]*b[i] for i in (0, 1))
 
 
-def is_house_side(building, room, edge):
+def open_spans(building, room, edge):
+    """Uncovered intervals at least 2 ft long, measured from room_side's a."""
     side = room_side(room, edge)
     if side is None:
-        return False
+        return []
+    if room.get('kind') != 'porch':
+        return [[0, side['length']]]
+    covered = []
     joints = {j['id']: j['at'] for j in building.get('joints', [])}
     for wall in building.get('walls', []):
         if (wall.get('level') != room.get('level') or wall.get('kind') == 'separator'
@@ -54,9 +58,20 @@ def is_house_side(building, room, edge):
         if any(abs(_dot(v, side['out'])) > 1e-3 for v in vectors):
             continue
         lo, hi = sorted(_dot(v, side['axis']) for v in vectors)
-        if min(side['length'], hi) - max(0, lo) > .5:
-            return True
-    return False
+        lo, hi = max(0, lo), min(side['length'], hi)
+        if hi > lo:
+            covered.append((lo, hi))
+    spans, cursor = [], 0
+    for start, end in sorted(covered) + [(side['length'], side['length'])]:
+        if start - cursor >= 2:
+            spans.append([cursor, start])
+        cursor = max(cursor, end)
+    return spans
+
+
+def is_house_side(building, room, edge):
+    """A house side has no uncovered interval large enough for stairs."""
+    return bool(room_side(room, edge) and room.get('kind') == 'porch' and not open_spans(building, room, edge))
 
 
 def side_handle_edges(building, room):
@@ -70,11 +85,12 @@ def stair_side(building, room, stair):
     best = None
     for edge in side_handle_edges(building, room):
         side = room_side(room, edge)
-        along = max(0, min(side['length'], _dot([stair['at'][i]-side['a'][i] for i in (0, 1)], side['axis'])))
-        foot = [side['a'][i] + side['axis'][i]*along for i in (0, 1)]
-        distance = math.dist(stair['at'], foot)
-        if distance <= 1 + EPS and (best is None or distance < best['distance']):
-            best = dict(side, along=along, distance=distance)
+        for span in open_spans(building, room, edge):
+            along = max(span[0], min(span[1], _dot([stair['at'][i]-side['a'][i] for i in (0, 1)], side['axis'])))
+            foot = [side['a'][i] + side['axis'][i]*along for i in (0, 1)]
+            distance = math.dist(stair['at'], foot)
+            if distance <= 1 + EPS and (best is None or distance < best['distance']):
+                best = dict(side, along=along, distance=distance, span=span)
     return best
 
 
@@ -82,10 +98,10 @@ def porch_stair_frame(building, room, stair):
     side = stair_side(building, room, stair)
     if side is None:
         return None
-    width = min(side['length'], max(2, 4 if stair.get('width_ft') is None else stair['width_ft']))
-    start = max(0, min(side['length']-width, side['along']-width/2))
+    width = min(side['span'][1]-side['span'][0], max(2, 4 if stair.get('width_ft') is None else stair['width_ft']))
+    start = max(side['span'][0], min(side['span'][1]-width, side['along']-width/2))
     return dict(edge=side['edge'], a=[side['a'][i]+side['axis'][i]*start for i in (0, 1)],
-                axis=side['axis'], out=side['out'], length=width, start=start)
+                axis=side['axis'], out=side['out'], length=width, start=start, span=side['span'])
 
 
 def _flight_low(model, building, frame, top0):
@@ -275,15 +291,26 @@ def default_at(building, room, records, width):
     best = None
     for side in sides:
         intervals = sorted((f['start'], f['start'] + f['length']) for f in frames if f['edge'] == side['edge'])
-        cursor = 0
-        for start, end in intervals + [(side['length'], side['length'])]:
-            gap = start - cursor
-            if gap >= 2 and (best is None or gap > best[0]):
-                best = gap, side, (cursor + start) / 2
-            cursor = max(cursor, end)
+        for lo, hi in open_spans(building, room, side['edge']):
+            cursor = lo
+            for start, end in intervals + [(hi, hi)]:
+                stop = min(start, hi)
+                gap = stop - cursor
+                if gap >= 2 and (best is None or gap > best[0]):
+                    best = gap, side, (cursor + stop) / 2
+                cursor = max(cursor, end)
     if best is None:
         _fail('Those stairs overlap other stairs on this porch.')
     gap, side, along = best
+    spans = open_spans(building, room, side['edge'])
+    middle, middle_width = side['length']/2, min(width, side['length'])
+    # Keep fully open sides' established gap placement. On a partly covered
+    # side, retain its original middle when the whole stair still fits there.
+    if (spans != [[0, side['length']]]
+            and any(middle-middle_width/2 >= lo and middle+middle_width/2 <= hi for lo, hi in spans)
+            and not any(f['edge'] == side['edge'] and middle+middle_width/2 > f['start']+1e-9
+                        and middle-middle_width/2 < f['start']+f['length']-1e-9 for f in frames)):
+        along = middle
     return [side['a'][i] + side['axis'][i]*along for i in (0, 1)], min(width, gap)
 
 
