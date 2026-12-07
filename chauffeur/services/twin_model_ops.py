@@ -7,6 +7,7 @@ from services import twin_model, twin_model_graph as graph
 from services import twin_model_hosts as hosts, twin_model_roofs as roofs
 from services.twin_model_supports import carry_fields, edge_pairs, normalize_host, normalize_support, is_supported
 from services import twin_porch_posts, twin_porch_stairs
+from services.twin_terrain import intersects
 
 
 _EPS = 1e-9
@@ -797,15 +798,71 @@ def _merge_joint(building, joint, before):
         raise Refused('Only a joint between two walls of the same kind can be removed.')
     positions = _positions(building)
     ends = [next(j for j in w['joints'] if j != pid) for w in walls]
+    porches = [r for r in building['rooms'] if r.get('kind') == 'porch' and pid in r.get('joints', [])]
+    # Only open porch sides may lose a bent corner. Room corners retain the
+    # straight-joint rule, and house/open transitions retain the kind refusal.
+    porch_corner = bool(porches) and all(w.get('kind') == 'separator' for w in walls)
     vectors = [graph._delta(joint['at'], positions[j]) for j in ends]
     lengths = [math.hypot(*v) for v in vectors]
     dot = sum(a * b for a, b in zip(*vectors))
-    if min(lengths) <= _EPS or dot > -math.cos(math.radians(3)) * math.prod(lengths):
+    if min(lengths) <= _EPS or not porch_corner and dot > -math.cos(math.radians(3)) * math.prod(lengths):
         raise Refused(text)
+    if porch_corner:
+        for room in porches:
+            polygon = [positions[j] for j in room['joints'] if j != pid]
+            corners = [p for i, p in enumerate(polygon) if abs(graph._cross(
+                graph._delta(polygon[i-1], p), graph._delta(p, polygon[(i+1) % len(polygon)]))) > _EPS]
+            if len(corners) < 3:
+                raise Refused('A porch needs at least three corners.')
+            if any(intersects(a, b, c, d)
+                   for i, (a, b) in enumerate(roofs._segments(polygon))
+                   for j, (c, d) in enumerate(roofs._segments(polygon))
+                   if j > i+1 and not (i == 0 and j == len(polygon)-1)):
+                raise Refused(_CROSS)
+            detail = next((p for p in building.get('porches_detail', []) if p['id'] == room['id']), None)
+            if detail is None:
+                continue
+            a, b = (positions[j] for j in ends)
+            length = math.dist(a, b)
+            for stair in detail.get('stairs', []):
+                # A derived side can span several collinear walls. Attach by
+                # the foot itself, so an untouched wall keeps its stairs.
+                nearest = None
+                for wall in building['walls']:
+                    if wall.get('state') in ('ghost', 'proposal') or not _bounds_wall(room, wall, positions):
+                        continue
+                    distance, t, _ = twin_porch_posts._project(
+                        stair['at'], *(positions[j] for j in wall['joints']))
+                    if (_EPS < t < 1 - _EPS and distance <= 1 + twin_porch_stairs.EPS
+                            and (nearest is None or distance < nearest[0])):
+                        nearest = distance, wall
+                if nearest is None or nearest[1] not in walls:
+                    # Its foot stays put, but the authored span must not reach
+                    # onto a disappearing side and then clamp around the new corner.
+                    side = twin_porch_stairs.stair_side(building, room, stair)
+                    if side is not None:
+                        along = sum((stair['at'][i] - side['a'][i]) * side['axis'][i] for i in (0, 1))
+                        half = stair.get('width_ft', 4)/2
+                        for wall in walls:
+                            points = [positions[j] for j in wall['joints']]
+                            if any(abs(sum((p[i] - side['a'][i]) * side['out'][i] for i in (0, 1))) > twin_porch_stairs.EPS for p in points):
+                                continue
+                            lo, hi = sorted(sum((p[i] - side['a'][i]) * side['axis'][i] for i in (0, 1)) for p in points)
+                            if min(along + half, hi) - max(along - half, lo) > twin_porch_stairs.EPS:
+                                raise Refused('Move or narrow the stairs first.')
+                    continue
+                _, t, point = twin_porch_posts._project(stair['at'], a, b)
+                half = stair.get('width_ft', 4)/2
+                if t*length < half-_EPS or (1-t)*length < half-_EPS:
+                    raise Refused('The stairs would not fit on the joined side.')
+                stair['at'] = point
+            detail['polygon'] = deepcopy(polygon)
     keep, removed = walls
     keep['joints'] = [ends[1] if j == pid else j for j in keep['joints']]
     building['walls'].remove(removed)
     building['joints'].remove(joint)
+    if porch_corner:
+        _validate_move(building, before)
     geometry = hosts.snapshot(building)
     line = geometry['walls'][keep['id']]
     length = math.dist(line['a'], line['b'])
@@ -2709,6 +2766,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     before = hosts.snapshot(building)
     _roof_offsets(building, before)
     previous = deepcopy(building)
+    posts_previous = previous
     deleted_words = None
     if kind == 'set' and op.get('field') == 'ha_area' and ha_catalogue is None:
         from services import twin_ha
@@ -2761,7 +2819,10 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             length, at = math.dist(a, b), _number(op.get('at'))
             if at < 1 - _EPS or length - at < 1 - _EPS:
                 raise Refused(_SHORT)
-            _joint(building, wall['level'], [a[i] + at * (b[i] - a[i]) / length for i in (0, 1)])
+            point = [a[i] + at * (b[i] - a[i]) / length for i in (0, 1)]
+            if reason := twin_porch_stairs.split_span_error(building, wall, point):
+                raise Refused(reason)
+            split_joint = _joint(building, wall['level'], point)
         elif kind == 'draw_room':
             polygon = op.get('polygon')
             if not isinstance(polygon, list) or len(polygon) < 3:
@@ -2785,10 +2846,32 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
                   op.get('exterior', False), actor)
         _split_drawing(building, actor)
         hosts.carry_split(building, before)
+        if kind == 'split_wall' and 'to' in op:
+            # Follow from the straight split cycle, which includes the new
+            # corner. Splitting and moving remain one public op/history step.
+            notes.extend(twin_model.derive(building))
+            posts_previous = deepcopy(building)
+            before = hosts.snapshot(building)
+            move = dict(op='move_joint', joint=split_joint['id'], to=op['to'])
+            wall_ids = _promote_crossings(building, move, actor)
+            if wall_ids is not None:
+                notes.extend(hosts.follow(building, before))
+                before = hosts.snapshot(building)
+            _move(building, move, before, wall_ids)
     if not preserves_room_geometry(op):
         notes.extend(twin_model.derive(building, previous=previous if kind in _ROOM_MOVES else None))
     if kind in twin_porch_posts.FOLLOW_OPS:
-        twin_porch_posts.follow_posts(previous, building)
+        twin_porch_posts.follow_posts(posts_previous, building)
+    if kind in (*_ROOM_MOVES, 'delete') or kind == 'split_wall' and 'to' in op:
+        for room in building['rooms']:
+            if room.get('kind') != 'porch':
+                continue
+            old_room = next((r for r in previous['rooms'] if r['id'] == room['id']), None)
+            if old_room and twin_model._same_outline(old_room['polygon'], room['polygon']):
+                continue
+            detail = next((p for p in building.get('porches_detail', []) if p.get('id') == room['id']), {})
+            if reason := twin_porch_stairs.porch_stair_overlap_error(building, room, detail, model=model):
+                raise Refused(reason)
     if kind == 'add_porch':
         room = _find(building, 'rooms', porch_id)
         if not twin_model._same_outline(room['polygon'], polygon):

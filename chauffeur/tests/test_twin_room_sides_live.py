@@ -47,13 +47,13 @@ def _frame_room(page, bid, rid):
     return room
 
 
-def _drag_side(page, bid, rid, handle, by):
+def _drag_side(page, bid, rid, handle, by, kind="room_side"):
     # Start on the actual bar's centre, including its raised porch-floor height.
     # Translation to pixels uses two points on the same floor; using the bar's
     # pixel centre for the press prevents floor_offset_ft from missing the hit.
-    handles = _sides(page, rid)
-    index = next(i for i, h in enumerate(handles) if h['edge'] == handle['edge'])
-    node = page.locator('.editor-handle-room_side').nth(index)
+    handles = [h for h in H.editor_state(page, 'handles') if h['kind'] == kind]
+    index = next(i for i, h in enumerate(handles) if h['at'] == handle['at'])
+    node = page.locator(f'.editor-handle-{kind}').nth(index)
     box = node.bounding_box()
     assert box, 'Side bar is not visible'
     start = [box['x'] + box['width'] / 2, box['y'] + box['height'] / 2]
@@ -244,8 +244,56 @@ def scenario_stairs_slide_follow_side_and_each_undo():
                 raise AssertionError(f'Undo of {step} is not exactly one step: {diff}' if diff else f'Undo of {step}: difference outside the building')
 
 
+def scenario_porch_corner_drag_delete_and_each_undo():
+    with _page() as page:
+        bid, rid, _, _ = A._add_porch(page)
+        room = _frame_room(page, bid, rid)
+        outer = min(p[0] for p in room['polygon'])
+        handle = next(h for h in H.editor_state(page, 'handles')
+                      if h['kind'] == 'porch_insert' and abs(h['at'][0] - outer) < 1e-6)
+        before = deepcopy(H.model())
+        ops = _record_ops(page)
+        operation = A._operation(page, 'split_wall', lambda:
+                                 _drag_side(page, bid, rid, handle, [-4, 0], 'porch_insert'))
+        assert ops == [operation], ops
+        assert operation['building'] == bid and 'to' in operation, operation
+        after_drag = deepcopy(H.model())
+        pulled = _room(after_drag, bid, rid)
+        expected = [handle['at'][0] - 4, handle['at'][1]]
+        assert len(pulled['polygon']) == len(room['polygon']) + 1
+        assert any(math.dist(p, expected) < 1e-5 for p in pulled['polygon']), pulled['polygon']
+        _assert_selected(page, bid, rid)
+        assert 'Tap + to add a corner. Alt-click a corner to remove it.' in page.locator('#piece-card').inner_text()
+        corners = [h for h in H.editor_state(page, 'handles') if h['kind'] == 'joint']
+        index, corner = next((i, h) for i, h in enumerate(corners) if math.dist(h['at'][:2], expected) < 1e-5)
+        box = page.locator('.editor-handle-joint').nth(index).bounding_box()
+        assert box, 'New porch corner must be visible'
+
+        def remove_corner():
+            page.keyboard.down('Alt')
+            try:
+                page.mouse.click(box['x'] + box['width']/2, box['y'] + box['height']/2)
+            finally:
+                page.keyboard.up('Alt')
+
+        removed = A._operation(page, 'delete', remove_corner)
+        assert removed == {'op': 'delete', 'building': bid, 'id': corner['id']}, removed
+        assert [op['op'] for op in ops] == ['split_wall', 'delete'], ops
+        assert _room(H.model(), bid, rid)['polygon'] == room['polygon']
+        _assert_selected(page, bid, rid)
+        for step, model in (('delete', after_drag), ('insert', before)):
+            page.wait_for_function("() => !document.getElementById('rail-undo').disabled", timeout=TIMEOUT)
+            with page.expect_response(lambda r: r.request.method == 'POST' and r.url.split('?')[0].endswith('/revert'),
+                                      timeout=TIMEOUT) as pending:
+                page.get_by_role('button', name='Undo', exact=True).click()
+            assert pending.value.status == 200, pending.value.text()
+            A._settled(page)
+            assert H.model() == model, f'One Undo of {step} must restore the complete previous model'
+
+
 def main():
-    scenarios = [scenario_porch_side_moves_posts_and_one_undo,
+    scenarios = [scenario_porch_corner_drag_delete_and_each_undo,
+                 scenario_porch_side_moves_posts_and_one_undo,
                  scenario_stairs_slide_follow_side_and_each_undo,
                  scenario_porch_house_side_has_no_handle,
                  scenario_room_side_grows_two_feet_and_stays_selected]

@@ -232,6 +232,27 @@ def demo_plan(gutters_on=True):
     return plan
 
 
+def porch_corners_demo_model():
+    """Invented patio with a pulled corner and clear quarter-point handles."""
+    from services import twin_model_bridge, twin_model_ops
+    model = twin_model_bridge.assemble(synthetic_plan())[0]
+    building = model['buildings'][0]
+    points = {j['id']: j['at'] for j in building['joints']}
+    wall = next(w for w in building['walls'] if w.get('kind') == 'separator'
+                and [points[j] for j in w['joints']] in ([[6, -8], [22, -8]], [[22, -8], [6, -8]]))
+    first = points[wall['joints'][0]]
+    # The demo stair is centred at x=14, away from this x=10 split.
+    at = abs(10 - first[0])
+    return twin_model_ops.apply(model, dict(op='split_wall', building=building['id'],
+                                          wall=wall['id'], at=at, to=[10, -12]))[0]
+
+
+def seed_porch_corners():
+    _require_demo_storage('demo porch corners seed')
+    from services import twin_store
+    twin_store.update_model(lambda before: porch_corners_demo_model(), 'edit', note='demo porch corner handles')
+
+
 def seed_flat_ceiling():
     """A vaulted demo room for the Flat ceiling Properties switch shot."""
     _require_demo_storage('demo flat ceiling seed')

@@ -1,6 +1,14 @@
 // Leaf-only authored gutter presence. Safe before generator/placement imports.
 // Keep in step with twin_plan.porches: ids win, polygon fallback for aliases
 // without an id. Return the original pieces, preferring collection entries.
+// A drawn porch room whose room and porch entry are neither ghost nor proposal:
+// the porches that show corner + handles and take Alt-click corner removal.
+export function settledPorch(building, room) {
+  const draft = state => ['ghost', 'proposal'].includes(state);
+  return room?.kind === 'porch' && !draft(room.state)
+    && !draft(allPorches(building).find(p => p.id === room.id)?.state);
+}
+
 export function allPorches(building) {
   const result = [];
   const collection = building.porches || [];

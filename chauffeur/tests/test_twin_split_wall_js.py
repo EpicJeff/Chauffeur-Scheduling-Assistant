@@ -21,6 +21,10 @@ assert.equal(b.walls[0].joints[1],b.walls[1].joints[0]);assert.equal(b.walls[1].
 for(const w of b.walls)for(const key of ['height','thickness','kind'])assert.equal(w[key],wall[key]);
 assert.deepEqual(b.openings.map(o=>[o.wall,o.at]),[['w',2],['w~2',2.75]]);
 assert.deepEqual(plan,saved);assert.throws(()=>applyLocal(plan,{...operation,wall:'gone'}),LocalMissing);
+const pulled=applyLocal(plan,{...operation,to:[4.25,-3]}).plan.buildings[0];
+assert.deepEqual(pulled.joints.find(j=>!['a','b'].includes(j.id)).at,[4.25,-3]);
+assert.deepEqual(pulled.walls.map(w=>[w.from,w.to]),[[[0,0],[4.25,-3]],[[4.25,-3],[10,0]]]);
+assert.deepEqual(plan,saved,'pull leaves input untouched');
 const joinPlan=structuredClone(plan),jb=joinPlan.buildings[0];
 jb.joints.push({id:'c',level:'L',at:[11,1]},{id:'d',level:'L',at:[11,8]});
 jb.walls.push({...wall,id:'v',joints:['c','d'],from:[11,1],to:[11,8]});

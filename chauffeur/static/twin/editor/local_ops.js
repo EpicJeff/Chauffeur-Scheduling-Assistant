@@ -3,7 +3,7 @@ import { hostPoint } from '../twin_hosts.js';
 import { sitePieces } from '../objects.js';
 import { allPorches } from '../gutter_presence.js';
 import { postRef, commonPostSize } from '../porch_posts.js';
-import { roomSide, stairRef, stairSide, sideHandleEdges, porchStairFrame } from '../porch_stairs.js';
+import { roomSide, stairRef, stairSide, sideHandleEdges, porchStairFrame, porchStairOverlapError } from '../porch_stairs.js';
 import { normalizeLook, YARD_LOOK_FIELDS } from '../yard_look.js';
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
@@ -80,7 +80,7 @@ export function moveProblem(before, after, buildingId) {
     }
     checked.add(wall.id);
   }
-  return null;
+  return porchOverlapProblem(after, buildingId, before);
 }
 
 // Geometry and hosts that can change when these joints move. Crossings used
@@ -215,6 +215,14 @@ function splitWall(plan, operation) {
   // The graph keeps a wall whole at a T inside an opening's span (R55).
   if (b.openings?.some(o => o.wall === wall.id && Math.abs(o.at - at) < o.width / 2 - EPS)) return null;
   const point = a.map((v, i) => v + (z[i] - v) * at / length);
+  for (const room of b.rooms.filter(r => r.kind === 'porch' && r.level === wall.level)) {
+    const porch = allPorches(b).find(p => p.id === room.id);
+    for (const stair of porch?.stairs || []) {
+      const side = stairSide(b, room, stair);
+      if (side && [a, z].every(p => Math.abs(dot(delta(p, side.a), side.out)) <= 1e-6)
+        && Math.abs(dot(delta(point, side.a), side.axis) - side.along) < (stair.width_ft ?? 4) / 2 - 1e-6) return null;
+    }
+  }
   let joint = b.joints.find(j => j.level === wall.level && Math.hypot(...delta(j.at, point)) < EPS);
   if (!joint) { joint = { id: `local:split:${wall.id}:${at}`, level: wall.level, at: point }; b.joints.push(joint); }
   let suffix = 2; while (b.walls.some(w => w.id === `${wall.id}~${suffix}`)) ++suffix;
@@ -236,6 +244,13 @@ function splitWall(plan, operation) {
     const host = name === 'openings' ? piece : piece.host;
     if (host?.wall === wall.id && host.at > at) { host.wall = second.id; host.at -= at; }
   }
+  if (Object.hasOwn(operation, 'to')) {
+    if (!Array.isArray(operation.to) || operation.to.length !== 2 || !operation.to.every(Number.isFinite)) return null;
+    const moved = applyLocal(preview, { op: 'move_joint', building: b.id, joint: joint.id, to: operation.to });
+    if (!moved || moveProblem(preview, moved.plan, b.id)) return null;
+    moved.touched.walls = [...new Set([wall.id, second.id, ...moved.touched.walls])];
+    return moved;
+  }
   return { plan: preview, building: b.id, level: wall.level, touched: { walls: [wall.id, second.id], rooms: b.rooms.map(r => r.id),
     openings: (b.openings || []).map(p => p.id), items: (b.items || []).map(p => p.id), anchors: (b.anchors || []).map(p => p.id) } };
 }
@@ -243,7 +258,10 @@ function splitWall(plan, operation) {
 export function applyLocal(plan, operation) {
   if (operation.op !== 'batch') {
     const result = applyOne(plan, operation);
-    if (result && FOLLOW_OPS.includes(operation.op)) followLocalPosts(plan, result.plan);
+    if (result && FOLLOW_OPS.includes(operation.op)) {
+      followLocalPosts(plan, result.plan);
+      if (porchOverlapProblem(result.plan, operation.building, plan)) return null;
+    }
     return result;
   }
   // A batch owns one private copy, so 200 plants never clone the whole house
@@ -262,7 +280,10 @@ export function applyLocal(plan, operation) {
     const before = FOLLOW_OPS.includes(member.op) ? structuredClone(result.plan) : null;
     const next = applyOne(result.plan, member, true);
     if (!next) return null;
-    if (before) followLocalPosts(before, next.plan);
+    if (before) {
+      followLocalPosts(before, next.plan);
+      if (porchOverlapProblem(next.plan, member.building, before)) return null;
+    }
     result = { ...next, building: null, level: null, touched: null };
   }
   return result;
@@ -286,6 +307,18 @@ function mintColumns(building, porch) {
   return true;
 }
 const FOLLOW_OPS = ['move_joint', 'move_joints', 'move_wall', 'move_room'];
+function porchOverlapProblem(plan, buildingId, before) {
+  const b = plan.buildings.find(b => b.id === buildingId);
+  const old = before?.buildings.find(b => b.id === buildingId);
+  for (const room of b?.rooms.filter(r => r.kind === 'porch') || []) {
+    const prior = old?.rooms.find(r => r.id === room.id), a = prior?.polygon, c = room.polygon;
+    if (a?.length === c.length && [[a, c], [c, a]].every(([p, q]) => p.every(v => q.some(w => Math.hypot(...delta(v, w)) <= .01)))) continue;
+    const porch = allPorches(b).find(p => p.id === room.id);
+    const error = porch && porchStairOverlapError(b, room, porch, plan);
+    if (error) return error;
+  }
+  return null;
+}
 const STAIR_OPS = ['add_porch_stair', 'update_porch_stair', 'delete_porch_stair'];
 const STAIR_FIELDS = ['at', 'width_ft', 'riser_in', 'tread_in', 'treads', 'rail', 'materials'];
 function mintStairs(porch) {

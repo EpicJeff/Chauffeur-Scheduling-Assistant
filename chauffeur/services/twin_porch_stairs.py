@@ -3,6 +3,10 @@ from copy import deepcopy
 import math
 import re
 
+from services.twin_fixtures import _building_base
+from services.twin_register import to_world
+from services.twin_terrain import ground_at, segment_intersection
+
 OPS = ('add_porch_stair', 'update_porch_stair', 'delete_porch_stair')
 FIELDS = ('at', 'width_ft', 'riser_in', 'tread_in', 'treads', 'rail', 'materials')
 EPS = 1e-6
@@ -82,6 +86,92 @@ def porch_stair_frame(building, room, stair):
     start = max(0, min(side['length']-width, side['along']-width/2))
     return dict(edge=side['edge'], a=[side['a'][i]+side['axis'][i]*start for i in (0, 1)],
                 axis=side['axis'], out=side['out'], length=width, start=start)
+
+
+def _flight_low(model, building, frame, top0):
+    """Mirror flightLow/groundSamples over the lot-space top edge, just outside."""
+    angle = math.radians(building.get('rotation', 0))
+    c, s = math.cos(angle), math.sin(angle)
+    def rotate(p):
+        return [c*p[0] - s*p[1], s*p[0] + c*p[1]]
+    a = to_world(building, frame['a'])
+    axis, out = rotate(frame['axis']), rotate(frame['out'])
+    start = [a[i] + out[i]*1e-5 for i in (0, 1)]
+    end = [a[i] + axis[i]*frame['length'] + out[i]*1e-5 for i in (0, 1)]
+    length = math.dist(start, end)
+    pads = model.get('site', {}).get('terraces', [])
+    cuts = [0, 1]
+    if length:
+        cuts.extend(d/length for d in range(1, math.ceil(length)))
+        for layer in pads:
+            polygon = layer['polygon']
+            for p, q in zip(polygon, polygon[1:] + polygon[:1]):
+                hit = segment_intersection(start, end, p, q)
+                if hit is not None:
+                    t = math.dist(start, hit)/length
+                    cuts.extend((max(0, t-1e-7), min(1, t+1e-7)))
+    return min([top0] + [ground_at(pads, [start[i] + (end[i]-start[i])*t for i in (0, 1)]) for t in cuts])
+
+
+def porch_stair_footprint(building, room, stair, porch=None, ground_height=None, *, model=None):
+    """Flight rectangle in local feet, using the rendered base and lot ground.
+
+    An explicit ground sample overrides the terrain lookup. Without a model,
+    the lot is flat. Keep the riser count in step with stairFlight and porch_stairs.js.
+    """
+    frame = porch_stair_frame(building, room, stair)
+    if frame is None:
+        return None
+    porch = porch or room
+    level = next((l for l in building.get('levels', []) if l['id'] == room.get('level')), {})
+    floor = porch.get('floor')
+    floor = (level.get('elevation', 0) if floor is None else floor) + room.get('floor_offset_ft', 0)
+    model = model or {}
+    top0 = _building_base(model, building) + floor
+    if ground_height is None:
+        ground_height = _flight_low(model, building, frame, top0)
+    drop = max(0, top0 - ground_height)
+    count = max(1, math.ceil(drop / (stair.get('riser_in', 7) / 12)))
+    run = count * stair.get('tread_in', 11) / 12
+    def point(u, v):
+        return [frame['a'][i] + frame['axis'][i]*u + frame['out'][i]*v for i in (0, 1)]
+    return [point(0, 0), point(frame['length'], 0), point(frame['length'], run), point(0, run)]
+
+
+def _footprints_overlap(a, b):
+    # Separating axes for oriented flight rectangles. Edge contact is safe.
+    for polygon in (a, b):
+        for p, q in zip(polygon, polygon[1:] + polygon[:1]):
+            length = math.dist(p, q)
+            axis = [-(q[1]-p[1])/length, (q[0]-p[0])/length]
+            first, second = ([_dot(v, axis) for v in points] for points in (a, b))
+            if min(max(first), max(second)) - max(min(first), min(second)) <= EPS:
+                return False
+    return True
+
+
+def porch_stair_overlap_error(building, room, porch, *, model=None):
+    footprints = [f for stair in porch.get('stairs', [])
+                  if (f := porch_stair_footprint(building, room, stair, porch, model=model)) is not None]
+    if any(_footprints_overlap(f, other) for i, f in enumerate(footprints) for other in footprints[:i]):
+        return 'Those stairs would run into each other.'
+
+
+def split_span_error(building, wall, point):
+    """A split must not cut a stair's authored top span, in either winding."""
+    positions = {j['id']: j['at'] for j in building['joints']}
+    a, b = (positions[j] for j in wall['joints'])
+    for room in building.get('rooms', []):
+        if room.get('kind') != 'porch' or room.get('level') != wall['level']:
+            continue
+        porch = next((p for p in building.get('porches_detail', []) if p.get('id') == room['id']), {})
+        for stair in porch.get('stairs', []):
+            side = stair_side(building, room, stair)
+            if side is None or any(abs(_dot([p[i]-side['a'][i] for i in (0, 1)], side['out'])) > EPS for p in (a, b)):
+                continue
+            along = _dot([point[i]-side['a'][i] for i in (0, 1)], side['axis'])
+            if abs(along-side['along']) < stair.get('width_ft', 4)/2 - EPS:
+                return 'Move or narrow the stairs first.'
 
 
 def _fail(words):
