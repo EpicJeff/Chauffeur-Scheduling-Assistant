@@ -81,7 +81,7 @@ test('density_falls_as_inverse_square', () => {
 
 test('every_visible_clump_is_walked_by_its_ring_once', () => {
   const layout = F.fieldLayout({box: {x0: 0, y0: 0, x1: 200, y1: 200}, density: 600, bladesPerClump: 5, tier: 'high'});
-  assert.deepEqual(layout.levels.map(l => [l.inner, l.outer]), [[0, 20], [20, 40], [40, 80], [80, 130]]);
+  assert.deepEqual(layout.levels.map(l => [l.inner, l.outer]), [[0, 24], [24, 48], [48, 96], [96, 140]]);
   let checked = 0;
   for (let ix = 0; ix < 4096; ix += 3) for (let iy = 0; iy < 4096; iy += 5) {
     const [x, y] = F.cellRoot(layout, ix, iy, 9), d = Math.hypot(x - 100, y - 100, 5.5);

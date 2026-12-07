@@ -86,7 +86,7 @@ import { waterBodies, rippleSources, updateRipples, updateChop } from './effects
 import { surfaceMaterial, updateWaterLook } from './effects/water_surface.js';
 import { underwaterMaterial } from './effects/underwater.js';
 import { createWaterSimulation } from './effects/water_sim.js';
-import { buildGrassAsync, grassCovers, grassLawn } from './yard_grass.js';
+import { buildGrassAsync, grassCovers, grassLawn, installGroundLawnMaterial } from './yard_grass.js';
 import { rasterLawn } from './grass_lawn_texture.js';
 import { resolvedLook } from './yard_look.js';
 import { TIERS } from './twin_tiers.js';
@@ -436,7 +436,11 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     const sourceRole = role === 'terrain_lawn' ? 'lawn' : role;
     const key = materialKey(materialKit.materials[sourceRole] || {}, role, tier, manifest(materialKit));
     if (!mats.has(key)) mats.set(key, kitMaterial(sourceRole, materialKit, tier));
-    if(sourceRole==='lawn'&&grassLawn(materialKit))mats.get(key).userData.seasonLawn=true;
+    if (sourceRole === 'lawn' && grassLawn(materialKit)) {
+      const m = mats.get(key);
+      m.userData.seasonLawn = true;
+      if (!bakeSource && TIERS[tier].lawnBlades) installGroundLawnMaterial(m, site.look?.lawn);
+    }
     return mats.get(key);
   };
   const modelKit = modelMaterialKit(materialKit, tier, mats, mat);

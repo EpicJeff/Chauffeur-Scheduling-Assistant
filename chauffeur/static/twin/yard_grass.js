@@ -137,8 +137,61 @@ export const PAVER_ROOT_MARGIN = .04;
 export const SKIRT = 4;
 const BLOCK_CELLS_SQ = BLOCK_CELLS * BLOCK_CELLS;
 export const GRASS_MAIN_TRIANGLE_BUDGET = 1_000_000, GRASS_TRIANGLES_PER_CLUMP = 15;
-// Far colour-blend band (metres) used in fragment colour smoothing.
+// Far colour-blend band (metres) kept as legacy export; field & joint blades use bladeFarBlend.
 export const GRASS_FULL_METRES = 12, GRASS_THIN_METRES = 60, GRASS_FAR_KEEP = .15, GRASS_MAX_WIDEN = 2.6;
+
+// Shared blade & ground lawn shading constants so ground lawn matches the blades' mean colour,
+// patch variation and upper-canopy tip lightening with zero drift and zero extra samplers.
+export const LAWN_SHADE_CONSTANTS = Object.freeze({
+  patchLo: [0.90, 1.00, 0.84],
+  patchHi: [1.10, 1.02, 0.82],
+  patchMean: [1.00, 1.01, 0.83],
+  bladeLo: [0.88, 1.00, 0.90],
+  bladeHi: [1.12, 1.04, 0.80],
+  bladeMean: [1.00, 1.02, 0.85],
+  tipLo: [0.30, 0.30, 0.30],
+  tipHi: [1.42, 1.36, 1.00],
+  tipMean: [0.86, 0.83, 0.65],
+  // Upper-canopy visibility weight: lit tips sit above shaded roots, lifting the ground
+  // target slightly toward tipHi so bare ground matches the blade canopy seamlessly.
+  tipLift: 0.14,
+  farBlendStartFactor: 2.6,
+  farBlendEndFrac: 0.92,
+});
+
+export function lawnPatchWave(x, z) {
+  return 0.5 + 0.5 * Math.sin(x * 0.037 + Math.sin(z * 0.041) * 2.0);
+}
+
+export function bladeFarBlend(distance, near, far) {
+  const start = Math.min(near * LAWN_SHADE_CONSTANTS.farBlendStartFactor, far * 0.5);
+  const end = far * LAWN_SHADE_CONSTANTS.farBlendEndFrac;
+  const t = Math.max(0, Math.min(1, (distance - start) / Math.max(end - start, 1e-6)));
+  return t * t * (3 - 2 * t);
+}
+
+export function groundLawnFactor(patchWave, variation = 1) {
+  const C = LAWN_SHADE_CONSTANTS;
+  const v = Math.max(0, Number.isFinite(variation) ? variation : 1);
+  const fade = Math.min(v, 1);
+  const out = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    const pRaw = C.patchLo[i] + (C.patchHi[i] - C.patchLo[i]) * patchWave;
+    const p = 1 + (Math.max(0.25, C.patchMean[i] + (pRaw - C.patchMean[i]) * v) - 1) * fade;
+    const b = 1 + (C.bladeMean[i] - 1) * fade;
+    const tGround = C.tipMean[i] + (C.tipHi[i] - C.tipMean[i]) * C.tipLift;
+    const t = 1 + (tGround - 1) * fade;
+    out[i] = p * b * t;
+  }
+  return out;
+}
+
+export function bladeMeanFactor(patchWave, variation = 1) {
+  return groundLawnFactor(patchWave, variation);
+}
+
+const glslVec3 = a => `vec3(${a.map(n => n.toFixed(4)).join(',')})`;
+const groundTipColor = () => LAWN_SHADE_CONSTANTS.tipMean.map((m, i) => m + (LAWN_SHADE_CONSTANTS.tipHi[i] - m) * LAWN_SHADE_CONSTANTS.tipLift);
 
 // Deterministic per-root seed for CPU paver-joint clumps.
 const FROUND = Math.fround, SEED_X = FROUND(12.9898), SEED_Z = FROUND(78.233), SEED_M = FROUND(43758.5453);
@@ -437,6 +490,10 @@ export function applyLawnLook(root, lawnLook) {
           hook(tintHex, amount);
           continue;
         }
+        const groundUniforms = material.userData?.lawnGroundUniforms;
+        if (groundUniforms) {
+          groundUniforms.lawnGround.value.set(species.colour[0], species.colour[1], species.colour[2], look.variation);
+        }
         if (material.userData?.seasonLawn && material.color?.isColor && (active || lawnBaseColors.has(material))) {
           const state = lawnBaseState(material);
           state.tintHex = active ? tintHex : null;
@@ -453,6 +510,74 @@ export function applyLawnLook(root, lawnLook) {
   if (tiles.length) fitGrassBounds(tiles, lookVector, species);
 }
 registerLawnLook(applyLawnLook);
+
+// Attach the ground lawn colour/patch match hook to a terrain/outer lawn material.
+// Adds zero texture samplers and runs at #include <color_fragment> so season dormancy
+// (#include <alphamap_fragment>) and weather wetness/snow (#include <normal_fragment_maps>)
+// transform the matched ground identically to the blades.
+export function installGroundLawnMaterial(material, lawnLook = null) {
+  if (!material) return material;
+  const look = resolvedLook('lawn', lawnLook);
+  const species = grassSpecies(look.type);
+  const existing = material.userData?.lawnGroundUniforms;
+  if (existing) {
+    existing.lawnGround.value.set(species.colour[0], species.colour[1], species.colour[2], look.variation);
+    return material;
+  }
+  const uniforms = {
+    lawnGround: { value: new THREE.Vector4(species.colour[0], species.colour[1], species.colour[2], look.variation) },
+  };
+  const prevCompile = material.onBeforeCompile;
+  const hasPrev = prevCompile && prevCompile !== THREE.Material.prototype.onBeforeCompile;
+  const prevKey = material.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey
+    ? material.customProgramCacheKey : null;
+  const C = LAWN_SHADE_CONSTANTS;
+  const tipGround = groundTipColor();
+  const patchGroundShader = shader => {
+    Object.assign(shader.uniforms, uniforms);
+    if (!shader.vertexShader.includes('varying vec2 vLawnPlan;')) {
+      shader.vertexShader = 'varying vec2 vLawnPlan;\n' + shader.vertexShader;
+      grassReplace(shader, 'vertexShader', '#include <begin_vertex>',
+        '#include <begin_vertex>\nvLawnPlan = transformed.xz;');
+    }
+    if (!shader.fragmentShader.includes('uniform vec4 lawnGround;')) {
+      shader.fragmentShader = 'varying vec2 vLawnPlan;\nuniform vec4 lawnGround;\n' + shader.fragmentShader;
+      grassReplace(shader, 'fragmentShader', '#include <color_fragment>', `#include <color_fragment>
+{
+  float lawnWave = .5 + .5 * sin(vLawnPlan.x * .037 + sin(vLawnPlan.y * .041) * 2.0);
+  vec3 lawnPatch = mix(${glslVec3(C.patchLo)}, ${glslVec3(C.patchHi)}, lawnWave);
+  float lawnVar = max(0.0, lawnGround.w);
+  float lawnVarFade = min(lawnVar, 1.0);
+  vec3 lawnPatchMean = ${glslVec3(C.patchMean)};
+  lawnPatch = mix(vec3(1.0), max(vec3(.25), lawnPatchMean + (lawnPatch - lawnPatchMean) * lawnVar), lawnVarFade);
+  vec3 lawnBlade = mix(vec3(1.0), ${glslVec3(C.bladeMean)}, lawnVarFade);
+  vec3 lawnTip = mix(vec3(1.0), ${glslVec3(tipGround)}, lawnVarFade);
+  diffuseColor.rgb *= lawnGround.rgb * lawnPatch * lawnBlade * lawnTip;
+}`);
+    }
+  };
+  const programKey = () => (prevKey ? prevKey.call(material) + '|' : '') + 'lawn-ground-1';
+  const unlitHook = { hook: patchGroundShader, key: () => programKey() + '|matcap' };
+  const onCompile = function(shader, renderer) {
+    if (hasPrev) prevCompile.call(this, shader, renderer);
+    patchGroundShader(shader);
+  };
+  const attach = target => {
+    target.onBeforeCompile = onCompile;
+    target.customProgramCacheKey = programKey;
+    Object.defineProperty(target.userData, 'lawnGroundUniforms', { value: uniforms });
+    Object.defineProperty(target.userData, 'unlitHook', { value: unlitHook });
+  };
+  attach(material);
+  const rawClone = material.clone;
+  material.clone = function() {
+    const target = rawClone.call(this);
+    target.clone = this.clone;
+    attach(target);
+    return target;
+  };
+  return material;
+}
 
 export function grassMaterial(source, { field = true, shared = null, ring = null } = {}) {
   const material = new THREE.MeshStandardMaterial({name:'yard blades', side:THREE.DoubleSide, roughness:.9});
@@ -517,17 +642,19 @@ vec2 grassPlan = grassCellRoot(grassCellId, grassSalt, grassOrigin, grassCell0);
 vec4 grassSample = texture2D(grassLawn, (grassPlan - grassLawnXform.xy) * grassLawnXform.zw);
 vec3 grassRoot = vec3(grassPlan.x, grassSample.g - 0.04, -grassPlan.y);
 vec3 grassWorld = (modelMatrix * vec4(grassRoot, 1.0)).xyz;
+float grassDistanceWorld = distance(cameraPosition, grassWorld);
+float grassDistance = grassDistanceWorld / max(length(modelMatrix[0].xyz), 1e-6);
+float grassFarBlend = smoothstep(min(grassNear * ${LAWN_SHADE_CONSTANTS.farBlendStartFactor.toFixed(2)}, grassFar * 0.5), grassFar * ${LAWN_SHADE_CONSTANTS.farBlendEndFrac.toFixed(2)}, grassDistance);
 float grassExposure = grassSample.b;
 float grassTurn = grassCellHash(grassCellId, grassSalt, 3u) * 6.2831853;
 float grassHeight = (0.68 + 0.42 * grassCellHash(grassCellId, grassSalt, 4u)) * grassSample.a;
 float grassCos = cos(grassTurn), grassSin = sin(grassTurn);`);
       grassReplace(shader, 'vertexShader', '#include <beginnormal_vertex>', `#include <beginnormal_vertex>
 objectNormal.y /= max(grassHeight, 1e-4);
-objectNormal.xz = vec2(grassCos * objectNormal.x + grassSin * objectNormal.z, -grassSin * objectNormal.x + grassCos * objectNormal.z);`);
+objectNormal.xz = vec2(grassCos * objectNormal.x + grassSin * objectNormal.z, -grassSin * objectNormal.x + grassCos * objectNormal.z);
+objectNormal = normalize(mix(normalize(objectNormal), vec3(0.0, 1.0, 0.0), grassFarBlend));`);
       grassReplace(shader, 'vertexShader', '#include <begin_vertex>', `#include <begin_vertex>
 float grassJoint = 0.0;
-float grassDistanceWorld = distance(cameraPosition, grassWorld);
-float grassDistance = grassDistanceWorld / max(length(modelMatrix[0].xyz), 1e-6);
 float grassKeep = grassDistance <= grassNear ? 1.0 : (grassNear / grassDistance) * (grassNear / grassDistance);
 float grassScale = grassClumpScale(grassSeed, grassDistance, grassNear, grassFar)
   * grassRingOwns(grassDistance, grassRing.x, grassRing.y)
@@ -556,7 +683,7 @@ vec2 wind = grassWind * .28 * gust * grassShape.x*grassShape.x * grassWindHeight
 transformed.xz += wind;
 transformed += grassRoot;
 vGrass = vec4(grassShape.xy, grassSeed, .5+.5*sin(grassRoot.x*.037+sin(grassRoot.z*.041)*2.0));
-vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, .8*smoothstep(${GRASS_FULL_METRES.toFixed(1)}, ${GRASS_THIN_METRES.toFixed(1)}, grassDistanceWorld), grassLook.w);`);
+vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, grassFarBlend, grassLook.w);`);
     } else {
       shader.vertexShader = VARYING +
         'attribute vec4 grassShape; attribute vec2 grassBladeRoot;\n' +
@@ -570,6 +697,7 @@ vec3 grassRoot = instanceMatrix[3].xyz;
 vec3 grassWorld = (modelMatrix * vec4(grassRoot, 1.0)).xyz;
 float grassDistanceWorld = distance(cameraPosition, grassWorld);
 float grassDistance = grassDistanceWorld / max(length(modelMatrix[0].xyz), 1e-6);
+float grassFarBlend = smoothstep(min(grassNear * ${LAWN_SHADE_CONSTANTS.farBlendStartFactor.toFixed(2)}, grassFar * 0.5), grassFar * ${LAWN_SHADE_CONSTANTS.farBlendEndFrac.toFixed(2)}, grassDistance);
 float grassSeed = instanceColor.g;
 float grassKeep = grassDistance <= grassNear ? 1.0 : (grassNear / grassDistance) * (grassNear / grassDistance);
 float grassScale = grassClumpScale(grassSeed, grassDistance, grassNear, grassFar);
@@ -593,35 +721,40 @@ vec2 wind = grassWind * .28 * gust * grassShape.x*grassShape.x * grassWindHeight
 transformed.xz += vec2(dot(instanceMatrix[0].xz, wind), dot(instanceMatrix[2].xz, wind)) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz),1e-6);
 vGrass = vec4(grassShape.xy, grassSeed, .5+.5*sin(grassRoot.x*.037+sin(grassRoot.z*.041)*2.0));
 
-vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, .8*smoothstep(${GRASS_FULL_METRES.toFixed(1)}, ${GRASS_THIN_METRES.toFixed(1)}, grassDistanceWorld), grassLook.w);`);
+vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, grassFarBlend, grassLook.w);`);
     }
   };
   const compile = (shader, unlit = false) => {
     compileVertex(shader);
+    const C = LAWN_SHADE_CONSTANTS;
+    const tipGround = groundTipColor();
     shader.fragmentShader = VARYING + 'uniform vec3 grassSpecies; uniform vec3 grassTint; uniform sampler2D grassMap; uniform float grassHasMap;\n' + shader.fragmentShader;
     grassReplace(shader, 'fragmentShader', '#include <color_fragment>', `#include <color_fragment>
 vec3 lawn = grassTint;
 if (grassHasMap > .5) lawn *= texture2D(grassMap, vGrassUv.xy).rgb;
 lawn *= grassSpecies;
 // "patch" is a reserved word in GLSL ES 3.
-vec3 lawnPatch = mix(vec3(.90,1.0,.84), vec3(1.10,1.02,.82), vGrass.w);
-vec3 lawnBlade = mix(vec3(.88,1.0,.90), vec3(1.12,1.04,.80), fract(vGrass.z*7.0+vGrass.y*3.3));
+vec3 lawnPatch = mix(${glslVec3(C.patchLo)}, ${glslVec3(C.patchHi)}, vGrass.w);
+vec3 lawnBlade = mix(${glslVec3(C.bladeLo)}, ${glslVec3(C.bladeHi)}, fract(vGrass.z*7.0+vGrass.y*3.3));
 // Shaded at the root, lit and a little yellow at the tip: the tips sit above the
 // lawn colour under them, which is what gives the field its depth.
 // The canopy shades its own floor: deep at the root, so what shows between the
 // tips reads as more grass, not as ground.
-vec3 lawnTip = mix(vec3(.3), vec3(1.42,1.36,1.0), smoothstep(0.0, 1.0, vGrass.x));
+vec3 lawnTip = mix(${glslVec3(C.tipLo)}, ${glslVec3(C.tipHi)}, smoothstep(0.0, 1.0, vGrass.x));
 float lawnVar = max(0.0, vGrassUv.w);
 float lawnVarFade = min(lawnVar, 1.0);
-vec3 lawnPatchMean = vec3(1.0, 1.01, .83), lawnBladeMean = vec3(1.0, 1.02, .85), lawnTipMean = vec3(.86, .83, .65);
+vec3 lawnPatchMean = ${glslVec3(C.patchMean)}, lawnBladeMean = ${glslVec3(C.bladeMean)}, lawnTipMean = ${glslVec3(C.tipMean)};
 lawnPatch = mix(vec3(1.0), max(vec3(.25), lawnPatchMean + (lawnPatch - lawnPatchMean) * lawnVar), lawnVarFade);
+vec3 lawnBladeGround = mix(vec3(1.0), lawnBladeMean, lawnVarFade);
+vec3 lawnTipGround = mix(vec3(1.0), ${glslVec3(tipGround)}, lawnVarFade);
 lawnBlade = mix(vec3(1.0), max(vec3(.25), lawnBladeMean + (lawnBlade - lawnBladeMean) * lawnVar), lawnVarFade);
 lawnTip = mix(vec3(1.0), max(vec3(.08), lawnTipMean + (lawnTip - lawnTipMean) * lawnVar), lawnVarFade);
-diffuseColor.rgb *= lawn * mix(lawnPatch * lawnBlade * lawnTip, vec3(1.0), vGrassUv.z);`);
+vec3 lawnGroundCol = lawnPatch * lawnBladeGround * lawnTipGround;
+diffuseColor.rgb *= lawn * mix(lawnPatch * lawnBlade * lawnTip, lawnGroundCol, vGrassUv.z);`);
     grassReplace(shader, 'fragmentShader', '#include <normal_fragment_begin>',
       '#include <normal_fragment_begin>\nnormal *= gl_FrontFacing ? 1.0 : -1.0;');
     if (!unlit) grassReplace(shader, 'fragmentShader', '#include <roughnessmap_fragment>',
-      '#include <roughnessmap_fragment>\nroughnessFactor = mix(.96, .53, vGrass.x);');
+      '#include <roughnessmap_fragment>\nroughnessFactor = mix(mix(.96, .53, vGrass.x), .85, vGrassUv.z);');
   };
   const programKey = field ? 'yard-grass-field-1' : 'yard-grass-joint-1';
   material.onBeforeCompile = shader => compile(shader);

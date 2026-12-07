@@ -27,16 +27,16 @@ export const SPECIES_WIDTH_MM = {
 // Radii per tier (plan feet): full density inside `near`, no blades past `far`.
 // The tier never caps near density.
 export const FIELD_TIERS = {
-  medium: {near: 6, far: 80},
-  high: {near: 10, far: 130},
-  max: {near: 14, far: 200},
+  medium: {near: 8, far: 90},
+  high: {near: 12, far: 140},
+  max: {near: 16, far: 200},
 };
 // Cells per block side; a level draws whole blocks, CPU-culled each frame.
 export const BLOCK_CELLS = 16;
 // Deepest lattice level; the seed hierarchy stops here.
 export const LEVEL_MAX = 7;
 // Survivors never widen past this (tuned in the look pass).
-export const FIELD_MAX_WIDEN = 16;
+export const FIELD_MAX_WIDEN = 6;
 // Scale fades from 0 at keep = seed to 1 at keep = seed * FADE_RATIO.
 export const FADE_RATIO = 1.3;
 // Blades shrink to nothing over the last share of `far`.

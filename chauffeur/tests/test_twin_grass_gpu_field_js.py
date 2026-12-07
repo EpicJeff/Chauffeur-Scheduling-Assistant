@@ -732,6 +732,180 @@ await test('staged_raster_reconciles_hidden_pads_changed_before_adoption', async
   disposeObject(y3.group);
 });
 
+await test('ground_lawn_colour_matches_blade_mean_across_default_species_and_tints', async () => {
+  const {installSeasons} = await import(file('static/twin/sky/seasons.js'));
+  const {createUnlit} = await import(file('static/twin/unlit.js'));
+  const C = B.LAWN_SHADE_CONSTANTS;
+  assert.ok(C && typeof B.groundLawnFactor === 'function' && typeof B.bladeMeanFactor === 'function' && typeof B.lawnPatchWave === 'function',
+    'yard_grass exports shared ground/blade colour constants and helpers');
+
+  const cases = [
+    {label: 'default_bluegrass', look: {}},
+    {label: 'tall_fescue_amber', look: {type: 'tall_fescue', tint: '#b89030', tint_amount: 0.45, variation: 1.4}},
+    {label: 'centipede_cool', look: {type: 'centipede', tint: '#2a5c38', tint_amount: 0.6, variation: 0.7}},
+    {label: 'zero_variation', look: {type: 'perennial_ryegrass', tint: '#88aa44', tint_amount: 0.3, variation: 0}},
+  ];
+  const baseHex = '#58783b';
+  const k = kit();
+  k.materials.lawn = {color: baseHex};
+  const basePlan = make();
+  const yHigh = await Y.buildYard(basePlan, k, 'high');
+  const scene = new THREE.Scene();
+  scene.add(yHigh.group);
+  const seasons = installSeasons(scene);
+  const weather = installWeatherSurface(scene);
+  seasons.prepare();
+  weather.prepare();
+  try {
+    const field = yHigh.group.userData.grass;
+    const bladeMat = field.levels[0].material;
+    const groundMats = [];
+    const seen = new Set();
+    yHigh.group.traverse(o => {
+      if (o.isMesh && o.material?.userData?.lawnGroundUniforms && !seen.has(o.material)) {
+        seen.add(o.material);
+        groundMats.push(o.material);
+      }
+    });
+    assert.ok(groundMats.length >= 2, `expected terrain and outer ground lawn materials, got ${groundMats.length}`);
+
+    // Verify compiled ground shader adds zero samplers and keeps seasons + weather hooks intact.
+    for (const gm of groundMats) {
+      const sh = compile(gm, 'standard');
+      assert.ok(sh.vertexShader.includes('vLawnPlan'), 'ground vertex shader passes plan coordinates');
+      assert.ok(sh.fragmentShader.includes('uniform vec4 lawnGround;'), 'ground fragment shader uses lawnGround uniform');
+      assert.ok(sh.fragmentShader.includes('seasonLawn('), 'season dormancy hook still runs on ground lawn');
+      assert.ok(sh.fragmentShader.includes('WEATHER_SURFACE_LAWN'), 'weather wetness/snow hook still runs on ground lawn');
+      const addedSamplers = (sh.fragmentShader.match(/uniform\s+sampler\w+\s+lawn\w+/gi) || []);
+      assert.equal(addedSamplers.length, 0, 'ground lawn hook adds zero texture samplers');
+    }
+
+    // Verify Unlit mode inherits ground lawn colour matching.
+    const unlit = createUnlit();
+    unlit.apply(yHigh.group);
+    try {
+      let unlitGround = null;
+      yHigh.group.traverse(o => {
+        if (!unlitGround && o.isMesh && o.material?.isMeshMatcapMaterial && o.material.userData?.unlitSource?.userData?.lawnGroundUniforms) {
+          unlitGround = o.material;
+        }
+      });
+      assert.ok(unlitGround, 'unlit mode wraps ground lawn material');
+      const uSh = compile(unlitGround, 'matcap');
+      assert.ok(uSh.fragmentShader.includes('uniform vec4 lawnGround;'), 'unlit ground shader applies lawnGround colour');
+      assert.equal(uSh.uniforms.lawnGround, unlitGround.userData.unlitSource.userData.lawnGroundUniforms.lawnGround);
+    } finally {
+      unlit.restore();
+      unlit.dispose();
+    }
+
+    const bladeShader = compile(bladeMat, 'standard');
+    assert.ok(bladeShader.fragmentShader.includes('lawnGroundCol'), 'blade fragment shader blends toward lawnGroundCol');
+
+    for (const {label, look} of cases) {
+      const p = structuredClone(basePlan);
+      p.site.look = Object.keys(look).length ? {lawn: look} : {};
+      L.applyYardLook(yHigh.group, p);
+      const resolved = L.resolvedLook('lawn', look);
+      const species = S.grassSpecies(resolved.type);
+      const wantTint = new THREE.Color(baseHex);
+      if (resolved.tint && resolved.tint_amount > 0) wantTint.lerp(new THREE.Color(resolved.tint), resolved.tint_amount);
+
+      // Blade and ground uniforms carry the exact same species colour, tint and variation.
+      assert.deepEqual(bladeMat.userData.grassUniforms.grassSpecies.value.toArray(), species.colour, `${label}: blade species`);
+      assert.ok(Math.abs(bladeMat.userData.grassUniforms.grassTint.value.r - wantTint.r) < 1e-5, `${label}: blade tint r`);
+      assert.ok(Math.abs(bladeMat.userData.grassUniforms.grassTint.value.g - wantTint.g) < 1e-5, `${label}: blade tint g`);
+      assert.ok(Math.abs(bladeMat.userData.grassUniforms.grassTint.value.b - wantTint.b) < 1e-5, `${label}: blade tint b`);
+
+      for (const gm of groundMats) {
+        const lg = gm.userData.lawnGroundUniforms.lawnGround.value;
+        assert.deepEqual([lg.x, lg.y, lg.z], species.colour, `${label}: ground species`);
+        assert.equal(lg.w, resolved.variation, `${label}: ground variation`);
+        assert.ok(Math.abs(gm.color.r - wantTint.r) < 1e-5 && Math.abs(gm.color.g - wantTint.g) < 1e-5 && Math.abs(gm.color.b - wantTint.b) < 1e-5,
+          `${label}: ground tint matches blade tint`);
+
+        // Sample across multiple world positions (plan feet) and verify ground colour equals blade mean colour
+        // computed from the same shared constants.
+        for (const [x, z] of [[0, 0], [25, -18], [72, -40], [-15, 22]]) {
+          const w = B.lawnPatchWave(x, z);
+          const gFactor = B.groundLawnFactor(w, resolved.variation);
+          const bMean = B.bladeMeanFactor(w, resolved.variation);
+          const gRgb = [gm.color.r * lg.x * gFactor[0], gm.color.g * lg.y * gFactor[1], gm.color.b * lg.z * gFactor[2]];
+          const bTint = bladeMat.userData.grassUniforms.grassTint.value;
+          const bSp = bladeMat.userData.grassUniforms.grassSpecies.value;
+          const bRgb = [bTint.r * bSp.x * bMean[0], bTint.g * bSp.y * bMean[1], bTint.b * bSp.z * bMean[2]];
+          for (let ch = 0; ch < 3; ch++) {
+            assert.ok(Math.abs(gRgb[ch] - bRgb[ch]) < 1e-6,
+              `${label} at (${x},${z}) ch=${ch}: ground=${gRgb[ch]} vs bladeMean=${bRgb[ch]}`);
+          }
+          // At variation=0, factor is identically [1, 1, 1].
+          if (resolved.variation === 0) {
+            assert.deepEqual(gFactor, [1, 1, 1], `${label}: zero variation factor is unity`);
+          }
+        }
+      }
+    }
+  } finally {
+    weather.dispose();
+    seasons.dispose();
+    yHigh.group.userData.releasePlants();
+    disposeObject(yHigh.group);
+  }
+
+  // Low tier stays tint-only (no ground lawn shader hook).
+  const yLow = await Y.buildYard(basePlan, k, 'low');
+  try {
+    let lowHooked = 0;
+    yLow.group.traverse(o => { if (o.isMesh && o.material?.userData?.lawnGroundUniforms) lowHooked++; });
+    assert.equal(lowHooked, 0, 'low tier keeps tint-only lawn without ground shader hook');
+  } finally {
+    yLow.group.userData.releasePlants();
+    disposeObject(yLow.group);
+  }
+});
+
+await test('blade_scale_and_colour_weight_reach_ground_state_by_far_continuously', () => {
+  assert.equal(typeof B.bladeFarBlend, 'function', 'yard_grass exports bladeFarBlend');
+  const src = lawnMat();
+  const field = B.buildGrass(make(), kit(), 'high', src);
+  try {
+    const vs = compile(field.levels[0].material, 'standard').vertexShader;
+    assert.ok(vs.includes('grassFarBlend'), 'blade vertex shader computes grassFarBlend');
+
+    for (const [tier, {near, far}] of Object.entries(F.FIELD_TIERS)) {
+      const step = 0.02;
+      // 1. Colour/normal ground blend weight: 0 near camera, reaches 1 by far, smooth and monotone.
+      assert.equal(B.bladeFarBlend(0, near, far), 0, `${tier}: blend is 0 at d=0`);
+      assert.equal(B.bladeFarBlend(near, near, far), 0, `${tier}: blend is 0 at d=near`);
+      assert.equal(B.bladeFarBlend(far, near, far), 1, `${tier}: blend reaches 1 by far`);
+      assert.equal(B.bladeFarBlend(far + 10, near, far), 1, `${tier}: blend stays 1 past far`);
+      let prevBlend = 0;
+      for (let d = step; d <= far + 10; d += step) {
+        const b = B.bladeFarBlend(d, near, far);
+        assert.ok(b >= prevBlend - 1e-12, `${tier}: blend non-decreasing at d=${d}`);
+        assert.ok(b - prevBlend < 0.005, `${tier}: blend step too large at d=${d}: ${b - prevBlend}`);
+        prevBlend = b;
+      }
+
+      // 2. Per-clump scale: continuous in distance (no pops), reaches 0 by far for every seed.
+      for (const seed of [0.001, 0.01, 0.05, 0.15, 0.35, 0.6, 0.9]) {
+        assert.equal(F.clumpScale(seed, far, near, far), 0, `${tier} seed=${seed}: scale is 0 at far`);
+        assert.equal(F.clumpScale(seed, far + 10, near, far), 0, `${tier} seed=${seed}: scale stays 0 past far`);
+        let prevScale = F.clumpScale(seed, 0, near, far);
+        for (let d = step; d <= far + 10; d += step) {
+          const s = F.clumpScale(seed, d, near, far);
+          assert.ok(s <= prevScale + 1e-12, `${tier} seed=${seed}: scale non-increasing at d=${d}`);
+          assert.ok(prevScale - s < 0.03, `${tier} seed=${seed}: scale step too large at d=${d}: ${prevScale - s}`);
+          prevScale = s;
+        }
+      }
+    }
+  } finally {
+    disposeObject(field.mesh);
+    src.dispose();
+  }
+});
+
 finish();
 """
 
