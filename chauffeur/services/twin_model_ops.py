@@ -1370,6 +1370,8 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person'):
                 'gutter', 'downspouts', 'overhang_ft', 'wall', 'wall_offset', 'wall_along_offset')})
             if old.get('gutter') and old['setting'] != 'sloped':
                 raise Refused('Remove the gutter before changing that edge to a gable or clipped edge.')
+        if op.get('field') == 'overhang' and piece.get('roof_group'):
+            _porch_group_overhang(building, piece['roof_group'], piece['overhang'])
         return
     flat = twin_model_bridge.flatten({'buildings': [building]})['buildings'][0]
     collection = {'wall': 'walls', 'opening': 'openings', 'room': 'rooms', 'level': 'levels'}.get(kind)
@@ -1960,7 +1962,9 @@ def _porch_detail(building, room):
 
 _PORCH_UNSETTLED = 'A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.'
 _PORCH_CLIP_SIZE = 'Leave at least 4 ft of porch here, or end the drag at the wall.'
-_PORCH_TURN = 'A porch that turns a corner takes no roof yet. Choose None.'
+_PORCH_TURN = 'A porch that turns a corner takes a Shed or no roof.'
+_PORCH_SHED_SHAPE = "This porch's shape is too irregular for a Shed. Choose None."
+_PORCH_SHED_DEPTH = 'The sides of this porch differ too much in depth for one Shed. Choose None.'
 _PORCH_ENCLOSED = 'Draw the porch without enclosing a room.'
 
 
@@ -2001,6 +2005,130 @@ def _porch_turns_corner(polygon, a, b, rooms, outside=None):
                 return True
             covered = max(covered, hi)
     return False
+
+
+def _porch_shed_legs(polygon, rooms, outside):
+    """Outward half-plane intersections, on the exact orthogonal cell grid.
+
+    Cell area proves each intersection is one rectangle (including disconnected
+    intersections); coverage proves no part of the porch is left unroofed.
+    Mirrored by porchShedLegs in editor/porch_snap.js.
+    """
+    from services import twin_porch_clip as clip
+    # Exact coordinates dedupe lines: room polygons use shared joint positions.
+    lines = set()
+    for room in rooms:
+        if room.get('kind') == 'porch':
+            continue
+        winding = 1 if clip.signed(room['polygon']) > 0 else -1
+        for c, d in roofs._segments(room['polygon']):
+            axis = 0 if abs(c[0]-d[0]) <= _EPS else 1
+            if abs(c[axis]-d[axis]) > _EPS:
+                continue
+            # Require the same stretch to be both outside wall and porch contact.
+            for a, b in outside:
+                if not _collinear_overlap(a, b, c, d):
+                    continue
+                for e, f in roofs._segments(polygon):
+                    wall_span = _collinear_overlap(c, d, a, b)
+                    porch_span = _collinear_overlap(c, d, e, f)
+                    if porch_span and min(wall_span[1], porch_span[1])-max(wall_span[0], porch_span[0]) > _EPS:
+                        normal = winding * (d[1]-c[1] if axis == 0 else c[0]-d[0])
+                        lines.add((axis, c[axis], 1 if normal > 0 else -1))
+    coordinates = [sorted({p[i] for p in polygon} | {line for axis,line,_ in lines if axis == i}) for i in (0,1)]
+    cells = [(x,y,u,v) for x,u in zip(coordinates[0],coordinates[0][1:])
+             for y,v in zip(coordinates[1],coordinates[1][1:])
+             if clip.inside(polygon, [(x+u)/2,(y+v)/2])]
+    legs = []
+    for axis, line, away in sorted(lines):
+        part = [r for r in cells if away*((r[axis]+r[axis+2])/2-line) > _EPS]
+        if not part:
+            raise Refused(_PORCH_SHED_SHAPE)
+        rect = [min(r[0] for r in part),min(r[1] for r in part),max(r[2] for r in part),max(r[3] for r in part)]
+        if abs(sum((r[2]-r[0])*(r[3]-r[1]) for r in part)-(rect[2]-rect[0])*(rect[3]-rect[1])) > _EPS:
+            raise Refused(_PORCH_SHED_SHAPE)
+        depth = rect[axis+2]-rect[axis]
+        legs.append(dict(rect=rect, axis=axis, away=away, depth=depth))
+    if len(legs) < 2 or any(not any(all(leg['rect'][i]-_EPS <= r[i] and r[i+2] <= leg['rect'][i+2]+_EPS
+                                              for i in (0,1)) for leg in legs) for r in cells):
+        raise Refused(_PORCH_SHED_SHAPE)
+    deepest = max(leg['depth'] for leg in legs)
+    for leg in legs:
+        leg['pitch'] = 3 * deepest / leg['depth']
+        if leg['pitch'] > 12 + _EPS:
+            raise Refused(_PORCH_SHED_DEPTH)
+    return legs
+
+
+def _porch_group_overhang(building, group, overhang):
+    """Keep grouped eaves on one drop; free rakes retain their record offset.
+
+    Derived values carry their previous value so an authored edge override wins.
+    A pitch/plate edit that breaks the hip leaves existing offsets untouched.
+    """
+    legs = []
+    for record in building['roofs']:
+        if record.get('roof_group') != group:
+            continue
+        sections = roofs.to_sections(record)
+        if len(sections) != 1 or sections[0]['kind'] != 'shed':
+            return
+        section = sections[0]
+        axis = 0 if section['low_side'][0] == 'x' else 1
+        away = 1 if section['low_side'][1] == '1' else -1
+        rect = section['rect']
+        legs.append(dict(record=record, rect=rect, axis=axis, away=away,
+                         pitch=section['pitch'], plate=section['plate'],
+                         rise=section['pitch']*(rect[axis+2]-rect[axis])))
+    if len(legs) < 2 or any(abs(leg['plate']-legs[0]['plate']) > _EPS
+                            or abs(leg['rise']-legs[0]['rise']) > _EPS for leg in legs):
+        return
+    # Only an intact group shares its free-rake offset as well as its eave drop.
+    for leg in legs:
+        leg['record']['overhang'] = overhang
+    min_pitch = min(leg['pitch'] for leg in legs)
+    for leg in legs:
+        record = leg['record']
+        previous = record.get('derived_overhangs', {})
+        derived = {}
+        segments = roofs._segments(record['area'])
+        winding = 1 if sum(graph._cross(c, d) for c,d in segments) > 0 else -1
+        for index, (edge, (c,d)) in enumerate(zip(record['edges'], segments)):
+            axis = 0 if abs(c[0]-d[0]) <= _EPS else 1
+            normal = winding * (d[1]-c[1] if axis == 0 else c[0]-d[0])
+            away = 1 if normal > 0 else -1
+            eave_leg = None
+            for other in legs:
+                r = other['rect']
+                eave = r[axis+(2 if away > 0 else 0)]
+                if other['axis'] != axis or other['away'] != away:
+                    continue
+                if other is not leg:
+                    # Only a rake on the actual adjoining eave in the common
+                    # corner square, never the free end or a wall-side edge.
+                    if leg['axis'] == axis or not all(
+                            min(leg['rect'][i+2], r[i+2])-max(leg['rect'][i], r[i]) > _EPS
+                            for i in (0,1)):
+                        continue
+                if abs(c[axis]-eave) <= _EPS and abs(d[axis]-eave) <= _EPS:
+                    eave_leg = other
+                    break
+            key = str(index)
+            if 'overhang_ft' in edge and (key not in previous
+                    or abs(edge['overhang_ft']-previous[key]) > _EPS):
+                continue
+            if eave_leg:
+                value = overhang * min_pitch / eave_leg['pitch']
+                if abs(value-record['overhang']) > _EPS:
+                    edge['overhang_ft'] = value
+                    derived[key] = value
+                    continue
+            if key in previous:
+                edge.pop('overhang_ft', None)
+        if derived:
+            record['derived_overhangs'] = derived
+        else:
+            record.pop('derived_overhangs', None)
 
 
 def _snap_porch_corners(building, level_id, polygon):
@@ -2114,6 +2242,8 @@ def _porch_outline(building, op):
     pieces = [r for r in rings if clip.signed(r) > 0] if clipped else rings
     candidates = []
     for piece in pieces:
+        if any(clip.inside(piece, hole[0]) for hole in holes):
+            raise Refused(_PORCH_ENCLOSED)
         # A clipped boundary is snapped only after room subtraction. Recheck
         # the difference so a nearby wall target cannot push it into a room.
         piece = clip.simplify(_snap_porch_corners(building, level['id'], clip.seam_points(piece, rooms)))
@@ -2155,15 +2285,18 @@ def _porch_outline(building, op):
     a, b = (positions[j] for j in host['joints'])
     if clip.too_thin(polygon, a, b):
         raise Refused(_PORCH_CLIP_SIZE if clipped or len(polygon) > 4 else 'A porch needs at least 4 by 4 feet.')
+    legs = None
     if op['roof'] != 'none':
         if any(abs(c[0]-d[0]) > _EPS and abs(c[1]-d[1]) > _EPS for c,d in roofs._segments(polygon)):
             raise Refused('On an angled wall, choose None for the porch roof.')
         # Check the clipped outline before roof squaring. A perpendicular riser
         # alone is fine: steps, inside corners and facade-hosted bay U shapes.
         if _porch_turns_corner(polygon, a, b, settled_rooms, outside_edges):
-            raise Refused(_PORCH_TURN)
+            if op['roof'] == 'gable':
+                raise Refused(_PORCH_TURN)
+            legs = _porch_shed_legs(polygon, settled_rooms, outside_edges)
         polygon = _roof_area(polygon)
-    return polygon, host
+    return polygon, host, legs
 
 
 def _site_op(model, op, actor, *, _batch_inplace=False):
@@ -2886,7 +3019,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     elif kind == 'add_porch':
         if op.get('roof') not in ('shed', 'gable', 'none'):
             raise Refused('Choose Shed, Gable or None for the porch roof.')
-        polygon, porch_host = _porch_outline(building, op)
+        polygon, porch_host, porch_legs = _porch_outline(building, op)
         porch_id = _id(building, 'porch')
         room = {'id': porch_id, 'name': 'Porch', 'kind': 'porch', 'level': op['level'],
                 'polygon': deepcopy(polygon), 'state': 'settled'}
@@ -2978,6 +3111,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             pitch = 3 if op['roof'] == 'shed' else 6
             _more(building, {'op': 'roof_over', 'rooms': [porch_id], 'pitch': pitch, 'overhang': 1}, ha_catalogue)
             roof = building['roofs'][-1]
+            roof['roof_group'] = porch_id
             a, b = (before['walls'][porch_host['id']][key] for key in ('a', 'b'))
             # A shed falls away from the host; a gable's ridge runs out from it.
             axis = 0 if abs(a[0] - b[0]) < _EPS else 1
@@ -2991,7 +3125,23 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
                 sloped = normal[axis] * away > _EPS if op['roof'] == 'shed' else abs(c[axis] - d[axis]) > _EPS
                 edge['setting'] = 'sloped' if sloped else 'gable'
             sections = roofs.to_sections(roof)
-            if op['roof'] == 'shed' and len(sections) > 1:
+            if porch_legs:
+                building['roofs'].remove(roof)
+                for leg in porch_legs:
+                    x,y,u,v = leg['rect']
+                    _more(building, {'op':'draw_roof', 'level':roof['level'], 'plate':roof['plate'],
+                                    'area':[[x,y],[u,y],[u,v],[x,v]], 'pitch':leg['pitch'],
+                                    'overhang':roof['overhang']}, ha_catalogue)
+                    part = building['roofs'][-1]
+                    far = leg['rect'][leg['axis']+(2 if leg['away'] > 0 else 0)]
+                    for edge,(c,d) in zip(part['edges'], roofs._segments(part['area'])):
+                        edge.update(setting='sloped' if abs(c[leg['axis']]-far) <= _EPS
+                                    and abs(d[leg['axis']]-far) <= _EPS else 'gable', pitch=leg['pitch'])
+                    carry_fields(roof, part, overwrite=True)
+                    part['roof_group'] = porch_id
+                    building['roofs'][-1] = roofs.attach_edges(part, building['walls'], building['joints'])
+                _porch_group_overhang(building, porch_id, roof['overhang'])
+            elif op['roof'] == 'shed' and len(sections) > 1:
                 # Native roofs partition concave areas into rectangles. Their
                 # eaves need different heights to share one shed plane.
                 low = segments[farthest][0][axis]
@@ -3007,6 +3157,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
                     part = building['roofs'][-1]
                     part['edges'] = roofs.from_section(section)['edges']
                     carry_fields(roof, part, overwrite=True)
+                    part['roof_group'] = porch_id
                     building['roofs'][-1] = roofs.attach_edges(part, building['walls'], building['joints'])
     if kind == 'draw_room' and op.get('name'):
         old_ids = {r['id'] for r in previous['rooms']}

@@ -18,6 +18,29 @@ function setup(){
   op:async o=>{sent.push(o);},getPlan:()=>plan,prepare(){},tools:{setTool(){},select(){},selection:()=>({}),haLink:{state:()=>({devices:[]})}}};
 }
 const THREE=await import('three');
+await test('upward_fixture_gate_reads_the_mitred_porch_height',async()=>{
+ const {createFixtureEditor}=await modules(),s=setup();
+ const sections=[
+  {id:'leg-a',roof:'leg-a',roof_group:'porch',kind:'shed',rect:[-12,0,6,6],plate:9,pitch:3,low_side:'y1',overhang:0},
+  {id:'leg-b',roof:'leg-b',roof_group:'porch',kind:'shed',rect:[0,-12,6,6],plate:9,pitch:3,low_side:'x1',overhang:0}];
+ const b={id:'b',position:[0,0],base:0,levels:[{id:'L1',elevation:0,ceiling:10}],walls:[],
+  rooms:[{id:'porch',kind:'porch',level:'L1',polygon:[[0,0],[6,0],[6,6],[0,6]]}],roof:{sections}};
+ s.plan.buildings=[b];s.plan.light_fixtures={};
+ s.library.surfaceAt=()=>({building:b,point:[0,1,10.5],level:'L1',kind:'roof',piece:sections[1]});
+ s.library.ceilingAt=()=>null;
+ const rect=s.view.renderer3.domElement.getBoundingClientRect(),ev=evt(rect.left+rect.width/2,rect.top+rect.height/2);
+ const editor=createFixtureEditor({...s,signal:s.signal.signal,report:e=>s.errors.push(e)});
+ try{
+  // At (5,1), the drawn hip is 9.25 ft and the discarded plane is 10.25 ft.
+  for(const [height,count] of [[9,0],[9.6,1]]){
+   s.view.camera.position.set(5*.3048,height*.3048,-1*.3048);
+   s.view.camera.lookAt(0,10.5*.3048,-1*.3048);s.view.camera.updateProjectionMatrix();s.view.camera.updateMatrixWorld(true);
+   editor.add('light.a','point');editor.pointerDown(ev);await editor.pointerUp(ev);
+   assert.equal(s.sent.length,count,'inside is below the hip; above its lower plane is outside');
+  }
+  assert.equal(s.sent[0].op,'add_light_fixture');assert.deepEqual(s.errors,[]);
+ }finally{s.signal.abort();}
+});
 for(const heavy of [false,true])await test((heavy?'unbatched':'merged')+'_model_surface_selects_one_fixture_and_device_card',async()=>{
  const {createFixtureEditor}=await modules(),{buildFixtureModels}=await import(file('static/twin/fixture_models.js'));
  const {disposeObject}=await import(file('static/twin/twin_library.js')),s=setup();

@@ -82,13 +82,16 @@ is kept. It must touch at least one outside wall. It replaces today's
 - **Wraparound** (the porch touches walls on both axes): Shed or None.
   Gable on a wraparound refuses: "A porch that turns a corner takes a Shed or
   no roof." Each leg gets its own shed, sloping away from its wall, same
-  pitch and same eave height, each covering its leg including the corner
-  square. Where two legs overlap at an outside corner they are mitred along
+  eave height and pitches chosen for the same wall-line height (pitch times
+  leg depth is constant), each covering its leg including the corner
+  square. Steeper legs use proportionally shorter eave overhangs, with the
+  adjoining rake using the same corner offset, so the extended eaves also
+  share a height and meet. Where two legs overlap at an outside corner they are mitred along
   the diagonal from the house corner to the porch corner: each keeps the part
   on its own side, so the eaves meet at the corner and the two planes meet in
   a hip line. Nothing stored: the mitre is derived at draw time, like roof
-  joins' grown edges. Eave fascia and gutters meet at the mitre; the hip gets
-  the existing hip cap.
+  joins' grown edges. Eave fascia and gutters meet at the mitre; the hip is
+  the mitre line between the two leg planes; there is no cap piece.
 - Note: roof joins' trim keeps the higher roof, which makes a valley, not a
   hip; the mitre is new work in `twin_roof.js`, checked first in a spike.
   An inside-corner overlap (legs meeting in a valley) uses the existing trim.

@@ -1,5 +1,5 @@
 import { findPiece, deleteOperation } from './piece_operations.js';
-import { settledPorch } from '../gutter_presence.js';
+import { porchInsertWall } from './porch_corners.js';
 export { findPiece } from './piece_operations.js';
 import { drawObjectShelf, isObject } from './object_shelf.js';
 import { solarLayout } from '../twin_solar.js';
@@ -166,9 +166,13 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     const flags = roofFlags(record);
     const roomFeatures = record?.kind === 'yard_rooms' ? yardRoomFeatures(getPlan(), record.piece) : [];
     const isPorch = record?.kind === 'porch' || record?.kind === 'room' && record.piece.kind === 'porch';
+    const cornerHint = canEdit() && record && (record.kind === 'room' && record.piece.kind === 'porch'
+      ? record.piece.polygon.some((_, edge) => porchInsertWall(record.building, record.piece, edge))
+      : record.kind === 'porch_side' && !!porchInsertWall(record.building, record.room, record.edge));
     const porchLayout = isPorch
       ? JSON.stringify([record.piece.foundation, record.kind === 'room' ? porchShelfOnGrade(getPlan(), record.building, record.piece) : null, canEdit()])
       : '';
+    const cornerLayout = JSON.stringify(!!cornerHint);
     const garageLayout = record?.kind === 'opening' && record.piece.kind === 'garage'
       ? JSON.stringify([record.building.devices, haLink?.state()?.devices?.map(d => [d.device_id, d.kind, d.entity_id])]) : '';
     const nextLayout = JSON.stringify([getSelection().room, members.map(ref => ref.slots), roomFeatures, record?.kind === 'yard_rooms' ? !!haLink?.state()?.available : null, record?.kind === 'building' ? `building:${JSON.stringify([record.piece.foundation, record.piece.materials, getPlan().materials, canEdit()])}` : record?.kind === 'roof' ? `${record.piece.kind}:${record.piece.ridge}:${JSON.stringify(flags)}` : record?.kind === 'porch_stair' ? JSON.stringify([record.porchId,!!record.piece.rail,record.piece.materials,record.piece.rail?.materials,record.room?.polygon,canEdit()]) : ['solar_zone', 'stair', 'porch_side'].includes(record?.kind)?JSON.stringify([record.piece, record.edge, record.porch?.stairs, canEdit()]):record?.kind==='anchor'?`${record.kind}:${record.piece.kind}`:record?.kind, materials, canEdit(), record && siteShapeKinds.includes(record.kind) ? [record.piece, canEdit()] : record && (isObject(record) || record.kind === 'opening') ? record.piece : null,
@@ -178,7 +182,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     // save must not detach Turn while the person is typing the next edit.
     const editingItem = record?.kind === 'item' && [...inputs.values()].some(({ input, baseline, queued }) =>
       document.activeElement === input || queued || raw(input) !== baseline);
-    if (record && (layout === nextLayout + porchLayout + garageLayout || editingItem) && selection?.pieceId === next.pieceId && selection?.buildingId === next.buildingId) {
+    if (record && (layout === nextLayout + porchLayout + garageLayout + cornerLayout || editingItem) && selection?.pieceId === next.pieceId && selection?.buildingId === next.buildingId) {
       headingNode.textContent = title(record);
       if (pitchNote) pitchNote.hidden = record.piece.pitch_source !== 'photos';
       if (acceptButton) acceptButton.hidden = record.piece.state !== 'ghost' && !flags.length;
@@ -201,13 +205,18 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       if (kindIsEquipment(record)) equipmentShelf.refresh(record);
       return;
     }
-    selection = next; layout = nextLayout + porchLayout + garageLayout; disposeSlots(); host.replaceChildren(); inputs = new Map(); acceptButton = null; pitchNote = null;
+    selection = next; layout = nextLayout + porchLayout + garageLayout + cornerLayout; disposeSlots(); host.replaceChildren(); inputs = new Map(); acceptButton = null; pitchNote = null;
     haSection = null;
     if (!record) return;
     const { piece, kind, building } = record;
     const heading = headingNode = document.createElement('h3'); heading.textContent = title(record);
     const close = button('Close', () => select(null)); close.setAttribute('aria-label', 'Close piece card');
     host.append(heading, close);
+    if (cornerHint) {
+      const hint = document.createElement('p');
+      hint.textContent = 'Tap + to add a corner. Alt-click a corner to remove it.';
+      host.append(hint);
+    }
     if (kind === 'wall' && piece.state !== 'ghost' && splitWall) host.append(button('Split wall', () => splitWall(record)));
     if (kind === 'stair') stairShelf(host, piece, building, { canEdit, report,
       change: (field, value) => queue(async () => {
@@ -321,12 +330,6 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     if (kind === 'room' && piece.kind === 'porch') porchFoundationShelf(host, piece, building,
       { library, ownSlot, getPlan, getKit, canEdit, queue, op, report, onSaved: () => draw() });
     if (kind === 'porch' || kind === 'room' && piece.kind === 'porch') {
-      // Only where the corner handles exist: an editable, settled porch room.
-      if (kind === 'room' && piece.joints?.length && canEdit() && settledPorch(building, piece)) {
-        const hint = document.createElement('p');
-        hint.textContent = 'Tap + to add a corner. Alt-click a corner to remove it.';
-        host.append(hint);
-      }
       const detail = kind === 'room' ? building.porches?.find(p => p.id === piece.id) || piece : piece;
       gutterToggle(!!detail.gutter, value => queue(async () => {
         if (!canEdit()) return;

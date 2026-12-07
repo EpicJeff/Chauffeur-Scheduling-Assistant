@@ -3,7 +3,7 @@ import { hostPoint } from '../twin_hosts.js';
 import { sitePieces } from '../objects.js';
 import { allPorches } from '../gutter_presence.js';
 import { postRef, commonPostSize } from '../porch_posts.js';
-import { roomSide, stairRef, stairSide, sideHandleEdges, porchStairFrame, porchStairOverlapError } from '../porch_stairs.js';
+import { roomSide, stairRef, stairSide, sideHandleEdges, openSpans, porchStairFrame, porchStairOverlapError } from '../porch_stairs.js';
 import { normalizeLook, YARD_LOOK_FIELDS } from '../yard_look.js';
 import { isSupported } from '../roof_supports.js';
 
@@ -439,15 +439,22 @@ function defaultStairAt(building, room, records, width) {
   for (const edge of sideHandleEdges(building,room)) {
     const side = roomSide(room,edge), intervals = frames.filter(f => f.edge === edge)
       .map(f => [f.start,f.start+f.length]).sort((a,b) => a[0]-b[0] || a[1]-b[1]);
-    let cursor = 0;
-    for (const [start,end] of [...intervals,[side.length,side.length]]) {
-      const gap = start-cursor;
-      if (gap >= 2 && (!best || gap > best.gap)) best = {gap,side,along:(cursor+start)/2};
-      cursor = Math.max(cursor,end);
+    for (const [lo,hi] of openSpans(building,room,edge)) {
+      let cursor = lo;
+      for (const [start,end] of [...intervals,[hi,hi]]) {
+        const stop = Math.min(start,hi), gap = stop-cursor;
+        if (gap >= 2 - EPS && (!best || gap > best.gap)) best = {gap,side,along:(cursor+stop)/2};
+        cursor = Math.max(cursor,end);
+      }
     }
   }
   if (!best) return null;
-  return {at:shifted(best.side.a,best.side.axis.map(v => v*best.along)),width_ft:Math.min(width,best.gap)};
+  const spans = openSpans(building,room,best.side.edge), middle = best.side.length/2, middleWidth = Math.min(width,best.side.length);
+  const partial = spans.length !== 1 || spans[0][0] !== 0 || spans[0][1] !== best.side.length;
+  if (partial && spans.some(([lo,hi]) => middle-middleWidth/2 >= lo && middle+middleWidth/2 <= hi)
+      && !frames.some(f => f.edge === best.side.edge && middle+middleWidth/2 > f.start+1e-9
+        && middle-middleWidth/2 < f.start+f.length-1e-9)) best.along = middle;
+  return {at:shifted(best.side.a,best.side.axis.map(v => v*best.along)),width_ft:Math.max(2,Math.min(width,best.gap))};
 }
 function validStair(record) {
   if (!Array.isArray(record.at) || record.at.length !== 2 || !record.at.every(v => Number.isFinite(v) && Math.abs(v) <= 1e5)) return false;

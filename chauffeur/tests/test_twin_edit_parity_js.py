@@ -63,7 +63,7 @@ function corpusFixture(){
  b.anchors=[{id:'anchor',kind:'outlet',host:{wall:'w3',at:5,height:2},position:[0,7,2]}];
  b.porches=[{id:'porch',level:'L1',polygon:[[0,-5],[12,-5],[12,0],[0,0]],floor:0,screened:false,
   columns:[{id:'post:porch:0',at:[1,-4],size:.5},{id:'post:porch:1',at:[11,-4],size:.5}]}];
- if(input.case?.includes('_porch_clipped')){
+ if(input.case?.includes('_porch_clipped') || input.case?.includes('_porch_wrap')){
   // A rectangle clipped around the house's front-right corner, roof None.
   const polygon=[[0,0],[0,-10],[18,-10],[18,6],[12,6],[12,0]], ids=['j0','cp1','cp2','cp3','cp4','j1'];
   for(let i=1;i<5;i++)b.joints.push({id:ids[i],level:'L1',at:[...polygon[i]]});
@@ -80,6 +80,10 @@ function corpusFixture(){
   b.openings.find(o=>o.id==='window').at=3;
   b.porches[0].polygon=structuredClone(polygon);
   b.porches[0].columns=[{id:'post:porch:0',at:[0,-10],size:.5},{id:'post:porch:1',at:[18,-10],size:.5}];
+  if(input.case.includes('_porch_wrap')){
+   b.roof.sections.push(...structuredClone(input.serverWrap.sections));
+   b.roofs.push(...structuredClone(input.serverWrap.records));
+  }
  }
  if(input.case?.includes('_porch_room')){
   b.joints.push({id:'pj0',level:'L1',at:[0,-5]},{id:'pj1',level:'L1',at:[12,-5]});
@@ -153,6 +157,10 @@ function corpusFixture(){
  return p;
 }
 const cases={
+ set_porch_wrap_pitch:{op:'set',building:'a',id:'wrap-front',field:'pitch',value:5},
+ set_porch_wrap:{op:'set',building:'a',id:'wrap-side',field:'overhang',value:.5},
+ set_porch_wrap_overhang_zero:{op:'set',building:'a',id:'wrap-side',field:'overhang',value:0},
+ move_joint_porch_wrap:{op:'move_joint',building:'a',joint:'j1',to:[13,0]},
  move_joint_porch_clipped:{op:'move_joint',building:'a',joint:'cp2',to:[20,-11]},
  set_porch_beam:{op:'set',building:'a',id:'porch',field:'porch_beam',value:false},
  set_porch_beam_edge_band:{op:'set',building:'a',id:'porch',field:'porch_beam',value:false},
@@ -313,6 +321,7 @@ const expected={
   "batch": true
 };
 const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post','update_porch_stair','set_object']);
+Object.assign(expected,{set_porch_wrap_pitch:true,set_porch_wrap:true,set_porch_wrap_overhang_zero:true,move_joint_porch_wrap:true,move_joint_porch_wrap_kept:true});
 Object.assign(expected,{move_wall_roof_extension:true,move_wall_roof_extension_kept:true,move_wall_roof_dormer:true,move_wall_roof_dormer_kept:true});
 for(const kind of ['extension','dormer'])for(const kept of [false,true])expected[`move_wall_roof_${kind}_no_roof_item${kept?'_kept':''}`]=true;
 const variants=Object.entries(cases).flatMap(([name,operation])=>(keptOps.has(operation.op)?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
@@ -354,8 +363,16 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
  console.log('CASE '+id);
  try{
   location.search='?test=1';const shell=new Element(),host=new Element();shell.className='editor-shell';shell.append(host);
-  const plan=corpusFixture();v=await mountTwin(host,{plan,kit,tier:'low',bake:false});await v.setEditableLevel('a:L1');
+  let plan=corpusFixture();v=await mountTwin(host,{plan,kit,tier:'low',bake:false});await v.setEditableLevel('a:L1');
   assert.equal((await v.verifyParity()).ok,true,'fixture cold parity');
+  if(id.startsWith('move_joint_porch_wrap')){
+   const edited=structuredClone(plan),b=edited.buildings[0];
+   b.roofs.find(r=>r.id==='wrap-side').overhang=.5;
+   b.roof.sections.find(s=>s.id==='wrap-side').overhang=.5;
+   await v.settle(edited,{op:'set',buildingId:'a',levelId:'L1',touched:{}});await yardIdle(v);
+   assert.equal((await v.verifyParity()).ok,true,'leg roof edit before host joint move');
+   plan=edited;
+  }
   for(const owner of ['a:item','a:roof-item']) {
    assert.equal([...fingerprintScene(v.scene).values()].some(r=>r.owner===owner),
     owner!=='a:roof-item'||!id.includes('_no_roof_item'),'fixture owner coverage '+owner);
@@ -390,6 +407,11 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    const lists=id.includes('_porch_beam_room')?['rooms']:['porches','walls','roofs'];
    for(const list of lists)for(const p of b[list]||[])if(p.id===operation.id)p[operation.field]=operation.value;
    for(const s of b.roof.sections)if(s.id===operation.id)s[operation.field]=operation.value;
+   if(id.startsWith('set_porch_wrap')){
+    const saved=input.serverWrap.answers[id==='set_porch_wrap_overhang_zero'?'overhang_zero':operation.field];
+    b.roof.sections=b.roof.sections.filter(s=>!s.roof_group||s.roof_group!=='porch').concat(structuredClone(saved.sections));
+    b.roofs=b.roofs.filter(r=>!r.roof_group||r.roof_group!=='porch').concat(structuredClone(saved.records));
+   }
    local={plan:next,building:b.id,level:'L1',touched:{}};
   }else local=applyLocal(plan,operation);
   const localPreview=!!local;
@@ -515,9 +537,34 @@ assert.equal(rows[0].ok,expected[rows[0].case],rows[0].case+' observed parity');
 process.exit(0);
 """
 
+def server_wrap():
+    from twin_porch_clip_cases import house
+    from services import twin_model_ops as ops, twin_model_bridge as bridge
+    model,_ = ops.apply(house([[0,0],[12,0],[12,12],[0,12]]),
+                        dict(op='add_porch', building='B1', level='L1', host_wall='cw0', roof='shed',
+                             polygon=[[0,0],[0,-10],[18,-10],[18,6],[12,6],[12,0]]))
+    b=model['buildings'][0]
+    for record in b['roofs']:
+        section=ops.roofs.to_sections(record)[0]
+        record['id']='wrap-front' if section['low_side']=='y0' else 'wrap-side'
+        record['roof_group']='porch'
+    def shape(value):
+        return dict(records=value['buildings'][0]['roofs'],
+                    sections=bridge.flatten(value)['buildings'][0]['roof']['sections'])
+    result=shape(model)
+    result['answers']={}
+    for field,rid,value in [('pitch','wrap-front',5),('overhang','wrap-side',.5),('overhang','wrap-side',0)]:
+        changed,_=ops.apply(model,dict(op='set',building='B1',id=rid,field=field,value=value))
+        result['answers']['overhang_zero' if field == 'overhang' and value == 0 else field]=shape(changed)
+    return result
+
+
+SERVER_WRAP = server_wrap()
+
+
 def run_case(case):
     started = time.perf_counter()
-    payload = {'root': ROOT.as_posix(), 'case': case}
+    payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
     if '_roof_extension' in case or '_roof_dormer' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:
@@ -535,7 +582,7 @@ def run_case(case):
 
 if __name__ == '__main__':
     started = time.perf_counter()
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'list': True}, timeout=45)
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'list': True, 'serverWrap': SERVER_WRAP}, timeout=45)
     if code or 'CASES ' not in out:
         print(out)
         sys.exit(code or 1)

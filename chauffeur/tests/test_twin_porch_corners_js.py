@@ -63,6 +63,16 @@ function editor(plan, {refuse = false} = {}) {
 
 const inserts = t => t.handles.handles().filter(h=>h.kind==='porch_insert');
 {
+ for(const [covered,expected] of [[[[0,8]],[10,0,0]],[[[4,8]],[2,0,0]],[[[3,7]],[9.5,0,0]],[[[0,2]],[6,0,0]]]){
+  const p=fixture(true),b=p.buildings[0];
+  b.walls.push(...covered.map(([a,z],i)=>({id:'cover'+i,level:'L1',kind:'solid',from:[a,0],to:[z,0],state:'settled'})));
+  const t=editor(p),handle=t.handles.handles().find(h=>h.kind==='room_side'&&h.edge===0);
+  assert.ok(handle,'partly covered side keeps its handle');assert.deepEqual(handle.at,expected);
+  t.cleanup();
+ }
+ ok('partly covered side handle keeps an open middle or uses the longest open span');
+}
+{
   const p=fixture(true),b=p.buildings[0],polygon=[[0,0],[12,0],[12,4],[20,4],[20,12],[0,12]];
   b.rooms[0].polygon=polygon;b.rooms[0].joints=polygon.map((_,i)=>'c'+i);
   b.joints=polygon.map((at,i)=>({id:'c'+i,level:'L1',at}));
@@ -198,6 +208,34 @@ await test('canvas tap, drag, Alt-click, Alt-orbit and refusal keep the porch se
     const status=document.getElementById('piece-card').querySelector('[role="status"]');assert.ok(status);status.remove();
     const count=h.ops.length;fire(document.body,'keydown',{key:'Delete'});await flush();
     assert.equal(h.ops.length,count,'side delete with missing status is harmless');
+  } finally {h.dispose();}
+});
+await test('room and side cards show the corner hint exactly where plus handles exist',async()=>{
+  let editable=true;
+  const p=makePatioPlan(),bid=p.buildings[0].id;
+  p.buildings[0].walls[2].kind='solid';
+  const h=await mountRealEditor(p,{canEditFn:()=>editable});
+  const hint='Tap + to add a corner. Alt-click a corner to remove it.';
+  const check=(side,expected)=>{
+    h.tools.select(side===null?{pieceId:'patio',buildingId:bid}
+      :{kind:'porch_side',pieceId:'patio',buildingId:bid,porch:'patio',edge:side});
+    assert.equal(textOf(document.getElementById('piece-card')).includes(hint),expected,`hint for side ${side}`);
+  };
+  try {
+    check(null,true);check(0,true);check(2,false);
+    editable=false;h.tools.refresh();check(null,false);check(0,false);
+    editable=true;
+    for(const variant of ['short','missing-wall','house','ghost','proposal']) {
+      const next=makePatioPlan(),b=next.buildings[0];
+      if(variant==='short') {
+        for(const r of b.rooms) r.polygon=r.polygon.map(p=>p.map(v=>v/8));
+        for(const j of b.joints) j.at=j.at.map(v=>v/8);
+        for(const w of b.walls) {w.from=w.from.map(v=>v/8);w.to=w.to.map(v=>v/8);}
+      } else if(variant==='missing-wall') for(const w of b.walls)delete w.joints;
+      else if(variant==='house') for(const w of b.walls)w.kind='solid';
+      else b.porches[0].state=variant;
+      await h.setPlan(next);h.tools.refresh();check(null,false);check(0,false);
+    }
   } finally {h.dispose();}
 });
 finish();

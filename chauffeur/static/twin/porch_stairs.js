@@ -8,8 +8,6 @@ export const PORCH_STAIR = {
   width_ft: { min: 2, fallback: 4 },
   riser_in: { min: 4, max: 8, fallback: 7 },
   tread_in: { min: 9, max: 24, fallback: 11 },
-  // A side shorter than this overlap with a house wall is still open.
-  houseOverlapFt: 0.5,
   // A stair further than this from every open side is lost.
   attachFt: 1,
 };
@@ -50,22 +48,34 @@ export function roomSide(room, edge) {
   return { edge, a: [...a], b: [...b], axis, out, length, middle: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] };
 }
 
-/** Length of the collinear overlap between a room side and a wall, in feet. */
-function wallOverlap(side, wall) {
+/** Collinear wall coverage along a side, in feet from side.a. */
+function wallSpan(side, wall) {
   const from = sub(wall.from, side.a), to = sub(wall.to, side.a);
-  if (Math.abs(dot(from, side.out)) > 1e-3 || Math.abs(dot(to, side.out)) > 1e-3) return 0;
+  if (Math.abs(dot(from, side.out)) > 1e-3 || Math.abs(dot(to, side.out)) > 1e-3) return null;
   const lo = Math.max(0, Math.min(dot(from, side.axis), dot(to, side.axis)));
   const hi = Math.min(side.length, Math.max(dot(from, side.axis), dot(to, side.axis)));
-  return Math.max(0, hi - lo);
+  return hi > lo ? [lo, hi] : null;
 }
 
-/** True when a porch side runs along a real (non-separator) wall of the house. */
-export function isHouseSide(building, room, edge) {
+/** Uncovered intervals large enough for stairs; real walls cover only their own span. */
+export function openSpans(building, room, edge) {
   const side = roomSide(room, edge);
-  if (!side) return false;
-  return (building.walls || []).some(wall => wall.level === room.level && wall.kind !== 'separator'
+  if (!side) return [];
+  if (room.kind !== 'porch') return [[0, side.length]];
+  const covered = (building.walls || []).filter(wall => wall.level === room.level && wall.kind !== 'separator'
     && wall.state !== 'ghost' && wall.state !== 'proposal' && Array.isArray(wall.from) && Array.isArray(wall.to)
-    && wallOverlap(side, wall) > PORCH_STAIR.houseOverlapFt);
+  ).map(wall => wallSpan(side, wall)).filter(Boolean).sort((a,b) => a[0]-b[0] || a[1]-b[1]);
+  const spans = []; let cursor = 0;
+  for (const [start,end] of [...covered, [side.length,side.length]]) {
+    if (start-cursor >= PORCH_STAIR.width_ft.min - EPS) spans.push([cursor,start]);
+    cursor = Math.max(cursor,end);
+  }
+  return spans;
+}
+
+/** A house side has no uncovered interval large enough for stairs. */
+export function isHouseSide(building, room, edge) {
+  return !!roomSide(room, edge) && room.kind === 'porch' && !openSpans(building, room, edge).length;
 }
 
 /** Side indices that get a drag handle: every side of a room, the open sides of a porch. */
@@ -80,10 +90,12 @@ export function stairSide(building, room, stair) {
   let best = null;
   for (const edge of sideHandleEdges(building, room)) {
     const side = roomSide(room, edge);
-    const along = Math.max(0, Math.min(side.length, dot(sub(stair.at, side.a), side.axis)));
-    const foot = [side.a[0] + side.axis[0] * along, side.a[1] + side.axis[1] * along];
-    const distance = Math.hypot(...sub(stair.at, foot));
-    if (distance <= PORCH_STAIR.attachFt + EPS && (!best || distance < best.distance)) best = { ...side, along, distance };
+    for (const span of openSpans(building, room, edge)) {
+      const along = Math.max(span[0], Math.min(span[1], dot(sub(stair.at, side.a), side.axis)));
+      const foot = [side.a[0] + side.axis[0] * along, side.a[1] + side.axis[1] * along];
+      const distance = Math.hypot(...sub(stair.at, foot));
+      if (distance <= PORCH_STAIR.attachFt + EPS && (!best || distance < best.distance)) best = { ...side, along, distance, span };
+    }
   }
   return best;
 }
@@ -96,10 +108,10 @@ export function stairSide(building, room, stair) {
 export function porchStairFrame(building, room, stair) {
   const side = stairSide(building, room, stair);
   if (!side) return null;
-  const width = Math.min(side.length, Math.max(PORCH_STAIR.width_ft.min, stair.width_ft ?? PORCH_STAIR.width_ft.fallback));
-  const start = Math.max(0, Math.min(side.length - width, side.along - width / 2));
+  const width = Math.min(side.span[1]-side.span[0], Math.max(PORCH_STAIR.width_ft.min, stair.width_ft ?? PORCH_STAIR.width_ft.fallback));
+  const start = Math.max(side.span[0], Math.min(side.span[1] - width, side.along - width / 2));
   return { edge: side.edge, a: [side.a[0] + side.axis[0] * start, side.a[1] + side.axis[1] * start],
-    axis: side.axis, out: side.out, length: width, start };
+    axis: side.axis, out: side.out, length: width, start, span: side.span };
 }
 
 // Mirror twin_porch_stairs: the rendered base and lot ground; one riser has no run.
@@ -154,30 +166,36 @@ export function defaultSideStair(building, porch, room, edge) {
   if (!side || !sideHandleEdges(building, room).includes(edge)) throw new Error('Choose an open porch side.');
   const intervals = (porch.stairs || []).map(s => porchStairFrame(building, room, s))
     .filter(f => f?.edge === edge).map(f => [f.start, f.start + f.length]).sort((a,b) => a[0]-b[0]);
-  const width = Math.min(PORCH_STAIR.width_ft.fallback, side.length);
-  if (width < 2) throw new Error('Choose a porch side at least 2 ft long.');
+  const width = Math.max(2, Math.min(PORCH_STAIR.width_ft.fallback, side.length));
+  if (side.length < 2 - EPS) throw new Error('Choose a porch side at least 2 ft long.');
   const middle = side.length / 2;
-  if (!intervals.some(([a,b]) => middle + width/2 > a + 1e-9 && middle - width/2 < b - 1e-9))
+  const spans = openSpans(building, room, edge);
+  if (spans.some(([a,b]) => middle-width/2 >= a && middle+width/2 <= b)
+      && !intervals.some(([a,b]) => middle + width/2 > a + 1e-9 && middle - width/2 < b - 1e-9))
     return { at: point(side, middle), width_ft: width };
-  let cursor = 0, best = null;
-  for (const [start,end] of [...intervals, [side.length,side.length]]) {
-    const gap = start - cursor;
-    if (gap >= 2 && (!best || gap > best.gap)) best = { gap, at: (cursor + start)/2 };
-    cursor = Math.max(cursor,end);
+  let best = null;
+  for (const [lo,hi] of spans) {
+    let cursor = lo;
+    for (const [start,end] of [...intervals, [hi,hi]]) {
+      const stop = Math.min(start,hi), gap = stop - cursor;
+      if (gap >= 2 - EPS && (!best || gap > best.gap)) best = { gap, at: (cursor + stop)/2 };
+      cursor = Math.max(cursor,end);
+    }
   }
   if (!best) throw new Error('Those stairs overlap other stairs on this porch.');
-  return { at: point(side,best.at), width_ft: Math.min(width,best.gap) };
+  return { at: point(side,best.at), width_ft: Math.max(2, Math.min(width,best.gap)) };
 }
 
 // End drags resize symmetrically about at. Snap along the side, then clamp.
 export function stairHandleChange(side, stair, kind, delta, free = false, end = 1, exact) {
   const snap = v => free ? v : Math.round(v * 12) / 12;
   const centre = along(side, stair.at), width = stair.width_ft ?? 4;
+  const [spanLo, spanHi] = side.span || [0, side.length];
   if (kind === 'porch_stair_middle') {
     const by = Number.isFinite(exact) ? exact : snap(delta);
-    const lo = width / 2, hi = side.length - width / 2;
-    return { at: point(side, lo > hi ? side.length / 2 : clamp(centre + by, lo, hi)) };
+    const lo = spanLo + width / 2, hi = spanHi - width / 2;
+    return { at: point(side, lo > hi ? (spanLo + spanHi) / 2 : clamp(centre + by, lo, hi)) };
   }
-  const max = 2 * Math.min(centre, side.length-centre);
+  const max = Math.max(2, 2 * Math.min(centre - spanLo, spanHi - centre));
   return { width_ft: clamp(Number.isFinite(exact) ? exact : snap(width + 2*end*delta), 2, max) };
 }

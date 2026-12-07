@@ -38,8 +38,9 @@ def client_rect(model, press=None, drag=None, roof='none', polygon=None):
 import {readFileSync} from 'node:fs';
 const {floor, press, drag, roof, polygon, sourcePath} = JSON.parse(readFileSync(0, 'utf8'));
 const source = readFileSync(sourcePath, 'utf8');
-const {porchRect,porchHost} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
-console.log(JSON.stringify(polygon?{polygon,host:porchHost(polygon,floor.walls,floor.rooms,roof)?.id}:porchRect(floor, press, drag, {roof})));
+const {porchRect,porchHost,porchRoofReason} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+const host=polygon&&porchHost(polygon,floor.walls,floor.rooms,roof);
+console.log(JSON.stringify(polygon?{polygon,host:host?.id,reason:porchRoofReason(polygon,host,floor.rooms,floor.walls,roof)}:porchRect(floor, press, drag, {roof})));
 """
     result = subprocess.run(['node', '--input-type=module', '-e', script],
                             input=json.dumps(dict(floor=floor, press=press, drag=drag, roof=roof, polygon=polygon,
@@ -50,9 +51,36 @@ console.log(JSON.stringify(polygon?{polygon,host:porchHost(polygon,floor.walls,f
 
 
 def run():
-    from twin_porch_clip_cases import cases as clip_cases, house, rectangle, corner_cases
+    from twin_porch_clip_cases import cases as clip_cases, house, rectangle, corner_cases, open_ground_cases
     client = _client(); failures = []
     with _enforced():
+        for case in open_ground_cases():
+            seed(house(case['house'])); model = ts.current_model()
+            roof = case.get('roof', 'none')
+            result = client_rect(model, case['press'], case['drag'], roof)
+            assert result.get('reason') == case.get('reason'), (case['name'], result)
+            if case.get('expected'):
+                assert ops.twin_model._same_outline(result.get('polygon', result.get('preview')), case['expected']), result
+            # The release submits the preview's clipped polygon. Refused previews
+            # are submitted here only to prove the same atomic server refusal.
+            polygon = result.get('polygon', result.get('preview', rectangle(case)))
+            for explicit_host in (False, True):
+                seed(model); count = len(ts.rounds())
+                operation = dict(op='add_porch', building='B1', level='L1', roof=roof, polygon=polygon)
+                if explicit_host:
+                    operation['host_wall'] = result.get('host', 'cw0')
+                saved = post(client, operation, 400 if case.get('reason') else 200)
+                if case.get('reason'):
+                    assert saved['error'] == result['reason'], (case['name'], saved)
+                    assert ts.current_model() == model and len(ts.rounds()) == count
+                else:
+                    building = _b(saved['model'])
+                    room = next(r for r in building['rooms'] if r['kind'] == 'porch')
+                    assert ops.twin_model._same_outline(room['polygon'], result['polygon']), (case['name'], room, result)
+                    if case.get('legs'):
+                        assert len(building['roofs']) == case['legs'], building['roofs']
+                        assert {r.get('roof_group') for r in building['roofs']} == {room['id']}
+            print('  ok open-ground preview/route parity', case['name'])
         for case in corner_cases():
             for roof in ('none', 'shed', 'gable'):
                 seed(house(case['house'])); model = ts.current_model()
@@ -68,9 +96,9 @@ def run():
                     assert ops.twin_model._same_outline(room['polygon'], case['polygon'])
             print('  ok corner-drawn host parity', case['name'])
         for case in clip_cases():
-            seed(house(case['house'])); model = ts.current_model()
+            seed(house(case['house'], case.get('non_exterior', ()))); model = ts.current_model()
             roof = case.get('roof', 'none')
-            result = client_rect(model, case['press'], case['drag'], roof)
+            result = client_rect(model, case.get('press'), case.get('drag'), roof, case.get('polygon'))
             operation = dict(op='add_porch', building='B1', level='L1', roof=roof,
                              polygon=rectangle(case), host_wall='cw0')
             if case.get('reason'):
