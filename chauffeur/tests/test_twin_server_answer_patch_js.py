@@ -61,7 +61,6 @@ def answers():
 DRIVER = STRUCTURE.split('function stairFixture(', 1)[0] + r"""
 globalThis.__THREE_MESH=T.Mesh;globalThis.__THREE_BOX=T.BoxGeometry;globalThis.__THREE_STD=T.MeshStandardMaterial;
 Object.assign(kit,input.houseKit);
-const {planRenderKey}=await import(file('static/twin/scene_parity.js'));
 function diffPaths(a,b,path=''){
  if(JSON.stringify(a)===JSON.stringify(b))return [];
  if(a&&b&&typeof a==='object'&&typeof b==='object')return [...new Set([...Object.keys(a),...Object.keys(b)])].flatMap(k=>diffPaths(a[k],b[k],path+'/'+k));

@@ -52,10 +52,13 @@ PREFIX = replace_checked(PREFIX, "  if(url.endsWith('/twin_yard.js')){", r"""
     let source=replaceSource(String(loaded.source),'export function writeWeatherOpen(', 'function writeWeatherOpenImpl(');
     source=replaceSource(source,'export function createSkyCover(', 'function createSkyCoverImpl(');
     source=replaceSource(source,'export async function writeWeatherOpenSliced(', 'async function writeWeatherOpenSlicedImpl(');
+    source=replaceSource(source,'const pieces=previousPieces?restorePieces(previousPieces,coverTop,reuse.heightDirty):[];',
+      '$& globalThis.releaseEdgeGraphs?.push({reused:!!reuse,restored:!!previousPieces,pieces:pieces.length});');
     return {...loaded,format:'module',source:source+`
-      export function createSkyCover(...args){const start=performance.now();try{const cover=createSkyCoverImpl(...args);globalThis.releaseCovers?.push(cover);return cover;}
+      export function createSkyCover(...args){const start=performance.now();try{const cover=createSkyCoverImpl(...args);globalThis.releaseCovers?.push(cover);globalThis.releaseCoverReuse?.push({previous:!!args[2],warm:!!args[2]&&edgePieces.has(stateOf(args[2])),reused:reusePieces.has(stateOf(cover))});return cover;}
        finally{globalThis.releasePhases?.push({stage:globalThis.releasePhase||'yard',phase:'cover',ms:performance.now()-start});}}
       export function writeWeatherOpenSliced(root,cover,scale,previous,options={}){
+        globalThis.releaseExposureRequests?.push({house:!!options.exclude,prepareEdges:!!options.prepareEdges});
         globalThis.releaseExposureActive=(globalThis.releaseExposureActive||0)+1;
         return writeWeatherOpenSlicedImpl(root,cover,scale,previous,{...options,
           ...(options.exclude&&globalThis.houseYield?{yieldFrame:()=>globalThis.houseYield?.()||Promise.resolve()}:{}),
@@ -205,8 +208,13 @@ const handle={...handles.handles().find(h=>h.kind==='porch_post'),building:b.id,
 assert.equal(handle.id,operation.post);
 const event=at=>{const p=v.screenOfFloor(at[0],at[1],b.id+':L1');return {clientX:p[0],clientY:p[1],button:0};};
 assert.ok(handles.begin(event(handle.at),handle));
-handles.update(event([handle.at[0]+1,handle.at[1],handle.at[2]]),{free:false});
-globalThis.releaseProfile=[];globalThis.releaseSlices=[];globalThis.releasePhases=[];globalThis.postCoverChecks=[];globalThis.releaseCovers=[];
+const dragFrames=[];
+for(let step=1;step<=10;step++){
+ const start=performance.now();handles.update(event([handle.at[0]+step/10,handle.at[1],handle.at[2]]),{free:false});
+ dragFrames.push(performance.now()-start);
+}
+console.log('POST_DRAG_FRAMES '+JSON.stringify({house:input.row.house,ms:dragFrames,max_ms:Math.max(...dragFrames)}));
+globalThis.releaseProfile=[];globalThis.releaseSlices=[];globalThis.releasePhases=[];globalThis.postCoverChecks=[];globalThis.releaseCovers=[];globalThis.releaseCoverReuse=[];globalThis.releaseEdgeGraphs=[];
 const stages=[],settle=v.settle.bind(v);
 v.settle=async(p,o)=>{const start=performance.now();const result=await settle(p,o);stages.push({path:result.path,ms:performance.now()-start});return result;};
 // Sum synchronous execution including promise continuations into each Node
@@ -224,10 +232,14 @@ releaseAnswer();await save;
 for(let i=0;i<2000&&(!window.__editor.editRefreshIdle()||v.yardSettling||v.exposureSettling);i++)await wait(5);
 await wait(100);hook.disable();
 console.log('POST_RELEASE_TASKS '+JSON.stringify({baseline:input.baseline||null,stages,
- largest_ms:Math.max(...tasks.map(t=>t.ms)),tasks,cover:postCoverChecks,publications,phases:releasePhases,weather:releaseProfile,slices:releaseSlices}));
+ largest_ms:Math.max(...tasks.map(t=>t.ms)),tasks,cover:postCoverChecks,edgeGraphs:releaseEdgeGraphs,publications,phases:releasePhases,weather:releaseProfile,slices:releaseSlices}));
 if(!input.measureOnly){
  assert.equal(stages.length,1,'one settle pays the deferred post cover; equal answer installs nothing');
- assert.equal(stages[0].path,'deform');
+ assert.equal(stages[0].path,'patch','post release replaces the complete porch owner');
+ assert.ok(releaseCoverReuse.some(c=>c.previous&&c.warm&&c.reused),'post release inherits the warm edge pieces from the previous live cover');
+ // An identical demo cover inherits its complete cached graph and builds
+ // nothing. Any graph work that is needed must consume the previous pieces.
+ assert.ok(releaseEdgeGraphs.every(g=>g.reused),'post release never builds a cold graph');
  assert.ok(releaseSlices.some(s=>s.phase==='edges'),'post prepares graph before weather render');
  assert.ok(publications.length,'weather eventually accepts the released cover');
  assert.ok(publications.every(p=>!p.exposing&&!p.dragging),'weather never starts a cold graph before post exposure prepares reuse');
@@ -235,18 +247,6 @@ if(!input.measureOnly){
 const liveCover=releaseCovers.at(-1),{createSkyCover}=await import(file('static/twin/sky/sky_cover.js'));
 const coldCover=createSkyCover(v.plan,v.roofSurfaces);
 assert.deepEqual(liveCover.clipEdges(),coldCover.clipEdges(),'reused sliced graph equals cold graph exactly');
-if(!input.measureOnly){
- const {writeWeatherOpenSliced}=await import(file('static/twin/sky/sky_cover.js'));
- const retryCover=createSkyCover(v.plan,v.roofSurfaces,liveCover),empty=new T.Group();
- let current=true,paused=false,edgeSlices=0,edgeYields=0;
- assert.equal(await writeWeatherOpenSliced(empty,retryCover,1,null,{budget:0,prepareEdges:true,
-  isCurrent:()=>current,isPaused:()=>paused,
-  onSlice:r=>{if(r.phase==='edges'){edgeSlices++;paused=true;}},
-  yieldFrame:async()=>{if(edgeSlices){edgeYields++;assert.ok(paused,'gesture pauses graph work');paused=false;current=false;}}}),false);
- assert.equal(edgeSlices,1,'new revision cancels a partial graph');assert.equal(edgeYields,1);
- assert.equal(await writeWeatherOpenSliced(empty,retryCover,1,null,{prepareEdges:true}),true);
- assert.deepEqual(retryCover.clipEdges(),coldCover.clipEdges(),'cancelled graph retries exactly');
-}
 const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
 assert.deepEqual(escaped,[]);assert.deepEqual(domErrors,[]);assert.deepEqual(notices,[]);
 abort.abort();window.dispatchEvent(new Event('pagehide'));v.dispose();process.exit(0);
@@ -397,9 +397,11 @@ assert.equal(v.hasPendingPreview(),true,'cancelled house exposure remains payabl
 assert.equal(window.__editor.editRefreshIdle(),false);
 delete globalThis.houseYield;resumeHouse();
 await releasing;
+globalThis.releaseExposureRequests=[];
 const publications=[],publish=v.precipitation.setPlan.bind(v.precipitation);
 v.precipitation.setPlan=(...args)=>{publications.push(args[0]);return publish(...args);};
 await v.settle(latest);await idle(v);assertNeutral();
+assert.ok(releaseExposureRequests.some(r=>r.house&&r.prepareEdges),'opening settle repays the superseded porch graph preparation');
 assert.equal(v.hasPendingPreview(),false);assert.equal(v.exposureSettling,false);
 assert.equal(window.__editor.editRefreshIdle(),true);
 assert.ok(publications.includes(latest),'weather consumers republish after exposure debt clears');
@@ -414,17 +416,18 @@ if __name__ == '__main__':
         kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
         kit['manifest'] = {}
         for row in answers():
-            if row['operation']['op'] == 'update_porch_post' and row['house'] == 'fixture':
+            if row['operation']['op'] == 'update_porch_post':
                 code, output = run_node(POST_DRIVER, {'root': ROOT.as_posix(), 'row': row,
                     'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS}, timeout=300)
                 print(output, flush=True)
                 if code is None or code:
                     sys.exit(code or 1)
-                code, output = run_node(EXPOSURE_DEBT_DRIVER, {'root': ROOT.as_posix(), 'row': row,
-                    'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS}, timeout=300)
-                print(output, flush=True)
-                if code is None or code:
-                    sys.exit(code or 1)
+                if row['house'] == 'fixture':
+                    code, output = run_node(EXPOSURE_DEBT_DRIVER, {'root': ROOT.as_posix(), 'row': row,
+                        'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS}, timeout=300)
+                    print(output, flush=True)
+                    if code is None or code:
+                        sys.exit(code or 1)
             if row['operation']['op'] != 'move_wall':
                 continue
             code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'row': row,

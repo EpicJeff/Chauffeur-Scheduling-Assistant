@@ -1,8 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1052 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1053 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1052 (2026-12-07, NOT device-verified, one rebake per house with pad or porch stairs): stairs keep the outline they come off.** A yard pad stair edge or a porch stair used to start with a full tread at the top height outside the edge, so the pad or porch read one tread deeper (plus a 1 in nose past each end).
+**v2.499.1053 (2026-12-07, NOT device-verified, one rebake per house with pad or porch stairs): stairs keep the outline they come off.** A yard pad stair edge or a porch stair used to start with a full tread at the top height outside the edge, so the pad or porch read one tread deeper (plus a 1 in nose past each end).
 
 Design `docs/stair_top_inset_design.md`; plan `docs/stair_top_inset_plan.md` Task 1.
 
@@ -11,6 +11,15 @@ Design `docs/stair_top_inset_design.md`; plan `docs/stair_top_inset_plan.md` Tas
 - **Mirrors.** `porchStairFootprint` (JS) and `porch_stair_footprint` (Python) use the shorter run; zero-length footprint edges never count as overlap. `sky/wet_caps.js` stair sources cover the inset top and the shorter run, bounding the 36 in lift. Grass covers follow the emitted geometry.
 - **Cost.** One step fewer per flight outside the edge (one box plain, two with treads), and zero to two boxes inside it (none on a default or plain porch, one on a plain pad or tread-slotted porch, two on a treaded pad); no new material, shader or sampler. `BAKE_GENERATOR_VERSION` stays `'porch-beams-1'`: only houses with pad or porch stairs miss their atlas key on the next atlas build and rebake once; no data change.
 - **Tests.** `test_twin_porch_stair_geometry_js.py` (five pad digests repinned), `test_twin_stair_top_js.py` (real yard face closure for treaded, plain, one-riser and lifted stairs), `test_twin_porch_corners_ops.py`, `test_twin_yard_material_slots_js.py`, `test_twin_lazy_caps_js.py`, `test_twin_yard_reuse_js.py`.
+**v2.499.1052 (2026-12-07, NOT device-verified; no rebake): porch editing is instant. Moving, adding or deleting porch posts, porch stairs, beams and gable ends, turning a room into a porch, and batches of these now patch only the porch and its roof instead of rebuilding the building.**
+
+Design `docs/design/edit-parity-families.md` (Piece 2); plan `docs/design/edit-parity-families-plan.md` Tasks 4-5.
+
+- **Scope.** A porch edit's structure scope closes over every owner it touches: the porch, its posts and stairs, rooms matched by polygon or roof edge, the supplying walls, hosted openings, and every roof section sharing the roof unit key `roof_group || roof || id` (wraparound legs move together). Porch-roof closure combines footprint/support bounds (overhang included) with the generator's own `porchRoofEdges` relation (1 ft tolerance). Porch gutters and spouts are owned through the shared `porchGutterSections` helper (one source with the cold generator). Legacy id-less porches index the same way in scope and coverage.
+- **Settle.** 21 porch edit variants settle as a scoped `patch` with cold parity (posts incl. screened and cancelled, porch stairs, `porch_beam`, `gable_ends`, room kind to porch, batch). Two named cases still rebuild the building: a standalone porch outline edit, and a post-mounted downspout under a taller unscoped roof.
+- **Cover.** The rain/snow drip graph reuses the previous cover after a porch patch; dirty masks stay unrestricted for full-buffer and instanced writes; atlas-bound receivers prepare their edges in sliced steps; superseded exposure debt keeps its edge preparation.
+- **Cost** (live Chrome at v2.499.1051+fixes, longest main-thread task after release): fixture house porch post 54-68 ms, wall 58-73 ms, Escape 55-82 ms, window none; demo house no long task (porch post was 212 ms in piece 1). Node shows one 56-139 ms un-yielded drip-edge slice on the fixture house, not seen live; slicing it is queued with the roof piece. No new draws, programs, samplers or passes.
+- **Tests:** extended `test_twin_structure_patch_js.py` (63 cases, 13 new porch scope and fallback cases), `test_twin_edit_parity_js.py` (99 cases incl. edge-band beam and gable ends), `test_twin_release_patch_js.py` (post release reuses the drip graph, superseded exposure debt), `test_twin_sky_cover_js.py` (full-buffer, instanced, atlas receiver), `test_twin_porch_patch_js.py`. Known on this PC, also on main: `test_twin_porch_posts_js.py` (4), `test_twin_post_js.py` (1), `test_twin_editor_library_js.py`.
 
 **v2.499.1051 (2026-12-07, NOT device-verified): House Twin modes hide only their visualizations; every device marker stays drawn and tappable.** Turning Lights, Climate, Energy or Security off (or soloing one) used to hide the device markers that mode claimed, so those devices could not be controlled from the twin.
 
