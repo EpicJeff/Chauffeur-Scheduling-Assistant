@@ -18,6 +18,28 @@ const S = await import(pathToFileURL(input.species).href);
 const results = [];
 const test = (name, fn) => { try { fn(); results.push(['PASS', name]); } catch (e) { results.push(['FAIL', name, String(e && e.stack || e)]); } };
 
+test('radii_auto_overrides_and_gap', () => {
+  for (const tier of ['medium', 'high', 'max']) {
+    assert.deepEqual(F.lawnRadii({}, tier), F.FIELD_TIERS[tier]);
+    assert.deepEqual(F.lawnRadii({blades_near_ft:null, blades_far_ft:null}, tier), F.FIELD_TIERS[tier]);
+    assert.deepEqual(F.lawnRadii({blades_near_ft:20, blades_far_ft:80}, tier), {near:20, far:80});
+  }
+  assert.equal(F.lawnRadii({blades_near_ft:20, blades_far_ft:80}, 'low'), null);
+  assert.deepEqual(F.lawnRadii({blades_near_ft:200, blades_far_ft:10}, 'high'), {near:200, far:300});
+  assert.deepEqual(F.lawnRadii({blades_near_ft:-1, blades_far_ft:9999}, 'medium'), {near:2, far:1000});
+});
+
+test('layout_overrides_cover_far_once_including_stretched_last_level', () => {
+  for (const [near, far] of [[20,80], [2,1000], [200,300]]) {
+    const layout = F.fieldLayout({box:{x0:0,y0:0,x1:200,y1:200},density:600,bladesPerClump:5,tier:'high',near,far});
+    assert.equal(layout.near, near); assert.equal(layout.far, far);
+    assert.equal(layout.levels[0].inner,0); assert.equal(layout.levels.at(-1).outer,far);
+    for (let i=1;i<layout.levels.length;i++) assert.equal(layout.levels[i].inner, layout.levels[i-1].outer);
+    for (let d=0;d<far;d+=.7) assert.equal(layout.levels.filter(l=>F.ringOwns(l,d)).length,1);
+    if (far > near * 2 ** F.LEVEL_MAX) assert.equal(layout.levels.at(-1).level,F.LEVEL_MAX);
+  }
+});
+
 test('migration_maps_old_density_and_scale', () => {
   assert.deepEqual(F.migrateLawnLook({density: .5, scale: 2, type: 'fine_fescue', cut: .2}),
     {blades_per_sqft: 300, width_mm: 2, type: 'fine_fescue', cut: .2});

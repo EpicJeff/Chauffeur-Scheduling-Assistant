@@ -414,6 +414,18 @@ def seed_yard_look():
     twin_store.update_model(place, 'edit', note='demo yard look cards')
 
 
+def seed_grass_distance():
+    """Invented custom radii for the opt-in Grass distance card shot."""
+    from services import twin_store, twin_yard_look
+
+    def place(before):
+        model = copy.deepcopy(before)
+        twin_yard_look.apply(model['site'], 'lawn', {'blades_near_ft': 20, 'blades_far_ft': 300})
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo grass distance')
+
+
 def seed_lawn_blades():
     """Thin fine fescue makes coverage and its counter visible with invented data."""
     from services import twin_store, twin_yard_look

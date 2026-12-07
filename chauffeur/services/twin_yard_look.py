@@ -80,7 +80,7 @@ def normalize(part, values):
     if not isinstance(values, dict):
         raise ValueError('Send the look as named values.')
     if part == 'lawn':
-        for name in ('density', 'scale', 'blades_per_sqft', 'width_mm'):
+        for name in ('density', 'scale', 'blades_per_sqft', 'width_mm', 'blades_near_ft', 'blades_far_ft'):
             if name in values and values[name] is not None and not _finite(values[name]):
                 label = FIELDS['lawn'].get(name, {}).get('label', name.capitalize())
                 raise ValueError(f'{label} has an invalid value.')
@@ -96,6 +96,8 @@ def normalize(part, values):
             raise ValueError(f'{specs[name]["label"]} has an invalid value.')
         if clean is not None:
             out[name] = clean
+    if part == 'lawn' and 'blades_near_ft' in out and 'blades_far_ft' in out:
+        out['blades_far_ft'] = max(out['blades_far_ft'], 1.5 * out['blades_near_ft'])
     return out
 
 
@@ -104,6 +106,10 @@ def apply(site, part, values, *, replace=False):
     field; an empty part and an empty look are removed so the plan stays as before."""
     # Validate the request before using any of its values as a mapping.
     normalize(part, values)
+    if part == 'lawn' and any(key in values for key in ('blades_near_ft', 'blades_far_ft')):
+        if (not all(key in values for key in ('blades_near_ft', 'blades_far_ft')) or
+                (values['blades_near_ft'] is None) != (values['blades_far_ft'] is None)):
+            raise ValueError('Send both grass distances as numbers, or both as Auto.')
     look = dict(site.get('look') or {})
     current = {} if replace else dict(look.get(part) or {})
     if part == 'lawn':

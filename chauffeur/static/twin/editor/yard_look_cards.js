@@ -1,6 +1,6 @@
 import { YARD_LOOK_FIELDS, resolvedLook } from '../yard_look.js';
 import { applyLocal } from './local_ops.js';
-import { toSlider, fromSlider, speciesWidthMm, lawnWidthMm } from '../grass_field.js';
+import { toSlider, fromSlider, speciesWidthMm, lawnWidthMm, lawnRadii } from '../grass_field.js';
 
 // Three significant figures, without trailing zeroes; promote rounded 1000 k to M.
 export function grassCountLabel(value) {
@@ -68,7 +68,67 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     budgetNote.hidden = !budget?.limited;
     budgetNote.textContent = budget?.limited ? `Limited by the ${titleCase(budget.tier || getTier() || 'current')} quality budget` : '';
   };
+  const currentLook = () => ({...resolvedLook(part, getPlan()?.site?.look?.[part]), ...Object.fromEntries(drafts)});
+  const distanceKeys = ['blades_near_ft', 'blades_far_ft'];
+  const effectiveRadii = look => lawnRadii(look, getTier()) || lawnRadii(look, 'high');
+  const preview = values => {
+    const result = applyLocal(getPlan(), operation(values));
+    if (result) { previewed = true; previewYardLook(result.plan); if (part === 'lawn') updateStats(); }
+  };
+  const distanceRow = () => {
+    const row = document.createElement('div'), caption = document.createElement('span'), value = document.createElement('output');
+    row.className = `editor-yard-look-row${canEdit() ? ' editor-grass-distance' : ''}`; row.dataset.grassDistance = '';
+    caption.textContent = 'Grass distance'; caption.className = 'editor-grass-distance-caption'; row.append(caption, value); section.append(row);
+    const entry = {distance: true, row, value, handles: []}; controls.set(distanceKeys[0], entry);
+    if (!canEdit()) return;
+    const track = document.createElement('div'); track.className = 'editor-grass-distance-track'; row.append(track);
+    for (const [i, key] of distanceKeys.entries()) {
+      const spec = YARD_LOOK_FIELDS.lawn[key], input = document.createElement('input'), number = document.createElement('input'), label = document.createElement('label');
+      const text = i ? 'Blade distance' : 'Full density';
+      input.type = 'range'; input.min = '0'; input.max = '1'; input.step = 'any'; input.name = `lawn_${key}`;
+      input.setAttribute('aria-label', `Grass distance: ${text} (ft)`);
+      input.className = `editor-grass-distance-${i ? 'far' : 'near'}-handle`;
+      number.type = 'number'; number.min = spec.min; number.max = spec.max; number.step = 'any'; number.name = `lawn_${key}_number`;
+      number.id = `yard-look-control-${++nextControl}`; number.setAttribute('aria-label', `${text} (ft) value`);
+      number.className = `editor-grass-distance-${i ? 'far' : 'near'}-number`;
+      label.textContent = `${text} (ft)`; label.setAttribute('for', number.id);
+      label.className = `editor-grass-distance-${i ? 'far' : 'near'}-label`;
+      row.append(input, label, number); entry.handles.push({key, input, number});
+      const read = source => {
+        if (!source.value.trim()) return null;
+        const next = source === input ? Math.round(fromSlider(Number(input.value), 2, 1000) * 10) / 10 : Number(number.value);
+        if (!Number.isFinite(next) || source === number && (next < spec.min || next > spec.max)) return null;
+        const radii = effectiveRadii(currentLook());
+        if (i === 0) { radii.near = Math.max(2, Math.min(200, next)); radii.far = Math.max(radii.far, 1.5 * radii.near); }
+        else { radii.far = Math.max(10, Math.min(1000, next)); radii.near = Math.min(radii.near, radii.far / 1.5); }
+        return {blades_near_ft: radii.near, blades_far_ft: radii.far};
+      };
+      const cancel = (force = true) => { for (const name of distanceKeys) drafts.delete(name); restorePreview(); refresh(force); };
+      for (const source of [input, number]) {
+        listen(source, 'input', () => {
+          if (!enabled(key)) return;
+          const values = read(source);
+          if (!values) { cancel(false); return; }
+          for (const [name, next] of Object.entries(values)) drafts.set(name, next);
+          refresh(); preview(values);
+        });
+        listen(source, 'change', () => {
+          if (!enabled(key)) { cancel(); return; }
+          const values = read(source);
+          if (!values) { cancel(); return; }
+          return save(values);
+        });
+        listen(source, 'keydown', event => { if (event.key === 'Escape') cancel(); });
+        listen(source, 'pointercancel', () => cancel());
+      }
+    }
+    entry.auto = button('Auto', row, () => enabled(distanceKeys[0]) && save({blades_near_ft: null, blades_far_ft: null}), distanceKeys[0]);
+  };
   for (const [key, spec] of Object.entries(YARD_LOOK_FIELDS[part])) {
+    if (part === 'lawn' && distanceKeys.includes(key)) {
+      if (key === distanceKeys[0]) distanceRow();
+      continue;
+    }
     const row = document.createElement('div'), caption = document.createElement(spec.kind === 'choice' ? 'span' : 'label'), value = document.createElement('output');
     row.className = 'editor-yard-look-row'; caption.textContent = spec.label; row.append(caption, value); section.append(row);
     const entry = {spec, row, value}; controls.set(key, entry);
@@ -129,8 +189,7 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
         if (next === null) { drafts.delete(key); restorePreview(); if (entry.number) refresh(); return; }
         drafts.set(key, next); sync(next, source);
         if (key === 'seed') return;
-        const result = applyLocal(getPlan(), operation(valuesFor(key, next)));
-        if (result) { previewed = true; previewYardLook(result.plan); if (part === 'lawn') updateStats(); }
+        preview(valuesFor(key, next));
       });
       listen(source, 'change', () => {
         if (!enabled(key)) { restorePreview(); return; }
@@ -154,10 +213,22 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     // A disabled native control will not emit change after a drag. Cancel the
     // draft here when a timeline/auth transition removes edit permission.
     if (!canEdit()) { drafts.clear(); restorePreview(); }
-    const look = {...resolvedLook(part, getPlan()?.site?.look?.[part]), ...Object.fromEntries(drafts)};
+    const look = currentLook();
     lowNote.hidden = !low();
     updateStats();
     for (const [key, entry] of controls) {
+      if (entry.distance) {
+        const {near, far} = effectiveRadii(look), auto = distanceKeys.every(name => look[name] === null);
+        entry.value.textContent = `${auto ? 'Auto: ' : ''}${Number(near.toFixed(1))} / ${Number(far.toFixed(1))} ft`;
+        for (const [i, handle] of entry.handles.entries()) {
+          const actual = i ? far : near;
+          handle.input.disabled = handle.number.disabled = !enabled(handle.key);
+          handle.input.value = String(toSlider(actual, 2, 1000));
+          handle.input.setAttribute('aria-valuetext', `${Number(actual.toFixed(1))} ft`);
+          if (force === true || !canEdit() || document.activeElement !== handle.number) handle.number.value = String(actual);
+        }
+        continue;
+      }
       const {spec, input, number, value, choices} = entry;
       value.textContent = displayValue(part, key, spec, look[key], look);
       if (input) {

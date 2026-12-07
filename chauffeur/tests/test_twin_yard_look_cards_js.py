@@ -31,6 +31,40 @@ function make({locked=false,tier='high',budget=null,stats=budget}={}){
 const card=(m,part)=>m.host.querySelector(`[data-yard-look="${part}"]`);
 const control=(m,part,key)=>card(m,part).querySelector(`[name="${part}_${key}"]`);
 const button=(root,text)=>root.querySelectorAll('button').find(n=>textOf(n)===text);
+await test('grass distance is one paired log slider with preview release push cancel and Auto',async()=>{
+ for(const [tier,near,far] of [['medium',8,90],['high',12,140],['max',16,200]]){
+  const m=make({tier}),a=control(m,'lawn','blades_near_ft'),b=control(m,'lawn','blades_far_ft');
+  assert.ok(a&&b);const row=a.parentElement;
+  assert.equal(b.parentElement,row);assert.equal(row.querySelectorAll('input').filter(n=>n.type==='range').length,2);
+  assert.match(textOf(row),/Grass distance/);assert.equal(a.min,'0');assert.equal(b.max,'1');
+  assert.equal(a.value,String(toSlider(near,2,1000)));assert.equal(b.value,String(toSlider(far,2,1000)));
+  assert.ok(a.getAttribute('aria-label'));assert.notEqual(a.getAttribute('aria-label'),b.getAttribute('aria-label'));
+  const n=control(m,'lawn','blades_near_ft_number'),f=control(m,'lawn','blades_far_ft_number');
+  assert.equal(n.value,String(near));assert.equal(f.value,String(far));
+  a.value=String(toSlider(100,2,1000));await fire(a,'input');
+  const pushedFar=Math.max(far,150);
+  assert.equal(m.sent.length,0);assert.deepEqual(m.previews.at(-1).site.look.lawn,{blades_near_ft:100,blades_far_ft:pushedFar});
+  m.owned.forEach(r=>r.refresh?.());assert.equal(f.value,String(pushedFar));
+  await fire(a,'change');assert.deepEqual(m.sent.at(-1).values,{blades_near_ft:100,blades_far_ft:pushedFar});
+  b.value=String(toSlider(30,2,1000));await fire(b,'input');await fire(b,'change');
+  assert.deepEqual(m.sent.at(-1).values,{blades_near_ft:20,blades_far_ft:30});
+  n.value='200';await fire(n,'input');await fire(n,'change');assert.deepEqual(m.sent.at(-1).values,{blades_near_ft:200,blades_far_ft:300});
+  f.value='60';await fire(f,'input');await fire(f,'pointercancel');assert.equal(f.value,'300');assert.equal(m.sent.length,3);
+  await click(button(row,'Auto'));assert.deepEqual(m.sent.at(-1).values,{blades_near_ft:null,blades_far_ft:null});
+  assert.equal(a.value,String(toSlider(near,2,1000)));assert.equal(f.value,String(far));
+  m.owned.forEach(r=>r.dispose());
+ }
+ const readOnly=card(make({locked:true}),'lawn');assert.match(textOf(readOnly),/Grass distance.*Auto.*12.*140/);
+ assert.equal(readOnly.querySelectorAll('input,button').length,0);
+});
+await test('distance local ops clamp the gap refuse incomplete pairs and keep authored data',()=>{
+ const p={buildings:[],site:{}};
+ const op=values=>({op:'set_yard_look',part:'lawn',values});
+ assert.deepEqual(applyLocal(p,op({blades_near_ft:200,blades_far_ft:10})).plan.site.look.lawn,{blades_near_ft:200,blades_far_ft:300});
+ for(const values of [{blades_near_ft:10},{blades_far_ft:30},{blades_near_ft:null,blades_far_ft:30},
+  {blades_near_ft:true,blades_far_ft:30},{blades_near_ft:10,blades_far_ft:'bad'}])assert.equal(applyLocal(p,op(values)),null);
+ assert.equal(p.site.look,undefined);
+});
 await test('cards follow the lawn grass choice and water slot in Yard',()=>{
  const m=make(),lawn=card(m,'lawn'),water=card(m,'water'),siblings=lawn.parentElement.children;
  assert.equal(textOf(lawn.querySelector('h5')),'Lawn look');assert.equal(textOf(water.querySelector('h5')),'Water look');
@@ -97,7 +131,8 @@ await test('density drag previews live on mounted field keeps level meshes saves
  const host=new Element(),sent=[],owned=[];document.body.append(host);
  houseMaterialsShelf(host,{id:'house',materials:{}},{getPlan:()=>plan,getKit:()=>({}),library,canEdit:()=>true,ownSlot:r=>owned.push(r),
   op:async o=>{sent.push(o);Object.assign(plan,applyLocal(plan,o).plan);applyYardLook(field.mesh,plan);},report:e=>{throw e;},
-  previewYardLook:p=>applyYardLook(field.mesh,p),getTier:()=>'high',grassDensityBudget:()=>null,grassStats:()=>null,settingsRequest:async()=>({})});
+  previewYardLook:p=>applyYardLook(field.mesh,p),getTier:()=>'high',grassDensityBudget:()=>null,
+  grassStats:()=>({placed:field.placedClumps()*field.bladesPerClump,drawnNow:field.instances*field.bladesPerClump,triangles:field.instances*field.trianglesPerClump}),settingsRequest:async()=>({})});
  try{
   const slider=host.querySelector('[data-yard-look="lawn"] [name="lawn_blades_per_sqft"]');
   const meshesBefore=field.levels.slice();
@@ -136,6 +171,19 @@ await test('density drag previews live on mounted field keeps level meshes saves
   await fire(slider,'pointercancel');
   assert.equal(sent.length,1,'pointercancel sends no op');
   assert.ok(Math.abs(field.layout.cell0-cell0High)<1e-9,'pointercancel restores layout.cell0');
+
+  // Distance handles use that same mounted preview path and refresh real stats.
+  const near=host.querySelector('[name="lawn_blades_near_ft"]'),far=host.querySelector('[name="lawn_blades_far_ft"]');
+  const stats=host.querySelector('[data-grass-stats]'),beforeStats=stats.textContent;
+  const raster=field.raster,uVersion=field.levels[0].material.version;
+  near.value=String(toSlider(50,2,1000));await fire(near,'input');
+  assert.equal(sent.length,1);assert.equal(field.layout.near,50);assert.equal(field.layout.far,140);
+  assert.equal(u.grassNear.value,50);assert.notEqual(stats.textContent,beforeStats);
+  assert.equal(field.raster,raster);assert.equal(field.levels[0].material.version,uVersion);
+  await fire(near,'change');assert.equal(sent.length,2);
+  assert.deepEqual(sent.at(-1).values,{blades_near_ft:50,blades_far_ft:140});
+  far.value=String(toSlider(1000,2,1000));await fire(far,'input');assert.equal(field.layout.far,1000);
+  await fire(far,'keydown',{key:'Escape'});assert.equal(field.layout.far,140);assert.equal(sent.length,2);
  }finally{
   owned.forEach(r=>r.dispose());
   disposeObject(field.mesh);
@@ -295,6 +343,9 @@ await test('look inputs have separate associated captions and no button inside a
   for(const label of root.querySelectorAll('label'))for(const input of label.querySelectorAll('input'))
    assert.equal(label.getAttribute('for'),input.id,'a containing label may only wrap its associated input');
   for(const input of root.querySelectorAll('input')){
+   if(input.name.includes('blades_near_ft')||input.name.includes('blades_far_ft')){
+    assert.ok(input.getAttribute('aria-label'));continue;
+   }
    const row=input.parentElement,caption=row.querySelector('label');
    assert.equal(row.localName,'div');assert.ok(caption);if(input.name.endsWith('_number')) assert.ok(input.getAttribute('aria-label')); else assert.equal(caption.getAttribute('for'),input.id);
    assert.equal(caption.parentElement,row);assert.equal(caption.querySelectorAll('input,button').length,0);

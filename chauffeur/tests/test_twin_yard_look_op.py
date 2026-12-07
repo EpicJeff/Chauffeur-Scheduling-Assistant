@@ -68,6 +68,25 @@ def test_refusals_are_plain_and_atomic():
     assert base == before
 
 
+def test_distance_pair_clamp_auto_and_round_trip():
+    near, far = 'blades_near_ft', 'blades_far_ft'
+    base = model()
+    changed, _ = ops.apply(base, operation(values={near: 200, far: 10}))
+    assert changed['site']['look']['lawn'] == {near: 200, far: 300}
+    assert twin_model.normalize(changed)[0]['site']['look'] == changed['site']['look']
+    assert twin_plan.normalize(bridge.flatten(changed))[0]['site']['look'] == changed['site']['look']
+    cleared, _ = ops.apply(changed, operation(values={near: None, far: None}))
+    assert 'look' not in cleared['site']
+    for values in ({near: 10}, {far: 80}, {near: None, far: 80}, {near: 10, far: None}):
+        try:
+            ops.apply(changed, operation(values=values))
+        except ops.Refused:
+            pass
+        else:
+            raise AssertionError(f'accepted incomplete distance pair: {values}')
+    assert 'look' not in base['site']
+
+
 def test_replace_requires_a_boolean_and_refuses_atomically():
     base, _ = ops.apply(model(), operation(values={'cut': .7, 'seed': 42}))
     before = copy.deepcopy(base)

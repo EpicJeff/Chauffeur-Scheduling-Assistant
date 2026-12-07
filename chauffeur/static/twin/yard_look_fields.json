@@ -6,6 +6,8 @@
     "width_mm": {"kind": "number", "min": 0.5, "max": 12, "default": null, "step": 0.1, "scale": "log", "label": "Blade width (mm)"},
     "fuzz": {"kind": "number", "min": 0.0, "max": 1.0, "default": 0.5, "step": 0.01, "label": "Fuzziness"},
     "blades_per_sqft": {"kind": "number", "min": 25, "max": 5000, "default": 600, "step": 1, "scale": "log", "label": "Density (blades per sq ft)"},
+    "blades_near_ft": {"kind": "number", "min": 2, "max": 200, "default": null, "step": 0.1, "scale": "log", "label": "Full density (ft)"},
+    "blades_far_ft": {"kind": "number", "min": 10, "max": 1000, "default": null, "step": 0.1, "scale": "log", "label": "Blade distance (ft)"},
     "tint": {"kind": "color", "default": null, "label": "Tint"},
     "tint_amount": {"kind": "number", "min": 0.0, "max": 1.0, "default": 0.0, "step": 0.01, "label": "Amount"},
     "variation": {"kind": "number", "min": 0.0, "max": 2.0, "default": 1.0, "step": 0.05, "label": "Colour variation"}

@@ -70,6 +70,15 @@ export function speciesWidthMm(type) {
 export function lawnDensity(look) {
   return finite(look?.blades_per_sqft) ? clamp(look.blades_per_sqft, LAWN_DENSITY_MIN, LAWN_DENSITY_MAX) : LAWN_DENSITY_DEFAULT;
 }
+// Auto follows the device tier; low never draws blades. Tolerant stored reads
+// fall back per handle, while the save contract requires an explicit pair.
+export function lawnRadii(look, tier) {
+  const defaults = FIELD_TIERS[tier];
+  if (!defaults) return null;
+  const near = finite(look?.blades_near_ft) ? clamp(look.blades_near_ft, 2, 200) : defaults.near;
+  const far = finite(look?.blades_far_ft) ? clamp(look.blades_far_ft, 10, 1000) : defaults.far;
+  return {near, far: Math.max(far, 1.5 * near)};
+}
 export function lawnWidthMm(look) {
   return finite(look?.width_mm) ? clamp(look.width_mm, WIDTH_MM_MIN, WIDTH_MM_MAX) : speciesWidthMm(look?.type);
 }
@@ -94,8 +103,8 @@ export function cellSize(density, bladesPerClump) {
 
 // box: the field's plan extent {x0, y0, x1, y1} (lot plus skirt), feet.
 // Returns everything both sides need for a build; levels cover [inner, outer).
-export function fieldLayout({box, density, bladesPerClump, tier}) {
-  const radii = FIELD_TIERS[tier];
+export function fieldLayout({box, density, bladesPerClump, tier, near: nearOverride, far: farOverride}) {
+  const radii = lawnRadii({blades_near_ft: nearOverride, blades_far_ft: farOverride}, tier);
   if (!radii) return null;
   const cell0 = cellSize(density, bladesPerClump), {near, far} = radii;
   const levels = [];

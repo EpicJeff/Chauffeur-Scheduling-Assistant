@@ -373,7 +373,8 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     furniture: bakeSource ? key(null) : key(tier, viewing, grade, own[9], (site.planting || []).filter(p => p.asset?.startsWith('import-')).map(p => fields(p, objectFields)),
       buildings, models.map(id => [id, modelAssetKey(id, kit)]), ...(modelFinishes.length ? [modelFinishes] : [])),
     // Field positions come from the GPU lattice and lawn texture. Density and
-    // seed are uniforms (no rebuild); lot/grade/cover geometry, lawn identity
+    // seed and distance radii update the retained field (no yard/raster rebuild);
+    // lot/grade/cover geometry, lawn identity
     // and species/clump geometry stay in the key.
     grass: (() => {
       if (bakeSource || !TIERS[tier].lawnBlades) return key(null);

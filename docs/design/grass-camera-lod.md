@@ -33,6 +33,7 @@ Owner request (2026-12-07): the lawn spends blades where the camera cannot see t
 
 - **Density: blades per sq ft at the camera.** Log slider from 25 to 5,000, typed values allowed. Default about 600 (tuned on screen in the look pass). No tier ceiling. The card shows blades in view now.
 - **Blade width in mm** (replaces Scale). Log slider from 0.5 to 12 mm, so most of its travel sits at the thin end. Each type sets its natural default: fine fescue 1, bermuda 2, bluegrass, ryegrass and zoysia 3, centipede 4, tall fescue 6, St. Augustine 9. Species blade shapes are rescaled so the drawn width is the stated width.
+- **Grass distance** (owner, 2026-12-07): one slider with two handles on a log feet scale. Left handle: full density radius (where thinning starts, 2 to 200 ft). Right handle: blade distance (where the last blades blend into the ground, 10 to 1,000 ft). Blade distance stays at least 1.5x full density. Auto (the default) uses the quality tier's radii; moving a handle saves both. Uniforms and level meshes only, no recompile.
 - Cut, fuzziness, seed, tint and colour variation stay as they are; thin, short and dense is a supported look.
 - Existing plans carry over: an old density share d becomes d x 600 blades per sq ft and an old Scale s becomes s x the type's default width. The old fields still read; the card writes the new ones.
 

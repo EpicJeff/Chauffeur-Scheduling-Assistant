@@ -597,8 +597,11 @@ function applyOne(plan, operation, mutable = false) {
     const current = operation.replace ? {} : part === 'lawn' ? normalizeLook(part, look[part]) : { ...look[part] };
     let migrated = values;
     if (part === 'lawn') {
-      if (['density', 'scale', 'blades_per_sqft', 'width_mm'].some(key =>
+      if (['density', 'scale', 'blades_per_sqft', 'width_mm', 'blades_near_ft', 'blades_far_ft'].some(key =>
         Object.hasOwn(values, key) && values[key] !== null && !Number.isFinite(values[key]))) return null;
+      if (['blades_near_ft', 'blades_far_ft'].some(key => Object.hasOwn(values, key)) &&
+        (!['blades_near_ft', 'blades_far_ft'].every(key => Object.hasOwn(values, key)) ||
+          (values.blades_near_ft === null) !== (values.blades_far_ft === null))) return null;
       const type = Object.hasOwn(values, 'type') ? values.type : current.type;
       migrated = migrateLawnLook({...values, type});
       if (!Object.hasOwn(values, 'type')) delete migrated.type;

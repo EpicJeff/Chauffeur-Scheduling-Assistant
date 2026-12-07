@@ -60,6 +60,53 @@ const compile = (m, kind = 'standard') => {
   return s;
 };
 
+await test('radii_live_updates_levels_uniforms_bounds_and_stats_without_raster_or_program_changes', () => {
+  const plan=make(), src=lawnMat(), field=B.buildGrass(plan,kit(),'high',src);
+  try {
+    const raster=field.raster, tex=field.levels[0].material.userData.grassUniforms.grassLawn.value;
+    const textureVersion=tex.version, bytes=Buffer.from(raster.data.buffer).toString('hex');
+    const first=field.levels[0], key=first.material.customProgramCacheKey(), version=first.material.version;
+    const shader=compile(first.material), vertex=shader.vertexShader, fragment=shader.fragmentShader;
+    for (const [near,far] of [[2,1000],[30,60],[10,300],[12,140]]) {
+      plan.site.look={lawn:{blades_near_ft:near,blades_far_ft:far}}; L.applyYardLook(field.mesh,plan);
+      assert.equal(field.layout.near,near);assert.equal(field.layout.far,far);
+      assert.equal(field.levels.length,field.layout.levels.length);assert.equal(field.draws,field.levels.length);
+      assert.equal(field.levels[0],first);assert.equal(first.material.version,version);
+      assert.equal(field.raster,raster);assert.equal(tex.version,textureVersion);
+      assert.equal(Buffer.from(raster.data.buffer).toString('hex'),bytes);
+      for (const [i,m] of field.levels.entries()) {
+        const u=m.material.userData.grassUniforms;
+        assert.equal(u.grassNear.value,near);assert.equal(u.grassFar.value,far);
+        assert.equal(u.grassRing.value.x,field.layout.levels[i].inner);assert.equal(u.grassRing.value.y,field.layout.levels[i].outer);
+        assert.equal(u.grassLawn.value,tex);assert.equal(m.material.customProgramCacheKey(),key);
+        const s=compile(m.material);assert.equal(s.vertexShader,vertex);assert.equal(s.fragmentShader,fragment);
+        assert.ok(field.blockPad(i)>0);assert.ok(m.boundingSphere.radius>0);
+      }
+      assert.ok(field.placedClumps()>0);
+    }
+  } finally {disposeObject(field.mesh);src.dispose();}
+});
+
+await test('distance_only_settle_retains_yard_field_and_raster_and_low_ignores_distances', async () => {
+  const p=make(), k=kit(), next=structuredClone(p);
+  next.site.look={lawn:{blades_near_ft:2,blades_far_ft:1000}};
+  for (const tier of ['low','medium','high','max']) assert.deepEqual(Y.yardPartKeys(next,k,tier),Y.yardPartKeys(p,k,tier));
+  // A look-only settle retains the view's roof/sky-cover snapshot. A fresh
+  // createSkyCover without roof snapshots intentionally has new identity keys.
+  const skyCover=createSkyCover(p);
+  const y1=await Y.buildYard(p,k,'high',{skyCover}), f=y1.group.userData.grass, raster=f.raster;
+  const y2=await Y.buildYard(next,k,'high',{previous:y1.group,skyCover});
+  try {
+    y2.group.userData.adoptParts();L.applyYardLook(y2.group,next);
+    assert.equal(y2.group.userData.grass,f);assert.equal(f.raster,raster);
+    assert.equal(f.layout.near,2);assert.equal(f.layout.far,1000);assert.equal(f.levels.length,8);
+    const source=lawnMat(), low=B.buildGrass(next,k,'low',source);source.dispose();
+    assert.equal(low.mesh,null);assert.equal(low.raster,null);assert.equal(low.levels.length,0);
+  } finally {
+    disposeObject(y1.group,{keepMaterials:new Set(y2.group.userData.materials.values())});disposeObject(y2.group);
+  }
+});
+
 await test('build_creates_one_level_mesh_per_ring_with_divisor_256_and_one_lawn_sampler', () => {
   const plan = make(), src = lawnMat();
   const field = B.buildGrass(plan, kit(), 'high', src);

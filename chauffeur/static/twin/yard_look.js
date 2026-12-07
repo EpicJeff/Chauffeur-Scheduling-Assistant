@@ -16,6 +16,8 @@ export const YARD_LOOK_FIELDS = {
     width_mm: {kind: 'number', min: .5, max: 12, default: null, step: .1, scale: 'log', label: 'Blade width (mm)'},
     fuzz: {kind: 'number', min: 0, max: 1, default: .5, step: .01, label: 'Fuzziness'},
     blades_per_sqft: {kind: 'number', min: 25, max: 5000, default: 600, step: 1, scale: 'log', label: 'Density (blades per sq ft)'},
+    blades_near_ft: {kind: 'number', min: 2, max: 200, default: null, step: .1, scale: 'log', label: 'Full density (ft)'},
+    blades_far_ft: {kind: 'number', min: 10, max: 1000, default: null, step: .1, scale: 'log', label: 'Blade distance (ft)'},
     tint: {kind: 'color', default: null, label: 'Tint'},
     tint_amount: {kind: 'number', min: 0, max: 1, default: 0, step: .01, label: 'Amount'},
     variation: {kind: 'number', min: 0, max: 2, default: 1, step: .05, label: 'Colour variation'},
@@ -63,6 +65,8 @@ export function normalizeLook(part, values) {
     const value = field(spec, values[name]);
     if (value !== undefined) out[name] = value;
   }
+  if (part === 'lawn' && out.blades_near_ft !== undefined && out.blades_far_ft !== undefined)
+    out.blades_far_ft = Math.max(out.blades_far_ft, 1.5 * out.blades_near_ft);
   return out;
 }
 

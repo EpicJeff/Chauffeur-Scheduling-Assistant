@@ -106,6 +106,21 @@ def py_integer_rounding_matches_js():
     assert L.normalize('lawn', {'seed': 42.5}) == {'seed': 43}
 
 
+def py_distance_fields_validate_and_clamp():
+    near, far = 'blades_near_ft', 'blades_far_ft'
+    for key, lo, hi, label in ((near, 2, 200, 'Full density (ft)'), (far, 10, 1000, 'Blade distance (ft)')):
+        spec = L.FIELDS['lawn'][key]
+        assert spec == dict(kind='number', min=lo, max=hi, default=None, step=.1, scale='log', label=label)
+        for bad in ('bad', True, [], {}, float('nan'), float('inf'), 10**400):
+            try:
+                L.normalize('lawn', {key: bad})
+            except ValueError:
+                continue
+            raise AssertionError(f'accepted invalid distance {key}')
+    assert L.normalize('lawn', {near: 200, far: 10}) == {near: 200, far: 300}
+    assert L.normalize('lawn', {near: -1, far: 9999}) == {near: 2, far: 1000}
+
+
 def py_lawn_units_migrate_and_follow_type():
     # Legacy type aliases resolve their species width during migration.
     assert L.normalize('lawn', {'type': 'fine', 'scale': 1}) == {'type': 'fine_fescue', 'width_mm': 1}
@@ -197,6 +212,7 @@ check('python_normalize_clamps_and_refuses', py_normalize)
 check('python_apply_merges_and_clears', py_apply_merges_and_clears)
 check('python_save_canonicalizes_legacy_type_without_resetting_sliders', py_save_canonicalizes_legacy_type_without_resetting_sliders)
 check('python_integer_rounding_matches_js', py_integer_rounding_matches_js)
+check('python_distance_fields_validate_and_clamp', py_distance_fields_validate_and_clamp)
 check('python_lawn_units_migrate_and_follow_type', py_lawn_units_migrate_and_follow_type)
 check('python_huge_integer_is_invalid', py_huge_integer_is_invalid)
 check('python_lawn_ops_refuse_invalid_units_before_migration', py_lawn_ops_refuse_invalid_units_before_migration)
