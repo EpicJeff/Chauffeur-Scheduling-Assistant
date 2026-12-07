@@ -86,6 +86,29 @@ await test('high mounts real render occlusion output chain with half-float four-
     assert.equal(ao.output,GTAOPass.OUTPUT.Default);assert.equal(ao.pdMaterial.uniforms.radius.value,8);
   } finally {view.dispose();}
 });
+await test('editor warms only the used orthographic AO material without a draw',async()=>{
+  const renderer=new Renderer(),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(38,1,.1,1000),warm=[];
+  let draws=0;renderer.render=()=>++draws;
+  renderer.compileAsync=async(object)=>{if(object.material?.defines?.PERSPECTIVE_CAMERA===0)warm.push(object.material);};
+  const before=state(renderer),post=createPost(renderer,scene,camera,{warmOrtho:true});await Promise.resolve();
+  assert.equal(warm.length,1);assert.equal(draws,0);assert.deepEqual(state(renderer),before);
+  assert.ok(warm[0].fragmentShader.includes('tNormal'),'warm GTAO, not the debug depth material');
+  let disposed=0;for(const material of warm)material.addEventListener('dispose',()=>++disposed);
+  post.dispose();assert.equal(disposed,1);
+});
+await test('cloud_composite_skips_ortho_and_resumes_in_perspective',async()=>{
+  const renderer=new Renderer(),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(38,1,.1,1000);
+  renderer.setSize(640,400);renderer.compileAsync=async()=>{};
+  let draws=0,composites=0;
+  const clouds={active:true,render(){++draws;},composite(){++composites;}};
+  const post=createPost(renderer,scene,camera,{clouds});await Promise.resolve();await Promise.resolve();
+  try {
+    post.render();assert.equal(draws,1);assert.equal(composites,1);
+    post.setCamera(new THREE.OrthographicCamera(-1,1,1,-1,.1,100));post.render();
+    assert.equal(draws,1);assert.equal(composites,1);assert.equal(clouds.active,true);
+    post.setCamera(camera);post.render();assert.equal(draws,2);assert.equal(composites,2);
+  } finally {post.dispose();}
+});
 await test('glow sits before the output transform and its threshold follows exposure above paper white',async()=>{
   const {view} = await mount();
   try {

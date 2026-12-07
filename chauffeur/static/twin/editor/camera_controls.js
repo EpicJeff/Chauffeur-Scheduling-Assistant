@@ -27,6 +27,9 @@ export function mountEditorCamera(view, host) {
   const forward = new THREE.Vector3(), right = new THREE.Vector3(), up = new THREE.Vector3(), delta = new THREE.Vector3();
   let held = false, dragged = false, pressX = 0, pressY = 0, pointer = null, pendingMenu = null;
   let lastX = 0, lastY = 0;
+  let lastOrtho = view.orthoName?.() || 'top';
+  const rememberOrtho = () => { if (view.orthoName?.()) lastOrtho = view.orthoName(); };
+  controls.addEventListener('change', rememberOrtho);
   let previous = null, vx = 0, vy = 0, vz = 0, hideTimer = null, ignoreRepeats = false;
   const readout = document.createElement('output');
   readout.className = 'editor-camera-speed'; readout.hidden = true;
@@ -40,11 +43,25 @@ export function mountEditorCamera(view, host) {
   function reset() { held = false; pointer = null; pendingMenu = null; ignoreRepeats = false; stop(); }
   function moved(event, look = true) {
     if (!held || event.pointerId !== pointer) return;
+    const wasDragged = dragged;
     if (Math.hypot(event.clientX - pressX, event.clientY - pressY) >= 4) dragged = true;
     const dx = event.clientX - lastX, dy = event.clientY - lastY;
     lastX = event.clientX; lastY = event.clientY;
     const camera = view.camera;
-    if (!look || (!dx && !dy) || !controls.enabled || blocked() || camera.isOrthographicCamera) return;
+    if (!look || (!dx && !dy) || !controls.enabled || blocked()) return;
+    if (camera.isOrthographicCamera) {
+      // Keep the legacy plan camera's gesture contract; named editor views
+      // pan in the camera's screen plane without rotating or ground clamping.
+      if (!view.orthoName?.() || !dragged) return;
+      const rect = canvas.getBoundingClientRect();
+      right.set(1, 0, 0).applyQuaternion(camera.quaternion);
+      up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+      const panX = wasDragged ? dx : event.clientX - pressX;
+      const panY = wasDragged ? dy : event.clientY - pressY;
+      delta.copy(right).multiplyScalar(-panX * (camera.right - camera.left) / camera.zoom / Math.max(1, rect.width))
+        .addScaledVector(up, panY * (camera.top - camera.bottom) / camera.zoom / Math.max(1, rect.height));
+      camera.position.add(delta); controls.target.add(delta); controls.update(); return;
+    }
     const distance = camera.position.distanceTo(controls.target);
     camera.getWorldDirection(forward);
     const yaw = Math.atan2(forward.x, -forward.z) + dx * LOOK_RADIANS;
@@ -61,14 +78,19 @@ export function mountEditorCamera(view, host) {
   // editor bindings under Shift/Ctrl too, without changing its touch handling.
   listen(canvas, 'pointerdown', event => {
     if (event.pointerType === 'touch') {
-      controls.minPolarAngle = orbitMin; controls.maxPolarAngle = orbitMax; return;
+      if (!view.orthoName?.()) { controls.minPolarAngle = orbitMin; controls.maxPolarAngle = orbitMax; }
+      return;
     }
     const modified = event.ctrlKey || event.metaKey || event.shiftKey;
     controls.mouseButtons.LEFT = event.button === 0 && event.altKey && !blocked()
-      ? (modified ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE) : null;
+      // OrbitControls turns ROTATE into PAN under Shift/Ctrl/Meta. Preserve
+      // that pan in ortho; the perspective editor keeps its Alt-orbit chord.
+      ? (modified && !view.orthoName?.() ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE) : null;
     controls.mouseButtons.MIDDLE = modified ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN;
     if (event.button === 0 && event.altKey && controls.enabled && !blocked()) {
-      controls.minPolarAngle = orbitMin; controls.maxPolarAngle = orbitMax;
+      if (view.orthoName?.()) {
+        if (!modified) { lastOrtho = view.orthoName(); view.setPerspective({ orbit: true }); }
+      } else { controls.minPolarAngle = orbitMin; controls.maxPolarAngle = orbitMax; }
     }
   }, { capture: true });
   listen(canvas, 'pointerdown', event => {
@@ -112,6 +134,15 @@ export function mountEditorCamera(view, host) {
   }, { capture: true, passive: false });
   listen(window, 'keydown', event => {
     if (event.defaultPrevented || blocked(event.target) || blocked()) return;
+    const named = { Numpad7: 'top', Numpad1: event.ctrlKey ? 'back' : 'front', Numpad3: event.ctrlKey ? 'left' : 'right' }[event.code];
+    if (named || event.code === 'Numpad5') {
+      if (!controls.enabled || event.repeat || event.altKey || event.metaKey) return;
+      event.preventDefault(); event.stopImmediatePropagation(); stop();
+      if (named) { lastOrtho = named; view.setOrtho(named); }
+      else if (view.orthoName?.()) { lastOrtho = view.orthoName(); view.setPerspective(); }
+      else view.setOrtho(lastOrtho);
+      return;
+    }
     if (event.key === 'Escape' && (keys.size || vx || vy || vz)) {
       stop(); ignoreRepeats = true; dragged = true; event.preventDefault(); event.stopImmediatePropagation(); return;
     }
@@ -167,11 +198,11 @@ export function mountEditorCamera(view, host) {
       delta.y += dy * FT;
     }
     const floor = groundAt(view.plan, (camera.position.x + delta.x) / FT, -(camera.position.z + delta.z) / FT) * FT + .2;
-    delta.y = Math.max(delta.y, floor - camera.position.y);
+    if (!camera.isOrthographicCamera) delta.y = Math.max(delta.y, floor - camera.position.y);
     camera.position.add(delta); controls.target.add(delta);
     controls.update();
     return true;
   }
   return { frame, stop, speed: () => sessionSpeed, active: () => !!(keys.size || vx || vy || vz),
-    dispose() { reset(); lifecycle.abort(); clearTimeout(hideTimer); readout.remove(); } };
+    dispose() { reset(); lifecycle.abort(); controls.removeEventListener('change', rememberOrtho); clearTimeout(hideTimer); readout.remove(); } };
 }
