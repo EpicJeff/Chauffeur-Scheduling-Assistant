@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1049 (2026-12-06).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1050 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1050 (2026-12-07, NOT device-verified): a Google Docs standards link reads. A class's standards link to a public Google Doc, Slides, Sheet or Drive file is read from its export instead of the editor page (which gave "not found"); a picked Docs tab is kept, the whole document is read, and the student's grade scopes a multi-grade document.**
+
+Design `docs/design/standards-link-google-docs.md`; plan `docs/design/standards-link-google-docs-plan.md` Task 1.
+
+- **Shared rewrite.** `study_canvas.public_export(url)` (moved from `read_link`) maps Docs/Slides/Sheets/Drive links to their exports; a Docs `tab=t.<id>` (strict pattern) is kept, so the export holds only that tab. `export_refused` (sign-in host, or an export returned as HTML) makes the standards card say `refused`. Canvas link reading is unchanged apart from the tab. The saved source is still the pasted link.
+- **Whole document.** Link text is read up to 240,000 characters (was 60,000; `extract_text`/`html_text` take `max_chars`, default 100,000 for other callers) in 12,000-character split calls, four at a time, results in document order. Any failed, deferred or no-key reply fails the read with nothing saved and cancels queued calls; calls already running finish first.
+- **Grade.** The split payload carries the student's current grade when set; the split prompt keeps only that grade's standards when the text covers several grades.
+- **Cost.** Parent-tapped, outside the daily automatic cap as before: a tabbed sixth-grade standards doc is 1 heavy call; a 152k-character grade support document is 13 (was at most 5, reading only the first 60k).
+- **Tests:** extended `test_study_canvas.py` (export table with tabs, `read_link` tab fetch, refusal normalization) and `test_study_standards.py` (Docs export and source, HTML/sign-in refused, 240k in 20 ordered chunks, parallel context, cancel on failure, generic-MIME export, grade payload). Live check: both owner-supplied public docs export as text through `public_export` (8.6k and 152k characters).
 
 **v2.499.1049 (2026-12-06, NOT device-verified; no rebake): wall moves stop freezing. Releasing a dragged wall, joint or room on a large house no longer locks the editor for half a second: the result is built in small steps while the drag preview stays on screen, the server's matching answer redraws nothing, and the rain and snow cover catches up in the background.**
 
