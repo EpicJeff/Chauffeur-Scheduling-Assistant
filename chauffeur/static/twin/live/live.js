@@ -6,7 +6,7 @@ import { groundAt, buildingGround } from '../twin_ground.js';
 import { markerState, levelOfDetail, clusterMarkers, markerTextureCache, markerSprite } from './markers.js';
 import { roomFacts, layoutRoomCards, mountRoomCards } from './room_cards.js';
 import { deviceActions, confirmUnsafe, mountRoomPanel } from './room_panel.js';
-import { roomStates, mountModes, modeForeground } from './modes.js';
+import { roomStates, mountModes } from './modes.js';
 import { resolveEmitters, emitterSignature } from './emitters.js';
 import { kindOf, unsafeLabel } from './kinds.js';
 import { mountRing } from './ring.js';
@@ -440,9 +440,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
         * Math.tan(camera.fov * Math.PI / 360) / camera.zoom / Math.max(1, rect.height);
     const levelShown = row => view.groups?.levels[`${row.building}:${row.level}`]?.visible !== false;
     const navigation = view.levels?.snapshot();
-    const enabledModes = modes?.modes() || 'all';
-    const modeVisible = row => row.look === 'attention' || modeForeground(enabledModes, row, states[row.entity_id]);
-    const shown = rows.filter(row => modeVisible(row) && (navigation ? deviceAtLevel(navigation, row) : levelShown(row)));
+    const shown = rows.filter(row => navigation ? deviceAtLevel(navigation, row) : levelShown(row));
     const pxPerFoot = FT / pixelSize(view.controls.target);
     const lod = navigation ? {markers: shown.map(row => row.device_id), badges: [], labels: pxPerFoot >= 20}
       : levelOfDetail(shown, pxPerFoot);

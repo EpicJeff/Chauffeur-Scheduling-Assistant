@@ -315,7 +315,7 @@ check('viewer_levels_filter_actual_sprites_in_every_mode_and_attention_tap_jumps
    state={level,building:'b',floor:'L1',room:level==='room'?'r':null};
    t.live.setMode(mode);assert.deepEqual(materials(),originalMaterials,'first level visits allocate no materials');assert.equal(t.sprite('lock').visible,true,level+'/'+mode);
    assert.equal(t.sprite('lock').material.opacity,1,'attention never dims by mode');
-   assert.equal(t.sprite('a').visible||!!cluster(t)?.userData.cluster.includes('a'),level==='room' && ['all','lights'].includes(mode),'ordinary light markers only inside Room with Lights enabled');
+   assert.equal(t.sprite('a').visible||!!cluster(t)?.userData.cluster.includes('a'),level==='room','ordinary light markers only inside Room regardless of mode');
   }
   state={level:'building',building:'b',floor:null,room:null};t.live.setMode('all');
   await t.tap('lock');assert.deepEqual(jumps.at(-1),{building:'b',room:'r'});
