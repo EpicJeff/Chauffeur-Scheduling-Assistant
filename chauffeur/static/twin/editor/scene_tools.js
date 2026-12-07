@@ -29,6 +29,7 @@ import { createClipboard, clipboardKey } from './clipboard.js';
 import { dialogOpen } from './dialog.js';
 import { contextPoint } from './library.js';
 import { findPost } from '../porch_posts.js';
+import { settledPorch } from '../gutter_presence.js';
 import { findPorchStair, stairSide, stairHandleChange } from '../porch_stairs.js';
 
 const rotatePoint = (p, angle) => {
@@ -826,9 +827,8 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (view.editorCamera && event.pointerType !== 'touch' && event.button === 0 && event.altKey) {
       if (pointerId === null && canEdit()) {
         const hit = handleHit(event), h = hit?.handle;
-        const room = h?.kind === 'joint' && getPlan().buildings.find(b => b.id === h.building)?.rooms
-          .find(r => r.id === handleSelection().id);
-        const porchCorner = room?.kind === 'porch' && !['ghost', 'proposal'].includes(room.state);
+        const building = h?.kind === 'joint' && getPlan().buildings.find(b => b.id === h.building);
+        const porchCorner = !!building && settledPorch(building, building.rooms?.find(r => r.id === handleSelection().id));
         if (porchCorner || h?.kind === 'site_vertex' || h && !h.kind && !h.insert && Number.isInteger(h.index)) {
           pointers.add(event.pointerId); pointerId = event.pointerId;
           gesture = { altOrbit: true, hit, press: event, x: event.clientX, y: event.clientY, enabled: view.controls.enabled };

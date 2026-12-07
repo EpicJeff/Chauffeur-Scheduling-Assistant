@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1046 (2026-12-06).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1047 (2026-12-06).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1047 (2026-12-06, NOT device-verified; no rebake): porch corners. A selected porch shows a + at the quarter points of each open side; tap one to add a corner, drag it to pull the new corner out, and Alt-click a porch corner to remove it. Each is one undo step and the porch stays selected.**
+
+Design `docs/design/porch-corners-and-clipping.md` (Piece 1; Part 3 of `room-sides-and-porch-stairs.md`); plan `docs/design/porch-corners-and-clipping-plan.md` Tasks 1-3.
+
+- **Model.** `split_wall` takes an optional `to: [x, y]`: the new joint is created and moved in the same op, through the `move_joint` path, so openings, wall items, porch posts and porch stairs follow; `to` absent is unchanged. A split inside a porch stair's span refuses "Move or narrow the stairs first." Deleting a bent porch corner merges its two open sides (at least three corners, no self-crossing); stairs on the merged walls move to the nearest point on the joined side, a stair whose span reaches onto a merged wall refuses, and a stair that would run off refuses "The stairs would not fit on the joined side." House/open corners keep the kind refusal.
+- **Stair overlap.** After any porch outline change (split with `to`, joint/wall/room moves, side drags, joint delete) two stairs whose flights overlap in plan refuse "Those stairs would run into each other." Flight length counts risers from the rendered base (auto foundations included) down to the lowest ground across the flight's top edge, the same `flightLow` rule `stairFlight` builds with (`twin_ground.js`, mirrored in `services/twin_porch_stairs.py`). Terrace edits and building moves do not re-run this check yet.
+- **Editor.** `porch_insert` handles on settled open porch sides 4 ft or longer (none on the house side, ghost or proposal porches). Tap posts `split_wall {wall, at}`; drag previews locally with the joint drag's snapping (Shift = free, typed length along the drag) and posts `split_wall {..., to}`; Escape sends nothing. Alt-click on a porch corner posts `delete`; Alt-drag still orbits. The porch card says "Tap + to add a corner. Alt-click a corner to remove it." only where the handles exist. Local preview mirrors every refusal.
+- **Argyle.** `split_wall` documents `to`; joint delete covers porch corners. Same ops as the hand path. Edit parity: `split_wall` with `to` settles on the patch path (corpus case).
+- **Cost.** No new draws, programs, samplers or passes; the handles are DOM markers (two per open side while a porch is selected). Houses keep their bake key; only an edited porch changes geometry.
+- **Demo.** Opt-in `demo_capture.py --shot twin-porch-corners` (demo patio with a pulled corner, selected, handles and hint visible).
+- **Tests:** new `test_twin_porch_corners_ops.py`, `test_twin_porch_corners_js.py`; extended `test_twin_room_sides_live.py` (Chromium, real-pointer corner add/remove with one undo each), `test_twin_split_wall_js.py`, `test_twin_edit_parity_js.py`, `test_demo_capture.py`. Known on this PC, also on main: `test_twin_editor_shell_js.py` 4 failures (scene tree context actions, Library menus, cancel handler, `scene_parity` stub).
 
 **v2.499.1046 (2026-12-06, NOT device-verified): usage events. Chauffeur keeps a local count log of how the app is used (page opens, panel loads, phone app tabs, Argyle requests, house editor saves) for the Product Hub's Usage tab; no names, ids or free text.**
 
@@ -135,7 +147,7 @@ Design `docs/design/roof-joins.md` (summary `roof-joins-summary.md`); plan `docs
 
 **v2.499.1035 (2026-12-03, NOT device-verified): rooms and porches have a handle in the middle of each side that drags the whole side straight in or out, and a porch side can carry stairs from the porch floor down to the ground.**
 
-Design `docs/design/room-sides-and-porch-stairs.md` (Parts 1-2; Part 3, porch corners, is the next build); plan `docs/design/room-sides-and-porch-stairs-plan.md`.
+Design `docs/design/room-sides-and-porch-stairs.md` (Parts 1-2; Part 3, porch corners, shipped in v2.499.1047); plan `docs/design/room-sides-and-porch-stairs-plan.md`.
 
 - **Side handles.** A selected room or porch shows a bar at the middle of each side. Dragging it moves both corners of that side along the outward normal (Shift = no snap, typed distance accepted) and posts one `move_joints`; the server carries openings, wall items, porch posts and porch stairs on that side, and neighbouring walls stretch. One undo step. A porch's house side has no bar. A still click on an open porch side selects that side (`porch_side`) and sends no op; Delete on a side says "Select the porch to delete it."
 - **Porch stairs model.** `porches_detail[].stairs[]`: `{id, at, width_ft, riser_in, tread_in, treads, rail, materials}`; `at` sits on an open side. Ops `add_porch_stair` (default: middle of the side or the longest free span), `update_porch_stair`, `delete_porch_stair` (`services/twin_porch_stairs.py`); ids are minted building-wide. Stairs follow side and corner moves like posts; a change that would push a stair off its side or onto another refuses.

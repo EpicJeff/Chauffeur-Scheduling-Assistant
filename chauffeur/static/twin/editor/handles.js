@@ -14,7 +14,7 @@ import { pathOutline, pathWidthAt, pathWidthsAfterEdit, pathSamples } from '../p
 import { roundPit, firePitOutline } from '../fire_pits.js';
 import { HANDLE_HIT_PX } from './picking.js';
 import { snapValue, snapTo, joinTarget } from './snap.js';
-import { allPorches } from '../gutter_presence.js';
+import { settledPorch } from '../gutter_presence.js';
 import { createTypedValue } from './typed_value.js';
 import { gutterSnapshot, downspoutValues, downspoutIndex, edgeOperation, freeCandidates, snapOrExact, entryFraction, isExact, sameDownspoutEntry } from './gutter_controls.js';
 import { findPost } from '../porch_posts.js';
@@ -98,9 +98,6 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     return !clip || x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom ? [x, y] : null;
   }
   const coordinateBuilding = id => plan()?.buildings.find(b => b.id === id) || { id: null, position: [0, 0], base: 0 };
-  const settledPorch = (building, room) => room?.kind === 'porch'
-    && !['ghost', 'proposal'].includes(room.state)
-    && !['ghost', 'proposal'].includes(allPorches(building).find(p => p.id === room.id)?.state);
   function descriptors() {
     if (!canEdit()) return [];
     const selected = getSelection(), building = plan()?.buildings.find(b => b.id === selected.building);
