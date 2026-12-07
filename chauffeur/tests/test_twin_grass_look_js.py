@@ -10,6 +10,7 @@ DRIVER = COMMON + r"""
 const Y = await import(file('static/twin/twin_yard.js'));
 const B = await import(file('static/twin/yard_grass.js'));
 const L = await import(file('static/twin/yard_look.js'));
+const F = await import(file('static/twin/grass_field.js'));
 const T = await import(file('static/twin/twin_tiers.js'));
 const {mountTwin} = await import(file('static/twin/twin_view.js'));
 const {createUnlit} = await import(file('static/twin/unlit.js'));
@@ -46,6 +47,12 @@ const compile = (m, kind = 'standard') => {
 };
 const release = f => { if (f?.mesh) disposeObject(f.mesh); };
 const S = await import(file('static/twin/yard_grass_species.js'));
+await test('tile_seed_matches_its_float32_storage_for_every_root', () => {
+  for (let i = 0; i < 20000; i++) {
+    const seed = B.grassSeed(Math.fround(i * .0143), Math.fround(-i * .137));
+    assert.equal(seed, Math.fround(seed));
+  }
+});
 const snapshot = JSON.parse((await import('node:fs')).readFileSync(new URL(file('tests/fixtures/grass_bluegrass_geometry.json')), 'utf8'));
 await test('species_geometry_preserves_original_buffers_and_matches_cost', () => {
   const original = B.bladeGeometry(S.grassSpecies(), 5);
@@ -76,7 +83,7 @@ await test('clump_stats_fall_back_when_tile_geometry_metadata_is_missing', () =>
   const f=B.buildGrass(make(),kit(),'medium',lawn()),tile=f.tiles[0],geometry=tile.geometry;
   try {
     for(const missing of [undefined,{}, {userData:{}}, {userData:{grassGeometry:{}}}]) {
-      tile.geometry=missing;assert.equal(f.bladesPerClump,5);assert.equal(f.trianglesPerClump,15);
+      tile.geometry=missing;assert.equal(f.bladesPerClump,15);assert.equal(f.trianglesPerClump,45);
     }
   } finally {tile.geometry=geometry;release(f);}
 });
@@ -84,10 +91,10 @@ await test('species_preview_swaps_geometry_without_instances_or_programs_and_rel
   const a=B.buildGrass(make(),kit(),'medium',lawn()), b=B.buildGrass(make(),kit(),'medium',lawn());
   const old=a.tiles[0].geometry, matrices=a.tiles.map(t=>t.instanceMatrix), colors=a.tiles.map(t=>t.instanceColor);
   const key=a.tiles[0].material.customProgramCacheKey();let disposed=0;old.addEventListener('dispose',()=>disposed++);
-  L.applyYardLook(a.mesh,{site:{look:{lawn:{type:'zoysia',scale:.5}}}});
+  L.applyYardLook(a.mesh,{site:{look:{lawn:{type:'zoysia',width_mm:1.5}}}});
   assert.equal(disposed,0);
   a.tiles.forEach((t,i)=>{assert.notEqual(t.geometry,old);assert.equal(t.instanceMatrix,matrices[i]);assert.equal(t.instanceColor,colors[i]);});
-  assert.equal(a.bladesPerClump,16);assert.equal(a.trianglesPerClump,48);
+  assert.equal(a.bladesPerClump,24);assert.equal(a.trianglesPerClump,72);
   assert.deepEqual(a.tiles[0].material.userData.grassUniforms.grassSpecies.value.toArray(),S.grassSpecies('zoysia').colour);
   assert.equal(a.tiles[0].material.customProgramCacheKey(),key);
   const shader=compile(a.tiles[0].material);assert.match(shader.vertexShader,/attribute vec4 grassShape/);
@@ -96,7 +103,7 @@ await test('species_preview_swaps_geometry_without_instances_or_programs_and_rel
   release(a);release(b);
 });
 await test('triangle_budget_reduces_clumps_and_keys_track_only_nondefault_cost', () => {
-  const p={buildings:[],site:{lot:square(0,0,500)}},q={...p,site:{...p.site,look:{lawn:{type:'zoysia',scale:.5}}}};
+  const p={buildings:[],site:{lot:square(0,0,500)}},q={...p,site:{...p.site,look:{lawn:{type:'zoysia',width_mm:1.5}}}};
   const a=B.buildGrass(p,kit(),'medium',lawn()),b=B.buildGrass(q,kit(),'medium',lawn());
   assert.ok(b.limited&&b.instances<a.instances);assert.ok(b.instances*b.trianglesPerClump<=T.TIERS.medium.lawnBlades*15);
   assert.notEqual(Y.yardPartKeys(p,kit(),'medium').grass,Y.yardPartKeys(q,kit(),'medium').grass);
@@ -107,8 +114,8 @@ await test('mounted_stats_count_kept_and_current_draws_and_hide_on_low', async (
   location.search='?test=1';const v=await mountTwin(new Element(),{plan:make(),kit:kit(),tier:'medium',bake:false});
   try{const f=v.scene.getObjectByName('yard').userData.grass;for(const t of f.tiles)t.count=Math.min(3,t.instanceMatrix.count);
     const drawn=f.tiles.reduce((n,t)=>n+t.count,0);
-    assert.deepEqual(v.grassStats(),{placed:f.instances*5,drawnNow:drawn*5,triangles:drawn*15,limited:f.limited,tier:'medium'});
-    v.previewYardLook({...make(),site:{...make().site,look:{lawn:{type:'zoysia'}}}});assert.equal(v.grassStats().placed,f.instances*8);
+    assert.deepEqual(v.grassStats(),{placed:f.instances*15,drawnNow:drawn*15,triangles:drawn*45,limited:f.limited,tier:'medium'});
+    v.previewYardLook({...make(),site:{...make().site,look:{lawn:{type:'zoysia'}}}});assert.equal(v.grassStats().placed,f.instances*24);
   }finally{v.dispose();}
   const low=await mountTwin(new Element(),{plan:make(),kit:kit(),tier:'low',bake:false});
   try{assert.equal(low.grassStats(),null);}finally{low.dispose();}
@@ -118,18 +125,19 @@ await test('stats_exclude_fringe_and_follow_geometry_in_unlit',async()=>{
  location.search='?test=1';const p=make();p.site.edges=[{points:[[1,1],[10,1]]}];
  const v=await mountTwin(new Element(),{plan:p,kit:kit(),tier:'high',bake:false});
  try{const f=v.scene.getObjectByName('yard').userData.grass,kept=f.tiles.reduce((n,t)=>n+t.instanceMatrix.count,0);
-   assert.ok(f.instances>kept,'legacy info includes fringe');assert.equal(v.grassStats().placed,kept*5);
-   v.setUnlit(true);v.previewYardLook({...p,site:{...p.site,look:{lawn:{type:'fine_fescue',scale:.5}}}});
-   assert.equal(v.grassStats().placed,kept*24);assert.equal(f.trianglesPerClump,24);
+   assert.ok(f.instances>kept,'legacy info includes fringe');assert.equal(v.grassStats().placed,kept*15);
+   v.setUnlit(true);v.previewYardLook({...p,site:{...p.site,look:{lawn:{type:'fine_fescue',width_mm:.5}}}});
+   assert.equal(v.grassStats().placed,kept*36);assert.equal(f.trianglesPerClump,36);
  }finally{v.dispose();}
 });
 
 await test('no_look_and_default_look_match_today_matrices_and_part_key_exactly', () => {
   const plain = make();
-  const explicitDefault = make({lawn: {type: 'lawn', seed: 0, cut: .33, scale: 1, fuzz: .5, density: 1, tint: null, tint_amount: 0, variation: 1}});
-  const uniformOnly = make({lawn: {cut: .9, scale: 1.6, fuzz: 1, variation: 1.8, tint: '#aa6622', tint_amount: .6}});
+  const explicitDefault = make({lawn: {type: 'lawn', seed: 0, cut: .33, width_mm: null, fuzz: .5, blades_per_sqft: 600, tint: null, tint_amount: 0, variation: 1}});
+  const uniformOnly = make({lawn: {cut: .9, width_mm: 4.8, fuzz: 1, variation: 1.8, tint: '#aa6622', tint_amount: .6}});
   const k = kit();
   const keyPlain = Y.yardPartKeys(plain, k, 'high');
+  assert.equal(JSON.parse(keyPlain.grass).length, 6, 'no-look key retains its original six inputs');
   const keyDefault = Y.yardPartKeys(explicitDefault, k, 'high');
   const keyUniform = Y.yardPartKeys(uniformOnly, k, 'high');
   assert.equal(keyDefault.grass, keyPlain.grass, 'explicit default keeps today grass key');
@@ -169,8 +177,8 @@ await test('seed_changes_scatter_positions_at_same_count_and_seed_0_is_exact', (
 await test('density_halves_count_stays_within_budget_and_lod_agrees_with_gpu_seed', () => {
   const k = kit();
   const full = B.buildGrass(make(), k, 'high', lawn());
-  const half = B.buildGrass(make({lawn: {density: .5}}), k, 'high', lawn());
-  const quarter = B.buildGrass(make({lawn: {density: .25}}), k, 'high', lawn());
+  const half = B.buildGrass(make({lawn: {blades_per_sqft: 300}}), k, 'high', lawn());
+  const quarter = B.buildGrass(make({lawn: {blades_per_sqft: 150}}), k, 'high', lawn());
   assert.ok(half.instances <= T.TIERS.high.lawnBlades);
   assert.ok(Math.abs(half.instances / full.instances - .5) < .02,
     `density 0.5 gave ${half.instances}/${full.instances}`);
@@ -214,7 +222,7 @@ await test('seed_and_density_change_only_grass_part_key_and_reuse_other_parts', 
   const k = kit(), basePlan = make();
   const baseKeys = Y.yardPartKeys(basePlan, k, 'medium');
   const seedKeys = Y.yardPartKeys(make({lawn: {seed: 9}}), k, 'medium');
-  const densKeys = Y.yardPartKeys(make({lawn: {density: .6}}), k, 'medium');
+  const densKeys = Y.yardPartKeys(make({lawn: {blades_per_sqft: 360}}), k, 'medium');
   for (const part of Y.YARD_PARTS) {
     if (part === 'grass') {
       assert.notEqual(seedKeys.grass, baseKeys.grass);
@@ -266,11 +274,11 @@ await test('grassLook_uniform_vertex_only_cache_key_5_and_shader_gains', () => {
   unlit.restore(); unlit.dispose();
 
   // applyYardLook updates grassLook without recompiling or rebuilding.
-  L.applyYardLook(root, {site: {look: {lawn: {cut: .66, scale: 1.5, fuzz: 1, variation: 1.8}}}});
+  L.applyYardLook(root, {site: {look: {lawn: {cut: .66, width_mm: 4.5, fuzz: 1, variation: 1.8}}}});
   const v = m.userData.grassUniforms.grassLook.value.toArray();
-  assert.ok(Math.abs(v[0] - 2) < 1e-6 && Math.abs(v[1] - 1.5) < 1e-6 && Math.abs(v[2] - 2) < 1e-6 && Math.abs(v[3] - 1.8) < 1e-6, String(v));
+  assert.ok(Math.abs(v[0] - 2) < 1e-6 && Math.abs(v[1] - F.widthGain(S.grassSpecies(), 4.5)) < 1e-6 && Math.abs(v[2] - 2) < 1e-6 && Math.abs(v[3] - 1.8) < 1e-6, String(v));
   L.applyYardLook(root, {site: {}});
-  assert.deepEqual(m.userData.grassUniforms.grassLook.value.toArray(), [1, 1, 1, 1]);
+  assert.deepEqual(m.userData.grassUniforms.grassLook.value.toArray(), L.lawnLookVector({}));
   m.dispose(); src.dispose();
 });
 
@@ -406,7 +414,7 @@ await test('thin_width_keeps_each_blade_root_and_doubles_coverage',()=>{
        {x:0,y:0,z:0},0,{x:0,y:0},1,0,0,1,{x:roots.getX(j),y:roots.getY(j)});sum.add(v);
    }assert.ok(Math.abs(sum.x/2-roots.getX(i))<1e-7);assert.ok(Math.abs(sum.z/2-roots.getY(i))<1e-7);}i++;
  }
- L.applyYardLook(f.mesh,{site:{look:{lawn:{scale:.5}}}});assert.equal(f.bladesPerClump,10);release(f);
+ L.applyYardLook(f.mesh,{site:{look:{lawn:{width_mm:1.5}}}});assert.equal(f.bladesPerClump,15);release(f);
 });
 
 await test('width_scales_only_the_ribbon_and_scale_one_keeps_legacy_vertices',()=>{
@@ -507,7 +515,7 @@ await test('distance_lod_uses_todays_footprint_box_not_the_wide_culling_bounds',
     }
   };
   checkLod(false);
-  L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, scale: 2, fuzz: 1, variation: 2}}}});
+  L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, width_mm: 12, fuzz: 1, variation: 2}}}});
   checkLod(true);
   release(f);
 });
@@ -517,7 +525,7 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
   const f = B.buildGrass(big, kit(), 'medium', lawn());
   const std = compile(f.tiles[0].material, 'standard');
   const deform = buildShaderDeformer(std.vertexShader);
-  const maxLookArr = L.lawnLookVector({cut: 1, scale: 2, fuzz: 1, variation: 2});
+  const maxLookArr = L.lawnLookVector({cut: 1, width_mm: 12, fuzz: 1, variation: 2});
   const grassLook = {x: maxLookArr[0], y: maxLookArr[1], z: maxLookArr[2], w: maxLookArr[3]};
 
   // At no look, every tile's boundingBox and boundingSphere match today's exact bounds (2.2 pad, +0.7 top).
@@ -543,16 +551,15 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
   const initialSpheres = f.tiles.map(t => t.boundingSphere.clone());
   const initialBoxRefs = f.tiles.map(t => t.boundingBox);
   const initialSphereRefs = f.tiles.map(t => t.boundingSphere);
-  const initialGeos = f.tiles.map(t => t.geometry);
   const initialMats = f.tiles.map(t => t.material);
   const initialMatrices = f.tiles.map(t => t.instanceMatrix);
   const initialColors = f.tiles.map(t => t.instanceColor);
   const initialProgramKey = f.tiles[0].material.customProgramCacheKey();
 
   // Applying max look updates bounds in place without rebuilding geometry, matrices, or programs.
-  L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, scale: 2, fuzz: 1, variation: 2}}}});
+  L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, width_mm: 12, fuzz: 1, variation: 2}}}});
   f.tiles.forEach((t, i) => {
-    assert.equal(t.geometry, initialGeos[i], 'geometry must not rebuild on look change');
+    assert.equal(t.geometry.userData.grassGeometry.blades, S.coverageBlades(S.grassSpecies(), F.widthGain(S.grassSpecies(), 12)));
     assert.equal(t.material, initialMats[i], 'material must not rebuild on look change');
     assert.equal(t.material.customProgramCacheKey(), initialProgramKey, 'program key must not change on look change');
     assert.equal(t.instanceMatrix, initialMatrices[i], 'instanceMatrix must not rebuild on look change');
@@ -564,7 +571,7 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
   });
   L.applyYardLook(f.mesh, {site: {}});
   f.tiles.forEach((t, i) => {
-    assert.equal(t.geometry, initialGeos[i], 'default species geometry stays unchanged on reset');
+    assert.equal(t.geometry, B.bladeGeometry(S.grassSpecies(), 15), 'reset restores default-width geometry');
     assert.ok(t.boundingBox.equals(initialBoxes[i]), 'default species reset restores exact today boundingBox');
     assert.ok(t.boundingSphere.equals(initialSpheres[i]), 'default species reset restores exact today boundingSphere');
   });
@@ -572,7 +579,7 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
   const windCases = [{x: 0, y: 0}, {x: 1, y: 0}, {x: -1, y: 0}, {x: 0, y: 1}, {x: 0, y: -1}];
   const m = new THREE.Matrix4(), v = new THREE.Vector3(), shape = {x: 0, y: 0, z: 0, w: 0}, root = {x: 0, y: 0, z: 0}, bladeRoot = {x: 0, y: 0};
   for (const type of Object.keys(S.GRASS_SPECIES)) {
-    L.applyYardLook(f.mesh, {site: {look: {lawn: {type, cut: 1, scale: 2, fuzz: 1, variation: 2}}}});
+    L.applyYardLook(f.mesh, {site: {look: {lawn: {type, cut: 1, width_mm: 12, fuzz: 1, variation: 2}}}});
     f.tiles.forEach((tile,i)=>{
       assert.equal(tile.instanceMatrix,initialMatrices[i],`${type}: matrices retained on species swap`);
       assert.equal(tile.boundingBox,initialBoxRefs[i],`${type}: box updated in place`);
@@ -616,22 +623,23 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
     assert.equal(outsideBox, 0, `${type}: ${outsideBox} vertices outside tile boundingBox (max overshoot ${maxBoxOver.toFixed(3)} ft)`);
     assert.equal(outsideSphere, 0, `${type}: ${outsideSphere} vertices outside tile boundingSphere (max overshoot ${maxSphereOver.toFixed(3)} ft)`);
   }
-  L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, scale: 2, fuzz: 1, variation: 2}}}});
-  const maxBoxes = f.tiles.map(t => t.boundingBox.clone());
-  const resetGeometry = f.tiles[0].geometry;
+  L.applyYardLook(f.mesh, {site: {look: {lawn: {cut: 1, width_mm: 12, fuzz: 1, variation: 2}}}});
 
   // Moving back to no look restores today's exact bounds without rebuilding.
   L.applyYardLook(f.mesh, {site: {}});
   f.tiles.forEach((t, i) => {
-    assert.equal(t.geometry, resetGeometry, 'geometry stays unchanged on reset after species swaps');
-    assert.deepEqual(Array.from(t.geometry.attributes.position.array), snapshot.position, 'reset restores original bluegrass shape');
+    assert.equal(t.geometry, B.bladeGeometry(S.grassSpecies(), 15), 'reset restores default-width geometry');
     assert.equal(t.instanceMatrix, initialMatrices[i], 'instanceMatrix stays unchanged on reset');
     assert.ok(t.boundingBox.equals(initialBoxes[i]), 'moving back to no look restores exact today boundingBox');
     assert.ok(t.boundingSphere.equals(initialSpheres[i]), 'moving back to no look restores exact today boundingSphere');
   });
 
-  // Building directly with a plan carrying max look sets those same bounds at build time.
-  const fBuiltMax = B.buildGrass({...big, site: {...big.site, look: {lawn: {cut: 1, scale: 2, fuzz: 1, variation: 2}}}}, kit(), 'medium', lawn());
+  // A direct build budgets for the new clump cost, so its grid can differ from
+  // the preview grid. Its bounds must equal a reset/re-preview on that same grid.
+  const fBuiltMax = B.buildGrass({...big, site: {...big.site, look: {lawn: {cut: 1, width_mm: 12, fuzz: 1, variation: 2}}}}, kit(), 'medium', lawn());
+  const maxBoxes = fBuiltMax.tiles.map(t => t.boundingBox.clone());
+  L.applyYardLook(fBuiltMax.mesh, {site: {}});
+  L.applyYardLook(fBuiltMax.mesh, {site: {look: {lawn: {cut: 1, width_mm: 12, fuzz: 1, variation: 2}}}});
   fBuiltMax.tiles.forEach((t, i) => {
     assert.ok(t.boundingBox.equals(maxBoxes[i]), 'buildGrass fits bounds to the plan look at build time');
   });
@@ -791,6 +799,51 @@ await test('flat_lawn_tint_survives_real_refreshMaterials_colour_only_then_map_a
   } finally {
     THREE.TextureLoader.prototype.load = origLoad;
   }
+});
+
+
+await test('log_card_round_trip_typed_values_default_width_and_undo_boundary', async () => {
+  const {yardLookCard} = await import(file('static/twin/editor/yard_look_cards.js'));
+  const {applyLocal} = await import(file('static/twin/editor/local_ops.js'));
+  let plan = {buildings: [], site: {}}, owner;
+  const host = new Element(), sent = [], previews = [];
+  const section = yardLookCard(host, 'lawn', {getPlan: () => plan, getSlotColor: () => '#58783b',
+    canEdit: () => true, getTier: () => 'high', ownSlot: o => owner = o,
+    previewYardLook: p => previews.push(p), op: async o => {sent.push(o); plan = applyLocal(plan, o).plan;}});
+  try {
+    const control = key => section.querySelector(`[name="lawn_${key}"]`);
+    const width = control('width_mm'), density = control('blades_per_sqft');
+    const typed = key => section.querySelector(`[name="lawn_${key}_number"]`);
+    const label = key => textOf(control(key).parentElement.querySelector('output'));
+    assert.equal(width.type, 'range'); assert.equal(width.min, 0); assert.equal(width.max, 1);
+    assert.equal(label('width_mm'), 'Type default (3.0 mm)'); assert.equal(label('blades_per_sqft'), '600');
+    assert.equal(width.getAttribute('aria-valuetext'), 'Type default (3.0 mm)');
+    assert.equal(density.getAttribute('aria-valuetext'), '600');
+    for (const [key, value] of [['width_mm', .5], ['width_mm', 12], ['width_mm', 2.3], ['blades_per_sqft', 25], ['blades_per_sqft', 5000], ['blades_per_sqft', 731]]) {
+      const spec = L.YARD_LOOK_FIELDS.lawn[key], slider = control(key);
+      slider.value = String(F.toSlider(value, spec.min, spec.max));
+      await fire(slider, 'input');
+      assert.equal(sent.length, 0, 'input events preview without creating undo steps');
+      if (key === 'width_mm') assert.ok(Math.abs(previews.at(-1).site.look.lawn[key] - value) < 1e-9);
+      assert.ok(Math.abs(Number(typed(key).value) - value) < 1e-9);
+    }
+    await fire(density, 'change'); assert.equal(sent.length, 1); assert.equal(plan.site.look.lawn.blades_per_sqft, 731);
+    const number = typed('width_mm'); assert.equal(number.step, 'any');
+    number.value = '2.345'; await fire(number, 'input'); await fire(number, 'change');
+    assert.equal(plan.site.look.lawn.width_mm, 2.345); assert.equal(label('width_mm'), '2.3 mm');
+    assert.ok(Math.abs(Number(width.value) - F.toSlider(2.345, .5, 12)) < 1e-12);
+    for (const bad of ['', '0.1', '13', 'NaN']) {number.value = bad; await fire(number, 'input'); await fire(number, 'change');}
+    assert.equal(sent.length, 2, 'invalid typed values never save');
+    const type = text => section.querySelectorAll('button').find(n => textOf(n) === text);
+    await click(type('Fine fescue')); assert.equal(plan.site.look.lawn.width_mm, 2.345);
+    await click(type('Use type default')); assert.ok(!('width_mm' in plan.site.look.lawn));
+    assert.equal(label('width_mm'), 'Type default (1.0 mm)');
+    await click(type('St. Augustine')); assert.equal(label('width_mm'), 'Type default (9.0 mm)');
+    typed('width_mm').value = '6.789'; await fire(typed('width_mm'), 'input');
+    await fire(typed('width_mm'), 'keydown', {key: 'Escape'});
+    assert.equal(label('width_mm'), 'Type default (9.0 mm)');
+    assert.ok(!('width_mm' in previews.at(-1).site.look.lawn));
+  } finally {owner.dispose();}
 });
 
 finish();

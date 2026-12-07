@@ -1,4 +1,5 @@
 import { grassSpecies, coverageBlades, clumpTriangles } from './yard_grass_species.js';
+import { lawnDensity, lawnWidthMm, widthGain } from './grass_field.js';
 import { applyObject, objectShown, objectMaterialKey, sitePieces, syncObjectLight, sourceMaterialOf, expandKeepMaterials } from './objects.js';
 import * as THREE from 'three';
 import { reflectionMaterial } from './reflection_probes.js';
@@ -376,9 +377,11 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     grass: (() => {
       if (bakeSource || !TIERS[tier].lawnBlades) return key(null);
       const look = resolvedLook('lawn', site.look?.lawn);
-      const species = grassSpecies(look.type), blades = coverageBlades(species, look.scale);
-      const shapeLook = clumpTriangles(species, blades) !== 15 ? [[look.type, blades]] : [];
-      const tileLook = look.seed !== 0 || look.density !== 1 ? [[look.seed, look.density]] : [];
+      const species = grassSpecies(look.type), blades = coverageBlades(species, widthGain(species, lawnWidthMm(look)));
+      const defaultSpecies = grassSpecies(), defaultBlades = coverageBlades(defaultSpecies, widthGain(defaultSpecies, lawnWidthMm({})));
+      const shapeLook = clumpTriangles(species, blades) !== clumpTriangles(defaultSpecies, defaultBlades) ? [[look.type, blades]] : [];
+      const density = Math.max(.25, Math.min(1, lawnDensity(look) / 600));
+      const tileLook = look.seed !== 0 || density !== 1 ? [[look.seed, density]] : [];
       return key(tier, grade, site.lot, grassCovers(plan, canonicalOutline), finishes(['lot']),
         TIERS[tier].edgeGrass ? (site.edges || []).map(e => e.polygon || e.points || e.polyline || []) : null, ...tileLook, ...shapeLook);
     })(),

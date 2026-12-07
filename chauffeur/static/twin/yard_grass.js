@@ -14,6 +14,7 @@ import { buildPadEdge } from './pad_edge_geometry.js';
 import { retainingWallGeometry } from './twin_retaining_wall.js';
 import { GRASS_SPECIES, grassSpecies, coverageBlades, bladeLayout, clumpTriangles, speciesTop } from './yard_grass_species.js';
 import { resolvedLook, lawnLookVector, registerLawnLook } from './yard_look.js';
+import { lawnDensity, lawnWidthMm, widthGain } from './grass_field.js';
 
 // Project the actual pad-edge solids rather than guessing a stair run from the
 // pad height. The builder accounts for lower layered ground and tread noses.
@@ -156,7 +157,9 @@ const FT = .3048;
 const FROUND = Math.fround, SEED_X = FROUND(12.9898), SEED_Z = FROUND(78.233), SEED_M = FROUND(43758.5453);
 export function grassSeed(x,z) {
   const n=FROUND(FROUND(Math.sin(FROUND(FROUND(FROUND(x)*SEED_X)+FROUND(FROUND(z)*SEED_Z))))*SEED_M);
-  return n-Math.floor(n);
+  // fract of a small negative n can round again when stored in the GPU/CPU
+  // Float32 seed arrays. Return that stored value so prefix tests agree exactly.
+  return FROUND(n-Math.floor(n));
 }
 export function grassKeep(distance) {
   const t=Math.max(0,Math.min(1,(distance-GRASS_FULL_METRES)/(GRASS_THIN_METRES-GRASS_FULL_METRES)));
@@ -351,7 +354,7 @@ export function fitGrassBounds(tiles, lookVector = [1, 1, 1, 1], species = grass
 
 export function applyLawnLook(root, lawnLook) {
   const look = resolvedLook('lawn', Array.isArray(lawnLook) ? {} : lawnLook);
-  const species = grassSpecies(look.type), blades = coverageBlades(species, look.scale);
+  const species = grassSpecies(look.type), blades = coverageBlades(species, widthGain(species, lawnWidthMm(look)));
   const tintHex = typeof lawnLook?.tint === 'string' && /^#[0-9a-f]{6}$/i.test(lawnLook.tint) ? lawnLook.tint : null;
   const amount = Number.isFinite(lawnLook?.tint_amount) ? Math.max(0, Math.min(1, lawnLook.tint_amount)) : 0;
   const active = Boolean(tintHex && amount > 0);
@@ -562,10 +565,10 @@ export function jointClumps(plan, spread, budget = TIERS.max.lawnBlades, raw = g
 
 function prepareGrassBuild(plan, kit, tier, source, fringeCount = 0) {
   const lawnLook = resolvedLook('lawn', plan.site?.look?.lawn);
-  const species = grassSpecies(lawnLook.type), blades = coverageBlades(species, lawnLook.scale);
+  const species = grassSpecies(lawnLook.type), blades = coverageBlades(species, widthGain(species, lawnWidthMm(lawnLook)));
   const triangles = clumpTriangles(species, blades), tierBudget = Math.floor(TIERS[tier].lawnBlades * 15 / triangles);
   const budget = Math.max(0, tierBudget - fringeCount), polygon = plan.site?.lot;
-  const lookSeed = lawnLook.seed | 0, density = lawnLook.density;
+  const lookSeed = lawnLook.seed | 0, density = Math.max(.25, Math.min(1, lawnDensity(lawnLook) / 600));
   const growsGrass = grassLawn(kit);
   const worldBox = new THREE.Box3(), cameraPosition = new THREE.Vector3();
   const uniformsRef = { clock: null, wind: null };

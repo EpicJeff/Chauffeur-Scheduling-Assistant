@@ -1,5 +1,6 @@
 import { YARD_LOOK_FIELDS, resolvedLook } from '../yard_look.js';
 import { applyLocal } from './local_ops.js';
+import { toSlider, fromSlider, speciesWidthMm, lawnWidthMm } from '../grass_field.js';
 
 // Three significant figures, without trailing zeroes; promote rounded 1000 k to M.
 export function grassCountLabel(value) {
@@ -11,11 +12,14 @@ export function grassCountLabel(value) {
 const titleCase = text => text[0].toUpperCase() + text.slice(1);
 const lowFields = new Set(['tint', 'tint_amount']);
 let nextControl = 0;
-const displayValue = (part, key, spec, value) => value === null ? 'Not set'
+const displayValue = (part, key, spec, value, look) => key === 'width_mm'
+  ? value === null ? `Type default (${speciesWidthMm(look.type).toFixed(1)} mm)` : `${value.toFixed(1)} mm`
+  : key === 'blades_per_sqft' ? String(Math.round(value))
+  : value === null ? 'Not set'
   : spec.kind === 'bool' ? value ? 'On' : 'Off'
   : spec.kind === 'choice' ? spec.labels?.[value] || titleCase(value)
   : key === 'flow_dir' ? `${value}°`
-  : spec.kind === 'number' && (part === 'water' && spec.max === 1 || ['density', 'tint_amount'].includes(key))
+  : spec.kind === 'number' && (part === 'water' && spec.max === 1 || key === 'tint_amount')
     ? `${Math.round(value * 100)}%` : String(value);
 
 // Same labelled controls, actions and lifetime ownership as the material slots.
@@ -68,10 +72,10 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     const row = document.createElement('div'), caption = document.createElement(spec.kind === 'choice' ? 'span' : 'label'), value = document.createElement('output');
     row.className = 'editor-yard-look-row'; caption.textContent = spec.label; row.append(caption, value); section.append(row);
     const entry = {spec, row, value}; controls.set(key, entry);
-    if (key === 'density') section.append(statsNote);
+    if (key === 'blades_per_sqft') section.append(statsNote);
     // Slots render plain text in read-only mode; these cards do the same.
     if (!canEdit()) {
-      if (key === 'density') row.append(budgetNote);
+      if (key === 'blades_per_sqft') row.append(budgetNote);
       continue;
     }
     if (spec.kind === 'choice') {
@@ -87,25 +91,56 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     input.type = {number:'range', int:'number', color:'color', bool:'checkbox'}[spec.kind];
     if ('min' in spec) { input.min = spec.min; input.max = spec.max; input.step = spec.step || 1; }
     entry.input = input; row.append(input);
-    if (key === 'density') row.append(budgetNote);
-    const read = () => spec.kind === 'bool' ? input.checked : spec.kind === 'color' ? input.value : Number(input.value);
-    listen(input, 'input', () => {
-      if (!enabled(key)) return;
-      if (spec.kind === 'int' && input.value.trim() === '') { drafts.delete(key); return; }
-      const next = read(); drafts.set(key, next); value.textContent = displayValue(part, key, spec, next);
-      if (key === 'seed' || key === 'density') return;
-      const result = applyLocal(getPlan(), operation(valuesFor(key, next)));
-      if (result) { previewed = true; previewYardLook(result.plan); }
-    });
-    listen(input, 'change', () => {
-      if (!enabled(key)) { restorePreview(); return; }
-      // An empty seed is not an instruction to reset its value to zero.
-      if (spec.kind === 'int' && input.value.trim() === '') { drafts.delete(key); refresh(); return; }
-      return save(valuesFor(key, read()));
-    });
-    const cancel = () => { drafts.clear(); restorePreview(); refresh(); };
-    listen(input, 'keydown', event => { if (event.key === 'Escape') cancel(); });
-    listen(input, 'pointercancel', cancel);
+    if (spec.scale === 'log') {
+      input.min = 0; input.max = 1; input.step = 'any';
+      const number = document.createElement('input'); number.type = 'number';
+      number.name = `${part}_${key}_number`; number.min = spec.min; number.max = spec.max; number.step = 'any';
+      number.setAttribute('aria-label', `${titleCase(part)} ${spec.label} value`);
+      entry.number = number; row.append(number);
+      if (key === 'width_mm') button('Use type default', row, () => enabled(key) && save({width_mm: null}), key);
+    }
+    if (key === 'blades_per_sqft') row.append(budgetNote);
+    const read = source => {
+      if (source === input && spec.scale === 'log') {
+        const raw = fromSlider(Number(input.value), spec.min, spec.max);
+        return Math.max(spec.min, Math.min(spec.max, Math.round(raw / spec.step) * spec.step));
+      }
+      if (spec.kind === 'bool') return source.checked;
+      if (spec.kind === 'color') return source.value;
+      if (spec.scale !== 'log') return spec.kind === 'int' && !source.value.trim() ? null : Number(source.value);
+      if (!source.value.trim()) return null;
+      const next = Number(source.value);
+      return Number.isFinite(next) && next >= spec.min && next <= spec.max ? next : null;
+    };
+    const sync = (next, source) => {
+      value.textContent = displayValue(part, key, spec, next, resolvedLook(part, getPlan()?.site?.look?.[part]));
+      if (entry.number) {
+        if (source !== entry.number) entry.number.value = String(next);
+        input.value = String(toSlider(next, spec.min, spec.max));
+        input.setAttribute('aria-valuetext', value.textContent);
+      }
+    };
+    for (const source of [input, entry.number].filter(Boolean)) {
+      listen(source, 'input', () => {
+        if (!enabled(key)) return;
+        const next = read(source);
+        if (next === null) { drafts.delete(key); restorePreview(); return; }
+        drafts.set(key, next); sync(next, source);
+        if (key === 'seed' || key === 'blades_per_sqft') return;
+        const result = applyLocal(getPlan(), operation(valuesFor(key, next)));
+        if (result) { previewed = true; previewYardLook(result.plan); }
+      });
+      listen(source, 'change', () => {
+        if (!enabled(key)) { restorePreview(); return; }
+        // An empty seed is not an instruction to reset its value to zero.
+        const next = read(source);
+        if (next === null) { drafts.delete(key); restorePreview(); refresh(true); return; }
+        return save(valuesFor(key, next));
+      });
+      const cancel = () => { drafts.clear(); restorePreview(); refresh(true); };
+      listen(source, 'keydown', event => { if (event.key === 'Escape') cancel(); });
+      listen(source, 'pointercancel', cancel);
+    }
     if (key === 'seed') button('New seed', row, () => {
       if (!enabled(key)) return;
       const current = resolvedLook(part, getPlan()?.site?.look?.[part]).seed;
@@ -113,7 +148,7 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     }, key);
   }
   if (canEdit()) button('Reset', section, () => save({}, true), 'reset');
-  function refresh() {
+  function refresh(force = false) {
     // A disabled native control will not emit change after a drag. Cancel the
     // draft here when a timeline/auth transition removes edit permission.
     if (!canEdit()) { drafts.clear(); restorePreview(); }
@@ -121,11 +156,18 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     lowNote.hidden = !low();
     updateStats();
     for (const [key, entry] of controls) {
-      const {spec, input, value, choices} = entry;
-      value.textContent = displayValue(part, key, spec, look[key]);
+      const {spec, input, number, value, choices} = entry;
+      value.textContent = displayValue(part, key, spec, look[key], look);
       if (input) {
         input.disabled = !enabled(key);
-        if (spec.kind === 'bool') input.checked = look[key];
+        if (number) {
+          const actual = key === 'width_mm' ? lawnWidthMm(look) : look[key];
+          input.value = String(toSlider(actual, spec.min, spec.max));
+          input.setAttribute('aria-valuetext', value.textContent);
+          number.disabled = !enabled(key);
+          if (force === true || !canEdit() || document.activeElement !== number) number.value = String(actual);
+        }
+        else if (spec.kind === 'bool') input.checked = look[key];
         else if (!(spec.kind === 'int' && document.activeElement === input && input.value.trim() === ''))
           input.value = spec.kind === 'color' ? look[key] || getSlotColor() : String(look[key]);
       }

@@ -3,9 +3,9 @@
     "type": {"kind": "choice", "choices": ["kentucky_bluegrass", "perennial_ryegrass", "fine_fescue", "tall_fescue", "bermuda", "zoysia", "st_augustine", "centipede"], "labels": {"kentucky_bluegrass": "Kentucky bluegrass", "perennial_ryegrass": "Perennial ryegrass", "fine_fescue": "Fine fescue", "tall_fescue": "Tall fescue", "bermuda": "Bermuda", "zoysia": "Zoysia", "st_augustine": "St. Augustine", "centipede": "Centipede"}, "aliases": {"lawn": "kentucky_bluegrass", "fine": "fine_fescue", "thick": "st_augustine", "meadow": "perennial_ryegrass", "tall": "tall_fescue"}, "default": "kentucky_bluegrass", "label": "Type"},
     "seed": {"kind": "int", "min": 0, "max": 99999, "default": 0, "label": "Random seed"},
     "cut": {"kind": "number", "min": 0.1, "max": 1.0, "default": 0.33, "step": 0.01, "label": "Cut"},
-    "scale": {"kind": "number", "min": 0.5, "max": 2.0, "default": 1.0, "step": 0.05, "label": "Scale"},
+    "width_mm": {"kind": "number", "min": 0.5, "max": 12, "default": null, "step": 0.1, "scale": "log", "label": "Blade width (mm)"},
     "fuzz": {"kind": "number", "min": 0.0, "max": 1.0, "default": 0.5, "step": 0.01, "label": "Fuzziness"},
-    "density": {"kind": "number", "min": 0.25, "max": 1.0, "default": 1.0, "step": 0.01, "label": "Density"},
+    "blades_per_sqft": {"kind": "number", "min": 25, "max": 5000, "default": 600, "step": 1, "scale": "log", "label": "Density (blades per sq ft)"},
     "tint": {"kind": "color", "default": null, "label": "Tint"},
     "tint_amount": {"kind": "number", "min": 0.0, "max": 1.0, "default": 0.0, "step": 0.01, "label": "Amount"},
     "variation": {"kind": "number", "min": 0.0, "max": 2.0, "default": 1.0, "step": 0.05, "label": "Colour variation"}
