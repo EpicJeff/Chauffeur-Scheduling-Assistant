@@ -685,9 +685,14 @@ export function grassMaterial(source, { field = true, shared = null, ring = null
       applyTint();
     };
     sync(); source.addEventListener('materialparamschange', sync);
+    source.addEventListener('texturesattached', syncRoughness);
     // Kit textures resolve asynchronously without materialparamschange.
     Promise.resolve(source.userData.ready).then(() => { if (!disposed) sync(); });
-    material.addEventListener('dispose', () => { disposed = true; source.removeEventListener('materialparamschange', sync); });
+    material.addEventListener('dispose', () => {
+      disposed = true;
+      source.removeEventListener('materialparamschange', sync);
+      source.removeEventListener('texturesattached', syncRoughness);
+    });
   }
   const tintHook = grassTintHooks.get(baseUniforms);
   if (tintHook && uniforms !== baseUniforms) grassTintHooks.set(uniforms, tintHook);

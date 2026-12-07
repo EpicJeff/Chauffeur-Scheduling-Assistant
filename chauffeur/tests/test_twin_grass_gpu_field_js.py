@@ -16,7 +16,7 @@ const S = await import(file('static/twin/yard_grass_species.js'));
 const {createSkyCover} = await import(file('static/twin/sky/sky_cover.js'));
 const {installWeatherSurface} = await import(file('static/twin/sky/weather_surface.js'));
 const {createPieceVisibility} = await import(file('static/twin/twin_visibility.js'));
-const {disposeObject} = await import(file('static/twin/twin_library.js'));
+const {disposeObject, kitMaterial} = await import(file('static/twin/twin_library.js'));
 const {PAVER_DEFAULTS} = await import(file('static/twin/paver_layout.js'));
 
 const FT = 0.3048;
@@ -1084,6 +1084,175 @@ await test('blade_scale_and_colour_weight_reach_ground_state_by_far_continuously
   } finally {
     disposeObject(field.mesh);
     src.dispose();
+  }
+});
+
+await test('late_kit_roughness_map_and_clear_sync_blade_roughness_without_recompile', async () => {
+  const origLoad = THREE.TextureLoader.prototype.load;
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const requests = [];
+  const timers = new Map();
+  let nextTimer = 100000;
+  THREE.TextureLoader.prototype.load = function(url, onLoad, onProgress, onError) {
+    const tex = new THREE.Texture();
+    requests.push({url, tex, onLoad, onError});
+    return tex;
+  };
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms >= 1000) {
+      const id = ++nextTimer;
+      timers.set(id, () => fn(...args));
+      return id;
+    }
+    return origSetTimeout(fn, ms, ...args);
+  };
+  globalThis.clearTimeout = id => {
+    if (!timers.delete(id)) origClearTimeout(id);
+  };
+
+  const flush = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+
+  let source = null, field = null, roughTex = null, disposedSrc = null;
+  try {
+    const assetId = 'late_lawn_test';
+    const k = kit();
+    k.materials.lawn = {asset: assetId, color: '#58783b', roughness: 0.8};
+    k.manifest[assetId] = {
+      kind: 'material',
+      source_id: 'leafy_grass',
+      files: {
+        'lawn_diff_1k.jpg': '',
+        'lawn_nor_gl_1k.jpg': '',
+        'lawn_rough_1k.jpg': '',
+      },
+    };
+    source = kitMaterial('lawn', k, 'high');
+    assert.equal(requests.length, 3, 'kitMaterial requests diff, normal and rough textures');
+    const roughReq = requests.find(r => r.url.endsWith('/lawn_rough_1k.jpg'));
+    const normReq = requests.find(r => r.url.endsWith('/lawn_nor_gl_1k.jpg'));
+    const diffReq = requests.find(r => r.url.endsWith('/lawn_diff_1k.jpg'));
+    assert.ok(roughReq && normReq && diffReq, 'captured all three kit texture requests');
+
+    let paramsEvents = 0, attachedEvents = 0;
+    source.addEventListener('materialparamschange', () => { paramsEvents++; });
+    source.addEventListener('texturesattached', () => { attachedEvents++; });
+
+    const plan = make();
+    plan.site.hardscape.push({id: 'paver-late', kind: 'path', points: [[15, 86], [55, 86]], width: 5, pavers: {...PAVER_DEFAULTS}});
+    field = B.buildGrass(plan, k, 'high', source);
+    assert.ok(field.levels.length > 0 && field.jointMesh, 'built field levels and paver joint mesh');
+    assert.equal(field.tiles.length, field.levels.length + 1, 'tiles includes every field level and joint mesh');
+
+    const samplerList = m => {
+      const sh = compile(m, 'standard');
+      return {
+        vs: (sh.vertexShader.match(/uniform\s+sampler\w+\s+\w+/g) || []).sort(),
+        fs: (sh.fragmentShader.match(/uniform\s+sampler\w+\s+\w+/g) || []).sort(),
+      };
+    };
+    const before = field.tiles.map(tile => ({
+      key: tile.material.customProgramCacheKey(),
+      version: tile.material.version,
+      samplers: samplerList(tile.material),
+    }));
+
+    // Expire readiness before any texture arrives, after grassMaterial is attached.
+    let readyResolved = false;
+    source.userData.ready.then(() => { readyResolved = true; });
+    await flush();
+    assert.equal(readyResolved, false, 'readiness still pending before asset deadline');
+    assert.equal(timers.size, 1, 'kitMaterial registered its asset deadline timer');
+    for (const [id, fn] of [...timers]) { timers.delete(id); fn(); }
+    await source.userData.ready;
+    await flush();
+    assert.equal(readyResolved, true, 'readiness resolved on deadline');
+    assert.equal(source.roughnessMap, null, 'roughnessMap still null after readiness deadline');
+    assert.notEqual(source.userData.assetFailed, true, 'deadline alone does not mark assetFailed');
+    for (const [i, tile] of field.tiles.entries()) {
+      assert.equal(tile.material.userData.grassUniforms.grassGroundRoughness.value, 0.8,
+        `tile ${i}: holds scalar roughness before late map delivery`);
+    }
+
+    // Deliver the roughness DataTexture (green = 128) after readiness has already resolved.
+    const roughPixels = new Uint8Array([0, 128, 0, 255, 0, 128, 0, 255]);
+    roughTex = new THREE.DataTexture(roughPixels, 2, 1);
+    roughReq.onLoad(roughTex);
+    await flush();
+
+    assert.ok(source.roughnessMap, 'late roughnessMap attached to kitMaterial');
+    const expectedLate = B.effectiveGroundRoughness(source);
+    assert.ok(Math.abs(expectedLate - 0.8 * (128 / 255)) < 1e-6,
+      `effectiveGroundRoughness reflects green 128 map (got ${expectedLate})`);
+    assert.equal(paramsEvents, 0, 'kitMaterial must not dispatch materialparamschange');
+    assert.equal(attachedEvents, 1, 'kitMaterial dispatched texturesattached on late roughness attach');
+
+    for (const [i, tile] of field.tiles.entries()) {
+      const m = tile.material;
+      assert.equal(m.userData.grassUniforms.grassGroundRoughness.value, expectedLate,
+        `tile ${i}: grassGroundRoughness matches effectiveGroundRoughness(source) after late delivery`);
+      assert.equal(m.customProgramCacheKey(), before[i].key, `tile ${i}: program key unchanged on late attach`);
+      assert.equal(m.version, before[i].version, `tile ${i}: material version unchanged on late attach`);
+      assert.deepEqual(samplerList(m), before[i].samplers, `tile ${i}: sampler counts unchanged on late attach`);
+    }
+
+    // Trigger clear() via sibling texture failure and verify blades return to scalar roughness.
+    normReq.onError(new Error('network error'));
+    await flush();
+
+    assert.equal(source.roughnessMap, null, 'clear() strips roughnessMap');
+    assert.equal(source.userData.assetFailed, true, 'sibling failure marks assetFailed');
+    assert.equal(B.effectiveGroundRoughness(source), 0.8, 'effectiveGroundRoughness returns to scalar after clear()');
+    assert.equal(paramsEvents, 0, 'clear() must not dispatch materialparamschange');
+    assert.equal(attachedEvents, 2, 'clear() dispatched texturesattached');
+
+    for (const [i, tile] of field.tiles.entries()) {
+      const m = tile.material;
+      assert.equal(m.userData.grassUniforms.grassGroundRoughness.value, 0.8,
+        `tile ${i}: grassGroundRoughness returns to scalar after clear()`);
+      assert.equal(m.customProgramCacheKey(), before[i].key, `tile ${i}: program key unchanged after clear()`);
+      assert.equal(m.version, before[i].version, `tile ${i}: material version unchanged after clear()`);
+      assert.deepEqual(samplerList(m), before[i].samplers, `tile ${i}: sampler counts unchanged after clear()`);
+    }
+
+    // Disposing blade materials removes their texturesattached listener from source.
+    const disposedUniforms = field.levels[0].material.userData.grassUniforms;
+    disposeObject(field.mesh);
+    field = null;
+    source.roughness = 0.35;
+    source.dispatchEvent({type: 'texturesattached'});
+    assert.equal(disposedUniforms.grassGroundRoughness.value, 0.8,
+      'disposed grassMaterial no longer reacts to texturesattached');
+
+    // Disposing kitMaterial skips dispatching texturesattached (both on dispose clear() and late arrival).
+    const disposeId = 'late_lawn_dispose_test';
+    const k2 = kit();
+    k2.materials.lawn = {asset: disposeId, color: '#58783b', roughness: 0.7};
+    k2.manifest[disposeId] = {kind: 'material', source_id: 'leafy_grass', files: {'lawn_rough_1k.jpg': ''}};
+    const beforeReqs = requests.length;
+    disposedSrc = kitMaterial('lawn', k2, 'high');
+    let disposedEvents = 0;
+    disposedSrc.addEventListener('texturesattached', () => { disposedEvents++; });
+    disposedSrc.dispose();
+    await disposedSrc.userData.ready;
+    requests[beforeReqs].onLoad(roughTex);
+    await flush();
+    assert.equal(disposedEvents, 0, 'disposed kitMaterial skips texturesattached');
+    assert.equal(timers.size, 0, 'disposed kitMaterial clears its deadline timer');
+    disposedSrc = null;
+
+    diffReq.onError(new Error('cleanup'));
+    await flush();
+  } finally {
+    THREE.TextureLoader.prototype.load = origLoad;
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+    if (field) disposeObject(field.mesh);
+    if (source) source.dispose();
+    if (disposedSrc) disposedSrc.dispose();
+    if (roughTex) roughTex.dispose();
   }
 });
 
