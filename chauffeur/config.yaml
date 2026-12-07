@@ -22,6 +22,8 @@ map:
 ports:
   8000/tcp: null
 options:
+  # Product Hub pulls usage records with this bearer token; empty = endpoint off.
+  usage_records_token: ""
   google_service_account_json: ""
   mapbox_api_key: ""
   unsplash_api_key: ""
@@ -42,6 +44,7 @@ options:
   walmart_key_version: "1"
   walmart_private_key: ""
 schema:
+  usage_records_token: password?
   google_service_account_json: str
   mapbox_api_key: str?
   unsplash_api_key: str?

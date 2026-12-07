@@ -12,6 +12,10 @@ TYPES = frozenset({'page_open', 'panel_open', 'app_tab', 'argyle_request', 'edit
 CLIENT_TYPES = frozenset({'app_tab'})
 _SLUG = re.compile(r'^[a-z0-9]+(?:[-_][a-z0-9]+)*$')
 _MONTH = re.compile(r'^[0-9]{4}-(?:0[1-9]|1[0-2])\.jsonl$')
+_CURSOR = re.compile(r'(?:start|[0-9]{4}-(?:0[1-9]|1[0-2]):[0-9]{1,9})')
+_TIMESTAMP = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+                        r'(?:\.[0-9]+)?(?:[+-][0-9]{2}:[0-9]{2}|Z)')
+_OPTIONS_PATH = Path('/data/options.json')
 _lock = threading.RLock()
 _enabled = None
 _settings_root = None
@@ -34,6 +38,79 @@ def usage_dir() -> Path:
     if os.path.exists('/share'):
         return Path('/share/chauffeur_usage')
     return Path(storage.DB_PATH).parent / 'usage'
+
+
+def records_token() -> str | None:
+    """The read endpoint's separate bearer secret; empty/short disables it."""
+    token = os.environ.get('CHAUFFEUR_USAGE_TOKEN')
+    if not token:
+        try:
+            options = json.loads(_OPTIONS_PATH.read_text(encoding='utf-8'))
+            token = options.get('usage_records_token') if isinstance(options, dict) else None
+        except (OSError, ValueError):
+            return None
+    if isinstance(token, str) and len(token.strip()) >= 32:
+        return token.strip()
+    return None
+
+
+def read_records(after: str = 'start', limit: int = 1000) -> dict:
+    """Read consumable lines in month order, exposing only the hub's fields."""
+    if not isinstance(after, str) or _CURSOR.fullmatch(after) is None:
+        raise ValueError('Invalid usage cursor.')
+    if type(limit) is not int or not 1 <= limit <= 1000:
+        raise ValueError('Invalid usage limit.')
+    cursor_month, consumed = ('', 0) if after == 'start' else after.split(':')
+    consumed = int(consumed)
+    try:
+        files = sorted((file for file in usage_dir().iterdir()
+                        if _MONTH.fullmatch(file.name) and not file.is_symlink() and file.is_file()),
+                       key=lambda file: file.name)
+    except FileNotFoundError:
+        files = []
+
+    def lines():
+        for file in files:
+            month = file.stem
+            if month < cursor_month:
+                continue
+            with _lock:
+                try:
+                    # Retention can remove a file between listing and reading.
+                    if file.is_symlink() or not file.is_file():
+                        continue
+                    data = file.read_bytes()
+                except FileNotFoundError:
+                    continue
+            # Split only at LF: other control characters do not end a log row.
+            parts = data.split(b'\n')
+            if file == files[-1] or not parts[-1]:
+                parts.pop()  # newest partial line, or empty tail after a LF
+            for number, raw in enumerate(parts, 1):
+                if month == cursor_month and number <= consumed:
+                    continue
+                yield f'{month}:{number}', raw.decode('utf-8', errors='replace')
+
+    records, next_cursor = [], after
+    for position, line in lines():
+        # One-line lookahead counts even malformed consumable lines as more.
+        if len(records) == limit:
+            return {'records': records, 'next': next_cursor, 'more': True}
+        next_cursor = position
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (not isinstance(row, dict) or not isinstance(row.get('type'), str)
+                or row['type'] not in TYPES or not isinstance(row.get('ts'), str)
+                or _TIMESTAMP.fullmatch(row['ts']) is None
+                or not valid_category(row.get('category'))):
+            continue
+        record = {'id': position, 'ts': row['ts'], 'type': row['type']}
+        if row.get('category') is not None:
+            record['category'] = row['category']
+        records.append(record)
+    return {'records': records, 'next': next_cursor, 'more': False}
 
 
 def invalidate_settings() -> None:
