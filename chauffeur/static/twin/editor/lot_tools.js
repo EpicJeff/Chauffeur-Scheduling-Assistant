@@ -1,3 +1,4 @@
+import { isSceneSearchTarget } from './scene_search_target.js';
 import { markEditorOverlay } from '../view_modes.js';
 import * as THREE from 'three';
 import { contains } from '../twin_generator.js';
@@ -530,7 +531,7 @@ export function createLotTools({ view, getPlan, getSheets, getSelection, select,
   }
   document.addEventListener('keydown', event => {
     if (document.querySelector('#editor-dialog:not([hidden]), #editor-context-menu:not([hidden])')) return;
-    if (!enabled() || event.defaultPrevented || !gesture) return;
+    if (isSceneSearchTarget(event.target) || !enabled() || event.defaultPrevented || !gesture) return;
     const result = typed.key(event); if (!result) return;
     event.preventDefault(); event.stopImmediatePropagation();
     if (result === 'commit') finish(gesture.event, false, typed.value());

@@ -1,3 +1,4 @@
+import { isSceneSearchTarget } from './scene_search_target.js';
 import { roomInQuestion } from './room_context.js';
 import { solarPlanes, solarUV } from '../twin_solar.js';
 import { report } from './api.js';
@@ -282,7 +283,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       elevation: highest.elevation + highest.ceiling, ceiling: highest.ceiling }); } catch (error) { report(error); }
   }, { signal });
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !tool || event.defaultPrevented
+    if (isSceneSearchTarget(event.target) || event.key !== 'Escape' || !tool || event.defaultPrevented
       || event.target.closest?.('input, textarea, select, [contenteditable="true"]')
       || document.querySelector('#cc-input-modal:not(.hidden), #cc-choice-modal:not(.hidden), #cc-confirm-modal:not(.hidden)')) return;
     event.preventDefault(); event.stopImmediatePropagation(); cancel();

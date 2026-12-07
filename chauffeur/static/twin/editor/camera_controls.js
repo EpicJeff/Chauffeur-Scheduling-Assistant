@@ -1,3 +1,4 @@
+import { isSceneSearchTarget } from './scene_search_target.js';
 import * as THREE from 'three';
 import { groundAt } from '../twin_ground.js';
 import { dialogOpen } from './dialog.js';
@@ -137,7 +138,7 @@ export function mountEditorCamera(view, host) {
     clearTimeout(hideTimer); hideTimer = setTimeout(() => { readout.hidden = true; }, 1000);
   }, { capture: true, passive: false });
   listen(window, 'keydown', event => {
-    if (event.defaultPrevented || blocked(event.target) || blocked()) return;
+    if (isSceneSearchTarget(event.target) || event.defaultPrevented || blocked(event.target) || blocked()) return;
     const named = { Numpad7: 'top', Numpad1: event.ctrlKey ? 'back' : 'front', Numpad3: event.ctrlKey ? 'left' : 'right' }[event.code];
     if (named || event.code === 'Numpad5') {
       if (!controls.enabled || event.repeat || event.altKey || event.metaKey) return;
