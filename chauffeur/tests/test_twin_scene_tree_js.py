@@ -129,6 +129,118 @@ generated.root.traverse(o=>{for(const r of o.userData.snapRanges||[])if(r.pieceI
 console.log('  ok Lights masks actual generated lamp geometry');
 """
 
+SEARCH_DRIVER = PRELUDE + r"""
+const {sceneSearch, sceneRows, createSceneTree} = await import(file('static/twin/editor/scene_tree.js'));
+const {createVisibility} = await import(file('static/twin/editor/visibility.js'));
+const searchPlan = () => ({buildings:[{id:'b',name:'House',levels:[{id:'L',name:'Ground',elevation:0}],
+ rooms:[{id:'r',name:'Kitchen',level:'L',walls:['w']}],walls:[{id:'w',level:'L'}],
+ anchors:[{id:'a',name:'Anchor One',host:{floor:'r'}},{id:'lamp',name:'ReadingLamp',object_kind:'lamp',model:'m1',host:{floor:'r'}},
+ {id:'device',device:'sensor',host:{floor:'r'}}],openings:[{id:'door',kind:'door',wall:'w'}],
+ roofs:[{id:'roof',name:'Canopy',level:'L',support:{kind:'post'}}]}],
+ light_fixtures:{'light.kitchen_left':[{id:'lf',name:'Porch-Light',building:'b',host:{floor:'r'}}]},
+ effect_fixtures:[{id:'ef',building:'b',host:{floor:'r'}}],site:{}});
+await test('search AND, word prefixes, synonyms, ancestors, entities, models and name ranges', () => {
+ const rows=sceneRows(searchPlan()), ids=result=>rows.filter(r=>result.matches.has(r.key)).map(r=>r.id);
+ const find=q=>ids(sceneSearch(rows,q,{modelName:id=>id==='m1'?'Brass Sconce':null}));
+ assert.equal(sceneSearch(rows,' \t '),null);
+ assert.deepEqual(find('KITCHEN anc'),['a','lamp','device']);
+ assert.deepEqual(find('nch'),[]);
+ assert.deepEqual(find('fixture'),['lamp','lf','ef']);
+ assert.deepEqual(find('light'),['lamp','lf']);
+ assert.deepEqual(find('kitchen_left'),['lf']);
+ assert.deepEqual(find('scon'),['lamp']);assert.deepEqual(find('m1'),['lamp']);
+ assert.deepEqual(find('device'),['device']);assert.deepEqual(find('door'),['door']);
+ assert.deepEqual(find('awning'),['roof']);
+ assert.deepEqual(find('lamp'),['lamp','lf']);
+ const manual=(name,kind,piece={})=>({key:name,name,kind,piece});
+ const special=[manual('Canopy','roof',{support:{kind:'post'}}),manual('Awning 2','roof'),
+   ...['porch_post','porch_stair','terraces','hardscape','beds','edges','planting','yard_rooms','solar_zone'].map(k=>manual(k,k))];
+ for(const [query,id] of [['awning','Canopy'],['awning','Awning 2'],['post','porch_post'],['stairs','porch_stair'],['pad','terraces'],
+ ['path','hardscape'],['planting','beds'],['edge','edges'],['plant','planting'],['yard room','yard_rooms'],['solar','solar_zone']])
+   assert.ok(sceneSearch(special,query).matches.has(id),query+' '+id);
+ const name=manual('PorchLeft_light.door-step\u00b7Roof:West','item');
+ for(const query of ['left','light','door','step','roof','west']) assert.ok(sceneSearch([name],query).matches.has(name.key),query);
+ assert.deepEqual(sceneSearch([name],'por porch left').ranges.get(name.key),[[0,9]]);
+ const result=sceneSearch(rows,'anc one'), a=rows.find(r=>r.id==='a');
+ assert.deepEqual(result.ranges.get(a.key),[[0,3],[7,10]]);
+ assert.deepEqual([...result.context], [a.parent.key,a.parent.parent.key,a.parent.parent.parent.key]);
+});
+function mountSearch(plan=searchPlan()) {
+ const host=document.createElement('div'), input=document.createElement('input'), count=document.createElement('output'), all=document.createElement('button');
+ input.type='search';host.clientHeight=120;document.body.append(input,count,all,host);
+ const visibility=createVisibility({storage:null}), calls=[];
+ const tree=createSceneTree({host,getPlan:()=>plan,visibility,search:{input,count,selectAll:all},
+  floors:{current:()=> 'b:L',hidden:()=>false},select:(r,options)=>{calls.push({r,options});tree.reveal(r.id,r.building);}});
+ return {host,input,count,all,visibility,calls,tree,plan,row:id=>host.querySelector(`[data-scene-id="${id}"]`),
+  type(text){input.value=text;fire(input,'input');}};
+}
+await test('filtered tree restores expansion, marks labels, counts and handles selection and keys', async () => {
+ const h=mountSearch(), {tree,input,host,count,all,visibility,calls,row}=h;
+ assert.equal(row('a'),null);const original=host.querySelectorAll('[data-scene-id]').map(n=>[n.dataset.sceneId,n.getAttribute('aria-expanded')]);
+ h.type('anc');assert.equal(tree.query(),'anc');assert.ok(row('a'));assert.equal(row('w'),null);
+ assert.ok(row('r').hasAttribute('data-scene-context'));assert.equal(row('a').hasAttribute('data-scene-context'),false);
+ assert.deepEqual(row('a').querySelectorAll('mark').map(n=>n.textContent),['Anc']);
+ assert.equal(count.textContent,`3 of ${sceneRows(h.plan).filter(r=>r.kind!=='group').length}`);assert.equal(all.hidden,false);
+ click(row('r').querySelector('[data-row-disclosure]'));assert.equal(row('a'),null);
+ tree.search('one');assert.ok(row('a'),'query change resets search-only collapse');
+ input.focus();fire(input,'keydown',{key:'Enter',ctrlKey:true,shiftKey:true});assert.equal(calls.at(-1).r.id,'a');assert.equal(calls.at(-1).options.mode,'replace');
+ input.focus();fire(input,'keydown',{key:'ArrowDown'});assert.equal(document.activeElement.dataset.sceneId,'b');
+ tree.search('anc');visibility.hide('a');visibility.lock('device');click(all);
+ assert.deepEqual(calls.at(-1).options.refs.map(r=>r.pieceId),['lamp']);assert.equal(calls.at(-1).options.mode,'range');
+ visibility.lock('lamp');assert.equal(all.hidden,true,'visibility changes update selectable count');
+ visibility.unlock('lamp');assert.equal(all.hidden,false);
+ input.focus();let escaped=0;const onEscape=e=>{if(e.key==='Escape')escaped++;};document.addEventListener('keydown',onEscape);
+ assert.equal((await fire(input,'keydown',{key:'Escape'})).defaultPrevented,true);
+ assert.equal(escaped,0);assert.equal(tree.query(),'');assert.equal(input.value,'');assert.equal(count.textContent,'');assert.equal(all.hidden,true);
+ assert.deepEqual(host.querySelectorAll('[data-scene-id]').map(n=>[n.dataset.sceneId,n.getAttribute('aria-expanded')]),original);
+ fire(input,'keydown',{key:'Escape'});assert.notEqual(document.activeElement,input);assert.equal(escaped,1);
+ document.removeEventListener('keydown',onEscape);
+ tree.search('one');h.plan.buildings[0].anchors.push({id:'new',name:'One more',host:{floor:'r'}});tree.refresh();
+ assert.equal(tree.query(),'one');assert.equal(input.value,'one');assert.ok(row('new'));
+ tree.search('nothing');assert.equal(count.textContent,'No matches');assert.equal(all.hidden,true);assert.equal(host.querySelectorAll('[data-scene-id]').length,0);
+ tree.search('kitchen');row('a').focus();fire(row('a'),'keydown',{key:'ArrowDown'});assert.equal(document.activeElement.dataset.sceneId,'lamp');
+ tree.dispose();h.type('anc');assert.equal(host.children.length,0,'disposed search listeners removed');
+});
+await test('large virtual tree filters to all matches and shift range uses filtered rows', () => {
+ const plan={buildings:[{id:'b',levels:[{id:'L',elevation:0}],walls:Array.from({length:650},(_,i)=>({id:'w'+i,name:i%200===0?'Needle '+i:'Wall '+i,level:'L'}))}],site:{}};
+ const h=mountSearch(plan);h.tree.reveal('w640');assert.ok(h.host.querySelectorAll('[data-scene-id]').length<100);
+ h.type('needle');assert.equal(h.host.querySelectorAll('[data-scene-id]').length,6);assert.equal(h.count.textContent,'4 of 652');
+ click(h.row('w0').querySelector('[data-scene-select]'));fire(h.row('w600').querySelector('[data-scene-select]'),'click',{shiftKey:true});
+ assert.deepEqual(h.calls.at(-1).options.refs.map(r=>r.pieceId),['w0','w200','w400','w600']);
+ h.tree.dispose();
+});
+await test('real scene tools Ctrl/Cmd+F shows Scene and selects search, except when typing; abort removes shortcut', async () => {
+ document.body.replaceChildren();
+ const {mountTwin}=await import(file('static/twin/twin_view.js'));
+ const {createSceneTools}=await import(file('static/twin/editor/scene_tools.js'));
+ const {createDock}=await import(file('static/twin/editor/dock.js'));
+ const host=document.createElement('div');document.body.append(host);
+ window.twinManifest={sconce:{kind:'lamp',name:'Brass Sconce'},console:{kind:'furniture',name:'Oak Console'}};
+ const plan={buildings:[],site:{furniture:[{id:'lamp1',name:'Desk light',model:'sconce'},{id:'chair1',name:'Desk piece',model:'console'}]},materials:{}},
+   view=await mountTwin(host,{plan,kit:{materials:{}},tier:'low',bake:false});
+ while(!view.ready)await new Promise(r=>setTimeout(r,1));
+ const life=new AbortController(), dock=createDock({host:document.getElementById('editor-dock')});
+ const input=document.createElement('input');input.id='scene-search-input';input.type='search';document.body.append(input);
+ let selections=0;input.select=()=>selections++;
+ const tools=createSceneTools({view,dock,getPlan:()=>plan,getModel:()=>plan,getKit:()=>({materials:{}}),getSheets:()=>({}),
+   op:async()=>{},edit:async()=>{},panel:{clearSelection(){},focusSelection(){},message(){}},canEdit:()=>true,
+   visibility:createVisibility({storage:null}),signal:life.signal});
+ const canvas=view.renderer3.domElement;dock.show('layers');canvas.focus();
+ fire(canvas,'keydown',{key:'f',ctrlKey:true});assert.equal(document.activeElement,input);assert.equal(selections,1);assert.equal(dock.current(),'scene');
+ fire(input,'keydown',{key:'f',ctrlKey:true});assert.equal(selections,1);
+ for(const tag of ['input','textarea','select']) {const field=document.createElement(tag);document.body.append(field);field.focus();fire(field,'keydown',{key:'f',metaKey:true});assert.equal(document.activeElement,field);}
+ const editable=document.createElement('div'), child=document.createElement('span');editable.setAttribute('contenteditable','');editable.append(child);document.body.append(editable);
+ fire(child,'keydown',{key:'f',ctrlKey:true});assert.equal(selections,1);
+ input.value='scon';fire(input,'input');assert.ok(document.querySelector('#scene-tree [data-scene-id="lamp1"]'));assert.equal(document.querySelector('#scene-tree [data-scene-id="chair1"]'),null);
+ dock.show('library');dock.show('scene');assert.equal(input.value,'scon','dock tabs preserve search');
+ input.value='oak';fire(input,'input');assert.ok(document.querySelector('#scene-tree [data-scene-id="chair1"]'));
+ canvas.focus();fire(canvas,'keydown',{key:'F',metaKey:true});assert.equal(selections,2);
+ life.abort();canvas.focus();fire(canvas,'keydown',{key:'f',ctrlKey:true});assert.equal(document.activeElement,canvas);assert.equal(selections,2);
+ dock.dispose();view.dispose();
+});
+finish();
+"""
+
 if __name__ == '__main__':
     # Same schema-2 push/assemble/flatten boundary used by H.seed / M._prepare.
     # Select scratch storage before importing any service; never use app data.
@@ -138,4 +250,6 @@ if __name__ == '__main__':
         twin_store.push_round(json.loads((ROOT / 'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf-8')), 'build')
         code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'household': twin_store.current()})
     print(out)
-    sys.exit(code)
+    search_code, search_out = run_node(SEARCH_DRIVER, {'root': ROOT.as_posix()})
+    print(search_out)
+    sys.exit(code or search_code)

@@ -563,7 +563,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 #dock-top > [role="tabpanel"] { flex: 1; overflow: auto; min-height: 0; padding: 10px; }
 #dock-pane-layers > button { width: 100%; margin: 6px 0; }
 #dock-pane-layers > p { color: var(--editor-muted); font-size: 11px; }
-#dock-pane-scene #editor-floors { position: static; width: auto; height: auto; max-height: none; overflow: visible; }
+#dock-pane-scene #editor-floors { position: static; width: auto; height: auto; max-height: none; overflow: visible; flex-direction: column; }
 #scene-lot { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
 #dock-pane-library #library-panel { position: static; width: auto; height: auto; max-height: none;
   display: flex; flex-direction: column; align-items: stretch; padding: 0; border: 0; border-radius: 0; background: transparent; backdrop-filter: none; }
@@ -637,6 +637,13 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 /* Scene/Layers use the existing dock glass, selected pill and row hover.
    Fixed 36px rows give virtual scrolling the same geometry as real rows. */
 .editor-scene-tree { max-height: 100%; height: 280px; overflow: auto; }
+#scene-search { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap;
+  align-items: center; gap: 4px; padding: 4px 0; background: var(--editor-panel); }
+#scene-search-input { width: 100%; min-width: 0; box-sizing: border-box; }
+#scene-search-count { flex: 1; font-size: 12px; color: var(--editor-muted); }
+#scene-search-all { font-size: 12px; }
+.editor-scene-row[data-scene-context] > * { opacity: .55; }
+.editor-scene-row mark { background: transparent; color: inherit; font-weight: 700; }
 .editor-shell [data-slot-name][aria-disabled="true"] { color: var(--editor-muted); }
 .editor-slot-offset { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
 .editor-slot-offset label { flex: 1; min-width: 60px; }

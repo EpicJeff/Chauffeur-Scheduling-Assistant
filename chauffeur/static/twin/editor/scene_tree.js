@@ -13,7 +13,7 @@ const list = value => Array.isArray(value) ? value : value ? [value] : [];
 // room); unassigned pieces remain on their floor, never silently disappear.
 export function sceneRows(plan) {
   const rows = [], add = (piece, kind, parent, building = null, name = label(piece, kind), extra = {}) => {
-    const row = { id: piece.id, key: JSON.stringify([building, piece.id]), kind, name, parent, building, depth: parent ? parent.depth + 1 : 0, ...extra };
+    const row = { id: piece.id, key: JSON.stringify([building, piece.id]), kind, name, parent, building, depth: parent ? parent.depth + 1 : 0, piece, ...extra };
     rows.push(row); return row;
   };
   const fixtures = Object.entries(plan?.light_fixtures || {}).flatMap(([entity_id, fs]) => fs.map(f => ({ ...f, entity_id, sceneKind: 'light_fixture' })))
@@ -86,6 +86,63 @@ export function sceneRows(plan) {
   visit(null); return ordered;
 }
 
+const searchTypes = {
+  light_fixture: 'light fixture lamp', effect_fixture: 'effect fixture', fixture: 'fixture', light: 'light',
+  porch_post: 'post porch', porch_stair: 'stairs stair porch', terraces: 'pad terrace', hardscape: 'path hardscape',
+  beds: 'bed planting', edges: 'edge', planting: 'plant', yard_rooms: 'yard room', solar_zone: 'solar',
+};
+// Keep original offsets for labels, including camel-case boundaries. Queries
+// use literal prefixes, so punctuation never becomes query syntax or HTML.
+function searchField(value) {
+  const text = String(value ?? ''), lower = text.toLowerCase(), starts = [];
+  const words = /(^|[^a-zA-Z0-9]|(?<=[a-z])(?=[A-Z]))([a-zA-Z0-9])/g;
+  for (const m of text.matchAll(words)) starts.push(m.index + m[1].length);
+  return { lower, starts };
+}
+export function sceneSearch(rows, query, { modelName } = {}) {
+  const words = String(query ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return null;
+  const matches = new Set(), context = new Set(), ranges = new Map(), ancestors = new Map(), fieldsByText = new Map();
+  // Many rows share a type, model and ancestry; tokenize each distinct field
+  // once per search. This cache ends with the call, so edits cannot go stale.
+  const fieldFor = value => {
+    const text = String(value ?? '');
+    if (!fieldsByText.has(text)) fieldsByText.set(text, searchField(text));
+    return fieldsByText.get(text);
+  };
+  const parentFields = row => {
+    if (!row) return [];
+    if (!ancestors.has(row)) ancestors.set(row, [fieldFor(row.name), ...parentFields(row.parent)]);
+    return ancestors.get(row);
+  };
+  for (const row of rows) {
+    const piece = row.piece, name = fieldFor(row.name);
+    let type = `${row.kind.replaceAll('_', ' ')} ${searchTypes[row.kind] || ''}`;
+    if (row.kind === 'anchor' && piece?.object_kind === 'lamp') type += ' lamp fixture light';
+    if (['anchor', 'device'].includes(row.kind) && piece?.device) type += ' device';
+    if (row.kind === 'roof' && (row.name.startsWith('Awning') || isSupported(piece || {}))) type += ' awning roof';
+    if (row.kind === 'opening') type += ` ${piece?.kind || ''}`;
+    const fields = [name, fieldFor(type), fieldFor(piece?.entity_id), fieldFor(piece?.model),
+      fieldFor(piece?.model && modelName?.(piece.model)), ...parentFields(row.parent)];
+    if (!words.every(word => fields.some(field => field.starts.some(start => field.lower.startsWith(word, start))))) continue;
+    matches.add(row.key);
+    const spans = [];
+    for (const word of words) for (const start of name.starts)
+      if (name.lower.startsWith(word, start)) spans.push([start, start + word.length]);
+    spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const merged = [];
+    for (const span of spans) {
+      const last = merged.at(-1);
+      if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1]);
+      else merged.push([...span]);
+    }
+    ranges.set(row.key, merged);
+  }
+  for (const row of rows) if (matches.has(row.key))
+    for (let p = row.parent; p; p = p.parent) if (!matches.has(p.key)) context.add(p.key);
+  return { matches, context, ranges };
+}
+
 // Scene and Layers share the exact button, state and layout vocabulary.
 export function createSceneRow({ name, select, hidden, locked, toggleHidden, toggleLocked }) {
   const row = document.createElement('div'); row.className = 'editor-scene-row';
@@ -105,15 +162,19 @@ export function createSceneRow({ name, select, hidden, locked, toggleHidden, tog
   row.update(); return row;
 }
 
-export function createSceneTree({ host, getPlan, getSelection, selection = null, select, visibility, floors, contextMenu }) {
+export function createSceneTree({ host, getPlan, getSelection, selection = null, select, visibility, floors, contextMenu, search = {}, modelName }) {
   const life = new AbortController(), signal = life.signal, height = 36;
   let rows = [], active = null, anchorKey = null, mounted = new Map(), children = new Map(), lastSelection = null;
   // Expansion belongs to this editor session, never to the visibility store.
-  const expanded = new Map();
+  const expanded = new Map(), searchExpanded = new Map();
+  let query = search.input?.value || '', filtered = null;
+  const isExpanded = row => filtered ? searchExpanded.get(row.key) !== false : !!expanded.get(row.key);
+  const setExpanded = (row, value) => (filtered ? searchExpanded : expanded).set(row.key, value);
   const visibleRows = () => {
     const visible = new Set();
     return rows.filter(r => {
-      if (r.parent && (!visible.has(r.parent.key) || !expanded.get(r.parent.key))) return false;
+      if (filtered && !filtered.matches.has(r.key) && !filtered.context.has(r.key)) return false;
+      if (r.parent && (!visible.has(r.parent.key) || !isExpanded(r.parent))) return false;
       visible.add(r.key); return true;
     });
   };
@@ -174,7 +235,45 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     }
     return { exact, anyBuilding };
   }
+  const isSetMemberRow = item => !item.floorKey && !['group', 'building', 'level'].includes(item.kind);
+  function chooseRow(r, event) {
+    active = r.key;
+    if (r.kind === 'group') { paint(); return; }
+    if (event?.shiftKey) {
+      const curVisible = visibleRows();
+      const fallbackKey = primaryRowKey();
+      const aIdx = curVisible.findIndex(item => item.key === (anchorKey || fallbackKey));
+      const bIdx = curVisible.findIndex(item => item.key === r.key);
+      const startIdx = aIdx === -1 ? bIdx : Math.min(aIdx, bIdx);
+      const endIdx = aIdx === -1 ? bIdx : Math.max(aIdx, bIdx);
+      const slice = curVisible.slice(startIdx, endIdx + 1);
+      if (aIdx !== -1 && bIdx < aIdx) slice.reverse();
+      const refs = slice.filter(item => isSetMemberRow(item) && !hidden(item)).map(rowToRef);
+      if (!anchorKey) anchorKey = curVisible[aIdx !== -1 ? aIdx : bIdx]?.key ?? r.key;
+      if (!refs.length) return;
+      if (select) select(r, { mode: 'range', refs, additive: !!(event.ctrlKey || event.metaKey), event });
+      else if (selection) {
+        if (event.ctrlKey || event.metaKey) selection.set([...selection.members(), ...refs]);
+        else selection.set(refs);
+      }
+      return;
+    }
+    anchorKey = r.key;
+    if (event?.ctrlKey || event?.metaKey) {
+      if (!isSetMemberRow(r)) return;
+      const ref = rowToRef(r);
+      if (select) select(r, { mode: 'toggle', ref, event });
+      else selection?.toggle(ref);
+      return;
+    }
+    if (select) select(r, { mode: 'replace', ref: rowToRef(r), event });
+    else selection?.set([rowToRef(r)]);
+  }
   function paint() {
+    const selectable = matchingMembers();
+    if (search.count) search.count.textContent = filtered
+      ? (filtered.matches.size ? `${rows.filter(r => r.kind !== 'group' && filtered.matches.has(r.key)).length} of ${rows.filter(r => r.kind !== 'group').length}` : 'No matches') : '';
+    if (search.selectAll) search.selectAll.hidden = !selectable.length;
     const focused = host.contains(document.activeElement) ? { key: document.activeElement.closest('[data-scene-id]')?.dataset.sceneKey,
       control: document.activeElement.dataset.rowEye !== undefined ? 'row-eye' : document.activeElement.dataset.rowLock !== undefined ? 'row-lock'
         : document.activeElement.dataset.rowDisclosure !== undefined ? 'row-disclosure' : document.activeElement.dataset.sceneSelect !== undefined ? 'scene-select' : null } : null;
@@ -196,40 +295,7 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     for (const { r, i } of rendered) {
       if (i > previous + 1) spacer((i - previous - 1) * height);
       previous = i;
-      const isSetMemberRow = item => !item.floorKey && !['group', 'building', 'level'].includes(item.kind);
-      const choose = event => {
-        active = r.key;
-        if (r.kind === 'group') { paint(); return; }
-        if (event?.shiftKey) {
-          const curVisible = visibleRows();
-          const fallbackKey = primaryRowKey();
-          const aIdx = curVisible.findIndex(item => item.key === (anchorKey || fallbackKey));
-          const bIdx = curVisible.findIndex(item => item.key === r.key);
-          const startIdx = aIdx === -1 ? bIdx : Math.min(aIdx, bIdx);
-          const endIdx = aIdx === -1 ? bIdx : Math.max(aIdx, bIdx);
-          const slice = curVisible.slice(startIdx, endIdx + 1);
-          if (aIdx !== -1 && bIdx < aIdx) slice.reverse();
-          const refs = slice.filter(item => isSetMemberRow(item) && !hidden(item)).map(rowToRef);
-          if (!anchorKey) anchorKey = curVisible[aIdx !== -1 ? aIdx : bIdx]?.key ?? r.key;
-          if (!refs.length) return;
-          if (select) select(r, { mode: 'range', refs, additive: !!(event.ctrlKey || event.metaKey), event });
-          else if (selection) {
-            if (event.ctrlKey || event.metaKey) selection.set([...selection.members(), ...refs]);
-            else selection.set(refs);
-          }
-          return;
-        }
-        anchorKey = r.key;
-        if (event?.ctrlKey || event?.metaKey) {
-          if (!isSetMemberRow(r)) return;
-          const ref = rowToRef(r);
-          if (select) select(r, { mode: 'toggle', ref, event });
-          else selection?.toggle(ref);
-          return;
-        }
-        if (select) select(r, { mode: 'replace', ref: rowToRef(r), event });
-        else selection?.set([rowToRef(r)]);
-      };
+      const choose = event => chooseRow(r, event);
       const row = createSceneRow({ name: r.name, select: choose, hidden: () => hidden(r), locked: () => locked(r),
         toggleHidden: () => {
           const members = selection?.members?.() || [];
@@ -257,11 +323,22 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
           else visibility?.lock(r.id);
         } });
       row.dataset.sceneId = r.id; row.dataset.sceneKey = r.key; row.setAttribute('role', 'treeitem'); row.setAttribute('aria-label', r.name);
+      if (filtered?.context.has(r.key)) row.dataset.sceneContext = '';
+      const spans = filtered?.ranges.get(r.key) || [];
+      if (spans.length) {
+        const title = row.querySelector('[data-row-label]'); title.replaceChildren();
+        let end = 0;
+        for (const [start, stop] of spans) {
+          title.append(r.name.slice(end, start));
+          const mark = document.createElement('mark'); mark.textContent = r.name.slice(start, stop); title.append(mark); end = stop;
+        }
+        title.append(r.name.slice(end));
+      }
       row.setAttribute('aria-level', String(r.depth + 1)); row.setAttribute('aria-posinset', String(r.position)); row.setAttribute('aria-setsize', String(r.siblings));
       row.setAttribute('aria-selected', String(isRowSelected(r))); row.tabIndex = r.key === focusKey ? 0 : -1;
       row.style.paddingLeft = `${r.depth * 12}px`;
       if (children.has(r.key)) {
-        const open = !!expanded.get(r.key), disclosure = document.createElement('button');
+        const open = isExpanded(r), disclosure = document.createElement('button');
         row.setAttribute('aria-expanded', String(open));
         disclosure.type = 'button'; disclosure.dataset.rowDisclosure = '';
         disclosure.setAttribute('aria-expanded', String(open));
@@ -269,7 +346,7 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
         disclosure.title = `${open ? 'Collapse' : 'Expand'} ${r.name}`;
         const glyph = icon('chevron'); glyph.style.transform = open ? '' : 'rotate(-90deg)'; disclosure.append(glyph);
         disclosure.addEventListener('click', event => {
-          event.stopPropagation(); active = r.key; expanded.set(r.key, !open); paint();
+          event.stopPropagation(); active = r.key; setExpanded(r, !open); paint();
           mounted.get(r.key)?.querySelector('[data-row-disclosure]').focus({ preventScroll: true });
         });
         row.prepend(disclosure);
@@ -287,14 +364,14 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
         if (e.target !== row && !e.target.matches('[data-scene-select], [data-row-disclosure]')) return;
         if (e.target.matches('[data-row-disclosure]') && ['Enter', ' '].includes(e.key)) return;
         if (['Enter', ' '].includes(e.key)) { e.preventDefault(); e.stopPropagation(); choose(e); return; }
-        if (e.key === 'ArrowRight' && children.has(r.key) && !expanded.get(r.key)
-          || e.key === 'ArrowLeft' && children.has(r.key) && expanded.get(r.key)) {
-          e.preventDefault(); e.stopPropagation(); active = r.key; expanded.set(r.key, e.key === 'ArrowRight');
+        if (e.key === 'ArrowRight' && children.has(r.key) && !isExpanded(r)
+          || e.key === 'ArrowLeft' && children.has(r.key) && isExpanded(r)) {
+          e.preventDefault(); e.stopPropagation(); active = r.key; setExpanded(r, e.key === 'ArrowRight');
           paint(); mounted.get(r.key)?.focus({ preventScroll: true }); return;
         }
         const next = e.key === 'ArrowDown' ? visible[i + 1] : e.key === 'ArrowUp' ? visible[i - 1]
           : e.key === 'Home' ? visible[0] : e.key === 'End' ? visible.at(-1) : e.key === 'ArrowLeft' ? r.parent
-            : e.key === 'ArrowRight' ? children.get(r.key)?.[0] : null;
+            : e.key === 'ArrowRight' ? visible.find(item => item.parent === r) : null;
         if (!next) return; e.preventDefault(); e.stopPropagation(); reveal(next.id, next.building); mounted.get(next.key)?.focus({ preventScroll: true });
       });
       mounted.set(r.key, row); host.append(row);
@@ -306,7 +383,7 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
   function reveal(id, building = id === selectedId() ? selectedBuilding() : null) {
     lastSelection = primaryRowKey();
     const row = rows.find(r => r.id === id && (!building || r.building === building)); if (!row) { paint(); return; }
-    for (let p = row.parent; p; p = p.parent) expanded.set(p.key, true);
+    for (let p = row.parent; p; p = p.parent) setExpanded(p, true);
     const visible = visibleRows(), i = visible.indexOf(row), key = row.key; active = key;
     if (visible.length > 300) {
       if (i * height < host.scrollTop || (i + 1) * height > host.scrollTop + host.clientHeight) host.scrollTop = Math.max(0, i * height - height);
@@ -320,13 +397,47 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
       if (!expanded.has(r.key)) expanded.set(r.key, r.kind === 'building' || r.kind === 'group'
         || r.kind === 'level' && r.floorKey === floors?.current?.());
     }
+    filtered = sceneSearch(rows, query, { modelName });
     const selected = primaryRowKey();
     if (selected !== lastSelection) { lastSelection = selected; reveal(selectedId(), selectedBuilding()); }
     else paint();
   }
+  function matchingMembers() {
+    return filtered ? rows.filter(r => filtered.matches.has(r.key) && isSetMemberRow(r) && !hidden(r) && !locked(r)) : [];
+  }
+  function searchText(text) {
+    text = String(text ?? '');
+    if (text !== query) searchExpanded.clear();
+    query = text;
+    if (search.input) search.input.value = query;
+    filtered = sceneSearch(rows, query, { modelName });
+    host.scrollTop = 0; paint();
+  }
+  search.input?.addEventListener('input', () => searchText(search.input.value), { signal });
+  search.input?.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      if (query) { event.preventDefault(); event.stopPropagation(); searchText(''); }
+      else search.input.blur();
+    } else if (event.key === 'Enter') {
+      event.preventDefault(); event.stopPropagation();
+      const row = rows.find(r => filtered?.matches.has(r.key));
+      if (row) { chooseRow(row, {}); reveal(row.id, row.building); }
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault(); event.stopPropagation();
+      const row = visibleRows()[0];
+      if (row) { reveal(row.id, row.building); mounted.get(row.key)?.focus({ preventScroll: true }); }
+    }
+  }, { signal });
+  search.selectAll?.addEventListener('click', event => {
+    const members = matchingMembers(), refs = members.map(rowToRef);
+    if (!refs.length) return;
+    if (select) select(members[0], { mode: 'range', refs, event });
+    else selection?.set(refs);
+  }, { signal });
   host.addEventListener('scroll', paint, { signal });
   const off = visibility?.subscribe(paint);
   const offSelection = selection?.subscribe?.(() => paint());
   refresh();
-  return { refresh, reveal, dispose() { off?.(); offSelection?.(); life.abort(); host.replaceChildren(); } };
+  return { refresh, reveal, search: searchText, query: () => query,
+    dispose() { off?.(); offSelection?.(); life.abort(); host.replaceChildren(); } };
 }

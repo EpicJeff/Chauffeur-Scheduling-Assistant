@@ -763,7 +763,15 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     }
   }
   if (dock && visibility) {
+    // Same built-in lamp labels and manifest fallback as fixtures.lookupModel.
+    const builtinLampModels = () => Object.entries(window.twinManifest || {}).filter(([, entry]) => entry.kind === 'lamp'
+      || ['model', 'furniture'].includes(entry.kind) && (entry.object_kind === 'lamp' || entry.category === 'lamp'))
+      .map(([id, entry]) => [id, entry.name || id.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())]);
+    const modelNames = new Map(builtinLampModels());
+    const searchInput = el('scene-search-input');
     sceneTree = createSceneTree({ host: el('scene-tree'), getPlan,
+      search: { input: searchInput, count: el('scene-search-count'), selectAll: el('scene-search-all') },
+      modelName: id => modelNames.get(id) || window.twinManifest?.[id]?.name || id?.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()),
       getSelection: () => selection || delegate?.visibilitySelection?.(), selection: selectionStore, select: selectTreeRow, visibility,
       floors: { hidden: row => view.groups?.levels[row.floorKey]?.visible === false, current: () => floor()?.key,
         toggle(row) {
@@ -775,6 +783,12 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const layers = createLayers({ host: el('layer-kinds'), visibility });
     const offResize = dock.onResize?.(() => sceneTree.refresh());
     const offShow = dock.onShow?.(tab => { if (tab === 'scene') sceneTree.refresh(); });
+    listen(document, 'keydown', event => {
+      if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'f'
+        || event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
+        || event.target.isContentEditable) return;
+      event.preventDefault(); dock.show('scene'); searchInput?.focus(); searchInput?.select();
+    });
     signal.addEventListener('abort', () => { sceneTree.dispose(); layers.dispose(); offResize?.(); offShow?.(); }, { once: true });
   }
   function pieceAnchor(item) {

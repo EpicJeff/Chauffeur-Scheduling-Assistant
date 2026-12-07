@@ -52,7 +52,7 @@ OPT_IN_SHOTS = (
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
-    'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views',
+    'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
@@ -81,6 +81,7 @@ SURFACE_LABELS.update({'study-test-eve': 'test check briefing', 'study-test-eve-
 SURFACE_LABELS.update({'study-standards': 'class standards card', 'study-standards-unit': 'unit standards and source tag'})
 SURFACE_LABELS['usage-privacy'] = 'local usage privacy toggle'
 SURFACE_LABELS['twin-ortho-views'] = 'orthographic Camera menu'
+SURFACE_LABELS['twin-scene-search'] = 'Scene search matches and context'
 SURFACE_LABELS.update({name: 'Camera ' + name.rsplit('-', 1)[-1] for name in ORTHO_VIEW_STILLS[1:]})
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
@@ -176,6 +177,13 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && window.__editor.selected()?.pieceId === (shot.startsWith('twin-awning-') ? 'demo-awning' : shot === 'twin-posts' ? 'front-porch' : 'r1');
     if (shot === 'twin-posts' && final) ready = ready && [...document.querySelectorAll('#piece-card button')]
       .some(button => visible(button) && button.textContent === 'Move posts to the roof');
+  }
+  if (shot === 'twin-scene-search') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) ready = ready && seen('#scene-search-input')
+      && document.getElementById('scene-search-input')?.value === 'post'
+      && document.querySelectorAll('#scene-tree [data-scene-id]:not([data-scene-context])').length >= 2
+      && seen('#scene-search-all');
   }
   if (shot === 'twin-ortho-views' || shot.startsWith('twin-ortho-views-')) {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -1182,7 +1190,7 @@ def _capture_pages(served, data, token, out, shots):
                         delete window.__demoOrigPerfNow;
                       }
                     }""")
-        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-ortho-views') if name in shots]
+        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-ortho-views', 'twin-scene-search') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -1225,6 +1233,8 @@ def _capture_pages(served, data, token, out, shots):
                           if (baseline.time !== null && v.setTime) v.setTime(baseline.time);
                           v.setClock(noon);
                           v.setPerspective(); v.setCameraState(baseline.camera);
+                          const search = document.getElementById('scene-search-input');
+                          if (search?.value) { search.value = ''; search.dispatchEvent(new Event('input', {bubbles:true})); }
                           for (const id of ['piece-card', 'properties-content', 'dock-properties', 'editor-sidebar', 'scene-tree', 'dock-pane-scene']) {
                             const node = document.getElementById(id);
                             if (node) node.scrollTop = 0;
@@ -1297,6 +1307,12 @@ def _capture_pages(served, data, token, out, shots):
                             editor.wait_for_function("""() => document.querySelector('#piece-card [aria-live="polite"]')?.textContent
                               === 'Follows Demo garage sensor (picked here) · Closed'""", timeout=READY_TIMEOUT)
                             editor.locator('#piece-card [aria-label="Home Assistant"]').scroll_into_view_if_needed()
+                        elif shot == 'twin-scene-search':
+                            editor.locator('#dock-tab-scene').click(timeout=READY_TIMEOUT)
+                            editor.locator('#scene-search-input').fill('post', timeout=READY_TIMEOUT)
+                            editor.wait_for_function("""() =>
+                              document.querySelectorAll('#scene-tree [data-scene-id]:not([data-scene-context])').length >= 2
+                              && !document.getElementById('scene-search-all').hidden""", timeout=READY_TIMEOUT)
                         elif shot == 'twin-ortho-views':
                             editor.evaluate("() => { window.__twin.setView('ext'); window.__twin.setOrtho('front'); }")
                             editor.locator('#editor-view-menu').evaluate('(node) => node.open = true')
