@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from twin_live_node_rig import run
 
 DRIVER = r"""
-const { porchRect, porchTurnsCorner } = await import(file('static/twin/editor/porch_snap.js'));
+const { porchRect, porchTurnsCorner, porchHost } = await import(file('static/twin/editor/porch_snap.js'));
 
 function twoRooms() {
   const joints = [
@@ -316,7 +316,33 @@ for(const c of config.turns) {
 }
 for(const c of config.clips.filter(c=>!c.reason)) {
   const host={from:c.house[0],to:c.house[1]};
-  assert.equal(porchTurnsCorner(c.expected,host,[{polygon:c.house}]),false,c.name);
+  assert.equal(porchTurnsCorner(c.expected,host,[{polygon:c.house}]),c.name==='outside corner',c.name);
+}
+
+{
+  const house={kind:'room',polygon:[[0,0],[24,0],[24,10],[0,10]]};
+  const porch={kind:'porch',polygon:[[2,0],[8,0],[8,-6],[2,-6]]};
+  for(const rooms of [[house,porch],[porch,house]]) {
+    assert.equal(porchTurnsCorner([[8,0],[16,0],[16,-6],[8,-6]],{from:[0,0],to:[24,0]},rooms),false);
+  }
+  for(const vertical of [false,true]) for(const reverse of [false,true]) {
+    const rotate=p=>vertical?[-p[1],p[0]]:p;
+    const room={kind:'room',polygon:house.polygon.map(rotate)};
+    const poly=[[2,0],[6,0],[6,-6],[2,-6]].map(rotate);
+    const [from,to]=(reverse?[[24,0],[0,0]]:[[0,0],[24,0]]).map(rotate);
+    for(const [gap,turn] of [[0,false],[.5e-9,false],[2e-9,true]]) {
+      const walls=[{from:rotate([0,0]),to:rotate([4,0])},{from:rotate([4+gap,0]),to:rotate([24,0])}];
+      assert.equal(porchTurnsCorner(poly,{from,to},[room],walls),turn);
+    }
+  }
+  console.log('  ok porch rooms never decide inward; host-line coverage merges wall intervals at EPS');
+}
+for(const c of config.corners) {
+  const walls=c.house.map((from,i)=>({id:'cw'+i,from,to:c.house[(i+1)%c.house.length],exterior:true}));
+  const rooms=[{kind:'room',polygon:c.house}];
+  assert.equal(porchHost(c.polygon,walls,rooms,'none').id,'cw2',c.name);
+  for(const roof of ['shed','gable']) assert.equal(porchHost(c.polygon,walls,rooms,roof).id,'cw0',c.name);
+  console.log('  ok corner host choice '+c.name);
 }
 // Distance is measured in feet, independent of host length and winding.
 for(const length of [8,80]) for(const vertical of [false,true]) {
@@ -338,5 +364,5 @@ assert.deepEqual(escaped, []);
 
 if __name__ == '__main__':
     assert shutil.which('node'), 'Node is required'
-    from twin_porch_clip_cases import cases, turn_cases
-    sys.exit(run(DRIVER, {'clips': cases(), 'turns': turn_cases()}, timeout=45))
+    from twin_porch_clip_cases import cases, turn_cases, corner_cases
+    sys.exit(run(DRIVER, {'clips': cases(), 'turns': turn_cases(), 'corners': corner_cases()}, timeout=45))

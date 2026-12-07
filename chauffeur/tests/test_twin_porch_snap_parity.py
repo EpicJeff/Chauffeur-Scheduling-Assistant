@@ -29,28 +29,42 @@ def offset_partition_wing():
     return model
 
 
-def client_rect(model, press, drag, roof='none'):
+def client_rect(model, press=None, drag=None, roof='none', polygon=None):
     flat = _b(bridge.flatten(model))
     floor = {key: [v for v in flat[key] if v.get('level') == 'L1' and not v.get('derived')]
              for key in ('walls', 'joints', 'rooms')}
     script = """
 import {readFileSync} from 'node:fs';
 const source = readFileSync('static/twin/editor/porch_snap.js', 'utf8');
-const {porchRect} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
-const {floor, press, drag, roof} = JSON.parse(readFileSync(0, 'utf8'));
-console.log(JSON.stringify(porchRect(floor, press, drag, {roof})));
+const {porchRect,porchHost} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+const {floor, press, drag, roof, polygon} = JSON.parse(readFileSync(0, 'utf8'));
+console.log(JSON.stringify(polygon?{polygon,host:porchHost(polygon,floor.walls,floor.rooms,roof)?.id}:porchRect(floor, press, drag, {roof})));
 """
     result = subprocess.run(['node', '--input-type=module', '-e', script],
-                            input=json.dumps(dict(floor=floor, press=press, drag=drag, roof=roof)),
+                            input=json.dumps(dict(floor=floor, press=press, drag=drag, roof=roof, polygon=polygon)),
                             text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 
 
 def run():
-    from twin_porch_clip_cases import cases as clip_cases, house, rectangle
+    from twin_porch_clip_cases import cases as clip_cases, house, rectangle, corner_cases
     client = _client(); failures = []
     with _enforced():
+        for case in corner_cases():
+            for roof in ('none', 'shed', 'gable'):
+                seed(house(case['house'])); model = ts.current_model()
+                result = client_rect(model, roof=roof, polygon=case['polygon'])
+                assert result['host'] == ('cw2' if roof == 'none' else 'cw0'), (case['name'], result)
+                operation = dict(op='add_porch', building='B1', level='L1', roof=roof, polygon=result['polygon'])
+                for explicit_host in (False, True):
+                    seed(model)
+                    if explicit_host:
+                        operation['host_wall'] = result['host']
+                    saved = post(client, operation)
+                    room = next(r for r in _b(saved['model'])['rooms'] if r['kind'] == 'porch')
+                    assert ops.twin_model._same_outline(room['polygon'], case['polygon'])
+            print('  ok corner-drawn host parity', case['name'])
         for case in clip_cases():
             seed(house(case['house'])); model = ts.current_model()
             roof = case.get('roof', 'none')

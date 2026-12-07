@@ -132,6 +132,16 @@ draw.pointerUp(event(config.clip.drag),false);await wait(40);
 assert.deepEqual(writes.at(-1).polygon,config.clip.expected);
 assert.equal(writes.at(-1).host_wall,'cw0');assert.equal(writes.at(-1).roof,'none');
 console.log('  ok six-corner clipped outline previews and saves through the real draw gesture');
+draw.cancel();
+for(const corner of config.clip.corners) {
+  plan=structuredClone(config.clip.plan);await press(el('rail-add-porch'));count=writes.length;
+  for(const p of [...corner.polygon,corner.polygon[0]])await click(p);
+  assert.equal(writes.length,count+1);
+  assert.deepEqual(writes.at(-1).polygon,corner.polygon);
+  assert.equal(writes.at(-1).roof,'shed');assert.equal(writes.at(-1).host_wall,'cw0');
+  console.log('  ok real corner drawing prefers the roofable facade: '+corner.name);
+  draw.cancel();
+}
 draw.cancel();plan=savedPlan;selection=savedSelection;cards.draw(selection);
 const {buildTwin,allPorches}=await import(file('static/twin/twin_generator.js'));
 const porchKey=config.operation.building+':'+config.porch;
@@ -181,13 +191,13 @@ def configuration():
                 orphan = json.loads(json.dumps(results['shed']))
                 orphan_building = next(b for b in orphan['buildings'] if b['id'] == building['id'])
                 orphan_building['rooms'] = [r for r in orphan_building['rooms'] if r['id'] != porch]
-                from twin_porch_clip_cases import cases, house
+                from twin_porch_clip_cases import cases, house, corner_cases
                 clip = cases()[0]; clip_model = house(clip['house']); cb = clip_model['buildings'][0]
                 cb['id'] = building['id']; cb['levels'][0]['id'] = wall['level']
                 for key in ('joints','walls','rooms'):
                     for piece in cb[key]: piece['level'] = wall['level']
                 return dict(nodes=page().nodes,plan=bridge.flatten(model),operation=operation,results=results,kinds=kinds,deleted=deleted,orphan=orphan,
-                            clip=dict(clip, plan=bridge.flatten(clip_model)),
+                            clip=dict(clip, plan=bridge.flatten(clip_model), corners=corner_cases()),
                             porch=porch,normal=normal,kit={**twin_library.kit('modern_farmhouse'),'manifest':{}})
     raise AssertionError('No clear household exterior edge found')
 

@@ -1964,8 +1964,8 @@ _PORCH_TURN = 'A porch that turns a corner takes a Shed or no roof.'
 _PORCH_ENCLOSED = 'Draw the porch without enclosing a room.'
 
 
-def _porch_turns_corner(polygon, a, b, rooms):
-    """Only points inward of the host's infinite line turn a roofed porch.
+def _porch_turns_corner(polygon, a, b, rooms, outside=None):
+    """Refuse points behind the host or open-backed edges on its line.
 
     The settled room sharing the host determines inward, independent of wall
     direction or room winding. Distances use a unit axis so EPS is in feet.
@@ -1975,7 +1975,8 @@ def _porch_turns_corner(polygon, a, b, rooms):
     if length <= _EPS:
         return False
     axis = [(b[i] - a[i]) / length for i in (0, 1)]
-    for room in rooms:
+    solid_rooms = [r['polygon'] for r in rooms if r.get('kind') != 'porch']
+    for room in solid_rooms:
         winding = sum(graph._cross(c, d) for c, d in roofs._segments(room))
         for c, d in roofs._segments(room):
             if not _collinear_overlap(a, b, c, d):
@@ -1984,6 +1985,19 @@ def _porch_turns_corner(polygon, a, b, rooms):
             inward = 1 if winding * direction > 0 else -1
             if any(inward * graph._cross(axis, graph._delta(a, p)) > _EPS for p in polygon):
                 return True
+    if outside is None:
+        outside = [edge for room in solid_rooms for edge in roofs._segments(room)]
+    for c, d in roofs._segments(polygon):
+        if any(abs(graph._cross(axis, graph._delta(a, p))) > _EPS for p in (c, d)):
+            continue
+        covered = 0
+        spans = sorted(ov for e, f in outside if (ov := _collinear_overlap(c, d, e, f)))
+        for lo, hi in spans:
+            if lo > covered + _EPS:
+                return True
+            covered = max(covered, hi)
+        if covered < math.dist(c, d) - _EPS:
+            return True
     return False
 
 
@@ -2073,8 +2087,10 @@ def _porch_outline(building, op):
     positions = _positions(building, level['id'])
     outside = [w for w in building['walls'] if w['level'] == level['id'] and w.get('exterior')
                and w.get('kind') != 'separator' and w.get('state') not in ('ghost', 'proposal')]
-    rooms = [r['polygon'] for r in building['rooms'] if r['level'] == level['id']
-             and r.get('state') not in ('ghost', 'proposal')]
+    settled_rooms = [r for r in building['rooms'] if r['level'] == level['id']
+                     and r.get('state') not in ('ghost', 'proposal')]
+    rooms = [r['polygon'] for r in settled_rooms]
+    outside_edges = [tuple(positions[j] for j in w['joints']) for w in outside]
 
     def contacts(poly):
         result = []
@@ -2118,7 +2134,13 @@ def _porch_outline(building, op):
         if len(snapped) < 3 or twin_model._area(snapped) <= _EPS:
             raise Refused('A porch needs at least 4 by 4 feet.')
         raise Refused('Draw the porch against an outside wall.')
-    _, host, polygon = max(candidates, key=lambda row: row[0])
+    candidates.sort(key=lambda row: row[0], reverse=True)
+    chosen = candidates[0]
+    if op.get('host_wall') is None and op['roof'] != 'none':
+        chosen = next((row for row in candidates
+                       if not _porch_turns_corner(row[2], *(positions[j] for j in row[1]['joints']),
+                                                  settled_rooms, outside_edges)), chosen)
+    _, host, polygon = chosen
     if any(clip.inside(polygon, hole[0]) for hole in holes):
         raise Refused(_PORCH_ENCLOSED)
     if clip.signed(polygon) * clip.signed(original) < 0:
@@ -2133,7 +2155,7 @@ def _porch_outline(building, op):
             raise Refused('On an angled wall, choose None for the porch roof.')
         # Check the clipped outline before roof squaring. A perpendicular riser
         # alone is fine: steps, inside corners and facade-hosted bay U shapes.
-        if _porch_turns_corner(polygon, a, b, rooms):
+        if _porch_turns_corner(polygon, a, b, settled_rooms, outside_edges):
             raise Refused(_PORCH_TURN)
         polygon = _roof_area(polygon)
     return polygon, host

@@ -40,11 +40,10 @@ def cases():
              press=[4,0], drag=[28,-10], expected=[[4,0],[12,0],[12,-9.5],[4,-9.5]]),
         dict(name='thin part', house=[[0,0],[12,0],[12,-8],[24,-8],[24,10],[0,10]],
              press=[4,0], drag=[20,-10], reason=SIZE),
-        # Extending past the end of a facade is allowed while every point
-        # remains in front of the host's infinite line.
-        dict(name='past facade gable', house=step, press=[4,0], drag=[30,-10], roof='gable', unhosted_reason=TURN,
+        # The edge [24,0]-[30,0] has no outside wall backing its high side.
+        dict(name='past facade gable', house=step, press=[4,0], drag=[30,-10], roof='gable', reason=TURN,
              expected=[[4,0],[12,0],[12,-4],[24,-4],[24,0],[30,0],[30,-10],[4,-10]]),
-        dict(name='past facade shed', house=step, press=[4,0], drag=[30,-10], roof='shed', unhosted_reason=TURN,
+        dict(name='past facade shed', house=step, press=[4,0], drag=[30,-10], roof='shed', reason=TURN,
              expected=[[4,0],[12,0],[12,-4],[24,-4],[24,0],[30,0],[30,-10],[4,-10]]),
         dict(name='step Shed', house=step, press=[4,0], drag=[20,-10], roof='shed',
              expected=[[4,0],[12,0],[12,-4],[20,-4],[20,-10],[4,-10]]),
@@ -62,6 +61,13 @@ def cases():
 def rectangle(case):
     x,y = case['press']; u,v = case['drag']
     return [[x,y],[u,y],[u,v],[x,v]]
+
+
+def corner_cases():
+    """The longest contact is the step front, but the facade can host a roof."""
+    return [dict(name=name, house=cases()[0]['house'], roof='shed', host=0,
+                 polygon=[[left,0],[12,0],[12,-4],[22,-4],[22,-10],[left,-10]])
+            for name, left in [('review step repro', 4), ('corner-drawn step Shed', 8)]]
 
 
 def turn_cases():

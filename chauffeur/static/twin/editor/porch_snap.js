@@ -295,44 +295,62 @@ function tooThin(poly, host) {
   return false;
 }
 
+function segmentOverlap(a, b, c, d) {
+  const length=dist(a,b);
+  if(length<=EPS) return null;
+  const axis=delta(a,b).map(v=>v/length);
+  if([c,d].some(p=>Math.abs(cross(axis,delta(a,p)))>EPS)) return null;
+  const ends=[c,d].map(p=>(p[0]-a[0])*axis[0]+(p[1]-a[1])*axis[1]).sort((x,y)=>x-y);
+  const lo=Math.max(0,ends[0]), hi=Math.min(length,ends[1]);
+  return hi-lo>EPS?[lo,hi]:null;
+}
+
 function collinearOverlap(wall, polygon) {
-  const a = wall.from, b = wall.to;
-  const len = dist(a, b);
-  if (len <= EPS) return 0;
-  const dx = (b[0] - a[0]) / len, dy = (b[1] - a[1]) / len;
-  let total = 0;
-  for (let i = 0; i < polygon.length; i++) {
-    const c = polygon[i], e = polygon[(i + 1) % polygon.length];
-    if (Math.abs(dx * (c[1] - a[1]) - dy * (c[0] - a[0])) >= 1e-6) continue;
-    if (Math.abs(dx * (e[1] - a[1]) - dy * (e[0] - a[0])) >= 1e-6) continue;
-    const tc = (c[0] - a[0]) * dx + (c[1] - a[1]) * dy;
-    const te = (e[0] - a[0]) * dx + (e[1] - a[1]) * dy;
-    const lo = Math.min(tc, te), hi = Math.max(tc, te);
-    const ov = Math.max(0, Math.min(len, hi) - Math.max(0, lo));
-    total += ov;
-  }
-  return total;
+  return polygon.reduce((total,c,i)=>{
+    const span=segmentOverlap(wall.from,wall.to,c,polygon[(i+1)%polygon.length]);
+    return total+(span?span[1]-span[0]:0);
+  },0);
 }
 
 // The settled room sharing the host defines inward, independent of wall/room
 // winding. Use a unit axis so EPS measures feet, as in _porch_turns_corner.
-export function porchTurnsCorner(polygon, host, rooms) {
+export function porchTurnsCorner(polygon, host, rooms, outside=null) {
   const a=host.from, b=host.to, length=dist(a,b);
   if(length<=EPS) return false;
   const axis=delta(a,b).map(v=>v/length);
-  for(const {polygon:room} of rooms) {
+  const solidRooms=rooms.filter(r=>r.kind!=='porch');
+  for(const {polygon:room} of solidRooms) {
     const winding=signedArea(room);
     for(let i=0;i<room.length;i++) {
       const c=room[i], d=room[(i+1)%room.length];
-      if([c,d].some(p=>Math.abs(cross(axis,delta(a,p)))>EPS)) continue;
-      const [lo,hi]=[c,d].map(p=>(p[0]-a[0])*axis[0]+(p[1]-a[1])*axis[1]).sort((x,y)=>x-y);
-      if(Math.min(length,hi)-Math.max(0,lo)<=EPS) continue;
+      if(!segmentOverlap(a,b,c,d)) continue;
       const direction=axis[0]*(d[0]-c[0])+axis[1]*(d[1]-c[1]);
       const inward=winding*direction>0?1:-1;
       if(polygon.some(p=>inward*cross(axis,delta(a,p))>EPS)) return true;
     }
   }
+  outside ??= solidRooms.flatMap(({polygon:room})=>room.map((from,i)=>({from,to:room[(i+1)%room.length]})));
+  for(let i=0;i<polygon.length;i++) {
+    const c=polygon[i], d=polygon[(i+1)%polygon.length];
+    if([c,d].some(p=>Math.abs(cross(axis,delta(a,p)))>EPS)) continue;
+    let covered=0;
+    const spans=outside.map(w=>segmentOverlap(c,d,w.from,w.to)).filter(Boolean).sort((x,y)=>x[0]-y[0]||x[1]-y[1]);
+    for(const [lo,hi] of spans) {
+      if(lo>covered+EPS) return true;
+      covered=Math.max(covered,hi);
+    }
+    if(covered<dist(c,d)-EPS) return true;
+  }
   return false;
+}
+
+// Corner drawing and the server's unhosted fallback prefer a roofable contact.
+export function porchHost(polygon, walls, rooms, roof='none') {
+  const outside=walls.filter(w=>w.exterior&&w.kind!=='separator'&&w.state!=='ghost'&&w.state!=='proposal');
+  const settled=rooms.filter(r=>r.state!=='ghost'&&r.state!=='proposal');
+  const shared=outside.map(wall=>({wall,contact:collinearOverlap(wall,polygon)}))
+    .filter(row=>row.contact>EPS).sort((a,b)=>b.contact-a.contact);
+  return (roof!=='none'&&shared.find(row=>!porchTurnsCorner(polygon,row.wall,settled,outside))||shared[0])?.wall;
 }
 
 export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
@@ -429,7 +447,7 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
   if(tooThin(finalPoly,host)) return invalid(clipped||finalPoly.length>4?REASON_CLIPPED_SMALL:REASON_TOO_SMALL,finalPoly);
   if(roof!=='none') {
     if(finalPoly.some((a,i)=>{const b=finalPoly[(i+1)%finalPoly.length];return Math.abs(a[0]-b[0])>EPS&&Math.abs(a[1]-b[1])>EPS;})) return invalid(REASON_ANGLED_ROOF,finalPoly);
-    if(porchTurnsCorner(finalPoly,host,rooms)) return invalid(REASON_TURN,finalPoly);
+    if(porchTurnsCorner(finalPoly,host,rooms,outsideWalls)) return invalid(REASON_TURN,finalPoly);
   }
   return {polygon:finalPoly,host:host.id};
 }
