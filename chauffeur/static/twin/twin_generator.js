@@ -18,7 +18,7 @@ import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint } from './twin_hosts.js';
-import { joinedSections, tuckedSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
+import { joinedSections, mitredSections, tuckedSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
 import { GUTTER, gutterPlacement, buildingHasGutters, _gutterPlacementStats } from './gutters.js';
@@ -1314,13 +1314,16 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         local[l.id].add(group); mergeGroups.push(group);
       }
     }
-    const authoredSections = b.roof?.sections || [], allSections = tuckedSections(joinedSections(authoredSections), ordered, authoredSections);
+    const authoredSections = b.roof?.sections || [], allSections = tuckedSections(mitredSections(joinedSections(authoredSections)), ordered, authoredSections);
+    // Supported ceilings/ends retain authored bounds, but share the mitre.
+    const supportedAuthored = allSections.some(s => isSupported(s) && roofTuckPolygons(s).length)
+      ? mitredSections(authoredSections) : authoredSections;
     const wallRoofBounds = new Map(allSections.map((s, i) => [s, {
       authored: authoredSections[i].rect, coverage: roofBounds({ ...s, roof_frame: null }),
     }]));
     const sections = [], supportedSections = [], sectionIndices = [], supportedIndices = [];
     allSections.forEach((section, index) => {
-      if (isSupported(section)) { supportedSections.push(authoredSections[index]); supportedIndices.push(index); }
+      if (isSupported(section)) { supportedSections.push(supportedAuthored[index]); supportedIndices.push(index); }
       else { sections.push(section); sectionIndices.push(index); }
     });
     const roofSidePlanes = sections.map(planes);
@@ -1383,11 +1386,11 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         supportCuts.set(section, cutters); return cutters;
       });
       const slabSections = entry.indices.map(i => allSections[i]);
-      const extended = slabSections.some((s,i) => s !== entry.sections[i]);
+      const extended = slabSections.some((s,i) => s.rect.some((v,k) => v !== entry.sections[i].rect[k]));
       const mesh = roofSolids(slabSections, { cutters: allSections, interior,
         exclude: cuts, cutAll: true, materialKey: identity });
       // The slab and its bottom grow; the ceiling, ends and supports stay authored.
-      const assemblyCutters = extended ? allSections.map((s,i) => entry.indices.includes(i) ? authoredSections[i] : s) : allSections;
+      const assemblyCutters = extended ? allSections.map((s,i) => entry.indices.includes(i) ? supportedAuthored[i] : s) : allSections;
       const assembly = extended ? roofSolids(entry.sections, { cutters: assemblyCutters, interior,
         exclude: cuts, cutAll: true, materialKey: identity }) : mesh;
       roofGroups.push({ ...entry, roofLayers: mesh, visibleRoof: mesh, exclude: cuts,
@@ -2259,7 +2262,9 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     for (let index = 0; index < sections.length; index++) {
       const section = sections[index], positions = [];
       if (patch && !patch.roofs?.has(section.id)) continue;
-      const extended = allSections[indices[index]] !== authoredSections[indices[index]];
+      const extended = supported
+        ? allSections[indices[index]].rect.some((v,k) => v !== authoredSections[indices[index]].rect[k])
+        : allSections[indices[index]] !== authoredSections[indices[index]];
       const joined = extended || !!roofLayers.removed?.[index]?.length;
       const thickness = supported ? section.thickness_ft ?? ROOF_THICKNESS : ROOF_THICKNESS;
       const bare = supported && section.fascia === false;
