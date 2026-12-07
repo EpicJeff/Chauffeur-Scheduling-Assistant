@@ -3,7 +3,7 @@
 Run from chauffeur/: python tests/test_twin_add_porch_live.py [screenshot.png]
 Written without launching a browser; Claude runs these scenarios. Every scenario
 starts with the real household fixture in scratch storage. Only camera framing,
-observations and the explicit orphan fixture use hooks; edits use the real UI.
+observations and explicit scratch fixtures use hooks; edits use the real UI.
 """
 from contextlib import contextmanager
 from copy import deepcopy
@@ -137,7 +137,7 @@ def _operation(page, name, action):
     return operation
 
 
-def _drag(page, start, end, key):
+def _drag(page, start, end, key, preview=None):
     # Projection includes the current floor, building position/rotation and camera.
     pixels = page.evaluate("""([a,b,key]) => [a,b].map(p => window.__twin.screenOfFloor(...p,key))""",
                            [start, end, key])
@@ -149,6 +149,8 @@ def _drag(page, start, end, key):
     try:
         page.mouse.move(*pixels[1], steps=16)
         H.settle(page, 2)  # A real preview frame before the pointer release.
+        if preview:
+            preview()
     finally:
         page.mouse.up()
 
@@ -436,6 +438,139 @@ def scenario_drag_into_house_folds_outside_and_saves():
         assert min(p[0] for p in room['polygon']) <= left - 4 + 1e-6, room['polygon']
 
 
+DRAG_HOUSE = 'porch-drag-house'
+
+
+def _drag_house(points):
+    """Add a small invented house beside the fixture, in scratch storage only."""
+    def seed(model):
+        joints = [dict(id=f'drag-j{i}', level='L1', at=list(p)) for i,p in enumerate(points)]
+        model['buildings'].append(dict(
+            id=DRAG_HOUSE, name='Porch drag acceptance', position=[200, 0], rotation=0, base=0,
+            levels=[dict(id='L1', name='Ground', elevation=0, ceiling=9, footprint=[j['id'] for j in joints])],
+            joints=joints, walls=[dict(id=f'drag-w{i}', level='L1', kind='solid', exterior=True,
+                                      height=9, thickness=.5, joints=[j['id'], joints[(i+1)%len(joints)]['id']])
+                                  for i,j in enumerate(joints)],
+            rooms=[dict(id='drag-room', name='Invented house', kind='room', level='L1', state='settled',
+                        joints=[j['id'] for j in joints], polygon=deepcopy(points))],
+            roofs=[], openings=[], anchors=[], items=[], stairs=[], porches_detail=[]))
+        return model
+    return seed
+
+
+def _drag_house_frame(page, centre):
+    key = f'{DRAG_HOUSE}:L1'
+    H.choose_floor(page, key)
+    H.look_down(page, DRAG_HOUSE, *centre, height=50)
+    _settled(page)
+    page.get_by_role('button', name='Add porch', exact=True).click()
+    return key
+
+
+def _new_drag_porch(page, before):
+    old_ids = {r['id'] for r in _building(before, DRAG_HOUSE)['rooms']}
+    added = [r for r in _building(H.model(), DRAG_HOUSE)['rooms'] if r['id'] not in old_ids]
+    assert len(added) == 1, added
+    rid = added[0]['id']
+    page.wait_for_function("""id => window.__twin.plan.buildings.some(b =>
+        b.rooms.some(r => r.id === id && r.kind === 'porch'))
+        && window.__twinEditor.selection().id === id""", arg=rid, timeout=TIMEOUT)
+    _settled(page)
+    return _assert_porch(page, DRAG_HOUSE, rid, 'L1')
+
+
+def _assert_outside_rooms(room, building):
+    from services import twin_model, twin_porch_clip
+    others = [r for r in building['rooms'] if r['id'] != room['id'] and r.get('kind') != 'porch']
+    assert all(twin_model._overlap(room['polygon'], r['polygon']) < 1e-9 for r in others)
+    # Boundary contact is allowed; no porch vertex may be strictly inside a room.
+    for p in room['polygon']:
+        for other in others:
+            boundary = any(abs((b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0])) < 1e-8
+                           and min(a[0],b[0])-1e-8 <= p[0] <= max(a[0],b[0])+1e-8
+                           and min(a[1],b[1])-1e-8 <= p[1] <= max(a[1],b[1])+1e-8
+                           for a,b in zip(other['polygon'],other['polygon'][1:]+other['polygon'][:1]))
+            assert boundary or not twin_porch_clip.inside(other['polygon'],p), (p,other['id'])
+
+
+def _same_pointer_outline(actual, expected):
+    """Allow two inches for screen projection and inch rounding at the pointer."""
+    return len(actual) == len(expected) and any(
+        all(abs(value - polygon[(start+i) % len(polygon)][j]) <= .15
+            for i, point in enumerate(expected) for j, value in enumerate(point))
+        for polygon in (actual, list(reversed(actual))) for start in range(len(actual)))
+
+
+def scenario_drag_across_step_clips_and_saves():
+    step = [[0,0],[12,0],[12,-4],[24,-4],[24,10],[0,10]]
+    with _page(seed=_drag_house(step)) as page:
+        key = _drag_house_frame(page, [12,-3])
+        page.get_by_role('combobox', name='Roof', exact=True).select_option(label='Shed')
+        before = H.model(); preview = []
+        operation = _operation(page, 'add_porch', lambda: _drag(page, [4,0], [20,-10], key,
+            preview=lambda: preview.append(page.locator('#draw-note').inner_text().strip())))
+        assert operation['roof'] == 'shed' and operation['host_wall'] == 'drag-w0', operation
+        assert preview == ['Drag out from an outside wall.'], preview
+        room = _new_drag_porch(page, before)
+        assert len(room['polygon']) >= 6, room
+        from services import twin_model
+        assert twin_model._same_outline(room['polygon'], operation['polygon']), room
+        assert _same_pointer_outline(room['polygon'], [[4,0],[12,0],[12,-4],[20,-4],[20,-10],[4,-10]]), room
+        assert [12,0] in room['polygon'] and [12,-4] in room['polygon'], room
+        assert sum(p[1] == 0 for p in room['polygon']) == 2, room
+        assert sum(p[1] == -4 for p in room['polygon']) == 2, room
+        building = _building(H.model(), DRAG_HOUSE)
+        _assert_outside_rooms(room, building)
+        roofs = building['roofs']
+        assert roofs and len({r.get('roof_group') or r['id'] for r in roofs}) == 1, roofs
+
+
+def scenario_drag_around_corner_wraps_with_shed():
+    solid = [[0,0],[24,0],[24,10],[0,10]]
+    with _page(seed=_drag_house(solid)) as page:
+        key = _drag_house_frame(page, [17,0])
+        page.get_by_role('combobox', name='Roof', exact=True).select_option(label='Shed')
+        before = H.model(); preview = []
+        # Start on open ground and cross the house's front-right corner.
+        operation = _operation(page, 'add_porch', lambda: _drag(page, [4,-6], [30,6], key,
+            preview=lambda: preview.append(page.locator('#draw-note').inner_text().strip())))
+        assert preview == ['Drag out from an outside wall.'], preview
+        room = _new_drag_porch(page, before)
+        from services import twin_model
+        expected = [[4,-6],[30,-6],[30,6],[24,6],[24,0],[4,0]]
+        assert twin_model._same_outline(room['polygon'], operation['polygon']), room
+        assert _same_pointer_outline(room['polygon'], expected), room
+        assert [24,0] in room['polygon'], room
+        assert sum(p[1] == 0 for p in room['polygon']) == 2, room
+        assert sum(p[0] == 24 for p in room['polygon']) == 2, room
+        building = _building(H.model(), DRAG_HOUSE)
+        _assert_outside_rooms(room, building)
+        assert len(building['roofs']) == 2, building['roofs']
+        assert {r.get('roof_group') for r in building['roofs']} == {room['id']}, building['roofs']
+        page.get_by_role('button', name='Undo', exact=True).click()
+        page.wait_for_function("""id => !window.__twin.plan.buildings.some(b =>
+            b.rooms.some(r => r.id === id))""", arg=room['id'], timeout=TIMEOUT)
+        _settled(page)
+        assert H.model() == before
+        page.get_by_role('button', name='Add porch', exact=True).click()
+        page.get_by_role('combobox', name='Roof', exact=True).select_option(label='Gable')
+        requests, preview = [], []
+        def record(request):
+            if request.method == 'POST' and request.url.split('?')[0].endswith('/api/house/editor/op'):
+                requests.append(request.post_data_json)
+        page.on('request',record)
+        try:
+            _drag(page, [4,-6], [30,6], key,
+                  preview=lambda: preview.append(page.locator('#draw-note').inner_text().strip()))
+            H.settle(page, 4)
+            assert preview == ['A porch that turns a corner takes a Shed or no roof.'], preview
+            assert page.locator('#draw-note').inner_text().strip() == preview[0]
+            assert not requests, requests
+            assert H.model() == before, 'Gable refusal saved a porch'
+        finally:
+            page.remove_listener('request',record)
+
+
 def main():
     scenarios = [scenario_add_porch_with_shed_roof,
                  scenario_undo_removes_porch_and_roof,
@@ -443,7 +578,9 @@ def main():
                  scenario_delete_porch_removes_all,
                  scenario_leftover_porch_record_can_be_deleted,
                  scenario_drag_near_corner_snaps_and_saves,
-                 scenario_drag_into_house_folds_outside_and_saves]
+                 scenario_drag_into_house_folds_outside_and_saves,
+                 scenario_drag_across_step_clips_and_saves,
+                 scenario_drag_around_corner_wraps_with_shed]
     passed = failed = skipped = 0
     try:
         for scenario in scenarios:

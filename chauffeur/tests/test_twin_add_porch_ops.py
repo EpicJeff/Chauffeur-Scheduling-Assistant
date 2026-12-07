@@ -2,6 +2,7 @@
 from copy import deepcopy
 import os
 import json
+import math
 from pathlib import Path
 import sys
 import tempfile
@@ -98,8 +99,23 @@ def run():
                 assert ops.twin_model._same_outline(room['polygon'], case['polygon']), case['name']
             print('  ok unhosted', case['name'], 'prefers a roofable wall')
         for case in cases():
+            if case.get('smaller'):
+                # Both components contact the house. The larger one's 12 ft
+                # contact outranks the smaller one's 10 ft, even though only
+                # the smaller rectangle would accept a simple roof.
+                model = house(case['house'], case.get('non_exterior', ())); b = _b(model); positions = ops._positions(b)
+                contacts = lambda polygon: max(sum((ov[1]-ov[0]) if (ov := ops._collinear_overlap(
+                    *(positions[j] for j in w['joints']), a, z)) else 0 for a,z in ops.roofs._segments(polygon))
+                    for w in b['walls'] if w.get('exterior'))
+                assert contacts(case['expected']) == 12 and contacts(case['smaller']) == 10
+                left_host = b['walls'][2]; small_host = b['walls'][8]
+                assert ops._porch_turns_corner(case['expected'], *(positions[j] for j in left_host['joints']), b['rooms'])
+                assert not ops._porch_turns_corner(case['smaller'], *(positions[j] for j in small_host['joints']), b['rooms'])
+                kept, _ = ops.apply(model, dict(op='add_porch',building='B1',level='L1',polygon=rectangle(case),roof='none'))
+                porch = next(r for r in _b(kept)['rooms'] if r['kind'] == 'porch')
+                assert ops.twin_model._same_outline(porch['polygon'],case['expected'])
             for explicit_host in (False, True):
-                seed(house(case['house'])); before = ts.current_model(); count = len(ts.rounds())
+                seed(house(case['house'], case.get('non_exterior', ()))); before = ts.current_model(); count = len(ts.rounds())
                 operation = dict(op='add_porch', building='B1', level='L1',
                                  polygon=rectangle(case), roof=case.get('roof', 'none'))
                 if explicit_host:
@@ -112,15 +128,39 @@ def run():
                     continue
                 building = _b(result['model'])
                 room = next(r for r in building['rooms'] if r['kind'] == 'porch')
+                if case.get('pitches'):
+                    legs = building['roofs']
+                    assert sorted(r['pitch'] for r in legs) == case['pitches'], legs
+                    assert {r['roof_group'] for r in legs} == {room['id']}
+                    assert len({r['plate'] for r in legs}) == 1
+                    sections = _b(result['plan'])['roof']['sections']
+                    assert all(s['roof_group'] == room['id'] for s in sections)
+                    heights = [s['plate'] + s['pitch']/12 * (s['rect'][2]-s['rect'][0]
+                               if s['low_side'][0] == 'x' else s['rect'][3]-s['rect'][1]) for s in sections]
+                    assert max(heights)-min(heights) < 1e-8, heights
+                    assert any(ops.twin_model._overlap(a['area'], b['area']) > 1
+                               for i,a in enumerate(legs) for b in legs[i+1:]), legs
+                    print('  measured', case['name'], 'pitches', [r['pitch'] for r in legs],
+                          'plates', [r['plate'] for r in legs], 'wall heights', heights)
                 expected = case['expected'] if explicit_host else case.get('unhosted', case['expected'])
                 assert ops.twin_model._same_outline(room['polygon'], expected), (case['name'], room)
                 assert all(ops.twin_model._overlap(room['polygon'], other['polygon']) < 1e-9
                            for other in building['rooms'] if other['id'] != room['id'])
                 positions = ops._positions(building)
-                expected_house = [i for i,(a,b) in enumerate(ops.roofs._segments(room['polygon']))
-                                  if any(ops._collinear_overlap(a,b,*(positions[j] for j in w['joints']))
-                                         for w in building['walls'] if w.get('exterior') and w['kind'] != 'separator')]
-                assert expected_house
+                expected_house = []
+                for i, (a, b) in enumerate(ops.roofs._segments(room['polygon'])):
+                    length = math.dist(a, b)
+                    covered = sorted(ov for w in building['walls'] if w.get('exterior') and w['kind'] != 'separator'
+                                     if (ov := ops._collinear_overlap(a,b,*(positions[j] for j in w['joints']))))
+                    cursor, longest = 0, 0
+                    for lo, hi in covered + [(length,length)]:
+                        longest = max(longest,lo-cursor);cursor = max(cursor,hi)
+                    if longest < 2:
+                        expected_house.append(i)
+                if case['name'].startswith('plain overhang'):
+                    assert not expected_house, 'the partly open back side keeps its handle'
+                else:
+                    assert expected_house
                 assert [i for i in range(len(room['polygon'])) if sides.is_house_side(building,room,i)] == expected_house
                 assert sides.side_handle_edges(building,room) == [i for i in range(len(room['polygon'])) if i not in expected_house]
                 for edge in expected_house:
@@ -128,6 +168,83 @@ def run():
                     error = post(client,dict(op='add_porch_stair',building='B1',porch=room['id'],at=middle),400)
                     assert error['error'] == sides.OPEN, error
             print('  ok server clipping, Argyle rectangle and house sides:', case['name'])
+
+        from twin_porch_clip_cases import wrap_cases
+        for case in [c for c in wrap_cases() if c['name'] in ('wrap unequal', 'wrap depth limit')]:
+            seed(house(case['house']))
+            result = post(client, dict(op='add_porch', building='B1', level='L1',
+                                      polygon=case['polygon'], roof='shed', host_wall='cw0'))
+            records = _b(result['model'])['roofs']
+            # These free ends formerly inherited another leg's shortened eave.
+            free_axis, free_at = (0, 4) if case['name'] == 'wrap unequal' else (1, 6)
+            found = []
+            for record in records:
+                for edge,(a,b) in zip(record['edges'], ops.roofs._segments(record['area'])):
+                    if abs(a[free_axis]-free_at) < 1e-8 and abs(b[free_axis]-free_at) < 1e-8:
+                        found.append(edge.get('overhang_ft', record['overhang']))
+            assert found and all(v == 1 for v in found), (case['name'], found)
+            steeper = max(records, key=lambda r:r['pitch'])
+            changed = post(client, dict(op='set', building='B1', id=steeper['id'], field='overhang', value=2))
+            changed_records = _b(changed['model'])['roofs']
+            assert all(r['overhang'] == 2 for r in changed_records), changed_records
+            record = next(r for r in changed_records if r['id'] == steeper['id'])
+            eave = next(e for e in record['edges'] if e['setting'] == 'sloped')
+            assert abs(eave['overhang_ft']-2*3/record['pitch']) < 1e-8, record
+            for member in changed_records:
+                for edge,(a,b) in zip(member['edges'], ops.roofs._segments(member['area'])):
+                    if abs(a[free_axis]-free_at) < 1e-8 and abs(b[free_axis]-free_at) < 1e-8:
+                        assert edge.get('overhang_ft', member['overhang']) == 2
+            # Real eave extraction consumes server sections, not reconstructed
+            # test rectangles. The perpendicular endpoints meet in 3D.
+            from test_twin_roof_mitre_js import eave_separation
+            assert eave_separation(_b(changed['plan'])) < 1e-8
+            print('  ok', case['name'], 'free ends grow to 2 ft; edited eaves meet at separation 0')
+            # Re-matching the group's pitches above 3:12 uses its shallowest
+            # pitch as the common drop, rather than a hard-coded 3:12 eave.
+            rematched = deepcopy(changed['model'])
+            for member in _b(rematched)['roofs']:
+                member['pitch'] *= 4/3
+                for edge in member['edges']:
+                    if edge['setting'] == 'sloped':
+                        edge['pitch'] = member['pitch']
+            group = steeper['roof_group']
+            ops._porch_group_overhang(_b(rematched), group, 2)
+            shallowest = min(_b(rematched)['roofs'], key=lambda r:r['pitch'])
+            shallow_eave = next(e for e in shallowest['edges'] if e['setting'] == 'sloped')
+            assert shallowest['pitch'] == 4
+            assert shallow_eave.get('overhang_ft', shallowest['overhang']) == 2
+            assert eave_separation(_b(bridge.flatten(rematched))) < 1e-8
+            # A person changing one derived edge value owns that edge thereafter.
+            edited = deepcopy(_b(changed['model']))
+            personal = next(r for r in edited['roofs'] if r['id'] == steeper['id'])
+            edge = next(e for e in personal['edges'] if e['setting'] == 'sloped')
+            edge['overhang_ft'] = .123
+            ops._porch_group_overhang(edited, personal['roof_group'], 3)
+            assert edge['overhang_ft'] == .123
+            before_offsets = deepcopy([r['edges'] for r in edited['roofs']])
+            personal['pitch'] += 1
+            for edge in personal['edges']:
+                edge['pitch'] = personal['pitch']
+            ops._porch_group_overhang(edited, personal['roof_group'], 4)
+            assert all(
+                a.get('overhang_ft') == b.get('overhang_ft')
+                for old,new in zip(before_offsets, [r['edges'] for r in edited['roofs']]) for a,b in zip(old,new))
+            # A broken hip makes siblings independent, including their free rakes.
+            for field in ('pitch', 'plate'):
+                seed(changed['model'])
+                broken = post(client, dict(op='set', building='B1', id=steeper['id'],
+                                           field=field, value=record[field]+1))
+                before = deepcopy(_b(broken['model'])['roofs'])
+                independent = post(client, dict(op='set', building='B1', id=steeper['id'],
+                                                field='overhang', value=3))
+                after = _b(independent['model'])['roofs']
+                for old, new in zip(before, after):
+                    assert new['overhang'] == (3 if old['id'] == steeper['id'] else old['overhang'])
+                    if old['id'] != steeper['id']:
+                        assert new == old, (field, old, new)
+                    assert new.get('derived_overhangs') == old.get('derived_overhangs')
+                    assert [e.get('overhang_ft') for e in new['edges']] == [e.get('overhang_ft') for e in old['edges']]
+                print('  ok', case['name'], field, 'break keeps sibling overhangs independent')
 
         # Real exterior risers at steps and bays do not turn behind the host.
         for case in (cases()[0], cases()[1], cases()[3]):
@@ -146,6 +263,8 @@ def run():
                 assert all(s['kind'] == roof_kind for s in sections), sections
                 if roof_kind == 'shed':
                     assert len({s['plate']-s['pitch']/12*s['rect'][1] for s in sections}) == 1
+                    porch = next(r for r in building['rooms'] if r['kind'] == 'porch')
+                    assert {r['roof_group'] for r in building['roofs']} == {porch['id']}
             print('  ok clipped', case['name'], 'roof squares without room overlap; shed rectangles share a plane')
 
         # The reported regression: an already-clear inside-corner rectangle.
@@ -162,11 +281,12 @@ def run():
                 seed(house(case['house'])); before = ts.current_model(); count = len(ts.rounds())
                 result = post(client, dict(op='add_porch', building='B1', level='L1',
                                           polygon=case['polygon'], host_wall=f"cw{case['host']}", roof=roof_kind),
-                              200 if roof_kind == 'none' else 400)
-                if roof_kind != 'none':
-                    assert result['error'] == TURN, (case['name'], result)
+                              case['expected_status'][roof_kind])
+                if case['expected_status'][roof_kind] == 400:
+                    from twin_porch_clip_cases import IRREGULAR
+                    assert result['error'] == (TURN if roof_kind == 'gable' else IRREGULAR), (case['name'], result)
                     assert ts.current_model() == before and len(ts.rounds()) == count
-            print('  ok behind-host', case['name'], 'accepts None and refuses Shed/Gable atomically')
+            print('  ok behind-host', case['name'], 'uses the Shed leg gate and refuses Gable atomically')
 
         for scenario, ends, expected in [
             ('joint', [[3.3, -6.6], [0, -10]], [[3.3, 0], [10, 0], [10, -6.6], [3.3, -6.6]]),

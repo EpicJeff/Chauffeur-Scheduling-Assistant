@@ -115,6 +115,25 @@ function gableEndWalls(b, section, gable) {
     && Math.min(w.from[other], w.to[other]) < section.rect[other + 2] + .6).map(w => w.id);
 }
 
+// A wraparound leg's pitch/eaves are authored on its record and mirrored into
+// section edges. These edits keep the footprint/association fixed; emit the
+// whole group and its porch readers through the existing cold patch builders.
+function porchRoofShape(building, record) {
+  if (!record?.roof_group || record.kind && record.kind !== 'shed'
+      || !endPorches(building).some(p => porchId(building, p) === record.roof_group)) return record;
+  const sections = (building.roof?.sections || []).filter(s => s.id === record.id || s.roof === record.id);
+  if (!sections.length || sections.some(s => s.kind !== 'shed' || s.roof_group !== record.roof_group)) return record;
+  const shape = {...Object.fromEntries(Object.entries(record).filter(([k]) =>
+    !['pitch', 'pitch_source', 'overhang', 'derived_overhangs'].includes(k))), kind: 'shed',
+    edges: record.edges?.map(({pitch, overhang_ft, ...edge}) => edge)};
+  // to_sections omits flat-section edges when only these mirrored fields
+  // remain. Compare that same shape when an overhang reaches zero; authored
+  // record edges still participate in structureRoofsCovered below.
+  const known = ['setting', 'wall', 'wall_offset', 'gutter', 'downspouts', 'gutter_ack'];
+  if (record.rect && (!shape.edges || shape.edges.every(edge => Object.keys(edge).every(k => known.includes(k))))) delete shape.edges;
+  return shape;
+}
+
 function changedPorches(before, after, roomChanges) {
   // Minting the deterministic legacy ids changes no rendered owner or shape.
   const rows = b => endPorches(b).map(p => ({...p, id: porchId(b, p),
@@ -261,7 +280,7 @@ export function structurePatch(before, after, stretched = null) {
     const a = before.roof?.sections?.find(s => s.id === id), b = after.roof?.sections?.find(s => s.id === id);
     if (!a || !b) continue;
     if ([...ROOF_FORM_FIELDS].some(k => !same(a[k], b[k]))) { roofs.add(id); explicitRoofEdit = true; }
-    else if (!same(a.gable_ends, b.gable_ends)) roofs.add(id);
+    else if (!same(a.gable_ends, b.gable_ends) || same(porchRoofShape(before, a), porchRoofShape(after, b))) roofs.add(id);
   }
   const roofEdgeCore = edges => edges?.map(({setting, pitch, ...rest}) => rest);
   for (const id of roofRecordChanges) {
@@ -276,6 +295,12 @@ export function structurePatch(before, after, stretched = null) {
       if (formChanged) explicitRoofEdit = true;
     }
   }
+  const roofGeometryChanged = [...roofs].some(id => {
+    const a = before.roof?.sections?.find(s => s.id === id), b = after.roof?.sections?.find(s => s.id === id);
+    if (!a || !b) return false;
+    const shape = s => Object.fromEntries(Object.entries(s).filter(([k]) => k !== 'gable_ends'));
+    return !same(shape(a), shape(b));
+  });
   const changedOpenings = changedIds(before.openings || [], after.openings || []);
   const gableOpeningWalls = new Set();
   for (const id of changedOpenings) for (const b of [before, after]) {
@@ -355,8 +380,8 @@ export function structurePatch(before, after, stretched = null) {
   const relations = new Map([before, after].map(b => [b, porchRoofRelations(b)]));
   for (const id of porchRoofs(before, after, porches, rooms, relations)) roofs.add(id);
   expandRoofUnits([before, after].flatMap(b => b.roof?.sections || []), roofs);
-  if (topologyChanged) affectedRoofs(before, after, walls, rooms, porches, roofs);
-  if (explicitRoofEdit) {
+  if (topologyChanged || roofGeometryChanged) affectedRoofs(before, after, walls, rooms, porches, roofs);
+  if (explicitRoofEdit || roofGeometryChanged) {
     let size;
     do {
       size = roofs.size + porches.size;
@@ -369,7 +394,7 @@ export function structurePatch(before, after, stretched = null) {
   // Roof changes can recut every wall top and ceiling below their old/new
   // coverage. Complete wall profiles are also inputs to roof step faces and
   // supported-roof brackets. Never infer them from already stretched buffers.
-  for (const b of [before, after]) for (const s of b.roof?.sections || []) if ((topologyChanged || explicitRoofEdit) && roofs.has(s.id)) {
+  for (const b of [before, after]) for (const s of b.roof?.sections || []) if ((topologyChanged || explicitRoofEdit || roofGeometryChanged) && roofs.has(s.id)) {
     const box = sectionReadBounds(b, s), pad = maxOverhang(s) + .6;
     for (const w of b.walls || []) if (overlaps(bounds([w.from, w.to]), box, pad + (w.thickness || .5))) walls.add(w.id);
     for (const r of b.rooms || []) if (overlaps(bounds(r.polygon), box, pad)) rooms.add(r.id);
@@ -440,7 +465,7 @@ export function structurePatch(before, after, stretched = null) {
       || (b.rooms || []).some(r => topologyRooms.has(r.id) && affected.has(r.level))) return true;
     // Stairwell ceilings and soffits clamp to the roof underside; an explicit
     // roof edit overlapping the stair needs the full stairwell generator.
-    if (explicitRoofEdit && stair.from && stair.to) {
+    if ((explicitRoofEdit || roofGeometryChanged) && stair.from && stair.to) {
       const sBox = bounds([stair.from, stair.to]), half = (stair.width || 3) / 2 + 1;
       return (b.roof?.sections || []).some(s => roofs.has(s.id) && s.plate > lower.elevation + .5
         && overlaps(sBox, sectionReadBounds(b, s), half + maxOverhang(s)));
@@ -465,24 +490,36 @@ export function structurePatch(before, after, stretched = null) {
 
 // Wall/room answers carry attached roof edges (and supported-roof frames).
 // Their old/new envelopes already close the cold read scope above. Accept
-// those coordinates only for existing scoped owners; authored roof settings,
-// additions/removals and changes outside that scope still require a rebuild.
+// those coordinates only for existing scoped owners. Grouped porch shed pitch
+// and eaves also patch; other settings, additions/removals and unscoped changes
+// still require a rebuild.
 export function structureRoofsCovered(before, after, scope) {
-  const allowed = [...EXPLICIT_ROOF_FIELDS, ...(scope.allowFollow === false ? [] : ['area', 'rect', 'roof_frame'])];
-  const shape = record => record && Object.fromEntries(Object.entries(record)
-    .filter(([k]) => !allowed.includes(k))
-    .map(([k, v]) => [k, k === 'edges' && Array.isArray(v)
-      ? v.map(({setting, pitch, ...edge}) => scope.allowFollow === false ? edge
-        : Object.fromEntries(Object.entries(edge).filter(([ek]) => ek !== 'wall_offset' && ek !== 'wall_along_offset')))
-      : scope.allowFollow !== false && k === 'support' && v
-        ? Object.fromEntries(Object.entries(v).filter(([name]) => name !== 'at')) : v]));
+  const follow = scope.allowFollow === false ? [] : ['area', 'rect', 'roof_frame'];
+  const porchAllowed = ['gable_ends', ...follow];
+  const regularAllowed = [...EXPLICIT_ROOF_FIELDS, ...follow];
+  const isPorchGroup = (building, record) => !!record?.roof_group
+    && endPorches(building).some(p => porchId(building, p) === record.roof_group);
+  const shape = (building, record) => {
+    if (!record) return record;
+    const grouped = isPorchGroup(building, record);
+    const base = grouped ? porchRoofShape(building, record) : record;
+    const allowed = grouped ? porchAllowed : regularAllowed;
+    return Object.fromEntries(Object.entries(base)
+      .filter(([k]) => !allowed.includes(k))
+      .map(([k, v]) => [k, k === 'edges' && Array.isArray(v)
+        ? v.map(edge => Object.fromEntries(Object.entries(edge).filter(([ek]) =>
+            (grouped || ek !== 'setting' && ek !== 'pitch')
+            && (scope.allowFollow === false || ek !== 'wall_offset' && ek !== 'wall_along_offset'))))
+        : scope.allowFollow !== false && k === 'support' && v
+          ? Object.fromEntries(Object.entries(v).filter(([name]) => name !== 'at')) : v]));
+  };
   const envelope = roof => roof && Object.fromEntries(Object.entries(roof).filter(([k]) => !['sections', 'choices'].includes(k)));
   if (!same(envelope(before.roof), envelope(after.roof))) return false;
   for (const name of ['sections', 'roofs']) {
     const list = b => name === 'sections' ? b.roof?.sections || [] : b.roofs || [];
     const old = new Map(list(before).map(r => [r.id, r])), fresh = new Map(list(after).map(r => [r.id, r]));
     for (const id of changedIds(list(before), list(after))) {
-      if (!old.has(id) || !fresh.has(id) || !same(shape(old.get(id)), shape(fresh.get(id)))) return false;
+      if (!old.has(id) || !fresh.has(id) || !same(shape(before, old.get(id)), shape(after, fresh.get(id)))) return false;
       const sections = name === 'sections' ? [id] : [before, after].flatMap(b =>
         (b.roof?.sections || []).filter(s => (s.roof || s.id) === id).map(s => s.id));
       if (!sections.length || sections.some(id => !scope.roofs?.has(id))) return false;

@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from twin_live_node_rig import run
 
 DRIVER = r"""
-const { porchRect, porchTurnsCorner, porchHost } = await import(file('static/twin/editor/porch_snap.js'));
+const { porchRect, porchTurnsCorner, porchHost, porchRoofReason, porchShedLegs } = await import(file('static/twin/editor/porch_snap.js'));
 
 function twoRooms() {
   const joints = [
@@ -148,10 +148,10 @@ function assertRect(result, [x0, x1, y0, y1], host) {
   console.log('  ok case 7: clamped under 4x4 gives clamped-small reason');
 }
 
-// 8. Press (40, -30) away from any wall: outside-wall reason.
+// 8. An open-ground rectangle that never contacts a wall still refuses.
 {
   const r = porchRect(twoRooms(), [40, -30], [48, -36]);
-  assert.deepEqual(r, { reason: 'Draw the porch against an outside wall.' });
+  assert.equal(r.reason, 'Draw the porch against an outside wall.');
   console.log('  ok case 8: press away from outside wall gives outside-wall reason');
 }
 
@@ -283,12 +283,46 @@ for (const scenario of ['joint', 'wall']) {
   console.log('  ok angled host requires None for the roof');
 }
 
+function sameOutline(actual, expected) {
+  return actual?.length===expected.length && [actual,[...actual].reverse()].some(poly=>
+    poly.some((_,start)=>expected.every((p,i)=>p.every((v,j)=>Math.abs(v-poly[(start+i)%poly.length][j])<1e-9))));
+}
+
+// Open-ground rectangles use the building's local axes, either drag direction
+// and room winding. Check outlines, including order, independently of start.
+for(const c of config.ground) for(const reverseRoom of [false,true]) for(const reverseDrag of [false,true]) {
+  const floor={rooms:[{kind:'room',polygon:reverseRoom?[...c.house].reverse():c.house,state:'settled'}],
+    joints:c.house.map(at=>({at})), walls:c.house.map((from,i)=>({
+      id:'cw'+i,from,to:c.house[(i+1)%c.house.length],exterior:true,kind:'solid',state:'settled'}))};
+  const [press,drag]=reverseDrag?[c.drag,c.press]:[c.press,c.drag];
+  // A reversed drag is an open-ground gesture only if its press is outside.
+  if(reverseDrag && c.reverse_press_inside) continue;
+  const result=porchRect(floor,press,drag,{roof:c.roof||'none'});
+  assert.equal(result.reason,c.reason,c.name+JSON.stringify(result));
+  if(c.expected) assert.ok(sameOutline(result.polygon||result.preview,c.expected),c.name+JSON.stringify(result));
+  if(c.legs) {
+    const shed=porchShedLegs(result.polygon,floor.rooms,floor.walls);
+    assert.equal(shed.reason,undefined,c.name);
+    assert.equal(shed.legs.length,c.legs,c.name);
+    assert.deepEqual(shed.legs.map(l=>l.rect).sort((a,b)=>a[0]-b[0]),[[4,-6,30,0],[24,-6,30,6]]);
+  }
+  console.log('  ok '+c.name+' room reversed='+reverseRoom+' drag reversed='+reverseDrag);
+}
+{
+  assert.deepEqual(porchRect(twoRooms(),[4,5],[30,-6]),{reason:'Draw the porch against an outside wall.'});
+  const floor=twoRooms();
+  floor.rooms.push({kind:'porch',state:'settled',polygon:[[2,-8],[12,-8],[12,-2],[2,-2]]});
+  assert.deepEqual(porchRect(floor,[4,-6],[30,6]),{reason:'Draw the porch against an outside wall.'});
+  console.log('  ok presses inside settled rooms and porches retain the old refusal');
+}
+
 // Run the same invented clipping corpus independently through Node.
 for(const c of config.clips) {
   const floor={rooms:[{polygon:c.house,state:'settled'}],
     joints:c.house.map(at=>({at})), walls:c.house.map((from,i)=>({
-      id:'cw'+i,from,to:c.house[(i+1)%c.house.length],exterior:true,kind:'solid',state:'settled'}))};
-  const r=porchRect(floor,c.press,c.drag,{roof:c.roof||'none'});
+      id:'cw'+i,from,to:c.house[(i+1)%c.house.length],exterior:!c.non_exterior?.includes(i),kind:'solid',state:'settled'}))};
+  const host=c.polygon&&porchHost(c.polygon,floor.walls,floor.rooms,c.roof);
+  const r=c.polygon?{polygon:c.polygon,reason:porchRoofReason(c.polygon,host,floor.rooms,floor.walls,c.roof)}:porchRect(floor,c.press,c.drag,{roof:c.roof||'none'});
   if(c.reason) assert.equal(r.reason,c.reason,c.name);
   else {
     assert.equal(r.reason,undefined,c.name);
@@ -298,12 +332,13 @@ for(const c of config.clips) {
     const building={walls:floor.walls.map(w=>({...w,level:'L1'}))};
     const open=sideHandleEdges(building,room);
     for(let edge=0;edge<r.polygon.length;edge++) assert.equal(open.includes(edge),!isHouseSide(building,room,edge));
-    assert.ok(open.length<r.polygon.length,'house contacts excluded');
+    if(c.name.startsWith('plain overhang')) assert.equal(open.length,4,'partly open back side keeps a handle');
+    else assert.ok(open.length<r.polygon.length,'fully covered house contacts excluded');
   }
   console.log('  ok client clipping corpus '+c.name);
 }
 
-// A rectangle drag starts in front of the host. Corner-by-corner wraps also
+// A wall-pressed rectangle starts in front of the host. Corner-by-corner wraps also
 // exercise the roof gate with points genuinely behind that infinite line.
 for(const c of config.turns) {
   for(const reverseRoom of [false,true]) for(const reverseWall of [false,true]) {
@@ -314,7 +349,7 @@ for(const c of config.turns) {
   }
   console.log('  ok behind-host corner gate '+c.name);
 }
-for(const c of config.clips.filter(c=>!c.reason)) {
+for(const c of config.clips.filter(c=>!c.reason&&!c.polygon)) {
   const host={from:c.house[0],to:c.house[1]};
   assert.equal(porchTurnsCorner(c.expected,host,[{polygon:c.house}]),c.name==='outside corner',c.name);
 }
@@ -378,5 +413,5 @@ assert.deepEqual(escaped, []);
 
 if __name__ == '__main__':
     assert shutil.which('node'), 'Node is required'
-    from twin_porch_clip_cases import cases, turn_cases, corner_cases, coverage_cases
-    sys.exit(run(DRIVER, {'clips': cases(), 'turns': turn_cases(), 'corners': corner_cases(), 'coverage': coverage_cases()}, timeout=45))
+    from twin_porch_clip_cases import cases, turn_cases, corner_cases, coverage_cases, open_ground_cases
+    sys.exit(run(DRIVER, {'clips': cases(), 'ground': open_ground_cases(), 'turns': turn_cases(), 'corners': corner_cases(), 'coverage': coverage_cases()}, timeout=45))

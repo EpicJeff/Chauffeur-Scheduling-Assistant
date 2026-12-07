@@ -18,7 +18,8 @@ import { settledPorch } from '../gutter_presence.js';
 import { createTypedValue } from './typed_value.js';
 import { gutterSnapshot, downspoutValues, downspoutIndex, edgeOperation, freeCandidates, snapOrExact, entryFraction, isExact, sameDownspoutEntry } from './gutter_controls.js';
 import { findPost } from '../porch_posts.js';
-import { roomSide, sideHandleEdges, findPorchStair, stairSide, stairHandleChange } from '../porch_stairs.js';
+import { roomSide, sideHandleEdges, openSpans, findPorchStair, stairSide, stairHandleChange } from '../porch_stairs.js';
+import { porchInsertWall } from './porch_corners.js';
 import { buildPostSnapTargets, snapPostPoint } from './porch_post_shelf.js';
 
 const FT = .3048;
@@ -149,15 +150,13 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       if (['room','porch_side'].includes(selected.kind) && selected.id === room.id && room.joints?.length)
         for (const edge of sideHandleEdges(building, room)) {
           const side = roomSide(room, edge);
-          add('room_side', room.id, [...side.middle, z], room.level, { edge });
-          if (!settledPorch(building, room) || side.length < 4) continue;
+          const spans = openSpans(building, room, edge), middle = side.length / 2;
+          const longest = spans.reduce((best, span) => !best || span[1] - span[0] > best[1] - best[0] ? span : best, null);
+          const at = longest && !spans.some(([a,b]) => middle >= a && middle <= b)
+            ? side.a.map((v, i) => v + side.axis[i] * (longest[0] + longest[1]) / 2) : side.middle;
+          add('room_side', room.id, [...at, z], room.level, { edge });
           // Match the graph segment, whose first joint may oppose polygon order.
-          const wall = building.walls.find(w => w.level === room.level && !['ghost', 'proposal'].includes(w.state)
-            && w.joints?.length === 2 && w.joints.every(id => room.joints.includes(id))
-            && [side.a, side.b].every(p => w.joints.some(id => {
-              const joint = building.joints.find(j => j.id === id);
-              return joint && Math.hypot(...p.map((v, i) => v - joint.at[i])) < 1e-6;
-            })));
+          const wall = porchInsertWall(building, room, edge);
           if (!wall) continue;
           const first = building.joints.find(j => j.id === wall.joints[0]).at;
           for (const fraction of [.25, .75]) {

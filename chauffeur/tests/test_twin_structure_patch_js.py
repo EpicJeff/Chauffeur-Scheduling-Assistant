@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 from twin_editor_dom import run_node
-from test_twin_edit_parity_js import DRIVER as CORPUS
+from test_twin_edit_parity_js import DRIVER as CORPUS, SERVER_WRAP
 from test_twin_opening_patch_js import DRIVER as OPENING
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,7 +41,7 @@ DRIVER = replace_checked(DRIVER, "  return url.startsWith('file:')", r"""
   }
   return url.startsWith('file:')""")
 DRIVER += r"""
-const {structurePatch,structureGuttersCovered}=await import(file('static/twin/structure_patch.js'));
+const {structurePatch,structureGuttersCovered,structureRoofsCovered}=await import(file('static/twin/structure_patch.js'));
 const {buildStructurePatch}=await import(file('static/twin/twin_generator.js'));
 const {buildingBase}=await import(file('static/twin/twin_ground.js'));
 const {createDrag}=await import(file('static/twin/editor/drag.js'));
@@ -796,10 +796,51 @@ await test('deferred_yard_waits_through_a_later_structural_gesture',async()=>{
   assert.equal((await v.verifyParity()).ok,true);
  }finally{delete globalThis.watchedYardBuilds;v.dispose();}
 });
+await test('wraparound_field_answers_scope_both_legs_and_their_cold_readers',async()=>{
+ const {gutterPlacement}=await import(file('static/twin/gutters.js'));
+ for(const field of ['pitch','overhang']){
+  input.case='set_porch_wrap';const p=corpusFixture(),b=p.buildings[0];delete input.case;
+  const next=structuredClone(p),after=next.buildings[0],saved=input.serverWrap.answers[field];
+  after.roof.sections=after.roof.sections.filter(s=>s.roof_group!=='porch').concat(structuredClone(saved.sections));
+  after.roofs=after.roofs.filter(r=>r.roof_group!=='porch').concat(structuredClone(saved.records));
+  const scope=structurePatch(b,after);assert.ok(scope);assert.equal(scope.fallback,null,field);
+  assert.equal(scope.allowFollow,false,'field edit does not authorize footprint changes');
+  for(const id of ['wrap-front','wrap-side','roof'])assert.ok(scope.roofs.has(id),field+' reads roof '+id);
+  for(const id of ['porch','post:porch:0','post:porch:1','w0','w1','room','upper'])
+   assert.ok(scope.owners.has(id),field+' replaces ceiling/support/join reader '+id);
+  assert.equal(structureGuttersCovered(gutterPlacement(p),gutterPlacement(next),b,after,scope),true,'all changed drainage is owned');
+  const partial={...scope,roofs:new Set(['wrap-front'])};
+  assert.equal(structureRoofsCovered(b,after,partial),field==='pitch','overhang answer also changes the sibling record');
+  for(const mutate of [s=>s.rect[0]-=1,s=>s.plate+=1,s=>s.roof_group='other',s=>s.kind='gable']){
+   const unsupported=structuredClone(after);mutate(unsupported.roof.sections.find(s=>s.id==='wrap-front'));
+   assert.equal(structureRoofsCovered(b,unsupported,scope),false,'unproven group changes still rebuild');
+  }
+ }
+});
+await test('wraparound_zero_overhang_transitions_patch_and_keep_record_edge_checks',()=>{
+ input.case='set_porch_wrap';const p=corpusFixture(),nonzero=p.buildings[0];delete input.case;
+ const zero=structuredClone(nonzero),saved=input.serverWrap.answers.overhang_zero;
+ zero.roof.sections=zero.roof.sections.filter(s=>s.roof_group!=='porch').concat(structuredClone(saved.sections));
+ zero.roofs=zero.roofs.filter(r=>r.roof_group!=='porch').concat(structuredClone(saved.records));
+ assert.ok(nonzero.roof.sections.filter(s=>s.roof_group==='porch').every(s=>s.edges),'nonzero has flattened edge overrides');
+ assert.ok(zero.roof.sections.filter(s=>s.roof_group==='porch').every(s=>!s.edges),'zero omits flattened edges');
+ for(const [before,after] of [[nonzero,zero],[zero,nonzero]]){
+  const scope=structurePatch(before,after);assert.ok(scope,'both zero transitions patch');assert.equal(scope.fallback,null);
+  assert.ok(['wrap-front','wrap-side'].every(id=>scope.roofs.has(id)),'both legs are replaced');
+  assert.equal(structureRoofsCovered(before,after,scope),true);
+  for(const [key,value] of [['setting','sloped'],['wall','another-wall'],['wall_offset',1],['gutter',true],['downspouts',[.5]],['gutter_ack',true]]){
+   const unsupported=structuredClone(after);unsupported.roofs.find(r=>r.id==='wrap-front').edges[1][key]=value;
+   assert.equal(structureRoofsCovered(before,unsupported,scope),false,'record '+key+' still requires a rebuild');
+  }
+  const unsupported=structuredClone(after),section=unsupported.roof.sections.find(s=>s.id==='wrap-front');
+  section.edges=section.edges||Array.from({length:4},()=>({setting:'gable'}));section.edges[0].wall_along_offset=1;
+  assert.equal(structureRoofsCovered(before,unsupported,scope),false,'non-default flat edge metadata still requires a rebuild');
+ }
+});
 finish();
 """
 
 if __name__ == '__main__':
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=600)
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'serverWrap': SERVER_WRAP}, timeout=600)
     print(out)
     sys.exit(code)

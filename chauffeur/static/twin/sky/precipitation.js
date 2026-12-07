@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { groundAt, inPolygon, edgeDistance, buildingBase, buildingFootprint, poolDatum } from '../twin_ground.js';
-import { heightAt } from '../twin_roof.js';
-import { isSupported } from '../roof_supports.js';
+import { heightAt, joinedSections, mitredSections } from '../twin_roof.js';
+import { isSupported, roofPoint } from '../roof_supports.js';
+import { clipHalf } from '../pool_features.js';
 import { allPorches } from '../twin_generator.js';
 import { pathSurfacePolygons } from '../path_shapes.js';
 import { yardPaverLayout } from '../paver_path.js';
@@ -240,7 +241,21 @@ export function createSplashSampler(plan={},roofs=new Map(),cover=createSkyCover
   const beds=(site.beds||[]).map(b=>b.polygon).filter(Boolean);
   const buildings=(plan.buildings||[]).map(b=>{
     const angle=finite(b.rotation)*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle),pos=b.position||[0,0];
-    return {b,c,s,pos,base:buildingBase(plan,b),footprint:buildingFootprint(b),porches:allPorches(b),sections:roofs?.get(b.id)?.sections||(b.roof?.sections||[]).filter(isSupported)};
+    const porches=allPorches(b);
+    const authored=b.roof?.sections||[];
+    const porchRooms=[...(b.rooms||[]).filter(r=>r.kind==='porch'&&!['ghost','proposal'].includes(r.state)),...porches];
+    const overPorch=section=>{
+      const [x,y,X,Y]=section.rect;
+      const bearing=[[x,y],[X,y],[X,Y],[x,Y]].map(p=>roofPoint(section,p));
+      return porchRooms.some(p=>{
+        if((section.level&&p.level&&section.level!==p.level)||!(p.polygon?.length>=3))return false;
+        // Clip to authored bearing only: wall contact and overhangs are not porch coverage.
+        let overlap=p.polygon;
+        for(let i=0;i<4&&overlap.length;i++)overlap=clipHalf(overlap,bearing[i],bearing[(i+1)%4]);
+        return Math.abs(overlap.reduce((sum,a,i)=>{const b=overlap[(i+1)%overlap.length];return sum+a[0]*b[1]-a[1]*b[0];},0))/2>1e-6;
+      });
+    };
+    return {b,c,s,pos,base:buildingBase(plan,b),footprint:buildingFootprint(b),porches,sections:roofs?.get(b.id)?.sections||mitredSections(joinedSections(authored)).filter((s,i)=>isSupported(s)||overPorch(authored[i]))};
   });
   const normalScratch=new THREE.Vector3();
   let bestHeight,bestKind,bestX,bestY,bestZ;

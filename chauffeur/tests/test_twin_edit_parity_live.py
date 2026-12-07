@@ -208,12 +208,12 @@ def _instrument(page):
     page.evaluate(INSTRUMENT)
 
 
-def _assert_after_release(page, release, expected):
+def _assert_after_release(page, release, expected, proven_key=None):
     before = page.evaluate('window.__parityRefresh.length')
     page.evaluate(START_MEASURE)
     record, refused = M._release_record(page, release, expected)
     assert refused is None, refused
-    proven = page.evaluate("async op=>(await import('/static/twin/scene_parity.js')).PARITY_PROVEN.has(op)", expected)
+    proven = page.evaluate("async key=>(await import('/static/twin/scene_parity.js')).PARITY_PROVEN.has(key)", proven_key or expected)
     # Both proven corrections and unproven edits may have a delayed refresh.
     # Never start the cold parity check while that work is pending/in flight.
     page.wait_for_function("""() => window.__editor.editRefreshIdle()

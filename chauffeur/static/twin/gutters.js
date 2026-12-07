@@ -62,7 +62,7 @@
 // Their outlet.at is just below the gutter, not at the receiving surface: the
 // renderer must use the landing sampler to find the falling water's length.
 import { extractEaves, clipExposedEdges, createEaveClipper, createEaveLandingSampler, buildingRoofMesh } from './sky/eave_streams.js';
-import { supportedRoofAbove, supportedRoofCutters, roofBounds, endKind, heightAt, sectionHeight, authoredRoofShape } from './twin_roof.js';
+import { supportedRoofAbove, supportedRoofCutters, roofBounds, endKind, heightAt, sectionHeight, authoredRoofShape, joinedSections, mitredSections } from './twin_roof.js';
 import { prepareUnderside } from './roof_underside.js';
 import { isSupported, roofPoint, supportPoints } from './roof_supports.js';
 import { allPorches, buildingHasGutters, planHasGutters } from './gutter_presence.js';
@@ -232,7 +232,7 @@ function prepare(plan,provided){
     }
     const openingWalls=walls.map(w=>({...w,openings:(b.openings||[]).filter(o=>o.wall===w.id&&settled(o))})).filter(w=>w.openings.length);
     const ctx={plan,b,f,porches,levels,walls,mountWalls,openingWalls,regions,footprints:new Map(),info:new Map(),drops:new Map(),contexts};
-    const cached=provided?.get(b.id),sections=cached?.sections||b.roof?.sections||[];
+    const cached=provided?.get(b.id),sections=cached?.sections||mitredSections(joinedSections(b.roof?.sections||[]));
     ctx.sections=sections;
     ctx.hasSupported=sections.some(isSupported);
     ctx.walledSections=ctx.hasSupported?sections.filter(s=>!isSupported(s)):sections;
@@ -283,7 +283,7 @@ function source(b,s,side){
 function snapshots(contexts,provided){
   const result=new Map();
   for(const {b} of contexts.values()){
-    const cached=provided?.get(b.id),sections=cached?.sections||b.roof?.sections||[],base=cached?.positions?cached:buildingRoofMesh(b,sections);
+    const cached=provided?.get(b.id),sections=contexts.get(b.id).sections,base=cached?.positions?cached:buildingRoofMesh(b,sections);
     const eaveAttachments=cached?.eaveAttachments||[];
     result.set(b.id,{...base,...cached,sections:base.sections||sections,eaveAttachments,
       coverPositions:cached?.coverPositions||[...base.positions,...eaveAttachments.flatMap(a=>Array.from(a.positions))]});

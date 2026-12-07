@@ -1,4 +1,4 @@
-// Pure geometry rule for dragging a porch against an outside wall.
+// Pure geometry rule for dragging a porch against or across outside walls.
 // Mirrors the server's _snap_porch_corners / _porch_outline in
 // services/twin_model_ops.py so the preview matches what the server saves.
 
@@ -9,7 +9,9 @@ const MIN_SIZE = 4;
 const REASON_NO_HOST = 'Draw the porch against an outside wall.';
 const REASON_TOO_SMALL = 'A porch needs at least 4 by 4 feet.';
 const REASON_CLIPPED_SMALL = 'Leave at least 4 ft of porch here, or end the drag at the wall.';
-const REASON_TURN = 'A porch that turns a corner takes no roof yet. Choose None.';
+const REASON_TURN = 'A porch that turns a corner takes a Shed or no roof.';
+const REASON_SHED_SHAPE = "This porch's shape is too irregular for a Shed. Choose None.";
+const REASON_SHED_DEPTH = 'The sides of this porch differ too much in depth for one Shed. Choose None.';
 const REASON_ENCLOSED = 'Draw the porch without enclosing a room.';
 const REASON_CLOSED = 'Draw a closed porch without crossing its edges.';
 const REASON_UNSETTLED = 'A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.';
@@ -357,6 +359,54 @@ export function porchHost(polygon, walls, rooms, roof='none') {
   return (roof!=='none'&&shared.find(row=>!porchTurnsCorner(polygon,row.wall,settled,outside))||shared[0])?.wall;
 }
 
+// Exact orthogonal cell grid; mirrors _porch_shed_legs on the server.
+export function porchShedLegs(polygon, rooms, outside) {
+  // Exact coordinates dedupe lines: room polygons use shared joint positions.
+  const lines=[];
+  for(const room of rooms.filter(r=>r.kind!=='porch'&&r.state!=='ghost'&&r.state!=='proposal')) {
+    const winding=signedArea(room.polygon)>0?1:-1;
+    for(let i=0;i<room.polygon.length;i++) {
+      const c=room.polygon[i],d=room.polygon[(i+1)%room.polygon.length],axis=Math.abs(c[0]-d[0])<=EPS?0:1;
+      if(Math.abs(c[axis]-d[axis])>EPS)continue;
+      for(const wall of outside) {
+        const ws=segmentOverlap(c,d,wall.from,wall.to);if(!ws)continue;
+        for(let j=0;j<polygon.length;j++) {
+          const ps=segmentOverlap(c,d,polygon[j],polygon[(j+1)%polygon.length]);
+          if(!ps||Math.min(ws[1],ps[1])-Math.max(ws[0],ps[0])<=EPS)continue;
+          const normal=winding*(axis===0?d[1]-c[1]:c[0]-d[0]),away=normal>0?1:-1;
+          if(!lines.some(l=>l.axis===axis&&l.line===c[axis]&&l.away===away))lines.push({axis,line:c[axis],away});
+        }
+      }
+    }
+  }
+  const coords=[0,1].map(i=>[...new Set([...polygon.map(p=>p[i]),...lines.filter(l=>l.axis===i).map(l=>l.line)])].sort((a,b)=>a-b));
+  const cells=[];
+  for(let i=0;i<coords[0].length-1;i++)for(let j=0;j<coords[1].length-1;j++) {
+    const r=[coords[0][i],coords[1][j],coords[0][i+1],coords[1][j+1]];
+    if(inside(polygon,[(r[0]+r[2])/2,(r[1]+r[3])/2]))cells.push(r);
+  }
+  const legs=[];
+  for(const {axis,line,away} of lines) {
+    const part=cells.filter(r=>away*((r[axis]+r[axis+2])/2-line)>EPS);
+    if(!part.length)return {reason:REASON_SHED_SHAPE};
+    const rect=[Math.min(...part.map(r=>r[0])),Math.min(...part.map(r=>r[1])),Math.max(...part.map(r=>r[2])),Math.max(...part.map(r=>r[3]))];
+    if(Math.abs(part.reduce((n,r)=>n+(r[2]-r[0])*(r[3]-r[1]),0)-(rect[2]-rect[0])*(rect[3]-rect[1]))>EPS)return {reason:REASON_SHED_SHAPE};
+    legs.push({rect,axis,away,depth:rect[axis+2]-rect[axis]});
+  }
+  if(legs.length<2||cells.some(r=>!legs.some(l=>[0,1].every(i=>l.rect[i]-EPS<=r[i]&&r[i+2]<=l.rect[i+2]+EPS))))return {reason:REASON_SHED_SHAPE};
+  const deepest=Math.max(...legs.map(l=>l.depth));
+  for(const leg of legs){leg.pitch=3*deepest/leg.depth;if(leg.pitch>12+EPS)return {reason:REASON_SHED_DEPTH};}
+  return {legs};
+}
+
+export function porchRoofReason(polygon, host, rooms, walls, roof) {
+  if(roof==='none')return undefined;
+  if(polygon.some((a,i)=>{const b=polygon[(i+1)%polygon.length];return Math.abs(a[0]-b[0])>EPS&&Math.abs(a[1]-b[1])>EPS;}))return REASON_ANGLED_ROOF;
+  const settled=rooms.filter(r=>r.state!=='ghost'&&r.state!=='proposal');
+  const outside=walls.filter(w=>w.exterior&&w.kind!=='separator'&&w.state!=='ghost'&&w.state!=='proposal');
+  if(porchTurnsCorner(polygon,host,settled,outside))return roof==='gable'?REASON_TURN:porchShedLegs(polygon,settled,outside).reason;
+}
+
 export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
   const walls = floor?.walls || [];
   const joints = (floor?.joints || []).filter(j => !j.derived).map(j => j.at ?? j);
@@ -388,7 +438,11 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
       hostCandidates.push({ wall, len, uHat, vHat, uPressRaw, uDragRaw, overlap, vDrag, d });
     }
   }
-  if (!hostCandidates.length) return { reason: REASON_NO_HOST };
+  // A wall press keeps its host frame and outward fold. Only open ground
+  // starts a free rectangle in building-local axes; room presses stay refused.
+  if (!hostCandidates.length && (!outsideWalls.length || rooms.some(r => pointInPolygon(r.polygon, press)))) {
+    return { reason: REASON_NO_HOST };
+  }
 
   hostCandidates.sort((a, b) => {
     if (Math.abs(a.d - b.d) > 1e-6) return a.d - b.d;
@@ -396,23 +450,31 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
     return (b.vDrag > 0 ? 1 : 0) - (a.vDrag > 0 ? 1 : 0);
   });
   const chosen = hostCandidates[0];
-  const { wall: host, uHat, vHat } = chosen;
-  const origin = host.from;
+  let host = chosen?.wall, initialPoly, degenerate;
+  if (chosen) {
+    const { uHat, vHat } = chosen;
+    const origin = host.from;
+    const toPlan = (u, v) => [
+      clean(origin[0] + u * uHat[0] + v * vHat[0]),
+      clean(origin[1] + u * uHat[1] + v * vHat[1]),
+    ];
 
-  const toPlan = (u, v) => [
-    clean(origin[0] + u * uHat[0] + v * vHat[0]),
-    clean(origin[1] + u * uHat[1] + v * vHat[1]),
-  ];
-
-  // 2. Span and folded depth, rounded to 1/12 ft.
-  const uPress = roundInch(chosen.uPressRaw);
-  const uDrag = roundInch(chosen.uDragRaw);
-  const depth = roundInch(Math.abs(chosen.vDrag));
+    // Span and folded depth, rounded to 1/12 ft.
+    const uPress = roundInch(chosen.uPressRaw);
+    const uDrag = roundInch(chosen.uDragRaw);
+    const depth = roundInch(Math.abs(chosen.vDrag));
+    initialPoly = [toPlan(uPress,0),toPlan(uDrag,0),toPlan(uDrag,depth),toPlan(uPress,depth)];
+    degenerate = Math.abs(uDrag-uPress)<=EPS || depth<=EPS;
+  } else {
+    const [x,y] = press.map(v => clean(roundInch(v)));
+    const [u,v] = drag.map(v => clean(roundInch(v)));
+    initialPoly = [[x,y],[u,y],[u,v],[x,v]];
+    degenerate = Math.abs(u-x)<=EPS || Math.abs(v-y)<=EPS;
+  }
 
   // Clip before snapping: a drag can pass through rooms and retain L/U outlines.
-  const initialPoly = [toPlan(uPress,0),toPlan(uDrag,0),toPlan(uDrag,depth),toPlan(uPress,depth)];
   const invalid=(reason,preview=initialPoly)=>({reason,preview});
-  if(Math.abs(uDrag-uPress)<=EPS||depth<=EPS) return invalid(REASON_TOO_SMALL);
+  if(degenerate) return invalid(REASON_TOO_SMALL);
   const cutters=rooms.map(r=>r.polygon);
   const rings=difference(initialPoly,cutters);
   if(!rings) return invalid(REASON_CLOSED);
@@ -421,6 +483,7 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
   // Preserve the original rectangle coordinates/order when there was no cut.
   const pieces=clipped?rings.filter(r=>signedArea(r)>0):[initialPoly];
   for(const piece of pieces) {
+    if(holes.some(hole=>inside(piece,hole[0]))) return invalid(REASON_ENCLOSED,piece);
     const snapped=snapPorchCorners(solidWalls,joints,seamPoints(piece,cutters));
     if(!snapped) return invalid(REASON_UNSETTLED,piece);
     const poly=simplify(snapped);
@@ -432,8 +495,10 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
     // difference removes the collapsed connector before choosing the host leg.
     for(const part of check) {
       if(signedArea(part)<0) {holes.push(part);continue;}
-      const contact=collinearOverlap(host,part);
-      if(contact>EPS) candidates.push({poly:part,contact});
+      for(const wall of host?[host]:outsideWalls) {
+        const contact=collinearOverlap(wall,part);
+        if(contact>EPS) candidates.push({poly:part,contact});
+      }
     }
   }
   if(!candidates.length) {
@@ -443,15 +508,16 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
   }
   candidates.sort((a,b)=>b.contact-a.contact);
   let finalPoly=candidates[0].poly;
+  // Choose a roofable contact only on the winning piece, like the server's
+  // unhosted path. A roof must never switch to a smaller disconnected piece.
+  host ??= porchHost(finalPoly,outsideWalls,rooms,roof);
   if(holes.some(hole=>inside(finalPoly,hole[0]))) return invalid(REASON_ENCLOSED,finalPoly);
   if(signedArea(finalPoly)*signedArea(initialPoly)<0) finalPoly.reverse();
   let start=0;
   for(let i=1;i<finalPoly.length;i++) if(dist(finalPoly[i],initialPoly[0])<dist(finalPoly[start],initialPoly[0])) start=i;
   finalPoly=[...finalPoly.slice(start),...finalPoly.slice(0,start)];
   if(tooThin(finalPoly,host)) return invalid(clipped||finalPoly.length>4?REASON_CLIPPED_SMALL:REASON_TOO_SMALL,finalPoly);
-  if(roof!=='none') {
-    if(finalPoly.some((a,i)=>{const b=finalPoly[(i+1)%finalPoly.length];return Math.abs(a[0]-b[0])>EPS&&Math.abs(a[1]-b[1])>EPS;})) return invalid(REASON_ANGLED_ROOF,finalPoly);
-    if(porchTurnsCorner(finalPoly,host,rooms,outsideWalls)) return invalid(REASON_TURN,finalPoly);
-  }
+  const roofReason=porchRoofReason(finalPoly,host,rooms,outsideWalls,roof);
+  if(roofReason)return invalid(roofReason,finalPoly);
   return {polygon:finalPoly,host:host.id};
 }
