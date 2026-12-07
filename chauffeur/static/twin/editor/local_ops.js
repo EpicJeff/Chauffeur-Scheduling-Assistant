@@ -7,6 +7,17 @@ import { roomSide, stairRef, stairSide, sideHandleEdges, openSpans, porchStairFr
 import { normalizeLook, YARD_LOOK_FIELDS } from '../yard_look.js';
 import { isSupported } from '../roof_supports.js';
 import { rectangleEdgeIndices } from '../twin_roof.js';
+import { openingFloor } from '../twin_floors.js';
+
+export const roofPlate = (building, roof) => roof.plate ?? (building.roof?.sections || [])
+  .find(s => (s.roof || s.id) === roof.id && !s.dormer_of)?.plate;
+
+function syncRoofChoices(b) {
+  const choices = (b.roof?.sections || []).filter(s => s.src?.person && s.block && !s.dormer_of && Math.max(...s.rect.map((v, i) => Math.abs(v - s.block[i]))) <= 1)
+    .map(s => ({ ...Object.fromEntries(['kind', 'ridge', 'ends', 'pitch', 'plate', 'overhang', 'low_side', 'support', 'host', 'thickness_ft', 'fascia', 'gable_beam', 'gable_ends', 'roof_frame', 'materials', 'underside', 'wall_attachments', 'edges'].filter(k => k in s).map(k => [k, structuredClone(s[k])])), rect: structuredClone(s.block), src: { person: true } }));
+  if (choices.length) b.roof.choices = choices;
+  else if (b.roof) delete b.roof.choices;
+}
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
 const delta = (a, b) => a.map((v, i) => v - b[i]);
@@ -19,38 +30,49 @@ const cross = (a, b) => a[0] * b[1] - a[1] * b[0];
 
 // Stair edits keep the server's rise/run limits. A rigid move/turn also
 // checks its footprint against real walls before the gizmo draws it there.
-export function stairProblem(building, stair) {
+export function stairProblem(building, stair, previous = null) {
   const level = building.levels.find(l => l.id === stair.level), start = level?.elevation || 0;
   const rise = stair.rise_to - start, d = delta(stair.to, stair.from), run = Math.hypot(...d);
   if (rise <= 0) return 'The stair must reach above its starting level.';
   if (rise > run + EPS) return 'Make the stair longer (maximum pitch is 45 degrees).';
   if (rise < run * Math.tan(20 * Math.PI / 180) - EPS) return 'Make the stair shorter (minimum pitch is 20 degrees).';
-  const axis = d.map(v => v / run), normal = [-axis[1], axis[0]];
   for (const wall of building.walls || []) {
     if (wall.level !== stair.level || ['ghost', 'proposal'].includes(wall.state) || wall.kind === 'separator') continue;
-    const a = delta(wall.from, stair.from), z = delta(wall.to, stair.from);
-    const lo = [Math.min(dot(a, axis), dot(z, axis)), Math.min(dot(a, normal), dot(z, normal))];
-    const hi = [Math.max(dot(a, axis), dot(z, axis)), Math.max(dot(a, normal), dot(z, normal))];
-    const half = (wall.thickness || 0) / 2;
-    if (hi[0] + half <= EPS || lo[0] - half >= run - EPS || hi[1] + half <= -stair.width / 2 + EPS || lo[1] - half >= stair.width / 2 - EPS) continue;
-    // Clip the wall segment to the stair rectangle in its own frame.
-    let t0 = 0, t1 = 1;
-    for (const [dir, min, max] of [[axis, -half, run + half], [normal, -stair.width / 2 - half, stair.width / 2 + half]]) {
-      const x = dot(a, dir), v = dot(delta(z, a), dir);
-      if (Math.abs(v) < EPS) { if (x <= min + EPS || x >= max - EPS) t1 = -1; }
-      else { const ends = [(min - x) / v, (max - x) / v].sort((x, y) => x - y); t0 = Math.max(t0, ends[0]); t1 = Math.min(t1, ends[1]); }
-    }
-    if (t1 < t0 + EPS) continue;
-    const point = shifted(wall.from, delta(wall.to, wall.from).map(v => v * (t0 + t1) / 2));
-    const height = Math.max(0, Math.min(run, dot(delta(point, stair.from), axis))) / run * rise;
-    if (height >= (wall.height || level?.ceiling || 8) - EPS) continue;
-    const wallRun = Math.hypot(...delta(wall.to, wall.from)), along = Math.hypot(...delta(point, wall.from));
-    if ((building.openings || []).some(o => o.wall === wall.id && o.state !== 'ghost'
-      && along - stair.width / 2 >= o.at - o.width / 2 && along + stair.width / 2 <= o.at + o.width / 2
-      && height >= o.sill && height + 6 <= o.head && along <= wallRun)) continue;
+    if (!stairWallBlocked(building, stair, wall)) continue;
+    const oldStair = previous?.stairs?.find(s => s.id === stair.id), oldWall = previous?.walls?.find(w => w.id === wall.id);
+    if (oldStair && oldWall && stairWallBlocked(previous, oldStair, oldWall)) continue;
     return 'The stairs would run into a wall.';
   }
   return null;
+}
+
+function stairWallBlocked(building, stair, wall) {
+  const level = building.levels.find(l => l.id === stair.level), rise = stair.rise_to - (level?.elevation || 0);
+  const d = delta(stair.to, stair.from), run = Math.hypot(...d), axis = d.map(v => v / run), normal = [-axis[1], axis[0]];
+  const a = delta(wall.from, stair.from), z = delta(wall.to, stair.from);
+  const lo = [Math.min(dot(a, axis), dot(z, axis)), Math.min(dot(a, normal), dot(z, normal))];
+  const hi = [Math.max(dot(a, axis), dot(z, axis)), Math.max(dot(a, normal), dot(z, normal))];
+  const half = (wall.thickness || 0) / 2;
+  if (hi[0] + half <= EPS || lo[0] - half >= run - EPS || hi[1] + half <= -stair.width / 2 + EPS || lo[1] - half >= stair.width / 2 - EPS) return false;
+  // Clip the wall segment to the stair rectangle in its own frame.
+  let t0 = 0, t1 = 1;
+  for (const [dir, min, max] of [[axis, -half, run + half], [normal, -stair.width / 2 - half, stair.width / 2 + half]]) {
+    const x = dot(a, dir), v = dot(delta(z, a), dir);
+    if (Math.abs(v) < EPS) { if (x <= min + EPS || x >= max - EPS) t1 = -1; }
+    else { const ends = [(min - x) / v, (max - x) / v].sort((x, y) => x - y); t0 = Math.max(t0, ends[0]); t1 = Math.min(t1, ends[1]); }
+  }
+  if (t1 < t0 + EPS) return false;
+  const point = shifted(wall.from, delta(wall.to, wall.from).map(v => v * (t0 + t1) / 2));
+  const height = Math.max(0, Math.min(run, dot(delta(point, stair.from), axis))) / run * rise;
+  if (height >= (wall.height || level?.ceiling || 8) - EPS) return false;
+  const wallRun = Math.hypot(...delta(wall.to, wall.from)), along = Math.hypot(...delta(point, wall.from));
+  if ((building.openings || []).some(o => {
+    if (o.wall !== wall.id || ['ghost', 'proposal'].includes(o.state)) return false;
+    const offset = openingFloor(building, wall, o.at).offset;
+    return along - stair.width / 2 >= o.at - o.width / 2 && along + stair.width / 2 <= o.at + o.width / 2
+      && height >= offset + o.sill && height + 6 <= offset + o.head && along <= wallRun;
+  })) return false;
+  return true;
 }
 
 // Same open-segment intersection and collinear overlap as twin_model_ops.
@@ -568,6 +590,17 @@ function followLocalPosts(before, after) {
 
 function applyOne(plan, operation, mutable = false) {
   const copy = () => mutable ? plan : structuredClone(plan);
+  if (operation.op === 'set_foundation') {
+    const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
+    if (!b) throw new LocalMissing('That building is missing.');
+    const f = operation.foundation;
+    // Only the gizmo's offset edit is previewed; other foundation edits use the server.
+    if (b.foundation?.mode !== 'auto' || f?.mode !== 'auto' || !Number.isFinite(f.offset_ft) || Math.abs(f.offset_ft) > 50
+      || JSON.stringify({ ...f, offset_ft: 0 }) !== JSON.stringify({ ...b.foundation, offset_ft: 0 })) return null;
+    if (f.offset_ft === (b.foundation.offset_ft || 0)) return null;
+    b.foundation = structuredClone(f); b.foundation_src = { person: true };
+    return { plan: preview, building: b.id, level: null, touched: null };
+  }
   if (['move_building', 'rotate_building', 'move_roof', 'update_stair'].includes(operation.op)) {
     const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
     if (!b) throw new LocalMissing('That building is missing.');
@@ -602,6 +635,7 @@ function applyOne(plan, operation, mutable = false) {
       });
       for (const s of b.roof?.sections || []) if ((s.roof || s.id) === roof.id) {
         s.rect = s.rect.map((v, i) => v + operation.by[i % 2]);
+        if (Array.isArray(s.dormer_of) && s.dormer_of.length === 4) s.dormer_of = s.dormer_of.map((v, i) => v + operation.by[i % 2]);
         if (s.roof_frame) s.roof_frame.origin = shifted(s.roof_frame.origin, operation.by);
         for (const p of Object.values(s.support?.at || {})) p.splice(0, 2, ...shifted(p, operation.by));
         s.edges?.forEach((edge, i) => {
@@ -615,7 +649,11 @@ function applyOne(plan, operation, mutable = false) {
       }
       const sections = new Set((b.roof?.sections || []).filter(s => (s.roof || s.id) === roof.id).map(s => s.id));
       for (const p of b.openings || []) if (p.gable && (sections.has(p.section) || p.gable.roof === roof.id)) {
-        for (const [i, key] of ['x', 'y'].entries()) if (Number.isFinite(p[key])) p[key] += operation.by[i];
+        // Flatten refreshes the coordinate along the gable edge; the other
+        // legacy coordinate is metadata, not the connected host's position.
+        const section = b.roof?.sections?.find(s => s.id === p.section);
+        const axis = section?.ridge === 'y' ? 0 : 1, key = axis ? 'y' : 'x';
+        if (Number.isFinite(p[key])) p[key] += operation.by[axis];
         if (p.position) p.position = [...shifted(p.position.slice(0, 2), operation.by), p.position[2]];
       }
       return { plan: preview, building: b.id, level: roof.level, touched: { roofs: [roof.id] } };
@@ -626,8 +664,19 @@ function applyOne(plan, operation, mutable = false) {
     const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
     const p = operation.field === 'base' ? b?.id === operation.id ? b : null : b?.rooms?.find(r => r.id === operation.id);
     if (!p) throw new LocalMissing('That piece is missing.');
+    if (['ghost', 'proposal'].includes(p.state) || operation.value === (p[operation.field] || 0)) return null;
     if (!Number.isFinite(operation.value) || Math.abs(operation.value) > (operation.field === 'base' ? 50 : 10)) return null;
     p[operation.field] = operation.value;
+    if (operation.field === 'floor_offset_ft') for (const list of ['items', 'anchors', 'devices']) for (const piece of b[list] || []) {
+      if (piece.host?.floor === p.id && 'position' in piece) piece.position = hostPoint(b, piece.host, piece.offset || 0);
+    }
+    if (operation.field === 'floor_offset_ft') for (const opening of b.openings || []) {
+      const wall = b.walls.find(w => w.id === opening.wall);
+      if (!wall) continue;
+      const floor = openingFloor(b, wall, opening.at);
+      if (floor.offset) opening.floor_reference_ft = floor.offset; else delete opening.floor_reference_ft;
+      if (floor.step_down_ft) opening.step_down_ft = floor.step_down_ft; else delete opening.step_down_ft;
+    }
     return { plan: preview, building: b.id, level: p.level || null, touched: p === b ? null : { rooms: [p.id] } };
   }
   if (operation.op === 'set' && operation.field === 'plate') {
@@ -640,14 +689,20 @@ function applyOne(plan, operation, mutable = false) {
       const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
       const next = b.roofs.find(r => r.id === roof.id);
       const sections = (b.roof?.sections || []).filter(s => (s.roof || s.id) === roof.id);
-      const by = operation.value - (next.plate ?? sections.find(s => !s.dormer_of)?.plate);
+      const by = operation.value - roofPlate(b, next);
+      if (!Number.isFinite(by) || by === 0) return null;
       next.plate = operation.value; (next.src ||= {}).person = true;
-      for (const s of sections) s.plate += by;
-      for (const choice of b.roof?.choices || []) if (sections.some(s => !s.dormer_of && (s.block || s.rect)?.every((v, i) => Math.abs(v - choice.rect?.[i]) < 1e-6))) choice.plate = operation.value;
+      for (const s of sections) {
+        s.plate += by;
+        if (!s.dormer_of) s.src = { ...s.src, person: true };
+      }
+      syncRoofChoices(b);
       for (const list of ['items', 'anchors', 'devices']) for (const p of b[list] || []) if (p.host?.roof === roof.id && 'position' in p) {
         try { p.position = hostPoint(b, p.host, p.offset || 0); } catch { /* Server judges missing hosts. */ }
       }
-      return { plan: preview, building: b.id, level: roof.level, touched: { roofs: [roof.id] } };
+      const orderedLevels = [...(b.levels || [])].sort((a, c) => c.elevation - a.elevation);
+      const level = sections.find(s => !s.dormer_of)?.level || roof.level || orderedLevels.find(l => l.elevation + .5 < next.plate)?.id || b.levels?.[0]?.id || null;
+      return { plan: preview, building: b.id, level, touched: { roofs: sections.length ? sections.map(s => s.id) : [roof.id] } };
     }
   }
   if (STAIR_OPS.includes(operation.op)) {
@@ -943,10 +998,7 @@ function applyOne(plan, operation, mutable = false) {
         if (!record || !('overhang' in record)) d.overhang = section.overhang;
       }
     }
-    const choices = (b.roof?.sections || []).filter(s => s.src?.person && s.block && !s.dormer_of && Math.max(...s.rect.map((v, i) => Math.abs(v - s.block[i]))) <= 1)
-      .map(s => ({ ...Object.fromEntries(['kind', 'ridge', 'ends', 'pitch', 'plate', 'overhang', 'low_side', 'support', 'host', 'thickness_ft', 'fascia', 'gable_beam', 'gable_ends', 'roof_frame', 'materials', 'underside', 'wall_attachments', 'edges'].filter(k => k in s).map(k => [k, structuredClone(s[k])])), rect: structuredClone(s.block), src: { person: true } }));
-    if (choices.length) b.roof.choices = choices;
-    else if (b.roof) delete b.roof.choices;
+    syncRoofChoices(b);
     const orderedLevels = [...(b.levels || [])].sort((a, c) => c.elevation - a.elevation);
     const levelId = section.level || roof?.level || orderedLevels.find(l => l.elevation + .5 < section.plate)?.id || b.levels?.[0]?.id || null;
     return { plan: preview, building: b.id, level: levelId, touched: { roofs: [section.id] } };
@@ -998,6 +1050,7 @@ function applyOne(plan, operation, mutable = false) {
     const piece = (building?.devices || (!operation.building && preview.site?.devices))?.find(p => p.device === operation.device);
     if (!piece || !operation.host || operation.anchor) return null;
     piece.host = structuredClone(operation.host);
+    delete piece.position;
     for (const key of ['offset', 'rotation', 'facing_deg', 'orientation']) if (operation[key] !== undefined) piece[key] = operation[key];
     const opening = building?.openings?.find(p => p.id === piece.host.opening);
     return { plan: preview, building: building?.id || null,

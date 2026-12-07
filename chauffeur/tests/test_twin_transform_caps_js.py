@@ -159,6 +159,11 @@ near(transformCaps(rotatedRoof,sr('roof','gable')).frame.yaw,90,'roof local head
 const ghost=structuredClone(structure);ghost.buildings[0].rooms[1].state='ghost';
 assert.equal(transformCaps(ghost,sr('porch_post','post:porch:0')),null);
 assert.equal(transformCaps(ghost,sr('porch_stair','pstair:porch:0')),null);
+for(const [list,id,kind] of [['rooms','porch','porch_post'],['rooms','porch','porch_stair'],['roofs','gable','roof'],['rooms','r','room'],['stairs','stair','stair']]){
+ const proposal=structuredClone(structure);proposal.buildings[0][list].find(p=>p.id===id).state='proposal';
+ const target=kind==='porch_post'?'post:porch:0':kind==='porch_stair'?'pstair:porch:0':id;
+ assert.equal(transformCaps(proposal,sr(kind,target)),null,'proposal '+kind);
+}
 console.log('PASS structure transform caps and origins');
 """
 

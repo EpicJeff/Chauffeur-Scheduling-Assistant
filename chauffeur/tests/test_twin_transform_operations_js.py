@@ -165,7 +165,7 @@ console.log('PASS extended transform operations, previews, lamp anchors and bake
 """
 
 STRUCTURE_DRIVER = STRUCTURE_COMMON + r"""
-const {applyLocal,moveProblem} = await import(file('static/twin/editor/local_ops.js'));
+const {applyLocal,moveProblem,stairProblem} = await import(file('static/twin/editor/local_ops.js'));
 const original=JSON.stringify(structure);
 const op=(kind,id,delta)=>transformOperation(structure,sr(kind,id),delta);
 const preview=o=>{assert.ok(o);const result=applyLocal(structure,o);assert.ok(result,'local preview for '+JSON.stringify(o));return result.plan.buildings[0];};
@@ -186,6 +186,46 @@ const legacyRoof=structuredClone(structure);delete legacyRoof.buildings[0].roofs
 legacyRoof.buildings[0].roof={sections:[{id:'gable',rect:[0,0,20,20],plate:9}]};
 n=applyLocal(legacyRoof,{op:'set',building:'b',id:'gable',field:'plate',value:10}).plan.buildings[0];
 near(n.roof.sections[0].plate,10,'legacy cached roof plate');
+near(transformCaps(legacyRoof,sr('roof','gable')).frame.origin[2],9,'legacy origin plate fallback');
+near(transformOperation(legacyRoof,sr('roof','gable'),{move:[0,0,1]}).value,10,'legacy lift plate fallback');
+assert.equal(applyLocal(legacyRoof,{op:'set',building:'b',id:'gable',field:'plate',value:9}),null,'plate unchanged');
+delete legacyRoof.buildings[0].roof.sections[0].plate;
+assert.equal(applyLocal(legacyRoof,{op:'set',building:'b',id:'gable',field:'plate',value:10}),null,'missing plate cannot preview');
+assert.ok(transformOperation(legacyRoof,sr('roof','gable'),{move:[1,0,0]}),'missing local preview still emits a legal server op');
+const auto=structuredClone(structure);auto.buildings[0].foundation={mode:'auto',offset_ft:2,thickness_ft:1};
+const lift=transformOperation(auto,sr('building','b'),{move:[0,0,3]});
+assert.equal(lift.op,'set_foundation');near(lift.foundation.offset_ft,5,'auto foundation lift');
+const lifted=applyLocal(auto,lift).plan;
+near(transformCaps(lifted,sr('building','b')).frame.origin[2]-transformCaps(auto,sr('building','b')).frame.origin[2],3,'auto lift moves drawn origin');
+for(const state of ['ghost','proposal']){
+ const unavailable=structuredClone(structure);unavailable.buildings[0].rooms[0].state=state;
+ assert.equal(applyLocal(unavailable,{op:'set',building:'b',id:'r',field:'floor_offset_ft',value:1}),null,state+' floor');
+}
+assert.equal(applyLocal(structure,{op:'set',building:'b',id:'r',field:'floor_offset_ft',value:.5}),null,'unchanged floor');
+const floorHosted=structuredClone(structure);
+for(const list of ['items','anchors','devices'])floorHosted.buildings[0][list]=[{id:list,host:{floor:'r',u:.5,v:.5},offset:2,position:[10,10,2.5]}];
+const raised=applyLocal(floorHosted,{op:'set',building:'b',id:'r',field:'floor_offset_ft',value:1.5}).plan.buildings[0];
+for(const list of ['items','anchors','devices'])near(raised[list][0].position[2],3.5,list+' cached floor height');
+// Two disjoint gable ends share x=20; the flattened second-wing opening
+// must resolve the overlapping section span rather than the first edge.
+const wings=structuredClone(structure),wb=wings.buildings[0];
+wb.roofs[0].area=[[0,0],[20,0],[20,5],[10,5],[10,15],[20,15],[20,20],[0,20]];
+wb.roofs[0].edges=Array.from({length:8},()=>({setting:'gable'}));
+wb.roof={sections:[{id:'wing',roof:'gable',ridge:'x',rect:[0,15,20,20],plate:9}]};
+wb.openings.push({id:'wing-window',kind:'window',section:'wing',gable:'rear',x:20,y:17.5,width:1,sill:1,head:3});
+nearAll(transformCaps(wings,sr('opening','wing-window')).frame.origin,[20,17.5,11],'second collinear gable edge');
+near(transformOperation(wings,sr('opening','wing-window'),{move:[0,.25,0]}).at,2.75,'second wing projection');
+// Existing contact may slide parallel, while a newly crossed wall still refuses.
+const flush=structuredClone(structure);flush.buildings[0].walls.push({id:'flush',level:'L',from:[0,11.5],to:[20,11.5],height:9,thickness:.5});
+assert.ok(transformOperation(flush,sr('stair'),{move:[1,0,0]}),'stair slides beside an existing wall');
+const passage=structuredClone(structure),pb=passage.buildings[0];
+pb.stairs=[{id:'pass',level:'L',from:[0,0],to:[12,0],width:2,rise_to:9}];
+pb.walls=[{id:'pass-wall',level:'L',from:[6,-10],to:[6,10],height:12,thickness:.5}];
+pb.openings=[{id:'pass-door',wall:'pass-wall',at:10,width:4,sill:0,head:11}];
+pb.rooms=[{id:'raised',level:'L',polygon:[[-1,-11],[13,-11],[13,11],[-1,11]],floor_offset_ft:5}];
+assert.match(stairProblem(pb,pb.stairs[0]),/wall/,'opening floor offset blocks low stair');
+pb.rooms[0].floor_offset_ft=0;
+assert.equal(stairProblem(pb,pb.stairs[0]),null,'same opening passes at level floor');
 o=op('porch_post','post:porch:0',{move:[1,0,7]});assert.equal(o.op,'update_porch_post');preview(o);
 o=op('porch_stair','pstair:porch:0',{move:[1,0,7]});assert.equal(o.op,'update_porch_stair');nearAll(preview(o).porches_detail[0].stairs[0].at,[11,-8],'porch stair moves');
 assert.equal(op('porch_stair','pstair:porch:0',{move:[0,.5,0]}),null,'snapped porch stair does not change');

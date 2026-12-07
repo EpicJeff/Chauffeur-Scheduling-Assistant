@@ -1353,10 +1353,11 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person'):
             # Converting through one rectangle loses that contract on compound
             # roofs (and needlessly rewrites asymmetric edge pitches).
             value = _positive(op.get('value'))
-            if value == piece['plate']:
+            if value == piece.get('plate'):
                 raise Refused('Nothing changed')
             piece['plate'] = value
-            _person(piece)
+            if actor == 'person':
+                _person(piece)
             return
         # Reuse the established field validation and window-bearing gable guard,
         # then translate the section's changed planes back to its area edges.
@@ -1393,6 +1394,11 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person'):
         piece[op['field']] = deepcopy(checked[op['field']])
     else:
         piece.pop(op['field'], None)
+    if kind == 'room' and op['field'] == 'floor_offset_ft':
+        for collection in ('items', 'anchors', 'devices'):
+            for hosted in building.get(collection, []):
+                if hosted.get('host', {}).get('floor') == piece['id'] and 'position' in hosted:
+                    hosted['position'] = hosts.world_point(building, hosted['host'], hosted.get('offset', 0))
     if kind == 'building' and op['field'] in ('position', 'rotation'):
         piece['position_from'] = 'person'
     if kind == 'opening':

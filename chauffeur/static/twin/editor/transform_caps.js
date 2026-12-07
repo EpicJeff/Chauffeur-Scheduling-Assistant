@@ -7,8 +7,8 @@ import { shapeCentre, transformShape, shapeOperation } from './site_shapes.js';
 import { openingFloor, roomFloor } from '../twin_floors.js';
 import { contains } from '../twin_generator.js';
 import { roofPoint } from '../roof_supports.js';
-import { findPorchStair } from '../porch_stairs.js';
-import { applyLocal, moveProblem, stairProblem } from './local_ops.js';
+import { findPorchStair, stairSide, porchStairFrame } from '../porch_stairs.js';
+import { applyLocal, moveGesture, movePreview, moveProblem, stairProblem, roofPlate } from './local_ops.js';
 
 const clamp = v => Math.max(.05, Math.min(20, v));
 const wrap = v => (v % 360 + 360) % 360;
@@ -82,7 +82,7 @@ export function transformRecord(plan, ref) {
     }
   } else r = groupRecord(plan, { ...ref, pieceId: id, buildingId: bid ?? null });
   const room = r?.porchId && r.building.rooms?.find(p => p.id === r.porchId);
-  return r && r.piece.state !== 'ghost' && r.porch?.state !== 'ghost' && room?.state !== 'ghost' ? r : null;
+  return r && ![r.piece, r.porch, room].some(p => ['ghost', 'proposal'].includes(p?.state)) ? r : null;
 }
 
 // Returns null when the piece takes no gizmo at all.
@@ -218,7 +218,7 @@ export function transformOrigin(plan, r) {
     return [w.from[0] + d[0] * at, w.from[1] + d[1] * at,
       (w.gable ? w.plate : (r.building.levels.find(l => l.id === w.level)?.elevation || 0) + openingFloor(r.building, w, at).offset) + (p.sill + p.head) / 2];
   }
-  if (r.kind === 'roof') return [...roofPoint(p, meanPoint(p.area)), p.plate];
+  if (r.kind === 'roof') return [...roofPoint(p, meanPoint(p.area)), roofPlate(r.building, p)];
   if (r.kind === 'porch_post' || r.kind === 'porch_stair') {
     const room = r.building.rooms?.find(q => q.id === r.porchId), l = r.building.levels?.find(l => l.id === (room?.level || r.porch.level));
     return [...p.at, (r.porch.floor ?? l?.elevation ?? 0) + (room?.floor_offset_ft || 0)];
@@ -272,8 +272,12 @@ function openingWall(r) {
   const roof = b.roofs?.find(q => q.id === (p.gable?.roof || section?.roof || section?.id) && q.state !== 'ghost');
   let edge = p.gable?.edge, area = roof?.area;
   if (!Number.isInteger(edge) && section?.rect?.length === 4) {
-    const axis = section.ridge === 'y' ? 1 : 0, end = section.rect[axis + (p.gable === 'front' ? 0 : 2)];
-    edge = area?.findIndex((a, i) => Math.abs(a[axis] - end) < 1e-4 && Math.abs(area[(i + 1) % area.length][axis] - end) < 1e-4);
+    const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis, end = section.rect[axis + (p.gable === 'front' ? 0 : 2)];
+    edge = area?.findIndex((a, i) => {
+      const z = area[(i + 1) % area.length];
+      return Math.abs(a[axis] - end) < 1e-4 && Math.abs(z[axis] - end) < 1e-4
+        && Math.max(a[other], z[other]) > section.rect[other] - 1e-4 && Math.min(a[other], z[other]) < section.rect[other + 2] + 1e-4;
+    });
     if (edge == null || edge < 0) {
       const other = 1 - axis, lo = section.rect[other], hi = section.rect[other + 2], front = p.gable === 'front';
       area = axis === 0 ? [[end, front ? hi : lo], [end, front ? lo : hi]] : [[front ? lo : hi, end], [front ? hi : lo, end]];
@@ -326,8 +330,12 @@ function structureOperation(plan, r, c, delta) {
     }
     if (by[2] && c.move.z) {
       const field = { building: 'base', room: 'floor_offset_ft', roof: 'plate' }[r.kind];
-      if (field) {
-        const value = (p[field] || 0) + by[2];
+      if (r.kind === 'building' && p.foundation?.mode === 'auto') {
+        const foundation = { ...p.foundation, offset_ft: (p.foundation.offset_ft || 0) + by[2] };
+        if (Math.abs(foundation.offset_ft) > 50) throw new Error('Keep the foundation offset from -50 to 50 ft.');
+        ops.push({ op: 'set_foundation', building: b.id, foundation });
+      } else if (field) {
+        const value = (field === 'plate' ? roofPlate(b, p) : p[field] || 0) + by[2];
         if (field === 'base' && Math.abs(value) > 50) throw new Error('Keep the building base from -50 to 50 ft.');
         if (field === 'floor_offset_ft' && Math.abs(value) > 10) throw new Error('Keep the floor offset from -10 to 10 ft.');
         if (field === 'plate' && value <= 0) throw new Error('Choose a positive roof plate height.');
@@ -358,17 +366,43 @@ function structureOperation(plan, r, c, delta) {
   const finite = v => typeof v === 'number' ? Number.isFinite(v) && Math.abs(v) <= 1e5
     : v && typeof v === 'object' ? Object.values(v).every(finite) : true;
   if (!finite(operation)) throw new Error('Choose finite transform distances within 100000 ft.');
-  // Validate the same local geometry that the gizmo will draw. No server-only
-  // fallback: a refused preview cannot become an invisible committed move.
+  // Geometry validity and preview eligibility are separate: applyLocal may
+  // defer dependent geometry to the authoritative server answer.
+  for (const member of operation.op === 'batch' ? operation.ops : [operation]) {
+    if (['move_room', 'move_wall'].includes(member.op)) {
+      const kind = member.op === 'move_room' ? 'room' : 'wall';
+      const gesture = moveGesture(plan, { kind, building: b.id, id: member[kind] });
+      const reason = moveProblem(plan, movePreview(plan, gesture, member.by, false), b.id);
+      if (reason) throw new Error(reason);
+    }
+    if (r.kind === 'stair') {
+      const reason = stairProblem(b, { ...p, ...member }, b);
+      if (reason) throw new Error(reason);
+    }
+    if (r.kind === 'porch_stair') {
+      const outline = b.rooms?.find(q => q.id === r.porchId) || { ...r.porch, kind: 'porch' };
+      const moved = { ...p, at: member.at }, frame = porchStairFrame(b, outline, moved);
+      if (!stairSide(b, outline, moved) || !frame || (r.porch.stairs || []).some((s, i) => {
+        if (i === r.index) return false;
+        const other = porchStairFrame(b, outline, s);
+        return other && other.edge === frame.edge && Math.min(frame.start + frame.length, other.start + other.length) > Math.max(frame.start, other.start) + 1e-9;
+      })) throw new Error('Keep the stairs on a clear open porch side.');
+    }
+  }
+  if (r.kind === 'opening') {
+    const next = structuredClone(b), opening = next.openings.find(q => q.id === p.id);
+    for (const key of ['at', 'width', 'sill', 'head']) if (key in operation) opening[key] = operation[key];
+    validateOpening(next, p.id);
+  }
   const preview = applyLocal(plan, operation);
-  if (!preview) throw new Error(r.kind === 'porch_stair' ? 'Keep the stairs on a clear open porch side.' : 'This piece cannot go there.');
+  if (!preview) return operation;
   if (['porch_post', 'porch_stair'].includes(r.kind) && same(transformRecord(preview.plan, r.ref)?.piece.at, p.at)) return null;
   if (r.kind === 'room' || r.kind === 'wall') {
     const reason = moveProblem(plan, preview.plan, b.id); if (reason) throw new Error(reason);
   }
   if (r.kind === 'stair') {
     const next = preview.plan.buildings.find(q => q.id === b.id);
-    const reason = stairProblem(next, next.stairs.find(q => q.id === p.id)); if (reason) throw new Error(reason);
+    const reason = stairProblem(next, next.stairs.find(q => q.id === p.id), b); if (reason) throw new Error(reason);
   }
   if (r.kind === 'opening') validateOpening(preview.plan.buildings.find(q => q.id === b.id), p.id);
   return operation;

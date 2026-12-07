@@ -29,6 +29,83 @@ def house():
 
 
 class TransformFields(unittest.TestCase):
+    def structure_model(self):
+        from test_twin_transform_caps_js import STRUCTURE_COMMON
+        from services import twin_model
+        code, output = run_node(PRELUDE + STRUCTURE_COMMON + "console.log(JSON.stringify(structure));", {'root': ROOT.as_posix()})
+        self.assertEqual(code, 0, output)
+        return twin_model.normalize(json.loads(output))[0]
+
+    def test_roof_hosted_wall_and_room_moves_wait_for_server(self):
+        source = self.structure_model()
+        b = source['buildings'][0]
+        b['roofs'] = b['roofs'][:1]
+        for edge, wall in zip(b['roofs'][0]['edges'], ['w', 'w1', 'w2', 'w3']):
+            edge.update(wall=wall, wall_offset=0)
+        b['items'].append({'id': 'roof-chair', 'asset': 'chair', 'host': {'roof': 'gable', 'edge': 0, 'at': 4, 'z': 1}})
+        code, output = run_node(PRELUDE + r"""
+const {transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+console.log(JSON.stringify([['wall','w',[0,-1,0]],['room','r',[1,0,0]]].map(([kind,id,move])=>{
+ const operation=transformOperation(input.plan,{kind,id,building:'b'},{move});
+ assert.ok(operation);assert.equal(applyLocal(input.plan,operation),null,'roof hosts defer preview');return operation;
+})));
+""", {'root': ROOT.as_posix(), 'plan': twin_model_bridge.flatten(source)})
+        self.assertEqual(code, 0, output)
+        for operation in json.loads(output):
+            with self.subTest(op=operation['op']):
+                changed, _ = twin_model_ops.apply(source, operation)
+                self.assertNotEqual(changed, source)
+
+    def test_properties_plate_render_parity_and_actor(self):
+        for rid in ['gable', 'corner']:
+            with self.subTest(roof=rid):
+                source = self.structure_model()
+                b = source['buildings'][0]
+                roof = next(r for r in b['roofs'] if r['id'] == rid)
+                roof.update(state='settled', src={'sheet': 'fixture', 'page': 1, 'step': 'draft'}, block=[0, 0, 20, 20])
+                b['roofs'] = [roof]
+                b['openings'] = [o for o in b['openings'] if not o.get('gable')]
+                operation = dict(op='set', building='b', id=rid, field='plate', value=10)
+                answer, _ = twin_model_ops.apply(source, operation)
+                code, output = run_node(PRELUDE + r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {planRenderKey}=await import(file('static/twin/scene_parity.js'));
+const before=JSON.stringify(input.plan),local=applyLocal(input.plan,input.operation);
+assert.ok(local);assert.equal(planRenderKey(local.plan),planRenderKey(input.answer),'Properties plate render parity');
+const sections=local.plan.buildings[0].roof.sections;
+assert.deepEqual(local.touched.roofs,sections.map(s=>s.id));assert.equal(local.level,'L');
+assert.ok(sections.every(s=>s.src.person));
+assert.equal(applyLocal(input.plan,{...input.operation,value:9}),null,'unchanged plate');
+assert.equal(applyLocal(input.plan,{...input.operation,value:NaN}),null,'nonfinite plate');
+assert.equal(JSON.stringify(input.plan),before,'input preserved');
+console.log('PASS Properties plate '+input.operation.id);
+""", {'root': ROOT.as_posix(), 'plan': twin_model_bridge.flatten(source), 'answer': twin_model_bridge.flatten(answer), 'operation': operation})
+                self.assertEqual(code, 0, output)
+                automatic, _ = twin_model_ops.apply(source, operation, actor='auto')
+                self.assertFalse(automatic['buildings'][0]['roofs'][0].get('src', {}).get('person'))
+                for value in [0, -1, 100001, True, float('nan'), float('inf')]:
+                    with self.assertRaises(twin_model_ops.Refused):
+                        twin_model_ops.apply(source, {**operation, 'value': value})
+
+    def test_auto_foundation_gizmo_lift_server_round_trip(self):
+        source = self.structure_model()
+        source['buildings'][0]['foundation'] = dict(mode='auto', offset_ft=2, thickness_ft=1)
+        code, output = run_node(PRELUDE + r"""
+const {transformOperation,transformCaps}=await import(file('static/twin/editor/transform_caps.js'));
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const ref={kind:'building',id:'b'},operation=transformOperation(input.plan,ref,{move:[0,0,3]});
+assert.equal(operation.op,'set_foundation');const preview=applyLocal(input.plan,operation).plan;
+assert.equal(transformCaps(preview,ref).frame.origin[2]-transformCaps(input.plan,ref).frame.origin[2],3);
+console.log(JSON.stringify({operation,preview}));
+""", {'root': ROOT.as_posix(), 'plan': twin_model_bridge.flatten(source)})
+        self.assertEqual(code, 0, output)
+        case = json.loads(output)
+        answer, _ = twin_model_ops.apply(source, case['operation'])
+        self.assertEqual(answer['buildings'][0]['foundation'], case['preview']['buildings'][0]['foundation'])
+        self.assertEqual(answer['buildings'][0]['foundation']['offset_ft'], 5)
+        self.assertEqual(answer['buildings'][0]['base'], source['buildings'][0]['base'])
+
     def test_structure_operations_round_trip_and_preview(self):
         from test_twin_transform_caps_js import STRUCTURE_COMMON
         code, output = run_node(PRELUDE + STRUCTURE_COMMON + "console.log(JSON.stringify(structure));", {'root': ROOT.as_posix()})
