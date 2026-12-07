@@ -92,7 +92,7 @@ export function grassCovers(plan, outline = p => p) {
 }
 
 // Scalar prepared polygons avoid allocating vectors/edge arrays per candidate.
-function prepared(polygon, margin) {
+export function prepared(polygon, margin) {
   const len = polygon.length;
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   const ax = new Float64Array(len), ay = new Float64Array(len), bx = new Float64Array(len), by = new Float64Array(len);
@@ -110,7 +110,7 @@ function prepared(polygon, margin) {
   return {polygon, len, ax, ay, bx, by, dx, dy, lenSq, margin, marginSq: margin*margin, rectangle,
     x0: x0 - margin, x1: x1 + margin, y0: y0 - margin, y1: y1 + margin};
 }
-function contains(p, x, y, border = true) {
+export function contains(p, x, y, border = true) {
   if (x < p.x0 || x > p.x1 || y < p.y0 || y > p.y1) return false;
   if (p.rectangle && border) return true;
   let inside = false;
@@ -138,7 +138,8 @@ const JOINT_REACH = .36;
 // Feet a lawn root keeps from a paver's edge.
 export const PAVER_ROOT_MARGIN = .04;
 // Feet of shortening lawn past the lot line, and the open-share sample per side.
-const SKIRT = 4, SAMPLES = 96;
+export const SKIRT = 4;
+const SAMPLES = 96;
 // Performance budget (owner house, High, default zoomed-out orbit): <1M main
 // pass lawn triangles (was 2.73M), full density within 30 m, <=32 tile draws.
 // Live owner-house measurement remains the landing gate; never lower near density.
