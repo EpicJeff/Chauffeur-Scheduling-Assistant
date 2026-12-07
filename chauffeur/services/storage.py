@@ -8171,6 +8171,8 @@ def update_settings(settings_data: dict):
         settings_table.truncate()
         deletion.check()
         settings_table.insert(settings_data)
+    from services import usage_log
+    usage_log.invalidate_settings()
 
 # API Usage Tracker
 def get_mapbox_usage(month: str, endpoint: str) -> int:
@@ -8845,6 +8847,8 @@ def patch_settings(updates: dict) -> None:
         settings_table.truncate()
         deletion.check()
         settings_table.insert(current)
+    from services import usage_log
+    usage_log.invalidate_settings()
 
 def get_proposals(status: str = None) -> List[dict]:
     with db_lock:
