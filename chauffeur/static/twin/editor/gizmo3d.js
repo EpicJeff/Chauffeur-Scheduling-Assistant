@@ -22,6 +22,9 @@ const COLOR_HOVER = 0xffd23a;
 const COLOR_CENTER = 0xf4f5f7;
 const RING_RADIUS = 0.95;
 const ARC_SEGMENTS = 48;
+const ORTHO_AXIS_MIN_PROJ = 0.15;
+const ORTHO_PLANE_MIN_AREA = 0.15;
+const ORTHO_RING_MIN_DOT = Math.cos(80 * Math.PI / 180);
 const clamp = v => Math.max(0.05, Math.min(20, v));
 
 const AXIS_LOCAL = {
@@ -342,6 +345,13 @@ export function createGizmo3d({
     return len > 1e-12 ? [x / len, y / len, z / len] : [0, 0, 1];
   }
 
+  function worldToScreen(worldPt) {
+    view.camera.updateMatrixWorld(true);
+    const p = worldPt.clone().project(view.camera);
+    const rect = canvas.getBoundingClientRect();
+    return [rect.left + (p.x + 1) * rect.width / 2, rect.top + (1 - p.y) * rect.height / 2];
+  }
+
   function projectToScreen(building, pt, plan = getPlan()) {
     view.camera.updateMatrixWorld(true);
     const p = planToWorld(building, pt, plan).project(view.camera);
@@ -494,17 +504,23 @@ export function createGizmo3d({
     return yawFrame((currentSpace() === 'local' || intrinsicLocal) ? localYawRad : 0);
   }
 
-  function orthoOutAxis(axes) {
+  function orthoViewDir() {
     const cam = view.camera;
     if (!cam?.isOrthographicCamera) return null;
     const dir = new THREE.Vector3();
     cam.getWorldDirection(dir);
-    let best = 'z', bestDot = -1;
-    for (const a of ['x', 'y', 'z']) {
-      const d = Math.abs(axes[a].dot(dir));
-      if (d > bestDot) { bestDot = d; best = a; }
-    }
-    return best;
+    return dir.normalize();
+  }
+
+  function axisVisibleInOrtho(axisVec, camDir) {
+    if (!camDir) return true;
+    const d = axisVec.dot(camDir);
+    return Math.sqrt(Math.max(0, 1 - d * d)) >= ORTHO_AXIS_MIN_PROJ;
+  }
+
+  function planeVisibleInOrtho(normalVec, camDir) {
+    if (!camDir) return true;
+    return Math.abs(normalVec.dot(camDir)) >= ORTHO_PLANE_MIN_AREA;
   }
 
   function applyHighlight() {
@@ -595,31 +611,38 @@ export function createGizmo3d({
     const originWorld = planToWorld(r.building, originPlan, planNow);
     const frame = gesture ? gesture.frame : frameFor(r, tool);
     const axes = frame.axes;
-    const outAxis = orthoOutAxis(axes);
+    const camDir = orthoViewDir();
 
     const enabled = [];
     if (tool === 'move') {
-      const mx = !!caps.move.x && outAxis !== 'x';
-      const my = !!caps.move.y && outAxis !== 'y';
-      const mz = !!caps.move.z && outAxis !== 'z';
+      const mx = !!caps.move.x && axisVisibleInOrtho(axes.x, camDir);
+      const my = !!caps.move.y && axisVisibleInOrtho(axes.y, camDir);
+      const mz = !!caps.move.z && axisVisibleInOrtho(axes.z, camDir);
+      const pxy = mx && my && planeVisibleInOrtho(axes.z, camDir);
       if (mx) enabled.push(['gizmo_move_x', 'x']);
       if (my) enabled.push(['gizmo_move_y', 'y']);
       if (mz) enabled.push(['gizmo_move_z', 'z']);
-      if (mx && my) enabled.push(['gizmo_move_xy', 'xy']);
-      if (mx && mz) enabled.push(['gizmo_move_xz', 'xz']);
-      if (my && mz) enabled.push(['gizmo_move_yz', 'yz']);
-      if (mx && my && outAxis !== 'x' && outAxis !== 'y') enabled.push(['gizmo_move_free', 'free']);
+      if (pxy) enabled.push(['gizmo_move_xy', 'xy']);
+      if (mx && mz && planeVisibleInOrtho(axes.y, camDir)) enabled.push(['gizmo_move_xz', 'xz']);
+      if (my && mz && planeVisibleInOrtho(axes.x, camDir)) enabled.push(['gizmo_move_yz', 'yz']);
+      if (pxy) enabled.push(['gizmo_move_free', 'free']);
     } else if (tool === 'rotate') {
-      const rz = !!caps.rotate.z && (!outAxis || outAxis === 'z');
-      const rx = !!caps.rotate.x && (!outAxis || outAxis === 'x');
-      const ry = !!caps.rotate.y && (!outAxis || outAxis === 'y');
-      if (rz) enabled.push(['gizmo_turn', 'z']);
-      if (rx) enabled.push(['gizmo_turn_x', 'x']);
-      if (ry) enabled.push(['gizmo_turn_y', 'y']);
+      const candidates = [
+        ['gizmo_turn', 'z', !!caps.rotate.z],
+        ['gizmo_turn_x', 'x', !!caps.rotate.x],
+        ['gizmo_turn_y', 'y', !!caps.rotate.y],
+      ].filter(([, , ok]) => ok);
+      if (!camDir) {
+        for (const [kind, axis] of candidates) enabled.push([kind, axis]);
+      } else {
+        const facing = candidates.filter(([, axis]) => Math.abs(axes[axis].dot(camDir)) >= ORTHO_RING_MIN_DOT);
+        const shown = facing.length ? facing : candidates;
+        for (const [kind, axis] of shown) enabled.push([kind, axis]);
+      }
     } else if (tool === 'scale') {
-      const sx = !!caps.scale.x && outAxis !== 'x';
-      const sy = !!caps.scale.y && outAxis !== 'y';
-      const sz = !!caps.scale.z && outAxis !== 'z';
+      const sx = !!caps.scale.x && axisVisibleInOrtho(axes.x, camDir);
+      const sy = !!caps.scale.y && axisVisibleInOrtho(axes.y, camDir);
+      const sz = !!caps.scale.z && axisVisibleInOrtho(axes.z, camDir);
       if (caps.scale.uniform) enabled.push(['gizmo_scale', 'uniform']);
       if (sx) enabled.push(['gizmo_scale_x', 'x']);
       if (sy) enabled.push(['gizmo_scale_y', 'y']);
@@ -745,6 +768,37 @@ export function createGizmo3d({
     return Math.atan2(rel.dot(g.rotV), rel.dot(g.rotU));
   }
 
+  function edgeOnRotateSetup(event, g, camDir) {
+    const ringRadiusWorld = worldScaleAt(g.originWorld) * RING_RADIUS;
+    const sideWorld = new THREE.Vector3().crossVectors(camDir, g.rotNormal);
+    if (sideWorld.lengthSq() < 1e-8) return false;
+    sideWorld.normalize();
+    const frontWorld = new THREE.Vector3().crossVectors(sideWorld, g.rotNormal).normalize();
+
+    const pO = worldToScreen(g.originWorld);
+    const pS = worldToScreen(g.originWorld.clone().addScaledVector(sideWorld, ringRadiusWorld));
+    const sx = pS[0] - pO[0], sy = pS[1] - pO[1];
+    const ringRadiusPx = Math.hypot(sx, sy);
+    if (ringRadiusPx < 1e-4) return false;
+    const tangentScreen = [sx / ringRadiusPx, sy / ringRadiusPx];
+
+    // Project the grab onto the camera-facing half of the ring so the swept arc
+    // starts at the clicked spot and moves in the pointer's direction regardless
+    // of torus seam geometry or silhouette tips.
+    const u = Math.max(-1, Math.min(1, ((event.clientX - pO[0]) * tangentScreen[0] + (event.clientY - pO[1]) * tangentScreen[1]) / ringRadiusPx));
+    const rPlane = sideWorld.clone().multiplyScalar(u)
+      .addScaledVector(frontWorld, Math.sqrt(Math.max(0, 1 - u * u)))
+      .normalize();
+
+    g.edgeOn = true;
+    g.ringRadiusPx = ringRadiusPx;
+    g.tangentScreen = tangentScreen;
+    g.startAngle = Math.atan2(rPlane.dot(g.rotV), rPlane.dot(g.rotU));
+    g.lastAngle = g.startAngle;
+    g.accumAngle = 0;
+    return true;
+  }
+
   function begin(event, handle = hit(event)) {
     if (view.gameView?.()) return false;
     if (gesture || !handle || !canEdit()) return false;
@@ -794,10 +848,15 @@ export function createGizmo3d({
       if (g.axis === 'z') { g.rotU = axes.x; g.rotV = axes.y; g.rotNormal = axes.z; }
       else if (g.axis === 'x') { g.rotU = axes.y; g.rotV = axes.z; g.rotNormal = axes.x; }
       else { g.rotU = axes.z; g.rotV = axes.x; g.rotNormal = axes.y; }
-      g.startAngle = rotateAngle(event, g);
-      if (g.startAngle === null) return false;
-      g.lastAngle = g.startAngle;
-      g.accumAngle = 0;
+      const camDir = orthoViewDir();
+      if (camDir && Math.abs(g.rotNormal.dot(camDir)) < ORTHO_RING_MIN_DOT) {
+        if (!edgeOnRotateSetup(event, g, camDir)) return false;
+      } else {
+        g.startAngle = rotateAngle(event, g);
+        if (g.startAngle === null) return false;
+        g.lastAngle = g.startAngle;
+        g.accumAngle = 0;
+      }
     } else if (kind === 'gizmo_scale_x' || kind === 'gizmo_scale_y' || kind === 'gizmo_scale_z') {
       g.mode = 'axis_scale';
       g.axis = kind.slice(-1);
@@ -949,12 +1008,19 @@ export function createGizmo3d({
       delta = { move: by };
       groupTransformArg = { by: by.slice(0, 2) };
     } else if (g.mode === 'rotate') {
-      const theta = rotateAngle(event, g);
-      if (theta !== null) {
-        const step = ((theta - g.lastAngle + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
-        g.lastAngle = theta;
-        g.accumAngle += step;
-      } else if (!Number.isFinite(exact)) return;
+      if (g.edgeOn) {
+        const dx = event.clientX - g.press.clientX;
+        const dy = event.clientY - g.press.clientY;
+        const along = dx * g.tangentScreen[0] + dy * g.tangentScreen[1];
+        g.accumAngle = along / g.ringRadiusPx;
+      } else {
+        const theta = rotateAngle(event, g);
+        if (theta !== null) {
+          const step = ((theta - g.lastAngle + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+          g.lastAngle = theta;
+          g.accumAngle += step;
+        } else if (!Number.isFinite(exact)) return;
+      }
       const rawDeg = g.accumAngle * 180 / Math.PI;
       const deg = Number.isFinite(exact) ? exact : snapValue('angle', rawDeg, free);
       const rotDeg = g.axis === 'z' && deg ? deg * g.frame.rotSignZ : deg;

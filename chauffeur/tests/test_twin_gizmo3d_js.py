@@ -781,6 +781,243 @@ gizmo.draw();
 near(gizmo.root.rotation.y, 0, 'Local move falls back to world axes when sideways 90 deg width is vertical');
 gizmo.setSpace('world');
 
+// Orthographic area-light gizmo regressions (projection visibility + edge-on screen-tangent ring drag).
+const projectWorldEvent = v => {
+  activeCamera.updateMatrixWorld(true);
+  const p = v.clone().project(activeCamera);
+  return { clientX: (p.x + 1) * 500, clientY: (1 - p.y) * 500, button: 0 };
+};
+const verifyAreaRotateEdgeOn = async ({ label, facing, rotation_deg, space, camSetup, sweepDeg = 30, typedDeg = null }) => {
+  areaFixture.facing = facing;
+  areaFixture.rotation_deg = rotation_deg;
+  areaFixture.size_ft = [2, 4];
+  selected = { kind: 'light_fixture', id: F(4), entity_id: 'light.a' };
+  camSetup();
+  gizmo.setSpace(space);
+  tool = 'rotate';
+  gizmo.draw();
+  assert.deepEqual(gizmo.handles().map(x => x.kind).sort(), ['gizmo_turn'], `${label}: rotate ring present`);
+  const h = handle('gizmo_turn');
+  const startEv = projectEvent(h.at);
+  const picked = gizmo.hit(startEv);
+  assert.equal(picked?.kind, 'gizmo_turn', `${label}: rotate ring pickable`);
+  const ringNormalWorld = new THREE.Vector3(0, 1, 0).applyQuaternion(gizmo.root.quaternion).normalize();
+  const expectedNormal = planDirToWorld(Array.isArray(facing) ? facing : facing === 'up' ? [0, 0, 1] : [0, 0, -1]);
+  assert.ok(Math.abs(Math.abs(ringNormalWorld.dot(expectedNormal)) - 1) < 1e-5, `${label}: ring normal aligns with fixture normal`);
+  const camDir = new THREE.Vector3();
+  activeCamera.getWorldDirection(camDir);
+  const sideWorld = new THREE.Vector3().crossVectors(camDir, ringNormalWorld).normalize();
+  const cW = planToWorld(h.centre);
+  const rWorld = gizmo.root.scale.x * 0.95;
+  const pO = projectWorldEvent(cW);
+  const pS = projectWorldEvent(cW.clone().addScaledVector(sideWorld, rWorld));
+  const rPx = Math.hypot(pS.clientX - pO.clientX, pS.clientY - pO.clientY);
+  assert.ok(rPx > 20, `${label}: ring on-screen radius ${rPx}`);
+  const tScreen = [(pS.clientX - pO.clientX) / rPx, (pS.clientY - pO.clientY) / rPx];
+  const dispPx = rPx * (sweepDeg * Math.PI / 180);
+  const dragEv = { clientX: startEv.clientX + tScreen[0] * dispPx, clientY: startEv.clientY + tScreen[1] * dispPx, button: 0 };
+  const before = areaOutline(areaFixture);
+  assert.ok(gizmo.begin(startEv, picked), `${label}: begin rotate`);
+  gizmo.update(dragEv, { free: true });
+  let arcDeg = measureArcSweepDeg(ringNormalWorld);
+  if (typedDeg !== null) {
+    assert.ok(Math.abs(arcDeg - sweepDeg) < 1e-2, `${label}: pre-typed arc sweep ${arcDeg} near ${sweepDeg}`);
+    gizmo.update(dragEv, { free: true, typed: typedDeg });
+    arcDeg = measureArcSweepDeg(ringNormalWorld);
+    await gizmo.commit(typedDeg);
+  } else {
+    await gizmo.pointerUp(dragEv, false);
+  }
+  const expectedDeg = typedDeg !== null ? typedDeg : sweepDeg;
+  const rotOp = ops.at(-1).operation;
+  assert.equal(rotOp.op, 'update_light_fixture', `${label}: emits update_light_fixture`);
+  const after = areaOutline({ ...areaFixture, ...rotOp.change });
+  const wBefore = planDirToWorld([before[1][0] - before[0][0], before[1][1] - before[0][1], before[1][2] - before[0][2]]);
+  const wAfter = planDirToWorld([after[1][0] - after[0][0], after[1][1] - after[0][1], after[1][2] - after[0][2]]);
+  const hBefore = planDirToWorld([before[2][0] - before[1][0], before[2][1] - before[1][1], before[2][2] - before[1][2]]);
+  const hAfter = planDirToWorld([after[2][0] - after[1][0], after[2][1] - after[1][1], after[2][2] - after[1][2]]);
+  const nBefore = wBefore.clone().cross(hBefore).normalize();
+  const nAfter = wAfter.clone().cross(hAfter).normalize();
+  const renderedWidthDeg = signedAngleDeg(wBefore, wAfter, ringNormalWorld);
+  const renderedHeightDeg = signedAngleDeg(hBefore, hAfter, ringNormalWorld);
+  assert.ok(nBefore.dot(nAfter) > 1 - 1e-6, `${label}: plane normal preserved`);
+  assert.ok(Math.abs(wAfter.dot(ringNormalWorld)) < 1e-6, `${label}: turned width stays in ring plane`);
+  assert.ok(Math.abs(arcDeg - expectedDeg) < 1e-2, `${label}: arc sweep ${arcDeg} near ${expectedDeg}`);
+  assert.ok(Math.abs(renderedWidthDeg - expectedDeg) < 1e-2, `${label}: rendered width turn ${renderedWidthDeg} near ${expectedDeg} (arc ${arcDeg})`);
+  assert.ok(Math.abs(renderedHeightDeg - expectedDeg) < 1e-2, `${label}: rendered height turn ${renderedHeightDeg} near ${expectedDeg}`);
+};
+
+// Top ortho, facing [0,1,0], rotation_deg 30, size_ft [2,4], World & Local:
+// Both X and Y scale handles present, each picks itself, x2 grows only its own edge;
+// Rotate ring present, pickable; drag (+30/-30) and typed 30 deg match arc and areaOutline.
+for (const space of ['world', 'local']) {
+  areaFixture.facing = [0, 1, 0];
+  areaFixture.rotation_deg = 30;
+  areaFixture.size_ft = [2, 4];
+  selected = { kind: 'light_fixture', id: F(4), entity_id: 'light.a' };
+  setOrtho('top', [6, 6, 8]);
+  gizmo.setSpace(space);
+  tool = 'scale';
+  gizmo.draw();
+  assert.deepEqual(gizmo.handles().map(h => h.kind).sort(), ['gizmo_scale_x', 'gizmo_scale_y'],
+    `Top ortho sideways 30 deg ${space} shows both X and Y scale handles`);
+  const hx = handle('gizmo_scale_x');
+  const hy = handle('gizmo_scale_y');
+  assert.equal(gizmo.hit(projectEvent(hx.at))?.kind, 'gizmo_scale_x', `Top ortho sideways 30 deg ${space} scale X picks itself`);
+  assert.equal(gizmo.hit(projectEvent(hy.at))?.kind, 'gizmo_scale_y', `Top ortho sideways 30 deg ${space} scale Y picks itself`);
+  const uX = unit3d(hx.centre, hx.at);
+  const uY = unit3d(hy.centre, hy.at);
+  const uN = cross3d(uX, uY);
+  const beforeTopSide = areaOutline(areaFixture);
+  near(extentAlong3d(beforeTopSide, uX), 2, `Top ortho sideways ${space} extent along X before`);
+  near(extentAlong3d(beforeTopSide, uY), 4, `Top ortho sideways ${space} extent along Y before`);
+
+  const opX = await drag('gizmo_scale_x', h => h.at.map((v, i) => h.centre[i] + 2 * (v - h.centre[i])), true);
+  assert.equal(opX.op, 'update_light_fixture', `Top ortho sideways ${space} scale X emits update_light_fixture`);
+  near(opX.change.size_ft[0], 4, `Top ortho sideways ${space} scale X size_ft[0]`);
+  near(opX.change.size_ft[1], 4, `Top ortho sideways ${space} scale X size_ft[1]`);
+  const afterTopX = areaOutline({ ...areaFixture, ...opX.change });
+  near(extentAlong3d(afterTopX, uX), 4, `Top ortho sideways ${space} scale X grows X edge 2->4`);
+  near(extentAlong3d(afterTopX, uY), 4, `Top ortho sideways ${space} scale X leaves Y edge at 4`);
+  near(extentAlong3d(afterTopX, uN), 0, `Top ortho sideways ${space} scale X stays coplanar`);
+
+  const opY = await drag('gizmo_scale_y', h => h.at.map((v, i) => h.centre[i] + 2 * (v - h.centre[i])), true);
+  assert.equal(opY.op, 'update_light_fixture', `Top ortho sideways ${space} scale Y emits update_light_fixture`);
+  near(opY.change.size_ft[0], 2, `Top ortho sideways ${space} scale Y size_ft[0]`);
+  near(opY.change.size_ft[1], 8, `Top ortho sideways ${space} scale Y size_ft[1]`);
+  const afterTopY = areaOutline({ ...areaFixture, ...opY.change });
+  near(extentAlong3d(afterTopY, uY), 8, `Top ortho sideways ${space} scale Y grows Y edge 4->8`);
+  near(extentAlong3d(afterTopY, uX), 2, `Top ortho sideways ${space} scale Y leaves X edge at 2`);
+  near(extentAlong3d(afterTopY, uN), 0, `Top ortho sideways ${space} scale Y stays coplanar`);
+
+  await verifyAreaRotateEdgeOn({
+    label: `Top ortho sideways [0,1,0] 30 deg ${space} drag +30`,
+    facing: [0, 1, 0], rotation_deg: 30, space,
+    camSetup: () => setOrtho('top', [6, 6, 8]),
+    sweepDeg: 30,
+  });
+  await verifyAreaRotateEdgeOn({
+    label: `Top ortho sideways [0,1,0] 30 deg ${space} drag -30`,
+    facing: [0, 1, 0], rotation_deg: 30, space,
+    camSetup: () => setOrtho('top', [6, 6, 8]),
+    sweepDeg: -30,
+  });
+  await verifyAreaRotateEdgeOn({
+    label: `Top ortho sideways [0,1,0] 30 deg ${space} typed +30`,
+    facing: [0, 1, 0], rotation_deg: 30, space,
+    camSetup: () => setOrtho('top', [6, 6, 8]),
+    sweepDeg: 15, typedDeg: 30,
+  });
+}
+
+// Top ortho, shallow tilt facing [0,2,1] (~63.4 deg from Top view -> plane intersection):
+// Rotate ring present, pickable, drag agrees with outline in World & Local.
+for (const space of ['world', 'local']) {
+  await verifyAreaRotate({
+    label: `Top ortho shallow tilt [0,2,1] 30 deg ${space} drag +30`,
+    facing: [0, 2, 1], rotation_deg: 30, space,
+    camSetup: () => setOrtho('top', [6, 6, 8]),
+    sweepDeg: 30,
+  });
+  assert.equal(gizmo.hit(projectEvent(handle('gizmo_turn').at))?.kind, 'gizmo_turn',
+    `Top ortho shallow tilt [0,2,1] ${space} rotate ring pickable`);
+}
+// Very steep tilt facing [0,10,1] (~84.3 deg from Top view -> edge-on screen-tangent fallback):
+await verifyAreaRotateEdgeOn({
+  label: 'Top ortho steep tilt [0,10,1] 30 deg world drag +30',
+  facing: [0, 10, 1], rotation_deg: 30, space: 'world',
+  camSetup: () => setOrtho('top', [6, 6, 8]),
+  sweepDeg: 30,
+});
+
+// Sideways normals at 0, 30, 90 deg (plus 45 deg silhouette tip) in Top ortho: rotate ring present, pickable & drags accurately.
+for (const facing of [[0, 1, 0], [1, 0, 0], [0, -1, 0]]) {
+  for (const rot of [0, 30, 45, 90]) {
+    await verifyAreaRotateEdgeOn({
+      label: `Top ortho sideways [${facing.join(',')}] rot ${rot} deg drag +30`,
+      facing, rotation_deg: rot, space: 'world',
+      camSetup: () => setOrtho('top', [6, 6, 8]),
+      sweepDeg: 30,
+    });
+  }
+}
+
+// Area light normal-spin ring stays pickable and accurate in Front and Right ortho too (both facing and edge-on).
+await verifyAreaRotate({
+  label: 'Front ortho sideways [0,1,0] 30 deg world facing drag +30',
+  facing: [0, 1, 0], rotation_deg: 30, space: 'world',
+  camSetup: () => setOrtho('front', [6, 6, 8]),
+  sweepDeg: 30,
+});
+await verifyAreaRotateEdgeOn({
+  label: 'Right ortho sideways [0,1,0] 30 deg world edge-on drag +30',
+  facing: [0, 1, 0], rotation_deg: 30, space: 'world',
+  camSetup: () => setOrtho('right', [6, 6, 8]),
+  sweepDeg: 30,
+});
+await verifyAreaRotateEdgeOn({
+  label: 'Front ortho downward 30 deg world edge-on drag +30',
+  facing: 'down', rotation_deg: 30, space: 'world',
+  camSetup: () => setOrtho('front', [6, 6, 8]),
+  sweepDeg: 30,
+});
+
+// Keyboard typed angle (3, 0, Enter) on an edge-on ortho ring works identically to plane-intersection rotate.
+{
+  areaFixture.facing = [0, 1, 0];
+  areaFixture.rotation_deg = 30;
+  areaFixture.size_ft = [2, 4];
+  selected = { kind: 'light_fixture', id: F(4), entity_id: 'light.a' };
+  setOrtho('top', [6, 6, 8]);
+  gizmo.setSpace('world');
+  tool = 'rotate';
+  gizmo.draw();
+  const hKey = handle('gizmo_turn');
+  const evKey = projectEvent(hKey.at);
+  const ringNormalWorld = new THREE.Vector3(0, 1, 0).applyQuaternion(gizmo.root.quaternion).normalize();
+  const beforeKey = areaOutline(areaFixture);
+  assert.ok(gizmo.begin(evKey, gizmo.hit(evKey)), 'edge-on keyboard typed begin');
+  for (const key of ['3', '0']) assert.equal(gizmo.key({ key }), 'typing');
+  assert.equal(gizmo.key({ key: 'Enter' }), 'commit');
+  await gizmo.commit(gizmo.typedValue());
+  const rotOpKey = ops.at(-1).operation;
+  const afterKey = areaOutline({ ...areaFixture, ...rotOpKey.change });
+  const wB = planDirToWorld([beforeKey[1][0] - beforeKey[0][0], beforeKey[1][1] - beforeKey[0][1], beforeKey[1][2] - beforeKey[0][2]]);
+  const wA = planDirToWorld([afterKey[1][0] - afterKey[0][0], afterKey[1][1] - afterKey[0][1], afterKey[1][2] - afterKey[0][2]]);
+  assert.ok(Math.abs(signedAngleDeg(wB, wA, ringNormalWorld) - 30) < 1e-3, 'edge-on keyboard typed 30 turns outline +30 deg');
+}
+
+// Existing Top/Front ortho expectations for buildings, lamps, and items remain unchanged.
+gizmo.setSpace('world');
+setOrtho('top', [10, 10, 0]);
+assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'move'),
+  ['gizmo_move_free', 'gizmo_move_x', 'gizmo_move_xy', 'gizmo_move_y'], 'Top ortho building move unchanged');
+assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'rotate'), ['gizmo_turn'], 'Top ortho building rotate unchanged');
+assert.deepEqual(kindsOf({ kind: 'item', id: 'chair', building: 'b', level: 'L' }, 'move'),
+  ['gizmo_move_free', 'gizmo_move_x', 'gizmo_move_xy', 'gizmo_move_y'], 'Top ortho item move unchanged');
+assert.deepEqual(kindsOf({ kind: 'item', id: 'chair', building: 'b', level: 'L' }, 'rotate'), ['gizmo_turn'], 'Top ortho item rotate unchanged');
+assert.deepEqual(kindsOf({ kind: 'item', id: 'chair', building: 'b', level: 'L' }, 'scale'),
+  ['gizmo_scale', 'gizmo_scale_x', 'gizmo_scale_y'], 'Top ortho item scale unchanged');
+assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'move'),
+  ['gizmo_move_free', 'gizmo_move_x', 'gizmo_move_xy', 'gizmo_move_y'], 'Top ortho lamp move unchanged');
+assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'rotate'), ['gizmo_turn'], 'Top ortho lamp rotate unchanged');
+assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'scale'), ['gizmo_scale'], 'Top ortho lamp scale unchanged');
+
+setOrtho('front', [10, 10, 0]);
+assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'move'),
+  ['gizmo_move_x', 'gizmo_move_xz', 'gizmo_move_z'], 'Front ortho building move unchanged');
+assert.deepEqual(kindsOf({ kind: 'item', id: 'chair', building: 'b', level: 'L' }, 'move'),
+  ['gizmo_move_x', 'gizmo_move_xz', 'gizmo_move_z'], 'Front ortho item move unchanged');
+const savedChairRot = plan.buildings[0].items[0].rotation;
+plan.buildings[0].items[0].rotation = 0;
+assert.deepEqual(kindsOf({ kind: 'item', id: 'chair', building: 'b', level: 'L' }, 'scale'),
+  ['gizmo_scale', 'gizmo_scale_x', 'gizmo_scale_z'], 'Front ortho aligned item scale unchanged');
+plan.buildings[0].items[0].rotation = savedChairRot;
+assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'move'),
+  ['gizmo_move_x', 'gizmo_move_xz', 'gizmo_move_z'], 'Front ortho lamp move unchanged');
+assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'rotate'), ['gizmo_turn_y'], 'Front ortho lamp rotate unchanged');
+assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'scale'), ['gizmo_scale'], 'Front ortho lamp scale unchanged');
+
 areaFixture.rotation_deg = 0;
 areaFixture.facing = 'down';
 areaFixture.size_ft = [2, 4];
