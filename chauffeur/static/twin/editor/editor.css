@@ -97,7 +97,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 #editor-cameras button { pointer-events: auto; background: var(--editor-panel); backdrop-filter: blur(16px); }
 #editor-lighting { flex-basis: 100%; }
 /* The label and help sit over the 3D view (bright sky by day): a dark chip keeps them legible. */
-#editor-lighting > span, #editor-lighting-help, #editor-camera-help, .editor-camera-speed { color: var(--twinText); font-size: 11px; background: var(--twinGlass); backdrop-filter: blur(16px);
+#editor-lighting > span, #editor-lighting-help, #editor-mode-help, #editor-camera-help, .editor-camera-speed { color: var(--twinText); font-size: 11px; background: var(--twinGlass); backdrop-filter: blur(16px);
   padding: 2px 8px; border-radius: 6px; width: fit-content; }
 #editor-camera-help { flex-basis: 100%; }
 .editor-camera-speed { position: absolute; bottom: 12px; left: 12px; z-index: 3; pointer-events: none; }
@@ -505,6 +505,8 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 @media (max-width: 700px) {
   .editor-camera-row > div { flex-wrap: wrap; }
 }
+#editor-mode > div { flex-wrap: wrap; }
+#editor-mode-help { margin-top: 2px; }
 #editor-lighting { flex-basis: 100%; }
 #editor-lighting-help { margin-top: 6px; }
 #editor-floor-picker { display: flex; flex-direction: column; gap: 4px; }

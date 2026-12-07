@@ -420,7 +420,7 @@ export function grassMaterial(source) {
   let disposed = false;
   Promise.resolve(source.userData.ready).then(() => { if (!disposed) sync(); });
   material.addEventListener('dispose', () => { disposed = true; source.removeEventListener('materialparamschange', sync); });
-  const compile = (shader, unlit = false) => {
+  const compileVertex = shader => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = VARYING + 'attribute vec4 grassShape; attribute vec2 grassBladeRoot; uniform float grassTime; uniform vec2 grassWind; uniform mat3 grassUvMatrix; uniform vec4 grassLook;\n' + shader.vertexShader;
     // InstancedMesh owns instanceColor, unlike geometry attributes. Use its blue
@@ -463,6 +463,9 @@ vec2 wind = grassWind * .28 * gust * grassShape.x*grassShape.x * grassWindHeight
 transformed.xz += vec2(dot(instanceMatrix[0].xz, wind), dot(instanceMatrix[2].xz, wind)) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz),1e-6);
 vGrass = vec4(grassShape.xy, grassSeed, .5+.5*sin(grassRoot.x*.037+sin(grassRoot.z*.041)*2.0));
 vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, .8*smoothstep(${GRASS_FULL_METRES.toFixed(1)}, ${GRASS_THIN_METRES.toFixed(1)}, grassDistance), grassLook.w);`);
+  };
+  const compile = (shader, unlit = false) => {
+    compileVertex(shader);
     shader.fragmentShader = VARYING + 'uniform vec3 grassSpecies; uniform vec3 grassTint; uniform sampler2D grassMap; uniform float grassHasMap;\n' + shader.fragmentShader;
     grassReplace(shader, 'fragmentShader', '#include <color_fragment>', `#include <color_fragment>
 vec3 lawn = grassTint;
@@ -491,9 +494,17 @@ diffuseColor.rgb *= lawn * mix(lawnPatch * lawnBlade * lawnTip, vec3(1.0), vGras
   material.onBeforeCompile = shader => compile(shader);
   material.customProgramCacheKey = () => 'yard-grass-tiles-5';
   const unlitHook = {hook:shader => compile(shader,true), key:() => 'yard-grass-tiles-5|matcap'};
+  const clayHook = {hook:shader => {
+    compileVertex(shader);
+    grassReplace(shader, 'fragmentShader', '#include <normal_fragment_begin>',
+      '#include <normal_fragment_begin>\nnormal *= gl_FrontFacing ? 1.0 : -1.0;');
+  }, key:() => 'yard-grass-tiles-5|clay'};
+  const wireHook = {hook:shader => compileVertex(shader), key:() => 'yard-grass-tiles-5|wire'};
   const attach = target => {
     Object.defineProperty(target.userData,'grassUniforms',{value:uniforms});
     Object.defineProperty(target.userData,'unlitHook',{value:unlitHook});
+    Object.defineProperty(target.userData,'clayHook',{value:clayHook});
+    Object.defineProperty(target.userData,'wireHook',{value:wireHook});
   };
   attach(material);
   const clone = material.clone;

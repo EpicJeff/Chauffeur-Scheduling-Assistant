@@ -240,7 +240,7 @@ def _wall_view(page, building, wall):
     H.look_down(page, building['id'], *middle, height=35 + level.get('elevation', 0))
     # Unlit keeps the sampled wall independent of moving sun/shadows.
     page.locator('#editor-view-menu > summary').click()
-    page.click('[data-editor-lighting="unlit"]')
+    page.click('[data-editor-mode="unlit"]')
     page.locator('#editor-view-menu > summary').click()
     _settled(page)
 

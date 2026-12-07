@@ -55,6 +55,7 @@ import { defaultStage, mountStageSettings } from './stage_settings.js';
 import { mountWeatherSettings } from './weather_settings.js';
 import { weatherState as pickWeather } from './sky/overcast.js';
 import { createUnlit } from './unlit.js';
+import { createModeMaterials } from './view_mode_materials.js';
 import { EDITOR_LAYER, VIEW_MODES, markEditorOverlay } from './view_modes.js';
 import { createViewing } from './viewing.js';
 import { createLevels } from './levels.js';
@@ -155,7 +156,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   // still compiling waits for the GPU on the main thread.
   const compileFor = renderer3.compileAsync?.bind(renderer3), HOLD_MS = 15000;
   let compiling = 0, holdSince = 0;
-  const compileBehind = (target, eye, targetScene = null) => {
+  const compileBehind = (target, eye, targetScene = null, { renderTarget } = {}) => {
     const saved = [renderer3.getRenderTarget(), renderer3.getActiveCubeFace(), renderer3.getActiveMipmapLevel()];
     try {
       stageHaze.prepare(target);
@@ -163,8 +164,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       plantWind.prepare(target);
       seasons.prepare(target);
       weatherSurface.prepare(target);
+      const destination = renderTarget !== undefined ? renderTarget
+        : (!state.unlit && state.viewMode !== 'wireframe' && post?.target) || null;
       // Never undefined: three reads the target's fields when it is not null.
-      renderer3.setRenderTarget((!state.unlit && post?.target) || null);
+      renderer3.setRenderTarget(destination);
       return compileFor(target, eye, targetScene);
     } finally { renderer3.setRenderTarget(...saved); }
   };
@@ -288,6 +291,68 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   scene.background = sky.clearCube;
   const state = { view: 'ext', time: editor ? 'day' : 'now', previewHour:null, camera: 'front', unlit: false, viewMode: 'lit', gameView: false, liveWeather:false, weatherPreview:null, seasonPreview:null };
   const unlit = createUnlit();
+  const modeMaterials = createModeMaterials();
+  const wireframeBackground = new THREE.Color('#171e27');
+  const warmedModeKeys = new Set();
+  const yardDetached = root => {
+    if (!yardGroup || !root || root !== twin?.root) return false;
+    for (let p = yardGroup; p; p = p.parent) if (p === root) return false;
+    return true;
+  };
+  const applyModeToRoots = (root, mode) => {
+    modeMaterials.apply(root, mode);
+    if (yardDetached(root)) modeMaterials.apply(yardGroup, mode);
+  };
+  const applyActiveMode = (root = twin?.root) => {
+    if (state.unlit) { unlit.apply(root); return; }
+    if (state.viewMode === 'wireframe' || state.viewMode === 'clay') applyModeToRoots(root, state.viewMode);
+  };
+  const restoreMode = () => { unlit.restore(); modeMaterials.restore(); };
+  function warmViewMode(mode) {
+    if (!compileFor || !twin || !['wireframe', 'litwire', 'clay'].includes(mode)) return;
+    const warmGroup = new THREE.Group();
+    const roots = yardDetached(twin.root) ? [twin.root, yardGroup] : [twin.root];
+    const renderTarget = mode === 'clay' ? (post?.target || null) : null;
+    const targetTag = renderTarget ? 'post' : 'canvas';
+    for (const root of roots) {
+      root?.traverse?.(object => {
+        if (!object.isMesh || !object.material) return;
+        if (object.layers.mask === (1 << EDITOR_LAYER) || object.layers.isEnabled(EDITOR_LAYER)
+          || object.layers.isEnabled(PICK_LAYER) || object.layers.isEnabled(30)) return;
+        const materials = [].concat(object.material).map(m =>
+          mode === 'litwire' ? modeMaterials.replacement(m, 'litwire') : m);
+        for (const material of materials) {
+          if (!material) continue;
+          const cast = mode === 'clay' ? !!object.castShadow : false;
+          const receive = mode === 'clay' ? !!object.receiveShadow : false;
+          const key = `${mode}:${targetTag}:${material.uuid}:${!!object.isInstancedMesh}:${!!object.isSkinnedMesh}:${!!object.instanceColor}:${!!object.morphTexture}:${cast}:${receive}`;
+          if (warmedModeKeys.has(key)) continue;
+          warmedModeKeys.add(key);
+          const standin = object.isInstancedMesh ? new THREE.InstancedMesh(object.geometry, material, 1)
+            : object.isSkinnedMesh ? new THREE.SkinnedMesh(object.geometry, material)
+            : new THREE.Mesh(object.geometry, material);
+          standin.castShadow = cast; standin.receiveShadow = receive;
+          if (object.isInstancedMesh) { standin.instanceColor = object.instanceColor; standin.morphTexture = object.morphTexture; }
+          if (object.isSkinnedMesh && object.skeleton) standin.bind(object.skeleton, object.bindMatrix);
+          warmGroup.add(standin);
+        }
+      });
+    }
+    const pending = [];
+    if (warmGroup.children.length) {
+      pending.push(compileBehind(warmGroup, camera, scene, { renderTarget }));
+    }
+    if (mode === 'litwire' && post && !warmedModeKeys.has('litwire:depthBlit')) {
+      warmedModeKeys.add('litwire:depthBlit');
+      const blitReady = post.warmDepthBlit?.();
+      if (blitReady) pending.push(blitReady);
+    }
+    if (!pending.length) return;
+    if (!compiling++) holdSince = performance.now();
+    Promise.all(pending).catch(error => console.warn('View mode shader warm-up failed', error)).finally(() => {
+      if (!--compiling && !disposed) render();
+    });
+  }
   let viewing = null;
   let shadowAutoUpdate;
   let clock = null, previewIdle = null, timeTimer = null, timeLook = null, lastShadowUpdate = -Infinity;
@@ -383,11 +448,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const selectionBoxWarm = new THREE.Box3Helper(new THREE.Box3(new THREE.Vector3(), new THREE.Vector3(1, 1, 1)), 0x52ccff);
   Object.assign(selectionBoxWarm.material, { fog: false, transparent: true, depthTest: false });
   let selectionPiecesRevision = null;
-  const focusStyle = createSelectionFocus({ warmState: () => state.unlit, compile: target => {
-    if (state.unlit) unlit.apply(target);
+  const focusStyle = createSelectionFocus({ warmState: () => state.viewMode, compile: target => {
+    applyActiveMode(target);
     return view.compileModelMaterials(target);
   }, render: () => {
-    if (state.unlit) unlit.apply(twin?.root);
+    applyActiveMode(twin?.root);
     render();
   }, failed: error => el.dispatchEvent(new CustomEvent('twinerror', { detail: error })) });
   function selectedFrame() {
@@ -396,7 +461,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       : selected?.kind === 'level' ? { ...selected, level: selected.id } : selectionStyle?.room;
   }
   function restoreSelection({ focus = true } = {}) {
-    unlit.restore();
+    restoreMode();
     if (focus) focusStyle.restore();
     for (const line of selectionLines) { line.removeFromParent(); line.geometry.dispose(); line.material.dispose(); }
     selectionLines.length = 0;
@@ -408,7 +473,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     restoreSelection({ focus: state.gameView });
     if (state.gameView || !twin || !selectionStyle) {
       selectionPiecesRevision = twin?.pieces.revision;
-      if (state.unlit) unlit.apply(twin?.root);
+      applyActiveMode(twin?.root);
       if (renderNow && twin) render();
       return;
     }
@@ -569,7 +634,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     render();
   }
   function restoreFloors() {
-    unlit.restore();
+    restoreMode();
     for (const [object, material] of faded) {
       // Only this owner's fade copy may be disposed. Model warm-up updates the
       // saved floor material, never the temporary faint copy on the mesh.
@@ -770,7 +835,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const weather=currentWeather();
     if (weatherLightingKey(weather) !== lastWeather) applyTimeLook();
     else view.weather=weather;
-    const flash=clouds.flash(performance.now()/1000,{enabled:(!editor||state.liveWeather||!!state.weatherPreview)&&!state.unlit,
+    const mode = state.viewMode;
+    const isWireframe = mode === 'wireframe', isClay = mode === 'clay', isLitWire = mode === 'litwire';
+    const noPost = state.unlit || isWireframe;
+    const hideWeatherFx = state.unlit || isWireframe || isClay;
+    const flash=clouds.flash(performance.now()/1000,{enabled:(!editor||state.liveWeather||!!state.weatherPreview)&&!hideWeatherFx,
       centre:cloudCentre});
     // Reuse the one existing hemisphere light. No lit-material uniform, light
     // count, program key or device/lamp state changes for a flash.
@@ -791,8 +860,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     });
     yardGroup?.userData.grass?.update(performance.now() / 1000,view.weather,site.front_bearing_deg ?? 180,camera);
     const weatherNow = performance.now() / 1000;
-    const roofState = roofWater.update(view.weather, weatherNow);
-    weatherSurface.update(view.weather, weatherNow, roofState);
+    const surfaceWeather = hideWeatherFx ? neutralWeather() : view.weather;
+    const roofState = roofWater.update(surfaceWeather, weatherNow);
+    weatherSurface.update(surfaceWeather, weatherNow, roofState);
     // Retain weather consumers through previews and deferred exposure. The
     // exposure writer prepares exact edge reuse before the wet-field baker
     // can query the new cover; publishing it earlier builds a cold drip graph.
@@ -809,7 +879,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const weatherLevel=levelSnap ? (levelSnap.level==='room'&&levelSnap.building==null ? 'house' : levelSnap.level)
       : (state.view==='ext'?'house':'floor');
     precipitation.update(performance.now()/1000,view.weather,camera,{target:controls.target,bearing:site.front_bearing_deg ?? 180,
-      level:weatherLevel,unlit:state.unlit || orthoEditing,colour:timeLook?.skyColor,
+      level:weatherLevel,unlit:hideWeatherFx || orthoEditing,colour:timeLook?.skyColor,
       light:leafLight(),sunDirection:splashSunDirection,sunColour:splashSunColour,
       sunVisibility:timeLook?.sunClear>0?sunDiscVisibility(view.weather,timeLook.sun/timeLook.sunClear):0});
     // Eave runoff follows the roof's own drying ladder (roof_water.js), so the
@@ -822,10 +892,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       else if(eavePlan){eaves.setPlan({});eavePlan=null;eaveRoofs=null;eaveGutters=null;}
     }
     eaves.update(runoff,performance.now()/1000,{camera,target:controls.target,
-      level:weatherLevel,unlit:state.unlit,neutral:view.weather?.neutral,
+      level:weatherLevel,unlit:hideWeatherFx,neutral:view.weather?.neutral,
       fog:weatherExtinction(view.weather),light:leafLight(),lamps:eaveLamps,
       viewportHeight:renderer3.domElement.height||el.clientHeight||720});
-    const touchEnabled=(!editor||state.liveWeather)&&!state.unlit&&state.view==='ext'&&(!view.levels||weatherLevel==='house');
+    const touchEnabled=(!editor||state.liveWeather)&&!hideWeatherFx&&state.view==='ext'&&(!view.levels||weatherLevel==='house');
     const sunDir=sun.position.clone().sub(sun.target.position).normalize().toArray();
     const sunAltDeg=Math.asin(Math.max(-1,Math.min(1,sunDir[1])))*180/Math.PI;
     seasonTouches.update(performance.now()/1000,view.season,view.weather,camera,{target:controls.target,plants:yardGroup,
@@ -839,6 +909,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       unlit.apply(twin?.root);
       // Skip the entire shadow pass, including an invalidation from a rebuild.
       renderer3.shadowMap.needsUpdate = false; sun.shadow.needsUpdate = false;
+    } else if (isWireframe || isClay) {
+      applyActiveMode(twin?.root);
+      if (isWireframe) {
+        renderer3.shadowMap.needsUpdate = false; sun.shadow.needsUpdate = false;
+      }
     }
     renderer3.info.reset();
     startEnvironmentFrame(scene);
@@ -852,18 +927,26 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const matrixAuto = scene.matrixWorldAutoUpdate;
     scene.matrixWorldAutoUpdate = false;
     const background = scene.background, skyVisible = sky.object.visible;
+    const shadowEnabled = renderer3.shadowMap.enabled, cameraLayers = camera.layers.mask;
+    const grassMesh = yardGroup?.userData.grass?.mesh || null, grassVisible = grassMesh?.visible;
     let picture;
     try {
       // Cube skyboxes and eye-centred celestial meshes assume perspective.
       // Use the cached, tone-mapped horizon radiance for the view direction
       // (sampled once per lighting/time change in applyTimeLook), with no
       // sky draw or new program. Keep the viewer's sky intact between frames.
-      if (orthoEditing && !state.unlit) {
+      if (isWireframe) {
+        scene.background = wireframeBackground;
+        sky.object.visible = false;
+        renderer3.shadowMap.enabled = false;
+        // Skip decorative sub-pixel grass blades so the terrain grid and house wireframe stay legible.
+        if (grassMesh) grassMesh.visible = false;
+      } else if (orthoEditing && !state.unlit) {
         scene.background = orthoBackgrounds[view.orthoName()] || orthoBackgrounds.front;
         sky.object.visible = false;
       }
       // The pool's mirror image belongs to this frame's camera.
-      if (!state.unlit && !orthoEditing) {
+      if (!noPost && !isClay && !orthoEditing) {
         const background=scene.background;
         try {scene.background=sky.cube;reflections.mirror(camera);}
         finally {scene.background=background;}
@@ -871,9 +954,59 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       post?.setCamera(camera);
       // Count only the beauty pass: AO depth and fullscreen draws are extra work,
       // not extra house geometry. createPost snapshots the RenderPass counters.
-      if (post && !state.unlit) picture = post.render();
+      if (isLitWire) {
+        const showOverlays = !state.gameView;
+        if (showOverlays) camera.layers.disable(EDITOR_LAYER);
+        if (post) picture = post.render({ captureDepth: true });
+        else {
+          renderer3.render(scene, camera);
+          picture = { calls: renderer3.info.render.calls, triangles: renderer3.info.render.triangles };
+        }
+        const autoClear = renderer3.autoClear;
+        const hiddenExtras = [];
+        try {
+          renderer3.setRenderTarget(null);
+          renderer3.autoClear = false;
+          renderer3.shadowMap.enabled = false;
+          if (post) post.blitDepth();
+          scene.background = null;
+          sky.object.visible = false;
+          for (const child of scene.children) {
+            if (child === twin?.root || child === yardGroup || child.isLight || !child.visible) continue;
+            hiddenExtras.push(child); child.visible = false;
+          }
+          if (grassMesh) grassMesh.visible = false;
+          applyModeToRoots(twin?.root, 'litwire');
+          const beforeWire = { calls: renderer3.info.render.calls, triangles: renderer3.info.render.triangles };
+          renderer3.render(scene, camera);
+          picture = {
+            calls: picture.calls + (renderer3.info.render.calls - beforeWire.calls),
+            triangles: picture.triangles + (renderer3.info.render.triangles - beforeWire.triangles),
+          };
+          modeMaterials.restore();
+          if (grassMesh) grassMesh.visible = grassVisible;
+          for (const child of hiddenExtras) child.visible = true;
+          hiddenExtras.length = 0;
+          if (showOverlays) {
+            camera.layers.set(EDITOR_LAYER);
+            const beforeOverlay = { calls: renderer3.info.render.calls, triangles: renderer3.info.render.triangles };
+            renderer3.render(scene, camera);
+            picture = {
+              calls: picture.calls + (renderer3.info.render.calls - beforeOverlay.calls),
+              triangles: picture.triangles + (renderer3.info.render.triangles - beforeOverlay.triangles),
+            };
+          }
+        } finally {
+          modeMaterials.restore();
+          for (const child of hiddenExtras) child.visible = true;
+          renderer3.autoClear = autoClear;
+        }
+      } else if (post && !noPost) picture = post.render({ disableClouds: isClay });
       else { renderer3.render(scene, camera); picture = renderer3.info.render; }
     } finally {
+      if (grassMesh) grassMesh.visible = grassVisible;
+      camera.layers.mask = cameraLayers;
+      renderer3.shadowMap.enabled = shadowEnabled;
       scene.background = background; sky.object.visible = skyVisible;
       scene.matrixWorldAutoUpdate = matrixAuto;
     }
@@ -933,7 +1066,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       el.dispatchEvent(new CustomEvent('twintimechange', { detail: state.time }));
       return nightBrightness;
     },
-    previewYardLook(previewPlan) { applyYardLook(yardGroup, previewPlan); applyWaterLook(yardGroup, previewPlan); render(); },
+    previewYardLook(previewPlan) { restoreMode(); applyYardLook(yardGroup, previewPlan); applyWaterLook(yardGroup, previewPlan); render(); },
     grassStats() {
       const grass = yardGroup?.userData.grass;
       if (!grass?.animated || !grass.tiles?.length) return null;
@@ -1099,7 +1232,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     compileModelMaterials: target => compileFor ? compileBehind(target, camera, scene) : null,
     prepareViewingMaterial(source, material) { if (material) viewing?.adopt(source, material); else viewing?.refresh(source); },
     prepareModelMaterial(source, material) { viewing?.adopt(source, material, {parameters:false}); },
-    modelMaterial(mesh) { return faded.get(mesh) || focusStyle.baseMaterial(mesh) || selectedMaterials.get(mesh) || mesh.material; },
+    modelMaterial(mesh) { return faded.get(mesh) || focusStyle.baseMaterial(mesh) || selectedMaterials.get(mesh) || modeMaterials.sourceOf(mesh) || mesh.material; },
     replaceModelMaterial(mesh, expected, material) {
       if (faded.has(mesh)) {
         if (faded.get(mesh) !== expected) return false;
@@ -1583,10 +1716,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       syncStage(plan);
       if (before !== JSON.stringify(stageForPlan(plan))) await view.rebuild(plan);
     },
-    setUnlit(on) {
+    setUnlit(on, { deferRender = false } = {}) {
       on = !!on;
       if (state.unlit === on) return;
-      unlit.restore();
+      restoreMode();
       state.unlit = on;
       reflections.setUnlit(on);
       if (on) {
@@ -1597,15 +1730,35 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         renderer3.shadowMap.autoUpdate = shadowAutoUpdate;
         sun.shadow.needsUpdate = true;
       }
-      updateTime();
+      if (deferRender) {
+        applyTimeLook(); applyLights(); view.onTimeLook?.();
+      } else updateTime();
       if ((!on || editor) && twin) startBake();
     },
     // Editor viewport mode: lit | unlit | wireframe | litwire | clay. Unlit
     // keeps its own path; the other override passes branch on state.viewMode.
     setViewMode(mode) {
       if (!VIEW_MODES.includes(mode)) return false;
+      const previous = state.viewMode;
       state.viewMode = mode;
-      view.setUnlit(mode === 'unlit');
+      const wantUnlit = mode === 'unlit';
+      if (state.unlit !== wantUnlit) {
+        if (wantUnlit || mode === 'lit') {
+          view.setUnlit(wantUnlit);
+          return true;
+        }
+        view.setUnlit(false, { deferRender: true });
+        if (mode === 'wireframe' || mode === 'clay') applyActiveMode(twin?.root);
+        warmViewMode(mode);
+        render();
+        return true;
+      }
+      if (previous === mode) return true;
+      modeMaterials.restore();
+      if (mode === 'clay' || mode === 'lit' || mode === 'litwire') sun.shadow.needsUpdate = true;
+      if (mode === 'wireframe' || mode === 'clay') applyActiveMode(twin?.root);
+      warmViewMode(mode);
+      render();
       return true;
     },
     viewMode() { return state.viewMode; },
@@ -1854,7 +2007,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             return view.finishOpeningPreview(buildingId).catch(error => console.error('Ghost outline rebuild failed', error));
           }
         }
-        restoreSelection(); focusStyle.restore(); unlit.restore();
+        restoreSelection(); focusStyle.restore(); restoreMode();
         const entry = twin.buildings.get(buildingId), model = entry.model, owner = twin;
         const patch = buildOpeningPatch(flat, after, openingWalls, kit, tier, {
           showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor, reuseMaterials: model.materials,
@@ -1870,7 +2023,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const imported = (after.openings || []).some(o => (openingWalls.has(o.wall) || gableSections.has(o.section)) && o.model);
         const install = () => {
           if (!disposed && twin === owner && openingVersions.get(buildingId) === stamp) {
-            if (imported) { pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore(); }
+            if (imported) { pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); restoreMode(); }
             const patched = installOpeningPatch(model, patch, keys, gableOnly ? { domains: entry.domains, gableOnly } : {});
             pendingOpeningWalls.delete(buildingId);
             pendingGableSections.delete(buildingId);
@@ -2567,7 +2720,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
         // Retain the preview's focus/unlit presentation throughout generation.
         // Restore canonical materials only for the short installation step.
-        pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore();
+        pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); restoreMode();
         const allChildrenOnly = [...structuralPatches.values()].every(scope => scope.childrenOnly);
         const childPatchedObjects = [];
         for (const {id, scope, entry, patch} of patches) {
@@ -2634,14 +2787,15 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
       if (openingJobs.size || exposureJobs.size) await Promise.all([...openingJobs, ...exposureJobs]);
       plan = nextPlan; view.plan = nextPlan; syncStage(plan);
+      restoreMode();
       applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan); render();
       const nextEffectsKey = effectsKey(nextPlan);
       const effectsChanged = !!twin && nextEffectsKey !== twin.effectsKey;
       if (effectsChanged) {
         const effects = buildEffects(nextPlan, { tier, editor });
         if (twin.effects) {
-          // Dispose owned lit materials, never Unlit's shared replacements.
-          unlit.restore();
+          // Dispose owned lit materials, never Unlit or view-mode replacements.
+          restoreMode();
           twin.effects.group.removeFromParent();
           disposeObject(twin.effects.group);
         }
@@ -2657,6 +2811,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       generatedColumns=new Map(nextPlan.buildings.map(b=>[b.id,structuredClone(allPorches(b))]));
       pieceVisibility?.apply(scene);
       invalidateSelectionBounds();
+      applyActiveMode(twin.root);
+      warmViewMode(state.viewMode);
       paintSelection();
       view.ready = !disposed && !!twin;
       const stripGrassBlades = s => {
@@ -2724,7 +2880,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           // Suspend presentation without destroying its clones or starting an async
           // repaint. Nothing yields or renders until all exact references are restored.
           pieceVisibility?.restore();
-          unlit.restore();
+          restoreMode();
           const objects = [], groups = new Map(), visibility = new Map();
           const reveal = (live, base) => {
             if (!live || !base) return;
@@ -2752,7 +2908,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             for (const [object, material] of objects) object.material = material;
             for (const [geometry, saved] of groups) geometry.groups = saved;
             for (const [object, visible] of visibility) object.visible = visible;
-            if (state.unlit) unlit.apply(twin.root);
+            applyActiveMode(twin.root);
             pieceVisibility?.apply(scene);
           }
           const diffs = diffFingerprints(reference, live);
@@ -2909,6 +3065,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (levelsToRestore) view.showLevels(levelsToRestore, { faint: faintToRestore });
       attachSheet();
       invalidateSelectionBounds();
+      applyActiveMode(twin.root);
+      warmViewMode(state.viewMode);
       paintSelection();
       try { await viewing?.warm(); }
       finally { releaseViewing?.(); }
@@ -2958,6 +3116,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       viewing?.dispose(); viewing = null;
       if (twin) { scene.remove(twin.root); release(twin); }
       unlit.dispose();
+      modeMaterials.dispose();
+      warmedModeKeys.clear();
       seasonTouches.dispose(); eaves.dispose(); precipitation.dispose(); weatherSurface.dispose(); cloudShadow.dispose(); stageHaze.dispose(); sky.dispose(); sun.shadow.dispose();
       post?.dispose();
       clouds.dispose();
@@ -3206,7 +3366,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       };
       const yardMaterials = new Set();
       const copyReceivers = node => {
-        const original = bakeAuthoredMaterial(yardGroup, node) || selectedMaterials.get(node) || faded.get(node) || node.material;
+        const original = bakeAuthoredMaterial(yardGroup, node) || selectedMaterials.get(node) || faded.get(node) || modeMaterials.sourceOf(node) || node.material;
         const shown = node.material;
         node.material = original;
         const receives = atlasMesh(node);

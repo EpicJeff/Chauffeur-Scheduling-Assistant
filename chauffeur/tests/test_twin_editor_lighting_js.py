@@ -14,7 +14,7 @@ const {mountLighting} = await import(file('static/twin/editor/lighting.js'));
 const {createUnlit} = await import(file('static/twin/unlit.js'));
 function controls() {
   const host = new Element();
-  for (const name of ['day','night','now','unlit']) {
+  for (const name of ['day','night','now','live']) {
     const button = new Element('button'); button.dataset.editorLighting = name; host.append(button);
   }
   return host;
@@ -42,14 +42,16 @@ await test('control defaults Day and persists/reloads every choice through click
   const v=await mount(), host=controls(), device=storage();
   try {
     const lighting=mountLighting(v,host,{storage:device}); assert.equal(lighting.choice(),'day');
-    for (const mode of ['night','now','unlit','day']) {
+    for (const mode of ['night','now','live','day']) {
       await click(host.querySelector(`[data-editor-lighting="${mode}"]`));
       assert.equal(device.getItem('chf.editor.lighting'),mode);
-      assert.equal(v.state.unlit,mode==='unlit');
-      assert.equal(v.state.time,mode==='unlit'?'day':mode);
+      assert.equal(v.state.unlit,false);
+      assert.equal(v.state.time,mode==='live'?'now':mode);
       assert.equal(host.querySelector('[aria-pressed="true"]').dataset.editorLighting,mode);
       assert.equal(mountLighting(v,controls(),{storage:device}).choice(),mode);
     }
+    assert.equal(mountLighting(v,controls(),{storage:storage('unlit')}).choice(),'day');
+    assert.equal(v.state.unlit,false);
   } finally {v.dispose();}
 });
 await test('invalid and unavailable device storage fall back to usable Day',async()=>{

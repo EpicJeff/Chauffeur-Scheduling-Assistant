@@ -231,10 +231,277 @@ await test('game_view_css_keeps_status_text_beside_cancel_and_history_controls',
   for(const id of ['draw-note','device-note','roof-note','time-chip'])assert.ok(!rule[1].includes('#'+id),id+' remains visible');
   assert.ok(rule[1].includes('.editor-handles'));
 });
+const {createModeMaterials}=await import(file('static/twin/view_mode_materials.js'));
+const {mountViewMode}=await import(file('static/twin/editor/view_mode.js'));
+const {mountLighting}=await import(file('static/twin/editor/lighting.js'));
+const {grassMaterial}=await import(file('static/twin/yard_grass.js'));
+await test('each_mode_swaps_house_and_yard_keeps_overlays_and_pick_proxies_and_restores',()=>{
+  pose();view.setView('ext');view.setViewMode('lit');
+  const wall=view.selectionWorldBounds().find(r=>r.kind==='wall');assert.ok(wall);
+  view.setSelection({selected:{kind:'wall',id:wall.pieceId,building:wall.buildingId},hover:null});
+  const extraOverlayMat=new THREE.MeshBasicMaterial({color:0xff00ff,depthTest:false});
+  const extraOverlay=markEditorOverlay(new THREE.Mesh(new THREE.BoxGeometry(),extraOverlayMat));
+  view.scene.add(extraOverlay);
+  const twinRoot=view.groups.site.parent;assert.ok(twinRoot);
+  const houseMeshes=[],yardMeshes=[],overlays=[],proxies=[];
+  const yardSet=new Set();view.groups.site.traverse(o=>yardSet.add(o));
+  view.scene.traverse(o=>{
+    if(!o.material)return;
+    if(o.layers.mask===(1<<EDITOR_LAYER)||o.layers.isEnabled(EDITOR_LAYER))overlays.push([o,o.material]);
+    else if(o.layers.isEnabled(PICK_LAYER))proxies.push([o,o.material]);
+  });
+  twinRoot.traverse(o=>{
+    if(!o.isMesh||!o.material||o.layers.isEnabled(EDITOR_LAYER)||o.layers.isEnabled(PICK_LAYER)||o.layers.isEnabled(SOURCE_LAYER))return;
+    const entry=[o,o.material,o.castShadow,o.receiveShadow];
+    if(yardSet.has(o))yardMeshes.push(entry);else houseMeshes.push(entry);
+  });
+  assert.ok(houseMeshes.length>0,'house meshes present');
+  assert.ok(yardMeshes.length>0,'yard meshes present');
+  assert.ok(overlays.length>=2,'editor overlays present');
+  assert.ok(proxies.length>0,'pick proxies present');
+  try {
+    // Wireframe: all house & yard meshes use wireframe MeshBasicMaterial, shadows off, overlays & proxies untouched.
+    view.setViewMode('wireframe');
+    for(const [o] of [...houseMeshes,...yardMeshes]){
+      const mats=[].concat(o.material);
+      assert.ok(mats.every(m=>m.isMeshBasicMaterial&&m.wireframe===true),'wireframe material');
+      assert.equal(o.castShadow,false);assert.equal(o.receiveShadow,false);
+    }
+    for(const [o,m] of overlays)assert.equal(o.material,m,'overlay unchanged in wireframe');
+    for(const [o,m] of proxies)assert.equal(o.material,m,'pick proxy unchanged in wireframe');
+    // Clay: all house & yard meshes use neutral grey MeshStandardMaterial, shadow flags kept, overlays & proxies untouched.
+    view.setViewMode('clay');
+    for(const [o,,cast,receive] of [...houseMeshes,...yardMeshes]){
+      const mats=[].concat(o.material);
+      assert.ok(mats.every(m=>m.isMeshStandardMaterial&&m.metalness===0&&Math.abs(m.roughness-.8)<1e-6
+        &&Math.abs(m.color.r-.5)<1e-3&&Math.abs(m.color.g-.5)<1e-3&&Math.abs(m.color.b-.5)<1e-3),'clay standard grey material');
+      assert.equal(o.castShadow,cast);assert.equal(o.receiveShadow,receive);
+    }
+    for(const [o,m] of overlays)assert.equal(o.material,m,'overlay unchanged in clay');
+    for(const [o,m] of proxies)assert.equal(o.material,m,'pick proxy unchanged in clay');
+    // Lit wireframe: beauty pass draws originals, wireframe pass draws wireframe on layer 0, overlay pass draws layer 29, originals restored after render.
+    const renderer=view.renderer3,draw=renderer.render;
+    const passes=[];
+    renderer.render=function(scene,camera){
+      if(scene===view.scene){
+        const sample=houseMeshes[0][0],mats=[].concat(sample.material);
+        passes.push({
+          layers:camera.layers.mask,
+          wireframe:mats.every(m=>m.isMeshBasicMaterial&&m.wireframe===true),
+          original:sample.material===houseMeshes[0][1],
+          overlayOriginal:extraOverlay.material===extraOverlayMat,
+        });
+      }
+      return draw.call(this,scene,camera);
+    };
+    try {
+      view.setViewMode('litwire');
+      assert.ok(passes.length>=3,'litwire renders beauty + wireframe + overlays');
+      const beauty=passes[0],wire=passes[1],ov=passes[2];
+      assert.equal(beauty.original,true,'beauty pass draws original lit materials');
+      assert.equal(beauty.layers&(1<<EDITOR_LAYER),0,'beauty pass defers editor overlays');
+      assert.equal(wire.wireframe,true,'second pass draws wireframe');
+      assert.equal(wire.overlayOriginal,true,'overlays keep own material during wireframe pass');
+      assert.equal(ov.layers,1<<EDITOR_LAYER,'overlay pass draws EDITOR_LAYER on top');
+      assert.equal(ov.overlayOriginal,true,'overlay pass keeps original overlay material');
+    } finally {renderer.render=draw;}
+    for(const [o,m,cast,receive] of [...houseMeshes,...yardMeshes]){
+      assert.equal(o.material,m,'litwire restores exact originals after render');
+      assert.equal(o.castShadow,cast);assert.equal(o.receiveShadow,receive);
+    }
+    // Back to Lit: exact original material objects restored.
+    view.setViewMode('lit');
+    for(const [o,m,cast,receive] of [...houseMeshes,...yardMeshes]){
+      assert.equal(o.material,m,'lit restores exact original material object');
+      assert.equal(o.castShadow,cast);assert.equal(o.receiveShadow,receive);
+    }
+    for(const [o,m] of overlays)assert.equal(o.material,m);
+    for(const [o,m] of proxies)assert.equal(o.material,m);
+  } finally {
+    extraOverlay.removeFromParent();extraOverlay.geometry.dispose();extraOverlayMat.dispose();
+    view.setViewMode('lit');view.setSelection({selected:null,hover:null});
+  }
+});
+await test('rebuild_while_in_clay_reapplies_to_new_pieces_and_restores_cleanly',async()=>{
+  const draft=structuredClone(plan);
+  draft.site.hardscape??=[];
+  draft.site.hardscape.push({id:'clay-rebuild-path',kind:'path',points:[[190,190],[200,190]],width:4,material:'paving'});
+  try {
+    view.setViewMode('clay');
+    await view.rebuild(draft);
+    assert.equal(view.viewMode(),'clay');
+    let clayCount=0;
+    const twinRoot=view.groups.site.parent;
+    twinRoot.traverse(o=>{
+      if(!o.isMesh||!o.material||o.layers.isEnabled(EDITOR_LAYER)||o.layers.isEnabled(PICK_LAYER)||o.layers.isEnabled(SOURCE_LAYER))return;
+      for(const m of [].concat(o.material)){assert.equal(m.name,'mode:clay','new rebuilt mesh gets clay');clayCount++;}
+    });
+    assert.ok(clayCount>0);
+    view.setViewMode('lit');
+    view.scene.traverse(o=>{
+      for(const m of [].concat(o.material||[]))assert.notEqual(m.name,'mode:clay','back to lit leaves no clay materials');
+    });
+  } finally {view.setViewMode('lit');await view.rebuild(plan);}
+});
+await test('clay_cutout_keeps_alpha_test_texture_side_glass_water_and_grass_hooks',()=>{
+  const root=new THREE.Group(),alphaMap=new THREE.Texture(),leafMap=new THREE.Texture();
+  const fenceSrc=new THREE.MeshStandardMaterial({color:'#445566',alphaMap,alphaTest:.5,side:THREE.DoubleSide});
+  const leafSrc=new THREE.MeshStandardMaterial({color:'#228833',map:leafMap,alphaTest:.45,side:THREE.DoubleSide});
+  const glassSrc=new THREE.MeshStandardMaterial({name:'glass',color:'#aaccee',transparent:true,opacity:.3,depthWrite:false,side:THREE.FrontSide});
+  const waterSrc=new THREE.MeshStandardMaterial({name:'water',color:'#2299cc',transparent:true,opacity:.5,depthWrite:false,side:THREE.DoubleSide});
+  waterSrc.userData.waterSurface={};
+  const lawnBase=new THREE.MeshStandardMaterial({color:'#337722'});
+  const bladesSrc=grassMaterial(lawnBase);
+  const overlaySrc=new THREE.MeshBasicMaterial({color:'#52ccff',depthTest:false});
+  const pickSrc=new THREE.MeshBasicMaterial();
+  const geom=new THREE.BoxGeometry();
+  const fence=new THREE.Mesh(geom,fenceSrc),leaf=new THREE.Mesh(geom,leafSrc),glass=new THREE.Mesh(geom,glassSrc);
+  const water=new THREE.Mesh(geom,waterSrc),blades=new THREE.Mesh(geom,bladesSrc);
+  const overlay=markEditorOverlay(new THREE.Mesh(geom,overlaySrc));
+  const proxy=new THREE.Mesh(geom,pickSrc);proxy.layers.set(PICK_LAYER);
+  fence.castShadow=fence.receiveShadow=true;
+  root.add(fence,leaf,glass,water,blades,overlay,proxy);
+  const modes=createModeMaterials();
+  try {
+    modes.apply(root,'clay');
+    assert.equal(fence.material.alphaTest,.5);assert.equal(fence.material.alphaMap,alphaMap);assert.equal(fence.material.side,THREE.DoubleSide);assert.equal(fence.material.map,null);
+    assert.equal(leaf.material.alphaTest,.45);assert.equal(leaf.material.map,leafMap);assert.equal(leaf.material.side,THREE.DoubleSide);
+    const leafShader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+    leaf.material.onBeforeCompile(leafShader,{});
+    assert.ok(leafShader.fragmentShader.includes('diffuseColor.a *= texture2D( map, vMapUv ).a;'),'cutout map keeps alpha only');
+    assert.ok(!leafShader.fragmentShader.includes('#include <map_fragment>'),'no RGB texture tint in clay');
+    // Water and glass become opaque grey clay, sharing per-side clay materials.
+    assert.equal(glass.material.transparent,false);assert.equal(glass.material.opacity,1);assert.equal(glass.material.depthWrite,true);
+    assert.equal(water.material.transparent,false);assert.equal(water.material.opacity,1);assert.equal(water.material.depthWrite,true);
+    assert.equal(water.material.side,THREE.DoubleSide);
+    assert.equal(fence.castShadow,true);assert.equal(fence.receiveShadow,true);
+    // Grass blades compile vertex blade displacement without colour tinting.
+    const grassClayShader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+    blades.material.onBeforeCompile(grassClayShader,{});
+    assert.ok(grassClayShader.vertexShader.includes('grassScale'),'clay grass keeps blade geometry');
+    assert.ok(!grassClayShader.fragmentShader.includes('grassTint'),'clay grass drops green tint');
+    // Overlays and pick proxies untouched.
+    assert.equal(overlay.material,overlaySrc);assert.equal(proxy.material,pickSrc);
+    // Wireframe grass hook compiles against MeshBasicMaterial without normal chunk.
+    modes.apply(root,'wireframe');
+    assert.equal(fence.material.wireframe,true);assert.equal(fence.material.side,THREE.DoubleSide);
+    assert.equal(fence.castShadow,false);assert.equal(fence.receiveShadow,false);
+    const grassWireShader={uniforms:{},vertexShader:THREE.ShaderLib.basic.vertexShader,fragmentShader:THREE.ShaderLib.basic.fragmentShader};
+    blades.material.onBeforeCompile(grassWireShader,{});
+    assert.ok(grassWireShader.vertexShader.includes('grassScale'),'wireframe grass keeps blade geometry');
+    assert.equal(overlay.material,overlaySrc);assert.equal(proxy.material,pickSrc);
+    // Restore returns exact original material objects and shadow flags.
+    modes.restore();
+    for(const [mesh,src] of [[fence,fenceSrc],[leaf,leafSrc],[glass,glassSrc],[water,waterSrc],[blades,bladesSrc],[overlay,overlaySrc],[proxy,pickSrc]]){
+      assert.equal(mesh.material,src);
+    }
+    assert.equal(fence.castShadow,true);assert.equal(fence.receiveShadow,true);
+  } finally {
+    modes.dispose();geom.dispose();alphaMap.dispose();leafMap.dispose();
+    for(const m of [fenceSrc,leafSrc,glassSrc,waterSrc,lawnBase,bladesSrc,overlaySrc,pickSrc])m.dispose();
+  }
+});
+await test('mode_row_buttons_storage_remount_migration_and_lighting_drops_unlit',()=>{
+  const makeModeHost=()=>{
+    const h=new Element();
+    for(const m of VIEW_MODES){const b=new Element('button');b.dataset.editorMode=m;h.append(b);}
+    return h;
+  };
+  const makeLightHost=()=>{
+    const h=new Element();
+    for(const l of ['day','night','now','live']){const b=new Element('button');b.dataset.editorLighting=l;h.append(b);}
+    return h;
+  };
+  const data=new Map(),store={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)};
+  const localAbort=new AbortController();
+  const modeHost=makeModeHost(),lightHost=makeLightHost();
+  const vm=mountViewMode(view,modeHost,{storage:store,signal:localAbort.signal});
+  assert.equal(vm.choice(),'lit');assert.equal(view.viewMode(),'lit');
+  for(const mode of ['unlit','wireframe','litwire','clay','lit']){
+    ev(modeHost.querySelector(`[data-editor-mode="${mode}"]`),'click');
+    assert.equal(view.viewMode(),mode);
+    assert.equal(store.getItem('chf.editor.viewMode'),mode);
+    for(const btn of modeHost.querySelectorAll('[data-editor-mode]')){
+      assert.equal(btn.getAttribute('aria-pressed'),String(btn.dataset.editorMode===mode));
+    }
+  }
+  // Remount restores persisted mode.
+  ev(modeHost.querySelector('[data-editor-mode="clay"]'),'click');
+  localAbort.abort();
+  const remountAbort=new AbortController(),modeHost2=makeModeHost();
+  const vm2=mountViewMode(view,modeHost2,{storage:store,signal:remountAbort.signal});
+  assert.equal(vm2.choice(),'clay');assert.equal(view.viewMode(),'clay');
+  assert.equal(modeHost2.querySelector('[data-editor-mode="clay"]').getAttribute('aria-pressed'),'true');
+  remountAbort.abort();
+  // Migration: saved chf.editor.lighting === 'unlit' moves to chf.editor.viewMode = 'unlit' and lighting = 'day'.
+  const migData=new Map([['chf.editor.lighting','unlit']]);
+  const migStore={getItem:k=>migData.get(k)??null,setItem:(k,v)=>migData.set(k,v)};
+  const migAbort=new AbortController();
+  const origSetUnlit=view.setUnlit;let lightingUnlitCalls=0;
+  const migMode=mountViewMode(view,makeModeHost(),{storage:migStore,signal:migAbort.signal});
+  assert.equal(migMode.choice(),'unlit');assert.equal(view.viewMode(),'unlit');assert.equal(view.state.unlit,true);
+  assert.equal(migStore.getItem('chf.editor.viewMode'),'unlit');assert.equal(migStore.getItem('chf.editor.lighting'),'day');
+  // Lighting never calls setUnlit and has no unlit option.
+  view.setUnlit=(...args)=>{lightingUnlitCalls++;return origSetUnlit.apply(view,args);};
+  try {
+    const migLight=mountLighting(view,lightHost,{storage:migStore,signal:migAbort.signal});
+    assert.equal(migLight.choice(),'day');assert.equal(view.state.unlit,true);
+    for(const l of ['night','now','live','day'])ev(lightHost.querySelector(`[data-editor-lighting="${l}"]`),'click');
+    migLight.select('unlit');
+    assert.equal(migLight.choice(),'day');
+    // Even without prior migration, saved 'unlit' in lighting storage falls back to 'day' and never touches setUnlit.
+    const legacyStore={getItem:k=>k==='chf.editor.lighting'?'unlit':null,setItem(){}};
+    const legacyLight=mountLighting(view,makeLightHost(),{storage:legacyStore,signal:migAbort.signal});
+    assert.equal(legacyLight.choice(),'day');
+    assert.equal(lightingUnlitCalls,0,'lighting.js never calls setUnlit');
+  } finally {view.setUnlit=origSetUnlit;migAbort.abort();view.setViewMode('lit');}
+});
+await test('game_view_with_every_mode_hides_overlays_and_keeps_mode',()=>{
+  const overlay=markEditorOverlay(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial()));
+  view.scene.add(overlay);
+  try {
+    for(const mode of VIEW_MODES){
+      view.setViewMode(mode);
+      view.setGameView(true);
+      assert.equal(view.viewMode(),mode,`mode ${mode} kept in Game view`);
+      assert.ok(!overlay.layers.test(view.camera.layers),`overlay hidden in ${mode} perspective`);
+      view.setOrtho('top');
+      assert.equal(view.viewMode(),mode,`mode ${mode} kept in ortho Game view`);
+      assert.ok(!overlay.layers.test(view.camera.layers),`overlay hidden in ${mode} ortho`);
+      view.setPerspective();
+      view.setGameView(false);
+      assert.equal(view.viewMode(),mode,`mode ${mode} kept leaving Game view`);
+      assert.ok(overlay.layers.test(view.camera.layers),`overlay returns in ${mode}`);
+    }
+  } finally {overlay.removeFromParent();overlay.geometry.dispose();overlay.material.dispose();view.setGameView(false);view.setViewMode('lit');}
+});
 assert.equal(ops.length,0);abort.abort();view.dispose();finish();
 """
 
+def check_editor_and_viewer_templates():
+    """Render /house/editor and /house/twin via TestClient and verify Mode/Lighting DOM."""
+    from fastapi.testclient import TestClient
+    import main as app_main
+    client = TestClient(app_main.app)
+    ed = client.get('/house/editor')
+    assert ed.status_code == 200, ed.status_code
+    html = ed.text
+    assert 'id="editor-mode"' in html
+    assert html.index('id="editor-mode"') < html.index('id="editor-lighting"')
+    assert 'id="editor-mode-help"' in html
+    for mode in ('lit', 'unlit', 'wireframe', 'litwire', 'clay'):
+        assert f'data-editor-mode="{mode}"' in html, f'missing mode {mode}'
+    assert 'data-editor-lighting="unlit"' not in html
+    for lighting in ('day', 'night', 'now', 'live'):
+        assert f'data-editor-lighting="{lighting}"' in html, f'missing lighting {lighting}'
+    tw = client.get('/house/twin')
+    assert tw.status_code == 200, tw.status_code
+    assert 'data-editor-mode' not in tw.text
+    print('  ok   editor_and_viewer_rendered_html_have_mode_row_without_touching_viewer')
+
+
 if __name__ == '__main__':
+    check_editor_and_viewer_templates()
     from services.twin_model_bridge import assemble, flatten
     fixture = json.loads((ROOT / 'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf-8'))
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
