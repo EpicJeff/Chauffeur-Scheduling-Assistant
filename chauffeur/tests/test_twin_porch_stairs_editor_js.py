@@ -30,6 +30,29 @@ await test('side default uses middle then longest free span on that side',()=>{
   po.stairs=[{at:[8,0],width_ft:14}];
   assert.throws(()=>defaultSideStair(b,po,room,0),/overlap/);
 });
+await test('partial open spans constrain stair drags, typed width and width input',async()=>{
+  const p=stairPlan(),b=p.buildings[0],room=b.rooms[0],po=b.porches[0];
+  b.walls=[{id:'cover-left',level:room.level,kind:'solid',from:[0,0],to:[4,0]},
+    {id:'cover-right',level:room.level,kind:'solid',from:[10,0],to:[16,0]}]
+    .map(w=>({...w,height:9,thickness:.5,exterior:true,state:'settled'}));
+  po.stairs=[{at:[7,0],width_ft:4,riser_in:7,tread_in:11,treads:true}];
+  const s=po.stairs[0],side=stairSide(b,room,s);
+  assert.deepEqual(side.span,[4,10]);
+  assert.deepEqual(stairHandleChange(side,s,'porch_stair_middle',-100),{at:[6,0]});
+  assert.deepEqual(stairHandleChange(side,s,'porch_stair_middle',100),{at:[8,0]});
+  assert.deepEqual(stairHandleChange(side,s,'porch_stair_middle',0,false,1,-100),{at:[6,0]});
+  assert.deepEqual(stairHandleChange(side,{...s,width_ft:20},'porch_stair_middle',100),{at:[7,0]});
+  assert.deepEqual(stairHandleChange(side,s,'porch_stair_end',100),{width_ft:6});
+  assert.deepEqual(stairHandleChange(side,s,'porch_stair_end',0,false,1,16),{width_ft:6});
+  const h=await mountRealEditor(p);
+  try {
+    h.tools.select({pieceId:'pstair:patio:0',buildingId:b.id});
+    const input=document.getElementById('piece-card').querySelector('[aria-label="Width (ft)"]');
+    assert.equal(Number(input.max),6);
+    input.value='7';fire(input,'change');await flush();
+    assert.equal(input.getAttribute('aria-invalid'),'true');assert.equal(h.ops.length,0);
+  }finally{h.dispose();}
+});
 await test('side still click, add, all fields, delete and parent selection',async()=>{
   const p=stairPlan();p.buildings[0].porches[0].stairs=[];
   const h=await mountRealEditor(p);

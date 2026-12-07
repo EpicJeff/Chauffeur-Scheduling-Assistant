@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 import sys
 from twin_editor_dom import PRELUDE, run_node
@@ -1156,9 +1157,9 @@ if __name__ == '__main__':
     print(output)
     for line in output.splitlines():
         if line.startswith('HOUSEHOLD_GUTTERS '):
-            target = ROOT.parent / '.superpowers/tmp/gutters-task-2-household.json'
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(json.dumps(json.loads(line.split(' ', 1)[1]), indent=2) + '\n', encoding='utf-8')
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
+                                             prefix='chauffeur_gutters_', suffix='.json', delete=False) as target:
+                target.write(json.dumps(json.loads(line.split(' ', 1)[1]), indent=2) + '\n')
     failed = code != 0
     for order in (['twin_generator', 'gutters'], ['gutters', 'twin_generator']):
         for cycle in (False, True):

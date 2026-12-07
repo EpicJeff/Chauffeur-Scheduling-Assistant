@@ -443,7 +443,7 @@ function defaultStairAt(building, room, records, width) {
       let cursor = lo;
       for (const [start,end] of [...intervals,[hi,hi]]) {
         const stop = Math.min(start,hi), gap = stop-cursor;
-        if (gap >= 2 && (!best || gap > best.gap)) best = {gap,side,along:(cursor+stop)/2};
+        if (gap >= 2 - EPS && (!best || gap > best.gap)) best = {gap,side,along:(cursor+stop)/2};
         cursor = Math.max(cursor,end);
       }
     }
@@ -454,7 +454,7 @@ function defaultStairAt(building, room, records, width) {
   if (partial && spans.some(([lo,hi]) => middle-middleWidth/2 >= lo && middle+middleWidth/2 <= hi)
       && !frames.some(f => f.edge === best.side.edge && middle+middleWidth/2 > f.start+1e-9
         && middle-middleWidth/2 < f.start+f.length-1e-9)) best.along = middle;
-  return {at:shifted(best.side.a,best.side.axis.map(v => v*best.along)),width_ft:Math.min(width,best.gap)};
+  return {at:shifted(best.side.a,best.side.axis.map(v => v*best.along)),width_ft:Math.max(2,Math.min(width,best.gap))};
 }
 function validStair(record) {
   if (!Array.isArray(record.at) || record.at.length !== 2 || !record.at.every(v => Number.isFinite(v) && Math.abs(v) <= 1e5)) return false;

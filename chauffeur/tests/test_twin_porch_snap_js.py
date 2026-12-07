@@ -296,7 +296,7 @@ for(const c of config.ground) for(const reverseRoom of [false,true]) for(const r
       id:'cw'+i,from,to:c.house[(i+1)%c.house.length],exterior:true,kind:'solid',state:'settled'}))};
   const [press,drag]=reverseDrag?[c.drag,c.press]:[c.press,c.drag];
   // A reversed drag is an open-ground gesture only if its press is outside.
-  if(reverseDrag && c.name==='open ground snaps to front') continue;
+  if(reverseDrag && c.reverse_press_inside) continue;
   const result=porchRect(floor,press,drag,{roof:c.roof||'none'});
   assert.equal(result.reason,c.reason,c.name+JSON.stringify(result));
   if(c.expected) assert.ok(sameOutline(result.polygon||result.preview,c.expected),c.name+JSON.stringify(result));

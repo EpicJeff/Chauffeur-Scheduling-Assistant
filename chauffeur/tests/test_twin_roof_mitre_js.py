@@ -453,6 +453,29 @@ await test('interleaved joins on raw records cannot replace a yielded pass mitre
  assert.deepEqual(R.roofSolids(sections,{cutters,cutAll:true}),expected,'resumed consumers keep exactly the first pass join');
  assert.deepEqual(R.roofCeilingMitreCuts(mitred.slice(0,2),mitred),[],'ordinary pair has no hip ceiling cuts');
 });
+await test('supported authored assemblies retain demotions across interleaved mitre passes',()=>{
+ for(const withSource of [true,false]){
+  const raw=[
+   {...legs()[0],rect:[-12,0,6,6],roof:'a',roof_group:'wrap'},
+   {...legs()[1],rect:[0,-6,6,6],roof:'b',roof_group:'wrap'},
+   roof('house',[-12,-10,-2,0],{ridge:'x',pitch:12,plate:9.75,overhang:0})
+  ],before=structuredClone(raw),first=R.mitredSections(R.joinedSections(raw));
+  const supportedAuthored=R.mitredSections(raw,{source:first});
+  const assemblyCutters=first.map((s,i)=>i===0?supportedAuthored[i]:s);
+  const expected=R.roofSolids([supportedAuthored[0]],{cutters:[...assemblyCutters],cutAll:true});
+  // Do not reuse a cached cutter array: these lists are made after yield points.
+  const second=R.mitredSections(R.joinedSections(raw));
+  if(withSource)R.mitredSections(raw,{source:second});else R.mitredSections(raw);
+  assert.deepEqual(R.roofCeilingMitreCuts([supportedAuthored[0]],[...assemblyCutters]),[],
+   'the demoted authored/grown pair never acquires a fresh hip');
+  assert.deepEqual(R.roofSolids([supportedAuthored[0]],{cutters:[...assemblyCutters],cutAll:true}),expected,
+   'the resumed supported assembly keeps its ordinary cutting');
+  assert.ok(supportedAuthored.every((s,i)=>s!==raw[i]),'every shared-plan recipient is pass-owned');
+  assert.deepEqual(raw,before,'interleaving never edits authored records');
+ }
+ const raw=[...legs(),roof('house',[-30,-30,-20,-20])],derived=R.mitredSections(raw);
+ assert.ok(derived.every((s,i)=>s!==raw[i]),'the no-source pass also owns its untouched house');
+});
 await test('coplanar partitions are not mistaken for the mitre partner at shell edges',async()=>{
  const b=porch();b.roof.sections.push({...legs()[0],id:'partition',rect:[-12,-6,0,0],plate:10.5});
  const s=R.mitredSections(b.roof.sections),a=[-10,0,10.5],c=[-2,0,10.5];

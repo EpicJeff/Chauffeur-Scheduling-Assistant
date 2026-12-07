@@ -370,13 +370,16 @@ export function mitredSections(sections, { source = null } = {}) {
       if (result === sections) result = [...sections];
       result[i] = roofCopy(section);registerCuts(result[i], section, rows);
     });
+    if (mitrePlans.has(source))
+      result = result.map((s, i) => s === sections[i] ? roofCopy(s) : s);
     return shareMitrePlan(source, result);
   }
   const {additions} = mitrePlan(sections);
-  if (!additions.some(rows => rows.length)) return shareMitrePlan(sections, sections);
+  if (!additions.some(rows => rows.length)) return sections;
   return shareMitrePlan(sections, sections.map((s, i) => {
-    if (!additions[i].length) return s;
-    const copy = roofCopy(s);registerCuts(copy, s, additions[i]);return copy;
+    const copy = roofCopy(s);
+    if (additions[i].length) registerCuts(copy, s, additions[i]);
+    return copy;
   }));
 }
 

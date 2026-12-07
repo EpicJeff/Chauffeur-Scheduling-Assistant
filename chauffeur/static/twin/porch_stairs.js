@@ -67,7 +67,7 @@ export function openSpans(building, room, edge) {
   ).map(wall => wallSpan(side, wall)).filter(Boolean).sort((a,b) => a[0]-b[0] || a[1]-b[1]);
   const spans = []; let cursor = 0;
   for (const [start,end] of [...covered, [side.length,side.length]]) {
-    if (start-cursor >= PORCH_STAIR.width_ft.min) spans.push([cursor,start]);
+    if (start-cursor >= PORCH_STAIR.width_ft.min - EPS) spans.push([cursor,start]);
     cursor = Math.max(cursor,end);
   }
   return spans;
@@ -165,8 +165,8 @@ export function defaultSideStair(building, porch, room, edge) {
   if (!side || !sideHandleEdges(building, room).includes(edge)) throw new Error('Choose an open porch side.');
   const intervals = (porch.stairs || []).map(s => porchStairFrame(building, room, s))
     .filter(f => f?.edge === edge).map(f => [f.start, f.start + f.length]).sort((a,b) => a[0]-b[0]);
-  const width = Math.min(PORCH_STAIR.width_ft.fallback, side.length);
-  if (width < 2) throw new Error('Choose a porch side at least 2 ft long.');
+  const width = Math.max(2, Math.min(PORCH_STAIR.width_ft.fallback, side.length));
+  if (side.length < 2 - EPS) throw new Error('Choose a porch side at least 2 ft long.');
   const middle = side.length / 2;
   const spans = openSpans(building, room, edge);
   if (spans.some(([a,b]) => middle-width/2 >= a && middle+width/2 <= b)
@@ -177,23 +177,24 @@ export function defaultSideStair(building, porch, room, edge) {
     let cursor = lo;
     for (const [start,end] of [...intervals, [hi,hi]]) {
       const stop = Math.min(start,hi), gap = stop - cursor;
-      if (gap >= 2 && (!best || gap > best.gap)) best = { gap, at: (cursor + stop)/2 };
+      if (gap >= 2 - EPS && (!best || gap > best.gap)) best = { gap, at: (cursor + stop)/2 };
       cursor = Math.max(cursor,end);
     }
   }
   if (!best) throw new Error('Those stairs overlap other stairs on this porch.');
-  return { at: point(side,best.at), width_ft: Math.min(width,best.gap) };
+  return { at: point(side,best.at), width_ft: Math.max(2, Math.min(width,best.gap)) };
 }
 
 // End drags resize symmetrically about at. Snap along the side, then clamp.
 export function stairHandleChange(side, stair, kind, delta, free = false, end = 1, exact) {
   const snap = v => free ? v : Math.round(v * 12) / 12;
   const centre = along(side, stair.at), width = stair.width_ft ?? 4;
+  const [spanLo, spanHi] = side.span || [0, side.length];
   if (kind === 'porch_stair_middle') {
     const by = Number.isFinite(exact) ? exact : snap(delta);
-    const lo = width / 2, hi = side.length - width / 2;
-    return { at: point(side, lo > hi ? side.length / 2 : clamp(centre + by, lo, hi)) };
+    const lo = spanLo + width / 2, hi = spanHi - width / 2;
+    return { at: point(side, lo > hi ? (spanLo + spanHi) / 2 : clamp(centre + by, lo, hi)) };
   }
-  const max = 2 * Math.min(centre, side.length-centre);
+  const max = Math.max(2, 2 * Math.min(centre - spanLo, spanHi - centre));
   return { width_ft: clamp(Number.isFinite(exact) ? exact : snap(width + 2*end*delta), 2, max) };
 }

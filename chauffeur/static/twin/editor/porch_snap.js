@@ -483,6 +483,7 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
   // Preserve the original rectangle coordinates/order when there was no cut.
   const pieces=clipped?rings.filter(r=>signedArea(r)>0):[initialPoly];
   for(const piece of pieces) {
+    if(holes.some(hole=>inside(piece,hole[0]))) return invalid(REASON_ENCLOSED,piece);
     const snapped=snapPorchCorners(solidWalls,joints,seamPoints(piece,cutters));
     if(!snapped) return invalid(REASON_UNSETTLED,piece);
     const poly=simplify(snapped);

@@ -63,7 +63,7 @@ def open_spans(building, room, edge):
             covered.append((lo, hi))
     spans, cursor = [], 0
     for start, end in sorted(covered) + [(side['length'], side['length'])]:
-        if start - cursor >= 2:
+        if start - cursor >= 2 - EPS:
             spans.append([cursor, start])
         cursor = max(cursor, end)
     return spans
@@ -296,7 +296,7 @@ def default_at(building, room, records, width):
             for start, end in intervals + [(hi, hi)]:
                 stop = min(start, hi)
                 gap = stop - cursor
-                if gap >= 2 and (best is None or gap > best[0]):
+                if gap >= 2 - EPS and (best is None or gap > best[0]):
                     best = gap, side, (cursor + stop) / 2
                 cursor = max(cursor, end)
     if best is None:
@@ -311,7 +311,7 @@ def default_at(building, room, records, width):
             and not any(f['edge'] == side['edge'] and middle+middle_width/2 > f['start']+1e-9
                         and middle-middle_width/2 < f['start']+f['length']-1e-9 for f in frames)):
         along = middle
-    return [side['a'][i] + side['axis'][i]*along for i in (0, 1)], min(width, gap)
+    return [side['a'][i] + side['axis'][i]*along for i in (0, 1)], max(2, min(width, gap))
 
 
 def _used_ids(building):

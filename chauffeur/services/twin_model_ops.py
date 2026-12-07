@@ -2242,6 +2242,8 @@ def _porch_outline(building, op):
     pieces = [r for r in rings if clip.signed(r) > 0] if clipped else rings
     candidates = []
     for piece in pieces:
+        if any(clip.inside(piece, hole[0]) for hole in holes):
+            raise Refused(_PORCH_ENCLOSED)
         # A clipped boundary is snapped only after room subtraction. Recheck
         # the difference so a nearby wall target cannot push it into a room.
         piece = clip.simplify(_snap_porch_corners(building, level['id'], clip.seam_points(piece, rooms)))

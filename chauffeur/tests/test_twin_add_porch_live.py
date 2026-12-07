@@ -493,6 +493,14 @@ def _assert_outside_rooms(room, building):
             assert boundary or not twin_porch_clip.inside(other['polygon'],p), (p,other['id'])
 
 
+def _same_pointer_outline(actual, expected):
+    """Allow two inches for screen projection and inch rounding at the pointer."""
+    return len(actual) == len(expected) and any(
+        all(abs(value - polygon[(start+i) % len(polygon)][j]) <= .15
+            for i, point in enumerate(expected) for j, value in enumerate(point))
+        for polygon in (actual, list(reversed(actual))) for start in range(len(actual)))
+
+
 def scenario_drag_across_step_clips_and_saves():
     step = [[0,0],[12,0],[12,-4],[24,-4],[24,10],[0,10]]
     with _page(seed=_drag_house(step)) as page:
@@ -506,7 +514,11 @@ def scenario_drag_across_step_clips_and_saves():
         room = _new_drag_porch(page, before)
         assert len(room['polygon']) >= 6, room
         from services import twin_model
-        assert twin_model._same_outline(room['polygon'], [[4,0],[12,0],[12,-4],[20,-4],[20,-10],[4,-10]])
+        assert twin_model._same_outline(room['polygon'], operation['polygon']), room
+        assert _same_pointer_outline(room['polygon'], [[4,0],[12,0],[12,-4],[20,-4],[20,-10],[4,-10]]), room
+        assert [12,0] in room['polygon'] and [12,-4] in room['polygon'], room
+        assert sum(p[1] == 0 for p in room['polygon']) == 2, room
+        assert sum(p[1] == -4 for p in room['polygon']) == 2, room
         building = _building(H.model(), DRAG_HOUSE)
         _assert_outside_rooms(room, building)
         roofs = building['roofs']
@@ -520,13 +532,17 @@ def scenario_drag_around_corner_wraps_with_shed():
         page.get_by_role('combobox', name='Roof', exact=True).select_option(label='Shed')
         before = H.model(); preview = []
         # Start on open ground and cross the house's front-right corner.
-        _operation(page, 'add_porch', lambda: _drag(page, [4,-6], [30,6], key,
+        operation = _operation(page, 'add_porch', lambda: _drag(page, [4,-6], [30,6], key,
             preview=lambda: preview.append(page.locator('#draw-note').inner_text().strip())))
         assert preview == ['Drag out from an outside wall.'], preview
         room = _new_drag_porch(page, before)
         from services import twin_model
         expected = [[4,-6],[30,-6],[30,6],[24,6],[24,0],[4,0]]
-        assert len(room['polygon']) == 6 and twin_model._same_outline(room['polygon'], expected), room
+        assert twin_model._same_outline(room['polygon'], operation['polygon']), room
+        assert _same_pointer_outline(room['polygon'], expected), room
+        assert [24,0] in room['polygon'], room
+        assert sum(p[1] == 0 for p in room['polygon']) == 2, room
+        assert sum(p[0] == 24 for p in room['polygon']) == 2, room
         building = _building(H.model(), DRAG_HOUSE)
         _assert_outside_rooms(room, building)
         assert len(building['roofs']) == 2, building['roofs']

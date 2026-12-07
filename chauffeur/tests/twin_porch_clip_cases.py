@@ -111,16 +111,16 @@ def open_ground_cases():
              roof='shed', expected=wrap, legs=2),
         dict(name='open ground corner None', house=solid, press=[4,-6], drag=[30,6],
              roof='none', expected=wrap),
+        dict(name='open ground clockwise corner', house=solid, press=[30,-6], drag=[4,6],
+             roof='shed', expected=wrap, legs=2, reverse_press_inside=True),
         dict(name='open ground corner Gable', house=solid, press=[4,-6], drag=[30,6],
              roof='gable', expected=wrap, reason=TURN),
         dict(name='open ground misses wall', house=solid, press=[4,-6], drag=[20,-2],
              reason='Draw the porch against an outside wall.'),
         dict(name='open ground snaps to front', house=solid, press=[4,-6], drag=[20,.5],
-             expected=[[4,-6],[20,-6],[20,0],[4,0]]),
+             expected=[[4,-6],[20,-6],[20,0],[4,0]], reverse_press_inside=True),
         dict(name='open ground encloses room', house=solid, press=[-6,-6], drag=[30,16],
-             # The existing server rejects the outer ring's room overlap before
-             # reaching its enclosure check. Preserve that refusal for parity.
-             reason='A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.'),
+             reason='Draw the porch without enclosing a room.'),
     ]
 
 

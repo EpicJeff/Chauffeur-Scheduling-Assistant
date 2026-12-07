@@ -75,6 +75,21 @@ for (const c of config.partialCases) {
   for (const [stair,frame] of c.frames) assert.deepEqual(zeros(m.porchStairFrame(c.building,c.room,stair)),zeros(frame));
 }
 console.log(`  ok ${config.partialCases.length} Python/JS partial wall coverage cases, both windings`);
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const c of config.inchCases){
+  assert.deepEqual(m.openSpans(c.building,c.room,c.edge),c.spans);
+  assert.equal(m.isHouseSide(c.building,c.room,c.edge),false,'exact two-foot opening remains open');
+  const sideDefault=m.defaultSideStair(c.building,{stairs:[]},c.room,c.edge);
+  assert.equal(sideDefault.width_ft,2,'side default never stores a sub-minimum width');
+  const result=applyLocal({buildings:[c.building]},
+    {op:'add_porch_stair',building:'b',porch:'porch',id:'pstair:inch'});
+  assert.ok(result,'the local default finds the only open span');
+  const stair=result.plan.buildings[0].porches[0].stairs[0];
+  assert.equal(stair.width_ft,2,'local default never stores a sub-minimum width');
+  for(const at of [sideDefault.at,stair.at])
+    at.forEach((v,i)=>assert.ok(Math.abs(v-c.at[i])<1e-9,'default placement matches Python'));
+}
+console.log('  ok exact two-foot inch-coordinate spans and all default placement paths');
 """
 
 
@@ -98,4 +113,19 @@ if __name__ == '__main__':
             cases.append(dict(building=building, room=room, edge=edge, frames=frames,
                               spans=stairs.open_spans(building, room, edge), handles=stairs.side_handle_edges(building, room),
                               house=stairs.is_house_side(building, room, edge)))
-    sys.exit(run(DRIVER, dict(partialCases=cases), timeout=45))
+    inch_cases = []
+    for reverse in (False, True):
+        end, covered = 16 + 1/12, 14 + 1/12
+        polygon = [[0, 0], [end, 0], [end, 8], [0, 8]]
+        walls = [dict(level='L1', kind='solid', **{'from': a, 'to': b})
+                 for a, b in [([0, 0], [covered, 0]), *zip(polygon[1:], polygon[2:] + polygon[:1])]]
+        room = dict(id='porch', kind='porch', level='L1', polygon=polygon[::-1] if reverse else polygon)
+        building = dict(id='b', walls=walls, rooms=[room], levels=[dict(id='L1', elevation=0)])
+        edge = 2 if reverse else 0
+        spans = stairs.open_spans(building, room, edge)
+        assert len(spans) == 1 and abs(spans[0][1] - spans[0][0] - 2) < 1e-9, spans
+        at, width = stairs.default_at(building, room, [], 4)
+        assert width == 2 and abs(at[0] - (covered + end)/2) < 1e-9 and at[1] == 0
+        assert stairs.record_error(dict(at=at, width_ft=width)) is None
+        inch_cases.append(dict(building=building, room=room, edge=edge, spans=spans, at=at))
+    sys.exit(run(DRIVER, dict(partialCases=cases, inchCases=inch_cases), timeout=45))
