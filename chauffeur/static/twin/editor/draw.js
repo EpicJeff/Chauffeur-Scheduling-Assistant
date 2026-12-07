@@ -5,7 +5,7 @@ import { snapTo } from './snap.js';
 import { hostPoint } from '../twin_hosts.js';
 import { contains } from '../twin_generator.js';
 import { stairShelf } from './stair_shelf.js';
-import { porchRect } from './porch_snap.js';
+import { porchRect, porchHost } from './porch_snap.js';
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const drawingTools = ['draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking'];
@@ -127,24 +127,11 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
   }
   function savePorch(polygon) {
     const { building, level } = tools.floor();
-    const hosts = building.walls.filter(w => w.level === level.id && w.exterior && w.kind !== 'separator' && w.state !== 'ghost');
-    const shared = hosts.flatMap(wall => {
-      const [a, b] = [wall.from, wall.to], length = distance(a, b);
-      if (!length) return [];
-      const d = b.map((v, i) => (v - a[i]) / length);
-      const overlaps = polygon.map((c, i) => {
-        const e = polygon[(i + 1) % polygon.length];
-        const onLine = p => Math.abs(d[0] * (p[1] - a[1]) - d[1] * (p[0] - a[0])) < 1e-6;
-        if (!onLine(c) || !onLine(e)) return 0;
-        const ends = [c, e].map(p => d.reduce((n, v, i) => n + (p[i] - a[i]) * v, 0)).sort((a, b) => a - b);
-        return Math.max(0, Math.min(length, ends[1]) - Math.max(0, ends[0]));
-      });
-      return [{ wall, overlap: Math.max(...overlaps) }];
-    }).filter(row => row.overlap > 1e-6).sort((a, b) => b.overlap - a.overlap);
-    if (!shared.length) { note('Draw the porch against an outside wall.'); return; }
+    const floor = porchFloor(), host = porchHost(polygon, floor.walls, floor.rooms, porchRoof);
+    if (!host) { note('Draw the porch against an outside wall.'); return; }
     const spans = [0, 1].map(i => Math.max(...polygon.map(p => p[i])) - Math.min(...polygon.map(p => p[i])));
     if (Math.min(...spans) < 4) { note('A porch needs at least 4 by 4 feet.'); return; }
-    return save({ op: 'add_porch', building: building.id, level: level.id, polygon, roof: porchRoof, host_wall: shared[0].wall.id }).catch(report);
+    return save({ op: 'add_porch', building: building.id, level: level.id, polygon, roof: porchRoof, host_wall: host.id }).catch(report);
   }
   async function choose(name) {
     if (!canEdit()) return;
