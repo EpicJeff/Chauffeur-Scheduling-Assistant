@@ -193,6 +193,66 @@ export function bladeMeanFactor(patchWave, variation = 1) {
 const glslVec3 = a => `vec3(${a.map(n => n.toFixed(4)).join(',')})`;
 const groundTipColor = () => LAWN_SHADE_CONSTANTS.tipMean.map((m, i) => m + (LAWN_SHADE_CONSTANTS.tipHi[i] - m) * LAWN_SHADE_CONSTANTS.tipLift);
 
+const roughnessMapGreenCache = new WeakMap();
+
+export function roughnessMapMeanGreen(texture) {
+  const image = texture?.image;
+  if (!image) return null;
+  if (roughnessMapGreenCache.has(image)) return roughnessMapGreenCache.get(image);
+  if (image.data && Number.isFinite(image.width) && Number.isFinite(image.height) && image.width > 0 && image.height > 0) {
+    const data = image.data;
+    const pixels = image.width * image.height;
+    const stride = Math.floor(data.length / pixels);
+    if (stride >= 1) {
+      const greenOffset = stride >= 2 ? 1 : 0;
+      const isHalf = texture.type === THREE.HalfFloatType && data instanceof Uint16Array;
+      const isFloat = data instanceof Float32Array;
+      const scale = isFloat || isHalf ? 1 : data instanceof Uint16Array ? 1 / 65535 : 1 / 255;
+      let sum = 0;
+      for (let i = 0; i < pixels; i++) {
+        const raw = data[i * stride + greenOffset];
+        sum += isHalf ? decodeHalf(raw) : raw * scale;
+      }
+      const mean = Math.max(0, Math.min(1, sum / pixels));
+      roughnessMapGreenCache.set(image, mean);
+      return mean;
+    }
+  }
+  if ('complete' in image && !image.complete) return null;
+  const imgW = image.naturalWidth || image.width || 0;
+  const imgH = image.naturalHeight || image.height || 0;
+  if (imgW <= 0 || imgH <= 0) return null;
+  try {
+    const w = Math.min(64, imgW), h = Math.min(64, imgH);
+    const canvas = typeof OffscreenCanvas === 'function'
+      ? new OffscreenCanvas(w, h)
+      : typeof document !== 'undefined' && typeof document.createElement === 'function'
+        ? Object.assign(document.createElement('canvas'), { width: w, height: h })
+        : null;
+    if (!canvas) return null;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(image, 0, 0, w, h);
+    const pixels = ctx.getImageData(0, 0, w, h).data;
+    if (!pixels?.length) return null;
+    let sum = 0;
+    const count = pixels.length / 4;
+    for (let i = 1; i < pixels.length; i += 4) sum += pixels[i];
+    const mean = Math.max(0, Math.min(1, sum / (count * 255)));
+    roughnessMapGreenCache.set(image, mean);
+    return mean;
+  } catch {
+    return null;
+  }
+}
+
+export function effectiveGroundRoughness(source) {
+  const scalar = Number.isFinite(source?.roughness) ? source.roughness : 0.85;
+  const mapMean = source?.roughnessMap ? roughnessMapMeanGreen(source.roughnessMap) : null;
+  const effective = mapMean === null ? scalar : scalar * mapMean;
+  return Math.max(0, Math.min(1, effective));
+}
+
 // Deterministic per-root seed for CPU paver-joint clumps.
 const FROUND = Math.fround, SEED_X = FROUND(12.9898), SEED_Z = FROUND(78.233), SEED_M = FROUND(43758.5453);
 export function grassSeed(x,z) {
@@ -588,7 +648,7 @@ export function grassMaterial(source, { field = true, shared = null, ring = null
     grassSpecies:{value:new THREE.Vector3(1,1,1)}, grassHasMap:{value:0}, grassUvMatrix:{value:new THREE.Matrix3()}, grassLook:{value:new THREE.Vector4(1,1,1,1)},
     grassLawn:{value:null}, grassLawnXform:{value:new THREE.Vector4(0,0,1,1)},
     grassSalt:{value:0}, grassCell0:{value:.15}, grassOrigin:{value:new THREE.Vector2()},
-    grassNear:{value:10}, grassFar:{value:130},
+    grassNear:{value:10}, grassFar:{value:130}, grassGroundRoughness:{value:effectiveGroundRoughness(source)},
   };
 
   const uniforms = field
@@ -596,7 +656,16 @@ export function grassMaterial(source, { field = true, shared = null, ring = null
     : baseUniforms;
   if (!shared) {
     const tinted = new THREE.Color(), tintColor = new THREE.Color();
-    let tintHex = null, tintAmount = 0;
+    const watchedImages = new WeakSet();
+    let tintHex = null, tintAmount = 0, disposed = false;
+    const syncRoughness = () => {
+      const img = source.roughnessMap?.image;
+      if (img && 'complete' in img && !img.complete && typeof img.addEventListener === 'function' && !watchedImages.has(img)) {
+        watchedImages.add(img);
+        img.addEventListener('load', () => { if (!disposed) syncRoughness(); }, { once: true });
+      }
+      baseUniforms.grassGroundRoughness.value = effectiveGroundRoughness(source);
+    };
     const applyTint = (hex = tintHex, amount = tintAmount) => {
       tintHex = hex; tintAmount = amount;
       const base = lawnBaseColors.has(source) ? lawnBaseState(source).base : source.color;
@@ -607,6 +676,7 @@ export function grassMaterial(source, { field = true, shared = null, ring = null
       } else {
         baseUniforms.grassTint.value = lawnBaseColors.has(source) && !source.color.equals(base) ? base : source.color;
       }
+      syncRoughness();
     };
     grassTintHooks.set(baseUniforms, applyTint);
     const sync = () => {
@@ -616,7 +686,6 @@ export function grassMaterial(source, { field = true, shared = null, ring = null
     };
     sync(); source.addEventListener('materialparamschange', sync);
     // Kit textures resolve asynchronously without materialparamschange.
-    let disposed = false;
     Promise.resolve(source.userData.ready).then(() => { if (!disposed) sync(); });
     material.addEventListener('dispose', () => { disposed = true; source.removeEventListener('materialparamschange', sync); });
   }
@@ -728,7 +797,8 @@ vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, grassF
     compileVertex(shader);
     const C = LAWN_SHADE_CONSTANTS;
     const tipGround = groundTipColor();
-    shader.fragmentShader = VARYING + 'uniform vec3 grassSpecies; uniform vec3 grassTint; uniform sampler2D grassMap; uniform float grassHasMap;\n' + shader.fragmentShader;
+    shader.fragmentShader = VARYING + 'uniform vec3 grassSpecies; uniform vec3 grassTint; uniform sampler2D grassMap; uniform float grassHasMap;' +
+      (unlit ? '\n' : ' uniform float grassGroundRoughness;\n') + shader.fragmentShader;
     grassReplace(shader, 'fragmentShader', '#include <color_fragment>', `#include <color_fragment>
 vec3 lawn = grassTint;
 if (grassHasMap > .5) lawn *= texture2D(grassMap, vGrassUv.xy).rgb;
@@ -754,7 +824,7 @@ diffuseColor.rgb *= lawn * mix(lawnPatch * lawnBlade * lawnTip, lawnGroundCol, v
     grassReplace(shader, 'fragmentShader', '#include <normal_fragment_begin>',
       '#include <normal_fragment_begin>\nnormal *= gl_FrontFacing ? 1.0 : -1.0;');
     if (!unlit) grassReplace(shader, 'fragmentShader', '#include <roughnessmap_fragment>',
-      '#include <roughnessmap_fragment>\nroughnessFactor = mix(mix(.96, .53, vGrass.x), .85, vGrassUv.z);');
+      '#include <roughnessmap_fragment>\nroughnessFactor = mix(mix(.96, .53, vGrass.x), grassGroundRoughness, vGrassUv.z);');
   };
   const programKey = field ? 'yard-grass-field-1' : 'yard-grass-joint-1';
   material.onBeforeCompile = shader => compile(shader);

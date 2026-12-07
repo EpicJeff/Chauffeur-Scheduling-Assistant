@@ -802,6 +802,93 @@ await test('ground_lawn_colour_matches_blade_mean_across_default_species_and_tin
     const bladeShader = compile(bladeMat, 'standard');
     assert.ok(bladeShader.fragmentShader.includes('lawnGroundCol'), 'blade fragment shader blends toward lawnGroundCol');
 
+    // Parse vec3(a,b,c) literals independently from each compiled shader so ground and blade
+    // colour math are evaluated from their own GLSL sources without calling shared helpers.
+    const parseVec3 = (src, re, label) => {
+      const m = src.match(re);
+      assert.ok(m, `missing GLSL pattern for ${label}`);
+      return [Number(m[1]), Number(m[2]), Number(m[3])];
+    };
+    const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    const max3 = (a, lo) => [Math.max(a[0], lo), Math.max(a[1], lo), Math.max(a[2], lo)];
+    const mul3 = (a, b) => [a[0] * b[0], a[1] * b[1], a[2] * b[2]];
+    const smoothstep = (e0, e1, v) => {
+      const t = Math.max(0, Math.min(1, (v - e0) / (e1 - e0)));
+      return t * t * (3 - 2 * t);
+    };
+    const fract = v => v - Math.floor(v);
+
+    const buildGroundEval = sh => {
+      const waveM = sh.fragmentShader.match(/float lawnWave = \.5 \+ \.5 \* sin\(vLawnPlan\.x \* ([0-9.]+) \+ sin\(vLawnPlan\.y \* ([0-9.]+)\) \* ([0-9.]+)\);/);
+      assert.ok(waveM, 'ground shader wave expression');
+      const [wx, wy, wa] = [Number(waveM[1]), Number(waveM[2]), Number(waveM[3])];
+      const patchM = sh.fragmentShader.match(/vec3 lawnPatch = mix\(vec3\(([^,]+),([^,]+),([^)]+)\), vec3\(([^,]+),([^,]+),([^)]+)\), lawnWave\);/);
+      assert.ok(patchM, 'ground shader lawnPatch');
+      const patchLo = [Number(patchM[1]), Number(patchM[2]), Number(patchM[3])];
+      const patchHi = [Number(patchM[4]), Number(patchM[5]), Number(patchM[6])];
+      const patchMean = parseVec3(sh.fragmentShader, /vec3 lawnPatchMean = vec3\(([^,]+),([^,]+),([^)]+)\);/, 'ground patchMean');
+      const bladeMean = parseVec3(sh.fragmentShader, /vec3 lawnBlade = mix\(vec3\(1\.0\), vec3\(([^,]+),([^,]+),([^)]+)\), lawnVarFade\);/, 'ground bladeMean');
+      const tipGround = parseVec3(sh.fragmentShader, /vec3 lawnTip = mix\(vec3\(1\.0\), vec3\(([^,]+),([^,]+),([^)]+)\), lawnVarFade\);/, 'ground tipGround');
+      assert.ok(sh.fragmentShader.includes('diffuseColor.rgb *= lawnGround.rgb * lawnPatch * lawnBlade * lawnTip;'), 'ground shader final product');
+      return (x, z, baseRgb, lg) => {
+        const wave = 0.5 + 0.5 * Math.sin(x * wx + Math.sin(z * wy) * wa);
+        const rawPatch = mix3(patchLo, patchHi, wave);
+        const v = Math.max(0, lg.w);
+        const fade = Math.min(v, 1);
+        const lawnPatch = mix3([1, 1, 1], max3(patchMean.map((m, i) => m + (rawPatch[i] - m) * v), 0.25), fade);
+        const lawnBlade = mix3([1, 1, 1], bladeMean, fade);
+        const lawnTip = mix3([1, 1, 1], tipGround, fade);
+        const factor = mul3(mul3(lawnPatch, lawnBlade), lawnTip);
+        return { factor, rgb: mul3(mul3(baseRgb, [lg.x, lg.y, lg.z]), factor) };
+      };
+    };
+
+    const buildBladeEval = sh => {
+      const waveM = sh.vertexShader.match(/vGrass = vec4\(grassShape\.xy, grassSeed, \.5\+\.5\*sin\(grassRoot\.x\*([0-9.]+)\+sin\(grassRoot\.z\*([0-9.]+)\)\*([0-9.]+)\)\);/);
+      assert.ok(waveM, 'blade vertex shader wave expression');
+      const [wx, wy, wa] = [Number(waveM[1]), Number(waveM[2]), Number(waveM[3])];
+      const patchM = sh.fragmentShader.match(/vec3 lawnPatch = mix\(vec3\(([^,]+),([^,]+),([^)]+)\), vec3\(([^,]+),([^,]+),([^)]+)\), vGrass\.w\);/);
+      assert.ok(patchM, 'blade shader lawnPatch');
+      const patchLo = [Number(patchM[1]), Number(patchM[2]), Number(patchM[3])];
+      const patchHi = [Number(patchM[4]), Number(patchM[5]), Number(patchM[6])];
+      const bladeM = sh.fragmentShader.match(/vec3 lawnBlade = mix\(vec3\(([^,]+),([^,]+),([^)]+)\), vec3\(([^,]+),([^,]+),([^)]+)\), fract\(vGrass\.z\*7\.0\+vGrass\.y\*3\.3\)\);/);
+      assert.ok(bladeM, 'blade shader lawnBlade');
+      const bladeLo = [Number(bladeM[1]), Number(bladeM[2]), Number(bladeM[3])];
+      const bladeHi = [Number(bladeM[4]), Number(bladeM[5]), Number(bladeM[6])];
+      const tipM = sh.fragmentShader.match(/vec3 lawnTip = mix\(vec3\(([^,]+),([^,]+),([^)]+)\), vec3\(([^,]+),([^,]+),([^)]+)\), smoothstep\(0\.0, 1\.0, vGrass\.x\)\);/);
+      assert.ok(tipM, 'blade shader lawnTip');
+      const tipLo = [Number(tipM[1]), Number(tipM[2]), Number(tipM[3])];
+      const tipHi = [Number(tipM[4]), Number(tipM[5]), Number(tipM[6])];
+      const meansM = sh.fragmentShader.match(/vec3 lawnPatchMean = vec3\(([^,]+),([^,]+),([^)]+)\), lawnBladeMean = vec3\(([^,]+),([^,]+),([^)]+)\), lawnTipMean = vec3\(([^,]+),([^,]+),([^)]+)\);/);
+      assert.ok(meansM, 'blade shader means');
+      const patchMean = [Number(meansM[1]), Number(meansM[2]), Number(meansM[3])];
+      const bladeMean = [Number(meansM[4]), Number(meansM[5]), Number(meansM[6])];
+      const tipMean = [Number(meansM[7]), Number(meansM[8]), Number(meansM[9])];
+      const tipGround = parseVec3(sh.fragmentShader, /vec3 lawnTipGround = mix\(vec3\(1\.0\), vec3\(([^,]+),([^,]+),([^)]+)\), lawnVarFade\);/, 'blade tipGround');
+      assert.ok(sh.fragmentShader.includes('vec3 lawnGroundCol = lawnPatch * lawnBladeGround * lawnTipGround;'), 'blade shader lawnGroundCol');
+      assert.ok(sh.fragmentShader.includes('diffuseColor.rgb *= lawn * mix(lawnPatch * lawnBlade * lawnTip, lawnGroundCol, vGrassUv.z);'), 'blade shader far blend');
+      return (x, z, tintRgb, speciesRgb, variation, farBlend, vGrassX = 0.5, vGrassY = 0.3, vGrassZ = 0.4) => {
+        const wave = 0.5 + 0.5 * Math.sin(x * wx + Math.sin(z * wy) * wa);
+        const rawPatch = mix3(patchLo, patchHi, wave);
+        const rawBlade = mix3(bladeLo, bladeHi, fract(vGrassZ * 7.0 + vGrassY * 3.3));
+        const rawTip = mix3(tipLo, tipHi, smoothstep(0, 1, vGrassX));
+        const v = Math.max(0, variation);
+        const fade = Math.min(v, 1);
+        const lawnPatch = mix3([1, 1, 1], max3(patchMean.map((m, i) => m + (rawPatch[i] - m) * v), 0.25), fade);
+        const lawnBladeGround = mix3([1, 1, 1], bladeMean, fade);
+        const lawnTipGround = mix3([1, 1, 1], tipGround, fade);
+        const lawnBlade = mix3([1, 1, 1], max3(bladeMean.map((m, i) => m + (rawBlade[i] - m) * v), 0.25), fade);
+        const lawnTip = mix3([1, 1, 1], max3(tipMean.map((m, i) => m + (rawTip[i] - m) * v), 0.08), fade);
+        const nearCol = mul3(mul3(lawnPatch, lawnBlade), lawnTip);
+        const groundCol = mul3(mul3(lawnPatch, lawnBladeGround), lawnTipGround);
+        const factor = mix3(nearCol, groundCol, farBlend);
+        return { factor, rgb: mul3(mul3(tintRgb, speciesRgb), factor) };
+      };
+    };
+
+    const evalBlade = buildBladeEval(bladeShader);
+    const groundEvals = groundMats.map(gm => ({ gm, evalGround: buildGroundEval(compile(gm, 'standard')) }));
+
     for (const {label, look} of cases) {
       const p = structuredClone(basePlan);
       p.site.look = Object.keys(look).length ? {lawn: look} : {};
@@ -817,30 +904,40 @@ await test('ground_lawn_colour_matches_blade_mean_across_default_species_and_tin
       assert.ok(Math.abs(bladeMat.userData.grassUniforms.grassTint.value.g - wantTint.g) < 1e-5, `${label}: blade tint g`);
       assert.ok(Math.abs(bladeMat.userData.grassUniforms.grassTint.value.b - wantTint.b) < 1e-5, `${label}: blade tint b`);
 
-      for (const gm of groundMats) {
+      const bTint = bladeMat.userData.grassUniforms.grassTint.value;
+      const bSp = bladeMat.userData.grassUniforms.grassSpecies.value;
+      const bVar = bladeMat.userData.grassUniforms.grassLook.value.w;
+      assert.equal(bVar, resolved.variation, `${label}: blade variation`);
+
+      for (const {gm, evalGround} of groundEvals) {
         const lg = gm.userData.lawnGroundUniforms.lawnGround.value;
         assert.deepEqual([lg.x, lg.y, lg.z], species.colour, `${label}: ground species`);
         assert.equal(lg.w, resolved.variation, `${label}: ground variation`);
         assert.ok(Math.abs(gm.color.r - wantTint.r) < 1e-5 && Math.abs(gm.color.g - wantTint.g) < 1e-5 && Math.abs(gm.color.b - wantTint.b) < 1e-5,
           `${label}: ground tint matches blade tint`);
 
-        // Sample across multiple world positions (plan feet) and verify ground colour equals blade mean colour
-        // computed from the same shared constants.
+        // Independently evaluate ground GLSL and blade GLSL (at far endpoint vGrassUv.z = 1)
+        // across multiple world positions and blade coordinates.
         for (const [x, z] of [[0, 0], [25, -18], [72, -40], [-15, 22]]) {
-          const w = B.lawnPatchWave(x, z);
-          const gFactor = B.groundLawnFactor(w, resolved.variation);
-          const bMean = B.bladeMeanFactor(w, resolved.variation);
-          const gRgb = [gm.color.r * lg.x * gFactor[0], gm.color.g * lg.y * gFactor[1], gm.color.b * lg.z * gFactor[2]];
-          const bTint = bladeMat.userData.grassUniforms.grassTint.value;
-          const bSp = bladeMat.userData.grassUniforms.grassSpecies.value;
-          const bRgb = [bTint.r * bSp.x * bMean[0], bTint.g * bSp.y * bMean[1], bTint.b * bSp.z * bMean[2]];
-          for (let ch = 0; ch < 3; ch++) {
-            assert.ok(Math.abs(gRgb[ch] - bRgb[ch]) < 1e-6,
-              `${label} at (${x},${z}) ch=${ch}: ground=${gRgb[ch]} vs bladeMean=${bRgb[ch]}`);
+          const gOut = evalGround(x, z, [gm.color.r, gm.color.g, gm.color.b], lg);
+          for (const [vx, vy, vz] of [[0.0, 0.1, 0.2], [0.5, 0.5, 0.5], [1.0, 0.85, 0.9]]) {
+            const bFar = evalBlade(x, z, [bTint.r, bTint.g, bTint.b], [bSp.x, bSp.y, bSp.z], bVar, 1.0, vx, vy, vz);
+            for (let ch = 0; ch < 3; ch++) {
+              assert.ok(Math.abs(gOut.rgb[ch] - bFar.rgb[ch]) < 1e-6,
+                `${label} at (${x},${z}) blade(${vx},${vy},${vz}) ch=${ch}: ground=${gOut.rgb[ch]} vs bladeFar=${bFar.rgb[ch]}`);
+            }
           }
-          // At variation=0, factor is identically [1, 1, 1].
+          // Near blades retain root-to-tip shading variation when variation > 0.
+          if (resolved.variation > 0) {
+            const bRoot = evalBlade(x, z, [bTint.r, bTint.g, bTint.b], [bSp.x, bSp.y, bSp.z], bVar, 0.0, 0.0, 0.3, 0.4);
+            const bTip = evalBlade(x, z, [bTint.r, bTint.g, bTint.b], [bSp.x, bSp.y, bSp.z], bVar, 0.0, 1.0, 0.3, 0.4);
+            assert.ok(bTip.rgb[1] > bRoot.rgb[1], `${label} at (${x},${z}): near blade tip brighter than root`);
+          }
+          // At variation=0, both shaders produce unity factor [1, 1, 1].
           if (resolved.variation === 0) {
-            assert.deepEqual(gFactor, [1, 1, 1], `${label}: zero variation factor is unity`);
+            const bFarZero = evalBlade(x, z, [bTint.r, bTint.g, bTint.b], [bSp.x, bSp.y, bSp.z], bVar, 1.0);
+            assert.deepEqual(gOut.factor, [1, 1, 1], `${label}: ground zero variation factor is unity`);
+            assert.deepEqual(bFarZero.factor, [1, 1, 1], `${label}: blade far zero variation factor is unity`);
           }
         }
       }
@@ -861,6 +958,90 @@ await test('ground_lawn_colour_matches_blade_mean_across_default_species_and_tin
   } finally {
     yLow.group.userData.releasePlants();
     disposeObject(yLow.group);
+  }
+});
+
+await test('blade_far_roughness_follows_ground_material_and_roughness_map_without_extra_samplers', async () => {
+  const k = kit();
+  k.materials.lawn = {color: '#58783b', roughness: 0.2};
+  const plan = make();
+  plan.site.hardscape.push({id: 'paver-walk', kind: 'path', points: [[15, 86], [55, 86]], width: 5, pavers: {...PAVER_DEFAULTS}});
+  const y = await Y.buildYard(plan, k, 'high');
+  try {
+    const field = y.group.userData.grass;
+    const source = y.group.userData.grassSourceMaterial;
+    assert.ok(field.levels.length > 0 && field.jointMesh, 'high yard has GPU levels and paver joints');
+    assert.equal(source.roughness, 0.2, 'lawn source material uses custom roughness 0.2');
+    const baseFragSamplers = (THREE.ShaderLib.standard.fragmentShader.match(/uniform\s+sampler\w+\s+\w+/g) || []).length;
+
+    // Every GPU field level and the paver-joint mesh converge to 0.2 via grassGroundRoughness.
+    for (const [i, tile] of field.tiles.entries()) {
+      const m = tile.material;
+      const u = m.userData.grassUniforms;
+      assert.equal(u.grassGroundRoughness.value, 0.2, `tile ${i}: initial far roughness target is 0.2`);
+      const sh = compile(m, 'standard');
+      assert.equal(sh.uniforms.grassGroundRoughness, u.grassGroundRoughness, `tile ${i}: compiled uniform linked`);
+      assert.ok(sh.fragmentShader.includes('uniform float grassGroundRoughness;'), `tile ${i}: declares grassGroundRoughness`);
+      assert.ok(sh.fragmentShader.includes('roughnessFactor = mix(mix(.96, .53, vGrass.x), grassGroundRoughness, vGrassUv.z);'),
+        `tile ${i}: blends roughnessFactor to grassGroundRoughness`);
+      assert.ok(!sh.fragmentShader.includes('mix(mix(.96, .53, vGrass.x), .85, vGrassUv.z)'),
+        `tile ${i}: no hardcoded 0.85 roughness target`);
+      const fragSamplers = sh.fragmentShader.match(/uniform\s+sampler\w+\s+\w+/g) || [];
+      assert.equal(fragSamplers.length, baseFragSamplers + 1, `tile ${i}: only grassMap sampler added to fragment shader`);
+      const grassSamplers = (sh.vertexShader + '\n' + sh.fragmentShader).match(/uniform\s+sampler\w+\s+grass\w+/g) || [];
+      assert.deepEqual(grassSamplers.sort(), tile.userData.grassField
+        ? ['uniform sampler2D grassLawn', 'uniform sampler2D grassMap']
+        : ['uniform sampler2D grassMap'],
+        `tile ${i}: blade sampler count unchanged`);
+    }
+
+    // Live parameter updates sync grassGroundRoughness via uniform update only (no recompile / key change).
+    const bladeMat = field.levels[0].material;
+    const keyBefore = bladeMat.customProgramCacheKey();
+    const versionBefore = bladeMat.version;
+    const fragBefore = compile(bladeMat, 'standard').fragmentShader;
+
+    source.roughness = 0.65;
+    source.dispatchEvent({type: 'materialparamschange'});
+    for (const tile of field.tiles) {
+      assert.equal(tile.material.userData.grassUniforms.grassGroundRoughness.value, 0.65, 'live scalar sync');
+    }
+    assert.equal(bladeMat.customProgramCacheKey(), keyBefore, 'program key unchanged on roughness update');
+    assert.equal(bladeMat.version, versionBefore, 'material version unchanged (no recompile)');
+    assert.equal(compile(bladeMat, 'standard').fragmentShader, fragBefore, 'shader source unchanged');
+
+    // Unloaded roughnessMap falls back to scalar roughness until image data is available.
+    const pendingMap = new THREE.Texture();
+    source.roughnessMap = pendingMap;
+    source.dispatchEvent({type: 'materialparamschange'});
+    assert.equal(bladeMat.userData.grassUniforms.grassGroundRoughness.value, 0.65, 'falls back to scalar while image missing');
+
+    // Loaded roughnessMap multiplies by its mean green channel (computed once on CPU and cached per image).
+    const pixels = new Uint8Array([255, 102, 0, 255, 0, 153, 255, 255]); // green mean = (102+153)/(2*255) = 0.5
+    const roughMap = new THREE.DataTexture(pixels, 2, 1);
+    source.roughness = 0.8;
+    source.roughnessMap = roughMap;
+    source.dispatchEvent({type: 'materialparamschange'});
+    for (const tile of field.tiles) {
+      assert.ok(Math.abs(tile.material.userData.grassUniforms.grassGroundRoughness.value - 0.4) < 1e-6,
+        'effective roughness multiplies scalar by roughnessMap mean green channel');
+    }
+    // Mutating underlying bytes without replacing image object proves the mean was cached once per image.
+    pixels[1] = 255;
+    assert.ok(Math.abs(B.roughnessMapMeanGreen(roughMap) - 0.5) < 1e-6, 'roughnessMap mean green cached per image');
+
+    // Clearing roughnessMap returns cleanly to scalar roughness without recompile.
+    source.roughnessMap = null;
+    source.roughness = 0.2;
+    source.dispatchEvent({type: 'materialparamschange'});
+    assert.equal(bladeMat.userData.grassUniforms.grassGroundRoughness.value, 0.2, 'returns to scalar roughness');
+    assert.equal(bladeMat.customProgramCacheKey(), keyBefore, 'program key still unchanged');
+    assert.equal(bladeMat.version, versionBefore, 'material version still unchanged');
+    pendingMap.dispose();
+    roughMap.dispose();
+  } finally {
+    y.group.userData.releasePlants();
+    disposeObject(y.group);
   }
 });
 
