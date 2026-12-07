@@ -2,7 +2,7 @@
 
 **Living specification. Current through v2.499.1056 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1056 (2026-12-07, NOT device-verified; no rebake): stairwell, auto-terrace and yard edits are instant. A wall, room or corner edit on a storey a stair cuts or heads into, a roof edit over a stair, a corner move that raises an automatic terrace base, and pad, path, bed, pool, furniture and planting edits now patch only what they touch; no ordinary edit regenerates a building.**
+**v2.499.1056 (2026-12-07, NOT device-verified; no rebake): stairwell, auto-terrace and yard edits are instant. A wall, room or corner edit on a storey a stair cuts or heads into, a roof edit over a stair, a corner move that raises an automatic terrace base, and pad, path, bed, pool, furniture and planting edits now patch only what they touch instead of rebuilding the building.**
 
 Design `docs/design/edit-parity-families.md` (Stairwell scope, Site scope); plan `docs/design/edit-parity-families-plan.md` Task 8.
 
