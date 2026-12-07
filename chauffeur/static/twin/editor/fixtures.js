@@ -1,3 +1,4 @@
+import { isSceneSearchTarget } from './scene_search_target.js';
 import { roomInQuestion } from './room_context.js';
 import * as THREE from 'three';
 import { keepPlace } from './keep_place.js';
@@ -881,7 +882,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   if (bindCancel) el('device-cancel').addEventListener('click', finishPlacement, { signal });
   canvas.addEventListener('pointermove', event => { if (mode?.kind === 'shape' && !press) pointerMove(event); }, {signal});
   document.addEventListener('keydown', event => {
-    if (!mode || document.querySelector('#cc-confirm-modal:not(.hidden), #cc-input-modal:not(.hidden), #cc-choice-modal:not(.hidden), #cc-alert-modal:not(.hidden), dialog[open]')) return;
+    if (isSceneSearchTarget(event.target) || !mode || document.querySelector('#cc-confirm-modal:not(.hidden), #cc-input-modal:not(.hidden), #cc-choice-modal:not(.hidden), #cc-alert-modal:not(.hidden), dialog[open]')) return;
     if (mode.kind === 'shape' && (event.key === 'Escape' || !event.target.closest?.('input,textarea,select,button,a,[contenteditable="true"]') && ['Enter','Backspace'].includes(event.key))) {
       if (event.key === 'Escape') release();
       if (!shapeTool.key(event) && event.key === 'Escape') cancel();

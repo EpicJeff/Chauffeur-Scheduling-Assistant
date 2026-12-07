@@ -116,6 +116,7 @@ export function sceneSearch(rows, query, { modelName } = {}) {
     return ancestors.get(row);
   };
   for (const row of rows) {
+    if (row.kind === 'group') continue;
     const piece = row.piece, name = fieldFor(row.name);
     let type = `${row.kind.replaceAll('_', ' ')} ${searchTypes[row.kind] || ''}`;
     if (row.kind === 'anchor' && piece?.object_kind === 'lamp') type += ' lamp fixture light';
@@ -162,13 +163,14 @@ export function createSceneRow({ name, select, hidden, locked, toggleHidden, tog
   row.update(); return row;
 }
 
-export function createSceneTree({ host, getPlan, getSelection, selection = null, select, visibility, floors, contextMenu, search = {}, modelName }) {
+export function createSceneTree({ host, getPlan, getSelection, selection = null, select, visibility, floors, contextMenu, search = {}, modelName, focusScene }) {
   const life = new AbortController(), signal = life.signal, height = 36;
   let rows = [], active = null, anchorKey = null, mounted = new Map(), children = new Map(), lastSelection = null;
   // Expansion belongs to this editor session, never to the visibility store.
   const expanded = new Map(), searchExpanded = new Map();
   let query = search.input?.value || '', filtered = null;
   const isExpanded = row => filtered ? searchExpanded.get(row.key) !== false : !!expanded.get(row.key);
+  const hasVisibleChildren = row => (children.get(row.key) || []).some(child => !filtered || filtered.matches.has(child.key) || filtered.context.has(child.key));
   const setExpanded = (row, value) => (filtered ? searchExpanded : expanded).set(row.key, value);
   const visibleRows = () => {
     const visible = new Set();
@@ -181,10 +183,10 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
   host.classList.add('editor-scene-tree'); host.setAttribute('role', 'tree'); host.setAttribute('aria-label', 'Scene');
   host.setAttribute('aria-multiselectable', 'true');
   const hidden = r => r.kind === 'group'
-    ? rows.some(c => c.parent === r) && rows.filter(c => c.parent === r).every(c => visibility?.isHidden(c.id, c.visibilityKind || c.kind))
+    ? !!children.get(r.key)?.length && children.get(r.key).every(c => visibility?.isHidden(c.id, c.visibilityKind || c.kind))
     : !!(r.kind === 'level' && floors?.hidden(r) || visibility?.isHidden(r.id, r.visibilityKind || r.kind) || r.parent && hidden(r.parent));
   const locked = r => {
-    if (r.kind === 'group') return rows.some(c => c.parent === r) && rows.filter(c => c.parent === r).every(c => visibility?.isLocked(c.id, c.visibilityKind || c.kind));
+    if (r.kind === 'group') return !!children.get(r.key)?.length && children.get(r.key).every(c => visibility?.isLocked(c.id, c.visibilityKind || c.kind));
     if (visibility?.isLocked(r.id, r.visibilityKind || r.kind)) return true;
     for (let p = r.parent; p; p = p.parent) {
       if (['building', 'level', 'group'].includes(p.kind) && visibility?.isLocked(p.id)) return true;
@@ -270,10 +272,6 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     else selection?.set([rowToRef(r)]);
   }
   function paint() {
-    const selectable = matchingMembers();
-    if (search.count) search.count.textContent = filtered
-      ? (filtered.matches.size ? `${rows.filter(r => r.kind !== 'group' && filtered.matches.has(r.key)).length} of ${rows.filter(r => r.kind !== 'group').length}` : 'No matches') : '';
-    if (search.selectAll) search.selectAll.hidden = !selectable.length;
     const focused = host.contains(document.activeElement) ? { key: document.activeElement.closest('[data-scene-id]')?.dataset.sceneKey,
       control: document.activeElement.dataset.rowEye !== undefined ? 'row-eye' : document.activeElement.dataset.rowLock !== undefined ? 'row-lock'
         : document.activeElement.dataset.rowDisclosure !== undefined ? 'row-disclosure' : document.activeElement.dataset.sceneSelect !== undefined ? 'scene-select' : null } : null;
@@ -337,7 +335,7 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
       row.setAttribute('aria-level', String(r.depth + 1)); row.setAttribute('aria-posinset', String(r.position)); row.setAttribute('aria-setsize', String(r.siblings));
       row.setAttribute('aria-selected', String(isRowSelected(r))); row.tabIndex = r.key === focusKey ? 0 : -1;
       row.style.paddingLeft = `${r.depth * 12}px`;
-      if (children.has(r.key)) {
+      if (hasVisibleChildren(r)) {
         const open = isExpanded(r), disclosure = document.createElement('button');
         row.setAttribute('aria-expanded', String(open));
         disclosure.type = 'button'; disclosure.dataset.rowDisclosure = '';
@@ -364,8 +362,8 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
         if (e.target !== row && !e.target.matches('[data-scene-select], [data-row-disclosure]')) return;
         if (e.target.matches('[data-row-disclosure]') && ['Enter', ' '].includes(e.key)) return;
         if (['Enter', ' '].includes(e.key)) { e.preventDefault(); e.stopPropagation(); choose(e); return; }
-        if (e.key === 'ArrowRight' && children.has(r.key) && !isExpanded(r)
-          || e.key === 'ArrowLeft' && children.has(r.key) && isExpanded(r)) {
+        if (e.key === 'ArrowRight' && hasVisibleChildren(r) && !isExpanded(r)
+          || e.key === 'ArrowLeft' && hasVisibleChildren(r) && isExpanded(r)) {
           e.preventDefault(); e.stopPropagation(); active = r.key; setExpanded(r, e.key === 'ArrowRight');
           paint(); mounted.get(r.key)?.focus({ preventScroll: true }); return;
         }
@@ -385,7 +383,7 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     const row = rows.find(r => r.id === id && (!building || r.building === building)); if (!row) { paint(); return; }
     for (let p = row.parent; p; p = p.parent) setExpanded(p, true);
     const visible = visibleRows(), i = visible.indexOf(row), key = row.key; active = key;
-    if (visible.length > 300) {
+    if (i >= 0 && visible.length > 300) {
       if (i * height < host.scrollTop || (i + 1) * height > host.scrollTop + host.clientHeight) host.scrollTop = Math.max(0, i * height - height);
     }
     paint(); active = key; mounted.get(key)?.scrollIntoView({ block: 'nearest' });
@@ -398,12 +396,19 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
         || r.kind === 'level' && r.floorKey === floors?.current?.());
     }
     filtered = sceneSearch(rows, query, { modelName });
+    updateSearchSummary();
     const selected = primaryRowKey();
     if (selected !== lastSelection) { lastSelection = selected; reveal(selectedId(), selectedBuilding()); }
     else paint();
   }
+  function updateSearchSummary() {
+    if (search.count) search.count.textContent = filtered
+      ? (filtered.matches.size ? `${filtered.matches.size} of ${rows.filter(r => r.kind !== 'group').length}` : 'No matches') : '';
+    if (search.selectAll) search.selectAll.hidden = !filtered || !rows.some(isSelectableMatch);
+  }
+  const isSelectableMatch = r => filtered.matches.has(r.key) && isSetMemberRow(r) && !hidden(r) && !locked(r);
   function matchingMembers() {
-    return filtered ? rows.filter(r => filtered.matches.has(r.key) && isSetMemberRow(r) && !hidden(r) && !locked(r)) : [];
+    return filtered ? rows.filter(isSelectableMatch) : [];
   }
   function searchText(text) {
     text = String(text ?? '');
@@ -411,13 +416,15 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     query = text;
     if (search.input) search.input.value = query;
     filtered = sceneSearch(rows, query, { modelName });
+    updateSearchSummary();
     host.scrollTop = 0; paint();
   }
   search.input?.addEventListener('input', () => searchText(search.input.value), { signal });
   search.input?.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
-      if (query) { event.preventDefault(); event.stopPropagation(); searchText(''); }
-      else search.input.blur();
+      event.preventDefault(); event.stopPropagation();
+      if (query) searchText('');
+      else { search.input.blur(); focusScene?.(); }
     } else if (event.key === 'Enter') {
       event.preventDefault(); event.stopPropagation();
       const row = rows.find(r => filtered?.matches.has(r.key));
@@ -435,7 +442,7 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     else selection?.set(refs);
   }, { signal });
   host.addEventListener('scroll', paint, { signal });
-  const off = visibility?.subscribe(paint);
+  const off = visibility?.subscribe(() => { updateSearchSummary(); paint(); });
   const offSelection = selection?.subscribe?.(() => paint());
   refresh();
   return { refresh, reveal, search: searchText, query: () => query,

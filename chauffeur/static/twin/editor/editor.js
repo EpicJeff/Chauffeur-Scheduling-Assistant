@@ -1,3 +1,4 @@
+import { isSceneSearchTarget } from './scene_search_target.js';
 import { mountTwin } from '../twin_view.js';
 import { mountLighting } from './lighting.js';
 import { runDirector } from '../twin_director.js';
@@ -238,7 +239,7 @@ export async function boot() {
     for (const menu of document.querySelectorAll('.editor-toolbar-menu')) if (menu.open && !menu.contains(event.target)) menu.open = false;
   });
   listen(document, 'keydown', event => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (isSceneSearchTarget(event.target) || event.key !== 'Escape' || event.defaultPrevented) return;
     const menu = [...document.querySelectorAll('.editor-toolbar-menu')].find(menu => menu.open);
     if (!menu) return;
     menu.open = false; menu.querySelector('summary')?.focus(); event.preventDefault(); event.stopImmediatePropagation();

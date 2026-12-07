@@ -130,6 +130,29 @@ console.log('  ok Lights masks actual generated lamp geometry');
 """
 
 SEARCH_DRIVER = PRELUDE + r"""
+// Model capture ordering for this keyboard contract without changing other rigs.
+const addListener=Element.prototype.addEventListener,dispatch=Element.prototype.dispatchEvent;
+Element.prototype.addEventListener=function(type,fn,options){
+ addListener.call(this,type,fn,options);
+ const entry=this._listeners[type]?.findLast(e=>e.fn===fn);
+ if(entry)entry.capture=options===true || !!options?.capture;
+};
+Element.prototype.dispatchEvent=function(event){
+ if(event.type!=='keydown')return dispatch.call(this,event);
+ const ev=event.__shim?event:makeEvent(event.type,event),path=[];if(!ev.target)ev.target=this;
+ ev.stopImmediatePropagation=()=>{ev._immediate=true;ev._stopped=true;};
+ for(let n=this;n;n=n.parentElement)path.push(n);if(path.at(-1)===document)path.push(window);
+ const invoke=(node,capture)=>{ev.currentTarget=node;for(const entry of [...(node._listeners[ev.type]||[])]){
+  if(!!entry.capture!==capture)continue;
+  if(entry.once)node.removeEventListener(ev.type,entry.fn);
+  const result=entry.fn.call(node,ev);if(result?.then)ev._promises.push(result);if(ev._immediate)break;
+ }};
+ for(const node of path.slice(1).reverse()){invoke(node,true);if(ev._stopped)return !ev.defaultPrevented;}
+ invoke(this,true);if(!ev._immediate)invoke(this,false);
+ if(ev.bubbles)for(const node of path.slice(1)){if(ev._stopped)break;invoke(node,false);}
+ return !ev.defaultPrevented;
+};
+globalThis.fetch=async()=>({ok:true,status:200,json:async()=>({revision:0,entries:{}}),text:async()=>JSON.stringify({materials:[]})});
 const {sceneSearch, sceneRows, createSceneTree} = await import(file('static/twin/editor/scene_tree.js'));
 const {createVisibility} = await import(file('static/twin/editor/visibility.js'));
 const searchPlan = () => ({buildings:[{id:'b',name:'House',levels:[{id:'L',name:'Ground',elevation:0}],
@@ -193,13 +216,41 @@ await test('filtered tree restores expansion, marks labels, counts and handles s
  assert.equal((await fire(input,'keydown',{key:'Escape'})).defaultPrevented,true);
  assert.equal(escaped,0);assert.equal(tree.query(),'');assert.equal(input.value,'');assert.equal(count.textContent,'');assert.equal(all.hidden,true);
  assert.deepEqual(host.querySelectorAll('[data-scene-id]').map(n=>[n.dataset.sceneId,n.getAttribute('aria-expanded')]),original);
- fire(input,'keydown',{key:'Escape'});assert.notEqual(document.activeElement,input);assert.equal(escaped,1);
+ const emptyEscape=await fire(input,'keydown',{key:'Escape'});assert.notEqual(document.activeElement,input);assert.equal(escaped,0);assert.equal(emptyEscape.defaultPrevented,true);
  document.removeEventListener('keydown',onEscape);
  tree.search('one');h.plan.buildings[0].anchors.push({id:'new',name:'One more',host:{floor:'r'}});tree.refresh();
  assert.equal(tree.query(),'one');assert.equal(input.value,'one');assert.ok(row('new'));
  tree.search('nothing');assert.equal(count.textContent,'No matches');assert.equal(all.hidden,true);assert.equal(host.querySelectorAll('[data-scene-id]').length,0);
  tree.search('kitchen');row('a').focus();fire(row('a'),'keydown',{key:'ArrowDown'});assert.equal(document.activeElement.dataset.sceneId,'lamp');
  tree.dispose();h.type('anc');assert.equal(host.children.length,0,'disposed search listeners removed');
+});
+await test('Yard is context only and Enter picks its first matching piece', async () => {
+ const empty=mountSearch({buildings:[],site:{}});empty.type('yard');
+ assert.equal(empty.count.textContent,'No matches');assert.equal(empty.host.querySelectorAll('[data-scene-id]').length,0);empty.tree.dispose();
+ const h=mountSearch({buildings:[],site:{furniture:[{id:'chair',name:'Chair'}]}});h.type('yard');
+ assert.equal(h.count.textContent,'1 of 1');assert.ok(h.row('yard').hasAttribute('data-scene-context'));
+ await fire(h.input,'keydown',{key:'Enter'});assert.equal(h.calls.at(-1).r.id,'chair');h.tree.dispose();
+});
+await test('scroll paint does not recompute search summary or scan all selectable matches', async () => {
+ const plan={buildings:[],site:{furniture:Array.from({length:4999},(_,i)=>({id:'item'+i,name:'Alpha '+i}))}};
+ const h=mountSearch(plan);h.type('a');
+ let checks=0,writes=0;const original=h.visibility.isLocked;
+ h.visibility.isLocked=(...args)=>{checks++;return original(...args);};
+ let count=h.count.textContent;Object.defineProperty(h.count,'textContent',{get:()=>count,set:value=>{count=value;writes++;},configurable:true});
+ const scroll=()=>{h.host.scrollTop=3600;h.host.dispatchEvent({type:'scroll',target:h.host});};
+ for(let i=0;i<3;i++)scroll();checks=0;writes=0;
+ const start=performance.now();scroll();const elapsed=performance.now()-start;
+ console.log(`  TIMING 5000 rows, a, one synchronous scroll paint: ${elapsed.toFixed(3)} ms; locked checks=${checks}; summary writes=${writes}`);
+ assert.equal(writes,0,'summary stays cached on scroll');assert.ok(checks<100,'only mounted rows need lock state on scroll');
+ assert.equal(count,'4999 of 4999');h.tree.dispose();
+});
+await test('filtered leaves have no disclosure and reveal of an excluded row preserves scroll', async () => {
+ const h=mountSearch({buildings:[{id:'b',name:'Alpha',levels:[{id:'L',name:'Beta',elevation:0}],walls:[{id:'w',level:'L'}]}],site:{}});
+ h.type('alpha beta wall');assert.ok(h.row('w'));h.tree.search('alpha beta');
+ h.tree.search('building');assert.equal(h.row('b').querySelector('[data-row-disclosure]'),null);
+ h.row('b').focus();await fire(h.row('b'),'keydown',{key:'ArrowRight'});assert.equal(h.row('b').getAttribute('aria-expanded'),null);h.tree.dispose();
+ const big=mountSearch({buildings:[],site:{furniture:Array.from({length:500},(_,i)=>({id:'p'+i,name:i===499?'Excluded':'Alpha '+i}))}});
+ big.type('alpha');big.host.scrollTop=3600;big.tree.reveal('p499');assert.equal(big.host.scrollTop,3600);big.tree.dispose();
 });
 await test('large virtual tree filters to all matches and shift range uses filtered rows', () => {
  const plan={buildings:[{id:'b',levels:[{id:'L',elevation:0}],walls:Array.from({length:650},(_,i)=>({id:'w'+i,name:i%200===0?'Needle '+i:'Wall '+i,level:'L'}))}],site:{}};
@@ -220,13 +271,21 @@ await test('real scene tools Ctrl/Cmd+F shows Scene and selects search, except w
    view=await mountTwin(host,{plan,kit:{materials:{}},tier:'low',bake:false});
  while(!view.ready)await new Promise(r=>setTimeout(r,1));
  const life=new AbortController(), dock=createDock({host:document.getElementById('editor-dock')});
- const input=document.createElement('input');input.id='scene-search-input';input.type='search';document.body.append(input);
+ const input=document.createElement('input');input.id='scene-search-input';input.type='search';const search=document.createElement('div');search.id='scene-search';search.append(input);document.body.append(search);
  let selections=0;input.select=()=>selections++;
  const tools=createSceneTools({view,dock,getPlan:()=>plan,getModel:()=>plan,getKit:()=>({materials:{}}),getSheets:()=>({}),
    op:async()=>{},edit:async()=>{},panel:{clearSelection(){},focusSelection(){},message(){}},canEdit:()=>true,
    visibility:createVisibility({storage:null}),signal:life.signal});
  const canvas=view.renderer3.domElement;dock.show('layers');canvas.focus();
- fire(canvas,'keydown',{key:'f',ctrlKey:true});assert.equal(document.activeElement,input);assert.equal(selections,1);assert.equal(dock.current(),'scene');
+ await test('Ctrl/Cmd+F ignores Shift and open dialogs', async()=>{
+  for(const modifiers of [{ctrlKey:true,shiftKey:true},{metaKey:true,shiftKey:true}]){
+   await fire(canvas,'keydown',{key:'f',...modifiers});assert.equal(document.activeElement,canvas);assert.equal(dock.current(),'layers');
+  }
+  const modal=document.createElement('div');modal.setAttribute('role','dialog');document.body.append(modal);
+  try {await fire(canvas,'keydown',{key:'f',ctrlKey:true});assert.equal(document.activeElement,canvas);assert.equal(dock.current(),'layers');} finally {modal.remove();}
+ });
+
+ selections=0;canvas.focus();fire(canvas,'keydown',{key:'f',ctrlKey:true});assert.equal(document.activeElement,input);assert.equal(selections,1);assert.equal(dock.current(),'scene');
  fire(input,'keydown',{key:'f',ctrlKey:true});assert.equal(selections,1);
  for(const tag of ['input','textarea','select']) {const field=document.createElement(tag);document.body.append(field);field.focus();fire(field,'keydown',{key:'f',metaKey:true});assert.equal(document.activeElement,field);}
  const editable=document.createElement('div'), child=document.createElement('span');editable.setAttribute('contenteditable','');editable.append(child);document.body.append(editable);
@@ -234,9 +293,58 @@ await test('real scene tools Ctrl/Cmd+F shows Scene and selects search, except w
  input.value='scon';fire(input,'input');assert.ok(document.querySelector('#scene-tree [data-scene-id="lamp1"]'));assert.equal(document.querySelector('#scene-tree [data-scene-id="chair1"]'),null);
  dock.show('library');dock.show('scene');assert.equal(input.value,'scon','dock tabs preserve search');
  input.value='oak';fire(input,'input');assert.ok(document.querySelector('#scene-tree [data-scene-id="chair1"]'));
+ window.twinManifest.sconce.name='Copper Sconce';input.value='copper';fire(input,'input');assert.ok(document.querySelector('#scene-tree [data-scene-id="lamp1"]'),'manifest edits are read on demand');
  canvas.focus();fire(canvas,'keydown',{key:'F',metaKey:true});assert.equal(selections,2);
  life.abort();canvas.focus();fire(canvas,'keydown',{key:'f',ctrlKey:true});assert.equal(document.activeElement,canvas);assert.equal(selections,2);
- dock.dispose();view.dispose();
+ dock.dispose();
+ await test('Ctrl/Cmd+F leaves the browser shortcut alone when search is absent', async()=>{
+  const getById=document.getElementById.bind(document);document.getElementById=id=>id==='scene-search-input'?null:getById(id);
+  const otherLife=new AbortController(),otherDock=createDock({host:getById('editor-dock')});
+  try {
+   createSceneTools({view,dock:otherDock,getPlan:()=>plan,getModel:()=>plan,getKit:()=>({materials:{}}),getSheets:()=>({}),op:async()=>{},edit:async()=>{},
+    panel:{clearSelection(){},focusSelection(){},message(){}},canEdit:()=>true,visibility:createVisibility({storage:null}),signal:otherLife.signal});
+   otherDock.show('layers');canvas.focus();const event=await fire(canvas,'keydown',{key:'f',ctrlKey:true});
+   assert.equal(event.defaultPrevented,false);assert.equal(otherDock.current(),'layers');assert.equal(document.activeElement,canvas);
+  } finally {otherLife.abort();otherDock.dispose();document.getElementById=getById;}
+ });
+ view.dispose();
+});
+await test('real scene tools preserve Split wall, device placement, fixtures and selection through search Escapes', async()=>{
+ document.body.replaceChildren();
+ const {mountTwin}=await import(file('static/twin/twin_view.js'));
+ const {createSceneTools}=await import(file('static/twin/editor/scene_tools.js'));
+ const {createDock}=await import(file('static/twin/editor/dock.js'));
+ const host=document.createElement('div');document.body.append(host);
+ const plan={buildings:[{id:'b',position:[0,0],levels:[{id:'L',elevation:0,ceiling:8}],walls:[{id:'w',from:[0,0],to:[10,0],level:'L',height:8,thickness:.5}],rooms:[],openings:[],items:[],anchors:[],roof:{sections:[]}}],site:{},materials:{}};
+ const view=await mountTwin(host,{plan,kit:{materials:{}},tier:'low',bake:false});while(!view.ready)await new Promise(r=>setTimeout(r,1));
+ const life=new AbortController(),dock=createDock({host:document.getElementById('editor-dock')});
+ const input=document.createElement('input'),search=document.createElement('div');input.id='scene-search-input';input.type='search';search.id='scene-search';search.append(input);document.body.append(search);
+ const tools=createSceneTools({view,dock,getPlan:()=>plan,getModel:()=>plan,getKit:()=>({materials:{}}),getSheets:()=>({}),op:async()=>{},edit:async()=>{},
+ panel:{clearSelection(){},focusSelection(){},message(){}},canEdit:()=>true,visibility:createVisibility({storage:null}),signal:life.signal});
+ try {
+  tools.select({id:'w',kind:'wall',building:'b',level:'L'});await tick();
+  const split=document.getElementById('piece-card').querySelectorAll('button').find(b=>b.textContent==='Split wall');assert.ok(split);await click(split);
+  const canvas=view.renderer3.domElement,status=document.getElementById('editor-status'),armed=status.textContent;
+  assert.match(armed,/split/);input.value='wall';await fire(input,'input');input.focus();
+  const first=await fire(input,'keydown',{key:'Escape'});assert.equal(input.value,'');assert.equal(status.textContent,armed);assert.equal(tools.selected().pieceId,'w');assert.equal(document.activeElement,input);assert.equal(first.defaultPrevented,true);
+  const second=await fire(input,'keydown',{key:'Escape'});assert.equal(document.activeElement,canvas);assert.equal(status.textContent,armed);assert.equal(tools.selected().pieceId,'w');assert.equal(second.defaultPrevented,true);assert.equal(canvas.getAttribute('tabindex'),'0','canvas must be programmatically focusable in browsers');
+  await fire(canvas,'keydown',{key:'Escape'});assert.notEqual(status.textContent,armed);assert.equal(tools.selected().pieceId,'w');
+  await fire(canvas,'keydown',{key:'Escape'});assert.notEqual(tools.selected()?.pieceId,'w');
+  const {createDevicePlacement}=await import(file('static/twin/editor/device_placement.js'));
+  const placement=createDevicePlacement({view,tools,library:{ground:()=>[0,0],surfaceAt:()=>null,ceilingAt:()=>null},getPlan:()=>plan,op:async()=>{},canEdit:()=>true,signal:life.signal,prepare(){},dock});
+  tools.select({id:'w',kind:'wall',building:'b',level:'L'});
+  placement.arm({device_id:'demo-device',name:'Demo device',entities:[]},'wall');
+  input.value='wall';await fire(input,'input');input.focus();await fire(input,'keydown',{key:'Escape'});
+  assert.equal(input.value,'');assert.equal(document.getElementById('device-tools').hidden,false);assert.equal(tools.selected().pieceId,'w');
+  await fire(input,'keydown',{key:'Escape'});assert.equal(document.activeElement,canvas);assert.equal(document.getElementById('device-tools').hidden,false);
+  await fire(canvas,'keydown',{key:'Escape'});assert.equal(document.getElementById('device-tools').hidden,true);assert.equal(tools.selected().pieceId,'w');
+  const fixture=placement.fixtureHandles;fixture.add('light.demo','point');assert.equal(fixture.active(),true);
+  input.value='wall';await fire(input,'input');input.focus();await fire(input,'keydown',{key:'Escape'});
+  assert.equal(input.value,'');assert.equal(fixture.active(),true);assert.equal(tools.selected().pieceId,'w');
+  await fire(input,'keydown',{key:'Escape'});assert.equal(document.activeElement,canvas);assert.equal(fixture.active(),true);
+  await fire(canvas,'keydown',{key:'Escape'});assert.equal(fixture.active(),false);assert.equal(tools.selected().pieceId,'w');
+
+ } finally {life.abort();dock.dispose();view.dispose();}
 });
 finish();
 """

@@ -40,6 +40,42 @@ class DemoCaptureTests(unittest.TestCase):
             self.assertEqual([call.args[1] for call in worker.call_args_list],
                              [['twin-overview'], ['twin-ortho-views']])
 
+    def test_scene_search_capture_contract(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        import house_editor_model_harness as harness
+        self.assertIn('twin-scene-search', demo.OPT_IN_SHOTS)
+        self.assertEqual(list(demo.SURFACE_LABELS)[-1], 'twin-scene-search')
+        self.assertEqual(demo._still_names(['twin-scene-search']), ['twin-scene-search'])
+        data = dict(capture_time=demo_seed.demo_morning().isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())
+        desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(harness, 'open_editor'), patch.object(demo, '_wait_surface'), \
+             patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['twin-scene-search'])
+        page.locator.assert_any_call('#dock-tab-scene')
+        page.locator.assert_any_call('#scene-search-input')
+        page.locator.return_value.fill.assert_any_call('post', timeout=demo.READY_TIMEOUT)
+        self.assertEqual([call.args[1] for call in save.call_args_list], ['twin-scene-search'])
+        from twin_editor_dom import PRELUDE, run_node
+        code, output = run_node(PRELUDE + r"""
+location.pathname='/house/editor';
+window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({triangles:1})};window.__editor={ready:true};
+const canvas=document.createElement('canvas'),field=document.createElement('input'),all=document.createElement('button'),tree=document.createElement('div');
+field.id='scene-search-input';field.value='post';all.id='scene-search-all';tree.id='scene-tree';document.body.append(canvas,field,all,tree);
+for(let i=0;i<2;i++){const row=document.createElement('div');row.dataset.sceneId='post'+i;tree.append(row);}
+const check=eval('('+input.check+')'),ready=()=>check({shot:'twin-scene-search',final:true}).ready;
+assert.equal(ready(),true);
+all.hidden=true;assert.equal(ready(),false);all.hidden=false;
+field.value='';assert.equal(ready(),false);field.value='post';
+tree.children[0].dataset.sceneContext='';assert.equal(ready(),false);delete tree.children[0].dataset.sceneContext;
+window.__editor.ready=false;assert.equal(ready(),false);
+""", {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
+
     def test_ortho_views_capture_menu_and_three_rendered_camera_stills(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo, demo_seed
@@ -1344,7 +1380,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory = list(NAMES)
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left'])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search'])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')

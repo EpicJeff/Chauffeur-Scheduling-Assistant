@@ -1,3 +1,4 @@
+import { isSceneSearchTarget } from './scene_search_target.js';
 import * as THREE from 'three';
 import { keepPlace } from './keep_place.js';
 import { groundAt, edgeDistance } from '../twin_ground.js';
@@ -655,7 +656,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     if (b && b !== open && !['rail-undo', 'rail-redo'].includes(b.id)) close();
   }, { capture: true });
   listen(document, 'keydown', event => {
-    if (card.hidden || event.target.closest?.('input,textarea,select,[contenteditable="true"]')) return;
+    if (isSceneSearchTarget(event.target) || card.hidden || event.target.closest?.('input,textarea,select,[contenteditable="true"]')) return;
     if (document.querySelector('#cc-confirm-modal:not(.hidden), #cc-input-modal:not(.hidden), dialog[open], #editor-dialog:not([hidden]), #editor-context-menu:not([hidden])')) return;
     if (event.key === 'Escape') { close(); event.stopImmediatePropagation(); }
     else if (drawing && event.key === 'Enter') { event.preventDefault(); event.stopImmediatePropagation(); finishDrawing(); }

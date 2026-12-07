@@ -81,8 +81,8 @@ SURFACE_LABELS.update({'study-test-eve': 'test check briefing', 'study-test-eve-
 SURFACE_LABELS.update({'study-standards': 'class standards card', 'study-standards-unit': 'unit standards and source tag'})
 SURFACE_LABELS['usage-privacy'] = 'local usage privacy toggle'
 SURFACE_LABELS['twin-ortho-views'] = 'orthographic Camera menu'
-SURFACE_LABELS['twin-scene-search'] = 'Scene search matches and context'
 SURFACE_LABELS.update({name: 'Camera ' + name.rsplit('-', 1)[-1] for name in ORTHO_VIEW_STILLS[1:]})
+SURFACE_LABELS['twin-scene-search'] = 'Scene search matches and context'
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
