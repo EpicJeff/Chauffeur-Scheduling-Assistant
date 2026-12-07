@@ -10,6 +10,14 @@ PRELUDE = PRELUDE.replace("const group=new Group();group.name='test-yard';return
     "const group=new Group();group.name='test-yard';group.add(globalThis.lookMesh());return {group};")
 DRIVER = PRELUDE + r"""
 const THREE=await import('three');
+// Observe the real reflection invalidation path without replacing its behavior.
+globalThis.reflectionRequests=new Map();
+registerHooks({load(url,ctx,next){
+ const loaded=next(url,ctx);
+ if(url.endsWith('/reflection_probes.js'))return {...loaded,source:String(loaded.source).replace(
+  'function request() {','function request() { globalThis.reflectionRequests.set(scene,(globalThis.reflectionRequests.get(scene)||0)+1);')};
+ return loaded;
+}});
 globalThis.fetch=async()=>({ok:true,json:async()=>({revision:0,entries:{}}),text:async()=>JSON.stringify({materials:[],items:[]})});
 globalThis.lookMesh=()=>{const m=new THREE.MeshBasicMaterial();m.userData.grassUniforms={grassLook:{value:new THREE.Vector4()}};return new THREE.Mesh(new THREE.BoxGeometry(),m);};
 const {houseMaterialsShelf}=await import(file('static/twin/editor/house_materials.js'));
@@ -31,6 +39,45 @@ function make({locked=false,tier='high',budget=null,stats=budget}={}){
 const card=(m,part)=>m.host.querySelector(`[data-yard-look="${part}"]`);
 const control=(m,part,key)=>card(m,part).querySelector(`[name="${part}_${key}"]`);
 const button=(root,text)=>root.querySelectorAll('button').find(n=>textOf(n)===text);
+await test('distance pushes and typed saves keep one decimal with an invariant-preserving gap',async()=>{
+ const m=make(),a=control(m,'lawn','blades_near_ft'),b=control(m,'lawn','blades_far_ft');
+ const n=control(m,'lawn','blades_near_ft_number'),f=control(m,'lawn','blades_far_ft_number');
+ try{
+  b.value=String(toSlider(13.8,2,1000));await fire(b,'input');
+  assert.equal(n.value,'9.2');await fire(b,'change');
+  assert.deepEqual(m.sent.at(-1).values,{blades_near_ft:9.2,blades_far_ft:13.8});
+  n.value='20';await fire(n,'change');f.focus();f.value='20';await fire(f,'input');
+  assert.equal(n.value,'13.3');await fire(f,'change');
+  assert.deepEqual(m.sent.at(-1).values,{blades_near_ft:13.3,blades_far_ft:20});
+  n.value='9.3';await fire(n,'change');f.value='10';await fire(f,'change');
+  n.focus();n.value='9.3';await fire(n,'input');assert.equal(f.value,'14');await fire(n,'change');
+  assert.deepEqual(m.sent.at(-1).values,{blades_near_ft:9.3,blades_far_ft:14});
+  for(const [source,value] of [[n,'12.345'],[f,'20.678'],[a,String(toSlider(200,2,1000))],[b,'0']]){
+   source.value=value;await fire(source,'input');await fire(source,'change');
+   const {blades_near_ft:near,blades_far_ft:far}=m.sent.at(-1).values;
+   assert.ok(far+1e-9>=near*1.5);assert.ok(near>=2&&near<=200&&far>=10&&far<=1000);
+   for(const v of [near,far])assert.match(String(v),/^\d+(\.\d)?$/);
+   assert.equal(n.value,String(near));assert.equal(f.value,String(far));
+  }
+ }finally{n.blur();f.blur();m.owned.forEach(r=>r.dispose());}
+});
+await test('distance header is independent and Auto follows drafts saves cancellation and permission',async()=>{
+ const m=make(),a=control(m,'lawn','blades_near_ft'),row=a.parentElement,auto=button(row,'Auto');
+ try{
+  const header=row.querySelector('.editor-grass-distance-header');assert.ok(header);
+  assert.equal(header.querySelector('output'),row.querySelector('output'));
+  assert.equal(textOf(row.querySelector('.editor-grass-distance-near-label')),'Full density');
+  assert.equal(textOf(row.querySelector('.editor-grass-distance-far-label')),'Blade distance');
+  assert.equal(auto.disabled,true);a.value=String(toSlider(20,2,1000));await fire(a,'input');
+  assert.equal(auto.disabled,false);
+  const track=row.querySelector('.editor-grass-distance-track');
+  assert.match(track.style.cssText,/--grass-near:/);assert.match(track.style.cssText,/--grass-far:/);
+  await fire(a,'keydown',{key:'Escape'});assert.equal(auto.disabled,true);assert.equal(m.sent.length,0);
+  a.value=String(toSlider(20,2,1000));await fire(a,'change');assert.equal(auto.disabled,false);
+  await click(auto);assert.equal(auto.disabled,true);assert.equal(m.sent.length,2);
+ }finally{m.owned.forEach(r=>r.dispose());}
+ assert.equal(button(control(make({tier:'low'}),'lawn','blades_near_ft').parentElement,'Auto').disabled,true);
+});
 await test('grass distance is one paired log slider with preview release push cancel and Auto',async()=>{
  for(const [tier,near,far] of [['medium',8,90],['high',12,140],['max',16,200]]){
   const m=make({tier}),a=control(m,'lawn','blades_near_ft'),b=control(m,'lawn','blades_far_ft');
@@ -61,6 +108,12 @@ await test('distance local ops clamp the gap refuse incomplete pairs and keep au
  const p={buildings:[],site:{}};
  const op=values=>({op:'set_yard_look',part:'lawn',values});
  assert.deepEqual(applyLocal(p,op({blades_near_ft:200,blades_far_ft:10})).plan.site.look.lawn,{blades_near_ft:200,blades_far_ft:300});
+ for(const [near,far,wantNear,wantFar] of [[9.2,13.8,9.2,13.8],[9.3,10,9.3,14],[9.4,14.1,9.4,14.1],[12.345,20.678,12.3,20.7]]){
+  const values={blades_near_ft:near,blades_far_ft:far};
+  const result=applyLocal(p,op(values)).plan.site.look.lawn;
+  assert.deepEqual(result,{blades_near_ft:wantNear,blades_far_ft:wantFar});
+  assert.deepEqual(applyLocal({buildings:[],site:{look:{lawn:values}}},op({cut:.5})).plan.site.look.lawn,{...result,cut:.5});
+ }
  for(const values of [{blades_near_ft:10},{blades_far_ft:30},{blades_near_ft:null,blades_far_ft:30},
   {blades_near_ft:true,blades_far_ft:30},{blades_near_ft:10,blades_far_ft:'bad'}])assert.equal(applyLocal(p,op(values)),null);
  assert.equal(p.site.look,undefined);
@@ -434,6 +487,30 @@ await test('look never changes the bake geometry key',async()=>{
  const {authoredGeometry}=await import(file('static/twin/bake/geometry_key.js'));
  const p=structuredClone(input.plan),before=JSON.stringify(authoredGeometry(p));p.site.look={lawn:{seed:23,blades_per_sqft:240},water:{waves:.9}};
  assert.equal(JSON.stringify(authoredGeometry(p)),before);
+});
+await test('mounted grass blade-only saves preserve shadows and reflections while tint and water invalidate',async()=>{
+ const {mountTwin}=await import(file('static/twin/twin_view.js'));
+ let plan=structuredClone(input.plan);
+ const view=await mountTwin(new Element(),{plan,kit:{materials:{}},tier:'high',bake:false});
+ try{
+  // Let the synthetic star catalogue finish its startup sky invalidation.
+  await new Promise(resolve=>setTimeout(resolve,0));
+  const sun=view.scene.getObjectByName('real-sun');
+  const requestCount=()=>globalThis.reflectionRequests.get(view.scene)||0;
+  for(const values of [{blades_near_ft:9.2,blades_far_ft:13.8},{blades_per_sqft:300},{width_mm:4.5},{cut:.5}]){
+   const next=applyLocal(plan,{op:'set_yard_look',part:'lawn',values}).plan;
+   sun.shadow.needsUpdate=false;const requests=requestCount();
+   const result=await view.settle(next);assert.ok(['patch','deform'].includes(result.path));
+   assert.equal(sun.shadow.needsUpdate,false,JSON.stringify(values));
+   assert.equal(requestCount(),requests,'grass blades do not invalidate reflections');plan=next;
+  }
+  for(const [part,values] of [['lawn',{tint:'#123456',tint_amount:.5}],['water',{waves:.8}]]){
+   const next=applyLocal(plan,{op:'set_yard_look',part,values}).plan;
+   sun.shadow.needsUpdate=false;const requests=requestCount();
+   await view.settle(next);assert.equal(sun.shadow.needsUpdate,true);
+   assert.ok(requestCount()>requests,'ground tint and water still invalidate reflections');plan=next;
+  }
+ }finally{view.dispose();}
 });
 finish();
 """

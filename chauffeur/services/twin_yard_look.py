@@ -95,9 +95,11 @@ def normalize(part, values):
         if value is not None and clean is None:
             raise ValueError(f'{specs[name]["label"]} has an invalid value.')
         if clean is not None:
+            if part == 'lawn' and name in ('blades_near_ft', 'blades_far_ft'):
+                clean = math.floor(clean * 10 + .5) / 10
             out[name] = clean
     if part == 'lawn' and 'blades_near_ft' in out and 'blades_far_ft' in out:
-        out['blades_far_ft'] = max(out['blades_far_ft'], 1.5 * out['blades_near_ft'])
+        out['blades_far_ft'] = max(out['blades_far_ft'], math.ceil(out['blades_near_ft'] * 15 - 1e-9) / 10)
     return out
 
 

@@ -27,6 +27,8 @@ test('radii_auto_overrides_and_gap', () => {
   assert.equal(F.lawnRadii({blades_near_ft:20, blades_far_ft:80}, 'low'), null);
   assert.deepEqual(F.lawnRadii({blades_near_ft:200, blades_far_ft:10}, 'high'), {near:200, far:300});
   assert.deepEqual(F.lawnRadii({blades_near_ft:-1, blades_far_ft:9999}, 'medium'), {near:2, far:1000});
+  for(const [near,far,wantNear,wantFar] of [[9.2,13.8,9.2,13.8],[9.3,10,9.3,14],[9.4,14.1,9.4,14.1],[12.345,20.678,12.3,20.7]])
+    assert.deepEqual(F.lawnRadii({blades_near_ft:near,blades_far_ft:far},'high'),{near:wantNear,far:wantFar});
 });
 
 test('layout_overrides_cover_far_once_including_stretched_last_level', () => {

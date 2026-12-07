@@ -119,6 +119,13 @@ def py_distance_fields_validate_and_clamp():
             raise AssertionError(f'accepted invalid distance {key}')
     assert L.normalize('lawn', {near: 200, far: 10}) == {near: 200, far: 300}
     assert L.normalize('lawn', {near: -1, far: 9999}) == {near: 2, far: 1000}
+    for a, b, want_a, want_b in ((9.2, 13.8, 9.2, 13.8), (9.3, 10, 9.3, 14),
+                                (9.4, 14.1, 9.4, 14.1), (12.345, 20.678, 12.3, 20.7)):
+        expected = {near: want_a, far: want_b}
+        assert L.normalize('lawn', {near: a, far: b}) == expected
+        site = {'look': {'lawn': {near: a, far: b}}}
+        L.apply(site, 'lawn', {'cut': .5})
+        assert site['look']['lawn'] == {**expected, 'cut': .5}
 
 
 def py_lawn_units_migrate_and_follow_type():

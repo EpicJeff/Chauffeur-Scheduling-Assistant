@@ -63,10 +63,11 @@ export function normalizeLook(part, values) {
   if (part === 'lawn') values = migrateLawnLook(values);
   for (const [name, spec] of Object.entries(specs)) {
     const value = field(spec, values[name]);
-    if (value !== undefined) out[name] = value;
+    if (value !== undefined) out[name] = part === 'lawn' && ['blades_near_ft', 'blades_far_ft'].includes(name)
+      ? Math.round(value * 10) / 10 : value;
   }
   if (part === 'lawn' && out.blades_near_ft !== undefined && out.blades_far_ft !== undefined)
-    out.blades_far_ft = Math.max(out.blades_far_ft, 1.5 * out.blades_near_ft);
+    out.blades_far_ft = Math.max(out.blades_far_ft, Math.ceil(out.blades_near_ft * 15 - 1e-9) / 10);
   return out;
 }
 

@@ -85,6 +85,10 @@ def test_distance_pair_clamp_auto_and_round_trip():
         else:
             raise AssertionError(f'accepted incomplete distance pair: {values}')
     assert 'look' not in base['site']
+    for a, b, want_a, want_b in ((9.2, 13.8, 9.2, 13.8), (9.3, 10, 9.3, 14),
+                                (9.4, 14.1, 9.4, 14.1), (12.345, 20.678, 12.3, 20.7)):
+        rounded, _ = ops.apply(base, operation(values={near: a, far: b}))
+        assert rounded['site']['look']['lawn'] == {near: want_a, far: want_b}
 
 
 def test_replace_requires_a_boolean_and_refuses_atomically():

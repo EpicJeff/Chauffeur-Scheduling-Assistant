@@ -2871,7 +2871,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       view.ready = !disposed && !!twin;
       const stripGrassBlades = s => {
         if (!s?.look) return s || null;
-        const { type, cut, scale, fuzz, variation, density, seed, ...rest } = s.look.lawn || {};
+        const { type, cut, scale, fuzz, variation, density, seed, blades_near_ft, blades_far_ft, blades_per_sqft, width_mm, ...rest } = s.look.lawn || {};
         const look = { ...s.look };
         if (Object.keys(rest).length) look.lawn = rest; else delete look.lawn;
         const site = { ...s };

@@ -78,29 +78,36 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
   const distanceRow = () => {
     const row = document.createElement('div'), caption = document.createElement('span'), value = document.createElement('output');
     row.className = `editor-yard-look-row${canEdit() ? ' editor-grass-distance' : ''}`; row.dataset.grassDistance = '';
-    caption.textContent = 'Grass distance'; caption.className = 'editor-grass-distance-caption'; row.append(caption, value); section.append(row);
+    const header = document.createElement('div'); header.className = 'editor-grass-distance-header';
+    caption.textContent = 'Grass distance'; caption.className = 'editor-grass-distance-caption'; header.append(caption, value); row.append(header); section.append(row);
     const entry = {distance: true, row, value, handles: []}; controls.set(distanceKeys[0], entry);
     if (!canEdit()) return;
-    const track = document.createElement('div'); track.className = 'editor-grass-distance-track'; row.append(track);
+    const track = document.createElement('div'); track.className = 'editor-grass-distance-track'; row.append(track); entry.track = track;
     for (const [i, key] of distanceKeys.entries()) {
       const spec = YARD_LOOK_FIELDS.lawn[key], input = document.createElement('input'), number = document.createElement('input'), label = document.createElement('label');
       const text = i ? 'Blade distance' : 'Full density';
       input.type = 'range'; input.min = '0'; input.max = '1'; input.step = 'any'; input.name = `lawn_${key}`;
       input.setAttribute('aria-label', `Grass distance: ${text} (ft)`);
       input.className = `editor-grass-distance-${i ? 'far' : 'near'}-handle`;
-      number.type = 'number'; number.min = spec.min; number.max = spec.max; number.step = 'any'; number.name = `lawn_${key}_number`;
+      number.type = 'number'; number.min = spec.min; number.max = spec.max; number.step = spec.step; number.name = `lawn_${key}_number`;
       number.id = `yard-look-control-${++nextControl}`; number.setAttribute('aria-label', `${text} (ft) value`);
       number.className = `editor-grass-distance-${i ? 'far' : 'near'}-number`;
-      label.textContent = `${text} (ft)`; label.setAttribute('for', number.id);
+      label.textContent = text; label.setAttribute('for', number.id);
       label.className = `editor-grass-distance-${i ? 'far' : 'near'}-label`;
       row.append(input, label, number); entry.handles.push({key, input, number});
       const read = source => {
         if (!source.value.trim()) return null;
-        const next = source === input ? Math.round(fromSlider(Number(input.value), 2, 1000) * 10) / 10 : Number(number.value);
-        if (!Number.isFinite(next) || source === number && (next < spec.min || next > spec.max)) return null;
+        const raw = source === input ? fromSlider(Number(input.value), 2, 1000) : Number(number.value);
+        if (!Number.isFinite(raw) || source === number && (raw < spec.min || raw > spec.max)) return null;
+        const next = Math.round(raw * 10) / 10;
         const radii = effectiveRadii(currentLook());
-        if (i === 0) { radii.near = Math.max(2, Math.min(200, next)); radii.far = Math.max(radii.far, 1.5 * radii.near); }
-        else { radii.far = Math.max(10, Math.min(1000, next)); radii.near = Math.min(radii.near, radii.far / 1.5); }
+        if (i === 0) {
+          radii.near = Math.max(2, Math.min(200, next));
+          radii.far = Math.min(1000, Math.max(radii.far, Math.ceil(radii.near * 15 - 1e-9) / 10));
+        } else {
+          radii.far = Math.max(10, Math.min(1000, next));
+          radii.near = Math.max(2, Math.min(radii.near, Math.floor(radii.far / 1.5 * 10 + 1e-9) / 10));
+        }
         return {blades_near_ft: radii.near, blades_far_ft: radii.far};
       };
       const cancel = (force = true) => { for (const name of distanceKeys) drafts.delete(name); restorePreview(); refresh(force); };
@@ -220,12 +227,13 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
       if (entry.distance) {
         const {near, far} = effectiveRadii(look), auto = distanceKeys.every(name => look[name] === null);
         entry.value.textContent = `${auto ? 'Auto: ' : ''}${Number(near.toFixed(1))} / ${Number(far.toFixed(1))} ft`;
+        if (entry.track) entry.track.style.cssText = `--grass-near: ${toSlider(near, 2, 1000) * 100}%; --grass-far: ${toSlider(far, 2, 1000) * 100}%;`;
         for (const [i, handle] of entry.handles.entries()) {
           const actual = i ? far : near;
           handle.input.disabled = handle.number.disabled = !enabled(handle.key);
           handle.input.value = String(toSlider(actual, 2, 1000));
           handle.input.setAttribute('aria-valuetext', `${Number(actual.toFixed(1))} ft`);
-          if (force === true || !canEdit() || document.activeElement !== handle.number) handle.number.value = String(actual);
+          if (force === true || !canEdit() || document.activeElement !== handle.number) handle.number.value = String(Number(actual.toFixed(1)));
         }
         continue;
       }
@@ -249,6 +257,8 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     for (const {node, key} of buttons) node.disabled = key === 'reset' ? !editable() : !enabled(key);
     const widthDefault = controls.get('width_mm')?.defaultButton;
     if (widthDefault) widthDefault.disabled ||= look.width_mm === null;
+    const distanceAuto = controls.get(distanceKeys[0])?.auto;
+    if (distanceAuto) distanceAuto.disabled ||= distanceKeys.every(name => look[name] === null);
   }
   // The material slots learn catalogue colours asynchronously. An unset look
   // follows that same colour as soon as the slots receive the catalogue.

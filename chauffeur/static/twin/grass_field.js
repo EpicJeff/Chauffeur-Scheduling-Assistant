@@ -75,9 +75,10 @@ export function lawnDensity(look) {
 export function lawnRadii(look, tier) {
   const defaults = FIELD_TIERS[tier];
   if (!defaults) return null;
-  const near = finite(look?.blades_near_ft) ? clamp(look.blades_near_ft, 2, 200) : defaults.near;
-  const far = finite(look?.blades_far_ft) ? clamp(look.blades_far_ft, 10, 1000) : defaults.far;
-  return {near, far: Math.max(far, 1.5 * near)};
+  const near = finite(look?.blades_near_ft) ? Math.round(clamp(look.blades_near_ft, 2, 200) * 10) / 10 : defaults.near;
+  const far = finite(look?.blades_far_ft) ? Math.round(clamp(look.blades_far_ft, 10, 1000) * 10) / 10 : defaults.far;
+  // Round the minimum gap outward; epsilon avoids raising exact decimal steps.
+  return {near, far: Math.max(far, Math.ceil(near * 15 - 1e-9) / 10)};
 }
 export function lawnWidthMm(look) {
   return finite(look?.width_mm) ? clamp(look.width_mm, WIDTH_MM_MIN, WIDTH_MM_MAX) : speciesWidthMm(look?.type);
