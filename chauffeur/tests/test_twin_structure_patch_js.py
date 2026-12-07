@@ -147,10 +147,64 @@ await test('gable_end_only_edit_includes_the_supplying_wall_and_porch',()=>{
  const scope=structurePatch(b,next);assert.equal(scope.fallback,null);
  assert.ok(scope.porches.has('porch'));assert.ok(scope.roofs.has('porch-roof'));
  assert.ok(scope.walls.has('end-source'),'short supplying wall is a read dependency');
- const unsupported=structuredClone(next);unsupported.roof.sections.find(s=>s.id==='porch-roof').pitch=10;
+ const unsupported=structuredClone(next);unsupported.roof.sections.find(s=>s.id==='porch-roof').thickness_ft=.8;
  assert.equal(structurePatch(b,unsupported).fallback,'roof changes','other roof settings still refuse');
  const moved=structuredClone(next);moved.roof.sections.find(s=>s.id==='porch-roof').rect[0]-=1;
  assert.equal(structurePatch(b,moved).fallback,'roof changes','gable edit cannot swallow an explicit roof move');
+});
+await test('explicit_roof_only_diffs_scope_walls_openings_and_exclude_unrelated_roof',()=>{
+ for(const [field,value] of [['plate',18],['pitch',9],['overhang',1.5],['kind','hip'],['ridge','y'],['ends',{x0:'clip'}]]){
+  input.case='set_roof_plate';const b=corpusFixture().buildings[0];delete input.case;
+  b.roof.sections.push({id:'remote-roof',roof:'remote-roof',kind:'gable',rect:[40,0,52,12],plate:17,pitch:6,ridge:'x',overhang:1});
+  const next=structuredClone(b);next.roof.sections[0][field]=value;
+  const scope=structurePatch(b,next);
+  assert.ok(scope,field+' produces a scope');assert.equal(scope.fallback,null,field+' has no fallback');
+  assert.ok(scope.roofs.has('roof'),field+' scopes edited roof');
+  assert.equal(scope.roofs.has('remote-roof'),false,field+' excludes unrelated roof');
+  assert.ok(scope.walls.has('upper-w1'),field+' scopes walls under edited roof');
+  assert.ok(scope.rooms.has('upper'),field+' scopes ceiling rooms under edited roof');
+  assert.ok(scope.owners.has('gable-window'),field+' scopes gable opening');
+  assert.ok(scope.owners.has('roof-item'),field+' scopes roof-hosted item');
+ }
+ const shedBase=corpusFixture().buildings[0];
+ shedBase.roof.sections=[{id:'shed',roof:'shed',kind:'shed',rect:[0,0,12,12],plate:17,pitch:3,low_side:'x0',overhang:.5}];
+ const shedNext=structuredClone(shedBase);shedNext.roof.sections[0].low_side='x1';
+ const shedScope=structurePatch(shedBase,shedNext);
+ assert.equal(shedScope.fallback,null);assert.ok(shedScope.roofs.has('shed'));
+});
+await test('explicit_roof_edit_closes_over_joins_lower_roofs_dormers_and_roof_groups',()=>{
+ input.case='move_wall_roof_join';const b=corpusFixture().buildings[0];delete input.case;
+ b.roof.sections.push({id:'remote',roof:'remote',kind:'gable',rect:[40,0,52,12],plate:17,pitch:6,ridge:'x',overhang:1});
+ const nextJoin=structuredClone(b);nextJoin.roof.sections.find(s=>s.id==='roof').pitch=9;
+ const joinScope=structurePatch(b,nextJoin);
+ assert.equal(joinScope.fallback,null);
+ assert.ok(joinScope.roofs.has('roof')&&joinScope.roofs.has('join'),'join partner closes into scope');
+ assert.equal(joinScope.roofs.has('remote'),false,'unrelated roof stays excluded');
+
+ input.case='move_wall_lower_roof';const bl=corpusFixture().buildings[0];delete input.case;
+ const nextLower=structuredClone(bl);nextLower.roof.sections.find(s=>s.id==='lean').plate=14;
+ const lowerScope=structurePatch(bl,nextLower);
+ assert.equal(lowerScope.fallback,null);
+ assert.ok(lowerScope.roofs.has('lean')&&lowerScope.roofs.has('roof'),'lower roof edit closes over upper roof');
+ assert.ok(lowerScope.walls.has('upper-w1')&&lowerScope.owners.has('upwin'),'lower roof scopes capped wall and window');
+
+ input.case='move_wall_roof_dormer';const bd=corpusFixture().buildings[0];delete input.case;
+ const nextDormer=structuredClone(bd);nextDormer.roof.sections.find(s=>s.id==='roof').pitch=9;
+ const dormerScope=structurePatch(bd,nextDormer);
+ assert.equal(dormerScope.fallback,null);
+ assert.ok(dormerScope.roofs.has('roof')&&dormerScope.roofs.has('dormer'),'dormer closes into parent roof edit');
+
+ const bg=corpusFixture().buildings[0];bg.porches=[];
+ bg.roof.sections=[
+  {id:'g1',roof:'g1',roof_group:'wrap',level:'L1',kind:'shed',rect:[0,-5,12,0],plate:8,pitch:4,low_side:'y0'},
+  {id:'g2',roof:'g2',roof_group:'wrap',level:'L1',kind:'shed',rect:[80,-5,92,0],plate:8,pitch:4,low_side:'y0'},
+  {id:'other',roof:'other',level:'L1',kind:'gable',rect:[40,40,52,52],plate:8,pitch:4,ridge:'x'},
+ ];
+ const nextGroup=structuredClone(bg);nextGroup.roof.sections[0].pitch=6;
+ const groupScope=structurePatch(bg,nextGroup);
+ assert.equal(groupScope.fallback,null);
+ assert.ok(groupScope.roofs.has('g1')&&groupScope.roofs.has('g2'),'roof_group expands for explicit roof edits');
+ assert.equal(groupScope.roofs.has('other'),false,'unrelated roof outside group stays excluded');
 });
 await test('room_bounds_include_touching_wall_faces_on_every_axis_and_end',()=>{
  for(const axis of [0,1])for(const end of [-1,1])for(const reverse of [false,true])for(const thickness of [.5,1]){

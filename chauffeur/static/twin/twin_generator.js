@@ -1186,7 +1186,7 @@ function generateTwin(...args) {
   return step.value;
 }
 
-function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, patch = null } = {}) {
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, patch = null } = {}) {
   const heightAt = createRoofHeightQuery();
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
@@ -1402,28 +1402,34 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     };
     const outlines = new Map(ordered.map(l => [l.id, l.outline?.length >= 3 ? [l.outline] : footprints(b.walls.filter(w => w.level === l.id))]));
     const uvParts = [];
+    const childrenOnly = !!patch?.childrenOnly;
     // This belongs to the lowest floor domain, including its viewing fade and
     // peel. Its finish never inherits siding or room wall materials.
-    const foundation = foundationShape(plan, b);
-    const lowered = (b.rooms || []).filter(r => r.level === first.id && r.state !== 'ghost' && r.floor_offset_ft);
+    const foundation = childrenOnly ? { polygon: [], top: 0, bottom: 0 } : foundationShape(plan, b);
+    const lowered = childrenOnly ? [] : (b.rooms || []).filter(r => r.level === first.id && r.state !== 'ghost' && r.floor_offset_ft);
+    const supportedGroups = new Map(), supportedLevels = new Map(), supportCuts = new Map();
+    const storeyRoofs = new Map();
+    let floorCutters = null, interior = null, envelope = { gables: [], positions: new Float32Array(0) };
+    let exclude = [], roofLayers = envelope, visibleRoof = envelope, roofGroups = [];
+    let allEnvelope = envelope, allRoofLayers = envelope;
+    if (!childrenOnly) {
     // Triangulate concave floor outlines into convex roof cutters. A floor at
     // the roof's plate also occupies the space above that roof (e.g. L2).
-    const floorCutters = roofFloorCutters(b);
-    const interior = roofInteriors(ordered, floorCutters);
+    floorCutters = roofFloorCutters(b);
+    interior = roofInteriors(ordered, floorCutters);
     yield 'roof-envelope';
-    const envelope = roofEnvelope(sections, { materialKey: roofIdentity, interior }).walled;
-    const exclude = sections.map(s => ordered.filter(l => l.elevation >= s.plate)
+    envelope = roofEnvelope(sections, { materialKey: roofIdentity, interior }).walled;
+    exclude = sections.map(s => ordered.filter(l => l.elevation >= s.plate)
       .flatMap(l => floorCutters.get(l.id)));
     // Lower slabs survive below upper eaves outside occupied walls; all shell
     // surfaces follow these solid-clipped triangles.
     yield 'roof-layers';
-    const roofLayers = roofEnvelope(sections, { retainLower: true, exclude, materialKey: roofIdentity, interior }).walled;
-    const visibleRoof = envelope;
+    roofLayers = roofEnvelope(sections, { retainLower: true, exclude, materialKey: roofIdentity, interior }).walled;
+    visibleRoof = envelope;
     // Supported groups keep their own batching and floor visibility, with
     // walled and other supported slabs supplied as cutters.
-    const roofGroups = [{ sections, indices: sectionIndices, roofLayers, visibleRoof, exclude,
+    roofGroups = [{ sections, indices: sectionIndices, roofLayers, visibleRoof, exclude,
       roofSidePlanes, roofIdentity, supported: false, group: local.roof }];
-    const supportedGroups = new Map(), supportedLevels = new Map(), supportCuts = new Map();
     supportedSections.forEach((section, index) => {
       const key = section.roof || section.id || supportedIndices[index];
       if (!supportedGroups.has(key)) supportedGroups.set(key, { sections: [], indices: [] });
@@ -1468,8 +1474,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         side: rows.flatMap(r => r.mesh.side), edge: new Int32Array(rows.flatMap(r => Array.from(r.mesh.edge))) };
     };
     yield 'combined-roof';
-    const allEnvelope = combinedRoof('visibleRoof'), allRoofLayers = combinedRoof('roofLayers');
-    const storeyRoofs = new Map();
+    allEnvelope = combinedRoof('visibleRoof'); allRoofLayers = combinedRoof('roofLayers');
     for (const l of ordered) {
       yield 'storey-roof';
       const own = sections.filter(s => roofInStorey(s, l));
@@ -1477,6 +1482,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         ceilingSections: sections.filter(s => s.plate > l.elevation + .5),
         positions: new Float32Array([...roofEnvelope(own).walled.positions, ...envelope.positions]),
         sectionPositions: new Map() });
+    }
     }
     let activePiece = null, activeSurface = null;
     const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map(), roomCoverBounds = new Map();
@@ -1534,6 +1540,33 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       model.traverse(o => { if (o.isMesh && o.userData.partKey) o.geometry.userData.partKey = o.userData.partKey; });
       model.traverse(object => { if (object.isMesh) mesh(group, object.geometry, object.material, object); });
     };
+    const roofHeight = (x, y) => heightAt(sections, x, y) ?? Infinity;
+    const roofGeometry = (positions, verticalUvs = false) => {
+      const geometry = new THREE.BufferGeometry(), mapped = [], uv = [];
+      geometry.userData.bakePlaneSurface=true;
+      for (let i = 0; i < positions.length; i += 3) {
+        // This is a rotation, with determinant +1: upward winding survives.
+        mapped.push(positions[i], positions[i + 2], -positions[i + 1]);
+        uv.push(positions[i], positions[i + 1]);
+      }
+      if (verticalUvs) for (let i = 0; i < positions.length; i += 9) {
+        const dx = positions[i + 3] - positions[i], dy = positions[i + 4] - positions[i + 1];
+        const ex = positions[i + 6] - positions[i], ey = positions[i + 7] - positions[i + 1];
+        if (Math.abs(dx * ey - dy * ex) > 1e-8) continue;
+        const run = Math.hypot(dx, dy) > 1e-8 ? [dx, dy] : [ex, ey], len = Math.hypot(...run);
+        if (len < 1e-8) continue;
+        if (run[0] < -1e-8 || (Math.abs(run[0]) <= 1e-8 && run[1] < 0)) { run[0] *= -1; run[1] *= -1; }
+        for (let j = i; j < i + 9; j += 3) {
+          uv[j / 3 * 2] = (positions[j] * run[0] + positions[j + 1] * run[1]) / len;
+          uv[j / 3 * 2 + 1] = positions[j + 2];
+        }
+      }
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(mapped, 3));
+      geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      geometry.computeVertexNormals(); return geometry;
+    };
+    let porches = [], porchRoom = () => null, supportCap = () => Infinity;
+    if (!childrenOnly) {
     if ((!openingWalls || patch?.foundation) && foundation.polygon.length >= 3 && foundation.top > foundation.bottom) {
       use({id: 'foundation'}, 'foundation', 'foundation');
       const triangles = THREE.ShapeUtils.triangulateShape(foundation.polygon.map(p => new THREE.Vector2(...p)), [])
@@ -1571,11 +1604,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         : Math.sign(dy * (mid[0] - center[0]) - dx * (mid[1] - center[1])) || 1;
       return { sign, outward: [sign * dy, -sign * dx] };
     };
-    const roofHeight = (x, y) => heightAt(sections, x, y) ?? Infinity;
+    // roofHeight hoisted above childrenOnly guard.
     // Row 5: preserve the walled query exactly; only a lower covering
     // supported roof above this floor may replace it with its underside.
     const supportedCeilings = new Map(), supportedFlatCovers = [], supportedRoofUndersides = [];
-    const supportCap = (x, y, floor, currentHeight) => {
+    supportCap = (x, y, floor, currentHeight) => {
       if (!supportedSections.length) return currentHeight;
       const height = supportedRoofAbove(supportedSections, x, y, floor, currentHeight,
         { cuts: section => supportCuts.get(section), thickness: ROOF_THICKNESS, underside: true,
@@ -2201,7 +2234,106 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (w.exterior && l.elevation > 0 && w.level === first.id) wall(local[w.level], w.from, w.to, 0, w.thickness + 0.12, () => l.elevation, [], false, 'base', false, profile);
       stopLevel();
     }
+    const emitGable = (gable, porchEdges, { skipBeam = false } = {}) => {
+      const section = sections[gable.section], [x0, y0, x1, y1] = section.rect;
+      let carry = null;
+      const alongX = section.ridge !== 'y';
+      use(section, 'roof', `roof:${sectionIndices[gable.section]}`);
+      for (const end of (alongX ? [x0, x1] : [y0, y1])) {
+        const axis = alongX ? 0 : 1;
+        if (endKind(section, `${section.ridge}${end === section.rect[axis] ? 0 : 1}`) === 'hip') continue;
+        // Walls own gable fill wherever a top-level wall already follows it.
+        const other = 1 - axis;
+        let released = [[section.rect[other], section.rect[other + 2]]];
+        for (const row of porchEdges.filter(r => r.section === section && r.side === `${axis ? 'y' : 'x'}${end === section.rect[axis] ? 0 : 1}` && section.gable_ends?.[r.side]))
+          released = released.flatMap(([a,c]) => [[a, Math.min(c,row.low)], [Math.max(a,row.high),c]].filter(([a,c]) => c > a + 1e-8));
+        for (const w of b.walls) {
+          const spans = ownsGable(w, section, end);
+          if (spans === null) continue;
+          released = released.flatMap(([a, c]) => spans.map(([low, high]) => [Math.max(a, low), Math.min(c, high)])
+            .filter(([low, high]) => high > low + 1e-8));
+        }
+        if (!released.length) continue;
+        carry ??= gableContacts.get(section) ?? gableEnds(sections, gable.section, (roofLevel(section) || first).elevation + .5);
+        const endPositions = [];
+        for (let i = 0; i < carry.length; i += 9) if (Math.abs(carry[i + axis] - end) < 1e-4) {
+          for (const [low, high] of released) {
+            let polygon = [0, 3, 6].map(j => carry.slice(i + j, i + j + 3));
+            for (const [bound, sign] of [[low, 1], [high, -1]]) {
+              const clipped = []; let previous = polygon.at(-1);
+              for (const p of polygon) {
+                const a = sign * (previous[other] - bound), c = sign * (p[other] - bound);
+                if ((a >= 0) !== (c >= 0)) clipped.push(previous.map((v, k) => v + a / (a - c) * (p[k] - v)));
+                if (c >= 0) clipped.push(p); previous = p;
+              }
+              polygon = clipped;
+            }
+            for (let j = 1; j + 1 < polygon.length; j++) endPositions.push(...polygon[0], ...polygon[j], ...polygon[j + 1]);
+          }
+        }
+        if (!endPositions.length) continue;
+        const front = end === (alongX ? x0 : y0);
+        // Retain P0's gable plate and corner trim on the supporting floor.
+        if (!skipBeam && section.gable_beam === true && !porchEdges.some(r => r.section === section && r.side === `${axis ? 'y' : 'x'}${front ? 0 : 1}`)) {
+          mesh(local[first.id], alongX
+            ? boxRect(end - .35, y0 - .35, end + .35, y1 + .35, section.plate - .65, section.plate)
+            : boxRect(x0 - .35, end - .35, x1 + .35, end + .35, section.plate - .65, section.plate), mat('trim'));
+          for (const u of alongX ? [y0,y1] : [x0,x1]) mesh(local[first.id], alongX
+            ? boxRect(end - .3, u - .3, end + .3, u + .3, first.elevation, section.plate - .65)
+            : boxRect(u - .3, end - .3, u + .3, end + .3, first.elevation, section.plate - .65), mat('trim'));
+        }
+        const holes = (b.openings || []).filter(o => o.section === section.id && o.gable === (front ? 'front' : 'rear'));
+        if (holes.length) {
+          const from = alongX ? [end, front ? y1 : y0] : [front ? x0 : x1, end];
+          const to = alongX ? [end, front ? y0 : y1] : [front ? x1 : x0, end];
+          const other = 1 - axis, direction = Math.sign(to[other] - from[other]);
+          // This separate windowed gable extrusion must sit under the roof
+          // shell; its top cap previously lay directly on the rake surface.
+          const top = u => Math.max(0, roofHeight(from[0] + (alongX ? 0 : direction * u), from[1] + (alongX ? direction * u : 0)) - section.plate - ROOF_THICKNESS);
+          const openings = holes.map(o => opening(o, (o[alongX ? 'y' : 'x'] - from[other]) * direction));
+          for (const [low, high] of released) {
+            const a = (direction > 0 ? low : high) - from[other], c = (direction > 0 ? high : low) - from[other];
+            const start = a * direction, finish = c * direction;
+            const point = u => from.map((v, k) => k === other ? v + direction * u : v);
+            const holes = openings.filter(o => o.u1 > start && o.u0 < finish)
+              .map(o => ({ ...o, u0: Math.max(o.u0, start) - start, u1: Math.min(o.u1, finish) - start }));
+            wall(local.gableFull, point(start), point(finish), section.plate, .5, u => top(u + start), holes, true);
+            wall(local.gableCut, point(start), point(finish), section.plate, .5, u => Math.min(8, top(u + start)), holes.filter(o => o.v1 <= 8), true);
+          }
+          const base = [];
+          for (let i = 0; i < endPositions.length; i += 9) {
+            const triangle = endPositions.slice(i, i + 9);
+            if ([2, 5, 8].every(j => triangle[j] <= section.plate + 1e-5)) base.push(...triangle);
+          }
+          if (base.length) for (const group of [local.gableFull, local.gableCut]) mesh(group, roofGeometry(base), mat('siding'));
+        } else {
+          mesh(local.gableFull, roofGeometry(endPositions), mat('siding'));
+          // Clip each triangle to the same eight-foot cutaway used by P0.
+          const cut = [];
+          for (let i = 0; i < endPositions.length; i += 9) {
+            const poly = [0, 3, 6].map(j => endPositions.slice(i + j, i + j + 3)), clipped = [], ceiling = section.plate + 8;
+            let previous = poly.at(-1);
+            for (const point of poly) {
+              if ((previous[2] <= ceiling) !== (point[2] <= ceiling)) {
+                const f = (ceiling - previous[2]) / (point[2] - previous[2]);
+                clipped.push(previous.map((v, k) => v + f * (point[k] - v)));
+              }
+              if (point[2] <= ceiling) clipped.push(point);
+              previous = point;
+            }
+            for (let j = 1; j + 1 < clipped.length; j++) cut.push(...clipped[0], ...clipped[j], ...clipped[j + 1]);
+          }
+          if (cut.length) mesh(local.gableCut, roofGeometry(cut), mat('siding'));
+        }
+      }
+    };
     if (openingWalls && !patch) {
+      if (gableSections?.size) {
+        const patchPorchEdges = porchRoofEdges(b, allSections);
+        for (const gable of envelope.gables) {
+          if (gableSections.has(sections[gable.section].id)) emitGable(gable, patchPorchEdges, { skipBeam: true });
+        }
+      }
       drawAnchors();
       // Doorway floor transitions are owned by the opening, too.
       for (const o of b.openings || []) if (openingWalls.has(o.wall)) {
@@ -2216,30 +2348,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       return { root, groups, pieces, pieceBounds, pickObjects, materials,
         ready: Promise.all(pendingModels).then(() => Promise.all([...materials.values()].map(m => m.userData.ready))) };
     }
-    const roofGeometry = (positions, verticalUvs = false) => {
-      const geometry = new THREE.BufferGeometry(), mapped = [], uv = [];
-      geometry.userData.bakePlaneSurface=true;
-      for (let i = 0; i < positions.length; i += 3) {
-        // This is a rotation, with determinant +1: upward winding survives.
-        mapped.push(positions[i], positions[i + 2], -positions[i + 1]);
-        uv.push(positions[i], positions[i + 1]);
-      }
-      if (verticalUvs) for (let i = 0; i < positions.length; i += 9) {
-        const dx = positions[i + 3] - positions[i], dy = positions[i + 4] - positions[i + 1];
-        const ex = positions[i + 6] - positions[i], ey = positions[i + 7] - positions[i + 1];
-        if (Math.abs(dx * ey - dy * ex) > 1e-8) continue;
-        const run = Math.hypot(dx, dy) > 1e-8 ? [dx, dy] : [ex, ey], len = Math.hypot(...run);
-        if (len < 1e-8) continue;
-        if (run[0] < -1e-8 || (Math.abs(run[0]) <= 1e-8 && run[1] < 0)) { run[0] *= -1; run[1] *= -1; }
-        for (let j = i; j < i + 9; j += 3) {
-          uv[j / 3 * 2] = (positions[j] * run[0] + positions[j + 1] * run[1]) / len;
-          uv[j / 3 * 2 + 1] = positions[j + 2];
-        }
-      }
-      geometry.setAttribute('position', new THREE.Float32BufferAttribute(mapped, 3));
-      geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-      geometry.computeVertexNormals(); return geometry;
-    };
     // Retain the actual envelope geometry for diagnostics after it is merged.
     roofSurfaces.set(b.id, { sections: allSections, positions: allEnvelope.positions, section: allEnvelope.section, side: allEnvelope.side, edge: allEnvelope.edge });
     for (const {zone,panels} of solarZones(b,allEnvelope)) {
@@ -2255,9 +2363,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         for(const i of [0,1,2,0,2,3])empty.push(...p[i]);
         const object=mesh(roofGroup,roofGeometry(empty),plain('solar_zone','#285888')); object.material.transparent=true; object.material.opacity=.2;}
     }
-    const porches = allPorches(b);
+    porches = allPorches(b);
     const porchEdges = porchRoofEdges(b, allSections);
-    const porchRoom = po => (b.rooms || []).find(r => r.kind === 'porch' && r.polygon?.length >= 3
+    porchRoom = po => (b.rooms || []).find(r => r.kind === 'porch' && r.polygon?.length >= 3
       && (r.level === (po.level || first.id)) && (r.id === po.id
         || r.polygon.every(p => contains(po.polygon, p)) && po.polygon.every(p => contains(r.polygon, p))));
     const coverOverPorch = (porch, coverPoly, coverZ) =>
@@ -2689,98 +2797,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     }
     for (const gable of envelope.gables) {
       yield 'gable';
-      const section = sections[gable.section], [x0, y0, x1, y1] = section.rect;
+      const section = sections[gable.section];
       if (patch && !patch.roofs?.has(section.id)) continue;
-      let carry = null;
-      const alongX = section.ridge !== 'y';
-      use(section, 'roof', `roof:${sectionIndices[gable.section]}`);
-      for (const end of (alongX ? [x0, x1] : [y0, y1])) {
-        const axis = alongX ? 0 : 1;
-        if (endKind(section, `${section.ridge}${end === section.rect[axis] ? 0 : 1}`) === 'hip') continue;
-        // Walls own gable fill wherever a top-level wall already follows it.
-        const other = 1 - axis;
-        let released = [[section.rect[other], section.rect[other + 2]]];
-        for (const row of porchEdges.filter(r => r.section === section && r.side === `${axis ? 'y' : 'x'}${end === section.rect[axis] ? 0 : 1}` && section.gable_ends?.[r.side]))
-          released = released.flatMap(([a,c]) => [[a, Math.min(c,row.low)], [Math.max(a,row.high),c]].filter(([a,c]) => c > a + 1e-8));
-        for (const w of b.walls) {
-          const spans = ownsGable(w, section, end);
-          if (spans === null) continue;
-          released = released.flatMap(([a, c]) => spans.map(([low, high]) => [Math.max(a, low), Math.min(c, high)])
-            .filter(([low, high]) => high > low + 1e-8));
-        }
-        if (!released.length) continue;
-        carry ??= gableContacts.get(section) ?? gableEnds(sections, gable.section, (roofLevel(section) || first).elevation + .5);
-        const endPositions = [];
-        for (let i = 0; i < carry.length; i += 9) if (Math.abs(carry[i + axis] - end) < 1e-4) {
-          for (const [low, high] of released) {
-            let polygon = [0, 3, 6].map(j => carry.slice(i + j, i + j + 3));
-            for (const [bound, sign] of [[low, 1], [high, -1]]) {
-              const clipped = []; let previous = polygon.at(-1);
-              for (const p of polygon) {
-                const a = sign * (previous[other] - bound), c = sign * (p[other] - bound);
-                if ((a >= 0) !== (c >= 0)) clipped.push(previous.map((v, k) => v + a / (a - c) * (p[k] - v)));
-                if (c >= 0) clipped.push(p); previous = p;
-              }
-              polygon = clipped;
-            }
-            for (let j = 1; j + 1 < polygon.length; j++) endPositions.push(...polygon[0], ...polygon[j], ...polygon[j + 1]);
-          }
-        }
-        if (!endPositions.length) continue;
-        const front = end === (alongX ? x0 : y0);
-        // Retain P0's gable plate and corner trim on the supporting floor.
-        if (section.gable_beam === true && !porchEdges.some(r => r.section === section && r.side === `${axis ? 'y' : 'x'}${front ? 0 : 1}`)) {
-          mesh(local[first.id], alongX
-            ? boxRect(end - .35, y0 - .35, end + .35, y1 + .35, section.plate - .65, section.plate)
-            : boxRect(x0 - .35, end - .35, x1 + .35, end + .35, section.plate - .65, section.plate), mat('trim'));
-          for (const u of alongX ? [y0,y1] : [x0,x1]) mesh(local[first.id], alongX
-            ? boxRect(end - .3, u - .3, end + .3, u + .3, first.elevation, section.plate - .65)
-            : boxRect(u - .3, end - .3, u + .3, end + .3, first.elevation, section.plate - .65), mat('trim'));
-        }
-        const holes = (b.openings || []).filter(o => o.section === section.id && o.gable === (front ? 'front' : 'rear'));
-        if (holes.length) {
-          const from = alongX ? [end, front ? y1 : y0] : [front ? x0 : x1, end];
-          const to = alongX ? [end, front ? y0 : y1] : [front ? x1 : x0, end];
-          const other = 1 - axis, direction = Math.sign(to[other] - from[other]);
-          // This separate windowed gable extrusion must sit under the roof
-          // shell; its top cap previously lay directly on the rake surface.
-          const top = u => Math.max(0, roofHeight(from[0] + (alongX ? 0 : direction * u), from[1] + (alongX ? direction * u : 0)) - section.plate - ROOF_THICKNESS);
-          const openings = holes.map(o => opening(o, (o[alongX ? 'y' : 'x'] - from[other]) * direction));
-          for (const [low, high] of released) {
-            const a = (direction > 0 ? low : high) - from[other], c = (direction > 0 ? high : low) - from[other];
-            const start = a * direction, finish = c * direction;
-            const point = u => from.map((v, k) => k === other ? v + direction * u : v);
-            const holes = openings.filter(o => o.u1 > start && o.u0 < finish)
-              .map(o => ({ ...o, u0: Math.max(o.u0, start) - start, u1: Math.min(o.u1, finish) - start }));
-            wall(local.gableFull, point(start), point(finish), section.plate, .5, u => top(u + start), holes, true);
-            wall(local.gableCut, point(start), point(finish), section.plate, .5, u => Math.min(8, top(u + start)), holes.filter(o => o.v1 <= 8), true);
-          }
-          const base = [];
-          for (let i = 0; i < endPositions.length; i += 9) {
-            const triangle = endPositions.slice(i, i + 9);
-            if ([2, 5, 8].every(j => triangle[j] <= section.plate + 1e-5)) base.push(...triangle);
-          }
-          if (base.length) for (const group of [local.gableFull, local.gableCut]) mesh(group, roofGeometry(base), mat('siding'));
-        } else {
-          mesh(local.gableFull, roofGeometry(endPositions), mat('siding'));
-          // Clip each triangle to the same eight-foot cutaway used by P0.
-          const cut = [];
-          for (let i = 0; i < endPositions.length; i += 9) {
-            const poly = [0, 3, 6].map(j => endPositions.slice(i + j, i + j + 3)), clipped = [], ceiling = section.plate + 8;
-            let previous = poly.at(-1);
-            for (const point of poly) {
-              if ((previous[2] <= ceiling) !== (point[2] <= ceiling)) {
-                const f = (ceiling - previous[2]) / (point[2] - previous[2]);
-                clipped.push(previous.map((v, k) => v + f * (point[k] - v)));
-              }
-              if (point[2] <= ceiling) clipped.push(point);
-              previous = point;
-            }
-            for (let j = 1; j + 1 < clipped.length; j++) cut.push(...clipped[0], ...clipped[j], ...clipped[j + 1]);
-          }
-          if (cut.length) mesh(local.gableCut, roofGeometry(cut), mat('siding'));
-        }
-      }
+      emitGable(gable, porchEdges);
     }
     if ((!patch || patch.roofs?.size || patch.porches?.size) && buildingHasGutters(b, allSections)) {
       const sections = allSections;
@@ -3401,6 +3420,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       for (const step of doorwaySteps(b, opening)) mesh(local[step.level], polygon(step.polygon, step.bottom, step.top),
         mat('floor', levels[step.level], step.room.floor_material), null, null,
         surfaceRef('floor', levels[step.level], step.room.floor_material));
+    }
     }
     const itemIds = new Set((b.items || []).filter(item => item.asset).map(item => item.id));
     const fixtureFallbacks = new Map();

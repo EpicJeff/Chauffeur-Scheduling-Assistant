@@ -9,7 +9,6 @@ DRIVER = STRUCTURE.split("for(const ceiling of", 1)[0] + r"""
 const {solarPlanes}=await import(file('static/twin/twin_solar.js'));
 const {extractEaves}=await import(file('static/twin/sky/eave_streams.js'));
 const {gutterPlacement}=await import(file('static/twin/gutters.js'));
-const {structureGuttersCovered}=await import(file('static/twin/structure_patch.js'));
 await test('generation_height_query_matches_cold_roofs_and_refreshes_between_builds',async()=>{
  const {createRoofHeightQuery,heightAt,joinedSections,tuckedSections}=await import(file('static/twin/twin_roof.js'));
  for(const kind of ['gable','hip','shed','flat']){
@@ -68,8 +67,8 @@ await test('carried_roof_coordinates_require_existing_scoped_owners',()=>{
  assert.equal(structurePatch(b,carried).fallback,null,'scoped cold roof owns carried coordinates');
  const remote=edited();remote.roof.sections.find(s=>s.id==='remote-roof').rect[2]++;
  assert.equal(structurePatch(b,remote).fallback,'roof changes','remote envelope is not silently retained');
- for(const field of ['pitch','plate','materials','support']){
-  const next=edited();next.roof.sections[0][field]=field==='materials'?{roof:{color:'#ff0000'}}:field==='support'?{kind:'post',count:2}:42;
+ for(const field of ['materials','support','thickness_ft']){
+  const next=edited();next.roof.sections[0][field]=field==='materials'?{roof:{color:'#ff0000'}}:field==='support'?{kind:'post',count:2}:.8;
   assert.equal(structurePatch(b,next).fallback,'roof changes',field+' still needs the explicit roof path');
  }
  for(const remove of [false,true]){

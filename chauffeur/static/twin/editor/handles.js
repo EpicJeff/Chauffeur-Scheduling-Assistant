@@ -180,9 +180,38 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         if (joint && !result.some(h => h.kind === 'joint' && h.id === id)) add('joint', id, [...joint.at, z], wall.level);
       }
     }
+    const gableLine = opening => {
+      if (!opening?.section || !opening.gable) return null;
+      const section = building.roof?.sections?.find(s => s.id === opening.section);
+      if (!section?.rect?.length) return null;
+      const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis, otherField = axis === 0 ? 'y' : 'x';
+      const end = section.rect[axis + (opening.gable === 'front' ? 0 : 2)];
+      const roof = building.roofs?.find(r => r.id === (section.roof || section.id));
+      let a = null, b = null;
+      if (roof?.area?.length >= 3) {
+        for (let i = 0; i < roof.area.length; i++) {
+          const p0 = roof.area[i], p1 = roof.area[(i + 1) % roof.area.length];
+          if (Math.abs(p0[axis] - end) < 1e-4 && Math.abs(p1[axis] - end) < 1e-4
+              && Math.max(p0[other], p1[other]) > section.rect[other] - 1e-4
+              && Math.min(p0[other], p1[other]) < section.rect[other + 2] + 1e-4) { a = p0; b = p1; break; }
+        }
+      }
+      if (!a) {
+        a = axis === 0 ? [end, opening.gable === 'front' ? section.rect[3] : section.rect[1]] : [opening.gable === 'front' ? section.rect[0] : section.rect[2], end];
+        b = axis === 0 ? [end, opening.gable === 'front' ? section.rect[1] : section.rect[3]] : [opening.gable === 'front' ? section.rect[2] : section.rect[0], end];
+      }
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (!length) return null;
+      const dir = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+      const at = Number.isFinite(opening.at) ? opening.at : Math.abs((opening[otherField] ?? (a[other] + b[other]) / 2) - a[other]);
+      const ordered = [...(building.levels || [])].sort((x, y) => y.elevation - x.elevation);
+      const level = section.level || roof?.level || ordered.find(l => l.elevation + .5 < section.plate)?.id || building.levels?.[0]?.id;
+      return { a, b, axis: dir, normal: [-dir[1], dir[0], 0], length, other, otherField, at, elevation: section.plate, level };
+    };
     const opening = building.openings.find(o => selected.kind === 'opening' && o.id === selected.id);
     if (opening && opening.state !== 'ghost') {
       const wall = building.walls.find(w => w.id === opening.wall);
+      const gable = !wall ? gableLine(opening) : null;
       if (wall) {
         const { axis } = basis(wall), elevation = (building.levels.find(l => l.id === wall.level)?.elevation || 0) + openingFloor(building, wall, opening.at).offset;
         const addOpening = (kind, at, height) => add(kind, opening.id,
@@ -193,6 +222,15 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         addOpening('opening_edge_right', opening.at + opening.width / 2, middle);
         addOpening('opening_edge_top', opening.at, opening.head);
         addOpening('opening_edge_bottom', opening.at, opening.sill);
+      } else if (gable) {
+        const addOpening = (kind, at, height) => add(kind, opening.id,
+          [gable.a[0] + gable.axis[0] * at, gable.a[1] + gable.axis[1] * at, gable.elevation + height], gable.level);
+        const middle = (opening.sill + opening.head) / 2;
+        addOpening('opening_middle', gable.at, middle);
+        addOpening('opening_edge_left', gable.at - opening.width / 2, middle);
+        addOpening('opening_edge_right', gable.at + opening.width / 2, middle);
+        addOpening('opening_edge_top', gable.at, opening.head);
+        addOpening('opening_edge_bottom', gable.at, opening.sill);
       }
     }
     const zone=building.solar_zones?.find(z=>selected.kind==='solar_zone' && z.id===selected.id);
@@ -479,9 +517,37 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     }
     const list = handle.kind === 'hosted' ? ['anchors', 'items'].find(list => building[list]?.some(p => p.id === handle.id)) : 'openings';
     const piece = building[list].find(p => p.id === handle.id), wall = building.walls.find(w => w.id === (piece.wall || piece.host?.wall));
-    const normal = wall ? basis(wall).normal : [0, 0, 1];
+    let gable = null;
+    if (!wall && list === 'openings' && piece.section && piece.gable) {
+      const section = building.roof?.sections?.find(s => s.id === piece.section);
+      if (section?.rect?.length) {
+        const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis, otherField = axis === 0 ? 'y' : 'x';
+        const end = section.rect[axis + (piece.gable === 'front' ? 0 : 2)];
+        const roof = building.roofs?.find(r => r.id === (section.roof || section.id));
+        let a = null, b = null;
+        if (roof?.area?.length >= 3) {
+          for (let i = 0; i < roof.area.length; i++) {
+            const p0 = roof.area[i], p1 = roof.area[(i + 1) % roof.area.length];
+            if (Math.abs(p0[axis] - end) < 1e-4 && Math.abs(p1[axis] - end) < 1e-4
+                && Math.max(p0[other], p1[other]) > section.rect[other] - 1e-4
+                && Math.min(p0[other], p1[other]) < section.rect[other + 2] + 1e-4) { a = p0; b = p1; break; }
+          }
+        }
+        if (!a) {
+          a = axis === 0 ? [end, piece.gable === 'front' ? section.rect[3] : section.rect[1]] : [piece.gable === 'front' ? section.rect[0] : section.rect[2], end];
+          b = axis === 0 ? [end, piece.gable === 'front' ? section.rect[1] : section.rect[3]] : [piece.gable === 'front' ? section.rect[2] : section.rect[0], end];
+        }
+        const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (length) {
+          const dir = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+          const at = Number.isFinite(piece.at) ? piece.at : Math.abs((piece[otherField] ?? (a[other] + b[other]) / 2) - a[other]);
+          gable = { a, b, axis: dir, normal: [-dir[1], dir[0], 0], length, other, otherField, at };
+        }
+      }
+    }
+    const normal = wall ? basis(wall).normal : gable ? gable.normal : [0, 0, 1];
     const start = onPlane(event, building, handle.at, normal); if (!start) return false;
-    gesture = { handle, source, building, piece, list, wall, normal, start, operation: null };
+    gesture = { handle, source, building, piece, list, wall, gable, normal, start, operation: null };
     return true;
   }
   function wallHost(event, g, free) {
@@ -738,11 +804,13 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     }
     const operation = { op: handle.kind.startsWith('opening_edge') ? 'resize_opening' : 'move_hosted', building: building.id, id: piece.id };
     if (handle.kind.startsWith('opening')) {
-      const { axis } = basis(g.wall), along = inch((point[0] - g.start[0]) * axis[0] + (point[1] - g.start[1]) * axis[1]);
+      const { axis } = g.wall ? basis(g.wall) : g.gable;
+      const baseAt = g.gable ? g.gable.at : piece.at;
+      const along = inch((point[0] - g.start[0]) * axis[0] + (point[1] - g.start[1]) * axis[1]);
       const up = inch(point[2] - g.start[2]);
-      if (handle.kind === 'opening_middle') operation.at = piece.at + along;
-      else if (handle.kind === 'opening_edge_left') { operation.width = piece.width - along; operation.at = piece.at + along / 2; }
-      else if (handle.kind === 'opening_edge_right') { operation.width = piece.width + along; operation.at = piece.at + along / 2; }
+      if (handle.kind === 'opening_middle') operation.at = baseAt + along;
+      else if (handle.kind === 'opening_edge_left') { operation.width = piece.width - along; operation.at = baseAt + along / 2; }
+      else if (handle.kind === 'opening_edge_right') { operation.width = piece.width + along; operation.at = baseAt + along / 2; }
       else if (handle.kind === 'opening_edge_top') operation.head = piece.head + up;
       else operation.sill = piece.sill + up;
     } else if (piece.host.wall) {
@@ -770,6 +838,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     preview = structuredClone(g.source);
     const nextBuilding = preview.buildings.find(b => b.id === building.id), next = nextBuilding[g.list].find(p => p.id === piece.id);
     for (const field of ['at', 'width', 'head', 'sill']) if (field in operation) next[field] = operation[field];
+    if (g.gable && 'at' in operation) next[g.gable.otherField] = g.gable.a[g.gable.other] + g.gable.axis[g.gable.other] * next.at;
     if (operation.host) next.host = { ...operation.host };
     else if (next.host) { next.host.at = next.at; next.host.sill = next.sill; }
     // Keep the last drawable buffers if an edge passes its opposite edge.

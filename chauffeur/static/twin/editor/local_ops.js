@@ -6,6 +6,7 @@ import { postRef, commonPostSize } from '../porch_posts.js';
 import { roomSide, stairRef, stairSide, sideHandleEdges, porchStairFrame, porchStairOverlapError } from '../porch_stairs.js';
 import { normalizeLook, YARD_LOOK_FIELDS } from '../yard_look.js';
 import { isSupported } from '../roof_supports.js';
+import { rectangleEdgeIndices } from '../twin_roof.js';
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
 const delta = (a, b) => a.map((v, i) => v - b[i]);
@@ -657,25 +658,145 @@ function applyOne(plan, operation, mutable = false) {
   if (operation.op === 'move_joints') {
     const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
     if (!b) throw new LocalMissing(`Missing building: ${operation.building}`);
+    const moved = new Set();
     for (const { joint, to } of operation.joints) {
       const p = b.joints.find(p => p.id === joint);
       if (!p) throw new LocalMissing(`Missing joint: ${joint}`);
       p.at = [...to];
+      moved.add(joint);
     }
+    const touched = piecesOnMovedJoints(b, moved);
+    const wallIds = new Set(touched.walls), roomIds = new Set(touched.rooms);
     // Rebuild the flat geometry once, carrying each shared joint only once.
     const positions = new Map(b.joints.map(j => [j.id, j.at]));
     for (const wall of b.walls) {
+      if (!wallIds.has(wall.id)) continue;
       const [from, to] = wall.joints.map(id => positions.get(id));
+      if (Math.hypot(...delta(to, from)) < 1e-6) return null;
       if (wall.footprint) wall.footprint = wall.footprint.map((p, i) => shifted(p,
         delta(i === 0 || i === 3 ? from : to, i === 0 || i === 3 ? wall.from : wall.to)));
       wall.from = [...from]; wall.to = [...to];
     }
-    for (const room of b.rooms) if (room.joints?.every(id => positions.has(id))) room.polygon = room.joints.map(id => [...positions.get(id)]);
-    for (const level of b.levels) if (level.footprint?.every(id => positions.has(id))) level.outline = level.footprint.map(id => [...positions.get(id)]);
-    for (const p of [...(b.items || []), ...(b.anchors || [])]) if (p.host) {
+    for (const room of b.rooms) if (roomIds.has(room.id) && room.joints?.every(id => positions.has(id)))
+      room.polygon = room.joints.map(id => [...positions.get(id)]);
+    for (const level of b.levels) if (level.footprint?.every(id => positions.has(id)))
+      level.outline = level.footprint.map(id => [...positions.get(id)]);
+    for (const list of ['openings', 'anchors', 'items']) for (const p of b[list] || []) {
+      if (!p.host || !touched[list].includes(p.id)) continue;
       try { p.position = hostPoint(b, p.host, p.offset || 0); } catch { /* The server judges it. */ }
     }
-    return { plan: preview, building: b.id, level: null, touched: null };
+    weldMove(preview, b.id, moved);
+    const jointLevels = [...new Set([...moved].map(id => b.joints.find(j => j.id === id)?.level).filter(Boolean))];
+    return { plan: preview, building: b.id, level: jointLevels.length === 1 ? jointLevels[0] : null, touched };
+  }
+  if (operation.op === 'set') {
+    const ROOF_FIELDS = ['kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends'];
+    const field = operation.field, targetId = operation.id ?? operation.piece;
+    if (!ROOF_FIELDS.includes(field)) return null;
+    const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
+    if (!b) return null;
+    const directRoof = b.roofs?.find(r => r.id === targetId);
+    const directSection = b.roof?.sections?.find(s => s.id === targetId && !s.dormer_of);
+    if (!directRoof && !directSection) return null;
+    const roofId = directRoof?.id ?? directSection.roof ?? directSection.id;
+    const roof = b.roofs?.find(r => r.id === roofId);
+    if (roof?.area && roof.area.length !== 4) return null;
+    const sections = (b.roof?.sections || []).filter(s => !s.dormer_of && (s.roof || s.id) === roofId);
+    const section = directSection || (sections.length === 1 ? sections[0] : null);
+    if (!section) return null;
+    const syncRoof = roof && (directRoof || section.id === roofId) ? roof : null;
+    if ([section, syncRoof].some(p => ['ghost', 'proposal'].includes(p?.state)) || !section.rect?.length) return null;
+    // Dormer geometry depends on the parent's crest when form/direction changes;
+    // keep those rare cases on the server path while symmetric pitch/plate/overhang apply locally.
+    const hasDormer = (b.dormers || []).some(d => d.roof === roofId)
+      || (b.roof?.sections || []).some(s => s.dormer_of && (s.roof || s.id) === roofId);
+    if (hasDormer && (['kind', 'ridge', 'low_side', 'ends'].includes(field) || field === 'pitch' && section.pitches)) return null;
+    const value = operation.value;
+    if (field === 'plate' && (!Number.isFinite(value) || value <= 0)) return null;
+    if (field === 'overhang' && (!Number.isFinite(value) || value < 0 || value > 4)) return null;
+    if (field === 'pitch') {
+      const min = section.kind === 'flat' ? 0 : 1, max = section.kind === 'flat' ? 0 : 24;
+      if (!Number.isFinite(value) || value < min || value > max) return null;
+    }
+    if (field === 'kind' && !['hip', 'gable', 'shed', 'flat'].includes(value)) return null;
+    if (field === 'ridge' && !['x', 'y'].includes(value)) return null;
+    if (field === 'low_side' && !['x0', 'x1', 'y0', 'y1'].includes(value)) return null;
+    if (field === 'ends') {
+      const allowed = [`${section.ridge}0`, `${section.ridge}1`];
+      if (!['gable', 'hip'].includes(section.kind) || !value || typeof value !== 'object' || Array.isArray(value)
+          || Object.entries(value).some(([end, style]) => !allowed.includes(end) || !['gable', 'hip', 'clip'].includes(style))) return null;
+      for (const o of b.openings || []) if (o.section === section.id && o.gable) {
+        const end = `${section.ridge}${o.gable === 'front' ? 0 : 1}`;
+        if ((value[end] ?? section.kind) === 'hip') return null;
+      }
+    }
+    if (JSON.stringify(section[field] ?? null) === JSON.stringify(value)) return null;
+    const oldPlate = section.plate, oldRoof = field === 'kind' ? structuredClone(section) : null;
+    const closedEnds = Object.fromEntries(Object.entries(section.ends || {}).filter(([k]) => /^\d+$/.test(k)));
+    section[field] = structuredClone(value);
+    if (field === 'ridge' && section.ends) {
+      section.ends = Object.fromEntries(Object.entries(section.ends).filter(([k]) => !/^\d+$/.test(k))
+        .map(([end, style]) => [`${value}${end.slice(-1)}`, style]));
+    }
+    if (field === 'pitch') { section.pitch_source = 'person'; delete section.pitches; }
+    if (field === 'kind') {
+      if (['shed', 'flat'].includes(value) || value === 'hip' && section.ends
+          && Object.entries(section.ends).filter(([k]) => !/^\d+$/.test(k)).every(([, s]) => s === 'gable'))
+        delete section.ends;
+      if (['hip', 'gable'].includes(value)) section.ridge ||= 'y';
+      else if (value === 'shed') section.low_side ||= 'x0';
+      section.pitch = value === 'flat' ? 0 : Math.max(1, section.pitch);
+      for (const o of b.openings || []) if (o.section === section.id && o.gable) {
+        const end = `${oldRoof.ridge}${o.gable === 'front' ? 0 : 1}`;
+        if (['gable', 'clip'].includes(oldRoof.ends?.[end] ?? oldRoof.kind)
+            && (['shed', 'flat'].includes(value) || (section.ends?.[end] ?? value) === 'hip')) return null;
+      }
+    }
+    if (Object.keys(closedEnds).length) section.ends = { ...(section.ends || {}), ...closedEnds };
+    section.src = { ...section.src, person: true };
+    if (syncRoof) {
+      for (const key of ['kind', 'pitch', 'ridge', 'pitch_source', 'plate', 'overhang', 'gable_ends']) {
+        if (key in section) syncRoof[key] = structuredClone(section[key]);
+        else delete syncRoof[key];
+      }
+      if (syncRoof.area?.length === 4 && Array.isArray(syncRoof.edges)) {
+        const sides = ['y0', 'x1', 'y1', 'x0'], ridge = section.ridge || 'x', ends = [`${ridge}0`, `${ridge}1`];
+        const edgeIdx = rectangleEdgeIndices(syncRoof.area, section.rect);
+        for (const side of sides) {
+          const i = edgeIdx[side];
+          if (i == null || !syncRoof.edges[i]) continue;
+          let setting = 'sloped';
+          if (section.kind === 'shed') setting = side === section.low_side ? 'sloped' : 'gable';
+          else if (['gable', 'hip'].includes(section.kind) && ends.includes(side)) {
+            setting = section.ends?.[side] ?? section.kind;
+            if (setting === 'hip') setting = 'sloped';
+          }
+          if (syncRoof.edges[i].gutter && setting !== 'sloped') return null;
+          syncRoof.edges[i].setting = setting;
+          syncRoof.edges[i].pitch = section.kind === 'flat' ? 0 : (section.pitches?.[side] ?? section.pitch);
+        }
+      }
+      syncRoof.src = { ...syncRoof.src, person: true };
+    }
+    if (field === 'plate' && section.plate !== oldPlate) {
+      for (const d of b.roof?.sections || []) if (d.dormer_of && (d.roof || d.id) === roofId) d.plate += section.plate - oldPlate;
+      for (const list of ['items', 'anchors', 'devices']) for (const p of b[list] || []) if (p.host?.roof === roofId && 'position' in p) {
+        try { p.position = hostPoint(b, p.host, p.offset || 0); } catch { /* Server judges missing hosts. */ }
+      }
+    }
+    if (field === 'overhang') {
+      for (const d of b.roof?.sections || []) if (d.dormer_of && (d.roof || d.id) === roofId) {
+        const record = b.dormers?.find(row => row.id === d.id);
+        if (!record || !('overhang' in record)) d.overhang = section.overhang;
+      }
+    }
+    const choices = (b.roof?.sections || []).filter(s => s.src?.person && s.block && !s.dormer_of && Math.max(...s.rect.map((v, i) => Math.abs(v - s.block[i]))) <= 1)
+      .map(s => ({ ...Object.fromEntries(['kind', 'ridge', 'ends', 'pitch', 'plate', 'overhang', 'low_side', 'support', 'host', 'thickness_ft', 'fascia', 'gable_beam', 'gable_ends', 'roof_frame', 'materials', 'underside', 'wall_attachments', 'edges'].filter(k => k in s).map(k => [k, structuredClone(s[k])])), rect: structuredClone(s.block), src: { person: true } }));
+    if (choices.length) b.roof.choices = choices;
+    else if (b.roof) delete b.roof.choices;
+    const orderedLevels = [...(b.levels || [])].sort((a, c) => c.elevation - a.elevation);
+    const levelId = section.level || roof?.level || orderedLevels.find(l => l.elevation + .5 < section.plate)?.id || b.levels?.[0]?.id || null;
+    return { plan: preview, building: b.id, level: levelId, touched: { roofs: [section.id] } };
   }
   if (operation.op === 'update_pad' || operation.op === 'update_pool_feature') {
     const preview = copy(), pieces = operation.op === 'update_pad' ? preview.site.terraces : preview.site.pool?.features;
@@ -688,7 +809,33 @@ function applyOne(plan, operation, mutable = false) {
     const preview = copy(), b = preview.buildings.find(b => b.id === operation.building), p = b?.openings?.find(p => p.id === operation.id);
     if (!p) throw new LocalMissing(`Missing opening: ${operation.id}`);
     for (const k of ['at', 'width', 'sill', 'head']) if (k in operation) p[k] = operation[k];
-    return { plan: preview, building: b.id, level: b.walls.find(w => w.id === p.wall)?.level, touched: { openings: [p.id] } };
+    if (p.section && p.gable && 'at' in operation) {
+      const section = b.roof?.sections?.find(s => s.id === p.section);
+      const roof = section && b.roofs?.find(r => r.id === (section.roof || section.id));
+      if (section?.rect?.length === 4) {
+        const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis;
+        const end = section.rect[axis + (p.gable === 'front' ? 0 : 2)];
+        const area = roof?.area;
+        let a = null, z = null;
+        if (area?.length >= 3) {
+          for (let i = 0; i < area.length; i++) {
+            const p0 = area[i], p1 = area[(i + 1) % area.length];
+            if (Math.abs(p0[axis] - end) < 1e-4 && Math.abs(p1[axis] - end) < 1e-4
+                && Math.max(p0[other], p1[other]) > section.rect[other] - 1e-4
+                && Math.min(p0[other], p1[other]) < section.rect[other + 2] + 1e-4) { a = p0; z = p1; break; }
+          }
+        }
+        if (!a) {
+          a = axis === 0 ? [end, p.gable === 'front' ? section.rect[3] : section.rect[1]] : [p.gable === 'front' ? section.rect[0] : section.rect[2], end];
+          z = axis === 0 ? [end, p.gable === 'front' ? section.rect[1] : section.rect[3]] : [p.gable === 'front' ? section.rect[2] : section.rect[0], end];
+        }
+        const length = Math.hypot(z[0] - a[0], z[1] - a[1]);
+        if (length > EPS) p[axis === 0 ? 'y' : 'x'] = a[other] + (z[other] - a[other]) * p.at / length;
+      }
+    }
+    const section = p.section ? b.roof?.sections?.find(s => s.id === p.section) : null;
+    const level = b.walls.find(w => w.id === p.wall)?.level || section?.level || b.levels?.[0]?.id || null;
+    return { plan: preview, building: b.id, level, touched: { openings: [p.id] } };
   }
   if (operation.op === 'split_wall') return splitWall(plan, operation);
   if (operation.op === 'set_object' || operation.op === 'move_hosted') {

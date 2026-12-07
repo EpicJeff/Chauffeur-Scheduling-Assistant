@@ -4,7 +4,7 @@ import { buildingFootprint } from './twin_ground.js';
 import { allPorches } from './gutter_presence.js';
 import { postRef } from './porch_posts.js';
 import { stairRef } from './porch_stairs.js';
-import { roofInStorey } from './twin_roof.js';
+import { roofInStorey, joinedSections } from './twin_roof.js';
 import { porchGutterSections } from './twin_generator.js';
 
 export function unionStructureScopes(...scopes) {
@@ -15,6 +15,7 @@ export function unionStructureScopes(...scopes) {
     ['foundation', present.some(s => s.foundation)],
     ['preview', present.some(s => s.preview)],
     ['allowFollow', present.some(s => s.allowFollow)],
+    ['childrenOnly', present.every(s => s.childrenOnly)],
     ['fallback', present.find(s => s.fallback)?.fallback || null],
   ]);
 }
@@ -47,6 +48,12 @@ const sectionReadBounds = (b, s) => {
 
 const porchId = (b, p) => p.id || (p === b.porch ? 'porch' : `porch:${endPorches(b).indexOf(p)}`);
 const roofUnit = s => s.roof_group || s.roof || s.id;
+const maxOverhang = s => Math.max(s.overhang || 0, ...(s.edges || []).map(e => e.overhang_ft || 0));
+const EXPLICIT_ROOF_FIELDS = new Set(['kind', 'pitch', 'pitch_source', 'pitches', 'plate', 'overhang', 'ridge', 'low_side', 'ends', 'gable_ends']);
+const ROOF_FORM_FIELDS = new Set(['kind', 'pitch', 'pitch_source', 'pitches', 'plate', 'overhang', 'ridge', 'low_side', 'ends']);
+const ITEM_DEFORMABLE = new Set(['host', 'position', 'offset']);
+const OBJECT_PATCH_FIELDS = new Set(['scale', 'rotation', 'scale_axes', 'mirror_x', 'mirror_y', 'host', 'position', 'offset']);
+const stripFields = (record, fields) => record && Object.fromEntries(Object.entries(record).filter(([k]) => !fields.has(k)));
 // Authored roofs and the legs of a wraparound porch are indivisible units.
 // Use both snapshots so a changed association cannot strand an old section.
 function expandRoofUnits(sections, roofs) {
@@ -59,6 +66,53 @@ function expandRoofUnits(sections, roofs) {
     }
   } while (changed);
   return roofs;
+}
+
+// Close roof sections over roof units, dormers, extensions, joins, tucks and
+// touched lower roofs in BOTH snapshots. One helper serves wall and roof edits.
+function closeRoofSections(before, after, roofs) {
+  const sections = [before, after].flatMap(b => b.roof?.sections || []);
+  const boxes = new Map(sections.map(s => [s, sectionBounds(s)]));
+  let expanded;
+  do {
+    expanded = false;
+    const beforeSize = roofs.size;
+    expandRoofUnits(sections, roofs);
+    if (roofs.size !== beforeSize) expanded = true;
+    for (const b of [before, after]) {
+      const bSections = b.roof?.sections || [];
+      const roofIds = new Set(bSections.filter(s => roofs.has(s.id)).map(s => s.roof || s.id));
+      for (const d of b.dormers || []) if (roofIds.has(d.roof) && bSections.some(s => s.id === d.id) && !roofs.has(d.id)) {
+        roofs.add(d.id); expanded = true;
+      }
+      for (const ext of b.roof?.extensions || []) if (roofs.has(ext.section) && bSections.some(s => s.id === ext.id) && !roofs.has(ext.id)) {
+        roofs.add(ext.id); expanded = true;
+      }
+      for (const s of bSections) if (s.dormer_of && !roofs.has(s.id)) {
+        const dBox = bounds([[s.dormer_of[0], s.dormer_of[1]], [s.dormer_of[2], s.dormer_of[3]]]);
+        if (bSections.some(other => roofs.has(other.id) && overlaps(dBox, boxes.get(other), .01))) {
+          roofs.add(s.id); expanded = true;
+        }
+      }
+    }
+    for (const s of sections) if (!roofs.has(s.id) && sections.some(other => roofs.has(other.id)
+        && overlaps(boxes.get(s), boxes.get(other), 6 + maxOverhang(s) + maxOverhang(other)))) {
+      roofs.add(s.id); expanded = true;
+    }
+  } while (expanded);
+  return roofs;
+}
+
+// Exterior walls aligned with a gable end may own part of that gable fill.
+function gableEndWalls(b, section, gable) {
+  if (!section || !validSection(section)) return [];
+  const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis;
+  const end = section.rect[axis + (gable === 'front' ? 0 : 2)];
+  return (b.walls || []).filter(w => w.kind !== 'separator'
+    && Math.abs(w.from[axis] - end) <= (w.thickness || .5) + .6
+    && Math.abs(w.to[axis] - end) <= (w.thickness || .5) + .6
+    && Math.max(w.from[other], w.to[other]) > section.rect[other] - .6
+    && Math.min(w.from[other], w.to[other]) < section.rect[other + 2] + .6).map(w => w.id);
 }
 
 function changedPorches(before, after, roomChanges) {
@@ -168,16 +222,7 @@ function affectedRoofs(before, after, walls, rooms, porches, roofs = new Set()) 
           || floorReads.some(l => l.elevation >= s.plate && overlaps(l.box, box, pad))) roofs.add(s.id);
     }
   }
-  let expanded;
-  do {
-    expanded = false;
-    expandRoofUnits(sections, roofs);
-    for (const s of sections) if (!roofs.has(s.id) && sections.some(other => roofs.has(other.id)
-        && overlaps(boxes.get(s), boxes.get(other), 6 + (s.overhang || 0) + (other.overhang || 0)))) {
-      roofs.add(s.id); expanded = true;
-    }
-  } while (expanded);
-  return roofs;
+  return closeRoofSections(before, after, roofs);
 }
 
 // During input, record only the ranges which can actually be stretched. Roof,
@@ -186,8 +231,12 @@ export function structurePreview(before, after) {
   const walls = changedIds(before.walls || [], after.walls || []);
   const rooms = changedIds(before.rooms || [], after.rooms || []);
   const porches = changedPorches(before, after, rooms);
-  if (!walls.size && !rooms.size && !porches.size) return null;
-  return {walls, rooms, porches, owners: new Set([...walls, ...rooms, ...porches]), preview: true};
+  const roofs = new Set([...changedIds(before.roof?.sections || [], after.roof?.sections || [])].filter(id => {
+    const a = before.roof?.sections?.find(s => s.id === id), b = after.roof?.sections?.find(s => s.id === id);
+    return a && b && [...EXPLICIT_ROOF_FIELDS].some(k => !same(a[k], b[k]));
+  }));
+  if (!walls.size && !rooms.size && !porches.size && !roofs.size) return null;
+  return {walls, rooms, porches, roofs, owners: new Set([...walls, ...rooms, ...porches, ...roofs]), preview: true};
 }
 
 // Compute from the complete plan diff, never the editor's optional touched hint.
@@ -204,12 +253,67 @@ export function structurePatch(before, after, stretched = null) {
     if (a?.kind === 'porch' && b?.kind === 'porch' && !same(a, b) && same(roomShape(a), roomShape(b))) rooms.delete(id);
   }
   const porches = new Set([...changedPorches(before, after, roomChanges), ...stretched?.porches || []]);
-  const endChanges = changedIds(before.roof?.sections || [], after.roof?.sections || []);
-  const roofs = new Set([...endChanges].filter(id => {
+  const sectionChanges = changedIds(before.roof?.sections || [], after.roof?.sections || []);
+  const roofRecordChanges = changedIds(before.roofs || [], after.roofs || []);
+  const roofs = new Set([...stretched?.roofs || []]);
+  let explicitRoofEdit = !!stretched?.roofs?.size;
+  for (const id of sectionChanges) {
     const a = before.roof?.sections?.find(s => s.id === id), b = after.roof?.sections?.find(s => s.id === id);
-    return a && b && !same(a.gable_ends, b.gable_ends);
-  }));
-  if (!walls.size && !rooms.size && !porches.size && !roofs.size) return null;
+    if (!a || !b) continue;
+    if ([...ROOF_FORM_FIELDS].some(k => !same(a[k], b[k]))) { roofs.add(id); explicitRoofEdit = true; }
+    else if (!same(a.gable_ends, b.gable_ends)) roofs.add(id);
+  }
+  const roofEdgeCore = edges => edges?.map(({setting, pitch, ...rest}) => rest);
+  for (const id of roofRecordChanges) {
+    const a = before.roofs?.find(r => r.id === id), b = after.roofs?.find(r => r.id === id);
+    if (!a || !b) continue;
+    const formChanged = [...ROOF_FORM_FIELDS].some(k => !same(a[k], b[k]))
+      || !same(a.edges, b.edges) && same(roofEdgeCore(a.edges), roofEdgeCore(b.edges));
+    const gableOnly = !formChanged && !same(a.gable_ends, b.gable_ends);
+    if (formChanged || gableOnly) {
+      for (const src of [before, after])
+        for (const s of src.roof?.sections || []) if ((s.roof || s.id) === id) roofs.add(s.id);
+      if (formChanged) explicitRoofEdit = true;
+    }
+  }
+  const changedOpenings = changedIds(before.openings || [], after.openings || []);
+  const gableOpeningWalls = new Set();
+  for (const id of changedOpenings) for (const b of [before, after]) {
+    const o = b.openings?.find(p => p.id === id);
+    if (!o || !(o.section || o.gable)) continue;
+    if (o.section && b.roof?.sections?.some(s => s.id === o.section)) {
+      roofs.add(o.section);
+      const section = b.roof.sections.find(s => s.id === o.section);
+      for (const wid of gableEndWalls(b, section, o.gable)) gableOpeningWalls.add(wid);
+    }
+  }
+  if (!walls.size && !rooms.size && !porches.size && !roofs.size) {
+    // Non-deformable hosted object transforms (scale, rotation, scale_axes,
+    // mirror) patch only their own item/anchor owners without rebuilding.
+    const children = new Set();
+    let eligible = true;
+    for (const list of ['items', 'anchors']) {
+      for (const id of changedIds(before[list] || [], after[list] || [])) {
+        const a = before[list]?.find(p => p.id === id), b = after[list]?.find(p => p.id === id);
+        if (!a || !b || a.device || b.device || a.state === 'ghost' || b.state === 'ghost'
+            || same(stripFields(a, ITEM_DEFORMABLE), stripFields(b, ITEM_DEFORMABLE))
+            || !same(stripFields(a, OBJECT_PATCH_FIELDS), stripFields(b, OBJECT_PATCH_FIELDS))) {
+          eligible = false; break;
+        }
+        children.add(id);
+      }
+      if (!eligible) break;
+    }
+    if (eligible && children.size && !changedOpenings.size
+        && !changedIds(before.fixtures || [], after.fixtures || []).size
+        && !sectionChanges.size && !roofRecordChanges.size) {
+      const fallback = [before, after].some(b => b.lights?.length || b.fixtures?.some(f => !f.host))
+        ? 'implicit fixture hosts' : null;
+      return {walls: new Set(), rooms: new Set(), floors: new Set(), children, owners: new Set(children),
+        roofs: new Set(), porches: new Set(), foundation: false, fallback, allowFollow: false, childrenOnly: true};
+    }
+    return null;
+  }
   const topologyChanged = walls.size || rooms.size;
   const levels = new Set();
   const changedJoints = changedIds(before.joints || [], after.joints || []);
@@ -252,17 +356,27 @@ export function structurePatch(before, after, stretched = null) {
   for (const id of porchRoofs(before, after, porches, rooms, relations)) roofs.add(id);
   expandRoofUnits([before, after].flatMap(b => b.roof?.sections || []), roofs);
   if (topologyChanged) affectedRoofs(before, after, walls, rooms, porches, roofs);
-  closePorchRoofs(before, after, porches, rooms, roofs, relations);
+  if (explicitRoofEdit) {
+    let size;
+    do {
+      size = roofs.size + porches.size;
+      closeRoofSections(before, after, roofs);
+      closePorchRoofs(before, after, porches, rooms, roofs, relations);
+    } while (size !== roofs.size + porches.size);
+  } else {
+    closePorchRoofs(before, after, porches, rooms, roofs, relations);
+  }
   // Roof changes can recut every wall top and ceiling below their old/new
   // coverage. Complete wall profiles are also inputs to roof step faces and
   // supported-roof brackets. Never infer them from already stretched buffers.
-  for (const b of [before, after]) for (const s of b.roof?.sections || []) if (topologyChanged && roofs.has(s.id)) {
-    const box = sectionReadBounds(b, s), pad = (s.overhang || 0) + .6;
+  for (const b of [before, after]) for (const s of b.roof?.sections || []) if ((topologyChanged || explicitRoofEdit) && roofs.has(s.id)) {
+    const box = sectionReadBounds(b, s), pad = maxOverhang(s) + .6;
     for (const w of b.walls || []) if (overlaps(bounds([w.from, w.to]), box, pad + (w.thickness || .5))) walls.add(w.id);
     for (const r of b.rooms || []) if (overlaps(bounds(r.polygon), box, pad)) rooms.add(r.id);
   }
   const highest = Math.max(...after.levels.filter(l => levels.has(l.id)).map(l => l.elevation));
   for (const r of after.rooms || []) if (after.levels.find(l => l.id === r.level)?.elevation < highest) rooms.add(r.id);
+  for (const wid of gableOpeningWalls) walls.add(wid);
   const children = new Set();
   const owners = new Set([...walls, ...rooms, ...roofs, ...porches]);
   // Register edge-matched porches before collecting their child owners below.
@@ -322,8 +436,16 @@ export function structurePatch(before, after, stretched = null) {
       || b.levels.find(l => Math.abs(l.elevation - stair.rise_to) < 1e-5);
     const affected = new Set(b.levels.filter(l => l.elevation > lower.elevation && l.elevation <= stair.rise_to).map(l => l.id));
     affected.add(upper?.id ?? lower.id);
-    return [...levels].some(id => affected.has(id))
-      || (b.rooms || []).some(r => topologyRooms.has(r.id) && affected.has(r.level));
+    if ([...levels].some(id => affected.has(id))
+      || (b.rooms || []).some(r => topologyRooms.has(r.id) && affected.has(r.level))) return true;
+    // Stairwell ceilings and soffits clamp to the roof underside; an explicit
+    // roof edit overlapping the stair needs the full stairwell generator.
+    if (explicitRoofEdit && stair.from && stair.to) {
+      const sBox = bounds([stair.from, stair.to]), half = (stair.width || 3) / 2 + 1;
+      return (b.roof?.sections || []).some(s => roofs.has(s.id) && s.plate > lower.elevation + .5
+        && overlaps(sBox, sectionReadBounds(b, s), half + maxOverhang(s)));
+    }
+    return false;
   }))) fallback = 'stairwell dependencies';
   if (!structureRoofsCovered(before, after, {roofs, allowFollow: !!topologyChanged})) fallback = 'roof changes';
   if (!structurePorchesCovered(before, after, {porches, allowFollow: !!topologyChanged})) fallback = 'porch configuration changes';
@@ -346,10 +468,14 @@ export function structurePatch(before, after, stretched = null) {
 // those coordinates only for existing scoped owners; authored roof settings,
 // additions/removals and changes outside that scope still require a rebuild.
 export function structureRoofsCovered(before, after, scope) {
+  const allowed = [...EXPLICIT_ROOF_FIELDS, ...(scope.allowFollow === false ? [] : ['area', 'rect', 'roof_frame'])];
   const shape = record => record && Object.fromEntries(Object.entries(record)
-    .filter(([k]) => !['gable_ends', ...(scope.allowFollow === false ? [] : ['area', 'rect', 'roof_frame'])].includes(k))
-    .map(([k, v]) => [k, scope.allowFollow === false ? v : k === 'edges' ? v.map(({wall_offset, wall_along_offset, ...edge}) => edge)
-      : k === 'support' && v ? Object.fromEntries(Object.entries(v).filter(([name]) => name !== 'at')) : v]));
+    .filter(([k]) => !allowed.includes(k))
+    .map(([k, v]) => [k, k === 'edges' && Array.isArray(v)
+      ? v.map(({setting, pitch, ...edge}) => scope.allowFollow === false ? edge
+        : Object.fromEntries(Object.entries(edge).filter(([ek]) => ek !== 'wall_offset' && ek !== 'wall_along_offset')))
+      : scope.allowFollow !== false && k === 'support' && v
+        ? Object.fromEntries(Object.entries(v).filter(([name]) => name !== 'at')) : v]));
   const envelope = roof => roof && Object.fromEntries(Object.entries(roof).filter(([k]) => !['sections', 'choices'].includes(k)));
   if (!same(envelope(before.roof), envelope(after.roof))) return false;
   for (const name of ['sections', 'roofs']) {
@@ -411,7 +537,7 @@ export function structureGuttersCovered(previous, next, before, after, scope) {
     // Without an authored gutter material the generator assigns the run to
     // the nearest candidate section. Require all candidates, conservatively,
     // so no choice (including a tall/upper roof) can strand an old spout.
-    return porch.materials?.gutter || porchGutterSections(porch, b.roof?.sections || []).every(s => scope.roofs.has(s.id));
+    return porch.materials?.gutter || porchGutterSections(porch, joinedSections(b.roof?.sections || [])).every(s => scope.roofs.has(s.id));
   };
   for (const id of new Set([...old.keys(), ...fresh.keys()])) {
     if (same(old.get(id)?.row, fresh.get(id)?.row)) continue;
@@ -426,6 +552,7 @@ export function structureGuttersCovered(previous, next, before, after, scope) {
 // Contributions were captured before merging, in the same coordinate frame as
 // the cold build. Retained owners keep their exact CPU surface arrays.
 export function installPatchCover(surface, fresh, owners) {
+  if (!fresh?.positions && !fresh?.coverParts) return;
   if (!surface?.coverParts || !fresh?.coverParts) throw new Error('Missing structural cover ownership');
   for (const key of owners) {
     if (fresh.coverParts.has(key)) surface.coverParts.set(key, fresh.coverParts.get(key));
