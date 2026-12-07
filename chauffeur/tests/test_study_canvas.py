@@ -700,9 +700,40 @@ def scenario_public_fetch_guards():
         check(set(kw['headers']) == {'User-Agent'} and not kw.get('cookies'), 'fresh tokenless cookieless request')
 
 
+def scenario_public_export():
+    docs = 'https://docs.google.com/document/d/doc/'
+    rows = [
+        (docs + 'edit', docs + 'export?format=txt', 'document.txt', True),
+        (docs + 'edit?tab=t.sivzp1wnlbpb#heading=h.92o', docs + 'export?format=txt&tab=t.sivzp1wnlbpb', 'document.txt', True),
+        (docs + 'edit?tab=t.0', docs + 'export?format=txt&tab=t.0', 'document.txt', True),
+        (docs + 'edit?tab=bad value', docs + 'export?format=txt', 'document.txt', True),
+        (docs + 'edit?tab=t.', docs + 'export?format=txt', 'document.txt', True),
+        (docs + 'edit?tab=t.' + 'x' * 65, docs + 'export?format=txt', 'document.txt', True),
+        ('https://docs.google.com/document/u/0/d/doc/edit?tab=t.abc', docs + 'export?format=txt&tab=t.abc', 'document.txt', True),
+        ('https://docs.google.com/presentation/d/slides/edit?tab=t.abc', 'https://docs.google.com/presentation/d/slides/export/txt', 'slides.txt', True),
+        ('https://docs.google.com/presentation/u/1/d/slides/edit?tab=t.abc', 'https://docs.google.com/presentation/d/slides/export/txt', 'slides.txt', True),
+        ('https://docs.google.com/spreadsheets/d/sheet/edit?tab=t.abc', 'https://docs.google.com/spreadsheets/d/sheet/export?format=csv', 'sheet.csv', True),
+        ('https://docs.google.com/spreadsheets/u/0/d/sheet/edit?tab=t.abc', 'https://docs.google.com/spreadsheets/d/sheet/export?format=csv', 'sheet.csv', True),
+        ('https://drive.google.com/file/d/file/view?tab=t.abc', 'https://drive.google.com/uc?export=download&id=file', 'view', True),
+        ('https://drive.google.com/file/u/0/d/file/view?tab=t.abc', 'https://drive.google.com/uc?export=download&id=file', 'view', True),
+        ('https://drive.google.com/open?id=file&tab=t.abc', 'https://drive.google.com/uc?export=download&id=file', 'open', True),
+        ('https://public.example/my%20standards.txt?tab=t.abc#heading', 'https://public.example/my%20standards.txt?tab=t.abc#heading', 'my standards.txt', False),
+    ]
+    for url, target, name, export in rows:
+        check(sc.public_export(url) == (target, name, export), 'public export: ' + url)
+
+
+def scenario_export_refused_normalization():
+    check(sc.export_refused(b'ok', 'text/plain', 'https://accounts.google.com./login', False), 'trailing-dot sign-in host refused')
+    check(sc.export_refused(b'ok', None, 'https://ACCOUNTS.GOOGLE.COM./login', False), 'sign-in host refused without MIME')
+    check(not sc.export_refused(b'ok', None, 'https://public.example/file', True), 'missing MIME alone is not refusal')
+    check(sc.export_refused(b'<html>Login</html>', None, 'https://docs.google.com/export', True), 'HTML refusal detected without MIME')
+
+
 def scenario_read_link_mappings():
     mappings = [
         ('https://docs.google.com/document/d/doc/edit', 'https://docs.google.com/document/d/doc/export?format=txt'),
+        ('https://docs.google.com/document/d/doc/edit?tab=t.abc#heading=h.92o', 'https://docs.google.com/document/d/doc/export?format=txt&tab=t.abc'),
         ('https://docs.google.com/document/u/0/d/doc/edit', 'https://docs.google.com/document/d/doc/export?format=txt'),
         ('https://docs.google.com/presentation/d/slides/edit', 'https://docs.google.com/presentation/d/slides/export/txt'),
         ('https://docs.google.com/presentation/u/1/d/slides/edit', 'https://docs.google.com/presentation/d/slides/export/txt'),
@@ -1003,7 +1034,8 @@ def scenario_link_content_and_refresh_regressions():
     check(_materials()[child['canvas_item_id']]['meta']['gone'], 'upgrade reread applies removed link detection')
 
 
-SCENARIOS = [scenario_collect_links, scenario_public_fetch_guards, scenario_read_link_mappings,
+SCENARIOS = [scenario_collect_links, scenario_public_fetch_guards, scenario_public_export,
+             scenario_export_refused_normalization, scenario_read_link_mappings,
              scenario_link_feed_host_normalization, scenario_link_transient_failure_preserves_text,
              scenario_external_url_change_without_timestamp, scenario_malformed_link_metadata_refresh,
              scenario_link_rows_and_lifecycle, scenario_link_caps_and_failure_isolation,
