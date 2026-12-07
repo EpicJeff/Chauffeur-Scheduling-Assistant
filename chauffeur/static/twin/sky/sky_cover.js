@@ -1050,7 +1050,10 @@ export function retainWeatherRanges(object, replaced) {
       invalid.fill(0,r.start,r.start+r.count);
       const bounds=state.rangeBounds?.get(prior.start);if(bounds)rangeBounds.set(r.start,bounds);
     }
-    written.set(object,{...state,geometry:next,attribute,position:next.attributes.position,
+    // A replacement buffer can introduce faces crossing an unchanged cover
+    // edge (for example porch posts reappearing after a pad is lowered).
+    // Retain neighbour samples, but make the writer clip the new topology.
+    written.set(object,{...state,stamp:next===g?state.stamp:null,geometry:next,attribute,position:next.attributes.position,
       normal:next.attributes.normal,normalVersion:next.attributes.normal?.version,
       kinds:JSON.stringify([object.userData.kind,(object.userData.snapRanges||next.userData.snapRanges||[]).map(r=>[r.start,r.count,r.kind])]),
       positionVersion:next.attributes.position.version,base,faces,invalid,rangeBounds});

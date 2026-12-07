@@ -568,7 +568,12 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   }
   const local = [...(b.walls || []).flatMap(w => [w.from, w.to]), ...(b.levels || []).flatMap(l => l.outline || []),
     ...(b.rooms || []).flatMap(r => r.polygon || []), ...porches.flatMap(p => p.polygon || []),
-    ...(b.anchors || []).filter(a => a.host?.ground).map(a => a.host.at)].filter(Boolean);
+    ...(b.anchors || []).filter(a => a.host?.ground).map(a => a.host.at),
+    ...(b.roof?.sections || []).filter(isSupported).flatMap(s => {
+      const record = b.roofs?.find(r => r.id === (s.roof || s.id)) || s;
+      return [...supportPoints(record).map(p => p.at),
+        ...(s.area || [[s.rect[0],s.rect[1]],[s.rect[2],s.rect[1]],[s.rect[2],s.rect[3]],[s.rect[0],s.rect[3]]]).map(p => roofPoint(s,p))];
+    })].filter(Boolean);
   const angle = (b.rotation || 0) * Math.PI / 180, pos = b.position || [0, 0];
   const points = (local.length ? local : [[0, 0]]).map(([x, y]) => [pos[0] + x * Math.cos(angle) - y * Math.sin(angle), pos[1] + x * Math.sin(angle) + y * Math.cos(angle)]);
   const bounds = [0, 1].map(i => [Math.min(...points.map(p => p[i])), Math.max(...points.map(p => p[i]))]);
@@ -3232,8 +3237,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       drawFlatCeiling(room, 'room', room.id, level, floorZ, isPorch);
     }
     // Stairwell ceilings begin
-    // Structure patches skip stairs (as below), so they keep their stairwell too.
-    for (const stair of patch ? [] : b.stairs || []) {
+    for (const [index, stair] of (b.stairs || []).entries()) {
+      if (patch && !patch.owners.has(stair.id || `stair:${index}`)) continue;
       if (stair.state === 'ghost' || stair.state === 'proposal') continue;
       const lower = levels[stair.level], opening = stairOpening(stair);
       if (!lower || !opening.length) continue;
@@ -3246,7 +3251,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         && po.polygon?.length >= 3 && polygonsOverlap(po.polygon, opening))) continue;
       const underUpper = upper && (outlines.get(upper.id) || []).some(poly => opening.every(p => contains(poly, p)));
       const ceilingMat = kindMat('ceiling', stair), ceilingRef = kindRef('ceiling', stair);
-      use(stair, 'stair', stair.id);
+      use(stair, 'stair', `stair:${index}`);
       const draw = (group, patch) => {
         if (!patch.length) return;
         const ceiling = mesh(group, roofGeometry(patch, true), ceilingMat, null, null, ceilingRef, 'ceiling');
@@ -3445,7 +3450,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         tagPart(mesh(local[first.id], new THREE.ShapeGeometry(shape).applyMatrix4(basis.matrix), kindMat('screen', po), null, null, kindRef('screen', po), 'screen'), 'screen');
       }
     }
-    for (const [index, s] of (patch ? [] : b.stairs || []).entries()) {
+    for (const [index, s] of (b.stairs || []).entries()) {
+      if (patch && !patch.owners.has(s.id || `stair:${index}`)) continue;
       use(s, 'stair', `stair:${index}`);
       const l = levels[s.level] || first;
       for (const part of stairGeometry(s, l.elevation, boxGeometry)) tagPart(mesh(local[l.id], part.geometry, kindMat(part.kind, s), null, null, kindRef(part.kind, s), part.kind), part.kind);

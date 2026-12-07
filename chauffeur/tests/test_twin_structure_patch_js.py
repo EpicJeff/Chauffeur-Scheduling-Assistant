@@ -283,7 +283,8 @@ await test(`stairwell_dependency_${ceiling}_${edit}`,async()=>{
   const result=await v.settle(next);await idle(v);
   const parity=await v.verifyParity();
   console.log(JSON.stringify({ceiling,edit,fallback:scope.fallback,path:result.path,parity:parity.ok}));
-  assert.equal(scope.fallback,'stairwell dependencies');assert.equal(result.path,'rebuild');
+  assert.equal(scope.fallback,null);assert.equal(result.path,'patch');
+  for(const id of ['stairs','floor:L1','floor:L2','room','upper'])assert.ok(scope.owners.has(id),id);
   assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
  }finally{v.dispose();}
 });
@@ -292,6 +293,7 @@ await test('room_below_stairwell_dependencies_still_patches',async()=>{
  try{
   const next=structuredClone(p);next.buildings[0].rooms.find(r=>r.id==='room').floor_offset_ft=.5;
   assert.equal(structurePatch(p.buildings[0],next.buildings[0]).fallback,null);
+  assert.ok(!structurePatch(p.buildings[0],next.buildings[0]).owners.has('stairs'),'lower-only edit leaves stair owner retained');
   assert.equal((await v.settle(next)).path,'patch');await idle(v);
   const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
  }finally{v.dispose();}
@@ -315,8 +317,8 @@ await test('stairwell_dependency_scope_includes_cut_head_and_before_after_rooms'
    next.walls.push({id:'remote',level:'L2',from:[24,0],to:[24,12],height:8,thickness:.5,exterior:true,state:'settled'});
   }else changed.floor_offset_ft=.5;
   const scope=structurePatch(b,next);
-  assert.equal(scope.fallback,'stairwell dependencies',variant);
-  if(variant==='floor_only')assert.ok(!scope.rooms.has('upper'));
+  assert.equal(scope.fallback,null,variant);assert.ok(scope.owners.has('stairs'));
+  assert.ok(scope.owners.has('floor:L1'));if(variant!=='no_upper')assert.ok(scope.owners.has('floor:L2'));
  }
  for(const state of ['ghost','proposal']){
   const b=stairFixture('sloped').buildings[0];b.stairs[0].state=state;
@@ -494,7 +496,7 @@ for(const auto of [false,true])await test('joint_move_onto_terrace_'+(auto?'auto
   const local=applyLocal(p,{op:'move_joint',building:'a',joint:'j2',to:[13,13]});
   assert.equal(buildingBase(local.plan,local.plan.buildings[0])-buildingBase(p,b),auto?2:0);
   const result=await v.settle(local.plan);await idle(v);
-  assert.equal(result.path,auto?'rebuild':'patch');assert.ok(v.groups.levels['b:L1']===other);
+  assert.equal(result.path,'patch');assert.ok(v.groups.levels['b:L1']===other);
   const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
  }finally{v.dispose();}
 });
@@ -533,6 +535,8 @@ await test('released_fallback_debt_does_not_hold_yard_or_parity_readiness',async
   const next=structuredClone(p);next.site.fence=[{polyline:[[0,0],[10,0]],height:4}];
   await v.rebuild(next,{yardLater:true});
   const local=applyLocal(next,{op:'move_wall',building:'a',wall:'upper-w1',by:-1});
+  local.plan.buildings[0].stairs[0].width+=.5; // Stair edits remain a named fallback.
+  assert.equal(structurePatch(next.buildings[0],local.plan.buildings[0]).fallback,'level or stair changes');
   v.rebuildLevel('a','L2',local.plan,local.touched);
   assert.equal(v.hasPendingPreview(),true);assert.equal(v.hasPendingPreview({release:true}),false);
   v.isGestureActive=()=>false;
@@ -683,6 +687,11 @@ await test('roof_dependent_move_patches_only_edited_building',async()=>{
   assert.equal(v.hasPendingPreview(),false);assert.equal((await v.verifyParity()).ok,true);
  }finally{v.dispose();delete globalThis.parityPlans;}
 });
+await test('roof_over_stair_scopes_stair_and_full_slabs',()=>{
+ const b=stairFixture('sloped').buildings[0],next=structuredClone(b);next.roof.sections[0].plate++;
+ const scope=structurePatch(b,next);assert.equal(scope.fallback,null);
+ for(const id of ['stairs','floor:L1','floor:L2','room','upper','roof'])assert.ok(scope.owners.has(id),id);
+});
 await test('stair_and_level_changes_refuse_structural_patch',()=>{
  const b=corpusFixture().buildings[0],next=structuredClone(b);next.rooms[0].polygon[1][0]++;
  next.stairs.push({id:'s',level:'L1',from:[2,2],to:[2,8]});
@@ -700,14 +709,14 @@ await test('removed_wall_and_new_topology_patch_owners_equal_cold',async()=>{
   const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
  }finally{v.dispose();}
 });
-await test('vaulted_ceiling_and_stair_without_head_storey_rebuild',async()=>{
+await test('vaulted_ceiling_and_stair_without_head_storey_patch',async()=>{
  input.case='move_room_vaulted';const p=corpusFixture();delete input.case;
  p.buildings[0].stairs=[{id:'stairs',level:'L1',from:[4,4],to:[8,4],width:2,rise_to:18,risers:12}];
  const v=await mount(p);
  try{
   const local=applyLocal(p,{op:'move_room',building:'a',room:'room',by:[1,0]});
-  assert.equal(structurePatch(p.buildings[0],local.plan.buildings[0]).fallback,'stairwell dependencies');
-  assert.equal((await v.settle(local.plan)).path,'rebuild');await idle(v);
+  assert.equal(structurePatch(p.buildings[0],local.plan.buildings[0]).fallback,null);
+  assert.equal((await v.settle(local.plan)).path,'patch');await idle(v);
   await check(v,new Set(['a:room','a:foundation','a:stairs']));
   const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
  }finally{v.dispose();}
@@ -836,6 +845,58 @@ await test('wraparound_zero_overhang_transitions_patch_and_keep_record_edge_chec
   section.edges=section.edges||Array.from({length:4},()=>({setting:'gable'}));section.edges[0].wall_along_offset=1;
   assert.equal(structureRoofsCovered(before,unsupported,scope),false,'non-default flat edge metadata still requires a rebuild');
  }
+});
+
+for(const mode of ['auto','fixed'])await test('site_grade_rebases_only_its_ground_readers_'+mode,async()=>{
+ const p=corpusFixture(),b=p.buildings[0];b.foundation.mode=mode;
+ b.porches[0].floor=2;
+ b.porches[0].stairs=[{id:'pstair:porch:0',at:[3,-5],width_ft:3,riser_in:7,tread_in:11,treads:true,rail:{sides:'both'}}];
+ b.anchors.push({id:'parking',kind:'parking',host:{ground:true,at:[4,4]},width:8,length:16});
+ p.site.terraces.push({id:'under-a',polygon:square(-6,-6,24),height:0,blend:0});
+ const v=await mount(p),a=v.groups.levels['a:L1'],other=v.groups.levels['b:L1'];
+ try{
+  let current=p;
+  for(const height of [1,2,0]){
+   const next=structuredClone(current);next.site.terraces.find(p=>p.id==='under-a').height=height;
+   const result=await v.settle(next);await idle(v);assert.equal(result.path,'patch');
+   assert.ok(v.groups.levels['a:L1']===a,'grade retains edited level');assert.ok(v.groups.levels['b:L1']===other);
+   const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+   current=next;
+  }
+ }finally{v.dispose();}
+});
+await test('simultaneous_wall_and_neighbour_grade_patch_retains_both',async()=>{
+ const p=corpusFixture();p.buildings[1].roof.sections[0].gutters={y0:true,y1:true};
+ const v=await mount(p),a=v.groups.levels['a:L1'],b=v.groups.levels['b:L1'];
+ try{
+  const local=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:-1});
+  local.plan.site.terraces.push({id:'under-b',polygon:square(39,-1,14),height:2,blend:0});
+  assert.equal((await v.settle(local.plan)).path,'patch');await idle(v);
+  assert.ok(v.groups.levels['a:L1']===a);assert.ok(v.groups.levels['b:L1']===b);
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+ }finally{v.dispose();}
+});
+await test('gutter_coverage_ignores_changes_owned_by_another_building',()=>{
+ const b=corpusFixture().buildings[0],next=structuredClone(b);next.walls[0].thickness=.75;
+ const scope=structurePatch(b,next);
+ const placement=x=>({runs:[{id:'b-run',building:'b',segments:[{roof:'roof'}],length:x}],spouts:[]});
+ assert.equal(structureGuttersCovered(placement(1),placement(2),b,next,scope),false,'global coverage still refuses an unscoped neighbour');
+ assert.equal(structureGuttersCovered(placement(1),placement(2),b,next,scope,{buildingOnly:true}),true,'settle checks each building separately');
+});
+
+await test('site_grade_under_supported_roof_outside_house_patches_its_supports',async()=>{
+ input.case='move_wall_roof_awning';const p=corpusFixture();delete input.case;
+ const b=p.buildings[0],support=b.roofs.find(r=>r.id==='awning').support;
+ support.at={'0':[18,3],'1':[18,9]};b.roof.sections.find(s=>s.id==='awning').support=structuredClone(support);
+ p.site.terraces.push({id:'under-post',polygon:square(17,2,3),height:0,blend:0});
+ const v=await mount(p),a=v.groups.levels['a:L1'],other=v.groups.levels['b:L1'];
+ try{
+  const next=structuredClone(p);next.site.terraces.find(p=>p.id==='under-post').height=1;
+  assert.equal(buildingBase(p,b),buildingBase(next,next.buildings[0]),'building base unchanged');
+  const result=await v.settle(next);await idle(v);assert.equal(result.path,'patch');
+  assert.ok(v.groups.levels['a:L1']===a);assert.ok(v.groups.levels['b:L1']===other);
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+ }finally{v.dispose();}
 });
 finish();
 """

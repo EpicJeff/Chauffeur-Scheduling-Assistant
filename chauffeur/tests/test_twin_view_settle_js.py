@@ -201,7 +201,7 @@ await test('snapped_effect_refreshes_when_pad_or_pool_host_moves',async()=>{
    const changed=kind==='pool'?next.site.pool:next.site.terraces[0];
    changed.polygon[1][1]=14;
    const result=await v.settle(next);
-   assert.equal(result.path,'deform');assert.equal(generations,0);assert.notEqual(v.effects.group,old.group);
+   assert.equal(result.path,'patch','site edits report the scoped site patch');assert.equal(generations,0);assert.notEqual(v.effects.group,old.group);
    assert.notDeepEqual(v.effects.fixtures[0].path,old.fixtures[0].path,'outward placement follows host boundary');
    assert.equal(old.group.parent,null);
   }finally{v.dispose();}
@@ -212,7 +212,7 @@ await test('ground_referenced_effect_refreshes_when_pad_height_changes',async()=
  p.effect_fixtures=[effect()];const v=await mount(p);try{
   const old=v.effects,next=structuredClone(v.plan);next.site.terraces[0].height=3;
   const result=await v.settle(next);
-  assert.equal(result.path,'deform');assert.equal(generations,0);assert.notEqual(v.effects.group,old.group);
+  assert.equal(result.path,'patch','site edits report the scoped site patch');assert.equal(generations,0);assert.notEqual(v.effects.group,old.group);
   assert.deepEqual(v.effects.fixtures[0].position,[20,20,3]);
  }finally{v.dispose();}
 });

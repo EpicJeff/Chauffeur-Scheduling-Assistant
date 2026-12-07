@@ -8,9 +8,9 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mountEditorCamera } from './editor/camera_controls.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
-import { buildTwin, buildOpeningPatch, buildStructurePatch, FT, PICK_LAYER, polygon, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
+import { buildTwin, buildingKey, buildOpeningPatch, buildStructurePatch, FT, PICK_LAYER, polygon, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
 import { installOpeningPatch } from './opening_patch.js';
-import { structurePatch, structurePreview, unionStructureScopes, installPatchCover, structureGuttersCovered, structurePorchesCovered } from './structure_patch.js';
+import { structurePatch, groundStructureScope, structurePreview, unionStructureScopes, installPatchCover, structureGuttersCovered, structurePorchesCovered } from './structure_patch.js';
 import { span as editSpan } from './edit_timing.js';
 import { heightAt } from './twin_roof.js';
 import { groundAt, buildingGround, buildingBase } from './twin_ground.js';
@@ -1629,7 +1629,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const before = pendingStructurePlans.get(id), after = plan.buildings.find(b => b.id === id);
         if (!before || !after) return false;
         const resolved = resolveStructureScope(before, after, scope);
-        if (buildingBase(plan, before) !== buildingBase(plan, after)) resolved.fallback = 'building base changed';
         // Eligibility is a read. Feeding this expanded read closure back as
         // topology debt makes settle expand it a second time (and mistakes
         // unchanged upstairs roof readers for stairwell topology edits).
@@ -2197,14 +2196,27 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           || b.roofs?.find(r => r.id === p.host?.roof)?.level
           || b.levels?.[0]?.id) === id);
       const ids = list => list.map(p => p.id).sort();
-      const changed = [], structuralPatches = new Map();
+      const changed = [], structuralPatches = new Map(), rebased = new Map(), groundPatches = new Set();
       let nextGutters=null;
       let rebuild = ghostOpeningPreviews.size > 0 || previous.size !== (nextPlan.buildings || []).length || !same(beforePlan.materials, nextPlan.materials)
         || fixtureModelsKey(beforePlan, kit, tier, {viewing: !editor}) !== fixtureModelsKey(nextPlan, kit, tier, {viewing: !editor});
       for (const after of nextPlan.buildings || []) {
         const before = previous.get(after.id);
         const pending = pendingStructureScopes.get(after.id);
-        const structural = before && unionStructureScopes(resolveStructureScope(before, after, pending), pending?.preview ? null : pending);
+        let structural = before && unionStructureScopes(resolveStructureScope(before, after, pending), pending?.preview ? null : pending);
+        if (before) {
+          const delta = buildingBase(nextPlan, after) - buildingBase(beforePlan, before);
+          // Compare the same building record against both sites: topology is
+          // already handled by resolveStructureScope, while grade can change
+          // foundation/footing geometry without changing the building record.
+          const siteGroundChanged = !same(beforePlan.site?.terraces, nextPlan.site?.terraces)
+            && buildingKey(beforePlan, after, kit, tier) !== buildingKey(nextPlan, after, kit, tier);
+          if (delta || siteGroundChanged) {
+            groundPatches.add(after.id);
+            structural = unionStructureScopes(structural, groundStructureScope(before, after));
+            if (delta) rebased.set(after.id, delta);
+          }
+        }
         if (!structural && generatedPorches.get(after.id) !== porchGeometry(after)) {
           rebuild = true;
           // Preview deforms do not regenerate screens, foundations or gutter
@@ -2233,10 +2245,15 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (!before || !same(ids(before.levels || []), ids(after.levels || []))) { rebuild = true; continue; }
         if (!structural && !same(gableOpenings(before), gableOpenings(after))) rebuild = true;
         if (structural) {
-          if (buildingBase(beforePlan, before) !== buildingBase(nextPlan, after)) structural.fallback = 'building base changed';
           if (!structural.fallback) {
             nextGutters ||= gutterPlacement(nextPlan);
-            if (!structureGuttersCovered(twin.gutters, nextGutters, before, after, structural)) structural.fallback = 'unscoped gutter dependencies';
+            if (groundPatches.has(after.id) && !structureGuttersCovered(twin.gutters, nextGutters, before, after, structural, {buildingOnly: true})) {
+              // Spouts reach ground and share their roof owners. Recut those
+              // owners if grade changes placement, then prove coverage.
+              const roofs = new Set([before, after].flatMap(b => (b.roof?.sections || []).map(s => s.id)));
+              structural = unionStructureScopes(structural, structurePatch(before, after, {roofs}));
+            }
+            if (!structureGuttersCovered(twin.gutters, nextGutters, before, after, structural, {buildingOnly: true})) structural.fallback = 'unscoped gutter dependencies';
           }
           // Old drag debt cannot swallow an unrelated edit. These records have
           // their own deform/recut paths; regenerate selectively if the union
@@ -2270,6 +2287,18 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             changed.push({ buildingId: after.id, levelId: level.id });
         }
       }
+      // Each scoped building proves its own drainage. A changed run in a
+      // building with no scope must still take the named fallback; scoping
+      // one building cannot silently excuse a neighbour's changed spout.
+      if (nextGutters && structuralPatches.size) for (const after of nextPlan.buildings || []) {
+        const before = previous.get(after.id);
+        if (!before || structuralPatches.has(after.id)) continue;
+        if (!structureGuttersCovered(twin.gutters, nextGutters, before, after,
+            {roofs: new Set(), porches: new Set()}, {buildingOnly: true})) {
+          structuralPatches.set(after.id, unionStructureScopes({fallback: 'unscoped gutter dependencies'}));
+          rebuild = true;
+        }
+      }
       // Selection shapes from the scene tools and direct callers are both used.
       const selectedBuilding = selection?.buildingId ?? selection?.building ?? buildingId;
       const selectedId = selection?.pieceId ?? selection?.id;
@@ -2285,7 +2314,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         });
         selection = replacement ? { ...selection, [selection.pieceId !== undefined ? 'pieceId' : 'id']: replacement.id } : null;
       }
-      if (structuralPatches.size && !same(beforePlan.site, nextPlan.site)) rebuild = true;
       if (rebuild) {
         for (const id of structuralPatches.keys()) if (twin?.buildings.has(id)) twin.buildings.get(id).model.stale = true;
         // rebuild owns the single bake restart on this path.
@@ -2293,7 +2321,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const result = await view.rebuild(nextPlan, { yardLater: true, timing, previewCurrent: () => plan === shownPlan });
         // A wrapper that drops rebuild's result falls back to the plan check.
         if (result?.adopted === false || !result && plan !== nextPlan) return {path: 'superseded', selection, buildings: []};
-        return { path: 'rebuild', selection, buildings: [] };
+        return { path: 'rebuild', selection, buildings: [], fallbacks: Object.fromEntries([...structuralPatches].filter(([, scope]) => scope.fallback).map(([id, scope]) => [id, scope.fallback])) };
       }
       const version = ++revision;
       view.yardSettling = false; view.yardError = null;
@@ -2362,6 +2390,20 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const allChildrenOnly = [...structuralPatches.values()].every(scope => scope.childrenOnly);
         const childPatchedObjects = [];
         for (const {id, scope, entry, patch} of patches) {
+          if (rebased.has(id)) {
+            // A building has independent roof/gable/light domains and one
+            // local placement child per level. Move each exactly once; patch
+            // geometry below is already expressed in that same local frame.
+            const delta = rebased.get(id);
+            const domains = new Set([...Object.values(entry.domains).flat(),
+              ...Object.values(entry.model.groups.levels).flatMap(g => g.children)]);
+            for (const group of domains) group.position.y += delta;
+            const after = nextPlan.buildings.find(b => b.id === id), base = buildingBase(nextPlan, after);
+            for (const level of after.levels) {
+              const key = `${id}:${level.id}`;
+              twin.levelElevations[key] = entry.model.levelElevations[key] = base + level.elevation;
+            }
+          }
           const keys = new Set([...scope.owners].map(owner => `${id}:${owner}`));
           const objects = installOpeningPatch(entry.model, patch, keys, {domains: entry.domains});
           installPatchCover(twin.roofSurfaces.get(id), patch.roofSurfaces.get(id), keys);
@@ -2471,7 +2513,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
       deferYard(nextPlan, version);
       startBake();
-      return { path: structuralPatches.size ? 'patch' : 'deform', selection, buildings: [...new Set(changed.map(c => c.buildingId))] };
+      return { path: structuralPatches.size || !same(beforePlan.site, nextPlan.site) ? 'patch' : 'deform', selection, buildings: [...new Set(changed.map(c => c.buildingId))] };
       } finally { if (version === revision) view.houseSettling = false; }
     },
     verifyParity() {
