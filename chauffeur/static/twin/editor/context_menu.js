@@ -1,3 +1,4 @@
+import { isSceneSearchTarget } from './scene_search_target.js';
 import { report } from './api.js';
 
 // Canvas and dock rows supply existing actions; this module owns presentation,
@@ -68,7 +69,7 @@ export function createContextMenu({ items, signal, label = 'Actions' }) {
   }
   // Window capture outranks dialog and gesture capture on document.
   listen(window, 'keydown', event => {
-    if (active !== menu || event.defaultPrevented) return;
+    if (isSceneSearchTarget(event.target) || active !== menu || event.defaultPrevented) return;
     if (event.key === 'Escape' || event.key === 'Tab') {
       event.preventDefault(); event.stopImmediatePropagation(); close(); return;
     }

@@ -206,7 +206,14 @@
           {% endfor %}
         </div>
         <section id="dock-pane-scene" role="tabpanel" aria-labelledby="dock-tab-scene">
-          <aside id="editor-floors" aria-label="Floors"><span>Floors</span><div id="scene-tree"></div><div id="scene-floor-actions"></div></aside>
+          <div id="scene-search" role="search">
+            <input id="scene-search-input" type="search" placeholder="Search scene" aria-label="Search scene" aria-controls="scene-tree">
+            <output id="scene-search-count" aria-live="polite"></output>
+            <button id="scene-search-all" type="button" hidden>Select all</button>
+          </div>
+          <aside id="editor-floors" aria-label="Floors"><span>Floors</span>
+            <div id="scene-tree"></div><div id="scene-floor-actions"></div>
+          </aside>
           <div id="scene-lot"></div>
           <div id="scene-yard"></div>
         </section>

@@ -101,6 +101,11 @@ def test_dock_homes(p):
                      ('pause-card', 'dock-properties'), ('editor-history', 'editor-dock'),
                      ('editor-edit-timing', 'editor-history'), ('roof-choices', 'dock-properties')]:
         assert p.inside(p.by_id(id), home), (id, home)
+    search = p.by_id('scene-search')
+    pane = p.by_id('dock-pane-scene')
+    assert p.nodes[search['parent']] is pane
+    assert next(n for n in p.nodes if n['parent'] == p.nodes.index(pane)) is search
+    assert not p.inside(search, 'editor-floors')
     assert 'open' not in p.by_id('editor-history')['attrs']
     for id in ['properties-back', 'properties-crumbs', 'dock-splitter', 'layer-sheet', 'layer-grade']:
         p.by_id(id)
