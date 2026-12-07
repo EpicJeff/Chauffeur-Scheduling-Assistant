@@ -1,3 +1,4 @@
+import { isSceneSearchTarget } from './scene_search_target.js';
 import * as THREE from 'three';
 import { hostPoint } from '../twin_hosts.js';
 import { groundAt, buildingGround, inPolygon } from '../twin_ground.js';
@@ -200,7 +201,7 @@ export function createDevicePlacement({ view, tools, library, getPlan, op, canEd
   }, { capture: true });
   listen(document, 'pointercancel', cancel, { capture: true });
   listen(document, 'keydown', event => {
-    if (event.key !== 'Escape' || !armed && !drag) return;
+    if (isSceneSearchTarget(event.target) || event.key !== 'Escape' || !armed && !drag) return;
     cancel(); event.preventDefault(); event.stopImmediatePropagation();
   }, { capture: true });
   // The parent owns the shared button. A line fixture's Done must finish its

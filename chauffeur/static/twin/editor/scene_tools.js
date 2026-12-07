@@ -22,6 +22,7 @@ import { icon } from './icons.js';
 import { drawMaterialsList, materialSelectionActions } from './selection_card.js';
 import { pieceMaterialSlots, materialIdForSurface } from './selection_materials.js';
 import { createSceneTree } from './scene_tree.js';
+import { isSceneSearchTarget } from './scene_search_target.js';
 import { createLayers } from './dock.js';
 import { shapeOperation, shapeCentre, transformShape } from './site_shapes.js';
 import { deleteOperations, groupTransform, transformOperations } from './group_transform.js';
@@ -763,8 +764,22 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       roomSelection.clear(); select(row);
     }
   }
+  function treeFrameRef(row) {
+    const ref = toSelectionRef(row);
+    if (ref?.kind !== 'device') return ref;
+    // Placed device sprites have no selection box. Frame their rendered host;
+    // keep this adaptation out of the shared selection and camera layers.
+    const host = row.piece?.host || {};
+    const id = host.wall || host.opening || host.floor || host.ceiling || host.roof || host.yard_room;
+    return toSelectionRef({ id, building: row.building }) || ref;
+  }
   if (dock && visibility) {
+    const searchInput = el('scene-search-input');
     sceneTree = createSceneTree({ host: el('scene-tree'), getPlan,
+      frame: row => view.frameSelection?.(treeFrameRef(row)),
+      focusScene() { if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '-1'); canvas.focus({ preventScroll: true }); },
+      search: { input: searchInput, count: el('scene-search-count'), selectAll: el('scene-search-all') },
+      modelName: id => window.twinManifest?.[id]?.name || id?.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()),
       getSelection: () => selection || delegate?.visibilitySelection?.(), selection: selectionStore, select: selectTreeRow, visibility,
       floors: { hidden: row => view.groups?.levels[row.floorKey]?.visible === false, current: () => floor()?.key,
         toggle(row) {
@@ -776,6 +791,12 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     const layers = createLayers({ host: el('layer-kinds'), visibility });
     const offResize = dock.onResize?.(() => sceneTree.refresh());
     const offShow = dock.onShow?.(tab => { if (tab === 'scene') sceneTree.refresh(); });
+    listen(document, 'keydown', event => {
+      if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || dialogOpen() || !searchInput || event.key.toLowerCase() !== 'f'
+        || event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
+        || event.target.isContentEditable) return;
+      event.preventDefault(); dock.show('scene'); searchInput?.focus(); searchInput?.select();
+    });
     signal.addEventListener('abort', () => { sceneTree.dispose(); layers.dispose(); offResize?.(); offShow?.(); }, { once: true });
   }
   function pieceAnchor(item) {
@@ -1195,7 +1216,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   // Cancel the owner before a card's capture listener can close it or change
   // selection. Idle Escape stays in bubble, after the card's own close action.
   listen(document, 'keydown', event => {
-    if (document.querySelector('#editor-dialog:not([hidden]), #editor-context-menu:not([hidden])')) return;
+    if (isSceneSearchTarget(event.target) || document.querySelector('#editor-dialog:not([hidden]), #editor-context-menu:not([hidden])')) return;
     if (measure.active() && canEscape(event)) {
       setTool('select'); event.preventDefault(); event.stopImmediatePropagation(); return;
     }
