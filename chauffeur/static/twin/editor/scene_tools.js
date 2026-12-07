@@ -766,7 +766,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   if (dock && visibility) {
     const searchInput = el('scene-search-input');
     sceneTree = createSceneTree({ host: el('scene-tree'), getPlan,
-      focusScene() { canvas.setAttribute('tabindex', '0'); canvas.focus({ preventScroll: true }); },
+      focusScene() { if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '-1'); canvas.focus({ preventScroll: true }); },
       search: { input: searchInput, count: el('scene-search-count'), selectAll: el('scene-search-all') },
       modelName: id => window.twinManifest?.[id]?.name || id?.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()),
       getSelection: () => selection || delegate?.visibilitySelection?.(), selection: selectionStore, select: selectTreeRow, visibility,

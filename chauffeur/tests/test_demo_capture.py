@@ -66,9 +66,18 @@ location.pathname='/house/editor';
 window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({triangles:1})};window.__editor={ready:true};
 const canvas=document.createElement('canvas'),field=document.createElement('input'),all=document.createElement('button'),tree=document.createElement('div');
 field.id='scene-search-input';field.value='post';all.id='scene-search-all';tree.id='scene-tree';document.body.append(canvas,field,all,tree);
-for(let i=0;i<2;i++){const row=document.createElement('div');row.dataset.sceneId='post'+i;tree.append(row);}
+const pane=document.createElement('section'),bar=document.createElement('div');pane.id='dock-pane-scene';bar.id='scene-search';document.body.append(pane);pane.append(bar,tree);
+let paneBottom=260,barBottom=100;
+pane.getBoundingClientRect=()=>({top:60,bottom:paneBottom});bar.getBoundingClientRect=()=>({top:60,bottom:barBottom});
+tree.getBoundingClientRect=()=>({top:100,bottom:260,left:0,right:300});
+let rowTop=180;
+for(let i=0;i<2;i++){const row=document.createElement('div');row.dataset.sceneId='post'+i;
+ row.getBoundingClientRect=()=>({top:rowTop,bottom:rowTop+36,left:0,right:300});tree.append(row);}
 const check=eval('('+input.check+')'),ready=()=>check({shot:'twin-scene-search',final:true}).ready;
 assert.equal(ready(),true);
+rowTop=280;assert.equal(ready(),false,'mounted matches below the tree viewport are not ready');rowTop=180;
+paneBottom=170;assert.equal(ready(),false,'outer pane can clip a tree match');paneBottom=260;
+barBottom=220;assert.equal(ready(),false,'sticky search can cover a tree match');barBottom=100;
 all.hidden=true;assert.equal(ready(),false);all.hidden=false;
 field.value='';assert.equal(ready(),false);field.value='post';
 tree.children[0].dataset.sceneContext='';assert.equal(ready(),false);delete tree.children[0].dataset.sceneContext;

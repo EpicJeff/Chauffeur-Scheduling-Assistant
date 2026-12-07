@@ -252,6 +252,30 @@ await test('filtered leaves have no disclosure and reveal of an excluded row pre
  const big=mountSearch({buildings:[],site:{furniture:Array.from({length:500},(_,i)=>({id:'p'+i,name:i===499?'Excluded':'Alpha '+i}))}});
  big.type('alpha');big.host.scrollTop=3600;big.tree.reveal('p499');assert.equal(big.host.scrollTop,3600);big.tree.dispose();
 });
+await test('excluded reveal preserves search-only collapse and active row', () => {
+ const h=mountSearch();h.type('one');click(h.row('r').querySelector('[data-row-disclosure]'));
+ assert.equal(h.row('r').getAttribute('aria-expanded'),'false');assert.equal(h.row('r').tabIndex,0);
+ h.tree.reveal('w','b');
+ assert.equal(h.row('r').getAttribute('aria-expanded'),'false','excluded selection must not open context');
+ assert.equal(h.row('r').tabIndex,0,'excluded selection must not replace the active row');h.tree.dispose();
+});
+await test('query scrolls the sixth-row match into a 160px tree without moving field focus', () => {
+ const h=mountSearch();h.host.clientHeight=160;
+ // Browser geometry: the first match occupies the sixth 36px row slot.
+ // The DOM shim has no layout, so supply rects relative to its own scroll.
+ h.host.getBoundingClientRect=()=>({top:100,bottom:260,height:160});
+ const append=h.host.append.bind(h.host);let outerReveals=0;
+ h.host.append=(...nodes)=>{for(const n of nodes)if(n.dataset?.sceneId==='a'){
+  n.getBoundingClientRect=()=>({top:100+5*36-h.host.scrollTop,bottom:100+6*36-h.host.scrollTop,height:36});
+  n.scrollIntoView=()=>{outerReveals++;};
+ }append(...nodes);};
+ h.input.focus();h.type('one');
+ const first=h.row('a').getBoundingClientRect(),viewport=h.host.getBoundingClientRect();
+ assert.ok(first.top>=viewport.top && first.bottom<=viewport.bottom,'first match is fully inside tree viewport');
+ assert.equal(h.host.scrollTop,56,'retain as much preceding context as fits');
+ assert.ok(outerReveals>0,'also reveal the match through the dock pane');assert.equal(document.activeElement,h.input);
+ h.type('');h.type('one');assert.equal(h.host.scrollTop,56,'repeat query changes also reveal matches');h.tree.dispose();
+});
 await test('large virtual tree filters to all matches and shift range uses filtered rows', () => {
  const plan={buildings:[{id:'b',levels:[{id:'L',elevation:0}],walls:Array.from({length:650},(_,i)=>({id:'w'+i,name:i%200===0?'Needle '+i:'Wall '+i,level:'L'}))}],site:{}};
  const h=mountSearch(plan);h.tree.reveal('w640');assert.ok(h.host.querySelectorAll('[data-scene-id]').length<100);
@@ -314,11 +338,11 @@ await test('real scene tools preserve Split wall, device placement, fixtures and
  const {mountTwin}=await import(file('static/twin/twin_view.js'));
  const {createSceneTools}=await import(file('static/twin/editor/scene_tools.js'));
  const {createDock}=await import(file('static/twin/editor/dock.js'));
- const host=document.createElement('div');document.body.append(host);
+ const host=document.createElement('div');host.className='editor-shell';document.body.append(host);
  const plan={buildings:[{id:'b',position:[0,0],levels:[{id:'L',elevation:0,ceiling:8}],walls:[{id:'w',from:[0,0],to:[10,0],level:'L',height:8,thickness:.5}],rooms:[],openings:[],items:[],anchors:[],roof:{sections:[]}}],site:{},materials:{}};
  const view=await mountTwin(host,{plan,kit:{materials:{}},tier:'low',bake:false});while(!view.ready)await new Promise(r=>setTimeout(r,1));
  const life=new AbortController(),dock=createDock({host:document.getElementById('editor-dock')});
- const input=document.createElement('input'),search=document.createElement('div');input.id='scene-search-input';input.type='search';search.id='scene-search';search.append(input);document.body.append(search);
+ const input=document.createElement('input'),search=document.createElement('div');input.id='scene-search-input';input.type='search';search.id='scene-search';const all=document.createElement('button');all.id='scene-search-all';search.append(input,all);document.body.append(search);
  const tools=createSceneTools({view,dock,getPlan:()=>plan,getModel:()=>plan,getKit:()=>({materials:{}}),getSheets:()=>({}),op:async()=>{},edit:async()=>{},
  panel:{clearSelection(){},focusSelection(){},message(){}},canEdit:()=>true,visibility:createVisibility({storage:null}),signal:life.signal});
  try {
@@ -327,9 +351,25 @@ await test('real scene tools preserve Split wall, device placement, fixtures and
   const canvas=view.renderer3.domElement,status=document.getElementById('editor-status'),armed=status.textContent;
   assert.match(armed,/split/);input.value='wall';await fire(input,'input');input.focus();
   const first=await fire(input,'keydown',{key:'Escape'});assert.equal(input.value,'');assert.equal(status.textContent,armed);assert.equal(tools.selected().pieceId,'w');assert.equal(document.activeElement,input);assert.equal(first.defaultPrevented,true);
-  const second=await fire(input,'keydown',{key:'Escape'});assert.equal(document.activeElement,canvas);assert.equal(status.textContent,armed);assert.equal(tools.selected().pieceId,'w');assert.equal(second.defaultPrevented,true);assert.equal(canvas.getAttribute('tabindex'),'0','canvas must be programmatically focusable in browsers');
+  const second=await fire(input,'keydown',{key:'Escape'});assert.equal(document.activeElement,canvas);assert.equal(status.textContent,armed);assert.equal(tools.selected().pieceId,'w');assert.equal(second.defaultPrevented,true);await test('focus return adds only a programmatic canvas tab stop',()=>assert.equal(canvas.getAttribute('tabindex'),'-1','canvas is programmatically focusable without a new tab stop'));
   await fire(canvas,'keydown',{key:'Escape'});assert.notEqual(status.textContent,armed);assert.equal(tools.selected().pieceId,'w');
   await fire(canvas,'keydown',{key:'Escape'});assert.notEqual(tools.selected()?.pieceId,'w');
+  await test('Select all keeps armed-tool Escape and Numpad shortcuts',async()=>{
+   tools.select({id:'w',kind:'wall',building:'b',level:'L'});await tick();
+   await click(document.getElementById('piece-card').querySelectorAll('button').find(b=>b.textContent==='Split wall'));
+   input.value='wall';await fire(input,'input');await click(all);
+   // Range selection uses the existing tool reset. Re-arm, then return to the button.
+   await click(document.getElementById('piece-card').querySelectorAll('button').find(b=>b.textContent==='Split wall'));all.focus();
+   assert.match(status.textContent,/split/);await fire(all,'keydown',{key:'Escape'});
+   assert.doesNotMatch(status.textContent,/split/,'Escape on Select all cancels Split wall');
+   await fire(all,'keydown',{key:'7',code:'Numpad7'});assert.equal(view.orthoName(),'top');
+   view.setPerspective();
+  });
+  await test('focus return preserves an existing canvas tabindex',async()=>{
+   canvas.setAttribute('tabindex','3');input.value='';await fire(input,'input');input.focus();await fire(input,'keydown',{key:'Escape'});
+   assert.equal(canvas.getAttribute('tabindex'),'3');canvas.removeAttribute('tabindex');
+  });
+
   const {createDevicePlacement}=await import(file('static/twin/editor/device_placement.js'));
   const placement=createDevicePlacement({view,tools,library:{ground:()=>[0,0],surfaceAt:()=>null,ceilingAt:()=>null},getPlan:()=>plan,op:async()=>{},canEdit:()=>true,signal:life.signal,prepare(){},dock});
   tools.select({id:'w',kind:'wall',building:'b',level:'L'});

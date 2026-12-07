@@ -381,6 +381,7 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
   function reveal(id, building = id === selectedId() ? selectedBuilding() : null) {
     lastSelection = primaryRowKey();
     const row = rows.find(r => r.id === id && (!building || r.building === building)); if (!row) { paint(); return; }
+    if (filtered && !filtered.matches.has(row.key) && !filtered.context.has(row.key)) { paint(); return; }
     for (let p = row.parent; p; p = p.parent) setExpanded(p, true);
     const visible = visibleRows(), i = visible.indexOf(row), key = row.key; active = key;
     if (i >= 0 && visible.length > 300) {
@@ -418,6 +419,16 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     filtered = sceneSearch(rows, query, { modelName });
     updateSearchSummary();
     host.scrollTop = 0; paint();
+    const first = visibleRows().find(row => filtered?.matches.has(row.key));
+    const node = first && mounted.get(first.key);
+    if (node) {
+      // Scroll the tree itself first, keeping preceding context wherever it fits.
+      // Then reveal through the outer dock pane without taking input focus.
+      const rect = node.getBoundingClientRect(), viewport = host.getBoundingClientRect();
+      if (rect.bottom > viewport.bottom) host.scrollTop += rect.bottom - viewport.bottom;
+      else if (rect.top < viewport.top) host.scrollTop += rect.top - viewport.top;
+      node.scrollIntoView({ block: 'nearest' });
+    }
   }
   search.input?.addEventListener('input', () => searchText(search.input.value), { signal });
   search.input?.addEventListener('keydown', event => {

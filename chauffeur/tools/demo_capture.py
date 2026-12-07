@@ -183,7 +183,14 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('#scene-search-input')
       && document.getElementById('scene-search-input')?.value === 'post'
       && document.querySelectorAll('#scene-tree [data-scene-id]:not([data-scene-context])').length >= 2
-      && seen('#scene-search-all');
+      && seen('#scene-search-all')
+      && [...document.querySelectorAll('#scene-tree [data-scene-id]:not([data-scene-context])')].some(row => {
+        const rect = row.getBoundingClientRect(), tree = document.getElementById('scene-tree').getBoundingClientRect();
+        const pane = document.getElementById('dock-pane-scene')?.getBoundingClientRect() || tree;
+        const bar = document.getElementById('scene-search')?.getBoundingClientRect();
+        return visible(row) && rect.top >= Math.max(tree.top, pane.top, bar?.bottom || 0)
+          && rect.bottom <= Math.min(tree.bottom, pane.bottom) && rect.left < tree.right && rect.right > tree.left;
+      });
   }
   if (shot === 'twin-ortho-views' || shot.startsWith('twin-ortho-views-')) {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -1310,9 +1317,18 @@ def _capture_pages(served, data, token, out, shots):
                         elif shot == 'twin-scene-search':
                             editor.locator('#dock-tab-scene').click(timeout=READY_TIMEOUT)
                             editor.locator('#scene-search-input').fill('post', timeout=READY_TIMEOUT)
-                            editor.wait_for_function("""() =>
-                              document.querySelectorAll('#scene-tree [data-scene-id]:not([data-scene-context])').length >= 2
-                              && !document.getElementById('scene-search-all').hidden""", timeout=READY_TIMEOUT)
+                            editor.locator('#scene-tree [aria-label="Post 2"]').scroll_into_view_if_needed(timeout=READY_TIMEOUT)
+                            editor.wait_for_function("""() => {
+                              const tree = document.getElementById('scene-tree');
+                              const rows = [...tree.querySelectorAll('[data-scene-id]:not([data-scene-context])')];
+                              const bounds = tree.getBoundingClientRect(), pane = document.getElementById('dock-pane-scene').getBoundingClientRect();
+                              const bar = document.getElementById('scene-search').getBoundingClientRect();
+                              return ['Post 1', 'Post 2'].every(name => rows.some(row => {
+                                const rect = row.getBoundingClientRect();
+                                return row.getAttribute('aria-label') === name && rect.top >= Math.max(bounds.top, pane.top, bar.bottom)
+                                  && rect.bottom <= Math.min(bounds.bottom, pane.bottom);
+                              })) && !document.getElementById('scene-search-all').hidden;
+                            }""", timeout=READY_TIMEOUT)
                         elif shot == 'twin-ortho-views':
                             editor.evaluate("() => { window.__twin.setView('ext'); window.__twin.setOrtho('front'); }")
                             editor.locator('#editor-view-menu').evaluate('(node) => node.open = true')
