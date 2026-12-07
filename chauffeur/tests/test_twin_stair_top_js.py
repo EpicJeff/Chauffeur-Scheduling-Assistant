@@ -40,8 +40,47 @@ const makePlan = (pad, hardscape = []) => ({
   site: { terraces: [pad], hardscape },
 });
 
+// Real yard terrain and stair solids must close the pad face, including when
+// the earth skirt is suppressed and the stair has no outer blocks or treads.
+for (const height of [3, .5]) for (const treads of [true, false]) for (const lifted of [false, true]) {
+  const pad = makePad(height, {treads});
+  const patio = {id:'patio', polygon:square(0,0,10,8), material:'concrete'};
+  const plan = makePlan(pad, lifted ? [patio] : []);
+  const top0 = height + stairTopLift(plan,pad,0).inches/12;
+  near(top0, height + (lifted ? .3 : 0));
+  const riser = top0 / Math.max(1,Math.ceil(top0/(7/12)));
+  const yard = await buildYard(plan,input.kit,'low');
+  yard.group.updateMatrixWorld(true);
+  const triangles=[], levels=new Set([0,height-.04]);
+  yard.group.traverse(o=>{
+    if(!o.isMesh || !['terrain','retaining_walls'].includes(o.userData.yardPart)) return;
+    const p=o.geometry.attributes.position, ids=o.geometry.index?.array || Array.from({length:p.count},(_,i)=>i);
+    const points=Array.from({length:p.count},(_,i)=>new THREE.Vector3().fromBufferAttribute(p,i).applyMatrix4(o.matrixWorld));
+    for(const v of points) {
+      if(v.y>=0 && v.y<=height-.04) levels.add(v.y);
+      if(o.userData.yardPart==='retaining_walls' && v.z>1e-6)
+        assert.ok(v.y<=top0-riser+1e-6,'outside stair solids stay below the first riser');
+    }
+    for(let i=0;i<ids.length;i+=3) triangles.push(Array.from(ids.slice(i,i+3),id=>points[id]));
+  });
+  assert.ok(triangles.length,'real yard emits terrain and retaining solids');
+  const sorted=[...levels].sort((a,b)=>a-b);
+  const heights=[...sorted,...sorted.slice(1).map((y,i)=>(y+sorted[i])/2)];
+  for(const u of [0,.125,2.3,5,7.7,9.875,10]) for(const y of heights) {
+    const hit=new THREE.Vector3();
+    // Independently transformed Float32 boxes can differ at a shared seam by
+    // a few ulps. Allow 1e-6 ft there, far below any physical riser gap.
+    assert.ok([0,-1e-6,1e-6].some(dy=>{
+      const ray=new THREE.Ray(new THREE.Vector3(u,y+dy,20),new THREE.Vector3(0,0,-1));
+      return triangles.some(t=>ray.intersectTriangle(...t,false,hit) && Math.abs(hit.z)<2e-5);
+    }),
+      `pad face closed at u=${u}, y=${y}, height=${height}, treads=${treads}, lifted=${lifted}`);
+  }
+}
+console.log('PASS real yard pad-face closure and outside-height bounds: treaded/plain, one-riser and Auto patio lift');
+
 // 1. Auto, no hardscape: lift is 0 / null, geometry identical to flush manual 0
-//    and to the base commit (64127c5f) buildPadEdge snapshot.
+//    with the approved inset-top geometry pinned below.
 {
   const padAuto = makePad(3);
   const planAuto = makePlan(padAuto);
@@ -49,7 +88,7 @@ const makePlan = (pad, hardscape = []) => ({
   const autoRows = parts(planAuto, padAuto);
   const autoTreads = autoRows.filter(r => r.part === 'tread');
   assert.equal(autoTreads.length, 6);
-  near(bounds(autoTreads[0].geometry).max.y, 3);
+  near(bounds(autoTreads[0].geometry).max.y, .25/12 + 3);
 
   const padZero = makePad(3, { riser_in: 7, tread_in: 11, treads: true, above_in: 0 });
   const zeroRows = parts(makePlan(padZero), padZero);
@@ -60,22 +99,22 @@ const makePlan = (pad, hardscape = []) => ({
       'Auto with no hardscape is byte-identical to flush geometry');
   }
 
-  // Snapshot generated from git show 64127c5f:chauffeur/static/twin/pad_edge_geometry.js.
+  // Inset body/top plus five outside blocks; nothing extends the surface outline.
   const basePlain = [
-    { part: 'riser', count: 24, min: [0, -0.5, 0], max: [10, 2.875, 0.916667] },
-    { part: 'tread', count: 24, min: [-0.083333, 2.875, 0], max: [10.083334, 3, 1] },
-    { part: 'riser', count: 24, min: [0, -0.5, 0.916667], max: [10, 2.375, 1.833333] },
-    { part: 'tread', count: 24, min: [-0.083333, 2.375, 0.916667], max: [10.083334, 2.5, 1.916667] },
-    { part: 'riser', count: 24, min: [0, -0.5, 1.833333], max: [10, 1.875, 2.75] },
-    { part: 'tread', count: 24, min: [-0.083333, 1.875, 1.833333], max: [10.083334, 2, 2.833333] },
-    { part: 'riser', count: 24, min: [0, -0.5, 2.75], max: [10, 1.375, 3.666667] },
-    { part: 'tread', count: 24, min: [-0.083333, 1.375, 2.75], max: [10.083334, 1.5, 3.75] },
-    { part: 'riser', count: 24, min: [0, -0.5, 3.666667], max: [10, 0.875, 4.583333] },
-    { part: 'tread', count: 24, min: [-0.083333, 0.875, 3.666667], max: [10.083334, 1, 4.666667] },
-    { part: 'riser', count: 24, min: [0, -0.5, 4.583333], max: [10, 0.375, 5.5] },
-    { part: 'tread', count: 24, min: [-0.083333, 0.375, 4.583333], max: [10.083334, 0.5, 5.583333] },
+    { part: 'riser', count: 24, min: [0, -0.5, -0.916667], max: [10, 2.895833, 0] },
+    { part: 'tread', count: 24, min: [0, 2.895833, -0.916667], max: [10, 3.020833, 0] },
+    { part: 'riser', count: 24, min: [0, -0.5, 0], max: [10, 2.375, 0.916667] },
+    { part: 'tread', count: 24, min: [-0.083333, 2.375, 0], max: [10.083334, 2.5, 1] },
+    { part: 'riser', count: 24, min: [0, -0.5, 0.916667], max: [10, 1.875, 1.833333] },
+    { part: 'tread', count: 24, min: [-0.083333, 1.875, 0.916667], max: [10.083334, 2, 1.916667] },
+    { part: 'riser', count: 24, min: [0, -0.5, 1.833333], max: [10, 1.375, 2.75] },
+    { part: 'tread', count: 24, min: [-0.083333, 1.375, 1.833333], max: [10.083334, 1.5, 2.833333] },
+    { part: 'riser', count: 24, min: [0, -0.5, 2.75], max: [10, 0.875, 3.666667] },
+    { part: 'tread', count: 24, min: [-0.083333, 0.875, 2.75], max: [10.083334, 1, 3.75] },
+    { part: 'riser', count: 24, min: [0, -0.5, 3.666667], max: [10, 0.375, 4.583333] },
+    { part: 'tread', count: 24, min: [-0.083333, 0.375, 3.666667], max: [10.083334, 0.5, 4.666667] },
   ];
-  assert.equal(autoRows.length, basePlain.length, 'part count matches 64127c5f baseline');
+  assert.equal(autoRows.length, basePlain.length, 'inset body/slab and five outer block/tread pairs');
   for (let i = 0; i < basePlain.length; i++) {
     const b = bounds(autoRows[i].geometry);
     assert.equal(autoRows[i].part, basePlain[i].part);
@@ -86,24 +125,24 @@ const makePlan = (pad, hardscape = []) => ({
     ]) near(got, want);
   }
 
-  // Railed Auto stair with no hardscape matches 64127c5f step count, top Y and rail bounds.
+  // Railed Auto stair starts one riser down and ends on the shortened flight.
   const padRail = makePad(3, { riser_in: 7, tread_in: 11, treads: true, rail: { style: 'pickets', height_in: 36 } });
   const railRows = parts(makePlan(padRail), padRail);
   assert.equal(railRows.filter(r => r.part === 'tread').length, 6);
   assert.equal(railRows.filter(r => r.part === 'riser').length, 6);
-  near(bounds(railRows.find(r => r.part === 'tread').geometry).max.y, 3);
+  near(bounds(railRows.find(r => r.part === 'tread').geometry).max.y, .25/12 + 3);
   const railBox = new THREE.Box3();
   for (const r of railRows.filter(r => r.part === 'rail')) railBox.union(bounds(r.geometry));
   near(railBox.min.x, 0.041667);
   near(railBox.min.y, 0);
   near(railBox.min.z, 0.041667);
   near(railBox.max.x, 9.958333);
-  near(railBox.max.y, 6);
-  near(railBox.max.z, 5.458333);
+  near(railBox.max.y, 5.5);
+  near(railBox.max.z, 4.541667);
 }
 
 // 2. Auto with a concrete slab touching the top edge (flush and within 0.25 ft):
-//    top tread equals pad.height + 0.3, and step count follows the larger drop.
+//    top tread is 1/4 in above pad.height + 0.3, and step count follows the larger drop.
 for (const y0 of [0, 0.2]) {
   const pad = makePad(3.4);
   const flushRows = parts(makePlan(pad), pad);
@@ -115,7 +154,7 @@ for (const y0 of [0, 0.2]) {
   const rows = parts(plan, pad);
   const treads = rows.filter(r => r.part === 'tread');
   assert.equal(treads.length, 7, '3.7 ft at 7 in adds a step');
-  near(bounds(treads[0].geometry).max.y, 3.4 + 0.3);
+  near(bounds(treads[0].geometry).max.y, .25/12 + 3.4 + 0.3);
 }
 
 // 3. Auto with a non-paver path touching the top edge: source is 'path', top is pad.height + 0.3.
@@ -125,10 +164,10 @@ for (const y0 of [0, 0.2]) {
   const plan = makePlan(pad, [path]);
   assert.deepEqual(stairTopLift(plan, pad, 0), { inches: 3.6, source: 'path' });
   const treads = parts(plan, pad).filter(r => r.part === 'tread');
-  near(bounds(treads[0].geometry).max.y, 3.3);
+  near(bounds(treads[0].geometry).max.y, .25/12 + 3.3);
 }
 
-// 4. Auto with pavers (with and without curb): top equals real paverGeometry stone top, curbs don't count.
+// 4. Auto with pavers (with and without curb): top is 1/4 in above real paverGeometry stone top, curbs don't count.
 for (const edging of ['none', 'curb']) {
   const pad = makePad(3);
   const pavers = {
@@ -147,7 +186,7 @@ for (const edging of ['none', 'curb']) {
   assert.equal(lift.source, 'pavers');
   near(lift.inches, (stoneTop - pad.height) * 12);
   const treads = parts(plan, pad).filter(r => r.part === 'tread');
-  near(bounds(treads[0].geometry).max.y, stoneTop);
+  near(bounds(treads[0].geometry).max.y, .25/12 + stoneTop);
 }
 
 // 5. Highest matching surface wins when both pavers and a concrete slab touch the edge.
@@ -167,7 +206,7 @@ for (const edging of ['none', 'curb']) {
   assert.deepEqual(stairTopLift(plan, pad, 0), { inches: 0, source: 'manual' });
   const treads = parts(plan, pad).filter(r => r.part === 'tread');
   assert.equal(treads.length, 6);
-  near(bounds(treads[0].geometry).max.y, 3);
+  near(bounds(treads[0].geometry).max.y, .25/12 + 3);
 }
 
 // 7. Manual above_in: 12, no hardscape -> top is +1 ft, step count increases.
@@ -177,7 +216,7 @@ for (const edging of ['none', 'curb']) {
   assert.deepEqual(stairTopLift(plan, pad, 0), { inches: 12, source: 'manual' });
   const treads = parts(plan, pad).filter(r => r.part === 'tread');
   assert.equal(treads.length, 7, '4 ft at 7 in gives 7 steps');
-  near(bounds(treads[0].geometry).max.y, 4);
+  near(bounds(treads[0].geometry).max.y, .25/12 + 4);
 }
 
 // 8. Non-touching slab on the pad (> 0.25 ft away), walkway below the stair on low ground,
@@ -191,7 +230,7 @@ for (const edging of ['none', 'curb']) {
   ]) {
     const plan = makePlan(pad, [h]);
     assert.deepEqual(stairTopLift(plan, pad, 0), { inches: 0, source: null }, label);
-    near(bounds(parts(plan, pad).find(r => r.part === 'tread').geometry).max.y, 3);
+    near(bounds(parts(plan, pad).find(r => r.part === 'tread').geometry).max.y, .25/12 + 3);
   }
 }
 
@@ -202,7 +241,7 @@ for (const edging of ['none', 'curb']) {
   const lift = stairTopLift(plan, pad, 0);
   assert.equal(lift.source, 'patio');
   near(lift.inches, 4.08);
-  near(bounds(parts(plan, pad).find(r => r.part === 'tread').geometry).max.y, 3.34);
+  near(bounds(parts(plan, pad).find(r => r.part === 'tread').geometry).max.y, .25/12 + 3.34);
 }
 
 // 10. Railing's top end follows the lifted top (both Auto and manual).
@@ -212,13 +251,13 @@ for (const edging of ['none', 'curb']) {
   const autoRails = parts(autoPlan, pad).filter(r => r.part === 'rail');
   const autoBox = new THREE.Box3();
   for (const r of autoRails) autoBox.union(bounds(r.geometry));
-  near(autoBox.max.y, 3.3 + 3);
+  near(autoBox.max.y, 3.3 - 3.3/6 + 3);
 
   pad.edges[0].stair.above_in = 12;
   const manRails = parts(makePlan(pad), pad).filter(r => r.part === 'rail');
   const manBox = new THREE.Box3();
   for (const r of manRails) manBox.union(bounds(r.geometry));
-  near(manBox.max.y, 4 + 3);
+  near(manBox.max.y, 4 - 4/7 + 3);
 }
 
 // 11. Bake key: touching slab polygon/elevation and above_in invalidate retaining_walls;
@@ -264,8 +303,8 @@ for (const edging of ['none', 'curb']) {
     });
     return hi;
   };
-  near(maxStairY(y1.group), 3.3);
-  near(maxStairY(y2.group), 3.0);
+  near(maxStairY(y1.group), 3.3 + .25/12);
+  near(maxStairY(y2.group), 3.0 + .25/12);
 }
 
 // 12. Regression: slab running past both ends of the stair edge, 0.2 ft inside the pad.
@@ -276,7 +315,7 @@ for (const edging of ['none', 'curb']) {
   const plan = makePlan(pad, [slab]);
   assert.deepEqual(stairTopLift(plan, pad, 0), { inches: 3.6, source: 'patio' });
   const treads = parts(plan, pad).filter(r => r.part === 'tread');
-  near(bounds(treads[0].geometry).max.y, 3.3);
+  near(bounds(treads[0].geometry).max.y, .25/12 + 3.3);
 }
 
 // 13. Early AABB bailout: far-away level-paver path skips yardPaverLayout and the stone loop,
@@ -379,7 +418,7 @@ for (const edging of ['none', 'curb']) {
     `level paver lift (${lift.inches}) uses higher stone centre than ground-following edge sample (${groundLift.inches})`);
 
   const treads = parts(plan, pad).filter(r => r.part === 'tread');
-  near(bounds(treads[0].geometry).max.y, stoneTop);
+  near(bounds(treads[0].geometry).max.y, .25/12 + stoneTop);
 }
 
 // 15. Regression: hardscapeBound must contain every paver stone, including:

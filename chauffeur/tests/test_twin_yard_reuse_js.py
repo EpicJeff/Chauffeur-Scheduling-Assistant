@@ -184,7 +184,7 @@ await test('stair_edit_keeps_neighbour_and_only_changed_footprints_invalidate_gr
   const old=yard(view),neighbour=old.children.filter(o=>o.userData.padEdgeId==='pad1');assert.ok(neighbour.length);
   const changed=structuredClone(plan);changed.site.terraces[0].edges[0].stair.riser_in=6;
   const before=yardPartKeys(plan,{materials:{}},'high'),after=yardPartKeys(changed,{materials:{}},'high');
-  assert.deepEqual(YARD_PARTS.filter(k=>before[k]!==after[k]),['retaining_walls'],'same six-tread footprint');
+  assert.deepEqual(YARD_PARTS.filter(k=>before[k]!==after[k]),['retaining_walls'],'same six-riser footprint');
   const longer=structuredClone(changed);longer.site.terraces[0].edges[0].stair.riser_in=5;
   assert.notEqual(yardPartKeys(longer,{materials:{}},'high').grass,after.grass,'longer flight changes the grass mask');
   await view.rebuild(changed);assert.ok(neighbour.every(o=>yard(view).children.includes(o)),'neighbour keeps its exact meshes');
