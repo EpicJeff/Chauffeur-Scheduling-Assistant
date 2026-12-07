@@ -172,7 +172,7 @@ def run():
             # test rectangles. The perpendicular endpoints meet in 3D.
             from test_twin_roof_mitre_js import eave_separation
             assert eave_separation(_b(changed['plan'])) < 1e-8
-            print('  ok', case['name'], 'free ends stay 1 ft; edited eaves meet at separation 0')
+            print('  ok', case['name'], 'free ends grow to 2 ft; edited eaves meet at separation 0')
             # Re-matching the group's pitches above 3:12 uses its shallowest
             # pitch as the common drop, rather than a hard-coded 3:12 eave.
             rematched = deepcopy(changed['model'])
@@ -203,6 +203,22 @@ def run():
             assert all(
                 a.get('overhang_ft') == b.get('overhang_ft')
                 for old,new in zip(before_offsets, [r['edges'] for r in edited['roofs']]) for a,b in zip(old,new))
+            # A broken hip makes siblings independent, including their free rakes.
+            for field in ('pitch', 'plate'):
+                seed(changed['model'])
+                broken = post(client, dict(op='set', building='B1', id=steeper['id'],
+                                           field=field, value=record[field]+1))
+                before = deepcopy(_b(broken['model'])['roofs'])
+                independent = post(client, dict(op='set', building='B1', id=steeper['id'],
+                                                field='overhang', value=3))
+                after = _b(independent['model'])['roofs']
+                for old, new in zip(before, after):
+                    assert new['overhang'] == (3 if old['id'] == steeper['id'] else old['overhang'])
+                    if old['id'] != steeper['id']:
+                        assert new == old, (field, old, new)
+                    assert new.get('derived_overhangs') == old.get('derived_overhangs')
+                    assert [e.get('overhang_ft') for e in new['edges']] == [e.get('overhang_ft') for e in old['edges']]
+                print('  ok', case['name'], field, 'break keeps sibling overhangs independent')
 
         # Real exterior risers at steps and bays do not turn behind the host.
         for case in (cases()[0], cases()[1], cases()[3]):

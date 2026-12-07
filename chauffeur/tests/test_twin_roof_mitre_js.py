@@ -335,7 +335,7 @@ await test('one-sided uphill growth keeps slab and authored ceiling/ends on the 
  assert.ok(parts.some(p=>p.startsWith('underside:')),'checked real ceiling geometry');
  assert.ok(parts.some(p=>p.startsWith('end:')),'checked real closed ends');
 });
-await test('grouped L with a house uphill of both legs keeps exactly one corner surface after growth',async()=>{
+await test('grouped L keeps one corner surface with no partner growth on retry',async()=>{
  const b=porch();b.roofs=[];
  // A one-foot overlap keeps the whole square within the ordinary slab join;
  // farther apart than a slab's thickness, ordinary roofs may retain a lower layer.
@@ -355,21 +355,77 @@ await test('grouped L with a house uphill of both legs keeps exactly one corner 
  const expected=await build(ordinary);
  assert.deepEqual(Array.from(out.roofSurfaces.get('b').positions),Array.from(expected.roofSurfaces.get('b').positions),'same single surface as ordinary joins');
 });
-await test('a hip invalidated by house growth retries its partner join before choosing the final plan',async()=>{
+await test('a high-edge continuation on either leg prevents a severing mitre',()=>{
+ for(const transpose of [false,true])for(const reverse of [false,true]){
+  const input=[
+   {...legs()[0],rect:[-1,-2,1,1],roof:'a',roof_group:'wrap'},
+   {...legs()[1],rect:[-1,-1,1,1],roof:'b',roof_group:'wrap'}
+  ];
+  if(transpose)for(const s of input){
+   s.rect=[s.rect[1],s.rect[0],s.rect[3],s.rect[2]];
+   s.low_side=(s.low_side[0]==='x'?'y':'x')+'1';
+  }
+  if(reverse)input.reverse();
+  assert.equal(R.mitredSections(input),input,'a continuing leg keeps its ordinary join in either order');
+ }
+});
+async function ordinaryRetry(b,firstGrowth,size){
+ const input=b.roof.sections,before=structuredClone(input),joined=R.joinedSections(input);
+ near(joined[0].rect[1],firstGrowth,'house grows the first leg uphill');
+ near(joined[1].rect[0],-1,'retrying the ordinary partner join grows the second leg to soffit contact');
+ assert.deepEqual(input,before,'growth never changes authored records');
+ const final=R.mitredSections(joined);
+ assert.ok(final.slice(0,2).every(s=>!R.roofTuckPolygons(s).length),'demoted pair stays on the ordinary join');
+ const solids=R.roofSolids(final.slice(0,2),{cutters:final,cutAll:true});
+ cornerCoverage(solids,0,size);
+ const out=await build(b),surface=out.roofSurfaces.get('b');
+ // Ordinary independent roofs retain layers below each other's slab away from
+ // contact. The full upper envelope and the contact square each cover once.
+ cornerCoverage(R.roofMesh(surface.sections),0,size);
+ cornerCoverage(surface,0,Math.min(size,1));
+ const ordinary=structuredClone(b);
+ for(const s of ordinary.roof.sections)delete s.roof_group;
+ const expected=await build(ordinary);
+ assert.deepEqual(Array.from(surface.positions),Array.from(expected.roofSurfaces.get('b').positions),'drawn surfaces keep the ordinary join throughout');
+ return {final,solids,surface};
+}
+await test('a hip invalidated by house growth retries its partner and stays ordinary',async()=>{
  const b=porch();b.roofs=[];
  b.roof.sections=[
   {...legs()[0],rect:[-1,0,1,1],roof:'a',roof_group:'wrap'},
   {...legs()[1],rect:[0,-1,1,1],roof:'b',roof_group:'wrap'},
   roof('house',[-1,-10,-.1,-1],{ridge:'x',pitch:12,plate:8.75,overhang:0})
  ];
- const input=b.roof.sections,before=structuredClone(input),joined=R.joinedSections(input);
- near(joined[0].rect[1],-2,'house grows the first leg uphill');
- near(joined[1].rect[0],-1,'retrying the ordinary partner join grows the second leg to soffit contact');
- assert.deepEqual(input,before,'growth never changes authored records');
- const final=R.mitredSections(joined);
- assert.ok(final.slice(0,2).every(s=>R.roofTuckPolygons(s).length),'final grown geometry restores the hip');
- cornerCoverage(R.roofSolids(final.slice(0,2),{cutters:final,cutAll:true}),0,1);
- const out=await build(b);cornerCoverage(out.roofSurfaces.get('b'),0,1);
+ const {final,solids,surface}=await ordinaryRetry(b,-2,1);
+ for(const mesh of [solids,surface])for(const x of [.1,.5,.9]){
+  const heights=[];
+  for(const y of [-1-1e-4,-1+1e-4]){
+   const expected=9+(1-y)/4,hits=[];
+   near(R.heightAt(final,x,y),expected,'ordinary plane continues through the former cut line');
+   for(let t=0;t<mesh.section.length;t++){
+    const [a,b,c]=[0,3,6].map(i=>Array.from(mesh.positions.slice(t*9+i,t*9+i+3)));
+    const area=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);
+    if(Math.abs(area)<1e-10)continue;
+    const u=((b[1]-c[1])*(x-c[0])+(c[0]-b[0])*(y-c[1]))/area;
+    const v=((c[1]-a[1])*(x-c[0])+(a[0]-c[0])*(y-c[1]))/area,w=1-u-v;
+    if(Math.min(u,v,w)>=-1e-7)hits.push(u*a[2]+v*b[2]+w*c[2]);
+   }
+   assert.ok(hits.length,'surface covers both sides of y = -1');
+   const top=Math.max(...hits);
+   assert.ok(Math.abs(top-expected)<1e-3,'mesh top stays within 1e-3 ft of the continuous plane');
+   heights.push(top);
+  }
+  assert.ok(Math.abs(heights[0]-heights[1])<1e-3,'no step across y = -1');
+ }
+});
+await test('wide legs never re-mitre after ordinary partner growth',async()=>{
+ const b=porch();b.roofs=[];
+ b.roof.sections=[
+  {...legs()[0],rect:[-12,0,6,6],roof:'a',roof_group:'wrap'},
+  {...legs()[1],rect:[0,-6,6,6],roof:'b',roof_group:'wrap'},
+  roof('house',[-12,-10,-2,0],{ridge:'x',pitch:12,plate:9.75,overhang:0})
+ ];
+ await ordinaryRetry(b,-1,6);
 });
 await test('coplanar partitions are not mistaken for the mitre partner at shell edges',async()=>{
  const b=porch();b.roof.sections.push({...legs()[0],id:'partition',rect:[-12,-6,0,0],plate:10.5});

@@ -310,9 +310,9 @@ function roofCopy(section, fields = {}) {
 // lists reuse that decision; group membership alone never suppresses a join.
 // Every consumer array has its own plan or consists entirely of sections from
 // one shared plan, including mixed authored/grown cutter lists.
-function mitrePlan(sections) {
-  if (mitrePlans.has(sections)) return mitrePlans.get(sections);
-  const shared = sections.length && derivedMitrePlans.get(sections[0]);
+function mitrePlan(sections, ordinary = null) {
+  if (!ordinary && mitrePlans.has(sections)) return mitrePlans.get(sections);
+  const shared = !ordinary && sections.length && derivedMitrePlans.get(sections[0]);
   if (shared && sections.every(s => derivedMitrePlans.get(s) === shared)) {
     // Mesh groups contain a subset of the already prepared building list.
     const indices = new Map(sections.map((s,i) => [roofSource(s),i]));
@@ -321,7 +321,7 @@ function mitrePlan(sections) {
       .map(row => ({...row, partnerIndex:indices.get(row.partnerSource)})));
     const plan = {...shared, additions};mitrePlans.set(sections,plan);return plan;
   }
-  const additions = mitreAdditions(sections), partners = new Map();
+  const additions = mitreAdditions(sections, ordinary), partners = new Map();
   additions.forEach((rows, i) => partners.set(roofSource(sections[i]),
     new Set(rows.map(row => roofSource(sections[row.partnerIndex])))));
   const sameRoof = (a,b) => recordOwner(a) === recordOwner(b)
@@ -378,10 +378,11 @@ export function mitredSections(sections, { source = null } = {}) {
   }));
 }
 
-function mitreAdditions(sections) {
+function mitreAdditions(sections, ordinary = null) {
   const rects = sections.map(bounds), additions = sections.map(() => []);
   for (let i = 0; i < sections.length; i++) for (let j = i + 1; j < sections.length; j++) {
     const a = sections[i], b = sections[j];
+    if (ordinary?.get(roofSource(a))?.has(roofSource(b))) continue;
     // Rotated footprints need local polygon intersections, not world AABBs.
     // Leave them unchanged until that case has its own wraparound fixtures.
     if (a.roof_frame || b.roof_frame || a.kind !== 'shed' || b.kind !== 'shed'
@@ -405,6 +406,8 @@ function mitreAdditions(sections) {
       const edges = [];
       const eave = axis + (s.low_side[1] === '1' ? 2 : 0);
       if (Math.abs(shared[eave] - r[eave]) <= EPS) edges.push([axis, r[eave]]);
+      const high = axis + (s.low_side[1] === '1' ? 0 : 2);
+      if (Math.abs(shared[high] - r[high]) > EPS) edges.push([axis, shared[high]]);
       for (const end of [across, across + 2])
         if (Math.abs(shared[end] - r[end]) > EPS) edges.push([across, shared[end]]);
       return edges.every(([fixed, at]) => [shared[1-fixed], shared[3-fixed]].every(u => {
@@ -437,21 +440,23 @@ export function joinedSections(sections) {
   if (globalThis.__roofJoinDisabledForTests === true || sections.length < 2
       || !sections.some(s => s.kind === 'shed')) return sections;
   const initial = mitrePlan(sections), ordinary = new Map();
-  const sameRoof = (a,b) => initial.sameRoof(a,b) && !ordinary.get(a)?.has(b);
+  const sameRoof = (a,b) => initial.sameRoof(a,b) && !ordinary.get(roofSource(a))?.has(roofSource(b));
   let result;
   for (;;) {
     result = growJoinedSections(sections, sameRoof);
-    const grown = mitrePlan(result).additions;
+    // Once demoted, a pair is never re-mitred within the same join.
+    const grown = mitrePlan(result, ordinary).additions;
     let retry = false;
     initial.additions.forEach((rows,i) => rows.forEach(({partnerIndex:j}) => {
       if (j <= i || recordOwner(sections[i]) === recordOwner(sections[j])
-          || ordinary.get(sections[i])?.has(sections[j])
+          || ordinary.get(roofSource(sections[i]))?.has(roofSource(sections[j]))
           || grown[i].some(row => row.partnerIndex === j)) return;
       // Uphill growth invalidated this hip. Probe its ordinary join as well;
       // no pair may skip joining unless it still mitres on the grown bounds.
       for (const [a,b] of [[sections[i],sections[j]],[sections[j],sections[i]]]) {
-        if (!ordinary.has(a)) ordinary.set(a,new Set());
-        ordinary.get(a).add(b);
+        const source = roofSource(a);
+        if (!ordinary.has(source)) ordinary.set(source,new Set());
+        ordinary.get(source).add(roofSource(b));
       }
       retry = true;
     }));

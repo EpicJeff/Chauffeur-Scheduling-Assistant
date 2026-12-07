@@ -1371,9 +1371,6 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person'):
             if old.get('gutter') and old['setting'] != 'sloped':
                 raise Refused('Remove the gutter before changing that edge to a gable or clipped edge.')
         if op.get('field') == 'overhang' and piece.get('roof_group'):
-            for member in building['roofs']:
-                if member.get('roof_group') == piece['roof_group']:
-                    member['overhang'] = piece['overhang']
             _porch_group_overhang(building, piece['roof_group'], piece['overhang'])
         return
     flat = twin_model_bridge.flatten({'buildings': [building]})['buildings'][0]
@@ -2086,6 +2083,9 @@ def _porch_group_overhang(building, group, overhang):
     if len(legs) < 2 or any(abs(leg['plate']-legs[0]['plate']) > _EPS
                             or abs(leg['rise']-legs[0]['rise']) > _EPS for leg in legs):
         return
+    # Only an intact group shares its free-rake offset as well as its eave drop.
+    for leg in legs:
+        leg['record']['overhang'] = overhang
     min_pitch = min(leg['pitch'] for leg in legs)
     for leg in legs:
         record = leg['record']
