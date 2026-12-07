@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { boxGeometry } from './twin_generator.js';
-import { edgeDistance, groundAt, inPolygon, segmentIntersection } from './twin_ground.js';
+import { edgeDistance, flightLow, groundAt, groundSamples, inPolygon, segmentIntersection } from './twin_ground.js';
 import { retainingWallGeometry } from './twin_retaining_wall.js';
 import { buildRailing } from './fence_geometry.js';
 import { pathCentreline, pathSurfacePolygons } from './path_shapes.js';
@@ -280,8 +280,7 @@ export function stairFlight(plan, frame, top0, stair, emit, emitTop = null, low0
   const rail = (value, start, end, embed = 0) => buildRailing(start, end, value,
     g => emit(g, 'rail', 'black_metal', value.materials?.rail), embed);
   const samples = Math.max(1, Math.ceil(length));
-  let low = low0;
-  for (const p of groundSamples(plan, at(0, 1e-5, 0), at(length, 1e-5, 0))) low = Math.min(low, groundAt(plan, p[0], p[1]));
+  const low = flightLow(plan, frame, low0);
   const drop = top0 - low, count = Math.max(1, Math.ceil(drop / ((stair.riser_in ?? 7) / 12)));
   const riser = drop / count, tread = (stair.tread_in ?? 11) / 12, run = tread * count;
   // Sample the whole footprint, including the low ground at both open ends.
@@ -312,22 +311,6 @@ export function stairFlight(plan, frame, top0, stair, emit, emitTop = null, low0
   const inset = Math.min(1.5 / 12, length / 4, run / 4);
   if (stair.rail) for (const u of [inset, length - inset]) rail(stair.rail,
     at(u, inset, top0), at(u, run - inset, low + riser), riser);
-}
-
-// Include both sides of layer boundaries: a narrow, sharp depression between
-// the one-foot terrain samples must still set the flight's drop and footing.
-function groundSamples(plan, a, b) {
-  const length = Math.hypot(b[0] - a[0], b[1] - a[1]), cuts = [0, 1];
-  if (!length) return [a];
-  for (let d = 1; d < length; d++) cuts.push(d / length);
-  for (const layer of plan.site?.terraces || []) layer.polygon.forEach((p, i) => {
-    const hit = segmentIntersection(a, b, p, layer.polygon[(i + 1) % layer.polygon.length]);
-    if (hit) {
-      const t = Math.hypot(hit[0] - a[0], hit[1] - a[1]) / length;
-      cuts.push(Math.max(0, t - 1e-7), Math.min(1, t + 1e-7));
-    }
-  });
-  return cuts.map(t => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
 }
 
 function capPrism(ring, thickness) {

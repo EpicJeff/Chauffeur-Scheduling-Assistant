@@ -111,6 +111,28 @@ class Corners(unittest.TestCase):
                                 [dict(at=at, width_ft=2)])
                 after, _ = ops.apply(model, edit('delete', id='j2'))
                 self.assertEqual(detail(after)['stairs'][0]['at'], expected)
+        for x in (7.5, 8, 7 + 2e-6):
+            model = outline([[0, 0], [8, 0], [16, 0], [16, 8], [0, 8]],
+                            [dict(at=[x, 0], width_ft=2)])
+            self.refused(model, edit('delete', id='j2'), 'Move or narrow the stairs first.')
+        # Touching (or penetrating by less than EPS) is still safe.
+        for x in (7, 7 + .5e-6):
+            model = outline([[0, 0], [8, 0], [16, 0], [16, 8], [0, 8]],
+                            [dict(at=[x, 0], width_ft=2)])
+            after, _ = ops.apply(model, edit('delete', id='j2'))
+            self.assertEqual(detail(after)['stairs'][0]['at'], [x, 0])
+        for state in ('ghost', 'proposal'):
+            model = outline([[0, 0], [8, 0], [16, 0], [16, 8], [0, 8]],
+                            [dict(at=[12, 0], width_ft=2)])
+            b = model['buildings'][0]
+            b['joints'].extend([dict(id='unused-a', level='L1', at=[9, 0]),
+                                dict(id='unused-b', level='L1', at=[15, 0])])
+            b['walls'].insert(0, dict(id='unused', level='L1', kind='separator', state=state,
+                                      joints=['unused-a', 'unused-b'], exterior=True, thickness=.5))
+            # Exercise the nearest-wall rule directly: input normalization
+            # would first split the real wall at the auxiliary joints.
+            after, _ = ops.apply(model, edit('delete', id='j2'), _normalized=(model, []))
+            self.assertEqual(detail(after)['stairs'][0]['at'], [10, 2])
 
     def test_new_inside_corner_and_later_side_moves(self):
         model = house()
@@ -260,6 +282,67 @@ assert.equal(layouts[1].length,5);assert.equal(layouts[2].length,4);
 assert.ok(layouts[1].some(p=>p[1]<-3));assert.ok(layouts[2].every(p=>p[1]>=0));
 ''', dict(root=ROOT.as_posix(), plan=bridge.flatten(model), operation=operation,
           expected=detail(pulled), fixtures=fixtures, plans=[bridge.flatten(m) for m in (model, pulled, removed)]))
+        self.assertEqual(code, 0, output)
+
+    def test_flight_terrain_render_parity(self):
+        from services.twin_register import to_world
+        from services.twin_terrain import ground_at
+        fixtures = []
+        # A width-crossing depression, including a strip missed by 1 ft samples.
+        for strip, position, rotation in (
+                ((-1, 8), [0, 0], 0), ((7.1, 7.2), [0, 0], 0),
+                ((-1, 8), [40, 20], 37), ((7.1, 7.2), [40, 20], 37)):
+            model = outline([[0, 0], [16, 0], [16, 8], [0, 8]], [dict(at=[8.5, 0], width_ft=4)])
+            b = model['buildings'][0]
+            b.update(position=position, rotation=rotation)
+            left, right = strip
+            polygon = [[left, -15], [right, -15], [right, 0], [left, 0]]
+            model['site']['terraces'] = [dict(polygon=[to_world(b, p) for p in polygon], height=-2, blend=0)]
+            fixtures.append((model, 9))
+        # On the sharp pad boundary ground is 2 ft; just outside it is 0 ft.
+        # Exercise the outward direction on both opposite sides of the porch.
+        for y in (0, 8):
+            model = outline([[0, 0], [16, 0], [16, 8], [0, 8]], [dict(at=[8.5, y], width_ft=4)])
+            b = model['buildings'][0]
+            b['base'] = 2
+            detail(model)['floor'] = 1
+            model['site']['terraces'] = [dict(polygon=[[0, 0], [16, 0], [16, 8], [0, 8]], height=2, blend=0)]
+            self.assertEqual(ground_at(model['site']['terraces'], [8.5, y]), 2)
+            fixtures.append((model, 6))
+        cases = []
+        for model, count in fixtures:
+            b, porch = model['buildings'][0], detail(model)
+            room, stair = b['rooms'][0], porch['stairs'][0]
+            footprint = stairs.porch_stair_footprint(b, room, stair, porch, model=model)
+            self.assertAlmostEqual(math.dist(footprint[0], footprint[-1]), count * 11/12)
+            override = stairs.porch_stair_footprint(b, room, stair, porch, ground_height=0, model=model)
+            self.assertAlmostEqual(math.dist(override[0], override[-1]), 5.5)
+            cases.append(dict(plan=bridge.flatten(model), porch=porch, footprint=footprint,
+                              override=override, count=count))
+        code, output = run_node(PRELUDE + r'''
+// Import the validator first too: pad_edge_geometry already depends on the
+// generator, which imports porch_stairs. The new helper must stay cycle-safe.
+const {porchStairFootprint,porchStairFrame}=await import(file('static/twin/porch_stairs.js'));
+const {stairFlight}=await import(file('static/twin/pad_edge_geometry.js'));
+const {buildingBase}=await import(file('static/twin/twin_ground.js'));
+for(const f of input.cases) {
+ const b=f.plan.buildings[0],room=b.rooms[0],s=f.porch.stairs[0];
+ const footprint=porchStairFootprint(b,room,s,f.porch,null,f.plan);
+ assert.deepEqual(footprint,f.footprint,'exact Python/JS terrain footprint');
+ assert.deepEqual(porchStairFootprint(b,room,s,f.porch,0,f.plan),f.override,'explicit ground override');
+ const frame=porchStairFrame(b,room,s),angle=(b.rotation||0)*Math.PI/180;
+ const rotate=p=>[Math.cos(angle)*p[0]-Math.sin(angle)*p[1],Math.sin(angle)*p[0]+Math.cos(angle)*p[1]];
+ const a=rotate(frame.a),pos=b.position||[0,0];
+ const worldFrame={...frame,a:a.map((v,i)=>v+pos[i]),axis:rotate(frame.axis),out:rotate(frame.out)};
+ let risers=0;
+ stairFlight(f.plan,worldFrame,buildingBase(f.plan,b)+f.porch.floor,s,(g,part)=>{
+  if(part==='riser')risers++; g.dispose();
+ });
+ assert.equal(risers,f.count,'rendered riser count');
+ assert.equal(Math.round(Math.hypot(...footprint[3].map((v,i)=>v-footprint[0][i]))/(s.tread_in/12)),risers,
+  'validator riser count equals emitted flight');
+}
+''', dict(root=ROOT.as_posix(), cases=cases))
         self.assertEqual(code, 0, output)
 
 

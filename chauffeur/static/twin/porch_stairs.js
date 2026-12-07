@@ -2,7 +2,7 @@
 // handles and the porch stair card (docs/design/room-sides-and-porch-stairs.md).
 // Pure plan geometry in building-local feet; no THREE, no DOM.
 import { allPorches } from './gutter_presence.js';
-import { buildingBase, groundAt } from './twin_ground.js';
+import { buildingBase, flightLow } from './twin_ground.js';
 
 export const PORCH_STAIR = {
   width_ft: { min: 2, fallback: 4 },
@@ -104,17 +104,22 @@ export function porchStairFrame(building, room, stair) {
 
 // Mirror twin_porch_stairs: the rendered base and lot ground, one tread minimum.
 // An explicit ground sample overrides the terrain lookup; no plan means flat grade.
+// Keep the riser count in step with stairFlight.
 export function porchStairFootprint(building, room, stair, porch = room, groundHeight = null, plan = null) {
   const frame = porchStairFrame(building, room, stair);
   if (!frame) return null;
   const level = building.levels?.find(l => l.id === room.level);
   const floor = (porch.floor ?? level?.elevation ?? 0) + (room.floor_offset_ft || 0);
+  const top0 = buildingBase(plan, building) + floor;
   if (groundHeight == null) {
     const angle = (building.rotation || 0) * Math.PI / 180, pos = building.position || [0, 0];
-    const [x, y] = stair.at, c = Math.cos(angle), s = Math.sin(angle);
-    groundHeight = groundAt(plan, pos[0] + x * c - y * s, pos[1] + x * s + y * c);
+    const c = Math.cos(angle), s = Math.sin(angle);
+    const rotate = p => [c * p[0] - s * p[1], s * p[0] + c * p[1]];
+    const a = rotate(frame.a), worldFrame = { ...frame,
+      a: [a[0] + pos[0], a[1] + pos[1]], axis: rotate(frame.axis), out: rotate(frame.out) };
+    groundHeight = flightLow(plan, worldFrame, top0);
   }
-  const drop = Math.max(0, buildingBase(plan, building) + floor - groundHeight);
+  const drop = Math.max(0, top0 - groundHeight);
   const count = Math.max(1, Math.ceil(drop / ((stair.riser_in ?? 7) / 12)));
   const run = count * (stair.tread_in ?? 11) / 12;
   const point = (u, v) => frame.a.map((n, i) => n + frame.axis[i] * u + frame.out[i] * v);

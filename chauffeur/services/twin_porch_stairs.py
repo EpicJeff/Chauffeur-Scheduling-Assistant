@@ -5,7 +5,7 @@ import re
 
 from services.twin_fixtures import _building_base
 from services.twin_register import to_world
-from services.twin_terrain import ground_at
+from services.twin_terrain import ground_at, segment_intersection
 
 OPS = ('add_porch_stair', 'update_porch_stair', 'delete_porch_stair')
 FIELDS = ('at', 'width_ft', 'riser_in', 'tread_in', 'treads', 'rail', 'materials')
@@ -88,11 +88,36 @@ def porch_stair_frame(building, room, stair):
                 axis=side['axis'], out=side['out'], length=width, start=start)
 
 
+def _flight_low(model, building, frame, top0):
+    """Mirror flightLow/groundSamples over the lot-space top edge, just outside."""
+    angle = math.radians(building.get('rotation', 0))
+    c, s = math.cos(angle), math.sin(angle)
+    def rotate(p):
+        return [c*p[0] - s*p[1], s*p[0] + c*p[1]]
+    a = to_world(building, frame['a'])
+    axis, out = rotate(frame['axis']), rotate(frame['out'])
+    start = [a[i] + axis[i]*0 + out[i]*1e-5 for i in (0, 1)]
+    end = [a[i] + axis[i]*frame['length'] + out[i]*1e-5 for i in (0, 1)]
+    length = math.dist(start, end)
+    cuts = [0, 1]
+    if length:
+        cuts.extend(d/length for d in range(1, math.ceil(length)))
+        for layer in model.get('site', {}).get('terraces', []):
+            polygon = layer['polygon']
+            for p, q in zip(polygon, polygon[1:] + polygon[:1]):
+                hit = segment_intersection(start, end, p, q)
+                if hit is not None:
+                    t = math.dist(start, hit)/length
+                    cuts.extend((max(0, t-1e-7), min(1, t+1e-7)))
+    pads = model.get('site', {}).get('terraces', [])
+    return min([top0] + [ground_at(pads, [start[i] + (end[i]-start[i])*t for i in (0, 1)]) for t in cuts])
+
+
 def porch_stair_footprint(building, room, stair, porch=None, ground_height=None, *, model=None):
     """Flight rectangle in local feet, using the rendered base and lot ground.
 
     An explicit ground sample overrides the terrain lookup. Without a model,
-    the lot is flat. Keep the riser count in step with porch_stairs.js.
+    the lot is flat. Keep the riser count in step with stairFlight and porch_stairs.js.
     """
     frame = porch_stair_frame(building, room, stair)
     if frame is None:
@@ -102,9 +127,10 @@ def porch_stair_footprint(building, room, stair, porch=None, ground_height=None,
     floor = porch.get('floor')
     floor = (level.get('elevation', 0) if floor is None else floor) + room.get('floor_offset_ft', 0)
     model = model or {}
+    top0 = _building_base(model, building) + floor
     if ground_height is None:
-        ground_height = ground_at(model.get('site', {}).get('terraces', []), to_world(building, stair['at']))
-    drop = max(0, _building_base(model, building) + floor - ground_height)
+        ground_height = _flight_low(model, building, frame, top0)
+    drop = max(0, top0 - ground_height)
     count = max(1, math.ceil(drop / (stair.get('riser_in', 7) / 12)))
     run = count * stair.get('tread_in', 11) / 12
     def point(u, v):

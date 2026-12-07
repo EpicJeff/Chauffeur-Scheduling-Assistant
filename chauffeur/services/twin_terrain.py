@@ -17,6 +17,16 @@ def intersects(a, b, c, d):
             or any((on(a, b, c), on(a, b, d), on(c, d, a), on(c, d, b))))
 
 
+def segment_intersection(a, b, c, d):
+    """Point crossing, matching twin_ground.segmentIntersection (parallel -> None)."""
+    v, w, q = ([end[i] - start[i] for i in (0, 1)] for start, end in ((a, b), (c, d), (a, c)))
+    den = cross([0, 0], v, w)
+    if abs(den) < 1e-10:
+        return None
+    t, u = cross([0, 0], q, w) / den, cross([0, 0], q, v) / den
+    return [a[i] + t*v[i] for i in (0, 1)] if 0 <= t <= 1 and 0 <= u <= 1 else None
+
+
 def pad_error(pad):
     from services import twin_plan
     poly = pad.get('polygon')

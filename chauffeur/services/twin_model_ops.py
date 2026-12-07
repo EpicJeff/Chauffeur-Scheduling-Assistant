@@ -829,7 +829,7 @@ def _merge_joint(building, joint, before):
                 # the foot itself, so an untouched wall keeps its stairs.
                 nearest = None
                 for wall in building['walls']:
-                    if not _bounds_wall(room, wall, positions):
+                    if wall.get('state') in ('ghost', 'proposal') or not _bounds_wall(room, wall, positions):
                         continue
                     distance, t, _ = twin_porch_posts._project(
                         stair['at'], *(positions[j] for j in wall['joints']))
@@ -837,6 +837,19 @@ def _merge_joint(building, joint, before):
                             and (nearest is None or distance < nearest[0])):
                         nearest = distance, wall
                 if nearest is None or nearest[1] not in walls:
+                    # Its foot stays put, but the authored span must not reach
+                    # onto a disappearing side and then clamp around the new corner.
+                    side = twin_porch_stairs.stair_side(building, room, stair)
+                    if side is not None:
+                        along = sum((stair['at'][i] - side['a'][i]) * side['axis'][i] for i in (0, 1))
+                        half = stair.get('width_ft', 4)/2
+                        for wall in walls:
+                            points = [positions[j] for j in wall['joints']]
+                            if any(abs(sum((p[i] - side['a'][i]) * side['out'][i] for i in (0, 1))) > twin_porch_stairs.EPS for p in points):
+                                continue
+                            lo, hi = sorted(sum((p[i] - side['a'][i]) * side['axis'][i] for i in (0, 1)) for p in points)
+                            if min(along + half, hi) - max(along - half, lo) > twin_porch_stairs.EPS:
+                                raise Refused('Move or narrow the stairs first.')
                     continue
                 _, t, point = twin_porch_posts._project(stair['at'], a, b)
                 half = stair.get('width_ft', 4)/2
