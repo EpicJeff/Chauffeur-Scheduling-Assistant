@@ -50,9 +50,6 @@ for (const [label, [ref, want]] of Object.entries(expect)) {
 }
 assert.equal(transformCaps(plan, { kind: 'item', id: 'chair', building: 'b' }).frame.building, 'b');
 assert.equal(transformCaps(plan, light(1)).frame.building, null);
-// Piece 1 leaves structure to its existing handles; piece 2 turns these on.
-for (const ref of [{ kind: 'wall', id: 'w', building: 'b' }, { kind: 'room', id: 'r', building: 'b' }, { kind: 'building', id: 'b' }])
-  assert.equal(transformCaps(plan, ref), null, ref.kind);
 assert.equal(transformCaps(plan, { kind: 'planting', id: 'missing' }), null);
 console.log('PASS transform caps for placed things');
 """
@@ -109,9 +106,65 @@ assert.equal(transformOperation(plan, { kind: 'item', id: 'chair', building: 'b'
 console.log('PASS transform operations for placed things');
 """
 
+STRUCTURE_COMMON = COMMON + r"""
+const structure = structuredClone(plan), b = structure.buildings[0];
+structure.units='ft'; structure.schema=3;
+b.position=[40,-20]; b.rotation=30; b.base=2;
+b.levels[0].outline=[[0,0],[20,0],[20,20],[0,20]];
+b.joints=[[0,0],[20,0],[20,20],[0,20]].map((at,i)=>({id:'j'+i,level:'L',at}));
+b.walls=b.joints.map((j,i)=>({id:i===0?'w':'w'+i,level:'L',joints:[j.id,b.joints[(i+1)%4].id],from:j.at,to:b.joints[(i+1)%4].at,thickness:.5,height:9}));
+b.rooms[0].joints=b.joints.map(j=>j.id); b.rooms[0].floor_offset_ft=.5;
+b.rooms.push({id:'porch',kind:'porch',level:'L',polygon:[[0,-8],[20,-8],[20,0],[0,0]],joints:['p0','p1','j1','j0'],floor_offset_ft:-.5});
+b.joints.push({id:'p0',level:'L',at:[0,-8]},{id:'p1',level:'L',at:[20,-8]});
+b.walls.push({id:'pw',kind:'separator',level:'L',joints:['p0','p1'],from:[0,-8],to:[20,-8]},
+ {id:'pw1',kind:'separator',level:'L',joints:['p1','j1'],from:[20,-8],to:[20,0]},
+ {id:'pw2',kind:'separator',level:'L',joints:['j0','p0'],from:[0,0],to:[0,-8]});
+b.porches_detail=[{id:'porch',level:'L',floor:0,polygon:b.rooms[1].polygon,columns:[{at:[2,-7],size:.5}],stairs:[{at:[10,-8],width_ft:4,riser_in:7,tread_in:11,treads:true}]}];
+b.porches=structuredClone(b.porches_detail);
+b.openings=[{id:'door',kind:'door',wall:'w',at:5,width:3,sill:0,head:7},
+ {id:'window',kind:'window',wall:'w1',at:10,width:3,sill:2,head:6}];
+b.stairs=[{id:'stair',level:'L',from:[4,10],to:[16,10],width:3,rise_to:9,risers:15}];
+b.roofs=['gable','hip','shed','flat'].map((kind,i)=>({id:kind,kind,level:'L',area:[[0,0],[20,0],[20,20],[0,20]],plate:9,overhang:1,pitch:kind==='flat'?0:4,ridge:'x',low_side:'y0',
+ edges:['y0','x1','y1','x0'].map(side=>({setting:kind==='flat'?'level':kind==='gable'&&side[0]==='x'?'gable':'sloped',pitch:kind==='flat'?0:4}))}));
+b.roofs.push({...structuredClone(b.roofs[1]),id:'corner',area:[[0,0],[20,0],[20,10],[10,10],[10,20],[0,20]],edges:Array.from({length:6},()=>({setting:'sloped',pitch:4}))});
+b.openings.push({id:'gable-window',kind:'window',gable:{roof:'gable',edge:1},at:10,width:3,sill:1,head:3});
+const sr=(kind,id=kind)=>({kind,id,building:'b'});
+"""
+
+STRUCTURE = STRUCTURE_COMMON + r"""
+const axes=c=>[...Object.keys(c.move).filter(a=>c.move[a]).map(a=>'m'+a),...Object.keys(c.rotate).filter(a=>c.rotate[a]).map(a=>'r'+a),...Object.keys(c.scale).filter(a=>c.scale[a]).map(a=>'s'+a)].join(' ');
+for (const [kind,id,want] of [
+ ['building','b','mx my mz rz'],['room','r','mx my mz'],['room','porch','mx my mz'],['porch','porch','mx my mz'],
+ ['wall','w','my'],['opening','door','mx mz sx'],['opening','window','mx mz sx'],
+ ['opening','gable-window','mx mz sx'],
+ ...['gable','hip','shed','flat','corner'].map(id=>['roof',id,'mx my mz']),
+ ['porch_post','post:porch:0','mx my'],['porch_stair','pstair:porch:0','mx my'],['stair','stair','mx my rz']]) {
+ const c=transformCaps(structure,sr(kind,id));assert.ok(c,kind+id);assert.equal(axes(c),want,kind+id);
+ assert.equal(c.frame.building,kind==='building'?null:'b');
+}
+nearAll(transformCaps(structure,sr('room','r')).frame.origin,[10,10,.5],'room centre');
+nearAll(transformCaps(structure,sr('room','porch')).frame.origin,[10,-4,-.5],'porch centre');
+nearAll(transformCaps(structure,sr('wall','w')).frame.origin,[10,0,0],'wall handle');
+nearAll(transformCaps(structure,sr('opening','door')).frame.origin,[5,0,4],'door centre includes floor reference');
+nearAll(transformCaps(structure,sr('opening','gable-window')).frame.origin,[20,10,11],'gable opening centre');
+nearAll(transformCaps(structure,sr('roof','gable')).frame.origin,[10,10,9],'roof centre');
+nearAll(transformCaps(structure,sr('porch_post','post:porch:0')).frame.origin,[2,-7,-.5],'post centre');
+nearAll(transformCaps(structure,sr('porch_stair','pstair:porch:0')).frame.origin,[10,-8,-.5],'porch stair handle');
+nearAll(transformCaps(structure,sr('stair')).frame.origin,[10,10,4.5],'stair centre');
+near(transformCaps(structure,sr('opening','window')).frame.yaw,90,'wall heading');
+near(transformCaps(structure,sr('stair')).frame.yaw,0,'stair heading');
+const rotatedRoof=structuredClone(structure);rotatedRoof.buildings[0].roofs[0].roof_frame={origin:[0,0],angle:Math.PI/2};
+nearAll(transformCaps(rotatedRoof,sr('roof','gable')).frame.origin,[-10,10,9],'rotated roof centre');
+near(transformCaps(rotatedRoof,sr('roof','gable')).frame.yaw,90,'roof local heading');
+const ghost=structuredClone(structure);ghost.buildings[0].rooms[1].state='ghost';
+assert.equal(transformCaps(ghost,sr('porch_post','post:porch:0')),null);
+assert.equal(transformCaps(ghost,sr('porch_stair','pstair:porch:0')),null);
+console.log('PASS structure transform caps and origins');
+"""
+
 if __name__ == '__main__':
     only = sys.argv[1] if len(sys.argv) > 1 else None
-    for name, driver in (('caps', CAPS), ('ops', OPS)):
+    for name, driver in (('caps', CAPS), ('ops', OPS), ('structure', STRUCTURE)):
         if only and only != name:
             continue
         code, output = run_node(PRELUDE + driver, {'root': ROOT.as_posix()})

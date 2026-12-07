@@ -17,6 +17,42 @@ const NARROW = 'That would leave the door narrower than its wall.';
 const CROSS = 'That would cross another wall.';
 const cross = (a, b) => a[0] * b[1] - a[1] * b[0];
 
+// Stair edits keep the server's rise/run limits. A rigid move/turn also
+// checks its footprint against real walls before the gizmo draws it there.
+export function stairProblem(building, stair) {
+  const level = building.levels.find(l => l.id === stair.level), start = level?.elevation || 0;
+  const rise = stair.rise_to - start, d = delta(stair.to, stair.from), run = Math.hypot(...d);
+  if (rise <= 0) return 'The stair must reach above its starting level.';
+  if (rise > run + EPS) return 'Make the stair longer (maximum pitch is 45 degrees).';
+  if (rise < run * Math.tan(20 * Math.PI / 180) - EPS) return 'Make the stair shorter (minimum pitch is 20 degrees).';
+  const axis = d.map(v => v / run), normal = [-axis[1], axis[0]];
+  for (const wall of building.walls || []) {
+    if (wall.level !== stair.level || ['ghost', 'proposal'].includes(wall.state) || wall.kind === 'separator') continue;
+    const a = delta(wall.from, stair.from), z = delta(wall.to, stair.from);
+    const lo = [Math.min(dot(a, axis), dot(z, axis)), Math.min(dot(a, normal), dot(z, normal))];
+    const hi = [Math.max(dot(a, axis), dot(z, axis)), Math.max(dot(a, normal), dot(z, normal))];
+    const half = (wall.thickness || 0) / 2;
+    if (hi[0] + half <= EPS || lo[0] - half >= run - EPS || hi[1] + half <= -stair.width / 2 + EPS || lo[1] - half >= stair.width / 2 - EPS) continue;
+    // Clip the wall segment to the stair rectangle in its own frame.
+    let t0 = 0, t1 = 1;
+    for (const [dir, min, max] of [[axis, -half, run + half], [normal, -stair.width / 2 - half, stair.width / 2 + half]]) {
+      const x = dot(a, dir), v = dot(delta(z, a), dir);
+      if (Math.abs(v) < EPS) { if (x <= min + EPS || x >= max - EPS) t1 = -1; }
+      else { const ends = [(min - x) / v, (max - x) / v].sort((x, y) => x - y); t0 = Math.max(t0, ends[0]); t1 = Math.min(t1, ends[1]); }
+    }
+    if (t1 < t0 + EPS) continue;
+    const point = shifted(wall.from, delta(wall.to, wall.from).map(v => v * (t0 + t1) / 2));
+    const height = Math.max(0, Math.min(run, dot(delta(point, stair.from), axis))) / run * rise;
+    if (height >= (wall.height || level?.ceiling || 8) - EPS) continue;
+    const wallRun = Math.hypot(...delta(wall.to, wall.from)), along = Math.hypot(...delta(point, wall.from));
+    if ((building.openings || []).some(o => o.wall === wall.id && o.state !== 'ghost'
+      && along - stair.width / 2 >= o.at - o.width / 2 && along + stair.width / 2 <= o.at + o.width / 2
+      && height >= o.sill && height + 6 <= o.head && along <= wallRun)) continue;
+    return 'The stairs would run into a wall.';
+  }
+  return null;
+}
+
 // Same open-segment intersection and collinear overlap as twin_model_ops.
 function crosses(a, b, c, d) {
   const v = delta(b, a), w = delta(d, c), between = delta(c, a), denominator = cross(v, w);
@@ -532,6 +568,88 @@ function followLocalPosts(before, after) {
 
 function applyOne(plan, operation, mutable = false) {
   const copy = () => mutable ? plan : structuredClone(plan);
+  if (['move_building', 'rotate_building', 'move_roof', 'update_stair'].includes(operation.op)) {
+    const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
+    if (!b) throw new LocalMissing('That building is missing.');
+    if (operation.op === 'move_building') { b.position = [...operation.to]; b.position_from = 'person'; }
+    if (operation.op === 'rotate_building') {
+      if (operation.about) {
+        const a = (operation.rotation - (b.rotation || 0)) * Math.PI / 180, [x, y] = delta(b.position || [0, 0], operation.about);
+        b.position = [operation.about[0] + x * Math.cos(a) - y * Math.sin(a), operation.about[1] + x * Math.sin(a) + y * Math.cos(a)];
+      }
+      b.rotation = (operation.rotation % 360 + 360) % 360; b.position_from = 'person';
+    }
+    if (operation.op === 'update_stair') {
+      const stair = b.stairs?.find(s => s.id === operation.id);
+      if (!stair) throw new LocalMissing('That stair is missing.');
+      // This preview owns rigid gizmo edits; other stair fields keep their server path.
+      if (Object.keys(operation).some(k => !['op', 'building', 'id', 'from', 'to'].includes(k))) return null;
+      for (const field of ['from', 'to']) if (operation[field]) stair[field] = [...operation[field]];
+      const rise = stair.rise_to - (b.levels.find(l => l.id === stair.level)?.elevation || 0);
+      stair.risers = Math.ceil(rise / (7.5 / 12));
+      return { plan: preview, building: b.id, level: stair.level, touched: { stairs: [stair.id] } };
+    }
+    if (operation.op === 'move_roof') {
+      const roof = b.roofs?.find(r => r.id === operation.id);
+      if (!roof) throw new LocalMissing('That roof is missing.');
+      roof.area = roof.area.map(p => shifted(p, operation.by));
+      for (const p of Object.values(roof.support?.at || {})) p.splice(0, 2, ...shifted(p, operation.by));
+      if (roof.roof_frame) roof.roof_frame.origin = shifted(roof.roof_frame.origin, operation.by);
+      roof.edges.forEach((edge, i) => {
+        const a = roof.area[i], z = roof.area[(i + 1) % roof.area.length], axis = Math.abs(a[0] - z[0]) <= 1e-6 ? 0 : 1;
+        if ('wall_offset' in edge) edge.wall_offset += operation.by[axis];
+        if ('wall_along_offset' in edge) edge.wall_along_offset += operation.by[1 - axis];
+      });
+      for (const s of b.roof?.sections || []) if ((s.roof || s.id) === roof.id) {
+        s.rect = s.rect.map((v, i) => v + operation.by[i % 2]);
+        if (s.roof_frame) s.roof_frame.origin = shifted(s.roof_frame.origin, operation.by);
+        for (const p of Object.values(s.support?.at || {})) p.splice(0, 2, ...shifted(p, operation.by));
+        s.edges?.forEach((edge, i) => {
+          const axis = i % 2 === 1 ? 0 : 1;
+          if ('wall_offset' in edge) edge.wall_offset += operation.by[axis];
+          if ('wall_along_offset' in edge) edge.wall_along_offset += operation.by[1 - axis];
+        });
+      }
+      for (const list of ['items', 'anchors', 'devices']) for (const p of b[list] || []) if (p.host?.roof === roof.id && 'position' in p) {
+        try { p.position = hostPoint(b, p.host, p.offset || 0); } catch { /* Server judges missing hosts. */ }
+      }
+      const sections = new Set((b.roof?.sections || []).filter(s => (s.roof || s.id) === roof.id).map(s => s.id));
+      for (const p of b.openings || []) if (p.gable && (sections.has(p.section) || p.gable.roof === roof.id)) {
+        for (const [i, key] of ['x', 'y'].entries()) if (Number.isFinite(p[key])) p[key] += operation.by[i];
+        if (p.position) p.position = [...shifted(p.position.slice(0, 2), operation.by), p.position[2]];
+      }
+      return { plan: preview, building: b.id, level: roof.level, touched: { roofs: [roof.id] } };
+    }
+    return { plan: preview, building: b.id, level: null, touched: null };
+  }
+  if (operation.op === 'set' && ['base', 'floor_offset_ft'].includes(operation.field)) {
+    const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
+    const p = operation.field === 'base' ? b?.id === operation.id ? b : null : b?.rooms?.find(r => r.id === operation.id);
+    if (!p) throw new LocalMissing('That piece is missing.');
+    if (!Number.isFinite(operation.value) || Math.abs(operation.value) > (operation.field === 'base' ? 50 : 10)) return null;
+    p[operation.field] = operation.value;
+    return { plan: preview, building: b.id, level: p.level || null, touched: p === b ? null : { rooms: [p.id] } };
+  }
+  if (operation.op === 'set' && operation.field === 'plate') {
+    const building = plan.buildings.find(b => b.id === operation.building), roof = building?.roofs?.find(r => r.id === operation.id);
+    // Plate translates every plane, including compound roofs, without
+    // round-tripping their authored edge settings through one rectangle.
+    if (roof) {
+      if (['ghost', 'proposal'].includes(roof.state)) return null;
+      if (!Number.isFinite(operation.value) || operation.value <= 0 || operation.value > 1e5) return null;
+      const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
+      const next = b.roofs.find(r => r.id === roof.id);
+      const sections = (b.roof?.sections || []).filter(s => (s.roof || s.id) === roof.id);
+      const by = operation.value - (next.plate ?? sections.find(s => !s.dormer_of)?.plate);
+      next.plate = operation.value; (next.src ||= {}).person = true;
+      for (const s of sections) s.plate += by;
+      for (const choice of b.roof?.choices || []) if (sections.some(s => !s.dormer_of && (s.block || s.rect)?.every((v, i) => Math.abs(v - choice.rect?.[i]) < 1e-6))) choice.plate = operation.value;
+      for (const list of ['items', 'anchors', 'devices']) for (const p of b[list] || []) if (p.host?.roof === roof.id && 'position' in p) {
+        try { p.position = hostPoint(b, p.host, p.offset || 0); } catch { /* Server judges missing hosts. */ }
+      }
+      return { plan: preview, building: b.id, level: roof.level, touched: { roofs: [roof.id] } };
+    }
+  }
   if (STAIR_OPS.includes(operation.op)) {
     const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
     const porch = building && allPorches(building).find(p => p.id === operation.porch);

@@ -1348,6 +1348,16 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person'):
                 raise Refused(reason)
             return
     if kind == 'roof':
+        if op.get('field') == 'plate':
+            # A vertical translation preserves every plane and authored edge.
+            # Converting through one rectangle loses that contract on compound
+            # roofs (and needlessly rewrites asymmetric edge pitches).
+            value = _positive(op.get('value'))
+            if value == piece['plate']:
+                raise Refused('Nothing changed')
+            piece['plate'] = value
+            _person(piece)
+            return
         # Reuse the established field validation and window-bearing gable guard,
         # then translate the section's changed planes back to its area edges.
         flat = twin_model_bridge.flatten({'buildings': [building]})['buildings'][0]

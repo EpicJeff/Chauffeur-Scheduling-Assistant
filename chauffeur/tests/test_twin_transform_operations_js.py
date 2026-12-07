@@ -1,7 +1,7 @@
 """Extra transform regressions, including review fixes and local previews."""
 from pathlib import Path
 from twin_editor_dom import PRELUDE, run_node
-from test_twin_transform_caps_js import COMMON
+from test_twin_transform_caps_js import COMMON, STRUCTURE_COMMON
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = COMMON + r"""
@@ -164,7 +164,61 @@ assert.equal(transformOperation(axial,light(3),{rotate:{axis:'x',deg:30}}),null,
 console.log('PASS extended transform operations, previews, lamp anchors and bake scale');
 """
 
+STRUCTURE_DRIVER = STRUCTURE_COMMON + r"""
+const {applyLocal,moveProblem} = await import(file('static/twin/editor/local_ops.js'));
+const original=JSON.stringify(structure);
+const op=(kind,id,delta)=>transformOperation(structure,sr(kind,id),delta);
+const preview=o=>{assert.ok(o);const result=applyLocal(structure,o);assert.ok(result,'local preview for '+JSON.stringify(o));return result.plan.buildings[0];};
+let o=op('building','b',{move:[2,3,1]});assert.equal(o.op,'batch');let n=preview(o);nearAll(n.position,[42,-17],'site move');near(n.base,3,'base');
+o=op('building','b',{rotate:{axis:'z',deg:90}});n=preview(o);near(n.rotation,120,'building yaw');
+// The building turns about its footprint centre, as the lot editor does.
+nearAll(transformCaps({...structure,buildings:[n]},sr('building','b')).frame.origin,transformCaps(structure,sr('building','b')).frame.origin,'building pivot stays');
+for(const id of ['r','porch']) {o=op('room',id,{move:[0,0,1]});assert.equal(o.field,'floor_offset_ft');near(preview(o).rooms.find(r=>r.id===id).floor_offset_ft,(id==='r'?.5:-.5)+1,'floor lift');}
+o=op('room','r',{move:[1,1,0]});assert.equal(o.op,'move_room');nearAll(preview(o).joints.find(j=>j.id==='j0').at,[1,1],'room move');
+o=op('wall','w',{move:[7,-1,9]});assert.equal(o.op,'move_wall');nearAll(o.by,[0,-1],'wall normal projection');nearAll(preview(o).walls[0].from,[0,-1],'wall preview');
+assert.equal(op('wall','w',{move:[7,0,2]}),null);
+o=op('opening','window',{move:[9,2,1]});assert.equal(o.op,'resize_opening');n=preview(o);const w=n.openings[1];near(w.at,12,'along wall');near(w.sill,3,'sill');near(w.head,7,'head follows lift');
+o=op('opening','door',{scale:{axis:'x',factor:2}});near(preview(o).openings[0].width,6,'width');
+assert.equal(op('opening','window',{move:[9,0,0]}),null);
+o=op('opening','gable-window',{move:[4,1,1]});n=preview(o);near(n.openings[2].at,11,'gable slide');near(n.openings[2].head,4,'gable lift');
+for(const id of ['gable','hip','shed','flat','corner']) {o=op('roof',id,{move:[2,3,1]});assert.equal(o.op,'batch');n=preview(o);const roof=n.roofs.find(r=>r.id===id);nearAll(roof.area[0],[2,3],id+' moves');near(roof.plate,10,id+' lifts');}
+const legacyRoof=structuredClone(structure);delete legacyRoof.buildings[0].roofs[0].plate;
+legacyRoof.buildings[0].roof={sections:[{id:'gable',rect:[0,0,20,20],plate:9}]};
+n=applyLocal(legacyRoof,{op:'set',building:'b',id:'gable',field:'plate',value:10}).plan.buildings[0];
+near(n.roof.sections[0].plate,10,'legacy cached roof plate');
+o=op('porch_post','post:porch:0',{move:[1,0,7]});assert.equal(o.op,'update_porch_post');preview(o);
+o=op('porch_stair','pstair:porch:0',{move:[1,0,7]});assert.equal(o.op,'update_porch_stair');nearAll(preview(o).porches_detail[0].stairs[0].at,[11,-8],'porch stair moves');
+assert.equal(op('porch_stair','pstair:porch:0',{move:[0,.5,0]}),null,'snapped porch stair does not change');
+o=op('stair','stair',{move:[1,1,2]});assert.equal(o.op,'update_stair');nearAll(preview(o).stairs[0].from,[5,11],'stair move');
+o=op('stair','stair',{rotate:{axis:'z',deg:90}});n=preview(o);nearAll(n.stairs[0].from,[10,4],'stair turn from');nearAll(n.stairs[0].to,[10,16],'stair turn to');
+for(const [kind,id] of [['building','b'],['room','r'],['wall','w'],['opening','door'],['roof','gable'],['porch_post','post:porch:0'],['porch_stair','pstair:porch:0'],['stair','stair']]) {
+ assert.equal(op(kind,id,{move:[0,0,0]}),null);
+ assert.throws(()=>op(kind,id,{move:[NaN,0,0]}),/finite/);
+}
+assert.equal(op('stair','stair',{rotate:{axis:'z',deg:360}}),null);
+assert.equal(op('opening','door',{scale:{axis:'x',factor:1}}),null);
+const blockedStair=structuredClone(structure);
+blockedStair.buildings[0].walls.push({id:'blocker',level:'L',from:[0,5],to:[20,5],height:9,thickness:.5});
+assert.throws(()=>transformOperation(blockedStair,sr('stair'),{rotate:{axis:'z',deg:90}}),/wall/,'stair cannot turn through a wall');
+const diagonal=structuredClone(structure);diagonal.buildings[0].walls[1].to=[40,20];
+near(transformCaps(diagonal,sr('opening','window')).frame.yaw,45,'diagonal opening frame');
+near(transformOperation(diagonal,sr('opening','window'),{move:[3,1,0]}).at,10+Math.sqrt(8),'diagonal opening projects in building feet');
+for(const [kind,id,delta,reason] of [
+ ['opening','door',{move:[-10,0,0]},/wall/],['opening','door',{move:[0,0,-1]},/sill|floor/],
+ ['opening','door',{scale:{axis:'x',factor:10}},/wall/],['opening','door',{scale:{axis:'x',factor:0}},/positive/],
+ ['porch_stair','pstair:porch:0',{move:[0,-10,0]},/side|porch/],
+ ['stair','stair',{move:[0,-10,0]},/wall/],['building','b',{move:[0,0,60]},/50/],
+ ['room','r',{move:[0,0,20]},/10/],['roof','gable',{move:[0,0,-10]},/positive/],
+ ['room','r',{rotate:{axis:'z',deg:10}},/supported/]]) assert.throws(()=>op(kind,id,delta),reason);
+assert.equal(JSON.stringify(structure),original,'immutable structure operations');
+console.log('PASS structure operations, previews, projections, refusals and no-ops');
+"""
+
 if __name__ == '__main__':
     code, output = run_node(PRELUDE + DRIVER, {'root': ROOT.as_posix()}, timeout=90)
+    print(output)
+    assert code == 0, output
+
+    code, output = run_node(PRELUDE + STRUCTURE_DRIVER, {'root': ROOT.as_posix()}, timeout=90)
     print(output)
     assert code == 0, output

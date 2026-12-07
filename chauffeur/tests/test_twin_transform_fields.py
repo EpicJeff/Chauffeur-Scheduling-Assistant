@@ -29,6 +29,56 @@ def house():
 
 
 class TransformFields(unittest.TestCase):
+    def test_structure_operations_round_trip_and_preview(self):
+        from test_twin_transform_caps_js import STRUCTURE_COMMON
+        code, output = run_node(PRELUDE + STRUCTURE_COMMON + "console.log(JSON.stringify(structure));", {'root': ROOT.as_posix()})
+        self.assertEqual(code, 0, output)
+        from services import twin_model
+        source = twin_model.normalize(json.loads(output))[0]
+        code, output = run_node(PRELUDE + r"""
+const {transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const cases=[['building','b',{move:[1,2,1]}],['building','b',{rotate:{axis:'z',deg:20}}],
+ ['room','r',{move:[1,1,1]}],['room','porch',{move:[0,-1,1]}],['wall','w',{move:[9,-1,0]}],
+ ['opening','door',{move:[1,4,1]}],['opening','window',{scale:{axis:'x',factor:1.2}}],
+ ['opening','gable-window',{move:[4,1,1]}],
+ ...['gable','hip','shed','flat','corner'].map(id=>['roof',id,{move:[1,2,1]}]),
+ ['porch_post','post:porch:0',{move:[1,0,0]}],['porch_stair','pstair:porch:0',{move:[1,0,0]}],
+ ['stair','stair',{move:[1,1,0]}],['stair','stair',{rotate:{axis:'z',deg:90}}]];
+console.log(JSON.stringify(cases.map(([kind,id,delta])=>{
+ const operation=transformOperation(input.plan,{kind,id,building:'b'},delta);
+ const preview=applyLocal(input.plan,operation);assert.ok(preview,kind+id);
+ return {kind,id,operation,preview:preview.plan};
+})));
+""", {'root': ROOT.as_posix(), 'plan': twin_model_bridge.flatten(source)})
+        self.assertEqual(code, 0, output)
+        before = deepcopy(source)
+        for case in json.loads(output):
+            with self.subTest(kind=case['kind'], id=case['id']):
+                changed, _ = twin_model_ops.apply(source, case['operation'])
+                expected = case['preview']['buildings'][0]
+                actual = twin_model_bridge.flatten(changed)['buildings'][0]
+                kind, pid = case['kind'], case['id']
+                if kind == 'building':
+                    for field in ['base', 'position', 'rotation']:
+                        self.assertEqual(actual[field], expected[field])
+                elif kind in ('porch_post', 'porch_stair'):
+                    detail = next(p for p in changed['buildings'][0]['porches_detail'] if p['id'] == 'porch')
+                    preview = next(p for p in expected['porches_detail'] if p['id'] == 'porch')
+                    field = 'columns' if kind == 'porch_post' else 'stairs'
+                    self.assertEqual(detail[field][0]['at'], preview[field][0]['at'])
+                else:
+                    field = {'room':'rooms','wall':'walls','opening':'openings','roof':'roofs','stair':'stairs'}[kind]
+                    rows = changed['buildings'][0][field] if kind == 'roof' else actual[field]
+                    a = next(p for p in rows if p['id'] == pid)
+                    e = next(p for p in expected[field] if p['id'] == pid)
+                    keys = {'room':['polygon','floor_offset_ft'],'wall':['from','to'],
+                            'opening':['at','width','sill','head'],'roof':['area','plate','edges'],
+                            'stair':['from','to','rise_to']}[kind]
+                    for key in keys:
+                        self.assertEqual(a[key], e[key], (kind, pid, key))
+                self.assertEqual(source, before)
+
     def test_emitted_effect_operations_round_trip(self):
         source = house()
         fixtures = [
