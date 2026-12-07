@@ -1,3 +1,4 @@
+import { isSceneSearchTarget } from './scene_search_target.js';
 import { roomInQuestion } from './room_context.js';
 import { slotDragTarget, sendSlotDrag } from './slot_row.js';
 import { snapValue } from './snap.js';
@@ -868,7 +869,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     drag = null; suppressClick = false; if (browsePending) browse().catch(report);
   });
   listen(document, 'keydown', event => {
-    if (event.key !== 'Escape') return;
+    if (isSceneSearchTarget(event.target) || event.key !== 'Escape') return;
     if (chooser) dismiss();
     else if (selection && host.contains(document.activeElement) && (!dock || dock.current() === 'library')) select(null);
     else return;

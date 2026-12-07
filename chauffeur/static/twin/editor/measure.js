@@ -1,3 +1,4 @@
+import { isSceneSearchTarget } from './scene_search_target.js';
 import { snapTo } from './snap.js';
 import { feetInches } from './cards.js';
 import { hostPoint } from '../twin_hosts.js';
@@ -113,7 +114,7 @@ export function createMeasure({ view, getPlan, layer }) {
     points.push(p); draw(); note();
   }
   function escape(event) {
-    if (!armed || event.key !== 'Escape' || event.defaultPrevented
+    if (isSceneSearchTarget(event.target) || !armed || event.key !== 'Escape' || event.defaultPrevented
       || event.target.closest?.('input, textarea, select, [contenteditable="true"]')
       || document.querySelector('#cc-confirm-modal:not(.hidden), #cc-input-modal:not(.hidden), #cc-choice-modal:not(.hidden), dialog[open]')) return;
     disarm(); event.preventDefault(); event.stopImmediatePropagation();

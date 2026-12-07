@@ -1,3 +1,4 @@
+import { isSceneSearchTarget } from './scene_search_target.js';
 // One editor-only host. Content is adopted and returned intact, including drafts
 // and listeners. Install before tools so Escape never reaches their capture handlers.
 const el = id => document.getElementById(id);
@@ -53,7 +54,7 @@ export function mountDialogs({ signal } = {}) {
   // bubble must never act on the scene behind a modal.
   listen(el('editor-dialog'), 'keydown', event => event.stopPropagation());
   listen(document, 'keydown', event => {
-    if (!current || sharedPrompt() || event.defaultPrevented) return;
+    if (isSceneSearchTarget(event.target) || !current || sharedPrompt() || event.defaultPrevented) return;
     if (event.key === 'Escape') {
       event.preventDefault(); event.stopImmediatePropagation(); closeDialog(); return;
     }

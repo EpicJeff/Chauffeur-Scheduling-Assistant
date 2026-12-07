@@ -1,3 +1,4 @@
+import { isSceneSearchTarget } from './scene_search_target.js';
 import { snapTo } from './snap.js';
 import { report } from './api.js';
 import { heightAt } from '../twin_roof.js';
@@ -116,7 +117,7 @@ export function createRoofTools({ view, tools, getPlan, op, canEdit, panel, sign
   listen(el('roof-cancel'), 'click', cancel);
   for (const button of document.querySelectorAll('#editor-rail button:not(#rail-roof)')) listen(button, 'click', () => cancel(false));
   listen(document, 'keydown', event => {
-    if (event.key !== 'Escape' || !mode || event.defaultPrevented
+    if (isSceneSearchTarget(event.target) || event.key !== 'Escape' || !mode || event.defaultPrevented
       || event.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
     event.preventDefault(); event.stopImmediatePropagation(); cancel();
   }, { capture: true });
