@@ -465,6 +465,7 @@ export function grassMaterial(source, { field = true, shared = null, ring = null
     grassSalt:{value:0}, grassCell0:{value:.15}, grassOrigin:{value:new THREE.Vector2()},
     grassNear:{value:10}, grassFar:{value:130},
   };
+
   const uniforms = field
     ? { ...baseUniforms, grassRing: { value: ring ? new THREE.Vector2(ring[0], ring[1]) : new THREE.Vector2(0, 20) } }
     : baseUniforms;
@@ -496,7 +497,7 @@ export function grassMaterial(source, { field = true, shared = null, ring = null
   }
   const tintHook = grassTintHooks.get(baseUniforms);
   if (tintHook && uniforms !== baseUniforms) grassTintHooks.set(uniforms, tintHook);
-  const compile = (shader, unlit = false) => {
+  const compileVertex = shader => {
     Object.assign(shader.uniforms, uniforms);
     if (field) {
       shader.vertexShader = '#undef USE_INSTANCING\n' + VARYING +
@@ -507,7 +508,9 @@ export function grassMaterial(source, { field = true, shared = null, ring = null
         'uniform float grassNear; uniform float grassFar; uniform vec2 grassRing;\n' +
         GRASS_FIELD_GLSL + '\n' + shader.vertexShader;
       grassReplace(shader, 'vertexShader', '#include <color_vertex>', withoutInstanceColor());
-      grassReplace(shader, 'vertexShader', '#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+      // Place the clump at the top of main: MeshBasicMaterial (Wireframe) only
+      // includes beginnormal_vertex with an env map or skinning.
+      grassReplace(shader, 'vertexShader', 'void main() {', `void main() {
 uvec2 grassCellId = grassCell(grassBlock, gl_InstanceID);
 float grassSeed = grassCellSeed(grassCellId, grassSalt);
 vec2 grassPlan = grassCellRoot(grassCellId, grassSalt, grassOrigin, grassCell0);
@@ -517,7 +520,8 @@ vec3 grassWorld = (modelMatrix * vec4(grassRoot, 1.0)).xyz;
 float grassExposure = grassSample.b;
 float grassTurn = grassCellHash(grassCellId, grassSalt, 3u) * 6.2831853;
 float grassHeight = (0.68 + 0.42 * grassCellHash(grassCellId, grassSalt, 4u)) * grassSample.a;
-float grassCos = cos(grassTurn), grassSin = sin(grassTurn);
+float grassCos = cos(grassTurn), grassSin = sin(grassTurn);`);
+      grassReplace(shader, 'vertexShader', '#include <beginnormal_vertex>', `#include <beginnormal_vertex>
 objectNormal.y /= max(grassHeight, 1e-4);
 objectNormal.xz = vec2(grassCos * objectNormal.x + grassSin * objectNormal.z, -grassSin * objectNormal.x + grassCos * objectNormal.z);`);
       grassReplace(shader, 'vertexShader', '#include <begin_vertex>', `#include <begin_vertex>
@@ -588,8 +592,12 @@ float grassWindHeight = grassLook.x <= 2.0 ? grassLook.x : 2.0 + (grassLook.x - 
 vec2 wind = grassWind * .28 * gust * grassShape.x*grassShape.x * grassWindHeight * grassScale*(1.0-grassJoint);
 transformed.xz += vec2(dot(instanceMatrix[0].xz, wind), dot(instanceMatrix[2].xz, wind)) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz),1e-6);
 vGrass = vec4(grassShape.xy, grassSeed, .5+.5*sin(grassRoot.x*.037+sin(grassRoot.z*.041)*2.0));
+
 vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, .8*smoothstep(${GRASS_FULL_METRES.toFixed(1)}, ${GRASS_THIN_METRES.toFixed(1)}, grassDistanceWorld), grassLook.w);`);
     }
+  };
+  const compile = (shader, unlit = false) => {
+    compileVertex(shader);
     shader.fragmentShader = VARYING + 'uniform vec3 grassSpecies; uniform vec3 grassTint; uniform sampler2D grassMap; uniform float grassHasMap;\n' + shader.fragmentShader;
     grassReplace(shader, 'fragmentShader', '#include <color_fragment>', `#include <color_fragment>
 vec3 lawn = grassTint;
@@ -617,13 +625,22 @@ diffuseColor.rgb *= lawn * mix(lawnPatch * lawnBlade * lawnTip, vec3(1.0), vGras
   };
   const programKey = field ? 'yard-grass-field-1' : 'yard-grass-joint-1';
   material.onBeforeCompile = shader => compile(shader);
+
   material.customProgramCacheKey = () => programKey;
   const unlitHook = {hook:shader => compile(shader,true), key:() => programKey + '|matcap'};
+  const clayHook = {hook:shader => {
+    compileVertex(shader);
+    grassReplace(shader, 'fragmentShader', '#include <normal_fragment_begin>',
+      '#include <normal_fragment_begin>\nnormal *= gl_FrontFacing ? 1.0 : -1.0;');
+  }, key:() => programKey + '|clay'};
+  const wireHook = {hook:shader => compileVertex(shader), key:() => programKey + '|wire'};
   const attach = target => {
     target.userData.seasonLawn = true;
     target.userData.grassField = field;
     Object.defineProperty(target.userData,'grassUniforms',{value:uniforms});
     Object.defineProperty(target.userData,'unlitHook',{value:unlitHook});
+    Object.defineProperty(target.userData,'clayHook',{value:clayHook});
+    Object.defineProperty(target.userData,'wireHook',{value:wireHook});
   };
   attach(material);
   const clone = material.clone;

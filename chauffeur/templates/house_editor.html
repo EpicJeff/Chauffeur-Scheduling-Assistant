@@ -147,12 +147,23 @@
         </div>
       </div>
       <p id="editor-camera-help">3D: Right-drag look · WASD/QE fly while right is held · Right + wheel speed · Middle-drag pan · Alt + left-drag orbit. Orthographic: Right/middle-drag pan · Wheel zoom toward cursor · Alt + left-drag back to 3D · Numpad 7 Top, 1 Front (Ctrl Back), 3 Right (Ctrl Left), 5 toggle 3D.</p>
+      <div class="editor-camera-row" role="group" aria-label="Game view">
+        <span>Game view</span>
+        <div><button type="button" data-editor-game-view aria-pressed="false" title="Toggle Game view (G)">Game view</button></div>
+      </div>
+      <div id="editor-mode" class="editor-camera-row" role="group" aria-label="Mode" aria-describedby="editor-mode-help">
+        <span>Mode</span>
+        <div>{% for mode, label in [('lit', 'Lit'), ('unlit', 'Unlit'), ('wireframe', 'Wireframe'), ('litwire', 'Lit wireframe'), ('clay', 'Clay')] %}
+          <button type="button" data-editor-mode="{{ mode }}" aria-pressed="{{ 'true' if mode == 'lit' else 'false' }}">{{ label }}</button>
+        {% endfor %}</div>
+        <p id="editor-mode-help">Lit is full light; Unlit is fastest; Wireframe and Lit wireframe show edges; Clay shows shape and shadows.</p>
+      </div>
       <div id="editor-lighting" role="group" aria-label="Lighting" aria-describedby="editor-lighting-help">
         <span>Lighting</span>
-        <div>{% for mode, label in [('day', 'Day'), ('night', 'Night'), ('now', 'Now'), ('unlit', 'Unlit (fast)'), ('live', 'Live weather')] %}
+        <div>{% for mode, label in [('day', 'Day'), ('night', 'Night'), ('now', 'Now'), ('live', 'Live weather')] %}
           <button type="button" data-editor-lighting="{{ mode }}" aria-pressed="{{ 'true' if mode == 'day' else 'false' }}">{{ label }}</button>
         {% endfor %}</div>
-        <p id="editor-lighting-help">Day/Night/Now light the house; Unlit is fastest. Live weather shows the current weather.</p>
+        <p id="editor-lighting-help">Day, Night and Now light the house; Live weather shows the current weather.</p>
       </div>
     </nav>
       </details>

@@ -254,6 +254,19 @@ def seed_ortho_views():
     twin_store.update_model(lambda before: twin_model_bridge.assemble(demo_plan())[0], 'edit', note='demo orthographic views')
 
 
+def seed_view_modes():
+    """Demo cottage with a synthetic tree and pool so every view mode exercises cutouts, water and glass."""
+    _require_demo_storage('demo view modes seed')
+    from services import twin_model_bridge, twin_store
+    plan = demo_plan()
+    site = plan.setdefault('site', {})
+    site.setdefault('planting', []).append(
+        dict(id='demo-oak', kind='tree', preset='Oak Small', at=[28, -10], height=14, seed=7))
+    site.setdefault('pool', dict(
+        id='demo-pool', polygon=[[-6, -18], [4, -18], [4, -10], [-6, -10]], depth=4, coping=1))
+    twin_store.update_model(lambda before: twin_model_bridge.assemble(plan)[0], 'edit', note='demo view modes')
+
+
 def seed_porch_corners():
     _require_demo_storage('demo porch corners seed')
     from services import twin_store
