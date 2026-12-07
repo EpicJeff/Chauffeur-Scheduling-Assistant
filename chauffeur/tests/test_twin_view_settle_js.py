@@ -201,7 +201,7 @@ await test('snapped_effect_refreshes_when_pad_or_pool_host_moves',async()=>{
    const changed=kind==='pool'?next.site.pool:next.site.terraces[0];
    changed.polygon[1][1]=14;
    const result=await v.settle(next);
-   assert.equal(result.path,'deform');assert.equal(generations,0);assert.notEqual(v.effects.group,old.group);
+   assert.equal(result.path,'patch','site edits report the scoped site patch');assert.equal(generations,0);assert.notEqual(v.effects.group,old.group);
    assert.notDeepEqual(v.effects.fixtures[0].path,old.fixtures[0].path,'outward placement follows host boundary');
    assert.equal(old.group.parent,null);
   }finally{v.dispose();}
@@ -212,7 +212,7 @@ await test('ground_referenced_effect_refreshes_when_pad_height_changes',async()=
  p.effect_fixtures=[effect()];const v=await mount(p);try{
   const old=v.effects,next=structuredClone(v.plan);next.site.terraces[0].height=3;
   const result=await v.settle(next);
-  assert.equal(result.path,'deform');assert.equal(generations,0);assert.notEqual(v.effects.group,old.group);
+  assert.equal(result.path,'patch','site edits report the scoped site patch');assert.equal(generations,0);assert.notEqual(v.effects.group,old.group);
   assert.deepEqual(v.effects.fixtures[0].position,[20,20,3]);
  }finally{v.dispose();}
 });
@@ -281,12 +281,13 @@ await test('item_preview_scale_rotation_and_cancel_match_cold_without_generation
    for(const {o,g,arrays} of buffers){assert.equal(o.geometry,g);for(const [name,array] of Object.entries(arrays))assert.equal(g.attributes[name].array,array);}
    const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
   }
-  // Axis-scale and other unsupported preview shapes still use generation;
-  // proving uniform scale/yaw must not remove their previous safety repair.
+  // Axis-scale has no vertex preview; release replaces only the object's
+  // cold owner while retaining both building levels.
   const next=structuredClone(baseline);next.buildings[0].items[0].scale_axes=[1.3,1,1];reset();
   v.rebuildLevel('a','L1',next,{items:['moving']});assert.equal(v.hasPendingPreview(),true);
-  assert.equal((await v.settle(next)).path,'rebuild');assert.equal(generations,1);
-  assert.equal(v.hasPendingPreview(),false);assert.equal(v.groups.levels['b:L1'],other);
+  assert.equal((await v.settle(next)).path,'patch');assert.equal(generations,0);
+  assert.equal(v.hasPendingPreview(),false);assert.equal(v.groups.levels['a:L1'],group);assert.equal(v.groups.levels['b:L1'],other);
+  while(v.yardSettling)await new Promise(r=>setTimeout(r,5));
   const settled=await v.verifyParity();assert.equal(settled.ok,true,JSON.stringify(settled.diffs));
  }finally{v?.dispose();delete kit.manifest[asset];GLTFLoader.prototype.loadAsync=original;globalThis.fetch=fetchBefore;}
 });

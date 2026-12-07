@@ -412,7 +412,7 @@ export async function boot() {
       refreshPending.clear(); refreshTopLevel = false;
       cancelEditCheck();
     }
-    if ((result.path === 'deform' || result.path === 'patch' && !info.correction) && !provenOp(info.op ?? null)) {
+    if ((result.path === 'deform' || result.path === 'patch' && (!info.correction || result.siteOnly)) && !provenOp(info.op ?? null)) {
       // Top-level effects/yard edits can also leave generated geometry stale.
       // With no level owner, rebuild against the current plan to refresh those domains.
       if (info.correction) {
