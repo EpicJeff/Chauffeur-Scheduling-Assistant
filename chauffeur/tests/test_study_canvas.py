@@ -723,6 +723,13 @@ def scenario_public_export():
         check(sc.public_export(url) == (target, name, export), 'public export: ' + url)
 
 
+def scenario_export_refused_normalization():
+    check(sc.export_refused(b'ok', 'text/plain', 'https://accounts.google.com./login', False), 'trailing-dot sign-in host refused')
+    check(sc.export_refused(b'ok', None, 'https://ACCOUNTS.GOOGLE.COM./login', False), 'sign-in host refused without MIME')
+    check(not sc.export_refused(b'ok', None, 'https://public.example/file', True), 'missing MIME alone is not refusal')
+    check(sc.export_refused(b'<html>Login</html>', None, 'https://docs.google.com/export', True), 'HTML refusal detected without MIME')
+
+
 def scenario_read_link_mappings():
     mappings = [
         ('https://docs.google.com/document/d/doc/edit', 'https://docs.google.com/document/d/doc/export?format=txt'),
@@ -1027,7 +1034,8 @@ def scenario_link_content_and_refresh_regressions():
     check(_materials()[child['canvas_item_id']]['meta']['gone'], 'upgrade reread applies removed link detection')
 
 
-SCENARIOS = [scenario_collect_links, scenario_public_fetch_guards, scenario_public_export, scenario_read_link_mappings,
+SCENARIOS = [scenario_collect_links, scenario_public_fetch_guards, scenario_public_export,
+             scenario_export_refused_normalization, scenario_read_link_mappings,
              scenario_link_feed_host_normalization, scenario_link_transient_failure_preserves_text,
              scenario_external_url_change_without_timestamp, scenario_malformed_link_metadata_refresh,
              scenario_link_rows_and_lifecycle, scenario_link_caps_and_failure_isolation,

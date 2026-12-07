@@ -3,13 +3,13 @@
 No key means no API traffic. Network/model failures are plain statuses; a
 failed refresh preserves the parent's previous source and standards.
 """
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextvars
 import datetime as dt
 import hashlib
 import json
 import re
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import requests
 
@@ -368,8 +368,10 @@ def read_standards_link(member_id, class_id, url, *, now=None):
         content, mime, final_url = fetched
         if study_canvas.export_refused(content, mime, final_url, export):
             return _failure(class_id, 'refused')
-        final_name = urlsplit(final_url).path
-        text = study_canvas.extract_text(content, mime, name if export and '.' not in final_name else final_name,
+        final_name = unquote(urlsplit(final_url).path.rsplit('/', 1)[-1])
+        if export:
+            final_name = final_name if '.' in final_name and '.' not in name else name
+        text = study_canvas.extract_text(content, mime, final_name,
                                         max_chars=MAX_LINK_CHARS)
         if text is None and 'html' in mime.casefold():
             text = study_canvas.html_text(content.decode('utf-8', errors='replace'), max_chars=MAX_LINK_CHARS)
@@ -377,29 +379,39 @@ def read_standards_link(member_id, class_id, url, *, now=None):
         return _failure(class_id, 'error')
     if not text:
         return _failure(class_id, 'not found')
-    text, rows = text[:MAX_LINK_CHARS], []
+    text = text[:MAX_LINK_CHARS]
+    chunk_rows = [None] * ((len(text) + LINK_CHUNK - 1) // LINK_CHUNK)
+    failure = None
     now = study_aids._now(now)
     settings = storage.get_settings() or {}
     grade = current_grade(storage.get_member(member_id), now.date())
     try:
         with ThreadPoolExecutor(max_workers=4) as executor:
-            futures = []
-            for start in range(0, len(text), LINK_CHUNK):
-                payload = {'text': text[start:start + LINK_CHUNK]}
-                if grade is not None:
-                    payload['grade'] = grade
-                futures.append(executor.submit(contextvars.copy_context().run,
-                    study_aids._pool_call, 'study_standards_split',
-                    json.dumps(payload, ensure_ascii=False), True, now, settings))
-            # Collect in document order; a failure never saves partial standards.
-            for future in futures:
-                reply = future.result()
-                if reply.get('error') or reply.get('deferred') or reply.get('no_key'):
-                    return _failure(class_id, 'no key' if reply.get('no_key') else 'error')
-                rows.extend(sanitize(reply.get('standards')))
+            futures = {}
+            try:
+                for index, start in enumerate(range(0, len(text), LINK_CHUNK)):
+                    payload = {'text': text[start:start + LINK_CHUNK]}
+                    if grade is not None:
+                        payload['grade'] = grade
+                    future = executor.submit(contextvars.copy_context().run,
+                        study_aids._pool_call, 'study_standards_split',
+                        json.dumps(payload, ensure_ascii=False), True, now, settings)
+                    futures[future] = index
+                for future in as_completed(futures):
+                    reply = future.result()
+                    if reply.get('error') or reply.get('deferred') or reply.get('no_key'):
+                        failure = 'no key' if reply.get('no_key') else 'error'
+                        break
+                    chunk_rows[futures[future]] = sanitize(reply.get('standards'))
+            finally:
+                # Cancel queued work before the executor waits for active calls.
+                for pending in futures:
+                    pending.cancel()
     except Exception:
         return _failure(class_id, 'error')
-    rows = sanitize(rows)
+    if failure:
+        return _failure(class_id, failure)
+    rows = sanitize([row for chunk in chunk_rows for row in chunk])
     if not rows:
         return _failure(class_id, 'not found')
     return _save(member_id, class_id, 'link:' + url, rows, now)

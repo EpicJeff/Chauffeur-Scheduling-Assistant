@@ -240,10 +240,10 @@ def public_export(url) -> tuple[str, str, bool]:
 
 def export_refused(content, mime, final_url, export) -> bool:
     """Reject Google sign-in and exports returned as HTML instead of a file."""
-    is_html = mime.split(';', 1)[0].strip().lower() in ('text/html', 'application/xhtml+xml')
+    is_html = (mime or '').split(';', 1)[0].strip().lower() in ('text/html', 'application/xhtml+xml')
     # Some export refusals omit the HTML content type.
     looks_html = content.lstrip().lower().startswith((b'<!doctype html', b'<html'))
-    return urlsplit(final_url).hostname == 'accounts.google.com' or (export and (is_html or looks_html))
+    return (urlsplit(final_url).hostname or '').lower().rstrip('.') == 'accounts.google.com' or (export and (is_html or looks_html))
 
 
 def read_link(base, token, course_id, url) -> tuple[str, int | None, str | None]:
