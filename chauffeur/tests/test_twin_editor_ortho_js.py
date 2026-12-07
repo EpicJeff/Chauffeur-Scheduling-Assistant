@@ -100,10 +100,31 @@ await test('numpad_ignores_disabled_controls_repeats_and_alt_meta_chords',()=>{
     try {num(code);assert.equal(view.orthoName(),'left');} finally {ctl.enabled=true;}
   }
 });
-await test('ortho_sky_is_solid_and_celestials_hidden_only_during_render_even_on_error',()=>{
+await test('ortho_sky_is_solid_and_celestials_hidden_only_during_render_even_on_error',async()=>{
+  const {sampleRadiance}=await import(file('static/twin/sky/atmosphere.js'));
+  const {resolveSite,previewDate,modelDirection}=await import(file('static/twin/sky/look.js'));
+  const {sunPosition,moonPosition,moonIllumination}=await import(file('static/twin/sky/ephemeris.js'));
+  const ACES_IN=new THREE.Matrix3().set(.59719,.35458,.04823,.076,.90834,.01566,.0284,.13383,.83777);
+  const ACES_OUT=new THREE.Matrix3().set(1.60475,-.53108,-.07367,-.10208,1.10813,-.00605,-.00327,-.07276,1.07602);
+  const aces=(rgb,exposure)=>{
+    const v=new THREE.Vector3(...rgb).multiplyScalar(exposure/.6).applyMatrix3(ACES_IN);
+    const fit=x=>(x*(x+.0245786)-.000090537)/Math.max(x*(.983729*x+.432951)+.238081,1e-4);
+    v.set(fit(v.x),fit(v.y),fit(v.z)).applyMatrix3(ACES_OUT);
+    return v.toArray().map(c=>Math.max(0,Math.min(1,c)));
+  };
   const renderer=view.renderer3,draw=renderer.render,sky=view.scene.getObjectByName('twin-celestial');assert.ok(sky);
+  const hemi=view.scene.children.find(o=>o.isHemisphereLight);assert.ok(hemi);
   const colours={};
+  const stamp='2026-12-07T17:00:00Z';
+  const expectedRadiance=(mode,dir)=>{
+    const now=new Date(stamp),located=resolveSite(plan.site||{},now),date=previewDate(now,mode,located);
+    const solar=sunPosition(date,located.lat,located.lon),lunar=moonPosition(date,located.lat,located.lon);
+    return sampleRadiance(dir,{sunDir:modelDirection(solar.azimuth,solar.altitude,located.front_bearing_deg),
+      moonDir:modelDirection(lunar.azimuth,lunar.altitude,located.front_bearing_deg),
+      moonFraction:moonIllumination(date).fraction,overcast:0,fog:0});
+  };
   try {
+    view.setClock(stamp);
     for(const mode of ['day','night','now','live']) {
       renderer.render=draw;view.setLiveWeather(mode==='live');view.setTime(mode==='live'?'now':mode);view.setUnlit(false);
       const background=view.scene.background,visible=sky.visible,matrixAuto=view.scene.matrixWorldAutoUpdate;
@@ -129,7 +150,46 @@ await test('ortho_sky_is_solid_and_celestials_hidden_only_during_render_even_on_
       view.setPerspective();view.render();assert.ok(seen>0);
     }
     assert.ok(!colours.day.equals(colours.night),'Day and Night use their own lighting colours');
-  } finally {renderer.render=draw;view.setLiveWeather(false);view.setTime('day');}
+    // Horizon radiance (tone-mapped), not timeLook.skyColor (normalized zenith blue).
+    renderer.render=draw;view.setLiveWeather(false);view.setTime('day');
+    const dayHemi=hemi.color.clone();
+    assert.ok(Math.abs(colours.day.b-dayHemi.b)>.15,'Day ortho sky must not be normalized zenith skyColor');
+    const sideDirs={front:[0,0,-1],back:[0,0,1],left:[1,0,0],right:[-1,0,0],top:[0,0,-1]};
+    const sideColours={};
+    for(const [name,dir] of Object.entries(sideDirs)) {
+      const want=aces(expectedRadiance('day',dir),renderer.toneMappingExposure);
+      let seen=null;
+      renderer.render=function(scene,camera){if(scene===view.scene)seen=scene.background.clone();return draw.call(this,scene,camera);};
+      view.setOrtho(name);view.render();assert.ok(seen);sideColours[name]=seen;
+      seen.toArray().forEach((c,i)=>near(c,want[i],1e-4));
+    }
+    assert.ok(!sideColours.front.equals(sideColours.left),'Front and Left sample their own horizon directions');
+    assert.ok(!sideColours.front.equals(sideColours.back),'Front and Back sample their own horizon directions');
+    assert.ok(sideColours.top.equals(sideColours.front),'Top uses a horizontal horizon direction');
+    // Night must be dark, not blue skyColor.
+    renderer.render=draw;view.setTime('night');
+    const nightWant=aces(expectedRadiance('night',[0,0,-1]),renderer.toneMappingExposure);
+    colours.night.toArray().forEach((c,i)=>near(c,nightWant[i],1e-4));
+    assert.ok(Math.max(...colours.night.toArray())<.05,'Night ortho sky must be dark');
+    assert.ok(hemi.color.b>.9,'Sanity: skyColor stays peak-normalized blue at night');
+    // Through post.js (high tier), RenderPass receives linear horizon radiance so OutputPass tone-maps it once like the 3D cube.
+    const savedClock=clock,savedSearch=location.search;clock=null;location.search='?test=1&tier=high';
+    const highView=await mountTwin(new Element(),{plan,kit,tier:'high',bake:false});
+    location.search=savedSearch;clock=savedClock;
+    try {
+      assert.ok(highView.post,'high tier mounts post');
+      highView.setClock(stamp);highView.setTime('day');highView.setOrtho('front');
+      const highDraw=highView.renderer3.render;let beautyBg=null;
+      highView.renderer3.render=function(scene,camera){
+        if(scene===highView.scene&&!scene.overrideMaterial)beautyBg=scene.background.clone();
+        return highDraw.call(this,scene,camera);
+      };
+      highView.render();assert.ok(beautyBg?.isColor);
+      const wantLinear=expectedRadiance('day',[0,0,-1]);
+      beautyBg.toArray().forEach((c,i)=>near(c,wantLinear[i],1e-4));
+      highView.renderer3.render=highDraw;
+    } finally {highView.dispose();}
+  } finally {renderer.render=draw;view.setLiveWeather(false);view.setClock(null);view.setTime('day');}
 });
 await test('camera_row_clicks_and_shortcuts_sync_pressed_state',()=>{
   const buttons=[...document.querySelectorAll('[data-editor-view]')];assert.equal(buttons.length,6);

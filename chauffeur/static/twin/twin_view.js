@@ -289,7 +289,29 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let viewing = null;
   let shadowAutoUpdate;
   let clock = null, previewIdle = null, timeTimer = null, timeLook = null, lastShadowUpdate = -Infinity;
-  const orthoBackground = new THREE.Color();
+  const ORTHO_HORIZON_DIRS = { front: [0, 0, -1], back: [0, 0, 1], left: [1, 0, 0], right: [-1, 0, 0] };
+  const orthoBackgrounds = {
+    front: new THREE.Color(), back: new THREE.Color(), left: new THREE.Color(), right: new THREE.Color(),
+  };
+  // r187 ACESFilmicToneMapping for Color backgrounds: post.js linearBackground()
+  // inverts ACES before RenderPass and OutputPass re-applies it, while the plain
+  // low-tier canvas clears directly without tone mapping. Pre-tone-mapping the
+  // horizon radiance matches the 3D skybox on both paths.
+  const ACES_INPUT = new THREE.Matrix3().set(.59719, .35458, .04823, .076, .90834, .01566, .0284, .13383, .83777);
+  const ACES_OUTPUT = new THREE.Matrix3().set(1.60475, -.53108, -.07367, -.10208, 1.10813, -.00605, -.00327, -.07276, 1.07602);
+  const orthoToneScratch = new THREE.Vector3();
+  function toneMapOrthoSky(radiance, target) {
+    const clamp = v => Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+    if (renderer3.toneMapping !== THREE.ACESFilmicToneMapping) {
+      return target.setRGB(clamp(radiance.r), clamp(radiance.g), clamp(radiance.b));
+    }
+    const exposure = Number.isFinite(renderer3.toneMappingExposure) ? Math.max(0, renderer3.toneMappingExposure) : 1;
+    orthoToneScratch.set(Math.max(0, radiance.r), Math.max(0, radiance.g), Math.max(0, radiance.b))
+      .multiplyScalar(exposure / .6).applyMatrix3(ACES_INPUT);
+    const fit = x => (x * (x + .0245786) - .000090537) / Math.max(x * (.983729 * x + .432951) + .238081, 1e-4);
+    orthoToneScratch.set(fit(orthoToneScratch.x), fit(orthoToneScratch.y), fit(orthoToneScratch.z)).applyMatrix3(ACES_OUTPUT);
+    return target.setRGB(clamp(orthoToneScratch.x), clamp(orthoToneScratch.y), clamp(orthoToneScratch.z));
+  }
   let nightBrightness = readNightBrightness();
   const clockNow = () => clock ? new Date(clock) : new Date();
   let liveLamps = false;
@@ -828,10 +850,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     let picture;
     try {
       // Cube skyboxes and eye-centred celestial meshes assume perspective.
-      // A solid lighting colour uses the existing post tone mapping, with no
+      // Use the cached, tone-mapped horizon radiance for the view direction
+      // (sampled once per lighting/time change in applyTimeLook), with no
       // sky draw or new program. Keep the viewer's sky intact between frames.
       if (orthoEditing && !state.unlit) {
-        scene.background = orthoBackground.setRGB(...timeLook.skyColor);
+        scene.background = orthoBackgrounds[view.orthoName()] || orthoBackgrounds.front;
         sky.object.visible = false;
       }
       // The pool's mirror image belongs to this frame's camera.
@@ -3105,6 +3128,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     ambient.intensity = timeLook.ambient;
     ambient.color.setRGB(...timeLook.skyColor); ambient.groundColor.setRGB(...timeLook.groundColor);
     renderer3.toneMappingExposure = timeLook.exposure;
+    for (const [name, dir] of Object.entries(ORTHO_HORIZON_DIRS)) {
+      toneMapOrthoSky(sky.horizon(dir), orthoBackgrounds[name]);
+    }
     for (const [light, position] of [[sun, solar], [moon, lunar]]) {
       const [x, y, z] = modelDirection(position.azimuth, position.altitude, located.front_bearing_deg);
       const radius = Math.max(bounds.span * FT * 2, 40);
