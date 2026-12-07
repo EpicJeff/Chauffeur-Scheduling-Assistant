@@ -17,7 +17,6 @@ export function mountGameView(view, host, { storage, signal } = {}) {
       button.setAttribute('aria-pressed', String(choice));
     });
     try { storage?.setItem(KEY, String(choice)); } catch { /* Still usable without storage. */ }
-    view.render?.();
     return choice;
   }
   host.addEventListener('click', event => {

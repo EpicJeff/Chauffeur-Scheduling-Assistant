@@ -901,7 +901,8 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     // A passive piece press still clicks/selects. In the editor a mouse drag
     // starts a marquee at the threshold point; touch keeps its camera path.
     gesture = { x: event.clientX, y: event.clientY, pointerId, selecting: true, enabled: controlsBeforePress };
-    if (!body?.building) return;
+    // Game view refused the group gizmo: a multi-selection press only selects.
+    if (!body?.building || view.gameView?.() && selectionStore.members().length > 1) return;
     onInteract?.();
     const anchor = pieceAnchor(body); if (!anchor) return;
     if (hasHandles(anchor.record)) return;
