@@ -30,7 +30,7 @@ def test_merge_clear_replace_batch_and_input_unchanged():
     assert words == 'Changed the lawn look.'
     assert base == original
     changed, _ = ops.apply(changed, operation(values={'scale': 99, 'cut': None}))
-    assert changed['site']['look']['lawn'] == {'tint': '#abcdef', 'scale': 2}
+    assert changed['site']['look']['lawn'] == {'tint': '#abcdef', 'width_mm': 12}
     changed, words = ops.apply(changed, operation('water', {'waves': .8}))
     assert words == 'Changed the water look.'
     changed, _ = ops.apply(changed, operation(replace=True))
@@ -83,7 +83,7 @@ def test_replace_requires_a_boolean_and_refuses_atomically():
                 raise AssertionError(f'Invalid replace accepted: {replace!r}')
             assert base == before
     changed, _ = ops.apply(base, operation(values={'scale': 1.5}, replace=False))
-    assert changed['site']['look']['lawn'] == {'cut': .7, 'seed': 42, 'scale': 1.5}
+    assert changed['site']['look']['lawn'] == {'cut': .7, 'seed': 42, 'width_mm': 4.5}
     cleared, _ = ops.apply(base, operation(replace=True))
     assert 'look' not in cleared['site']
 

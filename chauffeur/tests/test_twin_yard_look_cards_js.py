@@ -89,6 +89,52 @@ await test('saving a slider canonicalizes the saved legacy type and keeps other 
  assert.equal(plan.site.look.lawn.type,'meadow');
  assert.ok(!('type' in applyLocal(result.plan,{op:'set_yard_look',part:'lawn',values:{type:null}}).plan.site.look.lawn));
 });
+await test('lawn ops refuse invalid units before migration and keep tolerant stored reads',()=>{
+ for(const [old,key] of [['density','blades_per_sqft'],['scale','width_mm']]){
+  for(const bad of ['bad',true,[],{},NaN,Infinity,-Infinity]){
+   for(const values of [{[old]:bad},{[old]:bad,[key]:2},{[old]:1,[key]:bad},{[key]:bad}]){
+    const p={buildings:[],site:{look:{lawn:{cut:.7,type:'fine_fescue'}}}},before=structuredClone(p);
+    const op={op:'set_yard_look',part:'lawn',values};
+    assert.equal(applyLocal(p,op),null,JSON.stringify(values));
+    assert.equal(applyLocal(p,{op:'batch',ops:[{op:'set_yard_look',part:'water',values:{waves:.8}},op]}),null);
+    assert.deepEqual(p,before);
+   }
+  }
+  const p={buildings:[],site:{look:{lawn:{[old]:1,cut:.7}}}};
+  assert.deepEqual(applyLocal(p,{op:'set_yard_look',part:'lawn',values:{[old]:null}}).plan.site.look.lawn,{cut:.7});
+  p.site.look.lawn[old]='bad';
+  assert.deepEqual(applyLocal(p,{op:'set_yard_look',part:'lawn',values:{seed:42}}).plan.site.look.lawn,{cut:.7,seed:42});
+ }
+ const p={buildings:[],site:{}};
+ assert.deepEqual(applyLocal(p,{op:'set_yard_look',part:'lawn',values:{type:'fine',scale:1}}).plan.site.look.lawn,{type:'fine_fescue',width_mm:1});
+});
+await test('focused number output slider and default action reconcile typed edits',async()=>{
+ const m=make(),n=control(m,'lawn','width_mm_number'),slider=control(m,'lawn','width_mm');
+ const output=slider.parentElement.querySelector('output'),reset=button(card(m,'lawn'),'Use type default');
+ try{
+  assert.equal(reset.disabled,true);
+  n.focus();
+  for(const bad of ['', '99']){
+   n.value='6';await fire(n,'input');assert.equal(textOf(output),'6.0 mm');
+   n.value=bad;await fire(n,'input');
+   assert.equal(n.value,bad,'do not disturb focused typing');
+   assert.equal(textOf(output),'Type default (3.0 mm)');assert.equal(slider.value,String(toSlider(3,.5,12)));
+   assert.equal(m.previews.at(-1).site.look,undefined);
+  }
+  n.value='4.5';await fire(n,'input');await fire(n,'change');
+  assert.equal(n.value,'4.5');assert.equal(reset.disabled,false);
+  await click(reset);assert.equal(reset.disabled,true);assert.equal(n.value,'3');
+  assert.equal(m.sent.length,2);
+ }finally{m.owned.forEach(row=>row.dispose());}
+ const host=new Element(),owned=[],errors=[];
+ houseMaterialsShelf(host,{id:'house'},{getPlan:()=>({buildings:[],site:{}}),library,canEdit:()=>true,ownSlot:r=>owned.push(r),
+  op:async()=>{throw Error('Not saved');},report:e=>errors.push(e.message),settingsRequest:async()=>({})});
+ try{
+  const number=host.querySelector('[name="lawn_width_mm_number"]');number.focus();
+  number.value='4.5';await fire(number,'input');await fire(number,'change');
+  assert.equal(document.activeElement,number);assert.equal(number.value,'3');assert.deepEqual(errors,['Not saved']);
+ }finally{owned.forEach(row=>row.dispose());}
+});
 await test('blade counts format refresh hide and clear their own timer',()=>{
  let stats={placed:1840000,drawnNow:612000,triangles:1100000};const before=new Set(timers.keys());
  const m=make({stats:()=>stats}),line=card(m,'lawn').querySelector('[data-grass-stats]');
@@ -267,7 +313,7 @@ await test('mounted view applies look after builds reuse and live preview withou
  const view=await mountTwin(host,{plan:p,kit:{materials:{}},tier:'low',bake:false});
  try{
   const vector=()=>view.scene.getObjectByName('test-yard').children[0].material.userData.grassUniforms.grassLook.value.toArray();
-  assert.equal(vector()[0],2);const preview=structuredClone(p);preview.site.look.lawn={cut:.99,scale:1.5};view.previewYardLook(preview);
+  assert.equal(vector()[0],2);const preview=structuredClone(p);preview.site.look.lawn={cut:.99,width_mm:4.5};view.previewYardLook(preview);
   assert.deepEqual(vector(),[3,widthGain(grassSpecies(),4.5),1,1]);assert.equal(view.plan.site.look.lawn.cut,.66);
   await view.rebuild(p,{preserveYard:true});assert.equal(vector()[0],2);assert.equal(view.grassDensityBudget(),null);
   const settled=structuredClone(p);settled.site.look.lawn.cut=.99;await view.settle(settled);assert.equal(vector()[0],3);
@@ -275,7 +321,7 @@ await test('mounted view applies look after builds reuse and live preview withou
 });
 await test('look never changes the bake geometry key',async()=>{
  const {authoredGeometry}=await import(file('static/twin/bake/geometry_key.js'));
- const p=structuredClone(input.plan),before=JSON.stringify(authoredGeometry(p));p.site.look={lawn:{seed:23,density:.4},water:{waves:.9}};
+ const p=structuredClone(input.plan),before=JSON.stringify(authoredGeometry(p));p.site.look={lawn:{seed:23,blades_per_sqft:240},water:{waves:.9}};
  assert.equal(JSON.stringify(authoredGeometry(p)),before);
 });
 finish();

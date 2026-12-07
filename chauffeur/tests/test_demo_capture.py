@@ -273,15 +273,15 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
             demo.capture(out, ['twin-overview', 'twin-lawn-blades'], timeout=170)
             self.assertEqual([call.args[1] for call in worker.call_args_list],
                              [['twin-overview'], ['twin-lawn-blades']])
-        before = {'site': {'look': {'lawn': {'cut': .7, 'density': .8}}}}
+        before = {'site': {'look': {'lawn': {'cut': .7, 'blades_per_sqft': 480}}}}
         store = types.ModuleType('services.twin_store')
         store.update_model = Mock()
         with patch.dict(sys.modules, {'services.twin_store': store}), patch('services.twin_store', store, create=True):
             seed_lawn_blades()
         seeded = store.update_model.call_args.args[0](before)
         self.assertEqual(seeded['site']['look']['lawn'],
-                         {'cut': .7, 'density': .8, 'type': 'fine_fescue', 'scale': .5})
-        self.assertNotIn('scale', before['site']['look']['lawn'])
+                         {'cut': .7, 'blades_per_sqft': 480, 'type': 'fine_fescue', 'width_mm': .5})
+        self.assertNotIn('width_mm', before['site']['look']['lawn'])
 
     def test_yard_look_seed_uses_the_contract_and_keeps_other_site_data(self):
         sys.path.insert(0, str(ROOT))

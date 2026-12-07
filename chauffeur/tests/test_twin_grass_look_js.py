@@ -525,8 +525,6 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
   const f = B.buildGrass(big, kit(), 'medium', lawn());
   const std = compile(f.tiles[0].material, 'standard');
   const deform = buildShaderDeformer(std.vertexShader);
-  const maxLookArr = L.lawnLookVector({cut: 1, width_mm: 12, fuzz: 1, variation: 2});
-  const grassLook = {x: maxLookArr[0], y: maxLookArr[1], z: maxLookArr[2], w: maxLookArr[3]};
 
   // At no look, every tile's boundingBox and boundingSphere match today's exact bounds (2.2 pad, +0.7 top).
   const todayBox = new THREE.Box3(), todaySphere = new THREE.Sphere();
@@ -585,6 +583,7 @@ await test('tile_bounds_and_spheres_cover_max_look_far_widen_and_wind_without_re
       assert.equal(tile.boundingBox,initialBoxRefs[i],`${type}: box updated in place`);
       assert.equal(tile.boundingSphere,initialSphereRefs[i],`${type}: sphere updated in place`);
     });
+    const grassLook = f.tiles[0].material.userData.grassUniforms.grassLook.value;
     const posAttr = f.tiles[0].geometry.attributes.position;
     const shapeAttr = f.tiles[0].geometry.attributes.grassShape;
     const bladeRootAttr = f.tiles[0].geometry.attributes.grassBladeRoot;
@@ -824,16 +823,19 @@ await test('log_card_round_trip_typed_values_default_width_and_undo_boundary', a
       slider.value = String(F.toSlider(value, spec.min, spec.max));
       await fire(slider, 'input');
       assert.equal(sent.length, 0, 'input events preview without creating undo steps');
-      if (key === 'width_mm') assert.ok(Math.abs(previews.at(-1).site.look.lawn[key] - value) < 1e-9);
-      assert.ok(Math.abs(Number(typed(key).value) - value) < 1e-9);
+      if (key === 'width_mm') assert.equal(previews.at(-1).site.look.lawn[key], value);
+      assert.equal(typed(key).value, String(value));
     }
     await fire(density, 'change'); assert.equal(sent.length, 1); assert.equal(plan.site.look.lawn.blades_per_sqft, 731);
-    const number = typed('width_mm'); assert.equal(number.step, 'any');
+    width.value = String(F.toSlider(2.3, .5, 12)); await fire(width, 'input');
+    await fire(width, 'change'); assert.equal(sent.length, 2); assert.equal(plan.site.look.lawn.width_mm, 2.3);
+    assert.equal(typed('width_mm').value, '2.3');
+    const number = typed('width_mm'); assert.equal(number.step, 'any'); number.focus();
     number.value = '2.345'; await fire(number, 'input'); await fire(number, 'change');
     assert.equal(plan.site.look.lawn.width_mm, 2.345); assert.equal(label('width_mm'), '2.3 mm');
     assert.ok(Math.abs(Number(width.value) - F.toSlider(2.345, .5, 12)) < 1e-12);
     for (const bad of ['', '0.1', '13', 'NaN']) {number.value = bad; await fire(number, 'input'); await fire(number, 'change');}
-    assert.equal(sent.length, 2, 'invalid typed values never save');
+    assert.equal(sent.length, 3, 'invalid typed values never save');
     const type = text => section.querySelectorAll('button').find(n => textOf(n) === text);
     await click(type('Fine fescue')); assert.equal(plan.site.look.lawn.width_mm, 2.345);
     await click(type('Use type default')); assert.ok(!('width_mm' in plan.site.look.lawn));

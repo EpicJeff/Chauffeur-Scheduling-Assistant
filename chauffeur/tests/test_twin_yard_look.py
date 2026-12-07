@@ -108,7 +108,7 @@ def py_integer_rounding_matches_js():
 
 def py_lawn_units_migrate_and_follow_type():
     # Migrate before alias validation, exactly as grass_field's contract does.
-    assert L.normalize('lawn', {'type': 'fine', 'scale': 1}) == {'type': 'fine_fescue', 'width_mm': 3}
+    assert L.normalize('lawn', {'type': 'fine', 'scale': 1}) == {'type': 'fine_fescue', 'width_mm': 1}
     assert L.normalize('lawn', {'type': 'fine_fescue', 'scale': 2, 'density': .5}) == {
         'type': 'fine_fescue', 'width_mm': 2, 'blades_per_sqft': 300}
     assert L.normalize('lawn', {'scale': 99, 'density': 99}) == {'width_mm': 12, 'blades_per_sqft': 5000}
@@ -139,6 +139,30 @@ def py_huge_integer_is_invalid():
             assert str(exc) == f'{L.FIELDS["lawn"][key]["label"]} has an invalid value.'
         else:
             raise AssertionError(f'accepted huge {key}')
+
+
+def py_lawn_ops_refuse_invalid_units_before_migration():
+    import copy
+    for old, new in (('density', 'blades_per_sqft'), ('scale', 'width_mm')):
+        for bad in ('bad', True, [], {}, float('nan'), float('inf'), -float('inf'), 10**400):
+            for values in ({old: bad}, {old: bad, new: 2}, {old: 1, new: bad}, {new: bad}):
+                site = {'look': {'lawn': {'cut': .7, 'type': 'fine_fescue'}}}
+                before = copy.deepcopy(site)
+                for call in (lambda: L.normalize('lawn', values), lambda: L.apply(site, 'lawn', values)):
+                    try:
+                        call()
+                    except ValueError:
+                        pass
+                    else:
+                        raise AssertionError(f'accepted {values!r}')
+                assert site == before
+        site = {'look': {'lawn': {old: 1, 'cut': .7}}}
+        L.apply(site, 'lawn', {old: None})
+        assert site['look']['lawn'] == {'cut': .7}
+        assert L.migrate_lawn_look({old: 'bad', 'cut': .7}) == {'cut': .7}
+        site = {'look': {'lawn': {old: 'bad', 'cut': .7}}}
+        L.apply(site, 'lawn', {'seed': 42})
+        assert site['look']['lawn'] == {'cut': .7, 'seed': 42}
 
 
 def js_contract():
@@ -175,6 +199,7 @@ check('python_save_canonicalizes_legacy_type_without_resetting_sliders', py_save
 check('python_integer_rounding_matches_js', py_integer_rounding_matches_js)
 check('python_lawn_units_migrate_and_follow_type', py_lawn_units_migrate_and_follow_type)
 check('python_huge_integer_is_invalid', py_huge_integer_is_invalid)
+check('python_lawn_ops_refuse_invalid_units_before_migration', py_lawn_ops_refuse_invalid_units_before_migration)
 check('js_table_matches_json_and_packs_today_as_unit_gains', js_contract)
 
 if __name__ == '__main__':

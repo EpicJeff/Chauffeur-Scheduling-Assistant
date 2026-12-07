@@ -52,7 +52,7 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     busy = true; refresh();
     try { await op(operation(values, replace)); previewed = false; }
     catch (error) { restorePreview(); report?.(error); }
-    finally { drafts.clear(); busy = false; if (!disposed) refresh(); }
+    finally { drafts.clear(); busy = false; if (!disposed) refresh(true); }
   };
   const lowNote = document.createElement('p'); lowNote.className = 'editor-yard-look-note';
   lowNote.textContent = 'Blades draw on Medium and above. Tint still applies.';
@@ -97,13 +97,15 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
       number.name = `${part}_${key}_number`; number.min = spec.min; number.max = spec.max; number.step = 'any';
       number.setAttribute('aria-label', `${titleCase(part)} ${spec.label} value`);
       entry.number = number; row.append(number);
-      if (key === 'width_mm') button('Use type default', row, () => enabled(key) && save({width_mm: null}), key);
+      if (key === 'width_mm') entry.defaultButton = button('Use type default', row, () => enabled(key) && save({width_mm: null}), key);
     }
     if (key === 'blades_per_sqft') row.append(budgetNote);
     const read = source => {
       if (source === input && spec.scale === 'log') {
         const raw = fromSlider(Number(input.value), spec.min, spec.max);
-        return Math.max(spec.min, Math.min(spec.max, Math.round(raw / spec.step) * spec.step));
+        const places = (String(spec.step).split('.')[1] || '').length;
+        const rounded = Number((Math.round(raw / spec.step) * spec.step).toFixed(places));
+        return Math.max(spec.min, Math.min(spec.max, rounded));
       }
       if (spec.kind === 'bool') return source.checked;
       if (spec.kind === 'color') return source.value;
@@ -124,7 +126,7 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
       listen(source, 'input', () => {
         if (!enabled(key)) return;
         const next = read(source);
-        if (next === null) { drafts.delete(key); restorePreview(); return; }
+        if (next === null) { drafts.delete(key); restorePreview(); if (entry.number) refresh(); return; }
         drafts.set(key, next); sync(next, source);
         if (key === 'seed' || key === 'blades_per_sqft') return;
         const result = applyLocal(getPlan(), operation(valuesFor(key, next)));
@@ -174,6 +176,8 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
       for (const choice of choices || []) choice.node.setAttribute('aria-pressed', String(choice.type === look[key]));
     }
     for (const {node, key} of buttons) node.disabled = key === 'reset' ? !editable() : !enabled(key);
+    const widthDefault = controls.get('width_mm')?.defaultButton;
+    if (widthDefault) widthDefault.disabled ||= look.width_mm === null;
   }
   // The material slots learn catalogue colours asynchronously. An unset look
   // follows that same colour as soon as the slots receive the catalogue.

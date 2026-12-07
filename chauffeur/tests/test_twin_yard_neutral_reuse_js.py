@@ -12,6 +12,10 @@ from test_twin_yard_reuse_js import PREFIX
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = '59edf53ff4ee408e17bc3fbcd5041466c69e3490'
+# Physical width/density units and Float32 seed thresholds intentionally changed
+# grass placements. Keep the older bake baseline, and anchor grass to the job's
+# starting contract so both sync and async placement still have an independent oracle.
+GRASS_BASELINE = '273fb774'
 OWNER = Path(r'C:\Users\ffejn\Downloads\Current house.chauffeur-house-11-20-2016.json')
 
 
@@ -25,20 +29,28 @@ def baseline_sources(revision=BASELINE):
 DRIVER = PREFIX + r"""
 const THREE = await import('three');
 const {createHash} = await import('node:crypto');
+const {isDeepStrictEqual} = await import('node:util');
 const privateInput = JSON.parse(readFileSync(0, 'utf8'));
 
-const headUrls = new Map(), headPaths = Object.keys(input.headSources);
-for (const [path, original] of Object.entries(input.headSources)) {
-  let src = original.replaceAll('import.meta.url', JSON.stringify(file(path)));
-  src = src.replace(/((?:from|import)\s*['"])(\.[^'"]+)(['"])/g, (_, a, s, b) => {
-    const url = new URL(s, file(path)).href, ref = headPaths.find(p => file(p) === url);
-    return a + (ref ? 'head-twin:' + ref : url) + b;
-  });
-  headUrls.set(path, data(src));
-}
+const baselineUrls = (sources, prefix) => {
+  const urls = new Map(), paths = Object.keys(sources);
+  for (const [path, original] of Object.entries(sources)) {
+    let src = original.replaceAll('import.meta.url', JSON.stringify(file(path)));
+    src = src.replace(/((?:from|import)\s*['"])(\.[^'"]+)(['"])/g, (_, a, s, b) => {
+      const url = new URL(s, file(path)).href, ref = paths.find(p => file(p) === url);
+      return a + (ref ? prefix + ref : url) + b;
+    });
+    urls.set(path, data(src));
+  }
+  return urls;
+};
+const headUrls = baselineUrls(input.headSources, 'head-twin:');
+const grassUrls = baselineUrls(input.grassSources, 'grass-twin:');
 registerHooks({
   resolve(spec, ctx, next) {
-    return spec.startsWith('head-twin:') ? { url: headUrls.get(spec.slice(10)), shortCircuit: true } : next(spec, ctx);
+    if (spec.startsWith('head-twin:')) return {url: headUrls.get(spec.slice(10)), shortCircuit: true};
+    if (spec.startsWith('grass-twin:')) return {url: grassUrls.get(spec.slice(11)), shortCircuit: true};
+    return next(spec, ctx);
   },
 });
 
@@ -55,7 +67,8 @@ const {disposeObject} = await import(file('static/twin/twin_library.js'));
 
 const headGen = await import(headUrls.get('static/twin/twin_generator.js'));
 const headYard = await import(headUrls.get('static/twin/twin_yard.js'));
-const headGrass = await import(headUrls.get('static/twin/yard_grass.js'));
+const headGrass = await import(grassUrls.get('static/twin/yard_grass.js'));
+const {speciesWidthMm} = await import(file('static/twin/grass_field.js'));
 const headSrc = await import(headUrls.get('static/twin/bake/source.js'));
 const headAtlas = await import(headUrls.get('static/twin/bake/atlas.js'));
 
@@ -137,7 +150,7 @@ const sourceSnapshot = root => {
 
 const NEUTRAL_PARTS = YARD_PARTS.filter(n => !['plants', 'grass', 'furniture'].includes(n));
 
-await test('grass_only_scale_change_reuses_neutral_parts_keeps_bake_and_releases_old_neutral_once', async () => {
+await test('grass_only_width_change_reuses_neutral_parts_keeps_bake_and_releases_old_neutral_once', async () => {
   const p1 = makePlan(), k = kit(), layout = { room: { density: 1, page: 512, gutter: 2 } };
   const house = buildTwin(p1, k, 'high', { viewing: true }); await house.ready;
   const skyCover = house.skyCover;
@@ -187,11 +200,11 @@ await test('grass_only_scale_change_reuses_neutral_parts_keeps_bake_and_releases
   skyCover.staticOpen = (...args) => { staticCalls++; return origStaticOpen(...args); };
 
   const p2 = structuredClone(p1);
-  p2.site.look = { lawn: { scale: 0.5 } };
+  p2.site.look = { lawn: { width_mm: 12 } };
   const y2 = await buildYard(p2, k, 'high', { viewing: true, previous: y1.group, skyCover });
   const n2 = y2.group.userData.bakeNeutral;
   assert.ok(n2 && n2 !== n1, 'new yard has its own neutral group');
-  assert.deepEqual(y2.group.userData.yardRebuiltParts, ['grass'], 'only grass rebuilds on scale 0.5');
+  assert.deepEqual(y2.group.userData.yardRebuiltParts, ['grass'], 'only grass rebuilds on width 12 mm');
   assert.deepEqual([...n2.userData.yardReusedParts].sort(), [...NEUTRAL_PARTS].sort(), 'every neutral part is reused');
   assert.ok(n1Children.every(o => o.parent === n1), 'previous neutral keeps its children before adoptParts');
 
@@ -218,16 +231,16 @@ await test('grass_only_scale_change_reuses_neutral_parts_keeps_bake_and_releases
   y1.group.userData.releasePlants(keep);
   for (const [, count] of geoDisposes) assert.equal(count, 0);
 
-  // Bake source geometry, materials and atlas key are identical after scale 0.5,
+  // Bake source geometry, materials and atlas key are identical after width 12 mm,
   // and releaseBakeSource never disposes neutral's retained materials.
   house.groups.site.remove(y1.group);
   house.groups.site.add(y2.group);
   house.root.updateMatrixWorld(true);
   const bake2 = bakeSource(house.root);
   const snap2 = sourceSnapshot(bake2);
-  assert.deepEqual(snap2, snap1, 'bake source geometry and materials are byte-identical after lawn scale change');
+  assert.deepEqual(snap2, snap1, 'bake source geometry and materials are byte-identical after lawn width change');
   const atlas2 = buildAtlas(bake2, p2, layout);
-  assert.equal(atlas2.key, atlas1.key, 'lawn scale change must not change bake key');
+  assert.equal(atlas2.key, atlas1.key, 'lawn width change must not change bake key');
   releaseBakeSource(house.root);
   for (const [, count] of matDisposes) assert.equal(count, 0, 'releaseBakeSource must not dispose retained neutral materials');
 
@@ -277,11 +290,12 @@ await test('bake_source_matches_baseline_head_exactly_fresh_and_after_grass_reus
   const cAtlas1 = buildAtlas(cBake1, plan, layout);
   releaseBakeSource(cTwin.root);
 
-  assert.deepEqual(cSnap1, hSnap, 'fresh bake source matches HEAD meshes, geometry hashes, and material keys');
+  // Keep full equality, but avoid formatting a huge diff that can hide the failure behind a timeout.
+  assert.ok(isDeepStrictEqual(cSnap1, hSnap), 'fresh bake source matches HEAD meshes, geometry hashes, and material keys');
   assert.equal(cAtlas1.key, hAtlas.key, 'fresh bake atlas key matches HEAD');
 
   const plan2 = structuredClone(plan);
-  plan2.site = { ...(plan2.site || {}), look: { ...(plan2.site?.look || {}), lawn: { ...(plan2.site?.look?.lawn || {}), scale: 0.5 } } };
+  plan2.site = { ...(plan2.site || {}), look: { ...(plan2.site?.look || {}), lawn: { ...(plan2.site?.look?.lawn || {}), width_mm: 12 } } };
   const cYard2 = await buildYard(plan2, structuredClone(houseKit), 'high', { viewing: true, previous: cYard1.group, skyCover: cTwin.skyCover });
   cYard2.group.userData.adoptParts();
   cTwin.groups.site.remove(cYard1.group);
@@ -292,7 +306,7 @@ await test('bake_source_matches_baseline_head_exactly_fresh_and_after_grass_reus
   const cAtlas2 = buildAtlas(cBake2, plan2, layout);
   releaseBakeSource(cTwin.root);
 
-  assert.deepEqual(cSnap2, hSnap, 'reused-neutral bake source after grass scale 0.5 matches HEAD exactly');
+  assert.ok(isDeepStrictEqual(cSnap2, hSnap), 'reused-neutral bake source after grass width 12 mm matches HEAD exactly');
   assert.equal(cAtlas2.key, hAtlas.key, 'reused-neutral atlas key matches HEAD');
 
   const keep = new Set(cYard2.group.userData.materials.values());
@@ -315,7 +329,7 @@ await test('grass_weather_open_samples_each_instance_once_and_matches_single_pas
   skyCover.slabOpen = (...args) => { slabCalls++; return origSlab(...args); };
 
   const p2 = structuredClone(p1);
-  p2.site.look = { lawn: { scale: 0.5 } };
+  p2.site.look = { lawn: { width_mm: 12 } };
   const y2 = await buildYard(p2, k, 'high', { viewing: true, previous: y1.group, skyCover });
   const callsAfterBuild = staticCalls;
   const tiles = y2.group.userData.grass.tiles;
@@ -408,7 +422,7 @@ for (const adoptFirst of ['B', 'A']) await test(`overlapping_cancelled_rebuild_p
     const P = await buildYard(p0, k, 'high', { viewing: true, skyCover });
 
     const winnerPlan = structuredClone(p0);
-    winnerPlan.site.look = { lawn: { scale: 0.5 } };
+    winnerPlan.site.look = { lawn: { width_mm: 12 } };
     const loserPlan = structuredClone(p0);
     loserPlan.site.fence[0].polyline[1][0] += 4;
     loserPlan.site.fire_pit = [{ id: 'pit-loser', shape: 'round', at: [10, 22], radius: 2, fuel: 'gas', body: 'stone', top: 'granite' }];
@@ -511,7 +525,7 @@ await test('overlapping_cancelled_rebuild_walks_multihop_handoff_chain', async (
   const skyCover = createSkyCover(p0);
   const P = await buildYard(p0, k, 'high', { viewing: true, skyCover });
   const pA = structuredClone(p0); pA.site.fence[0].polyline[1][0] += 4;
-  const pB = structuredClone(p0); pB.site.look = { lawn: { scale: 0.5 } };
+  const pB = structuredClone(p0); pB.site.look = { lawn: { width_mm: 12 } };
   const pC = structuredClone(p0); pC.site.look = { lawn: { type: 'bermuda' } };
 
   const A = await buildYard(pA, k, 'high', { viewing: true, previous: P.group, skyCover });
@@ -550,7 +564,7 @@ await test('overlapping_cancelled_rebuild_walks_multihop_handoff_chain', async (
   for (const [, count] of texDisposes) assert.equal(count, 1, 'C neutral textures disposed once on final release');
 });
 
-await test('mounted_editor_settle_scale_change_reuses_neutral_and_releases_previous', async () => {
+await test('mounted_editor_settle_width_change_reuses_neutral_and_releases_previous', async () => {
   location.search = '?test=1';
   const p1 = makePlan(), k = kit();
   const shell = new Element(); shell.className = 'editor-shell';
@@ -562,7 +576,7 @@ await test('mounted_editor_settle_scale_change_reuses_neutral_and_releases_previ
     const n1Children = [...n1.children];
     assert.ok(n1Children.length > 0);
     const p2 = structuredClone(p1);
-    p2.site.look = { lawn: { scale: 0.5 } };
+    p2.site.look = { lawn: { width_mm: 12 } };
     await view.settle(p2);
     while (view.yardSettling) await new Promise(r => setTimeout(r, 1));
     assert.equal(view.yardError, null);
@@ -600,7 +614,7 @@ await test('buildGrassAsync_matches_buildGrass_bit_for_bit_across_yields', async
   lawn.dispose();
 });
 
-await test('grass_placements_are_byte_identical_to_baseline_across_species_and_scales', async () => {
+await test('grass_placements_are_byte_identical_to_units_baseline_across_species_and_widths', async () => {
   const digestField = f => ({
     instances: f.instances,
     jointInstances: f.jointInstances,
@@ -623,9 +637,9 @@ await test('grass_placements_are_byte_identical_to_baseline_across_species_and_s
   try {
     for (const { label, plan, kit: lotKit } of privateInput.grassFixtures) {
       for (const type of speciesList) {
-        for (const scale of [1, 0.5]) {
+        for (const width_mm of [speciesWidthMm(type), Math.max(.5, speciesWidthMm(type) / 2)]) {
           const p = structuredClone(plan);
-          p.site = { ...(p.site || {}), look: { ...(p.site?.look || {}), lawn: { ...(p.site?.look?.lawn || {}), type, scale } } };
+          p.site = { ...(p.site || {}), look: { ...(p.site?.look || {}), lawn: { ...(p.site?.look?.lawn || {}), type, width_mm } } };
           const fHead = headGrass.buildGrass(p, lotKit, 'high', lawn);
           const fSync = buildGrass(p, lotKit, 'high', lawn);
           const fAsync = await buildGrassAsync(p, lotKit, 'high', lawn, 0, { budgetMs: 8 });
@@ -633,8 +647,8 @@ await test('grass_placements_are_byte_identical_to_baseline_across_species_and_s
           if (fHead.mesh) disposeObject(fHead.mesh);
           if (fSync.mesh) disposeObject(fSync.mesh);
           if (fAsync.mesh) disposeObject(fAsync.mesh);
-          assert.deepEqual(dSync, dHead, `${label} ${type} scale=${scale} buildGrass must match baseline`);
-          assert.deepEqual(dAsync, dHead, `${label} ${type} scale=${scale} buildGrassAsync must match baseline`);
+          assert.deepEqual(dSync, dHead, `${label} ${type} width_mm=${width_mm} buildGrass must match baseline`);
+          assert.deepEqual(dAsync, dHead, `${label} ${type} width_mm=${width_mm} buildGrassAsync must match baseline`);
         }
       }
     }
@@ -662,7 +676,7 @@ def main():
 
     paths = []
     try:
-        job = {'root': ROOT.as_posix(), 'headSources': baseline_sources(), 'household': household}
+        job = {'root': ROOT.as_posix(), 'headSources': baseline_sources(), 'grassSources': baseline_sources(GRASS_BASELINE), 'household': household}
         for suffix, content in (('.mjs', DRIVER), ('.json', json.dumps(job))):
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', suffix=suffix, prefix='yard_neutral_', delete=False) as f:
                 paths.append(Path(f.name))

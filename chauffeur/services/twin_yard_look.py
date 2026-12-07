@@ -20,6 +20,7 @@ SPECIES_WIDTH_MM = {
 
 def species_width_mm(type_id):
     type_id = type_id if isinstance(type_id, str) else None
+    type_id = FIELDS['lawn']['type'].get('aliases', {}).get(type_id, type_id)
     return SPECIES_WIDTH_MM.get(type_id, SPECIES_WIDTH_MM['kentucky_bluegrass'])
 
 
@@ -79,6 +80,10 @@ def normalize(part, values):
     if not isinstance(values, dict):
         raise ValueError('Send the look as named values.')
     if part == 'lawn':
+        for name in ('density', 'scale', 'blades_per_sqft', 'width_mm'):
+            if name in values and values[name] is not None and not _finite(values[name]):
+                label = FIELDS['lawn'].get(name, {}).get('label', name.capitalize())
+                raise ValueError(f'{label} has an invalid value.')
         values = migrate_lawn_look(values)
     specs = FIELDS[part]
     unknown = [name for name in values if name not in specs]
@@ -102,7 +107,7 @@ def apply(site, part, values, *, replace=False):
     look = dict(site.get('look') or {})
     current = {} if replace else dict(look.get(part) or {})
     if part == 'lawn':
-        current = normalize(part, current)
+        current = normalize(part, migrate_lawn_look(current))
         legacy = values
         values = migrate_lawn_look(values, current.get('type'))
         for old, new in (('density', 'blades_per_sqft'), ('scale', 'width_mm')):

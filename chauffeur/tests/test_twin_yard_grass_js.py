@@ -30,7 +30,10 @@ const make=()=>({units:'ft',buildings:[{id:'b',position:[14,14],rotation:25,base
  pool:{id:'pool',polygon:square(66,60,24,16),coping:1,depth:4,
  features:[{id:'spa',kind:'spa',polygon:square(90,66,8),depth_in:36}]},
  fire_pit:{id:'pit',shape:'round',at:[45,48],radius:3},edges:[],planting:[],furniture:[]}});
-const buildField=(p,t='high',k=kit())=>B.buildGrass(p,k,t,lawn);
+// Own every directly built field until the test exits, even after an assertion throws.
+const liveFields=new Set();
+const buildField=(p,t='high',k=kit())=>{const f=B.buildGrass(p,k,t,lawn);liveFields.add(f);return f;};
+const fieldTest=(name,fn)=>test(name,async()=>{try{await fn();}finally{for(const f of liveFields)release(f);}});
 // Flatten tile buffers only in tests; field first / joints last keeps all
 // placement, paver and slope assertions independent of the runtime partition.
 const buffers=new WeakMap();
@@ -45,21 +48,21 @@ const tileData=f=>{
 };
 const positions=f=>{const a=tileData(f),out=[];for(let i=0;i<a.length/16;i++)out.push([a[i*16+12],-a[i*16+14],a[i*16+13]]);return out;};
 const rows=f=>{const a=tileData(f),m=new Map();for(let i=0;i<a.length/16;i++)m.set(`${a[i*16+12]}:${a[i*16+14]}`,Array.from(a.subarray(i*16,i*16+16)));return m;};
-const release=f=>{if(f.mesh)disposeObject(f.mesh);};
+const release=f=>{if(f.mesh)disposeObject(f.mesh);liveFields.delete(f);};
 const bounds=f=>f.tiles.reduce((b,t)=>b.union(t.boundingBox),new THREE.Box3());
 const compile=(m,kind='standard')=>{const s={uniforms:{},vertexShader:THREE.ShaderLib[kind].vertexShader,
  fragmentShader:THREE.ShaderLib[kind].fragmentShader};m.onBeforeCompile(s,{});return s;};
 const P=await import(file('static/twin/paver_layout.js'));
 const {pathSurfacePolygons}=await import(file('static/twin/path_shapes.js'));
 const paverPlan=()=>({buildings:[],site:{lot:square(0,0,40,30),hardscape:[{id:'pavers',kind:'path',points:[[5,15],[35,15]],width:5,pavers:{...P.PAVER_DEFAULTS}}]}});
-await test('flared_path_curb_grass_cover',()=>{
+await fieldTest('flared_path_curb_grass_cover',()=>{
  const h={kind:'path',points:[[0,0],[10,0],[20,0]],width:4,widths:[4,4,10],width_blend:'straight',edging:'curb',pavers:{...P.PAVER_DEFAULTS}};
  const covers=B.grassCovers({site:{hardscape:[h]}}).filter(p=>!p.paver);
  for(const [x,half] of [[0,2],[10,2],[20,5]])for(const sign of [-1,1]){
   assert.ok(covers.some(p=>p.polygon.some(v=>Math.abs(v[0]-x)<1e-8&&Math.abs(v[1]-sign*(half+.5))<1e-8)),'outer curb follows local half');
  }
 });
-await test('paver_covers_follow_joint_fill_and_cap_fallback_warns_once',async()=>{
+await fieldTest('paver_covers_follow_joint_fill_and_cap_fallback_warns_once',async()=>{
  const p=paverPlan(),h=p.site.hardscape[0],layout=P.paverLayout(h);
  assert.deepEqual(B.grassCovers(p),layout.pavers.map(p=>({polygon:p.polygon,margin:0,paver:true})));
  for(const joint of ['gravel','sand','none']){
@@ -73,7 +76,7 @@ await test('paver_covers_follow_joint_fill_and_cap_fallback_warns_once',async()=
   assert.equal(B.jointClumps(p,1).length,0);assert.equal(warnings,1,'yard and lawn share a single refusal');
  }finally{console.warn=warn;}
 });
-await test('paver_field_and_joint_roots_fit_joints_share_tiles_and_obey_budget',()=>{
+await fieldTest('paver_field_and_joint_roots_fit_joints_share_tiles_and_obey_budget',()=>{
  const p=paverPlan(),layout=P.paverLayout(p.site.hardscape[0]);
  for(const tier of ['low','medium','high','max']){
   const f=buildField(p,tier);assert.ok(f.instances<=T.TIERS[tier].lawnBlades);assert.equal(f.draws,f.tiles.length);
@@ -124,7 +127,7 @@ await test('paver_field_and_joint_roots_fit_joints_share_tiles_and_obey_budget',
    const deform=new Function('transformed','grassShape','grassSeed','grassJoint','grassKeep','grassLook','grassBladeRoot',
     `const floor=Math.floor,sin=Math.sin,cos=Math.cos,max=Math.max,min=Math.min,mod=(a,b)=>a-b*Math.floor(a/b),fract=x=>x-Math.floor(x),mix=(a,b,t)=>a+(b-a)*t,inversesqrt=x=>1/Math.sqrt(x);${body}`);
    const shapeAttr=g.attributes.grassShape,shape={x:0,y:0};
-   for(const lookSpec of [{cut:1,scale:1.3,fuzz:1,variation:1.8},{cut:1,scale:2,fuzz:1,variation:1.8},{cut:1,scale:1,fuzz:0}]){
+   for(const lookSpec of [{cut:1,width_mm:3.9,fuzz:1,variation:1.8},{cut:1,width_mm:6,fuzz:1,variation:1.8},{cut:1,width_mm:3,fuzz:0}]){
     const lv=L.lawnLookVector(lookSpec),grassLook={x:lv[0],y:lv[1],z:lv[2],w:lv[3]};
     let inside=0;
     for(const tile of f.tiles){
@@ -152,22 +155,22 @@ await test('paver_field_and_joint_roots_fit_joints_share_tiles_and_obey_budget',
  const capped=T.TIERS.medium.lawnBlades;
  try{T.TIERS.medium.lawnBlades=20;const f=buildField(p,'medium');assert.ok(f.instances<=20);assert.ok(f.jointInstances>0);release(f);}finally{T.TIERS.medium.lawnBlades=capped;}
 });
-await test('low_has_no_field_no_draw_and_never_touches_a_clock',async()=>{
+await fieldTest('low_has_no_field_no_draw_and_never_touches_a_clock',async()=>{
  const p=make(),f=buildField(p,'low');assert.equal(f.instances,0);assert.equal(f.draws,0);assert.equal(f.mesh,null);assert.equal(f.animated,false);
  f.update(50);f.update(500);assert.equal(f.mesh,null);
  const y=await Y.buildYard(p,kit(),'low');assert.equal(y.group.children.filter(o=>o.userData.yardPart==='grass').length,0);
  assert.equal(y.group.userData.grass.instances,0);
 });
-await test('tier_caps_cover_density_and_large_lots_are_bounded',()=>{
+await fieldTest('tier_caps_cover_density_and_large_lots_are_bounded',()=>{
  for(const tier of ['medium','high','max']){
-  const f=buildField(make(),tier);assert.ok(f.instances>20000);assert.ok(f.instances<=T.TIERS[tier].lawnBlades);assert.equal(f.draws,f.tiles.length);assert.ok(f.draws<=32);assert.equal(f.regions,1);
-  console.log(`GRASS tier=${tier} instances=${f.instances} draws=${f.draws} regions=${f.regions} blades=${f.instances*3}`);release(f);
+  const f=buildField(make(),tier);assert.equal(f.bladesPerClump,15);assert.equal(f.trianglesPerClump,45);assert.ok(f.instances>20000/3);assert.ok(f.instances<=T.TIERS[tier].lawnBlades);assert.equal(f.draws,f.tiles.length);assert.ok(f.draws<=32);assert.equal(f.regions,1);
+  console.log(`GRASS tier=${tier} instances=${f.instances} draws=${f.draws} regions=${f.regions} blades=${f.instances*15}`);release(f);
   const huge={buildings:[],site:{lot:square(-1000,-1000,10000),terraces:[{polygon:square(-900,-900,9000),height:10,blend:8}]}};const g=buildField(huge,tier);
-  assert.ok(g.instances> T.TIERS[tier].lawnBlades*.98);assert.ok(g.instances<=T.TIERS[tier].lawnBlades);assert.equal(g.draws,g.tiles.length);assert.ok(g.draws<=32);release(g);
+  assert.ok(g.instances> T.TIERS[tier].lawnBlades/3*.98);assert.ok(g.instances<=T.TIERS[tier].lawnBlades);assert.equal(g.draws,g.tiles.length);assert.ok(g.draws<=32);release(g);
   const narrow=buildField({site:{lot:square(0,0,1000000,2)}},tier);assert.ok(narrow.instances<=T.TIERS[tier].lawnBlades);release(narrow);
  }
 });
-await test('blades_are_broad_enough_to_close_the_canopy_on_high',()=>{
+await fieldTest('blades_are_broad_enough_to_close_the_canopy_on_high',()=>{
  // Needle blades left the ground showing between them; a lawn's blades overlap
  // (user's comparison with their TwinMotion lawn, 2026-11-17).
  const lot={buildings:[],site:{lot:square(0,0,100)}},f=buildField(lot,'high'),g=f.tiles[0].geometry;
@@ -177,10 +180,10 @@ await test('blades_are_broad_enough_to_close_the_canopy_on_high',()=>{
  // Face area grows with height (y scale); blade width does not change with it.
  // The needles came to about .85 ft2 per ft2 of lawn; the ribbons about 1.9.
  const perFoot=face*scale/(100*100);
- assert.ok(face/5>.016,`one blade face ${face/5} ft2`);assert.ok(perFoot>1.6,`${perFoot} ft2 of blade face per ft2 of lawn`);
+ assert.ok(face/15>.016,`one blade face ${face/15} ft2`);assert.ok(perFoot>1.6,`${perFoot} ft2 of blade face per ft2 of lawn`);
  release(f);
 });
-await test('pad_stair_treads_walls_and_outdoor_building_stairs_cover_the_lawn',()=>{
+await fieldTest('pad_stair_treads_walls_and_outdoor_building_stairs_cover_the_lawn',()=>{
  const p={buildings:[{position:[2,2],levels:[{elevation:0,outline:square(0,0,8)}],
  stairs:[{from:[8,10],to:[18,10],width:4}]}],site:{lot:square(0,0,60),terraces:[
  {polygon:square(20,20,10),height:2,blend:0,edges:[{edge:'sharp',stair:{riser_in:7,tread_in:11}},
@@ -189,7 +192,7 @@ await test('pad_stair_treads_walls_and_outdoor_building_stairs_cover_the_lawn',(
  for(const point of [[25,18],[15,12],[30.1,25]])assert.ok(covers.some(c=>inPolygon(c.polygon,...point)),String(point));
  for(const [x,y] of positions(f))assert.ok(!covers.some(c=>inPolygon(c.polygon,x,y)));release(f);
 });
-await test('existing_fringe_remains_and_total_hook_counts_both_draws',async()=>{
+await fieldTest('existing_fringe_remains_and_total_hook_counts_both_draws',async()=>{
  const p=make();p.site.edges=[{points:[[1,1],[10,1]]}];
  for(const tier of ['low','medium','high','max']){
   const y=(await Y.buildYard(p,kit(),tier)).group,f=y.userData.grass,draws=[];y.traverse(o=>{if(o.isInstancedMesh&&o.userData.yardGrass)draws.push(o);});
@@ -199,7 +202,7 @@ await test('existing_fringe_remains_and_total_hook_counts_both_draws',async()=>{
   assert.ok(draws.every(o=>o.userData.yardGrass));disposeObject(y);
  }
 });
-await test('every_root_is_in_the_lot_or_its_skirt_and_clear_of_every_cover_with_margin',()=>{
+await fieldTest('every_root_is_in_the_lot_or_its_skirt_and_clear_of_every_cover_with_margin',()=>{
  const p=make(),f=buildField(p),covers=B.grassCovers(p);
  assert.equal(covers.length,10,'building, porch, paving, driveway, deck, swept path, bed, pool, spa, pit; pads grow lawn');
  const off=(lot,x,y)=>inPolygon(lot,x,y)?0:Math.min(...lot.map((a,i)=>edgeDistance([x,y],a,lot[(i+1)%lot.length])));
@@ -214,34 +217,34 @@ await test('every_root_is_in_the_lot_or_its_skirt_and_clear_of_every_cover_with_
    for(let i=0;i<polygon.length;i++)assert.ok(edgeDistance([x,y],polygon[i],polygon[(i+1)%polygon.length])>=margin-1e-5);
   }
  }
- assert.ok(inside>100000&&skirt>10000&&rim>1000&&far>500,`${inside} ${skirt} ${rim} ${far}`);
+ assert.ok(inside>100000/3&&skirt>10000/3&&rim>1000/3&&far>500/3,`${inside} ${skirt} ${rim} ${far}`);
  const concave={buildings:[],site:{lot:[[0,0],[20,0],[20,8],[8,8],[8,20],[0,20]]}};
  const g=buildField(concave),notch=positions(g).filter(([x,y])=>x>8.5&&x<11.5&&y>8.5&&y<11.5);
  assert.ok(positions(g).every(([x,y])=>off(concave.site.lot,x,y)<4));
  assert.ok(notch.length>50,'the skirt follows a concave lot');
  assert.equal(positions(g).filter(([x,y])=>x>12.1&&y>12.1).length,0,'nothing past the skirt in the notch');release(f);release(g);
 });
-await test('a_fence_on_the_lot_line_stands_in_grass_and_the_budget_is_what_grows',()=>{
+await fieldTest('a_fence_on_the_lot_line_stands_in_grass_and_the_budget_is_what_grows',()=>{
  const p={buildings:[],site:{lot:square(0,0,100),fence:[{id:'f',height:5,polyline:[[-1,0],[-1,100]]},{id:'g',height:5,polyline:[[50,10],[50,90]]}]}};
  assert.deepEqual(B.grassCovers(p),[],'a fence clears no lawn');
  const f=buildField(p);let west=0,east=0,mid=0;
  for(const [x,y] of positions(f)){if(y<10||y>90)continue;if(x>-1.6&&x<-1)west++;if(x>-1&&x<-.4)east++;if(Math.abs(x-50)<.3)mid++;}
- assert.ok(west>400&&east>400&&mid>400,`${west} ${east} ${mid}`);release(f);
+ assert.ok(west>400/3&&east>400/3&&mid>400/3,`${west} ${east} ${mid}`);release(f);
  // Half the lot is paved: the lawn that is left still gets the tier's whole budget.
  for(const tier of ['medium','high','max']){
   const half={buildings:[],site:{lot:square(0,0,600),hardscape:[{id:'h',polygon:square(0,0,600,300)}]}},g=buildField(half,tier);
-  assert.ok(g.instances>T.TIERS[tier].lawnBlades*.85,`${tier} ${g.instances}`);assert.ok(g.instances<=T.TIERS[tier].lawnBlades);release(g);
+  assert.ok(g.instances>T.TIERS[tier].lawnBlades/3*.85,`${tier} ${g.instances}`);assert.ok(g.instances<=T.TIERS[tier].lawnBlades);release(g);
  }
 });
-await test('roots_follow_sampled_slopes_in_feet_and_geometry_is_bent_strips',()=>{
+await fieldTest('roots_follow_sampled_slopes_in_feet_and_geometry_is_bent_strips',()=>{
  const p=make(),f=buildField(p);let slopes=0;
  for(const [x,y,z] of positions(f)){const h=groundAt(p,x,y);assert.ok(Math.abs(z-(h-.04))<2e-5);if(h>.05)slopes++;}
- assert.ok(slopes>100);const g=f.tiles[0].geometry;assert.equal(g.attributes.position.count,25);assert.equal(g.index.count,45);
- // Vertex 4 is the shortest blade's tip, vertex 24 the tallest's; a tip leans off its root.
+ assert.ok(slopes>100);const g=f.tiles[0].geometry;assert.equal(g.attributes.position.count,75);assert.equal(g.index.count,135);
+ // Vertex 4 is the shortest blade's tip, vertex 74 the tallest's; a tip leans off its root.
  const a=g.attributes.position;assert.ok(Math.hypot(a.getX(4)-(a.getX(0)+a.getX(1))/2,a.getZ(4)-(a.getZ(0)+a.getZ(1))/2)>.05);assert.ok(g.attributes.normal.getY(0)>.9);
- assert.ok(a.getY(4)*.68*.3048>=.06);assert.ok(a.getY(24)*1.1*.3048<=.121);release(f);
+ assert.ok(a.getY(4)*.68*.3048>=.06);assert.ok(Math.abs(a.getY(74)-(.29+.0875*14/15))<1e-7);assert.ok(a.getY(74)*1.1*.3048<=.127);release(f);
 });
-await test('pad_tops_blends_and_ground_outside_blends_grow_at_their_own_height_and_fit_bounds',()=>{
+await fieldTest('pad_tops_blends_and_ground_outside_blends_grow_at_their_own_height_and_fit_bounds',()=>{
  const p={buildings:[],site:{lot:square(0,0,80),terraces:[2,4,6,10].map((height,i)=>
   ({id:'pad'+i,polygon:square(8+i*17,28,10),height,blend:5}))}};
  assert.deepEqual(B.grassCovers(p),[]);
@@ -257,7 +260,7 @@ await test('pad_tops_blends_and_ground_outside_blends_grow_at_their_own_height_a
  assert.ok(hits.every(n=>n>100));assert.ok(slopes>100);assert.ok(outside>100);
  assert.ok(bounds(f).max.y>=10.5);release(f);
 });
-await test('blades_clear_both_sides_of_pad_wall_caps_and_stairs_even_at_maximum_spread_and_wind',()=>{
+await fieldTest('blades_clear_both_sides_of_pad_wall_caps_and_stairs_even_at_maximum_spread_and_wind',()=>{
  const p={buildings:[],site:{lot:square(0,0,240),terraces:[{id:'pad',polygon:square(80,80,80),height:10,blend:0,
   edges:[{edge:'sharp',stair:{riser_in:7,tread_in:11,treads:true}},
    ...Array.from({length:3},()=>({edge:'sharp',wall:{material:'block',thickness_in:16,cap:{thickness_in:2,overhang_in:4}}}))]}]}};
@@ -281,7 +284,7 @@ await test('blades_clear_both_sides_of_pad_wall_caps_and_stairs_even_at_maximum_
  }
  assert.ok(high>100&&low>100);release(f);
 });
-await test('placements_repeat_byte_for_byte_and_moving_one_cover_only_changes_local_cells',()=>{
+await fieldTest('placements_repeat_byte_for_byte_and_moving_one_cover_only_changes_local_cells',()=>{
  const p=make(),a=buildField(p),b=buildField(structuredClone(p));assert.deepEqual(tileData(a),tileData(b));
  const changed=structuredClone(p);changed.site.beds[0].polygon=square(82,8,14,9);const c=buildField(changed);
  const old=rows(a),next=rows(c);let local=0;
@@ -289,7 +292,7 @@ await test('placements_repeat_byte_for_byte_and_moving_one_cover_only_changes_lo
  for(const [key,row] of next)if(!old.has(key)){assert.ok(row[12]>81&&row[12]<100&&-row[14]>7&&-row[14]<18);local++;}
  assert.ok(local>0);release(a);release(b);release(c);
 });
-await test('material_identity_allows_lawn_tints_and_known_grass_but_rejects_other_surfaces',async()=>{
+await fieldTest('material_identity_allows_lawn_tints_and_known_grass_but_rejects_other_surfaces',async()=>{
  for(const id of ['gravel','mulch','paving','material-user','snow','fake-grass-stone']){
   const k=kit();k.materials.lawn={asset:id,color:'#00ff00'};const f=buildField(make(),'high',k);assert.equal(f.instances,0,id);
  }
@@ -308,7 +311,7 @@ await test('material_identity_allows_lawn_tints_and_known_grass_but_rejects_othe
  assert.deepEqual(D,{grass_ids:R.GRASS_IDS,grass_sources:R.GRASS_SOURCES});
  const p=make();p.materials.lawn={id:'paving',color:'#00ff00'};const y=await Y.buildYard(p,kit(),'medium');assert.equal(y.group.userData.grass.instances,0);
 });
-await test('opaque_standard_material_patches_real_shaders_throws_and_clones',()=>{
+await fieldTest('opaque_standard_material_patches_real_shaders_throws_and_clones',()=>{
  const f=buildField(make()),m=f.tiles[0].material;assert.ok(m.isMeshStandardMaterial);assert.equal(m.transparent,false);assert.equal(m.alphaTest,0);assert.equal(m.opacity,1);assert.equal('transmission' in m,false);
  const s=compile(m),c=m.clone();assert.equal(c.onBeforeCompile,m.onBeforeCompile);assert.equal(c.customProgramCacheKey(),m.customProgramCacheKey());
  assert.equal(compile(c).uniforms.grassTime,s.uniforms.grassTime);
@@ -317,7 +320,7 @@ await test('opaque_standard_material_patches_real_shaders_throws_and_clones',()=
  }
  f.update(72);assert.equal(s.uniforms.grassTime.value,72);assert.equal(compile(c).uniforms.grassTime.value,72);c.dispose();release(f);
 });
-await test('distance_thinning_is_continuous_per_clump_and_widens_distant_blades',()=>{
+await fieldTest('distance_thinning_is_continuous_per_clump_and_widens_distant_blades',()=>{
  // Execute the shader's exact scalar fade formula at a fixed seed, including its
  // transition interval, rather than merely checking that a distance token exists.
  const f=buildField(make()),s=compile(f.tiles[0].material).vertexShader;
@@ -331,24 +334,24 @@ await test('distance_thinning_is_continuous_per_clump_and_widens_distant_blades'
  let transitions=0;for(let d=0;d<130;d+=.05){const v=fade(.5,keep(d,mix,smoothstep),smoothstep);if(v>0&&v<1)transitions++;}assert.ok(transitions>10);
  assert.ok(s.includes('inversesqrt(grassKeep)'));assert.ok(s.includes('float grassSeed = instanceColor.g;'));release(f);
 });
-await test('unlit_and_viewing_clones_keep_shape_wind_colour_and_opaque_contract',()=>{
+await fieldTest('unlit_and_viewing_clones_keep_shape_wind_colour_and_opaque_contract',()=>{
  const f=buildField(make()),m=f.tiles[0].material,unlit=createUnlit(),root=new THREE.Group();root.add(f.mesh);unlit.apply(root);
  assert.ok(f.tiles[0].material.isMeshMatcapMaterial);const s=compile(f.tiles[0].material,'matcap');assert.equal(s.uniforms.grassTime,m.userData.grassUniforms.grassTime);
  f.update(123);assert.equal(s.uniforms.grassTime.value,123);unlit.restore();assert.equal(f.tiles[0].material,m);unlit.dispose();release(f);
 });
-await test('field_never_merges_bakes_casts_or_blocks_a_raycast',()=>{
+await fieldTest('field_never_merges_bakes_casts_or_blocks_a_raycast',()=>{
  const f=buildField(make()),root=new THREE.Group();root.add(f.mesh);G.mergeStatic(root);assert.equal(root.children[0],f.mesh);assert.equal(f.mesh.userData.merged,undefined);
  for(const tile of f.tiles)assert.equal(A.atlasMesh(tile),false);assert.equal(occluders({scene:root}).children.length,0);for(const tile of f.tiles){assert.equal(tile.receiveShadow,true);assert.equal(tile.castShadow,false);}
  root.updateMatrixWorld(true);const r=new THREE.Raycaster(new THREE.Vector3(50,10,-50),new THREE.Vector3(0,-1,0));assert.deepEqual(r.intersectObject(root,true),[]);assert.equal(f.mesh.layers.isEnabled(31),false);release(f);
 });
-await test('point_snap_never_enumerates_blade_instances_or_exposes_a_draggable_host',()=>{
+await fieldTest('point_snap_never_enumerates_blade_instances_or_exposes_a_draggable_host',()=>{
  const f=buildField(make()),root=new THREE.Group();root.add(f.mesh);root.scale.setScalar(.3048);
  const camera=new THREE.PerspectiveCamera(50,4/3,.01,1000);camera.position.set(15,25,-15);camera.lookAt(15,0,-15);
  for(const tile of f.tiles)tile.getMatrixAt=()=>{throw new Error('Grass must never enter per-instance snapping');};
  let features=0;const snap=createPointSnap({scene:root,camera,renderer3:{domElement:new Element()},pick:()=>null},()=>make(),{onFeatures:()=>features++});
  assert.equal(snap.pick({clientX:400,clientY:300}),null);assert.equal(features,0);assert.equal(f.mesh.userData.pieceId,undefined);release(f);
 });
-await test('mounted_clock_hook_editor_picking_reuse_and_disposal',async()=>{
+await fieldTest('mounted_clock_hook_editor_picking_reuse_and_disposal',async()=>{
  location.search='?test=1';const p=make(),v=await mountTwin(new Element(),{plan:p,kit:kit(),tier:'medium',bake:false});
  try{
   const yard=()=>v.scene.getObjectByName('yard'),f=yard().userData.grass,m=f.tiles[0];
@@ -363,14 +366,14 @@ await test('mounted_clock_hook_editor_picking_reuse_and_disposal',async()=>{
  }finally{v.dispose();}
  const low=await mountTwin(new Element(),{plan:p,kit:kit(),tier:'low',bake:false});try{low.render();assert.deepEqual(low.grassInfo(),{tier:'low',instances:0,draws:0,regions:0,animated:false});}finally{low.dispose();}
 });
-await test('grass_tracks_lawn_map_tint_and_uv_changes_without_per_frame_work',async()=>{
+await fieldTest('grass_tracks_lawn_map_tint_and_uv_changes_without_per_frame_work',async()=>{
  const src=new THREE.MeshStandardMaterial({color:'#356b26'}),m=B.grassMaterial(src),shader=compile(m);
  const map=new THREE.Texture();map.repeat.set(.125,.125);src.map=map;src.color.set('#864433');src.dispatchEvent({type:'materialparamschange'});
  assert.equal(shader.uniforms.grassMap.value,map);assert.equal(shader.uniforms.grassHasMap.value,1);assert.equal(shader.uniforms.grassTint.value,src.color);
  assert.deepEqual(shader.uniforms.grassUvMatrix.value.elements,map.matrix.elements);
  let freed=0;m.addEventListener('dispose',()=>freed++);m.dispose();assert.equal(freed,1);map.dispose();src.dispose();
 });
-await test('neutral_tint_uses_imported_green_texture_colour',async()=>{
+await fieldTest('neutral_tint_uses_imported_green_texture_colour',async()=>{
  const src=new THREE.MeshStandardMaterial({color:'#ffffff'}),m=B.grassMaterial(src),s=compile(m);
  src.map=new THREE.DataTexture(new Uint8Array([40,130,30,255]),1,1);src.map.colorSpace=THREE.SRGBColorSpace;
  src.dispatchEvent({type:'materialparamschange'});
@@ -383,7 +386,7 @@ await test('neutral_tint_uses_imported_green_texture_colour',async()=>{
  assert.ok(c.g>c.r*3&&c.g>c.b*3);assert.equal(tint.getHexString(),'ffffff');
  m.dispose();src.map.dispose();src.dispose();
 });
-await test('existing_material_watcher_grows_and_drops_lawn_blades_without_reload',async()=>{
+await fieldTest('existing_material_watcher_grows_and_drops_lawn_blades_without_reload',async()=>{
  const {watchMaterialCatalogue}=await import(file('static/twin/material_watch.js'));
  const p={buildings:[],materials:{lawn:{id:'material-photo'}},site:{lot:square(0,0,30)}},k=kit();
  k.manifest={'material-photo':{kind:'material',household:true,revision:1,maps:{},params:{grass:false,tint:'#ffffff'}}};
@@ -397,7 +400,7 @@ await test('existing_material_watcher_grows_and_drops_lawn_blades_without_reload
   }
  }finally{watcher.stop();v.dispose();}
 });
-await test('grass_switch_never_enters_material_or_atlas_keys',async()=>{
+await fieldTest('grass_switch_never_enters_material_or_atlas_keys',async()=>{
  const {materialKey}=await import(file('static/twin/twin_library.js'));
  const p={buildings:[],materials:{lawn:{id:'material-photo'}},site:{lot:square(0,0,20),
   terraces:[{polygon:square(5,5,10),height:4,blend:3}]}},k=kit();
@@ -411,14 +414,14 @@ await test('grass_switch_never_enters_material_or_atlas_keys',async()=>{
  assert.equal(A.buildAtlas(on.group,p,layout).key,atlas.key);
  disposeObject(off.group);disposeObject(on.group);
 });
-await test('paver_path_build_cost_is_printed',()=>{
+await fieldTest('paver_path_build_cost_is_printed',()=>{
  const p={buildings:[],site:{lot:square(0,0,110,100),hardscape:[{id:'timed',kind:'path',points:[[20,50],[80,50]],width:5,
   pavers:{layout:'grid',length_in:24,width_in:24,gap_in:3,rotation:0,edge:'whole',joint:'grass'}}]}};
  release(buildField(p));const samples=[];
  for(let i=0;i<7;i++){const q=structuredClone(p),start=performance.now(),f=buildField(q);samples.push(performance.now()-start);release(f);}
  console.log(`PAVER_GRASS_BUILD high 60ft_ms=${samples.map(n=>n.toFixed(2)).join(',')} median_ms=${[...samples].sort((a,b)=>a-b)[3].toFixed(2)}`);
 });
-await test('high_budget_build_cost_is_printed',()=>{
+await fieldTest('high_budget_build_cost_is_printed',()=>{
  const p=make(),empty={buildings:[],site:{lot:square(0,0,110,100)}};
  // Warm JIT, then report both useful covered/sloped yard and full-budget cost.
  release(buildField(p));const samples=[];for(let i=0;i<5;i++){const start=performance.now(),f=buildField(p);samples.push(performance.now()-start);release(f);}

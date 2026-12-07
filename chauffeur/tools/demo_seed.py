@@ -385,7 +385,7 @@ def seed_yard_look():
 
     def place(before):
         model = copy.deepcopy(before)
-        twin_yard_look.apply(model['site'], 'lawn', {'type': 'perennial_ryegrass', 'cut': .7, 'density': .8,
+        twin_yard_look.apply(model['site'], 'lawn', {'type': 'perennial_ryegrass', 'cut': .7, 'blades_per_sqft': 480,
             'seed': 42, 'tint': '#70934f', 'tint_amount': .2, 'variation': 1.6})
         twin_yard_look.apply(model['site'], 'water', {'color': '#479ba8', 'clarity': .7,
             'waves': .35, 'flow_dir': 120, 'flow_speed': .15})
@@ -400,7 +400,7 @@ def seed_lawn_blades():
 
     def place(before):
         model = copy.deepcopy(before)
-        twin_yard_look.apply(model['site'], 'lawn', {'type': 'fine_fescue', 'scale': .5})
+        twin_yard_look.apply(model['site'], 'lawn', {'type': 'fine_fescue', 'width_mm': .5})
         return model
 
     twin_store.update_model(place, 'edit', note='demo lawn blade counter')
