@@ -1,6 +1,8 @@
 """Grade standards: isolated storage, patched transports and model only."""
+import contextvars
 import datetime as dt
 import json
+import threading
 from unittest import mock
 
 from harness import check
@@ -81,16 +83,19 @@ def scenario_api():
 
 def scenario_link_and_match():
     u, m, c = fixture()
-    text = 'x' * 60001
+    text = ''.join(f'{i:02}' * 6000 for i in range(20)) + 'x'
     raw = {'standards': [STANDARD, STANDARD, {'code': '', 'text': 'empty'},
                          {'code': 'b' * 50, 'text': 't' * 500, 'topic': 'p' * 100}]}
-    with mock.patch.object(storage, 'get_settings', return_value=SETTINGS), mock.patch.object(st.study_canvas, '_fetch_public', return_value=(b'doc', 'text/html', 'https://public.example/standards')) as fetch, mock.patch.object(st.study_canvas, 'extract_text', return_value=text), mock.patch.object(sa, '_pool_call', return_value=raw) as pool:
+    def split(workflow, user, *args):
+        return {'standards': raw['standards'] + [dict(STANDARD, code='chunk-' + json.loads(user)['text'][:2])]}
+    with mock.patch.object(storage, 'get_settings', return_value=SETTINGS), mock.patch.object(st.study_canvas, '_fetch_public', return_value=(text.encode(), 'text/plain', 'https://public.example/standards')) as fetch, mock.patch.object(sa, '_pool_call', side_effect=split) as pool:
         check(st.read_standards_link('student', c['id'], 'https://public.example/standards', now=NOW)['status'] == 'applied', 'link applied')
         check(fetch.call_args.kwargs['max_bytes'] == 5 * 1024 * 1024, '5 MB cap')
-        check(pool.call_count == 5 and all(len(json.loads(call.args[1])['text']) == 12000 for call in pool.call_args_list), '60k cap, five chunks')
+        check(pool.call_count == 20 and all(len(json.loads(call.args[1])['text']) == 12000 for call in pool.call_args_list), '240k cap, twenty chunks')
         check(all(call.args[0] == 'study_standards_split' and call.args[2] for call in pool.call_args_list), 'foreground split')
     saved = storage.get_school_class(c['id'])['standards']
-    check(len(saved) == 2 and len(saved[1]['code']) == 40 and len(saved[1]['text']) == 400 and len(saved[1]['topic']) == 80, 'bounded and deduped')
+    check(len(saved) == 22 and len(saved[1]['code']) == 40 and len(saved[1]['text']) == 400 and len(saved[1]['topic']) == 80, 'bounded and deduped')
+    check([row['code'] for row in saved[2:]] == [f'chunk-{i:02}' for i in range(20)], 'all chunks saved in document order')
     ss.add_point(u['id'], m['id'], 'Cells', 'Cells have membranes.')
     with mock.patch.object(sa, '_pool_call', return_value={'codes': [STANDARD['code'], 'UNKNOWN']}) as pool:
         check(st.match_unit(u['id'], now=NOW, settings={})['status'] == 'matched', 'match written')
@@ -230,14 +235,137 @@ def scenario_refresh_and_legacy_tests():
         check(test['id'] not in {r['id'] for r in ss.list_tests(member_id='sibling')}, 'legacy tests exclude sibling')
 
 
+def scenario_google_link_and_grade():
+    for grade, year, expected in [('K', 2026, 'K'), ('6', 2025, '7'), (None, None, None)]:
+        u, m, c = fixture()
+        # A prior-year grade must be advanced using the read's date.
+        storage.update_member('student', {'school_grade': grade, 'school_grade_year': year})
+        pasted = 'https://docs.google.com/document/d/doc/edit?tab=t.abc#heading=h.x'
+        target = 'https://docs.google.com/document/d/doc/export?format=txt&tab=t.abc'
+        with mock.patch.object(st.study_canvas, '_fetch_public', return_value=(b'x' * 24001, 'text/plain', target)) as fetch, \
+                mock.patch.object(sa, '_pool_call', return_value={'standards': [STANDARD]}) as pool:
+            check(st.read_standards_link('student', c['id'], pasted, now=NOW)['status'] == 'applied', 'Docs link applied')
+        fetch.assert_called_once_with(target, max_bytes=5 * 1024 * 1024)
+        check(pool.call_count == 3, 'grade checked on every split payload')
+        for call in pool.call_args_list:
+            payload = json.loads(call.args[1])
+            check(payload.get('grade') == expected if expected is not None else 'grade' not in payload, 'current grade included only when set')
+        check(storage.get_school_class(c['id'])['standards_source'] == 'link:' + pasted, 'source keeps pasted tab and heading')
+    check('When a grade is given and the text covers several grades, keep only standards for that grade.' in st.SPLIT_SYSTEM, 'grade scope instruction')
+
+
+def scenario_google_export_refused():
+    u, m, c = fixture()
+    storage.update_school_class(c['id'], {'standards_source': 'api:old', 'standards': [STANDARD]})
+    for content, mime, final_url in [
+            (b'Login', 'text/html; charset=utf-8', 'https://docs.google.com/document/d/doc/export'),
+            (b'Login', 'application/xhtml+xml', 'https://docs.google.com/document/d/doc/export'),
+            (b' \n<!DOCTYPE html><title>Login</title>', 'text/plain', 'https://docs.google.com/document/d/doc/export'),
+            (b'<html>Login</html>', 'text/plain', 'https://docs.google.com/document/d/doc/export'),
+            (b'Login', 'text/plain', 'https://accounts.google.com/login')]:
+        with mock.patch.object(st.study_canvas, '_fetch_public', return_value=(content, mime, final_url)), \
+                mock.patch.object(sa, '_pool_call') as pool:
+            check(st.read_standards_link('student', c['id'], 'https://docs.google.com/document/d/doc/edit')['status'] == 'refused', 'export refusal')
+            check(not pool.called, 'refusal never reaches model')
+        saved = storage.get_school_class(c['id'])
+        check(saved['standards_source'] == 'api:old' and saved['standards'] == [STANDARD], 'refused read preserves old source and rows')
+
+
+def scenario_link_original_url_and_redirect():
+    u, m, c = fixture()
+    with mock.patch.object(st.study_canvas, '_fetch_public') as fetch:
+        for url in ['file://docs.google.com/document/d/doc/edit',
+                    'https://user@docs.google.com/document/d/doc/edit',
+                    'https://docs.google.com/document/d/doc/edit?x=\\local',
+                    'https://docs.google.com/document/d/doc/edit?x=\nvalue']:
+            check(st.read_standards_link('student', c['id'], url)['status'] == 'refused', 'export rewrite cannot bypass original URL guards')
+        check(not fetch.called, 'unsafe pasted URL never fetched')
+    for content, mime, final_url in [
+            (b'Public standards', 'application/octet-stream', 'https://public.example/standards.txt'),
+            (b'<p>Public standards</p>', 'text/html', 'https://public.example/standards')]:
+        with mock.patch.object(st.study_canvas, '_fetch_public', return_value=(content, mime, final_url)), \
+                mock.patch.object(sa, '_pool_call', return_value={'standards': [STANDARD]}) as pool:
+            check(st.read_standards_link('student', c['id'], 'https://public.example/redirect', now=NOW)['status'] == 'applied', 'ordinary redirected file and HTML still supported')
+            check(json.loads(pool.call_args.args[1])['text'] == 'Public standards', 'redirect extraction retains final extension and HTML text')
+
+
+def scenario_link_cancels_queued_chunks():
+    u, m, c = fixture()
+    storage.update_school_class(c['id'], {'standards_source': 'api:old', 'standards': [STANDARD]})
+    blockers_started, release = threading.Event(), threading.Event()
+    lock = threading.Lock()
+    started = []
+    def split(workflow, user, *args):
+        index = int(json.loads(user)['text'][0])
+        with lock:
+            started.append(index)
+            if all(i in started for i in (1, 2, 3)):
+                blockers_started.set()
+        if index == 0:
+            check(blockers_started.wait(5), 'other three workers start before first chunk fails')
+            return {'error': 'provider'}
+        # Keep workers occupied while the reader observes the failure and cancels
+        # queued calls. The timeout also lets the unfixed reader finish and fail.
+        release.wait(1)
+        return {'standards': [dict(STANDARD, code=f'chunk-{index}')]}
+    try:
+        with mock.patch.object(st.study_canvas, '_fetch_public', return_value=(''.join(str(i) * 12000 for i in range(10)).encode(), 'text/plain', 'https://public.example/s')), \
+                mock.patch.object(sa, '_pool_call', side_effect=split):
+            check(st.read_standards_link('student', c['id'], 'https://public.example/s', now=NOW)['status'] == 'error', 'failed ten-chunk read reports error')
+        check(len(started) < 10, 'failure cancels queued chunks before all model calls start')
+        saved = storage.get_school_class(c['id'])
+        check(saved['standards_source'] == 'api:old' and saved['standards'] == [STANDARD], 'cancelled read preserves old source and rows')
+    finally:
+        release.set()
+
+
+def scenario_google_export_generic_mime():
+    u, m, c = fixture()
+    final_url = 'https://x.googleusercontent.com/v1.0/export'
+    with mock.patch.object(st.study_canvas, '_fetch_public', return_value=(b'Public standards', 'application/octet-stream', final_url)), \
+            mock.patch.object(sa, '_pool_call', return_value={'standards': [STANDARD]}) as pool:
+        check(st.read_standards_link('student', c['id'], 'https://docs.google.com/document/d/doc/edit', now=NOW)['status'] == 'applied', 'export retains text extension with dotted directory')
+        check(json.loads(pool.call_args.args[1])['text'] == 'Public standards', 'generic MIME export reads as text')
+
+
+def scenario_link_parallel_context_and_order():
+    u, m, c = fixture()
+    context = contextvars.ContextVar('standards_test_context')
+    token = context.set('request-context')
+    barrier, released = threading.Barrier(4), threading.Event()
+    completed = []
+    def split(workflow, user, *args):
+        check(context.get(None) == 'request-context', 'request context copied to every worker')
+        index = int(json.loads(user)['text'][0])
+        barrier.wait(timeout=5)
+        if index == 3:
+            completed.append(index)
+            released.set()
+        else:
+            check(released.wait(5), 'fourth split completes first')
+            completed.append(index)
+        return {'standards': [dict(STANDARD, code=f'chunk-{index}')]}
+    try:
+        with mock.patch.object(st.study_canvas, '_fetch_public', return_value=(''.join(str(i) * 12000 for i in range(4)).encode(), 'text/plain', 'https://public.example/s')), \
+                mock.patch.object(sa, '_pool_call', side_effect=split):
+            check(st.read_standards_link('student', c['id'], 'https://public.example/s', now=NOW)['status'] == 'applied', 'parallel read applied')
+        check(completed[0] == 3, 'out-of-order worker completion exercised')
+        check([row['code'] for row in storage.get_school_class(c['id'])['standards']] == [f'chunk-{i}' for i in range(4)], 'save order follows chunks')
+    finally:
+        context.reset(token)
+
+
 def scenario_link_failure_and_public_guard():
     u, m, c = fixture()
     storage.update_school_class(c['id'], {'standards_source': 'api:old', 'standards': [STANDARD]})
     with mock.patch.object(st.study_canvas, '_resolve_addresses', return_value=[(2, 1, 6, '', ('127.0.0.1', 443))]), mock.patch.object(st.requests, 'get') as net:
         check(st.read_standards_link('student', c['id'], 'https://private.example/file')['status'] == 'refused' and not net.called, 'private address guard reused')
-    with mock.patch.object(st.study_canvas, '_fetch_public', return_value=(b'x', 'text/plain', 'https://public.example/s')), mock.patch.object(st.study_canvas, 'extract_text', return_value='x' * 24000), mock.patch.object(sa, '_pool_call', side_effect=[{'standards': [STANDARD]}, {'error': 'provider'}]):
-        check(st.read_standards_link('student', c['id'], 'https://public.example/s')['status'] == 'error', 'partial split fails atomically')
-    check(storage.get_school_class(c['id'])['standards_source'] == 'api:old', 'failed read preserves source')
+    for failure, status in [({'error': 'provider'}, 'error'), ({'deferred': True}, 'error'),
+                            ({'no_key': True}, 'no key'), (RuntimeError('provider'), 'error')]:
+        with mock.patch.object(st.study_canvas, '_fetch_public', return_value=(b'x' * 24000, 'text/plain', 'https://public.example/s')), mock.patch.object(sa, '_pool_call', side_effect=[{'standards': [STANDARD]}, failure]):
+            check(st.read_standards_link('student', c['id'], 'https://public.example/s')['status'] == status, 'partial split fails atomically')
+        saved = storage.get_school_class(c['id'])
+        check(saved['standards_source'] == 'api:old' and saved['standards'] == [STANDARD], 'failed read preserves source and rows')
 
 
 def scenario_source_routes_and_settings():
