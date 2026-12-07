@@ -47,15 +47,53 @@ await test('tiny_selection_uses_selected_fallback_and_six_foot_minimum',()=>{
   vec(ctl.target,row.box.getCenter(new THREE.Vector3()));near(view.camera.position.distanceTo(ctl.target),6*FT);fits(row.box);
  } finally {tools.select(null);root.removeFromParent();marker.geometry.dispose();marker.material.dispose();view.refreshSelection();}
 });
-await test('ortho_frame_selection_keeps_axis_camera_and_offset_and_refits_zoom',()=>{
+await test('row_fallback_frames_only_when_selection_focus_is_empty_without_changing_selection',()=>{
+ for(const name of [null,'front']) {
+  pose();tools.select(null);if(name)view.setOrtho(name);
+  const rows=view.selectionWorldBounds().filter(r=>r.kind==='wall'),row=rows[0];assert.ok(rows.length>1);
+  assert.equal(view.frameSelection(pick(row)),true);vec(ctl.target,row.box.getCenter(new THREE.Vector3()));fits(row.box);
+  assert.equal(view.frameSelection(),false,'fallback does not become selection');
+  assert.equal(view.frameSelection({kind:'wall',id:'missing'}),false);
+  tools.select(pick(rows.at(-1)));assert.equal(view.frameSelection(pick(row)),true);
+  vec(ctl.target,rows.at(-1).box.getCenter(new THREE.Vector3()));
+ }
+ tools.select(null);
+});
+await test('ortho_frame_selection_keeps_axis_camera_and_scene_depth_and_refits_zoom',()=>{
  for(const name of Object.keys(axes)) {
   pose();view.setView('ext');tools.select(null);view.setOrtho(name);
-  const row=view.selectionWorldBounds().find(r=>r.kind==='wall');assert.ok(row);tools.select(pick(row));
-  const camera=view.camera,offset=camera.position.clone().sub(ctl.target),direction=camera.getWorldDirection(new THREE.Vector3()),up=camera.up.clone();
-  camera.zoom=3;camera.updateProjectionMatrix();assert.equal(view.frameSelection(),true);
-  assert.equal(view.camera,camera);assert.equal(view.state.camera,'ortho-'+name);assert.equal(view.orthoName(),name);
-  vec(ctl.target,row.box.getCenter(new THREE.Vector3()));vec(camera.position.clone().sub(ctl.target),offset);
-  vec(camera.getWorldDirection(new THREE.Vector3()),direction);vec(camera.up,up);near(camera.zoom,1);fits(row.box);
+  const camera=view.camera,axis=camera.position.clone().sub(ctl.target).normalize(),direction=camera.getWorldDirection(new THREE.Vector3()),up=camera.up.clone();
+  const rows=view.selectionWorldBounds().sort((a,b)=>a.box.getCenter(new THREE.Vector3()).dot(axis)-b.box.getCenter(new THREE.Vector3()).dot(axis));
+  assert.ok(rows.length>1);
+  for(const row of [rows[0],rows.at(-1)]) {
+   tools.select(pick(row));camera.zoom=3;camera.updateProjectionMatrix();assert.equal(view.frameSelection(),true);
+   assert.equal(view.camera,camera);assert.equal(view.state.camera,'ortho-'+name);assert.equal(view.orthoName(),name);
+   vec(ctl.target,row.box.getCenter(new THREE.Vector3()));vec(camera.position.clone().sub(ctl.target).normalize(),axis);
+   vec(camera.getWorldDirection(new THREE.Vector3()),direction);vec(camera.up,up);near(camera.zoom,1);fits(row.box);
+   camera.updateMatrixWorld(true);
+   for(const sceneRow of view.selectionWorldBounds()) for(const x of [sceneRow.box.min.x,sceneRow.box.max.x]) for(const y of [sceneRow.box.min.y,sceneRow.box.max.y]) for(const z of [sceneRow.box.min.z,sceneRow.box.max.z]) {
+    const p=new THREE.Vector3(x,y,z).project(camera);assert.ok(p.z>=-1&&p.z<=1,`${name} framing ${row.pieceId} clips ${sceneRow.pieceId}: ${p.z}`);
+   }
+  }
+ }
+ tools.select(null);
+});
+await test('ortho_frame_selection_dispatches_change_when_only_frustum_changes',()=>{
+ pose();tools.select(null);const row=view.selectionWorldBounds().find(r=>r.kind==='wall');assert.ok(row);
+ tools.select(pick(row));view.setOrtho('front');
+ const position=view.camera.position.clone(),target=ctl.target.clone();let changes=0;
+ // A different frustum with the same pose does not make OrbitControls emit change.
+ view.camera.top*=2;view.camera.bottom*=2;view.camera.left*=2;view.camera.right*=2;view.camera.updateProjectionMatrix();
+ const onChange=()=>changes++;ctl.addEventListener('change',onChange);
+ try {assert.equal(view.frameSelection(),true);assert.equal(changes,1);vec(view.camera.position,position);vec(ctl.target,target);fits(row.box);}
+ finally {ctl.removeEventListener('change',onChange);tools.select(null);}
+});
+await test('frame_selection_zero_offset_uses_camera_direction_in_both_projections',()=>{
+ for(const name of [null,'front']) {
+  pose();tools.select(null);if(name)view.setOrtho(name);
+  const row=view.selectionWorldBounds().find(r=>r.kind==='wall');tools.select(pick(row));
+  const axis=view.camera.getWorldDirection(new THREE.Vector3()).negate();view.camera.position.copy(ctl.target);
+  assert.equal(view.frameSelection(),true);vec(view.camera.position.clone().sub(ctl.target).normalize(),axis);fits(row.box);
  }
  tools.select(null);
 });

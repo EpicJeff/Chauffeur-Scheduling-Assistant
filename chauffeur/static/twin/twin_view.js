@@ -519,6 +519,20 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     for (const pick of members) { const row = lookupSelectionBox(pick); if (row) focus.union(row.box); }
     return { focus, members };
   }
+  function orthoSceneBox(all = currentSelectionBoxes({ fresh: true }).list) {
+    const box = new THREE.Box3();
+    for (const row of all) box.union(row.box);
+    for (const [x, y] of plan.site?.lot || []) box.expandByPoint(new THREE.Vector3(x * FT, 0, -y * FT));
+    if (box.isEmpty()) box.setFromCenterAndSize(new THREE.Vector3(bounds.x * FT, 0, -bounds.y * FT), new THREE.Vector3(bounds.span * FT, 10, bounds.span * FT));
+    return box;
+  }
+  function placeOrthoDepth(target, axis, focus, sceneBox = orthoSceneBox()) {
+    sceneBox.union(focus);
+    const sphere = sceneBox.getBoundingSphere(new THREE.Sphere());
+    const radius = Math.max(1, sphere.radius + target.distanceTo(sphere.center)), margin = Math.max(1, radius * .05);
+    camera.position.copy(target).addScaledVector(axis, radius + margin);
+    camera.near = .1; camera.far = 2 * radius + 2 * margin;
+  }
   function fitOrthoFocus(focus) {
     // Fit the focused bounds in screen space, including height in side views.
     const inverse = camera.matrixWorldInverse, projected = new THREE.Box3();
@@ -1827,24 +1841,29 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // A named camera is a framing change, not an outward zoom gesture.
       viewing?.rebasePin(); controls.update(); render();
     },
-    frameSelection() {
+    frameSelection(fallback = null) {
       const { focus } = selectionFocus();
+      if (focus.isEmpty() && fallback) {
+        const row = lookupSelectionBox(fallback);
+        if (row) focus.copy(row.box);
+      }
       if (focus.isEmpty()) return false;
       const target = focus.getCenter(new THREE.Vector3()), offset = camera.position.clone().sub(controls.target);
+      const axis = offset.lengthSq() > 1e-12 ? offset.normalize() : camera.getWorldDirection(new THREE.Vector3()).negate();
       controls.target.copy(target);
       if (camera.isPerspectiveCamera) {
         const canvas = renderer3.domElement, aspect = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight);
         const halfFov = Math.atan(Math.tan(camera.fov * Math.PI / 360) * Math.min(1, aspect));
         const distance = Math.max(6 * FT, focus.getBoundingSphere(new THREE.Sphere()).radius / Math.sin(halfFov) * 1.25);
-        camera.position.copy(target).addScaledVector(offset.normalize(), distance);
+        camera.position.copy(target).addScaledVector(axis, distance);
       } else {
-        camera.position.copy(target).add(offset);
+        placeOrthoDepth(target, axis, focus);
         camera.lookAt(target); camera.updateMatrixWorld(true);
         fitOrthoFocus(focus);
         const aspect = Math.max(1, el.clientWidth) / Math.max(1, el.clientHeight);
         camera.left = -camera.top * aspect; camera.right = -camera.left; camera.updateProjectionMatrix();
       }
-      viewing?.rebasePin(); controls.update(); render();
+      viewing?.rebasePin(); controls.update(); controls.dispatchEvent({ type: 'change' }); render();
       return true;
     },
     setOrtho(name) {
@@ -1853,10 +1872,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const continuing = !!view.orthoName();
       if (camera.isPerspectiveCamera) perspectivePose = poseOf();
       const all = currentSelectionBoxes({ fresh: true }).list;
-      const sceneBox = new THREE.Box3();
-      for (const row of all) sceneBox.union(row.box);
-      for (const [x, y] of plan.site?.lot || []) sceneBox.expandByPoint(new THREE.Vector3(x * FT, 0, -y * FT));
-      if (sceneBox.isEmpty()) sceneBox.setFromCenterAndSize(new THREE.Vector3(bounds.x * FT, 0, -bounds.y * FT), new THREE.Vector3(bounds.span * FT, 10, bounds.span * FT));
+      const sceneBox = orthoSceneBox(all);
       const { focus, members } = selectionFocus();
       if (focus.isEmpty()) {
         const key = view.selectionFloor(), frame = floorFrame(key);
@@ -1870,12 +1886,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
       if (focus.isEmpty()) focus.copy(sceneBox);
       const target = continuing ? controls.target.clone() : focus.getCenter(new THREE.Vector3());
-      const sphere = sceneBox.getBoundingSphere(new THREE.Sphere());
-      const radius = Math.max(1, sphere.radius + target.distanceTo(sphere.center)), margin = Math.max(1, radius * .05);
       orthographic.up.set(...(name === 'top' ? [0, 0, -1] : [0, 1, 0]));
       useCamera(orthographic, true); state.camera = `ortho-${name}`; lastOrtho = name;
-      controls.target.copy(target); camera.position.copy(target).addScaledVector(new THREE.Vector3(...axes[name]), radius + margin);
-      camera.near = .1; camera.far = 2 * radius + 2 * margin;
+      controls.target.copy(target); placeOrthoDepth(target, new THREE.Vector3(...axes[name]), focus, sceneBox);
       camera.lookAt(target); camera.updateMatrixWorld(true);
       if (!continuing) fitOrthoFocus(focus);
       controls.update(); viewing?.rebasePin(); resize();

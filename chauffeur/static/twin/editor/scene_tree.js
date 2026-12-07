@@ -439,7 +439,7 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     } else if (event.key === 'Enter') {
       event.preventDefault(); event.stopPropagation();
       const row = rows.find(r => filtered?.matches.has(r.key));
-      if (row) { chooseRow(row, {}); reveal(row.id, row.building); frame?.(); }
+      if (row) { chooseRow(row, {}); reveal(row.id, row.building); frame?.(row); }
     } else if (event.key === 'ArrowDown') {
       event.preventDefault(); event.stopPropagation();
       const row = visibleRows()[0];

@@ -191,17 +191,17 @@ await test('search AND, word prefixes, synonyms, ancestors, entities, models and
 function mountSearch(plan=searchPlan()) {
  const host=document.createElement('div'), input=document.createElement('input'), count=document.createElement('output'), all=document.createElement('button');
  input.type='search';host.clientHeight=120;document.body.append(input,count,all,host);
- const visibility=createVisibility({storage:null}), calls=[], events=[];
+ const visibility=createVisibility({storage:null}), calls=[], events=[], framed=[];
  const tree=createSceneTree({host,getPlan:()=>plan,visibility,search:{input,count,selectAll:all},
-  frame:()=>events.push('frame'),
+  frame:row=>{events.push('frame');framed.push(row);},
   floors:{current:()=> 'b:L',hidden:()=>false},select:(r,options)=>{events.push('select');calls.push({r,options});tree.reveal(r.id,r.building);}});
- return {host,input,count,all,visibility,calls,events,tree,plan,row:id=>host.querySelector(`[data-scene-id="${id}"]`),
+ return {host,input,count,all,visibility,calls,events,framed,tree,plan,row:id=>host.querySelector(`[data-scene-id="${id}"]`),
   type(text){input.value=text;fire(input,'input');}};
 }
 await test('only search Enter frames once after selection, preserving input focus', async () => {
  const h=mountSearch();h.type('one');h.input.focus();
  await fire(h.input,'keydown',{key:'Enter'});
- assert.deepEqual(h.events,['select','frame']);assert.equal(h.calls[0].r.id,'a');assert.equal(document.activeElement,h.input);
+ assert.deepEqual(h.events,['select','frame']);assert.equal(h.calls[0].r.id,'a');assert.equal(h.framed[0],h.calls[0].r);assert.equal(document.activeElement,h.input);
  h.events.length=0;click(h.row('a').querySelector('[data-scene-select]'));
  assert.deepEqual(h.events,['select'],'click does not frame');
  h.events.length=0;await fire(h.row('a'),'keydown',{key:'ArrowDown'});click(h.all);
@@ -356,6 +356,7 @@ await test('real scene tools preserve Split wall, device placement, fixtures and
  const life=new AbortController(),dock=createDock({host:document.getElementById('editor-dock')});
  const input=document.createElement('input'),search=document.createElement('div');input.id='scene-search-input';input.type='search';search.id='scene-search';const all=document.createElement('button');all.id='scene-search-all';search.append(input,all);document.body.append(search);
  const tools=createSceneTools({view,dock,getPlan:()=>plan,getModel:()=>plan,getKit:()=>({materials:{}}),getSheets:()=>({}),op:async()=>{},edit:async()=>{},
+ api:{request:async()=>({available:false}),report:error=>{throw error;}},
  panel:{clearSelection(){},focusSelection(){},message(){}},canEdit:()=>true,visibility:createVisibility({storage:null}),signal:life.signal});
  try {
   tools.select({id:'w',kind:'wall',building:'b',level:'L'});await tick();
@@ -397,7 +398,7 @@ await test('real scene tools preserve Split wall, device placement, fixtures and
   await fire(canvas,'keydown',{key:'Escape'});assert.equal(fixture.active(),false);assert.equal(tools.selected().pieceId,'w');
   await test('search Enter frames real structural and delegated fixture selections synchronously',async()=>{
    const THREE=await import('three'),nativeFrame=view.frameSelection;let frames=0;
-   view.frameSelection=()=>{frames++;return nativeFrame.call(view);};
+   view.frameSelection=(fallback)=>{frames++;return nativeFrame.call(view,fallback);};
    try {
     tools.select(null);input.value='wall';await fire(input,'input');input.focus();await fire(input,'keydown',{key:'Enter'});
     const wall=view.selectionWorldBounds().find(r=>r.pieceId==='w');assert.ok(wall);
@@ -405,12 +406,60 @@ await test('real scene tools preserve Split wall, device placement, fixtures and
     plan.light_fixtures={'light.demo':[{id:'frame-fixture',name:'Frame fixture',shape:'point',ref:'absolute',at:[10,10,6]}]};
     placement.refresh();view.refreshSelection();
     tools.delegate({cancel:placement.cancel,selectTree:placement.selectScene,selectPick:placement.selectFixturePick,visibilitySelection:fixture.visibilitySelection});
+    await test('tree fixture click keeps one gizmo and its card through edit and link refresh',async()=>{
+     tools.refresh();input.value='frame fixture';await fire(input,'input');
+     await click(document.getElementById('scene-tree').querySelector('[data-scene-id="frame-fixture"] [data-scene-select]'));
+     tools.setTool('move');fixture.handles();tools.gizmo.draw();
+     const gizmos=document.querySelectorAll('[data-gizmo]');
+     const card=document.getElementById('piece-card');assert.equal(card.hidden,false);assert.ok(card.dataset.fixtureCard);
+     tools.refreshCard();await tools.refreshLink();
+     assert.equal(card.hidden,false);assert.ok(card.querySelector('[data-fixture-id="frame-fixture"]'));
+     assert.equal(gizmos.length,3,'one move handle set');
+     assert.deepEqual(tools.selectionStore.members(),[],'delegate owns fixture selection');
+     tools.setTool('select');
+    });
     tools.refresh();input.value='frame fixture';await fire(input,'input');input.focus();await fire(input,'keydown',{key:'Enter'});
     const light=view.selectionWorldBounds().find(r=>r.pieceId==='frame-fixture');assert.ok(light);
     assert.equal(fixture.visibilitySelection().id,'frame-fixture');
-    assert.ok(view.controls.target.distanceTo(light.box.getCenter(new THREE.Vector3()))<1e-7,'delegate selection must reach the view before framing');
+    assert.ok(view.controls.target.distanceTo(light.box.getCenter(new THREE.Vector3()))<1e-7,'matched row frames without shared selection');
+    assert.deepEqual(tools.selectionStore.members(),[],'Enter preserves delegate selection lifecycle');
     assert.equal(frames,2);assert.equal(document.activeElement,input);
    } finally {view.frameSelection=nativeFrame;}
+  });
+  await test('tree terrace card stays closed through tools refresh',async()=>{
+   const {createTerrainTools}=await import(file('static/twin/editor/terrain_tools.js'));
+   plan.site.terraces=[{id:'tree-pad',name:'Tree pad',polygon:[[0,0],[10,0],[10,10],[0,10]],height:1,blend:2}];
+   await view.rebuild(plan);
+   const terrain=createTerrainTools({view,tools,getPlan:()=>plan,op:async()=>{},canEdit:()=>true,signal:life.signal,dock});
+   tools.delegate({cancel(){terrain.cancel();placement.cancel();},selectTree:placement.selectScene,
+    selectPick:hit=>hit.kind==='terraces'?(terrain.choose('terraces',hit.id),true):placement.selectFixturePick(hit),
+    visibilitySelection:()=>terrain.visibilitySelection()||fixture.visibilitySelection(),selectionChanged:terrain.selectionChanged});
+   for(const close of ['Close','Escape']) {
+    tools.refresh();input.value='tree pad';await fire(input,'input');
+    await click(document.getElementById('scene-tree').querySelector('[data-scene-id="tree-pad"] [data-scene-select]'));
+    const card=document.getElementById('terrain-card');assert.equal(card.hidden,false);
+    if(close==='Close')await click(card.querySelectorAll('button').find(b=>b.textContent==='Close'));
+    else {canvas.focus();await fire(canvas,'keydown',{key:'Escape'});}
+    assert.equal(card.hidden,true);tools.refresh();assert.equal(card.hidden,true,`${close} survives refresh`);
+    assert.deepEqual(tools.selectionStore.members(),[]);
+   }
+  });
+  await test('Enter resolves effect, terrace and hosted device rows without shared selection',async()=>{
+   const THREE=await import('three');
+   plan.effect_fixtures=[{id:'frame-effect',name:'Frame effect',type:'fire',shape:'point',ref:'absolute',at:[20,20,2]}];
+   plan.buildings[0].devices=[{id:'frame-device',name:'Frame device',device:'demo-device',host:{wall:'w',side:'left',at:2,z:4}}];
+   await view.rebuild(plan);placement.refresh();
+   // The shared DOM harness stubs yard generation. Supply a pad mesh carrying
+   // the production retaining-wall owner shape; bounds resolution stays real.
+   const pad=new THREE.Mesh(new THREE.BoxGeometry(3,1,3),new THREE.MeshBasicMaterial());
+   pad.userData={kind:'retaining_wall',pieceId:'tree-pad'};view.groups.site.add(pad);
+   view.refreshSelection();tools.refresh();
+   for(const [query,id,boundsId] of [['frame effect','frame-effect','frame-effect'],['tree pad','tree-pad','tree-pad'],['frame device','frame-device','w']]) {
+    input.value=query;await fire(input,'input');input.focus();await fire(input,'keydown',{key:'Enter'});
+    const row=view.selectionWorldBounds().find(r=>r.pieceId===boundsId);assert.ok(row,`rendered bounds for ${id}`);
+    assert.ok(view.controls.target.distanceTo(row.box.getCenter(new THREE.Vector3()))<1e-7,`${id} frames its rendered bounds or host`);
+    assert.deepEqual(tools.selectionStore.members(),[],id);
+   }
   });
  } finally {life.abort();dock.dispose();view.dispose();}
 });

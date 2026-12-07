@@ -762,17 +762,21 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     else if (!delegate?.selectTree?.(row) && !delegate?.selectPick?.({ ...row, fixtureId: row.id, entity_id: row.piece?.entity_id, effectId: row.kind === 'effect_fixture' ? row.id : undefined })) {
       // Explicit tree picks must cross an existing focused-room boundary.
       roomSelection.clear(); select(row);
-    } else {
-      // Delegates open their card synchronously; publish the same row to the
-      // shared selection so the view can frame it before this call returns.
-      const ref = toSelectionRef(row);
-      if (ref) selectionStore.set([ref]);
     }
+  }
+  function treeFrameRef(row) {
+    const ref = toSelectionRef(row);
+    if (ref?.kind !== 'device') return ref;
+    // Placed device sprites have no selection box. Frame their rendered host;
+    // keep this adaptation out of the shared selection and camera layers.
+    const host = row.piece?.host || {};
+    const id = host.wall || host.opening || host.floor || host.ceiling || host.roof || host.yard_room;
+    return toSelectionRef({ id, building: row.building }) || ref;
   }
   if (dock && visibility) {
     const searchInput = el('scene-search-input');
     sceneTree = createSceneTree({ host: el('scene-tree'), getPlan,
-      frame: () => view.frameSelection?.(),
+      frame: row => view.frameSelection?.(treeFrameRef(row)),
       focusScene() { if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '-1'); canvas.focus({ preventScroll: true }); },
       search: { input: searchInput, count: el('scene-search-count'), selectAll: el('scene-search-all') },
       modelName: id => window.twinManifest?.[id]?.name || id?.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()),
