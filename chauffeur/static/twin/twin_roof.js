@@ -308,6 +308,8 @@ function roofCopy(section, fields = {}) {
 }
 // Each geometry pass decides eligible pairs once. Copies and filtered cutter
 // lists reuse that decision; group membership alone never suppresses a join.
+// Every consumer array has its own plan or consists entirely of sections from
+// one shared plan, including mixed authored/grown cutter lists.
 function mitrePlan(sections) {
   if (mitrePlans.has(sections)) return mitrePlans.get(sections);
   const shared = sections.length && derivedMitrePlans.get(sections[0]);
@@ -429,12 +431,36 @@ function mitreAdditions(sections) {
 /** Grow only the uphill footprint, leaving the low-edge anchored plane alone.
  * Probe authored sections so joins never depend on section iteration order. */
 export function joinedSections(sections) {
-  if (globalThis.__roofJoinDisabledForTests === true || sections.length < 2
-      || !sections.some(s => s.kind === 'shed')) return sections;
   // Start a fresh pass even when an editor has changed the input in place.
   mitrePlans.delete(sections);
   sections.forEach(s => derivedMitrePlans.delete(s));
-  const {sameRoof} = mitrePlan(sections);
+  if (globalThis.__roofJoinDisabledForTests === true || sections.length < 2
+      || !sections.some(s => s.kind === 'shed')) return sections;
+  const initial = mitrePlan(sections), ordinary = new Map();
+  const sameRoof = (a,b) => initial.sameRoof(a,b) && !ordinary.get(a)?.has(b);
+  let result;
+  for (;;) {
+    result = growJoinedSections(sections, sameRoof);
+    const grown = mitrePlan(result).additions;
+    let retry = false;
+    initial.additions.forEach((rows,i) => rows.forEach(({partnerIndex:j}) => {
+      if (j <= i || recordOwner(sections[i]) === recordOwner(sections[j])
+          || ordinary.get(sections[i])?.has(sections[j])
+          || grown[i].some(row => row.partnerIndex === j)) return;
+      // Uphill growth invalidated this hip. Probe its ordinary join as well;
+      // no pair may skip joining unless it still mitres on the grown bounds.
+      for (const [a,b] of [[sections[i],sections[j]],[sections[j],sections[i]]]) {
+        if (!ordinary.has(a)) ordinary.set(a,new Set());
+        ordinary.get(a).add(b);
+      }
+      retry = true;
+    }));
+    if (!retry) break;
+  }
+  return shareMitrePlan(result,result);
+}
+
+function growJoinedSections(sections, sameRoof) {
   let result = sections;
   const rects = sections.map(bounds), faceCache = new Map();
   for (let index = 0; index < sections.length; index++) {

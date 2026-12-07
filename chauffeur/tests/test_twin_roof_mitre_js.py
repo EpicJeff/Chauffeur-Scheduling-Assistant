@@ -40,15 +40,15 @@ function intersection(poly,cutter){
    if(dq>=0)out.push(q);p=q;dp=dq;}poly=out;
  }return poly;
 }
-function cornerCoverage(mesh,overhang){
- const square=rect(-overhang,-overhang,6+overhang,6+overhang),pieces=[];
+function cornerCoverage(mesh,overhang,size=6){
+ const square=rect(-overhang,-overhang,size+overhang,size+overhang),pieces=[];
  for(let t=0;t<mesh.section.length;t++){
   const tri=[0,3,6].map(i=>Array.from(mesh.positions.slice(t*9+i,t*9+i+2)));
   if(signedArea(tri)<0)tri.reverse();
   const p=intersection(tri,square);if(p.length&&Math.abs(signedArea(p))>1e-10)pieces.push(p);
  }
  const sum=pieces.reduce((n,p)=>n+Math.abs(signedArea(p)),0);
- assert.ok(Math.abs(sum-(6+2*overhang)**2)<1e-6,`complete corner area ${sum}`);
+ assert.ok(Math.abs(sum-(size+2*overhang)**2)<1e-6,`complete corner area ${sum}`);
  for(let i=0;i<pieces.length;i++)for(let j=i+1;j<pieces.length;j++)
   assert.ok(Math.abs(signedArea(intersection(pieces[i],pieces[j])))<1e-8,'no overlapping corner triangles');
 }
@@ -175,6 +175,31 @@ await test('legacy and grouped porch roofs both enter the uncached splash fallba
  delete b.roof.sections[0].roof_group;
  const roomOnly=P.createSplashSampler(plan(b),null,{blocked:()=>false});
  near(roomOnly(0,-3*.3048).position[1],old.position[1],'a porch room alone supplies explicit coverage');
+});
+await test('uncached splash excludes house roofs touching porches only at walls or overhangs',()=>{
+ const cases=[
+  {polygon:rect(-12,0,0,6),point:[-6,0],overhang:0},
+  {polygon:rect(-12,0,0,6),point:[-6,.5],overhang:1},
+  {polygon:[[-12,0],[0,0],[0,-12],[6,-12],[6,6],[-12,6]],point:[.5,.5],overhang:1}
+ ];
+ for(const {polygon,point,overhang} of cases){
+  const b=fixture();b.roof.sections=[roof('house',[-12,-12,0,0],{overhang})];
+  b.porches=[{id:'porch',level:'L1',polygon,floor:0}];
+  const args=point.map((v,i)=>v*.3048*(i?-1:1));
+  const cached=P.createSplashSampler(plan(b),new Map([['b',{sections:b.roof.sections}]]),{blocked:()=>false});
+  assert.equal(cached(...args)?.kind,'roof','query actually reaches the house roof or its overhang');
+  const sample=P.createSplashSampler(plan(b),null,{blocked:()=>false});
+  assert.notEqual(sample(...args)?.kind,'roof','bearing contact without positive area is excluded');
+ }
+});
+await test('splash porch overlap uses framed bearing rectangles and a positive area threshold',()=>{
+ for(const frame of [null,{origin:[0,0],angle:Math.PI/2}])for(const depth of [1e-7,1e-4]){
+  const b=fixture(),local=[-2,-1,2,1],transform=p=>frame?[-p[1],p[0]]:p;
+  b.roof.sections=[roof('house',local,{roof_frame:frame,overhang:1})];
+  b.rooms=[{id:'porch',kind:'porch',level:'L1',polygon:rect(2-depth,-.5,4,.5).map(transform)}];
+  const [x,y]=transform([2.5,0]),sample=P.createSplashSampler(plan(b),null,{blocked:()=>false});
+  assert.equal(sample(x*.3048,-y*.3048)?.kind==='roof',depth>1e-6,'only bearing overlap above 1e-6 sq ft counts');
+ }
 });
 await test('real add_porch pitch and plate edits fall back to ordinary joins',async()=>{
  for(const fixture of input.editedBuildings){
@@ -309,6 +334,42 @@ await test('one-sided uphill growth keeps slab and authored ceiling/ends on the 
  const parts=[];actual.root.traverse(o=>{for(const r of o.userData.snapRanges||[])if(['a','b'].includes(r.pieceId))parts.push(r.part||r.bakePart||'');});
  assert.ok(parts.some(p=>p.startsWith('underside:')),'checked real ceiling geometry');
  assert.ok(parts.some(p=>p.startsWith('end:')),'checked real closed ends');
+});
+await test('grouped L with a house uphill of both legs keeps exactly one corner surface after growth',async()=>{
+ const b=porch();b.roofs=[];
+ // A one-foot overlap keeps the whole square within the ordinary slab join;
+ // farther apart than a slab's thickness, ordinary roofs may retain a lower layer.
+ b.roof.sections=legs().map(s=>({...s,rect:s.rect.map(v=>v===6?1:v),roof:s.id,roof_group:'wrap'}));
+ b.roof.sections.push(roof('house',[-12,-10,-1,-1],{ridge:'x',pitch:12,plate:8.75,overhang:0}));
+ const input=b.roof.sections,initial=R.mitredSections(input);
+ assert.ok(initial.slice(0,2).every(s=>R.roofTuckPolygons(s).length),'authored pair starts eligible');
+ const joined=R.joinedSections(input);
+ assert.ok(joined[0].rect[1]<input[0].rect[1],'house grows the first leg uphill');
+ assert.deepEqual(joined[1].rect,input[1].rect,'second leg keeps its authored bounds');
+ const final=R.mitredSections(joined);
+ assert.ok(final.slice(0,2).every(s=>!R.roofTuckPolygons(s).length),'grown pair uses the ordinary join');
+ cornerCoverage(R.roofSolids(final.slice(0,2),{cutters:final,cutAll:true}),0,1);
+ const out=await build(b);cornerCoverage(out.roofSurfaces.get('b'),0,1);
+ const ordinary=structuredClone(b);
+ for(const s of ordinary.roof.sections)delete s.roof_group;
+ const expected=await build(ordinary);
+ assert.deepEqual(Array.from(out.roofSurfaces.get('b').positions),Array.from(expected.roofSurfaces.get('b').positions),'same single surface as ordinary joins');
+});
+await test('a hip invalidated by house growth retries its partner join before choosing the final plan',async()=>{
+ const b=porch();b.roofs=[];
+ b.roof.sections=[
+  {...legs()[0],rect:[-1,0,1,1],roof:'a',roof_group:'wrap'},
+  {...legs()[1],rect:[0,-1,1,1],roof:'b',roof_group:'wrap'},
+  roof('house',[-1,-10,-.1,-1],{ridge:'x',pitch:12,plate:8.75,overhang:0})
+ ];
+ const input=b.roof.sections,before=structuredClone(input),joined=R.joinedSections(input);
+ near(joined[0].rect[1],-2,'house grows the first leg uphill');
+ near(joined[1].rect[0],-1,'retrying the ordinary partner join grows the second leg to soffit contact');
+ assert.deepEqual(input,before,'growth never changes authored records');
+ const final=R.mitredSections(joined);
+ assert.ok(final.slice(0,2).every(s=>R.roofTuckPolygons(s).length),'final grown geometry restores the hip');
+ cornerCoverage(R.roofSolids(final.slice(0,2),{cutters:final,cutAll:true}),0,1);
+ const out=await build(b);cornerCoverage(out.roofSurfaces.get('b'),0,1);
 });
 await test('coplanar partitions are not mistaken for the mitre partner at shell edges',async()=>{
  const b=porch();b.roof.sections.push({...legs()[0],id:'partition',rect:[-12,-6,0,0],plate:10.5});

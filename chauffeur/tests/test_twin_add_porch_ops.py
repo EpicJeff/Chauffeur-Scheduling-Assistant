@@ -159,14 +159,35 @@ def run():
             assert found and all(v == 1 for v in found), (case['name'], found)
             steeper = max(records, key=lambda r:r['pitch'])
             changed = post(client, dict(op='set', building='B1', id=steeper['id'], field='overhang', value=2))
-            record = next(r for r in _b(changed['model'])['roofs'] if r['id'] == steeper['id'])
+            changed_records = _b(changed['model'])['roofs']
+            assert all(r['overhang'] == 2 for r in changed_records), changed_records
+            record = next(r for r in changed_records if r['id'] == steeper['id'])
             eave = next(e for e in record['edges'] if e['setting'] == 'sloped')
             assert abs(eave['overhang_ft']-2*3/record['pitch']) < 1e-8, record
+            for member in changed_records:
+                for edge,(a,b) in zip(member['edges'], ops.roofs._segments(member['area'])):
+                    if abs(a[free_axis]-free_at) < 1e-8 and abs(b[free_axis]-free_at) < 1e-8:
+                        assert edge.get('overhang_ft', member['overhang']) == 2
             # Real eave extraction consumes server sections, not reconstructed
             # test rectangles. The perpendicular endpoints meet in 3D.
             from test_twin_roof_mitre_js import eave_separation
             assert eave_separation(_b(changed['plan'])) < 1e-8
             print('  ok', case['name'], 'free ends stay 1 ft; edited eaves meet at separation 0')
+            # Re-matching the group's pitches above 3:12 uses its shallowest
+            # pitch as the common drop, rather than a hard-coded 3:12 eave.
+            rematched = deepcopy(changed['model'])
+            for member in _b(rematched)['roofs']:
+                member['pitch'] *= 4/3
+                for edge in member['edges']:
+                    if edge['setting'] == 'sloped':
+                        edge['pitch'] = member['pitch']
+            group = steeper['roof_group']
+            ops._porch_group_overhang(_b(rematched), group, 2)
+            shallowest = min(_b(rematched)['roofs'], key=lambda r:r['pitch'])
+            shallow_eave = next(e for e in shallowest['edges'] if e['setting'] == 'sloped')
+            assert shallowest['pitch'] == 4
+            assert shallow_eave.get('overhang_ft', shallowest['overhang']) == 2
+            assert eave_separation(_b(bridge.flatten(rematched))) < 1e-8
             # A person changing one derived edge value owns that edge thereafter.
             edited = deepcopy(_b(changed['model']))
             personal = next(r for r in edited['roofs'] if r['id'] == steeper['id'])
