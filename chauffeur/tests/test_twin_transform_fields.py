@@ -12,6 +12,7 @@ os.environ.pop('HA_BASE_URL', None)
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from services import twin_fixtures, twin_model_bridge, twin_model_ops, twin_plan
+from twin_editor_dom import PRELUDE, run_node
 
 
 def house():
@@ -28,6 +29,51 @@ def house():
 
 
 class TransformFields(unittest.TestCase):
+    def test_emitted_effect_operations_round_trip(self):
+        source = house()
+        fixtures = [
+            {'id': 'effect:00000000-0000-4000-8000-000000000006', 'type': 'fire',
+             'shape': 'point', 'ref': 'absolute', 'at': [12, 12, 0]},
+            {'id': 'effect:00000000-0000-4000-8000-000000000007', 'type': 'fire',
+             'shape': 'line', 'ref': 'absolute', 'path': [[0, 0, 2], [10, 0, 2]]},
+        ]
+        for fixture in fixtures:
+            source, _ = twin_model_ops.apply(source, {'op': 'add_effect_fixture', 'fixture': fixture})
+        unchanged = source
+        before = deepcopy(source)
+        code, output = run_node(PRELUDE + r"""
+const {transformOperation} = await import(file('static/twin/editor/transform_caps.js'));
+const [point, line] = input.plan.effect_fixtures;
+console.log(JSON.stringify([
+  transformOperation(input.plan, {kind:'effect_fixture',id:point.id}, {move:[1,2,3]}),
+  transformOperation(input.plan, {kind:'effect_fixture',id:line.id}, {rotate:{axis:'z',deg:90}}),
+]));
+""", {'root': ROOT.as_posix(), 'plan': source})
+        self.assertEqual(code, 0, output)
+        ops = json.loads(output)
+        for op in ops:
+            self.assertEqual(op['op'], 'update_effect_fixture')
+            self.assertNotIn('rotation_deg', op['change'])
+            source, _ = twin_model_ops.apply(source, op)
+        point, line = source['effect_fixtures']
+        self.assertEqual(point['at'], [13, 14, 3])
+        for actual, expected in zip(line['path'], [[5, -5, 2], [5, 5, 2]]):
+            for a, e in zip(actual, expected):
+                self.assertAlmostEqual(a, e)
+        self.assertEqual(unchanged, before)
+
+    def test_missing_singleton_site_shape_refuses(self):
+        for name in ['fence', 'pool', 'fire_pit']:
+            for target in [{'id': 'deleted'}, {'index': 0}]:
+                with self.subTest(name=name, target=target):
+                    source = house()
+                    source['site'][name] = None
+                    before = deepcopy(source)
+                    with self.assertRaisesRegex(twin_model_ops.Refused, 'That site item is missing\\.'):
+                        twin_model_ops.apply(source, {'op': 'set_object', 'list': name, **target,
+                                                      'properties': {'elevation': 2}})
+                    self.assertEqual(source, before)
+
     def test_model_scale_through_add_update_and_validation(self):
         source = house()
         fixture = {'id': 'fixture:00000000-0000-4000-8000-000000000003', 'shape': 'model',

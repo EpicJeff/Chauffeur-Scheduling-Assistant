@@ -881,9 +881,11 @@ function applyOne(plan, operation, mutable = false) {
     if (!piece || !operation.host || operation.anchor) return null;
     piece.host = structuredClone(operation.host);
     for (const key of ['offset', 'rotation', 'facing_deg', 'orientation']) if (operation[key] !== undefined) piece[key] = operation[key];
+    const opening = building?.openings?.find(p => p.id === piece.host.opening);
     return { plan: preview, building: building?.id || null,
-      level: building?.walls.find(w => w.id === piece.host.wall)?.level
-        || building?.rooms.find(r => r.id === (piece.host.floor || piece.host.ceiling))?.level || null,
+      level: building?.walls.find(w => w.id === (piece.host.wall || opening?.wall || opening?.host?.wall))?.level
+        || building?.rooms.find(r => r.id === (piece.host.floor || piece.host.ceiling))?.level
+        || building?.roofs?.find(r => r.id === piece.host.roof)?.level || building?.levels?.[0]?.id || null,
       touched: building ? { devices: [piece.id] } : { site: ['devices'] } };
   }
   if (operation.op === 'set_object' || operation.op === 'move_hosted') {

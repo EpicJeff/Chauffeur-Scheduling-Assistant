@@ -11,7 +11,7 @@ const same = (a, b) => typeof a === 'number' && typeof b === 'number' ? Math.abs
   : Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((v, i) => same(v, b[i]))
     : a && b && typeof a === 'object' && typeof b === 'object' ? Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => same(a[k], b[k])) : a === b;
 const batch = ops => ops.length > 1 ? { op: 'batch', ops } : ops[0] || null;
-const objectOp = (r, properties) => ({ ...objectOperation(r, properties), id: r.piece.id });
+const objectOp = (r, properties) => ({ ...objectOperation(r, properties), ...(r.piece.id !== undefined ? { id: r.piece.id } : {}) });
 
 // The gizmo's contract. `transformCaps` says which axes a selected piece can
 // take; `transformOperation` turns one gizmo delta into the plan operation
@@ -44,7 +44,7 @@ function capsFor(r) {
     if (p.shape === 'area') return caps('xyz', 'z', 'x,y');
     return caps('xyz', 'z');
   }
-  if (r.kind === 'effect_fixture') return caps('xyz', 'z');
+  if (r.kind === 'effect_fixture') return caps('xyz', p.path ? 'z' : '');
   if (r.kind === 'device') return caps('xyz', 'z');
   if (['item', 'anchor'].includes(r.kind)) return p.device ? caps('xyz', 'z') : caps('xyz', 'z', 'uniform,x,y,z');
   if (['planting', 'furniture'].includes(r.kind)) return caps('xyz', 'z', 'uniform,x,y,z');
@@ -111,12 +111,13 @@ export function transformOperation(plan, ref, delta) {
       else ops.push(...transformOperations(group('move'), { by: world(by) }));
     }
     // Terrain pads hold an absolute height rather than an above-surface elevation.
-    if (by[2]) ops.push(r.kind === 'terraces' ? { op: 'update_pad', id: p.id, height: p.height + by[2] }
+    if (by[2]) ops.push(r.kind === 'terraces' ? { op: 'update_pad', id: p.id, height: (p.height || 0) + by[2] }
       : objectOp(r, { elevation: (p.elevation || 0) + by[2] }));
     return batch(ops.filter(op => op.op !== 'move_hosted' || !same(op.host, p.host)));
   }
   if (delta.rotate) {
     const { axis, deg } = delta.rotate;
+    if (r.effect && !p.path) return null;
     if (!c.rotate[axis] || !Number.isFinite(deg)) throw new Error('Choose a supported turn and a finite angle.');
     if (wrap(deg) === 0) return null;
     if (axis !== 'z') {
@@ -124,13 +125,17 @@ export function transformOperation(plan, ref, delta) {
       return fixtureOp({ mount_normal: axis === 'x' ? [n[0], n[1] * co - n[2] * s, n[1] * s + n[2] * co]
         : [n[0] * co + n[2] * s, n[1], -n[0] * s + n[2] * co] });
     }
-    if (device) return deviceOp(p.host, p.offset || 0, wrap((p.rotation || 0) + deg));
+    if (device) {
+      const op = deviceOp(p.host, p.offset || 0, wrap((p.rotation || 0) + deg));
+      for (const key of ['facing_deg', 'orientation']) if (p[key] !== undefined) op[key] = wrap(p[key] + deg);
+      return op;
+    }
     if (!r.fixture && !r.shape) return objectOp(r, { rotation: wrap((p.rotation || 0) + deg) });
     const ops = transformOperations(group('rotate'), { angle: deg });
     if (r.fixture) {
       const change = ops[0].change;
       if (p.path) { change.snap = null; change.anchors = null; }
-      else change.rotation_deg = wrap((p.rotation_deg || 0) + deg);
+      else if (!r.effect) change.rotation_deg = wrap((p.rotation_deg || 0) + deg);
       // Match the old spot gizmo: its absolute aim height stays fixed as the
       // aim turns over a sloping ground reference.
       if (p.aim) change.aim[2] += fixtureReference(plan, p, p.aim) - fixtureReference(plan, p, change.aim);
@@ -150,14 +155,14 @@ export function transformOperation(plan, ref, delta) {
     } else if (r.shape) {
       const size = clamp(factor);
       change = transformShape(p, { scale: axis === 'x' ? [size, 1] : [1, size] });
-      if (p.radius) change.radius = p.radius * size;
-      return r.kind === 'terraces' ? { op: 'update_pad', id: p.id, ...change } : { ...shapeOperation(r, change), id: p.id };
+      if (!p.polygon && !p.points && !p.polyline && p.radius) change.radius = p.radius * size;
     } else if (axis === 'uniform') change = { scale: clamp((p.scale ?? 1) * factor) };
     else {
       const axes = [...(p.scale_axes || [1, 1, 1])], i = { x: 0, z: 1, y: 2 }[axis];
       axes[i] = clamp(axes[i] * factor); change = { scale_axes: axes };
     }
     if (Object.entries(change).every(([key, value]) => same(value, p[key] ?? (key === 'scale' ? 1 : key === 'scale_axes' ? [1, 1, 1] : undefined)))) return null;
+    if (r.shape) return r.kind === 'terraces' ? { op: 'update_pad', id: p.id, ...change } : { ...shapeOperation(r, change), id: p.id };
     return r.fixture ? fixtureOp(change) : objectOp(r, change);
   }
   throw new Error('Choose a move, turn or size change.');
@@ -184,11 +189,12 @@ export function transformOrigin(plan, r) {
 function yardHost(plan, r, at) {
   const room = plan.site?.yard_rooms?.find(q => q.id === r.piece.host?.yard_room);
   // Reuse the floor-host containment and UV rules for yard rooms too.
-  const host = hosted({ ...r, piece: { ...r.piece, host: { floor: room?.id } }, building: { rooms: room ? [room] : [] } }, at.slice(0, 2));
+  const host = hosted({ ...r, piece: { ...r.piece, host: { floor: room?.id } }, building: { rooms: plan.site?.yard_rooms || [] } }, at.slice(0, 2));
   return { yard_room: host.floor, u: host.u, v: host.v };
 }
 
 export function transformYaw(r) {
   const p = r.piece;
+  if (r.kind === 'device') return p.facing_deg ?? p.orientation ?? p.rotation ?? 0;
   return r.kind === 'light_fixture' || r.kind === 'effect_fixture' ? p.rotation_deg || 0 : p.rotation || 0;
 }

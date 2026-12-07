@@ -2881,9 +2881,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         site_shape = op.get('list') in twin_site_shapes.KINDS
         if op.get('list') in ('planting', 'furniture') or site_shape:
             name = op['list']
-            pieces = model.get('site', {}).get(name, [])
-            if isinstance(pieces, dict):
-                pieces = [pieces]
+            pieces = twin_site_shapes.pieces(model.get('site', {}).get(name))
             index = (next((index for index, piece in enumerate(pieces) if piece.get('id') == op['id']), -1)
                      if 'id' in op else op.get('index'))
             if type(index) is not int or not 0 <= index < len(pieces):

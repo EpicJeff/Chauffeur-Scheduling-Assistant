@@ -1,4 +1,4 @@
-"""Extra transform regressions; the supplied caps/ops expectations stay unchanged."""
+"""Extra transform regressions, including review fixes and local previews."""
 from pathlib import Path
 from twin_editor_dom import PRELUDE, run_node
 from test_twin_transform_caps_js import COMMON
@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = COMMON + r"""
 const T = await import('three');
 const {applyLocal} = await import(file('static/twin/editor/local_ops.js'));
+const {resolvedHost, hosted} = await import(file('static/twin/editor/group_transform.js'));
 const {fixtureModelTransform, modelLightSources, copyPoint, lotToWorld} = await import(file('static/twin/model_anchors.js'));
 const {placedCopies, occluderHash} = await import(file('static/twin/bake/model_occluders.js'));
 const {buildFixtureModels} = await import(file('static/twin/fixture_models.js'));
@@ -54,7 +55,14 @@ for (const delta of [{move:[0,0,2]},{rotate:{axis:'z',deg:90}}]) {
   const f=applyLocal(bound,operation).plan.light_fixtures['light.a'][3];assert.ok(!('snap' in f));assert.ok(!('anchors' in f));
 }
 const effect={kind:'effect_fixture',id:F(6)};
-near(transformOperation(plan,effect,{rotate:{axis:'z',deg:90}}).change.rotation_deg,90,'effect yaw');
+assert.equal(transformOperation(plan,effect,{rotate:{axis:'z',deg:90}}),null,'point effects have no yaw');
+const lineEffect=structuredClone(plan);
+lineEffect.effect_fixtures[0]={id:F(6),type:'fire',shape:'line',ref:'absolute',path:[[0,0,2],[10,0,2]]};
+assert.deepEqual(transformCaps(lineEffect,effect).rotate,{x:false,y:false,z:true});
+operation=transformOperation(lineEffect,effect,{rotate:{axis:'z',deg:90}});
+nearAll(operation.change.path[0],[5,-5,2],'line effect start');
+nearAll(operation.change.path[1],[5,5,2],'line effect end');
+assert.equal('rotation_deg' in operation.change,false);
 const area=structuredClone(plan);area.light_fixtures['light.a'][4].facing=[1,0,0];
 nearAll(transformOperation(area,light(5),{rotate:{axis:'z',deg:90}}).change.facing,[0,1,0],'area facing');
 const yard=structuredClone(plan);yard.site.yard_rooms=[{id:'yard',polygon:[[0,0],[10,0],[10,10],[0,10]]}];
@@ -62,13 +70,77 @@ yard.site.devices=[{id:'yard-device',device:'sensor.yard',host:{yard_room:'yard'
 operation=transformOperation(yard,{kind:'device',id:'yard-device'},{move:[2,0,1]});
 near(operation.host.u,.7,'yard UV');near(operation.offset,3,'yard height');
 near(applyLocal(yard,operation).plan.site.devices[0].offset,3,'yard device preview');
+yard.site.yard_rooms.push({id:'adjacent',polygon:[[10,0],[20,0],[20,10],[10,10]]});
+operation=transformOperation(yard,{kind:'device',id:'yard-device'},{move:[7,0,0]});
+assert.equal(operation.host.yard_room,'adjacent');near(operation.host.u,.2,'adjacent yard UV');
+assert.equal(applyLocal(yard,operation).plan.site.devices[0].host.yard_room,'adjacent');
 const dev={kind:'device',id:'dev1',building:'b'};
 operation=transformOperation(plan,dev,{move:[2,0,1]});
 next=applyLocal(plan,operation).plan.buildings[0].devices[0];near(next.host.at,8,'device slides');near(next.offset,6,'device offset');
+const aimed=structuredClone(plan);
+Object.assign(aimed.buildings[0].devices[0],{device:'camera.aimed',rotation:300,facing_deg:350,orientation:280});
+near(transformCaps(aimed,dev).frame.yaw,350,'camera local yaw uses facing');
+operation=transformOperation(aimed,dev,{rotate:{axis:'z',deg:90}});
+near(operation.rotation,30,'device rotation wraps');near(operation.facing_deg,80,'camera facing rotates');near(operation.orientation,10,'device orientation rotates');
+next=applyLocal(aimed,operation).plan.buildings[0].devices[0];near(next.facing_deg,80,'camera preview facing');
+delete aimed.buildings[0].devices[0].facing_deg;
+near(transformCaps(aimed,dev).frame.yaw,280,'device orientation fallback');
+aimed.buildings[0].devices[0].facing_deg=0;
+near(transformCaps(aimed,dev).frame.yaw,0,'zero facing takes precedence');
+assert.equal('facing_deg' in transformOperation(plan,dev,{rotate:{axis:'z',deg:90}}),false,'do not invent facing');
 const openingPlan=structuredClone(plan);openingPlan.buildings[0].openings=[{id:'door',kind:'door',wall:'w',at:5,width:3}];
 openingPlan.buildings[0].devices[0].host={opening:'door',side:'in'};
 nearAll(transformCaps(openingPlan,dev).frame.origin,[5,5,3.5],'opening-hosted origin');
 operation=transformOperation(openingPlan,dev,{move:[1,0,0]});near(operation.host.at,6,'opening device slides along wall');
+// Lift/yaw keeps the opening attachment and must refresh its actual level.
+openingPlan.buildings[0].levels.push({id:'upper',elevation:10,ceiling:9});
+openingPlan.buildings[0].walls[0].level='upper';
+for (const delta of [{move:[0,0,1]},{rotate:{axis:'z',deg:90}}]) {
+  operation=transformOperation(openingPlan,dev,delta);
+  const preview=applyLocal(openingPlan,operation);
+  assert.equal(preview.level,'upper');assert.equal(preview.plan.buildings[0].devices[0].host.opening,'door');
+}
+const roofPlan=structuredClone(plan);
+roofPlan.buildings[0].roofs=[{id:'roof',level:'upper',area:[[0,0],[20,0],[20,20],[0,20]]}];
+roofPlan.buildings[0].devices[0].host={roof:'roof',edge:0,at:5};
+assert.equal(applyLocal(roofPlan,{op:'place_device',building:'b',device:'sensor.motion',host:{roof:'roof',edge:0,at:5},offset:6}).level,'upper');
+assert.equal(applyLocal(plan,{op:'place_device',building:'b',device:'sensor.motion',host:{ground:true,at:[5,5]},offset:6}).level,'L');
+// Missing/ghost hosts refuse plainly; side sampling crosses the wall's thickness.
+for (const collection of ['openings','walls']) {
+  const ghost=structuredClone(openingPlan);ghost.buildings[0][collection][0].state='ghost';
+  assert.throws(()=>resolvedHost(ghost.buildings[0],ghost.buildings[0].devices[0].host),/The host door or window is missing\./);
+  assert.throws(()=>transformOperation(ghost,dev,{move:[1,0,0]}),/The host door or window is missing\./);
+}
+const thick=structuredClone(openingPlan),thickBuilding=thick.buildings[0];
+thickBuilding.walls[0].thickness=1;
+Object.assign(thickBuilding.rooms[0],{level:'upper',polygon:[[0,.5],[20,.5],[20,20],[0,20]]});
+assert.equal(resolvedHost(thickBuilding,{opening:'door',side:'in'}).side,'left');
+assert.equal(resolvedHost(thickBuilding,{opening:'door',side:'out'}).side,'right');
+const zero=structuredClone(openingPlan),zeroBuilding=zero.buildings[0];zeroBuilding.walls[0].to=[0,0];
+assert.throws(()=>resolvedHost(zeroBuilding,{opening:'door',side:'in'}),/The host surface has no length\./);
+for (const strict of [false,true]) {
+  assert.throws(()=>hosted({building:zeroBuilding,piece:{host:{wall:'w',at:5}}},[1,0],{strict}),/The host surface has no length\./);
+  assert.throws(()=>hosted({building:{walls:[],roofs:[{id:'zero',area:[[0,0],[0,0],[1,1]]}]},piece:{host:{roof:'zero',edge:0,at:0}}},[1,0],{strict}),/The host surface has no length\./);
+}
+// Axis-only path scaling preserves rounded corners/widths and suppresses no-ops.
+const shapes=structuredClone(plan);
+shapes.site.hardscape=[{id:'path',kind:'path',points:[[0,0],[10,0]],radius:1,width:3,widths:[2,4]}];
+const pathRef={kind:'hardscape',id:'path'};
+operation=transformOperation(shapes,pathRef,{scale:{axis:'x',factor:.05}});
+assert.equal('radius' in operation,false);assert.equal('width' in operation,false);assert.equal('widths' in operation,false);
+nearAll(operation.points[0],[4.75,0],'path shrinks along x');
+assert.equal(applyLocal(shapes,operation).plan.site.hardscape[0].radius,1);
+assert.equal(transformOperation(shapes,pathRef,{scale:{axis:'y',factor:2}}),null,'degenerate path axis is a no-op');
+shapes.site.fence={id:'fence',polyline:[[0,0],[10,0]]};
+assert.equal(transformOperation(shapes,{kind:'fence',id:'fence'},{scale:{axis:'y',factor:2}}),null,'degenerate fence axis is a no-op');
+shapes.site.fire_pit={id:'pit',at:[5,5],radius:2};
+near(transformOperation(shapes,{kind:'fire_pit',id:'pit'},{scale:{axis:'x',factor:2}}).radius,4,'plain radius scales');
+const idless=structuredClone(plan);delete idless.site.planting[0].id;
+operation=transformOperation(idless,{kind:'planting',id:'planting:0'},{move:[0,0,2]});
+assert.equal(Object.hasOwn(operation,'id'),false);assert.equal(operation.index,0);
+near(applyLocal(idless,operation).plan.site.planting[0].elevation,2,'id-less lift preview');
+shapes.site.terraces=[{id:'pad',polygon:[[0,0],[2,0],[2,2],[0,2]]}];
+near(transformOperation(shapes,{kind:'terraces',id:'pad'},{move:[0,0,2]}).height,2,'missing pad height defaults to zero');
 const linked=structuredClone(plan);linked.buildings[0].anchors=[{id:'linked',device:'sensor.linked',host:{ground:true,at:[2,3]}}];
 operation=transformOperation(linked,{kind:'anchor',id:'linked',building:'b'},{move:[1,0,2]});
 next=applyLocal(linked,operation).plan.buildings[0].anchors[0];assert.equal(next.device,'sensor.linked');near(next.elevation,2,'linked anchor lift');

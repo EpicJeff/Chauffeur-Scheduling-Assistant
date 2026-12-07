@@ -37,7 +37,7 @@ const on = c => [...Object.entries(c.move).filter(([, v]) => v).map(([a]) => 'm'
 const expect = {
   point: [light(1), 'mx my mz rz'], spot: [light(2), 'mx my mz rz'],
   model: [light(3), 'mx my mz rx ry rz suniform'], line: [light(4), 'mx my mz rz'],
-  area: [light(5), 'mx my mz rz sx sy'], effect: [{ kind: 'effect_fixture', id: F(6) }, 'mx my mz rz'],
+  area: [light(5), 'mx my mz rz sx sy'], effect: [{ kind: 'effect_fixture', id: F(6) }, 'mx my mz'],
   device: [{ kind: 'device', id: 'dev1', building: 'b' }, 'mx my mz rz'],
   hostedDevice: [{ kind: 'item', id: 'cam', building: 'b' }, 'mx my mz rz'],
   item: [{ kind: 'item', id: 'chair', building: 'b' }, 'mx my mz rz suniform sx sy sz'],
