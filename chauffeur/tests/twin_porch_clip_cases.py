@@ -1,6 +1,8 @@
 """Invented settled geometry shared by the clipping route and Node tests."""
 SIZE = 'Leave at least 4 ft of porch here, or end the drag at the wall.'
-TURN = 'A porch that turns a corner takes no roof yet. Choose None.'
+TURN = 'A porch that turns a corner takes a Shed or no roof.'
+IRREGULAR = "This porch's shape is too irregular for a Shed. Choose None."
+DEPTH = 'The sides of this porch differ too much in depth for one Shed. Choose None.'
 
 
 def house(points):
@@ -43,7 +45,7 @@ def cases():
         # The edge [24,0]-[30,0] has no outside wall backing its high side.
         dict(name='past facade gable', house=step, press=[4,0], drag=[30,-10], roof='gable', reason=TURN,
              expected=[[4,0],[12,0],[12,-4],[24,-4],[24,0],[30,0],[30,-10],[4,-10]]),
-        dict(name='past facade shed', house=step, press=[4,0], drag=[30,-10], roof='shed', reason=TURN,
+        dict(name='past facade shed', house=step, press=[4,0], drag=[30,-10], roof='shed', reason=IRREGULAR,
              expected=[[4,0],[12,0],[12,-4],[24,-4],[24,0],[30,0],[30,-10],[4,-10]]),
         dict(name='step Shed', house=step, press=[4,0], drag=[20,-10], roof='shed',
              expected=[[4,0],[12,0],[12,-4],[20,-4],[20,-10],[4,-10]]),
@@ -59,13 +61,34 @@ def cases():
                press=[4,0], drag=[28,-6], roof=roof,
                expected=[[4,0],[28,0],[28,-6],[4,-6]])
           for label, roof in [('None', 'none'), ('Shed', 'shed'), ('Gable', 'gable')]],
+        *wrap_cases(),
         dict(name='two pieces Shed', house=split, press=[4,0], drag=[28,-8], roof='shed',
              expected=[[4,0],[12,0],[12,-8],[4,-8]],
              unhosted=[[16,0],[28,0],[28,-8],[16,-8]]),
     ]
 
 
+def wrap_cases():
+    solid = [[0,0],[24,0],[24,10],[0,10]]
+    equal = [[4,0],[24,0],[24,6],[30,6],[30,-6],[4,-6]]
+    unequal = [[4,0],[24,0],[24,6],[30,6],[30,-8],[4,-8]]
+    end = [[-6,6],[0,6],[0,0],[24,0],[24,6],[30,6],[30,-6],[-6,-6]]
+    ratio = [[4,0],[24,0],[24,6],[44,6],[44,-4],[4,-4]]
+    limit = [[4,0],[24,0],[24,6],[40,6],[40,-4],[4,-4]]
+    return [dict(name=name, house=solid, polygon=polygon, expected=polygon, roof=roof,
+                 **({'reason':reason} if reason else {}), **({'pitches':pitches} if pitches else {}))
+            for name,polygon,roof,reason,pitches in [
+                ('wrap equal',equal,'shed',None,[3,3]),
+                ('wrap unequal',unequal,'shed',None,[3,4]),
+                ('wrap U',end,'shed',None,[3,3,3]),
+                ('wrap depth limit',limit,'shed',None,[3,12]),
+                ('wrap Gable',equal,'gable',TURN,None),
+                ('wrap depth ratio',ratio,'shed',DEPTH,None)]]
+
+
 def rectangle(case):
+    if 'polygon' in case:
+        return case['polygon']
     x,y = case['press']; u,v = case['drag']
     return [[x,y],[u,y],[u,v],[x,v]]
 

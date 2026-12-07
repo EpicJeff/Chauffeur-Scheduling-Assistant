@@ -299,7 +299,7 @@ export function tuckedSections(sections, levels, authored = sections) {
   return result;
 }
 
-const roofOwner = section => section.roof || section.id;
+const roofOwner = section => section.roof_group || section.roof || section.id;
 const polygonBounds = polygon => [Math.min(...polygon.map(p=>p[0])), Math.min(...polygon.map(p=>p[1])),
   Math.max(...polygon.map(p=>p[0])), Math.max(...polygon.map(p=>p[1]))];
 const boundsOverlap = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
@@ -353,19 +353,27 @@ export function mitredSections(sections, { source = null } = {}) {
     // cannot distinguish an inside corner from a mirrored outside corner.
     // The shared overlap's connection edges must reach the same wall-line
     // height on both legs; otherwise this corner keeps the ordinary join.
-    const keepsLeg = (s, r, comparison) => {
+    const keepsLeg = (s, r, comparison, shared) => {
       const axis = s.low_side[0] === 'x' ? 0 : 1, across = 1 - axis;
       const edges = [];
       const eave = axis + (s.low_side[1] === '1' ? 2 : 0);
-      if (Math.abs(overlap[eave] - r[eave]) <= EPS) edges.push([axis, r[eave]]);
+      if (Math.abs(shared[eave] - r[eave]) <= EPS) edges.push([axis, r[eave]]);
       for (const end of [across, across + 2])
-        if (Math.abs(overlap[end] - r[end]) > EPS) edges.push([across, overlap[end]]);
-      return edges.every(([fixed, at]) => [overlap[1-fixed], overlap[3-fixed]].every(u => {
+        if (Math.abs(shared[end] - r[end]) > EPS) edges.push([across, shared[end]]);
+      return edges.every(([fixed, at]) => [shared[1-fixed], shared[3-fixed]].every(u => {
         const p = [0,0];p[fixed] = at;p[1-fixed] = u;
         return valueAt(comparison, ...p) <= EPS;
       }));
     };
-    if (!keepsLeg(a, rects[i], line) || !keepsLeg(b, rects[j], opposite(line))) continue;
+    // Wall-line agreement is measured at the bearing rectangles. Unequal
+    // pitches extend different distances vertically over the same overhang;
+    // those extensions must not turn a valid authored hip into a valley.
+    // Legacy sections retain their existing overhang-based eligibility.
+    const [ra,rb] = a.roof_group && b.roof_group ? [a.rect,b.rect] : [rects[i],rects[j]];
+    const bearing = [Math.max(ra[0],rb[0]),Math.max(ra[1],rb[1]),
+      Math.min(ra[2],rb[2]),Math.min(ra[3],rb[3])];
+    if (bearing[0] >= bearing[2] || bearing[1] >= bearing[3]
+        || !keepsLeg(a, ra, line, bearing) || !keepsLeg(b, rb, opposite(line), bearing)) continue;
     for (const [index, polygon, comparison, ties, partnerIndex] of [[i,cuts[0],line,false,j],[j,cuts[1],opposite(line),true,i]])
       additions[index].push({polygon, bounds: polygonBounds(polygon), line: comparison, ties,
         partner: sections[partnerIndex].id, partnerIndex});

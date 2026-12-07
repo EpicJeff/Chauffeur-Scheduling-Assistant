@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from twin_live_node_rig import run
 
 DRIVER = r"""
-const { porchRect, porchTurnsCorner, porchHost } = await import(file('static/twin/editor/porch_snap.js'));
+const { porchRect, porchTurnsCorner, porchHost, porchRoofReason } = await import(file('static/twin/editor/porch_snap.js'));
 
 function twoRooms() {
   const joints = [
@@ -288,7 +288,8 @@ for(const c of config.clips) {
   const floor={rooms:[{polygon:c.house,state:'settled'}],
     joints:c.house.map(at=>({at})), walls:c.house.map((from,i)=>({
       id:'cw'+i,from,to:c.house[(i+1)%c.house.length],exterior:true,kind:'solid',state:'settled'}))};
-  const r=porchRect(floor,c.press,c.drag,{roof:c.roof||'none'});
+  const host=c.polygon&&porchHost(c.polygon,floor.walls,floor.rooms,c.roof);
+  const r=c.polygon?{polygon:c.polygon,reason:porchRoofReason(c.polygon,host,floor.rooms,floor.walls,c.roof)}:porchRect(floor,c.press,c.drag,{roof:c.roof||'none'});
   if(c.reason) assert.equal(r.reason,c.reason,c.name);
   else {
     assert.equal(r.reason,undefined,c.name);
@@ -314,7 +315,7 @@ for(const c of config.turns) {
   }
   console.log('  ok behind-host corner gate '+c.name);
 }
-for(const c of config.clips.filter(c=>!c.reason)) {
+for(const c of config.clips.filter(c=>!c.reason&&!c.polygon)) {
   const host={from:c.house[0],to:c.house[1]};
   assert.equal(porchTurnsCorner(c.expected,host,[{polygon:c.house}]),c.name==='outside corner',c.name);
 }

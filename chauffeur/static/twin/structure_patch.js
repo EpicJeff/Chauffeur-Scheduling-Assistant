@@ -108,7 +108,7 @@ function affectedRoofs(before, after, walls, rooms, porches) {
   do {
     expanded = false;
     for (const s of sections) if (!roofs.has(s.id) && sections.some(other => roofs.has(other.id)
-        && ((s.roof || s.id) === (other.roof || other.id)
+        && ((s.roof_group || s.roof || s.id) === (other.roof_group || other.roof || other.id)
           || overlaps(boxes.get(s), boxes.get(other), 6 + (s.overhang || 0) + (other.overhang || 0))))) {
       roofs.add(s.id); expanded = true;
     }

@@ -112,6 +112,20 @@ def run():
                     continue
                 building = _b(result['model'])
                 room = next(r for r in building['rooms'] if r['kind'] == 'porch')
+                if case.get('pitches'):
+                    legs = building['roofs']
+                    assert sorted(r['pitch'] for r in legs) == case['pitches'], legs
+                    assert {r['roof_group'] for r in legs} == {room['id']}
+                    assert len({r['plate'] for r in legs}) == 1
+                    sections = _b(result['plan'])['roof']['sections']
+                    assert all(s['roof_group'] == room['id'] for s in sections)
+                    heights = [s['plate'] + s['pitch']/12 * (s['rect'][2]-s['rect'][0]
+                               if s['low_side'][0] == 'x' else s['rect'][3]-s['rect'][1]) for s in sections]
+                    assert max(heights)-min(heights) < 1e-8, heights
+                    assert any(ops.twin_model._overlap(a['area'], b['area']) > 1
+                               for i,a in enumerate(legs) for b in legs[i+1:]), legs
+                    print('  measured', case['name'], 'pitches', [r['pitch'] for r in legs],
+                          'plates', [r['plate'] for r in legs], 'wall heights', heights)
                 expected = case['expected'] if explicit_host else case.get('unhosted', case['expected'])
                 assert ops.twin_model._same_outline(room['polygon'], expected), (case['name'], room)
                 assert all(ops.twin_model._overlap(room['polygon'], other['polygon']) < 1e-9
@@ -146,6 +160,8 @@ def run():
                 assert all(s['kind'] == roof_kind for s in sections), sections
                 if roof_kind == 'shed':
                     assert len({s['plate']-s['pitch']/12*s['rect'][1] for s in sections}) == 1
+                    porch = next(r for r in building['rooms'] if r['kind'] == 'porch')
+                    assert {r['roof_group'] for r in building['roofs']} == {porch['id']}
             print('  ok clipped', case['name'], 'roof squares without room overlap; shed rectangles share a plane')
 
         # The reported regression: an already-clear inside-corner rectangle.
@@ -162,11 +178,12 @@ def run():
                 seed(house(case['house'])); before = ts.current_model(); count = len(ts.rounds())
                 result = post(client, dict(op='add_porch', building='B1', level='L1',
                                           polygon=case['polygon'], host_wall=f"cw{case['host']}", roof=roof_kind),
-                              200 if roof_kind == 'none' else 400)
-                if roof_kind != 'none':
-                    assert result['error'] == TURN, (case['name'], result)
+                              200 if roof_kind == 'none' or roof_kind == 'shed' and case['host'] == 0 else 400)
+                if roof_kind == 'gable' or roof_kind == 'shed' and case['host'] != 0:
+                    from twin_porch_clip_cases import IRREGULAR
+                    assert result['error'] == (TURN if roof_kind == 'gable' else IRREGULAR), (case['name'], result)
                     assert ts.current_model() == before and len(ts.rounds()) == count
-            print('  ok behind-host', case['name'], 'accepts None and refuses Shed/Gable atomically')
+            print('  ok behind-host', case['name'], 'uses the Shed leg gate and refuses Gable atomically')
 
         for scenario, ends, expected in [
             ('joint', [[3.3, -6.6], [0, -10]], [[3.3, 0], [10, 0], [10, -6.6], [3.3, -6.6]]),

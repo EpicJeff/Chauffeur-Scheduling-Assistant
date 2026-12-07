@@ -17,7 +17,7 @@ import { anchorsOf } from '../model_anchors.js';
 import { libraryModelHref } from './library.js';
 import { fixtureModelHit, SOURCE_LAYER } from '../fixture_models.js';
 import { PICK_LAYER, contains } from '../twin_generator.js';
-import { heightAt } from '../twin_roof.js';
+import { heightAt, joinedSections, mitredSections } from '../twin_roof.js';
 
 const FT = .3048;
 const MOUNT_HINT = 'Use Move to set the mounting surface.';
@@ -405,7 +405,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       const ox = ray.ray.origin.x / FT - pos[0], oy = -ray.ray.origin.z / FT - pos[1];
       const lx = Math.cos(a) * ox - Math.sin(a) * oy, ly = Math.sin(a) * ox + Math.cos(a) * oy;
       const lz = ray.ray.origin.y / FT - (b.base || 0) - buildingGround(plan, b);
-      const roofZ = b.roof?.sections?.length ? heightAt(b.roof.sections, lx, ly) : null;
+      const roofZ = b.roof?.sections?.length ? heightAt(mitredSections(joinedSections(b.roof.sections)), lx, ly) : null;
       for (const r of b.rooms || []) {
         if (r.state === 'ghost' || !(r.polygon?.length >= 3)) continue;
         if (r.kind === 'porch' && roofZ == null) continue;

@@ -53,7 +53,7 @@ function corpusFixture(){
  b.anchors=[{id:'anchor',kind:'outlet',host:{wall:'w3',at:5,height:2},position:[0,7,2]}];
  b.porches=[{id:'porch',level:'L1',polygon:[[0,-5],[12,-5],[12,0],[0,0]],floor:0,screened:false,
   columns:[{id:'post:porch:0',at:[1,-4],size:.5},{id:'post:porch:1',at:[11,-4],size:.5}]}];
- if(input.case?.includes('_porch_clipped')){
+ if(input.case?.includes('_porch_clipped') || input.case?.includes('_porch_wrap')){
   // A rectangle clipped around the house's front-right corner, roof None.
   const polygon=[[0,0],[0,-10],[18,-10],[18,6],[12,6],[12,0]], ids=['j0','cp1','cp2','cp3','cp4','j1'];
   for(let i=1;i<5;i++)b.joints.push({id:ids[i],level:'L1',at:[...polygon[i]]});
@@ -70,6 +70,14 @@ function corpusFixture(){
   b.openings.find(o=>o.id==='window').at=3;
   b.porches[0].polygon=structuredClone(polygon);
   b.porches[0].columns=[{id:'post:porch:0',at:[0,-10],size:.5},{id:'post:porch:1',at:[18,-10],size:.5}];
+  if(input.case.includes('_porch_wrap')){
+   for(const [id,r,low_side,pitch] of [['wrap-front',[0,-10,18,0],'y0',3],['wrap-side',[12,-10,18,6],'x1',5]]){
+    const section={id,roof:id,roof_group:'porch',kind:'shed',rect:r,low_side,pitch,plate:8,overhang:1,level:'L1'};
+    b.roof.sections.push(section);
+    const area=[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
+    b.roofs.push({...section,area,edges:['y0','x1','y1','x0'].map(side=>({setting:side===low_side?'sloped':'gable',pitch}))});
+   }
+  }
  }
  if(input.case?.includes('_porch_room')){
   b.joints.push({id:'pj0',level:'L1',at:[0,-5]},{id:'pj1',level:'L1',at:[12,-5]});
@@ -133,6 +141,8 @@ function corpusFixture(){
  return p;
 }
 const cases={
+ set_porch_wrap:{op:'set',building:'a',id:'wrap-side',field:'overhang',value:.5},
+ move_joint_porch_wrap:{op:'move_joint',building:'a',joint:'j1',to:[13,0]},
  move_joint_porch_clipped:{op:'move_joint',building:'a',joint:'cp2',to:[20,-11]},
  set_porch_beam:{op:'set',building:'a',id:'porch',field:'porch_beam',value:false},
  set_porch_beam_room:{op:'set',building:'a',id:'porch',field:'porch_beam',value:false},
@@ -285,6 +295,7 @@ const expected={
   "batch": true
 };
 const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post','update_porch_stair','set_object']);
+Object.assign(expected,{set_porch_wrap:true,move_joint_porch_wrap:true,move_joint_porch_wrap_kept:true});
 const variants=Object.entries(cases).flatMap(([name,operation])=>(keptOps.has(operation.op)?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
 assert.deepEqual(variants.map(v=>v.id).sort(),Object.keys(expected).sort(),'explicit table covers every variant exactly');
 if(input.list){console.log('CASES '+JSON.stringify(variants.map(v=>v.id)));process.exit(0);}
@@ -323,8 +334,16 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
  console.log('CASE '+id);
  try{
   location.search='?test=1';const shell=new Element(),host=new Element();shell.className='editor-shell';shell.append(host);
-  const plan=corpusFixture();v=await mountTwin(host,{plan,kit,tier:'low',bake:false});await v.setEditableLevel('a:L1');
+  let plan=corpusFixture();v=await mountTwin(host,{plan,kit,tier:'low',bake:false});await v.setEditableLevel('a:L1');
   assert.equal((await v.verifyParity()).ok,true,'fixture cold parity');
+  if(id.startsWith('move_joint_porch_wrap')){
+   const edited=structuredClone(plan),b=edited.buildings[0];
+   b.roofs.find(r=>r.id==='wrap-side').overhang=.5;
+   b.roof.sections.find(s=>s.id==='wrap-side').overhang=.5;
+   await v.settle(edited,{op:'set',buildingId:'a',levelId:'L1',touched:{}});await yardIdle(v);
+   assert.equal((await v.verifyParity()).ok,true,'leg roof edit before host joint move');
+   plan=edited;
+  }
   for(const owner of ['a:item','a:roof-item']) {
    assert.ok([...fingerprintScene(v.scene).values()].some(r=>r.owner===owner),'fixture draws '+owner);
   }

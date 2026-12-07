@@ -5,9 +5,21 @@ from twin_editor_dom import run_node
 from test_twin_wall_tops_js import SETUP
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER = SETUP.split('// Both complete pre-change modules')[0] + r"""
+GUTTER_PROBE = r"""
+import {registerHooks as gutterProbeHooks} from 'node:module';
+gutterProbeHooks({load(url,ctx,next){
+ const result=next(url,ctx);if(!url.endsWith('/gutters.js'))return result;
+ const query='(x,y)=>{const z=heightAt(siblings,x,y);return z===null?null:z-(last.thickness_ft??ROOF_THICKNESS);}';
+ const source=String(result.source).replace('slabBottomAt:'+query,
+  'slabBottomAt:((fn)=>{(ctx.testSlabQueries??=new Map()).set(id,fn);return fn;})('+query+')');
+ return {...result,source:source+'\nexport const mitreProbePrepare=prepare;'};
+}});
+"""
+DRIVER = GUTTER_PROBE + SETUP.split('// Both complete pre-change modules')[0] + r"""
 const E=await import(file('static/twin/sky/eave_streams.js'));
 const U=await import(file('static/twin/gutters.js'));
+const P=await import(file('static/twin/sky/precipitation.js'));
+const {ROOF_THICKNESS}=await import(file('static/twin/trim_dims.js'));
 function legs(overhang=0){return [
  roof('a',[-12,0,6,6],{roof:'porch',kind:'shed',low_side:'y1',plate:9,pitch:3,overhang,support:{kind:'posts'},gutters:{y1:true}}),
  roof('b',[0,-12,6,6],{roof:'porch',kind:'shed',low_side:'x1',plate:9,pitch:3,overhang,support:{kind:'posts'},gutters:{x1:true}})];}
@@ -58,6 +70,99 @@ function ceilingCovers(tris,x,y){return tris.some(t=>{
  const signs=t.map((p,i)=>{const q=t[(i+1)%3];return (q[0]-p[0])*(y-p[1])-(q[1]-p[1])*(x-p[0]);});
  return signs.every(s=>s>=-1e-5)||signs.every(s=>s<=1e-5);
 });}
+await test('different roof records in one porch group mitre and bypass joining',()=>{
+ const input=legs().map((s,i)=>({...s,roof:'leg'+i,roof_group:'porch'}));
+ const joined=R.joinedSections(input);
+ assert.deepEqual(joined,input,'own legs never grow or cut against one another');
+ const s=R.mitredSections(joined);
+ near(R.heightAt(s,5,1),R.sectionHeight(input[1],5,1));
+ assert.notEqual(R.heightAt(s,5,1),R.heightAt(input,5,1),'hip keeps lower plane');
+ const separate=input.map((s,i)=>({...s,roof_group:'group'+i}));
+ assert.equal(R.mitredSections(separate),separate,'different groups retain ordinary join');
+ assert.deepEqual(R.roofMesh(R.joinedSections(separate)),R.roofMesh(R.joinedSections(separate.map(({roof_group,...s})=>s))));
+});
+await test('real server to_sections records carry their group through the hip',()=>{
+ const raw=input.serverSections,s=R.mitredSections(R.joinedSections(raw));
+ assert.equal(raw.length,2);assert.ok(raw.every(s=>s.plane_edges&&s.roof_group==='porch'));
+ assert.ok(s.every(s=>R.roofTuckPolygons(s).length));
+ near(R.heightAt(s,5,1),R.sectionHeight(raw[1],5,1));
+ near(R.heightAt(s,1,5),R.sectionHeight(raw[0],1,5));
+});
+await test('unequal porch legs with the default overhang still form a hip',()=>{
+ const raw=legs(1).map((s,i)=>({...s,roof:'leg'+i,roof_group:'porch'}));
+ raw[0].rect[2]=8;raw[1].rect[2]=8;raw[0].pitch=4;
+ const s=R.mitredSections(R.joinedSections(raw));
+ near(R.heightAt(s,7,1),R.sectionHeight(raw[1],7,1));
+ near(R.heightAt(s,1,5),R.sectionHeight(raw[0],1,5));
+ const legacy=raw.map(({roof_group,...s})=>({...s,roof:'porch'}));
+ assert.equal(R.mitredSections(legacy),legacy,'ungrouped legacy overhang eligibility stays unchanged');
+});
+await test('server wraparounds keep the same hip for mesh, rain and both gutter paths',async()=>{
+ for(const fixture of input.serverBuildings){
+  const b=fixture.building;b.id='b';
+  const raw=b.roof.sections,out=await build(b),s=out.roofSurfaces.get('b').sections;
+  assert.ok(s.some(s=>R.roofTuckPolygons(s).length),'server roof records actually mitre');
+  const p={buildings:[b],site:{},materials:{}},sample=P.createSplashSampler(p,null,{blocked:()=>false});
+  const cached=P.createSplashSampler(p,out.roofSurfaces,{blocked:()=>false});
+  // Sample both sides of every hip, never just the diagonal tie.
+  let checked=0;
+  for(let x=-5.5;x<44;x+=.5)for(let y=-7.5;y<6;y+=.5){
+   if(raw.filter(s=>x>s.rect[0]+.05&&x<s.rect[2]-.05&&y>s.rect[1]+.05&&y<s.rect[3]-.05).length<2)continue;
+   const hits=raw.map(s=>R.sectionHeight(s,x,y)).filter(z=>z!==null);
+   if(hits.length<2||Math.max(...hits)-Math.min(...hits)<.05)continue;
+   const z=R.heightAt(s,x,y);near(z,Math.min(...hits),'real roof keeps the lower leg');
+   for(const [index,sampler] of [sample,cached].entries()){const hit=sampler(x*.3048,-y*.3048);assert.ok(hit,`splash query hits hip ${fixture.name} ${x},${y} cached=${index} z=${z}`);near((hit.position[1]-.006)/.3048,z,'rain uses drawn hip');}
+   checked++;
+  }
+  assert.ok(checked>10,'many off-diagonal corner queries');
+  const cold=U.gutterRuns(p),warm=U.gutterRuns(p,out.roofSurfaces);
+  assert.deepEqual(cold,warm,'record ids and per-record slab queries agree cold/warm');
+  assert.ok(cold.flatMap(r=>r.segments).length>=raw.length,'real porch emits gutters on all legs');
+  for(const run of cold)for(let i=1;i<run.segments.length;i++)
+   near(Math.hypot(...run.segments[i].a.map((v,k)=>v-run.segments[i-1].b[k])),0,'gutter run joins exactly');
+  const eaves=E.extractEaves(p,out.roofSurfaces);
+  // At each convex outside corner, the perpendicular extended eaves meet
+  // at exactly one point in all three coordinates, including unequal pitches.
+  let corners=0;
+  for(let i=0;i<eaves.length;i++)for(let j=i+1;j<eaves.length;j++){
+   if(eaves[i].side[0]===eaves[j].side[0])continue;
+   const distance=Math.min(...[eaves[i].a,eaves[i].b].flatMap(a=>[eaves[j].a,eaves[j].b].map(b=>Math.hypot(...a.map((v,k)=>v-b[k])))));
+   if(distance<1e-5){
+    corners++;
+    const corner=[eaves[i].a,eaves[i].b].find(a=>[eaves[j].a,eaves[j].b].some(b=>Math.hypot(...a.map((v,k)=>v-b[k]))<1e-5));
+    const x=corner[0]/.3048,y=-corner[2]/.3048;
+    for(const eave of [eaves[i],eaves[j]]){
+     const fascia=triangles(out,[raw[eave.section].id]).filter(t=>Math.abs(signedArea(t.map(p=>p.slice(0,2))))<1e-7
+      && Math.max(...t.map(p=>p[2]))-Math.min(...t.map(p=>p[2]))>.05);
+     const endDistance=Math.min(...fascia.flat().map(p=>Math.hypot(p[0]-x,p[1]-y)));
+     near(endDistance,0,'actual fascia reaches the hip eave corner');
+     console.log('FASCIA '+fixture.name+' corner plan error='+endDistance+' ft');
+    }
+    console.log('CORNER '+fixture.name+' at='+JSON.stringify([x,y,corner[1]/.3048])+' ft; eave/gutter separation='+distance+' m');
+   }
+  }
+  assert.equal(corners,raw.length-1,'all hip eaves meet with no gap or overlap');
+  const supported=structuredClone(b);
+  for(const record of [...supported.roofs,...supported.roof.sections]){
+   record.support={kind:'posts'};record.underside={kind:'flat'};
+  }
+  for(const snapshots of [null,new Map([['b',{sections:R.mitredSections(R.joinedSections(supported.roof.sections))}]])]){
+   const ctx=U.mitreProbePrepare({buildings:[supported],site:{}},snapshots).get('b');
+   assert.equal(ctx.testSlabQueries.size,raw.length,'one ceiling and slab query per record, not per group');
+   for(const section of ctx.sections)assert.notEqual(ctx.supportOptions.ceilingAt(section),null);
+   let slabChecks=0;
+   for(let x=-5.5;x<44;x+=1)for(let y=-7.5;y<6;y+=1){
+    if(raw.filter(s=>x>s.rect[0]+.05&&x<s.rect[2]-.05&&y>s.rect[1]+.05&&y<s.rect[3]-.05).length<2)continue;
+    for(const section of ctx.sections){
+     const actual=ctx.testSlabQueries.get(section.roof)(x,y),z=R.sectionHeight(section,x,y);
+     if(z===null)assert.equal(actual,null,'other hip side is excluded from this record slab');
+     else {near(actual,z-(section.thickness_ft??ROOF_THICKNESS),'gutter slab reads the mitred leg');slabChecks++;}
+    }
+   }
+   assert.ok(slabChecks>5);
+  }
+ }
+});
 await test('shared L roof keeps its whole flat ceiling under the mitred hip',async()=>{
  const b=porch();for(const record of [...b.roofs,...b.roof.sections])record.underside={kind:'flat'};
  const ordinary=horizontalUnderside(await build(b,noMitre)),actual=horizontalUnderside(await build(b));
@@ -68,6 +173,13 @@ await test('shared L roof keeps its whole flat ceiling under the mitred hip',asy
   assert.ok(ceilingCovers(ordinary,...p),`control covers ${p}`);
   assert.ok(ceilingCovers(actual,...p),`mitred ceiling covers ${p}`);
  }
+});
+await test('grouped independent records keep their ceilings whole below the hip',async()=>{
+ const b=porch();b.roof.sections=b.roof.sections.map(s=>({...s,roof:s.id,roof_group:'porch',underside:{kind:'flat'}}));
+ b.roofs=b.roof.sections.map(s=>({...s,area:rect(...s.rect)}));
+ const ordinary=horizontalUnderside(await build(b,noMitre)),actual=horizontalUnderside(await build(b));
+ near(horizontalArea(actual),horizontalArea(ordinary),'mitre cuts remove no per-record ceiling area');
+ for(const [x,y] of [[1,5],[5,1],[3,3],[5.9,5.9]])assert.ok(ceilingCovers(actual,x,y),'no ceiling hole');
 });
 await test('plain roof fixture keeps the same ceiling coverage as mitre off',async()=>{
  const b=porch();b.roofs=[];for(const s of b.roof.sections)s.underside={kind:'flat'};
@@ -257,6 +369,28 @@ finish();
 """
 
 if __name__ == '__main__':
-    code, output = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=240)
+    import sys
+    sys.path.insert(0, str(ROOT))
+    from services.twin_model_roofs import from_section, to_sections
+    records = [from_section(dict(id=rid, roof_group='porch', kind='shed', low_side=side,
+                                rect=rect, plate=9, pitch=3, overhang=0, level='L1'))
+               for rid,side,rect in [('leg-a','y1',[-12,0,6,6]),('leg-b','x1',[0,-12,6,6])]]
+    sections = [s for record in records for s in to_sections(record)]
+    from twin_porch_clip_cases import house, wrap_cases
+    from services import twin_model_ops as ops, twin_model_bridge as bridge
+    buildings = []
+    for case in wrap_cases():
+        if case.get('reason'):
+            continue
+        model, _ = ops.apply(house(case['house']), dict(op='add_porch', building='B1', level='L1',
+                                                       polygon=case['polygon'], roof='shed', host_wall='cw0'))
+        # Gutters are opt-in per authored eave; exercise both leg records.
+        for record in model['buildings'][0]['roofs']:
+            for edge in record['edges']:
+                if edge['setting'] == 'sloped':
+                    edge['gutter'] = True
+        buildings.append(dict(name=case['name'], building=bridge.flatten(model)['buildings'][0]))
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'serverSections': sections,
+                                  'serverBuildings': buildings}, timeout=240)
     print(output)
     raise SystemExit(code)

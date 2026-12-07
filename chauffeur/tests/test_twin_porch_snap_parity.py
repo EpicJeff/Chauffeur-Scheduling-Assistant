@@ -38,8 +38,9 @@ def client_rect(model, press=None, drag=None, roof='none', polygon=None):
 import {readFileSync} from 'node:fs';
 const {floor, press, drag, roof, polygon, sourcePath} = JSON.parse(readFileSync(0, 'utf8'));
 const source = readFileSync(sourcePath, 'utf8');
-const {porchRect,porchHost} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
-console.log(JSON.stringify(polygon?{polygon,host:porchHost(polygon,floor.walls,floor.rooms,roof)?.id}:porchRect(floor, press, drag, {roof})));
+const {porchRect,porchHost,porchRoofReason} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+const host=polygon&&porchHost(polygon,floor.walls,floor.rooms,roof);
+console.log(JSON.stringify(polygon?{polygon,host:host?.id,reason:porchRoofReason(polygon,host,floor.rooms,floor.walls,roof)}:porchRect(floor, press, drag, {roof})));
 """
     result = subprocess.run(['node', '--input-type=module', '-e', script],
                             input=json.dumps(dict(floor=floor, press=press, drag=drag, roof=roof, polygon=polygon,
@@ -70,7 +71,7 @@ def run():
         for case in clip_cases():
             seed(house(case['house'])); model = ts.current_model()
             roof = case.get('roof', 'none')
-            result = client_rect(model, case['press'], case['drag'], roof)
+            result = client_rect(model, case.get('press'), case.get('drag'), roof, case.get('polygon'))
             operation = dict(op='add_porch', building='B1', level='L1', roof=roof,
                              polygon=rectangle(case), host_wall='cw0')
             if case.get('reason'):

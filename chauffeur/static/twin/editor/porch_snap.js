@@ -9,7 +9,9 @@ const MIN_SIZE = 4;
 const REASON_NO_HOST = 'Draw the porch against an outside wall.';
 const REASON_TOO_SMALL = 'A porch needs at least 4 by 4 feet.';
 const REASON_CLIPPED_SMALL = 'Leave at least 4 ft of porch here, or end the drag at the wall.';
-const REASON_TURN = 'A porch that turns a corner takes no roof yet. Choose None.';
+const REASON_TURN = 'A porch that turns a corner takes a Shed or no roof.';
+const REASON_SHED_SHAPE = "This porch's shape is too irregular for a Shed. Choose None.";
+const REASON_SHED_DEPTH = 'The sides of this porch differ too much in depth for one Shed. Choose None.';
 const REASON_ENCLOSED = 'Draw the porch without enclosing a room.';
 const REASON_CLOSED = 'Draw a closed porch without crossing its edges.';
 const REASON_UNSETTLED = 'A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.';
@@ -357,6 +359,53 @@ export function porchHost(polygon, walls, rooms, roof='none') {
   return (roof!=='none'&&shared.find(row=>!porchTurnsCorner(polygon,row.wall,settled,outside))||shared[0])?.wall;
 }
 
+// Exact orthogonal cell grid; mirrors _porch_shed_legs on the server.
+export function porchShedLegs(polygon, rooms, outside) {
+  const lines=[];
+  for(const room of rooms.filter(r=>r.kind!=='porch'&&r.state!=='ghost'&&r.state!=='proposal')) {
+    const winding=signedArea(room.polygon)>0?1:-1;
+    for(let i=0;i<room.polygon.length;i++) {
+      const c=room.polygon[i],d=room.polygon[(i+1)%room.polygon.length],axis=Math.abs(c[0]-d[0])<=EPS?0:1;
+      if(Math.abs(c[axis]-d[axis])>EPS)continue;
+      for(const wall of outside) {
+        const ws=segmentOverlap(c,d,wall.from,wall.to);if(!ws)continue;
+        for(let j=0;j<polygon.length;j++) {
+          const ps=segmentOverlap(c,d,polygon[j],polygon[(j+1)%polygon.length]);
+          if(!ps||Math.min(ws[1],ps[1])-Math.max(ws[0],ps[0])<=EPS)continue;
+          const normal=winding*(axis===0?d[1]-c[1]:c[0]-d[0]),away=normal>0?1:-1;
+          if(!lines.some(l=>l.axis===axis&&l.line===c[axis]&&l.away===away))lines.push({axis,line:c[axis],away});
+        }
+      }
+    }
+  }
+  const coords=[0,1].map(i=>[...new Set([...polygon.map(p=>p[i]),...lines.filter(l=>l.axis===i).map(l=>l.line)])].sort((a,b)=>a-b));
+  const cells=[];
+  for(let i=0;i<coords[0].length-1;i++)for(let j=0;j<coords[1].length-1;j++) {
+    const r=[coords[0][i],coords[1][j],coords[0][i+1],coords[1][j+1]];
+    if(inside(polygon,[(r[0]+r[2])/2,(r[1]+r[3])/2]))cells.push(r);
+  }
+  const legs=[];
+  for(const {axis,line,away} of lines) {
+    const part=cells.filter(r=>away*((r[axis]+r[axis+2])/2-line)>EPS);
+    if(!part.length)return {reason:REASON_SHED_SHAPE};
+    const rect=[Math.min(...part.map(r=>r[0])),Math.min(...part.map(r=>r[1])),Math.max(...part.map(r=>r[2])),Math.max(...part.map(r=>r[3]))];
+    if(Math.abs(part.reduce((n,r)=>n+(r[2]-r[0])*(r[3]-r[1]),0)-(rect[2]-rect[0])*(rect[3]-rect[1]))>EPS)return {reason:REASON_SHED_SHAPE};
+    legs.push({rect,axis,away,depth:rect[axis+2]-rect[axis]});
+  }
+  if(legs.length<2||cells.some(r=>!legs.some(l=>[0,1].every(i=>l.rect[i]-EPS<=r[i]&&r[i+2]<=l.rect[i+2]+EPS))))return {reason:REASON_SHED_SHAPE};
+  const deepest=Math.max(...legs.map(l=>l.depth));
+  for(const leg of legs){leg.pitch=3*deepest/leg.depth;if(leg.pitch>12+EPS)return {reason:REASON_SHED_DEPTH};}
+  return {legs};
+}
+
+export function porchRoofReason(polygon, host, rooms, walls, roof) {
+  if(roof==='none')return undefined;
+  if(polygon.some((a,i)=>{const b=polygon[(i+1)%polygon.length];return Math.abs(a[0]-b[0])>EPS&&Math.abs(a[1]-b[1])>EPS;}))return REASON_ANGLED_ROOF;
+  const settled=rooms.filter(r=>r.state!=='ghost'&&r.state!=='proposal');
+  const outside=walls.filter(w=>w.exterior&&w.kind!=='separator'&&w.state!=='ghost'&&w.state!=='proposal');
+  if(porchTurnsCorner(polygon,host,settled,outside))return roof==='gable'?REASON_TURN:porchShedLegs(polygon,settled,outside).reason;
+}
+
 export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
   const walls = floor?.walls || [];
   const joints = (floor?.joints || []).filter(j => !j.derived).map(j => j.at ?? j);
@@ -449,9 +498,7 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
   for(let i=1;i<finalPoly.length;i++) if(dist(finalPoly[i],initialPoly[0])<dist(finalPoly[start],initialPoly[0])) start=i;
   finalPoly=[...finalPoly.slice(start),...finalPoly.slice(0,start)];
   if(tooThin(finalPoly,host)) return invalid(clipped||finalPoly.length>4?REASON_CLIPPED_SMALL:REASON_TOO_SMALL,finalPoly);
-  if(roof!=='none') {
-    if(finalPoly.some((a,i)=>{const b=finalPoly[(i+1)%finalPoly.length];return Math.abs(a[0]-b[0])>EPS&&Math.abs(a[1]-b[1])>EPS;})) return invalid(REASON_ANGLED_ROOF,finalPoly);
-    if(porchTurnsCorner(finalPoly,host,rooms,outsideWalls)) return invalid(REASON_TURN,finalPoly);
-  }
+  const roofReason=porchRoofReason(finalPoly,host,rooms,outsideWalls,roof);
+  if(roofReason)return invalid(roofReason,finalPoly);
   return {polygon:finalPoly,host:host.id};
 }
