@@ -163,7 +163,7 @@ export function createSceneRow({ name, select, hidden, locked, toggleHidden, tog
   row.update(); return row;
 }
 
-export function createSceneTree({ host, getPlan, getSelection, selection = null, select, visibility, floors, contextMenu, search = {}, modelName, focusScene }) {
+export function createSceneTree({ host, getPlan, getSelection, selection = null, select, visibility, floors, contextMenu, search = {}, modelName, focusScene, frame }) {
   const life = new AbortController(), signal = life.signal, height = 36;
   let rows = [], active = null, anchorKey = null, mounted = new Map(), children = new Map(), lastSelection = null;
   // Expansion belongs to this editor session, never to the visibility store.
@@ -439,7 +439,7 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     } else if (event.key === 'Enter') {
       event.preventDefault(); event.stopPropagation();
       const row = rows.find(r => filtered?.matches.has(r.key));
-      if (row) { chooseRow(row, {}); reveal(row.id, row.building); }
+      if (row) { chooseRow(row, {}); reveal(row.id, row.building); frame?.(); }
     } else if (event.key === 'ArrowDown') {
       event.preventDefault(); event.stopPropagation();
       const row = visibleRows()[0];

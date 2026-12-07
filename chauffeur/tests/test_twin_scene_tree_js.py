@@ -191,12 +191,24 @@ await test('search AND, word prefixes, synonyms, ancestors, entities, models and
 function mountSearch(plan=searchPlan()) {
  const host=document.createElement('div'), input=document.createElement('input'), count=document.createElement('output'), all=document.createElement('button');
  input.type='search';host.clientHeight=120;document.body.append(input,count,all,host);
- const visibility=createVisibility({storage:null}), calls=[];
+ const visibility=createVisibility({storage:null}), calls=[], events=[];
  const tree=createSceneTree({host,getPlan:()=>plan,visibility,search:{input,count,selectAll:all},
-  floors:{current:()=> 'b:L',hidden:()=>false},select:(r,options)=>{calls.push({r,options});tree.reveal(r.id,r.building);}});
- return {host,input,count,all,visibility,calls,tree,plan,row:id=>host.querySelector(`[data-scene-id="${id}"]`),
+  frame:()=>events.push('frame'),
+  floors:{current:()=> 'b:L',hidden:()=>false},select:(r,options)=>{events.push('select');calls.push({r,options});tree.reveal(r.id,r.building);}});
+ return {host,input,count,all,visibility,calls,events,tree,plan,row:id=>host.querySelector(`[data-scene-id="${id}"]`),
   type(text){input.value=text;fire(input,'input');}};
 }
+await test('only search Enter frames once after selection, preserving input focus', async () => {
+ const h=mountSearch();h.type('one');h.input.focus();
+ await fire(h.input,'keydown',{key:'Enter'});
+ assert.deepEqual(h.events,['select','frame']);assert.equal(h.calls[0].r.id,'a');assert.equal(document.activeElement,h.input);
+ h.events.length=0;click(h.row('a').querySelector('[data-scene-select]'));
+ assert.deepEqual(h.events,['select'],'click does not frame');
+ h.events.length=0;await fire(h.row('a'),'keydown',{key:'ArrowDown'});click(h.all);
+ assert.deepEqual(h.events,['select'],'arrow navigation and Select all do not frame');
+ h.events.length=0;h.calls.length=0;h.type('no match');h.input.focus();await fire(h.input,'keydown',{key:'Enter'});
+ assert.deepEqual(h.events,[]);assert.deepEqual(h.calls,[]);assert.equal(document.activeElement,h.input);h.tree.dispose();
+});
 await test('filtered tree restores expansion, marks labels, counts and handles selection and keys', async () => {
  const h=mountSearch(), {tree,input,host,count,all,visibility,calls,row}=h;
  assert.equal(row('a'),null);const original=host.querySelectorAll('[data-scene-id]').map(n=>[n.dataset.sceneId,n.getAttribute('aria-expanded')]);
@@ -383,7 +395,23 @@ await test('real scene tools preserve Split wall, device placement, fixtures and
   assert.equal(input.value,'');assert.equal(fixture.active(),true);assert.equal(tools.selected().pieceId,'w');
   await fire(input,'keydown',{key:'Escape'});assert.equal(document.activeElement,canvas);assert.equal(fixture.active(),true);
   await fire(canvas,'keydown',{key:'Escape'});assert.equal(fixture.active(),false);assert.equal(tools.selected().pieceId,'w');
-
+  await test('search Enter frames real structural and delegated fixture selections synchronously',async()=>{
+   const THREE=await import('three'),nativeFrame=view.frameSelection;let frames=0;
+   view.frameSelection=()=>{frames++;return nativeFrame.call(view);};
+   try {
+    tools.select(null);input.value='wall';await fire(input,'input');input.focus();await fire(input,'keydown',{key:'Enter'});
+    const wall=view.selectionWorldBounds().find(r=>r.pieceId==='w');assert.ok(wall);
+    assert.ok(view.controls.target.distanceTo(wall.box.getCenter(new THREE.Vector3()))<1e-7);assert.equal(frames,1);assert.equal(document.activeElement,input);
+    plan.light_fixtures={'light.demo':[{id:'frame-fixture',name:'Frame fixture',shape:'point',ref:'absolute',at:[10,10,6]}]};
+    placement.refresh();view.refreshSelection();
+    tools.delegate({cancel:placement.cancel,selectTree:placement.selectScene,selectPick:placement.selectFixturePick,visibilitySelection:fixture.visibilitySelection});
+    tools.refresh();input.value='frame fixture';await fire(input,'input');input.focus();await fire(input,'keydown',{key:'Enter'});
+    const light=view.selectionWorldBounds().find(r=>r.pieceId==='frame-fixture');assert.ok(light);
+    assert.equal(fixture.visibilitySelection().id,'frame-fixture');
+    assert.ok(view.controls.target.distanceTo(light.box.getCenter(new THREE.Vector3()))<1e-7,'delegate selection must reach the view before framing');
+    assert.equal(frames,2);assert.equal(document.activeElement,input);
+   } finally {view.frameSelection=nativeFrame;}
+  });
  } finally {life.abort();dock.dispose();view.dispose();}
 });
 finish();

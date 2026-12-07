@@ -14,6 +14,63 @@ DRIVER = BASE_DRIVER + r"""
 const axes={top:[[0,-1,0],[0,0,-1]],front:[[0,0,-1],[0,1,0]],back:[[0,0,1],[0,1,0]],left:[[1,0,0],[0,1,0]],right:[[-1,0,0],[0,1,0]]};
 canvas.toDataURL=()=> 'data:image/png;base64,test';
 const vec=(a,b,eps=1e-7)=>assert.ok(a.distanceTo(b)<eps,`${a.toArray()} != ${b.toArray()}`);
+const pick=row=>({kind:row.kind,id:row.pieceId,building:row.buildingId});
+const fits=box=>{
+ view.camera.updateMatrixWorld(true);
+ for(const x of [box.min.x,box.max.x]) for(const y of [box.min.y,box.max.y]) for(const z of [box.min.z,box.max.z]) {
+  const p=new THREE.Vector3(x,y,z).project(view.camera);
+  assert.ok(Math.abs(p.x)<=1&&Math.abs(p.y)<=1&&Math.abs(p.z)<=1,`clipped corner ${p.toArray()}`);
+ }
+};
+await test('perspective_frame_selection_unions_members_keeps_direction_and_fits_landscape_and_portrait',()=>{
+ pose();view.setView('ext');const rows=view.selectionWorldBounds().filter(r=>r.kind==='wall');assert.ok(rows.length>1);
+ const members=[rows[0],rows.at(-1)],focus=members.reduce((box,row)=>box.union(row.box),new THREE.Box3());
+ view.setSelection({members:members.map(pick),selected:pick(rows[1])});
+ const width=host.clientWidth,height=host.clientHeight,cw=canvas.clientWidth,ch=canvas.clientHeight,aspect=view.camera.aspect;
+ try {for(const [w,h] of [[1440,900],[400,1000]]) {
+  host.clientWidth=canvas.clientWidth=w;host.clientHeight=canvas.clientHeight=h;view.camera.aspect=w/h;view.camera.updateProjectionMatrix();
+  const direction=view.camera.position.clone().sub(ctl.target).normalize(),name=view.state.camera;
+  assert.equal(view.frameSelection(),true);vec(ctl.target,focus.getCenter(new THREE.Vector3()));
+  vec(view.camera.position.clone().sub(ctl.target).normalize(),direction);assert.equal(view.state.camera,name);fits(focus);
+  const halfFov=Math.atan(Math.tan(view.camera.fov*Math.PI/360)*Math.min(1,w/h));
+  near(view.camera.position.distanceTo(ctl.target),Math.max(6*FT,focus.getBoundingSphere(new THREE.Sphere()).radius/Math.sin(halfFov)*1.25));
+ }} finally {host.clientWidth=width;host.clientHeight=height;canvas.clientWidth=cw;canvas.clientHeight=ch;view.camera.aspect=aspect;view.camera.updateProjectionMatrix();tools.select(null);}
+});
+await test('tiny_selection_uses_selected_fallback_and_six_foot_minimum',()=>{
+ pose();view.setView('ext');
+ const root=new THREE.Group();root.name='editor-light-fixtures';
+ const marker=new THREE.Mesh(new THREE.BoxGeometry(.02,.02,.02),new THREE.MeshBasicMaterial());
+ marker.userData.fixtureId='frame-tiny';marker.position.set(2,3,4);root.add(marker);view.scene.add(root);view.refreshSelection();
+ try {
+  const row=view.selectionWorldBounds().find(r=>r.pieceId==='frame-tiny');assert.ok(row);
+  view.setSelection({members:[],selected:pick(row)});assert.equal(view.frameSelection(),true);
+  vec(ctl.target,row.box.getCenter(new THREE.Vector3()));near(view.camera.position.distanceTo(ctl.target),6*FT);fits(row.box);
+ } finally {tools.select(null);root.removeFromParent();marker.geometry.dispose();marker.material.dispose();view.refreshSelection();}
+});
+await test('ortho_frame_selection_keeps_axis_camera_and_offset_and_refits_zoom',()=>{
+ for(const name of Object.keys(axes)) {
+  pose();view.setView('ext');tools.select(null);view.setOrtho(name);
+  const row=view.selectionWorldBounds().find(r=>r.kind==='wall');assert.ok(row);tools.select(pick(row));
+  const camera=view.camera,offset=camera.position.clone().sub(ctl.target),direction=camera.getWorldDirection(new THREE.Vector3()),up=camera.up.clone();
+  camera.zoom=3;camera.updateProjectionMatrix();assert.equal(view.frameSelection(),true);
+  assert.equal(view.camera,camera);assert.equal(view.state.camera,'ortho-'+name);assert.equal(view.orthoName(),name);
+  vec(ctl.target,row.box.getCenter(new THREE.Vector3()));vec(camera.position.clone().sub(ctl.target),offset);
+  vec(camera.getWorldDirection(new THREE.Vector3()),direction);vec(camera.up,up);near(camera.zoom,1);fits(row.box);
+ }
+ tools.select(null);
+});
+await test('empty_or_unresolved_selection_does_not_move_either_camera',()=>{
+ for(const name of [null,'front']) {
+  pose();if(name)view.setOrtho(name);
+  for(const selection of [{members:[]},{selected:{kind:'wall',id:'missing',building:'missing'}}]) {
+   view.setSelection(selection);const saved=view.saveView(),camera=view.camera;
+   assert.equal(view.frameSelection(),false);assert.equal(view.camera,camera);
+   vec(camera.position,saved.position);vec(ctl.target,saved.target);assert.equal(view.state.camera,saved.name);
+   assert.ok(camera.quaternion.angleTo(saved.quaternion)<1e-7);near(camera.zoom,saved.zoom);
+  }
+ }
+ tools.select(null);
+});
 await test('axes_kind_and_up',()=>{
   pose();for(const [name,[axis,up]] of Object.entries(axes)) {
     view.setOrtho(name);assert.ok(view.camera.isOrthographicCamera);

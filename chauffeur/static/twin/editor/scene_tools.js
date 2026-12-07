@@ -761,11 +761,17 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     else if (!delegate?.selectTree?.(row) && !delegate?.selectPick?.({ ...row, fixtureId: row.id, entity_id: row.piece?.entity_id, effectId: row.kind === 'effect_fixture' ? row.id : undefined })) {
       // Explicit tree picks must cross an existing focused-room boundary.
       roomSelection.clear(); select(row);
+    } else {
+      // Delegates open their card synchronously; publish the same row to the
+      // shared selection so the view can frame it before this call returns.
+      const ref = toSelectionRef(row);
+      if (ref) selectionStore.set([ref]);
     }
   }
   if (dock && visibility) {
     const searchInput = el('scene-search-input');
     sceneTree = createSceneTree({ host: el('scene-tree'), getPlan,
+      frame: () => view.frameSelection?.(),
       focusScene() { if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '-1'); canvas.focus({ preventScroll: true }); },
       search: { input: searchInput, count: el('scene-search-count'), selectAll: el('scene-search-all') },
       modelName: id => window.twinManifest?.[id]?.name || id?.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase()),

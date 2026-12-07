@@ -446,6 +446,20 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     }
     return currentSelectionBoxes().map.get(key) || null;
   }
+  function selectionFocus() {
+    const focus = new THREE.Box3();
+    const members = selectionStyle?.members?.length ? selectionStyle.members : selectionStyle?.selected ? [selectionStyle.selected] : [];
+    for (const pick of members) { const row = lookupSelectionBox(pick); if (row) focus.union(row.box); }
+    return { focus, members };
+  }
+  function fitOrthoFocus(focus) {
+    // Fit the focused bounds in screen space, including height in side views.
+    const inverse = camera.matrixWorldInverse, projected = new THREE.Box3();
+    for (const x of [focus.min.x, focus.max.x]) for (const y of [focus.min.y, focus.max.y]) for (const z of [focus.min.z, focus.max.z])
+      projected.expandByPoint(new THREE.Vector3(x, y, z).applyMatrix4(inverse));
+    const size = projected.getSize(new THREE.Vector3()), aspect = Math.max(1, el.clientWidth) / Math.max(1, el.clientHeight);
+    camera.top = Math.max(.5, size.y * .6, size.x * .6 / aspect); camera.bottom = -camera.top; camera.zoom = 1;
+  }
   function fallbackSiteBox(id) {
     const site = siteRecord(plan, id);
     if (!site) return null;
@@ -1619,6 +1633,26 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // A named camera is a framing change, not an outward zoom gesture.
       viewing?.rebasePin(); controls.update(); render();
     },
+    frameSelection() {
+      const { focus } = selectionFocus();
+      if (focus.isEmpty()) return false;
+      const target = focus.getCenter(new THREE.Vector3()), offset = camera.position.clone().sub(controls.target);
+      controls.target.copy(target);
+      if (camera.isPerspectiveCamera) {
+        const canvas = renderer3.domElement, aspect = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight);
+        const halfFov = Math.atan(Math.tan(camera.fov * Math.PI / 360) * Math.min(1, aspect));
+        const distance = Math.max(6 * FT, focus.getBoundingSphere(new THREE.Sphere()).radius / Math.sin(halfFov) * 1.25);
+        camera.position.copy(target).addScaledVector(offset.normalize(), distance);
+      } else {
+        camera.position.copy(target).add(offset);
+        camera.lookAt(target); camera.updateMatrixWorld(true);
+        fitOrthoFocus(focus);
+        const aspect = Math.max(1, el.clientWidth) / Math.max(1, el.clientHeight);
+        camera.left = -camera.top * aspect; camera.right = -camera.left; camera.updateProjectionMatrix();
+      }
+      viewing?.rebasePin(); controls.update(); render();
+      return true;
+    },
     setOrtho(name) {
       const axes = { top: [0, 1, 0], front: [0, 0, 1], back: [0, 0, -1], left: [-1, 0, 0], right: [1, 0, 0] };
       if (!axes[name]) return;
@@ -1629,9 +1663,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       for (const row of all) sceneBox.union(row.box);
       for (const [x, y] of plan.site?.lot || []) sceneBox.expandByPoint(new THREE.Vector3(x * FT, 0, -y * FT));
       if (sceneBox.isEmpty()) sceneBox.setFromCenterAndSize(new THREE.Vector3(bounds.x * FT, 0, -bounds.y * FT), new THREE.Vector3(bounds.span * FT, 10, bounds.span * FT));
-      const focus = new THREE.Box3();
-      const members = selectionStyle?.members?.length ? selectionStyle.members : selectionStyle?.selected ? [selectionStyle.selected] : [];
-      for (const pick of members) { const row = lookupSelectionBox(pick); if (row) focus.union(row.box); }
+      const { focus, members } = selectionFocus();
       if (focus.isEmpty()) {
         const key = view.selectionFloor(), frame = floorFrame(key);
         const selectedBuilding = members.find(p => p.kind === 'building');
@@ -1651,14 +1683,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       controls.target.copy(target); camera.position.copy(target).addScaledVector(new THREE.Vector3(...axes[name]), radius + margin);
       camera.near = .1; camera.far = 2 * radius + 2 * margin;
       camera.lookAt(target); camera.updateMatrixWorld(true);
-      if (!continuing) {
-        // Fit the focused bounds in screen space, including height in side views.
-        const inverse = camera.matrixWorldInverse, projected = new THREE.Box3();
-        for (const x of [focus.min.x, focus.max.x]) for (const y of [focus.min.y, focus.max.y]) for (const z of [focus.min.z, focus.max.z])
-          projected.expandByPoint(new THREE.Vector3(x, y, z).applyMatrix4(inverse));
-        const size = projected.getSize(new THREE.Vector3()), aspect = Math.max(1, el.clientWidth) / Math.max(1, el.clientHeight);
-        camera.top = Math.max(.5, size.y * .6, size.x * .6 / aspect); camera.bottom = -camera.top; camera.zoom = 1;
-      }
+      if (!continuing) fitOrthoFocus(focus);
       controls.update(); viewing?.rebasePin(); resize();
       controls.dispatchEvent({ type: 'change' });
     },
