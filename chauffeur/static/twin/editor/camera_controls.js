@@ -8,6 +8,11 @@ const FLY_KEYS = new Set(['w', 'a', 's', 'd', 'q', 'e']);
 const SPEED_KEY = 'chauffeur_editor_fly_speed';
 let sessionSpeed = null;
 
+export function editorInputBlocked(target = document.activeElement) {
+  return !!(target?.isContentEditable || target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
+    || dialogOpen());
+}
+
 // Mounted only by the editor view. OrbitControls owns Alt-orbit, pan, wheel
 // dolly and touch; this owns right-button mouselook and the fly chord.
 export function mountEditorCamera(view, host) {
@@ -36,8 +41,7 @@ export function mountEditorCamera(view, host) {
   readout.setAttribute('role', 'status'); host.append(readout);
 
   function blocked(target = document.activeElement) {
-    return !!(target?.isContentEditable || target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
-      || dialogOpen());
+    return editorInputBlocked(target);
   }
   function stop() { keys.clear(); vx = vy = vz = 0; previous = null; }
   function reset() { held = false; pointer = null; pendingMenu = null; ignoreRepeats = false; stop(); }

@@ -90,6 +90,10 @@ tools.chooseFloor(B+':L1');
 view.setCameraState({position:world(b,[8,13.33,30]).toArray(),target:world(b,[8,19.33,5]).toArray()});
 tick();
 const at=world(b,[8,19.33,5]).project(view.camera),canvas=view.renderer3.domElement;
+const px=(at.x+1)*720,py=(1-at.y)*450;
+assert.equal(flags.pick(px,py)?.id,p.id,'layer-29 proposal remains pickable outside Game view');
+view.setGameView(true);assert.equal(flags.pick(px,py),null,'hidden proposal cannot take a click');
+view.setGameView(false);assert.equal(flags.pick(px,py)?.id,p.id);
 for(const type of ['pointerdown','pointerup']){
   const event=new Event(type,{bubbles:true});Object.assign(event,{pointerId:1,button:0,clientX:(at.x+1)*720,clientY:(1-at.y)*450});
   canvas.dispatchEvent(event);
