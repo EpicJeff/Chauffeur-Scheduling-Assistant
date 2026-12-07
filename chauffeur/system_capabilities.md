@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1050 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1051 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1051 (2026-12-07, NOT device-verified): House Twin modes hide only their visualizations; every device marker stays drawn and tappable.** Turning Lights, Climate, Energy or Security off (or soloing one) used to hide the device markers that mode claimed, so those devices could not be controlled from the twin.
+
+Design `docs/design/twin-modes-keep-devices.md`; plan `docs/design/twin-modes-keep-devices-plan.md` Task 1.
+
+- **Markers.** `live.js` `draw()` shows a marker by navigation (Room/Floor/level shown) and level of detail only; `modes.js` `modeForeground` is gone. Each mode's `foreground` rule stays (security emphasis reuses `securityItem`).
+- **Unchanged.** What each mode draws (real lights and washes, climate tints and labels, energy ribbons, security emphasis and camera cones), the mode key, saved modes, solo, All, clustering, labels.
+- **Cost.** No draw, shader or texture change; with fewer modes on, up to the marker count All already shows.
+- **Tests.** `test_twin_modes_js.py` (every combination keeps the lamp marker; all modes off keeps light, climate, power and lock markers and a light tap calls HA), `test_twin_security_js.py`, `test_twin_live_rooms_js.py`, `test_house_twin_live_rooms.py`.
 
 **v2.499.1050 (2026-12-07, NOT device-verified): a Google Docs standards link reads. A class's standards link to a public Google Doc, Slides, Sheet or Drive file is read from its export instead of the editor page (which gave "not found"); a picked Docs tab is kept, the whole document is read, and the student's grade scopes a multi-grade document.**
 
