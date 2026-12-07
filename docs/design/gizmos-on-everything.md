@@ -31,7 +31,7 @@ X red, Y green, Z (up) blue. Structural corner and edge handles stay for reshapi
 | Point / spot light | X Y | height | yaw (spot keeps its aim) | - |
 | Model lamp | X Y | height | yaw + tilt (mount direction) | uniform (new) |
 | Line / area light | X Y (whole run) | height offset | yaw about centre | - |
-| Effect (fire, water) | X Y | height | yaw | - |
+| Effect (fire, water) | X Y | height | yaw (line runs only; point effects hold no facing) | - |
 | Device (sensor, camera, etc.) | along its host | height | yaw | - |
 | Item / anchor | along host / X Y | elevation | yaw (+ tilt in piece 3) | uniform + per axis |
 | Yard planting, furniture | X Y | elevation | yaw (+ tilt in piece 3) | uniform + per axis |
