@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1057 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1058 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1058 (2026-12-07, NOT device-verified; no rebake): the editor's Scene tree has a search field. Type to filter by name, type, Home Assistant entity, Library model or room/floor/building; Enter selects and frames the first match; Select all selects every visible unlocked match.**
+
+Design `docs/design/scene-search.md`; plan `docs/design/scene-search-plan.md`.
+
+- **Field.** Pinned, opaque one-row bar at the top of the Scene pane: field, match count ("2 of 33"), Select all; wraps under the field when the pane is 280 px or narrower. Ctrl/Cmd+F (not while typing elsewhere or in a dialog) opens the Scene tab and focuses it. Esc with text clears it; Esc on an empty field returns focus to the 3D view (canvas `tabindex=-1`, no focus outline) and the next Esc steps back as usual. Only the field itself swallows editor shortcuts (`isSceneSearchTarget`, `#scene-search-input`); Select all and the tree keep them. The text lasts for the editor session.
+- **Matching** (`sceneSearch` in `scene_tree.js`). Words AND together, case-insensitive, prefix of any word in the shown name, the type (synonyms: fixture, light, awning, device), the linked entity id, the Library model name and the ancestor room/floor/building names. Group rows (Yard) are context only.
+- **Results.** The tree keeps its shape: matches plus dimmed ancestors, auto-expanded, matched text bold; the first match scrolls into view as you type. Clearing restores the expansion you had before. Selection, Ctrl/Shift clicks, arrows, context menu, eye and lock work on the filtered rows; a reveal never opens rows the filter hides. The 3D view is not filtered.
+- **Enter / Select all.** Enter selects the first match and frames it (`view.frameSelection()`: perspective keeps the view direction, fits the bounding sphere with 25% margin, never closer than 6 ft; an ortho view keeps its axis and refits). Only Enter moves the camera. Down moves into the results. Select all selects the visible, unhidden, unlocked matches as one selection.
+- **Cost.** No draws, programs or samplers. About 15 ms per keystroke at 5,000 rows (Node harness); scroll repaint about 5 ms.
+- **Tests:** `test_twin_scene_tree_js.py` (17 search checks), `test_twin_editor_ortho_js.py` (27), `test_demo_capture.py` (demo shot `twin-scene-search`).
 
 **v2.499.1057 (2026-12-07, NOT device-verified; no rebake): the editor has orthographic views. View menu, Camera row: 3D, Top, Front, Back, Left, Right; select, move, rotate, scale, handles, measure and delete work in every view.**
 
