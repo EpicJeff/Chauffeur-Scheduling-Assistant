@@ -115,6 +115,7 @@ const makePlan = () => ({
 
 let plan = makePlan();
 let selected = null;
+let members = [];
 let tool = 'select';
 const ops = [];
 const typed = createTypedValue(layer);
@@ -122,6 +123,7 @@ const gizmo = createGizmo3d({
   view, layer, typed,
   getPlan: () => plan,
   getSelection: () => selected,
+  getMembers: () => members,
   getTool: () => tool,
   op: (operation, options) => { ops.push({ operation, options }); },
 });
@@ -1017,6 +1019,103 @@ assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(3), entity_id: 'light.a'
   ['gizmo_move_x', 'gizmo_move_xz', 'gizmo_move_z'], 'Front ortho lamp move unchanged');
 assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'rotate'), ['gizmo_turn_y'], 'Front ortho lamp rotate unchanged');
 assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'scale'), ['gizmo_scale'], 'Front ortho lamp scale unchanged');
+
+// Non-area ortho preservation (4c1ad448 rules: orthoOutAxis culling & largest-dot ring selection).
+// 1. Front and Right, Rotate: building, item, and groups show no yaw ring and hit() returns null.
+for (const orthoView of ['front', 'right']) {
+  setOrtho(orthoView, [10, 10, 0]);
+  gizmo.setSpace('world');
+  assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'rotate'), [], `${orthoView} ortho building rotate hides yaw ring`);
+  assert.equal(gizmo.root, null, `${orthoView} ortho building rotate clears root`);
+  assert.equal(gizmo.hit(projectEvent([10, 10, 0])), null, `${orthoView} ortho building rotate hit is null`);
+
+  setOrtho(orthoView, [5, 5, 0]);
+  assert.deepEqual(kindsOf({ kind: 'item', id: 'chair', building: 'b', level: 'L' }, 'rotate'), [], `${orthoView} ortho item rotate hides yaw ring`);
+  assert.equal(gizmo.root, null, `${orthoView} ortho item rotate clears root`);
+  assert.equal(gizmo.hit(projectEvent([5, 5, 0], plan.buildings[0])), null, `${orthoView} ortho item rotate hit is null`);
+
+  // Group selection (including one containing an area light) also keeps non-area ortho rules.
+  members = [
+    { kind: 'item', id: 'chair', pieceId: 'chair', building: 'b', buildingId: 'b', level: 'L' },
+    { kind: 'light_fixture', id: F(4), pieceId: F(4), entity_id: 'light.a' },
+  ];
+  selected = members[0];
+  tool = 'rotate'; gizmo.draw();
+  assert.deepEqual(gizmo.handles().map(h => h.kind), [], `${orthoView} ortho group rotate hides yaw ring`);
+  assert.equal(gizmo.root, null, `${orthoView} ortho group rotate clears root`);
+  assert.equal(gizmo.hit(projectEvent([5.5, 5.5, 4])), null, `${orthoView} ortho group rotate hit is null`);
+  tool = 'move'; gizmo.draw();
+  assert.deepEqual(gizmo.handles().map(h => h.kind), [orthoView === 'front' ? 'gizmo_move_x' : 'gizmo_move_y'],
+    `${orthoView} ortho group move uses out-axis culling`);
+  members = [];
+}
+
+// 2. Front, Local, upright model lamp at rotation_deg: 30 shows only the single ring chosen by orthoOutAxis (Y).
+lampFixture.rotation_deg = 30;
+lampFixture.mount_normal = [0, 0, 1];
+setOrtho('front', [4, 4, 6]);
+gizmo.setSpace('local');
+assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'rotate'),
+  ['gizmo_turn_y'], 'Front Local 30 deg upright model lamp shows only Y ring');
+assert.equal(gizmo.hit(projectEvent(handle('gizmo_turn_y').at))?.kind, 'gizmo_turn_y',
+  'Front Local 30 deg upright model lamp Y ring is pickable');
+lampFixture.rotation_deg = 0;
+gizmo.setSpace('world');
+
+// 3. Front, item at 10 deg yaw, Scale: uniform, X and Z only. Local building at 30 deg yaw, Move, Front: X, Z and XZ only.
+setOrtho('front', [5, 5, 0]);
+for (const space of ['world', 'local']) {
+  gizmo.setSpace(space);
+  assert.deepEqual(kindsOf({ kind: 'item', id: 'chair', building: 'b', level: 'L' }, 'scale'),
+    ['gizmo_scale', 'gizmo_scale_x', 'gizmo_scale_z'], `Front ortho 10 deg item scale (${space}) shows uniform, X, Z only`);
+  assert.equal(gizmo.hit(projectEvent(handle('gizmo_scale_x').at, plan.buildings[0]))?.kind, 'gizmo_scale_x',
+    `Front ortho 10 deg item scale X (${space}) pickable`);
+  assert.equal(gizmo.hit(projectEvent(handle('gizmo_scale_z').at, plan.buildings[0]))?.kind, 'gizmo_scale_z',
+    `Front ortho 10 deg item scale Z (${space}) pickable`);
+}
+
+plan.buildings[0].rotation = 30;
+setOrtho('front', [10, 10, 0]);
+gizmo.setSpace('local');
+assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'move'),
+  ['gizmo_move_x', 'gizmo_move_xz', 'gizmo_move_z'], 'Front Local 30 deg building move shows X, Z and XZ only');
+assert.equal(gizmo.hit(projectEvent(handle('gizmo_move_x').at))?.kind, 'gizmo_move_x',
+  'Front Local 30 deg building move X pickable');
+assert.equal(gizmo.hit(projectEvent(handle('gizmo_move_z').at))?.kind, 'gizmo_move_z',
+  'Front Local 30 deg building move Z pickable');
+
+// 4. Front/Side for a wall and an opening at nonzero yaw (building rotation 30 deg): same as 4c1ad448.
+gizmo.setSpace('world');
+setOrtho('front', [10, 0, 0]);
+assert.deepEqual(kindsOf({ kind: 'wall', id: 'w0', building: 'b', level: 'L' }, 'move'),
+  [], 'Front ortho 30 deg yaw wall hides normal (Y) move axis');
+assert.equal(gizmo.hit(projectEvent([10, 0, 0], plan.buildings[0])), null, 'Front ortho 30 deg yaw wall hit is null');
+assert.deepEqual(kindsOf({ kind: 'opening', id: 'door', building: 'b', level: 'L' }, 'move'),
+  ['gizmo_move_x', 'gizmo_move_xz', 'gizmo_move_z'], 'Front ortho 30 deg yaw opening move shows X, Z and XZ');
+assert.equal(gizmo.hit(projectEvent(handle('gizmo_move_x').at, plan.buildings[0]))?.kind, 'gizmo_move_x',
+  'Front ortho 30 deg yaw opening move X pickable');
+assert.deepEqual(kindsOf({ kind: 'opening', id: 'door', building: 'b', level: 'L' }, 'scale'),
+  ['gizmo_scale_x'], 'Front ortho 30 deg yaw opening scale shows X');
+assert.equal(gizmo.hit(projectEvent(handle('gizmo_scale_x').at, plan.buildings[0]))?.kind, 'gizmo_scale_x',
+  'Front ortho 30 deg yaw opening scale X pickable');
+
+for (const sideView of ['right', 'left']) {
+  setOrtho(sideView, [10, 0, 0]);
+  assert.deepEqual(kindsOf({ kind: 'wall', id: 'w0', building: 'b', level: 'L' }, 'move'),
+    ['gizmo_move_y'], `${sideView} ortho 30 deg yaw wall shows normal (Y) move axis`);
+  assert.equal(gizmo.hit(projectEvent(handle('gizmo_move_y').at, plan.buildings[0]))?.kind, 'gizmo_move_y',
+    `${sideView} ortho 30 deg yaw wall move Y pickable`);
+  assert.deepEqual(kindsOf({ kind: 'opening', id: 'door', building: 'b', level: 'L' }, 'move'),
+    ['gizmo_move_z'], `${sideView} ortho 30 deg yaw opening move shows Z only`);
+  assert.equal(gizmo.hit(projectEvent(handle('gizmo_move_z').at, plan.buildings[0]))?.kind, 'gizmo_move_z',
+    `${sideView} ortho 30 deg yaw opening move Z pickable`);
+  assert.deepEqual(kindsOf({ kind: 'opening', id: 'door', building: 'b', level: 'L' }, 'scale'),
+    [], `${sideView} ortho 30 deg yaw opening scale hides X`);
+  assert.equal(gizmo.hit(projectEvent([5, 0, 3.5], plan.buildings[0])), null,
+    `${sideView} ortho 30 deg yaw opening scale hit is null`);
+}
+plan.buildings[0].rotation = 0;
+gizmo.setSpace('world');
 
 areaFixture.rotation_deg = 0;
 areaFixture.facing = 'down';

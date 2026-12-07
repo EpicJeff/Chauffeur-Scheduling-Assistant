@@ -488,20 +488,37 @@ export function createGizmo3d({
     };
   }
 
+  function isAreaLight(r) {
+    return !!r && !r.group && r.kind === 'light_fixture' && r.piece?.shape === 'area';
+  }
+
   function frameFor(r, tool = getTool()) {
     if (r.group) return yawFrame(0);
-    const isAreaLight = r.kind === 'light_fixture' && r.piece?.shape === 'area';
-    if (isAreaLight && (tool === 'scale' || tool === 'rotate')) {
+    const areaLight = isAreaLight(r);
+    if (areaLight && (tool === 'scale' || tool === 'rotate')) {
       return areaFixtureFrame(r.piece);
     }
     const bRot = r.building?.rotation || 0;
-    const localYawRad = isAreaLight
+    const localYawRad = areaLight
       ? areaFixtureYawRad(r.piece) + bRot * Math.PI / 180
       : ((r.caps.frame.yaw || 0) + bRot) * Math.PI / 180;
     // Scale axes in transform_caps are always piece-local; constrained 1-axis
     // horizontal pieces (wall across normal, opening along wall) also stay local.
     const intrinsicLocal = tool === 'scale' || (!!r.caps.move.x !== !!r.caps.move.y);
     return yawFrame((currentSpace() === 'local' || intrinsicLocal) ? localYawRad : 0);
+  }
+
+  function orthoOutAxis(axes) {
+    const cam = view.camera;
+    if (!cam?.isOrthographicCamera) return null;
+    const dir = new THREE.Vector3();
+    cam.getWorldDirection(dir);
+    let best = 'z', bestDot = -1;
+    for (const a of ['x', 'y', 'z']) {
+      const d = Math.abs(axes[a].dot(dir));
+      if (d > bestDot) { bestDot = d; best = a; }
+    }
+    return best;
   }
 
   function orthoViewDir() {
@@ -611,42 +628,74 @@ export function createGizmo3d({
     const originWorld = planToWorld(r.building, originPlan, planNow);
     const frame = gesture ? gesture.frame : frameFor(r, tool);
     const axes = frame.axes;
-    const camDir = orthoViewDir();
+    const areaLight = isAreaLight(r);
 
     const enabled = [];
-    if (tool === 'move') {
-      const mx = !!caps.move.x && axisVisibleInOrtho(axes.x, camDir);
-      const my = !!caps.move.y && axisVisibleInOrtho(axes.y, camDir);
-      const mz = !!caps.move.z && axisVisibleInOrtho(axes.z, camDir);
-      const pxy = mx && my && planeVisibleInOrtho(axes.z, camDir);
-      if (mx) enabled.push(['gizmo_move_x', 'x']);
-      if (my) enabled.push(['gizmo_move_y', 'y']);
-      if (mz) enabled.push(['gizmo_move_z', 'z']);
-      if (pxy) enabled.push(['gizmo_move_xy', 'xy']);
-      if (mx && mz && planeVisibleInOrtho(axes.y, camDir)) enabled.push(['gizmo_move_xz', 'xz']);
-      if (my && mz && planeVisibleInOrtho(axes.x, camDir)) enabled.push(['gizmo_move_yz', 'yz']);
-      if (pxy) enabled.push(['gizmo_move_free', 'free']);
-    } else if (tool === 'rotate') {
-      const candidates = [
-        ['gizmo_turn', 'z', !!caps.rotate.z],
-        ['gizmo_turn_x', 'x', !!caps.rotate.x],
-        ['gizmo_turn_y', 'y', !!caps.rotate.y],
-      ].filter(([, , ok]) => ok);
-      if (!camDir) {
-        for (const [kind, axis] of candidates) enabled.push([kind, axis]);
-      } else {
-        const facing = candidates.filter(([, axis]) => Math.abs(axes[axis].dot(camDir)) >= ORTHO_RING_MIN_DOT);
-        const shown = facing.length ? facing : candidates;
-        for (const [kind, axis] of shown) enabled.push([kind, axis]);
+    if (areaLight) {
+      const camDir = orthoViewDir();
+      if (tool === 'move') {
+        const mx = !!caps.move.x && axisVisibleInOrtho(axes.x, camDir);
+        const my = !!caps.move.y && axisVisibleInOrtho(axes.y, camDir);
+        const mz = !!caps.move.z && axisVisibleInOrtho(axes.z, camDir);
+        const pxy = mx && my && planeVisibleInOrtho(axes.z, camDir);
+        if (mx) enabled.push(['gizmo_move_x', 'x']);
+        if (my) enabled.push(['gizmo_move_y', 'y']);
+        if (mz) enabled.push(['gizmo_move_z', 'z']);
+        if (pxy) enabled.push(['gizmo_move_xy', 'xy']);
+        if (mx && mz && planeVisibleInOrtho(axes.y, camDir)) enabled.push(['gizmo_move_xz', 'xz']);
+        if (my && mz && planeVisibleInOrtho(axes.x, camDir)) enabled.push(['gizmo_move_yz', 'yz']);
+        if (pxy) enabled.push(['gizmo_move_free', 'free']);
+      } else if (tool === 'rotate') {
+        const candidates = [
+          ['gizmo_turn', 'z', !!caps.rotate.z],
+          ['gizmo_turn_x', 'x', !!caps.rotate.x],
+          ['gizmo_turn_y', 'y', !!caps.rotate.y],
+        ].filter(([, , ok]) => ok);
+        if (!camDir) {
+          for (const [kind, axis] of candidates) enabled.push([kind, axis]);
+        } else {
+          const facing = candidates.filter(([, axis]) => Math.abs(axes[axis].dot(camDir)) >= ORTHO_RING_MIN_DOT);
+          const shown = facing.length ? facing : candidates;
+          for (const [kind, axis] of shown) enabled.push([kind, axis]);
+        }
+      } else if (tool === 'scale') {
+        const sx = !!caps.scale.x && axisVisibleInOrtho(axes.x, camDir);
+        const sy = !!caps.scale.y && axisVisibleInOrtho(axes.y, camDir);
+        const sz = !!caps.scale.z && axisVisibleInOrtho(axes.z, camDir);
+        if (caps.scale.uniform) enabled.push(['gizmo_scale', 'uniform']);
+        if (sx) enabled.push(['gizmo_scale_x', 'x']);
+        if (sy) enabled.push(['gizmo_scale_y', 'y']);
+        if (sz) enabled.push(['gizmo_scale_z', 'z']);
       }
-    } else if (tool === 'scale') {
-      const sx = !!caps.scale.x && axisVisibleInOrtho(axes.x, camDir);
-      const sy = !!caps.scale.y && axisVisibleInOrtho(axes.y, camDir);
-      const sz = !!caps.scale.z && axisVisibleInOrtho(axes.z, camDir);
-      if (caps.scale.uniform) enabled.push(['gizmo_scale', 'uniform']);
-      if (sx) enabled.push(['gizmo_scale_x', 'x']);
-      if (sy) enabled.push(['gizmo_scale_y', 'y']);
-      if (sz) enabled.push(['gizmo_scale_z', 'z']);
+    } else {
+      const outAxis = orthoOutAxis(axes);
+      if (tool === 'move') {
+        const mx = !!caps.move.x && outAxis !== 'x';
+        const my = !!caps.move.y && outAxis !== 'y';
+        const mz = !!caps.move.z && outAxis !== 'z';
+        if (mx) enabled.push(['gizmo_move_x', 'x']);
+        if (my) enabled.push(['gizmo_move_y', 'y']);
+        if (mz) enabled.push(['gizmo_move_z', 'z']);
+        if (mx && my) enabled.push(['gizmo_move_xy', 'xy']);
+        if (mx && mz) enabled.push(['gizmo_move_xz', 'xz']);
+        if (my && mz) enabled.push(['gizmo_move_yz', 'yz']);
+        if (mx && my && outAxis !== 'x' && outAxis !== 'y') enabled.push(['gizmo_move_free', 'free']);
+      } else if (tool === 'rotate') {
+        const rz = !!caps.rotate.z && (!outAxis || outAxis === 'z');
+        const rx = !!caps.rotate.x && (!outAxis || outAxis === 'x');
+        const ry = !!caps.rotate.y && (!outAxis || outAxis === 'y');
+        if (rz) enabled.push(['gizmo_turn', 'z']);
+        if (rx) enabled.push(['gizmo_turn_x', 'x']);
+        if (ry) enabled.push(['gizmo_turn_y', 'y']);
+      } else if (tool === 'scale') {
+        const sx = !!caps.scale.x && outAxis !== 'x';
+        const sy = !!caps.scale.y && outAxis !== 'y';
+        const sz = !!caps.scale.z && outAxis !== 'z';
+        if (caps.scale.uniform) enabled.push(['gizmo_scale', 'uniform']);
+        if (sx) enabled.push(['gizmo_scale_x', 'x']);
+        if (sy) enabled.push(['gizmo_scale_y', 'y']);
+        if (sz) enabled.push(['gizmo_scale_z', 'z']);
+      }
     }
 
     if (!enabled.length) { clear(); return; }
@@ -848,7 +897,7 @@ export function createGizmo3d({
       if (g.axis === 'z') { g.rotU = axes.x; g.rotV = axes.y; g.rotNormal = axes.z; }
       else if (g.axis === 'x') { g.rotU = axes.y; g.rotV = axes.z; g.rotNormal = axes.x; }
       else { g.rotU = axes.z; g.rotV = axes.x; g.rotNormal = axes.y; }
-      const camDir = orthoViewDir();
+      const camDir = isAreaLight(r) ? orthoViewDir() : null;
       if (camDir && Math.abs(g.rotNormal.dot(camDir)) < ORTHO_RING_MIN_DOT) {
         if (!edgeOnRotateSetup(event, g, camDir)) return false;
       } else {
