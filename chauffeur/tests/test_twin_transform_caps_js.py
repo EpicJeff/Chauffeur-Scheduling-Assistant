@@ -98,6 +98,12 @@ nearAll(op.change.path[0], [5, -5, 9], 'line turns about its centre'); nearAll(o
 
 op = transformOperation(plan, light(5), { scale: { axis: 'x', factor: 2 } });
 nearAll(op.change.size_ft, [4, 4], 'area width');
+const sidewaysPlan = structuredClone(plan);
+sidewaysPlan.light_fixtures['light.a'][4].facing = [0, 1, 0];
+sidewaysPlan.light_fixtures['light.a'][4].rotation_deg = 30;
+op = transformOperation(sidewaysPlan, light(5), { rotate: { axis: 'z', deg: -30 } });
+near(op.change.rotation_deg, 0, 'sideways area rotate updates rotation_deg');
+assert.equal('facing' in op.change, false, 'sideways area rotate preserves array facing');
 
 op = transformOperation(plan, { kind: 'effect_fixture', id: F(6) }, { move: [0, 0, 2] });
 assert.equal(op.op, 'update_effect_fixture'); nearAll(op.change.at, [12, 12, 2], 'effect lifted');

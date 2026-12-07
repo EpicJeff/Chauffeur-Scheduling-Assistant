@@ -446,20 +446,52 @@ export function createGizmo3d({
     const q = fixtureRotation({ ...piece, normal: piece.normal || facingNormal(piece.facing) });
     const x = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
     if (Math.hypot(x.x, x.z) > 1e-6) return Math.atan2(-x.z, x.x);
-    return (piece.rotation_deg || 0) * Math.PI / 180;
+    return 0;
   }
 
-  function yawFor(r, tool = getTool()) {
-    if (r.group) return 0;
-    const bRot = r.building?.rotation || 0;
+  function areaFixtureFrame(piece) {
+    const q = fixtureRotation({ ...piece, normal: piece.normal || facingNormal(piece.facing) });
+    const x = new THREE.Vector3(1, 0, 0).applyQuaternion(q).normalize();
+    const y = new THREE.Vector3(0, 1, 0).applyQuaternion(q).normalize();
+    const z = new THREE.Vector3(0, 0, 1).applyQuaternion(q).normalize();
+    const spinAxis = z.clone().negate();
+    // Prefer an upward normal when the light has a vertical component so up/down
+    // lights keep a flat ground ring with upward Z; negating both y and z
+    // preserves right-handedness (x × y = z) and keeps y on the rendered height edge.
+    const flip = z.y < -1e-6 ? -1 : 1;
+    const axes = {
+      x,
+      y: y.clone().multiplyScalar(flip),
+      z: z.clone().multiplyScalar(flip),
+    };
+    const mat = new THREE.Matrix4().makeBasis(axes.x, axes.z, axes.y.clone().negate());
+    const quaternion = new THREE.Quaternion().setFromRotationMatrix(mat);
+    const rotSignZ = axes.z.dot(spinAxis) >= 0 ? 1 : -1;
+    return { axes, quaternion, rotSignZ };
+  }
+
+  function yawFrame(yawRad) {
+    return {
+      axes: gizmoAxes(yawRad),
+      quaternion: new THREE.Quaternion().setFromAxisAngle(AXIS_LOCAL.z, yawRad),
+      rotSignZ: 1,
+    };
+  }
+
+  function frameFor(r, tool = getTool()) {
+    if (r.group) return yawFrame(0);
     const isAreaLight = r.kind === 'light_fixture' && r.piece?.shape === 'area';
+    if (isAreaLight && (tool === 'scale' || tool === 'rotate')) {
+      return areaFixtureFrame(r.piece);
+    }
+    const bRot = r.building?.rotation || 0;
     const localYawRad = isAreaLight
       ? areaFixtureYawRad(r.piece) + bRot * Math.PI / 180
       : ((r.caps.frame.yaw || 0) + bRot) * Math.PI / 180;
     // Scale axes in transform_caps are always piece-local; constrained 1-axis
     // horizontal pieces (wall across normal, opening along wall) also stay local.
     const intrinsicLocal = tool === 'scale' || (!!r.caps.move.x !== !!r.caps.move.y);
-    return (currentSpace() === 'local' || intrinsicLocal) ? localYawRad : 0;
+    return yawFrame((currentSpace() === 'local' || intrinsicLocal) ? localYawRad : 0);
   }
 
   function orthoOutAxis(axes) {
@@ -561,8 +593,8 @@ export function createGizmo3d({
 
     view.camera.updateMatrixWorld(true);
     const originWorld = planToWorld(r.building, originPlan, planNow);
-    const yawRad = gesture ? gesture.yawRad : yawFor(r, tool);
-    const axes = gizmoAxes(yawRad);
+    const frame = gesture ? gesture.frame : frameFor(r, tool);
+    const axes = frame.axes;
     const outAxis = orthoOutAxis(axes);
 
     const enabled = [];
@@ -602,7 +634,7 @@ export function createGizmo3d({
 
     const scale = worldScaleAt(originWorld);
     root.position.copy(originWorld);
-    root.rotation.set(0, yawRad, 0);
+    root.quaternion.copy(frame.quaternion);
     root.scale.setScalar(scale);
 
     const enabledSet = new Set(enabled.map(([k]) => k));
@@ -721,8 +753,8 @@ export function createGizmo3d({
     if (!r) return false;
     const originPlan = r.group ? r.group.centre : r.caps.frame.origin;
     const originWorld = planToWorld(r.building, originPlan, getPlan());
-    const yawRad = yawFor(r, tool);
-    const axes = gizmoAxes(yawRad);
+    const frame = frameFor(r, tool);
+    const axes = frame.axes;
     const scaleFt = worldScaleAt(originWorld) / FT;
 
     const kind = handle.kind;
@@ -731,7 +763,7 @@ export function createGizmo3d({
       handle,
       centre: [...originPlan],
       originWorld,
-      yawRad,
+      frame,
       axes,
       scaleFt,
       source: getPlan(),
@@ -925,10 +957,11 @@ export function createGizmo3d({
       } else if (!Number.isFinite(exact)) return;
       const rawDeg = g.accumAngle * 180 / Math.PI;
       const deg = Number.isFinite(exact) ? exact : snapValue('angle', rawDeg, free);
+      const rotDeg = g.axis === 'z' && deg ? deg * g.frame.rotSignZ : deg;
       live = deg;
       valueKind = 'angle';
       delta = g.axis === 'z'
-        ? { rotate: { axis: 'z', deg } }
+        ? { rotate: { axis: 'z', deg: rotDeg } }
         : { rotate: { axis: g.axis, deg, about: worldDirToPlanDir(r.building, g.rotNormal) } };
       groupTransformArg = { angle: deg };
       updateArc(g.axis, g.startAngle, deg);

@@ -186,6 +186,9 @@ export function transformOperation(plan, ref, delta) {
       const change = ops[0].change;
       if (p.path) { change.snap = null; change.anchors = null; }
       else if (!r.effect) change.rotation_deg = wrap((p.rotation_deg || 0) + deg);
+      // Area rotate spins about the fixture's own normal via rotation_deg;
+      // keep array facing fixed instead of inheriting group_transform's world-Z yaw.
+      if (p.shape === 'area') delete change.facing;
       // Match the old spot gizmo: its absolute aim height stays fixed as the
       // aim turns over a sloping ground reference.
       if (p.aim) change.aim[2] += fixtureReference(plan, p, p.aim) - fixtureReference(plan, p, change.aim);

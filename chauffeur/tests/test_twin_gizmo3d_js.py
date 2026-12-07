@@ -574,8 +574,216 @@ assert.deepEqual(op.change.size_ft, [2, 8], '30 deg upward area Y scale x2 chang
 const after30Y = areaOutline({ ...areaFixture, ...op.change });
 near(extentAlong(after30Y, unit30Y), 8, '30 deg upward area Y scale doubles extent along displayed Y handle');
 near(extentAlong(after30Y, [-unit30Y[1], unit30Y[0]]), 2, '30 deg upward area Y scale leaves perpendicular extent unchanged');
+
+// Full 3D area-light basis regressions: rotate sign/arc parity (downward, upward, sideways, tilted)
+// and 3D sideways/tilted scale & Local move, measured via real camera rays, arcMesh vertices, and 3D areaOutline.
+const extentAlong3d = (pts, dir) => {
+  const projs = pts.map(p => p[0] * dir[0] + p[1] * dir[1] + p[2] * dir[2]);
+  return Math.max(...projs) - Math.min(...projs);
+};
+const unit3d = (a, b) => {
+  const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const len = Math.hypot(...d);
+  assert.ok(len > 1e-6, 'non-zero 3D direction');
+  return [d[0] / len, d[1] / len, d[2] / len];
+};
+const cross3d = (a, b) => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const planDirToWorld = d => new THREE.Vector3(d[0], d[2], -d[1]).normalize();
+const worldToPlanPt = v => [v.x / FT, -v.z / FT, v.y / FT];
+const signedAngleDeg = (v0, v1, axis) => Math.atan2(v0.clone().cross(v1).dot(axis), v0.dot(v1)) * 180 / Math.PI;
+const measureArcSweepDeg = axisWorld => {
+  gizmo.root.updateMatrixWorld(true);
+  let mesh = null;
+  gizmo.root.traverse(o => { if (o.userData?.gizmoArc) mesh = o; });
+  assert.ok(mesh && mesh.visible && mesh.geometry.drawRange.count > 0, 'swept arc visible');
+  const pos = mesh.geometry.attributes.position;
+  const count = mesh.geometry.drawRange.count;
+  const m = mesh.matrixWorld;
+  const v0 = new THREE.Vector3(), v1 = new THREE.Vector3(), v2 = new THREE.Vector3();
+  let totalRad = 0;
+  for (let i = 0; i < count; i += 3) {
+    v0.fromBufferAttribute(pos, i).applyMatrix4(m);
+    v1.fromBufferAttribute(pos, i + 1).applyMatrix4(m).sub(v0);
+    v2.fromBufferAttribute(pos, i + 2).applyMatrix4(m).sub(v0);
+    totalRad += Math.atan2(v1.clone().cross(v2).dot(axisWorld), v1.dot(v2));
+  }
+  return totalRad * 180 / Math.PI;
+};
+const verifyAreaRotate = async ({ label, facing, rotation_deg, space, camSetup, sweepDeg = 30, typedDeg = null }) => {
+  areaFixture.facing = facing;
+  areaFixture.rotation_deg = rotation_deg;
+  areaFixture.size_ft = [2, 4];
+  selected = { kind: 'light_fixture', id: F(4), entity_id: 'light.a' };
+  camSetup();
+  gizmo.setSpace(space);
+  tool = 'rotate';
+  gizmo.draw();
+  const h = handle('gizmo_turn');
+  const ringNormalWorld = new THREE.Vector3(0, 1, 0).applyQuaternion(gizmo.root.quaternion).normalize();
+  const expectedNormal = planDirToWorld(Array.isArray(facing) ? facing : facing === 'up' ? [0, 0, 1] : [0, 0, -1]);
+  assert.ok(Math.abs(Math.abs(ringNormalWorld.dot(expectedNormal)) - 1) < 1e-5, `${label}: ring normal aligns with fixture normal`);
+  const cW = planToWorld(h.centre);
+  const sW = planToWorld(h.at);
+  const tW = cW.clone().add(sW.clone().sub(cW).applyAxisAngle(ringNormalWorld, sweepDeg * Math.PI / 180));
+  const targetPlan = worldToPlanPt(tW);
+  const before = areaOutline(areaFixture);
+  assert.ok(gizmo.begin(projectEvent(h.at), h), `${label}: begin rotate`);
+  gizmo.update(projectEvent(targetPlan), { free: true });
+  const arcDeg = measureArcSweepDeg(ringNormalWorld);
+  if (typedDeg !== null) {
+    await gizmo.commit(typedDeg);
+  } else {
+    await gizmo.pointerUp(projectEvent(targetPlan), false);
+  }
+  const expectedDeg = typedDeg !== null ? typedDeg : sweepDeg;
+  const rotOp = ops.at(-1).operation;
+  assert.equal(rotOp.op, 'update_light_fixture', `${label}: emits update_light_fixture`);
+  const after = areaOutline({ ...areaFixture, ...rotOp.change });
+  const wBefore = planDirToWorld([before[1][0] - before[0][0], before[1][1] - before[0][1], before[1][2] - before[0][2]]);
+  const wAfter = planDirToWorld([after[1][0] - after[0][0], after[1][1] - after[0][1], after[1][2] - after[0][2]]);
+  const hBefore = planDirToWorld([before[2][0] - before[1][0], before[2][1] - before[1][1], before[2][2] - before[1][2]]);
+  const hAfter = planDirToWorld([after[2][0] - after[1][0], after[2][1] - after[1][1], after[2][2] - after[1][2]]);
+  const nBefore = wBefore.clone().cross(hBefore).normalize();
+  const nAfter = wAfter.clone().cross(hAfter).normalize();
+  const renderedWidthDeg = signedAngleDeg(wBefore, wAfter, ringNormalWorld);
+  const renderedHeightDeg = signedAngleDeg(hBefore, hAfter, ringNormalWorld);
+  const full3dWidthDeg = Math.acos(Math.max(-1, Math.min(1, wBefore.dot(wAfter)))) * 180 / Math.PI;
+  assert.ok(nBefore.dot(nAfter) > 1 - 1e-6, `${label}: rendered plane normal preserved (${nBefore.dot(nAfter)})`);
+  assert.ok(Math.abs(wAfter.dot(ringNormalWorld)) < 1e-6, `${label}: turned width stays in ring plane`);
+  assert.ok(Math.abs(arcDeg - sweepDeg) < 1e-3, `${label}: arc sweep ${arcDeg} near ${sweepDeg}`);
+  assert.ok(Math.abs(renderedWidthDeg - expectedDeg) < 1e-3, `${label}: rendered width turn ${renderedWidthDeg} near ${expectedDeg} (arc ${arcDeg})`);
+  assert.ok(Math.abs(renderedHeightDeg - expectedDeg) < 1e-3, `${label}: rendered height turn ${renderedHeightDeg} near ${expectedDeg}`);
+  assert.ok(Math.abs(full3dWidthDeg - Math.abs(expectedDeg)) < 1e-3, `${label}: 3D width angle ${full3dWidthDeg} near ${Math.abs(expectedDeg)}`);
+};
+
+// Downward 30 deg: Local and World rotate +30 (pointer drag and typed angle).
+for (const space of ['local', 'world']) {
+  await verifyAreaRotate({
+    label: `downward 30 deg ${space} rotate +30`,
+    facing: 'down', rotation_deg: 30, space,
+    camSetup: () => setOrtho('top', [6, 6, 8]),
+  });
+}
+await verifyAreaRotate({
+  label: 'downward 30 deg local typed +30',
+  facing: 'down', rotation_deg: 30, space: 'local',
+  camSetup: () => setOrtho('top', [6, 6, 8]),
+  sweepDeg: 15, typedDeg: 30,
+});
+
+// Upward 30 deg control case: Local and World rotate +30.
+for (const space of ['local', 'world']) {
+  await verifyAreaRotate({
+    label: `upward 30 deg ${space} rotate +30`,
+    facing: 'up', rotation_deg: 30, space,
+    camSetup: () => setOrtho('top', [6, 6, 8]),
+  });
+}
+
+// Sideways area light (facing: [0,1,0], rotation_deg: 30, size_ft: [2,4]):
+// X and Y scale x2 grow only extent along their drawn 3D handle (2->4, 4->8), World & Local.
+for (const space of ['world', 'local']) {
+  areaFixture.facing = [0, 1, 0];
+  areaFixture.rotation_deg = 30;
+  areaFixture.size_ft = [2, 4];
+  selected = { kind: 'light_fixture', id: F(4), entity_id: 'light.a' };
+  setPerspective([6, -12, 8], [6, 6, 8]);
+  gizmo.setSpace(space);
+  tool = 'scale';
+  gizmo.draw();
+  const hx = handle('gizmo_scale_x');
+  const hy = handle('gizmo_scale_y');
+  const uX = unit3d(hx.centre, hx.at);
+  const uY = unit3d(hy.centre, hy.at);
+  const uN = cross3d(uX, uY);
+  const beforeSide = areaOutline(areaFixture);
+  near(extentAlong3d(beforeSide, uX), 2, `sideways ${space} extent along X handle before`);
+  near(extentAlong3d(beforeSide, uY), 4, `sideways ${space} extent along Y handle before`);
+  near(extentAlong3d(beforeSide, uN), 0, `sideways ${space} extent along normal before`);
+
+  const opX = await drag('gizmo_scale_x', h => h.at.map((v, i) => h.centre[i] + 2 * (v - h.centre[i])), true);
+  assert.equal(opX.op, 'update_light_fixture', `sideways ${space} scale X emits update_light_fixture`);
+  near(opX.change.size_ft[0], 4, `sideways ${space} scale X size_ft[0]`);
+  near(opX.change.size_ft[1], 4, `sideways ${space} scale X size_ft[1]`);
+  const afterSideX = areaOutline({ ...areaFixture, ...opX.change });
+  near(extentAlong3d(afterSideX, uX), 4, `sideways ${space} scale X doubles extent along X handle`);
+  near(extentAlong3d(afterSideX, uY), 4, `sideways ${space} scale X leaves Y extent unchanged`);
+  near(extentAlong3d(afterSideX, uN), 0, `sideways ${space} scale X stays coplanar`);
+
+  const opY = await drag('gizmo_scale_y', h => h.at.map((v, i) => h.centre[i] + 2 * (v - h.centre[i])), true);
+  assert.equal(opY.op, 'update_light_fixture', `sideways ${space} scale Y emits update_light_fixture`);
+  near(opY.change.size_ft[0], 2, `sideways ${space} scale Y size_ft[0]`);
+  near(opY.change.size_ft[1], 8, `sideways ${space} scale Y size_ft[1]`);
+  const afterSideY = areaOutline({ ...areaFixture, ...opY.change });
+  near(extentAlong3d(afterSideY, uY), 8, `sideways ${space} scale Y doubles extent along Y handle`);
+  near(extentAlong3d(afterSideY, uX), 2, `sideways ${space} scale Y leaves X extent unchanged`);
+  near(extentAlong3d(afterSideY, uN), 0, `sideways ${space} scale Y stays coplanar`);
+
+  // Rotate ring about sideways normal: arc and rendered turn agree in sign and size (+30 and -30).
+  await verifyAreaRotate({
+    label: `sideways [0,1,0] 30 deg ${space} rotate +30`,
+    facing: [0, 1, 0], rotation_deg: 30, space,
+    camSetup: () => setPerspective([6, -12, 8], [6, 6, 8]),
+  });
+  await verifyAreaRotate({
+    label: `sideways [0,1,0] 30 deg ${space} rotate -30`,
+    facing: [0, 1, 0], rotation_deg: 30, space,
+    camSetup: () => setPerspective([6, -12, 8], [6, 6, 8]),
+    sweepDeg: -30,
+  });
+}
+
+// Tilted normal control cases (facing: [0, 1, -1] downward-tilted and [0, 1, 1] upward-tilted).
+areaFixture.facing = [0, 1, -1];
+areaFixture.rotation_deg = 30;
+areaFixture.size_ft = [2, 4];
+selected = { kind: 'light_fixture', id: F(4), entity_id: 'light.a' };
+setPerspective([6, -12, 14], [6, 6, 8]);
+gizmo.setSpace('world');
+tool = 'scale'; gizmo.draw();
+{
+  const hx = handle('gizmo_scale_x'), hy = handle('gizmo_scale_y');
+  const uX = unit3d(hx.centre, hx.at), uY = unit3d(hy.centre, hy.at);
+  const opX = await drag('gizmo_scale_x', h => h.at.map((v, i) => h.centre[i] + 2 * (v - h.centre[i])), true);
+  const afterX = areaOutline({ ...areaFixture, ...opX.change });
+  near(extentAlong3d(afterX, uX), 4, 'tilted scale X doubles extent along X handle');
+  near(extentAlong3d(afterX, uY), 4, 'tilted scale X leaves Y extent unchanged');
+  const opY = await drag('gizmo_scale_y', h => h.at.map((v, i) => h.centre[i] + 2 * (v - h.centre[i])), true);
+  const afterY = areaOutline({ ...areaFixture, ...opY.change });
+  near(extentAlong3d(afterY, uY), 8, 'tilted scale Y doubles extent along Y handle');
+  near(extentAlong3d(afterY, uX), 2, 'tilted scale Y leaves X extent unchanged');
+}
+await verifyAreaRotate({
+  label: 'tilted [0,1,-1] 30 deg world rotate +30',
+  facing: [0, 1, -1], rotation_deg: 30, space: 'world',
+  camSetup: () => setPerspective([6, -12, 14], [6, 6, 8]),
+});
+await verifyAreaRotate({
+  label: 'tilted [0,1,1] 30 deg local rotate +30',
+  facing: [0, 1, 1], rotation_deg: 30, space: 'local',
+  camSetup: () => setPerspective([6, -12, 14], [6, 6, 8]),
+});
+
+// Sideways Local move uses horizontal width direction, or world axes when degenerate.
+areaFixture.facing = [1, 0, 0];
+areaFixture.rotation_deg = 0; // rendered width is vertical (0, 1, 0) -> horizontal projection degenerate
+setOrtho('top', [6, 6, 8]);
+gizmo.setSpace('local');
+tool = 'move'; gizmo.draw();
+near(gizmo.root.rotation.y, 0, 'Local move falls back to world axes when sideways width is vertical');
+areaFixture.facing = [0, 1, 0];
+areaFixture.rotation_deg = 90; // rendered width is vertical (0, -1, 0) -> horizontal projection degenerate
+gizmo.draw();
+near(gizmo.root.rotation.y, 0, 'Local move falls back to world axes when sideways 90 deg width is vertical');
+gizmo.setSpace('world');
+
 areaFixture.rotation_deg = 0;
 areaFixture.facing = 'down';
+areaFixture.size_ft = [2, 4];
 selected = { kind: 'light_fixture', id: F(3), entity_id: 'light.a' };
 setPerspective([14, -14, 14], [4, 4, 6]);
 

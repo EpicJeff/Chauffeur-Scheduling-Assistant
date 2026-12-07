@@ -64,7 +64,8 @@ nearAll(operation.change.path[0],[5,-5,2],'line effect start');
 nearAll(operation.change.path[1],[5,5,2],'line effect end');
 assert.equal('rotation_deg' in operation.change,false);
 const area=structuredClone(plan);area.light_fixtures['light.a'][4].facing=[1,0,0];
-nearAll(transformOperation(area,light(5),{rotate:{axis:'z',deg:90}}).change.facing,[0,1,0],'area facing');
+// A single area light spins about its own normal (as the old gizmo did); facing stays.
+assert.equal('facing' in transformOperation(area,light(5),{rotate:{axis:'z',deg:90}}).change,false,'area facing kept');
 const yard=structuredClone(plan);yard.site.yard_rooms=[{id:'yard',polygon:[[0,0],[10,0],[10,10],[0,10]]}];
 yard.site.devices=[{id:'yard-device',device:'sensor.yard',host:{yard_room:'yard',u:.5,v:.5},offset:2}];
 operation=transformOperation(yard,{kind:'device',id:'yard-device'},{move:[2,0,1]});
