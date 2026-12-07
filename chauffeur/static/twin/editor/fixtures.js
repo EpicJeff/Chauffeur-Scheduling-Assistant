@@ -10,7 +10,6 @@ import { facingNormal } from '../live/fixture_glow.js';
 import { request, report as reportError } from './api.js';
 import { effectCard, effectLabels, effectShapes, effectPathOperation } from './effects.js';
 import { DRAG_THRESHOLD_PX, HANDLE_HIT_PX } from './picking.js';
-import { createGizmo } from './gizmo.js';
 import { propertyPath } from './dock.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
 import { libUrl } from '../twin_library.js';
@@ -364,18 +363,38 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   let devicePath = [], deviceReturn = null;
   let deviceParent = false, deviceAnchor = false;
   const options = dock ? el('device-options') : el('device-tools');
-  const gizmoLayer = element('div'); gizmoLayer.className = 'editor-handles'; canvas.parentElement.append(gizmoLayer);
-  const gizmo = createGizmo({ view, layer: gizmoLayer, getPlan, canEdit: () => canEdit() && !mode,
-    getSelection: () => cardLight && view.isPiecePickable?.({kind:'fixture',id:cardLight.id}) !== false ? { kind: 'light_fixture', ...cardLight } : null,
-    getTool: () => ['move', 'rotate', 'scale'].find(id => el(`rail-${id}`).getAttribute('aria-pressed') === 'true'), op,
-    onPreview(plan) {
-      const fixture = cardLight && plan.light_fixtures?.[cardLight.entity_id]?.find(f => f.id === cardLight.id);
-      const mesh = fixture && root.children.find(mesh => mesh.userData.fixtureId === fixture.id);
-      if (mesh && fixture.at) {
-        mesh.position.set(fixture.at[0] * FT, (fixture.at[2] + fixtureReference(plan, fixture, fixture.at) + (fixture.offset_ft || 0)) * FT, -fixture.at[1] * FT);
-        view.refreshSelection?.();
-      }
-    } });
+  function gizmoSelection() {
+    if (mode) return null;
+    if (cardEffect) return view.isPiecePickable?.({ kind: 'effect', id: cardEffect }) === false ? null : { kind: 'effect_fixture', id: cardEffect };
+    if (cardLight) return view.isPiecePickable?.({ kind: 'fixture', id: cardLight.id }) === false ? null : { kind: 'light_fixture', id: cardLight.id, entity_id: cardLight.entity_id };
+    if (!cardDevice) return null;
+    const plan = getPlan();
+    for (const b of plan?.buildings || []) {
+      const d = b.devices?.find(p => p.device === cardDevice.device_id);
+      if (d) return view.isPiecePickable?.({ kind: 'device', id: d.id, building: b.id }) === false ? null : { kind: 'device', id: d.id, building: b.id };
+      const a = b.anchors?.find(p => p.device === cardDevice.device_id);
+      if (a) return view.isPiecePickable?.({ kind: 'device', id: a.id, building: b.id }) === false ? null : { kind: 'anchor', id: a.id, building: b.id };
+    }
+    const sd = plan?.site?.devices?.find(p => p.device === cardDevice.device_id);
+    return sd && view.isPiecePickable?.({ kind: 'device', id: sd.id }) !== false ? { kind: 'device', id: sd.id, building: null } : null;
+  }
+  function preview(plan) {
+    if (!plan) return;
+    const f = cardEffect ? plan.effect_fixtures?.find(p => p.id === cardEffect)
+      : cardLight ? plan.light_fixtures?.[cardLight.entity_id]?.find(p => p.id === cardLight.id) : null;
+    const mesh = f && root.children.find(m => m.userData.fixtureId === f.id);
+    if (!mesh) return;
+    if (f.shape === 'line' || f.shape === 'area') {
+      const toAbsolute = p => [p[0], p[1], p[2] + fixtureReference(plan, f, p)];
+      const points = f.shape === 'line' ? resolveFixture(f, plan).path : areaOutline({ ...f, at: toAbsolute(f.at) });
+      const stroke = fixtureStroke(points);
+      mesh.geometry.dispose(); mesh.geometry = stroke.geometry; stroke.material.dispose();
+      view.refreshSelection?.();
+    } else if (f.at) {
+      mesh.position.set(f.at[0] * FT, (f.at[2] + fixtureReference(plan, f, f.at) + (f.offset_ft || 0)) * FT, -f.at[1] * FT);
+      view.refreshSelection?.();
+    }
+  }
   const helpers = { element, numeric, field, actions, button };
   const effectPlacement = f => f;
   function effectFields(f) {
@@ -695,7 +714,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     return !mode && canEdit() && f?.path && !f.snap && (f.ref !== 'floor' || view.groups?.levels[`${f.building}:${f.level}`]?.visible !== false) ? f : null;
   }
   function drawHandles() {
-    gizmo.draw();
+    tools.gizmo?.draw?.();
     handleLayer.replaceChildren(); pointHandles = [];
     const fixture = selectedLine(); if (!fixture) return;
     if (view.isPiecePickable?.({id:fixture.id,kind:cardEffect ? 'effect' : 'fixture'}) === false) return;
@@ -713,7 +732,6 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   }
   function hit(event) {
     if (view.gameView?.()) return null;
-    const transform = gizmo.hit(event); if (transform) return transform;
     if (event.button !== 0 || !['select', 'move'].some(id => el(`rail-${id}`).getAttribute('aria-pressed') === 'true')) return null;
     drawHandles();
     return pointHandles.slice().sort((a, b) => Math.hypot(a.screen[0] - event.clientX, a.screen[1] - event.clientY)
@@ -727,7 +745,6 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   }
   function begin(event, handle = hit(event)) {
     if (view.gameView?.()) return false;
-    if (handle?.kind?.startsWith('gizmo_')) return gizmo.begin(event, handle);
     const fixture = selectedLine();
     if (press || !fixture || !handle || handle.id !== fixture.id || event.button !== 0) return false;
     const at = resolveFixture(fixture, getPlan()).path[handle.index], start = onPointPlane(event, at[2]); if (!start) return false;
@@ -754,7 +771,6 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     view.controls.enabled = false; canvas.setPointerCapture(event.pointerId); aiming?.begin(); return true;
   }
   function pointerMove(event) {
-    if (gizmo.active()) { gizmo.update(event, { free: !!event.shiftKey }); return true; }
     if (mode?.kind === 'shape' && canEdit()) return shapeTool.move(event);
     if (!press || press.pointer !== event.pointerId) return false;
     press.moved ||= Math.hypot(event.clientX - press.x, event.clientY - press.y) >= DRAG_THRESHOLD_PX;
@@ -838,7 +854,6 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       : { op: 'add_light_fixture', entity_id: active.entity_id, fixture: f });
   }
   function pointerUp(event, cancelled = false) {
-    if (gizmo.active()) { gizmo.pointerUp(event, cancelled).catch(report); return true; }
     if (!press || press.pointer !== event.pointerId) return false;
     return finish(event, cancelled).catch(report);
   }
@@ -897,8 +912,9 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   }, { signal, capture: true });
   view.controls.addEventListener?.('change', drawHandles);
   signal.addEventListener('abort', () => { cancel(); disposeSlots(); if (el('piece-card').dataset.fixtureCard) { releaseCard(); el('piece-card').hidden = true; } root.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); root.removeFromParent();
-    view.controls.removeEventListener?.('change', drawHandles); gizmo.finish(true); gizmoLayer.remove(); handleLayer.remove(); }, { once: true });
+    view.controls.removeEventListener?.('change', drawHandles); handleLayer.remove(); }, { once: true });
   return { add, addLampModel, addEffect, showEffect, move, aim, aimCamera, drawFixtures, deviceLink, showDevice, hits, selectPick, finishPlacement,
+    gizmoSelection, preview,
     visibilitySelection: () => {
       if (cardEffect) return { id: cardEffect, kind: 'effect' };
       if (cardLight) return { id: cardLight.id, kind: 'fixture' };
@@ -906,7 +922,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       const plan = getPlan(), p = [...(plan?.buildings || []).flatMap(b => [...(b.anchors || []), ...(b.devices || [])]), ...(plan?.site?.devices || [])].find(p => p.device === cardDevice.device_id);
       return p ? { id: p.id, kind: 'device' } : null;
     },
-    dragging: () => !!(gizmo.active() || aiming?.dragging() || press && !press.picked),
-    hit, begin, key: gizmo.key, typedValue: gizmo.typedValue, commit: gizmo.commit,
-    handles: () => { drawHandles(); return [...gizmo.handles(), ...pointHandles]; }, pointerDown, pointerMove, pointerUp, cancel, refresh, draw, active: () => !!mode };
+    dragging: () => !!(aiming?.dragging() || press && !press.picked),
+    hit, begin,
+    handles: () => { drawHandles(); return [...(mode ? [] : tools.gizmo?.handles?.() || []), ...pointHandles]; }, pointerDown, pointerMove, pointerUp, cancel, refresh, draw, active: () => !!mode };
 }

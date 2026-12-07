@@ -5,6 +5,7 @@ const paths = {
   move: 'M12 3v18M3 12h18m-12-6 3-3 3 3m-6 12 3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3',
   rotate: 'M4 10a8 8 0 1 1 1 8M4 4v6h6',
   scale: 'M4 14v6h6m4-16h6v6M4 20l7-7m2-2 7-7',
+  space: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18',
   'draw-wall': 'M4 4h16v16H4ZM4 12h16M12 4v8M8 12v8m8-8v8',
   'draw-room': 'M4 4h16v16H4ZM4 15h5v5',
   'add-porch': 'M3 11 12 4l9 7M5 11v9m14-9v9M3 20h18M9 14h6m-3-3v6',

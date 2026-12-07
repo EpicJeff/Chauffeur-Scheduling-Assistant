@@ -1,0 +1,537 @@
+"""3D transform gizmo tests through real CPU camera rays and three.js scene graph; no browser."""
+import json
+import sys
+from pathlib import Path
+from twin_editor_dom import PRELUDE, run_node
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = r"""
+const THREE = await import('three');
+const { createGizmo3d } = await import(file('static/twin/editor/gizmo3d.js'));
+const { createTypedValue } = await import(file('static/twin/editor/typed_value.js'));
+const { EDITOR_LAYER } = await import(file('static/twin/view_modes.js'));
+const { applyLocal } = await import(file('static/twin/editor/local_ops.js'));
+const { createEditQueue } = await import(file('static/twin/editor/edit_queue.js'));
+
+const FT = 0.3048;
+const near = (a, b, msg = '') => assert.ok(Math.abs(a - b) < 1e-5, `${msg}: ${a} near ${b}`);
+
+const host = document.createElement('div');
+const canvas = document.createElement('canvas');
+const layer = document.createElement('div');
+document.body.append(host);
+host.append(canvas, layer);
+canvas.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1000, bottom: 1000, width: 1000, height: 1000 });
+
+const scene = new THREE.Scene();
+const persp = new THREE.PerspectiveCamera(50, 1, 0.1, 500);
+persp.layers.enable(EDITOR_LAYER);
+const ortho = new THREE.OrthographicCamera(-20, 20, 20, -20, 0.01, 1000);
+ortho.layers.enable(EDITOR_LAYER);
+
+let activeCamera = persp;
+let cameraState = 'orbit';
+let gameViewOn = false;
+const previews = [];
+const view = {
+  scene,
+  get camera() { return activeCamera; },
+  renderer3: { domElement: canvas },
+  controls: new THREE.EventDispatcher(),
+  state: { get camera() { return cameraState; }, view: 'ext' },
+  orthoName: () => activeCamera.isOrthographicCamera && cameraState.startsWith('ortho-') ? cameraState.slice(6) : null,
+  gameView: () => gameViewOn,
+  rebuildLevel: (b, l, p, touched, opts) => previews.push({ b, l, p, touched, opts }),
+  groups: { levels: {} },
+};
+
+function setPerspective(pos = [15, -20, 18], target = [5, 5, 3]) {
+  activeCamera = persp;
+  cameraState = 'orbit';
+  persp.position.set(pos[0] * FT, pos[2] * FT, -pos[1] * FT);
+  persp.up.set(0, 1, 0);
+  persp.lookAt(target[0] * FT, target[2] * FT, -target[1] * FT);
+  persp.updateProjectionMatrix();
+  persp.updateMatrixWorld(true);
+}
+
+function setOrtho(name, target = [0, 0, 0]) {
+  activeCamera = ortho;
+  cameraState = 'ortho-' + name;
+  const axes = { top: [0, 1, 0], front: [0, 0, 1], back: [0, 0, -1], left: [-1, 0, 0], right: [1, 0, 0] };
+  const t = new THREE.Vector3(target[0] * FT, target[2] * FT, -target[1] * FT);
+  const d = new THREE.Vector3(...axes[name]);
+  ortho.up.set(...(name === 'top' ? [0, 0, -1] : [0, 1, 0]));
+  ortho.position.copy(t).addScaledVector(d, 100);
+  ortho.lookAt(t);
+  ortho.zoom = 1;
+  ortho.updateProjectionMatrix();
+  ortho.updateMatrixWorld(true);
+}
+
+const F = n => `fixture:00000000-0000-4000-8000-00000000000${n}`;
+const makePlan = () => ({
+  schema: 3,
+  units: 'ft',
+  buildings: [{
+    id: 'b', position: [0, 0], rotation: 0, base: 0,
+    levels: [{ id: 'L', elevation: 0, ceiling: 9, outline: [[0, 0], [20, 0], [20, 20], [0, 20]] }],
+    joints: [[0, 0], [20, 0], [20, 20], [0, 20]].map((at, i) => ({ id: 'j' + i, level: 'L', at })),
+    walls: [
+      { id: 'w0', level: 'L', joints: ['j0', 'j1'], from: [0, 0], to: [20, 0], thickness: 0.5, height: 9 },
+      { id: 'w1', level: 'L', joints: ['j1', 'j2'], from: [20, 0], to: [20, 20], thickness: 0.5, height: 9 },
+      { id: 'w2', level: 'L', joints: ['j2', 'j3'], from: [20, 20], to: [0, 20], thickness: 0.5, height: 9 },
+      { id: 'w3', level: 'L', joints: ['j3', 'j0'], from: [0, 20], to: [0, 0], thickness: 0.5, height: 9 },
+    ],
+    rooms: [{ id: 'r', level: 'L', polygon: [[0, 0], [20, 0], [20, 20], [0, 20]], joints: ['j0', 'j1', 'j2', 'j3'] }],
+    openings: [{ id: 'door', kind: 'door', wall: 'w0', at: 5, width: 3, sill: 0, head: 7 }],
+    roofs: [{
+      id: 'roof1', kind: 'gable', level: 'L', area: [[0, 0], [20, 0], [20, 20], [0, 20]],
+      plate: 9, overhang: 1, pitch: 4, ridge: 'x', low_side: 'y0',
+      edges: ['y0', 'x1', 'y1', 'x0'].map(s => ({ setting: s[0] === 'x' ? 'gable' : 'sloped', pitch: 4 })),
+    }],
+    stairs: [{ id: 'st1', level: 'L', from: [4, 10], to: [16, 10], width: 3, rise_to: 9, risers: 15 }],
+    items: [{ id: 'chair', host: { ground: true, at: [5, 5] }, rotation: 10, elevation: 0 }],
+    anchors: [],
+    devices: [{ id: 'dev1', device: 'sensor.motion', host: { wall: 'w0', at: 6 }, offset: 5 }],
+  }],
+  site: {
+    planting: [{ id: 'tree', at: [0, 0], rotation: 0 }],
+    beds: [{ id: 'bed', polygon: [[-2, -2], [2, -2], [2, 2], [-2, 2]] }],
+  },
+  light_fixtures: {
+    'light.a': [
+      { id: F(1), shape: 'point', ref: 'absolute', at: [2, 3, 6] },
+      { id: F(2), shape: 'spot', ref: 'absolute', at: [0, 0, 3], aim: [10, 0, 0] },
+      { id: F(3), shape: 'model', model: 'lamp_a', ref: 'absolute', at: [4, 4, 6], mount_normal: [0, 0, 1], rotation_deg: 0 },
+      { id: F(4), shape: 'area', ref: 'absolute', at: [6, 6, 8], size_ft: [2, 4], facing: 'down', rotation_deg: 0 },
+    ],
+  },
+  effect_fixtures: [{ id: F(5), type: 'fire', shape: 'point', at: [10, 10, 0] }],
+});
+
+let plan = makePlan();
+let selected = null;
+let tool = 'select';
+const ops = [];
+const typed = createTypedValue(layer);
+const gizmo = createGizmo3d({
+  view, layer, typed,
+  getPlan: () => plan,
+  getSelection: () => selected,
+  getTool: () => tool,
+  op: (operation, options) => { ops.push({ operation, options }); },
+});
+
+function planToWorld(pt, building = null) {
+  const a = (building?.rotation || 0) * Math.PI / 180;
+  const p = building?.position || [0, 0];
+  return new THREE.Vector3(
+    (pt[0] * Math.cos(a) - pt[1] * Math.sin(a) + p[0]) * FT,
+    (pt[2] + (building?.base || 0)) * FT,
+    -(pt[0] * Math.sin(a) + pt[1] * Math.cos(a) + p[1]) * FT
+  );
+}
+function projectEvent(pt, building = null) {
+  activeCamera.updateMatrixWorld(true);
+  const v = planToWorld(pt, building).project(activeCamera);
+  return { clientX: (v.x + 1) * 500, clientY: (1 - v.y) * 500, button: 0 };
+}
+function visibleDrawCount(root) {
+  if (!root || !root.parent) return 0;
+  let draws = 0;
+  root.traverse(o => {
+    if (!o.visible) return;
+    let cur = o;
+    while (cur) { if (!cur.visible) return; cur = cur.parent; }
+    if ((o.isMesh || o.isLine || o.isLineSegments) && o.material?.visible !== false) draws++;
+  });
+  return draws;
+}
+function allOnEditorLayer(root) {
+  let ok = true;
+  root.traverse(o => {
+    if (o.layers.mask !== (1 << EDITOR_LAYER)) ok = false;
+  });
+  return ok;
+}
+function noTextures(root) {
+  let ok = true;
+  root.traverse(o => {
+    if (!o.material) return;
+    if (o.material.map || o.material.alphaMap || o.material.envMap) ok = false;
+  });
+  return ok;
+}
+
+// 1. Nothing selected -> no objects in scene, 0 draws.
+setPerspective();
+gizmo.draw();
+assert.equal(scene.children.length, 0, 'nothing selected leaves scene empty');
+assert.equal(gizmo.handles().length, 0);
+
+// 2. Handles built strictly from caps across piece kinds (perspective view).
+const kindsOf = (sel, t) => { selected = sel; tool = t; gizmo.draw(); return gizmo.handles().map(h => h.kind).sort(); };
+
+// Point light: move xyz + planes + free, rotate z only, scale none.
+assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(1), entity_id: 'light.a' }, 'move'),
+  ['gizmo_move_free', 'gizmo_move_x', 'gizmo_move_xy', 'gizmo_move_xz', 'gizmo_move_y', 'gizmo_move_yz', 'gizmo_move_z']);
+assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(1), entity_id: 'light.a' }, 'rotate'), ['gizmo_turn']);
+assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(1), entity_id: 'light.a' }, 'scale'), []);
+
+// Model lamp: move xyz, rotate xyz (yaw + tilt), scale uniform only.
+assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'rotate'),
+  ['gizmo_turn', 'gizmo_turn_x', 'gizmo_turn_y']);
+assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'scale'), ['gizmo_scale']);
+
+// Area light: move xyz, rotate z, scale x & y (no z, no uniform).
+assert.deepEqual(kindsOf({ kind: 'light_fixture', id: F(4), entity_id: 'light.a' }, 'scale'),
+  ['gizmo_scale_x', 'gizmo_scale_y']);
+
+// Item: move xyz, rotate z, scale uniform + x + y + z.
+assert.deepEqual(kindsOf({ kind: 'item', id: 'chair', building: 'b', level: 'L' }, 'scale'),
+  ['gizmo_scale', 'gizmo_scale_x', 'gizmo_scale_y', 'gizmo_scale_z']);
+
+// Wall: move y ONLY (no x, no z, no planes, no free), rotate none, scale none.
+assert.deepEqual(kindsOf({ kind: 'wall', id: 'w0', building: 'b', level: 'L' }, 'move'), ['gizmo_move_y']);
+assert.deepEqual(kindsOf({ kind: 'wall', id: 'w0', building: 'b', level: 'L' }, 'rotate'), []);
+assert.deepEqual(kindsOf({ kind: 'wall', id: 'w0', building: 'b', level: 'L' }, 'scale'), []);
+
+// Building: move xyz, rotate z, scale none.
+assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'move'),
+  ['gizmo_move_free', 'gizmo_move_x', 'gizmo_move_xy', 'gizmo_move_xz', 'gizmo_move_y', 'gizmo_move_yz', 'gizmo_move_z']);
+assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'rotate'), ['gizmo_turn']);
+assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'scale'), []);
+
+// 3. Layer 29, draw count <= 16, no textures, MeshBasicMaterial only.
+for (const [sel, t] of [
+  [{ kind: 'light_fixture', id: F(1), entity_id: 'light.a' }, 'move'],
+  [{ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'rotate'],
+  [{ kind: 'item', id: 'chair', building: 'b', level: 'L' }, 'scale'],
+  [{ kind: 'building', id: 'b' }, 'move'],
+]) {
+  selected = sel; tool = t; gizmo.draw();
+  assert.ok(gizmo.root && gizmo.root.parent === scene, 'gizmo attached to scene');
+  assert.ok(allOnEditorLayer(gizmo.root), `all objects on layer 29 for ${sel.kind}/${t}`);
+  assert.ok(noTextures(gizmo.root), `no textures for ${sel.kind}/${t}`);
+  const draws = visibleDrawCount(gizmo.root);
+  assert.ok(draws > 0 && draws <= 16, `draw count ${draws} <= 16 for ${sel.kind}/${t}`);
+  gizmo.root.traverse(o => {
+    if (o.isMesh && o.material?.visible !== false) {
+      assert.equal(o.material.type, 'MeshBasicMaterial', 'MeshBasicMaterial only');
+      assert.equal(o.material.depthTest, false, 'depthTest false');
+      assert.equal(o.material.depthWrite, false, 'depthWrite false');
+      assert.ok(o.renderOrder >= 12, `renderOrder ${o.renderOrder} >= 12`);
+    }
+  });
+}
+
+// 4. Hover turns handle yellow (#ffd23a) and restores on leave.
+selected = { kind: 'light_fixture', id: F(1), entity_id: 'light.a' };
+tool = 'move';
+setPerspective([12, -12, 14], [2, 3, 6]);
+gizmo.draw();
+const mx = gizmo.handles().find(h => h.kind === 'gizmo_move_x');
+assert.ok(mx, 'move X handle exists');
+const hovered = gizmo.hover(projectEvent(mx.at));
+assert.equal(hovered?.kind, 'gizmo_move_x', 'hover hits move X');
+let xMesh = null;
+gizmo.root.traverse(o => { if (o.userData?.gizmoVisual === 'gizmo_move_x') xMesh = o; });
+assert.ok(xMesh, 'visual mesh for move X exists');
+assert.equal(xMesh.material.color.getHex(), 0xffd23a, 'hover turns handle yellow');
+gizmo.hover(null);
+assert.equal(xMesh.material.color.getHex(), 0xe5483b, 'hover leave restores red');
+
+// 5. Game view returns no hit and refuses begin.
+gameViewOn = true;
+assert.equal(gizmo.hit(projectEvent(mx.at)), null, 'Game view hit returns null');
+assert.equal(gizmo.begin(projectEvent(mx.at), mx), false, 'Game view begin returns false');
+gameViewOn = false;
+assert.equal(gizmo.hit(projectEvent(mx.at))?.kind, 'gizmo_move_x', 'hit restored outside Game view');
+
+// 6. Orthographic views show only the two in-plane axes, their plane square, and the facing ring.
+selected = { kind: 'light_fixture', id: F(3), entity_id: 'light.a' };
+setOrtho('top', [4, 4, 6]);
+tool = 'move'; gizmo.draw();
+assert.deepEqual(gizmo.handles().map(h => h.kind).sort(),
+  ['gizmo_move_free', 'gizmo_move_x', 'gizmo_move_xy', 'gizmo_move_y'], 'Top ortho move shows X, Y, XY, free');
+tool = 'rotate'; gizmo.draw();
+assert.deepEqual(gizmo.handles().map(h => h.kind).sort(), ['gizmo_turn'], 'Top ortho rotate shows Z ring only');
+
+setOrtho('front', [4, 4, 6]);
+tool = 'move'; gizmo.draw();
+assert.deepEqual(gizmo.handles().map(h => h.kind).sort(),
+  ['gizmo_move_x', 'gizmo_move_xz', 'gizmo_move_z'], 'Front ortho move shows X, Z, XZ');
+tool = 'rotate'; gizmo.draw();
+assert.deepEqual(gizmo.handles().map(h => h.kind).sort(), ['gizmo_turn_y'], 'Front ortho rotate shows Y ring facing camera');
+
+setOrtho('right', [4, 4, 6]);
+tool = 'move'; gizmo.draw();
+assert.deepEqual(gizmo.handles().map(h => h.kind).sort(),
+  ['gizmo_move_y', 'gizmo_move_yz', 'gizmo_move_z'], 'Right ortho move shows Y, Z, YZ');
+tool = 'rotate'; gizmo.draw();
+assert.deepEqual(gizmo.handles().map(h => h.kind).sort(), ['gizmo_turn_x'], 'Right ortho rotate shows X ring facing camera');
+
+// 7. World vs Local axes (Local = transformYaw + building.rotation).
+plan.buildings[0].rotation = 30;
+plan.buildings[0].items[0].rotation = 60; // total local yaw = 90 deg in world!
+selected = { kind: 'item', id: 'chair', building: 'b', level: 'L' };
+tool = 'move';
+setOrtho('top', [5, 5, 0]);
+gizmo.setSpace('world');
+gizmo.draw();
+near(gizmo.root.rotation.y, 0, 'World mode yaw is 0');
+gizmo.setSpace('local');
+gizmo.draw();
+near(gizmo.root.rotation.y, Math.PI / 2, 'Local mode yaw is building.rotation + transformYaw (90 deg)');
+gizmo.setSpace('world');
+plan.buildings[0].rotation = 0;
+plan.buildings[0].items[0].rotation = 10;
+
+// 8. Full drag through begin/update/pointerUp emits transformOperation op (plus ported gizmo.js checks).
+setOrtho('top', [0, 0, 0]);
+const handle = kind => { gizmo.draw(); const h = gizmo.handles().find(h => h.kind === kind); assert.ok(h, kind); return h; };
+async function drag(kind, target, free = false, exact, building = null) {
+  const h = handle(kind);
+  assert.ok(gizmo.begin(projectEvent(h.at, building), h), `begin ${kind}`);
+  gizmo.update(projectEvent(target(h), building), { free });
+  if (exact !== undefined) await gizmo.commit(exact);
+  else await gizmo.pointerUp(projectEvent(target(h), building), false);
+  return ops.at(-1).operation;
+}
+
+// Planting move X snapped and free.
+selected = { kind: 'planting', id: 'tree' }; tool = 'move';
+let op = await drag('gizmo_move_x', h => [h.at[0] + 3.2, h.at[1] + 2, h.at[2]]);
+assert.deepEqual(op, { op: 'move_site_item', list: 'planting', id: 'tree', index: 0, at: [3, 0] });
+op = await drag('gizmo_move_x', h => [h.at[0] + 3.2, h.at[1] + 2, h.at[2]], true);
+near(op.at[0], 3.2, 'free move X'); assert.equal(op.at[1], 0);
+
+// Point light Z lift from Front ortho view!
+selected = { kind: 'light_fixture', id: F(1), entity_id: 'light.a' }; tool = 'move';
+setOrtho('front', [2, 3, 6]);
+op = await drag('gizmo_move_z', h => [h.at[0], h.at[1], h.at[2] + 2.1], false);
+assert.equal(op.op, 'update_light_fixture');
+near(op.change.at[2], 8, 'point light lifted by 2 ft snapped');
+
+// Roof drag draws outline only and NEVER calls view.rebuildLevel!
+selected = { kind: 'roof', id: 'roof1', building: 'b', level: 'L' }; tool = 'move';
+setOrtho('top', [10, 10, 9]);
+const rebuildsBeforeRoof = previews.length;
+op = await drag('gizmo_move_x', h => [h.at[0] + 2, h.at[1], h.at[2]], true);
+assert.equal(op.op, 'move_roof');
+near(op.by[0], 2, 'roof moved 2 ft');
+assert.equal(previews.length, rebuildsBeforeRoof, 'roof drag never calls view.rebuildLevel');
+
+// Building move & rotate emit move_building and rotate_building.
+selected = { kind: 'building', id: 'b' }; tool = 'move';
+setOrtho('top', [10, 10, 0]);
+op = await drag('gizmo_move_x', h => [h.at[0] + 4, h.at[1], h.at[2]], false);
+assert.equal(op.op, 'move_building');
+assert.deepEqual(op.to, [4, 0]);
+
+// Item rotate + typed angle + scale uniform/per-axis/clamping (ported from test_twin_gizmo_js.py).
+selected = { kind: 'item', id: 'chair', building: 'b', level: 'L' }; tool = 'rotate';
+setOrtho('top', [5, 5, 0]);
+const rotatePt = (h, angle) => {
+  const a = angle * Math.PI / 180, d = h.at.map((v, i) => v - h.centre[i]);
+  return [h.centre[0] + d[0] * Math.cos(a) - d[1] * Math.sin(a), h.centre[1] + d[0] * Math.sin(a) + d[1] * Math.cos(a), h.at[2]];
+};
+op = await drag('gizmo_turn', h => rotatePt(h, 50), false, undefined, plan.buildings[0]);
+near(op.properties.rotation, 55, 'snapped rotate 10 + 45 = 55');
+
+// Typed angle entry + commit.
+let h = handle('gizmo_turn');
+gizmo.begin(projectEvent(h.at, plan.buildings[0]), h);
+gizmo.update(projectEvent(rotatePt(h, 50), plan.buildings[0]), { free: false });
+for (const key of ['3', '3']) assert.equal(gizmo.key({ key }), 'typing');
+assert.equal(gizmo.key({ key: 'Enter' }), 'commit');
+await gizmo.commit(gizmo.typedValue());
+near(ops.at(-1).operation.properties.rotation, 43, 'typed 33 -> 10 + 33 = 43');
+
+// Scale uniform, X, Y, Z and clamping.
+tool = 'scale';
+op = await drag('gizmo_scale_x', h => h.at.map((v, i) => h.centre[i] + 2 * (v - h.centre[i])), false, undefined, plan.buildings[0]);
+assert.deepEqual(op.properties.scale_axes, [2, 1, 1]);
+op = await drag('gizmo_scale_y', h => h.at, false, 3, plan.buildings[0]);
+assert.deepEqual(op.properties.scale_axes, [1, 1, 3]);
+for (const [value, want] of [[100, 20], [-2, 0.05]]) {
+  op = await drag('gizmo_scale', h => h.at, false, value, plan.buildings[0]);
+  near(op.properties.scale, want, `scale clamp ${value}`);
+}
+assert.ok(previews.length > rebuildsBeforeRoof, 'item preview called rebuildLevel');
+
+// Spot light move (aim follows) and rotate (aim turns).
+selected = { kind: 'light_fixture', id: F(2), entity_id: 'light.a' };
+setOrtho('top', [0, 0, 3]);
+tool = 'move';
+op = await drag('gizmo_move_y', h => [h.at[0] + 4, h.at[1] + 3.2, h.at[2]]);
+assert.deepEqual(op.change.at, [0, 3, 3]);
+assert.deepEqual(op.change.aim, [10, 3, 0]);
+tool = 'rotate';
+op = await drag('gizmo_turn', h => rotatePt(h, 50));
+near(op.change.rotation_deg, 45);
+near(op.change.aim[0], 10 / Math.SQRT2);
+near(op.change.aim[1], 10 / Math.SQRT2);
+
+// Escape / cancel restores and emits no op.
+selected = { kind: 'planting', id: 'tree' }; tool = 'move';
+setOrtho('top', [0, 0, 0]);
+const beforeCancel = ops.length;
+h = handle('gizmo_move_free');
+assert.ok(gizmo.begin(projectEvent(h.at), h));
+gizmo.update(projectEvent([3, 4, 0]));
+assert.equal(gizmo.key({ key: 'Escape' }), 'cancel');
+await gizmo.finish(true);
+assert.equal(ops.length, beforeCancel, 'cancel emits no op');
+assert.equal(typed.editing(), false);
+assert.equal(gizmo.active(), false);
+
+// Model lamp tilt drag (X and Y rings), swept arc visibility, and uniform scale.
+selected = { kind: 'light_fixture', id: F(3), entity_id: 'light.a' };
+setPerspective([14, -14, 14], [4, 4, 6]);
+tool = 'rotate'; gizmo.draw();
+let rx = handle('gizmo_turn_x');
+assert.ok(gizmo.begin(projectEvent(rx.at), rx));
+gizmo.update(projectEvent([4, 4 + 2, 6 + 3]), { free: false });
+let arcMesh = null;
+gizmo.root.traverse(o => { if (o.userData?.gizmoArc) arcMesh = o; });
+assert.ok(arcMesh && arcMesh.visible && arcMesh.geometry.drawRange.count > 0, 'swept arc visible during rotate drag');
+await gizmo.commit(30);
+assert.equal(arcMesh.visible, false, 'swept arc hidden after finish');
+near(ops.at(-1).operation.change.mount_normal[1], -0.5, 'model lamp X tilt mount_normal y');
+near(ops.at(-1).operation.change.mount_normal[2], Math.sqrt(3) / 2, 'model lamp X tilt mount_normal z');
+
+// Infinite guide line visible during axis move drag and hidden on finish.
+tool = 'move'; gizmo.draw();
+let mz = handle('gizmo_move_z');
+assert.ok(gizmo.begin(projectEvent(mz.at), mz));
+let guideMesh = null;
+gizmo.root.traverse(o => { if (o.userData?.gizmoGuide) guideMesh = o; });
+assert.ok(guideMesh && guideMesh.visible, 'guide line visible during axis drag');
+await gizmo.finish(true);
+assert.equal(guideMesh.visible, false, 'guide line hidden after finish');
+
+// Plane move XY emits both X and Y in one op.
+setOrtho('top', [4, 4, 6]);
+tool = 'move'; gizmo.draw();
+op = await drag('gizmo_move_xy', h => [h.at[0] + 2, h.at[1] + 3, h.at[2]], true);
+near(op.change.at[0], 6, 'plane XY move x');
+near(op.change.at[1], 7, 'plane XY move y');
+near(op.change.at[2], 6, 'plane XY preserves z');
+
+// Wall single-axis move emits move_wall across its normal.
+selected = { kind: 'wall', id: 'w0', building: 'b', level: 'L' };
+setOrtho('top', [10, 0, 0]);
+tool = 'move'; gizmo.draw();
+op = await drag('gizmo_move_y', h => [h.at[0] + 5, h.at[1] + 2, h.at[2]], true, undefined, plan.buildings[0]);
+assert.equal(op.op, 'move_wall');
+near(op.by[0], 0, 'wall move ignores along-wall component');
+near(op.by[1], 2, 'wall moves across its normal');
+
+// Constant screen size (~90 px) across perspective distances and ortho zooms.
+selected = { kind: 'light_fixture', id: F(1), entity_id: 'light.a' };
+tool = 'move';
+const projectedAxisPx = () => {
+  gizmo.draw();
+  const h = gizmo.handles().find(x => x.kind === 'gizmo_move_z') || gizmo.handles().find(x => x.kind === 'gizmo_move_x');
+  const p0 = projectEvent(h.centre), p1 = projectEvent(h.at);
+  // h.at is at 0.65 of unit axis length -> full axis length is hypot / 0.65.
+  return Math.hypot(p1.clientX - p0.clientX, p1.clientY - p0.clientY) / 0.65;
+};
+setPerspective([2, -18, 6], [2, 3, 6]);
+const pxNear = projectedAxisPx();
+setPerspective([2, -58, 6], [2, 3, 6]);
+const pxFar = projectedAxisPx();
+assert.ok(Math.abs(pxNear - 90) < 10, `persp near ~90px (got ${pxNear.toFixed(1)})`);
+assert.ok(Math.abs(pxFar - 90) < 10, `persp far ~90px (got ${pxFar.toFixed(1)})`);
+
+setOrtho('top', [2, 3, 6]);
+ortho.zoom = 1; ortho.updateProjectionMatrix();
+const pxZoom1 = projectedAxisPx();
+ortho.zoom = 3; ortho.updateProjectionMatrix();
+const pxZoom3 = projectedAxisPx();
+assert.ok(Math.abs(pxZoom1 - 90) < 5, `ortho zoom 1 ~90px (got ${pxZoom1.toFixed(1)})`);
+assert.ok(Math.abs(pxZoom3 - 90) < 5, `ortho zoom 3 ~90px (got ${pxZoom3.toFixed(1)})`);
+ortho.zoom = 1; ortho.updateProjectionMatrix();
+
+// Hover performs at most 1 raycast per pointer move (and 0 when unselected).
+let raycasts = 0;
+const origIntersect = THREE.Raycaster.prototype.intersectObjects;
+THREE.Raycaster.prototype.intersectObjects = function(objs, recursive) {
+  raycasts++;
+  assert.equal(recursive, false, 'hover raycasts pickers flatly without traversing scene');
+  assert.ok(objs.length <= 10, `picker count ${objs.length} <= 10`);
+  return origIntersect.call(this, objs, recursive);
+};
+try {
+  gizmo.draw();
+  raycasts = 0;
+  gizmo.hover(projectEvent(gizmo.handles()[0].at));
+  assert.equal(raycasts, 1, 'at most 1 raycast per hover move');
+  tool = 'select'; gizmo.draw();
+  raycasts = 0;
+  gizmo.hover({ clientX: 500, clientY: 500 });
+  assert.equal(raycasts, 0, '0 raycasts when nothing is shown');
+} finally {
+  THREE.Raycaster.prototype.intersectObjects = origIntersect;
+}
+
+// Select tool clears gizmo from scene completely.
+tool = 'select'; gizmo.draw();
+assert.equal(scene.children.length, 0, 'select tool removes gizmo from scene');
+assert.equal(gizmo.handles().length, 0);
+
+// World/Local toggle on scene_tools persists per device like Game view.
+const { createSceneTools } = await import(file('static/twin/editor/scene_tools.js'));
+const store = new Map();
+const prevStorage = globalThis.localStorage;
+globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
+const spaceBtn = document.createElement('button');
+spaceBtn.id = 'rail-space';
+spaceBtn.append(document.createElement('span'));
+document.body.append(spaceBtn);
+for (const id of ['select', 'move', 'rotate', 'scale', 'sheet']) {
+  const b = document.createElement('button'); b.id = 'rail-' + id; document.body.append(b);
+}
+const abort = new AbortController();
+try {
+  const tools = createSceneTools({
+    view: { ...view, pickAll: () => [], setSelection: () => 0, setSheet: () => {}, setView: () => {}, showLevels: () => {}, setCamera: () => {}, setOrtho: () => {}, setPerspective: () => {} },
+    getPlan: () => plan, getModel: () => plan, getKit: () => ({}), getSheets: () => ({}),
+    edit: () => {}, op: () => {}, panel: { clearSelection() {}, focusSelection() {}, message() {} },
+    canEdit: () => true, signal: abort.signal,
+  });
+  assert.equal(tools.space(), 'world', 'defaults to World');
+  assert.equal(spaceBtn.getAttribute('aria-pressed'), 'false');
+  await click(spaceBtn);
+  assert.equal(tools.space(), 'local', 'click toggles to Local');
+  assert.equal(spaceBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(store.get('chf.editor.transformSpace'), 'local', 'remembered in localStorage');
+} finally {
+  abort.abort();
+  globalThis.localStorage = prevStorage;
+}
+
+// Queued replay check (ported from test_twin_gizmo_js.py).
+const queue = createEditQueue({ send: () => new Promise(() => {}), onChange() {}, onStatus() {}, onRefused() {}, onSignedOut() {} });
+queue.base({ plan });
+for (const qop of [
+  { op: 'set_object', building: 'b', id: 'chair', properties: { rotation: 33, scale: 2, scale_axes: [3, 1, 1] } },
+  { op: 'update_site_shape', list: 'beds', index: 0, polygon: [[0, 0], [4, 0], [4, 4]], rotation: 15 },
+]) {
+  assert.ok(applyLocal(plan, qop));
+  queue.push({ op: qop });
+}
+queue.base({ plan: structuredClone(plan) });
+assert.equal(queue.shown().buildings[0].items[0].rotation, 33);
+assert.equal(queue.shown().buildings[0].items[0].scale, 2);
+
+gizmo.dispose();
+console.log('PASS gizmo3d caps, layer 29, draw budget, hover, Game view, ortho, World/Local, drags, cancel, roof outline');
+"""
+
+if __name__ == '__main__':
+    code, output = run_node(PRELUDE + DRIVER, {'root': ROOT.as_posix()})
+    print(output)
+    assert code == 0, output
