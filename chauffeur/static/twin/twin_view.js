@@ -2061,9 +2061,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           // Without idle callbacks a dry/neutral view never asks for the wet
           // graph. Keep that unused work lazy rather than delaying its settle.
           const wet = !view.weather?.neutral && (view.weather?.rate > 0 || view.weather?.wetness > 0 || view.weather?.puddles > 0);
-          const prepareEdges = (postsOnly || pendingPostCover.has(buildingId))
+          const prepareEdges = !!pendingHouseExposure?.prepareEdges || (postsOnly || pendingPostCover.has(buildingId))
             && (typeof globalThis.requestIdleCallback === 'function' || wet);
-          const debt = pendingHouseExposure = {root, cover};
+          const debt = pendingHouseExposure = {root, cover, prepareEdges};
           pendingYardExposure = {cover};
           const work = (async () => {
             await new Promise(resolve => setTimeout(resolve, 0));
@@ -2304,6 +2304,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           catch (error) {
             for (const {id} of patches) {
               pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); resolvedStructureScopes.delete(id); pendingItemPlans.delete(id);
+              pendingPostCover.delete(id);
             }
             throw error;
           }
@@ -2326,12 +2327,16 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           for (const object of objects) captureBakeMaterials(object);
           entry.model.stale = true;
           pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); resolvedStructureScopes.delete(id); pendingItemPlans.delete(id);
+          pendingPostCover.delete(id);
           patch.discard ? patch.discard() : disposeObject(patch.root, {keepMaterials: new Set([...entry.model.materials.values(), ...twin.materials.values()])});
         }
-        twin.skyCover = createSkyCover(nextPlan, twin.roofSurfaces);
+        twin.skyCover = createSkyCover(nextPlan, twin.roofSurfaces, twin.skyCover);
         twin.gutters = nextGutters;
         // The yard (and its neutral bake copy) pays its cover debt in deferYard.
-        pendingHouseExposure = {root: twin.root, cover: twin.skyCover};
+        const prepareEdges = !!pendingHouseExposure?.prepareEdges || [...structuralPatches.values()].some(scope => scope.porches.size)
+          && (typeof globalThis.requestIdleCallback === 'function' || !view.weather?.neutral
+            && (view.weather?.rate > 0 || view.weather?.wetness > 0 || view.weather?.puddles > 0));
+        pendingHouseExposure = {root: twin.root, cover: twin.skyCover, prepareEdges};
         pendingYardExposure = {cover: twin.skyCover};
         reflections.rebuild(nextPlan, twin.root);
         paintSelection();
@@ -2405,6 +2410,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         await new Promise(resolve => setTimeout(resolve, 0));
         if (!await writeWeatherOpenSliced(root, cover, 1, null, {
           exclude: () => yardGroup,
+          prepareEdges: debt.prepareEdges,
           isCurrent: () => !disposed && version === revision && plan === nextPlan
             && [...stamps].every(([id, stamp]) => openingVersions.get(id) === stamp),
           isPaused: () => !!view.isGestureActive?.(),

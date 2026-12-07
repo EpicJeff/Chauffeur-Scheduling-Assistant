@@ -35,7 +35,7 @@ try {
   v.setSelection({selected:{kind:'porch_post',id,building:b.id}});await v.selectionReady;assert.equal(compiles,0,'plain tint never compiles');
   const operation={op:'update_porch_post',building:b.id,porch:porch.id,post:id,at:[porch.columns[0].at[0]+.125,porch.columns[0].at[1]],size:.75};
   const next=applyLocal(base,operation).plan;
-  assert.equal((await v.settle(next)).path,'deform');assert.equal(calls,0);assert.equal(lastTwin,initial);
+  assert.equal((await v.settle(next)).path,'patch');assert.equal(calls,0);assert.equal(lastTwin,initial);
   const fresh=buildTwin(next,kit,'high',{viewing:false});await fresh.ready;
   const actual=v.roofSurfaces.get(b.id).slabPositions,expected=fresh.roofSurfaces.get(b.id).slabPositions;
   assert.equal(actual.length,expected.length,'slab cover retains every fresh-build triangle');
@@ -75,7 +75,7 @@ try{
   const next=structuredClone(current);Object.assign(next.buildings[0].porches[0].columns[0],change);
   const proxy=lastTwin.pickObjects.get(bid+':'+id),arrays=new Map((lastTwin.pieces.get(bid+':'+id)||[]).map(o=>[o,o.geometry.attributes.position.array]));
   if(change.at)v.rebuildLevel(bid,'L1',next,{walls:[],rooms:[],openings:[],anchors:[],items:[]});
-  const n=generations,result=await v.settle(next,{buildingId:bid,levelId:'L1'});assert.equal(result.path,'deform');assert.equal(generations,n);assert.equal(lastTwin,initial);
+  const n=generations,result=await v.settle(next,{buildingId:bid,levelId:'L1'});assert.equal(result.path,'patch');assert.equal(generations,n);assert.equal(lastTwin,initial);
   assert.equal(lastTwin.pickObjects.get(bid+':'+id),proxy);for(const [o,a] of arrays)assert.equal(o.geometry.attributes.position.array,a);
   const fresh=buildTwin(structuredClone(next),kit,'low',{viewing:false});await fresh.ready;
   for(const p of ['post:patio:0','post:patio:1']){const actual=geometryRows(lastTwin,p),expected=geometryRows(fresh,p);for(const name of ['position','normal','uv']){assert.equal(actual[name].length,expected[name].length);for(let i=0;i<actual[name].length;i++)assert.ok(Math.abs(actual[name][i]-expected[name][i])<2e-5,JSON.stringify({p,name,i,a:actual[name][i],e:expected[name][i]}));}}
@@ -97,7 +97,7 @@ for(const mode of ['screen','gutter','interior-screen']){
  const host=new Element(),shell=new Element();shell.className='editor-shell';shell.append(host);const v=await mountTwin(host,{plan:p,kit,tier:'low',bake:false});
  try{
   const before=lastTwin,next=structuredClone(p);next.buildings[0].porches[0].columns[0].at=mode==='interior-screen'?[4,5]:[4,0];
-  const result=await v.settle(next);assert.equal(result.path,mode==='interior-screen'?'deform':'rebuild',mode);
+  const result=await v.settle(next);assert.equal(result.path,'patch',mode);
   if(mode==='gutter')assert.ok(before.gutters.spouts.some(s=>s.mount==='post'),'gutter exception exercises a post-mounted downspout');
   const fresh=buildTwin(structuredClone(next),kit,'low',{viewing:false});await fresh.ready;assert.deepEqual(lastTwin.gutters,fresh.gutters);
   const parts=twin=>{const rows=[];twin.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;for(const r of o.userData.snapRanges||[])if(r.pieceId==='patio'||r.parentPieceId==='patio')rows.push([r.pieceId,r.bakePart,r.count,Array.from(o.geometry.attributes.position.array.slice(r.start*3,(r.start+r.count)*3))]);});return rows;};
@@ -119,7 +119,7 @@ try{let current=p;const initial=lastTwin;
  for(const [index,at] of [[0,[4,0]],[0,[4,7]],[1,[8,7]]]){
   const next=structuredClone(current);next.buildings[0].porches[0].columns[index].at=at;
   v.setSelection({selected:{kind:'porch_post',id:'post:patio:'+index,building:b.id,level:'L1'}});await v.selectionReady;
-  const n=generations;assert.equal((await v.settle(next)).path,'deform');assert.equal(lastTwin,initial);assert.equal(generations,n);
+  const n=generations;assert.equal((await v.settle(next)).path,'patch');assert.equal(lastTwin,initial);assert.equal(generations,n);
   const fresh=buildTwin(structuredClone(next),kit,'low',{viewing:false});await fresh.ready;
   const geometry=(twin,id)=>Object.fromEntries(['position','normal','uv'].map(name=>{const a=[];for(const o of twin.pieces.get(b.id+':'+id)||[])for(const r of o.userData.snapRanges||[])if(r.pieceId===id){const attr=o.geometry.attributes[name];a.push(...attr.array.slice(r.start*attr.itemSize,(r.start+r.count)*attr.itemSize));}return [name,a];}));
   for(const id of ['post:patio:0','post:patio:1'])assert.deepEqual(geometry(lastTwin,id),geometry(fresh,id));current=next;
@@ -207,7 +207,7 @@ const v=await mountTwin(host,{plan,kit,tier:'low',bake:false});try{
  // Settle can receive exactly the plan already drawn by the last preview.
  v.rebuildLevel(c.operation.building,gesture.piece.level,c.after,gesture.touched);
 const result=await v.settle(c.after,{buildingId:c.operation.building,levelId:gesture.piece.level,touched:gesture.touched});
-assert.equal(result.path,'rebuild','porch must regenerate after the preview');
+assert.equal(result.path,'patch','porch owner regenerates after the preview');
  const settled=globalThis.lastTwin,fresh=buildTwin(structuredClone(c.after),kit,'low',{viewing:false});await fresh.ready;
  console.log('FIX2_REUSE '+JSON.stringify({other,same:settled.buildings.get(other).model===retained,degraded:retained.degraded,rebuilt:settled.buildingsRebuilt,reused:settled.buildingsReused}));
  if(!retained.degraded)assert.ok(settled.buildings.get(other).model===retained,'reuse the other building when its assets are healthy');

@@ -7,10 +7,17 @@ from test_twin_weather_surface_js import PREFIX
 from twin_editor_dom import run_node
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER = PREFIX + r"""
+assert "const THREE=await import('three');" in PREFIX
+DRIVER = PREFIX.replace("const THREE=await import('three');", r"""
+registerHooks({load(url,ctx,next){
+ const loaded=next(url,ctx);
+ return url.endsWith('/sky/sky_cover.js')?{...loaded,source:String(loaded.source)+'\nexport {written};'}:loaded;
+}});
+const THREE=await import('three');
+""", 1) + r"""
 const {existsSync}=await import('node:fs');
 assert.ok(existsSync(new URL(file('static/twin/sky/sky_cover.js'))),'open-to-sky cover model exists');
-const {createSkyCover,writeWeatherOpen}=await import(file('static/twin/sky/sky_cover.js'));
+const {createSkyCover,writeWeatherOpen,writeWeatherOpenSliced,retainWeatherRanges,written}=await import(file('static/twin/sky/sky_cover.js'));
 const {installWeatherSurface,WEATHER_GLSL}=await import(file('static/twin/sky/weather_surface.js'));
 const {createPieceVisibility}=await import(file('static/twin/twin_visibility.js'));
 const {mergeStatic}=await import(file('static/twin/twin_generator.js'));
@@ -78,6 +85,18 @@ await test('incremental_drip_graph_equals_cold_for_disconnected_and_joining_comp
   for(const name of ['position','normal','uv','weatherOpen'])assert.deepEqual([...a.attributes[name].array],[...b.attributes[name].array],name+' after reclip');
  }
 });
+await test('cancelled_edge_preparation_retries_the_reused_graph_exactly',async()=>{
+ const previous=createSkyCover(plan);previous.clipEdges();
+ const next=createSkyCover(plan,null,previous),empty=new THREE.Group();
+ let current=true,paused=false,edgeSlices=0,edgeYields=0;
+ assert.equal(await writeWeatherOpenSliced(empty,next,1,null,{budget:0,prepareEdges:true,
+  isCurrent:()=>current,isPaused:()=>paused,
+  onSlice:r=>{if(r.phase==='edges'){edgeSlices++;paused=true;}},
+  yieldFrame:async()=>{if(edgeSlices){edgeYields++;assert.ok(paused,'gesture pauses graph work');paused=false;current=false;}}}),false);
+ assert.equal(edgeSlices,1,'new revision cancels a partial graph');assert.equal(edgeYields,1);
+ assert.equal(await writeWeatherOpenSliced(empty,next,1,null,{prepareEdges:true}),true);
+ assert.deepEqual(next.clipEdges(),createSkyCover(plan).clipEdges(),'cancelled graph retries exactly');
+});
 await test('retained_duplicate_raw_edges_keep_each_source_and_detect_removed_copies',async()=>{
  registerHooks({load(url,ctx,next){
   const loaded=next(url,ctx);
@@ -136,6 +155,41 @@ await test('patch_retains_owner_history_and_resamples_only_dirty_ranges',async()
   assert.deepEqual([...rebuilt.children[0].geometry.attributes.weatherOpen.array],[...cold.children[0].geometry.attributes.weatherOpen.array],'a new attribute receives retained range values as well as sample history');
  }
  assert.deepEqual([...mesh.geometry.attributes.weatherOpen.array],before,'removed cover restores exposure from retained static samples');
+});
+await test('pending_owner_debt_does_not_mask_full_buffer_or_instance_edits',()=>{
+ for(const mode of ['full-buffer','cleared-ranges','instanced']){
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute([0,0,0,1,0,0,0,0,1,20,0,0,21,0,0,20,0,1],3));
+  const mesh=mode==='instanced'?new THREE.InstancedMesh(g,new THREE.MeshStandardMaterial(),2):new THREE.Mesh(g,new THREE.MeshStandardMaterial());
+  mesh.userData.kind='room';mesh.userData.snapRanges=[{buildingId:'b',pieceId:'edited',kind:'room',start:0,count:3},{buildingId:'b',pieceId:'kept',kind:'room',start:3,count:3}];
+  const root=new THREE.Group().add(mesh),cover=createSkyCover({buildings:[]});
+  cover.staticOpen=(_x,y)=>y<1?1:0;writeWeatherOpen(root,cover);
+  if(mode==='instanced')written.get(mesh).invalid=new Uint8Array([1,0]);
+  else {const retain=retainWeatherRanges(mesh,new Set(['b:edited']));mesh.geometry=g.clone();retain();}
+  const position=mesh.geometry.attributes.position;
+  position.setY(mode==='instanced'?0:3,2);position.needsUpdate=true;
+  if(mode==='cleared-ranges'){position.addUpdateRange(9,3);position.clearUpdateRanges();}
+  let samples=0;const sample=cover.staticOpen;cover.staticOpen=(...a)=>{samples++;return sample(...a);};
+  writeWeatherOpen(root,cover);
+  assert.equal(samples,mode==='instanced'?2:6,mode+' resamples every vertex when bounds of the edit are unknown');
+  if(mode!=='instanced')assert.equal(mesh.geometry.attributes.weatherOpen.getX(3),0,'the moved retained vertex receives its new exposure');
+ }
+});
+await test('atlas_receiver_prepares_both_drip_graphs_through_sliced_steps',async()=>{
+ const b={id:'b',position:[0,0],levels:[],rooms:[],walls:[],roof:{sections:[]}};
+ const rectangle=x=>[x,0,8,x+4,0,8,x+4,4,8,x,0,8,x+4,4,8,x,4,8];
+ const cover=x=>createSkyCover({buildings:[b]},new Map([['b',{coverPositions:rectangle(x),slabPositions:[]}]]));
+ const previous=cover(0),next=cover(1),root=new THREE.Group();
+ const mesh=new THREE.Mesh(new THREE.PlaneGeometry(6,6).rotateX(-Math.PI/2).translate(1,0,-1),new THREE.MeshStandardMaterial());
+ mesh.userData.kind='porch';root.add(mesh);writeWeatherOpen(root,previous);
+ mesh.geometry=mesh.geometry.clone();mesh.geometry.setAttribute('lmRoom',new THREE.Float32BufferAttribute(new Float32Array(mesh.geometry.attributes.position.count),1));
+ const original=next.edgeSteps;let prepared=false,yields=0;
+ next.edgeSteps=function*(){yields++;yield 'atlas-edge-checkpoint';yield* original();prepared=true;};
+ const read=next.clipEdges;next.clipEdges=(...a)=>{assert.ok(prepared,'no synchronous graph read before sliced preparation');return read(...a);};
+ assert.equal(await writeWeatherOpenSliced(root,next,1,null,{budget:0,yieldFrame:async()=>{}}),true);
+ assert.ok(yields>0,'atlas-bound receiver uses edgeSteps');
+ const cold=new THREE.Group().add(new THREE.Mesh(new THREE.PlaneGeometry(6,6).rotateX(-Math.PI/2).translate(1,0,-1),mesh.material));
+ cold.children[0].userData.kind='porch';writeWeatherOpen(cold,cover(1));
+ for(const name of ['position','weatherOpen'])assert.deepEqual([...mesh.geometry.attributes[name].array],[...cold.children[0].geometry.attributes[name].array],name+' atlas recut equals cold');
 });
 await test('rotated real roof overhang, .6 metre edge, indoor volume and upward roof faces',()=>{
  const cover=createSkyCover(plan);
