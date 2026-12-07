@@ -376,7 +376,7 @@ check('every combination independently controls lights, climate, ribbons, legend
    assert.equal(document.querySelector('.twin-energy-labels').hidden,!enabled.includes('energy'));
    assert.equal(!!document.getElementById('twin-mode-key').querySelector('a'),enabled.includes('energy'));
    assert.equal(t.live.marker('lamp').dim,false,'enabled markers never dim');
-   assert.equal(t.sprite('lamp').visible,enabled.includes('lights'));
+   assert.equal(t.sprite('lamp').visible,true,'markers never hide by mode');
    assert.equal(t.live.marker('lock').look,'attention','attention marker remains reachable');
   }
   t.live.setMode('climate');t.states['climate.a'].attributes.hvac_action='idle';await t.live.refresh();
@@ -389,6 +389,22 @@ check('every combination independently controls lights, climate, ribbons, legend
   await press(button('lights'));assert.deepEqual(t.live.modes(),['lights']);
   await press(button('energy'));assert.deepEqual(t.live.modes(),['lights','energy']);assert.equal(t.live.mode,'custom');
   await press(button('all'));assert.deepEqual(t.live.modes(),ids);
+ }finally{t.cleanup();}
+});
+check('every mode off keeps every device marker drawn and controllable',async()=>{
+ const devices=[
+  {device_id:'lamp',name:'Lamp',kind:'light',entity_id:'light.a',state:'off'},
+  {device_id:'thermo',name:'Thermostat',kind:'climate',entity_id:'climate.a',state:'off',attributes:{current_temperature:70,temperature:70,hvac_action:'idle'}},
+  {device_id:'power',name:'Power',kind:'power',entity_id:'sensor.power',state:'0',attributes:{device_class:'power',unit_of_measurement:'W'}},
+  {device_id:'lock',name:'Door',kind:'lock',entity_id:'lock.a',state:'locked'}];
+ const t=await rig({devices});try{
+  t.live.setModes([]);t.live.draw();
+  for(const device of devices){
+   assert.notEqual(t.live.marker(device.device_id).look,'attention','fixture needs no attention');
+   assert.equal(t.sprite(device.device_id).visible,true,`${device.device_id} stays drawn with every mode off`);
+  }
+  await t.tap('lamp');
+  assert.deepEqual(t.serviceCalls(),[['light','toggle',{entity_id:'light.a'}]]);
  }finally{t.cleanup();}
 });
 check('hold touch or mouse solos once; release never toggles; cancellation and desktop shortcuts work',async()=>{
