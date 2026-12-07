@@ -873,16 +873,29 @@ function applyOne(plan, operation, mutable = false) {
     return { plan: preview, building: b.id, level, touched: { openings: [p.id] } };
   }
   if (operation.op === 'split_wall') return splitWall(plan, operation);
+  if (operation.op === 'place_device') {
+    // Gizmo drags update an existing placement. New placements still wait for
+    // the server, which owns device identity and binding validation.
+    const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
+    const piece = (building?.devices || (!operation.building && preview.site?.devices))?.find(p => p.device === operation.device);
+    if (!piece || !operation.host || operation.anchor) return null;
+    piece.host = structuredClone(operation.host);
+    for (const key of ['offset', 'rotation', 'facing_deg', 'orientation']) if (operation[key] !== undefined) piece[key] = operation[key];
+    return { plan: preview, building: building?.id || null,
+      level: building?.walls.find(w => w.id === piece.host.wall)?.level
+        || building?.rooms.find(r => r.id === (piece.host.floor || piece.host.ceiling))?.level || null,
+      touched: building ? { devices: [piece.id] } : { site: ['devices'] } };
+  }
   if (operation.op === 'set_object' || operation.op === 'move_hosted') {
     // Opening slides use {at}, not a replacement object host.
     if (operation.op === 'move_hosted' && !operation.host) return null;
     const properties = operation.op === 'move_hosted' ? { host: operation.host } : operation.properties;
-    if (!properties || Object.keys(properties).some(k => !['rotation', 'scale', 'scale_axes', 'mirror_x', 'mirror_y', 'host'].includes(k))) return null;
+    if (!properties || Object.keys(properties).some(k => !['rotation', 'scale', 'scale_axes', 'elevation', 'mirror_x', 'mirror_y', 'host'].includes(k))) return null;
     const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
     const list = building && ['items', 'anchors', 'openings'].find(name => building[name]?.some(p => p.id === operation.id));
     const site = !operation.building && sitePieces(preview.site?.[operation.list]);
     const piece = list ? building[list].find(p => p.id === operation.id) : site && (operation.id ? site.find(p => p.id === operation.id) : site[operation.index]);
-    if (!piece || piece.device) throw new LocalMissing(`Missing object: ${operation.id || operation.list}`);
+    if (!piece || piece.device && Object.keys(properties).some(k => !['host', 'rotation', 'elevation'].includes(k))) throw new LocalMissing(`Missing object: ${operation.id || operation.list}`);
     Object.assign(piece, structuredClone(properties));
     for (const key of ['mirror_x', 'mirror_y']) if (properties[key] === false) delete piece[key];
     if (piece.host && building && 'position' in piece) {
@@ -904,7 +917,7 @@ function applyOne(plan, operation, mutable = false) {
     return { plan: preview, building: null, level: null, touched: { site: [operation.list] } };
   }
   if (['update_light_fixture', 'update_effect_fixture'].includes(operation.op)) {
-    if (Object.keys(operation.change).some(k => !['at', 'aim', 'rotation_deg', 'path', 'snap', 'anchors', 'facing'].includes(k))) return null;
+    if (Object.keys(operation.change).some(k => !['at', 'aim', 'rotation_deg', 'scale', 'mount_normal', 'size_ft', 'path', 'snap', 'anchors', 'facing'].includes(k))) return null;
     const preview = copy(), piece = (operation.op === 'update_effect_fixture' ? preview.effect_fixtures : preview.light_fixtures?.[operation.entity_id])?.find(f => f.id === operation.id);
     if (!piece) throw new LocalMissing(`Missing light fixture: ${operation.id}`);
     Object.assign(piece, structuredClone(operation.change));

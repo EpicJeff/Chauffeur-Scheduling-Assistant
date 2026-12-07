@@ -2877,10 +2877,13 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             raise Refused(error)
         return model, 'Changed the foundation.' if kind == 'set_foundation' else 'Changed the terrace pad.'
     if kind == 'set_object':
-        from services import twin_objects, twin_plan
-        if op.get('list') in ('planting', 'furniture'):
+        from services import twin_objects, twin_plan, twin_site_shapes
+        site_shape = op.get('list') in twin_site_shapes.KINDS
+        if op.get('list') in ('planting', 'furniture') or site_shape:
             name = op['list']
             pieces = model.get('site', {}).get(name, [])
+            if isinstance(pieces, dict):
+                pieces = [pieces]
             index = (next((index for index, piece in enumerate(pieces) if piece.get('id') == op['id']), -1)
                      if 'id' in op else op.get('index'))
             if type(index) is not int or not 0 <= index < len(pieces):
@@ -2891,11 +2894,20 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             building = _find(model, 'buildings', op.get('building'))
             piece_kind, piece = _piece(building, op.get('id'))
             name = None
-            if piece_kind not in ('item', 'opening', 'anchor') or piece_kind == 'anchor' and piece.get('device'):
+            linked_pose = (isinstance(op.get('properties'), dict) and bool(op['properties'])
+                           and set(op['properties']) <= {'rotation', 'elevation'})
+            if piece_kind not in ('item', 'opening', 'anchor') or piece_kind == 'anchor' and piece.get('device') and not linked_pose:
                 raise Refused('Choose a placed object without a linked device.')
         before_object = None if _batch_inplace else deepcopy(model)
         try:
-            twin_objects.update(piece, op.get('properties'), name, opening=piece_kind == 'opening')
+            if site_shape:
+                properties = op.get('properties')
+                if not isinstance(properties, dict) or set(properties) != {'elevation'}:
+                    raise ValueError('Choose the height above surface for this yard shape.')
+                height = twin_objects.validate('elevation', properties['elevation'], twin_objects.SCHEMA['common']['elevation'])
+                twin_site_shapes.update(name, piece, {'elevation': height}, model['site'].get('lot'))
+            else:
+                twin_objects.update(piece, op.get('properties'), name, opening=piece_kind == 'opening')
             if piece_kind == 'anchor' and (reason := twin_model.equipment_error(piece)):
                 raise Refused(reason)
         except ValueError as exc:

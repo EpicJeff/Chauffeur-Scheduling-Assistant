@@ -104,14 +104,31 @@ export function groupTransform(plan, refs, tool, { boxes = [], isPickable = () =
   return { plan, records, tool, centre: min.map((v, i) => (v + max[i]) / 2) };
 }
 
-function hosted(r, at) {
-  const { host } = r.piece;
+// Single-piece device transforms resolve a door/window attachment onto its wall.
+// Group gestures retain their existing hosts and follow behaviour.
+export function resolvedHost(building, host) {
+  if (!host.opening) return host;
+  const opening = building.openings?.find(p => p.id === host.opening);
+  const wall = building.walls?.find(p => p.id === (opening?.wall || opening?.host?.wall));
+  if (!wall) throw new Error('The host door or window is missing.');
+  const at = opening.at ?? opening.host?.at, dx = wall.to[0] - wall.from[0], dy = wall.to[1] - wall.from[1], length = Math.hypot(dx, dy);
+  const left = [wall.from[0] + dx * at / length - dy * .01 / length, wall.from[1] + dy * at / length + dx * .01 / length];
+  const inside = building.rooms?.some(r => r.level === wall.level && r.state !== 'ghost' && contains(r.polygon, left)) ? 'left' : 'right';
+  return { wall: wall.id, at, z: opening.kind === 'window' ? (opening.sill || 0) + 1 : 3.5,
+    side: host.side === 'in' ? inside : inside === 'left' ? 'right' : 'left' };
+}
+
+export function hosted(r, at, { strict = false } = {}) {
+  const host = strict ? resolvedHost(r.building, r.piece.host) : r.piece.host;
   if (host.ground) return { ...host, at };
   if (host.wall || host.roof) {
     const w = r.building.walls.find(w => w.id === host.wall), roof = r.building.roofs?.find(p => p.id === host.roof);
     const a = w?.from || roof?.area[host.edge], b = w?.to || roof?.area[(host.edge + 1) % roof.area.length];
+    if (!a || !b) throw new Error('The host surface is missing.');
     const d = b.map((v, i) => v - a[i]), length = Math.hypot(...d);
-    return { ...host, at: at.reduce((n, v, i) => n + (v - a[i]) * d[i] / length, 0) };
+    const distance = at.reduce((n, v, i) => n + (v - a[i]) * d[i] / length, 0);
+    if (strict && (distance < .5 || distance > length - .5)) throw new Error('Keep the piece on its host surface.');
+    return { ...host, at: distance };
   }
   const source = r.building.rooms.find(p => p.id === (host.floor || host.ceiling));
   const room = r.building.rooms.find(p => p.state !== 'ghost' && p.level === source?.level && contains(p.polygon, at));
