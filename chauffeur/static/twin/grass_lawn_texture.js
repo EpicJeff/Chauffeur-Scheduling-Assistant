@@ -105,11 +105,12 @@ function rasterDistance(covers, width, height, origin, texel) {
     const sx = (scratch[1] - origin[0]) / texel - .5, sy = (scratch[2] - origin[1]) / texel - .5;
     const d = (i - sx) ** 2 + (j - sy) ** 2;
     if (d >= squared[k]) return;
-    // An edge hidden inside another cover is not a lawn boundary.
+    // Reject edges hidden by any cover, including this polygon's own margin
+    // across a concave corner or a narrow recess.
     const px = scratch[1] + scratch[3] * 1e-6, py = scratch[2] + scratch[4] * 1e-6;
     const candidates = px < origin[0] || py < origin[1] || px >= origin[0] + width * texel || py >= origin[1] + height * texel
       ? covers : nearby(px, py);
-    if (candidates.some(other => other !== p && contains(other, px, py))) return;
+    if (candidates.some(other => contains(other, px, py))) return;
     qx[k] = sx; qy[k] = sy; squared[k] = d;
   };
   for (const p of covers) {
@@ -142,32 +143,40 @@ function rasterDistance(covers, width, height, origin, texel) {
     // distances propagate inward without allocating an 8 ft halo texture.
     [i0, j0, i1, j1] = bounds(p.x0 - LAWN_SDF_RANGE_FT, p.y0 - LAWN_SDF_RANGE_FT,
       p.x1 + LAWN_SDF_RANGE_FT, p.y1 + LAWN_SDF_RANGE_FT);
-    if (j0 === 0) for (let i = i0; i <= i1; i++) seed(p, i, 0, LAWN_SDF_RANGE_FT);
-    if (j1 === height - 1) for (let i = i0; i <= i1; i++) seed(p, i, height - 1, LAWN_SDF_RANGE_FT);
-    if (i0 === 0) for (let j = j0; j <= j1; j++) seed(p, 0, j, LAWN_SDF_RANGE_FT);
-    if (i1 === width - 1) for (let j = j0; j <= j1; j++) seed(p, width - 1, j, LAWN_SDF_RANGE_FT);
+    if (i0 <= i1 && j0 <= j1) {
+      if (j0 === 0) for (let i = i0; i <= i1; i++) seed(p, i, 0, LAWN_SDF_RANGE_FT);
+      if (j1 === height - 1) for (let i = i0; i <= i1; i++) seed(p, i, height - 1, LAWN_SDF_RANGE_FT);
+      if (i0 === 0) for (let j = j0; j <= j1; j++) seed(p, 0, j, LAWN_SDF_RANGE_FT);
+      if (i1 === width - 1) for (let j = j0; j <= j1; j++) seed(p, width - 1, j, LAWN_SDF_RANGE_FT);
+    }
   }
   const relax = (k, other, x, y) => {
     const dx = x - qx[other], dy = y - qy[other], d = dx * dx + dy * dy;
     if (d < squared[k]) { squared[k] = d; qx[k] = qx[other]; qy[k] = qy[other]; }
   };
-  for (let j = 0; j < height; j++) for (let i = 0; i < width; i++) {
-    const k = j * width + i;
-    if (i) relax(k, k - 1, i, j);
-    if (j) {
-      relax(k, k - width, i, j);
-      if (i) relax(k, k - width - 1, i, j);
-      if (i + 1 < width) relax(k, k - width + 1, i, j);
+  for (let j = 0; j < height; j++) {
+    for (let i = 0; i < width; i++) {
+      const k = j * width + i;
+      if (i) relax(k, k - 1, i, j);
+      if (j) {
+        relax(k, k - width, i, j);
+        if (i) relax(k, k - width - 1, i, j);
+        if (i + 1 < width) relax(k, k - width + 1, i, j);
+      }
     }
+    for (let i = width - 2; i >= 0; i--) relax(j * width + i, j * width + i + 1, i, j);
   }
-  for (let j = height - 1; j >= 0; j--) for (let i = width - 1; i >= 0; i--) {
-    const k = j * width + i;
-    if (i + 1 < width) relax(k, k + 1, i, j);
-    if (j + 1 < height) {
-      relax(k, k + width, i, j);
-      if (i) relax(k, k + width - 1, i, j);
-      if (i + 1 < width) relax(k, k + width + 1, i, j);
+  for (let j = height - 1; j >= 0; j--) {
+    for (let i = width - 1; i >= 0; i--) {
+      const k = j * width + i;
+      if (i + 1 < width) relax(k, k + 1, i, j);
+      if (j + 1 < height) {
+        relax(k, k + width, i, j);
+        if (i) relax(k, k + width - 1, i, j);
+        if (i + 1 < width) relax(k, k + width + 1, i, j);
+      }
     }
+    for (let i = 1; i < width; i++) relax(j * width + i, j * width + i - 1, i, j);
   }
   for (let k = 0; k < n; k++) squared[k] = Math.sqrt(squared[k]) * texel * (mask[k] ? -1 : 1);
   return squared;
@@ -184,7 +193,7 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
   const width = Math.min(LAWN_TEXTURE_MAX, Math.ceil((lot.x1 - lot.x0 + 2 * SKIRT) / texel + 2));
   const height = Math.min(LAWN_TEXTURE_MAX, Math.ceil((lot.y1 - lot.y0 + 2 * SKIRT) / texel + 2));
   const n = width * height, hidden = new Set(hiddenPads);
-  const raw = grassCovers(plan).concat((plan.site.terraces || []).filter(p => hidden.has(p.id)).map(p => ({ polygon: p.polygon, margin: 0 })));
+  const raw = grassCovers(plan).concat((plan.site.terraces || []).filter(p => hidden.has(p.id) && p.polygon?.length >= 3).map(p => ({ polygon: p.polygon, margin: 0 })));
   const covers = raw.map(p => {
     const c = prepared(p.polygon, p.margin + (p.paver ? PAVER_ROOT_MARGIN : p.reach ? .24 * (reachSpread - 1) : 0));
     c.winding = Math.sign(p.polygon.reduce((sum, a, i) => {
@@ -226,12 +235,27 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
     }
   }
   timings.g = performance.now() - tick; tick = performance.now();
-  if (!cover) b.fill(1);
-  else for (let j = 0; j < height; j++) for (let i = 0; i < width; i++) {
-    const k = j * width + i, x = origin[0] + (i + .5) * texel, y = origin[1] + (j + .5) * texel;
-    // writeWeatherOpen samples the instance root, .04 ft below ground, after
-    // yard's feet-to-metres transform. open includes both roof and slab cover.
-    b[k] = cover.open(x * FT, (g[k] - .04) * FT, -y * FT);
+  b.fill(1);
+  if (cover) {
+    let i0 = 0, j0 = 0, i1 = width - 1, j1 = height - 1;
+    if (cover.bounds) {
+      const bounds = cover.bounds;
+      // createSkyCover uses infinite bounds for an empty scene. Otherwise
+      // open() is identically 1 beyond this world-metre box plus its .6 m rim.
+      if (!Number.isFinite(bounds.x0)) i1 = -1;
+      else {
+        i0 = Math.max(0, Math.ceil(((bounds.x0 - .6) / FT - origin[0]) / texel - .5));
+        i1 = Math.min(width - 1, Math.floor(((bounds.x1 + .6) / FT - origin[0]) / texel - .5));
+        j0 = Math.max(0, Math.ceil((-(bounds.z1 + .6) / FT - origin[1]) / texel - .5));
+        j1 = Math.min(height - 1, Math.floor((-(bounds.z0 - .6) / FT - origin[1]) / texel - .5));
+      }
+    }
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const k = j * width + i, x = origin[0] + (i + .5) * texel, y = origin[1] + (j + .5) * texel;
+      // writeWeatherOpen samples the instance root, .04 ft below ground, after
+      // yard's feet-to-metres transform. open includes both roof and slab cover.
+      b[k] = cover.open(x * FT, (g[k] - .04) * FT, -y * FT);
+    }
   }
   timings.b = performance.now() - tick; tick = performance.now();
   const scratch = new Float64Array(5);

@@ -113,6 +113,50 @@ lawnTest('overlaps_and_subtexel_covers_keep_exposed_contours',()=>{
  // propagate accurate distances outside the narrow correction band.
  near(L.sampleLawn(t,36,20)[0],.95,.02);near(L.sampleLawn(t,34,20)[0],1.01,.02);
 });
+lawnTest('concave_margins_reject_self_occluded_contour_seeds',()=>{
+ const pool=empty();pool.site.pool={coping:1,
+  polygon:[[0,0],[20,0],[20,10],[10,10],[10,20],[0,20]]};
+ const r=L.rasterLawn(pool);
+ near(L.sampleLawn(r,10.75,10.75)[0],-Math.hypot(.65,.65),r.texel);
+ near(L.sampleLawn(r,10.625,10.625)[0],-Math.hypot(.775,.775),r.texel);
+ // A .6 ft notch is completely closed by the bed's .4 ft margin. Its
+ // only open boundary is at the mouth, where the two rounded tips meet.
+ const bed=empty();bed.site.beds=[{polygon:[
+  [5,5],[15,5],[15,15],[10.6,15],[10.6,10],[10,10],[10,15],[5,15]]}];
+ const b=L.rasterLawn(bed),mouth=15+Math.sqrt(.4**2-.3**2);
+ for(const y of [10.5,11,12,12.5,13,14,14.75])
+  near(L.sampleLawn(b,10.3,y)[0],y-mouth,b.texel);
+});
+lawnTest('distance_sweeps_match_exact_random_disjoint_cover_field',()=>{
+ // Thin, disjoint rectangles produce sub-texel contour seeds. Compare every
+ // texel to brute force, including all eight octants and the full 8 ft range.
+ let state=29451;
+ const rand=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state/4294967296;};
+ for(let trial=0;trial<3;trial++) {
+  const p=empty(24,20);p.site.beds=[];
+  for(let j=0;j<3;j++)for(let i=0;i<3;i++)p.site.beds.push({
+   polygon:square(2+i*8+rand(),2+j*7+rand(),.02+rand()*.15,.02+rand()*.15)});
+  const r=L.rasterLawn(p),ps=covers(p);
+  for(let j=0;j<r.height;j++)for(let i=0;i<r.width;i++) {
+   const x=r.origin[0]+(i+.5)*r.texel,y=r.origin[1]+(j+.5)*r.texel;
+   const exact=Math.max(-8,Math.min(8,...ps.map(c=>distance(c,x,y))));
+   near(L.sampleLawn(r,x,y)[0],exact,r.texel);
+  }
+ }
+});
+lawnTest('distance_sweeps_preserve_WNW_and_ESE_nearest_seeds',()=>{
+ for(const sign of [-1,1]) {
+  const p=empty(45,45),points=[[20.875,20.875],[20.875+sign*.825,20.875+sign*2.025]];
+  p.site.terraces=points.map(([x,y],id)=>({id,polygon:square(x,y,.0001),height:0,blend:0}));
+  const r=L.rasterLawn(p,{hiddenPads:[0,1]});
+  const ps=p.site.terraces.map(p=>Y.prepared(p.polygon,0));
+  for(let j=0;j<r.height;j++)for(let i=0;i<r.width;i++) {
+   const x=r.origin[0]+(i+.5)*r.texel,y=r.origin[1]+(j+.5)*r.texel;
+   const exact=Math.max(-8,Math.min(8,...ps.map(c=>distance(c,x,y))));
+   near(L.sampleLawn(r,x,y)[0],exact,r.texel);
+  }
+ }
+});
 lawnTest('covers_beyond_the_texture_still_contribute_distances',()=>{
  const p=empty();p.site.beds=[{polygon:square(-20,-20,100,14)}];
  const r=L.rasterLawn(p);
@@ -124,12 +168,23 @@ lawnTest('covers_beyond_the_texture_still_contribute_distances',()=>{
  p.site.beds=[{polygon:square(-50,-20,150,70)},{polygon:square(-50,-10,150,70)}];
  const inside=L.rasterLawn(p);
  near(L.sampleLawn(inside,30,43)[0],-8);near(L.sampleLawn(inside,30,-3)[0],-8);
+ // Covers beyond range on either axis have empty texel spans. None should
+ // seed the perimeter on the other axis or affect any of the texture's R.
+ p.site.beds=[{polygon:square(-100,-100,300,10)},{polygon:square(-100,100,300,10)},
+  {polygon:square(-100,-100,10,300)},{polygon:square(100,-100,10,300)}];
+ const far=L.rasterLawn(p);
+ for(let k=0;k<far.width*far.height;k++)assert.equal(THREE.DataUtils.fromHalfFloat(far.data[k*4]),8);
 });
 lawnTest('hidden_pad_only_clears_its_own_polygon',()=>{
  const p=empty();p.site.terraces=[{id:'raised',polygon:square(10,10,10),height:2,blend:4}];
  assert.ok(L.sampleLawn(L.rasterLawn(p),15,15)[0]>0);
  const r=L.rasterLawn(p,{hiddenPads:['raised','missing']});
  assert.ok(L.sampleLawn(r,15,15)[0]<0);assert.ok(L.sampleLawn(r,25,15)[0]>0);
+ for(const polygon of [[],[[30,10]],[[30,10],[35,10]]]) {
+  const invalid=empty();invalid.site.terraces=[{id:'bad',polygon,height:0,blend:0}];
+  const a=L.rasterLawn(invalid,{hiddenPads:['bad']});
+  near(L.sampleLawn(a,30,10)[0],8);
+ }
 });
 lawnTest('G_matches_ground_at_centres_and_bilinear_on_slopes',()=>{
  const p=empty();p.site.terraces=[{id:'p',polygon:square(20,15,10),height:3,blend:6,
@@ -159,6 +214,31 @@ lawnTest('B_matches_real_instance_exposure_and_plan_to_world_units',()=>{
   const e=L.rasterLawn(empty(),{cover:c});near(L.sampleLawn(e,15,15)[2],1);
  }
  g.dispose();m.dispose();
+});
+lawnTest('B_bounds_limit_calls_and_preserve_unbounded_cover_fallback',()=>{
+ const p=empty(),bounds={x0:3.1,x1:4.2,z0:-5.4,z1:-4.1};
+ const inside=(x,z)=>x>=bounds.x0-.6&&x<=bounds.x1+.6&&z>=bounds.z0-.6&&z<=bounds.z1+.6;
+ let calls=0;
+ const r=L.rasterLawn(p,{cover:{bounds,open(x,y,z){
+  assert.ok(inside(x,z),`outside bounds: ${x},${z}`);near(y,-.04*.3048);
+  calls++;return .375;
+ }}});
+ let expected=0;
+ for(let j=0;j<r.height;j++)for(let i=0;i<r.width;i++) {
+  const x=r.origin[0]+(i+.5)*r.texel,y=r.origin[1]+(j+.5)*r.texel;
+  const hit=inside(x*.3048,-y*.3048);if(hit)expected++;
+  near(L.sampleLawn(r,x,y)[2],hit?.375:1);
+ }
+ assert.equal(calls,expected);assert.ok(calls<r.width*r.height/10);
+ // Empty and entirely off-lot bounds must leave the pre-filled exposure open.
+ for(const bounds of [{x0:Infinity,x1:-Infinity,z0:Infinity,z1:-Infinity},
+  {x0:100,x1:101,z0:100,z1:101}]) {
+  const a=L.rasterLawn(p,{cover:{bounds,open(){assert.fail('unexpected cover.open');}}});
+  near(L.sampleLawn(a,15,15)[2],1);
+ }
+ let fullCalls=0;
+ const a=L.rasterLawn(p,{cover:{open(){fullCalls++;return .625;}}});
+ assert.equal(fullCalls,a.width*a.height);near(L.sampleLawn(a,15,15)[2],.625);
 });
 lawnTest('A_matches_rectangular_and_polygon_lot_rims_without_cover_test',()=>{
  for(const lot of [square(0,0,60,40),[[0,0],[60,0],[40,40],[0,40]]]) {
