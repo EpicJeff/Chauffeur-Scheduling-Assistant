@@ -1,4 +1,5 @@
 import { findPiece, deleteOperation } from './piece_operations.js';
+import { settledPorch } from '../gutter_presence.js';
 export { findPiece } from './piece_operations.js';
 import { drawObjectShelf, isObject } from './object_shelf.js';
 import { solarLayout } from '../twin_solar.js';
@@ -320,6 +321,12 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     if (kind === 'room' && piece.kind === 'porch') porchFoundationShelf(host, piece, building,
       { library, ownSlot, getPlan, getKit, canEdit, queue, op, report, onSaved: () => draw() });
     if (kind === 'porch' || kind === 'room' && piece.kind === 'porch') {
+      // Only where the corner handles exist: an editable, settled porch room.
+      if (kind === 'room' && piece.joints?.length && canEdit() && settledPorch(building, piece)) {
+        const hint = document.createElement('p');
+        hint.textContent = 'Tap + to add a corner. Alt-click a corner to remove it.';
+        host.append(hint);
+      }
       const detail = kind === 'room' ? building.porches?.find(p => p.id === piece.id) || piece : piece;
       gutterToggle(!!detail.gutter, value => queue(async () => {
         if (!canEdit()) return;
@@ -468,7 +475,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
   }
   async function remove() {
     if (selection?.kind === 'porch_side') {
-      host.querySelector('[role="status"]').textContent = 'Select the porch to delete it.';
+      host.querySelector('[role="status"]')?.replaceChildren('Select the porch to delete it.');
       return;
     }
     const setRemoval = removeSelection?.();

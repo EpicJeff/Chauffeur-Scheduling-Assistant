@@ -160,6 +160,7 @@ const cases={
  set_room_kind:{op:'set_room_kind',building:'a',room:'room',kind:'porch'},
  set_yard_look:{op:'set_yard_look',part:'lawn',values:{tint:'#335533'}},
  split_wall:{op:'split_wall',building:'a',wall:'w2',at:6},
+ split_wall_porch_room:{op:'split_wall',building:'a',wall:'porch-edge0',at:6,to:[6,-8]},
  update_effect_fixture:{op:'update_effect_fixture',id:'effect',change:{at:[26,25,0]}},
  update_light_fixture:{op:'update_light_fixture',entity_id:'light.test',id:'lamp',change:{at:[7,6,0]}},
  update_pad:{op:'update_pad',id:'pad',height:1},
@@ -174,6 +175,7 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "split_wall_porch_room": true,
   "set_porch_beam": true,
   "set_porch_beam_room": true,
   "set_gable_ends": true,
@@ -357,6 +359,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   const settled=planContentKey(v.plan)===planContentKey(local.plan) && !v.hasPendingPreview() && !id.includes('_auto_terrace')?{path:'installed'}:
    await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
   const settle_ms=performance.now()-releaseStart;
+  if(id==='split_wall_porch_room')assert.equal(settled.path,'patch','pulled porch corner retains the patch path');
   if(operation.op==='set')assert.equal(settled.path,['set_porch_beam_room','set_closed_end_wall'].includes(id)?'patch':'rebuild','room beam and supplying wall patch; authored porch/roof edits rebuild');
   await yardIdle(v);const release_ms=performance.now()-releaseStart;
   if(['set_object_kept','set_object_rotate_kept'].includes(id)){

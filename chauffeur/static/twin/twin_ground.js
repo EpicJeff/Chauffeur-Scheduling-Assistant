@@ -68,6 +68,30 @@ export function groundAt(plan, x, y) {
   }
   return height;
 }
+// Include both sides of layer boundaries: a narrow, sharp depression between
+// the one-foot terrain samples must still set the flight's drop and footing.
+export function groundSamples(plan, a, b) {
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1]), cuts = [0, 1];
+  if (!length) return [a];
+  for (let d = 1; d < length; d++) cuts.push(d / length);
+  for (const layer of plan?.site?.terraces || []) layer.polygon.forEach((p, i) => {
+    const hit = segmentIntersection(a, b, p, layer.polygon[(i + 1) % layer.polygon.length]);
+    if (hit) {
+      const t = Math.hypot(hit[0] - a[0], hit[1] - a[1]) / length;
+      cuts.push(Math.max(0, t - 1e-7), Math.min(1, t + 1e-7));
+    }
+  });
+  return cuts.map(t => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+}
+
+// The lowest ground just outside a flight's top edge (lot feet), as stairFlight builds it.
+export function flightLow(plan, frame, top0) {
+  const { a, length, axis, out } = frame;
+  const at = u => [a[0] + axis[0] * u + out[0] * 1e-5, a[1] + axis[1] * u + out[1] * 1e-5];
+  let low = top0;
+  for (const p of groundSamples(plan, at(0), at(length))) low = Math.min(low, groundAt(plan, p[0], p[1]));
+  return low;
+}
 // A pool's datum. The coping is built from 0.3 to 0.45 ft over it, and a paving slab is 0.3 ft
 // thick, so a pool with a coping is seated 0.12 ft into the ground: its coping top then stands
 // 0.03 ft over the paving beside it, level to the eye and never in the same plane.

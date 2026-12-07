@@ -51,7 +51,7 @@ OPT_IN_SHOTS = (
     'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete', 'board_tray_complete_child',
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-    'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
+    'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
     'study-test-eve', 'study-standards', 'usage-privacy',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
@@ -74,7 +74,7 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'yard look cards', 'lawn species and blade counter',
                                       'study unit', 'study unit covers', 'study practice test',
                                       'library model pieces', 'lamp models', 'water drive properties', 'garage entity card', 'flat ceiling switch', 'path widths',
-                                      'porch stair card and handles', 'stairwell ceiling choice', 'porch beams and gable ends')))
+                                      'porch corner handles', 'porch stair card and handles', 'stairwell ceiling choice', 'porch beams and gable ends')))
 SURFACE_LABELS.update({name: 'path widths' for name in PATH_WIDTH_STILLS})
 SURFACE_LABELS.update({'study-test-eve': 'test check briefing', 'study-test-eve-school': 'parent School test check'})
 SURFACE_LABELS.update({'study-standards': 'class standards card', 'study-standards-unit': 'unit standards and source tag'})
@@ -173,6 +173,13 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && window.__editor.selected()?.pieceId === (shot.startsWith('twin-awning-') ? 'demo-awning' : shot === 'twin-posts' ? 'front-porch' : 'r1');
     if (shot === 'twin-posts' && final) ready = ready && [...document.querySelectorAll('#piece-card button')]
       .some(button => visible(button) && button.textContent === 'Move posts to the roof');
+  }
+  if (shot === 'twin-porch-corners') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) ready = ready && seen('#piece-card')
+      && window.__editor.selected()?.pieceId === 'front-porch'
+      && seen('.editor-handle-porch_insert') && seen('.editor-handle-joint')
+      && document.querySelector('#piece-card')?.textContent.includes('Tap + to add a corner. Alt-click a corner to remove it.');
   }
   if (shot === 'twin-porch-stairs') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -656,7 +663,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'study-test-eve', 'study-standards')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -1161,7 +1168,7 @@ def _capture_pages(served, data, token, out, shots):
                         delete window.__demoOrigPerfNow;
                       }
                     }""")
-        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-stairs') if name in shots]
+        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -1276,6 +1283,16 @@ def _capture_pages(served, data, token, out, shots):
                             editor.wait_for_function("""() => document.querySelector('#piece-card [aria-live="polite"]')?.textContent
                               === 'Follows Demo garage sensor (picked here) · Closed'""", timeout=READY_TIMEOUT)
                             editor.locator('#piece-card [aria-label="Home Assistant"]').scroll_into_view_if_needed()
+                        elif shot == 'twin-porch-corners':
+                            editor.evaluate("() => window.__editor.clickPiece('front-porch', 'synth-house')")
+                            _ready_evaluate(editor, 'window.__twin.selectionReady')
+                            editor.evaluate("""() => {
+                              const v = window.__twin;
+                              v.setView('ext');
+                              v.setCameraState({position:[4.2672, 11, 3.048], target:[4.2672, 0, 1.8288]});
+                              v.render();
+                            }""")
+                            editor.wait_for_selector('.editor-handle-porch_insert', state='visible')
                         elif shot == 'twin-porch-stairs':
                             _select_demo_porch_stair(editor)
                             _ready_evaluate(editor, 'window.__twin.selectionReady')
@@ -1861,6 +1878,9 @@ def _run_worker(out, shots, now, guard):
         from tools.demo_seed import seed
         import house_editor_model_harness as H
         data, fake = seed(now.date())
+        if 'twin-porch-corners' in shots:
+            from tools.demo_seed import seed_porch_corners
+            seed_porch_corners()
         if 'twin-porch-ends' in shots:
             from tools.demo_seed import seed_porch_ends
             seed_porch_ends()

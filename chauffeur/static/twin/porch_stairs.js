@@ -2,6 +2,7 @@
 // handles and the porch stair card (docs/design/room-sides-and-porch-stairs.md).
 // Pure plan geometry in building-local feet; no THREE, no DOM.
 import { allPorches } from './gutter_presence.js';
+import { buildingBase, flightLow } from './twin_ground.js';
 
 export const PORCH_STAIR = {
   width_ft: { min: 2, fallback: 4 },
@@ -99,6 +100,46 @@ export function porchStairFrame(building, room, stair) {
   const start = Math.max(0, Math.min(side.length - width, side.along - width / 2));
   return { edge: side.edge, a: [side.a[0] + side.axis[0] * start, side.a[1] + side.axis[1] * start],
     axis: side.axis, out: side.out, length: width, start };
+}
+
+// Mirror twin_porch_stairs: the rendered base and lot ground, one tread minimum.
+// An explicit ground sample overrides the terrain lookup; no plan means flat grade.
+// Keep the riser count in step with stairFlight.
+export function porchStairFootprint(building, room, stair, porch = room, groundHeight = null, plan = null) {
+  const frame = porchStairFrame(building, room, stair);
+  if (!frame) return null;
+  const level = building.levels?.find(l => l.id === room.level);
+  const floor = (porch.floor ?? level?.elevation ?? 0) + (room.floor_offset_ft || 0);
+  const top0 = buildingBase(plan, building) + floor;
+  if (groundHeight == null) {
+    const angle = (building.rotation || 0) * Math.PI / 180, pos = building.position || [0, 0];
+    const c = Math.cos(angle), s = Math.sin(angle);
+    const rotate = p => [c * p[0] - s * p[1], s * p[0] + c * p[1]];
+    const a = rotate(frame.a), worldFrame = { ...frame,
+      a: [a[0] + pos[0], a[1] + pos[1]], axis: rotate(frame.axis), out: rotate(frame.out) };
+    groundHeight = flightLow(plan, worldFrame, top0);
+  }
+  const drop = Math.max(0, top0 - groundHeight);
+  const count = Math.max(1, Math.ceil(drop / ((stair.riser_in ?? 7) / 12)));
+  const run = count * (stair.tread_in ?? 11) / 12;
+  const point = (u, v) => frame.a.map((n, i) => n + frame.axis[i] * u + frame.out[i] * v);
+  return [point(0, 0), point(frame.length, 0), point(frame.length, run), point(0, run)];
+}
+
+function footprintsOverlap(a, b) {
+  for (const polygon of [a, b]) for (const [i, p] of polygon.entries()) {
+    const q = polygon[(i + 1) % polygon.length], length = Math.hypot(...sub(q, p));
+    const axis = [-(q[1] - p[1]) / length, (q[0] - p[0]) / length];
+    const first = a.map(p => dot(p, axis)), second = b.map(p => dot(p, axis));
+    if (Math.min(Math.max(...first), Math.max(...second)) - Math.max(Math.min(...first), Math.min(...second)) <= EPS) return false;
+  }
+  return true;
+}
+
+export function porchStairOverlapError(building, room, porch, plan = null) {
+  const footprints = (porch.stairs || []).map(s => porchStairFootprint(building, room, s, porch, null, plan)).filter(Boolean);
+  return footprints.some((f, i) => footprints.slice(0, i).some(other => footprintsOverlap(f, other)))
+    ? 'Those stairs would run into each other.' : null;
 }
 
 const along = (side, at) => (at[0] - side.a[0]) * side.axis[0] + (at[1] - side.a[1]) * side.axis[1];
