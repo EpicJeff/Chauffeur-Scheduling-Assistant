@@ -53,7 +53,7 @@ const collectPad = (plan,pad,flight=false) => {
     const axis=[(b[0]-a[0])/length,(b[1]-a[1])/length];
     const sign=Math.sign(pad.polygon.reduce((s,p,i)=>{const q=pad.polygon[(i+1)%pad.polygon.length];return s+p[0]*q[1]-p[1]*q[0];},0));
     stairFlight(plan,{a,axis,out:[axis[1]*sign,-axis[0]*sign],length},
-      pad.height+stairTopLift(plan,pad,0).inches/12,pad.edges[0].stair,emit,emitTop,pad.height);
+      pad.height+stairTopLift(plan,pad,0).inches/12,pad.edges[0].stair,emit,emitTop,pad.height,{topBody:true});
   } else buildPadEdge(plan,pad,0,emit,emitTop);
   return {rows,tops};
 };
@@ -69,8 +69,15 @@ const limits = (row, axis) => {
 for(const direct of [false,true])for(const treads of [true,false]) {
   const stair={treads,materials:{tread:{id:'floor'}}},length=8,top0=3,riser=.5,tread=11/12;
   const pad={polygon:square(0,0,length,8),height:top0,edges:[{edge:'sharp',stair}]};
-  const {rows,tops}=collectPad({},pad,direct),blocks=rows.filter(r=>r.part==='riser');
+  const {rows,tops}=collectPad({},pad,direct),blocks=rows.filter(r=>r.part==='riser'&&limits(r,1)[0]<-1e-6);
   assert.equal(blocks.length,5,'six risers leave five outside blocks');
+  const body=rows.find(r=>r.part==='riser'&&limits(r,1)[0]>=-1e-6);
+  assert.ok(body,'pad closes its face with an inset riser body');
+  near(limits(body,0)[0],0);near(limits(body,0)[1],length);
+  near(limits(body,1)[0],0);near(limits(body,1)[1],tread);
+  near(limits(body,2)[0],-.5);near(limits(body,2)[1],top0+.25/12-(treads?1.5/12:0));
+  assert.equal(body.role,'patio_concrete');assert.equal(body.slot,stair.materials.riser);
+  if(!treads) assert.ok(tops.some(t=>Math.abs(t.top-(top0+.25/12))<1e-6),'plain flush body emits its top');
   near(limits(blocks[0],1)[1],0,'first block starts at the edge');
   near(limits(blocks.at(-1),1)[0],-5*tread,'shortened run');
   for(const row of rows)for(const [u,y,h] of vertices(row))if(h>=top0-riser+1e-6)
@@ -90,10 +97,24 @@ for(const top0 of [0,.5])for(const treads of [false,true]) {
   const pad={polygon:square(0,0,8,8),height:top0,edges:[{edge:'sharp',stair:{treads,rail:{style:'pickets'}}}]};
   for(const direct of [false,true]) {
     const {rows,tops}=collectPad({},pad,direct);
-    assert.equal(rows.length,treads?1:0,'one riser has no outer blocks or stair rail');
-    assert.equal(tops.length,treads?1:0);
+    assert.equal(rows.length,treads?2:1,'one riser has only its inset pad body and optional tread, no rail');
+    assert.equal(tops.length,1);
     for(const row of rows)for(const p of vertices(row))assert.ok(p.every(Number.isFinite),'zero-run footing is finite');
   }
+}
+for(const treads of [true,false]) {
+  const stair={treads,above_in:12,materials:{riser:{id:'base'}}};
+  const pad={polygon:square(0,0,8,8),height:3,edges:[{edge:'sharp',stair}]};
+  const {rows,tops}=collectPad({},pad),body=rows[0];
+  assert.equal(body.part,'riser');assert.deepEqual(body.slot,stair.materials.riser);
+  near(limits(body,2)[1],(treads?4-1.5/12:3)+.25/12);
+  assert.equal(tops.filter(t=>t.top>4-4/7).length,treads?1:0,'lifted plain body does not emit a patio-height top');
+}
+{
+  const rows=[];
+  stairFlight({}, {a:[0,0],axis:[1,0],out:[0,-1],length:8},.5,{treads:false},
+    (g,part)=>{rows.push(part);g.dispose();});
+  assert.deepEqual(rows,[],'shared flight leaves the inset body off by default for porches');
 }
 {
   const rows=[];
@@ -232,17 +253,17 @@ const observed={noStairs:snapshot(baseline),key:hash(buildingKey(noStairs,noStai
 if __name__ == '__main__':
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     kit['manifest'] = {}
-    # Stair-free output retained; pad goldens repinned after inset geometry checks passed.
+    # Stair-free output retained; pad goldens repinned after inset body and real yard closure checks passed.
     baseline = {
         'noStairs': {'count': 6, 'digest': 'fe275bcd8af6a3bc60d613673005d7824393f9b5a7f829efd6ff4ff62deaf731'},
         # The key includes the fixture's explicit flat-ceiling opt-out.
         'key': '1321b2672e5cb8fd0935088ba15577fa0f7e93520d971a379114bf0bdb79edba',
         'pads': [
-            '1ac43d2ed6ed108d68b4d56712a68d44101e3b741847f4e768c090158f773671',
-            'cce2673b0479478ed8b4a10be366e78661496457a082e6e64445d67cb951e86f',
-            'e0395600cf5b11c659522f7fef646ac1403743b57fdd8e77a11a06414d5a9e32',
-            '1bb7edd03f3d82ec8da3f76347fd1cb1c61cbd28d4a08837c7ec5276ca645061',
-            'af41d2bfa41c7be4d9a73eef7760725281dc93675c2acf5996e134e3c291f573',
+            '029924cb4e497e09c78ca77ee5eae0ab18528bc2345026b5d6a2912ae5428617',
+            '1d748c6b1c452f5f1cb07b20e907cb18f9cb73a525105c7047bb28f37d3d9969',
+            '5e40c5f5050bc3da1b7bc029e9ee20f69fb77460d6fa3a4b4f28adf9892ec816',
+            'c0ce14031508c44b1bc8ec3fbb90367e3e8c8b3334d71365761748ee996f32e7',
+            'c753e6ff3e1551848342482e8ab2ff706b26f3c1b992c03cce4fafc23f2d4682',
         ],
     }
     code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit,

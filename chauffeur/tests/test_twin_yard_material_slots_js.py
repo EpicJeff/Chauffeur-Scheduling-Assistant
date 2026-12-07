@@ -149,14 +149,14 @@ for(const polygon of [square(0,0,10,8),square(0,0,10,8).reverse()]){
  const again=retainingWallGeometry(plan,pad,0);
  for(const key of Object.keys(wallBefore.attributes))assert.deepEqual(again.attributes[key].array,wallBefore.attributes[key].array,'wall bytes unchanged');
  pad.edges[0]={edge:'sharp',stair:{riser_in:7,tread_in:11,treads:false,materials:{riser:BRICK,tread:OAK}}};
- rows=parts(plan,pad);assert.equal(rows.length,5,'3 ft at 7 in gives six risers and five outside blocks');
- const tops=rows.map(r=>bounds(r.geometry).max.y);assert.deepEqual(tops,[2.5,2,1.5,1,.5]);
+ rows=parts(plan,pad);assert.equal(rows.length,6,'3 ft at 7 in gives an inset body and five outside blocks');
+ const tops=rows.map(r=>bounds(r.geometry).max.y);near(tops[0],3+.25/12);assert.deepEqual(tops.slice(1),[2.5,2,1.5,1,.5]);
  assert.ok(rows.every(r=>r.part==='riser'&&Math.abs(bounds(r.geometry).min.y+.5)<2e-5),'closed blocks reach footing');
  near(groundAt(plan,5,-2),0);near(groundAt(plan,5,2),3);
  let yard=await buildYard(plan,input.kit,'low');assert.ok(colours(yard.group).has('#aa3322'));
  assert.ok(!colours(yard.group).has('#336699'),'blocks only has no tread material mesh');
  pad.edges[0].stair.treads=true;rows=parts(plan,pad);
- assert.equal(rows.filter(r=>r.part==='riser').length,5);assert.equal(rows.filter(r=>r.part==='tread').length,6);
+ assert.equal(rows.filter(r=>r.part==='riser').length,6);assert.equal(rows.filter(r=>r.part==='tread').length,6);
  const inset=bounds(rows.find(r=>r.part==='tread').geometry);near(inset.max.y,3+.25/12);near(inset.min.y,3+.25/12-1.5/12);
  near(inset.min.x,0);near(inset.max.x,10);near(inset.max.z-inset.min.z,11/12);
  const edgeZ=-polygon[0][1];
@@ -189,7 +189,7 @@ for(const polygon of [square(0,0,10,8),square(0,0,10,8).reverse()]){
   edges:[{edge:'sharp',stair:{treads:false}},...Array.from({length:3},()=>({edge:'sharp'}))]};
  const depression={id:'thin',polygon:square(1.4,-8,1.6,1),height:-1,blend:0,edges:[]};
  const plan=site({terraces:[depression,pad]}),rows=parts(plan,pad);
- assert.equal(rows.length,6,'narrow depression sets seven risers and six outer blocks');
+ assert.equal(rows.length,7,'narrow depression sets an inset body and six outer blocks for seven risers');
  near(bounds(rows[0].geometry).min.y,-1.5);near(bounds(rows.at(-1).geometry).max.y,-1+4/7);
 }
 const {buildRailing}=await import(file('static/twin/fence_geometry.js'));

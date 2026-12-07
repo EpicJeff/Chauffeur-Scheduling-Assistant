@@ -129,6 +129,7 @@ export function porchStairFootprint(building, room, stair, porch = room, groundH
 function footprintsOverlap(a, b) {
   for (const polygon of [a, b]) for (const [i, p] of polygon.entries()) {
     const q = polygon[(i + 1) % polygon.length], length = Math.hypot(...sub(q, p));
+    if (length <= EPS) return false; // A zero-area flight has no interior to overlap.
     const axis = [-(q[1] - p[1]) / length, (q[0] - p[0]) / length];
     const first = a.map(p => dot(p, axis)), second = b.map(p => dot(p, axis));
     if (Math.min(Math.max(...first), Math.max(...second)) - Math.max(Math.min(...first), Math.min(...second)) <= EPS) return false;

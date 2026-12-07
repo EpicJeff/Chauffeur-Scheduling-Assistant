@@ -67,14 +67,14 @@ await test('lazy stair sources contain inset, shortened foot and lifted tops in 
   const stair={above_in,treads},pad={id:'inset',polygon,height,blend:0,edges:[{edge:'sharp',stair}]};
   const plan={site:{terraces:[pad]}},eager=C.collectCapSurfaces(plan),at=C.createCapSurfaceIndex(plan);
   const top0=height+above_in/12,count=Math.max(1,Math.ceil(top0/(7/12)));
-  assert.equal(eager.length,count-1+(treads?1:0));
+  assert.equal(eager.length,count-1+(treads||above_in===0?1:0),'flush plain bodies also expose an inset top');
   for(const cap of eager) {
    const centre=cap.polygon.reduce((s,p)=>s.map((v,i)=>v+p[i]/cap.polygon.length),[0,0]);
    for(const point of [centre,...cap.polygon])
     assert.ok(at(...point,cap.top+1e-6).some(c=>JSON.stringify(c)===JSON.stringify(cap)),
      JSON.stringify({reverse,height,above_in,treads,cap,point}));
   }
-  if(treads)assert.ok(Math.abs(eager[0].top-(top0+.25/12))<1e-9);
+  if(treads||above_in===0)assert.ok(Math.abs(eager[0].top-(top0+.25/12))<1e-9);
  }
 });
 await test('source boxes and height ranges construct no meshes until hit and cache per source',()=>{

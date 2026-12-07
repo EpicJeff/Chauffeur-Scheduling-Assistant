@@ -40,6 +40,45 @@ const makePlan = (pad, hardscape = []) => ({
   site: { terraces: [pad], hardscape },
 });
 
+// Real yard terrain and stair solids must close the pad face, including when
+// the earth skirt is suppressed and the stair has no outer blocks or treads.
+for (const height of [3, .5]) for (const treads of [true, false]) for (const lifted of [false, true]) {
+  const pad = makePad(height, {treads});
+  const patio = {id:'patio', polygon:square(0,0,10,8), material:'concrete'};
+  const plan = makePlan(pad, lifted ? [patio] : []);
+  const top0 = height + stairTopLift(plan,pad,0).inches/12;
+  near(top0, height + (lifted ? .3 : 0));
+  const riser = top0 / Math.max(1,Math.ceil(top0/(7/12)));
+  const yard = await buildYard(plan,input.kit,'low');
+  yard.group.updateMatrixWorld(true);
+  const triangles=[], levels=new Set([0,height-.04]);
+  yard.group.traverse(o=>{
+    if(!o.isMesh || !['terrain','retaining_walls'].includes(o.userData.yardPart)) return;
+    const p=o.geometry.attributes.position, ids=o.geometry.index?.array || Array.from({length:p.count},(_,i)=>i);
+    const points=Array.from({length:p.count},(_,i)=>new THREE.Vector3().fromBufferAttribute(p,i).applyMatrix4(o.matrixWorld));
+    for(const v of points) {
+      if(v.y>=0 && v.y<=height-.04) levels.add(v.y);
+      if(o.userData.yardPart==='retaining_walls' && v.z>1e-6)
+        assert.ok(v.y<=top0-riser+1e-6,'outside stair solids stay below the first riser');
+    }
+    for(let i=0;i<ids.length;i+=3) triangles.push(Array.from(ids.slice(i,i+3),id=>points[id]));
+  });
+  assert.ok(triangles.length,'real yard emits terrain and retaining solids');
+  const sorted=[...levels].sort((a,b)=>a-b);
+  const heights=[...sorted,...sorted.slice(1).map((y,i)=>(y+sorted[i])/2)];
+  for(const u of [0,.125,2.3,5,7.7,9.875,10]) for(const y of heights) {
+    const hit=new THREE.Vector3();
+    // Independently transformed Float32 boxes can differ at a shared seam by
+    // a few ulps. Allow 1e-6 ft there, far below any physical riser gap.
+    assert.ok([0,-1e-6,1e-6].some(dy=>{
+      const ray=new THREE.Ray(new THREE.Vector3(u,y+dy,20),new THREE.Vector3(0,0,-1));
+      return triangles.some(t=>ray.intersectTriangle(...t,false,hit) && Math.abs(hit.z)<2e-5);
+    }),
+      `pad face closed at u=${u}, y=${y}, height=${height}, treads=${treads}, lifted=${lifted}`);
+  }
+}
+console.log('PASS real yard pad-face closure and outside-height bounds: treaded/plain, one-riser and Auto patio lift');
+
 // 1. Auto, no hardscape: lift is 0 / null, geometry identical to flush manual 0
 //    with the approved inset-top geometry pinned below.
 {
@@ -60,8 +99,9 @@ const makePlan = (pad, hardscape = []) => ({
       'Auto with no hardscape is byte-identical to flush geometry');
   }
 
-  // Inset top plus five outside blocks; no extra step at the surface height.
+  // Inset body/top plus five outside blocks; nothing extends the surface outline.
   const basePlain = [
+    { part: 'riser', count: 24, min: [0, -0.5, -0.916667], max: [10, 2.895833, 0] },
     { part: 'tread', count: 24, min: [0, 2.895833, -0.916667], max: [10, 3.020833, 0] },
     { part: 'riser', count: 24, min: [0, -0.5, 0], max: [10, 2.375, 0.916667] },
     { part: 'tread', count: 24, min: [-0.083333, 2.375, 0], max: [10.083334, 2.5, 1] },
@@ -74,7 +114,7 @@ const makePlan = (pad, hardscape = []) => ({
     { part: 'riser', count: 24, min: [0, -0.5, 3.666667], max: [10, 0.375, 4.583333] },
     { part: 'tread', count: 24, min: [-0.083333, 0.375, 3.666667], max: [10.083334, 0.5, 4.666667] },
   ];
-  assert.equal(autoRows.length, basePlain.length, 'one inset slab and five outer block/tread pairs');
+  assert.equal(autoRows.length, basePlain.length, 'inset body/slab and five outer block/tread pairs');
   for (let i = 0; i < basePlain.length; i++) {
     const b = bounds(autoRows[i].geometry);
     assert.equal(autoRows[i].part, basePlain[i].part);
@@ -89,7 +129,7 @@ const makePlan = (pad, hardscape = []) => ({
   const padRail = makePad(3, { riser_in: 7, tread_in: 11, treads: true, rail: { style: 'pickets', height_in: 36 } });
   const railRows = parts(makePlan(padRail), padRail);
   assert.equal(railRows.filter(r => r.part === 'tread').length, 6);
-  assert.equal(railRows.filter(r => r.part === 'riser').length, 5);
+  assert.equal(railRows.filter(r => r.part === 'riser').length, 6);
   near(bounds(railRows.find(r => r.part === 'tread').geometry).max.y, .25/12 + 3);
   const railBox = new THREE.Box3();
   for (const r of railRows.filter(r => r.part === 'rail')) railBox.union(bounds(r.geometry));

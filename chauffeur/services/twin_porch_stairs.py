@@ -144,6 +144,8 @@ def _footprints_overlap(a, b):
     for polygon in (a, b):
         for p, q in zip(polygon, polygon[1:] + polygon[:1]):
             length = math.dist(p, q)
+            if length <= EPS:  # A zero-area flight has no interior to overlap.
+                return False
             axis = [-(q[1]-p[1])/length, (q[0]-p[0])/length]
             first, second = ([_dot(v, axis) for v in points] for points in (a, b))
             if min(max(first), max(second)) - max(min(first), min(second)) <= EPS:

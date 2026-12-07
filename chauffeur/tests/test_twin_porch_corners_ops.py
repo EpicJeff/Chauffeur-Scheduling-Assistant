@@ -92,10 +92,36 @@ class Corners(unittest.TestCase):
         detail(model)['stairs'] = [dict(at=[11, 4], width_ft=2), dict(at=[6, 11], width_ft=2)]
         self.assertIsNone(stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(model)))
         ops.apply(model, edit('move_joint', joint='j0', to=[-1, 0]))
-        # At grade each flight still has one tread; touching rectangles do not overlap.
-        detail(model)['floor'] = 0
+        # Two risers leave one outer tread; touching rectangles do not overlap.
+        detail(model)['floor'] = 1
         detail(model)['stairs'] = [dict(at=[7, 4], width_ft=2), dict(at=[6, 5+11/12], width_ft=2)]
         self.assertIsNone(stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(model)))
+        detail(model)['floor'] = 0
+        for stair in detail(model)['stairs']:
+            footprint = stairs.porch_stair_footprint(b, b['rooms'][0], stair, detail(model))
+            self.assertEqual(footprint[0], footprint[-1], 'at-grade flight has zero run')
+        self.assertIsNone(stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(model)))
+
+    def test_degenerate_footprint_starts_with_zero_edge(self):
+        rectangle = [[-1, -1], [2, -1], [2, 2], [-1, 2]]
+        degenerates = [[[0, 0], [0, 0], [1, 0], [1, 0]], [[0, 0]] * 4]
+        for degenerate in degenerates:
+            self.assertFalse(stairs._footprints_overlap(degenerate, rectangle))
+            self.assertFalse(stairs._footprints_overlap(rectangle, degenerate))
+        code, output = run_node(PRELUDE + r'''
+// Expose the internal helper only in this test's module loader.
+registerHooks({load(url,ctx,next) {
+ const result=next(url,ctx);
+ if(url===file('static/twin/porch_stairs.js')) return {...result,source:result.source+'\nexport {footprintsOverlap};'};
+ return result;
+}});
+const {footprintsOverlap}=await import(file('static/twin/porch_stairs.js'));
+for(const degenerate of input.degenerates) {
+ assert.equal(footprintsOverlap(degenerate,input.rectangle),false);
+ assert.equal(footprintsOverlap(input.rectangle,degenerate),false);
+}
+''', dict(root=ROOT.as_posix(), rectangle=rectangle, degenerates=degenerates))
+        self.assertEqual(code, 0, output)
 
     def test_delete_corner_projects_stairs(self):
         model = outline([[0, 0], [8, -4], [16, 0], [16, 8], [0, 8]],

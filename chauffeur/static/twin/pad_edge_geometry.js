@@ -269,12 +269,12 @@ export function buildPadEdge(plan, pad, index, emit, emitTop = null) {
   const stair = edge.stair;
   if (!stair) return;
   const lift = stairTopLift(plan, pad, index).inches;
-  stairFlight(plan, frame, pad.height + lift / 12, stair, emit, emitTop, pad.height);
+  stairFlight(plan, frame, pad.height + lift / 12, stair, emit, emitTop, pad.height, { topBody: true });
 }
 
 // Shared pad/porch flight, in lot feet with absolute ground heights. Keep the
 // pad's initial low separate from its lifted top so its geometry stays exact.
-export function stairFlight(plan, frame, top0, stair, emit, emitTop = null, low0 = top0, { topTread = true } = {}) {
+export function stairFlight(plan, frame, top0, stair, emit, emitTop = null, low0 = top0, { topTread = true, topBody = false } = {}) {
   const { a, length, axis, out } = frame;
   const at = (u, v, h) => [a[0] + axis[0] * u + out[0] * v, a[1] + axis[1] * u + out[1] * v, h];
   const rail = (value, start, end, embed = 0) => buildRailing(start, end, value,
@@ -296,6 +296,16 @@ export function stairFlight(plan, frame, top0, stair, emit, emitTop = null, low0
     return boxGeometry(width, height, depth).rotateY(Math.atan2(axis[1], axis[0])).translate(p[0], y, -p[1]);
   };
   const hasTreads = stair.treads !== false, slab = hasTreads ? 1.5 / 12 : 0, nose = 1 / 12;
+  // Pads suppress their earth skirt at stairs. Close that face with the inset
+  // step's riser body; porch slabs and foundations already supply their own.
+  if (topBody) {
+    const lifted = top0 > low0 + 1e-6;
+    const top = (hasTreads || !lifted ? top0 : low0) + .25 / 12 - slab;
+    emit(place(length, top - footing, tread, length / 2, -tread / 2, (top + footing) / 2),
+      'riser', 'patio_concrete', stair.materials?.riser);
+    if (emitTop && !hasTreads && !lifted) emitTop(
+      [at(0, -tread, top), at(length, -tread, top), at(length, 0, top), at(0, 0, top)].map(q => q.slice(0, 2)), top);
+  }
   // The pad/porch is the top step. Its finish stays wholly inside the edge.
   if (hasTreads && topTread) {
     const top = top0 + .25 / 12;
