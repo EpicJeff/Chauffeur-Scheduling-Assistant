@@ -81,7 +81,7 @@ export function drawPorchStairShelf(host, record, { getPlan, getKit, canEdit, qu
   }
   const number=(text,value,min,max,save)=>{const input=field(text,value,save);input.min=String(min);input.max=String(max);input.step='any';return input;};
   const side=stairSide(record.building,record.room,record.piece);
-  number('Width (ft)',record.piece.width_ft ?? 4,2,side?.span ? side.span[1]-side.span[0] : (side?.length ?? 2),width_ft=>change({width_ft}));
+  number('Width (ft)',record.piece.width_ft ?? 4,2,Math.max(2,side?.span ? side.span[1]-side.span[0] : (side?.length ?? 2)),width_ft=>change({width_ft}));
   const slot=(title,key,fallback,nested=false)=>{
     const owner=nested?record.piece.rail:record.piece;
     section.append(materialSlot({library,ownSlot,label:({riser:'Riser',tread:'Tread',rail:'Rail'})[key],value:owner?.materials?.[key] || null,
