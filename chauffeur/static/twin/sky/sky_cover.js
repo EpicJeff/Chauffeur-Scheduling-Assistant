@@ -1070,6 +1070,13 @@ export async function writeWeatherOpenSliced(root,cover,worldScale=1,previousRoo
   } finally { steps.return();exposureWriters.delete(writer); }
 }
 
+function* prepareChangedEdges(previous, cover) {
+  const previousCover=previous.ref?.deref()||previous;
+  if(previousCover.edgeSteps)yield* previousCover.edgeSteps();
+  seedEdgeReuse(stateOf(previous),stateOf(cover));
+  if(cover.edgeSteps)yield* cover.edgeSteps();
+}
+
 export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exclude=null,matrixWorld=null}={}) {
   const coverState=coverStates.get(cover);
   if(coverState&&!coverState.ref)coverState.ref=new WeakRef(cover);
@@ -1193,7 +1200,10 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
       const dirty=changedCover(previous.cover,cover);
       if(dirty?.length===0)inheritEdges(previous.cover,cover);
       if(!savedBase.base.boundingBox)savedBase.base.computeBoundingBox();
-      const edges=dirty?.length&&canClip(savedBase.base,o)?changedEdgesAt(previous.cover,cover,savedBase.base.boundingBox.clone().applyMatrix4(effective)):dirty;
+      const box=savedBase.base.boundingBox.clone().applyMatrix4(effective);
+      const clips=dirty?.length&&canClip(savedBase.base,o);
+      if(clips&&intersects(box,possibleEdgeChanges(previous.cover,cover)))yield* prepareChangedEdges(previous.cover,cover);
+      const edges=clips?changedEdgesAt(previous.cover,cover,box):dirty;
       // Main re-clips an atlas-bound receiver from its saved base when a new
       // roof snapshot arrives. An unchanged boundary has the very same pre-
       // atlas result already saved; restore that topology and ownership ranges.
@@ -1243,10 +1253,7 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     if(mayClip&&sourceState&&changed?.length&&intersects(baseGeo.boundingBox.clone().applyMatrix4(effective),possibleEdgeChanges(sourceState.cover,cover))){
       // Comparing drip lines can lazily build either snapshot's entire graph.
       // Prepare both through their resumable writer before the synchronous read.
-      const previousCover=sourceState.cover.ref?.deref()||sourceState.cover;
-      if(previousCover.edgeSteps)yield* previousCover.edgeSteps();
-      seedEdgeReuse(stateOf(sourceState.cover),stateOf(cover));
-      if(cover.edgeSteps)yield* cover.edgeSteps();
+      yield* prepareChangedEdges(sourceState.cover,cover);
     }
     const clipChanged=mayClip?(sourceState&&changed?.length?changedEdgesAt(sourceState.cover,cover,baseGeo.boundingBox.clone().applyMatrix4(effective)):changed):EMPTY;
     // The lazy drip graph can consume a slice on its own. Give the scheduler
@@ -1341,8 +1348,10 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     const base=reuse?(matched?previous.base.slice():previous.base):new Float32Array(count),faces=reuse?(matched?previous.faces.slice():previous.faces):new Uint8Array(count);
     const moved=!reuse||previous.positionVersion!==g.attributes.position.version||!!previous.invalid;
     let dirty=null;
-    if(reuse&&previous.invalid)dirty=previous.invalid.slice();
-    if(reuse&&moved&&!o.isInstancedMesh&&g.attributes.position.updateRanges.length){
+    const fullEdit=reuse&&previous.positionVersion!==g.attributes.position.version
+      &&(o.isInstancedMesh||!g.attributes.position.updateRanges.length);
+    if(reuse&&previous.invalid&&!fullEdit&&!o.isInstancedMesh)dirty=previous.invalid.slice();
+    if(reuse&&moved&&!fullEdit&&!o.isInstancedMesh&&g.attributes.position.updateRanges.length){
       // A newer opening recut can arrive before a porch patch has paid its
       // invalid ranges. Both sets of vertices owe samples on that shared batch.
       dirty ||= new Uint8Array(count);

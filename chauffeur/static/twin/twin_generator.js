@@ -360,6 +360,13 @@ export function contains(poly, [x, y]) {
   return inside;
 }
 
+// Porch gutters inherit a roof material/owner by midpoint, across storeys.
+// Scope validation shares these candidates with the cold generator.
+export function porchGutterSections(porch, sections) {
+  return porch.polygon?.length >= 3 ? sections.filter(s => contains(porch.polygon,
+    [(s.rect[0] + s.rect[2]) / 2, (s.rect[1] + s.rect[3]) / 2])) : [];
+}
+
 // The same stair cutouts serve authoritative floors and drag previews.
 export function stairHoles(building, level) {
   return (building.stairs || []).filter(s => s.rise_to >= level.elevation
@@ -2807,9 +2814,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const po = allPorches(b).find(p => p.id === seg.porch);
           if (po) {
             if (po.materials?.gutter) return po;
-            const matching = po.polygon?.length >= 3
-              ? sections.filter(s => contains(po.polygon, [(s.rect[0] + s.rect[2]) / 2, (s.rect[1] + s.rect[3]) / 2]))
-              : [];
+            const matching = porchGutterSections(po, sections);
             const sec = pickClosest(matching);
             return sec ? withLevel(sec) : po;
           }
