@@ -701,9 +701,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const weatherNow = performance.now() / 1000;
     const roofState = roofWater.update(view.weather, weatherNow);
     weatherSurface.update(view.weather, weatherNow, roofState);
-    // A stretch retains cold roof/cover inputs. Resetting these consumers for
-    // every preview also restarts the browser's idle wet-ground field bake.
-    if(!pendingStructureScopes.size && (precipitationPlan!==plan || precipitationRoofs!==twin?.roofSurfaces || precipitationCover!==twin?.skyCover)){
+    // Retain weather consumers through previews and deferred exposure. The
+    // exposure writer prepares exact edge reuse before the wet-field baker
+    // can query the new cover; publishing it earlier builds a cold drip graph.
+    if(!pendingStructureScopes.size && !pendingPostCover.size && !pendingHouseExposure
+        && (precipitationPlan!==plan || precipitationRoofs!==twin?.roofSurfaces || precipitationCover!==twin?.skyCover)){
       seasonTouches.setPlan(plan,twin?.roofSurfaces,twin?.skyCover);
       precipitation.setPlan(plan,twin?.roofSurfaces,twin?.skyCover);precipitationPlan=plan;precipitationRoofs=twin?.roofSurfaces;precipitationCover=twin?.skyCover;
     }
@@ -2040,7 +2042,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const coverChanged = !same(slabShape(before), slabShape(after)) || postsChanged || pendingPostCover.has(buildingId);
         if (!openingOnly && coverChanged) refreshSlabCover(twin.root, flat, twin.roofSurfaces, buildingId,
           {postsOnly: postsOnly || !changedPieces.size && pendingPostCover.has(buildingId)});
-        const nextCover = createSkyCover(flat, twin.roofSurfaces);
+        const nextCover = createSkyCover(flat, twin.roofSurfaces, twin.skyCover);
         const sameCover = nextCover.key === twin.skyCover.key;
         twin.skyCover = nextCover;
         const itemsOnly = changedPieces.size && [...changedPieces].every(key => twin.pieceBounds.get(key)?.data.kind === 'item');
@@ -2053,10 +2055,16 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           for (const object of objects) writeWeatherOpen(object, twin.skyCover);
         } else if (!openingOnly || !sameCover) {
           const root = twin.root, cover = twin.skyCover, version = revision;
+          // Without idle callbacks a dry/neutral view never asks for the wet
+          // graph. Keep that unused work lazy rather than delaying its settle.
+          const wet = !view.weather?.neutral && (view.weather?.rate > 0 || view.weather?.wetness > 0 || view.weather?.puddles > 0);
+          const prepareEdges = (postsOnly || pendingPostCover.has(buildingId))
+            && (typeof globalThis.requestIdleCallback === 'function' || wet);
           const debt = pendingHouseExposure = {root, cover};
           const work = (async () => {
             await new Promise(resolve => setTimeout(resolve, 0));
             const complete = await writeWeatherOpenSliced(root, cover, 1, null, {
+              prepareEdges,
               isCurrent: () => !disposed && version === revision && openingVersions.get(buildingId) === stamp,
               isPaused: () => !!view.isGestureActive?.(),
             });

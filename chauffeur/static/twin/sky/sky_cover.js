@@ -272,7 +272,7 @@ function distanceToEdge(x,z,ax,az,bx,bz,limit) {
 // All samples are world metres. Roof triangles come from the generated draw
 // geometry (including awnings, shed extensions and overhangs), before batching.
 // The section mesh is also available to independent yard/precipitation callers.
-export function createSkyCover(plan={},roofs=new Map()) {
+export function createSkyCover(plan={},roofs=new Map(),previous=null) {
   roofs=roofs||new Map();
   const buildings=[],slabs=[];
   // Packed world triangles: xyz * 3, denominator, roof flag, X/Z bounds, ceiling.
@@ -464,8 +464,14 @@ export function createSkyCover(plan={},roofs=new Map()) {
   function buildCoverEdges() {
     if(!edgeCache)edgeCache=edgeCaches.get(record);
     if(edgeCache)return edgeCache;
+    const steps=buildCoverEdgeSteps();let step;
+    do { step=steps.next(); } while(!step.done);
+    return step.value;
+  }
+  function* buildCoverEdgeSteps() {
+    if(!edgeCache)edgeCache=edgeCaches.get(record);
+    if(edgeCache)return edgeCache;
     const reuse=reusePieces.get(record),previousPieces=reuse?.safe?reuse.pieces:null;
-    reusePieces.delete(record);
     const pieces=previousPieces?restorePieces(previousPieces,coverTop,reuse.heightDirty):[];
     if(previousPieces)edgeRaw.set(record,reuse.raw);
     let safeProjection=true;
@@ -499,6 +505,7 @@ export function createSkyCover(plan={},roofs=new Map()) {
         }
       }
       for(const e of directed.values())if(!directed.has(e.rk))offer(e.ax,e.az,e.bx,e.bz,e.h);
+      yield;
     }
     for(const b of plan.buildings||[]){
       const angle=(b.rotation||0)*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle),pos=b.position||[0,0],base=buildingBase(plan,b);
@@ -527,6 +534,7 @@ export function createSkyCover(plan={},roofs=new Map()) {
     if(sameRaw)pieces.push(...restorePieces(reuse.pieces,coverTop,reuse.heightDirty));
     else {
     const retained=retainedEdgePieces(raw,reuse,coverTop);
+    yield;
     if(retained)pieces.push(...retained.pieces);
     // Split overlapping perimeter segments at mutual XZ intersections and keep
     // only true outer drip-line pieces (covered on one side, open sky on the other).
@@ -540,6 +548,7 @@ export function createSkyCover(plan={},roofs=new Map()) {
     }
     const delta=.012;
     for(let i=0;i<raw.length;i++){
+      yield;
       if(retained&&!retained.affected[i])continue;
       const e=raw[i],dx=e.bx-e.ax,dz=e.bz-e.az,cuts=[0,1];
       const candidates=new Set();
@@ -614,6 +623,7 @@ export function createSkyCover(plan={},roofs=new Map()) {
     // Merge adjacent collinear outer pieces along the same drip line.
     const used=new Uint8Array(pieces.length);
     for(let i=0;i<pieces.length;i++){
+      yield;
       if(used[i])continue;
       used[i]=1;
       let ax=pieces[i].a[0],az=pieces[i].a[1],bx=pieces[i].b[0],bz=pieces[i].b[1];
@@ -640,6 +650,7 @@ export function createSkyCover(plan={},roofs=new Map()) {
     }
     edgeCache={outer,outerGrid,edgeCell};
     edgeCaches.set(record,edgeCache);
+    reusePieces.delete(record);
     return edgeCache;
   }
   function coverSignedDistance(x,z) {
@@ -657,7 +668,7 @@ export function createSkyCover(plan={},roofs=new Map()) {
     return {distance:covered?-best:best,top:covered?top-EPS:(best<.9&&Number.isFinite(bestTop)?bestTop-EPS:HEIGHT_NONE)};
   }
   const staticKey=JSON.stringify(staticParts),key=staticKey+'|'+JSON.stringify(dynamicParts);
-  const cover={key,staticKey,bounds,open,slabOpen,staticOpen:(x,y,z,roofFace)=>open(x,y,z,roofFace,false),interior,roofHeight,coverTop,heightField,coverSignedDistance,clipEdges:buildCoverEdges,blocked:(x,y,z)=>open(x,y,z)===0};
+  const cover={key,staticKey,bounds,open,slabOpen,staticOpen:(x,y,z,roofFace)=>open(x,y,z,roofFace,false),interior,roofHeight,coverTop,heightField,coverSignedDistance,clipEdges:buildCoverEdges,edgeSteps:buildCoverEdgeSteps,blocked:(x,y,z)=>open(x,y,z)===0};
   // minimumRoof is only a lower-bound shortcut: below it every roof ray is
   // above the receiver. Changing it cannot change interior's final answer.
   // bounds encloses triangle cover, interior tops and ramps. Exceptional
@@ -666,6 +677,17 @@ export function createSkyCover(plan={},roofs=new Map()) {
     buildingBoxes:buildings.map(b=>[b.x0,b.x1,b.z0,b.z1,b.top]),
     indoorKey:JSON.stringify(staticParts.map(p=>p.slice(0,-1))),lowLimit:minimumRoof-EPS});
   coverStates.set(cover,record);coverIds.set(record,++nextCoverId);
+  // A sliced writer may never need an edge query for a slab-only deform.
+  // Seed the same exact reuse before precipitation's independent idle baker
+  // asks for this graph. Only borrow an already-built graph, never build one
+  // synchronously here or retain a chain of cover samplers.
+  const prior=previous&&stateOf(previous);
+  if(prior&&edgePieces.has(prior)) {
+    const equalProjection=sameProjection(prior,record);
+    reusePieces.set(record,{pieces:edgePieces.get(prior),raw:edgeRaw.get(prior),
+      safe:equalProjection&&edgeSafety.get(prior)!==false,
+      dirty:equalProjection?null:changedCover(prior,record),heightDirty:changedCover(prior,record)});
+  }
   coverGeometry.set(cover,record);coverGeometry.set(record,record);return cover;
 }
 
@@ -970,7 +992,7 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
 export async function writeWeatherOpenSliced(root,cover,worldScale=1,previousRoot=null,{
   budget=8,now=()=>performance.now(),
   yieldFrame=()=>new Promise(resolve=>setTimeout(resolve,0)),
-  isCurrent=()=>true,isPaused=()=>false,onSlice=null,...options
+  isCurrent=()=>true,isPaused=()=>false,onSlice=null,prepareEdges=false,...options
 }={}) {
   const steps=weatherOpenSteps(root,cover,worldScale,previousRoot,options);
   try {
@@ -982,7 +1004,32 @@ export async function writeWeatherOpenSliced(root,cover,worldScale=1,previousRoo
         if(!done)objects++;
       } while(!done&&isCurrent()&&!isPaused()&&now()-start<budget);
       onSlice?.({ms:now()-start,objects});
-      if(done)return isCurrent();
+      if(done) {
+        if(prepareEdges) {
+          // A post can change slab cover without any receiver needing a
+          // re-clip. Prepare its reused graph in a separate task, before the
+          // weather render combines a lazy graph build with wet-field work.
+          do { await yieldFrame(); } while(isCurrent()&&isPaused());
+          if(!isCurrent())return false;
+          const edges=cover.edgeSteps?.();
+          try {
+            let done=false;
+            do {
+              const start=now();
+              if(edges)do { done=edges.next().done; }
+                while(!done&&isCurrent()&&!isPaused()&&now()-start<budget);
+              else { cover.clipEdges?.();done=true; }
+              onSlice?.({ms:now()-start,objects:0,phase:'edges'});
+              if(!done) {
+                do { await yieldFrame(); } while(isCurrent()&&isPaused());
+                if(!isCurrent())return false;
+              }
+            } while(!done);
+          } finally { edges?.return(); }
+          do { await yieldFrame(); } while(isCurrent()&&isPaused());
+        }
+        return isCurrent();
+      }
       await yieldFrame();
     }
     return false;
