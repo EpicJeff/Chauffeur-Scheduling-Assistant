@@ -1,7 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1052 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1053 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
+**v2.499.1053 (2026-12-07, NOT device-verified, one rebake per house with pad or porch stairs): stairs keep the outline they come off.** A yard pad stair edge or a porch stair used to start with a full tread at the top height outside the edge, so the pad or porch read one tread deeper (plus a 1 in nose past each end).
+
+Design `docs/stair_top_inset_design.md`; plan `docs/stair_top_inset_plan.md` Task 1.
+
+- **Flight.** `stairFlight` keeps the riser count (`ceil(drop / riser)`, equal rises) but builds only blocks 1..count-1, the first starting at the edge; run is `(count - 1) * tread`. The pad or porch is the top step; one riser builds no blocks outside the edge and no rail. Lower treads keep their nose. Rails start on the first step below the edge.
+- **Top step inside the outline.** With treads on, a top tread sits in `v` from `-tread` to `0`, the stair's width and no wider, front flush with the edge, top 1/4 in proud. Pads (`topBody`) also get the top step's body in the riser material, from the footing up to that tread (treads off: 1/4 in proud of the pad, or of the pad height when the top is lifted), closing the face the hidden earth skirt leaves. Porches draw the top tread only when the stair has its own tread material (`topTread`); otherwise the floor is the top step.
+- **Mirrors.** `porchStairFootprint` (JS) and `porch_stair_footprint` (Python) use the shorter run; zero-length footprint edges never count as overlap. `sky/wet_caps.js` stair sources cover the inset top and the shorter run, bounding the 36 in lift. Grass covers follow the emitted geometry.
+- **Cost.** One step fewer per flight outside the edge (one box plain, two with treads), and zero to two boxes inside it (none on a default or plain porch, one on a plain pad or tread-slotted porch, two on a treaded pad); no new material, shader or sampler. `BAKE_GENERATOR_VERSION` stays `'porch-beams-1'`: only houses with pad or porch stairs miss their atlas key on the next atlas build and rebake once; no data change.
+- **Tests.** `test_twin_porch_stair_geometry_js.py` (five pad digests repinned), `test_twin_stair_top_js.py` (real yard face closure for treaded, plain, one-riser and lifted stairs), `test_twin_porch_corners_ops.py`, `test_twin_yard_material_slots_js.py`, `test_twin_lazy_caps_js.py`, `test_twin_yard_reuse_js.py`.
 **v2.499.1052 (2026-12-07, NOT device-verified; no rebake): porch editing is instant. Moving, adding or deleting porch posts, porch stairs, beams and gable ends, turning a room into a porch, and batches of these now patch only the porch and its roof instead of rebuilding the building.**
 
 Design `docs/design/edit-parity-families.md` (Piece 2); plan `docs/design/edit-parity-families-plan.md` Tasks 4-5.

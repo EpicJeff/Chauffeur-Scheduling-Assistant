@@ -117,7 +117,8 @@ def porch_stair_footprint(building, room, stair, porch=None, ground_height=None,
     """Flight rectangle in local feet, using the rendered base and lot ground.
 
     An explicit ground sample overrides the terrain lookup. Without a model,
-    the lot is flat. Keep the riser count in step with stairFlight and porch_stairs.js.
+    the lot is flat. Keep the riser count and (count - 1) outer treads in step
+    with stairFlight and porch_stairs.js; one riser has no run.
     """
     frame = porch_stair_frame(building, room, stair)
     if frame is None:
@@ -132,7 +133,7 @@ def porch_stair_footprint(building, room, stair, porch=None, ground_height=None,
         ground_height = _flight_low(model, building, frame, top0)
     drop = max(0, top0 - ground_height)
     count = max(1, math.ceil(drop / (stair.get('riser_in', 7) / 12)))
-    run = count * stair.get('tread_in', 11) / 12
+    run = (count - 1) * stair.get('tread_in', 11) / 12
     def point(u, v):
         return [frame['a'][i] + frame['axis'][i]*u + frame['out'][i]*v for i in (0, 1)]
     return [point(0, 0), point(frame['length'], 0), point(frame['length'], run), point(0, run)]
@@ -143,6 +144,8 @@ def _footprints_overlap(a, b):
     for polygon in (a, b):
         for p, q in zip(polygon, polygon[1:] + polygon[:1]):
             length = math.dist(p, q)
+            if length <= EPS:  # A zero-area flight has no interior to overlap.
+                return False
             axis = [-(q[1]-p[1])/length, (q[0]-p[0])/length]
             first, second = ([_dot(v, axis) for v in points] for points in (a, b))
             if min(max(first), max(second)) - max(min(first), min(second)) <= EPS:
