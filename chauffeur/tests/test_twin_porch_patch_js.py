@@ -74,6 +74,8 @@ await test('legacy_polygon_match_lost_emits_independent_porch_slab',async()=>{
 });
 await test('explicit_porch_configuration_keeps_precise_fallback',()=>{
  const b=porchFixture().buildings[0],next=structuredClone(b);next.walls[0].height=7;next.porches[0].screened=false;
+ assert.equal(structurePatch(b,next).fallback,null,'screen edits now belong to the complete porch owner');
+ next.porches[0].floor+=1;
  assert.equal(structurePatch(b,next).fallback,'porch configuration changes');
 });
 for(const lane of ['normal','kept','escape'])await test('owner_fixture_porch_wall_'+lane,async()=>{

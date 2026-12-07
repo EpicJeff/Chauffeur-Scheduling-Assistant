@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
 
 DRIVER = PRIORITY + PREFIX + r"""
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
-const {fingerprintScene,PARITY_PROVEN,planContentKey}=await import(file('static/twin/scene_parity.js'));
+const {fingerprintScene,PARITY_PROVEN,planContentKey,planRenderKey}=await import(file('static/twin/scene_parity.js'));
 const {yardKey}=await import(file('static/twin/twin_yard.js'));
 // Furnishings must have real, asymmetric geometry: missing assets cannot prove a transform.
 const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
@@ -106,6 +106,16 @@ function corpusFixture(){
    ...(input.case.includes('_closed_end_wall')?{gable_ends:{y0:'closed'}}:{})});
   b.walls.push({id:'end-source',level:'L1',from:[-4,-5],to:[0,-5],height:3,thickness:.5,exterior:true,state:'settled'});
  }
+ // Edge matching has a one-foot band even when the slab and roof rectangles
+ // do not overlap. Keep real posts and steps to catch duplicate owner ranges.
+ if(input.case?.includes('_edge_band')){
+  const s=b.roof.sections.find(s=>s.id==='porch-roof'),r=b.roofs.find(r=>r.id==='porch-roof');
+  s.rect=[0,-10,12,-5.75];s.overhang=input.case.includes('_gable_ends')?0:1;
+  if(input.case.includes('_porch_beam'))s.plate=r.plate=9.5;
+  r.area=[[0,-10],[12,-10],[12,-5.75],[0,-5.75]];r.overhang=s.overhang;
+  b.porches[0].floor=2;
+  b.porches[0].stairs=[{id:'pstair:porch:0',at:[3,-5],width_ft:3,riser_in:7,tread_in:11,treads:true}];
+ }
  // Main added porch-stair ops after the original corpus. Give those cases a
  // raised porch so both their settled and handle-preview paths draw real steps.
  if(input.case?.includes('_porch_stair')){
@@ -145,8 +155,10 @@ function corpusFixture(){
 const cases={
  move_joint_porch_clipped:{op:'move_joint',building:'a',joint:'cp2',to:[20,-11]},
  set_porch_beam:{op:'set',building:'a',id:'porch',field:'porch_beam',value:false},
+ set_porch_beam_edge_band:{op:'set',building:'a',id:'porch',field:'porch_beam',value:false},
  set_porch_beam_room:{op:'set',building:'a',id:'porch',field:'porch_beam',value:false},
  set_gable_ends:{op:'set',building:'a',id:'porch-roof',field:'gable_ends',value:{y0:'pent'}},
+ set_gable_ends_edge_band:{op:'set',building:'a',id:'porch-roof',field:'gable_ends',value:{y1:'closed'}},
  set_closed_end_wall:{op:'set',building:'a',id:'end-source',field:'thickness',value:.8},
  move_wall_porch_room:{op:'move_wall',building:'a',wall:'w0',by:-1},
  move_joint_porch_room:{op:'move_joint',building:'a',joint:'j0',to:[-1,0]},
@@ -212,8 +224,10 @@ const expected={
   "move_joint_porch_clipped_kept": true,
   "split_wall_porch_room": true,
   "set_porch_beam": true,
+  "set_porch_beam_edge_band": true,
   "set_porch_beam_room": true,
   "set_gable_ends": true,
+  "set_gable_ends_edge_band": true,
   "set_closed_end_wall": true,
   "move_wall_porch_room": true,
   "move_wall_porch_room_kept": true,
@@ -384,10 +398,11 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.ok(input.answer,'real model answer supplied');
    assert.equal(localPreview,id.includes('_no_roof_item'),id+' explicitly pins the local preview contract');
    if(localPreview){
-    const {planRenderKey}=await import(file('static/twin/scene_parity.js'));
     assert.notEqual(planRenderKey(local.plan),planRenderKey(input.answer),'server corrects the dependent roof preview');
-    v.rebuildLevel(local.building,local.level||'L2',local.plan,local.touched,{keep:true});
-    assert.equal(v.plan,local.plan,'real local preview installed before the answer');
+    if(kept){
+     v.rebuildLevel(local.building,local.level||'L2',local.plan,local.touched,{keep:true});
+     assert.equal(v.plan,local.plan,'real local preview installed before the answer');
+    }else assert.equal(v.plan,plan,'plain answer has no kept preview');
    }
    // These dependent roof records are authoritative-answer work. Measure both
    // the plain answer and the retained wall preview before that correction.
@@ -414,6 +429,10 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.ok(beams>0,'fixture draws beams before the room edit');
   }
   const previewStart=performance.now();
+   if(id==='set_porch_beam_edge_band'){
+    let aprons=0;v.scene.traverse(o=>{aprons+=(o.userData.snapRanges||[]).filter(r=>r.buildingId==='a'&&(r.part||r.bakePart)==='porch-fascia-extension').length;});
+    assert.ok(aprons>0,'edge-band fixture draws an apron that must be removed');
+   }
   const retainedLevel=v.groups.levels['a:L1'],retainedBuilding=v.groups.levels['b:L1'];
   if(kept && local.building && !answerCase)v.rebuildLevel(local.building,local.level||'L1',local.plan,
    operation.op==='update_porch_post'?{columns:[operation.post]}:
@@ -427,8 +446,16 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
   const settle_ms=performance.now()-releaseStart;
   if(id==='split_wall_porch_room')assert.equal(settled.path,'patch','pulled porch corner retains the patch path');
-  if(operation.op==='set')assert.equal(settled.path,['set_porch_beam_room','set_closed_end_wall'].includes(id)?'patch':'rebuild','room beam and supplying wall patch; authored porch/roof edits rebuild');
+  if(operation.op==='set')assert.equal(settled.path,'patch','porch beam, gable ends and supplying wall patch');
   await yardIdle(v);const release_ms=performance.now()-releaseStart;
+  const porchScope=['add_porch_post','delete_porch_post','update_porch_post','add_porch_stair','update_porch_stair','delete_porch_stair','set_room_kind','batch'].includes(operation.op)
+   || ['set_porch_beam','set_porch_beam_room','set_gable_ends','set_porch_beam_edge_band','set_gable_ends_edge_band'].includes(id);
+  if(porchScope){
+   assert.equal(settled.path,'patch',id+' uses the porch scope');
+   assert.equal(v.groups.levels['a:L1'],retainedLevel,'porch patch retains the edited level');
+   assert.equal(v.groups.levels['b:L1'],retainedBuilding,'porch patch retains the neighbour');
+   assert.equal(v.hasPendingPreview(),false,'porch release pays preview debt');
+  }
   if(['set_object_kept','set_object_rotate_kept'].includes(id)){
    assert.equal(settled.path,'installed','object transforms finish in the preview');
    assert.ok(v.groups.levels['a:L1']===retainedLevel,'transform retains the edited level');
