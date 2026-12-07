@@ -1959,6 +1959,8 @@ def _porch_detail(building, room):
 
 
 _PORCH_UNSETTLED = 'A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.'
+_PORCH_CLIP_SIZE = 'Leave at least 4 ft of porch here, or end the drag at the wall.'
+_PORCH_TURN = 'A porch that turns a corner takes a Shed or no roof.'
 
 
 def _snap_porch_corners(building, level_id, polygon):
@@ -2026,6 +2028,7 @@ def _snap_porch_corners(building, level_id, polygon):
 
 
 def _porch_outline(building, op):
+    from services import twin_porch_clip as clip
     level = _find(building, 'levels', op.get('level'))
     polygon = op.get('polygon')
     if not isinstance(polygon, list) or len(polygon) < 3:
@@ -2033,11 +2036,7 @@ def _porch_outline(building, op):
     polygon = [_point(p) for p in polygon]
     if polygon[0] == polygon[-1]:
         polygon.pop()
-    polygon = _snap_porch_corners(building, level['id'], polygon)
     if len({tuple(p) for p in polygon}) < 3:
-        raise Refused('A porch needs at least 4 by 4 feet.')
-    bounds = twin_model._bounds(polygon)
-    if min(bounds[2] - bounds[0], bounds[3] - bounds[1]) < 4 - _EPS:
         raise Refused('A porch needs at least 4 by 4 feet.')
     segments = roofs._segments(polygon)
     if (twin_model._area(polygon) <= _EPS
@@ -2047,26 +2046,75 @@ def _porch_outline(building, op):
                    for i, (a, b) in enumerate(segments)
                    for j, (c, d) in enumerate(segments) if j > i + 1 and (i, j) != (0, len(segments) - 1))):
         raise Refused('Draw a closed porch without crossing its edges.')
-    if op['roof'] != 'none':
-        polygon = _roof_area(polygon)
     positions = _positions(building, level['id'])
+    outside = [w for w in building['walls'] if w['level'] == level['id'] and w.get('exterior')
+               and w.get('kind') != 'separator' and w.get('state') not in ('ghost', 'proposal')]
+    rooms = [r['polygon'] for r in building['rooms'] if r['level'] == level['id']
+             and r.get('state') not in ('ghost', 'proposal')]
+
+    def contacts(poly):
+        result = []
+        for wall in outside:
+            a, b = (positions[j] for j in wall['joints'])
+            total = sum(ov[1]-ov[0] for c,d in roofs._segments(poly)
+                        if (ov := _collinear_overlap(a,b,c,d)))
+            if total > _EPS:
+                result.append((total, wall))
+        return result
+
+    original = polygon
+    clipped = any(twin_model._overlap(polygon, room) > _EPS for room in rooms)
+    try:
+        rings = clip.difference(polygon, rooms) if clipped else [polygon]
+    except ValueError as exc:
+        raise Refused(str(exc)) from exc
+    holes = [r for r in rings if clip.signed(r) < 0] if clipped else []
+    pieces = [r for r in rings if clip.signed(r) > 0] if clipped else rings
     candidates = []
-    for wall in building['walls']:
-        if (wall['level'] != level['id'] or not wall.get('exterior')
-                or wall.get('kind') == 'separator' or wall.get('state') in ('ghost', 'proposal')
-                or op.get('host_wall') is not None and wall['id'] != op['host_wall']):
+    for piece in pieces:
+        # A clipped boundary is snapped only after room subtraction. Recheck
+        # the difference so a nearby wall target cannot push it into a room.
+        piece = clip.simplify(_snap_porch_corners(building, level['id'], clip.seam_points(piece, rooms)))
+        if len(piece) < 3:
             continue
-        a, b = (positions[j] for j in wall['joints'])
-        for c, d in roofs._segments(polygon):
-            overlap = _collinear_overlap(a, b, c, d)
-            if overlap:
-                candidates.append((overlap[1] - overlap[0], wall))
+        if any(twin_model._overlap(piece, room) > _EPS for room in rooms):
+            raise Refused(_PORCH_UNSETTLED)
+        # Closing a sub-foot channel can split a U into separate pieces. Trace
+        # the exposed boundary again, removing the collapsed connector first.
+        for part in clip.difference(piece, []):
+            if clip.signed(part) < 0:
+                holes.append(part)
+                continue
+            for contact, wall in contacts(part):
+                if op.get('host_wall') is None or wall['id'] == op['host_wall']:
+                    candidates.append((contact, wall, part))
     if not candidates:
+        # Keep the familiar small-drag refusal after a collapsing snap.
+        snapped = _snap_porch_corners(building, level['id'], original)
+        if len(snapped) < 3 or twin_model._area(snapped) <= _EPS:
+            raise Refused('A porch needs at least 4 by 4 feet.')
         raise Refused('Draw the porch against an outside wall.')
-    if any(r['level'] == level['id'] and r.get('state') not in ('ghost', 'proposal')
-           and twin_model._overlap(polygon, r['polygon']) > _EPS for r in building['rooms']):
-        raise Refused('That overlaps a room on this floor.')
-    return polygon, max(candidates, key=lambda row: row[0])[1]
+    _, host, polygon = max(candidates, key=lambda row: row[0])
+    if any(clip.inside(polygon, hole[0]) for hole in holes):
+        raise Refused('Draw the porch without enclosing a room.')
+    if clip.signed(polygon) * clip.signed(original) < 0:
+        polygon.reverse()
+    start = min(range(len(polygon)), key=lambda i: math.dist(polygon[i], original[0]))
+    polygon = polygon[start:] + polygon[:start]
+    a, b = (positions[j] for j in host['joints'])
+    if clip.too_thin(polygon, a, b):
+        raise Refused(_PORCH_CLIP_SIZE if clipped or len(polygon) > 4 else 'A porch needs at least 4 by 4 feet.')
+    if op['roof'] != 'none':
+        if any(abs(c[0]-d[0]) > _EPS and abs(c[1]-d[1]) > _EPS for c,d in roofs._segments(polygon)):
+            raise Refused('On an angled wall, choose None for the porch roof.')
+        polygon = _roof_area(polygon)
+        host_axis = graph._delta(a,b)
+        if any(abs(graph._cross(host_axis, graph._delta(*(positions[j] for j in wall['joints'])))) > _EPS
+               for _,wall in contacts(polygon)):
+            raise Refused(_PORCH_TURN)
+        if any(twin_model._overlap(polygon, room) > _EPS for room in rooms):
+            raise Refused(_PORCH_UNSETTLED)
+    return polygon, host
 
 
 def _site_op(model, op, actor, *, _batch_inplace=False):
@@ -2875,7 +2923,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     if kind == 'add_porch':
         room = _find(building, 'rooms', porch_id)
         if not twin_model._same_outline(room['polygon'], polygon):
-            raise Refused('That overlaps a room on this floor.')
+            raise Refused('A wall divides this porch. Draw the porch on one side of it.')
         _porch_detail(building, room)
         if op['roof'] != 'none':
             pitch = 3 if op['roof'] == 'shed' else 6

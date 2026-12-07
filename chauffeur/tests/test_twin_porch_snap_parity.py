@@ -29,7 +29,7 @@ def offset_partition_wing():
     return model
 
 
-def client_rect(model, press, drag):
+def client_rect(model, press, drag, roof='none'):
     flat = _b(bridge.flatten(model))
     floor = {key: [v for v in flat[key] if v.get('level') == 'L1' and not v.get('derived')]
              for key in ('walls', 'joints', 'rooms')}
@@ -37,18 +37,45 @@ def client_rect(model, press, drag):
 import {readFileSync} from 'node:fs';
 const source = readFileSync('static/twin/editor/porch_snap.js', 'utf8');
 const {porchRect} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
-const {floor, press, drag} = JSON.parse(readFileSync(0, 'utf8'));
-console.log(JSON.stringify(porchRect(floor, press, drag, {roof:'none'})));
+const {floor, press, drag, roof} = JSON.parse(readFileSync(0, 'utf8'));
+console.log(JSON.stringify(porchRect(floor, press, drag, {roof})));
 """
     result = subprocess.run(['node', '--input-type=module', '-e', script],
-                            input=json.dumps(dict(floor=floor, press=press, drag=drag)),
+                            input=json.dumps(dict(floor=floor, press=press, drag=drag, roof=roof)),
                             text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 
 
 def run():
+    from twin_porch_clip_cases import cases as clip_cases, house, rectangle
     client = _client(); failures = []
+    with _enforced():
+        for case in clip_cases():
+            seed(house(case['house'])); model = ts.current_model()
+            roof = case.get('roof', 'none')
+            result = client_rect(model, case['press'], case['drag'], roof)
+            operation = dict(op='add_porch', building='B1', level='L1', roof=roof,
+                             polygon=rectangle(case), host_wall='cw0')
+            if case.get('reason'):
+                assert result.get('reason') == case['reason'], (case['name'], result)
+                before = len(ts.rounds())
+                refused = post(client, operation, 400)
+                assert refused['error'] == case['reason'], refused
+                assert ts.current_model() == model and len(ts.rounds()) == before
+            else:
+                assert not result.get('reason'), (case['name'], result)
+                assert {tuple(p) for p in result['polygon']} == {tuple(p) for p in case['expected']}, result
+                saved = post(client, operation)
+                room = next(r for r in _b(saved['model'])['rooms'] if r['kind'] == 'porch')
+                assert ops.twin_model._same_outline(room['polygon'], result['polygon']), (room, result)
+                # Also exercise the exact live-preview submission, not only the rough rectangle.
+                seed(model)
+                operation.update(polygon=result['polygon'], host_wall=result['host'])
+                saved = post(client, operation)
+                room = next(r for r in _b(saved['model'])['rooms'] if r['kind'] == 'porch')
+                assert ops.twin_model._same_outline(room['polygon'], result['polygon'])
+            print('  ok clip parity', case['name'])
     cases = [
         ('baseline', _house(), [4, 0], [10, -6]),
         ('M1 joint', garden(_house(), [[3.3, -6.6], [0, -10]]), [4, 0], [10, -6]),

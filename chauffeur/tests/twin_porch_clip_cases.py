@@ -1,0 +1,54 @@
+"""Invented settled geometry shared by the clipping route and Node tests."""
+SIZE = 'Leave at least 4 ft of porch here, or end the drag at the wall.'
+TURN = 'A porch that turns a corner takes a Shed or no roof.'
+
+
+def house(points):
+    from test_twin_add_porch_ops import _house, _b
+    model = _house()
+    b = _b(model)
+    b['joints'] = [dict(id=f'cj{i}', at=p, level='L1') for i, p in enumerate(points)]
+    b['walls'] = [dict(id=f'cw{i}', joints=[f'cj{i}', f'cj{(i+1)%len(points)}'],
+                       level='L1', kind='solid', exterior=True, height=9, thickness=.5)
+                  for i in range(len(points))]
+    b['rooms'] = [dict(id='clip-house', name='House', kind='room', level='L1',
+                       polygon=points, joints=[j['id'] for j in b['joints']], state='settled')]
+    b['levels'][0]['footprint'] = [j['id'] for j in b['joints']]
+    return model
+
+
+def cases():
+    step = [[0,0],[12,0],[12,-4],[24,-4],[24,10],[0,10]]
+    bay = [[0,0],[12,0],[12,-4],[20,-4],[20,0],[32,0],[32,10],[0,10]]
+    split = [[0,0],[12,0],[12,-12],[16,-12],[16,0],[32,0],[32,10],[0,10]]
+    angled = [[0,0],[12,0],[16,-4],[24,-4],[24,10],[0,10]]
+    return [
+        dict(name='step', house=step, press=[4,0], drag=[20,-10],
+             expected=[[4,0],[12,0],[12,-4],[20,-4],[20,-10],[4,-10]]),
+        dict(name='inside corner', house=step, press=[4,0], drag=[20,-4],
+             expected=[[4,0],[12,0],[12,-4],[4,-4]]),
+        dict(name='outside corner', house=step, press=[4,0], drag=[30,-10],
+             expected=[[4,0],[12,0],[12,-4],[24,-4],[24,0],[30,0],[30,-10],[4,-10]]),
+        dict(name='U around bay', house=bay, press=[4,0], drag=[28,-10],
+             expected=[[4,0],[12,0],[12,-4],[20,-4],[20,0],[28,0],[28,-10],[4,-10]]),
+        dict(name='two pieces', house=split, press=[4,0], drag=[28,-8],
+             expected=[[4,0],[12,0],[12,-8],[4,-8]],
+             unhosted=[[16,0],[28,0],[28,-8],[16,-8]]),
+        dict(name='sliver closes', house=[[0,0],[12,0],[12,-9.5],[24,-9.5],[24,10],[0,10]],
+             press=[4,0], drag=[20,-10], expected=[[4,0],[12,0],[12,-9.5],[4,-9.5]]),
+        dict(name='bay sliver splits', house=[[0,0],[12,0],[12,-9.5],[20,-9.5],[20,0],[32,0],[32,10],[0,10]],
+             press=[4,0], drag=[28,-10], expected=[[4,0],[12,0],[12,-9.5],[4,-9.5]]),
+        dict(name='thin part', house=[[0,0],[12,0],[12,-8],[24,-8],[24,10],[0,10]],
+             press=[4,0], drag=[20,-10], reason=SIZE),
+        dict(name='wrap gable', house=step, press=[4,0], drag=[30,-10], roof='gable', reason=TURN),
+        dict(name='wrap shed pending task 6', house=step, press=[4,0], drag=[30,-10], roof='shed', reason=TURN),
+        dict(name='angled cut None', house=angled, press=[4,0], drag=[20,-10],
+             expected=[[4,0],[12,0],[16,-4],[20,-4],[20,-10],[4,-10]]),
+        dict(name='angled cut roof', house=angled, press=[4,0], drag=[20,-10], roof='shed',
+             reason='On an angled wall, choose None for the porch roof.'),
+    ]
+
+
+def rectangle(case):
+    x,y = case['press']; u,v = case['drag']
+    return [[x,y],[u,y],[u,v],[x,v]]

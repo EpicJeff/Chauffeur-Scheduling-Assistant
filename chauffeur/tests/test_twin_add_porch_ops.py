@@ -47,8 +47,64 @@ def seed_proposal(model):
 
 
 def run():
+    from twin_porch_clip_cases import cases, house, rectangle
+    from services import twin_porch_stairs as sides
     client = _client()
     with _enforced():
+        for case in cases():
+            for explicit_host in (False, True):
+                seed(house(case['house'])); before = ts.current_model(); count = len(ts.rounds())
+                operation = dict(op='add_porch', building='B1', level='L1',
+                                 polygon=rectangle(case), roof=case.get('roof', 'none'))
+                if explicit_host:
+                    operation['host_wall'] = 'cw0'
+                result = post(client, operation, 400 if case.get('reason') else 200)
+                if case.get('reason'):
+                    assert result['error'] == case['reason'], (case['name'], result)
+                    assert ts.current_model() == before and len(ts.rounds()) == count
+                    continue
+                building = _b(result['model'])
+                room = next(r for r in building['rooms'] if r['kind'] == 'porch')
+                expected = case['expected'] if explicit_host else case.get('unhosted', case['expected'])
+                assert ops.twin_model._same_outline(room['polygon'], expected), (case['name'], room)
+                assert all(ops.twin_model._overlap(room['polygon'], other['polygon']) < 1e-9
+                           for other in building['rooms'] if other['id'] != room['id'])
+                positions = ops._positions(building)
+                expected_house = [i for i,(a,b) in enumerate(ops.roofs._segments(room['polygon']))
+                                  if any(ops._collinear_overlap(a,b,*(positions[j] for j in w['joints']))
+                                         for w in building['walls'] if w.get('exterior') and w['kind'] != 'separator')]
+                assert expected_house
+                assert [i for i in range(len(room['polygon'])) if sides.is_house_side(building,room,i)] == expected_house
+                assert sides.side_handle_edges(building,room) == [i for i in range(len(room['polygon'])) if i not in expected_house]
+                for edge in expected_house:
+                    middle = sides.room_side(room,edge)['middle']
+                    error = post(client,dict(op='add_porch_stair',building='B1',porch=room['id'],at=middle),400)
+                    assert error['error'] == sides.OPEN, error
+            print('  ok server clipping, Argyle rectangle and house sides:', case['name'])
+
+        # Several parallel outside contacts retain one shed plane. Perpendicular
+        # partitions are still clipping boundaries, but do not host roof legs.
+        for case in (cases()[0], cases()[3]):
+            model = house(case['house'])
+            for wall in _b(model)['walls']:
+                if wall['id'] in ('cw1', 'cw3'):
+                    wall['exterior'] = False
+            for roof_kind in ('shed', 'gable'):
+                seed(model)
+                result = post(client, dict(op='add_porch', building='B1', level='L1',
+                                          polygon=rectangle(case), host_wall='cw0', roof=roof_kind))
+                building = _b(result['model'])
+                solid = [r for r in building['rooms'] if r['kind'] != 'porch']
+                assert building['roofs']
+                for roof in building['roofs']:
+                    assert all(ops.twin_model._overlap(roof['area'], room['polygon']) < 1e-9 for room in solid)
+                sections = _b(result['plan'])['roof']['sections']
+                assert len(sections) > 1
+                assert all(s['kind'] == roof_kind for s in sections), sections
+                if roof_kind == 'shed':
+                    assert len({s['plate']-s['pitch']/12*s['rect'][1] for s in sections}) == 1
+            print('  ok clipped', case['name'], 'roof squares without room overlap; shed rectangles share a plane')
+
         for scenario, ends, expected in [
             ('joint', [[3.3, -6.6], [0, -10]], [[3.3, 0], [10, 0], [10, -6.6], [3.3, -6.6]]),
             ('wall', [[10.5, -2], [10.5, -12]], [[4, 0], [10.5, 0], [10.5, -6], [4, -6]]),
@@ -91,8 +147,8 @@ def run():
         print('  ok incompatible corner targets refuse atomically with the honest snap reason')
 
         seed()
-        corner_by_corner = [[2, 0], [11.4, 0], [11.4, -6], [6, -6], [6, -3], [2, -3]]
-        expected = [[2, 0], [12, 0], [12, -6], [6, -6], [6, -3], [2, -3]]
+        corner_by_corner = [[2, 0], [11.4, 0], [11.4, -8], [6, -8], [6, -4], [2, -4]]
+        expected = [[2, 0], [12, 0], [12, -8], [6, -8], [6, -4], [2, -4]]
         result = post(client, dict(op='add_porch', building='B1', level='L1', roof='none', polygon=corner_by_corner))
         room = next(r for r in _b(result['model'])['rooms'] if r['kind'] == 'porch')
         assert len(room['polygon']) == 6 and {tuple(p) for p in room['polygon']} == {tuple(p) for p in expected}, room
@@ -171,7 +227,7 @@ def run():
             ([[.2, 0], [.8, 0], [.8, -.5], [.2, -.5]], 'A porch needs at least 4 by 4 feet.'),
             ([[30, 0], [38, 0], [38, -6], [30, -6]], 'Draw the porch against an outside wall.'),
             ([[2, 0], [5, 0], [5, -6], [2, -6]], 'A porch needs at least 4 by 4 feet.'),
-            ([[2, 0], [10, 0], [10, 6], [2, 6]], 'That overlaps a room on this floor.'),
+            ([[2, 0], [10, 0], [10, 6], [2, 6]], 'Draw the porch against an outside wall.'),
             ([[12, 2], [12, 8], [18, 8], [18, 2]], 'Draw the porch against an outside wall.'),
         ]:
             error = post(client, dict(op='add_porch', building='B1', level='L1', polygon=polygon, roof='shed'), 400)
@@ -184,7 +240,7 @@ def run():
         print('  ok refusals are atomic and use the required words')
 
         seed()
-        concave = [[2, 0], [10, 0], [10, -6], [6, -6], [6, -3], [2, -3]]
+        concave = [[2, 0], [10, 0], [10, -8], [6, -8], [6, -4], [2, -4]]
         result = post(client, dict(op='add_porch', building='B1', level='L1', polygon=concave, roof='shed'))
         sections = _b(result['plan'])['roof']['sections']
         assert len(sections) == 2 and all(s['kind'] == 'shed' and s['low_side'] == 'y0' and s['pitch'] == 3 for s in sections), sections
@@ -197,7 +253,8 @@ def run():
         seed()
         post(client, dict(op='add_wall', building='B1', level='L1', **{'from': [6, 0], 'to': [6, -6]}))
         before = ts.current_model(); count = len(ts.rounds())
-        post(client, dict(op='add_porch', building='B1', level='L1', polygon=POLYGON, roof='shed'), 400)
+        error = post(client, dict(op='add_porch', building='B1', level='L1', polygon=POLYGON, roof='shed'), 400)
+        assert error['error'] == 'A wall divides this porch. Draw the porch on one side of it.', error
         assert ts.current_model() == before and len(ts.rounds()) == count
         print('  ok concave shed, angled unroofed porch and atomic refusal of a divided footprint')
 

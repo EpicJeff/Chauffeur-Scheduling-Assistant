@@ -8,7 +8,8 @@ const MIN_SIZE = 4;
 
 const REASON_NO_HOST = 'Draw the porch against an outside wall.';
 const REASON_TOO_SMALL = 'A porch needs at least 4 by 4 feet.';
-const REASON_CLAMPED_SMALL = 'Not enough room for a porch here: it needs 4 by 4 feet clear of rooms.';
+const REASON_CLIPPED_SMALL = 'Leave at least 4 ft of porch here, or end the drag at the wall.';
+const REASON_TURN = 'A porch that turns a corner takes a Shed or no roof.';
 const REASON_UNSETTLED = 'A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.';
 const REASON_ANGLED_ROOF = 'On an angled wall, choose None for the porch roof.';
 
@@ -35,46 +36,6 @@ function pointInPolygon(poly, [x, y]) {
     if ((ay > y) !== (by > y) && x < ax + dx * (y - ay) / dy) inside = !inside;
   }
   return inside;
-}
-
-function clipHalfPlane(poly, inside, intersect) {
-  if (!poly.length) return [];
-  const out = [];
-  let prev = poly[poly.length - 1];
-  let prevIn = inside(prev);
-  for (const curr of poly) {
-    const currIn = inside(curr);
-    if (currIn) {
-      if (!prevIn) out.push(intersect(prev, curr));
-      out.push(curr);
-    } else if (prevIn) {
-      out.push(intersect(prev, curr));
-    }
-    prev = curr;
-    prevIn = currIn;
-  }
-  return out;
-}
-
-function clipToRect(poly, uMin, uMax, vMin, vMax) {
-  let out = poly;
-  out = clipHalfPlane(out, p => p[0] >= uMin, (a, b) => {
-    const t = (uMin - a[0]) / (b[0] - a[0]);
-    return [uMin, a[1] + t * (b[1] - a[1])];
-  });
-  out = clipHalfPlane(out, p => p[0] <= uMax, (a, b) => {
-    const t = (uMax - a[0]) / (b[0] - a[0]);
-    return [uMax, a[1] + t * (b[1] - a[1])];
-  });
-  out = clipHalfPlane(out, p => p[1] >= vMin, (a, b) => {
-    const t = (vMin - a[1]) / (b[1] - a[1]);
-    return [a[0] + t * (b[0] - a[0]), vMin];
-  });
-  out = clipHalfPlane(out, p => p[1] <= vMax, (a, b) => {
-    const t = (vMax - a[1]) / (b[1] - a[1]);
-    return [a[0] + t * (b[0] - a[0]), vMax];
-  });
-  return out;
 }
 
 function polygonArea(poly) {
@@ -215,60 +176,121 @@ export function snapPorchCorners(walls, joints, polygon) {
   return outline;
 }
 
-function clampAtRooms(u0, u1, v0, v1, roomsUV) {
-  const inset = 1e-8;
-  function firstOverlap(curU1, curV1) {
-    const uMin = Math.min(u0, curU1), uMax = Math.max(u0, curU1);
-    if (uMax - uMin <= 2 * inset || curV1 - v0 <= 2 * inset) return null;
-    for (const poly of roomsUV) {
-      const clipped = clipToRect(poly, uMin + inset, uMax - inset, v0 + inset, curV1 - inset);
-      if (clipped.length >= 3 && polygonArea(clipped) > 1e-7) return clipped;
-    }
-    return null;
+// Planar arrangement difference, mirrored in services/twin_porch_clip.py.
+const cross = (a,b) => a[0]*b[1]-a[1]*b[0];
+const delta = (a,b) => b.map((v,i)=>v-a[i]);
+const signedArea = poly => poly.reduce((sum,p,i)=>sum+cross(p,poly[(i+1)%poly.length]),0)/2;
+function inside(poly, [x,y]) {
+  let result=false;
+  for(let i=0;i<poly.length;i++) {
+    const a=poly[i], b=poly[(i+1)%poly.length];
+    if((a[1]>y)!==(b[1]>y) && x<a[0]+(b[0]-a[0])*(y-a[1])/(b[1]-a[1])) result=!result;
   }
-
-  if (!firstOverlap(u1, v1)) return { clamped: false, failed: false, u1, v1 };
-
-  const memo = new Map();
-  function solve(curU1, curV1, budget) {
-    const key = `${curU1},${curV1}`;
-    if (memo.has(key)) return memo.get(key);
-    const result = solveUncached(curU1, curV1, budget);
-    if (budget > 0) memo.set(key, result);
-    return result;
+  return result;
+}
+function simplify(poly) {
+  poly=poly.filter((p,i)=>dist(p,poly[(i+poly.length-1)%poly.length])>EPS);
+  while(poly.length>2) {
+    const keep=poly.filter((b,i)=>Math.abs(cross(delta(poly[(i+poly.length-1)%poly.length],b),delta(b,poly[(i+1)%poly.length])))>EPS);
+    if(keep.length===poly.length) break;
+    poly=keep;
   }
-  function solveUncached(curU1, curV1, budget) {
-    const uMin = Math.min(u0, curU1), uMax = Math.max(u0, curU1);
-    if (uMax - uMin < MIN_SIZE - EPS || curV1 - v0 < MIN_SIZE - EPS) return null;
-    const overlap = firstOverlap(curU1, curV1);
-    if (!overlap) return { u1: curU1, v1: curV1, area: (uMax - uMin) * (curV1 - v0) };
-    if (budget <= 0) return null;
-
-    let best = null;
-    // Option A: cut depth to clipped part's min v.
-    const minV = Math.min(...overlap.map(p => p[1]));
-    if (minV - v0 >= MIN_SIZE - EPS && minV < curV1 - EPS) {
-      const candA = solve(curU1, minV, budget - 1);
-      if (candA && (!best || candA.area > best.area + EPS)) best = candA;
+  return poly;
+}
+// Make a sub-foot gap along the middle of a long edge visible to the corner
+// snap. These collinear seam points disappear when we trace the boundary again.
+function seamPoints(poly, rooms) {
+  return poly.flatMap((a,i)=>{
+    const b=poly[(i+1)%poly.length], vector=delta(a,b), length2=vector[0]**2+vector[1]**2;
+    const cuts=new Map([[0,a]]);
+    if(length2>EPS) for(const room of rooms) for(const corner of room) {
+      const t=((corner[0]-a[0])*vector[0]+(corner[1]-a[1])*vector[1])/length2;
+      const p=a.map((v,j)=>v+t*vector[j]), distance=dist(p,corner);
+      if(t>EPS&&t<1-EPS&&distance>EPS&&distance<REACH) cuts.set(t,p);
     }
-
-    // Option B: cut far span end (away from press u0) to clipped part's nearest u.
-    const nearU = curU1 > u0
-      ? Math.min(...overlap.map(p => p[0]))
-      : Math.max(...overlap.map(p => p[0]));
-    const validB = curU1 > u0
-      ? (nearU - u0 >= MIN_SIZE - EPS && nearU < curU1 - EPS)
-      : (u0 - nearU >= MIN_SIZE - EPS && nearU > curU1 + EPS);
-    if (validB) {
-      const candB = solve(nearU, curV1, budget - 1);
-      if (candB && (!best || candB.area > best.area + EPS)) best = candB;
+    return [...cuts].sort(([a],[b])=>a-b).map(([,p])=>p);
+  });
+}
+function difference(polygon, rooms) {
+  const bounds=[0,1].map(i=>[Math.min(...polygon.map(p=>p[i])),Math.max(...polygon.map(p=>p[i]))]);
+  rooms=rooms.filter(r=>[0,1].every(i=>Math.min(...r.map(p=>p[i]))<bounds[i][1]&&Math.max(...r.map(p=>p[i]))>bounds[i][0]));
+  const occupied=p=>inside(polygon,p)&&!rooms.some(room=>inside(room,p));
+  const edges=[polygon,...rooms].flatMap(poly=>poly.map((a,i)=>[a,poly[(i+1)%poly.length]]).filter(([a,b])=>dist(a,b)>EPS));
+  const key=p=>p.map(v=>Math.round(v*1e8)).join(',');
+  const points=new Map(), boundary=new Map();
+  for(const [a,b] of edges) {
+    const v=delta(a,b), length2=v[0]**2+v[1]**2, length=Math.sqrt(length2), cuts=[0,1];
+    for(const [c,d] of edges) {
+      const w=delta(c,d), between=delta(a,c), den=cross(v,w);
+      if(Math.abs(den)>EPS) {
+        const t=cross(between,w)/den, u=cross(between,v)/den;
+        if(t>=-EPS && t<=1+EPS && u>=-EPS && u<=1+EPS) cuts.push(Math.max(0,Math.min(1,t)));
+      } else if(Math.abs(cross(v,between))<EPS) {
+        for(const p of [c,d]) {
+          const t=((p[0]-a[0])*v[0]+(p[1]-a[1])*v[1])/length2;
+          if(t>0&&t<1) cuts.push(t);
+        }
+      }
     }
-    return best;
+    const ordered=[...new Set(cuts)].sort((x,y)=>x-y);
+    for(let i=0;i<ordered.length-1;i++) {
+      const lo=ordered[i], hi=ordered[i+1];
+      if((hi-lo)*length<EPS) continue;
+      const at=t=>t===0?[...a]:t===1?[...b]:a.map((x,j)=>x+t*v[j]);
+      let p=at(lo), q=at(hi);
+      const middle=p.map((x,j)=>(x+q[j])/2), reach=Math.min(1e-7,dist(p,q)*1e-4);
+      const n=[-v[1]/length*reach,v[0]/length*reach];
+      const left=occupied(middle.map((x,j)=>x+n[j])), right=occupied(middle.map((x,j)=>x-n[j]));
+      if(left===right) continue;
+      if(!left) [p,q]=[q,p];
+      const ka=key(p), kb=key(q);
+      if(!points.has(ka)) points.set(ka,p);
+      if(!points.has(kb)) points.set(kb,q);
+      boundary.set(ka+';'+kb,[ka,kb]);
+    }
   }
-
-  const solved = solve(u1, v1, roomsUV.length * 2 + 4);
-  if (!solved) return { clamped: true, failed: true };
-  return { clamped: true, failed: false, u1: solved.u1, v1: solved.v1 };
+  const rings=[];
+  while(boundary.size) {
+    const [start,first]=boundary.values().next().value;
+    boundary.delete(start+';'+first);
+    let current=first, previous=start, closed=false;
+    let ring=[points.get(start)];
+    for(let budget=edges.length**2+1;budget>0;budget--) {
+      if(current===start) {closed=true;break;}
+      ring.push(points.get(current));
+      const choices=[...boundary.values()].filter(([a])=>a===current).map(([,b])=>b);
+      if(!choices.length) return null;
+      const incoming=delta(points.get(previous),points.get(current));
+      const turn=end=>{
+        const outgoing=delta(points.get(current),points.get(end));
+        return Math.atan2(cross(incoming,outgoing),incoming[0]*outgoing[0]+incoming[1]*outgoing[1]);
+      };
+      choices.sort((a,b)=>turn(b)-turn(a));
+      const end=choices[0]; boundary.delete(current+';'+end);
+      previous=current;current=end;
+    }
+    if(!closed) return null;
+    ring=simplify(ring);
+    if(ring.length>=3&&Math.abs(signedArea(ring))>EPS) rings.push(ring);
+  }
+  return rings;
+}
+function tooThin(poly, host) {
+  const length=dist(host.from,host.to), u=delta(host.from,host.to).map(v=>v/length), v=[-u[1],u[0]];
+  const local=poly.map(p=>[u,v].map(axis=>Math.round(((p[0]-host.from[0])*axis[0]+(p[1]-host.from[1])*axis[1])*1e8)/1e8));
+  if([0,1].some(i=>Math.max(...local.map(p=>p[i]))-Math.min(...local.map(p=>p[i]))<MIN_SIZE-EPS)) return true;
+  const edges=local.map((a,i)=>[a,local[(i+1)%local.length]]);
+  if(edges.some(([a,b])=>Math.abs(a[0]-b[0])>EPS&&Math.abs(a[1]-b[1])>EPS)) return false;
+  for(const axis of [0,1]) {
+    const cuts=[...new Set(local.map(p=>p[axis]))].sort((a,b)=>a-b);
+    for(let i=0;i<cuts.length-1;i++) {
+      const mid=(cuts[i]+cuts[i+1])/2;
+      const spans=edges.filter(([a,b])=>Math.min(a[axis],b[axis])<mid&&mid<Math.max(a[axis],b[axis]))
+        .map(([a,b])=>a[1-axis]+(mid-a[axis])*(b[1-axis]-a[1-axis])/(b[axis]-a[axis])).sort((a,b)=>a-b);
+      for(let j=0;j<spans.length;j+=2) if(spans[j+1]-spans[j]<MIN_SIZE-EPS) return true;
+    }
+  }
+  return false;
 }
 
 function collinearOverlap(wall, polygon) {
@@ -276,7 +298,7 @@ function collinearOverlap(wall, polygon) {
   const len = dist(a, b);
   if (len <= EPS) return 0;
   const dx = (b[0] - a[0]) / len, dy = (b[1] - a[1]) / len;
-  let best = 0;
+  let total = 0;
   for (let i = 0; i < polygon.length; i++) {
     const c = polygon[i], e = polygon[(i + 1) % polygon.length];
     if (Math.abs(dx * (c[1] - a[1]) - dy * (c[0] - a[0])) >= 1e-6) continue;
@@ -285,9 +307,9 @@ function collinearOverlap(wall, polygon) {
     const te = (e[0] - a[0]) * dx + (e[1] - a[1]) * dy;
     const lo = Math.min(tc, te), hi = Math.max(tc, te);
     const ov = Math.max(0, Math.min(len, hi) - Math.max(0, lo));
-    if (ov > best) best = ov;
+    total += ov;
   }
-  return best;
+  return total;
 }
 
 export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
@@ -332,10 +354,6 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
   const { wall: host, uHat, vHat } = chosen;
   const origin = host.from;
 
-  const toUV = p => [
-    (p[0] - origin[0]) * uHat[0] + (p[1] - origin[1]) * uHat[1],
-    (p[0] - origin[0]) * vHat[0] + (p[1] - origin[1]) * vHat[1],
-  ];
   const toPlan = (u, v) => [
     clean(origin[0] + u * uHat[0] + v * vHat[0]),
     clean(origin[1] + u * uHat[1] + v * vHat[1]),
@@ -346,87 +364,49 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
   const uDrag = roundInch(chosen.uDragRaw);
   const depth = roundInch(Math.abs(chosen.vDrag));
 
-  // 3. Initial corner snap before clamping so nearby house corners align.
-  const initialPoly = [
-    toPlan(uPress, 0),
-    toPlan(uDrag, 0),
-    toPlan(uDrag, depth),
-    toPlan(uPress, depth),
-  ];
-  const invalid = (reason, preview = initialPoly) => ({ reason, preview });
-  if (roof !== 'none' && Math.abs(uHat[0]) > EPS && Math.abs(uHat[1]) > EPS) {
-    return invalid(REASON_ANGLED_ROOF);
-  }
-  const snapped1 = snapPorchCorners(solidWalls, joints, initialPoly);
-  // Clamping can remove conflicting snap targets inside a neighbouring room.
-  const pre = snapped1 || initialPoly;
-  if (pre.length !== 4) return invalid(REASON_TOO_SMALL);
-
-  const uv0 = toUV(pre[0]);
-  const uv1 = toUV(pre[1]);
-  const uv2 = toUV(pre[2]);
-  const uv3 = toUV(pre[3]);
-  const u0 = uv0[0];
-  const u1 = uv1[0];
-  const v0 = Math.min(uv0[1], uv1[1]);
-  const v1 = Math.max(uv2[1], uv3[1]);
-
-  if (Math.abs(u1 - u0) < MIN_SIZE - EPS || v1 - v0 < MIN_SIZE - EPS) {
-    return invalid(REASON_TOO_SMALL, pre);
-  }
-
-  // 4. Clamp against non-ghost, non-proposal rooms.
-  const roomsUV = rooms.map(r => r.polygon.map(toUV));
-  const clamp = clampAtRooms(u0, u1, v0, v1, roomsUV);
-  if (clamp.failed) return invalid(REASON_CLAMPED_SMALL, pre);
-
-  // 5. Build plan rectangle and run corner snap last so it matches the server.
-  const rectPoly = clamp.clamped
-    ? [
-      toPlan(u0, v0),
-      toPlan(clamp.u1, v0),
-      toPlan(clamp.u1, clamp.v1),
-      toPlan(u0, clamp.v1),
-    ]
-    : pre;
-
-  const finalPoly = snapPorchCorners(solidWalls, joints, rectPoly);
-  if (!finalPoly) return invalid(REASON_UNSETTLED, rectPoly);
-  if (finalPoly.length !== 4) {
-    return invalid(clamp.clamped ? REASON_CLAMPED_SMALL : REASON_TOO_SMALL, rectPoly);
-  }
-
-  const finalSpan = dist(finalPoly[0], finalPoly[1]);
-  const finalDepth = dist(finalPoly[1], finalPoly[2]);
-  if (Math.min(finalSpan, finalDepth) < MIN_SIZE - EPS) {
-    return invalid(clamp.clamped ? REASON_CLAMPED_SMALL : REASON_TOO_SMALL, finalPoly);
-  }
-
-  // Ensure the final snapped polygon still does not overlap any room.
-  const fUV = finalPoly.map(toUV);
-  const fUMin = Math.min(...fUV.map(p => p[0])), fUMax = Math.max(...fUV.map(p => p[0]));
-  const fVMin = Math.min(...fUV.map(p => p[1])), fVMax = Math.max(...fUV.map(p => p[1]));
-  for (const poly of roomsUV) {
-    const clipped = clipToRect(poly, fUMin + 1e-7, fUMax - 1e-7, fVMin + 1e-7, fVMax - 1e-7);
-    if (clipped.length >= 3 && polygonArea(clipped) > 1e-6) {
-      return invalid(REASON_CLAMPED_SMALL, finalPoly);
+  // Clip before snapping: a drag can pass through rooms and retain L/U outlines.
+  const initialPoly = [toPlan(uPress,0),toPlan(uDrag,0),toPlan(uDrag,depth),toPlan(uPress,depth)];
+  const invalid=(reason,preview=initialPoly)=>({reason,preview});
+  if(Math.abs(uDrag-uPress)<=EPS||depth<=EPS) return invalid(REASON_TOO_SMALL);
+  const cutters=rooms.map(r=>r.polygon);
+  const rings=difference(initialPoly,cutters);
+  if(!rings) return invalid(REASON_UNSETTLED);
+  const clipped=Math.abs(rings.reduce((sum,r)=>sum+signedArea(r),0)-polygonArea(initialPoly))>EPS;
+  const holes=rings.filter(r=>signedArea(r)<0), candidates=[];
+  // Preserve the original rectangle coordinates/order when there was no cut.
+  const pieces=clipped?rings.filter(r=>signedArea(r)>0):[initialPoly];
+  for(const piece of pieces) {
+    const snapped=snapPorchCorners(solidWalls,joints,seamPoints(piece,cutters));
+    if(!snapped) return invalid(REASON_UNSETTLED,piece);
+    const poly=simplify(snapped);
+    if(poly.length<3) continue;
+    const check=difference(poly,cutters);
+    if(!check||Math.abs(check.reduce((sum,r)=>sum+signedArea(r),0)-polygonArea(poly))>EPS) return invalid(REASON_UNSETTLED,poly);
+    // Snapping a thin channel shut can leave disconnected legs. The traced
+    // difference removes the collapsed connector before choosing the host leg.
+    for(const part of check) {
+      if(signedArea(part)<0) {holes.push(part);continue;}
+      const contact=collinearOverlap(host,part);
+      if(contact>EPS) candidates.push({poly:part,contact});
     }
   }
-
-  // Confirm an outside wall overlaps the final snapped polygon (prefer the initial host).
-  let hostId = host.id;
-  if (collinearOverlap(host, finalPoly) <= 1e-6) {
-    let bestOv = 1e-6;
-    hostId = null;
-    for (const wall of outsideWalls) {
-      const ov = collinearOverlap(wall, finalPoly);
-      if (ov > bestOv) {
-        bestOv = ov;
-        hostId = wall.id;
-      }
-    }
-    if (!hostId) return invalid(REASON_NO_HOST, finalPoly);
+  if(!candidates.length) {
+    const snapped=snapPorchCorners(solidWalls,joints,initialPoly);
+    if(snapped && (snapped.length<3||polygonArea(snapped)<=EPS)) return invalid(REASON_TOO_SMALL);
+    return invalid(REASON_NO_HOST);
   }
-
-  return { polygon: finalPoly, host: hostId };
+  candidates.sort((a,b)=>b.contact-a.contact);
+  let finalPoly=candidates[0].poly;
+  if(holes.some(hole=>inside(finalPoly,hole[0]))) return invalid('Draw the porch without enclosing a room.',finalPoly);
+  if(signedArea(finalPoly)*signedArea(initialPoly)<0) finalPoly.reverse();
+  let start=0;
+  for(let i=1;i<finalPoly.length;i++) if(dist(finalPoly[i],initialPoly[0])<dist(finalPoly[start],initialPoly[0])) start=i;
+  finalPoly=[...finalPoly.slice(start),...finalPoly.slice(0,start)];
+  if(tooThin(finalPoly,host)) return invalid(clipped||finalPoly.length>4?REASON_CLIPPED_SMALL:REASON_TOO_SMALL,finalPoly);
+  if(roof!=='none') {
+    if(finalPoly.some((a,i)=>{const b=finalPoly[(i+1)%finalPoly.length];return Math.abs(a[0]-b[0])>EPS&&Math.abs(a[1]-b[1])>EPS;})) return invalid(REASON_ANGLED_ROOF,finalPoly);
+    const hostAxis=delta(host.from,host.to);
+    if(outsideWalls.some(w=>collinearOverlap(w,finalPoly)>EPS&&Math.abs(cross(hostAxis,delta(w.from,w.to)))>EPS)) return invalid(REASON_TURN,finalPoly);
+  }
+  return {polygon:finalPoly,host:host.id};
 }

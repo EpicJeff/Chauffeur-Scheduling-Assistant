@@ -144,7 +144,7 @@ function assertRect(result, [x0, x1, y0, y1], host) {
 // 7. Wing moved to x 17..26, press at (15, 0), drag (24, -6): clamped-small reason.
 {
   const r = porchRect(withEastWing(17), [15, 0], [24, -6]);
-  assert.equal(r.reason, 'Not enough room for a porch here: it needs 4 by 4 feet clear of rooms.');
+  assert.equal(r.reason, 'Leave at least 4 ft of porch here, or end the drag at the wall.');
   console.log('  ok case 7: clamped under 4x4 gives clamped-small reason');
 }
 
@@ -155,26 +155,14 @@ function assertRect(result, [x0, x1, y0, y1], host) {
   console.log('  ok case 8: press away from outside wall gives outside-wall reason');
 }
 
-// Extra: Option A (depth cut) vs Option B (span cut) picks the larger area >= 4x4.
+// A room cuts a notch instead of shrinking either extent of the drag.
 {
-  const floor = twoRooms();
-  floor.rooms.push({
-    id: 'shed', kind: 'room', state: 'settled',
-    polygon: [[8, -10], [14, -10], [14, -5], [8, -5]],
-  });
-  // Drag x 4..12, y 0..-8: Option A gives depth 5 (8x5=40), Option B gives span 4..8 (4x8=32). A wins.
-  const rA = porchRect(floor, [4, 0], [12, -8]);
-  assertRect(rA, [4, 12, -5, 0], 's1');
-  // Drag x 4..12, y 0..-10: Option A gives depth 5 (8x5=40), Option B gives span 4..8 (4x10=40) -> both 40.
-  // Move shed to x 10..14, y -10..-4: Option A gives 8x4=32, Option B gives 6x8=48. B wins.
-  const floorB = twoRooms();
-  floorB.rooms.push({
-    id: 'shed', kind: 'room', state: 'settled',
-    polygon: [[10, -10], [14, -10], [14, -4], [10, -4]],
-  });
-  const rB = porchRect(floorB, [4, 0], [12, -8]);
-  assertRect(rB, [4, 10, -8, 0], 's1');
-  console.log('  ok option A vs option B picks larger area >= 4x4');
+  const floor=twoRooms();
+  floor.rooms.push({id:'shed',state:'settled',polygon:[[8,-12],[14,-12],[14,-5],[8,-5]]});
+  const r=porchRect(floor,[4,0],[12,-10]);
+  assert.deepEqual(r.polygon,[[4,0],[12,0],[12,-5],[8,-5],[8,-10],[4,-10]]);
+  assert.equal(r.polygon.length,6);
+  console.log('  ok rectangular drag keeps its clipped L outline');
 }
 
 // Extra: Ghost and proposal rooms are ignored during clamping; separator/ghost walls are not hosts.
@@ -295,6 +283,26 @@ for (const scenario of ['joint', 'wall']) {
   console.log('  ok angled host requires None for the roof');
 }
 
+// Run the same invented clipping corpus independently through Node.
+for(const c of config.clips) {
+  const floor={rooms:[{polygon:c.house,state:'settled'}],
+    joints:c.house.map(at=>({at})), walls:c.house.map((from,i)=>({
+      id:'cw'+i,from,to:c.house[(i+1)%c.house.length],exterior:true,kind:'solid',state:'settled'}))};
+  const r=porchRect(floor,c.press,c.drag,{roof:c.roof||'none'});
+  if(c.reason) assert.equal(r.reason,c.reason,c.name);
+  else {
+    assert.equal(r.reason,undefined,c.name);
+    assert.deepEqual(r.polygon,c.expected,c.name);
+    const {isHouseSide,sideHandleEdges}=await import(file('static/twin/porch_stairs.js'));
+    const room={kind:'porch',level:'L1',polygon:r.polygon,state:'settled'};
+    const building={walls:floor.walls.map(w=>({...w,level:'L1'}))};
+    const open=sideHandleEdges(building,room);
+    for(let edge=0;edge<r.polygon.length;edge++) assert.equal(open.includes(edge),!isHouseSide(building,room,edge));
+    assert.ok(open.length<r.polygon.length,'house contacts excluded');
+  }
+  console.log('  ok client clipping corpus '+c.name);
+}
+
 assert.deepEqual(domErrors, []);
 assert.deepEqual(escaped, []);
 """
@@ -302,4 +310,5 @@ assert.deepEqual(escaped, []);
 
 if __name__ == '__main__':
     assert shutil.which('node'), 'Node is required'
-    sys.exit(run(DRIVER, {}, timeout=45))
+    from twin_porch_clip_cases import cases
+    sys.exit(run(DRIVER, {'clips': cases()}, timeout=45))
