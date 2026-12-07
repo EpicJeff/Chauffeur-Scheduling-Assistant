@@ -40,6 +40,10 @@ Unknown types and categories are refused at the logger (types are a fixed list; 
 - A setting **Usage log** (on by default) in `settings_registry.py`, shown on the Settings page's privacy section, so it can be switched off by hand.
 - With no `/share` or no Home Assistant, logging goes to the fallback folder; nothing else changes.
 
+## Records endpoint
+
+Since v2.499.1060 the hub can also pull the log over HTTP as records with stable ids and cursors: see [usage-records-endpoint.md](usage-records-endpoint.md). The folder read below still works.
+
 ## Hub side
 
 After this lands, the Hub's Chauffeur project gets:
