@@ -128,6 +128,109 @@ await test('generated_ghost_meshes_and_edges_keep_editor_layer_after_rebuild',as
   view.setPerspective();assert.ok(ghosts.every(o=>!o.layers.test(view.camera.layers)));view.setGameView(false);
   await view.rebuild(plan);
 });
+
+await test('sheet_underlay_uses_editor_layer_without_changing_visible_state',()=>{
+  const load=THREE.TextureLoader.prototype.load,b=plan.buildings[0],level=b.levels[0];
+  THREE.TextureLoader.prototype.load=function(url,done){const texture=new THREE.Texture({width:100,height:80});done(texture);return texture;};
+  try {
+    view.setView(`${b.id}:${level.id}`);
+    view.setSheet({buildingId:b.id,levelId:level.id,url:'test-sheet',masterSize:[100,80],reg:{scale:.1,origin_px:[0,0],offset:[0,0]}});
+    const info=view.sheetInfo();assert.equal(info.ready,true);assert.equal(info.visible,true);
+    let sheet;view.scene.traverse(o=>{if(o.userData.kind==='sheet')sheet=o;});assert.ok(sheet);
+    assert.equal(sheet.layers.mask,1<<EDITOR_LAYER);
+    view.setGameView(true);assert.deepEqual(view.sheetInfo(),info);assert.ok(!sheet.layers.test(view.camera.layers));
+    view.setGameView(false);assert.deepEqual(view.sheetInfo(),info);assert.ok(sheet.layers.test(view.camera.layers));
+  } finally {THREE.TextureLoader.prototype.load=load;view.setSheet(null);view.setGameView(false);view.setView('ext');}
+});
+await test('parking_markers_are_editor_only_and_game_view_cannot_pick_them',async()=>{
+  const draft=structuredClone(plan),b=draft.buildings[0];
+  b.anchors??=[];b.anchors.push({id:'test-parking',kind:'parking',host:{ground:true,at:[200,200]},width:9,depth:18});
+  const show=view.showAnchors;view.showAnchors=true;
+  try {
+    await view.rebuild(draft);view.setView('ext');view.setOrtho('top');
+    const meshes=[];view.scene.traverse(o=>{if(o.isMesh&&['parking_outline','parking_icon'].includes(o.material?.name))meshes.push(o);});
+    assert.deepEqual([...new Set(meshes.map(o=>o.material.name))].sort(),['parking_icon','parking_outline']);
+    for(const mesh of meshes)assert.equal(mesh.layers.mask,1<<EDITOR_LAYER);
+    const row=view.selectionWorldBounds().find(r=>r.pieceId==='test-parking');assert.ok(row);
+    const centre=row.box.getCenter(new THREE.Vector3()),offset=view.camera.position.clone().sub(ctl.target);
+    view.setCameraState({position:centre.clone().add(offset).toArray(),target:centre.toArray()});
+    const p=row.box.getCenter(new THREE.Vector3()).project(view.camera),rect=canvas.getBoundingClientRect();
+    const x=rect.left+(p.x+1)*rect.width/2,y=rect.top+(1-p.y)*rect.height/2;
+    assert.ok(view.pickAll(x,y).some(h=>h.id==='test-parking'),'parking marker is pickable in editor');
+    view.setGameView(true);assert.ok(!view.pickAll(x,y).some(h=>h.id==='test-parking'),'parking proxy also excluded');
+  } finally {view.setGameView(false);view.setPerspective();view.showAnchors=show;await view.rebuild(plan);}
+});
+await test('direct_game_view_toggle_renders_even_before_selection_is_initialized',async()=>{
+  const fresh=await mountTwin(new Element(),{plan,kit,tier:'low',bake:false});
+  fresh.looping=false;fresh.renderer3.setAnimationLoop(null);
+  const renderer=fresh.renderer3,draw=renderer.render;let frames=0;
+  renderer.render=function(scene,camera){if(scene===fresh.scene)frames++;return draw.call(this,scene,camera);};
+  try {
+    assert.ok(!fresh.looping);
+    for(const on of [true,false]){const before=frames;fresh.setGameView(on);assert.ok(frames>before,`direct toggle ${on} draws`);}
+  } finally {renderer.render=draw;fresh.dispose();}
+});
+await test('game_view_draws_deferred_yard_adoption_with_selection_style',async()=>{
+  const renderer=view.renderer3,draw=renderer.render,loop=renderer.loop,looping=view.looping;let frames=0;
+  view.looping=false;renderer.setAnimationLoop(null);
+  renderer.render=function(scene,camera){if(scene===view.scene)frames++;return draw.call(this,scene,camera);};
+  const draft=structuredClone(plan);
+  draft.site.hardscape??=[];draft.site.hardscape.push({id:'game-path',kind:'path',points:[[200,200],[210,200]],width:3,material:'paving'});
+  try {
+    view.setSelection({selected:null,hover:null});view.setGameView(true);assert.ok(!view.looping);
+    const adopted=new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('deferred yard did not finish')),15000);
+      host.addEventListener('twinyardrebuilt',()=>{clearTimeout(timer);resolve(frames);},{once:true});
+    });
+    await view.rebuild(draft,{yardLater:true});assert.equal(view.yardSettling,true);
+    const before=frames,after=await adopted;assert.equal(view.yardError,null);assert.ok(after>before,'adoption draws without camera input');
+  } finally {renderer.render=draw;view.looping=looping;renderer.setAnimationLoop(loop);view.setGameView(false);await view.rebuild(plan);}
+});
+await test('game_view_multi_selection_body_press_keeps_navigation_and_propagation',()=>{
+  pose();view.setView('ext');view.setOrtho('top');
+  const rows=view.selectionWorldBounds().filter(r=>r.kind==='roof'),refs=rows.slice(0,2).map(r=>({kind:r.kind,pieceId:r.pieceId,buildingId:r.buildingId}));
+  assert.equal(refs.length,2);tools.selectionStore.set(refs);tools.setTool('move');view.setGameView(true);
+  const p=rows[0].box.getCenter(new THREE.Vector3()).project(view.camera),rect=canvas.getBoundingClientRect();
+  const x=rect.left+(p.x+1)*rect.width/2,y=rect.top+(1-p.y)*rect.height/2;
+  const picked=tools.pick(x,y);assert.ok(picked&&picked.kind!=='building');
+  const other=refs.find(r=>r.pieceId!==picked.id||r.buildingId!==picked.building);assert.ok(other);
+  tools.selectionStore.set([other,{kind:picked.kind,pieceId:picked.id,buildingId:picked.building}]);
+  const capture=canvas.setPointerCapture,begin=tools.gizmo.begin;let captures=0,bubbled=0,begins=0,editorCaptures=null;
+  canvas.setPointerCapture=()=>captures++;
+  tools.gizmo.begin=(...args)=>{begins++;const started=begin(...args);assert.equal(started,false);return started;};
+  // Observe ownership before OrbitControls' ordinary navigation capture.
+  const captureListener=()=>{editorCaptures=captures;},listener=()=>bubbled++;
+  canvas.addEventListener('pointerdown',captureListener,{capture:true});canvas.addEventListener('pointerdown',listener);
+  try {
+    ptr('pointerdown',x,y,0);
+    assert.equal(begins,1,'selected body reaches the refusing group gizmo');
+    assert.equal(tools.dragging(),false);assert.equal(ctl.enabled,true);assert.equal(editorCaptures,0);assert.equal(bubbled,1);
+  } finally {ptr('pointerup',x,y,0);canvas.setPointerCapture=capture;tools.gizmo.begin=begin;canvas.removeEventListener('pointerdown',captureListener);canvas.removeEventListener('pointerdown',listener);view.setGameView(false);tools.select(null);view.setPerspective();}
+});
+await test('focused_room_device_opacity_repaints_on_direct_game_view_changes',async()=>{
+  const {createDevicePlacement}=await import(file('static/twin/editor/device_placement.js'));
+  const b=plan.buildings[0],room=b.rooms[0],localAbort=new AbortController();
+  const link={state:()=>({available:true,areas:[{area_id:'test-area'}],rooms:[{ha_area:'test-area'}],devices:[{device_id:'test-device',kind:'light',area_id:'test-area',auto:{building:b.id,level:room.level,room:room.id,at:[0,0],z:3}}]}),setPlacement(){}};
+  const placement=createDevicePlacement({view,tools:{haLink:link,selection:()=>({kind:'room',building:b.id,room:'another-room'})},library:{},getPlan:()=>plan,op:async()=>{},canEdit:()=>true,signal:localAbort.signal,prepare(){}});
+  const live=view.live;view.live={draw:placement.draw};
+  try {
+    placement.refresh();const sprite=view.scene.getObjectByName('editor-device-markers').children[0];assert.ok(sprite);assert.equal(sprite.material.opacity,.2);
+    view.setGameView(true);assert.equal(sprite.material.opacity,1);
+    view.setGameView(false);assert.equal(sprite.material.opacity,.2);
+  } finally {view.live=live;localAbort.abort();view.setGameView(false);}
+});
+await test('game_view_button_and_key_toggle_the_current_view_state',()=>{
+  try {
+    view.setGameView(true);ev(button,'click');assert.equal(view.gameView(),false);
+    view.setGameView(true);ev(canvas,'keydown',{code:'KeyG',key:'g'});assert.equal(view.gameView(),false);
+  } finally {view.setGameView(false);}
+});
+await test('game_view_css_keeps_status_text_beside_cancel_and_history_controls',()=>{
+  const css=readFileSync(new URL(file('static/twin/editor/editor.css')),'utf8');
+  const rule=css.match(/\.editor-game-view\s+:is\(([^)]+)\)/);assert.ok(rule);
+  for(const id of ['draw-note','device-note','roof-note','time-chip'])assert.ok(!rule[1].includes('#'+id),id+' remains visible');
+  assert.ok(rule[1].includes('.editor-handles'));
+});
 assert.equal(ops.length,0);abort.abort();view.dispose();finish();
 """
 

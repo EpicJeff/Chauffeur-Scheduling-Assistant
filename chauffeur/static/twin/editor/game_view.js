@@ -21,13 +21,13 @@ export function mountGameView(view, host, { storage, signal } = {}) {
     return choice;
   }
   host.addEventListener('click', event => {
-    if (event.target.closest('[data-editor-game-view]')) select(!choice);
+    if (event.target.closest('[data-editor-game-view]')) select(!view.gameView());
   }, { signal });
   window.addEventListener('keydown', event => {
     if (event.code !== 'KeyG' || event.defaultPrevented || event.repeat
       || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey
       || view.controls?.enabled === false || editorInputBlocked(event.target) || editorInputBlocked()) return;
-    event.preventDefault(); event.stopImmediatePropagation(); select(!choice);
+    event.preventDefault(); event.stopImmediatePropagation(); select(!view.gameView());
   }, { signal });
   select(choice);
   return { select, choice: () => choice };

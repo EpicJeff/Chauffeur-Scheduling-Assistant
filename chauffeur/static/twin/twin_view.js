@@ -409,6 +409,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     if (state.gameView || !twin || !selectionStyle) {
       selectionPiecesRevision = twin?.pieces.revision;
       if (state.unlit) unlit.apply(twin?.root);
+      if (renderNow && twin) render();
       return;
     }
     const { selected, hover, room } = selectionStyle;
@@ -1501,7 +1502,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         geometry.setIndex([0, 1, 2, 0, 2, 3]); geometry.computeVertexNormals();
         texture.colorSpace = THREE.SRGBColorSpace;
         const material = new THREE.MeshBasicMaterial({ fog: false, name: 'sheet', map: texture, transparent: true, opacity: spec.opacity ?? 0.6, depthWrite: false, side: THREE.DoubleSide });
-        const object = new THREE.Mesh(geometry, material);
+        const object = markEditorOverlay(new THREE.Mesh(geometry, material));
         Object.assign(object.userData, { pieceId: `${building.id}:sheet:${level.id}`, kind: 'sheet', noOcclusion: true, buildingId: building.id });
         object.renderOrder = 1;
         sheet = { ready: true, object, elevationFt: elevation, widthFt: master[0] * reg.scale, depthFt: master[1] * reg.scale }; attachSheet(); render();
@@ -1614,7 +1615,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       for (const c of [perspective, orthographic]) {
         if (state.gameView) c.layers.disable(EDITOR_LAYER); else c.layers.enable(EDITOR_LAYER);
       }
-      paintSelection();
+      paintSelection({ renderNow: false }); render();
       return state.gameView;
     },
     gameView() { return state.gameView; },

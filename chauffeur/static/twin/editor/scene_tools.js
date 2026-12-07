@@ -874,9 +874,11 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       if (!(event.ctrlKey || event.metaKey) && selectionStore.members().length > 1 && picked && selectionStore.members().some(ref => ref.pieceId === picked.id && (ref.buildingId ?? null) === (picked.building ?? null))) {
         const handle = { kind: tool === 'move' ? 'gizmo_move_free' : tool === 'rotate' ? 'gizmo_turn' : 'gizmo_scale' };
         const started = gizmo.begin(event, handle);
-        gesture = { x: event.clientX, y: event.clientY, pointerId, dragging: true, source: gizmo, started, enabled: controlsBeforePress };
-        ownsGesture = true; onInteract?.(); view.controls.enabled = false;
-        canvas.setPointerCapture(event.pointerId); event.stopImmediatePropagation(); return;
+        if (started) {
+          gesture = { x: event.clientX, y: event.clientY, pointerId, dragging: true, source: gizmo, started, enabled: controlsBeforePress };
+          ownsGesture = true; onInteract?.(); view.controls.enabled = false;
+          canvas.setPointerCapture(event.pointerId); event.stopImmediatePropagation(); return;
+        }
       }
       // Check the nearest shared pick before a body delegate can claim a
       // building through a yard item, or select and move in one press.
