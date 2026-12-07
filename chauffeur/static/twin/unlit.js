@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { shouldSkipModeObject, sameMaterialSlots } from './view_mode_materials.js';
 
 const appearance = ['name', 'map', 'alphaMap', 'alphaTest', 'transparent', 'opacity', 'side', 'depthTest', 'depthWrite',
   'colorWrite', 'vertexColors', 'flatShading', 'polygonOffset', 'polygonOffsetFactor', 'polygonOffsetUnits',
@@ -27,7 +28,7 @@ export function createUnlit() {
   let matcap;
   function replacement(source) {
     // Basic materials (sheet, markers, build previews and handles) already ignore lights.
-    if (!source.isMeshStandardMaterial && !source.isMeshPhongMaterial && !source.isMeshLambertMaterial) return source;
+    if (!source || (!source.isMeshStandardMaterial && !source.isMeshPhongMaterial && !source.isMeshLambertMaterial)) return source;
     let record = cache.get(source);
     if (!record) {
       matcap ||= studioMatcap();
@@ -68,7 +69,7 @@ export function createUnlit() {
         return refreshed.get(source);
       };
       root?.traverse(object => {
-        if (!object.isMesh || !object.material) return;
+        if (shouldSkipModeObject(object)) return;
         const previous = swapped.get(object);
         if (previous && object.material === previous.next) {
           if (Array.isArray(previous.source)) previous.source.forEach(sync);
@@ -80,6 +81,20 @@ export function createUnlit() {
         swapped.set(object, { source, next, cast: previous?.cast ?? object.castShadow, receive: previous?.receive ?? object.receiveShadow });
         object.material = next; object.castShadow = object.receiveShadow = false;
       });
+    },
+    sourceOf(object) {
+      const record = swapped.get(object);
+      return record && object.material === record.next ? record.source : null;
+    },
+    replaceSource(object, expected, next) {
+      const record = swapped.get(object);
+      if (!record || object.material !== record.next) return false;
+      if (!sameMaterialSlots(record.source, expected)) return false;
+      const displayed = Array.isArray(next) ? next.map(replacement) : replacement(next);
+      record.source = next;
+      record.next = displayed;
+      object.material = displayed;
+      return true;
     },
     // Suspend before selection/floor styling or model disposal. Their owners
     // must always clone/dispose their own originals, never cached replacements.

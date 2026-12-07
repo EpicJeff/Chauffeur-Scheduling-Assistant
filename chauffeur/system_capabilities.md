@@ -1,8 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1058 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1059 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1058 (2026-12-07, NOT device-verified; no rebake): the editor's Scene tree has a search field. Type to filter by name, type, Home Assistant entity, Library model or room/floor/building; Enter selects and frames the first match; Select all selects every visible unlocked match.**
+**v2.499.1059 (2026-12-07, NOT device-verified; no rebake): the editor's Scene tree has a search field. Type to filter by name, type, Home Assistant entity, Library model or room/floor/building; Enter selects and frames the first match; Select all selects every visible unlocked match.**
 
 Design `docs/design/scene-search.md`; plan `docs/design/scene-search-plan.md`.
 
@@ -12,6 +12,15 @@ Design `docs/design/scene-search.md`; plan `docs/design/scene-search-plan.md`.
 - **Enter / Select all.** Enter selects the first match and frames it (`view.frameSelection()`: perspective keeps the view direction, fits the bounding sphere with 25% margin, never closer than 6 ft; an ortho view keeps its axis and refits). Only Enter moves the camera. Down moves into the results. Select all selects the visible, unhidden, unlocked matches as one selection.
 - **Cost.** No draws, programs or samplers. About 15 ms per keystroke at 5,000 rows (Node harness); scroll repaint about 5 ms.
 - **Tests:** `test_twin_scene_tree_js.py` (17 search checks), `test_twin_editor_ortho_js.py` (27), `test_demo_capture.py` (demo shot `twin-scene-search`).
+**v2.499.1058 (2026-12-07, NOT device-verified; no rebake): the editor has view modes and Game view. View menu, Mode row: Lit, Unlit, Wireframe, Lit wireframe, Clay; Game view (button or G) shows the scene as the household sees it.**
+
+Design `docs/viewport_options_design.md` (Piece 2); plan `docs/viewport_options_plan.md` Tasks 3-5. Editor only; `/house/twin` has no Mode row or Game view.
+
+- **Modes.** Lit is the normal render. Unlit is the old Lighting "Unlit (fast)" choice, moved here; a saved `chf.editor.lighting = 'unlit'` becomes mode Unlit + lighting Day. Wireframe: light-grey lines on a flat dark background, no sky, post, shadows or weather effects; grass blades and the distant ground skirt are skipped so the lot grid stays legible. Lit wireframe: the full Lit render, its depth copied to the canvas, then one depth-tested dark line pass with a view-ray bias (no z-fighting). Clay: one neutral grey standard material lit by the real sun, sky, shadows and GTAO; glass and water go opaque grey, foliage keeps its alpha cutout, weather effects and clouds hidden. Mode and Game view are device preferences (`chf.editor.viewMode`, `chf.editor.gameView`) and hold across views and reloads; mode switches never restart a bake.
+- **Overlays.** Editor overlays (selection outlines, hover boxes, handles, ghosts, drawing sheets, parking anchors, gizmos) live on `EDITOR_LAYER` 29 (`static/twin/view_modes.js`). Modes swap materials per mesh (`static/twin/view_mode_materials.js`, and Unlit's `unlit.js`) and never touch meshes on layers 29, 30 (fixture sources) or 31 (pick proxies), so overlays keep their own materials in every mode. Model-lighting warm-ups that finish during a mode install into the swap's source (`replaceModelMaterial`), and returning to Lit shows them.
+- **Game view.** The camera turns layer 29 off and one shell class (`editor-game-view`) hides page annotations; toolbar, panels, devices and the status notes stay. Selection and the active tool are kept; a press in Game view only selects.
+- **Cost** (demo house, high tier, after settle; beauty-scene counts, post passes excluded): Lit 66 draws; Unlit 65; Wireframe 43; Lit wireframe 106 (1.61x Lit) plus one fullscreen depth blit with one sampler; Clay 66. No new samplers on scene materials. Each mode's programs are warmed in the background on entry, so repeat switches compile no new programs (7-22 ms); the first switch into a mode measured 0.2-1.25 s.
+- **Tests:** `test_twin_editor_view_mode_js.py` (29), `test_twin_editor_lighting_js.py` (12), `test_twin_unlit_effects_js.py`, `test_house_editor_lighting_live.py`, `test_demo_capture.py` (demo shot `twin-view-modes`, 19 stills: three frames in each mode plus Game view).
 
 **v2.499.1057 (2026-12-07, NOT device-verified; no rebake): the editor has orthographic views. View menu, Camera row: 3D, Top, Front, Back, Left, Right; select, move, rotate, scale, handles, measure and delete work in every view.**
 

@@ -1,4 +1,5 @@
 import { isSceneSearchTarget } from './scene_search_target.js';
+import { markEditorOverlay } from '../view_modes.js';
 import * as THREE from 'three';
 import { keepPlace } from './keep_place.js';
 import { groundAt, edgeDistance } from '../twin_ground.js';
@@ -48,13 +49,13 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   const canvas = view.renderer3.domElement, shell = document.querySelector('.editor-shell');
   const card = document.createElement('aside'); card.className = 'place-card editor-lot-card'; card.id = 'terrain-card'; card.hidden = true; shell.append(card);
   const layer = document.createElement('div'); layer.className = 'editor-handles'; canvas.parentElement.append(layer);
-  const group = new THREE.Group(); view.scene.add(group);
+  const group = new THREE.Group(); view.scene.add(markEditorOverlay(group));
   const material = new THREE.LineBasicMaterial({ fog: false, color: twinText, depthTest: false });
   const focusedMaterial = new THREE.LineBasicMaterial({ fog: false, color: twinCyan, depthTest: false, linewidth: 3 });
   // Keep a drawable (degenerate when idle) preview from mount onwards. The
   // renderer warms its material before the first corner, just like pad lines.
   const previewLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), material);
-  previewLine.renderOrder = 10; group.add(previewLine);
+  previewLine.renderOrder = 10; group.add(markEditorOverlay(previewLine));
   const raycaster = new THREE.Raycaster();
   let chosen = null, drawing = null, gesture = null, handles = [], busy = false, grade = false, signature = '', menu = false;
   let padDrag = null, focusedEdge = null, focusedCornerCount = null;
@@ -99,7 +100,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     const ps = close ? [...poly, poly[0]] : poly;
     const geo = new THREE.BufferGeometry().setFromPoints(ps.map(p => new THREE.Vector3(p[0] * FT, ((height ?? groundAt(getPlan(), ...p)) + .08) * FT, -p[1] * FT)));
     if (target) { target.geometry.dispose(); target.geometry = geo; }
-    else { const object = new THREE.Line(geo, lineMaterial); object.renderOrder = lineMaterial === focusedMaterial ? 11 : 10; group.add(object); }
+    else { const object = new THREE.Line(geo, lineMaterial); object.renderOrder = lineMaterial === focusedMaterial ? 11 : 10; group.add(markEditorOverlay(object)); }
   }
   function label(text, p, height, handle) {
     const screen = project(p, height); if (!screen) return;
@@ -534,6 +535,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       && !drawing && ['select', 'move'].some(id => document.getElementById(`rail-${id}`)?.getAttribute('aria-pressed') === 'true');
   }
   function hit(event) {
+    if (view.gameView?.()) return null;
     if (!handleMode(event) || !current()) return null;
     // Project from the current camera, including while a save is pending.
     graphics();
@@ -574,6 +576,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   }
   const padShape = piece => JSON.stringify([piece.polygon, piece.height]);
   function begin(event, handle = hit(event)) {
+    if (view.gameView?.()) return false;
     if (!handle || !handleMode(event) || gesture) return false;
     const piece = current(); if (!piece) return false;
     const start = ground(event, piece.height); if (!start) return false;

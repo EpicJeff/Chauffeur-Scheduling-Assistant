@@ -265,7 +265,7 @@ export function createDevicePlacement({ view, tools, library, getPlan, op, canEd
       sprite.scale.setScalar(pixel * 22);
       const selectedRoom = selected.kind === 'yard_rooms' ? selected.id : selected.focusKind === 'level' ? null : selected.room;
       const inRoom = !selectedRoom || (selected.building ?? null) === (at.building?.id ?? null) && at.room === selectedRoom;
-      sprite.material.opacity = inRoom ? 1 : .2;
+      sprite.material.opacity = inRoom || view.gameView?.() ? 1 : .2;
     }
   }
   const saved = device => getPlan()?.buildings.some(b => b.anchors?.some(a => a.device === device.device_id)

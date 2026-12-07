@@ -1,4 +1,5 @@
 import { isSceneSearchTarget } from './scene_search_target.js';
+import { markEditorOverlay, EDITOR_LAYER } from '../view_modes.js';
 import { roomInQuestion } from './room_context.js';
 import * as THREE from 'three';
 import { keepPlace } from './keep_place.js';
@@ -357,7 +358,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   const cardSlots = [];
   const ownSlot = row => cardSlots.push(row);
   const disposeSlots = () => { for (const row of cardSlots.splice(0)) row.dispose(); };
-  const ray = new THREE.Raycaster(); ray.params.Line.threshold = .08; view.scene.add(root); root.name = 'editor-light-fixtures';
+  const ray = new THREE.Raycaster(); ray.params.Line.threshold = .08; ray.layers.enable(EDITOR_LAYER); view.scene.add(root); root.name = 'editor-light-fixtures';
   const handleLayer = element('div'); handleLayer.className = 'editor-handles'; canvas.parentElement.append(handleLayer);
   let mode = null, press = null, aiming = null, slider = null, cardDevice = null, cardEffect = null, cardKey = null, signature = null;
   let cardLight = null, pointHandles = [];
@@ -661,7 +662,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       if (!object.isMesh || !object.layers.isEnabled(0) || object.layers.isEnabled(PICK_LAYER) || object.layers.isEnabled(SOURCE_LAYER)) return;
       if (object.userData.fixtureModelBatch || fixtureModelHit({object})) models.push(object);
     });
-    const intersections = [...ray.intersectObjects(root.children, true), ...ray.intersectObjects(models, false)]
+    const intersections = [...(view.gameView?.() ? [] : ray.intersectObjects(root.children, true)), ...ray.intersectObjects(models, false)]
       .map(hit => ({...hit, fixtureData:fixtureModelHit(hit) || hit.object.userData}))
       .filter(hit => hit.object.visible && hit.fixtureData.fixtureId && view.isPiecePickable?.(hit.fixtureData) !== false)
       .filter(hit => !hit.fixtureData.building || view.groups?.levels?.[`${hit.fixtureData.building}:${hit.fixtureData.level}`]?.visible !== false)
@@ -712,6 +713,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     });
   }
   function hit(event) {
+    if (view.gameView?.()) return null;
     const transform = gizmo.hit(event); if (transform) return transform;
     if (event.button !== 0 || !['select', 'move'].some(id => el(`rail-${id}`).getAttribute('aria-pressed') === 'true')) return null;
     drawHandles();
@@ -725,6 +727,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     return point && [point.x / FT, -point.z / FT];
   }
   function begin(event, handle = hit(event)) {
+    if (view.gameView?.()) return false;
     if (handle?.kind?.startsWith('gizmo_')) return gizmo.begin(event, handle);
     const fixture = selectedLine();
     if (press || !fixture || !handle || handle.id !== fixture.id || event.button !== 0) return false;
@@ -869,7 +872,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
         mesh.position.set(p[0] * FT, p[2] * FT, -p[1] * FT);
       }
       mesh.renderOrder = 21;
-      mesh.userData = { fixtureId: f.id, effectId, entity_id, building: building?.id || (f.ref === 'floor' ? f.building : null), level: piece?.level || f.level }; root.add(mesh);
+      mesh.userData = { fixtureId: f.id, effectId, entity_id, building: building?.id || (f.ref === 'floor' ? f.building : null), level: piece?.level || f.level }; root.add(markEditorOverlay(mesh));
       Object.assign(mesh.userData, {pieceId:effectId || f.id,kind:effectId ? 'effect' : 'fixture'});
     }
     draw();

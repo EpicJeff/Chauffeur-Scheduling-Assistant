@@ -1,4 +1,5 @@
 import { isSceneSearchTarget } from './scene_search_target.js';
+import { markEditorOverlay } from '../view_modes.js';
 import * as THREE from 'three';
 import { contains } from '../twin_generator.js';
 import { groundAt, buildingBase } from '../twin_ground.js';
@@ -145,7 +146,7 @@ export function createLotTools({ view, getPlan, getSheets, getSelection, select,
   const typed = createTypedValue(layer);
   const card = document.createElement('aside'); card.className = 'place-card editor-lot-card'; card.hidden = true;
   card.setAttribute('aria-label', 'Lot placement'); document.querySelector('.editor-shell').append(card);
-  const graphics = new THREE.Group(); view.scene.add(graphics);
+  const graphics = new THREE.Group(); view.scene.add(markEditorOverlay(graphics));
   const raycaster = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   let sheet = null, sheetKey = '', sheetVersion = 0, graphicKey = '', rows = [], gesture = null, selected = null;
   let drawing = null, openCard = null, busy = false, frame = null, disposed = false;
@@ -209,7 +210,7 @@ export function createLotTools({ view, getPlan, getSheets, getSelection, select,
     const geometry = new THREE.BufferGeometry().setFromPoints([...outline, outline[0]].map(p => new THREE.Vector3(p[0] * FT, .025, -p[1] * FT)));
     const material = dashed ? new THREE.LineDashedMaterial({ fog: false, color, dashSize: .6, gapSize: .3, depthTest: false })
       : new THREE.LineBasicMaterial({ fog: false, color, depthTest: false });
-    const object = new THREE.Line(geometry, material); object.computeLineDistances(); object.renderOrder = 2; graphics.add(object);
+    const object = new THREE.Line(geometry, material); object.computeLineDistances(); object.renderOrder = 2; graphics.add(markEditorOverlay(object));
     return object;
   }
   function syncGraphics() {
@@ -272,7 +273,7 @@ export function createLotTools({ view, getPlan, getSheets, getSelection, select,
       geometry.setIndex([0, 1, 2, 0, 2, 3]); texture.colorSpace = THREE.SRGBColorSpace;
       sheet = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ fog: false, map: texture, side: THREE.DoubleSide,
         transparent: true, opacity: .6, depthWrite: false, toneMapped: false }));
-      sheet.renderOrder = 1; view.scene.add(sheet);
+      sheet.renderOrder = 1; view.scene.add(markEditorOverlay(sheet));
       sheet.userData.reflectionExclude = true;
     }, undefined, () => { if (version === sheetVersion) report(new Error('The plot plan image could not load. Try reopening the editor.')); });
   }
@@ -430,10 +431,12 @@ export function createLotTools({ view, getPlan, getSheets, getSelection, select,
     } finally { busy = false; previewBuilding(building(before.id) || before); }
   }
   function hit(event) {
+    if (view.gameView?.()) return null;
     if (!enabled() || event.button !== 0 || drawing || !pauseBuilding() && !sceneTool()) return null;
     return handles().find(h => distance(h.screen, [event.clientX, event.clientY]) <= HANDLE_HIT_PX) || null;
   }
   function begin(event, handle = hit(event)) {
+    if (view.gameView?.()) return false;
     if (!enabled() || event.button !== 0) return false;
     if (!drawing && !pauseBuilding() && !sceneTool()) return false;
     const point = ground(event); if (!point) return false;

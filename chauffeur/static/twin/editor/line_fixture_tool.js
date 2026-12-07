@@ -1,3 +1,4 @@
+import { markEditorOverlay } from '../view_modes.js';
 import * as THREE from 'three';
 import { groundAt, poolDatum, buildingGround } from '../twin_ground.js';
 import { pathOutline } from '../path_shapes.js';
@@ -96,7 +97,7 @@ export function areaOutline(f) {
 }
 
 export function createLineFixtureTool({ view, getPlan, surface, commit, canEdit, report, host, onDone, encode = f => f, finishHost = null }) {
-  const preview = new THREE.Group(), ray = new THREE.Raycaster(), canvas = view.renderer3.domElement;
+  const preview = markEditorOverlay(new THREE.Group()), ray = new THREE.Raycaster(), canvas = view.renderer3.domElement;
   const pointSnap = createPointSnap(view, getPlan);
   preview.userData.preview = true;
   let moveFrame = null, pendingMove = null;
@@ -110,7 +111,7 @@ export function createLineFixtureTool({ view, getPlan, surface, commit, canEdit,
   function clear() { for (const child of [...preview.children]) { child.geometry.dispose(); child.material.dispose(); child.removeFromParent(); } }
   function line(points, color = FIXTURE_COLOR) {
     if (points.length < 2) return;
-    preview.add(fixtureStroke(points, color));
+    preview.add(markEditorOverlay(fixtureStroke(points, color)));
   }
   function graphics(hover) {
     clear();
@@ -121,7 +122,7 @@ export function createLineFixtureTool({ view, getPlan, surface, commit, canEdit,
       line(points);
       if (pointLock) {
         const marker = new THREE.Mesh(pointLock.vertex ? new THREE.SphereGeometry(.09, 10, 6) : new THREE.BoxGeometry(.14,.14,.14), new THREE.MeshBasicMaterial({fog:false,color:pointLock.vertex ? '#ffffff' : FIXTURE_COLOR,depthTest:false,toneMapped:false}));
-        marker.position.copy(fixturePoint(pointLock.at)); marker.renderOrder = 10; preview.add(marker);
+        marker.position.copy(fixturePoint(pointLock.at)); marker.renderOrder = 10; preview.add(markEditorOverlay(marker));
       }
     }
     else if (active.kind === 'area' && rectangle) line(areaOutline(rectangle));
