@@ -63,6 +63,16 @@ function editor(plan, {refuse = false} = {}) {
 
 const inserts = t => t.handles.handles().filter(h=>h.kind==='porch_insert');
 {
+ for(const [covered,expected] of [[[[0,8]],[10,0,0]],[[[4,8]],[2,0,0]],[[[3,7]],[9.5,0,0]],[[[0,2]],[6,0,0]]]){
+  const p=fixture(true),b=p.buildings[0];
+  b.walls.push(...covered.map(([a,z],i)=>({id:'cover'+i,level:'L1',kind:'solid',from:[a,0],to:[z,0],state:'settled'})));
+  const t=editor(p),handle=t.handles.handles().find(h=>h.kind==='room_side'&&h.edge===0);
+  assert.ok(handle,'partly covered side keeps its handle');assert.deepEqual(handle.at,expected);
+  t.cleanup();
+ }
+ ok('partly covered side handle keeps an open middle or uses the longest open span');
+}
+{
   const p=fixture(true),b=p.buildings[0],polygon=[[0,0],[12,0],[12,4],[20,4],[20,12],[0,12]];
   b.rooms[0].polygon=polygon;b.rooms[0].joints=polygon.map((_,i)=>'c'+i);
   b.joints=polygon.map((at,i)=>({id:'c'+i,level:'L1',at}));

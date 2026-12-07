@@ -69,9 +69,15 @@ function porchRoofShape(building, record) {
       || !endPorches(building).some(p => porchId(building, p) === record.roof_group)) return record;
   const sections = (building.roof?.sections || []).filter(s => s.id === record.id || s.roof === record.id);
   if (!sections.length || sections.some(s => s.kind !== 'shed' || s.roof_group !== record.roof_group)) return record;
-  return {...Object.fromEntries(Object.entries(record).filter(([k]) =>
+  const shape = {...Object.fromEntries(Object.entries(record).filter(([k]) =>
     !['pitch', 'pitch_source', 'overhang', 'derived_overhangs'].includes(k))), kind: 'shed',
     edges: record.edges?.map(({pitch, overhang_ft, ...edge}) => edge)};
+  // to_sections omits flat-section edges when only these mirrored fields
+  // remain. Compare that same shape when an overhang reaches zero; authored
+  // record edges still participate in structureRoofsCovered below.
+  const known = ['setting', 'wall', 'wall_offset', 'gutter', 'downspouts', 'gutter_ack'];
+  if (record.rect && (!shape.edges || shape.edges.every(edge => Object.keys(edge).every(k => known.includes(k))))) delete shape.edges;
+  return shape;
 }
 
 function changedPorches(before, after, roomChanges) {

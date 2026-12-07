@@ -8,7 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 GUTTER_PROBE = r"""
 import {registerHooks as gutterProbeHooks} from 'node:module';
 gutterProbeHooks({load(url,ctx,next){
- const result=next(url,ctx);if(!url.endsWith('/gutters.js'))return result;
+ const result=next(url,ctx);
+ if(url.endsWith('/twin_roof.js'))return {...result,source:String(result.source)+'\nexport const mitreProbeHasDerivedPlan=s=>derivedMitrePlans.has(s);'};
+ if(!url.endsWith('/gutters.js'))return result;
  const query='(x,y)=>{const z=heightAt(siblings,x,y);return z===null?null:z-(last.thickness_ft??ROOF_THICKNESS);}';
  const source=String(result.source).replace('slabBottomAt:'+query,
   'slabBottomAt:((fn)=>{(ctx.testSlabQueries??=new Map()).set(id,fn);return fn;})('+query+')');
@@ -86,6 +88,17 @@ await test('different roof records in one porch group mitre and bypass joining',
  const separate=input.map((s,i)=>({...s,roof_group:'group'+i}));
  assert.equal(R.mitredSections(separate),separate,'different groups retain ordinary join');
  assert.deepEqual(R.roofMesh(R.joinedSections(separate)),R.roofMesh(R.joinedSections(separate.map(({roof_group,...s})=>s))));
+});
+await test('a no-mitre build never binds raw records to its derived plan',()=>{
+ const raw=legs().map((s,i)=>({...s,roof:'leg'+i,roof_group:'wrap',pitch:i?4:3}));
+ const levels=[{elevation:0,ceiling:12}];
+ const first=R.tuckedSections(R.mitredSections(R.joinedSections(raw)),levels,raw);
+ assert.ok(first.every(s=>!R.roofTuckPolygons(s).length),'unequal pitches start without a hip');
+ assert.ok(raw.every(s=>!R.mitreProbeHasDerivedPlan(s)),'raw records carry no derived plan after a build');
+ raw[1].pitch=3;
+ const repaired=R.mitredSections([...raw]);
+ assert.ok(repaired.every(s=>R.roofTuckPolygons(s).length),'an in-place pitch fix forms the hip on a fresh array');
+ assert.ok(raw.every(s=>!R.mitreProbeHasDerivedPlan(s)),'the repaired pass also leaves raw records unbound');
 });
 await test('real server to_sections records carry their group through the hip',()=>{
  const raw=input.serverSections,s=R.mitredSections(R.joinedSections(raw));

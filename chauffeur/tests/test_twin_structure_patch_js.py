@@ -763,6 +763,26 @@ await test('wraparound_field_answers_scope_both_legs_and_their_cold_readers',asy
   }
  }
 });
+await test('wraparound_zero_overhang_transitions_patch_and_keep_record_edge_checks',()=>{
+ input.case='set_porch_wrap';const p=corpusFixture(),nonzero=p.buildings[0];delete input.case;
+ const zero=structuredClone(nonzero),saved=input.serverWrap.answers.overhang_zero;
+ zero.roof.sections=zero.roof.sections.filter(s=>s.roof_group!=='porch').concat(structuredClone(saved.sections));
+ zero.roofs=zero.roofs.filter(r=>r.roof_group!=='porch').concat(structuredClone(saved.records));
+ assert.ok(nonzero.roof.sections.filter(s=>s.roof_group==='porch').every(s=>s.edges),'nonzero has flattened edge overrides');
+ assert.ok(zero.roof.sections.filter(s=>s.roof_group==='porch').every(s=>!s.edges),'zero omits flattened edges');
+ for(const [before,after] of [[nonzero,zero],[zero,nonzero]]){
+  const scope=structurePatch(before,after);assert.ok(scope,'both zero transitions patch');assert.equal(scope.fallback,null);
+  assert.ok(['wrap-front','wrap-side'].every(id=>scope.roofs.has(id)),'both legs are replaced');
+  assert.equal(structureRoofsCovered(before,after,scope),true);
+  for(const [key,value] of [['setting','sloped'],['wall','another-wall'],['wall_offset',1],['gutter',true],['downspouts',[.5]],['gutter_ack',true]]){
+   const unsupported=structuredClone(after);unsupported.roofs.find(r=>r.id==='wrap-front').edges[1][key]=value;
+   assert.equal(structureRoofsCovered(before,unsupported,scope),false,'record '+key+' still requires a rebuild');
+  }
+  const unsupported=structuredClone(after),section=unsupported.roof.sections.find(s=>s.id==='wrap-front');
+  section.edges=section.edges||Array.from({length:4},()=>({setting:'gable'}));section.edges[0].wall_along_offset=1;
+  assert.equal(structureRoofsCovered(before,unsupported,scope),false,'non-default flat edge metadata still requires a rebuild');
+ }
+});
 finish();
 """
 

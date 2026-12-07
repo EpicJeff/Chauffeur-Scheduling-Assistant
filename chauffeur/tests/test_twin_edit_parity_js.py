@@ -159,6 +159,7 @@ function corpusFixture(){
 const cases={
  set_porch_wrap_pitch:{op:'set',building:'a',id:'wrap-front',field:'pitch',value:5},
  set_porch_wrap:{op:'set',building:'a',id:'wrap-side',field:'overhang',value:.5},
+ set_porch_wrap_overhang_zero:{op:'set',building:'a',id:'wrap-side',field:'overhang',value:0},
  move_joint_porch_wrap:{op:'move_joint',building:'a',joint:'j1',to:[13,0]},
  move_joint_porch_clipped:{op:'move_joint',building:'a',joint:'cp2',to:[20,-11]},
  set_porch_beam:{op:'set',building:'a',id:'porch',field:'porch_beam',value:false},
@@ -320,7 +321,7 @@ const expected={
   "batch": true
 };
 const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post','update_porch_stair','set_object']);
-Object.assign(expected,{set_porch_wrap_pitch:true,set_porch_wrap:true,move_joint_porch_wrap:true,move_joint_porch_wrap_kept:true});
+Object.assign(expected,{set_porch_wrap_pitch:true,set_porch_wrap:true,set_porch_wrap_overhang_zero:true,move_joint_porch_wrap:true,move_joint_porch_wrap_kept:true});
 Object.assign(expected,{move_wall_roof_extension:true,move_wall_roof_extension_kept:true,move_wall_roof_dormer:true,move_wall_roof_dormer_kept:true});
 for(const kind of ['extension','dormer'])for(const kept of [false,true])expected[`move_wall_roof_${kind}_no_roof_item${kept?'_kept':''}`]=true;
 const variants=Object.entries(cases).flatMap(([name,operation])=>(keptOps.has(operation.op)?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
@@ -407,7 +408,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    for(const list of lists)for(const p of b[list]||[])if(p.id===operation.id)p[operation.field]=operation.value;
    for(const s of b.roof.sections)if(s.id===operation.id)s[operation.field]=operation.value;
    if(id.startsWith('set_porch_wrap')){
-    const saved=input.serverWrap.answers[operation.field];
+    const saved=input.serverWrap.answers[id==='set_porch_wrap_overhang_zero'?'overhang_zero':operation.field];
     b.roof.sections=b.roof.sections.filter(s=>!s.roof_group||s.roof_group!=='porch').concat(structuredClone(saved.sections));
     b.roofs=b.roofs.filter(r=>!r.roof_group||r.roof_group!=='porch').concat(structuredClone(saved.records));
    }
@@ -552,9 +553,9 @@ def server_wrap():
                     sections=bridge.flatten(value)['buildings'][0]['roof']['sections'])
     result=shape(model)
     result['answers']={}
-    for field,rid,value in [('pitch','wrap-front',5),('overhang','wrap-side',.5)]:
+    for field,rid,value in [('pitch','wrap-front',5),('overhang','wrap-side',.5),('overhang','wrap-side',0)]:
         changed,_=ops.apply(model,dict(op='set',building='B1',id=rid,field=field,value=value))
-        result['answers'][field]=shape(changed)
+        result['answers']['overhang_zero' if field == 'overhang' and value == 0 else field]=shape(changed)
     return result
 
 

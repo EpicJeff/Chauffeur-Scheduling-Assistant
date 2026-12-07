@@ -334,8 +334,12 @@ function mitrePlan(sections, ordinary = null) {
 }
 function shareMitrePlan(source, result) {
   if (mitrePlans.has(source)) {
-    const plan = mitrePlans.get(source);mitrePlans.set(result, plan);
-    result.forEach(s => derivedMitrePlans.set(s,plan));
+    const plan = mitrePlans.get(source);
+    // A no-mitre/tuck pass may still contain authored records. Only copies
+    // belong to this pass; binding raw objects would leak its decisions into
+    // later passes on a fresh array after an in-place authored edit.
+    if (result.every(s => roofSources.has(s))) mitrePlans.set(result, plan);
+    result.forEach(s => { if (roofSources.has(s)) derivedMitrePlans.set(s,plan); });
   }
   return result;
 }
