@@ -40,8 +40,18 @@ def cases():
              press=[4,0], drag=[28,-10], expected=[[4,0],[12,0],[12,-9.5],[4,-9.5]]),
         dict(name='thin part', house=[[0,0],[12,0],[12,-8],[24,-8],[24,10],[0,10]],
              press=[4,0], drag=[20,-10], reason=SIZE),
-        dict(name='wrap gable', house=step, press=[4,0], drag=[30,-10], roof='gable', reason=TURN),
-        dict(name='wrap shed pending task 6', house=step, press=[4,0], drag=[30,-10], roof='shed', reason=TURN),
+        # Extending past the end of a facade is allowed while every point
+        # remains in front of the host's infinite line.
+        dict(name='past facade gable', house=step, press=[4,0], drag=[30,-10], roof='gable', unhosted_reason=TURN,
+             expected=[[4,0],[12,0],[12,-4],[24,-4],[24,0],[30,0],[30,-10],[4,-10]]),
+        dict(name='past facade shed', house=step, press=[4,0], drag=[30,-10], roof='shed', unhosted_reason=TURN,
+             expected=[[4,0],[12,0],[12,-4],[24,-4],[24,0],[30,0],[30,-10],[4,-10]]),
+        dict(name='step Shed', house=step, press=[4,0], drag=[20,-10], roof='shed',
+             expected=[[4,0],[12,0],[12,-4],[20,-4],[20,-10],[4,-10]]),
+        dict(name='inside corner Gable', house=step, press=[4,0], drag=[20,-4], roof='gable',
+             expected=[[4,0],[12,0],[12,-4],[4,-4]]),
+        dict(name='bay U Shed', house=bay, press=[4,0], drag=[28,-10], roof='shed',
+             expected=[[4,0],[12,0],[12,-4],[20,-4],[20,0],[28,0],[28,-10],[4,-10]]),
         dict(name='angled cut None', house=angled, press=[4,0], drag=[20,-10],
              expected=[[4,0],[12,0],[16,-4],[20,-4],[20,-10],[4,-10]]),
         dict(name='angled cut roof', house=angled, press=[4,0], drag=[20,-10], roof='shed',
@@ -52,3 +62,13 @@ def cases():
 def rectangle(case):
     x,y = case['press']; u,v = case['drag']
     return [[x,y],[u,y],[u,v],[x,v]]
+
+
+def turn_cases():
+    """Corner-by-corner outlines that extend behind the pressed wall's line."""
+    return [
+        dict(name='classic front-to-side wrap', house=[[0,0],[24,0],[24,10],[0,10]],
+             host=0, polygon=[[4,0],[24,0],[24,6],[30,6],[30,-6],[4,-6]]),
+        dict(name='bay U from bay front', house=cases()[3]['house'], host=2,
+             polygon=cases()[3]['expected']),
+    ]

@@ -58,8 +58,16 @@ function corpusFixture(){
   const polygon=[[0,0],[0,-10],[18,-10],[18,6],[12,6],[12,0]], ids=['j0','cp1','cp2','cp3','cp4','j1'];
   for(let i=1;i<5;i++)b.joints.push({id:ids[i],level:'L1',at:[...polygon[i]]});
   b.rooms.push({id:'porch',kind:'porch',level:'L1',joints:ids,polygon,state:'settled'});
-  for(let i=0;i<5;i++)b.walls.push({id:'clipped-edge'+i,level:'L1',kind:'separator',state:'settled',
+  for(let i=0;i<4;i++)b.walls.push({id:'clipped-edge'+i,level:'L1',kind:'separator',state:'settled',
    joints:[ids[i],ids[i+1]],from:[...polygon[i]],to:[...polygon[i+1]],height:8,thickness:.5,exterior:false});
+  // Flatten splits the shared house side at cp4; no duplicate separator.
+  const east=b.walls.find(w=>w.id==='w1');
+  b.walls.push({...structuredClone(east),id:'w1b',from:[12,6],joints:['cp4','j2']});
+  east.to=[12,6];east.joints=['j1','cp4'];
+  b.rooms[0].joints=['j0','j1','cp4','j2','j3'];
+  b.rooms[0].polygon=[[0,0],[12,0],[12,6],[12,12],[0,12]];
+  b.levels[0].footprint=[...b.rooms[0].joints];
+  b.openings.find(o=>o.id==='window').at=3;
   b.porches[0].polygon=structuredClone(polygon);
   b.porches[0].columns=[{id:'post:porch:0',at:[0,-10],size:.5},{id:'post:porch:1',at:[18,-10],size:.5}];
  }

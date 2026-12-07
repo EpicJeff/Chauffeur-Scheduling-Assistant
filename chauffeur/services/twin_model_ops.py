@@ -1961,6 +1961,30 @@ def _porch_detail(building, room):
 _PORCH_UNSETTLED = 'A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.'
 _PORCH_CLIP_SIZE = 'Leave at least 4 ft of porch here, or end the drag at the wall.'
 _PORCH_TURN = 'A porch that turns a corner takes a Shed or no roof.'
+_PORCH_ENCLOSED = 'Draw the porch without enclosing a room.'
+
+
+def _porch_turns_corner(polygon, a, b, rooms):
+    """Only points inward of the host's infinite line turn a roofed porch.
+
+    The settled room sharing the host determines inward, independent of wall
+    direction or room winding. Distances use a unit axis so EPS is in feet.
+    Mirrored by porchTurnsCorner in editor/porch_snap.js.
+    """
+    length = math.dist(a, b)
+    if length <= _EPS:
+        return False
+    axis = [(b[i] - a[i]) / length for i in (0, 1)]
+    for room in rooms:
+        winding = sum(graph._cross(c, d) for c, d in roofs._segments(room))
+        for c, d in roofs._segments(room):
+            if not _collinear_overlap(a, b, c, d):
+                continue
+            direction = sum(axis[i] * (d[i] - c[i]) for i in (0, 1))
+            inward = 1 if winding * direction > 0 else -1
+            if any(inward * graph._cross(axis, graph._delta(a, p)) > _EPS for p in polygon):
+                return True
+    return False
 
 
 def _snap_porch_corners(building, level_id, polygon):
@@ -2096,7 +2120,7 @@ def _porch_outline(building, op):
         raise Refused('Draw the porch against an outside wall.')
     _, host, polygon = max(candidates, key=lambda row: row[0])
     if any(clip.inside(polygon, hole[0]) for hole in holes):
-        raise Refused('Draw the porch without enclosing a room.')
+        raise Refused(_PORCH_ENCLOSED)
     if clip.signed(polygon) * clip.signed(original) < 0:
         polygon.reverse()
     start = min(range(len(polygon)), key=lambda i: math.dist(polygon[i], original[0]))
@@ -2107,13 +2131,11 @@ def _porch_outline(building, op):
     if op['roof'] != 'none':
         if any(abs(c[0]-d[0]) > _EPS and abs(c[1]-d[1]) > _EPS for c,d in roofs._segments(polygon)):
             raise Refused('On an angled wall, choose None for the porch roof.')
-        polygon = _roof_area(polygon)
-        host_axis = graph._delta(a,b)
-        if any(abs(graph._cross(host_axis, graph._delta(*(positions[j] for j in wall['joints'])))) > _EPS
-               for _,wall in contacts(polygon)):
+        # Check the clipped outline before roof squaring. A perpendicular riser
+        # alone is fine: steps, inside corners and facade-hosted bay U shapes.
+        if _porch_turns_corner(polygon, a, b, rooms):
             raise Refused(_PORCH_TURN)
-        if any(twin_model._overlap(polygon, room) > _EPS for room in rooms):
-            raise Refused(_PORCH_UNSETTLED)
+        polygon = _roof_area(polygon)
     return polygon, host
 
 

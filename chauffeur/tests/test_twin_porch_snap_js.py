@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from twin_live_node_rig import run
 
 DRIVER = r"""
-const { porchRect } = await import(file('static/twin/editor/porch_snap.js'));
+const { porchRect, porchTurnsCorner } = await import(file('static/twin/editor/porch_snap.js'));
 
 function twoRooms() {
   const joints = [
@@ -303,6 +303,34 @@ for(const c of config.clips) {
   console.log('  ok client clipping corpus '+c.name);
 }
 
+// A rectangle drag starts in front of the host. Corner-by-corner wraps also
+// exercise the roof gate with points genuinely behind that infinite line.
+for(const c of config.turns) {
+  for(const reverseRoom of [false,true]) for(const reverseWall of [false,true]) {
+    const rooms=[{polygon:reverseRoom?[...c.house].reverse():c.house}];
+    const from=c.house[c.host],to=c.house[(c.host+1)%c.house.length];
+    const host=reverseWall?{from:to,to:from}:{from,to};
+    assert.equal(porchTurnsCorner(c.polygon,host,rooms),true,c.name);
+  }
+  console.log('  ok behind-host corner gate '+c.name);
+}
+for(const c of config.clips.filter(c=>!c.reason)) {
+  const host={from:c.house[0],to:c.house[1]};
+  assert.equal(porchTurnsCorner(c.expected,host,[{polygon:c.house}]),false,c.name);
+}
+// Distance is measured in feet, independent of host length and winding.
+for(const length of [8,80]) for(const vertical of [false,true]) {
+  const rotate=p=>vertical?[-p[1],p[0]]:p;
+  const house=[[0,0],[length,0],[length,10],[0,10]].map(rotate);
+  for(const reverseWall of [false,true]) for(const reverseRoom of [false,true]) {
+    const host=reverseWall?{from:house[1],to:house[0]}:{from:house[0],to:house[1]};
+    const rooms=[{polygon:reverseRoom?[...house].reverse():house}];
+    for(const [depth,turn] of [[0,false],[0.5e-9,false],[2e-9,true]]) {
+      assert.equal(porchTurnsCorner([[2,-6],[6,-6],[6,depth],[2,depth]].map(rotate),host,rooms),turn);
+    }
+  }
+}
+
 assert.deepEqual(domErrors, []);
 assert.deepEqual(escaped, []);
 """
@@ -310,5 +338,5 @@ assert.deepEqual(escaped, []);
 
 if __name__ == '__main__':
     assert shutil.which('node'), 'Node is required'
-    from twin_porch_clip_cases import cases
-    sys.exit(run(DRIVER, {'clips': cases()}, timeout=45))
+    from twin_porch_clip_cases import cases, turn_cases
+    sys.exit(run(DRIVER, {'clips': cases(), 'turns': turn_cases()}, timeout=45))
