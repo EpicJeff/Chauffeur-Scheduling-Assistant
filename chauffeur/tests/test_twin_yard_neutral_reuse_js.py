@@ -639,14 +639,28 @@ await test('grass_async_placements_are_byte_identical_to_sync_across_species_and
   const speciesList = Object.keys(GRASS_SPECIES);
   try {
     for (const { label, plan, kit: lotKit } of privateInput.grassFixtures) {
+      // One direct fresh-raster equality assertion + full field equality per fixture;
+      // rasterLawn does not depend on species or width_mm, so reuse the validated raster across the matrix.
+      let sharedRaster = null;
+      const freshSync = buildGrass(plan, lotKit, 'high', lawn);
+      let freshAsync;
+      try {
+        freshAsync = await buildGrassAsync(plan, lotKit, 'high', lawn, 0, { budgetMs: 8 });
+        assert.deepEqual(freshAsync.raster.data, freshSync.raster.data, `${label} fresh buildGrassAsync raster must equal buildGrass`);
+        assert.deepEqual(digestField(freshAsync), digestField(freshSync), `${label} fresh buildGrassAsync field must match buildGrass`);
+        sharedRaster = freshSync.raster;
+      } finally {
+        if (freshSync.mesh) disposeObject(freshSync.mesh);
+        if (freshAsync?.mesh) disposeObject(freshAsync.mesh);
+      }
       for (const type of speciesList) {
         for (const width_mm of [speciesWidthMm(type), Math.max(.5, speciesWidthMm(type) / 2)]) {
           const p = structuredClone(plan);
           p.site = { ...(p.site || {}), look: { ...(p.site?.look || {}), lawn: { ...(p.site?.look?.lawn || {}), type, width_mm } } };
-          const fSync = buildGrass(p, lotKit, 'high', lawn);
+          const fSync = buildGrass(p, lotKit, 'high', lawn, 0, { raster: sharedRaster });
           let fAsync;
           try {
-            fAsync = await buildGrassAsync(p, lotKit, 'high', lawn, 0, { budgetMs: 8 });
+            fAsync = await buildGrassAsync(p, lotKit, 'high', lawn, 0, { budgetMs: 8, raster: sharedRaster });
             assert.deepEqual(digestField(fAsync), digestField(fSync), `${label} ${type} width_mm=${width_mm} buildGrassAsync must match buildGrass`);
           } finally {
             if (fSync.mesh) disposeObject(fSync.mesh);

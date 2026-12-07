@@ -128,6 +128,55 @@ await test('restore_skips_disposed_owned_ranges',()=>{
  mesh.userData.disposed=true;calls.length=0;
  v.restore();assert.deepEqual(calls,[],'restore must skip disposed ownedRanges');
 });
+await test('hidden_pad_mask_avoids_redundant_rasters_on_repeated_apply_and_unrelated_refresh',async()=>{
+ const {buildGrass}=await import(file('static/twin/yard_grass.js'));
+ const {sampleLawn}=await import(file('static/twin/grass_lawn_texture.js'));
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const plan={buildings:[],materials:{},site:{lot:[[0,0],[80,0],[80,80],[0,80]],
+  terraces:[
+   {id:'padA',polygon:[[10,10],[24,10],[24,24],[10,24]],height:2,blend:4},
+   {id:'padB',polygon:[[46,46],[60,46],[60,60],[46,60]],height:2,blend:4},
+  ]}};
+ const src=new T.MeshStandardMaterial({color:'#58783b'});
+ const field=buildGrass(plan,{materials:{}},'high',src);
+ const root=new T.Group(),chair=new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial());
+ chair.userData={kind:'furniture',pieceId:'chair'};
+ root.add(field.mesh,chair);
+ const v=createPieceVisibility();
+ const tex=field.levels[0].material.userData.grassUniforms.grassLawn.value;
+ try{
+  const v0=tex.version;
+  v.set(['padA'],[]);v.apply(root);
+  assert.equal(tex.version,v0+1,'hiding first pad rasters once');
+  assert.ok(sampleLawn(field.raster,17,17)[0]<0,'padA hidden');
+  assert.ok(sampleLawn(field.raster,53,53)[0]>0,'padB open');
+
+  // Repeated apply with the same hidden pad does not re-raster.
+  v.apply(root);
+  assert.equal(tex.version,v0+1,'repeated apply with same hidden pad does not bump texture version');
+
+  // Unrelated visibility refresh (hiding a chair) does not re-raster.
+  v.set(['padA','chair'],[]);v.apply(root);
+  assert.equal(chair.visible,false);
+  assert.equal(tex.version,v0+1,'unrelated visibility refresh does not bump texture version');
+
+  // Hiding a second pad rasters exactly once (not clear + reapply).
+  v.set(['padA','chair','padB'],[]);v.apply(root);
+  assert.equal(tex.version,v0+2,'hiding a second pad rasters once');
+  assert.ok(sampleLawn(field.raster,17,17)[0]<0,'padA stays hidden');
+  assert.ok(sampleLawn(field.raster,53,53)[0]<0,'padB now hidden');
+
+  // Unhiding everything rasters once, and repeated empty apply does not bump.
+  v.set([],[]);v.apply(root);
+  assert.equal(tex.version,v0+3,'showing all pads rasters once');
+  assert.ok(sampleLawn(field.raster,17,17)[0]>0,'padA restored');
+  assert.ok(sampleLawn(field.raster,53,53)[0]>0,'padB restored');
+  v.apply(root);
+  assert.equal(tex.version,v0+3,'repeated empty apply does not bump texture version');
+ }finally{
+  disposeObject(field.mesh);chair.geometry.dispose();chair.material.dispose();src.dispose();
+ }
+});
 finish();
 """
 

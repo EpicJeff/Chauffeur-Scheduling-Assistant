@@ -191,6 +191,44 @@ function clumpTopHeight(species, lookVector) {
   return Math.max(BASE_GRASS_TOP, speciesTop(species) * 1.10 * heightGain * (1 + .12 * extraFuzz) + .15);
 }
 
+// Conservative pre-widen horizontal reach of any vertex in the clump geometry
+// under the field vertex shader's width, lean and fuzz deformations.
+function clumpHorizontalReach(geometry, lookVector) {
+  const rawX = Array.isArray(lookVector) ? lookVector[0] : lookVector?.x;
+  const rawY = Array.isArray(lookVector) ? lookVector[1] : lookVector?.y;
+  const rawZ = Array.isArray(lookVector) ? lookVector[2] : lookVector?.z;
+  const heightGain = Number.isFinite(rawX) ? Math.max(0, rawX) : 1;
+  const widthScale = Number.isFinite(rawY) ? Math.max(0, rawY) : 1;
+  const fuzzGain = Number.isFinite(rawZ) ? Math.max(0, rawZ) : 1;
+  const extraFuzz = Math.max(0, fuzzGain - 1);
+  const fuzzScale = .20 * extraFuzz * (.6 + .4 * Math.min(heightGain, 2.5));
+  const pos = geometry?.attributes?.position;
+  const shape = geometry?.attributes?.grassShape;
+  const roots = geometry?.attributes?.grassBladeRoot;
+  if (!pos || !shape || !roots) return geometry?.userData?.grassRadius ?? .35;
+  let maxR = 0;
+  for (let j = 0; j < pos.count; j++) {
+    const px = pos.getX(j), pz = pos.getZ(j);
+    const t = shape.getX(j), a = shape.getZ(j), baseLeanAttr = shape.getW(j);
+    const ox = roots.getX(j), oz = roots.getY(j);
+    const baseLean = baseLeanAttr * t * t;
+    const sa = Math.sin(a), ca = Math.cos(a);
+    const x = px + (px - ox - sa * baseLean) * (widthScale - 1) + sa * baseLean * (fuzzGain - 1);
+    const z = pz + (pz - oz - ca * baseLean) * (widthScale - 1) + ca * baseLean * (fuzzGain - 1);
+    const r = Math.hypot(x, z) + fuzzScale * t * t;
+    if (r > maxR) maxR = r;
+  }
+  return maxR;
+}
+
+function windSwayBound(lookVector, wind = null) {
+  const rawX = Array.isArray(lookVector) ? lookVector[0] : lookVector?.x;
+  const heightGain = Number.isFinite(rawX) ? Math.max(0, rawX) : 1;
+  const windHeight = heightGain <= 2 ? heightGain : 2 + (heightGain - 2) * .5;
+  const mag = wind ? Math.max(1, Math.hypot(wind.x, wind.y)) : 1;
+  return .28 * 1.4 * windHeight * mag;
+}
+
 // Shared across fields and previews. Tile disposal releases the currently attached
 // geometry; a generic scene disposer may also call dispose, so guard live users.
 const bladeGeometries = new Map();
@@ -688,6 +726,8 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
   let currentRaster = raster;
   let currentSpecies = species;
   let currentBlades = blades;
+  let currentBaseGeometry = baseGeometry;
+  let currentLookSeed = lawnLook.seed;
   let currentDensity = lawnDensity(lawnLook);
   let currentCover = cover;
   let currentCoverKey = cover?.key ?? null;
@@ -756,43 +796,61 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
     });
   }
 
-  let jointMesh = null;
-  const jointCount = joints.length / 16;
-  if (jointCount > 0) {
+  const createJointMesh = (jointArr, sampleRaster) => {
+    const count = jointArr.length / 16;
+    if (count <= 0) return null;
     const jointMat = grassMaterial(source, { field: false, shared: sharedUniforms });
-    const flags = new Float32Array(jointCount * 3);
+    const flags = new Float32Array(count * 3);
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-    for (let j = 0; j < jointCount; j++) {
-      const x = joints[j * 16 + 12], y = joints[j * 16 + 13], z = joints[j * 16 + 14];
-      flags[j * 3] = sampleLawn(raster, x, -z)[2];
+    for (let j = 0; j < count; j++) {
+      const x = jointArr[j * 16 + 12], y = jointArr[j * 16 + 13], z = jointArr[j * 16 + 14];
+      flags[j * 3] = sampleLawn(sampleRaster, x, -z)[2];
       flags[j * 3 + 1] = grassSeed(x, z);
       flags[j * 3 + 2] = 0;
       if (x < x0) x0 = x; if (x > x1) x1 = x;
       if (y < y0) y0 = y; if (y > y1) y1 = y;
       if (z < z0) z0 = z; if (z > z1) z1 = z;
     }
-    jointMesh = new THREE.InstancedMesh(baseGeometry, jointMat, 0);
-    useBladeGeometry(jointMesh, baseGeometry);
-    jointMesh.addEventListener('dispose', () => releaseBladeGeometry(jointMesh));
-    jointMesh.instanceMatrix = new THREE.InstancedBufferAttribute(joints, 16);
-    jointMesh.count = jointCount;
-    jointMesh.instanceColor = new THREE.InstancedBufferAttribute(flags, 3);
-    jointMesh.receiveShadow = true;
-    jointMesh.castShadow = false;
-    jointMesh.raycast = () => {};
-    jointMesh.frustumCulled = true;
-    jointMesh.userData.noOcclusion = true;
-    jointMesh.userData.yardGrass = true;
-    jointMesh.userData.reflectionExclude = true;
-    jointMesh.userData.weatherInstanceColor = true;
-    jointMesh.userData.grassJointMesh = true;
-    jointMesh.userData.grassFootprint = { x0, y0, z0, x1, y1, z1 };
-    jointMesh.userData.grassSpread = 1;
-    mesh.add(jointMesh);
-  }
+    const jm = new THREE.InstancedMesh(currentBaseGeometry, jointMat, 0);
+    useBladeGeometry(jm, currentBaseGeometry);
+    jm.addEventListener('dispose', () => releaseBladeGeometry(jm));
+    jm.instanceMatrix = new THREE.InstancedBufferAttribute(jointArr, 16);
+    jm.count = count;
+    jm.instanceColor = new THREE.InstancedBufferAttribute(flags, 3);
+    jm.receiveShadow = true;
+    jm.castShadow = false;
+    jm.raycast = () => {};
+    jm.frustumCulled = true;
+    jm.userData.noOcclusion = true;
+    jm.userData.yardGrass = true;
+    jm.userData.reflectionExclude = true;
+    jm.userData.weatherInstanceColor = true;
+    jm.userData.grassJointMesh = true;
+    jm.userData.grassFootprint = { x0, y0, z0, x1, y1, z1 };
+    jm.userData.grassSpread = 1;
+    return jm;
+  };
 
-  const tiles = jointMesh ? [...levels, jointMesh] : [...levels];
+  let jointMesh = createJointMesh(joints, raster);
+  let jointCount = jointMesh ? jointMesh.count : 0;
+  if (jointMesh) mesh.add(jointMesh);
+
+  let tiles = jointMesh ? [...levels, jointMesh] : [...levels];
   fitGrassBounds(tiles, lookVector, species);
+
+  // Conservative per-level horizontal culling expansion: pre-widen clump reach
+  // under current species + look, scaled by the level's max widening (outer / near,
+  // capped at FIELD_MAX_WIDEN), plus wind sway amplitude.
+  const levelPads = new Float64Array(layout.levels.length);
+  const updateLevelPads = (lv = sharedUniforms.grassLook.value) => {
+    const reach = clumpHorizontalReach(currentBaseGeometry, lv);
+    const windPad = windSwayBound(lv, sharedUniforms.grassWind.value);
+    for (let L = 0; L < layout.levels.length; L++) {
+      const widen = Math.min(FIELD_MAX_WIDEN, Math.max(1, layout.levels[L].outer / layout.near));
+      levelPads[L] = reach * widen + windPad;
+    }
+  };
+  updateLevelPads(lookVector);
 
   // Pre-allocated scratch for zero-allocation per-frame updates.
   const cameraPosition = new THREE.Vector3();
@@ -802,16 +860,20 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
   const frustum = new THREE.Frustum();
   const blockBox = new THREE.Box3();
   const camPlan = { x: (box.x0 + box.x1) * .5, y: (box.y0 + box.y1) * .5, lift: 0 };
+  let blockScratch = new Int32Array(Math.max(1, ...levels.map(t => t.geometry.attributes.grassBlock.count)) * 2);
+  let currentLevelPad = 0;
   const alwaysInView = () => true;
   const frustumInView = (x0, y0, x1, y1) => {
-    blockBox.min.set(x0, groundRange.min - .04, -y1);
-    blockBox.max.set(x1, groundRange.max - .04 + clumpHeight, -y0);
+    const p = currentLevelPad;
+    blockBox.min.set(x0 - p, groundRange.min - .04, -y1 - p);
+    blockBox.max.set(x1 + p, groundRange.max - .04 + clumpHeight, -y0 + p);
     blockBox.applyMatrix4(mesh.matrixWorld);
     return frustum.intersectsBox(blockBox);
   };
   let lastUsedFrustum = false;
 
   const ensureBlockCapacity = () => {
+    let maxCap = blockScratch.length >> 1;
     for (let L = 0; L < levels.length; L++) {
       const needed = ringMaxBlocks(layout, L);
       const attr = levels[L].geometry.attributes.grassBlock;
@@ -820,21 +882,24 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
         nextAttr.setUsage(THREE.DynamicDrawUsage);
         levels[L].geometry.setAttribute('grassBlock', nextAttr);
       }
+      const cap = levels[L].geometry.attributes.grassBlock.count;
+      if (cap > maxCap) maxCap = cap;
     }
+    if (maxCap * 2 > blockScratch.length) blockScratch = new Int32Array(maxCap * 2);
   };
 
   const fillBlocks = inView => {
     for (let L = 0; L < levels.length; L++) {
       const tile = levels[L];
       const stride = layout.levels[L].stride;
-      const list = levelBlocks(layout, L, camPlan, inView);
+      currentLevelPad = levelPads[L];
       const attr = tile.geometry.attributes.grassBlock;
+      const blocks = Math.min(levelBlocks(layout, L, camPlan, inView, blockScratch), attr.count);
       const arr = attr.array;
-      const blocks = Math.min(list.length >> 1, attr.count);
       for (let i = 0; i < blocks; i++) {
         const o = i * 3;
-        arr[o] = list[i * 2];
-        arr[o + 1] = list[i * 2 + 1];
+        arr[o] = blockScratch[i * 2];
+        arr[o + 1] = blockScratch[i * 2 + 1];
         arr[o + 2] = stride;
       }
       if (blocks > 0) attr.needsUpdate = true;
@@ -865,6 +930,11 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
     sharedUniforms.grassLawnXform.value.set(...lawnTextureTransform(nextRaster));
     const nextPoly = nextPlan.site?.lot;
     if (nextPoly?.length >= 3) {
+      const nextSalt = lawnSalt(nextPoly, currentLookSeed);
+      if (nextSalt !== salt) {
+        salt = nextSalt;
+        sharedUniforms.grassSalt.value = salt;
+      }
       const nextLot = prepared(nextPoly, SKIRT);
       if (nextLot.x0 !== box.x0 || nextLot.y0 !== box.y0 || nextLot.x1 !== box.x1 || nextLot.y1 !== box.y1) {
         box.x0 = nextLot.x0; box.y0 = nextLot.y0; box.x1 = nextLot.x1; box.y1 = nextLot.y1;
@@ -872,6 +942,7 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
         sharedUniforms.grassOrigin.value.set(layout.origin[0], layout.origin[1]);
         sharedUniforms.grassCell0.value = layout.cell0;
         ensureBlockCapacity();
+        updateLevelPads();
         fillBlocks(lastUsedFrustum ? frustumInView : alwaysInView);
       }
     }
@@ -883,9 +954,12 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
     return nextRaster;
   };
 
-  const reraster = (nextPlan = currentPlan, { cover: nextCover = currentCover, hiddenPads: nextHidden = currentHiddenPads } = {}) => {
+  const reraster = (nextPlan = currentPlan, { cover: nextCover = currentCover, hiddenPads: nextHidden = currentHiddenPads, raster: precomputed = null, channels = null } = {}) => {
     const pads = [...new Set(nextHidden || [])].sort();
-    const nextRaster = rasterLawn(nextPlan, { cover: nextCover, hiddenPads: pads, reachSpread: 1 });
+    const nextRaster = precomputed || rasterLawn(nextPlan, {
+      cover: nextCover, hiddenPads: pads, reachSpread: 1,
+      previous: channels ? currentRaster : null, channels,
+    });
     return applyRaster(nextPlan, nextRaster, nextCover, pads);
   };
 
@@ -893,13 +967,38 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
     const pads = [...new Set(ids || [])].sort();
     const nextKey = pads.join('\0');
     if (nextKey === currentHiddenKey) return;
-    reraster(currentPlan, { cover: currentCover, hiddenPads: pads });
+    reraster(currentPlan, { cover: currentCover, hiddenPads: pads, channels: ['r'] });
   };
 
   const setSkyCover = nextCover => {
     if (nextCover && typeof nextCover.open !== 'function') return;
     if (nextCover === currentCover || (nextCover?.key && nextCover.key === currentCoverKey)) return;
-    reraster(currentPlan, { cover: nextCover, hiddenPads: currentHiddenPads });
+    reraster(currentPlan, { cover: nextCover, hiddenPads: currentHiddenPads, channels: ['b'] });
+  };
+
+  const buildJointMesh = (nextPlan = currentPlan, sampleRaster = currentRaster) => {
+    const hasPaverJoints = (nextPlan.site?.hardscape || []).some(h => h.kind === 'path' && paverSettings(h)?.joint === 'grass');
+    const nextJoints = hasPaverJoints ? jointClumps(nextPlan, 1, TIERS[tier].lawnBlades, grassCovers(nextPlan), currentSpecies) : new Float32Array();
+    return createJointMesh(nextJoints, sampleRaster);
+  };
+
+  const replaceJointMesh = nextJointMesh => {
+    if (jointMesh === nextJointMesh) return;
+    if (jointMesh) {
+      mesh.remove(jointMesh);
+      releaseBladeGeometry(jointMesh);
+    }
+    jointMesh = nextJointMesh || null;
+    jointCount = jointMesh ? jointMesh.count : 0;
+    if (jointMesh) {
+      mesh.add(jointMesh);
+      fitGrassBounds([jointMesh], sharedUniforms.grassLook.value, currentSpecies);
+    }
+    tiles = jointMesh ? [...levels, jointMesh] : [...levels];
+    result.tiles = tiles;
+    result.jointMesh = jointMesh;
+    result.jointInstances = jointCount;
+    result.draws = tiles.length + (fringeExtra ? 1 : 0);
   };
 
   mesh.userData.padIds = (plan.site?.terraces || []).map(p => p.id).filter(Boolean);
@@ -908,6 +1007,7 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
   mesh.userData.reraster = reraster;
   mesh.userData.applyLawnLook = (nextLook, nextSpecies, nextBlades, nextLookVector) => {
     const nextDensity = lawnDensity(nextLook);
+    currentLookSeed = nextLook.seed;
     const nextSalt = lawnSalt(currentPlan.site?.lot, nextLook.seed);
     clumpHeight = clumpTopHeight(nextSpecies, nextLookVector);
     if (nextSalt !== salt) {
@@ -918,19 +1018,21 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
     if (geometryChanged) {
       currentSpecies = nextSpecies;
       currentBlades = nextBlades;
-      const nextBase = bladeGeometry(nextSpecies, nextBlades);
-      for (const tile of levels) swapFieldBaseGeometry(tile, nextBase);
+      currentBaseGeometry = bladeGeometry(nextSpecies, nextBlades);
+      for (const tile of levels) swapFieldBaseGeometry(tile, currentBaseGeometry);
     }
+    updateLevelPads(nextLookVector);
     if (geometryChanged || nextDensity !== currentDensity) {
       currentDensity = nextDensity;
       layout = fieldLayout({ box, density: currentDensity, bladesPerClump: currentBlades, tier });
       sharedUniforms.grassCell0.value = layout.cell0;
       ensureBlockCapacity();
+      updateLevelPads(nextLookVector);
       fillBlocks(lastUsedFrustum ? frustumInView : alwaysInView);
     }
   };
 
-  return {
+  const result = {
     tier, growsGrass: true, jointInstances: jointCount, draws: tiles.length, regions: 1,
     animated: true, limited: false, mesh, tiles, levels, jointMesh, spread: 1,
     get instances() {
@@ -943,6 +1045,10 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
       for (let i = 0; i < tiles.length; i++) tileTotal += tiles[i].count;
       fringeExtra = Math.max(0, v - tileTotal);
     },
+    setFringe(count) {
+      fringeExtra = Math.max(0, count);
+      result.draws = tiles.length + (fringeExtra ? 1 : 0);
+    },
     get bladesPerClump() { return this.tiles[0]?.geometry?.userData?.grassGeometry?.blades ?? currentBlades; },
     get trianglesPerClump() { return this.tiles[0]?.geometry?.userData?.grassGeometry?.triangles ?? clumpTriangles(currentSpecies, currentBlades); },
     get layout() { return layout; },
@@ -950,16 +1056,22 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
     get salt() { return salt; },
     get groundRange() { return groundRange; },
     get clumpHeight() { return clumpHeight; },
+    get hiddenPads() { return currentHiddenPads.slice(); },
+    blockPad(level) { return levelPads[level] || 0; },
     placedClumps() {
       let total = jointCount;
       for (let L = 0; L < layout.levels.length; L++) {
-        total += (levelBlocks(layout, L, camPlan, alwaysInView).length >> 1) * BLOCK_CELLS_SQ;
+        total += levelBlocks(layout, L, camPlan, alwaysInView, blockScratch) * BLOCK_CELLS_SQ;
       }
       return total;
     },
     update(seconds, weather, bearing, camera) {
       sharedUniforms.grassTime.value = seconds;
-      if (weather) sharedUniforms.grassWind.value.set(...windVector(weather, bearing, { grass: true }));
+      if (weather) {
+        const w = windVector(weather, bearing, { grass: true });
+        sharedUniforms.grassWind.value.set(w[0], w[1]);
+        if (w[0] * w[0] + w[1] * w[1] > 1) updateLevelPads();
+      }
       if (camera) {
         camera.getWorldPosition(cameraPosition);
         mesh.updateWorldMatrix(true, true);
@@ -983,10 +1095,13 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
     reraster,
     setHiddenPads,
     setSkyCover,
+    buildJointMesh,
+    replaceJointMesh,
   };
+  return result;
 }
 
-export function buildGrass(plan, kit, tier, source, fringeCount = 0, { cover = null, hiddenPads = [] } = {}) {
+export function buildGrass(plan, kit, tier, source, fringeCount = 0, { cover = null, hiddenPads = [], raster = null } = {}) {
   const lawnLook = resolvedLook('lawn', plan.site?.look?.lawn);
   const species = grassSpecies(lawnLook.type), blades = coverageBlades(species, widthGain(species, lawnWidthMm(lawnLook)));
   const triangles = clumpTriangles(species, blades);
@@ -994,13 +1109,13 @@ export function buildGrass(plan, kit, tier, source, fringeCount = 0, { cover = n
   if (!FIELD_TIERS[tier] || !TIERS[tier]?.lawnBlades || !growsGrass || !polygon?.length) {
     return createEmptyGrassResult(tier, growsGrass, blades, triangles);
   }
-  const raster = rasterLawn(plan, { cover, hiddenPads, reachSpread: 1 });
+  const builtRaster = raster || rasterLawn(plan, { cover, hiddenPads, reachSpread: 1 });
   const hasPaverJoints = (plan.site?.hardscape || []).some(h => h.kind === 'path' && paverSettings(h)?.joint === 'grass');
   const joints = hasPaverJoints ? jointClumps(plan, 1, TIERS[tier].lawnBlades, grassCovers(plan), species) : new Float32Array();
-  return buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover, hiddenPads });
+  return buildGrassFieldHost(plan, kit, tier, source, builtRaster, joints, { cover, hiddenPads });
 }
 
-export async function buildGrassAsync(plan, kit, tier, source, fringeCount = 0, { budgetMs = 16, cover = null, hiddenPads = [] } = {}) {
+export async function buildGrassAsync(plan, kit, tier, source, fringeCount = 0, { budgetMs = 16, cover = null, hiddenPads = [], raster = null } = {}) {
   const yieldSlice = () => new Promise(resolve => setTimeout(resolve, 0));
   let sliceStart = performance.now();
   const lawnLook = resolvedLook('lawn', plan.site?.look?.lawn);
@@ -1010,10 +1125,10 @@ export async function buildGrassAsync(plan, kit, tier, source, fringeCount = 0, 
   if (!FIELD_TIERS[tier] || !TIERS[tier]?.lawnBlades || !growsGrass || !polygon?.length) {
     return createEmptyGrassResult(tier, growsGrass, blades, triangles);
   }
-  const raster = rasterLawn(plan, { cover, hiddenPads, reachSpread: 1 });
+  const builtRaster = raster || rasterLawn(plan, { cover, hiddenPads, reachSpread: 1 });
   if (performance.now() - sliceStart >= budgetMs) { await yieldSlice(); sliceStart = performance.now(); }
   const hasPaverJoints = (plan.site?.hardscape || []).some(h => h.kind === 'path' && paverSettings(h)?.joint === 'grass');
   const joints = hasPaverJoints ? jointClumps(plan, 1, TIERS[tier].lawnBlades, grassCovers(plan), species) : new Float32Array();
   if (performance.now() - sliceStart >= budgetMs) { await yieldSlice(); }
-  return buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover, hiddenPads });
+  return buildGrassFieldHost(plan, kit, tier, source, builtRaster, joints, { cover, hiddenPads });
 }

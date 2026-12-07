@@ -71,8 +71,12 @@ await test('cancel and refused saves restore the authored preview',async()=>{
  const cut=host.querySelector('[name="lawn_cut"]');cut.value='.9';await fire(cut,'input');await fire(cut,'change');
  assert.equal(previews.at(-1).site.look,undefined);assert.equal(cut.value,'0.33');assert.deepEqual(errors,['Not saved']);
 });
-await test('seed and density only apply on release and type writes only the species and preserves sliders',async()=>{
- const m=make();for(const [key,value] of [['seed','42'],['blades_per_sqft',String(toSlider(300,25,5000))]]){const c=control(m,'lawn',key);c.value=value;await fire(c,'input');assert.equal(m.previews.length,0);await fire(c,'change');}
+await test('seed applies on release while density previews live and type writes only the species',async()=>{
+ const m=make();
+ const seedCtrl=control(m,'lawn','seed');seedCtrl.value='42';await fire(seedCtrl,'input');assert.equal(m.previews.length,0);await fire(seedCtrl,'change');
+ const densCtrl=control(m,'lawn','blades_per_sqft');densCtrl.value=String(toSlider(300,25,5000));await fire(densCtrl,'input');
+ assert.equal(m.previews.length,1);assert.equal(m.previews.at(-1).site.look.lawn.blades_per_sqft,300);assert.equal(m.sent.length,1);
+ await fire(densCtrl,'change');
  assert.equal(m.sent.length,2);await click(button(card(m,'lawn'),'Perennial ryegrass'));
  assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'lawn',values:{type:'perennial_ryegrass'}});
  assert.equal(m.plan.site.look.lawn.blades_per_sqft,300);assert.equal(m.plan.site.look.lawn.seed,42);
@@ -81,6 +85,62 @@ await test('seed and density only apply on release and type writes only the spec
  assert.equal(button(card(m,'lawn'),'Kentucky bluegrass').getAttribute('aria-pressed'),'false');
  await click(button(card(m,'lawn'),'New seed'));assert.equal(m.sent.at(-1).part,'lawn');assert.ok(Number.isInteger(m.sent.at(-1).values.seed));
  await click(button(card(m,'lawn'),'Reset'));assert.deepEqual(m.sent.at(-1),{op:'set_yard_look',part:'lawn',replace:true,values:{}});
+});
+await test('density drag previews live on mounted field keeps level meshes saves once and restores on cancel',async()=>{
+ const {buildGrass}=await import(file('static/twin/yard_grass.js'));
+ const {applyYardLook}=await import(file('static/twin/yard_look.js'));
+ const {cellSize}=await import(file('static/twin/grass_field.js'));
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const plan={materials:{lawn:{color:'#58783b'},water:{color:'#abcdef'}},buildings:[],site:{lot:[[0,0],[80,0],[80,70],[0,70]]}};
+ const src=new THREE.MeshStandardMaterial({color:'#58783b'});
+ const field=buildGrass(plan,{materials:{}},'high',src);
+ const host=new Element(),sent=[],owned=[];document.body.append(host);
+ houseMaterialsShelf(host,{id:'house',materials:{}},{getPlan:()=>plan,getKit:()=>({}),library,canEdit:()=>true,ownSlot:r=>owned.push(r),
+  op:async o=>{sent.push(o);Object.assign(plan,applyLocal(plan,o).plan);applyYardLook(field.mesh,plan);},report:e=>{throw e;},
+  previewYardLook:p=>applyYardLook(field.mesh,p),getTier:()=>'high',grassDensityBudget:()=>null,grassStats:()=>null,settingsRequest:async()=>({})});
+ try{
+  const slider=host.querySelector('[data-yard-look="lawn"] [name="lawn_blades_per_sqft"]');
+  const meshesBefore=field.levels.slice();
+  const u=field.levels[0].material.userData.grassUniforms;
+  const cell0Init=field.layout.cell0;
+  assert.equal(u.grassCell0.value,cell0Init);
+
+  // Live input drag updates cell0/layout with the same level mesh objects and zero saves.
+  slider.value=String(toSlider(1800,25,5000));await fire(slider,'input');
+  assert.equal(sent.length,0);
+  field.levels.forEach((m,i)=>assert.equal(m,meshesBefore[i],'level mesh preserved during Density drag'));
+  const cell0High=cellSize(1800,field.bladesPerClump);
+  assert.ok(Math.abs(field.layout.cell0-cell0High)<1e-9,'layout.cell0 updated live');
+  assert.ok(Math.abs(u.grassCell0.value-cell0High)<1e-9,'grassCell0 uniform updated live');
+  assert.ok(field.layout.cell0<cell0Init);
+
+  // Release saves once.
+  await fire(slider,'change');
+  assert.equal(sent.length,1);
+  assert.deepEqual(sent[0],{op:'set_yard_look',part:'lawn',values:{blades_per_sqft:1800}});
+  assert.equal(plan.site.look.lawn.blades_per_sqft,1800);
+  field.levels.forEach((m,i)=>assert.equal(m,meshesBefore[i],'level mesh preserved after Density release'));
+
+  // Another drag followed by Escape cancels and restores saved density without saving.
+  slider.value=String(toSlider(120,25,5000));await fire(slider,'input');
+  assert.ok(Math.abs(field.layout.cell0-cellSize(120,field.bladesPerClump))<1e-9);
+  await fire(slider,'keydown',{key:'Escape'});
+  assert.equal(sent.length,1,'cancel sends no op');
+  assert.ok(Math.abs(field.layout.cell0-cell0High)<1e-9,'Escape restores layout.cell0');
+  assert.ok(Math.abs(u.grassCell0.value-cell0High)<1e-9,'Escape restores grassCell0 uniform');
+  field.levels.forEach((m,i)=>assert.equal(m,meshesBefore[i],'level mesh preserved after Escape cancel'));
+
+  // Drag followed by pointercancel also restores.
+  slider.value=String(toSlider(3000,25,5000));await fire(slider,'input');
+  assert.ok(Math.abs(field.layout.cell0-cellSize(3000,field.bladesPerClump))<1e-9);
+  await fire(slider,'pointercancel');
+  assert.equal(sent.length,1,'pointercancel sends no op');
+  assert.ok(Math.abs(field.layout.cell0-cell0High)<1e-9,'pointercancel restores layout.cell0');
+ }finally{
+  owned.forEach(r=>r.dispose());
+  disposeObject(field.mesh);
+  src.dispose();
+ }
 });
 await test('saving a slider canonicalizes the saved legacy type and keeps other fields',()=>{
  const plan={buildings:[],site:{look:{lawn:{type:'meadow',cut:.7,scale:.5}}}};

@@ -276,8 +276,18 @@ await fieldTest('pad_tops_blends_and_ground_outside_blends_grow_at_their_own_hei
  assert.deepEqual(B.grassCovers(p),[]);
  const f=buildField(p),hits=Array(4).fill(0);let slopes=0,outside=0;
  for(const c of sampleGrid(f,{step:3})){
-  const h=groundAt(p,c.x,c.y);assert.ok(Math.abs(c.z-(h-.04))<.12,`${c.x},${c.y}: ${c.z} vs ${h-.04}`);
-  p.site.terraces.forEach((pad,i)=>{if(inPolygon(pad.polygon,c.x,c.y)){hits[i]++;assert.ok(Math.abs(c.z-(pad.height-.04))<.12);}});
+  const h=groundAt(p,c.x,c.y);
+  // Half-float storage plus bilinear interpolation across a slope break adds up to ~0.04 ft at steep blends (<=0.025 ft elsewhere).
+  const atSteepBlend=p.site.terraces.some(pad=>{
+   const a=pad.polygon[0],b=pad.polygon[2];
+   const dx=Math.max(a[0]-c.x,0,c.x-b[0]),dy=Math.max(a[1]-c.y,0,c.y-b[1]);
+   const outD=Math.hypot(dx,dy);
+   const onRim=dx===0&&dy===0&&Math.min(c.x-a[0],b[0]-c.x,c.y-a[1],b[1]-c.y)<=f.raster.texel;
+   return pad.height>=4&&(onRim||(outD>0&&outD<=pad.blend+f.raster.texel));
+  });
+  const tol=atSteepBlend?.05:.025;
+  assert.ok(Math.abs(c.z-(h-.04))<tol,`${c.x},${c.y}: ${c.z} vs ${h-.04} (tol ${tol})`);
+  p.site.terraces.forEach((pad,i)=>{if(inPolygon(pad.polygon,c.x,c.y)){hits[i]++;assert.ok(Math.abs(c.z-(pad.height-.04))<tol);}});
   if(h>0&&!p.site.terraces.some(pad=>inPolygon(pad.polygon,c.x,c.y)))slopes++;
   if(c.y>43&&c.y<44){assert.equal(h,0);outside++;}
   const v=new THREE.Vector3(c.x,c.z,-c.y);assert.ok(bounds(f).containsPoint(v));
@@ -459,7 +469,7 @@ await fieldTest('high_budget_build_cost_is_printed',()=>{
  release(buildField(p));const samples=[];for(let i=0;i<5;i++){const start=performance.now(),f=buildField(p);samples.push(performance.now()-start);release(f);}
  const start=performance.now(),f=buildField(empty);const ms=performance.now()-start;
  console.log(`GRASS_BUILD high covered_ms=${samples.map(n=>n.toFixed(2)).join(',')} full_ms=${ms.toFixed(2)} full_instances=${f.instances}`);
- assert.ok([...samples].sort((a,b)=>a-b)[2]<150,'high-budget median stays below 150ms');
+ assert.ok([...samples].sort((a,b)=>a-b)[2]<100,'high-budget median stays below 100ms');
  assert.ok(ms<100,'full-budget build stays below 100ms');release(f);
 });
 finish();

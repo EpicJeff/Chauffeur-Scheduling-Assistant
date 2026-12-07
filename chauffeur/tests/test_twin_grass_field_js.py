@@ -116,6 +116,33 @@ test('blocks_cover_every_visible_clump', () => {
   assert.equal(F.levelBlocks(layout, 0, {x: 50, y: 50, lift: 0}, () => false).length, 0);
 });
 
+test('levelBlocks_typed_out_matches_array_form_across_cameras_and_levels', () => {
+  const layout = F.fieldLayout({box: {x0: -50, y0: -50, x1: 150, y1: 150}, density: 600, bladesPerClump: 5, tier: 'high'});
+  const cameras = [
+    {x: 50, y: 50, lift: 5},
+    {x: -40, y: 140, lift: 0},
+    {x: 50, y: 50, lift: 40},
+    {x: 10, y: 20, lift: 90},
+    {x: 50, y: 50, lift: 200},
+  ];
+  const halfView = (x0, y0, x1, y1) => x1 >= 30 && y1 >= 10;
+  const i32 = new Int32Array(10000);
+  const f32 = new Float32Array(10000);
+  for (const cam of cameras) {
+    for (let L = 0; L < layout.levels.length; L++) {
+      for (const inView of [undefined, halfView, () => false]) {
+        const expected = F.levelBlocks(layout, L, cam, inView);
+        const nI32 = F.levelBlocks(layout, L, cam, inView, i32);
+        const nF32 = F.levelBlocks(layout, L, cam, inView, f32);
+        assert.equal(nI32, expected.length / 2, `Int32Array count mismatch cam=${JSON.stringify(cam)} L=${L}`);
+        assert.equal(nF32, expected.length / 2, `Float32Array count mismatch cam=${JSON.stringify(cam)} L=${L}`);
+        assert.deepEqual(Array.from(i32.subarray(0, nI32 * 2)), expected);
+        assert.deepEqual(Array.from(f32.subarray(0, nF32 * 2)), expected);
+      }
+    }
+  }
+});
+
 test('shader_source_carries_the_contract', () => {
   for (const name of ['grassMix', 'grassCellHash', 'grassCellLevel', 'grassCellSeed', 'grassCell(', 'grassCellRoot', 'grassClumpScale', 'grassRingOwns'])
     assert.ok(F.GRASS_FIELD_GLSL.includes(name), name);

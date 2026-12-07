@@ -283,6 +283,38 @@ lawnTest('fixture_timing_total_and_channel_split',()=>{
  assert.ok(r.ms<150,`raster median ${r.ms}ms exceeds 150ms`);
  for(const key of ['r','g','b','a','pack'])assert.ok(Number.isFinite(r.timings[key]));
 });
+lawnTest('partial_channel_updates_equal_full_raster_bit_for_bit',()=>{
+ const p=fixture();
+ p.buildings[0].roof={sections:[{id:'roof',kind:'gable',rect:[0,0,24,24],plate:8,pitch:4,ridge:'x',overhang:2}]};
+ const coverA=createSkyCover(p);
+ const base=L.rasterLawn(p,{cover:coverA});
+
+ // Sky-cover change: B-only partial update equals full raster bit for bit (including over terraced ground).
+ const pMovedRoof=structuredClone(p);
+ pMovedRoof.buildings[0].position=[45,12];
+ const coverB=createSkyCover(pMovedRoof);
+ const partialB=L.rasterLawn(p,{cover:coverB,previous:base,channels:['b']});
+ const fullB=L.rasterLawn(p,{cover:coverB});
+ assert.deepEqual(partialB.data,fullB.data,'B-only partial update must equal full raster bit for bit');
+ assert.equal(partialB.timings.r,0);assert.equal(partialB.timings.g,0);assert.equal(partialB.timings.a,0);
+
+ // Clearing sky cover back to null via B-only partial update equals full raster bit for bit.
+ const partialNullB=L.rasterLawn(p,{cover:null,previous:partialB,channels:['b']});
+ const fullNullB=L.rasterLawn(p,{cover:null});
+ assert.deepEqual(partialNullB.data,fullNullB.data,'B-only partial clear must equal full raster bit for bit');
+
+ // Hidden-pad toggle: R+A partial update and R-only partial update equal full raster bit for bit.
+ const partialRA=L.rasterLawn(p,{cover:coverA,hiddenPads:['pad'],previous:base,channels:['r','a']});
+ const partialR=L.rasterLawn(p,{cover:coverA,hiddenPads:['pad'],previous:base,channels:['r']});
+ const fullPad=L.rasterLawn(p,{cover:coverA,hiddenPads:['pad']});
+ assert.deepEqual(partialRA.data,fullPad.data,'R+A partial update must equal full raster bit for bit');
+ assert.deepEqual(partialR.data,fullPad.data,'R-only partial update must equal full raster bit for bit');
+ assert.equal(partialRA.timings.g,0);assert.equal(partialRA.timings.b,0);
+
+ // Restoring hidden pad back to [] via R+A partial update equals original base bit for bit.
+ const restoredRA=L.rasterLawn(p,{cover:coverA,hiddenPads:[],previous:partialRA,channels:['r','a']});
+ assert.deepEqual(restoredRA.data,base.data,'R+A restore must equal original raster bit for bit');
+});
 console.log(JSON.stringify(lawnResults));
 """
 

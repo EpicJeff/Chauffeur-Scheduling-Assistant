@@ -121,16 +121,17 @@ await test('update_fills_blocks_matching_levelBlocks_and_has_no_allocation_growt
       new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
     );
     const box = new THREE.Box3();
-    const inView = (x0, y0, x1, y1) => {
-      box.min.set(x0, field.groundRange.min - 0.04, -y1);
-      box.max.set(x1, field.groundRange.max - 0.04 + field.clumpHeight, -y0);
-      box.applyMatrix4(field.mesh.matrixWorld);
-      return frustum.intersectsBox(box);
-    };
-
     let totalBlocks = 0;
     for (let lv = 0; lv < field.levels.length; lv++) {
       const mesh = field.levels[lv];
+      const pad = field.blockPad(lv);
+      assert.ok(pad > 0, `level ${lv} has positive horizontal culling pad`);
+      const inView = (x0, y0, x1, y1) => {
+        box.min.set(x0 - pad, field.groundRange.min - 0.04, -y1 - pad);
+        box.max.set(x1 + pad, field.groundRange.max - 0.04 + field.clumpHeight, -y0 + pad);
+        box.applyMatrix4(field.mesh.matrixWorld);
+        return frustum.intersectsBox(box);
+      };
       const expected = F.levelBlocks(field.layout, lv, camPlan, inView);
       const expectedBlocks = expected.length / 2;
       totalBlocks += expectedBlocks;
@@ -145,18 +146,38 @@ await test('update_fills_blocks_matching_levelBlocks_and_has_no_allocation_growt
     }
     assert.ok(totalBlocks > 0, 'camera at lot centre sees blocks');
 
-    // Verify zero buffer reallocation and bounded heap over 100 updates.
+    // Verify zero buffer reallocation and zero per-frame block-list array allocations over 100 updates + placedClumps.
     const initialAttrs = field.levels.map(m => m.geometry.attributes.grassBlock);
     const initialArrays = initialAttrs.map(a => a.array);
     for (let i = 0; i < 10; i++) field.update(2 + i * 0.1, null, 180, camera);
-    const heapBefore = process.memoryUsage().heapUsed;
-    for (let i = 0; i < 100; i++) {
-      camera.position.set((55 + Math.sin(i * 0.1) * 8) * FT, 12 * FT, (-50 + Math.cos(i * 0.1) * 8) * FT);
-      camera.lookAt(55 * FT, 0, -70 * FT);
-      camera.updateMatrixWorld(true);
-      field.update(3 + i * 0.016, null, 180, camera);
+    let arrayAllocs = 0;
+    const origPush = Array.prototype.push;
+    const origFrom = Array.from;
+    const origSlice = Array.prototype.slice;
+    const origConcat = Array.prototype.concat;
+    Array.prototype.push = function(...args) { arrayAllocs++; return origPush.apply(this, args); };
+    Array.from = function(...args) { arrayAllocs++; return origFrom.apply(this, args); };
+    Array.prototype.slice = function(...args) { arrayAllocs++; return origSlice.apply(this, args); };
+    Array.prototype.concat = function(...args) { arrayAllocs++; return origConcat.apply(this, args); };
+    let heapBefore, heapAfter, placed = 0;
+    try {
+      heapBefore = process.memoryUsage().heapUsed;
+      for (let i = 0; i < 100; i++) {
+        camera.position.set((55 + Math.sin(i * 0.1) * 8) * FT, 12 * FT, (-50 + Math.cos(i * 0.1) * 8) * FT);
+        camera.lookAt(55 * FT, 0, -70 * FT);
+        camera.updateMatrixWorld(true);
+        field.update(3 + i * 0.016, null, 180, camera);
+        placed = field.placedClumps();
+      }
+      heapAfter = process.memoryUsage().heapUsed;
+    } finally {
+      Array.prototype.push = origPush;
+      Array.from = origFrom;
+      Array.prototype.slice = origSlice;
+      Array.prototype.concat = origConcat;
     }
-    const heapAfter = process.memoryUsage().heapUsed;
+    assert.ok(placed > 0, 'placedClumps returns positive count');
+    assert.equal(arrayAllocs, 0, `per-frame update/placedClumps must allocate zero block-list arrays (got ${arrayAllocs})`);
     field.levels.forEach((m, i) => {
       assert.equal(m.geometry.attributes.grassBlock, initialAttrs[i], 'grassBlock attribute identity preserved');
       assert.equal(m.geometry.attributes.grassBlock.array, initialArrays[i], 'grassBlock Float32Array never reallocated');
@@ -347,6 +368,229 @@ await test('reraster_and_paver_joints_work_cleanly', () => {
     disposeObject(field.mesh);
     src.dispose();
   }
+});
+
+await test('block_culling_covers_deformed_blades_for_ortho_top_camera_with_and_without_wind', () => {
+  const plan = {units: 'ft', buildings: [], materials: {}, site: {lot: square(0, 0, 100, 100)}};
+  const src = lawnMat();
+  const field = B.buildGrass(plan, kit(), 'high', src);
+  try {
+    field.mesh.scale.setScalar(FT);
+    field.mesh.updateMatrixWorld(true);
+    const {layout, raster, salt} = field;
+    const baseGeo = field.levels[0].geometry.userData.grassBaseGeometry;
+    const posAttr = baseGeo.attributes.position;
+    const shapeAttr = baseGeo.attributes.grassShape;
+    const rootAttr = baseGeo.attributes.grassBladeRoot;
+    const look = field.levels[0].material.userData.grassUniforms.grassLook.value;
+    const fract = x => x - Math.floor(x);
+    const vWorld = new THREE.Vector3();
+
+    // Orthographic top camera 60 ft up, default look; place frustum edge right beside a Level-2 block edge.
+    const l2 = layout.levels[2];
+    const blockEdgeX = layout.origin[0] + Math.ceil((50 - layout.origin[0]) / l2.block) * l2.block;
+    const halfW = 16, halfH = 12;
+    const cam = new THREE.OrthographicCamera(-halfW * FT, halfW * FT, halfH * FT, -halfH * FT, 0.1, 500);
+    cam.up.set(0, 0, -1);
+
+    const cases = [
+      {label: 'no_wind', weather: {neutral: true}, time: 0},
+      {label: 'max_wind', weather: {windMps: 15, windToDeg: 90}, time: 1.5},
+    ];
+    for (const {label, weather, time} of cases) {
+      // Shift camera so the right frustum edge sits 0.4 ft left of blockEdgeX:
+      // block [blockEdgeX, blockEdgeX + l2.block] has roots outside the frustum whose widened/swayed blades enter it.
+      const cx = blockEdgeX - halfW - 0.4;
+      const cy = 50;
+      cam.position.set(cx * FT, 60 * FT, -cy * FT);
+      cam.lookAt(cx * FT, 0, -cy * FT);
+      cam.updateMatrixWorld(true);
+      cam.updateProjectionMatrix();
+
+      field.update(time, weather, 180, cam);
+      const wind = field.levels[0].material.userData.grassUniforms.grassWind.value;
+      const frustum = new THREE.Frustum().setFromProjectionMatrix(
+        new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)
+      );
+      const inv = field.mesh.matrixWorld.clone().invert();
+      const camLocal = cam.position.clone().applyMatrix4(inv);
+      const camPlan = {x: camLocal.x, y: -camLocal.z, lift: Math.max(0, camLocal.y - field.groundRange.max)};
+
+      let missed = 0;
+      let checkedBlocks = 0;
+      for (let L = 0; L < layout.levels.length; L++) {
+        const ring = layout.levels[L];
+        const tile = field.levels[L];
+        const emitted = new Set();
+        const emittedCount = tile.count / (F.BLOCK_CELLS * F.BLOCK_CELLS);
+        const arr = tile.geometry.attributes.grassBlock.array;
+        for (let i = 0; i < emittedCount; i++) emitted.add(`${arr[i * 3]},${arr[i * 3 + 1]}`);
+
+        const allRingBlocks = F.levelBlocks(layout, L, camPlan);
+        for (let b = 0; b < allRingBlocks.length; b += 2) {
+          const bx = allRingBlocks[b], by = allRingBlocks[b + 1];
+          if (emitted.has(`${bx},${by}`)) continue;
+          checkedBlocks++;
+          // Check every live clump in this culled block via CPU mirror of the vertex shader.
+          for (let local = 0; local < F.BLOCK_CELLS * F.BLOCK_CELLS; local++) {
+            const ix = bx + (local % F.BLOCK_CELLS) * ring.stride;
+            const iy = by + Math.floor(local / F.BLOCK_CELLS) * ring.stride;
+            const seed = F.cellSeed(ix, iy, salt);
+            const [rx, ry] = F.cellRoot(layout, ix, iy, salt);
+            const [sdf, g, _exp, a] = LT.sampleLawn(raster, rx, ry);
+            if (!(sdf > 0 && a > 0)) continue;
+            const rootY = g - 0.04, rootZ = -ry;
+            const d = Math.hypot(rx - camLocal.x, rootY - camLocal.y, rootZ - camLocal.z);
+            if (!F.ringOwns(ring, d)) continue;
+            const keep = F.keepAt(d, layout.near);
+            const scale = F.clumpScale(seed, d, layout.near, layout.far);
+            if (scale <= 0) continue;
+            const turn = F.cellTurn(ix, iy, salt);
+            const cosT = Math.cos(turn), sinT = Math.sin(turn);
+            const clumpH = F.cellHeight(ix, iy, salt) * a;
+            const widen = Math.min(F.FIELD_MAX_WIDEN, 1 / Math.sqrt(Math.max(keep, 1e-8)));
+            const gust = Math.sin(rx * .11 + rootZ * .07 + time * .8) + .4 * Math.sin(rootZ * .23 - rx * .09 - time * .57);
+            const windH = look.x <= 2 ? look.x : 2 + (look.x - 2) * .5;
+            const extraFuzz = Math.max(0, look.z - 1);
+            const windX = wind.x * .28 * gust * windH * scale;
+            const windZ = wind.y * .28 * gust * windH * scale;
+            const fuzzH = extraFuzz * (.6 + .4 * Math.min(look.x, 2.5));
+            const posArr = posAttr.array, shapeArr = shapeAttr.array, rootArr = rootAttr.array;
+
+            for (let j = 0; j < posAttr.count; j++) {
+              const p3 = j * 3, s4 = j * 4, r2 = j * 2;
+              let tx = posArr[p3], ty = posArr[p3 + 1], tz = posArr[p3 + 2];
+              const t = shapeArr[s4], bFrac = shapeArr[s4 + 1], bladeA = shapeArr[s4 + 2], baseLeanAttr = shapeArr[s4 + 3];
+              const brox = rootArr[r2], broz = rootArr[r2 + 1];
+              const baseLean = baseLeanAttr * t * t;
+              const sa = Math.sin(bladeA), ca = Math.cos(bladeA);
+              tx += (tx - brox - sa * baseLean) * (look.y - 1) + sa * baseLean * (look.z - 1);
+              tz += (tz - broz - ca * baseLean) * (look.y - 1) + ca * baseLean * (look.z - 1);
+              if (extraFuzz > 0) {
+                const fuzzAngle = fract(seed * 17.3 + bFrac * 5.7) * 6.2831853;
+                const fuzzMag = (.06 + .14 * fract(seed * 31.7 + bFrac * 11.3)) * t * t;
+                tx += Math.cos(fuzzAngle) * fuzzMag * fuzzH;
+                tz += Math.sin(fuzzAngle) * fuzzMag * fuzzH;
+                ty *= look.x * (1 + (fract(seed * 13.1 + bFrac * 7.3) - .5) * .24 * extraFuzz);
+              } else {
+                ty *= look.x;
+              }
+              tx *= widen * scale; ty *= scale * clumpH; tz *= widen * scale;
+              const wx = (cosT * tx + sinT * tz + windX * t * t + rx) * FT;
+              const wy = (ty + rootY) * FT;
+              const wz = (-sinT * tx + cosT * tz + windZ * t * t + rootZ) * FT;
+              vWorld.set(wx, wy, wz);
+              if (frustum.containsPoint(vWorld)) {
+                missed++;
+                break;
+              }
+            }
+          }
+        }
+      }
+      assert.ok(checkedBlocks > 0, `${label}: expected culled blocks outside ortho frustum`);
+      assert.equal(missed, 0, `${label}: ${missed} culled clumps had deformed vertices inside the view frustum`);
+    }
+  } finally {
+    disposeObject(field.mesh);
+    src.dispose();
+  }
+});
+
+await test('yard_edits_reraster_in_place_preserving_level_meshes_and_rebuilding_moved_paver_joints', async () => {
+  const k = kit();
+  const plan = {
+    units: 'ft',
+    buildings: [],
+    materials: {},
+    site: {
+      lot: square(0, 0, 90, 80),
+      terraces: [{id: 'pad1', polygon: square(55, 10, 14), height: 2, blend: 5}],
+      hardscape: [
+        {id: 'pavers', kind: 'path', points: [[10, 62], [45, 62]], width: 4, pavers: {...PAVER_DEFAULTS}},
+      ],
+      beds: [{id: 'bed1', polygon: square(15, 15, 12, 10)}],
+      edges: [{id: 'edge1', points: [[5, 5], [20, 5]]}],
+      planting: [],
+      furniture: [],
+    },
+  };
+  const y1 = await Y.buildYard(plan, k, 'high');
+  const f1 = y1.group.userData.grass;
+  const levelsBefore = f1.levels.slice();
+  const geosBefore = f1.levels.map(m => m.geometry);
+  const blocksBefore = f1.levels.map(m => m.geometry.attributes.grassBlock);
+  const texBefore = f1.levels[0].material.userData.grassUniforms.grassLawn.value;
+  const edgeBefore = y1.group.children.find(o => o.isInstancedMesh && o.userData.yardPart === 'grass' && o.material.name === 'edge grass');
+  assert.ok(f1.jointMesh, 'initial yard has paver joint mesh');
+  assert.ok(edgeBefore, 'initial yard has edge grass mesh');
+  assert.ok(LT.sampleLawn(f1.raster, 21, 20)[0] < 0, 'initial bed position cleared');
+  assert.ok(LT.sampleLawn(f1.raster, 40, 35)[0] > 0, 'target bed position initially open');
+
+  // 1. Move a bed: field levels, geometries, grassBlock attributes, texture object and edge mesh are preserved.
+  const bedMoved = structuredClone(plan);
+  bedMoved.site.beds[0].polygon = square(34, 30, 12, 10);
+  const y2 = await Y.buildYard(bedMoved, k, 'high', {previous: y1.group});
+  // Before adoptParts, y1 still owns its field and old raster (safe if cancelled).
+  assert.equal(f1.mesh.parent, y1.group, 'field stays in previous yard until adoptParts');
+  assert.ok(LT.sampleLawn(f1.raster, 21, 20)[0] < 0, 'previous raster untouched before adoptParts');
+
+  y2.group.userData.adoptParts();
+  const f2 = y2.group.userData.grass;
+  assert.equal(f2, f1, 'field host reused on bed move');
+  assert.equal(f2.mesh.parent, y2.group, 'field mesh adopted into new yard');
+  assert.equal(f2.levels.length, levelsBefore.length);
+  for (let i = 0; i < levelsBefore.length; i++) {
+    assert.equal(f2.levels[i], levelsBefore[i], `level ${i} mesh is the same object`);
+    assert.equal(f2.levels[i].geometry, geosBefore[i], `level ${i} geometry is the same object`);
+    assert.equal(f2.levels[i].geometry.attributes.grassBlock, blocksBefore[i], `level ${i} grassBlock is the same object`);
+  }
+  assert.equal(f2.levels[0].material.userData.grassUniforms.grassLawn.value, texBefore, 'DataTexture updated in place');
+  assert.ok(LT.sampleLawn(f2.raster, 21, 20)[0] > 0, 'old bed position regrows grass');
+  assert.ok(LT.sampleLawn(f2.raster, 40, 35)[0] < 0, 'new bed position clears grass');
+  const edgeAfterBed = y2.group.children.find(o => o.isInstancedMesh && o.userData.yardPart === 'grass' && o.material.name === 'edge grass');
+  assert.equal(edgeAfterBed, edgeBefore, 'unchanged edge grass mesh reused');
+  const keep2 = new Set(y2.group.userData.materials.values());
+  y1.group.userData.releasePlants(keep2);
+  disposeObject(y1.group, {keepMaterials: keep2});
+
+  // 2. Move the paver path: field levels are STILL preserved, while jointMesh is rebuilt at the new path.
+  const jointBeforeMove = f2.jointMesh;
+  const paverMoved = structuredClone(bedMoved);
+  paverMoved.site.hardscape[0].points = [[10, 48], [45, 48]];
+  const y3 = await Y.buildYard(paverMoved, k, 'high', {previous: y2.group});
+  y3.group.userData.adoptParts();
+  const f3 = y3.group.userData.grass;
+  assert.equal(f3, f1, 'field host still reused on paver move');
+  for (let i = 0; i < levelsBefore.length; i++) {
+    assert.equal(f3.levels[i], levelsBefore[i], `level ${i} mesh preserved on paver move`);
+    assert.equal(f3.levels[i].geometry, geosBefore[i], `level ${i} geometry preserved on paver move`);
+    assert.equal(f3.levels[i].geometry.attributes.grassBlock, blocksBefore[i], `level ${i} grassBlock preserved on paver move`);
+  }
+  assert.ok(f3.jointMesh && f3.jointMesh !== jointBeforeMove, 'jointMesh rebuilt when paver path moves');
+  assert.equal(f3.jointMesh.parent, f3.mesh, 'rebuilt jointMesh attached to field group');
+  assert.equal(jointBeforeMove.parent, null, 'old jointMesh detached from field group');
+  // Verify new joint positions sit along y = 48 (three z = -48).
+  const jmArr = f3.jointMesh.instanceMatrix.array;
+  for (let i = 0; i < f3.jointMesh.count; i++) {
+    const jy = -jmArr[i * 16 + 14];
+    assert.ok(jy > 45 && jy < 51, `rebuilt joint clump at y=${jy} should follow moved path at y=48`);
+  }
+  const keep3 = new Set(y3.group.userData.materials.values());
+  y2.group.userData.releasePlants(keep3);
+  disposeObject(y2.group, {keepMaterials: keep3});
+
+  // 3. Grow the lot box beyond the field layout: cleanly rebuilds the field.
+  const lotGrown = structuredClone(paverMoved);
+  lotGrown.site.lot = square(0, 0, 140, 120);
+  const y4 = await Y.buildYard(lotGrown, k, 'high', {previous: y3.group});
+  y4.group.userData.adoptParts();
+  assert.notEqual(y4.group.userData.grass.levels[0], levelsBefore[0], 'growing lot box rebuilds field');
+  const keep4 = new Set(y4.group.userData.materials.values());
+  y3.group.userData.releasePlants(keep4);
+  disposeObject(y3.group, {keepMaterials: keep4});
+  y4.group.userData.releasePlants();
+  disposeObject(y4.group);
 });
 
 finish();

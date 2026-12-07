@@ -164,13 +164,18 @@ export const inLevel = (ix, iy, level) => cellLevel(ix, iy) >= level;
 
 // Visible blocks of one level. cam: {x, y} plan feet and `lift`, the camera's
 // height above the highest lawn ground (0 when below it). inView(x0, y0, x1, y1)
-// is the caller's frustum test on the block's plan rectangle. Returns block
-// corners as level-0 cell indices: [ix0, iy0, ix1, iy1, ...].
-export function levelBlocks(layout, level, cam, inView = () => true) {
+// is the caller's frustum test on the block's plan rectangle. When `out`
+// (Int32Array or Float32Array) is given, writes [ix0, iy0, ...] pairs into it
+// and returns the pair count without allocating; otherwise returns a new array.
+export function levelBlocks(layout, level, cam, inView = () => true, out = null) {
   const {origin, cells, cell0} = layout, {stride, block, inner, outer} = layout.levels[level];
-  const span = BLOCK_CELLS * stride, out = [];
+  const span = BLOCK_CELLS * stride;
+  const typed = out instanceof Int32Array || out instanceof Float32Array;
+  const res = typed ? null : [];
+  const maxPairs = typed ? (out.length >> 1) : 0;
+  let count = 0;
   const lift2 = Math.max(0, cam.lift || 0) ** 2;
-  if (lift2 >= outer * outer) return out;
+  if (lift2 >= outer * outer) return typed ? 0 : res;
   const reach = Math.sqrt(outer * outer - lift2);
   const bx0 = Math.max(0, Math.floor((cam.x - reach - origin[0]) / block)), bx1 = Math.min(Math.ceil(cells[0] / span) - 1, Math.floor((cam.x + reach - origin[0]) / block));
   const by0 = Math.max(0, Math.floor((cam.y - reach - origin[1]) / block)), by1 = Math.min(Math.ceil(cells[1] / span) - 1, Math.floor((cam.y + reach - origin[1]) / block));
@@ -183,9 +188,17 @@ export function levelBlocks(layout, level, cam, inView = () => true) {
     const fx = Math.max(cam.x - x0, x1 - cam.x), fy = Math.max(cam.y - y0, y1 - cam.y);
     if (inner && fx * fx + fy * fy + lift2 < inner * inner) continue;
     if (!inView(x0, y0, x1, y1)) continue;
-    out.push(bx * span, by * span);
+    if (typed) {
+      if (count < maxPairs) {
+        out[count * 2] = bx * span;
+        out[count * 2 + 1] = by * span;
+        count++;
+      }
+    } else {
+      res.push(bx * span, by * span);
+    }
   }
-  return out;
+  return typed ? count : res;
 }
 
 // The shader side of the same contract. Inputs: the block corner and stride

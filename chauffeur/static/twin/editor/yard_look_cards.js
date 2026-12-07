@@ -128,9 +128,9 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
         const next = read(source);
         if (next === null) { drafts.delete(key); restorePreview(); if (entry.number) refresh(); return; }
         drafts.set(key, next); sync(next, source);
-        if (key === 'seed' || key === 'blades_per_sqft') return;
+        if (key === 'seed') return;
         const result = applyLocal(getPlan(), operation(valuesFor(key, next)));
-        if (result) { previewed = true; previewYardLook(result.plan); }
+        if (result) { previewed = true; previewYardLook(result.plan); if (part === 'lawn') updateStats(); }
       });
       listen(source, 'change', () => {
         if (!enabled(key)) { restorePreview(); return; }
