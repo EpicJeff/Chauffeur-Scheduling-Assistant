@@ -13,6 +13,7 @@ const { EDITOR_LAYER } = await import(file('static/twin/view_modes.js'));
 const { applyLocal } = await import(file('static/twin/editor/local_ops.js'));
 const { createEditQueue } = await import(file('static/twin/editor/edit_queue.js'));
 const { areaOutline } = await import(file('static/twin/editor/line_fixture_tool.js'));
+const { markerSprite } = await import(file('static/twin/live/markers.js'));
 
 const FT = 0.3048;
 const near = (a, b, msg = '') => assert.ok(Math.abs(a - b) < 1e-5, `${msg}: ${a} near ${b}`);
@@ -133,22 +134,21 @@ assert.equal(warmedGroups.length, 1, 'gizmo warms materials at startup before fi
 assert.equal(scene.children.length, 0, 'warm-up keeps gizmo root detached from scene');
 assert.equal(gizmo.root, null, 'gizmo.root stays null while nothing is selected');
 const warmedMaterialIds = new Set();
-let warmedOpaque = 0, warmedTransparentSinglePass = 0;
+let warmedSolid = 0, warmedTranslucent = 0;
 warmedGroups[0].traverse(o => {
   if (!o.isMesh || !o.material) return;
   assert.notEqual(o.material.visible, false, 'warm-up skips invisible picker material');
   warmedMaterialIds.add(o.material.uuid);
-  if (o.material.transparent) {
-    assert.equal(o.material.forceSinglePass, true, 'transparent gizmo material uses forceSinglePass');
-    warmedTransparentSinglePass++;
-  } else {
-    assert.equal(o.material.side, THREE.FrontSide, 'opaque gizmo material uses FrontSide');
-    warmedOpaque++;
-  }
+  assert.equal(o.material.transparent, true, 'every gizmo visual draws in transparent list above opaque overlays');
+  assert.equal(o.material.forceSinglePass, true, 'transparent gizmo material uses forceSinglePass');
+  assert.equal(o.material.depthTest, false, 'warmed gizmo material disables depthTest');
+  assert.equal(o.material.depthWrite, false, 'warmed gizmo material disables depthWrite');
+  if (o.material.opacity >= 1) warmedSolid++;
+  else warmedTranslucent++;
   assert.equal(o.geometry.attributes.normal, undefined, 'warmed gizmo geometry strips unused normals');
   assert.equal(o.geometry.attributes.uv, undefined, 'warmed gizmo geometry strips unused UVs');
 });
-assert.ok(warmedOpaque > 0 && warmedTransparentSinglePass > 0, 'warm-up covers both opaque and transparent gizmo variants');
+assert.ok(warmedSolid > 0 && warmedTranslucent > 0, 'warm-up covers both solid-opacity and translucent gizmo variants');
 
 function planToWorld(pt, building = null) {
   const a = (building?.rotation || 0) * Math.PI / 180;
@@ -230,32 +230,87 @@ assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'move'),
 assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'rotate'), ['gizmo_turn']);
 assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'scale'), []);
 
-// 3. Layer 29, draw count <= 16, no textures, MeshBasicMaterial only.
-for (const [sel, t] of [
-  [{ kind: 'light_fixture', id: F(1), entity_id: 'light.a' }, 'move'],
-  [{ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'rotate'],
-  [{ kind: 'item', id: 'chair', building: 'b', level: 'L' }, 'scale'],
-  [{ kind: 'building', id: 'b' }, 'move'],
+// 3. Layer 29, draw count <= 16, no textures, MeshBasicMaterial only, transparent list above every overlay.
+const overlayFiles = [
+  'static/twin/twin_view.js',
+  'static/twin/levels.js',
+  'static/twin/editor/fixtures.js',
+  'static/twin/editor/flags.js',
+  'static/twin/editor/lot_tools.js',
+  'static/twin/editor/terrain_tools.js',
+  'static/twin/editor/aim_tool.js',
+  'static/twin/editor/line_fixture_tool.js',
+  'static/twin/live/markers.js',
+  'static/twin/live/security.js',
+  'static/twin/live/energy.js',
+];
+let maxOtherOverlayOrder = markerSprite(null).renderOrder;
+for (const rel of overlayFiles) {
+  const src = readFileSync(`${input.root}/${rel}`, 'utf8');
+  for (const m of src.matchAll(/\.renderOrder\s*=\s*(?:[^;\n]*?\?\s*(\d+)\s*:\s*(\d+)|(-?\d+))/g)) {
+    for (const v of [m[1], m[2], m[3]]) {
+      if (v !== undefined) maxOtherOverlayOrder = Math.max(maxOtherOverlayOrder, Number(v));
+    }
+  }
+}
+assert.ok(maxOtherOverlayOrder >= 21, `scanned overlay renderOrders include fixture markers (>= 21, got ${maxOtherOverlayOrder})`);
+
+const expectedDraws = new Map([
+  ['light_fixture:move:persp', 7],
+  ['light_fixture:rotate:persp', 3],
+  ['area:rotate:persp', 1],
+  ['item:scale:persp', 4],
+  ['building:move:persp', 7],
+  ['building:move:top', 4],
+]);
+for (const [sel, t, camKey] of [
+  [{ kind: 'light_fixture', id: F(1), entity_id: 'light.a' }, 'move', 'light_fixture:move:persp'],
+  [{ kind: 'light_fixture', id: F(3), entity_id: 'light.a' }, 'rotate', 'light_fixture:rotate:persp'],
+  [{ kind: 'light_fixture', id: F(4), entity_id: 'light.a' }, 'rotate', 'area:rotate:persp'],
+  [{ kind: 'item', id: 'chair', building: 'b', level: 'L' }, 'scale', 'item:scale:persp'],
+  [{ kind: 'building', id: 'b' }, 'move', 'building:move:persp'],
+  [{ kind: 'building', id: 'b' }, 'move', 'building:move:top'],
 ]) {
+  if (camKey.endsWith(':top')) setOrtho('top', [10, 10, 0]);
+  else setPerspective();
   selected = sel; tool = t; gizmo.draw();
   assert.ok(gizmo.root && gizmo.root.parent === scene, 'gizmo attached to scene');
-  assert.ok(allOnEditorLayer(gizmo.root), `all objects on layer 29 for ${sel.kind}/${t}`);
-  assert.ok(noTextures(gizmo.root), `no textures for ${sel.kind}/${t}`);
+  assert.ok(allOnEditorLayer(gizmo.root), `all objects on layer 29 for ${camKey}`);
+  assert.ok(noTextures(gizmo.root), `no textures for ${camKey}`);
   const draws = visibleDrawCount(gizmo.root);
-  assert.ok(draws > 0 && draws <= 16, `draw count ${draws} <= 16 for ${sel.kind}/${t}`);
+  assert.equal(draws, expectedDraws.get(camKey), `draw count ${draws} matches budget for ${camKey}`);
+  const ordersByRole = { planeOrAux: [], axisOrRing: [], center: [] };
   gizmo.root.traverse(o => {
     if (o.isMesh) {
       assert.notEqual(o.material?.visible, false, 'invisible picker proxies must stay detached from view.scene');
       assert.equal(o.material.type, 'MeshBasicMaterial', 'MeshBasicMaterial only');
+      assert.equal(o.material.transparent, true, `gizmo visual ${o.userData.gizmoVisual || 'aux'} renders in transparent list`);
+      assert.equal(o.material.forceSinglePass, true, `gizmo visual ${o.userData.gizmoVisual || 'aux'} uses forceSinglePass`);
       assert.equal(o.material.fog, false, 'gizmo visual material disables fog');
       assert.equal(o.material.depthTest, false, 'depthTest false');
       assert.equal(o.material.depthWrite, false, 'depthWrite false');
-      assert.ok(o.renderOrder >= 12, `renderOrder ${o.renderOrder} >= 12`);
+      assert.ok(o.renderOrder > maxOtherOverlayOrder,
+        `gizmo renderOrder ${o.renderOrder} sorts above every other overlay (max ${maxOtherOverlayOrder})`);
+      const kind = o.userData.gizmoVisual;
+      if (o.userData.gizmoGuide || o.userData.gizmoArc || ['gizmo_move_xy', 'gizmo_move_xz', 'gizmo_move_yz'].includes(kind)) {
+        ordersByRole.planeOrAux.push(o.renderOrder);
+      } else if (kind === 'gizmo_move_free' || kind === 'gizmo_scale') {
+        ordersByRole.center.push(o.renderOrder);
+      } else if (kind) {
+        ordersByRole.axisOrRing.push(o.renderOrder);
+      }
     }
   });
-  assert.equal(gizmo.attachedTo(sel.id, sel.building ?? null), true, `attachedTo matches ${sel.kind}/${t}`);
-  assert.equal(gizmo.attachedTo('other-id', sel.building ?? null), false, `attachedTo rejects other piece for ${sel.kind}/${t}`);
+  assert.ok(ordersByRole.planeOrAux.length && ordersByRole.axisOrRing.length && ordersByRole.center.length,
+    'all gizmo visual tiers present');
+  assert.ok(Math.max(...ordersByRole.planeOrAux) < Math.min(...ordersByRole.axisOrRing),
+    'gizmo planes/guide/arc draw under arrows/rings/scale axes');
+  assert.ok(Math.max(...ordersByRole.axisOrRing) < Math.min(...ordersByRole.center),
+    'gizmo arrows/rings/scale axes draw under centre handle');
+  assert.equal(gizmo.attachedTo(sel.id, sel.building ?? null), true, `attachedTo matches ${camKey}`);
+  assert.equal(gizmo.attachedTo('other-id', sel.building ?? null), false, `attachedTo rejects other piece for ${camKey}`);
 }
+setPerspective();
 
 // 4. Hover turns handle yellow (#ffd23a) and restores on leave.
 selected = { kind: 'light_fixture', id: F(1), entity_id: 'light.a' };

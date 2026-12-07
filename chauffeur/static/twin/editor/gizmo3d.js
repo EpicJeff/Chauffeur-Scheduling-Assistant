@@ -15,6 +15,10 @@ import { fixtureRotation, facingNormal } from '../live/fixture_geometry.js';
 
 const FT = 0.3048;
 const TARGET_PX = 90;
+// Draw above every scene, live, and editor overlay (selection 10-11, device sprites 20,
+// fixture markers 21, energy ribbons 1001). Every visual sits in the transparent list so
+// it draws after opaque overlays too, while keeping planes/guide/arc < axes/rings < centre.
+const GIZMO_RENDER_ORDER_BASE = 2000;
 const COLOR_X = 0xe5483b;
 const COLOR_Y = 0x5cc23a;
 const COLOR_Z = 0x3a7de5;
@@ -121,6 +125,9 @@ function makeRingGeo(axis, tube, radialSegs, tubularSegs) {
 function basicMat(color, extra = {}) {
   return new THREE.MeshBasicMaterial({
     color,
+    transparent: true,
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
     depthTest: false,
     depthWrite: false,
     fog: false,
@@ -192,7 +199,7 @@ export function createGizmo3d({
     const addVisual = (kind, geo, color, renderOrder, extra = {}) => {
       const mat = basicMat(color, extra);
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.renderOrder = renderOrder;
+      mesh.renderOrder = GIZMO_RENDER_ORDER_BASE + renderOrder;
       mesh.frustumCulled = false;
       mesh.userData.gizmoVisual = kind;
       root.add(mesh);
@@ -223,9 +230,7 @@ export function createGizmo3d({
       ['gizmo_move_yz', AXIS_LOCAL.y, AXIS_LOCAL.z, COLOR_X],
     ];
     for (const [kind, u, v, color] of planes) {
-      const fill = addVisual(kind, makeQuadGeo(u, v, 0.24, 0.50, 0.24, 0.50), color, 12, {
-        transparent: true, opacity: 0.48, side: THREE.DoubleSide, forceSinglePass: true,
-      });
+      const fill = addVisual(kind, makeQuadGeo(u, v, 0.24, 0.50, 0.24, 0.50), color, 12, { opacity: 0.48 });
       const picker = addPicker(kind, makeQuadGeo(u, v, 0.21, 0.53, 0.21, 0.53), 1);
       const localAt = u.clone().multiplyScalar(0.37).addScaledVector(v, 0.37);
       items.set(kind, { visuals: [fill], picker, localAt });
@@ -267,10 +272,8 @@ export function createGizmo3d({
 
     // Thin infinite guide line along the active axis during a drag (shares transparent single-pass program).
     const guideGeo = positionOnly(new THREE.CylinderGeometry(0.008, 0.008, 2000, 4));
-    guideMesh = new THREE.Mesh(guideGeo, basicMat(COLOR_HOVER, {
-      transparent: true, opacity: 0.85, side: THREE.DoubleSide, forceSinglePass: true,
-    }));
-    guideMesh.renderOrder = 12;
+    guideMesh = new THREE.Mesh(guideGeo, basicMat(COLOR_HOVER, { opacity: 0.85 }));
+    guideMesh.renderOrder = GIZMO_RENDER_ORDER_BASE + 12;
     guideMesh.frustumCulled = false;
     guideMesh.visible = false;
     guideMesh.userData.gizmoGuide = true;
@@ -281,10 +284,8 @@ export function createGizmo3d({
     arcPositions = new Float32Array(ARC_SEGMENTS * 3 * 3);
     arcGeo.setAttribute('position', new THREE.BufferAttribute(arcPositions, 3));
     arcGeo.setDrawRange(0, 0);
-    arcMesh = new THREE.Mesh(arcGeo, basicMat(COLOR_HOVER, {
-      transparent: true, opacity: 0.34, side: THREE.DoubleSide, forceSinglePass: true,
-    }));
-    arcMesh.renderOrder = 12;
+    arcMesh = new THREE.Mesh(arcGeo, basicMat(COLOR_HOVER, { opacity: 0.34 }));
+    arcMesh.renderOrder = GIZMO_RENDER_ORDER_BASE + 12;
     arcMesh.frustumCulled = false;
     arcMesh.visible = false;
     arcMesh.userData.gizmoArc = true;
