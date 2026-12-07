@@ -1,0 +1,99 @@
+"""Invented settled geometry shared by the clipping route and Node tests."""
+SIZE = 'Leave at least 4 ft of porch here, or end the drag at the wall.'
+TURN = 'A porch that turns a corner takes no roof yet. Choose None.'
+
+
+def house(points):
+    from test_twin_add_porch_ops import _house, _b
+    model = _house()
+    b = _b(model)
+    b['joints'] = [dict(id=f'cj{i}', at=p, level='L1') for i, p in enumerate(points)]
+    b['walls'] = [dict(id=f'cw{i}', joints=[f'cj{i}', f'cj{(i+1)%len(points)}'],
+                       level='L1', kind='solid', exterior=True, height=9, thickness=.5)
+                  for i in range(len(points))]
+    b['rooms'] = [dict(id='clip-house', name='House', kind='room', level='L1',
+                       polygon=points, joints=[j['id'] for j in b['joints']], state='settled')]
+    b['levels'][0]['footprint'] = [j['id'] for j in b['joints']]
+    return model
+
+
+def cases():
+    step = [[0,0],[12,0],[12,-4],[24,-4],[24,10],[0,10]]
+    bay = [[0,0],[12,0],[12,-4],[20,-4],[20,0],[32,0],[32,10],[0,10]]
+    split = [[0,0],[12,0],[12,-12],[16,-12],[16,0],[32,0],[32,10],[0,10]]
+    angled = [[0,0],[12,0],[16,-4],[24,-4],[24,10],[0,10]]
+    return [
+        dict(name='step', house=step, press=[4,0], drag=[20,-10],
+             expected=[[4,0],[12,0],[12,-4],[20,-4],[20,-10],[4,-10]]),
+        dict(name='inside corner', house=step, press=[4,0], drag=[20,-4],
+             expected=[[4,0],[12,0],[12,-4],[4,-4]]),
+        dict(name='outside corner', house=step, press=[4,0], drag=[30,-10],
+             expected=[[4,0],[12,0],[12,-4],[24,-4],[24,0],[30,0],[30,-10],[4,-10]]),
+        dict(name='U around bay', house=bay, press=[4,0], drag=[28,-10],
+             expected=[[4,0],[12,0],[12,-4],[20,-4],[20,0],[28,0],[28,-10],[4,-10]]),
+        dict(name='two pieces', house=split, press=[4,0], drag=[28,-8],
+             expected=[[4,0],[12,0],[12,-8],[4,-8]],
+             unhosted=[[16,0],[28,0],[28,-8],[16,-8]]),
+        dict(name='sliver closes', house=[[0,0],[12,0],[12,-9.5],[24,-9.5],[24,10],[0,10]],
+             press=[4,0], drag=[20,-10], expected=[[4,0],[12,0],[12,-9.5],[4,-9.5]]),
+        dict(name='bay sliver splits', house=[[0,0],[12,0],[12,-9.5],[20,-9.5],[20,0],[32,0],[32,10],[0,10]],
+             press=[4,0], drag=[28,-10], expected=[[4,0],[12,0],[12,-9.5],[4,-9.5]]),
+        dict(name='thin part', house=[[0,0],[12,0],[12,-8],[24,-8],[24,10],[0,10]],
+             press=[4,0], drag=[20,-10], reason=SIZE),
+        # The edge [24,0]-[30,0] has no outside wall backing its high side.
+        dict(name='past facade gable', house=step, press=[4,0], drag=[30,-10], roof='gable', reason=TURN,
+             expected=[[4,0],[12,0],[12,-4],[24,-4],[24,0],[30,0],[30,-10],[4,-10]]),
+        dict(name='past facade shed', house=step, press=[4,0], drag=[30,-10], roof='shed', reason=TURN,
+             expected=[[4,0],[12,0],[12,-4],[24,-4],[24,0],[30,0],[30,-10],[4,-10]]),
+        dict(name='step Shed', house=step, press=[4,0], drag=[20,-10], roof='shed',
+             expected=[[4,0],[12,0],[12,-4],[20,-4],[20,-10],[4,-10]]),
+        dict(name='inside corner Gable', house=step, press=[4,0], drag=[20,-4], roof='gable',
+             expected=[[4,0],[12,0],[12,-4],[4,-4]]),
+        dict(name='bay U Shed', house=bay, press=[4,0], drag=[28,-10], roof='shed',
+             expected=[[4,0],[12,0],[12,-4],[20,-4],[20,0],[28,0],[28,-10],[4,-10]]),
+        dict(name='angled cut None', house=angled, press=[4,0], drag=[20,-10],
+             expected=[[4,0],[12,0],[16,-4],[20,-4],[20,-10],[4,-10]]),
+        dict(name='angled cut roof', house=angled, press=[4,0], drag=[20,-10], roof='shed',
+             reason='On an angled wall, choose None for the porch roof.'),
+        *[dict(name=f'plain overhang {label}', house=[[0,0],[24,0],[24,10],[0,10]],
+               press=[4,0], drag=[28,-6], roof=roof,
+               expected=[[4,0],[28,0],[28,-6],[4,-6]])
+          for label, roof in [('None', 'none'), ('Shed', 'shed'), ('Gable', 'gable')]],
+        dict(name='two pieces Shed', house=split, press=[4,0], drag=[28,-8], roof='shed',
+             expected=[[4,0],[12,0],[12,-8],[4,-8]],
+             unhosted=[[16,0],[28,0],[28,-8],[16,-8]]),
+    ]
+
+
+def rectangle(case):
+    x,y = case['press']; u,v = case['drag']
+    return [[x,y],[u,y],[u,v],[x,v]]
+
+
+def corner_cases():
+    """The longest contact is the step front, but the facade can host a roof."""
+    return [dict(name=name, house=cases()[0]['house'],
+                 polygon=[[left,0],[12,0],[12,-4],[22,-4],[22,-10],[left,-10]])
+            for name, left in [('review step repro', 4), ('corner-drawn step Shed', 8)]]
+
+
+def coverage_cases():
+    """Host-line coverage allows end overhangs, but never an open back or gap."""
+    return [
+        dict(name='overhang both ends Shed', edge=[[-4,0],[28,0]],
+             walls=[[[0,0],[24,0]]], turns=False),
+        dict(name='interior gap', edge=[[0,0],[30,0]],
+             walls=[[[0,0],[10,0]], [[20,0],[30,0]]], turns=True),
+        dict(name='no coverage', edge=[[26,0],[32,0]],
+             walls=[[[0,0],[24,0]]], turns=True),
+    ]
+
+
+def turn_cases():
+    """Corner-by-corner outlines that extend behind the pressed wall's line."""
+    return [
+        dict(name='classic front-to-side wrap', house=[[0,0],[24,0],[24,10],[0,10]],
+             host=0, polygon=[[4,0],[24,0],[24,6],[30,6],[30,-6],[4,-6]]),
+        dict(name='bay U from bay front', house=cases()[3]['house'], host=2,
+             polygon=cases()[3]['expected']),
+    ]

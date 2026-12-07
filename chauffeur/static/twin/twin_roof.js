@@ -11,7 +11,9 @@ export const roofTuckPolygons = section => tuckCuts.get(section)?.polygons || []
 const inCutBounds = (b, x, y) => x >= b[0] - EPS && x <= b[2] + EPS
   && y >= b[1] - EPS && y <= b[3] + EPS;
 const clippedByCuts = (cuts, x, y) => inCutBounds(cuts.bounds, x, y)
-  && cuts.rows.some(row => inCutBounds(row.bounds, x, y) && insidePolygon(row.polygon, x, y));
+  && cuts.rows.some(row => inCutBounds(row.bounds, x, y) && insidePolygon(row.polygon, x, y)
+    && (!row.line || valueAt(row.line, x, y) > EPS
+      || (Math.abs(valueAt(row.line, x, y)) <= EPS && row.ties)));
 export const roofClippedAt = (section, x, y) => {
   const cuts = tuckCuts.get(section);
   return cuts ? clippedByCuts(cuts, x, y) : false;
@@ -291,10 +293,7 @@ export function tuckedSections(sections, levels, authored = sections) {
     if (cuts.length) {
       if (result === sections) result = [...sections];
       result[i] = {...section};
-      const rows = cuts.map(polygon => ({polygon, bounds: polygonBounds(polygon)}));
-      tuckCuts.set(result[i], {polygons: cuts, rows, bounds: [
-        Math.min(...rows.map(r => r.bounds[0])), Math.min(...rows.map(r => r.bounds[1])),
-        Math.max(...rows.map(r => r.bounds[2])), Math.max(...rows.map(r => r.bounds[3]))]});
+      registerCuts(result[i], section, cuts.map(polygon => ({polygon, bounds: polygonBounds(polygon)})));
     }
   });
   return result;
@@ -304,6 +303,79 @@ const roofOwner = section => section.roof || section.id;
 const polygonBounds = polygon => [Math.min(...polygon.map(p=>p[0])), Math.min(...polygon.map(p=>p[1])),
   Math.max(...polygon.map(p=>p[0])), Math.max(...polygon.map(p=>p[1]))];
 const boundsOverlap = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+
+function registerCuts(copy, source, additions) {
+  const rows = [...(tuckCuts.get(source)?.rows || []), ...additions];
+  tuckCuts.set(copy, {polygons: rows.map(r => r.polygon), rows, bounds: [
+    Math.min(...rows.map(r => r.bounds[0])), Math.min(...rows.map(r => r.bounds[1])),
+    Math.max(...rows.map(r => r.bounds[2])), Math.max(...rows.map(r => r.bounds[3]))]});
+}
+
+/** Outside-corner shed legs keep the lower plane in their shared square.
+ * Derived cuts share the tuck store, including its height and shell consumers.
+ * With source (the same sections after joining/mitring), reuse its pair decisions
+ * and clip its cuts to both legs' authored bounds for supported ceilings and ends. */
+export function mitredSections(sections, { source = null } = {}) {
+  if (globalThis.__roofJoinDisabledForTests === true || sections.length < 2) return sections;
+  const rects = sections.map(bounds), additions = sections.map(() => []);
+  if (source) {
+    let result = sections;
+    sections.forEach((section, i) => {
+      const rows = (tuckCuts.get(source[i])?.rows || []).filter(row => row.line).flatMap(row => {
+        let polygon = row.polygon;
+        for (const index of [i, row.partnerIndex])
+          for (const edge of insideEdges(rectangle(rects[index]))) polygon = clip(polygon, edge);
+        return polygon.length ? [{...row, polygon, bounds: polygonBounds(polygon)}] : [];
+      });
+      if (!rows.length) return;
+      if (result === sections) result = [...sections];
+      result[i] = {...section};registerCuts(result[i], section, rows);
+    });
+    return result;
+  }
+  for (let i = 0; i < sections.length; i++) for (let j = i + 1; j < sections.length; j++) {
+    const a = sections[i], b = sections[j];
+    // Rotated footprints need local polygon intersections, not world AABBs.
+    // Leave them unchanged until that case has its own wraparound fixtures.
+    if (a.roof_frame || b.roof_frame || a.kind !== 'shed' || b.kind !== 'shed'
+        || roofOwner(a) !== roofOwner(b) || !a.low_side || !b.low_side
+        || a.low_side[0] === b.low_side[0] || !boundsOverlap(rects[i], rects[j])) continue;
+    const overlap = [Math.max(rects[i][0], rects[j][0]), Math.max(rects[i][1], rects[j][1]),
+      Math.min(rects[i][2], rects[j][2]), Math.min(rects[i][3], rects[j][3])];
+    const delta = difference(planes(a)[0], planes(b)[0]), scale = Math.hypot(delta[0], delta[1]);
+    if (scale <= EPS) continue;
+    const line = delta.map(v => v / scale), polygon = rectangle(overlap);
+    const cuts = [clip(polygon, line), clip(polygon, opposite(line))];
+    if (!cuts.every(p => p.length)) continue;
+    // A hip cut leaves the eave and the connection to the rest of each leg.
+    // In a valley the above-plane region instead cuts that continuation on
+    // the wall side. Compare the planes at these edges; side names alone
+    // cannot distinguish an inside corner from a mirrored outside corner.
+    // The shared overlap's connection edges must reach the same wall-line
+    // height on both legs; otherwise this corner keeps the ordinary join.
+    const keepsLeg = (s, r, comparison) => {
+      const axis = s.low_side[0] === 'x' ? 0 : 1, across = 1 - axis;
+      const edges = [];
+      const eave = axis + (s.low_side[1] === '1' ? 2 : 0);
+      if (Math.abs(overlap[eave] - r[eave]) <= EPS) edges.push([axis, r[eave]]);
+      for (const end of [across, across + 2])
+        if (Math.abs(overlap[end] - r[end]) > EPS) edges.push([across, overlap[end]]);
+      return edges.every(([fixed, at]) => [overlap[1-fixed], overlap[3-fixed]].every(u => {
+        const p = [0,0];p[fixed] = at;p[1-fixed] = u;
+        return valueAt(comparison, ...p) <= EPS;
+      }));
+    };
+    if (!keepsLeg(a, rects[i], line) || !keepsLeg(b, rects[j], opposite(line))) continue;
+    for (const [index, polygon, comparison, ties, partnerIndex] of [[i,cuts[0],line,false,j],[j,cuts[1],opposite(line),true,i]])
+      additions[index].push({polygon, bounds: polygonBounds(polygon), line: comparison, ties,
+        partner: sections[partnerIndex].id, partnerIndex});
+  }
+  if (!additions.some(rows => rows.length)) return sections;
+  return sections.map((s, i) => {
+    if (!additions[i].length) return s;
+    const copy = {...s};registerCuts(copy, s, additions[i]);return copy;
+  });
+}
 
 /** Grow only the uphill footprint, leaving the low-edge anchored plane alone.
  * Probe authored sections so joins never depend on section iteration order. */
@@ -445,22 +517,27 @@ function solidPieces(face, section, pieces, faces, { interior, thickness }, remo
   return pieces;
 }
 
-/** A valley edge has no exposed vertical shell, regardless of finish. */
+/** A roof contact (valley or mitred hip) has no exposed vertical shell. */
 export function roofValleyEdge(section, a, b, sections, inset = 0) {
   const mid = a.map((v, i) => (v + b[i]) / 2);
-  return sections.some(other => other !== section && roofOwner(other) !== roofOwner(section)
+  return sections.some((other, index) => other !== section
+    && (roofOwner(other) !== roofOwner(section)
+      || tuckCuts.get(section)?.rows.some(row => row.line && row.partnerIndex === index))
     && (isSupported(section) || !isSupported(other))
     && covers(bounds(other), mid[0], mid[1])
     && [a, mid, b].every(p => {
       // Float32 mesh corners can land a few ulps outside a rotated footprint.
       const q=inset ? p.map((v,i)=>v+(mid[i]-v)*inset) : p;
-      const z = sectionHeight(other, q[0], q[1]);
+      // One section owns boundary queries, but both mitred slabs meet here.
+      const z = roofOwner(other) === roofOwner(section)
+        ? uncutSectionHeight(other, q[0], q[1]) : sectionHeight(other, q[0], q[1]);
       return z !== null && Math.abs(z - q[2]) < 1e-3;
     }));
 }
 
-/** Removed plan area, derived from the actual trimmed mesh. Box ceilings and
- * end panels use this too; they must not reconstruct a second join rule. */
+/** Area removed by other roofs/tucks, derived from the actual trimmed mesh.
+ * Box ceilings and end panels share these cuts. A mitre only assigns slab
+ * ownership inside one roof, so it must never cut anything below that roof. */
 export function roofRemovedPolygons(sections, mesh) {
   if (!mesh.removed) throw new Error('Roof cuts must come from the solid join mesh');
   return mesh.removed.flat();
@@ -701,7 +778,7 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
         if (Math.max(ga, gb) <= 0.05) continue;
         if (ga < 0.05) a += (b - a) * (0.05 - ga) / (gb - ga);
         else if (gb < 0.05) b = a + (b - a) * (ga - 0.05) / (ga - gb);
-        if (visible && (visible.removed?.[index]?.length || visible.removed?.[lower.index]?.length)) {
+        if (visible && [index, lower.index].some(i => visible.removed?.[i]?.length || visible.mitreRemoved?.[i]?.length)) {
           const point = xy((a+b)/2), inside = [...point], outside = [...point];
           inside[axis] -= sign * 1e-4; outside[axis] += sign * 1e-4;
           if (!visibleRoofAt(visible, index, inside) || !visibleRoofAt(visible, lower.index, outside)) continue;
@@ -742,8 +819,15 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
 /** Upper envelope and gable ends; optionally retain lower roofs. Per-section
  * convex exclusions cut retained lower pieces, or every piece with cutAll. */
 export function roofMesh(sections, { retainLower = false, exclude = [], materialKey = null, cutAll = false, join = null } = {}) {
-  const faces = sections.flatMap(sectionFaces).map(face => ({...face, bounds: polygonBounds(face.polygon)}));
-  const solidFaces = new Map(), removed = sections.map(() => []);
+  const solidFaces = new Map(), removed = sections.map(() => []), mitreRemoved = sections.map(() => []);
+  // A removed upper plane must not hide the surviving lower half of a hip.
+  const cutFaces = (section, index, mitreRemoved) => sectionFaces(section, index).flatMap(face => {
+    let pieces = [face.polygon];
+    for (const row of tuckCuts.get(section)?.rows || []) if (row.line)
+      pieces = pieces.flatMap(piece => subtract(piece, row.polygon, mitreRemoved));
+    return pieces.map(polygon => ({...face, polygon, bounds: polygonBounds(polygon)}));
+  });
+  const faces = sections.flatMap((s,i) => cutFaces(s,i,mitreRemoved[i]));
   if (join) {
     const bySection = new Map(sections.map((s, i) => [s, faces.filter(f => f.section === i)]));
     const interiors = new Map();
@@ -753,8 +837,7 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
       return interiors.get(section);
     }};
     for (const [section, candidates] of join.candidates) solidFaces.set(section, candidates.flatMap(other => {
-      if (!bySection.has(other)) bySection.set(other, sectionFaces(other, 0)
-        .map(face => ({...face, bounds: polygonBounds(face.polygon)})));
+      if (!bySection.has(other)) bySection.set(other, cutFaces(other, 0));
       return bySection.get(other).map(face => ({...face, owner: other}));
     }));
   }
@@ -828,8 +911,10 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
     }
     const candidates = solidFaces.get(sections[face.section]);
     if (candidates) pieces = solidPieces(face, sections[face.section], pieces, candidates, join, removed[face.section]);
-    for (const cutter of roofTuckPolygons(sections[face.section]))
-      pieces = pieces.flatMap(piece => subtract(piece, cutter, removed[face.section]));
+    // Preserve legacy tuck ordering/buffers; only mitres must precede the
+    // upper envelope. Only non-mitre cuts remove area beneath this roof.
+    for (const row of tuckCuts.get(sections[face.section])?.rows || []) if (!row.line)
+      pieces = pieces.flatMap(piece => subtract(piece, row.polygon, removed[face.section]));
     for (const piece of pieces) {
       const start = labels.length;
       triangulate(piece, ([x, y]) => [x, y, valueAt(face.plane, x, y)], positions, labels, face.section);
@@ -842,9 +927,12 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
     const ends = gableEnds(sections, index);
     if (ends.length) gables.push({ section: index, positions: new Float32Array(ends) });
   });
-  // Non-enumerable on purpose: consumer snapshots do not need shell-repair cuts.
-  return Object.defineProperty({ positions: new Float32Array(positions), section: new Int32Array(labels),
-    side: sides, edge: new Int32Array(edges), gables }, 'removed', {value: removed});
+  // Non-enumerable on purpose: consumer snapshots use the clipped triangles.
+  // Shell repair sees both cut kinds; shared ceilings/ends see only removed.
+  return Object.defineProperties({ positions: new Float32Array(positions), section: new Int32Array(labels),
+    side: sides, edge: new Int32Array(edges), gables }, {
+    removed: {value: removed}, mitreRemoved: {value: mitreRemoved},
+  });
 }
 
 /** Independent envelopes; section labels are local to each group's input. */

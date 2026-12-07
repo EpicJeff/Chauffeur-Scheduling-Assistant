@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from twin_live_node_rig import run
 
 DRIVER = r"""
-const { porchRect } = await import(file('static/twin/editor/porch_snap.js'));
+const { porchRect, porchTurnsCorner, porchHost } = await import(file('static/twin/editor/porch_snap.js'));
 
 function twoRooms() {
   const joints = [
@@ -144,7 +144,7 @@ function assertRect(result, [x0, x1, y0, y1], host) {
 // 7. Wing moved to x 17..26, press at (15, 0), drag (24, -6): clamped-small reason.
 {
   const r = porchRect(withEastWing(17), [15, 0], [24, -6]);
-  assert.equal(r.reason, 'Not enough room for a porch here: it needs 4 by 4 feet clear of rooms.');
+  assert.equal(r.reason, 'Leave at least 4 ft of porch here, or end the drag at the wall.');
   console.log('  ok case 7: clamped under 4x4 gives clamped-small reason');
 }
 
@@ -155,26 +155,14 @@ function assertRect(result, [x0, x1, y0, y1], host) {
   console.log('  ok case 8: press away from outside wall gives outside-wall reason');
 }
 
-// Extra: Option A (depth cut) vs Option B (span cut) picks the larger area >= 4x4.
+// A room cuts a notch instead of shrinking either extent of the drag.
 {
-  const floor = twoRooms();
-  floor.rooms.push({
-    id: 'shed', kind: 'room', state: 'settled',
-    polygon: [[8, -10], [14, -10], [14, -5], [8, -5]],
-  });
-  // Drag x 4..12, y 0..-8: Option A gives depth 5 (8x5=40), Option B gives span 4..8 (4x8=32). A wins.
-  const rA = porchRect(floor, [4, 0], [12, -8]);
-  assertRect(rA, [4, 12, -5, 0], 's1');
-  // Drag x 4..12, y 0..-10: Option A gives depth 5 (8x5=40), Option B gives span 4..8 (4x10=40) -> both 40.
-  // Move shed to x 10..14, y -10..-4: Option A gives 8x4=32, Option B gives 6x8=48. B wins.
-  const floorB = twoRooms();
-  floorB.rooms.push({
-    id: 'shed', kind: 'room', state: 'settled',
-    polygon: [[10, -10], [14, -10], [14, -4], [10, -4]],
-  });
-  const rB = porchRect(floorB, [4, 0], [12, -8]);
-  assertRect(rB, [4, 10, -8, 0], 's1');
-  console.log('  ok option A vs option B picks larger area >= 4x4');
+  const floor=twoRooms();
+  floor.rooms.push({id:'shed',state:'settled',polygon:[[8,-12],[14,-12],[14,-5],[8,-5]]});
+  const r=porchRect(floor,[4,0],[12,-10]);
+  assert.deepEqual(r.polygon,[[4,0],[12,0],[12,-5],[8,-5],[8,-10],[4,-10]]);
+  assert.equal(r.polygon.length,6);
+  console.log('  ok rectangular drag keeps its clipped L outline');
 }
 
 // Extra: Ghost and proposal rooms are ignored during clamping; separator/ghost walls are not hosts.
@@ -295,6 +283,94 @@ for (const scenario of ['joint', 'wall']) {
   console.log('  ok angled host requires None for the roof');
 }
 
+// Run the same invented clipping corpus independently through Node.
+for(const c of config.clips) {
+  const floor={rooms:[{polygon:c.house,state:'settled'}],
+    joints:c.house.map(at=>({at})), walls:c.house.map((from,i)=>({
+      id:'cw'+i,from,to:c.house[(i+1)%c.house.length],exterior:true,kind:'solid',state:'settled'}))};
+  const r=porchRect(floor,c.press,c.drag,{roof:c.roof||'none'});
+  if(c.reason) assert.equal(r.reason,c.reason,c.name);
+  else {
+    assert.equal(r.reason,undefined,c.name);
+    assert.deepEqual(r.polygon,c.expected,c.name);
+    const {isHouseSide,sideHandleEdges}=await import(file('static/twin/porch_stairs.js'));
+    const room={kind:'porch',level:'L1',polygon:r.polygon,state:'settled'};
+    const building={walls:floor.walls.map(w=>({...w,level:'L1'}))};
+    const open=sideHandleEdges(building,room);
+    for(let edge=0;edge<r.polygon.length;edge++) assert.equal(open.includes(edge),!isHouseSide(building,room,edge));
+    assert.ok(open.length<r.polygon.length,'house contacts excluded');
+  }
+  console.log('  ok client clipping corpus '+c.name);
+}
+
+// A rectangle drag starts in front of the host. Corner-by-corner wraps also
+// exercise the roof gate with points genuinely behind that infinite line.
+for(const c of config.turns) {
+  for(const reverseRoom of [false,true]) for(const reverseWall of [false,true]) {
+    const rooms=[{polygon:reverseRoom?[...c.house].reverse():c.house}];
+    const from=c.house[c.host],to=c.house[(c.host+1)%c.house.length];
+    const host=reverseWall?{from:to,to:from}:{from,to};
+    assert.equal(porchTurnsCorner(c.polygon,host,rooms),true,c.name);
+  }
+  console.log('  ok behind-host corner gate '+c.name);
+}
+for(const c of config.clips.filter(c=>!c.reason)) {
+  const host={from:c.house[0],to:c.house[1]};
+  assert.equal(porchTurnsCorner(c.expected,host,[{polygon:c.house}]),c.name==='outside corner',c.name);
+}
+
+{
+  const house={kind:'room',polygon:[[0,0],[24,0],[24,10],[0,10]]};
+  const porch={kind:'porch',polygon:[[2,0],[8,0],[8,-6],[2,-6]]};
+  for(const rooms of [[house,porch],[porch,house]]) {
+    assert.equal(porchTurnsCorner([[8,0],[16,0],[16,-6],[8,-6]],{from:[0,0],to:[24,0]},rooms),false);
+  }
+  for(const vertical of [false,true]) for(const reverse of [false,true]) {
+    const rotate=p=>vertical?[-p[1],p[0]]:p;
+    const room={kind:'room',polygon:house.polygon.map(rotate)};
+    const poly=[[2,0],[6,0],[6,-6],[2,-6]].map(rotate);
+    const [from,to]=(reverse?[[24,0],[0,0]]:[[0,0],[24,0]]).map(rotate);
+    for(const [gap,turn] of [[0,false],[.5e-9,false],[2e-9,true]]) {
+      const walls=[{from:rotate([0,0]),to:rotate([4,0])},{from:rotate([4+gap,0]),to:rotate([24,0])}];
+      assert.equal(porchTurnsCorner(poly,{from,to},[room],walls),turn);
+    }
+  }
+  console.log('  ok porch rooms never decide inward; host-line coverage merges wall intervals at EPS');
+}
+for(const c of config.coverage) {
+  for(const vertical of [false,true]) {
+    const rotate=p=>vertical?[-p[1],p[0]]:p;
+    const room={kind:'room',polygon:[[0,0],[24,0],[24,10],[0,10]].map(rotate)};
+    const [a,b]=c.edge;
+    const polygon=[a,b,[b[0],-6],[a[0],-6]].map(rotate);
+    const walls=c.walls.map(([from,to])=>({from:rotate(from),to:rotate(to)}));
+    for(const reverse of [false,true]) {
+      const [from,to]=(reverse?[[24,0],[0,0]]:[[0,0],[24,0]]).map(rotate);
+      assert.equal(porchTurnsCorner(polygon,{from,to},[room],walls),c.turns,c.name);
+    }
+  }
+  console.log('  ok host-line coverage '+c.name);
+}
+for(const c of config.corners) {
+  const walls=c.house.map((from,i)=>({id:'cw'+i,from,to:c.house[(i+1)%c.house.length],exterior:true}));
+  const rooms=[{kind:'room',polygon:c.house}];
+  assert.equal(porchHost(c.polygon,walls,rooms,'none').id,'cw2',c.name);
+  for(const roof of ['shed','gable']) assert.equal(porchHost(c.polygon,walls,rooms,roof).id,'cw0',c.name);
+  console.log('  ok corner host choice '+c.name);
+}
+// Distance is measured in feet, independent of host length and winding.
+for(const length of [8,80]) for(const vertical of [false,true]) {
+  const rotate=p=>vertical?[-p[1],p[0]]:p;
+  const house=[[0,0],[length,0],[length,10],[0,10]].map(rotate);
+  for(const reverseWall of [false,true]) for(const reverseRoom of [false,true]) {
+    const host=reverseWall?{from:house[1],to:house[0]}:{from:house[0],to:house[1]};
+    const rooms=[{polygon:reverseRoom?[...house].reverse():house}];
+    for(const [depth,turn] of [[0,false],[0.5e-9,false],[2e-9,true]]) {
+      assert.equal(porchTurnsCorner([[2,-6],[6,-6],[6,depth],[2,depth]].map(rotate),host,rooms),turn);
+    }
+  }
+}
+
 assert.deepEqual(domErrors, []);
 assert.deepEqual(escaped, []);
 """
@@ -302,4 +378,5 @@ assert.deepEqual(escaped, []);
 
 if __name__ == '__main__':
     assert shutil.which('node'), 'Node is required'
-    sys.exit(run(DRIVER, {}, timeout=45))
+    from twin_porch_clip_cases import cases, turn_cases, corner_cases, coverage_cases
+    sys.exit(run(DRIVER, {'clips': cases(), 'turns': turn_cases(), 'corners': corner_cases(), 'coverage': coverage_cases()}, timeout=45))

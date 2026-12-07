@@ -47,8 +47,127 @@ def seed_proposal(model):
 
 
 def run():
+    from twin_porch_clip_cases import cases, house, rectangle, turn_cases, corner_cases, coverage_cases, TURN
+    from services import twin_porch_stairs as sides
+    # Unit distances and inward orientation must match the client on both axes.
+    for length in (8, 80):
+        for vertical in (False, True):
+            rotate = lambda p: [-p[1], p[0]] if vertical else p
+            room = [rotate(p) for p in [[0,0],[length,0],[length,10],[0,10]]]
+            for reverse_wall in (False, True):
+                a, b = (room[1], room[0]) if reverse_wall else (room[0], room[1])
+                for reverse_room in (False, True):
+                    solid = list(reversed(room)) if reverse_room else room
+                    for depth, turn in ((0, False), (.5e-9, False), (2e-9, True)):
+                        poly = [rotate(p) for p in [[2,-6],[6,-6],[6,depth],[2,depth]]]
+                        assert ops._porch_turns_corner(poly, a, b, [dict(kind='room', polygon=solid)]) == turn
+    house_room = dict(kind='room', polygon=[[0,0],[24,0],[24,10],[0,10]])
+    porch_room = dict(kind='porch', polygon=[[2,0],[8,0],[8,-6],[2,-6]])
+    for rooms in ([house_room, porch_room], [porch_room, house_room]):
+        assert not ops._porch_turns_corner([[8,0],[16,0],[16,-6],[8,-6]], [0,0], [24,0], rooms)
+    # Outside wall coverage is a union: contiguous splits/overlaps are fine,
+    # but an actual gap on the host line refuses, independent of winding/axis.
+    for vertical in (False, True):
+        rotate = lambda p: [-p[1], p[0]] if vertical else p
+        room = dict(kind='room', polygon=[rotate(p) for p in house_room['polygon']])
+        poly = [rotate(p) for p in [[2,0],[6,0],[6,-6],[2,-6]]]
+        for reverse in (False, True):
+            a, b = map(rotate, ([24,0],[0,0]) if reverse else ([0,0],[24,0]))
+            for gap, turn in ((0, False), (.5e-9, False), (2e-9, True)):
+                edges = [(rotate([0,0]), rotate([4,0])), (rotate([4+gap,0]), rotate([24,0]))]
+                assert ops._porch_turns_corner(poly, a, b, [room], edges) == turn
+    for case in coverage_cases():
+        for vertical in (False, True):
+            rotate = lambda p: [-p[1], p[0]] if vertical else p
+            room = dict(kind='room', polygon=[rotate(p) for p in house_room['polygon']])
+            c, d = case['edge']
+            poly = [rotate(p) for p in [c, d, [d[0], -6], [c[0], -6]]]
+            edges = [tuple(map(rotate, edge)) for edge in case['walls']]
+            for reverse in (False, True):
+                a, b = map(rotate, ([24,0],[0,0]) if reverse else ([0,0],[24,0]))
+                assert ops._porch_turns_corner(poly, a, b, [room], edges) == case['turns'], case['name']
+        print('  ok host-line coverage', case['name'])
     client = _client()
     with _enforced():
+        for case in corner_cases():
+            for roof_kind in ('none', 'shed', 'gable'):
+                seed(house(case['house']))
+                result = post(client, dict(op='add_porch', building='B1', level='L1',
+                                          polygon=case['polygon'], roof=roof_kind))
+                room = next(r for r in _b(result['model'])['rooms'] if r['kind'] == 'porch')
+                assert ops.twin_model._same_outline(room['polygon'], case['polygon']), case['name']
+            print('  ok unhosted', case['name'], 'prefers a roofable wall')
+        for case in cases():
+            for explicit_host in (False, True):
+                seed(house(case['house'])); before = ts.current_model(); count = len(ts.rounds())
+                operation = dict(op='add_porch', building='B1', level='L1',
+                                 polygon=rectangle(case), roof=case.get('roof', 'none'))
+                if explicit_host:
+                    operation['host_wall'] = 'cw0'
+                reason = case.get('reason') if explicit_host else case.get('unhosted_reason', case.get('reason'))
+                result = post(client, operation, 400 if reason else 200)
+                if reason:
+                    assert result['error'] == reason, (case['name'], result)
+                    assert ts.current_model() == before and len(ts.rounds()) == count
+                    continue
+                building = _b(result['model'])
+                room = next(r for r in building['rooms'] if r['kind'] == 'porch')
+                expected = case['expected'] if explicit_host else case.get('unhosted', case['expected'])
+                assert ops.twin_model._same_outline(room['polygon'], expected), (case['name'], room)
+                assert all(ops.twin_model._overlap(room['polygon'], other['polygon']) < 1e-9
+                           for other in building['rooms'] if other['id'] != room['id'])
+                positions = ops._positions(building)
+                expected_house = [i for i,(a,b) in enumerate(ops.roofs._segments(room['polygon']))
+                                  if any(ops._collinear_overlap(a,b,*(positions[j] for j in w['joints']))
+                                         for w in building['walls'] if w.get('exterior') and w['kind'] != 'separator')]
+                assert expected_house
+                assert [i for i in range(len(room['polygon'])) if sides.is_house_side(building,room,i)] == expected_house
+                assert sides.side_handle_edges(building,room) == [i for i in range(len(room['polygon'])) if i not in expected_house]
+                for edge in expected_house:
+                    middle = sides.room_side(room,edge)['middle']
+                    error = post(client,dict(op='add_porch_stair',building='B1',porch=room['id'],at=middle),400)
+                    assert error['error'] == sides.OPEN, error
+            print('  ok server clipping, Argyle rectangle and house sides:', case['name'])
+
+        # Real exterior risers at steps and bays do not turn behind the host.
+        for case in (cases()[0], cases()[1], cases()[3]):
+            model = house(case['house'])
+            for roof_kind in ('shed', 'gable'):
+                seed(model)
+                result = post(client, dict(op='add_porch', building='B1', level='L1',
+                                          polygon=rectangle(case), host_wall='cw0', roof=roof_kind))
+                building = _b(result['model'])
+                solid = [r for r in building['rooms'] if r['kind'] != 'porch']
+                assert building['roofs']
+                for roof in building['roofs']:
+                    assert all(ops.twin_model._overlap(roof['area'], room['polygon']) < 1e-9 for room in solid)
+                sections = _b(result['plan'])['roof']['sections']
+                assert len(sections) == {'inside corner': 1, 'step': 2, 'U around bay': 3}[case['name']]
+                assert all(s['kind'] == roof_kind for s in sections), sections
+                if roof_kind == 'shed':
+                    assert len({s['plate']-s['pitch']/12*s['rect'][1] for s in sections}) == 1
+            print('  ok clipped', case['name'], 'roof squares without room overlap; shed rectangles share a plane')
+
+        # The reported regression: an already-clear inside-corner rectangle.
+        seed(house([[0,0],[12,0],[12,-6],[24,-6],[24,10],[0,10]]))
+        inside = ts.current_model()
+        for roof_kind in ('shed', 'gable'):
+            seed(inside)
+            post(client, dict(op='add_porch', building='B1', level='L1', host_wall='cw0',
+                              polygon=[[4,0],[12,0],[12,-5],[4,-5]], roof=roof_kind))
+        print('  ok already-clear inside corner accepts Shed and Gable')
+
+        for case in turn_cases():
+            for roof_kind in ('none', 'shed', 'gable'):
+                seed(house(case['house'])); before = ts.current_model(); count = len(ts.rounds())
+                result = post(client, dict(op='add_porch', building='B1', level='L1',
+                                          polygon=case['polygon'], host_wall=f"cw{case['host']}", roof=roof_kind),
+                              200 if roof_kind == 'none' else 400)
+                if roof_kind != 'none':
+                    assert result['error'] == TURN, (case['name'], result)
+                    assert ts.current_model() == before and len(ts.rounds()) == count
+            print('  ok behind-host', case['name'], 'accepts None and refuses Shed/Gable atomically')
+
         for scenario, ends, expected in [
             ('joint', [[3.3, -6.6], [0, -10]], [[3.3, 0], [10, 0], [10, -6.6], [3.3, -6.6]]),
             ('wall', [[10.5, -2], [10.5, -12]], [[4, 0], [10.5, 0], [10.5, -6], [4, -6]]),
@@ -91,8 +210,8 @@ def run():
         print('  ok incompatible corner targets refuse atomically with the honest snap reason')
 
         seed()
-        corner_by_corner = [[2, 0], [11.4, 0], [11.4, -6], [6, -6], [6, -3], [2, -3]]
-        expected = [[2, 0], [12, 0], [12, -6], [6, -6], [6, -3], [2, -3]]
+        corner_by_corner = [[2, 0], [11.4, 0], [11.4, -8], [6, -8], [6, -4], [2, -4]]
+        expected = [[2, 0], [12, 0], [12, -8], [6, -8], [6, -4], [2, -4]]
         result = post(client, dict(op='add_porch', building='B1', level='L1', roof='none', polygon=corner_by_corner))
         room = next(r for r in _b(result['model'])['rooms'] if r['kind'] == 'porch')
         assert len(room['polygon']) == 6 and {tuple(p) for p in room['polygon']} == {tuple(p) for p in expected}, room
@@ -171,7 +290,7 @@ def run():
             ([[.2, 0], [.8, 0], [.8, -.5], [.2, -.5]], 'A porch needs at least 4 by 4 feet.'),
             ([[30, 0], [38, 0], [38, -6], [30, -6]], 'Draw the porch against an outside wall.'),
             ([[2, 0], [5, 0], [5, -6], [2, -6]], 'A porch needs at least 4 by 4 feet.'),
-            ([[2, 0], [10, 0], [10, 6], [2, 6]], 'That overlaps a room on this floor.'),
+            ([[2, 0], [10, 0], [10, 6], [2, 6]], 'Draw the porch against an outside wall.'),
             ([[12, 2], [12, 8], [18, 8], [18, 2]], 'Draw the porch against an outside wall.'),
         ]:
             error = post(client, dict(op='add_porch', building='B1', level='L1', polygon=polygon, roof='shed'), 400)
@@ -184,7 +303,7 @@ def run():
         print('  ok refusals are atomic and use the required words')
 
         seed()
-        concave = [[2, 0], [10, 0], [10, -6], [6, -6], [6, -3], [2, -3]]
+        concave = [[2, 0], [10, 0], [10, -8], [6, -8], [6, -4], [2, -4]]
         result = post(client, dict(op='add_porch', building='B1', level='L1', polygon=concave, roof='shed'))
         sections = _b(result['plan'])['roof']['sections']
         assert len(sections) == 2 and all(s['kind'] == 'shed' and s['low_side'] == 'y0' and s['pitch'] == 3 for s in sections), sections
@@ -197,7 +316,8 @@ def run():
         seed()
         post(client, dict(op='add_wall', building='B1', level='L1', **{'from': [6, 0], 'to': [6, -6]}))
         before = ts.current_model(); count = len(ts.rounds())
-        post(client, dict(op='add_porch', building='B1', level='L1', polygon=POLYGON, roof='shed'), 400)
+        error = post(client, dict(op='add_porch', building='B1', level='L1', polygon=POLYGON, roof='shed'), 400)
+        assert error['error'] == 'A wall divides this porch. Draw the porch on one side of it.', error
         assert ts.current_model() == before and len(ts.rounds()) == count
         print('  ok concave shed, angled unroofed porch and atomic refusal of a divided footprint')
 

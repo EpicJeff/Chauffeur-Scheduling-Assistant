@@ -63,6 +63,18 @@ function editor(plan, {refuse = false} = {}) {
 
 const inserts = t => t.handles.handles().filter(h=>h.kind==='porch_insert');
 {
+  const p=fixture(true),b=p.buildings[0],polygon=[[0,0],[12,0],[12,4],[20,4],[20,12],[0,12]];
+  b.rooms[0].polygon=polygon;b.rooms[0].joints=polygon.map((_,i)=>'c'+i);
+  b.joints=polygon.map((at,i)=>({id:'c'+i,level:'L1',at}));
+  b.walls=polygon.map((from,i)=>({id:'cw'+i,level:'L1',from,to:polygon[(i+1)%polygon.length],
+    joints:['c'+i,'c'+((i+1)%polygon.length)],kind:i<3?'solid':'separator',state:'settled',exterior:i<3}));
+  b.porches[0].polygon=polygon;
+  const t=editor(p);
+  assert.deepEqual(t.handles.handles().filter(h=>h.kind==='room_side').map(h=>h.edge),[3,4,5]);
+  assert.deepEqual(inserts(t).map(h=>h.edge),[3,3,4,4,5,5]);
+  t.cleanup();ok('clipped L house contacts have no side bars or insertion handles on any house edge');
+}
+{
   const t=editor(fixture(true));
   assert.deepEqual(inserts(t).map(h=>h.at),[[3,0,0],[9,0,0],[12,2,0],[12,6,0],[0,6,0],[0,2,0]]);
   assert.deepEqual(inserts(t).map(h=>h.wall),['w0','w0','w1','w1','w3','w3']);

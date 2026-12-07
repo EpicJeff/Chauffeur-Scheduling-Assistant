@@ -53,6 +53,24 @@ function corpusFixture(){
  b.anchors=[{id:'anchor',kind:'outlet',host:{wall:'w3',at:5,height:2},position:[0,7,2]}];
  b.porches=[{id:'porch',level:'L1',polygon:[[0,-5],[12,-5],[12,0],[0,0]],floor:0,screened:false,
   columns:[{id:'post:porch:0',at:[1,-4],size:.5},{id:'post:porch:1',at:[11,-4],size:.5}]}];
+ if(input.case?.includes('_porch_clipped')){
+  // A rectangle clipped around the house's front-right corner, roof None.
+  const polygon=[[0,0],[0,-10],[18,-10],[18,6],[12,6],[12,0]], ids=['j0','cp1','cp2','cp3','cp4','j1'];
+  for(let i=1;i<5;i++)b.joints.push({id:ids[i],level:'L1',at:[...polygon[i]]});
+  b.rooms.push({id:'porch',kind:'porch',level:'L1',joints:ids,polygon,state:'settled'});
+  for(let i=0;i<4;i++)b.walls.push({id:'clipped-edge'+i,level:'L1',kind:'separator',state:'settled',
+   joints:[ids[i],ids[i+1]],from:[...polygon[i]],to:[...polygon[i+1]],height:8,thickness:.5,exterior:false});
+  // Flatten splits the shared house side at cp4; no duplicate separator.
+  const east=b.walls.find(w=>w.id==='w1');
+  b.walls.push({...structuredClone(east),id:'w1b',from:[12,6],joints:['cp4','j2']});
+  east.to=[12,6];east.joints=['j1','cp4'];
+  b.rooms[0].joints=['j0','j1','cp4','j2','j3'];
+  b.rooms[0].polygon=[[0,0],[12,0],[12,6],[12,12],[0,12]];
+  b.levels[0].footprint=[...b.rooms[0].joints];
+  b.openings.find(o=>o.id==='window').at=3;
+  b.porches[0].polygon=structuredClone(polygon);
+  b.porches[0].columns=[{id:'post:porch:0',at:[0,-10],size:.5},{id:'post:porch:1',at:[18,-10],size:.5}];
+ }
  if(input.case?.includes('_porch_room')){
   b.joints.push({id:'pj0',level:'L1',at:[0,-5]},{id:'pj1',level:'L1',at:[12,-5]});
   b.rooms.push({id:'porch',kind:'porch',level:'L1',joints:['pj0','pj1','j1','j0'],polygon:structuredClone(b.porches[0].polygon),state:'settled'});
@@ -115,6 +133,7 @@ function corpusFixture(){
  return p;
 }
 const cases={
+ move_joint_porch_clipped:{op:'move_joint',building:'a',joint:'cp2',to:[20,-11]},
  set_porch_beam:{op:'set',building:'a',id:'porch',field:'porch_beam',value:false},
  set_porch_beam_room:{op:'set',building:'a',id:'porch',field:'porch_beam',value:false},
  set_gable_ends:{op:'set',building:'a',id:'porch-roof',field:'gable_ends',value:{y0:'pent'}},
@@ -175,6 +194,8 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "move_joint_porch_clipped": true,
+  "move_joint_porch_clipped_kept": true,
   "split_wall_porch_room": true,
   "set_porch_beam": true,
   "set_porch_beam_room": true,
