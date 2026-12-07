@@ -339,8 +339,8 @@ function followLocalStructure(before, after) {
       if (Math.hypot(...delta(da,db))>EPS && Math.hypot(...da)>EPS)
         at=Math.hypot(...db)<=EPS?at+length-oldLength:at*length/oldLength;
       const lo=MIN_CLEAR+(piece.width||0)/2,hi=length-lo;
-      if (lo>hi) return null;
-      if (Number.isFinite(at) && lo<=hi+EPS) host.at=Math.max(lo,Math.min(hi,at));
+      if (lo>hi+EPS) return null;
+      if (Number.isFinite(at)) host.at=Math.max(lo,Math.min(hi,at));
     }
     for (const roof of b.roofs) {
       const prior=old.roofs?.find(r=>r.id===roof.id);

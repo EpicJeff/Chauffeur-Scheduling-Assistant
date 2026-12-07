@@ -9,6 +9,9 @@ from twin_editor_dom import run_node
 from test_twin_scene_parity_js import PREFIX
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 DRIVER = PRIORITY + PREFIX + r"""
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
 const {fingerprintScene,PARITY_PROVEN,planContentKey}=await import(file('static/twin/scene_parity.js'));
@@ -39,6 +42,7 @@ function corpusFixture(){
  b.items=[{id:'item',asset:'test-chair',host:{wall:'w2',at:4,height:4},position:[8,12,4]}];
  b.roofs=[{id:'roof',level:'L2',area:square(0,0),edges:[{setting:'sloped',pitch:6},{setting:'gable'},{setting:'sloped',pitch:6},{setting:'gable'}]}];
  b.items.push({id:'roof-item',asset:'test-chair',host:{roof:'roof',edge:0,at:4,z:1}});
+ if(input.case?.includes('_no_roof_item'))b.items=b.items.filter(p=>p.id!=='roof-item');
  if(input.case?.includes('_roof_')){
   b.rooms.find(r=>r.id==='upper').joints=['upper-j0','upper-j1','upper-j2','upper-j3'];
   b.levels[1].footprint=['upper-j0','upper-j1','upper-j2','upper-j3'];
@@ -154,6 +158,8 @@ const cases={
  move_wall_roof_awning:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
  move_wall_roof_extension:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
  move_wall_roof_dormer:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
+ move_wall_roof_extension_no_roof_item:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
+ move_wall_roof_dormer_no_roof_item:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
  move_room_roof_room:{op:'move_room',building:'a',room:'upper',by:[1,0]},
  resize_opening_gable:{op:'resize_opening',building:'a',id:'upwin',width:3},
  move_hosted_gable:{op:'move_hosted',building:'a',id:'upwin',sill:2,head:4},
@@ -294,6 +300,7 @@ const expected={
 };
 const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post','update_porch_stair','set_object']);
 Object.assign(expected,{move_wall_roof_extension:true,move_wall_roof_extension_kept:true,move_wall_roof_dormer:true,move_wall_roof_dormer_kept:true});
+for(const kind of ['extension','dormer'])for(const kept of [false,true])expected[`move_wall_roof_${kind}_no_roof_item${kept?'_kept':''}`]=true;
 const variants=Object.entries(cases).flatMap(([name,operation])=>(keptOps.has(operation.op)?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
 assert.deepEqual(variants.map(v=>v.id).sort(),Object.keys(expected).sort(),'explicit table covers every variant exactly');
 if(input.list){console.log('CASES '+JSON.stringify(variants.map(v=>v.id)));process.exit(0);}
@@ -336,7 +343,8 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   const plan=corpusFixture();v=await mountTwin(host,{plan,kit,tier:'low',bake:false});await v.setEditableLevel('a:L1');
   assert.equal((await v.verifyParity()).ok,true,'fixture cold parity');
   for(const owner of ['a:item','a:roof-item']) {
-   assert.ok([...fingerprintScene(v.scene).values()].some(r=>r.owner===owner),'fixture draws '+owner);
+   assert.equal([...fingerprintScene(v.scene).values()].some(r=>r.owner===owner),
+    owner!=='a:roof-item'||!id.includes('_no_roof_item'),'fixture owner coverage '+owner);
   }
   if(id.includes('_porch_stair'))assert.ok([...fingerprintScene(v.scene).values()].some(r=>r.owner==='a:pstair:porch:0'),'fixture draws stairs');
   if(id.includes('_porch_post_screened'))assertScreenedCoverage(v.scene);
@@ -374,9 +382,16 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   const answerCase=id.includes('_roof_extension')||id.includes('_roof_dormer');
   if(answerCase){
    assert.ok(input.answer,'real model answer supplied');
+   assert.equal(localPreview,id.includes('_no_roof_item'),id+' explicitly pins the local preview contract');
+   if(localPreview){
+    const {planRenderKey}=await import(file('static/twin/scene_parity.js'));
+    assert.notEqual(planRenderKey(local.plan),planRenderKey(input.answer),'server corrects the dependent roof preview');
+    v.rebuildLevel(local.building,local.level||'L2',local.plan,local.touched,{keep:true});
+    assert.equal(v.plan,local.plan,'real local preview installed before the answer');
+   }
    // These dependent roof records are authoritative-answer work. Measure both
    // the plain answer and the retained wall preview before that correction.
-   if(kept){
+   if(kept && !localPreview){
     const preview=structuredClone(plan),b=preview.buildings[0],wall=b.walls.find(w=>w.id===operation.wall);
     const by=[operation.by,0];for(const name of ['from','to'])wall[name]=wall[name].map((x,i)=>x+by[i]);
     v.rebuildLevel('a','L2',preview,{walls:[wall.id]},{keep:true});
@@ -481,7 +496,6 @@ def run_case(case):
         if code:
             return case, code, out, time.perf_counter() - started
         prepared = json.loads(next(line[8:] for line in out.splitlines() if line.startswith('PREPARE ')))
-        sys.path.insert(0, str(ROOT))
         from services import twin_model_bridge as bridge, twin_model_ops as ops
         prepared['plan']['units'] = 'ft'
         model, _ = bridge.assemble(prepared['plan'])

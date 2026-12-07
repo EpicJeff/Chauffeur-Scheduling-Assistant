@@ -1004,8 +1004,12 @@ export async function writeWeatherOpenSliced(root,cover,worldScale=1,previousRoo
   const steps=weatherOpenSteps(root,cover,worldScale,previousRoot,options);
   const contains=(parent,child)=>{for(let o=child;o;o=o.parent)if(o===parent)return true;return false;};
   const writer={root,exclude:options.exclude,steps,cancelled:false};
+  // A yard may be replaced while a house writer yields; resolve its current root.
+  const overlaps=(a,b)=>{
+    const exclude=typeof a.exclude==='function'?a.exclude():a.exclude;
+    return contains(a.root,b.root)&&!(exclude&&contains(exclude,b.root));
+  };
   for(const previous of exposureWriters) {
-    const overlaps=(a,b)=>contains(a.root,b.root)&&!(a.exclude&&contains(a.exclude,b.root));
     if(overlaps(writer,previous)||overlaps(previous,writer)) {
       previous.cancelled=true;
       previous.steps.return(); // Forget partial samples before the new writer starts.
@@ -1120,7 +1124,7 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     }
     return map;
   };
-  function* visit(o){if(o===exclude)return;yield o;for(const child of o.children)yield* visit(child);}
+  function* visit(o){if(o===(typeof exclude==='function'?exclude():exclude))return;yield o;for(const child of o.children)yield* visit(child);}
   function* writeObject(o) {
     if(o.userData.fixtureModel && !o.layers.isEnabled(31)){
       // Small fixtures use one world-space bounds-centre sample per copy.

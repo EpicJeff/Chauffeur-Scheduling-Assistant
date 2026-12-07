@@ -6,10 +6,15 @@ from test_twin_edit_parity_js import DRIVER as CORPUS
 from test_twin_opening_patch_js import DRIVER as OPENING
 
 ROOT = Path(__file__).resolve().parents[1]
+def replace_checked(source, needle, replacement):
+    assert needle in source, f'Missing test source patch: {needle}'
+    return source.replace(needle, replacement)
+
 # Reuse the real asymmetric-model corpus, not a second imitation generator.
 # Include the shared attribute/UV checker without its opening scenarios.
 DRIVER = CORPUS.split('const cases={', 1)[0] + 'function attributes(' + OPENING.split('function attributes(', 1)[1].split('await test(', 1)[0]
-DRIVER = DRIVER.replace("import {buildTwin as build}", "import {buildStructurePatch as structureBuild,buildTwin as build}").replace(
+DRIVER = replace_checked(DRIVER, "import {buildTwin as build}", "import {buildStructurePatch as structureBuild,buildTwin as build}")
+DRIVER = replace_checked(DRIVER,
     'export function buildTwin(...args)', r'''export function buildStructurePatch(...args) {
       globalThis.structuralPatchCalls?.push(args[2]);
       const patch=structureBuild(...args);
@@ -19,8 +24,9 @@ DRIVER = DRIVER.replace("import {buildTwin as build}", "import {buildStructurePa
       }
       return patch;
     }
-    export function buildTwin(...args)''').replace('const twin=build(...args);', 'const twin=build(...args);globalThis.parityBuilt=twin;')
-DRIVER = DRIVER.replace("  return url.startsWith('file:')", r"""
+    export function buildTwin(...args)''')
+DRIVER = replace_checked(DRIVER, 'const twin=build(...args);', 'const twin=build(...args);globalThis.parityBuilt=twin;')
+DRIVER = replace_checked(DRIVER, "  return url.startsWith('file:')", r"""
   if(url.endsWith('/twin_yard.js')){
     const loaded=next(url,{...ctx,format:'module'});
     return {...loaded,format:'module',source:String(loaded.source).replace(

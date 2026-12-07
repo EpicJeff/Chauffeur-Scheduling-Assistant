@@ -2068,7 +2068,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const work = (async () => {
             await new Promise(resolve => setTimeout(resolve, 0));
             const complete = await writeWeatherOpenSliced(root, cover, 1, null, {
-              exclude: yardGroup,
+              exclude: () => yardGroup,
               prepareEdges,
               isCurrent: () => !disposed && version === revision && openingVersions.get(buildingId) === stamp,
               isPaused: () => !!view.isGestureActive?.(),
@@ -2404,7 +2404,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const stamps = new Map(nextPlan.buildings.map(b => [b.id, openingVersions.get(b.id)]));
         await new Promise(resolve => setTimeout(resolve, 0));
         if (!await writeWeatherOpenSliced(root, cover, 1, null, {
-          exclude: yardGroup,
+          exclude: () => yardGroup,
           isCurrent: () => !disposed && version === revision && plan === nextPlan
             && [...stamps].every(([id, stamp]) => openingVersions.get(id) === stamp),
           isPaused: () => !!view.isGestureActive?.(),
@@ -2422,7 +2422,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // Released fallback scopes await an authoritative answer; only payable
       // preview work holds readiness. Keep that existing release distinction.
       if (!view.ready || disposed || rebuildWork || view.yardSettling || view.houseSettling || view.hasPendingPreview({release: true}))
-        return Promise.resolve({ ok: null, reason: 'The scene is not ready or is rebuilding.' });
+        return Promise.resolve({ ok: null, reason: 'The scene is not ready or is rebuilding.' + (view.yardError ? ` Yard error: ${view.yardError.message || view.yardError}` : '') });
       const stamp = revision, shown = plan, sourcePlan = structuredClone(plan), started = performance.now();
       const work = (async () => {
         let cold;
@@ -2758,6 +2758,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (!grassOnly) { sun.shadow.needsUpdate = true; reflections.request(); }
         if (selectionStyle) paintSelection(); else if (!view.looping) render();
         el.dispatchEvent(new CustomEvent('twinyardrebuilt', { detail: view }));
+      // A failed yard still owes exposure; readiness waits until a later retry succeeds.
       } catch (error) { if (current()) view.yardError = error; el.dispatchEvent(new CustomEvent('twinerror', { detail: error })); }
       } finally { if (!deferred && current()) view.yardSettling = false; }
     };
