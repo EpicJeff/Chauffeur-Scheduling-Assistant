@@ -1,4 +1,4 @@
-// Pure geometry rule for dragging a porch against an outside wall.
+// Pure geometry rule for dragging a porch against or across outside walls.
 // Mirrors the server's _snap_porch_corners / _porch_outline in
 // services/twin_model_ops.py so the preview matches what the server saves.
 
@@ -438,7 +438,11 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
       hostCandidates.push({ wall, len, uHat, vHat, uPressRaw, uDragRaw, overlap, vDrag, d });
     }
   }
-  if (!hostCandidates.length) return { reason: REASON_NO_HOST };
+  // A wall press keeps its host frame and outward fold. Only open ground
+  // starts a free rectangle in building-local axes; room presses stay refused.
+  if (!hostCandidates.length && (!outsideWalls.length || rooms.some(r => pointInPolygon(r.polygon, press)))) {
+    return { reason: REASON_NO_HOST };
+  }
 
   hostCandidates.sort((a, b) => {
     if (Math.abs(a.d - b.d) > 1e-6) return a.d - b.d;
@@ -446,23 +450,31 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
     return (b.vDrag > 0 ? 1 : 0) - (a.vDrag > 0 ? 1 : 0);
   });
   const chosen = hostCandidates[0];
-  const { wall: host, uHat, vHat } = chosen;
-  const origin = host.from;
+  let host = chosen?.wall, initialPoly, degenerate;
+  if (chosen) {
+    const { uHat, vHat } = chosen;
+    const origin = host.from;
+    const toPlan = (u, v) => [
+      clean(origin[0] + u * uHat[0] + v * vHat[0]),
+      clean(origin[1] + u * uHat[1] + v * vHat[1]),
+    ];
 
-  const toPlan = (u, v) => [
-    clean(origin[0] + u * uHat[0] + v * vHat[0]),
-    clean(origin[1] + u * uHat[1] + v * vHat[1]),
-  ];
-
-  // 2. Span and folded depth, rounded to 1/12 ft.
-  const uPress = roundInch(chosen.uPressRaw);
-  const uDrag = roundInch(chosen.uDragRaw);
-  const depth = roundInch(Math.abs(chosen.vDrag));
+    // Span and folded depth, rounded to 1/12 ft.
+    const uPress = roundInch(chosen.uPressRaw);
+    const uDrag = roundInch(chosen.uDragRaw);
+    const depth = roundInch(Math.abs(chosen.vDrag));
+    initialPoly = [toPlan(uPress,0),toPlan(uDrag,0),toPlan(uDrag,depth),toPlan(uPress,depth)];
+    degenerate = Math.abs(uDrag-uPress)<=EPS || depth<=EPS;
+  } else {
+    const [x,y] = press.map(v => clean(roundInch(v)));
+    const [u,v] = drag.map(v => clean(roundInch(v)));
+    initialPoly = [[x,y],[u,y],[u,v],[x,v]];
+    degenerate = Math.abs(u-x)<=EPS || Math.abs(v-y)<=EPS;
+  }
 
   // Clip before snapping: a drag can pass through rooms and retain L/U outlines.
-  const initialPoly = [toPlan(uPress,0),toPlan(uDrag,0),toPlan(uDrag,depth),toPlan(uPress,depth)];
   const invalid=(reason,preview=initialPoly)=>({reason,preview});
-  if(Math.abs(uDrag-uPress)<=EPS||depth<=EPS) return invalid(REASON_TOO_SMALL);
+  if(degenerate) return invalid(REASON_TOO_SMALL);
   const cutters=rooms.map(r=>r.polygon);
   const rings=difference(initialPoly,cutters);
   if(!rings) return invalid(REASON_CLOSED);
@@ -482,8 +494,10 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
     // difference removes the collapsed connector before choosing the host leg.
     for(const part of check) {
       if(signedArea(part)<0) {holes.push(part);continue;}
-      const contact=collinearOverlap(host,part);
-      if(contact>EPS) candidates.push({poly:part,contact});
+      for(const wall of host?[host]:outsideWalls) {
+        const contact=collinearOverlap(wall,part);
+        if(contact>EPS) candidates.push({poly:part,contact});
+      }
     }
   }
   if(!candidates.length) {
@@ -493,6 +507,9 @@ export function porchRect(floor, press, drag, { roof = 'none' } = {}) {
   }
   candidates.sort((a,b)=>b.contact-a.contact);
   let finalPoly=candidates[0].poly;
+  // Choose a roofable contact only on the winning piece, like the server's
+  // unhosted path. A roof must never switch to a smaller disconnected piece.
+  host ??= porchHost(finalPoly,outsideWalls,rooms,roof);
   if(holes.some(hole=>inside(finalPoly,hole[0]))) return invalid(REASON_ENCLOSED,finalPoly);
   if(signedArea(finalPoly)*signedArea(initialPoly)<0) finalPoly.reverse();
   let start=0;

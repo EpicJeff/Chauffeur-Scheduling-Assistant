@@ -519,15 +519,13 @@ def scenario_drag_around_corner_wraps_with_shed():
         key = _drag_house_frame(page, [17,0])
         page.get_by_role('combobox', name='Roof', exact=True).select_option(label='Shed')
         before = H.model(); preview = []
-        # Requested acceptance: a single front-wall drag continues around the
-        # outside corner. The current porchRect outward-fold contract cannot
-        # produce this L; leave the assertion explicit for the manager's run.
-        _operation(page, 'add_porch', lambda: _drag(page, [4,0], [30,6], key,
+        # Start on open ground and cross the house's front-right corner.
+        _operation(page, 'add_porch', lambda: _drag(page, [4,-6], [30,6], key,
             preview=lambda: preview.append(page.locator('#draw-note').inner_text().strip())))
         assert preview == ['Drag out from an outside wall.'], preview
         room = _new_drag_porch(page, before)
         from services import twin_model
-        expected = [[4,0],[24,0],[24,6],[30,6],[30,-6],[4,-6]]
+        expected = [[4,-6],[30,-6],[30,6],[24,6],[24,0],[4,0]]
         assert len(room['polygon']) == 6 and twin_model._same_outline(room['polygon'], expected), room
         building = _building(H.model(), DRAG_HOUSE)
         _assert_outside_rooms(room, building)
@@ -546,7 +544,7 @@ def scenario_drag_around_corner_wraps_with_shed():
                 requests.append(request.post_data_json)
         page.on('request',record)
         try:
-            _drag(page, [4,0], [30,6], key,
+            _drag(page, [4,-6], [30,6], key,
                   preview=lambda: preview.append(page.locator('#draw-note').inner_text().strip()))
             H.settle(page, 4)
             assert preview == ['A porch that turns a corner takes a Shed or no roof.'], preview

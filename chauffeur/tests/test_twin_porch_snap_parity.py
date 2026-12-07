@@ -51,9 +51,36 @@ console.log(JSON.stringify(polygon?{polygon,host:host?.id,reason:porchRoofReason
 
 
 def run():
-    from twin_porch_clip_cases import cases as clip_cases, house, rectangle, corner_cases
+    from twin_porch_clip_cases import cases as clip_cases, house, rectangle, corner_cases, open_ground_cases
     client = _client(); failures = []
     with _enforced():
+        for case in open_ground_cases():
+            seed(house(case['house'])); model = ts.current_model()
+            roof = case.get('roof', 'none')
+            result = client_rect(model, case['press'], case['drag'], roof)
+            assert result.get('reason') == case.get('reason'), (case['name'], result)
+            if case.get('expected'):
+                assert ops.twin_model._same_outline(result.get('polygon', result.get('preview')), case['expected']), result
+            # The release submits the preview's clipped polygon. Refused previews
+            # are submitted here only to prove the same atomic server refusal.
+            polygon = result.get('polygon', result.get('preview', rectangle(case)))
+            for explicit_host in (False, True):
+                seed(model); count = len(ts.rounds())
+                operation = dict(op='add_porch', building='B1', level='L1', roof=roof, polygon=polygon)
+                if explicit_host:
+                    operation['host_wall'] = result.get('host', 'cw0')
+                saved = post(client, operation, 400 if case.get('reason') else 200)
+                if case.get('reason'):
+                    assert saved['error'] == result['reason'], (case['name'], saved)
+                    assert ts.current_model() == model and len(ts.rounds()) == count
+                else:
+                    building = _b(saved['model'])
+                    room = next(r for r in building['rooms'] if r['kind'] == 'porch')
+                    assert ops.twin_model._same_outline(room['polygon'], result['polygon']), (case['name'], room, result)
+                    if case.get('legs'):
+                        assert len(building['roofs']) == case['legs'], building['roofs']
+                        assert {r.get('roof_group') for r in building['roofs']} == {room['id']}
+            print('  ok open-ground preview/route parity', case['name'])
         for case in corner_cases():
             for roof in ('none', 'shed', 'gable'):
                 seed(house(case['house'])); model = ts.current_model()

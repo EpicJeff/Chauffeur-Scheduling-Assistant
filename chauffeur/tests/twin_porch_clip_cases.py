@@ -102,6 +102,28 @@ def rectangle(case):
     return [[x,y],[u,y],[u,v],[x,v]]
 
 
+def open_ground_cases():
+    """One press-to-drag rectangle can cross the house's outside corner."""
+    solid = [[0,0],[24,0],[24,10],[0,10]]
+    wrap = [[4,-6],[30,-6],[30,6],[24,6],[24,0],[4,0]]
+    return [
+        dict(name='open ground corner Shed', house=solid, press=[4,-6], drag=[30,6],
+             roof='shed', expected=wrap, legs=2),
+        dict(name='open ground corner None', house=solid, press=[4,-6], drag=[30,6],
+             roof='none', expected=wrap),
+        dict(name='open ground corner Gable', house=solid, press=[4,-6], drag=[30,6],
+             roof='gable', expected=wrap, reason=TURN),
+        dict(name='open ground misses wall', house=solid, press=[4,-6], drag=[20,-2],
+             reason='Draw the porch against an outside wall.'),
+        dict(name='open ground snaps to front', house=solid, press=[4,-6], drag=[20,.5],
+             expected=[[4,-6],[20,-6],[20,0],[4,0]]),
+        dict(name='open ground encloses room', house=solid, press=[-6,-6], drag=[30,16],
+             # The existing server rejects the outer ring's room overlap before
+             # reaching its enclosure check. Preserve that refusal for parity.
+             reason='A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.'),
+    ]
+
+
 def corner_cases():
     """The longest contact is the step front, but the facade can host a roof."""
     return [dict(name=name, house=cases()[0]['house'],
