@@ -13,7 +13,8 @@ import { shapeKey, shapeCentre, transformShape, shapeOperation, closedShape } fr
 import { pathOutline, pathWidthAt, pathWidthsAfterEdit, pathSamples } from '../path_shapes.js';
 import { roundPit, firePitOutline } from '../fire_pits.js';
 import { HANDLE_HIT_PX } from './picking.js';
-import { snapValue } from './snap.js';
+import { snapValue, snapTo, joinTarget } from './snap.js';
+import { allPorches } from '../gutter_presence.js';
 import { createTypedValue } from './typed_value.js';
 import { gutterSnapshot, downspoutValues, downspoutIndex, edgeOperation, freeCandidates, snapOrExact, entryFraction, isExact, sameDownspoutEntry } from './gutter_controls.js';
 import { findPost } from '../porch_posts.js';
@@ -97,6 +98,9 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     return !clip || x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom ? [x, y] : null;
   }
   const coordinateBuilding = id => plan()?.buildings.find(b => b.id === id) || { id: null, position: [0, 0], base: 0 };
+  const settledPorch = (building, room) => room?.kind === 'porch'
+    && !['ghost', 'proposal'].includes(room.state)
+    && !['ghost', 'proposal'].includes(allPorches(building).find(p => p.id === room.id)?.state);
   function descriptors() {
     if (!canEdit()) return [];
     const selected = getSelection(), building = plan()?.buildings.find(b => b.id === selected.building);
@@ -146,8 +150,25 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       if (!contains(room.polygon, centre)) centre = room.polygon[0].map((v, i) => v * .99 + centre[i] * .01);
       add('room', room.id, [...centre, z], room.level);
       if (['room','porch_side'].includes(selected.kind) && selected.id === room.id && room.joints?.length)
-        for (const edge of sideHandleEdges(building, room))
-          add('room_side', room.id, [...roomSide(room, edge).middle, z], room.level, { edge });
+        for (const edge of sideHandleEdges(building, room)) {
+          const side = roomSide(room, edge);
+          add('room_side', room.id, [...side.middle, z], room.level, { edge });
+          if (!settledPorch(building, room) || side.length < 4) continue;
+          // Match the graph segment, whose first joint may oppose polygon order.
+          const wall = building.walls.find(w => w.level === room.level && !['ghost', 'proposal'].includes(w.state)
+            && w.joints?.length === 2 && w.joints.every(id => room.joints.includes(id))
+            && [side.a, side.b].every(p => w.joints.some(id => {
+              const joint = building.joints.find(j => j.id === id);
+              return joint && Math.hypot(...p.map((v, i) => v - joint.at[i])) < 1e-6;
+            })));
+          if (!wall) continue;
+          const first = building.joints.find(j => j.id === wall.joints[0]).at;
+          for (const fraction of [.25, .75]) {
+            const at = side.a.map((v, i) => v + side.axis[i] * side.length * fraction);
+            add('porch_insert', room.id, [...at, z], room.level,
+              { edge, wall: wall.id, along: Math.hypot(...at.map((v, i) => v - first[i])) });
+          }
+        }
     }
     const wall = building.walls.find(w => selected.kind === 'wall' && w.id === selected.id);
     const stair = building.stairs?.find(s => selected.kind === 'stair' && s.id === selected.id);
@@ -288,7 +309,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         row.node.style.transform = `translate(-50%, -50%) rotate(${angle}rad)`;
       }
       if (handle.kind === 'roof_height') row.node.textContent = '\u2195';
-      else if (handle.kind === 'site_insert') row.node.textContent = '+';
+      else if (['site_insert', 'porch_insert'].includes(handle.kind)) row.node.textContent = '+';
       else row.node.textContent = '';
     }
     while (rows.length > count) rows.pop().node.remove();
@@ -332,6 +353,23 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     if (!canEdit() || !handle) return false;
     lastFrameMs = null; drag.clearDragFrame?.();
     const source = getPlan(), building = coordinateBuilding(handle.building);
+    if (handle.kind === 'porch_insert') {
+      const normal = [0, 0, 1], start = onPlane(event, building, handle.at, normal);
+      if (!start) return false;
+      const operation = { op: 'split_wall', building: building.id, wall: handle.wall, at: handle.along };
+      const split = applyLocal(source, operation);
+      const splitBuilding = split?.plan.buildings.find(b => b.id === building.id);
+      const joint = splitBuilding?.joints.find(j => j.level === handle.level
+        && Math.hypot(...j.at.map((v, i) => v - handle.at[i])) < 1e-6);
+      gesture = { handle, source, building, normal, start, event, operation, split, splitBuilding, joint };
+      typed.show('length', 0, [event.clientX, event.clientY]);
+      return true;
+    }
+    if (handle.kind === 'joint' && event.altKey
+      && settledPorch(building, building.rooms.find(r => r.id === getSelection().id))) {
+      gesture = { handle, source, building, remove: true };
+      return true;
+    }
     if (handle.kind.startsWith('porch_stair_')) {
       const stair = findPorchStair(building,handle.id);
       const room = stair && (building.rooms?.find(r => r.id === stair.porchId) || stair.porch);
@@ -480,6 +518,36 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     const inch = value => free ? value : Math.round(value * 12) / 12;
     const move = value => snapValue('move', value, free);
     const showValue = (kind, value) => typed.show(kind, value, [event.clientX, event.clientY]);
+    if (g.remove) return;
+    if (handle.kind === 'porch_insert') {
+      const point = onPlane(event, building, handle.at, g.normal); if (!point) return;
+      const origin = handle.at.slice(0, 2), by = point.slice(0, 2).map((v, i) => v - g.start[i]);
+      const length = Math.hypot(...by);
+      let to = origin.map((v, i) => v + (Number.isFinite(exact)
+        ? exact * (length ? by[i] / length : i === 0 ? 1 : 0) : by[i]));
+      // Use the joint drag's targets and pixel-sized reach on the split graph.
+      const b = g.splitBuilding || building, jointId = g.joint?.id;
+      const level = b.levels.find(l => l.id === handle.level);
+      const below = b.levels.filter(l => l.elevation < level.elevation).sort((a, c) => c.elevation - a.elevation)[0];
+      const walls = b.walls.filter(w => w.level === level.id && !w.joints?.includes(jointId));
+      const joints = b.joints.filter(j => j.level === level.id && j.id !== jointId);
+      const anchors = (b.anchors || []).flatMap(a => {
+        try { return [hostPoint(b, a.host).slice(0, 2)]; } catch { return []; }
+      });
+      const key = `${b.id}:${level.id}`, screen = view.screenOfFloor(...to, key);
+      const nearby = screen && view.floorAt(screen[0] + 12, screen[1], key);
+      const reach = Math.max(.25, Math.min(1, nearby ? Math.hypot(...nearby.map((v, i) => v - to[i])) : 1));
+      const join = !free && joinTarget(g.split?.plan || g.source, b.id, level.id, jointId, to);
+      if (!free) to = join ? join.at : snapTo(to, { joints, walls, anchors, reach,
+        below: b.walls.filter(w => w.level === below?.id) }).point;
+      g.operation = { op: 'split_wall', building: building.id, wall: handle.wall, at: handle.along, to };
+      const result = applyLocal(g.source, g.operation);
+      preview = result?.plan || g.source;
+      view.rebuildLevel(building.id, handle.level, preview, result?.touched || g.split?.touched);
+      showValue('length', Math.hypot(...to.map((v, i) => v - origin[i])));
+      onPreview?.(preview, getSelection()); refresh(); lastFrameMs = Math.max(.001, performance.now() - started);
+      return;
+    }
     if (['wall', 'joint', 'room', 'room_side'].includes(handle.kind)) {
       const floorOffset = handle.at[2] - (building.levels.find(l => l.id === handle.level)?.elevation || 0);
       drag.update(view.floorAt(event.clientX, event.clientY, `${building.id}:${handle.level}`, floorOffset), { free });
@@ -729,6 +797,22 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     const g = gesture, released = preview; gesture = null; preview = null;
     typed.hide();
     if (!g) return;
+    if (g.remove || g.handle.kind === 'porch_insert') {
+      // A still pointer is passed as cancel+clicked by scene_tools. Escape is
+      // cancel without clicked, and must never insert or delete anything.
+      const saving = canEdit() && (g.remove ? clicked : !cancel || clicked);
+      const operation = g.remove ? { op: 'delete', building: g.building.id, id: g.handle.id }
+        : clicked ? { op: 'split_wall', building: g.building.id, wall: g.handle.wall, at: g.handle.along } : g.operation;
+      const local = saving && !g.remove ? applyLocal(g.source, operation)?.plan : null;
+      if (saving) preview = local || g.source;
+      try { if (saving) await onCommit(operation, local ? { local } : undefined); }
+      finally {
+        preview = null;
+        view.rebuildLevel(g.building.id, g.handle.level, getPlan());
+        onPreview?.(getPlan(), getSelection()); refresh();
+      }
+      return;
+    }
     if (g.handle.kind.startsWith('porch_stair_')) {
       const saving = !cancel && canEdit() && g.operation;
       if (saving) preview = released;
@@ -833,6 +917,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       return [...rows.map(({ handle }) => handle).filter(h => h.kind !== 'roof_edge' && !h.kind.startsWith('dormer_')), ...roof]
         .map(handle => ({ kind: handle.kind, id: handle.id, at: [...handle.at],
           ...(handle.kind === 'room_side' ? { edge: handle.edge } : {}),
+          ...(handle.kind === 'porch_insert' ? { edge: handle.edge, wall: handle.wall, along: handle.along } : {}),
           ...(handle.kind.startsWith('porch_stair_') ? {building:handle.building,level:handle.level,...(handle.end !== undefined ? {end:handle.end} : {})} : {}),
           ...(handle.offset ? { offset: [...handle.offset] } : {}),
           ...(handle.kind === 'path_width' ? { index: handle.index } : {}),

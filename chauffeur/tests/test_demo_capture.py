@@ -20,10 +20,24 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
          'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
          'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-         'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers']
+         'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers']
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_porch_corners_seed_and_capture_contract(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_seed, demo_capture
+        from services.twin_model_bridge import flatten
+        plan = flatten(demo_seed.porch_corners_demo_model())
+        porch = next(r for r in plan['buildings'][0]['rooms'] if r['id'] == 'front-porch')
+        self.assertEqual(len(porch['polygon']), 5)
+        self.assertIn([10, -12], porch['polygon'])
+        self.assertIn('twin-porch-corners', demo_capture.OPT_IN_SHOTS)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo_capture, '_capture_staged') as worker:
+            demo_capture.capture(out, ['twin-overview', 'twin-porch-corners'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list],
+                             [['twin-overview'], ['twin-porch-corners']])
+
     def test_stairwell_seed_and_isolated_capture(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture as demo
@@ -411,11 +425,11 @@ window.__demoGutterFrame = {run:'demo-run', spout:'demo-spout'};
 for (const shot of input.shots) {
   window.innerHeight = 900; window.innerWidth = 1600;
   window.__twin.state.time = ['twin-lit-models', 'twin-lamp-models'].includes(shot) ? 'night' : 'auto';
-  window.__editor.selected = () => ({pieceId:shot.startsWith('twin-awning-')?'demo-awning':shot==='twin-porch-stairs'?'pstair:front-porch:0':shot==='twin-posts'?'front-porch':shot==='twin-room-focus'?'rm1':'r1',buildingId:'synth-house',kind:shot==='twin-porch-stairs'?'porch_stair':'roof'});
+  window.__editor.selected = () => ({pieceId:shot.startsWith('twin-awning-')?'demo-awning':shot==='twin-porch-stairs'?'pstair:front-porch:0':['twin-posts','twin-porch-corners'].includes(shot)?'front-porch':shot==='twin-room-focus'?'rm1':'r1',buildingId:'synth-house',kind:shot==='twin-porch-stairs'?'porch_stair':'roof'});
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
     kind:'porch_post', id:'post:front-porch:0'});
   nodes.clear();
-  globalThis.location = {pathname: shot.startsWith('path_widths') ? '/house/editor' : shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-porch-stairs','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades','twin-garage-link','twin-flat-ceiling','twin-stairwell-ceiling'].includes(shot)?'editor':'twin')
+  globalThis.location = {pathname: shot.startsWith('path_widths') ? '/house/editor' : shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-porch-corners','twin-porch-stairs','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades','twin-garage-link','twin-flat-ceiling','twin-stairwell-ceiling'].includes(shot)?'editor':'twin')
      : ['library-models','library-model-pieces'].includes(shot)?'/house/library':shot==='wall-board'?'/home':'/app'};
   for(const selector of ['.pwa-brief-greet','.pwa-brief-day [data-kind]',
      '#plan-head .pwa-plan-title','.pwa-tl .pwa-ev','[x-data="homeBoard()"]',
@@ -427,6 +441,11 @@ for (const shot of input.shots) {
   }
   const postsButton = {...node, textContent:'Move posts to the roof'};
   if(shot==='twin-posts')nodes.set('#piece-card button',postsButton);
+  if(shot==='twin-porch-corners') {
+    nodes.set('#piece-card',{...node,textContent:'Tap + to add a corner. Alt-click a corner to remove it.'});
+    nodes.set('.editor-handle-porch_insert',node);
+    nodes.set('.editor-handle-joint',node);
+  }
   if(shot==='twin-porch-stairs') {
     nodes.set('#piece-card [aria-label="Width (ft)"]',node);
     nodes.set('.editor-handle-porch_stair_middle',node);
@@ -1001,6 +1020,16 @@ for (const shot of input.shots) {
       window.__editor.selected = () => null;
     }
   }
+  if(shot==='twin-porch-corners') {
+    for(const selector of ['.editor-handle-porch_insert','.editor-handle-joint']) {
+      nodes.delete(selector);assert.equal(check({shot,final:true}).ready,false,'corner handles required');nodes.set(selector,node);
+    }
+    const card=nodes.get('#piece-card');nodes.set('#piece-card',{...node,textContent:''});
+    assert.equal(check({shot,final:true}).ready,false,'corner hint required');nodes.set('#piece-card',card);
+    window.__editor.selected=()=>({pieceId:'rm1'});
+    assert.equal(check({shot,final:true}).ready,false,'demo porch selection required');
+    window.__editor.selected=()=>({pieceId:'front-porch'});
+  }
   if(shot==='twin-porch-stairs') {
     for(const selector of ['#piece-card [aria-label="Width (ft)"]',
         '.editor-handle-porch_stair_middle','.editor-handle-porch_stair_end']) {
@@ -1290,7 +1319,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
             'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
             'board_tray_complete_child', 'board_search_over_month',
             'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-            'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-stairs', 'twin-stairwell-ceiling',
+            'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling',
         )
         for name in opt_in:
             self.assertNotIn(name, demo.SHOTS)

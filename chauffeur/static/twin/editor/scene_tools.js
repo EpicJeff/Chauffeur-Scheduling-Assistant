@@ -826,7 +826,10 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (view.editorCamera && event.pointerType !== 'touch' && event.button === 0 && event.altKey) {
       if (pointerId === null && canEdit()) {
         const hit = handleHit(event), h = hit?.handle;
-        if (h?.kind === 'site_vertex' || h && !h.kind && !h.insert && Number.isInteger(h.index)) {
+        const room = h?.kind === 'joint' && getPlan().buildings.find(b => b.id === h.building)?.rooms
+          .find(r => r.id === handleSelection().id);
+        const porchCorner = room?.kind === 'porch' && !['ghost', 'proposal'].includes(room.state);
+        if (porchCorner || h?.kind === 'site_vertex' || h && !h.kind && !h.insert && Number.isInteger(h.index)) {
           pointers.add(event.pointerId); pointerId = event.pointerId;
           gesture = { altOrbit: true, hit, press: event, x: event.clientX, y: event.clientY, enabled: view.controls.enabled };
         }
