@@ -1186,7 +1186,7 @@ function generateTwin(...args) {
   return step.value;
 }
 
-function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, patch = null } = {}) {
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null } = {}) {
   const heightAt = createRoofHeightQuery();
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
@@ -1206,7 +1206,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   };
   const root = new THREE.Group(); root.scale.setScalar(FT);
   const pieces = new BuildingRegistry(), pieceBounds = new BuildingRegistry(), pickObjects = new BuildingRegistry(), roofSurfaces = new BuildingRegistry(), mergeGroups = [], ghostBatches = [];
-  const ghostRoofCover = new Map(), postGeometry = new Map();
+  const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map();
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), levels: {} };
   for (const [id, group] of Object.entries(groups)) if (group.isGroup) { group.name = id; root.add(group); }
   const materialKitFor = refs => materialKitWithRefs(kit, refs);
@@ -1225,7 +1225,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const pickMaterial = material(() => materials.get('pick') || new THREE.MeshBasicMaterial({ fog: false, side: THREE.DoubleSide }));
   const roomLights = [], levelElevations = {}, notes = [], pendingModels = [];
   // First checkpoint exposes the owned resources before generation can yield.
-  const partial = {root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry};
+  const partial = {root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts};
   Object.defineProperty(partial, 'discard', {value() {
     if (root.userData.disposed) return;
     const keep = expandKeepMaterials(reuseMaterials?.values() || []), attached = new Set();
@@ -1403,16 +1403,48 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const outlines = new Map(ordered.map(l => [l.id, l.outline?.length >= 3 ? [l.outline] : footprints(b.walls.filter(w => w.level === l.id))]));
     const uvParts = [];
     const childrenOnly = !!patch?.childrenOnly;
+    const openingOnly = !!(openingWalls && !patch);
     // This belongs to the lowest floor domain, including its viewing fade and
     // peel. Its finish never inherits siding or room wall materials.
-    const foundation = childrenOnly ? { polygon: [], top: 0, bottom: 0 } : foundationShape(plan, b);
-    const lowered = childrenOnly ? [] : (b.rooms || []).filter(r => r.level === first.id && r.state !== 'ghost' && r.floor_offset_ft);
+    const foundation = childrenOnly || openingOnly ? { polygon: [], top: 0, bottom: 0 } : foundationShape(plan, b);
+    const lowered = childrenOnly || openingOnly ? [] : (b.rooms || []).filter(r => r.level === first.id && r.state !== 'ghost' && r.floor_offset_ft);
     const supportedGroups = new Map(), supportedLevels = new Map(), supportCuts = new Map();
     const storeyRoofs = new Map();
     let floorCutters = null, interior = null, envelope = { gables: [], positions: new Float32Array(0) };
     let exclude = [], roofLayers = envelope, visibleRoof = envelope, roofGroups = [];
     let allEnvelope = envelope, allRoofLayers = envelope;
-    if (!childrenOnly) {
+    const roofContextKey = () => JSON.stringify([
+      b.roof?.sections || [], b.materials || null,
+      ordered.map(l => [l.id, l.elevation, l.ceiling, l.outline, l.materials || null]),
+      (b.walls || []).map(w => [w.id, w.level, w.from, w.to]),
+    ]);
+    if (openingOnly) {
+      const ctxKey = roofContextKey();
+      const neededLevels = ordered.filter(l => (b.walls || []).some(w => openingWalls.has(w.id) && w.level === l.id));
+      const storeyPositions = new Map();
+      if (openingRoofContext && openingRoofContext.key === ctxKey) {
+        envelope = openingRoofContext.envelope;
+        for (const [lid, pos] of openingRoofContext.storeyPositions) storeyPositions.set(lid, pos);
+      } else {
+        floorCutters = roofFloorCutters(b);
+        interior = roofInteriors(ordered, floorCutters);
+        yield 'roof-envelope';
+        envelope = roofEnvelope(sections, { materialKey: roofIdentity, interior }).walled;
+      }
+      for (const l of neededLevels) {
+        const own = sections.filter(s => roofInStorey(s, l));
+        let positions = storeyPositions.get(l.id);
+        if (!positions) {
+          yield 'storey-roof';
+          positions = new Float32Array([...roofEnvelope(own).walled.positions, ...envelope.positions]);
+          storeyPositions.set(l.id, positions);
+        }
+        storeyRoofs.set(l.id, { sections: own,
+          ceilingSections: sections.filter(s => s.plate > l.elevation + .5),
+          positions, sectionPositions: new Map() });
+      }
+      openingRoofContexts.set(b.id, { key: ctxKey, envelope, storeyPositions });
+    } else if (!childrenOnly) {
     // Triangulate concave floor outlines into convex roof cutters. A floor at
     // the roof's plate also occupies the space above that roof (e.g. L2).
     floorCutters = roofFloorCutters(b);
@@ -1483,6 +1515,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         positions: new Float32Array([...roofEnvelope(own).walled.positions, ...envelope.positions]),
         sectionPositions: new Map() });
     }
+    openingRoofContexts.set(b.id, { key: roofContextKey(), envelope,
+      storeyPositions: new Map([...storeyRoofs].map(([lid, entry]) => [lid, entry.positions])) });
     }
     let activePiece = null, activeSurface = null;
     const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map(), roomCoverBounds = new Map();
@@ -2345,7 +2379,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       registerRecords();
       for (const g of mergeGroups) batch(g, { perPiece: !!editableLevel && g.userData.levelKey === editableLevel });
       materials.set('ghostEdges', ghostEdges); materials.set('pick', pickMaterial);
-      return { root, groups, pieces, pieceBounds, pickObjects, materials,
+      return { root, groups, pieces, pieceBounds, pickObjects, materials, openingRoofContexts,
         ready: Promise.all(pendingModels).then(() => Promise.all([...materials.values()].map(m => m.userData.ready))) };
     }
     // Retain the actual envelope geometry for diagnostics after it is merged.
@@ -3844,6 +3878,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   // These two shared materials may have no objects in a settled-only plan.
   materials.set('ghostEdges', ghostEdges); materials.set('pick', pickMaterial);
   if (timing) detail.generate += Math.max(0, performance.now() - generationStart - (detail.materials - materialBefore) - (detail.batch - batchBefore));
-  return { root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry,
+  return { root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry, openingRoofContexts,
     stale: false, get degraded() { return failedModel || [...materials.values()].some(m => m.userData.assetFailed); } };
 }

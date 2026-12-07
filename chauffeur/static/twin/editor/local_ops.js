@@ -682,7 +682,7 @@ function applyOne(plan, operation, mutable = false) {
     for (const level of b.levels) if (level.footprint?.every(id => positions.has(id)))
       level.outline = level.footprint.map(id => [...positions.get(id)]);
     for (const list of ['openings', 'anchors', 'items']) for (const p of b[list] || []) {
-      if (!p.host || !touched[list].includes(p.id)) continue;
+      if (!p.host || !touched[list].includes(p.id) || !('position' in p)) continue;
       try { p.position = hostPoint(b, p.host, p.offset || 0); } catch { /* The server judges it. */ }
     }
     weldMove(preview, b.id, moved);
@@ -731,6 +731,21 @@ function applyOne(plan, operation, mutable = false) {
       }
     }
     if (JSON.stringify(section[field] ?? null) === JSON.stringify(value)) return null;
+    const sides = ['y0', 'x1', 'y1', 'x0'];
+    const sectionEdgeSetting = (s, side) => {
+      const ridge = s.ridge || 'x', ends = [`${ridge}0`, `${ridge}1`];
+      if (s.kind === 'shed') return side === s.low_side ? 'sloped' : 'gable';
+      if (['gable', 'hip'].includes(s.kind) && ends.includes(side)) {
+        const setting = s.ends?.[side] ?? s.kind;
+        return setting === 'hip' ? 'sloped' : setting;
+      }
+      return 'sloped';
+    };
+    const gableEdgesOf = s => sides.filter(side => ['gable', 'clip', 'clipped'].includes(sectionEdgeSetting(s, side))).join(',');
+    const unitKey = section.roof_group || section.roof || section.id;
+    const unitSections = new Set((b.roof?.sections || [])
+      .filter(s => (s.roof_group || s.roof || s.id) === unitKey).map(s => s.id));
+    const oldGableEdges = gableEdgesOf(section);
     const oldPlate = section.plate, oldRoof = field === 'kind' ? structuredClone(section) : null;
     const closedEnds = Object.fromEntries(Object.entries(section.ends || {}).filter(([k]) => /^\d+$/.test(k)));
     section[field] = structuredClone(value);
@@ -752,6 +767,9 @@ function applyOne(plan, operation, mutable = false) {
             && (['shed', 'flat'].includes(value) || (section.ends?.[end] ?? value) === 'hip')) return null;
       }
     }
+    if (['kind', 'ridge', 'low_side', 'ends'].includes(field)
+        && gableEdgesOf(section) !== oldGableEdges
+        && (b.openings || []).some(p => unitSections.has(p.section) && p.gable)) return null;
     if (Object.keys(closedEnds).length) section.ends = { ...(section.ends || {}), ...closedEnds };
     section.src = { ...section.src, person: true };
     if (syncRoof) {
@@ -760,17 +778,11 @@ function applyOne(plan, operation, mutable = false) {
         else delete syncRoof[key];
       }
       if (syncRoof.area?.length === 4 && Array.isArray(syncRoof.edges)) {
-        const sides = ['y0', 'x1', 'y1', 'x0'], ridge = section.ridge || 'x', ends = [`${ridge}0`, `${ridge}1`];
         const edgeIdx = rectangleEdgeIndices(syncRoof.area, section.rect);
         for (const side of sides) {
           const i = edgeIdx[side];
           if (i == null || !syncRoof.edges[i]) continue;
-          let setting = 'sloped';
-          if (section.kind === 'shed') setting = side === section.low_side ? 'sloped' : 'gable';
-          else if (['gable', 'hip'].includes(section.kind) && ends.includes(side)) {
-            setting = section.ends?.[side] ?? section.kind;
-            if (setting === 'hip') setting = 'sloped';
-          }
+          const setting = sectionEdgeSetting(section, side);
           if (syncRoof.edges[i].gutter && setting !== 'sloped') return null;
           syncRoof.edges[i].setting = setting;
           syncRoof.edges[i].pitch = section.kind === 'flat' ? 0 : (section.pitches?.[side] ?? section.pitch);
@@ -850,7 +862,7 @@ function applyOne(plan, operation, mutable = false) {
     if (!piece || piece.device) throw new LocalMissing(`Missing object: ${operation.id || operation.list}`);
     Object.assign(piece, structuredClone(properties));
     for (const key of ['mirror_x', 'mirror_y']) if (properties[key] === false) delete piece[key];
-    if (piece.host && building) {
+    if (piece.host && building && 'position' in piece) {
       try { piece.position = hostPoint(building, piece.host, piece.offset || 0); } catch { /* Server judges missing hosts. */ }
     }
     return { plan: preview, building: building?.id || null, level: building?.walls.find(w => w.id === (piece.wall || piece.host?.wall))?.level

@@ -348,7 +348,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     selectedMaterials.clear();
     selectionMaterials.forEach(material => material.dispose()); selectionMaterials.clear();
   }
-  function paintSelection() {
+  function paintSelection({ renderNow = true } = {}) {
     restoreSelection({ focus: false });
     if (!twin || !selectionStyle) {
       if (state.unlit) unlit.apply(twin?.root);
@@ -370,7 +370,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const single = members.length <= 1;
     for (const member of members) outline(member, false, { single });
     outline(hover, true, { single: true });
-    render();
+    if (renderNow) render();
   }
   function currentSelectionBoxes({ fresh = false } = {}) {
     if (fresh || !boundsCache) {
@@ -1708,8 +1708,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const entry = twin.buildings.get(buildingId), model = entry.model, owner = twin;
         const patch = buildOpeningPatch(flat, after, openingWalls, kit, tier, {
           showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor, reuseMaterials: model.materials,
-          openingChildren, gableSections,
+          openingChildren, gableSections, openingRoofContext: model.openingRoofContexts?.get(buildingId) || null,
         });
+        if (patch.openingRoofContexts?.has(buildingId)) {
+          (model.openingRoofContexts ||= new Map()).set(buildingId, patch.openingRoofContexts.get(buildingId));
+        }
         pendingOpeningWalls.set(buildingId, openingWalls);
         if (gableSections.size) pendingGableSections.set(buildingId, gableSections);
         const keys = new Set([...regenerated].map(id => `${buildingId}:${id}`));
@@ -1717,7 +1720,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const imported = (after.openings || []).some(o => (openingWalls.has(o.wall) || gableSections.has(o.section)) && o.model);
         const install = () => {
           if (!disposed && twin === owner && openingVersions.get(buildingId) === stamp) {
-            pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore();
+            if (imported) { pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore(); }
             const patched = installOpeningPatch(model, patch, keys, gableOnly ? { domains: entry.domains, gableOnly } : {});
             pendingOpeningWalls.delete(buildingId);
             pendingGableSections.delete(buildingId);
@@ -1727,9 +1730,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
               // Async imports install after the cover block below has run.
               if (imported) writeWeatherOpen(object, twin.skyCover);
             }
-            if (!imported) patchedOpeningObjects = patched;
-            pieceVisibility?.apply(scene); paintSelection(); invalidateSelectionBounds();
-            sun.shadow.needsUpdate = true; reflections.request(); render();
+            if (imported) {
+              pieceVisibility?.apply(scene); paintSelection({ renderNow: false }); invalidateSelectionBounds();
+              sun.shadow.needsUpdate = true; reflections.request(); render();
+            } else patchedOpeningObjects = patched;
           }
           disposeObject(patch.root, {keepMaterials: new Set([...model.materials.values(), ...owner.materials.values()])});
         };
@@ -2081,7 +2085,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const coverChanged = !same(slabShape(before), slabShape(after)) || postsChanged || pendingPostCover.has(buildingId);
         if (!openingOnly && coverChanged) refreshSlabCover(twin.root, flat, twin.roofSurfaces, buildingId,
           {postsOnly: postsOnly || !changedPieces.size && pendingPostCover.has(buildingId)});
-        const nextCover = createSkyCover(flat, twin.roofSurfaces, twin.skyCover);
+        const nextCover = openingOnly && !coverChanged && twin.skyCover ? twin.skyCover : createSkyCover(flat, twin.roofSurfaces, twin.skyCover);
         const sameCover = nextCover.key === twin.skyCover.key;
         twin.skyCover = nextCover;
         const itemsOnly = changedPieces.size && [...changedPieces].every(key => twin.pieceBounds.get(key)?.data.kind === 'item');
@@ -2137,7 +2141,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           .map(p => new THREE.Vector3(p[0], z, -p[1]))) : new THREE.EdgesGeometry(proxy.geometry);
       }
       pieceVisibility?.apply(scene);
-      if(postTopology)paintSelection();else focusStyle.refreshRanges(changedPieces);
+      if (postTopology || patchedOpeningObjects) paintSelection({ renderNow: false }); else focusStyle.refreshRanges(changedPieces);
       invalidateSelectionBounds();
       sun.shadow.needsUpdate = true; reflections.request(); render();
       el.dispatchEvent(new CustomEvent('twinlevelrebuilt', { detail: { buildingId, levelId } }));
@@ -2361,6 +2365,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const keys = new Set([...scope.owners].map(owner => `${id}:${owner}`));
           const objects = installOpeningPatch(entry.model, patch, keys, {domains: entry.domains});
           installPatchCover(twin.roofSurfaces.get(id), patch.roofSurfaces.get(id), keys);
+          if (patch.openingRoofContexts?.has(id)) {
+            (entry.model.openingRoofContexts ||= new Map()).set(id, patch.openingRoofContexts.get(id));
+          }
           for (const [name, material] of patch.materials) { entry.model.materials.set(name, material); twin.materials.set(name, material); }
           for (const object of objects) {
             captureBakeMaterials(object);

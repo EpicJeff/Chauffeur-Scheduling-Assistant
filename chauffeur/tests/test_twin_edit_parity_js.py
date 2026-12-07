@@ -164,6 +164,7 @@ const cases={
  set_roof_pitch:{op:'set',building:'a',id:'roof',field:'pitch',value:9},
  set_roof_overhang:{op:'set',building:'a',id:'roof',field:'overhang',value:1.5},
  set_roof_kind:{op:'set',building:'a',id:'roof',field:'kind',value:'hip'},
+ set_roof_ridge_gable_window:{op:'set',building:'a',id:'roof',field:'ridge',value:'y'},
  set_roof_pitch_join:{op:'set',building:'a',id:'roof',field:'pitch',value:9},
  set_roof_plate_lower_roof:{op:'set',building:'a',id:'lean',field:'plate',value:14},
  set_roof_pitch_dormer:{op:'set',building:'a',id:'roof',field:'pitch',value:9},
@@ -244,6 +245,8 @@ const expected={
   "set_roof_overhang_kept": true,
   "set_roof_kind": true,
   "set_roof_kind_kept": true,
+  "set_roof_ridge_gable_window": true,
+  "set_roof_ridge_gable_window_kept": true,
   "set_roof_pitch_join": true,
   "set_roof_pitch_join_kept": true,
   "set_roof_plate_lower_roof": true,
@@ -414,8 +417,15 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    local={plan:next,building:b.id,level:'L1',touched:{}};
   }else local=applyLocal(plan,operation);
   const localPreview=!!local;
-  const answerCase=id.includes('_roof_extension')||id.includes('_roof_dormer');
-  if(answerCase){
+  const serverRoofGable=id.startsWith('set_roof_ridge_gable_window');
+  const answerCase=id.includes('_roof_extension')||id.includes('_roof_dormer')||serverRoofGable;
+  if(serverRoofGable){
+   assert.ok(input.answer,'real model answer supplied');
+   assert.equal(local,null,id+' returns null from applyLocal and stays on the server path');
+   assert.equal(input.answer.buildings[0].openings.find(o=>o.id==='gable-window')?.state,'ghost',
+    id+' server answer ghosts the displaced gable window');
+   local={plan:input.answer,building:'a',level:'L2',touched:null};
+  }else if(answerCase){
    assert.ok(input.answer,'real model answer supplied');
    assert.equal(localPreview,id.includes('_no_roof_item'),id+' explicitly pins the local preview contract');
    if(localPreview){
@@ -485,7 +495,8 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
   const settle_ms=performance.now()-releaseStart;
   if(id==='split_wall_porch_room')assert.equal(settled.path,'patch','pulled porch corner retains the patch path');
-  if(operation.op==='set')assert.equal(settled.path,'patch','porch beam, gable ends and supplying wall patch');
+  if(operation.op==='set')assert.equal(settled.path,serverRoofGable?'rebuild':'patch',
+   serverRoofGable?'displaced gable window takes the server rebuild path':'porch beam, gable ends and supplying wall patch');
   await yardIdle(v);const release_ms=performance.now()-releaseStart;
   const porchScope=['add_porch_post','delete_porch_post','update_porch_post','add_porch_stair','update_porch_stair','delete_porch_stair','set_room_kind','batch'].includes(operation.op)
    || ['set_porch_beam','set_porch_beam_room','set_gable_ends','set_porch_beam_edge_band','set_gable_ends_edge_band'].includes(id);
@@ -496,8 +507,8 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.equal(v.hasPendingPreview(),false,'porch release pays preview debt');
   }
   if(id.startsWith('set_roof_')){
-   assert.equal(settled.path,'patch',id+' settles by scoped roof patch');
-   assert.equal(v.groups.levels['a:L1'],retainedLevel,'roof patch retains the edited level');
+   assert.equal(settled.path,serverRoofGable?'rebuild':'patch',id+(serverRoofGable?' settles on the server path':' settles by scoped roof patch'));
+   if(!serverRoofGable)assert.equal(v.groups.levels['a:L1'],retainedLevel,'roof patch retains the edited level');
    assert.equal(v.groups.levels['b:L1'],retainedBuilding,'roof patch retains the neighbour');
    assert.equal(v.hasPendingPreview(),false,'roof release clears preview debt');
   }
@@ -576,7 +587,7 @@ process.exit(0);
 def run_case(case):
     started = time.perf_counter()
     payload = {'root': ROOT.as_posix(), 'case': case}
-    if '_roof_extension' in case or '_roof_dormer' in case:
+    if '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:
             return case, code, out, time.perf_counter() - started
