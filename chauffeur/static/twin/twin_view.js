@@ -55,6 +55,7 @@ import { defaultStage, mountStageSettings } from './stage_settings.js';
 import { mountWeatherSettings } from './weather_settings.js';
 import { weatherState as pickWeather } from './sky/overcast.js';
 import { createUnlit } from './unlit.js';
+import { EDITOR_LAYER, VIEW_MODES } from './view_modes.js';
 import { createViewing } from './viewing.js';
 import { createLevels } from './levels.js';
 import { mountFrameMeter } from './frame_meter.js';
@@ -140,6 +141,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const scene = new THREE.Scene(), perspective = new THREE.PerspectiveCamera(38, 1, 0.1, 1000);
   const orthographic = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000);
   let camera = perspective;
+  perspective.layers.enable(EDITOR_LAYER); orthographic.layers.enable(EDITOR_LAYER);
   const clouds = createCloudPass(renderer3, {tier});
   const post = settings.occlusion ? createPost(renderer3, scene, camera, {samples: settings.antialias ? 4 : 0, clouds, tier, warmOrtho: editor}) : null;
   clouds.warm(post?.target);
@@ -284,7 +286,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const materialBindings = new Map();
   scene.environment = environment;
   scene.background = sky.clearCube;
-  const state = { view: 'ext', time: editor ? 'day' : 'now', previewHour:null, camera: 'front', unlit: false, liveWeather:false, weatherPreview:null, seasonPreview:null };
+  const state = { view: 'ext', time: editor ? 'day' : 'now', previewHour:null, camera: 'front', unlit: false, viewMode: 'lit', gameView: false, liveWeather:false, weatherPreview:null, seasonPreview:null };
   const unlit = createUnlit();
   let viewing = null;
   let shadowAutoUpdate;
@@ -1119,7 +1121,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       view.cancelCameraMotion?.();
       if (saved.navigation && view.levels) view.levels.restore(saved.navigation);
       else { view.setView(saved.state.view); view.showLevels(saved.levels, { faint: saved.faint }); }
-      Object.assign(state, saved.state);
+      // Mode and Game view are device preferences, not part of a saved view.
+      Object.assign(state, saved.state, { unlit: state.unlit, viewMode: state.viewMode, gameView: state.gameView });
       state.weatherPreview=weatherPreview.get()?.preview || null;
       state.seasonPreview=seasonPreview.get();
       // Restoring a camera is a framing change, not an outward zoom gesture.
@@ -1594,6 +1597,24 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       updateTime();
       if ((!on || editor) && twin) startBake();
     },
+    // Editor viewport mode: lit | unlit | wireframe | litwire | clay. Unlit
+    // keeps its own path; the other override passes branch on state.viewMode.
+    setViewMode(mode) {
+      if (!VIEW_MODES.includes(mode)) return false;
+      state.viewMode = mode;
+      view.setUnlit(mode === 'unlit');
+      return true;
+    },
+    viewMode() { return state.viewMode; },
+    // Game view hides every editor overlay (objects on EDITOR_LAYER only).
+    setGameView(on) {
+      state.gameView = !!on;
+      for (const c of [perspective, orthographic]) {
+        if (state.gameView) c.layers.disable(EDITOR_LAYER); else c.layers.enable(EDITOR_LAYER);
+      }
+      return state.gameView;
+    },
+    gameView() { return state.gameView; },
     setSite(next) {
       if (JSON.stringify(site) === JSON.stringify(next || {})) return;
       site = next || {}; updateTime();
