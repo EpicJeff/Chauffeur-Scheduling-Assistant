@@ -96,20 +96,20 @@ def _flight_low(model, building, frame, top0):
         return [c*p[0] - s*p[1], s*p[0] + c*p[1]]
     a = to_world(building, frame['a'])
     axis, out = rotate(frame['axis']), rotate(frame['out'])
-    start = [a[i] + axis[i]*0 + out[i]*1e-5 for i in (0, 1)]
+    start = [a[i] + out[i]*1e-5 for i in (0, 1)]
     end = [a[i] + axis[i]*frame['length'] + out[i]*1e-5 for i in (0, 1)]
     length = math.dist(start, end)
+    pads = model.get('site', {}).get('terraces', [])
     cuts = [0, 1]
     if length:
         cuts.extend(d/length for d in range(1, math.ceil(length)))
-        for layer in model.get('site', {}).get('terraces', []):
+        for layer in pads:
             polygon = layer['polygon']
             for p, q in zip(polygon, polygon[1:] + polygon[:1]):
                 hit = segment_intersection(start, end, p, q)
                 if hit is not None:
                     t = math.dist(start, hit)/length
                     cuts.extend((max(0, t-1e-7), min(1, t+1e-7)))
-    pads = model.get('site', {}).get('terraces', [])
     return min([top0] + [ground_at(pads, [start[i] + (end[i]-start[i])*t for i in (0, 1)]) for t in cuts])
 
 

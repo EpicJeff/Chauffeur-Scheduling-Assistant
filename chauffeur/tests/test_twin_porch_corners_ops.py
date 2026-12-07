@@ -320,8 +320,7 @@ assert.ok(layouts[1].some(p=>p[1]<-3));assert.ok(layouts[2].every(p=>p[1]>=0));
             cases.append(dict(plan=bridge.flatten(model), porch=porch, footprint=footprint,
                               override=override, count=count))
         code, output = run_node(PRELUDE + r'''
-// Import the validator first too: pad_edge_geometry already depends on the
-// generator, which imports porch_stairs. The new helper must stay cycle-safe.
+// Import the validator first: it must load on its own, before the renderer.
 const {porchStairFootprint,porchStairFrame}=await import(file('static/twin/porch_stairs.js'));
 const {stairFlight}=await import(file('static/twin/pad_edge_geometry.js'));
 const {buildingBase}=await import(file('static/twin/twin_ground.js'));
@@ -341,6 +340,7 @@ for(const f of input.cases) {
  assert.equal(risers,f.count,'rendered riser count');
  assert.equal(Math.round(Math.hypot(...footprint[3].map((v,i)=>v-footprint[0][i]))/(s.tread_in/12)),risers,
   'validator riser count equals emitted flight');
+ assert.equal(porchStairFootprint(b,room,s,f.porch).length,4,'no plan means flat grade');
 }
 ''', dict(root=ROOT.as_posix(), cases=cases))
         self.assertEqual(code, 0, output)

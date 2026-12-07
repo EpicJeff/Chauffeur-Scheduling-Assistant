@@ -74,7 +74,7 @@ export function groundSamples(plan, a, b) {
   const length = Math.hypot(b[0] - a[0], b[1] - a[1]), cuts = [0, 1];
   if (!length) return [a];
   for (let d = 1; d < length; d++) cuts.push(d / length);
-  for (const layer of plan.site?.terraces || []) layer.polygon.forEach((p, i) => {
+  for (const layer of plan?.site?.terraces || []) layer.polygon.forEach((p, i) => {
     const hit = segmentIntersection(a, b, p, layer.polygon[(i + 1) % layer.polygon.length]);
     if (hit) {
       const t = Math.hypot(hit[0] - a[0], hit[1] - a[1]) / length;
