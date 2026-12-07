@@ -1,3 +1,4 @@
+import { markEditorOverlay } from './view_modes.js';
 import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
 import { reflectionMaterial } from './reflection_probes.js';
@@ -109,7 +110,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       // slab shares their finish. Tagged source parts retain exact room picks;
       // snapRanges handle per-room hiding, including on the editable floor.
       const ceiling = o.userData.part === 'ceiling';
-      const key = `${ceiling ? 'ceiling:' : ''}${o.material.uuid}:${!!o.geometry.userData.bakeExcluded}:${perPiece && !ceiling ? owner || '' : ''}`;
+      const key = `${o.layers.mask}:${ceiling ? 'ceiling:' : ''}${o.material.uuid}:${!!o.geometry.userData.bakeExcluded}:${perPiece && !ceiling ? owner || '' : ''}`;
       if (!buckets.has(key)) buckets.set(key, []);
       buckets.get(key).push({ geometry: g, mesh: o });
     } catch { g?.dispose(); } // An odd optional model stays independently drawn.
@@ -140,6 +141,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     }
     entries.forEach(e => { e.mesh.removeFromParent(); old.add(e.mesh.geometry); });
     const mesh = new THREE.Mesh(geometry, mat);
+    mesh.layers.mask = entries[0].mesh.layers.mask;
     geometry.userData.bakeExcluded = !!entries[0].mesh.geometry.userData.bakeExcluded;
     mesh.userData.merged = true;
     if (entries[0].mesh.userData.part === 'ceiling') {
@@ -395,7 +397,7 @@ function batchGhost(root, objects, material, edgeMaterial) {
   group.position.copy(parent.position); group.quaternion.copy(parent.quaternion); root.add(group);
   const mesh = addMesh(group, geometry, material), line = new THREE.LineSegments(edgeGeometry, edgeMaterial);
   Object.assign(mesh.userData, sources[0].userData); Object.assign(line.userData, mesh.userData);
-  line.computeLineDistances(); group.add(line);
+  line.computeLineDistances(); group.add(line); markEditorOverlay(group);
   // Retain the GPU index buffers when changing floors or gable cutaways.
   geometry.setIndex(new THREE.Uint32BufferAttribute(new Uint32Array(vertex), 1));
   edgeGeometry.setIndex(new THREE.Uint32BufferAttribute(new Uint32Array(edgeVertex), 1));
@@ -1546,6 +1548,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         else offsetSurfaceUvs(geometry, material, seed || key);
       }
       const object = retained || addMesh(group, geometry, data.ghost ? ghost : material);
+      if (data.ghost) markEditorOverlay(object);
       if (retained && data.ghost) object.material = ghost;
       Object.assign(object.userData, data);
       if (part === 'ceiling' && ref) object.userData.surfaceRef = ref;
@@ -2400,7 +2403,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if(positions.length)mesh(roofGroup,roofGeometry(positions),plain('solar_panel','#285888'));
       else if(showAnchors){const p=solarRect(zone.rect).map(p=>solarPoint(zone.plane,p,.15)),empty=[];
         for(const i of [0,1,2,0,2,3])empty.push(...p[i]);
-        const object=mesh(roofGroup,roofGeometry(empty),plain('solar_zone','#285888')); object.material.transparent=true; object.material.opacity=.2;}
+        activePiece.editorOverlay = true;
+        const object=markEditorOverlay(mesh(roofGroup,roofGeometry(empty),plain('solar_zone','#285888'))); object.material.transparent=true; object.material.opacity=.2;}
     }
     porches = allPorches(b);
     const porchEdges = porchRoofEdges(b, allSections);
@@ -2548,7 +2552,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const marker = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), ghostEdges);
         geometry.dispose();
         Object.assign(marker.userData, activePiece);
-        marker.computeLineDistances(); roofGroup.add(marker);
+        marker.computeLineDistances(); roofGroup.add(markEditorOverlay(marker));
         // Roof check outlines belong to the same replaceable owner as their
         // shell. Keep them in its registry so a patch removes the old line.
         pieces.get(`${b.id}:${activePiece.pieceId}`).push(marker);
@@ -3547,10 +3551,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       catch { continue; } // Missing hosts remain represented by model flags.
       use(anchor, 'anchor', anchor.id);
       if(anchor.kind==='parking'){
+        activePiece.editorOverlay = true;
         const width=anchor.width || 9,depth=anchor.depth || 18,angle=(anchor.rotation || 0)*Math.PI/180;
         const material=plain('parking_outline','#d7dbe0');
         const segment=(x,y,w,d)=>{const g=boxRect(x-w/2,y-d/2,x+w/2,y+d/2,point[2],point[2]+.025);
-          g.rotateY(angle);g.translate(point[0],0,-point[1]);mesh(local[hostLevel(anchor.host).id],g,material);};
+          g.rotateY(angle);g.translate(point[0],0,-point[1]);markEditorOverlay(mesh(local[hostLevel(anchor.host).id],g,material));};
         for(let x=-width/2;x<width/2;x+=1.5)for(const y of [-depth/2,depth/2])segment(Math.min(x+.5,width/2),y,Math.min(1,width/2-x),.12);
         for(let y=-depth/2;y<depth/2;y+=1.5)for(const x of [-width/2,width/2])segment(x,Math.min(y+.5,depth/2),.12,Math.min(1,depth/2-y));
         if(!parkingIcon){
@@ -3564,7 +3569,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           parkingIcon=plain('parking_icon','#ffffff',{map:texture,transparent:true,alphaTest:.05,depthWrite:false,side:THREE.DoubleSide});
         }
         const glyph=new THREE.PlaneGeometry(4,4).rotateX(-Math.PI/2).rotateY(angle).translate(point[0],point[2]+.04,-point[1]);
-        mesh(local[hostLevel(anchor.host).id],glyph,parkingIcon);
+        markEditorOverlay(mesh(local[hostLevel(anchor.host).id],glyph,parkingIcon));
         continue;
       }
       const geometry = equipment ? new THREE.BoxGeometry(1.2,.4,anchor.kind==='meter'?1.5:2) : new THREE.CylinderGeometry(0.22, 0.22, 0.06, 16);
@@ -3581,7 +3586,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         object.updateMatrixWorld(true); bakeMatrix(geometry, object.matrixWorld); anchorMaterial = object.material;
       }
       geometry.translate(point[0], point[2] + (anchor.elevation || 0), -point[1]);
-      mesh(local[hostLevel(anchor.host).id], geometry, anchorMaterial);
+      if (!equipment) activePiece.editorOverlay = true;
+      const marker = mesh(local[hostLevel(anchor.host).id], geometry, anchorMaterial);
+      if (!equipment) markEditorOverlay(marker);
       if(anchor.kind==='meter' && wall){
         const dial=new THREE.CylinderGeometry(.4,.4,.07,24);
         const dx=wall.to[0]-wall.from[0],dy=wall.to[1]-wall.from[1],direction=anchor.host.side==='right'?-1:1;

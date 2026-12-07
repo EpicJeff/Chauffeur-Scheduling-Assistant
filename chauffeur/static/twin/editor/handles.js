@@ -362,6 +362,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     }
   }
   function hit(event) {
+    if (view.gameView?.()) return null;
     refresh();
     const close = rows.filter(r => Math.hypot(r.pixel[0] - event.clientX, r.pixel[1] - event.clientY) <= HANDLE_HIT_PX)
       .sort((a, b) => (a.handle.kind === 'joint' ? -1 : 0) - (b.handle.kind === 'joint' ? -1 : 0)
@@ -388,6 +389,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     return null;
   }
   function begin(event, handle = hit(event)) {
+    if (view.gameView?.()) return false;
     if (gesture) return false;
     if (!canEdit() || !handle) return false;
     lastFrameMs = null; drag.clearDragFrame?.();

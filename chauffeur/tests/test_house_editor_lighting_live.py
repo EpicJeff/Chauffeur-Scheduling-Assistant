@@ -37,10 +37,19 @@ def open_editor(page, served):
 
 
 def choose(page, mode):
-    page.click(f'[data-editor-lighting="{mode}"]')
-    H.settle(page, 4)
-    H.check(page.locator(f'[data-editor-lighting="{mode}"]').get_attribute('aria-pressed') == 'true',
-            ('chosen lighting is accessible', mode))
+    page.locator('#editor-view-menu').evaluate('(node) => node.open = true')
+    if mode == 'unlit':
+        page.click('[data-editor-mode="unlit"]')
+        H.settle(page, 4)
+        H.check(page.locator('[data-editor-mode="unlit"]').get_attribute('aria-pressed') == 'true',
+                ('chosen mode is accessible', mode))
+    else:
+        page.click('[data-editor-mode="lit"]')
+        page.locator('#editor-view-menu').evaluate('(node) => node.open = true')
+        page.click(f'[data-editor-lighting="{mode}"]')
+        H.settle(page, 4)
+        H.check(page.locator(f'[data-editor-lighting="{mode}"]').get_attribute('aria-pressed') == 'true',
+                ('chosen lighting is accessible', mode))
 
 
 def mean_luminance(page):
@@ -154,11 +163,12 @@ def scenario_reload_keeps_each_choice():
             choose(page, mode)
             page.reload()
             page.wait_for_function('() => window.__editor?.ready && window.__twin?.ready', timeout=90000)
-            H.check(page.locator(f'[data-editor-lighting="{mode}"]').get_attribute('aria-pressed') == 'true',
+            selector = '[data-editor-mode="unlit"]' if mode == 'unlit' else f'[data-editor-lighting="{mode}"]'
+            H.check(page.locator(selector).get_attribute('aria-pressed') == 'true',
                     ('reload restores device choice', mode))
             H.check(page.evaluate('() => window.__twin.state.unlit') == (mode == 'unlit'), ('reload Unlit', mode))
-            H.check(page.evaluate('() => window.__twin.state.time') == ('day' if mode == 'unlit' else mode),
-                    ('reload time mode', mode))
+            if mode != 'unlit':
+                H.check(page.evaluate('() => window.__twin.state.time') == mode, ('reload time mode', mode))
         no_errors(served)
 
 

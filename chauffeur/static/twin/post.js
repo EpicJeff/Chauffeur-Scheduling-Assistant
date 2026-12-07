@@ -166,6 +166,7 @@ function linearBackground(color, renderer, result) {
 }
 
 export function createPost(renderer, scene, camera, { samples = 0, clouds = null, tier = 'high', warmOrtho = false } = {}) {
+  const nativeCompile = renderer.compileAsync?.bind(renderer);
   const hasDepth=!!clouds||tier!=='low';
   const target = new THREE.WebGLRenderTarget(1, 1, {type: THREE.HalfFloatType, samples});
   if (hasDepth) target.depthTexture = new THREE.DepthTexture(1,1,THREE.UnsignedIntType);
@@ -213,6 +214,14 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
     vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.0,1.0);}',
     fragmentShader:'uniform sampler2D sourceDepth;varying vec2 vUv;void main(){gl_FragColor=vec4(texture2D(sourceDepth,vUv).r);}'}) : null;
   const depthQuad = hasDepth ? new FullScreenQuad(depthMaterial) : null;
+  const depthBlitMaterial = hasDepth ? new THREE.ShaderMaterial({
+    name: 'litwire-depth-blit',
+    uniforms: { sourceDepth: { value: depthCopy.texture } },
+    colorWrite: false, depthTest: true, depthWrite: true, depthFunc: THREE.AlwaysDepth, toneMapped: false,
+    vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.0,1.0);}',
+    fragmentShader: 'uniform sampler2D sourceDepth;varying vec2 vUv;void main(){gl_FragDepth=texture2D(sourceDepth,vUv).r;gl_FragColor=vec4(0.0);}',
+  }) : null;
+  const depthBlitQuad = hasDepth ? new FullScreenQuad(depthBlitMaterial) : null;
   const shafts=tier==='low'?null:new LightShaftPass(tier,depthCopy);
   shafts?.warm(renderer,target);
   let sunInput={},cloudSample=null,cloudSampleTime=-Infinity,cloudSampleKey='',sunTransmission=1;
@@ -248,7 +257,8 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
         .then(()=>{depthReady=true;},error=>{depthError=error;});
     } finally {renderer.setRenderTarget(...saved);}
   }
-  const cloudsReady=()=>!beauty.camera.isOrthographicCamera&&clouds?.active&&depthReady;
+  let captureDepth = false, disableClouds = false;
+  const cloudsReady=()=>!disableClouds&&!beauty.camera.isOrthographicCamera&&clouds?.active&&depthReady;
   let deferred = false;
   const isCelestial = o => o.name?.startsWith('sky-');
   const transparent = o => !isCelestial(o) && [].concat(o.material || []).some(m=>m.transparent && !(m.userData.viewingOpaque && m.depthWrite));
@@ -323,7 +333,7 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
       if (deferred) withGeometry(objects.transparent,()=>drawBeauty(...args));
       else drawBeauty(...args);
       mainStats = {calls: renderer.info.render.calls - before.calls, triangles: renderer.info.render.triangles - before.triangles};
-      if (depthReady&&(deferred||shafts?.strength>0)) {
+      if ((depthReady&&(deferred||shafts?.strength>0))||(captureDepth&&depthQuad)) {
         // RenderPass draws to readBuffer (args[2]), not the composer's target.
         const source=args[2],saved=[renderer.getRenderTarget(),renderer.getActiveCubeFace(),renderer.getActiveMipmapLevel()],auto=renderer.autoClear;
         try {
@@ -398,7 +408,25 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
     setWetGround(bindings){wetReflections?.bind(bindings);},
     // Where the scene's materials draw: their programs are keyed on this target.
     get target() { return disposed ? null : target; },
-    render() {
+    blitDepth() {
+      if (disposed || !depthBlitQuad) return false;
+      const saved = [renderer.getRenderTarget(), renderer.getActiveCubeFace(), renderer.getActiveMipmapLevel()], auto = renderer.autoClear;
+      try {
+        renderer.setRenderTarget(null);
+        renderer.autoClear = false;
+        depthBlitQuad.render(renderer);
+        return true;
+      } finally { renderer.setRenderTarget(...saved); renderer.autoClear = auto; }
+    },
+    warmDepthBlit() {
+      if (disposed || !depthBlitQuad || !nativeCompile) return null;
+      const saved = [renderer.getRenderTarget(), renderer.getActiveCubeFace(), renderer.getActiveMipmapLevel()];
+      try {
+        renderer.setRenderTarget(null);
+        return nativeCompile(depthBlitQuad._mesh, new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1));
+      } finally { renderer.setRenderTarget(...saved); }
+    },
+    render({ captureDepth: needDepth = false, disableClouds: noClouds = false } = {}) {
       if (disposed) return mainStats;
       frameObjects();
       const dimensions = renderer.getSize(new THREE.Vector2());
@@ -407,12 +435,15 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
         autoClear: renderer.autoClear, autoReset: renderer.info.autoReset, tone: renderer.toneMapping,
         color: renderer.getClearColor(new THREE.Color()), alpha: renderer.getClearAlpha()};
       try {
+        captureDepth = !!needDepth;
+        disableClouds = !!noClouds;
         renderer.info.autoReset = false;
         updateShafts();
         wetReflections?.update();
         composer.render();
         return {...mainStats};
       } finally {
+        captureDepth = false; disableClouds = false;
         renderer.setRenderTarget(saved.target, saved.face, saved.mip);
         renderer.autoClear = saved.autoClear; renderer.info.autoReset = saved.autoReset;
         renderer.toneMapping = saved.tone; renderer.setClearColor(saved.color, saved.alpha);
@@ -437,7 +468,7 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
       disposed = true;
       for (const quad of orthoWarm) { quad.material.dispose(); quad.dispose(); }
       composer.passes.forEach(p => p.dispose());
-      depthCopy?.dispose();depthMaterial?.dispose();depthQuad?.dispose();cloudSample=null;
+      depthCopy?.dispose();depthMaterial?.dispose();depthQuad?.dispose();depthBlitMaterial?.dispose();depthBlitQuad?.dispose();cloudSample=null;
       // r187 GTAOPass.dispose omits these two owned shader materials.
       occlusion.gtaoMaterial.dispose(); occlusion.blendMaterial.dispose();
       // r187 UnrealBloomPass.dispose omits its high-pass material.

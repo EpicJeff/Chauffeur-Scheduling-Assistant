@@ -1,3 +1,4 @@
+import { markEditorOverlay } from '../view_modes.js';
 import * as THREE from 'three';
 import { polygon } from '../twin_generator.js';
 import { roofMesh } from '../twin_roof.js';
@@ -74,6 +75,7 @@ export function ghostGroup(geometry) {
   const edge = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), new THREE.LineDashedMaterial({
     fog: false, color: GHOST_COLOR, dashSize: .4, gapSize: .25, transparent: true, opacity: GHOST_EDGE, depthWrite: false }));
   edge.computeLineDistances(); group.add(mesh, edge);
+  markEditorOverlay(group);
   return { group, mesh };
 }
 
