@@ -337,6 +337,20 @@ for(const c of config.clips.filter(c=>!c.reason)) {
   }
   console.log('  ok porch rooms never decide inward; host-line coverage merges wall intervals at EPS');
 }
+for(const c of config.coverage) {
+  for(const vertical of [false,true]) {
+    const rotate=p=>vertical?[-p[1],p[0]]:p;
+    const room={kind:'room',polygon:[[0,0],[24,0],[24,10],[0,10]].map(rotate)};
+    const [a,b]=c.edge;
+    const polygon=[a,b,[b[0],-6],[a[0],-6]].map(rotate);
+    const walls=c.walls.map(([from,to])=>({from:rotate(from),to:rotate(to)}));
+    for(const reverse of [false,true]) {
+      const [from,to]=(reverse?[[24,0],[0,0]]:[[0,0],[24,0]]).map(rotate);
+      assert.equal(porchTurnsCorner(polygon,{from,to},[room],walls),c.turns,c.name);
+    }
+  }
+  console.log('  ok host-line coverage '+c.name);
+}
 for(const c of config.corners) {
   const walls=c.house.map((from,i)=>({id:'cw'+i,from,to:c.house[(i+1)%c.house.length],exterior:true}));
   const rooms=[{kind:'room',polygon:c.house}];
@@ -364,5 +378,5 @@ assert.deepEqual(escaped, []);
 
 if __name__ == '__main__':
     assert shutil.which('node'), 'Node is required'
-    from twin_porch_clip_cases import cases, turn_cases, corner_cases
-    sys.exit(run(DRIVER, {'clips': cases(), 'turns': turn_cases(), 'corners': corner_cases()}, timeout=45))
+    from twin_porch_clip_cases import cases, turn_cases, corner_cases, coverage_cases
+    sys.exit(run(DRIVER, {'clips': cases(), 'turns': turn_cases(), 'corners': corner_cases(), 'coverage': coverage_cases()}, timeout=45))

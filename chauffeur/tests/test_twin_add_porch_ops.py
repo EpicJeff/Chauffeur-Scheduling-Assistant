@@ -47,7 +47,7 @@ def seed_proposal(model):
 
 
 def run():
-    from twin_porch_clip_cases import cases, house, rectangle, turn_cases, corner_cases, TURN
+    from twin_porch_clip_cases import cases, house, rectangle, turn_cases, corner_cases, coverage_cases, TURN
     from services import twin_porch_stairs as sides
     # Unit distances and inward orientation must match the client on both axes.
     for length in (8, 80):
@@ -76,6 +76,17 @@ def run():
             for gap, turn in ((0, False), (.5e-9, False), (2e-9, True)):
                 edges = [(rotate([0,0]), rotate([4,0])), (rotate([4+gap,0]), rotate([24,0]))]
                 assert ops._porch_turns_corner(poly, a, b, [room], edges) == turn
+    for case in coverage_cases():
+        for vertical in (False, True):
+            rotate = lambda p: [-p[1], p[0]] if vertical else p
+            room = dict(kind='room', polygon=[rotate(p) for p in house_room['polygon']])
+            c, d = case['edge']
+            poly = [rotate(p) for p in [c, d, [d[0], -6], [c[0], -6]]]
+            edges = [tuple(map(rotate, edge)) for edge in case['walls']]
+            for reverse in (False, True):
+                a, b = map(rotate, ([24,0],[0,0]) if reverse else ([0,0],[24,0]))
+                assert ops._porch_turns_corner(poly, a, b, [room], edges) == case['turns'], case['name']
+        print('  ok host-line coverage', case['name'])
     client = _client()
     with _enforced():
         for case in corner_cases():

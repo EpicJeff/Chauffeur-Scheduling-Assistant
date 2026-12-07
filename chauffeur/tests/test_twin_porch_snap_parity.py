@@ -1,6 +1,7 @@
 """Real flatten -> Node porchRect -> editor route, including each reviewed repro."""
 from copy import deepcopy
 import json
+from pathlib import Path
 import subprocess
 
 from test_twin_add_porch_ops import seed, seed_proposal, post, garden, _house, _b, _client, _enforced, storage, ts, bridge, ops
@@ -35,13 +36,14 @@ def client_rect(model, press=None, drag=None, roof='none', polygon=None):
              for key in ('walls', 'joints', 'rooms')}
     script = """
 import {readFileSync} from 'node:fs';
-const source = readFileSync('static/twin/editor/porch_snap.js', 'utf8');
+const {floor, press, drag, roof, polygon, sourcePath} = JSON.parse(readFileSync(0, 'utf8'));
+const source = readFileSync(sourcePath, 'utf8');
 const {porchRect,porchHost} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
-const {floor, press, drag, roof, polygon} = JSON.parse(readFileSync(0, 'utf8'));
 console.log(JSON.stringify(polygon?{polygon,host:porchHost(polygon,floor.walls,floor.rooms,roof)?.id}:porchRect(floor, press, drag, {roof})));
 """
     result = subprocess.run(['node', '--input-type=module', '-e', script],
-                            input=json.dumps(dict(floor=floor, press=press, drag=drag, roof=roof, polygon=polygon)),
+                            input=json.dumps(dict(floor=floor, press=press, drag=drag, roof=roof, polygon=polygon,
+                                                  sourcePath=str(Path(__file__).resolve().parents[1] / 'static/twin/editor/porch_snap.js'))),
                             text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)

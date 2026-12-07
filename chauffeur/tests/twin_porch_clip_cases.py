@@ -1,6 +1,6 @@
 """Invented settled geometry shared by the clipping route and Node tests."""
 SIZE = 'Leave at least 4 ft of porch here, or end the drag at the wall.'
-TURN = 'A porch that turns a corner takes a Shed or no roof.'
+TURN = 'A porch that turns a corner takes no roof yet. Choose None.'
 
 
 def house(points):
@@ -55,6 +55,13 @@ def cases():
              expected=[[4,0],[12,0],[16,-4],[20,-4],[20,-10],[4,-10]]),
         dict(name='angled cut roof', house=angled, press=[4,0], drag=[20,-10], roof='shed',
              reason='On an angled wall, choose None for the porch roof.'),
+        *[dict(name=f'plain overhang {label}', house=[[0,0],[24,0],[24,10],[0,10]],
+               press=[4,0], drag=[28,-6], roof=roof,
+               expected=[[4,0],[28,0],[28,-6],[4,-6]])
+          for label, roof in [('None', 'none'), ('Shed', 'shed'), ('Gable', 'gable')]],
+        dict(name='two pieces Shed', house=split, press=[4,0], drag=[28,-8], roof='shed',
+             expected=[[4,0],[12,0],[12,-8],[4,-8]],
+             unhosted=[[16,0],[28,0],[28,-8],[16,-8]]),
     ]
 
 
@@ -65,9 +72,21 @@ def rectangle(case):
 
 def corner_cases():
     """The longest contact is the step front, but the facade can host a roof."""
-    return [dict(name=name, house=cases()[0]['house'], roof='shed', host=0,
+    return [dict(name=name, house=cases()[0]['house'],
                  polygon=[[left,0],[12,0],[12,-4],[22,-4],[22,-10],[left,-10]])
             for name, left in [('review step repro', 4), ('corner-drawn step Shed', 8)]]
+
+
+def coverage_cases():
+    """Host-line coverage allows end overhangs, but never an open back or gap."""
+    return [
+        dict(name='overhang both ends Shed', edge=[[-4,0],[28,0]],
+             walls=[[[0,0],[24,0]]], turns=False),
+        dict(name='interior gap', edge=[[0,0],[30,0]],
+             walls=[[[0,0],[10,0]], [[20,0],[30,0]]], turns=True),
+        dict(name='no coverage', edge=[[26,0],[32,0]],
+             walls=[[[0,0],[24,0]]], turns=True),
+    ]
 
 
 def turn_cases():

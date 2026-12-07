@@ -1960,15 +1960,17 @@ def _porch_detail(building, room):
 
 _PORCH_UNSETTLED = 'A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.'
 _PORCH_CLIP_SIZE = 'Leave at least 4 ft of porch here, or end the drag at the wall.'
-_PORCH_TURN = 'A porch that turns a corner takes a Shed or no roof.'
+_PORCH_TURN = 'A porch that turns a corner takes no roof yet. Choose None.'
 _PORCH_ENCLOSED = 'Draw the porch without enclosing a room.'
 
 
 def _porch_turns_corner(polygon, a, b, rooms, outside=None):
-    """Refuse points behind the host or open-backed edges on its line.
+    """Refuse points behind the host or open backs/interior gaps on its line.
 
     The settled room sharing the host determines inward, independent of wall
     direction or room winding. Distances use a unit axis so EPS is in feet.
+    Host-line edges need some outside-wall coverage with no interior gap;
+    uncovered ends beyond the first/last covered stretch are allowed.
     Mirrored by porchTurnsCorner in editor/porch_snap.js.
     """
     length = math.dist(a, b)
@@ -1990,14 +1992,14 @@ def _porch_turns_corner(polygon, a, b, rooms, outside=None):
     for c, d in roofs._segments(polygon):
         if any(abs(graph._cross(axis, graph._delta(a, p))) > _EPS for p in (c, d)):
             continue
-        covered = 0
         spans = sorted(ov for e, f in outside if (ov := _collinear_overlap(c, d, e, f)))
-        for lo, hi in spans:
+        if not spans:
+            return True
+        covered = spans[0][1]
+        for lo, hi in spans[1:]:
             if lo > covered + _EPS:
                 return True
             covered = max(covered, hi)
-        if covered < math.dist(c, d) - _EPS:
-            return True
     return False
 
 
@@ -2137,8 +2139,11 @@ def _porch_outline(building, op):
     candidates.sort(key=lambda row: row[0], reverse=True)
     chosen = candidates[0]
     if op.get('host_wall') is None and op['roof'] != 'none':
+        # A roof may change the host wall, but never the longest-contact piece.
+        selected_part = chosen[2]
         chosen = next((row for row in candidates
-                       if not _porch_turns_corner(row[2], *(positions[j] for j in row[1]['joints']),
+                       if row[2] is selected_part
+                       and not _porch_turns_corner(row[2], *(positions[j] for j in row[1]['joints']),
                                                   settled_rooms, outside_edges)), chosen)
     _, host, polygon = chosen
     if any(clip.inside(polygon, hole[0]) for hole in holes):

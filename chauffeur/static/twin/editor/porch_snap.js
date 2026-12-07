@@ -9,7 +9,7 @@ const MIN_SIZE = 4;
 const REASON_NO_HOST = 'Draw the porch against an outside wall.';
 const REASON_TOO_SMALL = 'A porch needs at least 4 by 4 feet.';
 const REASON_CLIPPED_SMALL = 'Leave at least 4 ft of porch here, or end the drag at the wall.';
-const REASON_TURN = 'A porch that turns a corner takes a Shed or no roof.';
+const REASON_TURN = 'A porch that turns a corner takes no roof yet. Choose None.';
 const REASON_ENCLOSED = 'Draw the porch without enclosing a room.';
 const REASON_CLOSED = 'Draw a closed porch without crossing its edges.';
 const REASON_UNSETTLED = 'A porch corner lands just off another corner or wall: end it on that corner or at least 1 ft away.';
@@ -312,8 +312,11 @@ function collinearOverlap(wall, polygon) {
   },0);
 }
 
+// Refuse points behind the host or open backs/interior gaps on its line.
 // The settled room sharing the host defines inward, independent of wall/room
 // winding. Use a unit axis so EPS measures feet, as in _porch_turns_corner.
+// Host-line edges need some outside-wall coverage with no interior gap;
+// uncovered ends beyond the first/last covered stretch are allowed.
 export function porchTurnsCorner(polygon, host, rooms, outside=null) {
   const a=host.from, b=host.to, length=dist(a,b);
   if(length<=EPS) return false;
@@ -333,18 +336,19 @@ export function porchTurnsCorner(polygon, host, rooms, outside=null) {
   for(let i=0;i<polygon.length;i++) {
     const c=polygon[i], d=polygon[(i+1)%polygon.length];
     if([c,d].some(p=>Math.abs(cross(axis,delta(a,p)))>EPS)) continue;
-    let covered=0;
     const spans=outside.map(w=>segmentOverlap(c,d,w.from,w.to)).filter(Boolean).sort((x,y)=>x[0]-y[0]||x[1]-y[1]);
-    for(const [lo,hi] of spans) {
+    if(!spans.length) return true;
+    let covered=spans[0][1];
+    for(const [lo,hi] of spans.slice(1)) {
       if(lo>covered+EPS) return true;
       covered=Math.max(covered,hi);
     }
-    if(covered<dist(c,d)-EPS) return true;
   }
   return false;
 }
 
 // Corner drawing and the server's unhosted fallback prefer a roofable contact.
+// All contacts here belong to this one outline; the roof never changes pieces.
 export function porchHost(polygon, walls, rooms, roof='none') {
   const outside=walls.filter(w=>w.exterior&&w.kind!=='separator'&&w.state!=='ghost'&&w.state!=='proposal');
   const settled=rooms.filter(r=>r.state!=='ghost'&&r.state!=='proposal');
