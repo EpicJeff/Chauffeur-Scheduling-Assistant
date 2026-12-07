@@ -713,6 +713,13 @@ function applyOne(plan, operation, mutable = false) {
     if (!section) return null;
     const syncRoof = roof && (directRoof || section.id === roofId) ? roof : null;
     if ([section, syncRoof].some(p => ['ghost', 'proposal'].includes(p?.state)) || !section.rect?.length) return null;
+    // Grouped porch overhangs re-derive every intact leg and its corner edge offsets on the server.
+    const roofGroup = section.roof_group || roof?.roof_group;
+    const groupedRoofs = roofGroup ? new Set([
+      ...(b.roofs || []).filter(r => r.roof_group === roofGroup && r.state !== 'proposal').map(r => r.id),
+      ...(b.roof?.sections || []).filter(s => !s.dormer_of && s.roof_group === roofGroup && s.state !== 'proposal').map(s => s.roof || s.id),
+    ]) : null;
+    if (field === 'overhang' && groupedRoofs?.size > 1) return null;
     // Dormer geometry depends on the parent's crest when form/direction changes;
     // keep those rare cases on the server path while symmetric pitch/plate/overhang apply locally.
     const hasDormer = (b.dormers || []).some(d => d.roof === roofId)
@@ -796,6 +803,15 @@ function applyOne(plan, operation, mutable = false) {
         }
       }
       syncRoof.src = { ...syncRoof.src, person: true };
+    }
+    if (Array.isArray(section.edges) && section.edges.length === 4) {
+      for (const [i, side] of sides.entries()) {
+        if (!section.edges[i]) continue;
+        const setting = sectionEdgeSetting(section, side);
+        if (section.edges[i].gutter && setting !== 'sloped') return null;
+        section.edges[i].setting = setting;
+        section.edges[i].pitch = section.kind === 'flat' ? 0 : (section.pitches?.[side] ?? section.pitch);
+      }
     }
     if (field === 'plate' && section.plate !== oldPlate) {
       for (const d of b.roof?.sections || []) if (d.dormer_of && (d.roof || d.id) === roofId) d.plate += section.plate - oldPlate;

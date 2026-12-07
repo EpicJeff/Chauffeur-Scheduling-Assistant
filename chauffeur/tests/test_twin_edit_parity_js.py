@@ -426,27 +426,35 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   // These field edits arrive as saved server plans; they have no gesture or
   // applyLocal path. Exercise the same mounted settle/cold comparison.
   let local;
-  if(operation.op==='set' && !id.startsWith('set_roof_')){
+  if(operation.op==='set' && !id.startsWith('set_roof_') && !id.startsWith('set_porch_wrap')){
    const next=structuredClone(plan),b=next.buildings.find(b=>b.id===operation.building);
    const lists=id.includes('_porch_beam_room')?['rooms']:['porches','walls','roofs'];
    for(const list of lists)for(const p of b[list]||[])if(p.id===operation.id)p[operation.field]=operation.value;
    for(const s of b.roof.sections)if(s.id===operation.id)s[operation.field]=operation.value;
-   if(id.startsWith('set_porch_wrap')){
-    const saved=input.serverWrap.answers[id==='set_porch_wrap_overhang_zero'?'overhang_zero':operation.field];
-    b.roof.sections=b.roof.sections.filter(s=>!s.roof_group||s.roof_group!=='porch').concat(structuredClone(saved.sections));
-    b.roofs=b.roofs.filter(r=>!r.roof_group||r.roof_group!=='porch').concat(structuredClone(saved.records));
-   }
    local={plan:next,building:b.id,level:'L1',touched:{}};
   }else local=applyLocal(plan,operation);
   const localPreview=!!local;
   const serverRoofGable=id.startsWith('set_roof_ridge_gable_window');
-  const answerCase=id.includes('_roof_extension')||id.includes('_roof_dormer')||serverRoofGable;
+  const serverPorchWrap=id==='set_porch_wrap'||id==='set_porch_wrap_overhang_zero';
+  const answerCase=id.includes('_roof_extension')||id.includes('_roof_dormer')||serverRoofGable||serverPorchWrap;
   if(serverRoofGable){
    assert.ok(input.answer,'real model answer supplied');
    assert.equal(local,null,id+' returns null from applyLocal and stays on the server path');
    assert.equal(input.answer.buildings[0].openings.find(o=>o.id==='gable-window')?.state,'ghost',
     id+' server answer ghosts the displaced gable window');
    local={plan:input.answer,building:'a',level:'L2',touched:null};
+  }else if(serverPorchWrap){
+   assert.equal(local,null,id+' returns null from applyLocal and stays on the server path');
+   const next=structuredClone(plan),b=next.buildings.find(b=>b.id===operation.building);
+   const saved=input.serverWrap.answers[id==='set_porch_wrap_overhang_zero'?'overhang_zero':operation.field];
+   b.roof.sections=b.roof.sections.filter(s=>!s.roof_group||s.roof_group!=='porch').concat(structuredClone(saved.sections));
+   b.roofs=b.roofs.filter(r=>!r.roof_group||r.roof_group!=='porch').concat(structuredClone(saved.records));
+   local={plan:next,building:b.id,level:'L1',touched:null};
+  }else if(id==='set_porch_wrap_pitch'){
+   assert.ok(local,id+' stays local through applyLocal');
+   const saved=input.serverWrap.answers.pitch,b=local.plan.buildings.find(b=>b.id===operation.building);
+   assert.equal(planRenderKey(b.roof.sections.filter(s=>s.roof_group==='porch')),planRenderKey(saved.sections),id+' local sections match server');
+   assert.equal(planRenderKey(b.roofs.filter(r=>r.roof_group==='porch')),planRenderKey(saved.records),id+' local roof records match server');
   }else if(answerCase){
    assert.ok(input.answer,'real model answer supplied');
    assert.equal(localPreview,id.includes('_no_roof_item'),id+' explicitly pins the local preview contract');
@@ -528,7 +536,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.equal(v.groups.levels['b:L1'],retainedBuilding,'porch patch retains the neighbour');
    assert.equal(v.hasPendingPreview(),false,'porch release pays preview debt');
   }
-  if(id.startsWith('set_roof_')){
+  if(id.startsWith('set_roof_')||id.startsWith('set_porch_wrap')){
    assert.equal(settled.path,serverRoofGable?'rebuild':'patch',id+(serverRoofGable?' settles on the server path':' settles by scoped roof patch'));
    if(!serverRoofGable)assert.equal(v.groups.levels['a:L1'],retainedLevel,'roof patch retains the edited level');
    assert.equal(v.groups.levels['b:L1'],retainedBuilding,'roof patch retains the neighbour');
