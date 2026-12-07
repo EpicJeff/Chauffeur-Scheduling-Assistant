@@ -3363,7 +3363,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             : material(() => materialSlot(stairSlot, role, materialKit, tier, materials, mat));
           tagPart(mesh(local[first.id], geometry, finish, null, `${b.id}:${porchPiece.pieceId}`,
             ref, `stair:${part}`), 'stair');
-        });
+        }, null, base + floor, { topTread: !!stair.materials?.tread });
         activePiece = porchPiece;
       }
       const porchWalls = b.walls.filter(w => w.exterior && (levels[w.level]?.elevation ?? 0) <= floor

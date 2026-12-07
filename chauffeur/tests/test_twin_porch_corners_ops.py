@@ -92,10 +92,36 @@ class Corners(unittest.TestCase):
         detail(model)['stairs'] = [dict(at=[11, 4], width_ft=2), dict(at=[6, 11], width_ft=2)]
         self.assertIsNone(stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(model)))
         ops.apply(model, edit('move_joint', joint='j0', to=[-1, 0]))
-        # At grade each flight still has one tread; touching rectangles do not overlap.
-        detail(model)['floor'] = 0
+        # Two risers leave one outer tread; touching rectangles do not overlap.
+        detail(model)['floor'] = 1
         detail(model)['stairs'] = [dict(at=[7, 4], width_ft=2), dict(at=[6, 5+11/12], width_ft=2)]
         self.assertIsNone(stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(model)))
+        detail(model)['floor'] = 0
+        for stair in detail(model)['stairs']:
+            footprint = stairs.porch_stair_footprint(b, b['rooms'][0], stair, detail(model))
+            self.assertEqual(footprint[0], footprint[-1], 'at-grade flight has zero run')
+        self.assertIsNone(stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(model)))
+
+    def test_degenerate_footprint_starts_with_zero_edge(self):
+        rectangle = [[-1, -1], [2, -1], [2, 2], [-1, 2]]
+        degenerates = [[[0, 0], [0, 0], [1, 0], [1, 0]], [[0, 0]] * 4]
+        for degenerate in degenerates:
+            self.assertFalse(stairs._footprints_overlap(degenerate, rectangle))
+            self.assertFalse(stairs._footprints_overlap(rectangle, degenerate))
+        code, output = run_node(PRELUDE + r'''
+// Expose the internal helper only in this test's module loader.
+registerHooks({load(url,ctx,next) {
+ const result=next(url,ctx);
+ if(url===file('static/twin/porch_stairs.js')) return {...result,source:result.source+'\nexport {footprintsOverlap};'};
+ return result;
+}});
+const {footprintsOverlap}=await import(file('static/twin/porch_stairs.js'));
+for(const degenerate of input.degenerates) {
+ assert.equal(footprintsOverlap(degenerate,input.rectangle),false);
+ assert.equal(footprintsOverlap(input.rectangle,degenerate),false);
+}
+''', dict(root=ROOT.as_posix(), rectangle=rectangle, degenerates=degenerates))
+        self.assertEqual(code, 0, output)
 
     def test_delete_corner_projects_stairs(self):
         model = outline([[0, 0], [8, -4], [16, 0], [16, 8], [0, 8]],
@@ -138,7 +164,11 @@ class Corners(unittest.TestCase):
         model = house()
         detail(model).update(floor=3, stairs=[dict(at=[5, 0], width_ft=2), dict(at=[11, 0], width_ft=2)])
         operation = edit('split_wall', wall='w0', at=8, to=[8, 4])
-        cases = [dict(plan=bridge.flatten(model), op=operation, refused=True)]
+        # These used to collide with six outside treads; five now clear the corner.
+        cases = [dict(plan=bridge.flatten(model), op=operation, refused=False)]
+        ops.apply(model, operation)
+        detail(model)['stairs'] = [dict(at=[5.5, 0], width_ft=2), dict(at=[10.5, 0], width_ft=2)]
+        cases.append(dict(plan=bridge.flatten(model), op=operation, refused=True))
         self.refused(model, operation, 'Those stairs would run into each other.')
         detail(model)['stairs'] = [dict(at=[3, 0], width_ft=2), dict(at=[13, 0], width_ft=2)]
         cases.append(dict(plan=bridge.flatten(model), op=operation, refused=False))
@@ -229,8 +259,8 @@ for(const c of input.cases) {
         detail(null_floor)['floor'] = None
         null_floor['buildings'][0]['levels'][0]['elevation'] = 3
         for m, expected_run, expected_overlap in (
-                (flat, 6 * 11/12, True), (raised, 11/12, False),
-                (high, 14 * 11/12, True), (null_floor, 6 * 11/12, True)):
+                (flat, 5 * 11/12, True), (raised, 0, False),
+                (high, 13 * 11/12, True), (null_floor, 5 * 11/12, True)):
             b = m['buildings'][0]
             footprint = stairs.porch_stair_footprint(b, b['rooms'][0], detail(m)['stairs'][0], detail(m), model=m)
             self.assertAlmostEqual(math.dist(footprint[0], footprint[-1]), expected_run)
@@ -244,7 +274,8 @@ for(const c of input.cases) {
         touching = []
         for penetration in (0, .5e-6, 2e-6):
             m = outline(L, [dict(at=[7, 4], width_ft=2), dict(at=[6, 5+11/12-penetration], width_ft=2)])
-            detail(m)['floor'] = 0
+            # Two risers now leave one outer tread; preserve the edge-contact test.
+            detail(m)['floor'] = 1
             b = m['buildings'][0]
             self.assertEqual(bool(stairs.porch_stair_overlap_error(b, b['rooms'][0], detail(m))), penetration > 1e-6)
             touching.append(m)
@@ -314,9 +345,9 @@ assert.ok(layouts[1].some(p=>p[1]<-3));assert.ok(layouts[2].every(p=>p[1]>=0));
             b, porch = model['buildings'][0], detail(model)
             room, stair = b['rooms'][0], porch['stairs'][0]
             footprint = stairs.porch_stair_footprint(b, room, stair, porch, model=model)
-            self.assertAlmostEqual(math.dist(footprint[0], footprint[-1]), count * 11/12)
+            self.assertAlmostEqual(math.dist(footprint[0], footprint[-1]), (count - 1) * 11/12)
             override = stairs.porch_stair_footprint(b, room, stair, porch, ground_height=0, model=model)
-            self.assertAlmostEqual(math.dist(override[0], override[-1]), 5.5)
+            self.assertAlmostEqual(math.dist(override[0], override[-1]), 5 * 11/12)
             cases.append(dict(plan=bridge.flatten(model), porch=porch, footprint=footprint,
                               override=override, count=count))
         code, output = run_node(PRELUDE + r'''
@@ -337,9 +368,9 @@ for(const f of input.cases) {
  stairFlight(f.plan,worldFrame,buildingBase(f.plan,b)+f.porch.floor,s,(g,part)=>{
   if(part==='riser')risers++; g.dispose();
  });
- assert.equal(risers,f.count,'rendered riser count');
+ assert.equal(risers,f.count-1,'one fewer outer block than risers');
  assert.equal(Math.round(Math.hypot(...footprint[3].map((v,i)=>v-footprint[0][i]))/(s.tread_in/12)),risers,
-  'validator riser count equals emitted flight');
+  'validator run equals emitted outer blocks');
  assert.equal(porchStairFootprint(b,room,s,f.porch).length,4,'no plan means flat grade');
 }
 ''', dict(root=ROOT.as_posix(), cases=cases))
