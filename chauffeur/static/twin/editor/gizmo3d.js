@@ -11,6 +11,7 @@ import { transformRecord, transformCaps, transformOperation, transformOrigin } f
 import { EDITOR_LAYER, markEditorOverlay } from '../view_modes.js';
 import { roofPoint } from '../roof_supports.js';
 import { roomFloor } from '../twin_floors.js';
+import { fixtureRotation, facingNormal } from '../live/fixture_geometry.js';
 
 const FT = 0.3048;
 const TARGET_PX = 90;
@@ -441,14 +442,24 @@ export function createGizmo3d({
     return { ...rec, ref, caps, building, level };
   }
 
+  function areaFixtureYawRad(piece) {
+    const q = fixtureRotation({ ...piece, normal: piece.normal || facingNormal(piece.facing) });
+    const x = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+    if (Math.hypot(x.x, x.z) > 1e-6) return Math.atan2(-x.z, x.x);
+    return (piece.rotation_deg || 0) * Math.PI / 180;
+  }
+
   function yawFor(r, tool = getTool()) {
     if (r.group) return 0;
     const bRot = r.building?.rotation || 0;
-    const localYaw = (r.caps.frame.yaw || 0) + bRot;
+    const isAreaLight = r.kind === 'light_fixture' && r.piece?.shape === 'area';
+    const localYawRad = isAreaLight
+      ? areaFixtureYawRad(r.piece) + bRot * Math.PI / 180
+      : ((r.caps.frame.yaw || 0) + bRot) * Math.PI / 180;
     // Scale axes in transform_caps are always piece-local; constrained 1-axis
     // horizontal pieces (wall across normal, opening along wall) also stay local.
     const intrinsicLocal = tool === 'scale' || (!!r.caps.move.x !== !!r.caps.move.y);
-    return (currentSpace() === 'local' || intrinsicLocal) ? localYaw * Math.PI / 180 : 0;
+    return (currentSpace() === 'local' || intrinsicLocal) ? localYawRad : 0;
   }
 
   function orthoOutAxis(axes) {
