@@ -11,7 +11,13 @@ const U=await import(file('static/twin/gutters.js'));
 function legs(overhang=0){return [
  roof('a',[-12,0,6,6],{roof:'porch',kind:'shed',low_side:'y1',plate:9,pitch:3,overhang,support:{kind:'posts'},gutters:{y1:true}}),
  roof('b',[0,-12,6,6],{roof:'porch',kind:'shed',low_side:'x1',plate:9,pitch:3,overhang,support:{kind:'posts'},gutters:{x1:true}})];}
-function porch(overhang=0){const b=fixture();b.walls=[];b.levels[0].outline=rect(-30,-30,-20,-20);b.roof.sections=legs(overhang);return b;}
+function porch(overhang=0){const b=fixture();b.walls=[];b.levels[0].outline=rect(-30,-30,-20,-20);b.roof.sections=legs(overhang);
+ b.roofs=[{...b.roof.sections[0],id:'porch',area:[[-12,0],[0,0],[0,-12],[6,-12],[6,6],[-12,6]]}];return b;}
+registerHooks({load(url,ctx,next){
+ if(!url.endsWith('?without-mitre'))return next(url,ctx);
+ return {format:'module',source:readFileSync(new URL(url),'utf8').replaceAll('mitredSections(', '((sections) => sections)('),shortCircuit:true};
+}});
+const noMitre=await import(file('static/twin/twin_generator.js')+'?without-mitre');
 const plan=b=>({buildings:[b],site:{},materials:{}});
 const signedArea=p=>p.reduce((sum,a,i)=>{const b=p[(i+1)%p.length];return sum+a[0]*b[1]-a[1]*b[0];},0)/2;
 function intersection(poly,cutter){
@@ -34,6 +40,43 @@ function cornerCoverage(mesh,overhang){
  for(let i=0;i<pieces.length;i++)for(let j=i+1;j<pieces.length;j++)
   assert.ok(Math.abs(signedArea(intersection(pieces[i],pieces[j])))<1e-8,'no overlapping corner triangles');
 }
+function horizontalUnderside(out){const tris=[];
+ out.root.traverse(o=>{
+  if(!o.isMesh||o.layers.isEnabled(31))return;
+  const p=o.geometry.attributes.position,ii=o.geometry.index?.array||Array.from({length:p.count},(_,i)=>i);
+  for(const r of o.userData.snapRanges||[]){
+   if((r.part||r.bakePart)!=='underside')continue;
+   for(let t=r.start;t<r.start+r.count;t+=3){
+    const tri=Array.from(ii.slice(t,t+3),i=>[p.getX(i),-p.getZ(i),p.getY(i)]);
+    if(tri.every(q=>Math.abs(q[2]-tri[0][2])<1e-5)&&Math.abs(signedArea(tri))>1e-8)tris.push(tri);
+   }
+  }
+ });assert.ok(tris.length,'actual horizontal ceiling and back face');return tris;
+}
+const horizontalArea=tris=>tris.reduce((sum,t)=>sum+Math.abs(signedArea(t)),0);
+function ceilingCovers(tris,x,y){return tris.some(t=>{
+ const signs=t.map((p,i)=>{const q=t[(i+1)%3];return (q[0]-p[0])*(y-p[1])-(q[1]-p[1])*(x-p[0]);});
+ return signs.every(s=>s>=-1e-5)||signs.every(s=>s<=1e-5);
+});}
+await test('shared L roof keeps its whole flat ceiling under the mitred hip',async()=>{
+ const b=porch();for(const record of [...b.roofs,...b.roof.sections])record.underside={kind:'flat'};
+ const ordinary=horizontalUnderside(await build(b,noMitre)),actual=horizontalUnderside(await build(b));
+ const before=horizontalArea(ordinary),after=horizontalArea(actual);
+ console.log(`CEILING shared L mitre-off=${before} mitre-on=${after} sq ft (underside plus back face)`);
+ near(before,360,'whole authored L ceiling control');near(after,before,'mitre preserves the ceiling area');
+ for(const p of [[2,3],[3,2],[-6,3],[3,-6]]){
+  assert.ok(ceilingCovers(ordinary,...p),`control covers ${p}`);
+  assert.ok(ceilingCovers(actual,...p),`mitred ceiling covers ${p}`);
+ }
+});
+await test('plain roof fixture keeps the same ceiling coverage as mitre off',async()=>{
+ const b=porch();b.roofs=[];for(const s of b.roof.sections)s.underside={kind:'flat'};
+ const ordinary=horizontalUnderside(await build(b,noMitre)),actual=horizontalUnderside(await build(b));
+ for(const p of [[2,3],[3,2],[-6,3],[3,-6]])
+  assert.equal(ceilingCovers(actual,...p),ceilingCovers(ordinary,...p),`plain fixture coverage at ${p}`);
+ for(const p of [[2,3],[3,2]])assert.ok(ceilingCovers(actual,...p),`corner remains covered at ${p}`);
+ near(horizontalArea(actual),horizontalArea(ordinary),'plain fixture ceiling area unchanged');
+});
 await test('outside corner takes the lower plane and assigns the diagonal once',()=>{
  const input=legs(),before=JSON.stringify(input),s=R.mitredSections(input),query=R.createRoofHeightQuery();
  for(const [x,y,index] of [[5,1,1],[1,5,0],[3,3,0],[6,6,0],[0,0,0]]){
@@ -97,18 +140,13 @@ await test('unequal depths with equal pitch times depth share a non-square hip',
 });
 await test('one-sided uphill growth keeps slab and authored ceiling/ends on the ordinary join',async()=>{
  const b=porch();
- for(const s of b.roof.sections)Object.assign(s,{underside:{kind:'flat',drop_ft:.5},ends:{0:'closed',1:'closed',2:'closed',3:'closed'}});
+ for(const s of [...b.roofs,...b.roof.sections])Object.assign(s,{underside:{kind:'flat',drop_ft:.5},ends:{0:'closed',1:'closed',2:'closed',3:'closed'}});
  b.roof.sections.push(roof('house',[-12,-10,-2,-1],{ridge:'x',pitch:12,plate:10,overhang:0}));
  // Another valid pair exercises the generator's building-wide authored pass.
  b.roof.sections.push(...legs().map(s=>({...s,id:'other-'+s.id,roof:'other-porch',rect:s.rect.map(v=>v+40)})));
  const input=b.roof.sections,joined=R.joinedSections(input);
  assert.ok(joined[0].rect[1]<input[0].rect[1],'only the first leg grows uphill');assert.equal(joined[1],input[1]);
  assert.equal(R.mitredSections(joined.slice(0,2))[0],joined[0],'grown pair falls back');
- registerHooks({load(url,ctx,next){
-  if(!url.endsWith('?without-mitre'))return next(url,ctx);
-  return {format:'module',source:readFileSync(new URL(url),'utf8').replaceAll('mitredSections(', '((sections) => sections)('),shortCircuit:true};
- }});
- const noMitre=await import(file('static/twin/twin_generator.js')+'?without-mitre');
  const actual=await build(b),ordinary=await build(b,noMitre);
  assert.deepEqual(triangles(actual,['a','b']),triangles(ordinary,['a','b']),'slab, flat ceiling and closed ends match the ordinary join');
  const parts=[];actual.root.traverse(o=>{for(const r of o.userData.snapRanges||[])if(['a','b'].includes(r.pieceId))parts.push(r.part||r.bakePart||'');});
@@ -155,6 +193,18 @@ await test('tucking after a mitre preserves both cuts on the copied section',()=
  assert.equal(R.sectionHeight(s[0],5,1),null,'mitre survives a tuck copy');
  assert.equal(R.sectionHeight(s[0],-8,3),null,'new tuck survives too');
  assert.notEqual(R.sectionHeight(s[0],1,5),null);
+});
+await test('mitre cut records stay separate from real tuck removals',()=>{
+ const plain=R.roofMesh(R.mitredSections(legs()));
+ assert.deepEqual(R.roofRemovedPolygons([],plain),[],'an internal hip removes no area below the roof');
+ for(const cuts of plain.mitreRemoved)near(cuts.reduce((sum,p)=>sum+Math.abs(signedArea(p)),0),18,'per-leg mitre cut');
+ const input=legs().map(s=>({...s,support:null}));
+ input.push(roof('upper',[-12,2,-4,4],{kind:'flat',plate:12,pitch:0,overhang:0}));
+ const sections=R.tuckedSections(R.mitredSections(input),[{elevation:0,ceiling:12}],input),mesh=R.roofMesh(sections,{retainLower:true});
+ assert.ok(mesh.mitreRemoved[0].length&&mesh.removed[0].length,'copied section records both cut kinds');
+ const cuts=R.roofRemovedPolygons(sections,mesh);
+ assert.ok(cuts.length,'real tucks still trim supported parts');
+ assert.ok(cuts.flat().every(p=>p[0]<=-4+1e-5),'mitre half is absent from the below-roof cutters');
 });
 await test('drawn fascia and shell omit cut rakes and the hip has no vertical end',async()=>{
  for(const overhang of [0,1]){

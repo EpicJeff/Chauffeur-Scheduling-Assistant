@@ -535,8 +535,9 @@ export function roofValleyEdge(section, a, b, sections, inset = 0) {
     }));
 }
 
-/** Removed plan area, derived from the actual trimmed mesh. Box ceilings and
- * end panels use this too; they must not reconstruct a second join rule. */
+/** Area removed by other roofs/tucks, derived from the actual trimmed mesh.
+ * Box ceilings and end panels share these cuts. A mitre only assigns slab
+ * ownership inside one roof, so it must never cut anything below that roof. */
 export function roofRemovedPolygons(sections, mesh) {
   if (!mesh.removed) throw new Error('Roof cuts must come from the solid join mesh');
   return mesh.removed.flat();
@@ -777,7 +778,7 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
         if (Math.max(ga, gb) <= 0.05) continue;
         if (ga < 0.05) a += (b - a) * (0.05 - ga) / (gb - ga);
         else if (gb < 0.05) b = a + (b - a) * (ga - 0.05) / (ga - gb);
-        if (visible && (visible.removed?.[index]?.length || visible.removed?.[lower.index]?.length)) {
+        if (visible && [index, lower.index].some(i => visible.removed?.[i]?.length || visible.mitreRemoved?.[i]?.length)) {
           const point = xy((a+b)/2), inside = [...point], outside = [...point];
           inside[axis] -= sign * 1e-4; outside[axis] += sign * 1e-4;
           if (!visibleRoofAt(visible, index, inside) || !visibleRoofAt(visible, lower.index, outside)) continue;
@@ -818,15 +819,15 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
 /** Upper envelope and gable ends; optionally retain lower roofs. Per-section
  * convex exclusions cut retained lower pieces, or every piece with cutAll. */
 export function roofMesh(sections, { retainLower = false, exclude = [], materialKey = null, cutAll = false, join = null } = {}) {
-  const solidFaces = new Map(), removed = sections.map(() => []);
+  const solidFaces = new Map(), removed = sections.map(() => []), mitreRemoved = sections.map(() => []);
   // A removed upper plane must not hide the surviving lower half of a hip.
-  const cutFaces = (section, index, removed) => sectionFaces(section, index).flatMap(face => {
+  const cutFaces = (section, index, mitreRemoved) => sectionFaces(section, index).flatMap(face => {
     let pieces = [face.polygon];
     for (const row of tuckCuts.get(section)?.rows || []) if (row.line)
-      pieces = pieces.flatMap(piece => subtract(piece, row.polygon, removed));
+      pieces = pieces.flatMap(piece => subtract(piece, row.polygon, mitreRemoved));
     return pieces.map(polygon => ({...face, polygon, bounds: polygonBounds(polygon)}));
   });
-  const faces = sections.flatMap((s,i) => cutFaces(s,i,removed[i]));
+  const faces = sections.flatMap((s,i) => cutFaces(s,i,mitreRemoved[i]));
   if (join) {
     const bySection = new Map(sections.map((s, i) => [s, faces.filter(f => f.section === i)]));
     const interiors = new Map();
@@ -911,7 +912,7 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
     const candidates = solidFaces.get(sections[face.section]);
     if (candidates) pieces = solidPieces(face, sections[face.section], pieces, candidates, join, removed[face.section]);
     // Preserve legacy tuck ordering/buffers; only mitres must precede the
-    // upper envelope. Both kinds still record their actual removed pieces.
+    // upper envelope. Only non-mitre cuts remove area beneath this roof.
     for (const row of tuckCuts.get(sections[face.section])?.rows || []) if (!row.line)
       pieces = pieces.flatMap(piece => subtract(piece, row.polygon, removed[face.section]));
     for (const piece of pieces) {
@@ -926,9 +927,12 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
     const ends = gableEnds(sections, index);
     if (ends.length) gables.push({ section: index, positions: new Float32Array(ends) });
   });
-  // Non-enumerable on purpose: consumer snapshots do not need shell-repair cuts.
-  return Object.defineProperty({ positions: new Float32Array(positions), section: new Int32Array(labels),
-    side: sides, edge: new Int32Array(edges), gables }, 'removed', {value: removed});
+  // Non-enumerable on purpose: consumer snapshots use the clipped triangles.
+  // Shell repair sees both cut kinds; shared ceilings/ends see only removed.
+  return Object.defineProperties({ positions: new Float32Array(positions), section: new Int32Array(labels),
+    side: sides, edge: new Int32Array(edges), gables }, {
+    removed: {value: removed}, mitreRemoved: {value: mitreRemoved},
+  });
 }
 
 /** Independent envelopes; section labels are local to each group's input. */

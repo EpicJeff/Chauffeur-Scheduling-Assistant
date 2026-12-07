@@ -2266,7 +2266,9 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const extended = supported
         ? allSections[indices[index]].rect.some((v,k) => v !== authoredSections[indices[index]].rect[k])
         : allSections[indices[index]] !== authoredSections[indices[index]];
-      const joined = extended || !!roofLayers.removed?.[index]?.length;
+      // Shell/fascia follow both kinds of slab cut; shared parts below the
+      // roof use only the non-mitre removals collected from the assembly.
+      const joined = extended || !!roofLayers.removed?.[index]?.length || !!roofLayers.mitreRemoved?.[index]?.length;
       const thickness = supported ? section.thickness_ft ?? ROOF_THICKNESS : ROOF_THICKNESS;
       const bare = supported && section.fascia === false;
       const supRec = supported ? (b.roofs?.find(r => r.id === (section.roof || section.id)) || section) : null;
