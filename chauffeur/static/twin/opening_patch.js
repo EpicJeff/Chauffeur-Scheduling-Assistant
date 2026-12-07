@@ -5,10 +5,19 @@ import { restoreWeatherBase, retainWeatherRanges } from './sky/sky_cover.js';
 // Replace generated owners inside retained material batches. Base attributes in
 // neighbouring ranges survive byte-for-byte; the new ranges get cold-build UVs
 // and bake ownership, never stretched trim or an old lightmap allocation.
-export function installOpeningPatch(model, patch, owners, {domains = null} = {}) {
+export function installOpeningPatch(model, patch, owners, {domains = null, gableOnly = null} = {}) {
   const keepMaterials = new Set([...model.materials.values(), ...patch.materials.values()]);
   const patched = new Set();
-  const objects = new Set([...owners].flatMap(key => model.pieces.get(key) || []));
+  const gableDomains = gableOnly?.size && domains ? new Set([...(domains.gableFull || []), ...(domains.gableCut || [])]) : null;
+  const inGableDomain = object => {
+    if (!gableDomains) return false;
+    for (let node = object?.parent; node; node = node.parent) if (gableDomains.has(node)) return true;
+    return false;
+  };
+  const objects = new Set([...owners].flatMap(key => {
+    const list = model.pieces.get(key) || [];
+    return gableOnly?.has(key) ? list.filter(inGableDomain) : list;
+  }));
   const retainExposure = domains ? [...objects].map(object => retainWeatherRanges(object, owners)).filter(Boolean) : [];
   if (domains) for (const object of objects) restoreWeatherBase(object);
   const destinations = new Map();
@@ -158,7 +167,10 @@ export function installOpeningPatch(model, patch, owners, {domains = null} = {})
   for (const retain of retainExposure) retain();
   // Re-index live batches, including shared ones, once all replacements exist.
   for (const key of owners) {
-    if (model.pieces.has(key)) model.pieces.get(key).length = 0;
+    if (gableOnly?.has(key) && model.pieces.has(key)) {
+      const kept = model.pieces.get(key).filter(o => !inGableDomain(o));
+      model.pieces.get(key).splice(0, model.pieces.get(key).length, ...kept);
+    } else if (model.pieces.has(key)) model.pieces.get(key).length = 0;
     else model.pieces.set(key, []);
   }
   const live = new Set([...objects].filter(o => o.parent));
@@ -173,6 +185,7 @@ export function installOpeningPatch(model, patch, owners, {domains = null} = {})
     }
   }
   for (const key of owners) {
+    if (gableOnly?.has(key)) continue;
     const fresh = patch.pieceBounds.get(key), proxy = patch.pickObjects.get(key), oldProxy = model.pickObjects.get(key);
     if (!fresh || !proxy) {
       if (oldProxy) { oldProxy.removeFromParent(); oldProxy.geometry.dispose(); }

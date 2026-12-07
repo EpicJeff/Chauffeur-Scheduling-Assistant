@@ -76,14 +76,41 @@ function changedOpeningWalls(before, after, levelId = null) {
   }
   return walls;
 }
-// Gable holes span wall geometry and roof-owned fill, so a wall patch cannot
-// recut them. Keep additions, removals and rehosts in the comparison too.
+// Gable holes span wall geometry and roof-owned fill. Identify both the
+// roof section(s) and any aligned gable-end walls so live drags recut both.
 const gableOpenings = building => (building.openings || []).filter(o => o.section || o.gable)
   .map(renderRecord).sort((a, b) => String(a.id).localeCompare(String(b.id)));
-function openingPatchHasGhost(before, after, walls) {
+function changedGableOpenings(before, after) {
+  const sections = new Set(), walls = new Set(), openings = new Set();
+  const oldOpenings = new Map((before.openings || []).map(o => [o.id, o]));
+  const addWallHits = (b, o) => {
+    const section = b.roof?.sections?.find(s => s.id === o.section);
+    if (!section?.rect?.length) return;
+    const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis;
+    const end = section.rect[axis + (o.gable === 'front' ? 0 : 2)];
+    for (const w of b.walls || []) if (w.kind !== 'separator'
+      && Math.abs(w.from[axis] - end) <= (w.thickness || .5) + .6
+      && Math.abs(w.to[axis] - end) <= (w.thickness || .5) + .6
+      && Math.max(w.from[other], w.to[other]) > section.rect[other] - .6
+      && Math.min(w.from[other], w.to[other]) < section.rect[other + 2] + .6) walls.add(w.id);
+  };
+  for (const opening of after.openings || []) {
+    if (!(opening.section || opening.gable)) continue;
+    const old = oldOpenings.get(opening.id);
+    if (!old || ['section', 'gable', 'x', 'y', 'at', 'width', 'sill', 'head'].every(k => old[k] === opening[k])) continue;
+    openings.add(opening.id);
+    for (const [b, o] of [[before, old], [after, opening]]) if (o?.section) {
+      if (b.roof?.sections?.some(s => s.id === o.section)) sections.add(o.section);
+      addWallHits(b, o);
+    }
+  }
+  return { sections, walls, openings };
+}
+function openingPatchHasGhost(before, after, walls, gableSections = null, gableIds = null) {
   return [before, after].some(b =>
     b.walls.some(w => walls.has(w.id) && w.state === 'ghost')
-    || (b.openings || []).some(o => walls.has(o.wall) && o.state === 'ghost')
+    || (b.openings || []).some(o => (walls.has(o.wall) || gableSections?.has(o.section) || gableIds?.has(o.id)) && o.state === 'ghost')
+    || (b.roof?.sections || []).some(s => gableSections?.has(s.id) && s.state === 'ghost')
     || (b.anchors || []).some(a => walls.has(a.host?.wall) && a.state === 'ghost'));
 }
 
@@ -213,7 +240,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let pendingHouseExposure = null;
   let pendingYardExposure = null;
   let yardTask = 0;
-  const openingJobs = new Set(), openingVersions = new Map(), pendingOpeningWalls = new Map();
+  const openingJobs = new Set(), openingVersions = new Map(), pendingOpeningWalls = new Map(), pendingGableSections = new Map();
   const ghostOpeningPreviews = new Set(), ghostOpeningJobs = new Map();
   const porchGeometry = building => {
     const porches=allPorches(building),ids=new Set(porches.map(p=>p.id));
@@ -321,7 +348,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     selectedMaterials.clear();
     selectionMaterials.forEach(material => material.dispose()); selectionMaterials.clear();
   }
-  function paintSelection() {
+  function paintSelection({ renderNow = true } = {}) {
     restoreSelection({ focus: false });
     if (!twin || !selectionStyle) {
       if (state.unlit) unlit.apply(twin?.root);
@@ -343,7 +370,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const single = members.length <= 1;
     for (const member of members) outline(member, false, { single });
     outline(hover, true, { single: true });
-    render();
+    if (renderNow) render();
   }
   function currentSelectionBoxes({ fresh = false } = {}) {
     if (fresh || !boundsCache) {
@@ -1637,9 +1664,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const wallsBefore = new Map(before.walls.map(w => [w.id, w]));
       const roomsBefore = new Map(before.rooms.map(r => [r.id, r]));
       // A structural preview stretches its own openings with their walls.
-      // Unrelated opening walls must still be recut while old debt exists.
-      const openingWalls = new Set([...changedOpeningWalls(before, after, levelId)].filter(id => !structural?.walls.has(id)));
-      const affected = (list, pieces) => touched && !(openingWalls.size && ['anchors', 'items'].includes(list))
+      // Unrelated opening walls and gable fills must still be recut live.
+      const gableChanges = changedGableOpenings(before, after);
+      const openingWalls = new Set([...changedOpeningWalls(before, after, levelId), ...gableChanges.walls].filter(id => !structural?.walls.has(id)));
+      const gableSections = new Set([...gableChanges.sections, ...(pendingGableSections.get(buildingId) || [])].filter(id => !structural?.roofs?.has(id)));
+      const affected = (list, pieces) => touched && !((openingWalls.size || gableSections.size) && ['anchors', 'items'].includes(list))
         ? pieces.filter(p => touched[list]?.includes(p.id)) : pieces;
       const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       // Only ordinary item placement, uniform scale and yaw deform here.
@@ -1647,53 +1676,64 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // shape fields even when a preview already installed the release plan.
       const itemShape = b => (b.items || []).map(p => Object.fromEntries(Object.entries(renderRecord(p))
         .filter(([k]) => !['host', 'position', 'offset', ...(p.object_kind !== 'lamp' ? ['scale', 'rotation'] : [])].includes(k))));
+      const gableShape = b => gableOpenings(b).map(o => Object.fromEntries(Object.entries(o)
+        .filter(([k]) => !['section', 'gable', 'x', 'y', 'at', 'width', 'sill', 'head'].includes(k))));
       const itemBaseline = pendingItemPlans.get(buildingId) || before;
       if (!same(itemShape(itemBaseline), itemShape(after))
-          || !same(gableOpenings(itemBaseline), gableOpenings(after))) pendingItemPlans.set(buildingId, itemBaseline);
+          || !same(gableShape(itemBaseline), gableShape(after))) pendingItemPlans.set(buildingId, itemBaseline);
       else pendingItemPlans.delete(buildingId);
       // A later imported preview may arrive before the previous wall job is
       // ready. Its final patch must include every still-pending wall, including
       // the old wall of an opening that was rehosted during the gesture.
       for (const id of pendingOpeningWalls.get(buildingId) || []) openingWalls.add(id);
-      const regenerated = new Set(openingWalls);
-      for (const o of [...(before.openings || []), ...(after.openings || [])]) if (openingWalls.has(o.wall)) regenerated.add(o.id);
+      const regenerated = new Set([...openingWalls, ...gableSections]);
+      for (const o of [...(before.openings || []), ...(after.openings || [])])
+        if (openingWalls.has(o.wall) || gableSections.has(o.section)) regenerated.add(o.id);
       const openingChildren = new Set((after.anchors || []).filter(p => openingWalls.has(p.host?.wall)).map(p => p.id));
       for (const id of openingChildren) regenerated.add(id);
-      if (openingWalls.size) {
+      if (openingWalls.size || gableSections.size) {
         // Live frames use the plain patch. Ghost batching (including its dashed
         // lines and animation closure) is restored once input stops.
-        if (openingPatchHasGhost(before, after, openingWalls)) {
+        if (openingPatchHasGhost(before, after, openingWalls, gableSections, gableChanges.openings)) {
           ghostOpeningPreviews.add(buildingId);
           if (!keep) {
             pendingOpeningWalls.delete(buildingId);
+            pendingGableSections.delete(buildingId);
             plan = flat; view.plan = flat;
             // Callers do not await rebuildLevel; report a failed rebuild here.
             return view.finishOpeningPreview(buildingId).catch(error => console.error('Ghost outline rebuild failed', error));
           }
         }
         restoreSelection(); focusStyle.restore(); unlit.restore();
-        const model = twin.buildings.get(buildingId).model, owner = twin;
+        const entry = twin.buildings.get(buildingId), model = entry.model, owner = twin;
         const patch = buildOpeningPatch(flat, after, openingWalls, kit, tier, {
           showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor, reuseMaterials: model.materials,
-          openingChildren,
+          openingChildren, gableSections, openingRoofContext: model.openingRoofContexts?.get(buildingId) || null,
         });
+        if (patch.openingRoofContexts?.has(buildingId)) {
+          (model.openingRoofContexts ||= new Map()).set(buildingId, patch.openingRoofContexts.get(buildingId));
+        }
         pendingOpeningWalls.set(buildingId, openingWalls);
+        if (gableSections.size) pendingGableSections.set(buildingId, gableSections);
         const keys = new Set([...regenerated].map(id => `${buildingId}:${id}`));
-        const imported = (after.openings || []).some(o => openingWalls.has(o.wall) && o.model);
+        const gableOnly = gableSections.size ? new Set([...gableSections].map(id => `${buildingId}:${id}`)) : null;
+        const imported = (after.openings || []).some(o => (openingWalls.has(o.wall) || gableSections.has(o.section)) && o.model);
         const install = () => {
           if (!disposed && twin === owner && openingVersions.get(buildingId) === stamp) {
-            pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore();
-            const patched = installOpeningPatch(model, patch, keys);
+            if (imported) { pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore(); }
+            const patched = installOpeningPatch(model, patch, keys, gableOnly ? { domains: entry.domains, gableOnly } : {});
             pendingOpeningWalls.delete(buildingId);
+            pendingGableSections.delete(buildingId);
             for (const [name, material] of patch.materials) { model.materials.set(name, material); twin.materials.set(name, material); }
             for (const object of patched) {
               captureBakeMaterials(object);
               // Async imports install after the cover block below has run.
               if (imported) writeWeatherOpen(object, twin.skyCover);
             }
-            if (!imported) patchedOpeningObjects = patched;
-            pieceVisibility?.apply(scene); paintSelection(); invalidateSelectionBounds();
-            sun.shadow.needsUpdate = true; reflections.request(); render();
+            if (imported) {
+              pieceVisibility?.apply(scene); paintSelection({ renderNow: false }); invalidateSelectionBounds();
+              sun.shadow.needsUpdate = true; reflections.request(); render();
+            } else patchedOpeningObjects = patched;
           }
           disposeObject(patch.root, {keepMaterials: new Set([...model.materials.values(), ...owner.materials.values()])});
         };
@@ -2034,7 +2074,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const postsOnly = postsChanged && [...changedPieces].every(key => twin.pieceBounds.get(key)?.data.kind === 'porch_post');
       const stairsOnly = changedPieces.size && [...changedPieces].every(key => twin.pieceBounds.get(key)?.data.kind === 'porch_stair');
       const slabShape = b => (b.rooms || []).map(r => [r.id, r.level, r.polygon, r.floor_offset_ft, r.flat_ceiling, r.kind, r.state]);
-      const openingOnly = openingWalls.size && !postsChanged && !pendingPostCover.has(buildingId)
+      const openingOnly = (openingWalls.size || gableSections.size) && !postsChanged && !pendingPostCover.has(buildingId)
         && same(slabShape(before), slabShape(after)) && after.walls.length === before.walls.length
         && after.walls.every(w => same([w.from, w.to], [wallsBefore.get(w.id)?.from, wallsBefore.get(w.id)?.to]));
       if (postPreview && postsOnly) pendingPostCover.add(buildingId);
@@ -2045,7 +2085,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const coverChanged = !same(slabShape(before), slabShape(after)) || postsChanged || pendingPostCover.has(buildingId);
         if (!openingOnly && coverChanged) refreshSlabCover(twin.root, flat, twin.roofSurfaces, buildingId,
           {postsOnly: postsOnly || !changedPieces.size && pendingPostCover.has(buildingId)});
-        const nextCover = createSkyCover(flat, twin.roofSurfaces, twin.skyCover);
+        const nextCover = openingOnly && !coverChanged && twin.skyCover ? twin.skyCover : createSkyCover(flat, twin.roofSurfaces, twin.skyCover);
         const sameCover = nextCover.key === twin.skyCover.key;
         twin.skyCover = nextCover;
         const itemsOnly = changedPieces.size && [...changedPieces].every(key => twin.pieceBounds.get(key)?.data.kind === 'item');
@@ -2101,7 +2141,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           .map(p => new THREE.Vector3(p[0], z, -p[1]))) : new THREE.EdgesGeometry(proxy.geometry);
       }
       pieceVisibility?.apply(scene);
-      if(postTopology)paintSelection();else focusStyle.refreshRanges(changedPieces);
+      if (postTopology || patchedOpeningObjects) paintSelection({ renderNow: false }); else focusStyle.refreshRanges(changedPieces);
       invalidateSelectionBounds();
       sun.shadow.needsUpdate = true; reflections.request(); render();
       el.dispatchEvent(new CustomEvent('twinlevelrebuilt', { detail: { buildingId, levelId } }));
@@ -2191,7 +2231,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           }
         }
         if (!before || !same(ids(before.levels || []), ids(after.levels || []))) { rebuild = true; continue; }
-        if (!same(gableOpenings(before), gableOpenings(after))) rebuild = true;
+        if (!structural && !same(gableOpenings(before), gableOpenings(after))) rebuild = true;
         if (structural) {
           if (buildingBase(beforePlan, before) !== buildingBase(nextPlan, after)) structural.fallback = 'building base changed';
           if (!structural.fallback) {
@@ -2319,26 +2359,38 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         // Retain the preview's focus/unlit presentation throughout generation.
         // Restore canonical materials only for the short installation step.
         pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore();
+        const allChildrenOnly = [...structuralPatches.values()].every(scope => scope.childrenOnly);
+        const childPatchedObjects = [];
         for (const {id, scope, entry, patch} of patches) {
           const keys = new Set([...scope.owners].map(owner => `${id}:${owner}`));
           const objects = installOpeningPatch(entry.model, patch, keys, {domains: entry.domains});
           installPatchCover(twin.roofSurfaces.get(id), patch.roofSurfaces.get(id), keys);
+          if (patch.openingRoofContexts?.has(id)) {
+            (entry.model.openingRoofContexts ||= new Map()).set(id, patch.openingRoofContexts.get(id));
+          }
           for (const [name, material] of patch.materials) { entry.model.materials.set(name, material); twin.materials.set(name, material); }
-          for (const object of objects) captureBakeMaterials(object);
+          for (const object of objects) {
+            captureBakeMaterials(object);
+            if (allChildrenOnly) childPatchedObjects.push(object);
+          }
           entry.model.stale = true;
           pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); resolvedStructureScopes.delete(id); pendingItemPlans.delete(id);
           pendingPostCover.delete(id);
           patch.discard ? patch.discard() : disposeObject(patch.root, {keepMaterials: new Set([...entry.model.materials.values(), ...twin.materials.values()])});
         }
-        twin.skyCover = createSkyCover(nextPlan, twin.roofSurfaces, twin.skyCover);
-        twin.gutters = nextGutters;
-        // The yard (and its neutral bake copy) pays its cover debt in deferYard.
-        const prepareEdges = !!pendingHouseExposure?.prepareEdges || [...structuralPatches.values()].some(scope => scope.porches.size)
-          && (typeof globalThis.requestIdleCallback === 'function' || !view.weather?.neutral
-            && (view.weather?.rate > 0 || view.weather?.wetness > 0 || view.weather?.puddles > 0));
-        pendingHouseExposure = {root: twin.root, cover: twin.skyCover, prepareEdges};
-        pendingYardExposure = {cover: twin.skyCover};
-        reflections.rebuild(nextPlan, twin.root);
+        if (allChildrenOnly) {
+          for (const object of childPatchedObjects) writeWeatherOpen(object, twin.skyCover);
+        } else {
+          twin.skyCover = createSkyCover(nextPlan, twin.roofSurfaces, twin.skyCover);
+          twin.gutters = nextGutters;
+          // The yard (and its neutral bake copy) pays its cover debt in deferYard.
+          const prepareEdges = !!pendingHouseExposure?.prepareEdges || [...structuralPatches.values()].some(scope => scope.porches.size)
+            && (typeof globalThis.requestIdleCallback === 'function' || !view.weather?.neutral
+              && (view.weather?.rate > 0 || view.weather?.wetness > 0 || view.weather?.puddles > 0));
+          pendingHouseExposure = {root: twin.root, cover: twin.skyCover, prepareEdges};
+          pendingYardExposure = {cover: twin.skyCover};
+          reflections.rebuild(nextPlan, twin.root);
+        }
         paintSelection();
       }
       // Each level compares against the same shown plan; rebuildLevel updates
@@ -2571,7 +2623,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       pendingItemPlans.clear();
       pendingStructurePlans.clear();
       pendingStructureScopes.clear();
-      pendingOpeningWalls.clear(); ghostOpeningPreviews.clear();
+      pendingOpeningWalls.clear(); pendingGableSections.clear(); ghostOpeningPreviews.clear();
       freezeViewerMatrices(twin, {editor});
       // A roof edit can reuse the entire yard. Its cover still follows the
       // accepted building geometry, including furniture and pool features.

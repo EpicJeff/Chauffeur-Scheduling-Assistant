@@ -1,6 +1,21 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1054 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1055 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1055 (2026-12-07, NOT device-verified; no rebake): roof edits, gable windows and object turns are instant. A roof's plate, pitch, overhang, kind, ridge, low side or ends, a gable window move or resize, an object's scale or rotation and a multi-corner move now patch only what they touch instead of rebuilding the building; gable windows follow the drag live.**
+
+Design `docs/design/edit-parity-families.md` (Roof scope); plan `docs/design/edit-parity-families-plan.md` Task 6.
+
+- **Roof scope** (`structure_patch.js` `closeRoofSections`). An edited section closes over its roof unit (`roof_group || roof || id`), dormers, extensions, joins, tucks and lower roofs within the join reach (6 ft plus both overhangs, the most `joinedSections` grows), then the walls and gable fills under them, ceilings below, gable openings, solar, gutters and spouts on those roofs, roof-hosted items and rain cover. Wraparound porch leg pitch/eave edits (v2.499.1054) use the same closure.
+- **Local roof edits** (`local_ops.js`). `set` of `kind`, `pitch`, `plate`, `overhang`, `ridge`, `low_side`, `ends` applies locally like the server (dormer sync, roof choices, roof-hosted items). It goes to the server instead for multi-section or non-rectangular roofs, form changes on roofs with dormers, out-of-range values, and any form change that moves a gable edge that hosts a window (the server ghosts that window and flags it).
+- **Gable windows live.** Gable-hosted openings have the five opening handles; each drag frame recuts the window and only the gable fill (`buildOpeningPatch` `gableSections`, `installOpeningPatch` `gableOnly`) with one render per frame. Release takes `patch` (or finishes in the preview).
+- **Objects.** Scale/rotate of a hosted item or anchor patches only that owner (`childrenOnly`); an item without a stored `position` no longer gains one locally, so the server answer matches with no correction.
+- **Proof per field.** `set` edits are proven per piece kind and field (`set:roof.plate`, ... in `scene_parity.js`, derived by the corpus). A proven field no longer triggers the idle building refresh after release; unproven fields keep it.
+- **Exposure slices.** Sky cover edge steps, retained edge pieces and grid setup yield; fixture wall release longest exposure slice 148 -> 18 ms.
+- **Cost.** No new draws, programs, samplers or passes. Live (Chrome, long-task observer): fixture opening drag worst frame 217 -> 67 ms; fixture object rotate 253 -> 67-95 ms with no refresh; demo roof plate idle refresh (153-230 ms) gone; no task over 200 ms in the live gate.
+- **Still a rebuild.** Roof edits whose closure reaches a stairwell (`stairwell dependencies`, piece 4), unproven roof fields (materials, support, thickness, fascia, underside, host, gable beam, wall attachments, edge gutter/overhang/downspouts), section adds/removes.
+- **Tests:** `test_twin_edit_parity_js.py` (120 observations incl. 16 new roof cases and the wraparound leg), `test_twin_structure_patch_js.py` (67), `test_twin_roof_form_gable_hosts.py` (new), `test_twin_check_edits_editor_js.py` (proven vs unproven `set` refresh), `test_twin_roof_patch_js.py`, `test_twin_opening_patch_js.py`, `test_twin_sky_cover_js.py`, `test_twin_yard_exposure_slices_js.py`, `test_twin_porch_patch_js.py`, `test_twin_porch_corners_js.py`, `test_twin_porch_corners_ops.py`, `test_twin_scene_parity_js.py`, `test_twin_edit_parity_live.py` (fixture, demo). Known, also on main: `test_twin_joints_js.py` `test_no_siding_on_roof_faces`.
+
 
 **v2.499.1054 (2026-12-07, NOT device-verified; no rebake): porches wrap the house. A porch that turns an outside corner takes a Shed roof (one shed per leg, meeting in a hip); one drag on open ground can draw it around the corner; a porch side partly against the house takes stairs on its open stretch.**
 

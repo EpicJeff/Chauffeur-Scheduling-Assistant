@@ -10,8 +10,10 @@ from twin_live_node_rig import run
 from test_twin_edit_queue_editor_js import DRIVER as QUEUE_DRIVER, STUBS
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=', " if(config.serverPost){plan=structuredClone(config.serverPost.before);saved.set(0,structuredClone(plan));} const storage=new Map(config.persisted ? [['twin-check-edits','true']] : []);globalThis.localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}; const {boot}=").replace(
+DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=', " if(config.serverPost){plan=structuredClone(config.serverPost.before);saved.set(0,structuredClone(plan));} if(config.roofSet){plan.buildings[0].roofs=[{id:'roof',level:'L1',kind:'gable',ridge:'x',plate:10,pitch:6,overhang:1,area:[[0,0],[10,0],[10,10],[0,10]],edges:[{setting:'sloped',pitch:6},{setting:'gable',pitch:6},{setting:'sloped',pitch:6},{setting:'gable',pitch:6}]}];plan.buildings[0].roof={sections:[{id:'roof',roof:'roof',level:'L1',kind:'gable',ridge:'x',plate:10,pitch:6,overhang:1,rect:[0,0,10,10]}]};saved.set(0,structuredClone(plan));} const storage=new Map(config.persisted ? [['twin-check-edits','true']] : []);globalThis.localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}; const {boot}=").replace(
     "['move_wall','set_object','batch']", "['move_wall','set_object','batch','update_porch_post']").replace(
+    "else if(op.op==='set')piece(op.id||op.piece)[op.field]=op.value;",
+    "else if(op.op==='set'){const localRoof=(await import(file('static/twin/editor/local_ops.js'))).applyLocal(plan,op);if(localRoof)plan=localRoof.plan;else{const b=plan.buildings[0],id=op.id||op.piece,target=b.roofs?.find(r=>r.id===id)||piece(id);if(target)target[op.field]=op.value;const sec=b.roof?.sections?.find(s=>s.id===id);if(sec)sec[op.field]=op.value;}}").replace(
     'record();const answer=', 'if(config.serverPost)plan=structuredClone(config.serverPost.answer);record();const answer=') + r"""
  for(const id of ['houses-panel','cc-confirm-modal','cc-input-modal','cc-choice-modal']){const n=document.getElementById(id);if(n){n.hidden=true;n.classList.add('hidden');}}
  const toggle=document.getElementById('editor-check-edits');
@@ -24,6 +26,32 @@ DRIVER = QUEUE_DRIVER.split(' // Real applyOpNow', 1)[0].replace(' const {boot}=
   for(const name of ['move_wall','update_effect_fixture','update_light_fixture'])PARITY_PROVEN.delete(name);
  }
  console.table=rows=>tables.push(rows);
+ if(config.roofSet){
+  const seen=[],refreshes=[];
+  editorView.settle=async(p,info)=>{seen.push(info.op);editorView.plan=p;
+   return {path:'patch',selection:info.selection,buildings:['b']};};
+  editorView.refreshBuildings=async ids=>refreshes.push(ids);
+  // Proven roof set (plate) patches locally and schedules no idle refresh.
+  await hooks.op({op:'set',building:'b',id:'roof',field:'plate',value:12});
+  await wait(800);
+  assert.deepEqual(seen,['set:roof.plate'],'proven roof set forwards its per-field key');
+  assert.deepEqual(refreshes,[],'proven roof set schedules no safety refresh');
+  // Unproven roof set (thickness_ft) keeps the idle safety refresh on both
+  // server-settled and local-settled non-rebuild paths.
+  await hooks.op({op:'set',building:'b',id:'roof',field:'thickness_ft',value:.8});
+  await until(()=>refreshes.length===1);
+  assert.deepEqual(seen,['set:roof.plate','set:roof.thickness_ft'],'unproven roof set forwards its per-field key');
+  assert.deepEqual(refreshes,[['b']],'unproven server-settled roof set still schedules a safety refresh');
+  const localUnproven=structuredClone(sceneOptions.getPlan());
+  localUnproven.buildings[0].roofs[0].thickness_ft=.9;
+  localUnproven.buildings[0].roof.sections[0].thickness_ft=.9;
+  await hooks.op({op:'set',building:'b',id:'roof',field:'thickness_ft',value:.9},{local:localUnproven});
+  await until(()=>refreshes.length===2);
+  assert.deepEqual(refreshes,[['b'],['b']],'unproven local-settled roof set still schedules a safety refresh');
+  assert.deepEqual(alerts,[]);assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
+  window.dispatchEvent(new Event('pagehide'));
+  console.log('Proven roof set skips idle refresh; unproven thickness_ft still schedules it');process.exit(0);
+ }
  if(config.openingCorrection){
   const seen=[],refreshes=[];
   const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
@@ -283,7 +311,7 @@ if __name__ == '__main__':
     try:
         ids = sorted(set(re.findall(r'id="([\w-]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))) | {'piece-card', 'rail-undo', 'rail-redo', 'rail-add-effect', 'editor-save-state', 'rail-select', 'rail-move', 'rail-rotate', 'rail-scale', 'rail-library'})
         failed = 0
-        for options in ({}, {'persisted': True}, {'retries': True}, {'safety': True}, {'refreshFailures': True}, {'refreshCap': True}, {'correction': True}, {'preview': True}, {'localFailure': True}, {'serverPost': post_answer()}, {'serverPost': post_answer(True), 'correctPost': True},
+        for options in ({}, {'persisted': True}, {'retries': True}, {'safety': True}, {'refreshFailures': True}, {'refreshCap': True}, {'correction': True}, {'preview': True}, {'localFailure': True}, {'roofSet': True}, {'serverPost': post_answer()}, {'serverPost': post_answer(True), 'correctPost': True},
                         *({'openingCorrection': case} for case in ('proven_src', 'proven_opening_geometry', 'proven_wall_geometry', 'unproven_geometry'))):
             failed += bool(run(DRIVER, {'stubs': STUBS, 'ids': ids, 'case': 'check_edits', **options}, timeout=45))
     finally:

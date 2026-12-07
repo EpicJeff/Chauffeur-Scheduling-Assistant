@@ -29,7 +29,7 @@ import { mountDialogs } from './dialog.js';
 import { createContextMenu } from './context_menu.js';
 import { houseMaterialsShelf } from './house_materials.js';
 import { createVisibility, existingPostIds, postParentId } from './visibility.js';
-import { PARITY_PROVEN, planContentKey, planRenderKey } from '../scene_parity.js';
+import { PARITY_PROVEN, parityOpKey, parityOpKeys, planContentKey, planRenderKey } from '../scene_parity.js';
 
 const el = id => document.getElementById(id);
 const notSaved = label => `${label} ${label === 'The selected pieces' ? 'were' : 'was'} not saved`;
@@ -59,12 +59,12 @@ export async function boot() {
   // A late answer may regenerate the same building. Failed requests release
   // this guard during retry backoff, so offline previews still get repaired.
   let answersPending = 0;
-  const provenOp = op => {
-    const names = Array.isArray(op) ? op : [op];
-    return names.length > 0 && names.every(name => PARITY_PROVEN.has(name));
+  const provenOp = (op, plan = null) => {
+    const keys = parityOpKeys(op, plan);
+    return keys.length > 0 && keys.every(key => PARITY_PROVEN.has(key));
   };
-  const operationNames = operation => operation.op === 'batch'
-    ? [...new Set(operation.ops.flatMap(operationNames))] : [operation.op];
+  const operationNames = (operation, plan = null) => operation.op === 'batch'
+    ? parityOpKeys(operation, plan) : parityOpKey(operation, plan);
   function scheduleBuildingRefresh(ids, topLevel = false) {
     for (const id of ids || []) if (id != null) refreshPending.add(id);
     refreshTopLevel ||= topLevel;
@@ -412,7 +412,7 @@ export async function boot() {
       refreshPending.clear(); refreshTopLevel = false;
       cancelEditCheck();
     }
-    if (result.path === 'deform' && !provenOp(info.op ?? null)) {
+    if ((result.path === 'deform' || result.path === 'patch' && !info.correction) && !provenOp(info.op ?? null)) {
       // Top-level effects/yard edits can also leave generated geometry stale.
       // With no level owner, rebuild against the current plan to refresh those domains.
       if (info.correction) {
@@ -423,8 +423,10 @@ export async function boot() {
         const outside = ({ buildings, ...rest }) => rest;
         scheduleBuildingRefresh(ids, planRenderKey(outside(before)) !== planRenderKey(outside(plan)));
       } else {
+        const ids = result.buildings?.length ? result.buildings
+          : (plan.buildings || []).filter(b => planContentKey(before?.buildings?.find(old => old.id === b.id)) !== planContentKey(b)).map(b => b.id);
         const planChanged = planContentKey(before) !== planContentKey(plan);
-        scheduleBuildingRefresh(result.buildings || [], !result.buildings?.length && planChanged);
+        scheduleBuildingRefresh(ids, !ids.length && planChanged);
       }
     }
     if (result.selection !== selection) tools?.select(result.selection);
@@ -468,7 +470,8 @@ export async function boot() {
     const timing = api.beginEdit(operation);
     timing.drag_frame = drag ? tools?.lastDragFrameMs ?? null : null;
     if (drag) tools?.clearDragFrame?.();
-    const info = { ready, timing, op: operation.op === 'batch' ? operationNames(operation) : operation.op };
+    const beforeEdit = shownPlan();
+    const info = { ready, timing, op: operationNames(operation, beforeEdit) };
     operation = { ...operation }; opInfo.set(operation, info);
     const labels = { move_wall: 'Moving the wall', move_joint: 'Moving the corner', move_room: 'Moving the room',
       move_site_item: operation.list === 'planting' ? 'Moving the plant' : 'Moving the item',
@@ -479,7 +482,6 @@ export async function boot() {
     selection ||= tools?.selected?.() || null;
     info.selection = selection;
     if (operation.op === 'batch') info.members = tools?.selectedMembers?.();
-    const beforeEdit = shownPlan();
     // Missing local targets are judged by the queue, which drops dependencies.
     if (!local) {
       try { local = applyLocal(shownPlan(), operation)?.plan || null; }

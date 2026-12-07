@@ -86,35 +86,67 @@ function restorePieces(packed,coverTop,dirty=null) {
 // A changed component cannot split or merge a disconnected drip line. Close
 // dirty regions over BOTH raw edge graphs (including old segments which left),
 // then retain the exact previous subdivisions and their original offer order.
-function retainedEdgePieces(raw,reuse,coverTop) {
+function* retainedEdgePiecesSteps(raw,reuse,coverTop) {
   if(!reuse?.dirty||!reuse.raw||!reuse.pieces)return null;
   const old=[];
   for(let i=0;i<reuse.raw.length;i+=4)old.push({ax:reuse.raw[i],az:reuse.raw[i+1],bx:reuse.raw[i+2],bz:reuse.raw[i+3]});
-  const key=e=>JSON.stringify([e.ax,e.az,e.bx,e.bz]);
+  const key=e=>`${e.ax},${e.az},${e.bx},${e.bz}`;
   // Match occurrences by source index: equal directed edges still own
   // distinct subdivisions, and removing a duplicate changes the raw graph.
   const next=new Map();
-  raw.forEach((e,i)=>{const k=key(e);if(!next.has(k))next.set(k,[]);next.get(k).push(i);});
-  const sources=old.map(e=>next.get(key(e))?.shift()),matched=new Set(sources);
+  for(let i=0;i<raw.length;i++){
+    if(i&&i%512===0)yield;
+    const k=key(raw[i]);let list=next.get(k);
+    if(!list){list=[];next.set(k,list);}
+    list.push(i);
+  }
+  const sources=new Array(old.length),matched=new Set();
+  for(let i=0;i<old.length;i++){
+    if(i&&i%512===0)yield;
+    const s=next.get(key(old[i]))?.shift();
+    sources[i]=s;matched.add(s);
+  }
   const boxes=reuse.dirty.map(b=>[b[0],b[1],b[2],b[3]]);
   const rect=e=>[Math.min(e.ax,e.bx)-.02,Math.max(e.ax,e.bx)+.02,Math.min(e.az,e.bz)-.02,Math.max(e.az,e.bz)+.02];
-  old.forEach((e,i)=>{if(sources[i]===undefined)addDirty(boxes,rect(e));});
-  raw.forEach((e,i)=>{if(!matched.has(i))addDirty(boxes,rect(e));});
+  for(let i=0;i<old.length;i++)if(sources[i]===undefined)addDirty(boxes,rect(old[i]));
+  for(let i=0;i<raw.length;i++)if(!matched.has(i))addDirty(boxes,rect(raw[i]));
+  yield;
   const touches=(e,b)=>Math.max(e.ax,e.bx)>=b[0]&&Math.min(e.ax,e.bx)<=b[1]
     &&Math.max(e.az,e.bz)>=b[2]&&Math.min(e.az,e.bz)<=b[3];
   const pending=[...old,...raw];
   for(let changed=true;changed;){
     changed=false;
-    for(let i=pending.length-1;i>=0;i--)if(boxes.some(b=>touches(pending[i],b))){
-      addDirty(boxes,rect(pending[i]));pending.splice(i,1);changed=true;
+    for(let i=pending.length-1,steps=0;i>=0;i--,steps++){
+      if(steps&&steps%512===0)yield;
+      if(boxes.some(b=>touches(pending[i],b))){
+        addDirty(boxes,rect(pending[i]));
+        pending[i]=pending[pending.length-1];pending.pop();
+        changed=true;
+      }
     }
+    yield;
   }
-  const affected=raw.map(e=>boxes.some(b=>touches(e,b))),pieces=[];
-  for(const piece of restorePieces(reuse.pieces,coverTop,reuse.heightDirty)){
-    const source=sources[piece.source];
-    if(source!==undefined&&!affected[source])pieces.push({...piece,source});
+  const affected=new Array(raw.length);
+  for(let i=0;i<raw.length;i++){
+    if(i&&i%512===0)yield;
+    affected[i]=boxes.some(b=>touches(raw[i],b));
+  }
+  const pieces=[],packed=reuse.pieces,heightDirty=reuse.heightDirty;
+  for(let i=0,n=0;i<packed.length;i+=13,n++){
+    if(n&&n%256===0)yield;
+    const source=sources[packed[i+11]];
+    if(source===undefined||affected[source])continue;
+    pieces.push({a:[packed[i],packed[i+1]],b:[packed[i+2],packed[i+3]],
+      tx:packed[i+4],tz:packed[i+5],nx:packed[i+6],nz:packed[i+7],len:packed[i+8],
+      highY:heightDirty&&!heightDirty.some(b=>packed[i+9]>=b[0]&&packed[i+9]<=b[1]&&packed[i+10]>=b[2]&&packed[i+10]<=b[3])
+        ?packed[i+12]:coverTop(packed[i+9],packed[i+10]),lowY:-Infinity,outer:true,coverX:packed[i+9],coverZ:packed[i+10],source});
   }
   return {affected,pieces};
+}
+function retainedEdgePieces(raw,reuse,coverTop) {
+  const gen=retainedEdgePiecesSteps(raw,reuse,coverTop);
+  let step=gen.next();while(!step.done)step=gen.next();
+  return step.value;
 }
 
 function inheritEdges(before,after) {
@@ -125,12 +157,12 @@ function inheritEdges(before,after) {
   if(edgeSafety.has(before))edgeSafety.set(after,edgeSafety.get(before));
   if(edgeRaw.has(before))edgeRaw.set(after,edgeRaw.get(before));
 }
-function sameProjection(before,after) {
+function sameProjection(before,after,parts=null) {
   const a=stateOf(before),b=stateOf(after);
   if(!a||!b||a.polygons!==b.polygons)return false;
   const next=iterator=>{let item;do{item=iterator.next();}
     while(!item.done&&!item.value.startsWith('roof')&&!item.value.startsWith('slab'));return item;};
-  const [leftParts,rightParts]=comparedParts(a,b),left=leftParts.keys(),right=rightParts.keys();
+  const [leftParts,rightParts]=parts||comparedParts(a,b),left=leftParts.keys(),right=rightParts.keys();
   for(;;){const x=next(left),y=next(right);if(x.done||y.done)return x.done===y.done;
     // Compare kind and XZ words directly, excluding the three Y coordinates.
     // No second retained projection string is needed beside the part inputs.
@@ -156,10 +188,13 @@ function canClip(g,o) {
   return !ranges||ranges.some(r=>r.kind==='porch'||r.kind==='deck');
 }
 function seedEdgeReuse(before,after) {
-  if(edgeCaches.has(after))return;
-  const equalProjection=sameProjection(before,after);
-  if(edgePieces.has(before))reusePieces.set(after,{pieces:edgePieces.get(before),raw:edgeRaw.get(before),
-    safe:equalProjection&&edgeSafety.get(before)!==false,dirty:equalProjection?null:changedCover(before,after),heightDirty:changedCover(before,after)});
+  if(edgeCaches.has(after)||reusePieces.has(after))return;
+  if(!edgePieces.has(before))return;
+  const parts=comparedParts(stateOf(before),stateOf(after));
+  const equalProjection=sameProjection(before,after,parts);
+  const dirty=changedCover(before,after,parts);
+  reusePieces.set(after,{pieces:edgePieces.get(before),raw:edgeRaw.get(before),
+    safe:equalProjection&&edgeSafety.get(before)!==false,dirty:equalProjection?null:dirty,heightDirty:dirty});
 }
 function changedEdges(before,after) {
   before=stateOf(before);after=stateOf(after);
@@ -215,14 +250,14 @@ function possibleEdgeChanges(before,after) {
 function changedEdgesAt(before,after,box) {
   return intersects(box,possibleEdgeChanges(before,after))?changedEdges(before,after):EMPTY;
 }
-function changedCover(before,after) {
+function changedCover(before,after,parts=null) {
   before=stateOf(before);after=stateOf(after);
   if(before===after)return [];
   if(before.sources&&after.sources&&before.key===after.key)return [];
   let cached=changes.get(after);
   const id=coverIds.get(before);
   if(cached&&cached.id===id)return cached.boxes;
-  const [a,b]=comparedParts(before,after);
+  const [a,b]=parts||comparedParts(before,after);
   if(!a||!b)return null;
   const boxes=[];
   // A height-only move cannot change any sample below both complete triangles:
@@ -508,8 +543,10 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
     // sides and can never lie on an outer drip line.
     for(const isRoof of [true,false]){
       const directed=new Map();
-      for(let t=0;t<triangleEnd;t+=16){
+      for(let t=0,n=0;t<triangleEnd;t+=16){
         if(!!triangles[t+10]!==isRoof)continue;
+        if(n&&n%256===0){yield;if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);}
+        n++;
         let a=triangles.subarray(t,t+3),b=triangles.subarray(t+3,t+6),c=triangles.subarray(t+6,t+9);
         if((b[0]-a[0])*(c[2]-a[2])-(b[2]-a[2])*(c[0]-a[0])<0){const tmp=b;b=c;c=tmp;}
         for(const [u,v] of [[a,b],[b,c],[c,a]]){
@@ -520,7 +557,14 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
           if(!prev||h>prev.h)directed.set(dk,{ax:u[0],az:u[2],bx:v[0],bz:v[2],h,rk:`${ptKey(v[0],v[2])}>${ptKey(u[0],u[2])}`});
         }
       }
-      for(const e of directed.values())if(!directed.has(e.rk))offer(e.ax,e.az,e.bx,e.bz,e.h);
+      yield;
+      if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);
+      let dv=0;
+      for(const e of directed.values()){
+        if(dv&&dv%512===0){yield;if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);}
+        dv++;
+        if(!directed.has(e.rk))offer(e.ax,e.az,e.bx,e.bz,e.h);
+      }
       yield;
       if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);
     }
@@ -550,7 +594,8 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
     });
     if(sameRaw)pieces.push(...restorePieces(reuse.pieces,coverTop,reuse.heightDirty));
     else {
-    const retained=retainedEdgePieces(raw,reuse,coverTop);
+    const retained=yield* retainedEdgePiecesSteps(raw,reuse,coverTop);
+    if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);
     yield;
     if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);
     if(retained)pieces.push(...retained.pieces);
@@ -558,6 +603,7 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
     // only true outer drip-line pieces (covered on one side, open sky on the other).
     const rawGrid=new Map(),rawCell=2;
     for(let i=0;i<raw.length;i++){
+      if(i&&i%256===0){yield;if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);}
       const e=raw[i];
       for(let x=Math.floor((e.x0-1e-4)/rawCell);x<=Math.floor((e.x1+1e-4)/rawCell);x++)
         for(let z=Math.floor((e.z0-1e-4)/rawCell);z<=Math.floor((e.z1+1e-4)/rawCell);z++){
@@ -633,7 +679,10 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
       const key=Math.floor(p[0]/endpointCell)+':'+Math.floor(p[1]/endpointCell);
       if(!map.has(key))map.set(key,[]);map.get(key).push(i);
     };
-    pieces.forEach((p,i)=>{endpoint(starts,p.a,i);endpoint(ends,p.b,i);});
+    for(let i=0;i<pieces.length;i++){
+      if(i&&i%256===0){yield;if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);}
+      endpoint(starts,pieces[i].a,i);endpoint(ends,pieces[i].b,i);
+    }
     const nearbyEndpoints=(map,x,z,indices)=>{
       const gx=Math.floor(x/endpointCell),gz=Math.floor(z/endpointCell);
       for(let dx=-1;dx<=1;dx++)for(let dz=-1;dz<=1;dz++)
@@ -703,10 +752,12 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
   // synchronously here or retain a chain of cover samplers.
   const prior=previous&&stateOf(previous);
   if(prior&&edgePieces.has(prior)) {
-    const equalProjection=sameProjection(prior,record);
+    const parts=comparedParts(prior,record);
+    const equalProjection=sameProjection(prior,record,parts);
+    const dirty=changedCover(prior,record,parts);
     reusePieces.set(record,{pieces:edgePieces.get(prior),raw:edgeRaw.get(prior),
       safe:equalProjection&&edgeSafety.get(prior)!==false,
-      dirty:equalProjection?null:changedCover(prior,record),heightDirty:changedCover(prior,record)});
+      dirty:equalProjection?null:dirty,heightDirty:dirty});
   }
   coverGeometry.set(cover,record);coverGeometry.set(record,record);return cover;
 }
@@ -1207,7 +1258,7 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
       // Main re-clips an atlas-bound receiver from its saved base when a new
       // roof snapshot arrives. An unchanged boundary has the very same pre-
       // atlas result already saved; restore that topology and ownership ranges.
-      if(!intersects(savedBase.base.boundingBox.clone().applyMatrix4(effective),edges)){
+      if(!intersects(box,edges)){
         g.dispose();g=o.geometry=savedBase.clipped;
         if(savedBase.clippedRanges)o.userData.snapRanges=savedBase.clippedRanges.map(r=>({...r}));
       }

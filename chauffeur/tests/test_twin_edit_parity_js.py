@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
 
 DRIVER = PRIORITY + PREFIX + r"""
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
-const {fingerprintScene,PARITY_PROVEN,planContentKey,planRenderKey}=await import(file('static/twin/scene_parity.js'));
+const {fingerprintScene,PARITY_PROVEN,parityOpKey,planContentKey,planRenderKey}=await import(file('static/twin/scene_parity.js'));
 const {yardKey}=await import(file('static/twin/twin_yard.js'));
 // Furnishings must have real, asymmetric geometry: missing assets cannot prove a transform.
 const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
@@ -46,16 +46,16 @@ function corpusFixture(){
  if(input.case?.includes('_roof_')){
   b.rooms.find(r=>r.id==='upper').joints=['upper-j0','upper-j1','upper-j2','upper-j3'];
   b.levels[1].footprint=['upper-j0','upper-j1','upper-j2','upper-j3'];
-  b.openings.push({id:'gable-window',kind:'window',section:'roof',gable:'rear',x:12,y:6,width:2,sill:1,head:3});
+  if(!input.case.includes('set_roof_kind'))b.openings.push({id:'gable-window',kind:'window',section:'roof',gable:'rear',x:12,y:6,width:2,sill:1,head:3});
   if(input.case.includes('_roof_hip'))b.roof.sections[0].kind='hip';
-  if(input.case.includes('_roof_join'))b.roof.sections.push({id:'join',roof:'join',kind:'shed',rect:[10.5,0,16,12],plate:13,pitch:3,low_side:'x1',overhang:.5});
+  if(input.case.includes('_roof_join')||input.case.includes('set_roof_pitch_join'))b.roof.sections.push({id:'join',roof:'join',kind:'shed',rect:[10.5,0,16,12],plate:13,pitch:3,low_side:'x1',overhang:.5});
   if(input.case.includes('_roof_awning')){
    const support={kind:'post',count:2,size_ft:.5};
    b.roof.sections.push({id:'awning',roof:'awning',level:'L2',kind:'shed',rect:[12,0,18,12],area:[[12,0],[18,0],[18,12],[12,12]],plate:16,pitch:3,low_side:'x1',overhang:.5,support});
    b.roofs.push({id:'awning',level:'L2',area:[[12,0],[18,0],[18,12],[12,12]],kind:'shed',support,host:{edge:3}});
   }
   if(input.case.includes('_roof_extension'))b.roof.extensions=[{id:'extension',kind:'shed_continuation',section:'roof',to_x:16,pitch:3,overhang:.5}];
-  if(input.case.includes('_roof_dormer')){
+  if(input.case.includes('_roof_dormer')||input.case.includes('set_roof_pitch_dormer')){
    b.dormers=[{id:'dormer',roof:'roof',edge:0,at:6,width:4,pitch:8,plate_offset:0,state:'settled'}];
    b.roof.sections.push({id:'dormer',roof:'roof',kind:'gable',ridge:'y',rect:[4,0,8,6],dormer_of:[0,0,12,12],plate:17,pitch:8,overhang:.5});
   }
@@ -168,6 +168,14 @@ const cases={
  set_gable_ends:{op:'set',building:'a',id:'porch-roof',field:'gable_ends',value:{y0:'pent'}},
  set_gable_ends_edge_band:{op:'set',building:'a',id:'porch-roof',field:'gable_ends',value:{y1:'closed'}},
  set_closed_end_wall:{op:'set',building:'a',id:'end-source',field:'thickness',value:.8},
+ set_roof_plate:{op:'set',building:'a',id:'roof',field:'plate',value:18},
+ set_roof_pitch:{op:'set',building:'a',id:'roof',field:'pitch',value:9},
+ set_roof_overhang:{op:'set',building:'a',id:'roof',field:'overhang',value:1.5},
+ set_roof_kind:{op:'set',building:'a',id:'roof',field:'kind',value:'hip'},
+ set_roof_ridge_gable_window:{op:'set',building:'a',id:'roof',field:'ridge',value:'y'},
+ set_roof_pitch_join:{op:'set',building:'a',id:'roof',field:'pitch',value:9},
+ set_roof_plate_lower_roof:{op:'set',building:'a',id:'lean',field:'plate',value:14},
+ set_roof_pitch_dormer:{op:'set',building:'a',id:'roof',field:'pitch',value:9},
  move_wall_porch_room:{op:'move_wall',building:'a',wall:'w0',by:-1},
  move_joint_porch_room:{op:'move_joint',building:'a',joint:'j0',to:[-1,0]},
  move_room_porch_room:{op:'move_room',building:'a',room:'room',by:[1,0]},
@@ -237,6 +245,22 @@ const expected={
   "set_gable_ends": true,
   "set_gable_ends_edge_band": true,
   "set_closed_end_wall": true,
+  "set_roof_plate": true,
+  "set_roof_plate_kept": true,
+  "set_roof_pitch": true,
+  "set_roof_pitch_kept": true,
+  "set_roof_overhang": true,
+  "set_roof_overhang_kept": true,
+  "set_roof_kind": true,
+  "set_roof_kind_kept": true,
+  "set_roof_ridge_gable_window": true,
+  "set_roof_ridge_gable_window_kept": true,
+  "set_roof_pitch_join": true,
+  "set_roof_pitch_join_kept": true,
+  "set_roof_plate_lower_roof": true,
+  "set_roof_plate_lower_roof_kept": true,
+  "set_roof_pitch_dormer": true,
+  "set_roof_pitch_dormer_kept": true,
   "move_wall_porch_room": true,
   "move_wall_porch_room_kept": true,
   "move_joint_porch_room": true,
@@ -324,7 +348,7 @@ const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resiz
 Object.assign(expected,{set_porch_wrap_pitch:true,set_porch_wrap:true,set_porch_wrap_overhang_zero:true,move_joint_porch_wrap:true,move_joint_porch_wrap_kept:true});
 Object.assign(expected,{move_wall_roof_extension:true,move_wall_roof_extension_kept:true,move_wall_roof_dormer:true,move_wall_roof_dormer_kept:true});
 for(const kind of ['extension','dormer'])for(const kept of [false,true])expected[`move_wall_roof_${kind}_no_roof_item${kept?'_kept':''}`]=true;
-const variants=Object.entries(cases).flatMap(([name,operation])=>(keptOps.has(operation.op)?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
+const variants=Object.entries(cases).flatMap(([name,operation])=>(keptOps.has(operation.op)||name.startsWith('set_roof_')?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
 assert.deepEqual(variants.map(v=>v.id).sort(),Object.keys(expected).sort(),'explicit table covers every variant exactly');
 if(input.list){console.log('CASES '+JSON.stringify(variants.map(v=>v.id)));process.exit(0);}
 if(input.prepare){console.log('PREPARE '+JSON.stringify({plan:corpusFixture(),operation:cases[input.case.replace(/_kept$/,'')]}));process.exit(0);}
@@ -402,21 +426,36 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   // These field edits arrive as saved server plans; they have no gesture or
   // applyLocal path. Exercise the same mounted settle/cold comparison.
   let local;
-  if(operation.op==='set'){
+  if(operation.op==='set' && !id.startsWith('set_roof_') && !id.startsWith('set_porch_wrap')){
    const next=structuredClone(plan),b=next.buildings.find(b=>b.id===operation.building);
    const lists=id.includes('_porch_beam_room')?['rooms']:['porches','walls','roofs'];
    for(const list of lists)for(const p of b[list]||[])if(p.id===operation.id)p[operation.field]=operation.value;
    for(const s of b.roof.sections)if(s.id===operation.id)s[operation.field]=operation.value;
-   if(id.startsWith('set_porch_wrap')){
-    const saved=input.serverWrap.answers[id==='set_porch_wrap_overhang_zero'?'overhang_zero':operation.field];
-    b.roof.sections=b.roof.sections.filter(s=>!s.roof_group||s.roof_group!=='porch').concat(structuredClone(saved.sections));
-    b.roofs=b.roofs.filter(r=>!r.roof_group||r.roof_group!=='porch').concat(structuredClone(saved.records));
-   }
    local={plan:next,building:b.id,level:'L1',touched:{}};
   }else local=applyLocal(plan,operation);
   const localPreview=!!local;
-  const answerCase=id.includes('_roof_extension')||id.includes('_roof_dormer');
-  if(answerCase){
+  const serverRoofGable=id.startsWith('set_roof_ridge_gable_window');
+  const serverPorchWrap=id==='set_porch_wrap'||id==='set_porch_wrap_overhang_zero';
+  const answerCase=id.includes('_roof_extension')||id.includes('_roof_dormer')||serverRoofGable||serverPorchWrap;
+  if(serverRoofGable){
+   assert.ok(input.answer,'real model answer supplied');
+   assert.equal(local,null,id+' returns null from applyLocal and stays on the server path');
+   assert.equal(input.answer.buildings[0].openings.find(o=>o.id==='gable-window')?.state,'ghost',
+    id+' server answer ghosts the displaced gable window');
+   local={plan:input.answer,building:'a',level:'L2',touched:null};
+  }else if(serverPorchWrap){
+   assert.equal(local,null,id+' returns null from applyLocal and stays on the server path');
+   const next=structuredClone(plan),b=next.buildings.find(b=>b.id===operation.building);
+   const saved=input.serverWrap.answers[id==='set_porch_wrap_overhang_zero'?'overhang_zero':operation.field];
+   b.roof.sections=b.roof.sections.filter(s=>!s.roof_group||s.roof_group!=='porch').concat(structuredClone(saved.sections));
+   b.roofs=b.roofs.filter(r=>!r.roof_group||r.roof_group!=='porch').concat(structuredClone(saved.records));
+   local={plan:next,building:b.id,level:'L1',touched:null};
+  }else if(id==='set_porch_wrap_pitch'){
+   assert.ok(local,id+' stays local through applyLocal');
+   const saved=input.serverWrap.answers.pitch,b=local.plan.buildings.find(b=>b.id===operation.building);
+   assert.equal(planRenderKey(b.roof.sections.filter(s=>s.roof_group==='porch')),planRenderKey(saved.sections),id+' local sections match server');
+   assert.equal(planRenderKey(b.roofs.filter(r=>r.roof_group==='porch')),planRenderKey(saved.records),id+' local roof records match server');
+  }else if(answerCase){
    assert.ok(input.answer,'real model answer supplied');
    assert.equal(localPreview,id.includes('_no_roof_item'),id+' explicitly pins the local preview contract');
    if(localPreview){
@@ -456,10 +495,28 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
     assert.ok(aprons>0,'edge-band fixture draws an apron that must be removed');
    }
   const retainedLevel=v.groups.levels['a:L1'],retainedBuilding=v.groups.levels['b:L1'];
+  const pieceYRange=pieceId=>{
+   let min=Infinity,max=-Infinity;
+   v.scene.traverse(o=>{
+    if(!o.isMesh||o.layers.isEnabled(31))return;
+    const p=o.geometry?.attributes?.position;if(!p)return;
+    for(const r of o.userData.snapRanges||[])if(r.buildingId==='a'&&r.pieceId===pieceId)
+     for(let i=r.start;i<r.start+r.count;i++){const y=p.getY(i);if(y<min)min=y;if(y>max)max=y;}
+   });
+   return [min,max];
+  };
+  const gableBefore=id==='move_hosted_gable_kept'?pieceYRange('upwin'):null;
   if(kept && local.building && !answerCase)v.rebuildLevel(local.building,local.level||'L1',local.plan,
    operation.op==='update_porch_post'?{columns:[operation.post]}:
     operation.op==='update_porch_stair'?{porch_stairs:[operation.stair]}:local.touched,
-   operation.op==='update_porch_post'?{postPreview:true}:{});
+   operation.op==='update_porch_post'?{postPreview:true}:{keep:id.startsWith('resize_opening_gable')||id.startsWith('move_hosted_gable')});
+  if(id==='move_hosted_gable_kept'){
+   // Mid-drag preview must already show the gable window at the new sill/head,
+   // not wait for release.
+   const afterY=pieceYRange('upwin');
+   assert.ok(Number.isFinite(afterY[0])&&afterY[0]-gableBefore[0]>0.9&&afterY[1]-gableBefore[1]>0.9,
+    'gable preview tracks live mid-drag: '+JSON.stringify({before:gableBefore,after:afterY}));
+  }
   const preview_ms=performance.now()-previewStart,releaseStart=performance.now();
   if(kept && ['move_wall','move_joint','move_room'].includes(operation.op))assert.equal(v.hasPendingPreview(),true,'structural preview owes exact generation');
   // Mirror the editor: post previews install the plan but leave screens and
@@ -468,7 +525,8 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
   const settle_ms=performance.now()-releaseStart;
   if(id==='split_wall_porch_room')assert.equal(settled.path,'patch','pulled porch corner retains the patch path');
-  if(operation.op==='set')assert.equal(settled.path,'patch','porch beam, gable ends and supplying wall patch');
+  if(operation.op==='set')assert.equal(settled.path,serverRoofGable?'rebuild':'patch',
+   serverRoofGable?'displaced gable window takes the server rebuild path':'porch beam, gable ends and supplying wall patch');
   await yardIdle(v);const release_ms=performance.now()-releaseStart;
   const porchScope=['add_porch_post','delete_porch_post','update_porch_post','add_porch_stair','update_porch_stair','delete_porch_stair','set_room_kind','batch'].includes(operation.op)
    || ['set_porch_beam','set_porch_beam_room','set_gable_ends','set_porch_beam_edge_band','set_gable_ends_edge_band'].includes(id);
@@ -478,10 +536,27 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.equal(v.groups.levels['b:L1'],retainedBuilding,'porch patch retains the neighbour');
    assert.equal(v.hasPendingPreview(),false,'porch release pays preview debt');
   }
+  if(id.startsWith('set_roof_')||id.startsWith('set_porch_wrap')){
+   assert.equal(settled.path,serverRoofGable?'rebuild':'patch',id+(serverRoofGable?' settles on the server path':' settles by scoped roof patch'));
+   if(!serverRoofGable)assert.equal(v.groups.levels['a:L1'],retainedLevel,'roof patch retains the edited level');
+   assert.equal(v.groups.levels['b:L1'],retainedBuilding,'roof patch retains the neighbour');
+   assert.equal(v.hasPendingPreview(),false,'roof release clears preview debt');
+  }
   if(['set_object_kept','set_object_rotate_kept'].includes(id)){
    assert.equal(settled.path,'installed','object transforms finish in the preview');
    assert.ok(v.groups.levels['a:L1']===retainedLevel,'transform retains the edited level');
    assert.ok(v.groups.levels['b:L1']===retainedBuilding,'transform retains the neighbour');
+  }
+  if(['set_object','set_object_rotate'].includes(id)){
+   assert.equal(settled.path,'patch',id+' patches without rebuilding the building');
+   assert.ok(v.groups.levels['a:L1']===retainedLevel,id+' retains the edited level');
+   assert.ok(v.groups.levels['b:L1']===retainedBuilding,id+' retains the neighbour');
+  }
+  if(id==='move_joints'){
+   assert.equal(settled.path,'patch','multi-joint move uses a structure patch');
+   assert.equal(v.hasPendingPreview(),false,'move_joints clears preview debt');
+   assert.ok(v.groups.levels['a:L1']===retainedLevel,'move_joints retains the edited level');
+   assert.ok(v.groups.levels['b:L1']===retainedBuilding,'move_joints retains the neighbour');
   }
   if(['move_wall','move_joint','move_room'].includes(operation.op)){
     const fallback=id.includes('_auto_terrace')||answerCase;
@@ -502,8 +577,10 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.ok(v.groups.levels['b:L1']===retainedBuilding,'opening patch retains the neighbour');
   }
   if(id.startsWith('resize_opening_gable') || id.startsWith('move_hosted_gable')){
-   assert.equal(settled.path,'rebuild','gable openings recut both wall and roof-owned fill');
+   if(kept)assert.ok(['installed','deform'].includes(settled.path),id+' finishes in live gable preview, got '+settled.path);
+   else assert.equal(settled.path,'patch',id+' settles by scoped gable patch');
    assert.equal(v.hasPendingPreview(),false,'release clears gable preview work');
+   assert.ok(v.groups.levels['a:L1']===retainedLevel,'gable edit retains the edited level');
    assert.ok(v.groups.levels['b:L1']===retainedBuilding,'gable edit retains the neighbour');
   }
   const result=await v.verifyParity();
@@ -528,7 +605,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
     yardCurrent?'refresh retains the settled yard':'refresh replaces the stale kept-preview yard');
    assert.equal(refreshedYard.userData.yardKey,expectedYard,'refresh installs the final yard');
   }
-   rows.push({case:id,op:operation.op,ok:result.ok,path:settled.path,answer_patch:answerCase,local_preview:localPreview,owners:[...new Set(result.diffs.map(d=>d.owner))],ms:performance.now()-start,preview_ms,settle_ms,release_ms,refresh_ms});
+   rows.push({case:id,op:operation.op,key:parityOpKey(operation,plan),ok:result.ok,path:settled.path,answer_patch:answerCase,local_preview:localPreview,owners:[...new Set(result.diffs.map(d=>d.owner))],ms:performance.now()-start,preview_ms,settle_ms,release_ms,refresh_ms});
  }finally{v?.dispose();}
 }
 console.log('CORPUS '+JSON.stringify(rows));
@@ -565,7 +642,7 @@ SERVER_WRAP = server_wrap()
 def run_case(case):
     started = time.perf_counter()
     payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
-    if '_roof_extension' in case or '_roof_dormer' in case:
+    if '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:
             return case, code, out, time.perf_counter() - started
@@ -600,7 +677,7 @@ if __name__ == '__main__':
     for r in rows:
         refresh = '-' if r['refresh_ms'] is None else f"{r['refresh_ms']:.1f}"
         print(f"| {r['case']} | {'pass' if r['ok'] else 'fail'} | {r['path']} | {', '.join(r['owners']) or '-'} | {r['ms']:.1f} | {r['preview_ms']:.1f} | {r['release_ms']:.1f} | {refresh} |")
-    proven = sorted(op for op in {r['op'] for r in rows} if op != 'set' and all(r['ok'] for r in rows if r['op'] == op))
+    proven = sorted(key for key in {r['key'] for r in rows} if key != 'set' and all(r['ok'] for r in rows if r['key'] == key))
     # Exact membership is derived across every variant, never a single happy path.
     source = (ROOT / 'static/twin/scene_parity.js').read_text(encoding='utf-8')
     declared = json.loads(re.search(r'PARITY_PROVEN = new Set\((\[.*?\])\)', source).group(1))
