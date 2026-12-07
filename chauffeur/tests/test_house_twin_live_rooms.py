@@ -25,7 +25,7 @@ What the page must give (the brief):
   sensors: their reading.
 - A mode strip with buttons `Lights` and `All`. In Lights mode each linked room's
   floor glows by the mean brightness / 255 of its lights that are on (dark when
-  every light is off), tinted by rgb_color when present; disabled mode markers hide.
+  every light is off), tinted by rgb_color when present; markers stay shown in every mode.
   live.rooms() reports [{building, room, glow, rgb}].
 - Under ?panel=true&kiosk=true: the house, the mode strip and the room panel;
   never an editing link.
@@ -225,7 +225,7 @@ def scenario_lights_mode_lights_rooms():
         rows = L.markers(page)
         for m in rows:
             check(m['dim'] is False, ('fresh markers never dim by mode', m))
-        check(not L.sprite(page, 'dev-back-lock')['visible'], ('inactive security marker hides', L.sprite(page, 'dev-back-lock')))
+        check(L.sprite(page, 'dev-back-lock')['visible'], ('security marker stays shown in Lights solo', L.sprite(page, 'dev-back-lock')))
         check(L.drawn_full(L.sprite(page, 'dev-k-lamp')), ('a light is drawn full', L.sprite(page, 'dev-k-lamp')))
         lit = samples()
         rise = (lum(lit['kitchen']) - lum(lit['hall'])) - (lum(plain['kitchen']) - lum(plain['hall']))
