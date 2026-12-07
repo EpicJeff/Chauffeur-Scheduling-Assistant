@@ -61,6 +61,7 @@ def answers():
 DRIVER = STRUCTURE.split('function stairFixture(', 1)[0] + r"""
 globalThis.__THREE_MESH=T.Mesh;globalThis.__THREE_BOX=T.BoxGeometry;globalThis.__THREE_STD=T.MeshStandardMaterial;
 Object.assign(kit,input.houseKit);
+const {planRenderKey}=await import(file('static/twin/scene_parity.js'));
 function diffPaths(a,b,path=''){
  if(JSON.stringify(a)===JSON.stringify(b))return [];
  if(a&&b&&typeof a==='object'&&typeof b==='object')return [...new Set([...Object.keys(a),...Object.keys(b)])].flatMap(k=>diffPaths(a[k],b[k],path+'/'+k));
@@ -68,6 +69,7 @@ function diffPaths(a,b,path=''){
 }
 for(const {house,before,operation,answer} of input.answers)await test(house+'_'+operation.op+'_server_answer',async()=>{
  const bid=operation.building,local=applyLocal(before,operation);assert.ok(local,'optimistic operation');
+ if(house==='fixture'&&operation.op==='move_wall')assert.equal(planRenderKey(local.plan),planRenderKey(answer),'plain fixture wall release equals the authoritative render contract');
  const b=before.buildings.find(b=>b.id===bid),a=answer.buildings.find(b=>b.id===bid);
  const scope=structurePatch(b,a);
  console.log('SERVER_ANSWER_DIFF '+JSON.stringify({house,op:operation.op,paths:diffPaths(local.plan,answer),fallback:scope?.fallback??null}));
@@ -93,6 +95,29 @@ for(const {house,before,operation,answer} of input.answers)await test(house+'_'+
   }
  }finally{v.dispose();delete globalThis.parityPlans;delete globalThis.structuralPatchCalls;}
 });
+if(input.answers[0].house==='fixture'&&input.answers[0].operation.op==='move_wall'){
+await test('released_answer_uses_only_local_to_answer_owners',async()=>{
+ const p=corpusFixture(),b=p.buildings[0];
+ b.rooms.push({id:'distant',level:'L1',walls:['remote-boundary'],polygon:square(50,50,4),state:'settled'});
+ const local=applyLocal(p,{op:'move_wall',building:'a',wall:'w1',by:1}).plan;
+ const answer=structuredClone(local);answer.buildings[0].rooms.find(r=>r.id==='distant').floor_offset_ft=.5;
+ const delta=structurePatch(local.buildings[0],answer.buildings[0]);
+ assert.equal(delta.fallback,null);assert.ok(!delta.walls.has('w1'));
+ const v=await mount(p);
+ try{
+  await v.settle(local);await idle(v);globalThis.structuralPatchCalls=[];
+  assert.equal((await v.settle(answer)).path,'patch');await idle(v);
+  assert.equal(structuralPatchCalls.length,1);
+  assert.deepEqual([...structuralPatchCalls[0].owners].sort(),[...delta.owners].sort(),'never repeat the gesture-start closure');
+  const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+  const fallback=structuredClone(answer);fallback.buildings[0].walls[1].height=7;
+  fallback.buildings[0].stairs=[{id:'stairs',level:'L1',from:[2,4],to:[8,4],width:2,rise_to:9,risers:12,state:'settled'}];
+  assert.equal(structurePatch(answer.buildings[0],fallback.buildings[0]).fallback,'level or stair changes');
+  assert.equal((await v.settle(fallback)).path,'rebuild','delta fallback still regenerates');await idle(v);
+  assert.equal((await v.verifyParity()).ok,true);
+ }finally{v.dispose();delete globalThis.structuralPatchCalls;}
+});
+}
 finish();
 """
 DRIVER = DRIVER.replace("return url.startsWith('file:')", r"""
@@ -119,12 +144,22 @@ if __name__ == '__main__':
         kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
         kit['manifest'] = {}
         codes = []
-        for row in answers():
+        rows = answers()
+        for row in rows:
             code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'answers': [row],
                                           'houseKit': kit}, timeout=300)
             print(output, flush=True)
             assert code is not None, 'Node is required for server-answer regression'
             codes.append(code)
+        # Real editor entry point: a provenance-only answer never calls settle
+        # or swaps a geometry object after the release has been drawn.
+        from test_twin_release_patch_js import DRIVER as RELEASE
+        from test_twin_edit_queue_editor_js import STUBS, template_ids
+        row = next(r for r in rows if r['house'] == 'demo' and r['operation']['op'] == 'move_wall')
+        code, output = run_node(RELEASE, {'root': ROOT.as_posix(), 'row': row, 'houseKit': kit,
+            'ids': template_ids(), 'stubs': STUBS, 'equalAnswer': True}, timeout=300)
+        print(output, flush=True)
+        codes.append(code)
         sys.exit(int(any(codes)))
     finally:
         from services import storage

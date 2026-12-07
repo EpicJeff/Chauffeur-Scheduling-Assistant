@@ -903,6 +903,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       const plan = getPlan(), p = [...(plan?.buildings || []).flatMap(b => [...(b.anchors || []), ...(b.devices || [])]), ...(plan?.site?.devices || [])].find(p => p.device === cardDevice.device_id);
       return p ? { id: p.id, kind: 'device' } : null;
     },
+    dragging: () => !!(gizmo.active() || aiming?.dragging() || press && !press.picked),
     hit, begin, key: gizmo.key, typedValue: gizmo.typedValue, commit: gizmo.commit,
     handles: () => { drawHandles(); return [...gizmo.handles(), ...pointHandles]; }, pointerDown, pointerMove, pointerUp, cancel, refresh, draw, active: () => !!mode };
 }

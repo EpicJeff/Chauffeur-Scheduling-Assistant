@@ -15,6 +15,7 @@ const coverIds=new WeakMap();let nextCoverId=0;
 // Only the two covers being compared live here; never retain a history chain.
 const changes=new WeakMap();
 const edgeCaches=new WeakMap();
+const exposureWriters=new Set();
 const edgeChanges=new WeakMap();
 const coverGeometry=new WeakMap(),edgePieces=new WeakMap(),reusePieces=new WeakMap();
 const edgeSafety=new WeakMap(),edgeRaw=new WeakMap();
@@ -272,7 +273,7 @@ function distanceToEdge(x,z,ax,az,bx,bz,limit) {
 // All samples are world metres. Roof triangles come from the generated draw
 // geometry (including awnings, shed extensions and overhangs), before batching.
 // The section mesh is also available to independent yard/precipitation callers.
-export function createSkyCover(plan={},roofs=new Map()) {
+export function createSkyCover(plan={},roofs=new Map(),previous=null) {
   roofs=roofs||new Map();
   const buildings=[],slabs=[];
   // Packed world triangles: xyz * 3, denominator, roof flag, X/Z bounds, ceiling.
@@ -464,8 +465,14 @@ export function createSkyCover(plan={},roofs=new Map()) {
   function buildCoverEdges() {
     if(!edgeCache)edgeCache=edgeCaches.get(record);
     if(edgeCache)return edgeCache;
+    const steps=buildCoverEdgeSteps();let step;
+    do { step=steps.next(); } while(!step.done);
+    return step.value;
+  }
+  function* buildCoverEdgeSteps() {
+    if(!edgeCache)edgeCache=edgeCaches.get(record);
+    if(edgeCache)return edgeCache;
     const reuse=reusePieces.get(record),previousPieces=reuse?.safe?reuse.pieces:null;
-    reusePieces.delete(record);
     const pieces=previousPieces?restorePieces(previousPieces,coverTop,reuse.heightDirty):[];
     if(previousPieces)edgeRaw.set(record,reuse.raw);
     let safeProjection=true;
@@ -499,6 +506,8 @@ export function createSkyCover(plan={},roofs=new Map()) {
         }
       }
       for(const e of directed.values())if(!directed.has(e.rk))offer(e.ax,e.az,e.bx,e.bz,e.h);
+      yield;
+      if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);
     }
     for(const b of plan.buildings||[]){
       const angle=(b.rotation||0)*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle),pos=b.position||[0,0],base=buildingBase(plan,b);
@@ -527,6 +536,8 @@ export function createSkyCover(plan={},roofs=new Map()) {
     if(sameRaw)pieces.push(...restorePieces(reuse.pieces,coverTop,reuse.heightDirty));
     else {
     const retained=retainedEdgePieces(raw,reuse,coverTop);
+    yield;
+    if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);
     if(retained)pieces.push(...retained.pieces);
     // Split overlapping perimeter segments at mutual XZ intersections and keep
     // only true outer drip-line pieces (covered on one side, open sky on the other).
@@ -540,6 +551,8 @@ export function createSkyCover(plan={},roofs=new Map()) {
     }
     const delta=.012;
     for(let i=0;i<raw.length;i++){
+      yield;
+      if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);
       if(retained&&!retained.affected[i])continue;
       const e=raw[i],dx=e.bx-e.ax,dz=e.bz-e.az,cuts=[0,1];
       const candidates=new Set();
@@ -614,6 +627,8 @@ export function createSkyCover(plan={},roofs=new Map()) {
     // Merge adjacent collinear outer pieces along the same drip line.
     const used=new Uint8Array(pieces.length);
     for(let i=0;i<pieces.length;i++){
+      yield;
+      if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);
       if(used[i])continue;
       used[i]=1;
       let ax=pieces[i].a[0],az=pieces[i].a[1],bx=pieces[i].b[0],bz=pieces[i].b[1];
@@ -640,6 +655,7 @@ export function createSkyCover(plan={},roofs=new Map()) {
     }
     edgeCache={outer,outerGrid,edgeCell};
     edgeCaches.set(record,edgeCache);
+    reusePieces.delete(record);
     return edgeCache;
   }
   function coverSignedDistance(x,z) {
@@ -657,7 +673,7 @@ export function createSkyCover(plan={},roofs=new Map()) {
     return {distance:covered?-best:best,top:covered?top-EPS:(best<.9&&Number.isFinite(bestTop)?bestTop-EPS:HEIGHT_NONE)};
   }
   const staticKey=JSON.stringify(staticParts),key=staticKey+'|'+JSON.stringify(dynamicParts);
-  const cover={key,staticKey,bounds,open,slabOpen,staticOpen:(x,y,z,roofFace)=>open(x,y,z,roofFace,false),interior,roofHeight,coverTop,heightField,coverSignedDistance,clipEdges:buildCoverEdges,blocked:(x,y,z)=>open(x,y,z)===0};
+  const cover={key,staticKey,bounds,open,slabOpen,staticOpen:(x,y,z,roofFace)=>open(x,y,z,roofFace,false),interior,roofHeight,coverTop,heightField,coverSignedDistance,clipEdges:buildCoverEdges,edgeSteps:buildCoverEdgeSteps,blocked:(x,y,z)=>open(x,y,z)===0};
   // minimumRoof is only a lower-bound shortcut: below it every roof ray is
   // above the receiver. Changing it cannot change interior's final answer.
   // bounds encloses triangle cover, interior tops and ramps. Exceptional
@@ -666,6 +682,17 @@ export function createSkyCover(plan={},roofs=new Map()) {
     buildingBoxes:buildings.map(b=>[b.x0,b.x1,b.z0,b.z1,b.top]),
     indoorKey:JSON.stringify(staticParts.map(p=>p.slice(0,-1))),lowLimit:minimumRoof-EPS});
   coverStates.set(cover,record);coverIds.set(record,++nextCoverId);
+  // A sliced writer may never need an edge query for a slab-only deform.
+  // Seed the same exact reuse before precipitation's independent idle baker
+  // asks for this graph. Only borrow an already-built graph, never build one
+  // synchronously here or retain a chain of cover samplers.
+  const prior=previous&&stateOf(previous);
+  if(prior&&edgePieces.has(prior)) {
+    const equalProjection=sameProjection(prior,record);
+    reusePieces.set(record,{pieces:edgePieces.get(prior),raw:edgeRaw.get(prior),
+      safe:equalProjection&&edgeSafety.get(prior)!==false,
+      dirty:equalProjection?null:changedCover(prior,record),heightDirty:changedCover(prior,record)});
+  }
   coverGeometry.set(cover,record);coverGeometry.set(record,record);return cover;
 }
 
@@ -962,6 +989,77 @@ export function retainWeatherRanges(object, replaced) {
 // Run only at generation, adoption, late import or editor deformation. Each
 // instance has its own exposure; regular batches retain one float per vertex.
 export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{exclude=null}={}) {
+  for (const _ of weatherOpenSteps(root,cover,worldScale,previousRoot,{exclude})) { /* synchronous cold build */ }
+}
+
+// One iterator owns all scratch/cache state, including the neutral bake copy.
+// The synchronous and sliced paths execute exactly the same object operations.
+// Slices write live meshes: rain/snow can show a few frames of mixed exposure
+// while weather consumers are held. Cancelled object samples are forgotten.
+export async function writeWeatherOpenSliced(root,cover,worldScale=1,previousRoot=null,{
+  budget=8,now=()=>performance.now(),
+  yieldFrame=()=>new Promise(resolve=>setTimeout(resolve,0)),
+  isCurrent=()=>true,isPaused=()=>false,onSlice=null,prepareEdges=false,...options
+}={}) {
+  const steps=weatherOpenSteps(root,cover,worldScale,previousRoot,options);
+  const contains=(parent,child)=>{for(let o=child;o;o=o.parent)if(o===parent)return true;return false;};
+  const writer={root,exclude:options.exclude,steps,cancelled:false};
+  // A yard may be replaced while a house writer yields; resolve its current root.
+  const overlaps=(a,b)=>{
+    const exclude=typeof a.exclude==='function'?a.exclude():a.exclude;
+    return contains(a.root,b.root)&&!(exclude&&contains(exclude,b.root));
+  };
+  for(const previous of exposureWriters) {
+    if(overlaps(writer,previous)||overlaps(previous,writer)) {
+      previous.cancelled=true;
+      previous.steps.return(); // Forget partial samples before the new writer starts.
+    }
+  }
+  exposureWriters.add(writer);
+  const current=isCurrent;
+  isCurrent=()=>!writer.cancelled&&current();
+  try {
+    while(isCurrent()) {
+      if(isPaused()){await yieldFrame();continue;}
+      const start=now();let objects=0,done=false;
+      do {
+        const step=steps.next();done=step.done;
+        if(!done)objects++;
+      } while(!done&&isCurrent()&&!isPaused()&&now()-start<budget);
+      onSlice?.({ms:now()-start,objects});
+      if(done) {
+        if(prepareEdges) {
+          // A post can change slab cover without any receiver needing a
+          // re-clip. Prepare its reused graph in a separate task, before the
+          // weather render combines a lazy graph build with wet-field work.
+          do { await yieldFrame(); } while(isCurrent()&&isPaused());
+          if(!isCurrent())return false;
+          const edges=cover.edgeSteps?.();
+          try {
+            let done=false;
+            do {
+              const start=now();
+              if(edges)do { done=edges.next().done; }
+                while(!done&&isCurrent()&&!isPaused()&&now()-start<budget);
+              else { cover.clipEdges?.();done=true; }
+              onSlice?.({ms:now()-start,objects:0,phase:'edges'});
+              if(!done) {
+                do { await yieldFrame(); } while(isCurrent()&&isPaused());
+                if(!isCurrent())return false;
+              }
+            } while(!done);
+          } finally { edges?.return(); }
+          do { await yieldFrame(); } while(isCurrent()&&isPaused());
+        }
+        return isCurrent();
+      }
+      await yieldFrame();
+    }
+    return false;
+  } finally { steps.return();exposureWriters.delete(writer); }
+}
+
+export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exclude=null}={}) {
   const coverState=coverStates.get(cover);
   if(coverState&&!coverState.ref)coverState.ref=new WeakRef(cover);
   root.updateWorldMatrix(true,true);
@@ -1026,9 +1124,8 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
     }
     return map;
   };
-  const visit=(o,fn)=>{if(o===exclude)return;fn(o);for(const child of o.children)visit(child,fn);};
-  visit(root,o=>{
-    if(o.userData?.syncBakeCover)o.userData.syncBakeCover(cover,worldScale,o.matrixWorld);
+  function* visit(o){if(o===(typeof exclude==='function'?exclude():exclude))return;yield o;for(const child of o.children)yield* visit(child);}
+  function* writeObject(o) {
     if(o.userData.fixtureModel && !o.layers.isEnabled(31)){
       // Small fixtures use one world-space bounds-centre sample per copy.
       // Batches receive that scalar through this copy's weatherOpen ranges.
@@ -1101,6 +1198,11 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
     const sameCount=previous?.base.length===(instanceExposure?o.instanceMatrix.count:o.isInstancedMesh?o.count:g.attributes.position.count);
     const sameAttribute=previous?.attribute===(instanceExposure||g.attributes.weatherOpen);
     const samePositions=matched||previous?.position===g.attributes.position;
+    // Yard presentation replaces geometry shells while retaining their exact
+    // buffers. Vertex samples depend on those buffers and the effective frame,
+    // not the disposable shell's identity (especially large grass batches).
+    const sameGeometry=()=>matched||previous?.geometry===g||!!previous&&previous.position===g.attributes.position
+      &&(o.isInstancedMesh||previous.geometry.index===g.index);
     if(!previous?.invalid&&samePositions&&sameCount&&sameFaces&&sameAttribute&&previous?.geometry===g&&previous.stamp===stamp&&previous.coverKey===cover.key){
       // Equal keys certify identical immutable cover inputs. Advance the owner
       // reference too, so successive yard-only edits cannot retain old covers.
@@ -1122,7 +1224,10 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
       (boundByAtlas?previous.staticKey!==cover.staticKey:previous.staticKey!==cover.staticKey||previous.stamp!==stamp));
     if(mayClip&&!baseGeo.boundingBox)baseGeo.computeBoundingBox();
     const clipChanged=mayClip?(sourceState&&changed?.length?changedEdgesAt(sourceState.cover,cover,baseGeo.boundingBox.clone().applyMatrix4(effective)):changed):EMPTY;
-    const sameVertices=!newGeometry&&samePositions&&sameCount&&sameFaces&&samePlace&&(previous.geometry===g||matched)&&previous.positionVersion===g.attributes.position.version;
+    // The lazy drip graph can consume a slice on its own. Give the scheduler
+    // a checkpoint before clipping/sampling this receiver on the new graph.
+    if(mayClip)yield o;
+    const sameVertices=!newGeometry&&samePositions&&sameCount&&sameFaces&&samePlace&&sameGeometry()&&previous.positionVersion===g.attributes.position.version;
     if(sameVertices&&!previous.invalid){
       if(!g.boundingBox)g.computeBoundingBox();
       // Instanced geometry's box describes a blade, not its world placements.
@@ -1203,7 +1308,7 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
     };
     // Reuse static and slab samples only at unchanged world positions and face
     // classes outside changed cover; partial editor updates keep their ranges.
-    const reuse=samePositions&&sameFaces&&(previous?.geometry===g||matched)&&previous.transform===transform&&previous.base.length===count;
+    const reuse=samePositions&&sameFaces&&sameGeometry()&&previous.transform===transform&&previous.base.length===count;
     const base=reuse?(matched?previous.base.slice():previous.base):new Float32Array(count),faces=reuse?(matched?previous.faces.slice():previous.faces):new Uint8Array(count);
     const moved=!reuse||previous.positionVersion!==g.attributes.position.version||!!previous.invalid;
     let dirty=null;
@@ -1221,6 +1326,21 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
       p.multiplyScalar(worldScale);
     };
     for(let i=0;i<count;i++) {
+      // A merged grass/terrain batch can itself cost hundreds of milliseconds.
+      // Retain the exact loop state and arithmetic, yielding between short
+      // vertex runs as well as between objects.
+      if(i && i%256===0)yield o;
+      const block=i-i%256;
+      if(reuse&&o.isInstancedMesh&&!moved&&i===block){
+        const prior=previous.rangeBounds?.get(block),end=Math.min(count,block+256);
+        if(prior&&!intersects(prior.box,changed)){
+          if(!sameAttribute)for(let j=i;j<end;j++){
+            const value=previous.attribute.getX(j);
+            if(attribute.getX(j)!==value){attribute.setX(j,value);updated=true;}
+          }
+          rangeBounds.set(block,prior);bounds.union(prior.box);i=end-1;continue;
+        }
+      }
       while(rangeIndex<ranges.length&&i>=ranges[rangeIndex].start+ranges[rangeIndex].count)rangeIndex++;
       const range=ranges[rangeIndex];
       if(reuse&&!o.isInstancedMesh&&range?.start===i){
@@ -1241,7 +1361,11 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
       }
       let sample=!reuse||moved&&(!dirty||dirty[i]);
       position(i);
-      if(o.isInstancedMesh)bounds.expandByPoint(p);
+      if(o.isInstancedMesh){
+        bounds.expandByPoint(p);
+        if(!rangeBounds.has(block))rangeBounds.set(block,{box:new THREE.Box3()});
+        rangeBounds.get(block).box.expandByPoint(p);
+      }
       else if(range&&i>=range.start){
         if(!rangeBounds.has(range.start))rangeBounds.set(range.start,{box:new THREE.Box3(),indoor:false});
         rangeBounds.get(range.start).box.expandByPoint(p);
@@ -1291,7 +1415,19 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
     }
     written.set(o,{geometry:g,attribute,stamp:finalStamp,cover:stateOf(cover),coverKey:cover.key,staticKey:cover.staticKey,transform,base,faces,positionVersion:g.attributes.position.version,world:o.matrixWorld.clone(),worldScale,bounds,rangeBounds,
       position:g.attributes.position,normal:g.attributes.normal,normalVersion:g.attributes.normal?.version,kinds:faceKinds()});
-  });
+  }
+  for(const o of visit(root)) {
+    if(o.userData?.bakeCoverSteps)yield* o.userData.bakeCoverSteps(cover,worldScale,o.matrixWorld);
+    else o.userData?.syncBakeCover?.(cover,worldScale,o.matrixWorld);
+    let complete=false;
+    try { yield* writeObject(o); complete=true; }
+    finally {
+      // A cancelled vertex run may have changed the old attribute/base in
+      // place. It cannot certify any reusable samples for the next cover.
+      if(!complete)written.delete(o);
+    }
+    yield o;
+  }
 }
 
 // Drag/settle can replace room triangles inside a retained material batch.

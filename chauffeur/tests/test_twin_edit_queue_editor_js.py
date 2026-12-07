@@ -16,6 +16,9 @@ STUBS = STUBS.replace('refreshCard(){cards.draw(selection);}', 'refreshCard(){gl
     'export const createPlace=()=>({sync(sheets,state){globalThis.lastSnapshot=state;},isOpen:()=>false});').replace(
     'dragging:()=>false', 'dragging:()=>globalThis.editorTestDragging?.()||false', 1).replace(
     'dragging:()=>false', 'dragging:()=>globalThis.editorTestLotDragging?.()||false', 1)
+STUBS = STUBS.replace('export const createLotTools=()=>(', 'export const createLotTools=options=>(globalThis.lotOptions=options,').replace(
+    'export const createTerrainTools=()=>({', 'export const createTerrainTools=()=>({dragging:()=>globalThis.editorTestTerrainDragging?.()||false,').replace(
+    '{refresh(){},selected:()=>globalThis.historyLibraryMaterial', '{dragging:()=>globalThis.editorTestLibraryDragging?.()||false,refresh(){},selected:()=>globalThis.historyLibraryMaterial')
 DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
     "async settle(p,{selection=null}={}){settles++;await this.rebuild(p);return {path:'rebuild',selection};}",
     "async settle(p,{selection=null}={}){settles++;if(JSON.stringify(p)===JSON.stringify(this.plan))return {path:'deform',selection,buildings:[]};await this.rebuild(p);return {path:'rebuild',selection,buildings:[]};},async refreshBuildings(ids){(globalThis.safetyRefreshes ||= []).push(ids);}").replace(
@@ -33,7 +36,7 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
     "if(path.startsWith('editor/state')){stateReads++;return response(200,pollOverride||state());}if(path==='editor/start-over'){plan=null;rounds=[];seq=0;return response(200,{});}").replace(
     "if(op.op==='refuse')", "if(signOutStatus)return signOutStatus===401?{ok:false,status:401,text:async()=> 'Sign in'}:response(signOutStatus,{detail:'Sign in'});if(refuse||op.op==='refuse')").replace(
     "else assert.fail('unexpected mutation '+JSON.stringify(op));",
-    "else if(op.op==='place_device')plan=structuredClone(globalThis.crossBuildingLocal);else if(['move_wall','set_object','batch'].includes(op.op))plan=(await import(file('static/twin/editor/local_ops.js'))).applyLocal(plan,op).plan;else assert.fail('unexpected mutation '+JSON.stringify(op));").replace(
+    "else if(op.op==='place_device')plan=structuredClone(globalThis.crossBuildingLocal);else if(op.op==='move_building')plan.buildings[0].position=[...op.to];else if(['move_wall','set_object','batch'].includes(op.op))plan=(await import(file('static/twin/editor/local_ops.js'))).applyLocal(plan,op).plan;else assert.fail('unexpected mutation '+JSON.stringify(op));").replace(
     "record();return response(200,{...state(),words:'Saved the change.',summary:'Saved the change.'});",
     "record();const answer={...state(),round:rounds.at(-1).id,words:'Saved the change.',summary:'Saved the change.'};if(holdAnswer){answerReady=true;await holdAnswer.promise;}if(failResponse){failResponse=false;throw Error('Offline');}return response(200,answer);") + r"""
  // Real applyOpNow queue scenarios (also the common boot boundary for check-mode tests).
@@ -61,6 +64,74 @@ DRIVER = PRIORITY + HISTORY_DRIVER.split(' // Real applyOpNow')[0].replace(
   globalThis.crossBuildingLocal=local;
  }
  if(config.case==='dropped_dependencies_share_one_notice')local.buildings[0].walls.push({...local.buildings[0].walls[0],id:'dependent'});
+ if(config.case.startsWith('gesture_source_')){
+  const source=config.case.slice('gesture_source_'.length).split(':')[0];
+  let active=true,pending=true,checks=0;
+  globalThis['editorTest'+(source==='Scene'?'':source)+'Dragging']=()=>active;
+  if(source==='Fixture'){
+   const f={...plan.light_fixtures['light.test'][0],shape:'spot',aim:[25,22,0]};
+   historyPlacement.fixtureHandles.aim('light.test',f);
+   assert.equal(historyPlacement.fixtureHandles.pointerDown({button:0,pointerId:21,clientX:400,clientY:400}),true);
+  }
+  assert.equal(editorView.isGestureActive(),true,source+' contributes to the shared gesture guard');
+  editorView.hasPendingPreview=()=>pending;
+  const settled=[];editorView.settle=async(p,info)=>{settled.push(p);pending=false;editorView.plan=p;return {path:'rebuild',selection:info.selection};};
+  editorView.verifyParity=async()=>{checks++;return {ok:true};};
+  const toggle=document.getElementById('editor-check-edits');toggle.checked=true;toggle.dispatchEvent(new Event('change'));
+  const gate=deferred();holdResponse=gate;
+  const save=hooks.op(operation,{local,selection});
+  await until(()=>writes.length===1);
+  // A differing answer owes a correction even when there was no local settle.
+  if(!config.case.endsWith(':equal'))plan.buildings[0].name='Corrected during '+source;
+  gate.resolve();await save;await wait(750);
+  assert.equal(settled.length,0,'release and correction wait through '+source);
+  assert.equal(checks,0,'edit check waits through '+source);
+  active=false;
+  if(source==='Fixture')await historyPlacement.fixtureHandles.pointerUp({pointerId:21},true);
+  document.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerId:21}));
+  await until(()=>settled.length===1);await until(()=>checks===1);
+  assert.equal(editorView.isGestureActive(),false);
+  assert.deepEqual(settled[0],sceneOptions.getPlan());
+  assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
+  ok(config.case);window.dispatchEvent(new Event('pagehide'));process.exit(0);
+ }
+ if(config.case.startsWith('lot_queued_')){
+  const before=structuredClone(plan),gate=deferred();holdResponse=gate;
+  const building=config.case.includes('building');
+  const ops=building?[{op:'move_building',building:'b',to:[12,8]},{op:'move_building',building:'b',to:[14,10]}]:[operation,{...operation,by:2}];
+  const save=lotOptions.op(ops);save.catch(()=>{});
+  await until(()=>writes.length===1);
+  assert.match(document.getElementById('editor-save-state').textContent,/Saving [12] changes?/,'lot saves are visible in queue state');
+  assert.deepEqual(sceneOptions.getPlan(),building?before:applyLocal(before,operation).plan,'handled lot op has an immediate preview');
+  if(config.case.endsWith('refusal'))refuse=true;
+  gate.resolve();
+  if(refuse){await assert.rejects(save);await wait(30);assert.deepEqual(sceneOptions.getPlan(),before);assert.deepEqual(editorView.plan,before);}
+  else{
+   await save;await wait(30);
+   const expected=structuredClone(before);
+   if(building)expected.buildings[0].position=[14,10];
+   assert.deepEqual(editorView.plan,building?expected:applyLocal(applyLocal(before,operation).plan,ops[1]).plan);
+   await press(document.getElementById('rail-undo'));await until(()=>reverts.length===1);
+   assert.deepEqual(reverts,[0],'all lot rounds own one undo step');
+  }
+  assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
+  ok(config.case);window.dispatchEvent(new Event('pagehide'));process.exit(0);
+ }
+ if(config.case.startsWith('settle_lane_')){
+  const gate=deferred(),release=deferred(),settled=[];holdResponse=gate;
+  let pending=true;editorView.plan=local;editorView.hasPendingPreview=()=>pending;
+  editorView.settle=async(p,info)=>{settled.push(structuredClone(p));await release.promise;pending=false;editorView.plan=p;return {path:'rebuild',selection:info.selection};};
+  const save=drawOptions.gesture(()=>drawOptions.op(operation));save.catch(()=>{});
+  await until(()=>settled.length===1);
+  if(config.case==='settle_lane_corrected')plan.buildings[0].name='Correction';
+  gate.resolve();await wait(25);release.resolve();await save;await wait(40);
+  assert.equal(settled.length,config.case==='settle_lane_equal'?1:2,'one settle per distinct release/answer plan');
+  assert.deepEqual(settled[0],local,'the release settles its local plan, never the old queue base');
+  assert.equal(new Set(settled.map(p=>JSON.stringify(p))).size,settled.length,'never settle identical content twice');
+  assert.deepEqual(editorView.plan,sceneOptions.getPlan());
+  assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
+  ok(config.case);window.dispatchEvent(new Event('pagehide'));process.exit(0);
+ }
  // Real kept gestures have already installed this preview on the view.
  if(config.case!=='outline_object_settles')editorView.plan=structuredClone(local);
  const gate=deferred();holdResponse=gate;
@@ -398,6 +469,7 @@ if __name__ == '__main__':
                  'second_release_is_local_while_first_saves', 'multi_round_gesture_keeps_its_history_turn',
                  'signed_out_401', 'signed_out_403', 'raw_sender_does_not_alert', 'start_over_clears_the_queue_base', 'leaving_with_unsaved_warns')
     cases = ('corrected_answer_committing_release', 'corrected_answer_during_next_gesture', 'fallback_answer_after_click', 'fallback_answer_during_lot_gesture', 'gesture_end_without_debt', 'fallback_answer_during_next_gesture', 'equal_answer_during_next_gesture', 'drag_cancel_serialises_with_correction') + cases
+    cases = tuple('gesture_source_' + source + answer for source in ('Scene', 'Lot', 'Fixture', 'Terrain', 'Library') for answer in ('', ':equal')) + ('lot_queued_saved', 'lot_queued_refusal', 'lot_queued_building_saved', 'lot_queued_building_refusal', 'settle_lane_equal', 'settle_lane_corrected') + cases
     for case, code, output, elapsed in run_cases(run_case, cases):
         print(f'{case}: {elapsed:.2f}s (timeout 45s)')
         print(output, end='')

@@ -146,11 +146,14 @@ await test('real tile pointer drags assign slots without changing Library select
  const row=createSlotRow({label:'Floor',accepts:e=>e.kind==='material',current:()=>null,apply:e=>applied.push(e),clear(){},library});document.body.append(row.element);
  document.elementFromPoint=()=>row.element.querySelector('[data-slot-use]');
  await fire(tile(last.id),'pointerdown',{button:0,pointerId:2,clientX:10,clientY:10});
+ assert.equal(library.dragging(),true,'library placement owns the gesture until release');
  await fire(document,'pointermove',{pointerId:2,clientX:200,clientY:200});assert.ok(row.element.classList.contains('editor-slot-dragover'));
  await fire(document,'pointerup',{pointerId:2,clientX:200,clientY:200});await fire(tile(last.id),'click',{detail:1});
+ assert.equal(library.dragging(),false);
  assert.equal(applied.at(-1).id,last.id);assert.equal(library.selected().id,before);assert.equal(ops.length,0);
  await fire(tile(last.id),'pointerdown',{button:0,pointerId:3,clientX:10,clientY:10});
  await fire(document,'pointermove',{pointerId:3,clientX:200,clientY:200});await fire(document,'pointercancel',{pointerId:3});
+ assert.equal(library.dragging(),false,'cancel clears placement activity');
  assert.ok(!row.element.classList.contains('editor-slot-dragover'));row.dispose();
 });
 await test('cold reveal shares the dock catalogue read and flashes the final tile',async()=>{

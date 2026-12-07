@@ -6,10 +6,15 @@ from test_twin_edit_parity_js import DRIVER as CORPUS
 from test_twin_opening_patch_js import DRIVER as OPENING
 
 ROOT = Path(__file__).resolve().parents[1]
+def replace_checked(source, needle, replacement):
+    assert needle in source, f'Missing test source patch: {needle}'
+    return source.replace(needle, replacement)
+
 # Reuse the real asymmetric-model corpus, not a second imitation generator.
 # Include the shared attribute/UV checker without its opening scenarios.
 DRIVER = CORPUS.split('const cases={', 1)[0] + 'function attributes(' + OPENING.split('function attributes(', 1)[1].split('await test(', 1)[0]
-DRIVER = DRIVER.replace("import {buildTwin as build}", "import {buildStructurePatch as structureBuild,buildTwin as build}").replace(
+DRIVER = replace_checked(DRIVER, "import {buildTwin as build}", "import {buildStructurePatch as structureBuild,buildTwin as build}")
+DRIVER = replace_checked(DRIVER,
     'export function buildTwin(...args)', r'''export function buildStructurePatch(...args) {
       globalThis.structuralPatchCalls?.push(args[2]);
       const patch=structureBuild(...args);
@@ -19,8 +24,9 @@ DRIVER = DRIVER.replace("import {buildTwin as build}", "import {buildStructurePa
       }
       return patch;
     }
-    export function buildTwin(...args)''').replace('const twin=build(...args);', 'const twin=build(...args);globalThis.parityBuilt=twin;')
-DRIVER = DRIVER.replace("  return url.startsWith('file:')", r"""
+    export function buildTwin(...args)''')
+DRIVER = replace_checked(DRIVER, 'const twin=build(...args);', 'const twin=build(...args);globalThis.parityBuilt=twin;')
+DRIVER = replace_checked(DRIVER, "  return url.startsWith('file:')", r"""
   if(url.endsWith('/twin_yard.js')){
     const loaded=next(url,{...ctx,format:'module'});
     return {...loaded,format:'module',source:String(loaded.source).replace(
@@ -39,6 +45,22 @@ const {structurePatch}=await import(file('static/twin/structure_patch.js'));
 const {buildStructurePatch}=await import(file('static/twin/twin_generator.js'));
 const {buildingBase}=await import(file('static/twin/twin_ground.js'));
 const {createDrag}=await import(file('static/twin/editor/drag.js'));
+await test('room_bounds_include_touching_wall_faces_on_every_axis_and_end',()=>{
+ for(const axis of [0,1])for(const end of [-1,1])for(const reverse of [false,true])for(const thickness of [.5,1]){
+  // Explicit topology prevents the legacy all-walls-on-level safety net from
+  // making this bounds test pass accidentally. No roof expands the scope.
+  const room={id:'room',level:'L1',walls:['boundary'],polygon:[[0,0],[10,0],[10,10],[0,10]]};
+  const coordinate=(end<0?0:10)+end*thickness/2;
+  const from=axis===0?[coordinate,2]:[2,coordinate],to=axis===0?[coordinate,8]:[8,coordinate];
+  const b={id:'a',levels:[{id:'L1',elevation:0,ceiling:8}],rooms:[room],joints:[],openings:[],stairs:[],
+   walls:[{id:'touching',level:'L1',exterior:false,thickness,from:reverse?to:from,to:reverse?from:to},
+    {id:'outside',level:'L1',exterior:false,thickness,from:from.map((v,i)=>v+(i===axis?end*.01:0)),to:to.map((v,i)=>v+(i===axis?end*.01:0))}]};
+  const after=structuredClone(b);after.rooms[0].polygon=room.polygon.map(p=>p.map((v,i)=>v+(i===axis?-end:0)));
+  const scope=structurePatch(b,after);
+  assert.equal(scope.walls.has('touching'),true,JSON.stringify({axis,end,reverse,thickness}));
+  assert.equal(scope.walls.has('outside'),false,'no full-thickness padding or legacy fallback');
+ }
+});
 await test('closed end scopes its short supplying wall but not a far wall',()=>{
  input.case='set_closed_end_wall';const b=corpusFixture().buildings[0];delete input.case;
  b.roof.sections.find(s=>s.id==='porch-roof').plate=12;

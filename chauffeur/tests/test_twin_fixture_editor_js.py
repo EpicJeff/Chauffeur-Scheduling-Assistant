@@ -60,16 +60,20 @@ await test('refresh_before_any_house_exists',async()=>{
 await test('aim_drag_commits_once_with_cone',async()=>{
  const {aimTool}=await import(file('static/twin/editor/aim_tool.js'));const commits=[],s=setup();
  const tool=aimTool({at:fixture.at,aim:fixture.aim,cone_deg:90,onCommit:v=>commits.push(v)});
- tool.begin();tool.move([25,10,0]);tool.move([30,10,0]);tool.cone(60);assert.equal(commits.length,0);
+ assert.equal(tool.dragging(),false);tool.begin();assert.equal(tool.dragging(),true);
+ tool.move([25,10,0]);tool.move([30,10,0]);tool.cone(60);assert.equal(commits.length,0);
  await tool.end();await tool.end();assert.deepEqual(commits,[{aim:[30,10,0],cone_deg:60}]);
- assert.ok(tool.preview.children.length);tool.begin();tool.move([40,10,0]);await tool.end(true);assert.equal(commits.length,1);tool.stop();
+ assert.equal(tool.dragging(),false);
+ assert.ok(tool.preview.children.length);tool.begin();tool.move([40,10,0]);await tool.end(true);assert.equal(tool.dragging(),false);assert.equal(commits.length,1);
+ tool.begin();tool.stop();assert.equal(tool.dragging(),false);tool.begin();assert.equal(tool.dragging(),false);
 });
 await test('camera_facing_maps_to_aim',async()=>{
  const {cameraView}=await modules();const m={entity_id:'camera.a',at:[2,3,5],facing_deg:90};
  const v=cameraView({},m);assert.equal(v.fov_deg,90);assert.ok(Math.abs(v.aim[0]-2)<1e-8);assert.deepEqual(v.aim.slice(1),[23,5]);
  const saved={at:[1,2,3],aim:[4,5,0],fov_deg:70};assert.deepEqual(cameraView({camera_views:{'camera.a':saved}},m),{...saved,at:m.at});
  const s=setup(),{createFixtureEditor}=await modules();const e=createFixtureEditor({...s,signal:s.signal.signal});
- e.aimCamera(m);e.pointerDown(evt(10));e.pointerMove(evt(20));await e.pointerUp(evt(20));
+ e.aimCamera(m);assert.equal(e.dragging(),false);e.pointerDown(evt(10));assert.equal(e.dragging(),true);
+ e.pointerMove(evt(20));await e.pointerUp(evt(20));assert.equal(e.dragging(),false);
  assert.equal(s.sent.length,1);assert.equal(s.sent[0].op,'set_camera_view');assert.equal(s.sent[0].entity_id,'camera.a');s.signal.abort();
 });
 await test('rows_edit_duplicate_delete_no_browser_dialogs',async()=>{

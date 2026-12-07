@@ -983,6 +983,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     view.controls.removeEventListener('change', refresh); view.previewSelectionBox?.(null);
   }, { once: true });
   return { key: typed.key, typedValue: typed.value, commit: exact => finishBody(false, exact),
+    dragging: () => !!(drag || siteDrag),
     preview(plan) {
       const selected = tools.selection(), record = !selected.building && siteRecord(plan, selected.id);
       if (!record) return;
