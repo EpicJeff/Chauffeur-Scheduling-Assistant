@@ -515,7 +515,11 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         let rest = disc;
         for (let i = 0; i < 4 && rest.length; i++) {
           const a = terrainOutline[i], b = terrainOutline[(i+1)%4], outside = clipHalf(rest, a, b, -1);
-          if (outside.length) surfaceMesh(group, polygon(outside, -.06, -.06), mat('lawn'), null, null, yardRef('lawn'), 'lawn').userData.terrain = true;
+          if (outside.length) {
+            const skirt = surfaceMesh(group, polygon(outside, -.06, -.06), mat('lawn'), null, null, yardRef('lawn'), 'lawn');
+            skirt.userData.terrain = true;
+            skirt.userData.distantGround = true;
+          }
           rest = clipHalf(rest, a, b, 1);
         }
         const terrain = new THREE.Group(); terrain.userData.viewingWalls = 'terrain'; group.add(terrain);
@@ -1093,6 +1097,16 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       // mergeStatic replaces the original surface objects. Visibility must use
       // the live render mesh and its mounted world transform, not a detached one.
       row.mesh = scratch.children.find(mesh => mesh.material === row.material) || row.mesh;
+    }
+    if (name === 'terrain') {
+      // mergeStatic combines the distant continuation pieces into one mesh and
+      // skips the viewingWalls='terrain' sampled grid; carry the tag onto the
+      // live mesh(es) so Wireframe can hide the skirt without hiding the lot.
+      for (const child of scratch.children) {
+        if (child.isMesh && (child.userData.distantGround || child.userData.merged)) {
+          child.userData.distantGround = true;
+        }
+      }
     }
     stop();
     for (const child of [...scratch.children]) { child.userData.yardPart = name; root.add(child); }

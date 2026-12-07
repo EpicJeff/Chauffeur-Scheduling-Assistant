@@ -46,12 +46,17 @@ function patchClayCutoutMap(shader) {
   shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', CLAY_CUTOUT_MAP_FRAGMENT);
 }
 
-function shouldSkip(object) {
-  if (!object.isMesh || !object.material) return true;
+export function shouldSkipModeObject(object) {
+  if (!object?.isMesh || !object.material) return true;
   return object.layers.mask === (1 << EDITOR_LAYER)
     || object.layers.isEnabled(EDITOR_LAYER)
     || object.layers.isEnabled(PICK_LAYER)
     || object.layers.isEnabled(SOURCE_LAYER);
+}
+
+export function sameMaterialSlots(a, b) {
+  return a === b || (Array.isArray(a) && Array.isArray(b)
+    && a.length === b.length && a.every((m, i) => m === b[i]));
 }
 
 // Per-material swap for editor view modes (wireframe, litwire, clay).
@@ -234,7 +239,7 @@ export function createModeMaterials() {
       };
       const clearShadows = mode === 'wireframe';
       root?.traverse?.(object => {
-        if (shouldSkip(object)) return;
+        if (shouldSkipModeObject(object)) return;
         const previous = swapped.get(object);
         if (previous && object.material === previous.next) {
           if (Array.isArray(previous.source)) previous.source.forEach(sync);
@@ -255,7 +260,22 @@ export function createModeMaterials() {
       });
     },
     replacement,
-    sourceOf(object) { return swapped.get(object)?.source ?? null; },
+    sourceOf(object) {
+      const record = swapped.get(object);
+      return record && object.material === record.next ? record.source : null;
+    },
+    replaceSource(object, expected, next) {
+      const record = swapped.get(object);
+      if (!record || !activeMode || object.material !== record.next) return false;
+      if (!sameMaterialSlots(record.source, expected)) return false;
+      const displayed = Array.isArray(next)
+        ? next.map(source => replacement(source, activeMode))
+        : replacement(next, activeMode);
+      record.source = next;
+      record.next = displayed;
+      object.material = displayed;
+      return true;
+    },
     mode() { return activeMode; },
     restore,
     dispose() {

@@ -475,6 +475,249 @@ await test('game_view_with_every_mode_hides_overlays_and_keeps_mode',()=>{
     }
   } finally {overlay.removeFromParent();overlay.geometry.dispose();overlay.material.dispose();view.setGameView(false);view.setViewMode('lit');}
 });
+const {createUnlit}=await import(file('static/twin/unlit.js'));
+await test('unlit_skips_protected_layers_and_keeps_ordinary_conversion',()=>{
+  const geom=new THREE.BoxGeometry();
+  const makeStd=color=>new THREE.MeshStandardMaterial({color});
+  const editorMat=makeStd(0x112233),sourceMat=makeStd(0x223344),pickMat=makeStd(0x334455);
+  const comboEditorMat=makeStd(0x445566),comboSourceMat=makeStd(0x556677),comboPickMat=makeStd(0x667788);
+  const arrMatA=makeStd(0x778899),arrMatB=makeStd(0x8899aa),protectedArr=[arrMatA,arrMatB];
+  const ordinaryMat=makeStd(0x99aabb),ordArrA=makeStd(0xaabbcc),ordArrB=makeStd(0xbbccdd),ordinaryArr=[ordArrA,ordArrB];
+  const makeMesh=(mat,configure)=>{
+    const m=new THREE.Mesh(geom,mat);
+    m.castShadow=true;m.receiveShadow=true;
+    configure(m);
+    return m;
+  };
+  const editorMesh=makeMesh(editorMat,m=>m.layers.set(EDITOR_LAYER));
+  const sourceMesh=makeMesh(sourceMat,m=>m.layers.set(SOURCE_LAYER));
+  const pickMesh=makeMesh(pickMat,m=>m.layers.set(PICK_LAYER));
+  const comboEditorMesh=makeMesh(comboEditorMat,m=>{m.layers.set(0);m.layers.enable(EDITOR_LAYER);});
+  const comboSourceMesh=makeMesh(comboSourceMat,m=>{m.layers.set(0);m.layers.enable(SOURCE_LAYER);});
+  const comboPickMesh=makeMesh(comboPickMat,m=>{m.layers.set(0);m.layers.enable(PICK_LAYER);});
+  const protectedArrMesh=makeMesh(protectedArr,m=>{m.layers.set(0);m.layers.enable(EDITOR_LAYER);});
+  const ordinaryMesh=makeMesh(ordinaryMat,m=>m.layers.set(0));
+  const ordinaryArrMesh=makeMesh(ordinaryArr,m=>m.layers.set(0));
+  const protectedEntries=[
+    [editorMesh,editorMat,'EDITOR_LAYER'],
+    [sourceMesh,sourceMat,'SOURCE_LAYER'],
+    [pickMesh,pickMat,'PICK_LAYER'],
+    [comboEditorMesh,comboEditorMat,'layer0+EDITOR_LAYER'],
+    [comboSourceMesh,comboSourceMat,'layer0+SOURCE_LAYER'],
+    [comboPickMesh,comboPickMat,'layer0+PICK_LAYER'],
+    [protectedArrMesh,protectedArr,'protected array'],
+  ];
+  // 1. Direct createUnlit() check.
+  const isolated=new THREE.Group();
+  isolated.add(...protectedEntries.map(([m])=>m),ordinaryMesh,ordinaryArrMesh);
+  const unlit=createUnlit();
+  try {
+    unlit.apply(isolated);
+    for(const [mesh,mat,label] of protectedEntries){
+      assert.equal(mesh.material,mat,`unlit keeps identity on ${label}`);
+      assert.equal(mesh.castShadow,true,`unlit keeps castShadow on ${label}`);
+      assert.equal(mesh.receiveShadow,true,`unlit keeps receiveShadow on ${label}`);
+      assert.equal(unlit.sourceOf(mesh),null,`unlit does not record ${label}`);
+    }
+    assert.equal(protectedArrMesh.material[0],arrMatA);
+    assert.equal(protectedArrMesh.material[1],arrMatB);
+    assert.equal(ordinaryMesh.material.isMeshMatcapMaterial,true,'ordinary mesh converts in unlit');
+    assert.equal(ordinaryMesh.castShadow,false);assert.equal(ordinaryMesh.receiveShadow,false);
+    assert.ok(Array.isArray(ordinaryArrMesh.material)&&ordinaryArrMesh.material.every(m=>m.isMeshMatcapMaterial),'ordinary array converts in unlit');
+    unlit.restore();
+    assert.equal(ordinaryMesh.material,ordinaryMat);
+    assert.equal(ordinaryMesh.castShadow,true);assert.equal(ordinaryMesh.receiveShadow,true);
+    assert.equal(ordinaryArrMesh.material,ordinaryArr);
+  } finally {unlit.dispose();}
+  // 2. Mounted view.setViewMode('unlit') check (exercises twin_view.js apply paths).
+  const twinRoot=view.groups.site.parent;assert.ok(twinRoot);
+  twinRoot.add(isolated);
+  try {
+    view.setViewMode('unlit');
+    for(const [mesh,mat,label] of protectedEntries){
+      assert.equal(mesh.material,mat,`mounted unlit keeps identity on ${label}`);
+      assert.equal(mesh.castShadow,true,`mounted unlit keeps castShadow on ${label}`);
+      assert.equal(mesh.receiveShadow,true,`mounted unlit keeps receiveShadow on ${label}`);
+    }
+    assert.equal(ordinaryMesh.material.isMeshMatcapMaterial,true,'mounted ordinary mesh converts in unlit');
+    assert.ok(Array.isArray(ordinaryArrMesh.material)&&ordinaryArrMesh.material.every(m=>m.isMeshMatcapMaterial),'mounted ordinary array converts in unlit');
+    view.setViewMode('lit');
+    assert.equal(ordinaryMesh.material,ordinaryMat);
+    assert.equal(ordinaryArrMesh.material,ordinaryArr);
+    for(const [mesh,mat] of protectedEntries)assert.equal(mesh.material,mat);
+  } finally {
+    view.setViewMode('lit');
+    isolated.removeFromParent();geom.dispose();
+    for(const m of [editorMat,sourceMat,pickMat,comboEditorMat,comboSourceMat,comboPickMat,arrMatA,arrMatB,ordinaryMat,ordArrA,ordArrB])m.dispose();
+  }
+});
+await test('replace_model_material_works_during_clay_wireframe_and_unlit',()=>{
+  const twinRoot=view.groups.site.parent;assert.ok(twinRoot);
+  const group=new THREE.Group(),geom=new THREE.BoxGeometry();
+  const texA=new THREE.Texture(),texB=new THREE.Texture();
+  const origPlain=new THREE.MeshStandardMaterial({color:0x8899aa});
+  const origCutout=new THREE.MeshStandardMaterial({color:0x228833,map:texA,alphaTest:.5,side:THREE.DoubleSide});
+  const origUniform=new THREE.MeshStandardMaterial({color:0x336699});
+  origUniform.uniforms={drive:{value:1}};
+  const origArr0=new THREE.MeshStandardMaterial({color:0x445566}),origArr1=new THREE.MeshStandardMaterial({color:0x556677});
+  const origArr=[origArr0,origArr1];
+  const plainMesh=new THREE.Mesh(geom,origPlain);
+  const siblingMesh=new THREE.Mesh(geom,origPlain);
+  const cutoutMesh=new THREE.Mesh(geom,origCutout);
+  const uniformMesh=new THREE.Mesh(geom,origUniform);
+  const arrayMesh=new THREE.Mesh(geom,origArr);
+  group.add(plainMesh,siblingMesh,cutoutMesh,uniformMesh,arrayMesh);
+  twinRoot.add(group);
+  try {
+    for(const mode of ['clay','wireframe','unlit']){
+      const warmPlain=origPlain.clone();
+      const warmCutout=new THREE.MeshStandardMaterial({color:0x339944,map:texB,alphaTest:.4,side:THREE.DoubleSide});
+      const warmUniform=new THREE.MeshStandardMaterial({color:0x336699});
+      warmUniform.uniforms={drive:{value:2}};
+      const warmArr0=origArr0.clone(),warmArr1=origArr1.clone(),warmArr=[warmArr0,warmArr1];
+      const staleMat=new THREE.MeshStandardMaterial({color:0x111111});
+      const checkModePresentation=(isWarm)=>{
+        if(mode==='clay'){
+          assert.equal(plainMesh.material.name,'mode:clay');
+          assert.equal(cutoutMesh.material.name,'mode:clay');
+          assert.equal(cutoutMesh.material.map,isWarm?texB:texA);
+          assert.equal(cutoutMesh.material.alphaTest,isWarm?.4:.5);
+          assert.equal(uniformMesh.material.name,'mode:clay');
+          assert.equal(uniformMesh.material.uniforms,isWarm?warmUniform.uniforms:origUniform.uniforms);
+          assert.ok(Array.isArray(arrayMesh.material)&&arrayMesh.material.every(m=>m.name==='mode:clay'));
+        } else if(mode==='wireframe'){
+          assert.equal(plainMesh.material.name,'mode:wireframe');
+          assert.equal(cutoutMesh.material.name,'mode:wireframe');
+          assert.equal(uniformMesh.material.name,'mode:wireframe');
+          assert.equal(uniformMesh.material.uniforms,isWarm?warmUniform.uniforms:origUniform.uniforms);
+          assert.ok(Array.isArray(arrayMesh.material)&&arrayMesh.material.every(m=>m.name==='mode:wireframe'));
+        } else {
+          assert.equal(plainMesh.material.isMeshMatcapMaterial,true);
+          assert.equal(plainMesh.material.userData.unlitSource,isWarm?warmPlain:origPlain);
+          assert.equal(cutoutMesh.material.isMeshMatcapMaterial,true);
+          assert.equal(cutoutMesh.material.map,isWarm?texB:texA);
+          assert.equal(uniformMesh.material.isMeshMatcapMaterial,true);
+          assert.equal(uniformMesh.material.uniforms,isWarm?warmUniform.uniforms:origUniform.uniforms);
+          assert.ok(Array.isArray(arrayMesh.material)&&arrayMesh.material.every(m=>m.isMeshMatcapMaterial));
+        }
+      };
+      try {
+        view.setViewMode(mode);
+        assert.equal(view.modelMaterial(plainMesh),origPlain,`${mode}: modelMaterial unwraps plain`);
+        assert.equal(view.modelMaterial(cutoutMesh),origCutout,`${mode}: modelMaterial unwraps cutout`);
+        assert.equal(view.modelMaterial(uniformMesh),origUniform,`${mode}: modelMaterial unwraps uniform`);
+        assert.equal(view.modelMaterial(arrayMesh),origArr,`${mode}: modelMaterial unwraps array`);
+        // Passing the displayed replacement or a wrong expected material must fail without disturbing the swap.
+        const displayedBefore=plainMesh.material;
+        assert.equal(view.replaceModelMaterial(plainMesh,displayedBefore,warmPlain),false,`${mode}: rejects displayed material as expected`);
+        assert.equal(view.replaceModelMaterial(plainMesh,staleMat,warmPlain),false,`${mode}: rejects unrelated expected`);
+        assert.equal(plainMesh.material,displayedBefore);
+        assert.equal(view.modelMaterial(plainMesh),origPlain);
+        // Spy on shared / sibling replacement disposal.
+        const sharedCandidate=plainMesh.material,siblingDisplayed=siblingMesh.material,origCutoutDisplayed=cutoutMesh.material;
+        let sharedDisposed=0,siblingDisposed=0,origCutoutDisposed=0;
+        const onShared=()=>sharedDisposed++,onSibling=()=>siblingDisposed++,onOrigCutout=()=>origCutoutDisposed++;
+        sharedCandidate.addEventListener('dispose',onShared);
+        siblingDisplayed.addEventListener('dispose',onSibling);
+        origCutoutDisplayed.addEventListener('dispose',onOrigCutout);
+        try {
+          // Install in mode.
+          assert.equal(view.replaceModelMaterial(plainMesh,origPlain,warmPlain),true,`${mode}: install plain`);
+          assert.equal(view.replaceModelMaterial(cutoutMesh,origCutout,warmCutout),true,`${mode}: install cutout`);
+          assert.equal(view.replaceModelMaterial(uniformMesh,origUniform,warmUniform),true,`${mode}: install uniform`);
+          assert.equal(view.replaceModelMaterial(arrayMesh,origArr,warmArr),true,`${mode}: install array`);
+          assert.equal(view.modelMaterial(plainMesh),warmPlain);
+          assert.equal(view.modelMaterial(cutoutMesh),warmCutout);
+          assert.equal(view.modelMaterial(uniformMesh),warmUniform);
+          assert.equal(view.modelMaterial(arrayMesh),warmArr);
+          checkModePresentation(true);
+          // Return to Lit: installed replacements survive with exact identity.
+          view.setViewMode('lit');
+          assert.equal(plainMesh.material,warmPlain,`${mode}->lit keeps installed plain`);
+          assert.equal(cutoutMesh.material,warmCutout,`${mode}->lit keeps installed cutout`);
+          assert.equal(uniformMesh.material,warmUniform,`${mode}->lit keeps installed uniform`);
+          assert.equal(arrayMesh.material,warmArr,`${mode}->lit keeps installed array`);
+          assert.equal(siblingMesh.material,origPlain,`${mode}->lit keeps sibling untouched`);
+          // Re-enter mode, remove via replaceModelMaterial, dispose temporary warm clones, check no shared disposal.
+          view.setViewMode(mode);
+          assert.equal(view.modelMaterial(plainMesh),warmPlain);
+          assert.equal(view.replaceModelMaterial(plainMesh,warmPlain,origPlain),true,`${mode}: remove plain`);
+          assert.equal(view.replaceModelMaterial(cutoutMesh,warmCutout,origCutout),true,`${mode}: remove cutout`);
+          assert.equal(view.replaceModelMaterial(uniformMesh,warmUniform,origUniform),true,`${mode}: remove uniform`);
+          assert.equal(view.replaceModelMaterial(arrayMesh,warmArr,origArr),true,`${mode}: remove array`);
+          checkModePresentation(false);
+          for(const m of [warmPlain,warmCutout,warmUniform,warmArr0,warmArr1])m.dispose();
+          assert.equal(sharedDisposed,0,`${mode}: disposing warm clone must not dispose shared mode material`);
+          assert.equal(siblingDisposed,0,`${mode}: disposing warm clone must not dispose sibling material`);
+          assert.equal(origCutoutDisposed,0,`${mode}: disposing warm clone must not dispose orig cutout replacement`);
+          // Return to Lit: exact originals restored.
+          view.setViewMode('lit');
+          assert.equal(plainMesh.material,origPlain,`${mode} remove->lit restores orig plain`);
+          assert.equal(cutoutMesh.material,origCutout,`${mode} remove->lit restores orig cutout`);
+          assert.equal(uniformMesh.material,origUniform,`${mode} remove->lit restores orig uniform`);
+          assert.equal(arrayMesh.material,origArr,`${mode} remove->lit restores orig array`);
+        } finally {
+          sharedCandidate.removeEventListener('dispose',onShared);
+          siblingDisplayed.removeEventListener('dispose',onSibling);
+          origCutoutDisplayed.removeEventListener('dispose',onOrigCutout);
+        }
+      } finally {
+        for(const m of [warmPlain,warmCutout,warmUniform,warmArr0,warmArr1,staleMat])m.dispose();
+      }
+    }
+  } finally {
+    view.setViewMode('lit');
+    group.removeFromParent();geom.dispose();texA.dispose();texB.dispose();
+    for(const m of [origPlain,origCutout,origUniform,origArr0,origArr1])m.dispose();
+  }
+});
+await test('wireframe_hides_distant_ground_skirt_during_draw_and_keeps_sampled_terrain',()=>{
+  pose();view.setView('ext');view.setViewMode('lit');
+  const skirts=[],sampled=[];
+  view.groups.site.traverse(o=>{
+    if(!o.isMesh)return;
+    if(o.userData?.distantGround)skirts.push(o);
+    else if(o.userData?.terrain)sampled.push(o);
+  });
+  assert.ok(skirts.length>0,'distant ground continuation skirt is tagged');
+  assert.ok(sampled.length>0,'sampled terrain grid is present');
+  assert.ok(skirts.every(o=>o.visible),'skirt visible outside wireframe');
+  assert.ok(sampled.every(o=>o.visible),'sampled terrain visible outside wireframe');
+  const renderer=view.renderer3,draw=renderer.render;
+  const snapshots=[];
+  renderer.render=function(scene,camera){
+    if(scene===view.scene){
+      snapshots.push({
+        mode:view.viewMode(),
+        skirtsVisible:skirts.map(o=>o.visible),
+        sampledVisible:sampled.map(o=>o.visible),
+      });
+    }
+    return draw.call(this,scene,camera);
+  };
+  try {
+    view.setViewMode('wireframe');
+    const wf=snapshots.filter(s=>s.mode==='wireframe');
+    assert.ok(wf.length>0,'wireframe draw recorded');
+    for(const snap of wf){
+      assert.ok(snap.skirtsVisible.every(v=>v===false),'distant ground skirt hidden during wireframe draw');
+      assert.ok(snap.sampledVisible.every(v=>v===true),'sampled terrain grid stays visible in wireframe');
+    }
+    assert.ok(skirts.every(o=>o.visible),'distant ground skirt restored after wireframe draw');
+    snapshots.length=0;
+    for(const mode of ['clay','unlit','lit']){
+      view.setViewMode(mode);
+      const draws=snapshots.filter(s=>s.mode===mode);
+      assert.ok(draws.length>0,`${mode} draw recorded`);
+      for(const snap of draws)assert.ok(snap.skirtsVisible.every(v=>v===true),`${mode} keeps distant ground skirt visible`);
+    }
+    // Restores even if render throws during wireframe.
+    view.setViewMode('wireframe');
+    renderer.render=function(scene,camera){if(scene===view.scene)throw new Error('forced draw error');return draw.call(this,scene,camera);};
+    assert.throws(()=>view.render(),/forced draw error/);
+    assert.ok(skirts.every(o=>o.visible),'distant ground skirt restored in finally on throw');
+  } finally {renderer.render=draw;view.setViewMode('lit');}
+});
 assert.equal(ops.length,0);abort.abort();view.dispose();finish();
 """
 

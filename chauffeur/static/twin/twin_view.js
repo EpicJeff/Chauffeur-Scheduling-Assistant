@@ -55,7 +55,7 @@ import { defaultStage, mountStageSettings } from './stage_settings.js';
 import { mountWeatherSettings } from './weather_settings.js';
 import { weatherState as pickWeather } from './sky/overcast.js';
 import { createUnlit } from './unlit.js';
-import { createModeMaterials } from './view_mode_materials.js';
+import { createModeMaterials, shouldSkipModeObject } from './view_mode_materials.js';
 import { EDITOR_LAYER, VIEW_MODES, markEditorOverlay } from './view_modes.js';
 import { createViewing } from './viewing.js';
 import { createLevels } from './levels.js';
@@ -316,9 +316,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const targetTag = renderTarget ? 'post' : 'canvas';
     for (const root of roots) {
       root?.traverse?.(object => {
-        if (!object.isMesh || !object.material) return;
-        if (object.layers.mask === (1 << EDITOR_LAYER) || object.layers.isEnabled(EDITOR_LAYER)
-          || object.layers.isEnabled(PICK_LAYER) || object.layers.isEnabled(30)) return;
+        if (shouldSkipModeObject(object)) return;
         const materials = [].concat(object.material).map(m =>
           mode === 'litwire' ? modeMaterials.replacement(m, 'litwire') : m);
         for (const material of materials) {
@@ -929,6 +927,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const background = scene.background, skyVisible = sky.object.visible;
     const shadowEnabled = renderer3.shadowMap.enabled, cameraLayers = camera.layers.mask;
     const grassMesh = yardGroup?.userData.grass?.mesh || null, grassVisible = grassMesh?.visible;
+    const hiddenDistantGround = [];
     let picture;
     try {
       // Cube skyboxes and eye-centred celestial meshes assume perspective.
@@ -941,6 +940,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         renderer3.shadowMap.enabled = false;
         // Skip decorative sub-pixel grass blades so the terrain grid and house wireframe stay legible.
         if (grassMesh) grassMesh.visible = false;
+        // Skip the distant continuation disc so its long diagonals do not cross the wireframe view.
+        for (const child of yardGroup?.children || []) {
+          if (child.userData?.distantGround && child.visible) {
+            hiddenDistantGround.push(child);
+            child.visible = false;
+          }
+        }
       } else if (orthoEditing && !state.unlit) {
         scene.background = orthoBackgrounds[view.orthoName()] || orthoBackgrounds.front;
         sky.object.visible = false;
@@ -1005,6 +1011,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       else { renderer3.render(scene, camera); picture = renderer3.info.render; }
     } finally {
       if (grassMesh) grassMesh.visible = grassVisible;
+      for (const child of hiddenDistantGround) child.visible = true;
       camera.layers.mask = cameraLayers;
       renderer3.shadowMap.enabled = shadowEnabled;
       scene.background = background; sky.object.visible = skyVisible;
@@ -1232,7 +1239,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     compileModelMaterials: target => compileFor ? compileBehind(target, camera, scene) : null,
     prepareViewingMaterial(source, material) { if (material) viewing?.adopt(source, material); else viewing?.refresh(source); },
     prepareModelMaterial(source, material) { viewing?.adopt(source, material, {parameters:false}); },
-    modelMaterial(mesh) { return faded.get(mesh) || focusStyle.baseMaterial(mesh) || selectedMaterials.get(mesh) || modeMaterials.sourceOf(mesh) || mesh.material; },
+    modelMaterial(mesh) {
+      return faded.get(mesh) || focusStyle.baseMaterial(mesh) || selectedMaterials.get(mesh)
+        || modeMaterials.sourceOf(mesh) || unlit.sourceOf(mesh) || mesh.material;
+    },
     replaceModelMaterial(mesh, expected, material) {
       if (faded.has(mesh)) {
         if (faded.get(mesh) !== expected) return false;
@@ -1242,7 +1252,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (selectedMaterials.get(mesh) !== expected) return false;
         selectedMaterials.set(mesh, material); return true;
       }
-      if (focusStyle.replaceMaterial(mesh, expected, material)) return true;
+      if (focusStyle.baseMaterial(mesh)) {
+        if (!focusStyle.replaceMaterial(mesh, expected, material)) return false;
+        applyActiveMode(mesh);
+        return true;
+      }
+      if (modeMaterials.sourceOf(mesh)) return modeMaterials.replaceSource(mesh, expected, material);
+      if (unlit.sourceOf(mesh)) return unlit.replaceSource(mesh, expected, material);
       if (mesh.material !== expected) return false;
       mesh.material = material; return true;
     },
@@ -3366,7 +3382,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       };
       const yardMaterials = new Set();
       const copyReceivers = node => {
-        const original = bakeAuthoredMaterial(yardGroup, node) || selectedMaterials.get(node) || faded.get(node) || modeMaterials.sourceOf(node) || node.material;
+        const original = bakeAuthoredMaterial(yardGroup, node) || selectedMaterials.get(node) || faded.get(node) || modeMaterials.sourceOf(node) || unlit.sourceOf(node) || node.material;
         const shown = node.material;
         node.material = original;
         const receives = atlasMesh(node);
