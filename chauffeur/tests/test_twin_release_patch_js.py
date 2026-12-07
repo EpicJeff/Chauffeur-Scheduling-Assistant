@@ -24,7 +24,7 @@ PREFIX = PREFIX.replace("  if(url.endsWith('/twin_yard.js')){", r"""
     const phase=name==='structurePatch'?'scope':'merge';
     const source=String(loaded.source).replace('export function '+name+'(', 'function '+name+'Impl(');
     return {...loaded,format:'module',source:source+`
-      export function ${name}(...args){const start=performance.now();try{return ${name}Impl(...args);}
+      export function ${name}(...args){if('${phase}'==='merge'&&globalThis.generationPainted===false)throw Error('install ran before generation yielded');const start=performance.now();try{return ${name}Impl(...args);}
       finally{globalThis.releasePhases?.push({stage:globalThis.releasePhase||'release-check',phase:'${phase}',ms:performance.now()-start});}}`};
   }
   if(url.endsWith('/sky/sky_cover.js')){
@@ -36,8 +36,10 @@ PREFIX = PREFIX.replace("  if(url.endsWith('/twin_yard.js')){", r"""
       export function createSkyCover(...args){const start=performance.now();try{return createSkyCoverImpl(...args);}
        finally{globalThis.releasePhases?.push({stage:globalThis.releasePhase||'yard',phase:'cover',ms:performance.now()-start});}}
       export function writeWeatherOpenSliced(root,cover,scale,previous,options={}){
-        return writeWeatherOpenSlicedImpl(root,cover,scale,previous,{...options,onSlice:row=>{
-          globalThis.releaseSlices?.push(row);options.onSlice?.(row);}});
+        return writeWeatherOpenSlicedImpl(root,cover,scale,previous,{...options,
+          ...(options.exclude&&globalThis.houseYield?{yieldFrame:()=>globalThis.houseYield?.()||Promise.resolve()}:{}),
+          onSlice:row=>{globalThis.releaseSlices?.push({...row,house:!!options.exclude});
+          if(options.exclude)globalThis.houseSliceStarted=true;options.onSlice?.(row);}});
       }
       export function writeWeatherOpen(root,cover,...args){
         if(!globalThis.releaseProfile)return writeWeatherOpenImpl(root,cover,...args);
@@ -52,6 +54,13 @@ PREFIX = PREFIX.replace("  if(url.endsWith('/twin_yard.js')){", r"""
   }
   if(url.endsWith('/twin_yard.js')){ """)
 PREFIX = PREFIX.replace('const patch=structureBuild(...args);', "const started=performance.now();const patch=structureBuild(...args);globalThis.releaseGeneration?.push({stage:globalThis.releasePhase,ms:performance.now()-started});")
+PREFIX = PREFIX.replace('const patch=structureBuild(...args);', r"""
+if(args[5]?.slices)args[5]={...args[5],slices:{...args[5].slices,onSlice:row=>{
+ if(row.phase==='complete'){globalThis.generationPainted=false;setTimeout(()=>globalThis.generationPainted=true,0);}
+ globalThis.releaseBuildSlices?.push(row);globalThis.onBuildSlice?.(row);
+}}};
+const patch=structureBuild(...args);globalThis.releaseBuilt?.push(patch);
+""")
 PREFIX = PREFIX.replace("'$& globalThis.watchedYardBuilds?.push(plan);')", r"""'$& globalThis.watchedYardBuilds?.push(plan);').replace(
       'root.userData.adoptParts = ({exposure = true} = {}) => {', 'const adoptParts = ({exposure = true} = {}) => {').replace(
       '  const stopMaterials = part(\'materials\');',
@@ -107,11 +116,20 @@ for(const id of ['houses-panel','cc-confirm-modal','cc-input-modal','cc-choice-m
 const local=applyLocal(before,operation);assert.ok(local);
 v.rebuildLevel(operation.building,'L1',local.plan,local.touched,{keep:true});
 globalThis.releaseProfile=[];globalThis.releaseGeneration=[];globalThis.releaseAdoptions=[];globalThis.releasePhases=[];globalThis.releaseSlices=[];
+globalThis.releaseBuildSlices=[];
 const stages=[];const settle=v.settle.bind(v);v.settle=async(p,o)=>{const start=performance.now();globalThis.releasePhase=o.op?'local':'answer';try{const result=await settle(p,o);stages.push({phase:releasePhase,path:result.path,ms:performance.now()-start});return result;}finally{globalThis.releasePhase=null;}};
 globalThis.parityPlans=[];globalThis.structuralPatchCalls=[];
 let cpu=null;
 if(input.profileCPU){const {Session}=await import('node:inspector');cpu=new Session();cpu.connect();await new Promise((r,j)=>cpu.post('Profiler.enable',e=>e?j(e):r()));await new Promise((r,j)=>cpu.post('Profiler.start',e=>e?j(e):r()));}
+let resumeHouse;const houseGate=new Promise(r=>resumeHouse=r);
+globalThis.houseYield=()=>houseGate;globalThis.houseSliceStarted=false;
 const save=window.__twinEditor.op(operation,{drag:true,local:local.plan,selection:{pieceId:operation.wall,buildingId:operation.building}});
+for(let i=0;i<2000&&!globalThis.houseSliceStarted;i++)await wait(5);
+assert.ok(houseSliceStarted,'release reaches deferred house exposure');
+assert.equal(stages.length,0,'settled signal waits for final exposure slice');
+assert.equal(v.houseSettling,true);assert.equal(window.__editor.editRefreshIdle(),false);
+assert.equal((await v.verifyParity()).ok,null,'parity cannot certify partial house exposure');
+delete globalThis.houseYield;resumeHouse();
 for(let i=0;i<400&&!stages.length;i++)await wait(5);
 assert.equal(stages[0]?.path,'patch','the actual editor local release must patch');
 if(cpu){const {profile}=await new Promise((r,j)=>cpu.post('Profiler.stop',(e,v)=>e?j(e):r(v)));cpu.disconnect();const nodes=new Map(profile.nodes.map(n=>[n.id,n.callFrame])),times=new Map();for(let i=0;i<profile.samples.length;i++){const frame=nodes.get(profile.samples[i]),key=frame.functionName+' '+frame.url.split('/').at(-1);times.set(key,(times.get(key)||0)+profile.timeDeltas[i]/1000);}console.log('RELEASE_CPU '+JSON.stringify([...times].sort((a,b)=>b[1]-a[1]).slice(0,25)));}
@@ -127,6 +145,13 @@ await idle(v);
 assert.equal(parityPlans.length,0,'no full generation in either editor settle');
 assert.ok(stages.every(s=>s.path!=='rebuild'));
 assert.ok(releaseAdoptions.every(row=>row.stage==='yard'),'yard adoption has its own task outside settles');
+assert.ok(releaseBuildSlices.length>1,'release generation yields in multiple tasks');
+const sliceSummary=rows=>({count:rows.length,total_ms:rows.reduce((sum,r)=>sum+r.ms,0),max_ms:Math.max(0,...rows.map(r=>r.ms))});
+const installs=Object.groupBy(releasePhases.filter(r=>r.phase!=='scope'),r=>r.stage);
+console.log('RELEASE_STEPS '+JSON.stringify({generation:releaseBuildSlices,exposure:releaseSlices,
+ house:sliceSummary(releaseSlices.filter(r=>r.house)),yard:sliceSummary(releaseSlices.filter(r=>!r.house)),
+ largest_ms:Math.max(0,...releaseBuildSlices.map(r=>r.ms),...releaseSlices.map(r=>r.ms),
+  ...Object.values(installs).map(rows=>rows.reduce((sum,r)=>sum+r.ms,0)))}));
 console.log('RELEASE_STAGES '+JSON.stringify({house:input.row.house,equalRender,siteKeys:Object.keys(before.site||{}),yardChildren:v.scene.getObjectByName('yard')?.children.length,stages,patches:structuralPatchCalls.length,generation:releaseGeneration,phases:releasePhases,weather:releaseProfile,adoptions:releaseAdoptions,slices:{count:releaseSlices.length,total_ms:releaseSlices.reduce((n,r)=>n+r.ms,0),max_ms:Math.max(0,...releaseSlices.map(r=>r.ms))}}));
 const coldStart=releaseProfile.length;
 const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
@@ -134,6 +159,62 @@ console.log('COLD_EXPOSURE '+JSON.stringify({house:input.row.house,weather:relea
 await wait(30);assert.deepEqual(escaped,[],'no asynchronous errors');assert.deepEqual(domErrors,[],'no UI callback errors');assert.deepEqual(notices,[],'no editor failures');window.dispatchEvent(new Event('pagehide'));v.dispose();console.log('Real editor release/answer parity passed');process.exit(0);
 }catch(error){console.error(error);process.exit(1);}
 
+"""
+
+CANCEL_DRIVER = PREFIX + r"""
+Object.assign(kit,input.houseKit);
+globalThis.__THREE_MESH=T.Mesh;globalThis.__THREE_BOX=T.BoxGeometry;globalThis.__THREE_STD=T.MeshStandardMaterial;
+const {before,operation}=input.row,local=applyLocal(before,operation);
+const v=await mount(before);
+try{
+ v.rebuildLevel(operation.building,'L1',local.plan,local.touched,{keep:true});
+ globalThis.releaseBuilt=[];globalThis.releaseBuildSlices=[];globalThis.releasePhases=[];
+ let replaced=false;
+ globalThis.onBuildSlice=()=>{
+  if(replaced)return;replaced=true;
+  // A real newer preview arrives while the old detached patch has geometry.
+  v.rebuildLevel(operation.building,'L1',before,null,{keep:true});
+ };
+ const result=await v.settle(local.plan);
+ assert.equal(result.path,'superseded');assert.ok(replaced);
+ assert.ok(releaseBuilt.length);assert.ok(releaseBuilt.every(p=>p.root.userData.disposed),'superseded partial roots disposed');
+ assert.equal(releasePhases.filter(r=>r.phase==='merge').length,0,'no stale patch installed');
+ delete globalThis.onBuildSlice;
+ assert.equal((await v.settle(before)).path,'patch');await idle(v);
+ assert.equal((await v.verifyParity()).ok,true,'newest preview can pay retained debt');
+ // A second settle increments the actual view revision, independently of
+ // the per-building preview stamp tested above.
+ let newer=null;releasePhases.length=0;
+ globalThis.onBuildSlice=()=>{delete globalThis.onBuildSlice;newer=v.settle(before);};
+ assert.equal((await v.settle(local.plan)).path,'superseded');assert.ok(newer);await newer;await idle(v);
+ assert.equal(releasePhases.filter(r=>r.phase==='merge').length,0,'new revision installs no old owners');
+ assert.ok(releaseBuilt.at(-1).root.userData.disposed);
+ assert.equal((await v.verifyParity()).ok,true);
+ // Gesture start also abandons off-scene generation, preserving preview debt.
+ let gesture=false;v.isGestureActive=()=>gesture;
+ globalThis.onBuildSlice=()=>{gesture=true;};
+ assert.equal((await v.settle(local.plan)).path,'superseded');
+ assert.ok(releaseBuilt.at(-1).root.userData.disposed);gesture=false;
+ delete globalThis.onBuildSlice;
+ assert.equal((await v.settle(local.plan)).path,'patch');await idle(v);
+ assert.equal((await v.verifyParity()).ok,true);
+ // A preview after installation can cancel an unfinished exposure pass. A
+ // later opening-only settle must still finish that house debt.
+ let resume;const exposureGate=new Promise(r=>resume=r);
+ globalThis.houseSliceStarted=false;globalThis.houseYield=()=>exposureGate;
+ const exposing=v.settle(before);
+ for(let i=0;i<2000&&!globalThis.houseSliceStarted;i++)await wait(5);
+ assert.ok(houseSliceStarted);
+ const latest=structuredClone(before),b=latest.buildings.find(b=>b.id===operation.building);
+ const opening=b.openings.find(o=>o.wall&&o.at>1);assert.ok(opening);opening.at+=.2;
+ v.rebuildLevel(operation.building,'L1',latest,null,{keep:true});
+ delete globalThis.houseYield;resume();
+ assert.equal((await exposing).path,'superseded');assert.equal(v.exposureSettling,true);
+ await v.settle(latest);await idle(v);assert.equal(v.exposureSettling,false);
+ const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+ console.log('Generation cancellation, disposal and retry passed');
+}finally{delete globalThis.onBuildSlice;delete globalThis.houseYield;v.dispose();}
+process.exit(0);
 """
 
 if __name__ == '__main__':
@@ -148,6 +229,12 @@ if __name__ == '__main__':
             print(output, flush=True)
             if code is None or code:
                 sys.exit(code or 1)
+            if row['house'] == 'fixture':
+                code, output = run_node(CANCEL_DRIVER, {'root': ROOT.as_posix(), 'row': row,
+                    'houseKit': kit}, timeout=300)
+                print(output, flush=True)
+                if code is None or code:
+                    sys.exit(code or 1)
             if row['house'] == 'demo':
                 code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'row': row,
                     'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS, 'equalAnswer': True}, timeout=300)

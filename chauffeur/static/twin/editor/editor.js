@@ -1158,7 +1158,8 @@ export async function boot() {
     if (new URLSearchParams(location.search).get('test') === '1') Object.assign(hooks, {
       clickPiece: (pieceId, buildingId) => { onInteract(); tools.select({ pieceId, buildingId }); },
       selected: tools.selected, lastSummary: () => lastSummary,
-      editRefreshIdle: () => !checkPending && !refreshPending.size && !refreshTopLevel,
+      editRefreshIdle: () => !checkPending && !refreshPending.size && !refreshTopLevel
+        && !view?.houseSettling && !view?.exposureSettling && !view?.yardSettling,
       dragPiece: tools.dragPiece, rotateBuilding: tools.rotateBuilding,
       cameraKind: view.cameraKind, screenOfFloor: view.screenOfFloor,
       screenOfGhostUV: pauses.screenOfGhostUV, screenOfSheetUV: pauses.screenOfSheetUV,

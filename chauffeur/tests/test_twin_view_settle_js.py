@@ -22,7 +22,7 @@ PREFIX = PREFIX.replace("return url.startsWith('file:')", """
   if (url.endsWith('/twin_generator.js') || url.endsWith('/twin_view.js')) {
     const loaded=next(url,{...ctx,format:'module'});
     let source=String(loaded.source);
-    source=source.replace(/(function generateTwin\\([^\\n]+\\{)\\r?\\n/, '$1\\n if(openingWalls)globalThis.openingPatches=(globalThis.openingPatches||0)+1;else globalThis.generations++;\\n');
+    source=source.replace(/(function\\* generateTwinSteps\\([^\\n]+\\{)\\r?\\n/, '$1\\n if(openingWalls)globalThis.openingPatches=(globalThis.openingPatches||0)+1;else globalThis.generations++;\\n');
     source=source.replace('function startBake() {', 'function startBake() { globalThis.bakeStarts++;');
     source=source.replace('next.editableLevel = null;', 'next.editableLevel = null; globalThis.lastTwin = next;');
     return {...loaded,format:'module',source};

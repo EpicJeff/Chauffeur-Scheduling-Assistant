@@ -209,6 +209,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     resolvedStructureScopes.set(after.id, {before, after, pending, scope});
     return scope;
   }
+  const exposureJobs = new Set();
+  let pendingHouseExposure = null;
   const openingJobs = new Set(), openingVersions = new Map(), pendingOpeningWalls = new Map();
   const ghostOpeningPreviews = new Set(), ghostOpeningJobs = new Map();
   const porchGeometry = building => {
@@ -851,6 +853,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const local = new Date(+now + located.lon/15*3600000);
       return local.getUTCHours() + local.getUTCMinutes()/60;
     },
+    get exposureSettling() { return exposureJobs.size > 0 || !!pendingHouseExposure; },
     get effects() { return twin?.effects; },
     viewingState() {
       return viewing?.snapshot() || {selected: state.view, pinned: state.view === 'ext' ? null : state.view, channels: []};
@@ -2040,9 +2043,30 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const nextCover = createSkyCover(flat, twin.roofSurfaces);
         const sameCover = nextCover.key === twin.skyCover.key;
         twin.skyCover = nextCover;
+        const itemsOnly = changedPieces.size && [...changedPieces].every(key => twin.pieceBounds.get(key)?.data.kind === 'item');
         // A batch or a preview overtaking an import may also move an occluder.
         // Only an unchanged cover lets us restrict weather to the patched meshes.
-        if (!openingOnly || !sameCover) writeWeatherOpen(twin.root, twin.skyCover);
+        if (itemsOnly && sameCover) {
+          // Item placement does not change cover. Keep its immediate preview
+          // exposure by visiting only the moved owner's meshes.
+          const objects = new Set([...changedPieces].flatMap(key => twin.pieces.get(key) || []));
+          for (const object of objects) writeWeatherOpen(object, twin.skyCover);
+        } else if (!openingOnly || !sameCover) {
+          const root = twin.root, cover = twin.skyCover, version = revision;
+          const debt = pendingHouseExposure = {root, cover};
+          const work = (async () => {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            const complete = await writeWeatherOpenSliced(root, cover, 1, null, {
+              isCurrent: () => !disposed && version === revision && openingVersions.get(buildingId) === stamp,
+              isPaused: () => !!view.isGestureActive?.(),
+            });
+            if (complete) {
+              if (pendingHouseExposure === debt) pendingHouseExposure = null;
+              sun.shadow.needsUpdate = true; reflections.request(); render();
+            }
+          })().finally(() => { exposureJobs.delete(work); });
+          exposureJobs.add(work);
+        }
         else if (patchedOpeningObjects) {
           for (const object of patchedOpeningObjects) writeWeatherOpen(object, twin.skyCover);
         }
@@ -2099,7 +2123,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return view.rebuild(nextPlan, { yardLater: true, previewCurrent });
     },
     async settle(nextPlan, { buildingId = null, levelId = null, touched = null, selection = null, timing = null, op = null } = {}) {
-      if (openingJobs.size) await Promise.all([...openingJobs]);
+      if (openingJobs.size || exposureJobs.size) await Promise.all([...openingJobs, ...exposureJobs]);
       const beforePlan = pendingItemPlans.size || pendingStructurePlans.size
         ? {...plan, buildings: plan.buildings.map(b => pendingStructurePlans.get(b.id) || pendingItemPlans.get(b.id) || b)} : plan;
       const key = value => JSON.stringify(value, (_name, item) => item && typeof item === 'object' && !Array.isArray(item)
@@ -2219,21 +2243,26 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
       const version = ++revision;
       view.yardSettling = false; view.yardError = null;
+      view.houseSettling = !!structuralPatches.size || !!pendingHouseExposure;
+      try {
       // Generate off-scene once on release, including equal-plan kept releases.
       // Never feed already stretched buffers back into the cold builders.
       if (structuralPatches.size) {
-        pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore();
         const shownPlan = plan;
         const patches = [];
         // Placement reads the complete site and neighbouring buildings. Feed
         // that same cold snapshot to each scoped generator, as buildTwin does.
         nextGutters ||= gutterPlacement(nextPlan);
+        const stamps = new Map([...structuralPatches.keys()].map(id => [id, openingVersions.get(id)]));
+        const current = () => !disposed && version === revision && plan === shownPlan
+          && !view.isGestureActive?.() && [...stamps].every(([id, stamp]) => openingVersions.get(id) === stamp);
         for (const [id, scope] of structuralPatches) {
           const entry = twin.buildings.get(id), after = nextPlan.buildings.find(b => b.id === id);
           const patch = buildStructurePatch(nextPlan, after, scope, kit, tier, {
             showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor,
             reuseMaterials: entry.model.materials,
             gutters: nextGutters,
+            slices: {isCurrent: current},
           });
           patches.push({id, scope, entry, patch, stamp: openingVersions.get(id)});
         }
@@ -2242,9 +2271,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           // Wait for every builder before disposing borrowed materials. One
           // failed patch must not leak roots or leave debt to retry forever.
           await Promise.allSettled(patches.map(p => p.patch.ready));
-          for (const {entry, patch} of patches) disposeObject(patch.root, {keepMaterials: new Set(entry.model.materials.values())});
-          if (disposed || version !== revision || plan !== shownPlan
-              || patches.some(p => openingVersions.get(p.id) !== p.stamp))
+          for (const {entry, patch} of patches) patch.discard ? patch.discard() : disposeObject(patch.root, {keepMaterials: new Set(entry.model.materials.values())});
+          if (!current())
             return {path: 'superseded', selection, buildings: []};
           for (const {id, entry} of patches) {
             entry.model.stale = true;
@@ -2268,11 +2296,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           if (result?.adopted === false || !result && plan !== nextPlan) return {path: 'superseded', selection, buildings: []};
           return {path: 'rebuild', selection, buildings: []};
         }
-        if (disposed || version !== revision || plan !== shownPlan
+        if (!current() || patches.some(p => p.patch.cancelled)
             || patches.some(p => openingVersions.get(p.id) !== p.stamp)) {
-          for (const {entry, patch} of patches) disposeObject(patch.root, {keepMaterials: new Set(entry.model.materials.values())});
+          for (const {entry, patch} of patches) patch.discard ? patch.discard() : disposeObject(patch.root, {keepMaterials: new Set(entry.model.materials.values())});
           return {path: 'superseded', selection, buildings: []};
         }
+        // Retain the preview's focus/unlit presentation throughout generation.
+        // Restore canonical materials only for the short installation step.
+        pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); unlit.restore();
         for (const {id, scope, entry, patch} of patches) {
           const keys = new Set([...scope.owners].map(owner => `${id}:${owner}`));
           const objects = installOpeningPatch(entry.model, patch, keys, {domains: entry.domains});
@@ -2281,12 +2312,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           for (const object of objects) captureBakeMaterials(object);
           entry.model.stale = true;
           pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); pendingItemPlans.delete(id);
-          disposeObject(patch.root, {keepMaterials: new Set([...entry.model.materials.values(), ...twin.materials.values()])});
+          patch.discard ? patch.discard() : disposeObject(patch.root, {keepMaterials: new Set([...entry.model.materials.values(), ...twin.materials.values()])});
         }
         twin.skyCover = createSkyCover(nextPlan, twin.roofSurfaces);
         twin.gutters = nextGutters;
         // The yard (and its neutral bake copy) pays its cover debt in deferYard.
-        writeWeatherOpen(twin.root, twin.skyCover, 1, null, {exclude: yardGroup});
+        pendingHouseExposure = {root: twin.root, cover: twin.skyCover};
         reflections.rebuild(nextPlan, twin.root);
         paintSelection();
       }
@@ -2303,7 +2334,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             ...onLevel(after, list, change.levelId).map(p => p.id)])]]));
         view.rebuildLevel(change.buildingId, change.levelId, nextPlan, hint, { keep: true });
       }
-      if (openingJobs.size) await Promise.all([...openingJobs]);
+      if (openingJobs.size || exposureJobs.size) await Promise.all([...openingJobs, ...exposureJobs]);
       plan = nextPlan; view.plan = nextPlan; syncStage(plan);
       applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan); render();
       const nextEffectsKey = effectsKey(nextPlan);
@@ -2350,14 +2381,30 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         && same(stripGrassBlades(beforePlan?.site), stripGrassBlades(nextPlan?.site));
       if (!grassBladesOnly) { sun.shadow.needsUpdate = true; reflections.request(); }
       if (effectsChanged) render();
+      if (pendingHouseExposure) {
+        // Accept geometry and plan together before yielding: a new preview
+        // deforms this baseline rather than the old plan.
+        render();
+        const debt = pendingHouseExposure, {root, cover} = debt;
+        const stamps = new Map(nextPlan.buildings.map(b => [b.id, openingVersions.get(b.id)]));
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (!await writeWeatherOpenSliced(root, cover, 1, null, {
+          exclude: yardGroup,
+          isCurrent: () => !disposed && version === revision && plan === nextPlan
+            && [...stamps].every(([id, stamp]) => openingVersions.get(id) === stamp),
+          isPaused: () => !!view.isGestureActive?.(),
+        })) return {path: 'superseded', selection, buildings: []};
+        if (pendingHouseExposure === debt) pendingHouseExposure = null;
+      }
       deferYard(nextPlan, version);
       startBake();
       return { path: structuralPatches.size ? 'patch' : 'deform', selection, buildings: [...new Set(changed.map(c => c.buildingId))] };
+      } finally { if (version === revision) view.houseSettling = false; }
     },
     verifyParity() {
-      if (openingJobs.size) return Promise.all([...openingJobs]).then(() => view.verifyParity());
+      if (openingJobs.size || exposureJobs.size) return Promise.all([...openingJobs, ...exposureJobs]).then(() => view.verifyParity());
       if (parityWork) return parityWork.catch(() => {}).then(() => view.verifyParity());
-      if (!view.ready || disposed || rebuildWork || view.yardSettling)
+      if (!view.ready || disposed || rebuildWork || view.yardSettling || view.houseSettling || pendingHouseExposure)
         return Promise.resolve({ ok: null, reason: 'The scene is not ready or is rebuilding.' });
       const stamp = revision, shown = plan, sourcePlan = structuredClone(plan), started = performance.now();
       const work = (async () => {
@@ -2369,7 +2416,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             stage: stageForPlan(sourcePlan), previous: null, materials: new Map(), skyCover: cold.skyCover });
           cold.groups.site.add(yard.group);
           await cold.ready;
-          if (disposed || stamp !== revision || plan !== shown || rebuildWork || !view.ready || view.yardSettling)
+          if (disposed || stamp !== revision || plan !== shown || rebuildWork || !view.ready || view.yardSettling || view.houseSettling || pendingHouseExposure)
             return { ok: null, reason: 'The scene changed during the check.' };
           const reference = fingerprintScene(cold.root);
           // Suspend presentation without destroying its clones or starting an async
@@ -2432,7 +2479,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     syncBake() { if (bakeSignature !== JSON.stringify(plan) || !view.bake?.active?.()) startBake(); },
     rebuild(nextPlan, { preserveYard = false, timing = null, yardLater = false, force = false, previewCurrent = null } = {}) {
       const work = (async () => {
-      const version = ++revision; view.ready = false;
+      const version = ++revision; view.ready = false; view.houseSettling = false;
+      pendingHouseExposure = null;
       view.yardSettling = false; view.yardError = null;
       try {
       const detail = timing?.detail;

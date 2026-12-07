@@ -1,7 +1,7 @@
 import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
 import { reflectionMaterial } from './reflection_probes.js';
-import { applyObject, bakeMatrix, fitOpening, objectShown, objectMaterialKey, objectLightFrame, syncObjectLight } from './objects.js';
+import { applyObject, bakeMatrix, fitOpening, objectShown, objectMaterialKey, objectLightFrame, syncObjectLight, expandKeepMaterials } from './objects.js';
 // Plan -> geometry. Plan x/y map to world X/-Z; heights are world Y.
 // All geometry is in plan feet; only the returned root converts to metres.
 import * as THREE from 'three';
@@ -1134,12 +1134,52 @@ export function buildOpeningPatch(plan, building, walls, kit, tier, options = {}
 // A structural patch uses the cold wall, floor, ceiling and scoped roof builders.
 // Complete read context remains available for mitres, roof joins and supports.
 export function buildStructurePatch(plan, building, patch, kit, tier, options = {}) {
-  return generateTwin({...plan, buildings: [building]}, kit, tier,
+  const args = [{...plan, buildings: [building]}, kit, tier,
     {...options, gutters: options.gutters ?? sliceForBuilding(resolveGutterPlacement(plan, options.timing), building.id),
-      patch, openingWalls: patch.walls, openingChildren: patch.children});
+      patch, openingWalls: patch.walls, openingChildren: patch.children}];
+  if (!options.slices) return generateTwin(...args);
+  const {budget = 8, now = () => performance.now(),
+    yieldFrame = () => new Promise(resolve => setTimeout(resolve, 0)),
+    isCurrent = () => true, onSlice = null} = options.slices;
+  const steps = generateTwinSteps(...args), model = steps.next().value;
+  // All generated objects stay detached. Discard releases owned resources and
+  // preserves borrowed materials on rejection or cancellation.
+  model.ready = (async () => {
+    try {
+      await yieldFrame(); // paint the pointer preview before any cold generation
+      while (isCurrent()) {
+        const start = now(); let step, count = 0;
+        do { step = steps.next(); ++count; }
+        while (!step.done && isCurrent() && now() - start < budget);
+        onSlice?.({phase: step.done ? 'complete' : step.value, ms: now() - start, steps: count});
+        if (step.done) {
+          // Asset-ready microtasks alone do not let input or paint run. Always
+          // yield between the last generation work and the atomic installation.
+          await yieldFrame();
+          await step.value.ready;
+          if (!isCurrent()) { model.cancelled = true; return; }
+          const built = Object.getOwnPropertyDescriptors(step.value);
+          delete built.ready;
+          Object.defineProperties(model, built);
+          return;
+        }
+        await yieldFrame();
+      }
+      model.cancelled = true;
+    } catch (error) { model.discard(); throw error; }
+    finally { steps.return(); if (model.cancelled) model.discard(); }
+  })();
+  return model;
 }
 
-function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, patch = null } = {}) {
+function generateTwin(...args) {
+  const steps = generateTwinSteps(...args);
+  let step;
+  do { step = steps.next(); } while (!step.done);
+  return step.value;
+}
+
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, patch = null } = {}) {
   const heightAt = createRoofHeightQuery();
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
@@ -1177,6 +1217,18 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
   const ghostEdges = material(() => materials.get('ghostEdges') || new THREE.LineDashedMaterial({ fog: false, color: '#38bdf8', dashSize: 0.4, gapSize: 0.25, transparent: true, opacity: 0.8, depthWrite: false }));
   const pickMaterial = material(() => materials.get('pick') || new THREE.MeshBasicMaterial({ fog: false, side: THREE.DoubleSide }));
   const roomLights = [], levelElevations = {}, notes = [], pendingModels = [];
+  // First checkpoint exposes the owned resources before generation can yield.
+  const partial = {root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry};
+  Object.defineProperty(partial, 'discard', {value() {
+    if (root.userData.disposed) return;
+    const keep = expandKeepMaterials(reuseMaterials?.values() || []), attached = new Set();
+    root.traverse(o => { for (const m of [].concat(o.material || [])) attached.add(m); });
+    disposeObject(root, {keepMaterials: keep});
+    // Cancellation can happen before these materials acquire their first mesh.
+    for (const m of new Set([...materials.values(), ghostEdges, pickMaterial]))
+      if (!keep.has(m) && !attached.has(m)) m.dispose();
+  }});
+  yield partial;
   for (const b of plan.buildings || []) {
     const buildingStart = timing ? performance.now() : 0;
     const buildingMaterials = detail?.materials || 0, buildingBatch = detail?.batch || 0;
@@ -1347,11 +1399,13 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     // the roof's plate also occupies the space above that roof (e.g. L2).
     const floorCutters = roofFloorCutters(b);
     const interior = roofInteriors(ordered, floorCutters);
+    yield 'roof-envelope';
     const envelope = roofEnvelope(sections, { materialKey: roofIdentity, interior }).walled;
     const exclude = sections.map(s => ordered.filter(l => l.elevation >= s.plate)
       .flatMap(l => floorCutters.get(l.id)));
     // Lower slabs survive below upper eaves outside occupied walls; all shell
     // surfaces follow these solid-clipped triangles.
+    yield 'roof-layers';
     const roofLayers = roofEnvelope(sections, { retainLower: true, exclude, materialKey: roofIdentity, interior }).walled;
     const visibleRoof = envelope;
     // Supported groups keep their own batching and floor visibility, with
@@ -1365,6 +1419,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const entry = supportedGroups.get(key); entry.sections.push(section); entry.indices.push(supportedIndices[index]);
     });
     for (const entry of supportedGroups.values()) {
+      yield 'supported-roof';
       const level = levels[entry.sections[0].level] || first;
       if (!supportedLevels.has(level.id)) {
         const group = new THREE.Group();
@@ -1401,14 +1456,17 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
         section: new Int32Array(rows.flatMap(r => Array.from(r.mesh.section, i => r.indices[i]))),
         side: rows.flatMap(r => r.mesh.side), edge: new Int32Array(rows.flatMap(r => Array.from(r.mesh.edge))) };
     };
+    yield 'combined-roof';
     const allEnvelope = combinedRoof('visibleRoof'), allRoofLayers = combinedRoof('roofLayers');
-    const storeyRoofs = new Map(ordered.map(l => {
+    const storeyRoofs = new Map();
+    for (const l of ordered) {
+      yield 'storey-roof';
       const own = sections.filter(s => roofInStorey(s, l));
-      return [l.id, { sections: own,
+      storeyRoofs.set(l.id, { sections: own,
         ceilingSections: sections.filter(s => s.plate > l.elevation + .5),
         positions: new Float32Array([...roofEnvelope(own).walled.positions, ...envelope.positions]),
-        sectionPositions: new Map() }];
-    }));
+        sectionPositions: new Map() });
+    }
     let activePiece = null, activeSurface = null;
     const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map(), roomCoverBounds = new Map();
     const setProxyCover = (proxy, cover, box) => {
@@ -2004,6 +2062,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     });
     // Half-storey knee walls use this same path and retain the roof caps.
     for (const w of b.walls) {
+      yield 'wall';
       if (openingWalls && !openingWalls.has(w.id)) continue;
       if (w.kind === 'separator') continue;
       const l = levels[w.level]; if (!l) continue;
@@ -2263,6 +2322,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       });
     }
     for (let index = 0; index < sections.length; index++) {
+      yield 'roof-section';
       const section = sections[index], positions = [];
       if (patch && !patch.roofs?.has(section.id)) continue;
       const extended = allSections[indices[index]] !== authoredSections[indices[index]];
@@ -2613,6 +2673,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     }
     }
     for (const gable of envelope.gables) {
+      yield 'gable';
       const section = sections[gable.section], [x0, y0, x1, y1] = section.rect;
       if (patch && !patch.roofs?.has(section.id)) continue;
       let carry = null;
@@ -2800,6 +2861,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       || porches.some(po => po.polygon?.length >= 3 && flatCeilingOn(po));
     // A half-storey gets its own outline-based slab just like a full level.
     for (const l of ordered) {
+      yield 'floor';
       const stopLevel = levelSpan(l.id, 'floors');
       use({ ...l, id: `floor:${l.id}` }, 'floor', `floor:${l.id}`);
       const floorOutlines = outlines.get(l.id);
@@ -2807,6 +2869,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       const surfaces = rooms.length ? rooms : floorOutlines.map(polygon => ({ polygon }));
       const holes = stairHoles(b, l);
       for (const room of surfaces) {
+        yield 'room-floor';
         const selected = !patch || (room.id ? patch.rooms.has(room.id) : patch.floors.has(l.id));
         const poly = room.polygon;
         const porch = room.kind === 'porch' && porches.find(po => po.polygon && porchRoom(po) === room);
@@ -2979,6 +3042,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       return porchLines.get(row.porch);
     };
     for (const row of porchEdges) {
+      yield 'porch-edge';
       const {porch,owner,section,axis,low,high,line,wall:aligned} = row, level=levels[row.level] || first, z=beamLine(row);
       const plainSection=section.roof_frame?{...section,roof_frame:null}:section;
       const porchIndex=porches.indexOf(porch),porchId=porch.id || (porch===b.porch?'porch':`porch:${porchIndex}`);
@@ -3076,6 +3140,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       tagPart(mesh(local.roof,roofGeometry(roofFramePositions(section,fascia)),kindMat('fascia',section),null,null,kindRef('fascia',section),'gable-pent-fascia'),'gable-pent-fascia');
     }
     for (const room of b.rooms || []) {
+      yield 'room-ceiling';
       if (patch && !patch.rooms.has(room.id)) continue;
       const level = levels[room.level];
       if (!level || !(room.polygon?.length >= 3)) continue;
@@ -3164,6 +3229,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
     }
     // Stairwell ceilings end
     for (const [index, po] of porches.entries()) {
+      yield 'porch';
       if (!po.polygon) continue;
       const porchId = po === b.porch ? 'porch' : `porch:${index}`;
       if (patch && !patch.porches?.has(po.id || porchId)) continue;
@@ -3451,6 +3517,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
     }
     }
+    yield 'records';
     drawAnchors();
     // Proxies retain identity after settled render meshes are merged. Their
     // layer is never enabled on a rendering camera (including shadow cameras).
@@ -3523,6 +3590,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       }
       pieces.touch();
     }
+    yield 'registered';
     registerRecords();
     // Ghost batching disposes its source meshes. Retain the drawn slab and
     // seams for rain first: legacy ghost awnings still intercepted rain,
@@ -3649,6 +3717,7 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       ++timing.counts.buildings; timing.counts.levels += b.levels.length;
     }
   }
+  yield 'cover';
   // Merge within independently switchable domains, never across a floor cut.
   // Capture the actual roof surfaces, including supported roofs,
   // before material batching loses their independent transforms.
@@ -3729,7 +3798,10 @@ function generateTwin(plan, kit, tier, { showAnchors = false, editableLevel = nu
       eaveAttachmentParts:new Map([...attachments].map(([section,positions])=>[`${b.id}:${roofSurfaces.get(b.id).sections[section].id}`,{section,positions}])),
       eaveAttachments:[...attachments].map(([section,positions])=>({section,positions}))});
   }
-  for (const g of mergeGroups) batch(g, { perPiece: !!editableLevel && g.userData.levelKey === editableLevel });
+  for (const g of mergeGroups) {
+    yield 'batch';
+    batch(g, { perPiece: !!editableLevel && g.userData.levelKey === editableLevel });
+  }
   groups.gableCut.visible = false;
   const updateGhosts = () => ghostBatches.forEach(update => update());
   updateGhosts();

@@ -1154,6 +1154,9 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
       (boundByAtlas?previous.staticKey!==cover.staticKey:previous.staticKey!==cover.staticKey||previous.stamp!==stamp));
     if(mayClip&&!baseGeo.boundingBox)baseGeo.computeBoundingBox();
     const clipChanged=mayClip?(sourceState&&changed?.length?changedEdgesAt(sourceState.cover,cover,baseGeo.boundingBox.clone().applyMatrix4(effective)):changed):EMPTY;
+    // The lazy drip graph can consume a slice on its own. Give the scheduler
+    // a checkpoint before clipping/sampling this receiver on the new graph.
+    if(mayClip)yield o;
     const sameVertices=!newGeometry&&samePositions&&sameCount&&sameFaces&&samePlace&&sameGeometry()&&previous.positionVersion===g.attributes.position.version;
     if(sameVertices&&!previous.invalid){
       if(!g.boundingBox)g.computeBoundingBox();

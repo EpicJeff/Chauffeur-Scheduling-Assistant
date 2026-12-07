@@ -45,6 +45,18 @@ await test('fixture_sliced_exposure_is_byte_exact_and_cancellable',async()=>{
   let paused=true,resumed=false;
   assert.equal(await writeWeatherOpenSliced(copy(),cover,1,null,{isPaused:()=>paused,
    yieldFrame:async()=>{resumed=true;paused=false;}}),true);assert.ok(resumed,'gesture resumes after yielding');
+  // Exercise the entire fixture house too, with its actual detached transform.
+  const houseCopy=()=>{const source=yard.parent.parent;source.updateWorldMatrix(true,true);
+   const root=source.clone(true);root.getObjectByName('yard')?.removeFromParent();
+   root.matrixAutoUpdate=false;root.matrix.copy(source.matrixWorld);
+   root.traverse(o=>{if(o.geometry)o.geometry=o.geometry.clone();});return root;};
+  const houseOne=houseCopy(),houseSliced=houseCopy();writeWeatherOpen(houseOne,cover);
+  let houseYields=0,houseReady=false;
+  const houseWork=writeWeatherOpenSliced(houseSliced,cover,1,null,{budget:0,
+   yieldFrame:async()=>{houseYields++;assert.equal(houseReady,false,'readiness waits for last house slice');}})
+   .then(result=>{houseReady=true;return result;});
+  assert.equal(houseReady,false);assert.equal(await houseWork,true);assert.ok(houseYields>1);
+  assert.deepEqual(bytes(houseSliced),bytes(houseOne),'house exposure is byte exact');
  }finally{v.dispose();}
 });
 await test('yard_idle_and_parity_wait_for_all_exposure_slices',async()=>{
