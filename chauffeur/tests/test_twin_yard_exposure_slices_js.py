@@ -17,9 +17,59 @@ function replaceSource(source,needle,replacement){
  return source.replace(needle,replacement);
 }
 """ + PREFIX + r"""
-const {createSkyCover,writeWeatherOpen,writeWeatherOpenSliced}=await import(file('static/twin/sky/sky_cover.js'));
+const {createSkyCover,writeWeatherOpen,writeWeatherOpenSliced,retainWeatherRanges}=await import(file('static/twin/sky/sky_cover.js'));
 Object.assign(kit,input.houseKit);
 globalThis.__THREE_MESH=T.Mesh;globalThis.__THREE_BOX=T.BoxGeometry;globalThis.__THREE_STD=T.MeshStandardMaterial;
+await test('pending_porch_mask_unions_a_new_opening_buffer_update',()=>{
+ const box=new T.BoxGeometry(1,1,1).toNonIndexed(),count=box.attributes.position.count;
+ const geometry=new T.BufferGeometry();
+ for(const name of ['position','normal']){
+  const attr=box.attributes[name],values=new Float32Array(attr.array.length*2);values.set(attr.array);values.set(attr.array,attr.array.length);
+  if(name==='position')for(let i=count;i<count*2;i++)values[i*3]+=10;
+  geometry.setAttribute(name,new T.BufferAttribute(values,3));
+ }
+ const mesh=new T.Mesh(geometry,new T.MeshStandardMaterial());new T.Group().add(mesh);
+ mesh.userData.kind='trim';mesh.userData.snapRanges=[{buildingId:'b',pieceId:'porch',kind:'porch',start:0,count},
+  {buildingId:'b',pieceId:'opening',kind:'opening',start:count,count}];
+ const cover={key:'mask-union',staticKey:'mask-union',staticOpen:x=>x>5?1:0,slabOpen:()=>1};
+ writeWeatherOpen(mesh,cover);
+ assert.ok([...geometry.attributes.weatherOpen.array.slice(count)].every(v=>v===1),'opening starts exposed');
+ const retain=retainWeatherRanges(mesh,new Set(['b:porch']));assert.ok(retain);retain();
+ const position=geometry.attributes.position;
+ for(let i=count;i<count*2;i++)position.setX(i,position.getX(i)-10);
+ position.addUpdateRange(count*3,count*3);position.needsUpdate=true;
+ writeWeatherOpen(mesh,cover);
+ assert.ok([...geometry.attributes.weatherOpen.array].every(v=>v===0),'both the pending porch and newer opening receive exact samples');
+ box.dispose();geometry.dispose();mesh.material.dispose();
+});
+await test('receiver_clipping_prepares_the_lazy_drip_graph_in_slices',async()=>{
+ const root=new T.Mesh(new T.BoxGeometry(4,1,4),new T.MeshStandardMaterial());root.userData.kind='porch';
+ let prepared=false,yields=0;
+ const cover={key:'lazy-clip',staticKey:'lazy-clip',bounds:{x0:-10,x1:10,z0:-10,z1:10,top:10},staticOpen:()=>1,slabOpen:()=>1,
+  edgeSteps:function*(){if(prepared)return;for(let i=0;i<20;i++)yield;prepared=true;},
+  clipEdges:()=>{assert.ok(prepared,'receiver cannot synchronously build the cold graph');return {outer:[],outerGrid:new Map(),edgeCell:2};}};
+ assert.equal(await writeWeatherOpenSliced(root,cover,1,null,{budget:0,yieldFrame:async()=>{yields++;}}),true);
+ assert.ok(yields>=20,'graph preparation participates in the exposure budget');
+});
+await test('detached_bake_transform_matches_parented_sampling_without_per_step_matrix_walks',async()=>{
+ const root=new T.Group(),child=new T.Group();root.add(child);child.position.set(4,2,3);child.rotation.y=.3;
+ child.add(new T.Mesh(new T.BoxGeometry(4,4,4),new T.MeshStandardMaterial()));
+ const matrix=new T.Matrix4().compose(new T.Vector3(20,3,10),new T.Quaternion().setFromAxisAngle(new T.Vector3(0,1,0),.4),new T.Vector3(.3048,.3048,.3048));
+ const cold=root.clone(true);cold.traverse(o=>{if(o.geometry)o.geometry=o.geometry.clone();});
+ cold.matrixAutoUpdate=false;cold.matrix.copy(matrix);cold.matrixWorldNeedsUpdate=true;
+ const samples=()=>{const cover=createSkyCover(input.plan,new Map()),points=[];
+  cover.staticOpen=(...p)=>{points.push(p);return p[0]>20?.5:1;};return {cover,points};};
+ const expected=samples();writeWeatherOpen(cold,expected.cover);
+ const actual=samples(),before=root.matrix.clone();let walks=0;
+ const update=root.updateWorldMatrix.bind(root);root.updateWorldMatrix=(...args)=>{walks++;return update(...args);};
+ assert.equal(await writeWeatherOpenSliced(root,actual.cover,1,null,{matrixWorld:matrix,budget:0,yieldFrame:async()=>{
+  assert.deepEqual(root.matrix,before,'neutral transform is unchanged between slices');
+ }}),true);
+ assert.equal(walks,1,'one initial matrix walk, independent of the number of checkpoints');
+ assert.equal(actual.points.length,expected.points.length);
+ actual.points.forEach((p,i)=>p.forEach((v,j)=>assert.ok(typeof v==='number'?Math.abs(v-expected.points[i][j])<1e-10:v===expected.points[i][j],JSON.stringify({i,j,actual:v,expected:expected.points[i][j]}))));
+ assert.deepEqual([...child.children[0].geometry.attributes.weatherOpen.array],[...cold.children[0].children[0].geometry.attributes.weatherOpen.array]);
+});
 await test('fixture_sliced_exposure_is_byte_exact_and_cancellable',async()=>{
  const v=await mount(input.plan);
  try{
@@ -92,6 +142,12 @@ await test('new_overlapping_writer_cancels_before_reusing_partial_samples',async
  assert.equal(await writeWeatherOpenSliced(root,cover),true,'new ancestor writer supersedes it');
  resume();assert.equal(await older,false);
  assert.deepEqual([...mesh.geometry.attributes.weatherOpen.array],[...cold.children[0].children[0].geometry.attributes.weatherOpen.array]);
+ // An opening's immediate writer must supersede the older house iterator too.
+ let resumeSync;const syncGate=new Promise(r=>resumeSync=r);
+ const suspended=writeWeatherOpenSliced(root,{...cover,key:'before-opening',staticKey:'before-opening',staticOpen:()=>0},1,null,
+  {budget:0,yieldFrame:()=>syncGate});
+ writeWeatherOpen(child,cover);resumeSync();assert.equal(await suspended,false,'synchronous opening write owns its new samples');
+ assert.deepEqual([...mesh.geometry.attributes.weatherOpen.array],[...cold.children[0].children[0].geometry.attributes.weatherOpen.array]);
  // Excluded subtrees have independent lanes; neither cancels the other.
  let release;const pause=new Promise(r=>release=r);
  const yard=writeWeatherOpenSliced(child,cover,1,null,{budget:0,yieldFrame:()=>pause});
@@ -113,7 +169,14 @@ await test('adopting_a_new_yard_does_not_cancel_the_house_writer',async()=>{
  const mesh=new T.Mesh(new T.BoxGeometry(2,2,2),house.material);yard.add(mesh);root.add(yard);
  const cold=root.clone(true);cold.traverse(o=>{if(o.geometry)o.geometry=o.geometry.clone();});writeWeatherOpen(cold,cover);
  assert.equal(await writeWeatherOpenSliced(yard,cover),true,'adopted yard has its own writer');
+ // Force a fresh sample if the house visitor enters the adopted yard. Correct
+ // cached output alone would also pass with a stale exclusion snapshot.
+ const position=mesh.geometry.attributes.position;
+ mesh.geometry.setAttribute('position',position.clone());
+ let yardSamples=0;const sample=cover.staticOpen;
+ cover.staticOpen=(x,y,z,...args)=>{if(Math.abs(x)<=1&&Math.abs(y)<=1&&Math.abs(z)<=1)yardSamples++;return sample(x,y,z,...args);};
  release();assert.equal(await houseWork,true,'yard swap never cancels in-flight house work');
+ cover.staticOpen=sample;assert.equal(yardSamples,0,'house visit skips the new yard before cover sampling');
  const values=r=>{const rows=[];r.traverse(o=>{if(o.isMesh)rows.push([...o.geometry.attributes.weatherOpen.array]);});return rows;};
  assert.deepEqual(values(root),values(cold),'house and adopted yard equal one exposure pass');
 });

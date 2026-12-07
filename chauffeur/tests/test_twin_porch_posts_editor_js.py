@@ -65,7 +65,16 @@ const { postRoofReason, postRoofDisabledReason } = await import(file('static/twi
 const { materialsInSelection, replacementOperations, sharedMaterialRows } = await import(file('static/twin/editor/selection_materials.js'));
 
 const near = (a, b, tol = 1e-4) => assert.ok(Math.abs(a - b) <= tol, `${a} near ${b}`);
-const flush = async () => { await new Promise(r => setTimeout(r, 0)); await new Promise(r => setTimeout(r, 0)); };
+const harnessViews = new Set();
+const flush = async () => {
+  await new Promise(r => setTimeout(r, 0)); await new Promise(r => setTimeout(r, 0));
+  // Saved porch edits now generate in slices. Wait for scene work, while a
+  // deliberately suspended server save or an active preview stays independent.
+  for(let i=0;[...harnessViews].some(v=>v.houseSettling||v.exposureSettling);i++){
+    assert.ok(i<2000,'porch scene work finishes');await new Promise(r=>setTimeout(r,5));
+  }
+  await new Promise(r=>setTimeout(r,0));
+};
 
 const household = input.household;
 const baseKit = input.kit;
@@ -111,6 +120,7 @@ async function mountRealEditor(initialPlan, { canEditFn = () => true } = {}) {
   let plan = structuredClone(initialPlan);
   const view = await mountTwin(sceneHost, { plan, kit: kit(), tier: 'high', bake: false, preserveCamera: true });
   while (!view.ready) await new Promise(r => setTimeout(r, 1));
+  harnessViews.add(view);
   const canvas = view.renderer3.domElement;
   canvas.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 });
   canvas.setPointerCapture = () => {}; canvas.releasePointerCapture = () => {}; canvas.hasPointerCapture = () => false;
@@ -164,7 +174,7 @@ async function mountRealEditor(initialPlan, { canEditFn = () => true } = {}) {
     setPlanOnly: p => { plan = p; },
     setOnOp: fn => { onOpHook = fn; },
     ops, alerts, confirms, view, tools, library, dock, visibility, canvas, propsScroll, pointer, clickCanvas, abort,
-    dispose: () => { abort.abort(); dock.dispose(); view.dispose(); },
+    dispose: () => { harnessViews.delete(view); abort.abort(); dock.dispose(); view.dispose(); },
   };
 }
 
@@ -808,6 +818,8 @@ await test('fix4_applyLocal_card_arrow_size_all_and_undo_do_not_rebuild', async 
     const drawnBeforeGizmo=drawn();
     const surface=h.view.roofSurfaces.get(b.id),refreshCover=surface.refreshPostCover;
     let coverRefreshes=0;surface.refreshPostCover=function(...args){coverRefreshes++;return refreshCover.apply(this,args);};
+    const releasePaths=[],settle=h.view.settle.bind(h.view);
+    h.view.settle=async(...args)=>{const result=await settle(...args);releasePaths.push(result.path);return result;};
     const mx=h.tools.gizmo.handles().find(h=>h.kind==='gizmo_move_x');assert.ok(mx);
     const point=(at)=>h.view.screenOfFloor(at[0],at[1],`${b.id}:L1`);
     const event=(at)=>{const p=point(at);return {clientX:p[0],clientY:p[1],button:0};};
@@ -817,7 +829,8 @@ await test('fix4_applyLocal_card_arrow_size_all_and_undo_do_not_rebuild', async 
     assert.notDeepEqual(drawn(),drawnBeforeGizmo,'gizmo moves the drawn post before release');
     assert.equal(coverRefreshes,0,'gizmo frames defer cover sampling');
     await h.tools.gizmo.finish(false);await flush();assert.equal(rebuilds,0,'gizmo release must not rebuild');
-    assert.equal(coverRefreshes,1,'gizmo release refreshes cover once');
+    assert.equal(coverRefreshes,0,'gizmo release uses cold cover rather than the old deform callback');
+    assert.deepEqual(releasePaths,['patch'],'one porch patch pays gizmo cover debt');
     const handles=createHandles({view:h.view,getPlan:h.getPlan,getSelection:()=>({kind:'porch_post',id:'post:patio:0',building:b.id}),canEdit:()=>true,drag:{},signal:h.abort.signal,
       onCommit:async op=>{const next=applyLocal(h.getPlan(),op).plan;await h.view.settle(next);h.setPlanOnly(next);}});
     const ph={...handles.handles().find(h=>h.kind==='porch_post'),building:b.id,level:'L1'};assert.equal(ph.kind,'porch_post');
@@ -826,9 +839,10 @@ await test('fix4_applyLocal_card_arrow_size_all_and_undo_do_not_rebuild', async 
     assert.ok(handles.begin(event(ph.at),ph));handles.update(event([ph.at[0]+1,ph.at[1],ph.at[2]]),{free:true});
     assert.notDeepEqual([...proxy().geometry.attributes.position.array],beforeHandle,'handle moves the post mesh live');
     assert.notDeepEqual(drawn(),drawnBeforeHandle,'handle moves the drawn post before release');
-    assert.equal(coverRefreshes,1,'handle frames defer cover sampling');
+    assert.equal(coverRefreshes,0,'handle frames defer cover sampling');
     await handles.finish(false);assert.equal(rebuilds,0,'handle release must not rebuild');
-    assert.equal(coverRefreshes,2,'handle release refreshes cover once');
+    assert.equal(coverRefreshes,0,'handle release uses cold cover');
+    assert.deepEqual(releasePaths,['patch','patch'],'one porch patch per release');
     const beforeCancel=[...proxy().geometry.attributes.position.array];
     const cancelHandle={...handles.handles().find(h=>h.kind==='porch_post'),building:b.id,level:'L1'};
     handles.begin(event(cancelHandle.at),cancelHandle);handles.update(event([cancelHandle.at[0]+1,cancelHandle.at[1],cancelHandle.at[2]]),{free:true});

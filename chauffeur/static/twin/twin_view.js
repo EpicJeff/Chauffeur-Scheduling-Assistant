@@ -2326,6 +2326,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           for (const object of objects) captureBakeMaterials(object);
           entry.model.stale = true;
           pendingStructurePlans.delete(id); pendingStructureScopes.delete(id); resolvedStructureScopes.delete(id); pendingItemPlans.delete(id);
+          pendingPostCover.delete(id);
           patch.discard ? patch.discard() : disposeObject(patch.root, {keepMaterials: new Set([...entry.model.materials.values(), ...twin.materials.values()])});
         }
         twin.skyCover = createSkyCover(nextPlan, twin.roofSurfaces);
@@ -2405,6 +2406,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         await new Promise(resolve => setTimeout(resolve, 0));
         if (!await writeWeatherOpenSliced(root, cover, 1, null, {
           exclude: () => yardGroup,
+          prepareEdges: [...structuralPatches.values()].some(scope => scope.porches.size)
+            && (typeof globalThis.requestIdleCallback === 'function' || !view.weather?.neutral
+              && (view.weather?.rate > 0 || view.weather?.wetness > 0 || view.weather?.puddles > 0)),
           isCurrent: () => !disposed && version === revision && plan === nextPlan
             && [...stamps].every(([id, stamp]) => openingVersions.get(id) === stamp),
           isPaused: () => !!view.isGestureActive?.(),

@@ -41,10 +41,77 @@ DRIVER = replace_checked(DRIVER, "  return url.startsWith('file:')", r"""
   }
   return url.startsWith('file:')""")
 DRIVER += r"""
-const {structurePatch}=await import(file('static/twin/structure_patch.js'));
+const {structurePatch,structureGuttersCovered}=await import(file('static/twin/structure_patch.js'));
 const {buildStructurePatch}=await import(file('static/twin/twin_generator.js'));
 const {buildingBase}=await import(file('static/twin/twin_ground.js'));
 const {createDrag}=await import(file('static/twin/editor/drag.js'));
+await test('porch_only_changes_own_complete_assemblies_without_unrelated_rooms',()=>{
+ for(const field of ['columns','stairs','screened','porch_beam'])for(const collection of ['porch','porches','porches_detail']){
+  input.case='set_porch_beam_room';const b=corpusFixture().buildings[0];delete input.case;
+  const porch=b.porches[0];delete b.porches;
+  b[collection]=collection==='porch'?porch:[porch];
+  b.rooms.push({id:'unrelated',level:'L1',walls:['remote'],polygon:[[12,-5],[24,-5],[24,0],[12,0]]});
+  const next=structuredClone(b),p=collection==='porch'?next.porch:next[collection][0];
+  if(field==='columns')p.columns.push({id:'new-post',at:[6,-5],size:.5});
+  else if(field==='stairs')p.stairs=[{id:'new-stair',at:[6,-5],width_ft:3}];
+  else p[field]=true;
+  // The fixture does not store porch_beam, so either boolean is a real edit.
+  const scope=structurePatch(b,next);
+  assert.ok(scope,collection+' '+field);assert.equal(scope.fallback,null);
+  assert.ok(scope.porches.has('porch'));assert.ok(scope.rooms.has('porch'));
+  assert.ok(scope.roofs.has('porch-roof'),'roof over the changed porch');
+  assert.equal(scope.rooms.has('unrelated'),false,'no level-wide room ownership');
+  const unsupported=structuredClone(next),changed=collection==='porch'?unsupported.porch:unsupported[collection][0];
+  changed.floor=3;
+  assert.equal(structurePatch(b,unsupported).fallback,'porch configuration changes','unproven porch settings keep a named fallback');
+ }
+});
+await test('room_kind_conversion_owns_the_created_porch_details',()=>{
+ const p=corpusFixture(),next=applyLocal(p,{op:'set_room_kind',building:'a',room:'room',kind:'porch'}).plan;
+ const scope=structurePatch(p.buildings[0],next.buildings[0]);assert.equal(scope.fallback,null);
+ assert.ok(scope.porches.has('room'));assert.ok(scope.rooms.has('room'));
+ for(let i=0;i<4;i++)assert.ok(scope.owners.has(`post:room:${i}`),'new post owner '+i);
+});
+await test('room_owned_beam_switch_does_not_scope_the_adjacent_house_room',()=>{
+ input.case='set_porch_beam_room';const b=corpusFixture().buildings[0];delete input.case;
+ const next=structuredClone(b);next.rooms.find(r=>r.id==='porch').porch_beam=false;
+ const scope=structurePatch(b,next);assert.equal(scope.fallback,null);
+ assert.ok(scope.porches.has('porch'));assert.ok(scope.rooms.has('porch'));assert.ok(scope.roofs.has('porch-roof'));
+ assert.equal(scope.rooms.has('room'),false,'beam switch is not a topology change');
+});
+await test('porch_post_closes_over_all_sections_of_the_roof_group',()=>{
+ input.case='set_porch_beam_room';const b=corpusFixture().buildings[0];delete input.case;
+ b.roof.sections=b.roof.sections.filter(s=>s.id!=='porch-roof');
+ b.roof.sections.push({id:'leg-a',roof:'leg-a',roof_group:'porch',level:'L1',kind:'shed',rect:[0,-5,6,0],plate:8,pitch:4,low_side:'y0'},
+  {id:'leg-b',roof:'leg-b',roof_group:'porch',level:'L1',kind:'shed',rect:[6,-5,12,0],plate:8,pitch:4,low_side:'y0'});
+ const next=structuredClone(b);next.porches[0].columns[0].at[0]+=1;
+ const scope=structurePatch(b,next);assert.equal(scope.fallback,null);
+ for(const id of ['leg-a','leg-b'])assert.ok(scope.roofs.has(id),'roof group includes '+id);
+ const placement=roof=>({runs:[{id:'run',building:b.id,segments:[{roof}]}],spouts:[{id:'spout',run:'run',edge:{roof}}]});
+ assert.equal(structureGuttersCovered(placement('leg-a'),placement('leg-b'),b,next,scope),true,'both roof legs own drainage');
+ assert.equal(structureGuttersCovered(placement('leg-a'),placement('unrelated'),b,next,scope),false,'outside drainage still falls back');
+});
+await test('roof_closure_uses_the_same_unit_key_beyond_spatial_join_reach',()=>{
+ const b=corpusFixture().buildings[0];b.porches=[];
+ b.roof.sections=[{id:'near',roof:'near',roof_group:'unit',level:'L1',kind:'shed',rect:[0,-5,12,0],plate:8,pitch:4,low_side:'y0'},
+  {id:'far',roof:'far',roof_group:'unit',level:'L1',kind:'shed',rect:[80,-5,92,0],plate:8,pitch:4,low_side:'y0'}];
+ const next=structuredClone(b);next.walls.find(w=>w.id==='w0').thickness=.8;
+ const scope=structurePatch(b,next);assert.equal(scope.fallback,null);
+ assert.ok(scope.roofs.has('near'));assert.ok(scope.roofs.has('far'),'unit closure is not just a bounds overlap');
+});
+await test('gable_end_only_edit_includes_the_supplying_wall_and_porch',()=>{
+ input.case='set_gable_ends';const b=corpusFixture().buildings[0];delete input.case;
+ const next=structuredClone(b);
+ next.roof.sections.find(s=>s.id==='porch-roof').gable_ends={y0:'closed'};
+ next.roofs.find(s=>s.id==='porch-roof').gable_ends={y0:'closed'};
+ const scope=structurePatch(b,next);assert.equal(scope.fallback,null);
+ assert.ok(scope.porches.has('porch'));assert.ok(scope.roofs.has('porch-roof'));
+ assert.ok(scope.walls.has('end-source'),'short supplying wall is a read dependency');
+ const unsupported=structuredClone(next);unsupported.roof.sections.find(s=>s.id==='porch-roof').pitch=10;
+ assert.equal(structurePatch(b,unsupported).fallback,'roof changes','other roof settings still refuse');
+ const moved=structuredClone(next);moved.roof.sections.find(s=>s.id==='porch-roof').rect[0]-=1;
+ assert.equal(structurePatch(b,moved).fallback,'roof changes','gable edit cannot swallow an explicit roof move');
+});
 await test('room_bounds_include_touching_wall_faces_on_every_axis_and_end',()=>{
  for(const axis of [0,1])for(const end of [-1,1])for(const reverse of [false,true])for(const thickness of [.5,1]){
   // Explicit topology prevents the legacy all-walls-on-level safety net from

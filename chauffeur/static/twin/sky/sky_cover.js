@@ -16,6 +16,17 @@ const coverIds=new WeakMap();let nextCoverId=0;
 const changes=new WeakMap();
 const edgeCaches=new WeakMap();
 const exposureWriters=new Set();
+const containsWriterRoot=(parent,child)=>{for(let o=child;o;o=o.parent)if(o===parent)return true;return false;};
+function overlapsWriter(a,b){
+  const exclude=typeof a.exclude==='function'?a.exclude():a.exclude;
+  return containsWriterRoot(a.root,b.root)&&!(exclude&&containsWriterRoot(exclude,b.root));
+}
+function supersedeWeatherWriters(writer){
+  for(const previous of exposureWriters)if(overlapsWriter(writer,previous)||overlapsWriter(previous,writer)){
+    previous.cancelled=true;
+    previous.steps.return(); // Forget partial samples BEFORE the new writer certifies them.
+  }
+}
 const edgeChanges=new WeakMap();
 const coverGeometry=new WeakMap(),edgePieces=new WeakMap(),reusePieces=new WeakMap();
 const edgeSafety=new WeakMap(),edgeRaw=new WeakMap();
@@ -144,14 +155,18 @@ function canClip(g,o) {
   const ranges=o.userData.snapRanges||g.userData.snapRanges;
   return !ranges||ranges.some(r=>r.kind==='porch'||r.kind==='deck');
 }
+function seedEdgeReuse(before,after) {
+  if(edgeCaches.has(after))return;
+  const equalProjection=sameProjection(before,after);
+  if(edgePieces.has(before))reusePieces.set(after,{pieces:edgePieces.get(before),raw:edgeRaw.get(before),
+    safe:equalProjection&&edgeSafety.get(before)!==false,dirty:equalProjection?null:changedCover(before,after),heightDirty:changedCover(before,after)});
+}
 function changedEdges(before,after) {
   before=stateOf(before);after=stateOf(after);
   const id=coverIds.get(before),cached=edgeChanges.get(after);
   if(cached&&cached.id===id)return cached.boxes;
-  const equalProjection=sameProjection(before,after);
   edgesOf(before);
-  if(edgePieces.has(before))reusePieces.set(after,{pieces:edgePieces.get(before),raw:edgeRaw.get(before),
-    safe:equalProjection&&edgeSafety.get(before)!==false,dirty:equalProjection?null:changedCover(before,after),heightDirty:changedCover(before,after)});
+  seedEdgeReuse(before,after);
   if(!edgesOf(before)||!edgesOf(after))return null;
   const entries=cover=>new Map(edgesOf(cover).outer.map(e=>[JSON.stringify({...e,highY:0,lowY:0}),e]));
   const a=entries(before),b=entries(after),boxes=[];
@@ -731,7 +746,7 @@ function polyXzArea(poly) {
 // edges or long slab triangles. Preserves indexing on indexed ground meshes so
 // only triangles crossing an eave allocate new vertices. Returns null when no
 // triangle crosses a boundary.
-function clipHorizontalToCover(g,o,effective,cover) {
+function* clipHorizontalToCover(g,o,effective,cover) {
   if(!cover.clipEdges||!cover.bounds||!Number.isFinite(cover.bounds.x0))return null;
   if(!canClip(g,o))return null;
   let yardPart=null;
@@ -740,6 +755,7 @@ function clipHorizontalToCover(g,o,effective,cover) {
   if(!g.boundingBox)g.computeBoundingBox();
   const b=g.boundingBox.clone().applyMatrix4(effective),cb=cover.bounds;
   if(b.max.x<cb.x0-EDGE||b.min.x>cb.x1+EDGE||b.max.z<cb.z0-EDGE||b.min.z>cb.z1+EDGE||b.min.y>=cb.top-EPS)return null;
+  if(cover.edgeSteps)yield* cover.edgeSteps();
   const {outer,outerGrid,edgeCell}=cover.clipEdges();
   if(!outer.length)return null;
   const posAttr=g.attributes.position,index=g.index,triCount=(index?index.count:posAttr.count)/3;
@@ -755,6 +771,7 @@ function clipHorizontalToCover(g,o,effective,cover) {
   const em=effective.elements;
   const m0=em[0],m1=em[1],m2=em[2],m4=em[4],m5=em[5],m6=em[6],m8=em[8],m9=em[9],m10=em[10],m12=em[12],m13=em[13],m14=em[14];
   for(let i=0;i<vCount;i++){
+    if(i&&i%256===0)yield o;
     const lx=posAttr.getX(i),ly=posAttr.getY(i),lz=posAttr.getZ(i);
     wx[i]=m0*lx+m4*ly+m8*lz+m12;wy[i]=m1*lx+m5*ly+m9*lz+m13;wz[i]=m2*lx+m6*ly+m10*lz+m14;
   }
@@ -800,6 +817,7 @@ function clipHorizontalToCover(g,o,effective,cover) {
   const splitMask=new Uint8Array(triCount);
   let splitCount=0,ri=0;
   for(let f=0;f<triCount;f++){
+    if(f&&f%64===0)yield o;
     if(sortedRanges){
       while(ri<sortedRanges.length&&f*3>=sortedRanges[ri].start+sortedRanges[ri].count)ri++;
       const r=ri<sortedRanges.length&&f*3>=sortedRanges[ri].start?sortedRanges[ri]:null;
@@ -885,6 +903,7 @@ function clipHorizontalToCover(g,o,effective,cover) {
     const origVerts=posAttr.count,extra=attrs.map(()=>[]),newIndices=[];
     let nextVert=origVerts;
     for(let f=0;f<triCount;f++){
+      if(f&&f%64===0)yield o;
       const i0=index.getX(f*3),i1=index.getX(f*3+1),i2=index.getX(f*3+2);
       if(!splitMask[f]){newIndices.push(i0,i1,i2);continue;}
       for(const [a,b,c] of clipTri(i0,i1,i2)){
@@ -920,6 +939,7 @@ function clipHorizontalToCover(g,o,effective,cover) {
   const newRanges=sortedRanges?sortedRanges.map(r=>({...r,start:0,count:0})):null;
   ri=0;let activeRange=-1;
   for(let f=0;f<triCount;f++){
+    if(f&&f%64===0)yield o;
     if(sortedRanges){
       while(ri<sortedRanges.length&&f*3>=sortedRanges[ri].start+sortedRanges[ri].count)ri++;
       const inRange=ri<sortedRanges.length&&f*3>=sortedRanges[ri].start?ri:-1;
@@ -988,8 +1008,9 @@ export function retainWeatherRanges(object, replaced) {
 
 // Run only at generation, adoption, late import or editor deformation. Each
 // instance has its own exposure; regular batches retain one float per vertex.
-export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{exclude=null}={}) {
-  for (const _ of weatherOpenSteps(root,cover,worldScale,previousRoot,{exclude})) { /* synchronous cold build */ }
+export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{exclude=null,matrixWorld=null}={}) {
+  supersedeWeatherWriters({root,exclude});
+  for (const _ of weatherOpenSteps(root,cover,worldScale,previousRoot,{exclude,matrixWorld})) { /* synchronous cold build */ }
 }
 
 // One iterator owns all scratch/cache state, including the neutral bake copy.
@@ -1002,19 +1023,9 @@ export async function writeWeatherOpenSliced(root,cover,worldScale=1,previousRoo
   isCurrent=()=>true,isPaused=()=>false,onSlice=null,prepareEdges=false,...options
 }={}) {
   const steps=weatherOpenSteps(root,cover,worldScale,previousRoot,options);
-  const contains=(parent,child)=>{for(let o=child;o;o=o.parent)if(o===parent)return true;return false;};
   const writer={root,exclude:options.exclude,steps,cancelled:false};
   // A yard may be replaced while a house writer yields; resolve its current root.
-  const overlaps=(a,b)=>{
-    const exclude=typeof a.exclude==='function'?a.exclude():a.exclude;
-    return contains(a.root,b.root)&&!(exclude&&contains(exclude,b.root));
-  };
-  for(const previous of exposureWriters) {
-    if(overlaps(writer,previous)||overlaps(previous,writer)) {
-      previous.cancelled=true;
-      previous.steps.return(); // Forget partial samples before the new writer starts.
-    }
-  }
+  supersedeWeatherWriters(writer);
   exposureWriters.add(writer);
   const current=isCurrent;
   isCurrent=()=>!writer.cancelled&&current();
@@ -1059,10 +1070,14 @@ export async function writeWeatherOpenSliced(root,cover,worldScale=1,previousRoo
   } finally { steps.return();exposureWriters.delete(writer); }
 }
 
-export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exclude=null}={}) {
+export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exclude=null,matrixWorld=null}={}) {
   const coverState=coverStates.get(cover);
   if(coverState&&!coverState.ref)coverState.ref=new WeakRef(cover);
   root.updateWorldMatrix(true,true);
+  // Detached neutral yards sample in the drawn yard's frame without mutating
+  // and restoring their entire hierarchy at every vertex checkpoint.
+  const frame=matrixWorld ? matrixWorld.clone().multiply(root.matrixWorld.clone().invert()) : null;
+  const worldOf=o=>frame ? new THREE.Matrix4().multiplyMatrices(frame,o.matrixWorld) : o.matrixWorld;
   const p=new THREE.Vector3(),n=new THREE.Vector3(),matrix=new THREE.Matrix4(),normal=new THREE.Matrix3(),effective=new THREE.Matrix4();
   const candidates=new Map(),sampleBuckets=new Map(),sampleGroups=new WeakMap(),samples=new Map(),rangeSources=new Map();
   const buildingOf=o=>{
@@ -1126,10 +1141,12 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
   };
   function* visit(o){if(o===(typeof exclude==='function'?exclude():exclude))return;yield o;for(const child of o.children)yield* visit(child);}
   function* writeObject(o) {
+    const world=worldOf(o);
     if(o.userData.fixtureModel && !o.layers.isEnabled(31)){
       // Small fixtures use one world-space bounds-centre sample per copy.
       // Batches receive that scalar through this copy's weatherOpen ranges.
       const box=new THREE.Box3().setFromObject(o);
+      if(frame)box.applyMatrix4(frame);
       box.getCenter(p).multiplyScalar(worldScale);
       const open=box.isEmpty()?0:cover.staticOpen(p.x,p.y,p.z,false);
       setFixtureWeatherOpen(o,open?open*cover.slabOpen(p.x,p.y,p.z):0);
@@ -1144,7 +1161,7 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     // has the same effective transform, so adoption reuses the build's samples
     // instead of resampling every vertex (owner startup trace 2026-11-20). The
     // samples themselves are computed exactly as before.
-    effective.makeScale(worldScale,worldScale,worldScale).multiply(o.matrixWorld);
+    effective.makeScale(worldScale,worldScale,worldScale).multiply(world);
     // Deeper children multiply in a different order before and after adoption;
     // ten significant digits absorb that last-bit difference (a miss resamples).
     const transform=[o.instanceMatrix?.version,...effective.elements.map(v=>+v.toPrecision(10))].join(',');
@@ -1223,6 +1240,14 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     const mayClip=clips&&!(sameClippedGeo&&!isOurClipped)&&(!previous||newGeometry||
       (boundByAtlas?previous.staticKey!==cover.staticKey:previous.staticKey!==cover.staticKey||previous.stamp!==stamp));
     if(mayClip&&!baseGeo.boundingBox)baseGeo.computeBoundingBox();
+    if(mayClip&&sourceState&&changed?.length&&intersects(baseGeo.boundingBox.clone().applyMatrix4(effective),possibleEdgeChanges(sourceState.cover,cover))){
+      // Comparing drip lines can lazily build either snapshot's entire graph.
+      // Prepare both through their resumable writer before the synchronous read.
+      const previousCover=sourceState.cover.ref?.deref()||sourceState.cover;
+      if(previousCover.edgeSteps)yield* previousCover.edgeSteps();
+      seedEdgeReuse(stateOf(sourceState.cover),stateOf(cover));
+      if(cover.edgeSteps)yield* cover.edgeSteps();
+    }
     const clipChanged=mayClip?(sourceState&&changed?.length?changedEdgesAt(sourceState.cover,cover,baseGeo.boundingBox.clone().applyMatrix4(effective)):changed):EMPTY;
     // The lazy drip graph can consume a slice on its own. Give the scheduler
     // a checkpoint before clipping/sampling this receiver on the new graph.
@@ -1237,7 +1262,7 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
         if(matched){
           const attribute=previous.attribute.clone();g.setAttribute('weatherOpen',attribute);
           written.set(o,{...previous,geometry:g,attribute,cover:stateOf(cover),coverKey:cover.key,staticKey:cover.staticKey,stamp,
-            base:previous.base.slice(),faces:previous.faces.slice(),world:o.matrixWorld.clone(),worldScale,
+            base:previous.base.slice(),faces:previous.faces.slice(),world:world.clone(),worldScale,
             position:g.attributes.position,
             normal:g.attributes.normal,normalVersion:g.attributes.normal?.version,kinds});
         }else{previous.cover=stateOf(cover);previous.coverKey=cover.key;previous.staticKey=cover.staticKey;previous.stamp=stamp;}
@@ -1252,9 +1277,13 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
       if(shouldClip){
         matched=false; // Only exact point checks may transfer samples across a new clip decision.
         const origSnap=isOurClipped||boundByAtlas?savedBase.snapRanges:(o.userData.snapRanges?o.userData.snapRanges.map(r=>({...r})):null);
-        if(origSnap&&o.userData.snapRanges)o.userData.snapRanges=origSnap.map(r=>({...r}));
-        const clipped=clipHorizontalToCover(baseGeo,o,effective,cover);
+        // A sliced cold graph must not expose base ownership ranges while
+        // the drawn mesh still has its old clipped triangles.
+        const receiver=Object.create(o);
+        receiver.userData={...o.userData,...(origSnap?{snapRanges:origSnap.map(r=>({...r}))}:{})};
+        const clipped=yield* clipHorizontalToCover(baseGeo,receiver,effective,cover);
         if(clipped){
+          if(receiver.userData.snapRanges)o.userData.snapRanges=receiver.userData.snapRanges;
           if(isOurClipped||boundByAtlas)g.dispose();
           let yardPart=null;
           for(let node=o;node;node=node.parent)if(node.userData?.yardPart){yardPart=node.userData.yardPart;break;}
@@ -1282,7 +1311,7 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
       attribute=new (o.isInstancedMesh?THREE.InstancedBufferAttribute:THREE.BufferAttribute)(new Float32Array(count),1);
       g.setAttribute('weatherOpen',attribute);
     }
-    normal.getNormalMatrix(o.matrixWorld);
+    normal.getNormalMatrix(world);
     const ranges=[...(o.userData.snapRanges||g.userData.snapRanges||[])].sort((a,b)=>a.start-b.start);
     let rangeIndex=0;
     const directRanges=new Map(),oldPoint=new THREE.Vector3();
@@ -1312,17 +1341,19 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     const base=reuse?(matched?previous.base.slice():previous.base):new Float32Array(count),faces=reuse?(matched?previous.faces.slice():previous.faces):new Uint8Array(count);
     const moved=!reuse||previous.positionVersion!==g.attributes.position.version||!!previous.invalid;
     let dirty=null;
-    if(reuse&&previous.invalid)dirty=previous.invalid;
-    else if(reuse&&moved&&!o.isInstancedMesh&&g.attributes.position.updateRanges.length){
-      dirty=new Uint8Array(count);
+    if(reuse&&previous.invalid)dirty=previous.invalid.slice();
+    if(reuse&&moved&&!o.isInstancedMesh&&g.attributes.position.updateRanges.length){
+      // A newer opening recut can arrive before a porch patch has paid its
+      // invalid ranges. Both sets of vertices owe samples on that shared batch.
+      dirty ||= new Uint8Array(count);
       for(const r of g.attributes.position.updateRanges)dirty.fill(1,Math.max(0,Math.floor(r.start/3)),Math.min(count,Math.ceil((r.start+r.count)/3)));
     }
     let updated=false;
     const rangeBounds=new Map();
     const bounds=new THREE.Box3();
     const position=i=>{
-      if(o.isInstancedMesh){o.getMatrixAt(i,matrix);p.set(0,0,0).applyMatrix4(matrix).applyMatrix4(o.matrixWorld);}
-      else p.fromBufferAttribute(g.attributes.position,i).applyMatrix4(o.matrixWorld);
+      if(o.isInstancedMesh){o.getMatrixAt(i,matrix);p.set(0,0,0).applyMatrix4(matrix).applyMatrix4(world);}
+      else p.fromBufferAttribute(g.attributes.position,i).applyMatrix4(world);
       p.multiplyScalar(worldScale);
     };
     for(let i=0;i<count;i++) {
@@ -1413,12 +1444,12 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
       const entry=rangeBounds.get(r.start);
       if(entry)entry.indoor=faces.subarray(r.start,Math.min(count,r.start+r.count)).every(face=>face===2);
     }
-    written.set(o,{geometry:g,attribute,stamp:finalStamp,cover:stateOf(cover),coverKey:cover.key,staticKey:cover.staticKey,transform,base,faces,positionVersion:g.attributes.position.version,world:o.matrixWorld.clone(),worldScale,bounds,rangeBounds,
+    written.set(o,{geometry:g,attribute,stamp:finalStamp,cover:stateOf(cover),coverKey:cover.key,staticKey:cover.staticKey,transform,base,faces,positionVersion:g.attributes.position.version,world:world.clone(),worldScale,bounds,rangeBounds,
       position:g.attributes.position,normal:g.attributes.normal,normalVersion:g.attributes.normal?.version,kinds:faceKinds()});
   }
   for(const o of visit(root)) {
-    if(o.userData?.bakeCoverSteps)yield* o.userData.bakeCoverSteps(cover,worldScale,o.matrixWorld);
-    else o.userData?.syncBakeCover?.(cover,worldScale,o.matrixWorld);
+    if(o.userData?.bakeCoverSteps)yield* o.userData.bakeCoverSteps(cover,worldScale,worldOf(o));
+    else o.userData?.syncBakeCover?.(cover,worldScale,worldOf(o));
     let complete=false;
     try { yield* writeObject(o); complete=true; }
     finally {

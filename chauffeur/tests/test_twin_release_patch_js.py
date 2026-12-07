@@ -205,7 +205,12 @@ const handle={...handles.handles().find(h=>h.kind==='porch_post'),building:b.id,
 assert.equal(handle.id,operation.post);
 const event=at=>{const p=v.screenOfFloor(at[0],at[1],b.id+':L1');return {clientX:p[0],clientY:p[1],button:0};};
 assert.ok(handles.begin(event(handle.at),handle));
-handles.update(event([handle.at[0]+1,handle.at[1],handle.at[2]]),{free:false});
+const dragFrames=[];
+for(let step=1;step<=10;step++){
+ const start=performance.now();handles.update(event([handle.at[0]+step/10,handle.at[1],handle.at[2]]),{free:false});
+ dragFrames.push(performance.now()-start);
+}
+console.log('POST_DRAG_FRAMES '+JSON.stringify({house:input.row.house,ms:dragFrames,max_ms:Math.max(...dragFrames)}));
 globalThis.releaseProfile=[];globalThis.releaseSlices=[];globalThis.releasePhases=[];globalThis.postCoverChecks=[];globalThis.releaseCovers=[];
 const stages=[],settle=v.settle.bind(v);
 v.settle=async(p,o)=>{const start=performance.now();const result=await settle(p,o);stages.push({path:result.path,ms:performance.now()-start});return result;};
@@ -227,7 +232,7 @@ console.log('POST_RELEASE_TASKS '+JSON.stringify({baseline:input.baseline||null,
  largest_ms:Math.max(...tasks.map(t=>t.ms)),tasks,cover:postCoverChecks,publications,phases:releasePhases,weather:releaseProfile,slices:releaseSlices}));
 if(!input.measureOnly){
  assert.equal(stages.length,1,'one settle pays the deferred post cover; equal answer installs nothing');
- assert.equal(stages[0].path,'deform');
+ assert.equal(stages[0].path,'patch','post release replaces the complete porch owner');
  assert.ok(releaseSlices.some(s=>s.phase==='edges'),'post prepares graph before weather render');
  assert.ok(publications.length,'weather eventually accepts the released cover');
  assert.ok(publications.every(p=>!p.exposing&&!p.dragging),'weather never starts a cold graph before post exposure prepares reuse');
@@ -414,17 +419,18 @@ if __name__ == '__main__':
         kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
         kit['manifest'] = {}
         for row in answers():
-            if row['operation']['op'] == 'update_porch_post' and row['house'] == 'fixture':
+            if row['operation']['op'] == 'update_porch_post':
                 code, output = run_node(POST_DRIVER, {'root': ROOT.as_posix(), 'row': row,
                     'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS}, timeout=300)
                 print(output, flush=True)
                 if code is None or code:
                     sys.exit(code or 1)
-                code, output = run_node(EXPOSURE_DEBT_DRIVER, {'root': ROOT.as_posix(), 'row': row,
-                    'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS}, timeout=300)
-                print(output, flush=True)
-                if code is None or code:
-                    sys.exit(code or 1)
+                if row['house'] == 'fixture':
+                    code, output = run_node(EXPOSURE_DEBT_DRIVER, {'root': ROOT.as_posix(), 'row': row,
+                        'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS}, timeout=300)
+                    print(output, flush=True)
+                    if code is None or code:
+                        sys.exit(code or 1)
             if row['operation']['op'] != 'move_wall':
                 continue
             code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'row': row,

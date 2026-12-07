@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
 
 DRIVER = PRIORITY + PREFIX + r"""
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
-const {fingerprintScene,PARITY_PROVEN,planContentKey}=await import(file('static/twin/scene_parity.js'));
+const {fingerprintScene,PARITY_PROVEN,planContentKey,planRenderKey}=await import(file('static/twin/scene_parity.js'));
 const {yardKey}=await import(file('static/twin/twin_yard.js'));
 // Furnishings must have real, asymmetric geometry: missing assets cannot prove a transform.
 const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
@@ -384,10 +384,11 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.ok(input.answer,'real model answer supplied');
    assert.equal(localPreview,id.includes('_no_roof_item'),id+' explicitly pins the local preview contract');
    if(localPreview){
-    const {planRenderKey}=await import(file('static/twin/scene_parity.js'));
     assert.notEqual(planRenderKey(local.plan),planRenderKey(input.answer),'server corrects the dependent roof preview');
-    v.rebuildLevel(local.building,local.level||'L2',local.plan,local.touched,{keep:true});
-    assert.equal(v.plan,local.plan,'real local preview installed before the answer');
+    if(kept){
+     v.rebuildLevel(local.building,local.level||'L2',local.plan,local.touched,{keep:true});
+     assert.equal(v.plan,local.plan,'real local preview installed before the answer');
+    }else assert.equal(v.plan,plan,'plain answer has no kept preview');
    }
    // These dependent roof records are authoritative-answer work. Measure both
    // the plain answer and the retained wall preview before that correction.
@@ -427,8 +428,16 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
   const settle_ms=performance.now()-releaseStart;
   if(id==='split_wall_porch_room')assert.equal(settled.path,'patch','pulled porch corner retains the patch path');
-  if(operation.op==='set')assert.equal(settled.path,['set_porch_beam_room','set_closed_end_wall'].includes(id)?'patch':'rebuild','room beam and supplying wall patch; authored porch/roof edits rebuild');
+  if(operation.op==='set')assert.equal(settled.path,'patch','porch beam, gable ends and supplying wall patch');
   await yardIdle(v);const release_ms=performance.now()-releaseStart;
+  const porchScope=['add_porch_post','delete_porch_post','update_porch_post','add_porch_stair','update_porch_stair','delete_porch_stair','set_room_kind','batch'].includes(operation.op)
+   || ['set_porch_beam','set_porch_beam_room','set_gable_ends'].includes(id);
+  if(porchScope){
+   assert.equal(settled.path,'patch',id+' uses the porch scope');
+   assert.equal(v.groups.levels['a:L1'],retainedLevel,'porch patch retains the edited level');
+   assert.equal(v.groups.levels['b:L1'],retainedBuilding,'porch patch retains the neighbour');
+   assert.equal(v.hasPendingPreview(),false,'porch release pays preview debt');
+  }
   if(['set_object_kept','set_object_rotate_kept'].includes(id)){
    assert.equal(settled.path,'installed','object transforms finish in the preview');
    assert.ok(v.groups.levels['a:L1']===retainedLevel,'transform retains the edited level');
