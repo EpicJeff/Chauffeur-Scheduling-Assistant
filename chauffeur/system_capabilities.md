@@ -1,7 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1059 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1060 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
+**v2.499.1060 (2026-12-07, NOT device-verified): the Product Hub can pull the usage log. `GET /api/usage/records?after=<cursor>&limit=<1..1000>` with `Authorization: Bearer <token>` serves the existing month files as records `{id, ts, type, category?}`.**
+
+Design `docs/design/usage-records-endpoint.md`; hub contract in the Product Hub's `docs/usage-records.md`.
+
+- **Token.** Add-on option `usage_records_token` (password); `CHAUFFEUR_USAGE_TOKEN` overrides it. Empty or under 32 characters = endpoint off. Missing or wrong token: JSON 401, never a redirect; constant-time compare. The auth table lists the route as public because it checks its own token, which opens nothing else.
+- **Ids and cursors.** Id = `<YYYY-MM>:<line>` of the month file (append-only, retention deletes whole months, so ids never move). Cursor = `start` or `<YYYY-MM>:<lines consumed>`; a month removed by retention is skipped. The newest month's unterminated last line waits; older months consume it. Invalid lines are consumed and skipped, so paging never stalls and a page is never empty with `more: true`.
+- **Privacy.** Records are rebuilt field by field: only `id`, `ts`, `type`, `category`. Logging, types, retention and the Usage log setting are unchanged; with logging off, already logged rows are still served.
+- **Tests:** `test_usage_records.py` (13), `test_usage_log.py`, `test_auth.py`; a live server pull of 1,600 synthetic rows passed the hub's record and page rules.
 **v2.499.1059 (2026-12-07, NOT device-verified; no rebake): the editor's Scene tree has a search field. Type to filter by name, type, Home Assistant entity, Library model or room/floor/building; Enter selects and frames the first match; Select all selects every visible unlocked match.**
 
 Design `docs/design/scene-search.md`; plan `docs/design/scene-search-plan.md`.

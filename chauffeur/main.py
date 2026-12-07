@@ -1477,6 +1477,27 @@ def usage_event(body: Any = Body(default=None)):
     return Response(status_code=204)
 
 
+@app.get('/api/usage/records')
+def usage_records(request: Request):
+    import hmac
+    from services import usage_log
+
+    token = usage_log.records_token()
+    scheme, separator, supplied = request.headers.get('authorization', '').partition(' ')
+    if (token is None or scheme.lower() != 'bearer' or not separator
+            or not hmac.compare_digest(supplied.encode('utf-8'), token.encode('utf-8'))):
+        return JSONResponse({'detail': 'Unauthorized'}, status_code=401)
+    try:
+        raw_limit = request.query_params.get('limit', '1000')
+        if re.fullmatch(r'[0-9]+', raw_limit) is None:
+            raise ValueError('Invalid usage limit.')
+        limit = int(raw_limit)
+        page = usage_log.read_records(request.query_params.get('after', 'start'), limit)
+    except ValueError:
+        return JSONResponse({'detail': 'Invalid usage cursor or limit.'}, status_code=400)
+    return JSONResponse(page)
+
+
 @app.middleware("http")
 async def slow_request_logger(request, call_next):
     """Log any request that takes >1s so slowness reports come with data."""
