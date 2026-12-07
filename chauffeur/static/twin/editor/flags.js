@@ -1,3 +1,4 @@
+import { markEditorOverlay, EDITOR_LAYER } from '../view_modes.js';
 import * as THREE from 'three';
 import { FT, polygon } from '../twin_generator.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
@@ -12,11 +13,11 @@ export function createFlags({ view, getModel, getPlan, tools, panel, op, canEdit
   const layer = document.createElement('div'); layer.className = 'editor-flag-markers'; host.append(layer);
   const card = document.createElement('aside'); card.id = 'review-card'; card.hidden = true;
   card.setAttribute('aria-label', 'Check this piece'); document.getElementById('piece-card').after(card);
-  const shell = card.closest('.editor-shell'), root = new THREE.Group(); view.scene.add(root);
-  const raycaster = new THREE.Raycaster();
+  const shell = card.closest('.editor-shell'), root = new THREE.Group(); view.scene.add(markEditorOverlay(root));
+  const raycaster = new THREE.Raycaster(); raycaster.layers.enable(EDITOR_LAYER);
   let rows = [], proposals = [], current = null, proposal = null, highlighted = [];
   let signature = '', highlightSignature = '', busy = false, lastSelection = '', frame;
-  let highlight = new THREE.Group(); highlight.name = 'editor-flag-highlight'; root.add(highlight);
+  let highlight = new THREE.Group(); highlight.name = 'editor-flag-highlight'; root.add(markEditorOverlay(highlight));
   const selectionKey = () => { const { kind, id, building, room } = tools.selection(); return JSON.stringify([kind, id, building, room]); };
   const building = id => getModel()?.buildings?.find(b => b.id === id);
   // A roof check names its roof block by its rectangle (block_rect); the roof standing on that
@@ -109,7 +110,7 @@ export function createFlags({ view, getModel, getPlan, tools, panel, op, canEdit
   function dashed(points) {
     const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),
       new THREE.LineDashedMaterial({ fog: false, color: '#52ccff', dashSize: .15, gapSize: .08, depthTest: false }));
-    line.computeLineDistances(); line.renderOrder = 12; highlight.add(line);
+    line.computeLineDistances(); line.renderOrder = 12; highlight.add(markEditorOverlay(line));
   }
   // The thing in question, outlined: grouped separator walls, or a roof check's roof area at its plate.
   function drawHighlight() {
@@ -136,7 +137,7 @@ export function createFlags({ view, getModel, getPlan, tools, panel, op, canEdit
       const fill = new THREE.Mesh(polygon(area, z), new THREE.MeshBasicMaterial({ fog: false, color: '#52ccff', transparent: true,
         opacity: .28, depthTest: false, depthWrite: false, side: THREE.DoubleSide }));
       fill.scale.setScalar(FT); fill.rotation.y = (b.rotation || 0) * Math.PI / 180;
-      fill.position.copy(world(b, [0, 0, 0])); fill.renderOrder = 11; highlight.add(fill);
+      fill.position.copy(world(b, [0, 0, 0])); fill.renderOrder = 11; highlight.add(markEditorOverlay(fill));
     }
   }
   function ghostGeometry(b, row) {
@@ -184,7 +185,7 @@ export function createFlags({ view, getModel, getPlan, tools, panel, op, canEdit
     return !group || group.visible;
   }
   function pick(x, y) {
-    if (!canEdit()) return null;
+    if (view.gameView?.() || !canEdit()) return null;
     const rect = canvas.getBoundingClientRect();
     if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return null;
     view.camera.updateMatrixWorld(true); root.updateMatrixWorld(true);

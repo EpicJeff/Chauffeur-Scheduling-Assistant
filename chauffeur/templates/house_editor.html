@@ -147,6 +147,10 @@
         </div>
       </div>
       <p id="editor-camera-help">3D: Right-drag look · WASD/QE fly while right is held · Right + wheel speed · Middle-drag pan · Alt + left-drag orbit. Orthographic: Right/middle-drag pan · Wheel zoom toward cursor · Alt + left-drag back to 3D · Numpad 7 Top, 1 Front (Ctrl Back), 3 Right (Ctrl Left), 5 toggle 3D.</p>
+      <div class="editor-camera-row" role="group" aria-label="Game view">
+        <span>Game view</span>
+        <div><button type="button" data-editor-game-view aria-pressed="false" title="Toggle Game view (G)">Game view</button></div>
+      </div>
       <div id="editor-lighting" role="group" aria-label="Lighting" aria-describedby="editor-lighting-help">
         <span>Lighting</span>
         <div>{% for mode, label in [('day', 'Day'), ('night', 'Night'), ('now', 'Now'), ('unlit', 'Unlit (fast)'), ('live', 'Live weather')] %}

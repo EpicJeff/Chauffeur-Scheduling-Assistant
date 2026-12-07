@@ -625,6 +625,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   // Each source exposes hit(event) and begin(event, handle); its existing
   // pointerMove/pointerUp methods keep ownership through release or cancel.
   function handleHit(event) {
+    if (view.gameView?.()) return null;
     const sources = selectionStore.members().length > 1 ? [gizmo]
       : handleSelection()?.kind === 'roof' ? [handles, ...(delegate?.handleSources || []), gizmo]
         : [gizmo, handles, ...(delegate?.handleSources || [])];

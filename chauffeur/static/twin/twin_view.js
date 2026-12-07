@@ -55,7 +55,7 @@ import { defaultStage, mountStageSettings } from './stage_settings.js';
 import { mountWeatherSettings } from './weather_settings.js';
 import { weatherState as pickWeather } from './sky/overcast.js';
 import { createUnlit } from './unlit.js';
-import { EDITOR_LAYER, VIEW_MODES } from './view_modes.js';
+import { EDITOR_LAYER, VIEW_MODES, markEditorOverlay } from './view_modes.js';
 import { createViewing } from './viewing.js';
 import { createLevels } from './levels.js';
 import { mountFrameMeter } from './frame_meter.js';
@@ -405,8 +405,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     selectionMaterials.forEach(material => material.dispose()); selectionMaterials.clear();
   }
   function paintSelection({ renderNow = true } = {}) {
-    restoreSelection({ focus: false });
-    if (!twin || !selectionStyle) {
+    restoreSelection({ focus: state.gameView });
+    if (state.gameView || !twin || !selectionStyle) {
+      selectionPiecesRevision = twin?.pieces.revision;
       if (state.unlit) unlit.apply(twin?.root);
       return;
     }
@@ -495,7 +496,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const helper = new THREE.Box3Helper(box, accent);
         Object.assign(helper.material, { fog: false, transparent: true, opacity: isHover ? .65 : 1, depthTest: false });
         Object.assign(helper.userData, { pieceId: id, buildingId, kind: pick.kind, isHover });
-        helper.renderOrder = isHover ? 11 : 10; scene.add(helper); selectionLines.push(helper);
+        helper.renderOrder = isHover ? 11 : 10; scene.add(markEditorOverlay(helper)); selectionLines.push(helper);
       }
       return;
     }
@@ -505,7 +506,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         new THREE.Vector3(p[0], groundAt(plan, ...p) + .06, -p[1])));
       const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ fog: false, color: accent, transparent: true, opacity: isHover ? .4 : .65, depthTest: false }));
       Object.assign(line.userData, { pieceId: id, kind: 'yard_room' });
-      line.userData.isHover = isHover; line.renderOrder = 10; twin.root.add(line); selectionLines.push(line); return;
+      line.userData.isHover = isHover; line.renderOrder = 10; twin.root.add(markEditorOverlay(line)); selectionLines.push(line); return;
     }
     const bldg = buildingId ? plan.buildings.find(b => b.id === buildingId) : null;
     const broad = ['building','roof','level'].includes(pick.kind);
@@ -534,7 +535,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       Object.assign(line.userData, proxy.userData);
       line.userData.isHover = isHover;
       line.userData.roomOutline = !!r && pick.kind === 'room';
-      line.renderOrder = isHover ? 11 : 10; proxy.parent.add(line); selectionLines.push(line);
+      line.renderOrder = isHover ? 11 : 10; proxy.parent.add(markEditorOverlay(line)); selectionLines.push(line);
     }
     if (keys.length) return;
     // Non-building pieces (yard items, instanced plants, fixtures): use the
@@ -554,7 +555,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     helper.renderOrder = isHover ? 11 : 10;
     helper.userData.selectionKey = `${buildingId ?? ''}:${id}`;
     Object.assign(helper.userData, { pieceId: id, kind: pick.kind ?? entry.kind ?? null, buildingId, isHover, fallbackBox });
-    scene.add(helper);
+    scene.add(markEditorOverlay(helper));
     selectionLines.push(helper);
   }
   function paintHover() {
@@ -563,7 +564,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (!line.userData.isHover) continue;
       line.removeFromParent(); line.geometry.dispose(); line.material.dispose(); selectionLines.splice(i, 1);
     }
-    if (twin) outline(selectionStyle?.hover, true, { single: true });
+    if (twin && !state.gameView) outline(selectionStyle?.hover, true, { single: true });
     render();
   }
   function restoreFloors() {
@@ -632,6 +633,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // must; perspective views can select the roof itself.
     const candidates = [...twin.pickObjects.values()].filter(o => {
       const room = selectionStyle?.room, data = o.userData;
+      if (state.gameView && (data.ghost || data.editorOverlay)) return false;
       if (room && (data.buildingId !== room.building || !room.allowed.includes(data.pieceId) && !room.allowed.includes(data.parentPieceId))) return false;
       if (!visible(o) || viewing?.faded(o) || (state.camera === 'top' && o.userData.kind === 'roof')) return false;
       if (camera.isOrthographicCamera && state.view !== 'ext') {
@@ -1612,6 +1614,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       for (const c of [perspective, orthographic]) {
         if (state.gameView) c.layers.disable(EDITOR_LAYER); else c.layers.enable(EDITOR_LAYER);
       }
+      paintSelection();
       return state.gameView;
     },
     gameView() { return state.gameView; },
@@ -3067,10 +3070,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const objects = [];
           const add = geometry => {
             const mesh = new THREE.Mesh(geometry, material);
-            Object.assign(mesh.userData, data, { pieceObjects: objects }); renderGroup.add(mesh); objects.push(mesh);
+            Object.assign(mesh.userData, data, { pieceObjects: objects }); if (ghost) markEditorOverlay(mesh); renderGroup.add(mesh); objects.push(mesh);
             if (ghost) {
               const edge = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), buildingMaterials.get('ghostEdges'));
-              edge.computeLineDistances(); Object.assign(edge.userData, data); renderGroup.add(edge); objects.push(edge);
+              edge.computeLineDistances(); Object.assign(edge.userData, data); renderGroup.add(markEditorOverlay(edge)); objects.push(edge);
             }
           };
           if (kind === 'room') {

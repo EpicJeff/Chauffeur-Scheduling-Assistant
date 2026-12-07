@@ -1,5 +1,6 @@
 import { mountTwin } from '../twin_view.js';
 import { mountLighting } from './lighting.js';
+import { mountGameView } from './game_view.js';
 import { runDirector } from '../twin_director.js';
 import { request, createPolling, idleInterval, buildInterval, checkpoint, plain, report, active, session } from './api.js';
 import * as api from './api.js';
@@ -1054,6 +1055,7 @@ export async function boot() {
     view.isGestureActive = gestureActive;
     const hiddenState = visibility.snapshot(); view.setHiddenPieces?.(hiddenState.hidden, hiddenState.hiddenKinds);
     mountLighting(view, el('editor-lighting'), { signal: lifecycle.signal });
+    mountGameView(view, el('editor-view-menu'), { signal: lifecycle.signal });
     buildGhosts = createBuildGhosts(view);
     if (new URLSearchParams(location.search).get('test') === '1') hooks.buildGhosts = buildGhosts;
     view.showAnchors = true;

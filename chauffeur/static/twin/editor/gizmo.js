@@ -193,6 +193,7 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
     while (lines.length > count) lines.pop().remove();
   }
   function hit(event) {
+    if (view.gameView?.()) return null;
     draw();
     const close = rows.slice().sort((a, b) => Math.hypot(a.pixel[0] - event.clientX, a.pixel[1] - event.clientY) - Math.hypot(b.pixel[0] - event.clientX, b.pixel[1] - event.clientY));
     if (close[0] && Math.hypot(close[0].pixel[0] - event.clientX, close[0].pixel[1] - event.clientY) <= HANDLE_HIT_PX) return close[0].handle;
@@ -200,6 +201,7 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
     return null;
   }
   function begin(event, handle = hit(event)) {
+    if (view.gameView?.()) return false;
     if (gesture || !handle || !canEdit()) return false;
     const r = record(); if (!r) return false;
     const g = { record: r, handle, centre: centre(r), source: getPlan(), tool: getTool(), operation: null, event, press: event, moved: false };

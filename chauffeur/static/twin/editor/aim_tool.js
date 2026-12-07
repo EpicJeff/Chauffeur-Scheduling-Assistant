@@ -1,3 +1,4 @@
+import { markEditorOverlay } from '../view_modes.js';
 import * as THREE from 'three';
 
 const FT = .3048;
@@ -15,18 +16,18 @@ export function conePreview(at, aim, cone_deg = 90) {
   }
   const line = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3)),
     new THREE.LineBasicMaterial({ fog: false, color: '#9abfe5', transparent: true, opacity: .65, depthTest: false, toneMapped: false }));
-  line.renderOrder = 20; root.add(line); return root;
+  line.renderOrder = 20; root.add(line); return markEditorOverlay(root);
 }
 const dispose = root => { root.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); root.removeFromParent(); };
 
 export function aimTool({ at, aim, cone_deg = 90, onCommit }) {
-  const preview = new THREE.Group();
+  const preview = markEditorOverlay(new THREE.Group());
   let current = { aim: [...aim], cone_deg }, saved = structuredClone(current), dragging = false, stopped = false;
   function draw() {
     for (const child of [...preview.children]) dispose(child);
     preview.add(conePreview(at, current.aim, current.cone_deg));
     const target = new THREE.Mesh(new THREE.SphereGeometry(.2, 12, 8), new THREE.MeshBasicMaterial({ fog: false, color: '#9abfe5', depthTest: false, toneMapped: false }));
-    target.position.copy(point(current.aim)); target.userData.aimHandle = true; target.renderOrder = 21; preview.add(target);
+    target.position.copy(point(current.aim)); target.userData.aimHandle = true; target.renderOrder = 21; preview.add(markEditorOverlay(target));
   }
   function restore() { current = structuredClone(saved); draw(); }
   async function commit() {

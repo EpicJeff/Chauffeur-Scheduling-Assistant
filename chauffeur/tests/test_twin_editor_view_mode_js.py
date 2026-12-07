@@ -43,6 +43,91 @@ await test('restore_view_keeps_device_mode_and_game_view',()=>{
   view.setViewMode('unlit');view.restoreView(saved);assert.equal(view.state.unlit,true);
   view.setViewMode('lit');view.setGameView(false);
 });
+const {mountGameView}=await import(file('static/twin/editor/game_view.js'));
+await test('batching_keeps_editor_markers_separate_from_house_geometry',async()=>{
+  const {mergeStatic}=await import(file('static/twin/twin_generator.js'));
+  const root=new THREE.Group(),material=new THREE.MeshBasicMaterial();
+  for(let i=0;i<4;i++){const mesh=new THREE.Mesh(new THREE.BoxGeometry(),material);if(i<2)markEditorOverlay(mesh);root.add(mesh);}
+  mergeStatic(root);assert.equal(root.children.length,2,'markers still batch together');
+  assert.deepEqual(root.children.map(o=>o.layers.mask).sort((a,b)=>a-b),[1,1<<EDITOR_LAYER]);
+  root.traverse(o=>o.geometry?.dispose());material.dispose();
+});
+await test('recreated_aim_and_build_ghost_descendants_are_editor_only',async()=>{
+  const {aimTool}=await import(file('static/twin/editor/aim_tool.js'));
+  const {ghostGroup}=await import(file('static/twin/editor/ghost_geometry.js'));
+  const {createBuildGhosts}=await import(file('static/twin/editor/build_ghosts.js'));
+  const check=root=>root.traverse(o=>assert.equal(o.layers.mask,1<<EDITOR_LAYER));
+  const aim=aimTool({at:[0,0,1],aim:[5,0,1],onCommit:async()=>{}});check(aim.preview);
+  aim.begin();aim.move([6,1,2]);check(aim.preview);await aim.end(true);check(aim.preview);aim.stop();
+  const ghost=ghostGroup(new THREE.BoxGeometry());check(ghost.group);
+  ghost.group.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});
+  const ghosts=createBuildGhosts(view),b=plan.buildings[0],wall=b.walls[0];
+  ghosts.add({seq:1,type:'piece',step:'walls',kind:'wall',building:b.id,piece:{...wall,state:'ghost'}});
+  assert.equal(ghosts.count(),1);check(view.scene.getObjectByName('editor-build-ghosts'));ghosts.clear();
+});
+const button=new Element('button');button.dataset.editorGameView='';shell.append(button);
+const savedGame=new Map(),storage={getItem:k=>savedGame.get(k)??null,setItem:(k,v)=>savedGame.set(k,v)};
+const gameAbort=new AbortController();
+const game=mountGameView(view,shell,{storage,signal:gameAbort.signal});
+await test('real_selection_and_hover_outlines_use_editor_layer_only',()=>{
+  pose();view.setView('ext');const wall=view.selectionWorldBounds().find(r=>r.kind==='wall');assert.ok(wall);
+  tools.select({kind:'wall',id:wall.pieceId,building:wall.buildingId});tools.setTool('move');
+  view.setSelection({selected:{kind:'wall',id:wall.pieceId,building:wall.buildingId},hover:{kind:'wall',id:wall.pieceId,building:wall.buildingId}});
+  const lines=[];view.scene.traverse(o=>{if(o.userData.selectionKey||o.userData.isHover!==undefined)lines.push(o);});
+  assert.ok(lines.length>=2);for(const line of lines)assert.equal(line.layers.mask,1<<EDITOR_LAYER);
+  const walls=[];view.scene.traverse(o=>{if(o.isMesh&&(o.userData.kind==='wall'||o.userData.snapRanges?.some(r=>r.kind==='wall')))walls.push(o);});
+  assert.ok(walls.length);assert.ok(walls.some(o=>o.layers.isEnabled(0)));assert.ok(walls.every(o=>!o.layers.isEnabled(EDITOR_LAYER)));
+  const yard=[];view.groups.site.traverse(o=>{if(o.isMesh)yard.push(o);});assert.ok(yard.length);assert.ok(yard.some(o=>o.layers.isEnabled(0)));assert.ok(yard.every(o=>!o.layers.isEnabled(EDITOR_LAYER)));
+  view.setOrtho('top');tools.refresh();
+  assert.ok(tools.handles().length,'real DOM handles are present');
+});
+await test('button_key_storage_and_selection_survive_game_view',()=>{
+  const selected=structuredClone(tools.selectedMembers());
+  ev(button,'click');assert.equal(view.gameView(),true);assert.ok(shell.classList.contains('editor-game-view'));
+  assert.equal(button.getAttribute('aria-pressed'),'true');assert.equal(storage.getItem('chf.editor.gameView'),'true');
+  ev(canvas,'keydown',{code:'KeyG',key:'g'});assert.equal(view.gameView(),false);assert.ok(!shell.classList.contains('editor-game-view'));
+  assert.equal(button.getAttribute('aria-pressed'),'false');assert.deepEqual(tools.selectedMembers(),selected);
+  const outlines=[];view.scene.traverse(o=>{if(o.userData.isHover!==undefined)outlines.push(o);});assert.ok(outlines.length,'outline returns after Game view');
+  game.select(true);gameAbort.abort();
+  const restored=mountGameView(view,shell,{storage,signal:abort.signal});assert.equal(view.gameView(),true);
+  restored.select(false);
+});
+await test('game_key_ignores_fields_modifiers_repeat_and_blocked_tools',()=>{
+  for(const tag of ['input','textarea','select']){const field=new Element(tag);shell.append(field);field.focus();ev(field,'keydown',{code:'KeyG',key:'g'});assert.equal(view.gameView(),false);field.remove();document.activeElement=null;}
+  for(const extra of [{ctrlKey:true},{altKey:true},{metaKey:true},{shiftKey:true},{repeat:true}]){ev(canvas,'keydown',{code:'KeyG',key:'g',...extra});assert.equal(view.gameView(),false);}
+  ctl.enabled=false;ev(canvas,'keydown',{code:'KeyG',key:'g'});assert.equal(view.gameView(),false);ctl.enabled=true;
+});
+await test('real_handle_pointer_grabs_only_outside_game_view',async()=>{
+  pose();view.setOrtho('top');tools.setTool('move');tools.refresh();
+  const node=shell.querySelector('.editor-handle');assert.ok(node);
+  const x=parseFloat(node.style.left),y=parseFloat(node.style.top);assert.ok(Number.isFinite(x)&&Number.isFinite(y));
+  assert.ok(tools.handleAt({clientX:x,clientY:y,button:0}));
+  ptr('pointerdown',x,y,0);assert.ok(tools.dragging());ptr('pointerup',x,y,0);
+  await Promise.resolve();view.setGameView(true);
+  assert.equal(tools.handleAt({clientX:x,clientY:y,button:0}),false);
+  ptr('pointerdown',x,y,0);assert.equal(tools.dragging(),false);ptr('pointerup',x,y,0);
+  view.setGameView(false);view.setPerspective();
+});
+await test('real_dom_gizmo_hit_and_explicit_begin_are_blocked_in_game_view',async()=>{
+  const {createGizmo}=await import(file('static/twin/editor/gizmo.js'));
+  const localPlan={buildings:[],site:{planting:[{id:'tree',at:[0,0]}]}};
+  const layer=new Element();shell.append(layer);pose();view.setOrtho('top');
+  view.setCameraState({position:view.camera.position.clone().sub(ctl.target).toArray(),target:[0,0,0]});
+  const gizmo=createGizmo({view,layer,getPlan:()=>localPlan,getSelection:()=>({kind:'planting',id:'tree'}),getTool:()=> 'move',op:async()=>{}});
+  gizmo.draw();const marker=layer.querySelector('[data-gizmo="gizmo_move_free"]');assert.ok(marker);
+  const event={clientX:parseFloat(marker.style.left),clientY:parseFloat(marker.style.top)};
+  const handle=gizmo.hit(event);assert.ok(handle);assert.equal(gizmo.begin(event,handle),true);await gizmo.finish(true);
+  view.setGameView(true);assert.equal(gizmo.hit(event),null);assert.equal(gizmo.begin(event,handle),false);
+  view.setGameView(false);assert.ok(gizmo.hit(event));layer.remove();view.setPerspective();
+});
+await test('generated_ghost_meshes_and_edges_keep_editor_layer_after_rebuild',async()=>{
+  const draft=structuredClone(plan);draft.buildings[0].walls[0].state='ghost';await view.rebuild(draft);
+  const ghosts=[];view.scene.traverse(o=>{if(o.userData.ghost&&(o.isMesh||o.isLine)&&!o.layers.isEnabled(31))ghosts.push(o);});
+  assert.ok(ghosts.length);for(const o of ghosts)assert.equal(o.layers.mask,1<<EDITOR_LAYER);
+  view.setGameView(true);view.setOrtho('front');assert.ok(ghosts.every(o=>!o.layers.test(view.camera.layers)));
+  view.setPerspective();assert.ok(ghosts.every(o=>!o.layers.test(view.camera.layers)));view.setGameView(false);
+  await view.rebuild(plan);
+});
 assert.equal(ops.length,0);abort.abort();view.dispose();finish();
 """
 

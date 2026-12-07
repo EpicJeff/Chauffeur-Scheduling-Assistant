@@ -656,3 +656,9 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
   #editor-dialog .place-layout, #editor-dialog #place-cards { grid-template-columns: minmax(0, 1fr); }
   #editor-dialog .place-header, #editor-dialog .place-footer, #editor-dialog .place-scroll { padding: 12px; }
 }
+
+/* Game view suppresses canvas annotations, while toolbar, menus and panels stay usable. */
+.editor-game-view :is(.editor-handles, .editor-dimensions, .editor-measure,
+  .editor-flag-markers, .editor-pin-dot, .editor-typed-value, .editor-camera-speed,
+  #editor-drag-layer, #editor-drag-hint, #editor-pin-marks, #draw-note,
+  #device-note, #roof-note, #time-chip) { display: none !important; }

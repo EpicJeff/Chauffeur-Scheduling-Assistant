@@ -1,3 +1,4 @@
+import { markEditorOverlay } from '../view_modes.js';
 import * as THREE from 'three';
 import { FT } from '../twin_generator.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
@@ -7,7 +8,7 @@ import { pieceGhostGeometry, ghostGroup, fadeGhost } from './ghost_geometry.js';
 // Each event adds geometry without rebuilding the saved house.
 export function createBuildGhosts(view) {
   const root = new THREE.Group(), pieces = new Map(), levels = new Map(), walls = new Map(), frames = new Map();
-  root.name = 'editor-build-ghosts'; view.scene.add(root);
+  root.name = 'editor-build-ghosts'; view.scene.add(markEditorOverlay(root));
   const key = (building, id) => `${building}:${id}`;
   function remove(seq) {
     const row = pieces.get(seq);
