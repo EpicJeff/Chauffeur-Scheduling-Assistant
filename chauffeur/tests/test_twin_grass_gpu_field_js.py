@@ -555,7 +555,19 @@ await test('yard_edits_reraster_in_place_preserving_level_meshes_and_rebuilding_
   disposeObject(y1.group, {keepMaterials: keep2});
 
   // 2. Move the paver path: field levels are STILL preserved, while jointMesh is rebuilt at the new path.
+  const baseBladeGeo = f1.levels[0].geometry.userData.grassBaseGeometry;
+  let levelMeshDisposes = 0, levelGeoDisposes = 0, baseBladeGeoDisposes = 0, texDisposes = 0;
+  for (let i = 0; i < levelsBefore.length; i++) {
+    levelsBefore[i].addEventListener('dispose', () => { levelMeshDisposes++; });
+    geosBefore[i].addEventListener('dispose', () => { levelGeoDisposes++; });
+  }
+  baseBladeGeo.addEventListener('dispose', () => { baseBladeGeoDisposes++; });
+  texBefore.addEventListener('dispose', () => { texDisposes++; });
+
   const jointBeforeMove = f2.jointMesh;
+  let jointMoveDisposes = 0, jointMoveMatDisposes = 0;
+  jointBeforeMove.addEventListener('dispose', () => { jointMoveDisposes++; });
+  jointBeforeMove.material.addEventListener('dispose', () => { jointMoveMatDisposes++; });
   const paverMoved = structuredClone(bedMoved);
   paverMoved.site.hardscape[0].points = [[10, 48], [45, 48]];
   const y3 = await Y.buildYard(paverMoved, k, 'high', {previous: y2.group});
@@ -570,6 +582,8 @@ await test('yard_edits_reraster_in_place_preserving_level_meshes_and_rebuilding_
   assert.ok(f3.jointMesh && f3.jointMesh !== jointBeforeMove, 'jointMesh rebuilt when paver path moves');
   assert.equal(f3.jointMesh.parent, f3.mesh, 'rebuilt jointMesh attached to field group');
   assert.equal(jointBeforeMove.parent, null, 'old jointMesh detached from field group');
+  assert.equal(jointMoveDisposes, 1, 'old jointMesh emits exactly one dispose event when replaced');
+  assert.equal(jointBeforeMove.userData.disposed, true, 'old jointMesh marked disposed when replaced');
   // Verify new joint positions sit along y = 48 (three z = -48).
   const jmArr = f3.jointMesh.instanceMatrix.array;
   for (let i = 0; i < f3.jointMesh.count; i++) {
@@ -579,18 +593,143 @@ await test('yard_edits_reraster_in_place_preserving_level_meshes_and_rebuilding_
   const keep3 = new Set(y3.group.userData.materials.values());
   y2.group.userData.releasePlants(keep3);
   disposeObject(y2.group, {keepMaterials: keep3});
+  assert.equal(jointMoveDisposes, 1, 'old jointMesh dispose count stays 1 after previous yard release');
+  assert.equal(jointMoveMatDisposes, 1, 'old jointMesh material disposed on previous yard release');
+  assert.equal(levelMeshDisposes, 0, 'live level meshes not disposed on paver move');
+  assert.equal(levelGeoDisposes, 0, 'live level geometries not disposed on paver move');
+  assert.equal(baseBladeGeoDisposes, 0, 'shared blade geometry not disposed on paver move');
+  assert.equal(texDisposes, 0, 'live lawn texture not disposed on paver move');
+
+  // 2b. Remove the last grass-joint path altogether: old jointMesh is disposed and live level resources survive.
+  const jointBeforeRemove = f3.jointMesh;
+  let jointRemoveDisposes = 0, jointRemoveMatDisposes = 0;
+  jointBeforeRemove.addEventListener('dispose', () => { jointRemoveDisposes++; });
+  jointBeforeRemove.material.addEventListener('dispose', () => { jointRemoveMatDisposes++; });
+  const paverRemoved = structuredClone(paverMoved);
+  paverRemoved.site.hardscape = [];
+  const y3b = await Y.buildYard(paverRemoved, k, 'high', {previous: y3.group});
+  y3b.group.userData.adoptParts();
+  const f3b = y3b.group.userData.grass;
+  assert.equal(f3b, f1, 'field host still reused when last grass-joint path is removed');
+  assert.equal(f3b.jointMesh, null, 'jointMesh cleared when last grass-joint path is removed');
+  assert.equal(f3b.jointInstances, 0, 'jointInstances cleared when last grass-joint path is removed');
+  assert.equal(f3b.tiles.length, levelsBefore.length, 'tiles list drops removed jointMesh');
+  assert.equal(jointBeforeRemove.parent, null, 'removed jointMesh detached from field group');
+  assert.equal(jointRemoveDisposes, 1, 'removed jointMesh emits exactly one dispose event');
+  assert.equal(jointBeforeRemove.userData.disposed, true, 'removed jointMesh marked disposed');
+  const keep3b = new Set(y3b.group.userData.materials.values());
+  y3.group.userData.releasePlants(keep3b);
+  disposeObject(y3.group, {keepMaterials: keep3b});
+  assert.equal(jointRemoveDisposes, 1, 'removed jointMesh dispose count stays 1 after previous yard release');
+  assert.equal(jointRemoveMatDisposes, 1, 'removed jointMesh material disposed on previous yard release');
+  assert.equal(levelMeshDisposes, 0, 'live level meshes not disposed when joints removed');
+  assert.equal(levelGeoDisposes, 0, 'live level geometries not disposed when joints removed');
+  assert.equal(baseBladeGeoDisposes, 0, 'shared blade geometry not disposed when joints removed');
+  assert.equal(texDisposes, 0, 'live lawn texture not disposed when joints removed');
 
   // 3. Grow the lot box beyond the field layout: cleanly rebuilds the field.
-  const lotGrown = structuredClone(paverMoved);
+  const lotGrown = structuredClone(paverRemoved);
   lotGrown.site.lot = square(0, 0, 140, 120);
-  const y4 = await Y.buildYard(lotGrown, k, 'high', {previous: y3.group});
+  const y4 = await Y.buildYard(lotGrown, k, 'high', {previous: y3b.group});
   y4.group.userData.adoptParts();
   assert.notEqual(y4.group.userData.grass.levels[0], levelsBefore[0], 'growing lot box rebuilds field');
   const keep4 = new Set(y4.group.userData.materials.values());
-  y3.group.userData.releasePlants(keep4);
-  disposeObject(y3.group, {keepMaterials: keep4});
+  y3b.group.userData.releasePlants(keep4);
+  disposeObject(y3b.group, {keepMaterials: keep4});
   y4.group.userData.releasePlants();
   disposeObject(y4.group);
+});
+
+await test('staged_raster_reconciles_hidden_pads_changed_before_adoption', async () => {
+  const k = kit();
+  const plan = {
+    units: 'ft',
+    buildings: [],
+    materials: {},
+    site: {
+      lot: square(0, 0, 70, 60),
+      terraces: [{id: 'pad', polygon: square(42, 12, 14, 14), height: 2, blend: 5}],
+      beds: [{id: 'bed', polygon: square(10, 10, 12, 10)}],
+      hardscape: [],
+      edges: [],
+      planting: [],
+      furniture: [],
+    },
+  };
+  const y1 = await Y.buildYard(plan, k, 'high');
+  const f1 = y1.group.userData.grass;
+  const levelsBefore = f1.levels.slice();
+  const tex = f1.levels[0].material.userData.grassUniforms.grassLawn.value;
+  // Pad centre is (49, 19); initial bed centre (16, 15); moved bed centre (16, 40).
+  assert.ok(LT.sampleLawn(f1.raster, 49, 19)[0] > 0, 'pad centre starts open');
+  assert.ok(LT.sampleLawn(f1.raster, 16, 15)[0] < 0, 'initial bed cleared');
+  assert.ok(LT.sampleLawn(f1.raster, 16, 40)[0] > 0, 'target bed open');
+
+  // (a) Stage a bed move, hide terrace pad before adoption, then adopt.
+  const movedA = structuredClone(plan);
+  movedA.site.beds[0].polygon = square(10, 35, 12, 10);
+  const y2 = await Y.buildYard(movedA, k, 'high', {previous: y1.group});
+  f1.setHiddenPads(['pad']);
+  assert.ok(LT.sampleLawn(f1.raster, 49, 19)[0] < 0, 'live field hides pad while staged');
+  assert.ok(LT.sampleLawn(f1.raster, 16, 15)[0] < 0, 'live field keeps old bed until adoption');
+
+  y2.group.userData.adoptParts();
+  const f2 = y2.group.userData.grass;
+  assert.equal(f2, f1, 'field host reused on hide-during-staging adoption');
+  for (let i = 0; i < levelsBefore.length; i++) assert.equal(f2.levels[i], levelsBefore[i], `level ${i} mesh identity preserved`);
+  assert.equal(f2.levels[0].material.userData.grassUniforms.grassLawn.value, tex, 'lawn texture identity preserved');
+  assert.deepEqual(f2.hiddenPads, ['pad'], 'hiddenPads remains [pad]');
+  assert.ok(LT.sampleLawn(f2.raster, 49, 19)[0] < 0, 'adopted raster keeps pad centre hidden (R < 0)');
+  assert.ok(LT.sampleLawn(f2.raster, 16, 15)[0] > 0, 'adopted raster regrows old bed');
+  assert.ok(LT.sampleLawn(f2.raster, 16, 40)[0] < 0, 'adopted raster clears new bed');
+  const vAfterA = tex.version;
+  f2.setHiddenPads(['pad']);
+  assert.equal(tex.version, vAfterA, 'unchanged setHiddenPads after (a) does not bump texture version');
+  assert.ok(LT.sampleLawn(f2.raster, 49, 19)[0] < 0, 'pad centre stays R < 0 after unchanged setHiddenPads');
+  const keep2 = new Set(y2.group.userData.materials.values());
+  y1.group.userData.releasePlants(keep2);
+  disposeObject(y1.group, {keepMaterials: keep2});
+
+  // (b) Pad is already hidden; stage a bed move, show pad before adoption, then adopt.
+  const movedB = structuredClone(movedA);
+  movedB.site.beds[0].polygon = square(10, 10, 12, 10);
+  const y3 = await Y.buildYard(movedB, k, 'high', {previous: y2.group});
+  f2.setHiddenPads([]);
+  assert.ok(LT.sampleLawn(f2.raster, 49, 19)[0] > 0, 'live field shows pad while staged');
+  assert.ok(LT.sampleLawn(f2.raster, 16, 40)[0] < 0, 'live field keeps previous bed until adoption');
+
+  y3.group.userData.adoptParts();
+  const f3 = y3.group.userData.grass;
+  assert.equal(f3, f1, 'field host reused on show-during-staging adoption');
+  for (let i = 0; i < levelsBefore.length; i++) assert.equal(f3.levels[i], levelsBefore[i], `level ${i} mesh identity preserved`);
+  assert.equal(f3.levels[0].material.userData.grassUniforms.grassLawn.value, tex, 'lawn texture identity preserved');
+  assert.deepEqual(f3.hiddenPads, [], 'hiddenPads remains []');
+  assert.ok(LT.sampleLawn(f3.raster, 49, 19)[0] > 0, 'adopted raster restores pad centre open (R > 0)');
+  assert.ok(LT.sampleLawn(f3.raster, 16, 15)[0] < 0, 'adopted raster clears moved-back bed');
+  assert.ok(LT.sampleLawn(f3.raster, 16, 40)[0] > 0, 'adopted raster regrows vacated bed');
+  const vAfterB = tex.version;
+  f3.setHiddenPads([]);
+  assert.equal(tex.version, vAfterB, 'unchanged setHiddenPads after (b) does not bump texture version');
+  assert.ok(LT.sampleLawn(f3.raster, 49, 19)[0] > 0, 'pad centre stays R > 0 after unchanged setHiddenPads');
+  const keep3 = new Set(y3.group.userData.materials.values());
+  y2.group.userData.releasePlants(keep3);
+  disposeObject(y2.group, {keepMaterials: keep3});
+
+  // Cancellation safety: abandoning a staged build after toggling visibility leaves live field intact.
+  const cancelledPlan = structuredClone(movedB);
+  cancelledPlan.site.beds[0].polygon = square(10, 35, 12, 10);
+  const yCancelled = await Y.buildYard(cancelledPlan, k, 'high', {previous: y3.group});
+  f3.setHiddenPads(['pad']);
+  const keepLive = new Set(y3.group.userData.materials.values());
+  yCancelled.group.userData.releasePlants(keepLive);
+  disposeObject(yCancelled.group, {keepMaterials: keepLive});
+  assert.equal(f3.mesh.parent, y3.group, 'live field still parented to y3 after cancelled staging');
+  assert.ok(LT.sampleLawn(f3.raster, 49, 19)[0] < 0, 'live field keeps hidden pad after cancelled staging');
+  assert.ok(LT.sampleLawn(f3.raster, 16, 15)[0] < 0, 'live field keeps y3 bed after cancelled staging');
+  assert.ok(LT.sampleLawn(f3.raster, 16, 40)[0] > 0, 'cancelled bed never applied to live field');
+
+  y3.group.userData.releasePlants();
+  disposeObject(y3.group);
 });
 
 finish();

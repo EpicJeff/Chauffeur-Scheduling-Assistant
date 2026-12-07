@@ -971,12 +971,24 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
     return nextRaster;
   };
 
-  const reraster = (nextPlan = currentPlan, { cover: nextCover = currentCover, hiddenPads: nextHidden = currentHiddenPads, raster: precomputed = null, channels = null } = {}) => {
+  const reraster = (nextPlan = currentPlan, { cover: nextCover = currentCover, hiddenPads: nextHidden = currentHiddenPads, raster: precomputed = null, rasterHiddenPads = null, channels = null } = {}) => {
     const pads = [...new Set(nextHidden || [])].sort();
-    const nextRaster = precomputed || rasterLawn(nextPlan, {
-      cover: nextCover, hiddenPads: pads, reachSpread: 1,
-      previous: channels ? currentRaster : null, channels,
-    });
+    let nextRaster = precomputed;
+    if (nextRaster && rasterHiddenPads !== null) {
+      const stagedKey = [...new Set(rasterHiddenPads || [])].sort().join('\0');
+      if (stagedKey !== pads.join('\0')) {
+        nextRaster = rasterLawn(nextPlan, {
+          cover: nextCover, hiddenPads: pads, reachSpread: 1,
+          previous: nextRaster, channels: ['r'],
+        });
+      }
+    }
+    if (!nextRaster) {
+      nextRaster = rasterLawn(nextPlan, {
+        cover: nextCover, hiddenPads: pads, reachSpread: 1,
+        previous: channels ? currentRaster : null, channels,
+      });
+    }
     return applyRaster(nextPlan, nextRaster, nextCover, pads);
   };
 
@@ -1002,8 +1014,10 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
   const replaceJointMesh = nextJointMesh => {
     if (jointMesh === nextJointMesh) return;
     if (jointMesh) {
-      mesh.remove(jointMesh);
-      releaseBladeGeometry(jointMesh);
+      const retired = jointMesh;
+      mesh.remove(retired);
+      retired.userData.disposed = true;
+      retired.dispose();
     }
     jointMesh = nextJointMesh || null;
     jointCount = jointMesh ? jointMesh.count : 0;
