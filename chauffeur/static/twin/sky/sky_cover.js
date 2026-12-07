@@ -15,6 +15,7 @@ const coverIds=new WeakMap();let nextCoverId=0;
 // Only the two covers being compared live here; never retain a history chain.
 const changes=new WeakMap();
 const edgeCaches=new WeakMap();
+const exposureWriters=new Set();
 const edgeChanges=new WeakMap();
 const coverGeometry=new WeakMap(),edgePieces=new WeakMap(),reusePieces=new WeakMap();
 const edgeSafety=new WeakMap(),edgeRaw=new WeakMap();
@@ -506,6 +507,7 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
       }
       for(const e of directed.values())if(!directed.has(e.rk))offer(e.ax,e.az,e.bx,e.bz,e.h);
       yield;
+      if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);
     }
     for(const b of plan.buildings||[]){
       const angle=(b.rotation||0)*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle),pos=b.position||[0,0],base=buildingBase(plan,b);
@@ -535,6 +537,7 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
     else {
     const retained=retainedEdgePieces(raw,reuse,coverTop);
     yield;
+    if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);
     if(retained)pieces.push(...retained.pieces);
     // Split overlapping perimeter segments at mutual XZ intersections and keep
     // only true outer drip-line pieces (covered on one side, open sky on the other).
@@ -549,6 +552,7 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
     const delta=.012;
     for(let i=0;i<raw.length;i++){
       yield;
+      if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);
       if(retained&&!retained.affected[i])continue;
       const e=raw[i],dx=e.bx-e.ax,dz=e.bz-e.az,cuts=[0,1];
       const candidates=new Set();
@@ -624,6 +628,7 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
     const used=new Uint8Array(pieces.length);
     for(let i=0;i<pieces.length;i++){
       yield;
+      if(edgeCaches.has(record))return edgeCache=edgeCaches.get(record);
       if(used[i])continue;
       used[i]=1;
       let ax=pieces[i].a[0],az=pieces[i].a[1],bx=pieces[i].b[0],bz=pieces[i].b[1];
@@ -989,12 +994,26 @@ export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{excl
 
 // One iterator owns all scratch/cache state, including the neutral bake copy.
 // The synchronous and sliced paths execute exactly the same object operations.
+// Slices write live meshes: rain/snow can show a few frames of mixed exposure
+// while weather consumers are held. Cancelled object samples are forgotten.
 export async function writeWeatherOpenSliced(root,cover,worldScale=1,previousRoot=null,{
   budget=8,now=()=>performance.now(),
   yieldFrame=()=>new Promise(resolve=>setTimeout(resolve,0)),
   isCurrent=()=>true,isPaused=()=>false,onSlice=null,prepareEdges=false,...options
 }={}) {
   const steps=weatherOpenSteps(root,cover,worldScale,previousRoot,options);
+  const contains=(parent,child)=>{for(let o=child;o;o=o.parent)if(o===parent)return true;return false;};
+  const writer={root,exclude:options.exclude,steps,cancelled:false};
+  for(const previous of exposureWriters) {
+    const overlaps=(a,b)=>contains(a.root,b.root)&&!(a.exclude&&contains(a.exclude,b.root));
+    if(overlaps(writer,previous)||overlaps(previous,writer)) {
+      previous.cancelled=true;
+      previous.steps.return(); // Forget partial samples before the new writer starts.
+    }
+  }
+  exposureWriters.add(writer);
+  const current=isCurrent;
+  isCurrent=()=>!writer.cancelled&&current();
   try {
     while(isCurrent()) {
       if(isPaused()){await yieldFrame();continue;}
@@ -1033,7 +1052,7 @@ export async function writeWeatherOpenSliced(root,cover,worldScale=1,previousRoo
       await yieldFrame();
     }
     return false;
-  } finally { steps.return(); }
+  } finally { steps.return();exposureWriters.delete(writer); }
 }
 
 export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exclude=null}={}) {

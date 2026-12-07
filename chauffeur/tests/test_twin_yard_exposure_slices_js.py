@@ -6,7 +6,15 @@ from twin_editor_dom import run_node
 from test_twin_structure_patch_js import DRIVER as STRUCTURE
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER = STRUCTURE.split('function stairFixture(', 1)[0] + r"""
+PREFIX = STRUCTURE.split('function stairFixture(', 1)[0]
+assert 'String(loaded.source).replace(' in PREFIX, 'inherited module patch hook exists'
+PREFIX = PREFIX.replace('String(loaded.source).replace(', 'replaceSource(String(loaded.source),')
+DRIVER = r"""
+function replaceSource(source,needle,replacement){
+ if(typeof needle==='string'?!source.includes(needle):!needle.test(source))throw Error('Missing module patch: '+needle);
+ return source.replace(needle,replacement);
+}
+""" + PREFIX + r"""
 const {createSkyCover,writeWeatherOpen,writeWeatherOpenSliced}=await import(file('static/twin/sky/sky_cover.js'));
 Object.assign(kit,input.houseKit);
 globalThis.__THREE_MESH=T.Mesh;globalThis.__THREE_BOX=T.BoxGeometry;globalThis.__THREE_STD=T.MeshStandardMaterial;
@@ -69,6 +77,27 @@ await test('yard_idle_and_parity_wait_for_all_exposure_slices',async()=>{
   await idle(v);assert.equal(v.yardSettling,false);
   assert.equal((await v.verifyParity()).ok,true);
  }finally{v.dispose();}
+});
+await test('new_overlapping_writer_cancels_before_reusing_partial_samples',async()=>{
+ const root=new T.Group(),child=new T.Group();root.add(child);
+ const geo=new T.BoxGeometry(4,4,4).toNonIndexed(),mesh=new T.Mesh(geo,new T.MeshStandardMaterial());child.add(mesh);
+ const cover=createSkyCover(input.plan,new Map()),cold=root.clone(true);
+ cold.traverse(o=>{if(o.geometry)o.geometry=o.geometry.clone();});writeWeatherOpen(cold,cover);
+ let resume,steps=0;const gate=new Promise(r=>resume=r);
+ const older=writeWeatherOpenSliced(child,{...cover,key:'old',staticKey:'old',staticOpen:()=>0},1,null,
+  {budget:0,yieldFrame:()=>{steps++;return gate;}});
+ assert.equal(steps,1,'older child writer is suspended');
+ assert.equal(await writeWeatherOpenSliced(root,cover),true,'new ancestor writer supersedes it');
+ resume();assert.equal(await older,false);
+ assert.deepEqual([...mesh.geometry.attributes.weatherOpen.array],[...cold.children[0].children[0].geometry.attributes.weatherOpen.array]);
+ // Excluded subtrees have independent lanes; neither cancels the other.
+ let release;const pause=new Promise(r=>release=r);
+ const yard=writeWeatherOpenSliced(child,cover,1,null,{budget:0,yieldFrame:()=>pause});
+ assert.equal(await writeWeatherOpenSliced(root,cover,1,null,{exclude:child}),true);
+ release();assert.equal(await yard,true);
+ const edgeCover=createSkyCover(input.plan,new Map()),edges=edgeCover.edgeSteps();
+ assert.equal(edges.next().done,false);const finished=edgeCover.clipEdges();
+ const resumed=edges.next();assert.equal(resumed.done,true);assert.equal(resumed.value,finished,'synchronous graph wins at next resume');
 });
 finish();
 """

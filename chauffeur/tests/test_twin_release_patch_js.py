@@ -11,13 +11,27 @@ from test_twin_server_answer_patch_js import answers, DATA_DIR
 from test_twin_edit_queue_editor_js import STUBS, template_ids
 
 ROOT = Path(__file__).resolve().parents[1]
+def replace_checked(source, needle, replacement):
+    assert needle in source, f'Missing test source patch: {needle}'
+    return source.replace(needle, replacement)
+
 # Use the editor DOM with the real generator, yard, cover and view modules.
 PREFIX = STRUCTURE.split('function stairFixture(', 1)[0]
 a, b = PREFIX.index('const ALL ='), PREFIX.index('const RendererTypes =')
 dom = LIVE_DOM[LIVE_DOM.index('const escaped ='):LIVE_DOM.index('// Serialise a node:')]
 dom += "\nconst Element=class extends El {constructor(tag='div'){super(tag);}};globalThis.ResizeObserver=class {observe(){}disconnect(){}};globalThis.CustomEvent=class extends Event {constructor(n,o){super(n);this.detail=o?.detail;}};\n"
-PREFIX = (PREFIX[:a] + dom + PREFIX[b:]).replace("new Element('canvas')", "document.createElement('canvas')")
-PREFIX = PREFIX.replace("  if(url.endsWith('/twin_yard.js')){", r"""
+PREFIX = replace_checked(PREFIX[:a] + dom + PREFIX[b:], "new Element('canvas')", "document.createElement('canvas')")
+PREFIX = replace_checked(PREFIX, "  if(url.endsWith('/twin_yard.js')){", r"""
+  if(url.endsWith('/twin_yard.js')){
+    const loaded=next(url,{...ctx,format:'module'});
+    let source=replaceSource(String(loaded.source),/export async function buildYard\([^\r\n]+\) \{/,
+      '$& globalThis.watchedYardBuilds?.push(plan);');
+    source=replaceSource(source,'root.userData.adoptParts = ({exposure = true} = {}) => {','const adoptParts = ({exposure = true} = {}) => {');
+    source=replaceSource(source,"  const stopMaterials = part('materials');",
+      `  root.userData.adoptParts=(...args)=>{const start=performance.now();try{return adoptParts(...args);}finally{globalThis.releaseAdoptions?.push({stage:globalThis.releasePhase||'yard',ms:performance.now()-start});}};
+         const stopMaterials = part('materials');`);
+    return {...loaded,format:'module',source};
+  }
   if(url.endsWith('/twin_view.js')){
     const loaded=next(url,{...ctx,format:'module'});
     return {...loaded,format:'module',source:String(loaded.source).replace(
@@ -35,9 +49,9 @@ PREFIX = PREFIX.replace("  if(url.endsWith('/twin_yard.js')){", r"""
   }
   if(url.endsWith('/sky/sky_cover.js')){
     const loaded=next(url,{...ctx,format:'module'});
-    const source=String(loaded.source).replace('export function writeWeatherOpen(', 'function writeWeatherOpenImpl(')
-      .replace('export function createSkyCover(', 'function createSkyCoverImpl(')
-      .replace('export async function writeWeatherOpenSliced(', 'async function writeWeatherOpenSlicedImpl(');
+    let source=replaceSource(String(loaded.source),'export function writeWeatherOpen(', 'function writeWeatherOpenImpl(');
+    source=replaceSource(source,'export function createSkyCover(', 'function createSkyCoverImpl(');
+    source=replaceSource(source,'export async function writeWeatherOpenSliced(', 'async function writeWeatherOpenSlicedImpl(');
     return {...loaded,format:'module',source:source+`
       export function createSkyCover(...args){const start=performance.now();try{const cover=createSkyCoverImpl(...args);globalThis.releaseCovers?.push(cover);return cover;}
        finally{globalThis.releasePhases?.push({stage:globalThis.releasePhase||'yard',phase:'cover',ms:performance.now()-start});}}
@@ -45,8 +59,9 @@ PREFIX = PREFIX.replace("  if(url.endsWith('/twin_yard.js')){", r"""
         globalThis.releaseExposureActive=(globalThis.releaseExposureActive||0)+1;
         return writeWeatherOpenSlicedImpl(root,cover,scale,previous,{...options,
           ...(options.exclude&&globalThis.houseYield?{yieldFrame:()=>globalThis.houseYield?.()||Promise.resolve()}:{}),
+          ...(!options.exclude&&globalThis.yardYield?{budget:0,yieldFrame:()=>globalThis.yardYield?.()||Promise.resolve()}:{}),
           onSlice:row=>{globalThis.releaseSlices?.push({...row,house:!!options.exclude});
-          if(options.exclude)globalThis.houseSliceStarted=true;options.onSlice?.(row);}})
+          if(options.exclude)globalThis.houseSliceStarted=true;else globalThis.yardSliceStarted=true;options.onSlice?.(row);}})
           .finally(()=>globalThis.releaseExposureActive--);
       }
       export function writeWeatherOpen(root,cover,...args){
@@ -61,19 +76,22 @@ PREFIX = PREFIX.replace("  if(url.endsWith('/twin_yard.js')){", r"""
       }`};
   }
   if(url.endsWith('/twin_yard.js')){ """)
-PREFIX = PREFIX.replace('const patch=structureBuild(...args);', "const started=performance.now();const patch=structureBuild(...args);globalThis.releaseGeneration?.push({stage:globalThis.releasePhase,ms:performance.now()-started});")
-PREFIX = PREFIX.replace('const patch=structureBuild(...args);', r"""
+PREFIX = replace_checked(PREFIX, 'const patch=structureBuild(...args);', "const started=performance.now();const patch=structureBuild(...args);globalThis.releaseGeneration?.push({stage:globalThis.releasePhase,ms:performance.now()-started});")
+PREFIX = replace_checked(PREFIX, 'const patch=structureBuild(...args);', r"""
 if(args[5]?.slices)args[5]={...args[5],slices:{...args[5].slices,onSlice:row=>{
  if(row.phase==='complete'){globalThis.generationPainted=false;setTimeout(()=>globalThis.generationPainted=true,0);}
  globalThis.releaseBuildSlices?.push(row);globalThis.onBuildSlice?.(row);
 }}};
 const patch=structureBuild(...args);globalThis.releaseBuilt?.push(patch);
 """)
-PREFIX = PREFIX.replace("'$& globalThis.watchedYardBuilds?.push(plan);')", r"""'$& globalThis.watchedYardBuilds?.push(plan);').replace(
-      'root.userData.adoptParts = ({exposure = true} = {}) => {', 'const adoptParts = ({exposure = true} = {}) => {').replace(
-      '  const stopMaterials = part(\'materials\');',
-      `  root.userData.adoptParts=(...args)=>{const start=performance.now();try{return adoptParts(...args);}finally{globalThis.releaseAdoptions?.push({stage:globalThis.releasePhase||'yard',ms:performance.now()-start});}};
-         const stopMaterials = part('materials');`)""")
+# Assert every loaded-module patch, including the inherited yard/scope loader.
+PREFIX = replace_checked(PREFIX, 'String(loaded.source).replace(', 'replaceSource(String(loaded.source),')
+PREFIX = r"""
+function replaceSource(source,needle,replacement){
+ if(typeof needle==='string'?!source.includes(needle):!needle.test(source))throw Error('Missing module patch: '+needle);
+ return source.replace(needle,replacement);
+}
+""" + PREFIX
 DRIVER = PREFIX + r"""
 try {
 setTimeout(()=>{console.error("RELEASE TIMEOUT");process.exit(1);},90000);
@@ -95,6 +113,7 @@ const {planRenderKey}=await import(file('static/twin/scene_parity.js'));
 const equalRender=planRenderKey(answer)===planRenderKey(applyLocal(before,operation).plan);
 const ids=input.ids;for(const id of ids){if(!document.getElementById(id)){const n=document.createElement('div');n.id=id;document.body.append(n);}}
 const v=await mount(before);v.afterNextRender=async()=>{};globalThis.editorView=v;await v.setEditableLevel(operation.building+':L1');
+assert.ok(input.stubs.includes('CARDS_URL'),'stub module patch exists');
 const stubs=data(input.stubs.replace('CARDS_URL',file('static/twin/editor/cards.js')));
 registerHooks({resolve(spec,ctx,next){
  if(ctx.parentURL===file('static/twin/editor/editor.js')&&!['./api.js','./history.js','./lighting.js','./edit_queue.js','./local_ops.js','./icons.js','./dock.js','./dialog.js','./context_menu.js','./house_materials.js','./visibility.js','./device_placement.js','../scene_parity.js'].includes(spec))return {url:stubs,shortCircuit:true};
@@ -163,6 +182,7 @@ console.log('RELEASE_STEPS '+JSON.stringify({generation:releaseBuildSlices,expos
 console.log('RELEASE_STAGES '+JSON.stringify({house:input.row.house,equalRender,siteKeys:Object.keys(before.site||{}),yardChildren:v.scene.getObjectByName('yard')?.children.length,stages,patches:structuralPatchCalls.length,generation:releaseGeneration,phases:releasePhases,weather:releaseProfile,adoptions:releaseAdoptions,slices:{count:releaseSlices.length,total_ms:releaseSlices.reduce((n,r)=>n+r.ms,0),max_ms:Math.max(0,...releaseSlices.map(r=>r.ms))}}));
 const coldStart=releaseProfile.length;
 const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+assert.deepEqual(parityPlans.at(-1),v.plan,'parity uses the accepted public plan, including provenance');
 console.log('COLD_EXPOSURE '+JSON.stringify({house:input.row.house,weather:releaseProfile.slice(coldStart)}));
 await wait(30);assert.deepEqual(escaped,[],'no asynchronous errors');assert.deepEqual(domErrors,[],'no UI callback errors');assert.deepEqual(notices,[],'no editor failures');window.dispatchEvent(new Event('pagehide'));v.dispose();console.log('Real editor release/answer parity passed');process.exit(0);
 }catch(error){console.error(error);process.exit(1);}
@@ -237,6 +257,22 @@ CANCEL_DRIVER = PREFIX + r"""
 Object.assign(kit,input.houseKit);
 globalThis.__THREE_MESH=T.Mesh;globalThis.__THREE_BOX=T.BoxGeometry;globalThis.__THREE_STD=T.MeshStandardMaterial;
 const {before,operation}=input.row,local=applyLocal(before,operation);
+// Refusal boundaries for schema-3 local wall following, including batches.
+{
+ const p=corpusFixture(),b=p.buildings[0];b.roofs[0].plate=17;
+ b.roofs[0].edges[1]={wall:'upper-w1',wall_offset:0};
+ const op={op:'move_wall',building:'a',wall:'upper-w1',by:-1};
+ assert.equal(applyLocal(p,op),null,'roof-hosted point waits for the authoritative changed roof');
+ assert.equal(applyLocal(p,{op:'batch',ops:[op]}),null,'batch also discards unsupported roof-point preview');
+ b.items=b.items.filter(p=>!p.host?.roof);
+ assert.ok(applyLocal(p,op),'same roof move without hosted points is supported');
+ const window=b.openings.find(o=>o.id==='window');window.width=11;
+ const shorten={op:'move_joint',building:'a',joint:'j2',to:[12,10]};
+ assert.equal(applyLocal(p,shorten),null,'wall-hosted piece no longer fits');
+ window.width=3;assert.ok(applyLocal(p,shorten),'narrow piece still follows');
+ b.roof.choices=[{stale:true}];for(const s of b.roof.sections)delete s.block;
+ assert.equal(applyLocal(p,op).plan.buildings[0].roof.choices,undefined,'empty derived choices drop stale records');
+}
 const v=await mount(before);
 try{
  v.rebuildLevel(operation.building,'L1',local.plan,local.touched,{keep:true});
@@ -289,6 +325,85 @@ try{
 process.exit(0);
 """
 
+INTERRUPT_DRIVER = DRIVER.split('const local=applyLocal(before,operation);assert.ok(local);', 1)[0] + r"""
+const local=applyLocal(before,operation);v.rebuildLevel(operation.building,'L1',local.plan,local.touched,{keep:true});
+let dragging=false,pressed=false;globalThis.editorTestDragging=()=>dragging;
+const paths=[],settle=v.settle.bind(v);
+v.settle=async(...args)=>{const r=await settle(...args);paths.push(r.path);return r;};
+globalThis.onBuildSlice=()=>{if(pressed)return;pressed=true;dragging=true;};
+const save=window.__twinEditor.op(operation,{drag:true,local:local.plan});
+for(let i=0;i<2000&&!paths.length;i++)await wait(5);
+assert.equal(paths[0],'superseded');assert.equal(v.houseSettling,false);
+assert.equal(v.hasPendingPreview(),true);assert.equal(window.__editor.editRefreshIdle(),false);
+assert.equal((await v.verifyParity()).ok,null,'stretched preview cannot certify parity');
+delete globalThis.onBuildSlice;
+if(input.end==='escape')document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+dragging=false;
+if(input.end==='escape')document.dispatchEvent(new KeyboardEvent('keyup',{key:'Escape',bubbles:true}));
+else {const event=new Event('pointerup');event.pointerId=7;document.dispatchEvent(event);}
+await sceneOptions.onGestureEnd();
+for(let i=0;i<2000&&!paths.includes('patch');i++)await wait(5);
+assert.ok(paths.includes('patch'),'gesture end retries superseded scope without another commit');
+releaseAnswer();await save;await idle(v);
+for(let i=0;i<2000&&!window.__editor.editRefreshIdle();i++)await wait(5);
+assert.equal(window.__editor.editRefreshIdle(),true);
+assert.equal(v.hasPendingPreview(),false);assert.equal((await v.verifyParity()).ok,true);
+assert.deepEqual(notices,[]);console.log('Gesture '+input.end+' repays superseded generation');
+window.dispatchEvent(new Event('pagehide'));v.dispose();process.exit(0);
+}catch(error){console.error(error);process.exit(1);}
+"""
+
+EXPOSURE_DEBT_DRIVER = DRIVER.split('const local=applyLocal(before,operation);assert.ok(local);', 1)[0] + r"""
+const yard=v.scene.getObjectByName('yard'),neutral=yard.userData.bakeNeutral;
+const matrix=neutral.matrix.clone(),auto=neutral.matrixAutoUpdate;
+const assertNeutral=()=>{assert.deepEqual(neutral.matrix.elements,matrix.elements);assert.equal(neutral.matrixAutoUpdate,auto);};
+let resumeYard;const yardGate=new Promise(r=>resumeYard=r);
+let resumePaused;const pausedGate=new Promise(r=>resumePaused=r);let yardWaits=0;
+globalThis.yardSliceStarted=false;globalThis.yardYield=()=>{assertNeutral();return ++yardWaits===1?yardGate:pausedGate;};
+await v.settle(before);
+for(let i=0;i<2000&&!globalThis.yardSliceStarted;i++)await wait(5);
+assert.ok(yardSliceStarted,'old yard exposure has yielded');assertNeutral();
+let dragging=true;globalThis.editorTestDragging=()=>dragging;
+resumeYard();
+for(let i=0;i<2000&&yardWaits<2;i++)await wait(5);
+assert.ok(yardWaits>=2,'yard writer pauses on the active gesture');
+const {createHandles}=await import(file('static/twin/editor/handles.js'));
+const abort=new AbortController();let releasedOp;
+v.setPlanCamera(operation.building+':L1');v.setView(operation.building+':L1');
+const handles=createHandles({view:v,getPlan:()=>shown,
+ getSelection:()=>({kind:'porch_post',id:operation.post,building:operation.building}),canEdit:()=>true,drag:{},signal:abort.signal,
+ onCommit:op=>{releasedOp=op;}});
+const handle={...handles.handles().find(h=>h.kind==='porch_post'),building:operation.building,level:'L1'};
+const event=at=>{const p=v.screenOfFloor(at[0],at[1],operation.building+':L1');return {clientX:p[0],clientY:p[1],button:0};};
+assert.ok(handles.begin(event(handle.at),handle));handles.update(event([handle.at[0]+1,handle.at[1],handle.at[2]]),{free:false});
+await handles.finish(false);assert.ok(releasedOp);
+const local=applyLocal(before,releasedOp);assert.ok(local);
+assert.equal(v.hasPendingPreview(),true);assertNeutral();
+let resumeHouse;const houseGate=new Promise(r=>resumeHouse=r);
+globalThis.houseSliceStarted=false;globalThis.houseYield=()=>houseGate;
+dragging=false;delete globalThis.yardYield;resumePaused();
+const releasing=v.settle(local.plan,{op:operation.op,buildingId:operation.building,levelId:'L1'});
+for(let i=0;i<2000&&!globalThis.houseSliceStarted;i++)await wait(5);
+assert.ok(houseSliceStarted,'post release reaches house exposure');assertNeutral();
+const latest=structuredClone(local.plan),b=latest.buildings.find(b=>b.id===operation.building);
+const opening=b.openings.find(o=>o.wall&&o.at>1);assert.ok(opening);opening.at+=.2;
+v.rebuildLevel(b.id,'L1',latest,{openings:[opening.id]},{keep:true});
+assert.equal(v.hasPendingPreview(),true,'cancelled house exposure remains payable');
+assert.equal(window.__editor.editRefreshIdle(),false);
+delete globalThis.houseYield;resumeHouse();
+await releasing;
+const publications=[],publish=v.precipitation.setPlan.bind(v.precipitation);
+v.precipitation.setPlan=(...args)=>{publications.push(args[0]);return publish(...args);};
+await v.settle(latest);await idle(v);assertNeutral();
+assert.equal(v.hasPendingPreview(),false);assert.equal(v.exposureSettling,false);
+assert.equal(window.__editor.editRefreshIdle(),true);
+assert.ok(publications.includes(latest),'weather consumers republish after exposure debt clears');
+const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+console.log('Paused yard, post release and opening preview repay exposure with cold parity');abort.abort();
+window.dispatchEvent(new Event('pagehide'));v.dispose();process.exit(0);
+}catch(error){console.error(error);process.exit(1);}
+"""
+
 if __name__ == '__main__':
     try:
         kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
@@ -296,6 +411,11 @@ if __name__ == '__main__':
         for row in answers():
             if row['operation']['op'] == 'update_porch_post' and row['house'] == 'fixture':
                 code, output = run_node(POST_DRIVER, {'root': ROOT.as_posix(), 'row': row,
+                    'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS}, timeout=300)
+                print(output, flush=True)
+                if code is None or code:
+                    sys.exit(code or 1)
+                code, output = run_node(EXPOSURE_DEBT_DRIVER, {'root': ROOT.as_posix(), 'row': row,
                     'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS}, timeout=300)
                 print(output, flush=True)
                 if code is None or code:
@@ -313,6 +433,12 @@ if __name__ == '__main__':
                 print(output, flush=True)
                 if code is None or code:
                     sys.exit(code or 1)
+                for end in ['click', 'escape']:
+                    code, output = run_node(INTERRUPT_DRIVER, {'root': ROOT.as_posix(), 'row': row,
+                        'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS, 'end': end}, timeout=300)
+                    print(output, flush=True)
+                    if code is None or code:
+                        sys.exit(code or 1)
             if row['house'] == 'demo':
                 code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'row': row,
                     'houseKit': kit, 'ids': template_ids(), 'stubs': STUBS, 'equalAnswer': True}, timeout=300)

@@ -260,7 +260,7 @@ export function applyLocal(plan, operation) {
   if (operation.op !== 'batch') {
     const result = applyOne(plan, operation);
     if (result && FOLLOW_OPS.includes(operation.op)) {
-      followLocalStructure(plan, result.plan);
+      if (followLocalStructure(plan, result.plan) === null) return null;
       followLocalPosts(plan, result.plan);
       if (porchOverlapProblem(result.plan, operation.building, plan)) return null;
     }
@@ -283,7 +283,7 @@ export function applyLocal(plan, operation) {
     const next = applyOne(result.plan, member, true);
     if (!next) return null;
     if (before) {
-      followLocalStructure(before, next.plan);
+      if (followLocalStructure(before, next.plan) === null) return null;
       followLocalPosts(before, next.plan);
       if (porchOverlapProblem(next.plan, member.building, before)) return null;
     }
@@ -339,6 +339,7 @@ function followLocalStructure(before, after) {
       if (Math.hypot(...delta(da,db))>EPS && Math.hypot(...da)>EPS)
         at=Math.hypot(...db)<=EPS?at+length-oldLength:at*length/oldLength;
       const lo=MIN_CLEAR+(piece.width||0)/2,hi=length-lo;
+      if (lo>hi) return null;
       if (Number.isFinite(at) && lo<=hi+EPS) host.at=Math.max(lo,Math.min(hi,at));
     }
     for (const roof of b.roofs) {
@@ -364,6 +365,7 @@ function followLocalStructure(before, after) {
         roof.area[i][axis]=roof.area[(i+1)%roof.area.length][axis]=wall.from[axis]+edge.wall_offset;
       }
       if (same(prior.area,roof.area)) continue;
+      if (['anchors','items','devices'].some(list=>(b[list]||[]).some(p=>p.host?.roof===roof.id))) return null;
       roof.src={...roof.src,person:true};
       // Rectangular authored areas retain their partition and plane mapping.
       if (roof.area.length!==4 || roof.area.some((p,i)=>Math.abs(p[0]-roof.area[(i+1)%4][0])>EPS&&Math.abs(p[1]-roof.area[(i+1)%4][1])>EPS)) continue;
@@ -374,6 +376,7 @@ function followLocalStructure(before, after) {
     const choices=(b.roof?.sections||[]).filter(s=>s.src?.person&&s.block&&!s.dormer_of&&Math.max(...s.rect.map((v,i)=>Math.abs(v-s.block[i])))<=1)
       .map(s=>({...Object.fromEntries(['kind','ridge','ends','pitch','plate','overhang','low_side','support','host','thickness_ft','fascia','gable_beam','gable_ends','roof_frame','materials','underside','wall_attachments','edges'].filter(k=>k in s).map(k=>[k,structuredClone(s[k])])),rect:structuredClone(s.block),src:{person:true}}));
     if (choices.length) b.roof.choices=choices;
+    else if (b.roof) delete b.roof.choices;
     for (const room of b.rooms || []) if (room.kind==='porch') {
       const porch=b.porches?.find(p=>p.id===room.id);
       if (porch) porch.polygon=structuredClone(room.polygon);

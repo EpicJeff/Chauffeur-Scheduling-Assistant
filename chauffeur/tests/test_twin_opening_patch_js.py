@@ -36,8 +36,9 @@ function attributes(root,owners){
  });
  return rows.sort();
 }
-async function check(v,owners){
- const result=await v.verifyParity();assert.equal(result.ok,true,JSON.stringify(result.diffs));
+async function check(v,owners,{pending=false}={}){
+ // An unreleased structural preview is not ready: parity must not claim it.
+ const result=await v.verifyParity();assert.equal(result.ok,pending?null:true,JSON.stringify(result.diffs));
  const cold=buildTwin(v.plan,kit,'low');await cold.ready;
  try{assert.deepEqual(attributes(v.scene,owners),attributes(cold.root,owners),'cold base UV and bake-part ranges');}
  finally{disposeObject(cold.root,{keepMaterials:new Set(lastMaterials(v))});}
@@ -222,7 +223,7 @@ await test('pending_imported_opening_then_wall_move_uses_latest_geometry',async(
   const moved=structuredClone(local.plan),wall=moved.buildings[0].walls.find(w=>w.id==='isolated');
   wall.from[1]-=1;wall.to[1]-=1;
   v.rebuildLevel('a','L1',moved,{walls:['isolated']},{keep:true});
-  await check(v,new Set(['a:isolated','a:door']));
+  await check(v,new Set(['a:isolated','a:door']),{pending:true});
   assert.equal(v.plan.buildings[0].walls.find(w=>w.id==='isolated').from[1],wall.from[1]);
  }finally{v.dispose();}
 });

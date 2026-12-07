@@ -360,7 +360,7 @@ export async function boot() {
       }
       if (planRenderKey(plan) === planRenderKey(view.plan) && !view.hasPendingPreview?.()) {
         deferredFallback = deferredAnswer = false; lastScene = signature;
-        view.plan = plan;
+        view.acceptPlan(plan);
         return;
       }
       const result = await settleView(plan, { op: null, correction: true });
@@ -397,7 +397,15 @@ export async function boot() {
       .flatMap(list => building?.[list] || []).find(p => p.id === id);
     const result = await view.settle(plan, { buildingId, levelId: info.levelId ?? piece?.level ?? null,
       touched: info.touched ?? null, selection, timing: info.timing ?? null, op: info.op ?? null });
-    if (result.path === 'superseded') return result;
+    if (result.path === 'superseded') {
+      if (view.hasPendingPreview?.({release: true})) {
+        deferredAnswer = true;
+        // A click/Escape can end before the cancelled generator unwinds.
+        // Recheck here as well as at the gesture-end event.
+        if (!gestureActive()) setTimeout(() => gestureEnded().catch(report), 0);
+      }
+      return result;
+    }
     if (!view.hasPendingPreview?.()) deferredFallback = deferredAnswer = false;
     lastScene = planContentKey(plan);
     if (result.path === 'rebuild') {
@@ -1159,7 +1167,7 @@ export async function boot() {
       clickPiece: (pieceId, buildingId) => { onInteract(); tools.select({ pieceId, buildingId }); },
       selected: tools.selected, lastSummary: () => lastSummary,
       editRefreshIdle: () => !checkPending && !refreshPending.size && !refreshTopLevel
-        && !view?.houseSettling && !view?.exposureSettling && !view?.yardSettling,
+        && !view?.houseSettling && !view?.exposureSettling && !view?.yardSettling && !view?.hasPendingPreview?.({release: true}),
       dragPiece: tools.dragPiece, rotateBuilding: tools.rotateBuilding,
       cameraKind: view.cameraKind, screenOfFloor: view.screenOfFloor,
       screenOfGhostUV: pauses.screenOfGhostUV, screenOfSheetUV: pauses.screenOfSheetUV,

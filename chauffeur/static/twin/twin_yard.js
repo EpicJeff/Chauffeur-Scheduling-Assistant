@@ -1200,17 +1200,25 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     // Keep the neutral bake copy clipped to the same roof drip line whenever
     // a roof edit reuses the drawn yard and re-runs writeWeatherOpen.
     root.userData.bakeCoverSteps = function* (nextCover, scale, matrixWorld) {
-      const prevAuto = neutral.group.matrixAutoUpdate, prevMatrix = neutral.group.matrix.clone();
-      neutral.group.matrixAutoUpdate = false;
-      neutral.group.matrix.copy(matrixWorld);
-      neutral.group.matrixWorldNeedsUpdate = true;
-      try { yield* weatherOpenSteps(neutral.group, nextCover, scale); }
-      finally {
-        neutral.group.matrix.copy(prevMatrix);
-        neutral.group.matrixAutoUpdate = prevAuto;
+      const steps = weatherOpenSteps(neutral.group, nextCover, scale);
+      try { while (true) {
+        const prevAuto = neutral.group.matrixAutoUpdate, prevMatrix = neutral.group.matrix.clone();
+        let step;
+        neutral.group.matrixAutoUpdate = false;
+        neutral.group.matrix.copy(matrixWorld);
         neutral.group.matrixWorldNeedsUpdate = true;
-        neutral.group.updateWorldMatrix(true, true);
-      }
+        try {
+          neutral.group.updateWorldMatrix(true, true);
+          step = steps.next();
+        } finally {
+          neutral.group.matrix.copy(prevMatrix);
+          neutral.group.matrixAutoUpdate = prevAuto;
+          neutral.group.matrixWorldNeedsUpdate = true;
+          neutral.group.updateWorldMatrix(true, true);
+        }
+        if (step.done) return;
+        yield step.value;
+      } } finally { steps.return(); }
     };
     root.userData.syncBakeCover = (...args) => { for (const _ of root.userData.bakeCoverSteps(...args)) {} };
     // Hand bakeSource a fresh geometry clone so atlas preparation and

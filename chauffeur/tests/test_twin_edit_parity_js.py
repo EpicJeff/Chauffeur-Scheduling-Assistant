@@ -19,6 +19,7 @@ kit.manifest['test-chair']={model:'model.gltf',files:{'model.gltf':true}};
 window.location={href:'http://test/house/twin'};globalThis.fetch=async()=>({ok:false,status:404});
 GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(1,2,3),new T.MeshStandardMaterial({name:'chair'})))});
 function corpusFixture(){
+ if(input.parityPlan)return input.parityPlan;
  const p=fixture(),b=p.buildings[0];
  b.joints=square(0,0).map((at,i)=>({id:'j'+i,level:'L1',at}));
  b.walls.forEach((w,i)=>w.joints=['j'+i,'j'+((i+1)%4)]);
@@ -48,6 +49,11 @@ function corpusFixture(){
    const support={kind:'post',count:2,size_ft:.5};
    b.roof.sections.push({id:'awning',roof:'awning',level:'L2',kind:'shed',rect:[12,0,18,12],area:[[12,0],[18,0],[18,12],[12,12]],plate:16,pitch:3,low_side:'x1',overhang:.5,support});
    b.roofs.push({id:'awning',level:'L2',area:[[12,0],[18,0],[18,12],[12,12]],kind:'shed',support,host:{edge:3}});
+  }
+  if(input.case.includes('_roof_extension'))b.roof.extensions=[{id:'extension',kind:'shed_continuation',section:'roof',to_x:16,pitch:3,overhang:.5}];
+  if(input.case.includes('_roof_dormer')){
+   b.dormers=[{id:'dormer',roof:'roof',edge:0,at:6,width:4,pitch:8,plate_offset:0,state:'settled'}];
+   b.roof.sections.push({id:'dormer',roof:'roof',kind:'gable',ridge:'y',rect:[4,0,8,6],dormer_of:[0,0,12,12],plate:17,pitch:8,overhang:.5});
   }
  }
  b.anchors=[{id:'anchor',kind:'outlet',host:{wall:'w3',at:5,height:2},position:[0,7,2]}];
@@ -146,6 +152,8 @@ const cases={
  move_wall_roof_hip:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
  move_joint_roof_join:{op:'move_joint',building:'a',joint:'upper-j2',to:[13,13]},
  move_wall_roof_awning:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
+ move_wall_roof_extension:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
+ move_wall_roof_dormer:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
  move_room_roof_room:{op:'move_room',building:'a',room:'upper',by:[1,0]},
  resize_opening_gable:{op:'resize_opening',building:'a',id:'upwin',width:3},
  move_hosted_gable:{op:'move_hosted',building:'a',id:'upwin',sill:2,head:4},
@@ -285,9 +293,11 @@ const expected={
   "batch": true
 };
 const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post','update_porch_stair','set_object']);
+Object.assign(expected,{move_wall_roof_extension:true,move_wall_roof_extension_kept:true,move_wall_roof_dormer:true,move_wall_roof_dormer_kept:true});
 const variants=Object.entries(cases).flatMap(([name,operation])=>(keptOps.has(operation.op)?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
 assert.deepEqual(variants.map(v=>v.id).sort(),Object.keys(expected).sort(),'explicit table covers every variant exactly');
 if(input.list){console.log('CASES '+JSON.stringify(variants.map(v=>v.id)));process.exit(0);}
+if(input.prepare){console.log('PREPARE '+JSON.stringify({plan:corpusFixture(),operation:cases[input.case.replace(/_kept$/,'')]}));process.exit(0);}
 const rows=[];
 const yardIdle=async v=>{while(v.yardSettling)await new Promise(r=>setTimeout(r,5));if(v.yardError)throw v.yardError;};
 function assertScreenedCoverage(scene){
@@ -360,6 +370,27 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    for(const s of b.roof.sections)if(s.id===operation.id)s[operation.field]=operation.value;
    local={plan:next,building:b.id,level:'L1',touched:{}};
   }else local=applyLocal(plan,operation);
+  const localPreview=!!local;
+  const answerCase=id.includes('_roof_extension')||id.includes('_roof_dormer');
+  if(answerCase){
+   assert.ok(input.answer,'real model answer supplied');
+   // These dependent roof records are authoritative-answer work. Measure both
+   // the plain answer and the retained wall preview before that correction.
+   if(kept){
+    const preview=structuredClone(plan),b=preview.buildings[0],wall=b.walls.find(w=>w.id===operation.wall);
+    const by=[operation.by,0];for(const name of ['from','to'])wall[name]=wall[name].map((x,i)=>x+by[i]);
+    v.rebuildLevel('a','L2',preview,{walls:[wall.id]},{keep:true});
+   }
+   local={plan:input.answer,building:'a',level:'L2',touched:null};
+   assert.notDeepEqual(plan.buildings[0].roof,input.answer.buildings[0].roof,'answer follows dependent roof geometry');
+   if(id.includes('_roof_extension')){
+    // The bridge migrates legacy continuations into ordinary shed roofs.
+    const shed=plan.buildings[0].roof.sections.find(s=>s.kind==='shed');assert.ok(shed,'fixture retains the migrated shed extension');
+    const followed=input.answer.buildings[0].roof.sections.find(s=>s.id===shed.id);assert.ok(followed);
+    assert.notDeepEqual(shed.rect,followed.rect,'shed extension follows the moved wall');
+   }
+   if(id.includes('_roof_dormer'))assert.notDeepEqual(plan.buildings[0].roof.sections.find(s=>s.id==='dormer').dormer_of,input.answer.buildings[0].roof.sections.find(s=>s.id==='dormer').dormer_of,'dormer follows its changed parent');
+  }
   assert.ok(local,'local case '+id);assert.notDeepEqual(local.plan,plan,'case must edit '+id);
   if(id.includes('_porch_beam_room')){
    const b=local.plan.buildings[0];assert.equal(b.rooms.find(r=>r.id==='porch').porch_beam,false);
@@ -369,7 +400,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   }
   const previewStart=performance.now();
   const retainedLevel=v.groups.levels['a:L1'],retainedBuilding=v.groups.levels['b:L1'];
-  if(kept && local.building)v.rebuildLevel(local.building,local.level||'L1',local.plan,
+  if(kept && local.building && !answerCase)v.rebuildLevel(local.building,local.level||'L1',local.plan,
    operation.op==='update_porch_post'?{columns:[operation.post]}:
     operation.op==='update_porch_stair'?{porch_stairs:[operation.stair]}:local.touched,
    operation.op==='update_porch_post'?{postPreview:true}:{});
@@ -389,7 +420,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.ok(v.groups.levels['b:L1']===retainedBuilding,'transform retains the neighbour');
   }
   if(['move_wall','move_joint','move_room'].includes(operation.op)){
-   const fallback=id.includes('_auto_terrace');
+    const fallback=id.includes('_auto_terrace')||answerCase;
    assert.equal(settled.path,fallback?'rebuild':'patch','scoped wall/room generation or building fallback');
    assert.equal(v.hasPendingPreview(),false,'release clears deferred work');
    assert.equal(v.groups.levels['a:L1']===retainedLevel,!fallback,'only a patch retains the edited level');
@@ -433,7 +464,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
     yardCurrent?'refresh retains the settled yard':'refresh replaces the stale kept-preview yard');
    assert.equal(refreshedYard.userData.yardKey,expectedYard,'refresh installs the final yard');
   }
-  rows.push({case:id,op:operation.op,ok:result.ok,path:settled.path,owners:[...new Set(result.diffs.map(d=>d.owner))],ms:performance.now()-start,preview_ms,settle_ms,release_ms,refresh_ms});
+   rows.push({case:id,op:operation.op,ok:result.ok,path:settled.path,answer_patch:answerCase,local_preview:localPreview,owners:[...new Set(result.diffs.map(d=>d.owner))],ms:performance.now()-start,preview_ms,settle_ms,release_ms,refresh_ms});
  }finally{v?.dispose();}
 }
 console.log('CORPUS '+JSON.stringify(rows));
@@ -444,7 +475,20 @@ process.exit(0);
 
 def run_case(case):
     started = time.perf_counter()
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'case': case}, timeout=120)
+    payload = {'root': ROOT.as_posix(), 'case': case}
+    if '_roof_extension' in case or '_roof_dormer' in case:
+        code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
+        if code:
+            return case, code, out, time.perf_counter() - started
+        prepared = json.loads(next(line[8:] for line in out.splitlines() if line.startswith('PREPARE ')))
+        sys.path.insert(0, str(ROOT))
+        from services import twin_model_bridge as bridge, twin_model_ops as ops
+        prepared['plan']['units'] = 'ft'
+        model, _ = bridge.assemble(prepared['plan'])
+        payload['parityPlan'] = bridge.flatten(model)
+        answer, _ = ops.apply(model, prepared['operation'])
+        payload['answer'] = bridge.flatten(answer)
+    code, out = run_node(DRIVER, payload, timeout=120)
     return case, code, out, time.perf_counter() - started
 
 

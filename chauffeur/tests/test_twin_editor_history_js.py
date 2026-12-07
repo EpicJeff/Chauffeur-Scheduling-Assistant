@@ -122,6 +122,7 @@ try {
  const canvas=document.createElement('canvas');document.body.append(canvas);
  globalThis.editorView={scene:new THREE.Group(),renderer3:{domElement:canvas},camera:new THREE.PerspectiveCamera(),controls:{enabled:true},
   plan:null,state:{time:'now',unlit:false},afterNextRender:async()=>{},
+  acceptPlan(p){this.plan=p;},
   async settle(p,{selection=null}={}){settles++;await this.rebuild(p);return {path:'rebuild',selection};},
   setTime(time){this.state.time=time;},setUnlit(on){this.state.unlit=on;},dispose(){},rebuild:async (p,options)=>{
   editorView.rebuildOptions=options;
@@ -129,6 +130,7 @@ try {
  }};
  const {createClipboard}=await import(file('static/twin/editor/clipboard.js'));
  globalThis.historyTestClipboard=createClipboard({getPlan:()=>({buildings:[],site:{planting:[{id:'reset-plant',at:[20,20]}]}})});
+ assert.ok(config.stubs.includes('CARDS_URL'),'stub module patch exists');
  const stubs='data:text/javascript,'+encodeURIComponent(config.stubs.replace('CARDS_URL',file('static/twin/editor/cards.js')));
  registerHooks({resolve(spec,ctx,next){
   if(ctx.parentURL===file('static/twin/editor/editor.js')&&!['./api.js','./history.js','./lighting.js','./edit_queue.js','./local_ops.js','./icons.js','./dock.js','./dialog.js','./context_menu.js','./house_materials.js','./visibility.js','./device_placement.js'].includes(spec))return {url:stubs,shortCircuit:true};
