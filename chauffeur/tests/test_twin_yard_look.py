@@ -107,7 +107,7 @@ def py_integer_rounding_matches_js():
 
 
 def py_lawn_units_migrate_and_follow_type():
-    # Migrate before alias validation, exactly as grass_field's contract does.
+    # Legacy type aliases resolve their species width during migration.
     assert L.normalize('lawn', {'type': 'fine', 'scale': 1}) == {'type': 'fine_fescue', 'width_mm': 1}
     assert L.normalize('lawn', {'type': 'fine_fescue', 'scale': 2, 'density': .5}) == {
         'type': 'fine_fescue', 'width_mm': 2, 'blades_per_sqft': 300}

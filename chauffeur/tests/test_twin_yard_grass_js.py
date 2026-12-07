@@ -72,8 +72,11 @@ await fieldTest('paver_covers_follow_joint_fill_and_cap_fallback_warns_once',asy
  const refused={...h,points:[[0,15],[1000,15]],width:30,pavers:{...P.PAVER_DEFAULTS,length_in:2,width_in:2,gap_in:0}};
  p.site.hardscape=[refused];let warnings=0;const warn=console.warn;console.warn=()=>warnings++;
  try{
-  await Y.buildYard(p,kit(),'low');const covers=B.grassCovers(p);assert.deepEqual(covers,pathSurfacePolygons(refused).map(polygon=>({polygon,margin:.4})));
-  assert.equal(B.jointClumps(p,1).length,0);assert.equal(warnings,1,'yard and lawn share a single refusal');
+  const y=await Y.buildYard(p,kit(),'low');
+  try{
+   const covers=B.grassCovers(p);assert.deepEqual(covers,pathSurfacePolygons(refused).map(polygon=>({polygon,margin:.4})));
+   assert.equal(B.jointClumps(p,1).length,0);assert.equal(warnings,1,'yard and lawn share a single refusal');
+  }finally{disposeObject(y.group);}
  }finally{console.warn=warn;}
 });
 await fieldTest('paver_field_and_joint_roots_fit_joints_share_tiles_and_obey_budget',()=>{
@@ -158,8 +161,11 @@ await fieldTest('paver_field_and_joint_roots_fit_joints_share_tiles_and_obey_bud
 await fieldTest('low_has_no_field_no_draw_and_never_touches_a_clock',async()=>{
  const p=make(),f=buildField(p,'low');assert.equal(f.instances,0);assert.equal(f.draws,0);assert.equal(f.mesh,null);assert.equal(f.animated,false);
  f.update(50);f.update(500);assert.equal(f.mesh,null);
- const y=await Y.buildYard(p,kit(),'low');assert.equal(y.group.children.filter(o=>o.userData.yardPart==='grass').length,0);
- assert.equal(y.group.userData.grass.instances,0);
+ const y=await Y.buildYard(p,kit(),'low');
+ try{
+  assert.equal(y.group.children.filter(o=>o.userData.yardPart==='grass').length,0);
+  assert.equal(y.group.userData.grass.instances,0);
+ }finally{disposeObject(y.group);}
 });
 await fieldTest('tier_caps_cover_density_and_large_lots_are_bounded',()=>{
  for(const tier of ['medium','high','max']){
@@ -195,11 +201,14 @@ await fieldTest('pad_stair_treads_walls_and_outdoor_building_stairs_cover_the_la
 await fieldTest('existing_fringe_remains_and_total_hook_counts_both_draws',async()=>{
  const p=make();p.site.edges=[{points:[[1,1],[10,1]]}];
  for(const tier of ['low','medium','high','max']){
-  const y=(await Y.buildYard(p,kit(),tier)).group,f=y.userData.grass,draws=[];y.traverse(o=>{if(o.isInstancedMesh&&o.userData.yardGrass)draws.push(o);});
-  assert.equal(f.draws,draws.length);assert.equal(f.instances,draws.reduce((n,o)=>n+o.count,0));
-  assert.ok(f.instances<=T.TIERS[tier].lawnBlades);
-  assert.equal(draws.filter(o=>o.material.name==='edge grass').length,T.TIERS[tier].edgeGrass?1:0);
-  assert.ok(draws.every(o=>o.userData.yardGrass));disposeObject(y);
+  const y=(await Y.buildYard(p,kit(),tier)).group;
+  try{
+   const f=y.userData.grass,draws=[];y.traverse(o=>{if(o.isInstancedMesh&&o.userData.yardGrass)draws.push(o);});
+   assert.equal(f.draws,draws.length);assert.equal(f.instances,draws.reduce((n,o)=>n+o.count,0));
+   assert.ok(f.instances<=T.TIERS[tier].lawnBlades);
+   assert.equal(draws.filter(o=>o.material.name==='edge grass').length,T.TIERS[tier].edgeGrass?1:0);
+   assert.ok(draws.every(o=>o.userData.yardGrass));
+  }finally{disposeObject(y);}
  }
 });
 await fieldTest('every_root_is_in_the_lot_or_its_skirt_and_clear_of_every_cover_with_margin',()=>{
@@ -309,7 +318,8 @@ await fieldTest('material_identity_allows_lawn_tints_and_known_grass_but_rejects
  // The server reads the JSON, the page reads the constants: one list, kept equal here.
  const R=await import(file('static/twin/material_rules.js')),D=JSON.parse(readFileSync(new URL(file('static/twin/material_defaults.json')),'utf8'));
  assert.deepEqual(D,{grass_ids:R.GRASS_IDS,grass_sources:R.GRASS_SOURCES});
- const p=make();p.materials.lawn={id:'paving',color:'#00ff00'};const y=await Y.buildYard(p,kit(),'medium');assert.equal(y.group.userData.grass.instances,0);
+ const p=make();p.materials.lawn={id:'paving',color:'#00ff00'};const y=await Y.buildYard(p,kit(),'medium');
+ try{assert.equal(y.group.userData.grass.instances,0);}finally{disposeObject(y.group);}
 });
 await fieldTest('opaque_standard_material_patches_real_shaders_throws_and_clones',()=>{
  const f=buildField(make()),m=f.tiles[0].material;assert.ok(m.isMeshStandardMaterial);assert.equal(m.transparent,false);assert.equal(m.alphaTest,0);assert.equal(m.opacity,1);assert.equal('transmission' in m,false);
@@ -405,14 +415,16 @@ await fieldTest('grass_switch_never_enters_material_or_atlas_keys',async()=>{
  const p={buildings:[],materials:{lawn:{id:'material-photo'}},site:{lot:square(0,0,20),
   terraces:[{polygon:square(5,5,10),height:4,blend:3}]}},k=kit();
  k.manifest={'material-photo':{kind:'material',household:true,revision:1,maps:{},params:{grass:false,tint:'#56783a'}}};
- const off=await Y.buildYard(p,k,'medium'),key=materialKey({id:'material-photo'},'lawn','medium',k.manifest);
- const atlas=A.buildAtlas(off.group,p,layout);
- k.manifest['material-photo'].params.grass=true;
- const on=await Y.buildYard(p,k,'medium');
- assert.equal(materialKey({id:'material-photo'},'lawn','medium',k.manifest),key);
- assert.ok(on.group.userData.grass.instances>0);assert.equal(off.group.userData.grass.instances,0);
- assert.equal(A.buildAtlas(on.group,p,layout).key,atlas.key);
- disposeObject(off.group);disposeObject(on.group);
+ const off=await Y.buildYard(p,k,'medium');
+ let on;
+ try{
+  const key=materialKey({id:'material-photo'},'lawn','medium',k.manifest),atlas=A.buildAtlas(off.group,p,layout);
+  k.manifest['material-photo'].params.grass=true;
+  on=await Y.buildYard(p,k,'medium');
+  assert.equal(materialKey({id:'material-photo'},'lawn','medium',k.manifest),key);
+  assert.ok(on.group.userData.grass.instances>0);assert.equal(off.group.userData.grass.instances,0);
+  assert.equal(A.buildAtlas(on.group,p,layout).key,atlas.key);
+ }finally{disposeObject(off.group);if(on)disposeObject(on.group);}
 });
 await fieldTest('paver_path_build_cost_is_printed',()=>{
  const p={buildings:[],site:{lot:square(0,0,110,100),hardscape:[{id:'timed',kind:'path',points:[[20,50],[80,50]],width:5,

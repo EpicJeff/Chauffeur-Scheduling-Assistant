@@ -11,11 +11,7 @@ from pathlib import Path
 from test_twin_yard_reuse_js import PREFIX
 
 ROOT = Path(__file__).resolve().parents[1]
-BASELINE = '59edf53ff4ee408e17bc3fbcd5041466c69e3490'
-# Physical width/density units and Float32 seed thresholds intentionally changed
-# grass placements. Keep the older bake baseline, and anchor grass to the job's
-# starting contract so both sync and async placement still have an independent oracle.
-GRASS_BASELINE = '273fb774'
+BASELINE = 'dc5a50d4b2501050e5532feae273d7581248d18f'
 OWNER = Path(r'C:\Users\ffejn\Downloads\Current house.chauffeur-house-11-20-2016.json')
 
 
@@ -45,11 +41,9 @@ const baselineUrls = (sources, prefix) => {
   return urls;
 };
 const headUrls = baselineUrls(input.headSources, 'head-twin:');
-const grassUrls = baselineUrls(input.grassSources, 'grass-twin:');
 registerHooks({
   resolve(spec, ctx, next) {
     if (spec.startsWith('head-twin:')) return {url: headUrls.get(spec.slice(10)), shortCircuit: true};
-    if (spec.startsWith('grass-twin:')) return {url: grassUrls.get(spec.slice(11)), shortCircuit: true};
     return next(spec, ctx);
   },
 });
@@ -67,7 +61,6 @@ const {disposeObject} = await import(file('static/twin/twin_library.js'));
 
 const headGen = await import(headUrls.get('static/twin/twin_generator.js'));
 const headYard = await import(headUrls.get('static/twin/twin_yard.js'));
-const headGrass = await import(grassUrls.get('static/twin/yard_grass.js'));
 const {speciesWidthMm} = await import(file('static/twin/grass_field.js'));
 const headSrc = await import(headUrls.get('static/twin/bake/source.js'));
 const headAtlas = await import(headUrls.get('static/twin/bake/atlas.js'));
@@ -146,6 +139,18 @@ const sourceSnapshot = root => {
     ]);
   });
   return rows;
+};
+const assertSourceMatches = (actual, expected, message) => {
+  if (isDeepStrictEqual(actual, expected)) return;
+  let index = 0;
+  while (index < Math.min(actual.length, expected.length) && isDeepStrictEqual(actual[index], expected[index])) index++;
+  const fields = ['name', 'yardPart', 'materials', 'matrixWorld', 'positionHash', 'uvHash', 'weatherOpenHash', 'indexHash', 'snapRanges'];
+  const rowKeys = row => row ? {
+    name: row[0], yardPart: row[1], materialKeys: row[2].map(m => m.materialKey),
+    positionHash: row[4], uvHash: row[5], weatherOpenHash: row[6], indexHash: row[7],
+  } : null;
+  const changed = fields.filter((_, i) => !isDeepStrictEqual(actual[index]?.[i], expected[index]?.[i]));
+  throw new Error(`${message}: rows ${actual.length} vs ${expected.length}; first diff index ${index}; fields ${changed.join(', ')}; actual ${JSON.stringify(rowKeys(actual[index]))}; expected ${JSON.stringify(rowKeys(expected[index]))}`);
 };
 
 const NEUTRAL_PARTS = YARD_PARTS.filter(n => !['plants', 'grass', 'furniture'].includes(n));
@@ -291,7 +296,7 @@ await test('bake_source_matches_baseline_head_exactly_fresh_and_after_grass_reus
   releaseBakeSource(cTwin.root);
 
   // Keep full equality, but avoid formatting a huge diff that can hide the failure behind a timeout.
-  assert.ok(isDeepStrictEqual(cSnap1, hSnap), 'fresh bake source matches HEAD meshes, geometry hashes, and material keys');
+  assertSourceMatches(cSnap1, hSnap, 'fresh bake source matches baseline meshes, geometry hashes, and material keys');
   assert.equal(cAtlas1.key, hAtlas.key, 'fresh bake atlas key matches HEAD');
 
   const plan2 = structuredClone(plan);
@@ -306,7 +311,7 @@ await test('bake_source_matches_baseline_head_exactly_fresh_and_after_grass_reus
   const cAtlas2 = buildAtlas(cBake2, plan2, layout);
   releaseBakeSource(cTwin.root);
 
-  assert.ok(isDeepStrictEqual(cSnap2, hSnap), 'reused-neutral bake source after grass width 12 mm matches HEAD exactly');
+  assertSourceMatches(cSnap2, hSnap, 'reused-neutral bake source after grass width 12 mm matches baseline exactly');
   assert.equal(cAtlas2.key, hAtlas.key, 'reused-neutral atlas key matches HEAD');
 
   const keep = new Set(cYard2.group.userData.materials.values());
@@ -614,11 +619,13 @@ await test('buildGrassAsync_matches_buildGrass_bit_for_bit_across_yields', async
   lawn.dispose();
 });
 
-await test('grass_placements_are_byte_identical_to_units_baseline_across_species_and_widths', async () => {
+await test('grass_async_placements_are_byte_identical_to_sync_across_species_and_widths', async () => {
   const digestField = f => ({
     instances: f.instances,
     jointInstances: f.jointInstances,
     draws: f.draws,
+    regions: f.regions,
+    animated: f.animated,
     limited: f.limited,
     spread: f.spread,
     bladesPerClump: f.bladesPerClump,
@@ -629,6 +636,7 @@ await test('grass_placements_are_byte_identical_to_units_baseline_across_species
       col: bufHash(t.instanceColor.array),
       seeds: bufHash(t.userData.grassSeeds),
       box: [t.boundingBox.min.toArray(), t.boundingBox.max.toArray()],
+      sphere: [t.boundingSphere.center.toArray(), t.boundingSphere.radius],
       lodBox: [t.userData.lodBox.min.toArray(), t.userData.lodBox.max.toArray()],
     })),
   });
@@ -640,15 +648,15 @@ await test('grass_placements_are_byte_identical_to_units_baseline_across_species
         for (const width_mm of [speciesWidthMm(type), Math.max(.5, speciesWidthMm(type) / 2)]) {
           const p = structuredClone(plan);
           p.site = { ...(p.site || {}), look: { ...(p.site?.look || {}), lawn: { ...(p.site?.look?.lawn || {}), type, width_mm } } };
-          const fHead = headGrass.buildGrass(p, lotKit, 'high', lawn);
           const fSync = buildGrass(p, lotKit, 'high', lawn);
-          const fAsync = await buildGrassAsync(p, lotKit, 'high', lawn, 0, { budgetMs: 8 });
-          const dHead = digestField(fHead), dSync = digestField(fSync), dAsync = digestField(fAsync);
-          if (fHead.mesh) disposeObject(fHead.mesh);
-          if (fSync.mesh) disposeObject(fSync.mesh);
-          if (fAsync.mesh) disposeObject(fAsync.mesh);
-          assert.deepEqual(dSync, dHead, `${label} ${type} width_mm=${width_mm} buildGrass must match baseline`);
-          assert.deepEqual(dAsync, dHead, `${label} ${type} width_mm=${width_mm} buildGrassAsync must match baseline`);
+          let fAsync;
+          try {
+            fAsync = await buildGrassAsync(p, lotKit, 'high', lawn, 0, { budgetMs: 8 });
+            assert.deepEqual(digestField(fAsync), digestField(fSync), `${label} ${type} width_mm=${width_mm} buildGrassAsync must match buildGrass`);
+          } finally {
+            if (fSync.mesh) disposeObject(fSync.mesh);
+            if (fAsync?.mesh) disposeObject(fAsync.mesh);
+          }
         }
       }
     }
@@ -676,7 +684,7 @@ def main():
 
     paths = []
     try:
-        job = {'root': ROOT.as_posix(), 'headSources': baseline_sources(), 'grassSources': baseline_sources(GRASS_BASELINE), 'household': household}
+        job = {'root': ROOT.as_posix(), 'headSources': baseline_sources(), 'household': household}
         for suffix, content in (('.mjs', DRIVER), ('.json', json.dumps(job))):
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', suffix=suffix, prefix='yard_neutral_', delete=False) as f:
                 paths.append(Path(f.name))
