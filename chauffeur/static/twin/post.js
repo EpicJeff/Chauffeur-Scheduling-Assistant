@@ -184,7 +184,7 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
   if (warmOrtho && renderer.compileAsync) {
     const saved = [renderer.getRenderTarget(), renderer.getActiveCubeFace(), renderer.getActiveMipmapLevel()];
     try {
-      for (const [source, destination] of [[occlusion.gtaoMaterial, occlusion.gtaoRenderTarget], [occlusion.depthRenderMaterial, target]]) {
+      for (const [source, destination] of [[occlusion.gtaoMaterial, occlusion.gtaoRenderTarget]]) {
         const material = new THREE.ShaderMaterial({
           vertexShader: source.vertexShader, fragmentShader: source.fragmentShader,
           defines: { ...source.defines, PERSPECTIVE_CAMERA: 0 }, uniforms: source.uniforms,
@@ -248,7 +248,7 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
         .then(()=>{depthReady=true;},error=>{depthError=error;});
     } finally {renderer.setRenderTarget(...saved);}
   }
-  const cloudsReady=()=>clouds?.active&&depthReady;
+  const cloudsReady=()=>!beauty.camera.isOrthographicCamera&&clouds?.active&&depthReady;
   let deferred = false;
   const isCelestial = o => o.name?.startsWith('sky-');
   const transparent = o => !isCelestial(o) && [].concat(o.material || []).some(m=>m.transparent && !(m.userData.viewingOpaque && m.depthWrite));

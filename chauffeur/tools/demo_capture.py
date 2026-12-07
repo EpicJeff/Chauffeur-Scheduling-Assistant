@@ -56,6 +56,7 @@ OPT_IN_SHOTS = (
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
+ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 READY_TIMEOUT = 12000
 TWIN_READY_TIMEOUT = 25000
@@ -80,6 +81,7 @@ SURFACE_LABELS.update({'study-test-eve': 'test check briefing', 'study-test-eve-
 SURFACE_LABELS.update({'study-standards': 'class standards card', 'study-standards-unit': 'unit standards and source tag'})
 SURFACE_LABELS['usage-privacy'] = 'local usage privacy toggle'
 SURFACE_LABELS['twin-ortho-views'] = 'orthographic Camera menu'
+SURFACE_LABELS.update({name: 'Camera ' + name.rsplit('-', 1)[-1] for name in ORTHO_VIEW_STILLS[1:]})
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -175,10 +177,15 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (shot === 'twin-posts' && final) ready = ready && [...document.querySelectorAll('#piece-card button')]
       .some(button => visible(button) && button.textContent === 'Move posts to the roof');
   }
-  if (shot === 'twin-ortho-views') {
+  if (shot === 'twin-ortho-views' || shot.startsWith('twin-ortho-views-')) {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
-    if (final) ready = ready && view.orthoName() === 'front' && seen('#editor-cameras [data-editor-view="front"]')
+    if (final && shot === 'twin-ortho-views') ready = ready && view.orthoName() === 'front' && seen('#editor-cameras [data-editor-view="front"]')
       && document.querySelector('#editor-cameras [data-editor-view="front"]')?.getAttribute('aria-pressed') === 'true';
+    if (final && shot !== 'twin-ortho-views') {
+      const name = shot.slice('twin-ortho-views-'.length);
+      ready = ready && !document.getElementById('editor-view-menu')?.open
+        && (name === '3d' ? view.camera.isPerspectiveCamera && !view.orthoName() : view.orthoName() === name);
+    }
   }
   if (shot === 'twin-porch-corners') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -683,6 +690,7 @@ def capture(out, shots, timeout=82):
 
 def _still_names(shots):
     return [name for shot in shots for name in (PATH_WIDTH_STILLS if shot == 'path_widths' else
+            ORTHO_VIEW_STILLS if shot == 'twin-ortho-views' else
             ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else
             ('study-standards', 'study-standards-unit') if shot == 'study-standards' else (shot,))]
 
@@ -1377,6 +1385,18 @@ def _capture_pages(served, data, token, out, shots):
                         label = 'Support kind' if shot == 'twin-awning-editor' else 'Ceiling underneath'
                         editor.wait_for_selector(f'[aria-label="{label}"]', state='visible', timeout=READY_TIMEOUT)
                     save(editor, shot, True)
+                    if shot == 'twin-ortho-views':
+                        for name in ORTHO_VIEW_STILLS[1:]:
+                            with _shot_stage(name, 'camera framing', timeout=READY_TIMEOUT):
+                                editor.evaluate("""(name) => {
+                                  document.getElementById('editor-view-menu').open = false;
+                                  const v = window.__twin;
+                                  if (name === '3d') v.setPerspective(); else v.setOrtho(name);
+                                  const rendered = v.afterNextRender();
+                                  v.render();
+                                  return rendered;
+                                }""", name.rsplit('-', 1)[-1])
+                            save(editor, name, True)
                     if shot == 'path_widths':
                         # Extra stills belong only to this isolated, opt-in shot.
                         for name, pose in (

@@ -40,6 +40,51 @@ class DemoCaptureTests(unittest.TestCase):
             self.assertEqual([call.args[1] for call in worker.call_args_list],
                              [['twin-overview'], ['twin-ortho-views']])
 
+    def test_ortho_views_capture_menu_and_three_rendered_camera_stills(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        import house_editor_model_harness as harness
+        data = dict(capture_time=demo_seed.demo_morning().isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())
+        desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(harness, 'open_editor'), patch.object(demo, '_wait_surface'), \
+             patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['twin-ortho-views'])
+        self.assertEqual([call.args[1] for call in save.call_args_list], list(demo.ORTHO_VIEW_STILLS))
+        entries = [call for call in page.evaluate.call_args_list if 'const rendered = v.afterNextRender()' in str(call.args[0])]
+        self.assertEqual([call.args[1] for call in entries], ['3d', 'top', 'left'])
+        from twin_editor_dom import PRELUDE, run_node
+        code, output = run_node(PRELUDE + r"""
+const menu=document.getElementById('editor-view-menu');menu.open=true;
+let name='front',pending=null,renders=0;
+window.__twin={setPerspective(){name=null;},setOrtho(value){name=value;},
+  afterNextRender(){return new Promise(resolve=>pending=resolve);},
+  render(){++renders;assert.equal(menu.open,false);assert.ok(pending);pending();pending=null;}};
+const capture=eval('('+input.stage+')');
+for(const next of ['3d','top','left']) {await capture(next);assert.equal(name,next==='3d'?null:next);}
+assert.equal(renders,3);
+""", {'root': ROOT.as_posix(), 'stage': entries[0].args[0]})
+        self.assertEqual(code, 0, output)
+
+    def test_ortho_views_publishes_and_clears_all_four_stills(self):
+        from tools import demo_capture as demo
+        names = ['twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left']
+        self.assertEqual(demo._still_names(['twin-ortho-views']), names)
+        self.assertTrue(all(name in demo.SURFACE_LABELS for name in names))
+        with tempfile.TemporaryDirectory() as staging, tempfile.TemporaryDirectory() as output:
+            stage, out = Path(staging), Path(output)
+            for name in names:
+                (stage / (name + '.png')).write_bytes(name.encode())
+            (out / 'other.png').write_bytes(b'keep')
+            demo._publish_stills(stage, out, ['twin-ortho-views'])
+            self.assertTrue(all((out / (name + '.png')).exists() for name in names))
+            demo._clear_shots(out, ['twin-ortho-views'])
+            self.assertFalse(any((out / (name + '.png')).exists() for name in names))
+            self.assertEqual((out / 'other.png').read_bytes(), b'keep')
+
     def test_porch_corners_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture
@@ -1299,7 +1344,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory = list(NAMES)
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-ortho-views'])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left'])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')

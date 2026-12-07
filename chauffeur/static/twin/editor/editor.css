@@ -498,8 +498,13 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 #editor-toolbar .editor-toolbar-menu > div button[data-editor-icon] { width: 100%; justify-content: flex-start; gap: 10px; }
 #editor-toolbar .editor-toolbar-menu > div .editor-sr-only { position: static; width: auto; height: auto; clip-path: none; }
 #editor-cameras { display: flex; flex-wrap: wrap; gap: 4px; }
-.editor-camera-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex-basis: 100%; }
-.editor-camera-row > span { color: var(--twinText); font-size: 11px; min-width: 54px; }
+.editor-camera-row { display: flex; flex-direction: column; gap: 4px; flex-basis: 100%; min-width: 0; }
+.editor-camera-row > span { color: var(--twinText); font-size: 11px; }
+.editor-camera-row > div { display: flex; flex-wrap: nowrap; gap: 4px; }
+#editor-cameras .editor-camera-row button { padding: 5px 6px; font-size: 12px; white-space: nowrap; }
+@media (max-width: 700px) {
+  .editor-camera-row > div { flex-wrap: wrap; }
+}
 #editor-lighting { flex-basis: 100%; }
 #editor-lighting-help { margin-top: 6px; }
 #editor-floor-picker { display: flex; flex-direction: column; gap: 4px; }

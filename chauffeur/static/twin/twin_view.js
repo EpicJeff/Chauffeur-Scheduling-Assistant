@@ -289,6 +289,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let viewing = null;
   let shadowAutoUpdate;
   let clock = null, previewIdle = null, timeTimer = null, timeLook = null, lastShadowUpdate = -Infinity;
+  const orthoBackground = new THREE.Color();
   let nightBrightness = readNightBrightness();
   const clockNow = () => clock ? new Date(clock) : new Date();
   let liveLamps = false;
@@ -823,10 +824,18 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     scene.updateMatrixWorld();
     const matrixAuto = scene.matrixWorldAutoUpdate;
     scene.matrixWorldAutoUpdate = false;
+    const background = scene.background, skyVisible = sky.object.visible;
     let picture;
     try {
+      // Cube skyboxes and eye-centred celestial meshes assume perspective.
+      // A solid lighting colour uses the existing post tone mapping, with no
+      // sky draw or new program. Keep the viewer's sky intact between frames.
+      if (orthoEditing && !state.unlit) {
+        scene.background = orthoBackground.setRGB(...timeLook.skyColor);
+        sky.object.visible = false;
+      }
       // The pool's mirror image belongs to this frame's camera.
-      if (!state.unlit) {
+      if (!state.unlit && !orthoEditing) {
         const background=scene.background;
         try {scene.background=sky.cube;reflections.mirror(camera);}
         finally {scene.background=background;}
@@ -836,7 +845,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // not extra house geometry. createPost snapshots the RenderPass counters.
       if (post && !state.unlit) picture = post.render();
       else { renderer3.render(scene, camera); picture = renderer3.info.render; }
-    } finally { scene.matrixWorldAutoUpdate = matrixAuto; }
+    } finally {
+      scene.background = background; sky.object.visible = skyVisible;
+      scene.matrixWorldAutoUpdate = matrixAuto;
+    }
     lastStats = { drawCalls: picture.calls, triangles: picture.triangles, tier, fps };
     if (editFrames.size) {
       let meshes = 0;
@@ -1234,7 +1246,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     pick(clientX, clientY, { skip = [], water = false } = {}) {
       const { hits, waterHits } = pickIntersections(clientX, clientY, { skip, water });
-      const wall = ['top', 'ortho-top'].includes(state.camera) && hits.find(h => h.object.userData.kind === 'wall');
+      const wall = ['top', 'ortho-top'].includes(state.camera) && hits[0]?.object.userData.kind !== 'roof'
+        && hits.find(h => h.object.userData.kind === 'wall');
       const post = hits.find(h => ['porch_post','porch_stair'].includes(h.object.userData.kind));
       let hit = wall && (!post || wall.distance <= hits[0].distance) ? wall : hits[0];
       if (waterHits[0] && (!hit || waterHits[0].distance < hit.distance)) {

@@ -83,11 +83,13 @@ export function mountEditorCamera(view, host) {
     }
     const modified = event.ctrlKey || event.metaKey || event.shiftKey;
     controls.mouseButtons.LEFT = event.button === 0 && event.altKey && !blocked()
-      ? (modified ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE) : null;
+      // OrbitControls turns ROTATE into PAN under Shift/Ctrl/Meta. Preserve
+      // that pan in ortho; the perspective editor keeps its Alt-orbit chord.
+      ? (modified && !view.orthoName?.() ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE) : null;
     controls.mouseButtons.MIDDLE = modified ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN;
     if (event.button === 0 && event.altKey && controls.enabled && !blocked()) {
       if (view.orthoName?.()) {
-        lastOrtho = view.orthoName(); view.setPerspective({ orbit: true });
+        if (!modified) { lastOrtho = view.orthoName(); view.setPerspective({ orbit: true }); }
       } else { controls.minPolarAngle = orbitMin; controls.maxPolarAngle = orbitMax; }
     }
   }, { capture: true });
@@ -134,6 +136,7 @@ export function mountEditorCamera(view, host) {
     if (event.defaultPrevented || blocked(event.target) || blocked()) return;
     const named = { Numpad7: 'top', Numpad1: event.ctrlKey ? 'back' : 'front', Numpad3: event.ctrlKey ? 'left' : 'right' }[event.code];
     if (named || event.code === 'Numpad5') {
+      if (!controls.enabled || event.repeat || event.altKey || event.metaKey) return;
       event.preventDefault(); event.stopImmediatePropagation(); stop();
       if (named) { lastOrtho = named; view.setOrtho(named); }
       else if (view.orthoName?.()) { lastOrtho = view.orthoName(); view.setPerspective(); }

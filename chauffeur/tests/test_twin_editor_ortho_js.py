@@ -76,11 +76,60 @@ await test('alt_drag_leaves_ortho_at_same_pivot_and_orbits',()=>{
     assert.ok(view.camera.position.distanceTo(p)>.01);vec(ctl.target,t);
   }
 });
+await test('alt_modified_left_drag_pans_without_leaving_ortho',()=>{
+  for(const modifier of ['shiftKey','ctrlKey','metaKey']) {
+    pose();view.setOrtho('front');const p=view.camera.position.clone(),t=ctl.target.clone(),q=view.camera.quaternion.clone();
+    const mods={altKey:true,[modifier]:true};
+    ptr('pointerdown',700,400,0,mods);ptr('pointermove',760,430,0,mods);ptr('pointerup',760,430,0,mods);
+    assert.equal(view.orthoName(),'front');assert.ok(sameDelta(p,t).length()>.01);assert.ok(view.camera.quaternion.angleTo(q)<1e-7);
+  }
+});
 const num=(code,ctrlKey=false,target=canvas)=>ev(target,'keydown',{code,key:code.slice(-1),ctrlKey});
 await test('numpad_views_toggle_and_blocked_inputs',()=>{
   pose();for(const [code,ctrl,name] of [['Numpad7',false,'top'],['Numpad1',false,'front'],['Numpad1',true,'back'],['Numpad3',false,'right'],['Numpad3',true,'left']]){num(code,ctrl);assert.equal(view.orthoName(),name);}
   num('Numpad5');assert.ok(view.camera.isPerspectiveCamera);num('Numpad5');assert.equal(view.orthoName(),'left');
   for(const tag of ['input','textarea','select']){const field=new Element(tag);shell.append(field);field.focus();num('Numpad7',false,field);assert.equal(view.orthoName(),'left');field.remove();document.activeElement=null;}
+});
+await test('numpad_ignores_disabled_controls_repeats_and_alt_meta_chords',()=>{
+  pose();view.setOrtho('left');
+  for(const code of ['Numpad7','Numpad1','Numpad3','Numpad5']) {
+    for(const extra of [{repeat:true},{altKey:true},{metaKey:true}]) {
+      ev(canvas,'keydown',{code,key:code.slice(-1),...extra});assert.equal(view.orthoName(),'left');
+    }
+    ctl.enabled=false;
+    try {num(code);assert.equal(view.orthoName(),'left');} finally {ctl.enabled=true;}
+  }
+});
+await test('ortho_sky_is_solid_and_celestials_hidden_only_during_render_even_on_error',()=>{
+  const renderer=view.renderer3,draw=renderer.render,sky=view.scene.getObjectByName('twin-celestial');assert.ok(sky);
+  const colours={};
+  try {
+    for(const mode of ['day','night','now','live']) {
+      renderer.render=draw;view.setLiveWeather(mode==='live');view.setTime(mode==='live'?'now':mode);view.setUnlit(false);
+      const background=view.scene.background,visible=sky.visible,matrixAuto=view.scene.matrixWorldAutoUpdate;
+      assert.ok(background.isCubeTexture);
+      for(const fail of [false,true]) {
+        renderer.render=function(scene,camera) {
+          if(scene===view.scene) {
+            assert.ok(scene.background.isColor);assert.equal(sky.visible,false);
+            if(!fail)colours[mode]=scene.background.clone();
+            if(fail)throw Error('beauty failed');
+          }
+          return draw.call(this,scene,camera);
+        };
+        if(fail)assert.throws(()=>view.render(),/beauty failed/);
+        else {view.setOrtho('front');view.render();}
+        assert.equal(view.scene.background,background);assert.equal(sky.visible,visible);assert.equal(view.scene.matrixWorldAutoUpdate,matrixAuto);
+      }
+      let seen=0;
+      renderer.render=function(scene,camera) {
+        if(scene===view.scene) {++seen;assert.equal(scene.background,background);assert.equal(sky.visible,visible);}
+        return draw.call(this,scene,camera);
+      };
+      view.setPerspective();view.render();assert.ok(seen>0);
+    }
+    assert.ok(!colours.day.equals(colours.night),'Day and Night use their own lighting colours');
+  } finally {renderer.render=draw;view.setLiveWeather(false);view.setTime('day');}
 });
 await test('camera_row_clicks_and_shortcuts_sync_pressed_state',()=>{
   const buttons=[...document.querySelectorAll('[data-editor-view]')];assert.equal(buttons.length,6);
@@ -106,6 +155,18 @@ await test('top_keeps_roofs_pickable',()=>{
   const roofs=view.selectionWorldBounds().filter(row=>row.kind==='roof');assert.ok(roofs.length);
   const picked=roofs.some(row=>{const p=row.box.getCenter(new THREE.Vector3()).project(view.camera),r=canvas.getBoundingClientRect();
     return view.pickAll(r.left+(p.x+1)*r.width/2,r.top+(1-p.y)*r.height/2).some(h=>h.kind==='roof');});assert.ok(picked);
+});
+await test('top_pick_keeps_front_roof_over_walls_below_it',()=>{
+  pose();view.setView('ext');view.setOrtho('top');let overlaps=0;
+  const skip=[...new Set(view.selectionWorldBounds().map(row=>row.kind))].filter(kind=>!['roof','wall'].includes(kind));
+  for(const roof of view.selectionWorldBounds().filter(row=>row.kind==='roof')) {
+    for(const x of [.1,.3,.5,.7,.9]) for(const z of [.1,.3,.5,.7,.9]) {
+      const p=new THREE.Vector3(THREE.MathUtils.lerp(roof.box.min.x,roof.box.max.x,x),roof.box.max.y,THREE.MathUtils.lerp(roof.box.min.z,roof.box.max.z,z)).project(view.camera),r=canvas.getBoundingClientRect();
+      const px=r.left+(p.x+1)*r.width/2,py=r.top+(1-p.y)*r.height/2,hits=view.pickAll(px,py,{skip});
+      if(hits[0]?.kind==='roof'&&hits.some(h=>h.kind==='wall')) {++overlaps;assert.equal(view.pick(px,py,{skip})?.kind,'roof');}
+    }
+  }
+  assert.ok(overlaps>0,'exercise a roof above a wall');
 });
 await test('side_measure_and_gizmos_use_real_camera_rays',async()=>{
   const {createGizmo}=await import(file('static/twin/editor/gizmo.js'));
@@ -146,6 +207,30 @@ await test('side_joint_handles_drag_on_their_constrained_plane',async()=>{
     await handles.finish();assert.equal(changes.length,before+1);assert.equal(changes.at(-1).op,'move_joint');
   } } finally { handleAbort.abort(); }
 });
+await test('side_gizmos_tolerate_clipped_centre_and_axis_projections',async()=>{
+  const {createGizmo}=await import(file('static/twin/editor/gizmo.js'));
+  const layer=new Element();shell.append(layer);let tool='rotate';
+  const gizmo=createGizmo({view,layer,getPlan:()=>({buildings:[],site:{planting:[{id:'tree',at:[0,0]}]}}),getSelection:()=>({kind:'planting',id:'tree'}),getTool:()=>tool,op:()=>assert.fail('clipped gesture must not save')});
+  pose();view.setOrtho('left');const c=view.camera,far=c.far;
+  try {
+    for(tool of ['rotate','scale','move']) {
+      c.far=far;c.updateProjectionMatrix();
+      view.setCameraState({position:c.position.clone().sub(ctl.target).toArray(),target:[0,0,0]});gizmo.draw();
+      const h=gizmo.handles().find(h=>h.kind===(tool==='rotate'?'gizmo_turn':tool==='scale'?'gizmo_scale':'gizmo_move_x'));assert.ok(h);
+      c.far=.11;c.updateProjectionMatrix();
+      if(tool!=='move')assert.equal(gizmo.begin({clientX:700,clientY:400},h),false);
+      else {
+        assert.doesNotThrow(()=>gizmo.begin({clientX:700,clientY:400},h));await gizmo.finish(true);
+        // Centre is visible, but +x points farther away from the left camera
+        // and falls outside the far plane: exercise the other null guard too.
+        c.far=Math.abs(c.position.x)+FT/2;c.updateProjectionMatrix();
+        const centre=new THREE.Vector3().project(c),along=new THREE.Vector3(FT,0,0).project(c);
+        assert.ok(centre.z>=-1&&centre.z<=1);assert.ok(along.z>1);
+        assert.doesNotThrow(()=>gizmo.begin({clientX:700,clientY:400},h));await gizmo.finish(true);
+      }
+    }
+  } finally {c.far=far;c.updateProjectionMatrix();await gizmo.finish(true);gizmo.dispose?.();layer.remove();}
+});
 await test('side_draw_refuses_and_offers_top',async()=>{
   const {createDraw}=await import(file('static/twin/editor/draw.js'));
   const drawing=createDraw({view,tools,getPlan:()=>plan,op:async o=>ops.push(o),gesture:fn=>fn(),canEdit:()=>true,signal:abort.signal,panel:{message(){}}});
@@ -167,6 +252,18 @@ await test('path_draw_refuses_side_views_before_arming',async()=>{
     ev(document.getElementById('draw-note').querySelector('button'),'click');assert.equal(view.orthoName(),'top');
   }
   terrainAbort.abort();
+});
+await test('armed_path_cancelled_in_side_view_refreshes_drawing_card',async()=>{
+  const {createTerrainTools}=await import(file('static/twin/editor/terrain_tools.js'));
+  const terrainAbort=new AbortController();
+  const terrain=createTerrainTools({view,tools,getPlan:()=>plan,op:async o=>ops.push(o),canEdit:()=>true,signal:terrainAbort.signal});
+  try {
+    view.setOrtho('top');terrain.startDrawing('path');const card=document.getElementById('terrain-card');assert.equal(card.hidden,false);
+    assert.ok(card.textContent.includes('Finish'));
+    view.setOrtho('left');assert.equal(terrain.pointerArmedDown({button:0,clientX:700,clientY:400}),false);
+    assert.ok(card.hidden||!card.textContent.includes('Finish'));
+    assert.ok(document.getElementById('draw-note').textContent.includes('Draw from Top or 3D'));
+  } finally {terrainAbort.abort();}
 });
 assert.equal(ops.length,0);abort.abort();view.dispose();finish();
 """

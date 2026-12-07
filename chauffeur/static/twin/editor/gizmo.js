@@ -88,6 +88,7 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
     const rect = canvas.getBoundingClientRect(); view.camera.updateMatrixWorld(true);
     if (isSideView(view) && g.tool && g.tool !== 'move') {
       const middle = project(g.record.building, g.centre), unit = (view.camera.top - view.camera.bottom) / view.camera.zoom / rect.height / FT;
+      if (!middle) return null;
       return [g.centre[0] + (event.clientX - middle[0]) * unit, g.centre[1] - (event.clientY - middle[1]) * unit, g.centre[2]];
     }
     raycaster.setFromCamera(new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2), view.camera);
@@ -98,7 +99,7 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
       const axis = g.handle.kind.endsWith('_x') ? 0 : g.handle.kind.endsWith('_y') ? 1 : null;
       if (axis !== null) {
         const middle = project(g.record.building, g.centre), along = project(g.record.building, g.centre.map((v, i) => v + (i === axis ? 1 : 0)));
-        if (Math.hypot(along[0] - middle[0], along[1] - middle[1]) < 1e-4)
+        if (middle && along && Math.hypot(along[0] - middle[0], along[1] - middle[1]) < 1e-4)
           point.setComponent(axis, g.centre[axis] - (event.clientY - middle[1]) * (view.camera.top - view.camera.bottom) / view.camera.zoom / rect.height / FT);
       }
     }

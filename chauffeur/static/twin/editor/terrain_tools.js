@@ -595,7 +595,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   function pointerArmedDown(event) {
     if (!canEdit() || busy || event.button !== 0 || view.state.view !== 'ext') return false;
     if (!drawing) return false;
-    if (refuseSideDrawing(view)) { draft.cancel(); drawing = null; graphics(); return false; }
+    if (refuseSideDrawing(view)) { draft.cancel(); drawing = null; drawCard(); graphics(); return false; }
     const p = ground(event); if (p) { draft.add(p, event.shiftKey); drawCard(); graphics(); }
     gesture = { kind: 'draw', enabled: view.controls.enabled, pointer: event.pointerId }; view.controls.enabled = false; canvas.setPointerCapture(event.pointerId); return true;
   }
