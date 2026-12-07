@@ -121,6 +121,22 @@ def scenario_page_renders_for_anyone():
     with _enforced():
         r = c.get('/house/editor')
     check(r.status_code == 200 and 'text/html' in r.headers.get('content-type', ''), r.status_code)
+    from html.parser import HTMLParser
+    class Buttons(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.views, self.presets = [], []
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == 'button' and 'data-editor-view' in attrs:
+                self.views.append(attrs)
+            if tag == 'button' and 'data-editor-camera' in attrs:
+                self.presets.append(attrs['data-editor-camera'])
+    page = Buttons()
+    page.feed(r.text)
+    check([b['data-editor-view'] for b in page.views] == ['3d', 'top', 'front', 'back', 'left', 'right'], 'Camera row')
+    check(all(b.get('aria-pressed') in ('true', 'false') for b in page.views), 'Camera pressed states')
+    check(page.presets == ['top', 'front', 'back', 'orbit'], '3D angles remain')
 
 
 def scenario_sheets_roles_and_page_images():

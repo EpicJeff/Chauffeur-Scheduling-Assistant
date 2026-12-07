@@ -24,6 +24,22 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_ortho_views_seed_and_capture_contract(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_seed, demo_capture
+        from services import twin_store
+        from services.twin_model_bridge import flatten
+        with patch.object(demo_seed, '_require_demo_storage'), patch.object(twin_store, 'update_model') as update:
+            demo_seed.seed_ortho_views()
+            plan = flatten(update.call_args.args[0](None))
+        self.assertEqual(plan['buildings'][0]['id'], 'synth-house')
+        self.assertIn('twin-ortho-views', demo_capture.OPT_IN_SHOTS)
+        self.assertIn('twin-ortho-views', demo_capture.SURFACE_LABELS)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo_capture, '_capture_staged') as worker:
+            demo_capture.capture(out, ['twin-overview', 'twin-ortho-views'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list],
+                             [['twin-overview'], ['twin-ortho-views']])
+
     def test_porch_corners_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture
@@ -1283,7 +1299,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory = list(NAMES)
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy'])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-ortho-views'])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')

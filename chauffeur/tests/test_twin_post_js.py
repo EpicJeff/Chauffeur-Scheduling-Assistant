@@ -86,6 +86,15 @@ await test('high mounts real render occlusion output chain with half-float four-
     assert.equal(ao.output,GTAOPass.OUTPUT.Default);assert.equal(ao.pdMaterial.uniforms.radius.value,8);
   } finally {view.dispose();}
 });
+await test('editor warms and retains orthographic AO variants without a draw',async()=>{
+  const renderer=new Renderer(),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(38,1,.1,1000),warm=[];
+  let draws=0;renderer.render=()=>++draws;
+  renderer.compileAsync=async(object)=>{if(object.material?.defines?.PERSPECTIVE_CAMERA===0)warm.push(object.material);};
+  const before=state(renderer),post=createPost(renderer,scene,camera,{warmOrtho:true});await Promise.resolve();
+  assert.equal(warm.length,2);assert.equal(draws,0);assert.deepEqual(state(renderer),before);
+  let disposed=0;for(const material of warm)material.addEventListener('dispose',()=>++disposed);
+  post.dispose();assert.equal(disposed,2);
+});
 await test('glow sits before the output transform and its threshold follows exposure above paper white',async()=>{
   const {view} = await mount();
   try {

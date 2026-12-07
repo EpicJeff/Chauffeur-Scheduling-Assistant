@@ -165,7 +165,7 @@ function linearBackground(color, renderer, result) {
   return result.setRGB(v.x, v.y, v.z);
 }
 
-export function createPost(renderer, scene, camera, { samples = 0, clouds = null, tier = 'high' } = {}) {
+export function createPost(renderer, scene, camera, { samples = 0, clouds = null, tier = 'high', warmOrtho = false } = {}) {
   const hasDepth=!!clouds||tier!=='low';
   const target = new THREE.WebGLRenderTarget(1, 1, {type: THREE.HalfFloatType, samples});
   if (hasDepth) target.depthTexture = new THREE.DepthTexture(1,1,THREE.UnsignedIntType);
@@ -176,6 +176,27 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
     scale: OCCLUSION_CONTRAST, thickness: OCCLUSION_THICKNESS,
   }, {radius: DENOISE_RADIUS});
   occlusion.blendIntensity = OCCLUSION_STRENGTH;
+  // AO is the one pass with a projection-kind shader define. Retain warm
+  // variants in the editor so its first ortho switch only reuses programs.
+  // These quads are compiled, never drawn, and released with the composer.
+  const orthoWarm = [];
+  let orthoWarmError = null;
+  if (warmOrtho && renderer.compileAsync) {
+    const saved = [renderer.getRenderTarget(), renderer.getActiveCubeFace(), renderer.getActiveMipmapLevel()];
+    try {
+      for (const [source, destination] of [[occlusion.gtaoMaterial, occlusion.gtaoRenderTarget], [occlusion.depthRenderMaterial, target]]) {
+        const material = new THREE.ShaderMaterial({
+          vertexShader: source.vertexShader, fragmentShader: source.fragmentShader,
+          defines: { ...source.defines, PERSPECTIVE_CAMERA: 0 }, uniforms: source.uniforms,
+          blending: source.blending, depthTest: source.depthTest, depthWrite: source.depthWrite, toneMapped: source.toneMapped,
+        });
+        const quad = new FullScreenQuad(material); orthoWarm.push(quad);
+        renderer.setRenderTarget(destination);
+        Promise.resolve(renderer.compileAsync(quad._mesh, new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)))
+          .catch(error => { orthoWarmError = error; });
+      }
+    } finally { renderer.setRenderTarget(...saved); }
+  }
   const output = new OutputPass();
   guardSample(output.material, 'gl_FragColor', OUTPUT_CEILING.toFixed(1));
   composer.addPass(beauty);
@@ -408,12 +429,13 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
       if (strength !== undefined) occlusion.blendIntensity = strength;
       if (output !== undefined) occlusion.output = output;
     },
-    info() { return {passes: composer.passes.map(p => p.constructor.name), enabled: !disposed, size: {...size}, samples, cloudError:depthError,
+    info() { return {passes: composer.passes.map(p => p.constructor.name), enabled: !disposed, size: {...size}, samples, cloudError:depthError, orthoWarmError,
       shafts:shafts?{samples:shafts.samples,scale:shafts.scale,strength:shafts.strength,error:shafts.error}:null,
       wetReflections:wetReflections?{enabled:wetReflections.enabled,ready:wetReflections.ready,error:wetReflections.error}:null}; },
     dispose() {
       if (disposed) return;
       disposed = true;
+      for (const quad of orthoWarm) { quad.material.dispose(); quad.dispose(); }
       composer.passes.forEach(p => p.dispose());
       depthCopy?.dispose();depthMaterial?.dispose();depthQuad?.dispose();cloudSample=null;
       // r187 GTAOPass.dispose omits these two owned shader materials.

@@ -6,6 +6,7 @@ import { hostPoint } from '../twin_hosts.js';
 import { contains } from '../twin_generator.js';
 import { stairShelf } from './stair_shelf.js';
 import { porchRect, porchHost } from './porch_snap.js';
+import { refuseSideDrawing } from './floor_draw_guard.js';
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const drawingTools = ['draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking'];
@@ -136,6 +137,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
   async function choose(name) {
     if (!canEdit()) return;
     cancel();
+    if (['draw-wall', 'draw-room', 'add-porch', 'split-room'].includes(name) && refuseSideDrawing(view)) return;
     if (!tools.floor()) { panel.message('Add a floor before drawing.'); return; }
     if (name === 'split-room' && !editingRoom()) { panel.message('Select the room to split first.'); return; }
     if (name === 'add-stair') {
@@ -295,6 +297,9 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     cancel, floorChanged: cancel,
     pointerDown(event) {
       if (!tool || !canEdit()) return false;
+      if (['draw-wall', 'draw-room', 'add-porch', 'split-room'].includes(tool) && /^ortho-(front|back|left|right)$/.test(view.state?.camera || '')) {
+        cancel(); refuseSideDrawing(view); return false;
+      }
       // A placement can already be saved and selectable while its scene rebuild
       // is still settling. Its selected handles must own the next gesture.
       if (['add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking'].includes(tool) && tools.handleAt?.(event)) {

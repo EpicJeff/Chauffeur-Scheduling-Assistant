@@ -615,7 +615,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   listen(canvas, 'contextmenu', async event => {
     event.preventDefault();
     if (ownsGesture) return;
-    try { if (await handles.removeAt(event)) return; } catch (error) { report(error); return; }
+    try { if (handles.hit(event)?.kind === 'downspout' && await handles.removeAt(event)) return; } catch (error) { report(error); return; }
     contextPicking = true;
     let target; try { target = picker.at(event.clientX, event.clientY)[0]; } finally { contextPicking = false; }
     let materialSurface = null;
@@ -1246,10 +1246,25 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     listen(el('rail-measure'), 'click', () => { if (canEdit()) { delegate?.cancel?.(); setTool('measure'); } });
   }
   el('rail-sheet').disabled = false; listen(el('rail-sheet'), 'click', () => { onInteract?.(); sheet().catch(report); });
+  const viewButtons = [...document.querySelectorAll('[data-editor-view]')];
+  const syncViewButtons = () => {
+    const current = view.orthoName?.() || '3d';
+    for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.editorView === current));
+  };
+  view.controls.addEventListener('change', syncViewButtons);
+  signal.addEventListener('abort', () => view.controls.removeEventListener('change', syncViewButtons), { once: true });
+  for (const button of viewButtons) listen(button, 'click', () => {
+    onInteract?.(); delegate?.cancel?.();
+    if (button.dataset.editorView === '3d') view.setPerspective();
+    else view.setOrtho(button.dataset.editorView);
+    syncViewButtons();
+  });
+  syncViewButtons();
   document.querySelectorAll('[data-editor-camera]').forEach(button => listen(button, 'click', () => {
     onInteract?.(); delegate?.cancel?.();
     if (button.dataset.editorCamera === 'top' && floor()) view.setTopCamera(floor().key);
     else view.setCamera(button.dataset.editorCamera);
+    syncViewButtons();
   }));
   function focusDownspout(item) {
     if (view.ready === false) {

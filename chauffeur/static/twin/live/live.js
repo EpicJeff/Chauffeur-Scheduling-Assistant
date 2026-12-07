@@ -292,7 +292,12 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
       controls.maxDistance = Math.max(controls.maxDistance ?? Infinity, distance * LEVEL_TUNING.zoomHardMax);
       animateCamera(center, distance); return;
     }
-    const span = Math.max(size.x / (camera.aspect || 1), size.z, FT);
+    let span = Math.max(size.x / (camera.aspect || 1), size.z, FT);
+    if (camera.isOrthographicCamera) {
+      camera.updateMatrixWorld(true);
+      const projected = bounds.clone().applyMatrix4(camera.matrixWorldInverse).getSize(new THREE.Vector3());
+      span = Math.max(projected.x / ((camera.right - camera.left) / (camera.top - camera.bottom)), projected.y, FT);
+    }
     if (camera.isOrthographicCamera) animateCamera(center, camera.position.distanceTo(controls.target),
       Math.min(controls.maxZoom ?? Infinity, Math.max(controls.minZoom ?? 0, (camera.top - camera.bottom) / (span * 1.5))));
     else animateCamera(center, Math.max(controls.minDistance || .1,

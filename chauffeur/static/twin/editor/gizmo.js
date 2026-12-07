@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { intersectDragPlane, isSideView } from './drag_plane.js';
 import { hostPoint } from '../twin_hosts.js';
 import { groundAt, buildingGround, edgeDistance } from '../twin_ground.js';
 import { contains } from '../twin_generator.js';
@@ -85,10 +86,23 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
   }
   function point(event, g) {
     const rect = canvas.getBoundingClientRect(); view.camera.updateMatrixWorld(true);
+    if (isSideView(view) && g.tool && g.tool !== 'move') {
+      const middle = project(g.record.building, g.centre), unit = (view.camera.top - view.camera.bottom) / view.camera.zoom / rect.height / FT;
+      return [g.centre[0] + (event.clientX - middle[0]) * unit, g.centre[1] - (event.clientY - middle[1]) * unit, g.centre[2]];
+    }
     raycaster.setFromCamera(new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2), view.camera);
     const origin = local(g.record.building, raycaster.ray.origin);
     const ray = new THREE.Ray(origin, local(g.record.building, raycaster.ray.origin.clone().add(raycaster.ray.direction)).sub(origin).normalize());
-    return ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -g.centre[2]), new THREE.Vector3())?.toArray();
+    const point = intersectDragPlane(ray, new THREE.Vector3(...g.centre), new THREE.Vector3(0, 0, 1), isSideView(view));
+    if (point && isSideView(view) && g.handle) {
+      const axis = g.handle.kind.endsWith('_x') ? 0 : g.handle.kind.endsWith('_y') ? 1 : null;
+      if (axis !== null) {
+        const middle = project(g.record.building, g.centre), along = project(g.record.building, g.centre.map((v, i) => v + (i === axis ? 1 : 0)));
+        if (Math.hypot(along[0] - middle[0], along[1] - middle[1]) < 1e-4)
+          point.setComponent(axis, g.centre[axis] - (event.clientY - middle[1]) * (view.camera.top - view.camera.bottom) / view.camera.zoom / rect.height / FT);
+      }
+    }
+    return point?.toArray();
   }
   function centre(r, plan = getPlan()) {
     if (r.group) return gesture?.previewCentre || r.group.centre;
@@ -139,7 +153,16 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
       : r.group ? [['gizmo_scale', radius[0], radius[1]]] : [['gizmo_scale', radius[0], radius[1]], ['gizmo_scale_x', radius[0], 0], ['gizmo_scale_y', 0, radius[1]]];
     let count = 0;
     for (const [kind, x, y] of specs) {
-      const at = [c[0] + x, c[1] + y, c[2]], pixel = project(r.building, at); if (!pixel) continue;
+      const at = [c[0] + x, c[1] + y, c[2]];
+      let pixel = project(r.building, at);
+      if (!pixel && !isSideView(view)) continue;
+      pixel ||= middle;
+      if (isSideView(view)) {
+        if (tool === 'rotate') pixel = [middle[0] + 52, middle[1]];
+        else if (tool === 'scale') pixel = kind.endsWith('_x') ? [middle[0] + 52, middle[1]]
+          : kind.endsWith('_y') ? [middle[0], middle[1] - 52] : [middle[0] + 37, middle[1] - 37];
+        else if (kind !== 'gizmo_move_free' && Math.hypot(pixel[0] - middle[0], pixel[1] - middle[1]) < 1) pixel = [middle[0], middle[1] - 52];
+      }
       let row = rows[count++];
       if (!row) { const node = document.createElement('span'); root.append(node); rows.push(row = { node }); }
       row.handle = { kind, id: r.piece.id, building: r.building?.id || null, level: r.level, at, centre: c };
@@ -154,6 +177,8 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
     while (rows.length > count) rows.pop().node.remove();
     ring = tool === 'rotate' ? Array.from({ length: 49 }, (_, i) => project(r.building,
       [c[0] + radius[0] * Math.cos(i * Math.PI / 24), c[1] + radius[1] * Math.sin(i * Math.PI / 24), c[2]])) : [];
+    if (tool === 'rotate' && isSideView(view)) ring = Array.from({ length: 49 }, (_, i) =>
+      [middle[0] + 52 * Math.cos(i * Math.PI / 24), middle[1] - 52 * Math.sin(i * Math.PI / 24)]);
     const segments = tool === 'rotate' ? ring.slice(1).map((p, i) => [ring[i], p])
       : rows.filter(row => row.handle.kind !== 'gizmo_move_free').map(row => [middle, row.pixel]);
     count = 0;
