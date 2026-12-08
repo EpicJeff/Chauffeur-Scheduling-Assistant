@@ -8126,6 +8126,9 @@ class OpenOnPhoneTool(BaseModel):
     something on their phone. Resolve the event or person first from the schedule
     or people tools; never write URLs yourself. The server builds one button for
     their tap. On a panel or speaker, give the address and ask them to use their phone.
+    For an event, pass its id from get_calendar_events. For text, write the body
+    from what they asked ('that I'm running late' -> 'I'm running late'); ask only
+    if they gave no message at all.
     """
     kind: Literal['route', 'call', 'text', 'link']
     target: str = Field(..., description='Resolved event/person id or name, place/address, phone number, or http(s) link from a tool result.')

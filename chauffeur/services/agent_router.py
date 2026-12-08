@@ -1803,8 +1803,8 @@ sending or claiming, and never pass from_member/member_name for them.
             **({'house_design_summary': house_design_summary} if source == 'house_editor' else {})
         }, completed=True)
 
-    def _gave_up(reply, results):
-        if reply.get('card') or reply.get('ui_action'):
+    def _gave_up(reply, results, completed):
+        if not completed or reply.get('card') or reply.get('ui_action'):
             return False
         cannot = False
         for signature, result in results.items():
@@ -1814,11 +1814,12 @@ sending or claiming, and never pass from_member/member_name for them.
             elif (name in TERMINAL_ACTION_TOOLS and isinstance(result, dict)
                   and result.get('status') == 'success' and not result.get('error')):
                 return False
-        return cannot
+        # The loop's only completed error reply is its no-answer fallback.
+        return cannot or reply.get('status') == 'error'
 
     reply, executed_results, held_gaps, completed = _run_loop(system_prompt)
     escalated = False
-    if escalation_allowed and _gave_up(reply, executed_results):
+    if escalation_allowed and _gave_up(reply, executed_results, completed):
         escalated = True
         plan = ("A first attempt gave up on this request. Before giving up, plan: what data would answer it, "
                 "which tools read that data, and whether you can compose the answer (a card via compose_card, "
@@ -1826,10 +1827,10 @@ sending or claiming, and never pass from_member/member_name for them.
                 "if the data truly does not exist.")
         try:
             heavy_reply, heavy_results, heavy_gaps, heavy_completed = _run_loop(plan + '\n\n' + system_prompt, 'heavy')
-            if heavy_reply.get('status') == 'error':
+            if heavy_reply.get('status') == 'error' and not heavy_completed:
                 outcome = 'error'
             else:
-                gave_up = _gave_up(heavy_reply, heavy_results)
+                gave_up = _gave_up(heavy_reply, heavy_results, heavy_completed)
                 reply, executed_results, completed = heavy_reply, heavy_results, heavy_completed
                 held_gaps = (heavy_gaps or held_gaps) if gave_up else []
                 outcome = 'gave_up' if gave_up else 'solved'

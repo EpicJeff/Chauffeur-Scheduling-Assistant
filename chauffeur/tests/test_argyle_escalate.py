@@ -72,6 +72,55 @@ class EscalateTests(unittest.TestCase):
         self.assertEqual([(r['message'], r['count']) for r in rows], [('Still missing', 1)])
         self.assertIn('[agent-escalate] outcome=gave_up', '\n'.join(logs.output))
 
+    def test_no_answer_after_card_error_retries_and_returns_heavy_card(self):
+        bad = {'tool_calls': [{'name': 'compose_card', 'arguments': {
+            'card': {'facts': {'rows': []}}, 'line': 'Here is the answer.'}}]}
+        good = {'header': {'title': 'Answer'}, 'parts': [{'type': 'note', 'text': 'Found it'}]}
+        reply, seen = self.route([bad, {}], [{'tool_calls': [{'name': 'compose_card',
+            'arguments': {'card': good, 'line': 'Here is the answer.'}}]}])
+        self.assertEqual([r[0] for r in seen], ['interactive', 'interactive', 'heavy'])
+        self.assertEqual(reply['message'], 'Here is the answer.')
+        self.assertEqual(reply['card']['kind'], 'built_card')
+        self.assertEqual(argyle_gaps.list_gaps(), [])
+
+    def test_heavy_no_answer_is_give_up_and_recorded_once(self):
+        with patch.object(argyle_gaps, 'record_turn', wraps=argyle_gaps.record_turn) as record, \
+                self.assertLogs(agent_router.logger, level='INFO') as logs:
+            reply, seen = self.route([gap(), {'message': 'First cannot.'}], [{}])
+        self.assertEqual([r[0] for r in seen], ['interactive', 'interactive', 'heavy'])
+        self.assertEqual(reply['status'], 'error')
+        self.assertEqual(reply['message'], "I couldn't finish an answer to that request. Please try again.")
+        record.assert_called_once()
+        self.assertTrue(record.call_args.kwargs['no_answer'])
+        self.assertEqual(len([g for g in argyle_gaps.list_gaps() if g['kind'] == 'no_answer']), 1)
+        self.assertIn('[agent-escalate] outcome=gave_up', '\n'.join(logs.output))
+
+    def test_first_llm_error_never_escalates_even_after_gap(self):
+        for rounds in ([{'error': '503 unavailable'}], [gap(), {'error': '503 unavailable'}]):
+            with self.subTest(rounds=rounds):
+                storage.argyle_gaps_table.truncate()
+                reply, seen = self.route(rounds)
+                self.assertEqual(reply['status'], 'error')
+                self.assertTrue(all(r[0] == 'interactive' for r in seen))
+
+    def test_no_answer_propose_only_and_voice_never_escalate(self):
+        reply, seen = self.route([{}], propose_only=True)
+        self.assertEqual(reply['status'], 'error')
+        self.assertEqual([r[0] for r in seen], ['interactive'])
+        from services.voice_identity import VoiceContext
+        context = VoiceContext('test', 'assist_satellite.test', 'request', 'run')
+        with patch.object(VoiceContext, 'actor', return_value=PARENT):
+            reply, seen = self.route([{}], source='voice', voice_context=context)
+        self.assertEqual(reply['status'], 'error')
+        self.assertEqual([r[0] for r in seen], ['interactive'])
+        marker = app_voice.current.set(SimpleNamespace(before_tool=lambda *a: None, tool_result=lambda *a: None))
+        try:
+            reply, seen = self.route([{}])
+        finally:
+            app_voice.current.reset(marker)
+        self.assertEqual(reply['status'], 'error')
+        self.assertEqual([r[0] for r in seen], ['interactive'])
+
     def test_propose_only_never_escalates(self):
         reply, seen = self.route([gap(), {'message': 'Needs a person.'}], propose_only=True)
         self.assertEqual([r[0] for r in seen], ['interactive', 'interactive'])

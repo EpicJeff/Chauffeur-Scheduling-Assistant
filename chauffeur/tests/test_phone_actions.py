@@ -55,6 +55,51 @@ class PhoneActionsTests(unittest.TestCase):
         with patch('services.scope.redact_schedule_blob', return_value={'events': []}):
             self.assertNotIn('url', phone_actions.build('route', 'event-demo', PARENT))
 
+    def test_route_title_matches_use_location(self):
+        events = [
+            {'id': 'past', 'title': 'Paper Comet Workshop', 'location': '', 'start': '2000-01-01T12:00:00Z'},
+            {'id': 'later', 'title': 'Paper Comet Workshop', 'location': 'Demo Studio', 'start': '2100-01-02T12:00:00Z'},
+            {'id': 'next', 'title': 'Paper Comet Workshop', 'location': 'Demo Studio', 'start': '2100-01-01T12:00:00Z'},
+        ]
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
+            for target in ('paper comet', 'PAPER COMET WORKSHOP', 'the Paper Comet Workshop tomorrow'):
+                with self.subTest(target=target):
+                    action = phone_actions.build('route', target, PARENT)
+                    self.assertEqual(action['label'], 'Directions to Demo Studio')
+                    self.assertEqual(action['url'], 'https://maps.apple.com/?daddr=Demo%20Studio')
+
+    def test_route_member_reference_requires_lookup(self):
+        storage.add_member({'id': 'route-member', 'name': 'Robin Example'})
+        for target in ("Robin's team practice", 'ROBIN team practice', 'Robin\u2019s practice'):
+            with self.subTest(target=target):
+                action = phone_actions.build('route', target, PARENT)
+                self.assertEqual(action, {'status': 'error', 'message':
+                    'Look the event up with get_calendar_events and pass its id as the target.'})
+        # First names are whole words, not fragments of place names.
+        self.assertIn('url', phone_actions.build('route', 'Robinwood Lane', PARENT))
+
+    def test_route_ambiguous_titles_require_event_id(self):
+        events = [
+            {'id': 'one', 'title': 'Team Practice', 'location': 'Demo Gym', 'start': '2000-01-01T12:00:00Z'},
+            {'id': 'two', 'title': 'Team Practice', 'location': 'Demo Field', 'start': '2100-01-01T12:00:00Z'},
+        ]
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
+            action = phone_actions.build('route', 'team practice', PARENT)
+            self.assertEqual(action, {'status': 'error', 'message':
+                'Look the event up with get_calendar_events and pass its id as the target.'})
+            self.assertEqual(phone_actions.build('route', 'two', PARENT)['label'], 'Directions to Demo Field')
+
+    def test_route_title_matches_only_use_scoped_events(self):
+        events = [{'id': 'private', 'title': 'Workshop', 'location': 'Hidden Studio'}]
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}), \
+                patch('services.scope.redact_schedule_blob', return_value={'events': []}):
+            self.assertEqual(phone_actions.build('route', 'Workshop', PARENT)['label'], 'Directions to Workshop')
+
+    def test_route_plain_address_is_preserved(self):
+        self.assertEqual(phone_actions.build('route', '123 Example Road', PARENT), {
+            'kind': 'route', 'label': 'Directions to 123 Example Road',
+            'url': 'https://maps.apple.com/?daddr=123%20Example%20Road'})
+
     def test_phone_resolution_and_text_encoding(self):
         for target, digits in [('Demo Driver', '15550101234'), ('Demo Parent', '15550101234'),
                                ('Demo Friend', '5550102222'), ('Demo Coach', '5550103333'),

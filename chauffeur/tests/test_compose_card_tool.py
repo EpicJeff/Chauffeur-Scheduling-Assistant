@@ -60,7 +60,8 @@ class ComposeCardTests(unittest.TestCase):
     def test_unknown_fields_name_the_allowed_fields(self):
         result = tools.handle_compose_card({**self.args, 'card': {**full_card(), 'times': []}})
         self.assertEqual(result['status'], 'error')
-        self.assertIn('takes no times; it takes: buttons, header, parts, sources.', result['message'])
+        self.assertEqual(result['message'], 'Put times inside parts as {type: "times", ...}; '
+                         'a built card takes: buttons, header, parts, sources.')
         from services import app_cards
         with self.assertRaisesRegex(ValueError, 'takes no times; it takes: event_id, leg_id'):
             app_cards.validate('drive', {'times': []})

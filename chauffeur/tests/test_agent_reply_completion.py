@@ -46,7 +46,8 @@ class CompletionTests(unittest.TestCase):
         with patch.object(agent_router, 'call_gemma_with_fallback', return_value={'tool_calls': [CALL]}), \
                 patch.object(agent_router, 'get_calendar_events', return_value=EVENTS) as calendar:
             result = agent_router.process_agent_request('Calendar please', source='family')
-        self.assertEqual(calendar.call_count, 1)
+        # One lookup per attempt: the no-answer turn retries once on the heavy pool.
+        self.assertEqual(calendar.call_count, 2)
         self.assertEqual(result['status'], 'error')
         self.assertNotIn('processed your request', result['message'])
 

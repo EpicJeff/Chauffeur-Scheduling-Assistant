@@ -1,5 +1,6 @@
 """Build phone handoffs from stored people and schedule locations, never model URLs."""
 import re
+from datetime import datetime, timezone
 from urllib.parse import quote, urlsplit
 
 from services import access, storage
@@ -49,6 +50,18 @@ def _person_number(target):
     return target, ''
 
 
+def _event_order(event, now):
+    """Upcoming occurrences first, then the most recent past occurrence."""
+    try:
+        start = datetime.fromisoformat(event.get('start') or '')
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        timestamp = start.timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return (2, 0)
+    return (0, timestamp) if timestamp >= now else (1, -timestamp)
+
+
 def build(kind: str, target: str, member: dict | None, body: str = '') -> dict:
     if not isinstance(target, str) or not target.strip():
         return _error('Please name a destination, person, number or link.')
@@ -69,7 +82,21 @@ def build(kind: str, target: str, member: dict | None, body: str = '') -> dict:
         elif any(str(e.get('id')) == target for e in blob.get('events', [])):
             return _error('That event is not available for directions.')
         else:
-            place = target
+            title_target = target.casefold()
+            matches = [e for e in events if (title := (e.get('title') or '').strip().casefold())
+                       and (title in title_target or title_target in title)]
+            located = [e for e in matches if (e.get('location') or '').strip()]
+            locations = {(e.get('location') or '').strip() for e in located}
+            if len(locations) == 1:
+                event = min(located, key=lambda e: _event_order(e, datetime.now(timezone.utc).timestamp()))
+                place = event['location'].strip()
+            else:
+                words = set(re.findall(r'\b\w+\b', re.sub(r"['\u2019]s\b", '', title_target)))
+                first_names = {m['name'].split()[0].casefold() for m in storage.get_all_members()
+                               if (m.get('name') or '').strip()}
+                if len(locations) > 1 or words & first_names:
+                    return _error('Look the event up with get_calendar_events and pass its id as the target.')
+                place = target
         destination = quote(place, safe='')
         provider = nav_app(member)
         url = {'google': f'https://www.google.com/maps/dir/?api=1&destination={destination}',
