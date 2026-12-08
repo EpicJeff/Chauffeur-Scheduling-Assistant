@@ -410,22 +410,24 @@ await test('key_covers_every_buildYard_input',()=>{
 // A part's identity is the list of objects tagged with it (the yard root stays flat).
 const parts=v=>{const out={};for(const o of yard(v)?.children||[])(out[o.userData.yardPart]||=[]).push(o);return out;};
 const same=(a=[],b=[])=>a.length===b.length&&a.every((o,i)=>o===b[i]);
-async function partEdit(change,expectRebuilt,label){
+async function partEdit(change,expectRebuilt,label,{inPlace=[],check=null}={}){
  const plan=fixture();plan.site.planting=[{id:'oak',kind:'tree',preset:'oak',at:[2,2],height:12,seed:1}];
  const v=await mount(plan,true);
  try{
-  const before=parts(v);
+  const before=parts(v),beforeLawn=check&&yard(v).userData.grass?.raster?.data?.slice();
   change(plan);
   const record=beginEdit({op:'edit'});await v.rebuild(plan,{timing:record});
   const after=parts(v);
+  if(check)check(beforeLawn,yard(v).userData.grass?.raster);
   const rebuilt=YARD_PARTS.filter(n=>(before[n]||after[n])&&!same(after[n],before[n])).sort();
-  // A refreshed plants part retains its matching objects. Other rebuilt parts
-  // replace their drawn objects; timing still lists every refreshed part.
-  const drawn=expectRebuilt.filter(n=>n!=='plants'&&(before[n]?.length||after[n]?.length));
+  // A refreshed plants part retains its matching objects, as does a part refreshed
+  // in place (the lawn field re-rasters its texture). Other rebuilt parts replace
+  // their drawn objects; timing still lists every refreshed part.
+  const drawn=expectRebuilt.filter(n=>n!=='plants'&&!inPlace.includes(n)&&(before[n]?.length||after[n]?.length));
   if(expectRebuilt.includes('plants'))assert.ok(same(after.plants,before.plants),label+': unchanged plant appearances keep their objects');
   assert.deepEqual(rebuilt,[...drawn].sort(),label+': rebuilt '+JSON.stringify(rebuilt));
   assert.deepEqual([...record.yard_rebuilt_parts].sort(),[...expectRebuilt].sort(),label+' timing');
-  for(const n of YARD_PARTS)if(!expectRebuilt.includes(n))for(const o of after[n]||[])assert.ok(o.parent===yard(v),label+': '+n+' adopted into the new yard');
+  for(const n of YARD_PARTS)if(!expectRebuilt.includes(n)||inPlace.includes(n))for(const o of after[n]||[])assert.ok(o.parent===yard(v),label+': '+n+' adopted into the new yard');
   const order=yard(v).children.map(o=>YARD_PARTS.indexOf(o.userData.yardPart));
   assert.ok(order.every((x,i)=>i===0||x>=order[i-1]),label+': stable part order');
  }finally{v.dispose();}
@@ -435,7 +437,14 @@ await test('plant_move_rebuilds_only_plants',()=>partEdit(p=>{p.site.planting[0]
 await test('fence_material_slot_rebuilds_only_fences',()=>partEdit(p=>{p.site.fence[0].materials.boards={id:'other-slot'};},['fences'],'fence slot'));
 await test('pad_edit_rebuilds_terrain_and_what_sits_on_it',()=>partEdit(p=>{p.site.terraces[0].height+=1;},
  ['terrain','plants','fences','hardscape','pool','fire_pits','retaining_walls','furniture','grass'],'pad'));
-await test('pool_outline_rebuilds_pool_terrain_hardscape_holes_and_grass_mask',()=>partEdit(p=>{p.site.pool.polygon[0][0]-=.5;},['terrain','hardscape','pool','grass'],'pool outline'));
+// The camera-centred lawn keeps its field and re-rasters the lawn texture's cover channel.
+await test('pool_outline_rebuilds_pool_terrain_hardscape_and_rerasters_the_lawn_mask',()=>partEdit(p=>{p.site.pool.polygon[0][0]-=.5;},['terrain','hardscape','pool','grass'],'pool outline',
+ {inPlace:['grass'],check:(beforeLawn,raster)=>{
+  assert.ok(beforeLawn&&raster?.data,'pool outline: the lawn field keeps a raster');
+  // The fixture pool sits inside the house footprint's cover, so the texels keep
+  // their distance; the edit must still recompute the cover channel, not skip it.
+  assert.ok(raster.channels?.includes('r'),'pool outline: the lawn cover channel was re-rastered');
+ }}));
 await test('pool_depth_rebuilds_only_pool',()=>partEdit(p=>{p.site.pool.depth+=1;},['pool'],'pool depth'));
 await test('replaced_slot_material_is_released',async()=>{
  const plan=fixture();const v=await mount(plan,true);

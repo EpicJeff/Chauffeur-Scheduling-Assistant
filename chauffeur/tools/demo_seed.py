@@ -415,6 +415,12 @@ def seed_yard_look():
     twin_store.update_model(place, 'edit', note='demo yard look cards')
 
 
+def seed_slow_frame_guard():
+    """Invented measurements for a deterministic paused editor panel, without GPU throttling."""
+    return {'grass': {'drawnNow': 2100000, 'triangles': 3000000, 'tier': 'high'},
+            'stats': {'drawCalls': 412, 'triangles': 3400000, 'fps': 8}, 'frame_ms': 125}
+
+
 def seed_grass_distance():
     """Invented custom radii for the opt-in Grass distance card shot."""
     from services import twin_store, twin_yard_look

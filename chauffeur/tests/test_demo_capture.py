@@ -24,6 +24,29 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_slow_frame_guard_capture_contract(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        import house_editor_model_harness as harness
+        sample = demo_seed.seed_slow_frame_guard()
+        self.assertEqual(sample['grass']['drawnNow'], 2100000)
+        self.assertEqual(sample['stats']['triangles'], 3400000)
+        self.assertIn('twin-slow-frame-guard', demo.OPT_IN_SHOTS)
+        self.assertIn('twin-slow-frame-guard', demo.SURFACE_LABELS)
+        self.assertEqual(demo._still_names(['twin-slow-frame-guard']), ['twin-slow-frame-guard'])
+        data = dict(capture_time=demo_seed.demo_morning().isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock(), slow_frame_guard=sample)
+        desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(harness, 'open_editor'), patch.object(demo, '_wait_surface'), \
+             patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['twin-slow-frame-guard'])
+        self.assertTrue(any('mountSlowFrameGuard' in str(call.args[0]) and call.args[1:] == (sample,)
+                            for call in page.evaluate.call_args_list))
+        self.assertEqual([call.args[1] for call in save.call_args_list], ['twin-slow-frame-guard'])
+
     def test_ortho_views_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture
@@ -1506,7 +1529,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory = list(NAMES)
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')

@@ -52,7 +52,7 @@ OPT_IN_SHOTS = (
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
-    'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo',
+    'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
@@ -98,6 +98,7 @@ SURFACE_LABELS['usage-privacy'] = 'local usage privacy toggle'
 SURFACE_LABELS['twin-ortho-views'] = 'orthographic Camera menu'
 SURFACE_LABELS.update({name: 'Camera ' + name.rsplit('-', 1)[-1] for name in ORTHO_VIEW_STILLS[1:]})
 SURFACE_LABELS['twin-scene-search'] = 'Scene search matches and context'
+SURFACE_LABELS['twin-slow-frame-guard'] = 'Paused editor with measured lawn cost'
 SURFACE_LABELS['twin-view-modes'] = 'View menu Mode row'
 SURFACE_LABELS.update({name: 'Mode ' + name.removeprefix('twin-view-modes-').replace('-', ' ') for name in VIEW_MODE_STILLS[1:]})
 SURFACE_LABELS['twin-gizmo'] = '3D transform gizmo'
@@ -200,6 +201,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && window.__editor.selected()?.pieceId === (shot.startsWith('twin-awning-') ? 'demo-awning' : shot === 'twin-posts' ? 'front-porch' : 'r1');
     if (shot === 'twin-posts' && final) ready = ready && [...document.querySelectorAll('#piece-card button')]
       .some(button => visible(button) && button.textContent === 'Move posts to the roof');
+  }
+  if (shot === 'twin-slow-frame-guard') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) ready = ready && window.__twin.renderingPaused && seen('.editor-slow-frame')
+      && [...document.querySelectorAll('.editor-slow-frame button')].some(button =>
+        visible(button) && button.textContent.startsWith('Lower lawn density to '));
   }
   if (shot === 'twin-scene-search') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -1269,7 +1276,7 @@ def _capture_pages(served, data, token, out, shots):
                         delete window.__demoOrigPerfNow;
                       }
                     }""")
-        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo') if name in shots]
+        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -1300,6 +1307,7 @@ def _capture_pages(served, data, token, out, shots):
                         if shot in ('twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance'):
                             editor.set_viewport_size(dict(width=1600, height=2600))
                         editor.evaluate("""({baseline, noon}) => {
+                          window.__demoSlowFrameGuard?.dispose(); delete window.__demoSlowFrameGuard;
                           window.__twinEditor?.selectionStore?.clear?.();
                           window.__twinEditor?.terrain?.cancel?.();
                           const v = window.__twin;
@@ -1336,6 +1344,22 @@ def _capture_pages(served, data, token, out, shots):
                               const properties = document.querySelector('#editor-sidebar');
                               properties.scrollTop += lawn.getBoundingClientRect().top - properties.getBoundingClientRect().top - properties.clientTop - 8;
                             }""")
+                        elif shot == 'twin-slow-frame-guard':
+                            editor.evaluate("""async sample => {
+                              const {mountSlowFrameGuard} = await import('/static/twin/editor/slow_frame_guard.js');
+                              const v = window.__twin, measured = Object.create(v);
+                              let frame;
+                              measured.onFrameTiming = fn => { frame = fn; return () => { frame = null; }; };
+                              measured.grassStats = () => sample.grass;
+                              measured.stats = () => sample.stats;
+                              window.__demoSlowFrameGuard = mountSlowFrameGuard({view: measured, getPlan: () => v.plan,
+                                op: operation => window.__twinEditor.op(operation), canEdit: () => true,
+                                openLawnCard: () => {
+                                  document.getElementById('properties-house-materials').click();
+                                  document.querySelector('#house-materials [data-yard-look="lawn"]')?.scrollIntoView({block:'nearest'});
+                                }});
+                              for (let now = 0; now <= 3000; now += sample.frame_ms) frame(now, {busy:false,visible:true});
+                            }""", data['slow_frame_guard'])
                         elif shot == 'twin-pad-edge-focus':
                             editor.evaluate("""() => {
                               const v = window.__twin;
@@ -2161,6 +2185,9 @@ def _run_worker(out, shots, now, guard):
         if any(shot in shots for shot in ('twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance')):
             from tools.demo_seed import seed_yard_look
             seed_yard_look()
+        if 'twin-slow-frame-guard' in shots:
+            from tools.demo_seed import seed_slow_frame_guard
+            data['slow_frame_guard'] = seed_slow_frame_guard()
         if 'twin-grass-distance' in shots:
             from tools.demo_seed import seed_grass_distance
             seed_grass_distance()
