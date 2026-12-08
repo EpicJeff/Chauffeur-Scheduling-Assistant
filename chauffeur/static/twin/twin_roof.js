@@ -315,10 +315,16 @@ export function isDormerOf(section, other) {
 /** Build a single per-building dormer -> parent[] lookup. Returns null when
  * no section in the building is a dormer, keeping ordinary buildings allocation-free. */
 export function dormerParentsMap(sections) {
-  let map = null;
+  let map = null, ids = null;
   for (let i = 0; i < sections.length; i++) {
     const section = sections[i];
-    if (!section.dormer_of && !(section.roof && section.roof !== section.id && !isSupported(section))) continue;
+    if (!section.dormer_of) {
+      // Split partitions share a roof id no section carries; only a section
+      // whose roof names another section can be a shared-record dormer.
+      if (!section.roof || section.roof === section.id || isSupported(section)) continue;
+      if (!ids) ids = new Set(sections.map(s => s.id));
+      if (!ids.has(section.roof)) continue;
+    }
     for (let j = 0; j < sections.length; j++) {
       if (i === j) continue;
       const other = sections[j];
