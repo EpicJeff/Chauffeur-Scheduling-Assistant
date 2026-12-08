@@ -46,7 +46,8 @@ if(input.signatures){
   const b=house();b.roof.sections.push(supported([30,2,38,18]));globalThis.__roofProfile={};
   await build(b);
   assert.equal(globalThis.__roofProfile.joinedSections[1],1,'one extension pass per building');
-  for(const name of ['solidPieces','roofRemovedPolygons','trimRoofPart','splitRoofEdges','roofValleyEdge','visibleRoofAt'])
+  assert.equal(globalThis.__roofProfile.dormerParentsMap[1],1,'one dormer parent lookup per building');
+  for(const name of ['solidPieces','roofRemovedPolygons','trimRoofPart','splitRoofEdges','roofValleyEdge','visibleRoofAt','isDormerOf','clipTrianglesAboveSections','createSectionClipper'])
    assert.equal(globalThis.__roofProfile[name]?.[1]||0,0,name+' must stay cold');
  });
  await test('box assembly uses recorded cuts once and keeps its outside ceiling',async()=>{

@@ -14,7 +14,8 @@ def instrument(src):
     for p, s in src.items():
         wrappers = []
         for name in ('joinedSections', 'roofSolids', 'solidPieces', 'roofRemovedPolygons', 'trimRoofPart',
-                     'roofValleyEdge', 'buildingRoofMesh', 'splitRoofEdges', 'visibleRoofAt'):
+                     'roofValleyEdge', 'buildingRoofMesh', 'splitRoofEdges', 'visibleRoofAt',
+                     'isDormerOf', 'dormerParentsMap', 'clipTrianglesAboveSections', 'createSectionClipper'):
             pattern = r'(export )?function ' + name + r'\('
             m = re.search(pattern, s)
             if not m:

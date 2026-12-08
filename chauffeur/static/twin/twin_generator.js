@@ -19,7 +19,7 @@ import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
-import { joinedSections, mitredSections, tuckedSections, isDormerOf, clipTrianglesAboveSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
+import { joinedSections, mitredSections, tuckedSections, dormerParentsMap, createSectionClipper, clipTrianglesAboveSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
 import { GUTTER, gutterPlacement, buildingHasGutters, _gutterPlacementStats } from './gutters.js';
@@ -786,7 +786,7 @@ function buildGutterGeometry(b, base, runs, spouts, resolveFinish) {
     && Math.abs(p[1] - q[1]) <= 3 / 12 + 0.02;
 
   const buckets = new Map();
-  let cur = null, gutterOwner = null;
+  let cur = null, gutterOwner = null, curClipper = null, clipperCache = null;
   const selectBucket = info => {
     let bucket = buckets.get(info.key);
     if (!bucket) {
@@ -798,8 +798,14 @@ function buildGutterGeometry(b, base, runs, spouts, resolveFinish) {
     cur = bucket;
     gutterOwner = info.owner || info.supportedRoof || null;
     if (gutterOwner) bucket.ranges ||= [];
+    curClipper = null;
+    if (info.dormerParents) {
+      clipperCache ||= new Map();
+      if (!clipperCache.has(info.dormerParents)) clipperCache.set(info.dormerParents, createSectionClipper(info.dormerParents));
+      curClipper = clipperCache.get(info.dormerParents);
+    }
   };
-  const pushTri = (a, bPt, c, ua, ub, uc) => {
+  const emitTri = (a, bPt, c, ua, ub, uc) => {
     if (gutterOwner) {
       const start = cur.positions.length / 3, previous = cur.ranges.at(-1);
       if (previous?.pieceId === gutterOwner && previous.start + previous.count === start) previous.count += 3;
@@ -808,6 +814,26 @@ function buildGutterGeometry(b, base, runs, spouts, resolveFinish) {
     }
     cur.positions.push(a[0], a[1], a[2], bPt[0], bPt[1], bPt[2], c[0], c[1], c[2]);
     cur.uvs.push(ua[0], ua[1], ub[0], ub[1], uc[0], uc[1]);
+  };
+  const pushTri = (a, bPt, c, ua, ub, uc) => {
+    if (!curClipper) { emitTri(a, bPt, c, ua, ub, uc); return; }
+    // Gutter positions are Three.js building-local [x, z, -y]; clip in plan [x, y, z].
+    const pieces = curClipper([a[0], -a[2], a[1]], [bPt[0], -bPt[2], bPt[1]], [c[0], -c[2], c[1]]);
+    if (pieces === null) { emitTri(a, bPt, c, ua, ub, uc); return; }
+    const posAt = ([u, v]) => [
+      a[0] + u * (bPt[0] - a[0]) + v * (c[0] - a[0]),
+      a[1] + u * (bPt[1] - a[1]) + v * (c[1] - a[1]),
+      a[2] + u * (bPt[2] - a[2]) + v * (c[2] - a[2]),
+    ];
+    const uvAt = ([u, v]) => [
+      ua[0] + u * (ub[0] - ua[0]) + v * (uc[0] - ua[0]),
+      ua[1] + u * (ub[1] - ua[1]) + v * (uc[1] - ua[1]),
+    ];
+    for (const poly of pieces) for (let j = 1; j + 1 < poly.length; j++) {
+      const p0 = poly[0], p1 = poly[j], p2 = poly[j + 1];
+      if (Math.abs((p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0])) <= 2e-10) continue;
+      emitTri(posAt(p0), posAt(p1), posAt(p2), uvAt(p0), uvAt(p1), uvAt(p2));
+    }
   };
   const pushQuad = (a, bPt, c, d, ua, ub, uc, ud) => {
     pushTri(a, bPt, c, ua, ub, uc);
@@ -1381,7 +1407,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
     }
     const authoredSections = b.roof?.sections || [], mitredJoined = mitredSections(joinedSections(authoredSections)),
-      allSections = tuckedSections(mitredJoined, ordered, authoredSections);
+      allSections = tuckedSections(mitredJoined, ordered, authoredSections),
+      dormerParentsBySection = dormerParentsMap(allSections);
     // Supported ceilings/ends retain authored bounds and the slab's pair decisions.
     // Authored cuts are clipped to both legs' authored footprints after uphill growth.
     const supportedAuthored = mitredSections(authoredSections, { source: mitredJoined });
@@ -2598,13 +2625,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         if (!shared && !valley) band(a, c, finish.stitching);
       }
-      const dormerParents = allSections.filter(other => isDormerOf(section, other));
-      const clipDormer = pos => dormerParents.length ? clipTrianglesAboveSections(pos, dormerParents) : pos;
-      const drawnUnderside = clipDormer(underside);
+      const dormerParents = dormerParentsBySection ? dormerParentsBySection.get(allSections[indices[index]]) : null;
+      const drawnUnderside = dormerParents ? clipTrianglesAboveSections(underside, dormerParents) : underside;
       if (!boxed && !coplanarFlatUnderside && (!fullyClosedShedBox || extended) && drawnUnderside.length) mesh(roofGroup, roofGeometry(drawnUnderside), bare ? mat('roof', roofLevel(section), roofRef(section)) : kindMat('soffit', section), null, null, bare ? roofRef(section) : kindRef('soffit', section), bare ? planePart(finishes.values().next().value?.edge) : '');
       // These outward-facing shell edges are the visible covering thickness.
       for (const finish of finishes.values()) if (!boxed && finish.stitching.length) {
-        const stitching = clipDormer(finish.stitching);
+        const stitching = dormerParents ? clipTrianglesAboveSections(finish.stitching, dormerParents) : finish.stitching;
         if (stitching.length) mesh(roofGroup, roofGeometry(stitching), finish.material, null, null, finish.ref, planePart(finish.edge));
       }
       // Only exposed section perimeters receive fascia / rake boards. Face
@@ -2654,7 +2680,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           }
         }
       }
-      const drawnTrim = clipDormer(trim);
+      const drawnTrim = dormerParents ? clipTrianglesAboveSections(trim, dormerParents) : trim;
       if (drawnTrim.length) mesh(roofGroup, roofGeometry(drawnTrim), kindMat('fascia', section), null, null, kindRef('fascia', section));
       const wallCover = (index, axis, sign, end) => supportingWalls.flatMap(({ w, l, outward, dx, dy, panels }) => {
         const s = sections[index], along = 1 - axis;
@@ -2668,7 +2694,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           return direction > 0 ? poly : poly.reverse();
         });
       });
-      const steps = clipDormer(supported ? [] : stepFaces(sections, { section: index, exclude, wallCover, visible: roofLayers }));
+      const rawSteps = supported ? [] : stepFaces(sections, { section: index, exclude, wallCover, visible: roofLayers });
+      const steps = dormerParents ? clipTrianglesAboveSections(rawSteps, dormerParents) : rawSteps;
       if (steps.length) mesh(roofGroup, roofGeometry(steps), mat('siding'));
       // Clip standing seams to each face triangle, running down its gradient.
       // Adjacent triangles meet at the same seam spacing in plan feet.
@@ -2858,19 +2885,46 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const bAngle = (b.rotation || 0) * Math.PI / 180, cosB = Math.cos(bAngle), sinB = Math.sin(bAngle);
       const bx0 = b.position?.[0] || 0, by0 = b.position?.[1] || 0;
       const gutterOwner = seg => {
-        if (!seg) return null;
+        if (!seg) return { owner: null, section: null };
         const midLocal = seg.a && seg.b ? (() => {
           const u = (seg.a[0] + seg.b[0]) * 0.5 / FT - bx0, v = -(seg.a[2] + seg.b[2]) * 0.5 / FT - by0;
-          return [cosB * u + sinB * v, -sinB * u + cosB * v];
+          return [cosB * u + sinB * v, -sinB * u + cosB * v, (seg.a[1] + seg.b[1]) * 0.5 / FT - base];
         })() : null;
         const pickClosest = list => {
           if (list.length <= 1 || !midLocal) return list[0] || null;
           let best = list[0], bestD = Infinity;
           for (const s of list) {
-            const oh = s.overhang || 0, [x0, y0, x1, y1] = s.rect;
-            const cx = Math.max(x0 - oh, Math.min(x1 + oh, midLocal[0]));
-            const cy = Math.max(y0 - oh, Math.min(y1 + oh, midLocal[1]));
-            const d = Math.hypot(cx - midLocal[0], cy - midLocal[1]);
+            const localSec = s.roof_frame ? { ...s, roof_frame: null } : s;
+            const r = roofBounds(localSec);
+            const p = s.roof_frame ? roofPoint(s, [midLocal[0], midLocal[1]], true) : midLocal;
+            let dEdge;
+            if (seg.outward) {
+              let ox = seg.outward[0], oy = seg.outward[1];
+              if (s.roof_frame) {
+                const c = Math.cos(-s.roof_frame.angle), sn = Math.sin(-s.roof_frame.angle);
+                const nx = c * ox - sn * oy, ny = sn * ox + c * oy;
+                ox = nx; oy = ny;
+              }
+              if (Math.abs(ox) >= Math.abs(oy)) {
+                const ex = ox < 0 ? r[0] : r[2];
+                const cy = Math.max(r[1], Math.min(r[3], p[1]));
+                dEdge = Math.hypot(p[0] - ex, p[1] - cy);
+              } else {
+                const ey = oy < 0 ? r[1] : r[3];
+                const cx = Math.max(r[0], Math.min(r[2], p[0]));
+                dEdge = Math.hypot(p[0] - cx, p[1] - ey);
+              }
+            } else {
+              const cx = Math.max(r[0], Math.min(r[2], p[0]));
+              const cy = Math.max(r[1], Math.min(r[3], p[1]));
+              dEdge = Math.hypot(cx - p[0], cy - p[1]);
+            }
+            const cx = Math.max(r[0], Math.min(r[2], p[0]));
+            const cy = Math.max(r[1], Math.min(r[3], p[1]));
+            const sp = s.roof_frame ? roofPoint(s, [cx, cy]) : [cx, cy];
+            const spPlanes = planes(s);
+            const sz = spPlanes.length ? Math.min(...spPlanes.map(q => q[0] * sp[0] + q[1] * sp[1] + q[2])) : midLocal[2];
+            const d = dEdge + Math.abs(sz - midLocal[2]);
             if (d < bestD) { bestD = d; best = s; }
           }
           return best;
@@ -2878,27 +2932,30 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const withLevel = section => section ? (section.level ? section : { ...section, level: roofLevel(section)?.id }) : null;
         if (seg.roof !== null && seg.roof !== undefined) {
           const matching = sections.filter(s => (s.roof || s.id) === seg.roof);
-          return withLevel(pickClosest(matching));
+          const sec = pickClosest(matching);
+          return { owner: withLevel(sec), section: sec };
         }
         if (seg.porch !== null && seg.porch !== undefined) {
           const po = allPorches(b).find(p => p.id === seg.porch);
           if (po) {
-            if (po.materials?.gutter) return po;
             const matching = porchGutterSections(po, sections);
             const sec = pickClosest(matching);
-            return sec ? withLevel(sec) : po;
+            if (po.materials?.gutter) return { owner: po, section: sec };
+            return { owner: sec ? withLevel(sec) : po, section: sec };
           }
         }
-        return withLevel(pickClosest(sections));
+        const sec = pickClosest(sections);
+        return { owner: withLevel(sec), section: sec };
       };
       const gStart = performance.now();
       const gutterParts = buildGutterGeometry(b, base, slice.runs, slice.spouts, seg => {
-        const owner = gutterOwner(seg);
+        const { owner, section: ownerSection } = gutterOwner(seg);
+        const dormerParents = dormerParentsBySection && ownerSection ? dormerParentsBySection.get(ownerSection) || null : null;
         const matGutter = kindMat('gutter', owner), refGutter = kindRef('gutter', owner);
         const supportedRoof = owner && isSupported(owner) ? owner.roof || owner.id : null;
         const supportedLevel = supportedRoof ? roofLevel(owner).id : null;
         return { mat: matGutter, ref: refGutter, key: `${matGutter.uuid}:${JSON.stringify(refGutter?.uv || null)}${supportedLevel ? ':supported:' + supportedLevel : ''}`,
-          owner: owner?.id || 'gutters',
+          owner: owner?.id || 'gutters', dormerParents,
           seed: `${b.id}:gutter:${owner?.id || 'default'}`, supportedRoof, supportedLevel };
       });
       const gMs = performance.now() - gStart;

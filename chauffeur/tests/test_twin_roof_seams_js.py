@@ -4,10 +4,11 @@ import sys
 from pathlib import Path
 
 from twin_editor_dom import PRELUDE, run_node
-from roof_profile import HOOK
+from roof_profile import HOOK, instrument
 
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER = PRELUDE + r"""
+DRIVER = PRELUDE.replace('const ALL = [];', HOOK + '\nconst ALL = [];') + r"""
+globalThis.__roofProfile={};
 const G=await import(file('static/twin/twin_generator.js'));
 const R=await import(file('static/twin/twin_roof.js'));
 const E=await import(file('static/twin/sky/eave_streams.js'));
@@ -30,6 +31,19 @@ function pieceTriangles(out,bid,id){
  }
  return result;
 }
+function gutterTriangles(out){
+ const result=[],meshes=new Set();
+ out.root.traverse(o=>{
+  if(!o.isMesh||o.layers.isEnabled(31))return;
+  const ranges=(o.userData.snapRanges||[]).filter(r=>r.part==='gutter');
+  if(!ranges.length)return;
+  meshes.add(o);
+  const g=o.geometry,p=g.attributes.position,ii=g.index?.array||Array.from({length:p.count},(_,i)=>i);
+  for(const r of ranges)for(let t=r.start;t<r.start+r.count;t+=3)
+   result.push(Array.from(ii.slice(t,t+3),i=>[p.getX(i),-p.getZ(i),p.getY(i)]));
+ });
+ return {tris:result,meshes:[...meshes]};
+}
 function triCovers2D(tri,x,y){
  const signs=tri.map((p,i)=>{const q=tri[(i+1)%3];return (q[0]-p[0])*(y-p[1])-(q[1]-p[1])*(x-p[0]);});
  return signs.every(s=>s>=-1e-5)||signs.every(s=>s<=1e-5);
@@ -38,7 +52,8 @@ function assertDormerClipped(out,b,dormerId,parentId,label){
  const sections=out.roofSurfaces.get(b.id).sections;
  const parent=sections.find(s=>s.id===parentId);
  const dormer=sections.find(s=>s.id===dormerId);
- assert.ok(parent&&dormer,`${label}: parent and dormer sections exist`);
+ const authoredParent=b.roof.sections.find(s=>s.id===parentId);
+ assert.ok(parent&&dormer&&authoredParent,`${label}: parent and dormer sections exist`);
  const dormerTris=pieceTriangles(out,b.id,dormerId);
  assert.ok(dormerTris.length>0,`${label}: dormer has drawn triangles`);
  let worst=0,worstAt=null;
@@ -53,14 +68,14 @@ function assertDormerClipped(out,b,dormerId,parentId,label){
   }
  }
  assert.ok(worst<=1e-3,`${label}: dormer triangle drops ${worst.toFixed(4)} ft below parent at ${JSON.stringify(worstAt)}`);
- // Parent's drawn top skin under the dormer footprint stays closed.
- const parentPlanes=R.planes(parent);
+ // Parent's drawn top skin under the dormer footprint stays closed against its authored height and footprint.
+ const parentPlanes=R.planes(authoredParent);
  const planeZ=(x,y)=>Math.min(...parentPlanes.map(q=>q[0]*x+q[1]*y+q[2]));
  const parentTop=pieceTriangles(out,b.id,parentId).filter(tri=>{
   const area=Math.abs((tri[1][0]-tri[0][0])*(tri[2][1]-tri[0][1])-(tri[1][1]-tri[0][1])*(tri[2][0]-tri[0][0]))/2;
   if(area<=1e-7)return false;
   const mid=[0,1,2].map(k=>(tri[0][k]+tri[1][k]+tri[2][k])/3);
-  const pmz=R.sectionHeight(parent,mid[0],mid[1]);
+  const pmz=R.sectionHeight(authoredParent,mid[0],mid[1]);
   return pmz!==null&&Math.abs(mid[2]-pmz)<1e-3&&tri.every(p=>Math.abs(p[2]-planeZ(p[0],p[1]))<1e-3);
  });
  assert.ok(parentTop.length>0,`${label}: parent has drawn top-skin triangles`);
@@ -68,8 +83,12 @@ function assertDormerClipped(out,b,dormerId,parentId,label){
  let checked=0;
  for(const fx of [.2,.5,.8])for(const fy of [.15,.5,.85]){
   const x=dx0+(dx1-dx0)*fx,y=dy0+(dy1-dy0)*fy;
-  if(R.sectionHeight(parent,x,y)===null)continue;
+  const authoredZ=R.sectionHeight(authoredParent,x,y);
+  if(authoredZ===null)continue;
   checked++;
+  const preparedZ=R.sectionHeight(parent,x,y);
+  assert.ok(preparedZ!==null&&Math.abs(preparedZ-authoredZ)<1e-3,
+   `${label}: parent prepared height missing or altered at (${x.toFixed(2)},${y.toFixed(2)}): got ${preparedZ}, authored ${authoredZ.toFixed(4)}`);
   assert.ok(parentTop.some(tri=>triCovers2D(tri,x,y)),`${label}: parent top skin closed under dormer at (${x.toFixed(2)},${y.toFixed(2)})`);
  }
  assert.ok(checked>=6,`${label}: checked multiple parent samples under dormer`);
@@ -142,6 +161,46 @@ await test('dormer gutters and rain never run under parent roof',async()=>{
   assert.ok(runs.length>0,'exposed elevated dormer gutters exist');
   for(const s of runs)assertSegmentAboveParent(s.a,s.b,'gutter segment');
  }
+ const assertGutterAboveParent=(out,parentSec,label)=>{
+  const {tris,meshes}=gutterTriangles(out);
+  assert.ok(tris.length>0,`${label}: rendered gutter triangles exist`);
+  let worst=0,worstAt=null;
+  for(const tri of tris){
+   for(const p of tri){
+    const pz=R.sectionHeight(parentSec,p[0],p[1]);
+    if(pz!==null&&pz-p[2]>worst){worst=pz-p[2];worstAt={p,pz};}
+   }
+  }
+  assert.ok(worst<=1e-3,`${label}: gutter vertex drops ${worst.toFixed(4)} ft below parent at ${JSON.stringify(worstAt)}`);
+  return {tris,meshes};
+ };
+ const coldGutter=assertGutterAboveParent(outRaised,parentSec,'elevated dormer rendered gutter');
+ // Warm/cold parity: structure patch emits the exact same clipped gutter triangles.
+ const patchScope={roofs:new Set(['parent','dormer']),porches:new Set(),owners:new Set(['parent','dormer']),walls:new Set(),rooms:new Set(),floors:new Set()};
+ const outPatch=G.buildStructurePatch(pRaised,bRaised,patchScope,{materials:{}},'low',{viewing:true});
+ await outPatch.ready;
+ const warmGutter=assertGutterAboveParent(outPatch,parentSec,'elevated dormer warm-patch gutter');
+ assert.deepEqual(warmGutter.tris,coldGutter.tris,'warm/cold gutter triangle parity');
+ // Parent + dormer gutters share one material batch and clip only the dormer's profile.
+ const bBoth=house([roof('parent',[0,0,20,24],{ridge:'x',pitch:12,plate:16,gutters:{y0:true,y1:true}}),
+  roof('dormer',[6,0,14,12],{roof:'parent',plate:18,pitch:6,gutters:{x0:true,x1:true}})]);
+ const outBoth=await build(bBoth);
+ const bothGutter=gutterTriangles(outBoth);
+ assert.equal(bothGutter.meshes.length,1,'parent and dormer gutters share one material batch');
+ assert.ok(bothGutter.tris.length>coldGutter.tris.length,'parent gutters remain emitted alongside dormer gutters');
+ const bothParentSec=outBoth.roofSurfaces.get('b').sections[0];
+ for(const tri of bothGutter.tris){
+  // Parent eaves sit at y=-1 and y=25; dormer side gutters sit along x=5 and x=15.
+  if(!tri.every(p=>Math.abs(p[0]-5)<.6||Math.abs(p[0]-15)<.6))continue;
+  for(const p of tri){
+   const pz=R.sectionHeight(bothParentSec,p[0],p[1]);
+   assert.ok(pz===null||pz-p[2]<=1e-3,`combined-batch dormer gutter drops below parent at ${JSON.stringify(p)} < ${pz}`);
+  }
+ }
+ // Translated and rotated building still clips the dormer gutter profile in local coordinates.
+ const bRot=house([steepParent,raisedDormer]);bRot.position=[37,-14];bRot.rotation=31;bRot.base=7;
+ const outRot=await build(bRot);
+ assertGutterAboveParent(outRot,outRot.roofSurfaces.get('b').sections[0],'rotated elevated dormer gutter');
  // Without gutters, exposed elevated dormer eaves emit rain stream instances only above parent.
  const bNoGutter=house([steepParent,roof('dormer',[6,0,14,12],{roof:'parent',plate:18,pitch:6})]);
  const pNoGutter={buildings:[bNoGutter],site:{},materials:{}},outNoGutter=await build(bNoGutter);
@@ -150,6 +209,44 @@ await test('dormer gutters and rain never run under parent roof',async()=>{
   assert.ok(inst.length>0,'exposed unguttered elevated dormer stream instances exist');
   for(const i of inst)assertSegmentAboveParent(i.eave.a,i.eave.b,'stream instance');
  }
+});
+await test('legacy dormer_of without shared roof keeps parent closed across matching storey',async()=>{
+ const parent={id:'parent',kind:'gable',rect:[0,0,20,24],ridge:'x',plate:16,pitch:7,overhang:1,level:'L2'};
+ const dormer={id:'dormer',kind:'gable',rect:[6,0,14,12],ridge:'y',plate:16,pitch:10,overhang:1,level:'L2',dormer_of:[0,0,20,24]};
+ const b=house([parent,dormer]);
+ b.levels.push({id:'L2',elevation:8,ceiling:8,outline:rect(0,0,20,24)});
+ const out=await build(b);
+ const parentSec=out.roofSurfaces.get('b').sections.find(s=>s.id==='parent');
+ const h=R.sectionHeight(parentSec,10,1),authoredH=R.sectionHeight(parent,10,1);
+ assert.ok(h!==null&&Math.abs(h-authoredH)<1e-3,`legacy parent height at (10,1) should be ${authoredH.toFixed(4)}, got ${h}`);
+ assertDormerClipped(out,b,'dormer','parent','legacy dormer_of');
+ assert.deepEqual(seamGaps(out,b).filter(g=>g.roof==='dormer'),[]);
+});
+await test('ordinary buildings without dormers skip per-section dormer scan and clipping',async()=>{
+ const bPlain=house([
+  roof('r0',[0,0,10,10],{gutters:{x0:true,x1:true}}),
+  roof('r1',[20,0,30,10],{gutters:{x0:true,x1:true}}),
+  roof('r2',[0,20,10,30]),
+  roof('r3',[20,20,30,30]),
+ ]);
+ globalThis.__roofProfile={};
+ await build(bPlain);
+ assert.equal(globalThis.__roofProfile.dormerParentsMap?.[1],1,'one dormer parent lookup per building');
+ assert.equal(globalThis.__roofProfile.isDormerOf?.[1]||0,0,'no isDormerOf scan for buildings without dormers');
+ assert.equal(globalThis.__roofProfile.clipTrianglesAboveSections?.[1]||0,0,'no triangle clipping without dormers');
+ assert.equal(globalThis.__roofProfile.createSectionClipper?.[1]||0,0,'no gutter clipper without dormers');
+ const bMixed=house([
+  roof('parent',[0,0,20,24],{ridge:'x',pitch:12,plate:16}),
+  roof('dormer',[6,0,14,12],{roof:'parent',plate:18,pitch:6,gutters:{x0:true,x1:true}}),
+  roof('wingA',[30,0,40,10]),
+  roof('wingB',[30,20,40,30]),
+ ]);
+ globalThis.__roofProfile={};
+ await build(bMixed);
+ assert.equal(globalThis.__roofProfile.dormerParentsMap?.[1],1,'still one dormer parent lookup per building with dormers');
+ const clipCalls=globalThis.__roofProfile.clipTrianglesAboveSections?.[1]||0;
+ assert.ok(clipCalls>0&&clipCalls<=4,'only the dormer section invokes triangle clipping');
+ assert.equal(globalThis.__roofProfile.createSectionClipper?.[1],clipCalls+1,'gutter clipper built once per dormer parent list across segments and spouts');
 });
 await test('SKIPPED patio shed over gable eave: expected covered-roof gap task 3',async()=>{
  const b=house([roof('main',[0,0,30,20],{pitch:11,plate:10,gutters:{x1:true}}),
@@ -201,20 +298,18 @@ if __name__ == '__main__':
         from test_twin_flat_ceilings_js import owner_plan
         owner = owner_plan(owner_path)
     payload = {'root': ROOT.as_posix(), 'owner': owner}
+    base_roof_src = (ROOT / 'static/twin/twin_roof.js').read_text(encoding='utf-8')
+    needle = 'if (floor !== null) for (let j = 0; j < sections.length; j++)'
+    assert base_roof_src.count(needle) == 1
     for no_carry in (False, True):
-        driver = DRIVER
-        if no_carry:
-            # Mutation only in Node's in-memory module loader: saved production
-            # code stays untouched. A passing baseline alone cannot prove that
-            # the rays actually interrogate the carried siding.
-            source = (ROOT / 'static/twin/twin_roof.js').read_text(encoding='utf-8')
-            needle = 'if (floor !== null) for (let j = 0; j < sections.length; j++)'
-            assert source.count(needle) == 1
-            payload.update(noCarry=True, roofSources={
-                'static/twin/twin_roof.js': source.replace(needle, 'if (false) for (let j = 0; j < sections.length; j++)')})
-            driver = driver.replace('const ALL = [];', HOOK + '\nconst ALL = [];')
+        # Mutation only in Node's in-memory module loader: saved production
+        # code stays untouched. A passing baseline alone cannot prove that
+        # the rays actually interrogate the carried siding.
+        roof_src = base_roof_src.replace(needle, 'if (false) for (let j = 0; j < sections.length; j++)') if no_carry else base_roof_src
+        profiled, _ = instrument({'static/twin/twin_roof.js': roof_src})
+        payload.update(noCarry=no_carry, roofSources=profiled)
         print('NEGATIVE CONTROL (carry removed in memory)' if no_carry else 'NORMAL BUILD')
-        code, output = run_node(driver, payload, timeout=180)
+        code, output = run_node(DRIVER, payload, timeout=180)
         print(output)
         if code:
             raise SystemExit(code)
