@@ -138,6 +138,28 @@ function pwaGreetingCandidates(inputs, now) {
     return out;
 }
 
+// Each card's parameter names. Pinned equal to services/app_cards.py CATALOG.
+const PWA_CARD_PARAMS = {
+    next_thing: [], needs_you: [], day: ['date'], plan_day: ['date'],
+    drive: ['event_id', 'leg_id'], chores: ['segment'], lists: ['list_id'],
+    tasks: [], projects: [], rewards: [],
+};
+
+// A notification's card link (services/card_talk.py deep_link):
+// "?card=drive&card_event_id=ev1" -> {card, params}, or null. Unknown cards
+// are null; unknown parameters and values that are not plain ids drop out.
+function pwaCardFromQuery(search) {
+    const q = new URLSearchParams(String(search || ''));
+    const card = q.get('card');
+    if (!card || !PWA_CARD_IDS.includes(card)) return null;
+    const params = {};
+    for (const name of PWA_CARD_PARAMS[card]) {
+        const value = q.get('card_' + name);
+        if (value && /^[A-Za-z0-9_.:\-]{1,120}$/.test(value)) params[name] = value;
+    }
+    return {card, params};
+}
+
 // Recent cards, newest first, at most `max`; an entry already in the list
 // moves to the front. entry: {card, params, ...} or anything with a `key`.
 function pwaRecentPush(list, entry, max = 6) {
