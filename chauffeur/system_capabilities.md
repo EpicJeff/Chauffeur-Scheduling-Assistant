@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1066 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1067 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1067 (2026-12-08, browser-checked in Chromium on demo data at 390 and 360, light and dark, NOT device-verified): talking to the card. In Argyle home an adult can ask about the card on screen, accept Argyle's one suggested action with a tap, and land on a card from a notification.**
+
+Design `docs/design/argyle-home.md` (piece 3 of 3; plan `docs/design/argyle-home-plan.md`). Contract `services/card_talk.py`.
+
+- **The ask carries the card.** While a card is up (the greeting card included), an **About: <title>** line sits above the ask field with a clear (×). The ask posts it as the message's `context` (`{kind:'card', card, params}` or `{kind:'built_card', card}`); the server keeps it only in the sender's personal Argyle DM, checks it (`card_talk.screen_context`) and adds one system-prompt line so "move that to 4" acts on what is shown. A bad context never refuses the message. Clearing the line or dismissing the card sends none.
+- **Beat offers.** `show_card` and `compose_card` take an optional `offer` (label, action_type, summary, payload), checked like a built card's propose button; parents and adults only, and kept only in the owner's personal Argyle DM (stripped in shared channels and for any other viewer). The phone shows one button under Argyle's line, in Argyle home and on the compact card in Messages. Tapping it is the yes: `POST /api/me/card_offer {message_id}` reads the offer from the stored message, files and approves the action proposal once (concurrent taps share one per-message lock), refreshes the schedule when the action changes it, and stores `offer.outcome` (done, pending or error), which replaces the button everywhere and on every redraw. An HTTP refusal also stays shown for the session; a network failure lets the button be tapped again. Keep strips the offer.
+- **Card links.** Parent ride-start and ETA pushes, adult chore verification and claimant pushes, proposed-event and coverage nudges and reward requests add `card=<id>&card_<param>=<value>` to their existing path (`card_talk.deep_link`). With Argyle home on, the phone opens it with that card up (label "From a notification", joins recent) and strips the card parameters from the address. With it off, or for kids, routing is unchanged; kids' pushes keep their URLs.
+- **Answer area** scrolls above the chips and fades at its edges.
+- **Reaction and edit responses** pick the viewer from the token, like channel reads.
+- **Tests:** `test_card_talk.py`, `test_card_talk_server.py`, `test_kept_cards_routes.py`, `test_pwa_cards.py`, `test_pwa_home.py`, `test_pwa_argyle_home_live.py`, `test_demo_capture.py` (`argyle_home_offer`). Pre-existing failures unchanged (see v2.499.1066).
 
 **v2.499.1066 (2026-12-08, browser-checked in Chromium on demo data at 390 and 360, light and dark, NOT device-verified): cards Argyle builds. Argyle can answer with a card it puts together from fixed parts, and an adult can keep it; a kept card refreshes without a model call.**
 
