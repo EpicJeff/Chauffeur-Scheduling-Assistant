@@ -173,11 +173,83 @@ Look check (default, built card, kept chip, dark/light, 360/390), review by a
 different maker, capabilities entry, version bump, `em.py land --piece "Cards
 Argyle builds"`.
 
-## Piece 3 — talking to the card (outline)
-- Task 10 (Codex): the card on screen rides the ask as context; beat offers
-  become proposals; notifications deep-link into Argyle home with their card.
-- Task 11 (Gemini): offer buttons and the notification landing.
-- Task 12 (Claude): final review, land.
+## Piece 3 — talking to the card
+
+### Contract (Claude, committed first)
+- `chauffeur/services/card_talk.py`: `deep_link(card, params, path)`,
+  `screen_context(raw, member_ids) -> {'kind':'card',card,params,title} |
+  {'kind':'built_card',title,lines} | None`, `context_prompt(ctx)`,
+  `validate_offer(raw)`; outcome statuses `done|pending|error`. The module
+  docstring is the shape reference.
+- `static/pwa_cards.js`: `PWA_CARD_PARAMS` (pinned to the catalog's
+  parameter names), `pwaCardFromQuery(search) -> {card, params} | null`.
+- Tests: `tests/test_card_talk.py`, `tests/test_pwa_cards.py` extended.
+
+### Task 10 (Codex): server
+- Screen context: `POST /api/channels/{id}/messages` keeps the `drive`
+  context as today; any other context goes through
+  `card_talk.screen_context(req.context, member_ids=<active family ids>)` and
+  is stored only on a message in the sender's personal Argyle DM.
+  `_run_argyle_mention` reads the stored context of `message_id` and passes it
+  to `process_agent_request(..., screen_context=ctx)` (new keyword, default
+  None), which appends `card_talk.context_prompt(ctx)` to the system prompt.
+  No other caller changes.
+- Offers: `show_card` and `compose_card` schemas gain optional `offer`
+  (object: label, action_type, summary, payload). The handler checks it with
+  `card_talk.validate_offer` (an invalid offer refuses the call with its
+  sentence) and sets `card['offer']`; the offer is dropped for a member who is
+  not `_is_admin_member`. Descriptions: "offer is the one action you suggest,
+  as a yes/no question; the person's tap is the yes and does it."
+- `POST /api/me/card_offer {message_id}`: acting member a parent or adult
+  (`_built_card_actor`); the message must be from Argyle, in the actor's
+  personal Argyle DM, with `card.offer`. If `offer.outcome` exists, return
+  it (idempotent). Else, under a per-message lock:
+  `chat_actions.create_action_proposal(..., created_by_member_id=actor)`,
+  bind the proposal to the channel, `act_on_proposal(id, 'approve', actor)`,
+  record `offer.outcome = {status: done|error, message, proposal_id}` with
+  `storage.update_chat_message_card`, fire the message-changed stream event
+  Messages already listens to. Returns `{outcome, card}`.
+- Notifications open the card (`card_talk.deep_link` on the existing path,
+  which stays): parent pushes in `_notify_kids_ride_started` and the
+  new-time push -> `drive` (event_id, leg_id); chore pushes ("New chore
+  posted" -> available, "Chore ready to verify" -> check, the claimant's ->
+  mine); "New proposed events" and the coverage nudge -> `needs_you`;
+  "Reward request" -> `rewards`. Kids' pushes unchanged.
+- Carry: `_may_show_card` adds `not member.get('system')`; message
+  react/edit resolve the viewer through `_acting_id(request, None)`.
+- Tests first: `tests/test_card_talk_server.py` (TestClient + stubs: context
+  stored for a personal Argyle DM and whitelisted, dropped elsewhere; the
+  mention passes `screen_context`; the prompt line reaches the model; offers
+  accepted, refused, dropped for non-admins; card_offer runs once, the second
+  call returns the same outcome without acting, refused for another member,
+  a child, a non-Argyle message, a message with no offer; each listed push
+  carries its card link).
+
+### Task 11 (Gemini): the phone
+- The ask carries the card: `sendToArgyle` posts `context` from the card on
+  screen (`{kind:'card', card, params}` or `{kind:'built_card', card}`), the
+  greeting card included. While a card is up, a small "About: <title>" line
+  sits above the text field with a clear (×); clearing it or dismissing the
+  card sends no context.
+- Offers: a reply card with `offer` and no `outcome` shows one offer button
+  (its label) under the beat lines; tap posts `/api/me/card_offer` with the
+  message id, shows busy, then the outcome message in place of the button.
+  A card drawn with an outcome shows the outcome, no button. The compact
+  `app_card` / `built_card` in Messages shows the same button and outcome.
+- Notification landing: on startup, `pwaCardFromQuery(location.search)`;
+  when Argyle home is on for the member, open it with that card up (beat
+  label "From a notification", the card joins recent), then remove the
+  `card` / `card_*` params with `replaceState`; when it is off, today's
+  routing runs unchanged.
+- Tests first: `tests/test_pwa_home.py` (context sent and cleared; offer
+  button, tap, outcome, outcome on redraw, double tap posts once; linked card
+  opens when on and is ignored when off); live steps in
+  `test_pwa_argyle_home_live.py`; demo shot `argyle_home_offer`.
+
+### Task 12 (Claude): land
+Look check (offer, outcome, "About" line, notification landing; dark/light,
+360/390), review by a different maker, capabilities entry, version bump,
+final review, plain `em.py land`.
 
 ## Makers
 Codex: server and adoption wiring (Tasks 2, 4, 7, 10). Gemini: the screen and

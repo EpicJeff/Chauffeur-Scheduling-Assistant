@@ -72,6 +72,7 @@ RULES = [
     ('DELETE', '/api/me/kept_cards/{card_id}', SIGNED_IN, 'chat.agent'),
     ('POST', '/api/me/kept_cards/{card_id}/refresh', SIGNED_IN, 'chat.agent'),
     ('POST', '/api/me/card_proposal', SIGNED_IN, 'chat.agent'),
+    ('POST', '/api/me/card_offer', SIGNED_IN, 'chat.agent'),
     # --- public: the things that must answer before anyone can sign in ------
     (ANY, '/health', ANYONE, None),
     (ANY, '/manifest.json', ANYONE, None),

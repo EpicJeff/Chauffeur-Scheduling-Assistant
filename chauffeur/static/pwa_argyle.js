@@ -351,7 +351,7 @@ function pwaArgyleNewestReply(messages, afterId, argyleId) {
             const card = JSON.stringify(message.card || null);
             if (message.id === replyId && card === replyCard) return;
             q('reply-body').textContent = message.body || '';
-            q('reply-card').innerHTML = message.card && typeof renderCard === 'function' ? renderCard(message.card) : '';
+            q('reply-card').innerHTML = message.card && typeof renderCard === 'function' ? renderCard(message.card, message.id) : '';
             q('reply').hidden = false;
             replyId = message.id;
             replyCard = card;

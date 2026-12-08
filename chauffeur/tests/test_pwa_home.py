@@ -35,6 +35,7 @@ Run from chauffeur/ with HA_BASE_URL unset:  python tests/test_pwa_home.py
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -43,30 +44,51 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pwa_pure import STATIC, check  # noqa: E402
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODULE = os.path.join(STATIC, 'pwa_home.js')
 CARDS_MOD = os.path.join(STATIC, 'pwa_cards.js')
+BUILT_MOD = os.path.join(STATIC, 'pwa_built_card.js')
 SHELL_MOD = os.path.join(STATIC, 'pwa_shell.js')
 NAV_MOD = os.path.join(STATIC, 'pwa_nav.js')
 HOUSE_MOD = os.path.join(STATIC, 'pwa_household.js')
+APP_HTML = os.path.join(ROOT, 'templates', 'app.html')
 SCRATCH = tempfile.mkdtemp(prefix='chauffeur_pwa_home_run_')
+
+
+def extract_app_messages_helpers():
+    src = open(APP_HTML, 'r', encoding='utf-8').read()
+    m_esc = re.search(r'function mfEscape\(s\)\s*\{.*?\n        \}', src, re.S)
+    m_rt = re.search(
+        r'async function refreshThread\(\)\s*\{.*?\n        function renderReactions\(m\)\s*\{.*?\n        \}',
+        src, re.S,
+    )
+    m_rc = re.search(
+        r'function renderCard\(card(?:,\s*msgKey)?\)\s*\{.*?(?=\n        // An ask addressed to the signed-in member:)',
+        src, re.S,
+    )
+    assert m_esc and m_rt and m_rc, 'Could not locate Messages helpers in app.html'
+    return '\n'.join([m_esc.group(0), m_rt.group(0), m_rc.group(0)])
 
 HARNESS = r"""
 const fs = require('fs');
 const vm = require('vm');
 const { JSDOM, VirtualConsole } = require('jsdom');
-const [,, homePath, cardsPath, shellPath, navPath, housePath, casesPath] = process.argv;
+const [,, homePath, cardsPath, builtPath, shellPath, navPath, housePath, helpersPath, casesPath] = process.argv;
 const cases = JSON.parse(fs.readFileSync(casesPath, 'utf8'));
 const homeSrc = fs.existsSync(homePath) ? fs.readFileSync(homePath, 'utf8') : null;
 const cardsSrc = fs.readFileSync(cardsPath, 'utf8');
+const builtSrc = fs.readFileSync(builtPath, 'utf8');
 const shellSrc = fs.readFileSync(shellPath, 'utf8');
 const navSrc = fs.readFileSync(navPath, 'utf8');
 const houseSrc = fs.readFileSync(housePath, 'utf8');
+const helpersSrc = fs.readFileSync(helpersPath, 'utf8');
 
 const HTML = '<!doctype html><html data-audience="adult" data-theme="light"><body>'
   + '<header><span id="pwa-header-date"></span><button id="pwa-identity"></button></header>'
   + '<div id="pwa-covered">'
   + '<div id="myday-container"><div id="myday-content"><div class="pwa-brief-day"></div></div></div>'
   + '<div id="chores-container"><div id="house-cards"></div><div id="house-anchors"></div><div id="chores-content"></div></div>'
+  + '<div id="thread-messages"></div>'
   + '<section id="pwa-more-container" hidden><h2 id="pwa-more-title">More</h2>'
   + '<input id="pwa-feature-search"><div id="pwa-feature-list"></div><p id="pwa-search-empty" hidden></p></section>'
   + '</div>'
@@ -118,6 +140,7 @@ function makeFetch(ctx) {
         await new Promise(resolve => { ctx.dmWaiters.push(resolve); });
       }
       if (ctx.dmStatus === 500) return res(500, { detail: 'server down' });
+      if (ctx.dmStatus === 403) return res(403, { detail: 'Argyle is unavailable.' });
       return res(200, { id: 'dm_argyle', kind: 'dm', member_ids: ['parent', 'argyle'] });
     }
     if (method === 'POST' && call.url === 'ingress/api/channels/dm_argyle/messages') {
@@ -129,8 +152,38 @@ function makeFetch(ctx) {
       if (ctx.postStatus === 503) return res(503, { detail: 'down' });
       return res(200, { id: 'u' + seq, sender_member_id: body && body.sender_member_id, body: body && body.body });
     }
-    if (method === 'GET' && call.url === 'ingress/api/channels/dm_argyle/messages?limit=20') {
-      return res(200, ctx.messages);
+    if (method === 'GET' && /^ingress\/api\/channels\/dm_argyle\/messages\?limit=\d+$/.test(call.url)) {
+      const limit = Number(new URL(call.url, 'http://localhost/').searchParams.get('limit'));
+      return res(200, limit ? ctx.messages.slice(-limit) : ctx.messages);
+    }
+    if (method === 'GET' && call.url === 'ingress/api/me/kept_cards') {
+      return res(200, { cards: [] });
+    }
+    if (method === 'POST' && call.url === 'ingress/api/me/card_offer') {
+      if (ctx.deferOffer) {
+        await new Promise(resolve => { ctx.offerWaiters.push({ body, resolve }); });
+      }
+      if (ctx.offerMode === 'network_error') {
+        throw new TypeError('Failed to fetch');
+      }
+      if (ctx.offerMode === 'http_403') {
+        return res(403, { detail: 'Only a parent can do that.' });
+      }
+      if (ctx.offerMode === 'http_500') {
+        return res(500, { detail: 'Server error.' });
+      }
+      if (typeof ctx.offerResponder === 'function') {
+        const custom = ctx.offerResponder(body);
+        return res(custom.status || 200, custom.data);
+      }
+      const outcome = ctx.offerMode === 'pending'
+        ? { status: 'pending', message: 'Waiting on Jordan.', proposal_id: 'prop-1' }
+        : ctx.offerMode === 'error_outcome'
+          ? { status: 'error', message: 'Could not reach Jordan.', proposal_id: 'prop-1' }
+          : { status: 'done', message: 'Asked Jordan to cover it.', proposal_id: 'prop-1' };
+      const card = Object.assign({}, ctx.offerCard || { kind: 'app_card', card: 'drive', params: { event_id: 'ev1' }, title: 'Drive' });
+      card.offer = Object.assign({}, card.offer || { label: 'Ask Jordan to cover it?' }, { outcome });
+      return res(200, { outcome, card });
     }
     return res(404, { detail: 'unscripted ' + method + ' ' + call.url });
   };
@@ -143,11 +196,12 @@ function fresh(opts = {}) {
     offline: false, dmStatus: 200, postStatus: 200, messages: [], msgSeq: 0,
     refreshes: 0, renderCards: [],
     deferDm: false, dmWaiters: [], deferPost: false, postWaiters: [],
+    deferOffer: false, offerWaiters: [], offerMode: 'done', offerCard: null, offerResponder: null,
   };
   current = ctx;
   const vc = new VirtualConsole();
   vc.on('jsdomError', e => ctx.errors.push(String(e && e.message || e)));
-  const dom = new JSDOM(HTML, { url: 'http://localhost/app', runScripts: 'outside-only', virtualConsole: vc });
+  const dom = new JSDOM(HTML, { url: opts.url || 'http://localhost/app', runScripts: 'outside-only', virtualConsole: vc });
   const w = dom.window;
   windows.push(w);
   const role = opts.role || 'parent';
@@ -198,7 +252,31 @@ function fresh(opts = {}) {
     { filename: 'app-globals.js' }
   ).runInContext(vmc);
 
+  const loadMessagesHelpers = () => {
+    w.markRead = () => {};
+    w.linkifyText = s => (typeof w.mfEscape === 'function' ? w.mfEscape(s) : String(s || ''));
+    w.quickReactRow = () => ['👍'];
+    w.canEditMsg = () => false;
+    w.canDeleteMsg = () => false;
+    w.canShareMsg = () => false;
+    w.dayDivider = () => '';
+    new vm.Script(
+      `let activeChannelId = 'dm_argyle';
+       let threadMessages = [];
+       let threadChannel = { id: 'dm_argyle', kind: 'dm', member_ids: ['parent', 'argyle'] };
+       const uploadingBubbles = [];`,
+      { filename: 'messages-globals.js' }
+    ).runInContext(vmc);
+    new vm.Script(helpersSrc, { filename: 'app-messages-helpers.js' }).runInContext(vmc);
+  };
+  if (opts.realMessages && opts.realScriptOrder) {
+    // Mirror real browser order in app.html: inline script runs during parse
+    // BEFORE <script defer> modules, then deferred modules run, then DOMContentLoaded.
+    loadMessagesHelpers();
+  }
+
   new vm.Script(cardsSrc, { filename: 'pwa_cards.js' }).runInContext(vmc);
+  new vm.Script(builtSrc, { filename: 'pwa_built_card.js' }).runInContext(vmc);
   new vm.Script(shellSrc, { filename: 'pwa_shell.js' }).runInContext(vmc);
   if (opts.realHousehold) {
     w.pwaAllowed = () => true;
@@ -231,6 +309,11 @@ function fresh(opts = {}) {
   try { new vm.Script(homeSrc, { filename: 'pwa_home.js' }).runInContext(vmc); }
   catch (e) { throw new Error('static/pwa_home.js threw on load: ' + String(e && e.stack || e)); }
   if (!w.PwaHome) throw new Error('static/pwa_home.js loaded but window.PwaHome is undefined');
+  if (opts.realMessages && opts.realScriptOrder) {
+    w.document.dispatchEvent(new w.Event('DOMContentLoaded', { bubbles: true }));
+  } else if (opts.realMessages) {
+    loadMessagesHelpers();
+  }
   return { w, ctx, vmc };
 }
 
@@ -257,6 +340,191 @@ function touch(w, el, type, x, y) {
 }
 
 const RUN = {
+  async remote_offer_outcomes_survive_recent_reopen() {
+    const results = [];
+    for (const kind of ['app_card', 'built_card']) {
+      for (const stage of ['active', 'reopened', 'inactive', 'sending']) {
+        const { w, ctx } = fresh();
+        w.PwaHome.open(); await flush();
+        await w.PwaHome.ask('Can someone cover it?');
+        const offer = { label: 'Ask about covering it?', action_type: 'ask_deal',
+          summary: 'Ask about the ride', payload: { event_id: 'ev1' } };
+        const card = kind === 'app_card'
+          ? { kind, card: 'drive', params: { event_id: 'ev1' }, offer }
+          : { kind, header: { title: 'Ride notes' }, parts: [{ type: 'note', text: 'A ride today' }], offer };
+        ctx.messages = [{ id: 'u1', sender_member_id: 'parent', body: 'Can someone cover it?' },
+          { id: 'a1', sender_member_id: 'argyle', body: 'Here is the ride.', card }];
+        await w.PwaHome.onStream('dm_argyle'); await flush();
+        const reopen = () => w.document.querySelector('#pwa-home .ah-recent-tile[data-card="'
+          + (kind === 'app_card' ? 'drive' : 'built_card') + '"]').click();
+        const snapshot = () => ({
+          buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+          outcome: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent || '',
+          active: w.document.getElementById('pwa-home').dataset.activeCard,
+        });
+        if (stage !== 'active') { w.PwaHome.dismissCard(); reopen(); }
+        const initial = snapshot();
+        if (stage === 'inactive') { w.PwaHome.dismissCard(); w.PwaHome.showCard('lists', {}); }
+        let sending;
+        if (stage === 'sending') {
+          ctx.deferPost = true;
+          sending = w.PwaHome.ask('Another question'); await flush();
+        }
+        ctx.messages[1] = { ...ctx.messages[1], card: { ...card,
+          offer: { ...offer, outcome: { status: 'done', message: 'Accepted on another phone.' } } } };
+        const reads = () => ctx.calls.filter(c => c.method === 'GET' && /\/messages\?/.test(c.url)).length;
+        const before = reads(), refreshBefore = ctx.refreshes;
+        await w.PwaHome.onStream('other_channel');
+        const unrelatedReads = reads() - before;
+        await w.PwaHome.onStream('dm_argyle'); await flush();
+        const refreshed = snapshot(), streamReads = reads() - before;
+        const selected = refreshed.active;
+        const refreshDelta = ctx.refreshes - refreshBefore;
+        // A repeated event must neither re-refresh nor re-fetch a resolved held offer.
+        await w.PwaHome.onStream('dm_argyle'); await flush();
+        const repeatedRefreshDelta = ctx.refreshes - refreshBefore;
+        const repeatedReads = reads() - before - streamReads;
+        if (stage === 'sending') {
+          reopen(); // Retire the send before its POST returns.
+          ctx.deferPost = false;
+          while (ctx.postWaiters.length) ctx.postWaiters.shift().resolve();
+          await sending;
+        }
+        w.PwaHome.dismissCard(); reopen();
+        results.push({ kind, stage, initial, unrelatedReads, streamReads, refreshed, selected,
+          reopened: snapshot(), refreshDelta, repeatedRefreshDelta, repeatedReads,
+          limits: ctx.calls.filter(c => /\/messages\?/.test(c.url)).map(c =>
+            Number(new URL(c.url, 'http://localhost/').searchParams.get('limit'))),
+          offerPosts: ctx.calls.filter(c => /\/card_offer$/.test(c.url)).length,
+          errors: ctx.errors });
+      }
+    }
+    return { results, errors: results.flatMap(r => r.errors) };
+  },
+  async offer_pulls_are_bounded_and_only_when_needed() {
+    const { w, ctx } = fresh();
+    w.PwaHome.open(); await flush();
+    await w.PwaHome.ask('Show my ride');
+    ctx.messages = [{ id: 'u1', sender_member_id: 'parent', body: 'Show my ride' },
+      { id: 'a1', sender_member_id: 'argyle', card: { kind: 'app_card', card: 'drive', params: { event_id: 'ev1' } } }];
+    await w.PwaHome.onStream('dm_argyle'); await flush();
+    w.PwaHome.showCard('lists', {}); // Retain a message-backed card with no offer.
+    const reads = () => ctx.calls.filter(c => /\/messages\?/.test(c.url)).length;
+    const idleBefore = reads();
+    await w.PwaHome.onStream('dm_argyle'); await flush();
+    const idleReads = reads() - idleBefore;
+    const offer = { label: 'Cover it?', action_type: 'ask_deal', summary: 'Cover', payload: { event_id: 'ev1' } };
+    w.PwaHome.showCard('drive', { event_id: 'ev1' }, { offer, messageId: 'old-offer' });
+    ctx.messages = [{ id: 'old-offer', sender_member_id: 'argyle', card: { kind: 'app_card', card: 'drive',
+      offer: { ...offer, outcome: { status: 'done', message: 'Accepted outside window.' } } } }];
+    for (let i = 0; i < 25; i++) ctx.messages.push({ id: 'late' + i, sender_member_id: 'argyle', body: 'Later' });
+    const heldBefore = reads();
+    await w.PwaHome.onStream('dm_argyle'); await flush();
+    return { idleReads, heldReads: reads() - heldBefore,
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      limits: ctx.calls.filter(c => /\/messages\?/.test(c.url)).map(c =>
+        Number(new URL(c.url, 'http://localhost/').searchParams.get('limit'))), errors: ctx.errors };
+  },
+  async messages_show_receives_remote_offer_outcome() {
+    const results = [];
+    for (const kind of ['app_card', 'built_card']) {
+      for (const source of ['messages', 'fallback', 'refused', 'shared', 'conflicting']) {
+        const { w, ctx, vmc } = fresh({ realMessages: true, realScriptOrder: true });
+        const offer = { label: 'Cover it?', action_type: 'ask_deal', summary: 'Cover', payload: { event_id: 'ev1' } };
+        const card = kind === 'app_card'
+          ? { kind, card: 'drive', params: { event_id: 'ev1' }, offer }
+          : { kind, header: { title: 'Ride notes' }, parts: [{ type: 'note', text: 'Ride today' }], offer };
+        const msg = { id: 'remote-show', sender_member_id: 'argyle', body: 'Here is the ride.', card };
+        if (source === 'conflicting') {
+          w.PwaHome.open(); await flush();
+          await w.PwaHome.ask('A question'); // Establish the personal DM first.
+          new vm.Script("activeChannelId = 'wrong-dm'; threadChannel.id = 'wrong-dm';").runInContext(vmc);
+        }
+        if (source === 'shared') {
+          new vm.Script("threadChannel.member_ids.push('other-adult');").runInContext(vmc);
+        }
+        if (source === 'refused') ctx.dmStatus = 403;
+        if (['messages', 'shared', 'conflicting'].includes(source)) {
+          w.renderThread([msg]);
+          const button = w.document.querySelector(kind === 'app_card' ? '[data-app-card]' : '[data-built-card]');
+          if (kind === 'app_card') w.showAppCard(button); else w.showBuiltMessageCard(button);
+        } else if (kind === 'app_card') {
+          w.PwaHome.showCard(card.card, card.params, { offer, messageId: msg.id });
+        } else {
+          w.PwaHome.showBuiltCard(card, { messageId: msg.id });
+        }
+        await flush();
+        const initial = w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length;
+        const dmCalls = ctx.calls.filter(c => c.url === 'ingress/api/channels/dm').length;
+        ctx.messages = [{ ...msg, card: { ...card, offer: { ...offer,
+          outcome: { status: 'done', message: 'Accepted on another phone.' } } } }];
+        const before = ctx.refreshes;
+        await w.PwaHome.onStream('dm_argyle'); await flush();
+        await w.PwaHome.onStream('dm_argyle'); await flush();
+        results.push({ kind, source, initial, dmCalls, refreshDelta: ctx.refreshes - before,
+          buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+          outcome: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent || '',
+          beat: w.document.querySelector('#pwa-home .ah-beat-text').textContent,
+          errors: ctx.errors });
+      }
+    }
+    return { results, errors: results.flatMap(r => r.errors) };
+  },
+  async voice_screen_context_reaches_start_request() {
+    const { w, ctx, vmc } = fresh();
+    // Run the real voice client and its start-request serialization; only mic capture is stubbed.
+    w.memberToken = () => 'test-token';
+    Object.defineProperty(w, 'isSecureContext', { value: true });
+    Object.defineProperty(w.document, 'hidden', { value: false });
+    const fetch = w.fetch;
+    w.fetch = async (url, opts = {}) => {
+      if (String(url).includes('api/app-voice/')) {
+        ctx.calls.push({ url: String(url), method: opts.method, body: JSON.parse(opts.body || '{}') });
+        return { ok: true, json: async () => ({ request_id: 'voice-test-request', channel: { id: 'dm_argyle' } }) };
+      }
+      return fetch(url, opts);
+    };
+    new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js', 'app_voice.js'), 'utf8')).runInContext(vmc);
+    w.ChauffeurPhoneVoice.capture = async function () { this.status('Listening', 'listening'); };
+    const start = async () => {
+      w.document.querySelector('#pwa-home .ah-mic-btn').click(); await flush();
+      return ctx.calls.filter(c => c.url.endsWith('api/app-voice/start')).at(-1).body;
+    };
+    w.PwaHome.open(); await flush();
+    const greeting = await start();
+    w.ChauffeurPhoneVoice.stop(false);
+    w.PwaHome.showCard('drive', { event_id: 'ev1', leg_id: 'leg1' });
+    const catalog = await start();
+    w.ChauffeurPhoneVoice.stop(false);
+    w.PwaHome.showCard('drive', { event_id: 'ev1' });
+    w.document.querySelector('#pwa-home .ah-about-clear').click();
+    const cleared = await start();
+    w.ChauffeurPhoneVoice.stop(false);
+    const built = { kind: 'built_card', header: { title: 'Ride notes' },
+      parts: [{ type: 'note', text: 'A ride today' }] };
+    w.PwaHome.showBuiltCard(built);
+    const composed = await start();
+    ctx.offline = true;
+    await w.PwaHome.onStream('dm_argyle');
+    ctx.offline = false;
+    const modeAfterReadFailure = w.document.getElementById('pwa-home').dataset.mode;
+    const continueTurn = async () => {
+      w.ChauffeurPhoneVoice.response = { continue_conversation: true };
+      const continued = w.ChauffeurPhoneVoice.continueConversation(w.ChauffeurPhoneVoice.generation);
+      if (!continued) throw new Error('Voice continuation did not start');
+      await flush();
+      return ctx.calls.filter(c => c.url.endsWith('api/app-voice/start')).at(-1).body;
+    };
+    const continuing = await continueTurn();
+    w.document.querySelector('#pwa-home .ah-about-clear').click();
+    const continuingCleared = await continueTurn();
+    w.ChauffeurPhoneVoice.stop(false);
+    w.PwaHome.showBuiltCard(built); w.PwaHome.dismissCard();
+    const dismissed = await start();
+    w.ChauffeurPhoneVoice.stop(false);
+    return { greeting, catalog, cleared, composed, continuing, continuingCleared, dismissed,
+      modeAfterReadFailure, errors: ctx.errors };
+  },
   async child_card_routes_keep_own_projects_and_day() {
     const {w,ctx}=fresh({role:'child',memberId:'kid'});
     let dates=0;w.PwaCardMounts={selectDate(){dates++;}};
@@ -1132,6 +1400,499 @@ const RUN = {
       errors: underway.errors.concat(waiting.errors, soon.errors, soonNoId.errors, nextEvent.errors, dayFallback.errors),
     };
   },
+
+  async ask_context_and_about_line() {
+    const { w, ctx } = fresh();
+    w.PwaHome.open();
+    await flush();
+    const aboutBar = () => w.document.querySelector('#pwa-home .ah-about');
+    const aboutText = () => w.document.querySelector('#pwa-home .ah-about-text')?.textContent?.trim() || '';
+    const clearBtn = () => w.document.querySelector('#pwa-home .ah-about-clear');
+    const lastMsgPost = () => ctx.calls.filter(c => c.method === 'POST' && /\/messages$/.test(c.url)).at(-1);
+
+    // 1. Greeting card counts as on screen
+    const onGreeting = {
+      hidden: aboutBar().hidden,
+      text: aboutText(),
+      ariaLabel: clearBtn().getAttribute('aria-label'),
+    };
+    await w.PwaHome.ask('Move that to four');
+    await flush();
+    const greetingPost = lastMsgPost().body;
+
+    // 2. Catalog card -> About shows catalog title -> clear with x -> next ask sends no context
+    w.PwaHome.showCard('chores', { segment: 'check' });
+    await flush();
+    const onChores = { hidden: aboutBar().hidden, text: aboutText() };
+    clearBtn().click();
+    await flush();
+    const afterClear = { hidden: aboutBar().hidden };
+    await w.PwaHome.ask('Ask Jordan about it');
+    await flush();
+    const afterClearPost = lastMsgPost().body;
+
+    // 3. New card brings About line back; dismissing sends no context
+    w.PwaHome.showCard('lists', { list_id: 'groceries' });
+    await flush();
+    const onLists = { hidden: aboutBar().hidden, text: aboutText() };
+    w.PwaHome.dismissCard();
+    await flush();
+    const afterDismiss = { hidden: aboutBar().hidden };
+    await w.PwaHome.ask('What else is on?');
+    await flush();
+    const afterDismissPost = lastMsgPost().body;
+
+    // 4. Built card -> About shows card.header.title and sends built_card context shape
+    const built = {
+      kind: 'built_card',
+      header: { label: 'This week', title: 'Before the moonkite trip', line: 'Two items left.' },
+      parts: [{ type: 'note', text: 'Pack rain coats.' }],
+      as_of: '2026-12-08T08:12:00',
+    };
+    w.PwaHome.showBuiltCard(built);
+    await flush();
+    const onBuilt = { hidden: aboutBar().hidden, text: aboutText() };
+    await w.PwaHome.ask('Add rain boots');
+    await flush();
+    const builtPost = lastMsgPost().body;
+
+    return {
+      onGreeting, greetingPost, onChores, afterClear, afterClearPost,
+      onLists, afterDismiss, afterDismissPost, onBuilt, builtPost,
+      errors: ctx.errors,
+    };
+  },
+
+  async offer_button_busy_double_tap_outcome_and_redraw() {
+    const { w, ctx } = fresh();
+    w.PwaCards.register('drive', {
+      mount(el) {
+        const d = w.document.createElement('div');
+        d.textContent = 'Drive leg stub';
+        el.append(d);
+        return () => d.remove();
+      }
+    });
+    w.PwaHome.open();
+    await flush();
+    await w.PwaHome.ask('Can Jordan take practice?');
+    await flush();
+    const offerObj = {
+      label: 'Ask Jordan to cover it?',
+      action_type: 'ask_deal',
+      summary: 'Ask Jordan to cover practice',
+      payload: { event_id: 'ev1' },
+    };
+    const replyCard = { kind: 'app_card', card: 'drive', params: { event_id: 'ev1' }, title: 'Drive', offer: offerObj };
+    ctx.offerCard = replyCard;
+    ctx.messages = [
+      { id: 'u1', sender_member_id: 'parent', body: 'Can Jordan take practice?' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'Jordan looks free at 4.', card: replyCard },
+    ];
+    w.PwaHome.onStream('dm_argyle');
+    await flush();
+
+    const btn = w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-btn');
+    const initial = {
+      count: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      label: btn ? btn.textContent.trim() : '',
+      underBeat: !!(btn && btn.closest('.ah-beat')),
+    };
+
+    // Double tap while in flight -> busy state, only ONE POST
+    ctx.deferOffer = true;
+    btn.click();
+    btn.click();
+    await flush();
+    const whileBusy = {
+      disabled: btn.disabled,
+      label: btn.textContent.trim(),
+      offerPosts: ctx.calls.filter(c => c.url === 'ingress/api/me/card_offer').length,
+      postBody: ctx.calls.find(c => c.url === 'ingress/api/me/card_offer')?.body,
+    };
+
+    // Resolve -> outcome replaces button
+    ctx.deferOffer = false;
+    while (ctx.offerWaiters.length) ctx.offerWaiters.shift().resolve();
+    await flush();
+    const afterDone = {
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+      isDone: !!w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome.is-done'),
+    };
+
+    // Stream redraw with stored outcome shows outcome, never button
+    ctx.messages = [
+      ctx.messages[0],
+      Object.assign({}, ctx.messages[1], {
+        card: Object.assign({}, replyCard, {
+          offer: Object.assign({}, offerObj, { outcome: { status: 'done', message: 'Asked Jordan to cover it.', proposal_id: 'prop-1' } }),
+        }),
+      }),
+    ];
+    w.PwaHome.onStream('dm_argyle');
+    await flush();
+    const afterStreamRedraw = {
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+    };
+
+    // Dismiss and reopen from recent -> still outcome, never button
+    w.PwaHome.dismissCard();
+    await flush();
+    w.document.querySelector('#pwa-home .ah-recent-tile[data-card="drive"]').click();
+    await flush();
+    const afterRecentReopen = {
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+    };
+
+    // Card drawn with pre-existing pending outcome -> shows waiting tone, never button
+    w.PwaHome.showBuiltCard({
+      kind: 'built_card',
+      header: { label: 'Check', title: 'Ride notes' },
+      parts: [{ type: 'note', text: 'Waiting on a reply.' }],
+      offer: Object.assign({}, offerObj, { outcome: { status: 'pending', message: 'Waiting on Jordan.' } }),
+    }, { messageId: 'a2' });
+    await flush();
+    const preExistingPending = {
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+      isPending: !!w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome.is-pending'),
+    };
+
+    return { initial, whileBusy, afterDone, afterStreamRedraw, afterRecentReopen, preExistingPending, errors: ctx.errors };
+  },
+
+  async offer_http_error_and_network_error() {
+    const { w, ctx } = fresh();
+    w.PwaHome.open();
+    await flush();
+    const offerObj = {
+      label: 'Ask Jordan to cover it?',
+      action_type: 'ask_deal',
+      summary: 'Ask Jordan',
+      payload: { event_id: 'ev1' },
+    };
+
+    // 1. Network error -> re-enables button with original label; retry succeeds
+    w.PwaHome.showCard('day', { date: 'today' }, { offer: offerObj, messageId: 'm-net' });
+    await flush();
+    ctx.offerMode = 'network_error';
+    const netBtn = w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-btn');
+    netBtn.click();
+    await flush();
+    const afterNetErr = {
+      stillButton: !!w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-btn'),
+      disabled: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-btn')?.disabled,
+      label: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-btn')?.textContent?.trim(),
+    };
+    ctx.offerMode = 'done';
+    w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-btn').click();
+    await flush();
+    const afterNetRetry = {
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+    };
+
+    // 2. HTTP 403 -> replaces button with plain warning error, re-enables nothing,
+    // persists across recent reopen, Messages redraw (even with unchanged server offer),
+    // and opening the second surface.
+    w.PwaHome.showCard('day', { date: 'today' }, { offer: offerObj, messageId: 'm-403' });
+    await flush();
+    ctx.offerMode = 'http_403';
+    w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-btn').click();
+    await flush();
+    const after403 = {
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+      hasWarning: !!w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome.is-error.pwa-warning'),
+    };
+
+    // Dismiss and reopen from recent -> still no button, warning shown
+    w.PwaHome.dismissCard();
+    await flush();
+    w.document.querySelector('#pwa-home .ah-recent-tile[data-card="day"]').click();
+    await flush();
+    const after403Recent = {
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+      hasWarning: !!w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome.is-error.pwa-warning'),
+    };
+
+    return { afterNetErr, afterNetRetry, after403, after403Recent, errors: ctx.errors };
+  },
+
+  async messages_offer_real_script_order_show_and_http_error_persistence() {
+    const { w, ctx, vmc } = fresh({ realMessages: true, realScriptOrder: true, argyleHome: true });
+    const nowSec = Math.floor(Date.now() / 1000);
+    const makeAppMsg = (id, label) => ({
+      id,
+      sender_member_id: 'argyle',
+      ts: nowSec,
+      body: 'Jordan can cover.',
+      card: {
+        kind: 'app_card',
+        card: 'day',
+        params: { date: 'today' },
+        title: 'Your day',
+        offer: { label, action_type: 'ask_deal', summary: 'Ask Jordan', payload: { event_id: 'ev1' } },
+      },
+    });
+
+    // 1. Accept offer in Messages (real script order: inline script ran BEFORE deferred pwa_built_card.js)
+    const okMsg = makeAppMsg('msg-real-ok', 'Ask Jordan to cover?');
+    ctx.offerCard = JSON.parse(JSON.stringify(okMsg.card));
+    ctx.offerMode = 'done';
+    w.renderThread([okMsg]);
+    await flush();
+    w.document.querySelector('#msg-msg-real-ok .ah-offer-btn').click();
+    await flush();
+
+    // Tap Show WITHOUT injecting an updated server message -> Argyle home shows outcome, no button
+    w.showAppCard(w.document.querySelector('#msg-msg-real-ok [data-app-card]'));
+    await flush();
+    const showAfterAccept = {
+      isOpen: w.PwaHome.isOpen(),
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+    };
+
+    // Redraw Messages from cached threadMessages -> still no button
+    new vm.Script('renderThread(threadMessages);').runInContext(vmc);
+    await flush();
+    const redrawAfterAccept = {
+      buttons: w.document.querySelectorAll('#msg-msg-real-ok .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#msg-msg-real-ok .ah-offer-outcome')?.textContent?.trim() || '',
+    };
+
+    // 2. HTTP 403 in Messages -> Messages redraw (cached AND unchanged server payload) and Show -> no button, warning shown
+    const errMsg = makeAppMsg('msg-real-403', 'Ask Jordan to cover?');
+    const unchangedServerCopy = JSON.parse(JSON.stringify(errMsg));
+    ctx.offerMode = 'http_403';
+    w.PwaHome.close('view');
+    w.renderThread([errMsg]);
+    await flush();
+    w.document.querySelector('#msg-msg-real-403 .ah-offer-btn').click();
+    await flush();
+
+    // Redraw from cached threadMessages -> no button
+    new vm.Script('renderThread(threadMessages);').runInContext(vmc);
+    await flush();
+    const msg403CachedRedraw = {
+      buttons: w.document.querySelectorAll('#msg-msg-real-403 .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#msg-msg-real-403 .ah-offer-outcome')?.textContent?.trim() || '',
+      hasWarning: !!w.document.querySelector('#msg-msg-real-403 .ah-offer-outcome.is-error.pwa-warning'),
+    };
+
+    // Redraw from unchanged server message (server didn't save outcome on 403) -> still no button
+    w.renderThread([JSON.parse(JSON.stringify(unchangedServerCopy))]);
+    await flush();
+    const msg403ServerRedraw = {
+      buttons: w.document.querySelectorAll('#msg-msg-real-403 .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#msg-msg-real-403 .ah-offer-outcome')?.textContent?.trim() || '',
+      hasWarning: !!w.document.querySelector('#msg-msg-real-403 .ah-offer-outcome.is-error.pwa-warning'),
+    };
+
+    // Tap Show to open second surface (Argyle home) -> no button, warning shown
+    w.showAppCard(w.document.querySelector('#msg-msg-real-403 [data-app-card]'));
+    await flush();
+    const msg403SecondSurface = {
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+      hasWarning: !!w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome.is-error.pwa-warning'),
+    };
+
+    // 3. HTTP 403 in Argyle home -> second surface (Messages with unchanged server payload) -> no button, warning shown
+    const homeErrMsg = makeAppMsg('msg-home-403', 'Ask Jordan to cover?');
+    w.PwaHome.showCard('day', { date: 'today' }, { offer: homeErrMsg.card.offer, messageId: 'msg-home-403' });
+    await flush();
+    w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-btn').click();
+    await flush();
+    w.renderThread([JSON.parse(JSON.stringify(homeErrMsg))]);
+    await flush();
+    const home403ToMessages = {
+      buttons: w.document.querySelectorAll('#msg-msg-home-403 .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#msg-msg-home-403 .ah-offer-outcome')?.textContent?.trim() || '',
+      hasWarning: !!w.document.querySelector('#msg-msg-home-403 .ah-offer-outcome.is-error.pwa-warning'),
+    };
+
+    // 4. built_card offer accepted in Messages (real script order) -> Show without server update -> no button
+    const builtMsg = {
+      id: 'msg-built-real-ok',
+      sender_member_id: 'argyle',
+      ts: nowSec + 5,
+      body: 'Summary ready.',
+      card: {
+        kind: 'built_card',
+        header: { label: 'Trip', title: 'Moonkite checklist', line: 'Two items left.' },
+        parts: [{ type: 'note', text: 'Pack rain coats.' }],
+        offer: { label: 'Remind Avery?', action_type: 'add_chore', summary: 'Remind', payload: {} },
+      },
+    };
+    ctx.offerCard = JSON.parse(JSON.stringify(builtMsg.card));
+    ctx.offerMode = 'done';
+    w.PwaHome.close('view');
+    w.renderThread([builtMsg]);
+    await flush();
+    w.document.querySelector('#msg-msg-built-real-ok .ah-offer-btn').click();
+    await flush();
+    w.showBuiltMessageCard(w.document.querySelector('#msg-msg-built-real-ok [data-built-card]'));
+    await flush();
+    const builtShowAfterAccept = {
+      isOpen: w.PwaHome.isOpen(),
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+    };
+
+    // 5. Verify only ONE POST per 403 message_id (no duplicate POSTs)
+    const offerPostIds = ctx.calls.filter(c => c.url === 'ingress/api/me/card_offer').map(c => c.body && c.body.message_id);
+
+    return {
+      showAfterAccept, redrawAfterAccept,
+      msg403CachedRedraw, msg403ServerRedraw, msg403SecondSurface, home403ToMessages,
+      builtShowAfterAccept, offerPostIds,
+      errors: ctx.errors,
+    };
+  },
+
+  async messages_compact_card_offer_and_render_thread_survival() {
+    const { w, ctx } = fresh({ realMessages: true, argyleHome: false });
+    const nowSec = Math.floor(Date.now() / 1000);
+    const appMsg = {
+      id: 'msg-app-1',
+      sender_member_id: 'argyle',
+      ts: nowSec,
+      body: 'Here is the drive.',
+      card: {
+        kind: 'app_card',
+        card: 'drive',
+        params: { event_id: 'ev1' },
+        title: 'Drive',
+        offer: { label: 'Ask <Jordan> to cover?', action_type: 'ask_deal', summary: 'Ask', payload: { event_id: 'ev1' } },
+      },
+    };
+    const builtMsg = {
+      id: 'msg-built-1',
+      sender_member_id: 'argyle',
+      ts: nowSec + 1,
+      body: 'Here is the summary.',
+      card: {
+        kind: 'built_card',
+        header: { title: 'Trip check' },
+        parts: [{ type: 'note', text: 'Two items left.' }],
+        offer: {
+          label: 'Remind Avery?',
+          action_type: 'add_chore',
+          summary: 'Remind',
+          payload: {},
+          outcome: { status: 'done', message: 'Reminder added.' },
+        },
+      },
+    };
+    ctx.offerCard = appMsg.card;
+    w.renderThread([appMsg, builtMsg]);
+    await flush();
+
+    const appBtn = w.document.querySelector('#msg-msg-app-1 .ah-offer-btn');
+    const builtOutcome = w.document.querySelector('#msg-msg-built-1 .ah-offer-outcome');
+    const beforeTap = {
+      appBtnLabel: appBtn ? appBtn.textContent.trim() : '',
+      noInjectedTag: !w.document.querySelector('#msg-msg-app-1 jordan'),
+      builtBtns: w.document.querySelectorAll('#msg-msg-built-1 .ah-offer-btn').length,
+      builtOutcomeText: builtOutcome ? builtOutcome.textContent.trim() : '',
+    };
+
+    // Tap the offer button in Messages -> POSTs and shows outcome
+    appBtn.click();
+    await flush();
+    const afterTap = {
+      offerPosts: ctx.calls.filter(c => c.url === 'ingress/api/me/card_offer').map(c => c.body),
+      appBtns: w.document.querySelectorAll('#msg-msg-app-1 .ah-offer-btn').length,
+      appOutcomeText: w.document.querySelector('#msg-msg-app-1 .ah-offer-outcome')?.textContent?.trim() || '',
+    };
+
+    // Survive renderThread redraw from server-stored card with outcome
+    const updatedAppMsg = Object.assign({}, appMsg, {
+      card: Object.assign({}, appMsg.card, {
+        offer: Object.assign({}, appMsg.card.offer, {
+          outcome: { status: 'done', message: 'Asked Jordan to cover it.', proposal_id: 'prop-1' },
+        }),
+      }),
+    });
+    w.renderThread([updatedAppMsg, builtMsg]);
+    await flush();
+    const afterRedraw = {
+      appBtns: w.document.querySelectorAll('#msg-msg-app-1 .ah-offer-btn').length,
+      appOutcomeText: w.document.querySelector('#msg-msg-app-1 .ah-offer-outcome')?.textContent?.trim() || '',
+      builtBtns: w.document.querySelectorAll('#msg-msg-built-1 .ah-offer-btn').length,
+      builtOutcomeText: w.document.querySelector('#msg-msg-built-1 .ah-offer-outcome')?.textContent?.trim() || '',
+    };
+
+    return { beforeTap, afterTap, afterRedraw, errors: ctx.errors };
+  },
+
+  async notification_landing_on_off_kid_and_unknown() {
+    // 1. Argyle home ON -> lands on card, beat label "From a notification", pushed to recent, card params stripped, others & hash kept
+    const on = fresh({ url: 'http://localhost/app?view=chores&card=chores&card_segment=check&card_extra=drop&keep=1#sec' });
+    on.w.PwaCards.register('chores', {
+      mount(el, params) {
+        on.ctx.mounts.push({ card: 'chores', params });
+        const d = on.w.document.createElement('div');
+        d.textContent = 'Chores check stub';
+        el.append(d);
+        return () => d.remove();
+      },
+    });
+    on.w.PwaHome.sync();
+    await flush();
+    const onRes = {
+      isOpen: on.w.PwaHome.isOpen(),
+      mode: on.w.document.getElementById('pwa-home').dataset.mode,
+      activeCard: on.w.document.getElementById('pwa-home').dataset.activeCard,
+      beatLabel: on.w.document.querySelector('#pwa-home .ah-beat-label')?.textContent?.trim() || '',
+      aboutText: on.w.document.querySelector('#pwa-home .ah-about-text')?.textContent?.trim() || '',
+      mounts: on.ctx.mounts,
+      recentCards: on.w.PwaHome.recent().map(r => ({ card: r.card, params: r.params })),
+      search: on.w.location.search,
+      hash: on.w.location.hash,
+      pwaHomeState: !!(on.w.history.state && on.w.history.state.pwaHome),
+    };
+
+    // 2. Argyle home OFF -> ignored, URL untouched
+    const off = fresh({ argyleHome: false, url: 'http://localhost/app?view=chores&card=chores&card_segment=check#sec' });
+    off.w.PwaHome.sync();
+    await flush();
+    const offRes = {
+      isOpen: off.w.PwaHome.isOpen(),
+      search: off.w.location.search,
+      hash: off.w.location.hash,
+    };
+
+    // 3. Kid -> ignored, URL untouched
+    const kid = fresh({ role: 'child', memberId: 'kid', argyleHome: true, url: 'http://localhost/app?card=day&card_date=today' });
+    kid.w.PwaHome.sync();
+    await flush();
+    const kidRes = {
+      isOpen: kid.w.PwaHome.isOpen(),
+      search: kid.w.location.search,
+    };
+
+    // 4. Unknown card -> ignored, normal greeting, URL untouched
+    const unk = fresh({ url: 'http://localhost/app?card=not_a_card&keep=2' });
+    unk.w.PwaHome.sync();
+    await flush();
+    const unkRes = {
+      isOpen: unk.w.PwaHome.isOpen(),
+      mode: unk.w.document.getElementById('pwa-home').dataset.mode,
+      search: unk.w.location.search,
+    };
+
+    return {
+      onRes, offRes, kidRes, unkRes,
+      errors: on.ctx.errors.concat(off.ctx.errors, kid.ctx.errors, unk.ctx.errors),
+    };
+  },
 };
 
 (async () => {
@@ -1147,6 +1908,10 @@ const RUN = {
 """
 
 CASES = [
+    'remote_offer_outcomes_survive_recent_reopen',
+    'offer_pulls_are_bounded_and_only_when_needed',
+    'messages_show_receives_remote_offer_outcome',
+    'voice_screen_context_reaches_start_request',
     'child_card_routes_keep_own_projects_and_day',
     'greeting_ignores_dated_brief_until_today_paints',
     'stale_tomorrow_needs_falls_back_after_today_paints',
@@ -1168,6 +1933,12 @@ CASES = [
     'voice_speech_failure_preserves_answer_and_card',
     'available_chores_opens_household_open_segment',
     'greeting_why_rules',
+    'ask_context_and_about_line',
+    'offer_button_busy_double_tap_outcome_and_redraw',
+    'offer_http_error_and_network_error',
+    'messages_offer_real_script_order_show_and_http_error_persistence',
+    'messages_compact_card_offer_and_render_thread_survival',
+    'notification_landing_on_off_kid_and_unknown',
 ]
 
 _RESULT = {}
@@ -1198,11 +1969,14 @@ def _run_once():
     harness = os.path.join(SCRATCH, 'harness.js')
     with open(harness, 'w', encoding='utf-8') as f:
         f.write(HARNESS)
+    helpers = os.path.join(SCRATCH, 'app_helpers.js')
+    with open(helpers, 'w', encoding='utf-8') as f:
+        f.write(extract_app_messages_helpers())
     cases = os.path.join(SCRATCH, 'cases.json')
     with open(cases, 'w', encoding='utf-8') as f:
         json.dump(CASES, f)
     proc = subprocess.run(
-        [node, harness, MODULE, CARDS_MOD, SHELL_MOD, NAV_MOD, HOUSE_MOD, cases],
+        [node, harness, MODULE, CARDS_MOD, BUILT_MOD, SHELL_MOD, NAV_MOD, HOUSE_MOD, helpers, cases],
         capture_output=True, text=True, encoding='utf-8', errors='replace',
         cwd=SCRATCH, timeout=120,
     )
@@ -1535,6 +2309,210 @@ def scenario_show_card_api_restores_before_app_navigation():
     check(r['shown'] and r['params'] == {'date':'tomorrow'}, f'wrong Show card: {r}')
     check(r['restoredBeforeView'] and r['restored'], f'app opened before restore: {r}')
     check(r['openHouse'] == {'screen':'chores', 'seg':'open'}, f'wrong full-app route: {r}')
+
+
+def scenario_ask_context_and_about_line():
+    r = _case('ask_context_and_about_line')
+    if r is None:
+        return
+    check(r['onGreeting']['hidden'] is False and r['onGreeting']['text'] == 'About: Your day'
+          and r['onGreeting']['ariaLabel'] == 'Stop asking about this card',
+          f"greeting About line wrong: {r['onGreeting']}")
+    check(r['greetingPost'].get('context') == {'kind': 'card', 'card': 'day', 'params': {'date': 'today'}},
+          f"greeting ask context wrong: {r['greetingPost']}")
+    check(r['onChores'] == {'hidden': False, 'text': 'About: Chores'},
+          f"chores About line wrong: {r['onChores']}")
+    check(r['afterClear'] == {'hidden': True}, f"clear button did not hide About line: {r['afterClear']}")
+    check('context' not in r['afterClearPost'], f"context sent after x clear: {r['afterClearPost']}")
+    check(r['onLists'] == {'hidden': False, 'text': 'About: Lists'},
+          f"new card did not restore About line: {r['onLists']}")
+    check(r['afterDismiss'] == {'hidden': True}, f"dismiss did not hide About line: {r['afterDismiss']}")
+    check('context' not in r['afterDismissPost'], f"context sent after dismiss: {r['afterDismissPost']}")
+    check(r['onBuilt'] == {'hidden': False, 'text': 'About: Before the moonkite trip'},
+          f"built card About line wrong: {r['onBuilt']}")
+    bctx = r['builtPost'].get('context')
+    check(bctx and bctx.get('kind') == 'built_card'
+          and bctx.get('card', {}).get('header', {}).get('title') == 'Before the moonkite trip',
+          f"built card ask context wrong: {r['builtPost']}")
+
+
+def scenario_remote_offer_outcomes_survive_recent_reopen():
+    r = _case('remote_offer_outcomes_survive_recent_reopen')
+    if r is None:
+        return
+    for row in r['results']:
+        check(row['initial']['buttons'] == 1, f"offer was not initially enabled: {row}")
+        check(row['unrelatedReads'] == 0 and row['streamReads'] == 1,
+              f"DM change must fetch its messages exactly once: {row}")
+        for stage in ('refreshed', 'reopened'):
+            state = row[stage]
+            if row['stage'] in ('inactive', 'sending') and stage == 'refreshed':
+                continue
+            check(state['buttons'] == 0 and state['outcome'] == 'Accepted on another phone.'
+                  and state['active'] == row['initial']['active'],
+                  f"remote outcome missing or late reply replaced selected card ({stage}): {row}")
+        if row['stage'] == 'inactive':
+            check(row['selected'] == 'lists', f"reconciliation replaced the selected card: {row}")
+        check(row['refreshDelta'] == 1 and row['repeatedRefreshDelta'] == 1,
+              f"remote outcome must refresh surfaces exactly once: {row}")
+        if row['stage'] != 'active':
+            check(row['repeatedReads'] == 0, f"resolved held offer triggered another idle read: {row}")
+        check(row['offerPosts'] == 0, f"refresh executed an offer: {row}")
+        check(all(0 < n <= 20 for n in row['limits']), f"unbounded offer pull: {row}")
+
+
+def scenario_offer_pulls_are_bounded_and_only_when_needed():
+    r = _case('offer_pulls_are_bounded_and_only_when_needed')
+    if r is None:
+        return
+    check(r['idleReads'] == 0, f"no-offer held card triggered an idle read: {r}")
+    check(r['heldReads'] == 1 and r['buttons'] == 1,
+          f"offer outside bounded window must keep its last known state: {r}")
+    check(all(0 < n <= 20 for n in r['limits']), f"unbounded offer pull: {r}")
+
+
+def scenario_messages_show_receives_remote_offer_outcome():
+    r = _case('messages_show_receives_remote_offer_outcome')
+    if r is None:
+        return
+    for row in r['results']:
+        check(row['initial'] == 1, f"Show did not display the offer: {row}")
+        if row['source'] == 'refused':
+            check(row['buttons'] == 1 and row['refreshDelta'] == 0 and not row['outcome'],
+                  f"background DM refusal must leave the card intact: {row}")
+        else:
+            check(row['buttons'] == 0 and row['outcome'] == 'Accepted on another phone.'
+                  and row['refreshDelta'] == 1,
+                  f"Show missed remote acceptance or refreshed more than once: {row}")
+        check(row['dmCalls'] == (0 if row['source'] == 'messages' else 1),
+              f"Show must use only a personal DM or quietly resolve it: {row}")
+
+
+def scenario_voice_screen_context_reaches_start_request():
+    r = _case('voice_screen_context_reaches_start_request')
+    if r is None:
+        return
+    check(r['greeting'].get('context') == {'kind': 'card', 'card': 'day', 'params': {'date': 'today'}},
+          f"greeting voice context missing: {r}")
+    check(r['catalog'].get('context') == {'kind': 'card', 'card': 'drive',
+          'params': {'event_id': 'ev1', 'leg_id': 'leg1'}}, f"catalog voice context missing: {r}")
+    check(r['composed'].get('context', {}).get('kind') == 'built_card'
+          and r['composed']['context']['card']['header']['title'] == 'Ride notes',
+          f"built voice context missing: {r}")
+    check('context' not in r['cleared'] and 'context' not in r['dismissed'],
+          f"voice context survived clear or dismiss: {r}")
+    check(r['continuing'].get('context') == r['composed']['context']
+          and 'context' not in r['continuingCleared'], f"voice continuation used stale screen context: {r}")
+    check(r['modeAfterReadFailure'] == 'listening', f"offer refresh failure interrupted recording: {r}")
+
+
+def scenario_offer_button_busy_double_tap_outcome_and_redraw():
+    r = _case('offer_button_busy_double_tap_outcome_and_redraw')
+    if r is None:
+        return
+    check(r['initial'] == {'count': 1, 'label': 'Ask Jordan to cover it?', 'underBeat': True},
+          f"offer button initial render wrong: {r['initial']}")
+    check(r['whileBusy']['disabled'] is True and r['whileBusy']['label'] == 'Working…'
+          and r['whileBusy']['offerPosts'] == 1 and r['whileBusy']['postBody'] == {'message_id': 'a1'},
+          f"offer busy / double-tap dedupe wrong: {r['whileBusy']}")
+    check(r['afterDone'] == {'buttons': 0, 'outcomeText': 'Asked Jordan to cover it.', 'isDone': True},
+          f"offer outcome replace wrong: {r['afterDone']}")
+    check(r['afterStreamRedraw'] == {'buttons': 0, 'outcomeText': 'Asked Jordan to cover it.'},
+          f"stream redraw re-showed button: {r['afterStreamRedraw']}")
+    check(r['afterRecentReopen'] == {'buttons': 0, 'outcomeText': 'Asked Jordan to cover it.'},
+          f"recent reopen re-showed button: {r['afterRecentReopen']}")
+    check(r['preExistingPending'] == {'buttons': 0, 'outcomeText': 'Waiting on Jordan.', 'isPending': True},
+          f"pre-existing pending outcome wrong: {r['preExistingPending']}")
+
+
+def scenario_offer_http_error_and_network_error():
+    r = _case('offer_http_error_and_network_error')
+    if r is None:
+        return
+    check(r['afterNetErr'] == {'stillButton': True, 'disabled': False, 'label': 'Ask Jordan to cover it?'},
+          f"network error did not re-enable button: {r['afterNetErr']}")
+    check(r['afterNetRetry'] == {'buttons': 0, 'outcomeText': 'Asked Jordan to cover it.'},
+          f"retry after network error failed: {r['afterNetRetry']}")
+    check(r['after403'] == {'buttons': 0, 'outcomeText': 'Only a parent can do that.', 'hasWarning': True},
+          f"HTTP 403 error path wrong: {r['after403']}")
+    check(r['after403Recent'] == {'buttons': 0, 'outcomeText': 'Only a parent can do that.', 'hasWarning': True},
+          f"HTTP 403 did not persist across recent reopen: {r['after403Recent']}")
+
+
+def scenario_messages_offer_real_script_order_show_and_http_error_persistence():
+    r = _case('messages_offer_real_script_order_show_and_http_error_persistence')
+    if r is None:
+        return
+    check(r['showAfterAccept'] == {
+        'isOpen': True, 'buttons': 0, 'outcomeText': 'Asked Jordan to cover it.',
+    }, f"Show after accepting in Messages (real script order) showed old button: {r['showAfterAccept']}")
+    check(r['redrawAfterAccept'] == {
+        'buttons': 0, 'outcomeText': 'Asked Jordan to cover it.',
+    }, f"Redraw from threadMessages after accepting in Messages restored button: {r['redrawAfterAccept']}")
+    want403 = {'buttons': 0, 'outcomeText': 'Only a parent can do that.', 'hasWarning': True}
+    check(r['msg403CachedRedraw'] == want403, f"403 did not persist in cached Messages redraw: {r['msg403CachedRedraw']}")
+    check(r['msg403ServerRedraw'] == want403, f"403 did not persist across unchanged server redraw: {r['msg403ServerRedraw']}")
+    check(r['msg403SecondSurface'] == want403, f"403 did not persist on Show (second surface): {r['msg403SecondSurface']}")
+    check(r['home403ToMessages'] == want403, f"Argyle home 403 did not persist in Messages: {r['home403ToMessages']}")
+    check(r['builtShowAfterAccept'] == {
+        'isOpen': True, 'buttons': 0, 'outcomeText': 'Asked Jordan to cover it.',
+    }, f"built_card Show after accepting in Messages (real script order) showed old button: {r['builtShowAfterAccept']}")
+    check(r['offerPostIds'].count('msg-real-403') == 1 and r['offerPostIds'].count('msg-home-403') == 1,
+          f"unexpected POST counts for 403 offers: {r['offerPostIds']}")
+
+
+def scenario_messages_compact_card_offer_and_render_thread_survival():
+    r = _case('messages_compact_card_offer_and_render_thread_survival')
+    if r is None:
+        return
+    check(r['beforeTap'] == {
+        'appBtnLabel': 'Ask <Jordan> to cover?',
+        'noInjectedTag': True,
+        'builtBtns': 0,
+        'builtOutcomeText': 'Reminder added.',
+    }, f"Messages compact card initial offer render wrong: {r['beforeTap']}")
+    check(r['afterTap'] == {
+        'offerPosts': [{'message_id': 'msg-app-1'}],
+        'appBtns': 0,
+        'appOutcomeText': 'Asked Jordan to cover it.',
+    }, f"Messages compact card offer tap wrong: {r['afterTap']}")
+    check(r['afterRedraw'] == {
+        'appBtns': 0,
+        'appOutcomeText': 'Asked Jordan to cover it.',
+        'builtBtns': 0,
+        'builtOutcomeText': 'Reminder added.',
+    }, f"Messages offer outcome did not survive renderThread: {r['afterRedraw']}")
+
+
+def scenario_notification_landing_on_off_kid_and_unknown():
+    r = _case('notification_landing_on_off_kid_and_unknown')
+    if r is None:
+        return
+    on = r['onRes']
+    check(on['isOpen'] is True and on['mode'] == 'answer' and on['activeCard'] == 'chores',
+          f"notification landing did not open chores card: {on}")
+    check(on['beatLabel'] == 'From a notification' and on['aboutText'] == 'About: Chores',
+          f"notification beat label or About wrong: {on}")
+    check(on['mounts'] == [{'card': 'chores', 'params': {'segment': 'check'}}],
+          f"notification mount params wrong: {on}")
+    check(on['recentCards'] == [{'card': 'chores', 'params': {'segment': 'check'}}],
+          f"notification card not pushed to recent: {on}")
+    check(on['search'] == '?view=chores&keep=1' and on['hash'] == '#sec' and on['pwaHomeState'] is True,
+          f"URL strip / history state wrong: {on}")
+    check(r['offRes'] == {
+        'isOpen': False,
+        'search': '?view=chores&card=chores&card_segment=check',
+        'hash': '#sec',
+    }, f"Argyle home off changed routing/URL: {r['offRes']}")
+    check(r['kidRes'] == {
+        'isOpen': False,
+        'search': '?card=day&card_date=today',
+    }, f"kid changed routing/URL: {r['kidRes']}")
+    check(r['unkRes'] == {
+        'isOpen': True,
+        'mode': 'greeting',
+        'search': '?card=not_a_card&keep=2',
+    }, f"unknown card was not ignored: {r['unkRes']}")
 
 
 if __name__ == '__main__':

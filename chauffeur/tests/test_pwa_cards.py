@@ -14,7 +14,10 @@ Pinned (docs/design/argyle-home.md):
     row without an event id falls back to next_thing. Packing and household
     task needs do not count as waiting on you;
   * pwaRecentPush: newest first, de-duplicated by card+params (or key), at
-    most max.
+    most max;
+  * pwaCardFromQuery(search): a notification's card link -> {card, params};
+    unknown cards and a missing card are null; unknown params and non-id
+    values drop out.
 
 now = 2026-12-07T15:00 local.  Missing node prints `  skip`.
 Run from chauffeur/:  python tests/test_pwa_cards.py
@@ -26,7 +29,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pwa_pure import pure_source, run_node  # noqa: E402
 
-WANTED = ['pwaCardMatch', 'pwaGreetingCandidates', 'pwaRecentPush', 'pwaCardKey']
+WANTED = ['pwaCardMatch', 'pwaGreetingCandidates', 'pwaRecentPush', 'pwaCardKey', 'pwaCardFromQuery']
 
 PROBE = r"""
 const NOW = new Date('2026-12-07T15:00:00');
@@ -73,6 +76,10 @@ out.recent = r.map(e => e.key || pwaCardKey(e.card, e.params));
 let cap = [];
 for (let i = 0; i < 9; i++) cap = pwaRecentPush(cap, {key: 'k' + i}, 6);
 out.cap = cap.map(e => e.key);
+out.q = {};
+for (const s of ['?card=drive&card_event_id=ev1&card_leg_id=l%3A2', '?view=chores&card=chores&card_segment=check',
+                 '?card=weather', '?view=family', '', '?card=lists&card_list_id=%3Cscript%3E&card_x=1',
+                 'card=day&card_date=tomorrow']) out.q[s] = pwaCardFromQuery(s);
 console.log(JSON.stringify(out));
 """
 
@@ -138,6 +145,17 @@ def main():
 
     eq('recent', out['recent'], ['msg:1', 'day|date=today', 'chores|segment=mine'])
     eq('cap', out['cap'], ['k8', 'k7', 'k6', 'k5', 'k4', 'k3'])
+
+    q = out['q']
+    eq('query drive', q['?card=drive&card_event_id=ev1&card_leg_id=l%3A2'],
+       {'card': 'drive', 'params': {'event_id': 'ev1', 'leg_id': 'l:2'}})
+    eq('query chores', q['?view=chores&card=chores&card_segment=check'],
+       {'card': 'chores', 'params': {'segment': 'check'}})
+    eq('query unknown', q['?card=weather'], None)
+    eq('query none', q['?view=family'], None)
+    eq('query empty', q[''], None)
+    eq('query markup', q['?card=lists&card_list_id=%3Cscript%3E&card_x=1'], {'card': 'lists', 'params': {}})
+    eq('query bare', q['card=day&card_date=tomorrow'], {'card': 'day', 'params': {'date': 'tomorrow'}})
 
     for f in FAILS:
         print('  FAIL ', f)

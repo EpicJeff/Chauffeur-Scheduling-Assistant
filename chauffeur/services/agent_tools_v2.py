@@ -8099,6 +8099,23 @@ class GetWeatherTool(BaseModel):
     days: int = Field(7, description="How many forecast days, clamped to 1..10.")
 
 
+_OFFER_DESCRIPTION = ('offer is the one action you suggest, asked as a yes/no question '
+                      '("Ask Dana to cover it?"); the person\'s tap is the yes and does it. '
+                      'Leave it out when nothing needs doing.')
+_OFFER_SCHEMA = {'type': 'object', 'properties': {
+    'label': {'type': 'string'}, 'action_type': {'type': 'string'},
+    'summary': {'type': 'string'}, 'payload': {'type': 'object'}},
+    'required': ['label', 'action_type', 'summary', 'payload']}
+
+
+def _offer_schema_extra(schema):
+    # Optional[dict] owns the nullable union. Describe only its object branch
+    # so null remains valid and object requirements do not leak onto the union.
+    for branch in schema['anyOf']:
+        if branch.get('type') == 'object':
+            branch.update(_OFFER_SCHEMA)
+
+
 class ShowCardTool(BaseModel):
     __doc__ = ("Show one of the phone app's cards with a short line. Use a card "
                "whenever one fits the question; answer in words alone when none does. Cards:\n"
@@ -8106,6 +8123,7 @@ class ShowCardTool(BaseModel):
     card: str = Field(..., json_schema_extra={'enum': app_cards.CARD_IDS})
     params: dict = Field(default_factory=dict)
     line: str = Field(..., description="One or two plain sentences to say with the card.")
+    offer: Optional[dict] = Field(None, description=_OFFER_DESCRIPTION, json_schema_extra=_offer_schema_extra)
 
 
 class ComposeCardTool(BaseModel):
@@ -8113,6 +8131,7 @@ class ComposeCardTool(BaseModel):
                + built_cards.tool_description() + ' Fill it from the tools you just ran.')
     card: dict = Field(...)
     line: str = Field(..., description="One or two plain sentences to say with the card.")
+    offer: Optional[dict] = Field(None, description=_OFFER_DESCRIPTION, json_schema_extra=_offer_schema_extra)
 
 
 class GetTravelTimeTool(BaseModel):
@@ -10159,19 +10178,29 @@ def handle_get_weather(args: dict) -> dict:
     return get_weather(days=args.get('days', 7))
 
 
-def handle_show_card(args: dict) -> dict:
+def _attach_card_offer(card, args, actor):
+    from services import card_talk
+    from services.agent_router import _is_admin_member
+    if args.get('offer') is not None:
+        checked = card_talk.validate_offer(args['offer'])
+        if _is_admin_member(actor):
+            card['offer'] = checked
+
+
+def handle_show_card(args: dict, actor=None) -> dict:
     args = args if isinstance(args, dict) else {}
     line = args.get('line')
     if not isinstance(line, str) or not line.strip():
         return {'status': 'error', 'message': 'show_card needs a line to say with the card.'}
     try:
         card = app_cards.message_card(args.get('card'), args.get('params'))
+        _attach_card_offer(card, args, actor)
     except ValueError as exc:
         return {'status': 'error', 'message': str(exc)}
     return {'status': 'success', 'message': line.strip(), 'card': card}
 
 
-def handle_compose_card(args: dict) -> dict:
+def handle_compose_card(args: dict, actor=None) -> dict:
     from services import storage
     args = args if isinstance(args, dict) else {}
     line = args.get('line')
@@ -10180,6 +10209,7 @@ def handle_compose_card(args: dict) -> dict:
     try:
         card = built_cards.message_card(args.get('card'),
                                         member_ids={m['id'] for m in storage.get_all_members()})
+        _attach_card_offer(card, args, actor)
     except ValueError as exc:
         return {'status': 'error', 'message': str(exc)}
     except TypeError:

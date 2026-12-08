@@ -53,6 +53,17 @@ class KeptCardsTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIsNone(storage.get_kept_card(first['id']))
 
+    def test_keep_compose_card_with_offer_stores_only_refreshable_card(self):
+        result = tools.handle_compose_card({'card': card(), 'line': 'Your tasks.', 'offer': {
+            'label': 'Make the change?', 'action_type': 'ask_deal',
+            'summary': 'Ask about the task', 'payload': {}}}, actor=storage.get_member('keeper'))
+        self.assertEqual(result['status'], 'success', result)
+        self.assertIn('offer', result['card'])
+        kept = self.keep(result['card'])
+        self.assertNotIn('offer', kept['card'])
+        self.assertNotIn('offer', storage.get_kept_card(kept['id'])['card'])
+        self.assertIn('offer', result['card'])
+
     def test_auth_and_non_adults_on_every_route(self):
         cid = self.keep()['id']
         for method, route, body in (

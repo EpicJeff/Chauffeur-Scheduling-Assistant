@@ -132,7 +132,8 @@ class ShowCardTests(unittest.TestCase):
             self.assertEqual((result['card'] or {}).get('kind'), 'app_card')
 
     def test_house_and_unresolved_refuse_unoffered_show_card(self):
-        for actor in (access.HOUSE, access.HOUSE_PARENT, None):
+        for actor in (access.HOUSE, access.HOUSE_PARENT, None,
+                      {'id': 'system-adult', 'role': 'adult', 'system': True}):
             def model(prompt, offered, system):
                 self.assertNotIn('show_card', [t['name'] for t in offered])
                 return next(replies)

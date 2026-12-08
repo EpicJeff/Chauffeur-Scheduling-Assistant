@@ -47,6 +47,7 @@ class Turn:
     member: dict
     token: str = field(repr=False)
     channel: dict
+    context: dict | None = None
     expires: float = field(default_factory=lambda: time.monotonic() + 600)
     stopped: bool = False
     stage: str = 'capture'
@@ -57,6 +58,7 @@ class Turn:
     response: dict | None = None
     deadline: float = 0
     had_safe_history: bool = False
+    message_id: str | None = None
 
     def check(self):
         from services import scope
@@ -112,7 +114,7 @@ class Turn:
         return {'transcript': self.transcript, 'credential': self.credential}
 
 
-def begin(member, token, request_id, channel_id=None):
+def begin(member, token, request_id, channel_id=None, *, context=None):
     if not isinstance(request_id, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{16,80}', request_id):
         raise ValueError('A new voice request ID is required.')
     storage.ensure_argyle_member()
@@ -120,6 +122,10 @@ def begin(member, token, request_id, channel_id=None):
     if not channel or channel.get('kind') != 'dm' or channel.get('archived') \
             or set(channel.get('member_ids', [])) != {member['id'], 'argyle'}:
         raise PermissionError('Use your own conversation with Argyle.')
+    from services import card_talk
+    context = card_talk.screen_context(
+        context, member_ids={m['id'] for m in storage.get_all_members()
+                             if not m.get('system') and storage.member_has_access(m)})
     from tinydb import Query
     with _lock, storage.db_lock:
         for key, row in list(_turns.items()):
@@ -134,7 +140,7 @@ def begin(member, token, request_id, channel_id=None):
         for row in _turns.values():
             if row.member['id'] == member['id'] and row.channel['id'] == channel['id']:
                 row.stopped = True
-        turn = Turn(request_id, member, token, channel)
+        turn = Turn(request_id, member, token, channel, context=context)
         _turns[key] = turn
     return turn
 
@@ -165,9 +171,11 @@ def run(turn, worker):
         # was typed or private. Independent shared queries remain audible.
         turn.speech_safe = not turn.credential and not triage.get_focus('channel:' + turn.channel['id'])
         turn.had_safe_history = bool(history) and turn.speech_safe
+        message = None
         if not turn.credential:
-            _post_chat_message(turn.channel, turn.member, turn.transcript,
+            message = _post_chat_message(turn.channel, turn.member, turn.transcript, context=turn.context,
                                phone_request_id=turn.id, phone_speech_safe=False)
+        turn.message_id = message['id'] if message else None
     if turn.credential:
         result = {'message': 'Use the PIN control on your screen. Your spoken credential was withheld.'}
         _post_chat_message(turn.channel, storage.ensure_argyle_member(), result['message'])
