@@ -5889,8 +5889,13 @@
                     }
                 },
                 onProposalCard: (propCard) => {
-                    const slot = document.createElement('div');
-                    slot.innerHTML = renderCard(propCard);
+                    const slot = typeof pwaBuiltProposalSlot === 'function'
+                        ? pwaBuiltProposalSlot(propCard)
+                        : (() => {
+                            const s = document.createElement('div');
+                            s.innerHTML = renderCard(propCard);
+                            return s;
+                        })();
                     inline.after(slot);
                 },
                 onProposalRefusal: (msg) => {
@@ -6227,18 +6232,29 @@
         }
 
         async function actOnProposal(proposalId, act) {
-            if (!selectedMemberId) return;
+            if (!selectedMemberId) return null;
             try {
                 const res = await fetch(`${apiBase}api/action-proposals/${proposalId}/act`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ act: act, member_id: selectedMemberId })
                 });
-                const data = await res.json().catch(() => ({}));
+                const parsed = await res.json().catch(() => ({}));
+                const data = (!res.ok && (!parsed || !parsed.status))
+                    ? { status: 'error', message: (parsed && (parsed.message || parsed.detail)) || 'Action failed' }
+                    : parsed;
                 if (data && data.status === 'error' && data.message) showGlobalAlert(data.message);
-                await refreshThread();
+                if (typeof pwaBuiltUpdateProposalSlots === 'function') {
+                    pwaBuiltUpdateProposalSlots(proposalId, data);
+                }
+                if (typeof refreshThread === 'function') await refreshThread();
+                return data;
             } catch (e) {
                 showGlobalAlert('Action failed');
+                if (typeof pwaBuiltUpdateProposalSlots === 'function') {
+                    pwaBuiltUpdateProposalSlots(proposalId, null);
+                }
+                return null;
             }
         }
 

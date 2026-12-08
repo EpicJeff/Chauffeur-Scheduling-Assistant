@@ -45,12 +45,13 @@ SCRATCH = tempfile.mkdtemp(prefix='chauffeur_pwa_built_card_')
 
 
 def extract_app_messages_helpers():
-    """Extract mfEscape, renderCard, showAppCard, and showBuiltMessageCard from app.html."""
+    """Extract mfEscape, renderCard, showAppCard, showBuiltMessageCard, and actOnProposal from app.html."""
     src = open(APP_HTML, 'r', encoding='utf-8').read()
     m_esc = re.search(r'function mfEscape\(s\)\s*\{.*?\n        \}', src, re.S)
     m_rc = re.search(r'function renderCard\(card\)\s*\{.*?\n        function showBuiltMessageCard\(button\)\s*\{.*?\n        \}', src, re.S)
-    assert m_esc and m_rc, 'Could not locate mfEscape / renderCard / showBuiltMessageCard in app.html'
-    return m_esc.group(0) + '\n' + m_rc.group(0)
+    m_act = re.search(r'async function actOnProposal\(proposalId, act\)\s*\{.*?\n        \}', src, re.S)
+    assert m_esc and m_rc and m_act, 'Could not locate mfEscape / renderCard / showBuiltMessageCard / actOnProposal in app.html'
+    return m_esc.group(0) + '\n' + m_rc.group(0) + '\n' + m_act.group(0)
 
 
 HARNESS = r"""
@@ -140,6 +141,18 @@ function makeFetch(ctx) {
       return res(200, { cards: ctx.kept });
     }
     if (method === 'POST' && call.url === 'ingress/api/me/kept_cards') {
+      if (ctx.deferKeep) {
+        return new Promise(resolve => {
+          ctx.pendingKeeps.push(() => {
+            ctx.keptSeq += 1;
+            const id = 'kc_' + ctx.keptSeq;
+            const saved = Object.assign({}, body.card, { as_of: '2026-12-08T16:15:00' });
+            const row = { id, card: saved, open_count: 0, last_opened_at: null };
+            ctx.kept = [row, ...ctx.kept];
+            resolve(res(200, { id, card: saved }));
+          });
+        });
+      }
       ctx.keptSeq += 1;
       const id = 'kc_' + ctx.keptSeq;
       const saved = Object.assign({}, body.card, { as_of: '2026-12-08T16:15:00' });
@@ -161,14 +174,48 @@ function makeFetch(ctx) {
     }
     if (method === 'POST' && call.url === 'ingress/api/me/card_proposal') {
       if (ctx.proposalRefuse) return res(400, { detail: ctx.proposalRefuse });
+      ctx.propSeq += 1;
+      const pid = 'prop-' + ctx.propSeq;
       return res(200, {
-        proposal_id: 'prop-1',
+        proposal_id: pid,
         card: {
-          kind: 'action_proposal', proposal_id: 'prop-1', status: 'proposed',
+          kind: 'action_proposal', proposal_id: pid, status: 'proposed',
           title: body.summary || 'Proposal', action_label: 'Change',
-          actions: [{ act: 'approve', label: 'Approve', style: 'primary' }],
+          actions: [
+            { act: 'approve', label: 'Approve', style: 'primary' },
+            { act: 'dismiss', label: 'Dismiss', style: 'secondary' },
+          ],
         },
       });
+    }
+    const actMatch = /^ingress\/api\/action-proposals\/([^/]+)\/act$/.exec(call.url);
+    if (method === 'POST' && actMatch) {
+      const pid = actMatch[1];
+      const act = body && body.act;
+      const respond = () => {
+        if (ctx.proposalActMode === 'network_error') throw new TypeError('Failed to fetch');
+        if (ctx.proposalActMode === 'error') {
+          return res(200, { status: 'error', message: 'Only a parent can approve this.' });
+        }
+        if (ctx.proposalActMode === 'plain_message') {
+          return res(200, { status: 'success', message: 'Added <b>packing</b> chore.' });
+        }
+        const st = act === 'dismiss' ? 'dismissed' : 'approved';
+        return res(200, {
+          status: 'success',
+          message: st === 'dismissed' ? 'Dismissed: Add packing chore' : 'Done: Add packing chore',
+          card: {
+            kind: 'action_proposal', proposal_id: pid, status: st,
+            title: 'Add packing chore', action_label: 'Change',
+          },
+        });
+      };
+      if (ctx.deferProposalAct) {
+        return new Promise(resolve => {
+          ctx.pendingProposalActs.push(() => resolve(respond()));
+        });
+      }
+      return respond();
     }
     if (method === 'POST' && call.url === 'ingress/api/channels/dm') {
       return res(200, { id: 'dm_argyle', kind: 'dm', member_ids: ['avery', 'argyle'] });
@@ -188,8 +235,11 @@ function fresh(opts = {}) {
   const ctx = {
     errors: [], calls: [], views: [], alerts: [], renderCards: [],
     kept: opts.kept ? JSON.parse(JSON.stringify(opts.kept)) : [],
-    keptSeq: 0, msgSeq: 0, messages: [],
+    keptSeq: 0, msgSeq: 0, propSeq: 0, messages: [],
     refreshOffline: false, refreshCard: null, proposalRefuse: null,
+    deferKeep: false, pendingKeeps: [],
+    proposalActMode: 'card', deferProposalAct: false, pendingProposalActs: [],
+    refreshThreadCalls: 0,
     ticks: { chore: [], task: [], list_item: [] },
     browserConfirmCalls: 0,
   };
@@ -209,6 +259,7 @@ function fresh(opts = {}) {
   w.pwaOpenProfile = () => {};
   w.pwaOpenArgyle = () => {};
   w.refreshTodaySurfaces = () => {};
+  w.refreshThread = async () => { ctx.refreshThreadCalls += 1; };
   w.choreDone = async id => { ctx.ticks.chore.push(id); return opts.failChore ? false : true; };
   w.completeHouseholdTask = async id => { ctx.ticks.task.push(id); return opts.failTask ? false : true; };
   w.houseCheckItem = async (id, checked) => { ctx.ticks.list_item.push({ id, checked }); return opts.failList ? false : true; };
@@ -612,7 +663,8 @@ const RUN = {
       homeTitle: onEnv.w.document.querySelector('#pwa-home .ah-bc-title')?.textContent || '',
     };
 
-    // 2. With Argyle home OFF -> Show draws the built card inline in the message
+    // 2. With Argyle home OFF -> Show draws the built card inline in the message,
+    //    and a proposal created from it updates in place after real actOnProposal.
     const offEnv = fresh({ realRenderCard: true, argyleHome: false });
     const hostOff = offEnv.w.document.getElementById('thread-messages');
     hostOff.innerHTML = offEnv.w.renderCard(sampleCard());
@@ -624,9 +676,242 @@ const RUN = {
       inlineTitle: hostOff.querySelector('.ah-built-card .ah-bc-title')?.textContent || '',
       inlineAsOf: hostOff.querySelector('.ah-built-card .ah-bc-asof')?.textContent || '',
     };
+    hostOff.querySelector('.ah-built-card [data-button-kind="propose"]').click();
+    await flush();
+    const inlineSlot = hostOff.querySelector('[data-built-proposal-id="prop-1"]');
+    const inlineBeforeApprove = inlineSlot
+      ? Array.from(inlineSlot.querySelectorAll('button')).filter(b => !b.disabled).map(b => b.textContent)
+      : [];
+    const inlineActRes = await offEnv.w.actOnProposal('prop-1', 'approve');
+    await flush();
+    const inlineAfterButtons = inlineSlot
+      ? Array.from(inlineSlot.querySelectorAll('button')).filter(b => !b.disabled).map(b => b.textContent)
+      : [];
+    const inlineAfterText = inlineSlot ? inlineSlot.textContent : '';
     return {
       compactTitle, compactHasBold, showLabel, onclickAttr, openedInHome, inlineRendered,
+      inlineBeforeApprove, inlineAfterButtons, inlineAfterText,
+      inlineActStatus: inlineActRes && inlineActRes.status,
       errors: onEnv.ctx.errors.concat(offEnv.ctx.errors),
+    };
+  },
+
+  async delayed_keep_preserves_identity_and_recent_star() {
+    const { w, ctx } = fresh();
+    ctx.deferKeep = true;
+    w.PwaHome.open();
+    await flush();
+
+    const cardA = sampleCard({ header: { label: 'A', title: 'Card A', line: 'Line A' } });
+    const cardB = sampleCard({ header: { label: 'B', title: 'Card B', line: 'Line B' } });
+
+    // Open A, tap Keep (POST stays pending)
+    w.PwaHome.showBuiltCard(cardA);
+    await flush();
+    w.document.querySelector('#pwa-home .ah-bc-keep-btn').click();
+    await flush();
+
+    // Before Keep A resolves, open B
+    w.PwaHome.showBuiltCard(cardB);
+    await flush();
+
+    // Now resolve Keep A's POST
+    ctx.deferKeep = false;
+    while (ctx.pendingKeeps.length) ctx.pendingKeeps.shift()();
+    await flush();
+
+    const visibleTitleAfterResolve = w.document.querySelector('#pwa-home .ah-bc-title')?.textContent || '';
+    const visibleKeepBtn = w.document.querySelector('#pwa-home .ah-bc-keep-btn');
+    const visibleKeepState = visibleKeepBtn
+      ? { text: visibleKeepBtn.textContent, disabled: visibleKeepBtn.disabled }
+      : null;
+    const recentSnapshot = w.PwaHome.recent().map(r => ({
+      title: r.title,
+      keptId: r.keptId || null,
+      builtTitle: r.builtCard && r.builtCard.header && r.builtCard.header.title,
+    }));
+    const keptIds = w.PwaHome.keptCards().map(k => ({
+      id: k.id,
+      title: k.card && k.card.header && k.card.header.title,
+    }));
+
+    // Check recent strip icons: A carries ah-kept-mark, B does not
+    const recentTiles = Array.from(w.document.querySelectorAll('#pwa-home .ah-view-answer .ah-recent-strip .ah-recent-tile'));
+    const tileA = recentTiles.find(t => t.textContent.includes('Card A'));
+    const tileB = recentTiles.find(t => t.textContent.includes('Card B'));
+    const tileAHasKeptMark = !!(tileA && tileA.querySelector('.ah-recent-ic.ah-kept-mark'));
+    const tileBHasKeptMark = !!(tileB && tileB.querySelector('.ah-recent-ic.ah-kept-mark'));
+
+    // Reopen B from its recent tile -> MUST open Card B (not Card A!)
+    tileB.click();
+    await flush();
+    const reopenedBTitle = w.document.querySelector('#pwa-home .ah-bc-title')?.textContent || '';
+
+    // Reopen A from its recent tile -> opens Card A as Kept
+    const tileA2 = Array.from(w.document.querySelectorAll('#pwa-home .ah-view-answer .ah-recent-strip .ah-recent-tile'))
+      .find(t => t.textContent.includes('Card A'));
+    tileA2.click();
+    await flush();
+    const reopenedATitle = w.document.querySelector('#pwa-home .ah-bc-title')?.textContent || '';
+    const reopenedAKeptText = w.document.querySelector('#pwa-home .ah-bc-keep-btn')?.textContent || '';
+
+    return {
+      visibleTitleAfterResolve,
+      visibleKeepState,
+      recentSnapshot,
+      keptIds,
+      tileAHasKeptMark,
+      tileBHasKeptMark,
+      reopenedBTitle,
+      reopenedATitle,
+      reopenedAKeptText,
+      errors: ctx.errors,
+    };
+  },
+
+  async remove_currently_shown_kept_card_redraws_unkept() {
+    const stored = sampleCard({ header: { label: 'Trip', title: 'Moonkite checklist', line: 'Ready soon.' } });
+    const { w, ctx } = fresh({
+      kept: [{ id: 'k1', card: stored, open_count: 1, last_opened_at: null }],
+    });
+    w.PwaHome.open();
+    await flush();
+
+    // Open k1 via kept chip -> visible card shows Kept (disabled)
+    const chip = w.document.querySelector('#pwa-home .ah-chip-kept[data-kept-id="k1"]');
+    chip.click();
+    await flush();
+    const btnBefore = w.document.querySelector('#pwa-home .ah-bc-keep-btn');
+    const before = {
+      text: btnBefore?.textContent,
+      disabled: btnBefore?.disabled,
+      pressed: btnBefore?.getAttribute('aria-pressed'),
+      isKeptClass: btnBefore?.classList.contains('is-kept'),
+    };
+
+    // Long-press k1 chip -> Remove -> visible card must redraw with Keep enabled
+    chip.dispatchEvent(new w.MouseEvent('mousedown', { button: 0, bubbles: true }));
+    await flush(540);
+    chip.dispatchEvent(new w.MouseEvent('mouseup', { button: 0, bubbles: true }));
+    w.document.querySelector('.pwa-prompt-overlay [data-yes]').click();
+    await flush();
+
+    const btnAfter = w.document.querySelector('#pwa-home .ah-bc-keep-btn');
+    const after = {
+      title: w.document.querySelector('#pwa-home .ah-bc-title')?.textContent || '',
+      text: btnAfter?.textContent,
+      disabled: btnAfter?.disabled,
+      pressed: btnAfter?.getAttribute('aria-pressed'),
+      isKeptClass: btnAfter?.classList.contains('is-kept'),
+      keptCount: w.PwaHome.keptCards().length,
+    };
+
+    // Re-keeping the now-unkept visible card works again
+    btnAfter.click();
+    await flush();
+    const btnReKept = w.document.querySelector('#pwa-home .ah-bc-keep-btn');
+    const reKept = {
+      text: btnReKept?.textContent,
+      disabled: btnReKept?.disabled,
+      keptCount: w.PwaHome.keptCards().length,
+    };
+    return { before, after, reKept, errors: ctx.errors };
+  },
+
+  async standalone_proposal_act_approve_dismiss_error_and_detached() {
+    const { w, ctx } = fresh({ realRenderCard: true });
+    w.PwaHome.open();
+    await flush();
+
+    const openProposalFromBuilt = async () => {
+      w.PwaHome.showBuiltCard(sampleCard());
+      await flush();
+      w.document.querySelector('#pwa-home [data-button-kind="propose"]').click();
+      await flush();
+      return w.document.querySelector('#pwa-home .ah-card-host [data-built-proposal-id]');
+    };
+    const enabledBtns = el => el
+      ? Array.from(el.querySelectorAll('button')).filter(b => !b.disabled).map(b => b.textContent)
+      : [];
+
+    // 1. Error status -> error message shown, Approve stays enabled
+    const slot1 = await openProposalFromBuilt();
+    const pid1 = slot1.dataset.builtProposalId;
+    const onclickApprove = slot1.querySelector('button')?.getAttribute('onclick') || '';
+    ctx.proposalActMode = 'error';
+    const errRes = await w.actOnProposal(pid1, 'approve');
+    await flush();
+    const afterError = {
+      returnedStatus: errRes && errRes.status,
+      enabledBtns: enabledBtns(slot1),
+      errText: slot1.querySelector('.ah-proposal-error')?.textContent || '',
+    };
+
+    // 2. Network failure -> returns null, Approve stays enabled
+    ctx.proposalActMode = 'network_error';
+    const netRes = await w.actOnProposal(pid1, 'approve');
+    await flush();
+    const afterNetErr = {
+      returnedNull: netRes === null,
+      enabledBtns: enabledBtns(slot1),
+      errText: slot1.querySelector('.ah-proposal-error')?.textContent || '',
+    };
+
+    // 3. Approve success with card -> no enabled Approve remains, Approved shown
+    ctx.proposalActMode = 'card';
+    const okRes = await w.actOnProposal(pid1, 'approve');
+    await flush();
+    const afterApprove = {
+      returnedStatus: okRes && okRes.status,
+      enabledBtns: enabledBtns(slot1),
+      slotText: slot1.textContent,
+    };
+
+    // 4. Dismissal -> no enabled buttons remain, Dismissed shown
+    const slot2 = await openProposalFromBuilt();
+    const pid2 = slot2.dataset.builtProposalId;
+    const disRes = await w.actOnProposal(pid2, 'dismiss');
+    await flush();
+    const afterDismiss = {
+      returnedStatus: disRes && disRes.status,
+      enabledBtns: enabledBtns(slot2),
+      slotText: slot2.textContent,
+    };
+
+    // 5. Success without card -> plain textContent outcome line (XSS safe)
+    const slot3 = await openProposalFromBuilt();
+    const pid3 = slot3.dataset.builtProposalId;
+    ctx.proposalActMode = 'plain_message';
+    await w.actOnProposal(pid3, 'approve');
+    await flush();
+    const afterPlain = {
+      enabledBtns: enabledBtns(slot3),
+      outcomeText: slot3.querySelector('.ah-proposal-outcome')?.textContent || '',
+      hasBoldEl: !!slot3.querySelector('b'),
+    };
+
+    // 6. Detached by navigation while act is in flight -> ignored cleanly
+    ctx.proposalActMode = 'card';
+    const slot4 = await openProposalFromBuilt();
+    const pid4 = slot4.dataset.builtProposalId;
+    ctx.deferProposalAct = true;
+    const inflight = w.actOnProposal(pid4, 'approve');
+    await flush();
+    w.PwaHome.showBuiltCard(sampleCard({ header: { title: 'Card C' } }));
+    await flush();
+    const slot4Connected = slot4.isConnected;
+    ctx.deferProposalAct = false;
+    while (ctx.pendingProposalActs.length) ctx.pendingProposalActs.shift()();
+    await inflight;
+    await flush();
+    const afterDetached = {
+      slot4Connected,
+      visibleTitle: w.document.querySelector('#pwa-home .ah-bc-title')?.textContent || '',
+    };
+
+    return {
+      pid1, onclickApprove, afterError, afterNetErr, afterApprove, afterDismiss, afterPlain, afterDetached,
+      errors: ctx.errors,
     };
   },
 };
@@ -674,6 +959,9 @@ def main():
             'kept_load_refresh_offline_and_long_press_remove',
             'greeting_insight_runner_up',
             'messages_render_card_compact_and_show',
+            'delayed_keep_preserves_identity_and_recent_star',
+            'remove_currently_shown_kept_card_redraws_unkept',
+            'standalone_proposal_act_approve_dismiss_error_and_detached',
         ]
         res = run_cases(names)
 
@@ -800,7 +1088,58 @@ def main():
                 'isOpen': False, 'compactGone': True,
                 'inlineTitle': 'Trip checklist', 'inlineAsOf': 'as of 4:12',
             }, r['inlineRendered']
+            assert 'Approve' in r['inlineBeforeApprove'], r['inlineBeforeApprove']
+            assert r['inlineActStatus'] == 'success', r['inlineActStatus']
+            assert r['inlineAfterButtons'] == [], r['inlineAfterButtons']
+            assert 'Approved' in r['inlineAfterText'], r['inlineAfterText']
         run_check('messages_render_card_compact_and_show', _messages_compact)
+
+        def _delayed_keep():
+            r = res['delayed_keep_preserves_identity_and_recent_star']
+            assert not r['errors'], r['errors']
+            assert r['visibleTitleAfterResolve'] == 'Card B', r
+            assert r['visibleKeepState'] == {'text': 'Keep', 'disabled': False}, r
+            assert r['keptIds'] == [{'id': 'kc_1', 'title': 'Card A'}], r['keptIds']
+            by_title = {x['title']: x for x in r['recentSnapshot']}
+            assert by_title['Card A'] == {'title': 'Card A', 'keptId': 'kc_1', 'builtTitle': 'Card A'}, r['recentSnapshot']
+            assert by_title['Card B'] == {'title': 'Card B', 'keptId': None, 'builtTitle': 'Card B'}, r['recentSnapshot']
+            assert r['tileAHasKeptMark'] is True, 'kept recent tile missing ah-kept-mark'
+            assert r['tileBHasKeptMark'] is False, 'unkept recent tile got ah-kept-mark'
+            assert r['reopenedBTitle'] == 'Card B', r
+            assert r['reopenedATitle'] == 'Card A' and r['reopenedAKeptText'] == 'Kept', r
+        run_check('delayed_keep_preserves_identity_and_recent_star', _delayed_keep)
+
+        def _remove_shown_kept():
+            r = res['remove_currently_shown_kept_card_redraws_unkept']
+            assert not r['errors'], r['errors']
+            assert r['before'] == {'text': 'Kept', 'disabled': True, 'pressed': 'true', 'isKeptClass': True}, r['before']
+            assert r['after'] == {
+                'title': 'Moonkite checklist', 'text': 'Keep', 'disabled': False,
+                'pressed': 'false', 'isKeptClass': False, 'keptCount': 0,
+            }, r['after']
+            assert r['reKept'] == {'text': 'Kept', 'disabled': True, 'keptCount': 1}, r['reKept']
+        run_check('remove_currently_shown_kept_card_redraws_unkept', _remove_shown_kept)
+
+        def _standalone_proposals():
+            r = res['standalone_proposal_act_approve_dismiss_error_and_detached']
+            assert not r['errors'], r['errors']
+            assert r['onclickApprove'] == f"actOnProposal('{r['pid1']}','approve')", r['onclickApprove']
+            assert r['afterError']['returnedStatus'] == 'error', r['afterError']
+            assert 'Approve' in r['afterError']['enabledBtns'], r['afterError']
+            assert r['afterError']['errText'] == 'Only a parent can approve this.', r['afterError']
+            assert r['afterNetErr']['returnedNull'] is True, r['afterNetErr']
+            assert 'Approve' in r['afterNetErr']['enabledBtns'], r['afterNetErr']
+            assert r['afterApprove']['returnedStatus'] == 'success', r['afterApprove']
+            assert r['afterApprove']['enabledBtns'] == [], r['afterApprove']
+            assert 'Approved' in r['afterApprove']['slotText'], r['afterApprove']
+            assert r['afterDismiss']['returnedStatus'] == 'success', r['afterDismiss']
+            assert r['afterDismiss']['enabledBtns'] == [], r['afterDismiss']
+            assert 'Dismissed' in r['afterDismiss']['slotText'], r['afterDismiss']
+            assert r['afterPlain']['enabledBtns'] == [], r['afterPlain']
+            assert r['afterPlain']['outcomeText'] == 'Added <b>packing</b> chore.', r['afterPlain']
+            assert r['afterPlain']['hasBoldEl'] is False, r['afterPlain']
+            assert r['afterDetached'] == {'slot4Connected': False, 'visibleTitle': 'Card C'}, r['afterDetached']
+        run_check('standalone_proposal_act_approve_dismiss_error_and_detached', _standalone_proposals)
     finally:
         shutil.rmtree(SCRATCH, ignore_errors=True)
 

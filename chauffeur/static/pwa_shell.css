@@ -1611,9 +1611,35 @@ html[data-audience="adult"] #pwa-home .ah-grabber {
 html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host {
   color: var(--pwa-ink); font-size: 15px; line-height: 1.45;
 }
-html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host > :is(.bg-gray-900, [data-study-eve]) {
+html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host > :is(.bg-gray-900, [data-study-eve]),
+html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host > .ah-built-proposal-slot > :is(.bg-gray-900, [data-study-eve]) {
   background: var(--pwa-card-raised); color: var(--pwa-ink); border: 0;
   border-radius: var(--pwa-radius); padding: 18px; overflow-wrap: anywhere;
+}
+html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host .ah-proposal-outcome {
+  margin: 0;
+  background: var(--pwa-card-raised);
+  color: var(--pwa-ink);
+  border-radius: var(--pwa-radius);
+  padding: 18px;
+  font-size: 15px;
+  line-height: 1.45;
+}
+html[data-audience="adult"] .ah-proposal-outcome {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--pwa-ink);
+}
+html[data-audience="adult"] .ah-proposal-error {
+  margin: 8px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--pwa-skin-danger, #a61b2b);
+}
+html[data-audience="adult"][data-theme="dark"] .ah-proposal-error {
+  color: var(--pwa-skin-danger, #ffb4b4);
 }
 html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host [class*="text-"] { color: var(--pwa-ink); }
 html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host :is(.text-xs, .text-sm) { font-size: 15px; }
@@ -1947,9 +1973,27 @@ html[data-audience="adult"] #pwa-home .ah-kept-section {
   margin-bottom: 14px;
 }
 html[data-audience="adult"] #pwa-home .ah-kept-tile {
+  justify-content: flex-start;
+  gap: 8px;
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
+}
+html[data-audience="adult"] #pwa-home .ah-kept-tile .ah-recent-name {
+  margin-top: 0;
+}
+html[data-audience="adult"] #pwa-home :is(.ah-kept-tile, .ah-recent-tile[data-card="built_card"]) > span:last-child {
+  width: 100%;
+  min-width: 0;
+}
+html[data-audience="adult"] #pwa-home :is(.ah-kept-tile, .ah-recent-tile[data-card="built_card"]) .ah-recent-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: break-word;
+  word-break: normal;
+  hyphens: manual;
 }
 html[data-audience="adult"] #pwa-home .ah-view-recent {
   overflow-y: auto;

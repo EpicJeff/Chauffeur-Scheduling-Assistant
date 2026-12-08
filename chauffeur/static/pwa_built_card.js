@@ -463,3 +463,61 @@ function pwaBuiltCardEl(card, opts) {
 
     return article;
 }
+
+/* Shared standalone proposal-slot helpers for Argyle home and Messages inline Show.
+ * Standalone proposals made via api/me/card_proposal have no channel, so neither
+ * refreshThread() nor PwaHome.pull() redraws them after Approve/Dismiss. */
+function pwaBuiltProposalSlot(propCard, opts) {
+    const options = opts || {};
+    const doc = options.document || document;
+    const render = typeof options.renderCard === 'function'
+        ? options.renderCard
+        : (typeof window !== 'undefined' && typeof window.renderCard === 'function' ? window.renderCard : null);
+    const slot = doc.createElement('div');
+    slot.className = 'ah-built-proposal-slot';
+    const pid = propCard && propCard.proposal_id ? String(propCard.proposal_id) : '';
+    if (pid) slot.dataset.builtProposalId = pid;
+    slot.innerHTML = render ? render(propCard) : '';
+    return slot;
+}
+
+function pwaBuiltUpdateProposalSlots(proposalId, res, opts) {
+    const pid = proposalId != null ? String(proposalId) : '';
+    if (!pid) return false;
+    const options = opts || {};
+    const doc = options.document || document;
+    const render = typeof options.renderCard === 'function'
+        ? options.renderCard
+        : (typeof window !== 'undefined' && typeof window.renderCard === 'function' ? window.renderCard : null);
+    const candidates = Array.isArray(options.slots)
+        ? options.slots
+        : Array.from(doc.querySelectorAll('[data-built-proposal-id]'));
+    const slots = candidates.filter(el => el && el.isConnected && el.dataset && el.dataset.builtProposalId === pid);
+    if (!slots.length) return false;
+
+    const isError = !res || res.status === 'error';
+    for (const slot of slots) {
+        if (!slot.isConnected) continue;
+        if (isError) {
+            let errEl = slot.querySelector('.ah-proposal-error');
+            if (!errEl) {
+                errEl = doc.createElement('p');
+                errEl.className = 'ah-proposal-error';
+                errEl.setAttribute('role', 'status');
+                slot.append(errEl);
+            }
+            errEl.textContent = String((res && res.message) || 'Action failed');
+            continue;
+        }
+        if (res.card && typeof res.card === 'object' && render) {
+            slot.innerHTML = render(res.card);
+        } else {
+            const line = doc.createElement('p');
+            line.className = 'ah-proposal-outcome';
+            line.setAttribute('role', 'status');
+            line.textContent = String(res.message || 'Done.');
+            slot.replaceChildren(line);
+        }
+    }
+    return true;
+}
