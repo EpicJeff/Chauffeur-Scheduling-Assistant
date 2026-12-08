@@ -562,6 +562,9 @@ await test('test_generator_version_bumped', async () => {
   assert.equal(stamp({porches:[{sides:{type:'screened'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
   assert.equal(stamp({porches:[{sides:{type:'railing'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
   assert.equal(stamp({porch:{screened:true}}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
+  assert.equal(stamp({porches:[{foundation:{type:'enclosed'}}]}),BAKE_GENERATOR_VERSION+'+porch-skirt-1');
+  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-1');
+  assert.equal(stamp({porches:[{foundation:{type:'posts'}}]}),BAKE_GENERATOR_VERSION);
   assert.equal(stamp({porches_detail:[{sides:{type:'railing'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
   assert.equal(stamp({porches:[{screened:true,sides:{type:'open'}}]}),BAKE_GENERATOR_VERSION);
   assert.equal(stamp({porches:[{screened:false}]}),BAKE_GENERATOR_VERSION);

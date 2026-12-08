@@ -10,9 +10,13 @@ export const BAKE_GENERATOR_VERSION = 'porch-beams-1';
 
 // The freshness fast path can reuse a persisted bake before hashing geometry.
 // Keep the current stamp for open porches; only screened/railed houses
-// invalidate their persisted bake once for the new framed sides.
-const generatorStamp = plan => BAKE_GENERATOR_VERSION + ((plan?.buildings || []).some(b =>
-  [...allPorches(b), ...(b.porches_detail || [])].some(p => porchSides(p).type !== 'open')) ? '+porch-sides-1' : '');
+// invalidate their persisted bake once for the new framed sides, and only
+// houses with an enclosed porch foundation for the flush skirt.
+const generatorStamp = plan => {
+  const porches = (plan?.buildings || []).flatMap(b => [...allPorches(b), ...(b.porches_detail || [])]);
+  return BAKE_GENERATOR_VERSION + (porches.some(p => porchSides(p).type !== 'open') ? '+porch-sides-1' : '')
+    + (porches.some(p => p?.foundation?.type === 'enclosed') ? '+porch-skirt-1' : '');
+};
 
 const hash = value => { const h = fingerprint(); h.add(JSON.stringify(value)); return h.key(); };
 export function keyInputs(view) {
