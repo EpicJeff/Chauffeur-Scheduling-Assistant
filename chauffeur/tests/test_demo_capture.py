@@ -58,6 +58,32 @@ class DemoCaptureTests(unittest.TestCase):
             self.assertIn(name, demo_capture.SURFACE_LABELS)
             self.assertEqual(demo_capture._still_names([name]), [name])
 
+    def test_argyle_home_built_capture_contract(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        sample = demo_seed.argyle_home_built_demo()
+        self.assertTrue(demo_seed.visible_strings(sample) <= demo_seed.INVENTED_TEXT)
+        part_types = [p['type'] for p in sample['card']['parts']]
+        self.assertEqual(part_types, ['number', 'facts', 'list', 'times'])
+        list_part = sample['card']['parts'][2]
+        self.assertTrue(any('ref' in it for it in list_part['items']))
+        self.assertEqual(sample['kept']['kind'], 'built_card')
+        self.assertIn('argyle_home_built', demo.OPT_IN_SHOTS)
+        self.assertIn('argyle_home_built', demo.SURFACE_LABELS)
+        self.assertEqual(demo._still_names(['argyle_home_built']), ['argyle_home_built'])
+        data = dict(capture_time=demo_seed.demo_morning().isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock(),
+                    argyle_home_built=sample)
+        desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(demo, '_wait_surface'), patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['argyle_home_built'])
+        self.assertEqual([call.args[1] for call in save.call_args_list], ['argyle_home_built'])
+        self.assertTrue(any('showBuiltCard' in str(call.args[0]) and call.args[1:] == (sample,)
+                            for call in page.evaluate.call_args_list))
+
     def test_slow_frame_guard_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo, demo_seed
@@ -1591,7 +1617,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
-        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores'])
+        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built'])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')

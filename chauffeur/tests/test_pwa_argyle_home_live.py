@@ -271,6 +271,119 @@ def run():
             page.wait_for_timeout(200)
             assert proposal_posts, 'Approve did not post its existing handler'
 
+            # 5. Built card reply -> Keep -> kept chip -> reopen calls refresh -> long-press removes
+            built_card = {
+                'kind': 'built_card',
+                'header': {
+                    'label': 'This week',
+                    'title': 'Before the moonkite trip',
+                    'line': 'Three open items and two rides left.',
+                },
+                'parts': [
+                    {'type': 'number', 'value': '3', 'caption': 'open items left', 'bind': '0:count'},
+                    {'type': 'facts', 'rows': [
+                        {'label': 'Avery', 'value': '2 drives · 48 min', 'member': 'avery'},
+                        {'label': 'Jordan', 'value': '1 drive · 24 min', 'member': 'jordan'},
+                    ]},
+                    {'type': 'list', 'items': [
+                        {'text': 'Water the moonflowers', 'ref': {'kind': 'chore', 'id': 'demo-chore-0'}},
+                        {'text': 'Pack rain coats'},
+                    ]},
+                    {'type': 'times', 'rows': [
+                        {'time': '2:00 PM', 'title': 'Cloud orchestra'},
+                        {'time': '5:00 PM', 'title': 'Paper comet workshop'},
+                    ]},
+                    {'type': 'people', 'members': ['avery', 'pip']},
+                    {'type': 'note', 'text': 'Leave five minutes early for bridge traffic.'},
+                ],
+                'buttons': [
+                    {'kind': 'open_card', 'label': 'Open lists', 'card': 'lists', 'params': {}},
+                    {'kind': 'reply', 'label': 'Who is driving?', 'text': "Who's driving"},
+                ],
+                'sources': [{'tool': 'get_household_tasks', 'args': {}}],
+                'as_of': NOW.isoformat(timespec='seconds'),
+            }
+            page.unroute('**/api/channels/home-test-dm/messages')
+            def built_answer(r):
+                replies[:] = [
+                    {'id': 'home-user-2', 'sender_member_id': 'avery', 'body': 'What is left before the trip?'},
+                    {'id': 'home-answer-2', 'sender_member_id': 'argyle',
+                     'body': 'Here is what is left before the moonkite trip.',
+                     'card': built_card},
+                ]
+                r.fulfill(json=replies[0])
+            page.route('**/api/channels/home-test-dm/messages', built_answer)
+            page.locator('#pwa-home .ah-input').fill('What is left before the trip?')
+            with page.expect_response('**/api/channels/home-test-dm/messages'):
+                page.locator('#pwa-home .ah-input').press('Enter')
+            page.wait_for_timeout(100)
+            page.evaluate("PwaHome.onStream('home-test-dm')")
+            page.wait_for_selector('#pwa-home .ah-card-host .ah-built-card', timeout=10000)
+            assert page.locator('#pwa-home .ah-bc-title').inner_text().strip() == 'Before the moonkite trip'
+            assert page.locator('#pwa-home .ah-bc-tick').count() == 1
+            assert page.locator('#pwa-home .ah-bc-asof').inner_text().strip().startswith('as of ')
+            assert page.locator('#pwa-home .ah-bc-keep-btn').inner_text().strip() == 'Keep'
+
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(120)
+                assert_skin(page, '#pwa-home', 'argyle-home-built-' + theme)
+                shot(output, 'argyle-home-built-' + theme + '.png', page)
+            page.set_viewport_size({'width': 360, 'height': 780})
+            page.wait_for_timeout(120)
+            assert_skin(page, '#pwa-home', 'argyle-home-built-dark-360')
+            page.evaluate("applyTheme('light')")
+            page.wait_for_timeout(120)
+            assert_skin(page, '#pwa-home', 'argyle-home-built-light-360')
+            page.set_viewport_size({'width': 390, 'height': 844})
+            page.wait_for_timeout(100)
+
+            # Keep -> real POST /api/me/kept_cards -> button turns to "Kept" & chip appears
+            with page.expect_response('**/api/me/kept_cards') as keep_resp:
+                page.locator('#pwa-home .ah-bc-keep-btn').click()
+            assert keep_resp.value.status == 200
+            page.wait_for_function("document.querySelector('#pwa-home .ah-bc-keep-btn')?.textContent === 'Kept'", timeout=5000)
+            page.wait_for_selector('#pwa-home .ah-chip-kept', timeout=5000)
+            assert 'Before the moonkite trip' in page.locator('#pwa-home .ah-chip-kept').first.inner_text()
+
+            # Dismiss to recent view -> kept tile visible, contrast clean
+            page.locator('#pwa-home .ah-card-dismiss').click()
+            page.wait_for_selector('#pwa-home .ah-kept-tile', state='visible', timeout=5000)
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(100)
+                assert_skin(page, '#pwa-home', 'argyle-home-kept-recent-' + theme)
+            page.evaluate("applyTheme('light')")
+            page.wait_for_timeout(100)
+
+            # Reopen via kept chip -> draws immediately and POSTs refresh
+            with page.expect_response('**/api/me/kept_cards/*/refresh') as refresh_resp:
+                page.locator('#pwa-home .ah-chip-kept').first.click()
+            assert refresh_resp.value.status == 200
+            page.wait_for_selector('#pwa-home .ah-card-host .ah-built-card', timeout=5000)
+
+            # Long-press kept chip (500ms) -> opens confirm sheet -> Remove sends DELETE
+            chip = page.locator('#pwa-home .ah-chip-kept').first
+            box = chip.bounding_box()
+            assert box, 'kept chip has no bounding box'
+            page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+            page.mouse.down()
+            page.wait_for_timeout(600)
+            page.mouse.up()
+            page.wait_for_selector('.pwa-prompt-overlay .pwa-sheet', state='visible', timeout=5000)
+            assert 'Remove this card?' in page.locator('.pwa-prompt-overlay .pwa-sheet').inner_text()
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(100)
+                assert_skin(page, '.pwa-prompt-overlay .pwa-sheet', 'argyle-home-remove-sheet-' + theme)
+            page.evaluate("applyTheme('light')")
+            page.wait_for_timeout(100)
+            with page.expect_response('**/api/me/kept_cards/*') as del_resp:
+                page.locator('.pwa-prompt-overlay [data-yes]').click()
+            assert del_resp.value.request.method == 'DELETE' and del_resp.value.status == 200
+            page.wait_for_function("document.querySelectorAll('#pwa-home .ah-chip-kept').length === 0", timeout=5000)
+            assert storage.list_kept_cards('avery') == []
+
             errors = list(served.errors())
             assert not errors and not failed_assets and not bad_responses, (errors, failed_assets, bad_responses)
             print('  ok    test_pwa_argyle_home_live')

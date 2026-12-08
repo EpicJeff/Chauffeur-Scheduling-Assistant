@@ -1,0 +1,809 @@
+"""Built cards on the phone (static/pwa_built_card.js, pwa_home.js, app.html),
+checked by RUNNING them under jsdom.
+
+Covers (docs/design/argyle-home-plan.md Task 8):
+  * every part type renders (header, number, facts with member colour, list
+    with/without ref, times, people, image avatar/moment/board, note, "as of");
+  * XSS strings like `<img src=x onerror=...>` stay literal text (zero img);
+  * tick box appears ONLY on list items with ref, routes through choreDone /
+    completeHouseholdTask / houseCheckItem, and reverts on failure;
+  * each button kind dispatches its callback; propose POSTs base()-relative
+    `api/me/card_proposal` with `{label, action_type, summary, payload}` (no
+    `kind`), draws the returned proposal card, and shows refusals in the beat;
+  * Keep button shown ONLY when `pwaBuiltKeepable`; Keep POSTs kept_cards,
+    turns to "Kept", adds kept chip after fixed chips, and stores built card
+    in recent strip for offline redraw;
+  * kept cards load on open, draw stored card at once then POST refresh (offline
+    keeps stored), and long-press (500ms touch & mouse, no window.confirm) opens
+    the confirm sheet "Remove this card?" where Remove sends DELETE;
+  * greeting offers newest insight built card as a runner-up (never first) with
+    `Why: <insight.title>`;
+  * Messages `renderCard` renders `built_card` compact (title + Show), opening
+    Argyle home when on or drawing inline when off.
+
+Run from chauffeur/ with HA_BASE_URL unset:  python tests/test_pwa_built_card.py
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pwa_pure import STATIC, check  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUILT_MOD = os.path.join(STATIC, 'pwa_built_card.js')
+CLOCK_MOD = os.path.join(STATIC, 'pwa_clock.js')
+CARDS_MOD = os.path.join(STATIC, 'pwa_cards.js')
+SHELL_MOD = os.path.join(STATIC, 'pwa_shell.js')
+HOME_MOD = os.path.join(STATIC, 'pwa_home.js')
+APP_HTML = os.path.join(ROOT, 'templates', 'app.html')
+SCRATCH = tempfile.mkdtemp(prefix='chauffeur_pwa_built_card_')
+
+
+def extract_app_messages_helpers():
+    """Extract mfEscape, renderCard, showAppCard, and showBuiltMessageCard from app.html."""
+    src = open(APP_HTML, 'r', encoding='utf-8').read()
+    m_esc = re.search(r'function mfEscape\(s\)\s*\{.*?\n        \}', src, re.S)
+    m_rc = re.search(r'function renderCard\(card\)\s*\{.*?\n        function showBuiltMessageCard\(button\)\s*\{.*?\n        \}', src, re.S)
+    assert m_esc and m_rc, 'Could not locate mfEscape / renderCard / showBuiltMessageCard in app.html'
+    return m_esc.group(0) + '\n' + m_rc.group(0)
+
+
+HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+const { JSDOM, VirtualConsole } = require('jsdom');
+const [,, builtPath, clockPath, cardsPath, shellPath, homePath, helpersPath, casesPath] = process.argv;
+const cases = JSON.parse(fs.readFileSync(casesPath, 'utf8'));
+const builtSrc = fs.readFileSync(builtPath, 'utf8');
+const clockSrc = fs.readFileSync(clockPath, 'utf8');
+const cardsSrc = fs.readFileSync(cardsPath, 'utf8');
+const shellSrc = fs.readFileSync(shellPath, 'utf8');
+const homeSrc = fs.readFileSync(homePath, 'utf8');
+const helpersSrc = fs.readFileSync(helpersPath, 'utf8');
+
+const HTML = '<!doctype html><html data-audience="adult" data-theme="light"><body>'
+  + '<header><span id="pwa-header-date"></span><button id="pwa-identity"></button></header>'
+  + '<div id="pwa-covered">'
+  + '<div id="myday-container"><div id="myday-content"><div class="pwa-brief-day"></div></div></div>'
+  + '<div id="thread-messages"></div>'
+  + '</div>'
+  + '<div id="pwa-stack" hidden></div>'
+  + '<nav id="pwa-tab-bar"><button id="tab-myday"><span>My Day</span></button></nav>'
+  + '</body></html>';
+
+let current = null;
+process.on('unhandledRejection', e => {
+  if (current) current.errors.push('unhandledRejection: ' + String(e && e.stack || e));
+});
+
+const flush = (ms) => new Promise(r => setTimeout(r, ms || 25));
+
+function sampleCard(overrides = {}) {
+  return Object.assign({
+    kind: 'built_card',
+    header: { label: 'This week', title: 'Trip checklist', line: 'Three items left.' },
+    parts: [
+      { type: 'number', value: '3', caption: 'open items', bind: '0:open_count' },
+      { type: 'facts', rows: [
+        { label: 'Avery', value: '2 drives', member: 'avery' },
+        { label: 'Jordan', value: '1 drive', member: 'jordan' },
+      ]},
+      { type: 'list', items: [
+        { text: 'Water moonflowers', ref: { kind: 'chore', id: 'ch-1' } },
+        { text: 'Book ferry', ref: { kind: 'task', id: 'ht-2' } },
+        { text: 'Oat clouds', ref: { kind: 'list_item', id: 'li-3' } },
+        { text: 'Check rain coats' },
+      ]},
+      { type: 'times', rows: [
+        { time: '2:00 PM', title: 'Cloud orchestra' },
+        { time: '5:00 PM', title: 'Paper comet workshop' },
+      ]},
+      { type: 'people', members: ['avery', 'pip'] },
+      { type: 'image', source: 'avatar', id: 'avery' },
+      { type: 'image', source: 'moment', id: 'mom-99' },
+      { type: 'image', source: 'board', id: 'bad-single-id' },
+      { type: 'note', text: 'Leave five minutes early for bridge traffic.' },
+    ],
+    buttons: [
+      { kind: 'open_card', label: 'Open lists', card: 'lists', params: {} },
+      { kind: 'open_screen', label: 'Open chores', screen: 'chores' },
+      { kind: 'reply', label: 'Ask about dinner', text: "What's for dinner?" },
+      { kind: 'propose', label: 'Add reminder', action_type: 'add_chore',
+        summary: 'Add packing chore', payload: { title: 'Pack bags' } },
+    ],
+    sources: [{ tool: 'get_shopping_list_items', args: { list_name: 'Demo pantry' } }],
+    as_of: '2026-12-08T16:12:00',
+  }, overrides);
+}
+
+function makeFetch(ctx) {
+  return async function fetch(url, opts) {
+    opts = opts || {};
+    const method = String(opts.method || 'GET').toUpperCase();
+    let body = null;
+    if (opts.body != null) { try { body = JSON.parse(opts.body); } catch (_) { body = String(opts.body); } }
+    const call = { url: String(url), method, body };
+    ctx.calls.push(call);
+    const res = (status, data) => ({
+      ok: status >= 200 && status < 300, status, statusText: String(status),
+      headers: { get: () => 'application/json' },
+      json: async () => JSON.parse(JSON.stringify(data)),
+      text: async () => JSON.stringify(data),
+    });
+    if (method === 'POST' && call.url === 'ingress/api/usage') return res(204, {});
+    if (method === 'GET' && call.url === 'ingress/api/me/kept_cards') {
+      return res(200, { cards: ctx.kept });
+    }
+    if (method === 'POST' && call.url === 'ingress/api/me/kept_cards') {
+      ctx.keptSeq += 1;
+      const id = 'kc_' + ctx.keptSeq;
+      const saved = Object.assign({}, body.card, { as_of: '2026-12-08T16:15:00' });
+      const row = { id, card: saved, open_count: 0, last_opened_at: null };
+      ctx.kept = [row, ...ctx.kept];
+      return res(200, { id, card: saved });
+    }
+    const delMatch = /^ingress\/api\/me\/kept_cards\/([^/]+)$/.exec(call.url);
+    if (method === 'DELETE' && delMatch) {
+      ctx.kept = ctx.kept.filter(k => k.id !== delMatch[1]);
+      return res(200, { status: 'ok' });
+    }
+    const refMatch = /^ingress\/api\/me\/kept_cards\/([^/]+)\/refresh$/.exec(call.url);
+    if (method === 'POST' && refMatch) {
+      if (ctx.refreshOffline) throw new TypeError('Failed to fetch');
+      if (ctx.refreshCard) return res(200, { card: ctx.refreshCard });
+      const found = ctx.kept.find(k => k.id === refMatch[1]);
+      return res(200, { card: found ? found.card : sampleCard() });
+    }
+    if (method === 'POST' && call.url === 'ingress/api/me/card_proposal') {
+      if (ctx.proposalRefuse) return res(400, { detail: ctx.proposalRefuse });
+      return res(200, {
+        proposal_id: 'prop-1',
+        card: {
+          kind: 'action_proposal', proposal_id: 'prop-1', status: 'proposed',
+          title: body.summary || 'Proposal', action_label: 'Change',
+          actions: [{ act: 'approve', label: 'Approve', style: 'primary' }],
+        },
+      });
+    }
+    if (method === 'POST' && call.url === 'ingress/api/channels/dm') {
+      return res(200, { id: 'dm_argyle', kind: 'dm', member_ids: ['avery', 'argyle'] });
+    }
+    if (method === 'POST' && call.url === 'ingress/api/channels/dm_argyle/messages') {
+      ctx.msgSeq += 1;
+      return res(200, { id: 'u' + ctx.msgSeq, sender_member_id: body.sender_member_id, body: body.body });
+    }
+    if (method === 'GET' && call.url === 'ingress/api/channels/dm_argyle/messages?limit=20') {
+      return res(200, ctx.messages);
+    }
+    return res(404, { detail: 'unscripted ' + method + ' ' + call.url });
+  };
+}
+
+function fresh(opts = {}) {
+  const ctx = {
+    errors: [], calls: [], views: [], alerts: [], renderCards: [],
+    kept: opts.kept ? JSON.parse(JSON.stringify(opts.kept)) : [],
+    keptSeq: 0, msgSeq: 0, messages: [],
+    refreshOffline: false, refreshCard: null, proposalRefuse: null,
+    ticks: { chore: [], task: [], list_item: [] },
+    browserConfirmCalls: 0,
+  };
+  current = ctx;
+  const vc = new VirtualConsole();
+  vc.on('jsdomError', e => ctx.errors.push(String(e && e.message || e)));
+  const dom = new JSDOM(HTML, { url: 'http://localhost/app', runScripts: 'outside-only', virtualConsole: vc });
+  const w = dom.window;
+  w.confirm = () => { ctx.browserConfirmCalls += 1; return true; };
+  w.alert = () => { ctx.browserConfirmCalls += 1; };
+  w.ArgyleOrb = { glyph: () => '<svg></svg>' };
+  w.chfAuthUrl = u => u + '?tok=demo';
+  w.showGlobalAlert = m => ctx.alerts.push(String(m));
+  w.setView = v => ctx.views.push(v);
+  w.currentMemberRole = () => 'parent';
+  w.scopeOf = () => 'all';
+  w.pwaOpenProfile = () => {};
+  w.pwaOpenArgyle = () => {};
+  w.refreshTodaySurfaces = () => {};
+  w.choreDone = async id => { ctx.ticks.chore.push(id); return opts.failChore ? false : true; };
+  w.completeHouseholdTask = async id => { ctx.ticks.task.push(id); return opts.failTask ? false : true; };
+  w.houseCheckItem = async (id, checked) => { ctx.ticks.list_item.push({ id, checked }); return opts.failList ? false : true; };
+  w.fetch = makeFetch(ctx);
+  if (!opts.realRenderCard) {
+    w.renderCard = card => {
+      ctx.renderCards.push(card);
+      return `<div class="chat-card-stub">${card.title || card.kind}</div>`;
+    };
+  }
+  const vmc = dom.getInternalVMContext();
+  const members = [
+    { id: 'avery', name: 'Avery', role: 'parent', color_code: '#287a72', argyle_home: opts.argyleHome !== false },
+    { id: 'jordan', name: 'Jordan', role: 'parent', color_code: '#cf7c44', argyle_home: true },
+    { id: 'pip', name: 'Pip', role: 'child', color_code: '#8b6ac8', avatar: 'P' },
+  ];
+  new vm.Script(
+    `const apiBase = 'ingress/';
+     let selectedMemberId = 'avery';
+     let selectedDriverId = 'd0';
+     let currentView = 'myday';
+     let membersData = ${JSON.stringify(members)};
+     let mindSituations = ${JSON.stringify(opts.situations || [])};
+     let activeChannelId = 'dm_argyle';
+     let use24h = ${JSON.stringify(!!opts.use24h)};`,
+    { filename: 'app-globals.js' }
+  ).runInContext(vmc);
+  new vm.Script(clockSrc, { filename: 'pwa_clock.js' }).runInContext(vmc);
+  new vm.Script(cardsSrc, { filename: 'pwa_cards.js' }).runInContext(vmc);
+  new vm.Script(builtSrc, { filename: 'pwa_built_card.js' }).runInContext(vmc);
+  new vm.Script(shellSrc, { filename: 'pwa_shell.js' }).runInContext(vmc);
+  new vm.Script(homeSrc, { filename: 'pwa_home.js' }).runInContext(vmc);
+  if (opts.realRenderCard) {
+    new vm.Script(helpersSrc, { filename: 'app-messages-helpers.js' }).runInContext(vmc);
+  }
+  return { w, ctx, vmc };
+}
+
+const RUN = {
+  async every_part_renders() {
+    const { w, ctx } = fresh();
+    const el = w.pwaBuiltCardEl(sampleCard());
+    w.document.body.append(el);
+    const factMembers = Array.from(el.querySelectorAll('.ah-bc-fact-row')).map(r => ({
+      member: r.dataset.member || '',
+      hasBar: !!r.querySelector('.ah-bc-member-bar'),
+      color: r.style.getPropertyValue('--bc-member-color'),
+    }));
+    const listRows = Array.from(el.querySelectorAll('.ah-bc-list-row')).map(r => ({
+      text: r.querySelector('.ah-bc-list-text').textContent,
+      hasBox: !!r.querySelector('input[type="checkbox"]'),
+    }));
+    const times = Array.from(el.querySelectorAll('.ah-bc-time-row')).map(r => [
+      r.querySelector('.ah-bc-time-col').textContent,
+      r.querySelector('.ah-bc-time-title').textContent,
+    ]);
+    const people = Array.from(el.querySelectorAll('.ah-bc-person-chip')).map(p => ({
+      id: p.dataset.member,
+      name: p.querySelector('.ah-bc-person-name').textContent,
+      hasAv: !!p.querySelector('.ah-bc-person-av'),
+    }));
+    const images = Array.from(el.querySelectorAll('.ah-bc-image')).map(i => ({
+      source: i.dataset.imageSource,
+      src: i.querySelector('img') ? i.querySelector('img').getAttribute('src') : null,
+      name: i.querySelector('.ah-bc-image-name') ? i.querySelector('.ah-bc-image-name').textContent : null,
+    }));
+    const el24 = w.pwaBuiltCardEl(sampleCard(), { use24h: true });
+    return {
+      kicker: el.querySelector('.ah-bc-kicker').textContent,
+      title: el.querySelector('.ah-bc-title').textContent,
+      line: el.querySelector('.ah-bc-line').textContent,
+      numberVal: el.querySelector('.ah-bc-number-val').textContent,
+      numberCap: el.querySelector('.ah-bc-number-cap').textContent,
+      factMembers,
+      listRows,
+      times,
+      people,
+      images,
+      note: el.querySelector('.ah-bc-note-text').textContent,
+      asOf12: el.querySelector('.ah-bc-asof').textContent,
+      asOf24: el24.querySelector('.ah-bc-asof').textContent,
+      errors: ctx.errors,
+    };
+  },
+
+  async xss_strings_stay_text_no_img() {
+    const { w, ctx } = fresh();
+    const evil = '<img src=x onerror="window.__xss=1">';
+    const card = {
+      kind: 'built_card',
+      header: { label: evil, title: evil, line: evil },
+      parts: [
+        { type: 'facts', rows: [{ label: evil, value: evil }] },
+        { type: 'list', items: [{ text: evil }] },
+        { type: 'number', value: evil, caption: evil },
+        { type: 'times', rows: [{ time: evil, title: evil }] },
+        { type: 'note', text: evil },
+      ],
+      buttons: [{ kind: 'reply', label: evil, text: evil }],
+      sources: [],
+      as_of: '2026-12-08T16:12:00',
+    };
+    const el = w.pwaBuiltCardEl(card);
+    w.document.body.append(el);
+    return {
+      titleText: el.querySelector('.ah-bc-title').textContent,
+      imgCount: el.querySelectorAll('img').length,
+      xssTriggered: !!w.__xss,
+      errors: ctx.errors,
+    };
+  },
+
+  async tick_box_ref_only_and_existing_paths() {
+    const { w, ctx } = fresh();
+    const el = w.pwaBuiltCardEl(sampleCard());
+    w.document.body.append(el);
+    const boxes = Array.from(el.querySelectorAll('.ah-bc-tick'));
+    const checkBox = (box, checked) => {
+      box.checked = checked;
+      box.dispatchEvent(new w.Event('change', { bubbles: true }));
+    };
+    checkBox(boxes[0], true); // chore ch-1
+    checkBox(boxes[1], true); // task ht-2
+    checkBox(boxes[2], true); // list_item li-3
+    await flush();
+    checkBox(boxes[2], false); // list_item uncheck
+    await flush();
+
+    // Failing tick reverts checkbox
+    const failEnv = fresh({ failList: true });
+    const failEl = failEnv.w.pwaBuiltCardEl(sampleCard());
+    failEnv.w.document.body.append(failEl);
+    const failBox = failEl.querySelectorAll('.ah-bc-tick')[2];
+    failBox.checked = true;
+    failBox.dispatchEvent(new failEnv.w.Event('change', { bubbles: true }));
+    await flush();
+
+    return {
+      boxCount: boxes.length,
+      rowCount: el.querySelectorAll('.ah-bc-list-row').length,
+      choreDisabledAfterTick: boxes[0].disabled,
+      taskDisabledAfterTick: boxes[1].disabled,
+      listDisabledAfterTick: boxes[2].disabled,
+      ticks: ctx.ticks,
+      revertedOnFail: failBox.checked === false && !failBox.disabled,
+      errors: ctx.errors.concat(failEnv.ctx.errors),
+    };
+  },
+
+  async buttons_dispatch_and_propose_posts() {
+    const { w, ctx } = fresh();
+    const events = { openCard: [], openScreen: [], reply: [], proposalCards: [], refusals: [] };
+    const el = w.pwaBuiltCardEl(sampleCard(), {
+      onOpenCard: (card, params) => events.openCard.push({ card, params }),
+      onOpenScreen: screen => events.openScreen.push(screen),
+      onReply: text => events.reply.push(text),
+      onProposalCard: card => events.proposalCards.push(card),
+      onProposalRefusal: msg => events.refusals.push(msg),
+    });
+    w.document.body.append(el);
+    el.querySelector('[data-button-kind="open_card"]').click();
+    el.querySelector('[data-button-kind="open_screen"]').click();
+    el.querySelector('[data-button-kind="reply"]').click();
+    el.querySelector('[data-button-kind="propose"]').click();
+    await flush();
+
+    ctx.proposalRefuse = 'That action is not allowed.';
+    el.querySelector('[data-button-kind="propose"]').click();
+    await flush();
+
+    const propCalls = ctx.calls.filter(c => c.url.endsWith('api/me/card_proposal'));
+    return {
+      events,
+      propUrls: propCalls.map(c => c.url),
+      propBody: propCalls[0] && propCalls[0].body,
+      hasRootRelative: ctx.calls.some(c => c.url.startsWith('/')),
+      errors: ctx.errors,
+    };
+  },
+
+  async keepable_rule_and_home_reply_keep_recent() {
+    const { w, ctx } = fresh();
+    const keepableChecks = {
+      noSources: w.pwaBuiltKeepable(sampleCard({ sources: [] })),
+      sourcesNoBind: w.pwaBuiltKeepable({
+        kind: 'built_card', header: { title: 'Static' },
+        parts: [{ type: 'note', text: 'Just text' }],
+        sources: [{ tool: 'get_weather', args: {} }],
+      }),
+      numberBind: w.pwaBuiltKeepable(sampleCard()),
+      factBind: w.pwaBuiltKeepable({
+        kind: 'built_card', header: { title: 'Facts' },
+        parts: [{ type: 'facts', rows: [{ label: 'A', value: '1', bind: '0:a' }] }],
+        sources: [{ tool: 'get_weather', args: {} }],
+      }),
+      eachBind: w.pwaBuiltKeepable({
+        kind: 'built_card', header: { title: 'Each' },
+        parts: [{ type: 'list', items: [], each: { from: '0:items', text: 'name' } }],
+        sources: [{ tool: 'get_shopping_list_items', args: {} }],
+      }),
+    };
+
+    w.PwaHome.open();
+    await flush();
+
+    // 1. Reply with non-keepable built card -> no Keep button
+    const input = w.document.querySelector('#pwa-home .ah-input');
+    const form = w.document.querySelector('#pwa-home .ah-composer');
+    input.value = 'Quick note';
+    form.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+    await flush();
+    const staticCard = {
+      kind: 'built_card',
+      header: { label: 'Summary', title: 'Static note' },
+      parts: [{ type: 'note', text: 'One-off answer.' }],
+      buttons: [],
+      sources: [],
+      as_of: '2026-12-08T16:12:00',
+    };
+    ctx.messages = [
+      { id: 'u1', sender_member_id: 'avery', body: 'Quick note' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'Here is a static note.', card: staticCard },
+    ];
+    w.PwaHome.onStream('dm_argyle');
+    await flush();
+    const staticState = {
+      beat: w.document.querySelector('#pwa-home .ah-beat-text').textContent,
+      title: w.document.querySelector('#pwa-home .ah-bc-title').textContent,
+      hasKeepBtn: !!w.document.querySelector('#pwa-home .ah-bc-keep-btn'),
+    };
+
+    // 2. Reply with keepable built card -> Keep button shown -> Keep POSTs -> becomes "Kept" & chip added
+    input.value = 'Trip status';
+    form.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+    await flush();
+    ctx.messages = ctx.messages.concat([
+      { id: 'u2', sender_member_id: 'avery', body: 'Trip status' },
+      { id: 'a2', sender_member_id: 'argyle', body: 'Here is the trip status.', card: sampleCard() },
+    ]);
+    w.PwaHome.onStream('dm_argyle');
+    await flush();
+    const keepBtn = w.document.querySelector('#pwa-home .ah-bc-keep-btn');
+    const keepBefore = keepBtn ? keepBtn.textContent : null;
+    keepBtn.click();
+    await flush();
+    const keepAfter = keepBtn.textContent;
+    const chipLabels = Array.from(w.document.querySelectorAll('#pwa-home .ah-chip'))
+      .map(b => b.textContent.trim());
+    const keptChipLabels = Array.from(w.document.querySelectorAll('#pwa-home .ah-chip-kept .ah-chip-label'))
+      .map(s => s.textContent.trim());
+
+    // 3. Reopening non-kept built card from recent strip makes ZERO network calls
+    const callsBeforeRecent = ctx.calls.length;
+    const recentTile = Array.from(w.document.querySelectorAll('#pwa-home .ah-recent-tile'))
+      .find(t => t.textContent.includes('Static note'));
+    recentTile.click();
+    await flush();
+    const recentRedraw = {
+      newCalls: ctx.calls.length - callsBeforeRecent,
+      title: w.document.querySelector('#pwa-home .ah-bc-title').textContent,
+    };
+
+    // 4. Propose refusal from built card shows sentence in beat
+    w.PwaHome.showBuiltCard(sampleCard());
+    ctx.proposalRefuse = 'You need parent approval for that.';
+    w.document.querySelector('#pwa-home [data-button-kind="propose"]').click();
+    await flush();
+    const refusalBeat = w.document.querySelector('#pwa-home .ah-beat-text').textContent;
+
+    return {
+      keepableChecks,
+      staticState,
+      keepBefore,
+      keepAfter,
+      chipLabels,
+      keptChipLabels,
+      recentRedraw,
+      refusalBeat,
+      errors: ctx.errors,
+    };
+  },
+
+  async kept_load_refresh_offline_and_long_press_remove() {
+    const stored = sampleCard({ as_of: '2026-12-08T16:12:00' });
+    const refreshed = sampleCard({
+      as_of: '2026-12-08T17:30:00',
+      parts: [{ type: 'number', value: '1', caption: 'open item', bind: '0:open_count' }],
+    });
+    const { w, ctx } = fresh({
+      kept: [
+        { id: 'k1', card: stored, open_count: 1, last_opened_at: null },
+        { id: 'k2', card: sampleCard({ header: { title: 'Weekly drives' }, as_of: '2026-12-08T14:05:00' }), open_count: 0, last_opened_at: null },
+      ],
+    });
+    ctx.refreshCard = refreshed;
+    w.PwaHome.open();
+    await flush();
+
+    // Open k1 chip -> draws stored immediately, then refreshes to 5:30 and value 1
+    const chip1 = w.document.querySelector('#pwa-home .ah-chip-kept[data-kept-id="k1"]');
+    chip1.click();
+    const immediateVal = w.document.querySelector('#pwa-home .ah-bc-number-val').textContent;
+    const immediateAsOf = w.document.querySelector('#pwa-home .ah-bc-asof').textContent;
+    await flush();
+    const refreshedVal = w.document.querySelector('#pwa-home .ah-bc-number-val').textContent;
+    const refreshedAsOf = w.document.querySelector('#pwa-home .ah-bc-asof').textContent;
+
+    // Offline reopen keeps stored card (no error bubble)
+    ctx.refreshOffline = true;
+    const chip2 = w.document.querySelector('#pwa-home .ah-chip-kept[data-kept-id="k2"]');
+    chip2.click();
+    await flush();
+    const offlineKept = {
+      title: w.document.querySelector('#pwa-home .ah-bc-title').textContent,
+      asOf: w.document.querySelector('#pwa-home .ah-bc-asof').textContent,
+      bubbleHidden: w.document.querySelector('#pwa-home .ah-bubble').hidden,
+    };
+    ctx.refreshOffline = false;
+
+    // Long-press (mouse, 500ms) on chip k1 -> confirm sheet -> Cancel keeps it
+    chip1.dispatchEvent(new w.MouseEvent('mousedown', { button: 0, bubbles: true }));
+    await flush(540);
+    chip1.dispatchEvent(new w.MouseEvent('mouseup', { button: 0, bubbles: true }));
+    const sheetText = w.document.querySelector('.pwa-prompt-overlay .pwa-sheet')?.textContent || '';
+    w.document.querySelector('.pwa-prompt-overlay [data-no]').click();
+    await flush();
+    const afterCancelCount = w.document.querySelectorAll('#pwa-home .ah-chip-kept').length;
+
+    // Long-press (touch, 500ms) on chip k1 -> Remove -> sends DELETE and removes k1
+    const ts = new w.Event('touchstart', { bubbles: true });
+    Object.defineProperty(ts, 'touches', { value: [{ clientX: 50, clientY: 50 }] });
+    chip1.dispatchEvent(ts);
+    await flush(540);
+    chip1.dispatchEvent(new w.Event('touchend', { bubbles: true }));
+    w.document.querySelector('.pwa-prompt-overlay [data-yes]').click();
+    await flush();
+    const afterChipRemove = Array.from(w.document.querySelectorAll('#pwa-home .ah-chip-kept'))
+      .map(b => b.dataset.keptId);
+
+    // Dismiss to recent view -> long-press kept tile k2 -> Remove -> DELETEs k2
+    w.PwaHome.dismissCard();
+    await flush();
+    const keptStripTileCount = w.document.querySelectorAll('#pwa-home .ah-kept-strip .ah-recent-tile').length;
+    const recentStripTileCount = w.document.querySelectorAll('#pwa-home .ah-view-recent > .ah-recent-strip .ah-recent-tile').length;
+    const tile2 = w.document.querySelector('#pwa-home .ah-kept-tile[data-kept-id="k2"]');
+    tile2.dispatchEvent(new w.MouseEvent('mousedown', { button: 0, bubbles: true }));
+    await flush(540);
+    tile2.dispatchEvent(new w.MouseEvent('mouseup', { button: 0, bubbles: true }));
+    w.document.querySelector('.pwa-prompt-overlay [data-yes]').click();
+    await flush();
+    const afterTileRemove = w.document.querySelectorAll('#pwa-home .ah-chip-kept').length;
+    const deletes = ctx.calls.filter(c => c.method === 'DELETE').map(c => c.url);
+
+    return {
+      immediateVal, immediateAsOf, refreshedVal, refreshedAsOf,
+      offlineKept, sheetText, afterCancelCount, afterChipRemove, afterTileRemove,
+      keptStripTileCount, recentStripTileCount,
+      deletes, browserConfirmCalls: ctx.browserConfirmCalls, errors: ctx.errors,
+    };
+  },
+
+  async greeting_insight_runner_up() {
+    const older = {
+      kind: 'insight', id: 'ins-old', title: 'Older pattern noticed', since: 1000, group: 'now',
+      card: sampleCard({ header: { label: 'Pattern', title: 'Older insight' } }),
+    };
+    const newer = {
+      kind: 'insight', id: 'ins-new', title: 'Thursday rides are piling up', since: 2000, group: 'now',
+      card: sampleCard({ header: { label: 'Pattern', title: 'Thursday rides' } }),
+    };
+    const { w, ctx } = fresh({ situations: [older, newer] });
+    w.PwaHome.open();
+    await flush();
+    const firstActive = w.document.getElementById('pwa-home').dataset.activeCard;
+    const firstWhy = w.document.querySelector('#pwa-home .ah-why-text').textContent;
+    const hintText = w.document.querySelector('#pwa-home .ah-runner-hint').textContent;
+    // Click runner hint to advance to the insight runner-up
+    w.document.querySelector('#pwa-home .ah-runner-hint').click();
+    await flush();
+    const secondActive = w.document.getElementById('pwa-home').dataset.activeCard;
+    const secondWhy = w.document.querySelector('#pwa-home .ah-why-text').textContent;
+    const secondTitle = w.document.querySelector('#pwa-home .ah-greeting-card-host .ah-bc-title')?.textContent || '';
+    return { firstActive, firstWhy, hintText, secondActive, secondWhy, secondTitle, errors: ctx.errors };
+  },
+
+  async messages_render_card_compact_and_show() {
+    // 1. With Argyle home ON -> Show opens Argyle home with that card
+    const onEnv = fresh({ realRenderCard: true, argyleHome: true });
+    const hostOn = onEnv.w.document.getElementById('thread-messages');
+    const evilTitleCard = sampleCard({ header: { title: '<b>Trip</b> status' } });
+    hostOn.innerHTML = onEnv.w.renderCard(evilTitleCard);
+    const compactTitle = hostOn.querySelector('[data-built-card-compact] .text-sm').textContent;
+    const compactHasBold = !!hostOn.querySelector('[data-built-card-compact] b');
+    const showBtnOn = hostOn.querySelector('[data-built-card-compact] button');
+    const showLabel = showBtnOn.textContent;
+    const onclickAttr = showBtnOn.getAttribute('onclick');
+    onEnv.w.showBuiltMessageCard(showBtnOn);
+    await flush();
+    const openedInHome = {
+      isOpen: onEnv.w.PwaHome.isOpen(),
+      homeTitle: onEnv.w.document.querySelector('#pwa-home .ah-bc-title')?.textContent || '',
+    };
+
+    // 2. With Argyle home OFF -> Show draws the built card inline in the message
+    const offEnv = fresh({ realRenderCard: true, argyleHome: false });
+    const hostOff = offEnv.w.document.getElementById('thread-messages');
+    hostOff.innerHTML = offEnv.w.renderCard(sampleCard());
+    offEnv.w.showBuiltMessageCard(hostOff.querySelector('[data-built-card-compact] button'));
+    await flush();
+    const inlineRendered = {
+      isOpen: offEnv.w.PwaHome.isOpen(),
+      compactGone: !hostOff.querySelector('[data-built-card-compact]'),
+      inlineTitle: hostOff.querySelector('.ah-built-card .ah-bc-title')?.textContent || '',
+      inlineAsOf: hostOff.querySelector('.ah-built-card .ah-bc-asof')?.textContent || '',
+    };
+    return {
+      compactTitle, compactHasBold, showLabel, onclickAttr, openedInHome, inlineRendered,
+      errors: onEnv.ctx.errors.concat(offEnv.ctx.errors),
+    };
+  },
+};
+
+(async () => {
+  const out = {};
+  for (const name of cases) {
+    out[name] = await RUN[name]();
+  }
+  process.stdout.write(JSON.stringify(out));
+})().catch(e => {
+  process.stderr.write(String(e && e.stack || e) + '\n');
+  process.exit(1);
+});
+"""
+
+
+def run_cases(names):
+    harness_path = os.path.join(SCRATCH, 'harness.js')
+    helpers_path = os.path.join(SCRATCH, 'helpers.js')
+    cases_path = os.path.join(SCRATCH, 'cases.json')
+    with open(harness_path, 'w', encoding='utf-8') as f:
+        f.write(HARNESS)
+    with open(helpers_path, 'w', encoding='utf-8') as f:
+        f.write(extract_app_messages_helpers())
+    with open(cases_path, 'w', encoding='utf-8') as f:
+        json.dump(names, f)
+    proc = subprocess.run(
+        ['node', harness_path, BUILT_MOD, CLOCK_MOD, CARDS_MOD, SHELL_MOD, HOME_MOD, helpers_path, cases_path],
+        capture_output=True, text=True, check=False,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f'jsdom harness failed ({proc.returncode}):\n{proc.stderr}\n{proc.stdout}')
+    return json.loads(proc.stdout)
+
+
+def main():
+    try:
+        names = [
+            'every_part_renders',
+            'xss_strings_stay_text_no_img',
+            'tick_box_ref_only_and_existing_paths',
+            'buttons_dispatch_and_propose_posts',
+            'keepable_rule_and_home_reply_keep_recent',
+            'kept_load_refresh_offline_and_long_press_remove',
+            'greeting_insight_runner_up',
+            'messages_render_card_compact_and_show',
+        ]
+        res = run_cases(names)
+
+        def run_check(label, fn):
+            fn()
+            print(f'  ok    {label}')
+
+        def _every_part():
+            r = res['every_part_renders']
+            assert not r['errors'], r['errors']
+            assert r['kicker'] == 'This week'
+            assert r['title'] == 'Trip checklist'
+            assert r['line'] == 'Three items left.'
+            assert r['numberVal'] == '3' and r['numberCap'] == 'open items'
+            assert r['factMembers'][0] == {'member': 'avery', 'hasBar': True, 'color': '#287a72'}, r['factMembers']
+            assert r['factMembers'][1] == {'member': 'jordan', 'hasBar': True, 'color': '#cf7c44'}, r['factMembers']
+            assert [x['hasBox'] for x in r['listRows']] == [True, True, True, False], r['listRows']
+            assert r['times'] == [['2:00 PM', 'Cloud orchestra'], ['5:00 PM', 'Paper comet workshop']]
+            assert [p['name'] for p in r['people']] == ['Avery', 'Pip']
+            assert all(p['hasAv'] for p in r['people'])
+            # avatar + moment render; unresolvable board single id omitted
+            assert len(r['images']) == 2, r['images']
+            assert r['images'][0] == {'source': 'avatar', 'src': None, 'name': 'Avery'}
+            assert r['images'][1] == {'source': 'moment', 'src': 'ingress/api/moments/mom-99/media?tok=demo', 'name': None}
+            assert r['note'] == 'Leave five minutes early for bridge traffic.'
+            assert r['asOf12'] == 'as of 4:12', r['asOf12']
+            assert r['asOf24'] == 'as of 16:12', r['asOf24']
+        run_check('every_part_renders', _every_part)
+
+        def _xss():
+            r = res['xss_strings_stay_text_no_img']
+            assert not r['errors'], r['errors']
+            assert r['titleText'] == '<img src=x onerror="window.__xss=1">', r['titleText']
+            assert r['imgCount'] == 0, f"unexpected img elements: {r['imgCount']}"
+            assert not r['xssTriggered'], 'XSS executed!'
+        run_check('xss_strings_stay_text_no_img', _xss)
+
+        def _ticks():
+            r = res['tick_box_ref_only_and_existing_paths']
+            assert not r['errors'], r['errors']
+            assert r['boxCount'] == 3 and r['rowCount'] == 4, r
+            assert r['ticks']['chore'] == ['ch-1'], r['ticks']
+            assert r['ticks']['task'] == ['ht-2'], r['ticks']
+            assert r['ticks']['list_item'] == [
+                {'id': 'li-3', 'checked': True},
+                {'id': 'li-3', 'checked': False},
+            ], r['ticks']
+            assert r['choreDisabledAfterTick'] and r['taskDisabledAfterTick']
+            assert not r['listDisabledAfterTick']
+            assert r['revertedOnFail'], 'failed tick did not revert checkbox'
+        run_check('tick_box_ref_only_and_existing_paths', _ticks)
+
+        def _buttons():
+            r = res['buttons_dispatch_and_propose_posts']
+            assert not r['errors'], r['errors']
+            assert r['events']['openCard'] == [{'card': 'lists', 'params': {}}]
+            assert r['events']['openScreen'] == ['chores']
+            assert r['events']['reply'] == ["What's for dinner?"]
+            assert r['propUrls'] == ['ingress/api/me/card_proposal', 'ingress/api/me/card_proposal']
+            assert not r['hasRootRelative'], 'found root-relative fetch'
+            assert r['propBody'] == {
+                'label': 'Add reminder',
+                'action_type': 'add_chore',
+                'summary': 'Add packing chore',
+                'payload': {'title': 'Pack bags'},
+            }, r['propBody']
+            assert 'kind' not in r['propBody']
+            assert r['events']['proposalCards'][0]['proposal_id'] == 'prop-1'
+            assert r['events']['refusals'] == ['That action is not allowed.']
+        run_check('buttons_dispatch_and_propose_posts', _buttons)
+
+        def _keep_and_recent():
+            r = res['keepable_rule_and_home_reply_keep_recent']
+            assert not r['errors'], r['errors']
+            assert r['keepableChecks'] == {
+                'noSources': False, 'sourcesNoBind': False,
+                'numberBind': True, 'factBind': True, 'eachBind': True,
+            }, r['keepableChecks']
+            assert r['staticState'] == {
+                'beat': 'Here is a static note.', 'title': 'Static note', 'hasKeepBtn': False,
+            }, r['staticState']
+            assert r['keepBefore'] == 'Keep' and r['keepAfter'] == 'Kept'
+            assert r['keptChipLabels'] == ['Trip checklist']
+            # Kept chip appears AFTER the 5 fixed chips
+            assert r['chipLabels'][:5] == ['My day', "Who's driving", 'Dinner', 'Chores', 'Lists']
+            assert 'Trip checklist' in r['chipLabels'][5]
+            assert r['recentRedraw'] == {'newCalls': 0, 'title': 'Static note'}, r['recentRedraw']
+            assert r['refusalBeat'] == 'You need parent approval for that.'
+        run_check('keepable_rule_and_home_reply_keep_recent', _keep_and_recent)
+
+        def _kept_lifecycle():
+            r = res['kept_load_refresh_offline_and_long_press_remove']
+            assert not r['errors'], r['errors']
+            assert r['immediateVal'] == '3' and r['immediateAsOf'] == 'as of 4:12'
+            assert r['refreshedVal'] == '1' and r['refreshedAsOf'] == 'as of 5:30'
+            assert r['offlineKept'] == {'title': 'Weekly drives', 'asOf': 'as of 2:05', 'bubbleHidden': True}
+            assert 'Remove this card?' in r['sheetText'] and 'Remove' in r['sheetText'] and 'Cancel' in r['sheetText']
+            assert r['afterCancelCount'] == 2
+            assert r['afterChipRemove'] == ['k2']
+            assert r['keptStripTileCount'] == 1, r['keptStripTileCount']
+            assert r['recentStripTileCount'] == 1, r['recentStripTileCount']
+            assert r['afterTileRemove'] == 0
+            assert r['deletes'] == ['ingress/api/me/kept_cards/k1', 'ingress/api/me/kept_cards/k2']
+            assert r['browserConfirmCalls'] == 0, 'must never call window.confirm/alert'
+        run_check('kept_load_refresh_offline_and_long_press_remove', _kept_lifecycle)
+
+        def _greeting_insight():
+            r = res['greeting_insight_runner_up']
+            assert not r['errors'], r['errors']
+            assert r['firstActive'] == 'day', f"insight took first slot: {r}"
+            assert r['secondActive'] == 'built_card', r
+            assert r['secondWhy'] == 'Why: Thursday rides are piling up', r
+            assert r['secondTitle'] == 'Thursday rides', r
+        run_check('greeting_insight_runner_up', _greeting_insight)
+
+        def _messages_compact():
+            r = res['messages_render_card_compact_and_show']
+            assert not r['errors'], r['errors']
+            assert r['compactTitle'] == '<b>Trip</b> status' and not r['compactHasBold']
+            assert r['showLabel'] == 'Show'
+            assert r['onclickAttr'] == 'showBuiltMessageCard(this)', r['onclickAttr']
+            assert r['openedInHome'] == {'isOpen': True, 'homeTitle': '<b>Trip</b> status'}, r['openedInHome']
+            assert r['inlineRendered'] == {
+                'isOpen': False, 'compactGone': True,
+                'inlineTitle': 'Trip checklist', 'inlineAsOf': 'as of 4:12',
+            }, r['inlineRendered']
+        run_check('messages_render_card_compact_and_show', _messages_compact)
+    finally:
+        shutil.rmtree(SCRATCH, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    main()

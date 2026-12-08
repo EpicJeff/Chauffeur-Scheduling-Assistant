@@ -5,7 +5,7 @@ from unittest.mock import patch
 from harness import check  # noqa: F401
 from fastapi.testclient import TestClient
 import main
-from services import access, built_cards, mind, storage
+from services import access, built_cards, mind, situations, storage
 from test_kept_cards_routes import card
 
 
@@ -57,6 +57,44 @@ class MindBuiltCardTests(unittest.TestCase):
             self.assertEqual(row['state'], 'active')
             self.assertEqual(row['line'], 'Tasks are building up.')
             self.assertTrue(any('card' in line.lower() for line in logs.output))
+
+    def test_situations_exposes_insight_card_only_for_parents_and_adults(self):
+        for mid, role in (('adult', 'adult'), ('child', 'child'),
+                          ('helper', 'helper'), ('guest', 'guest')):
+            storage.add_member({'id': mid, 'name': mid, 'role': role})
+        row = self.think(card())
+        for viewer in ({'id': 'parent', 'role': 'parent'}, {'id': 'adult', 'role': 'adult'}):
+            with self.subTest(allowed=viewer):
+                rows = situations.list_situations(viewer, kinds=('insight',))
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0].get('card'), row['card'])
+        for viewer in (None, access.HOUSE, access.HOUSE_PARENT,
+                       {'id': 'child', 'role': 'child'},
+                       {'id': 'helper', 'role': 'helper'},
+                       {'id': 'guest', 'role': 'guest'}):
+            with self.subTest(denied=viewer):
+                rows = situations.list_situations(viewer, kinds=('insight',))
+                self.assertEqual(len(rows), 1)
+                self.assertNotIn('card', rows[0])
+        tokens = {mid: storage.create_member_token(mid, proof='password', minted_on='personal')
+                  for mid in ('parent', 'adult', 'child', 'helper', 'guest')}
+        with patch.object(storage, 'get_settings', return_value={'auth_enforce': True}):
+            for mid in ('parent', 'adult'):
+                r = TestClient(main.app, headers={
+                    'x-ingress-path': '/api/hassio_ingress/test',
+                    'x-forwarded-for': '192.0.2.10',
+                    'X-Member-Token': tokens[mid],
+                }).get('/api/situations?kinds=finding,insight')
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertEqual(r.json()['situations'][0].get('card'), row['card'])
+            for mid in ('child', 'helper', 'guest'):
+                r = TestClient(main.app, headers={
+                    'x-ingress-path': '/api/hassio_ingress/test',
+                    'x-forwarded-for': '192.0.2.10',
+                    'X-Member-Token': tokens[mid],
+                }).get('/api/situations?kinds=finding,insight')
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertNotIn('card', r.json()['situations'][0])
 
 
 if __name__ == '__main__':

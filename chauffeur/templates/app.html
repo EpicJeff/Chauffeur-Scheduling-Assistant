@@ -122,6 +122,7 @@
     <script defer src="{{ 'static/pwa_messages.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_argyle.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_cards.js'|ver }}"></script>
+    <script defer src="{{ 'static/pwa_built_card.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_card_mounts.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_home.js'|ver }}"></script>
     <link rel="stylesheet" href="{{ 'static/argyle_orb.css'|ver }}">
@@ -3869,6 +3870,7 @@
             } catch (e) { mindSituations = []; }
             renderMind();
             applyViewVisibility();
+            window.PwaHome?.onBriefUpdated?.();
         }
 
         function renderMind() {
@@ -5827,6 +5829,13 @@
                     <div class="text-sm text-gray-100 font-semibold">${mfEscape(card.title || 'Card')}</div>
                     <button type="button" data-app-card="${data}" onclick="showAppCard(this)" class="px-3 py-1 rounded-lg text-xs font-semibold bg-blue-600 text-white">Show</button></div>`;
             }
+            if (card.kind === 'built_card') {
+                const title = (card.header && card.header.title) || 'Card';
+                const data = mfEscape(JSON.stringify(card));
+                return `<div class="mt-1 px-3 py-2 rounded-xl bg-gray-900 border border-gray-700" data-built-card-compact>
+                    <div class="text-sm text-gray-100 font-semibold">${mfEscape(title)}</div>
+                    <button type="button" data-built-card="${data}" onclick="showBuiltMessageCard(this)" class="px-3 py-1 rounded-lg text-xs font-semibold bg-blue-600 text-white">Show</button></div>`;
+            }
             if (card.kind === 'ask') return renderAskCard(card);
             if (card.kind === 'study_eve') return renderStudyEveRows(card.tests);
             if (card.kind === 'board') return renderBoardCard(card);
@@ -5858,6 +5867,37 @@
             const {card, params} = JSON.parse(button.dataset.appCard);
             if (window.PwaHome?.isEnabled()) window.PwaHome.showCard(card, params);
             else window.PwaHome?.openCardInApp(card, params);
+        }
+
+        function showBuiltMessageCard(button) {
+            let card;
+            try { card = JSON.parse(button.dataset.builtCard); } catch (_) { return; }
+            if (window.PwaHome?.isEnabled()) {
+                window.PwaHome.showBuiltCard(card);
+                return;
+            }
+            const wrap = button.closest('[data-built-card-compact]');
+            if (!wrap || typeof pwaBuiltCardEl !== 'function') return;
+            const inline = pwaBuiltCardEl(card, {
+                onOpenCard: (c, params) => window.PwaHome?.openCardInApp?.(c, params),
+                onOpenScreen: (screen) => { if (typeof setView === 'function') setView(screen); },
+                onReply: (text) => {
+                    const input = document.getElementById('thread-input');
+                    if (input && activeChannelId) {
+                        input.value = text;
+                        input.form?.requestSubmit?.();
+                    }
+                },
+                onProposalCard: (propCard) => {
+                    const slot = document.createElement('div');
+                    slot.innerHTML = renderCard(propCard);
+                    inline.after(slot);
+                },
+                onProposalRefusal: (msg) => {
+                    if (typeof showGlobalAlert === 'function') showGlobalAlert(msg);
+                },
+            });
+            wrap.replaceWith(inline);
         }
 
         // An ask addressed to the signed-in member: the `what` line is the
@@ -7126,10 +7166,11 @@
                 const res = await fetch(apiBase + 'api/household-tasks/' + encodeURIComponent(id) + '/complete', {
                     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({done:true, member_id:selectedMemberId})});
                 const data = await res.json().catch(() => ({}));
-                if (!res.ok) { showGlobalAlert(data.detail || 'Could not complete that task.'); return; }
+                if (!res.ok) { showGlobalAlert(data.detail || 'Could not complete that task.'); return false; }
                 if (data.message) showGlobalAlert(data.message);
                 await fetchHouseholdTasks();
-            } catch (e) { showGlobalAlert('Could not complete that task.'); }
+                return true;
+            } catch (e) { showGlobalAlert('Could not complete that task.'); return false; }
         }
 
         async function addHouseholdTask() {
@@ -7333,13 +7374,16 @@
         }
 
         async function houseCheckItem(id, checked) {
+            let ok = false;
             try {
-                await fetch(`${apiBase}api/shopping/items/${id}`, {
+                const res = await fetch(`${apiBase}api/shopping/items/${id}`, {
                     method: 'PATCH', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ is_checked: checked, member_id: selectedMemberId }),
                 });
-            } catch (e) { /* the refetch below shows the truth either way */ }
+                ok = !!res.ok;
+            } catch (e) { ok = false; /* the refetch below shows the truth either way */ }
             fetchHouseLists();
+            return ok;
         }
 
         async function houseAddItem(ev) {
@@ -7732,21 +7776,27 @@
         }
 
         async function _chorePost(path, body, headers) {
-            const res = await fetch(`${apiBase}api/chores/${path}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', ...(headers || {}) },
-                body: JSON.stringify(body || {})
-            });
-            if (!res.ok) {
-                const err = await res.json().catch(() => ({}));
-                showGlobalAlert(err.detail || 'Something went wrong');
+            try {
+                const res = await fetch(`${apiBase}api/chores/${path}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...(headers || {}) },
+                    body: JSON.stringify(body || {})
+                });
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({}));
+                    showGlobalAlert(err.detail || 'Something went wrong');
+                }
+                fetchChores();
+                return !!res.ok;
+            } catch (e) {
+                showGlobalAlert('Something went wrong');
+                return false;
             }
-            fetchChores();
         }
 
-        function claimChore(id) { _chorePost(`${id}/claim`, { member_id: selectedMemberId }); }
-        function unclaimChore(id) { _chorePost(`${id}/unclaim`, { member_id: selectedMemberId }); }
-        function choreDone(id) { _chorePost(`${id}/done`, { member_id: selectedMemberId }); }
+        function claimChore(id) { return _chorePost(`${id}/claim`, { member_id: selectedMemberId }); }
+        function unclaimChore(id) { return _chorePost(`${id}/unclaim`, { member_id: selectedMemberId }); }
+        function choreDone(id) { return _chorePost(`${id}/done`, { member_id: selectedMemberId }); }
         function verifyChore(id) {
             _chorePost(`${id}/verify`, {}, { 'X-Member-Token': memberToken() });
         }
