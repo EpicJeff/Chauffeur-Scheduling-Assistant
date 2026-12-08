@@ -129,7 +129,8 @@ def _may_show_card(member) -> bool:
     but a child may get it (helpers and guests too); house and unresolved
     identities may not. compose_card stays parents/adults only."""
     from services import access
-    return bool((member or {}).get('id')) and not access.is_house(member) and member.get('role') != 'child'
+    return (bool((member or {}).get('id')) and not access.is_house(member)
+            and not member.get('system') and member.get('role') != 'child')
 
 
 DEFAULT_AGENT_MESSAGE = "I have processed your request."
@@ -183,7 +184,7 @@ def process_agent_request(user_prompt: str, context: Optional[Dict] = None, hist
                           focus_key: Optional[str] = None, voice_context=None,
                           proven: bool = False, device_id: Optional[str] = None,
                           at_panel: bool = False,
-                          style_member: Optional[Dict] = None) -> Dict[str, Any]:
+                          style_member: Optional[Dict] = None, screen_context=None) -> Dict[str, Any]:
     """
     Main entrypoint for the Agent Orchestrator.
     Decides whether to route to Gemma (tools) or Gemini (heavy lifting).
@@ -244,6 +245,9 @@ CRITICAL INSTRUCTIONS FOR TRIP PLANNING:
     # surface's prompt, and the model is told to remember a parent's correction unasked.
     from services import argyle_memory
     system_prompt += argyle_memory.prompt_block()
+    if screen_context is not None:
+        from services import card_talk
+        system_prompt += card_talk.context_prompt(screen_context)
     system_prompt += ('\nWhen the person asks for more, other or different options for a board in this chat, '
                       'call board_find_more with their words as the note.\n')
     from services import boards as _boards, access as _board_access
@@ -1648,7 +1652,8 @@ sending or claiming, and never pass from_member/member_name for them.
                       and (_is_admin_member(acting_member) if func_name == 'compose_card'
                            else _may_show_card(acting_member))):
                     from services.agent_tools_v2 import handle_show_card, handle_compose_card
-                    res = (handle_compose_card if func_name == 'compose_card' else handle_show_card)(args)
+                    res = (handle_compose_card if func_name == 'compose_card' else handle_show_card)(
+                        args, actor=acting_member)
                     if res.get('status') == 'success':
                         card = res['card']
                         agent_message = res['message']

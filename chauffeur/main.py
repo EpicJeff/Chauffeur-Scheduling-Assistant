@@ -1128,7 +1128,7 @@ async def email_ingest_loop():
                                 _notify_member_lanes(
                                     m, 'New proposed events',
                                     f'📥 {n} new item{"s" if n != 1 else ""} extracted from family email — tap to review.',
-                                    path='/app?view=family')
+                                    path=_card_notification_path(m, 'needs_you', {}, '/app?view=family'))
                     await asyncio.to_thread(_nudge_parents)
         except Exception as e:
             print(f"Email ingest loop error: {e}")
@@ -12919,6 +12919,71 @@ def built_card_proposal(body: dict, request: Request):
     return {'proposal_id': result['proposal_id'], 'card': result['card']}
 
 
+_card_offer_locks = {}
+_card_offer_locks_guard = _notif_threading.Lock()
+
+
+@app.post('/api/me/card_offer')
+def card_offer(body: dict, request: Request):
+    from copy import deepcopy
+    from services import built_cards, chat_actions
+    actor = _built_card_actor(request)
+    message_id = body.get('message_id')
+    if not isinstance(message_id, str) or not re.fullmatch(r'[A-Za-z0-9_.:\-]{1,120}', message_id):
+        raise HTTPException(status_code=400, detail='A valid message_id is required.')
+
+    def load():
+        message = storage.get_chat_message(message_id)
+        if not message:
+            raise HTTPException(status_code=404, detail='Message not found.')
+        channel = storage.get_channel(message.get('channel_id')) or {}
+        card = message.get('card') or {}
+        if (message.get('sender_member_id') != 'argyle' or channel.get('kind') != 'dm'
+                or set(channel.get('member_ids') or []) != {actor['id'], 'argyle'}
+                or not card.get('offer')):
+            raise HTTPException(status_code=403, detail='This offer is not yours to accept.')
+        return message, channel
+
+    def response(message):
+        card = built_cards.message_for_viewer(message, actor)['card']
+        return {'outcome': card['offer']['outcome'], 'card': card}
+
+    message, channel = load()
+    if message['card']['offer'].get('outcome'):
+        return response(message)
+    with _card_offer_locks_guard:
+        lock = _card_offer_locks.setdefault(message_id, _notif_threading.Lock())
+    with lock:
+        # Reload after acquiring the lock: another tap may have just finished.
+        message, channel = load()
+        if message['card']['offer'].get('outcome'):
+            return response(message)
+        card = deepcopy(message['card'])
+        offer = card['offer']
+        proposal_id = None
+        try:
+            result = chat_actions.create_action_proposal(
+                offer['action_type'], offer['summary'], offer['payload'],
+                created_by_member_id=actor['id'])
+            status = 'error'
+            if result.get('status') == 'success':
+                proposal_id = result['proposal_id']
+                storage.update_action_proposal(proposal_id, {'channel_id': channel['id']})
+                result = chat_actions.act_on_proposal(proposal_id, 'approve', actor)
+                status = ('pending' if result.get('status') in ('pending', 'waiting_choice')
+                          else 'done' if result.get('status') == 'success' else 'error')
+            outcome = {'status': status, 'message': result.get('message') or 'The action could not be completed.',
+                       'proposal_id': proposal_id}
+        except Exception as exc:
+            # Persist failures too: retrying a tap must never repeat a partly run action.
+            outcome = {'status': 'error', 'message': str(exc) or 'The action could not be completed.',
+                       'proposal_id': proposal_id}
+        offer['outcome'] = outcome
+        storage.update_chat_message_card(message_id, card)
+        _push_message_event(channel['id'], channel.get('member_ids'))
+        return response({**message, 'card': card})
+
+
 def require_parent_token(token: Optional[str]):
     """Guard for privileged actions (chore verification, rewards admin...).
     Returns the parent member or raises."""
@@ -13650,7 +13715,8 @@ def _sweep_coverage_nudges(now=None):
                 continue
             try:
                 send_push_with_actions(t['id'], "Chauffeur", _cov.nudge_body(ask),
-                                       actions, data)
+                                       actions, {**data, 'navigate_url': _card_notification_path(
+                                           t, 'needs_you', {}, data['navigate_url'])})
                 sent += 1
             except Exception as e:
                 print(f"[coverage] nudge push failed: {e}")
@@ -14352,6 +14418,17 @@ def music_remove_favorite(member_id: str, uri: str):
 # rest of the dashboard), members claim/complete them, VERIFICATION is the
 # integrity gate and requires a parent device token (PIN-backed).
 
+def _card_notification_path(member, card_id, params, path):
+    """Add a checked card landing for adults, keeping the existing phone route."""
+    from services import card_talk
+    if (member or {}).get('role') == 'child':
+        return path
+    try:
+        return card_talk.deep_link(card_id, params, path)
+    except ValueError:
+        return path
+
+
 def _notify_member_lanes(member, title, body, path='/app', urgent=False,
                          facet=None):
     """One member, all lanes: web push + HA companion notify.
@@ -14410,14 +14487,14 @@ def _notify_chore_event(kind, chore, actor_member=None, extra=''):
                     continue
                 _notify_member_lanes(m, 'New chore posted',
                                      f"{chore['title']} (+{chore.get('points', 0)} pts)",
-                                     '/app?view=chores')
+                                     _card_notification_path(m, 'chores', {'segment': 'available'}, '/app?view=chores'))
         elif kind == 'done':
             name = (actor_member or {}).get('name', 'Someone')
             for m in members:
                 if m.get('role') == 'parent':
                     _notify_member_lanes(m, 'Chore ready to verify',
                                          f"{name} finished: {chore['title']}",
-                                         '/app?view=chores')
+                                         _card_notification_path(m, 'chores', {'segment': 'check'}, '/app?view=chores'))
         elif kind in ('verified', 'rejected'):
             claimant = storage.get_member(chore.get('claimed_by') or '')
             if claimant:
@@ -14427,7 +14504,8 @@ def _notify_chore_event(kind, chore, actor_member=None, extra=''):
                     body = f"{chore['title']}: {extra or 'needs another pass'}"
                 _notify_member_lanes(claimant,
                                      'Chore verified ✓' if kind == 'verified' else 'Chore needs a redo',
-                                     body, '/app?view=chores')
+                                     body, _card_notification_path(
+                                         claimant, 'chores', {'segment': 'mine'}, '/app?view=chores'))
     except Exception as e:
         print(f"chore notification failed: {e}")
 
@@ -16305,7 +16383,7 @@ def redeem_reward(reward_id: str, req: ChoreMemberRequest, background_tasks: Bac
             if m.get('role') == 'parent':
                 _notify_member_lanes(m, 'Reward request',
                                      f"{member.get('name')} wants: {reward.get('title')} ({reward.get('cost')} pts)",
-                                     '/app?view=chores')
+                                     _card_notification_path(m, 'rewards', {}, '/app?view=chores'))
     background_tasks.add_task(_notify_parents)
     return {"status": "requested", "redemption_id": result}
 
@@ -19465,7 +19543,9 @@ def _notify_kids_ride_started(event_id, now=None, leg_id=None):
         kid_names = ', '.join(k.get('name') or '?' for k in kids)
         for parent in parents:
             _notify_member_lanes(parent, f"🚗 {who} is driving to {title}",
-                                 f"{kid_names}{eta_bit}", '/app')
+                                 f"{kid_names}{eta_bit}", _card_notification_path(
+                                     parent, 'drive', {'event_id': event_id,
+                                         **({'leg_id': leg_id} if leg_id else {})}, '/app'))
     except Exception as e:
         print(f"Kid on-the-way push failed: {e}")
 
@@ -19496,7 +19576,8 @@ def _notify_ride_eta_update(event_id, leg_id, now=None):
             for kid in kids:
                 _notify_member_lanes(kid, f"🚗 New time from {who}", body, '/app')
         for parent in parents:
-            _notify_member_lanes(parent, f"🚗 New time from {who}", body, '/app')
+            _notify_member_lanes(parent, f"🚗 New time from {who}", body, _card_notification_path(
+                parent, 'drive', {'event_id': event_id, **({'leg_id': leg_id} if leg_id else {})}, '/app'))
     except Exception as e:
         print(f"Ride eta update push failed: {e}")
 
@@ -20785,10 +20866,15 @@ def _run_argyle_mention(channel: dict, sender: dict, body: str, message_id: str 
                         'content': ('[Credential withheld]' if phone_turn is not None
                                     and app_voice._credential(m.get('body') or '')
                                     else m.get('body') or '')} for m in used]
+        stored = storage.get_chat_message(message_id) if message_id else None
+        screen_context = (stored or {}).get('context')
+        if not isinstance(screen_context, dict) or screen_context.get('kind') not in ('card', 'built_card'):
+            screen_context = None
         res = process_agent_request(query, source="family", acting_member=sender,
                                     style_member=sender if personal_dm else None,
                                     proven=proven, device_id=device_id, at_panel=at_panel,
                                     **({'history': history} if history is not None else {}),
+                                    **({'screen_context': screen_context} if screen_context is not None else {}),
                                     focus_key=f"channel:{channel.get('id')}" if channel.get('id') else None)
         reply = (res or {}).get("message") or "Sorry — I couldn't work that out."
         card = res.get("card")
@@ -20893,6 +20979,12 @@ def send_message(channel_id: str, req: SendMessageRequest, background_tasks: Bac
                    'event_id': str(req.context.get('event_id') or '')[:80] or None,
                    'leg_id': str(req.context.get('leg_id') or '')[:80] or None,
                    'label': str(req.context.get('label') or '')[:80] or None}
+    elif (channel.get('kind') == 'dm'
+          and set(channel.get('member_ids') or []) == {sender['id'], 'argyle'}):
+        from services import card_talk
+        context = card_talk.screen_context(
+            req.context, member_ids={m['id'] for m in storage.get_all_members()
+                                     if not m.get('system') and storage.member_has_access(m)})
     # Every check above has passed: this post is actually happening, so this
     # is the first point it's safe to persist the attachment's files.
     attachment = _validate_moment_attachment(req.attachment) if req.attachment else None
@@ -20979,7 +21071,7 @@ def react_to_message(message_id: str, req: ReactRequest, request: Request = None
     recipients = channel.get('member_ids') if channel.get('kind') in ('dm', 'group') else None
     _push_message_event(msg['channel_id'], recipients)
     from services.built_cards import message_for_viewer
-    return message_for_viewer(msg, storage.get_member(req.member_id))
+    return message_for_viewer(msg, storage.get_member(_acting_id(request, req.member_id)))
 
 class MessageEditRequest(BaseModel):
     member_id: str
@@ -21073,7 +21165,7 @@ def edit_message(message_id: str, req: MessageEditRequest, request: Request = No
     recipients = channel.get('member_ids') if channel.get('kind') in ('dm', 'group') else None
     _push_message_event(msg['channel_id'], recipients)
     from services.built_cards import message_for_viewer
-    return message_for_viewer(updated, storage.get_member(req.member_id))
+    return message_for_viewer(updated, storage.get_member(_acting_id(request, req.member_id)))
 
 @app.get("/api/presence/moments")
 def get_presence_moments(hours: float = 12, limit: int = 12):
