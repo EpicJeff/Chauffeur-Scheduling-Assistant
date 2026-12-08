@@ -121,6 +121,8 @@
     <script defer src="{{ 'static/pwa_drive.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_messages.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_argyle.js'|ver }}"></script>
+    <script defer src="{{ 'static/pwa_cards.js'|ver }}"></script>
+    <script defer src="{{ 'static/pwa_home.js'|ver }}"></script>
     <link rel="stylesheet" href="{{ 'static/argyle_orb.css'|ver }}">
     <script defer src="{{ 'static/argyle_orb.js'|ver }}"></script>
     {% include 'components/hero_card.html' %}
@@ -888,6 +890,7 @@
         updateThemeButton();
 
         function setView(view, focusMemberId = null) {
+            if (window.PwaHome?.isOpen()) window.PwaHome.close('view');
             if (view === 'drives' && ['parent', 'adult'].includes(currentMemberRole())) view = 'myday';
             const clearOverlay = window.PwaArgyle?.isOpen() && window.PwaNav?.depth() > 0;
             // The thread mic re-enters Messages on every voice turn. Leave its
@@ -1222,6 +1225,7 @@
             document.getElementById('btn-switch-driver').classList.remove('hidden');
 
             applyRoleTabs();
+            window.PwaHome?.sync?.();
             // The schedule is the payload; notification/push chrome comes
             // after and must never stand between a sign-in and the data.
             fetchSchedule();
@@ -4704,6 +4708,7 @@
                     }
                     if (data.moment) maybePopMoment(data.moment);
                     window.PwaArgyle?.onStream?.(data.channel_id);
+                    window.PwaHome?.onStream?.(data.channel_id);
                     if (activeChannelId && data.channel_id === activeChannelId && currentView === 'messages') {
                         refreshThread();
                     } else {
@@ -5048,6 +5053,7 @@
 
         async function refreshThread() {
             if (window.PwaArgyle && PwaArgyle.isOpen()) PwaArgyle.pull();
+            if (window.PwaHome && PwaHome.isOpen()) PwaHome.pull();
             if (!activeChannelId || helperShareMode) return;
             const channelId = activeChannelId;
             try {
@@ -8484,6 +8490,7 @@
             document.getElementById('btn-switch-driver').classList.remove('hidden');
             document.getElementById('btn-notif').classList.remove('hidden');
             applyRoleTabs();
+            window.PwaHome?.sync?.();
             await checkNotificationStatus();
             syncPushSubscription();
             connectMessagesStream();
@@ -8564,6 +8571,7 @@
             mirrorTokenToServiceWorker();
             if (messagesStream) { try { messagesStream.close(); } catch (e) { } messagesStream = null; }
             if (typeof mwOnMemberChanged === 'function') mwOnMemberChanged();
+            window.PwaHome?.close?.('signout');
             applyRoleTabs();
             showDriverSelection();
         }

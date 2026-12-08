@@ -561,6 +561,9 @@ function pwaPaintBrief(cache, full = false, savedScrollTop, timelineBuilt = fals
     if (typeof routeContext !== 'undefined' && routeContext) pwaRenderDriveCards();
     pwaRefreshBriefSheet();
     scroller.scrollTop = scrollTop;
+    if (typeof window !== 'undefined' && window.PwaHome && typeof window.PwaHome.onBriefUpdated === 'function') {
+        window.PwaHome.onBriefUpdated();
+    }
 }
 
 function pwaBriefDaySection(data, routineData, programItems, dateStr) {

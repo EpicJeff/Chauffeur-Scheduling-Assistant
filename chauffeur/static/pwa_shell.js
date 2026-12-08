@@ -41,7 +41,62 @@ async function pwaOpenArgyle() {
     openChannel(ch.id, ch);
 }
 
-function pwaArgyleBindOrb() {
+function pwaArgyleBindOrb(orbEl, opts) {
+    if (orbEl && opts) {
+        if (orbEl.dataset.pwaOrbBound === '1') return;
+        orbEl.dataset.pwaOrbBound = '1';
+        const holdMs = typeof opts.holdMs === 'number' ? opts.holdMs : 350;
+        let pointer = null, holdTimer = null, held = false, handledAt = -Infinity;
+        const clearHold = () => { if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; } };
+        orbEl.addEventListener('pointerdown', event => {
+            if (!pwaOrbAllowed() || pointer !== null || event.isPrimary === false || event.button > 0) return;
+            pointer = event.pointerId;
+            held = false;
+            try { orbEl.setPointerCapture(event.pointerId); } catch (_) { }
+            holdTimer = setTimeout(() => {
+                holdTimer = null;
+                if (pointer === null) return;
+                held = true;
+                window.ChauffeurPhoneVoice?.unlockAudio?.();
+                opts.onHoldStart?.();
+            }, holdMs);
+        });
+        orbEl.addEventListener('pointerup', event => {
+            if (pointer !== event.pointerId) return;
+            const wasHeld = held;
+            clearHold();
+            handledAt = performance.now();
+            pointer = null;
+            held = false;
+            if (wasHeld) opts.onHoldEnd?.();
+            else opts.onTap?.();
+        });
+        const cancel = () => {
+            if (pointer === null) return;
+            const wasHeld = held;
+            clearHold();
+            handledAt = performance.now();
+            pointer = null;
+            held = false;
+            if (wasHeld) opts.onHoldEnd?.();
+        };
+        orbEl.addEventListener('pointercancel', cancel);
+        orbEl.addEventListener('contextmenu', event => event.preventDefault());
+        orbEl.addEventListener('click', event => {
+            event.preventDefault(); event.stopPropagation();
+            if (pwaOrbAllowed() && (event.detail === 0 || performance.now() - handledAt >= 700)) {
+                opts.onTap?.();
+            }
+        });
+        orbEl.addEventListener('keydown', event => {
+            if (pwaOrbAllowed() && (event.key === 'Enter' || event.key === ' ')) {
+                event.preventDefault();
+                handledAt = performance.now();
+                opts.onTap?.();
+            }
+        });
+        return;
+    }
     const orb = document.getElementById('tab-argyle');
     if (!orb || pwaArgyleBindOrb.bound) return;
     pwaArgyleBindOrb.bound = true;
@@ -226,6 +281,7 @@ function pwaSyncShell() {
     pwaSyncProfileColors();
     pwaSyncSky();
     if (typeof pwaPlanSync === 'function') pwaPlanSync();
+    if (window.PwaHome && window.PwaHome.isOpen()) window.PwaHome.syncHeader();
 }
 
 function pwaAllowed(view) {
@@ -237,11 +293,47 @@ function pwaAllowed(view) {
     return !!tab && tab.style.display !== 'none';
 }
 
+async function pwaSetArgyleHome(on) {
+    const want = !!on;
+    try {
+        const res = await fetch(`${apiBase}api/me/argyle_home`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ on: want }),
+        });
+        if (!res.ok) {
+            const problem = await res.json().catch(() => ({}));
+            showGlobalAlert(problem.detail || `Could not save Argyle home (HTTP ${res.status}).`);
+            return false;
+        }
+        const data = await res.json().catch(() => ({ argyle_home: want }));
+        const me = membersData.find(m => m.id === selectedMemberId);
+        if (me) me.argyle_home = !!data.argyle_home;
+        return true;
+    } catch (e) {
+        showGlobalAlert('Could not reach Chauffeur to update Argyle home.');
+        return false;
+    }
+}
+
 function pwaFeatures() {
     const items = [];
     const route = (id, title, description, view) => {
         if (pwaAllowed(view)) items.push({id, title, description, run: () => setView(view)});
     };
+    if (pwaOrbAllowed()) {
+        items.push({
+            id: 'argyle-home',
+            title: 'Argyle home',
+            badge: 'New',
+            orbIcon: true,
+            description: 'Ask by voice or text, one card at a time',
+            run: async () => {
+                const ok = await pwaSetArgyleHome(true);
+                if (ok && window.PwaHome) window.PwaHome.open();
+            },
+        });
+    }
     if (pwaChildStage() && selectedDriverId && kidCan('can_drive')) route('drives', 'My drives', 'Your driving responsibilities', 'drives');
     if (!pwaHouseHasProjects() && (pwaChildStage() === 'explorer' || (pwaChildStage() !== 'sprout' && pwaAllowed('projects'))))
         items.push({id: 'projects', title: 'Projects', description: 'Your goals, steps and linked records', run: () => {
@@ -292,11 +384,19 @@ function pwaFeatures() {
 function pwaFeatureButton(item) {
     const button = document.createElement('button');
     button.type = 'button'; button.className = 'pwa-feature'; button.dataset.feature = item.id;
+    if (item.pressed !== undefined) button.setAttribute('aria-pressed', String(!!item.pressed));
     const title = document.createElement('span'); title.textContent = item.title;
+    if (item.badge) {
+        title.append(' ');
+        const pill = document.createElement('em');
+        pill.className = 'ah-new-pill';
+        pill.textContent = item.badge;
+        title.append(pill);
+    }
     const detail = document.createElement('small'); detail.textContent = item.description;
     const copy = document.createElement('div'); copy.append(title, detail);
-    const glyph = document.createElement('span'); glyph.className = 'pwa-feature-icon';
-    glyph.innerHTML = pwaIcon(item.id);
+    const glyph = document.createElement('span'); glyph.className = 'pwa-feature-icon' + (item.orbIcon ? ' ah-more-orb-tile' : '');
+    glyph.innerHTML = item.orbIcon && window.ArgyleOrb ? ArgyleOrb.glyph() : pwaIcon(item.id);
     button.append(glyph, copy);
     if (item.chevron !== false) {
         const chevron = document.createElement('span'); chevron.className = 'pwa-feature-chevron';
@@ -367,6 +467,27 @@ function pwaOpenProfile() {
         action('avatar', 'Your avatar', 'Edit your photo or character', () => openAvatarEditor(selectedMemberId)),
         ...(typeof openPetEditor === 'function'
             ? [action('critter', 'My critter', 'Visit your companion', () => openPetEditor(selectedMemberId))] : []),
+        ...(pwaOrbAllowed() ? [(() => {
+            const on = !!membersData.find(m => m.id === selectedMemberId)?.argyle_home;
+            return {
+                id: 'argyle-home',
+                title: 'Argyle home',
+                orbIcon: true,
+                description: on
+                    ? 'On — opens to Argyle. Tap to switch back to tabs.'
+                    : 'Off — opens to tabs. Tap to switch on Argyle home.',
+                chevron: false,
+                pressed: on,
+                run: async () => {
+                    const next = !membersData.find(m => m.id === selectedMemberId)?.argyle_home;
+                    const ok = await pwaSetArgyleHome(next);
+                    if (!ok) return;
+                    dialog.close();
+                    if (next) window.PwaHome?.open();
+                    else window.PwaHome?.close('switch');
+                },
+            };
+        })()] : []),
         action('style', 'How Argyle talks to you', 'Choose the household style or your own', () => pwaChooseArgyleStyle()),
         action('theme', 'Appearance', `Theme: ${themePref()}. Change between device, light and dark.`, () => {
             cycleTheme();
