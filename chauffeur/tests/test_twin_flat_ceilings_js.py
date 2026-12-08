@@ -1647,6 +1647,35 @@ await test('concave_room_closes_slab_step_into_lower_wing_under_upper_eave',asyn
  assert.ok(rows.some(r=>r.domain==='a:roof'),'lower wing owns the other part');
  assert.ok(rows.reduce((s,r)=>s+r.bulkheads,0)>0,'the interior opening has a closing face');
 });
+await test('invented_floor_contact_returns_close_retained_cross_roofs',async()=>{
+ // Three-storey cape, a retained lower wing under its eave, and a cross
+ // gable. The attic room extends beyond the smaller slab/bearing outline.
+ // The wing's physical underside and its ceiling-clearance plane cross the
+ // attic floor at different lines; the return must connect them.
+ const outline=square(6,9,28,16);
+ const p=simplePlan({
+  levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,40,32)},
+   {id:'L2',elevation:9.5,ceiling:8,outline:square(0,0,40,32)},
+   {id:'L3',elevation:18.5,ceiling:8,outline:square(10,10,20,12)}],
+  rooms:[{id:'attic',level:'L3',polygon:outline,state:'settled'}],
+  roofSections:[gable({id:'upper',roof:'upper',rect:[8,8,32,24],plate:19.5,pitch:7,level:'L3',overhang:1}),
+   gable({id:'lower',roof:'lower',rect:[0,0,40,32],plate:10.5,pitch:10,level:'L2',overhang:1}),
+   gable({id:'cross',roof:'cross',rect:[20,0,30,16],plate:19.5,pitch:9,ridge:'y',level:'L3',overhang:1})],
+ });
+ const rows=await ceilingProbe(p);
+ assertUnderSlopeNormalRoofs(rows);assertBulkheads(rows);
+ assert.ok(rows.reduce((s,r)=>s+r.bulkheads,0)>0,'floor contacts have real closing faces');
+ const tris=ceilingMeshes(await build(p,kit(),probeGenerator)).flatMap(meshTris2D);
+ for (const sample of [[7.5,10.0025],[32.5,10.0025],[7.5,21.9975],[32.5,21.9975]]) {
+  const hits=tris.filter(t=>t.area>1e-8&&coversSample(sample,t.pts));
+  assert.ok(hits.length,'the clearance gap has a real ceiling surface');
+  near(Math.min(...hits.map(t=>plane(t.pts,0).height(sample))),18.5,1e-4,'return meets the attic floor');
+ }
+ const returns=tris.filter(t=>t.area>1e-8&&t.pts.every(p=>Math.abs(p[2]-18.5)<1e-4));
+ assert.ok(returns.length,'floor contact returns are emitted');
+ for(const a of returns)for(const b of tris)if(a!==b)
+  assert.ok(clipTriToTri2D(a.pts,b.pts)<1e-6,'contact returns do not double-cover the ceiling');
+});
 await test('owner_export_ceilings_match_slope_normal_undersides',async()=>{
  if(!input.owner){console.log('SKIP owner export absent; set TWIN_OWNER_EXPORT');return;}
  const rows=await ceilingProbe(input.owner);

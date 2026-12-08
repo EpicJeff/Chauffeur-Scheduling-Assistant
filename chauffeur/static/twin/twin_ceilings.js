@@ -394,8 +394,7 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
   };
   const nearBoundary = (a, b) => [a, b, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]]
     .every(p => boundaryDistance(p) < .05 + 1e-7);
-  const emitSurface = (output, poly, height) => {
-    const clipped = Number.isFinite(floorZ) ? clipLinear(poly, p => height(p) - floorZ, true) : poly;
+  const recordSurface = (output, clipped, height) => {
     if (!clipped.length) return;
     // Discard hairline surface strips at walls and holes before they can
     // contribute a floor-to-ceiling step in the wall plane.
@@ -431,6 +430,45 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
       const offset = dx * a[1] - dy * a[0];
       const ta = dx * a[0] + dy * a[1], tb = dx * b[0] + dy * b[1];
       edges.push({ output, height, dx, dy, offset, a, side: winding * forward, lo: Math.min(ta, tb), hi: Math.max(ta, tb) });
+    }
+  };
+  let contactSupports = null;
+  const emitSurface = (output, poly, height) => {
+    const clipped = Number.isFinite(floorZ) ? clipLinear(poly, p => height(p) - floorZ, true) : poly;
+    recordSurface(output, clipped, height);
+    if (!Number.isFinite(floorZ) || !poly.some(p => height(p) < floorZ - HEIGHT_EPS)) return;
+    // Eligibility uses the physical roof underside; the ceiling sits .02 ft
+    // below it. Where that clearance reaches a floor, return it to the floor
+    // instead of deleting the strip between the two contact lines. Only an
+    // overhead support can carry this return: an exposed cape eave keeps its
+    // floor-clipped silhouette. Stay a fraction of HEIGHT_EPS inside the roof
+    // so Float32 storage cannot move the return outside its physical support.
+    let contact = clipLinear(poly, p => height(p) - floorZ, false);
+    contact = clipLinear(contact, p => height(p) + .02 - floorZ - HEIGHT_EPS / 4, true);
+    if (!contact.length) return;
+    contactSupports ||= supports.flatMap(s => prepareCeilingCaps(s.positions));
+    let remaining = [contact];
+    for (const support of contactSupports) {
+      const eligible = clipLinear(support.tri, p => support.height(p) - floorZ - HEIGHT_EPS, true);
+      if (!eligible.length) continue;
+      const next = [];
+      for (const part of remaining) {
+        let inside = part;
+        const outside = [];
+        for (let j = 0; j < eligible.length && inside.length; j++) {
+          const a = eligible[j], b = eligible[(j + 1) % eligible.length];
+          const out = clipHalf(inside, a, b, -support.sign);
+          if (out.length && polyArea(out) > DEGEN_AREA) outside.push(out);
+          inside = clipHalf(inside, a, b, support.sign);
+        }
+        if (!inside.length || polyArea(inside) <= DEGEN_AREA) next.push(part);
+        else {
+          next.push(...outside);
+          recordSurface(output, inside, () => floorZ);
+        }
+      }
+      remaining = next;
+      if (!remaining.length) break;
     }
   };
   for (const cap of preparedCaps || prepareCeilingCaps(roofCaps)) {
