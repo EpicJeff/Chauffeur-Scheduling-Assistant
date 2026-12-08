@@ -2534,6 +2534,335 @@ const RUN = {
 
     return { daySheet, afterDayClose, listsSheet, errors: ctx.errors };
   },
+
+  async sheet_keeps_live_brief_refresh_and_greeting_sheet_survives_update() {
+    // Part A: answer day sheet open -> real PwaCardMounts.render('brief', paint) -> sheet shows new rows
+    const a = fresh({ realHousehold: true });
+    const srcA = a.w.document.getElementById('myday-content');
+    srcA.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day · 1 thing</h3>'
+      + '<div class="pwa-brief-day"><div data-kind="event" data-title="Old row">Old row</div></div></section>';
+    a.w.pwaRenderBrief = () => {};
+    a.w.pwaBriefSelectDate = () => {};
+    new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js', 'pwa_card_mounts.js'), 'utf8')).runInContext(a.vmc);
+    a.w.PwaHome.open();
+    await flush();
+    a.w.PwaHome.showCard('day', { date: 'today' });
+    await flush();
+    const hostA = a.w.document.querySelector('#pwa-home .ah-card-host');
+    const overlayA = a.w.document.querySelector('#pwa-home .ah-sheet-overlay');
+    const sheetBodyA = a.w.document.querySelector('#pwa-home .ah-sheet-body');
+    Object.defineProperty(hostA, 'clientHeight', { configurable: true, get: () => 240 });
+    Object.defineProperty(hostA, 'scrollHeight', { configurable: true, get: () => 520 });
+    a.w.dispatchEvent(new a.w.Event('resize'));
+    await flush();
+    hostA.querySelector('.pwa-brief-schedule h3').click();
+    await flush();
+    const answerBeforeRefresh = {
+      sheetOpen: !overlayA.hidden,
+      hasOld: sheetBodyA.textContent.includes('Old row'),
+      hostEmpty: hostA.childElementCount === 0,
+    };
+    a.w.PwaCardMounts.render('brief', () => {
+      srcA.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day · 2 things</h3>'
+        + '<div class="pwa-brief-day"><div data-kind="event" data-title="Fresh row">Fresh row</div>'
+        + '<div data-kind="event" data-title="Added row">Added row</div></div></section>';
+    });
+    await flush();
+    const answerAfterRefresh = {
+      sheetOpen: !overlayA.hidden,
+      hasFresh: sheetBodyA.textContent.includes('Fresh row') && sheetBodyA.textContent.includes('Added row'),
+      hasOld: sheetBodyA.textContent.includes('Old row'),
+      hostEmpty: hostA.childElementCount === 0,
+      scheduleCount: a.w.document.querySelectorAll('.pwa-brief-schedule').length,
+    };
+    a.w.document.querySelector('#pwa-home .ah-sheet-close').click();
+    await flush(50);
+    const answerAfterClose = {
+      sheetHidden: overlayA.hidden,
+      sheetEmpty: sheetBodyA.childElementCount === 0,
+      hostHasFresh: hostA.textContent.includes('Fresh row') && hostA.textContent.includes('Added row'),
+    };
+    a.w.PwaCardMounts.render('brief', () => {
+      srcA.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day · 1 thing</h3>'
+        + '<div class="pwa-brief-day"><div data-kind="event" data-title="Post-close row">Post-close row</div></div></section>';
+    });
+    await flush();
+    const answerRefreshAfterClose = {
+      hostHasPostClose: hostA.textContent.includes('Post-close row'),
+      sheetEmpty: sheetBodyA.childElementCount === 0,
+    };
+
+    // Part B: greeting sheet open -> real PwaCardMounts.render + onBriefUpdated same candidate -> Back -> summary host
+    const b = fresh({ realHousehold: true });
+    const srcB = b.w.document.getElementById('myday-content');
+    srcB.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day</h3>'
+      + '<div class="pwa-brief-day"><div data-kind="event" data-title="Morning row">Morning row</div></div></section>';
+    let dynamicNeeds = [];
+    b.w.pwaNeedsYou = () => dynamicNeeds;
+    b.w.pwaRenderBrief = () => {};
+    b.w.pwaBriefSelectDate = () => {};
+    new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js', 'pwa_card_mounts.js'), 'utf8')).runInContext(b.vmc);
+    b.w.PwaHome.open();
+    await flush();
+    const gHost = b.w.document.querySelector('#pwa-home .ah-greeting-card-host');
+    const overlayB = b.w.document.querySelector('#pwa-home .ah-sheet-overlay');
+    const sheetBodyB = b.w.document.querySelector('#pwa-home .ah-sheet-body');
+    Object.defineProperty(gHost, 'clientHeight', { configurable: true, get: () => 240 });
+    Object.defineProperty(gHost, 'scrollHeight', { configurable: true, get: () => 520 });
+    b.w.dispatchEvent(new b.w.Event('resize'));
+    await flush();
+    gHost.querySelector('.pwa-brief-schedule h3').click();
+    await flush();
+    const greetingBeforeRefresh = {
+      sheetOpen: !overlayB.hidden,
+      hasMorning: sheetBodyB.textContent.includes('Morning row'),
+      hostEmpty: gHost.childElementCount === 0,
+    };
+    b.w.PwaCardMounts.render('brief', () => {
+      srcB.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day</h3>'
+        + '<div class="pwa-brief-day"><div data-kind="event" data-title="Updated morning">Updated morning</div></div></section>';
+      b.w.PwaHome.onBriefUpdated();
+    });
+    await flush();
+    const greetingAfterRenderRefresh = {
+      sheetOpen: !overlayB.hidden,
+      hasUpdated: sheetBodyB.textContent.includes('Updated morning'),
+      hostEmpty: gHost.childElementCount === 0,
+      scheduleCount: b.w.document.querySelectorAll('.pwa-brief-schedule').length,
+    };
+    b.w.PwaHome.onBriefUpdated();
+    await flush();
+    const greetingAfterDirectUpdate = {
+      sheetOpen: !overlayB.hidden,
+      hasUpdated: sheetBodyB.textContent.includes('Updated morning'),
+      hostEmpty: gHost.childElementCount === 0,
+    };
+    const popBack = nextPop(b.w);
+    b.w.history.back();
+    await popBack;
+    await flush();
+    const greetingAfterBack = {
+      sheetHidden: overlayB.hidden,
+      sheetEmpty: sheetBodyB.childElementCount === 0,
+      hostHasUpdated: gHost.textContent.includes('Updated morning'),
+    };
+    // Reopen greeting sheet, then change candidate -> sheet closes cleanly and new candidate mounts
+    gHost.querySelector('.pwa-brief-schedule h3').click();
+    await flush();
+    const reopenedBeforeChange = !overlayB.hidden;
+    dynamicNeeds = [{ kind: 'review', title: 'Pip finished Dishes' }];
+    b.w.PwaCardMounts.render('brief', () => {
+      srcB.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day</h3>'
+        + '<div class="pwa-brief-day"></div></section>'
+        + '<section class="pwa-brief-needs"><h3>Needs you</h3><div>Pip finished Dishes</div></section>';
+      b.w.PwaHome.onBriefUpdated();
+    });
+    await flush(50);
+    const greetingAfterCandidateChange = {
+      reopenedBeforeChange,
+      sheetHidden: overlayB.hidden,
+      activeCard: b.w.document.getElementById('pwa-home').dataset.activeCard || '',
+      hostHasNeeds: gHost.textContent.includes('Pip finished Dishes'),
+    };
+
+    return {
+      answerBeforeRefresh, answerAfterRefresh, answerAfterClose, answerRefreshAfterClose,
+      greetingBeforeRefresh, greetingAfterRenderRefresh, greetingAfterDirectUpdate,
+      greetingAfterBack, greetingAfterCandidateChange,
+      errors: a.ctx.errors.concat(b.ctx.errors),
+    };
+  },
+
+  async clipped_card_keyboard_expand_button_and_focus_return() {
+    const { w, ctx } = fresh();
+    const style = w.document.createElement('style');
+    style.textContent = fs.readFileSync(homePath.replace('pwa_home.js', 'pwa_shell.css'), 'utf8');
+    w.document.head.appendChild(style);
+    let mountedEl = null;
+    w.PwaCards.register('lists', {
+      mount(host) {
+        const card = w.document.createElement('div');
+        card.className = 'stub-lists-card';
+        const body = w.document.createElement('div');
+        body.className = 'stub-lists-body';
+        body.textContent = 'Groceries list';
+        card.append(body);
+        host.append(card);
+        mountedEl = card;
+        return () => card.remove();
+      },
+    });
+    w.PwaHome.open();
+    await flush();
+    w.PwaHome.showCard('lists', {});
+    await flush();
+
+    const host = w.document.querySelector('#pwa-home .ah-card-host');
+    const overlay = w.document.querySelector('#pwa-home .ah-sheet-overlay');
+    const sheetBody = w.document.querySelector('#pwa-home .ah-sheet-body');
+    const titleEl = w.document.querySelector('#pwa-home .ah-sheet-title');
+    const expandBtn = host.closest('.ah-card-frame')?.querySelector('.ah-card-expand') || null;
+    let mockClientH = 160;
+    let mockScrollH = 160;
+    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => mockClientH });
+    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => mockScrollH });
+    w.dispatchEvent(new w.Event('resize'));
+    await flush();
+    const unclippedState = {
+      hasBtn: !!expandBtn,
+      tag: expandBtn ? expandBtn.tagName : '',
+      hidden: expandBtn ? expandBtn.hidden : true,
+    };
+
+    // Clip card -> button appears at fade with proper label & 44px target
+    mockClientH = 240;
+    mockScrollH = 520;
+    w.dispatchEvent(new w.Event('resize'));
+    await flush();
+    const cs = expandBtn ? w.getComputedStyle(expandBtn) : null;
+    const clippedState = {
+      hidden: expandBtn ? expandBtn.hidden : true,
+      atFade: !!(expandBtn && expandBtn.classList.contains('is-at-fade')),
+      label: expandBtn ? (expandBtn.getAttribute('aria-label') || '') : '',
+      text: expandBtn ? expandBtn.textContent.trim() : '',
+      minH: cs ? parseFloat(cs.minHeight) : 0,
+      minW: cs ? parseFloat(cs.minWidth) : 0,
+    };
+
+    // Keyboard Enter on the button opens the sheet; Escape returns focus to the button
+    expandBtn.focus();
+    expandBtn.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    const afterEnter = {
+      sheetOpen: !overlay.hidden,
+      sameNodeInSheet: sheetBody.firstElementChild === mountedEl,
+      titleFocused: w.document.activeElement === titleEl,
+    };
+    w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await flush(50);
+    const afterEscape = {
+      sheetHidden: overlay.hidden,
+      sameNodeReturned: host.firstElementChild === mountedEl,
+      focusReturned: w.document.activeElement === expandBtn,
+    };
+
+    // Keyboard Space on the button opens the sheet; close button returns focus to the button
+    expandBtn.dispatchEvent(new w.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    await flush();
+    const afterSpace = {
+      sheetOpen: !overlay.hidden,
+      sameNodeInSheet: sheetBody.firstElementChild === mountedEl,
+    };
+    w.document.querySelector('#pwa-home .ah-sheet-close').click();
+    await flush(50);
+    const afterCloseBtn = {
+      sheetHidden: overlay.hidden,
+      sameNodeReturned: host.firstElementChild === mountedEl,
+      focusReturned: w.document.activeElement === expandBtn,
+    };
+
+    // Tap-anywhere on non-interactive div still works
+    mountedEl.querySelector('.stub-lists-body').click();
+    await flush();
+    const tapStillWorks = !overlay.hidden && sheetBody.firstElementChild === mountedEl;
+    w.document.querySelector('#pwa-home .ah-sheet-close').click();
+    await flush(50);
+
+    return {
+      unclippedState, clippedState, afterEnter, afterEscape, afterSpace, afterCloseBtn, tapStillWorks,
+      errors: ctx.errors,
+    };
+  },
+
+  async greeting_why_reachable_in_sheet_even_when_unclipped() {
+    const now = new Date();
+    const rel = mins => new Date(now.getTime() + mins * 60000).toISOString();
+    const { w, ctx } = fresh({
+      rows: [{ kind: 'drive', start: rel(26), end: rel(56), title: 'Moonkite practice', eventId: 'ev1', state: '', allDay: false }],
+    });
+    let driveEl = null;
+    w.PwaCards.register('drive', {
+      mount(host) {
+        const d = w.document.createElement('div');
+        d.className = 'stub-short-drive';
+        d.textContent = 'Leave at 8:38 AM for Moonkite practice';
+        host.append(d);
+        driveEl = d;
+        return () => d.remove();
+      },
+    });
+    w.PwaCards.register('lists', {
+      mount(host) {
+        const d = w.document.createElement('div');
+        d.className = 'stub-clipped-lists';
+        d.textContent = 'Groceries';
+        host.append(d);
+        return () => d.remove();
+      },
+    });
+    w.PwaHome.open();
+    await flush();
+
+    const gHost = w.document.querySelector('#pwa-home .ah-greeting-card-host');
+    const gBtn = gHost.closest('.ah-card-frame')?.querySelector('.ah-card-expand') || null;
+    const overlay = w.document.querySelector('#pwa-home .ah-sheet-overlay');
+    const sheetBody = w.document.querySelector('#pwa-home .ah-sheet-body');
+    const sheetWhy = w.document.querySelector('#pwa-home .ah-sheet-why');
+    Object.defineProperty(gHost, 'clientHeight', { configurable: true, get: () => 160 });
+    Object.defineProperty(gHost, 'scrollHeight', { configurable: true, get: () => 160 });
+    w.dispatchEvent(new w.Event('resize'));
+    await flush();
+
+    const atRest = {
+      whyRowHidden: !!w.document.querySelector('#pwa-home .ah-why-row')?.hidden,
+      hostClipped: gHost.classList.contains('is-clipped'),
+      btnVisible: !!(gBtn && !gBtn.hidden),
+      btnAtFade: !!(gBtn && gBtn.classList.contains('is-at-fade')),
+      btnText: gBtn ? gBtn.textContent.trim() : '',
+      btnLabel: gBtn ? (gBtn.getAttribute('aria-label') || '') : '',
+    };
+
+    // Open unclipped greeting card via keyboard Enter on the button -> sheet shows "Why this card: drive in 26 min"
+    gBtn.focus();
+    gBtn.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    const inGreetingSheet = {
+      sheetOpen: !overlay.hidden,
+      sameNode: sheetBody.firstElementChild === driveEl,
+      whyHidden: sheetWhy ? sheetWhy.hidden : true,
+      whyText: sheetWhy ? sheetWhy.textContent.trim() : '',
+    };
+
+    w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await flush(50);
+    const afterGreetingClose = {
+      sheetHidden: overlay.hidden,
+      whyHidden: sheetWhy ? sheetWhy.hidden : true,
+      focusReturned: w.document.activeElement === gBtn,
+    };
+
+    // Answer card sheet must NOT show a greeting why line
+    w.PwaHome.showCard('lists', {});
+    await flush();
+    const aHost = w.document.querySelector('#pwa-home .ah-card-host');
+    const aBtn = aHost.closest('.ah-card-frame')?.querySelector('.ah-card-expand') || null;
+    Object.defineProperty(aHost, 'clientHeight', { configurable: true, get: () => 240 });
+    Object.defineProperty(aHost, 'scrollHeight', { configurable: true, get: () => 520 });
+    w.dispatchEvent(new w.Event('resize'));
+    await flush();
+    aBtn.focus();
+    aBtn.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    const inAnswerSheet = {
+      sheetOpen: !overlay.hidden,
+      whyHidden: sheetWhy ? sheetWhy.hidden : true,
+      whyText: sheetWhy ? sheetWhy.textContent.trim() : '',
+    };
+    w.document.querySelector('#pwa-home .ah-sheet-close').click();
+    await flush(50);
+
+    return { atRest, inGreetingSheet, afterGreetingClose, inAnswerSheet, errors: ctx.errors };
+  },
 };
 
 (async () => {
@@ -2588,6 +2917,9 @@ CASES = [
     'carried_nits_track_offer_early_return_and_remote_error_no_refresh',
     'visual_viewport_keyboard_inset_focus_blur_noise_and_missing',
     'sheet_title_sr_only_when_card_header_repeats_title',
+    'sheet_keeps_live_brief_refresh_and_greeting_sheet_survives_update',
+    'clipped_card_keyboard_expand_button_and_focus_return',
+    'greeting_why_reachable_in_sheet_even_when_unclipped',
 ]
 
 _RESULT = {}
@@ -3327,6 +3659,73 @@ def scenario_sheet_title_sr_only_when_card_header_repeats_title():
         'sheetHasSrClass': False,
         'titleFocused': True,
     }, f"non-repeating lists sheet title was wrongly hidden: {r['listsSheet']}")
+
+
+def scenario_sheet_keeps_live_brief_refresh_and_greeting_sheet_survives_update():
+    r = _case('sheet_keeps_live_brief_refresh_and_greeting_sheet_survives_update')
+    if r is None:
+        return
+    check(r['answerBeforeRefresh'] == {'sheetOpen': True, 'hasOld': True, 'hostEmpty': True},
+          f"answer day sheet failed to open: {r['answerBeforeRefresh']}")
+    check(r['answerAfterRefresh'] == {
+        'sheetOpen': True, 'hasFresh': True, 'hasOld': False, 'hostEmpty': True, 'scheduleCount': 1,
+    }, f"open answer day sheet lost live brief refresh: {r['answerAfterRefresh']}")
+    check(r['answerAfterClose'] == {'sheetHidden': True, 'sheetEmpty': True, 'hostHasFresh': True},
+          f"closing answer sheet did not return refreshed day to summary host: {r['answerAfterClose']}")
+    check(r['answerRefreshAfterClose'] == {'hostHasPostClose': True, 'sheetEmpty': True},
+          f"post-close brief refresh did not land in summary host: {r['answerRefreshAfterClose']}")
+    check(r['greetingBeforeRefresh'] == {'sheetOpen': True, 'hasMorning': True, 'hostEmpty': True},
+          f"greeting day sheet failed to open: {r['greetingBeforeRefresh']}")
+    check(r['greetingAfterRenderRefresh'] == {
+        'sheetOpen': True, 'hasUpdated': True, 'hostEmpty': True, 'scheduleCount': 1,
+    }, f"greeting sheet did not survive render+onBriefUpdated: {r['greetingAfterRenderRefresh']}")
+    check(r['greetingAfterDirectUpdate'] == {'sheetOpen': True, 'hasUpdated': True, 'hostEmpty': True},
+          f"greeting sheet closed on direct onBriefUpdated with same candidate: {r['greetingAfterDirectUpdate']}")
+    check(r['greetingAfterBack'] == {'sheetHidden': True, 'sheetEmpty': True, 'hostHasUpdated': True},
+          f"Back did not return refreshed greeting card to summary host: {r['greetingAfterBack']}")
+    check(r['greetingAfterCandidateChange'] == {
+        'reopenedBeforeChange': True, 'sheetHidden': True, 'activeCard': 'needs_you', 'hostHasNeeds': True,
+    }, f"changed greeting candidate did not close sheet cleanly and mount replacement: {r['greetingAfterCandidateChange']}")
+
+
+def scenario_clipped_card_keyboard_expand_button_and_focus_return():
+    r = _case('clipped_card_keyboard_expand_button_and_focus_return')
+    if r is None:
+        return
+    check(r['unclippedState'] == {'hasBtn': True, 'tag': 'BUTTON', 'hidden': True},
+          f"expand button should exist and stay hidden when unclipped: {r['unclippedState']}")
+    c = r['clippedState']
+    check(c['hidden'] is False and c['atFade'] is True and c['label'] == 'Show all of Lists'
+          and c['text'] != '' and c['minH'] >= 44 and c['minW'] >= 44,
+          f"clipped expand button metadata/target wrong: {c}")
+    check(r['afterEnter'] == {'sheetOpen': True, 'sameNodeInSheet': True, 'titleFocused': True},
+          f"Enter on expand button did not open sheet: {r['afterEnter']}")
+    check(r['afterEscape'] == {'sheetHidden': True, 'sameNodeReturned': True, 'focusReturned': True},
+          f"Escape did not close sheet and return focus to expand button: {r['afterEscape']}")
+    check(r['afterSpace'] == {'sheetOpen': True, 'sameNodeInSheet': True},
+          f"Space on expand button did not open sheet: {r['afterSpace']}")
+    check(r['afterCloseBtn'] == {'sheetHidden': True, 'sameNodeReturned': True, 'focusReturned': True},
+          f"Close button did not return focus to expand button: {r['afterCloseBtn']}")
+    check(r['tapStillWorks'] is True, "tap-anywhere expansion stopped working")
+
+
+def scenario_greeting_why_reachable_in_sheet_even_when_unclipped():
+    r = _case('greeting_why_reachable_in_sheet_even_when_unclipped')
+    if r is None:
+        return
+    rest = r['atRest']
+    check(rest['whyRowHidden'] is True and rest['hostClipped'] is False
+          and rest['btnVisible'] is True and rest['btnAtFade'] is False
+          and rest['btnText'] != '' and 'Drive' in rest['btnLabel'],
+          f"unclipped greeting card at rest wrong: {rest}")
+    gs = r['inGreetingSheet']
+    check(gs['sheetOpen'] is True and gs['sameNode'] is True
+          and gs['whyHidden'] is False and gs['whyText'] == 'Why this card: drive in 26 min',
+          f"greeting sheet did not show why reason: {gs}")
+    check(r['afterGreetingClose'] == {'sheetHidden': True, 'whyHidden': True, 'focusReturned': True},
+          f"closing greeting sheet did not hide why or restore focus: {r['afterGreetingClose']}")
+    check(r['inAnswerSheet'] == {'sheetOpen': True, 'whyHidden': True, 'whyText': ''},
+          f"answer card sheet wrongly showed greeting why line: {r['inAnswerSheet']}")
 
 
 if __name__ == '__main__':

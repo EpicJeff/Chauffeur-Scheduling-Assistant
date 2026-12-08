@@ -32,7 +32,7 @@
     }
     function borrow(group, host, find, pending = false) {
         if (!find() && !pending) return null;
-        const a = {group, host, find, owner:selectedMemberId, node:null};
+        const a = {group, host, originHost: host, find, owner:selectedMemberId, node:null};
         adoption = a;
         take(a);
         let restored = false;
@@ -48,7 +48,7 @@
         const a = adoption;
         if (!result?.then) return;
         const finish = () => {
-            if (adoption !== a || a.owner !== selectedMemberId || a.host !== host) return;
+            if (adoption !== a || a.owner !== selectedMemberId || a.originHost !== host) return;
             if (repaint) PwaCardMounts.render(a.group, repaint);
             take(a);
             if (!a.node && !ready()) {
@@ -83,6 +83,15 @@
             if (a) release(a);
             try { return paint(); }
             finally { rendering.delete(group); if (a) take(a); }
+        },
+        retarget(fromHost, toHost) {
+            if (!adoption || !toHost || adoption.owner !== selectedMemberId) return false;
+            if (fromHost && adoption.host !== fromHost) return false;
+            adoption.host = toHost;
+            return true;
+        },
+        owns(host) {
+            return !!(adoption && host && adoption.host === host && adoption.owner === selectedMemberId);
         },
     };
     function prepare(view, paint) {

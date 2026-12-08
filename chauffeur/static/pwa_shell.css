@@ -1193,10 +1193,26 @@ html[data-audience="adult"] #pwa-home .ah-greeting-see-link {
   font-weight: 600;
   cursor: pointer;
 }
+html[data-audience="adult"] #pwa-home .ah-card-frame {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+html[data-audience="adult"] #pwa-home .ah-card-frame:has(> .ah-card-expand:not([hidden]):not(.is-at-fade)) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+html[data-audience="adult"] #pwa-home .ah-answer-card-frame {
+  margin-top: 24px;
+}
+html[data-audience="adult"] #pwa-home .ah-answer-card-frame:has(> .ah-card-host[hidden]) {
+  display: none;
+}
 html[data-audience="adult"] #pwa-home .ah-card-host {
   width: 100%;
   min-width: 0;
-  margin-top: 24px;
+  margin-top: 0;
 }
 html[data-audience="adult"] #pwa-home .ah-summary-host {
   position: relative;
@@ -1230,10 +1246,41 @@ html[data-audience="adult"] #pwa-home .ah-summary-host.is-clipped::after {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 54px;
+  height: 76px;
   pointer-events: none;
-  background: linear-gradient(to bottom, transparent 0%, var(--pwa-card-raised) 92%);
+  background: linear-gradient(to bottom, transparent 0%, var(--pwa-card-raised) 62%, var(--pwa-card-raised) 100%);
   border-radius: 0 0 var(--pwa-radius) var(--pwa-radius);
+}
+html[data-audience="adult"] #pwa-home .ah-card-expand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  min-width: 44px;
+  margin: 2px auto 0;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--pwa-msg-muted);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+html[data-audience="adult"] #pwa-home .ah-card-expand.is-at-fade {
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  z-index: 2;
+  margin: 0;
+  padding: 10px 12px 0;
+  color: var(--pwa-accent);
+}
+html[data-audience="adult"] #pwa-home .ah-card-expand:focus-visible {
+  outline: 2px solid var(--pwa-accent);
+  outline-offset: -3px;
 }
 html[data-audience="adult"] #pwa-home .pwa-brief-fade.is-collapsed {
   max-height: none;
@@ -2355,6 +2402,17 @@ html[data-audience="adult"] #pwa-home .ah-sheet-close {
   padding: 0;
   cursor: pointer;
 }
+html[data-audience="adult"] #pwa-home .ah-sheet-why {
+  margin: -6px 0 12px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.38;
+  color: var(--pwa-msg-muted);
+  flex-shrink: 0;
+}
+html[data-audience="adult"] #pwa-home .ah-sheet.has-sr-title .ah-sheet-why {
+  margin: 0 0 10px;
+}
 html[data-audience="adult"] #pwa-home .ah-sheet-body {
   flex: 1;
   min-height: 0;
@@ -2381,7 +2439,7 @@ html[data-audience="adult"] #pwa-home .ah-sheet-body .ah-built-card {
     max-height: 244px;
   }
   html[data-audience="adult"] #pwa-home .ah-carousel,
-  html[data-audience="adult"] #pwa-home .ah-card-host {
+  html[data-audience="adult"] #pwa-home .ah-answer-card-frame {
     margin-top: 18px;
   }
   html[data-audience="adult"] #pwa-home .ah-dock {
@@ -2413,7 +2471,7 @@ html[data-audience="adult"] #pwa-home.ah-kb-open .ah-beat {
   margin-top: 8px;
 }
 html[data-audience="adult"] #pwa-home.ah-kb-open .ah-carousel,
-html[data-audience="adult"] #pwa-home.ah-kb-open .ah-card-host {
+html[data-audience="adult"] #pwa-home.ah-kb-open .ah-answer-card-frame {
   margin-top: 12px;
 }
 html[data-audience="adult"] #pwa-home.ah-kb-open .ah-summary-host {

@@ -40,7 +40,7 @@ class MountTests(unittest.TestCase):
     def test_catalog_adoption_and_messages_show(self):
         template = (ROOT / 'templates/app.html').read_text(encoding='utf-8')
         functions = '\n'.join(function_body(template, name)
-                              for name in ('renderCard', 'showAppCard'))
+                              for name in ('renderCard', 'personalArgyleThreadId', 'showAppCard'))
         household = (ROOT / 'static/pwa_household.js').read_text(encoding='utf-8')
         builders = '\n'.join(function_body(household, name) for name in (
             'pwaMountHouseScreen', 'pwaAdoptHouseNode', 'pwaAdoptProjectsNode',

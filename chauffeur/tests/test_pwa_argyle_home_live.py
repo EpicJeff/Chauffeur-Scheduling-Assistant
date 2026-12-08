@@ -186,6 +186,34 @@ def run():
             page.evaluate("applyTheme('light')")
             page.wait_for_timeout(120)
 
+            # Greeting card expand button opens sheet via keyboard Enter, reveals "Why this card:",
+            # survives onBriefUpdated(), and Escape returns focus to the expand button.
+            g_expand = page.locator('#pwa-home .ah-carousel .ah-card-expand')
+            assert g_expand.is_visible(), 'greeting expand button not visible'
+            g_expand_box = g_expand.bounding_box()
+            assert g_expand_box and round(g_expand_box['width']) >= 44 and round(g_expand_box['height']) >= 44, g_expand_box
+            assert (g_expand.get_attribute('aria-label') or '').strip(), 'greeting expand button missing aria-label'
+            g_expand.focus()
+            page.keyboard.press('Enter')
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='visible', timeout=5000)
+            sheet_why = page.locator('#pwa-home .ah-sheet-why')
+            assert sheet_why.is_visible(), 'greeting why line not visible in expanded sheet'
+            assert sheet_why.inner_text().strip().startswith('Why this card: '), sheet_why.inner_text()
+            page.evaluate('PwaHome.onBriefUpdated()')
+            page.wait_for_timeout(80)
+            assert page.locator('#pwa-home .ah-sheet-overlay').is_visible(), 'greeting sheet closed on same-candidate onBriefUpdated'
+            assert sheet_why.is_visible(), 'greeting why line disappeared after onBriefUpdated'
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(100)
+                assert_skin(page, '#pwa-home .ah-sheet', 'argyle-home-greeting-sheet-why-' + theme)
+                shot(output, f'argyle-home-greeting-sheet-why-{theme}.png', page)
+            page.evaluate("applyTheme('light')")
+            page.wait_for_timeout(100)
+            page.keyboard.press('Escape')
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
+            assert page.evaluate("document.activeElement === document.querySelector('#pwa-home .ah-carousel .ah-card-expand')"), 'Escape did not return focus to greeting expand button'
+
             # 3. "my day" instant card (no DM POST); asked text faint in field; summary clip -> sheet open/close
             dm_posts = []
             page.on('request', lambda req: dm_posts.append(req.url)
@@ -216,8 +244,54 @@ def run():
             page.evaluate("applyTheme('light')")
             page.wait_for_timeout(120)
 
-            # Summary clip: tapping non-interactive heading opens bottom sheet holding the SAME node; x returns it
+            # Summary clip: real labelled expand button (>=44px) opens sheet via keyboard Enter/Space,
+            # returns focus on Escape/x, and live brief refreshes land in the open sheet.
             page.wait_for_function("document.querySelector('#pwa-home .ah-card-host')?.classList.contains('is-clipped')", timeout=5000)
+            a_expand = page.locator('#pwa-home .ah-answer-card-frame .ah-card-expand')
+            assert a_expand.is_visible(), 'clipped answer card expand button not visible'
+            assert a_expand.get_attribute('aria-label') == 'Show all of Your day', a_expand.get_attribute('aria-label')
+            a_expand_box = a_expand.bounding_box()
+            assert a_expand_box and round(a_expand_box['width']) >= 44 and round(a_expand_box['height']) >= 44, a_expand_box
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(100)
+                assert_skin(page, '#pwa-home', 'argyle-home-clipped-expand-' + theme)
+                shot(output, f'argyle-home-clipped-expand-{theme}.png', page)
+            page.evaluate("applyTheme('light')")
+            page.wait_for_timeout(100)
+
+            page.evaluate("window.__t15DayNode = document.querySelector('#pwa-home .ah-card-host .pwa-brief-schedule')")
+            a_expand.focus()
+            page.keyboard.press('Enter')
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='visible', timeout=5000)
+            assert page.evaluate("document.querySelector('#pwa-home .ah-sheet-body .pwa-brief-schedule') === window.__t15DayNode"), 'keyboard Enter sheet did not move the same mounted node'
+            assert not page.locator('#pwa-home .ah-sheet-why').is_visible(), 'answer sheet should not show greeting why line'
+            page.keyboard.press('Escape')
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
+            assert page.evaluate("document.querySelector('#pwa-home .ah-card-host .pwa-brief-schedule') === window.__t15DayNode"), 'Escape did not return the same node'
+            assert page.evaluate("document.activeElement === document.querySelector('#pwa-home .ah-answer-card-frame .ah-card-expand')"), 'Escape did not return focus to answer expand button'
+
+            # Space opens sheet too; live pwaRenderBrief(true) refreshes inside the open sheet
+            page.keyboard.press('Space')
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='visible', timeout=5000)
+            page.evaluate('pwaRenderBrief(true)')
+            page.wait_for_selector('#pwa-home .ah-sheet-body .pwa-brief-schedule .pwa-brief-day', timeout=10000)
+            assert page.locator('#pwa-home .ah-sheet-overlay').is_visible(), 'sheet closed during live brief refresh'
+            assert page.evaluate("document.querySelector('#pwa-home .ah-card-host').childElementCount === 0"), 'summary host not empty while sheet is open after refresh'
+            assert page.locator('.pwa-brief-schedule').count() == 1, 'live brief refresh duplicated schedule'
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(100)
+                assert_skin(page, '#pwa-home .ah-sheet', 'argyle-home-sheet-refreshed-' + theme)
+                shot(output, f'argyle-home-sheet-refreshed-{theme}.png', page)
+            page.evaluate("applyTheme('light')")
+            page.wait_for_timeout(100)
+            page.locator('#pwa-home .ah-sheet-close').click()
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
+            assert page.locator('#pwa-home .ah-card-host .pwa-brief-schedule .pwa-brief-day').is_visible(), 'refreshed day did not return to summary host on close'
+            assert page.evaluate("document.activeElement === document.querySelector('#pwa-home .ah-answer-card-frame .ah-card-expand')"), 'Close button did not return focus to answer expand button'
+
+            # Tap-anywhere on non-interactive heading still opens bottom sheet holding the SAME node; x returns it
             page.evaluate("window.__t15DayNode = document.querySelector('#pwa-home .ah-card-host .pwa-brief-schedule')")
             page.locator('#pwa-home .ah-card-host .pwa-brief-schedule h3').click()
             page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='visible', timeout=5000)

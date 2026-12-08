@@ -207,7 +207,7 @@
     }
 
     function unmountCard() {
-        closeCardSheet({ skipHistory: false });
+        closeCardSheet({ skipHistory: false, restoreFocus: false });
         const fn = activeRestore;
         activeRestore = null;
         if (typeof fn === 'function') {
@@ -219,10 +219,12 @@
             if (gHost) {
                 gHost.replaceChildren();
                 gHost.classList.remove('is-clipped', 'ah-host-framed');
+                syncCardExpandButton(gHost, false);
             }
             if (aHost) {
                 aHost.replaceChildren();
                 aHost.classList.remove('is-clipped', 'ah-host-framed');
+                syncCardExpandButton(aHost, false);
             }
         }
     }
@@ -463,16 +465,67 @@
         return !first.matches('.ah-built-card, .pwa-hero, .ah-fallback-card, .ah-built-proposal-slot, .bg-gray-900, [data-study-eve]');
     }
 
+    function expandButtonFor(host) {
+        if (!host) return null;
+        const frame = host.closest('.ah-card-frame');
+        return frame ? frame.querySelector('.ah-card-expand') : null;
+    }
+
+    function cardExpandTitle(host) {
+        return activeCardTitle()
+            || host?.querySelector('h1, h2, h3, .font-bold')?.textContent?.trim()
+            || 'this card';
+    }
+
+    function greetingCardWhyReason(host) {
+        if (!root || !host || mode !== 'greeting' || host !== q('.ah-greeting-card-host')) return '';
+        return activeCard && activeCard.whyReason ? String(activeCard.whyReason).trim() : '';
+    }
+
+    function syncCardExpandButton(host, clipped) {
+        const btn = expandButtonFor(host);
+        if (!btn) return;
+        const sheetOpenHere = !!(sheetState && sheetState.sourceHost === host);
+        const hasContent = !!(host && !host.hidden && host.hasChildNodes());
+        if (sheetOpenHere || !hasContent) {
+            btn.hidden = true;
+            btn.classList.remove('is-at-fade');
+            return;
+        }
+        const whyReason = greetingCardWhyReason(host);
+        if (clipped) {
+            const title = cardExpandTitle(host);
+            btn.hidden = false;
+            btn.classList.add('is-at-fade');
+            btn.textContent = 'Show all ›';
+            btn.setAttribute('aria-label', `Show all of ${title}`);
+        } else if (whyReason) {
+            const title = cardExpandTitle(host);
+            btn.hidden = false;
+            btn.classList.remove('is-at-fade');
+            btn.textContent = 'Why this card ›';
+            btn.setAttribute('aria-label', `Why this card — ${title}`);
+        } else {
+            btn.hidden = true;
+            btn.classList.remove('is-at-fade');
+        }
+    }
+
     function syncCardClip(host) {
         if (!host) return false;
-        if (sheetState && sheetState.sourceHost === host) return false;
+        if (sheetState && sheetState.sourceHost === host) {
+            syncCardExpandButton(host, false);
+            return false;
+        }
         if (host.hidden || !host.hasChildNodes()) {
             host.classList.remove('is-clipped', 'ah-host-framed');
+            syncCardExpandButton(host, false);
             return false;
         }
         host.classList.toggle('ah-host-framed', needsCardFrame(host));
         const clipped = host.clientHeight > 0 && host.scrollHeight > host.clientHeight + 4;
         host.classList.toggle('is-clipped', clipped);
+        syncCardExpandButton(host, clipped);
         return clipped;
     }
 
@@ -517,7 +570,16 @@
         return false;
     }
 
-    function openCardSheet(sourceHost) {
+    function syncSheetWhy(sourceHost) {
+        const whyEl = q('.ah-sheet-why');
+        if (!whyEl) return;
+        const isGreeting = !!(sourceHost && sourceHost === q('.ah-greeting-card-host'));
+        const reason = isGreeting && activeCard && activeCard.whyReason ? String(activeCard.whyReason).trim() : '';
+        whyEl.textContent = reason ? `Why this card: ${reason}` : '';
+        whyEl.hidden = !reason;
+    }
+
+    function openCardSheet(sourceHost, openerEl = null) {
         if (!root || !sourceHost || sheetState) return false;
         const nodes = Array.from(sourceHost.childNodes);
         if (!nodes.length) return false;
@@ -532,11 +594,15 @@
         const framed = needsCardFrame(sourceHost);
         sheetBody.classList.toggle('ah-sheet-framed', framed);
         sheetBody.classList.toggle('ah-sheet-chat', !activeCard);
+        const opener = openerEl || document.activeElement;
         mutate(() => {
             sheetBody.replaceChildren(...nodes);
         });
-        const st = { sourceHost, pushedHistory: false, opener: document.activeElement };
+        window.PwaCardMounts?.retarget?.(sourceHost, sheetBody);
+        const st = { sourceHost, pushedHistory: false, opener };
         sheetState = st;
+        syncCardExpandButton(sourceHost, false);
+        syncSheetWhy(sourceHost);
         overlay.hidden = false;
         root.classList.add('has-sheet');
         const hideTitle = cardStartsWithSheetTitle(sheetBody, sheetTitle);
@@ -555,7 +621,7 @@
         return true;
     }
 
-    function closeCardSheet({ fromPop = false, skipHistory = false } = {}) {
+    function closeCardSheet({ fromPop = false, skipHistory = false, restoreFocus = true } = {}) {
         if (!sheetState || !root) return;
         const st = sheetState;
         sheetState = null;
@@ -563,6 +629,8 @@
         const sheet = q('.ah-sheet');
         const sheetBody = q('.ah-sheet-body');
         const titleEl = q('.ah-sheet-title');
+        const whyEl = q('.ah-sheet-why');
+        window.PwaCardMounts?.retarget?.(sheetBody, st.sourceHost);
         if (sheetBody && sheetBody.hasChildNodes() && st.sourceHost) {
             mutate(() => {
                 st.sourceHost.append(...Array.from(sheetBody.childNodes));
@@ -574,9 +642,17 @@
         }
         if (titleEl) titleEl.classList.remove('ah-sr-only');
         if (sheet) sheet.classList.remove('has-sr-title');
+        if (whyEl) {
+            whyEl.textContent = '';
+            whyEl.hidden = true;
+        }
         if (overlay) overlay.hidden = true;
         root.classList.remove('has-sheet');
         scheduleCardClip();
+        if (restoreFocus && st.opener && st.opener !== document.body && st.opener.isConnected
+            && !st.opener.hidden && !st.opener.closest('[hidden]') && typeof st.opener.focus === 'function') {
+            try { st.opener.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
+        }
         if (st.pushedHistory && !fromPop && !skipHistory) {
             pendingSheetBack++;
             try { history.back(); } catch (_) { pendingSheetBack = Math.max(0, pendingSheetBack - 1); }
@@ -1339,8 +1415,9 @@
         const greet = typeof pwaGreeting === 'function'
             ? pwaGreeting(now.getHours(), me && me.name)
             : { word: 'Hello', first: (me && me.name ? me.name.split(/\s+/)[0] : 'there') };
+        const whyReason = greetingWhyReason(active);
         q('.ah-greeting-line').textContent = summary || active.why || `${greet.word}, ${greet.first}.`;
-        q('.ah-why-text').textContent = `Why: ${greetingWhyReason(active)}`;
+        q('.ah-why-text').textContent = `Why: ${whyReason}`;
 
         // Keep why row, dots, and carousel peek hidden by default (calm screen).
         const hint = q('.ah-runner-hint');
@@ -1373,8 +1450,12 @@
         const greetingHost = q('.ah-greeting-card-host');
         const prevKey = activeCard ? candidateKey(activeCard) : null;
         const nextKey = candidateKey(active);
+        const sheetOpenForGreeting = !!(sheetState && sheetState.sourceHost === greetingHost);
+        const liveHost = sheetOpenForGreeting ? q('.ah-sheet-body') : greetingHost;
+        const hostHasLiveMount = !!(liveHost && (liveHost.hasChildNodes() || window.PwaCardMounts?.owns?.(liveHost)));
+        const sameMounted = !!(activeRestore && activeCard && prevKey === nextKey && hostHasLiveMount);
         if (active.card === 'built_card' && active.builtCard) {
-            if (!activeRestore || !greetingHost.hasChildNodes() || !activeCard || prevKey !== nextKey) {
+            if (!sameMounted) {
                 unmountCard();
                 const title = (active.builtCard.header && active.builtCard.header.title) || 'Insight';
                 const entry = {
@@ -1384,6 +1465,7 @@
                     title,
                     tileTitle: title,
                     why: active.why,
+                    whyReason,
                     builtCard: active.builtCard,
                     keptId: null,
                     offer: active.builtCard.offer || null,
@@ -1393,9 +1475,16 @@
                     greetingHost.replaceChildren(pwaBuiltCardEl(active.builtCard, builtCardOpts(active.builtCard, null, entry)));
                 }
                 activeRestore = () => { greetingHost.replaceChildren(); };
+            } else {
+                activeCard.why = active.why;
+                activeCard.whyReason = whyReason;
+                if (active.builtCard !== activeCard.builtCard) {
+                    activeCard.builtCard = active.builtCard;
+                    redrawActiveBuiltCard();
+                }
             }
         } else {
-            if (!activeRestore || !greetingHost.hasChildNodes() || !activeCard || prevKey !== nextKey) {
+            if (!sameMounted) {
                 mountCatalogCard(greetingHost, active.card, active.params, cardLabel(active.card, active.params), active.why);
             }
             activeCard = {
@@ -1405,9 +1494,11 @@
                 title: cardLabel(active.card, active.params),
                 tileTitle: cardTileTitle(active.card, active.params),
                 why: active.why,
+                whyReason,
                 offer: active.offer || null,
             };
         }
+        if (sheetState && sheetState.sourceHost === greetingHost) syncSheetWhy(greetingHost);
         if (prevKey !== nextKey) contextCleared = false;
         root.dataset.activeCard = active.card;
 
@@ -1957,7 +2048,7 @@
 
     async function startTalk() {
         if (!opened || activeSendTurn !== null || !window.ChauffeurPhoneVoice) return;
-        closeCardSheet();
+        closeCardSheet({ restoreFocus: false });
         const context = currentAskContext();
         closeTray();
         retireDmTurn();
@@ -2117,7 +2208,10 @@
             + '<div class="ah-greeting-offer ah-offer-slot" hidden></div>'
             + '</div>'
             + '<div class="ah-carousel" aria-label="Greeting card">'
-            + '<div class="ah-carousel-active"><div class="ah-greeting-card-host ah-summary-host"></div></div>'
+            + '<div class="ah-carousel-active"><div class="ah-card-frame">'
+            + '<div class="ah-greeting-card-host ah-summary-host"></div>'
+            + '<button type="button" class="ah-card-expand" hidden></button>'
+            + '</div></div>'
             + '<button type="button" class="ah-carousel-peek" aria-hidden="true" tabindex="-1" hidden>'
             + '<span class="ah-peek-icon" aria-hidden="true"></span>'
             + '<span class="ah-peek-copy"><span class="ah-peek-kicker"></span><span class="ah-peek-title"></span></span>'
@@ -2138,7 +2232,10 @@
             + '<button type="button" class="ah-see-card-link" hidden></button>'
             + '<div class="ah-beat-offer ah-offer-slot" hidden></div>'
             + '</section>'
+            + '<div class="ah-card-frame ah-answer-card-frame">'
             + '<div class="ah-card-host ah-summary-host" hidden></div>'
+            + '<button type="button" class="ah-card-expand" hidden></button>'
+            + '</div>'
             + '<article class="ah-bubble" aria-label="Argyle reply" hidden>'
             + '<p class="ah-bubble-kicker" hidden></p>'
             + '<p class="ah-bubble-body" role="status"></p>'
@@ -2195,6 +2292,7 @@
             + '<h2 id="ah-sheet-title" class="ah-sheet-title" tabindex="-1"></h2>'
             + '<button type="button" class="ah-sheet-close" aria-label="Close">×</button>'
             + '</header>'
+            + '<p class="ah-sheet-why" hidden></p>'
             + '<div class="ah-sheet-body"></div>'
             + '</section>'
             + '</div>';
@@ -2317,9 +2415,25 @@
             onCardHostClick(q('.ah-card-host'), event);
         });
 
+        // Expand button (clipped cards & greeting cards with a reason): click, Enter, Space
+        const bindExpandBtn = host => {
+            const btn = expandButtonFor(host);
+            if (!btn) return;
+            const activate = () => openCardSheet(host, btn);
+            btn.addEventListener('click', activate);
+            btn.addEventListener('keydown', event => {
+                if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+                    event.preventDefault();
+                    activate();
+                }
+            });
+        };
+        bindExpandBtn(q('.ah-greeting-card-host'));
+        bindExpandBtn(q('.ah-card-host'));
+
         // Suggestion see <title> > links open the bottom sheet
-        q('.ah-beat .ah-see-card-link').addEventListener('click', () => openCardSheet(q('.ah-card-host')));
-        q('.ah-greeting-see-link').addEventListener('click', () => openCardSheet(q('.ah-greeting-card-host')));
+        q('.ah-beat .ah-see-card-link').addEventListener('click', e => openCardSheet(q('.ah-card-host'), e.currentTarget));
+        q('.ah-greeting-see-link').addEventListener('click', e => openCardSheet(q('.ah-greeting-card-host'), e.currentTarget));
 
         // Bottom sheet close paths: x, backdrop tap, Escape, swipe down
         q('.ah-sheet-close').addEventListener('click', () => closeCardSheet());
@@ -2581,7 +2695,7 @@
 
     function openFullApp(view) {
         const hadSheetHistory = !!(sheetState && sheetState.pushedHistory);
-        if (sheetState) closeCardSheet({ fromPop: true, skipHistory: true });
+        if (sheetState) closeCardSheet({ fromPop: true, skipHistory: true, restoreFocus: false });
         unmountCard();
         if (!opened) {
             if (view && typeof window.setView === 'function') window.setView(view);
