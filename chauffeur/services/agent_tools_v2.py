@@ -8182,7 +8182,7 @@ class HouseDesignTool(BaseModel):
         "add_opening (wall, kind, at, width?=3, sill?, head?); "
         "move_hosted (id, host?, at?, z?, offset?); resize_opening (id, width?, sill?, head?, at?); "
         "add_anchor (kind, host); add_item (asset, host, rotation?, scale?, object_kind?); "
-        "set_object (building,id or list:planting|furniture,id, properties:{pitch?,rotation?,roll?,...}); pitch and roll are degrees, free objects only; send all three orientation values together for a tilt. "
+        "set_object (building,id or list:planting|furniture,id, properties:{pitch?,rotation?,roll?,...}); pitch and roll are degrees, free objects only; send all three orientation values together for a tilt. Hosted legacy tilt can be cleared with pitch:0,roll:0 before changing surfaces; same-surface moves keep working. "
         "place_device (device id from describe of a linked room, anchor or building+host, offset?, "
         "host may be {opening, side:in|out}); "
         "unplace_device (device); "

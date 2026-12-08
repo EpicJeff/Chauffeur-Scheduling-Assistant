@@ -1,4 +1,4 @@
-import { schema, propertyFields, objectOperation } from '../objects.js';
+import { schema, propertyFields, objectOperation, hasHostedTilt } from '../objects.js';
 import { libUrl, modelRecord } from '../twin_library.js';
 import { request } from './api.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
@@ -35,12 +35,27 @@ export function linkEntityPicker(input, domains = ['light', 'switch', 'input_boo
   });
 }
 
+export function drawClearTilt(host, record, { canEdit, queue, op, report, getRecord = () => record }) {
+  if (!hasHostedTilt(record)) return;
+  const clear = document.createElement('button'); clear.type = 'button'; clear.textContent = 'Clear tilt';
+  clear.disabled = !canEdit();
+  clear.addEventListener('click', () => {
+    if (!canEdit()) return;
+    queue(() => {
+      const current = getRecord();
+      if (canEdit() && hasHostedTilt(current)) return op(objectOperation(current, { pitch: 0, roll: 0 }));
+    }).catch(report);
+  });
+  host.append(clear);
+}
+
 export function drawObjectShelf(host, record, { canEdit, queue, op, report, getRecord = () => record, getKit = () => ({}), devices = [], library = idleLibrary, ownSlot = () => {} }) {
   const { piece, kind } = record;
   const section = document.createElement('section'); section.setAttribute('aria-label', 'Object properties'); host.append(section);
   const advanced = document.createElement('details'), summary = document.createElement('summary'); summary.textContent = 'Advanced'; advanced.append(summary);
   advanced.dataset.keepPlace = 'advanced';
   const save = properties => queue(() => canEdit() && op(objectOperation(record, properties))).catch(report);
+  drawClearTilt(section, record, { canEdit, queue, op, report, getRecord });
   const s = schema();
   if (!s) return;
   if (kind !== 'opening') {

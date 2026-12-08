@@ -128,7 +128,7 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False):
         if spec_kind := schema[field].get('kind'):
             if candidate.get('kind') != spec_kind:
                 raise ValueError(f"{schema[field]['label']} belongs to a garage door.")
-        if field in ('pitch', 'roll') and candidate.get('host'):
+        if field in ('pitch', 'roll') and candidate.get('host') and value != 0:
             raise ValueError('Pitch and roll belong to free objects.')
         candidate[field] = validate(field, value, schema[field])
         if field in ('mirror_x', 'mirror_y') and not value:

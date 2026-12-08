@@ -1,6 +1,6 @@
 import { gableEndValue } from '../porch_beams.js';
 import { findPiece } from './piece_operations.js';
-import { schema, propertyFields, objectOperation, siteShapeKinds, sitePieces, sitePoints } from '../objects.js';
+import { schema, propertyFields, objectOperation, hasHostedTilt, siteShapeKinds, sitePieces, sitePoints } from '../objects.js';
 import { shapeCentre, shapeSize, transformShape, shapeOperation } from './site_shapes.js';
 import { pathHasWidths } from '../path_shapes.js';
 import { paverSettings, PAVER_DEFAULTS } from '../paver_layout.js';
@@ -121,6 +121,8 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
       return { op: 'set', building: building.id, [modern ? 'id' : 'piece']: piece.id, field, value };
     }
     const hosted = ['item', 'anchor'].includes(kind);
+    if (hasHostedTilt(record))
+      add('clear_tilt', 'Clear tilt', false, () => objectOperation(record, { pitch: 0, roll: 0 }), { type: 'action' });
     const effectiveKind = kind === 'dormer' && piece.rect ? 'roof' : kind;
     const ordinary = effectiveKind === 'roof' && building.roofs?.some(roof => roof.id === piece.id) && !piece.rect ? [] : ordinaryFields[effectiveKind] || [];
     for (const field of ordinary) {

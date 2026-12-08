@@ -1,7 +1,7 @@
 import { pointAnchor } from './point_snap.js';
 import { applyLocal } from './local_ops.js';
 import { deleteOperation } from './piece_operations.js';
-import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
+import { hostPoint, freeObjectPoint, sameHostSurface } from '../twin_hosts.js';
 import { Matrix4 } from 'three';
 import { openingFloor } from '../twin_floors.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
@@ -122,7 +122,11 @@ export function resolvedHost(building, host) {
 
 export function hosted(r, at, { strict = false } = {}) {
   const host = strict ? resolvedHost(r.building, r.piece.host) : r.piece.host;
-  if (host.ground) return { ...host, at };
+  const checked = next => {
+    if ((r.piece.pitch || r.piece.roll) && !sameHostSurface(r.piece.host, next)) throw new Error('Clear pitch and roll before choosing a host surface.');
+    return next;
+  };
+  if (host.ground) return checked({ ...host, at });
   if (host.wall || host.roof) {
     const w = r.building.walls.find(w => w.id === host.wall), roof = r.building.roofs?.find(p => p.id === host.roof);
     const a = w?.from || roof?.area[host.edge], b = w?.to || roof?.area[(host.edge + 1) % roof.area.length];
@@ -131,13 +135,13 @@ export function hosted(r, at, { strict = false } = {}) {
     if (!length) throw new Error('The host surface has no length.');
     const distance = at.reduce((n, v, i) => n + (v - a[i]) * d[i] / length, 0);
     if (strict && (distance < .5 || distance > length - .5)) throw new Error('Keep the piece on its host surface.');
-    return { ...host, at: distance };
+    return checked({ ...host, at: distance });
   }
   const source = r.building.rooms.find(p => p.id === (host.floor || host.ceiling));
   const room = r.building.rooms.find(p => p.state !== 'ghost' && p.level === source?.level && contains(p.polygon, at));
   if (!room || !contains(room.polygon, at)) throw new Error(`${r.piece.id} must stay on its surface.`);
   const lo = [0, 1].map(i => Math.min(...room.polygon.map(p => p[i]))), hi = [0, 1].map(i => Math.max(...room.polygon.map(p => p[i])));
-  return { ...host, [host.ceiling ? 'ceiling' : 'floor']: room.id, u: (at[0] - lo[0]) / (hi[0] - lo[0]), v: (at[1] - lo[1]) / (hi[1] - lo[1]) };
+  return checked({ ...host, [host.ceiling ? 'ceiling' : 'floor']: room.id, u: (at[0] - lo[0]) / (hi[0] - lo[0]), v: (at[1] - lo[1]) / (hi[1] - lo[1]) });
 }
 
 export function transformOperations(g, { by = [0, 0], angle = 0, factor = 1 } = {}) {

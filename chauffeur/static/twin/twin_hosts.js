@@ -3,6 +3,15 @@
 // Outdoor parking follows the lot surface rather than the building platform.
 import { buildingBase } from './twin_ground.js';
 import { roomFloor, openingFloor } from './twin_floors.js';
+// Match services/twin_model_hosts.same_host_surface. Position and side are
+// coordinates on a surface; a legacy tilt only blocks changing its identity.
+export function sameHostSurface(before, after) {
+  if (!before || !after || typeof before !== 'object' || typeof after !== 'object'
+      || Array.isArray(before) || Array.isArray(after)) return false;
+  const keys = ['wall', 'floor', 'ceiling', 'roof', 'ground', 'opening', 'yard_room'];
+  const old = keys.filter(key => key in before), next = keys.filter(key => key in after);
+  return old.length === 1 && next.length === 1 && old[0] === next[0] && before[old[0]] === after[next[0]];
+}
 // Free building objects retain their building-local position when unhosted.
 // `position` includes height; old at-only records use their level elevation.
 export function freeObjectPoint(building, piece) {

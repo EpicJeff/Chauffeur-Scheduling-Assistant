@@ -17,6 +17,8 @@ export function siteRecords(plan) {
 }
 export const siteRecord = (plan, id) => siteRecords(plan).find(record => record.piece.id === id);
 export const schema = () => window.twinObjectSchema;
+export const hasHostedTilt = record => !!(record && ['item', 'anchor'].includes(record.kind)
+  && record.piece.host && (record.piece.pitch || record.piece.roll));
 export const objectKind = (piece, collection) => piece.object_kind || (collection === 'planting' || ['tree', 'shrub'].includes(piece.kind) ? 'plant' : 'furniture');
 export function propertyFields(piece, collection) {
   const s = schema();
