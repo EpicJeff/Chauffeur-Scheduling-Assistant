@@ -1160,7 +1160,8 @@
     function open({ fromBack = false } = {}) {
         if (!isAdultAllowed()) return false;
         unmountCard();
-        const clearOverlay = window.PwaArgyle?.isOpen() && window.PwaNav?.depth() > 0;
+        const clearOverlay = !!(window.PwaArgyle?.isOpen() && window.PwaNav
+            && (window.PwaNav.depth() > 0 || history.state?.pwaOverlay === 'argyle'));
         window.PwaArgyle?.close?.('view', {keepHistory:clearOverlay});
         if (typeof pwaHouseActive !== 'undefined' && pwaHouseActive) pwaHouseActive.clearing = true;
         if (typeof pwaDriveOpen === 'function') pwaDriveOpen.clearing = true;

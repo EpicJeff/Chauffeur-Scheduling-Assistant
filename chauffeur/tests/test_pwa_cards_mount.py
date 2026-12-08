@@ -15,14 +15,18 @@ class MountTests(unittest.TestCase):
     def test_review_regressions(self):
         template = (ROOT / 'templates/app.html').read_text(encoding='utf-8')
         extra = '\n'.join(function_body(template, name) for name in (
-            'setView', 'closeActionSheet', 'openMaps', 'markCompleted', 'tapArrived'))
+            'setView', 'closeActionSheet', 'openMaps', 'markCompleted', 'tapArrived',
+            'driveSheetLegOpen', 'stopDriveLive', 'releaseWakeLock',
+            'rememberDriveSheet', 'forgetDriveSheet', 'fetchHouseLists'))
+        start = template.index('    <div id="action-sheet"')
+        sheet = template[start:template.index('    <script>', start)]
         prefix = HARNESS[:HARNESS.index('assert.deepEqual')]
         for name, body in REVIEW_CASES.items():
             with self.subTest(finding=name), tempfile.TemporaryDirectory(prefix='card_review_') as scratch:
                 script = Path(scratch, 'probe.js')
-                script.write_text(prefix + '\nw.eval(inputs.extra);\n' + body + '\ndom.window.close();\n}\nrun().catch(e=>{console.error(e);process.exitCode=1;});', encoding='utf-8')
+                script.write_text(prefix + '\nw.eval(inputs.extra);\n' + body + '\ndom.window.close();\n}\nrun().catch(e=>{console.error(e);process.exit(1);});', encoding='utf-8')
                 inputs = Path(scratch, 'inputs.json')
-                inputs.write_text(json.dumps(dict(extra=extra, builders='', functions='')), encoding='utf-8')
+                inputs.write_text(json.dumps(dict(extra=extra, builders='', functions='', sheet=sheet)), encoding='utf-8')
                 result = subprocess.run(['node', str(script), str(ROOT / 'static'), str(inputs)],
                                         cwd=scratch, capture_output=True, text=True, encoding='utf-8', timeout=20)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -219,7 +223,9 @@ for (const [id, selector] of Object.entries({day:'.pwa-brief-schedule',next_thin
       pending.splice(0).forEach(resolve=>resolve()); await dated; await settle();
       assert.equal(d.querySelectorAll('.pwa-brief-schedule').length,1,id + ' duplicated on new date');
       assert.equal(d.querySelector('.pwa-brief-schedule').dataset.date,'2026-12-09');
-      if (id !== 'next_thing') assert(host.querySelector(selector),id + ' lost its new date surface');
+      // Only the day card follows the picked date; next/needs are today-only.
+      if (id === 'day') assert(host.querySelector(selector),id + ' lost its new date surface');
+      else assert(!host.querySelector(selector),id + ' borrowed another date\'s surface');
       assert(!host.querySelector('#myday-content'),id + ' borrowed the whole brief on new date');
       assert.equal(d.querySelectorAll('.pwa-hero').length,0,'A dated brief must retain its no-hero rule');
       const today = w.PwaCardMounts.selectDate('today');
@@ -362,6 +368,34 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
 """
 
 
+DRIVE_SETUP = r"""
+w.setView=view=>{w.currentView=view;};
+d.getElementById('action-sheet').outerHTML=inputs.sheet;
+d.getElementById('pwa-home').remove();
+w.eval(fs.readFileSync(process.argv[2]+'/pwa_drive.js','utf8'));
+w.eval("var DRIVE_RESUME_KEY='test-drive-resume';");
+w.membersData=[{id:'member',role:'parent',argyle_home:true}];
+w.apiBase='';w.currentDriverId='driver';w.driveLiveContext=null;w.driveLiveTimer=null;
+w.driveWakeLock=null;w.routeContext=null;w.driveSheetData=null;
+w.fetch=async()=>({ok:true});
+w.openActionSheet=(origin,destination,legTitle,eventId,legId)=>{
+  w.routeContext={origin,destination,legTitle,eventId,legId};
+  w.driveSheetData={status:'ready'};
+  w.pwaDriveOpen.node=d.getElementById('action-sheet-content');
+};
+w.eval(fs.readFileSync(process.argv[2]+'/pwa_home.js','utf8'));
+let releases=0;
+function seedLive() {
+  w.scheduleData.in_progress_drives=['leg'];w.scheduleData.completed_drives=[];
+  w.driveSheetData.status='in_progress';
+  w.driveLiveContext={legId:'leg',memberId:'member'};
+  w.driveLiveTimer=w.setInterval(()=>{},45000);
+  w.driveWakeLock={release(){releases++;}};
+  w.rememberDriveSheet();
+}
+"""
+
+
 REVIEW_CASES = {
     '3b drive after Plan, embedded and full app': r"""
 let painted = false;
@@ -373,26 +407,76 @@ assert.equal(typeof undo,'function','drive must rebuild My Day after Plan'); und
 painted = false; w.currentView = 'family';
 assert.equal(w.PwaCardMounts.openDrive({event_id:'event'}),true,'full-app drive must rebuild too');
 """,
-    '3a embedded Maps, completion, arrival and late timer': r"""
-host.append(d.getElementById('action-sheet-content'));
-w.routeContext = {eventId:'event',legId:'leg',destination:'School',legTitle:'School'};
-w.driveLiveContext = null; w.driveSheetData = {};
-let timers = [], dismissed = 0;
-w.setTimeout = fn => timers.push(fn);
-w.stopDriveLive = () => {}; w.forgetDriveSheet = () => {};
-w.PwaHome = {dismissCard:()=>{dismissed++;w.routeContext=null;}};
-d.addEventListener('click', e => { if(e.target.tagName==='A') e.preventDefault(); });
+    '3a embedded Maps, completion, arrival and late timer': DRIVE_SETUP + r"""
+w.PwaHome.showCard('drive',{event_id:'event'});
+let timers=[];w.setTimeout=fn=>timers.push(fn);
+d.addEventListener('click',e=>{if(e.target.tagName==='A')e.preventDefault();});
 w.openMaps('google');
 assert(w.routeContext,'Maps must preserve embedded context');
 assert.equal(timers.length,0,'Maps must not schedule legacy cleanup');
-w.handleArrivalCheck = async () => true; w.driveSheetLegOpen = () => 'leg';
-host.insertAdjacentHTML('beforeend','<button id="btn-arrived"></button><button id="btn-mark-completed"></button>');
-await w.tapArrived(); assert.equal(dismissed,1,'arrival must dismiss the embedded card');
-w.routeContext = {eventId:'event',legId:'leg',destination:'School',legTitle:'School'};
-w.currentDriverId='driver'; w.apiBase=''; w.fetch=async()=>({ok:true}); w.fetchSchedule=async()=>{};
-await w.markCompleted(); assert.equal(dismissed,2,'completion must dismiss the embedded card');
-w.routeContext = {legId:'later'};
-timers.forEach(fn=>fn()); assert.equal(w.routeContext.legId,'later','old close must not erase a later drive');
+seedLive();
+w.handleArrivalCheck=async()=>true;
+await w.tapArrived();
+assert.equal(w.driveLiveTimer,null,'arrival must stop GPS polling through real restore');
+assert.equal(w.driveWakeLock,null,'arrival must release the wake lock');
+assert.equal(releases,1);assert.equal(w.driveLiveContext,null);
+assert.equal(w.localStorage.getItem('test-drive-resume'),null,'arrival must forget resume key');
+assert(d.querySelector('#action-sheet #action-sheet-content'),'arrival must restore sheet');
+// Navigation and Argyle home Dismiss intentionally preserve a running drive.
+for(const navigate of [()=>w.PwaHome.showCard('day',{}),()=>w.PwaHome.dismissCard()]) {
+  w.PwaHome.showCard('drive',{event_id:'event'});seedLive();navigate();
+  assert(w.driveLiveTimer);assert(w.driveWakeLock);assert(w.driveLiveContext);
+  assert(w.localStorage.getItem('test-drive-resume'));
+  w.stopDriveLive(true);w.forgetDriveSheet();
+}
+w.PwaHome.showCard('drive',{event_id:'event'});seedLive();w.closeActionSheet();
+assert.equal(w.driveLiveTimer,null,'explicit close must stop polling');
+assert.equal(w.driveWakeLock,null);assert.equal(w.localStorage.getItem('test-drive-resume'),null);
+w.PwaHome.showCard('drive',{event_id:'event'});
+w.fetchSchedule=async()=>{};
+await w.markCompleted();
+assert.equal(w.routeContext,null,'completion must dismiss the embedded card');
+w.routeContext={legId:'later'};
+timers.forEach(fn=>fn());assert.equal(w.routeContext.legId,'later','old close must not erase a later drive');
+assert.equal(timers.length,0);
+""",
+    '3 completion after greeting swaps to another drive or day': DRIVE_SETUP + r"""
+for(const next of ['drive','day']) {
+  let completed=false;
+  w.pwaGreetingCandidates=()=>[{card:completed?next:'drive',params:{event_id:completed?'second':'event'},why:'Upcoming'}];
+  w.pwaRowsFromDom=()=>[{kind:'drive',eventId:completed?'second':'event',legId:completed?'leg-2':'leg',
+    primary:completed?"openActionSheet('Home','Park','Park','second','leg-2')":"openActionSheet('Home','School','School','event','leg')"}];
+  w.PwaHome.open();
+  assert.equal(d.querySelector('#pwa-home').dataset.mode,'greeting');
+  assert.equal(w.routeContext.legId,'leg');
+  let timers=[];w.setTimeout=fn=>timers.push(fn);
+  let nextContext;
+  w.fetchSchedule=async()=>{completed=true;w.PwaHome.onBriefUpdated();nextContext=w.routeContext;};
+  await w.markCompleted();
+  if(next==='drive')assert.strictEqual(w.routeContext,nextContext,'completion must not dismiss or remount the next greeting drive');
+  else assert.equal(w.routeContext,null);
+  assert.equal(timers.length,0,'completed greeting must not start legacy cleanup');
+}
+""",
+    '4 list failures clear fetched ownership and allow retry': r"""
+w.setView=view=>{w.currentView=view;};
+w.apiBase='';w.houseItems=[];w.houseActiveListId=null;
+w.renderHouseAnchors=()=>{};w.pwaRenderHousehold=()=>{};
+for(const failure of ['no-member','http','network']) {
+  w.selectedMemberId='member';w.houseListsFetchedFor='member';w.houseLists=[{id:'real'}];
+  w.houseActiveListId=null;
+  if(failure==='no-member')w.selectedMemberId=null;
+  w.fetch=async()=>{if(failure==='network')throw new Error('offline');return {ok:false};};
+  await w.fetchHouseLists();
+  assert.equal(w.houseLists.length,0);assert.equal(w.houseListsFetchedFor,null,failure+' must invalidate owner');
+  w.selectedMemberId='member';let reads=0;
+  w.fetch=async url=>{reads++;return {ok:true,json:async()=>url.endsWith('/items')?[]:[{id:'real'}]};};
+  w.pwaMountHouseScreen=(id,seg,body)=>{body.append(d.getElementById('house-lists'));return()=>d.getElementById('chores-container').append(d.getElementById('house-lists'));};
+  const undo=w.PwaCards.mount('lists',host,{list_id:'real'});
+  await new Promise(setImmediate);
+  assert(reads>0,failure+' must retry the list read');
+  assert(host.querySelector('#house-lists'),failure+' must mount valid list after retry');undo();host.replaceChildren();
+}
 """,
     '4a dated day to next or needs': r"""
 w.setView = view => { w.currentView = view; };
@@ -431,8 +515,9 @@ w.PwaCardMounts.render('brief',()=>{
   d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-08"></section><article class="pwa-hero">Today</article>';
 });
 assert(host.querySelector('.pwa-hero'),'must adopt when the in-flight read paints');undo();host.replaceChildren();
-d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-09"></section>';
+d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-09"></section><section class="pwa-brief-needs">Tomorrow needs</section>';
 const undoEmpty=w.PwaCards.mount('needs_you',host,{});
+assert(!host.querySelector('.pwa-brief-needs'),'must never borrow tomorrow needs');
 await Promise.resolve();await Promise.resolve();assert.equal(empty,0);
 w.PwaCardMounts.render('brief',()=>{
   d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-08"></section>';

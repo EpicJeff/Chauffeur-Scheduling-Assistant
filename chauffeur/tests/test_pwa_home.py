@@ -257,6 +257,35 @@ function touch(w, el, type, x, y) {
 }
 
 const RUN = {
+  async stale_tomorrow_needs_falls_back_after_today_paints() {
+    const {w,ctx,vmc}=fresh({realHousehold:true});
+    const source=w.document.getElementById('myday-content');
+    source.innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-09"></section><section class="pwa-brief-needs">Tomorrow needs</section>';
+    w.pwaRenderBrief=()=>{};w.pwaBriefSelectDate=async()=>{};
+    new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js','pwa_card_mounts.js'),'utf8')).runInContext(vmc);
+    w.PwaHome.showCard('needs_you',{});await flush();
+    const staleShown=!!w.document.querySelector('.ah-card-host .pwa-brief-needs');
+    w.PwaCardMounts.render('brief',()=>{source.innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-08"></section>';});
+    await flush();
+    return {staleShown,fallback:!!w.document.querySelector('.ah-card-host .ah-fallback-card .ah-bubble-link'),errors:ctx.errors};
+  },
+  async show_from_argyle_overlay_at_root() {
+    const {w,ctx,vmc}=fresh({realHousehold:true});
+    new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js','pwa_argyle.js'),'utf8')).runInContext(vmc);
+    w.PwaHome.open();w.PwaHome.openFullApp('myday');
+    await w.PwaArgyle.open();
+    const before={depth:w.PwaNav.depth(),state:{...w.history.state}};
+    const stamps=[];
+    const replace=w.history.replaceState.bind(w.history);
+    w.history.replaceState=(state,...args)=>{stamps.push({...state});return replace(state,...args);};
+    w.PwaHome.showCard('day',{});
+    const immediateStamps=stamps.length;
+    await flush(80);
+    const landed={...w.history.state};
+    const forward=nextPop(w);w.history.forward();await forward;
+    const overlayEntry={...w.history.state};
+    return {before,immediateStamps,stamps,landed,overlayEntry,errors:ctx.errors};
+  },
   async adopted_day_and_pushed_show() {
     const {w,ctx} = fresh({realHousehold:true});
     const brief = w.document.querySelector('.pwa-brief-day');
@@ -1091,6 +1120,8 @@ const RUN = {
 """
 
 CASES = [
+    'stale_tomorrow_needs_falls_back_after_today_paints',
+    'show_from_argyle_overlay_at_root',
     'adopted_day_and_pushed_show',
     'empty_async_mount_falls_back_and_stale_read_stays_retired',
     'show_card_api_restores_before_app_navigation',
@@ -1424,6 +1455,25 @@ def scenario_adopted_day_and_pushed_show():
     check(r['swipeDots'] == 2 and r['swipeWhy'] == 'Why: next up today', f'adopted day shrank carousel: {r}')
     check(r['clearedBeforeMount'] and r['depth'] == 0 and r['hidden'], f'Show left pushed thread over home: {r}')
     check(r['homeHistory'] and r['fallback'], f'Show lost home history or fallback: {r}')
+
+
+def scenario_show_from_argyle_overlay_at_root():
+    r = _case('show_from_argyle_overlay_at_root')
+    if r is None:
+        return
+    check(r['before']['depth'] == 0 and r['before']['state'].get('pwaOverlay') == 'argyle', f'wrong setup: {r}')
+    check(r['immediateStamps'] == 0, f'home stamped before the overlay walk settled: {r}')
+    check(r['landed'].get('pwaHome') and r['landed'].get('pwaFullApp'), f'root entry was not stamped: {r}')
+    check(not r['landed'].get('pwaOverlay'), f'overlay marker leaked into landed root: {r}')
+    check(r['overlayEntry'].get('pwaOverlay') == 'argyle' and not r['overlayEntry'].get('pwaHome'), f'forward overlay entry was stamped: {r}')
+
+
+def scenario_stale_tomorrow_needs_falls_back_after_today_paints():
+    r = _case('stale_tomorrow_needs_falls_back_after_today_paints')
+    if r is None:
+        return
+    check(not r['staleShown'], f'tomorrow needs was adopted: {r}')
+    check(r['fallback'], f'empty today left a blank card host: {r}')
 
 
 def scenario_empty_async_mount_falls_back_and_stale_read_stays_retired():

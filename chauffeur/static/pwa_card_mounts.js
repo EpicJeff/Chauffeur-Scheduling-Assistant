@@ -109,9 +109,9 @@
         const result = prepare('myday', () => pwaBriefSelectDate(date));
         const find = () => {
             const day = document.querySelector('#myday-content .pwa-brief-schedule');
-            // Selection belongs to the builder. Follow its repaints even if
-            // the selected date changes after this card was first mounted.
-            if (day) return document.querySelector('#myday-content ' + selector);
+            // The full day follows the builder's date selection. Next thing
+            // and Needs you only borrow the requested day's painted brief.
+            if (day && (id === 'day' || day.dataset.date === date)) return document.querySelector('#myday-content ' + selector);
             // While a dated read settles, the builder's own loading/error
             // surface stays usable. The next paint borrows the day section.
             return id === 'day' && result?.then ? document.getElementById('myday-content') : null;

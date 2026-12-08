@@ -7188,6 +7188,7 @@
             const owner = selectedMemberId;
             if (!selectedMemberId) {
                 houseLists = []; houseItems = []; houseActiveListId = null;
+                houseListsFetchedFor = null;
                 renderHouseAnchors(); renderHouseLists(); pwaRenderHousehold();
                 return;
             }
@@ -7197,8 +7198,8 @@
                 const lists = r.ok ? await r.json() : [];
                 if (owner !== selectedMemberId) return;
                 houseLists = lists;
-                if (r.ok) houseListsFetchedFor = owner;
-            } catch (e) { if (owner !== selectedMemberId) return; houseLists = []; }
+                houseListsFetchedFor = r.ok ? owner : null;
+            } catch (e) { if (owner !== selectedMemberId) return; houseLists = []; houseListsFetchedFor = null; }
             if (!houseLists.some(l => l.id === houseActiveListId)) {
                 const def = houseLists.find(l => l.is_default) || houseLists[0];
                 houseActiveListId = def ? def.id : null;
@@ -8888,7 +8889,11 @@
 
         function closeActionSheet({keepEmbedded = false} = {}) {
             if (document.querySelector('#pwa-home #action-sheet-content')) {
-                if (!keepEmbedded) window.PwaHome?.dismissCard();
+                if (!keepEmbedded) {
+                    if (!driveLiveContext || driveLiveContext.legId === routeContext?.legId) stopDriveLive(true);
+                    forgetDriveSheet(routeContext?.legId);
+                    window.PwaHome?.dismissCard();
+                }
                 return;
             }
             if (window.PwaNav?.current()?.id === 'drive') {
@@ -9007,6 +9012,7 @@
 
         async function markCompleted() {
             if (!routeContext || !routeContext.eventId || !currentDriverId) return;
+            const legId = routeContext.legId;
             const btn = document.getElementById('btn-mark-completed');
             btn.disabled = true;
             btn.innerHTML = '<svg class="w-6 h-6 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10" stroke-dasharray="31.4 31.4" stroke-dashoffset="0"/></svg> Saving...';
@@ -9039,7 +9045,7 @@
                     })
                 });
                 await fetchSchedule();
-                closeActionSheet();
+                if (driveSheetLegOpen() === legId) closeActionSheet();
             } catch (e) {
                 console.error("Failed to mark completed", e);
                 btn.textContent = 'Failed';
