@@ -58,10 +58,24 @@
     let lastDismissed = null;
     let greetingCandidates = [];
     let greetingIdx = 0;
+    let dismissedGreetingKeys = new Set();
+    let greetingBare = false;
+    let preListenMode = 'greeting';
     let recent = [];
     let keptCards = [];
     let confirmOpen = false;
     let popBound = false;
+    let inputFocused = false;
+    let blurTimer = null;
+    let trayInteracting = false;
+    let trayInteractTimer = null;
+    let askedPrompt = '';
+    let sheetState = null;
+    let pendingSheetBack = 0;
+    let lastCardSwipeAt = 0;
+
+    const INTERACTIVE_SEL = 'button, a, input, select, textarea, label, summary, [role="button"], [role="checkbox"], [role="switch"], [role="link"], [onclick]';
+    const mutate = fn => (window.Alpine ? window.Alpine.mutateDom(fn) : fn());
 
     const base = () => (typeof apiBase === 'string' ? apiBase : '');
     const currentId = () => (typeof selectedMemberId !== 'undefined' ? selectedMemberId : null);
@@ -189,14 +203,23 @@
     }
 
     function unmountCard() {
+        closeCardSheet({ skipHistory: false });
         const fn = activeRestore;
         activeRestore = null;
         if (typeof fn === 'function') {
             try { fn(); } catch (e) { console.error('PwaHome restore failed', e); }
         }
         if (root) {
-            q('.ah-greeting-card-host').replaceChildren();
-            q('.ah-card-host').replaceChildren();
+            const gHost = q('.ah-greeting-card-host');
+            const aHost = q('.ah-card-host');
+            if (gHost) {
+                gHost.replaceChildren();
+                gHost.classList.remove('is-clipped', 'ah-host-framed');
+            }
+            if (aHost) {
+                aHost.replaceChildren();
+                aHost.classList.remove('is-clipped', 'ah-host-framed');
+            }
         }
     }
 
@@ -285,6 +308,222 @@
         return cardMeta(activeCard.card).title;
     }
 
+    function aboutPlaceholderTitle() {
+        if (!activeCard) return '';
+        const title = activeCardTitle();
+        if (!title) return '';
+        if (activeCard.card === 'built_card') return title;
+        return title.toLowerCase();
+    }
+
+    function seeCardTitle() {
+        return aboutPlaceholderTitle() || 'card';
+    }
+
+    function candidateKey(entry) {
+        if (!entry) return '';
+        if (entry.card === 'built_card') {
+            if (entry.keptId) return `built_card|kept=${entry.keptId}`;
+            if (entry.params && entry.params.insight_id) {
+                return `built_card|insight=${entry.params.insight_id}|as_of=${(entry.builtCard && entry.builtCard.as_of) || ''}`;
+            }
+            return `built_card|title=${entry.title || (entry.builtCard && entry.builtCard.header && entry.builtCard.header.title) || 'Card'}`;
+        }
+        return typeof pwaCardKey === 'function'
+            ? pwaCardKey(entry.card, entry.params)
+            : `${entry.card}|${JSON.stringify(entry.params || {})}`;
+    }
+
+    function setAskedPrompt(text) {
+        askedPrompt = String(text || '').trim();
+        if (!root) return;
+        const you = q('.ah-you');
+        if (you) you.textContent = askedPrompt;
+        const youRow = q('.ah-you-row');
+        if (youRow) youRow.hidden = true;
+        const input = q('.ah-input');
+        const hasVal = !!(input && input.value);
+        const show = !!askedPrompt && !hasVal;
+        const faint = q('.ah-asked-faint');
+        if (faint) {
+            faint.textContent = askedPrompt;
+            faint.hidden = !show;
+        }
+        const comp = q('.ah-composer');
+        if (comp) comp.classList.toggle('has-asked', show);
+    }
+
+    function shouldShowTray() {
+        return opened && (inputFocused || mode === 'listening');
+    }
+
+    function syncTray() {
+        if (!root) return;
+        const show = shouldShowTray();
+        const tray = q('.ah-tray');
+        if (tray) tray.hidden = !show;
+        root.dataset.tray = show ? 'open' : 'closed';
+        const chips = q('.ah-chips');
+        if (chips) chips.hidden = !show;
+        const strip = q('.ah-tray-tiles');
+        if (strip) strip.hidden = !show || !strip.childElementCount;
+        scheduleScrollFades();
+    }
+
+    function closeTray() {
+        if (blurTimer !== null) {
+            clearTimeout(blurTimer);
+            blurTimer = null;
+        }
+        if (trayInteractTimer !== null) {
+            clearTimeout(trayInteractTimer);
+            trayInteractTimer = null;
+        }
+        inputFocused = false;
+        trayInteracting = false;
+        const input = q('.ah-input');
+        if (input && document.activeElement === input) input.blur();
+        syncTray();
+    }
+
+    function needsCardFrame(host) {
+        const first = host && host.firstElementChild;
+        if (!first) return false;
+        if (first.id === 'action-sheet-content') return true;
+        return !first.matches('.ah-built-card, .pwa-hero, .ah-fallback-card, .ah-built-proposal-slot, .bg-gray-900, [data-study-eve]');
+    }
+
+    function syncCardClip(host) {
+        if (!host) return false;
+        if (sheetState && sheetState.sourceHost === host) return false;
+        if (host.hidden || !host.hasChildNodes()) {
+            host.classList.remove('is-clipped', 'ah-host-framed');
+            return false;
+        }
+        host.classList.toggle('ah-host-framed', needsCardFrame(host));
+        const clipped = host.clientHeight > 0 && host.scrollHeight > host.clientHeight + 4;
+        host.classList.toggle('is-clipped', clipped);
+        return clipped;
+    }
+
+    function syncAllCardClips() {
+        if (!root) return;
+        syncCardClip(q('.ah-greeting-card-host'));
+        syncCardClip(q('.ah-card-host'));
+    }
+
+    let clipRaf = null;
+    function scheduleCardClip() {
+        syncAllCardClips();
+        if (clipRaf !== null || typeof requestAnimationFrame !== 'function') return;
+        clipRaf = requestAnimationFrame(() => {
+            clipRaf = null;
+            syncAllCardClips();
+        });
+    }
+
+    function openCardSheet(sourceHost) {
+        if (!root || !sourceHost || sheetState) return false;
+        const nodes = Array.from(sourceHost.childNodes);
+        if (!nodes.length) return false;
+        const overlay = q('.ah-sheet-overlay');
+        const sheetBody = q('.ah-sheet-body');
+        const titleEl = q('.ah-sheet-title');
+        if (!overlay || !sheetBody) return false;
+        const fallbackTitle = sourceHost.querySelector('h1, h2, h3, .font-bold')?.textContent?.trim() || 'Details';
+        if (titleEl) titleEl.textContent = activeCardTitle() || fallbackTitle;
+        const framed = needsCardFrame(sourceHost);
+        sheetBody.classList.toggle('ah-sheet-framed', framed);
+        sheetBody.classList.toggle('ah-sheet-chat', !activeCard);
+        mutate(() => {
+            sheetBody.replaceChildren(...nodes);
+        });
+        const st = { sourceHost, pushedHistory: false, opener: document.activeElement };
+        sheetState = st;
+        overlay.hidden = false;
+        root.classList.add('has-sheet');
+        sheetBody.scrollTop = 0;
+        try {
+            if (!history.state || !history.state.pwaHomeSheet) {
+                history.pushState(Object.assign({}, history.state || {}, { pwaHome: true, pwaHomeSheet: true }), '');
+                st.pushedHistory = true;
+            }
+        } catch (_) { /* ignore */ }
+        if (titleEl && typeof titleEl.focus === 'function') {
+            try { titleEl.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
+        }
+        return true;
+    }
+
+    function closeCardSheet({ fromPop = false, skipHistory = false } = {}) {
+        if (!sheetState || !root) return;
+        const st = sheetState;
+        sheetState = null;
+        const overlay = q('.ah-sheet-overlay');
+        const sheetBody = q('.ah-sheet-body');
+        if (sheetBody && sheetBody.hasChildNodes() && st.sourceHost) {
+            mutate(() => {
+                st.sourceHost.append(...Array.from(sheetBody.childNodes));
+            });
+        }
+        if (sheetBody) {
+            sheetBody.scrollTop = 0;
+            sheetBody.classList.remove('ah-sheet-framed', 'ah-sheet-chat');
+        }
+        if (overlay) overlay.hidden = true;
+        root.classList.remove('has-sheet');
+        scheduleCardClip();
+        if (st.pushedHistory && !fromPop && !skipHistory) {
+            pendingSheetBack++;
+            try { history.back(); } catch (_) { pendingSheetBack = Math.max(0, pendingSheetBack - 1); }
+        }
+    }
+
+    function syncOfferSuggestionLayout() {
+        if (!root) return;
+        if (mode === 'answer') {
+            const slot = q('.ah-beat-offer');
+            const seeLink = q('.ah-see-card-link');
+            const host = q('.ah-card-host');
+            const hasPendingOffer = !!(slot && !slot.hidden && slot.querySelector('.ah-offer-btn'));
+            const hasCard = !!(activeCard && (host.hasChildNodes() || (sheetState && sheetState.sourceHost === host)));
+            if (hasPendingOffer && hasCard) {
+                host.hidden = true;
+                if (seeLink) {
+                    seeLink.textContent = 'see ' + seeCardTitle() + ' ›';
+                    seeLink.hidden = false;
+                }
+            } else {
+                if (seeLink) seeLink.hidden = true;
+                if (hasCard) {
+                    host.hidden = false;
+                    scheduleCardClip();
+                }
+            }
+        }
+        if (mode === 'greeting') {
+            const slot = q('.ah-greeting-offer');
+            const seeLink = q('.ah-greeting-see-link');
+            const carousel = q('.ah-carousel');
+            const host = q('.ah-greeting-card-host');
+            const hasPendingOffer = !!(slot && !slot.hidden && slot.querySelector('.ah-offer-btn'));
+            const hasCard = !!(activeCard && (host.hasChildNodes() || (sheetState && sheetState.sourceHost === host)));
+            if (hasPendingOffer && hasCard) {
+                carousel.hidden = true;
+                if (seeLink) {
+                    seeLink.textContent = 'see ' + seeCardTitle() + ' ›';
+                    seeLink.hidden = false;
+                }
+            } else {
+                if (seeLink) seeLink.hidden = true;
+                if (hasCard && !greetingBare) {
+                    carousel.hidden = false;
+                    scheduleCardClip();
+                }
+            }
+        }
+    }
+
     function currentAskContext() {
         if (!activeCard || contextCleared) return null;
         if (activeCard.card === 'built_card' && activeCard.builtCard) {
@@ -328,12 +567,16 @@
 
     function syncAboutLine() {
         if (!root) return;
-        const bar = q('.ah-about');
-        if (!bar) return;
         const show = mode !== 'listening' && !contextCleared && !!activeCard;
-        bar.hidden = !show;
-        if (show) {
-            q('.ah-about-text').textContent = 'About: ' + activeCardTitle();
+        const bar = q('.ah-about');
+        if (bar) bar.hidden = true;
+        const aboutText = q('.ah-about-text');
+        if (aboutText) aboutText.textContent = show ? 'About: ' + activeCardTitle() : '';
+        const clearBtn = q('.ah-about-clear');
+        if (clearBtn) clearBtn.hidden = !show;
+        const input = q('.ah-input');
+        if (input) {
+            input.placeholder = show ? ('Ask about ' + aboutPlaceholderTitle() + '…') : 'Ask Argyle…';
         }
         scheduleScrollFades();
     }
@@ -348,6 +591,7 @@
             slot.replaceChildren();
             slot.hidden = true;
         }
+        syncOfferSuggestionLayout();
         scheduleScrollFades();
     }
 
@@ -413,7 +657,7 @@
     }
 
     function trackMessageOffer(offer, opts) {
-        if (!offer || opts.messageId == null) return;
+        if (!offer || offer.outcome || !opts || !opts.messageId) return;
         if (opts.channelId && (channelId === null || channelId === opts.channelId)) {
             channelId = opts.channelId;
         } else if (channelId === null) {
@@ -633,7 +877,11 @@
             lbl.className = 'ah-chip-label';
             lbl.textContent = title;
             btn.append(mark, lbl);
-            bindLongPress(btn, k.id, () => { void openKeptCard(k.id); });
+            bindLongPress(btn, k.id, () => {
+                cancelTalkIfListening();
+                closeTray();
+                void openKeptCard(k.id);
+            });
             bar.append(btn);
         }
     }
@@ -656,11 +904,13 @@
     function redrawActiveBuiltCard() {
         if (!root || !activeCard || activeCard.card !== 'built_card' || !activeCard.builtCard) return;
         if (typeof pwaBuiltCardEl !== 'function') return;
-        const host = mode === 'greeting' ? q('.ah-greeting-card-host')
+        const host = sheetState ? q('.ah-sheet-body')
+            : mode === 'greeting' ? q('.ah-greeting-card-host')
             : mode === 'answer' ? q('.ah-card-host')
             : null;
         if (!host) return;
         host.replaceChildren(pwaBuiltCardEl(activeCard.builtCard, builtCardOpts(activeCard.builtCard, activeCard.keptId, activeCard)));
+        scheduleCardClip();
     }
 
     async function keepBuiltCard(card, entry) {
@@ -760,145 +1010,145 @@
         };
     }
 
+    function cancelTalkIfListening() {
+        if (mode === 'listening' || voiceLive || talkPending) {
+            cancelTalk({ quiet: true });
+        }
+    }
+
+    function openRecentEntry(entry) {
+        if (!entry) return;
+        cancelTalkIfListening();
+        closeTray();
+        if (entry.card === 'built_card') {
+            if (entry.keptId && keptCards.some(k => k.id === entry.keptId)) {
+                void openKeptCard(entry.keptId);
+            } else if (entry.builtCard) {
+                selectBuiltCard(entry.builtCard, {
+                    beatLabel: entry.beatLabel || '',
+                    beatText: entry.beatText,
+                    keptId: entry.keptId,
+                    messageId: entry.messageId || null,
+                });
+            }
+            return;
+        }
+        selectCatalogCard({
+            card: entry.card,
+            params: entry.params,
+            title: entry.title,
+            prompt: '',
+            beatLabel: entry.beatLabel || '',
+            beatText: entry.beatText || instantBeatText(entry.card, entry.params),
+            offer: entry.offer || null,
+            messageId: entry.messageId || null,
+        });
+    }
+
     function renderRecentStrips() {
         if (!root) return;
-        const answerWrap = q('.ah-answer-recent');
-        const answerStrip = q('.ah-view-answer .ah-recent-strip');
-        const recentStrip = q('.ah-view-recent > .ah-recent-strip');
-        const recentKicker = q('.ah-view-recent .ah-recent-kicker');
-        const keptSection = q('.ah-kept-section');
-        const keptStrip = q('.ah-kept-strip');
-        const keptCount = q('.ah-kept-count');
-        const counts = root.querySelectorAll('.ah-recent-count');
-        counts.forEach(el => { el.textContent = recent.length ? String(recent.length) : ''; });
-        if (keptCount) keptCount.textContent = keptCards.length ? String(keptCards.length) : '';
-        answerStrip.replaceChildren();
-        recentStrip.replaceChildren();
-        if (keptStrip) keptStrip.replaceChildren();
-        if (answerWrap) answerWrap.hidden = !(mode === 'answer' && recent.length > 0);
-        if (recentKicker) recentKicker.hidden = !recent.length;
-        recentStrip.hidden = !recent.length;
-        if (keptSection) keptSection.hidden = !(mode === 'recent' && keptCards.length > 0);
+        const trayStrip = q('.ah-tray-tiles');
+        if (!trayStrip) return;
+        trayStrip.replaceChildren();
 
-        if (mode === 'recent' && keptStrip && keptCards.length) {
-            for (const k of keptCards) {
-                const title = (k.card && k.card.header && k.card.header.title) || 'Card';
-                const tile = document.createElement('button');
-                tile.type = 'button';
-                tile.className = 'ah-recent-tile ah-kept-tile';
-                tile.setAttribute('role', 'listitem');
-                tile.dataset.card = 'built_card';
-                tile.dataset.keptId = k.id;
-                const ic = document.createElement('span');
-                ic.className = 'ah-recent-ic ah-kept-mark';
-                ic.setAttribute('aria-hidden', 'true');
-                ic.textContent = '★';
-                const copy = document.createElement('span');
-                const name = document.createElement('span');
-                name.className = 'ah-recent-name';
-                name.textContent = title;
-                const sub = document.createElement('span');
-                sub.className = 'ah-recent-meta';
-                sub.textContent = builtAsOfMeta(k.card, 'Kept');
-                copy.append(name, sub);
-                tile.append(ic, copy);
-                bindLongPress(tile, k.id, () => { void openKeptCard(k.id); });
-                keptStrip.append(tile);
-            }
+        const seenKept = new Set();
+        const seenKeys = new Set();
+
+        // 1. Kept tiles first with their star / ah-kept-tile
+        for (const k of keptCards) {
+            seenKept.add(k.id);
+            seenKeys.add(`built_card|kept=${k.id}`);
+            const title = (k.card && k.card.header && k.card.header.title) || 'Card';
+            const tile = document.createElement('button');
+            tile.type = 'button';
+            tile.className = 'ah-recent-tile ah-kept-tile';
+            tile.setAttribute('role', 'listitem');
+            tile.dataset.card = 'built_card';
+            tile.dataset.keptId = k.id;
+            const ic = document.createElement('span');
+            ic.className = 'ah-recent-ic ah-kept-mark';
+            ic.setAttribute('aria-hidden', 'true');
+            ic.textContent = '★';
+            const copy = document.createElement('span');
+            const name = document.createElement('span');
+            name.className = 'ah-recent-name';
+            name.textContent = title;
+            const sub = document.createElement('span');
+            sub.className = 'ah-recent-meta';
+            sub.textContent = builtAsOfMeta(k.card, 'Kept');
+            copy.append(name, sub);
+            tile.append(ic, copy);
+            bindLongPress(tile, k.id, () => {
+                cancelTalkIfListening();
+                closeTray();
+                void openKeptCard(k.id);
+            });
+            trayStrip.append(tile);
         }
 
-        const target = mode === 'recent' ? recentStrip : mode === 'answer' ? answerStrip : null;
-        if (target && recent.length) {
-            for (const entry of recent) {
-                const meta = cardMeta(entry.card);
-                const tile = document.createElement('button');
-                tile.type = 'button';
-                tile.className = 'ah-recent-tile';
-                tile.setAttribute('role', 'listitem');
-                tile.dataset.card = entry.card;
-                if (entry.keptId) tile.dataset.keptId = entry.keptId;
-                if (lastDismissed && mode === 'recent' && lastDismissed.key === entry.key) {
-                    tile.classList.add('is-pulling');
-                    tile.setAttribute('aria-pressed', 'true');
-                }
-                const ic = document.createElement('span');
-                ic.className = entry.keptId ? 'ah-recent-ic ah-kept-mark' : 'ah-recent-ic';
-                ic.setAttribute('aria-hidden', 'true');
-                ic.textContent = entry.keptId ? '★' : meta.icon;
-                const copy = document.createElement('span');
-                const name = document.createElement('span');
-                name.className = 'ah-recent-name';
-                name.textContent = entry.tileTitle || cardTileTitle(entry.card, entry.params);
-                const sub = document.createElement('span');
-                sub.className = 'ah-recent-meta';
-                sub.textContent = cardTileMeta(entry);
-                copy.append(name, sub);
-                tile.append(ic, copy);
-                const onTap = () => {
-                    if (entry.card === 'built_card') {
-                        if (entry.keptId && keptCards.some(k => k.id === entry.keptId)) {
-                            void openKeptCard(entry.keptId);
-                        } else if (entry.builtCard) {
-                            selectBuiltCard(entry.builtCard, {
-                                beatLabel: entry.beatLabel || '',
-                                beatText: entry.beatText,
-                                keptId: entry.keptId,
-                                messageId: entry.messageId || null,
-                            });
-                        }
-                        return;
-                    }
-                    selectCatalogCard({
-                        card: entry.card,
-                        params: entry.params,
-                        title: entry.title,
-                        prompt: '',
-                        beatLabel: entry.beatLabel || '',
-                        beatText: entry.beatText || instantBeatText(entry.card, entry.params),
-                        offer: entry.offer || null,
-                        messageId: entry.messageId || null,
-                    });
-                };
-                if (entry.keptId && keptCards.some(k => k.id === entry.keptId)) {
-                    bindLongPress(tile, entry.keptId, onTap);
-                } else {
-                    tile.addEventListener('click', onTap);
-                }
-                target.append(tile);
+        // 2. Last dismissed card first among non-kept tiles, then remaining recent
+        const ordered = [];
+        if (lastDismissed) ordered.push(lastDismissed);
+        for (const entry of recent) ordered.push(entry);
+
+        for (const entry of ordered) {
+            if (!entry) continue;
+            if (entry.keptId && seenKept.has(entry.keptId)) continue;
+            const key = entry.key || candidateKey(entry);
+            if (seenKeys.has(key)) continue;
+            seenKeys.add(key);
+
+            const meta = cardMeta(entry.card);
+            const tile = document.createElement('button');
+            tile.type = 'button';
+            tile.className = 'ah-recent-tile';
+            tile.setAttribute('role', 'listitem');
+            tile.dataset.card = entry.card;
+            if (entry.keptId) tile.dataset.keptId = entry.keptId;
+            const ic = document.createElement('span');
+            ic.className = entry.keptId ? 'ah-recent-ic ah-kept-mark' : 'ah-recent-ic';
+            ic.setAttribute('aria-hidden', 'true');
+            ic.textContent = entry.keptId ? '★' : meta.icon;
+            const copy = document.createElement('span');
+            const name = document.createElement('span');
+            name.className = 'ah-recent-name';
+            name.textContent = entry.tileTitle || cardTileTitle(entry.card, entry.params);
+            const sub = document.createElement('span');
+            sub.className = 'ah-recent-meta';
+            sub.textContent = cardTileMeta(entry);
+            copy.append(name, sub);
+            tile.append(ic, copy);
+            const onTap = () => openRecentEntry(entry);
+            if (entry.keptId && keptCards.some(k => k.id === entry.keptId)) {
+                bindLongPress(tile, entry.keptId, onTap);
+            } else {
+                tile.addEventListener('click', onTap);
             }
+            trayStrip.append(tile);
         }
-        const stage = q('.ah-swipe-stage');
-        if (stage) {
-            const showStage = mode === 'recent' && !!lastDismissed;
-            stage.hidden = !showStage;
-            if (showStage) {
-                const meta = cardMeta(lastDismissed.card);
-                const stageTitle = lastDismissed.tileTitle || cardTileTitle(lastDismissed.card, lastDismissed.params);
-                q('.ah-swipe-cue-title').textContent = `← Bring ${stageTitle} back`;
-                q('.ah-swiping-icon').textContent = lastDismissed.keptId ? '★' : meta.icon;
-                q('.ah-swiping-title').textContent = lastDismissed.title || cardLabel(lastDismissed.card, lastDismissed.params);
-                q('.ah-swiping-meta').textContent = cardTileMeta(lastDismissed);
-            }
-        }
-        scheduleScrollFades();
+
+        syncTray();
     }
 
     function setMode(next) {
         if (!root) return;
-        mode = next;
-        root.dataset.mode = next;
-        q('.ah-listen-glow').hidden = next !== 'listening';
-        q('.ah-orb-compact-wrap').hidden = !(next === 'answer' || next === 'recent');
-        q('.ah-orb-sub').hidden = next !== 'recent';
-        q('.ah-view-greeting').hidden = next !== 'greeting';
-        q('.ah-view-answer').hidden = next !== 'answer';
-        q('.ah-view-recent').hidden = next !== 'recent';
-        q('.ah-view-listening').hidden = next !== 'listening';
-        q('.ah-listen-actions').hidden = next !== 'listening';
-        q('.ah-chips').hidden = next === 'listening';
-        q('.ah-dock').hidden = next === 'listening';
+        const normalized = next === 'recent' ? 'greeting' : next;
+        mode = normalized;
+        root.dataset.mode = normalized;
+        q('.ah-listen-glow').hidden = normalized !== 'listening';
+        const compactWrap = q('.ah-orb-compact-wrap');
+        if (compactWrap) compactWrap.hidden = normalized !== 'answer';
+        q('.ah-view-greeting').hidden = normalized !== 'greeting';
+        q('.ah-view-answer').hidden = normalized !== 'answer';
+        const recentView = q('.ah-view-recent');
+        if (recentView) recentView.hidden = true;
+        q('.ah-view-listening').hidden = normalized !== 'listening';
+        q('.ah-listen-actions').hidden = normalized !== 'listening';
+        q('.ah-dock').hidden = normalized === 'listening';
         syncAboutLine();
         renderRecentStrips();
+        syncOfferSuggestionLayout();
+        scheduleCardClip();
     }
 
     function greetingWhyReason(candidate) {
@@ -929,27 +1179,58 @@
             params: { insight_id: newest.id || 'insight' },
             why: newest.title || cardTitle,
             builtCard: newest.card,
+            messageId: newest.message_id || newest.id || '',
         };
+    }
+
+    function renderBareGreeting() {
+        unmountCard();
+        activeCard = null;
+        contextCleared = false;
+        delete root.dataset.activeCard;
+        q('.ah-carousel').hidden = true;
+        q('.ah-carousel').classList.remove('has-peek');
+        q('.ah-carousel-peek').hidden = true;
+        q('.ah-why-row').hidden = true;
+        q('.ah-dots').hidden = true;
+        const gOffer = q('.ah-greeting-offer');
+        if (gOffer) { gOffer.replaceChildren(); gOffer.hidden = true; }
+        const gSee = q('.ah-greeting-see-link');
+        if (gSee) gSee.hidden = true;
+        q('.ah-greeting-line').textContent = 'Ask anything.';
+        syncAboutLine();
+        scheduleScrollFades();
     }
 
     function renderGreeting() {
         if (!root) return;
+        if (greetingBare) {
+            renderBareGreeting();
+            return;
+        }
         const { rows, needs, clockOpts } = collectBriefInputs();
         const now = new Date();
-        greetingCandidates = typeof pwaGreetingCandidates === 'function'
+        let allCandidates = typeof pwaGreetingCandidates === 'function'
             ? pwaGreetingCandidates({ rows, needs }, now)
             : [{ card: 'day', params: { date: 'today' }, why: 'Your day' }];
-        if (!greetingCandidates.length) {
-            greetingCandidates = [{ card: 'day', params: { date: 'today' }, why: 'Your day' }];
+        if (!allCandidates.length) {
+            allCandidates = [{ card: 'day', params: { date: 'today' }, why: 'Your day' }];
         }
         const insightRunner = newestInsightCandidate();
-        if (insightRunner) greetingCandidates.push(insightRunner);
+        if (insightRunner) allCandidates.push(insightRunner);
+
+        greetingCandidates = allCandidates.filter(c => !dismissedGreetingKeys.has(candidateKey(c)));
+        if (!greetingCandidates.length) {
+            greetingBare = true;
+            renderBareGreeting();
+            return;
+        }
         if (greetingIdx >= greetingCandidates.length) greetingIdx = 0;
         const active = greetingCandidates[greetingIdx];
         const nextIdx = greetingCandidates.length > 1 ? (greetingIdx + 1) % greetingCandidates.length : -1;
         const runner = nextIdx >= 0 ? greetingCandidates[nextIdx] : null;
 
-        const summary = greetingIdx === 0 ? briefLine(rows, needs, clockOpts) : '';
+        const summary = greetingIdx === 0 && dismissedGreetingKeys.size === 0 ? briefLine(rows, needs, clockOpts) : '';
         const me = currentMember();
         const greet = typeof pwaGreeting === 'function'
             ? pwaGreeting(now.getHours(), me && me.name)
@@ -957,27 +1238,23 @@
         q('.ah-greeting-line').textContent = summary || active.why || `${greet.word}, ${greet.first}.`;
         q('.ah-why-text').textContent = `Why: ${greetingWhyReason(active)}`;
 
+        // Keep why row, dots, and carousel peek hidden by default (calm screen).
         const hint = q('.ah-runner-hint');
         const peek = q('.ah-carousel-peek');
         const carousel = q('.ah-carousel');
-        carousel.classList.toggle('has-peek', !!runner);
+        carousel.hidden = false;
+        carousel.classList.remove('has-peek');
+        peek.hidden = true;
+        q('.ah-why-row').hidden = true;
         if (runner) {
             const isBuiltRunner = runner.card === 'built_card';
             const rMeta = isBuiltRunner
                 ? { title: (runner.builtCard && runner.builtCard.header && runner.builtCard.header.title) || 'Insight', icon: '✨' }
                 : cardMeta(runner.card);
-            const rKicker = isBuiltRunner
-                ? ((runner.builtCard && runner.builtCard.header && runner.builtCard.header.label) || 'Argyle noticed')
-                : rMeta.title;
             hint.hidden = false;
             hint.textContent = `${rMeta.title} ›`;
-            peek.hidden = false;
-            q('.ah-peek-icon').textContent = rMeta.icon;
-            q('.ah-peek-kicker').textContent = rKicker;
-            q('.ah-peek-title').textContent = runner.why;
         } else {
             hint.hidden = true;
-            peek.hidden = true;
         }
 
         const dots = q('.ah-dots');
@@ -987,29 +1264,25 @@
             if (idx === greetingIdx) dot.className = 'on';
             dots.append(dot);
         });
-        dots.hidden = greetingCandidates.length < 2;
+        dots.hidden = true;
 
         const greetingHost = q('.ah-greeting-card-host');
-        const key = entry => {
-            if (entry.card === 'built_card') {
-                return `built_card|insight=${(entry.params && entry.params.insight_id) || ''}|as_of=${(entry.builtCard && entry.builtCard.as_of) || ''}`;
-            }
-            return typeof pwaCardKey === 'function'
-                ? pwaCardKey(entry.card, entry.params)
-                : `${entry.card}|${JSON.stringify(entry.params || {})}`;
-        };
-        const prevKey = activeCard ? key(activeCard) : null;
+        const prevKey = activeCard ? candidateKey(activeCard) : null;
+        const nextKey = candidateKey(active);
         if (active.card === 'built_card' && active.builtCard) {
-            if (!activeRestore || !greetingHost.hasChildNodes() || !activeCard || prevKey !== key(active)) {
+            if (!activeRestore || !greetingHost.hasChildNodes() || !activeCard || prevKey !== nextKey) {
                 unmountCard();
+                const title = (active.builtCard.header && active.builtCard.header.title) || 'Insight';
                 const entry = {
-                    key: key(active),
+                    key: nextKey,
                     card: 'built_card',
                     params: active.params || {},
-                    title: (active.builtCard.header && active.builtCard.header.title) || 'Insight',
+                    title,
+                    tileTitle: title,
                     why: active.why,
                     builtCard: active.builtCard,
                     keptId: null,
+                    offer: active.builtCard.offer || null,
                 };
                 activeCard = entry;
                 if (typeof pwaBuiltCardEl === 'function') {
@@ -1018,19 +1291,35 @@
                 activeRestore = () => { greetingHost.replaceChildren(); };
             }
         } else {
-            if (!activeRestore || !greetingHost.hasChildNodes() || !activeCard || prevKey !== key(active)) {
+            if (!activeRestore || !greetingHost.hasChildNodes() || !activeCard || prevKey !== nextKey) {
                 mountCatalogCard(greetingHost, active.card, active.params, cardLabel(active.card, active.params), active.why);
             }
             activeCard = {
+                key: nextKey,
                 card: active.card,
-                params: active.params,
+                params: active.params || {},
                 title: cardLabel(active.card, active.params),
+                tileTitle: cardTileTitle(active.card, active.params),
                 why: active.why,
+                offer: active.offer || null,
             };
         }
-        if (prevKey !== key(active)) contextCleared = false;
+        if (prevKey !== nextKey) contextCleared = false;
         root.dataset.activeCard = active.card;
+
+        const gOffer = q('.ah-greeting-offer');
+        const gOfferObj = active.offer || (active.builtCard && active.builtCard.offer) || null;
+        if (gOffer) {
+            if (gOfferObj && typeof pwaCardOfferRenderInto === 'function') {
+                pwaCardOfferRenderInto(gOffer, gOfferObj, active.messageId || '', {});
+            } else {
+                gOffer.replaceChildren();
+                gOffer.hidden = true;
+            }
+        }
+        syncOfferSuggestionLayout();
         syncAboutLine();
+        scheduleCardClip();
     }
 
     function pushRecent(entry) {
@@ -1072,11 +1361,12 @@
         unmountCard();
         activeCard = null;
         if (root) delete root.dataset.activeCard;
-        q('.ah-you-row').hidden = true;
-        q('.ah-you').textContent = '';
+        setAskedPrompt('');
         q('.ah-beat').hidden = true;
         q('.ah-beat-label').textContent = '';
         q('.ah-beat-text').textContent = '';
+        const seeLink = q('.ah-see-card-link');
+        if (seeLink) seeLink.hidden = true;
         renderBeatOffer(null, null);
         q('.ah-card-dismiss').hidden = true;
         q('.ah-card-host').hidden = true;
@@ -1104,14 +1394,10 @@
     }) {
         clearAnswerArea();
         setMode('answer');
-        if (prompt) {
-            q('.ah-you').textContent = prompt;
-            q('.ah-you-row').hidden = false;
-        }
+        setAskedPrompt(prompt || '');
         q('.ah-beat').hidden = false;
         q('.ah-beat-label').textContent = beatLabel || cardLabel(card, params);
         q('.ah-beat-text').textContent = beatText || instantBeatText(card, params);
-        renderBeatOffer(offer, messageId);
         q('.ah-card-dismiss').hidden = false;
         const host = q('.ah-card-host');
         host.hidden = false;
@@ -1134,8 +1420,10 @@
         }
         root.dataset.activeCard = card;
         pushRecent(activeCard);
+        renderBeatOffer(offer, messageId);
         syncAboutLine();
         renderRecentStrips();
+        scheduleCardClip();
     }
 
     function showBuiltCardAnswer({
@@ -1146,14 +1434,10 @@
         setMode('answer');
         const header = (card && card.header) || {};
         const title = header.title || 'Card';
-        if (prompt) {
-            q('.ah-you').textContent = prompt;
-            q('.ah-you-row').hidden = false;
-        }
+        setAskedPrompt(prompt || '');
         q('.ah-beat').hidden = false;
         q('.ah-beat-label').textContent = beatLabel || header.label || 'Argyle';
         q('.ah-beat-text').textContent = beatText || header.line || '';
-        renderBeatOffer(card && card.offer, messageId);
         q('.ah-card-dismiss').hidden = false;
         const host = q('.ah-card-host');
         host.hidden = false;
@@ -1183,8 +1467,10 @@
         if (typeof pwaBuiltCardEl === 'function') {
             host.replaceChildren(pwaBuiltCardEl(card, builtCardOpts(card, keptId, entry)));
         }
+        renderBeatOffer(card && card.offer, messageId);
         syncAboutLine();
         renderRecentStrips();
+        scheduleCardClip();
     }
 
     function selectBuiltCard(card, opts = {}) {
@@ -1240,22 +1526,20 @@
             recent = recent.map(r => (r.keptId === entry.id
                 ? Object.assign({}, r, { builtCard: data.card, title: newTitle, tileTitle: newTitle })
                 : r));
-            const host = q('.ah-card-host');
+            const host = sheetState && sheetState.sourceHost === q('.ah-card-host') ? q('.ah-sheet-body') : q('.ah-card-host');
             if (host && typeof pwaBuiltCardEl === 'function') {
                 host.replaceChildren(pwaBuiltCardEl(data.card, builtCardOpts(data.card, entry.id, activeCard)));
             }
             renderChips();
             renderRecentStrips();
+            scheduleCardClip();
         } catch (_) { /* offline keeps the stored card */ }
     }
 
     function showChatCardAnswer({ prompt, body, card, standaloneProposal = false }) {
         clearAnswerArea();
         setMode('answer');
-        if (prompt) {
-            q('.ah-you').textContent = prompt;
-            q('.ah-you-row').hidden = false;
-        }
+        setAskedPrompt(prompt || '');
         q('.ah-beat').hidden = false;
         q('.ah-beat-label').textContent = 'Argyle';
         q('.ah-beat-text').textContent = body || '';
@@ -1270,15 +1554,13 @@
         activeCard = null;
         delete root.dataset.activeCard;
         renderRecentStrips();
+        scheduleCardClip();
     }
 
     function showBubbleAnswer({ prompt, kicker, body, showOpenLink = true, openHandler = null }) {
         clearAnswerArea();
         setMode('answer');
-        if (prompt) {
-            q('.ah-you').textContent = prompt;
-            q('.ah-you-row').hidden = false;
-        }
+        setAskedPrompt(prompt || '');
         const bubble = q('.ah-bubble');
         bubble.hidden = false;
         q('.ah-bubble-kicker').textContent = kicker || 'Argyle';
@@ -1295,21 +1577,32 @@
     }
 
     function dismissCurrentCard() {
-        if (activeCard) lastDismissed = activeCard;
+        if (!root) return;
+        const wasGreeting = mode === 'greeting';
+        const dismissed = activeCard;
+        if (dismissed) {
+            if (!dismissed.key) dismissed.key = candidateKey(dismissed);
+            lastDismissed = dismissed;
+            if (wasGreeting) {
+                dismissedGreetingKeys.add(candidateKey(dismissed));
+                pushRecent(dismissed);
+            }
+        }
         retireDmTurn();
         turn++;
         clearSpeechStatus();
         unmountCard();
         activeCard = null;
         contextCleared = false;
+        setAskedPrompt('');
         delete root.dataset.activeCard;
-        syncAboutLine();
-        if (recent.length || keptCards.length) {
-            setMode('recent');
-        } else {
-            setMode('greeting');
-            renderGreeting();
+        if (!wasGreeting) {
+            greetingBare = true;
         }
+        setMode('greeting');
+        renderGreeting();
+        syncAboutLine();
+        renderRecentStrips();
     }
 
     function setVoiceUi(name, label, { preserveAnswer = false } = {}) {
@@ -1326,6 +1619,7 @@
         };
         const text = label !== undefined && name === 'error' ? label : (defaults[name] || '');
         if (name === 'starting' || name === 'listening') {
+            if (mode !== 'listening') preListenMode = mode;
             setMode('listening');
             q('.ah-wave').hidden = name !== 'listening';
             q('.ah-listen-status').textContent = text;
@@ -1348,8 +1642,12 @@
                 showBubbleAnswer({ prompt: q('.ah-caption').textContent || '', kicker: 'Argyle', body: text || OFFLINE_TEXT, showOpenLink: false });
             }
         } else if (name === 'idle' && mode === 'listening') {
-            if (recent.length) setMode('recent');
-            else { setMode('greeting'); renderGreeting(); }
+            if (preListenMode === 'answer' && (activeCard || !q('.ah-bubble').hidden)) {
+                setMode('answer');
+            } else {
+                setMode('greeting');
+                renderGreeting();
+            }
         }
     }
 
@@ -1404,8 +1702,7 @@
         clearSpeechStatus();
         clearAnswerArea();
         setMode('answer');
-        q('.ah-you').textContent = body;
-        q('.ah-you-row').hidden = false;
+        setAskedPrompt(body);
         q('.ah-beat').hidden = false;
         q('.ah-beat-label').textContent = 'Argyle';
         q('.ah-beat-text').textContent = 'Thinking…';
@@ -1537,7 +1834,9 @@
     async function ask(text) {
         const clean = String(text || '').trim();
         if (!opened || !clean) return;
+        cancelTalkIfListening();
         if (root) q('.ah-input').value = '';
+        closeTray();
         const match = typeof pwaCardMatch === 'function' ? pwaCardMatch(clean) : null;
         if (match && match.card) {
             selectCatalogCard({
@@ -1554,8 +1853,9 @@
 
     async function startTalk() {
         if (!opened || activeSendTurn !== null || !window.ChauffeurPhoneVoice) return;
+        closeCardSheet();
         const context = currentAskContext();
-        q('.ah-input').blur();
+        closeTray();
         retireDmTurn();
         voiceRec++;
         clearSpeechStatus();
@@ -1625,7 +1925,7 @@
                 if (!currentVoice()) return;
                 q('.ah-caption').textContent = text;
                 q('.ah-caption').hidden = !text;
-                q('.ah-you').textContent = text;
+                setAskedPrompt(text);
                 anchorVoice(text);
             },
             reply(text) {
@@ -1653,7 +1953,7 @@
         window.ChauffeurPhoneVoice?.done?.();
     }
 
-    function cancelTalk() {
+    function cancelTalk({ quiet = false } = {}) {
         if (!opened) return;
         talkPending = false;
         voiceLive = false;
@@ -1661,6 +1961,11 @@
         turn++;
         clearSpeechStatus();
         window.ChauffeurPhoneVoice?.stop?.(false);
+        if (quiet) {
+            voiceState = 'idle';
+            if (root) root.dataset.voice = 'idle';
+            return;
+        }
         setVoiceUi('idle');
     }
 
@@ -1697,64 +2002,47 @@
         ).join('');
         root.innerHTML = '<div class="ah-listen-glow" hidden aria-hidden="true"></div>'
             + '<div class="ah-topbar">'
-            + '<span class="ah-date"></span>'
+            + '<span class="ah-date" hidden></span>'
             + '<button type="button" class="ah-avatar-btn" aria-label="Your profile"><span class="ah-avatar"></span></button>'
-            + '</div>'
-            + '<div class="ah-orb-compact-wrap" hidden>'
-            + '<button type="button" class="argyle-orb ah-orb-compact" aria-label="Hold to talk to Argyle, tap to type"></button>'
-            + '<p class="ah-orb-sub" hidden>Ask anything, or pull a recent card back.</p>'
             + '</div>'
             + '<main class="ah-main ah-view-greeting">'
             + '<div class="ah-orb-stage">'
             + '<button type="button" class="argyle-orb ah-orb-hero" aria-label="Hold to talk to Argyle, tap to type"></button>'
             + '<p class="ah-greeting-line"></p>'
+            + '<button type="button" class="ah-greeting-see-link" hidden></button>'
+            + '<div class="ah-greeting-offer ah-offer-slot" hidden></div>'
             + '</div>'
             + '<div class="ah-carousel" aria-label="Greeting card">'
-            + '<div class="ah-carousel-active"><div class="ah-greeting-card-host"></div></div>'
+            + '<div class="ah-carousel-active"><div class="ah-greeting-card-host ah-summary-host"></div></div>'
             + '<button type="button" class="ah-carousel-peek" aria-hidden="true" tabindex="-1" hidden>'
             + '<span class="ah-peek-icon" aria-hidden="true"></span>'
             + '<span class="ah-peek-copy"><span class="ah-peek-kicker"></span><span class="ah-peek-title"></span></span>'
             + '</button>'
             + '</div>'
-            + '<div class="ah-why-row"><p class="ah-why-text"></p><button type="button" class="ah-runner-hint" hidden></button></div>'
-            + '<div class="ah-dots" aria-hidden="true"></div>'
+            + '<div class="ah-why-row" hidden><p class="ah-why-text"></p><button type="button" class="ah-runner-hint" hidden></button></div>'
+            + '<div class="ah-dots" aria-hidden="true" hidden></div>'
             + '</main>'
             + '<main class="ah-scroll ah-view-answer" hidden>'
+            + '<div class="ah-orb-compact-wrap" hidden>'
+            + '<button type="button" class="argyle-orb ah-orb-compact" aria-label="Hold to talk to Argyle, tap to type"></button>'
+            + '</div>'
             + '<div class="ah-you-row" hidden><span class="ah-you"></span></div>'
             + '<section class="ah-beat" aria-label="Argyle answer" hidden>'
-            + '<div class="ah-beat-head"><p class="ah-beat-label"></p>'
+            + '<div class="ah-beat-head"><p class="ah-beat-label" hidden></p>'
             + '<button type="button" class="ah-card-dismiss" aria-label="Dismiss card" hidden>Dismiss</button></div>'
             + '<p class="ah-beat-text" role="status"></p>'
+            + '<button type="button" class="ah-see-card-link" hidden></button>'
             + '<div class="ah-beat-offer ah-offer-slot" hidden></div>'
             + '</section>'
-            + '<div class="ah-card-host" hidden></div>'
+            + '<div class="ah-card-host ah-summary-host" hidden></div>'
             + '<article class="ah-bubble" aria-label="Argyle reply" hidden>'
-            + '<p class="ah-bubble-kicker"></p>'
+            + '<p class="ah-bubble-kicker" hidden></p>'
             + '<p class="ah-bubble-body" role="status"></p>'
             + '<button type="button" class="ah-bubble-link" hidden><span>Open in the app</span><span aria-hidden="true">›</span></button>'
             + '</article>'
             + '<p class="ah-speech-status" role="status" hidden></p>'
-            + '<div class="ah-answer-recent" hidden>'
-            + '<p class="ah-section-kicker"><span>Recent cards</span><span class="ah-recent-count"></span></p>'
-            + '<div class="ah-recent-strip" role="list" aria-label="Recent cards"></div>'
-            + '</div>'
             + '</main>'
-            + '<main class="ah-main ah-view-recent" hidden>'
-            + '<section class="ah-kept-section" aria-label="Kept cards" hidden>'
-            + '<p class="ah-section-kicker"><span>Kept cards</span><span class="ah-kept-count"></span></p>'
-            + '<div class="ah-recent-strip ah-kept-strip" role="list" aria-label="Kept cards"></div>'
-            + '</section>'
-            + '<p class="ah-section-kicker ah-recent-kicker"><span>Recent cards</span><span class="ah-recent-count"></span></p>'
-            + '<div class="ah-recent-strip" role="list" aria-label="Recent cards"></div>'
-            + '<section class="ah-swipe-stage" aria-label="Bring dismissed card back" hidden>'
-            + '<div class="ah-swipe-cue"><span class="ah-swipe-cue-title"></span><span>Swipe or tap to bring back</span></div>'
-            + '<button type="button" class="ah-slot-frame">'
-            + '<span class="ah-slot-ghost" aria-hidden="true"><span class="ah-slot-arrow">←</span></span>'
-            + '<span class="ah-swiping-card"><span class="ah-swiping-icon" aria-hidden="true"></span>'
-            + '<span class="ah-swiping-copy"><span class="ah-swiping-title"></span><span class="ah-swiping-meta"></span></span></span>'
-            + '</button>'
-            + '</section>'
-            + '</main>'
+            + '<main class="ah-main ah-view-recent" hidden></main>'
             + '<main class="ah-listen-stage ah-view-listening" aria-live="polite" hidden>'
             + '<div class="ah-orb-rings"><div class="ah-ring ah-ring-2" aria-hidden="true"></div>'
             + '<div class="ah-ring ah-ring-1" aria-hidden="true"></div>'
@@ -1762,21 +2050,27 @@
             + '<div class="ah-wave" hidden aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>'
             + '<p class="ah-listen-status" role="status">Starting microphone…</p>'
             + '<p class="ah-caption" hidden></p>'
-            + '<p class="ah-listen-hint">Release to send · or tap below to cancel</p>'
+            + '<p class="ah-listen-hint" hidden>Release to send · or tap below to cancel</p>'
             + '</main>'
             + '<footer class="ah-bottom">'
+            + '<div class="ah-tray" hidden>'
+            + `<div class="ah-chips" role="group" aria-label="Suggestions" hidden>${chipsHtml}</div>`
+            + '<div class="ah-recent-strip ah-tray-tiles" role="list" aria-label="Kept and recent cards" hidden></div>'
+            + '</div>'
             + '<div class="ah-listen-actions" hidden>'
             + '<button type="button" class="ah-listen-btn ah-listen-cancel">Cancel</button>'
             + '<button type="button" class="ah-listen-btn ah-listen-send">Send now</button>'
             + '</div>'
-            + `<div class="ah-chips" role="group" aria-label="Suggestions">${chipsHtml}</div>`
-            + '<div class="ah-about" hidden>'
-            + '<span class="ah-about-text"></span>'
-            + '<button type="button" class="ah-about-clear" aria-label="Stop asking about this card">×</button>'
-            + '</div>'
+            + '<div class="ah-about" hidden><span class="ah-about-text"></span></div>'
             + '<div class="ah-dock">'
             + '<form class="ah-composer">'
+            + '<div class="ah-input-stack">'
+            + '<span class="ah-asked-faint" hidden></span>'
             + '<input type="text" class="ah-input" placeholder="Ask Argyle…" aria-label="Ask Argyle" autocomplete="off">'
+            + '</div>'
+            + '<button type="button" class="ah-about-clear" aria-label="Stop asking about this card" hidden>'
+            + '<span class="ah-clear-glyph" aria-hidden="true">×</span>'
+            + '</button>'
             + '<button type="button" class="ah-mic-btn" aria-label="Talk to Argyle">'
             + '<svg width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">'
             + '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/>'
@@ -1786,10 +2080,20 @@
             + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
             + '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>'
             + '<rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>'
-            + '</svg><span>App</span></button>'
+            + '</svg></button>'
             + '</div>'
-            + '<div class="ah-grabber" aria-hidden="true"></div>'
-            + '</footer>';
+            + '<div class="ah-grabber" hidden aria-hidden="true"></div>'
+            + '</footer>'
+            + '<div class="ah-sheet-overlay" hidden>'
+            + '<section class="ah-sheet" role="dialog" aria-modal="true" aria-labelledby="ah-sheet-title">'
+            + '<div class="ah-sheet-handle" aria-hidden="true"></div>'
+            + '<header class="ah-sheet-head">'
+            + '<h2 id="ah-sheet-title" class="ah-sheet-title" tabindex="-1"></h2>'
+            + '<button type="button" class="ah-sheet-close" aria-label="Close">×</button>'
+            + '</header>'
+            + '<div class="ah-sheet-body"></div>'
+            + '</section>'
+            + '</div>';
         document.body.appendChild(root);
 
         bindOrb(q('.ah-orb-hero'));
@@ -1806,6 +2110,67 @@
             ask(q('.ah-input').value);
         });
 
+        const inputEl = q('.ah-input');
+        const trayEl = q('.ah-tray');
+        inputEl.addEventListener('focus', () => {
+            if (blurTimer !== null) { clearTimeout(blurTimer); blurTimer = null; }
+            inputFocused = true;
+            syncTray();
+        });
+        inputEl.addEventListener('input', () => {
+            if (askedPrompt) setAskedPrompt('');
+        });
+        inputEl.addEventListener('blur', event => {
+            const next = event && event.relatedTarget;
+            if (next && trayEl && trayEl.contains(next)) return;
+            if (trayInteracting) return;
+            if (blurTimer !== null) clearTimeout(blurTimer);
+            blurTimer = setTimeout(() => {
+                blurTimer = null;
+                if (document.activeElement !== inputEl && !trayInteracting) {
+                    inputFocused = false;
+                    syncTray();
+                }
+            }, 15);
+        });
+
+        const markTrayPointer = () => {
+            trayInteracting = true;
+            if (trayInteractTimer !== null) {
+                clearTimeout(trayInteractTimer);
+                trayInteractTimer = null;
+            }
+        };
+        const releaseTrayPointer = () => {
+            if (!trayInteracting) return;
+            if (trayInteractTimer !== null) clearTimeout(trayInteractTimer);
+            trayInteractTimer = setTimeout(() => {
+                trayInteractTimer = null;
+                trayInteracting = false;
+                if (document.activeElement !== inputEl && mode !== 'listening') {
+                    inputFocused = false;
+                    syncTray();
+                }
+            }, 180);
+        };
+        trayEl.addEventListener('mousedown', e => {
+            markTrayPointer();
+            e.preventDefault();
+        });
+        trayEl.addEventListener('touchstart', markTrayPointer, { passive: true });
+        trayEl.addEventListener('pointerdown', markTrayPointer, { passive: true });
+        trayEl.addEventListener('focusout', event => {
+            const next = event && event.relatedTarget;
+            if (next && (next === inputEl || trayEl.contains(next))) return;
+            if (trayInteracting) return;
+            inputFocused = false;
+            syncTray();
+        });
+        window.addEventListener('mouseup', releaseTrayPointer);
+        window.addEventListener('touchend', releaseTrayPointer, { passive: true });
+        window.addEventListener('pointerup', releaseTrayPointer, { passive: true });
+        window.addEventListener('pointercancel', releaseTrayPointer, { passive: true });
+
         q('.ah-mic-btn').addEventListener('click', () => {
             if (voiceState === 'listening') finishTalk();
             else {
@@ -1814,7 +2179,7 @@
             }
         });
 
-        q('.ah-listen-cancel').addEventListener('click', cancelTalk);
+        q('.ah-listen-cancel').addEventListener('click', () => cancelTalk());
         q('.ah-listen-send').addEventListener('click', finishTalk);
         q('.ah-fullapp-btn').addEventListener('click', () => openFullApp());
         q('.ah-card-dismiss').addEventListener('click', dismissCurrentCard);
@@ -1829,11 +2194,62 @@
             ask(chip.dataset.ask || chip.textContent);
         });
 
+        // Summary card tap -> open sheet with same mounted node (non-interactive parts of clipped cards only)
+        const onCardHostClick = (host, event) => {
+            if (sheetState) return;
+            if (event.target && event.target.closest && event.target.closest(INTERACTIVE_SEL)) return;
+            if (Date.now() - lastCardSwipeAt < 350) return;
+            if (!syncCardClip(host)) return;
+            openCardSheet(host);
+        };
+        q('.ah-greeting-card-host').addEventListener('click', event => onCardHostClick(q('.ah-greeting-card-host'), event));
         q('.ah-card-host').addEventListener('click', event => {
-            if (activeCard || !event.target.closest('button')) return;
-            const gen = epoch, reqTurn = turn;
-            setTimeout(() => { if (live(gen) && reqTurn === turn) pull(); }, 400);
+            if (!activeCard && event.target && event.target.closest('button')) {
+                const gen = epoch, reqTurn = turn;
+                setTimeout(() => { if (live(gen) && reqTurn === turn) pull(); }, 400);
+                return;
+            }
+            onCardHostClick(q('.ah-card-host'), event);
         });
+
+        // Suggestion see <title> > links open the bottom sheet
+        q('.ah-beat .ah-see-card-link').addEventListener('click', () => openCardSheet(q('.ah-card-host')));
+        q('.ah-greeting-see-link').addEventListener('click', () => openCardSheet(q('.ah-greeting-card-host')));
+
+        // Bottom sheet close paths: x, backdrop tap, Escape, swipe down
+        q('.ah-sheet-close').addEventListener('click', () => closeCardSheet());
+        q('.ah-sheet-overlay').addEventListener('click', event => {
+            if (event.target === q('.ah-sheet-overlay')) closeCardSheet();
+        });
+        q('.ah-sheet-body').addEventListener('click', event => {
+            if (!activeCard && event.target && event.target.closest('button')) {
+                const gen = epoch, reqTurn = turn;
+                setTimeout(() => { if (live(gen) && reqTurn === turn) pull(); }, 400);
+            }
+        });
+        window.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && sheetState) {
+                event.preventDefault();
+                closeCardSheet();
+            }
+        });
+        let sheetTouch = null;
+        q('.ah-sheet').addEventListener('touchstart', e => {
+            const body = q('.ah-sheet-body');
+            const fromHead = !!(e.target && e.target.closest('.ah-sheet-head, .ah-sheet-handle'));
+            if (e.touches.length === 1 && (fromHead || !body || body.scrollTop <= 0)) {
+                sheetTouch = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+            } else {
+                sheetTouch = null;
+            }
+        }, { passive: true });
+        q('.ah-sheet').addEventListener('touchend', e => {
+            const s = sheetTouch, end = e.changedTouches[0];
+            sheetTouch = null;
+            if (!s || !end || !sheetState) return;
+            const dx = end.clientX - s.x, dy = end.clientY - s.y;
+            if (dy >= 65 && Math.abs(dy) > 2 * Math.abs(dx)) closeCardSheet();
+        }, { passive: true });
 
         const advanceGreeting = step => {
             if (greetingCandidates.length < 2) return;
@@ -1843,7 +2259,7 @@
         q('.ah-runner-hint').addEventListener('click', () => advanceGreeting(1));
         q('.ah-carousel-peek').addEventListener('click', () => advanceGreeting(1));
 
-        // Horizontal swipe on greeting carousel -> runner-up
+        // Greeting carousel: sideways swipe -> runner-up; swipe down -> dismiss
         let carTouch = null;
         q('.ah-carousel').addEventListener('touchstart', e => {
             carTouch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
@@ -1851,14 +2267,18 @@
         q('.ah-carousel').addEventListener('touchend', e => {
             const s = carTouch, end = e.changedTouches[0];
             carTouch = null;
-            if (!s || !end) return;
+            if (!s || !end || mode !== 'greeting' || sheetState) return;
             const dx = end.clientX - s.x, dy = end.clientY - s.y;
-            if (Math.abs(dx) >= 45 && Math.abs(dx) > 1.5 * Math.abs(dy)) {
+            if (dy >= 65 && Math.abs(dy) > 2 * Math.abs(dx)) {
+                lastCardSwipeAt = Date.now();
+                dismissCurrentCard();
+            } else if (Math.abs(dx) >= 45 && Math.abs(dx) > 1.5 * Math.abs(dy)) {
+                lastCardSwipeAt = Date.now();
                 advanceGreeting(dx < 0 ? 1 : -1);
             }
         }, { passive: true });
 
-        // Horizontal swipe on active card -> dismiss to recent
+        // Active answer card: swipe down or sideways -> dismiss
         let cardTouch = null;
         q('.ah-card-host').addEventListener('touchstart', e => {
             cardTouch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
@@ -1866,51 +2286,14 @@
         q('.ah-card-host').addEventListener('touchend', e => {
             const s = cardTouch, end = e.changedTouches[0];
             cardTouch = null;
-            if (!s || !end || mode !== 'answer') return;
+            if (!s || !end || mode !== 'answer' || sheetState) return;
             const dx = end.clientX - s.x, dy = end.clientY - s.y;
-            if (Math.abs(dx) >= 65 && Math.abs(dx) > 2 * Math.abs(dy)) dismissCurrentCard();
-        }, { passive: true });
-
-        // Swipe or tap on dismissed card stage -> restore dismissed card
-        const bringBack = () => {
-            if (!lastDismissed) return;
-            const item = lastDismissed;
-            lastDismissed = null;
-            if (item.card === 'built_card') {
-                if (item.keptId && keptCards.some(k => k.id === item.keptId)) {
-                    void openKeptCard(item.keptId);
-                } else if (item.builtCard) {
-                    selectBuiltCard(item.builtCard, {
-                        beatLabel: item.beatLabel || '',
-                        beatText: item.beatText,
-                        keptId: item.keptId,
-                        messageId: item.messageId || null,
-                    });
-                }
-                return;
+            const sideways = Math.abs(dx) >= 65 && Math.abs(dx) > 2 * Math.abs(dy);
+            const downward = dy >= 65 && Math.abs(dy) > 2 * Math.abs(dx);
+            if (sideways || downward) {
+                lastCardSwipeAt = Date.now();
+                dismissCurrentCard();
             }
-            selectCatalogCard({
-                card: item.card,
-                params: item.params,
-                title: item.title,
-                prompt: '',
-                beatLabel: item.beatLabel || '',
-                beatText: item.beatText || instantBeatText(item.card, item.params),
-                offer: item.offer || null,
-                messageId: item.messageId || null,
-            });
-        };
-        q('.ah-slot-frame').addEventListener('click', bringBack);
-        let stageTouch = null;
-        q('.ah-swipe-stage').addEventListener('touchstart', e => {
-            stageTouch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
-        }, { passive: true });
-        q('.ah-swipe-stage').addEventListener('touchend', e => {
-            const s = stageTouch, end = e.changedTouches[0];
-            stageTouch = null;
-            if (!s || !end || mode !== 'recent') return;
-            const dx = end.clientX - s.x, dy = end.clientY - s.y;
-            if (Math.abs(dx) >= 45 && Math.abs(dx) > 1.5 * Math.abs(dy)) bringBack();
         }, { passive: true });
 
         // Swipe up on bottom dock -> open full app
@@ -1926,26 +2309,47 @@
             if (dy <= -55 && Math.abs(dy) > 1.5 * Math.abs(dx)) openFullApp();
         }, { passive: true });
 
-        for (const sel of ['.ah-view-answer', '.ah-view-greeting', '.ah-view-recent']) {
+        for (const sel of ['.ah-view-answer', '.ah-view-greeting']) {
             const scroller = q(sel);
             if (scroller) {
                 scroller.addEventListener('scroll', () => syncScrollFade(scroller), { passive: true });
             }
         }
         if (typeof ResizeObserver === 'function') {
-            const ro = new ResizeObserver(scheduleScrollFades);
-            for (const sel of ['.ah-view-answer', '.ah-view-greeting', '.ah-view-recent', '.ah-card-host', '.ah-greeting-card-host', '.ah-bottom']) {
+            const ro = new ResizeObserver(() => {
+                scheduleScrollFades();
+                scheduleCardClip();
+            });
+            for (const sel of ['.ah-view-answer', '.ah-view-greeting', '.ah-card-host', '.ah-greeting-card-host', '.ah-bottom']) {
                 const el = q(sel);
                 if (el) ro.observe(el);
             }
         }
-        window.addEventListener('resize', scheduleScrollFades);
+        if (typeof MutationObserver === 'function') {
+            const mo = new MutationObserver(scheduleCardClip);
+            for (const sel of ['.ah-card-host', '.ah-greeting-card-host']) {
+                const el = q(sel);
+                if (el) mo.observe(el, { childList: true, subtree: true });
+            }
+        }
+        window.addEventListener('resize', () => {
+            scheduleScrollFades();
+            scheduleCardClip();
+        });
     }
 
     function bindPopstate() {
         if (popBound) return;
         popBound = true;
         window.addEventListener('popstate', event => {
+            if (pendingSheetBack > 0) {
+                pendingSheetBack--;
+                return;
+            }
+            if (sheetState) {
+                closeCardSheet({ fromPop: true });
+                return;
+            }
             if (!opened && event.state && event.state.pwaHome && isEnabled()) {
                 open({ fromBack: true });
             }
@@ -1995,9 +2399,14 @@
         epoch++;
         turn++;
         greetingIdx = 0;
+        dismissedGreetingKeys.clear();
+        greetingBare = false;
+        preListenMode = 'greeting';
         activeCard = null;
         contextCleared = false;
         queryLanded = false;
+        closeTray();
+        setAskedPrompt('');
         retireDmTurn();
         clearSpeechStatus();
         voiceLive = false;
@@ -2037,6 +2446,8 @@
         turn++;
         retireDmTurn();
         clearSpeechStatus();
+        closeTray();
+        setAskedPrompt('');
         talkPending = false;
         if (voiceLive) window.ChauffeurPhoneVoice?.stop?.(false);
         voiceLive = false;
@@ -2045,6 +2456,8 @@
         activeCard = null;
         contextCleared = false;
         queryLanded = false;
+        dismissedGreetingKeys.clear();
+        greetingBare = false;
         syncAboutLine();
         delete document.documentElement.dataset.pwaHome;
         const bar = document.getElementById('pwa-tab-bar');
@@ -2060,16 +2473,22 @@
     }
 
     function openFullApp(view) {
+        const hadSheetHistory = !!(sheetState && sheetState.pushedHistory);
+        if (sheetState) closeCardSheet({ fromPop: true, skipHistory: true });
         unmountCard();
         if (!opened) {
             if (view && typeof window.setView === 'function') window.setView(view);
             return;
         }
         try {
-            if (!history.state || !history.state.pwaHome) {
-                history.replaceState(Object.assign({}, history.state || {}, { pwaHome: true }), '');
+            if (hadSheetHistory) {
+                history.replaceState({ pwaFullApp: true, pwaDepth: 0 }, '');
+            } else {
+                if (!history.state || !history.state.pwaHome) {
+                    history.replaceState(Object.assign({}, history.state || {}, { pwaHome: true }), '');
+                }
+                history.pushState({ pwaFullApp: true, pwaDepth: 0 }, '');
             }
-            history.pushState({ pwaFullApp: true, pwaDepth: 0 }, '');
         } catch (_) { /* ignore */ }
         close('fullapp');
         const targetView = view || (typeof currentView === 'string' && currentView) || 'myday';

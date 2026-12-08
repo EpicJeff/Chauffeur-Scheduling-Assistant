@@ -171,14 +171,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'my-day') ready = path.endsWith('/app') && seen('.pwa-brief-greet')
     && seen('.pwa-brief-day [data-kind]');
   if (shot === 'argyle-home') ready = path.endsWith('/app') && seen('#pwa-home')
-    && seen('#pwa-home .ah-greeting-line') && seen('#pwa-home .ah-why-text')
-    && !seen('#pwa-tab-bar');
+    && seen('#pwa-home .ah-greeting-line') && !seen('#pwa-tab-bar');
   if (shot === 'argyle-home-day') ready = seen('#pwa-home .ah-card-host .pwa-brief-schedule');
   if (shot === 'argyle-home-chores') ready = seen('#pwa-home .ah-card-host #chores-content');
-  if (shot === 'argyle_home_built') ready = seen('#pwa-home .ah-card-host .ah-built-card')
-    && seen('#pwa-home .ah-chip-kept');
+  if (shot === 'argyle_home_built') ready = seen('#pwa-home .ah-card-host .ah-built-card');
   if (shot === 'argyle_home_offer') ready = seen('#pwa-home .ah-beat-offer .ah-offer-btn')
-    && seen('#pwa-home .ah-about') && seen('#pwa-home .ah-card-host .pwa-brief-schedule');
+    && seen('#pwa-home .ah-see-card-link') && seen('#pwa-home .ah-about-clear');
   if (shot === 'plan') ready = path.endsWith('/app') && seen('#plan-head .pwa-plan-title')
     && seen('.pwa-tl .pwa-ev');
   if (shot === 'wall-board') {

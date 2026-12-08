@@ -157,16 +157,18 @@ def run():
             assert not page.locator('#pwa-tab-bar').is_visible(), 'tab bar visible while Argyle home is open'
             assert storage.get_member('avery').get('argyle_home') is True, 'argyle_home did not persist'
 
-            # Greeting card visible with Argyle's line and short "Why: ..." reason
+            # Greeting card visible with Argyle's line; clutter hidden by default
             assert page.locator('#pwa-home .ah-greeting-line').is_visible()
-            assert page.locator('#pwa-home .ah-why-text').is_visible()
-            why_text = page.locator('#pwa-home .ah-why-text').inner_text().strip()
-            assert why_text.startswith('Why: '), f'unexpected why text: {why_text!r}'
-            greeting_line = page.locator('#pwa-home .ah-greeting-line').inner_text().strip()
-            assert greeting_line not in why_text, f'why repeated greeting line: {why_text!r} vs {greeting_line!r}'
+            assert not page.locator('#pwa-home .ah-why-row').is_visible(), 'why row visible at rest'
+            assert not page.locator('#pwa-home .ah-date').is_visible(), 'date visible at rest'
+            assert not page.locator('#pwa-home .ah-dots').is_visible(), 'dots visible at rest'
+            assert not page.locator('#pwa-home .ah-carousel-peek').is_visible(), 'carousel peek visible at rest'
+            assert not page.locator('#pwa-home .ah-tray').is_visible(), 'shortcuts tray visible at rest'
+            assert not page.locator('#pwa-home .ah-chips').is_visible(), 'chips visible at rest'
+            assert not page.locator('#pwa-home .ah-about').is_visible(), 'legacy About bar visible'
             assert page.locator('#pwa-home .ah-carousel-active').is_visible()
             orb_box = page.locator('#pwa-home .ah-orb-hero').bounding_box()
-            assert orb_box and round(orb_box['width']) == 84 and round(orb_box['height']) == 84, orb_box
+            assert orb_box and round(orb_box['width']) == 76 and round(orb_box['height']) == 76, orb_box
 
             # Contrast check in light (390 and 360) and dark (390)
             assert_skin(page, '#pwa-home', 'argyle-home-greeting-light')
@@ -184,7 +186,7 @@ def run():
             page.evaluate("applyTheme('light')")
             page.wait_for_timeout(120)
 
-            # 3. "my day" instant card (no DM POST)
+            # 3. "my day" instant card (no DM POST); asked text faint in field; summary clip -> sheet open/close
             dm_posts = []
             page.on('request', lambda req: dm_posts.append(req.url)
                     if req.method == 'POST' and '/channels/' in req.url else None)
@@ -192,8 +194,11 @@ def run():
             page.locator('#pwa-home .ah-input').press('Enter')
             page.wait_for_function("document.getElementById('pwa-home').dataset.mode === 'answer'", timeout=5000)
             compact_box = page.locator('#pwa-home .ah-orb-compact').bounding_box()
-            assert compact_box and round(compact_box['width']) == 52 and round(compact_box['height']) == 52, compact_box
+            assert compact_box and round(compact_box['width']) == 48 and round(compact_box['height']) == 48, compact_box
             assert not dm_posts, f'instant "my day" hit DM: {dm_posts}'
+            assert not page.locator('#pwa-home .ah-you-row').is_visible(), 'you bubble visible'
+            assert page.locator('#pwa-home .ah-asked-faint').is_visible(), 'asked faint text missing'
+            assert page.locator('#pwa-home .ah-asked-faint').inner_text().strip() == 'my day'
             assert page.locator('#pwa-home .ah-card-host').is_visible()
             page.wait_for_selector('#pwa-home .ah-card-host .pwa-brief-schedule', timeout=10000)
             assert not page.locator('#pwa-home .ah-card-host .ah-fallback-card').count()
@@ -211,7 +216,24 @@ def run():
             page.evaluate("applyTheme('light')")
             page.wait_for_timeout(120)
 
-            # 4. Full app via "App" button and Back returns to Argyle home
+            # Summary clip: tapping non-interactive heading opens bottom sheet holding the SAME node; x returns it
+            page.wait_for_function("document.querySelector('#pwa-home .ah-card-host')?.classList.contains('is-clipped')", timeout=5000)
+            page.evaluate("window.__t15DayNode = document.querySelector('#pwa-home .ah-card-host .pwa-brief-schedule')")
+            page.locator('#pwa-home .ah-card-host .pwa-brief-schedule h3').click()
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='visible', timeout=5000)
+            assert page.evaluate("document.querySelector('#pwa-home .ah-sheet-body .pwa-brief-schedule') === window.__t15DayNode"), 'sheet did not move the same mounted node'
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(100)
+                assert_skin(page, '#pwa-home .ah-sheet', 'argyle-home-sheet-' + theme)
+                shot(output, f'argyle-home-sheet-{theme}.png', page)
+            page.evaluate("applyTheme('light')")
+            page.wait_for_timeout(100)
+            page.locator('#pwa-home .ah-sheet-close').click()
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
+            assert page.evaluate("document.querySelector('#pwa-home .ah-card-host .pwa-brief-schedule') === window.__t15DayNode"), 'sheet close did not return the same node'
+
+            # 4. Full app via App icon button and Back returns to Argyle home
             page.locator('#pwa-home .ah-fullapp-btn').click()
             page.wait_for_function("PwaHome.isOpen() === false", timeout=5000)
             assert not page.locator('#pwa-home').is_visible(), 'Argyle home stayed visible after App button'
@@ -223,18 +245,53 @@ def run():
             assert page.locator('#pwa-home').is_visible(), 'Back did not return to Argyle home'
             assert not page.locator('#pwa-tab-bar').is_visible(), 'tab bar visible after Back to Argyle home'
 
-            # Household uses the real interactive builder, restored by App.
+            # 4b. Tray on focus -> tap Chores chip -> real interactive builder -> dismiss by swipe down
+            assert not page.locator('#pwa-home .ah-tray').is_visible()
+            page.locator('#pwa-home .ah-input').focus()
+            page.wait_for_selector('#pwa-home .ah-tray', state='visible', timeout=5000)
+            assert page.locator('#pwa-home .ah-chips').is_visible()
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(100)
+                assert_skin(page, '#pwa-home', 'argyle-home-tray-focus-' + theme)
+                shot(output, f'argyle-home-tray-focus-{theme}.png', page)
+            page.evaluate("applyTheme('light')")
+            page.wait_for_timeout(100)
             page.locator('#pwa-home .ah-chip[data-ask="Chores"]').click()
             page.wait_for_selector('#pwa-home #chores-content', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-tray', state='hidden', timeout=5000)
             assert page.locator('#chores-content').count() == 1
             assert page.locator('#pwa-home #chores-content [data-chore-group]').count() > 0
             assert not page.locator('#pwa-home .ah-card-host .ah-fallback-card').count()
             assert_skin(page, '#pwa-home', 'argyle-home-chores-light')
             shot(output, 'argyle-home-chores-light.png', page)
-            page.locator('#pwa-home .ah-fullapp-btn').click()
+
+            # Dismiss by swipe down -> bare state (never recent view), dismissed card first in tray strip
+            page.evaluate("""() => {
+                const host = document.querySelector('#pwa-home .ah-card-host');
+                const mk = (type, x, y) => {
+                    const e = new Event(type, { bubbles: true, cancelable: true });
+                    const pt = [{ identifier: 0, target: host, clientX: x, pageX: x, screenX: x, clientY: y, pageY: y, screenY: y }];
+                    const list = type === 'touchend' ? [] : pt.slice();
+                    const withItem = a => Object.assign(a, { item: i => a[i] || null });
+                    Object.defineProperty(e, 'touches', { value: withItem(list) });
+                    Object.defineProperty(e, 'targetTouches', { value: withItem(list.slice()) });
+                    Object.defineProperty(e, 'changedTouches', { value: withItem(pt) });
+                    host.dispatchEvent(e);
+                };
+                mk('touchstart', 190, 320);
+                mk('touchend', 192, 420);
+            }""")
+            page.wait_for_function("document.getElementById('pwa-home').dataset.mode === 'greeting' && !document.getElementById('pwa-home').dataset.activeCard", timeout=5000)
+            assert not page.locator('#pwa-home .ah-view-recent').is_visible(), 'recent view opened after dismiss'
+            assert page.locator('#pwa-home .ah-input').get_attribute('placeholder') == 'Ask Argyle…'
+            assert not page.locator('#pwa-home .ah-about-clear').is_visible()
             assert page.locator('#chores-container > #chores-content').count() == 1
-            page.go_back()
-            page.wait_for_function('PwaHome.isOpen()')
+            page.locator('#pwa-home .ah-input').focus()
+            page.wait_for_selector('#pwa-home .ah-tray-tiles .ah-recent-tile', state='visible', timeout=5000)
+            assert page.locator('#pwa-home .ah-tray-tiles .ah-recent-tile').first.get_attribute('data-card') == 'chores'
+            page.locator('#pwa-home .ah-input').blur()
+            page.wait_for_selector('#pwa-home .ah-tray', state='hidden', timeout=5000)
 
             # The real DM response path draws renderCard, and its Approve tap
             # still posts the proposal's own action in both home and Messages.
@@ -338,21 +395,19 @@ def run():
             page.set_viewport_size({'width': 390, 'height': 844})
             page.wait_for_timeout(100)
 
-            # Keep -> real POST /api/me/kept_cards -> button turns to "Kept" & chip appears
+            # Keep -> real POST /api/me/kept_cards -> button turns to "Kept" & kept chip/tile appear in tray
             with page.expect_response('**/api/me/kept_cards') as keep_resp:
                 page.locator('#pwa-home .ah-bc-keep-btn').click()
             assert keep_resp.value.status == 200
             page.wait_for_function("document.querySelector('#pwa-home .ah-bc-keep-btn')?.textContent === 'Kept'", timeout=5000)
-            page.wait_for_selector('#pwa-home .ah-chip-kept', timeout=5000)
+            page.locator('#pwa-home .ah-input').focus()
+            page.wait_for_selector('#pwa-home .ah-chip-kept', state='visible', timeout=5000)
             assert 'Before the moonkite trip' in page.locator('#pwa-home .ah-chip-kept').first.inner_text()
-
-            # Dismiss to recent view -> kept tile visible, contrast clean
-            page.locator('#pwa-home .ah-card-dismiss').click()
             page.wait_for_selector('#pwa-home .ah-kept-tile', state='visible', timeout=5000)
             for theme in ('light', 'dark'):
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
                 page.wait_for_timeout(100)
-                assert_skin(page, '#pwa-home', 'argyle-home-kept-recent-' + theme)
+                assert_skin(page, '#pwa-home', 'argyle-home-kept-tray-' + theme)
             page.evaluate("applyTheme('light')")
             page.wait_for_timeout(100)
 
@@ -362,7 +417,9 @@ def run():
             assert refresh_resp.value.status == 200
             page.wait_for_selector('#pwa-home .ah-card-host .ah-built-card', timeout=5000)
 
-            # Long-press kept chip (500ms) -> opens confirm sheet -> Remove sends DELETE
+            # Long-press kept chip in tray (500ms) -> opens confirm sheet -> Remove sends DELETE
+            page.locator('#pwa-home .ah-input').focus()
+            page.wait_for_selector('#pwa-home .ah-chip-kept', state='visible', timeout=5000)
             chip = page.locator('#pwa-home .ah-chip-kept').first
             box = chip.bounding_box()
             assert box, 'kept chip has no bounding box'
@@ -384,13 +441,15 @@ def run():
             page.wait_for_function("document.querySelectorAll('#pwa-home .ah-chip-kept').length === 0", timeout=5000)
             assert storage.list_kept_cards('avery') == []
 
-            # 6. About line visible with a card, gone after x, and ask carries/omits context
+            # 6. About in the field: placeholder + in-field x with a card, gone after x, and ask omits context
+            page.locator('#pwa-home .ah-input').focus()
+            page.wait_for_selector('#pwa-home .ah-chip[data-ask="Chores"]', state='visible', timeout=5000)
             page.locator('#pwa-home .ah-chip[data-ask="Chores"]').click()
             page.wait_for_selector('#pwa-home #chores-content', timeout=10000)
-            about_loc = page.locator('#pwa-home .ah-about')
-            assert about_loc.is_visible(), 'About line not visible with Chores card up'
-            assert page.locator('#pwa-home .ah-about-text').inner_text().strip() == 'About: Chores'
+            assert not page.locator('#pwa-home .ah-about').is_visible(), 'legacy About bar should stay hidden'
+            assert page.locator('#pwa-home .ah-input').get_attribute('placeholder') == 'Ask about chores…'
             clear_btn = page.locator('#pwa-home .ah-about-clear')
+            assert clear_btn.is_visible(), 'in-field clear x not visible with Chores card up'
             assert clear_btn.get_attribute('aria-label') == 'Stop asking about this card'
             clear_box = clear_btn.bounding_box()
             assert clear_box and round(clear_box['width']) >= 44 and round(clear_box['height']) >= 44, clear_box
@@ -424,43 +483,25 @@ def run():
 
             page.route('**/api/channels/home-test-dm/messages', offer_dm_answer)
 
-            # Clear About line with x -> hidden, and next ask sends NO context
+            # Clear About context with x -> hidden, placeholder resets, next ask sends NO context
             clear_btn.click()
-            page.wait_for_selector('#pwa-home .ah-about', state='hidden', timeout=5000)
+            page.wait_for_selector('#pwa-home .ah-about-clear', state='hidden', timeout=5000)
+            assert page.locator('#pwa-home .ah-input').get_attribute('placeholder') == 'Ask Argyle…'
             page.locator('#pwa-home .ah-input').fill('Can Jordan cover practice?')
             with page.expect_response('**/api/channels/home-test-dm/messages'):
                 page.locator('#pwa-home .ah-input').press('Enter')
             assert 'context' not in posted_bodies[-1], f'context sent after x clear: {posted_bodies[-1]}'
 
-            # 7. Offer button -> stubbed /api/me/card_offer -> outcome
+            # 7. Offer suggestion: line + offer button + quiet see-link -> sheet -> stubbed /api/me/card_offer -> outcome
             page.wait_for_timeout(100)
             page.evaluate("PwaHome.onStream('home-test-dm')")
             page.wait_for_selector('#pwa-home .ah-beat-offer .ah-offer-btn', state='visible', timeout=10000)
             assert page.locator('#pwa-home .ah-beat-offer .ah-offer-btn').inner_text().strip() == 'Ask Jordan to cover practice?'
-            # New card on screen brought About line back
-            assert page.locator('#pwa-home .ah-about').is_visible()
-            assert page.locator('#pwa-home .ah-about-text').inner_text().strip() == 'About: Your day'
-            # Answer scroller shows bottom fade when overflowing, and scrolls Recent tiles cleanly into view
-            scroll_check = page.evaluate("""() => {
-                const sc = document.querySelector('#pwa-home .ah-view-answer');
-                const bottom = document.querySelector('#pwa-home .ah-bottom').getBoundingClientRect();
-                const topOverflow = sc.scrollHeight > sc.clientHeight + 2;
-                const topHasFade = sc.classList.contains('has-scroll-more');
-                sc.scrollTop = sc.scrollHeight;
-                sc.dispatchEvent(new Event('scroll'));
-                const scRect = sc.getBoundingClientRect();
-                const tiles = Array.from(sc.querySelectorAll('.ah-recent-tile')).map(t => {
-                    const r = t.getBoundingClientRect();
-                    return r.top >= scRect.top - 1 && r.bottom <= scRect.bottom + 1 && r.bottom <= bottom.top + 1;
-                });
-                const bottomHasFade = sc.classList.contains('has-scroll-more');
-                sc.scrollTop = 0;
-                sc.dispatchEvent(new Event('scroll'));
-                return { topOverflow, topHasFade, bottomHasFade, tileCount: tiles.length, allVisible: tiles.every(Boolean) };
-            }""")
-            assert scroll_check['tileCount'] >= 1 and scroll_check['allVisible'], f'Recent tiles clipped at scroll end: {scroll_check}'
-            assert not scroll_check['topOverflow'] or scroll_check['topHasFade'], f'Missing bottom fade when overflowing: {scroll_check}'
-            assert scroll_check['bottomHasFade'] is False, f'Bottom fade stuck on at scroll end: {scroll_check}'
+            assert page.locator('#pwa-home .ah-see-card-link').is_visible(), 'see-card link missing on offer suggestion'
+            assert not page.locator('#pwa-home .ah-card-host').is_visible(), 'card host should be tucked behind see-link while offer is pending'
+            # New card on screen brought About placeholder + x back
+            assert page.locator('#pwa-home .ah-about-clear').is_visible()
+            assert page.locator('#pwa-home .ah-input').get_attribute('placeholder') == 'Ask about your day…'
             for theme in ('light', 'dark'):
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
                 page.wait_for_timeout(100)
@@ -468,6 +509,13 @@ def run():
                 shot(output, 'argyle-home-offer-btn-' + theme + '.png', page)
             page.evaluate("applyTheme('light')")
             page.wait_for_timeout(100)
+
+            # Tapping see <title> > opens the bottom sheet with the mounted day card
+            page.locator('#pwa-home .ah-see-card-link').click()
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='visible', timeout=5000)
+            assert page.locator('#pwa-home .ah-sheet-body .pwa-brief-schedule').is_visible()
+            page.locator('#pwa-home .ah-sheet-close').click()
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
 
             offer_posts = []
             def stub_card_offer(r):
@@ -485,6 +533,8 @@ def run():
             page.wait_for_selector('#pwa-home .ah-beat-offer .ah-offer-outcome.is-done', state='visible', timeout=5000)
             assert page.locator('#pwa-home .ah-beat-offer .ah-offer-btn').count() == 0
             assert page.locator('#pwa-home .ah-beat-offer .ah-offer-outcome').inner_text().strip() == 'Asked Jordan to cover practice.'
+            assert not page.locator('#pwa-home .ah-see-card-link').is_visible()
+            assert page.locator('#pwa-home .ah-card-host').is_visible()
             for theme in ('light', 'dark'):
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
                 page.wait_for_timeout(100)
@@ -498,8 +548,9 @@ def run():
             page.wait_for_selector('#pwa-home[data-mode="answer"]', state='visible', timeout=10000)
             page.wait_for_selector('#pwa-home .ah-card-host .pwa-brief-schedule', timeout=10000)
             assert (page.locator('#pwa-home .ah-beat-label').text_content() or '').strip() == 'From a notification'
-            assert page.locator('#pwa-home .ah-about').is_visible()
-            assert page.locator('#pwa-home .ah-about-text').inner_text().strip() == 'About: Your day'
+            assert not page.locator('#pwa-home .ah-beat-label').is_visible()
+            assert page.locator('#pwa-home .ah-about-clear').is_visible()
+            assert page.locator('#pwa-home .ah-input').get_attribute('placeholder') == 'Ask about your day…'
             landed_loc = page.evaluate('({search: location.search, hash: location.hash, recent: PwaHome.recent().map(r => r.card)})')
             assert landed_loc['search'] == '?keep=1', f'card params not stripped: {landed_loc}'
             assert landed_loc['hash'] == '#notif', f'hash lost: {landed_loc}'
