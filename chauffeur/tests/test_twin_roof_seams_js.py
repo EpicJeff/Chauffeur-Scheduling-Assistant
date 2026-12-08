@@ -1,5 +1,6 @@
 """Real-mesh horizontal seam rays; invented fixtures and an opt-in export."""
 import os
+import json
 import sys
 from pathlib import Path
 
@@ -13,7 +14,7 @@ const G=await import(file('static/twin/twin_generator.js'));
 const R=await import(file('static/twin/twin_roof.js'));
 const E=await import(file('static/twin/sky/eave_streams.js'));
 const U=await import(file('static/twin/gutters.js'));
-const {seamGaps}=await import(file('tests/twin_seam_probe.mjs'));
+const {seamGaps,elevatedSeamGaps}=await import(file('tests/twin_seam_probe.mjs'));
 const rect=(x,y,X,Y)=>[[x,y],[X,y],[X,Y],[x,Y]];
 const roof=(id,r,extra={})=>({id,roof:id,kind:'gable',rect:r,ridge:'y',plate:10.08,pitch:12,overhang:1,level:'L1',...extra});
 const house=ss=>({id:'b',base:0,position:[0,0],rotation:0,
@@ -108,14 +109,66 @@ const shallowBay=()=>{
  b.levels[0].outline=[[0,1],[6,1],[6,0],[16,0],[16,1],[22,1],[22,25],[0,25]];
  return b;
 };
+const trueL=()=>{
+ const b=house([roof('main',[0,0,20,24],{ridge:'x',plate:10}),roof('wing',[20,0,32,14],{plate:10})]);
+ b.levels[0].outline=[[0,0],[32,0],[32,14],[20,14],[20,24],[0,24]];return b;
+};
+const triple=()=>{
+ const b=shallowBay();b.roof.sections[0].plate=10.5;
+ b.roof.sections.push(roof('wing',[11,-3,22,10],{plate:10.2,pitch:6}));return b;
+};
+function assertNondegenerate(out,label){
+ let count=0;
+ out.root.traverse(o=>{
+  if(!o.isMesh||o.layers.isEnabled(31)||!['roof','siding'].includes(o.material.name))return;
+  const p=o.geometry.attributes.position,ii=o.geometry.index?.array||Array.from({length:p.count},(_,i)=>i);
+  for(let t=0;t<ii.length;t+=3){
+   const a=new THREE.Vector3().fromBufferAttribute(p,ii[t]),b=new THREE.Vector3().fromBufferAttribute(p,ii[t+1]),c=new THREE.Vector3().fromBufferAttribute(p,ii[t+2]);
+   assert.ok(b.sub(a).cross(c.sub(a)).length()/2>1e-8,label+' nondegenerate '+o.parent.name);count++;
+  }
+ });
+ assert.ok(count>0,label+' checks roof and siding triangles');
+}
+const THREE=await import('three');
+await test('equal-plate L adds zero gable triangles against d49d9161',async()=>{
+ const b=trueL(),out=await build(b);
+ // Literal d49d9161 counts, including the eight-foot cutaway split.
+ for(const domain of ['gableFull','gableCut'])
+  assert.deepEqual(['main','wing'].map(id=>pieceTriangles(out,b.id,id,domain).length),domain==='gableFull'?[2,3]:[4,3]);
+ // The old horizontal probe missed a real roof slot here too (33 elevated
+ // misses at d49d9161). Restoring roof/soffit legitimately changes their
+ // triangulation, while the unrelated gable triangle counts stay identical.
+ const elevated=elevatedSeamGaps(out,b,'wing','main');
+ if(input.noCarry)assert.ok(elevated.length);else assert.deepEqual(elevated,[]);
+});
+await test('three overlapping roofs do not stack bridges or bury siding',async()=>{
+ const b=triple(),out=await build(b),ss=out.roofSurfaces.get(b.id).sections;
+ const tris=pieceTriangles(out,b.id,'front','gableFull'),seen=new Set();
+ for(const tri of tris){
+  assert.ok(tri.every(p=>Math.abs(p[1]-tri[0][1])<1e-5),'only vertical gable siding');
+  const key=JSON.stringify(tri.map(p=>p.map(v=>v.toFixed(5))).sort());
+  assert.ok(!seen.has(key),'no stacked siding');seen.add(key);
+  const mid=[0,1,2].map(k=>tri.reduce((sum,p)=>sum+p[k],0)/3);
+  for(const p of [mid,...tri.map(p=>p.map((v,k)=>v*.999+mid[k]*.001))])for(const s of ss){
+   if(s.id==='front')continue;
+   const h=R.sectionHeight(s,p[0],p[1]);
+   assert.ok(h===null||p[2]>=h-1e-4,'siding stays outside '+s.id+' solid');
+  }
+ }
+});
+await test('all roof and siding triangles in seam fixtures have area above 1e-8',async()=>{
+ for(const [label,b] of [['bay',bay()],['shallow',shallowBay()],['trueL',trueL()],['triple',triple()],['household',input.household.buildings[0]]])
+  assertNondegenerate(await build(b),label);
+});
 await test('shallow bay stops under the gable overhang with no backing wall',async()=>{
  const b=shallowBay();
  const out=await build(b),gaps=seamGaps(out,b).filter(g=>g.roof==='bay'&&g.against==='front:gable:0');
  console.log('SHALLOW_BAY_MISSES '+gaps.length);
  if(input.noCarry)assert.ok(gaps.length,'negative control must detect the absent shallow-bay carry');
  else assert.deepEqual(gaps,[]);
- const bridge=pieceTriangles(out,b.id,'front').some(tri=>tri.every(p=>Math.abs(p[2]-10)<1e-5)&&triCovers2D(tri,11,.5));
- assert.equal(bridge,!input.noCarry,'underside joins surviving skin at y=0 to carried siding at y=1');
+ const elevated=elevatedSeamGaps(out,b,'bay','front');
+ if(input.noCarry)assert.ok(elevated.length,'negative control opens the roof from above');
+ else assert.deepEqual(elevated,[],'FrontSide roof closes the top of the bay');
 });
 await test('shallow bay carries on either axis and end, with world transforms',async()=>{
  for(const rear of [false,true])for(const transpose of [false,true]){
@@ -129,6 +182,8 @@ await test('shallow bay carries on either axis and end, with world transforms',a
   b.position=[37,-14];b.rotation=31;b.base=7;
   const out=await build(b),gaps=seamGaps(out,b).filter(g=>g.roof==='bay'&&g.against===`front:gable:${rear?1:0}`);
   if(input.noCarry)assert.ok(gaps.length);else assert.deepEqual(gaps,[]);
+  const elevated=elevatedSeamGaps(out,b,'bay','front');
+  if(input.noCarry)assert.ok(elevated.length);else assert.deepEqual(elevated,[],'elevated rays honour transforms');
  }
 });
 await test('shallow bay roof edits keep scoped gable triangles equal to cold builds',async()=>{
@@ -141,7 +196,7 @@ await test('shallow bay roof edits keep scoped gable triangles equal to cold bui
  await warm.ready;
  for(const id of ['front','bay'])assert.deepEqual(pieceTriangles(warm,b.id,id),pieceTriangles(cold,b.id,id),'cold/patch '+id);
 });
-await test('shallow bay gable window patches retain the closing strip and underside',async()=>{
+await test('shallow bay gable window patches retain the carried siding',async()=>{
  const b=shallowBay();b.openings=[{id:'window',section:'front',gable:'front',x:11,width:2,sill:3,head:5,kind:'window'}];
  const p={buildings:[b],site:{},materials:{}},cold=await build(b);
  for(const openingRoofContext of [null,cold.buildings.get(b.id).model.openingRoofContexts.get(b.id)]){
@@ -149,6 +204,28 @@ await test('shallow bay gable window patches retain the closing strip and unders
   await warm.ready;
   for(const domain of ['gableFull','gableCut'])
    assert.deepEqual(pieceTriangles(warm,b.id,'front',domain),pieceTriangles(cold,b.id,'front',domain),'cold/opening-patch '+domain);
+ }
+});
+await test('supported porch first preserves cold roof pick proxies in every opening context',async()=>{
+ const b=shallowBay();
+ b.roof.sections.unshift(roof('porch0',[-8,-4,-2,5],{kind:'shed',low_side:'x0',plate:8,pitch:3,support:{kind:'post',count:2}}));
+ b.openings=[{id:'window',section:'front',gable:'front',x:11,width:2,sill:3,head:5,kind:'window'}];
+ const p={buildings:[b],site:{},materials:{}},cold=await build(b);
+ const context=cold.buildings.get(b.id).model.openingRoofContexts.get(b.id);
+ const partial={...context};delete partial.roofLayers;
+ const proxy=out=>{const o=out.pickObjects.get('b:front');return o?Array.from(o.geometry.attributes.position.array):[];};
+ assert.ok(proxy(cold).length,'cold roof has a proxy');
+ for(const openingRoofContext of [null,context,partial]){
+  const warm=G.buildOpeningPatch(p,b,[],{materials:{}},'low',{viewing:true,gableSections:new Set(['front']),openingRoofContext});
+  await warm.ready;assert.deepEqual(proxy(warm),proxy(cold),'cold/patch pick proxy');
+ }
+});
+await test('wall-only opening patches skip lower layers; gable proxies compute them on demand',async()=>{
+ const b=shallowBay(),p={buildings:[b],site:{},materials:{}};
+ for(const gableSections of [null,new Set(),new Set(['front'])]){
+  globalThis.__roofLayerPasses=0;
+  const out=G.buildOpeningPatch(p,b,[],{materials:{}},'low',{viewing:true,gableSections,openingRoofContext:null});
+  await out.ready;assert.equal(globalThis.__roofLayerPasses,gableSections?.size?1:0);
  }
 });
 await test('shed against a taller wall is closed',async()=>{
@@ -316,6 +393,11 @@ await test('owner export front bay seam',async()=>{
   checked++;
   const out=await buildOwner(b),gaps=seamGaps(out,b).filter(g=>g.roof==='roof:1'&&g.against.includes('57976c'));
   console.log('OWNER_BAY_MISSES '+gaps.length);
+  const upper=b.roof.sections.find(s=>s.id.includes('57976c'));
+  const elevated=elevatedSeamGaps(out,b,'roof:1',upper.id);
+  console.log('OWNER_BAY_ELEVATED_MISSES '+elevated.length);
+  if(input.noCarry)assert.ok(elevated.length,'negative control opens the owner roof from above');
+  else assert.deepEqual(elevated,[]);
   if(input.noCarry)assert.ok(gaps.length,'owner negative control must detect the absent carry');
   else assert.deepEqual(gaps,[]);
  }
@@ -347,18 +429,23 @@ if __name__ == '__main__':
         sys.path.insert(0, str(ROOT))
         from test_twin_flat_ceilings_js import owner_plan
         owner = owner_plan(owner_path)
-    payload = {'root': ROOT.as_posix(), 'owner': owner}
+    payload = {'root': ROOT.as_posix(), 'owner': owner,
+               'household': json.loads((ROOT / 'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf-8'))}
     base_roof_src = (ROOT / 'static/twin/twin_roof.js').read_text(encoding='utf-8')
     needle = 'if (floor !== null) for (let j = 0; j < sections.length; j++)'
     assert base_roof_src.count(needle) == 1
     for no_carry in (False, True):
         # Mutation only in Node's in-memory module loader: saved production
-        # code stays untouched. A passing baseline alone cannot prove that
-        # the rays actually interrogate the carried siding.
+        # code stays untouched. Remove the roof contact and its carry together:
+        # the surviving roof alone now closes the owner's old horizontal rays.
         roof_src = base_roof_src.replace(needle, 'if (false) for (let j = 0; j < sections.length; j++)') if no_carry else base_roof_src
+        if no_carry:
+            roof_src = roof_src.replace('for (const line of insideEdges(bearing)) interiorBelow = clip(interiorBelow, line);', '')
+        roof_src = roof_src.replace('export function roofEnvelope(sections, options) {',
+            'export function roofEnvelope(sections, options) { if(options?.retainLower) globalThis.__roofLayerPasses=(globalThis.__roofLayerPasses||0)+1;')
         profiled, _ = instrument({'static/twin/twin_roof.js': roof_src})
         payload.update(noCarry=no_carry, roofSources=profiled)
-        print('NEGATIVE CONTROL (carry removed in memory)' if no_carry else 'NORMAL BUILD')
+        print('NEGATIVE CONTROL (bearing restriction and carry removed in memory)' if no_carry else 'NORMAL BUILD')
         code, output = run_node(DRIVER, payload, timeout=180)
         print(output)
         if code:

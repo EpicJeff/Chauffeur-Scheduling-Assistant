@@ -1456,7 +1456,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const ctxKey = roofContextKey();
       const neededLevels = ordered.filter(l => (b.walls || []).some(w => openingWalls.has(w.id) && w.level === l.id));
       const storeyPositions = new Map();
-      if (openingRoofContext && openingRoofContext.key === ctxKey) {
+      if (openingRoofContext && openingRoofContext.key === ctxKey && openingRoofContext.roofLayers) {
         envelope = openingRoofContext.envelope;
         roofLayers = openingRoofContext.roofLayers;
         for (const [lid, pos] of openingRoofContext.storeyPositions) storeyPositions.set(lid, pos);
@@ -1465,11 +1465,18 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         interior = roofInteriors(ordered, floorCutters);
         yield 'roof-envelope';
         envelope = roofEnvelope(sections, { materialKey: roofIdentity, interior }).walled;
-        const cuts = sections.map(s => ordered.filter(l => l.elevation >= s.plate)
-          .flatMap(l => floorCutters.get(l.id)));
-        roofLayers = roofEnvelope(sections, { retainLower: true, exclude: cuts, materialKey: roofIdentity, interior }).walled;
+        roofLayers = null;
+        // Only patched roof records need lower layers for their pick proxies.
+        // Wall-only patches use envelope and analytic gable contacts.
+        if (gableSections?.size) {
+          const cuts = sections.map(s => ordered.filter(l => l.elevation >= s.plate)
+            .flatMap(l => floorCutters.get(l.id)));
+          yield 'roof-layers';
+          roofLayers = roofEnvelope(sections, { retainLower: true, exclude: cuts, materialKey: roofIdentity, interior }).walled;
+        }
       }
-      allRoofLayers = roofLayers;
+      allRoofLayers = roofLayers && { ...roofLayers, section: supportedSections.length
+        ? Int32Array.from(roofLayers.section, i => sectionIndices[i]) : roofLayers.section };
       for (const l of neededLevels) {
         const own = sections.filter(s => roofInStorey(s, l));
         let positions = storeyPositions.get(l.id);
@@ -1616,6 +1623,17 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     };
     const roofHeight = (x, y) => heightAt(sections, x, y) ?? Infinity;
     const roofGeometry = (positions, verticalUvs = false) => {
+      // Clipping can repeat an endpoint, or collapse a tiny sliver when stored
+      // as Float32. Reject it in the same precision used by the final mesh.
+      const triangles = [];
+      for (let i = 0; i < positions.length; i += 9) {
+        const p = Array.from(positions.slice(i, i + 9), Math.fround);
+        const a = p.slice(3, 6).map((v, k) => v - p[k]);
+        const b = p.slice(6, 9).map((v, k) => v - p[k]);
+        const twiceArea = Math.hypot(a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]);
+        if (twiceArea > 2e-8) triangles.push(...positions.slice(i, i + 9));
+      }
+      positions = triangles;
       const geometry = new THREE.BufferGeometry(), mapped = [], uv = [];
       geometry.userData.bakePlaneSurface=true;
       for (let i = 0; i < positions.length; i += 3) {
@@ -2166,7 +2184,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (endKind(section, `${section.ridge}${i}`) === 'hip' ||
             (w.from[axis] - end) * (w.to[axis] - end) >= -1e-8) return [];
         if (!gableContacts.has(section)) gableContacts.set(section,
-          gableEnds(sections, index, (roofLevel(section) || first).elevation + .5, roofLayers));
+          gableEnds(sections, index, (roofLevel(section) || first).elevation + .5));
         const positions = gableContacts.get(section), polygons = [];
         for (let j = 0; j < positions.length; j += 9) {
           if (![0, 3, 6].every(k => Math.abs(positions[j + k + axis] - end) < 1e-5)) continue;
@@ -2328,7 +2346,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             .filter(([low, high]) => high > low + 1e-8));
         }
         if (!released.length) continue;
-        carry ??= gableContacts.get(section) ?? gableEnds(sections, gable.section, (roofLevel(section) || first).elevation + .5, roofLayers);
+        carry ??= gableContacts.get(section) ?? gableEnds(sections, gable.section, (roofLevel(section) || first).elevation + .5);
         const endPositions = [];
         for (let i = 0; i < carry.length; i += 9) if (Math.abs(carry[i + axis] - end) < 1e-4) {
           for (const [low, high] of released) {

@@ -651,8 +651,14 @@ function solidPieces(face, section, pieces, faces, { interior, thickness, sameRo
     // A whole face exactly on the soffit passes fully below it.
     const slab = Math.hypot(slabLine[0], slabLine[1]) < EPS && slabLine[2] <= EPS
       ? [] : clip(below, slabLine);
+    // A storey's outline can extend beyond this roof (a bay, for example).
+    // Only the part inside this section's bearing walls is occupied by it;
+    // open air under its overhang must leave a lower roof intact.
+    const bearing = rectangle(cutterSection.rect).map(p => roofPoint(cutterSection, p));
+    let interiorBelow = below;
+    for (const line of insideEdges(bearing)) interiorBelow = clip(interiorBelow, line);
     for (const outline of interior(cutterSection)) {
-      let occupied = below;
+      let occupied = interiorBelow;
       for (const line of insideEdges(outline)) occupied = clip(occupied, line);
       if (occupied.length) pieces = pieces.flatMap(piece => subtract(piece, occupied, removed));
     }
@@ -880,60 +886,9 @@ function triangulate(polygon, pointAt, output, labels, section) {
   }
 }
 
-// Nearest surviving skin in front of an end, within its rake overhang.
-// Occupied-volume cuts can stop a shallow bay before the gable wall line.
-// Project that actual contact onto the end instead of using the now absent
-// roof at the wall line. Triangle diagonals are harmless: the nearest edge
-// of their union is also the nearest of all their edges at each station.
-function gableSkinContacts(mesh, index, section, alongX, end, front, start, low, high, overhang) {
-  if (!mesh?.removed?.[index]?.length || overhang <= EPS) return [];
-  const axis = alongX ? 0 : 1, across = 1 - axis, sign = front ? -1 : 1;
-  const edges = [];
-  for (let t = 0; t < mesh.section.length; t++) {
-    if (mesh.section[t] !== index) continue;
-    let poly = [0, 3, 6].map(k => [mesh.positions[t * 9 + k + across] - start,
-      sign * (mesh.positions[t * 9 + k + axis] - end)]);
-    if (area(poly) < 0) poly.reverse();
-    for (const line of [[1, 0, -low], [-1, 0, high], [0, 1, 0]]) poly = clip(poly, line);
-    for (let k = 0; k < poly.length; k++) {
-      const a = poly[k], b = poly[(k + 1) % poly.length], du = b[0] - a[0];
-      if (Math.abs(du) <= EPS) continue;
-      const slope = (b[1] - a[1]) / du;
-      edges.push({ low: Math.min(a[0], b[0]), high: Math.max(a[0], b[0]), slope, offset: a[1] - slope * a[0] });
-    }
-  }
-  const cuts = edges.flatMap(e => [e.low, e.high]);
-  for (const e of edges) if (Math.abs(e.slope) > EPS) {
-    const u = (overhang - e.offset) / e.slope;
-    if (u > e.low && u < e.high) cuts.push(u);
-  }
-  for (let i = 0; i < edges.length; i++) for (let j = i + 1; j < edges.length; j++) {
-    const a = edges[i], b = edges[j], slope = a.slope - b.slope;
-    if (Math.abs(slope) <= EPS) continue;
-    const u = (b.offset - a.offset) / slope;
-    if (u > Math.max(a.low, b.low) && u < Math.min(a.high, b.high)) cuts.push(u);
-  }
-  const spans = [...new Set(cuts)].sort((a, b) => a - b), result = [];
-  const ps = planes(section);
-  for (let k = 1; k < spans.length; k++) {
-    const a = spans[k - 1], b = spans[k], mid = (a + b) / 2;
-    if (b - a <= EPS) continue;
-    const nearest = edges.filter(e => e.low <= mid && mid <= e.high)
-      .sort((a, b) => (a.slope - b.slope) * mid + a.offset - b.offset)[0];
-    if (!nearest) continue;
-    const distance = nearest.slope * mid + nearest.offset;
-    if (distance <= 1e-5 || distance > overhang + 1e-5) continue;
-    result.push([a, b].map(u => {
-      const p = []; p[across] = start + u; p[axis] = end + sign * (nearest.slope * u + nearest.offset);
-      return [u, Math.min(...ps.map(plane => valueAt(plane, ...p))), p];
-    }));
-  }
-  return result;
-}
-
 // The generator can carry a gable down to a lower roof below its plate.
 // Roof meshes keep the original plate-only ends unless a floor is supplied.
-export function gableEnds(sections, index, floor = null, skin = null) {
+export function gableEnds(sections, index, floor = null) {
   const section = sections[index];
   const [x0, y0, x1, y1] = section.rect;
   const alongX = section.ridge !== 'y';
@@ -949,7 +904,6 @@ export function gableEnds(sections, index, floor = null, skin = null) {
     if (endKind(section, `${alongX ? 'x' : 'y'}${i}`) === 'hip') continue;
     const xy = u => alongX ? [end, start + u] : [start + u, end];
     let pieces = [[[0, plate], [width, plate], [apex, plate + apex * slope0]]];
-    const closing = [], bridges = [];
     if (floor !== null) for (let j = 0; j < sections.length; j++) {
       if (j === index || isSupported(sections[j])) continue;
       const other = sections[j], rect = bounds(other);
@@ -970,32 +924,6 @@ export function gableEnds(sections, index, floor = null, skin = null) {
       // plane from outside. Carry to that contact, including below the plate.
       const heights = [low, high].map(u => uncutSectionHeight(other, ...xy(u)));
       if (heights.some(z => z === null)) continue;
-      const overhang = i === 0 ? end - bounds(section)[alongX ? 0 : 1]
-        : bounds(section)[alongX ? 2 : 3] - end;
-      for (const [a, b] of gableSkinContacts(skin, j, other, alongX, end, i === 0, start, low, high, overhang)) {
-        // clip expects counter-clockwise polygons, including a contact that
-        // crosses the plate. Form the rectangle first and clip above the edge.
-        const bottom = Math.max(floor, Math.min(a[1], b[1]));
-        if (bottom >= plate) continue;
-        const slope = (b[1] - a[1]) / (b[0] - a[0]);
-        const polygon = clip([[a[0], bottom], [b[0], bottom], [b[0], plate], [a[0], plate]],
-          [-slope, 1, slope * a[0] - a[1]]);
-        if (polygon.length) {
-          closing.push(polygon);
-          // The roof can stop a full overhang short of the siding. Close the
-          // intervening underside too, so the projected carry is physically
-          // joined to the surviving skin rather than only blocking level rays.
-          if (Math.min(a[1], b[1]) >= floor) {
-            const us = [Math.min(...polygon.map(p => p[0])), Math.max(...polygon.map(p => p[0]))];
-            const contact = us.map(u => {
-              const t = (u - a[0]) / (b[0] - a[0]), z = a[1] + t * (b[1] - a[1]);
-              return { wall: [...xy(u), z], skin: a[2].map((v, k) => v + t * (b[2][k] - v)).concat(z) };
-            });
-            const [p, q] = contact;
-            bridges.push([p.wall, q.skin, p.skin], [p.wall, q.wall, q.skin]);
-          }
-        }
-      }
       const bottom = Math.max(floor, Math.min(...heights));
       if (bottom >= plate) continue;
       // Union the below-plate rectangles before the usual roof-solid cuts.
@@ -1031,15 +959,6 @@ export function gableEnds(sections, index, floor = null, skin = null) {
         return subtract(piece, cutter);
       });
     }
-    // These strips close a missing skin, so the nominal lower roof solid at
-    // the wall line must not erase them again. Union with existing siding.
-    for (let strip of closing) {
-      for (const plane of planes(section)) strip = clip(strip,
-        [alongX ? plane[1] : plane[0], -1, valueAt(plane, ...xy(0))]);
-      let additions = strip.length ? [strip] : [];
-      for (const piece of pieces) additions = additions.flatMap(p => subtract(p, piece));
-      pieces.push(...additions);
-    }
     for (const piece of pieces) {
       const local = [];
       triangulate(piece, ([u, z]) => [...xy(u), z], local);
@@ -1051,8 +970,6 @@ export function gableEnds(sections, index, floor = null, skin = null) {
         positions.push(...local.slice(i + (reverse ? 3 : 6), i + (reverse ? 6 : 9)));
       }
     }
-    const reverseBridge = alongX ? end === x0 : end === y1;
-    for (const [a, b, c] of bridges) positions.push(...a, ...(reverseBridge ? c : b), ...(reverseBridge ? b : c));
   }
   return positions;
 }

@@ -117,3 +117,44 @@ export function seamGaps(out,building,{reach=1.5,step=.5,lift=.05}={}){
   }finally{for(const [m,side] of saved)m.side=side;}
   return gaps;
 }
+
+// Inspect the band under a gable rake from above, with real exterior culling.
+// A downward siding bridge must never conceal an absent roof in this probe.
+export function elevatedSeamGaps(out, b, lowerId, upperId, {step=.5}={}) {
+  const ss=out.roofSurfaces.get(b.id).sections;
+  const lower=ss.find(s=>s.id===lowerId),upper=ss.find(s=>s.id===upperId);
+  const axis=upper.ridge==='y'?1:0,across=1-axis,bounds=roofBounds(upper);
+  const angle=(b.rotation||0)*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle),pos=b.position||[0,0];
+  const level=b.levels[0],base=(out.levelElevations[`${b.id}:${level.id}`]??((b.base||0)+level.elevation))-level.elevation;
+  const world=p=>new THREE.Vector3((pos[0]+c*p[0]-s*p[1])*.3048,
+    (base+p[2])*.3048,(-pos[1]-s*p[0]-c*p[1])*.3048);
+  const meshes=[],saved=new Map(),gaps=[],ray=new THREE.Raycaster();
+  out.root.updateMatrixWorld(true);
+  out.root.traverse(o=>{
+    if(!o.isMesh||o.layers.isEnabled(31))return;
+    for(let p=o;p;p=p.parent)if(!p.visible)return;
+    meshes.push(o);
+    for(const m of Array.isArray(o.material)?o.material:[o.material])
+      if(!saved.has(m)){saved.set(m,m.side);m.side=THREE.FrontSide;}
+  });
+  try {
+    for(const end of [0,1]){
+      const wall=upper.rect[axis+end*2],edge=bounds[axis+end*2],sign=end?1:-1;
+      if(endKind(upper,`${axis?'y':'x'}${end}`)==='hip'||Math.abs(wall-edge)<1e-5)continue;
+      if(lower.rect[axis]>Math.max(wall,edge)||lower.rect[axis+2]<Math.min(wall,edge))continue;
+      const lo=Math.max(lower.rect[across],upper.rect[across]),hi=Math.min(lower.rect[across+2],upper.rect[across+2]);
+      const n=Math.ceil((hi-lo)/step);
+      for(let k=0;k<n;k++)for(const f of [.1,.5,.9]){
+        const target=[];target[across]=lo+(hi-lo)*(k+.5)/n;target[axis]=edge+(wall-edge)*f;
+        target[2]=height(lower,target);
+        for(const [distance,rise] of [[10,8],[4,3],[0,8]]){
+          const eye=[...target];eye[axis]+=sign*distance;eye[2]+=rise;
+          const origin=world(eye),delta=world(target).sub(origin);
+          ray.set(origin,delta.clone().normalize());ray.near=1e-7;ray.far=delta.length()+1e-4;
+          if(!ray.intersectObjects(meshes,false).length)gaps.push({roof:lowerId,against:upperId,at:target,eye});
+        }
+      }
+    }
+  } finally {for(const [m,side] of saved)m.side=side;}
+  return gaps;
+}
