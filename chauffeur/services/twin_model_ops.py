@@ -1348,6 +1348,17 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person'):
                 raise Refused(reason)
             return
     if kind == 'roof':
+        if op.get('field') == 'plate':
+            # A vertical translation preserves every plane and authored edge.
+            # Converting through one rectangle loses that contract on compound
+            # roofs (and needlessly rewrites asymmetric edge pitches).
+            value = _positive(op.get('value'))
+            if value == piece.get('plate'):
+                raise Refused('Nothing changed')
+            piece['plate'] = value
+            if actor == 'person':
+                _person(piece)
+            return
         # Reuse the established field validation and window-bearing gable guard,
         # then translate the section's changed planes back to its area edges.
         flat = twin_model_bridge.flatten({'buildings': [building]})['buildings'][0]
@@ -1383,6 +1394,11 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person'):
         piece[op['field']] = deepcopy(checked[op['field']])
     else:
         piece.pop(op['field'], None)
+    if kind == 'room' and op['field'] == 'floor_offset_ft':
+        for collection in ('items', 'anchors', 'devices'):
+            for hosted in building.get(collection, []):
+                if hosted.get('host', {}).get('floor') == piece['id'] and 'position' in hosted:
+                    hosted['position'] = hosts.world_point(building, hosted['host'], hosted.get('offset', 0))
     if kind == 'building' and op['field'] in ('position', 'rotation'):
         piece['position_from'] = 'person'
     if kind == 'opening':
@@ -2877,10 +2893,11 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             raise Refused(error)
         return model, 'Changed the foundation.' if kind == 'set_foundation' else 'Changed the terrace pad.'
     if kind == 'set_object':
-        from services import twin_objects, twin_plan
-        if op.get('list') in ('planting', 'furniture'):
+        from services import twin_objects, twin_plan, twin_site_shapes
+        site_shape = op.get('list') in twin_site_shapes.KINDS
+        if op.get('list') in ('planting', 'furniture') or site_shape:
             name = op['list']
-            pieces = model.get('site', {}).get(name, [])
+            pieces = twin_site_shapes.pieces(model.get('site', {}).get(name))
             index = (next((index for index, piece in enumerate(pieces) if piece.get('id') == op['id']), -1)
                      if 'id' in op else op.get('index'))
             if type(index) is not int or not 0 <= index < len(pieces):
@@ -2891,11 +2908,20 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             building = _find(model, 'buildings', op.get('building'))
             piece_kind, piece = _piece(building, op.get('id'))
             name = None
-            if piece_kind not in ('item', 'opening', 'anchor') or piece_kind == 'anchor' and piece.get('device'):
+            linked_pose = (isinstance(op.get('properties'), dict) and bool(op['properties'])
+                           and set(op['properties']) <= {'rotation', 'elevation'})
+            if piece_kind not in ('item', 'opening', 'anchor') or piece_kind == 'anchor' and piece.get('device') and not linked_pose:
                 raise Refused('Choose a placed object without a linked device.')
         before_object = None if _batch_inplace else deepcopy(model)
         try:
-            twin_objects.update(piece, op.get('properties'), name, opening=piece_kind == 'opening')
+            if site_shape:
+                properties = op.get('properties')
+                if not isinstance(properties, dict) or set(properties) != {'elevation'}:
+                    raise ValueError('Choose the height above surface for this yard shape.')
+                height = twin_objects.validate('elevation', properties['elevation'], twin_objects.SCHEMA['common']['elevation'])
+                twin_site_shapes.update(name, piece, {'elevation': height}, model['site'].get('lot'))
+            else:
+                twin_objects.update(piece, op.get('properties'), name, opening=piece_kind == 'opening')
             if piece_kind == 'anchor' and (reason := twin_model.equipment_error(piece)):
                 raise Refused(reason)
         except ValueError as exc:

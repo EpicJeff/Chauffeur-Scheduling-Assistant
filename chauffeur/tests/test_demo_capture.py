@@ -143,6 +143,87 @@ assert.equal(renders,3);
         self.assertEqual(demo_capture._still_names(['twin-view-modes']), list(demo_capture.VIEW_MODE_STILLS))
         self.assertTrue(all(name in demo_capture.SURFACE_LABELS for name in demo_capture.VIEW_MODE_STILLS))
 
+    def test_gizmo_seed_and_capture_contract(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_seed, demo_capture
+        self.assertIn('twin-gizmo', demo_capture.OPT_IN_SHOTS)
+        self.assertIn('twin-gizmo', demo_capture.SURFACE_LABELS)
+        self.assertEqual(demo_capture._still_names(['twin-gizmo']), list(demo_capture.GIZMO_STILLS))
+        self.assertTrue(all(name in demo_capture.SURFACE_LABELS for name in demo_capture.GIZMO_STILLS))
+        with tempfile.TemporaryDirectory() as out, patch.object(demo_capture, '_capture_staged') as worker:
+            demo_capture.capture(out, ['twin-overview', 'twin-gizmo'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list],
+                             [['twin-overview'], ['twin-gizmo']])
+        with tempfile.TemporaryDirectory() as staging, tempfile.TemporaryDirectory() as output:
+            stage, out = Path(staging), Path(output)
+            for name in demo_capture.GIZMO_STILLS:
+                (stage / (name + '.png')).write_bytes(name.encode())
+            (out / 'other.png').write_bytes(b'keep')
+            demo_capture._publish_stills(stage, out, ['twin-gizmo'])
+            self.assertTrue(all((out / (name + '.png')).exists() for name in demo_capture.GIZMO_STILLS))
+            demo_capture._clear_shots(out, ['twin-gizmo'])
+            self.assertFalse(any((out / (name + '.png')).exists() for name in demo_capture.GIZMO_STILLS))
+            self.assertEqual((out / 'other.png').read_bytes(), b'keep')
+        import house_editor_model_harness as harness
+        data = dict(capture_time=demo_seed.demo_morning().isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())
+        desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(harness, 'open_editor'), patch.object(demo_capture, '_wait_surface'), \
+             patch.object(demo_capture, '_save_still') as save:
+            demo_capture._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['twin-gizmo'])
+        self.assertEqual([call.args[1] for call in save.call_args_list], list(demo_capture.GIZMO_STILLS))
+        self.assertEqual(desktop.context.browser.new_context.call_args.kwargs['viewport'], dict(width=1280, height=800))
+        from services import twin_fixtures, twin_store
+        with patch.object(demo_seed, 'seed_lamp_models', return_value={'wall_sconce': 'm1'}), \
+             patch.object(twin_store, 'update_model') as update:
+            demo_seed.seed_gizmo()
+            updated = update.call_args.args[0]({'light_fixtures': {}})
+        area_list = updated['light_fixtures']['light.demo_moonbeam']
+        self.assertEqual(len(area_list), 1)
+        validated = twin_fixtures.validate(area_list[0])
+        self.assertEqual(validated['id'], demo_seed.DEMO_AREA_FIXTURE_ID)
+        self.assertEqual(validated['shape'], 'area')
+        self.assertEqual(validated['facing'], 'down')
+        from twin_editor_dom import PRELUDE, run_node
+        code, output = run_node(PRELUDE + r"""
+location.pathname='/house/editor';
+const shell=document.createElement('main');shell.className='editor-shell';document.body.append(shell);
+const canvas=document.createElement('canvas');shell.append(canvas);
+for (const id of ['rail-move','rail-rotate','rail-scale','rail-space']) {
+  const b=document.createElement('button');b.id=id;b.setAttribute('aria-pressed','false');shell.append(b);
+}
+let primary=null, gizmo=null, ortho=null, game=false, mask=(1<<0)|(1<<29);
+window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({triangles:1}),
+  scene:{getObjectByName:n=>n==='editor-gizmo3d'?gizmo:null},
+  orthoName:()=>ortho, gameView:()=>game, camera:{layers:{get mask(){return mask;}}}};
+window.__editor={ready:true, selected:()=>primary};
+window.__twinEditor={selectionStore:{primary:()=>primary}};
+const check=eval('('+input.check+')'), ready=shot=>check({shot,final:true}).ready;
+assert.equal(ready('twin-gizmo-overview'), true);
+primary={pieceId:'synth-house'};gizmo={};document.getElementById('rail-move').setAttribute('aria-pressed','true');
+assert.equal(ready('twin-gizmo-building-move'), true);
+ortho='top';assert.equal(ready('twin-gizmo-top-move'), true);ortho=null;
+game=true;mask=1<<0;shell.classList.add('editor-game-view');
+assert.equal(ready('twin-gizmo-game'), true);
+shell.classList.remove('editor-game-view');assert.equal(ready('twin-gizmo-game'), false);
+game=false;mask=(1<<0)|(1<<29);
+document.getElementById('rail-move').setAttribute('aria-pressed','false');
+document.getElementById('rail-rotate').setAttribute('aria-pressed','true');
+document.getElementById('rail-space').setAttribute('aria-pressed','true');
+primary={pieceId:'fixture:7a1e8f24-6c3b-4d19-9a04-28b5e1c3f902'};
+assert.equal(ready('twin-gizmo-lamp-rotate'), true);
+primary={pieceId:'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'};
+assert.equal(ready('twin-gizmo-area-rotate'), true);
+document.getElementById('rail-rotate').setAttribute('aria-pressed','false');
+document.getElementById('rail-scale').setAttribute('aria-pressed','true');
+primary={pieceId:'demo-sofa'};
+assert.equal(ready('twin-gizmo-item-scale'), true);
+""", {'root': ROOT.as_posix(), 'check': demo_capture.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
+
     def test_porch_corners_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture
@@ -1425,7 +1506,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory = list(NAMES)
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', *demo.VIEW_MODE_STILLS])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')
@@ -1461,7 +1542,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
             'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
             'board_tray_complete_child', 'board_search_over_month',
             'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-            'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling',
+            'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-gizmo',
         )
         for name in opt_in:
             self.assertNotIn(name, demo.SHOTS)

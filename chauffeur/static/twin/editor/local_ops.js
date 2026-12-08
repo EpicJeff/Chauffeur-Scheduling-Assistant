@@ -8,6 +8,17 @@ import { normalizeLook, YARD_LOOK_FIELDS } from '../yard_look.js';
 import { migrateLawnLook } from '../grass_field.js';
 import { isSupported } from '../roof_supports.js';
 import { rectangleEdgeIndices } from '../twin_roof.js';
+import { openingFloor } from '../twin_floors.js';
+
+export const roofPlate = (building, roof) => roof.plate ?? (building.roof?.sections || [])
+  .find(s => (s.roof || s.id) === roof.id && !s.dormer_of)?.plate;
+
+function syncRoofChoices(b) {
+  const choices = (b.roof?.sections || []).filter(s => s.src?.person && s.block && !s.dormer_of && Math.max(...s.rect.map((v, i) => Math.abs(v - s.block[i]))) <= 1)
+    .map(s => ({ ...Object.fromEntries(['kind', 'ridge', 'ends', 'pitch', 'plate', 'overhang', 'low_side', 'support', 'host', 'thickness_ft', 'fascia', 'gable_beam', 'gable_ends', 'roof_frame', 'materials', 'underside', 'wall_attachments', 'edges'].filter(k => k in s).map(k => [k, structuredClone(s[k])])), rect: structuredClone(s.block), src: { person: true } }));
+  if (choices.length) b.roof.choices = choices;
+  else if (b.roof) delete b.roof.choices;
+}
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
 const delta = (a, b) => a.map((v, i) => v - b[i]);
@@ -17,6 +28,53 @@ const SHORT = 'A wall must be at least 1 ft long.';
 const NARROW = 'That would leave the door narrower than its wall.';
 const CROSS = 'That would cross another wall.';
 const cross = (a, b) => a[0] * b[1] - a[1] * b[0];
+
+// Stair edits keep the server's rise/run limits. A rigid move/turn also
+// checks its footprint against real walls before the gizmo draws it there.
+export function stairProblem(building, stair, previous = null) {
+  const level = building.levels.find(l => l.id === stair.level), start = level?.elevation || 0;
+  const rise = stair.rise_to - start, d = delta(stair.to, stair.from), run = Math.hypot(...d);
+  if (rise <= 0) return 'The stair must reach above its starting level.';
+  if (rise > run + EPS) return 'Make the stair longer (maximum pitch is 45 degrees).';
+  if (rise < run * Math.tan(20 * Math.PI / 180) - EPS) return 'Make the stair shorter (minimum pitch is 20 degrees).';
+  for (const wall of building.walls || []) {
+    if (wall.level !== stair.level || ['ghost', 'proposal'].includes(wall.state) || wall.kind === 'separator') continue;
+    if (!stairWallBlocked(building, stair, wall)) continue;
+    const oldStair = previous?.stairs?.find(s => s.id === stair.id), oldWall = previous?.walls?.find(w => w.id === wall.id);
+    if (oldStair && oldWall && stairWallBlocked(previous, oldStair, oldWall)) continue;
+    return 'The stairs would run into a wall.';
+  }
+  return null;
+}
+
+function stairWallBlocked(building, stair, wall) {
+  const level = building.levels.find(l => l.id === stair.level), rise = stair.rise_to - (level?.elevation || 0);
+  const d = delta(stair.to, stair.from), run = Math.hypot(...d), axis = d.map(v => v / run), normal = [-axis[1], axis[0]];
+  const a = delta(wall.from, stair.from), z = delta(wall.to, stair.from);
+  const lo = [Math.min(dot(a, axis), dot(z, axis)), Math.min(dot(a, normal), dot(z, normal))];
+  const hi = [Math.max(dot(a, axis), dot(z, axis)), Math.max(dot(a, normal), dot(z, normal))];
+  const half = (wall.thickness || 0) / 2;
+  if (hi[0] + half <= EPS || lo[0] - half >= run - EPS || hi[1] + half <= -stair.width / 2 + EPS || lo[1] - half >= stair.width / 2 - EPS) return false;
+  // Clip the wall segment to the stair rectangle in its own frame.
+  let t0 = 0, t1 = 1;
+  for (const [dir, min, max] of [[axis, -half, run + half], [normal, -stair.width / 2 - half, stair.width / 2 + half]]) {
+    const x = dot(a, dir), v = dot(delta(z, a), dir);
+    if (Math.abs(v) < EPS) { if (x <= min + EPS || x >= max - EPS) t1 = -1; }
+    else { const ends = [(min - x) / v, (max - x) / v].sort((x, y) => x - y); t0 = Math.max(t0, ends[0]); t1 = Math.min(t1, ends[1]); }
+  }
+  if (t1 < t0 + EPS) return false;
+  const point = shifted(wall.from, delta(wall.to, wall.from).map(v => v * (t0 + t1) / 2));
+  const height = Math.max(0, Math.min(run, dot(delta(point, stair.from), axis))) / run * rise;
+  if (height >= (wall.height || level?.ceiling || 8) - EPS) return false;
+  const wallRun = Math.hypot(...delta(wall.to, wall.from)), along = Math.hypot(...delta(point, wall.from));
+  if ((building.openings || []).some(o => {
+    if (o.wall !== wall.id || ['ghost', 'proposal'].includes(o.state)) return false;
+    const offset = openingFloor(building, wall, o.at).offset;
+    return along - stair.width / 2 >= o.at - o.width / 2 && along + stair.width / 2 <= o.at + o.width / 2
+      && height >= offset + o.sill && height + 6 <= offset + o.head && along <= wallRun;
+  })) return false;
+  return true;
+}
 
 // Same open-segment intersection and collinear overlap as twin_model_ops.
 function crosses(a, b, c, d) {
@@ -533,6 +591,121 @@ function followLocalPosts(before, after) {
 
 function applyOne(plan, operation, mutable = false) {
   const copy = () => mutable ? plan : structuredClone(plan);
+  if (operation.op === 'set_foundation') {
+    const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
+    if (!b) throw new LocalMissing('That building is missing.');
+    const f = operation.foundation;
+    // Only the gizmo's offset edit is previewed; other foundation edits use the server.
+    if (b.foundation?.mode !== 'auto' || f?.mode !== 'auto' || !Number.isFinite(f.offset_ft) || Math.abs(f.offset_ft) > 50
+      || JSON.stringify({ ...f, offset_ft: 0 }) !== JSON.stringify({ ...b.foundation, offset_ft: 0 })) return null;
+    if (f.offset_ft === (b.foundation.offset_ft || 0)) return null;
+    b.foundation = structuredClone(f); b.foundation_src = { person: true };
+    return { plan: preview, building: b.id, level: null, touched: null };
+  }
+  if (['move_building', 'rotate_building', 'move_roof', 'update_stair'].includes(operation.op)) {
+    const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
+    if (!b) throw new LocalMissing('That building is missing.');
+    if (operation.op === 'move_building') { b.position = [...operation.to]; b.position_from = 'person'; }
+    if (operation.op === 'rotate_building') {
+      if (operation.about) {
+        const a = (operation.rotation - (b.rotation || 0)) * Math.PI / 180, [x, y] = delta(b.position || [0, 0], operation.about);
+        b.position = [operation.about[0] + x * Math.cos(a) - y * Math.sin(a), operation.about[1] + x * Math.sin(a) + y * Math.cos(a)];
+      }
+      b.rotation = (operation.rotation % 360 + 360) % 360; b.position_from = 'person';
+    }
+    if (operation.op === 'update_stair') {
+      const stair = b.stairs?.find(s => s.id === operation.id);
+      if (!stair) throw new LocalMissing('That stair is missing.');
+      // This preview owns rigid gizmo edits; other stair fields keep their server path.
+      if (Object.keys(operation).some(k => !['op', 'building', 'id', 'from', 'to'].includes(k))) return null;
+      for (const field of ['from', 'to']) if (operation[field]) stair[field] = [...operation[field]];
+      const rise = stair.rise_to - (b.levels.find(l => l.id === stair.level)?.elevation || 0);
+      stair.risers = Math.ceil(rise / (7.5 / 12));
+      return { plan: preview, building: b.id, level: stair.level, touched: { stairs: [stair.id] } };
+    }
+    if (operation.op === 'move_roof') {
+      const roof = b.roofs?.find(r => r.id === operation.id);
+      if (!roof) throw new LocalMissing('That roof is missing.');
+      roof.area = roof.area.map(p => shifted(p, operation.by));
+      for (const p of Object.values(roof.support?.at || {})) p.splice(0, 2, ...shifted(p, operation.by));
+      if (roof.roof_frame) roof.roof_frame.origin = shifted(roof.roof_frame.origin, operation.by);
+      roof.edges.forEach((edge, i) => {
+        const a = roof.area[i], z = roof.area[(i + 1) % roof.area.length], axis = Math.abs(a[0] - z[0]) <= 1e-6 ? 0 : 1;
+        if ('wall_offset' in edge) edge.wall_offset += operation.by[axis];
+        if ('wall_along_offset' in edge) edge.wall_along_offset += operation.by[1 - axis];
+      });
+      for (const s of b.roof?.sections || []) if ((s.roof || s.id) === roof.id) {
+        s.rect = s.rect.map((v, i) => v + operation.by[i % 2]);
+        if (Array.isArray(s.dormer_of) && s.dormer_of.length === 4) s.dormer_of = s.dormer_of.map((v, i) => v + operation.by[i % 2]);
+        if (s.roof_frame) s.roof_frame.origin = shifted(s.roof_frame.origin, operation.by);
+        for (const p of Object.values(s.support?.at || {})) p.splice(0, 2, ...shifted(p, operation.by));
+        s.edges?.forEach((edge, i) => {
+          const axis = i % 2 === 1 ? 0 : 1;
+          if ('wall_offset' in edge) edge.wall_offset += operation.by[axis];
+          if ('wall_along_offset' in edge) edge.wall_along_offset += operation.by[1 - axis];
+        });
+      }
+      for (const list of ['items', 'anchors', 'devices']) for (const p of b[list] || []) if (p.host?.roof === roof.id && 'position' in p) {
+        try { p.position = hostPoint(b, p.host, p.offset || 0); } catch { /* Server judges missing hosts. */ }
+      }
+      const sections = new Set((b.roof?.sections || []).filter(s => (s.roof || s.id) === roof.id).map(s => s.id));
+      for (const p of b.openings || []) if (p.gable && (sections.has(p.section) || p.gable.roof === roof.id)) {
+        // Flatten refreshes the coordinate along the gable edge; the other
+        // legacy coordinate is metadata, not the connected host's position.
+        const section = b.roof?.sections?.find(s => s.id === p.section);
+        const axis = section?.ridge === 'y' ? 0 : 1, key = axis ? 'y' : 'x';
+        if (Number.isFinite(p[key])) p[key] += operation.by[axis];
+        if (p.position) p.position = [...shifted(p.position.slice(0, 2), operation.by), p.position[2]];
+      }
+      return { plan: preview, building: b.id, level: roof.level, touched: { roofs: [roof.id] } };
+    }
+    return { plan: preview, building: b.id, level: null, touched: null };
+  }
+  if (operation.op === 'set' && ['base', 'floor_offset_ft'].includes(operation.field)) {
+    const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
+    const p = operation.field === 'base' ? b?.id === operation.id ? b : null : b?.rooms?.find(r => r.id === operation.id);
+    if (!p) throw new LocalMissing('That piece is missing.');
+    if (['ghost', 'proposal'].includes(p.state) || operation.value === (p[operation.field] || 0)) return null;
+    if (!Number.isFinite(operation.value) || Math.abs(operation.value) > (operation.field === 'base' ? 50 : 10)) return null;
+    p[operation.field] = operation.value;
+    if (operation.field === 'floor_offset_ft') for (const list of ['items', 'anchors', 'devices']) for (const piece of b[list] || []) {
+      if (piece.host?.floor === p.id && 'position' in piece) piece.position = hostPoint(b, piece.host, piece.offset || 0);
+    }
+    if (operation.field === 'floor_offset_ft') for (const opening of b.openings || []) {
+      const wall = b.walls.find(w => w.id === opening.wall);
+      if (!wall) continue;
+      const floor = openingFloor(b, wall, opening.at);
+      if (floor.offset) opening.floor_reference_ft = floor.offset; else delete opening.floor_reference_ft;
+      if (floor.step_down_ft) opening.step_down_ft = floor.step_down_ft; else delete opening.step_down_ft;
+    }
+    return { plan: preview, building: b.id, level: p.level || null, touched: p === b ? null : { rooms: [p.id] } };
+  }
+  if (operation.op === 'set' && operation.field === 'plate') {
+    const building = plan.buildings.find(b => b.id === operation.building), roof = building?.roofs?.find(r => r.id === operation.id);
+    // Plate translates every plane, including compound roofs, without
+    // round-tripping their authored edge settings through one rectangle.
+    if (roof) {
+      if (['ghost', 'proposal'].includes(roof.state)) return null;
+      if (!Number.isFinite(operation.value) || operation.value <= 0 || operation.value > 1e5) return null;
+      const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
+      const next = b.roofs.find(r => r.id === roof.id);
+      const sections = (b.roof?.sections || []).filter(s => (s.roof || s.id) === roof.id);
+      const by = operation.value - roofPlate(b, next);
+      if (!Number.isFinite(by) || by === 0) return null;
+      next.plate = operation.value; (next.src ||= {}).person = true;
+      for (const s of sections) {
+        s.plate += by;
+        if (!s.dormer_of) s.src = { ...s.src, person: true };
+      }
+      syncRoofChoices(b);
+      for (const list of ['items', 'anchors', 'devices']) for (const p of b[list] || []) if (p.host?.roof === roof.id && 'position' in p) {
+        try { p.position = hostPoint(b, p.host, p.offset || 0); } catch { /* Server judges missing hosts. */ }
+      }
+      const orderedLevels = [...(b.levels || [])].sort((a, c) => c.elevation - a.elevation);
+      const level = sections.find(s => !s.dormer_of)?.level || roof.level || orderedLevels.find(l => l.elevation + .5 < next.plate)?.id || b.levels?.[0]?.id || null;
+      return { plan: preview, building: b.id, level, touched: { roofs: sections.length ? sections.map(s => s.id) : [roof.id] } };
+    }
+  }
   if (STAIR_OPS.includes(operation.op)) {
     const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
     const porch = building && allPorches(building).find(p => p.id === operation.porch);
@@ -839,10 +1012,7 @@ function applyOne(plan, operation, mutable = false) {
         if (!record || !('overhang' in record)) d.overhang = section.overhang;
       }
     }
-    const choices = (b.roof?.sections || []).filter(s => s.src?.person && s.block && !s.dormer_of && Math.max(...s.rect.map((v, i) => Math.abs(v - s.block[i]))) <= 1)
-      .map(s => ({ ...Object.fromEntries(['kind', 'ridge', 'ends', 'pitch', 'plate', 'overhang', 'low_side', 'support', 'host', 'thickness_ft', 'fascia', 'gable_beam', 'gable_ends', 'roof_frame', 'materials', 'underside', 'wall_attachments', 'edges'].filter(k => k in s).map(k => [k, structuredClone(s[k])])), rect: structuredClone(s.block), src: { person: true } }));
-    if (choices.length) b.roof.choices = choices;
-    else if (b.roof) delete b.roof.choices;
+    syncRoofChoices(b);
     const orderedLevels = [...(b.levels || [])].sort((a, c) => c.elevation - a.elevation);
     const levelId = section.level || roof?.level || orderedLevels.find(l => l.elevation + .5 < section.plate)?.id || b.levels?.[0]?.id || null;
     return { plan: preview, building: b.id, level: levelId, touched: { roofs: [section.id] } };
@@ -887,16 +1057,32 @@ function applyOne(plan, operation, mutable = false) {
     return { plan: preview, building: b.id, level, touched: { openings: [p.id] } };
   }
   if (operation.op === 'split_wall') return splitWall(plan, operation);
+  if (operation.op === 'place_device') {
+    // Gizmo drags update an existing placement. New placements still wait for
+    // the server, which owns device identity and binding validation.
+    const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
+    const piece = (building?.devices || (!operation.building && preview.site?.devices))?.find(p => p.device === operation.device);
+    if (!piece || !operation.host || operation.anchor) return null;
+    piece.host = structuredClone(operation.host);
+    delete piece.position;
+    for (const key of ['offset', 'rotation', 'facing_deg', 'orientation']) if (operation[key] !== undefined) piece[key] = operation[key];
+    const opening = building?.openings?.find(p => p.id === piece.host.opening);
+    return { plan: preview, building: building?.id || null,
+      level: building?.walls.find(w => w.id === (piece.host.wall || opening?.wall || opening?.host?.wall))?.level
+        || building?.rooms.find(r => r.id === (piece.host.floor || piece.host.ceiling))?.level
+        || building?.roofs?.find(r => r.id === piece.host.roof)?.level || building?.levels?.[0]?.id || null,
+      touched: building ? { devices: [piece.id] } : { site: ['devices'] } };
+  }
   if (operation.op === 'set_object' || operation.op === 'move_hosted') {
     // Opening slides use {at}, not a replacement object host.
     if (operation.op === 'move_hosted' && !operation.host) return null;
     const properties = operation.op === 'move_hosted' ? { host: operation.host } : operation.properties;
-    if (!properties || Object.keys(properties).some(k => !['rotation', 'scale', 'scale_axes', 'mirror_x', 'mirror_y', 'host'].includes(k))) return null;
+    if (!properties || Object.keys(properties).some(k => !['rotation', 'scale', 'scale_axes', 'elevation', 'mirror_x', 'mirror_y', 'host'].includes(k))) return null;
     const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
     const list = building && ['items', 'anchors', 'openings'].find(name => building[name]?.some(p => p.id === operation.id));
     const site = !operation.building && sitePieces(preview.site?.[operation.list]);
     const piece = list ? building[list].find(p => p.id === operation.id) : site && (operation.id ? site.find(p => p.id === operation.id) : site[operation.index]);
-    if (!piece || piece.device) throw new LocalMissing(`Missing object: ${operation.id || operation.list}`);
+    if (!piece || piece.device && Object.keys(properties).some(k => !['host', 'rotation', 'elevation'].includes(k))) throw new LocalMissing(`Missing object: ${operation.id || operation.list}`);
     Object.assign(piece, structuredClone(properties));
     for (const key of ['mirror_x', 'mirror_y']) if (properties[key] === false) delete piece[key];
     if (piece.host && building && 'position' in piece) {
@@ -918,7 +1104,7 @@ function applyOne(plan, operation, mutable = false) {
     return { plan: preview, building: null, level: null, touched: { site: [operation.list] } };
   }
   if (['update_light_fixture', 'update_effect_fixture'].includes(operation.op)) {
-    if (Object.keys(operation.change).some(k => !['at', 'aim', 'rotation_deg', 'path', 'snap', 'anchors', 'facing'].includes(k))) return null;
+    if (Object.keys(operation.change).some(k => !['at', 'aim', 'rotation_deg', 'scale', 'mount_normal', 'size_ft', 'path', 'snap', 'anchors', 'facing'].includes(k))) return null;
     const preview = copy(), piece = (operation.op === 'update_effect_fixture' ? preview.effect_fixtures : preview.light_fixtures?.[operation.entity_id])?.find(f => f.id === operation.id);
     if (!piece) throw new LocalMissing(`Missing light fixture: ${operation.id}`);
     Object.assign(piece, structuredClone(operation.change));

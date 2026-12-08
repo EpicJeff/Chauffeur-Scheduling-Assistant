@@ -410,11 +410,15 @@ await test('real scene tools preserve Split wall, device placement, fixtures and
      tools.refresh();input.value='frame fixture';await fire(input,'input');
      await click(document.getElementById('scene-tree').querySelector('[data-scene-id="frame-fixture"] [data-scene-select]'));
      tools.setTool('move');fixture.handles();tools.gizmo.draw();
-     const gizmos=document.querySelectorAll('[data-gizmo]');
      const card=document.getElementById('piece-card');assert.equal(card.hidden,false);assert.ok(card.dataset.fixtureCard);
      tools.refreshCard();await tools.refreshLink();
+     const gizmoRoots=view.scene.children.filter(o=>o.name==='editor-gizmo3d');
+     const visibleMoveMeshes=[];
+     tools.gizmo.root?.traverse(o=>{if(o.isMesh&&o.visible&&o.material?.visible!==false)visibleMoveMeshes.push(o);});
      assert.equal(card.hidden,false);assert.ok(card.querySelector('[data-fixture-id="frame-fixture"]'));
-     assert.equal(gizmos.length,3,'one move handle set');
+     assert.equal(gizmoRoots.length,1,'one attached scene gizmo root');
+     assert.equal(gizmoRoots[0],tools.gizmo.root,'attached root matches scene gizmo');
+     assert.equal(visibleMoveMeshes.length,7,'seven visible Move meshes in perspective');
      assert.deepEqual(tools.selectionStore.members(),[],'delegate owns fixture selection');
      tools.setTool('select');
     });

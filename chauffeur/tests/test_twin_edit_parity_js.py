@@ -22,6 +22,14 @@ const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
 kit.manifest['test-chair']={model:'model.gltf',files:{'model.gltf':true}};
 window.location={href:'http://test/house/twin'};globalThis.fetch=async()=>({ok:false,status:404});
 GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(1,2,3),new T.MeshStandardMaterial({name:'chair'})))});
+const structureCases=new Set(['move_building','rotate_building','move_roof','move_roof_with_dormer','update_stair','set_building_base','set_room_floor_offset','place_device','set_foundation']);
+const structureCase=structureCases.has(input.case?.replace(/_kept$/,''));
+function renderDifferences(a,b,path=''){
+ if(planRenderKey(a)===planRenderKey(b))return [];
+ if(a&&b&&typeof a==='object'&&typeof b==='object')return [...new Set([...Object.keys(a),...Object.keys(b)])]
+  .filter(k=>k!=='src').flatMap(k=>renderDifferences(a[k],b[k],path+'.'+k));
+ return [{path,local:a,server:b}];
+}
 function corpusFixture(){
  if(input.parityPlan)return input.parityPlan;
  const p=fixture(),b=p.buildings[0];
@@ -168,9 +176,28 @@ function corpusFixture(){
  }
  if(input.case?.includes('_auto_terrace'))p.site.terraces.push({id:'raised',polygon:square(12.5,0,14),height:2,blend:0});
  if(input.case?.includes('_porch_beam_room'))b.rooms.push({...structuredClone(b.porches[0]),kind:'porch'});
+  if(structureCase){
+   b.foundation={mode:'fixed',offset_ft:0,thickness_ft:1};
+   b.stairs=[{id:'stairs',level:'L1',to_level:'L2',from:[1,4],to:[11,4],width:2,rise_to:9,risers:15,state:'settled',ceiling:'sloped',rail:'both'}];
+   for(const [list,id] of [['items','floor-item'],['anchors','floor-anchor'],['devices','floor-device']]){
+    (b[list]||=[]).push({id,...(list==='items'?{asset:'test-chair'}:list==='devices'?{device:'sensor.floor'}:{kind:'outlet'}),
+     host:{floor:'room',u:.5,v:.5},offset:1,position:[6,6,1]});
+   }
+   if(input.case.startsWith('move_roof_with_dormer'))b.dormers=[{id:'dormer',roof:'roof',edge:0,at:6,width:4,pitch:8,plate_offset:0,state:'settled'}];
+   if(input.case.startsWith('set_foundation'))b.foundation={mode:'auto',offset_ft:0,thickness_ft:1};
+  }
  return p;
 }
 const cases={
+ move_building:{op:'move_building',building:'a',to:[2,3]},
+ rotate_building:{op:'rotate_building',building:'a',rotation:30,about:[6,6]},
+ move_roof:{op:'move_roof',building:'a',id:'roof',by:[1,2]},
+ move_roof_with_dormer:{op:'move_roof',building:'a',id:'roof',by:[1,2]},
+ update_stair:{op:'update_stair',building:'a',id:'stairs',from:[1,5],to:[11,5]},
+ set_building_base:{op:'set',building:'a',id:'a',field:'base',value:1},
+ set_room_floor_offset:{op:'set',building:'a',id:'room',field:'floor_offset_ft',value:1},
+ place_device:{op:'place_device',building:'a',device:'sensor.floor',host:{floor:'room',u:.6,v:.5},offset:2},
+ set_foundation:{op:'set_foundation',building:'a',foundation:{mode:'auto',offset_ft:1,thickness_ft:1}},
  batch_structure_site:{op:'batch',ops:[{op:'move_joint',building:'a',joint:'j2',to:[13,13]},{op:'move_site_item',list:'furniture',id:'chair',by:[1,0]}]},
  move_wall_stairwell:{op:'move_wall',building:'a',wall:'upper-w1',by:-1},
  move_room_stairwell:{op:'move_room',building:'a',room:'upper',by:[1,0]},
@@ -378,10 +405,14 @@ const expected={
   "batch": true
 };
 const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post','update_porch_stair','set_object']);
+for(const name of structureCases){expected[name]=true;expected[name+'_kept']=true;}
+// These kept previews install only one level and leave other scene domains
+// stale. The editor must keep its full refresh for their operation keys.
+for(const name of ['move_building','rotate_building','move_roof','move_roof_with_dormer','update_stair','set_building_base','set_foundation'])expected[name+'_kept']=false;
 Object.assign(expected,{set_porch_wrap_pitch:true,set_porch_wrap:true,set_porch_wrap_overhang_zero:true,move_joint_porch_wrap:true,move_joint_porch_wrap_kept:true});
 Object.assign(expected,{move_wall_roof_extension:true,move_wall_roof_extension_kept:true,move_wall_roof_dormer:true,move_wall_roof_dormer_kept:true});
 for(const kind of ['extension','dormer'])for(const kept of [false,true])expected[`move_wall_roof_${kind}_no_roof_item${kept?'_kept':''}`]=true;
-const variants=Object.entries(cases).flatMap(([name,operation])=>(keptOps.has(operation.op)||name.startsWith('set_roof_')?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
+const variants=Object.entries(cases).flatMap(([name,operation])=>(structureCases.has(name)||keptOps.has(operation.op)||name.startsWith('set_roof_')?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
 assert.deepEqual(variants.map(v=>v.id).sort(),Object.keys(expected).sort(),'explicit table covers every variant exactly');
 if(input.list){console.log('CASES '+JSON.stringify(variants.map(v=>v.id)));process.exit(0);}
 if(input.prepare){console.log('PREPARE '+JSON.stringify({plan:corpusFixture(),operation:cases[input.case.replace(/_kept$/,'')]}));process.exit(0);}
@@ -459,13 +490,19 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
   // These field edits arrive as saved server plans; they have no gesture or
   // applyLocal path. Exercise the same mounted settle/cold comparison.
   let local;
-  if(operation.op==='set' && !id.startsWith('set_roof_') && !id.startsWith('set_porch_wrap')){
+  if(operation.op==='set' && !structureCase && !id.startsWith('set_roof_') && !id.startsWith('set_porch_wrap')){
    const next=structuredClone(plan),b=next.buildings.find(b=>b.id===operation.building);
    const lists=id.includes('_porch_beam_room')?['rooms']:['porches','walls','roofs'];
    for(const list of lists)for(const p of b[list]||[])if(p.id===operation.id)p[operation.field]=operation.value;
    for(const s of b.roof.sections)if(s.id===operation.id)s[operation.field]=operation.value;
    local={plan:next,building:b.id,level:'L1',touched:{}};
   }else local=applyLocal(plan,operation);
+  if(structureCase){
+   assert.ok(input.answer,'structure corpus has an authoritative server answer');
+   assert.ok(local,'structure operation previews locally');
+   const differences=renderDifferences(local.plan,input.answer);
+   assert.ok(!differences.length,id+' local plan matches server render key: '+JSON.stringify(differences.slice(0,12)));
+  }
   const localPreview=!!local;
   const serverRoofGable=id.startsWith('set_roof_ridge_gable_window');
   const serverPorchWrap=id==='set_porch_wrap'||id==='set_porch_wrap_overhang_zero';
@@ -558,10 +595,20 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    v.rebuildLevel('a','L1',sitePreview,drag.touched,{keep:true});
    assert.equal(v.hasPendingPreview(),true,'cancelled preview debt accompanies the site answer');
   }
-  if(kept && local.building && !answerCase)v.rebuildLevel(local.building,local.level||'L1',local.plan,
-   operation.op==='update_porch_post'?{columns:[operation.post]}:
-    operation.op==='update_porch_stair'?{porch_stairs:[operation.stair]}:local.touched,
-   operation.op==='update_porch_post'?{postPreview:true}:{keep:id.startsWith('resize_opening_gable')||id.startsWith('move_hosted_gable')});
+  let previewFailure=null;
+  if(kept && local.building && !answerCase){
+   try{v.rebuildLevel(local.building,local.level||'L1',local.plan,
+     operation.op==='update_porch_post'?{columns:[operation.post]}:
+      operation.op==='update_porch_stair'?{porch_stairs:[operation.stair]}:local.touched,
+     operation.op==='update_porch_post'?{postPreview:true}:{keep:id.startsWith('resize_opening_gable')||id.startsWith('move_hosted_gable')});
+   }catch(error){
+    // Moving a gable roof currently trips registerRecords' missing cached
+    // roof layers. Pin that observation and keep move_roof unproven.
+    if(!structureCase||operation.op!=='move_roof'||!(error instanceof TypeError)
+      ||error.message!=="Cannot read properties of undefined (reading 'length')"||!error.stack.includes('registerRecords'))throw error;
+    previewFailure=error.message;
+   }
+  }
   if(id==='move_hosted_gable_kept'){
    // Mid-drag preview must already show the gable window at the new sill/head,
    // not wait for release.
@@ -577,7 +624,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    await v.settle(local.plan,{op:operation.op,buildingId:local.building,levelId:local.level,touched:local.touched});
   const settle_ms=performance.now()-releaseStart;
   if(id==='split_wall_porch_room')assert.equal(settled.path,'patch','pulled porch corner retains the patch path');
-  if(operation.op==='set')assert.equal(settled.path,serverRoofGable?'rebuild':'patch',
+  if(operation.op==='set' && !structureCase)assert.equal(settled.path,serverRoofGable?'rebuild':'patch',
    serverRoofGable?'displaced gable window takes the server rebuild path':'porch beam, gable ends and supplying wall patch');
   await yardIdle(v);const release_ms=performance.now()-releaseStart;
   largest_step_ms=Math.max(largest_step_ms,performance.now()-lastStep);clearInterval(stepTimer);
@@ -682,7 +729,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
     yardCurrent?'refresh retains the settled yard':'refresh replaces the stale kept-preview yard');
    assert.equal(refreshedYard.userData.yardKey,expectedYard,'refresh installs the final yard');
   }
-   rows.push({case:id,op:operation.op,key:parityOpKey(operation,plan),ok:result.ok,path:settled.path,answer_patch:answerCase||!!sitePreview,local_preview:localPreview,owners:[...new Set(result.diffs.map(d=>d.owner))],ms:performance.now()-start,preview_ms,settle_ms,release_ms,refresh_ms,largest_step_ms,fallbacks:settled.fallbacks||{},yard_parts:v.scene.getObjectByName('yard')?.userData.yardRebuiltParts});
+    rows.push({case:id,op:operation.op,key:parityOpKey(operation,plan),ok:result.ok&&!previewFailure,preview_failure:previewFailure,path:settled.path,answer_patch:answerCase||!!sitePreview,local_preview:localPreview,owners:[...new Set(result.diffs.map(d=>d.owner))],ms:performance.now()-start,preview_ms,settle_ms,release_ms,refresh_ms,largest_step_ms,fallbacks:settled.fallbacks||{},yard_parts:v.scene.getObjectByName('yard')?.userData.yardRebuiltParts});
  }finally{v?.dispose();}
 }
 console.log('CORPUS '+JSON.stringify(rows));
@@ -719,7 +766,8 @@ SERVER_WRAP = server_wrap()
 def run_case(case):
     started = time.perf_counter()
     payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
-    if '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
+    structure_case = case.removesuffix('_kept') in {'move_building', 'rotate_building', 'move_roof', 'move_roof_with_dormer', 'update_stair', 'set_building_base', 'set_room_floor_offset', 'place_device', 'set_foundation'}
+    if structure_case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:
             return case, code, out, time.perf_counter() - started
@@ -727,7 +775,7 @@ def run_case(case):
         from services import twin_model_bridge as bridge, twin_model_ops as ops
         prepared['plan']['units'] = 'ft'
         model, _ = bridge.assemble(prepared['plan'])
-        if '_site_planting' in case:
+        if structure_case or '_site_planting' in case:
             from services import twin_model
             model, _ = twin_model.normalize(model, preserve_room_polygons=True)
         payload['parityPlan'] = bridge.flatten(model)

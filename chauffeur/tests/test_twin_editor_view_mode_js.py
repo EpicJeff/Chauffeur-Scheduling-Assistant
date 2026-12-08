@@ -5,14 +5,18 @@ from test_twin_editor_ortho_js import BASE_DRIVER, ROOT
 from twin_editor_dom import run_node
 
 DRIVER = BASE_DRIVER + r"""
-const {EDITOR_LAYER,VIEW_MODES,markEditorOverlay}=await import(file('static/twin/view_modes.js'));
+const {EDITOR_LAYER,GIZMO_LAYER,VIEW_MODES,markEditorOverlay,markGizmoOverlay}=await import(file('static/twin/view_modes.js'));
 const {SOURCE_LAYER}=await import(file('static/twin/fixture_models.js'));
 const {PICK_LAYER}=await import(file('static/twin/twin_generator.js'));
 await test('editor_layer_is_free_and_on_by_default',()=>{
   assert.ok(![SOURCE_LAYER,PICK_LAYER,0].includes(EDITOR_LAYER));
+  assert.ok(![SOURCE_LAYER,PICK_LAYER,EDITOR_LAYER,0].includes(GIZMO_LAYER));
   assert.equal(view.viewMode(),'lit');assert.equal(view.gameView(),false);
   pose();assert.ok(view.camera.layers.isEnabled(EDITOR_LAYER));assert.ok(view.camera.layers.isEnabled(0));
-  view.setOrtho('front');assert.ok(view.camera.layers.isEnabled(EDITOR_LAYER));view.setPerspective();
+  assert.equal(view.camera.layers.isEnabled(GIZMO_LAYER),false,'perspective camera excludes GIZMO_LAYER');
+  view.setOrtho('front');assert.ok(view.camera.layers.isEnabled(EDITOR_LAYER));
+  assert.equal(view.camera.layers.isEnabled(GIZMO_LAYER),false,'ortho camera excludes GIZMO_LAYER');
+  view.setPerspective();
 });
 await test('view_modes_drive_unlit_and_reject_unknown',()=>{
   assert.deepEqual(VIEW_MODES,['lit','unlit','wireframe','litwire','clay']);
@@ -721,6 +725,159 @@ await test('wireframe_hides_distant_ground_skirt_during_draw_and_keeps_sampled_t
     assert.throws(()=>view.render(),/forced draw error/);
     assert.ok(skirts.every(o=>o.visible),'distant ground skirt restored in finally on throw');
   } finally {renderer.render=draw;view.setViewMode('lit');}
+});
+await test('gizmo_pass_runs_after_post_and_litwire_overlay_and_skips_game_view',async()=>{
+  const savedSearch=location.search,origProtoCompile=Renderer.prototype.compileAsync;
+  const compiledTargets=[];
+  Renderer.prototype.compileAsync=async function(target,eye,targetScene=null){compiledTargets.push({target,rt:this.getRenderTarget(),targetScene});return target;};
+  location.search='?test=1&tier=high';
+  const highShell=new Element('main');highShell.className='editor-shell';document.body.append(highShell);
+  const highHost=new Element();highShell.append(highHost);
+  const highView=await mountTwin(highHost,{plan,kit,tier:'high',bake:false,preserveCamera:true});
+  location.search=savedSearch;
+  highView.looping=false;highView.renderer3.setAnimationLoop(null);
+  assert.ok(highView.post,'high tier mounts post composer');
+  const gizmoMat=new THREE.MeshBasicMaterial({color:0xe5483b,transparent:true,depthTest:false,depthWrite:false,fog:false,toneMapped:false});
+  const gizmoMesh=markGizmoOverlay(new THREE.Mesh(new THREE.BoxGeometry(),gizmoMat));
+  gizmoMesh.name='editor-gizmo3d';
+  const overlayMat=new THREE.MeshBasicMaterial({color:0x52ccff,depthTest:false});
+  const overlayMesh=markEditorOverlay(new THREE.Mesh(new THREE.BoxGeometry(),overlayMat));
+  highView.scene.add(gizmoMesh,overlayMesh);
+  const renderer=highView.renderer3,origRender=renderer.render,origClearDepth=renderer.clearDepth,origPostRender=highView.post.render;
+  const origCompile=renderer.compileAsync;
+  const trace=[];
+  highView.post.render=function(...args){
+    trace.push({kind:'post:begin'});
+    const out=origPostRender.apply(this,args);
+    trace.push({kind:'post:end'});
+    return out;
+  };
+  renderer.clearDepth=function(){
+    trace.push({kind:'clearDepth',target:this.getRenderTarget(),autoClear:this.autoClear});
+    return origClearDepth.call(this);
+  };
+  renderer.render=function(scene,camera){
+    if(scene===highView.scene){
+      const callsAdded=camera.layers.mask===(1<<GIZMO_LAYER)?7:11;
+      const trisAdded=camera.layers.mask===(1<<GIZMO_LAYER)?70:110;
+      trace.push({
+        kind:'render',
+        layers:camera.layers.mask,
+        hasGizmo:(camera.layers.mask&(1<<GIZMO_LAYER))!==0,
+        hasEditor:(camera.layers.mask&(1<<EDITOR_LAYER))!==0,
+        target:this.getRenderTarget(),
+        autoClear:this.autoClear,
+        bg:scene.background,
+        fog:scene.fog,
+        shadows:this.shadowMap.enabled,
+        override:!!scene.overrideMaterial,
+      });
+      this.info.render.calls+=callsAdded;
+      this.info.render.triangles+=trisAdded;
+    }
+    return origRender.call(this,scene,camera);
+  };
+  try {
+    const flush=async()=>{for(let i=0;i<6;i++)await Promise.resolve();};
+    // 1. Lit with post: composer runs with GIZMO_LAYER excluded, then clearDepth + GIZMO_LAYER screen pass.
+    await flush();
+    trace.length=0;
+    highView.setViewMode('lit');highView.render();
+    const postBegin=trace.findIndex(e=>e.kind==='post:begin');
+    const postEnd=trace.findIndex(e=>e.kind==='post:end');
+    const gizmoClear=trace.findIndex((e,i)=>i>postEnd&&e.kind==='clearDepth');
+    const gizmoDraw=trace.findIndex((e,i)=>i>postEnd&&e.kind==='render'&&e.layers===(1<<GIZMO_LAYER));
+    assert.ok(postBegin>=0&&postEnd>postBegin,'post composer ran in lit');
+    assert.ok(trace.slice(postBegin,postEnd).every(e=>e.kind!=='render'||!e.hasGizmo),'no post/beauty/AO pass sees GIZMO_LAYER');
+    assert.ok(gizmoClear>postEnd,'depth clear runs after composer OutputPass');
+    assert.ok(gizmoDraw>gizmoClear,'gizmo pass runs after depth clear');
+    assert.equal(trace[gizmoDraw].target,null,'gizmo pass renders straight to screen');
+    assert.equal(trace[gizmoDraw].autoClear,false,'gizmo pass preserves colour buffer');
+    assert.equal(trace[gizmoDraw].bg,null,'gizmo pass clears scene.background so skybox does not overwrite');
+    assert.equal(trace[gizmoDraw].fog,null,'gizmo pass clears scene.fog so program key matches targetScene:null warm-up');
+    assert.equal(trace[gizmoDraw].shadows,false,'gizmo pass disables shadowMap');
+    assert.equal(highView.camera.layers.isEnabled(GIZMO_LAYER),false,'camera layers restored after render');
+    assert.equal(highView.renderer3.autoClear,true,'renderer autoClear restored');
+    assert.ok(highView.stats().drawCalls>=7,'frame meter drawCalls includes gizmo pass');
+
+    // 2. Lit-wire with post: post -> wire -> EDITOR_LAYER overlay -> clearDepth -> GIZMO_LAYER screen pass.
+    trace.length=0;
+    highView.setViewMode('litwire');await flush();
+    if(!trace.length)highView.render();
+    const lwPostEnd=trace.findIndex(e=>e.kind==='post:end');
+    const lwEditor=trace.findIndex((e,i)=>i>lwPostEnd&&e.kind==='render'&&e.layers===(1<<EDITOR_LAYER));
+    const lwClear=trace.findIndex((e,i)=>i>lwEditor&&e.kind==='clearDepth');
+    const lwGizmo=trace.findIndex((e,i)=>i>lwClear&&e.kind==='render'&&e.layers===(1<<GIZMO_LAYER));
+    assert.ok(lwPostEnd>=0&&lwEditor>lwPostEnd,'litwire overlay runs after post');
+    assert.ok(trace.slice(0,lwEditor+1).every(e=>e.kind!=='render'||!e.hasGizmo),'beauty, wire, and editor overlay exclude GIZMO_LAYER');
+    assert.ok(lwClear>lwEditor&&lwGizmo>lwClear,'gizmo pass runs after litwire overlay pass');
+    assert.equal(trace[lwGizmo].target,null,'litwire gizmo pass renders to screen');
+
+    // 3. Clay, Unlit, Wireframe, and Ortho: all exclude GIZMO_LAYER from main render and draw it in the final screen pass.
+    for(const [label,fn] of [
+      ['clay',async()=>{highView.setViewMode('clay');await flush();if(!trace.length)highView.render();}],
+      ['unlit',async()=>{highView.setViewMode('unlit');await flush();if(!trace.length)highView.render();}],
+      ['wireframe',async()=>{highView.setViewMode('wireframe');await flush();if(!trace.length)highView.render();}],
+      ['ortho-lit',async()=>{highView.setViewMode('lit');await flush();trace.length=0;highView.setOrtho('top');}],
+    ]){
+      trace.length=0;await fn();
+      const renders=trace.filter(e=>e.kind==='render');
+      assert.ok(renders.length>=2,`${label} has main render plus final gizmo render`);
+      assert.equal(renders.at(-1).layers,1<<GIZMO_LAYER,`${label} last render is GIZMO_LAYER`);
+      assert.equal(renders.at(-1).target,null,`${label} gizmo renders to screen`);
+      assert.ok(renders.slice(0,-1).every(e=>!e.hasGizmo),`${label} earlier renders exclude GIZMO_LAYER`);
+    }
+    highView.setPerspective();
+
+    // 4. Game view skips the gizmo pass in lit, litwire, clay, unlit, wireframe, and ortho.
+    highView.setGameView(true);
+    for(const mode of VIEW_MODES){
+      trace.length=0;highView.setViewMode(mode);await flush();highView.render();
+      assert.ok(trace.every(e=>e.kind!=='render'||!e.hasGizmo),`Game view skips gizmo pass in ${mode}`);
+      assert.ok(trace.every(e=>e.kind!=='clearDepth'),`Game view skips gizmo depth clear in ${mode}`);
+    }
+    highView.setOrtho('top');trace.length=0;highView.render();
+    assert.ok(trace.every(e=>e.kind!=='render'||!e.hasGizmo),'Game view ortho skips gizmo pass');
+    highView.setPerspective();highView.setGameView(false);
+
+    // 5. No gizmo attached -> no gizmo pass or clearDepth.
+    gizmoMesh.removeFromParent();
+    trace.length=0;highView.setViewMode('lit');highView.render();
+    assert.ok(trace.every(e=>e.kind!=='render'||!e.hasGizmo),'no gizmo pass when detached');
+    assert.ok(trace.every(e=>e.kind!=='clearDepth'),'no clearDepth when gizmo detached');
+
+    // 6. Mode material swaps leave GIZMO_LAYER untouched.
+    highView.scene.add(gizmoMesh);
+    for(const mode of ['wireframe','clay','unlit']){
+      highView.setViewMode(mode);
+      assert.equal(gizmoMesh.material,gizmoMat,`${mode} leaves GIZMO_LAYER material untouched`);
+    }
+    highView.setViewMode('lit');
+    // 7. compileModelMaterials honours { renderTarget: null } even when post.target is active.
+    assert.ok(highView.post.target,'post target exists in high tier');
+    const savedTarget=renderer.getRenderTarget();
+    try {
+      const sentinelTarget=highView.post.target;
+      renderer.setRenderTarget(sentinelTarget);
+      compiledTargets.length=0;
+      await highView.compileModelMaterials(gizmoMesh,{renderTarget:null,targetScene:null});
+      assert.equal(compiledTargets.length,1,'compileAsync called for screen-target gizmo warm-up');
+      assert.equal(compiledTargets[0].rt,null,'gizmo warm-up compiles against renderTarget null (screen)');
+      assert.equal(compiledTargets[0].targetScene,null,'gizmo warm-up compiles with targetScene null (no scene lights)');
+      assert.equal(renderer.getRenderTarget(),sentinelTarget,'compileModelMaterials restores previous render target');
+      compiledTargets.length=0;
+      await highView.compileModelMaterials(overlayMesh);
+      assert.equal(compiledTargets[0].rt,highView.post.target,'default warm-up still targets post.target');
+      assert.equal(compiledTargets[0].targetScene,highView.scene,'default warm-up still uses view.scene');
+    } finally {renderer.setRenderTarget(savedTarget);}
+  } finally {
+    location.search=savedSearch;
+    if(origProtoCompile===undefined)delete Renderer.prototype.compileAsync;else Renderer.prototype.compileAsync=origProtoCompile;
+    renderer.render=origRender;renderer.clearDepth=origClearDepth;highView.post.render=origPostRender;renderer.compileAsync=origCompile;
+    gizmoMesh.removeFromParent();gizmoMesh.geometry.dispose();gizmoMat.dispose();
+    overlayMesh.removeFromParent();overlayMesh.geometry.dispose();overlayMat.dispose();
+    highView.dispose();highShell.remove();
+  }
 });
 assert.equal(ops.length,0);abort.abort();view.dispose();finish();
 """

@@ -1,0 +1,444 @@
+import { groupRecord, hosted, resolvedHost, transformOperations } from './group_transform.js';
+import { hostPoint } from '../twin_hosts.js';
+import { groundAt, buildingGround } from '../twin_ground.js';
+import { fixtureReference } from '../live/emitters.js';
+import { objectOperation } from '../objects.js';
+import { shapeCentre, transformShape, shapeOperation } from './site_shapes.js';
+import { openingFloor, roomFloor } from '../twin_floors.js';
+import { contains } from '../twin_generator.js';
+import { roofPoint } from '../roof_supports.js';
+import { findPorchStair, stairSide, porchStairFrame } from '../porch_stairs.js';
+import { applyLocal, moveGesture, movePreview, moveProblem, stairProblem, roofPlate } from './local_ops.js';
+
+const clamp = v => Math.max(.05, Math.min(20, v));
+const wrap = v => (v % 360 + 360) % 360;
+const same = (a, b) => typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 1e-8
+  : Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((v, i) => same(v, b[i]))
+    : a && b && typeof a === 'object' && typeof b === 'object' ? Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => same(a[k], b[k])) : a === b;
+const batch = ops => ops.length > 1 ? { op: 'batch', ops } : ops[0] || null;
+const objectOp = (r, properties) => ({ ...objectOperation(r, properties), ...(r.piece.id !== undefined ? { id: r.piece.id } : {}) });
+
+// The gizmo's contract. `transformCaps` says which axes a selected piece can
+// take; `transformOperation` turns one gizmo delta into the plan operation
+// the edit queue already knows. The gizmo never reads piece data itself.
+//
+// Axes are plan axes: x and y on the ground, z up, in feet. A building piece's
+// delta is in its building's local frame; everything else is in site feet.
+// The gizmo resolves World/Local into these axes before calling in.
+//
+// Delta shapes (exactly one key):
+//   { move: [dx, dy, dz] }
+//   { rotate: { axis: 'x' | 'y' | 'z', deg, about?: [x, y, z] } }  z = yaw; x/y = tilt (about: optional unit axis in delta frame)
+//   { scale: { axis: 'uniform' | 'x' | 'y' | 'z', factor } }
+
+const none = () => ({ move: { x: false, y: false, z: false }, rotate: { x: false, y: false, z: false }, scale: { uniform: false, x: false, y: false, z: false } });
+const caps = (move, rotate = '', scale = '') => {
+  const c = none();
+  for (const a of move) c.move[a] = true;
+  for (const a of rotate) c.rotate[a] = true;
+  for (const a of scale.split(',').filter(Boolean)) c.scale[a] = true;
+  return c;
+};
+
+// Placed things and structure; piece 3 adds x/y tilt for
+// items and yard models. Keep this table in step with the design doc.
+function capsFor(r) {
+  const p = r.piece;
+  if (r.kind === 'building') return caps('xyz', 'z');
+  if (r.kind === 'room' || r.kind === 'roof') return caps('xyz');
+  if (r.kind === 'wall') return caps('y');
+  if (r.kind === 'opening') return caps('xz', '', 'x');
+  if (r.kind === 'porch_post' || r.kind === 'porch_stair') return caps('xy');
+  if (r.kind === 'stair') return caps('xy', 'z');
+  if (r.kind === 'light_fixture') {
+    if (p.shape === 'model') return caps('xyz', 'xyz', 'uniform');
+    if (p.shape === 'area') return caps('xyz', 'z', 'x,y');
+    return caps('xyz', 'z');
+  }
+  if (r.kind === 'effect_fixture') return caps('xyz', p.path ? 'z' : '');
+  if (r.kind === 'device') return caps('xyz', 'z');
+  if (['item', 'anchor'].includes(r.kind)) return p.device ? caps('xyz', 'z') : caps('xyz', 'z', 'uniform,x,y,z');
+  if (['planting', 'furniture'].includes(r.kind)) return caps('xyz', 'z', 'uniform,x,y,z');
+  if (r.shape) return caps('xyz', 'z', 'x,y');
+  return null;
+}
+
+export function transformRecord(plan, ref) {
+  if (!plan || !ref) return null;
+  const id = ref.pieceId ?? ref.id, bid = ref.buildingId ?? ref.building;
+  let r;
+  if (ref.kind === 'building') {
+    const piece = plan.buildings?.find(b => b.id === id);
+    r = piece && { kind: 'building', piece, ref };
+  } else if (['room', 'porch', 'roof', 'stair', 'porch_stair'].includes(ref.kind)) {
+    const building = plan.buildings?.find(b => b.id === bid);
+    if (building && ref.kind === 'porch_stair') {
+      const stair = findPorchStair(building, id);
+      r = stair && { ...stair, piece: { ...stair.piece, id: stair.id }, building, ref };
+    } else {
+      const kind = ref.kind === 'porch' ? 'room' : ref.kind, list = { room: 'rooms', roof: 'roofs', stair: 'stairs' }[kind];
+      const piece = building?.[list]?.find(p => p.id === id);
+      r = piece && { kind, piece, building, list, ref };
+    }
+  } else r = groupRecord(plan, { ...ref, pieceId: id, buildingId: bid ?? null });
+  const room = r?.porchId && r.building.rooms?.find(p => p.id === r.porchId);
+  return r && ![r.piece, r.porch, room].some(p => ['ghost', 'proposal'].includes(p?.state)) ? r : null;
+}
+
+// Returns null when the piece takes no gizmo at all.
+// { kind, frame: { origin: [x, y, z], yaw, building }, move, rotate, scale }
+// origin is in the delta's frame (building-local or site feet); yaw is the
+// piece's own heading in that frame, for Local mode.
+export function transformCaps(plan, ref) {
+  const r = transformRecord(plan, ref); if (!r) return null;
+  const c = capsFor(r); if (!c) return null;
+  return { kind: r.kind, frame: { origin: transformOrigin(plan, r), yaw: transformYaw(r), building: r.building?.id ?? null }, ...c };
+}
+
+// Returns a single plan operation, a
+// { op: 'batch', ops } for multi-op changes, or null when the delta changes
+// nothing. Throws an Error with a plain sentence when the piece cannot go
+// there (e.g. off its surface).
+export function transformOperation(plan, ref, delta) {
+  const r = transformRecord(plan, ref), c = r && capsFor(r);
+  if (!c) throw new Error('Choose a piece to transform.');
+  if (!delta || Object.keys(delta).length !== 1) throw new Error('Choose one transform at a time.');
+  if (['building', 'room', 'wall', 'opening', 'roof', 'porch_post', 'porch_stair', 'stair'].includes(r.kind))
+    return structureOperation(plan, r, c, delta);
+  const p = r.piece, origin = transformOrigin(plan, r);
+  const angle = (r.building?.rotation || 0) * Math.PI / 180;
+  const world = q => [q[0] * Math.cos(angle) - q[1] * Math.sin(angle), q[0] * Math.sin(angle) + q[1] * Math.cos(angle)];
+  const xy = world(origin), pos = r.building?.position || [0, 0];
+  const group = tool => ({ plan, records: [r], tool, centre: [xy[0] + pos[0], xy[1] + pos[1], origin[2]] });
+  const fixtureOp = change => Object.entries(change).every(([key, value]) => same(value, p[key] ?? ({ mount_normal: [0, 0, 1], scale: 1, rotation_deg: 0 }[key] ?? null))) ? null
+    : ({ op: r.effect ? 'update_effect_fixture' : 'update_light_fixture', ...(!r.effect ? { entity_id: r.entity_id } : {}), id: p.id, change });
+  const device = r.kind === 'device';
+  const deviceOp = (host, offset = p.offset || 0, rotation = p.rotation || 0) => ({
+    op: 'place_device', device: p.device, ...(r.building ? { building: r.building.id } : {}), host, offset,
+    rotation, ...Object.fromEntries(['facing_deg', 'orientation'].filter(k => p[k] !== undefined).map(k => [k, p[k]])) });
+  if (delta.move) {
+    const by = delta.move;
+    if (!Array.isArray(by) || by.length !== 3 || !by.every(Number.isFinite)) throw new Error('Choose three finite move distances.');
+    if (by.every(v => v === 0)) return null;
+    if (r.fixture) {
+      // Keep the group's path, aim and host-follow rules. A single run has no
+      // selected host, so moving it releases both forms of binding.
+      const change = transformOperations(group('move'), { by: by.slice(0, 2) })[0].change;
+      for (const key of ['at', 'aim']) if (change[key]) change[key][2] += by[2];
+      if (change.path) { change.path = change.path.map(q => [q[0], q[1], q[2] + by[2]]); change.snap = null; change.anchors = null; }
+      return fixtureOp(change);
+    }
+    const ops = [];
+    if (device) {
+      let host = p.host;
+      if (by[0] || by[1]) host = r.building ? hosted(r, origin.slice(0, 2).map((v, i) => v + by[i]), { strict: true }) : yardHost(plan, r, origin.map((v, i) => v + by[i]));
+      return same(host, p.host) && !by[2] ? null : deviceOp(host, (p.offset || 0) + by[2]);
+    }
+    if (by[0] || by[1]) {
+      if (r.building) ops.push({ op: 'move_hosted', building: r.building.id, id: p.id,
+        host: hosted(r, origin.slice(0, 2).map((v, i) => v + by[i]), { strict: true }) });
+      else ops.push(...transformOperations(group('move'), { by: world(by) }));
+    }
+    // Terrain pads hold an absolute height rather than an above-surface elevation.
+    if (by[2]) ops.push(r.kind === 'terraces' ? { op: 'update_pad', id: p.id, height: (p.height || 0) + by[2] }
+      : objectOp(r, { elevation: (p.elevation || 0) + by[2] }));
+    return batch(ops.filter(op => op.op !== 'move_hosted' || !same(op.host, p.host)));
+  }
+  if (delta.rotate) {
+    const { axis, deg, about } = delta.rotate;
+    if (r.effect && !p.path) return null;
+    if (!c.rotate[axis] || !Number.isFinite(deg)) throw new Error('Choose a supported turn and a finite angle.');
+    let aboutUnit = null;
+    if (about !== undefined) {
+      if (!Array.isArray(about) || about.length !== 3 || !about.every(Number.isFinite))
+        throw new Error('Choose a finite rotation axis.');
+      const len = Math.hypot(about[0], about[1], about[2]);
+      if (len < 1e-8) throw new Error('Choose a non-zero rotation axis.');
+      aboutUnit = [about[0] / len, about[1] / len, about[2] / len];
+    }
+    if (wrap(deg) === 0) return null;
+    if (axis !== 'z') {
+      const n = p.mount_normal || [0, 0, 1], a = deg * Math.PI / 180, s = Math.sin(a), co = Math.cos(a);
+      if (aboutUnit) {
+        const [kx, ky, kz] = aboutUnit;
+        const dot = kx * n[0] + ky * n[1] + kz * n[2];
+        const cx = ky * n[2] - kz * n[1];
+        const cy = kz * n[0] - kx * n[2];
+        const cz = kx * n[1] - ky * n[0];
+        const omc = 1 - co;
+        return fixtureOp({ mount_normal: [
+          n[0] * co + cx * s + kx * dot * omc,
+          n[1] * co + cy * s + ky * dot * omc,
+          n[2] * co + cz * s + kz * dot * omc,
+        ] });
+      }
+      return fixtureOp({ mount_normal: axis === 'x' ? [n[0], n[1] * co - n[2] * s, n[1] * s + n[2] * co]
+        : [n[0] * co + n[2] * s, n[1], -n[0] * s + n[2] * co] });
+    }
+    if (device) {
+      const op = deviceOp(p.host, p.offset || 0, wrap((p.rotation || 0) + deg));
+      for (const key of ['facing_deg', 'orientation']) if (p[key] !== undefined) op[key] = wrap(p[key] + deg);
+      return op;
+    }
+    if (!r.fixture && !r.shape) return objectOp(r, { rotation: wrap((p.rotation || 0) + deg) });
+    const ops = transformOperations(group('rotate'), { angle: deg });
+    if (r.fixture) {
+      const change = ops[0].change;
+      if (p.path) { change.snap = null; change.anchors = null; }
+      else if (!r.effect) change.rotation_deg = wrap((p.rotation_deg || 0) + deg);
+      // Area rotate spins about the fixture's own normal via rotation_deg;
+      // keep array facing fixed instead of inheriting group_transform's world-Z yaw.
+      if (p.shape === 'area') delete change.facing;
+      // Match the old spot gizmo: its absolute aim height stays fixed as the
+      // aim turns over a sloping ground reference.
+      if (p.aim) change.aim[2] += fixtureReference(plan, p, p.aim) - fixtureReference(plan, p, change.aim);
+      return fixtureOp(change);
+    }
+    return batch(ops.filter(op => !['move_hosted', 'move_site_item'].includes(op.op)));
+  }
+  if (delta.scale) {
+    const { axis, factor } = delta.scale;
+    if (!c.scale[axis] || !Number.isFinite(factor)) throw new Error('Choose a supported size and a finite factor.');
+    if (p.shape === 'area' && factor <= 0) throw new Error('Choose a positive area size.');
+    if (factor === 1) return null;
+    let change;
+    if (r.fixture) {
+      change = p.shape === 'model' ? { scale: clamp((p.scale ?? 1) * factor) }
+        : { size_ft: p.size_ft.map((v, i) => v * (i === (axis === 'x' ? 0 : 1) ? factor : 1)) };
+    } else if (r.shape) {
+      const size = clamp(factor);
+      change = transformShape(p, { scale: axis === 'x' ? [size, 1] : [1, size] });
+      if (!p.polygon && !p.points && !p.polyline && p.radius) change.radius = p.radius * size;
+    } else if (axis === 'uniform') change = { scale: clamp((p.scale ?? 1) * factor) };
+    else {
+      const axes = [...(p.scale_axes || [1, 1, 1])], i = { x: 0, z: 1, y: 2 }[axis];
+      axes[i] = clamp(axes[i] * factor); change = { scale_axes: axes };
+    }
+    if (Object.entries(change).every(([key, value]) => same(value, p[key] ?? (key === 'scale' ? 1 : key === 'scale_axes' ? [1, 1, 1] : undefined)))) return null;
+    if (r.shape) return r.kind === 'terraces' ? { op: 'update_pad', id: p.id, ...change } : { ...shapeOperation(r, change), id: p.id };
+    return r.fixture ? fixtureOp(change) : objectOp(r, change);
+  }
+  throw new Error('Choose a move, turn or size change.');
+}
+
+// The gizmo's anchor point, matching what the
+// old gizmo's centre() returned for the same piece.
+export function transformOrigin(plan, r) {
+  const p = r.piece;
+  if (r.kind === 'building') {
+    const points = buildingFootprint(p), centre = [0, 1].map(i => (Math.min(...points.map(q => q[i])) + Math.max(...points.map(q => q[i]))) / 2);
+    const a = (p.rotation || 0) * Math.PI / 180, pos = p.position || [0, 0];
+    return [pos[0] + centre[0] * Math.cos(a) - centre[1] * Math.sin(a), pos[1] + centre[0] * Math.sin(a) + centre[1] * Math.cos(a), (p.base || 0) + buildingGround(plan, p)];
+  }
+  const level = r.building?.levels?.find(l => l.id === p.level);
+  if (r.kind === 'room') {
+    let centre = meanPoint(p.polygon);
+    if (!contains(p.polygon, centre)) centre = p.polygon[0].map((v, i) => v * .99 + centre[i] * .01);
+    return [...centre, roomFloor(level, p)];
+  }
+  if (r.kind === 'wall') return [...meanPoint([p.from, p.to]), level?.elevation || 0];
+  if (r.kind === 'opening') {
+    const w = openingWall(r), d = wallAxis(w), at = openingAt(p, w);
+    return [w.from[0] + d[0] * at, w.from[1] + d[1] * at,
+      (w.gable ? w.plate : (r.building.levels.find(l => l.id === w.level)?.elevation || 0) + openingFloor(r.building, w, at).offset) + (p.sill + p.head) / 2];
+  }
+  if (r.kind === 'roof') return [...roofPoint(p, meanPoint(p.area)), roofPlate(r.building, p)];
+  if (r.kind === 'porch_post' || r.kind === 'porch_stair') {
+    const room = r.building.rooms?.find(q => q.id === r.porchId), l = r.building.levels?.find(l => l.id === (room?.level || r.porch.level));
+    return [...p.at, (r.porch.floor ?? l?.elevation ?? 0) + (room?.floor_offset_ft || 0)];
+  }
+  if (r.kind === 'stair') return [...meanPoint([p.from, p.to]), ((level?.elevation || 0) + p.rise_to) / 2];
+  if (r.fixture) {
+    const points = (p.path || [p.at]).map(q => [q[0], q[1], q[2] + fixtureReference(plan, p, q) + (p.offset_ft || 0)]);
+    return [0, 1, 2].map(i => (Math.min(...points.map(q => q[i])) + Math.max(...points.map(q => q[i]))) / 2);
+  }
+  if (r.building) { const at = hostPoint(r.building, resolvedHost(r.building, p.host), p.offset || 0); at[2] += p.elevation || 0; return at; }
+  let at;
+  if (r.kind === 'device') {
+    const room = plan.site?.yard_rooms?.find(q => q.id === p.host?.yard_room);
+    if (!room) throw new Error('The host surface is missing.');
+    at = [0, 1].map(i => { const v = room.polygon.map(q => q[i]), lo = Math.min(...v); return lo + (Math.max(...v) - lo) * p.host[i === 0 ? 'u' : 'v']; });
+  } else at = r.shape ? shapeCentre(p) : p.at;
+  return [...at, groundAt(plan, ...at) + (p.elevation || 0) + (r.kind === 'device' ? p.offset || 0 : 0)];
+}
+
+function yardHost(plan, r, at) {
+  const room = plan.site?.yard_rooms?.find(q => q.id === r.piece.host?.yard_room);
+  // Reuse the floor-host containment and UV rules for yard rooms too.
+  const host = hosted({ ...r, piece: { ...r.piece, host: { floor: room?.id } }, building: { rooms: plan.site?.yard_rooms || [] } }, at.slice(0, 2));
+  return { yard_room: host.floor, u: host.u, v: host.v };
+}
+
+export function transformYaw(r) {
+  const p = r.piece;
+  if (r.kind === 'wall' || r.kind === 'opening') {
+    const axis = wallAxis(r.kind === 'wall' ? p : openingWall(r));
+    return Math.atan2(axis[1], axis[0]) * 180 / Math.PI;
+  }
+  if (r.kind === 'stair') return Math.atan2(p.to[1] - p.from[1], p.to[0] - p.from[0]) * 180 / Math.PI;
+  if (r.kind === 'roof') return (p.roof_frame?.angle || 0) * 180 / Math.PI;
+  if (r.kind === 'device') return p.facing_deg ?? p.orientation ?? p.rotation ?? 0;
+  return r.kind === 'light_fixture' || r.kind === 'effect_fixture' ? p.rotation_deg || 0 : p.rotation || 0;
+}
+
+const meanPoint = points => [0, 1].map(i => points.reduce((n, q) => n + q[i], 0) / points.length);
+function buildingFootprint(b) {
+  const level = [...(b.levels || [])].sort((a, z) => a.elevation - z.elevation)[0];
+  return level?.outline?.length ? level.outline : (b.walls || []).flatMap(w => [w.from, w.to]).length
+    ? b.walls.flatMap(w => [w.from, w.to]) : [[0, 0]];
+}
+function openingWall(r) {
+  const b = r.building, p = r.piece, wall = b.walls.find(w => w.id === p.wall && w.state !== 'ghost');
+  if (wall) return wall;
+  // Gable openings use the same line as handles.js, whether the caller has
+  // the connected roof/edge host or the flattened section/front/rear host.
+  const section = b.roof?.sections?.find(s => s.id === p.section);
+  const roof = b.roofs?.find(q => q.id === (p.gable?.roof || section?.roof || section?.id) && q.state !== 'ghost');
+  let edge = p.gable?.edge, area = roof?.area;
+  if (!Number.isInteger(edge) && section?.rect?.length === 4) {
+    const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis, end = section.rect[axis + (p.gable === 'front' ? 0 : 2)];
+    edge = area?.findIndex((a, i) => {
+      const z = area[(i + 1) % area.length];
+      return Math.abs(a[axis] - end) < 1e-4 && Math.abs(z[axis] - end) < 1e-4
+        && Math.max(a[other], z[other]) > section.rect[other] - 1e-4 && Math.min(a[other], z[other]) < section.rect[other + 2] + 1e-4;
+    });
+    if (edge == null || edge < 0) {
+      const other = 1 - axis, lo = section.rect[other], hi = section.rect[other + 2], front = p.gable === 'front';
+      area = axis === 0 ? [[end, front ? hi : lo], [end, front ? lo : hi]] : [[front ? lo : hi, end], [front ? hi : lo, end]];
+      edge = 0;
+    }
+  }
+  if (!p.gable || !area?.[edge] || !area[(edge + 1) % area.length]) throw new Error('The opening wall is missing.');
+  const line = { from: area[edge], to: area[(edge + 1) % area.length], level: roof?.level || section?.level,
+    plate: roof?.plate ?? section?.plate, gable: true };
+  const setting = roof?.edges?.[edge]?.setting;
+  if (setting === 'clip' || setting === 'clipped') {
+    const pitches = section?.pitches || {}, axis = section?.ridge || roof.ridge || 'x', sides = axis === 'x' ? ['y0', 'y1'] : ['x0', 'x1'];
+    const [a, z] = sides.map(s => (pitches[s] ?? section?.pitch ?? roof.pitch ?? 4) / 12);
+    line.maxHead = Math.hypot(...line.to.map((v, i) => v - line.from[i])) * a * z / (a + z) * 2 / 3;
+  }
+  return line;
+}
+function openingAt(p, line) {
+  if (Number.isFinite(p.at)) return p.at;
+  const other = Math.abs(line.to[0] - line.from[0]) < 1e-8 ? 1 : 0;
+  return Math.abs((p[other ? 'y' : 'x'] ?? (line.from[other] + line.to[other]) / 2) - line.from[other]);
+}
+function wallAxis(w) {
+  const d = w.to.map((v, i) => v - w.from[i]), length = Math.hypot(...d);
+  if (length < 1e-8) throw new Error('The wall has no length.');
+  return d.map(v => v / length);
+}
+
+function structureOperation(plan, r, c, delta) {
+  const p = r.piece, b = r.building || p, target = { building: b.id, id: p.id };
+  const set = (field, value) => ({ op: 'set', ...target, field, value });
+  let operation;
+  if (delta.move) {
+    const by = delta.move;
+    if (!Array.isArray(by) || by.length !== 3 || !by.every(Number.isFinite)) throw new Error('Choose three finite move distances.');
+    const ops = [], xy = by.slice(0, 2);
+    if (r.kind === 'wall') {
+      const a = wallAxis(p), normal = [-a[1], a[0]], distance = xy[0] * normal[0] + xy[1] * normal[1];
+      if (Math.abs(distance) > 1e-8) ops.push({ op: 'move_wall', building: b.id, wall: p.id, by: normal.map(v => v * distance) });
+    } else if (r.kind === 'opening') {
+      const line = openingWall(r), a = wallAxis(line), along = xy[0] * a[0] + xy[1] * a[1];
+      if (Math.abs(along) > 1e-8) ops.push({ op: 'move_hosted', ...target, at: openingAt(p, line) + along });
+    } else if (xy.some(v => v !== 0)) {
+      if (r.kind === 'building') ops.push({ op: 'move_building', building: b.id, to: (p.position || [0, 0]).map((v, i) => v + xy[i]) });
+      if (r.kind === 'room') ops.push({ op: 'move_room', building: b.id, room: p.id, by: xy });
+      if (r.kind === 'roof') ops.push({ op: 'move_roof', ...target, by: xy });
+      if (r.kind === 'porch_post') ops.push({ op: 'update_porch_post', building: b.id, porch: r.porchId, post: p.id, at: p.at.map((v, i) => v + xy[i]) });
+      if (r.kind === 'porch_stair') ops.push({ op: 'update_porch_stair', building: b.id, porch: r.porchId, stair: p.id, at: p.at.map((v, i) => v + xy[i]) });
+      if (r.kind === 'stair') ops.push({ op: 'update_stair', ...target, from: p.from.map((v, i) => v + xy[i]), to: p.to.map((v, i) => v + xy[i]) });
+    }
+    if (by[2] && c.move.z) {
+      const field = { building: 'base', room: 'floor_offset_ft', roof: 'plate' }[r.kind];
+      if (r.kind === 'building' && p.foundation?.mode === 'auto') {
+        const foundation = { ...p.foundation, offset_ft: (p.foundation.offset_ft || 0) + by[2] };
+        if (Math.abs(foundation.offset_ft) > 50) throw new Error('Keep the foundation offset from -50 to 50 ft.');
+        ops.push({ op: 'set_foundation', building: b.id, foundation });
+      } else if (field) {
+        const value = (field === 'plate' ? roofPlate(b, p) : p[field] || 0) + by[2];
+        if (field === 'base' && Math.abs(value) > 50) throw new Error('Keep the building base from -50 to 50 ft.');
+        if (field === 'floor_offset_ft' && Math.abs(value) > 10) throw new Error('Keep the floor offset from -10 to 10 ft.');
+        if (field === 'plate' && value <= 0) throw new Error('Choose a positive roof plate height.');
+        ops.push(set(field, value));
+      } else ops.push({ op: 'resize_opening', ...target, sill: p.sill + by[2], head: p.head + by[2] });
+    }
+    // One resize can slide and lift an opening atomically, avoiding an
+    // invalid intermediate head height when crossing a floor offset.
+    operation = r.kind === 'opening' && ops.length > 1 ? { ...ops[1], at: ops[0].at } : batch(ops);
+  } else if (delta.rotate) {
+    const { axis, deg } = delta.rotate;
+    if (!c.rotate[axis] || !Number.isFinite(deg)) throw new Error('Choose a supported turn and a finite angle.');
+    if (wrap(deg) === 0) return null;
+    if (r.kind === 'building') operation = { op: 'rotate_building', building: b.id, rotation: wrap((p.rotation || 0) + deg), about: transformOrigin(plan, r).slice(0, 2) };
+    else {
+      const centre = meanPoint([p.from, p.to]), a = wrap(deg) * Math.PI / 180;
+      const turn = q => { const x = q[0] - centre[0], y = q[1] - centre[1]; return [centre[0] + x * Math.cos(a) - y * Math.sin(a), centre[1] + x * Math.sin(a) + y * Math.cos(a)]; };
+      operation = { op: 'update_stair', ...target, from: turn(p.from), to: turn(p.to) };
+    }
+  } else if (delta.scale) {
+    const { axis, factor } = delta.scale;
+    if (!c.scale[axis] || !Number.isFinite(factor)) throw new Error('Choose a supported size and a finite factor.');
+    if (factor <= 0) throw new Error('Choose a positive opening width.');
+    if (same(p.width * factor, p.width)) return null;
+    operation = { op: 'resize_opening', ...target, width: p.width * factor };
+  } else throw new Error('Choose a move, turn or size change.');
+  if (!operation) return null;
+  const finite = v => typeof v === 'number' ? Number.isFinite(v) && Math.abs(v) <= 1e5
+    : v && typeof v === 'object' ? Object.values(v).every(finite) : true;
+  if (!finite(operation)) throw new Error('Choose finite transform distances within 100000 ft.');
+  // Geometry validity and preview eligibility are separate: applyLocal may
+  // defer dependent geometry to the authoritative server answer.
+  for (const member of operation.op === 'batch' ? operation.ops : [operation]) {
+    if (['move_room', 'move_wall'].includes(member.op)) {
+      const kind = member.op === 'move_room' ? 'room' : 'wall';
+      const gesture = moveGesture(plan, { kind, building: b.id, id: member[kind] });
+      const reason = moveProblem(plan, movePreview(plan, gesture, member.by, false), b.id);
+      if (reason) throw new Error(reason);
+    }
+    if (r.kind === 'stair') {
+      const reason = stairProblem(b, { ...p, ...member }, b);
+      if (reason) throw new Error(reason);
+    }
+    if (r.kind === 'porch_stair') {
+      const outline = b.rooms?.find(q => q.id === r.porchId) || { ...r.porch, kind: 'porch' };
+      const moved = { ...p, at: member.at }, frame = porchStairFrame(b, outline, moved);
+      if (!stairSide(b, outline, moved) || !frame || (r.porch.stairs || []).some((s, i) => {
+        if (i === r.index) return false;
+        const other = porchStairFrame(b, outline, s);
+        return other && other.edge === frame.edge && Math.min(frame.start + frame.length, other.start + other.length) > Math.max(frame.start, other.start) + 1e-9;
+      })) throw new Error('Keep the stairs on a clear open porch side.');
+    }
+  }
+  if (r.kind === 'opening') {
+    const next = structuredClone(b), opening = next.openings.find(q => q.id === p.id);
+    for (const key of ['at', 'width', 'sill', 'head']) if (key in operation) opening[key] = operation[key];
+    validateOpening(next, p.id);
+  }
+  const preview = applyLocal(plan, operation);
+  if (!preview) return operation;
+  if (['porch_post', 'porch_stair'].includes(r.kind) && same(transformRecord(preview.plan, r.ref)?.piece.at, p.at)) return null;
+  if (r.kind === 'room' || r.kind === 'wall') {
+    const reason = moveProblem(plan, preview.plan, b.id); if (reason) throw new Error(reason);
+  }
+  if (r.kind === 'stair') {
+    const next = preview.plan.buildings.find(q => q.id === b.id);
+    const reason = stairProblem(next, next.stairs.find(q => q.id === p.id), b); if (reason) throw new Error(reason);
+  }
+  if (r.kind === 'opening') validateOpening(preview.plan.buildings.find(q => q.id === b.id), p.id);
+  return operation;
+}
+
+function validateOpening(b, id) {
+  const p = b.openings.find(q => q.id === id), w = openingWall({ building: b, piece: p }), length = Math.hypot(...w.to.map((v, i) => v - w.from[i]));
+  const at = openingAt(p, w);
+  if (p.width <= 0) throw new Error('Choose a positive opening width.');
+  if (at - p.width / 2 < .5 - 1e-8 || at + p.width / 2 > length - .5 + 1e-8) throw new Error('The opening must fit its wall with half a foot clear on each side.');
+  if (p.sill < 0 || p.head <= p.sill) throw new Error('Keep the opening sill above the floor and below its head.');
+  if (w.gable) { if (p.head > (w.maxHead ?? Infinity) + 1e-8) throw new Error('Keep the opening below the clipped gable height.'); return; }
+  const floor = openingFloor(b, w, p.at).offset, level = b.levels.find(l => l.id === w.level);
+  if (p.head + floor > (w.height || level?.ceiling || 8) + 1e-8) throw new Error('The opening must fit below the wall top.');
+}

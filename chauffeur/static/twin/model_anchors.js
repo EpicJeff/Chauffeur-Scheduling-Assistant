@@ -63,7 +63,8 @@ export function mountTransform({ at, normal = [0, 0, 1], rotationDeg = 0, scale 
 // absolute lot feet (after resolveFixture), `mount_normal` the host surface normal (lot frame,
 // out of the surface).
 export function fixtureModelTransform(fixture, frame) {
-  return mountTransform({ at: fixture.at, normal: fixture.mount_normal || [0, 0, 1], rotationDeg: fixture.rotation_deg || 0 }, frame);
+  const scale = [1, 1, 1].map(() => fixture.scale ?? 1);
+  return { ...mountTransform({ at: fixture.at, normal: fixture.mount_normal || [0, 0, 1], rotationDeg: fixture.rotation_deg || 0, scale }, frame), scale };
 }
 
 export function itemScale(item) {
@@ -116,12 +117,12 @@ export function buildingTransformToWorld(building, baseFt, { position, quaternio
 // No light points: one point light at the mount, so a model without anchors still lights.
 // `share` is the fraction of the fixture's own weight (sums to 1).
 export function modelLightSources(fixture, frame) {
-  const { position, quaternion } = fixtureModelTransform(fixture, frame);
+  const { position, quaternion, scale } = fixtureModelTransform(fixture, frame);
   const lights = anchorsOf(frame, 'light');
   if (!lights.length) return [{ id: `${fixture.id}#mount`, shape: 'point', ref: 'absolute', at: [...fixture.at], share: 1 }];
   const total = lights.reduce((sum, a) => sum + (a.share ?? 1), 0);
   return lights.map(a => {
-    const at = copyPoint(frame, a.at).applyQuaternion(quaternion).add(position);
+    const at = copyPoint(frame, a.at).multiply(new THREE.Vector3(...scale)).applyQuaternion(quaternion).add(position);
     const source = { id: `${fixture.id}#${a.id}`, shape: a.cone_deg ? 'spot' : 'point', ref: 'absolute',
       at: worldToLot(at), share: (a.share ?? 1) / total };
     if (a.cone_deg) {
