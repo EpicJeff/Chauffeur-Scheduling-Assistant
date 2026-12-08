@@ -5,23 +5,29 @@ Page globals match app.html: `apiBase` (const), `selectedMemberId`, `currentView
 `membersData` (let) are script-level lexical globals, not window properties, so a
 module that reads `window.apiBase` fails here as it would on the phone.
 
-Pinned (docs/design/argyle-home.md, docs/design/argyle-home-plan.md Task 3):
+Pinned (docs/design/argyle-home.md, argyle-home-focus.md, argyle-home-plan.md):
   * builds ONE `#pwa-home` lazily on open; no tab bar while shown; posts
     `api/usage` `{type:'app_tab', category:'argyle_home'}` via apiBase (never
     root-relative);
+  * calm resting screen hides date, beat label, why row, dots, carousel peek,
+    you bubble, About bar, chips, recent/kept strips and recent view;
+  * shortcuts tray (`.ah-chips` + single tile strip of kept/dismissed/recent)
+    shows on input focus or while listening, hides on blur and when talk ends;
+    tapping a tile while listening cancels talk then opens the card;
   * suggestion chips are My day, Who's driving, Dinner, Chores, Lists;
     catalog chips route through `pwaCardMatch` (instant card, no DM POST);
     "Dinner" sends "What's for dinner?" to the Argyle DM; unmatched typed text
-    posts to the Argyle DM;
+    posts to the Argyle DM and stays as faint text in the field until typing;
+  * About context lives in the ask field (`Ask about <title>…` + in-field ×);
   * reply with `app_card` mounts through `PwaCards.mount(card, host, params)`
-    and restores the previous mount on swap/dismiss/close; unregistered or null
-    mount shows the card's title with "Open in the app"; plain text reply shows
-    a bubble with "Open in the app";
-  * greeting uses `pwaGreetingCandidates` with Argyle's line, "Why this card",
-    and horizontal swipe to the runner-up;
-  * recent cards strip keeps newest-first order (capped at 4) via
-    `pwaRecentPush`, and dismissing a card lets you pull/swipe it back;
-  * "App" button and upward swipe open the full app (tab bar back, `setView`),
+    and restores the previous mount on swap/dismiss/close; clipped summary cards
+    open a bottom sheet with the same mounted node (×, swipe down, Back return
+    it); short cards open nothing; pending offers tuck the card behind a quiet
+    `see <title> ›` link that opens the sheet;
+  * greeting uses `pwaGreetingCandidates` with horizontal swipe to the runner-up;
+    dismiss (swipe down or sideways) advances to the next candidate or bare orb
+    + line (never the recent view) with the dismissed card first in the tray;
+  * App icon button and upward swipe open the full app (tab bar back, `setView`),
     and Back (`history.back()`) from the full app's top level returns to Argyle
     home;
   * offline / Argyle unreachable shows "I can't reach Argyle right now. The
@@ -157,7 +163,12 @@ function makeFetch(ctx) {
       return res(200, limit ? ctx.messages.slice(-limit) : ctx.messages);
     }
     if (method === 'GET' && call.url === 'ingress/api/me/kept_cards') {
-      return res(200, { cards: [] });
+      return res(200, { cards: ctx.keptCards || [] });
+    }
+    if (method === 'POST' && /^ingress\/api\/me\/kept_cards\/[^/]+\/refresh$/.test(call.url)) {
+      const id = decodeURIComponent(call.url.split('/').slice(-2)[0]);
+      const hit = (ctx.keptCards || []).find(k => k.id === id);
+      return hit ? res(200, { card: hit.card }) : res(404, { detail: 'not found' });
     }
     if (method === 'POST' && call.url === 'ingress/api/me/card_offer') {
       if (ctx.deferOffer) {
@@ -197,6 +208,7 @@ function fresh(opts = {}) {
     refreshes: 0, renderCards: [],
     deferDm: false, dmWaiters: [], deferPost: false, postWaiters: [],
     deferOffer: false, offerWaiters: [], offerMode: 'done', offerCard: null, offerResponder: null,
+    keptCards: opts.keptCards || [],
   };
   current = ctx;
   const vc = new VirtualConsole();
@@ -828,6 +840,10 @@ const RUN = {
       why: w.document.querySelector('#pwa-home .ah-why-text')?.textContent?.trim() || '',
       runner: w.document.querySelector('#pwa-home .ah-runner-hint')?.textContent?.trim() || '',
       dots: w.document.querySelectorAll('#pwa-home .ah-dots i').length,
+      whyRowHidden: !!w.document.querySelector('#pwa-home .ah-why-row')?.hidden,
+      dotsHidden: !!w.document.querySelector('#pwa-home .ah-dots')?.hidden,
+      peekHidden: !!w.document.querySelector('#pwa-home .ah-carousel-peek')?.hidden,
+      dateHidden: !!w.document.querySelector('#pwa-home .ah-date')?.hidden,
     };
     // Swipe left on the carousel to show the runner-up
     const carousel = w.document.querySelector('#pwa-home .ah-carousel');
@@ -836,6 +852,7 @@ const RUN = {
     await flush();
     const swiped = {
       why: w.document.querySelector('#pwa-home .ah-why-text')?.textContent?.trim() || '',
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
       activeDot: Array.from(w.document.querySelectorAll('#pwa-home .ah-dots i')).findIndex(el => el.classList.contains('on')),
     };
     return { initial, swiped, errors: ctx.errors };
@@ -861,25 +878,27 @@ const RUN = {
 
     const tilesBeforeDismiss = Array.from(w.document.querySelectorAll('#pwa-home .ah-recent-tile'))
       .map(b => b.dataset.card);
-    // Dismiss current card via swipe -> enters recent view, swipe back restores it
+    // Dismiss current card -> bare greeting state (never recent view), dismissed card first in tray strip
     const dismissBtn = w.document.querySelector('#pwa-home .ah-card-dismiss');
     if (dismissBtn) dismissBtn.click();
     await flush();
     const afterDismiss = {
       mode: w.document.getElementById('pwa-home').dataset.mode,
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
+      recentViewHidden: !!w.document.querySelector('#pwa-home .ah-view-recent')?.hidden,
       tiles: Array.from(w.document.querySelectorAll('#pwa-home .ah-recent-tile')).map(b => b.dataset.card),
     };
-    const stage = w.document.querySelector('#pwa-home .ah-swipe-stage');
-    if (stage) {
-      touch(w, stage, 'touchstart', 260, 420);
-      touch(w, stage, 'touchend', 140, 422);
-      await flush();
-    }
-    const afterSwipeBack = {
+    // Focus input to show tray, tap first tile to bring dismissed card back
+    input.focus();
+    await flush();
+    const firstTile = w.document.querySelector('#pwa-home .ah-recent-tile');
+    if (firstTile) firstTile.click();
+    await flush();
+    const afterReopen = {
       mode: w.document.getElementById('pwa-home').dataset.mode,
       activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
     };
-    return { tilesBeforeDismiss, afterDismiss, afterSwipeBack, errors: ctx.errors };
+    return { tilesBeforeDismiss, afterDismiss, afterReopen, errors: ctx.errors };
   },
 
   async app_button_swipe_up_and_back_returns() {
@@ -1408,41 +1427,63 @@ const RUN = {
     const aboutBar = () => w.document.querySelector('#pwa-home .ah-about');
     const aboutText = () => w.document.querySelector('#pwa-home .ah-about-text')?.textContent?.trim() || '';
     const clearBtn = () => w.document.querySelector('#pwa-home .ah-about-clear');
+    const inputEl = () => w.document.querySelector('#pwa-home .ah-input');
     const lastMsgPost = () => ctx.calls.filter(c => c.method === 'POST' && /\/messages$/.test(c.url)).at(-1);
 
-    // 1. Greeting card counts as on screen
+    // 1. Greeting card counts as on screen; About bar is hidden, placeholder + in-field x carry context
     const onGreeting = {
-      hidden: aboutBar().hidden,
+      barHidden: aboutBar().hidden,
+      clearHidden: clearBtn().hidden,
+      placeholder: inputEl().placeholder,
       text: aboutText(),
       ariaLabel: clearBtn().getAttribute('aria-label'),
+      inComposer: !!clearBtn().closest('.ah-composer'),
     };
     await w.PwaHome.ask('Move that to four');
     await flush();
     const greetingPost = lastMsgPost().body;
 
-    // 2. Catalog card -> About shows catalog title -> clear with x -> next ask sends no context
+    // 2. Catalog card -> placeholder shows card title -> clear with x -> placeholder resets and next ask sends no context
     w.PwaHome.showCard('chores', { segment: 'check' });
     await flush();
-    const onChores = { hidden: aboutBar().hidden, text: aboutText() };
+    const onChores = {
+      barHidden: aboutBar().hidden,
+      clearHidden: clearBtn().hidden,
+      placeholder: inputEl().placeholder,
+      text: aboutText(),
+    };
     clearBtn().click();
     await flush();
-    const afterClear = { hidden: aboutBar().hidden };
+    const afterClear = {
+      barHidden: aboutBar().hidden,
+      clearHidden: clearBtn().hidden,
+      placeholder: inputEl().placeholder,
+    };
     await w.PwaHome.ask('Ask Jordan about it');
     await flush();
     const afterClearPost = lastMsgPost().body;
 
-    // 3. New card brings About line back; dismissing sends no context
+    // 3. New card brings About placeholder + x back; dismissing clears it and sends no context
     w.PwaHome.showCard('lists', { list_id: 'groceries' });
     await flush();
-    const onLists = { hidden: aboutBar().hidden, text: aboutText() };
+    const onLists = {
+      barHidden: aboutBar().hidden,
+      clearHidden: clearBtn().hidden,
+      placeholder: inputEl().placeholder,
+      text: aboutText(),
+    };
     w.PwaHome.dismissCard();
     await flush();
-    const afterDismiss = { hidden: aboutBar().hidden };
+    const afterDismiss = {
+      barHidden: aboutBar().hidden,
+      clearHidden: clearBtn().hidden,
+      placeholder: inputEl().placeholder,
+    };
     await w.PwaHome.ask('What else is on?');
     await flush();
     const afterDismissPost = lastMsgPost().body;
 
-    // 4. Built card -> About shows card.header.title and sends built_card context shape
+    // 4. Built card -> placeholder shows card.header.title and sends built_card context shape
     const built = {
       kind: 'built_card',
       header: { label: 'This week', title: 'Before the moonkite trip', line: 'Two items left.' },
@@ -1451,7 +1492,12 @@ const RUN = {
     };
     w.PwaHome.showBuiltCard(built);
     await flush();
-    const onBuilt = { hidden: aboutBar().hidden, text: aboutText() };
+    const onBuilt = {
+      barHidden: aboutBar().hidden,
+      clearHidden: clearBtn().hidden,
+      placeholder: inputEl().placeholder,
+      text: aboutText(),
+    };
     await w.PwaHome.ask('Add rain boots');
     await flush();
     const builtPost = lastMsgPost().body;
@@ -1893,6 +1939,978 @@ const RUN = {
       errors: on.ctx.errors.concat(off.ctx.errors, kid.ctx.errors, unk.ctx.errors),
     };
   },
+
+  async calm_screen_hidden_defaults_and_asked_faint() {
+    const { w, ctx } = fresh();
+    w.PwaHome.open();
+    await flush();
+    const h = sel => !!w.document.querySelector('#pwa-home ' + sel)?.hidden;
+    const atRest = {
+      date: h('.ah-date'),
+      whyRow: h('.ah-why-row'),
+      dots: h('.ah-dots'),
+      peek: h('.ah-carousel-peek'),
+      youRow: h('.ah-you-row'),
+      about: h('.ah-about'),
+      tray: h('.ah-tray'),
+      chips: h('.ah-chips'),
+      tiles: h('.ah-tray-tiles'),
+      recentView: h('.ah-view-recent'),
+    };
+    const input = w.document.querySelector('#pwa-home .ah-input');
+    input.value = 'Show my lists';
+    w.document.querySelector('#pwa-home .ah-composer').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+    await flush();
+    const afterAsk = {
+      youRowHidden: h('.ah-you-row'),
+      beatLabelHidden: h('.ah-beat-label'),
+      faintHidden: h('.ah-asked-faint'),
+      faintText: w.document.querySelector('#pwa-home .ah-asked-faint')?.textContent?.trim() || '',
+      composerHasAsked: w.document.querySelector('#pwa-home .ah-composer').classList.contains('has-asked'),
+    };
+    // Typing again clears the faint asked question
+    input.value = 'w';
+    input.dispatchEvent(new w.Event('input', { bubbles: true }));
+    await flush();
+    const afterType = {
+      faintHidden: h('.ah-asked-faint'),
+      composerHasAsked: w.document.querySelector('#pwa-home .ah-composer').classList.contains('has-asked'),
+    };
+    return { atRest, afterAsk, afterType, errors: ctx.errors };
+  },
+
+  async shortcuts_tray_focus_blur_listening_and_tile_tap() {
+    const keptCard = {
+      kind: 'built_card',
+      header: { label: 'Trip', title: 'Moonkite list' },
+      parts: [{ type: 'note', text: 'Pack coats.' }],
+      sources: [{ tool: 'get_household_tasks', args: {} }],
+      as_of: '2026-12-08T09:00:00',
+    };
+    const { w, ctx } = fresh({ keptCards: [{ id: 'k1', card: keptCard }] });
+    w.PwaHome.open();
+    await flush();
+    const tray = () => w.document.querySelector('#pwa-home .ah-tray');
+    const chips = () => w.document.querySelector('#pwa-home .ah-chips');
+    const input = () => w.document.querySelector('#pwa-home .ah-input');
+
+    const initialHidden = tray().hidden && chips().hidden;
+
+    // Focus shows tray
+    input().focus();
+    await flush();
+    const onFocusShown = !tray().hidden && !chips().hidden;
+
+    // Chip tap while focused (mousedown -> click) lands and hides tray
+    const choresChip = Array.from(w.document.querySelectorAll('#pwa-home .ah-chip'))
+      .find(b => b.textContent.trim() === 'Chores');
+    choresChip.dispatchEvent(new w.MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+    choresChip.click();
+    await flush(50);
+    const afterChipTap = {
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
+      trayHidden: tray().hidden,
+    };
+
+    // Focus again -> blur hides tray
+    input().focus();
+    await flush();
+    const refocusedShown = !tray().hidden;
+    input().blur();
+    await flush(60);
+    const afterBlurHidden = tray().hidden && chips().hidden;
+
+    // Open lists then dismiss -> kept tile first (with ah-kept-tile), then lastDismissed (lists), then earlier recent (chores)
+    w.PwaHome.showCard('lists', {});
+    await flush();
+    w.PwaHome.dismissCard();
+    await flush();
+    input().focus();
+    await flush();
+    const tileOrder = Array.from(w.document.querySelectorAll('#pwa-home .ah-tray-tiles .ah-recent-tile')).map(t => ({
+      card: t.dataset.card,
+      kept: t.classList.contains('ah-kept-tile'),
+      keptId: t.dataset.keptId || '',
+    }));
+
+    // Listening mode shows tray; tapping a tile cancels talk then opens that card
+    w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    const duringListen = {
+      mode: w.document.getElementById('pwa-home').dataset.mode,
+      trayHidden: tray().hidden,
+      chipsHidden: chips().hidden,
+    };
+    const stopsBefore = ctx.stops.length;
+    w.document.querySelector('#pwa-home .ah-recent-tile[data-card="chores"]').click();
+    await flush();
+    const afterListenTile = {
+      stopsAdded: ctx.stops.length - stopsBefore,
+      mode: w.document.getElementById('pwa-home').dataset.mode,
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
+      trayHidden: tray().hidden,
+    };
+
+    // Start listening again, Cancel -> hides tray and does NOT enter recent view
+    w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    w.document.querySelector('#pwa-home .ah-listen-cancel').click();
+    await flush();
+    const afterListenCancel = {
+      mode: w.document.getElementById('pwa-home').dataset.mode,
+      trayHidden: tray().hidden,
+    };
+
+    return {
+      initialHidden, onFocusShown, afterChipTap, refocusedShown, afterBlurHidden,
+      tileOrder, duringListen, afterListenTile, afterListenCancel, errors: ctx.errors,
+    };
+  },
+
+  async dismiss_swipe_down_next_candidate_and_bare() {
+    const now = new Date();
+    const soonStart = new Date(now.getTime() + 35 * 60000).toISOString();
+    const soonEnd = new Date(now.getTime() + 65 * 60000).toISOString();
+    const { w, ctx } = fresh({
+      needs: [{ kind: 'review', title: 'Pip finished Dishes' }],
+      rows: [{ kind: 'drive', start: soonStart, end: soonEnd, title: 'Moonkite practice', eventId: 'ev1', state: '', allDay: false }],
+    });
+    w.PwaHome.open();
+    await flush();
+    const firstCard = w.document.getElementById('pwa-home').dataset.activeCard;
+
+    // Diagonal swipe (|dy| <= 2|dx|) must NOT dismiss
+    const carousel = w.document.querySelector('#pwa-home .ah-carousel');
+    touch(w, carousel, 'touchstart', 180, 300);
+    touch(w, carousel, 'touchend', 230, 380);
+    await flush();
+    const afterDiagonal = w.document.getElementById('pwa-home').dataset.activeCard;
+
+    // Swipe down (dy >= 65 and |dy| > 2|dx|) on greeting card -> next candidate takes its place
+    touch(w, carousel, 'touchstart', 180, 300);
+    touch(w, carousel, 'touchend', 185, 390);
+    await flush();
+    const afterFirstDismiss = {
+      mode: w.document.getElementById('pwa-home').dataset.mode,
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
+      firstTile: w.document.querySelector('#pwa-home .ah-tray-tiles .ah-recent-tile')?.dataset.card || '',
+    };
+
+    // Dismiss remaining greeting candidates until bare (never recent view)
+    for (let i = 0; i < 4 && w.document.getElementById('pwa-home').dataset.activeCard; i++) {
+      touch(w, carousel, 'touchstart', 180, 300);
+      touch(w, carousel, 'touchend', 182, 390);
+      await flush();
+    }
+    const bareState = {
+      mode: w.document.getElementById('pwa-home').dataset.mode,
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
+      carouselHidden: carousel.hidden,
+      line: w.document.querySelector('#pwa-home .ah-greeting-line')?.textContent?.trim() || '',
+      recentViewHidden: !!w.document.querySelector('#pwa-home .ah-view-recent')?.hidden,
+    };
+
+    // Answer card: swipe down dismisses to bare and puts dismissed card first in tray strip
+    w.PwaHome.showCard('lists', {});
+    await flush();
+    const host = w.document.querySelector('#pwa-home .ah-card-host');
+    touch(w, host, 'touchstart', 180, 300);
+    touch(w, host, 'touchend', 184, 385);
+    await flush();
+    const afterAnswerDown = {
+      mode: w.document.getElementById('pwa-home').dataset.mode,
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
+      firstTile: w.document.querySelector('#pwa-home .ah-tray-tiles .ah-recent-tile')?.dataset.card || '',
+    };
+
+    // Answer card: sideways swipe still dismisses
+    w.PwaHome.showCard('chores', {});
+    await flush();
+    touch(w, host, 'touchstart', 280, 300);
+    touch(w, host, 'touchend', 190, 305);
+    await flush();
+    const afterAnswerSide = {
+      mode: w.document.getElementById('pwa-home').dataset.mode,
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
+      firstTile: w.document.querySelector('#pwa-home .ah-tray-tiles .ah-recent-tile')?.dataset.card || '',
+    };
+
+    return {
+      firstCard, afterDiagonal, afterFirstDismiss, bareState, afterAnswerDown, afterAnswerSide,
+      errors: ctx.errors,
+    };
+  },
+
+  async summary_clip_sheet_moves_same_node_and_short_card_no_sheet() {
+    const { w, ctx } = fresh();
+    let mountedEl = null;
+    let innerClicks = 0;
+    w.PwaCards.register('lists', {
+      mount(host) {
+        const card = w.document.createElement('div');
+        card.className = 'stub-card-node';
+        const body = w.document.createElement('div');
+        body.className = 'stub-non-interactive';
+        body.textContent = 'Shopping items';
+        const btn = w.document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'stub-inner-btn';
+        btn.textContent = 'Add item';
+        btn.addEventListener('click', () => { innerClicks += 1; });
+        card.append(body, btn);
+        host.append(card);
+        mountedEl = card;
+        return () => { card.remove(); };
+      },
+    });
+    w.PwaHome.open();
+    await flush();
+    w.PwaHome.showCard('lists', {});
+    await flush();
+
+    const host = w.document.querySelector('#pwa-home .ah-card-host');
+    const overlay = w.document.querySelector('#pwa-home .ah-sheet-overlay');
+    const sheetBody = w.document.querySelector('#pwa-home .ah-sheet-body');
+    const sheetEl = w.document.querySelector('#pwa-home .ah-sheet');
+    let mockClientH = 160;
+    let mockScrollH = 160;
+    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => mockClientH });
+    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => mockScrollH });
+
+    // 1. Short card (fits unclipped) -> tapping non-interactive part opens nothing
+    mountedEl.querySelector('.stub-non-interactive').click();
+    await flush();
+    const shortCardSheetHidden = overlay.hidden;
+
+    // 2. Clipped card -> interactive control works without opening sheet
+    mockClientH = 270;
+    mockScrollH = 540;
+    mountedEl.querySelector('.stub-inner-btn').click();
+    await flush();
+    const interactiveResult = { innerClicks, sheetHidden: overlay.hidden };
+
+    // 3. Clipped card -> tapping non-interactive part opens sheet holding the EXACT SAME mounted node
+    mountedEl.querySelector('.stub-non-interactive').click();
+    await flush();
+    const openedSheet = {
+      sheetHidden: overlay.hidden,
+      sameNodeInSheet: sheetBody.firstElementChild === mountedEl,
+      hostEmpty: host.childElementCount === 0,
+      sheetTitle: w.document.querySelector('#pwa-home .ah-sheet-title')?.textContent?.trim() || '',
+    };
+
+    // 4. Close via x moves the EXACT SAME node back to host
+    w.document.querySelector('#pwa-home .ah-sheet-close').click();
+    await flush(50);
+    const closedByX = {
+      sheetHidden: overlay.hidden,
+      sameNodeReturned: host.firstElementChild === mountedEl,
+      sheetEmpty: sheetBody.childElementCount === 0,
+    };
+
+    // 5. Reopen and close via swipe down
+    mountedEl.querySelector('.stub-non-interactive').click();
+    await flush();
+    const reopenedForSwipe = !overlay.hidden && sheetBody.firstElementChild === mountedEl;
+    touch(w, sheetEl, 'touchstart', 180, 260);
+    touch(w, sheetEl, 'touchend', 182, 360);
+    await flush(50);
+    const closedBySwipe = {
+      sheetHidden: overlay.hidden,
+      sameNodeReturned: host.firstElementChild === mountedEl,
+    };
+
+    // 6. Reopen and close via hardware Back (history.back())
+    mountedEl.querySelector('.stub-non-interactive').click();
+    await flush();
+    const reopenedForBack = !overlay.hidden && sheetBody.firstElementChild === mountedEl;
+    const p = nextPop(w);
+    w.history.back();
+    await p;
+    await flush();
+    const closedByBack = {
+      sheetHidden: overlay.hidden,
+      sameNodeReturned: host.firstElementChild === mountedEl,
+    };
+
+    return {
+      shortCardSheetHidden, interactiveResult, openedSheet, closedByX,
+      reopenedForSwipe, closedBySwipe, reopenedForBack, closedByBack,
+      errors: ctx.errors,
+    };
+  },
+
+  async offer_suggestion_see_link_opens_sheet_and_outcome_replaces() {
+    const { w, ctx } = fresh();
+    let mountedEl = null;
+    w.PwaCards.register('drive', {
+      mount(el) {
+        const d = w.document.createElement('div');
+        d.className = 'stub-offer-drive';
+        d.textContent = 'Drive details';
+        el.append(d);
+        mountedEl = d;
+        return () => d.remove();
+      },
+    });
+    w.PwaHome.open();
+    await flush();
+    const offerObj = {
+      label: 'Ask Jordan to cover it?',
+      action_type: 'ask_deal',
+      summary: 'Ask Jordan to cover practice',
+      payload: { event_id: 'ev1' },
+    };
+    ctx.offerCard = { kind: 'app_card', card: 'drive', params: { event_id: 'ev1' }, title: 'Drive', offer: offerObj };
+    w.PwaHome.showCard('drive', { event_id: 'ev1' }, {
+      beatText: 'Jordan looks free at 4.',
+      offer: offerObj,
+      messageId: 'offer-sug-1',
+    });
+    await flush();
+
+    const host = w.document.querySelector('#pwa-home .ah-card-host');
+    const seeLink = w.document.querySelector('#pwa-home .ah-see-card-link');
+    const overlay = w.document.querySelector('#pwa-home .ah-sheet-overlay');
+    const sheetBody = w.document.querySelector('#pwa-home .ah-sheet-body');
+
+    const suggestionState = {
+      hasOfferBtn: !!w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-btn'),
+      seeLinkHidden: seeLink.hidden,
+      seeLinkText: seeLink.textContent.trim(),
+      cardHostHidden: host.hidden,
+    };
+
+    // Tapping see <title> > opens the bottom sheet with the mounted card node
+    seeLink.click();
+    await flush();
+    const sheetOpened = {
+      overlayHidden: overlay.hidden,
+      sameNodeInSheet: sheetBody.firstElementChild === mountedEl,
+    };
+    w.document.querySelector('#pwa-home .ah-sheet-close').click();
+    await flush(50);
+    const sheetClosed = {
+      overlayHidden: overlay.hidden,
+      sameNodeReturned: host.firstElementChild === mountedEl,
+      cardHostStillHidden: host.hidden,
+    };
+
+    // Tapping the offer button resolves to outcome -> button replaced, see-link hidden, card host shown
+    w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-btn').click();
+    await flush();
+    const afterOutcome = {
+      offerBtns: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+      seeLinkHidden: seeLink.hidden,
+      cardHostHidden: host.hidden,
+    };
+
+    return { suggestionState, sheetOpened, sheetClosed, afterOutcome, errors: ctx.errors };
+  },
+
+  async carried_nits_track_offer_early_return_and_remote_error_no_refresh() {
+    // 1. trackMessageOffer returns early when offer.outcome already exists or messageId is empty
+    const a = fresh();
+    a.w.PwaHome.open();
+    await flush();
+    const resolvedOffer = {
+      label: 'Ask Jordan?',
+      action_type: 'ask_deal',
+      summary: 'Ask Jordan',
+      payload: { event_id: 'ev1' },
+      outcome: { status: 'done', message: 'Already done.' },
+    };
+    a.w.PwaHome.showCard('drive', { event_id: 'ev1' }, { offer: resolvedOffer, messageId: 'm-resolved' });
+    await flush();
+    const dmCallsAfterResolved = a.ctx.calls.filter(c => c.url === 'ingress/api/channels/dm').length;
+
+    const pendingOffer = {
+      label: 'Ask Jordan?',
+      action_type: 'ask_deal',
+      summary: 'Ask Jordan',
+      payload: { event_id: 'ev1' },
+    };
+    a.w.PwaHome.showCard('drive', { event_id: 'ev1' }, { offer: pendingOffer, messageId: '' });
+    await flush();
+    const dmCallsAfterEmptyId = a.ctx.calls.filter(c => c.url === 'ingress/api/channels/dm').length;
+
+    // 2. Remote error outcome does NOT refresh today surfaces
+    const b = fresh();
+    b.w.PwaHome.open();
+    await flush();
+    await b.w.PwaHome.ask('Can Jordan cover?');
+    const card = { kind: 'app_card', card: 'drive', params: { event_id: 'ev1' }, offer: pendingOffer };
+    b.ctx.messages = [
+      { id: 'u1', sender_member_id: 'parent', body: 'Can Jordan cover?' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'Jordan looks free.', card },
+    ];
+    await b.w.PwaHome.onStream('dm_argyle');
+    await flush();
+    // Reopen from recent so dmTurn is retired and reconciliation path runs on stream event
+    b.w.PwaHome.dismissCard();
+    b.w.document.querySelector('#pwa-home .ah-recent-tile[data-card="drive"]').click();
+    await flush();
+    const refreshBefore = b.ctx.refreshes;
+    b.ctx.messages[1] = {
+      ...b.ctx.messages[1],
+      card: {
+        ...card,
+        offer: { ...pendingOffer, outcome: { status: 'error', message: 'Jordan is busy.' } },
+      },
+    };
+    await b.w.PwaHome.onStream('dm_argyle');
+    await flush();
+    const remoteError = {
+      refreshDelta: b.ctx.refreshes - refreshBefore,
+      buttons: b.w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: b.w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+      isError: !!b.w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome.is-error'),
+    };
+
+    return {
+      dmCallsAfterResolved, dmCallsAfterEmptyId, remoteError,
+      errors: a.ctx.errors.concat(b.ctx.errors),
+    };
+  },
+
+  async visual_viewport_keyboard_inset_focus_blur_noise_and_missing() {
+    // 1. Stubbed visualViewport (EventTarget with height/offsetTop)
+    const a = fresh();
+    let vvHeight = 844;
+    let vvOffsetTop = 0;
+    let addCount = 0;
+    let removeCount = 0;
+    const vv = new a.w.EventTarget();
+    Object.defineProperty(vv, 'height', { configurable: true, get: () => vvHeight });
+    Object.defineProperty(vv, 'offsetTop', { configurable: true, get: () => vvOffsetTop });
+    const origAdd = vv.addEventListener.bind(vv);
+    const origRem = vv.removeEventListener.bind(vv);
+    vv.addEventListener = (...args) => { addCount += 1; return origAdd(...args); };
+    vv.removeEventListener = (...args) => { removeCount += 1; return origRem(...args); };
+    Object.defineProperty(a.w, 'innerHeight', { configurable: true, get: () => 844 });
+    Object.defineProperty(a.w, 'visualViewport', { configurable: true, value: vv });
+    a.w.requestAnimationFrame = fn => { fn(0); return 1; };
+    a.w.cancelAnimationFrame = () => {};
+
+    a.w.PwaHome.open();
+    await flush();
+    const home = a.w.document.getElementById('pwa-home');
+    const input = a.w.document.querySelector('#pwa-home .ah-input');
+
+    // Toolbar noise (< 80px) while focused stays 0px and no class
+    input.focus();
+    vvHeight = 780;
+    vv.dispatchEvent(new a.w.Event('resize'));
+    await flush();
+    const afterNoise = {
+      kb: home.style.getPropertyValue('--ah-kb').trim(),
+      hasClass: home.classList.contains('ah-kb-open'),
+    };
+
+    // 300px keyboard while focused -> 300px and .ah-kb-open
+    vvHeight = 544;
+    vvOffsetTop = 0;
+    vv.dispatchEvent(new a.w.Event('resize'));
+    await flush();
+    const withKeyboard = {
+      kb: home.style.getPropertyValue('--ah-kb').trim(),
+      hasClass: home.classList.contains('ah-kb-open'),
+    };
+
+    // scroll event with offsetTop adjusts kb too
+    vvHeight = 524;
+    vvOffsetTop = 20;
+    vv.dispatchEvent(new a.w.Event('scroll'));
+    await flush();
+    const withScrollOffset = {
+      kb: home.style.getPropertyValue('--ah-kb').trim(),
+      hasClass: home.classList.contains('ah-kb-open'),
+    };
+
+    // Blur -> 0px and class gone
+    input.blur();
+    await flush(40);
+    const afterBlur = {
+      kb: home.style.getPropertyValue('--ah-kb').trim(),
+      hasClass: home.classList.contains('ah-kb-open'),
+    };
+
+    // Close removes listeners
+    a.w.PwaHome.close('test');
+    const listenerBalance = { addCount, removeCount };
+
+    // 2. Missing visualViewport -> no throw on open, focus, blur, close
+    const b = fresh();
+    Object.defineProperty(b.w, 'visualViewport', { configurable: true, value: undefined });
+    b.w.PwaHome.open();
+    await flush();
+    const bHome = b.w.document.getElementById('pwa-home');
+    const bInput = b.w.document.querySelector('#pwa-home .ah-input');
+    bInput.focus();
+    await flush();
+    const missingFocused = {
+      kb: bHome.style.getPropertyValue('--ah-kb').trim(),
+      hasClass: bHome.classList.contains('ah-kb-open'),
+    };
+    bInput.blur();
+    await flush(40);
+    b.w.PwaHome.close('test');
+
+    return {
+      afterNoise, withKeyboard, withScrollOffset, afterBlur, listenerBalance, missingFocused,
+      errors: a.ctx.errors.concat(b.ctx.errors),
+    };
+  },
+
+  async sheet_title_sr_only_when_card_header_repeats_title() {
+    const { w, ctx } = fresh();
+    w.PwaCards.register('day', {
+      mount(host) {
+        const sec = w.document.createElement('section');
+        sec.className = 'pwa-brief-schedule';
+        const h3 = w.document.createElement('h3');
+        h3.textContent = 'Your day · 6 things · 8:38 AM – 6:12 PM';
+        const body = w.document.createElement('div');
+        body.className = 'pwa-brief-day';
+        body.textContent = 'Row 1';
+        sec.append(h3, body);
+        host.append(sec);
+        return () => sec.remove();
+      },
+    });
+    w.PwaCards.register('lists', {
+      mount(host) {
+        const wrap = w.document.createElement('div');
+        const h3 = w.document.createElement('h3');
+        h3.textContent = 'Groceries';
+        wrap.append(h3);
+        host.append(wrap);
+        return () => wrap.remove();
+      },
+    });
+    w.PwaHome.open();
+    await flush();
+
+    const host = w.document.querySelector('#pwa-home .ah-card-host');
+    const sheet = w.document.querySelector('#pwa-home .ah-sheet');
+    const titleEl = w.document.querySelector('#pwa-home .ah-sheet-title');
+    const closeBtn = w.document.querySelector('#pwa-home .ah-sheet-close');
+    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => 240 });
+    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => 520 });
+
+    // Day card starts with "Your day · ..." -> sheet title becomes sr-only, still focused, x stays
+    w.PwaHome.showCard('day', { date: 'today' });
+    await flush();
+    host.querySelector('.pwa-brief-day').click();
+    await flush();
+    const daySheet = {
+      titleText: titleEl.textContent.trim(),
+      titleSrOnly: titleEl.classList.contains('ah-sr-only'),
+      sheetHasSrClass: sheet.classList.contains('has-sr-title'),
+      titleFocused: w.document.activeElement === titleEl,
+      closeHidden: closeBtn.hidden,
+    };
+    closeBtn.click();
+    await flush(50);
+    const afterDayClose = {
+      titleSrOnly: titleEl.classList.contains('ah-sr-only'),
+      sheetHasSrClass: sheet.classList.contains('has-sr-title'),
+    };
+
+    // Lists card starts with "Groceries" (does not repeat "Lists") -> visible title
+    w.PwaHome.showCard('lists', {});
+    await flush();
+    host.querySelector('h3').click();
+    await flush();
+    const listsSheet = {
+      titleText: titleEl.textContent.trim(),
+      titleSrOnly: titleEl.classList.contains('ah-sr-only'),
+      sheetHasSrClass: sheet.classList.contains('has-sr-title'),
+      titleFocused: w.document.activeElement === titleEl,
+    };
+    closeBtn.click();
+    await flush(50);
+
+    return { daySheet, afterDayClose, listsSheet, errors: ctx.errors };
+  },
+
+  async sheet_keeps_live_brief_refresh_and_greeting_sheet_survives_update() {
+    // Part A: answer day sheet open -> real PwaCardMounts.render('brief', paint) -> sheet shows new rows
+    const a = fresh({ realHousehold: true });
+    const srcA = a.w.document.getElementById('myday-content');
+    srcA.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day · 1 thing</h3>'
+      + '<div class="pwa-brief-day"><div data-kind="event" data-title="Old row">Old row</div></div></section>';
+    a.w.pwaRenderBrief = () => {};
+    a.w.pwaBriefSelectDate = () => {};
+    new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js', 'pwa_card_mounts.js'), 'utf8')).runInContext(a.vmc);
+    a.w.PwaHome.open();
+    await flush();
+    a.w.PwaHome.showCard('day', { date: 'today' });
+    await flush();
+    const hostA = a.w.document.querySelector('#pwa-home .ah-card-host');
+    const overlayA = a.w.document.querySelector('#pwa-home .ah-sheet-overlay');
+    const sheetBodyA = a.w.document.querySelector('#pwa-home .ah-sheet-body');
+    Object.defineProperty(hostA, 'clientHeight', { configurable: true, get: () => 240 });
+    Object.defineProperty(hostA, 'scrollHeight', { configurable: true, get: () => 520 });
+    a.w.dispatchEvent(new a.w.Event('resize'));
+    await flush();
+    hostA.querySelector('.pwa-brief-schedule h3').click();
+    await flush();
+    const answerBeforeRefresh = {
+      sheetOpen: !overlayA.hidden,
+      hasOld: sheetBodyA.textContent.includes('Old row'),
+      hostEmpty: hostA.childElementCount === 0,
+    };
+    a.w.PwaCardMounts.render('brief', () => {
+      srcA.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day · 2 things</h3>'
+        + '<div class="pwa-brief-day"><div data-kind="event" data-title="Fresh row">Fresh row</div>'
+        + '<div data-kind="event" data-title="Added row">Added row</div></div></section>';
+    });
+    await flush();
+    const answerAfterRefresh = {
+      sheetOpen: !overlayA.hidden,
+      hasFresh: sheetBodyA.textContent.includes('Fresh row') && sheetBodyA.textContent.includes('Added row'),
+      hasOld: sheetBodyA.textContent.includes('Old row'),
+      hostEmpty: hostA.childElementCount === 0,
+      scheduleCount: a.w.document.querySelectorAll('.pwa-brief-schedule').length,
+    };
+    a.w.document.querySelector('#pwa-home .ah-sheet-close').click();
+    await flush(50);
+    const answerAfterClose = {
+      sheetHidden: overlayA.hidden,
+      sheetEmpty: sheetBodyA.childElementCount === 0,
+      hostHasFresh: hostA.textContent.includes('Fresh row') && hostA.textContent.includes('Added row'),
+    };
+    a.w.PwaCardMounts.render('brief', () => {
+      srcA.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day · 1 thing</h3>'
+        + '<div class="pwa-brief-day"><div data-kind="event" data-title="Post-close row">Post-close row</div></div></section>';
+    });
+    await flush();
+    const answerRefreshAfterClose = {
+      hostHasPostClose: hostA.textContent.includes('Post-close row'),
+      sheetEmpty: sheetBodyA.childElementCount === 0,
+    };
+
+    // Part B: greeting sheet open -> real PwaCardMounts.render + onBriefUpdated same candidate -> Back -> summary host
+    const b = fresh({ realHousehold: true });
+    const srcB = b.w.document.getElementById('myday-content');
+    srcB.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day</h3>'
+      + '<div class="pwa-brief-day"><div data-kind="event" data-title="Morning row">Morning row</div></div></section>';
+    let dynamicNeeds = [];
+    b.w.pwaNeedsYou = () => dynamicNeeds;
+    b.w.pwaRenderBrief = () => {};
+    b.w.pwaBriefSelectDate = () => {};
+    new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js', 'pwa_card_mounts.js'), 'utf8')).runInContext(b.vmc);
+    b.w.PwaHome.open();
+    await flush();
+    const gHost = b.w.document.querySelector('#pwa-home .ah-greeting-card-host');
+    const overlayB = b.w.document.querySelector('#pwa-home .ah-sheet-overlay');
+    const sheetBodyB = b.w.document.querySelector('#pwa-home .ah-sheet-body');
+    Object.defineProperty(gHost, 'clientHeight', { configurable: true, get: () => 240 });
+    Object.defineProperty(gHost, 'scrollHeight', { configurable: true, get: () => 520 });
+    b.w.dispatchEvent(new b.w.Event('resize'));
+    await flush();
+    gHost.querySelector('.pwa-brief-schedule h3').click();
+    await flush();
+    const greetingBeforeRefresh = {
+      sheetOpen: !overlayB.hidden,
+      hasMorning: sheetBodyB.textContent.includes('Morning row'),
+      hostEmpty: gHost.childElementCount === 0,
+    };
+    b.w.PwaCardMounts.render('brief', () => {
+      srcB.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day</h3>'
+        + '<div class="pwa-brief-day"><div data-kind="event" data-title="Updated morning">Updated morning</div></div></section>';
+      b.w.PwaHome.onBriefUpdated();
+    });
+    await flush();
+    const greetingAfterRenderRefresh = {
+      sheetOpen: !overlayB.hidden,
+      hasUpdated: sheetBodyB.textContent.includes('Updated morning'),
+      hostEmpty: gHost.childElementCount === 0,
+      scheduleCount: b.w.document.querySelectorAll('.pwa-brief-schedule').length,
+    };
+    b.w.PwaHome.onBriefUpdated();
+    await flush();
+    const greetingAfterDirectUpdate = {
+      sheetOpen: !overlayB.hidden,
+      hasUpdated: sheetBodyB.textContent.includes('Updated morning'),
+      hostEmpty: gHost.childElementCount === 0,
+    };
+    const popBack = nextPop(b.w);
+    b.w.history.back();
+    await popBack;
+    await flush();
+    const greetingAfterBack = {
+      sheetHidden: overlayB.hidden,
+      sheetEmpty: sheetBodyB.childElementCount === 0,
+      hostHasUpdated: gHost.textContent.includes('Updated morning'),
+    };
+    // Reopen greeting sheet, then change candidate -> sheet closes cleanly and new candidate mounts
+    gHost.querySelector('.pwa-brief-schedule h3').click();
+    await flush();
+    const reopenedBeforeChange = !overlayB.hidden;
+    dynamicNeeds = [{ kind: 'review', title: 'Pip finished Dishes' }];
+    b.w.PwaCardMounts.render('brief', () => {
+      srcB.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day</h3>'
+        + '<div class="pwa-brief-day"></div></section>'
+        + '<section class="pwa-brief-needs"><h3>Needs you</h3><div>Pip finished Dishes</div></section>';
+      b.w.PwaHome.onBriefUpdated();
+    });
+    await flush(50);
+    const greetingAfterCandidateChange = {
+      reopenedBeforeChange,
+      sheetHidden: overlayB.hidden,
+      activeCard: b.w.document.getElementById('pwa-home').dataset.activeCard || '',
+      hostHasNeeds: gHost.textContent.includes('Pip finished Dishes'),
+    };
+
+    return {
+      answerBeforeRefresh, answerAfterRefresh, answerAfterClose, answerRefreshAfterClose,
+      greetingBeforeRefresh, greetingAfterRenderRefresh, greetingAfterDirectUpdate,
+      greetingAfterBack, greetingAfterCandidateChange,
+      errors: a.ctx.errors.concat(b.ctx.errors),
+    };
+  },
+
+  async clipped_card_keyboard_expand_button_and_focus_return() {
+    const { w, ctx } = fresh();
+    const style = w.document.createElement('style');
+    style.textContent = fs.readFileSync(homePath.replace('pwa_home.js', 'pwa_shell.css'), 'utf8');
+    w.document.head.appendChild(style);
+    let mountedEl = null;
+    w.PwaCards.register('lists', {
+      mount(host) {
+        const card = w.document.createElement('div');
+        card.className = 'stub-lists-card';
+        const body = w.document.createElement('div');
+        body.className = 'stub-lists-body';
+        body.textContent = 'Groceries list';
+        card.append(body);
+        host.append(card);
+        mountedEl = card;
+        return () => card.remove();
+      },
+    });
+    w.PwaHome.open();
+    await flush();
+    w.PwaHome.showCard('lists', {});
+    await flush();
+
+    const host = w.document.querySelector('#pwa-home .ah-card-host');
+    const overlay = w.document.querySelector('#pwa-home .ah-sheet-overlay');
+    const sheetBody = w.document.querySelector('#pwa-home .ah-sheet-body');
+    const titleEl = w.document.querySelector('#pwa-home .ah-sheet-title');
+    const expandBtn = host.closest('.ah-card-frame')?.querySelector('.ah-card-expand') || null;
+    let mockClientH = 160;
+    let mockScrollH = 160;
+    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => mockClientH });
+    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => mockScrollH });
+    w.dispatchEvent(new w.Event('resize'));
+    await flush();
+    const unclippedState = {
+      hasBtn: !!expandBtn,
+      tag: expandBtn ? expandBtn.tagName : '',
+      hidden: expandBtn ? expandBtn.hidden : true,
+    };
+
+    // Clip card -> button appears at fade with proper label & 44px target
+    mockClientH = 240;
+    mockScrollH = 520;
+    w.dispatchEvent(new w.Event('resize'));
+    await flush();
+    const cs = expandBtn ? w.getComputedStyle(expandBtn) : null;
+    const clippedState = {
+      hidden: expandBtn ? expandBtn.hidden : true,
+      atFade: !!(expandBtn && expandBtn.classList.contains('is-at-fade')),
+      label: expandBtn ? (expandBtn.getAttribute('aria-label') || '') : '',
+      text: expandBtn ? expandBtn.textContent.trim() : '',
+      minH: cs ? parseFloat(cs.minHeight) : 0,
+      minW: cs ? parseFloat(cs.minWidth) : 0,
+    };
+
+    // Keyboard Enter on the button opens the sheet; Escape returns focus to the button
+    expandBtn.focus();
+    expandBtn.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    const afterEnter = {
+      sheetOpen: !overlay.hidden,
+      sameNodeInSheet: sheetBody.firstElementChild === mountedEl,
+      titleFocused: w.document.activeElement === titleEl,
+    };
+    w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await flush(50);
+    const afterEscape = {
+      sheetHidden: overlay.hidden,
+      sameNodeReturned: host.firstElementChild === mountedEl,
+      focusReturned: w.document.activeElement === expandBtn,
+    };
+
+    // Keyboard Space on the button opens the sheet; close button returns focus to the button
+    expandBtn.dispatchEvent(new w.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    await flush();
+    const afterSpace = {
+      sheetOpen: !overlay.hidden,
+      sameNodeInSheet: sheetBody.firstElementChild === mountedEl,
+    };
+    w.document.querySelector('#pwa-home .ah-sheet-close').click();
+    await flush(50);
+    const afterCloseBtn = {
+      sheetHidden: overlay.hidden,
+      sameNodeReturned: host.firstElementChild === mountedEl,
+      focusReturned: w.document.activeElement === expandBtn,
+    };
+
+    // Tap-anywhere on non-interactive div still works
+    mountedEl.querySelector('.stub-lists-body').click();
+    await flush();
+    const tapStillWorks = !overlay.hidden && sheetBody.firstElementChild === mountedEl;
+    w.document.querySelector('#pwa-home .ah-sheet-close').click();
+    await flush(50);
+
+    return {
+      unclippedState, clippedState, afterEnter, afterEscape, afterSpace, afterCloseBtn, tapStillWorks,
+      errors: ctx.errors,
+    };
+  },
+
+  async greeting_why_reachable_in_sheet_even_when_unclipped() {
+    const now = new Date();
+    const rel = mins => new Date(now.getTime() + mins * 60000).toISOString();
+    const { w, ctx } = fresh({
+      rows: [{ kind: 'drive', start: rel(26), end: rel(56), title: 'Moonkite practice', eventId: 'ev1', state: '', allDay: false }],
+    });
+    let driveEl = null;
+    w.PwaCards.register('drive', {
+      mount(host) {
+        const d = w.document.createElement('div');
+        d.className = 'stub-short-drive';
+        d.textContent = 'Leave at 8:38 AM for Moonkite practice';
+        host.append(d);
+        driveEl = d;
+        return () => d.remove();
+      },
+    });
+    w.PwaCards.register('lists', {
+      mount(host) {
+        const d = w.document.createElement('div');
+        d.className = 'stub-clipped-lists';
+        d.textContent = 'Groceries';
+        host.append(d);
+        return () => d.remove();
+      },
+    });
+    w.PwaHome.open();
+    await flush();
+
+    const gHost = w.document.querySelector('#pwa-home .ah-greeting-card-host');
+    const gBtn = gHost.closest('.ah-card-frame')?.querySelector('.ah-card-expand') || null;
+    const overlay = w.document.querySelector('#pwa-home .ah-sheet-overlay');
+    const sheetBody = w.document.querySelector('#pwa-home .ah-sheet-body');
+    const sheetWhy = w.document.querySelector('#pwa-home .ah-sheet-why');
+    Object.defineProperty(gHost, 'clientHeight', { configurable: true, get: () => 160 });
+    Object.defineProperty(gHost, 'scrollHeight', { configurable: true, get: () => 160 });
+    w.dispatchEvent(new w.Event('resize'));
+    await flush();
+
+    const atRest = {
+      whyRowHidden: !!w.document.querySelector('#pwa-home .ah-why-row')?.hidden,
+      hostClipped: gHost.classList.contains('is-clipped'),
+      btnVisible: !!(gBtn && !gBtn.hidden),
+      btnAtFade: !!(gBtn && gBtn.classList.contains('is-at-fade')),
+      btnText: gBtn ? gBtn.textContent.trim() : '',
+      btnLabel: gBtn ? (gBtn.getAttribute('aria-label') || '') : '',
+    };
+
+    // Open unclipped greeting card via keyboard Enter on the button -> sheet shows "Why this card: drive in 26 min"
+    gBtn.focus();
+    gBtn.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    const inGreetingSheet = {
+      sheetOpen: !overlay.hidden,
+      sameNode: sheetBody.firstElementChild === driveEl,
+      whyHidden: sheetWhy ? sheetWhy.hidden : true,
+      whyText: sheetWhy ? sheetWhy.textContent.trim() : '',
+    };
+
+    w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await flush(50);
+    const afterGreetingClose = {
+      sheetHidden: overlay.hidden,
+      whyHidden: sheetWhy ? sheetWhy.hidden : true,
+      focusReturned: w.document.activeElement === gBtn,
+    };
+
+    // Answer card sheet must NOT show a greeting why line
+    w.PwaHome.showCard('lists', {});
+    await flush();
+    const aHost = w.document.querySelector('#pwa-home .ah-card-host');
+    const aBtn = aHost.closest('.ah-card-frame')?.querySelector('.ah-card-expand') || null;
+    Object.defineProperty(aHost, 'clientHeight', { configurable: true, get: () => 240 });
+    Object.defineProperty(aHost, 'scrollHeight', { configurable: true, get: () => 520 });
+    w.dispatchEvent(new w.Event('resize'));
+    await flush();
+    aBtn.focus();
+    aBtn.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    const inAnswerSheet = {
+      sheetOpen: !overlay.hidden,
+      whyHidden: sheetWhy ? sheetWhy.hidden : true,
+      whyText: sheetWhy ? sheetWhy.textContent.trim() : '',
+    };
+    w.document.querySelector('#pwa-home .ah-sheet-close').click();
+    await flush(50);
+
+    return { atRest, inGreetingSheet, afterGreetingClose, inAnswerSheet, errors: ctx.errors };
+  },
+
+  async sheet_then_destination_back_matches_surface() {
+    // Expanded card -> a card action that leaves home (setView closes home,
+    // then the destination pushes through the real PwaNav) -> Back, Back.
+    const { w, ctx } = fresh({ realHousehold: true });
+    w.PwaCards.register('lists', {
+      mount(host) {
+        const wrap = w.document.createElement('div');
+        const h3 = w.document.createElement('h3');
+        h3.textContent = 'Groceries';
+        wrap.append(h3);
+        host.append(wrap);
+        return () => wrap.remove();
+      },
+    });
+    w.PwaHome.open();
+    await flush();
+    w.PwaHome.showCard('lists', {});
+    await flush();
+    const host = w.document.querySelector('#pwa-home .ah-card-host');
+    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => 240 });
+    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => 520 });
+    w.dispatchEvent(new w.Event('resize'));
+    await flush();
+    host.querySelector('h3').click();
+    await flush();
+    const overlay = w.document.querySelector('#pwa-home .ah-sheet-overlay');
+    const snap = () => {
+      const s = w.history.state || {};
+      return {
+        homeOpen: w.PwaHome.isOpen(), depth: w.PwaNav.depth(), sheetOpen: !overlay.hidden,
+        home: !!s.pwaHome, sheetMarker: !!s.pwaHomeSheet, fullApp: !!s.pwaFullApp,
+        screen: s.pwaScreen || null,
+      };
+    };
+    const sheetOpened = snap();
+    w.PwaHome.close('view');
+    w.PwaNav.push({ id: 'thread', title: 'Ride' });
+    await flush(50);
+    const afterDiscuss = snap();
+    w.history.back();
+    await flush(50);
+    const firstBack = snap();
+    w.history.back();
+    await flush(50);
+    const secondBack = snap();
+    return { sheetOpened, afterDiscuss, firstBack, secondBack, errors: ctx.errors };
+  },
 };
 
 (async () => {
@@ -1939,6 +2957,18 @@ CASES = [
     'messages_offer_real_script_order_show_and_http_error_persistence',
     'messages_compact_card_offer_and_render_thread_survival',
     'notification_landing_on_off_kid_and_unknown',
+    'calm_screen_hidden_defaults_and_asked_faint',
+    'shortcuts_tray_focus_blur_listening_and_tile_tap',
+    'dismiss_swipe_down_next_candidate_and_bare',
+    'summary_clip_sheet_moves_same_node_and_short_card_no_sheet',
+    'offer_suggestion_see_link_opens_sheet_and_outcome_replaces',
+    'carried_nits_track_offer_early_return_and_remote_error_no_refresh',
+    'visual_viewport_keyboard_inset_focus_blur_noise_and_missing',
+    'sheet_title_sr_only_when_card_header_repeats_title',
+    'sheet_keeps_live_brief_refresh_and_greeting_sheet_survives_update',
+    'clipped_card_keyboard_expand_button_and_focus_return',
+    'greeting_why_reachable_in_sheet_even_when_unclipped',
+    'sheet_then_destination_back_matches_surface',
 ]
 
 _RESULT = {}
@@ -2050,6 +3080,9 @@ def scenario_greeting_why_and_swipe_runner_up():
     if r is None:
         return
     check(r['initial']['line'] != '', f"missing greeting line: {r['initial']}")
+    check(r['initial']['whyRowHidden'] is True and r['initial']['dotsHidden'] is True
+          and r['initial']['peekHidden'] is True and r['initial']['dateHidden'] is True,
+          f"greeting clutter not hidden by default: {r['initial']}")
     check(r['initial']['why'] == 'Why: waiting on your yes',
           f"wrong initial why: {r['initial']}")
     check('Pip finished Dishes' not in r['initial']['why'],
@@ -2067,10 +3100,12 @@ def scenario_recent_strip_order_cap_and_dismiss():
         return
     check(r['tilesBeforeDismiss'] == ['chores', 'tasks', 'lists', 'plan_day'],
           f"recent strip order/cap wrong: {r['tilesBeforeDismiss']}")
-    check(r['afterDismiss']['mode'] == 'recent' and r['afterDismiss']['tiles'] == ['chores', 'tasks', 'lists', 'plan_day'],
-          f"dismiss did not show recent view: {r['afterDismiss']}")
-    check(r['afterSwipeBack']['mode'] == 'answer' and r['afterSwipeBack']['activeCard'] == 'chores',
-          f"swipe back did not restore dismissed card: {r['afterSwipeBack']}")
+    check(r['afterDismiss']['mode'] == 'greeting' and r['afterDismiss']['activeCard'] == ''
+          and r['afterDismiss']['recentViewHidden'] is True
+          and r['afterDismiss']['tiles'] == ['chores', 'tasks', 'lists', 'plan_day'],
+          f"dismiss must go to bare greeting (never recent view) with dismissed card first: {r['afterDismiss']}")
+    check(r['afterReopen']['mode'] == 'answer' and r['afterReopen']['activeCard'] == 'chores',
+          f"reopen from tray tile did not restore dismissed card: {r['afterReopen']}")
 
 
 def scenario_app_button_swipe_up_and_back_returns():
@@ -2315,21 +3350,34 @@ def scenario_ask_context_and_about_line():
     r = _case('ask_context_and_about_line')
     if r is None:
         return
-    check(r['onGreeting']['hidden'] is False and r['onGreeting']['text'] == 'About: Your day'
+    check(r['onGreeting']['barHidden'] is True and r['onGreeting']['clearHidden'] is False
+          and r['onGreeting']['inComposer'] is True
+          and r['onGreeting']['placeholder'] == 'Ask about your day…'
+          and r['onGreeting']['text'] == 'About: Your day'
           and r['onGreeting']['ariaLabel'] == 'Stop asking about this card',
-          f"greeting About line wrong: {r['onGreeting']}")
+          f"greeting About field wrong: {r['onGreeting']}")
     check(r['greetingPost'].get('context') == {'kind': 'card', 'card': 'day', 'params': {'date': 'today'}},
           f"greeting ask context wrong: {r['greetingPost']}")
-    check(r['onChores'] == {'hidden': False, 'text': 'About: Chores'},
-          f"chores About line wrong: {r['onChores']}")
-    check(r['afterClear'] == {'hidden': True}, f"clear button did not hide About line: {r['afterClear']}")
+    check(r['onChores'] == {
+        'barHidden': True, 'clearHidden': False,
+        'placeholder': 'Ask about chores…', 'text': 'About: Chores',
+    }, f"chores About field wrong: {r['onChores']}")
+    check(r['afterClear'] == {
+        'barHidden': True, 'clearHidden': True, 'placeholder': 'Ask Argyle…',
+    }, f"clear button did not reset About field: {r['afterClear']}")
     check('context' not in r['afterClearPost'], f"context sent after x clear: {r['afterClearPost']}")
-    check(r['onLists'] == {'hidden': False, 'text': 'About: Lists'},
-          f"new card did not restore About line: {r['onLists']}")
-    check(r['afterDismiss'] == {'hidden': True}, f"dismiss did not hide About line: {r['afterDismiss']}")
+    check(r['onLists'] == {
+        'barHidden': True, 'clearHidden': False,
+        'placeholder': 'Ask about lists…', 'text': 'About: Lists',
+    }, f"new card did not restore About field: {r['onLists']}")
+    check(r['afterDismiss'] == {
+        'barHidden': True, 'clearHidden': True, 'placeholder': 'Ask Argyle…',
+    }, f"dismiss did not clear About field: {r['afterDismiss']}")
     check('context' not in r['afterDismissPost'], f"context sent after dismiss: {r['afterDismissPost']}")
-    check(r['onBuilt'] == {'hidden': False, 'text': 'About: Before the moonkite trip'},
-          f"built card About line wrong: {r['onBuilt']}")
+    check(r['onBuilt'] == {
+        'barHidden': True, 'clearHidden': False,
+        'placeholder': 'Ask about Before the moonkite trip…', 'text': 'About: Before the moonkite trip',
+    }, f"built card About field wrong: {r['onBuilt']}")
     bctx = r['builtPost'].get('context')
     check(bctx and bctx.get('kind') == 'built_card'
           and bctx.get('card', {}).get('header', {}).get('title') == 'Before the moonkite trip',
@@ -2513,6 +3561,239 @@ def scenario_notification_landing_on_off_kid_and_unknown():
         'mode': 'greeting',
         'search': '?card=not_a_card&keep=2',
     }, f"unknown card was not ignored: {r['unkRes']}")
+
+
+def scenario_calm_screen_hidden_defaults_and_asked_faint():
+    r = _case('calm_screen_hidden_defaults_and_asked_faint')
+    if r is None:
+        return
+    check(all(r['atRest'].values()), f"some resting clutter was not hidden: {r['atRest']}")
+    check(r['afterAsk'] == {
+        'youRowHidden': True,
+        'beatLabelHidden': True,
+        'faintHidden': False,
+        'faintText': 'Show my lists',
+        'composerHasAsked': True,
+    }, f"asked question faint state wrong: {r['afterAsk']}")
+    check(r['afterType'] == {'faintHidden': True, 'composerHasAsked': False},
+          f"typing did not clear faint asked question: {r['afterType']}")
+
+
+def scenario_shortcuts_tray_focus_blur_listening_and_tile_tap():
+    r = _case('shortcuts_tray_focus_blur_listening_and_tile_tap')
+    if r is None:
+        return
+    check(r['initialHidden'] is True, f"tray visible at rest: {r}")
+    check(r['onFocusShown'] is True, f"tray did not show on focus: {r}")
+    check(r['afterChipTap'] == {'activeCard': 'chores', 'trayHidden': True},
+          f"chip tap while focused failed: {r['afterChipTap']}")
+    check(r['refocusedShown'] is True and r['afterBlurHidden'] is True,
+          f"tray blur hide failed: {r}")
+    check(r['tileOrder'] == [
+        {'card': 'built_card', 'kept': True, 'keptId': 'k1'},
+        {'card': 'lists', 'kept': False, 'keptId': ''},
+        {'card': 'chores', 'kept': False, 'keptId': ''},
+    ], f"tray tile order wrong (want kept first, then dismissed, then recent): {r['tileOrder']}")
+    check(r['duringListen'] == {'mode': 'listening', 'trayHidden': False, 'chipsHidden': False},
+          f"tray not shown while listening: {r['duringListen']}")
+    check(r['afterListenTile'] == {'stopsAdded': 1, 'mode': 'answer', 'activeCard': 'chores', 'trayHidden': True},
+          f"tile tap during listening did not cancel talk and open card: {r['afterListenTile']}")
+    check(r['afterListenCancel']['mode'] != 'recent' and r['afterListenCancel']['trayHidden'] is True,
+          f"cancel listening wrong: {r['afterListenCancel']}")
+
+
+def scenario_dismiss_swipe_down_next_candidate_and_bare():
+    r = _case('dismiss_swipe_down_next_candidate_and_bare')
+    if r is None:
+        return
+    check(r['firstCard'] == 'needs_you', f"unexpected initial candidate: {r}")
+    check(r['afterDiagonal'] == 'needs_you', f"diagonal swipe wrongly dismissed: {r}")
+    check(r['afterFirstDismiss']['mode'] == 'greeting'
+          and r['afterFirstDismiss']['activeCard'] == 'drive'
+          and r['afterFirstDismiss']['firstTile'] == 'needs_you',
+          f"dismiss did not advance to next candidate or put dismissed first in strip: {r['afterFirstDismiss']}")
+    check(r['bareState']['mode'] == 'greeting' and r['bareState']['activeCard'] == ''
+          and r['bareState']['carouselHidden'] is True and r['bareState']['line'] != ''
+          and r['bareState']['recentViewHidden'] is True,
+          f"bare state after dismissing all candidates wrong: {r['bareState']}")
+    check(r['afterAnswerDown'] == {'mode': 'greeting', 'activeCard': '', 'firstTile': 'lists'},
+          f"swipe down on answer card wrong: {r['afterAnswerDown']}")
+    check(r['afterAnswerSide'] == {'mode': 'greeting', 'activeCard': '', 'firstTile': 'chores'},
+          f"sideways swipe on answer card wrong: {r['afterAnswerSide']}")
+
+
+def scenario_summary_clip_sheet_moves_same_node_and_short_card_no_sheet():
+    r = _case('summary_clip_sheet_moves_same_node_and_short_card_no_sheet')
+    if r is None:
+        return
+    check(r['shortCardSheetHidden'] is True, f"short card opened a sheet: {r}")
+    check(r['interactiveResult'] == {'innerClicks': 1, 'sheetHidden': True},
+          f"interactive button inside clipped card failed or opened sheet: {r['interactiveResult']}")
+    check(r['openedSheet'] == {
+        'sheetHidden': False, 'sameNodeInSheet': True, 'hostEmpty': True, 'sheetTitle': 'Lists',
+    }, f"sheet open did not move same node: {r['openedSheet']}")
+    check(r['closedByX'] == {'sheetHidden': True, 'sameNodeReturned': True, 'sheetEmpty': True},
+          f"sheet close via x did not return same node: {r['closedByX']}")
+    check(r['reopenedForSwipe'] is True and r['closedBySwipe'] == {'sheetHidden': True, 'sameNodeReturned': True},
+          f"sheet close via swipe down failed: {r}")
+    check(r['reopenedForBack'] is True and r['closedByBack'] == {'sheetHidden': True, 'sameNodeReturned': True},
+          f"sheet close via Back failed: {r}")
+
+
+def scenario_offer_suggestion_see_link_opens_sheet_and_outcome_replaces():
+    r = _case('offer_suggestion_see_link_opens_sheet_and_outcome_replaces')
+    if r is None:
+        return
+    check(r['suggestionState']['hasOfferBtn'] is True
+          and r['suggestionState']['seeLinkHidden'] is False
+          and r['suggestionState']['seeLinkText'].lower().startswith('see ')
+          and r['suggestionState']['cardHostHidden'] is True,
+          f"offer suggestion state wrong: {r['suggestionState']}")
+    check(r['sheetOpened'] == {'overlayHidden': False, 'sameNodeInSheet': True},
+          f"see link did not open sheet with mounted node: {r['sheetOpened']}")
+    check(r['sheetClosed'] == {'overlayHidden': True, 'sameNodeReturned': True, 'cardHostStillHidden': True},
+          f"sheet close from see link wrong: {r['sheetClosed']}")
+    check(r['afterOutcome'] == {
+        'offerBtns': 0, 'outcomeText': 'Asked Jordan to cover it.',
+        'seeLinkHidden': True, 'cardHostHidden': False,
+    }, f"outcome did not replace button and reveal card: {r['afterOutcome']}")
+
+
+def scenario_carried_nits_track_offer_early_return_and_remote_error_no_refresh():
+    r = _case('carried_nits_track_offer_early_return_and_remote_error_no_refresh')
+    if r is None:
+        return
+    check(r['dmCallsAfterResolved'] == 0 and r['dmCallsAfterEmptyId'] == 0,
+          f"trackMessageOffer did not return early: {r}")
+    check(r['remoteError'] == {
+        'refreshDelta': 0, 'buttons': 0, 'outcomeText': 'Jordan is busy.', 'isError': True,
+    }, f"remote error outcome refreshed today or rendered wrong: {r['remoteError']}")
+
+
+def scenario_visual_viewport_keyboard_inset_focus_blur_noise_and_missing():
+    r = _case('visual_viewport_keyboard_inset_focus_blur_noise_and_missing')
+    if r is None:
+        return
+    check(r['afterNoise'] == {'kb': '0px', 'hasClass': False},
+          f"toolbar noise (<80px) wrongly set keyboard inset: {r['afterNoise']}")
+    check(r['withKeyboard'] == {'kb': '300px', 'hasClass': True},
+          f"300px keyboard did not set --ah-kb and .ah-kb-open: {r['withKeyboard']}")
+    check(r['withScrollOffset'] == {'kb': '300px', 'hasClass': True},
+          f"visualViewport scroll with offsetTop wrong: {r['withScrollOffset']}")
+    check(r['afterBlur'] == {'kb': '0px', 'hasClass': False},
+          f"blur did not clear --ah-kb and .ah-kb-open: {r['afterBlur']}")
+    check(r['listenerBalance']['addCount'] >= 2
+          and r['listenerBalance']['removeCount'] == r['listenerBalance']['addCount'],
+          f"visualViewport listeners not cleaned up on close: {r['listenerBalance']}")
+    check(r['missingFocused'] == {'kb': '0px', 'hasClass': False},
+          f"missing visualViewport behaved unexpectedly: {r['missingFocused']}")
+
+
+def scenario_sheet_title_sr_only_when_card_header_repeats_title():
+    r = _case('sheet_title_sr_only_when_card_header_repeats_title')
+    if r is None:
+        return
+    check(r['daySheet'] == {
+        'titleText': 'Your day',
+        'titleSrOnly': True,
+        'sheetHasSrClass': True,
+        'titleFocused': True,
+        'closeHidden': False,
+    }, f"day sheet title was not visually hidden as sr-only focus target: {r['daySheet']}")
+    check(r['afterDayClose'] == {'titleSrOnly': False, 'sheetHasSrClass': False},
+          f"closing day sheet did not clear sr-only title classes: {r['afterDayClose']}")
+    check(r['listsSheet'] == {
+        'titleText': 'Lists',
+        'titleSrOnly': False,
+        'sheetHasSrClass': False,
+        'titleFocused': True,
+    }, f"non-repeating lists sheet title was wrongly hidden: {r['listsSheet']}")
+
+
+def scenario_sheet_keeps_live_brief_refresh_and_greeting_sheet_survives_update():
+    r = _case('sheet_keeps_live_brief_refresh_and_greeting_sheet_survives_update')
+    if r is None:
+        return
+    check(r['answerBeforeRefresh'] == {'sheetOpen': True, 'hasOld': True, 'hostEmpty': True},
+          f"answer day sheet failed to open: {r['answerBeforeRefresh']}")
+    check(r['answerAfterRefresh'] == {
+        'sheetOpen': True, 'hasFresh': True, 'hasOld': False, 'hostEmpty': True, 'scheduleCount': 1,
+    }, f"open answer day sheet lost live brief refresh: {r['answerAfterRefresh']}")
+    check(r['answerAfterClose'] == {'sheetHidden': True, 'sheetEmpty': True, 'hostHasFresh': True},
+          f"closing answer sheet did not return refreshed day to summary host: {r['answerAfterClose']}")
+    check(r['answerRefreshAfterClose'] == {'hostHasPostClose': True, 'sheetEmpty': True},
+          f"post-close brief refresh did not land in summary host: {r['answerRefreshAfterClose']}")
+    check(r['greetingBeforeRefresh'] == {'sheetOpen': True, 'hasMorning': True, 'hostEmpty': True},
+          f"greeting day sheet failed to open: {r['greetingBeforeRefresh']}")
+    check(r['greetingAfterRenderRefresh'] == {
+        'sheetOpen': True, 'hasUpdated': True, 'hostEmpty': True, 'scheduleCount': 1,
+    }, f"greeting sheet did not survive render+onBriefUpdated: {r['greetingAfterRenderRefresh']}")
+    check(r['greetingAfterDirectUpdate'] == {'sheetOpen': True, 'hasUpdated': True, 'hostEmpty': True},
+          f"greeting sheet closed on direct onBriefUpdated with same candidate: {r['greetingAfterDirectUpdate']}")
+    check(r['greetingAfterBack'] == {'sheetHidden': True, 'sheetEmpty': True, 'hostHasUpdated': True},
+          f"Back did not return refreshed greeting card to summary host: {r['greetingAfterBack']}")
+    check(r['greetingAfterCandidateChange'] == {
+        'reopenedBeforeChange': True, 'sheetHidden': True, 'activeCard': 'needs_you', 'hostHasNeeds': True,
+    }, f"changed greeting candidate did not close sheet cleanly and mount replacement: {r['greetingAfterCandidateChange']}")
+
+
+def scenario_clipped_card_keyboard_expand_button_and_focus_return():
+    r = _case('clipped_card_keyboard_expand_button_and_focus_return')
+    if r is None:
+        return
+    check(r['unclippedState'] == {'hasBtn': True, 'tag': 'BUTTON', 'hidden': True},
+          f"expand button should exist and stay hidden when unclipped: {r['unclippedState']}")
+    c = r['clippedState']
+    check(c['hidden'] is False and c['atFade'] is True and c['label'] == 'Show all of Lists'
+          and c['text'] != '' and c['minH'] >= 44 and c['minW'] >= 44,
+          f"clipped expand button metadata/target wrong: {c}")
+    check(r['afterEnter'] == {'sheetOpen': True, 'sameNodeInSheet': True, 'titleFocused': True},
+          f"Enter on expand button did not open sheet: {r['afterEnter']}")
+    check(r['afterEscape'] == {'sheetHidden': True, 'sameNodeReturned': True, 'focusReturned': True},
+          f"Escape did not close sheet and return focus to expand button: {r['afterEscape']}")
+    check(r['afterSpace'] == {'sheetOpen': True, 'sameNodeInSheet': True},
+          f"Space on expand button did not open sheet: {r['afterSpace']}")
+    check(r['afterCloseBtn'] == {'sheetHidden': True, 'sameNodeReturned': True, 'focusReturned': True},
+          f"Close button did not return focus to expand button: {r['afterCloseBtn']}")
+    check(r['tapStillWorks'] is True, "tap-anywhere expansion stopped working")
+
+
+def scenario_greeting_why_reachable_in_sheet_even_when_unclipped():
+    r = _case('greeting_why_reachable_in_sheet_even_when_unclipped')
+    if r is None:
+        return
+    rest = r['atRest']
+    check(rest['whyRowHidden'] is True and rest['hostClipped'] is False
+          and rest['btnVisible'] is True and rest['btnAtFade'] is False
+          and rest['btnText'] != '' and 'Drive' in rest['btnLabel'],
+          f"unclipped greeting card at rest wrong: {rest}")
+    gs = r['inGreetingSheet']
+    check(gs['sheetOpen'] is True and gs['sameNode'] is True
+          and gs['whyHidden'] is False and gs['whyText'] == 'Why this card: drive in 26 min',
+          f"greeting sheet did not show why reason: {gs}")
+    check(r['afterGreetingClose'] == {'sheetHidden': True, 'whyHidden': True, 'focusReturned': True},
+          f"closing greeting sheet did not hide why or restore focus: {r['afterGreetingClose']}")
+    check(r['inAnswerSheet'] == {'sheetOpen': True, 'whyHidden': True, 'whyText': ''},
+          f"answer card sheet wrongly showed greeting why line: {r['inAnswerSheet']}")
+
+
+def scenario_sheet_then_destination_back_matches_surface():
+    r = _case('sheet_then_destination_back_matches_surface')
+    if r is None:
+        return
+    check(r['sheetOpened']['homeOpen'] is True and r['sheetOpened']['sheetOpen'] is True
+          and r['sheetOpened']['sheetMarker'] is True, f"sheet did not open: {r['sheetOpened']}")
+    check(r['afterDiscuss'] == {
+        'homeOpen': False, 'depth': 1, 'sheetOpen': False, 'home': False,
+        'sheetMarker': False, 'fullApp': False, 'screen': 'thread',
+    }, f"destination push from an open sheet is wrong: {r['afterDiscuss']}")
+    check(r['firstBack'] == {
+        'homeOpen': False, 'depth': 0, 'sheetOpen': False, 'home': False,
+        'sheetMarker': False, 'fullApp': True, 'screen': None,
+    }, f"first Back left a stale sheet entry: {r['firstBack']}")
+    check(r['secondBack']['homeOpen'] is True and r['secondBack']['home'] is True
+          and r['secondBack']['sheetMarker'] is False and r['secondBack']['sheetOpen'] is False,
+          f"second Back did not return to Argyle home: {r['secondBack']}")
 
 
 if __name__ == '__main__':

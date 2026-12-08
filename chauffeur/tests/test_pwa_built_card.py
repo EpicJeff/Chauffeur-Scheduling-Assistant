@@ -626,11 +626,11 @@ const RUN = {
     const afterChipRemove = Array.from(w.document.querySelectorAll('#pwa-home .ah-chip-kept'))
       .map(b => b.dataset.keptId);
 
-    // Dismiss to recent view -> long-press kept tile k2 -> Remove -> DELETEs k2
+    // Dismiss -> kept tile k2 in tray strip -> long-press -> Remove -> DELETEs k2
     w.PwaHome.dismissCard();
     await flush();
-    const keptStripTileCount = w.document.querySelectorAll('#pwa-home .ah-kept-strip .ah-recent-tile').length;
-    const recentStripTileCount = w.document.querySelectorAll('#pwa-home .ah-view-recent > .ah-recent-strip .ah-recent-tile').length;
+    const keptStripTileCount = w.document.querySelectorAll('#pwa-home .ah-tray-tiles .ah-kept-tile').length;
+    const recentStripTileCount = w.document.querySelectorAll('#pwa-home .ah-tray-tiles .ah-recent-tile').length;
     const tile2 = w.document.querySelector('#pwa-home .ah-kept-tile[data-kept-id="k2"]');
     tile2.dispatchEvent(new w.MouseEvent('mousedown', { button: 0, bubbles: true }));
     await flush(540);
@@ -878,7 +878,7 @@ const RUN = {
     }));
 
     // Check recent strip icons: A carries ah-kept-mark, B does not
-    const recentTiles = Array.from(w.document.querySelectorAll('#pwa-home .ah-view-answer .ah-recent-strip .ah-recent-tile'));
+    const recentTiles = Array.from(w.document.querySelectorAll('#pwa-home .ah-recent-strip .ah-recent-tile'));
     const tileA = recentTiles.find(t => t.textContent.includes('Card A'));
     const tileB = recentTiles.find(t => t.textContent.includes('Card B'));
     const tileAHasKeptMark = !!(tileA && tileA.querySelector('.ah-recent-ic.ah-kept-mark'));
@@ -890,7 +890,7 @@ const RUN = {
     const reopenedBTitle = w.document.querySelector('#pwa-home .ah-bc-title')?.textContent || '';
 
     // Reopen A from its recent tile -> opens Card A as Kept
-    const tileA2 = Array.from(w.document.querySelectorAll('#pwa-home .ah-view-answer .ah-recent-strip .ah-recent-tile'))
+    const tileA2 = Array.from(w.document.querySelectorAll('#pwa-home .ah-recent-strip .ah-recent-tile'))
       .find(t => t.textContent.includes('Card A'));
     tileA2.click();
     await flush();
