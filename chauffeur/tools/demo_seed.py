@@ -119,7 +119,9 @@ INVENTED_TEXT = frozenset((
     'Raindrops', 'water drops',
     'Falling raindrops bend and split white sunlight.',
     # Argyle home built card demo seed
-    'This week', 'Before the moonkite trip', 'Open lists', 'Drive hours'))
+    'This week', 'Before the moonkite trip', 'Open lists', 'Drive hours',
+    # Argyle home offer demo seed
+    'Your day', 'Ask Jordan to cover it?', 'Ask Jordan to cover Moonkite team practice'))
 
 
 def visible_strings(value):
@@ -2588,6 +2590,35 @@ def seed_argyle_home_built(today=None):
     if not visible_strings(sample) <= INVENTED_TEXT:
         raise RuntimeError('argyle_home_built demo seed text is outside the invented vocabulary')
     storage.add_kept_card('avery', sample['kept'])
+    return sample
+
+
+def argyle_home_offer_demo(today=None):
+    """Invented reply card with an offer button for the argyle_home_offer demo shot."""
+    from services import app_cards, card_talk
+    card = app_cards.message_card('day', {'date': 'today'})
+    card['offer'] = card_talk.validate_offer({
+        'label': 'Ask Jordan to cover it?',
+        'action_type': 'ask_deal',
+        'summary': 'Ask Jordan to cover Moonkite team practice',
+        'payload': {'event_id': 'demo-0-0'},
+    })
+    return {
+        'card': card['card'],
+        'params': card['params'],
+        'title': card['title'],
+        'offer': card['offer'],
+        'message_id': 'demo-offer-msg-1',
+        'prompt': 'Can Jordan take Moonkite practice?',
+        'beat': 'Jordan is free at 9:00 AM and can cover the ride to Pretend Meadow.',
+    }
+
+
+def seed_argyle_home_offer(today=None):
+    """Validate and return the reply card offer fixture for argyle_home_offer."""
+    sample = argyle_home_offer_demo(today)
+    if not visible_strings(sample) <= INVENTED_TEXT:
+        raise RuntimeError('argyle_home_offer demo seed text is outside the invented vocabulary')
     return sample
 
 

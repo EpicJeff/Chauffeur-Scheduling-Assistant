@@ -384,6 +384,112 @@ def run():
             page.wait_for_function("document.querySelectorAll('#pwa-home .ah-chip-kept').length === 0", timeout=5000)
             assert storage.list_kept_cards('avery') == []
 
+            # 6. About line visible with a card, gone after x, and ask carries/omits context
+            page.locator('#pwa-home .ah-chip[data-ask="Chores"]').click()
+            page.wait_for_selector('#pwa-home #chores-content', timeout=10000)
+            about_loc = page.locator('#pwa-home .ah-about')
+            assert about_loc.is_visible(), 'About line not visible with Chores card up'
+            assert page.locator('#pwa-home .ah-about-text').inner_text().strip() == 'About: Chores'
+            clear_btn = page.locator('#pwa-home .ah-about-clear')
+            assert clear_btn.get_attribute('aria-label') == 'Stop asking about this card'
+            clear_box = clear_btn.bounding_box()
+            assert clear_box and round(clear_box['width']) >= 44 and round(clear_box['height']) >= 44, clear_box
+
+            posted_bodies = []
+            page.unroute('**/api/channels/home-test-dm/messages')
+            offer_card = {
+                'kind': 'app_card',
+                'card': 'day',
+                'params': {'date': DAY},
+                'title': 'Your day',
+                'offer': {
+                    'label': 'Ask Jordan to cover practice?',
+                    'action_type': 'ask_deal',
+                    'summary': 'Ask Jordan to cover Moonkite team practice',
+                    'payload': {'event_id': 'demo-0-0'},
+                },
+            }
+
+            def offer_dm_answer(r):
+                body_json = r.request.post_data_json
+                posted_bodies.append(body_json)
+                replies[:] = [
+                    {'id': f'home-user-t11-{len(posted_bodies)}', 'sender_member_id': 'avery',
+                     'body': body_json.get('body', '')},
+                    {'id': f'home-answer-t11-{len(posted_bodies)}', 'sender_member_id': 'argyle',
+                     'body': 'Jordan looks free to help with practice.',
+                     'card': offer_card},
+                ]
+                r.fulfill(json=replies[0])
+
+            page.route('**/api/channels/home-test-dm/messages', offer_dm_answer)
+
+            # Clear About line with x -> hidden, and next ask sends NO context
+            clear_btn.click()
+            page.wait_for_selector('#pwa-home .ah-about', state='hidden', timeout=5000)
+            page.locator('#pwa-home .ah-input').fill('Can Jordan cover practice?')
+            with page.expect_response('**/api/channels/home-test-dm/messages'):
+                page.locator('#pwa-home .ah-input').press('Enter')
+            assert 'context' not in posted_bodies[-1], f'context sent after x clear: {posted_bodies[-1]}'
+
+            # 7. Offer button -> stubbed /api/me/card_offer -> outcome
+            page.wait_for_timeout(100)
+            page.evaluate("PwaHome.onStream('home-test-dm')")
+            page.wait_for_selector('#pwa-home .ah-beat-offer .ah-offer-btn', state='visible', timeout=10000)
+            assert page.locator('#pwa-home .ah-beat-offer .ah-offer-btn').inner_text().strip() == 'Ask Jordan to cover practice?'
+            # New card on screen brought About line back
+            assert page.locator('#pwa-home .ah-about').is_visible()
+            assert page.locator('#pwa-home .ah-about-text').inner_text().strip() == 'About: Your day'
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(100)
+                assert_skin(page, '#pwa-home', 'argyle-home-offer-btn-' + theme)
+                shot(output, 'argyle-home-offer-btn-' + theme + '.png', page)
+            page.evaluate("applyTheme('light')")
+            page.wait_for_timeout(100)
+
+            offer_posts = []
+            def stub_card_offer(r):
+                payload = r.request.post_data_json
+                offer_posts.append(payload)
+                outcome = {'status': 'done', 'message': 'Asked Jordan to cover practice.', 'proposal_id': 'prop-live-1'}
+                updated = dict(offer_card, offer=dict(offer_card['offer'], outcome=outcome))
+                r.fulfill(json={'outcome': outcome, 'card': updated})
+
+            page.route('**/api/me/card_offer', stub_card_offer)
+            with page.expect_response('**/api/me/card_offer') as offer_resp:
+                page.locator('#pwa-home .ah-beat-offer .ah-offer-btn').click()
+            assert offer_resp.value.status == 200
+            assert len(offer_posts) == 1 and offer_posts[0]['message_id'] == f'home-answer-t11-{len(posted_bodies)}'
+            page.wait_for_selector('#pwa-home .ah-beat-offer .ah-offer-outcome.is-done', state='visible', timeout=5000)
+            assert page.locator('#pwa-home .ah-beat-offer .ah-offer-btn').count() == 0
+            assert page.locator('#pwa-home .ah-beat-offer .ah-offer-outcome').inner_text().strip() == 'Asked Jordan to cover practice.'
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(100)
+                assert_skin(page, '#pwa-home', 'argyle-home-offer-done-' + theme)
+                shot(output, 'argyle-home-offer-done-' + theme + '.png', page)
+            page.evaluate("applyTheme('light')")
+            page.wait_for_timeout(100)
+
+            # 8. Notification landing: /app?card=day&card_date=<today> with Argyle home on -> card up, URL stripped
+            page.goto(served.url(f'app?card=day&card_date={DAY}&keep=1#notif'), wait_until='domcontentloaded')
+            page.wait_for_selector('#pwa-home[data-mode="answer"]', state='visible', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-card-host .pwa-brief-schedule', timeout=10000)
+            assert (page.locator('#pwa-home .ah-beat-label').text_content() or '').strip() == 'From a notification'
+            assert page.locator('#pwa-home .ah-about').is_visible()
+            assert page.locator('#pwa-home .ah-about-text').inner_text().strip() == 'About: Your day'
+            landed_loc = page.evaluate('({search: location.search, hash: location.hash, recent: PwaHome.recent().map(r => r.card)})')
+            assert landed_loc['search'] == '?keep=1', f'card params not stripped: {landed_loc}'
+            assert landed_loc['hash'] == '#notif', f'hash lost: {landed_loc}'
+            assert 'day' in landed_loc['recent'], f'notification card missing from recent: {landed_loc}'
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(100)
+                assert_skin(page, '#pwa-home', 'argyle-home-notif-' + theme)
+                shot(output, 'argyle-home-notif-' + theme + '.png', page)
+            page.evaluate("applyTheme('light')")
+
             errors = list(served.errors())
             assert not errors and not failed_assets and not bad_responses, (errors, failed_assets, bad_responses)
             print('  ok    test_pwa_argyle_home_live')

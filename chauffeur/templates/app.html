@@ -1229,7 +1229,7 @@
             document.getElementById('btn-switch-driver').classList.remove('hidden');
 
             applyRoleTabs();
-            window.PwaHome?.sync?.();
+            window.PwaHome?.sync?.({ deferQuery: true });
             // The schedule is the payload; notification/push chrome comes
             // after and must never stand between a sign-in and the data.
             fetchSchedule();
@@ -1247,6 +1247,7 @@
             else if (currentView === 'chores') fetchChores();
             else if (currentView === 'myday') renderMyDay(true);
             // 'family' needs nothing here: fetchSchedule above draws it.
+            window.PwaHome?.openFromQuery?.();
             maybeOpenNavigation();
         }
 
@@ -4416,6 +4417,9 @@
                     && typeof openPetBattle === 'function') {
                 openPetBattle(selectedMemberId, { watch: params.get('watch') || null });
             }
+            const queryCardLanded = !!(window.PwaHome?.isEnabled?.() && (
+                window.PwaHome?.landedFromQuery?.() || window.PwaHome?.openFromQuery?.()
+            ));
             const openChannelParam = params.get('open_channel');
             if (openChannelParam && selectedMemberId) {
                 setView('messages');
@@ -4423,7 +4427,7 @@
                     // Capture-prompt deeplink: arm the camera affordance.
                     if (params.get('compose') === 'moment') armMomentCapture();
                 });
-            } else if (['messages', 'chores', 'family', 'projects', 'library'].includes(params.get('view')) && selectedMemberId) {
+            } else if (!queryCardLanded && ['messages', 'chores', 'family', 'projects', 'library'].includes(params.get('view')) && selectedMemberId) {
                 setView(params.get('view'));
             } else if (currentView === 'chores') {
                 // Restored from localStorage: setView early-returns.
@@ -5223,9 +5227,13 @@
                 return;
             }
             const liveKeys = new Set();
+            const msgByKey = new Map();
             for (const m of (Array.isArray(msgs) ? msgs : [])) {
                 const key = builtMessageCardKey(m, ch);
-                if (key && m && m.card && m.card.kind === 'built_card') liveKeys.add(key);
+                if (key && m && m.card && m.card.kind === 'built_card') {
+                    liveKeys.add(key);
+                    msgByKey.set(key, m);
+                }
             }
             pruneExpandedBuiltMessageCards(ch, liveKeys);
             if (!wrap || !expandedBuiltMessageCards.size) return;
@@ -5236,6 +5244,16 @@
                 if (!msgKey) return;
                 const entry = expandedBuiltMessageCards.get(expandedBuiltCardMapKey(ch, msgKey));
                 if (entry && entry.node) {
+                    const liveMsg = msgByKey.get(msgKey);
+                    if (liveMsg && liveMsg.card && liveMsg.card.offer && typeof pwaCardOfferRenderInto === 'function') {
+                        let offerSlot = entry.node.querySelector('[data-offer-slot="1"]');
+                        if (!offerSlot) {
+                            offerSlot = document.createElement('div');
+                            offerSlot.className = 'ah-offer-slot';
+                            entry.node.prepend(offerSlot);
+                        }
+                        pwaCardOfferRenderInto(offerSlot, liveMsg.card.offer, msgKey, {});
+                    }
                     compact.replaceWith(entry.node);
                 }
             });
@@ -5885,9 +5903,16 @@
         function renderCard(card, msgKey) {
             if (!card) return '';
             if (card.kind === 'app_card') {
-                const data = mfEscape(JSON.stringify({card:card.card, params:card.params || {}}));
+                const payload = {card: card.card, params: card.params || {}};
+                if (card.title) payload.title = card.title;
+                if (card.offer) payload.offer = card.offer;
+                if (msgKey) payload.message_id = msgKey;
+                const data = mfEscape(JSON.stringify(payload));
+                const offerHtml = card.offer && typeof pwaCardOfferHtml === 'function'
+                    ? pwaCardOfferHtml(card.offer, msgKey) : '';
                 return `<div class="mt-1 px-3 py-2 rounded-xl bg-gray-900 border border-gray-700">
                     <div class="text-sm text-gray-100 font-semibold">${mfEscape(card.title || 'Card')}</div>
+                    ${offerHtml}
                     <button type="button" data-app-card="${data}" onclick="showAppCard(this)" class="px-3 py-1 rounded-lg text-xs font-semibold bg-blue-600 text-white">Show</button></div>`;
             }
             if (card.kind === 'built_card') {
@@ -5895,8 +5920,11 @@
                 const title = (card.header && card.header.title) || 'Card';
                 const data = mfEscape(JSON.stringify(card));
                 const keyAttr = msgKey ? ` data-built-card-key="${mfEscape(msgKey)}"` : '';
+                const offerHtml = card.offer && typeof pwaCardOfferHtml === 'function'
+                    ? pwaCardOfferHtml(card.offer, msgKey) : '';
                 return `<div class="mt-1 px-3 py-2 rounded-xl bg-gray-900 border border-gray-700" data-built-card-compact${keyAttr}>
                     <div class="text-sm text-gray-100 font-semibold">${mfEscape(title)}</div>
+                    ${offerHtml}
                     <button type="button" data-built-card="${data}" onclick="showBuiltMessageCard(this)" class="px-3 py-1 rounded-lg text-xs font-semibold bg-blue-600 text-white">Show</button></div>`;
             }
             if (card.kind === 'ask') return renderAskCard(card);
@@ -5932,34 +5960,41 @@
         }
 
         function showAppCard(button) {
-            const {card, params} = JSON.parse(button.dataset.appCard);
-            if (window.PwaHome?.isEnabled()) window.PwaHome.showCard(card, params);
-            else window.PwaHome?.openCardInApp(card, params);
+            const {card, params, title, offer, message_id} = JSON.parse(button.dataset.appCard);
+            if (window.PwaHome?.isEnabled()) {
+                window.PwaHome.showCard(card, params, { title, offer: offer || null, messageId: message_id || null });
+            } else {
+                window.PwaHome?.openCardInApp(card, params);
+            }
         }
 
         function showBuiltMessageCard(button) {
             if (!builtMessageCardAllowed()) return;
             let card;
             try { card = JSON.parse(button.dataset.builtCard); } catch (_) { return; }
-            if (window.PwaHome?.isEnabled()) {
-                window.PwaHome.showBuiltCard(card);
-                return;
-            }
             const wrap = button.closest('[data-built-card-compact]');
-            if (!wrap || typeof pwaBuiltCardEl !== 'function') return;
-            const msgKey = wrap.dataset.builtCardKey
-                || wrap.closest('[data-msg-key]')?.dataset.msgKey
+            const msgKey = (wrap && wrap.dataset.builtCardKey)
+                || button.closest('[data-msg-key]')?.dataset.msgKey
                 || (() => {
-                    const msgEl = wrap.closest('[id^="msg-"]');
+                    const msgEl = button.closest('[id^="msg-"]');
                     if (!msgEl) return '';
                     const id = msgEl.id.slice(4);
                     return (id && id !== 'undefined' && id !== 'null') ? id : '';
                 })();
+            if (window.PwaHome?.isEnabled()) {
+                window.PwaHome.showBuiltCard(card, { messageId: msgKey || null });
+                return;
+            }
+            if (!wrap || typeof pwaBuiltCardEl !== 'function') return;
             const channelId = (typeof activeChannelId !== 'undefined' && activeChannelId != null)
                 ? String(activeChannelId) : '';
             const host = document.createElement('div');
             host.className = 'mt-1';
             if (msgKey) host.dataset.builtCardExpanded = msgKey;
+            if (card.offer && typeof pwaCardOfferSlotEl === 'function') {
+                const offerSlot = pwaCardOfferSlotEl(card.offer, msgKey, {});
+                if (offerSlot) host.append(offerSlot);
+            }
             const inline = pwaBuiltCardEl(card, {
                 onOpenCard: (c, params) => window.PwaHome?.openCardInApp?.(c, params),
                 onOpenScreen: (screen) => { if (typeof setView === 'function') setView(screen); },
@@ -5993,6 +6028,40 @@
                 });
             }
             wrap.replaceWith(host);
+        }
+
+        if (typeof pwaOnCardOfferOutcome === 'function') {
+            pwaOnCardOfferOutcome((msgId, data, resolvedOffer) => {
+                if (Array.isArray(threadMessages)) {
+                    for (const m of threadMessages) {
+                        if (m && String(m.id) === String(msgId) && m.card) {
+                            if (data && data.card && typeof data.card === 'object') m.card = data.card;
+                            else if (m.card.offer) m.card.offer = resolvedOffer;
+                        }
+                    }
+                }
+                const msgEl = document.getElementById('msg-' + msgId);
+                if (msgEl) {
+                    const appBtn = msgEl.querySelector('[data-app-card]');
+                    if (appBtn) {
+                        try {
+                            const parsed = JSON.parse(appBtn.dataset.appCard);
+                            parsed.offer = (data && data.card && data.card.offer) || resolvedOffer;
+                            appBtn.dataset.appCard = JSON.stringify(parsed);
+                        } catch (_) { /* ignore */ }
+                    }
+                    const builtBtn = msgEl.querySelector('[data-built-card]');
+                    if (builtBtn) {
+                        try {
+                            const parsed = JSON.parse(builtBtn.dataset.builtCard);
+                            const nextCard = (data && data.card && data.card.kind === 'built_card')
+                                ? data.card : Object.assign({}, parsed, { offer: resolvedOffer });
+                            builtBtn.dataset.builtCard = JSON.stringify(nextCard);
+                        } catch (_) { /* ignore */ }
+                    }
+                }
+                if (typeof refreshTodaySurfaces === 'function') refreshTodaySurfaces(true);
+            });
         }
 
         // An ask addressed to the signed-in member: the `what` line is the
@@ -8671,7 +8740,7 @@
             document.getElementById('btn-switch-driver').classList.remove('hidden');
             document.getElementById('btn-notif').classList.remove('hidden');
             applyRoleTabs();
-            window.PwaHome?.sync?.();
+            window.PwaHome?.sync?.({ deferQuery: true });
             await checkNotificationStatus();
             syncPushSubscription();
             connectMessagesStream();
@@ -8680,6 +8749,7 @@
 
             await fetchSchedule();
             fetchNotifications();
+            window.PwaHome?.openFromQuery?.();
             maybeOpenNavigation();
         }
 

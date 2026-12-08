@@ -521,3 +521,197 @@ function pwaBuiltUpdateProposalSlots(proposalId, res, opts) {
     }
     return true;
 }
+
+/* Shared beat-offer helpers for Argyle home and Messages compact cards
+ * (docs/design/argyle-home.md, piece 3; services/card_talk.py). */
+const _pwaOfferInFlight = new Set();
+const _pwaOfferListeners = [];
+
+function pwaOnCardOfferOutcome(listener) {
+    if (typeof listener === 'function' && !_pwaOfferListeners.includes(listener)) {
+        _pwaOfferListeners.push(listener);
+    }
+}
+
+function pwaCardOfferState(offer) {
+    if (!offer || typeof offer !== 'object') return null;
+    const outcome = offer.outcome;
+    if (outcome && typeof outcome === 'object' && typeof outcome.status === 'string' && outcome.status.trim()) {
+        const raw = outcome.status.trim().toLowerCase();
+        const status = raw === 'pending' || raw === 'error' ? raw : 'done';
+        const fallback = status === 'error' ? "Couldn't do that."
+            : status === 'pending' ? 'Waiting on a reply.' : 'Done.';
+        const msg = typeof outcome.message === 'string' && outcome.message.trim()
+            ? outcome.message.trim() : fallback;
+        return { kind: 'outcome', status, message: msg };
+    }
+    if (typeof offer.label === 'string' && offer.label.trim()) {
+        return { kind: 'button', label: offer.label.trim() };
+    }
+    return null;
+}
+
+function pwaCardOfferRenderInto(slot, offer, messageId, opts) {
+    if (!slot) return false;
+    const options = opts || {};
+    const doc = options.document || slot.ownerDocument || document;
+    const state = pwaCardOfferState(offer);
+    const id = messageId != null ? String(messageId).trim() : '';
+    slot.dataset.offerSlot = '1';
+    if (id) slot.dataset.offerMsgId = id;
+    else delete slot.dataset.offerMsgId;
+
+    if (!state) {
+        slot.replaceChildren();
+        slot.hidden = true;
+        return false;
+    }
+    if (state.kind === 'outcome') {
+        const p = doc.createElement('p');
+        p.className = 'ah-offer-outcome is-' + state.status + (state.status === 'error' ? ' pwa-warning' : '');
+        p.setAttribute('role', 'status');
+        p.textContent = state.message;
+        slot.replaceChildren(p);
+        slot.hidden = false;
+        return true;
+    }
+    if (!id) {
+        slot.replaceChildren();
+        slot.hidden = true;
+        return false;
+    }
+    const busy = _pwaOfferInFlight.has(id);
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ah-offer-btn';
+    btn.dataset.offerMsgId = id;
+    btn.dataset.offerLabel = state.label;
+    btn.disabled = busy;
+    btn.textContent = busy ? 'Working…' : state.label;
+    if (options.inlineClick) {
+        btn.dataset.offerDelegated = '1';
+    } else {
+        btn.addEventListener('click', () => {
+            void pwaRunCardOffer(id, offer, slot, options);
+        });
+    }
+    slot.replaceChildren(btn);
+    slot.hidden = false;
+    return true;
+}
+
+function pwaCardOfferSlotEl(offer, messageId, opts) {
+    const options = opts || {};
+    const doc = options.document || document;
+    const slot = doc.createElement('div');
+    slot.className = 'ah-offer-slot';
+    if (!pwaCardOfferRenderInto(slot, offer, messageId, options)) return null;
+    return slot;
+}
+
+function pwaCardOfferHtml(offer, messageId, opts) {
+    if (typeof document === 'undefined') return '';
+    const slot = pwaCardOfferSlotEl(offer, messageId, Object.assign({}, opts || {}, { inlineClick: true }));
+    return slot ? slot.outerHTML : '';
+}
+
+async function pwaRunCardOffer(messageId, offer, slot, opts) {
+    const id = messageId != null ? String(messageId).trim() : '';
+    if (!id || _pwaOfferInFlight.has(id)) return null;
+    const options = opts || {};
+    const doc = options.document || (slot && slot.ownerDocument) || document;
+    const fetchFn = options.fetch || (typeof fetch === 'function' ? fetch : null);
+    const prefix = typeof options.apiBase === 'string'
+        ? options.apiBase
+        : (typeof apiBase === 'string' ? apiBase : '');
+    const initialBtn = slot ? slot.querySelector('.ah-offer-btn') : null;
+    const label = (offer && typeof offer.label === 'string' && offer.label.trim())
+        || (initialBtn && initialBtn.dataset.offerLabel)
+        || (initialBtn && initialBtn.textContent)
+        || 'Confirm';
+
+    const matchingSlots = () => {
+        const list = Array.from(doc.querySelectorAll('[data-offer-slot="1"]'))
+            .filter(el => el.dataset && el.dataset.offerMsgId === id);
+        if (slot && !list.includes(slot)) list.push(slot);
+        return list;
+    };
+
+    if (!fetchFn) return null;
+
+    _pwaOfferInFlight.add(id);
+    for (const s of matchingSlots()) {
+        const b = s.querySelector('.ah-offer-btn');
+        if (b) {
+            b.disabled = true;
+            b.textContent = 'Working…';
+        }
+    }
+
+    let res;
+    try {
+        res = await fetchFn(prefix + 'api/me/card_offer', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message_id: id }),
+        });
+    } catch (_) {
+        _pwaOfferInFlight.delete(id);
+        for (const s of matchingSlots()) {
+            const b = s.querySelector('.ah-offer-btn');
+            if (b) {
+                b.disabled = false;
+                b.textContent = b.dataset.offerLabel || label;
+            }
+        }
+        return null;
+    }
+
+    const data = await res.json().catch(() => ({}));
+    _pwaOfferInFlight.delete(id);
+
+    if (!res.ok) {
+        const errText = (data && typeof data.detail === 'string' && data.detail.trim())
+            ? data.detail.trim()
+            : "Couldn't do that.";
+        const errOffer = { outcome: { status: 'error', message: errText } };
+        for (const s of matchingSlots()) {
+            pwaCardOfferRenderInto(s, errOffer, id, { document: doc });
+        }
+        return { ok: false, status: res.status, error: errText };
+    }
+
+    const outcome = (data && data.outcome && typeof data.outcome === 'object')
+        ? data.outcome
+        : (data && data.card && data.card.offer && data.card.offer.outcome)
+            || { status: 'done', message: 'Done.' };
+    const resolvedOffer = Object.assign({}, offer || {}, (data && data.card && data.card.offer) || {}, { outcome });
+    for (const s of matchingSlots()) {
+        pwaCardOfferRenderInto(s, resolvedOffer, id, { document: doc });
+    }
+    if (typeof options.onOutcome === 'function') {
+        try { options.onOutcome(data, resolvedOffer); } catch (_) { /* ignore */ }
+    }
+    for (const fn of _pwaOfferListeners.slice()) {
+        try { fn(id, data, resolvedOffer); } catch (_) { /* ignore */ }
+    }
+    return data;
+}
+
+function pwaTapCardOffer(button) {
+    if (!button || button.disabled) return;
+    const id = button.dataset.offerMsgId || '';
+    const slot = button.closest('[data-offer-slot="1"]');
+    const label = button.dataset.offerLabel || button.textContent || '';
+    void pwaRunCardOffer(id, { label }, slot, {});
+}
+
+if (typeof document !== 'undefined' && !document.__pwaCardOfferDelegated) {
+    document.__pwaCardOfferDelegated = true;
+    document.addEventListener('click', event => {
+        const btn = event.target && event.target.closest
+            ? event.target.closest('[data-offer-slot="1"] .ah-offer-btn[data-offer-delegated="1"]')
+            : null;
+        if (btn) pwaTapCardOffer(btn);
+    });
+}
