@@ -4355,6 +4355,7 @@
         }
 
         async function init() {
+            registerMessagesCardOfferOutcome();
             updateTabBar();
             applyViewVisibility();
             // Before anything paints a time: the clock format decides how every
@@ -6030,38 +6031,57 @@
             wrap.replaceWith(host);
         }
 
-        if (typeof pwaOnCardOfferOutcome === 'function') {
+        let _messagesOfferOutcomeBound = false;
+        function registerMessagesCardOfferOutcome() {
+            if (_messagesOfferOutcomeBound || typeof pwaOnCardOfferOutcome !== 'function') return;
+            _messagesOfferOutcomeBound = true;
             pwaOnCardOfferOutcome((msgId, data, resolvedOffer) => {
+                const key = String(msgId);
                 if (Array.isArray(threadMessages)) {
                     for (const m of threadMessages) {
-                        if (m && String(m.id) === String(msgId) && m.card) {
+                        if (m && String(m.id) === key && m.card) {
                             if (data && data.card && typeof data.card === 'object') m.card = data.card;
-                            else if (m.card.offer) m.card.offer = resolvedOffer;
+                            else if (m.card.offer) m.card.offer = Object.assign({}, m.card.offer, resolvedOffer);
                         }
                     }
                 }
-                const msgEl = document.getElementById('msg-' + msgId);
-                if (msgEl) {
-                    const appBtn = msgEl.querySelector('[data-app-card]');
+                const containers = new Set();
+                const msgEl = document.getElementById('msg-' + key);
+                if (msgEl) containers.add(msgEl);
+                document.querySelectorAll('[data-offer-slot="1"]').forEach(slot => {
+                    if (slot.dataset && slot.dataset.offerMsgId === key && slot.parentElement) {
+                        containers.add(slot.parentElement);
+                    }
+                });
+                for (const container of containers) {
+                    const appBtn = container.querySelector('[data-app-card]');
                     if (appBtn) {
                         try {
                             const parsed = JSON.parse(appBtn.dataset.appCard);
-                            parsed.offer = (data && data.card && data.card.offer) || resolvedOffer;
+                            parsed.offer = (data && data.card && data.card.offer)
+                                || Object.assign({}, parsed.offer || {}, resolvedOffer);
                             appBtn.dataset.appCard = JSON.stringify(parsed);
                         } catch (_) { /* ignore */ }
                     }
-                    const builtBtn = msgEl.querySelector('[data-built-card]');
+                    const builtBtn = container.querySelector('[data-built-card]');
                     if (builtBtn) {
                         try {
                             const parsed = JSON.parse(builtBtn.dataset.builtCard);
                             const nextCard = (data && data.card && data.card.kind === 'built_card')
-                                ? data.card : Object.assign({}, parsed, { offer: resolvedOffer });
+                                ? data.card
+                                : Object.assign({}, parsed, { offer: Object.assign({}, parsed.offer || {}, resolvedOffer) });
                             builtBtn.dataset.builtCard = JSON.stringify(nextCard);
                         } catch (_) { /* ignore */ }
                     }
                 }
-                if (typeof refreshTodaySurfaces === 'function') refreshTodaySurfaces(true);
+                if (!(data && data.clientError) && typeof refreshTodaySurfaces === 'function') {
+                    refreshTodaySurfaces(true);
+                }
             });
+        }
+        registerMessagesCardOfferOutcome();
+        if (!_messagesOfferOutcomeBound && typeof document !== 'undefined') {
+            document.addEventListener('DOMContentLoaded', registerMessagesCardOfferOutcome, { once: true });
         }
 
         // An ask addressed to the signed-in member: the `what` line is the

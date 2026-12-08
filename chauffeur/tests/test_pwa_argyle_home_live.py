@@ -440,6 +440,27 @@ def run():
             # New card on screen brought About line back
             assert page.locator('#pwa-home .ah-about').is_visible()
             assert page.locator('#pwa-home .ah-about-text').inner_text().strip() == 'About: Your day'
+            # Answer scroller shows bottom fade when overflowing, and scrolls Recent tiles cleanly into view
+            scroll_check = page.evaluate("""() => {
+                const sc = document.querySelector('#pwa-home .ah-view-answer');
+                const bottom = document.querySelector('#pwa-home .ah-bottom').getBoundingClientRect();
+                const topOverflow = sc.scrollHeight > sc.clientHeight + 2;
+                const topHasFade = sc.classList.contains('has-scroll-more');
+                sc.scrollTop = sc.scrollHeight;
+                sc.dispatchEvent(new Event('scroll'));
+                const scRect = sc.getBoundingClientRect();
+                const tiles = Array.from(sc.querySelectorAll('.ah-recent-tile')).map(t => {
+                    const r = t.getBoundingClientRect();
+                    return r.top >= scRect.top - 1 && r.bottom <= scRect.bottom + 1 && r.bottom <= bottom.top + 1;
+                });
+                const bottomHasFade = sc.classList.contains('has-scroll-more');
+                sc.scrollTop = 0;
+                sc.dispatchEvent(new Event('scroll'));
+                return { topOverflow, topHasFade, bottomHasFade, tileCount: tiles.length, allVisible: tiles.every(Boolean) };
+            }""")
+            assert scroll_check['tileCount'] >= 1 and scroll_check['allVisible'], f'Recent tiles clipped at scroll end: {scroll_check}'
+            assert not scroll_check['topOverflow'] or scroll_check['topHasFade'], f'Missing bottom fade when overflowing: {scroll_check}'
+            assert scroll_check['bottomHasFade'] is False, f'Bottom fade stuck on at scroll end: {scroll_check}'
             for theme in ('light', 'dark'):
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
                 page.wait_for_timeout(100)

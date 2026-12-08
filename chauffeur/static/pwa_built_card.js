@@ -526,6 +526,7 @@ function pwaBuiltUpdateProposalSlots(proposalId, res, opts) {
  * (docs/design/argyle-home.md, piece 3; services/card_talk.py). */
 const _pwaOfferInFlight = new Set();
 const _pwaOfferListeners = [];
+const _pwaOfferClientErrors = new Map();
 
 function pwaOnCardOfferOutcome(listener) {
     if (typeof listener === 'function' && !_pwaOfferListeners.includes(listener)) {
@@ -533,7 +534,7 @@ function pwaOnCardOfferOutcome(listener) {
     }
 }
 
-function pwaCardOfferState(offer) {
+function pwaCardOfferState(offer, messageId) {
     if (!offer || typeof offer !== 'object') return null;
     const outcome = offer.outcome;
     if (outcome && typeof outcome === 'object' && typeof outcome.status === 'string' && outcome.status.trim()) {
@@ -545,6 +546,11 @@ function pwaCardOfferState(offer) {
             ? outcome.message.trim() : fallback;
         return { kind: 'outcome', status, message: msg };
     }
+    const id = messageId != null ? String(messageId).trim() : '';
+    if (id && _pwaOfferClientErrors.has(id)) {
+        const err = _pwaOfferClientErrors.get(id);
+        return { kind: 'outcome', status: 'error', message: err.message };
+    }
     if (typeof offer.label === 'string' && offer.label.trim()) {
         return { kind: 'button', label: offer.label.trim() };
     }
@@ -555,8 +561,8 @@ function pwaCardOfferRenderInto(slot, offer, messageId, opts) {
     if (!slot) return false;
     const options = opts || {};
     const doc = options.document || slot.ownerDocument || document;
-    const state = pwaCardOfferState(offer);
     const id = messageId != null ? String(messageId).trim() : '';
+    const state = pwaCardOfferState(offer, id);
     slot.dataset.offerSlot = '1';
     if (id) slot.dataset.offerMsgId = id;
     else delete slot.dataset.offerMsgId;
@@ -637,6 +643,15 @@ async function pwaRunCardOffer(messageId, offer, slot, opts) {
         return list;
     };
 
+    if (_pwaOfferClientErrors.has(id)) {
+        const errOutcome = _pwaOfferClientErrors.get(id);
+        const errOffer = Object.assign({}, offer || {}, { outcome: errOutcome });
+        for (const s of matchingSlots()) {
+            pwaCardOfferRenderInto(s, errOffer, id, { document: doc });
+        }
+        return { ok: false, error: errOutcome.message, outcome: errOutcome, clientError: true };
+    }
+
     if (!fetchFn) return null;
 
     _pwaOfferInFlight.add(id);
@@ -674,13 +689,23 @@ async function pwaRunCardOffer(messageId, offer, slot, opts) {
         const errText = (data && typeof data.detail === 'string' && data.detail.trim())
             ? data.detail.trim()
             : "Couldn't do that.";
-        const errOffer = { outcome: { status: 'error', message: errText } };
+        const errOutcome = { status: 'error', message: errText };
+        _pwaOfferClientErrors.set(id, errOutcome);
+        const errOffer = Object.assign({}, offer || {}, { outcome: errOutcome });
         for (const s of matchingSlots()) {
             pwaCardOfferRenderInto(s, errOffer, id, { document: doc });
         }
-        return { ok: false, status: res.status, error: errText };
+        const errResult = { ok: false, status: res.status, error: errText, outcome: errOutcome, clientError: true };
+        if (typeof options.onOutcome === 'function') {
+            try { options.onOutcome(errResult, errOffer); } catch (_) { /* ignore */ }
+        }
+        for (const fn of _pwaOfferListeners.slice()) {
+            try { fn(id, errResult, errOffer); } catch (_) { /* ignore */ }
+        }
+        return errResult;
     }
 
+    _pwaOfferClientErrors.delete(id);
     const outcome = (data && data.outcome && typeof data.outcome === 'object')
         ? data.outcome
         : (data && data.card && data.card.offer && data.card.offer.outcome)

@@ -296,6 +296,36 @@
         return null;
     }
 
+    function syncScrollFade(el) {
+        if (!el || el.hidden) {
+            if (el) {
+                el.classList.remove('has-scroll-more');
+                el.classList.remove('has-scroll-above');
+            }
+            return;
+        }
+        const remaining = el.scrollHeight - el.clientHeight - el.scrollTop;
+        el.classList.toggle('has-scroll-more', remaining > 2);
+        el.classList.toggle('has-scroll-above', el.scrollTop > 2);
+    }
+
+    let scrollFadeRaf = null;
+    function syncScrollFades() {
+        if (!root) return;
+        syncScrollFade(q('.ah-view-answer'));
+        syncScrollFade(q('.ah-view-greeting'));
+        syncScrollFade(q('.ah-view-recent'));
+    }
+
+    function scheduleScrollFades() {
+        syncScrollFades();
+        if (scrollFadeRaf !== null || typeof requestAnimationFrame !== 'function') return;
+        scrollFadeRaf = requestAnimationFrame(() => {
+            scrollFadeRaf = null;
+            syncScrollFades();
+        });
+    }
+
     function syncAboutLine() {
         if (!root) return;
         const bar = q('.ah-about');
@@ -305,6 +335,7 @@
         if (show) {
             q('.ah-about-text').textContent = 'About: ' + activeCardTitle();
         }
+        scheduleScrollFades();
     }
 
     function renderBeatOffer(offer, messageId) {
@@ -317,37 +348,41 @@
             slot.replaceChildren();
             slot.hidden = true;
         }
+        scheduleScrollFades();
     }
 
     if (typeof pwaOnCardOfferOutcome === 'function') {
         pwaOnCardOfferOutcome((msgId, data, resolvedOffer) => {
+            const key = String(msgId);
             const updatedCard = data && data.card && typeof data.card === 'object' ? data.card : null;
             const patchEntry = entry => {
-                if (!entry || entry.messageId !== msgId) return;
+                if (!entry || entry.messageId == null || String(entry.messageId) !== key) return;
+                const nextOffer = (updatedCard && updatedCard.offer)
+                    || Object.assign({}, entry.offer || {}, resolvedOffer);
                 if (entry.card === 'built_card') {
                     if (updatedCard && updatedCard.kind === 'built_card') {
                         entry.builtCard = updatedCard;
                     } else if (entry.builtCard) {
-                        entry.builtCard = Object.assign({}, entry.builtCard, { offer: resolvedOffer });
+                        entry.builtCard = Object.assign({}, entry.builtCard, { offer: nextOffer });
                     }
-                    entry.offer = (updatedCard && updatedCard.offer) || resolvedOffer;
+                    entry.offer = nextOffer;
                 } else {
-                    entry.offer = (updatedCard && updatedCard.offer) || resolvedOffer;
+                    entry.offer = nextOffer;
                 }
             };
             patchEntry(activeCard);
             patchEntry(lastDismissed);
             recent.forEach(patchEntry);
-            if (replyId === msgId && updatedCard) {
+            if (replyId != null && String(replyId) === key && updatedCard) {
                 replyCardJson = JSON.stringify(updatedCard);
             }
-            if (opened && activeCard && activeCard.messageId === msgId) {
-                if (mode === 'answer') renderBeatOffer(activeCard.offer, msgId);
+            if (opened && activeCard && activeCard.messageId != null && String(activeCard.messageId) === key) {
+                if (mode === 'answer') renderBeatOffer(activeCard.offer, key);
                 if (activeCard.card === 'built_card' && updatedCard && updatedCard.kind === 'built_card') {
                     redrawActiveBuiltCard();
                 }
             }
-            window.refreshTodaySurfaces?.(true);
+            if (!(data && data.clientError)) window.refreshTodaySurfaces?.(true);
         });
     }
 
@@ -806,6 +841,7 @@
                 q('.ah-swiping-meta').textContent = cardTileMeta(lastDismissed);
             }
         }
+        scheduleScrollFades();
     }
 
     function setMode(next) {
@@ -1052,7 +1088,11 @@
             offer: offer || null,
             messageId: messageId || null,
         };
-        if (!preserveContextCleared) contextCleared = false;
+        if (!preserveContextCleared) {
+            contextCleared = false;
+            const scroller = q('.ah-view-answer');
+            if (scroller) scroller.scrollTop = 0;
+        }
         root.dataset.activeCard = card;
         pushRecent(activeCard);
         syncAboutLine();
@@ -1094,7 +1134,11 @@
             messageId: messageId || null,
         };
         activeCard = entry;
-        if (!preserveContextCleared) contextCleared = false;
+        if (!preserveContextCleared) {
+            contextCleared = false;
+            const scroller = q('.ah-view-answer');
+            if (scroller) scroller.scrollTop = 0;
+        }
         root.dataset.activeCard = 'built_card';
         pushRecent(entry);
         if (typeof pwaBuiltCardEl === 'function') {
@@ -1832,6 +1876,21 @@
             const dx = end.clientX - s.x, dy = end.clientY - s.y;
             if (dy <= -55 && Math.abs(dy) > 1.5 * Math.abs(dx)) openFullApp();
         }, { passive: true });
+
+        for (const sel of ['.ah-view-answer', '.ah-view-greeting', '.ah-view-recent']) {
+            const scroller = q(sel);
+            if (scroller) {
+                scroller.addEventListener('scroll', () => syncScrollFade(scroller), { passive: true });
+            }
+        }
+        if (typeof ResizeObserver === 'function') {
+            const ro = new ResizeObserver(scheduleScrollFades);
+            for (const sel of ['.ah-view-answer', '.ah-view-greeting', '.ah-view-recent', '.ah-card-host', '.ah-greeting-card-host', '.ah-bottom']) {
+                const el = q(sel);
+                if (el) ro.observe(el);
+            }
+        }
+        window.addEventListener('resize', scheduleScrollFades);
     }
 
     function bindPopstate() {

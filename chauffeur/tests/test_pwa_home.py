@@ -63,7 +63,7 @@ def extract_app_messages_helpers():
         src, re.S,
     )
     m_rc = re.search(
-        r'function renderCard\(card(?:,\s*msgKey)?\)\s*\{.*?\n        function showBuiltMessageCard\(button\)\s*\{.*?\n        \}',
+        r'function renderCard\(card(?:,\s*msgKey)?\)\s*\{.*?(?=\n        // An ask addressed to the signed-in member:)',
         src, re.S,
     )
     assert m_esc and m_rt and m_rc, 'Could not locate Messages helpers in app.html'
@@ -250,6 +250,28 @@ function fresh(opts = {}) {
     { filename: 'app-globals.js' }
   ).runInContext(vmc);
 
+  const loadMessagesHelpers = () => {
+    w.markRead = () => {};
+    w.linkifyText = s => (typeof w.mfEscape === 'function' ? w.mfEscape(s) : String(s || ''));
+    w.quickReactRow = () => ['👍'];
+    w.canEditMsg = () => false;
+    w.canDeleteMsg = () => false;
+    w.canShareMsg = () => false;
+    w.dayDivider = () => '';
+    new vm.Script(
+      `let activeChannelId = 'dm_argyle';
+       let threadMessages = [];
+       const uploadingBubbles = [];`,
+      { filename: 'messages-globals.js' }
+    ).runInContext(vmc);
+    new vm.Script(helpersSrc, { filename: 'app-messages-helpers.js' }).runInContext(vmc);
+  };
+  if (opts.realMessages && opts.realScriptOrder) {
+    // Mirror real browser order in app.html: inline script runs during parse
+    // BEFORE <script defer> modules, then deferred modules run, then DOMContentLoaded.
+    loadMessagesHelpers();
+  }
+
   new vm.Script(cardsSrc, { filename: 'pwa_cards.js' }).runInContext(vmc);
   new vm.Script(builtSrc, { filename: 'pwa_built_card.js' }).runInContext(vmc);
   new vm.Script(shellSrc, { filename: 'pwa_shell.js' }).runInContext(vmc);
@@ -284,21 +306,10 @@ function fresh(opts = {}) {
   try { new vm.Script(homeSrc, { filename: 'pwa_home.js' }).runInContext(vmc); }
   catch (e) { throw new Error('static/pwa_home.js threw on load: ' + String(e && e.stack || e)); }
   if (!w.PwaHome) throw new Error('static/pwa_home.js loaded but window.PwaHome is undefined');
-  if (opts.realMessages) {
-    w.markRead = () => {};
-    w.linkifyText = s => (typeof w.mfEscape === 'function' ? w.mfEscape(s) : String(s || ''));
-    w.quickReactRow = () => ['👍'];
-    w.canEditMsg = () => false;
-    w.canDeleteMsg = () => false;
-    w.canShareMsg = () => false;
-    w.dayDivider = () => '';
-    new vm.Script(
-      `let activeChannelId = 'dm_argyle';
-       let threadMessages = [];
-       const uploadingBubbles = [];`,
-      { filename: 'messages-globals.js' }
-    ).runInContext(vmc);
-    new vm.Script(helpersSrc, { filename: 'app-messages-helpers.js' }).runInContext(vmc);
+  if (opts.realMessages && opts.realScriptOrder) {
+    w.document.dispatchEvent(new w.Event('DOMContentLoaded', { bubbles: true }));
+  } else if (opts.realMessages) {
+    loadMessagesHelpers();
   }
   return { w, ctx, vmc };
 }
@@ -1396,7 +1407,9 @@ const RUN = {
       outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
     };
 
-    // 2. HTTP 403 -> replaces button with plain warning error, re-enables nothing
+    // 2. HTTP 403 -> replaces button with plain warning error, re-enables nothing,
+    // persists across recent reopen, Messages redraw (even with unchanged server offer),
+    // and opening the second surface.
     w.PwaHome.showCard('day', { date: 'today' }, { offer: offerObj, messageId: 'm-403' });
     await flush();
     ctx.offerMode = 'http_403';
@@ -1408,7 +1421,151 @@ const RUN = {
       hasWarning: !!w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome.is-error.pwa-warning'),
     };
 
-    return { afterNetErr, afterNetRetry, after403, errors: ctx.errors };
+    // Dismiss and reopen from recent -> still no button, warning shown
+    w.PwaHome.dismissCard();
+    await flush();
+    w.document.querySelector('#pwa-home .ah-recent-tile[data-card="day"]').click();
+    await flush();
+    const after403Recent = {
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+      hasWarning: !!w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome.is-error.pwa-warning'),
+    };
+
+    return { afterNetErr, afterNetRetry, after403, after403Recent, errors: ctx.errors };
+  },
+
+  async messages_offer_real_script_order_show_and_http_error_persistence() {
+    const { w, ctx, vmc } = fresh({ realMessages: true, realScriptOrder: true, argyleHome: true });
+    const nowSec = Math.floor(Date.now() / 1000);
+    const makeAppMsg = (id, label) => ({
+      id,
+      sender_member_id: 'argyle',
+      ts: nowSec,
+      body: 'Jordan can cover.',
+      card: {
+        kind: 'app_card',
+        card: 'day',
+        params: { date: 'today' },
+        title: 'Your day',
+        offer: { label, action_type: 'ask_deal', summary: 'Ask Jordan', payload: { event_id: 'ev1' } },
+      },
+    });
+
+    // 1. Accept offer in Messages (real script order: inline script ran BEFORE deferred pwa_built_card.js)
+    const okMsg = makeAppMsg('msg-real-ok', 'Ask Jordan to cover?');
+    ctx.offerCard = JSON.parse(JSON.stringify(okMsg.card));
+    ctx.offerMode = 'done';
+    w.renderThread([okMsg]);
+    await flush();
+    w.document.querySelector('#msg-msg-real-ok .ah-offer-btn').click();
+    await flush();
+
+    // Tap Show WITHOUT injecting an updated server message -> Argyle home shows outcome, no button
+    w.showAppCard(w.document.querySelector('#msg-msg-real-ok [data-app-card]'));
+    await flush();
+    const showAfterAccept = {
+      isOpen: w.PwaHome.isOpen(),
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+    };
+
+    // Redraw Messages from cached threadMessages -> still no button
+    new vm.Script('renderThread(threadMessages);').runInContext(vmc);
+    await flush();
+    const redrawAfterAccept = {
+      buttons: w.document.querySelectorAll('#msg-msg-real-ok .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#msg-msg-real-ok .ah-offer-outcome')?.textContent?.trim() || '',
+    };
+
+    // 2. HTTP 403 in Messages -> Messages redraw (cached AND unchanged server payload) and Show -> no button, warning shown
+    const errMsg = makeAppMsg('msg-real-403', 'Ask Jordan to cover?');
+    const unchangedServerCopy = JSON.parse(JSON.stringify(errMsg));
+    ctx.offerMode = 'http_403';
+    w.PwaHome.close('view');
+    w.renderThread([errMsg]);
+    await flush();
+    w.document.querySelector('#msg-msg-real-403 .ah-offer-btn').click();
+    await flush();
+
+    // Redraw from cached threadMessages -> no button
+    new vm.Script('renderThread(threadMessages);').runInContext(vmc);
+    await flush();
+    const msg403CachedRedraw = {
+      buttons: w.document.querySelectorAll('#msg-msg-real-403 .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#msg-msg-real-403 .ah-offer-outcome')?.textContent?.trim() || '',
+      hasWarning: !!w.document.querySelector('#msg-msg-real-403 .ah-offer-outcome.is-error.pwa-warning'),
+    };
+
+    // Redraw from unchanged server message (server didn't save outcome on 403) -> still no button
+    w.renderThread([JSON.parse(JSON.stringify(unchangedServerCopy))]);
+    await flush();
+    const msg403ServerRedraw = {
+      buttons: w.document.querySelectorAll('#msg-msg-real-403 .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#msg-msg-real-403 .ah-offer-outcome')?.textContent?.trim() || '',
+      hasWarning: !!w.document.querySelector('#msg-msg-real-403 .ah-offer-outcome.is-error.pwa-warning'),
+    };
+
+    // Tap Show to open second surface (Argyle home) -> no button, warning shown
+    w.showAppCard(w.document.querySelector('#msg-msg-real-403 [data-app-card]'));
+    await flush();
+    const msg403SecondSurface = {
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+      hasWarning: !!w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome.is-error.pwa-warning'),
+    };
+
+    // 3. HTTP 403 in Argyle home -> second surface (Messages with unchanged server payload) -> no button, warning shown
+    const homeErrMsg = makeAppMsg('msg-home-403', 'Ask Jordan to cover?');
+    w.PwaHome.showCard('day', { date: 'today' }, { offer: homeErrMsg.card.offer, messageId: 'msg-home-403' });
+    await flush();
+    w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-btn').click();
+    await flush();
+    w.renderThread([JSON.parse(JSON.stringify(homeErrMsg))]);
+    await flush();
+    const home403ToMessages = {
+      buttons: w.document.querySelectorAll('#msg-msg-home-403 .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#msg-msg-home-403 .ah-offer-outcome')?.textContent?.trim() || '',
+      hasWarning: !!w.document.querySelector('#msg-msg-home-403 .ah-offer-outcome.is-error.pwa-warning'),
+    };
+
+    // 4. built_card offer accepted in Messages (real script order) -> Show without server update -> no button
+    const builtMsg = {
+      id: 'msg-built-real-ok',
+      sender_member_id: 'argyle',
+      ts: nowSec + 5,
+      body: 'Summary ready.',
+      card: {
+        kind: 'built_card',
+        header: { label: 'Trip', title: 'Moonkite checklist', line: 'Two items left.' },
+        parts: [{ type: 'note', text: 'Pack rain coats.' }],
+        offer: { label: 'Remind Avery?', action_type: 'add_chore', summary: 'Remind', payload: {} },
+      },
+    };
+    ctx.offerCard = JSON.parse(JSON.stringify(builtMsg.card));
+    ctx.offerMode = 'done';
+    w.PwaHome.close('view');
+    w.renderThread([builtMsg]);
+    await flush();
+    w.document.querySelector('#msg-msg-built-real-ok .ah-offer-btn').click();
+    await flush();
+    w.showBuiltMessageCard(w.document.querySelector('#msg-msg-built-real-ok [data-built-card]'));
+    await flush();
+    const builtShowAfterAccept = {
+      isOpen: w.PwaHome.isOpen(),
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      outcomeText: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent?.trim() || '',
+    };
+
+    // 5. Verify only ONE POST per 403 message_id (no duplicate POSTs)
+    const offerPostIds = ctx.calls.filter(c => c.url === 'ingress/api/me/card_offer').map(c => c.body && c.body.message_id);
+
+    return {
+      showAfterAccept, redrawAfterAccept,
+      msg403CachedRedraw, msg403ServerRedraw, msg403SecondSurface, home403ToMessages,
+      builtShowAfterAccept, offerPostIds,
+      errors: ctx.errors,
+    };
   },
 
   async messages_compact_card_offer_and_render_thread_survival() {
@@ -1587,6 +1744,7 @@ CASES = [
     'ask_context_and_about_line',
     'offer_button_busy_double_tap_outcome_and_redraw',
     'offer_http_error_and_network_error',
+    'messages_offer_real_script_order_show_and_http_error_persistence',
     'messages_compact_card_offer_and_render_thread_survival',
     'notification_landing_on_off_kid_and_unknown',
 ]
@@ -2015,6 +2173,30 @@ def scenario_offer_http_error_and_network_error():
           f"retry after network error failed: {r['afterNetRetry']}")
     check(r['after403'] == {'buttons': 0, 'outcomeText': 'Only a parent can do that.', 'hasWarning': True},
           f"HTTP 403 error path wrong: {r['after403']}")
+    check(r['after403Recent'] == {'buttons': 0, 'outcomeText': 'Only a parent can do that.', 'hasWarning': True},
+          f"HTTP 403 did not persist across recent reopen: {r['after403Recent']}")
+
+
+def scenario_messages_offer_real_script_order_show_and_http_error_persistence():
+    r = _case('messages_offer_real_script_order_show_and_http_error_persistence')
+    if r is None:
+        return
+    check(r['showAfterAccept'] == {
+        'isOpen': True, 'buttons': 0, 'outcomeText': 'Asked Jordan to cover it.',
+    }, f"Show after accepting in Messages (real script order) showed old button: {r['showAfterAccept']}")
+    check(r['redrawAfterAccept'] == {
+        'buttons': 0, 'outcomeText': 'Asked Jordan to cover it.',
+    }, f"Redraw from threadMessages after accepting in Messages restored button: {r['redrawAfterAccept']}")
+    want403 = {'buttons': 0, 'outcomeText': 'Only a parent can do that.', 'hasWarning': True}
+    check(r['msg403CachedRedraw'] == want403, f"403 did not persist in cached Messages redraw: {r['msg403CachedRedraw']}")
+    check(r['msg403ServerRedraw'] == want403, f"403 did not persist across unchanged server redraw: {r['msg403ServerRedraw']}")
+    check(r['msg403SecondSurface'] == want403, f"403 did not persist on Show (second surface): {r['msg403SecondSurface']}")
+    check(r['home403ToMessages'] == want403, f"Argyle home 403 did not persist in Messages: {r['home403ToMessages']}")
+    check(r['builtShowAfterAccept'] == {
+        'isOpen': True, 'buttons': 0, 'outcomeText': 'Asked Jordan to cover it.',
+    }, f"built_card Show after accepting in Messages (real script order) showed old button: {r['builtShowAfterAccept']}")
+    check(r['offerPostIds'].count('msg-real-403') == 1 and r['offerPostIds'].count('msg-home-403') == 1,
+          f"unexpected POST counts for 403 offers: {r['offerPostIds']}")
 
 
 def scenario_messages_compact_card_offer_and_render_thread_survival():

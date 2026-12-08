@@ -990,10 +990,29 @@ html[data-audience="adult"] #pwa-home .ah-main {
   padding: 8px 0 12px;
   overflow: hidden;
 }
+html[data-audience="adult"] #pwa-home .ah-view-greeting {
+  justify-content: flex-start;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+html[data-audience="adult"] #pwa-home .ah-view-greeting::-webkit-scrollbar { display: none; }
+html[data-audience="adult"] #pwa-home .ah-view-greeting::before,
+html[data-audience="adult"] #pwa-home .ah-view-greeting::after {
+  content: '';
+  flex: 1 0 0px;
+}
+html[data-audience="adult"] #pwa-home .ah-view-greeting > * {
+  flex-shrink: 0;
+}
 html[data-audience="adult"] #pwa-home .ah-view-recent {
   justify-content: flex-start;
   padding: 0 20px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
 }
+html[data-audience="adult"] #pwa-home .ah-view-recent::-webkit-scrollbar { display: none; }
 html[data-audience="adult"] #pwa-home .ah-orb-stage {
   display: flex;
   flex-direction: column;
@@ -1142,6 +1161,24 @@ html[data-audience="adult"] #pwa-home .ah-scroll {
   scrollbar-width: none;
 }
 html[data-audience="adult"] #pwa-home .ah-scroll::-webkit-scrollbar { display: none; }
+html[data-audience="adult"] #pwa-home .ah-scroll.has-scroll-more,
+html[data-audience="adult"] #pwa-home .ah-view-greeting.has-scroll-more,
+html[data-audience="adult"] #pwa-home .ah-view-recent.has-scroll-more {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), rgba(0, 0, 0, .45) calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), rgba(0, 0, 0, .45) calc(100% - 18px), transparent 100%);
+}
+html[data-audience="adult"] #pwa-home .ah-scroll.has-scroll-above,
+html[data-audience="adult"] #pwa-home .ah-view-greeting.has-scroll-above,
+html[data-audience="adult"] #pwa-home .ah-view-recent.has-scroll-above {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0px, #000 22px);
+  mask-image: linear-gradient(to bottom, transparent 0px, #000 22px);
+}
+html[data-audience="adult"] #pwa-home .ah-scroll.has-scroll-above.has-scroll-more,
+html[data-audience="adult"] #pwa-home .ah-view-greeting.has-scroll-above.has-scroll-more,
+html[data-audience="adult"] #pwa-home .ah-view-recent.has-scroll-above.has-scroll-more {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0px, #000 22px, #000 calc(100% - 48px), rgba(0, 0, 0, .45) calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0px, #000 22px, #000 calc(100% - 48px), rgba(0, 0, 0, .45) calc(100% - 18px), transparent 100%);
+}
 html[data-audience="adult"] #pwa-home .ah-you-row {
   display: flex;
   justify-content: flex-end;
