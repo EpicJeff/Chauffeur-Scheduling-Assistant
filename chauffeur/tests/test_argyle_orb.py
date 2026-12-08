@@ -1362,6 +1362,53 @@ def scenario_reduced_motion_recovery_restores_mounted_orbs():
           and got_tr['afterRecover']['obs']['ro'] == 1,
           f'recovery after tick-driven teardown failed: {got_tr["afterRecover"]}')
 
+    # 6. The same silent change with the loop already stopped (small idle orb,
+    #    no tick pending): setState and attach must tear down themselves, and
+    #    recovery must use the state stored while reduced.
+    tail_stopped_race = """
+(async () => {
+  const small = window.ArgyleOrb.create({ id: 'tab-argyle', label: 'Tab' });
+  small._cssSize = 44;
+  h.stepFrames(2, 40);
+  const stoppedBefore = !window.ArgyleOrb._stats().loopRunning;
+  h.setReducedMotion(true, true);
+  window.ArgyleOrb.setState(small, 'listening', 0.6);
+  await h.flushAsync();
+  h.stepFrames(60, 17);
+  const viaSetState = {
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+    live: small.classList.contains('argyle-orb-live'),
+  };
+  h.setReducedMotion(false);
+  h.stepFrames(10, 17);
+  const recovered = { state: window.ArgyleOrb.getState(small), live: small.classList.contains('argyle-orb-live') };
+
+  h.setReducedMotion(true, true);
+  const other = window.ArgyleOrb.create({ id: 'send', label: 'Send' });
+  other._cssSize = 40;
+  await h.flushAsync();
+  const viaAttach = { stats: window.ArgyleOrb._stats(), obs: h.observedCount() };
+  console.log(JSON.stringify({ stoppedBefore, viaSetState, recovered, viaAttach }));
+})();
+"""
+    got_sr = run_node_script(
+        NODE_DOM_HARNESS + '\nconst h = makeHarness({ defaultSize: 44 });\n' + js + '\n' + tail_stopped_race
+    )
+    check(got_sr['stoppedBefore'], f'small idle orb loop did not stop before the silent change: {got_sr}')
+    vs = got_sr['viaSetState']
+    check(vs['stats']['attachedOrbs'] == 0 and vs['stats']['contexts'] == 0
+          and vs['obs']['io'] == 0 and vs['obs']['ro'] == 0 and not vs['live']
+          and vs['stats']['fallbackReason'] is None,
+          f'setState seeing reduced motion with a stopped loop kept live state: {vs}')
+    rec = got_sr['recovered']
+    check(rec['live'] and rec['state']['state'] == 'listening' and abs((rec['state']['level'] or 0) - 0.6) < 1e-6,
+          f'recovery lost the state set while reduced: {rec}')
+    va = got_sr['viaAttach']
+    check(va['stats']['attachedOrbs'] == 0 and va['stats']['contexts'] == 0
+          and va['obs']['io'] == 0 and va['obs']['ro'] == 0,
+          f'attach seeing reduced motion with a stopped loop kept live state: {va}')
+
 
 def scenario_the_phone_bar_ends_with_the_orb():
     """The adult tab bar's last slot is the orb, built from the same assets

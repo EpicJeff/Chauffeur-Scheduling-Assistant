@@ -915,10 +915,11 @@ void main(){
         markOrb(el);
         const reduced = isReducedMotion();
         if (reduced || fallbackReason) {
-            if (reduced) hadReducedOrbs = true;
             const stored = readStoredState(el);
             storeState(el, stored.state);
             el.classList?.remove?.('argyle-orb-live');
+            // The media change event may not have arrived yet: tear down here too.
+            if (reduced) enterReducedMotion();
             return el;
         }
         if (hadReducedOrbs) restoreMountedOrbs();
@@ -1003,7 +1004,8 @@ void main(){
         storeLevel(el, normLvl);
         const reduced = isReducedMotion();
         if (reduced || fallbackReason) {
-            if (reduced) hadReducedOrbs = true;
+            // The media change event may not have arrived yet: tear down here too.
+            if (reduced) enterReducedMotion();
             return;
         }
         if (hadReducedOrbs) restoreMountedOrbs();
