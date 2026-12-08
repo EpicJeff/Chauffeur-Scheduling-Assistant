@@ -586,6 +586,7 @@ sending or claiming, and never pass from_member/member_name for them.
     if source == 'voice':
         from services.voice_tools import TOOLS, MUTATIONS
         from services.voice_approval import tool_schema
+        tools = [t for t in tools if t.get('name') != 'show_card']
         if voice_actor:
             from services.agent_tools_v2 import _flat_tool
             declared = {tool['name'] for tool in tools}

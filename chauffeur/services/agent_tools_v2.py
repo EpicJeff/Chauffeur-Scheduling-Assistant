@@ -10130,6 +10130,7 @@ def handle_get_weather(args: dict) -> dict:
 
 
 def handle_show_card(args: dict) -> dict:
+    args = args if isinstance(args, dict) else {}
     line = args.get('line')
     if not isinstance(line, str) or not line.strip():
         return {'status': 'error', 'message': 'show_card needs a line to say with the card.'}
@@ -10605,7 +10606,6 @@ TOOL_HANDLERS = {
     "propose_program": handle_propose_program,
     "get_travel_time": handle_get_travel_time,
     "get_weather": handle_get_weather,
-    "show_card": handle_show_card,
     "start_drive": handle_start_drive,
     "update_drive_status": handle_update_drive_status,
     "get_current_state": handle_get_current_state,

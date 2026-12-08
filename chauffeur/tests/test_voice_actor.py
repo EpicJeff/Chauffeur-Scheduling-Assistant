@@ -218,7 +218,8 @@ class VoiceActorTests(unittest.TestCase):
         reference = self.family_tools('jeff')
         self.say('what needs doing around the house', JEFF, call={'name': 'get_household_tasks', 'arguments': {}})
         offered = set(self.offered[-1])
-        self.assertEqual(offered, reference | set(voice_tools.MUTATIONS) | {'prepare_voice_approval'})
+        self.assertEqual(offered, (reference - {'show_card'}) | set(voice_tools.MUTATIONS) | {'prepare_voice_approval'})
+        self.assertNotIn('show_card', offered, 'speakers have no screen for a card')
         for name in ('add_household_task', 'cancel_event'):
             self.assertIn(name, offered)
             self.assertNotIn(name, voice_tools.TOOLS)
@@ -227,7 +228,8 @@ class VoiceActorTests(unittest.TestCase):
         reference = self.family_tools('ben')
         self.say('what are my chores today please', BEN, call={'name': 'get_kid_tasks', 'arguments': {}})
         offered = set(self.offered[-1])
-        self.assertEqual(offered, reference | set(voice_tools.MUTATIONS) | {'prepare_voice_approval'})
+        self.assertEqual(offered, (reference - {'show_card'}) | set(voice_tools.MUTATIONS) | {'prepare_voice_approval'})
+        self.assertNotIn('show_card', offered, 'speakers have no screen for a card')
         self.assertNotIn('add_routing_rule', offered, 'no admin bridge tools for a child')
 
     def test_child_actor_never_parent_of_record(self):
