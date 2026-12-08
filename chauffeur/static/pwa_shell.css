@@ -88,6 +88,15 @@
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet [data-study-standards] [data-study-standard-remove],
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet [data-study-standards] [data-study-standard-remove]:not(:disabled):hover { margin-left: 0; color: rgb(var(--c-gray-400)); }
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet :is(input, textarea) { min-height: 46px; border: 1px solid rgb(var(--c-gray-800)); border-radius: 8px; background: rgb(var(--c-gray-950)); color: rgb(var(--c-gray-100)); }
+/* These editors use small utility text. The iOS guard's bare textarea/select
+   selectors cannot override those classes; keep their own phone rules at 16px.
+   The emoji picker's later injected ID rule also needs a more specific rule. */
+body #emoji-picker-search,
+:is(#library-container, #projects-container) :is(textarea, select),
+[data-setup-sheet] :is(textarea, select),
+#mw-player,
+.sit-draft,
+#thread-messages select[data-q] { font-size: 16px; }
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet-head { align-items: center; justify-content: space-between; margin-bottom: 5px; }
 :is([data-audience="adult"], [data-child-stage]) :is(.pwa-sheet-head > span, .pwa-sheet-eyebrow) { font-size: 11px; letter-spacing: .09em; text-transform: uppercase; color: rgb(var(--c-gray-400)); }
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet .pwa-sheet-close,
@@ -1849,6 +1858,7 @@ html[data-audience="adult"][data-theme="dark"] .ah-proposal-error {
 }
 html[data-audience="adult"] #pwa-home:not([data-active-card]) :is(.ah-card-host, .ah-sheet-body.ah-sheet-chat) [class*="text-"] { color: var(--pwa-ink); }
 html[data-audience="adult"] #pwa-home:not([data-active-card]) :is(.ah-card-host, .ah-sheet-body.ah-sheet-chat) :is(.text-xs, .text-sm) { font-size: 15px; }
+html[data-audience="adult"] #pwa-home:not([data-active-card]) :is(.ah-card-host, .ah-sheet-body.ah-sheet-chat) :is(input, select, textarea):is(.text-xs, .text-sm) { font-size: 16px; }
 html[data-audience="adult"] #pwa-home:not([data-active-card]) :is(.ah-card-host, .ah-sheet-body.ah-sheet-chat) :is(.text-gray-400, .text-gray-500, .uppercase) { color: var(--pwa-msg-muted); }
 html[data-audience="adult"] #pwa-home:not([data-active-card]) :is(.ah-card-host, .ah-sheet-body.ah-sheet-chat) :is(.bg-gray-800, .bg-gray-700, .bg-violet-900\/40) {
   background: var(--pwa-msg-soft); border-color: var(--pwa-msg-line);
