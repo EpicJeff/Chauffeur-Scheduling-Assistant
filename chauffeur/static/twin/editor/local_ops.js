@@ -1081,7 +1081,7 @@ function applyOne(plan, operation, mutable = false) {
     const site = !operation.building && sitePieces(preview.site?.[operation.list]);
     const piece = list ? building[list].find(p => p.id === operation.id) : site && (operation.id ? site.find(p => p.id === operation.id) : site[operation.index]);
     if (!piece) throw new LocalMissing(`Missing object: ${operation.id || operation.list}`);
-    if (operation.op === 'move_hosted' && !operation.host && !piece.host) return null;
+    if (operation.op === 'move_hosted' && ('host' in operation ? !operation.host : !piece.host)) return null;
     const properties = operation.op === 'move_hosted' ? {
       host: { ...(operation.host || piece.host), ...Object.fromEntries(['at', 'z'].filter(k => k in operation).map(k => [k, operation[k]])) },
       ...('offset' in operation ? { offset: operation.offset } : {}) } : operation.properties;
@@ -1097,7 +1097,8 @@ function applyOne(plan, operation, mutable = false) {
     if (piece.host && building && 'position' in piece) {
       try { piece.position = hostPoint(building, piece.host, piece.offset || 0); } catch { /* Server judges missing hosts. */ }
     }
-    return { plan: preview, building: building?.id || null, level: building?.walls.find(w => w.id === (piece.wall || piece.host?.wall))?.level
+    const opening = building?.openings?.find(p => p.id === piece.host?.opening);
+    return { plan: preview, building: building?.id || null, level: building?.walls.find(w => w.id === (piece.wall || piece.host?.wall || opening?.wall || opening?.host?.wall))?.level
       || building?.rooms.find(r => r.id === (piece.host?.floor || piece.host?.ceiling))?.level
       || building?.roofs?.find(r => r.id === piece.host?.roof)?.level || (!piece.host && piece.level) || building?.levels[0]?.id || null,
       touched: list ? { [list]: [piece.id] } : { site: [operation.list] } };

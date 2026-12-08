@@ -77,7 +77,7 @@ function recordFor(plan, ref, lookup) {
 
 // Returns data and existing per-piece operations; the card submits this entire
 // array to applyBatch once. No selected member or plan record is mutated here.
-export function selectionFields(plan, refs, { getModel = () => null, getFieldLabels = () => ({}), lookup } = {}) {
+export function selectionFields(plan, refs, { getModel = () => null, getFieldLabels = () => ({}), canEdit = () => true, lookup } = {}) {
   if (!refs?.length || new Set(refs.map(ref => ref.kind)).size !== 1) return [];
   const records = refs.map(ref => recordFor(plan, ref, lookup));
   if (records.some(record => !record) || new Set(records.map(record => record.kind)).size !== 1) return [];
@@ -121,7 +121,7 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
       return { op: 'set', building: building.id, [modern ? 'id' : 'piece']: piece.id, field, value };
     }
     const hosted = ['item', 'anchor'].includes(kind);
-    if (hasHostedTilt(record))
+    if (canEdit() && hasHostedTilt(record))
       add('clear_tilt', 'Clear tilt', false, () => objectOperation(record, { pitch: 0, roll: 0 }), { type: 'action' });
     const effectiveKind = kind === 'dormer' && piece.rect ? 'roof' : kind;
     const ordinary = effectiveKind === 'roof' && building.roofs?.some(roof => roof.id === piece.id) && !piece.rect ? [] : ordinaryFields[effectiveKind] || [];

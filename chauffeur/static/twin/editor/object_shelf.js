@@ -36,7 +36,7 @@ export function linkEntityPicker(input, domains = ['light', 'switch', 'input_boo
 }
 
 export function drawClearTilt(host, record, { canEdit, queue, op, report, getRecord = () => record }) {
-  if (!hasHostedTilt(record)) return;
+  if (!canEdit() || !hasHostedTilt(record)) return;
   const clear = document.createElement('button'); clear.type = 'button'; clear.textContent = 'Clear tilt';
   clear.disabled = !canEdit();
   clear.addEventListener('click', () => {

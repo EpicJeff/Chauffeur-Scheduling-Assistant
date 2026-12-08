@@ -62,6 +62,7 @@ export function moveOps(plan, refs, targetKey) {
     else if (r.piece.host?.wall || r.piece.host?.roof) reason = WALL_ROOF;
     else if (targetKey === 'site' && r.piece.host?.ceiling) reason = 'Ceiling pieces cannot go to the site.';
     else if (targetKey !== 'site' && !level) reason = 'That destination is missing.';
+    else if (targetKey !== 'site' && (r.piece.pitch || r.piece.roll)) reason = 'Clear pitch and roll before choosing a host surface.';
     if (reason) { refused.push({ ref, reason }); continue; }
     if (place(r) === targetKey) { selection.push({ ...ref }); continue; }
 

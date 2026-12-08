@@ -57,6 +57,13 @@ await test('named_refusal_is_atomic_and_failure_never_switches_or_selects',async
  await assert.rejects(moveToAction({...r.options,refs:[chair]}).children[0].run(),/save failed/);
  assert.equal(r.calls.length,0);assert.deepEqual(r.selectionStore.members(),[chair]);
 });
+await test('tilt_refusal_names_piece_without_sending_a_batch',async()=>{
+ const r=rig();Object.assign(r.plan.buildings[0].items[0],{name:'Reading chair',pitch:20});
+ await moveToAction({...r.options,refs:[chair]}).children.find(t=>t.label==='House · Ground floor').run();
+ assert.deepEqual(r.calls,[],'no server batch or destination change');
+ assert.deepEqual(r.alerts,['Could not move the selected pieces. Reading chair: Clear pitch and roll before choosing a host surface.']);
+ assert.deepEqual(r.selectionStore.members(),[chair]);
+});
 await test('disabled_reasons_readonly_and_nonmovable_only_selection',async()=>{
  const r=rig();r.plan.buildings[0].items[0].host={wall:'wall'};
  let a=moveToAction({...r.options,refs:[chair]});

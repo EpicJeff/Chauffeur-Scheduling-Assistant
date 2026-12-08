@@ -43,6 +43,8 @@ class TransformFields(unittest.TestCase):
             change_wall = {**slide, 'host': {**piece['host'], 'wall': other}}
             reset = {'op': 'set_object', **target, 'properties': {'pitch': 0, 'roll': 0}}
             moved, _ = twin_model_ops.apply(source, slide)
+            with self.assertRaisesRegex(twin_model_ops.Refused, 'Choose a host surface.'):
+                twin_model_ops.apply(source, {**slide, 'host': None})
             actual = next(p for p in moved['buildings'][0][collection] if p['id'] == pid)
             self.assertEqual((actual['host']['at'], actual['pitch'], actual['roll']), (4.25, 20, -12))
             with self.assertRaisesRegex(twin_model_ops.Refused, 'Clear pitch and roll before choosing a host surface.'):
@@ -67,6 +69,7 @@ const {transformOperation}=await import(file('static/twin/editor/transform_caps.
 const plan=input.plan,b=plan.buildings[0],piece=b[input.collection].find(p=>p.id===input.pid);
 const ref={kind:input.collection==='items'?'item':'anchor',id:piece.id,building:b.id};
 const before=structuredClone(plan),moved=applyLocal(plan,input.slide).plan;
+assert.equal(applyLocal(plan,{...input.slide,host:null}),null,'explicit null host waits for server refusal');
 assert.equal(moved.buildings[0][input.collection].find(p=>p.id===piece.id).host.at,4.25);
 const gizmo=transformOperation(plan,ref,{move:[.25,0,0]});
 assert.equal(gizmo.op,'move_hosted');assert.ok(applyLocal(plan,gizmo));
@@ -137,6 +140,23 @@ for(const c of input.cases) {
 }
 console.log('PASS wall/floor/ceiling/roof/ground identity, offsets and gizmo/group refusals');
 """, {'root': ROOT.as_posix(), 'cases': cases})
+        self.assertEqual(code, 0, output)
+
+    def test_opening_hosted_anchor_preview_uses_opening_wall_level(self):
+        code, output = run_node(PRELUDE + r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const plan={buildings:[{id:'b',levels:[{id:'lower'},{id:'upper'}],rooms:[],roofs:[],items:[],
+ walls:[{id:'upper-wall',level:'upper'}],openings:[{id:'window',wall:'upper-wall'}],
+ anchors:[{id:'anchor',host:{opening:'window'},offset:0}]}],site:{}};
+const before=structuredClone(plan);
+const preview=applyLocal(plan,{op:'move_hosted',building:'b',id:'anchor',offset:.25});
+assert.equal(preview.level,'upper','opening host resolves through its wall, not first level');
+assert.equal(preview.plan.buildings[0].anchors[0].offset,.25);
+assert.deepEqual(preview.plan.buildings[0].anchors[0].host,{opening:'window'});
+assert.deepEqual(preview.touched,{anchors:['anchor']});
+assert.deepEqual(plan,before,'preview preserves input');
+console.log('PASS opening-hosted anchor level');
+""", {'root': ROOT.as_posix()})
         self.assertEqual(code, 0, output)
 
     def test_linked_hosted_anchor_can_only_clear_tilt(self):
