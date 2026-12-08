@@ -21,11 +21,12 @@ const house=ss=>({id:'b',base:0,position:[0,0],rotation:0,
  levels:[{id:'L1',elevation:0,ceiling:10,outline:rect(0,0,22,24)}],walls:[],rooms:[],openings:[],roofs:[],
  roof:{sections:ss,flags:[],extensions:[]},porches:[],stairs:[],fixtures:[],items:[],anchors:[],lights:[]});
 async function build(b){const out=G.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{viewing:true});await out.ready;return out;}
-function pieceTriangles(out,bid,id,domain=null){
+function pieceTriangles(out,bid,id,domain=null,materialName=null){
  const result=[];
  for(const o of out.pieces.get(`${bid}:${id}`)||[]){
   if(!o.isMesh||o.layers.isEnabled(31))continue;
   if(domain&&o.parent?.name!==`${bid}:${domain}`)continue;
+  if(materialName&&o.material.name!==materialName)continue;
   const g=o.geometry,p=g.attributes.position,ii=g.index?.array||Array.from({length:p.count},(_,i)=>i);
   const ranges=o.userData.snapRanges?.filter(r=>r.pieceId===id)||[{start:0,count:ii.length}];
   for(const r of ranges)for(let t=r.start;t<r.start+r.count;t+=3)
@@ -228,6 +229,55 @@ await test('wall-only opening patches skip lower layers; gable proxies compute t
   await out.ready;assert.equal(globalThis.__roofLayerPasses,gableSections?.size?1:0);
  }
 });
+await test('consecutive wall-only patches reuse envelope and storey positions, then lazily cache gable layers',async()=>{
+ const b=shallowBay();
+ b.walls=[{id:'wall',from:[0,1],to:[0,25],level:'L1',height:10,thickness:.5,exterior:true}];
+ const p={buildings:[b],site:{},materials:{}};
+ const patch=(openingRoofContext,gableSections=null)=>G.buildOpeningPatch(p,b,['wall'],{materials:{}},'low',
+  {viewing:true,gableSections,openingRoofContext});
+ globalThis.__roofEnvelopeCalls=0;
+ const first=patch(null);await first.ready;
+ const context=first.openingRoofContexts.get(b.id);
+ assert.ok(globalThis.__roofEnvelopeCalls>0);assert.equal(context.roofLayers,null);
+ assert.ok(context.storeyPositions.has('L1'),'first patch cached the wall storey');
+ globalThis.__roofEnvelopeCalls=0;
+ const second=patch(context);await second.ready;
+ const warm=second.openingRoofContexts.get(b.id);
+ assert.equal(globalThis.__roofEnvelopeCalls,0,'wall drag frame is entirely cached');
+ assert.equal(warm.envelope,context.envelope);
+ assert.equal(warm.storeyPositions.get('L1'),context.storeyPositions.get('L1'));
+ globalThis.__roofEnvelopeCalls=0;
+ const gable=patch(warm,new Set(['front']));await gable.ready;
+ assert.equal(globalThis.__roofEnvelopeCalls,1,'only the missing lower-layer pass runs');
+ assert.ok(warm.roofLayers,'lazy layers are stored back on the supplied context');
+ globalThis.__roofEnvelopeCalls=0;
+ const again=patch(warm,new Set(['front']));await again.ready;
+ assert.equal(globalThis.__roofEnvelopeCalls,0,'subsequent gable patch reuses lazy layers');
+});
+await test('shallow bay fascia and true L rake reach the wall without entering another roof slab',async()=>{
+ if(input.noCarry)return; // The intentional roof mutation removes the supporting edge.
+ for(const [b,id,axis,line,along,wall,shelteredEnd] of [[shallowBay(),'bay',0,5,1,1,0],[trueL(),'wing',1,15,0,20,21]]){
+  const out=await build(b),tris=pieceTriangles(out,b.id,id,null,'trim');
+  assert.ok(tris.length,'painted trim is drawn');
+  const edge=tris.filter(t=>t.every(p=>Math.abs(p[axis]-line)<.03));
+  assert.ok(edge.some(t=>t.some(p=>Math.abs(p[along]-wall)<1e-4)),'trim reaches bearing wall');
+  const sections=out.roofSurfaces.get(b.id).sections;
+  const own=sections.find(s=>s.id===id);
+  for(const f of [.1,.3,.5,.7,.9]){
+   const run=wall+(shelteredEnd-wall)*f,p=[];p[axis]=line;p[along]=run;
+   const z=Math.min(...R.planes(own).map(q=>q[0]*p[0]+q[1]*p[1]+q[2]))-.15;
+   assert.ok(edge.some(t=>triCovers2D(t.map(p=>[p[along],p[2]]),run,z)),'paint covers the whole sheltered band');
+  }
+  for(const tri of tris)for(let u=0;u<=10;u++)for(let v=0;v<=10-u;v++){
+   const p=[0,1,2].map(k=>tri[0][k]*(1-(u+v)/10)+tri[1][k]*u/10+tri[2][k]*v/10);
+   for(const other of sections){
+    if(other.id===id)continue;
+    const z=R.sectionHeight(other,p[0],p[1]);
+    assert.ok(z===null||p[2]>=z-1e-4||p[2]<=z-.25+1e-4,'trim clears '+other.id+' solid');
+   }
+  }
+ }
+});
 await test('shed against a taller wall is closed',async()=>{
  const b=house([roof('shed',[0,0,8,12],{kind:'shed',low_side:'x1',pitch:3,plate:8,overhang:0,
   support:{kind:'bracket',count:0}})]);
@@ -373,7 +423,8 @@ await test('ordinary buildings without dormers skip per-section dormer scan and 
  assert.equal(globalThis.__roofProfile.dormerParentsMap?.[1],1,'still one dormer parent lookup per building with dormers');
  const clipCalls=globalThis.__roofProfile.clipTrianglesAboveSections?.[1]||0;
  assert.ok(clipCalls>0&&clipCalls<=4,'only the dormer section invokes triangle clipping');
- assert.equal(globalThis.__roofProfile.createSectionClipper?.[1],clipCalls+1,'gutter clipper built once per dormer parent list across segments and spouts');
+ const trimCalls=globalThis.__roofProfile.clipTrianglesOutsideSlabs?.[1]||0;
+ assert.equal(globalThis.__roofProfile.createSectionClipper?.[1],clipCalls+trimCalls+1,'one clipper per triangle batch and one shared gutter clipper per dormer parent list');
 });
 await test('SKIPPED patio shed over gable eave: expected covered-roof gap task 3',async()=>{
  const b=house([roof('main',[0,0,30,20],{pitch:11,plate:10,gutters:{x1:true}}),
@@ -434,15 +485,17 @@ if __name__ == '__main__':
     base_roof_src = (ROOT / 'static/twin/twin_roof.js').read_text(encoding='utf-8')
     needle = 'if (floor !== null) for (let j = 0; j < sections.length; j++)'
     assert base_roof_src.count(needle) == 1
+    bearing_needle = 'for (const line of insideEdges(bearing)) interiorBelow = clip(interiorBelow, line);'
+    assert base_roof_src.count(bearing_needle) == 1
     for no_carry in (False, True):
         # Mutation only in Node's in-memory module loader: saved production
         # code stays untouched. Remove the roof contact and its carry together:
         # the surviving roof alone now closes the owner's old horizontal rays.
         roof_src = base_roof_src.replace(needle, 'if (false) for (let j = 0; j < sections.length; j++)') if no_carry else base_roof_src
         if no_carry:
-            roof_src = roof_src.replace('for (const line of insideEdges(bearing)) interiorBelow = clip(interiorBelow, line);', '')
+            roof_src = roof_src.replace(bearing_needle, '')
         roof_src = roof_src.replace('export function roofEnvelope(sections, options) {',
-            'export function roofEnvelope(sections, options) { if(options?.retainLower) globalThis.__roofLayerPasses=(globalThis.__roofLayerPasses||0)+1;')
+            'export function roofEnvelope(sections, options) { globalThis.__roofEnvelopeCalls=(globalThis.__roofEnvelopeCalls||0)+1; if(options?.retainLower) globalThis.__roofLayerPasses=(globalThis.__roofLayerPasses||0)+1;')
         profiled, _ = instrument({'static/twin/twin_roof.js': roof_src})
         payload.update(noCarry=no_carry, roofSources=profiled)
         print('NEGATIVE CONTROL (bearing restriction and carry removed in memory)' if no_carry else 'NORMAL BUILD')

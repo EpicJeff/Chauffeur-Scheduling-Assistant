@@ -422,7 +422,9 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
     for (let i = 0; i < clipped.length; i++) {
       const a = clipped[i], b = clipped[(i + 1) % clipped.length];
       const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (length < 1e-6 || !keepEdgeStrips && nearBoundary(a, b)) continue;
+      // A long boundary edge can cross an interior opening in a concave room.
+      // Filter the paired overlap below, where that opening is its own interval.
+      if (length < 1e-6) continue;
       const forward = (b[0] - a[0]) / length > 1e-5
         || (Math.abs(b[0] - a[0]) / length <= 1e-5 && b[1] > a[1]) ? 1 : -1;
       const dx = forward * (b[0] - a[0]) / length, dy = forward * (b[1] - a[1]) / length;

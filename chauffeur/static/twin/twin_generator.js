@@ -40,6 +40,7 @@ import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
 import { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
+import { clipTrianglesOutsideSlabs } from './twin_roof.js';
 export { FT } from './twin_light_math.js';
 export { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
 export const PICK_LAYER = 31;
@@ -1456,7 +1457,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const ctxKey = roofContextKey();
       const neededLevels = ordered.filter(l => (b.walls || []).some(w => openingWalls.has(w.id) && w.level === l.id));
       const storeyPositions = new Map();
-      if (openingRoofContext && openingRoofContext.key === ctxKey && openingRoofContext.roofLayers) {
+      const cachedContext = openingRoofContext?.key === ctxKey ? openingRoofContext : null;
+      if (cachedContext) {
         envelope = openingRoofContext.envelope;
         roofLayers = openingRoofContext.roofLayers;
         for (const [lid, pos] of openingRoofContext.storeyPositions) storeyPositions.set(lid, pos);
@@ -1466,14 +1468,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         yield 'roof-envelope';
         envelope = roofEnvelope(sections, { materialKey: roofIdentity, interior }).walled;
         roofLayers = null;
-        // Only patched roof records need lower layers for their pick proxies.
-        // Wall-only patches use envelope and analytic gable contacts.
-        if (gableSections?.size) {
-          const cuts = sections.map(s => ordered.filter(l => l.elevation >= s.plate)
-            .flatMap(l => floorCutters.get(l.id)));
-          yield 'roof-layers';
-          roofLayers = roofEnvelope(sections, { retainLower: true, exclude: cuts, materialKey: roofIdentity, interior }).walled;
-        }
+      }
+      // Wall-only contexts are useful cache hits even before a gable needs layers.
+      if (gableSections?.size && !roofLayers) {
+        floorCutters ||= roofFloorCutters(b);
+        interior ||= roofInteriors(ordered, floorCutters);
+        const cuts = sections.map(s => ordered.filter(l => l.elevation >= s.plate)
+          .flatMap(l => floorCutters.get(l.id)));
+        yield 'roof-layers';
+        roofLayers = roofEnvelope(sections, { retainLower: true, exclude: cuts, materialKey: roofIdentity, interior }).walled;
+        if (cachedContext) cachedContext.roofLayers = roofLayers;
       }
       allRoofLayers = roofLayers && { ...roofLayers, section: supportedSections.length
         ? Int32Array.from(roofLayers.section, i => sectionIndices[i]) : roofLayers.section };
@@ -2665,7 +2669,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const highEnd = rect[highAxis + (highSign > 0 ? 2 : 0)];
       // Keep authored perimeter trim except the buried high edge. Add only the
       // new rake segments from the slab, without moving closed-end framing.
-      const trimSources = grownSupported ? [[assembly, false], [visibleRoof, true]] : [[visibleRoof, false]];
+      // Gutters and rain keep the exposed envelope: upper eaves shelter this band.
+      const trimSources = grownSupported ? [[assembly, false], [visibleRoof, true]] : [[supported ? visibleRoof : roofLayers, false]];
       for (const [trimRoof, strip] of trimSources) {
         for (let t = 0; !bare && t < trimRoof.section.length; t++) {
           if (trimRoof.section[t] !== index) continue;
@@ -2692,7 +2697,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               const mid = [(edgeA[0] + edgeC[0]) / 2, (edgeA[1] + edgeC[1]) / 2];
               mid[axis] += sign * 1e-4;
               const outside = heightAt(supported && joined ? assemblyCutters : sections, ...(section.roof_frame ? roofPoint(section,mid) : mid));
-              if (outside !== null && outside >= (a[2] + c[2]) / 2 - 1e-3) continue;
+              if (supported && outside !== null && outside >= (a[2] + c[2]) / 2 - 1e-3) continue;
               // Keep the finish just proud of the solid shell's edge so the
               // roof and trim materials never occupy the same vertical plane.
               const proud = p => section.roof_frame
@@ -2703,7 +2708,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           }
         }
       }
-      const drawnTrim = dormerParents ? clipTrianglesAboveSections(trim, dormerParents) : trim;
+      const clearTrim = !supported && joined ? clipTrianglesOutsideSlabs(trim,
+        sections.filter(other => other !== section), ROOF_THICKNESS) : trim;
+      const drawnTrim = dormerParents ? clipTrianglesAboveSections(clearTrim, dormerParents) : clearTrim;
       if (drawnTrim.length) mesh(roofGroup, roofGeometry(drawnTrim), kindMat('fascia', section), null, null, kindRef('fascia', section));
       const wallCover = (index, axis, sign, end) => supportingWalls.flatMap(({ w, l, outward, dx, dy, panels }) => {
         const s = sections[index], along = 1 - axis;

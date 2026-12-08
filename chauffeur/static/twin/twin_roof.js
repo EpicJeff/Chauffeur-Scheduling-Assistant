@@ -693,9 +693,9 @@ export function roofValleyEdge(section, a, b, sections, inset = 0) {
 }
 
 /** Build a reusable clipper that removes 3D triangle regions below any covering
- * section's top surface (building-local plan feet). Returns null if unchanged,
- * or an array of surviving barycentric (u, v) polygons. */
-export function createSectionClipper(covers) {
+ * section's top surface, or inside its slab when thickness is supplied
+ * (building-local plan feet). Returns null if unchanged, or surviving (u, v) polygons. */
+export function createSectionClipper(covers, { thickness = null } = {}) {
   if (!covers?.length) return null;
   const coverFaces = covers.flatMap(s => sectionFaces(s, 0).map(f => ({
     ...f,
@@ -740,6 +740,8 @@ export function createSectionClipper(covers) {
       } else {
         below = clip(below, [pu, pv, ea]);
       }
+      // Decorative trim can pass under a slab, but must not intersect its solid.
+      if (below.length && thickness !== null) below = clip(below, [-pu, -pv, thickness - ea]);
       if (below.length) {
         clipped = true;
         pieces = pieces.flatMap(piece => subtract(piece, below));
@@ -753,8 +755,17 @@ export function createSectionClipper(covers) {
 /** Clip 3D triangle positions (flat x,y,z array in building-local feet) so
  * nothing remains below any covering section's top surface. Preserves winding. */
 export function clipTrianglesAboveSections(positions, covers) {
+  return clipSectionTriangles(positions, covers);
+}
+
+/** Painted roof trim may pass below another roof, but never through its slab. */
+export function clipTrianglesOutsideSlabs(positions, covers, thickness = .25) {
+  return clipSectionTriangles(positions, covers, { thickness });
+}
+
+function clipSectionTriangles(positions, covers, options) {
   if (!positions.length || !covers?.length) return positions;
-  const clipTri = createSectionClipper(covers);
+  const clipTri = createSectionClipper(covers, options);
   if (!clipTri) return positions;
   const output = [];
   for (let i = 0; i < positions.length; i += 9) {

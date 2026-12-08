@@ -1630,6 +1630,23 @@ await test('household_slab_corner_contact_has_no_tilted_triangles',async()=>{
   assert.equal(r.tilted,0);assert.equal(r.twoSided,0);assert.equal(r.belowFloor,0);near(r.maxZ,20,1e-4);
  }
 });
+await test('concave_room_closes_slab_step_into_lower_wing_under_upper_eave',async()=>{
+ // A nearly collinear wall above the opening puts both ends and the midpoint
+ // of the slab's long edge near the outline, while y=4..6 is inside the room.
+ const polygon=[[0,0],[10,0],[10,4],[14,4],[14,20],[10,20],[10,16],[9.995,6],[4,6],[4,4],[0,4]];
+ const p=simplePlan({
+  levels:[{id:'L1',elevation:0,ceiling:10,outline:polygon},
+   {id:'L2',elevation:10.82,ceiling:8,outline:square(0,0,10,16)}],
+  rooms:[{id:'concave',level:'L1',polygon,state:'settled'}],
+  roofSections:[gable({rect:[0,0,10,16],plate:18.82,level:'L2',overhang:1}),
+   gable({id:'wing',roof:'wing',kind:'shed',low_side:'y0',pitch:3,rect:[10,4,14,20],plate:9.8,overhang:1})],
+ });
+ const rows=await ceilingProbe(p);
+ assertUnderSlopeNormalRoofs(rows);assertBulkheads(rows);
+ assert.ok(rows.some(r=>r.domain==='a:L2'),'slab owns part of the concave room');
+ assert.ok(rows.some(r=>r.domain==='a:roof'),'lower wing owns the other part');
+ assert.ok(rows.reduce((s,r)=>s+r.bulkheads,0)>0,'the interior opening has a closing face');
+});
 await test('owner_export_ceilings_match_slope_normal_undersides',async()=>{
  if(!input.owner){console.log('SKIP owner export absent; set TWIN_OWNER_EXPORT');return;}
  const rows=await ceilingProbe(input.owner);
