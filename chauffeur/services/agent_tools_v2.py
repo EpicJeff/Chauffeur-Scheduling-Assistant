@@ -8108,6 +8108,14 @@ _OFFER_SCHEMA = {'type': 'object', 'properties': {
     'required': ['label', 'action_type', 'summary', 'payload']}
 
 
+def _offer_schema_extra(schema):
+    # Optional[dict] owns the nullable union. Describe only its object branch
+    # so null remains valid and object requirements do not leak onto the union.
+    for branch in schema['anyOf']:
+        if branch.get('type') == 'object':
+            branch.update(_OFFER_SCHEMA)
+
+
 class ShowCardTool(BaseModel):
     __doc__ = ("Show one of the phone app's cards with a short line. Use a card "
                "whenever one fits the question; answer in words alone when none does. Cards:\n"
@@ -8115,7 +8123,7 @@ class ShowCardTool(BaseModel):
     card: str = Field(..., json_schema_extra={'enum': app_cards.CARD_IDS})
     params: dict = Field(default_factory=dict)
     line: str = Field(..., description="One or two plain sentences to say with the card.")
-    offer: Optional[dict] = Field(None, description=_OFFER_DESCRIPTION, json_schema_extra=_OFFER_SCHEMA)
+    offer: Optional[dict] = Field(None, description=_OFFER_DESCRIPTION, json_schema_extra=_offer_schema_extra)
 
 
 class ComposeCardTool(BaseModel):
@@ -8123,7 +8131,7 @@ class ComposeCardTool(BaseModel):
                + built_cards.tool_description() + ' Fill it from the tools you just ran.')
     card: dict = Field(...)
     line: str = Field(..., description="One or two plain sentences to say with the card.")
-    offer: Optional[dict] = Field(None, description=_OFFER_DESCRIPTION, json_schema_extra=_OFFER_SCHEMA)
+    offer: Optional[dict] = Field(None, description=_OFFER_DESCRIPTION, json_schema_extra=_offer_schema_extra)
 
 
 class GetTravelTimeTool(BaseModel):

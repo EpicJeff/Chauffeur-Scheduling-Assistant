@@ -91,11 +91,18 @@ SOURCE_SHAPES = {
 
 
 def message_for_viewer(message, viewer):
-    """Retain the reply text, withholding adult-built content from other viewers."""
+    """Withhold adult-built content and scope offers to the personal DM owner."""
     from services.agent_router import _is_admin_member
     if (message and (message.get('card') or {}).get('kind') == 'built_card'
             and not _is_admin_member(viewer)):
         return {**message, 'card': None}
+    card = (message or {}).get('card') or {}
+    if card.get('kind') in ('app_card', 'built_card') and 'offer' in card:
+        from services import storage
+        channel = storage.get_channel(message.get('channel_id')) or {}
+        if (not _is_admin_member(viewer) or channel.get('kind') != 'dm'
+                or set(channel.get('member_ids') or []) != {viewer.get('id'), 'argyle'}):
+            return {**message, 'card': {key: value for key, value in card.items() if key != 'offer'}}
     return message
 
 

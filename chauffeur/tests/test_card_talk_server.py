@@ -113,7 +113,8 @@ class CardTalkServerTests(unittest.TestCase):
             with self.subTest(handler=handler.__name__):
                 res = handler({**args, 'offer': offer()}, actor=self.actor)
                 self.assertEqual(res['card']['offer'], card_talk.validate_offer(offer()))
-                self.assertEqual(built_cards.message_for_viewer({'card': res['card']}, self.actor)['card'], res['card'])
+                self.assertEqual(built_cards.message_for_viewer(
+                    {'card': res['card'], 'channel_id': self.dm['id']}, self.actor)['card'], res['card'])
                 for actor in ({'id': 'helper', 'role': 'helper'}, {'id': 'guest', 'role': 'guest'}, None):
                     res = handler({**args, 'offer': offer()}, actor=actor)
                     self.assertEqual(res['status'], 'success')
@@ -135,8 +136,12 @@ class CardTalkServerTests(unittest.TestCase):
                            ('compose_card', {'card': built(), 'line': 'Notes', 'offer': offer()})):
             schema = tools.TOOL_SCHEMAS[name]
             prop = schema['properties']['offer']
-            self.assertEqual(prop['type'], 'object')
-            self.assertEqual(set(prop['properties']), {'label', 'action_type', 'summary', 'payload'})
+            self.assertNotIn('type', prop)
+            self.assertNotIn('required', prop)
+            obj = next(branch for branch in prop['anyOf'] if branch.get('type') == 'object')
+            self.assertEqual(set(obj['properties']), {'label', 'action_type', 'summary', 'payload'})
+            self.assertEqual(set(obj['required']), {'label', 'action_type', 'summary', 'payload'})
+            self.assertIn({'type': 'null'}, prop['anyOf'])
             self.assertNotIn('offer', schema['required'])
             self.assertIn('yes/no question', prop['description'])
             for actor in (self.actor, {'id': 'helper', 'role': 'helper'}):
@@ -181,6 +186,64 @@ class CardTalkServerTests(unittest.TestCase):
         self.assertTrue(all(r.status_code == 200 for r in responses))
         self.assertTrue(all(r.json() == responses[0].json() for r in responses))
         create.assert_called_once(); act.assert_called_once()
+        self.assertEqual(main._card_offer_locks, {})
+
+    def test_offer_refreshes_only_after_a_dirty_action(self):
+        for dirty in (True, False):
+            with self.subTest(dirty=dirty):
+                mid = 'dirty-' + str(dirty)
+                self.message(mid=mid)
+                with patch.object(chat_actions, 'create_action_proposal', return_value={
+                        'status': 'success', 'proposal_id': 'prop1'}), \
+                        patch.object(storage, 'update_action_proposal'), \
+                        patch.object(chat_actions, 'act_on_proposal', return_value={
+                            'status': 'success', 'message': 'Done', 'schedule_dirty': dirty}), \
+                        patch.object(main, '_push_message_event'), \
+                        patch.object(main, 'trigger_background_refresh') as refresh:
+                    first = self.tap(mid)
+                    self.assertEqual(first.status_code, 200, first.text)
+                    self.assertEqual(refresh.call_count, int(dirty))
+                    refresh.reset_mock()
+                    self.assertEqual(self.tap(mid).json(), first.json())
+                    refresh.assert_not_called()
+                self.assertEqual(main._card_offer_locks, {})
+
+    def test_offer_lock_is_reclaimed_when_reload_fails(self):
+        msg = self.message()
+        with patch.object(storage, 'get_chat_message', side_effect=[msg, None]):
+            self.assertEqual(self.tap().status_code, 404)
+        self.assertEqual(main._card_offer_locks, {})
+
+    def test_mentions_store_offers_only_in_personal_dm_without_mutating_card(self):
+        group = {'id': 'group', 'kind': 'group', 'member_ids': ['robin', 'ellis', 'argyle']}
+        storage.chat_channels_table.insert(group)
+        for card in (tools.handle_show_card({'card': 'day', 'line': 'Today', 'offer': offer()},
+                                           actor=self.actor)['card'],
+                     tools.handle_compose_card({'card': built(), 'line': 'Notes', 'offer': offer()},
+                                              actor=self.actor)['card']):
+            for channel in (self.family, group, self.dm):
+                with self.subTest(kind=card['kind'], channel=channel['id']), \
+                        patch.object(agent_router, 'process_agent_request', return_value={
+                            'message': 'Here it is', 'card': card}), \
+                        patch.object(main, '_fanout_message_notifications'), \
+                        patch.object(main, '_push_message_event'):
+                    main._run_argyle_mention(channel, self.actor, '@argyle show it')
+                stored = storage.get_channel_messages(channel['id'])[-1]
+                self.assertEqual('offer' in stored['card'], channel == self.dm)
+                self.assertIn('offer', card)
+
+    def test_message_boundaries_strip_offers_except_for_dm_owner(self):
+        for card in ({'kind': 'app_card', 'card': 'day', 'offer': offer()},
+                     {**built_cards.message_card(built()), 'offer': offer()}):
+            for channel in (self.dm, self.family):
+                msg = {'channel_id': channel['id'], 'card': card, 'body': 'Here it is'}
+                for viewer in (self.actor, storage.get_member('ellis'), storage.get_member('child'), None):
+                    with self.subTest(kind=card['kind'], channel=channel['id'], viewer=viewer):
+                        shown = built_cards.message_for_viewer(msg, viewer)
+                        self.assertEqual('offer' in (shown['card'] or {}),
+                                         channel == self.dm and viewer == self.actor)
+                        self.assertEqual(shown['body'], msg['body'])
+                        self.assertIn('offer', card)
 
     def test_offer_denies_invalid_actor_message_and_channel(self):
         self.assertEqual(auth.resolve('POST', '/api/me/card_offer'), auth.SIGNED_IN)
@@ -243,6 +306,23 @@ class CardTalkServerTests(unittest.TestCase):
                 self.assertEqual(r.status_code, 200, r.text)
                 self.assertEqual(render.call_args.args[1]['id'], 'robin')
                 self.assertEqual(r.json()['card']['kind'], 'built_card')
+
+    def test_tokenless_react_and_edit_withhold_built_cards_in_audit_mode(self):
+        msg = self.message(sender='robin', card=built_cards.message_card(built()))
+        with patch.object(auth, 'enforcing', return_value=False), \
+                patch.object(main, '_push_message_event'), \
+                patch.object(main, '_acting_id', wraps=main._acting_id) as acting:
+            r = self.client.get(f"/api/channels/{self.dm['id']}/messages?member_id=robin")
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertIsNone(r.json()[-1]['card'])
+            for method, url, body in (
+                    ('POST', f"/api/messages/{msg['id']}/react", {'member_id': 'robin', 'emoji': 'x'}),
+                    ('PATCH', f"/api/messages/{msg['id']}", {'member_id': 'robin', 'body': 'Updated notes'})):
+                acting.reset_mock()
+                r = self.client.request(method, url, json=body)
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertIsNone(r.json()['card'])
+                self.assertEqual([c.args[1] for c in acting.call_args_list], ['robin', None])
 
 
 class CardPushTests(unittest.TestCase):

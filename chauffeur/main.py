@@ -88,7 +88,7 @@ from solver import matcher
 from fastapi.templating import Jinja2Templates
 from fastapi import Request
 import asyncio
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from fastapi.responses import RedirectResponse
 from fastapi.encoders import jsonable_encoder
 import os
@@ -12838,7 +12838,7 @@ def keep_card(body: dict, request: Request):
     # A reply's card has server-owned metadata. Revalidate its content without
     # changing the strict model-input contract in built_cards.validate.
     if isinstance(raw, dict) and raw.get('kind') == 'built_card':
-        raw = {k: v for k, v in raw.items() if k not in ('kind', 'as_of')}
+        raw = {k: v for k, v in raw.items() if k not in ('kind', 'as_of', 'offer')}
     try:
         card = built_cards.validate(raw, member_ids={m['id'] for m in storage.get_all_members()})
         if not built_cards.keepable(card):
@@ -12923,8 +12923,25 @@ _card_offer_locks = {}
 _card_offer_locks_guard = _notif_threading.Lock()
 
 
+@contextmanager
+def _card_offer_lock(message_id):
+    # Count holders and waiters before acquiring, so eviction cannot give a
+    # third tap a different lock while a second tap still waits on this one.
+    with _card_offer_locks_guard:
+        entry = _card_offer_locks.setdefault(message_id, [_notif_threading.Lock(), 0])
+        entry[1] += 1
+    try:
+        with entry[0]:
+            yield
+    finally:
+        with _card_offer_locks_guard:
+            entry[1] -= 1
+            if not entry[1]:
+                del _card_offer_locks[message_id]
+
+
 @app.post('/api/me/card_offer')
-def card_offer(body: dict, request: Request):
+def card_offer(body: dict, request: Request, background_tasks: BackgroundTasks):
     from copy import deepcopy
     from services import built_cards, chat_actions
     actor = _built_card_actor(request)
@@ -12951,9 +12968,7 @@ def card_offer(body: dict, request: Request):
     message, channel = load()
     if message['card']['offer'].get('outcome'):
         return response(message)
-    with _card_offer_locks_guard:
-        lock = _card_offer_locks.setdefault(message_id, _notif_threading.Lock())
-    with lock:
+    with _card_offer_lock(message_id):
         # Reload after acquiring the lock: another tap may have just finished.
         message, channel = load()
         if message['card']['offer'].get('outcome'):
@@ -12970,6 +12985,8 @@ def card_offer(body: dict, request: Request):
                 proposal_id = result['proposal_id']
                 storage.update_action_proposal(proposal_id, {'channel_id': channel['id']})
                 result = chat_actions.act_on_proposal(proposal_id, 'approve', actor)
+                if result.get('schedule_dirty'):
+                    background_tasks.add_task(trigger_background_refresh)
                 status = ('pending' if result.get('status') in ('pending', 'waiting_choice')
                           else 'done' if result.get('status') == 'success' else 'error')
             outcome = {'status': status, 'message': result.get('message') or 'The action could not be completed.',
@@ -20878,6 +20895,8 @@ def _run_argyle_mention(channel: dict, sender: dict, body: str, message_id: str 
                                     focus_key=f"channel:{channel.get('id')}" if channel.get('id') else None)
         reply = (res or {}).get("message") or "Sorry — I couldn't work that out."
         card = res.get("card")
+        if card and not personal_dm and 'offer' in card:
+            card = {key: value for key, value in card.items() if key != 'offer'}
         if res.get("schedule_dirty"):
             trigger_background_refresh()
     except app_voice.Stopped as e:
@@ -21071,7 +21090,8 @@ def react_to_message(message_id: str, req: ReactRequest, request: Request = None
     recipients = channel.get('member_ids') if channel.get('kind') in ('dm', 'group') else None
     _push_message_event(msg['channel_id'], recipients)
     from services.built_cards import message_for_viewer
-    return message_for_viewer(msg, storage.get_member(_acting_id(request, req.member_id)))
+    viewer_id = _acting_id(request, None)
+    return message_for_viewer(msg, storage.get_member(viewer_id) if viewer_id else None)
 
 class MessageEditRequest(BaseModel):
     member_id: str
@@ -21165,7 +21185,8 @@ def edit_message(message_id: str, req: MessageEditRequest, request: Request = No
     recipients = channel.get('member_ids') if channel.get('kind') in ('dm', 'group') else None
     _push_message_event(msg['channel_id'], recipients)
     from services.built_cards import message_for_viewer
-    return message_for_viewer(updated, storage.get_member(_acting_id(request, req.member_id)))
+    viewer_id = _acting_id(request, None)
+    return message_for_viewer(updated, storage.get_member(viewer_id) if viewer_id else None)
 
 @app.get("/api/presence/moments")
 def get_presence_moments(hours: float = 12, limit: int = 12):
