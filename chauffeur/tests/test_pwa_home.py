@@ -2373,6 +2373,167 @@ const RUN = {
       errors: a.ctx.errors.concat(b.ctx.errors),
     };
   },
+
+  async visual_viewport_keyboard_inset_focus_blur_noise_and_missing() {
+    // 1. Stubbed visualViewport (EventTarget with height/offsetTop)
+    const a = fresh();
+    let vvHeight = 844;
+    let vvOffsetTop = 0;
+    let addCount = 0;
+    let removeCount = 0;
+    const vv = new a.w.EventTarget();
+    Object.defineProperty(vv, 'height', { configurable: true, get: () => vvHeight });
+    Object.defineProperty(vv, 'offsetTop', { configurable: true, get: () => vvOffsetTop });
+    const origAdd = vv.addEventListener.bind(vv);
+    const origRem = vv.removeEventListener.bind(vv);
+    vv.addEventListener = (...args) => { addCount += 1; return origAdd(...args); };
+    vv.removeEventListener = (...args) => { removeCount += 1; return origRem(...args); };
+    Object.defineProperty(a.w, 'innerHeight', { configurable: true, get: () => 844 });
+    Object.defineProperty(a.w, 'visualViewport', { configurable: true, value: vv });
+    a.w.requestAnimationFrame = fn => { fn(0); return 1; };
+    a.w.cancelAnimationFrame = () => {};
+
+    a.w.PwaHome.open();
+    await flush();
+    const home = a.w.document.getElementById('pwa-home');
+    const input = a.w.document.querySelector('#pwa-home .ah-input');
+
+    // Toolbar noise (< 80px) while focused stays 0px and no class
+    input.focus();
+    vvHeight = 780;
+    vv.dispatchEvent(new a.w.Event('resize'));
+    await flush();
+    const afterNoise = {
+      kb: home.style.getPropertyValue('--ah-kb').trim(),
+      hasClass: home.classList.contains('ah-kb-open'),
+    };
+
+    // 300px keyboard while focused -> 300px and .ah-kb-open
+    vvHeight = 544;
+    vvOffsetTop = 0;
+    vv.dispatchEvent(new a.w.Event('resize'));
+    await flush();
+    const withKeyboard = {
+      kb: home.style.getPropertyValue('--ah-kb').trim(),
+      hasClass: home.classList.contains('ah-kb-open'),
+    };
+
+    // scroll event with offsetTop adjusts kb too
+    vvHeight = 524;
+    vvOffsetTop = 20;
+    vv.dispatchEvent(new a.w.Event('scroll'));
+    await flush();
+    const withScrollOffset = {
+      kb: home.style.getPropertyValue('--ah-kb').trim(),
+      hasClass: home.classList.contains('ah-kb-open'),
+    };
+
+    // Blur -> 0px and class gone
+    input.blur();
+    await flush(40);
+    const afterBlur = {
+      kb: home.style.getPropertyValue('--ah-kb').trim(),
+      hasClass: home.classList.contains('ah-kb-open'),
+    };
+
+    // Close removes listeners
+    a.w.PwaHome.close('test');
+    const listenerBalance = { addCount, removeCount };
+
+    // 2. Missing visualViewport -> no throw on open, focus, blur, close
+    const b = fresh();
+    Object.defineProperty(b.w, 'visualViewport', { configurable: true, value: undefined });
+    b.w.PwaHome.open();
+    await flush();
+    const bHome = b.w.document.getElementById('pwa-home');
+    const bInput = b.w.document.querySelector('#pwa-home .ah-input');
+    bInput.focus();
+    await flush();
+    const missingFocused = {
+      kb: bHome.style.getPropertyValue('--ah-kb').trim(),
+      hasClass: bHome.classList.contains('ah-kb-open'),
+    };
+    bInput.blur();
+    await flush(40);
+    b.w.PwaHome.close('test');
+
+    return {
+      afterNoise, withKeyboard, withScrollOffset, afterBlur, listenerBalance, missingFocused,
+      errors: a.ctx.errors.concat(b.ctx.errors),
+    };
+  },
+
+  async sheet_title_sr_only_when_card_header_repeats_title() {
+    const { w, ctx } = fresh();
+    w.PwaCards.register('day', {
+      mount(host) {
+        const sec = w.document.createElement('section');
+        sec.className = 'pwa-brief-schedule';
+        const h3 = w.document.createElement('h3');
+        h3.textContent = 'Your day · 6 things · 8:38 AM – 6:12 PM';
+        const body = w.document.createElement('div');
+        body.className = 'pwa-brief-day';
+        body.textContent = 'Row 1';
+        sec.append(h3, body);
+        host.append(sec);
+        return () => sec.remove();
+      },
+    });
+    w.PwaCards.register('lists', {
+      mount(host) {
+        const wrap = w.document.createElement('div');
+        const h3 = w.document.createElement('h3');
+        h3.textContent = 'Groceries';
+        wrap.append(h3);
+        host.append(wrap);
+        return () => wrap.remove();
+      },
+    });
+    w.PwaHome.open();
+    await flush();
+
+    const host = w.document.querySelector('#pwa-home .ah-card-host');
+    const sheet = w.document.querySelector('#pwa-home .ah-sheet');
+    const titleEl = w.document.querySelector('#pwa-home .ah-sheet-title');
+    const closeBtn = w.document.querySelector('#pwa-home .ah-sheet-close');
+    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => 240 });
+    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => 520 });
+
+    // Day card starts with "Your day · ..." -> sheet title becomes sr-only, still focused, x stays
+    w.PwaHome.showCard('day', { date: 'today' });
+    await flush();
+    host.querySelector('.pwa-brief-day').click();
+    await flush();
+    const daySheet = {
+      titleText: titleEl.textContent.trim(),
+      titleSrOnly: titleEl.classList.contains('ah-sr-only'),
+      sheetHasSrClass: sheet.classList.contains('has-sr-title'),
+      titleFocused: w.document.activeElement === titleEl,
+      closeHidden: closeBtn.hidden,
+    };
+    closeBtn.click();
+    await flush(50);
+    const afterDayClose = {
+      titleSrOnly: titleEl.classList.contains('ah-sr-only'),
+      sheetHasSrClass: sheet.classList.contains('has-sr-title'),
+    };
+
+    // Lists card starts with "Groceries" (does not repeat "Lists") -> visible title
+    w.PwaHome.showCard('lists', {});
+    await flush();
+    host.querySelector('h3').click();
+    await flush();
+    const listsSheet = {
+      titleText: titleEl.textContent.trim(),
+      titleSrOnly: titleEl.classList.contains('ah-sr-only'),
+      sheetHasSrClass: sheet.classList.contains('has-sr-title'),
+      titleFocused: w.document.activeElement === titleEl,
+    };
+    closeBtn.click();
+    await flush(50);
+
+    return { daySheet, afterDayClose, listsSheet, errors: ctx.errors };
+  },
 };
 
 (async () => {
@@ -2425,6 +2586,8 @@ CASES = [
     'summary_clip_sheet_moves_same_node_and_short_card_no_sheet',
     'offer_suggestion_see_link_opens_sheet_and_outcome_replaces',
     'carried_nits_track_offer_early_return_and_remote_error_no_refresh',
+    'visual_viewport_keyboard_inset_focus_blur_noise_and_missing',
+    'sheet_title_sr_only_when_card_header_repeats_title',
 ]
 
 _RESULT = {}
@@ -3124,6 +3287,46 @@ def scenario_carried_nits_track_offer_early_return_and_remote_error_no_refresh()
     check(r['remoteError'] == {
         'refreshDelta': 0, 'buttons': 0, 'outcomeText': 'Jordan is busy.', 'isError': True,
     }, f"remote error outcome refreshed today or rendered wrong: {r['remoteError']}")
+
+
+def scenario_visual_viewport_keyboard_inset_focus_blur_noise_and_missing():
+    r = _case('visual_viewport_keyboard_inset_focus_blur_noise_and_missing')
+    if r is None:
+        return
+    check(r['afterNoise'] == {'kb': '0px', 'hasClass': False},
+          f"toolbar noise (<80px) wrongly set keyboard inset: {r['afterNoise']}")
+    check(r['withKeyboard'] == {'kb': '300px', 'hasClass': True},
+          f"300px keyboard did not set --ah-kb and .ah-kb-open: {r['withKeyboard']}")
+    check(r['withScrollOffset'] == {'kb': '300px', 'hasClass': True},
+          f"visualViewport scroll with offsetTop wrong: {r['withScrollOffset']}")
+    check(r['afterBlur'] == {'kb': '0px', 'hasClass': False},
+          f"blur did not clear --ah-kb and .ah-kb-open: {r['afterBlur']}")
+    check(r['listenerBalance']['addCount'] >= 2
+          and r['listenerBalance']['removeCount'] == r['listenerBalance']['addCount'],
+          f"visualViewport listeners not cleaned up on close: {r['listenerBalance']}")
+    check(r['missingFocused'] == {'kb': '0px', 'hasClass': False},
+          f"missing visualViewport behaved unexpectedly: {r['missingFocused']}")
+
+
+def scenario_sheet_title_sr_only_when_card_header_repeats_title():
+    r = _case('sheet_title_sr_only_when_card_header_repeats_title')
+    if r is None:
+        return
+    check(r['daySheet'] == {
+        'titleText': 'Your day',
+        'titleSrOnly': True,
+        'sheetHasSrClass': True,
+        'titleFocused': True,
+        'closeHidden': False,
+    }, f"day sheet title was not visually hidden as sr-only focus target: {r['daySheet']}")
+    check(r['afterDayClose'] == {'titleSrOnly': False, 'sheetHasSrClass': False},
+          f"closing day sheet did not clear sr-only title classes: {r['afterDayClose']}")
+    check(r['listsSheet'] == {
+        'titleText': 'Lists',
+        'titleSrOnly': False,
+        'sheetHasSrClass': False,
+        'titleFocused': True,
+    }, f"non-repeating lists sheet title was wrongly hidden: {r['listsSheet']}")
 
 
 if __name__ == '__main__':

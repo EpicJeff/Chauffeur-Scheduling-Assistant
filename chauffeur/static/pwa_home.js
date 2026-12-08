@@ -73,6 +73,10 @@
     let sheetState = null;
     let pendingSheetBack = 0;
     let lastCardSwipeAt = 0;
+    let vvBound = null;
+    let vvRaf = null;
+    let vvScheduled = false;
+    let lastKb = -1;
 
     const INTERACTIVE_SEL = 'button, a, input, select, textarea, label, summary, [role="button"], [role="checkbox"], [role="switch"], [role="link"], [onclick]';
     const mutate = fn => (window.Alpine ? window.Alpine.mutateDom(fn) : fn());
@@ -357,6 +361,71 @@
         return opened && (inputFocused || mode === 'listening');
     }
 
+    function computeKeyboardInset() {
+        if (!opened || !inputFocused || mode === 'listening') return 0;
+        const vv = window.visualViewport;
+        if (!vv || typeof vv.height !== 'number' || !Number.isFinite(vv.height)) return 0;
+        const offsetTop = typeof vv.offsetTop === 'number' && Number.isFinite(vv.offsetTop) ? vv.offsetTop : 0;
+        const kb = Math.max(0, window.innerHeight - vv.height - offsetTop);
+        return kb < 80 ? 0 : Math.round(kb);
+    }
+
+    function applyKeyboardInset() {
+        if (!root) return;
+        const kb = computeKeyboardInset();
+        const nextVal = `${kb}px`;
+        if (kb === lastKb && root.style.getPropertyValue('--ah-kb') === nextVal) return;
+        lastKb = kb;
+        root.style.setProperty('--ah-kb', nextVal);
+        root.classList.toggle('ah-kb-open', kb > 0);
+        scheduleScrollFades();
+        scheduleCardClip();
+    }
+
+    function onVisualViewportChange() {
+        if (vvScheduled) return;
+        if (typeof requestAnimationFrame === 'function') {
+            vvScheduled = true;
+            vvRaf = requestAnimationFrame(() => {
+                vvScheduled = false;
+                vvRaf = null;
+                applyKeyboardInset();
+            });
+            if (!vvScheduled) vvRaf = null;
+        } else {
+            applyKeyboardInset();
+        }
+    }
+
+    function bindVisualViewport() {
+        const vv = window.visualViewport || null;
+        if (vvBound && vvBound !== vv) unbindVisualViewport();
+        if (!vvBound && vv && typeof vv.addEventListener === 'function') {
+            vv.addEventListener('resize', onVisualViewportChange);
+            vv.addEventListener('scroll', onVisualViewportChange);
+            vvBound = vv;
+        }
+        applyKeyboardInset();
+    }
+
+    function unbindVisualViewport() {
+        vvScheduled = false;
+        if (vvRaf !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(vvRaf);
+        }
+        vvRaf = null;
+        if (vvBound && typeof vvBound.removeEventListener === 'function') {
+            vvBound.removeEventListener('resize', onVisualViewportChange);
+            vvBound.removeEventListener('scroll', onVisualViewportChange);
+        }
+        vvBound = null;
+        lastKb = -1;
+        if (root) {
+            root.style.setProperty('--ah-kb', '0px');
+            root.classList.remove('ah-kb-open');
+        }
+    }
+
     function syncTray() {
         if (!root) return;
         const show = shouldShowTray();
@@ -367,6 +436,7 @@
         if (chips) chips.hidden = !show;
         const strip = q('.ah-tray-tiles');
         if (strip) strip.hidden = !show || !strip.childElementCount;
+        applyKeyboardInset();
         scheduleScrollFades();
     }
 
@@ -422,16 +492,43 @@
         });
     }
 
+    function normHeadingText(s) {
+        return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    }
+
+    function headerBeginsWithTitle(headerText, sheetTitle) {
+        const t = normHeadingText(headerText);
+        const w = normHeadingText(sheetTitle);
+        if (!t || !w) return false;
+        if (t === w) return true;
+        if (!t.startsWith(w)) return false;
+        return !/[a-z0-9]/i.test(t.charAt(w.length));
+    }
+
+    function cardStartsWithSheetTitle(sheetBody, sheetTitle) {
+        if (!sheetBody || !sheetTitle) return false;
+        const candidates = sheetBody.querySelectorAll('h1, h2, h3, h4, .ah-bc-title, .ah-fallback-title');
+        for (const h of candidates) {
+            if (h.id === 'sheet-title' || h.hidden || h.closest('[hidden]')) continue;
+            if (typeof window.getComputedStyle === 'function' && window.getComputedStyle(h).display === 'none') continue;
+            if (h.closest('.pwa-agenda-row, .pwa-need, .pwa-chore-row, .pwa-program-row, [data-kind]')) return false;
+            return headerBeginsWithTitle(h.textContent, sheetTitle);
+        }
+        return false;
+    }
+
     function openCardSheet(sourceHost) {
         if (!root || !sourceHost || sheetState) return false;
         const nodes = Array.from(sourceHost.childNodes);
         if (!nodes.length) return false;
         const overlay = q('.ah-sheet-overlay');
+        const sheet = q('.ah-sheet');
         const sheetBody = q('.ah-sheet-body');
         const titleEl = q('.ah-sheet-title');
         if (!overlay || !sheetBody) return false;
         const fallbackTitle = sourceHost.querySelector('h1, h2, h3, .font-bold')?.textContent?.trim() || 'Details';
-        if (titleEl) titleEl.textContent = activeCardTitle() || fallbackTitle;
+        const sheetTitle = activeCardTitle() || fallbackTitle;
+        if (titleEl) titleEl.textContent = sheetTitle;
         const framed = needsCardFrame(sourceHost);
         sheetBody.classList.toggle('ah-sheet-framed', framed);
         sheetBody.classList.toggle('ah-sheet-chat', !activeCard);
@@ -442,6 +539,9 @@
         sheetState = st;
         overlay.hidden = false;
         root.classList.add('has-sheet');
+        const hideTitle = cardStartsWithSheetTitle(sheetBody, sheetTitle);
+        if (titleEl) titleEl.classList.toggle('ah-sr-only', hideTitle);
+        if (sheet) sheet.classList.toggle('has-sr-title', hideTitle);
         sheetBody.scrollTop = 0;
         try {
             if (!history.state || !history.state.pwaHomeSheet) {
@@ -460,7 +560,9 @@
         const st = sheetState;
         sheetState = null;
         const overlay = q('.ah-sheet-overlay');
+        const sheet = q('.ah-sheet');
         const sheetBody = q('.ah-sheet-body');
+        const titleEl = q('.ah-sheet-title');
         if (sheetBody && sheetBody.hasChildNodes() && st.sourceHost) {
             mutate(() => {
                 st.sourceHost.append(...Array.from(sheetBody.childNodes));
@@ -470,6 +572,8 @@
             sheetBody.scrollTop = 0;
             sheetBody.classList.remove('ah-sheet-framed', 'ah-sheet-chat');
         }
+        if (titleEl) titleEl.classList.remove('ah-sr-only');
+        if (sheet) sheet.classList.remove('has-sr-title');
         if (overlay) overlay.hidden = true;
         root.classList.remove('has-sheet');
         scheduleCardClip();
@@ -2115,6 +2219,7 @@
         inputEl.addEventListener('focus', () => {
             if (blurTimer !== null) { clearTimeout(blurTimer); blurTimer = null; }
             inputFocused = true;
+            bindVisualViewport();
             syncTray();
         });
         inputEl.addEventListener('input', () => {
@@ -2417,6 +2522,7 @@
         const bar = document.getElementById('pwa-tab-bar');
         if (bar) bar.hidden = true;
         root.hidden = false;
+        bindVisualViewport();
         syncHeader();
         renderChips();
         setMode('greeting');
@@ -2444,6 +2550,7 @@
         opened = false;
         epoch++;
         turn++;
+        unbindVisualViewport();
         retireDmTurn();
         clearSpeechStatus();
         closeTray();

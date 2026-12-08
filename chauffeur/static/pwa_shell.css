@@ -906,7 +906,10 @@ html[data-audience="adult"] .ah-new-pill {
 html[data-audience="adult"][data-theme="light"] .ah-new-pill { color: #fff; }
 html[data-audience="adult"] #pwa-home {
   position: fixed;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: var(--ah-kb, 0px);
   z-index: 35;
   display: flex;
   flex-direction: column;
@@ -1202,6 +1205,12 @@ html[data-audience="adult"] #pwa-home .ah-summary-host {
   max-height: 272px;
   overflow: hidden;
   border-radius: var(--pwa-radius);
+}
+html[data-audience="adult"] #pwa-home .ah-summary-host:not(:empty) {
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--pwa-accent) 12%, transparent);
+}
+html[data-audience="adult"][data-theme="dark"] #pwa-home .ah-summary-host:not(:empty) {
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .38);
 }
 html[data-audience="adult"] #pwa-home .ah-summary-host.ah-host-framed {
   background: var(--pwa-card-raised);
@@ -1669,6 +1678,9 @@ html[data-audience="adult"] #pwa-home .ah-input {
   font-size: 15px;
   padding: 8px 0;
   outline: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 html[data-audience="adult"] #pwa-home .ah-composer.has-asked .ah-input {
   height: 50px;
@@ -1678,6 +1690,9 @@ html[data-audience="adult"] #pwa-home .ah-composer.has-asked .ah-input {
 html[data-audience="adult"] #pwa-home .ah-input::placeholder {
   color: var(--pwa-msg-muted);
   opacity: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 html[data-audience="adult"] #pwa-home .ah-clear-glyph {
   width: 24px;
@@ -1740,10 +1755,19 @@ html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host,
 html[data-audience="adult"] #pwa-home .ah-sheet-body.ah-sheet-chat {
   color: var(--pwa-ink); font-size: 15px; line-height: 1.45;
 }
+html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host:not(:empty) {
+  background: var(--pwa-card-raised);
+  border-radius: var(--pwa-radius);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--pwa-accent) 12%, transparent);
+}
+html[data-audience="adult"][data-theme="dark"] #pwa-home:not([data-active-card]) .ah-card-host:not(:empty) {
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .38);
+}
 html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host > :is(.bg-gray-900, [data-study-eve]),
 html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host > .ah-built-proposal-slot > :is(.bg-gray-900, [data-study-eve]),
 html[data-audience="adult"] #pwa-home .ah-sheet-body.ah-sheet-chat > :is(.bg-gray-900, [data-study-eve]),
 html[data-audience="adult"] #pwa-home .ah-sheet-body.ah-sheet-chat > .ah-built-proposal-slot > :is(.bg-gray-900, [data-study-eve]) {
+  margin-top: 0;
   background: var(--pwa-card-raised); color: var(--pwa-ink); border: 0;
   border-radius: var(--pwa-radius); padding: 18px; overflow-wrap: anywhere;
 }
@@ -2292,6 +2316,29 @@ html[data-audience="adult"] #pwa-home .ah-sheet-title {
   overflow-wrap: anywhere;
   outline: none;
 }
+html[data-audience="adult"] #pwa-home .ah-sheet-title.ah-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+html[data-audience="adult"] #pwa-home .ah-sheet.has-sr-title .ah-sheet-head {
+  justify-content: flex-end;
+  padding-bottom: 2px;
+}
+html[data-audience="adult"] #pwa-home .ah-sheet.has-sr-title .ah-sheet-body .pwa-brief-schedule > h3 {
+  margin: 0 0 12px;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.28;
+  color: var(--pwa-ink);
+}
 html[data-audience="adult"] #pwa-home .ah-sheet-close {
   width: 44px;
   height: 44px;
@@ -2343,4 +2390,32 @@ html[data-audience="adult"] #pwa-home .ah-sheet-body .ah-built-card {
   html[data-audience="adult"] #pwa-home .ah-bottom {
     padding: 4px 0 calc(12px + env(safe-area-inset-bottom, 0px));
   }
+}
+html[data-audience="adult"] #pwa-home.ah-kb-open .ah-bottom {
+  padding: 4px 0 8px;
+}
+html[data-audience="adult"] #pwa-home.ah-kb-open .ah-view-greeting,
+html[data-audience="adult"] #pwa-home.ah-kb-open .ah-view-answer {
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px 8px;
+}
+html[data-audience="adult"] #pwa-home.ah-kb-open .ah-orb-hero {
+  --argyle-orb-size: 52px;
+}
+html[data-audience="adult"] #pwa-home.ah-kb-open .ah-orb-hero svg {
+  width: 22px;
+  height: 22px;
+}
+html[data-audience="adult"] #pwa-home.ah-kb-open .ah-greeting-line {
+  margin-top: 10px;
+  font-size: 18px;
+}
+html[data-audience="adult"] #pwa-home.ah-kb-open .ah-beat {
+  margin-top: 8px;
+}
+html[data-audience="adult"] #pwa-home.ah-kb-open .ah-carousel,
+html[data-audience="adult"] #pwa-home.ah-kb-open .ah-card-host {
+  margin-top: 12px;
+}
+html[data-audience="adult"] #pwa-home.ah-kb-open .ah-summary-host {
+  max-height: 168px;
 }

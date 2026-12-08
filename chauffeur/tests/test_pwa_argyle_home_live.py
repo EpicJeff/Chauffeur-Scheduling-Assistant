@@ -222,6 +222,20 @@ def run():
             page.locator('#pwa-home .ah-card-host .pwa-brief-schedule h3').click()
             page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='visible', timeout=5000)
             assert page.evaluate("document.querySelector('#pwa-home .ah-sheet-body .pwa-brief-schedule') === window.__t15DayNode"), 'sheet did not move the same mounted node'
+            # Day sheet repeats "Your day": title stays for screen readers (focused, sr-only) and x stays visible
+            day_sheet_title = page.evaluate("""() => {
+                const t = document.querySelector('#pwa-home .ah-sheet-title');
+                const r = t.getBoundingClientRect();
+                return {
+                    text: t.textContent.trim(),
+                    srOnly: t.classList.contains('ah-sr-only'),
+                    focused: document.activeElement === t,
+                    w: Math.round(r.width),
+                    h: Math.round(r.height),
+                };
+            }""")
+            assert day_sheet_title['srOnly'] and day_sheet_title['focused'] and day_sheet_title['w'] <= 2 and day_sheet_title['h'] <= 2, f'day sheet title should be sr-only focus target: {day_sheet_title}'
+            assert page.locator('#pwa-home .ah-sheet-close').is_visible(), 'sheet close x missing'
             for theme in ('light', 'dark'):
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
                 page.wait_for_timeout(100)
@@ -245,11 +259,44 @@ def run():
             assert page.locator('#pwa-home').is_visible(), 'Back did not return to Argyle home'
             assert not page.locator('#pwa-tab-bar').is_visible(), 'tab bar visible after Back to Argyle home'
 
-            # 4b. Tray on focus -> tap Chores chip -> real interactive builder -> dismiss by swipe down
+            # 4b. Tray on focus -> keyboard visualViewport rides above 300px keyboard -> tap Chores chip -> dismiss
             assert not page.locator('#pwa-home .ah-tray').is_visible()
             page.locator('#pwa-home .ah-input').focus()
             page.wait_for_selector('#pwa-home .ah-tray', state='visible', timeout=5000)
             assert page.locator('#pwa-home .ah-chips').is_visible()
+
+            # VisualViewport keyboard simulation at 390x844 (544px visible -> 300px keyboard)
+            kb_metrics = page.evaluate("""() => new Promise(resolve => {
+                Object.defineProperty(window.visualViewport, 'height', { configurable: true, get: () => 544 });
+                Object.defineProperty(window.visualViewport, 'offsetTop', { configurable: true, get: () => 0 });
+                window.visualViewport.dispatchEvent(new Event('resize'));
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    const home = document.getElementById('pwa-home');
+                    const tray = document.querySelector('#pwa-home .ah-tray').getBoundingClientRect();
+                    const dock = document.querySelector('#pwa-home .ah-dock').getBoundingClientRect();
+                    const stage = document.querySelector('#pwa-home .ah-view-greeting').getBoundingClientRect();
+                    resolve({
+                        kb: home.style.getPropertyValue('--ah-kb').trim(),
+                        kbClass: home.classList.contains('ah-kb-open'),
+                        trayBottom: tray.bottom,
+                        dockTop: dock.top,
+                        dockBottom: dock.bottom,
+                        stageBottom: stage.bottom,
+                        trayTop: tray.top,
+                    });
+                }));
+            })""")
+            assert kb_metrics['kb'] == '300px' and kb_metrics['kbClass'] is True, f'keyboard var/class missing: {kb_metrics}'
+            assert kb_metrics['trayBottom'] <= kb_metrics['dockTop'] + 0.5, f'tray overlaps dock: {kb_metrics}'
+            assert kb_metrics['dockBottom'] <= 544 + 1, f'dock sits under 300px keyboard: {kb_metrics}'
+            assert kb_metrics['stageBottom'] <= kb_metrics['trayTop'] + 0.5, f'stage overlaps tray: {kb_metrics}'
+            page.evaluate("""() => {
+                delete window.visualViewport.height;
+                delete window.visualViewport.offsetTop;
+                window.visualViewport.dispatchEvent(new Event('resize'));
+            }""")
+            page.wait_for_function("document.getElementById('pwa-home').style.getPropertyValue('--ah-kb').trim() === '0px'", timeout=3000)
+
             for theme in ('light', 'dark'):
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
                 page.wait_for_timeout(100)
@@ -322,7 +369,8 @@ def run():
             page.wait_for_selector('#pwa-home .ah-card-host button:has-text("Approve")', timeout=10000)
             for theme in ('light', 'dark'):
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
-                assert_skin(page, '#pwa-home', 'argyle-home-proposal-' + theme)
+                page.wait_for_timeout(80)
+                assert_skin(page, '#pwa-home', 'argyle-home-proposal-' + theme, raised='#pwa-home .ah-card-host')
                 shot(output, 'argyle-home-proposal-' + theme + '.png', page)
             page.locator('#pwa-home .ah-card-host button:has-text("Approve")').click()
             page.wait_for_timeout(200)
@@ -380,6 +428,22 @@ def run():
             assert page.locator('#pwa-home .ah-bc-tick').count() == 1
             assert page.locator('#pwa-home .ah-bc-asof').inner_text().strip().startswith('as of ')
             assert page.locator('#pwa-home .ah-bc-keep-btn').inner_text().strip() == 'Keep'
+
+            # Ellipsis CSS on .ah-input (and ::placeholder) and .ah-asked-faint so long placeholders/asks don't clip mid-word
+            ellipsis_css = page.evaluate("""() => {
+                const inpEl = document.querySelector('#pwa-home .ah-input');
+                const inp = getComputedStyle(inpEl);
+                const ph = getComputedStyle(inpEl, '::placeholder');
+                const faint = getComputedStyle(document.querySelector('#pwa-home .ah-asked-faint'));
+                return {
+                    inp: { textOverflow: inp.textOverflow, overflow: inp.overflow, whiteSpace: inp.whiteSpace },
+                    ph: { textOverflow: ph.textOverflow, overflow: ph.overflow, whiteSpace: ph.whiteSpace },
+                    faint: { textOverflow: faint.textOverflow, overflow: faint.overflow, whiteSpace: faint.whiteSpace },
+                };
+            }""")
+            assert ellipsis_css['inp']['textOverflow'] == 'ellipsis' and ellipsis_css['inp']['overflow'] in ('hidden', 'clip') and ellipsis_css['inp']['whiteSpace'] == 'nowrap', f'input ellipsis styles missing: {ellipsis_css}'
+            assert ellipsis_css['ph']['textOverflow'] == 'ellipsis' and ellipsis_css['ph']['overflow'] in ('hidden', 'clip'), f'placeholder ellipsis styles missing: {ellipsis_css}'
+            assert ellipsis_css['faint']['textOverflow'] == 'ellipsis' and ellipsis_css['faint']['overflow'] == 'hidden' and ellipsis_css['faint']['whiteSpace'] == 'nowrap', f'faint ellipsis styles missing: {ellipsis_css}'
 
             for theme in ('light', 'dark'):
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
