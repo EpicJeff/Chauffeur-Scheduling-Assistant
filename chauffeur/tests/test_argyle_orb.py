@@ -63,6 +63,7 @@ function makeHarness(opts) {
     rafScheduled: 0,
     rafQueue: [],
     listeners: {},
+    lastUniforms: {},
   };
   let nowMs = opts.startMs || 1000;
   let nextRafId = 1;
@@ -177,7 +178,7 @@ function makeHarness(opts) {
             enableVertexAttribArray: () => {},
             vertexAttribPointer: () => {},
             getUniformLocation: (_, n) => n,
-            uniform1f: () => {},
+            uniform1f: (loc, v) => { stats.lastUniforms[loc] = v; },
             uniform2f: () => {},
             enable: () => {},
             viewport: () => {},
@@ -222,15 +223,43 @@ function makeHarness(opts) {
     return el;
   }
 
-  const mql = {
+  const reducedMql = {
+    media: '(prefers-reduced-motion: reduce)',
     matches: !!opts.reducedMotion,
-    addEventListener(ev, fn) { (stats.listeners['mql:' + ev] = stats.listeners['mql:' + ev] || []).push(fn); },
+    _listeners: [],
+    addEventListener(ev, fn) {
+      if (ev === 'change') this._listeners.push(fn);
+      (stats.listeners['mql:' + ev] = stats.listeners['mql:' + ev] || []).push(fn);
+    },
+    removeEventListener(ev, fn) {
+      if (ev === 'change') this._listeners = this._listeners.filter(f => f !== fn);
+    },
   };
+  const dprMqls = [];
+  const ioInstances = [];
+  const roInstances = [];
 
   global.window = global;
   global.devicePixelRatio = opts.dpr || 2;
   global.performance = { now: () => nowMs };
-  global.matchMedia = () => mql;
+  global.addEventListener = (ev, fn) => {
+    (stats.listeners['win:' + ev] = stats.listeners['win:' + ev] || []).push(fn);
+  };
+  global.removeEventListener = (ev, fn) => {
+    stats.listeners['win:' + ev] = (stats.listeners['win:' + ev] || []).filter(f => f !== fn);
+  };
+  global.matchMedia = query => {
+    if (String(query).includes('prefers-reduced-motion')) return reducedMql;
+    const m = {
+      media: String(query),
+      matches: true,
+      _listeners: [],
+      addEventListener(ev, fn) { if (ev === 'change') this._listeners.push(fn); },
+      removeEventListener(ev, fn) { if (ev === 'change') this._listeners = this._listeners.filter(f => f !== fn); },
+    };
+    dprMqls.push(m);
+    return m;
+  };
   global.requestAnimationFrame = fn => {
     stats.rafScheduled++;
     const id = nextRafId++;
@@ -241,14 +270,26 @@ function makeHarness(opts) {
     stats.rafQueue = stats.rafQueue.filter(x => x.id !== id);
   };
   global.IntersectionObserver = class {
-    constructor(cb) { this.cb = cb; this.observed = []; }
+    constructor(cb) { this.cb = cb; this.observed = []; ioInstances.push(this); }
     observe(target) {
-      this.observed.push(target);
+      if (!this.observed.includes(target)) this.observed.push(target);
       this.cb([{ target, isIntersecting: target._visible !== false }]);
     }
     unobserve(target) { this.observed = this.observed.filter(t => t !== target); }
     disconnect() { this.observed = []; }
   };
+  if (!opts.noResizeObserver) {
+    global.ResizeObserver = class {
+      constructor(cb) { this.cb = cb; this.observed = []; roInstances.push(this); }
+      observe(target) {
+        if (!this.observed.includes(target)) this.observed.push(target);
+      }
+      unobserve(target) { this.observed = this.observed.filter(t => t !== target); }
+      disconnect() { this.observed = []; }
+    };
+  } else {
+    delete global.ResizeObserver;
+  }
   global.document = {
     hidden: false,
     visibilityState: 'visible',
@@ -264,7 +305,52 @@ function makeHarness(opts) {
     }
   }
 
-  return { stats, makeEl, stepFrames, setNow: v => { nowMs = v; }, getNow: () => nowMs };
+  function resizeEl(el, size) {
+    el._cssSize = size;
+    const canvas = el.querySelector('.argyle-orb-gl');
+    if (canvas) canvas._cssSize = size;
+    if (roInstances.length) {
+      for (const ro of roInstances) {
+        if (ro.observed.includes(el)) ro.cb([{ target: el }]);
+      }
+    } else {
+      for (const fn of (stats.listeners['win:resize'] || []).slice()) fn();
+    }
+  }
+
+  function setDpr(dpr) {
+    global.devicePixelRatio = dpr;
+    for (const m of dprMqls.slice()) {
+      if (m._listeners.length) {
+        m.matches = false;
+        for (const fn of m._listeners.slice()) fn({ matches: false });
+      }
+    }
+  }
+
+  function setReducedMotion(on) {
+    reducedMql.matches = !!on;
+    for (const fn of reducedMql._listeners.slice()) fn({ matches: reducedMql.matches });
+  }
+
+  function fireIntersection(el, isIntersecting) {
+    for (const io of ioInstances) {
+      if (io.observed.includes(el)) io.cb([{ target: el, isIntersecting }]);
+    }
+  }
+
+  function observedCount() {
+    return {
+      io: ioInstances.reduce((s, o) => s + o.observed.length, 0),
+      ro: roInstances.reduce((s, o) => s + o.observed.length, 0),
+    };
+  }
+
+  return {
+    stats, makeEl, stepFrames, resizeEl, setDpr, setReducedMotion,
+    fireIntersection, observedCount,
+    setNow: v => { nowMs = v; }, getNow: () => nowMs,
+  };
 }
 """
 
@@ -528,6 +614,256 @@ console.log(JSON.stringify({ afterFirst, afterWait, afterActive }));
     check(got['afterWait']['draws'] == 1, f'small idle orb kept drawing: {got["afterWait"]["draws"]}')
     check(got['afterActive']['draws'] > 1 and got['afterActive']['rafQueueLen'] > 0,
           f'activating small orb did not resume rAF loop: {got["afterActive"]}')
+
+
+def scenario_small_idle_orb_wakes_on_resize_and_dpr_change():
+    """A 52 px idle orb draws once and stops; resizing to 76 px wakes it,
+    updates its backing canvas and resumes idle ~30 fps drift; resizing back
+    under 56 px draws one frame and stops again; DPR changes also wake it."""
+    js = read('static/argyle_orb.js')
+    head = 'const h = makeHarness({ defaultSize: 52, dpr: 2 });\n'
+    tail = """
+const orb = window.ArgyleOrb.create({ id: 'hero', label: 'Ask Argyle' });
+const canvas = orb.querySelector('.argyle-orb-gl');
+h.stepFrames(1, 16.67);
+const at52 = {
+  draws: h.stats.drawArraysCalls,
+  w: canvas.width,
+  h: canvas.height,
+  loop: window.ArgyleOrb._stats().loopRunning,
+};
+// Unchanged resize notification and waiting draw zero extra frames
+h.resizeEl(orb, 52);
+h.stepFrames(5, 34);
+const still52 = {
+  draws: h.stats.drawArraysCalls,
+  loop: window.ArgyleOrb._stats().loopRunning,
+};
+// Grow to 76 px after stop -> backing size updates and resumes 30 fps idle drift
+h.resizeEl(orb, 76);
+h.stepFrames(1, 16.67);
+const grewFirst = {
+  draws: h.stats.drawArraysCalls,
+  w: canvas.width,
+  h: canvas.height,
+  loop: window.ArgyleOrb._stats().loopRunning,
+};
+const drawsBeforeDrift = h.stats.drawArraysCalls;
+h.stepFrames(60, 1000 / 60);
+const driftDraws = h.stats.drawArraysCalls - drawsBeforeDrift;
+const driftLoop = window.ArgyleOrb._stats().loopRunning;
+// Shrink back to 52 px -> draws one frame at new size, then stops
+h.resizeEl(orb, 52);
+const drawsBeforeShrink = h.stats.drawArraysCalls;
+h.stepFrames(1, 16.67);
+const shrunkFirst = {
+  addedDraws: h.stats.drawArraysCalls - drawsBeforeShrink,
+  w: canvas.width,
+  h: canvas.height,
+  loop: window.ArgyleOrb._stats().loopRunning,
+};
+h.stepFrames(10, 34);
+const shrunkWaitAdded = h.stats.drawArraysCalls - drawsBeforeShrink;
+// DPR change while held (2 -> 1 -> 2) wakes once per change and re-arms
+const drawsBeforeDpr1 = h.stats.drawArraysCalls;
+h.setDpr(1);
+h.stepFrames(1, 16.67);
+const afterDpr1 = {
+  addedDraws: h.stats.drawArraysCalls - drawsBeforeDpr1,
+  w: canvas.width,
+  h: canvas.height,
+  loop: window.ArgyleOrb._stats().loopRunning,
+};
+const drawsBeforeDpr2 = h.stats.drawArraysCalls;
+h.setDpr(2);
+h.stepFrames(1, 16.67);
+const afterDpr2 = {
+  addedDraws: h.stats.drawArraysCalls - drawsBeforeDpr2,
+  w: canvas.width,
+  h: canvas.height,
+  loop: window.ArgyleOrb._stats().loopRunning,
+};
+console.log(JSON.stringify({
+  at52, still52, grewFirst, driftDraws, driftLoop,
+  shrunkFirst, shrunkWaitAdded, afterDpr1, afterDpr2,
+}));
+"""
+    got = run_node_script(NODE_DOM_HARNESS + '\n' + head + js + '\n' + tail)
+    if got is None:
+        print('  skip  node is not installed')
+        return
+    check(got['at52']['draws'] == 1 and not got['at52']['loop'] and got['at52']['w'] == 104,
+          f'52 px orb did not draw once at 104px and stop: {got["at52"]}')
+    check(got['still52']['draws'] == 1 and not got['still52']['loop'],
+          f'unchanged 52 px orb drew extra frames: {got["still52"]}')
+    check(got['grewFirst']['draws'] == 2 and got['grewFirst']['w'] == 152 and got['grewFirst']['loop'],
+          f'resizing to 76 px did not wake and update backing size: {got["grewFirst"]}')
+    check(27 <= got['driftDraws'] <= 33 and got['driftLoop'],
+          f'76 px idle drift expected ~30 draws/s, got {got["driftDraws"]} (loop={got["driftLoop"]})')
+    check(got['shrunkFirst']['addedDraws'] == 1 and got['shrunkFirst']['w'] == 104 and not got['shrunkFirst']['loop'],
+          f'resizing back to 52 px should draw 1 frame at 104px and stop: {got["shrunkFirst"]}')
+    check(got['shrunkWaitAdded'] == 1,
+          f'shrunk 52 px orb kept drawing: added {got["shrunkWaitAdded"]} frames')
+    check(got['afterDpr1']['addedDraws'] == 1 and got['afterDpr1']['w'] == 52 and not got['afterDpr1']['loop'],
+          f'DPR 2->1 did not redraw once at 52px and stop: {got["afterDpr1"]}')
+    check(got['afterDpr2']['addedDraws'] == 1 and got['afterDpr2']['w'] == 104 and not got['afterDpr2']['loop'],
+          f'DPR 1->2 (re-armed) did not redraw once at 104px and stop: {got["afterDpr2"]}')
+
+    # Fallback without ResizeObserver uses window resize
+    head_fb = 'const h = makeHarness({ defaultSize: 52, dpr: 2, noResizeObserver: true });\n'
+    tail_fb = """
+const orb = window.ArgyleOrb.create({ id: 'hero', label: 'Ask Argyle' });
+const canvas = orb.querySelector('.argyle-orb-gl');
+h.stepFrames(1, 16.67);
+const stopped = !window.ArgyleOrb._stats().loopRunning;
+h.resizeEl(orb, 76);
+h.stepFrames(1, 16.67);
+console.log(JSON.stringify({
+  stopped,
+  w: canvas.width,
+  loop: window.ArgyleOrb._stats().loopRunning,
+}));
+"""
+    got_fb = run_node_script(NODE_DOM_HARNESS + '\n' + head_fb + js + '\n' + tail_fb)
+    check(got_fb['stopped'] and got_fb['w'] == 152 and got_fb['loop'],
+          f'window resize fallback did not wake held orb: {got_fb}')
+
+
+def scenario_pruning_and_detach_leave_zero_leaks_across_modes():
+    """Attaching and disconnecting 100 orbs in reduced-motion, no-WebGL and
+    live-after-loop-stopped modes returns entries and observed targets to 0."""
+    js = read('static/argyle_orb.js')
+
+    # 1. Reduced-motion mode
+    tail_rm = """
+for (let i = 0; i < 100; i++) {
+  const el = window.ArgyleOrb.create({ id: 'rm-' + i, label: 'Orb' });
+  el.isConnected = false;
+}
+console.log(JSON.stringify({ stats: window.ArgyleOrb._stats(), obs: h.observedCount() }));
+"""
+    got_rm = run_node_script(
+        NODE_DOM_HARNESS + '\nconst h = makeHarness({ reducedMotion: true, defaultSize: 44 });\n' + js + '\n' + tail_rm
+    )
+    if got_rm is None:
+        print('  skip  node is not installed')
+        return
+    check(got_rm['stats']['attachedOrbs'] == 0 and got_rm['stats']['observedTargets'] == 0
+          and got_rm['obs']['io'] == 0 and got_rm['obs']['ro'] == 0,
+          f'reduced-motion leaked entries/observers: {got_rm}')
+
+    # 2. No-WebGL mode (initial fallback drops existing entries, later attaches store nothing)
+    tail_nw = """
+const first = window.ArgyleOrb.create({ id: 'nw-init', label: 'Orb' });
+h.stepFrames(1, 16.67);
+first.isConnected = false;
+for (let i = 0; i < 100; i++) {
+  const el = window.ArgyleOrb.create({ id: 'nw-' + i, label: 'Orb' });
+  el.isConnected = false;
+}
+console.log(JSON.stringify({ stats: window.ArgyleOrb._stats(), obs: h.observedCount() }));
+"""
+    got_nw = run_node_script(
+        NODE_DOM_HARNESS + '\nconst h = makeHarness({ noWebGL: true, defaultSize: 44 });\n' + js + '\n' + tail_nw
+    )
+    check(got_nw['stats']['attachedOrbs'] == 0 and got_nw['stats']['observedTargets'] == 0
+          and got_nw['obs']['io'] == 0 and got_nw['obs']['ro'] == 0,
+          f'no-WebGL mode leaked entries/observers: {got_nw}')
+
+    # 3. Live-after-loop-stopped mode: 50 pruned on attach/IO, 50 via explicit detach()
+    tail_live = """
+const seed = window.ArgyleOrb.create({ id: 'seed', label: 'Seed' });
+h.stepFrames(1, 16.67);
+const stoppedBefore = !window.ArgyleOrb._stats().loopRunning;
+seed.isConnected = false;
+let last = null;
+for (let i = 0; i < 50; i++) {
+  const el = window.ArgyleOrb.create({ id: 'live-a-' + i, label: 'Orb' });
+  el.isConnected = false;
+  last = el;
+}
+// Disconnect notification via IntersectionObserver prunes the last one without rAF
+h.fireIntersection(last, false);
+const midStats = window.ArgyleOrb._stats();
+const midObs = h.observedCount();
+for (let i = 0; i < 50; i++) {
+  const el = window.ArgyleOrb.create({ id: 'live-b-' + i, label: 'Orb' });
+  window.ArgyleOrb.detach(el);
+  el.isConnected = false;
+}
+// Also verify dynamic switch into reduced-motion drops live entries & observers
+const dyn = window.ArgyleOrb.create({ id: 'dyn', label: 'Dyn' });
+h.stepFrames(1, 16.67);
+h.setReducedMotion(true);
+console.log(JSON.stringify({
+  stoppedBefore,
+  midStats,
+  midObs,
+  afterDetach: window.ArgyleOrb._stats(),
+  obs: h.observedCount(),
+  dynLive: dyn.classList.contains('argyle-orb-live'),
+}));
+"""
+    got_live = run_node_script(
+        NODE_DOM_HARNESS + '\nconst h = makeHarness({ defaultSize: 44 });\n' + js + '\n' + tail_live
+    )
+    check(got_live['stoppedBefore'], 'seed 44 px orb did not stop loop before churn test')
+    check(got_live['midStats']['attachedOrbs'] == 0 and got_live['midStats']['observedTargets'] == 0
+          and got_live['midObs']['io'] == 0 and got_live['midObs']['ro'] == 0,
+          f'live-after-loop-stopped leaked after 50 attach+IO prunes: {got_live["midStats"]} {got_live["midObs"]}')
+    check(got_live['afterDetach']['attachedOrbs'] == 0 and got_live['afterDetach']['observedTargets'] == 0
+          and got_live['obs']['io'] == 0 and got_live['obs']['ro'] == 0 and not got_live['dynLive'],
+          f'live detach / dynamic reduced-motion leaked: {got_live}')
+
+
+def scenario_active_rendering_capped_at_60_fps_with_real_time_easing():
+    """Active/easing orbs cap draws at ~60 fps on 120 Hz displays while
+    preserving 60 draws/s at 60 Hz and matching real-time easing speed."""
+    js = read('static/argyle_orb.js')
+    def run_rate(callbacks, step_ms):
+        head = 'const h = makeHarness({ defaultSize: 76 });\n'
+        tail = f"""
+const el = window.ArgyleOrb.create({{ id: 'hero', label: 'Ask Argyle' }});
+window.ArgyleOrb.setState(el, 'listening', 0.6);
+h.stepFrames({callbacks}, {step_ms});
+console.log(JSON.stringify({{
+  draws: h.stats.drawArraysCalls,
+  uTime: h.stats.lastUniforms.uTime,
+  uRipple: h.stats.lastUniforms.uRipple,
+  loop: window.ArgyleOrb._stats().loopRunning,
+}}));
+"""
+        return run_node_script(NODE_DOM_HARNESS + '\n' + head + js + '\n' + tail)
+
+    got_120 = run_rate(120, '1000 / 120')
+    if got_120 is None:
+        print('  skip  node is not installed')
+        return
+    got_60 = run_rate(60, '1000 / 60')
+    check(57 <= got_120['draws'] <= 62, f'120 Hz active expected ~60 draws/s, got {got_120["draws"]}')
+    check(57 <= got_60['draws'] <= 62, f'60 Hz active expected ~60 draws/s, got {got_60["draws"]}')
+    check(abs(got_120['uTime'] - got_60['uTime']) < 0.05,
+          f'120 Hz vs 60 Hz uTime drifted: {got_120["uTime"]} vs {got_60["uTime"]}')
+    check(abs(got_120['uRipple'] - got_60['uRipple']) < 0.02,
+          f'120 Hz vs 60 Hz easing drifted: {got_120["uRipple"]} vs {got_60["uRipple"]}')
+
+    # Small orb easing back to idle at 120 Hz stays capped <= 60 fps and still stops
+    tail_ease = """
+const el = window.ArgyleOrb.create({ id: 'tab-argyle', label: 'Ask Argyle' });
+window.ArgyleOrb.setState(el, 'thinking');
+h.stepFrames(12, 1000 / 120);
+window.ArgyleOrb.setState(el, 'idle');
+const before = h.stats.drawArraysCalls;
+h.stepFrames(120, 1000 / 120);
+const drawsIn1s = h.stats.drawArraysCalls - before;
+h.stepFrames(240, 1000 / 120);
+console.log(JSON.stringify({ drawsIn1s, loop: window.ArgyleOrb._stats().loopRunning }));
+"""
+    got_ease = run_node_script(
+        NODE_DOM_HARNESS + '\nconst h = makeHarness({ defaultSize: 44 });\n' + js + '\n' + tail_ease
+    )
+    check(got_ease['drawsIn1s'] <= 62 and not got_ease['loop'],
+          f'small orb easing at 120 Hz expected <=62 draws/s and stop, got {got_ease}')
 
 
 def scenario_runtime_budget_fallback_takes_still_path():

@@ -111,6 +111,7 @@ void main(){
         speaking:  { swirl: 0.3,  ripple: 0.35, glow: 1   },
     };
     const SMALL_IDLE_PX = 56;
+    const ACTIVE_FRAME_MS = (1000 / 60) - 2; // ~60 fps cap with 2 ms slack
     const IDLE_FRAME_MS = 32; // ~30 fps
     const COMPILE_BUDGET_MS = 50;
     const FRAME_BUDGET_MS = 4;
@@ -118,6 +119,8 @@ void main(){
     const MAX_CANVAS_PX = 512;
 
     const entries = new Map();
+    const ioObserved = new Set();
+    const roObserved = new Set();
     let sharedCanvas = null;
     let gl = null;
     let program = null;
@@ -129,8 +132,10 @@ void main(){
     let fallbackReason = null;
     let rafId = null;
     let io = null;
+    let ro = null;
     let listenersBound = false;
     let reducedMotionMql = null;
+    let dprMql = null;
     let budgetSamples = [];
     let budgetChecked = false;
     const stats = {
@@ -163,15 +168,99 @@ void main(){
         return false;
     }
 
+    function currentDpr() {
+        return Math.min((typeof window !== 'undefined' && Number(window.devicePixelRatio)) || 1, 2);
+    }
+
+    function computeBackingSize(entry, orbCss, dpr) {
+        const cSize = measureCanvasCss(entry.canvas, orbCss);
+        return {
+            pxW: Math.min(MAX_CANVAS_PX, Math.max(1, Math.round(cSize.w * dpr))),
+            pxH: Math.min(MAX_CANVAS_PX, Math.max(1, Math.round(cSize.h * dpr))),
+        };
+    }
+
+    function invalidateIfChanged(entry) {
+        const orbCss = measureOrbCss(entry.el);
+        if (orbCss <= 0) return false;
+        const dpr = currentDpr();
+        const { pxW, pxH } = computeBackingSize(entry, orbCss, dpr);
+        const changed = orbCss !== entry.lastOrbCss
+            || dpr !== entry.lastDpr
+            || !entry.canvas
+            || entry.canvas.width !== pxW
+            || entry.canvas.height !== pxH;
+        if (!changed) return false;
+        if (entry.drawnIdleSmall || rafId === null) entry.lastTick = 0;
+        entry.drawnIdleSmall = false;
+        entry.lastDraw = 0;
+        return true;
+    }
+
+    function disarmDprWatcher() {
+        if (!dprMql) return;
+        try {
+            if (typeof dprMql.removeEventListener === 'function') {
+                dprMql.removeEventListener('change', onDprChange);
+            } else if (typeof dprMql.removeListener === 'function') {
+                dprMql.removeListener(onDprChange);
+            }
+        } catch (_) { /* ignore */ }
+        dprMql = null;
+    }
+
+    function armDprWatcher() {
+        disarmDprWatcher();
+        if (fallbackReason || isReducedMotion() || !entries.size) return;
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+        const rawDpr = Number(window.devicePixelRatio) || 1;
+        try {
+            const mql = window.matchMedia(`(resolution: ${rawDpr}dppx)`);
+            if (!mql) return;
+            if (typeof mql.addEventListener === 'function') {
+                dprMql = mql;
+                dprMql.addEventListener('change', onDprChange);
+            } else if (typeof mql.addListener === 'function') {
+                dprMql = mql;
+                dprMql.addListener(onDprChange);
+            }
+        } catch (_) { /* ignore */ }
+    }
+
+    function onDprChange() {
+        pruneDisconnected(true);
+        if (fallbackReason || isReducedMotion() || !entries.size) {
+            disarmDprWatcher();
+            return;
+        }
+        armDprWatcher();
+        let woke = false;
+        for (const entry of entries.values()) {
+            if (invalidateIfChanged(entry)) woke = true;
+        }
+        if (woke) schedule();
+    }
+
+    function onViewportResize() {
+        pruneDisconnected(true);
+        if (fallbackReason || isReducedMotion() || !entries.size) return;
+        let woke = false;
+        for (const entry of entries.values()) {
+            if (invalidateIfChanged(entry)) woke = true;
+        }
+        if (woke) schedule();
+    }
+
     function onReducedMotionChange() {
         if (isReducedMotion()) {
-            stopLoop();
-            clearLiveAll();
-        } else if (!fallbackReason) {
+            dropAllEntries(false);
+        } else if (!fallbackReason && entries.size) {
             for (const entry of entries.values()) {
                 entry.drawnIdleSmall = false;
                 entry.lastTick = 0;
+                entry.lastDraw = 0;
             }
+            armDprWatcher();
             schedule();
         }
     }
@@ -189,32 +278,152 @@ void main(){
                 if (isDocumentHidden()) {
                     stopLoop();
                 } else {
-                    for (const entry of entries.values()) entry.lastTick = 0;
-                    schedule();
+                    pruneDisconnected(true);
+                    if (fallbackReason || isReducedMotion() || !entries.size) return;
+                    let needsWake = false;
+                    for (const entry of entries.values()) {
+                        entry.lastTick = 0;
+                        if (invalidateIfChanged(entry) || !entry.drawnIdleSmall
+                            || entry.state !== 'idle' || isEasing(entry)) {
+                            needsWake = true;
+                        }
+                    }
+                    if (needsWake) schedule();
                 }
             });
+        }
+        if (typeof ResizeObserver !== 'function'
+            && typeof window !== 'undefined'
+            && typeof window.addEventListener === 'function') {
+            window.addEventListener('resize', onViewportResize);
+        }
+    }
+
+    function unobserveEl(el) {
+        if (!el) return;
+        if (io && ioObserved.has(el)) {
+            try { io.unobserve(el); } catch (_) { /* ignore */ }
+            ioObserved.delete(el);
+        }
+        if (ro && roObserved.has(el)) {
+            try { ro.unobserve(el); } catch (_) { /* ignore */ }
+            roObserved.delete(el);
         }
     }
 
     function ensureObserver() {
         if (io || typeof IntersectionObserver !== 'function') return io;
         io = new IntersectionObserver(list => {
+            pruneDisconnected(true);
             let woke = false;
             for (const item of list) {
-                const entry = entries.get(item.target);
-                if (!entry) continue;
+                const el = item.target;
+                if (el && el.isConnected === false) {
+                    detach(el);
+                    continue;
+                }
+                const entry = entries.get(el);
+                if (!entry) {
+                    unobserveEl(el);
+                    continue;
+                }
                 const vis = !!item.isIntersecting;
                 if (vis !== entry.visible) {
                     entry.visible = vis;
                     if (vis) {
                         entry.lastTick = 0;
-                        woke = true;
+                        if (invalidateIfChanged(entry) || !entry.drawnIdleSmall
+                            || entry.state !== 'idle' || isEasing(entry)) {
+                            woke = true;
+                        }
                     }
                 }
             }
             if (woke) schedule();
         });
         return io;
+    }
+
+    function ensureResizeObserver() {
+        if (ro || typeof ResizeObserver !== 'function') return ro;
+        ro = new ResizeObserver(list => {
+            pruneDisconnected(true);
+            if (fallbackReason || isReducedMotion()) return;
+            let woke = false;
+            for (const item of list) {
+                const el = item.target;
+                if (el && el.isConnected === false) {
+                    detach(el);
+                    continue;
+                }
+                const entry = entries.get(el);
+                if (!entry) {
+                    unobserveEl(el);
+                    continue;
+                }
+                if (invalidateIfChanged(entry)) woke = true;
+            }
+            if (woke) schedule();
+        });
+        return ro;
+    }
+
+    function observeEl(el) {
+        const obs = ensureObserver();
+        if (obs && !ioObserved.has(el)) {
+            ioObserved.add(el);
+            obs.observe(el);
+        }
+        if (!entries.has(el)) return;
+        const robs = ensureResizeObserver();
+        if (robs && !roObserved.has(el)) {
+            roObserved.add(el);
+            robs.observe(el);
+        }
+    }
+
+    function pruneDisconnected(forceAll) {
+        if (!entries.size) return;
+        let removed = false;
+        for (const [el, entry] of entries) {
+            if (el.isConnected === true) {
+                entry.pendingMount = false;
+            } else if (el.isConnected === false && (forceAll || !entry.pendingMount)) {
+                unobserveEl(el);
+                if (entry.canvas) {
+                    entry.canvas.width = 0;
+                    entry.canvas.height = 0;
+                }
+                entry.ctx2d = null;
+                entry.canvas = null;
+                entries.delete(el);
+                removed = true;
+            }
+        }
+        if (removed && !entries.size) {
+            stopLoop();
+            disarmDprWatcher();
+        }
+    }
+
+    function detach(el) {
+        if (!el) return;
+        const entry = entries.get(el);
+        unobserveEl(el);
+        if (entry) {
+            if (entry.canvas) {
+                entry.canvas.width = 0;
+                entry.canvas.height = 0;
+            }
+            entry.ctx2d = null;
+            entry.canvas = null;
+            entries.delete(el);
+        }
+        el.classList?.remove?.('argyle-orb-live');
+        if (!entries.size) {
+            stopLoop();
+            disarmDprWatcher();
+        }
     }
 
     function voiceLevel(t) {
@@ -234,30 +443,49 @@ void main(){
         }
     }
 
-    function clearLiveAll() {
-        for (const entry of entries.values()) {
-            entry.el.classList?.remove?.('argyle-orb-live');
-            entry.drawnIdleSmall = false;
-        }
-    }
-
-    function enterFallback(reason) {
-        fallbackReason = reason;
-        programReady = false;
-        stopLoop();
-        clearLiveAll();
+    function releaseGL(keepContextLost) {
         if (gl) {
             try {
                 const lose = typeof gl.getExtension === 'function' ? gl.getExtension('WEBGL_lose_context') : null;
-                if (lose && reason !== 'context-lost') lose.loseContext();
+                if (lose && !keepContextLost) lose.loseContext();
             } catch (_) { /* ignore */ }
         }
+        if (sharedCanvas) {
+            sharedCanvas.width = 0;
+            sharedCanvas.height = 0;
+        }
+        sharedCanvas = null;
         gl = null;
         program = null;
         vsShader = null;
         fsShader = null;
         uniforms = null;
         parallelExt = null;
+        programReady = false;
+    }
+
+    function dropAllEntries(keepContextLost) {
+        stopLoop();
+        disarmDprWatcher();
+        for (const [el, entry] of entries) {
+            el.classList?.remove?.('argyle-orb-live');
+            if (entry.canvas) {
+                entry.canvas.width = 0;
+                entry.canvas.height = 0;
+            }
+            entry.ctx2d = null;
+            entry.canvas = null;
+            unobserveEl(el);
+        }
+        entries.clear();
+        for (const el of Array.from(ioObserved)) unobserveEl(el);
+        for (const el of Array.from(roObserved)) unobserveEl(el);
+        releaseGL(keepContextLost);
+    }
+
+    function enterFallback(reason) {
+        fallbackReason = reason;
+        dropAllEntries(reason === 'context-lost');
     }
 
     function finishProgramSetup() {
@@ -453,13 +681,7 @@ void main(){
         rafId = null;
         if (fallbackReason || isReducedMotion() || isDocumentHidden() || !entries.size) return;
 
-        // Prune disconnected elements
-        for (const [el, entry] of entries) {
-            if (el.isConnected === false) {
-                if (io) io.unobserve(el);
-                entries.delete(el);
-            }
-        }
+        pruneDisconnected(true);
         if (!entries.size) return;
 
         if (!gl && !initSharedGL()) return;
@@ -477,7 +699,7 @@ void main(){
         }
 
         const tNow = typeof now === 'number' && Number.isFinite(now) ? now : nowMs();
-        const dpr = Math.min((typeof window !== 'undefined' && Number(window.devicePixelRatio)) || 1, 2);
+        const dpr = currentDpr();
         const tickStart = nowMs();
         let drewThisFrame = 0;
         let needsLoop = false;
@@ -490,17 +712,17 @@ void main(){
             const active = entry.state !== 'idle' || isEasing(entry);
             const smallIdle = !active && orbCss < SMALL_IDLE_PX;
 
-            // Detect resize on small idle orbs so they redraw once at the new size
-            const cSize = measureCanvasCss(entry.canvas, orbCss);
-            const pxW = Math.min(MAX_CANVAS_PX, Math.max(1, Math.round(cSize.w * dpr)));
-            const pxH = Math.min(MAX_CANVAS_PX, Math.max(1, Math.round(cSize.h * dpr)));
-            if (entry.drawnIdleSmall && (entry.canvas.width !== pxW || entry.canvas.height !== pxH)) {
+            // Detect resize/DPR change on small idle orbs so they redraw once at the new size
+            const { pxW, pxH } = computeBackingSize(entry, orbCss, dpr);
+            if (entry.drawnIdleSmall && (entry.canvas.width !== pxW || entry.canvas.height !== pxH
+                || orbCss !== entry.lastOrbCss || dpr !== entry.lastDpr)) {
                 entry.drawnIdleSmall = false;
             }
 
             if (smallIdle && entry.drawnIdleSmall) continue;
 
-            if (!active && !smallIdle && entry.lastDraw > 0 && (tNow - entry.lastDraw) < IDLE_FRAME_MS) {
+            const minFrameMs = active ? ACTIVE_FRAME_MS : IDLE_FRAME_MS;
+            if (!smallIdle && entry.lastDraw > 0 && (tNow - entry.lastDraw) < minFrameMs) {
                 needsLoop = true;
                 continue;
             }
@@ -509,6 +731,8 @@ void main(){
             if (renderEntry(entry, pxW, pxH)) {
                 drewThisFrame++;
                 entry.lastDraw = tNow;
+                entry.lastOrbCss = orbCss;
+                entry.lastDpr = dpr;
             }
 
             const stillActive = entry.state !== 'idle' || isEasing(entry);
@@ -558,11 +782,17 @@ void main(){
 
     function attach(el) {
         if (!el) return el;
+        pruneDisconnected();
+        bindGlobalListeners();
+        if (isReducedMotion() || fallbackReason) {
+            if (el.dataset && !el.dataset.orbState) el.dataset.orbState = 'idle';
+            el.classList?.remove?.('argyle-orb-live');
+            return el;
+        }
         const canMount = typeof el.insertBefore === 'function' || typeof el.appendChild === 'function';
         if (!canMount || typeof document === 'undefined' || typeof document.createElement !== 'function') {
             return el;
         }
-        bindGlobalListeners();
         let entry = entries.get(el);
         if (entry) {
             // Re-insert canvas behind glyph if caller replaced innerHTML
@@ -571,6 +801,8 @@ void main(){
                 if (typeof el.insertBefore === 'function') el.insertBefore(entry.canvas, el.firstChild || null);
                 else el.appendChild(entry.canvas);
             }
+            observeEl(el);
+            if (!dprMql) armDprWatcher();
             schedule();
             return el;
         }
@@ -603,24 +835,37 @@ void main(){
             glow: 0,
             lastTick: 0,
             lastDraw: 0,
+            lastOrbCss: 0,
+            lastDpr: 0,
             drawnIdleSmall: false,
+            pendingMount: el.isConnected === false,
             visible: typeof IntersectionObserver !== 'function',
         };
         if (el.dataset) el.dataset.orbState = 'idle';
         entries.set(el, entry);
-        const obs = ensureObserver();
-        if (obs) obs.observe(el);
+        observeEl(el);
+        if (entry.pendingMount && typeof queueMicrotask === 'function') {
+            queueMicrotask(() => {
+                if (entries.get(el) === entry) {
+                    entry.pendingMount = false;
+                    if (el.isConnected === false) detach(el);
+                }
+            });
+        }
+        if (!dprMql && entries.size) armDprWatcher();
         if (!isReducedMotion() && !fallbackReason) schedule();
         return el;
     }
 
     function setState(el, state, level) {
         if (!el) return;
-        if (!entries.has(el)) attach(el);
-        const entry = entries.get(el);
+        pruneDisconnected();
         const norm = normalizeState(state);
         const normLvl = normalizeLevel(level);
         if (el.dataset) el.dataset.orbState = norm;
+        if (isReducedMotion() || fallbackReason) return;
+        if (!entries.has(el)) attach(el);
+        const entry = entries.get(el);
         if (!entry) return;
         const stateChanged = entry.state !== norm;
         entry.state = norm;
@@ -640,7 +885,10 @@ void main(){
 
     function getState(el) {
         const entry = entries.get(el);
-        if (!entry) return { state: 'idle', level: null };
+        if (!entry) {
+            const st = el && el.dataset && el.dataset.orbState ? normalizeState(el.dataset.orbState) : 'idle';
+            return { state: st, level: null };
+        }
         return { state: entry.state, level: entry.targetLevel };
     }
 
@@ -668,6 +916,7 @@ void main(){
             const span = ts[ts.length - 1] - ts[0];
             if (span > 0) fps = ((ts.length - 1) * 1000) / span;
         }
+        const observed = new Set([...ioObserved, ...roObserved]);
         return {
             fallbackReason,
             reducedMotion: isReducedMotion(),
@@ -679,6 +928,9 @@ void main(){
             framesTotal: stats.framesTotal,
             lastFrameDraws: stats.lastFrameDraws,
             attachedOrbs: entries.size,
+            observedTargets: observed.size,
+            observedIntersection: ioObserved.size,
+            observedResize: roObserved.size,
             visibleOrbs: visible,
             activeOrbs: active,
             loopRunning: rafId !== null,
@@ -686,5 +938,5 @@ void main(){
         };
     }
 
-    window.ArgyleOrb = { glyph, create, attach, setState, getState, _stats };
+    window.ArgyleOrb = { glyph, create, attach, detach, setState, getState, _stats };
 })();

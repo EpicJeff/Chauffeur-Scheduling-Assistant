@@ -422,10 +422,17 @@ function pwaFeatureButton(item) {
     return button;
 }
 
+function pwaDetachTileOrbs(container) {
+    if (!container || !window.ArgyleOrb || typeof window.ArgyleOrb.detach !== 'function') return;
+    container.querySelectorAll('.ah-more-orb-tile').forEach(el => window.ArgyleOrb.detach(el));
+}
+
 function pwaRenderDirectory() {
     const query = document.getElementById('pwa-feature-search').value.trim().toLocaleLowerCase();
     const items = pwaFeatures().filter(item => `${item.title} ${item.description}`.toLocaleLowerCase().includes(query));
-    document.getElementById('pwa-feature-list').replaceChildren(...items.map(pwaFeatureButton));
+    const list = document.getElementById('pwa-feature-list');
+    pwaDetachTileOrbs(list);
+    list.replaceChildren(...items.map(pwaFeatureButton));
     document.getElementById('pwa-search-empty').hidden = items.length > 0;
 }
 
@@ -551,7 +558,9 @@ function pwaOpenProfile() {
         items.push(action('voice-delete', 'Delete my voice', 'Remove your voice template from every speaker', () => ChauffeurVoiceSetup.deleteVoice(), {chevron:false}));
     }
     items.push(action('switch', 'Switch person / sign out', 'Return to the family member picker', clearDriver, {chevron:false}));
-    document.getElementById('pwa-profile-actions').replaceChildren(...items.map(pwaFeatureButton));
+    const profileActions = document.getElementById('pwa-profile-actions');
+    pwaDetachTileOrbs(profileActions);
+    profileActions.replaceChildren(...items.map(pwaFeatureButton));
     if (!dialog.open) dialog.showModal();
 }
 
