@@ -128,6 +128,99 @@ await test('restore_skips_disposed_owned_ranges',()=>{
  mesh.userData.disposed=true;calls.length=0;
  v.restore();assert.deepEqual(calls,[],'restore must skip disposed ownedRanges');
 });
+await test('hidden_pad_mask_avoids_redundant_rasters_on_repeated_apply_and_unrelated_refresh',async()=>{
+ const {buildGrass}=await import(file('static/twin/yard_grass.js'));
+ const {sampleLawn}=await import(file('static/twin/grass_lawn_texture.js'));
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const plan={buildings:[],materials:{},site:{lot:[[0,0],[80,0],[80,80],[0,80]],
+  terraces:[
+   {id:'padA',polygon:[[10,10],[24,10],[24,24],[10,24]],height:2,blend:4},
+   {id:'padB',polygon:[[46,46],[60,46],[60,60],[46,60]],height:2,blend:4},
+  ]}};
+ const src=new T.MeshStandardMaterial({color:'#58783b'});
+ const field=buildGrass(plan,{materials:{}},'high',src);
+ const root=new T.Group(),chair=new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial());
+ chair.userData={kind:'furniture',pieceId:'chair'};
+ root.add(field.mesh,chair);
+ const v=createPieceVisibility();
+ const tex=field.levels[0].material.userData.grassUniforms.grassLawn.value;
+ try{
+  const v0=tex.version;
+  v.set(['padA'],[]);v.apply(root);
+  assert.equal(tex.version,v0+1,'hiding first pad rasters once');
+  assert.ok(sampleLawn(field.raster,17,17)[0]<0,'padA hidden');
+  assert.ok(sampleLawn(field.raster,53,53)[0]>0,'padB open');
+
+  // Repeated apply with the same hidden pad does not re-raster.
+  v.apply(root);
+  assert.equal(tex.version,v0+1,'repeated apply with same hidden pad does not bump texture version');
+
+  // Unrelated visibility refresh (hiding a chair) does not re-raster.
+  v.set(['padA','chair'],[]);v.apply(root);
+  assert.equal(chair.visible,false);
+  assert.equal(tex.version,v0+1,'unrelated visibility refresh does not bump texture version');
+
+  // Hiding a second pad rasters exactly once (not clear + reapply).
+  v.set(['padA','chair','padB'],[]);v.apply(root);
+  assert.equal(tex.version,v0+2,'hiding a second pad rasters once');
+  assert.ok(sampleLawn(field.raster,17,17)[0]<0,'padA stays hidden');
+  assert.ok(sampleLawn(field.raster,53,53)[0]<0,'padB now hidden');
+
+  // Unhiding everything rasters once, and repeated empty apply does not bump.
+  v.set([],[]);v.apply(root);
+  assert.equal(tex.version,v0+3,'showing all pads rasters once');
+  assert.ok(sampleLawn(field.raster,17,17)[0]>0,'padA restored');
+  assert.ok(sampleLawn(field.raster,53,53)[0]>0,'padB restored');
+  v.apply(root);
+  assert.equal(tex.version,v0+3,'repeated empty apply does not bump texture version');
+ }finally{
+  disposeObject(field.mesh);chair.geometry.dispose();chair.material.dispose();src.dispose();
+ }
+});
+await test('mounted_editor_wall_previews_preserve_hidden_pad_mask_without_reraster',async()=>{
+ const {sampleLawn}=await import(file('static/twin/grass_lawn_texture.js'));
+ const lotPlan=()=>{const p=fixture();p.site={lot:[[0,0],[80,0],[80,80],[0,80]],
+  terraces:[{id:'pad',polygon:[[40,20],[54,20],[54,34],[40,34]],height:2,blend:4}]};return p;};
+ const prevSearch=location.search;
+ location.search='?test=1';
+ const host=new Element(),shell=new Element();shell.className='editor-shell';shell.append(host);
+ const v=await mountTwin(host,{plan:lotPlan(),kit:{materials:{}},tier:'high',bake:false,preserveCamera:true});
+ try{
+  const yard=v.groups.site.children.find(o=>o.userData?.grass);
+  assert.ok(yard?.userData?.grass,'mounted high-tier editor builds GPU grass field');
+  const field=yard.userData.grass;
+  assert.ok(field.levels.length>0,'high-tier grass field has level meshes');
+  const tex=field.levels[0].material.userData.grassUniforms.grassLawn.value;
+  assert.ok(sampleLawn(field.raster,47,27)[0]>0,'terrace centre starts open');
+
+  const vInitial=tex.version;
+  v.setHiddenPieces(['pad'],[]);
+  const vHidden=tex.version;
+  assert.equal(vHidden,vInitial+1,'hiding terrace rasters once');
+  assert.ok(sampleLawn(field.raster,47,27)[0]<0,'terrace centre hidden');
+
+  // Wall-only rebuildLevel leaves lawn texture version unchanged.
+  const step1=lotPlan();step1.buildings[0].walls[0].to=[12,0];
+  v.rebuildLevel('b','L1',step1,{walls:['w']});
+  assert.equal(tex.version,vHidden,'wall-only rebuildLevel preserves lawn texture version');
+  assert.ok(sampleLawn(field.raster,47,27)[0]<0,'terrace centre stays hidden after wall-only rebuildLevel');
+
+  // Two successive drag-preview rebuilds leave lawn texture version unchanged.
+  const step2=lotPlan();step2.buildings[0].walls[0].to=[14,0];
+  v.rebuildLevel('b','L1',step2,{walls:['w']});
+  assert.equal(tex.version,vHidden,'first drag-preview rebuild preserves lawn texture version');
+
+  const step3=lotPlan();step3.buildings[0].walls[0].to=[16,0];
+  v.rebuildLevel('b','L1',step3,{walls:['w']});
+  assert.equal(tex.version,vHidden,'second drag-preview rebuild preserves lawn texture version');
+  assert.ok(sampleLawn(field.raster,47,27)[0]<0,'terrace centre stays hidden after drag previews');
+
+  // Showing the pad afterwards rasters once and restores R > 0.
+  v.setHiddenPieces([],[]);
+  assert.equal(tex.version,vHidden+1,'showing pad afterwards rasters exactly once');
+  assert.ok(sampleLawn(field.raster,47,27)[0]>0,'showing pad afterwards restores R > 0');
+ }finally{v.dispose();location.search=prevSearch;}
+});
 finish();
 """
 

@@ -1,7 +1,9 @@
+import { migrateLawnLook, lawnWidthMm, widthGain } from './grass_field.js';
+import { grassSpecies } from './yard_grass_species.js';
+
 // The house's lawn and water look (plan.site.look). The same table as
 // yard_look_fields.json, which services/twin_yard_look.py reads; a test keeps
-// them equal. A missing field means today's look, and today's look packs to
-// unit gains, so a plan without `look` renders exactly as before.
+// them equal. A missing width follows the selected species' natural width.
 export const YARD_LOOK_FIELDS = {
   lawn: {
     type: {kind: 'choice', choices: ['kentucky_bluegrass', 'perennial_ryegrass', 'fine_fescue', 'tall_fescue', 'bermuda', 'zoysia', 'st_augustine', 'centipede'],
@@ -11,9 +13,11 @@ export const YARD_LOOK_FIELDS = {
       default: 'kentucky_bluegrass', label: 'Type'},
     seed: {kind: 'int', min: 0, max: 99999, default: 0, label: 'Random seed'},
     cut: {kind: 'number', min: .1, max: 1, default: .33, step: .01, label: 'Cut'},
-    scale: {kind: 'number', min: .5, max: 2, default: 1, step: .05, label: 'Scale'},
+    width_mm: {kind: 'number', min: .5, max: 12, default: null, step: .1, scale: 'log', label: 'Blade width (mm)'},
     fuzz: {kind: 'number', min: 0, max: 1, default: .5, step: .01, label: 'Fuzziness'},
-    density: {kind: 'number', min: .25, max: 1, default: 1, step: .01, label: 'Density'},
+    blades_per_sqft: {kind: 'number', min: 25, max: 5000, default: 600, step: 1, scale: 'log', label: 'Density (blades per sq ft)'},
+    blades_near_ft: {kind: 'number', min: 2, max: 200, default: null, step: .1, scale: 'log', label: 'Full density (ft)'},
+    blades_far_ft: {kind: 'number', min: 10, max: 1000, default: null, step: .1, scale: 'log', label: 'Blade distance (ft)'},
     tint: {kind: 'color', default: null, label: 'Tint'},
     tint_amount: {kind: 'number', min: 0, max: 1, default: 0, step: .01, label: 'Amount'},
     variation: {kind: 'number', min: 0, max: 2, default: 1, step: .05, label: 'Colour variation'},
@@ -56,10 +60,14 @@ function field(spec, value) {
 export function normalizeLook(part, values) {
   const specs = YARD_LOOK_FIELDS[part], out = {};
   if (!specs || !values || typeof values !== 'object' || Array.isArray(values)) return out;
+  if (part === 'lawn') values = migrateLawnLook(values);
   for (const [name, spec] of Object.entries(specs)) {
     const value = field(spec, values[name]);
-    if (value !== undefined) out[name] = value;
+    if (value !== undefined) out[name] = part === 'lawn' && ['blades_near_ft', 'blades_far_ft'].includes(name)
+      ? Math.round(value * 10) / 10 : value;
   }
+  if (part === 'lawn' && out.blades_near_ft !== undefined && out.blades_far_ft !== undefined)
+    out.blades_far_ft = Math.max(out.blades_far_ft, Math.ceil(out.blades_near_ft * 15 - 1e-9) / 10);
   return out;
 }
 
@@ -76,10 +84,10 @@ export function siteLook(plan) {
 }
 
 // grassLook (vertex vec4): blade height gain, blade width, lean gain, colour
-// variation gain. Today's look is (1, 1, 1, 1).
+// variation gain. Width gain converts the species geometry to millimetres.
 export function lawnLookVector(lawn) {
   const look = resolvedLook('lawn', lawn), base = YARD_LOOK_FIELDS.lawn;
-  return [look.cut / base.cut.default, look.scale, look.fuzz / base.fuzz.default, look.variation];
+  return [look.cut / base.cut.default, widthGain(grassSpecies(look.type), lawnWidthMm(look)), look.fuzz / base.fuzz.default, look.variation];
 }
 
 // waterLookA: clarity gain, turbidity, caustics size gain, caustics gain.

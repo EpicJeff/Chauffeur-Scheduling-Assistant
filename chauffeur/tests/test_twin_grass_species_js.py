@@ -13,14 +13,20 @@ import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 const input = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const S = await import(pathToFileURL(input.module).href);
+const F = await import(new URL('./grass_field.js', pathToFileURL(input.module)));
 const out = {ids: Object.keys(S.GRASS_SPECIES), species: S.GRASS_SPECIES, fallback: S.grassSpecies('bog') === S.GRASS_SPECIES.kentucky_bluegrass,
   triangles: {}, coverage: {}, tops: {}, lean: [5, 12, 3, 8, 4, 7, 1].map(S.leanStep),
-  bluegrass: S.bladeLayout(S.GRASS_SPECIES.kentucky_bluegrass), layoutCounts: {}};
+  bluegrass: S.bladeLayout(S.GRASS_SPECIES.kentucky_bluegrass), layoutCounts: {}, unitWidths: {}};
 for (const [id, sp] of Object.entries(S.GRASS_SPECIES)) {
   out.triangles[id] = S.clumpTriangles(sp);
   out.coverage[id] = [1, 2, .75, .5, .2, 0, NaN].map(s => S.coverageBlades(sp, s));
   out.tops[id] = S.speciesTop(sp);
   out.layoutCounts[id] = S.bladeLayout(sp, S.coverageBlades(sp, .5)).length;
+  out.unitWidths[id] = [.5, F.speciesWidthMm(id), 12].map(mm => {
+    const gain = F.widthGain(sp, mm);
+    return {mm, drawn: Math.max(...sp.rows.map(row => row[1])) * 2 * 304.8 * gain,
+      blades: S.coverageBlades(sp, gain)};
+  });
 }
 // Today's bladeGeometry() placement, written out.
 out.today = Array.from({length: 5}, (_, b) => {
@@ -106,12 +112,21 @@ def lean_step_visits_every_blade():
     assert out()['lean'] == [3, 5, 4, 3, 3, 3, 3], out()['lean']
 
 
+def widths_are_real_mm_and_coverage_uses_gain():
+    for sid, widths in out()['unitWidths'].items():
+        species = out()['species'][sid]
+        for width in widths:
+            assert abs(width['drawn'] - width['mm']) < 1e-12, (sid, width)
+            assert species['blades'] <= width['blades'] <= 3 * species['blades']
+
+
 check('species_match_the_type_choices', species_match_the_type_choices)
 check('bluegrass_is_todays_clump', bluegrass_is_todays_clump)
 check('triangle_cost_matches_the_design', triangle_cost_matches_the_design)
 check('every_profile_is_well_formed', every_profile_is_well_formed)
 check('coverage_adds_blades_for_thin_blades_only', coverage_adds_blades_for_thin_blades_only)
 check('lean_step_visits_every_blade', lean_step_visits_every_blade)
+check('widths_are_real_mm_and_coverage_uses_gain', widths_are_real_mm_and_coverage_uses_gain)
 
 if __name__ == '__main__':
     sys.exit(1 if failures else 0)

@@ -5,6 +5,7 @@ import { allPorches } from '../gutter_presence.js';
 import { postRef, commonPostSize } from '../porch_posts.js';
 import { roomSide, stairRef, stairSide, sideHandleEdges, openSpans, porchStairFrame, porchStairOverlapError } from '../porch_stairs.js';
 import { normalizeLook, YARD_LOOK_FIELDS } from '../yard_look.js';
+import { migrateLawnLook } from '../grass_field.js';
 import { isSupported } from '../roof_supports.js';
 import { rectangleEdgeIndices } from '../twin_roof.js';
 import { openingFloor } from '../twin_floors.js';
@@ -765,12 +766,25 @@ function applyOne(plan, operation, mutable = false) {
     if (Object.hasOwn(operation, 'replace') && typeof operation.replace !== 'boolean') return null;
     const { part, values } = operation, specs = ['lawn', 'water'].includes(part) && YARD_LOOK_FIELDS[part];
     if (!specs || !values || typeof values !== 'object' || Array.isArray(values)) return null;
-    const clean = normalizeLook(part, values);
-    // The server supplies plain refusal words. Do not preview an invalid member.
-    if (Object.entries(values).some(([key, value]) => !Object.hasOwn(specs, key) || value !== null && !Object.hasOwn(clean, key))) return null;
     const preview = copy(), site = preview.site ||= {}, look = { ...site.look };
-    const current = operation.replace ? {} : { ...look[part] };
-    for (const [key, value] of Object.entries(values)) if (value === null) delete current[key];
+    const current = operation.replace ? {} : part === 'lawn' ? normalizeLook(part, look[part]) : { ...look[part] };
+    let migrated = values;
+    if (part === 'lawn') {
+      if (['density', 'scale', 'blades_per_sqft', 'width_mm', 'blades_near_ft', 'blades_far_ft'].some(key =>
+        Object.hasOwn(values, key) && values[key] !== null && !Number.isFinite(values[key]))) return null;
+      if (['blades_near_ft', 'blades_far_ft'].some(key => Object.hasOwn(values, key)) &&
+        (!['blades_near_ft', 'blades_far_ft'].every(key => Object.hasOwn(values, key)) ||
+          (values.blades_near_ft === null) !== (values.blades_far_ft === null))) return null;
+      const type = Object.hasOwn(values, 'type') ? values.type : current.type;
+      migrated = migrateLawnLook({...values, type});
+      if (!Object.hasOwn(values, 'type')) delete migrated.type;
+      for (const [old, key] of [['density', 'blades_per_sqft'], ['scale', 'width_mm']])
+        if (values[old] === null && !Object.hasOwn(migrated, key)) migrated[key] = null;
+    }
+    const clean = normalizeLook(part, migrated);
+    // The server supplies plain refusal words. Do not preview an invalid member.
+    if (Object.entries(migrated).some(([key, value]) => !Object.hasOwn(specs, key) || value !== null && !Object.hasOwn(clean, key))) return null;
+    for (const [key, value] of Object.entries(migrated)) if (value === null) delete current[key];
     Object.assign(current, clean);
     // Match the server when a slider is saved on a legacy preset lawn.
     if (typeof current.type === 'string' && Object.hasOwn(specs.type?.aliases || {}, current.type))

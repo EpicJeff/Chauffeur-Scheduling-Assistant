@@ -214,9 +214,21 @@ await test('paver joint blades and lawn share the dormancy uniform and metre pat
  const {group}=await buildYard(plan,{materials:{}},'high'),scene=new THREE.Scene();group.scale.setScalar(.3048);scene.add(group);
  const seasons=S.installSeasons(scene);seasons.prepare();const grass=group.userData.grass;
  assert.ok(grass.jointInstances>0);assert.ok(grass.instances>grass.jointInstances);
- const joints=grass.tiles.reduce((n,t)=>n+Array.from(t.instanceColor.array).filter((v,i)=>i%3===2&&v===0).length,0);assert.equal(joints,grass.jointInstances);
- let lawns=0;group.traverse(o=>{if(!o.material?.userData.seasonLawn)return;const shader=assemble(o.material,new Renderer());assert.equal(shader.uniforms.seasonDormancy,seasons.uniforms.seasonDormancy);assert.ok(shader.fragmentShader.includes(S.LAWN_GLSL));lawns++;});
- assert.ok(lawns>=2);for(const dormancy of [0,.5,1]){seasons.update({presence:1,autumn:0,spring:0,dormancy});assert.equal(assemble(grass.tiles[0].material,new Renderer()).uniforms.seasonDormancy.value,dormancy);}
+ assert.ok(grass.levels.length>0);assert.ok(grass.jointMesh?.instanceColor);
+ for(const level of grass.levels)assert.ok(!level.instanceColor,'GPU field levels carry no dummy instance colours');
+ const joints=Array.from(grass.jointMesh.instanceColor.array).filter((v,i)=>i%3===2&&v===0).length;assert.equal(joints,grass.jointInstances);
+ const checkLawn=(mat,label)=>{assert.ok(mat?.userData?.seasonLawn,label);const shader=assemble(mat,new Renderer());assert.equal(shader.uniforms.seasonDormancy,seasons.uniforms.seasonDormancy,label);assert.ok(shader.fragmentShader.includes(S.LAWN_GLSL),label);};
+ const groundMats=new Set();
+ group.traverse(o=>{if(!o.isMesh||!o.material?.userData.seasonLawn)return;checkLawn(o.material,o.material.name||'lawn');if(!o.material.userData.grassUniforms)groundMats.add(o.material);});
+ assert.ok(groundMats.size>=1,'ground lawn material shares dormancy uniform and patch field');
+ for(const [i,level] of grass.levels.entries())checkLawn(level.material,'field level '+i);
+ checkLawn(grass.jointMesh.material,'paver joint mesh');
+ for(const dormancy of [0,.5,1]){
+  seasons.update({presence:1,autumn:0,spring:0,dormancy});
+  for(const gm of groundMats)assert.equal(assemble(gm,new Renderer()).uniforms.seasonDormancy.value,dormancy);
+  for(const level of grass.levels)assert.equal(assemble(level.material,new Renderer()).uniforms.seasonDormancy.value,dormancy);
+  assert.equal(assemble(grass.jointMesh.material,new Renderer()).uniforms.seasonDormancy.value,dormancy);
+ }
  group.traverse(o=>{o.geometry?.dispose();for(const m of [].concat(o.material||[]))m.dispose();});seasons.dispose();
 });
 await test('actual GLSL dormancy curve and tint: green identity, straw luminance, monotonic patches and blade/lawn agreement',()=>{

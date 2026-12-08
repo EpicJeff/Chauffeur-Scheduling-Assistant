@@ -18,7 +18,7 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
          'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
-         'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades',
+         'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance',
          'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
          'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers']
 
@@ -440,7 +440,7 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
         import house_editor_model_harness as harness
         now = demo_seed.demo_morning()
         data = dict(capture_time=now.isoformat(), panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())
-        for shot in ('twin-yard-look', 'twin-lawn-blades', 'twin-editor'):
+        for shot in ('twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-editor'):
             with self.subTest(shot=shot):
                 desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
                 context.new_page.return_value = page
@@ -473,15 +473,32 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
             demo.capture(out, ['twin-overview', 'twin-lawn-blades'], timeout=170)
             self.assertEqual([call.args[1] for call in worker.call_args_list],
                              [['twin-overview'], ['twin-lawn-blades']])
-        before = {'site': {'look': {'lawn': {'cut': .7, 'density': .8}}}}
+        before = {'site': {'look': {'lawn': {'cut': .7, 'blades_per_sqft': 480}}}}
         store = types.ModuleType('services.twin_store')
         store.update_model = Mock()
         with patch.dict(sys.modules, {'services.twin_store': store}), patch('services.twin_store', store, create=True):
             seed_lawn_blades()
         seeded = store.update_model.call_args.args[0](before)
         self.assertEqual(seeded['site']['look']['lawn'],
-                         {'cut': .7, 'density': .8, 'type': 'fine_fescue', 'scale': .5})
-        self.assertNotIn('scale', before['site']['look']['lawn'])
+                         {'cut': .7, 'blades_per_sqft': 480, 'type': 'fine_fescue', 'width_mm': .5})
+        self.assertNotIn('width_mm', before['site']['look']['lawn'])
+
+    def test_grass_distance_capture_is_isolated_and_seeded(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        from tools.demo_seed import seed_grass_distance
+        self.assertIn('twin-grass-distance', demo.OPT_IN_SHOTS)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-grass-distance'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-grass-distance']])
+        before = {'site': {'look': {'lawn': {'cut': .7}}}}
+        store = types.ModuleType('services.twin_store')
+        store.update_model = Mock()
+        with patch.dict(sys.modules, {'services.twin_store': store}), patch('services.twin_store', store, create=True):
+            seed_grass_distance()
+        seeded = store.update_model.call_args.args[0](before)
+        self.assertEqual(seeded['site']['look']['lawn'], {'cut': .7, 'blades_near_ft': 20, 'blades_far_ft': 300})
+        self.assertEqual(before['site']['look']['lawn'], {'cut': .7})
 
     def test_yard_look_seed_uses_the_contract_and_keeps_other_site_data(self):
         sys.path.insert(0, str(ROOT))
@@ -629,7 +646,7 @@ for (const shot of input.shots) {
   window.__twinEditor.selection = () => ({room: shot === 'twin-room-focus' ? 'rm1' : null,
     kind:'porch_post', id:'post:front-porch:0'});
   nodes.clear();
-  globalThis.location = {pathname: shot.startsWith('path_widths') ? '/house/editor' : shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-porch-corners','twin-porch-stairs','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades','twin-garage-link','twin-flat-ceiling','twin-stairwell-ceiling'].includes(shot)?'editor':'twin')
+  globalThis.location = {pathname: shot.startsWith('path_widths') ? '/house/editor' : shot.startsWith('twin') ? '/house/' + (['twin-editor','twin-awning-editor','twin-awning-box-editor','twin-posts','twin-porch-corners','twin-porch-stairs','twin-downspout-hand','twin-room-focus','twin-post-card','twin-pad-edge-focus','twin-yard-look','twin-lawn-blades','twin-grass-distance','twin-garage-link','twin-flat-ceiling','twin-stairwell-ceiling'].includes(shot)?'editor':'twin')
      : ['library-models','library-model-pieces'].includes(shot)?'/house/library':shot==='wall-board'?'/home':'/app'};
   for(const selector of ['.pwa-brief-greet','.pwa-brief-day [data-kind]',
      '#plan-head .pwa-plan-title','.pwa-tl .pwa-ev','[x-data="homeBoard()"]',
@@ -798,11 +815,13 @@ for (const shot of input.shots) {
     status.textContent='Follows Demo garage sensor (picked here) · Closed';nodes.set(statusSelector,status);
     assert.equal(check({shot,final:true}).ready,true,'seeded linked garage state is ready');
   }
-  if(['twin-yard-look','twin-lawn-blades'].includes(shot)) {
+  if(['twin-yard-look','twin-lawn-blades','twin-grass-distance'].includes(shot)) {
     nodes.set('#editor-sidebar',properties);
     nodes.set('#properties-content #house-materials [data-yard-look="lawn"]',seat);
     nodes.set('#properties-content #house-materials [data-yard-look="water"]',node);
     if(shot==='twin-lawn-blades')nodes.set('#house-materials [data-grass-stats]',{...node,textContent:'Blades 1.84 M placed'});
+    if(shot==='twin-grass-distance')for(const key of ['blades_near_ft','blades_far_ft'])for(const suffix of ['','_number'])
+      nodes.set(`#house-materials [data-grass-distance] [name="lawn_${key}${suffix}"]`,node);
   }
   let studyUnitFixtures = null;
   if(shot==='study-unit' || shot==='study-unit-covers') {
@@ -1028,7 +1047,7 @@ for (const shot of input.shots) {
     assert.equal(check({shot,final:true}).ready,false,'study-test requires Next button after checking');
     nodes.set('#pwa-study-body [data-study-next]', {...node, textContent:'Next'});
   }
-  if(['twin-yard-look','twin-lawn-blades'].includes(shot)) {
+  if(['twin-yard-look','twin-lawn-blades','twin-grass-distance'].includes(shot)) {
     nodes.delete('#properties-content #house-materials [data-yard-look="water"]');
     assert.equal(check({shot,final:true}).ready,false,'both look cards are required');
     nodes.set('#properties-content #house-materials [data-yard-look="water"]',node);
@@ -1039,6 +1058,10 @@ for (const shot of input.shots) {
   if(shot==='twin-lawn-blades'){
     nodes.delete('#house-materials [data-grass-stats]');assert.equal(check({shot,final:true}).ready,false,'counter must be visible');
     nodes.set('#house-materials [data-grass-stats]',{...node,textContent:'Blades 1.84 M placed'});
+  }
+  if(shot==='twin-grass-distance'){
+    const selector='#house-materials [data-grass-distance] [name="lawn_blades_near_ft"]';
+    nodes.delete(selector);assert.equal(check({shot,final:true}).ready,false,'distance handle must be visible');nodes.set(selector,node);
   }
   if(shot==='twin-pad-edge-focus') {
     window.__editor.ready=false;

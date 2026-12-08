@@ -15,10 +15,11 @@ export function createPieceVisibility() {
   let seen = new WeakMap();
   const ownerFields = ['pieceId', 'id', 'fixtureId', 'kind', 'visibilityKind', 'parentPieceId', 'buildingId', 'building', 'levelId', 'levelKey'];
   const positions = new Map(), instances = new Map(), objects = new Map(), geometries = new Map();
-  const ownedRanges = new Map();
+  const ownedRanges = new Map(), hiddenPadHooks = new Set();
+  let pendingHiddenPads = null;
   const hidden = data => ids.has(data.pieceId ?? data.id) || ids.has(data.fixtureId) || ids.has(data.parentPieceId) || ids.has(data.buildingId ?? data.building)
     || kinds.has(visibilityKind(data.visibilityKind ?? data.kind));
-  function restore() {
+  function restore({ keepHiddenPads = false } = {}) {
     for (const [attribute, ranges] of positions) {
       for (const { start, values } of ranges) attribute.array.set(values, start);
       attribute.needsUpdate = true;
@@ -39,6 +40,10 @@ export function createPieceVisibility() {
         object.userData.setRangeVisibility(range, true);
     });
     for (const [object, original] of geometries) { object.geometry.dispose(); object.geometry = original; }
+    if (!keepHiddenPads) {
+      for (const object of hiddenPadHooks) if (!object.userData?.disposed) object.userData.setHiddenPads([]);
+      hiddenPadHooks.clear();
+    }
     positions.clear(); instances.clear(); objects.clear();
     geometries.clear();
     ownedRanges.clear();
@@ -63,10 +68,27 @@ export function createPieceVisibility() {
     }
   }
   function apply(root) {
-    restore();
-    if (!root || !ids.size && !kinds.size) return;
-    currentRoot = root;
-    root.traverse(visit);
+    restore({ keepHiddenPads: true });
+    pendingHiddenPads = new Map();
+    try {
+      if (root && (ids.size || kinds.size)) {
+        currentRoot = root;
+        root.traverse(visit);
+      }
+      for (const object of [...hiddenPadHooks]) {
+        if (pendingHiddenPads.has(object)) continue;
+        if (!object.userData?.disposed) object.userData.setHiddenPads([]);
+        hiddenPadHooks.delete(object);
+      }
+      for (const [object, padIds] of pendingHiddenPads) {
+        if (!object.userData?.disposed) {
+          object.userData.setHiddenPads(padIds);
+          hiddenPadHooks.add(object);
+        }
+      }
+    } finally {
+      pendingHiddenPads = null;
+    }
   }
   function visit(object) {
       const data = object.userData;
@@ -79,6 +101,15 @@ export function createPieceVisibility() {
       if (expanded) { geometries.set(object, object.geometry); object.geometry = expanded; }
       seen.set(object, {geometry:object.geometry, ...Object.fromEntries(ownerFields.map(field => [field, data[field]]))});
       const ranges = data.snapRanges ?? object.geometry?.userData.snapRanges;
+      if (typeof data.setHiddenPads === 'function') {
+        const padIds = (data.padIds || []).filter(id => hidden({ kind: 'pad', pieceId: id }));
+        if (pendingHiddenPads) {
+          if (padIds.length) pendingHiddenPads.set(object, padIds);
+        } else if (padIds.length) {
+          data.setHiddenPads(padIds);
+          hiddenPadHooks.add(object);
+        }
+      }
       if ((data.levelId && ids.has(data.levelId)) || (data.levelKey && ids.has(data.levelKey.split(':').at(-1)))) {
         object.traverse(child => { if (child.isMesh || child.isSprite || child.isLight || child.isLine) suppress(child); });
         return;

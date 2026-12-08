@@ -1,5 +1,6 @@
 import { YARD_LOOK_FIELDS, resolvedLook } from '../yard_look.js';
 import { applyLocal } from './local_ops.js';
+import { toSlider, fromSlider, speciesWidthMm, lawnWidthMm, lawnRadii } from '../grass_field.js';
 
 // Three significant figures, without trailing zeroes; promote rounded 1000 k to M.
 export function grassCountLabel(value) {
@@ -11,11 +12,14 @@ export function grassCountLabel(value) {
 const titleCase = text => text[0].toUpperCase() + text.slice(1);
 const lowFields = new Set(['tint', 'tint_amount']);
 let nextControl = 0;
-const displayValue = (part, key, spec, value) => value === null ? 'Not set'
+const displayValue = (part, key, spec, value, look) => key === 'width_mm'
+  ? value === null ? `Type default (${speciesWidthMm(look.type).toFixed(1)} mm)` : `${value.toFixed(1)} mm`
+  : key === 'blades_per_sqft' ? String(Math.round(value))
+  : value === null ? 'Not set'
   : spec.kind === 'bool' ? value ? 'On' : 'Off'
   : spec.kind === 'choice' ? spec.labels?.[value] || titleCase(value)
   : key === 'flow_dir' ? `${value}°`
-  : spec.kind === 'number' && (part === 'water' && spec.max === 1 || ['density', 'tint_amount'].includes(key))
+  : spec.kind === 'number' && (part === 'water' && spec.max === 1 || key === 'tint_amount')
     ? `${Math.round(value * 100)}%` : String(value);
 
 // Same labelled controls, actions and lifetime ownership as the material slots.
@@ -48,7 +52,7 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     busy = true; refresh();
     try { await op(operation(values, replace)); previewed = false; }
     catch (error) { restorePreview(); report?.(error); }
-    finally { drafts.clear(); busy = false; if (!disposed) refresh(); }
+    finally { drafts.clear(); busy = false; if (!disposed) refresh(true); }
   };
   const lowNote = document.createElement('p'); lowNote.className = 'editor-yard-look-note';
   lowNote.textContent = 'Blades draw on Medium and above. Tint still applies.';
@@ -64,14 +68,81 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     budgetNote.hidden = !budget?.limited;
     budgetNote.textContent = budget?.limited ? `Limited by the ${titleCase(budget.tier || getTier() || 'current')} quality budget` : '';
   };
+  const currentLook = () => ({...resolvedLook(part, getPlan()?.site?.look?.[part]), ...Object.fromEntries(drafts)});
+  const distanceKeys = ['blades_near_ft', 'blades_far_ft'];
+  const effectiveRadii = look => lawnRadii(look, getTier()) || lawnRadii(look, 'high');
+  const preview = values => {
+    const result = applyLocal(getPlan(), operation(values));
+    if (result) { previewed = true; previewYardLook(result.plan); if (part === 'lawn') updateStats(); }
+  };
+  const distanceRow = () => {
+    const row = document.createElement('div'), caption = document.createElement('span'), value = document.createElement('output');
+    row.className = `editor-yard-look-row${canEdit() ? ' editor-grass-distance' : ''}`; row.dataset.grassDistance = '';
+    const header = document.createElement('div'); header.className = 'editor-grass-distance-header';
+    caption.textContent = 'Grass distance'; caption.className = 'editor-grass-distance-caption'; header.append(caption, value); row.append(header); section.append(row);
+    const entry = {distance: true, row, value, handles: []}; controls.set(distanceKeys[0], entry);
+    if (!canEdit()) return;
+    const track = document.createElement('div'); track.className = 'editor-grass-distance-track'; row.append(track); entry.track = track;
+    for (const [i, key] of distanceKeys.entries()) {
+      const spec = YARD_LOOK_FIELDS.lawn[key], input = document.createElement('input'), number = document.createElement('input'), label = document.createElement('label');
+      const text = i ? 'Blade distance' : 'Full density';
+      input.type = 'range'; input.min = '0'; input.max = '1'; input.step = 'any'; input.name = `lawn_${key}`;
+      input.setAttribute('aria-label', `Grass distance: ${text} (ft)`);
+      input.className = `editor-grass-distance-${i ? 'far' : 'near'}-handle`;
+      number.type = 'number'; number.min = spec.min; number.max = spec.max; number.step = spec.step; number.name = `lawn_${key}_number`;
+      number.id = `yard-look-control-${++nextControl}`; number.setAttribute('aria-label', `${text} (ft) value`);
+      number.className = `editor-grass-distance-${i ? 'far' : 'near'}-number`;
+      label.textContent = text; label.setAttribute('for', number.id);
+      label.className = `editor-grass-distance-${i ? 'far' : 'near'}-label`;
+      row.append(input, label, number); entry.handles.push({key, input, number});
+      const read = source => {
+        if (!source.value.trim()) return null;
+        const raw = source === input ? fromSlider(Number(input.value), 2, 1000) : Number(number.value);
+        if (!Number.isFinite(raw) || source === number && (raw < spec.min || raw > spec.max)) return null;
+        const next = Math.round(raw * 10) / 10;
+        const radii = effectiveRadii(currentLook());
+        if (i === 0) {
+          radii.near = Math.max(2, Math.min(200, next));
+          radii.far = Math.min(1000, Math.max(radii.far, Math.ceil(radii.near * 15 - 1e-9) / 10));
+        } else {
+          radii.far = Math.max(10, Math.min(1000, next));
+          radii.near = Math.max(2, Math.min(radii.near, Math.floor(radii.far / 1.5 * 10 + 1e-9) / 10));
+        }
+        return {blades_near_ft: radii.near, blades_far_ft: radii.far};
+      };
+      const cancel = (force = true) => { for (const name of distanceKeys) drafts.delete(name); restorePreview(); refresh(force); };
+      for (const source of [input, number]) {
+        listen(source, 'input', () => {
+          if (!enabled(key)) return;
+          const values = read(source);
+          if (!values) { cancel(false); return; }
+          for (const [name, next] of Object.entries(values)) drafts.set(name, next);
+          refresh(); preview(values);
+        });
+        listen(source, 'change', () => {
+          if (!enabled(key)) { cancel(); return; }
+          const values = read(source);
+          if (!values) { cancel(); return; }
+          return save(values);
+        });
+        listen(source, 'keydown', event => { if (event.key === 'Escape') cancel(); });
+        listen(source, 'pointercancel', () => cancel());
+      }
+    }
+    entry.auto = button('Auto', row, () => enabled(distanceKeys[0]) && save({blades_near_ft: null, blades_far_ft: null}), distanceKeys[0]);
+  };
   for (const [key, spec] of Object.entries(YARD_LOOK_FIELDS[part])) {
+    if (part === 'lawn' && distanceKeys.includes(key)) {
+      if (key === distanceKeys[0]) distanceRow();
+      continue;
+    }
     const row = document.createElement('div'), caption = document.createElement(spec.kind === 'choice' ? 'span' : 'label'), value = document.createElement('output');
     row.className = 'editor-yard-look-row'; caption.textContent = spec.label; row.append(caption, value); section.append(row);
     const entry = {spec, row, value}; controls.set(key, entry);
-    if (key === 'density') section.append(statsNote);
+    if (key === 'blades_per_sqft') section.append(statsNote);
     // Slots render plain text in read-only mode; these cards do the same.
     if (!canEdit()) {
-      if (key === 'density') row.append(budgetNote);
+      if (key === 'blades_per_sqft') row.append(budgetNote);
       continue;
     }
     if (spec.kind === 'choice') {
@@ -87,25 +158,57 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     input.type = {number:'range', int:'number', color:'color', bool:'checkbox'}[spec.kind];
     if ('min' in spec) { input.min = spec.min; input.max = spec.max; input.step = spec.step || 1; }
     entry.input = input; row.append(input);
-    if (key === 'density') row.append(budgetNote);
-    const read = () => spec.kind === 'bool' ? input.checked : spec.kind === 'color' ? input.value : Number(input.value);
-    listen(input, 'input', () => {
-      if (!enabled(key)) return;
-      if (spec.kind === 'int' && input.value.trim() === '') { drafts.delete(key); return; }
-      const next = read(); drafts.set(key, next); value.textContent = displayValue(part, key, spec, next);
-      if (key === 'seed' || key === 'density') return;
-      const result = applyLocal(getPlan(), operation(valuesFor(key, next)));
-      if (result) { previewed = true; previewYardLook(result.plan); }
-    });
-    listen(input, 'change', () => {
-      if (!enabled(key)) { restorePreview(); return; }
-      // An empty seed is not an instruction to reset its value to zero.
-      if (spec.kind === 'int' && input.value.trim() === '') { drafts.delete(key); refresh(); return; }
-      return save(valuesFor(key, read()));
-    });
-    const cancel = () => { drafts.clear(); restorePreview(); refresh(); };
-    listen(input, 'keydown', event => { if (event.key === 'Escape') cancel(); });
-    listen(input, 'pointercancel', cancel);
+    if (spec.scale === 'log') {
+      input.min = 0; input.max = 1; input.step = 'any';
+      const number = document.createElement('input'); number.type = 'number';
+      number.name = `${part}_${key}_number`; number.min = spec.min; number.max = spec.max; number.step = 'any';
+      number.setAttribute('aria-label', `${titleCase(part)} ${spec.label} value`);
+      entry.number = number; row.append(number);
+      if (key === 'width_mm') entry.defaultButton = button('Use type default', row, () => enabled(key) && save({width_mm: null}), key);
+    }
+    if (key === 'blades_per_sqft') row.append(budgetNote);
+    const read = source => {
+      if (source === input && spec.scale === 'log') {
+        const raw = fromSlider(Number(input.value), spec.min, spec.max);
+        const places = (String(spec.step).split('.')[1] || '').length;
+        const rounded = Number((Math.round(raw / spec.step) * spec.step).toFixed(places));
+        return Math.max(spec.min, Math.min(spec.max, rounded));
+      }
+      if (spec.kind === 'bool') return source.checked;
+      if (spec.kind === 'color') return source.value;
+      if (spec.scale !== 'log') return spec.kind === 'int' && !source.value.trim() ? null : Number(source.value);
+      if (!source.value.trim()) return null;
+      const next = Number(source.value);
+      return Number.isFinite(next) && next >= spec.min && next <= spec.max ? next : null;
+    };
+    const sync = (next, source) => {
+      value.textContent = displayValue(part, key, spec, next, resolvedLook(part, getPlan()?.site?.look?.[part]));
+      if (entry.number) {
+        if (source !== entry.number) entry.number.value = String(next);
+        input.value = String(toSlider(next, spec.min, spec.max));
+        input.setAttribute('aria-valuetext', value.textContent);
+      }
+    };
+    for (const source of [input, entry.number].filter(Boolean)) {
+      listen(source, 'input', () => {
+        if (!enabled(key)) return;
+        const next = read(source);
+        if (next === null) { drafts.delete(key); restorePreview(); if (entry.number) refresh(); return; }
+        drafts.set(key, next); sync(next, source);
+        if (key === 'seed') return;
+        preview(valuesFor(key, next));
+      });
+      listen(source, 'change', () => {
+        if (!enabled(key)) { restorePreview(); return; }
+        // An empty seed is not an instruction to reset its value to zero.
+        const next = read(source);
+        if (next === null) { drafts.delete(key); restorePreview(); refresh(true); return; }
+        return save(valuesFor(key, next));
+      });
+      const cancel = () => { drafts.clear(); restorePreview(); refresh(true); };
+      listen(source, 'keydown', event => { if (event.key === 'Escape') cancel(); });
+      listen(source, 'pointercancel', cancel);
+    }
     if (key === 'seed') button('New seed', row, () => {
       if (!enabled(key)) return;
       const current = resolvedLook(part, getPlan()?.site?.look?.[part]).seed;
@@ -113,25 +216,49 @@ export function yardLookCard(host, part, { getPlan, getSlotColor, canEdit, op, r
     }, key);
   }
   if (canEdit()) button('Reset', section, () => save({}, true), 'reset');
-  function refresh() {
+  function refresh(force = false) {
     // A disabled native control will not emit change after a drag. Cancel the
     // draft here when a timeline/auth transition removes edit permission.
     if (!canEdit()) { drafts.clear(); restorePreview(); }
-    const look = {...resolvedLook(part, getPlan()?.site?.look?.[part]), ...Object.fromEntries(drafts)};
+    const look = currentLook();
     lowNote.hidden = !low();
     updateStats();
     for (const [key, entry] of controls) {
-      const {spec, input, value, choices} = entry;
-      value.textContent = displayValue(part, key, spec, look[key]);
+      if (entry.distance) {
+        const {near, far} = effectiveRadii(look), auto = distanceKeys.every(name => look[name] === null);
+        entry.value.textContent = `${auto ? 'Auto: ' : ''}${Number(near.toFixed(1))} / ${Number(far.toFixed(1))} ft`;
+        if (entry.track) entry.track.style.cssText = `--grass-near: ${toSlider(near, 2, 1000) * 100}%; --grass-far: ${toSlider(far, 2, 1000) * 100}%;`;
+        for (const [i, handle] of entry.handles.entries()) {
+          const actual = i ? far : near;
+          handle.input.disabled = handle.number.disabled = !enabled(handle.key);
+          handle.input.value = String(toSlider(actual, 2, 1000));
+          handle.input.setAttribute('aria-valuetext', `${Number(actual.toFixed(1))} ft`);
+          if (force === true || !canEdit() || document.activeElement !== handle.number) handle.number.value = String(Number(actual.toFixed(1)));
+        }
+        continue;
+      }
+      const {spec, input, number, value, choices} = entry;
+      value.textContent = displayValue(part, key, spec, look[key], look);
       if (input) {
         input.disabled = !enabled(key);
-        if (spec.kind === 'bool') input.checked = look[key];
+        if (number) {
+          const actual = key === 'width_mm' ? lawnWidthMm(look) : look[key];
+          input.value = String(toSlider(actual, spec.min, spec.max));
+          input.setAttribute('aria-valuetext', value.textContent);
+          number.disabled = !enabled(key);
+          if (force === true || !canEdit() || document.activeElement !== number) number.value = String(actual);
+        }
+        else if (spec.kind === 'bool') input.checked = look[key];
         else if (!(spec.kind === 'int' && document.activeElement === input && input.value.trim() === ''))
           input.value = spec.kind === 'color' ? look[key] || getSlotColor() : String(look[key]);
       }
       for (const choice of choices || []) choice.node.setAttribute('aria-pressed', String(choice.type === look[key]));
     }
     for (const {node, key} of buttons) node.disabled = key === 'reset' ? !editable() : !enabled(key);
+    const widthDefault = controls.get('width_mm')?.defaultButton;
+    if (widthDefault) widthDefault.disabled ||= look.width_mm === null;
+    const distanceAuto = controls.get(distanceKeys[0])?.auto;
+    if (distanceAuto) distanceAuto.disabled ||= distanceKeys.every(name => look[name] === null);
   }
   // The material slots learn catalogue colours asynchronously. An unset look
   // follows that same colour as soon as the slots receive the catalogue.
