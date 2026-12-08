@@ -761,7 +761,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (!visible(group) || viewing?.faded(group)) continue;
         object.matrixWorld.multiplyMatrices(group.matrixWorld, object.matrix); object.raycast(raycaster, exactHits);
       }
-      const screen = exactHits.filter(h => h.object.userData.part === 'screen' && (!viewing || h.point.y <= viewing.cutAt(h.object)+.02))
+      const screen = exactHits.filter(h => (h.object.userData.part === 'screen' || h.object.userData.part === 'porch_sides') && (!viewing || h.point.y <= viewing.cutAt(h.object)+.02))
         .sort((a,b)=>a.distance-b.distance)[0];
       for (const hit of ownerHits) hits.splice(hits.indexOf(hit),1);
       if (screen && screen.distance < post.distance) {

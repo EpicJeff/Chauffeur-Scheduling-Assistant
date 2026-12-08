@@ -101,7 +101,7 @@ function merged(parts) {
 }
 // A closed half-inch surface also reads from inside with ordinary FrontSide
 // library materials. ExtrudeGeometry's cap UVs are the authored [u, height] feet.
-function panelPrism(poly, a, unit, depth) {
+export function panelPrism(poly, a, unit, depth) {
   const shape = new THREE.Shape(poly.map(p => new THREE.Vector2(...p)));
   const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false, steps: 1 });
   const x = new THREE.Vector3(unit[0], 0, -unit[1]), y = new THREE.Vector3(0, 1, 0);
