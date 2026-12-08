@@ -1517,20 +1517,24 @@ function _openEventDetails(inst, evObj) {
     const typedContainer = document.getElementById('modal-typed-container');
     if (typedContainer) {
         const typed = _typedDetailsHtml(props);
-        document.getElementById('modal-typed').innerHTML = typed;
-        typedContainer.classList.toggle('hidden', !typed);
+        const typedNode = document.getElementById('modal-typed');
+        typedNode.innerHTML = typed;
         const directions = document.getElementById('modal-directions');
+        const directionsOnly = directions && typedNode.children.length === 1 && typedNode.firstElementChild === directions;
+        typedContainer.classList.toggle('hidden', !typed || !!directionsOnly);
         if (directions) {
             // The server resolves the event and the signed-in person's app.
             // Retain this node so a late response cannot overwrite a newer sheet.
             fetch(`${inst.opts.base}api/schedule/directions?event_id=${encodeURIComponent(ev.id)}`)
                 .then(response => response.ok ? response.json() : null)
                 .then(action => {
-                    if (!directions.isConnected || !action?.url) return;
+                    if (!directions.isConnected || typeof action?.url !== 'string'
+                        || !/^https?:\/\//i.test(action.url) || typeof action.label !== 'string') return;
                     directions.href = action.url;
                     directions.setAttribute('aria-label', action.label);
                     directions.hidden = false;
                     directions.classList.remove('hidden');
+                    typedContainer.classList.remove('hidden');
                 }).catch(() => {});
         }
     }

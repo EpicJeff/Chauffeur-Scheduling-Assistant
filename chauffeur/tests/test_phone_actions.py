@@ -7,7 +7,7 @@ from urllib.parse import quote
 from harness import check  # noqa: F401 (isolates storage under TEMP)
 from pwa_pure import pure_source, run_node
 from fastapi.testclient import TestClient
-from services import agent_router, agent_tools_v2, auth, ha_api, maps, phone_actions, storage
+from services import access, agent_router, agent_tools_v2, auth, ha_api, maps, phone_actions, scope, storage
 import main
 
 PARENT = {'id': 'phone-self', 'name': 'Demo Parent', 'role': 'parent', 'status': 'active', 'driver_id': 'phone-driver'}
@@ -113,6 +113,93 @@ class PhoneActionsTests(unittest.TestCase):
             self.assertNotIn('url', result)
             self.assertIn(target or 'number', result['message'])
 
+    def test_assist_contacts_require_carpool_scope(self):
+        storage.add_assist_contact({'id': 'contact-avery', 'name': 'Avery', 'phone': '5550103333'})
+        for viewer in ({'id': 'guest', 'role': 'guest'},
+                       dict(PARENT, scope={'preset': 'helper'})):
+            self.assertEqual(scope.reach(viewer, 'schedule.carpool_contacts'), scope.NONE)
+            for kind in ('call', 'text'):
+                action = phone_actions.build(kind, 'Avery', viewer)
+                self.assertEqual(action.get('status'), 'error')
+                self.assertNotIn('url', action)
+        self.assertEqual(phone_actions.build('call', 'Avery', PARENT)['url'], 'tel:5550103333')
+
+    def test_guest_cannot_resolve_event_id_or_title_but_can_route_a_place(self):
+        viewer = {'id': 'guest', 'role': 'guest', 'status': 'active', 'name': 'Pip'}
+        storage.add_member(viewer)
+        token = storage.create_member_token(viewer['id'], proof='password', minted_on='personal')
+        client = TestClient(main.app, headers={'X-Member-Token': token,
+            'x-ingress-path': '/api/hassio_ingress/test', 'x-forwarded-for': '192.0.2.10'})
+        events = [{'id': 'private', 'title': 'Team Practice', 'location': '100 Oak St'},
+                  {'id': 'short', 'title': 'Gym', 'location': '200 Oak St'}]
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
+            response = client.get('/api/schedule/directions', params={'event_id': 'private'})
+            self.assertIn(response.status_code, (403, 404), response.text)
+            for target in ('private', 'Team Practice', 'Gym'):
+                action = phone_actions.build('route', target, viewer)
+                self.assertEqual(action.get('status'), 'error', action)
+                self.assertNotIn('url', action)
+            self.assertIn('url', phone_actions.build('route', '123 Oak St', viewer))
+            self.assertEqual(phone_actions.build('route', 'South Gym', viewer)['label'], 'Directions to South Gym')
+            # Exercise the route body too, independently of the auth middleware.
+            from fastapi import HTTPException
+            with patch.object(main, '_piece_viewer', return_value=viewer), self.assertRaises(HTTPException):
+                main.event_directions('private', None)
+
+    def test_shared_channel_event_lookup_uses_house_but_member_nav(self):
+        project = storage.add_project({'id': 'parent-project', 'title': 'Avery practice',
+                                       'audience': 'parents', 'owner_member_id': PARENT['id']})
+        program = storage.add_program({'id': 'parent-program', 'title': 'Avery practice', 'member_id': PARENT['id'],
+                                       'project_id': project})
+        events = [{'id': 'private', 'title': 'Avery practice', 'event_type': 'practice',
+                   'practice': {'program_id': program}, 'location': '100 Oak St'},
+                  {'id': 'public', 'title': 'Team Practice', 'location': '200 Oak St'}]
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}), \
+                patch('services.subjects.channel_humans', return_value=[PARENT, {'id': 'pip'}]):
+            self.assertIn('url', phone_actions.build('route', 'private', PARENT))
+            for target in ('private', 'public'):
+                with patch.object(agent_router, 'call_gemma_with_fallback', return_value={
+                        'tool_calls': [{'name': 'open_on_phone', 'arguments': {'kind': 'route', 'target': target}}]}):
+                    reply = agent_router.process_agent_request('Directions please', acting_member=PARENT,
+                                                               focus_key='channel:shared')
+                if target == 'private':
+                    self.assertFalse(reply.get('device_action'), reply)
+                else:
+                    self.assertEqual(reply['device_action']['url'], 'https://maps.apple.com/?daddr=200%20Oak%20St')
+
+    def test_concrete_map_urls_never_read_storage(self):
+        storage.add_member({'id': 'avery', 'name': 'Avery'})
+        with patch.object(storage, 'get_cached_schedule', side_effect=AssertionError('schedule read')), \
+                patch.object(storage, 'get_all_members', side_effect=AssertionError('member read')), \
+                patch.object(storage, 'get_all_drivers', side_effect=AssertionError('driver read')):
+            self.assertEqual(maps.get_google_maps_url(['Avery Park, 100 Oak St']),
+                'https://www.google.com/maps/dir/?api=1&destination=Avery%20Park%2C%20100%20Oak%20St')
+            self.assertEqual(maps.get_apple_maps_url(['Avery Park, 100 Oak St']),
+                'https://maps.apple.com/?daddr=100%20Oak%20St')
+
+    def test_routes_keep_addresses_and_do_not_match_short_or_partial_words(self):
+        storage.add_member({'id': 'jordan', 'name': 'Jordan'})
+        storage.add_member({'id': 'avery', 'name': 'Avery'})
+        events = [{'id': 'gym', 'title': 'Gym', 'location': 'North Gym'},
+                  {'id': 'park', 'title': 'Park', 'location': '100 Oak St'}]
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
+            for target in ('123 Jordan Blvd', 'Avery Place, Oak St', 'South Gym', 'Parkside Lane'):
+                self.assertEqual(phone_actions.build('route', target, PARENT)['label'], 'Directions to ' + target)
+
+    def test_phone_tool_accepts_null_text_body(self):
+        result = agent_tools_v2.handle_open_on_phone({'kind': 'text', 'target': '5550103333', 'body': None}, actor=PARENT)
+        self.assertEqual(result['device_action']['url'], 'sms:5550103333?&body=')
+
+    def test_phone_tool_is_not_offered_for_panel_voice_or_child(self):
+        from services.voice_identity import VoiceContext
+        context = VoiceContext('test', 'assist_satellite.test', 'request', 'run')
+        for options in ({'at_panel': True}, {'source': 'voice', 'voice_context': context},
+                        {'acting_member': {'id': 'pip', 'name': 'Pip', 'role': 'child', 'is_child': True}}):
+            with patch.object(VoiceContext, 'actor', return_value=PARENT), \
+                    patch.object(agent_router, 'call_gemma_with_fallback', return_value={'message': 'Ready.'}) as model:
+                agent_router.process_agent_request('Hello', **{'acting_member': PARENT, **options})
+            self.assertNotIn('open_on_phone', {t['name'] for t in model.call_args.args[1]})
+
     def test_links_and_invalid_inputs(self):
         self.assertEqual(phone_actions.build('link', 'https://example.org/path?q=1', PARENT),
                          {'kind': 'link', 'label': 'example.org', 'url': 'https://example.org/path?q=1'})
@@ -160,7 +247,8 @@ class PhoneActionsTests(unittest.TestCase):
             {'id': 'event-demo', 'title': 'Practice', 'location': 'Demo Gym', 'start': '2026-12-09T12:00:00-05:00'},
             {'id': 'event-next', 'title': 'Music', 'location': 'Demo Studio', 'start': '2026-12-09T14:00:00-05:00'},
         ], 'assignments': {'event-demo': 'phone-driver', 'event-next': 'phone-driver'}}
-        with patch.object(storage, 'get_cached_schedule', return_value=schedule):
+        with patch.object(storage, 'get_cached_schedule', return_value=schedule), \
+                patch.object(phone_actions, 'build', side_effect=AssertionError('concrete links must use route_url')):
             result = main.get_ha_sensors(BackgroundTasks())
         self.assertNotIn('error', result, result)
         route = result['schedule_by_date'][0]['driver_routes'][0]

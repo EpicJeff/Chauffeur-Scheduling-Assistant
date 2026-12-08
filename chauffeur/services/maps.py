@@ -1453,7 +1453,7 @@ def get_google_maps_url(locations: list[str]) -> str:
         return ""
     if len(locations) == 1:
         from services import phone_actions
-        return phone_actions.build('route', locations[0], {'nav_app': 'google'}).get('url', '')
+        return phone_actions.route_url(locations[0], 'google')
     
     origin = urllib.parse.quote(locations[0])
     destination = urllib.parse.quote(locations[-1])
@@ -1469,10 +1469,6 @@ def get_apple_maps_url(locations: list[str]) -> str:
     import re
     if not locations:
         return ""
-    if len(locations) == 1:
-        from services import phone_actions
-        return phone_actions.build('route', locations[0], {'nav_app': 'apple'}).get('url', '')
-
     def clean_loc(loc: str) -> str:
         parts = loc.split(',')
         if len(parts) > 1 and not re.search(r'\d', parts[0]) and re.search(r'\d', parts[1]):
@@ -1480,6 +1476,9 @@ def get_apple_maps_url(locations: list[str]) -> str:
         return loc
         
     cleaned_locs = [clean_loc(l) for l in locations]
+    if len(cleaned_locs) == 1:
+        from services import phone_actions
+        return phone_actions.route_url(cleaned_locs[0], 'apple')
     
     # Apple Maps doesn't support waypoints via URL scheme in the same way,
     # but we can set start (saddr) and destination (daddr).

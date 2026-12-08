@@ -190,6 +190,22 @@ def scenario_router_reports_transient_failure_honestly():
           f"transient failure should say overloaded + try again, got: {res['message']}")
 
 
+def scenario_workflow_pause_never_triggers_paid_fallback():
+    from services import llm_budget, paid_fallback
+    model_pools.reset_cooldowns()
+    with mock.patch.object(model_pools, 'credentials', return_value=('gemini', 'offline')), \
+         mock.patch.object(model_pools, 'models_for', return_value=['gemini-3.5-flash-lite']), \
+         mock.patch.object(model_pools, 'api_key_for_pool', return_value='offline'), \
+         mock.patch.object(paid_fallback, 'status', return_value={
+             'active': False, 'configured': True, 'used_today': 0, 'cap': 100}), \
+         mock.patch.object(agent_router, 'call_model', side_effect=llm_budget.Deferred('Paused', 12345, 'workflow')) as call, \
+         mock.patch.object(paid_fallback, 'note_throttle') as throttle:
+        res = agent_router.call_gemma_with_fallback('Hello', [], 'sys')
+    check(res == {'error': 'Paused', 'deferred': True, 'retry_at': 12345, 'transient': True}, str(res))
+    check(call.call_count == 1, 'a workflow pause must stop the chain')
+    throttle.assert_not_called()
+
+
 def scenario_router_reports_hard_failure_honestly():
     def fake_call(*a, **kw):
         raise RuntimeError("Gemini request failed: something exploded")
@@ -209,6 +225,7 @@ SCENARIOS = [
     scenario_router_falls_back_on_503,
     scenario_router_skips_quota_exhausted_model,
     scenario_router_moves_past_paused_model,
+    scenario_workflow_pause_never_triggers_paid_fallback,
     scenario_router_reports_transient_failure_honestly,
     scenario_router_reports_hard_failure_honestly,
 ]

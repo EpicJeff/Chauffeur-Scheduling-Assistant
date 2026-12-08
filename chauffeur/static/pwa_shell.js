@@ -2,9 +2,9 @@
 function pwaDeviceActionHtml(action) {
     if (!action || typeof action.url !== 'string' || typeof action.label !== 'string') return '';
     const icons = {route: '➤', call: '☎', text: '✉', link: '↗'};
-    if (!icons[action.kind]) return '';
+    if (!Object.prototype.hasOwnProperty.call(icons, action.kind)) return '';
     const allowed = action.kind === 'call' ? /^tel:[0-9]+$/
-        : action.kind === 'text' ? /^sms:[0-9]+\?&body=/ : /^https?:\/\//;
+        : action.kind === 'text' ? /^sms:[0-9]+\?&body=/ : /^https?:\/\//i;
     if (!allowed.test(action.url)) return '';
     const esc = value => value.replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
     const external = action.kind === 'link' ? ' target="_blank" rel="noopener noreferrer"' : '';

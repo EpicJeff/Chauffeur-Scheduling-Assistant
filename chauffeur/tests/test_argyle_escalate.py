@@ -93,7 +93,73 @@ class EscalateTests(unittest.TestCase):
         record.assert_called_once()
         self.assertTrue(record.call_args.kwargs['no_answer'])
         self.assertEqual(len([g for g in argyle_gaps.list_gaps() if g['kind'] == 'no_answer']), 1)
+        self.assertEqual(len(argyle_gaps.list_gaps()), 1, 'one gap total for a no-answer turn')
         self.assertIn('[agent-escalate] outcome=gave_up', '\n'.join(logs.output))
+
+    def test_successful_nonterminal_write_never_retries(self):
+        from services import agent_tools_v2
+        first = gap()
+        first['tool_calls'].insert(0, {'name': 'create_list', 'arguments': {'name': 'Avery packing'}})
+        with patch.object(agent_tools_v2, 'create_list', return_value={'status': 'success'}) as create:
+            reply, seen = self.route([first, {'message': 'Created, but data is missing.'}])
+        create.assert_called_once()
+        self.assertTrue(all(r[0] == 'interactive' for r in seen))
+
+    def test_failed_write_allows_no_answer_retry(self):
+        from services import agent_tools_v2
+        for failure in ({'status': 'error'}, {'status': 'refused'}, {'error': 'Invalid list'}):
+            storage.argyle_gaps_table.truncate()
+            with self.subTest(failure=failure), patch.object(agent_tools_v2, 'create_list', return_value=failure):
+                reply, seen = self.route([{'tool_calls': [{'name': 'create_list',
+                    'arguments': {'name': 'Avery packing'}}]}, {}], [{'message': 'Try another name.'}])
+            self.assertEqual([r[0] for r in seen], ['interactive', 'interactive', 'heavy'])
+            self.assertEqual(reply['message'], 'Try another name.')
+
+    def test_reply_effects_block_retry(self):
+        from services import agent_tools_v2
+        for field in ('device_action', 'schedule_dirty', 'control_held'):
+            storage.argyle_gaps_table.truncate()
+            first = gap()
+            first['tool_calls'].insert(0, {'name': 'get_project', 'arguments': {}})
+            with self.subTest(field=field), patch.object(agent_tools_v2, 'get_project', return_value={
+                    'status': 'success', field: True}):
+                reply, seen = self.route([first, {'message': 'Missing data.'}])
+            self.assertTrue(reply.get(field))
+            self.assertTrue(all(r[0] == 'interactive' for r in seen))
+
+    def test_mixed_tools_only_allow_read_subactions(self):
+        from services import agent_tools_v2
+        for name, reads, write in (
+                ('house', ('find', 'read', 'history', 'locate'), 'act'),
+                ('music', ('now',), 'play'), ('memory', ('list',), 'remember'),
+                ('style', ('show',), 'set')):
+            for action in (*reads, write, 'unknown'):
+                storage.argyle_gaps_table.truncate()
+                first = gap()
+                first['tool_calls'].insert(0, {'name': name, 'arguments': {'action': action}})
+                with self.subTest(name=name, action=action), patch.object(
+                        agent_tools_v2, name, return_value={'status': 'success'}):
+                    reply, seen = self.route([first, {'message': 'Missing data.'}], [{'message': 'Found it.'}])
+                self.assertEqual(any(r[0] == 'heavy' for r in seen), action in reads)
+
+    def test_safe_read_names_are_registered(self):
+        from services.agent_tools_v2 import TOOL_SCHEMAS
+        self.assertIsInstance(agent_router.ESCALATION_SAFE_READS, frozenset)
+        self.assertFalse(agent_router.ESCALATION_SAFE_READS - TOOL_SCHEMAS.keys())
+
+    def test_null_gap_kind_escalates(self):
+        first = gap()
+        first['tool_calls'][0]['arguments']['kind'] = None
+        reply, seen = self.route([first, {'message': 'Missing data.'}], [{'message': 'Found it.'}])
+        self.assertEqual([r[0] for r in seen], ['interactive', 'interactive', 'heavy'])
+        self.assertEqual(argyle_gaps.list_gaps(), [])
+
+    def test_solved_heavy_keeps_non_cannot_reports(self):
+        heavy = gap('wrong', 'Avery data was wrong')
+        heavy['tool_calls'] += gap('unhelpful', 'Jordan data needed detail')['tool_calls']
+        reply, seen = self.route([gap(), {'message': 'Missing data.'}], [heavy, {'message': 'Corrected.'}])
+        self.assertEqual(reply['message'], 'Corrected.')
+        self.assertCountEqual([r['kind'] for r in argyle_gaps.list_gaps()], ['wrong', 'unhelpful'])
 
     def test_first_llm_error_never_escalates_even_after_gap(self):
         for rounds in ([{'error': '503 unavailable'}], [gap(), {'error': '503 unavailable'}]):

@@ -88,7 +88,7 @@ def score(case, res, executed):
     return 'wrong'
 
 
-def _stub_model(prompt, tools, system):
+def _stub_model(prompt, tools, system, *, tier='interactive'):
     if 'ALREADY EXECUTED' in prompt:
         return {'message': "I can't do that yet; I've noted it.", 'tool_calls': [], '_model': 'stub'}
     return {'message': '', 'tool_calls': [{'name': 'report_gap', 'arguments': {

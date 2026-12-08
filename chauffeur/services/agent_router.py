@@ -100,7 +100,7 @@ def call_gemma_with_fallback(prompt: str, tools: list, system_prompt: str, *, ti
                 # rule): the eval saw a single 503 fail every later chat turn.
                 last_err = str(e)
                 if e.scope == 'workflow':
-                    return {"error": last_err, "transient": True}
+                    return {"error": last_err, "deferred": True, "retry_at": e.retry_at, "transient": True}
                 transient = True
                 logger.warning(f"{model} deferred ({e}), trying next pool model...")
                 continue
@@ -177,6 +177,26 @@ PROPOSE_ONLY_READS = {
     "list_situations", "next_situation",
 }
 PROPOSE_ONLY_TOOLS = PROPOSE_ONLY_READS | {"propose_family_action"}
+
+# Only known reads may be repeated with a fresh scratchpad. Mixed read/write
+# tools are checked by sub-action below; unknown tools/actions are writes.
+# research_question is chat-only, absent from TOOL_SCHEMAS (missions use their
+# own research action), so leave it outside the registered-read allow-list.
+ESCALATION_SAFE_READS = frozenset((PROPOSE_ONLY_READS - {'research_question'}) | {
+    'get_errands', 'get_travel_time', 'find_in_chauffeur', 'list_projects',
+    'get_project', 'show_card', 'compose_card',
+})
+
+
+def _escalation_read(name, args):
+    return name in ESCALATION_SAFE_READS or args.get('action') in {
+        'house': ('find', 'read', 'history', 'locate'),
+        'music': ('now',), 'memory': ('list',), 'style': ('show',),
+    }.get(name, ())
+
+
+def _gap_kind(kind):
+    return kind if kind in ('cannot', 'wrong', 'unhelpful') else 'cannot'
 
 
 def _propose_only_refusal(func_name: str) -> str:
@@ -621,6 +641,8 @@ sending or claiming, and never pass from_member/member_name for them.
         tools = [t for t in tools if t.get('name') != 'compose_card']
     if not _may_show_card(acting_member):
         tools = [t for t in tools if t.get('name') != 'show_card']
+    if source == 'voice' or at_panel or not _may_show_card(acting_member):
+        tools = [t for t in tools if t.get('name') != 'open_on_phone']
 
     if source == 'voice':
         from services.voice_tools import TOOLS, MUTATIONS
@@ -1202,6 +1224,7 @@ sending or claiming, and never pass from_member/member_name for them.
                     elif func_name == "list_chores":
                         from services.agent_tools_v2 import list_chores
                         res = list_chores()
+                        if res.get('message'): agent_message = res['message']
                     elif func_name == "list_open_findings":
                         from services.agent_tools_v2 import list_open_findings
                         res = list_open_findings(acting_member=acting_member, focus_key=focus_key)
@@ -1703,7 +1726,8 @@ sending or claiming, and never pass from_member/member_name for them.
                             res = {'status': 'error', 'message': 'Ask me from your phone to open it.'}
                         else:
                             from services.agent_tools_v2 import handle_open_on_phone
-                            res = handle_open_on_phone(args, actor=acting_member)
+                            res = handle_open_on_phone(args, actor=acting_member,
+                                                       schedule_viewer=_calendar_viewer.get())
                         if res.get('message'):
                             agent_message = res['message']
                     elif (func_name in ("show_card", "compose_card") and source != 'voice'
@@ -1768,9 +1792,9 @@ sending or claiming, and never pass from_member/member_name for them.
                 executed_results[sig] = res
                 if not _is_terminal_success(func_name, res):
                     round_all_terminal = False
-                elif agent_message == DEFAULT_AGENT_MESSAGE:
-                    # A terminal read whose branch never copied its message (list_chores
-                    # did not) ended the turn with no answer; its message is the answer.
+                else:
+                    # A completed terminal tool supplies this round's answer,
+                    # including when an earlier round already set a message.
                     agent_message = res['message']
 
             if round_all_terminal:
@@ -1808,16 +1832,20 @@ sending or claiming, and never pass from_member/member_name for them.
         }, completed=True)
 
     def _gave_up(reply, results, completed):
-        if not completed or reply.get('card') or reply.get('ui_action'):
+        if not completed or any(reply.get(key) for key in (
+                'card', 'ui_action', 'device_action', 'schedule_dirty', 'control_held')):
             return False
         cannot = False
         for signature, result in results.items():
             name, arguments = signature.split(':', 1)
+            args = json.loads(arguments)
             if name == 'report_gap':
-                cannot |= json.loads(arguments).get('kind', 'cannot') == 'cannot'
-            elif (name in TERMINAL_ACTION_TOOLS and isinstance(result, dict)
-                  and result.get('status') == 'success' and not result.get('error')):
-                return False
+                cannot |= _gap_kind(args.get('kind')) == 'cannot'
+            elif not _escalation_read(name, args):
+                failed = isinstance(result, dict) and (
+                    result.get('status') in ('error', 'refused') or result.get('error'))
+                if not failed:
+                    return False
         # The loop's only completed error reply is its no-answer fallback.
         return cannot or reply.get('status') == 'error'
 
@@ -1836,7 +1864,12 @@ sending or claiming, and never pass from_member/member_name for them.
             else:
                 gave_up = _gave_up(heavy_reply, heavy_results, heavy_completed)
                 reply, executed_results, completed = heavy_reply, heavy_results, heavy_completed
-                held_gaps = (heavy_gaps or held_gaps) if gave_up else []
+                if not gave_up:
+                    held_gaps = [gap for gap in heavy_gaps if _gap_kind(gap.get('kind')) != 'cannot']
+                elif heavy_reply.get('status') == 'error' and not heavy_gaps:
+                    held_gaps = []  # record_turn's no_answer is the single gap.
+                else:
+                    held_gaps = heavy_gaps or held_gaps
                 outcome = 'gave_up' if gave_up else 'solved'
         except CheckpointReached:
             raise
@@ -1848,10 +1881,10 @@ sending or claiming, and never pass from_member/member_name for them.
     if held_gaps:
         from services import argyle_gaps as _gaps
         reports = held_gaps
-        if escalated:
+        if escalated and any(_gap_kind(gap.get('kind')) == 'cannot' for gap in held_gaps):
             # One unresolved give-up per turn, even if either model reported twice.
             reports = [next((gap for gap in reversed(held_gaps)
-                             if gap.get('kind', 'cannot') == 'cannot'), held_gaps[-1])]
+                             if _gap_kind(gap.get('kind')) == 'cannot'), held_gaps[-1])]
         for gap in reports:
             _gaps.report(**gap)
     if completed:

@@ -863,6 +863,16 @@ def scenario_send_posts_to_the_dm():
 
 
 def scenario_phone_action_reply_and_replacement():
+    rendered = run_node(pure_source('pwa_shell.js', ['pwaDeviceActionHtml']) + r'''
+const assert = require('assert/strict');
+for (const kind of ['toString', 'constructor', '__proto__']) {
+  assert.equal(pwaDeviceActionHtml({kind, url:'https://example.org', label:'Avery'}), '');
+}
+assert.match(pwaDeviceActionHtml({kind:'link', url:'HTTPS://EXAMPLE.ORG', label:'Avery'}), /href="HTTPS:\/\/EXAMPLE.ORG"/);
+console.log(JSON.stringify({ok:true}));
+''')
+    if rendered is not None:
+        check(rendered == {'ok': True}, str(rendered))
     r = _case('phone_action_reply_and_replacement')
     if r is None:
         return

@@ -3,7 +3,7 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import quote, urlsplit
 
-from services import access, storage
+from services import access, scope, storage
 
 NAV_APPS = ('google', 'apple', 'waze')
 
@@ -29,11 +29,13 @@ def _number(value):
     return digits if 3 <= len(digits) <= 15 and digits.isascii() else ''
 
 
-def _person_number(target):
+def _person_number(target, member):
     digits = _number(target)
     if digits:
         return target, digits
-    people = storage.get_all_members() + storage.get_all_drivers() + storage.get_assist_contacts()
+    people = storage.get_all_members() + storage.get_all_drivers()
+    if member is None or access.is_house(member) or scope.reach(member, 'schedule.carpool_contacts') != scope.NONE:
+        people += storage.get_assist_contacts()
     matches = [p for p in people if target.casefold() in
                (str(p.get('id') or '').casefold(), str(p.get('name') or '').casefold())]
     # A member often shares their driver's name; these are the same person.
@@ -62,18 +64,33 @@ def _event_order(event, now):
     return (0, timestamp) if timestamp >= now else (1, -timestamp)
 
 
-def build(kind: str, target: str, member: dict | None, body: str = '') -> dict:
+def route_url(place: str, provider: str) -> str:
+    """Build a URL for an already resolved place, without consulting storage."""
+    destination = quote(place, safe='')
+    return {'google': f'https://www.google.com/maps/dir/?api=1&destination={destination}',
+            'apple': f'https://maps.apple.com/?daddr={destination}',
+            'waze': f'https://waze.com/ul?q={destination}&navigate=yes'}[provider]
+
+
+def _title_matches(event, target):
+    title = (event.get('title') or '').strip().casefold()
+    return len(title) >= 4 and (
+        re.search(r'\b' + re.escape(title) + r'\b', target)
+        or re.search(r'\b' + re.escape(target) + r'\b', title))
+
+
+def build(kind: str, target: str, member: dict | None, body: str = '', *, schedule_viewer=None) -> dict:
     if not isinstance(target, str) or not target.strip():
         return _error('Please name a destination, person, number or link.')
     target = target.strip()
     if any(ord(c) < 32 or ord(c) == 127 for c in target):
         return _error('That target contains invalid characters.')
     if kind == 'route':
-        from services import scope
         blob = storage.get_cached_schedule() or {}
-        viewer = member or access.HOUSE
+        viewer = (member if schedule_viewer is None else schedule_viewer) or access.HOUSE
         schedule = scope.redact_schedule_blob(access.cached_schedule(viewer, blob=blob), viewer)
-        events = schedule.get('events', [])
+        no_events = not access.is_house(viewer) and scope.reach(viewer, 'calendar.events') == scope.NONE
+        events = [] if no_events else schedule.get('events', [])
         event = next((e for e in events if str(e.get('id')) == target), None)
         if event is not None:
             place = (event.get('location') or '').strip()
@@ -83,8 +100,10 @@ def build(kind: str, target: str, member: dict | None, body: str = '') -> dict:
             return _error('That event is not available for directions.')
         else:
             title_target = target.casefold()
-            matches = [e for e in events if (title := (e.get('title') or '').strip().casefold())
-                       and (title in title_target or title_target in title)]
+            if no_events and any((e.get('title') or '').strip().casefold() == title_target
+                                 or _title_matches(e, title_target) for e in blob.get('events', [])):
+                return _error('That event is not available for directions.')
+            matches = [e for e in events if _title_matches(e, title_target)]
             located = [e for e in matches if (e.get('location') or '').strip()]
             locations = {(e.get('location') or '').strip() for e in located}
             if len(locations) == 1:
@@ -94,17 +113,13 @@ def build(kind: str, target: str, member: dict | None, body: str = '') -> dict:
                 words = set(re.findall(r'\b\w+\b', re.sub(r"['\u2019]s\b", '', title_target)))
                 first_names = {m['name'].split()[0].casefold() for m in storage.get_all_members()
                                if (m.get('name') or '').strip()}
-                if len(locations) > 1 or words & first_names:
+                address = bool(re.search(r'\d|,', target))
+                if len(locations) > 1 or (not address and words & first_names):
                     return _error('Look the event up with get_calendar_events and pass its id as the target.')
                 place = target
-        destination = quote(place, safe='')
-        provider = nav_app(member)
-        url = {'google': f'https://www.google.com/maps/dir/?api=1&destination={destination}',
-               'apple': f'https://maps.apple.com/?daddr={destination}',
-               'waze': f'https://waze.com/ul?q={destination}&navigate=yes'}[provider]
-        return {'kind': kind, 'label': f'Directions to {place}', 'url': url}
+        return {'kind': kind, 'label': f'Directions to {place}', 'url': route_url(place, nav_app(member))}
     if kind in ('call', 'text'):
-        name, digits = _person_number(target)
+        name, digits = _person_number(target, member)
         if not digits:
             return _error(f"I don't have an unambiguous phone number for {target}.")
         if kind == 'text' and not isinstance(body, str):

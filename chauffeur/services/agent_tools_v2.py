@@ -10207,10 +10207,12 @@ def _attach_card_offer(card, args, actor):
             card['offer'] = checked
 
 
-def handle_open_on_phone(args: dict, actor=None) -> dict:
+def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
     from services import phone_actions
     args = args if isinstance(args, dict) else {}
-    action = phone_actions.build(args.get('kind'), args.get('target'), actor, args.get('body', ''))
+    action = phone_actions.build(args.get('kind'), args.get('target'), actor,
+                                 '' if args.get('body') is None else args['body'],
+                                 schedule_viewer=schedule_viewer)
     if action.get('status') == 'error':
         return action
     return {'status': 'success', 'message': action['label'] + ' is ready.', 'device_action': action}

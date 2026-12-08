@@ -12833,7 +12833,9 @@ def event_directions(event_id: str, request: Request):
     from services import access, phone_actions, scope
     viewer = _piece_viewer(request)
     schedule = scope.redact_schedule_blob(access.cached_schedule(viewer), viewer)
-    event = next((e for e in schedule.get('events', []) if e.get('id') == event_id), None)
+    events = ([] if not access.is_house(viewer) and scope.reach(viewer, 'calendar.events') == scope.NONE
+              else schedule.get('events', []))
+    event = next((e for e in events if e.get('id') == event_id), None)
     if not event or not event.get('location'):
         raise HTTPException(status_code=404, detail='No event location is available for directions.')
     action = phone_actions.build('route', event_id, viewer)
@@ -26362,7 +26364,7 @@ def get_ha_sensors(background_tasks: BackgroundTasks):
                     # Maps URL for single event
                     if ev.get("location"):
                         route_member = route_members.get(d_id) or {'driver_id': d_id}
-                        ev_copy["map_url"] = phone_actions.build('route', ev['id'], route_member).get('url', '')
+                        ev_copy["map_url"] = phone_actions.route_url(ev['location'], phone_actions.nav_app(route_member))
                     else:
                         ev_copy["map_url"] = ""
                     enriched_events.append(ev_copy)
