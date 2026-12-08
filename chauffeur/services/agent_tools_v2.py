@@ -907,7 +907,7 @@ _message_refs = ContextVar('argyle_message_refs', default=())
 def _post_chat_message(channel: dict, sender: dict, body: str, card: dict = None,
                        context: dict = None, phone_request_id: str = None,
                        phone_speech_safe: bool = None, argyle_pending_question: bool = None,
-                       refs: list = None) -> dict:
+                       refs: list = None, device_action: dict = None) -> dict:
     """Store a chat message and fire the same SSE + push fan-out as the
     /api/channels POST endpoint. main is lazily imported (it is the running
     app module); in tests it is absent and fan-out is skipped silently.
@@ -917,6 +917,8 @@ def _post_chat_message(channel: dict, sender: dict, body: str, card: dict = None
     message = ChatMessage(channel_id=channel['id'], sender_member_id=sender['id'],
                           body=body, card=card, context=context, refs=list(_message_refs.get()) if refs is None else refs).model_dump()
     # Internal fields are separate from client-authored message context.
+    if device_action is not None:
+        message['device_action'] = device_action
     if phone_request_id is not None:
         message['phone_request_id'] = phone_request_id
     if phone_speech_safe is not None:
@@ -1492,13 +1494,14 @@ def memory(action='remember', text='', kind='preference', phrase='', entity_ids=
                                 memory_id=memory_id, acting_member=acting_member, source=source or 'chat')
 
 
-def report_gap(what_was_asked='', what_was_missing='', kind='cannot', asked='', prior='',
+def report_gap(what_was_asked='', what_was_missing='', kind='cannot', asked='', prior='', tried='',
                acting_member=None, voice_context=None, source=None, focus_key=None, spoken=False):
     """The model's note of a gap (services/argyle_gaps.py). `asked` and `prior` are the
     router's: the person's words and Argyle's last answer, never the model's claim."""
     from services import argyle_gaps
     return argyle_gaps.report(what_was_asked=what_was_asked, what_was_missing=what_was_missing, kind=kind,
-                              asked=asked, prior=prior, acting_member=acting_member, source=source or 'chat')
+                              asked=asked, prior=prior, acting_member=acting_member, source=source or 'chat',
+                              tried=tried)
 
 
 def announce_to_room(room: str, message: str, recipient_name: str = None,
@@ -5360,6 +5363,7 @@ def get_available_tools() -> List[Dict]:
         _flat_tool("get_travel_time"),
         _flat_tool("get_weather"),
         _flat_tool("show_card"),
+        _flat_tool("open_on_phone"),
         _flat_tool("compose_card"),
         _flat_tool("find_in_chauffeur"),
         _flat_tool("list_projects"),
@@ -5796,13 +5800,14 @@ def get_available_tools() -> List[Dict]:
         },
         {
             "name": "report_gap",
-            "description": "Notes a gap for the family's developer. Call it BEFORE you tell a person you cannot do something, that no tool covers it, or that you do not know how (kind=cannot); when a person says your last answer was wrong (kind=wrong); or when you could only answer part of what was asked (kind=unhelpful). what_was_asked in their words, what_was_missing: the tool, data or ability you lacked. Then tell the person plainly that you cannot do it yet and that it is noted. Never say you cannot without calling this first.",
+            "description": "Notes a gap for the family's developer. Most requests have no tool of their own: first try to solve it from the schedule, people, list and card tools. Call it only when that truly fails and BEFORE you tell a person you cannot do something (kind=cannot, saying in tried what you called); when a person says your last answer was wrong (kind=wrong); or when you could only answer part of what was asked (kind=unhelpful). what_was_asked in their words, what_was_missing: the tool, data or ability you lacked. Then tell the person plainly that you cannot do it yet and that it is noted. Never say you cannot without calling this first.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "kind": {"type": "string", "enum": ["cannot", "wrong", "unhelpful"]},
                     "what_was_asked": {"type": "string", "description": "What the person wanted, in their words."},
-                    "what_was_missing": {"type": "string", "description": "The tool, data or ability you lacked, or what was wrong."}
+                    "what_was_missing": {"type": "string", "description": "The tool, data or ability you lacked, or what was wrong."},
+                    "tried": {"type": "string", "description": "For kind=cannot: the tools you called and what they returned that fell short. Read the schedule and people tools before giving up."}
                 },
                 "required": ["kind", "what_was_missing"]
             }
@@ -8116,6 +8121,20 @@ def _offer_schema_extra(schema):
             branch.update(_OFFER_SCHEMA)
 
 
+class OpenOnPhoneTool(BaseModel):
+    """Use whenever the person wants to go somewhere, call or text someone, or open
+    something on their phone. Resolve the event or person first from the schedule
+    or people tools; never write URLs yourself. The server builds one button for
+    their tap. On a panel or speaker, give the address and ask them to use their phone.
+    For an event, pass its id from get_calendar_events. For text, write the body
+    from what they asked ('that I'm running late' -> 'I'm running late'); ask only
+    if they gave no message at all.
+    """
+    kind: Literal['route', 'call', 'text', 'link']
+    target: str = Field(..., description='Resolved event/person id or name, place/address, phone number, or http(s) link from a tool result.')
+    body: str = Field('', description='Message body, for text only.')
+
+
 class ShowCardTool(BaseModel):
     __doc__ = ("Show one of the phone app's cards with a short line. Use a card "
                "whenever one fits the question; answer in words alone when none does. Cards:\n"
@@ -8310,6 +8329,7 @@ TOOL_SCHEMAS = {
     "get_travel_time": GetTravelTimeTool.model_json_schema(),
     "get_weather": GetWeatherTool.model_json_schema(),
     "show_card": ShowCardTool.model_json_schema(),
+    "open_on_phone": OpenOnPhoneTool.model_json_schema(),
     "compose_card": ComposeCardTool.model_json_schema(),
     "start_drive": StartDriveTool.model_json_schema(),
     "update_drive_status": UpdateDriveStatusTool.model_json_schema(),
@@ -10187,6 +10207,17 @@ def _attach_card_offer(card, args, actor):
             card['offer'] = checked
 
 
+def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
+    from services import phone_actions
+    args = args if isinstance(args, dict) else {}
+    action = phone_actions.build(args.get('kind'), args.get('target'), actor,
+                                 '' if args.get('body') is None else args['body'],
+                                 schedule_viewer=schedule_viewer)
+    if action.get('status') == 'error':
+        return action
+    return {'status': 'success', 'message': action['label'] + ' is ready.', 'device_action': action}
+
+
 def handle_show_card(args: dict, actor=None) -> dict:
     args = args if isinstance(args, dict) else {}
     line = args.get('line')
@@ -10224,6 +10255,7 @@ def handle_get_travel_time(args: dict) -> dict:
 
 # These chat-only doors intentionally have no mission registry handler.
 REGISTRY_EXCEPTIONS = {
+    'open_on_phone': 'Phone handoffs belong to a personal conversation, never a mission.',
     'show_card': "Cards are drawn on a person's phone; missions never show cards.",
     'compose_card': "Cards are drawn on a person's phone; missions never show cards.",
     'house_design': 'The house editor never runs from a mission.',

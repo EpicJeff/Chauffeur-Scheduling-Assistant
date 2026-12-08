@@ -12,7 +12,7 @@ from fastapi import FastAPI, BackgroundTasks, Response, HTTPException, WebSocket
 from starlette.requests import HTTPConnection
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Literal
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse, HTMLResponse, FileResponse, JSONResponse
 import asyncio
@@ -5819,6 +5819,7 @@ def _public_member(m: dict) -> dict:
     out['has_pin'] = bool(m.get('pin_hash'))
     out['has_password'] = bool(m.get('password_hash'))
     out['argyle_home'] = bool(m.get('argyle_home', False))
+    out['nav_app'] = m.get('nav_app') or ''
     # Family-network S13: the resolved scope rides every member row, so the
     # shell shapes itself from what the server actually enforces instead of
     # a client-side guess. Visibility config, not a secret — and never a
@@ -12812,6 +12813,35 @@ def set_argyle_home(body: ArgyleHomeRequest, request: Request):
     if not storage.update_member(member_id, {'argyle_home': body.on}):
         raise HTTPException(status_code=401, detail='Sign in to choose your Argyle home.')
     return {'argyle_home': body.on}
+
+
+class NavAppRequest(BaseModel):
+    model_config = {'extra': 'forbid'}
+    nav_app: Literal['google', 'apple', 'waze']
+
+
+@app.post('/api/me/nav_app')
+def set_nav_app(body: NavAppRequest, request: Request):
+    member_id = _acting_id(request, None)
+    if not member_id or not storage.update_member(member_id, {'nav_app': body.nav_app}):
+        raise HTTPException(status_code=401, detail='Sign in to choose your navigation app.')
+    return {'nav_app': body.nav_app}
+
+
+@app.get('/api/schedule/directions')
+def event_directions(event_id: str, request: Request):
+    from services import access, phone_actions, scope
+    viewer = _piece_viewer(request)
+    schedule = scope.redact_schedule_blob(access.cached_schedule(viewer), viewer)
+    events = ([] if not access.is_house(viewer) and scope.reach(viewer, 'calendar.events') == scope.NONE
+              else schedule.get('events', []))
+    event = next((e for e in events if e.get('id') == event_id), None)
+    if not event or not event.get('location'):
+        raise HTTPException(status_code=404, detail='No event location is available for directions.')
+    action = phone_actions.build('route', event_id, viewer)
+    if action.get('status') == 'error':
+        raise HTTPException(status_code=404, detail=action['message'])
+    return action
 
 
 def _built_card_actor(request: Request):
@@ -20918,7 +20948,8 @@ def _run_argyle_mention(channel: dict, sender: dict, body: str, message_id: str 
         metadata = {'argyle_pending_question': bool(res.get('needs_clarification'))}
         if phone_turn is not None:
             metadata['phone_speech_safe'] = phone_turn.audible(res)
-        _post_chat_message(channel, argyle, reply, card=card, **metadata)
+        _post_chat_message(channel, argyle, reply, card=card,
+                           device_action=res.get('device_action'), **metadata)
         # K3 (kid-as-sensor): a child's proposal card created in a private DM
         # is invisible to the people who can approve it — mirror the card into
         # the family channel (normal fan-out notifies the parents) and re-bind
@@ -23087,7 +23118,8 @@ def handle_chat(payload: ChatMessagePayload, background_tasks: BackgroundTasks, 
             background_tasks.add_task(trigger_background_refresh)
 
         if payload.conversation_id:
-            storage.add_message_to_conversation(payload.conversation_id, {'role': 'assistant', 'content': reply, 'timestamp': time.time()})
+            storage.add_message_to_conversation(payload.conversation_id, {'role': 'assistant', 'content': reply,
+                                                'device_action': res.get('device_action'), 'timestamp': time.time()})
             
         if res.get("ui_action") == "generate_massive_trip":
             trip_id = None
@@ -23166,6 +23198,7 @@ def handle_chat(payload: ChatMessagePayload, background_tasks: BackgroundTasks, 
                 background_tasks.add_task(_bg_generate, trip_id, payload.message, payload.conversation_id)
             
         return {"reply": reply, "target_element_id": target_id, "ui_action": res.get("ui_action"),
+                "device_action": res.get('device_action'),
                 "target_driver_id": res.get("target_driver_id"),
                 **({'control_held': res['control_held']} if res.get('control_held') else {})}
     except Exception as e:
@@ -26249,6 +26282,8 @@ def get_ha_sensors(background_tasks: BackgroundTasks):
         # 3. Schedule By Date (Maps Links)
         assignments = cache.get("assignments", {})
         drivers_data = storage.get_all_drivers()
+        from services import phone_actions
+        route_members = {m.get('driver_id'): m for m in storage.get_all_members() if m.get('driver_id')}
         driver_events_map = cache.get("driver_events", {})
         
         # Collect all unique dates across all drivers
@@ -26328,17 +26363,15 @@ def get_ha_sensors(background_tasks: BackgroundTasks):
                     
                     # Maps URL for single event
                     if ev.get("location"):
-                        if d.get("preferred_maps_provider") == "apple":
-                            ev_copy["map_url"] = maps.get_apple_maps_url([ev["location"]])
-                        else:
-                            ev_copy["map_url"] = maps.get_google_maps_url([ev["location"]])
+                        route_member = route_members.get(d_id) or {'driver_id': d_id}
+                        ev_copy["map_url"] = phone_actions.route_url(ev['location'], phone_actions.nav_app(route_member))
                     else:
                         ev_copy["map_url"] = ""
                     enriched_events.append(ev_copy)
                 
                 # Generate Multi-stop Maps Link
                 locations = [e["location"] for e in daily_events if e.get("location")]
-                if d.get("preferred_maps_provider") == "apple":
+                if phone_actions.nav_app(route_members.get(d_id) or {'driver_id': d_id}) == 'apple':
                     maps_url = maps.get_apple_maps_url(locations)
                 else:
                     maps_url = maps.get_google_maps_url(locations)

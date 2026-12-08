@@ -42,11 +42,34 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(calendar.call_count, 1)
         self.assertEqual(model.call_count, 2)
 
+    def test_terminal_read_answers_with_its_own_message(self):
+        chores = {'status': 'success', 'chores': [], 'message': 'Milo: feed the cat (open)'}
+        with patch.object(agent_router, 'call_gemma_with_fallback',
+                          return_value={'tool_calls': [{'name': 'list_chores', 'arguments': {}}]}) as model, \
+                patch('services.agent_tools_v2.list_chores', return_value=chores):
+            result = agent_router.process_agent_request('What chore is Milo on?', source='family')
+        self.assertEqual(result['status'], 'success')
+        self.assertEqual(result['message'], 'Milo: feed the cat (open)')
+        self.assertEqual(model.call_count, 1)
+
+    def test_terminal_chores_replace_an_earlier_weather_message(self):
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=[
+                {'tool_calls': [{'name': 'get_weather', 'arguments': {}}]},
+                {'tool_calls': [{'name': 'list_chores', 'arguments': {}}]}]) as model, \
+                patch('services.agent_tools_v2.get_weather', return_value={
+                    'status': 'success', 'message': 'Sunny today.'}), \
+                patch('services.agent_tools_v2.list_chores', return_value={
+                    'status': 'success', 'message': 'Milo: feed the cat (open)'}):
+            result = agent_router.process_agent_request('Weather, then chores', source='family')
+        self.assertEqual(result['message'], 'Milo: feed the cat (open)')
+        self.assertEqual(model.call_count, 2)
+
     def test_repeated_lookup_without_answer_is_never_reported_as_success(self):
         with patch.object(agent_router, 'call_gemma_with_fallback', return_value={'tool_calls': [CALL]}), \
                 patch.object(agent_router, 'get_calendar_events', return_value=EVENTS) as calendar:
             result = agent_router.process_agent_request('Calendar please', source='family')
-        self.assertEqual(calendar.call_count, 1)
+        # One lookup per attempt: the no-answer turn retries once on the heavy pool.
+        self.assertEqual(calendar.call_count, 2)
         self.assertEqual(result['status'], 'error')
         self.assertNotIn('processed your request', result['message'])
 

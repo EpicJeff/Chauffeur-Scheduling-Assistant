@@ -453,6 +453,37 @@ def run():
             page.wait_for_timeout(200)
             assert proposal_posts, 'Approve did not post its existing handler'
 
+            # A phone handoff is one large, real anchor below the reply.
+            phone_action = {'kind': 'route', 'label': 'Directions to Pretend Meadow',
+                            'url': 'https://waze.com/ul?q=Pretend%20Meadow&navigate=yes'}
+            def phone_answer(r):
+                replies[:] = [
+                    {'id': 'phone-user', 'sender_member_id': 'avery', 'body': 'Navigate to practice'},
+                    {'id': 'phone-answer', 'sender_member_id': 'argyle', 'body': 'Your directions are ready.',
+                     'device_action': phone_action},
+                ]
+                r.fulfill(json=replies[0])
+            page.unroute('**/api/channels/home-test-dm/messages', answer)
+            page.route('**/api/channels/home-test-dm/messages', phone_answer)
+            page.locator('#pwa-home .ah-input').fill('Navigate to practice')
+            with page.expect_response('**/api/channels/home-test-dm/messages'):
+                page.locator('#pwa-home .ah-input').press('Enter')
+            page.wait_for_timeout(100)
+            page.evaluate("PwaHome.onStream('home-test-dm')")
+            button = page.locator('#pwa-home .pwa-phone-action')
+            button.wait_for(state='visible')
+            assert button.count() == 1
+            assert button.get_attribute('href') == phone_action['url']
+            assert button.get_attribute('target') is None, 'maps should open from the same-page tap'
+            assert button.inner_text().strip().endswith(phone_action['label'])
+            bounds = button.bounding_box()
+            assert bounds and bounds['height'] >= 48 and bounds['width'] >= 300, bounds
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                assert_skin(page, '#pwa-home', 'argyle-phone-action-' + theme)
+                shot(output, 'argyle-phone-action-' + theme + '.png', page)
+            page.evaluate("applyTheme('light')")
+
             # 5. Built card reply -> Keep -> kept chip -> reopen calls refresh -> long-press removes
             built_card = {
                 'kind': 'built_card',

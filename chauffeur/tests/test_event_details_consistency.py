@@ -221,6 +221,49 @@ def scenario_the_surfaces_read_the_resolved_list():
           "and draws it under the same words the dialog uses")
 
 
+def scenario_directions_stay_hidden_until_a_valid_response():
+    from pwa_pure import run_node
+    cal = _read('components', 'family_calendar.html')
+    block = cal[cal.index("    const typedContainer = document.getElementById('modal-typed-container');"):]
+    block = block[:block.index("    // Practice's own Start tap")]
+    import json
+    probe = r'''
+const assert = require('assert/strict');
+const block = BLOCK;
+const classes = () => ({hidden:true, toggle(k,on){this.hidden=on;}, remove(){this.hidden=false;}});
+async function run(action, {other=false, ok=true, connected=true, reject=false}={}) {
+  const container = {classList:classes()};
+  const directions = {isConnected:connected,hidden:true,classList:classes(),setAttribute(k,v){this[k]=v;}};
+  const typed = {children:other ? [{},directions] : [directions], firstElementChild:other ? {} : directions};
+  const document = {getElementById(id){return {'modal-typed-container':container,'modal-typed':typed,'modal-directions':directions}[id];}};
+  let resolve;
+  const fetch = () => new Promise(r=>{resolve=r;});
+  const props = {}, ev = {id:'avery'}, inst = {opts:{base:''}};
+  const _typedDetailsHtml = () => '<a id="modal-directions" hidden></a>';
+  eval(block);
+  assert.equal(container.classList.hidden, !other, 'no empty box while loading');
+  resolve({ok,json:()=>reject ? Promise.reject(new Error('offline')) : Promise.resolve(action)});
+  await new Promise(r=>setImmediate(r));
+  const valid = ok && !reject && connected && typeof action?.url==='string' && /^https?:\/\//i.test(action.url) && typeof action.label==='string';
+  assert.equal(directions.hidden,!valid);
+  assert.equal(container.classList.hidden, !(other || valid));
+  if (valid) {assert.equal(directions.href,action.url);assert.equal(directions['aria-label'],action.label);}
+}
+(async()=>{
+  await run({url:'HTTPS://example.org',label:'Directions for Avery'});
+  for (const action of [null,{}, {url:123,label:'Avery'}, {url:'javascript:alert(1)',label:'Avery'}, {url:'https://example.org',label:null}]) await run(action);
+  await run(null,{ok:false});
+  await run(null,{reject:true});
+  await run({url:'https://example.org',label:'Avery'},{connected:false});
+  await run(null,{other:true});
+  console.log(JSON.stringify({ok:true}));
+})().catch(e=>{console.error(e);process.exit(1);});
+'''.replace('BLOCK', json.dumps(block))
+    result = run_node(probe)
+    if result is not None:
+        check(result == {'ok': True}, str(result))
+
+
 if __name__ == '__main__':
     scenario_a_wall_cannot_walk_into_the_trip_editor()
     scenario_the_calendar_page_keeps_it_and_its_kiosk_does_not()
@@ -232,4 +275,5 @@ if __name__ == '__main__':
     scenario_not_assigned_is_not_said_over_a_holiday()
     scenario_a_driver_on_a_trip_is_on_the_trip()
     scenario_the_surfaces_read_the_resolved_list()
+    scenario_directions_stay_hidden_until_a_valid_response()
     print("test_event_details_consistency OK")
