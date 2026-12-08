@@ -9,7 +9,7 @@ DRIVER = r"""
 const THREE = await import('three');
 const { createGizmo3d } = await import(file('static/twin/editor/gizmo3d.js'));
 const { createTypedValue } = await import(file('static/twin/editor/typed_value.js'));
-const { EDITOR_LAYER } = await import(file('static/twin/view_modes.js'));
+const { EDITOR_LAYER, GIZMO_LAYER } = await import(file('static/twin/view_modes.js'));
 const { applyLocal } = await import(file('static/twin/editor/local_ops.js'));
 const { createEditQueue } = await import(file('static/twin/editor/edit_queue.js'));
 const { areaOutline } = await import(file('static/twin/editor/line_fixture_tool.js'));
@@ -30,6 +30,9 @@ const persp = new THREE.PerspectiveCamera(50, 1, 0.1, 500);
 persp.layers.enable(EDITOR_LAYER);
 const ortho = new THREE.OrthographicCamera(-20, 20, 20, -20, 0.01, 1000);
 ortho.layers.enable(EDITOR_LAYER);
+assert.ok(typeof GIZMO_LAYER === 'number' && ![0, EDITOR_LAYER, 30, 31].includes(GIZMO_LAYER), 'GIZMO_LAYER is a dedicated free layer');
+assert.equal(persp.layers.isEnabled(GIZMO_LAYER), false, 'perspective camera excludes GIZMO_LAYER');
+assert.equal(ortho.layers.isEnabled(GIZMO_LAYER), false, 'orthographic camera excludes GIZMO_LAYER');
 
 let activeCamera = persp;
 let cameraState = 'orbit';
@@ -45,7 +48,7 @@ const view = {
   orthoName: () => activeCamera.isOrthographicCamera && cameraState.startsWith('ortho-') ? cameraState.slice(6) : null,
   gameView: () => gameViewOn,
   rebuildLevel: (b, l, p, touched, opts) => previews.push({ b, l, p, touched, opts }),
-  compileModelMaterials: group => { warmedGroups.push(group); return Promise.resolve(group); },
+  compileModelMaterials: (group, options) => { warmedGroups.push({ group, options }); return Promise.resolve(group); },
   groups: { levels: {} },
 };
 
@@ -129,13 +132,16 @@ const gizmo = createGizmo3d({
   op: (operation, options) => { ops.push({ operation, options }); },
 });
 
-// 0. Materials are created and warmed at startup while root stays detached from scene.
+// 0. Materials are created and warmed at startup against screen output while root stays detached from scene.
 assert.equal(warmedGroups.length, 1, 'gizmo warms materials at startup before first draw');
+assert.equal(warmedGroups[0].options?.renderTarget, null, 'gizmo warm-up compiles against screen output (renderTarget: null)');
+assert.equal(warmedGroups[0].options?.targetScene, null, 'gizmo warm-up compiles without scene lights (targetScene: null)');
 assert.equal(scene.children.length, 0, 'warm-up keeps gizmo root detached from scene');
 assert.equal(gizmo.root, null, 'gizmo.root stays null while nothing is selected');
 const warmedMaterialIds = new Set();
 let warmedSolid = 0, warmedTranslucent = 0;
-warmedGroups[0].traverse(o => {
+warmedGroups[0].group.traverse(o => {
+  assert.equal(o.layers.mask, 1 << GIZMO_LAYER, 'warmed gizmo stand-in is on GIZMO_LAYER only');
   if (!o.isMesh || !o.material) return;
   assert.notEqual(o.material.visible, false, 'warm-up skips invisible picker material');
   warmedMaterialIds.add(o.material.uuid);
@@ -175,10 +181,10 @@ function visibleDrawCount(root) {
   });
   return draws;
 }
-function allOnEditorLayer(root) {
+function allOnGizmoLayer(root) {
   let ok = true;
   root.traverse(o => {
-    if (o.layers.mask !== (1 << EDITOR_LAYER)) ok = false;
+    if (o.layers.mask !== (1 << GIZMO_LAYER)) ok = false;
   });
   return ok;
 }
@@ -230,7 +236,7 @@ assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'move'),
 assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'rotate'), ['gizmo_turn']);
 assert.deepEqual(kindsOf({ kind: 'building', id: 'b' }, 'scale'), []);
 
-// 3. Layer 29, draw count <= 16, no textures, MeshBasicMaterial only, transparent list above every overlay.
+// 3. Dedicated gizmo layer (excluded from main/overlay cameras), draw count <= 16, no textures, MeshBasicMaterial only, transparent list above every overlay.
 const overlayFiles = [
   'static/twin/twin_view.js',
   'static/twin/levels.js',
@@ -275,7 +281,9 @@ for (const [sel, t, camKey] of [
   else setPerspective();
   selected = sel; tool = t; gizmo.draw();
   assert.ok(gizmo.root && gizmo.root.parent === scene, 'gizmo attached to scene');
-  assert.ok(allOnEditorLayer(gizmo.root), `all objects on layer 29 for ${camKey}`);
+  assert.ok(allOnGizmoLayer(gizmo.root), `all objects on GIZMO_LAYER only for ${camKey}`);
+  assert.equal(gizmo.root.layers.test(persp.layers), false, `perspective camera mask excludes gizmo for ${camKey}`);
+  assert.equal(gizmo.root.layers.test(ortho.layers), false, `orthographic camera mask excludes gizmo for ${camKey}`);
   assert.ok(noTextures(gizmo.root), `no textures for ${camKey}`);
   const draws = visibleDrawCount(gizmo.root);
   assert.equal(draws, expectedDraws.get(camKey), `draw count ${draws} matches budget for ${camKey}`);
@@ -1318,7 +1326,7 @@ assert.equal(queue.shown().buildings[0].items[0].rotation, 33);
 assert.equal(queue.shown().buildings[0].items[0].scale, 2);
 
 gizmo.dispose();
-console.log('PASS gizmo3d caps, layer 29, draw budget, hover, Game view, ortho, World/Local, drags, cancel, roof outline');
+console.log('PASS gizmo3d caps, GIZMO_LAYER, draw budget, hover, Game view, ortho, World/Local, drags, cancel, roof outline');
 """
 
 if __name__ == '__main__':

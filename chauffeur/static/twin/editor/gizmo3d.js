@@ -8,16 +8,16 @@ import { createTypedValue } from './typed_value.js';
 import { applyLocal } from './local_ops.js';
 import { groupTransform, transformOperations, previewTransforms } from './group_transform.js';
 import { transformRecord, transformCaps, transformOperation, transformOrigin } from './transform_caps.js';
-import { EDITOR_LAYER, markEditorOverlay } from '../view_modes.js';
+import { GIZMO_LAYER, markGizmoOverlay } from '../view_modes.js';
 import { roofPoint } from '../roof_supports.js';
 import { roomFloor } from '../twin_floors.js';
 import { fixtureRotation, facingNormal } from '../live/fixture_geometry.js';
 
 const FT = 0.3048;
 const TARGET_PX = 90;
-// Draw above every scene, live, and editor overlay (selection 10-11, device sprites 20,
-// fixture markers 21, energy ribbons 1001). Every visual sits in the transparent list so
-// it draws after opaque overlays too, while keeping planes/guide/arc < axes/rings < centre.
+// Drawn in a dedicated post-output screen pass on GIZMO_LAYER so no scene or
+// post pass (AO, wet reflections, clouds, light shafts, bloom) can overwrite it.
+// Internal renderOrder tiers keep planes/guide/arc < axes/rings < centre.
 const GIZMO_RENDER_ORDER_BASE = 2000;
 const COLOR_X = 0xe5483b;
 const COLOR_Y = 0x5cc23a;
@@ -155,7 +155,7 @@ export function createGizmo3d({
 }) {
   const canvas = view.renderer3.domElement;
   const raycaster = new THREE.Raycaster();
-  raycaster.layers.enable(EDITOR_LAYER);
+  raycaster.layers.enable(GIZMO_LAYER);
 
   let spaceMode = 'world';
   const currentSpace = () => (getSpace ? getSpace() : spaceMode) === 'local' ? 'local' : 'world';
@@ -291,8 +291,8 @@ export function createGizmo3d({
     arcMesh.userData.gizmoArc = true;
     root.add(arcMesh);
 
-    markEditorOverlay(root);
-    markEditorOverlay(pickerRoot);
+    markGizmoOverlay(root);
+    markGizmoOverlay(pickerRoot);
 
     // Detached warm-up stand-ins for every rendered visual material (skipping invisible pickerMat).
     warmGroup = new THREE.Group();
@@ -308,13 +308,15 @@ export function createGizmo3d({
     }
     warmGroup.add(new THREE.Mesh(guideMesh.geometry, guideMesh.material));
     warmGroup.add(new THREE.Mesh(arcMesh.geometry, arcMesh.material));
-    markEditorOverlay(warmGroup);
+    markGizmoOverlay(warmGroup);
   }
 
   function warm() {
     ensureMeshes();
     if (!warmGroup || !view?.compileModelMaterials) return null;
-    const ready = view.compileModelMaterials(warmGroup);
+    // Compile against the screen target (null) with no scene lights (targetScene: null)
+    // to match the final GIZMO_LAYER screen pass verbatim (0 programs added on first draw).
+    const ready = view.compileModelMaterials(warmGroup, { renderTarget: null, targetScene: null });
     if (ready && typeof ready.catch === 'function') ready.catch(() => {});
     return ready;
   }

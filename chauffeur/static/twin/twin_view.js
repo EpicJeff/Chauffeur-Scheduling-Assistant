@@ -56,7 +56,7 @@ import { mountWeatherSettings } from './weather_settings.js';
 import { weatherState as pickWeather } from './sky/overcast.js';
 import { createUnlit } from './unlit.js';
 import { createModeMaterials, shouldSkipModeObject } from './view_mode_materials.js';
-import { EDITOR_LAYER, VIEW_MODES, markEditorOverlay } from './view_modes.js';
+import { EDITOR_LAYER, GIZMO_LAYER, VIEW_MODES, markEditorOverlay } from './view_modes.js';
 import { createViewing } from './viewing.js';
 import { createLevels } from './levels.js';
 import { mountFrameMeter } from './frame_meter.js';
@@ -1036,7 +1036,42 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           renderer3.autoClear = autoClear;
         }
       } else if (post && !noPost) picture = post.render({ disableClouds: isClay });
-      else { renderer3.render(scene, camera); picture = renderer3.info.render; }
+      else {
+        renderer3.render(scene, camera);
+        picture = { calls: renderer3.info.render.calls, triangles: renderer3.info.render.triangles };
+      }
+      // Editor transform gizmo renders in a final pass straight to the screen after
+      // the composer/OutputPass and any lit-wire overlay, so no post pass (wet
+      // reflections, GTAO, clouds, light shafts, bloom) can overwrite it.
+      if (!state.gameView && scene.children.some(o => o.visible && o.layers.isEnabled(GIZMO_LAYER))) {
+        const savedTarget = [renderer3.getRenderTarget(), renderer3.getActiveCubeFace(), renderer3.getActiveMipmapLevel()];
+        const savedAutoClear = renderer3.autoClear;
+        const savedBg = scene.background;
+        const savedFog = scene.fog;
+        const savedShadow = renderer3.shadowMap.enabled;
+        try {
+          renderer3.setRenderTarget(null);
+          renderer3.autoClear = false;
+          renderer3.shadowMap.enabled = false;
+          renderer3.clearDepth();
+          scene.background = null;
+          scene.fog = null;
+          camera.layers.set(GIZMO_LAYER);
+          const beforeGizmo = { calls: renderer3.info.render.calls, triangles: renderer3.info.render.triangles };
+          renderer3.render(scene, camera);
+          picture = {
+            calls: picture.calls + (renderer3.info.render.calls - beforeGizmo.calls),
+            triangles: picture.triangles + (renderer3.info.render.triangles - beforeGizmo.triangles),
+          };
+        } finally {
+          camera.layers.mask = cameraLayers;
+          scene.background = savedBg;
+          scene.fog = savedFog;
+          renderer3.shadowMap.enabled = savedShadow;
+          renderer3.autoClear = savedAutoClear;
+          renderer3.setRenderTarget(...savedTarget);
+        }
+      }
     } finally {
       if (grassMesh) grassMesh.visible = grassVisible;
       for (const child of hiddenDistantGround) child.visible = true;
@@ -1263,8 +1298,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // A warm-up for a change not yet on screen: the picture keeps drawing.
     compileBehind: () => compileFor ? compileBehind(scene, camera) : null,
     // Detached model stand-ins never enter a frame. Warm them for this scene's
-    // lights/post target without the live-scene render hold in compileAsync.
-    compileModelMaterials: target => compileFor ? compileBehind(target, camera, scene) : null,
+    // lights/post target (or an explicit renderTarget/targetScene such as null for
+    // screen-space gizmos) without the live-scene render hold in compileAsync.
+    compileModelMaterials: (target, options) => compileFor
+      ? compileBehind(target, camera, options?.targetScene !== undefined ? options.targetScene : scene, options)
+      : null,
     prepareViewingMaterial(source, material) { if (material) viewing?.adopt(source, material); else viewing?.refresh(source); },
     prepareModelMaterial(source, material) { viewing?.adopt(source, material, {parameters:false}); },
     modelMaterial(mesh) {
@@ -1806,7 +1844,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return true;
     },
     viewMode() { return state.viewMode; },
-    // Game view hides every editor overlay (objects on EDITOR_LAYER only).
+    // Game view hides every editor overlay (EDITOR_LAYER) and skips the GIZMO_LAYER pass.
     setGameView(on) {
       state.gameView = !!on;
       for (const c of [perspective, orthographic]) {
