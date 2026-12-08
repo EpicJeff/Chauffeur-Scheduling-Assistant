@@ -221,6 +221,9 @@ def run():
             page.locator('#pwa-home .ah-input').fill('my day')
             page.locator('#pwa-home .ah-input').press('Enter')
             page.wait_for_function("document.getElementById('pwa-home').dataset.mode === 'answer'", timeout=5000)
+            # iOS zooms the page on focus of a text field under 16px, asked line or not.
+            ask_px = page.evaluate("getComputedStyle(document.querySelector('#pwa-home .ah-input')).fontSize")
+            assert ask_px == '16px', f'ask field font is {ask_px}; iOS zooms under 16px'
             compact_box = page.locator('#pwa-home .ah-orb-compact').bounding_box()
             assert compact_box and round(compact_box['width']) == 48 and round(compact_box['height']) == 48, compact_box
             assert not dm_posts, f'instant "my day" hit DM: {dm_posts}'
