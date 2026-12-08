@@ -41,6 +41,7 @@ function makePlan({
   screened = undefined,
   stairs = [],
   porchBeam = undefined,
+  flatCeiling = true,
   roofKind = 'gable',
   roofPitch = 4,
   roofPlate = 12,
@@ -49,11 +50,11 @@ function makePlan({
   const [x0, y0, x1, y1] = porchRect;
   const polygon = square(x0, y0, x1, y1);
   const room = {
-    id: 'p1', kind: 'porch', level: 'L1', polygon, floor_offset_ft: 0, flat_ceiling: true,
+    id: 'p1', kind: 'porch', level: 'L1', polygon, floor_offset_ft: 0, flat_ceiling: flatCeiling,
     ...(porchBeam !== undefined ? { porch_beam: porchBeam } : {}),
   };
   const po = {
-    id: 'p1', level: 'L1', polygon, floor, columns,
+    id: 'p1', level: 'L1', polygon, floor, columns, flat_ceiling: flatCeiling,
     foundation: { type: 'solid' },
     ...(stairs.length ? { stairs } : {}),
     ...(sides !== undefined ? { sides } : {}),
@@ -292,7 +293,7 @@ const D = PORCH_SIDES.frameDepthFt;
 }
 
 // ---------------------------------------------------------------------------
-// 4. Screened without porch beam uses lower of bay-end topAt (sloped shed roof)
+// 4. Screened without porch beam follows sloped roof underside (shed & gable)
 // ---------------------------------------------------------------------------
 {
   const plan = makePlan({
@@ -314,9 +315,108 @@ const D = PORCH_SIDES.frameDepthFt;
   const out = await build(plan, { editableLevel: 'b:L1' });
   const frameObj = sidePartObjects(out).find(o => o.userData.bakePart === 'porch-sides-frame');
   const maxZ = Math.max(...vertsOf(frameObj.geometry).map(v => v[2]));
-  // On shed roof low_side y0, plate=11 at y=-8, roof height at y=-8 is ~11 - ROOF_THICKNESS + 0.05 (~10.55)
-  assert.ok(maxZ > 10 && maxZ < 11.2, `no-beam top rail follows sloped topAt, got ${maxZ}`);
-  console.log('PASS no-beam sloped roof top rail follows bay-end topAt');
+  assert.ok(maxZ > 10 && maxZ < 11.2, `no-beam low side top rail meets underside, got ${maxZ}`);
+
+  // Review repro: rect [0,-8,10,0], porch_beam:false, shed roof low_side:'y0',
+  // pitch 6, plate 11, flat_ceiling:false on porch & room, screened.
+  const slopedPlan = makePlan({
+    floor: 3,
+    porchRect: [0, -8, 10, 0],
+    columns: [
+      { at: [0.25, -7.75], size: 0.5 },
+      { at: [9.75, -7.75], size: 0.5 },
+      { at: [0.25, -0.25], size: 0.5 },
+      { at: [9.75, -0.25], size: 0.5 },
+    ],
+    porchBeam: false,
+    flatCeiling: false,
+    roofKind: 'shed',
+    roofPitch: 6,
+    roofPlate: 11,
+    roofLowSide: 'y0',
+    sides: { type: 'screened', lower: 'screen' },
+  });
+  const openSlopedDraws = renderMeshes(await build(makePlan({
+    floor: 3, porchRect: [0, -8, 10, 0],
+    columns: slopedPlan.buildings[0].porches[0].columns,
+    porchBeam: false, flatCeiling: false,
+    roofKind: 'shed', roofPitch: 6, roofPlate: 11, roofLowSide: 'y0',
+  }), { editableLevel: 'b:L1' })).length;
+  const slopedOut = await build(slopedPlan, { editableLevel: 'b:L1' });
+  const slopedDraws = renderMeshes(slopedOut).length;
+  assert.equal(slopedDraws, openSlopedDraws + 1, `no-beam sloped screened porch keeps +1 draw budget (${slopedDraws} vs ${openSlopedDraws})`);
+  slopedOut.root.updateMatrixWorld(true);
+  const { FT } = { FT: 0.3048 };
+  const sParts = sidePartObjects(slopedOut);
+  const sFrame = sParts.find(o => o.userData.bakePart === 'porch-sides-frame');
+  const sScreen = sParts.find(o => o.userData.bakePart === 'porch-sides-screen');
+  assert.ok(sFrame && sScreen, 'no-beam sloped screened porch emits frame and screen');
+
+  // Raycast across the west uphill side (x = 0, clear bay y in [-7.5, -0.5]) at
+  // multiple heights between floor (3) and roof underside (11 + 0.5*(y+8) - 0.25).
+  const ray = new THREE.Raycaster();
+  const dir = new THREE.Vector3(1, 0, 0);
+  const targets = [sFrame, sScreen];
+  const undersideAt = y => 11 + (y + 8) * (6 / 12) - 0.25;
+  let rayCount = 0;
+  for (let y = -7.45; y <= -0.55 + 1e-6; y += 0.25) {
+    const under = undersideAt(y);
+    const heights = [];
+    for (let z = 3.05; z < under - 0.05; z += 0.35) heights.push(z);
+    heights.push(under - 0.5 / 12); // 0.5 in below roof underside
+    for (const z of heights) {
+      ray.set(new THREE.Vector3(-2 * FT, z * FT, -y * FT), dir);
+      const hits = ray.intersectObjects(targets, false).filter(h => Math.abs(h.point.x / FT) < 0.25);
+      assert.ok(hits.length > 0, `hole on uphill side at y=${y.toFixed(2)}, z=${z.toFixed(3)} (underside=${under.toFixed(3)})`);
+      rayCount++;
+    }
+    // Top rail top must lie within 1 in (1/12 ft) of roof underside along the bay.
+    let frameTopAtY = -Infinity;
+    for (let dz = -0.15; dz <= 0.15; dz += 0.01) {
+      const zTest = under + dz;
+      ray.set(new THREE.Vector3(-2 * FT, zTest * FT, -y * FT), dir);
+      const hitFrame = ray.intersectObject(sFrame, false).some(h => Math.abs(h.point.x / FT) < 0.25);
+      if (hitFrame) frameTopAtY = Math.max(frameTopAtY, zTest);
+    }
+    assert.ok(Math.abs(frameTopAtY - under) <= 1 / 12 + 0.011,
+      `top rail top at y=${y.toFixed(2)} must be within 1 in of underside ${under.toFixed(3)} (got ${frameTopAtY.toFixed(3)})`);
+  }
+  assert.ok(rayCount > 400, `checked ${rayCount} uphill rays`);
+
+  // Gable roof with no beam and flat_ceiling:false: slope change inside the bay
+  // (ridge peak at x = 5 along front side y = -8) is followed cleanly.
+  const gablePlan = makePlan({
+    floor: 3,
+    porchRect: [0, -8, 10, 0],
+    columns: [
+      { at: [0.25, -7.75], size: 0.5 },
+      { at: [9.75, -7.75], size: 0.5 },
+      { at: [0.25, -0.25], size: 0.5 },
+      { at: [9.75, -0.25], size: 0.5 },
+    ],
+    porchBeam: false,
+    flatCeiling: false,
+    roofKind: 'gable',
+    roofPitch: 6,
+    roofPlate: 11,
+    sides: { type: 'screened', lower: 'screen' },
+  });
+  const gableOut = await build(gablePlan, { editableLevel: 'b:L1' });
+  gableOut.root.updateMatrixWorld(true);
+  const gParts = sidePartObjects(gableOut);
+  const gFrame = gParts.find(o => o.userData.bakePart === 'porch-sides-frame');
+  const gScreen = gParts.find(o => o.userData.bakePart === 'porch-sides-screen');
+  const gDir = new THREE.Vector3(0, 0, -1); // +Y in plan (south -> north into y = -8)
+  const gableUnder = x => 11 + (5 - Math.abs(x - 5)) * (6 / 12) - 0.25;
+  for (let x = 0.6; x <= 9.4 + 1e-6; x += 0.4) {
+    const under = gableUnder(x);
+    for (const z of [3.5, 7.0, under - 0.5 / 12]) {
+      ray.set(new THREE.Vector3(x * FT, z * FT, 10 * FT), gDir);
+      const hits = ray.intersectObjects([gFrame, gScreen], false).filter(h => Math.abs(-h.point.z / FT - (-8)) < 0.25);
+      assert.ok(hits.length > 0, `gable no-beam hole at x=${x.toFixed(2)}, z=${z.toFixed(3)} (under=${under.toFixed(3)})`);
+    }
+  }
+  console.log(`PASS no-beam sloped roof (shed uphill ${rayCount} rays + gable ridge) follows roof underside with zero gap`);
 }
 
 // ---------------------------------------------------------------------------

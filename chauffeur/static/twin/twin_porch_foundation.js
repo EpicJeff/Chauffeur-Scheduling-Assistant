@@ -162,10 +162,42 @@ export function porchSupportGeometry(plan, building, porch, floor, base = buildi
   const posts = [], spans = [], supports = [], skirts = [];
   const ground = p => groundAt(plan, ...worldPoint(building, p)) - base;
   // On enclosed foundations the flush skirt covers the posts' outer faces below
-  // the rim beam; tuck the post geometry behind the skirt's inner face so the
-  // two surfaces never z-fight while leaving layout metadata and non-enclosed
-  // foundations untouched.
-  const postWidth = enclosed ? Math.max(1e-3, width - 2 * skirtDepth - .004) : width;
+  // the rim beam; size each below-beam support from its projection onto every
+  // adjacent or nearby skirt plane so all vertices stay behind the skirt's
+  // inner face (including square posts on diagonal edges and mixed corners),
+  // while leaving layout metadata and non-enclosed foundations untouched.
+  const lip = f.lip_in / 12;
+  const skirtPlanes = enclosed ? (() => {
+    const ring = insetPorch(porch.polygon, 0);
+    return ring.map((p, i) => {
+      const q = ring[(i + 1) % ring.length], dx = q[0] - p[0], dy = q[1] - p[1], len = Math.hypot(dx, dy);
+      return len < 1e-8 ? null : { p, q, len, ux: dx / len, uy: dy / len, inX: -dy / len, inY: dx / len };
+    });
+  })() : null;
+  const enclosedPostWidth = (at, edge, j) => {
+    const n = skirtPlanes.length, prevEdge = (edge + n - 1) % n;
+    const innerLine = lip + skirtDepth;
+    const reachLimit = innerLine + width * Math.SQRT2 / 2 + 1e-3;
+    let maxHalf = width / 2;
+    for (let k = 0; k < n; k++) {
+      const sp = skirtPlanes[k];
+      if (!sp) continue;
+      const dIn = (at[0] - sp.p[0]) * sp.inX + (at[1] - sp.p[1]) * sp.inY;
+      const adjacent = k === edge || (j === 0 && k === prevEdge);
+      if (!adjacent) {
+        if (dIn <= 0) continue;
+        const proj = Math.max(0, Math.min(sp.len, (at[0] - sp.p[0]) * sp.ux + (at[1] - sp.p[1]) * sp.uy));
+        const segDist = Math.hypot(at[0] - (sp.p[0] + sp.ux * proj), at[1] - (sp.p[1] + sp.uy * proj));
+        if (segDist > reachLimit) continue;
+      }
+      const avail = dIn - innerLine;
+      if (avail <= 0) return 0;
+      const clearance = Math.min(0.002, avail * 0.5);
+      const factor = f.post_shape === 'round' ? 1 : Math.abs(sp.inX) + Math.abs(sp.inY);
+      maxHalf = Math.min(maxHalf, (avail - clearance) / factor);
+    }
+    return Math.max(0, 2 * maxHalf);
+  };
   const postTop = enclosed ? beamBottom : slabBottom;
   outline.forEach((a, edge) => {
     const b = outline[(edge + 1) % outline.length], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -178,9 +210,10 @@ export function porchSupportGeometry(plan, building, porch, floor, base = buildi
     for (let j = 0; j < count; j++) {
       const at = along(length * j / count), bottom = Math.min(slabBottom, ground(at));
       posts.push({ at, bottom, top: slabBottom, edge });
-      if (bottom < postTop - 1e-8) {
-        const g = f.post_shape === 'round' ? new THREE.CylinderGeometry(postWidth / 2, postWidth / 2, postTop - bottom, 16)
-          : new THREE.BoxGeometry(postWidth, postTop - bottom, postWidth);
+      const pw = enclosed ? enclosedPostWidth(at, edge, j) : width;
+      if (bottom < postTop - 1e-8 && pw >= 1e-3) {
+        const g = f.post_shape === 'round' ? new THREE.CylinderGeometry(pw / 2, pw / 2, postTop - bottom, 16)
+          : new THREE.BoxGeometry(pw, postTop - bottom, pw);
         supports.push(g.translate(at[0], (bottom + postTop) / 2, -at[1]));
       }
       const lo = length * j / count + width / 2, hi = length * (j + 1) / count - width / 2;
@@ -189,7 +222,6 @@ export function porchSupportGeometry(plan, building, porch, floor, base = buildi
     }
   });
   if (enclosed) {
-    const lip = f.lip_in / 12;
     const skirtOutline = insetPorch(porch.polygon, lip + skirtDepth / 2);
     const outerOutline = insetPorch(porch.polygon, lip);
     const innerOutline = insetPorch(porch.polygon, lip + skirtDepth);

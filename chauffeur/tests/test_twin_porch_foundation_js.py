@@ -372,6 +372,43 @@ for(const [label,lPoly] of [['CCW L-shaped',[[0,-6],[10,-6],[10,-2],[4,-2],[4,0]
  checkFlushSkirt(lg.skirt,lPoly,1,lg.beamBottom,label);
  lg.supports.dispose();lg.skirt.dispose();
 }
+// Enclosed below-beam supports stay strictly behind the inner skirt plane on
+// diagonal edges and mixed (axis + diagonal) corners (tolerance 1e-6 ft).
+{
+ const checkPostsBehindSkirt=(supportsGeom,polygon,lipIn,beamBottom,label)=>{
+  const lip=lipIn/12,innerLine=lip+.5/12,ring=insetPorch(polygon,0);
+  const edges=ring.map((p,i)=>{
+   const q=ring[(i+1)%ring.length],dx=q[0]-p[0],dy=q[1]-p[1],len=Math.hypot(dx,dy);
+   return {p,len,ux:dx/len,uy:dy/len,inX:-dy/len,inY:dx/len};
+  });
+  const sp=supportsGeom.attributes.position;
+  let checked=0;
+  for(let i=0;i<sp.count;i++){
+   if(sp.getY(i)>=beamBottom-1e-5)continue;
+   checked++;
+   const qx=sp.getX(i),qy=-sp.getZ(i);
+   for(const [ei,e] of edges.entries()){
+    const proj=Math.max(0,Math.min(e.len,(qx-e.p[0])*e.ux+(qy-e.p[1])*e.uy));
+    const segDist=Math.hypot(qx-(e.p[0]+e.ux*proj),qy-(e.p[1]+e.uy*proj));
+    if(segDist>2)continue;
+    const dIn=(qx-e.p[0])*e.inX+(qy-e.p[1])*e.inY;
+    assert.ok(dIn>=innerLine-1e-6,`${label} edge ${ei} vertex ${i}: dIn=${dIn.toFixed(6)} < innerLine=${innerLine.toFixed(6)}`);
+   }
+  }
+  assert.ok(checked>=24,`${label}: expected below-beam support vertices (got ${checked})`);
+ };
+ const diamond=[[0,-6],[6,0],[0,6],[-6,0]];
+ const mixed=[[0,-6],[8,-6],[12,-2],[12,0],[0,0]];
+ for(const [label,poly] of [['diamond enclosed',diamond],['mixed axis+diagonal enclosed',mixed]]){
+  for(const post_shape of ['square','round']){
+   const porch={id:'diag',polygon:poly,floor:2,foundation:{type:'enclosed',lip_in:1,post_in:6,post_shape,spacing_ft:4}};
+   const g=porchSupportGeometry(testPlan,tb,porch,2,0);
+   checkFlushSkirt(g.skirt,poly,1,g.beamBottom,`${label} (${post_shape})`);
+   checkPostsBehindSkirt(g.supports,poly,1,g.beamBottom,`${label} (${post_shape})`);
+   g.supports.dispose();g.skirt.dispose();
+  }
+ }
+}
 // Smooth ground retains one-foot sampling accuracy along the new skirt line, in world space.
 testPlan.site.terraces=[{polygon:square(-20,-20,2,20),height:-3,blend:12}];
 tb.position=[1,-1];tb.rotation=18;tb.base=2;

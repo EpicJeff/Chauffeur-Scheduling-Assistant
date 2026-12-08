@@ -1227,7 +1227,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   };
   const root = new THREE.Group(); root.scale.setScalar(FT);
   const pieces = new BuildingRegistry(), pieceBounds = new BuildingRegistry(), pickObjects = new BuildingRegistry(), roofSurfaces = new BuildingRegistry(), mergeGroups = [], ghostBatches = [];
-  const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map();
+  const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), porchesWithSides = new Set();
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), levels: {} };
   for (const [id, group] of Object.entries(groups)) if (group.isGroup) { group.name = id; root.add(group); }
   const materialKitFor = refs => materialKitWithRefs(kit, refs);
@@ -2425,6 +2425,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     porchRoom = po => (b.rooms || []).find(r => r.kind === 'porch' && r.polygon?.length >= 3
       && (r.level === (po.level || first.id)) && (r.id === po.id
         || r.polygon.every(p => contains(po.polygon, p)) && po.polygon.every(p => contains(r.polygon, p))));
+    for (const [index, po] of porches.entries()) {
+      if (porchSides(po).type === 'open') continue;
+      const pid = po.id || (po === b.porch ? 'porch' : `porch:${index}`);
+      porchesWithSides.add(`${b.id}:${pid}`);
+      const rm = po.polygon?.length >= 3 ? porchRoom(po) : null;
+      if (rm?.id) porchesWithSides.add(`${b.id}:${rm.id}`);
+    }
     const coverOverPorch = (porch, coverPoly, coverZ) =>
       coverZ > porch.floorZ + .5 && coverZ <= porch.levelLine + 2 && polygonsOverlap(porch.polygon, coverPoly);
     const porchOwnsCover = (porch, coverPoly, coverZ) =>
@@ -3059,6 +3066,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           - (tri[1][1] - tri[0][1]) * (tri[2][0] - tri[0][0])) > 1e-8) polygons.push({ polygon: tri, bounds: polygonBounds(tri) });
       }
     };
+    const porchFlatCeilings = new Map();
     const drawFlatCeiling = (piece, pieceKind, fallbackId, level, floorZ, isPorch) => {
       const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > floorZ)
         .sort((a, c) => a.elevation - c.elevation);
@@ -3099,6 +3107,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // rule. Rooms also close against supported roofs at contact edges.
         preparedCaps: ceilingCaps.get(capPositions),
       })) {
+        if (isPorch && patch.length) porchFlatCeilings.set(piece.id || fallbackId, flatZ);
         rememberRoomCeiling(level, patch, piece);
         const ceiling = mesh(group, roofGeometry(patch, true), ceilingMat, null, null, ceilingRef, 'ceiling');
         tagPart(ceiling, 'ceiling');
@@ -3412,10 +3421,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const slab=postContext.pieceBounds.get(`${b.id}:${po.id}`)?.box, proxy=postContext.pickObjects.get(`${b.id}:${po.id}`);
         if (!slab || !proxy) return;
         const base=roomCoverBounds.get(po.id) || slab, cover=base.clone();
-        for (const [i,c] of (next.columns || []).entries()) {
-          const bounds=postContext.pieceBounds.get(`${b.id}:${postRef(next,i)}`)?.box;
-          const outside=Math.hypot(Math.max(base.min.x-c.at[0],0,c.at[0]-base.max.x),Math.max(base.min.z+c.at[1],0,-c.at[1]-base.max.z));
-          if (bounds && outside<=4) cover.union(bounds);
+        if (porchSides(next).type === 'open') {
+          for (const [i,c] of (next.columns || []).entries()) {
+            const bounds=postContext.pieceBounds.get(`${b.id}:${postRef(next,i)}`)?.box;
+            const outside=Math.hypot(Math.max(base.min.x-c.at[0],0,c.at[0]-base.max.x),Math.max(base.min.z+c.at[1],0,-c.at[1]-base.max.z));
+            if (bounds && outside<=4) cover.union(bounds);
+          }
         }
         setProxyCover(proxy, cover, slab);
       }, screenKey: next => JSON.stringify([porchSides(next), sideBays(next).map(({ edge, from, to, bays }) => [edge, from, to, bays])]) });
@@ -3468,7 +3479,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const face = PORCH_SIDES.frameFaceFt, depth = PORCH_SIDES.frameDepthFt;
         const beams = porchBeams.get(po.id || porchId) || [];
         const sidePoint = (side, u) => [side.a[0] + side.axis[0] * u, side.a[1] + side.axis[1] * u];
-        const bayTop = (side, u0, u1) => {
+        const bayBeamBottom = (side, u0, u1) => {
           const p0 = sidePoint(side, u0), p1 = sidePoint(side, u1);
           let best = Infinity;
           for (const beam of beams) {
@@ -3479,7 +3490,94 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const lo = Math.min(q0[other], q1[other]), hi = Math.max(q0[other], q1[other]);
             if (Math.min(hi, beam.high) - Math.max(lo, beam.low) > 1e-5) best = Math.min(best, beam.bottom);
           }
-          return Number.isFinite(best) ? best : Math.min(topAt(...p0), topAt(...p1));
+          return best;
+        };
+        const flatCeilingZ = porchFlatCeilings.get(room?.id) ?? porchFlatCeilings.get(po.id || porchId);
+        let roofEdges2D = null;
+        const getRoofEdges2D = () => {
+          if (roofEdges2D) return roofEdges2D;
+          roofEdges2D = [];
+          for (const pos of [envelope.positions, ...supportedRoofUndersides.map(s => s.positions)]) {
+            if (!pos) continue;
+            for (let i = 0; i < pos.length; i += 9) {
+              for (let j = 0; j < 3; j++) {
+                const a = i + j * 3, c = i + ((j + 1) % 3) * 3;
+                roofEdges2D.push([[pos[a], pos[a + 1]], [pos[c], pos[c + 1]]]);
+              }
+            }
+          }
+          return roofEdges2D;
+        };
+        const sampleProfile = (side, u0, u1) => {
+          const p0 = sidePoint(side, u0), p1 = sidePoint(side, u1);
+          const dx = p1[0] - p0[0], dy = p1[1] - p0[1], len = u1 - u0;
+          const cuts = [u0, u1];
+          const steps = Math.max(1, Math.ceil(len * 2));
+          for (let k = 1; k < steps; k++) cuts.push(u0 + len * k / steps);
+          for (const [a, c] of getRoofEdges2D()) {
+            const ex = c[0] - a[0], ey = c[1] - a[1], den = dx * ey - dy * ex;
+            if (Math.abs(den) < 1e-8) continue;
+            const ax = a[0] - p0[0], ay = a[1] - p0[1];
+            const t = (ax * ey - ay * ex) / den, v = (ax * dy - ay * dx) / den;
+            if (t > 1e-5 && t < 1 - 1e-5 && v >= -1e-6 && v <= 1 + 1e-6) cuts.push(u0 + t * len);
+          }
+          cuts.sort((a, b) => a - b);
+          const dedup = [];
+          for (const u of cuts) if (!dedup.length || u - dedup[dedup.length - 1] > 1e-5) dedup.push(u);
+          if (dedup.length && dedup[dedup.length - 1] < u1 - 1e-6) dedup.push(u1);
+          const raw = dedup.map(u => [u, topAt(...sidePoint(side, u))]);
+          const capped = [];
+          for (let i = 0; i < raw.length; i++) {
+            const [u, z] = raw[i];
+            if (flatCeilingZ !== undefined && i > 0) {
+              const [pu, pz] = raw[i - 1];
+              if ((pz - flatCeilingZ) * (z - flatCeilingZ) < -1e-10) {
+                const frac = (flatCeilingZ - pz) / (z - pz);
+                capped.push([pu + (u - pu) * frac, flatCeilingZ]);
+              }
+            }
+            capped.push([u, flatCeilingZ !== undefined ? Math.min(z, flatCeilingZ) : z]);
+          }
+          const out = [capped[0]];
+          for (let i = 1; i + 1 < capped.length; i++) {
+            const prev = out[out.length - 1], cur = capped[i], next = capped[i + 1];
+            const t = (cur[0] - prev[0]) / (next[0] - prev[0]);
+            const interp = prev[1] + (next[1] - prev[1]) * t;
+            if (Math.abs(cur[1] - interp) > 1e-4) out.push(cur);
+          }
+          if (capped.length > 1) out.push(capped[capped.length - 1]);
+          return out;
+        };
+        const evalProfile = (pts, u) => {
+          if (u <= pts[0][0] + 1e-7) return pts[0][1];
+          const last = pts[pts.length - 1];
+          if (u >= last[0] - 1e-7) return last[1];
+          for (let i = 0; i + 1 < pts.length; i++) {
+            const [u0, z0] = pts[i], [u1, z1] = pts[i + 1];
+            if (u <= u1 + 1e-7) return u1 - u0 > 1e-9 ? z0 + (z1 - z0) * ((u - u0) / (u1 - u0)) : z0;
+          }
+          return last[1];
+        };
+        const sliceProfile = (pts, a, b) => {
+          const out = [[a, evalProfile(pts, a)]];
+          for (const p of pts) if (p[0] > a + 1e-5 && p[0] < b - 1e-5) out.push(p);
+          out.push([b, evalProfile(pts, b)]);
+          return out;
+        };
+        const offsetProfile = (pts, delta, minZ) => {
+          const out = [];
+          for (let i = 0; i < pts.length; i++) {
+            const [u, z] = pts[i], oz = z + delta;
+            if (i > 0) {
+              const [pu, pz] = pts[i - 1], poz = pz + delta;
+              if ((poz - minZ) * (oz - minZ) < -1e-10) {
+                const frac = (minZ - poz) / (oz - poz);
+                out.push([pu + (u - pu) * frac, minZ]);
+              }
+            }
+            out.push([u, Math.max(minZ, oz)]);
+          }
+          return out;
         };
         const frameParts = [], lowerParts = [], kneeParts = [], screenParts = [];
         const addBox = (bucket, side, u0, u1, z0, z1, d = depth) => {
@@ -3494,12 +3592,154 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           shape.moveTo(u0, z0); shape.lineTo(u1, z0); shape.lineTo(u1, z1); shape.lineTo(u0, z1); shape.closePath();
           screenParts.push(new THREE.ShapeGeometry(shape).applyMatrix4(wallBasis(side.a, side.b, 0).matrix));
         };
+        const addVerticalProfile = (bucket, side, u0, u1, zBot, topPts, d = depth) => {
+          if (u1 - u0 <= 1e-5) return;
+          const pts = sliceProfile(topPts, u0, u1);
+          if (Math.max(...pts.map(p => p[1])) <= zBot + 1e-5) return;
+          if (pts.length === 2 && Math.abs(pts[0][1] - pts[1][1]) <= 1e-5) {
+            addBox(bucket, side, u0, u1, zBot, pts[0][1], d);
+            return;
+          }
+          const poly = [[u0, zBot], [u1, zBot]];
+          for (let i = pts.length - 1; i >= 0; i--) {
+            const z = Math.max(zBot, pts[i][1]);
+            if (i === pts.length - 1 && z <= zBot + 1e-6) continue;
+            if (i === 0 && z <= zBot + 1e-6) continue;
+            poly.push([pts[i][0], z]);
+          }
+          if (poly.length >= 3) bucket.push(panelPrism(poly, side.a, side.axis, d));
+        };
+        const addTopRailProfile = (side, pts) => {
+          const botPts = offsetProfile(pts, -face, plateTop);
+          const us = [...new Set([...pts.map(p => p[0]), ...botPts.map(p => p[0])])].sort((a, b) => a - b);
+          for (let i = 0; i + 1 < us.length; i++) {
+            const u0 = us[i], u1 = us[i + 1];
+            if (u1 - u0 <= 1e-5) continue;
+            const t0 = Math.max(plateTop, evalProfile(pts, u0)), t1 = Math.max(plateTop, evalProfile(pts, u1));
+            const b0 = Math.max(plateTop, t0 - face), b1 = Math.max(plateTop, t1 - face);
+            if (t0 - b0 <= 1e-5 && t1 - b1 <= 1e-5) continue;
+            if (Math.abs(t1 - t0) <= 1e-5 && Math.abs(b1 - b0) <= 1e-5) {
+              addBox(frameParts, side, u0, u1, b0, t0);
+            } else {
+              const poly = [[u0, b0], [u1, b1]];
+              if (t1 - b1 > 1e-6) poly.push([u1, t1]);
+              if (t0 - b0 > 1e-6) poly.push([u0, t0]);
+              if (poly.length >= 3) frameParts.push(panelPrism(poly, side.a, side.axis, depth));
+            }
+          }
+        };
+        const addScreenProfile = (side, zBot, topPts) => {
+          const clipped = offsetProfile(topPts, 0, zBot);
+          let run = [];
+          const flush = () => {
+            if (run.length >= 2) {
+              const u0 = run[0][0], u1 = run[run.length - 1][0];
+              if (u1 - u0 > 1e-5) {
+                const shape = new THREE.Shape();
+                shape.moveTo(u0, zBot); shape.lineTo(u1, zBot);
+                for (let i = run.length - 1; i >= 0; i--) {
+                  if (i === run.length - 1 && run[i][1] <= zBot + 1e-6) continue;
+                  if (i === 0 && run[i][1] <= zBot + 1e-6) continue;
+                  shape.lineTo(run[i][0], run[i][1]);
+                }
+                shape.closePath();
+                screenParts.push(new THREE.ShapeGeometry(shape).applyMatrix4(wallBasis(side.a, side.b, 0).matrix));
+              }
+            }
+            run = [];
+          };
+          for (let i = 0; i + 1 < clipped.length; i++) {
+            const a = clipped[i], c = clipped[i + 1];
+            if (Math.max(a[1], c[1]) > zBot + 1e-5) {
+              if (!run.length) run.push(a);
+              run.push(c);
+            } else {
+              flush();
+            }
+          }
+          flush();
+        };
         const midTop = floor + sides.rail_in / 12, midBot = midTop - face, plateTop = floor + face;
         for (const { side, bays } of sideBays(po)) {
           for (const bay of bays) {
             if (bay.hi - bay.lo <= 1e-4) continue;
             const isScreened = sides.type === 'screened';
-            const topZ = isScreened ? bayTop(side, bay.lo, bay.hi) : midTop;
+            const beamBottom = isScreened ? bayBeamBottom(side, bay.lo, bay.hi) : Infinity;
+            const followProfile = isScreened && !Number.isFinite(beamBottom);
+            if (followProfile) {
+              const bayPts = sampleProfile(side, bay.lo, bay.hi);
+              if (Math.max(...bayPts.map(p => p[1])) <= floor + 1e-4) continue;
+              let clearLo = bay.lo, clearHi = bay.hi;
+              if (!bay.startPost && !bay.endPost && bay.hi - bay.lo <= 2 * face + 1e-5) {
+                addVerticalProfile(frameParts, side, bay.lo, bay.hi, floor, bayPts);
+                continue;
+              }
+              if (!bay.startPost) {
+                addVerticalProfile(frameParts, side, bay.lo, Math.min(bay.hi, bay.lo + face), floor, bayPts);
+                clearLo = bay.lo + face;
+              }
+              if (!bay.endPost) {
+                addVerticalProfile(frameParts, side, Math.max(clearLo, bay.hi - face), bay.hi, floor, bayPts);
+                clearHi = bay.hi - face;
+              }
+              const clearWidth = clearHi - clearLo;
+              if (clearWidth <= 1e-4) continue;
+              const clearPts = sliceProfile(bayPts, clearLo, clearHi);
+              const platePts = clearPts.map(([u, z]) => [u, Math.min(plateTop, z)]);
+              addVerticalProfile(frameParts, side, clearLo, clearHi, floor, platePts);
+              addTopRailProfile(side, clearPts);
+              const topBotPts = offsetProfile(clearPts, -face, plateTop);
+              const subCount = clearWidth > PORCH_SIDES.mullionMaxFt + 1e-6
+                ? Math.max(1, Math.ceil((clearWidth - 1e-6) / PORCH_SIDES.mullionMaxFt)) : 1;
+              const subW = (clearWidth - (subCount - 1) * face) / subCount;
+              const subBays = [];
+              for (let k = 0; k < subCount; k++) {
+                const sLo = clearLo + k * (subW + face), sHi = sLo + subW;
+                if (sHi - sLo > 1e-4) subBays.push([sLo, sHi]);
+                if (k + 1 < subCount) addVerticalProfile(frameParts, side, sHi, sHi + face, plateTop, topBotPts);
+              }
+              for (const [sLo, sHi] of subBays) {
+                const subBotPts = sliceProfile(topBotPts, sLo, sHi);
+                const minSubBot = Math.min(...subBotPts.map(p => p[1]));
+                const maxSubBot = Math.max(...subBotPts.map(p => p[1]));
+                const hasMid = midTop <= minSubBot + 1e-4 && midBot >= plateTop - 1e-4;
+                if (hasMid) {
+                  addBox(frameParts, side, sLo, sHi, midBot, midTop);
+                  if (maxSubBot > midTop + 1e-4) addScreenProfile(side, midTop, subBotPts);
+                  if (midBot > plateTop + 1e-4) {
+                    if (sides.lower === 'screen') {
+                      addScreen(side, sLo, sHi, plateTop, midBot);
+                    } else if (sides.lower === 'knee_wall') {
+                      kneeParts.push(panelPrism([[sLo, plateTop], [sHi, plateTop], [sHi, midBot], [sLo, midBot]],
+                        side.a, side.axis, PORCH_SIDES.kneeDepthFt));
+                    } else {
+                      const p0 = sidePoint(side, sLo), p1 = sidePoint(side, sHi);
+                      buildRailing([p0[0], p0[1], plateTop], [p1[0], p1[1], plateTop],
+                        { style: sides.lower, height_in: (midBot - plateTop) * 12 },
+                        g => lowerParts.push(g), 0, true, true);
+                    }
+                  }
+                } else if (maxSubBot > plateTop + 1e-4) {
+                  if (sides.lower === 'screen') {
+                    addScreenProfile(side, plateTop, subBotPts);
+                  } else if (sides.lower === 'knee_wall') {
+                    addVerticalProfile(kneeParts, side, sLo, sHi, plateTop, subBotPts, PORCH_SIDES.kneeDepthFt);
+                  } else {
+                    if (minSubBot > plateTop + 1e-4) {
+                      const p0 = sidePoint(side, sLo), p1 = sidePoint(side, sHi);
+                      buildRailing([p0[0], p0[1], plateTop], [p1[0], p1[1], plateTop],
+                        { style: sides.lower, height_in: (minSubBot - plateTop) * 12 },
+                        g => lowerParts.push(g), 0, true, true);
+                    }
+                    if (maxSubBot > Math.max(plateTop, minSubBot) + 1e-4) {
+                      addScreenProfile(side, Math.max(plateTop, minSubBot), subBotPts);
+                    }
+                  }
+                }
+              }
+              continue;
+            }
+            const topZ = isScreened ? beamBottom : midTop;
             if (topZ <= floor + 1e-4) continue;
             let clearLo = bay.lo, clearHi = bay.hi;
             if (!bay.startPost && !bay.endPost && bay.hi - bay.lo <= 2 * face + 1e-5) {
@@ -3793,18 +4033,21 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         Object.assign(proxy.userData, data); proxy.layers.set(PICK_LAYER);
         if (data.kind === 'room') {
           // Floor meshes are untagged, so include the full piece list rather
-          // than only partObjects. Ceilings and roof-domain porch beams enter
-          // cover separately. A beam must not widen the room's cover box:
-          // unioning that footprint with tall posts invents a high flat roof.
+          // than only partObjects. Ceilings, roof-domain porch beams and porch
+          // side parts enter cover separately (or stay out of the flat cover
+          // box): unioning a beam or side frame with tall posts invents a high
+          // flat roof over the porch interior.
           const base = new THREE.Box3();
           for (const object of pieces.get(key) || []) if (object.userData.part !== 'ceiling'
-              && object.userData.bakePart !== 'porch-beam') {
+              && object.userData.bakePart !== 'porch-beam'
+              && object.userData.part !== 'porch_sides') {
             object.geometry.computeBoundingBox();
             base.union(object.geometry.boundingBox);
           }
           if (base.isEmpty()) base.copy(box);
           roomCoverBounds.set(data.pieceId, base);
-          const coverBox = base.clone(), columns = porchColumnBounds.get(data.pieceId);
+          const coverBox = base.clone();
+          const columns = porchesWithSides.has(key) ? null : porchColumnBounds.get(data.pieceId);
           if (columns) coverBox.union(columns);
           // Preserve legacy porch-column cover while picks/framing keep the
           // full room height. The same base survives live post moves.
@@ -3999,6 +4242,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             && !partName.startsWith('support:') && partName !== 'underside'
             && partName !== 'underside:front' && !partName.startsWith('end:')) capture(o, positions, false, space);
         if (o.userData.part === 'ceiling' || ['floor', 'room'].includes(o.userData.kind)) {
+          if (o.layers.isEnabled(PICK_LAYER) && o.userData.kind === 'room'
+              && porchesWithSides.has(`${b.id}:${o.userData.pieceId}`)) return;
           const start=slabs.length;
           capture(o, slabs, o.userData.part === 'ceiling', space);
           if (o.userData.kind === 'room' && o.layers.isEnabled(PICK_LAYER)) slabProxies.push({object:o,space,start,count:slabs.length-start});
