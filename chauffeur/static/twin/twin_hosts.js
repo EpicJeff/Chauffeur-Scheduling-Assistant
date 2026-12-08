@@ -3,6 +3,13 @@
 // Outdoor parking follows the lot surface rather than the building platform.
 import { buildingBase } from './twin_ground.js';
 import { roomFloor, openingFloor } from './twin_floors.js';
+// Free building objects retain their building-local position when unhosted.
+// `position` includes height; old at-only records use their level elevation.
+export function freeObjectPoint(building, piece) {
+  const at = piece.position || piece.at || [0, 0];
+  const level = building.levels?.find(l => l.id === piece.level);
+  return [at[0], at[1], at[2] ?? level?.elevation ?? 0];
+}
 export function parkingPoint(building, piece, plan, offset = 0, groundAt = () => 0) {
   const point=hostPoint(building,piece.host,offset);
   if(piece.host.ground){

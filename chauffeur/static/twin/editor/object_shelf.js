@@ -44,7 +44,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   const s = schema();
   if (!s) return;
   if (kind !== 'opening') {
-    const coordinates = piece.host ? Object.keys(piece.host).filter(key => typeof piece.host[key] === 'number') : ['x', 'y'];
+    const coordinates = piece.host ? Object.keys(piece.host).filter(key => typeof piece.host[key] === 'number') : piece.at ? ['x', 'y'] : [];
     for (const [index, coordinate] of coordinates.entries()) {
       const label = document.createElement('label'); label.textContent = piece.host ? ({u: 'Across room (%)', v: 'Along room (%)', at: 'Along surface (ft)', z: 'Height on surface (ft)', edge: 'Roof edge'}[coordinate] || coordinate) : `Position ${coordinate} (ft)`;
       const input = document.createElement('input'); input.type = 'number'; input.step = 'any'; input.setAttribute('aria-label', label.textContent);

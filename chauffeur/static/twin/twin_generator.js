@@ -18,7 +18,7 @@ import { undersideMaterialSurface } from './underside_material.js';
 import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
-import { hostPoint, parkingPoint } from './twin_hosts.js';
+import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
 import { joinedSections, mitredSections, tuckedSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
@@ -3533,6 +3533,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       bakeMatrix(geometry, object.matrixWorld); mesh(local[level.id], geometry, object.material);
     }
     function hostLevel(host) {
+      host ||= {};
       const surface = 'wall' in host ? b.walls.find(w => w.id === host.wall)
         : 'floor' in host || 'ceiling' in host ? (b.rooms || []).find(r => r.id === (host.floor ?? host.ceiling))
         : (b.roofs || []).find(r => r.id === host.roof);
@@ -3547,7 +3548,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // A light already has a fixture registered under this same identity.
       if (anchor.kind === 'light') continue;
       let point;
-      try { point = anchor.kind==='parking'?parkingPoint(b,anchor,plan,(anchor.offset || 0)+.04,groundAt):hostPoint(b, anchor.host, (anchor.offset || 0) + 0.04); }
+      try { point = !anchor.host ? freeObjectPoint(b, anchor) : anchor.kind==='parking'?parkingPoint(b,anchor,plan,(anchor.offset || 0)+.04,groundAt):hostPoint(b, anchor.host, (anchor.offset || 0) + 0.04); }
       catch { continue; } // Missing hosts remain represented by model flags.
       use(anchor, 'anchor', anchor.id);
       if(anchor.kind==='parking'){
@@ -3573,7 +3574,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         continue;
       }
       const geometry = equipment ? new THREE.BoxGeometry(1.2,.4,anchor.kind==='meter'?1.5:2) : new THREE.CylinderGeometry(0.22, 0.22, 0.06, 16);
-      const wall = b.walls.find(w => w.id === anchor.host.wall);
+      const wall = b.walls.find(w => w.id === anchor.host?.wall);
       if (wall) {
         const dx = wall.to[0] - wall.from[0], dy = wall.to[1] - wall.from[1];
         const direction = anchor.host.side === 'right' ? -1 : 1;
@@ -3704,7 +3705,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const jobs = (b.items || []).filter(item => (!patch || patch.children.has(item.id)) && item.asset && objectShown(item, showAnchors || !!editableLevel)).map(async item => {
       const asset = item.asset.replace(/^polyhaven:/, '');
       let point, source;
-      try { point = hostPoint(b, item.host, item.offset || 0); }
+      try { point = item.host ? hostPoint(b, item.host, item.offset || 0) : freeObjectPoint(b, item); }
       catch { /* Retain any legacy fixture when its host is unavailable. */ }
       const fallback = fixtureFallbacks.get(item.id);
       // Keep an expired request's fallback separate from shared batches, so a
@@ -3714,7 +3715,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const draw = (source, late = false) => {
         if (root.userData.disposed) { if (source) disposeObject(source); return; }
         if (!source && !fallback) return;
-        const level = !source && fallback ? levels[fallback.piece.level] : hostLevel(item.host);
+        const level = !source && fallback ? levels[fallback.piece.level] : !item.host && levels[item.level] || hostLevel(item.host);
         if (!level) {
           // This copy borrowed record overrides from the still-live scene cache.
           if (source) disposeObject(source, { keepMaterials: new Set(materials.values()) });

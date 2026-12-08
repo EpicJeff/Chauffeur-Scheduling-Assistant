@@ -40,6 +40,13 @@ function carried(source, op) {
  for(const field of ['src','state','device','device_id'])assert.equal(field in op,false,field+' is stripped');
  assert.equal(op.id,source.id);
 }
+await test('test_move_to_free_keeps_tilt',()=>{
+ const p=fixture(), item=p.buildings[0].items[0];
+ Object.assign(item,{pitch:25,roll:-18});
+ const result=unchanged(p,()=>moveOps(p,[chair],'site'));
+ assert.ok(!result.refused); const add=result.ops.find(op=>op.op==='add_site_item');
+ assert.equal('host' in add,false);assert.equal(add.pitch,25);assert.equal(add.roll,-18);assert.equal(add.rotation,40);
+});
 await test('test_targets_list_site_and_every_level',()=>{
  const p=fixture(), targets=unchanged(p,()=>moveTargets(p,[chair]));
  assert.deepEqual(targets,[{key:'site',label:'Site',disabled:false},

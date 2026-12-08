@@ -1063,12 +1063,14 @@ function applyOne(plan, operation, mutable = false) {
     // Opening slides use {at}, not a replacement object host.
     if (operation.op === 'move_hosted' && !operation.host) return null;
     const properties = operation.op === 'move_hosted' ? { host: operation.host } : operation.properties;
-    if (!properties || Object.keys(properties).some(k => !['rotation', 'scale', 'scale_axes', 'elevation', 'mirror_x', 'mirror_y', 'host'].includes(k))) return null;
+    if (!properties || Object.keys(properties).some(k => !['pitch', 'roll', 'rotation', 'scale', 'scale_axes', 'elevation', 'mirror_x', 'mirror_y', 'host'].includes(k))) return null;
     const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
     const list = building && ['items', 'anchors', 'openings'].find(name => building[name]?.some(p => p.id === operation.id));
     const site = !operation.building && sitePieces(preview.site?.[operation.list]);
     const piece = list ? building[list].find(p => p.id === operation.id) : site && (operation.id ? site.find(p => p.id === operation.id) : site[operation.index]);
     if (!piece || piece.device && Object.keys(properties).some(k => !['host', 'rotation', 'elevation'].includes(k))) throw new LocalMissing(`Missing object: ${operation.id || operation.list}`);
+    if (piece.host && ['pitch', 'roll'].some(k => k in properties)) throw new LocalMissing('Pitch and roll belong to free objects.');
+    if (properties.host && (piece.pitch || piece.roll)) throw new LocalMissing('Clear pitch and roll before choosing a host surface.');
     Object.assign(piece, structuredClone(properties));
     for (const key of ['mirror_x', 'mirror_y']) if (properties[key] === false) delete piece[key];
     if (piece.host && building && 'position' in piece) {

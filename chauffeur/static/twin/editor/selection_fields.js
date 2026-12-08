@@ -179,7 +179,7 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
             choices: spec.choices?.map(value => [value, spec.labels?.[value] || value]), parse });
       }
       if (kind !== 'opening') {
-        const coordinates = piece.host ? Object.keys(piece.host).filter(key => typeof piece.host[key] === 'number') : ['x', 'y'];
+        const coordinates = piece.host ? Object.keys(piece.host).filter(key => typeof piece.host[key] === 'number') : piece.at ? ['x', 'y'] : [];
         coordinates.forEach((coordinate, index) => add(`position.${coordinate}`, piece.host ? ({ u: 'Across room (%)', v: 'Along room (%)', at: 'Along surface (ft)', z: 'Height on surface (ft)', edge: 'Roof edge' })[coordinate] || coordinate : `Position ${coordinate} (ft)`,
           piece.host ? piece.host[coordinate] * (['u', 'v'].includes(coordinate) ? 100 : 1) : piece.at[index],
           next => piece.host ? { op: 'move_hosted', building: building.id, id: piece.id, host: { ...piece.host, [coordinate]: next / (['u', 'v'].includes(coordinate) ? 100 : 1) } }

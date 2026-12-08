@@ -486,6 +486,27 @@ assert.equal(ops.length, beforeCancel, 'cancel emits no op');
 assert.equal(typed.editing(), false);
 assert.equal(gizmo.active(), false);
 
+// Free model tilt rings use the existing release queue once, with all three
+// orientation values in one set_object. Hosted items retain only yaw.
+plan.site.furniture=[{id:'tilt-chair',asset:'chair',at:[4,4],rotation:30}];
+plan.buildings[0].items.push({id:'tilt-item',asset:'chair',position:[4,4,0],rotation:30});
+for(const selection of [{kind:'furniture',id:'tilt-chair'},{kind:'item',id:'tilt-item',building:'b'}]) {
+ selected=selection;members=[];tool='rotate';setPerspective([14,-14,14],[4,4,0]);gizmo.setSpace('world');gizmo.draw();
+ assert.deepEqual(gizmo.handles().map(h=>h.kind).sort(),['gizmo_turn','gizmo_turn_x','gizmo_turn_y']);
+ const ring=handle('gizmo_turn_x'), count=ops.length;
+ assert.ok(gizmo.begin(projectEvent(ring.at),ring));
+ gizmo.update(projectEvent([4,6,3]),{free:true});
+ assert.equal(ops.length,count,'preview does not save');
+ await gizmo.commit(20);
+ assert.equal(ops.length,count+1,'one release, one operation');
+ const operation=ops.at(-1).operation;
+ assert.equal(operation.op,'set_object');assert.deepEqual(Object.keys(operation.properties).sort(),['pitch','roll','rotation']);
+ assert.ok(previews.at(-1)?.p,'tilt has a local preview');
+}
+selected={kind:'item',id:'chair',building:'b'};tool='rotate';gizmo.draw();
+assert.deepEqual(gizmo.handles().map(h=>h.kind),['gizmo_turn'],'hosted item keeps yaw only');
+plan.site.furniture=[];plan.buildings[0].items.pop();
+
 // Model lamp tilt drag (X and Y rings), swept arc visibility, and uniform scale.
 selected = { kind: 'light_fixture', id: F(3), entity_id: 'light.a' };
 setPerspective([14, -14, 14], [4, 4, 6]);

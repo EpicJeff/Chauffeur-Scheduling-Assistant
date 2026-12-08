@@ -20,6 +20,27 @@ const {selectionFields}=await import(file('static/twin/editor/selection_fields.j
 const objectFields=selectionFields({buildings:[],site:{furniture:[record.piece]}},[{kind:'furniture',pieceId:'chair'}]);
 assert.ok(objectFields.some(field=>field.key==='scale'));
 assert.ok(!objectFields.some(field=>field.key==='model_materials'),'set Properties must not offer part maps as text');
+for(const key of ['pitch','roll']) {
+ const control=host.querySelector(`[aria-label="${key==='pitch'?'Pitch':'Roll'} (degrees)"]`);
+ assert.ok(control,'free shelf '+key);control.value=key==='pitch'?'25.123456':'-18.5';
+ control.dispatchEvent(new Event('change'));await pending;
+ const operation=saved.pop();assert.equal(operation.op,'set_object');
+ assert.equal(operation.properties[key],Number(control.value));Object.assign(record.piece,operation.properties);
+ const fields=selectionFields({buildings:[],site:{furniture:[record.piece]}},[{kind:'furniture',pieceId:'chair'}]);
+ const row=fields.find(field=>field.key===key);assert.equal(row.value,Number(control.value));
+ assert.deepEqual(row.operations(row.parse('32.125'))[0].properties,{[key]:32.125});
+}
+const building={id:'free-building',levels:[],walls:[],rooms:[],items:[{id:'free-item',asset:'import-chair',position:[1,2,0]}]};
+const freeFields=selectionFields({buildings:[building],site:{}},[{kind:'item',pieceId:'free-item',buildingId:building.id}]);
+assert.ok(freeFields.some(field=>field.key==='pitch'));assert.ok(freeFields.some(field=>field.key==='roll'));
+const hostedItem={...building.items[0],host:{floor:'room',u:.5,v:.5}};
+building.items=[hostedItem];
+const hostedFields=selectionFields({buildings:[building],site:{}},[{kind:'item',pieceId:'free-item',buildingId:building.id}]);
+assert.ok(!hostedFields.some(field=>['pitch','roll'].includes(field.key)));
+const hostedShelf=document.createElement('div');
+drawObjectShelf(hostedShelf,{piece:hostedItem,kind:'item',building},{canEdit:()=>true,queue:work=>pending=pending.then(work),op:async op=>saved.push(op),report:error=>{throw error;}});
+assert.equal(hostedShelf.querySelector('[aria-label="Pitch (degrees)"]'),null);
+assert.equal(hostedShelf.querySelector('[aria-label="Roll (degrees)"]'),null);
 const scale=host.querySelector('[aria-label="Scale (factor)"]');assert.ok(scale);scale.value='1.5';scale.dispatchEvent(new Event('change'));await pending;
 assert.deepEqual(saved.pop(),{op:'set_object',list:'furniture',index:0,properties:{scale:1.5}});
 const tint=host.querySelector('[aria-label="Material tint"]');tint.value='#abcdef';tint.dispatchEvent(new Event('change'));await pending;

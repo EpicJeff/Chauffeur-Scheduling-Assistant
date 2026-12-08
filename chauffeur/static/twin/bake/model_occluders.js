@@ -1,6 +1,6 @@
 // Plan-only placement identity, extended by the shared model-record contract.
 import { FT } from '../twin_light_math.js';
-import { hostPoint } from '../twin_hosts.js';
+import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { buildingBase, buildingGround, groundAt } from '../twin_ground.js';
 import { fingerprint } from './geometry_key.js';
 import { occluderInputs } from '../model_parts.js';
@@ -46,7 +46,7 @@ export function placedCopies(plan, records = {}) {
     for (const item of b.items || []) {
       if (!item.asset) continue;
       let point;
-      try { point = hostPoint(b, item.host, item.offset || 0); }
+      try { point = item.host ? hostPoint(b, item.host, item.offset || 0) : freeObjectPoint(b, item); }
       catch { continue; } // The builder also skips models with unavailable hosts.
       const asset = item.asset.replace(/^polyhaven:/, '');
       const frame = records?.[item.asset] || records?.[asset] || item.model_frame || null;
@@ -63,7 +63,7 @@ export function placedCopies(plan, records = {}) {
       const [x, y, z] = point;
       add(`item:${b.id}:${item.id}`, item, [
         (pos[0] + cos * x - sin * y) * FT,
-        (z + (item.elevation || 0) + buildingGround(plan, b)) * FT,
+        (z + (item.elevation || 0) + (item.host ? buildingGround(plan, b) : buildingBase(plan, b))) * FT,
         -(pos[1] + sin * x + cos * y) * FT], yaw);
     }
     for (const o of b.openings || []) {

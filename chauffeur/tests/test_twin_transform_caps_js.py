@@ -42,7 +42,7 @@ const expect = {
   hostedDevice: [{ kind: 'item', id: 'cam', building: 'b' }, 'mx my mz rz'],
   item: [{ kind: 'item', id: 'chair', building: 'b' }, 'mx my mz rz suniform sx sy sz'],
   planting: [{ kind: 'planting', id: 'tree' }, 'mx my mz rz suniform sx sy sz'],
-  furniture: [{ kind: 'furniture', id: 'bench' }, 'mx my mz rz suniform sx sy sz'],
+  furniture: [{ kind: 'furniture', id: 'bench' }, 'mx my mz rx ry rz suniform sx sy sz'],
   bed: [{ kind: 'beds', id: 'bed' }, 'mx my mz rz sx sy'],
 };
 for (const [label, [ref, want]] of Object.entries(expect)) {
@@ -52,6 +52,77 @@ assert.equal(transformCaps(plan, { kind: 'item', id: 'chair', building: 'b' }).f
 assert.equal(transformCaps(plan, light(1)).frame.building, null);
 assert.equal(transformCaps(plan, { kind: 'planting', id: 'missing' }), null);
 console.log('PASS transform caps for placed things');
+"""
+
+TILT = COMMON + r"""
+const T = await import('three');
+const {applyLocal} = await import(file('static/twin/editor/local_ops.js'));
+const {groupTransform, transformOperations} = await import(file('static/twin/editor/group_transform.js'));
+const p = structuredClone(plan), b = p.buildings[0];
+b.items.push({id:'free',asset:'chair',position:[2,3,4],pitch:0,rotation:0,roll:0});
+b.anchors.push({id:'anchor',kind:'switch',position:[3,4,0]});
+p.site.planting.push({id:'import',asset:'import-tree',at:[4,5]}, {id:'preset',preset:'oak',height:20,at:[8,9]});
+const ref = (kind,id,building) => ({kind,id,...(building ? {building} : {})});
+for (const [r,tilts] of [[ref('item','free','b'),true], [ref('anchor','anchor','b'),true],
+ [ref('item','chair','b'),false], [ref('item','cam','b'),false], [ref('planting','import'),true],
+ [ref('planting','preset'),true], [ref('furniture','bench'),true]]) {
+ assert.deepEqual(transformCaps(p,r).rotate,{x:tilts,y:tilts,z:true},JSON.stringify(r));
+}
+b.anchors[0].host={floor:'r',u:.5,v:.5};
+assert.deepEqual(transformCaps(p,ref('anchor','anchor','b')).rotate,{x:false,y:false,z:true});
+delete b.anchors[0].host;
+b.items.push({id:'free-device',device:'camera.free',position:[1,2,0]});
+assert.deepEqual(transformCaps(p,ref('item','free-device','b')).rotate,{x:false,y:false,z:true});
+const free=ref('item','free','b'), piece=b.items.find(q=>q.id==='free');
+nearAll(transformCaps(p,free).frame.origin,[2,3,4],'free origin');
+const quaternion = q => new T.Quaternion().setFromEuler(new T.Euler(
+ (q.pitch||0)*Math.PI/180,(q.rotation||0)*Math.PI/180,(q.roll||0)*Math.PI/180,'YXZ'));
+const equalOrientation = (actual,expected,label) => {
+ // Compare rotated basis vectors, avoiding Euler ambiguity and quaternion sign.
+ for(const v of [[1,0,0],[0,1,0],[0,0,1]]) {
+  const a=new T.Vector3(...v).applyQuaternion(actual), e=new T.Vector3(...v).applyQuaternion(expected);
+  assert.ok(a.distanceTo(e)<5e-8,label+': '+a.distanceTo(e));
+ }
+};
+const expected = (q,deg,about) => new T.Quaternion().setFromAxisAngle(
+ new T.Vector3(about[0],about[2],-about[1]).normalize(),deg*Math.PI/180).multiply(quaternion(q));
+let operation=transformOperation(p,free,{rotate:{axis:'x',deg:90}});
+assert.equal(operation.op,'set_object'); assert.deepEqual(Object.keys(operation.properties).sort(),['pitch','roll','rotation']);
+near(operation.properties.pitch,90,'X pitch');near(operation.properties.rotation,0,'unchanged yaw');
+equalOrientation(quaternion(operation.properties),expected(piece,90,[1,0,0]),'X 90');
+for(const [start,delta] of [
+ [{rotation:30},{axis:'x',deg:20}], [{pitch:90,rotation:15,roll:27},{axis:'z',deg:30}],
+ [{pitch:89.99999,rotation:25,roll:-31},{axis:'z',deg:30}],
+ [{pitch:-90,rotation:15,roll:27},{axis:'y',deg:30}],
+ [{pitch:18,rotation:71,roll:-22},{axis:'x',deg:20,about:[.6,.8,.25]}],
+ [{pitch:25,rotation:312,roll:18},{axis:'y',deg:-40}],
+ [{pitch:25,rotation:312,roll:18},{axis:'z',deg:53}]
+]) {
+ Object.assign(piece,{pitch:0,rotation:0,roll:0},start);
+ const before=structuredClone(p), operation=transformOperation(p,free,{rotate:delta});
+ const about=delta.axis==='z'?[0,0,1]:delta.about || (delta.axis==='x'?[1,0,0]:[0,1,0]);
+ equalOrientation(quaternion(operation.properties),expected(piece,delta.deg,about),'composed '+JSON.stringify(start));
+ assert.deepEqual(p,before,'pure operation');
+ const next=applyLocal(p,operation).plan.buildings[0].items.find(q=>q.id==='free');
+ equalOrientation(quaternion(next),expected(piece,delta.deg,about),'local preview');
+ for(const [field,value] of Object.entries(operation.properties)) {
+  assert.ok(field==='rotation'?value>=0&&value<360:value>-180&&value<=180,'wrapped '+field);
+  near(value*1e6,Math.round(value*1e6),'six decimal places');
+ }
+}
+for(const deg of [0,360,-720,1e-10]) assert.equal(transformOperation(p,free,{rotate:{axis:'x',deg}}),null,'no change '+deg);
+assert.throws(()=>transformOperation(p,ref('item','chair','b'),{rotate:{axis:'x',deg:20}}),/supported/);
+// A group yaw pre-multiplies world up: YXZ yaw addition is already equivalent,
+// and must preserve the stored tilt fields verbatim (including a gimbal case).
+for(const pitch of [25,90]) {
+ const groupPlan=structuredClone(p), tilted=groupPlan.site.furniture[0];
+ Object.assign(tilted,{pitch,rotation:42,roll:-17});
+ const ops=transformOperations(groupTransform(groupPlan,[ref('furniture','bench'),ref('planting','import')],'rotate'),{angle:37});
+ const next=applyLocal(groupPlan,{op:'batch',ops}).plan.site.furniture[0];
+ assert.equal(next.pitch,tilted.pitch);assert.equal(next.roll,tilted.roll);
+ equalOrientation(quaternion(next),expected(tilted,37,[0,0,1]),'group world yaw');
+}
+console.log('PASS free/hosted caps, quaternion tilt, gimbal lock, plan axes, local preview, no-ops and group yaw');
 """
 
 OPS = COMMON + r"""
@@ -193,7 +264,7 @@ console.log('PASS structure transform caps and origins');
 
 if __name__ == '__main__':
     only = sys.argv[1] if len(sys.argv) > 1 else None
-    for name, driver in (('caps', CAPS), ('ops', OPS), ('structure', STRUCTURE)):
+    for name, driver in (('caps', CAPS), ('ops', OPS), ('structure', STRUCTURE), ('tilt', TILT)):
         if only and only != name:
             continue
         code, output = run_node(PRELUDE + driver, {'root': ROOT.as_posix()})

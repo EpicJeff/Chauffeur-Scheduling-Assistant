@@ -1147,6 +1147,8 @@ def _opening_clear(building, piece, noun):
 
 def _rehost(building, piece, host, opening=False):
     host = deepcopy(host)
+    if not opening and (piece.get('pitch', 0) or piece.get('roll', 0)):
+        raise Refused('Clear pitch and roll before choosing a host surface.')
     if piece.get('kind') in ('meter', 'electric_panel', 'charger') and (not isinstance(host, dict) or 'wall' not in host):
         raise Refused('Choose a wall for the equipment.')
     if piece.get('kind') == 'parking' and (not isinstance(host, dict) or not ('floor' in host or host.get('ground'))):
