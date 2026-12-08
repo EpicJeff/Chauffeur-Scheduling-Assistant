@@ -71,6 +71,26 @@ const compile=(m,kind='standard')=>{const s={uniforms:{},vertexShader:THREE.Shad
 const P=await import(file('static/twin/paver_layout.js'));
 const {pathSurfacePolygons}=await import(file('static/twin/path_shapes.js'));
 const paverPlan=()=>({buildings:[],site:{lot:square(0,0,40,30),hardscape:[{id:'pavers',kind:'path',points:[[5,15],[35,15]],width:5,pavers:{...P.PAVER_DEFAULTS}}]}});
+await fieldTest('staged_hidden_pad_reconcile_is_regional_and_keeps_following_edit_metadata',()=>{
+ const p={buildings:[],site:{lot:square(0,0,100),terraces:[{id:'t1',polygon:square(10,10,8),height:2,blend:3}]}};
+ const cover1={open:()=>.25},cover2={open:()=>.75};
+ const initial=LT.rasterLawn(p,{cover:cover1});
+ const f=B.buildGrass(p,kit(),'high',lawn,0,{cover:cover1,raster:initial});liveFields.add(f);
+ // A staged R-only edit has not computed its changed sky input yet.
+ const staged=LT.rasterLawn(p,{cover:cover2,previous:initial,channels:['r']});
+ const reconciled=f.reraster(p,{cover:cover2,hiddenPads:['t1'],raster:staged,rasterHiddenPads:[]});
+ assert.deepEqual(reconciled.channels,['r','b']);
+ assert.ok(reconciled.regions.r,'hidden-pad reconcile takes regional R');
+ assert.equal(LT.sampleLawn(reconciled,14.125,14.125)[2],.75);
+ assert.deepEqual(LT.rasterLawn(p,{cover:cover2,hiddenPads:['t1'],previous:reconciled}).channels,[]);
+ const moved=structuredClone(p);moved.site.terraces[0].polygon.forEach(pt=>pt[0]+=2);
+ const after=f.reraster(moved),full=LT.rasterLawn(moved,{cover:cover2,hiddenPads:['t1']});
+ assert.deepEqual(after.channels,['r','g','b']);assert.ok(after.regions.r);
+ for(let k=0;k<full.data.length;k++) {
+  if(k%4===0)assert.ok(Math.abs(THREE.DataUtils.fromHalfFloat(after.data[k])-THREE.DataUtils.fromHalfFloat(full.data[k]))<=full.texel);
+  else assert.equal(after.data[k],full.data[k],`following edit channel at ${k}`);
+ }
+});
 await fieldTest('flared_path_curb_grass_cover',()=>{
  const h={kind:'path',points:[[0,0],[10,0],[20,0]],width:4,widths:[4,4,10],width_blend:'straight',edging:'curb',pavers:{...P.PAVER_DEFAULTS}};
  const covers=B.grassCovers({site:{hardscape:[h]}}).filter(p=>!p.paver);

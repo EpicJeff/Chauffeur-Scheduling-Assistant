@@ -537,9 +537,14 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
       for(let i=0,j=poly.length-1;i<poly.length;j=i++){
         const a=poly[j],b=poly[i];
         if(Math.abs(z-a[1])<guard)return null;
-        if((a[1]>z)!==(b[1]>z))xs.push(a[0]+(b[0]-a[0])*(z-a[1])/(b[1]-a[1]));
+        if((a[1]>z)!==(b[1]>z)){
+          const dx=b[0]-a[0],dz=b[1]-a[1];
+          // inPolygon includes a 1e-9 ft perpendicular edge band. Project
+          // a conservative metre guard onto X, including shallow crossings.
+          xs.push({x:a[0]+dx*(z-a[1])/dz,guard:guard*Math.hypot(dx,dz)/Math.abs(dz)});
+        }
       }
-      xs.sort((a,b)=>a-b);return xs;
+      xs.sort((a,b)=>a.x-b.x);return xs;
     };
     for(const b of buildings){
       if(z<b.z0||z>b.z1)continue;
@@ -547,12 +552,12 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
       const holes=[];let safe=true;
       for(const poly of b.worldPorches){
         const xs=spans(poly);if(!xs){safe=false;break;}
-        for(let i=0;i+1<xs.length;i+=2)holes.push([xs[i]-guard,xs[i+1]+guard]);
+        for(let i=0;i+1<xs.length;i+=2)holes.push([xs[i].x-xs[i].guard,xs[i+1].x+xs[i+1].guard]);
       }
       if(!safe)continue;
       holes.sort((a,b)=>a[0]-b[0]);
       for(let i=0;i+1<inside.length;i+=2){
-        let lo=inside[i]+guard;const hi=inside[i+1]-guard;
+        let lo=inside[i].x+inside[i].guard;const hi=inside[i+1].x-inside[i+1].guard;
         for(const [a,d] of holes){
           if(d<=lo)continue;if(a>=hi)break;
           if(a>lo)visit(lo,Math.min(a,hi),b.lowLimit);

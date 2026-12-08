@@ -128,6 +128,44 @@ lawnTest('automatic_incremental_matches_full_for_synthetic_and_owner_edits',()=>
   }
  }
 });
+lawnTest('explicit_channels_preserve_skipped_input_dependencies',()=>{
+ const p=empty(100,100);p.site.terraces=[{id:'t1',polygon:square(10,10,8),height:2,blend:3}];
+ const cover1={open:()=>.25},cover2={open:()=>.75};
+ const r1=L.rasterLawn(p,{cover:cover1});
+ const r2=L.rasterLawn(p,{cover:cover2,hiddenPads:['t1'],previous:r1,channels:['r']});
+ near(L.sampleLawn(r2,14.125,14.125)[2],.25);
+ const r3=L.rasterLawn(p,{cover:cover2,hiddenPads:['t1'],previous:r2});
+ assert.deepEqual(r3.channels,['b']);near(L.sampleLawn(r3,14.125,14.125)[2],.75);
+ assert.deepEqual(r3.data,L.rasterLawn(p,{cover:cover2,hiddenPads:['t1']}).data);
+
+ const heightCover={open:(x,y,z)=>Math.max(0,Math.min(1,.5+y/3))};
+ const base=L.rasterLawn(p,{cover:heightCover}),q=structuredClone(p);q.site.terraces[0].height=4;
+ const gOnly=L.rasterLawn(q,{cover:heightCover,previous:base,channels:['g']});
+ const afterG=L.rasterLawn(q,{cover:heightCover,previous:gOnly});
+ assert.deepEqual(afterG.channels,['b'],'G must leave the skipped B ground dependency stale');
+ assert.deepEqual(afterG.data,L.rasterLawn(q,{cover:heightCover}).data);
+ assert.deepEqual(L.rasterLawn(q,{cover:heightCover,previous:afterG}).channels,[]);
+
+ const noMetadata=L.rasterLawn(p,{cover:cover2,previous:{...r1},channels:['r']});
+ const repaired=L.rasterLawn(p,{cover:cover2,previous:noMetadata});
+ assert.deepEqual(repaired.channels,['r','g','b','a']);
+ assert.deepEqual(repaired.data,L.rasterLawn(p,{cover:cover2}).data);
+});
+lawnTest('B_shallow_porch_edges_and_tiny_rotations_equal_scalar_at_every_texel',()=>{
+ const make=rotation=>({buildings:[{id:'b',position:[0,0],rotation,base:0,
+  levels:[{id:'L',elevation:0,ceiling:8,outline:square(5,5,30)}],walls:[],
+  rooms:[{id:'porch',kind:'porch',level:'L',polygon:[
+   [5.10,10.125-5e-7],[35.10,10.125+5e-7],[35.10,15],[5.10,15]]}]}],site:{lot:square(0,0,40)}});
+ for(const angle of [0,.001,.003,.01,.03,.1,.3,1]) {
+  const p=make(angle),cover=createSkyCover(p),r=L.rasterLawn(p,{cover});
+  if(!angle) {near(cover.open(20.125*.3048,-.04*.3048,-10.125*.3048),1);near(L.sampleLawn(r,20.125,10.125)[2],1);}
+  for(let j=0;j<r.height;j++)for(let i=0;i<r.width;i++) {
+   const x=r.origin[0]+(i+.5)*r.texel,y=r.origin[1]+(j+.5)*r.texel;
+   const expected=THREE.DataUtils.toHalfFloat(cover.open(x*.3048,-.04*.3048,-y*.3048));
+   assert.equal(r.data[(j*r.width+i)*4+2],expected,`rotation ${angle} B at ${i},${j}`);
+  }
+ }
+});
 lawnTest('incremental_order_in_place_edits_and_compatibility_fallbacks',()=>{
  const p=empty(100,100);p.site.terraces=[
   {id:'a',polygon:square(10,10,8),height:3.001,blend:4},

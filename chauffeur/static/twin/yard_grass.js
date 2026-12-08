@@ -1188,7 +1188,7 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
       if (stagedKey !== pads.join('\0')) {
         nextRaster = rasterLawn(nextPlan, {
           cover: nextCover, hiddenPads: pads, reachSpread: 1,
-          previous: nextRaster, channels: ['r'],
+          previous: nextRaster,
         });
       }
     }

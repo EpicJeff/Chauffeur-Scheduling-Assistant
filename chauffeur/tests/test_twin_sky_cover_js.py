@@ -29,6 +29,19 @@ const FT=.3048,close=(a,b)=>assert.ok(Math.abs(a-b)<1e-5,`${a} != ${b}`);
 const plan={buildings:[{id:'b',position:[10,20],rotation:30,levels:[{id:'L1',elevation:0,ceiling:10,outline:[[0,0],[10,0],[10,10],[0,10]]}],
  rooms:[],walls:[],roof:{sections:[{id:'r',kind:'gable',rect:[0,0,10,10],plate:10,pitch:4,overhang:2,ridge:'x'}]}}]};
 const world=(x,y,z)=>{const a=Math.PI/6;return [(10+x*Math.cos(a)-y*Math.sin(a))*FT,z*FT,-(20+x*Math.sin(a)+y*Math.cos(a))*FT];};
+await test('shallow_porch_crossings_never_certify_scalar_open_points',()=>{
+ const p={buildings:[{id:'b',position:[0,0],levels:[{id:'L',elevation:0,ceiling:8,
+  outline:[[5,5],[35,5],[35,35],[5,35]]}],walls:[],rooms:[{id:'porch',kind:'porch',level:'L',
+  polygon:[[5.10,10.125-5e-7],[35.10,10.125+5e-7],[35.10,15],[5.10,15]]}]}]};
+ const cover=createSkyCover(p),x=20.125*FT,z=-10.125*FT,y=-.04*FT;
+ assert.equal(cover.open(x,y,z),1);
+ let certified=false;
+ cover.interiorSpans(z,(lo,hi,below)=>{
+  if(x>=lo&&x<=hi&&y<below)certified=true;
+  for(let k=0;k<=100;k++)assert.equal(cover.open(lo+(hi-lo)*k/100,y,z),0,'certified span is closed');
+ });
+ assert.equal(certified,false,'on-edge porch tolerance must defer to scalar open');
+});
 await test('owner_regrouped_cover_keeps_cold_yard_clip_bytes',()=>{
  for(const receiver of ['terrain','hardscape','porch','deck']){
  const b={id:'b',position:[0,0],levels:[],rooms:[],walls:[],roof:{sections:[]}};

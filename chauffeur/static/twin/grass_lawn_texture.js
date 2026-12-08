@@ -289,7 +289,8 @@ function rasterInputs(plan, cover, hiddenPads, reachSpread) {
     return { key, bounds: c, cover: c };
   });
   const pads = (plan.site.terraces || []).map(p => ({ key: JSON.stringify(p), bounds: prepared(p.polygon, Math.max(1e-6, p.blend ?? 6)) }));
-  return { covers, pads, lot: JSON.stringify(plan.site.lot), ground: JSON.stringify(pads.map(p => p.key)),
+  const ground = JSON.stringify(pads.map(p => p.key));
+  return { covers, pads, lot: JSON.stringify(plan.site.lot), ground, bGround: ground,
     coverKey: cover?.key ?? cover, rKey: JSON.stringify(covers.map(p => p.key)) };
 }
 
@@ -337,12 +338,13 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
   const height = Math.min(LAWN_TEXTURE_MAX, Math.ceil((lot.y1 - lot.y0 + 2 * SKIRT) / texel + 2));
   const n = width * height;
   const state = rasterInputs(plan, cover, hiddenPads, reachSpread), before = inputs.get(previous);
+  const explicit = channels !== null;
   const auto = channels === null && before;
   const sameLot = before?.lot === state.lot;
   if (auto) channels = sameLot ? [
     ...(before.rKey !== state.rKey ? ['r'] : []),
     ...(before.ground !== state.ground ? ['g'] : []),
-    ...(before.coverKey !== state.coverKey || before.ground !== state.ground ? ['b'] : []),
+    ...(before.coverKey !== state.coverKey || before.bGround !== state.ground ? ['b'] : []),
   ] : ['r', 'g', 'b', 'a'];
   const canReuse = Boolean(
     Array.isArray(channels) && previous && previous.data instanceof Uint16Array
@@ -364,7 +366,7 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
       if (!boxes.length) boxes = [...before.pads, ...state.pads].map(p => p.bounds); // order changed
       regions.g = dirtyRect(boxes, texel, width, height, origin, texel);
     }
-    if (wantB && before.coverKey === state.coverKey) regions.b = regions.g;
+    if (wantB && before.coverKey === state.coverKey && before.bGround === before.ground) regions.b = regions.g;
   }
   // Unchanged union boundaries outside the write rectangle can still be its
   // nearest seeds. Sweep a second range-sized halo, then discard that halo.
@@ -461,21 +463,22 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
         i0 = Math.max(i0, regions.b.x0); i1 = Math.min(i1, regions.b.x1 - 1);
         j0 = Math.max(j0, regions.b.y0); j1 = Math.min(j1, regions.b.y1 - 1);
       }
-      const closed = typeof cover.interiorSpans === 'function' ? new Uint8Array(n) : null;
+      const closed = typeof cover.interiorSpans === 'function' ? new Uint8Array(width) : null;
       for (let j = j0; j <= j1; j++) {
         const y = origin[1] + (j + .5) * texel, wz = -y * FT, row = j * width;
+        if (closed) closed.fill(0, i0, i1 + 1);
         if (closed) cover.interiorSpans(wz, (lo, hi, below) => {
           const start = Math.max(i0, Math.ceil((lo / FT - origin[0]) / texel - .5));
           const end = Math.min(i1, Math.floor((hi / FT - origin[0]) / texel - .5));
           for (let i = start; i <= end; i++) {
             const k = row + i;
             const wy = groundArr ? (groundArr[k] - .04) * FT : prevData ? (fromHalf(prevData[k * 4 + 1]) - .04) * FT : flatY;
-            if (wy < below) { closed[k] = 1; if (bOnly) data[k * 4 + 2] = 0; else b[k] = 0; }
+            if (wy < below) { closed[i] = 1; if (bOnly) data[k * 4 + 2] = 0; else b[k] = 0; }
           }
         });
         for (let i = i0; i <= i1; i++) {
           const k = row + i, wx = (origin[0] + (i + .5) * texel) * FT;
-          if (closed?.[k]) continue;
+          if (closed?.[i]) continue;
           // writeWeatherOpen samples the instance root, .04 ft below ground, after
           // yard's feet-to-metres transform. open includes both roof and slab cover.
           const wy = groundArr ? (groundArr[k] - .04) * FT : prevData ? (fromHalf(prevData[k * 4 + 1]) - .04) * FT : flatY;
@@ -559,7 +562,19 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
   timings.pack = performance.now() - tickPack;
   const result = { width, height, origin, texel, data, ms: performance.now() - start, timings,
     channels: ['r', 'g', 'b', 'a'].filter((c, i) => [wantR, wantG, wantB, wantA][i]), regions };
-  inputs.set(result, state);
+  // Explicit updates certify only the inputs actually consumed by each channel.
+  // B samples G's retained exact heights when G was skipped, so it has its own
+  // ground marker. A later auto call must still repair a skipped B after G ran.
+  if (!explicit) inputs.set(result, state);
+  else if (before) inputs.set(result, {
+    covers: wantR ? state.covers : before.covers,
+    rKey: wantR ? state.rKey : before.rKey,
+    pads: wantG ? state.pads : before.pads,
+    ground: wantG ? state.ground : before.ground,
+    bGround: wantB ? (wantG ? state.ground : before.ground) : before.bGround,
+    coverKey: wantB ? state.coverKey : before.coverKey,
+    lot: wantA ? state.lot : before.lot,
+  });
   if (wantG && terraces.length) exactGround.set(result, g);
   else if (!wantG && canReuse && exactGround.has(previous)) exactGround.set(result, exactGround.get(previous));
   return result;
