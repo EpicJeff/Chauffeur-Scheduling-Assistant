@@ -608,7 +608,7 @@ sending or claiming, and never pass from_member/member_name for them.
     # duplicate override), so the extra round is both slow and harmful.
     # get_point_balances is a query, but its message is already the complete
     # spoken answer — treating it terminal saves a 40-80s concluding round.
-    TERMINAL_ACTION_TOOLS = {"assign_driver_to_event_fuzzy", "remove_override_for_event_fuzzy",
+    TERMINAL_ACTION_TOOLS = {"show_card", "assign_driver_to_event_fuzzy", "remove_override_for_event_fuzzy",
                              # Front door §1: "Started a project" is the whole reply.
                              "start_project",
                              # Optional events: the write confirms itself out
@@ -1630,6 +1630,12 @@ sending or claiming, and never pass from_member/member_name for them.
                                                                  list_name=args.get("list_name", "") or "",
                                                                  acting_member=actor)
                     if res.get("message"): agent_message = res["message"]
+                elif func_name == "show_card":
+                    from services.agent_tools_v2 import handle_show_card
+                    res = handle_show_card(args)
+                    if res.get('status') == 'success':
+                        card = res['card']
+                        agent_message = res['message']
                 elif func_name == "propose_family_action":
                     # Post a confirmation card instead of mutating directly. The
                     # card rides Argyle's reply; the parent's Approve tap is what

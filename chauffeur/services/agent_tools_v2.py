@@ -1,4 +1,4 @@
-from services import access
+from services import access, app_cards
 import json
 import uuid
 import datetime
@@ -5338,6 +5338,7 @@ def get_available_tools() -> List[Dict]:
         },
         _flat_tool("get_travel_time"),
         _flat_tool("get_weather"),
+        _flat_tool("show_card"),
         _flat_tool("find_in_chauffeur"),
         _flat_tool("list_projects"),
         _flat_tool("get_project"),
@@ -8076,6 +8077,15 @@ class GetWeatherTool(BaseModel):
     days: int = Field(7, description="How many forecast days, clamped to 1..10.")
 
 
+class ShowCardTool(BaseModel):
+    __doc__ = ("Show one of the phone app's cards with a short line. Use a card "
+               "whenever one fits the question; answer in words alone when none does. Cards:\n"
+               + app_cards.tool_description())
+    card: str = Field(..., json_schema_extra={'enum': app_cards.CARD_IDS})
+    params: dict = Field(default_factory=dict)
+    line: str = Field(..., description="One or two plain sentences to say with the card.")
+
+
 class GetTravelTimeTool(BaseModel):
     """Looks up a typical drive without live traffic, for places not on the
     schedule. A scheduled drive's departure is the leave_label returned by
@@ -8251,6 +8261,7 @@ TOOL_SCHEMAS = {
 
     "get_travel_time": GetTravelTimeTool.model_json_schema(),
     "get_weather": GetWeatherTool.model_json_schema(),
+    "show_card": ShowCardTool.model_json_schema(),
     "start_drive": StartDriveTool.model_json_schema(),
     "update_drive_status": UpdateDriveStatusTool.model_json_schema(),
     "get_current_state": GetCurrentStateTool.model_json_schema(),
@@ -10118,6 +10129,17 @@ def handle_get_weather(args: dict) -> dict:
     return get_weather(days=args.get('days', 7))
 
 
+def handle_show_card(args: dict) -> dict:
+    line = args.get('line')
+    if not isinstance(line, str) or not line.strip():
+        return {'status': 'error', 'message': 'show_card needs a line to say with the card.'}
+    try:
+        card = app_cards.message_card(args.get('card'), args.get('params'))
+    except ValueError as exc:
+        return {'status': 'error', 'message': str(exc)}
+    return {'status': 'success', 'message': line.strip(), 'card': card}
+
+
 def handle_get_travel_time(args: dict) -> dict:
     return get_travel_time(origin=args.get("origin") or '',
                            destination=args.get("destination") or '')
@@ -10125,6 +10147,7 @@ def handle_get_travel_time(args: dict) -> dict:
 
 # These chat-only doors intentionally have no mission registry handler.
 REGISTRY_EXCEPTIONS = {
+    'show_card': "Cards are drawn on a person's phone; missions never show cards.",
     'house_design': 'The house editor never runs from a mission.',
     'house': 'Device control never runs from a mission.',
     'music': 'Music never runs from a mission.',
@@ -10582,6 +10605,7 @@ TOOL_HANDLERS = {
     "propose_program": handle_propose_program,
     "get_travel_time": handle_get_travel_time,
     "get_weather": handle_get_weather,
+    "show_card": handle_show_card,
     "start_drive": handle_start_drive,
     "update_drive_status": handle_update_drive_status,
     "get_current_state": handle_get_current_state,
