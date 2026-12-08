@@ -1,10 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1062 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1063 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1063 (2026-12-07, browser-checked in Chromium on demo data, NOT device-verified): the house editor stops a slideshow. Under 10 frames a second for 3 s, it pauses drawing and names the biggest costs, with a one-click way out.**
+
+Design `docs/design/grass-camera-lod.md` part 4 (piece 2 of 2); module `static/twin/editor/slow_frame_guard.js`, mounted from `editor/editor.js` only.
+
+- **When.** The editor's frame rate, smoothed over 750 ms, stays under 10 fps for 3 s with the tab visible. Loading, rebuilds, yard/house/sky-exposure settling, shader warm-up holds and probe runs do not count and give 1 s of grace after they end; a gap over 5 s (sleep, breakpoint) restarts the count. Sub-1 fps slideshows count.
+- **Panel.** In-page over the scene, not a dialog: "Lawn: N blades in view" when the lawn is at least a quarter of the frame's triangles, then "Scene: draws, triangles". Actions: **Lower lawn density to N** (estimated to reach 30 fps from the lawn's triangle share; one undoable `set_yard_look` op; shown only when it lowers density by 10% or more), **Resume** (also Escape; no repeat until the lawn's species, density, width, distances or the tier change, or the scene's triangles move about 10%), **Open lawn card** (House materials, Lawn group in view; only when the lawn was named). Read-only users get Resume only.
+- **Paused.** The animation loop stays alive but skips frame work and drawing; edits still draw once (`render()`, deferred yard adoption, group previews). `view.pauseRendering()` is ignored outside the editor: the viewer and wall panel never pause.
 
 **v2.499.1062 (2026-12-07, browser-checked in Chromium on demo data and the owner-house test fixture, NOT device-verified; no rebake): the lawn is placed around the camera. Full density at your feet on any lot, clumps thin and widen with distance, and past the blade distance the ground lawn shading takes over with the same colour, tips and patches.**
 
-Design `docs/design/grass-camera-lod.md` (piece 1 of 2; piece 2, the editor slow-frame guard, is still to come); plan `docs/design/grass-camera-lod-plan.md`; contract `static/twin/grass_field.js`.
+Design `docs/design/grass-camera-lod.md` (piece 1 of 2; piece 2, the editor slow-frame guard, shipped in v2.499.1063); plan `docs/design/grass-camera-lod-plan.md`; contract `static/twin/grass_field.js`.
 
 - **Field.** World-anchored hierarchical lattice (`grass_field.js`): a clump draws while its seed < (near/d)^2, so density falls with distance without popping (clumps scale to 0 where membership changes). One `InstancedMesh` per ring level, 16x16-cell blocks frustum-culled each frame (`levelBlocks`, widen/sway included in the bounds); the vertex shader places clumps from `GRASS_FIELD_GLSL` and the lawn texture. Paver joints keep CPU clumps. Tier radii (Auto): medium 8/90 ft, high 12/140, max 16/200.
 - **Lawn texture** (`grass_lawn_texture.js`). One RGBA half-float texture over the lot plus skirt, 0.25 ft per texel (max 2048): R signed distance to covers with margins, G ground height, B sky exposure, A skirt growth. Hidden pads count as covers. A yard edit recomputes only changed channels and only the touched region (`rasterLawn` with `previous`; `channels`/`regions` in the result); sky exposure fills certified indoor spans from `cover.interiorSpans` and samples the rest exactly.

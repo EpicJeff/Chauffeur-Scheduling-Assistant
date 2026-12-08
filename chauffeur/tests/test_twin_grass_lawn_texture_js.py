@@ -151,6 +151,17 @@ lawnTest('explicit_channels_preserve_skipped_input_dependencies',()=>{
  assert.deepEqual(repaired.channels,['r','g','b','a']);
  assert.deepEqual(repaired.data,L.rasterLawn(p,{cover:cover2}).data);
 });
+lawnTest('B_only_uses_retained_ground_after_terraces_are_removed',()=>{
+ const p=empty(24,24);p.site.terraces=[{id:'t',polygon:square(4,4,12),height:4,blend:2}];
+ const cover={open:(x,y,z)=>Math.max(0,Math.min(1,.4+y/3))};
+ const r1=L.rasterLawn(p,{cover});const q=structuredClone(p);q.site.terraces=[];
+ const r2=L.rasterLawn(q,{cover,previous:r1,channels:['b']});
+ const r3=L.rasterLawn(p,{cover,previous:r2}),cold=L.rasterLawn(p,{cover});
+ for(let j=0;j<r3.height;j++)for(let i=0;i<r3.width;i++) {
+  const x=r3.origin[0]+(i+.5)*r3.texel,y=r3.origin[1]+(j+.5)*r3.texel;
+  near(L.sampleLawn(r3,x,y)[2],L.sampleLawn(cold,x,y)[2],1e-3);
+ }
+});
 lawnTest('B_shallow_porch_edges_and_tiny_rotations_equal_scalar_at_every_texel',()=>{
  const make=rotation=>({buildings:[{id:'b',position:[0,0],rotation,base:0,
   levels:[{id:'L',elevation:0,ceiling:8,outline:square(5,5,30)}],walls:[],
