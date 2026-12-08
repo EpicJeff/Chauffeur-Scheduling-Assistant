@@ -257,6 +257,27 @@ function touch(w, el, type, x, y) {
 }
 
 const RUN = {
+  async show_card_api_restores_before_app_navigation() {
+    const {w, ctx} = fresh();
+    const parent = w.document.getElementById('myday-content');
+    const owned = w.document.createElement('article'); owned.id = 'owned-day'; parent.append(owned);
+    w.PwaCards.register('day', {mount(host, params) {
+      const next = owned.nextSibling;
+      host.append(owned); ctx.mounts.push(params);
+      let restored = false;
+      return () => { if (!restored) { restored = true; parent.insertBefore(owned,next); ctx.restores.push('day'); } };
+    }});
+    w.PwaHome.showCard('day', {date:'tomorrow'});
+    const shown = w.PwaHome.isOpen() && w.document.querySelector('#pwa-home .ah-card-host').contains(owned);
+    const view = w.setView;
+    let restoredBeforeView = false;
+    w.setView = v => { restoredBeforeView = owned.parentNode === parent; view(v); };
+    w.PwaHome.openCardInApp('chores', {segment:'available'});
+    const result = {shown, params:ctx.mounts.at(-1), restoredBeforeView,
+      restored:owned.parentNode === parent, openHouse:ctx.openHouses.at(-1), errors:ctx.errors};
+    w.PwaHome.close('test');
+    return result;
+  },
   async builds_once_no_tab_bar_and_usage() {
     const { w, ctx } = fresh();
     w.PwaHome.open();
@@ -1027,6 +1048,7 @@ const RUN = {
 """
 
 CASES = [
+    'show_card_api_restores_before_app_navigation',
     'builds_once_no_tab_bar_and_usage',
     'chips_and_unmatched_text_routing',
     'reply_app_card_mount_and_fallback_and_plain_bubble',
@@ -1347,6 +1369,15 @@ def main():
             failed += 1
     shutil.rmtree(SCRATCH, ignore_errors=True)
     return 1 if failed else 0
+
+
+def scenario_show_card_api_restores_before_app_navigation():
+    r = _case('show_card_api_restores_before_app_navigation')
+    if r is None:
+        return
+    check(r['shown'] and r['params'] == {'date':'tomorrow'}, f'wrong Show card: {r}')
+    check(r['restoredBeforeView'] and r['restored'], f'app opened before restore: {r}')
+    check(r['openHouse'] == {'screen':'chores', 'seg':'open'}, f'wrong full-app route: {r}')
 
 
 if __name__ == '__main__':

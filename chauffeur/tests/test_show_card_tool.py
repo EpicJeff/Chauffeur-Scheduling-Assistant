@@ -105,6 +105,22 @@ class ShowCardTests(unittest.TestCase):
         self.assertIsNone(result['card'])
         self.assertEqual(result['message'], 'I can answer in words instead.')
 
+    def test_shared_speaker_refuses_an_invented_show_card_call(self):
+        context = VoiceContext('ha', 'assist_satellite.test', 'request', 'run')
+        for actor in (None, self.member):
+            replies = [{'tool_calls': [{'name': 'show_card', 'arguments': ARGS}]},
+                       {'message': 'I can answer in words instead.'}]
+            with self.subTest(recognised=bool(actor)), \
+                    patch.object(VoiceContext, 'actor', return_value=actor), \
+                    patch.object(agent_router, 'call_gemma_with_fallback', side_effect=replies) as model, \
+                    patch.object(agent_tools_v2, 'handle_show_card') as handler:
+                result = agent_router.process_agent_request('show tomorrow', source='voice',
+                                                            voice_context=context)
+            handler.assert_not_called()
+            self.assertEqual(model.call_count, 2)
+            self.assertIsNone(result['card'])
+            self.assertEqual(result['message'], 'I can answer in words instead.')
+
     def test_dm_posts_the_router_card_without_updating_a_proposal(self):
         channel = {'id': 'card-dm', 'kind': 'dm', 'member_ids': [self.member['id'], 'argyle']}
         with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=self.model) as model, \

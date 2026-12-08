@@ -24,6 +24,17 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_argyle_home_catalog_shots_use_synthetic_card_params(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture, demo_seed
+        cards = demo_seed.household()['argyle_home_cards']
+        self.assertEqual(cards['argyle-home-day'], {'card':'day', 'params':{'date':'today'}})
+        self.assertEqual(cards['argyle-home-chores'], {'card':'chores', 'params':{'segment':'available'}})
+        for name in cards:
+            self.assertIn(name, demo_capture.OPT_IN_SHOTS)
+            self.assertIn(name, demo_capture.SURFACE_LABELS)
+            self.assertEqual(demo_capture._still_names([name]), [name])
+
     def test_slow_frame_guard_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo, demo_seed
@@ -1557,6 +1568,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores'])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')

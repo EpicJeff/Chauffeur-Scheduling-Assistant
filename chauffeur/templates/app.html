@@ -122,6 +122,7 @@
     <script defer src="{{ 'static/pwa_messages.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_argyle.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_cards.js'|ver }}"></script>
+    <script defer src="{{ 'static/pwa_card_mounts.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_home.js'|ver }}"></script>
     <link rel="stylesheet" href="{{ 'static/argyle_orb.css'|ver }}">
     <script defer src="{{ 'static/argyle_orb.js'|ver }}"></script>
@@ -462,6 +463,7 @@
             <div id="house-cards"></div>
             <div id="chores-content" class="p-4 space-y-3 pb-4" style="scroll-margin-top: 76px"></div>
             <div id="house-lists" class="p-4 pt-0 space-y-3 pb-8" style="scroll-margin-top: 76px"></div>
+            <div id="house-tasks" hidden></div>
         </div>
 
         {% include 'components/pwa_directory.html' %}
@@ -889,8 +891,8 @@
 
         updateThemeButton();
 
-        function setView(view, focusMemberId = null) {
-            if (window.PwaHome?.isOpen()) window.PwaHome.close('view');
+        function setView(view, focusMemberId = null, {keepHome = false} = {}) {
+            if (!keepHome && window.PwaHome?.isOpen()) window.PwaHome.close('view');
             if (view === 'drives' && ['parent', 'adult'].includes(currentMemberRole())) view = 'myday';
             const clearOverlay = window.PwaArgyle?.isOpen() && window.PwaNav?.depth() > 0;
             // The thread mic re-enters Messages on every voice turn. Leave its
@@ -905,7 +907,7 @@
             } finally {
                 if (typeof pwaDriveOpen === 'function') pwaDriveOpen.clearing = false;
             }
-            if (view !== 'messages') window.ChauffeurPhoneVoice?.stop(false);
+            if (!keepHome && view !== 'messages') window.ChauffeurPhoneVoice?.stop(false);
             if (pwaChildStage()) {
                 if (view === 'projects' && pwaChildStage() === 'sprout') view = 'more';
                 if (view === 'family') {
@@ -1201,6 +1203,7 @@
             if (authToken === null) return;  // backed out of PIN entry
             const previousMemberId = selectedMemberId;
             if (previousMemberId !== memberId) {
+                window.PwaHome?.close('member');
                 if (routeContext || window.PwaNav?.current()?.id === 'drive') closeActionSheet();
                 stopDriveLive(true);
                 forgetDriveSheet();
@@ -4485,6 +4488,7 @@
             const previous = selectedMemberId;
             const m = membersData.find(m => m.driver_id === driverId);
             if (m) {
+                if (selectedMemberId !== m.id) window.PwaHome?.close('member');
                 selectedMemberId = m.id;
                 localStorage.setItem('chauffeur_member_id', m.id);
             }
@@ -5817,6 +5821,12 @@
 
         function renderCard(card) {
             if (!card) return '';
+            if (card.kind === 'app_card') {
+                const data = mfEscape(JSON.stringify({card:card.card, params:card.params || {}}));
+                return `<div class="mt-1 px-3 py-2 rounded-xl bg-gray-900 border border-gray-700">
+                    <div class="text-sm text-gray-100 font-semibold">${mfEscape(card.title || 'Card')}</div>
+                    <button type="button" data-app-card="${data}" onclick="showAppCard(this)" class="px-3 py-1 rounded-lg text-xs font-semibold bg-blue-600 text-white">Show</button></div>`;
+            }
             if (card.kind === 'ask') return renderAskCard(card);
             if (card.kind === 'study_eve') return renderStudyEveRows(card.tests);
             if (card.kind === 'board') return renderBoardCard(card);
@@ -5842,6 +5852,12 @@
                 <div class="text-xs text-gray-200 font-medium">${mfEscape(card.title || '')}</div>
                 ${footer}
             </div>`;
+        }
+
+        function showAppCard(button) {
+            const {card, params} = JSON.parse(button.dataset.appCard);
+            if (window.PwaHome?.isEnabled()) window.PwaHome.showCard(card, params);
+            else window.PwaHome?.openCardInApp(card, params);
         }
 
         // An ask addressed to the signed-in member: the `what` line is the
@@ -8468,6 +8484,7 @@
                 if (token === null) return;  // backed out of PIN entry
             }
             if (member && member.id !== selectedMemberId) {
+                window.PwaHome?.close('member');
                 if (routeContext || window.PwaNav?.current()?.id === 'drive') closeActionSheet();
                 stopDriveLive(true);
                 forgetDriveSheet();
@@ -8556,6 +8573,7 @@
         }
 
         function clearDriver() {
+            window.PwaHome?.close?.('signout');
             if (routeContext || window.PwaNav?.current()?.id === 'drive') closeActionSheet();
             stopDriveLive(true);
             forgetDriveSheet();
@@ -8571,7 +8589,6 @@
             mirrorTokenToServiceWorker();
             if (messagesStream) { try { messagesStream.close(); } catch (e) { } messagesStream = null; }
             if (typeof mwOnMemberChanged === 'function') mwOnMemberChanged();
-            window.PwaHome?.close?.('signout');
             applyRoleTabs();
             showDriverSelection();
         }
@@ -8791,13 +8808,13 @@
                 + 'coming off the schedule.');
         }
 
-        function openActionSheet(origin, destination, legTitle, eventId = null, legId = null) {
+        function openActionSheet(origin, destination, legTitle, eventId = null, legId = null, {embedded = false} = {}) {
             if (pwaIsAdult() && window.PwaNav?.current()?.id === 'drive'
                 && legId && routeContext?.legId === legId) return;
             // Only restart this leg's lane. Another open is just a screen over
             // the drive that is still sharing in the background.
-            if (legId && driveLiveContext?.legId === legId) stopDriveLive(true);
-            forgetDriveSheet(legId);
+            if (!embedded && legId && driveLiveContext?.legId === legId) stopDriveLive(true);
+            if (!embedded) forgetDriveSheet(legId);
             routeContext = { origin, destination, legTitle, eventId, legId };
             document.getElementById('sheet-subtitle').textContent = legTitle;
             document.getElementById('sheet-title').textContent = (pwaIsAdult() || pwaChildStage()) && legId ? 'Your drive' : 'Open in Maps';
@@ -8837,8 +8854,13 @@
 
             if (legId) {
                 loadDriveSheet(legId);
-                rememberDriveSheet();
-                if (alreadyDriving && (!driveLiveContext || driveLiveContext.legId === legId)) startDriveLive();
+                if (!embedded) rememberDriveSheet();
+                if (!embedded && alreadyDriving && (!driveLiveContext || driveLiveContext.legId === legId)) startDriveLive();
+            }
+
+            if (embedded) {
+                pwaDrivePrepare();
+                return;
             }
 
             if (pwaIsAdult() && window.PwaNav) {
@@ -10456,6 +10478,12 @@
         }
 
         function buildTimeline() {
+            if (window.PwaCardMounts) return window.PwaCardMounts.render('brief',
+                () => window.PwaCardMounts.render('plan', buildTimelineContent));
+            return buildTimelineContent();
+        }
+
+        function buildTimelineContent() {
             const container = document.getElementById('days-container');
             const dId = selectedDriverId;
             // The family agenda needs no driver identity — for the

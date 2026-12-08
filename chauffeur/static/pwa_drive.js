@@ -49,13 +49,20 @@ function pwaDriveView(sheet, ctx = {}) {
 
 // Adopt the existing sheet, like the Messages thread. Keep a reference:
 // PwaNav detaches its section before calling onPop.
-function pwaDriveOpen() {
-    if (!window.PwaNav) return;
+function pwaDrivePrepare() {
     const content = document.getElementById('action-sheet-content');
     pwaDriveOpen.node = content;
     if (!pwaDriveOpen.buttons) pwaDriveOpen.buttons = new Map(
         Array.from(content.querySelectorAll('button[id]')).map(button => [button.id, button.innerHTML]));
     pwaDrivePlaceChecks();
+    content.classList.remove('translate-y-full');
+    pwaRenderDriveCards();
+    return content;
+}
+
+function pwaDriveOpen() {
+    if (!window.PwaNav) return;
+    const content = pwaDrivePrepare();
     const title = routeContext.legTitle || 'Your drive';
     if (window.PwaNav.current()?.id === 'drive') {
         window.PwaNav.current().title = title;
@@ -66,8 +73,6 @@ function pwaDriveOpen() {
             render(body) { body.append(content); },
             onPop() { pwaDriveRestore(); }});
     }
-    content.classList.remove('translate-y-full');
-    pwaRenderDriveCards();
 }
 
 function pwaDriveRestore() {

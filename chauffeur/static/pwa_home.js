@@ -232,9 +232,22 @@
     function openCardInApp(card, params) {
         const meta = cardMeta(card);
         openFullApp(meta.view);
+        if ((card === 'day' || card === 'plan_day') && window.PwaCardMounts) {
+            window.PwaCardMounts.selectDate(params && params.date);
+        }
+        if (card === 'drive') window.PwaCardMounts?.openDrive(params);
+        if (card === 'lists' && params && params.list_id && typeof window.houseSelectList === 'function') {
+            window.houseSelectList(params.list_id);
+        }
         if (meta.screen && typeof window.pwaOpenHouseScreen === 'function') {
             window.pwaOpenHouseScreen(meta.screen, houseSegmentFor(card, params));
         }
+    }
+
+    function showCard(card, params) {
+        if (!isEnabled()) return openCardInApp(card, params);
+        if (!opened && !open()) return;
+        selectCatalogCard({card, params:params || {}});
     }
 
     function syncHeader() {
@@ -1137,6 +1150,7 @@
 
     function open({ fromBack = false } = {}) {
         if (!isAdultAllowed()) return false;
+        unmountCard();
         build();
         bindPopstate();
         const owner = currentId();
@@ -1202,6 +1216,7 @@
     }
 
     function openFullApp(view) {
+        unmountCard();
         if (!opened) {
             if (view && typeof window.setView === 'function') window.setView(view);
             return;
@@ -1238,6 +1253,8 @@
         sync,
         ask,
         openFullApp,
+        openCardInApp,
+        showCard,
         dismissCard: dismissCurrentCard,
         syncHeader,
         onBriefUpdated,

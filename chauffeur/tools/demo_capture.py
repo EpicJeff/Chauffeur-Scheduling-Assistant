@@ -52,7 +52,7 @@ OPT_IN_SHOTS = (
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
-    'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard', 'argyle-home',
+    'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard', 'argyle-home', 'argyle-home-day', 'argyle-home-chores',
 )
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
@@ -110,6 +110,8 @@ SURFACE_LABELS.update({name: 'Mode ' + name.removeprefix('twin-view-modes-').rep
 SURFACE_LABELS['twin-gizmo'] = '3D transform gizmo'
 SURFACE_LABELS.update({name: 'gizmo ' + name.removeprefix('twin-gizmo-').replace('-', ' ') for name in GIZMO_STILLS})
 SURFACE_LABELS['argyle-home'] = 'Argyle home'
+SURFACE_LABELS['argyle-home-day'] = 'Your day in Argyle home'
+SURFACE_LABELS['argyle-home-chores'] = 'Chores in Argyle home'
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -169,6 +171,8 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'argyle-home') ready = path.endsWith('/app') && seen('#pwa-home')
     && seen('#pwa-home .ah-greeting-line') && seen('#pwa-home .ah-why-text')
     && !seen('#pwa-tab-bar');
+  if (shot === 'argyle-home-day') ready = seen('#pwa-home .ah-card-host .pwa-brief-schedule');
+  if (shot === 'argyle-home-chores') ready = seen('#pwa-home .ah-card-host #chores-content');
   if (shot === 'plan') ready = path.endsWith('/app') && seen('#plan-head .pwa-plan-title')
     && seen('.pwa-tl .pwa-ev');
   if (shot === 'wall-board') {
@@ -1226,7 +1230,9 @@ def _capture_pages(served, data, token, out, shots):
                 prepare(page)
                 navigate(page, 'my-day', 'app')
                 save(page, 'my-day')
-        if 'argyle-home' in shots:
+        for home_shot in ('argyle-home', 'argyle-home-day', 'argyle-home-chores'):
+            if home_shot not in shots:
+                continue
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
                     reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
@@ -1237,7 +1243,11 @@ def _capture_pages(served, data, token, out, shots):
                 page.wait_for_selector('#pwa-profile [data-feature="argyle-home"]', state='visible', timeout=READY_TIMEOUT)
                 page.locator('#pwa-profile [data-feature="argyle-home"]').click()
                 _wait_surface(page, 'argyle-home')
-                save(page, 'argyle-home')
+                if home_shot != 'argyle-home':
+                    page.evaluate('(card) => PwaHome.showCard(card.card, card.params)',
+                                  data['argyle_home_cards'][home_shot])
+                    _wait_surface(page, home_shot)
+                save(page, home_shot)
         prepare(desktop, 'family')
         if 'usage-privacy' in shots:
             navigate(desktop, 'usage-privacy', 'settings#privacy')

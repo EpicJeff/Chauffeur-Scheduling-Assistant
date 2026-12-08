@@ -195,6 +195,13 @@ def run():
             assert compact_box and round(compact_box['width']) == 52 and round(compact_box['height']) == 52, compact_box
             assert not dm_posts, f'instant "my day" hit DM: {dm_posts}'
             assert page.locator('#pwa-home .ah-card-host').is_visible()
+            page.wait_for_selector('#pwa-home .ah-card-host .pwa-brief-schedule', timeout=10000)
+            assert not page.locator('#pwa-home .ah-card-host .ah-fallback-card').count()
+            assert not page.locator('#myday-content .pwa-brief-schedule').count()
+            # A real refresh repaints the adopted day and keeps just one copy.
+            page.evaluate('pwaRenderBrief(true)')
+            page.wait_for_selector('#pwa-home .ah-card-host .pwa-brief-day', timeout=10000)
+            assert page.locator('.pwa-brief-schedule').count() == 1
             assert_skin(page, '#pwa-home', 'argyle-home-myday-light')
             shot(output, 'argyle-home-myday-light.png', page)
             page.evaluate("applyTheme('dark')")
@@ -209,11 +216,60 @@ def run():
             page.wait_for_function("PwaHome.isOpen() === false", timeout=5000)
             assert not page.locator('#pwa-home').is_visible(), 'Argyle home stayed visible after App button'
             assert page.locator('#pwa-tab-bar').is_visible(), 'tab bar did not return in full app'
+            assert page.locator('#myday-content .pwa-brief-schedule').count() == 1
 
             page.go_back()
             page.wait_for_function("PwaHome.isOpen() === true", timeout=5000)
             assert page.locator('#pwa-home').is_visible(), 'Back did not return to Argyle home'
             assert not page.locator('#pwa-tab-bar').is_visible(), 'tab bar visible after Back to Argyle home'
+
+            # Household uses the real interactive builder, restored by App.
+            page.locator('#pwa-home .ah-chip[data-ask="Chores"]').click()
+            page.wait_for_selector('#pwa-home #chores-content', timeout=10000)
+            assert page.locator('#chores-content').count() == 1
+            assert page.locator('#pwa-home #chores-content [data-chore-group]').count() > 0
+            assert not page.locator('#pwa-home .ah-card-host .ah-fallback-card').count()
+            assert_skin(page, '#pwa-home', 'argyle-home-chores-light')
+            shot(output, 'argyle-home-chores-light.png', page)
+            page.locator('#pwa-home .ah-fullapp-btn').click()
+            assert page.locator('#chores-container > #chores-content').count() == 1
+            page.go_back()
+            page.wait_for_function('PwaHome.isOpen()')
+
+            # The real DM response path draws renderCard, and its Approve tap
+            # still posts the proposal's own action in both home and Messages.
+            replies = []
+            proposal_posts = []
+            page.route('**/api/channels/dm', lambda r: r.fulfill(json={'id':'home-test-dm'}))
+            page.route('**/api/channels/home-test-dm/messages?*', lambda r: r.fulfill(json=replies))
+            def answer(r):
+                replies[:] = [
+                    {'id':'home-user', 'sender_member_id':'avery', 'body':'Please help'},
+                    {'id':'home-answer', 'sender_member_id':'argyle', 'body':'Please check this.',
+                     'card': {'kind':'action_proposal', 'proposal_id':'home-proposal', 'status':'proposed',
+                              'title':'Demo proposal', 'action_label':'Change', 'actions':[
+                                  {'act':'approve','label':'Approve','style':'primary'},
+                                  {'act':'dismiss','label':'Dismiss','style':'secondary'}]}}]
+                r.fulfill(json=replies[0])
+            page.route('**/api/channels/home-test-dm/messages', answer)
+            def proposal(r):
+                proposal_posts.append(r.request.post_data_json)
+                r.fulfill(json={'status':'success'})
+            page.route('**/api/action-proposals/home-proposal/act', proposal)
+            page.locator('#pwa-home .ah-input').fill('Please help with a decision')
+            with page.expect_response('**/api/channels/home-test-dm/messages'):
+                page.locator('#pwa-home .ah-input').press('Enter')
+            # Streams are stubbed out here, so deliver the channel event the app's stream would send.
+            page.wait_for_timeout(100)
+            page.evaluate("PwaHome.onStream('home-test-dm')")
+            page.wait_for_selector('#pwa-home .ah-card-host button:has-text("Approve")', timeout=10000)
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                assert_skin(page, '#pwa-home', 'argyle-home-proposal-' + theme)
+                shot(output, 'argyle-home-proposal-' + theme + '.png', page)
+            page.locator('#pwa-home .ah-card-host button:has-text("Approve")').click()
+            page.wait_for_timeout(200)
+            assert proposal_posts, 'Approve did not post its existing handler'
 
             errors = list(served.errors())
             assert not errors and not failed_assets and not bad_responses, (errors, failed_assets, bad_responses)

@@ -106,6 +106,9 @@ class PhoneTests(unittest.TestCase):
         self.assertTrue(result['speech_safe'])
         self.assertEqual(result['reply'], line)
         self.assertEqual(result['speech'], line)
+        stored = storage.get_channel_messages(row.channel['id'])
+        self.assertEqual(stored[-1]['card'], {
+            'kind': 'app_card', 'card': 'day', 'params': {'date': 'tomorrow'}, 'title': 'Your day'})
 
     def test_show_card_keeps_an_earlier_private_tool_display_only(self):
         row = self.turn('Check my points and show my day')

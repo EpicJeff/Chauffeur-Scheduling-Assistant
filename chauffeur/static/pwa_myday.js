@@ -375,7 +375,7 @@ function pwaBriefTimelineBuilt(scrollTop) {
     mydayOffset = Math.round((new Date(date + 'T12:00:00') - new Date(todayStr() + 'T12:00:00')) / 86400000);
     updateMyDayLabel();
     if (pwaBriefCache?.member === selectedMemberId && pwaBriefCache.dateStr === date
-        && document.querySelector('#myday-content .pwa-brief-schedule')) {
+        && document.querySelector('#myday-content .pwa-brief-schedule, #pwa-home .pwa-brief-schedule')) {
         pwaPaintBrief(pwaBriefCache, false, scrollTop, true);
         return;
     }
@@ -415,7 +415,7 @@ async function pwaRenderBrief(force = false) {
         if (dateHeader) dateHeader.outerHTML = pwaBriefDateHeader(dateStr);
     }
     if (pwaBriefCache?.member === member && pwaBriefCache.dateStr === dateStr
-        && wrap.querySelector('.pwa-brief-schedule')) {
+        && document.querySelector('#myday-content .pwa-brief-schedule, #pwa-home .pwa-brief-schedule')) {
         // Repair an adopted pane removed by Plan before the quiet reads start.
         pwaPaintBrief(pwaBriefCache);
         if (!force) return;
@@ -428,7 +428,7 @@ async function pwaRenderBrief(force = false) {
         && offset === mydayOffset && currentView === 'myday' && pwaIsAdult();
     // Refresh in the background while this member's existing brief stays
     // usable. A new identity must never inherit the previous member's day.
-    if (pwaBriefCache?.member !== member || !wrap.querySelector('.pwa-brief-schedule')) {
+    if (pwaBriefCache?.member !== member || !document.querySelector('#myday-content .pwa-brief-schedule, #pwa-home .pwa-brief-schedule')) {
         wrap.innerHTML = `<div class="pwa-brief">${pwaBriefHeader(dateStr)}<p class="pwa-brief-loading" role="status">Loading your day…</p></div>`;
         window.pwaNeedCards = [];
     }
@@ -492,6 +492,11 @@ async function pwaRenderBrief(force = false) {
 // repaint the clock-dependent summary from the last payloads, without reads
 // or a loading screen. Paired buildTimeline/renderMyDay callers share this path.
 function pwaPaintBrief(cache, full = false, savedScrollTop, timelineBuilt = false) {
+    const paint = () => pwaPaintBriefContent(cache, full, savedScrollTop, timelineBuilt);
+    return window.PwaCardMounts ? window.PwaCardMounts.render('brief', paint) : paint();
+}
+
+function pwaPaintBriefContent(cache, full = false, savedScrollTop, timelineBuilt = false) {
     if (currentView !== 'myday' || !pwaIsAdult()) return;
     const {data, routineData, programParts, dateStr, weather} = cache;
     const wrap = document.getElementById('myday-content');
@@ -561,13 +566,14 @@ function pwaPaintBrief(cache, full = false, savedScrollTop, timelineBuilt = fals
     if (typeof routeContext !== 'undefined' && routeContext) pwaRenderDriveCards();
     pwaRefreshBriefSheet();
     scroller.scrollTop = scrollTop;
-    if (typeof window !== 'undefined' && window.PwaHome && typeof window.PwaHome.onBriefUpdated === 'function') {
+    if (typeof window !== 'undefined' && !window.PwaCardMounts?.preparing && window.PwaHome && typeof window.PwaHome.onBriefUpdated === 'function') {
         window.PwaHome.onBriefUpdated();
     }
 }
 
 function pwaBriefDaySection(data, routineData, programItems, dateStr) {
     const section = document.createElement('section'); section.className = 'pwa-brief-schedule';
+    section.dataset.date = dateStr;
     const index = currentDates.indexOf(dateStr);
     const pane = (index >= 0 && document.getElementById(`pane-${index}`)) || document.createElement('div');
     const fromTimeline = !!selectedDriverId || isKeepingUpAdult();
@@ -632,12 +638,12 @@ function pwaBriefDaySection(data, routineData, programItems, dateStr) {
 }
 
 function pwaToggleDay() {
-    const day = document.querySelector('#myday-content .pwa-brief-day');
+    const day = document.querySelector('#myday-content .pwa-brief-day, #pwa-home .pwa-brief-day');
     if (!day) return;
     const open = day.classList.contains('is-collapsed');
     day.classList.toggle('is-collapsed', !open);
     localStorage.setItem('chauffeur_myday_day_open', open ? '1' : '0');
-    document.querySelector('#myday-content .pwa-brief-expand').textContent = open ? 'Show less ⌃' : 'Show the whole day ⌄';
+    document.querySelector('#myday-content .pwa-brief-expand, #pwa-home .pwa-brief-expand').textContent = open ? 'Show less ⌃' : 'Show the whole day ⌄';
 }
 
 const pwaBriefSheetHtml = new WeakMap();

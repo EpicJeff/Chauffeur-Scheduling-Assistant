@@ -1631,7 +1631,7 @@ sending or claiming, and never pass from_member/member_name for them.
                                                                  list_name=args.get("list_name", "") or "",
                                                                  acting_member=actor)
                     if res.get("message"): agent_message = res["message"]
-                elif func_name == "show_card":
+                elif func_name == "show_card" and source != 'voice':
                     from services.agent_tools_v2 import handle_show_card
                     res = handle_show_card(args)
                     if res.get('status') == 'success':
