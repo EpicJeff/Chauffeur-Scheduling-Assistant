@@ -45,13 +45,24 @@ SCRATCH = tempfile.mkdtemp(prefix='chauffeur_pwa_built_card_')
 
 
 def extract_app_messages_helpers():
-    """Extract mfEscape, renderCard, showAppCard, showBuiltMessageCard, and actOnProposal from app.html."""
+    """Extract mfEscape, refreshThread, renderThread (with expanded built-card
+    persistence), renderCard, showAppCard, showBuiltMessageCard, and
+    actOnProposal from app.html."""
     src = open(APP_HTML, 'r', encoding='utf-8').read()
     m_esc = re.search(r'function mfEscape\(s\)\s*\{.*?\n        \}', src, re.S)
-    m_rc = re.search(r'function renderCard\(card\)\s*\{.*?\n        function showBuiltMessageCard\(button\)\s*\{.*?\n        \}', src, re.S)
+    m_rt = re.search(
+        r'async function refreshThread\(\)\s*\{.*?\n        function renderReactions\(m\)\s*\{.*?\n        \}',
+        src, re.S,
+    )
+    m_rc = re.search(
+        r'function renderCard\(card(?:,\s*msgKey)?\)\s*\{.*?\n        function showBuiltMessageCard\(button\)\s*\{.*?\n        \}',
+        src, re.S,
+    )
     m_act = re.search(r'async function actOnProposal\(proposalId, act\)\s*\{.*?\n        \}', src, re.S)
-    assert m_esc and m_rc and m_act, 'Could not locate mfEscape / renderCard / showBuiltMessageCard / actOnProposal in app.html'
-    return m_esc.group(0) + '\n' + m_rc.group(0) + '\n' + m_act.group(0)
+    assert m_esc and m_rt and m_rc and m_act, (
+        'Could not locate mfEscape / refreshThread / renderThread / renderCard / showBuiltMessageCard / actOnProposal in app.html'
+    )
+    return '\n'.join([m_esc.group(0), m_rt.group(0), m_rc.group(0), m_act.group(0)])
 
 
 HARNESS = r"""
@@ -224,7 +235,12 @@ function makeFetch(ctx) {
       ctx.msgSeq += 1;
       return res(200, { id: 'u' + ctx.msgSeq, sender_member_id: body.sender_member_id, body: body.body });
     }
-    if (method === 'GET' && call.url === 'ingress/api/channels/dm_argyle/messages?limit=20') {
+    const chMsgsMatch = /^ingress\/api\/channels\/([^/]+)\/messages(?:\?.*)?$/.exec(call.url);
+    if (method === 'GET' && chMsgsMatch) {
+      const ch = chMsgsMatch[1];
+      if (ctx.channelMessages && Object.prototype.hasOwnProperty.call(ctx.channelMessages, ch)) {
+        return res(200, ctx.channelMessages[ch]);
+      }
       return res(200, ctx.messages);
     }
     return res(404, { detail: 'unscripted ' + method + ' ' + call.url });
@@ -235,7 +251,7 @@ function fresh(opts = {}) {
   const ctx = {
     errors: [], calls: [], views: [], alerts: [], renderCards: [],
     kept: opts.kept ? JSON.parse(JSON.stringify(opts.kept)) : [],
-    keptSeq: 0, msgSeq: 0, propSeq: 0, messages: [],
+    keptSeq: 0, msgSeq: 0, propSeq: 0, messages: [], channelMessages: null,
     refreshOffline: false, refreshCard: null, proposalRefuse: null,
     deferKeep: false, pendingKeeps: [],
     proposalActMode: 'card', deferProposalAct: false, pendingProposalActs: [],
@@ -259,7 +275,15 @@ function fresh(opts = {}) {
   w.pwaOpenProfile = () => {};
   w.pwaOpenArgyle = () => {};
   w.refreshTodaySurfaces = () => {};
-  w.refreshThread = async () => { ctx.refreshThreadCalls += 1; };
+  if (!opts.realRenderCard) {
+    w.refreshThread = async () => { ctx.refreshThreadCalls += 1; };
+  }
+  w.markRead = () => {};
+  w.linkifyText = s => (typeof w.mfEscape === 'function' ? w.mfEscape(s) : String(s || ''));
+  w.quickReactRow = () => ['👍'];
+  w.canEditMsg = () => false;
+  w.canDeleteMsg = () => false;
+  w.canShareMsg = () => false;
   w.choreDone = async id => { ctx.ticks.chore.push(id); return opts.failChore ? false : true; };
   w.completeHouseholdTask = async id => { ctx.ticks.task.push(id); return opts.failTask ? false : true; };
   w.houseCheckItem = async (id, checked) => { ctx.ticks.list_item.push({ id, checked }); return opts.failList ? false : true; };
@@ -284,6 +308,9 @@ function fresh(opts = {}) {
      let membersData = ${JSON.stringify(members)};
      let mindSituations = ${JSON.stringify(opts.situations || [])};
      let activeChannelId = 'dm_argyle';
+     let helperShareMode = false;
+     let threadMessages = [];
+     let uploadingBubbles = [];
      let use24h = ${JSON.stringify(!!opts.use24h)};`,
     { filename: 'app-globals.js' }
   ).runInContext(vmc);
@@ -663,35 +690,135 @@ const RUN = {
       homeTitle: onEnv.w.document.querySelector('#pwa-home .ah-bc-title')?.textContent || '',
     };
 
-    // 2. With Argyle home OFF -> Show draws the built card inline in the message,
-    //    and a proposal created from it updates in place after real actOnProposal.
+    // 2. With Argyle home OFF -> real refreshThread + renderThread + actOnProposal:
+    //    Show draws the built card inline in the message, and its expanded card
+    //    plus standalone proposal slot survive both error and success refreshes
+    //    as well as later plain thread refreshes.
     const offEnv = fresh({ realRenderCard: true, argyleHome: false });
     const hostOff = offEnv.w.document.getElementById('thread-messages');
-    hostOff.innerHTML = offEnv.w.renderCard(sampleCard());
+    const enabledBtns = el => el
+      ? Array.from(el.querySelectorAll('button')).filter(b => !b.disabled).map(b => b.textContent)
+      : [];
+    const threadFetchCount = () => offEnv.ctx.calls.filter(
+      c => c.method === 'GET' && c.url.endsWith('/messages?limit=100')
+    ).length;
+
+    const msgBuilt = {
+      id: 'a1',
+      ts: 1733688000,
+      sender_member_id: 'argyle',
+      body: 'Here is the checklist.',
+      card: sampleCard(),
+    };
+    const msgNoId = {
+      ts: 1733688060,
+      sender_member_id: 'argyle',
+      body: 'Fallback key card.',
+      card: sampleCard({ header: { title: 'No-id card' } }),
+    };
+    const msgOrdinary = {
+      id: 'a_prop',
+      ts: 1733688120,
+      sender_member_id: 'argyle',
+      body: 'Ordinary proposal.',
+      card: {
+        kind: 'action_proposal', proposal_id: 'chat-p1', status: 'proposed',
+        title: 'Ordinary chat card', action_label: 'Change',
+        actions: [{ act: 'approve', label: 'Approve', style: 'primary' }],
+      },
+    };
+    offEnv.ctx.messages = [msgBuilt, msgNoId, msgOrdinary];
+    await offEnv.w.refreshThread();
+    await flush();
+
+    // Expand both built cards via Show
+    offEnv.w.showBuiltMessageCard(hostOff.querySelector('#msg-a1 [data-built-card-compact] button'));
     offEnv.w.showBuiltMessageCard(hostOff.querySelector('[data-built-card-compact] button'));
     await flush();
     const inlineRendered = {
       isOpen: offEnv.w.PwaHome.isOpen(),
-      compactGone: !hostOff.querySelector('[data-built-card-compact]'),
-      inlineTitle: hostOff.querySelector('.ah-built-card .ah-bc-title')?.textContent || '',
-      inlineAsOf: hostOff.querySelector('.ah-built-card .ah-bc-asof')?.textContent || '',
+      compactGone: !hostOff.querySelector('#msg-a1 [data-built-card-compact]'),
+      inlineTitle: hostOff.querySelector('#msg-a1 .ah-built-card .ah-bc-title')?.textContent || '',
+      inlineAsOf: hostOff.querySelector('#msg-a1 .ah-built-card .ah-bc-asof')?.textContent || '',
     };
-    hostOff.querySelector('.ah-built-card [data-button-kind="propose"]').click();
+
+    // Propose from the expanded card
+    hostOff.querySelector('#msg-a1 .ah-built-card [data-button-kind="propose"]').click();
     await flush();
-    const inlineSlot = hostOff.querySelector('[data-built-proposal-id="prop-1"]');
-    const inlineBeforeApprove = inlineSlot
-      ? Array.from(inlineSlot.querySelectorAll('button')).filter(b => !b.disabled).map(b => b.textContent)
-      : [];
+    const inlineSlot = hostOff.querySelector('#msg-a1 [data-built-proposal-id="prop-1"]');
+    const inlineBeforeApprove = enabledBtns(inlineSlot);
+
+    // (b) Error -> after real refreshThread/renderThread, error text visible & Approve still enabled
+    offEnv.ctx.proposalActMode = 'error';
+    const fetchesBeforeErr = threadFetchCount();
+    const errRes = await offEnv.w.actOnProposal('prop-1', 'approve');
+    await flush();
+    const afterErrorRefresh = {
+      status: errRes && errRes.status,
+      fetchedThread: threadFetchCount() - fetchesBeforeErr,
+      slotConnected: !!(inlineSlot && inlineSlot.isConnected),
+      compactReturned: !!hostOff.querySelector('#msg-a1 [data-built-card-compact]'),
+      cardTitle: hostOff.querySelector('#msg-a1 .ah-built-card .ah-bc-title')?.textContent || '',
+      errText: hostOff.querySelector('#msg-a1 .ah-proposal-error')?.textContent || '',
+      enabledBtns: enabledBtns(hostOff.querySelector('#msg-a1 [data-built-proposal-id="prop-1"]')),
+    };
+
+    // (a) Approve success -> after real refreshThread/renderThread, Approved visible & no enabled Approve
+    offEnv.ctx.proposalActMode = 'card';
+    const fetchesBeforeApprove = threadFetchCount();
     const inlineActRes = await offEnv.w.actOnProposal('prop-1', 'approve');
     await flush();
-    const inlineAfterButtons = inlineSlot
-      ? Array.from(inlineSlot.querySelectorAll('button')).filter(b => !b.disabled).map(b => b.textContent)
-      : [];
-    const inlineAfterText = inlineSlot ? inlineSlot.textContent : '';
+    const afterApproveRefresh = {
+      status: inlineActRes && inlineActRes.status,
+      fetchedThread: threadFetchCount() - fetchesBeforeApprove,
+      slotConnected: !!(inlineSlot && inlineSlot.isConnected),
+      compactReturned: !!hostOff.querySelector('#msg-a1 [data-built-card-compact]'),
+      cardTitle: hostOff.querySelector('#msg-a1 .ah-built-card .ah-bc-title')?.textContent || '',
+      enabledBtns: enabledBtns(hostOff.querySelector('#msg-a1 [data-built-proposal-id="prop-1"]')),
+      slotText: hostOff.querySelector('#msg-a1 [data-built-proposal-id="prop-1"]')?.textContent || '',
+    };
+
+    // (c) Second plain refreshThread later (with a new message) keeps expanded cards & outcome
+    offEnv.ctx.messages = offEnv.ctx.messages.concat([
+      { id: 'u2', ts: 1733688200, sender_member_id: 'avery', body: 'Thanks!' },
+    ]);
+    await offEnv.w.refreshThread();
+    await flush();
+    const afterPlainRefresh = {
+      newMsgVisible: !!(hostOff.querySelector('#msg-u2') && hostOff.querySelector('#msg-u2').textContent.includes('Thanks!')),
+      ordinaryCardIntact: !!(hostOff.querySelector('#msg-a_prop') && hostOff.querySelector('#msg-a_prop').textContent.includes('Ordinary chat card')),
+      slotConnected: !!(inlineSlot && inlineSlot.isConnected),
+      compactCount: hostOff.querySelectorAll('[data-built-card-compact]').length,
+      expandedCount: hostOff.querySelectorAll('.ah-built-card').length,
+      slotText: hostOff.querySelector('#msg-a1 [data-built-proposal-id="prop-1"]')?.textContent || '',
+      enabledBtns: enabledBtns(hostOff.querySelector('#msg-a1 [data-built-proposal-id="prop-1"]')),
+    };
+
+    // Map cleanup: deleted message drops its entry; channel switch clears previous channel
+    offEnv.ctx.messages = [msgNoId, msgOrdinary];
+    await offEnv.w.refreshThread();
+    await flush();
+    const mapSizeAfterDelete = vm.runInContext('expandedBuiltMessageCards.size', offEnv.vmc);
+
+    offEnv.ctx.channelMessages = {
+      ch_other: [{
+        id: 'o1', ts: 1733688300, sender_member_id: 'argyle', body: 'Other room.',
+        card: sampleCard({ header: { title: 'Other room card' } }),
+      }],
+    };
+    vm.runInContext("activeChannelId = 'ch_other';", offEnv.vmc);
+    await offEnv.w.refreshThread();
+    await flush();
+    const afterChannelSwitch = {
+      mapSize: vm.runInContext('expandedBuiltMessageCards.size', offEnv.vmc),
+      compactCount: hostOff.querySelectorAll('[data-built-card-compact]').length,
+      expandedCount: hostOff.querySelectorAll('.ah-built-card').length,
+    };
+
     return {
       compactTitle, compactHasBold, showLabel, onclickAttr, openedInHome, inlineRendered,
-      inlineBeforeApprove, inlineAfterButtons, inlineAfterText,
-      inlineActStatus: inlineActRes && inlineActRes.status,
+      inlineBeforeApprove, afterErrorRefresh, afterApproveRefresh, afterPlainRefresh,
+      mapSizeAfterDelete, afterChannelSwitch,
       errors: onEnv.ctx.errors.concat(offEnv.ctx.errors),
     };
   },
@@ -1089,9 +1216,31 @@ def main():
                 'inlineTitle': 'Trip checklist', 'inlineAsOf': 'as of 4:12',
             }, r['inlineRendered']
             assert 'Approve' in r['inlineBeforeApprove'], r['inlineBeforeApprove']
-            assert r['inlineActStatus'] == 'success', r['inlineActStatus']
-            assert r['inlineAfterButtons'] == [], r['inlineAfterButtons']
-            assert 'Approved' in r['inlineAfterText'], r['inlineAfterText']
+            # (b) Error response survives real refreshThread + renderThread
+            err = r['afterErrorRefresh']
+            assert err['status'] == 'error', err
+            assert err['fetchedThread'] == 1, err
+            assert err['slotConnected'] is True and not err['compactReturned'], err
+            assert err['cardTitle'] == 'Trip checklist', err
+            assert err['errText'] == 'Only a parent can approve this.', err
+            assert 'Approve' in err['enabledBtns'], err
+            # (a) Approve success survives real refreshThread + renderThread
+            ok = r['afterApproveRefresh']
+            assert ok['status'] == 'success', ok
+            assert ok['fetchedThread'] == 1, ok
+            assert ok['slotConnected'] is True and not ok['compactReturned'], ok
+            assert ok['cardTitle'] == 'Trip checklist', ok
+            assert ok['enabledBtns'] == [], ok
+            assert 'Approved' in ok['slotText'], ok
+            # (c) A second plain refreshThread keeps expanded cards and outcome
+            plain = r['afterPlainRefresh']
+            assert plain['newMsgVisible'] is True and plain['ordinaryCardIntact'] is True, plain
+            assert plain['slotConnected'] is True, plain
+            assert plain['compactCount'] == 0 and plain['expandedCount'] == 2, plain
+            assert plain['enabledBtns'] == [] and 'Approved' in plain['slotText'], plain
+            # Cleanup on deleted message and channel switch
+            assert r['mapSizeAfterDelete'] == 1, r['mapSizeAfterDelete']
+            assert r['afterChannelSwitch'] == {'mapSize': 0, 'compactCount': 1, 'expandedCount': 0}, r['afterChannelSwitch']
         run_check('messages_render_card_compact_and_show', _messages_compact)
 
         def _delayed_keep():

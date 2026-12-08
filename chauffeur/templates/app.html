@@ -4987,6 +4987,9 @@
         // lives in) — dismissing drops you into the conversation around it.
         async function openChannel(channelId, channelObj = null, focusMessageId = null) {
             const sameThread = activeChannelId === channelId && window.PwaNav?.current()?.id === 'thread';
+            if (activeChannelId !== channelId) {
+                pruneExpandedBuiltMessageCards(channelId);
+            }
             activeChannelId = channelId;
             const threadView = document.getElementById('thread-view');
             if (!pwaIsAdult()) threadView.style.display = 'flex';
@@ -5182,6 +5185,62 @@
             return clip ? '🎥 Clip' : '📷 Photo';
         }
 
+        // Expanded inline built cards in Messages (Argyle home OFF), keyed by
+        // channel + stable message id (m.id, else channelId:ts). Keeps the live
+        // card and any standalone proposal slots (outcome/error/buttons) alive
+        // across thread refreshes.
+        const expandedBuiltMessageCards = new Map();
+
+        function expandedBuiltCardMapKey(channelId, msgKey) {
+            return `${channelId}\u0000${msgKey}`;
+        }
+
+        function builtMessageCardKey(m, channelId) {
+            if (!m) return '';
+            if (m.id != null && String(m.id) !== '') return String(m.id);
+            const ch = channelId != null ? String(channelId)
+                : (typeof activeChannelId !== 'undefined' && activeChannelId != null ? String(activeChannelId) : '');
+            if (m.ts != null && String(m.ts) !== '') return `${ch}:${m.ts}`;
+            return '';
+        }
+
+        function pruneExpandedBuiltMessageCards(channelId, liveKeys) {
+            const ch = channelId != null ? String(channelId) : '';
+            for (const [k, entry] of expandedBuiltMessageCards.entries()) {
+                if (!ch || entry.channelId !== ch) {
+                    expandedBuiltMessageCards.delete(k);
+                } else if (liveKeys && !liveKeys.has(entry.msgKey)) {
+                    expandedBuiltMessageCards.delete(k);
+                }
+            }
+        }
+
+        function restoreExpandedBuiltMessageCards(wrap, msgs) {
+            const ch = (typeof activeChannelId !== 'undefined' && activeChannelId != null)
+                ? String(activeChannelId) : '';
+            if (!ch) {
+                expandedBuiltMessageCards.clear();
+                return;
+            }
+            const liveKeys = new Set();
+            for (const m of (Array.isArray(msgs) ? msgs : [])) {
+                const key = builtMessageCardKey(m, ch);
+                if (key && m && m.card && m.card.kind === 'built_card') liveKeys.add(key);
+            }
+            pruneExpandedBuiltMessageCards(ch, liveKeys);
+            if (!wrap || !expandedBuiltMessageCards.size) return;
+            wrap.querySelectorAll('[data-built-card-compact]').forEach(compact => {
+                const msgKey = compact.dataset.builtCardKey
+                    || compact.closest('[data-msg-key]')?.dataset.msgKey
+                    || '';
+                if (!msgKey) return;
+                const entry = expandedBuiltMessageCards.get(expandedBuiltCardMapKey(ch, msgKey));
+                if (entry && entry.node) {
+                    compact.replaceWith(entry.node);
+                }
+            });
+        }
+
         function renderThread(msgs) {
             const wrap = document.getElementById('thread-messages');
             threadMessages = msgs;   // lets the lightbox resolve a moment by id
@@ -5234,10 +5293,11 @@
                 const bubble = m.body
                     ? `<div class="px-3.5 py-2 rounded-2xl ${mine ? 'bg-blue-600 text-white rounded-br-sm' : 'bg-gray-800 text-gray-100 rounded-bl-sm'} text-[15px] leading-snug break-words whitespace-pre-wrap">${linkifyText(m.body)}</div>`
                     : '';
-                return `${divider}<div id="msg-${m.id}" class="max-w-[80%] ${mine ? 'self-end' : 'self-start'}">
+                const msgKey = builtMessageCardKey(m, activeChannelId);
+                return `${divider}<div id="msg-${m.id}"${msgKey ? ` data-msg-key="${mfEscape(msgKey)}"` : ''} class="max-w-[80%] ${mine ? 'self-end' : 'self-start'}">
                     ${!mine ? `<div class="pwa-who text-xs font-bold mb-0.5" style="color:${sender.color_code || '#9ca3af'}">${mfEscape(sender.name || '?')}</div>` : ''}
                     ${att}${bubble}
-                    ${m.card ? renderCard(m.card) : ''}
+                    ${m.card ? renderCard(m.card, msgKey) : ''}
                     <div class="flex items-center gap-1.5 mt-0.5 ${mine ? 'justify-end' : ''}">
                         ${renderReactions(m)}
                         <button onclick="toggleQuickReact('${m.id}')" type="button"
@@ -5269,6 +5329,7 @@
                     </div>
                 </div>`;
             }).join('') || '<div class="text-center text-gray-500 text-sm mt-4">No messages yet — say hi!</div>';
+            restoreExpandedBuiltMessageCards(wrap, msgs);
             // Re-attach uploads in flight: this render just replaced the list
             // wholesale, and an SSE tick mid-upload would otherwise make the
             // clip you are watching upload vanish from the thread.
@@ -5821,7 +5882,7 @@
             });
         }
 
-        function renderCard(card) {
+        function renderCard(card, msgKey) {
             if (!card) return '';
             if (card.kind === 'app_card') {
                 const data = mfEscape(JSON.stringify({card:card.card, params:card.params || {}}));
@@ -5832,7 +5893,8 @@
             if (card.kind === 'built_card') {
                 const title = (card.header && card.header.title) || 'Card';
                 const data = mfEscape(JSON.stringify(card));
-                return `<div class="mt-1 px-3 py-2 rounded-xl bg-gray-900 border border-gray-700" data-built-card-compact>
+                const keyAttr = msgKey ? ` data-built-card-key="${mfEscape(msgKey)}"` : '';
+                return `<div class="mt-1 px-3 py-2 rounded-xl bg-gray-900 border border-gray-700" data-built-card-compact${keyAttr}>
                     <div class="text-sm text-gray-100 font-semibold">${mfEscape(title)}</div>
                     <button type="button" data-built-card="${data}" onclick="showBuiltMessageCard(this)" class="px-3 py-1 rounded-lg text-xs font-semibold bg-blue-600 text-white">Show</button></div>`;
             }
@@ -5878,6 +5940,19 @@
             }
             const wrap = button.closest('[data-built-card-compact]');
             if (!wrap || typeof pwaBuiltCardEl !== 'function') return;
+            const msgKey = wrap.dataset.builtCardKey
+                || wrap.closest('[data-msg-key]')?.dataset.msgKey
+                || (() => {
+                    const msgEl = wrap.closest('[id^="msg-"]');
+                    if (!msgEl) return '';
+                    const id = msgEl.id.slice(4);
+                    return (id && id !== 'undefined' && id !== 'null') ? id : '';
+                })();
+            const channelId = (typeof activeChannelId !== 'undefined' && activeChannelId != null)
+                ? String(activeChannelId) : '';
+            const host = document.createElement('div');
+            host.className = 'mt-1';
+            if (msgKey) host.dataset.builtCardExpanded = msgKey;
             const inline = pwaBuiltCardEl(card, {
                 onOpenCard: (c, params) => window.PwaHome?.openCardInApp?.(c, params),
                 onOpenScreen: (screen) => { if (typeof setView === 'function') setView(screen); },
@@ -5902,7 +5977,15 @@
                     if (typeof showGlobalAlert === 'function') showGlobalAlert(msg);
                 },
             });
-            wrap.replaceWith(inline);
+            host.append(inline);
+            if (channelId && msgKey) {
+                expandedBuiltMessageCards.set(expandedBuiltCardMapKey(channelId, msgKey), {
+                    channelId,
+                    msgKey,
+                    node: host,
+                });
+            }
+            wrap.replaceWith(host);
         }
 
         // An ask addressed to the signed-in member: the `what` line is the
@@ -6776,6 +6859,7 @@
             pwaThreadNode = null;
             window.ChauffeurPhoneVoice?.stop(false);
             activeChannelId = null;
+            expandedBuiltMessageCards.clear();
             helperShareMode = false;
             threadChannel = null;
             const gp = document.getElementById('thread-guests-panel');
