@@ -14,6 +14,8 @@ import { buildPadEdge } from './pad_edge_geometry.js';
 import { retainingWallGeometry } from './twin_retaining_wall.js';
 import { GRASS_SPECIES, grassSpecies, coverageBlades, bladeLayout, clumpTriangles, speciesTop } from './yard_grass_species.js';
 import { resolvedLook, lawnLookVector, registerLawnLook } from './yard_look.js';
+import { BLOCK_CELLS, FIELD_MAX_WIDEN, lawnDensity, lawnWidthMm, lawnRadii, widthGain, fieldLayout, levelBlocks, GRASS_FIELD_GLSL } from './grass_field.js';
+import { rasterLawn, lawnTexture, lawnTextureTransform, sampleLawn } from './grass_lawn_texture.js';
 
 // Project the actual pad-edge solids rather than guessing a stair run from the
 // pad height. The builder accounts for lower layered ground and tread noses.
@@ -91,7 +93,7 @@ export function grassCovers(plan, outline = p => p) {
 }
 
 // Scalar prepared polygons avoid allocating vectors/edge arrays per candidate.
-function prepared(polygon, margin) {
+export function prepared(polygon, margin) {
   const len = polygon.length;
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   const ax = new Float64Array(len), ay = new Float64Array(len), bx = new Float64Array(len), by = new Float64Array(len);
@@ -109,7 +111,7 @@ function prepared(polygon, margin) {
   return {polygon, len, ax, ay, bx, by, dx, dy, lenSq, margin, marginSq: margin*margin, rectangle,
     x0: x0 - margin, x1: x1 + margin, y0: y0 - margin, y1: y1 + margin};
 }
-function contains(p, x, y, border = true) {
+export function contains(p, x, y, border = true) {
   if (x < p.x0 || x > p.x1 || y < p.y0 || y > p.y1) return false;
   if (p.rectangle && border) return true;
   let inside = false;
@@ -127,87 +129,217 @@ function contains(p, x, y, border = true) {
   }
   return inside;
 }
-const hash = n => { n = Math.imul(n ^ n >>> 16, 0x21f0aaad); n = Math.imul(n ^ n >>> 15, 0x735a2d97); return ((n ^ n >>> 15) >>> 0) / 4294967296; };
-
-// The clump is modelled for this grid spacing (plan feet); a coarser tier's grid
-// spreads and widens its clumps to match, so the cover stays even.
-const CLUMP_SPACING = .28;
 // Bound the bent ribbons, not just their root offsets, for squeezed joints.
 const JOINT_REACH = .36;
 // Feet a lawn root keeps from a paver's edge.
 export const PAVER_ROOT_MARGIN = .04;
-// Feet of shortening lawn past the lot line, and the open-share sample per side.
-const SKIRT = 4, SAMPLES = 96;
-// Performance budget (owner house, High, default zoomed-out orbit): <1M main
-// pass lawn triangles (was 2.73M), full density within 30 m, <=32 tile draws.
-// Live owner-house measurement remains the landing gate; never lower near density.
-export const GRASS_TILE_TARGET = 32, GRASS_TILE_MIN_METRES = 8;
+// Feet of shortening lawn past the lot line.
+export const SKIRT = 4;
+const BLOCK_CELLS_SQ = BLOCK_CELLS * BLOCK_CELLS;
 export const GRASS_MAIN_TRIANGLE_BUDGET = 1_000_000, GRASS_TRIANGLES_PER_CLUMP = 15;
-export const GRASS_FADE_MARGIN = .045, GRASS_SEED_MARGIN = .002;
-// Density by distance. A High clump sits about 6 cm from its neighbours, under two
-// pixels at 50 m on a 1440p screen: full density there buys nothing. Clumps stay
-// complete to 12 m, thin to 15% by 60 m, and the survivors widen by 1/sqrt(keep) so
-// the cover holds. The shader reads the same constants (grassMaterial).
+// Far colour-blend band (metres) kept as legacy export; field & joint blades use bladeFarBlend.
 export const GRASS_FULL_METRES = 12, GRASS_THIN_METRES = 60, GRASS_FAR_KEEP = .15, GRASS_MAX_WIDEN = 2.6;
-const FT = .3048;
 
-// Match the shader's local-root hash with float32 intermediates. The extra
-// seed margin keeps the CPU prefix conservative across small sin differences.
+// Shared blade & ground lawn shading constants so ground lawn matches the blades' mean colour,
+// patch variation and upper-canopy tip lightening with zero drift and zero extra samplers.
+export const LAWN_SHADE_CONSTANTS = Object.freeze({
+  patchLo: [0.90, 1.00, 0.84],
+  patchHi: [1.10, 1.02, 0.82],
+  patchMean: [1.00, 1.01, 0.83],
+  bladeLo: [0.88, 1.00, 0.90],
+  bladeHi: [1.12, 1.04, 0.80],
+  bladeMean: [1.00, 1.02, 0.85],
+  tipLo: [0.30, 0.30, 0.30],
+  tipHi: [1.42, 1.36, 1.00],
+  tipMean: [0.86, 0.83, 0.65],
+  // Upper-canopy visibility weight: lit tips sit above shaded roots, lifting the ground
+  // target slightly toward tipHi so bare ground matches the blade canopy seamlessly.
+  tipLift: 0.14,
+  farBlendStartFactor: 2.6,
+  farBlendEndFrac: 0.92,
+});
+
+export function lawnPatchWave(x, z) {
+  return 0.5 + 0.5 * Math.sin(x * 0.037 + Math.sin(z * 0.041) * 2.0);
+}
+
+export function bladeFarBlend(distance, near, far) {
+  const start = Math.min(near * LAWN_SHADE_CONSTANTS.farBlendStartFactor, far * 0.5);
+  const end = far * LAWN_SHADE_CONSTANTS.farBlendEndFrac;
+  const t = Math.max(0, Math.min(1, (distance - start) / Math.max(end - start, 1e-6)));
+  return t * t * (3 - 2 * t);
+}
+
+export function groundLawnFactor(patchWave, variation = 1) {
+  const C = LAWN_SHADE_CONSTANTS;
+  const v = Math.max(0, Number.isFinite(variation) ? variation : 1);
+  const fade = Math.min(v, 1);
+  const out = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    const pRaw = C.patchLo[i] + (C.patchHi[i] - C.patchLo[i]) * patchWave;
+    const p = 1 + (Math.max(0.25, C.patchMean[i] + (pRaw - C.patchMean[i]) * v) - 1) * fade;
+    const b = 1 + (C.bladeMean[i] - 1) * fade;
+    const tGround = C.tipMean[i] + (C.tipHi[i] - C.tipMean[i]) * C.tipLift;
+    const t = 1 + (tGround - 1) * fade;
+    out[i] = p * b * t;
+  }
+  return out;
+}
+
+export function bladeMeanFactor(patchWave, variation = 1) {
+  return groundLawnFactor(patchWave, variation);
+}
+
+const glslVec3 = a => `vec3(${a.map(n => n.toFixed(4)).join(',')})`;
+const groundTipColor = () => LAWN_SHADE_CONSTANTS.tipMean.map((m, i) => m + (LAWN_SHADE_CONSTANTS.tipHi[i] - m) * LAWN_SHADE_CONSTANTS.tipLift);
+
+const roughnessMapGreenCache = new WeakMap();
+
+export function roughnessMapMeanGreen(texture) {
+  const image = texture?.image;
+  if (!image) return null;
+  if (roughnessMapGreenCache.has(image)) return roughnessMapGreenCache.get(image);
+  if (image.data && Number.isFinite(image.width) && Number.isFinite(image.height) && image.width > 0 && image.height > 0) {
+    const data = image.data;
+    const pixels = image.width * image.height;
+    const stride = Math.floor(data.length / pixels);
+    if (stride >= 1) {
+      const greenOffset = stride >= 2 ? 1 : 0;
+      const isHalf = texture.type === THREE.HalfFloatType && data instanceof Uint16Array;
+      const isFloat = data instanceof Float32Array;
+      const scale = isFloat || isHalf ? 1 : data instanceof Uint16Array ? 1 / 65535 : 1 / 255;
+      let sum = 0;
+      for (let i = 0; i < pixels; i++) {
+        const raw = data[i * stride + greenOffset];
+        sum += isHalf ? decodeHalf(raw) : raw * scale;
+      }
+      const mean = Math.max(0, Math.min(1, sum / pixels));
+      roughnessMapGreenCache.set(image, mean);
+      return mean;
+    }
+  }
+  if ('complete' in image && !image.complete) return null;
+  const imgW = image.naturalWidth || image.width || 0;
+  const imgH = image.naturalHeight || image.height || 0;
+  if (imgW <= 0 || imgH <= 0) return null;
+  try {
+    const w = Math.min(64, imgW), h = Math.min(64, imgH);
+    const canvas = typeof OffscreenCanvas === 'function'
+      ? new OffscreenCanvas(w, h)
+      : typeof document !== 'undefined' && typeof document.createElement === 'function'
+        ? Object.assign(document.createElement('canvas'), { width: w, height: h })
+        : null;
+    if (!canvas) return null;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(image, 0, 0, w, h);
+    const pixels = ctx.getImageData(0, 0, w, h).data;
+    if (!pixels?.length) return null;
+    let sum = 0;
+    const count = pixels.length / 4;
+    for (let i = 1; i < pixels.length; i += 4) sum += pixels[i];
+    const mean = Math.max(0, Math.min(1, sum / (count * 255)));
+    roughnessMapGreenCache.set(image, mean);
+    return mean;
+  } catch {
+    return null;
+  }
+}
+
+export function effectiveGroundRoughness(source) {
+  const scalar = Number.isFinite(source?.roughness) ? source.roughness : 0.85;
+  const mapMean = source?.roughnessMap ? roughnessMapMeanGreen(source.roughnessMap) : null;
+  const effective = mapMean === null ? scalar : scalar * mapMean;
+  return Math.max(0, Math.min(1, effective));
+}
+
+// Deterministic per-root seed for CPU paver-joint clumps.
 const FROUND = Math.fround, SEED_X = FROUND(12.9898), SEED_Z = FROUND(78.233), SEED_M = FROUND(43758.5453);
 export function grassSeed(x,z) {
   const n=FROUND(FROUND(Math.sin(FROUND(FROUND(FROUND(x)*SEED_X)+FROUND(FROUND(z)*SEED_Z))))*SEED_M);
-  return n-Math.floor(n);
+  return FROUND(n-Math.floor(n));
 }
-export function grassKeep(distance) {
-  const t=Math.max(0,Math.min(1,(distance-GRASS_FULL_METRES)/(GRASS_THIN_METRES-GRASS_FULL_METRES)));
-  return 1+(GRASS_FAR_KEEP-1)*t*t*(3-2*t);
+
+// Mix the look seed into the lot-polygon hash as a uint32 salt for the GPU lattice.
+export function lawnSalt(polygon, lookSeed = 0) {
+  let seed = 0;
+  for (const p of polygon || []) for (const n of p) seed = (Math.imul(seed, 31) + Math.round(n * 100)) | 0;
+  const s = lookSeed | 0;
+  if (s) seed = (Math.imul(seed, 31) ^ Math.imul(s, 0x9e3779b1)) | 0;
+  return seed >>> 0;
 }
-export function grassCountForDistance(seeds,distance) {
-  const limit=grassKeep(distance)+GRASS_FADE_MARGIN+GRASS_SEED_MARGIN;
-  let lo=0,hi=seeds.length;
-  while(lo<hi){const mid=(lo+hi)>>>1;if(seeds[mid]<limit)lo=mid+1;else hi=mid;}
-  return lo;
+
+function decodeHalf(h) {
+  const sign = h & 0x8000 ? -1 : 1, e = (h >>> 10) & 31, m = h & 1023;
+  return e === 0 ? sign * m * 2 ** -24 : e === 31 ? (m ? NaN : sign * Infinity) : sign * (1 + m / 1024) * 2 ** (e - 15);
 }
-// Input and tile size are in plan feet. Keep local roots unchanged: their hash,
-// wind, texture mapping and seasonal patches must survive repartitioning.
-export function splitGrassTiles(matrices,lotArea) {
-  const count=matrices.length/16;
-  if(!count)return [];
-  let x0=Infinity,x1=-Infinity,z0=Infinity,z1=-Infinity;
-  const seeds=new Float32Array(count);
-  for(let i=0;i<count;i++){
-    const x=matrices[i*16+12],z=matrices[i*16+14];
-    if(x<x0)x0=x;if(x>x1)x1=x;if(z<z0)z0=z;if(z>z1)z1=z;
-    seeds[i]=grassSeed(x,z);
+function rasterGroundRange(raster) {
+  const data = raster.data;
+  let min = Infinity, max = -Infinity;
+  for (let k = 1; k < data.length; k += 4) {
+    const g = decodeHalf(data[k]);
+    if (g < min) min = g;
+    if (g > max) max = g;
   }
-  let size=Math.max(GRASS_TILE_MIN_METRES/FT,Math.sqrt(lotArea/GRASS_TILE_TARGET));
-  // Include the skirt and narrow/rotated lots in the draw budget too.
-  while((Math.floor((x1-x0)/size)+1)*(Math.floor((z1-z0)/size)+1)>GRASS_TILE_TARGET)size*=1.05;
-  // Positive float32 bit order equals numeric order. Two radix passes avoid
-  // O(n log n) comparator sorting on a 200k-clump High-tier build.
-  const bits=new Uint32Array(seeds.buffer),buckets=new Uint32Array(65536);
-  let order=new Uint32Array(count),scratch=new Uint32Array(count);
-  for(let i=0;i<count;i++)order[i]=i;
-  for(const shift of [0,16]){
-    buckets.fill(0);
-    for(let i=0;i<count;i++)buckets[(bits[order[i]]>>>shift)&65535]++;
-    let offset=0;for(let i=0;i<buckets.length;i++){const n=buckets[i];buckets[i]=offset;offset+=n;}
-    for(let i=0;i<count;i++){const index=order[i];scratch[buckets[(bits[index]>>>shift)&65535]++]=index;}
-    [order,scratch]=[scratch,order];
+  return Number.isFinite(min) ? { min, max } : { min: 0, max: 0 };
+}
+
+// Guaranteed upper bound on the blocks level L can emit at any camera position.
+function ringMaxBlocks(layout, levelIndex) {
+  const level = layout.levels[levelIndex];
+  const span = BLOCK_CELLS * level.stride;
+  const lotCap = Math.max(1, Math.ceil(layout.cells[0] / span) * Math.ceil(layout.cells[1] / span));
+  const diag = level.block * Math.SQRT2;
+  const rOut = level.outer + diag;
+  const rIn = level.inner > 0 ? Math.max(0, level.inner - diag) : 0;
+  const ringAreaCap = Math.ceil(Math.PI * (rOut * rOut - rIn * rIn) / (level.block * level.block)) + 4;
+  return Math.max(1, Math.min(lotCap, ringAreaCap));
+}
+
+function clumpTopHeight(species, lookVector) {
+  const rawX = Array.isArray(lookVector) ? lookVector[0] : lookVector?.x;
+  const rawZ = Array.isArray(lookVector) ? lookVector[2] : lookVector?.z;
+  const heightGain = Number.isFinite(rawX) ? Math.max(0, rawX) : 1;
+  const extraFuzz = Math.max(0, (Number.isFinite(rawZ) ? Math.max(0, rawZ) : 1) - 1);
+  return Math.max(BASE_GRASS_TOP, speciesTop(species) * 1.10 * heightGain * (1 + .12 * extraFuzz) + .15);
+}
+
+// Conservative pre-widen horizontal reach of any vertex in the clump geometry
+// under the field vertex shader's width, lean and fuzz deformations.
+function clumpHorizontalReach(geometry, lookVector) {
+  const rawX = Array.isArray(lookVector) ? lookVector[0] : lookVector?.x;
+  const rawY = Array.isArray(lookVector) ? lookVector[1] : lookVector?.y;
+  const rawZ = Array.isArray(lookVector) ? lookVector[2] : lookVector?.z;
+  const heightGain = Number.isFinite(rawX) ? Math.max(0, rawX) : 1;
+  const widthScale = Number.isFinite(rawY) ? Math.max(0, rawY) : 1;
+  const fuzzGain = Number.isFinite(rawZ) ? Math.max(0, rawZ) : 1;
+  const extraFuzz = Math.max(0, fuzzGain - 1);
+  const fuzzScale = .20 * extraFuzz * (.6 + .4 * Math.min(heightGain, 2.5));
+  const pos = geometry?.attributes?.position;
+  const shape = geometry?.attributes?.grassShape;
+  const roots = geometry?.attributes?.grassBladeRoot;
+  if (!pos || !shape || !roots) return geometry?.userData?.grassRadius ?? .35;
+  let maxR = 0;
+  for (let j = 0; j < pos.count; j++) {
+    const px = pos.getX(j), pz = pos.getZ(j);
+    const t = shape.getX(j), a = shape.getZ(j), baseLeanAttr = shape.getW(j);
+    const ox = roots.getX(j), oz = roots.getY(j);
+    const baseLean = baseLeanAttr * t * t;
+    const sa = Math.sin(a), ca = Math.cos(a);
+    const x = px + (px - ox - sa * baseLean) * (widthScale - 1) + sa * baseLean * (fuzzGain - 1);
+    const z = pz + (pz - oz - ca * baseLean) * (widthScale - 1) + ca * baseLean * (fuzzGain - 1);
+    const r = Math.hypot(x, z) + fuzzScale * t * t;
+    if (r > maxR) maxR = r;
   }
-  const invSize=1/size,nz=Math.floor((z1-z0)*invSize)+1,nx=Math.floor((x1-x0)*invSize)+1;
-  const ids=new Uint16Array(count),sizes=new Uint32Array(nx*nz);
-  for(let i=0;i<count;i++){
-    const key=Math.floor((matrices[i*16+12]-x0)*invSize)*nz+Math.floor((matrices[i*16+14]-z0)*invSize);
-    ids[i]=key;sizes[key]++;
-  }
-  const bins=Array.from(sizes,n=>new Uint32Array(n));sizes.fill(0);
-  for(let j=0;j<count;j++){const i=order[j],key=ids[i];bins[key][sizes[key]++]=i;}
-  return bins.filter(indices=>indices.length).map(indices=>{
-    const values=new Float32Array(indices.length);
-    for(let i=0;i<indices.length;i++)values[i]=seeds[indices[i]];
-    return {indices,seeds:values};
-  });
+  return maxR;
+}
+
+function windSwayBound(lookVector, wind = null) {
+  const rawX = Array.isArray(lookVector) ? lookVector[0] : lookVector?.x;
+  const heightGain = Number.isFinite(rawX) ? Math.max(0, rawX) : 1;
+  const windHeight = heightGain <= 2 ? heightGain : 2 + (heightGain - 2) * .5;
+  const mag = wind ? Math.max(1, Math.hypot(wind.x, wind.y)) : 1;
+  return .28 * 1.4 * windHeight * mag;
 }
 
 // Shared across fields and previews. Tile disposal releases the currently attached
@@ -264,6 +396,46 @@ function useBladeGeometry(tile, geometry) {
   if (old === geometry && geometryUsers.get(geometry)?.has(tile)) return;
   geometryUsers.get(geometry).add(tile); tile.geometry = geometry;
   if (old !== geometry) releaseBladeGeometry(tile, old);
+}
+
+// Per-level geometry shell sharing the species blade buffers while owning its
+// own instanced `grassBlock` attribute (divisor BLOCK_CELLS^2).
+function makeFieldGeometry(baseGeometry, grassBlock) {
+  const shell = new THREE.BufferGeometry();
+  for (const name of ['position', 'normal', 'grassShape', 'grassBladeRoot']) {
+    shell.setAttribute(name, baseGeometry.attributes[name]);
+  }
+  shell.setIndex(baseGeometry.index);
+  shell.setAttribute('grassBlock', grassBlock);
+  shell.userData.bakeExcluded = true;
+  shell.userData.grassGeometry = baseGeometry.userData.grassGeometry;
+  shell.userData.grassRadius = baseGeometry.userData.grassRadius;
+  shell.userData.grassBaseGeometry = baseGeometry;
+  const rawDispose = shell.dispose.bind(shell);
+  let disposed = false;
+  shell.dispose = (keepGrassBlock = false) => {
+    if (disposed) return;
+    disposed = true;
+    const base = shell.userData.grassBaseGeometry;
+    const users = geometryUsers.get(base);
+    const lastBaseUser = users ? (users.delete(shell), users.size === 0) : false;
+    if (!lastBaseUser) {
+      for (const name of ['position', 'normal', 'grassShape', 'grassBladeRoot']) delete shell.attributes[name];
+      shell.index = null;
+    }
+    if (keepGrassBlock) delete shell.attributes.grassBlock;
+    rawDispose();
+    if (lastBaseUser) base.dispose();
+  };
+  geometryUsers.get(baseGeometry)?.add(shell);
+  return shell;
+}
+function swapFieldBaseGeometry(tile, nextBaseGeometry) {
+  const oldShell = tile.geometry;
+  if (oldShell?.userData?.grassBaseGeometry === nextBaseGeometry) return;
+  const grassBlock = oldShell.attributes.grassBlock;
+  tile.geometry = makeFieldGeometry(nextBaseGeometry, grassBlock);
+  oldShell.dispose(true);
 }
 
 // three multiplies vColor by instanceColor; the grass tiles use that attribute as data
@@ -351,15 +523,19 @@ export function fitGrassBounds(tiles, lookVector = [1, 1, 1, 1], species = grass
 
 export function applyLawnLook(root, lawnLook) {
   const look = resolvedLook('lawn', Array.isArray(lawnLook) ? {} : lawnLook);
-  const species = grassSpecies(look.type), blades = coverageBlades(species, look.scale);
+  const lookVector = Array.isArray(lawnLook) ? lawnLook : lawnLookVector(look);
+  const species = grassSpecies(look.type), blades = coverageBlades(species, widthGain(species, lawnWidthMm(look)));
   const tintHex = typeof lawnLook?.tint === 'string' && /^#[0-9a-f]{6}$/i.test(lawnLook.tint) ? lawnLook.tint : null;
   const amount = Number.isFinite(lawnLook?.tint_amount) ? Math.max(0, Math.min(1, lawnLook.tint_amount)) : 0;
   const active = Boolean(tintHex && amount > 0);
   const seen = new Set();
   const tiles = [];
   root?.traverse?.(object => {
+    if (typeof object.userData?.applyLawnLook === 'function') {
+      object.userData.applyLawnLook(look, species, blades, lookVector);
+    }
     if (object.userData?.grassFootprint) {
-      useBladeGeometry(object, bladeGeometry(species, blades));
+      if (!object.userData.grassField) useBladeGeometry(object, bladeGeometry(species, blades));
       tiles.push(object);
     }
     for (const raw of [object.material].flat()) {
@@ -374,6 +550,10 @@ export function applyLawnLook(root, lawnLook) {
           hook(tintHex, amount);
           continue;
         }
+        const groundUniforms = material.userData?.lawnGroundUniforms;
+        if (groundUniforms) {
+          groundUniforms.lawnGround.value.set(species.colour[0], species.colour[1], species.colour[2], look.variation);
+        }
         if (material.userData?.seasonLawn && material.color?.isColor && (active || lawnBaseColors.has(material))) {
           const state = lawnBaseState(material);
           state.tintHex = active ? tintHex : null;
@@ -387,58 +567,172 @@ export function applyLawnLook(root, lawnLook) {
       }
     }
   });
-  if (tiles.length) fitGrassBounds(tiles, Array.isArray(lawnLook) ? lawnLook : lawnLookVector(lawnLook), species);
+  if (tiles.length) fitGrassBounds(tiles, lookVector, species);
 }
 registerLawnLook(applyLawnLook);
 
-export function grassMaterial(source) {
-  const material = new THREE.MeshStandardMaterial({name:'yard blades', side:THREE.DoubleSide, roughness:.9});
-  material.userData.seasonLawn=true;
-  const uniforms = {grassTime:{value:0}, grassWind:{value:new THREE.Vector2(.18,0)}, grassTint:{value:source.color}, grassMap:{value:null},
-    grassSpecies:{value:new THREE.Vector3(1,1,1)}, grassHasMap:{value:0}, grassUvMatrix:{value:new THREE.Matrix3()}, grassLook:{value:new THREE.Vector4(1,1,1,1)}};
-  const tinted = new THREE.Color(), tintColor = new THREE.Color();
-  let tintHex = null, tintAmount = 0;
-  const applyTint = (hex = tintHex, amount = tintAmount) => {
-    tintHex = hex; tintAmount = amount;
-    const base = lawnBaseColors.has(source) ? lawnBaseState(source).base : source.color;
-    if (tintHex && tintAmount > 0) {
-      tintColor.set(tintHex);
-      tinted.copy(base).lerp(tintColor, tintAmount);
-      uniforms.grassTint.value = tinted;
-    } else {
-      uniforms.grassTint.value = lawnBaseColors.has(source) && !source.color.equals(base) ? base : source.color;
+// Attach the ground lawn colour/patch match hook to a terrain/outer lawn material.
+// Adds zero texture samplers and runs at #include <color_fragment> so season dormancy
+// (#include <alphamap_fragment>) and weather wetness/snow (#include <normal_fragment_maps>)
+// transform the matched ground identically to the blades.
+export function installGroundLawnMaterial(material, lawnLook = null) {
+  if (!material) return material;
+  const look = resolvedLook('lawn', lawnLook);
+  const species = grassSpecies(look.type);
+  const existing = material.userData?.lawnGroundUniforms;
+  if (existing) {
+    existing.lawnGround.value.set(species.colour[0], species.colour[1], species.colour[2], look.variation);
+    return material;
+  }
+  const uniforms = {
+    lawnGround: { value: new THREE.Vector4(species.colour[0], species.colour[1], species.colour[2], look.variation) },
+  };
+  const prevCompile = material.onBeforeCompile;
+  const hasPrev = prevCompile && prevCompile !== THREE.Material.prototype.onBeforeCompile;
+  const prevKey = material.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey
+    ? material.customProgramCacheKey : null;
+  const C = LAWN_SHADE_CONSTANTS;
+  const tipGround = groundTipColor();
+  const patchGroundShader = shader => {
+    Object.assign(shader.uniforms, uniforms);
+    if (!shader.vertexShader.includes('varying vec2 vLawnPlan;')) {
+      shader.vertexShader = 'varying vec2 vLawnPlan;\n' + shader.vertexShader;
+      grassReplace(shader, 'vertexShader', '#include <begin_vertex>',
+        '#include <begin_vertex>\nvLawnPlan = transformed.xz;');
+    }
+    if (!shader.fragmentShader.includes('uniform vec4 lawnGround;')) {
+      shader.fragmentShader = 'varying vec2 vLawnPlan;\nuniform vec4 lawnGround;\n' + shader.fragmentShader;
+      grassReplace(shader, 'fragmentShader', '#include <color_fragment>', `#include <color_fragment>
+{
+  float lawnWave = .5 + .5 * sin(vLawnPlan.x * .037 + sin(vLawnPlan.y * .041) * 2.0);
+  vec3 lawnPatch = mix(${glslVec3(C.patchLo)}, ${glslVec3(C.patchHi)}, lawnWave);
+  float lawnVar = max(0.0, lawnGround.w);
+  float lawnVarFade = min(lawnVar, 1.0);
+  vec3 lawnPatchMean = ${glslVec3(C.patchMean)};
+  lawnPatch = mix(vec3(1.0), max(vec3(.25), lawnPatchMean + (lawnPatch - lawnPatchMean) * lawnVar), lawnVarFade);
+  vec3 lawnBlade = mix(vec3(1.0), ${glslVec3(C.bladeMean)}, lawnVarFade);
+  vec3 lawnTip = mix(vec3(1.0), ${glslVec3(tipGround)}, lawnVarFade);
+  diffuseColor.rgb *= lawnGround.rgb * lawnPatch * lawnBlade * lawnTip;
+}`);
     }
   };
-  grassTintHooks.set(uniforms, applyTint);
-  const sync = () => {
-    uniforms.grassMap.value = source.map; uniforms.grassHasMap.value = source.map ? 1 : 0;
-    if (source.map) { source.map.updateMatrix(); uniforms.grassUvMatrix.value.copy(source.map.matrix); }
-    applyTint();
+  const programKey = () => (prevKey ? prevKey.call(material) + '|' : '') + 'lawn-ground-1';
+  const unlitHook = { hook: patchGroundShader, key: () => programKey() + '|matcap' };
+  const onCompile = function(shader, renderer) {
+    if (hasPrev) prevCompile.call(this, shader, renderer);
+    patchGroundShader(shader);
   };
-  sync(); source.addEventListener('materialparamschange', sync);
-  // Kit textures resolve asynchronously without materialparamschange.
-  let disposed = false;
-  Promise.resolve(source.userData.ready).then(() => { if (!disposed) sync(); });
-  material.addEventListener('dispose', () => { disposed = true; source.removeEventListener('materialparamschange', sync); });
+  const attach = target => {
+    target.onBeforeCompile = onCompile;
+    target.customProgramCacheKey = programKey;
+    Object.defineProperty(target.userData, 'lawnGroundUniforms', { value: uniforms });
+    Object.defineProperty(target.userData, 'unlitHook', { value: unlitHook });
+  };
+  attach(material);
+  const rawClone = material.clone;
+  material.clone = function() {
+    const target = rawClone.call(this);
+    target.clone = this.clone;
+    attach(target);
+    return target;
+  };
+  return material;
+}
+
+export function grassMaterial(source, { field = true, shared = null, ring = null } = {}) {
+  const material = new THREE.MeshStandardMaterial({name:'yard blades', side:THREE.DoubleSide, roughness:.9});
+  material.userData.seasonLawn = true;
+  material.userData.grassField = field;
+  const baseUniforms = shared || {
+    grassTime:{value:0}, grassWind:{value:new THREE.Vector2(.18,0)}, grassTint:{value:source.color}, grassMap:{value:null},
+    grassSpecies:{value:new THREE.Vector3(1,1,1)}, grassHasMap:{value:0}, grassUvMatrix:{value:new THREE.Matrix3()}, grassLook:{value:new THREE.Vector4(1,1,1,1)},
+    grassLawn:{value:null}, grassLawnXform:{value:new THREE.Vector4(0,0,1,1)},
+    grassSalt:{value:0}, grassCell0:{value:.15}, grassOrigin:{value:new THREE.Vector2()},
+    grassNear:{value:10}, grassFar:{value:130}, grassGroundRoughness:{value:effectiveGroundRoughness(source)},
+  };
+
+  const uniforms = field
+    ? { ...baseUniforms, grassRing: { value: ring ? new THREE.Vector2(ring[0], ring[1]) : new THREE.Vector2(0, 20) } }
+    : baseUniforms;
+  if (!shared) {
+    const tinted = new THREE.Color(), tintColor = new THREE.Color();
+    const watchedImages = new WeakSet();
+    let tintHex = null, tintAmount = 0, disposed = false;
+    const syncRoughness = () => {
+      const img = source.roughnessMap?.image;
+      if (img && 'complete' in img && !img.complete && typeof img.addEventListener === 'function' && !watchedImages.has(img)) {
+        watchedImages.add(img);
+        img.addEventListener('load', () => { if (!disposed) syncRoughness(); }, { once: true });
+      }
+      baseUniforms.grassGroundRoughness.value = effectiveGroundRoughness(source);
+    };
+    const applyTint = (hex = tintHex, amount = tintAmount) => {
+      tintHex = hex; tintAmount = amount;
+      const base = lawnBaseColors.has(source) ? lawnBaseState(source).base : source.color;
+      if (tintHex && tintAmount > 0) {
+        tintColor.set(tintHex);
+        tinted.copy(base).lerp(tintColor, tintAmount);
+        baseUniforms.grassTint.value = tinted;
+      } else {
+        baseUniforms.grassTint.value = lawnBaseColors.has(source) && !source.color.equals(base) ? base : source.color;
+      }
+      syncRoughness();
+    };
+    grassTintHooks.set(baseUniforms, applyTint);
+    const sync = () => {
+      baseUniforms.grassMap.value = source.map; baseUniforms.grassHasMap.value = source.map ? 1 : 0;
+      if (source.map) { source.map.updateMatrix(); baseUniforms.grassUvMatrix.value.copy(source.map.matrix); }
+      applyTint();
+    };
+    sync(); source.addEventListener('materialparamschange', sync);
+    source.addEventListener('texturesattached', syncRoughness);
+    // Kit textures resolve asynchronously without materialparamschange.
+    Promise.resolve(source.userData.ready).then(() => { if (!disposed) sync(); });
+    material.addEventListener('dispose', () => {
+      disposed = true;
+      source.removeEventListener('materialparamschange', sync);
+      source.removeEventListener('texturesattached', syncRoughness);
+    });
+  }
+  const tintHook = grassTintHooks.get(baseUniforms);
+  if (tintHook && uniforms !== baseUniforms) grassTintHooks.set(uniforms, tintHook);
   const compileVertex = shader => {
     Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = VARYING + 'attribute vec4 grassShape; attribute vec2 grassBladeRoot; uniform float grassTime; uniform vec2 grassWind; uniform mat3 grassUvMatrix; uniform vec4 grassLook;\n' + shader.vertexShader;
-    // InstancedMesh owns instanceColor, unlike geometry attributes. Use its blue
-    // channel for the joint flag so every tile shares the SAME blade geometry.
-    grassReplace(shader,'vertexShader','#include <color_vertex>',
-      withoutInstanceColor());
-    grassReplace(shader, 'vertexShader', '#include <begin_vertex>', `#include <begin_vertex>
-float grassJoint = 1.0-instanceColor.b;
-vec3 grassRoot = instanceMatrix[3].xyz;
+    if (field) {
+      shader.vertexShader = '#undef USE_INSTANCING\n' + VARYING +
+        'attribute vec4 grassShape; attribute vec2 grassBladeRoot; attribute vec3 grassBlock;\n' +
+        'uniform float grassTime; uniform vec2 grassWind; uniform mat3 grassUvMatrix; uniform vec4 grassLook;\n' +
+        'uniform sampler2D grassLawn; uniform vec4 grassLawnXform;\n' +
+        'uniform uint grassSalt; uniform float grassCell0; uniform vec2 grassOrigin;\n' +
+        'uniform float grassNear; uniform float grassFar; uniform vec2 grassRing;\n' +
+        GRASS_FIELD_GLSL + '\n' + shader.vertexShader;
+      grassReplace(shader, 'vertexShader', '#include <color_vertex>', withoutInstanceColor());
+      // Place the clump at the top of main: MeshBasicMaterial (Wireframe) only
+      // includes beginnormal_vertex with an env map or skinning.
+      grassReplace(shader, 'vertexShader', 'void main() {', `void main() {
+uvec2 grassCellId = grassCell(grassBlock, gl_InstanceID);
+float grassSeed = grassCellSeed(grassCellId, grassSalt);
+vec2 grassPlan = grassCellRoot(grassCellId, grassSalt, grassOrigin, grassCell0);
+vec4 grassSample = texture2D(grassLawn, (grassPlan - grassLawnXform.xy) * grassLawnXform.zw);
+vec3 grassRoot = vec3(grassPlan.x, grassSample.g - 0.04, -grassPlan.y);
 vec3 grassWorld = (modelMatrix * vec4(grassRoot, 1.0)).xyz;
-float grassDistance = distance(cameraPosition, grassWorld);
-// The CPU's seed (instanceColor.g), so the tile counts and the shader agree exactly.
-float grassSeed = instanceColor.g;
-// The whole house is usually on screen from 30 m or more, so the field stays
-// complete that far; beyond it clumps thin out, grow to hold the cover, and
-// their colour settles onto the lawn's own so sub-pixel blades do not sparkle.
-float grassKeep = mix(1.0, ${GRASS_FAR_KEEP.toFixed(3)}, smoothstep(${GRASS_FULL_METRES.toFixed(1)}, ${GRASS_THIN_METRES.toFixed(1)}, grassDistance));
-float grassScale = smoothstep(grassSeed-.045, grassSeed+.045, grassKeep);
+float grassDistanceWorld = distance(cameraPosition, grassWorld);
+float grassDistance = grassDistanceWorld / max(length(modelMatrix[0].xyz), 1e-6);
+float grassFarBlend = smoothstep(min(grassNear * ${LAWN_SHADE_CONSTANTS.farBlendStartFactor.toFixed(2)}, grassFar * 0.5), grassFar * ${LAWN_SHADE_CONSTANTS.farBlendEndFrac.toFixed(2)}, grassDistance);
+float grassExposure = grassSample.b;
+float grassTurn = grassCellHash(grassCellId, grassSalt, 3u) * 6.2831853;
+float grassHeight = (0.68 + 0.42 * grassCellHash(grassCellId, grassSalt, 4u)) * grassSample.a;
+float grassCos = cos(grassTurn), grassSin = sin(grassTurn);`);
+      grassReplace(shader, 'vertexShader', '#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+objectNormal.y /= max(grassHeight, 1e-4);
+objectNormal.xz = vec2(grassCos * objectNormal.x + grassSin * objectNormal.z, -grassSin * objectNormal.x + grassCos * objectNormal.z);
+objectNormal = normalize(mix(normalize(objectNormal), vec3(0.0, 1.0, 0.0), grassFarBlend));`);
+      grassReplace(shader, 'vertexShader', '#include <begin_vertex>', `#include <begin_vertex>
+float grassJoint = 0.0;
+float grassKeep = grassDistance <= grassNear ? 1.0 : (grassNear / grassDistance) * (grassNear / grassDistance);
+float grassScale = grassClumpScale(grassSeed, grassDistance, grassNear, grassFar)
+  * grassRingOwns(grassDistance, grassRing.x, grassRing.y)
+  * (grassSample.r > 0.0 && grassSample.a > 0.0 ? 1.0 : 0.0);
 float grassBladeA = grassShape.z;
 float grassBaseLean = grassShape.w * grassShape.x * grassShape.x;
 float grassWidth = mix(grassLook.y, min(grassLook.y, 1.0), grassJoint);
@@ -451,56 +745,106 @@ float grassFuzzMag = (.06 + .14 * fract(grassSeed * 31.7 + grassShape.y * 11.3))
 transformed.xz += vec2(sin(grassBladeA), cos(grassBladeA)) * grassBaseLean * mix(grassLook.z - 1.0, min(grassLook.z - 1.0, 0.0), grassJoint);
 transformed.xz += vec2(cos(grassFuzzAngle), sin(grassFuzzAngle)) * grassFuzzMag * grassExtraFuzz * (.6 + .4 * min(grassLook.x, 2.5)) * (1.0 - grassJoint);
 transformed.y *= grassLook.x * (1.0 + (fract(grassSeed * 13.1 + grassShape.y * 7.3) - .5) * .24 * grassExtraFuzz);
-transformed.xz *= 1.0 + (min(${GRASS_MAX_WIDEN.toFixed(1)}, inversesqrt(grassKeep)) - 1.0)*(1.0-grassJoint);
-// A fixed seed threshold shrinks each clump over its own distance interval.
+transformed.xz *= 1.0 + (min(${FIELD_MAX_WIDEN.toFixed(1)}, inversesqrt(max(grassKeep, 1e-8))) - 1.0)*(1.0-grassJoint);
 transformed *= grassScale;
+transformed.y *= grassHeight;
+transformed.xz = vec2(grassCos * transformed.x + grassSin * transformed.z, -grassSin * transformed.x + grassCos * transformed.z);
 float gust = sin(grassRoot.x*.11 + grassRoot.z*.07 + grassTime*.8)
   + .4*sin(grassRoot.z*.23 - grassRoot.x*.09 - grassTime*.57);
 // Keep wind sway linear with blade height up to 2x and gentler past 2x.
 float grassWindHeight = grassLook.x <= 2.0 ? grassLook.x : 2.0 + (grassLook.x - 2.0) * .5;
-// Convert the world-directed wind into the instance's local yaw frame.
+vec2 wind = grassWind * .28 * gust * grassShape.x*grassShape.x * grassWindHeight * grassScale*(1.0-grassJoint);
+transformed.xz += wind;
+transformed += grassRoot;
+vGrass = vec4(grassShape.xy, grassSeed, .5+.5*sin(grassRoot.x*.037+sin(grassRoot.z*.041)*2.0));
+vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, grassFarBlend, grassLook.w);`);
+    } else {
+      shader.vertexShader = VARYING +
+        'attribute vec4 grassShape; attribute vec2 grassBladeRoot;\n' +
+        'uniform float grassTime; uniform vec2 grassWind; uniform mat3 grassUvMatrix; uniform vec4 grassLook;\n' +
+        'uniform float grassNear; uniform float grassFar;\n' +
+        GRASS_FIELD_GLSL + '\n' + shader.vertexShader;
+      grassReplace(shader,'vertexShader','#include <color_vertex>', withoutInstanceColor());
+      grassReplace(shader, 'vertexShader', '#include <begin_vertex>', `#include <begin_vertex>
+float grassJoint = 1.0-instanceColor.b;
+vec3 grassRoot = instanceMatrix[3].xyz;
+vec3 grassWorld = (modelMatrix * vec4(grassRoot, 1.0)).xyz;
+float grassDistanceWorld = distance(cameraPosition, grassWorld);
+float grassDistance = grassDistanceWorld / max(length(modelMatrix[0].xyz), 1e-6);
+float grassFarBlend = smoothstep(min(grassNear * ${LAWN_SHADE_CONSTANTS.farBlendStartFactor.toFixed(2)}, grassFar * 0.5), grassFar * ${LAWN_SHADE_CONSTANTS.farBlendEndFrac.toFixed(2)}, grassDistance);
+float grassSeed = instanceColor.g;
+float grassKeep = grassDistance <= grassNear ? 1.0 : (grassNear / grassDistance) * (grassNear / grassDistance);
+float grassScale = grassClumpScale(grassSeed, grassDistance, grassNear, grassFar);
+float grassBladeA = grassShape.z;
+float grassBaseLean = grassShape.w * grassShape.x * grassShape.x;
+float grassWidth = mix(grassLook.y, min(grassLook.y, 1.0), grassJoint);
+transformed.x += (transformed.x - grassBladeRoot.x - sin(grassBladeA)*grassBaseLean) * (grassWidth - 1.0);
+transformed.z += (transformed.z - grassBladeRoot.y - cos(grassBladeA)*grassBaseLean) * (grassWidth - 1.0);
+float grassExtraFuzz = max(0.0, grassLook.z - 1.0);
+float grassFuzzAngle = fract(grassSeed * 17.3 + grassShape.y * 5.7) * 6.2831853;
+float grassFuzzMag = (.06 + .14 * fract(grassSeed * 31.7 + grassShape.y * 11.3)) * grassShape.x * grassShape.x;
+transformed.xz += vec2(sin(grassBladeA), cos(grassBladeA)) * grassBaseLean * mix(grassLook.z - 1.0, min(grassLook.z - 1.0, 0.0), grassJoint);
+transformed.xz += vec2(cos(grassFuzzAngle), sin(grassFuzzAngle)) * grassFuzzMag * grassExtraFuzz * (.6 + .4 * min(grassLook.x, 2.5)) * (1.0 - grassJoint);
+transformed.y *= grassLook.x * (1.0 + (fract(grassSeed * 13.1 + grassShape.y * 7.3) - .5) * .24 * grassExtraFuzz);
+transformed.xz *= 1.0 + (min(${FIELD_MAX_WIDEN.toFixed(1)}, inversesqrt(max(grassKeep, 1e-8))) - 1.0)*(1.0-grassJoint);
+transformed *= grassScale;
+float gust = sin(grassRoot.x*.11 + grassRoot.z*.07 + grassTime*.8)
+  + .4*sin(grassRoot.z*.23 - grassRoot.x*.09 - grassTime*.57);
+float grassWindHeight = grassLook.x <= 2.0 ? grassLook.x : 2.0 + (grassLook.x - 2.0) * .5;
 vec2 wind = grassWind * .28 * gust * grassShape.x*grassShape.x * grassWindHeight * grassScale*(1.0-grassJoint);
 transformed.xz += vec2(dot(instanceMatrix[0].xz, wind), dot(instanceMatrix[2].xz, wind)) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz),1e-6);
 vGrass = vec4(grassShape.xy, grassSeed, .5+.5*sin(grassRoot.x*.037+sin(grassRoot.z*.041)*2.0));
-vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, .8*smoothstep(${GRASS_FULL_METRES.toFixed(1)}, ${GRASS_THIN_METRES.toFixed(1)}, grassDistance), grassLook.w);`);
+
+vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, grassFarBlend, grassLook.w);`);
+    }
   };
   const compile = (shader, unlit = false) => {
     compileVertex(shader);
-    shader.fragmentShader = VARYING + 'uniform vec3 grassSpecies; uniform vec3 grassTint; uniform sampler2D grassMap; uniform float grassHasMap;\n' + shader.fragmentShader;
+    const C = LAWN_SHADE_CONSTANTS;
+    const tipGround = groundTipColor();
+    shader.fragmentShader = VARYING + 'uniform vec3 grassSpecies; uniform vec3 grassTint; uniform sampler2D grassMap; uniform float grassHasMap;' +
+      (unlit ? '\n' : ' uniform float grassGroundRoughness;\n') + shader.fragmentShader;
     grassReplace(shader, 'fragmentShader', '#include <color_fragment>', `#include <color_fragment>
 vec3 lawn = grassTint;
 if (grassHasMap > .5) lawn *= texture2D(grassMap, vGrassUv.xy).rgb;
 lawn *= grassSpecies;
 // "patch" is a reserved word in GLSL ES 3.
-vec3 lawnPatch = mix(vec3(.90,1.0,.84), vec3(1.10,1.02,.82), vGrass.w);
-vec3 lawnBlade = mix(vec3(.88,1.0,.90), vec3(1.12,1.04,.80), fract(vGrass.z*7.0+vGrass.y*3.3));
+vec3 lawnPatch = mix(${glslVec3(C.patchLo)}, ${glslVec3(C.patchHi)}, vGrass.w);
+vec3 lawnBlade = mix(${glslVec3(C.bladeLo)}, ${glslVec3(C.bladeHi)}, fract(vGrass.z*7.0+vGrass.y*3.3));
 // Shaded at the root, lit and a little yellow at the tip: the tips sit above the
 // lawn colour under them, which is what gives the field its depth.
 // The canopy shades its own floor: deep at the root, so what shows between the
 // tips reads as more grass, not as ground.
-vec3 lawnTip = mix(vec3(.3), vec3(1.42,1.36,1.0), smoothstep(0.0, 1.0, vGrass.x));
+vec3 lawnTip = mix(${glslVec3(C.tipLo)}, ${glslVec3(C.tipHi)}, smoothstep(0.0, 1.0, vGrass.x));
 float lawnVar = max(0.0, vGrassUv.w);
 float lawnVarFade = min(lawnVar, 1.0);
-vec3 lawnPatchMean = vec3(1.0, 1.01, .83), lawnBladeMean = vec3(1.0, 1.02, .85), lawnTipMean = vec3(.86, .83, .65);
+vec3 lawnPatchMean = ${glslVec3(C.patchMean)}, lawnBladeMean = ${glslVec3(C.bladeMean)}, lawnTipMean = ${glslVec3(C.tipMean)};
 lawnPatch = mix(vec3(1.0), max(vec3(.25), lawnPatchMean + (lawnPatch - lawnPatchMean) * lawnVar), lawnVarFade);
+vec3 lawnBladeGround = mix(vec3(1.0), lawnBladeMean, lawnVarFade);
+vec3 lawnTipGround = mix(vec3(1.0), ${glslVec3(tipGround)}, lawnVarFade);
 lawnBlade = mix(vec3(1.0), max(vec3(.25), lawnBladeMean + (lawnBlade - lawnBladeMean) * lawnVar), lawnVarFade);
 lawnTip = mix(vec3(1.0), max(vec3(.08), lawnTipMean + (lawnTip - lawnTipMean) * lawnVar), lawnVarFade);
-diffuseColor.rgb *= lawn * mix(lawnPatch * lawnBlade * lawnTip, vec3(1.0), vGrassUv.z);`);
+vec3 lawnGroundCol = lawnPatch * lawnBladeGround * lawnTipGround;
+diffuseColor.rgb *= lawn * mix(lawnPatch * lawnBlade * lawnTip, lawnGroundCol, vGrassUv.z);`);
     grassReplace(shader, 'fragmentShader', '#include <normal_fragment_begin>',
       '#include <normal_fragment_begin>\nnormal *= gl_FrontFacing ? 1.0 : -1.0;');
     if (!unlit) grassReplace(shader, 'fragmentShader', '#include <roughnessmap_fragment>',
-      '#include <roughnessmap_fragment>\nroughnessFactor = mix(.96, .53, vGrass.x);');
+      '#include <roughnessmap_fragment>\nroughnessFactor = mix(mix(.96, .53, vGrass.x), grassGroundRoughness, vGrassUv.z);');
   };
+  const programKey = field ? 'yard-grass-field-1' : 'yard-grass-joint-1';
   material.onBeforeCompile = shader => compile(shader);
-  material.customProgramCacheKey = () => 'yard-grass-tiles-5';
-  const unlitHook = {hook:shader => compile(shader,true), key:() => 'yard-grass-tiles-5|matcap'};
+
+  material.customProgramCacheKey = () => programKey;
+  const unlitHook = {hook:shader => compile(shader,true), key:() => programKey + '|matcap'};
   const clayHook = {hook:shader => {
     compileVertex(shader);
     grassReplace(shader, 'fragmentShader', '#include <normal_fragment_begin>',
       '#include <normal_fragment_begin>\nnormal *= gl_FrontFacing ? 1.0 : -1.0;');
-  }, key:() => 'yard-grass-tiles-5|clay'};
-  const wireHook = {hook:shader => compileVertex(shader), key:() => 'yard-grass-tiles-5|wire'};
+  }, key:() => programKey + '|clay'};
+  const wireHook = {hook:shader => compileVertex(shader), key:() => programKey + '|wire'};
   const attach = target => {
+    target.userData.seasonLawn = true;
+    target.userData.grassField = field;
     Object.defineProperty(target.userData,'grassUniforms',{value:uniforms});
     Object.defineProperty(target.userData,'unlitHook',{value:unlitHook});
     Object.defineProperty(target.userData,'clayHook',{value:clayHook});
@@ -571,283 +915,480 @@ export function jointClumps(plan, spread, budget = TIERS.max.lawnBlades, raw = g
   return new Float32Array(matrices);
 }
 
-function prepareGrassBuild(plan, kit, tier, source, fringeCount = 0) {
-  const lawnLook = resolvedLook('lawn', plan.site?.look?.lawn);
-  const species = grassSpecies(lawnLook.type), blades = coverageBlades(species, lawnLook.scale);
-  const triangles = clumpTriangles(species, blades), tierBudget = Math.floor(TIERS[tier].lawnBlades * 15 / triangles);
-  const budget = Math.max(0, tierBudget - fringeCount), polygon = plan.site?.lot;
-  const lookSeed = lawnLook.seed | 0, density = lawnLook.density;
-  const growsGrass = grassLawn(kit);
-  const worldBox = new THREE.Box3(), cameraPosition = new THREE.Vector3();
-  const uniformsRef = { clock: null, wind: null };
-  const result = {tier, growsGrass, instances:0, jointInstances:0, draws:0, regions:0, animated:false, limited:false, mesh:null,tiles:[],
-    get bladesPerClump() { return this.tiles[0]?.geometry?.userData?.grassGeometry?.blades ?? blades; },
-    get trianglesPerClump() { return this.tiles[0]?.geometry?.userData?.grassGeometry?.triangles ?? triangles; },
-    update(seconds,weather,bearing,camera) { if (this.animated) {
-      uniformsRef.clock.value = seconds;
-      if(weather)uniformsRef.wind.value.set(...windVector(weather,bearing,{grass:true}));
-      if(camera){
-        camera.getWorldPosition(cameraPosition);
-        this.mesh.updateWorldMatrix(true,true);
-        for(const tile of this.tiles){
-          worldBox.copy(tile.userData.lodBox||tile.boundingBox).applyMatrix4(tile.matrixWorld);
-          tile.count=grassCountForDistance(tile.userData.grassSeeds,worldBox.distanceToPoint(cameraPosition));
-        }
-      }
-    } }};
-  if (!tierBudget || !growsGrass || !polygon?.length) return { done: true, result };
-  if (!budget) return { done: true, result: Object.assign(result, {limited: true}) };
-  // The field runs to the lot line and a skirt past it, so a fence standing on
-  // or just outside the line stands in grass (user, 2026-11-17).
-  const lot = prepared(polygon,SKIRT), raw = grassCovers(plan);
-  const w = lot.x1-lot.x0, h = lot.y1-lot.y0, X0 = lot.x0+SKIRT, X1 = lot.x1-SKIRT, Y0 = lot.y0+SKIRT, Y1 = lot.y1-SKIRT;
-  // A small spatial lookup keeps many distant garden/path polygons out of the
-  // hot loop. It is build-only and introduces no extra meshes or frame work.
-  const GRID = 64;
-  const bins = Array.from({length:GRID*GRID},()=>[]);
-  const bin = covers => {
-    for (const list of bins) list.length = 0;
-    for (const p of covers) {
-      const bx0=Math.max(0,Math.floor((p.x0-lot.x0)*GRID/w)), bx1=Math.min(GRID-1,Math.floor((p.x1-lot.x0)*GRID/w));
-      const by0=Math.max(0,Math.floor((p.y0-lot.y0)*GRID/h)), by1=Math.min(GRID-1,Math.floor((p.y1-lot.y0)*GRID/h));
-      for(let bx=bx0;bx<=bx1;bx++)for(let by=by0;by<=by1;by++)bins[bx*GRID+by].push(p);
-    }
-  };
-  const invW = GRID / w, invH = GRID / h;
-  // Share of full blade height a root at this point grows to; 0 where none grows.
-  const grows = (x,y) => {
-    let rim = 1;
-    if (lot.rectangle ? x<X0||x>X1||y<Y0||y>Y1 : !contains(lot,x,y,false)) {
-      let d = SKIRT;
-      if (lot.rectangle) d = Math.hypot(Math.max(X0-x,0,x-X1),Math.max(Y0-y,0,y-Y1));
-      else for (let i=0;i<lot.len;i++) {
-        const a0=lot.ax[i],a1=lot.ay[i],ex=lot.dx[i],ey=lot.dy[i];
-        let t=((x-a0)*ex+(y-a1)*ey)/lot.lenSq[i];
-        if(t<0)t=0;else if(t>1)t=1;
-        const dist=Math.hypot(x-a0-t*ex,y-a1-t*ey);
-        if(dist<d)d=dist;
-      }
-      if (d >= SKIRT) return 0;
-      rim = 1-d/SKIRT;
-    }
-    const bx = Math.floor((x-lot.x0)*invW), by = Math.floor((y-lot.y0)*invH);
-    const nearby=bins[(bx<GRID-1?bx:GRID-1)*GRID+(by<GRID-1?by:GRID-1)];
-    for (let i=0;i<nearby.length;i++) if (contains(nearby[i],x,y)) return 0;
-    // The ground goes on past the skirt bare, so the blades shorten across it
-    // rather than stopping as a wall.
-    return rim === 1 ? 1 : .35+.65*rim*rim*(3-2*rim);
-  };
-  // The budget is what grows, not the lot's bounding box: a coarse sample finds
-  // the open share, rounded up to sixteenths so that moving a feature within the
-  // lawn keeps the grid, and so reveals the exact cells it used to cover.
-  bin(raw.map(p => prepared(p.polygon,p.margin)));
-  let open = 0;
-  for (let ix = 0; ix < SAMPLES; ix++) for (let iy = 0; iy < SAMPLES; iy++)
-    if (grows(lot.x0+(ix+.5)*w/SAMPLES, lot.y0+(iy+.5)*h/SAMPLES)) open++;
-  const share = Math.min(1,Math.ceil((open/(SAMPLES*SAMPLES)+.02)*16)/16), cells = Math.floor(budget/share);
-  const budgetSpacing = Math.sqrt(w*h/cells);
-  const spacing = Math.max(TIERS[tier].lawnSpacing, budgetSpacing);
-  const limited = budgetSpacing > TIERS[tier].lawnSpacing;
-  const nx = Math.min(cells,Math.max(1,Math.floor(w/spacing)));
-  const ny = Math.min(Math.floor(cells/nx),Math.max(1,Math.floor(h/spacing)));
-  const spread = Math.max(1,Math.min(2,Math.sqrt(w*h/(nx*ny))/CLUMP_SPACING));
-  // Lawn grows right up to a paver and leans over its edge, as real grass does
-  // (owner, 2026-11-18: "no border"); only the roots stay off the stone.
-  const fieldCovers = raw.map(p => prepared(p.polygon,p.margin+(p.paver ? PAVER_ROOT_MARGIN : p.reach ? .24*(spread-1) : 0)));
-  bin(fieldCovers);
-  let seed = 0;
-  for (const p of polygon) for (const n of p) seed = (Math.imul(seed,31)+Math.round(n*100))|0;
-  if (lookSeed) seed = (Math.imul(seed,31)^Math.imul(lookSeed,0x9e3779b1))|0;
-  const pads = (plan.site.terraces || []).map(p => {
-    const prep = prepared(p.polygon, p.blend ?? 6);
-    return { ...prep, height: p.height, rx0: prep.x0 + prep.margin, rx1: prep.x1 - prep.margin,
-      ry0: prep.y0 + prep.margin, ry1: prep.y1 - prep.margin };
-  });
+function createEmptyGrassResult(tier, growsGrass, blades, triangles) {
+  let fringeExtra = 0;
   return {
-    done: false, plan, source, lawnLook, species, blades, budget, density,
-    uniformsRef, result, lot, raw, w, h, grows, limited, nx, ny, spread, seed,
-    pads, singleRectPad: pads.length === 1 && pads[0].rectangle ? pads[0] : null,
-    stepX: w / nx, stepY: h / ny,
-    joints: null, jointCount: 0, fieldBudget: 0, matrices: null, count: 0, fieldCount: 0,
+    tier, growsGrass, jointInstances: 0, draws: 0, regions: 0, animated: false, limited: false,
+    mesh: null, tiles: [], levels: [], jointMesh: null, layout: null, raster: null, salt: 0,
+    groundRange: { min: 0, max: 0 }, clumpHeight: BASE_GRASS_TOP, spread: 1,
+    get instances() { return fringeExtra; },
+    set instances(v) { fringeExtra = Math.max(0, v); },
+    get bladesPerClump() { return blades; },
+    get trianglesPerClump() { return triangles; },
+    placedClumps() { return 0; },
+    update() {},
+    reraster() { return null; },
+    setHiddenPads() {},
+    setSkyCover() {},
   };
 }
 
-function prepareGrassJoints(state) {
-  const joints = jointClumps(state.plan, state.spread, state.budget, state.raw, state.species);
-  const jointCount = joints.length / 16;
-  const fieldBudget = state.budget - jointCount;
-  if (jointCount >= state.budget) state.limited = true;
-  state.joints = joints;
-  state.jointCount = jointCount;
-  state.fieldBudget = fieldBudget;
-  state.matrices = new Float32Array((Math.min(state.nx * state.ny, fieldBudget) + jointCount) * 16);
-}
+function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = null, hiddenPads = [] } = {}) {
+  const lawnLook = resolvedLook('lawn', plan.site?.look?.lawn);
+  const lookVector = lawnLookVector(lawnLook);
+  const species = grassSpecies(lawnLook.type);
+  const blades = coverageBlades(species, widthGain(species, lawnWidthMm(lawnLook)));
+  const polygon = plan.site?.lot;
+  const lot = prepared(polygon, SKIRT);
+  const box = { x0: lot.x0, y0: lot.y0, x1: lot.x1, y1: lot.y1 };
+  let radii = lawnRadii(lawnLook, tier);
+  let layout = fieldLayout({ box, density: lawnDensity(lawnLook), bladesPerClump: blades, tier, ...radii });
+  const baseGeometry = bladeGeometry(species, blades);
+  const texture = lawnTexture(raster);
+  let groundRange = rasterGroundRange(raster);
+  let clumpHeight = clumpTopHeight(species, lookVector);
+  let salt = lawnSalt(polygon, lawnLook.seed);
+  let currentPlan = plan;
+  let currentRaster = raster;
+  let currentSpecies = species;
+  let currentBlades = blades;
+  let currentBaseGeometry = baseGeometry;
+  let currentLookSeed = lawnLook.seed;
+  let currentDensity = lawnDensity(lawnLook);
+  let currentCover = cover;
+  let currentCoverKey = cover?.key ?? null;
+  let currentHiddenPads = [...new Set(hiddenPads)].sort();
+  let currentHiddenKey = currentHiddenPads.join('\0');
+  let currentTexture = texture;
+  let fringeExtra = 0;
 
-function placeGrassColumns(state, ixStart, ixEnd) {
-  const { plan, lot, grows, ny, spread, seed, pads, singleRectPad, stepX, stepY, fieldBudget, matrices } = state;
-  const padCount = pads.length, lotX0 = lot.x0, lotY0 = lot.y0;
-  let count = state.count;
-  for (let ix = ixStart; ix < ixEnd; ix++) {
-    const ixSeed = Math.imul(ix, 73856093) ^ seed;
-    for (let iy = 0; iy < ny; iy++) {
-      const id = (ixSeed ^ Math.imul(iy, 19349663)) | 0;
-      const r = hash(id), s = hash(id + 1);
-      const x = lotX0 + (ix + .2 + .6 * r) * stepX, y = lotY0 + (iy + .2 + .6 * s) * stepY;
-      const short = grows(x, y);
-      if (!short) continue;
-      if (count >= fieldBudget) { state.count = count; state.limited = true; return true; }
-      let height = 0;
-      if (singleRectPad) {
-        if (x >= singleRectPad.x0 && x <= singleRectPad.x1 && y >= singleRectPad.y0 && y <= singleRectPad.y1) {
-          height = x >= singleRectPad.rx0 && x <= singleRectPad.rx1 && y >= singleRectPad.ry0 && y <= singleRectPad.ry1
-            ? singleRectPad.height : groundAt(plan, x, y);
-        }
-      } else if (padCount) {
-        for (let pi = 0; pi < padCount; pi++) {
-          const p = pads[pi];
-          if (x >= p.x0 && x <= p.x1 && y >= p.y0 && y <= p.y1) { height = groundAt(plan, x, y); break; }
+  const baseMaterial = grassMaterial(source, { field: true, ring: [layout.levels[0].inner, layout.levels[0].outer] });
+  const sharedUniforms = baseMaterial.userData.grassUniforms;
+  sharedUniforms.grassSpecies.value.set(...species.colour);
+  sharedUniforms.grassLook.value.set(...lookVector);
+  sharedUniforms.grassLawn.value = texture;
+  sharedUniforms.grassLawnXform.value.set(...lawnTextureTransform(raster));
+  sharedUniforms.grassSalt.value = salt;
+  sharedUniforms.grassCell0.value = layout.cell0;
+  sharedUniforms.grassOrigin.value.set(layout.origin[0], layout.origin[1]);
+  sharedUniforms.grassNear.value = layout.near;
+  sharedUniforms.grassFar.value = layout.far;
+
+  const mesh = new THREE.Group();
+  mesh.name = 'lawn tiles';
+  mesh.userData.yardGrass = true;
+  mesh.userData.noOcclusion = true;
+  mesh.userData.reflectionExclude = true;
+
+  const levels = [];
+  // Level zero stays alive as rings grow/shrink, retaining the texture and program.
+  const liveMats = new Set();
+  const ownMaterial = m => {
+    liveMats.add(m);
+    m.addEventListener('dispose', () => {
+      liveMats.delete(m);
+      if (!liveMats.size && currentTexture) {
+        currentTexture.dispose();
+        currentTexture = null;
+      }
+    });
+  };
+  // Reserve block capacity for the smallest species clump (3 blades) at this density
+  // so switching species or blade width never reallocates grassBlock buffers.
+  const createLevel = (L, reserveLayout = layout) => {
+    const level = layout.levels[L];
+    const maxBlocks = Math.max(ringMaxBlocks(layout, L), ringMaxBlocks(reserveLayout, L));
+    const grassBlock = new THREE.InstancedBufferAttribute(new Float32Array(maxBlocks * 3), 3, false, BLOCK_CELLS_SQ);
+    grassBlock.setUsage(THREE.DynamicDrawUsage);
+    const shell = makeFieldGeometry(currentBaseGeometry, grassBlock);
+    const levelMat = L === 0 ? baseMaterial : grassMaterial(source, { field: true, shared: sharedUniforms, ring: [level.inner, level.outer] });
+    ownMaterial(levelMat);
+    const tile = new THREE.InstancedMesh(shell, levelMat, 1);
+    tile.count = 0;
+    tile.receiveShadow = true;
+    tile.castShadow = false;
+    tile.raycast = () => {};
+    tile.frustumCulled = false;
+    tile.userData.noOcclusion = true;
+    tile.userData.yardGrass = true;
+    tile.userData.reflectionExclude = true;
+    tile.userData.grassField = true;
+    tile.userData.grassLevel = L;
+    tile.userData.grassFootprint = { x0: box.x0, y0: groundRange.min - .04, z0: -box.y1, x1: box.x1, y1: groundRange.max - .04, z1: -box.y0 };
+    tile.userData.grassSpread = 1;
+    mesh.add(tile);
+    levels.push(tile);
+  };
+  const minClumpLayout = fieldLayout({ box, density: lawnDensity(lawnLook), bladesPerClump: Math.min(blades, 3), tier, ...radii });
+  for (let L = 0; L < layout.levels.length; L++) createLevel(L, minClumpLayout);
+
+  const createJointMesh = (jointArr, sampleRaster) => {
+    const count = jointArr.length / 16;
+    if (count <= 0) return null;
+    const jointMat = grassMaterial(source, { field: false, shared: sharedUniforms });
+    const flags = new Float32Array(count * 3);
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let j = 0; j < count; j++) {
+      const x = jointArr[j * 16 + 12], y = jointArr[j * 16 + 13], z = jointArr[j * 16 + 14];
+      flags[j * 3] = sampleLawn(sampleRaster, x, -z)[2];
+      flags[j * 3 + 1] = grassSeed(x, z);
+      flags[j * 3 + 2] = 0;
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (z < z0) z0 = z; if (z > z1) z1 = z;
+    }
+    const jm = new THREE.InstancedMesh(currentBaseGeometry, jointMat, 0);
+    useBladeGeometry(jm, currentBaseGeometry);
+    jm.addEventListener('dispose', () => releaseBladeGeometry(jm));
+    jm.instanceMatrix = new THREE.InstancedBufferAttribute(jointArr, 16);
+    jm.count = count;
+    jm.instanceColor = new THREE.InstancedBufferAttribute(flags, 3);
+    jm.receiveShadow = true;
+    jm.castShadow = false;
+    jm.raycast = () => {};
+    jm.frustumCulled = true;
+    jm.userData.noOcclusion = true;
+    jm.userData.yardGrass = true;
+    jm.userData.reflectionExclude = true;
+    jm.userData.weatherInstanceColor = true;
+    jm.userData.grassJointMesh = true;
+    jm.userData.grassFootprint = { x0, y0, z0, x1, y1, z1 };
+    jm.userData.grassSpread = 1;
+    return jm;
+  };
+
+  let jointMesh = createJointMesh(joints, raster);
+  let jointCount = jointMesh ? jointMesh.count : 0;
+  if (jointMesh) mesh.add(jointMesh);
+
+  let tiles = jointMesh ? [...levels, jointMesh] : [...levels];
+  fitGrassBounds(tiles, lookVector, species);
+
+  // Conservative per-level horizontal culling expansion: pre-widen clump reach
+  // under current species + look, scaled by the level's max widening (outer / near,
+  // capped at FIELD_MAX_WIDEN), plus wind sway amplitude.
+  let levelPads = new Float64Array(layout.levels.length);
+  const updateLevelPads = (lv = sharedUniforms.grassLook.value) => {
+    const reach = clumpHorizontalReach(currentBaseGeometry, lv);
+    const windPad = windSwayBound(lv, sharedUniforms.grassWind.value);
+    for (let L = 0; L < layout.levels.length; L++) {
+      const widen = Math.min(FIELD_MAX_WIDEN, Math.max(1, layout.levels[L].outer / layout.near));
+      levelPads[L] = reach * widen + windPad;
+    }
+  };
+  updateLevelPads(lookVector);
+
+  // Pre-allocated scratch for zero-allocation per-frame updates.
+  const cameraPosition = new THREE.Vector3();
+  const invWorld = new THREE.Matrix4();
+  const camLocal = new THREE.Vector3();
+  const projScreen = new THREE.Matrix4();
+  const frustum = new THREE.Frustum();
+  const blockBox = new THREE.Box3();
+  const camPlan = { x: (box.x0 + box.x1) * .5, y: (box.y0 + box.y1) * .5, lift: 0 };
+  let blockScratch = new Int32Array(Math.max(1, ...levels.map(t => t.geometry.attributes.grassBlock.count)) * 2);
+  let currentLevelPad = 0;
+  const alwaysInView = () => true;
+  const frustumInView = (x0, y0, x1, y1) => {
+    const p = currentLevelPad;
+    blockBox.min.set(x0 - p, groundRange.min - .04, -y1 - p);
+    blockBox.max.set(x1 + p, groundRange.max - .04 + clumpHeight, -y0 + p);
+    blockBox.applyMatrix4(mesh.matrixWorld);
+    return frustum.intersectsBox(blockBox);
+  };
+  let lastUsedFrustum = false;
+
+  const ensureBlockCapacity = () => {
+    let maxCap = blockScratch.length >> 1;
+    for (let L = 0; L < levels.length; L++) {
+      const needed = ringMaxBlocks(layout, L);
+      const attr = levels[L].geometry.attributes.grassBlock;
+      if (needed > attr.count) {
+        const nextAttr = new THREE.InstancedBufferAttribute(new Float32Array(needed * 3), 3, false, BLOCK_CELLS_SQ);
+        nextAttr.setUsage(THREE.DynamicDrawUsage);
+        levels[L].geometry.setAttribute('grassBlock', nextAttr);
+      }
+      const cap = levels[L].geometry.attributes.grassBlock.count;
+      if (cap > maxCap) maxCap = cap;
+    }
+    if (maxCap * 2 > blockScratch.length) blockScratch = new Int32Array(maxCap * 2);
+  };
+
+  const fillBlocks = inView => {
+    for (let L = 0; L < levels.length; L++) {
+      const tile = levels[L];
+      const stride = layout.levels[L].stride;
+      currentLevelPad = levelPads[L];
+      const attr = tile.geometry.attributes.grassBlock;
+      const blocks = Math.min(levelBlocks(layout, L, camPlan, inView, blockScratch), attr.count);
+      const arr = attr.array;
+      for (let i = 0; i < blocks; i++) {
+        const o = i * 3;
+        arr[o] = blockScratch[i * 2];
+        arr[o + 1] = blockScratch[i * 2 + 1];
+        arr[o + 2] = stride;
+      }
+      if (blocks > 0) attr.needsUpdate = true;
+      tile.count = blocks * BLOCK_CELLS_SQ;
+    }
+  };
+
+  // Seed initial block counts at the lot centre so stats and counts are live before the first render.
+  fillBlocks(alwaysInView);
+
+  const applyRaster = (nextPlan, nextRaster, nextCover, nextHidden) => {
+    currentPlan = nextPlan;
+    currentRaster = nextRaster;
+    currentCover = nextCover;
+    currentCoverKey = nextCover?.key ?? null;
+    currentHiddenPads = nextHidden;
+    currentHiddenKey = nextHidden.join('\0');
+    groundRange = rasterGroundRange(nextRaster);
+    if (currentTexture && currentTexture.image.width === nextRaster.width && currentTexture.image.height === nextRaster.height) {
+      currentTexture.image.data = nextRaster.data;
+      currentTexture.needsUpdate = true;
+    } else {
+      const prev = currentTexture;
+      currentTexture = lawnTexture(nextRaster);
+      sharedUniforms.grassLawn.value = currentTexture;
+      if (prev) prev.dispose();
+    }
+    sharedUniforms.grassLawnXform.value.set(...lawnTextureTransform(nextRaster));
+    const nextPoly = nextPlan.site?.lot;
+    if (nextPoly?.length >= 3) {
+      const nextSalt = lawnSalt(nextPoly, currentLookSeed);
+      if (nextSalt !== salt) {
+        salt = nextSalt;
+        sharedUniforms.grassSalt.value = salt;
+      }
+      const nextLot = prepared(nextPoly, SKIRT);
+      if (nextLot.x0 !== box.x0 || nextLot.y0 !== box.y0 || nextLot.x1 !== box.x1 || nextLot.y1 !== box.y1) {
+        box.x0 = nextLot.x0; box.y0 = nextLot.y0; box.x1 = nextLot.x1; box.y1 = nextLot.y1;
+        layout = fieldLayout({ box, density: currentDensity, bladesPerClump: currentBlades, tier, ...radii });
+        sharedUniforms.grassOrigin.value.set(layout.origin[0], layout.origin[1]);
+        sharedUniforms.grassCell0.value = layout.cell0;
+        ensureBlockCapacity();
+        updateLevelPads();
+        fillBlocks(lastUsedFrustum ? frustumInView : alwaysInView);
+      }
+    }
+    for (const tile of levels) {
+      tile.userData.grassFootprint = { x0: box.x0, y0: groundRange.min - .04, z0: -box.y1, x1: box.x1, y1: groundRange.max - .04, z1: -box.y0 };
+    }
+    fitGrassBounds(levels, sharedUniforms.grassLook.value, currentSpecies);
+    mesh.userData.padIds = (nextPlan.site?.terraces || []).map(p => p.id).filter(Boolean);
+    return nextRaster;
+  };
+
+  const reraster = (nextPlan = currentPlan, { cover: nextCover = currentCover, hiddenPads: nextHidden = currentHiddenPads, raster: precomputed = null, rasterHiddenPads = null, channels = null } = {}) => {
+    const pads = [...new Set(nextHidden || [])].sort();
+    let nextRaster = precomputed;
+    if (nextRaster && rasterHiddenPads !== null) {
+      const stagedKey = [...new Set(rasterHiddenPads || [])].sort().join('\0');
+      if (stagedKey !== pads.join('\0')) {
+        nextRaster = rasterLawn(nextPlan, {
+          cover: nextCover, hiddenPads: pads, reachSpread: 1,
+          previous: nextRaster,
+        });
+      }
+    }
+    if (!nextRaster) {
+      nextRaster = rasterLawn(nextPlan, {
+        cover: nextCover, hiddenPads: pads, reachSpread: 1,
+        previous: currentRaster, channels,
+      });
+    }
+    return applyRaster(nextPlan, nextRaster, nextCover, pads);
+  };
+
+  const setHiddenPads = (ids = []) => {
+    const pads = [...new Set(ids || [])].sort();
+    const nextKey = pads.join('\0');
+    if (nextKey === currentHiddenKey) return;
+    reraster(currentPlan, { cover: currentCover, hiddenPads: pads });
+  };
+
+  const setSkyCover = nextCover => {
+    if (nextCover && typeof nextCover.open !== 'function') return;
+    if (nextCover === currentCover || (nextCover?.key && nextCover.key === currentCoverKey)) return;
+    reraster(currentPlan, { cover: nextCover, hiddenPads: currentHiddenPads, channels: ['b'] });
+  };
+
+  const buildJointMesh = (nextPlan = currentPlan, sampleRaster = currentRaster) => {
+    const hasPaverJoints = (nextPlan.site?.hardscape || []).some(h => h.kind === 'path' && paverSettings(h)?.joint === 'grass');
+    const nextJoints = hasPaverJoints ? jointClumps(nextPlan, 1, TIERS[tier].lawnBlades, grassCovers(nextPlan), currentSpecies) : new Float32Array();
+    return createJointMesh(nextJoints, sampleRaster);
+  };
+
+  const replaceJointMesh = nextJointMesh => {
+    if (jointMesh === nextJointMesh) return;
+    if (jointMesh) {
+      const retired = jointMesh;
+      mesh.remove(retired);
+      retired.userData.disposed = true;
+      retired.dispose();
+    }
+    jointMesh = nextJointMesh || null;
+    jointCount = jointMesh ? jointMesh.count : 0;
+    if (jointMesh) {
+      mesh.add(jointMesh);
+      fitGrassBounds([jointMesh], sharedUniforms.grassLook.value, currentSpecies);
+    }
+    tiles = jointMesh ? [...levels, jointMesh] : [...levels];
+    result.tiles = tiles;
+    result.jointMesh = jointMesh;
+    result.jointInstances = jointCount;
+    result.draws = tiles.length + (fringeExtra ? 1 : 0);
+  };
+
+  mesh.userData.padIds = (plan.site?.terraces || []).map(p => p.id).filter(Boolean);
+  mesh.userData.setHiddenPads = setHiddenPads;
+  mesh.userData.setSkyCover = setSkyCover;
+  mesh.userData.reraster = reraster;
+  mesh.userData.applyLawnLook = (nextLook, nextSpecies, nextBlades, nextLookVector) => {
+    const nextDensity = lawnDensity(nextLook);
+    const nextRadii = lawnRadii(nextLook, tier);
+    const radiiChanged = nextRadii.near !== radii.near || nextRadii.far !== radii.far;
+    currentLookSeed = nextLook.seed;
+    const nextSalt = lawnSalt(currentPlan.site?.lot, nextLook.seed);
+    clumpHeight = clumpTopHeight(nextSpecies, nextLookVector);
+    if (nextSalt !== salt) {
+      salt = nextSalt;
+      sharedUniforms.grassSalt.value = salt;
+    }
+    const geometryChanged = nextSpecies !== currentSpecies || nextBlades !== currentBlades;
+    if (geometryChanged) {
+      currentSpecies = nextSpecies;
+      currentBlades = nextBlades;
+      currentBaseGeometry = bladeGeometry(nextSpecies, nextBlades);
+      for (const tile of levels) swapFieldBaseGeometry(tile, currentBaseGeometry);
+    }
+    updateLevelPads(nextLookVector);
+    if (geometryChanged || nextDensity !== currentDensity || radiiChanged) {
+      currentDensity = nextDensity;
+      radii = nextRadii;
+      layout = fieldLayout({ box, density: currentDensity, bladesPerClump: currentBlades, tier, ...radii });
+      sharedUniforms.grassCell0.value = layout.cell0;
+      sharedUniforms.grassNear.value = layout.near;
+      sharedUniforms.grassFar.value = layout.far;
+      while (levels.length > layout.levels.length) {
+        const retired = levels.pop();
+        mesh.remove(retired);
+        retired.dispose(); retired.geometry.dispose(); retired.material.dispose();
+      }
+      while (levels.length < layout.levels.length) createLevel(levels.length);
+      for (const [L, tile] of levels.entries()) {
+        const ring = layout.levels[L];
+        tile.material.userData.grassUniforms.grassRing.value.set(ring.inner, ring.outer);
+      }
+      tiles = jointMesh ? [...levels, jointMesh] : [...levels];
+      result.tiles = tiles;
+      result.draws = tiles.length + (fringeExtra ? 1 : 0);
+      if (levelPads.length !== levels.length) levelPads = new Float64Array(levels.length);
+      fitGrassBounds(levels, nextLookVector, nextSpecies);
+      ensureBlockCapacity();
+      updateLevelPads(nextLookVector);
+      fillBlocks(lastUsedFrustum ? frustumInView : alwaysInView);
+    }
+  };
+
+  const result = {
+    tier, growsGrass: true, jointInstances: jointCount, draws: tiles.length, regions: 1,
+    animated: true, limited: false, mesh, tiles, levels, jointMesh, spread: 1,
+    get instances() {
+      let total = fringeExtra;
+      for (let i = 0; i < tiles.length; i++) total += tiles[i].count;
+      return total;
+    },
+    set instances(v) {
+      let tileTotal = 0;
+      for (let i = 0; i < tiles.length; i++) tileTotal += tiles[i].count;
+      fringeExtra = Math.max(0, v - tileTotal);
+    },
+    setFringe(count) {
+      fringeExtra = Math.max(0, count);
+      result.draws = tiles.length + (fringeExtra ? 1 : 0);
+    },
+    get bladesPerClump() { return this.tiles[0]?.geometry?.userData?.grassGeometry?.blades ?? currentBlades; },
+    get trianglesPerClump() { return this.tiles[0]?.geometry?.userData?.grassGeometry?.triangles ?? clumpTriangles(currentSpecies, currentBlades); },
+    get layout() { return layout; },
+    get raster() { return currentRaster; },
+    get salt() { return salt; },
+    get groundRange() { return groundRange; },
+    get clumpHeight() { return clumpHeight; },
+    get hiddenPads() { return currentHiddenPads.slice(); },
+    blockPad(level) { return levelPads[level] || 0; },
+    placedClumps() {
+      let total = jointCount;
+      for (let L = 0; L < layout.levels.length; L++) {
+        total += levelBlocks(layout, L, camPlan, alwaysInView, blockScratch) * BLOCK_CELLS_SQ;
+      }
+      return total;
+    },
+    update(seconds, weather, bearing, camera) {
+      sharedUniforms.grassTime.value = seconds;
+      if (weather) {
+        const w = windVector(weather, bearing, { grass: true });
+        sharedUniforms.grassWind.value.set(w[0], w[1]);
+        if (w[0] * w[0] + w[1] * w[1] > 1) updateLevelPads();
+      }
+      if (camera) {
+        camera.getWorldPosition(cameraPosition);
+        mesh.updateWorldMatrix(true, true);
+        invWorld.copy(mesh.matrixWorld).invert();
+        camLocal.copy(cameraPosition).applyMatrix4(invWorld);
+        camPlan.x = camLocal.x;
+        camPlan.y = -camLocal.z;
+        camPlan.lift = Math.max(0, camLocal.y - groundRange.max);
+        if (camera.projectionMatrix && camera.matrixWorldInverse) {
+          if (typeof camera.updateMatrixWorld === 'function') camera.updateMatrixWorld();
+          projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+          frustum.setFromProjectionMatrix(projScreen);
+          lastUsedFrustum = true;
+          fillBlocks(frustumInView);
+        } else {
+          lastUsedFrustum = false;
+          fillBlocks(alwaysInView);
         }
       }
-      const a = r * Math.PI * 2, c = Math.cos(a) * spread, sn = Math.sin(a) * spread, scale = (.68 + .42 * s) * short, k = count++ * 16;
-      matrices[k] = c; matrices[k + 2] = -sn; matrices[k + 5] = scale; matrices[k + 8] = sn; matrices[k + 10] = c;
-      matrices[k + 12] = x; matrices[k + 13] = height - .04; matrices[k + 14] = -y; matrices[k + 15] = 1;
-    }
+    },
+    reraster,
+    setHiddenPads,
+    setSkyCover,
+    buildJointMesh,
+    replaceJointMesh,
+  };
+  return result;
+}
+
+export function buildGrass(plan, kit, tier, source, fringeCount = 0, { cover = null, hiddenPads = [], raster = null } = {}) {
+  const lawnLook = resolvedLook('lawn', plan.site?.look?.lawn);
+  const species = grassSpecies(lawnLook.type), blades = coverageBlades(species, widthGain(species, lawnWidthMm(lawnLook)));
+  const triangles = clumpTriangles(species, blades);
+  const growsGrass = grassLawn(kit), polygon = plan.site?.lot;
+  if (!lawnRadii(lawnLook, tier) || !TIERS[tier]?.lawnBlades || !growsGrass || !polygon?.length) {
+    return createEmptyGrassResult(tier, growsGrass, blades, triangles);
   }
-  state.count = count;
-  return false;
+  const builtRaster = raster || rasterLawn(plan, { cover, hiddenPads, reachSpread: 1 });
+  const hasPaverJoints = (plan.site?.hardscape || []).some(h => h.kind === 'path' && paverSettings(h)?.joint === 'grass');
+  const joints = hasPaverJoints ? jointClumps(plan, 1, TIERS[tier].lawnBlades, grassCovers(plan), species) : new Float32Array();
+  return buildGrassFieldHost(plan, kit, tier, source, builtRaster, joints, { cover, hiddenPads });
 }
 
-function packGrassTile(state, { indices, seeds }, geometry, material, mesh, tiles, counters) {
-  const { matrices, fieldCount, spread, density } = state;
-  const thin = density < 1;
-  let keepCount = indices.length;
-  if (thin) {
-    let lo = 0, hi = seeds.length;
-    while (lo < hi) { const mid = (lo + hi) >>> 1; if (seeds[mid] < density) lo = mid + 1; else hi = mid; }
-    keepCount = lo;
-    if (!keepCount) return;
-  }
-  const tile = new THREE.InstancedMesh(geometry, material, 0), packed = new Float32Array(keepCount * 16), flags = new Float32Array(keepCount * 3);
-  const tileSeeds = thin ? new Float32Array(keepCount) : seeds;
-  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-  for (let j = 0; j < keepCount; j++) {
-    const i = indices[j], s = i * 16, d = j * 16;
-    packed[d] = matrices[s]; packed[d + 2] = matrices[s + 2]; packed[d + 5] = matrices[s + 5];
-    packed[d + 8] = matrices[s + 8]; packed[d + 10] = matrices[s + 10];
-    const x = matrices[s + 12], y = matrices[s + 13], z = matrices[s + 14];
-    packed[d + 12] = x; packed[d + 13] = y; packed[d + 14] = z; packed[d + 15] = matrices[s + 15];
-    const seedVal = thin ? seeds[j] / density : seeds[j];
-    if (thin) tileSeeds[j] = seedVal;
-    const isField = i < fieldCount;
-    if (!isField) counters.keptJoints++;
-    flags[j * 3] = 1; flags[j * 3 + 1] = seedVal; flags[j * 3 + 2] = isField ? 1 : 0;
-    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z;
-  }
-  counters.keptInstances += keepCount;
-  useBladeGeometry(tile, geometry);
-  tile.addEventListener('dispose', () => releaseBladeGeometry(tile));
-  tile.instanceMatrix = new THREE.InstancedBufferAttribute(packed, 16); tile.count = keepCount;
-  tile.instanceColor = new THREE.InstancedBufferAttribute(flags, 3);
-  tile.receiveShadow = true; tile.castShadow = false; tile.raycast = () => {}; tile.frustumCulled = true;
-  // Keep blades out of probe/mirror captures and the AO normal prepass.
-  tile.userData.noOcclusion = true; tile.userData.yardGrass = true; tile.userData.reflectionExclude = true;
-  // Red stores sky exposure, green the seed, blue 1-joint. Both belong to the mesh,
-  // allowing all tiles to keep a single geometry even after weather sampling.
-  tile.userData.weatherInstanceColor = true;
-  tile.userData.grassSeeds = tileSeeds;
-  // Keep the root footprint and tier spread so fitGrassBounds sizes culling
-  // bounds to the active look without rebuilding tiles or recompiling shaders.
-  tile.userData.grassFootprint = { x0, y0, z0, x1, y1, z1 };
-  tile.userData.grassSpread = spread;
-  // Distance LOD keeps today's footprint box, so wider culling bounds under
-  // taller or fuzzier looks never pull denser clump counts closer to the camera.
-  tile.userData.lodBox = new THREE.Box3(
-    new THREE.Vector3(x0 - BASE_GRASS_PAD, y0 - BASE_GRASS_BOTTOM, z0 - BASE_GRASS_PAD),
-    new THREE.Vector3(x1 + BASE_GRASS_PAD, y1 + BASE_GRASS_TOP, z1 + BASE_GRASS_PAD));
-  mesh.add(tile); tiles.push(tile);
-}
-
-function createGrassTileHost(state) {
-  const geometry = bladeGeometry(state.species, state.blades), material = grassMaterial(state.source);
-  state.uniformsRef.clock = material.userData.grassUniforms.grassTime;
-  state.uniformsRef.wind = material.userData.grassUniforms.grassWind;
-  const mesh = new THREE.Group(); mesh.name = 'lawn tiles'; mesh.userData.yardGrass = true;
-  mesh.userData.noOcclusion = true; mesh.userData.reflectionExclude = true;
-  return { geometry, material, mesh, tiles: [], counters: { keptInstances: 0, keptJoints: 0 } };
-}
-
-function finalizeGrassTiles(state, host) {
-  const { geometry, material, mesh, tiles, counters } = host;
-  if (!tiles.length) { geometry.dispose(); material.dispose(); return Object.assign(state.result, { limited: state.limited }); }
-  fitGrassBounds(tiles, lawnLookVector(state.lawnLook), state.species);
-  material.userData.grassUniforms.grassSpecies.value.set(...state.species.colour);
-  material.userData.grassUniforms.grassLook.value.set(...lawnLookVector(state.lawnLook));
-  return Object.assign(state.result, {
-    instances: counters.keptInstances, jointInstances: counters.keptJoints,
-    draws: tiles.length, regions: 1, animated: true, limited: state.limited, mesh, tiles, spread: state.spread,
-  });
-}
-
-export function buildGrass(plan, kit, tier, source, fringeCount = 0) {
-  const state = prepareGrassBuild(plan, kit, tier, source, fringeCount);
-  if (state.done) return state.result;
-  prepareGrassJoints(state);
-  placeGrassColumns(state, 0, state.nx);
-  state.fieldCount = state.count;
-  state.matrices.set(state.joints, state.count * 16);
-  state.count += state.jointCount;
-  if (!state.count) return Object.assign(state.result, { limited: state.limited });
-  const split = splitGrassTiles(state.matrices.subarray(0, state.count * 16), state.w * state.h);
-  const host = createGrassTileHost(state);
-  let completed = false;
-  try {
-    for (const part of split) packGrassTile(state, part, host.geometry, host.material, host.mesh, host.tiles, host.counters);
-    const out = finalizeGrassTiles(state, host);
-    completed = true;
-    return out;
-  } finally {
-    if (!completed) {
-      for (const tile of host.tiles) tile.dispose();
-      host.geometry.dispose();
-      host.material.dispose();
-    }
-  }
-}
-
-export async function buildGrassAsync(plan, kit, tier, source, fringeCount = 0, { budgetMs = 16 } = {}) {
+export async function buildGrassAsync(plan, kit, tier, source, fringeCount = 0, { budgetMs = 16, cover = null, hiddenPads = [], raster = null } = {}) {
   const yieldSlice = () => new Promise(resolve => setTimeout(resolve, 0));
   let sliceStart = performance.now();
-  const state = prepareGrassBuild(plan, kit, tier, source, fringeCount);
-  if (state.done) return state.result;
-  if (performance.now() - sliceStart >= Math.min(12, budgetMs)) { await yieldSlice(); sliceStart = performance.now(); }
-  prepareGrassJoints(state);
-  if (performance.now() - sliceStart >= budgetMs) { await yieldSlice(); sliceStart = performance.now(); }
-  for (let ix = 0; ix < state.nx; ix += 8) {
-    if (placeGrassColumns(state, ix, Math.min(state.nx, ix + 8))) break;
-    if (performance.now() - sliceStart >= budgetMs) { await yieldSlice(); sliceStart = performance.now(); }
+  const lawnLook = resolvedLook('lawn', plan.site?.look?.lawn);
+  const species = grassSpecies(lawnLook.type), blades = coverageBlades(species, widthGain(species, lawnWidthMm(lawnLook)));
+  const triangles = clumpTriangles(species, blades);
+  const growsGrass = grassLawn(kit), polygon = plan.site?.lot;
+  if (!lawnRadii(lawnLook, tier) || !TIERS[tier]?.lawnBlades || !growsGrass || !polygon?.length) {
+    return createEmptyGrassResult(tier, growsGrass, blades, triangles);
   }
-  state.fieldCount = state.count;
-  state.matrices.set(state.joints, state.count * 16);
-  state.count += state.jointCount;
-  if (!state.count) return Object.assign(state.result, { limited: state.limited });
-  if (performance.now() - sliceStart >= (state.count > 40000 ? 8 : budgetMs)) { await yieldSlice(); sliceStart = performance.now(); }
-  const split = splitGrassTiles(state.matrices.subarray(0, state.count * 16), state.w * state.h);
+  const builtRaster = raster || rasterLawn(plan, { cover, hiddenPads, reachSpread: 1 });
   if (performance.now() - sliceStart >= budgetMs) { await yieldSlice(); sliceStart = performance.now(); }
-  const host = createGrassTileHost(state);
-  let completed = false;
-  try {
-    for (const part of split) {
-      packGrassTile(state, part, host.geometry, host.material, host.mesh, host.tiles, host.counters);
-      if (performance.now() - sliceStart >= budgetMs) { await yieldSlice(); sliceStart = performance.now(); }
-    }
-    const out = finalizeGrassTiles(state, host);
-    completed = true;
-    return out;
-  } finally {
-    if (!completed) {
-      for (const tile of host.tiles) tile.dispose();
-      host.geometry.dispose();
-      host.material.dispose();
-    }
-  }
+  const hasPaverJoints = (plan.site?.hardscape || []).some(h => h.kind === 'path' && paverSettings(h)?.joint === 'grass');
+  const joints = hasPaverJoints ? jointClumps(plan, 1, TIERS[tier].lawnBlades, grassCovers(plan), species) : new Float32Array();
+  if (performance.now() - sliceStart >= budgetMs) { await yieldSlice(); }
+  return buildGrassFieldHost(plan, kit, tier, source, builtRaster, joints, { cover, hiddenPads });
 }

@@ -565,8 +565,9 @@ function patchLit(mode,instanceExposure=false) {
     // Never declare twice, whatever wraps this material (owner console 2026-11-19).
     if(shader.vertexShader.includes('attribute float weatherOpen;'))return;
     // Only vertex-exposure receivers can be fixture copies; instanced grass keeps its source.
+    const source=instanceExposure==='field'?'grassExposure':instanceExposure?'instanceColor.r':'weatherCopyOpen>=0.0?weatherCopyOpen:weatherOpen';
     shader.vertexShader='attribute float weatherOpen;\n'+(instanceExposure?'':'uniform float weatherCopyOpen;\n')+shader.vertexShader.replace('#include <worldpos_vertex>',
-      '#include <worldpos_vertex>\nvWeatherOpen='+(instanceExposure?'instanceColor.r':'weatherCopyOpen>=0.0?weatherCopyOpen:weatherOpen')+';');
+      '#include <worldpos_vertex>\nvWeatherOpen='+source+';');
     shader.fragmentShader='#define WEATHER_SURFACE_ACTIVE\n'+
       (mode==='water'?'#define WEATHER_SURFACE_WATER\n':mode==='submerged'?'#define WEATHER_SURFACE_SUBMERGED\n':mode==='roof'?'#define WEATHER_SURFACE_ROOF\n':mode==='lawn'?'#define WEATHER_SURFACE_LAWN\n':'')+shader.fragmentShader;
   };
@@ -599,7 +600,7 @@ export function installWeatherSurface(scene) {
   const roofUniforms={weatherSurface:uniforms.weatherSurface,weatherRoof:{value:new THREE.Vector4()}};
   const roofWater=createRoofWater();
   const materialUniforms=new WeakMap(),vertexExposure={value:-1};
-  const patches={solid:patchLit('solid'),lawn:patchLit('lawn'),grass:patchLit('lawn',true),roof:patchLit('roof'),water:patchLit('water'),submerged:patchLit('submerged')};
+  const patches={solid:patchLit('solid'),lawn:patchLit('lawn'),grass:patchLit('lawn',true),grassField:patchLit('lawn','field'),roof:patchLit('roof'),water:patchLit('water'),submerged:patchLit('submerged')};
   let disposed=false;
   function prepare(root) {
     for(const object of frameObjects(root ?? scene,{fresh:root !== undefined})){for(const material of [].concat(object.material||[])) {
@@ -625,7 +626,7 @@ export function installWeatherSurface(scene) {
         binding={...(mode==='roof'?roofUniforms:uniforms),weatherCopyOpen:exposure};
         materialUniforms.set(material,binding);
       }
-      bindEnvironmentMaterial(material,'weather-surface-'+mode+'-1',binding,effect?patchEffect:material.userData.grassUniforms?patches.grass:patches[mode]);
+      bindEnvironmentMaterial(material,'weather-surface-'+mode+'-1',binding,effect?patchEffect:material.userData.grassField?patches.grassField:material.userData.grassUniforms?patches.grass:patches[mode]);
     }}
   }
   const previous=scene.onBeforeRender;

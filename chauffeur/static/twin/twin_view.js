@@ -1141,9 +1141,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const grass = yardGroup?.userData.grass;
       if (!grass?.animated || !grass.tiles?.length) return null;
       const drawn = grass.tiles.reduce((n, tile) => n + tile.count, 0);
-      const kept = grass.tiles.reduce((n, tile) => n + tile.instanceMatrix.count, 0);
-      return {placed:kept * grass.bladesPerClump, drawnNow:drawn * grass.bladesPerClump,
-        triangles:drawn * grass.trianglesPerClump, limited:grass.limited, tier};
+      const placed = typeof grass.placedClumps === 'function' ? grass.placedClumps() : drawn;
+      return {placed:placed * grass.bladesPerClump, drawnNow:drawn * grass.bladesPerClump,
+        triangles:drawn * grass.trianglesPerClump, limited:false, tier};
     },
     grassDensityBudget() { return yardGroup?.userData.grass?.limited ? { limited: true, tier } : null; },
     get stage() { return stageForPlan(plan); },
@@ -2041,7 +2041,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // asynchronous ghost fallback for this building.
       const stamp = (openingVersions.get(buildingId) || 0) + 1;
       openingVersions.set(buildingId, stamp);
-      pieceVisibility?.restore();
+      pieceVisibility?.restore({ keepHiddenPads: true });
       // A drag preview is reversible. Its detached bake keeps the authored plan
       // and waits on the gesture; committing it calls syncBake below.
       if (!editor || keep) view.bake?.stop();
@@ -2115,7 +2115,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         const imported = (after.openings || []).some(o => (openingWalls.has(o.wall) || gableSections.has(o.section)) && o.model);
         const install = () => {
           if (!disposed && twin === owner && openingVersions.get(buildingId) === stamp) {
-            if (imported) { pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); restoreMode(); }
+            if (imported) { pieceVisibility?.restore({ keepHiddenPads: true }); restoreSelection(); focusStyle.restore(); restoreMode(); }
             const patched = installOpeningPatch(model, patch, keys, gableOnly ? { domains: entry.domains, gableOnly } : {});
             pendingOpeningWalls.delete(buildingId);
             pendingGableSections.delete(buildingId);
@@ -2812,7 +2812,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
         // Retain the preview's focus/unlit presentation throughout generation.
         // Restore canonical materials only for the short installation step.
-        pieceVisibility?.restore(); restoreSelection(); focusStyle.restore(); restoreMode();
+        pieceVisibility?.restore({ keepHiddenPads: true }); restoreSelection(); focusStyle.restore(); restoreMode();
         const allChildrenOnly = [...structuralPatches.values()].every(scope => scope.childrenOnly);
         const childPatchedObjects = [];
         for (const {id, scope, entry, patch} of patches) {
@@ -2909,7 +2909,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       view.ready = !disposed && !!twin;
       const stripGrassBlades = s => {
         if (!s?.look) return s || null;
-        const { type, cut, scale, fuzz, variation, density, seed, ...rest } = s.look.lawn || {};
+        const { type, cut, scale, fuzz, variation, density, seed, blades_near_ft, blades_far_ft, blades_per_sqft, width_mm, ...rest } = s.look.lawn || {};
         const look = { ...s.look };
         if (Object.keys(rest).length) look.lawn = rest; else delete look.lawn;
         const site = { ...s };
@@ -2971,7 +2971,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const reference = fingerprintScene(cold.root);
           // Suspend presentation without destroying its clones or starting an async
           // repaint. Nothing yields or renders until all exact references are restored.
-          pieceVisibility?.restore();
+          pieceVisibility?.restore({ keepHiddenPads: true });
           restoreMode();
           const objects = [], groups = new Map(), visibility = new Map();
           const reveal = (live, base) => {
@@ -3039,7 +3039,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const stopBake = editSpan(detail, 'bake_stop');
       view.bake?.stop();
       stopBake();
-      pieceVisibility?.restore();
+      pieceVisibility?.restore({ keepHiddenPads: true });
       let next;
       try { next = buildTwin(nextPlan, kit, tier, { showAnchors: !!view.showAnchors, viewing: !editor, previous: force ? null : twin, timing }); }
       finally { pieceVisibility?.apply(scene); }

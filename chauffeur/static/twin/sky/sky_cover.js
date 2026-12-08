@@ -355,11 +355,24 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
     const local=(x,z,out=[])=>{const dx=x/FT-pos[0],dy=-z/FT-pos[1];out[0]=dx*c+dy*s;out[1]=-dx*s+dy*c;return out;};
     const levels=b.levels||[],top=Math.max(0,...levels.map(l=>l.elevation+l.ceiling))*FT+base*FT;
     const footprint=buildingFootprint(b),corners=footprint.map(p=>point(...p,top/FT-base));
-    buildings.push({local,footprint,top,x0:Math.min(...corners.map(p=>p[0])),x1:Math.max(...corners.map(p=>p[0])),
+    let rect=null;
+    if(footprint.length===4){
+      let axisAligned=true,rx0=Infinity,rx1=-Infinity,ry0=Infinity,ry1=-Infinity;
+      for(let i=0;i<4;i++){
+        const a=footprint[i],d=footprint[(i+1)%4];
+        if(a[0]!==d[0]&&a[1]!==d[1]){axisAligned=false;break;}
+        if(a[0]<rx0)rx0=a[0];if(a[0]>rx1)rx1=a[0];if(a[1]<ry0)ry0=a[1];if(a[1]>ry1)ry1=a[1];
+      }
+      if(axisAligned)rect=[rx0,ry0,rx1,ry1];
+    }
+    buildings.push({local,pos0:pos[0],pos1:pos[1],c,s,footprint,rect,top,x0:Math.min(...corners.map(p=>p[0])),x1:Math.max(...corners.map(p=>p[0])),
       z0:Math.min(...corners.map(p=>p[2])),z1:Math.max(...corners.map(p=>p[2])),
       porches:(b.rooms||[]).filter(r=>r.kind==='porch').map(r=>r.polygon)});
     buildings.at(-1).porchBoxes=buildings.at(-1).porches.map(poly=>[
       Math.min(...poly.map(p=>p[0])),Math.min(...poly.map(p=>p[1])),Math.max(...poly.map(p=>p[0])),Math.max(...poly.map(p=>p[1]))]);
+    // Immutable world projections for exact below-all-roofs raster spans.
+    buildings.at(-1).worldFootprint=corners.map(p=>[p[0],p[2]]);
+    buildings.at(-1).worldPorches=buildings.at(-1).porches.map(poly=>poly.map(p=>{const q=point(...p,0);return [q[0],q[2]];}));
     corners.forEach(include);
     projectedPolygons.push([pos,angle,footprint,buildings.at(-1).porches]);
     part('interior',[corners,buildings.at(-1).porches,pos,angle,base],corners);
@@ -401,12 +414,84 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
   // A gate change can affect only those slab polygons, so include its exact
   // values in their part identity rather than dirtying the whole scene.
   for(const points of fallbackSlabs)part('outlineSlab',[points,bounds],points);
-  const grid=new Map(),cell=2;
-  for(let t=0;t<triangleEnd;t+=16)for(let x=Math.floor((triangles[t+11]-EDGE)/cell);x<=Math.floor((triangles[t+12]+EDGE)/cell);x++)
-    for(let z=Math.floor((triangles[t+13]-EDGE)/cell);z<=Math.floor((triangles[t+14]+EDGE)/cell);z++){
-      const key=x+':'+z;if(!grid.has(key))grid.set(key,[]);grid.get(key).push(t);
+  const invFT=1/FT;
+  for(const b of buildings)b.lowLimit=Math.min(b.top,minimumRoof)-EPS;
+  const cell=1;
+  const gx0=triangleEnd?Math.floor((bounds.x0-EDGE)/cell):0,gx1=triangleEnd?Math.floor((bounds.x1+EDGE)/cell):-1;
+  const gz0=triangleEnd?Math.floor((bounds.z0-EDGE)/cell):0,gz1=triangleEnd?Math.floor((bounds.z1+EDGE)/cell):-1;
+  const gw=gx1>=gx0?gx1-gx0+1:0,gh=gz1>=gz0?gz1-gz0+1:0;
+  const flatGrid=gw>0&&gh>0&&gw*gh<=262144?new Array(gw*gh):null;
+  const hitGrid=flatGrid?new Array(gw*gh):null;
+  const grid=flatGrid?null:new Map();
+  for(let t=0;t<triangleEnd;t+=16){
+    const x0=Math.floor((triangles[t+11]-EDGE)/cell),x1=Math.floor((triangles[t+12]+EDGE)/cell);
+    const z0=Math.floor((triangles[t+13]-EDGE)/cell),z1=Math.floor((triangles[t+14]+EDGE)/cell);
+    if(flatGrid){
+      for(let z=z0;z<=z1;z++){
+        const row=(z-gz0)*gw;
+        for(let x=x0;x<=x1;x++){
+          const idx=row+(x-gx0);
+          let list=flatGrid[idx];
+          if(!list){list=[];flatGrid[idx]=list;}
+          list.push(t);
+        }
+      }
+      const hx0=Math.floor((triangles[t+11]-1e-6)/cell),hx1=Math.floor((triangles[t+12]+1e-6)/cell);
+      const hz0=Math.floor((triangles[t+13]-1e-6)/cell),hz1=Math.floor((triangles[t+14]+1e-6)/cell);
+      for(let z=hz0;z<=hz1;z++){
+        const row=(z-gz0)*gw;
+        for(let x=hx0;x<=hx1;x++){
+          const idx=row+(x-gx0);
+          let list=hitGrid[idx];
+          if(!list){list=[];hitGrid[idx]=list;}
+          list.push(t);
+        }
+      }
+    } else {
+      for(let x=x0;x<=x1;x++)for(let z=z0;z<=z1;z++){
+        const key=x+':'+z;if(!grid.has(key))grid.set(key,[]);grid.get(key).push(t);
+      }
     }
-  const nearby=(x,z)=>grid.get(Math.floor(x/cell)+':'+Math.floor(z/cell))||EMPTY;
+  }
+  // Lazily built deduplicated roof-edge grid for fast below-roof open() queries.
+  // For y < minimumRoof - EPS, any point not covered in Pass 1 has height(t)===null
+  // on every roof triangle and sits below every roof edge, so only unique roof XZ
+  // edges can contribute to the outside EDGE ramp.
+  let edgeGrid=null;
+  function ensureEdgeGrid() {
+    if(edgeGrid||!flatGrid)return edgeGrid;
+    edgeGrid=new Array(gw*gh);
+    const seen=new Set(),buckets=new Array(gw*gh);
+    for(let t=0;t<triangleEnd;t+=16){
+      if(!triangles[t+10])continue;
+      for(let i=0;i<3;i++){
+        const a=t+i*3,b=t+((i+1)%3)*3;
+        let ax=triangles[a],az=triangles[a+2],bx=triangles[b],bz=triangles[b+2];
+        if(ax>bx||(ax===bx&&az>bz)){const tx=ax,tz=az;ax=bx;az=bz;bx=tx;bz=tz;}
+        const k=`${ax},${az},${bx},${bz}`;
+        if(seen.has(k))continue;
+        seen.add(k);
+        const minX=ax<bx?ax:bx,maxX=ax>bx?ax:bx,minZ=az<bz?az:bz,maxZ=az>bz?az:bz;
+        const ex0=Math.max(gx0,Math.floor((minX-EDGE)/cell)),ex1=Math.min(gx1,Math.floor((maxX+EDGE)/cell));
+        const ez0=Math.max(gz0,Math.floor((minZ-EDGE)/cell)),ez1=Math.min(gz1,Math.floor((maxZ+EDGE)/cell));
+        for(let z=ez0;z<=ez1;z++){
+          const row=(z-gz0)*gw;
+          for(let x=ex0;x<=ex1;x++){
+            const idx=row+(x-gx0);
+            let list=buckets[idx];
+            if(!list){list=[];buckets[idx]=list;}
+            list.push(ax,az,bx,bz,minX,maxX,minZ,maxZ);
+          }
+        }
+      }
+    }
+    for(let idx=0;idx<buckets.length;idx++)if(buckets[idx])edgeGrid[idx]=new Float64Array(buckets[idx]);
+    return edgeGrid;
+  }
+  const nearby=flatGrid?(x,z)=>{
+    const gx=Math.floor(x/cell)-gx0,gz=Math.floor(z/cell)-gz0;
+    return gx<0||gx>=gw||gz<0||gz>=gh?EMPTY:(flatGrid[gz*gw+gx]||EMPTY);
+  }:(x,z)=>grid.get(Math.floor(x/cell)+':'+Math.floor(z/cell))||EMPTY;
   function height(t,x,z) {
     if(x<triangles[t+11]-1e-6||x>triangles[t+12]+1e-6||z<triangles[t+13]-1e-6||z>triangles[t+14]+1e-6)return null;
     const ax=triangles[t],az=triangles[t+2],bx=triangles[t+3],bz=triangles[t+5],cx=triangles[t+6],cz=triangles[t+8];
@@ -416,7 +501,8 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
   }
   const roofHeight=(x,_y,z)=>{
     let top=-Infinity;
-    for(const t of nearby(x,z)){if(!triangles[t+10]||triangles[t+15]<=top)continue;const h=height(t,x,z);if(h!==null)top=Math.max(top,h);}
+    const list=nearby(x,z);
+    for(let idx=0,len=list.length;idx<len;idx++){const t=list[idx];if(!triangles[t+10]||triangles[t+15]<=top)continue;const h=height(t,x,z);if(h!==null)top=Math.max(top,h);}
     return top;
   };
   function inPorch(b,x,z) {
@@ -426,35 +512,115 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
     }
     return false;
   }
-  const interior=(x,y,z)=>{for(const b of buildings){
+  const interior=(x,y,z)=>{for(let bi=0,blen=buildings.length;bi<blen;bi++){
+    const b=buildings[bi];
     if(x<b.x0-1e-6||x>b.x1+1e-6||z<b.z0-1e-6||z>b.z1+1e-6)continue;
-    const p=b.local(x,z,localScratch);
-    if(!inPolygon(b.footprint,p[0],p[1])||inPorch(b,p[0],p[1]))continue;
+    const dx=x*invFT-b.pos0,dy=-z*invFT-b.pos1,lx=dx*b.c+dy*b.s,ly=-dx*b.s+dy*b.c;
+    const inside=b.rect?(lx>=b.rect[0]-1e-9&&lx<=b.rect[2]+1e-9&&ly>=b.rect[1]-1e-9&&ly<=b.rect[3]+1e-9):inPolygon(b.footprint,lx,ly);
+    if(!inside||(b.porches.length&&inPorch(b,lx,ly)))continue;
     // Below every roof (or the fallback indoor top), the exact roof ray test
     // cannot change the answer. This is most floor, furniture and wall data.
-    if(y<Math.min(b.top,minimumRoof)-EPS){record.lowInterior=true;return true;}
+    if(y<b.lowLimit){record.lowInterior=true;return true;}
     const roof=roofHeight(x,y,z),top=Number.isFinite(roof)?roof:b.top;
     if(y<top-EPS)return true;
   }return false;};
+  const lowRoofLimit=minimumRoof-EPS;
+  // Certified closed spans in world XZ, below lowLimit. The raster can fill
+  // these without repeating inPolygon for every texel. Porch holes are cut
+  // out; rows close to vertices and span boundaries defer to scalar open().
+  // No roof-edge ramp or corner sampling approximation is involved.
+  function interiorSpans(z,visit) {
+    if(this?.open!==open)return; // A custom sampler cannot use this proof.
+    const guard=1e-7;
+    const spans=poly=>{
+      const xs=[];
+      for(let i=0,j=poly.length-1;i<poly.length;j=i++){
+        const a=poly[j],b=poly[i];
+        if(Math.abs(z-a[1])<guard)return null;
+        if((a[1]>z)!==(b[1]>z)){
+          const dx=b[0]-a[0],dz=b[1]-a[1];
+          // inPolygon includes a 1e-9 ft perpendicular edge band. Project
+          // a conservative metre guard onto X, including shallow crossings.
+          xs.push({x:a[0]+dx*(z-a[1])/dz,guard:guard*Math.hypot(dx,dz)/Math.abs(dz)});
+        }
+      }
+      xs.sort((a,b)=>a.x-b.x);return xs;
+    };
+    for(const b of buildings){
+      if(z<b.z0||z>b.z1)continue;
+      const inside=spans(b.worldFootprint);if(!inside)continue;
+      const holes=[];let safe=true;
+      for(const poly of b.worldPorches){
+        const xs=spans(poly);if(!xs){safe=false;break;}
+        for(let i=0;i+1<xs.length;i+=2)holes.push([xs[i].x-xs[i].guard,xs[i+1].x+xs[i+1].guard]);
+      }
+      if(!safe)continue;
+      holes.sort((a,b)=>a[0]-b[0]);
+      for(let i=0;i+1<inside.length;i+=2){
+        let lo=inside[i].x+inside[i].guard;const hi=inside[i+1].x-inside[i+1].guard;
+        for(const [a,d] of holes){
+          if(d<=lo)continue;if(a>=hi)break;
+          if(a>lo)visit(lo,Math.min(a,hi),b.lowLimit);
+          lo=Math.max(lo,d);if(lo>=hi)break;
+        }
+        if(lo<hi)visit(lo,hi,b.lowLimit);
+      }
+    }
+  }
   function open(x,y,z,roofFace=false,withSlabs=true) {
     record.lowInterior=false;
     if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(z))return 0;
     if(roofFace)return 1;
     if(y>=bounds.top-EPS||x<bounds.x0-EDGE||x>bounds.x1+EDGE||z<bounds.z0-EDGE||z>bounds.z1+EDGE)return 1;
     if(interior(x,y,z))return 0;
-    if(withSlabs)for(const slab of slabs)if(y<slab.height-EPS&&inSlab(slab,x,z))return 0;
-    let distance=EDGE;
-    for(const t of nearby(x,z,withSlabs)) {
+    if(withSlabs&&slabs.length)for(let si=0;si<slabs.length;si++){const slab=slabs[si];if(y<slab.height-EPS&&inSlab(slab,x,z))return 0;}
+    if(flatGrid&&y<lowRoofLimit){
+      const gx=Math.floor(x/cell)-gx0,gz=Math.floor(z/cell)-gz0;
+      if(gx<0||gx>=gw||gz<0||gz>=gh)return 1;
+      const cellIdx=gz*gw+gx;
+      const hits=hitGrid[cellIdx];
+      if(hits){
+        for(let idx=0,len=hits.length;idx<len;idx++){
+          const t=hits[idx];
+          if(!withSlabs&&!triangles[t+10])continue;
+          if(y>=triangles[t+15]-EPS)continue;
+          if(x<triangles[t+11]-1e-6||x>triangles[t+12]+1e-6||z<triangles[t+13]-1e-6||z>triangles[t+14]+1e-6)continue;
+          const h=height(t,x,z);
+          if(h!==null&&y<h-EPS)return 0;
+        }
+      }
+      const edges=(edgeGrid||ensureEdgeGrid())[cellIdx];
+      if(!edges)return 1;
+      let distance=EDGE;
+      for(let e=0,elen=edges.length;e<elen;e+=8){
+        if(x<edges[e+4]-distance||x>edges[e+5]+distance||z<edges[e+6]-distance||z>edges[e+7]+distance)continue;
+        distance=Math.min(distance,distanceToEdge(x,z,edges[e],edges[e+1],edges[e+2],edges[e+3],distance));
+      }
+      return Math.max(0,Math.min(1,distance/EDGE));
+    }
+    const list=nearby(x,z),len=list.length;
+    if(!len)return 1;
+    for(let idx=0;idx<len;idx++) {
+      const t=list[idx];
       if(!withSlabs&&!triangles[t+10])continue;
       if(y>=triangles[t+15]-EPS)continue;
-      if(x<triangles[t+11]-EDGE||x>triangles[t+12]+EDGE||z<triangles[t+13]-EDGE||z>triangles[t+14]+EDGE)continue;
+      if(x<triangles[t+11]-1e-6||x>triangles[t+12]+1e-6||z<triangles[t+13]-1e-6||z>triangles[t+14]+1e-6)continue;
       const h=height(t,x,z);
       if(h!==null&&y<h-EPS)return 0;
-      if(h!==null||!triangles[t+10])continue; // A roof never covers its own upward face.
+    }
+    let distance=EDGE;
+    for(let idx=0;idx<len;idx++) {
+      const t=list[idx];
+      if(!triangles[t+10]||y>=triangles[t+15]-EPS)continue;
+      const pad=distance+1e-6;
+      if(x<triangles[t+11]-pad||x>triangles[t+12]+pad||z<triangles[t+13]-pad||z>triangles[t+14]+pad)continue;
+      if(x>=triangles[t+11]-1e-6&&x<=triangles[t+12]+1e-6&&z>=triangles[t+13]-1e-6&&z<=triangles[t+14]+1e-6&&height(t,x,z)!==null)continue;
       for(let i=0;i<3;i++){
         const a=t+i*3,b=t+((i+1)%3)*3;
         if(y>=Math.max(triangles[a+1],triangles[b+1])-EPS)continue;
-        distance=Math.min(distance,distanceToEdge(x,z,triangles[a],triangles[a+2],triangles[b],triangles[b+2],distance));
+        const ax=triangles[a],az=triangles[a+2],bx=triangles[b],bz=triangles[b+2];
+        if(x<(ax<bx?ax:bx)-distance||x>(ax>bx?ax:bx)+distance||z<(az<bz?az:bz)-distance||z>(az>bz?az:bz)+distance)continue;
+        distance=Math.min(distance,distanceToEdge(x,z,ax,az,bx,bz,distance));
       }
     }
     // The ramp is OUTSIDE the eave: everything physically covered stays dry.
@@ -737,7 +903,7 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
     return {distance:covered?-best:best,top:covered?top-EPS:(best<.9&&Number.isFinite(bestTop)?bestTop-EPS:HEIGHT_NONE)};
   }
   const staticKey=JSON.stringify(staticParts),key=staticKey+'|'+JSON.stringify(dynamicParts);
-  const cover={key,staticKey,bounds,open,slabOpen,staticOpen:(x,y,z,roofFace)=>open(x,y,z,roofFace,false),interior,roofHeight,coverTop,heightField,coverSignedDistance,clipEdges:buildCoverEdges,edgeSteps:buildCoverEdgeSteps,blocked:(x,y,z)=>open(x,y,z)===0};
+  const cover={key,staticKey,bounds,open,slabOpen,staticOpen:(x,y,z,roofFace)=>open(x,y,z,roofFace,false),interior,interiorSpans,roofHeight,coverTop,heightField,coverSignedDistance,clipEdges:buildCoverEdges,edgeSteps:buildCoverEdgeSteps,blocked:(x,y,z)=>open(x,y,z)===0};
   // minimumRoof is only a lower-bound shortcut: below it every roof ray is
   // above the receiver. Changing it cannot change interior's final answer.
   // bounds encloses triangle cover, interior tops and ramps. Exceptional
@@ -1214,7 +1380,8 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     }
     for(let node=o;node;node=node.parent)if(node.userData.fixtureModel)return;
     if(o.userData.fixtureModelBatch)return;
-    if(!o.isMesh||!o.geometry?.attributes.position||o.layers.isEnabled(31))return;
+    if(typeof o.userData.setSkyCover==='function')o.userData.setSkyCover(cover);
+    if(!o.isMesh||!o.geometry?.attributes.position||o.layers.isEnabled(31)||o.userData.grassField)return;
     let g=o.geometry;
     const instanceExposure=o.userData.weatherInstanceColor?o.instanceColor:null;
     // Key on where the vertices actually land: a yard built unparented with

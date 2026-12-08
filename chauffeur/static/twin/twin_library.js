@@ -460,6 +460,7 @@ export function kitMaterial(role, kit, tier) {
     textures.clear();
     material.needsUpdate = true;
     settle();
+    if (!disposed) material.dispatchEvent({ type: 'texturesattached' });
   };
   for (const [property, pattern] of [['map', /_diff_/], ['normalMap', /_nor_gl_/], ['roughnessMap', /_rough_/]]) {
     if (tier === 'low' && property !== 'map') continue;
@@ -482,6 +483,7 @@ export function kitMaterial(role, kit, tier) {
           material[property] = texture;
           if (property === 'map') material.color.set(role === 'granite' ? ref.color || '#3b3d40' : ref.tint ? ref.color || '#ffffff' : '#ffffff');
           material.needsUpdate = true;
+          if (!disposed) material.dispatchEvent({ type: 'texturesattached' });
         }
         completions.delete(resolve);
         resolve();

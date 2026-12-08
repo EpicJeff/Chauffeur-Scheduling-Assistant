@@ -393,6 +393,10 @@ await test('clay_cutout_keeps_alpha_test_texture_side_glass_water_and_grass_hook
     const grassWireShader={uniforms:{},vertexShader:THREE.ShaderLib.basic.vertexShader,fragmentShader:THREE.ShaderLib.basic.fragmentShader};
     blades.material.onBeforeCompile(grassWireShader,{});
     assert.ok(grassWireShader.vertexShader.includes('grassScale'),'wireframe grass keeps blade geometry');
+    // The basic shader only includes beginnormal_vertex with an env map or
+    // skinning, so the field placement must sit outside it.
+    const wireMain=grassWireShader.vertexShader.slice(grassWireShader.vertexShader.indexOf('void main() {'));
+    assert.ok(wireMain.indexOf('uvec2 grassCellId')>=0&&wireMain.indexOf('uvec2 grassCellId')<wireMain.indexOf('#if'),'wireframe grass places clumps before any conditional chunk');
     assert.equal(overlay.material,overlaySrc);assert.equal(proxy.material,pickSrc);
     // Restore returns exact original material objects and shadow flags.
     modes.restore();

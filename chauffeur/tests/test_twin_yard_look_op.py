@@ -30,7 +30,7 @@ def test_merge_clear_replace_batch_and_input_unchanged():
     assert words == 'Changed the lawn look.'
     assert base == original
     changed, _ = ops.apply(changed, operation(values={'scale': 99, 'cut': None}))
-    assert changed['site']['look']['lawn'] == {'tint': '#abcdef', 'scale': 2}
+    assert changed['site']['look']['lawn'] == {'tint': '#abcdef', 'width_mm': 12}
     changed, words = ops.apply(changed, operation('water', {'waves': .8}))
     assert words == 'Changed the water look.'
     changed, _ = ops.apply(changed, operation(replace=True))
@@ -68,6 +68,29 @@ def test_refusals_are_plain_and_atomic():
     assert base == before
 
 
+def test_distance_pair_clamp_auto_and_round_trip():
+    near, far = 'blades_near_ft', 'blades_far_ft'
+    base = model()
+    changed, _ = ops.apply(base, operation(values={near: 200, far: 10}))
+    assert changed['site']['look']['lawn'] == {near: 200, far: 300}
+    assert twin_model.normalize(changed)[0]['site']['look'] == changed['site']['look']
+    assert twin_plan.normalize(bridge.flatten(changed))[0]['site']['look'] == changed['site']['look']
+    cleared, _ = ops.apply(changed, operation(values={near: None, far: None}))
+    assert 'look' not in cleared['site']
+    for values in ({near: 10}, {far: 80}, {near: None, far: 80}, {near: 10, far: None}):
+        try:
+            ops.apply(changed, operation(values=values))
+        except ops.Refused:
+            pass
+        else:
+            raise AssertionError(f'accepted incomplete distance pair: {values}')
+    assert 'look' not in base['site']
+    for a, b, want_a, want_b in ((9.2, 13.8, 9.2, 13.8), (9.3, 10, 9.3, 14),
+                                (9.4, 14.1, 9.4, 14.1), (12.345, 20.678, 12.3, 20.7)):
+        rounded, _ = ops.apply(base, operation(values={near: a, far: b}))
+        assert rounded['site']['look']['lawn'] == {near: want_a, far: want_b}
+
+
 def test_replace_requires_a_boolean_and_refuses_atomically():
     base, _ = ops.apply(model(), operation(values={'cut': .7, 'seed': 42}))
     before = copy.deepcopy(base)
@@ -83,7 +106,7 @@ def test_replace_requires_a_boolean_and_refuses_atomically():
                 raise AssertionError(f'Invalid replace accepted: {replace!r}')
             assert base == before
     changed, _ = ops.apply(base, operation(values={'scale': 1.5}, replace=False))
-    assert changed['site']['look']['lawn'] == {'cut': .7, 'seed': 42, 'scale': 1.5}
+    assert changed['site']['look']['lawn'] == {'cut': .7, 'seed': 42, 'width_mm': 4.5}
     cleared, _ = ops.apply(base, operation(replace=True))
     assert 'look' not in cleared['site']
 
