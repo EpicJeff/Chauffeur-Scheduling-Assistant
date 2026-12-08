@@ -1492,13 +1492,14 @@ def memory(action='remember', text='', kind='preference', phrase='', entity_ids=
                                 memory_id=memory_id, acting_member=acting_member, source=source or 'chat')
 
 
-def report_gap(what_was_asked='', what_was_missing='', kind='cannot', asked='', prior='',
+def report_gap(what_was_asked='', what_was_missing='', kind='cannot', asked='', prior='', tried='',
                acting_member=None, voice_context=None, source=None, focus_key=None, spoken=False):
     """The model's note of a gap (services/argyle_gaps.py). `asked` and `prior` are the
     router's: the person's words and Argyle's last answer, never the model's claim."""
     from services import argyle_gaps
     return argyle_gaps.report(what_was_asked=what_was_asked, what_was_missing=what_was_missing, kind=kind,
-                              asked=asked, prior=prior, acting_member=acting_member, source=source or 'chat')
+                              asked=asked, prior=prior, acting_member=acting_member, source=source or 'chat',
+                              tried=tried)
 
 
 def announce_to_room(room: str, message: str, recipient_name: str = None,
@@ -5796,13 +5797,14 @@ def get_available_tools() -> List[Dict]:
         },
         {
             "name": "report_gap",
-            "description": "Notes a gap for the family's developer. Call it BEFORE you tell a person you cannot do something, that no tool covers it, or that you do not know how (kind=cannot); when a person says your last answer was wrong (kind=wrong); or when you could only answer part of what was asked (kind=unhelpful). what_was_asked in their words, what_was_missing: the tool, data or ability you lacked. Then tell the person plainly that you cannot do it yet and that it is noted. Never say you cannot without calling this first.",
+            "description": "Notes a gap for the family's developer. Most requests have no tool of their own: first try to solve it from the schedule, people, list and card tools. Call it only when that truly fails and BEFORE you tell a person you cannot do something (kind=cannot, saying in tried what you called); when a person says your last answer was wrong (kind=wrong); or when you could only answer part of what was asked (kind=unhelpful). what_was_asked in their words, what_was_missing: the tool, data or ability you lacked. Then tell the person plainly that you cannot do it yet and that it is noted. Never say you cannot without calling this first.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "kind": {"type": "string", "enum": ["cannot", "wrong", "unhelpful"]},
                     "what_was_asked": {"type": "string", "description": "What the person wanted, in their words."},
-                    "what_was_missing": {"type": "string", "description": "The tool, data or ability you lacked, or what was wrong."}
+                    "what_was_missing": {"type": "string", "description": "The tool, data or ability you lacked, or what was wrong."},
+                    "tried": {"type": "string", "description": "For kind=cannot: the tools you called and what they returned that fell short. Read the schedule and people tools before giving up."}
                 },
                 "required": ["kind", "what_was_missing"]
             }

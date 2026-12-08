@@ -266,11 +266,22 @@ CRITICAL INSTRUCTIONS FOR TRIP PLANNING:
     if _chat_board and _board_shown_at and _board_shown_at >= time.time() - 7 * 86400:
         system_prompt += (f'\nBoard in this chat: "{_chat_board["title"]}" ({len(_chat_board["options"])} {_chat_board["noun"]}). '
                           'For more or different options on it use board_find_more.\n')
-    system_prompt += ("WHEN YOU CANNOT: before you tell anyone you cannot do something, that nothing covers it, or "
-                      "that you do not know how, call report_gap(kind='cannot') with their words and what was "
-                      "missing, then say plainly that you cannot do it yet and that it is noted. When a person says "
-                      "your last answer was wrong, call report_gap(kind='wrong') and answer again from the tools. "
-                      "Never say you cannot without that call.\n")
+    # SOLVE IT BEFORE SAYING NO. 2026-12-08: "navigate to the volleyball practice" was noted
+    # as a gap although the event, its place and a maps link were all within reach. Most
+    # asks have no tool of their own; tools/argyle_eval.py measures this rule.
+    system_prompt += ("SOLVE IT BEFORE YOU SAY NO: most requests have no tool of their own; solve them by "
+                      "combining the tools you have. Work out (1) what the person wants done, (2) what data "
+                      "it needs and which tool reads it: the schedule tools (get_calendar_events, "
+                      "get_drive_digest) hold every event with its place, time, passengers, driver and car; "
+                      "an event named loosely ('the orchestra', 'Pip's practice', 'the 2 o'clock') is found "
+                      "by reading the schedule, never by asking for its exact name and never with the house "
+                      "tool; (3) what you can hand back: the answer itself, a card (compose_card), a message "
+                      "sent as the speaker, or a phone action when a tool offers one. You already know today's "
+                      "date and who is speaking; never ask for either. Only when the data truly does not "
+                      "exist, call report_gap(kind='cannot') with what you tried, then say plainly what you "
+                      "could not do and that it is noted. Never say you cannot without that call. When a "
+                      "person says your last answer was wrong, call report_gap(kind='wrong') and answer "
+                      "again from the tools.\n")
     system_prompt += ("When a parent or adult corrects you (what a word means, which thing they meant, how to "
                       "answer) or says 'remember', call memory(action='remember') in the same turn, unasked, and "
                       "say what you remembered; a child's correction is answered, never stored.\n")
@@ -709,6 +720,10 @@ sending or claiming, and never pass from_member/member_name for them.
         return (func_name in TERMINAL_ACTION_TOOLS and isinstance(res, dict)
                 and res.get("status") == "success" and bool(res.get("message")))
 
+    # The person in the chat is who a message is from when the model leaves it out
+    # (the eval saw the lite model ask "who is this from?" of a signed-in parent).
+    _speaker_name = ((acting_member or {}).get('name') if (acting_member or {}).get('id') and not driver
+                     and not access.is_house(acting_member) else None)
     executed_results = {}
     control_held = None
 
@@ -1034,14 +1049,14 @@ sending or claiming, and never pass from_member/member_name for them.
                     # sender_driver_id: only trusted in PWA driver chat.
                     res = send_family_message(args.get("message_text", ""),
                                               sender_driver_id=driver_id if driver else None,
-                                              from_member=args.get("from_member"))
+                                              from_member=args.get("from_member") or _speaker_name)
                     if res.get("message"): agent_message = res["message"]
                 elif func_name == "send_direct_message":
                     from services.agent_tools_v2 import send_direct_message
                     res = send_direct_message(args.get("recipient_name", ""),
                                               args.get("message_text", ""),
                                               sender_driver_id=driver_id if driver else None,
-                                              from_member=args.get("from_member"))
+                                              from_member=args.get("from_member") or _speaker_name)
                     if res.get("message"): agent_message = res["message"]
                 elif func_name in ("make_request", "get_requests", "answer_request"):
                     from services import agent_tools_v2 as _atv2
@@ -1162,7 +1177,7 @@ sending or claiming, and never pass from_member/member_name for them.
                                            args.get("message", ""),
                                            recipient_name=args.get("recipient_name"),
                                            sender_driver_id=driver_id if driver else None,
-                                           from_member=args.get("from_member"))
+                                           from_member=args.get("from_member") or _speaker_name)
                     if res.get("message"): agent_message = res["message"]
                 elif func_name == "get_family_messages":
                     from services.agent_tools_v2 import get_family_messages
