@@ -85,7 +85,9 @@ def validate(card_id, params=None):
         raise ValueError('Card parameters must be an object.')
     extra = sorted(set(params) - set(meta['params']))
     if extra:
-        raise ValueError(f"The {card_id} card takes no {', '.join(extra)}.")
+        accepted = ("it takes: " + ', '.join(sorted(meta['params']))
+                    if meta['params'] else "it takes no parameters")
+        raise ValueError(f"The {card_id} card takes no {', '.join(extra)}; {accepted}.")
     clean = {}
     for name, spec in meta['params'].items():
         value = _clean_value(card_id, name, spec, params.get(name))

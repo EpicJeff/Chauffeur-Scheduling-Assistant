@@ -25,11 +25,11 @@ class TimeoutTests(unittest.TestCase):
     def test_timeout_rotates_and_next_turn_skips_sick_model(self):
         seen = []
         def provider(*args, **kwargs):
-            seen.append(args[3])
-            if args[3] == 'gemini-a-flash-lite':
+            seen.append(args[0])
+            if args[0] == 'gemini-a-flash-lite':
                 raise RuntimeError('Gemini request failed: The read operation timed out')
             return {'message': 'Hello'}
-        with patch.object(agent_router, '_call_llm_json', provider):
+        with patch.object(agent_router, 'call_model', provider):
             self.assertEqual(self.call()['message'], 'Hello')
             self.assertEqual(self.call()['message'], 'Hello')
         self.assertEqual(seen, ['gemini-a-flash-lite', 'gemini-b-flash-lite', 'gemini-b-flash-lite'])
@@ -38,9 +38,9 @@ class TimeoutTests(unittest.TestCase):
         model_pools.note_failure('gemini-a-flash-lite', 'HTTP 503')
         marker = app_voice.current.set(SimpleNamespace(remaining=lambda: 30))
         self.addCleanup(app_voice.current.reset, marker)
-        with patch.object(agent_router, '_call_llm_json', return_value={'message': 'Hello'}) as provider:
+        with patch.object(agent_router, 'call_model', return_value={'message': 'Hello'}) as provider:
             self.call()
-        self.assertEqual(provider.call_args.args[3], 'gemini-b-flash-lite')
+        self.assertEqual(provider.call_args.args[0], 'gemini-b-flash-lite')
         self.assertLessEqual(provider.call_args.kwargs['timeout_s'], 10)
         self.assertEqual(provider.call_args.kwargs['transient_retries'], 0)
         self.assertNotIn('gemma-slow', model_pools.models_for('interactive'))
@@ -53,18 +53,18 @@ class TimeoutTests(unittest.TestCase):
             self.assertEqual(kwargs['transient_retries'], 0)
             clock[0] += kwargs['timeout_s']
             raise RuntimeError('The read operation timed out')
-        with patch.object(agent_router, '_call_llm_json', provider), \
+        with patch.object(agent_router, 'call_model', provider), \
                 patch('services.agent_router.time.monotonic', lambda: clock[0]):
             result = self.call()
         self.assertTrue(result['transient'])
         self.assertEqual(timeouts, [60, 40])
 
     def test_returned_timeout_recovers_but_credentials_do_not_retry(self):
-        with patch.object(agent_router, '_call_llm_json', side_effect=[
+        with patch.object(agent_router, 'call_model', side_effect=[
                 {'error': 'Request timeout'}, {'message': 'Recovered'}]) as provider:
             self.assertEqual(self.call()['message'], 'Recovered')
             self.assertEqual(provider.call_count, 2)
-        with patch.object(agent_router, '_call_llm_json', side_effect=RuntimeError('HTTP 401 invalid API key')) as provider:
+        with patch.object(agent_router, 'call_model', side_effect=RuntimeError('HTTP 401 invalid API key')) as provider:
             self.assertIn('401', self.call()['error'])
             self.assertEqual(provider.call_count, 1)
 
@@ -73,13 +73,13 @@ class TimeoutTests(unittest.TestCase):
             raise app_voice.Stopped('Cancelled')
         marker = app_voice.current.set(SimpleNamespace(remaining=stopped))
         self.addCleanup(app_voice.current.reset, marker)
-        with patch.object(agent_router, '_call_llm_json') as provider:
+        with patch.object(agent_router, 'call_model') as provider:
             with self.assertRaises(app_voice.Stopped):
                 self.call()
             provider.assert_not_called()
 
     def test_exhausted_timeouts_report_temporary_failure_in_chat(self):
-        with patch.object(agent_router, '_call_llm_json', side_effect=RuntimeError('The read operation timed out')):
+        with patch.object(agent_router, 'call_model', side_effect=RuntimeError('The read operation timed out')):
             result = agent_router.process_agent_request('What is on the calendar?', source='family')
         self.assertEqual(result['status'], 'error')
         self.assertIn('overloaded', result['message'])

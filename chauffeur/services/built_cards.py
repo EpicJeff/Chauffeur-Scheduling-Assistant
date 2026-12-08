@@ -155,7 +155,7 @@ def _only(obj, allowed, what):
         raise ValueError(f'{what[0].upper() + what[1:]} must be an object.')
     extra = sorted(set(obj) - set(allowed))
     if extra:
-        raise ValueError(f"{what[0].upper() + what[1:]} takes no {', '.join(extra)}.")
+        raise ValueError(f"{what[0].upper() + what[1:]} takes no {', '.join(extra)}; it takes: {', '.join(sorted(allowed))}.")
     return obj
 
 

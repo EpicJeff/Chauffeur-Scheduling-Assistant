@@ -68,9 +68,10 @@ def _noise(message):
     return any(n in m for n in NOISE)
 
 
-def record(kind, asked='', source='', acting_member=None, tool='', message='', detail='', prior='', tried=''):
+def record(kind, asked='', source='', acting_member=None, tool='', message='', detail='', prior='', tried='', *, persist=True):
     """One gap, deduplicated by what it is: the same tool failing the same way, or the
-    same thing being asked for that nothing covers, counts up instead of piling up."""
+    same thing being asked for that nothing covers, counts up instead of piling up.
+    persist=False builds a preview without reading or writing stored gaps."""
     try:
         if kind not in KINDS:
             return None
@@ -78,7 +79,7 @@ def record(kind, asked='', source='', acting_member=None, tool='', message='', d
             return None
         key = f"{kind}|{tool}|{_norm(message or detail or asked)}"
         now = time.time()
-        rows = storage.get_argyle_gaps()
+        rows = storage.get_argyle_gaps() if persist else []
         for row in rows:
             if row.get('fingerprint') == key and row.get('status') != 'dismissed':
                 patch = {'count': int(row.get('count') or 1) + 1, 'last_at': now, 'asked': asked or row.get('asked'),
@@ -97,6 +98,8 @@ def record(kind, asked='', source='', acting_member=None, tool='', message='', d
                'message': str(message or '')[:500], 'detail': str(detail or '')[:1000], 'prior': str(prior or '')[:500],
                'tried': str(tried or '')[:500],
                'first_at': now, 'last_at': now, 'count': 1, 'fixed_version': ''}
+        if not persist:
+            return row
         storage.add_argyle_gap(row)
         logger.info(f"[gaps] {kind} recorded ({source or '?'}): {row['message'] or row['asked']}")
         return row
@@ -137,9 +140,10 @@ def record_turn(asked='', source='', acting_member=None, executed_results=None, 
 
 
 def report(what_was_asked='', what_was_missing='', kind='cannot', asked='', prior='', acting_member=None, source='',
-           tried=''):
+           tried='', *, persist=True):
     """The model's own note. `asked` and `prior` come from the router; `tried` is the model's
-    account of the tools it used before giving up, so a developer sees why they fell short."""
+    account of the tools it used before giving up, so a developer sees why they fell short.
+    The router previews reports with persist=False until its one retry is resolved."""
     kind = kind if kind in ('cannot', 'wrong', 'unhelpful') else 'cannot'
     missing = ' '.join(str(what_was_missing or '').split())
     said = asked or what_was_asked
@@ -147,7 +151,7 @@ def report(what_was_asked='', what_was_missing='', kind='cannot', asked='', prio
         return {'status': 'error', 'message': 'Say what was asked and what was missing.'}
     row = record(kind, asked=said, source=source, acting_member=acting_member, tool='',
                  message=missing or said, detail=what_was_asked, prior=prior,
-                 tried=' '.join(str(tried or '').split()))
+                 tried=' '.join(str(tried or '').split()), persist=persist)
     if not row:
         return {'status': 'error', 'message': 'I could not note that.'}
     # `message` is what the person may read: the router shows a tool's message as the

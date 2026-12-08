@@ -57,6 +57,16 @@ class ComposeCardTests(unittest.TestCase):
         malformed['buttons'] = [{'kind': 'propose', 'label': 'Propose', 'action_type': [], 'summary': 'Change'}]
         self.assertEqual(tools.handle_compose_card({**self.args, 'card': malformed})['status'], 'error')
 
+    def test_unknown_fields_name_the_allowed_fields(self):
+        result = tools.handle_compose_card({**self.args, 'card': {**full_card(), 'times': []}})
+        self.assertEqual(result['status'], 'error')
+        self.assertIn('takes no times; it takes: buttons, header, parts, sources.', result['message'])
+        from services import app_cards
+        with self.assertRaisesRegex(ValueError, 'takes no times; it takes: event_id, leg_id'):
+            app_cards.validate('drive', {'times': []})
+        with self.assertRaisesRegex(ValueError, 'takes no times; it takes no parameters'):
+            app_cards.validate('tasks', {'times': []})
+
     def test_terminal_router_and_dm_message(self):
         def model(prompt, offered, system):
             self.assertIn('compose_card', [t['name'] for t in offered])
