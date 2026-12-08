@@ -29,7 +29,7 @@ sys.path.insert(0, ROOT)
 from services import built_cards  # noqa: E402
 
 NOW = datetime(2026, 12, 8, 16, 12)
-FAMILY = {'m_alex', 'm_sam'}
+FAMILY = {'m_robin', 'm_sam'}
 
 
 def full_card():
@@ -39,12 +39,12 @@ def full_card():
                     {'tool': 'list_chores', 'args': {}}],
         'parts': [
             {'type': 'number', 'value': '142 mi', 'caption': 'driven this week', 'bind': '0:totals.miles'},
-            {'type': 'facts', 'rows': [{'label': 'Alex', 'value': '9 legs', 'member': 'm_alex'}],
+            {'type': 'facts', 'rows': [{'label': 'Robin', 'value': '9 legs', 'member': 'm_robin'}],
              'each': {'from': '0:drivers', 'label': 'name', 'value': 'legs', 'member': 'member_id'}},
             {'type': 'list', 'items': [{'text': 'Empty the dishwasher', 'ref': {'kind': 'chore', 'id': 'c1'}}],
              'each': {'from': '1:chores', 'text': 'title', 'ref_kind': 'chore', 'ref_id': 'id'}},
             {'type': 'times', 'rows': [{'time': '3:40', 'title': 'Leave for practice'}]},
-            {'type': 'people', 'members': ['m_alex', 'm_sam']},
+            {'type': 'people', 'members': ['m_robin', 'm_sam']},
             {'type': 'image', 'source': 'avatar', 'id': 'm_sam'},
             {'type': 'note', 'text': 'Thursday is the busiest day.'},
         ],
@@ -160,7 +160,7 @@ def test_resolve():
     before = copy.deepcopy(card)
     results = [
         {'totals': {'miles': 151}, 'drivers': [
-            {'name': 'Alex', 'legs': 10, 'member_id': 'm_alex'},
+            {'name': 'Robin', 'legs': 10, 'member_id': 'm_robin'},
             {'name': 'Sam', 'legs': 2, 'member_id': '<bad id>'}]},
         {'chores': [{'title': f'Chore {i}', 'id': f'c{i}'} for i in range(30)]
          + [{'title': '<img src=x>', 'id': 'z'}]},
@@ -170,7 +170,7 @@ def test_resolve():
     assert card == before, 'resolve mutated its input'
     assert fresh['as_of'] == '2026-12-09T07:00:00'
     assert fresh['parts'][0]['value'] == '151'
-    assert fresh['parts'][1]['rows'] == [{'label': 'Alex', 'value': '10', 'member': 'm_alex'},
+    assert fresh['parts'][1]['rows'] == [{'label': 'Robin', 'value': '10', 'member': 'm_robin'},
                                          {'label': 'Sam', 'value': '2'}]
     items = fresh['parts'][2]['items']
     assert len(items) == built_cards.MAX_ITEMS
