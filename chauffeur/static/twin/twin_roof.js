@@ -275,19 +275,18 @@ export function tuckedSections(sections, levels, authored = sections) {
   };
   let result = sections;
   sections.forEach((section, i) => {
-    if (!memberships[i]) return;
     const cuts = [];
     sections.forEach((other, j) => {
-      if (i === j || sameRoof(section, other)
-          || memberships[i] !== memberships[j]
-          || !boundsOverlap(rects[i], rects[j])) return;
-      const outline = rectangle(authored[j].rect).map(p => roofPoint(authored[j], p));
+      if (i === j || !boundsOverlap(rects[i], rects[j])) return;
+      const dormerClip = isDormerOf(section, other);
+      if (!dormerClip && (!memberships[i] || sameRoof(section, other) || memberships[i] !== memberships[j])) return;
+      const outline = dormerClip ? null : rectangle(authored[j].rect).map(p => roofPoint(authored[j], p));
       for (const face of getFaces(section)) for (const upper of getFaces(other)) {
         const delta = difference(upper.plane, face.plane);
         // Equal surfaces retain the existing coplanar ownership rule.
         delta[2] -= EPS;
         let polygon = clip(face.polygon, delta);
-        for (const line of [...insideEdges(upper.polygon), ...insideEdges(outline)]) polygon = clip(polygon, line);
+        for (const line of [...insideEdges(upper.polygon), ...(outline ? insideEdges(outline) : [])]) polygon = clip(polygon, line);
         if (polygon.length) cuts.push(polygon);
       }
     });
@@ -301,6 +300,18 @@ export function tuckedSections(sections, levels, authored = sections) {
 }
 
 const recordOwner = section => section.roof || section.id;
+/** True when section is a dormer hosted on other. The dormer is always the one
+ * trimmed by its parent; the parent is never cut by its dormer. */
+export function isDormerOf(section, other) {
+  if (!section || !other || section === other || other.dormer_of) return false;
+  if (section.dormer_of) {
+    if (section.roof) return recordOwner(other) === section.roof;
+    return Array.isArray(section.dormer_of) && Array.isArray(other.rect)
+      && section.dormer_of.every((v, i) => Math.abs(v - other.rect[i]) <= 1e-3);
+  }
+  return !!(section.roof && section.roof !== section.id && other.id === section.roof
+    && !isSupported(section) && !isSupported(other));
+}
 const mitrePlans = new WeakMap(), derivedMitrePlans = new WeakMap(), roofSources = new WeakMap();
 const roofSource = section => roofSources.get(section) || section;
 function roofCopy(section, fields = {}) {
@@ -578,7 +589,8 @@ export function roofSolids(sections, { cutters = sections, interior = () => [], 
   const rects = cutters.map(bounds), candidates = new Map();
   for (const section of sections) {
     const rect = bounds(section), supported = isSupported(section);
-    const others = cutters.filter((other, i) => section !== other && !sameRoof(section, other)
+    const others = cutters.filter((other, i) => section !== other
+      && (!sameRoof(section, other) || isDormerOf(section, other))
       && (supported || !isSupported(other)) && boundsOverlap(rect, rects[i]));
     if (others.length) candidates.set(section, others);
   }
@@ -590,7 +602,8 @@ function solidPieces(face, section, pieces, faces, { interior, thickness, sameRo
   const rect = polygonBounds(face.polygon);
   for (const other of faces) {
     const cutterSection = other.owner;
-    if (section === cutterSection || sameRoof(section, cutterSection)
+    const dormerClip = isDormerOf(section, cutterSection);
+    if (section === cutterSection || (!dormerClip && sameRoof(section, cutterSection))
         || (!isSupported(section) && isSupported(cutterSection))) continue;
     if (!boundsOverlap(rect, other.bounds)) continue;
     const delta = difference(other.plane, face.plane);
@@ -598,6 +611,13 @@ function solidPieces(face, section, pieces, faces, { interior, thickness, sameRo
     if (samePlane(other.plane, face.plane)) continue;
     const below = clip(other.polygon, delta);
     if (!below.length) continue;
+    if (dormerClip) {
+      // Nothing of a dormer survives below its parent roof's top surface
+      // (inside walls, in the slab, or under the parent's overhang).
+      pieces = pieces.flatMap(piece => subtract(piece, below, removed));
+      if (!pieces.length) break;
+      continue;
+    }
     const depth = isSupported(cutterSection) ? cutterSection.thickness_ft ?? thickness : thickness;
     const slabLine = [-delta[0], -delta[1], depth - delta[2]];
     // A whole face exactly on the soffit passes fully below it.
@@ -623,7 +643,7 @@ export function roofValleyEdge(section, a, b, sections, inset = 0) {
   const {sameRoof} = mitrePlan(sections);
   const mid = a.map((v, i) => (v + b[i]) / 2);
   return sections.some((other, index) => other !== section
-    && (!sameRoof(other, section)
+    && (!sameRoof(other, section) || isDormerOf(section, other)
       || tuckCuts.get(section)?.rows.some(row => row.line && row.partnerIndex === index))
     && (isSupported(section) || !isSupported(other))
     && covers(bounds(other), mid[0], mid[1])
@@ -631,10 +651,76 @@ export function roofValleyEdge(section, a, b, sections, inset = 0) {
       // Float32 mesh corners can land a few ulps outside a rotated footprint.
       const q=inset ? p.map((v,i)=>v+(mid[i]-v)*inset) : p;
       // One section owns boundary queries, but both mitred slabs meet here.
-      const z = sameRoof(other, section)
+      const z = sameRoof(other, section) && !isDormerOf(section, other)
         ? uncutSectionHeight(other, q[0], q[1]) : sectionHeight(other, q[0], q[1]);
       return z !== null && Math.abs(z - q[2]) < 1e-3;
     }));
+}
+
+/** Clip 3D triangle positions (flat x,y,z array in building-local feet) so
+ * nothing remains below any covering section's top surface. Preserves winding. */
+export function clipTrianglesAboveSections(positions, covers) {
+  if (!positions.length || !covers.length) return positions;
+  const coverFaces = covers.flatMap(s => sectionFaces(s, 0).map(f => ({
+    ...f,
+    bounds: polygonBounds(f.polygon),
+    edges: insideEdges(f.polygon).map(line => [line, Math.hypot(line[0], line[1])]),
+  })));
+  if (!coverFaces.length) return positions;
+  const allBounds = [
+    Math.min(...coverFaces.map(f => f.bounds[0])), Math.min(...coverFaces.map(f => f.bounds[1])),
+    Math.max(...coverFaces.map(f => f.bounds[2])), Math.max(...coverFaces.map(f => f.bounds[3])),
+  ];
+  const overlapTol = (a, b) => a[0] <= b[2] + 1e-6 && b[0] <= a[2] + 1e-6
+    && a[1] <= b[3] + 1e-6 && b[1] <= a[3] + 1e-6;
+  const output = [];
+  for (let i = 0; i < positions.length; i += 9) {
+    const a = [positions[i], positions[i + 1], positions[i + 2]];
+    const b = [positions[i + 3], positions[i + 4], positions[i + 5]];
+    const c = [positions[i + 6], positions[i + 7], positions[i + 8]];
+    const tb = [Math.min(a[0], b[0], c[0]), Math.min(a[1], b[1], c[1]),
+      Math.max(a[0], b[0], c[0]), Math.max(a[1], b[1], c[1])];
+    if (!overlapTol(tb, allBounds)) { output.push(...a, ...b, ...c); continue; }
+    let pieces = [[[0, 0], [1, 0], [0, 1]]];
+    for (const face of coverFaces) {
+      if (!overlapTol(tb, face.bounds)) continue;
+      const ea = valueAt(face.plane, a[0], a[1]) - a[2];
+      const eb = valueAt(face.plane, b[0], b[1]) - b[2];
+      const ec = valueAt(face.plane, c[0], c[1]) - c[2];
+      if (ea <= 1e-6 && eb <= 1e-6 && ec <= 1e-6) continue;
+      let below = [[0, 0], [1, 0], [0, 1]];
+      for (const [line, edgeLen] of face.edges) {
+        const lu = line[0] * (b[0] - a[0]) + line[1] * (b[1] - a[1]);
+        const lv = line[0] * (c[0] - a[0]) + line[1] * (c[1] - a[1]);
+        const lc = valueAt(line, a[0], a[1]);
+        if (Math.hypot(lu, lv) < EPS) {
+          if (lc < -1e-6 * edgeLen) { below = []; break; }
+        } else {
+          below = clip(below, [lu, lv, lc + 1e-7 * edgeLen]);
+          if (!below.length) break;
+        }
+      }
+      if (!below.length) continue;
+      const pu = eb - ea, pv = ec - ea;
+      if (Math.hypot(pu, pv) < EPS) {
+        if (ea <= EPS) below = [];
+      } else {
+        below = clip(below, [pu, pv, ea]);
+      }
+      if (below.length) pieces = pieces.flatMap(piece => subtract(piece, below));
+      if (!pieces.length) break;
+    }
+    const pointAt = ([u, v]) => [
+      a[0] + u * (b[0] - a[0]) + v * (c[0] - a[0]),
+      a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]),
+      a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]),
+    ];
+    for (const poly of pieces) for (let j = 1; j + 1 < poly.length; j++) {
+      if (area([poly[0], poly[j], poly[j + 1]]) <= AREA_EPS) continue;
+      output.push(...pointAt(poly[0]), ...pointAt(poly[j]), ...pointAt(poly[j + 1]));
+    }
+  }
+  return output;
 }
 
 /** Per-record ceilings share their mitred slab's ownership in the corner.
@@ -766,7 +852,7 @@ export function gableEnds(sections, index, floor = null) {
     const xy = u => alongX ? [end, start + u] : [start + u, end];
     let pieces = [[[0, plate], [width, plate], [apex, plate + apex * slope0]]];
     if (floor !== null) for (let j = 0; j < sections.length; j++) {
-      if (j === index || isSupported(sections[j])) continue;
+      if (j === index || isSupported(sections[j]) || isDormerOf(sections[j], section)) continue;
       const other = sections[j], rect = bounds(other);
       if (end < rect[alongX ? 0 : 1] || end > rect[alongX ? 2 : 3]) continue;
       let low = Math.max(0, rect[alongX ? 1 : 0] - start);
@@ -801,7 +887,7 @@ export function gableEnds(sections, index, floor = null) {
         [alongX ? plane[1] : plane[0], -1, valueAt(plane, ...xy(0))])).filter(piece => piece.length);
     }
     for (let j = 0; j < sections.length; j++) {
-      if (j === index || isSupported(sections[j])) continue;
+      if (j === index || isSupported(sections[j]) || isDormerOf(sections[j], section)) continue;
       const other = sections[j], rect = bounds(other);
       const fixedMin = alongX ? rect[0] : rect[1];
       const fixedMax = alongX ? rect[2] : rect[3];
@@ -961,8 +1047,11 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
       if (other.section === face.section || !boundsOverlap(face.bounds, other.bounds)) continue;
       let cutter;
       if (samePlane(other.plane, face.plane)) {
-        // Deterministic ownership of coincident surfaces prevents z-fighting.
-        if (!partitioned) {
+        if (isDormerOf(sections[other.section], sections[face.section])) continue;
+        if (isDormerOf(sections[face.section], sections[other.section])) {
+          cutter = other.polygon;
+        } else if (!partitioned) {
+          // Deterministic ownership of coincident surfaces prevents z-fighting.
           if (other.section > face.section) continue;
           cutter = other.polygon;
         } else {

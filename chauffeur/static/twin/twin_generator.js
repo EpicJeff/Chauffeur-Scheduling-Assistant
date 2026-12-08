@@ -19,7 +19,7 @@ import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
-import { joinedSections, mitredSections, tuckedSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
+import { joinedSections, mitredSections, tuckedSections, isDormerOf, clipTrianglesAboveSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
 import { GUTTER, gutterPlacement, buildingHasGutters, _gutterPlacementStats } from './gutters.js';
@@ -2598,10 +2598,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         if (!shared && !valley) band(a, c, finish.stitching);
       }
-      if (!boxed && !coplanarFlatUnderside && (!fullyClosedShedBox || extended) && underside.length) mesh(roofGroup, roofGeometry(underside), bare ? mat('roof', roofLevel(section), roofRef(section)) : kindMat('soffit', section), null, null, bare ? roofRef(section) : kindRef('soffit', section), bare ? planePart(finishes.values().next().value?.edge) : '');
+      const dormerParents = allSections.filter(other => isDormerOf(section, other));
+      const clipDormer = pos => dormerParents.length ? clipTrianglesAboveSections(pos, dormerParents) : pos;
+      const drawnUnderside = clipDormer(underside);
+      if (!boxed && !coplanarFlatUnderside && (!fullyClosedShedBox || extended) && drawnUnderside.length) mesh(roofGroup, roofGeometry(drawnUnderside), bare ? mat('roof', roofLevel(section), roofRef(section)) : kindMat('soffit', section), null, null, bare ? roofRef(section) : kindRef('soffit', section), bare ? planePart(finishes.values().next().value?.edge) : '');
       // These outward-facing shell edges are the visible covering thickness.
-      for (const finish of finishes.values()) if (!boxed && finish.stitching.length)
-        mesh(roofGroup, roofGeometry(finish.stitching), finish.material, null, null, finish.ref, planePart(finish.edge));
+      for (const finish of finishes.values()) if (!boxed && finish.stitching.length) {
+        const stitching = clipDormer(finish.stitching);
+        if (stitching.length) mesh(roofGroup, roofGeometry(stitching), finish.material, null, null, finish.ref, planePart(finish.edge));
+      }
       // Only exposed section perimeters receive fascia / rake boards. Face
       // intersections and triangulation edges never grow decorative trim.
       const rect = roofBounds(section.roof_frame ? {...section, roof_frame:null} : section);
@@ -2649,7 +2654,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           }
         }
       }
-      if (trim.length) mesh(roofGroup, roofGeometry(trim), kindMat('fascia', section), null, null, kindRef('fascia', section));
+      const drawnTrim = clipDormer(trim);
+      if (drawnTrim.length) mesh(roofGroup, roofGeometry(drawnTrim), kindMat('fascia', section), null, null, kindRef('fascia', section));
       const wallCover = (index, axis, sign, end) => supportingWalls.flatMap(({ w, l, outward, dx, dy, panels }) => {
         const s = sections[index], along = 1 - axis;
         if (!(l.elevation + 0.5 < s.plate && s.plate <= l.elevation + l.ceiling + 2) ||
@@ -2662,7 +2668,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           return direction > 0 ? poly : poly.reverse();
         });
       });
-      const steps = supported ? [] : stepFaces(sections, { section: index, exclude, wallCover, visible: roofLayers });
+      const steps = clipDormer(supported ? [] : stepFaces(sections, { section: index, exclude, wallCover, visible: roofLayers }));
       if (steps.length) mesh(roofGroup, roofGeometry(steps), mat('siding'));
       // Clip standing seams to each face triangle, running down its gradient.
       // Adjacent triangles meet at the same seam spacing in plan feet.
