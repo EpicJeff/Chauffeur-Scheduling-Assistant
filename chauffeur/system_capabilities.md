@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1067 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1068 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1068 (2026-12-08, browser-checked in Chromium on demo data at 390 and 360, light and dark, NOT device-verified): Argyle and one thing. Argyle home rests on the orb, Argyle's line, at most one card or suggestion, and the ask field; everything else comes up while typing or speaking.**
+
+Design `docs/design/argyle-home-focus.md` (piece 4; plan `docs/design/argyle-home-plan.md` Tasks 14-16). Nothing a person could do before was removed.
+
+- **Resting screen.** Orb (76 px idle, 48 px with an answer, 96 px listening), one centred line, one thing (a summary card, or Argyle's suggestion button with a quiet "see <title> ›" link to the card, or nothing), the ask field, an icon-only full-app button and the corner avatar. The date, the "why" line, dots, carousel peek, the asked-question bubble and the recent view are no longer shown at rest.
+- **Shortcuts while typing or speaking.** The chips and one tile strip (kept cards first, then the last dismissed card, then recent) show only while the ask field has focus (directly above the field) or while listening (along the bottom, field hidden). Tapping one while listening cancels the talk, then opens the card. While typing, the field and shortcuts ride above the on-screen keyboard (`visualViewport` sets `--ah-kb` on `#pwa-home`).
+- **About in the field.** The card on screen shows as the field's placeholder ("Ask about your day…") with an in-field ×; the question just asked shows faintly above it until the next keystroke. Long text ends in an ellipsis.
+- **Summary cards.** Every card type shares one raised frame and clips with a soft fade. A clipped card opens a bottom sheet by tap or its **Show all ›** button (Enter/Space, focus returns on close); the sheet holds the same live card, so refreshes land in it, and closes by ×, backdrop, Escape, swipe down or Back. A greeting card's reason shows in the sheet as "Why this card: …".
+- **Dismiss.** Swipe the card down (or sideways): a greeting moves to the next candidate, then to the bare "Ask anything." screen; an answer goes straight to the bare screen.
+- **Open time** (demo data, Chromium, 4 runs of 7 on a loaded machine): Argyle home median 403-478 ms vs My Day 413-535 ms; faster in 3 of 4 runs.
+- **Tests:** `test_pwa_home.py`, `test_pwa_argyle_home_live.py`, `test_pwa_built_card.py`, `test_pwa_cards_mount.py`, `test_pwa_cards.py`, `test_pwa_argyle.py`, `test_pwa_adult_shell_live.py`, `test_pwa_myday_live.py`, `test_demo_capture.py`.
 
 **v2.499.1067 (2026-12-08, browser-checked in Chromium on demo data at 390 and 360, light and dark, NOT device-verified): talking to the card. In Argyle home an adult can ask about the card on screen, accept Argyle's one suggested action with a tap, and land on a card from a notification.**
 
