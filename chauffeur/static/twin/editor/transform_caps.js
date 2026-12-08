@@ -1,5 +1,5 @@
 import { groupRecord, hosted, resolvedHost, transformOperations } from './group_transform.js';
-import { hostPoint } from '../twin_hosts.js';
+import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
 import { fixtureReference } from '../live/emitters.js';
 import { objectOperation } from '../objects.js';
@@ -17,6 +17,32 @@ const same = (a, b) => typeof a === 'number' && typeof b === 'number' ? Math.abs
     : a && b && typeof a === 'object' && typeof b === 'object' ? Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => same(a[k], b[k])) : a === b;
 const batch = ops => ops.length > 1 ? { op: 'batch', ops } : ops[0] || null;
 const objectOp = (r, properties) => ({ ...objectOperation(r, properties), ...(r.piece.id !== undefined ? { id: r.piece.id } : {}) });
+
+// Match applyObject's Three-space YXZ orientation: Ry(yaw) Rx(pitch) Rz(roll).
+// Pre-multiplication turns about a plan-frame axis mapped to [x, height, -y].
+// Kept numeric so the operation contract needs no Three import.
+function rotateObject(p, deg, about) {
+  const rad = Math.PI / 180;
+  const multiply = ([x, y, z, w], [a, b, c, d]) => [w*a+x*d+y*c-z*b, w*b-x*c+y*d+z*a, w*c+x*b-y*a+z*d, w*d-x*a-y*b-z*c];
+  const axisAngle = (axis, angle) => [...axis.map(v => v * Math.sin(angle / 2)), Math.cos(angle / 2)];
+  const before = multiply(multiply(axisAngle([0, 1, 0], (p.rotation || 0) * rad),
+    axisAngle([1, 0, 0], (p.pitch || 0) * rad)), axisAngle([0, 0, 1], (p.roll || 0) * rad));
+  const length = Math.hypot(...about), axis = [about[0], about[2], -about[1]].map(v => v / length);
+  const q = multiply(axisAngle(axis, deg * rad), before), norm = Math.hypot(...q);
+  const [x, y, z, w] = q.map(v => v / norm);
+  const m11 = 1 - 2 * (y*y + z*z), m13 = 2 * (x*z + y*w);
+  const m21 = 2 * (x*y + z*w), m22 = 1 - 2 * (x*x + z*z), m23 = 2 * (y*z - x*w);
+  const m31 = 2 * (x*z - y*w), m33 = 1 - 2 * (x*x + y*y);
+  // atan2 retains precision near +/-90. Only at the singularity do yaw and
+  // roll collapse to one angle; choosing roll=0 reproduces the orientation.
+  const cosine = Math.hypot(m21, m22), pitch = Math.atan2(-m23, cosine);
+  const yaw = cosine > 1e-10 ? Math.atan2(m13, m33) : Math.atan2(-m31, m11);
+  const roll = cosine > 1e-10 ? Math.atan2(m21, m22) : 0;
+  const round = v => Math.round(v * 1e6) / 1e6;
+  const signed = v => { const a = wrap(round(v / rad)); return round(a > 180 ? a - 360 : a) || 0; };
+  const result = { pitch: signed(pitch), rotation: round(wrap(round(yaw / rad))) || 0, roll: signed(roll) };
+  return Object.entries(result).every(([k, v]) => same(v, p[k] || 0)) ? null : result;
+}
 
 // The gizmo's contract. `transformCaps` says which axes a selected piece can
 // take; `transformOperation` turns one gizmo delta into the plan operation
@@ -40,8 +66,9 @@ const caps = (move, rotate = '', scale = '') => {
   return c;
 };
 
-// Placed things and structure; piece 3 adds x/y tilt for
-// items and yard models. Keep this table in step with the design doc.
+// Free items/anchors and rendered yard models (including preset plants) hold
+// full tilt. Hosts, linked devices and parking outlines stay yaw-only.
+// Keep the design in step.
 function capsFor(r) {
   const p = r.piece;
   if (r.kind === 'building') return caps('xyz', 'z');
@@ -57,8 +84,9 @@ function capsFor(r) {
   }
   if (r.kind === 'effect_fixture') return caps('xyz', p.path ? 'z' : '');
   if (r.kind === 'device') return caps('xyz', 'z');
-  if (['item', 'anchor'].includes(r.kind)) return p.device ? caps('xyz', 'z') : caps('xyz', 'z', 'uniform,x,y,z');
-  if (['planting', 'furniture'].includes(r.kind)) return caps('xyz', 'z', 'uniform,x,y,z');
+  if (['item', 'anchor'].includes(r.kind)) return p.device ? caps('xyz', 'z') : caps('xyz', p.host || r.kind === 'anchor' && p.kind === 'parking' ? 'z' : 'xyz', 'uniform,x,y,z');
+  if (['planting', 'furniture'].includes(r.kind)) return caps('xyz',
+    r.kind === 'furniture' || p.asset?.startsWith('import-') || p.preset && p.height > 0 ? 'xyz' : 'z', 'uniform,x,y,z');
   if (r.shape) return caps('xyz', 'z', 'x,y');
   return null;
 }
@@ -92,7 +120,8 @@ export function transformRecord(plan, ref) {
 export function transformCaps(plan, ref) {
   const r = transformRecord(plan, ref); if (!r) return null;
   const c = capsFor(r); if (!c) return null;
-  return { kind: r.kind, frame: { origin: transformOrigin(plan, r), yaw: transformYaw(r), building: r.building?.id ?? null }, ...c };
+  const tilt = !r.fixture && c.rotate.x ? { pitch: r.piece.pitch || 0, roll: r.piece.roll || 0 } : {};
+  return { kind: r.kind, frame: { origin: transformOrigin(plan, r), yaw: transformYaw(r), ...tilt, building: r.building?.id ?? null }, ...c };
 }
 
 // Returns a single plan operation, a
@@ -135,9 +164,11 @@ export function transformOperation(plan, ref, delta) {
       return same(host, p.host) && !by[2] ? null : deviceOp(host, (p.offset || 0) + by[2]);
     }
     if (by[0] || by[1]) {
-      if (r.building) ops.push({ op: 'move_hosted', building: r.building.id, id: p.id,
-        host: hosted(r, origin.slice(0, 2).map((v, i) => v + by[i]), { strict: true }) });
-      else ops.push(...transformOperations(group('move'), { by: world(by) }));
+      if (r.building) {
+        if (!p.host) throw new Error('Choose a host surface before moving this piece sideways.');
+        ops.push({ op: 'move_hosted', building: r.building.id, id: p.id,
+          host: hosted(r, origin.slice(0, 2).map((v, i) => v + by[i]), { strict: true }) });
+      } else ops.push(...transformOperations(group('move'), { by: world(by) }));
     }
     // Terrain pads hold an absolute height rather than an above-surface elevation.
     if (by[2]) ops.push(r.kind === 'terraces' ? { op: 'update_pad', id: p.id, height: (p.height || 0) + by[2] }
@@ -157,6 +188,10 @@ export function transformOperation(plan, ref, delta) {
       aboutUnit = [about[0] / len, about[1] / len, about[2] / len];
     }
     if (wrap(deg) === 0) return null;
+    if (!r.fixture && !r.shape && !device && !p.device && (axis !== 'z' || c.rotate.x && (aboutUnit || p.pitch || p.roll))) {
+      const properties = rotateObject(p, deg, aboutUnit || (axis === 'z' ? [0, 0, 1] : axis === 'x' ? [1, 0, 0] : [0, 1, 0]));
+      return properties ? objectOp(r, properties) : null;
+    }
     if (axis !== 'z') {
       const n = p.mount_normal || [0, 0, 1], a = deg * Math.PI / 180, s = Math.sin(a), co = Math.cos(a);
       if (aboutUnit) {
@@ -252,7 +287,10 @@ export function transformOrigin(plan, r) {
     const points = (p.path || [p.at]).map(q => [q[0], q[1], q[2] + fixtureReference(plan, p, q) + (p.offset_ft || 0)]);
     return [0, 1, 2].map(i => (Math.min(...points.map(q => q[i])) + Math.max(...points.map(q => q[i]))) / 2);
   }
-  if (r.building) { const at = hostPoint(r.building, resolvedHost(r.building, p.host), p.offset || 0); at[2] += p.elevation || 0; return at; }
+  if (r.building) {
+    const at = p.host ? hostPoint(r.building, resolvedHost(r.building, p.host), p.offset || 0) : freeObjectPoint(r.building, p);
+    at[2] += p.elevation || 0; return at;
+  }
   let at;
   if (r.kind === 'device') {
     const room = plan.site?.yard_rooms?.find(q => q.id === p.host?.yard_room);

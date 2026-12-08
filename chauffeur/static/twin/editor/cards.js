@@ -1,7 +1,7 @@
 import { findPiece, deleteOperation } from './piece_operations.js';
 import { porchInsertWall } from './porch_corners.js';
 export { findPiece } from './piece_operations.js';
-import { drawObjectShelf, isObject } from './object_shelf.js';
+import { drawObjectShelf, drawClearTilt, isObject } from './object_shelf.js';
 import { solarLayout } from '../twin_solar.js';
 import { isSupported } from '../roof_supports.js';
 import { roofSupportShelf } from './roof_support_shelf.js';
@@ -19,7 +19,7 @@ import { foundationShelf } from './foundation_shelf.js';
 import { houseMaterialsShelf } from './house_materials.js';
 import { porchFoundationShelf, porchShelfOnGrade } from './porch_foundation_shelf.js';
 import { stairShelf } from './stair_shelf.js';
-import { siteShapeKinds, siteShapeLabels } from '../objects.js';
+import { siteShapeKinds, siteShapeLabels, hasHostedTilt } from '../objects.js';
 import { drawSiteShapeShelf, yardRoomFeatures } from './site_shape_shelf.js';
 import { propertyPath } from './dock.js';
 import { drawPorchPostShelf, drawPorchPostFooter, drawPorchPostsSection, porchPostTitle } from './porch_post_shelf.js';
@@ -176,7 +176,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     const garageLayout = record?.kind === 'opening' && record.piece.kind === 'garage'
       ? JSON.stringify([record.building.devices, haLink?.state()?.devices?.map(d => [d.device_id, d.kind, d.entity_id])]) : '';
     const nextLayout = JSON.stringify([getSelection().room, members.map(ref => ref.slots), roomFeatures, record?.kind === 'yard_rooms' ? !!haLink?.state()?.available : null, record?.kind === 'building' ? `building:${JSON.stringify([record.piece.foundation, record.piece.materials, getPlan().materials, canEdit()])}` : record?.kind === 'roof' ? `${record.piece.kind}:${record.piece.ridge}:${JSON.stringify(flags)}` : record?.kind === 'porch_stair' ? JSON.stringify([record.porchId,!!record.piece.rail,record.piece.materials,record.piece.rail?.materials,record.room?.polygon,canEdit()]) : ['solar_zone', 'stair', 'porch_side'].includes(record?.kind)?JSON.stringify([record.piece, record.edge, record.porch?.stairs, canEdit()]):record?.kind==='anchor'?`${record.kind}:${record.piece.kind}`:record?.kind, materials, canEdit(), record && siteShapeKinds.includes(record.kind) ? [record.piece, canEdit()] : record && (isObject(record) || record.kind === 'opening') ? record.piece : null,
-      roof && [roof.edges, roof.support, roof.host, roof.thickness_ft, roof.fascia, roof.plate, roof.area, roof.roof_frame, roof.ends, roof.gable_ends, roof.underside, record.building.walls], record && [record.piece.gutter, record.building?.porches?.map(p => [p.id, p.gutter])]]);
+      roof && [roof.edges, roof.support, roof.host, roof.thickness_ft, roof.fascia, roof.plate, roof.area, roof.roof_frame, roof.ends, roof.gable_ends, roof.underside, record.building.walls], record && [record.piece.gutter, record.building?.porches?.map(p => [p.id, p.gutter]), hasHostedTilt(record)]]);
     host.hidden = !record;
     // Object properties participate in the layout signature. A completed Size
     // save must not detach Turn while the person is typing the next edit.
@@ -339,6 +339,8 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     }
     if (isObject(record) || kind === 'opening') drawObjectShelf(host, record, { library, ownSlot, canEdit, queue, op, report, getKit,
       getRecord: () => findPiece(getPlan(), piece.id, building?.id), devices: haLink?.state()?.devices || [] });
+    else if (kind === 'anchor') drawClearTilt(host, record, { canEdit, queue, op, report,
+      getRecord: () => findPiece(getPlan(), piece.id, building?.id) });
     if (siteShapeKinds.includes(kind) || record.poolId) {
       for (const feature of roomFeatures) {
         const button = document.createElement('button'); button.type = 'button';

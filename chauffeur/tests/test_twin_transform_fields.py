@@ -29,6 +29,156 @@ def house():
 
 
 class TransformFields(unittest.TestCase):
+    def test_legacy_hosted_tilt_moves_and_cleanup(self):
+        from services import twin_model
+        for collection, pid in [('items', 'transform-chair'), ('anchors', 'transform-anchor')]:
+            source = house()
+            b = source['buildings'][0]
+            piece = next(p for p in b[collection] if p['id'] == pid)
+            piece.update(host={'wall': 'front', 'at': 4, 'z': 2, 'side': 'left'}, pitch=20, roll=-12)
+            source = twin_model.normalize(source)[0]
+            target = {'building': b['id'], 'id': pid}
+            other = next(w['id'] for w in b['walls'] if w['id'] != 'front')
+            slide = {'op': 'move_hosted', **target, 'host': {**piece['host'], 'at': 4.25}}
+            change_wall = {**slide, 'host': {**piece['host'], 'wall': other}}
+            reset = {'op': 'set_object', **target, 'properties': {'pitch': 0, 'roll': 0}}
+            moved, _ = twin_model_ops.apply(source, slide)
+            with self.assertRaisesRegex(twin_model_ops.Refused, 'Choose a host surface.'):
+                twin_model_ops.apply(source, {**slide, 'host': None})
+            actual = next(p for p in moved['buildings'][0][collection] if p['id'] == pid)
+            self.assertEqual((actual['host']['at'], actual['pitch'], actual['roll']), (4.25, 20, -12))
+            with self.assertRaisesRegex(twin_model_ops.Refused, 'Clear pitch and roll before choosing a host surface.'):
+                twin_model_ops.apply(source, change_wall)
+            for field in ['pitch', 'roll']:
+                partial, _ = twin_model_ops.apply(source, {**reset, 'properties': {field: 0}})
+                self.assertEqual(next(p for p in partial['buildings'][0][collection] if p['id'] == pid).get(field, 0), 0)
+                with self.assertRaisesRegex(twin_model_ops.Refused, 'Pitch and roll belong to free objects.'):
+                    twin_model_ops.apply(source, {**reset, 'properties': {field: 1}})
+            cleared, _ = twin_model_ops.apply(moved, reset)
+            changed, _ = twin_model_ops.apply(cleared, change_wall)
+            actual = next(p for p in changed['buildings'][0][collection] if p['id'] == pid)
+            self.assertEqual(actual['host']['wall'], other)
+            self.assertEqual((actual.get('pitch', 0), actual.get('roll', 0)), (0, 0))
+            free = deepcopy(source)
+            next(p for p in free['buildings'][0][collection] if p['id'] == pid).pop('host')
+            with self.assertRaisesRegex(twin_model_ops.Refused, 'Clear pitch and roll before choosing a host surface.'):
+                twin_model_ops.apply(free, slide)
+            code, output = run_node(PRELUDE + r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
+const plan=input.plan,b=plan.buildings[0],piece=b[input.collection].find(p=>p.id===input.pid);
+const ref={kind:input.collection==='items'?'item':'anchor',id:piece.id,building:b.id};
+const before=structuredClone(plan),moved=applyLocal(plan,input.slide).plan;
+assert.equal(applyLocal(plan,{...input.slide,host:null}),null,'explicit null host waits for server refusal');
+assert.equal(moved.buildings[0][input.collection].find(p=>p.id===piece.id).host.at,4.25);
+const gizmo=transformOperation(plan,ref,{move:[.25,0,0]});
+assert.equal(gizmo.op,'move_hosted');assert.ok(applyLocal(plan,gizmo));
+assert.throws(()=>applyLocal(plan,input.change_wall),/Clear pitch and roll before choosing a host surface\./);
+for(const field of ['pitch','roll']) {
+ assert.ok(applyLocal(plan,{...input.reset,properties:{[field]:0}}));
+ assert.throws(()=>applyLocal(plan,{...input.reset,properties:{[field]:1}}),/Pitch and roll belong to free objects\./);
+}
+const cleared=applyLocal(moved,input.reset).plan;
+assert.ok(applyLocal(cleared,input.change_wall));
+delete piece.host;
+assert.throws(()=>applyLocal(plan,input.slide),/Clear pitch and roll before choosing a host surface\./);
+piece.host=before.buildings[0][input.collection].find(p=>p.id===piece.id).host;
+assert.deepEqual(plan,before,'previews preserve input');
+console.log('PASS legacy hosted tilt '+ref.kind);
+""", {'root': ROOT.as_posix(), 'plan': twin_model_bridge.flatten(source), 'collection': collection,
+      'pid': pid, 'slide': slide, 'change_wall': change_wall, 'reset': reset})
+            self.assertEqual(code, 0, output)
+
+    def test_legacy_tilt_surface_identity_and_coordinate_preview(self):
+        from services import twin_model_hosts
+        self.assertTrue(twin_model_hosts.same_host_surface({'yard_room': 'patio', 'at': [1, 2]}, {'yard_room': 'patio', 'at': [2, 3]}))
+        self.assertFalse(twin_model_hosts.same_host_surface({'yard_room': 'patio'}, {'yard_room': 'lawn'}))
+        cases = []
+        for host, moved, other in [
+            ({'wall': 'w', 'at': 4, 'z': 2, 'side': 'left'},
+             {'wall': 'w', 'at': 5, 'z': 3, 'side': 'right'}, {'wall': 'w1', 'at': 4, 'z': 2, 'side': 'left'}),
+            ({'floor': 'r', 'u': .5, 'v': .5}, {'floor': 'r', 'u': .6, 'v': .4}, {'floor': 'porch', 'u': .5, 'v': .5}),
+            ({'ceiling': 'r', 'u': .5, 'v': .5}, {'ceiling': 'r', 'u': .6, 'v': .4}, {'floor': 'r', 'u': .5, 'v': .5}),
+            ({'roof': 'gable', 'edge': 0, 'at': 4}, {'roof': 'gable', 'edge': 1, 'at': 5}, {'roof': 'hip', 'edge': 0, 'at': 4}),
+            ({'ground': True, 'at': [2, 3]}, {'ground': True, 'at': [3, 4]}, {'floor': 'r', 'u': .5, 'v': .5}),
+        ]:
+            source = self.structure_model()
+            b = source['buildings'][0]
+            b['items'].append({'id': 'legacy', 'asset': 'chair', 'host': host, 'pitch': 20, 'roll': -12})
+            target = {'building': b['id'], 'id': 'legacy'}
+            op = {'op': 'move_hosted', **target, 'host': moved}
+            answer, _ = twin_model_ops.apply(source, op)
+            with self.assertRaisesRegex(twin_model_ops.Refused, 'Clear pitch and roll before choosing a host surface.'):
+                twin_model_ops.apply(source, {**op, 'host': other})
+            cases.append({'plan': twin_model_bridge.flatten(source), 'op': op, 'other': other,
+                          'answer': twin_model_bridge.flatten(answer)})
+        code, output = run_node(PRELUDE + r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {sameHostSurface}=await import(file('static/twin/twin_hosts.js'));
+const {transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
+const {groupTransform,transformOperations}=await import(file('static/twin/editor/group_transform.js'));
+assert.ok(sameHostSurface({yard_room:'patio',at:[1,2]},{yard_room:'patio',at:[2,3]}));
+assert.ok(!sameHostSurface({yard_room:'patio'},{yard_room:'lawn'}));
+for(const c of input.cases) {
+ const piece=p=>p.buildings[0].items.find(p=>p.id==='legacy');
+ const preview=applyLocal(c.plan,c.op).plan;
+ assert.deepEqual(piece(preview).host,piece(c.answer).host);
+ assert.equal(piece(preview).pitch,20);assert.equal(piece(preview).roll,-12);
+ assert.throws(()=>applyLocal(c.plan,{...c.op,host:c.other}),/Clear pitch and roll before choosing a host surface\./);
+ const offset={op:'move_hosted',building:'b',id:'legacy',offset:.25};
+ assert.equal(piece(applyLocal(c.plan,offset).plan).offset,.25);
+ if(piece(c.plan).host.wall) {
+  const coordinate={...offset,at:4.25,z:3};
+  const next=piece(applyLocal(c.plan,coordinate).plan);assert.equal(next.host.at,4.25);assert.equal(next.host.z,3);
+ }
+ if(piece(c.plan).host.floor) {
+  const ref={kind:'item',id:'legacy',pieceId:'legacy',building:'b',buildingId:'b'};
+  assert.ok(applyLocal(c.plan,transformOperation(c.plan,ref,{move:[1,0,0]})));
+  assert.throws(()=>transformOperation(c.plan,ref,{move:[0,-14,0]}),/Clear pitch and roll before choosing a host surface\./);
+  assert.throws(()=>transformOperations(groupTransform(c.plan,[ref],'move'),{by:[0,-14]}),/Clear pitch and roll before choosing a host surface\./);
+ }
+}
+console.log('PASS wall/floor/ceiling/roof/ground identity, offsets and gizmo/group refusals');
+""", {'root': ROOT.as_posix(), 'cases': cases})
+        self.assertEqual(code, 0, output)
+
+    def test_opening_hosted_anchor_preview_uses_opening_wall_level(self):
+        code, output = run_node(PRELUDE + r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const plan={buildings:[{id:'b',levels:[{id:'lower'},{id:'upper'}],rooms:[],roofs:[],items:[],
+ walls:[{id:'upper-wall',level:'upper'}],openings:[{id:'window',wall:'upper-wall'}],
+ anchors:[{id:'anchor',host:{opening:'window'},offset:0}]}],site:{}};
+const before=structuredClone(plan);
+const preview=applyLocal(plan,{op:'move_hosted',building:'b',id:'anchor',offset:.25});
+assert.equal(preview.level,'upper','opening host resolves through its wall, not first level');
+assert.equal(preview.plan.buildings[0].anchors[0].offset,.25);
+assert.deepEqual(preview.plan.buildings[0].anchors[0].host,{opening:'window'});
+assert.deepEqual(preview.touched,{anchors:['anchor']});
+assert.deepEqual(plan,before,'preview preserves input');
+console.log('PASS opening-hosted anchor level');
+""", {'root': ROOT.as_posix()})
+        self.assertEqual(code, 0, output)
+
+    def test_linked_hosted_anchor_can_only_clear_tilt(self):
+        source = house()
+        b = source['buildings'][0]
+        anchor = next(p for p in b['anchors'] if p['id'] == 'transform-anchor')
+        anchor.update(device='sensor.motion', pitch=20, roll=-12)
+        op = {'op': 'set_object', 'building': b['id'], 'id': anchor['id'], 'properties': {'pitch': 0, 'roll': 0}}
+        answer, _ = twin_model_ops.apply(source, op)
+        actual = next(p for p in answer['buildings'][0]['anchors'] if p['id'] == anchor['id'])
+        self.assertEqual((actual['pitch'], actual['roll'], actual['device']), (0, 0, 'sensor.motion'))
+        for properties in [{'pitch': 1}, {'roll': -1}, {'pitch': 0, 'mirror_x': True}]:
+            with self.assertRaises(twin_model_ops.Refused):
+                twin_model_ops.apply(source, {**op, 'properties': properties})
+        code, output = run_node(PRELUDE + r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const piece=applyLocal(input.plan,input.op).plan.buildings[0].anchors.find(p=>p.id===input.op.id);
+assert.equal(piece.pitch,0);assert.equal(piece.roll,0);assert.equal(piece.device,'sensor.motion');
+console.log('PASS linked anchor cleanup');
+""", {'root': ROOT.as_posix(), 'plan': twin_model_bridge.flatten(source), 'op': op})
+        self.assertEqual(code, 0, output)
+
     def structure_model(self):
         from test_twin_transform_caps_js import STRUCTURE_COMMON
         from services import twin_model

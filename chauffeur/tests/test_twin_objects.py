@@ -35,6 +35,52 @@ def glb():
 
 
 class ObjectTests(unittest.TestCase):
+    def test_free_tilt_single_change_and_host_transitions(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/twin_poolhouse.plan.json').read_text())
+        model = twin_model_bridge.assemble(twin_plan.normalize(fixture)[0])[0]
+        b = model['buildings'][0]
+        b['items'].append({'id': 'free-tilt', 'asset': 'chair', 'position': [1, 2, 0]})
+        model['site']['furniture'] = [{'id': 'yard-tilt', 'asset': 'chair', 'at': [1, 2]}]
+        properties = {'pitch': 90, 'rotation': 37.123456, 'roll': -22.5}
+        for target, collection in [({'building': b['id'], 'id': 'free-tilt'}, 'items'),
+                                   ({'list': 'furniture', 'id': 'yard-tilt'}, 'furniture')]:
+            changed, _ = twin_model_ops.apply(model, {'op': 'set_object', **target, 'properties': properties})
+            rows = changed['buildings'][0]['items'] if collection == 'items' else changed['site']['furniture']
+            self.assertEqual({k: rows[-1][k] for k in properties}, properties)
+        tilted, _ = twin_model_ops.apply(model, {'op': 'set_object', 'building': b['id'], 'id': 'free-tilt', 'properties': properties})
+        host = {'floor': b['rooms'][0]['id'], 'u': .5, 'v': .5}
+        before = deepcopy(tilted)
+        with self.assertRaisesRegex(twin_model_ops.Refused, 'pitch and roll|Pitch and roll'):
+            twin_model_ops.apply(tilted, {'op': 'move_hosted', 'building': b['id'], 'id': 'free-tilt', 'host': host})
+        self.assertEqual(tilted, before)
+        # Move to Site deletes the old owner and re-adds the copy without its
+        # host. Its three orientation values survive that atomic transition.
+        legacy = deepcopy(model)
+        legacy['buildings'][0]['items'][-1].update(host=host, **properties)
+        released, _ = twin_model_ops.apply(legacy, {'op': 'batch', 'ops': [
+            {'op': 'delete', 'building': b['id'], 'id': 'free-tilt'},
+            {'op': 'add_site_item', 'list': 'furniture', 'id': 'free-tilt', 'asset': 'chair', 'at': [1, 2], **properties}]})
+        free = next(p for p in released['site']['furniture'] if p['id'] == 'free-tilt')
+        self.assertNotIn('host', free)
+        self.assertEqual({k: free[k] for k in properties}, properties)
+        # Exercise the entry point and prove one persisted round for one tilt.
+        with patch.object(twin_store, 'current_model', return_value=model), patch.object(twin_store, 'current', return_value=twin_model_bridge.flatten(model)):
+            with patch.object(twin_store, 'update_model', return_value=(123, tilted, {})) as save, patch.object(twin_store, 'round_lighting', return_value={}):
+                result = twin_edit.save({'op': 'set_object', 'building': b['id'], 'id': 'free-tilt', 'properties': properties}, 'parent')
+                self.assertEqual(result['round'], 123)
+                save.assert_called_once()
+                saved = save.call_args.args[0](model)['buildings'][0]['items'][-1]
+                self.assertEqual({k: saved[k] for k in properties}, properties)
+        with self.assertRaisesRegex(twin_model_ops.Refused, 'pitch and roll|Pitch and roll'):
+            twin_model_ops.apply(model, {'op': 'add_item', 'building': b['id'], 'asset': 'chair', 'host': host, **properties})
+        hosted, _ = twin_model_ops.apply(model, {'op': 'move_hosted', 'building': b['id'], 'id': 'free-tilt', 'host': host})
+        with self.assertRaisesRegex(twin_model_ops.Refused, 'Pitch and roll belong to free objects'):
+            twin_model_ops.apply(hosted, {'op': 'set_object', 'building': b['id'], 'id': 'free-tilt', 'properties': properties})
+        from services import agent_tools_v2
+        description = agent_tools_v2.TOOL_SCHEMAS['house_design']['properties']['edit']['description']
+        for word in ('set_object', 'pitch', 'roll', 'degrees', 'free objects only'):
+            self.assertIn(word, description)
+
     def test_mirror_properties_all_placements_and_add_paths(self):
         fixture = json.loads((Path(__file__).parent / 'fixtures/twin_poolhouse.plan.json').read_text())
         model = twin_model_bridge.assemble(twin_plan.normalize(fixture)[0])[0]

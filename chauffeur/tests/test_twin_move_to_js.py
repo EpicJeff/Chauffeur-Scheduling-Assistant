@@ -40,6 +40,16 @@ function carried(source, op) {
  for(const field of ['src','state','device','device_id'])assert.equal(field in op,false,field+' is stripped');
  assert.equal(op.id,source.id);
 }
+await test('test_move_to_free_keeps_tilt',()=>{
+ const p=fixture(), item=p.buildings[0].items[0];
+ delete item.host; delete item.device; delete item.device_id;
+ Object.assign(item,{level:'upper',position:[2,4,10],pitch:25,roll:-18});
+ const result=unchanged(p,()=>moveOps(p,[chair],'site'));
+ assert.ok(!result.refused); const add=result.ops.find(op=>op.op==='add_site_item');
+ assert.equal('host' in add,false);assert.equal(add.pitch,25);assert.equal(add.roll,-18);assert.equal(add.rotation,40);
+ assert.equal('position' in add,false);assert.equal('level' in add,false);
+ xyNear(add.at,toLot(p.buildings[0],[2,4]));
+});
 await test('test_targets_list_site_and_every_level',()=>{
  const p=fixture(), targets=unchanged(p,()=>moveTargets(p,[chair]));
  assert.deepEqual(targets,[{key:'site',label:'Site',disabled:false},
@@ -76,6 +86,19 @@ await test('test_site_to_building_lands_in_room',()=>{
  const op=result.ops[1];assert.equal(op.building,'house');assert.equal(op.host.floor,'upper-room');
  xyNear(hostPoint(b,op.host).slice(0,2),[2,4]);assert.equal(op.rotation,340);assert.ok(!('at' in op));carried(item,op);
  assert.deepEqual(result.selection,[chair]);
+});
+await test('tilted_pieces_refuse_building_destinations_atomically',()=>{
+ for(const field of ['pitch','roll'])for(const origin of ['hosted','free','site']) {
+  const p=fixture(),b=p.buildings[0],piece=b.items[0];piece[field]=20;
+  let blocked=chair;
+  if(origin==='free'){delete piece.host;piece.level='upper';piece.position=[2,4,10];}
+  if(origin==='site'){piece.at=toLot(b,[2,4]);delete piece.host;b.items=[];p.site.furniture=[piece];blocked=ref('furniture','chair');}
+  b.items.push({id:'clean',host:{floor:'upper-room',u:.3,v:.3}});
+  for(const target of ['house:lower','pool-house:ground'])
+   assert.deepEqual(unchanged(p,()=>moveOps(p,[ref('item','clean','house'),blocked],target)),
+    {refused:[{ref:blocked,reason:'Clear pitch and roll before choosing a host surface.'}]});
+  if(origin!=='site')assert.equal(moveOps(p,[blocked],'site').ops[1][field],20,'Move to Site preserves tilt');
+ }
 });
 await test('test_level_change_same_building_is_move_hosted',()=>{
  const p=fixture(), item=p.buildings[0].items[0];item.host={ceiling:'upper-room',u:.2,v:.4};item.offset=1.25;

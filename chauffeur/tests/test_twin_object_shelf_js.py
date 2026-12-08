@@ -20,6 +20,52 @@ const {selectionFields}=await import(file('static/twin/editor/selection_fields.j
 const objectFields=selectionFields({buildings:[],site:{furniture:[record.piece]}},[{kind:'furniture',pieceId:'chair'}]);
 assert.ok(objectFields.some(field=>field.key==='scale'));
 assert.ok(!objectFields.some(field=>field.key==='model_materials'),'set Properties must not offer part maps as text');
+for(const key of ['pitch','roll']) {
+ const control=host.querySelector(`[aria-label="${key==='pitch'?'Pitch':'Roll'} (degrees)"]`);
+ assert.ok(control,'free shelf '+key);control.value=key==='pitch'?'25.123456':'-18.5';
+ control.dispatchEvent(new Event('change'));await pending;
+ const operation=saved.pop();assert.equal(operation.op,'set_object');
+ assert.equal(operation.properties[key],Number(control.value));Object.assign(record.piece,operation.properties);
+ const fields=selectionFields({buildings:[],site:{furniture:[record.piece]}},[{kind:'furniture',pieceId:'chair'}]);
+ const row=fields.find(field=>field.key===key);assert.equal(row.value,Number(control.value));
+ assert.deepEqual(row.operations(row.parse('32.125'))[0].properties,{[key]:32.125});
+}
+const building={id:'free-building',levels:[],walls:[],rooms:[],items:[{id:'free-item',asset:'import-chair',position:[1,2,0]}]};
+const freeFields=selectionFields({buildings:[building],site:{}},[{kind:'item',pieceId:'free-item',buildingId:building.id}]);
+assert.ok(freeFields.some(field=>field.key==='pitch'));assert.ok(freeFields.some(field=>field.key==='roll'));
+const hostedItem={...building.items[0],host:{floor:'room',u:.5,v:.5}};
+building.items=[hostedItem];
+const hostedFields=selectionFields({buildings:[building],site:{}},[{kind:'item',pieceId:'free-item',buildingId:building.id}]);
+assert.ok(!hostedFields.some(field=>['pitch','roll'].includes(field.key)));
+const hostedShelf=document.createElement('div');
+drawObjectShelf(hostedShelf,{piece:hostedItem,kind:'item',building},{canEdit:()=>true,queue:work=>pending=pending.then(work),op:async op=>saved.push(op),report:error=>{throw error;}});
+assert.equal(hostedShelf.querySelector('[aria-label="Pitch (degrees)"]'),null);
+assert.equal(hostedShelf.querySelector('[aria-label="Roll (degrees)"]'),null);
+const clearButton=node=>[...node.querySelectorAll('button')].find(b=>b.textContent==='Clear tilt');
+assert.equal(clearButton(hostedShelf),undefined,'clean hosted shelf has no recovery action');
+assert.ok(!hostedFields.some(field=>field.key==='clear_tilt'));
+assert.ok(!freeFields.some(field=>field.key==='clear_tilt'),'free tilt uses its ordinary fields');
+for(const kind of ['item','anchor']) {
+ const piece={id:'legacy-'+kind,host:{wall:'wall',at:4,z:2,side:'left'},pitch:20,roll:-12};
+ const owner={id:'legacy-building',items:kind==='item'?[piece]:[],anchors:kind==='anchor'?[piece]:[]};
+ const record={kind,piece,building:owner},legacy=document.createElement('div');
+ const fields=selectionFields({buildings:[owner],site:{}},[{kind,pieceId:piece.id,buildingId:owner.id}]);
+ const action=fields.find(f=>f.key==='clear_tilt');assert.equal(action.type,'action');assert.equal(action.label,'Clear tilt');
+ const expected={op:'set_object',building:owner.id,id:piece.id,properties:{pitch:0,roll:0}};
+ assert.deepEqual(action.operations(true),[expected]);
+ drawObjectShelf(legacy,record,{canEdit:()=>true,queue:work=>pending=pending.then(work),op:async op=>saved.push(op),report:error=>{throw error;}});
+ assert.ok(clearButton(legacy));await press(clearButton(legacy));await pending;
+ assert.deepEqual(saved.pop(),expected,'one clear operation for '+kind);
+ const locked=document.createElement('div');
+ drawObjectShelf(locked,record,{canEdit:()=>false,queue:work=>pending=pending.then(work),op:async op=>saved.push(op),report:error=>{throw error;}});
+ assert.equal(clearButton(locked),undefined,'read-only shelf omits recovery');
+ const refs=[{kind,pieceId:piece.id,buildingId:owner.id}],plan={buildings:[owner],site:{}};
+ assert.ok(!selectionFields(plan,refs,{canEdit:()=>false}).some(f=>f.key==='clear_tilt'));
+ const {selectionCardLayout}=await import(file('static/twin/editor/selection_card.js'));
+ const editableLayout=selectionCardLayout(plan,refs,{getKit:()=>({}),canEdit:()=>true});
+ const lockedLayout=selectionCardLayout(plan,refs,{getKit:()=>({}),canEdit:()=>false});
+ assert.notEqual(editableLayout.structure,lockedLayout.structure,'permission changes redraw selection recovery');
+}
 const scale=host.querySelector('[aria-label="Scale (factor)"]');assert.ok(scale);scale.value='1.5';scale.dispatchEvent(new Event('change'));await pending;
 assert.deepEqual(saved.pop(),{op:'set_object',list:'furniture',index:0,properties:{scale:1.5}});
 const tint=host.querySelector('[aria-label="Material tint"]');tint.value='#abcdef';tint.dispatchEvent(new Event('change'));await pending;
@@ -37,16 +83,19 @@ const card=document.createElement('aside');card.id='piece-card';document.body.ap
 for(const id of ['rail-undo','rail-redo']){const button=document.createElement('button');button.id=id;document.body.append(button);}
 let plan={buildings:[{id:'b',levels:[],walls:[],rooms:[],items:[{id:'imported-chair',kind:'imported',asset:'import-chair',host:{floor:'room',u:.5,v:.5}}]}],site:{}};
 const item=()=>plan.buildings[0].items[0],snapshots=new Map([[1,structuredClone(plan)]]),operations=[],reverted=[],alerts=[];
-let round=1,releaseSize,holdSize=false;
+let round=1,releaseSize,holdSize=false,editable=true;
 window.showGlobalAlert=text=>alerts.push(text);
 const abort=new AbortController();let cards;
 const history=createHistory({getRound:()=>round,getBuild:()=>null,canEdit:()=>true,refresh:async()=>cards.draw(),signal:abort.signal});
 const commit=operation=>history.perform(async()=>{
  operations.push(operation);
  if(holdSize&&operation.field==='scale'){holdSize=false;await new Promise(resolve=>releaseSize=resolve);}
- plan=structuredClone(plan);item()[operation.field]=operation.value;snapshots.set(++round,structuredClone(plan));cards.draw();
+ plan=structuredClone(plan);
+ const changed=[...(plan.buildings[0].items||[]),...(plan.buildings[0].anchors||[])].find(p=>p.id===operation.id);
+ if(operation.op==='set_object')Object.assign(changed,operation.properties);else changed[operation.field]=operation.value;
+ snapshots.set(++round,structuredClone(plan));cards.draw();
 });
-cards=createCards({getPlan:()=>plan,getLabel:()=> 'Imported chair',getKit:()=>({}),canEdit:()=>true,op:commit,edit:commit,ask(){},select(){}});
+cards=createCards({getPlan:()=>plan,getLabel:()=> 'Imported chair',getKit:()=>({}),canEdit:()=>editable,op:commit,edit:commit,ask(){},select(){}});
 const selection={pieceId:'imported-chair',buildingId:'b'};
 const inputFor=text=>card.querySelectorAll('label').find(label=>label.firstChild?.textContent===text)?.querySelector('input');
 const until=async predicate=>{for(let i=0;i<200&&!predicate();i++)await wait(5);assert.ok(predicate(),'shelf save completes');};
@@ -70,6 +119,25 @@ await press(document.getElementById('rail-redo'));await until(()=>reverted.lengt
 assert.equal(item().scale,1.5);assert.equal(item().rotation,undefined);
 await press(document.getElementById('rail-redo'));await until(()=>reverted.length===4&&!document.getElementById('rail-undo').disabled);
 assert.equal(item().rotation,90);assert.equal(document.getElementById('rail-redo').disabled,true);assert.deepEqual(alerts,[]);
+Object.assign(item(),{pitch:20,roll:-12});snapshots.set(round,structuredClone(plan));cards.draw();
+assert.ok(clearButton(card),'single-piece Properties exposes recovery');
+editable=false;cards.draw();assert.equal(clearButton(card),undefined,'permission loss removes recovery');
+editable=true;cards.draw();assert.ok(clearButton(card),'permission restored redraws recovery');
+const count=operations.length;
+await press(clearButton(card));await until(()=>item().pitch===0&&item().roll===0);await wait(10);
+assert.equal(operations.length,count+1,'one undoable edit clears both angles');
+assert.deepEqual(operations.at(-1),{op:'set_object',building:'b',id:'imported-chair',properties:{pitch:0,roll:0}});
+assert.equal(clearButton(card),undefined,'recovery disappears after clearing');
+await press(document.getElementById('rail-undo'));await until(()=>item().pitch===20&&item().roll===-12);await wait(10);
+assert.ok(clearButton(card),'undo restores tilt and recovery');
+await press(document.getElementById('rail-redo'));await until(()=>item().pitch===0&&item().roll===0);await wait(10);
+assert.equal(clearButton(card),undefined);assert.deepEqual(alerts,[]);
+plan.buildings[0].anchors=[{id:'linked-anchor',kind:'switch',device:'sensor.motion',host:{floor:'room',u:.5,v:.5},pitch:20,roll:-12}];
+cards.draw({pieceId:'linked-anchor',buildingId:'b'});
+assert.ok(clearButton(card),'linked anchor Properties exposes zero-only recovery');
+await press(clearButton(card));await until(()=>plan.buildings[0].anchors[0].pitch===0);await wait(10);
+assert.deepEqual(operations.at(-1),{op:'set_object',building:'b',id:'linked-anchor',properties:{pitch:0,roll:0}});
+assert.equal(clearButton(card),undefined,'linked anchor recovery disappears after clearing');
 abort.abort();card.remove();console.log('ok imported item Size then missing-zero Turn to 90 survives a delayed Size save; exactly one history step per edit, undo and redo');
 
 const {mountModes}=await import(file('static/twin/live/modes.js'));

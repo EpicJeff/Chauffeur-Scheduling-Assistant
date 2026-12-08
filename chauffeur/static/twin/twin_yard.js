@@ -848,7 +848,9 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             cacheModelMaterials(tree, 'plant:' + p.preset + ':' + seasonKind + ':' + objectMaterialKey(p, p.id || index), mats);
             baseOffset = -bounds.min.y * scale * (p.scale ?? 1) * (p.scale_axes?.[1] ?? 1);
             tree.position.set(p.at[0], groundAt(plan, ...p.at) + (p.elevation || 0) + baseOffset, -p.at[1]);
-            tree.rotation.y += (p.seed || 0) * 2.39996; group.add(tree);
+            // Seeded facing belongs to the model's local geometry. A world
+            // yaw here would turn the authored X/Y tilt axes with the seed.
+            tree.rotateY((p.seed || 0) * 2.39996); group.add(tree);
             if (viewing) { tree.userData.viewingTree = true; tree.name = `tree:${index}`; }
           }
           Object.assign(object.userData, { kind:'planting', pieceId:p.id, plantAppearance: appearance, plantBaseOffset: baseOffset, yardPlantIndex: index, seasonKind, seasonPreset:p.preset,seasonHue:hue });

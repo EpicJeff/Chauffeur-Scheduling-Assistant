@@ -42,7 +42,7 @@ const expect = {
   hostedDevice: [{ kind: 'item', id: 'cam', building: 'b' }, 'mx my mz rz'],
   item: [{ kind: 'item', id: 'chair', building: 'b' }, 'mx my mz rz suniform sx sy sz'],
   planting: [{ kind: 'planting', id: 'tree' }, 'mx my mz rz suniform sx sy sz'],
-  furniture: [{ kind: 'furniture', id: 'bench' }, 'mx my mz rz suniform sx sy sz'],
+  furniture: [{ kind: 'furniture', id: 'bench' }, 'mx my mz rx ry rz suniform sx sy sz'],
   bed: [{ kind: 'beds', id: 'bed' }, 'mx my mz rz sx sy'],
 };
 for (const [label, [ref, want]] of Object.entries(expect)) {
@@ -52,6 +52,162 @@ assert.equal(transformCaps(plan, { kind: 'item', id: 'chair', building: 'b' }).f
 assert.equal(transformCaps(plan, light(1)).frame.building, null);
 assert.equal(transformCaps(plan, { kind: 'planting', id: 'missing' }), null);
 console.log('PASS transform caps for placed things');
+"""
+
+LEGACY_YAW = COMMON + r"""
+const {applyLocal} = await import(file('static/twin/editor/local_ops.js'));
+for (const [kind, piece] of [
+ ['item',{id:'legacy',host:{floor:'r',u:.5,v:.5},pitch:10,rotation:15,roll:-5}],
+ ['anchor',{id:'legacy',kind:'switch',host:{floor:'r',u:.5,v:.5},pitch:10,rotation:15}],
+ ['item',{id:'legacy',device:'camera.linked',position:[1,2,0],pitch:10,rotation:15}],
+ ['anchor',{id:'legacy',kind:'switch',device:'sensor.linked',position:[1,2,0],pitch:10,rotation:15}]
+]) {
+ const p=structuredClone(plan);p.buildings[0][kind==='item'?'items':'anchors'].push(piece);
+ const op=transformOperation(p,{kind,id:'legacy',building:'b'},{rotate:{axis:'z',deg:30}});
+ assert.deepEqual(op,{op:'set_object',building:'b',id:'legacy',properties:{rotation:45}});
+ const next=applyLocal(p,op).plan.buildings[0][kind==='item'?'items':'anchors'].find(q=>q.id==='legacy');
+ assert.equal(next.rotation,45);assert.equal(next.pitch,10);assert.equal(next.roll,piece.roll);
+}
+console.log('PASS legacy hosted/linked yaw emits only rotation and previews');
+"""
+
+FREE_LEVEL = COMMON + r"""
+const {applyLocal} = await import(file('static/twin/editor/local_ops.js'));
+const b=plan.buildings[0];b.levels.push({id:'L2',elevation:10,ceiling:9});
+for(const kind of ['item','anchor']) {
+ b[kind==='item'?'items':'anchors'].push({id:'upper',level:'L2',position:[4,5],rotation:10});
+ const result=applyLocal(plan,{op:'set_object',building:'b',id:'upper',properties:{rotation:30}});
+ assert.equal(result.level,'L2','free '+kind+' preview targets upper level');
+ assert.equal(result.building,'b');
+ assert.deepEqual(result.touched,{[kind==='item'?'items':'anchors']:['upper']});
+ assert.equal(b[kind==='item'?'items':'anchors'].at(-1).rotation,10,'input unchanged');
+ b[kind==='item'?'items':'anchors'].pop();
+}
+console.log('PASS free upper-level item/anchor preview level');
+"""
+
+PARKING_CAPS = COMMON + r"""
+plan.buildings[0].anchors.push({id:'parking',kind:'parking',level:'L',position:[1,2,0]});
+const ref={kind:'anchor',id:'parking',building:'b'};
+assert.deepEqual(transformCaps(plan,ref).rotate,{x:false,y:false,z:true});
+for(const axis of ['x','y'])assert.throws(()=>transformOperation(plan,ref,{rotate:{axis,deg:20}}),/supported/);
+assert.deepEqual(transformOperation(plan,ref,{rotate:{axis:'z',deg:20}}).properties,{rotation:20});
+console.log('PASS free parking anchors stay yaw-only');
+"""
+
+TILT = COMMON + r"""
+const T = await import('three');
+const {applyLocal} = await import(file('static/twin/editor/local_ops.js'));
+const {groupTransform, transformOperations} = await import(file('static/twin/editor/group_transform.js'));
+const p = structuredClone(plan), b = p.buildings[0];
+b.items.push({id:'free',asset:'chair',position:[2,3,4],pitch:0,rotation:0,roll:0});
+b.anchors.push({id:'anchor',kind:'switch',position:[3,4,0]});
+p.site.planting.push({id:'import',asset:'import-tree',at:[4,5]}, {id:'preset',preset:'oak',height:20,at:[8,9]});
+const ref = (kind,id,building) => ({kind,id,...(building ? {building} : {})});
+for (const [r,tilts] of [[ref('item','free','b'),true], [ref('anchor','anchor','b'),true],
+ [ref('item','chair','b'),false], [ref('item','cam','b'),false], [ref('planting','import'),true],
+ [ref('planting','preset'),true], [ref('furniture','bench'),true]]) {
+ assert.deepEqual(transformCaps(p,r).rotate,{x:tilts,y:tilts,z:true},JSON.stringify(r));
+}
+b.anchors[0].host={floor:'r',u:.5,v:.5};
+assert.deepEqual(transformCaps(p,ref('anchor','anchor','b')).rotate,{x:false,y:false,z:true});
+delete b.anchors[0].host;
+b.items.push({id:'free-device',device:'camera.free',position:[1,2,0]});
+assert.deepEqual(transformCaps(p,ref('item','free-device','b')).rotate,{x:false,y:false,z:true});
+const free=ref('item','free','b'), piece=b.items.find(q=>q.id==='free');
+nearAll(transformCaps(p,free).frame.origin,[2,3,4],'free origin');
+// Tiltable pieces expose pitch and roll (0 when absent) on frame; non-tiltable pieces omit them.
+for (const [r, hasTilt] of [
+  [free, true], [ref('anchor','anchor','b'), true], [ref('furniture','bench'), true],
+  [ref('planting','import'), true], [ref('planting','preset'), true],
+  [ref('item','chair','b'), false], [ref('item','cam','b'), false],
+  [ref('item','free-device','b'), false], [ref('planting','tree'), false],
+  [light(3), false], [light(5), false], [ref('beds','bed'), false],
+]) {
+  const f = transformCaps(p, r).frame;
+  assert.equal('pitch' in f, hasTilt, `frame.pitch presence for ${JSON.stringify(r)}`);
+  assert.equal('roll' in f, hasTilt, `frame.roll presence for ${JSON.stringify(r)}`);
+  if (hasTilt) {
+    assert.equal(f.pitch, 0, `default frame.pitch 0 for ${JSON.stringify(r)}`);
+    assert.equal(f.roll, 0, `default frame.roll 0 for ${JSON.stringify(r)}`);
+  }
+}
+const benchPiece = p.site.furniture.find(q => q.id === 'bench');
+Object.assign(benchPiece, { pitch: 20, rotation: 25, roll: -12 });
+const benchFrame = transformCaps(p, ref('furniture', 'bench')).frame;
+near(benchFrame.yaw, 25, 'tilted bench frame.yaw');
+near(benchFrame.pitch, 20, 'tilted bench frame.pitch');
+near(benchFrame.roll, -12, 'tilted bench frame.roll');
+const quaternion = q => new T.Quaternion().setFromEuler(new T.Euler(
+ (q.pitch||0)*Math.PI/180,(q.rotation||0)*Math.PI/180,(q.roll||0)*Math.PI/180,'YXZ'));
+const equalOrientation = (actual,expected,label) => {
+ // Compare rotated basis vectors, avoiding Euler ambiguity and quaternion sign.
+ for(const v of [[1,0,0],[0,1,0],[0,0,1]]) {
+  const a=new T.Vector3(...v).applyQuaternion(actual), e=new T.Vector3(...v).applyQuaternion(expected);
+  assert.ok(a.distanceTo(e)<5e-8,label+': '+a.distanceTo(e));
+ }
+};
+const expected = (q,deg,about) => new T.Quaternion().setFromAxisAngle(
+ new T.Vector3(about[0],about[2],-about[1]).normalize(),deg*Math.PI/180).multiply(quaternion(q));
+// Local Z rotation with explicit `about` (piece's local up) on a tilted bench turns about local up,
+// changing pitch/roll/rotation while preserving the model up vector.
+{
+  const qBench = quaternion(benchPiece);
+  const upThree = new T.Vector3(0, 1, 0).applyQuaternion(qBench).normalize();
+  const aboutLocalUp = [upThree.x, -upThree.z, upThree.y];
+  const localZOp = transformOperation(p, ref('furniture', 'bench'), { rotate: { axis: 'z', deg: 35, about: aboutLocalUp } });
+  assert.equal(localZOp.op, 'set_object');
+  assert.deepEqual(Object.keys(localZOp.properties).sort(), ['pitch', 'roll', 'rotation']);
+  equalOrientation(quaternion(localZOp.properties), expected(benchPiece, 35, aboutLocalUp), 'tilted bench local Z about local up');
+  const upAfter = new T.Vector3(0, 1, 0).applyQuaternion(quaternion(localZOp.properties)).normalize();
+  assert.ok(upAfter.distanceTo(upThree) < 5e-8, 'local Z preserves model up axis');
+  assert.ok(Math.abs(localZOp.properties.pitch - benchPiece.pitch) > 1, 'local Z changes stored pitch on tilted bench');
+  assert.ok(Math.abs(localZOp.properties.roll - benchPiece.roll) > 1, 'local Z changes stored roll on tilted bench');
+  // Without `about`, Z stays about world up [0, 0, 1].
+  const worldZOp = transformOperation(p, ref('furniture', 'bench'), { rotate: { axis: 'z', deg: 35 } });
+  equalOrientation(quaternion(worldZOp.properties), expected(benchPiece, 35, [0, 0, 1]), 'tilted bench world Z without about');
+}
+Object.assign(benchPiece, { pitch: 0, rotation: 0, roll: 0 });
+// Untilted bench without `about` emits rotation-only (unchanged); hosted item with `about` ignores it and stays yaw-only.
+assert.deepEqual(transformOperation(p, ref('furniture', 'bench'), { rotate: { axis: 'z', deg: 20 } }).properties, { rotation: 20 });
+assert.deepEqual(transformOperation(p, ref('item', 'chair', 'b'), { rotate: { axis: 'z', deg: 20, about: [0, 0.5, 0.866] } }).properties, { rotation: 30 });
+let operation=transformOperation(p,free,{rotate:{axis:'x',deg:90}});
+assert.equal(operation.op,'set_object'); assert.deepEqual(Object.keys(operation.properties).sort(),['pitch','roll','rotation']);
+near(operation.properties.pitch,90,'X pitch');near(operation.properties.rotation,0,'unchanged yaw');
+equalOrientation(quaternion(operation.properties),expected(piece,90,[1,0,0]),'X 90');
+for(const [start,delta] of [
+ [{rotation:30},{axis:'x',deg:20}], [{pitch:90,rotation:15,roll:27},{axis:'z',deg:30}],
+ [{pitch:89.99999,rotation:25,roll:-31},{axis:'z',deg:30}],
+ [{pitch:-90,rotation:15,roll:27},{axis:'y',deg:30}],
+ [{pitch:18,rotation:71,roll:-22},{axis:'x',deg:20,about:[.6,.8,.25]}],
+ [{pitch:25,rotation:312,roll:18},{axis:'y',deg:-40}],
+ [{pitch:25,rotation:312,roll:18},{axis:'z',deg:53}]
+]) {
+ Object.assign(piece,{pitch:0,rotation:0,roll:0},start);
+ const before=structuredClone(p), operation=transformOperation(p,free,{rotate:delta});
+ const about=delta.axis==='z'?[0,0,1]:delta.about || (delta.axis==='x'?[1,0,0]:[0,1,0]);
+ equalOrientation(quaternion(operation.properties),expected(piece,delta.deg,about),'composed '+JSON.stringify(start));
+ assert.deepEqual(p,before,'pure operation');
+ const next=applyLocal(p,operation).plan.buildings[0].items.find(q=>q.id==='free');
+ equalOrientation(quaternion(next),expected(piece,delta.deg,about),'local preview');
+ for(const [field,value] of Object.entries(operation.properties)) {
+  assert.ok(field==='rotation'?value>=0&&value<360:value>-180&&value<=180,'wrapped '+field);
+  near(value*1e6,Math.round(value*1e6),'six decimal places');
+ }
+}
+for(const deg of [0,360,-720,1e-10]) assert.equal(transformOperation(p,free,{rotate:{axis:'x',deg}}),null,'no change '+deg);
+assert.throws(()=>transformOperation(p,ref('item','chair','b'),{rotate:{axis:'x',deg:20}}),/supported/);
+// A group yaw pre-multiplies world up: YXZ yaw addition is already equivalent,
+// and must preserve the stored tilt fields verbatim (including a gimbal case).
+for(const pitch of [25,90]) {
+ const groupPlan=structuredClone(p), tilted=groupPlan.site.furniture[0];
+ Object.assign(tilted,{pitch,rotation:42,roll:-17});
+ const ops=transformOperations(groupTransform(groupPlan,[ref('furniture','bench'),ref('planting','import')],'rotate'),{angle:37});
+ const next=applyLocal(groupPlan,{op:'batch',ops}).plan.site.furniture[0];
+ assert.equal(next.pitch,tilted.pitch);assert.equal(next.roll,tilted.roll);
+ equalOrientation(quaternion(next),expected(tilted,37,[0,0,1]),'group world yaw');
+}
+console.log('PASS free/hosted caps, quaternion tilt, gimbal lock, plan axes, local preview, no-ops and group yaw');
 """
 
 OPS = COMMON + r"""
@@ -119,6 +275,30 @@ op = transformOperation(plan, { kind: 'item', id: 'chair', building: 'b' }, { sc
 assert.deepEqual(op.properties.scale_axes, [1, 2, 1]);
 op = transformOperation(plan, { kind: 'item', id: 'chair', building: 'b' }, { rotate: { axis: 'z', deg: 20 } });
 near(op.properties.rotation, 30, 'item yaw');
+
+// Hostless (free) building items and anchors refuse horizontal moves with a plain Error (never TypeError),
+// while pure vertical lift still updates elevation and hosted items still produce move_hosted.
+{
+  const rotated = structuredClone(plan);
+  rotated.buildings[0].rotation = 30;
+  rotated.buildings[0].items.push({ id: 'free-tilted', asset: 'chair', position: [6, 6, 0], rotation: 25, pitch: 20, roll: -12 });
+  rotated.buildings[0].anchors.push({ id: 'free-anchor', kind: 'switch', position: [6, 6, 0], rotation: 25, pitch: 20, roll: -12 });
+  for (const ref of [{ kind: 'item', id: 'free-tilted', building: 'b' }, { kind: 'anchor', id: 'free-anchor', building: 'b' }]) {
+    for (const delta of [{ move: [2, 0, 0] }, { move: [0.5, -0.3, 1.8] }]) {
+      assert.throws(() => transformOperation(rotated, ref, delta), err => {
+        assert.ok(err instanceof Error && !(err instanceof TypeError), `plain Error (not TypeError) for ${ref.kind} ${JSON.stringify(delta)}: ${err}`);
+        assert.match(err.message, /Choose a host surface before moving this piece sideways\./);
+        return true;
+      });
+    }
+    assert.deepEqual(transformOperation(rotated, ref, { move: [0, 0, 2] }),
+      { op: 'set_object', building: 'b', id: ref.id, properties: { elevation: 2 } },
+      `pure vertical lift commits elevation on free ${ref.kind}`);
+  }
+  const hostedMove = transformOperation(rotated, { kind: 'item', id: 'chair', building: 'b' }, { move: [2, 0, 0] });
+  assert.equal(hostedMove.op, 'move_hosted', 'hosted item move still produces move_hosted');
+  nearAll(hostedMove.host.at, [7, 5], 'hosted item horizontal move in rotated building');
+}
 
 op = transformOperation(plan, { kind: 'planting', id: 'tree' }, { move: [3, 0, 0] });
 assert.equal(op.op, 'move_site_item'); assert.deepEqual(op.at, [33, 30]);
@@ -193,7 +373,8 @@ console.log('PASS structure transform caps and origins');
 
 if __name__ == '__main__':
     only = sys.argv[1] if len(sys.argv) > 1 else None
-    for name, driver in (('caps', CAPS), ('ops', OPS), ('structure', STRUCTURE)):
+    for name, driver in (('caps', CAPS), ('ops', OPS), ('structure', STRUCTURE), ('tilt', TILT),
+                         ('legacy_yaw', LEGACY_YAW), ('parking', PARKING_CAPS), ('free_level', FREE_LEVEL)):
         if only and only != name:
             continue
         code, output = run_node(PRELUDE + driver, {'root': ROOT.as_posix()})

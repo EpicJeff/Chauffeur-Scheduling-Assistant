@@ -1536,9 +1536,18 @@ def seed_lamp_models():
 
 
 def seed_gizmo():
-    """Seed demo furniture, modelled wall sconce and a ceiling downward area light for 3D gizmo captures."""
+    """Seed demo furniture, modelled wall sconce, ceiling area light, yard bench and preset tree for 3D gizmo captures."""
     assets = seed_lamp_models()
-    from services import twin_store
+    from services import twin_imports, twin_store
+
+    bench_label = 'Demo garden bench'
+    if bench_label not in INVENTED_TEXT:
+        raise RuntimeError(f'demo gizmo furniture label outside invented vocabulary: {bench_label}')
+    bench_entry = twin_imports.create(
+        {'demo_garden_bench.glb': _pack_glb(*_garden_bench_parts())},
+        bench_label, 'furniture',
+    )
+    assets['garden_bench'] = bench_entry['id']
 
     area_fixture = {
         'id': DEMO_AREA_FIXTURE_ID,
@@ -1552,6 +1561,24 @@ def seed_gizmo():
         'rotation_deg': 25.0,
         'offset_ft': 0.0,
     }
+    yard_bench = {
+        'id': 'demo-yard-bench',
+        'name': bench_label,
+        'asset': assets['garden_bench'],
+        'object_kind': 'furniture',
+        'at': [22.0, -14.0],
+        'rotation': 25.0,
+        'scale': 1.0,
+        'casts_shadow': True,
+    }
+    yard_tree = {
+        'id': 'demo-yard-oak',
+        'kind': 'tree',
+        'preset': 'Oak Small',
+        'at': [31.0, -12.0],
+        'height': 10.0,
+        'seed': 7,
+    }
 
     def place(before):
         model = copy.deepcopy(before)
@@ -1559,9 +1586,12 @@ def seed_gizmo():
         existing = [f for f in fixtures.get('light.demo_moonbeam', []) if f.get('id') != DEMO_AREA_FIXTURE_ID]
         fixtures['light.demo_moonbeam'] = [*existing, area_fixture]
         model['light_fixtures'] = fixtures
+        site = model.setdefault('site', {})
+        site['furniture'] = [f for f in site.get('furniture', []) if f.get('id') != yard_bench['id']] + [yard_bench]
+        site['planting'] = [p for p in site.get('planting', []) if p.get('id') != yard_tree['id']] + [yard_tree]
         return model
 
-    twin_store.update_model(place, 'edit', note='demo gizmo ceiling area light')
+    twin_store.update_model(place, 'edit', note='demo gizmo ceiling area light, yard bench and preset tree')
     return assets
 
 

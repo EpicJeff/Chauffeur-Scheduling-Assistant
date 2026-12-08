@@ -33,8 +33,8 @@ X red, Y green, Z (up) blue. Structural corner and edge handles stay for reshapi
 | Line / area light | X Y (whole run) | height offset | yaw about centre | - |
 | Effect (fire, water) | X Y | height | yaw (line runs only; point effects hold no facing) | - |
 | Device (sensor, camera, etc.) | along its host | height | yaw | - |
-| Item / anchor | along host / X Y | elevation | yaw (+ tilt in piece 3) | uniform + per axis |
-| Yard planting, furniture | X Y | elevation | yaw (+ tilt in piece 3) | uniform + per axis |
+| Item / anchor | along host / X Y | elevation | yaw + tilt when free and without a linked device; hosts/devices/parking anchors yaw only | uniform + per axis |
+| Yard planting, furniture | X Y | elevation | yaw + tilt for furniture, imported planting and procedural presets (all tiers); undrawn planting yaw only | uniform + per axis |
 | Yard shapes (terrace, pool, spa, path, fence, fire pit, hardscape) | X Y | elevation where held | yaw | X Y |
 | Building | X Y | base | yaw | - |
 | Room / porch | X Y | floor offset | - | - |

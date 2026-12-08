@@ -217,6 +217,50 @@ function copyMatrix(copy) {
 }
 
 try {
+  // Free building models use the same YXZ tilt as the viewport operation and
+  // bake fingerprint, including upper-level placement without a host.
+  {
+    const item={id:'free-tilt',asset:ids.sconcePlain,position:[4,5],level:'L2',pitch:27,rotation:43,roll:-19};
+    const plan=makePlan([item]), b=plan.buildings[0];
+    b.levels.push({id:'L2',elevation:10,ceiling:9,outline:b.levels[0].outline});
+    const twin=buildTwin(plan,kit,'high',{viewing:false});await twin.ready;
+    const copy=placedCopies(plan,records).find(c=>c.id==='item:b1:free-tilt');
+    assert.ok(copy,'free model in bake copies');
+    nearV(copy.at,buildingWorldPoint(b,[4,5,10]),1e-6,'free model uses upper-level elevation');
+    const q=new THREE.Quaternion().setFromEuler(new THREE.Euler(27*Math.PI/180,(43+b.rotation)*Math.PI/180,-19*Math.PI/180,'YXZ'));
+    const matrix=new THREE.Matrix4().compose(new THREE.Vector3(...copy.at),q,new THREE.Vector3(...copy.scale));
+    const verts=worldVertsOf(twin,'b1',item.id);assert.ok(verts.length>=6,'free tilted model rendered');
+    for(const local of [sconceVertsBrass.slice(0,3),sconceVertsShade.slice(0,3)]) {
+      const want=new THREE.Vector3(...local).applyMatrix4(matrix);
+      assert.ok(verts.some(v=>new THREE.Vector3(...v).distanceTo(want)<1e-4),'rendered tilt matches bake transform');
+    }
+    disposeObject(twin.root);console.log('ok free building tilt renders and matches bake placement');
+  }
+  // Every anchor render path belongs to its authored free-object level.
+  {
+    const plan=makePlan([]), b=plan.buildings[0];
+    b.levels.push({id:'L2',elevation:10,ceiling:9,outline:b.levels[0].outline});
+    b.anchors=['switch','parking','meter','electric_panel','charger'].map(kind=>
+      ({id:`upper-${kind}`,kind,level:'L2',position:[4,5],rotation:20}));
+    // The headless DOM only supplies a WebGL context; parking draws a 2D glyph.
+    const createElement=document.createElement;
+    document.createElement=tag=>{
+      const node=createElement(tag);
+      if(tag==='canvas')node.getContext=()=>({scale(){},beginPath(){},arc(){},stroke(){}});
+      return node;
+    };
+    let twin;
+    try {twin=buildTwin(plan,kit,'high',{viewing:false,showAnchors:true});await twin.ready;}
+    finally {document.createElement=createElement;}
+    for(const anchor of b.anchors) {
+      const bounds=twin.pieceBounds.get(`b1:${anchor.id}`);
+      assert.ok(bounds,'free anchor has geometry: '+anchor.kind);
+      let group=bounds.group;
+      while(group && group!==twin.groups.levels['b1:L2'])group=group.parent;
+      assert.ok(group===twin.groups.levels['b1:L2'],'upper anchor belongs to L2: '+anchor.kind);
+    }
+    disposeObject(twin.root);console.log('ok free upper-level anchors use L2 group');
+  }
   // 1. Wall lamp with mount anchor (both left & right sides, rotated building, non-zero base)
   {
     const plan = makePlan([

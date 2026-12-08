@@ -8,6 +8,16 @@ MIN_CLEAR = 0.5
 _EPS = 1e-9
 
 
+def same_host_surface(before, after):
+    """Coordinates, sides and offsets do not change a host's surface identity."""
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    keys = ('wall', 'floor', 'ceiling', 'roof', 'ground', 'opening', 'yard_room')
+    old = {key: before[key] for key in keys if key in before}
+    new = {key: after[key] for key in keys if key in after}
+    return len(old) == 1 and old == new
+
+
 def snapshot(building) -> dict:
     """Copy the surface geometry before an edit, including lost-host locations."""
     joints = {j['id']: j['at'] for j in building.get('joints', [])}

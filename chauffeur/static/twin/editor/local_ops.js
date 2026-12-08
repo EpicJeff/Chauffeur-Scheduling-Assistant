@@ -1,5 +1,5 @@
 import { porchFoundation } from '../twin_porch_foundation.js';
-import { hostPoint } from '../twin_hosts.js';
+import { hostPoint, sameHostSurface } from '../twin_hosts.js';
 import { sitePieces } from '../objects.js';
 import { allPorches } from '../gutter_presence.js';
 import { postRef, commonPostSize } from '../porch_posts.js';
@@ -1024,7 +1024,8 @@ function applyOne(plan, operation, mutable = false) {
     for (const [k, v] of Object.entries(operation)) if (!['op', 'id'].includes(k)) p[k] = structuredClone(v);
     return { plan: preview, building: null, level: null, touched: null };
   }
-  if (operation.op === 'resize_opening' || operation.op === 'move_hosted' && !operation.host) {
+  if (operation.op === 'resize_opening' || operation.op === 'move_hosted' && !operation.host
+      && plan.buildings.find(b => b.id === operation.building)?.openings?.some(p => p.id === operation.id)) {
     const preview = copy(), b = preview.buildings.find(b => b.id === operation.building), p = b?.openings?.find(p => p.id === operation.id);
     if (!p) throw new LocalMissing(`Missing opening: ${operation.id}`);
     for (const k of ['at', 'width', 'sill', 'head']) if (k in operation) p[k] = operation[k];
@@ -1075,22 +1076,31 @@ function applyOne(plan, operation, mutable = false) {
   }
   if (operation.op === 'set_object' || operation.op === 'move_hosted') {
     // Opening slides use {at}, not a replacement object host.
-    if (operation.op === 'move_hosted' && !operation.host) return null;
-    const properties = operation.op === 'move_hosted' ? { host: operation.host } : operation.properties;
-    if (!properties || Object.keys(properties).some(k => !['rotation', 'scale', 'scale_axes', 'elevation', 'mirror_x', 'mirror_y', 'host'].includes(k))) return null;
     const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
     const list = building && ['items', 'anchors', 'openings'].find(name => building[name]?.some(p => p.id === operation.id));
     const site = !operation.building && sitePieces(preview.site?.[operation.list]);
     const piece = list ? building[list].find(p => p.id === operation.id) : site && (operation.id ? site.find(p => p.id === operation.id) : site[operation.index]);
-    if (!piece || piece.device && Object.keys(properties).some(k => !['host', 'rotation', 'elevation'].includes(k))) throw new LocalMissing(`Missing object: ${operation.id || operation.list}`);
+    if (!piece) throw new LocalMissing(`Missing object: ${operation.id || operation.list}`);
+    if (operation.op === 'move_hosted' && ('host' in operation ? !operation.host : !piece.host)) return null;
+    const properties = operation.op === 'move_hosted' ? {
+      host: { ...(operation.host || piece.host), ...Object.fromEntries(['at', 'z'].filter(k => k in operation).map(k => [k, operation[k]])) },
+      ...('offset' in operation ? { offset: operation.offset } : {}) } : operation.properties;
+    if (!properties || Object.keys(properties).some(k => !['pitch', 'roll', 'rotation', 'scale', 'scale_axes', 'elevation', 'mirror_x', 'mirror_y', 'host',
+      ...(operation.op === 'move_hosted' ? ['offset'] : [])].includes(k))) return null;
+    if (piece.device && Object.keys(properties).some(k => !['host', 'rotation', 'elevation'].includes(k)
+      && !(operation.op === 'move_hosted' && k === 'offset')
+      && !(piece.host && ['pitch', 'roll'].includes(k) && properties[k] === 0))) throw new LocalMissing(`Missing object: ${operation.id || operation.list}`);
+    if (piece.host && ['pitch', 'roll'].some(k => k in properties && properties[k] !== 0)) throw new LocalMissing('Pitch and roll belong to free objects.');
+    if (properties.host && (piece.pitch || piece.roll) && !sameHostSurface(piece.host, properties.host)) throw new LocalMissing('Clear pitch and roll before choosing a host surface.');
     Object.assign(piece, structuredClone(properties));
     for (const key of ['mirror_x', 'mirror_y']) if (properties[key] === false) delete piece[key];
     if (piece.host && building && 'position' in piece) {
       try { piece.position = hostPoint(building, piece.host, piece.offset || 0); } catch { /* Server judges missing hosts. */ }
     }
-    return { plan: preview, building: building?.id || null, level: building?.walls.find(w => w.id === (piece.wall || piece.host?.wall))?.level
+    const opening = building?.openings?.find(p => p.id === piece.host?.opening);
+    return { plan: preview, building: building?.id || null, level: building?.walls.find(w => w.id === (piece.wall || piece.host?.wall || opening?.wall || opening?.host?.wall))?.level
       || building?.rooms.find(r => r.id === (piece.host?.floor || piece.host?.ceiling))?.level
-      || building?.roofs?.find(r => r.id === piece.host?.roof)?.level || building?.levels[0]?.id || null,
+      || building?.roofs?.find(r => r.id === piece.host?.roof)?.level || (!piece.host && piece.level) || building?.levels[0]?.id || null,
       touched: list ? { [list]: [piece.id] } : { site: [operation.list] } };
   }
   if (operation.op === 'update_site_shape') {

@@ -1,4 +1,4 @@
-import { hostPoint } from '../twin_hosts.js';
+import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { roomAt } from '../twin_floors.js';
 import { inPolygon } from '../twin_ground.js';
 import { toLot, toLocal, hostedAt } from './lot_frame.js';
@@ -7,7 +7,7 @@ const WALL_ROOF = 'Wall and roof pieces stay on their wall or roof.';
 const normalRotation = angle => ((angle % 360) + 360) % 360;
 function properties(piece) {
   const copy = structuredClone(Object.fromEntries(Object.entries(piece)
-    .filter(([key]) => !['id', 'at', 'src', 'state', 'host', 'offset', 'device', 'device_id'].includes(key))));
+    .filter(([key]) => !['id', 'at', 'src', 'state', 'host', 'position', 'level', 'offset', 'device', 'device_id'].includes(key))));
   // Add ops accept elevation, not the separate hosted offset. Ceiling hosts
   // subtract that offset, so fold its signed contribution into elevation.
   if (piece.offset) copy.elevation = (piece.elevation || 0) + (piece.host?.ceiling ? -piece.offset : piece.offset);
@@ -62,13 +62,14 @@ export function moveOps(plan, refs, targetKey) {
     else if (r.piece.host?.wall || r.piece.host?.roof) reason = WALL_ROOF;
     else if (targetKey === 'site' && r.piece.host?.ceiling) reason = 'Ceiling pieces cannot go to the site.';
     else if (targetKey !== 'site' && !level) reason = 'That destination is missing.';
+    else if (targetKey !== 'site' && (r.piece.pitch || r.piece.roll)) reason = 'Clear pitch and roll before choosing a host surface.';
     if (reason) { refused.push({ ref, reason }); continue; }
     if (place(r) === targetKey) { selection.push({ ...ref }); continue; }
 
     const { piece, building: source } = r;
     let at, sourcePoint;
     try {
-      sourcePoint = source && hostPoint(source, piece.host, piece.offset || 0).slice(0, 2);
+      sourcePoint = source && (piece.host ? hostPoint(source, piece.host, piece.offset || 0) : freeObjectPoint(source, piece)).slice(0, 2);
       at = source ? toLot(source, sourcePoint) : [...piece.at];
     }
     catch { refused.push({ ref, reason: 'The host surface is missing.' }); continue; }

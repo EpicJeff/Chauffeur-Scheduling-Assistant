@@ -18,7 +18,7 @@ import { undersideMaterialSurface } from './underside_material.js';
 import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
-import { hostPoint, parkingPoint } from './twin_hosts.js';
+import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
 import { joinedSections, mitredSections, tuckedSections, roofInStorey, roofClippedAt, roofTuckPolygons, roofEnvelope, roofSolids, roofInteriors, roofValleyEdge, roofRemovedPolygons, roofCeilingMitreCuts, roofTrianglePieces, roofBounds, heightAt, createRoofHeightQuery, gableEnds, supportedRoofAbove, supportedRoofCutters, stepFaces, endKind, planes, authoredRoofShape } from './twin_roof.js';
 import { isSupported, supportPoints, supportGeometry, supportFrame, roofPoint } from './roof_supports.js';
 import { prepareUnderside, undersideGeometry } from './roof_underside.js';
@@ -3533,6 +3533,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       bakeMatrix(geometry, object.matrixWorld); mesh(local[level.id], geometry, object.material);
     }
     function hostLevel(host) {
+      host ||= {};
       const surface = 'wall' in host ? b.walls.find(w => w.id === host.wall)
         : 'floor' in host || 'ceiling' in host ? (b.rooms || []).find(r => r.id === (host.floor ?? host.ceiling))
         : (b.roofs || []).find(r => r.id === host.roof);
@@ -3547,15 +3548,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // A light already has a fixture registered under this same identity.
       if (anchor.kind === 'light') continue;
       let point;
-      try { point = anchor.kind==='parking'?parkingPoint(b,anchor,plan,(anchor.offset || 0)+.04,groundAt):hostPoint(b, anchor.host, (anchor.offset || 0) + 0.04); }
+      try { point = !anchor.host ? freeObjectPoint(b, anchor) : anchor.kind==='parking'?parkingPoint(b,anchor,plan,(anchor.offset || 0)+.04,groundAt):hostPoint(b, anchor.host, (anchor.offset || 0) + 0.04); }
       catch { continue; } // Missing hosts remain represented by model flags.
+      const anchorLevel = !anchor.host && levels[anchor.level] || hostLevel(anchor.host);
       use(anchor, 'anchor', anchor.id);
       if(anchor.kind==='parking'){
         activePiece.editorOverlay = true;
         const width=anchor.width || 9,depth=anchor.depth || 18,angle=(anchor.rotation || 0)*Math.PI/180;
         const material=plain('parking_outline','#d7dbe0');
         const segment=(x,y,w,d)=>{const g=boxRect(x-w/2,y-d/2,x+w/2,y+d/2,point[2],point[2]+.025);
-          g.rotateY(angle);g.translate(point[0],0,-point[1]);markEditorOverlay(mesh(local[hostLevel(anchor.host).id],g,material));};
+          g.rotateY(angle);g.translate(point[0],0,-point[1]);markEditorOverlay(mesh(local[anchorLevel.id],g,material));};
         for(let x=-width/2;x<width/2;x+=1.5)for(const y of [-depth/2,depth/2])segment(Math.min(x+.5,width/2),y,Math.min(1,width/2-x),.12);
         for(let y=-depth/2;y<depth/2;y+=1.5)for(const x of [-width/2,width/2])segment(x,Math.min(y+.5,depth/2),.12,Math.min(1,depth/2-y));
         if(!parkingIcon){
@@ -3569,11 +3571,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           parkingIcon=plain('parking_icon','#ffffff',{map:texture,transparent:true,alphaTest:.05,depthWrite:false,side:THREE.DoubleSide});
         }
         const glyph=new THREE.PlaneGeometry(4,4).rotateX(-Math.PI/2).rotateY(angle).translate(point[0],point[2]+.04,-point[1]);
-        markEditorOverlay(mesh(local[hostLevel(anchor.host).id],glyph,parkingIcon));
+        markEditorOverlay(mesh(local[anchorLevel.id],glyph,parkingIcon));
         continue;
       }
       const geometry = equipment ? new THREE.BoxGeometry(1.2,.4,anchor.kind==='meter'?1.5:2) : new THREE.CylinderGeometry(0.22, 0.22, 0.06, 16);
-      const wall = b.walls.find(w => w.id === anchor.host.wall);
+      const wall = b.walls.find(w => w.id === anchor.host?.wall);
       if (wall) {
         const dx = wall.to[0] - wall.from[0], dy = wall.to[1] - wall.from[1];
         const direction = anchor.host.side === 'right' ? -1 : 1;
@@ -3587,7 +3589,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       geometry.translate(point[0], point[2] + (anchor.elevation || 0), -point[1]);
       if (!equipment) activePiece.editorOverlay = true;
-      const marker = mesh(local[hostLevel(anchor.host).id], geometry, anchorMaterial);
+      const marker = mesh(local[anchorLevel.id], geometry, anchorMaterial);
       if (!equipment) markEditorOverlay(marker);
       if(anchor.kind==='meter' && wall){
         const dial=new THREE.CylinderGeometry(.4,.4,.07,24);
@@ -3595,7 +3597,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const normal=new THREE.Vector3(-dy*direction,0,-dx*direction).normalize();
         dial.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),normal));
         dial.translate(point[0]+normal.x*.25,point[2],-point[1]+normal.z*.25);
-        mesh(local[hostLevel(anchor.host).id],dial,plain('meter_dial','#e7e9e5'));
+        mesh(local[anchorLevel.id],dial,plain('meter_dial','#e7e9e5'));
       }
     }
     }
@@ -3704,7 +3706,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const jobs = (b.items || []).filter(item => (!patch || patch.children.has(item.id)) && item.asset && objectShown(item, showAnchors || !!editableLevel)).map(async item => {
       const asset = item.asset.replace(/^polyhaven:/, '');
       let point, source;
-      try { point = hostPoint(b, item.host, item.offset || 0); }
+      try { point = item.host ? hostPoint(b, item.host, item.offset || 0) : freeObjectPoint(b, item); }
       catch { /* Retain any legacy fixture when its host is unavailable. */ }
       const fallback = fixtureFallbacks.get(item.id);
       // Keep an expired request's fallback separate from shared batches, so a
@@ -3714,7 +3716,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const draw = (source, late = false) => {
         if (root.userData.disposed) { if (source) disposeObject(source); return; }
         if (!source && !fallback) return;
-        const level = !source && fallback ? levels[fallback.piece.level] : hostLevel(item.host);
+        const level = !source && fallback ? levels[fallback.piece.level] : !item.host && levels[item.level] || hostLevel(item.host);
         if (!level) {
           // This copy borrowed record overrides from the still-live scene cache.
           if (source) disposeObject(source, { keepMaterials: new Set(materials.values()) });

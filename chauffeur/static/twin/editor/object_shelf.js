@@ -1,4 +1,4 @@
-import { schema, propertyFields, objectOperation } from '../objects.js';
+import { schema, propertyFields, objectOperation, hasHostedTilt } from '../objects.js';
 import { libUrl, modelRecord } from '../twin_library.js';
 import { request } from './api.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
@@ -35,16 +35,31 @@ export function linkEntityPicker(input, domains = ['light', 'switch', 'input_boo
   });
 }
 
+export function drawClearTilt(host, record, { canEdit, queue, op, report, getRecord = () => record }) {
+  if (!canEdit() || !hasHostedTilt(record)) return;
+  const clear = document.createElement('button'); clear.type = 'button'; clear.textContent = 'Clear tilt';
+  clear.disabled = !canEdit();
+  clear.addEventListener('click', () => {
+    if (!canEdit()) return;
+    queue(() => {
+      const current = getRecord();
+      if (canEdit() && hasHostedTilt(current)) return op(objectOperation(current, { pitch: 0, roll: 0 }));
+    }).catch(report);
+  });
+  host.append(clear);
+}
+
 export function drawObjectShelf(host, record, { canEdit, queue, op, report, getRecord = () => record, getKit = () => ({}), devices = [], library = idleLibrary, ownSlot = () => {} }) {
   const { piece, kind } = record;
   const section = document.createElement('section'); section.setAttribute('aria-label', 'Object properties'); host.append(section);
   const advanced = document.createElement('details'), summary = document.createElement('summary'); summary.textContent = 'Advanced'; advanced.append(summary);
   advanced.dataset.keepPlace = 'advanced';
   const save = properties => queue(() => canEdit() && op(objectOperation(record, properties))).catch(report);
+  drawClearTilt(section, record, { canEdit, queue, op, report, getRecord });
   const s = schema();
   if (!s) return;
   if (kind !== 'opening') {
-    const coordinates = piece.host ? Object.keys(piece.host).filter(key => typeof piece.host[key] === 'number') : ['x', 'y'];
+    const coordinates = piece.host ? Object.keys(piece.host).filter(key => typeof piece.host[key] === 'number') : piece.at ? ['x', 'y'] : [];
     for (const [index, coordinate] of coordinates.entries()) {
       const label = document.createElement('label'); label.textContent = piece.host ? ({u: 'Across room (%)', v: 'Along room (%)', at: 'Along surface (ft)', z: 'Height on surface (ft)', edge: 'Roof edge'}[coordinate] || coordinate) : `Position ${coordinate} (ft)`;
       const input = document.createElement('input'); input.type = 'number'; input.step = 'any'; input.setAttribute('aria-label', label.textContent);

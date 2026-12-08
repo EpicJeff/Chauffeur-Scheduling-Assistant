@@ -39,6 +39,26 @@ const atMetres=x=>({buildings:[{id:'b',items:[{id:'i',asset:'chair',host:{ground
 const hash=p=>occluderHash(placedCopies(p),origin,6);
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,`${a} != ${b}`);
 const tests={
+ async test_procedural_tilt_uses_authored_axes_and_changes_bake_key() {
+  const {buildYard}=await import(file('static/twin/twin_yard.js'));
+  const {transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
+  const plant={id:'seeded-tree',preset:'oak',height:12,seed:7,at:[2,3],rotation:30,pitch:20,roll:-15};
+  const p={buildings:[],site:{planting:[plant]}};
+  const before=authoredGeometry(p);
+  const operation=transformOperation(p,{kind:'planting',id:plant.id},{rotate:{axis:'x',deg:25}});
+  Object.assign(plant,operation.properties);
+  assert.notEqual(authoredGeometry(p),before,'procedural tilt invalidates receiver geometry');
+  const built=await buildYard(p,kit,'high');
+  let rendered;built.group.traverse(o=>{if(o.userData.yardPlantIndex===0)rendered=o;});
+  assert.ok(rendered,'procedural model rendered');
+  const authored=new THREE.Quaternion().setFromEuler(new THREE.Euler(plant.pitch*Math.PI/180,plant.rotation*Math.PI/180,plant.roll*Math.PI/180,'YXZ'));
+  const seeded=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),plant.seed*2.39996);
+  const expected=authored.multiply(seeded);
+  for(const basis of [[1,0,0],[0,1,0],[0,0,1]]) {
+   assert.ok(new THREE.Vector3(...basis).applyQuaternion(rendered.quaternion).distanceTo(new THREE.Vector3(...basis).applyQuaternion(expected))<1e-7,
+    'seed is intrinsic model orientation, not an extra world yaw after tilt');
+  }
+ },
  test_atlas_key_ignores_model_materials() {
   const changed=structuredClone(plan);
   changed.buildings[0].items[0].model_materials={Wood:{material:'oak',texture:'model',tiles:2}};

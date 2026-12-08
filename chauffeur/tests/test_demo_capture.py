@@ -199,8 +199,9 @@ assert.equal(renders,3);
             demo_capture._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['twin-gizmo'])
         self.assertEqual([call.args[1] for call in save.call_args_list], list(demo_capture.GIZMO_STILLS))
         self.assertEqual(desktop.context.browser.new_context.call_args.kwargs['viewport'], dict(width=1280, height=800))
-        from services import twin_fixtures, twin_store
+        from services import twin_fixtures, twin_imports, twin_store
         with patch.object(demo_seed, 'seed_lamp_models', return_value={'wall_sconce': 'm1'}), \
+             patch.object(twin_imports, 'create', return_value={'id': 'import-bench'}), \
              patch.object(twin_store, 'update_model') as update:
             demo_seed.seed_gizmo()
             updated = update.call_args.args[0]({'light_fixtures': {}})
@@ -210,6 +211,10 @@ assert.equal(renders,3);
         self.assertEqual(validated['id'], demo_seed.DEMO_AREA_FIXTURE_ID)
         self.assertEqual(validated['shape'], 'area')
         self.assertEqual(validated['facing'], 'down')
+        self.assertEqual(updated['site']['furniture'][0]['id'], 'demo-yard-bench')
+        self.assertEqual(updated['site']['furniture'][0]['asset'], 'import-bench')
+        self.assertEqual(updated['site']['planting'][0]['id'], 'demo-yard-oak')
+        self.assertGreater(updated['site']['planting'][0]['height'], 0)
         from twin_editor_dom import PRELUDE, run_node
         code, output = run_node(PRELUDE + r"""
 location.pathname='/house/editor';
@@ -219,7 +224,8 @@ for (const id of ['rail-move','rail-rotate','rail-scale','rail-space']) {
   const b=document.createElement('button');b.id=id;b.setAttribute('aria-pressed','false');shell.append(b);
 }
 let primary=null, gizmo=null, ortho=null, game=false, mask=(1<<0)|(1<<29);
-window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({triangles:1}),
+const site={furniture:[{id:'demo-yard-bench',pitch:0,roll:0}],planting:[{id:'demo-yard-oak',pitch:0,roll:0}]};
+window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}],site},stats:()=>({triangles:1}),
   scene:{getObjectByName:n=>n==='editor-gizmo3d'?gizmo:null},
   orthoName:()=>ortho, gameView:()=>game, camera:{layers:{get mask(){return mask;}}}};
 window.__editor={ready:true, selected:()=>primary};
@@ -240,10 +246,31 @@ primary={pieceId:'fixture:7a1e8f24-6c3b-4d19-9a04-28b5e1c3f902'};
 assert.equal(ready('twin-gizmo-lamp-rotate'), true);
 primary={pieceId:'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'};
 assert.equal(ready('twin-gizmo-area-rotate'), true);
+primary={pieceId:'demo-yard-bench'};
+assert.equal(ready('twin-gizmo-yard-tilt-rotate'), true);
+assert.equal(ready('twin-gizmo-yard-tilted'), false);
+site.furniture[0].pitch=20;site.furniture[0].roll=-12;
+assert.equal(ready('twin-gizmo-yard-tilted'), true);
 document.getElementById('rail-rotate').setAttribute('aria-pressed','false');
 document.getElementById('rail-scale').setAttribute('aria-pressed','true');
+document.getElementById('rail-space').setAttribute('aria-pressed','false');
+assert.equal(ready('twin-gizmo-yard-tilted-scale'), true);
+site.furniture[0].pitch=0;
+assert.equal(ready('twin-gizmo-yard-tilted-scale'), false);
+site.furniture[0].pitch=20;
+document.getElementById('rail-scale').setAttribute('aria-pressed','false');
+document.getElementById('rail-rotate').setAttribute('aria-pressed','true');
+primary={pieceId:'demo-yard-oak'};
+assert.equal(ready('twin-gizmo-plant-tilted'), false);
+site.planting[0].pitch=15;
+assert.equal(ready('twin-gizmo-plant-tilted'), true);
 primary={pieceId:'demo-sofa'};
+assert.equal(ready('twin-gizmo-hosted-rotate'), true);
+document.getElementById('rail-rotate').setAttribute('aria-pressed','false');
+document.getElementById('rail-scale').setAttribute('aria-pressed','true');
 assert.equal(ready('twin-gizmo-item-scale'), true);
+primary=null;gizmo=null;
+assert.equal(ready('twin-gizmo-tilt-overview'), true);
 """, {'root': ROOT.as_posix(), 'check': demo_capture.SURFACE_STATE})
         self.assertEqual(code, 0, output)
 

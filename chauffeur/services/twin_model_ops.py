@@ -1147,6 +1147,9 @@ def _opening_clear(building, piece, noun):
 
 def _rehost(building, piece, host, opening=False):
     host = deepcopy(host)
+    if (not opening and (piece.get('pitch', 0) or piece.get('roll', 0))
+            and not hosts.same_host_surface(piece.get('host'), host)):
+        raise Refused('Clear pitch and roll before choosing a host surface.')
     if piece.get('kind') in ('meter', 'electric_panel', 'charger') and (not isinstance(host, dict) or 'wall' not in host):
         raise Refused('Choose a wall for the equipment.')
     if piece.get('kind') == 'parking' and (not isinstance(host, dict) or not ('floor' in host or host.get('ground'))):
@@ -2909,7 +2912,10 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             piece_kind, piece = _piece(building, op.get('id'))
             name = None
             linked_pose = (isinstance(op.get('properties'), dict) and bool(op['properties'])
-                           and set(op['properties']) <= {'rotation', 'elevation'})
+                           and all(field in ('rotation', 'elevation') or
+                                   field in ('pitch', 'roll') and piece.get('host') and
+                                   type(value) in (int, float) and value == 0
+                                   for field, value in op['properties'].items()))
             if piece_kind not in ('item', 'opening', 'anchor') or piece_kind == 'anchor' and piece.get('device') and not linked_pose:
                 raise Refused('Choose a placed object without a linked device.')
         before_object = None if _batch_inplace else deepcopy(model)

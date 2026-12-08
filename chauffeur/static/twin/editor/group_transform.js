@@ -1,7 +1,7 @@
 import { pointAnchor } from './point_snap.js';
 import { applyLocal } from './local_ops.js';
 import { deleteOperation } from './piece_operations.js';
-import { hostPoint } from '../twin_hosts.js';
+import { hostPoint, freeObjectPoint, sameHostSurface } from '../twin_hosts.js';
 import { Matrix4 } from 'three';
 import { openingFloor } from '../twin_floors.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
@@ -79,7 +79,7 @@ function points(r) {
     const w = r.building.walls.find(w => w.id === p.wall), d = w.to.map((v, i) => v - w.from[i]), length = Math.hypot(...d);
     return [p.at - p.width / 2, p.at + p.width / 2].map(at => w.from.map((v, i) => v + d[i] * at / length));
   }
-  if (r.building) return [hostPoint(r.building, p.host, p.offset || 0)];
+  if (r.building) return [p.host ? hostPoint(r.building, p.host, p.offset || 0) : freeObjectPoint(r.building, p)];
   return r.fixture ? p.path || [p.at] : sitePoints(p);
 }
 
@@ -122,7 +122,11 @@ export function resolvedHost(building, host) {
 
 export function hosted(r, at, { strict = false } = {}) {
   const host = strict ? resolvedHost(r.building, r.piece.host) : r.piece.host;
-  if (host.ground) return { ...host, at };
+  const checked = next => {
+    if ((r.piece.pitch || r.piece.roll) && !sameHostSurface(r.piece.host, next)) throw new Error('Clear pitch and roll before choosing a host surface.');
+    return next;
+  };
+  if (host.ground) return checked({ ...host, at });
   if (host.wall || host.roof) {
     const w = r.building.walls.find(w => w.id === host.wall), roof = r.building.roofs?.find(p => p.id === host.roof);
     const a = w?.from || roof?.area[host.edge], b = w?.to || roof?.area[(host.edge + 1) % roof.area.length];
@@ -131,13 +135,13 @@ export function hosted(r, at, { strict = false } = {}) {
     if (!length) throw new Error('The host surface has no length.');
     const distance = at.reduce((n, v, i) => n + (v - a[i]) * d[i] / length, 0);
     if (strict && (distance < .5 || distance > length - .5)) throw new Error('Keep the piece on its host surface.');
-    return { ...host, at: distance };
+    return checked({ ...host, at: distance });
   }
   const source = r.building.rooms.find(p => p.id === (host.floor || host.ceiling));
   const room = r.building.rooms.find(p => p.state !== 'ghost' && p.level === source?.level && contains(p.polygon, at));
   if (!room || !contains(room.polygon, at)) throw new Error(`${r.piece.id} must stay on its surface.`);
   const lo = [0, 1].map(i => Math.min(...room.polygon.map(p => p[i]))), hi = [0, 1].map(i => Math.max(...room.polygon.map(p => p[i])));
-  return { ...host, [host.ceiling ? 'ceiling' : 'floor']: room.id, u: (at[0] - lo[0]) / (hi[0] - lo[0]), v: (at[1] - lo[1]) / (hi[1] - lo[1]) };
+  return checked({ ...host, [host.ceiling ? 'ceiling' : 'floor']: room.id, u: (at[0] - lo[0]) / (hi[0] - lo[0]), v: (at[1] - lo[1]) / (hi[1] - lo[1]) });
 }
 
 export function transformOperations(g, { by = [0, 0], angle = 0, factor = 1 } = {}) {
@@ -210,10 +214,12 @@ export function transformOperations(g, { by = [0, 0], angle = 0, factor = 1 } = 
     } else {
       const target = toLocal(r, transform(toWorld(r, position)));
       if (g.tool !== 'move') ops.push({ ...objectOperation(r, g.tool === 'rotate' ? { rotation: wrap((p.rotation || 0) + angle) } : { scale: (p.scale ?? 1) * factor }), id: p.id });
-      if (r.building) {
+      // Free building positions have no accepted server move operation. Keep
+      // their horizontal anchor fixed while the group's other edits proceed.
+      if (r.building && p.host) {
         if (!g.records.some(w => w.kind === 'wall' && w.building === r.building && w.piece.id === p.host?.wall))
           ops.push({ op: 'move_hosted', building: r.building.id, id: p.id, host: hosted(onGeometry(r), target) });
-      } else ops.push({ op: 'move_site_item', list: r.kind, id: p.id, index: r.index, at: target });
+      } else if (!r.building) ops.push({ op: 'move_site_item', list: r.kind, id: p.id, index: r.index, at: target });
     }
   }
   return ops;
@@ -234,7 +240,7 @@ function pose(r, plan) {
   } else if (r.kind === 'opening') {
     const w = r.building.walls.find(w => w.id === p.wall), d = w.to.map((v, i) => v - w.from[i]), length = Math.hypot(...d);
     at = [...w.from.map((v, i) => v + d[i] * p.at / length), (r.building.levels.find(l => l.id === w.level)?.elevation || 0) + openingFloor(r.building, w, p.at).offset + p.sill];
-  } else if (r.building) { at = hostPoint(r.building, p.host, p.offset || 0); at[2] += p.elevation || 0; }
+  } else if (r.building) { at = p.host ? hostPoint(r.building, p.host, p.offset || 0) : freeObjectPoint(r.building, p); at[2] += p.elevation || 0; }
   else at = [...(r.shape || r.pool ? shapeCentre(p) : p.at), groundAt(plan, ...(r.shape || r.pool ? shapeCentre(p) : p.at)) + (p.elevation || 0)];
   return [...toWorld(r, at), at[2] + (r.building ? (r.building.base || 0) + buildingGround(plan, r.building) : 0)];
 }
