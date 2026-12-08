@@ -71,6 +71,34 @@ SOURCE_TOOLS = (
     'list_programs',
 )
 
+# Successful source results; absent upstream measurements remain null, never guessed.
+SOURCE_SHAPES = {
+    'get_calendar_events': 'events:[{id,title,location,start,end,assigned_driver}]',
+    'get_drive_digest': 'events:[{id,title,start,end}], totals:{legs,miles (null: not measured)}, drivers:[{id,member_id,name,legs}]',
+    'get_household_tasks': 'tasks:[{id,title,assignee_id,due,done}], count',
+    'get_household_load': 'household:[{member_id,name,tasks,drives,total}], assisting:[{member_id,name,tasks,drives,total}]',
+    'list_chores': 'chores:[{id,title,assignee_id,due,done,state}] (offered chores only), open_chores:[same fields, unfinished only]',
+    'get_shopping_list_items': 'items:[{id,name,list,checked}], count (open items only)',
+    'get_point_balances': 'balances:[{member_id,name,balance}]',
+    'get_family_goals': 'goals:[{id,title,cost,pool:{pledged,remaining,funded}}]',
+    'get_routine_status': 'items:[{id,title,checked}], member_id, date',
+    'get_eating_plan': 'plan:{date,people:[{member_id,name,role,slots,first}],cook_window_mins,nobody_can_eat}',
+    'get_tonights_plate': 'dishes:[{id,name,short_name}], date',
+    'get_week_dinners': 'days:[{date,weekday,dishes:[{id,name,short_name}],pinned}]',
+    'get_weather': 'days:[{date,weekday,condition,high,low,precipitation}]',
+    'list_programs': 'programs:[{id,title,runners:{named:[{run_id,name,project_id,project_title,current}],hidden}}]',
+}
+
+
+def message_for_viewer(message, viewer):
+    """Retain the reply text, withholding adult-built content from other viewers."""
+    from services.agent_router import _is_admin_member
+    if (message and (message.get('card') or {}).get('kind') == 'built_card'
+            and not _is_admin_member(viewer)):
+        return {**message, 'card': None}
+    return message
+
+
 SCREENS = ('myday', 'drives', 'chores', 'messages', 'family', 'projects',
            'map', 'library', 'more')
 REF_KINDS = ('chore', 'task', 'list_item')
@@ -447,5 +475,5 @@ def tool_description():
         'To let the person keep the card fresh, list the read-only tools you read as sources '
         '[{tool,args}] (' + ', '.join(SOURCE_TOOLS) + ') and bind values to them: '
         'bind "<source index>:<field.path>" on a number or facts row, or each {from:path, ...fields} '
-        'on a facts, list or times part.'
+        'on a facts, list or times part. Source result shapes: ' + json.dumps(SOURCE_SHAPES)
     )

@@ -20418,15 +20418,17 @@ def family_locations(viewer: Optional[str] = None, request: Request = None):
     return out
 
 @app.get("/api/channels")
-def list_channels(member_id: str):
-    from services import access
+def list_channels(member_id: str, request: Request = None):
+    from services import access, built_cards
+    viewer_id = _acting_id(request, None)
+    viewer = storage.get_member(viewer_id) if viewer_id else None
     channels = storage.get_channels_for_member(member_id)
     resolved = {}
     with access.batch():
         unread = storage.get_unread_counts(member_id, resolved=resolved)
         for c in channels:
             msgs = storage.get_channel_messages(c['id'], limit=1, resolved=resolved)
-            c['last_message'] = msgs[-1] if msgs else None
+            c['last_message'] = built_cards.message_for_viewer(msgs[-1], viewer) if msgs else None
             c['unread'] = unread.get(c['id'], 0)
     # Channels with no messages yet don't get listed (except the family hub):
     # Discuss/Message get-or-create a channel the moment the thread is opened,
@@ -20569,7 +20571,9 @@ def get_messages(channel_id: str, after_ts: Optional[float] = None, limit: int =
                                                       'chat.groups'),
                               instance_member_ids=channel.get('member_ids') or []):
             raise HTTPException(status_code=403, detail="Not yours to read")
-    return storage.get_channel_messages(channel_id, after_ts=after_ts, limit=limit)
+    from services.built_cards import message_for_viewer
+    return [message_for_viewer(m, viewer) for m in
+            storage.get_channel_messages(channel_id, after_ts=after_ts, limit=limit)]
 
 class ChannelMemberRequest(BaseModel):
     member_id: str
@@ -20974,7 +20978,8 @@ def react_to_message(message_id: str, req: ReactRequest, request: Request = None
     channel = storage.get_channel(msg['channel_id']) or {}
     recipients = channel.get('member_ids') if channel.get('kind') in ('dm', 'group') else None
     _push_message_event(msg['channel_id'], recipients)
-    return msg
+    from services.built_cards import message_for_viewer
+    return message_for_viewer(msg, storage.get_member(req.member_id))
 
 class MessageEditRequest(BaseModel):
     member_id: str
@@ -21067,7 +21072,8 @@ def edit_message(message_id: str, req: MessageEditRequest, request: Request = No
     channel = storage.get_channel(msg['channel_id']) or {}
     recipients = channel.get('member_ids') if channel.get('kind') in ('dm', 'group') else None
     _push_message_event(msg['channel_id'], recipients)
-    return updated
+    from services.built_cards import message_for_viewer
+    return message_for_viewer(updated, storage.get_member(req.member_id))
 
 @app.get("/api/presence/moments")
 def get_presence_moments(hours: float = 12, limit: int = 12):

@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from harness import check  # noqa: F401
 import main
-from services import agent_router, agent_tools_v2 as tools, app_voice, built_cards, missions, storage, voice_tools
+from services import access, agent_router, agent_tools_v2 as tools, app_voice, built_cards, missions, storage, voice_tools
 from services.voice_identity import VoiceContext
 from test_built_cards import FAMILY, full_card
 
@@ -80,7 +80,10 @@ class ComposeCardTests(unittest.TestCase):
     def test_children_and_speakers_cannot_get_or_dispatch(self):
         child = {'id': 'child', 'role': 'child', 'name': 'Test child'}
         ctx = VoiceContext('ha', 'assist_satellite.test', 'request', 'run')
-        for source, actor in (('family', child), ('voice', None), ('voice', self.member)):
+        for source, actor in ([('family', a) for a in (child,
+                {'id': 'helper', 'role': 'helper'}, {'id': 'guest', 'role': 'guest'},
+                access.HOUSE, access.HOUSE_PARENT, None)]
+                + [('voice', None), ('voice', self.member)]):
             offered = []
             replies = iter([{'tool_calls': [{'name': 'compose_card', 'arguments': self.args}]},
                             {'message': 'Words instead.'}])

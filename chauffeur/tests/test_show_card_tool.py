@@ -8,7 +8,7 @@ from unittest.mock import patch
 from harness import check  # noqa: F401 (isolates storage under TEMP)
 
 import main
-from services import agent_router, agent_tools_v2, app_cards, missions, storage, voice_tools
+from services import access, agent_router, agent_tools_v2, app_cards, missions, storage, voice_tools
 from services.voice_identity import VoiceContext
 
 
@@ -118,6 +118,32 @@ class ShowCardTests(unittest.TestCase):
         self.assertEqual(model.call_count, 2)
         self.assertIsNone(result['card'])
         self.assertEqual(result['message'], 'I can answer in words instead.')
+
+    def test_helpers_and_guests_keep_show_card(self):
+        for actor in ({'id': 'm_lee', 'role': 'helper'}, {'id': 'm_ash', 'role': 'guest'}):
+            seen = []
+            def model(prompt, offered, system):
+                seen.append([t['name'] for t in offered])
+                return {'tool_calls': [{'name': 'show_card', 'arguments': ARGS}]}
+            with self.subTest(actor=actor), patch.object(agent_router, 'call_gemma_with_fallback', side_effect=model):
+                result = agent_router.process_agent_request('show tomorrow', source='family', acting_member=actor)
+            self.assertIn('show_card', seen[0])
+            self.assertNotIn('compose_card', seen[0])
+            self.assertEqual((result['card'] or {}).get('kind'), 'app_card')
+
+    def test_house_and_unresolved_refuse_unoffered_show_card(self):
+        for actor in (access.HOUSE, access.HOUSE_PARENT, None):
+            def model(prompt, offered, system):
+                self.assertNotIn('show_card', [t['name'] for t in offered])
+                return next(replies)
+            replies = iter([{'tool_calls': [{'name': 'show_card', 'arguments': ARGS}]},
+                            {'message': 'Words instead.'}])
+            with self.subTest(actor=actor), patch.object(agent_router, 'call_gemma_with_fallback', side_effect=model), \
+                    patch.object(agent_tools_v2, 'handle_show_card') as handler:
+                result = agent_router.process_agent_request('show tomorrow', source='family', acting_member=actor)
+            handler.assert_not_called()
+            self.assertIsNone(result['card'])
+            self.assertEqual(result['message'], 'Words instead.')
 
     def test_failed_router_card_allows_a_second_model_round(self):
         replies = [{'tool_calls': [{'name': 'show_card', 'arguments': {**ARGS, 'card': 'unknown'}}]},

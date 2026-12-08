@@ -91,6 +91,37 @@ class KeptCardsTests(unittest.TestCase):
                         r = self.client.request(method, route, json=payload, headers=self.headers[actor])
                     self.assertEqual(r.status_code, 200, r.text)
 
+    def test_real_chore_compose_keep_refresh_and_complete(self):
+        storage.chores_table.truncate()
+        storage.add_chore({'id': 'chore_robin', 'title': 'Water the fern', 'state': 'open',
+                           'points': 1, 'eligible_member_ids': []})
+        source = tools.handle_list_chores({})
+        row = source['chores'][0]
+        self.assertEqual(row['id'], 'chore_robin')
+        value = {'header': {'title': 'Chores'}, 'parts': [{
+            'type': 'list', 'items': [{'text': row['title'], 'ref': {'kind': 'chore', 'id': row['id']}}],
+            'each': {'from': '0:open_chores', 'text': 'title', 'ref_kind': 'chore', 'ref_id': 'id'}}],
+            'sources': [{'tool': 'list_chores', 'args': {}}]}
+        result = tools.handle_compose_card({'card': value, 'line': 'Your chores.'})
+        self.assertEqual(result['status'], 'success')
+        cid = self.keep(result['card'])['id']
+        def refresh():
+            with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=AssertionError('model called')), \
+                    patch.object(mind, '_pool_call', side_effect=AssertionError('model called')):
+                r = self.client.post(f'/api/me/kept_cards/{cid}/refresh', headers=self.headers['keeper'])
+            self.assertEqual(r.status_code, 200, r.text)
+            return r.json()['card']['parts'][0]['items']
+        self.assertEqual(refresh(), [{'text': 'Water the fern', 'ref': {'kind': 'chore', 'id': 'chore_robin'}}])
+        r = self.client.post('/api/chores/chore_robin/claim', json={'member_id': 'keeper'},
+                             headers=self.headers['keeper'])
+        self.assertEqual(r.status_code, 200, r.text)
+        with patch.object(main, '_notify_chore_event'):
+            r = self.client.post('/api/chores/chore_robin/done', json={'member_id': 'keeper'},
+                                 headers=self.headers['keeper'])
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(tools.handle_list_chores({})['chores'][0]['done'])
+        self.assertEqual(refresh(), [])
+
     def test_validation_and_limit(self):
         for bad in ({'header': {'title': '<script>'}, 'parts': []},
                     {'header': {'title': 'Note'}, 'parts': [{'type': 'note', 'text': 'Static'}]},

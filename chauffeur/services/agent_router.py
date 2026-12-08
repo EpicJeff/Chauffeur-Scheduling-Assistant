@@ -124,6 +124,14 @@ def _is_admin_member(member) -> bool:
     return bool((member or {}).get('id')) and not access.is_house(member) and member.get('role') in ('parent', 'adult')
 
 
+def _may_show_card(member) -> bool:
+    """show_card opens the asker's own app surfaces, so any personal member
+    but a child may get it (helpers and guests too); house and unresolved
+    identities may not. compose_card stays parents/adults only."""
+    from services import access
+    return bool((member or {}).get('id')) and not access.is_house(member) and member.get('role') != 'child'
+
+
 DEFAULT_AGENT_MESSAGE = "I have processed your request."
 
 # --- The proposal-only rail (the Mind's bind tap) ---------------------------
@@ -583,8 +591,10 @@ sending or claiming, and never pass from_member/member_name for them.
             "neither fits this step, say so plainly in your message; an "
             "honest 'I can't do this without acting' is a real answer.\n")
 
-    if (acting_member or {}).get('role') == 'child':
-        tools = [t for t in tools if t.get('name') not in ('show_card', 'compose_card')]
+    if not _is_admin_member(acting_member):
+        tools = [t for t in tools if t.get('name') != 'compose_card']
+    if not _may_show_card(acting_member):
+        tools = [t for t in tools if t.get('name') != 'show_card']
 
     if source == 'voice':
         from services.voice_tools import TOOLS, MUTATIONS
@@ -1635,7 +1645,8 @@ sending or claiming, and never pass from_member/member_name for them.
                                                                  acting_member=actor)
                     if res.get("message"): agent_message = res["message"]
                 elif (func_name in ("show_card", "compose_card") and source != 'voice'
-                      and (acting_member or {}).get('role') != 'child'):
+                      and (_is_admin_member(acting_member) if func_name == 'compose_card'
+                           else _may_show_card(acting_member))):
                     from services.agent_tools_v2 import handle_show_card, handle_compose_card
                     res = (handle_compose_card if func_name == 'compose_card' else handle_show_card)(args)
                     if res.get('status') == 'success':

@@ -1142,10 +1142,13 @@ def get_household_tasks(assigned_to: str = None, unassigned_only: bool = False) 
                 "message": f"I couldn't find '{assigned_to}'. Family members: {_member_names()}."}
     rows = storage.get_household_tasks(assigned_to=(owner or {}).get('id'),
                                        unassigned_only=unassigned_only)
+    tasks = [{"id": t["id"], "title": t.get("title"),
+              "assignee_id": t.get("assigned_to"), "due": t.get("due_date"),
+              "done": t.get("status") == "done"} for t in rows]
     if not rows:
         if unassigned_only:
-            return {"status": "success", "message": "Nothing is sitting unclaimed."}
-        return {"status": "success",
+            return {"status": "success", "tasks": tasks, "count": len(tasks), "message": "Nothing is sitting unclaimed."}
+        return {"status": "success", "tasks": tasks, "count": len(tasks),
                 "message": f"Nothing on {owner['name']}'s list." if owner
                            else "The household list is clear."}
     names = {m['id']: m.get('name') for m in storage.get_all_members(include_archived=True)}
@@ -1161,7 +1164,7 @@ def get_household_tasks(assigned_to: str = None, unassigned_only: bool = False) 
     head = (f"{owner['name']}'s list:" if owner
             else ("Waiting for somebody to take it:" if unassigned_only
                   else "The household list:"))
-    return {"status": "success", "message": head + "\n" + "\n".join(lines)}
+    return {"status": "success", "tasks": tasks, "count": len(tasks), "message": head + "\n" + "\n".join(lines)}
 
 
 def _match_task(title: str):
@@ -1250,7 +1253,7 @@ def get_household_load(days: int = 30) -> Dict[str, Any]:
         if r.get('total'):
             parts.append(f"{r['name']}: {r['total']}")
     if not parts:
-        return {"status": "success",
+        return {"status": "success", "household": data.get("household", []), "assisting": data.get("assisting", []),
                 "message": f"Nothing logged in the last {days} days."}
     msg = f"Last {days} days — " + ", ".join(parts) + "."
     if data.get('line'):
@@ -1260,7 +1263,7 @@ def get_household_load(days: int = 30) -> Dict[str, Any]:
         # Named separately on purpose: help covers work, it does not carry
         # the household's share of it.
         msg += " Helping hands (not counted in the split) — " + ", ".join(helping) + "."
-    return {"status": "success", "message": msg}
+    return {"status": "success", "household": data.get("household", []), "assisting": data.get("assisting", []), "message": msg}
 
 
 def _find_assist_contact(name: str):
@@ -1541,6 +1544,10 @@ def list_chores() -> Dict[str, Any]:
     open_c = [c for c in chores if c.get('state') == 'open']
     claimed = [c for c in chores if c.get('state') == 'claimed']
     done = [c for c in chores if c.get('state') == 'done']
+    structured = [{"id": c["id"], "title": c.get("title"),
+                   "assignee_id": c.get("claimed_by"), "due": c.get("due_date"),
+                   "done": c.get("state") in ("done", "verified"), "state": c.get("state")}
+                  for c in chores]
     parts = []
     if open_c:
         parts.append("Open (up for grabs): " + "; ".join(
@@ -1552,8 +1559,8 @@ def list_chores() -> Dict[str, Any]:
         parts.append("Waiting for a parent to verify: " + "; ".join(
             f"{c.get('title')} — {names.get(c.get('claimed_by'), '?')}" for c in done))
     if not parts:
-        return {"status": "success", "message": "The chore pot is empty right now."}
-    return {"status": "success", "message": " | ".join(parts)}
+        return {"status": "success", "chores": structured, "open_chores": [c for c in structured if not c["done"]], "message": "The chore pot is empty right now."}
+    return {"status": "success", "chores": structured, "open_chores": [c for c in structured if not c["done"]], "message": " | ".join(parts)}
 
 
 def list_open_findings(acting_member=None, focus_key=None) -> Dict[str, Any]:
@@ -2741,6 +2748,7 @@ def list_programs(member_name: str = None, acting_member: dict = None, focus_key
     rows = library.list_programs(viewer, include_archived=False)
     humans = subjects.channel_humans(focus_key) if focus_key else None
     lines = []
+    programs = []
     for row in rows:
         runners = row['runners']
         if humans:
@@ -2757,7 +2765,10 @@ def list_programs(member_name: str = None, acting_member: dict = None, focus_key
         if runners['hidden']:
             line += f"; and {runners['hidden']} more"
         lines.append(line)
-    return {'status': 'success', 'message': 'Library programs:\n' + '\n'.join(lines)
+        programs.append({'id': row['id'], 'title': row['title'], 'runners': {
+            'named': [r for r in runners['named'] if not member_name or member_name.casefold() in r['name'].casefold()],
+            'hidden': runners['hidden']}})
+    return {'status': 'success', 'programs': programs, 'message': 'Library programs:\n' + '\n'.join(lines)
             if lines else 'No programs in the library yet.'}
 
 
@@ -3106,7 +3117,7 @@ def get_routine_status(member_name: str, target_date: str = "today") -> Dict[str
     date_str = _parse_fuzzy_date(target_date).isoformat()
     items = storage.routines_for_day(member['id'], date_str)
     if not items:
-        return {"status": "success",
+        return {"status": "success", "items": items, "member_id": member["id"], "date": date_str,
                 "message": f"{member.get('name')} has no routine items scheduled for {date_str}."}
     done = [i for i in items if i.get('checked')]
     missing = [i.get('title') for i in items if not i.get('checked')]
@@ -3118,7 +3129,7 @@ def get_routine_status(member_name: str, target_date: str = "today") -> Dict[str
         msg += " — all done! 🎉"
     if streak.get('current'):
         msg += f" 🔥 {streak['current']}-day streak."
-    return {"status": "success", "message": msg}
+    return {"status": "success", "items": items, "member_id": member["id"], "date": date_str, "message": msg}
 
 
 def get_family_goals() -> Dict[str, Any]:
@@ -3330,6 +3341,14 @@ def get_drive_digest(target_date: str = "today", member_name: str = "",
     label = digest.get("label") or day.isoformat()
     when = label.lower() if label in ("Today", "Tomorrow") else f"on {label}"
 
+    def structured(selected):
+        members = {m.get('driver_id'): m for m in storage.get_all_members() if m.get('driver_id')}
+        rows = [{'id': did, 'member_id': (members.get(did) or {}).get('id'),
+                 'name': family_digest._driver_name(did), 'legs': d['count']}
+                for did, d in selected.items()]
+        # The digest counts scheduled drives; it does not measure distance.
+        return {'drivers': rows, 'totals': {'legs': sum(r['legs'] for r in rows), 'miles': None}}
+
     if member_name and not driver_id:
         low = member_name.strip().lower()
         target = next((m for m in storage.get_all_members()
@@ -3340,7 +3359,7 @@ def get_drive_digest(target_date: str = "today", member_name: str = "",
             return {"status": "error",
                     "message": f"I couldn't find a family member named '{member_name}'."}
         if not target.get("driver_id"):
-            return {"status": "success",
+            return {"status": "success", **structured({}),
                     "message": f"{target.get('name')} isn't a driver, so there's no"
                                f" drive digest for them. Try their My Day view instead.",
                     "events": []}
@@ -3350,24 +3369,24 @@ def get_drive_digest(target_date: str = "today", member_name: str = "",
         name = family_digest._driver_name(driver_id)
         d = drivers.get(driver_id)
         if not d:
-            return {"status": "success",
+            return {"status": "success", **structured({}),
                     "message": f"{name} has no drives scheduled {when}.", "events": []}
         parts = [f"🚗 {label} for {name} ({d['count']}):"]
         if weather:
             parts.append(weather)
         parts.extend(d["lines"])
-        return {"status": "success", "message": "\n".join(parts),
+        return {"status": "success", **structured({driver_id: d}), "message": "\n".join(parts),
                 "events": d.get("events", [])}
 
     if not drivers:
-        return {"status": "success", "message": f"No drives are scheduled {when}.", "events": []}
+        return {"status": "success", **structured(drivers), "message": f"No drives are scheduled {when}.", "events": []}
     parts = [f"🚗 Drives {when}:"]
     if weather:
         parts.append(weather)
     for d_id, d in drivers.items():
         parts.append(f"\n{family_digest._driver_name(d_id)} ({d['count']}):")
         parts.extend(d["lines"])
-    return {"status": "success", "message": "\n".join(parts),
+    return {"status": "success", **structured(drivers), "message": "\n".join(parts),
             "events": [ev for d in drivers.values() for ev in d.get("events", [])]}
 
 
@@ -3889,8 +3908,10 @@ def get_shopping_list_items(list_name: str = "",
     if err:
         return {"status": "error", "message": err}
     items = storage.get_shopping_items(lst['id'], include_checked=False)
+    structured = [{"id": i["id"], "name": i.get("name"), "list": lst["id"],
+                   "checked": bool(i.get("checked"))} for i in items]
     if not items:
-        return {"status": "success",
+        return {"status": "success", "items": structured, "count": len(structured),
                 "message": f"{lst.get('name')} is empty — nothing needed."}
     # Split by shop RUN when there is more than one, because "what's on the
     # list" has two different answers when somebody is heading out mid-week for
@@ -3911,8 +3932,8 @@ def get_shopping_list_items(list_name: str = "",
         out = [f"{lst.get('name')} ({len(items)}), split by trip:"]
         for g in groups:
             out.append(f"\n{g['label']} ({len(g['items'])}):\n" + _lines(g['items']))
-        return {"status": "success", "message": "\n".join(out)}
-    return {"status": "success",
+        return {"status": "success", "items": structured, "count": len(structured), "message": "\n".join(out)}
+    return {"status": "success", "items": structured, "count": len(structured),
             "message": f"{lst.get('name')} ({len(items)}):\n" + _lines(items)}
 
 
@@ -3980,20 +4001,20 @@ def get_eating_plan(target_date: str = "today", acting_member: dict = None) -> D
     when = "Tonight" if day == _dt.date.today() else day.strftime('%A')
 
     if not plan.get('people'):
-        return {"status": "success", "message": "I don't have anyone to plan around yet."}
+        return {"status": "success", "plan": plan, "message": "I don't have anyone to plan around yet."}
     if plan.get('nobody_can_eat'):
-        return {"status": "success",
+        return {"status": "success", "plan": plan,
                 "message": f"{when} nobody has a real gap to eat — everyone's booked "
                            "straight through dinner. Worth grabbing something on the way."}
 
     lines = meals.plan_summary_lines(plan)
     if not lines:
         window = plan.get('cook_window_mins') or 0
-        return {"status": "success",
+        return {"status": "success", "plan": plan,
                 "message": f"{when} is an easy one — everyone's home for dinner"
                            + (f" and there's about {window} min to cook." if window
                               else ".")}
-    return {"status": "success", "message": f"{when}: " + " ".join(lines)}
+    return {"status": "success", "plan": plan, "message": f"{when}: " + " ".join(lines)}
 
 
 def suggest_dinner(target_date: str = "today", acting_member: dict = None) -> Dict[str, Any]:
@@ -4120,7 +4141,7 @@ def get_tonights_plate(target_date: str = "today", acting_member: dict = None) -
     plate = meals.showing_plate(day.isoformat(), plan)
     when = "Tonight" if day == _dt.date.today() else day.strftime('%A')
     if not plate['dishes']:
-        return {"status": "success",
+        return {"status": "success", "dishes": plate["dishes"], "date": day.isoformat(),
                 "message": f"{when} there's nothing to build a plate from yet — "
                            "tell me a few things you cook and I'll add them."}
     totals = meals.plate_totals(plate['dishes'], day.isoformat())
@@ -4130,7 +4151,7 @@ def get_tonights_plate(target_date: str = "today", acting_member: dict = None) -
     if totals.get('unattended_mins'):
         tail += f", {totals['unattended_mins']} in the oven"
     verb = "You've set" if plate['edited'] else "I'd suggest"
-    return {"status": "success",
+    return {"status": "success", "dishes": plate["dishes"], "date": day.isoformat(),
             "message": f"{when}: {verb} " + ", ".join(names) + f".{tail}."}
 
 
@@ -5073,7 +5094,7 @@ def get_week_dinners(acting_member: dict = None) -> Dict[str, Any]:
     win = meals.plan_window()
     week = meals.compose_week(win['start'], win['days'])
     if not any(d['dishes'] for d in week):
-        return {"status": "success",
+        return {"status": "success", "days": week,
                 "message": "There's nothing to build a week from yet — tell me a "
                            "few things you cook and I'll plan it out."}
     shop = datetime.date.fromisoformat(win['grocery_date']).strftime('%A')
@@ -5084,7 +5105,7 @@ def get_week_dinners(acting_member: dict = None) -> Dict[str, Any]:
                                               for x in d['dishes']) or "nothing yet")
              + (" (pinned)" if d['pinned'] else "")
              for d in week]
-    return {"status": "success", "message": head + " " + "; ".join(lines) + "."}
+    return {"status": "success", "days": week, "message": head + " " + "; ".join(lines) + "."}
 
 
 def approve_week_dinners(acting_member: dict = None) -> Dict[str, Any]:

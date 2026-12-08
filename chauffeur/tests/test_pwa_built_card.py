@@ -673,6 +673,21 @@ const RUN = {
   },
 
   async messages_render_card_compact_and_show() {
+    // Forbidden audiences cannot draw a compact card or expand a stale Show button.
+    const forbidden = fresh({ realRenderCard: true, argyleHome: false });
+    const staleHost = forbidden.w.document.getElementById('thread-messages');
+    staleHost.innerHTML = forbidden.w.renderCard(sampleCard());
+    const staleButton = staleHost.querySelector('button');
+    for (const role of ['child', 'helper', 'guest']) {
+      vm.runInContext(`membersData[0].role = '${role}';`, forbidden.vmc);
+      if (forbidden.w.renderCard(sampleCard()) !== '') throw new Error(role + ' received built card');
+      forbidden.w.showBuiltMessageCard(staleButton);
+      if (!staleHost.querySelector('[data-built-card-compact]')) throw new Error(role + ' expanded stale card');
+    }
+    vm.runInContext("selectedMemberId = 'missing';", forbidden.vmc);
+    if (forbidden.w.renderCard(sampleCard()) !== '') throw new Error('unresolved viewer received built card');
+    forbidden.w.showBuiltMessageCard(staleButton);
+    if (!staleHost.querySelector('[data-built-card-compact]')) throw new Error('unresolved viewer expanded stale card');
     // 1. With Argyle home ON -> Show opens Argyle home with that card
     const onEnv = fresh({ realRenderCard: true, argyleHome: true });
     const hostOn = onEnv.w.document.getElementById('thread-messages');

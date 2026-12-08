@@ -5891,6 +5891,7 @@
                     <button type="button" data-app-card="${data}" onclick="showAppCard(this)" class="px-3 py-1 rounded-lg text-xs font-semibold bg-blue-600 text-white">Show</button></div>`;
             }
             if (card.kind === 'built_card') {
+                if (!builtMessageCardAllowed()) return '';
                 const title = (card.header && card.header.title) || 'Card';
                 const data = mfEscape(JSON.stringify(card));
                 const keyAttr = msgKey ? ` data-built-card-key="${mfEscape(msgKey)}"` : '';
@@ -5925,6 +5926,11 @@
             </div>`;
         }
 
+        function builtMessageCardAllowed() {
+            const viewer = membersData.find(m => m.id === selectedMemberId);
+            return !!(viewer && !viewer.system && ['parent', 'adult'].includes(viewer.role));
+        }
+
         function showAppCard(button) {
             const {card, params} = JSON.parse(button.dataset.appCard);
             if (window.PwaHome?.isEnabled()) window.PwaHome.showCard(card, params);
@@ -5932,6 +5938,7 @@
         }
 
         function showBuiltMessageCard(button) {
+            if (!builtMessageCardAllowed()) return;
             let card;
             try { card = JSON.parse(button.dataset.builtCard); } catch (_) { return; }
             if (window.PwaHome?.isEnabled()) {
