@@ -133,14 +133,15 @@ class VoiceActorTests(unittest.TestCase):
         return self.router_calls[-1]['voice_context']
 
     def family_tools(self, member_id):
-        """What this person's phone chat offers the model: the reference set."""
+        """What this person's phone chat offers the model, less show_card: the
+        reference set for a speaker (a speaker has no screen for a card)."""
         self.call = {'name': 'get_household_tasks', 'arguments': {}}
         self.offered.clear()
         agent_router.process_agent_request('what needs doing', source='family',
                                            acting_member=storage.get_member(member_id),
                                            focus_key='channel:test')
         self.call = None
-        return set(self.offered[-1])
+        return set(self.offered[-1]) - {'show_card'}
 
     # --- who acts ----------------------------------------------------------
     def test_actor_for_recognised(self):
@@ -218,8 +219,7 @@ class VoiceActorTests(unittest.TestCase):
         reference = self.family_tools('jeff')
         self.say('what needs doing around the house', JEFF, call={'name': 'get_household_tasks', 'arguments': {}})
         offered = set(self.offered[-1])
-        self.assertEqual(offered, (reference - {'show_card'}) | set(voice_tools.MUTATIONS) | {'prepare_voice_approval'})
-        self.assertNotIn('show_card', offered, 'speakers have no screen for a card')
+        self.assertEqual(offered, reference | set(voice_tools.MUTATIONS) | {'prepare_voice_approval'})
         for name in ('add_household_task', 'cancel_event'):
             self.assertIn(name, offered)
             self.assertNotIn(name, voice_tools.TOOLS)
@@ -228,8 +228,7 @@ class VoiceActorTests(unittest.TestCase):
         reference = self.family_tools('ben')
         self.say('what are my chores today please', BEN, call={'name': 'get_kid_tasks', 'arguments': {}})
         offered = set(self.offered[-1])
-        self.assertEqual(offered, (reference - {'show_card'}) | set(voice_tools.MUTATIONS) | {'prepare_voice_approval'})
-        self.assertNotIn('show_card', offered, 'speakers have no screen for a card')
+        self.assertEqual(offered, reference | set(voice_tools.MUTATIONS) | {'prepare_voice_approval'})
         self.assertNotIn('add_routing_rule', offered, 'no admin bridge tools for a child')
 
     def test_child_actor_never_parent_of_record(self):
