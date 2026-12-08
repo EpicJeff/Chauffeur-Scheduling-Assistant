@@ -914,6 +914,7 @@ html[data-audience="adult"] #pwa-home {
   color: var(--pwa-ink);
   background: linear-gradient(180deg, var(--pwa-sky-top) 0%, var(--pwa-sky-mid) 42%, var(--pwa-sky-bottom) 100%);
 }
+html[data-audience="adult"][data-pwa-home="1"] #pwa-stack { bottom: 0; }
 html[data-audience="adult"] #pwa-home[hidden],
 html[data-audience="adult"] #pwa-home [hidden] { display: none !important; }
 html[data-audience="adult"] #pwa-home .ah-listen-glow {
@@ -1175,7 +1176,7 @@ html[data-audience="adult"] #pwa-home .ah-beat-label {
   color: var(--pwa-accent);
 }
 html[data-audience="adult"] #pwa-home .ah-card-dismiss {
-  min-height: 36px;
+  min-height: 44px;
   padding: 4px 10px;
   border: 0;
   border-radius: 999px;

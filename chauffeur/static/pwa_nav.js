@@ -21,7 +21,7 @@
         if (depth()) document.documentElement.dataset.pwaStack = String(depth());
         else delete document.documentElement.dataset.pwaStack;
         const covered = document.querySelector(typeof PWA_NAV_COVERED_ROOT === 'string' ? PWA_NAV_COVERED_ROOT : '#pwa-covered');
-        const roots = new Set([covered, ...document.querySelectorAll('body > header, #day-nav, #pwa-page-heading, #plan-head')]);
+        const roots = new Set([covered, ...document.querySelectorAll('body > header, #day-nav, #pwa-page-heading, #plan-head, #pwa-home')]);
         for (const root of roots) {
             if (!root) continue;
             root.toggleAttribute('inert', depth() > 0);

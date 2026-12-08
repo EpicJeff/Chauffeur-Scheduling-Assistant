@@ -18,6 +18,11 @@ class MountTests(unittest.TestCase):
             'setView', 'closeActionSheet', 'openMaps', 'markCompleted', 'tapArrived',
             'driveSheetLegOpen', 'stopDriveLive', 'releaseWakeLock',
             'rememberDriveSheet', 'forgetDriveSheet', 'fetchHouseLists'))
+        live_extra = '\n'.join(function_body(template, name) for name in (
+            'openActionSheet', 'resetDriveSheet', 'loadDriveSheet', 'startDrive',
+            'enterEnRouteState', 'startDriveLive', 'driveLiveEnabled',
+            'acquireWakeLock', 'pingDriveLocation', 'renderDriveLiveBanner',
+            'maybeResumeDriveSheet'))
         start = template.index('    <div id="action-sheet"')
         sheet = template[start:template.index('    <script>', start)]
         prefix = HARNESS[:HARNESS.index('assert.deepEqual')]
@@ -26,7 +31,8 @@ class MountTests(unittest.TestCase):
                 script = Path(scratch, 'probe.js')
                 script.write_text(prefix + '\nw.eval(inputs.extra);\n' + body + '\ndom.window.close();\n}\nrun().catch(e=>{console.error(e);process.exit(1);});', encoding='utf-8')
                 inputs = Path(scratch, 'inputs.json')
-                inputs.write_text(json.dumps(dict(extra=extra, builders='', functions='', sheet=sheet)), encoding='utf-8')
+                inputs.write_text(json.dumps(dict(extra=extra, live_extra=live_extra,
+                                                  builders='', functions='', sheet=sheet)), encoding='utf-8')
                 result = subprocess.run(['node', str(script), str(ROOT / 'static'), str(inputs)],
                                         cwd=scratch, capture_output=True, text=True, encoding='utf-8', timeout=20)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -396,7 +402,111 @@ function seedLive() {
 """
 
 
+LIVE_SETUP = DRIVE_SETUP + r"""
+// Reinstall the real entry point instead of DRIVE_SETUP's isolated close stub.
+w.eval(inputs.live_extra);
+d.body.insertAdjacentHTML('beforeend','<div id="pwa-stack" hidden></div>');
+w.eval(fs.readFileSync(process.argv[2]+'/pwa_nav.js','utf8'));
+w.eval("var DRIVE_LIVE_KEY='test-drive-live', DRIVE_PING_MS=45000;");
+w.use24h=false;w.mfEscape=s=>String(s||'');w.pwaClock=()=>'';
+w.retroSplitState=()=>null;w.memberToken=()=> 'demo-token';
+w.getPositionFix=async()=>null;
+w.renderDriveSheet=()=>w.pwaRenderDriveCards();
+w.showGlobalAlert=message=>{throw new Error(message);};
+w.fetch=async()=>({ok:true,json:async()=>({status:'ready',destination:{label:'School'}})});
+let wakeRequests=0;
+w.navigator.wakeLock={request:async()=>{wakeRequests++;return {release(){releases++;},addEventListener(){}};}};
+w.pwaGreetingCandidates=()=>[{card:'drive',params:{event_id:'event'},why:'Drive coming up'}];
+w.buildTimeline=()=>w.PwaHome.onBriefUpdated();
+const settle=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
+"""
+
+
 REVIEW_CASES = {
+    'final 1a Start Drive survives greeting brief repaint': LIVE_SETUP + r"""
+w.PwaHome.open();await settle();
+const context=w.routeContext;
+await w.startDrive();await settle();
+assert(!d.getElementById('drive-live').classList.contains('hidden'),'Start Drive repaint hid live lane');
+assert.strictEqual(w.routeContext,context,'brief repaint remounted the same card');
+const lane=w.driveLiveContext,timer=w.driveLiveTimer,lock=w.driveWakeLock;
+w.PwaHome.onBriefUpdated();await settle();
+assert.strictEqual(w.routeContext,context);assert.strictEqual(w.driveLiveContext,lane);
+assert.strictEqual(w.driveLiveTimer,timer);assert.strictEqual(w.driveWakeLock,lock);
+assert(timer&&lock);assert.equal(wakeRequests,1);assert.equal(releases,0);
+""",
+    'final 1b embedded reload resumes only matching running leg': LIVE_SETUP + r"""
+w.scheduleData.in_progress_drives=['leg'];
+w.localStorage.setItem('test-drive-resume',JSON.stringify({legId:'leg',eventId:'event'}));
+w.PwaHome.open();await settle();
+assert(w.driveLiveTimer&&w.driveWakeLock,'reload failed to resume GPS and wake lock');
+assert(!d.getElementById('drive-live').classList.contains('hidden'),'reload hid live lane');
+assert.equal(wakeRequests,1);
+// Reopening an existing live lane must show it without restarting the lane.
+const lane=w.driveLiveContext,timer=w.driveLiveTimer,lock=w.driveWakeLock;
+w.openActionSheet('Home','School','School','event','leg',{embedded:true});await settle();
+assert(!d.getElementById('drive-live').classList.contains('hidden'));
+assert.strictEqual(w.driveLiveContext,lane);assert.strictEqual(w.driveLiveTimer,timer);
+assert.strictEqual(w.driveWakeLock,lock);assert.equal(wakeRequests,1);
+""",
+    'final 1c previews never start GPS without matching running resume': LIVE_SETUP + r"""
+for(const [running,saved] of [[false,'leg'],[true,'other'],[true,null]]) {
+  w.scheduleData.in_progress_drives=running?['leg']:[];
+  if(saved)w.localStorage.setItem('test-drive-resume',JSON.stringify({legId:saved}));
+  else w.localStorage.removeItem('test-drive-resume');
+  w.openActionSheet('Home','School','School','event','leg',{embedded:true});await settle();
+  assert.equal(w.driveLiveTimer,null);assert.equal(w.driveLiveContext,null);assert.equal(wakeRequests,0);
+}
+""",
+    'final 2a drive row inside adopted day stays in home': LIVE_SETUP + r"""
+w.PwaHome.showCard('day',{date:'today'});
+const row=d.createElement('button');row.onclick=()=>w.openActionSheet('Home','School','School','event','leg');
+d.querySelector('.ah-card-host .pwa-brief-schedule').append(row);row.click();await settle();
+assert(d.querySelector('.ah-card-host #action-sheet-content'),'drive row did not adopt drive into home');
+assert.equal(w.PwaNav.depth(),0,'drive row pushed a navigation entry');assert(w.history.state.pwaHome);
+""",
+    'final 2b resume while home open stays in home': LIVE_SETUP + r"""
+w.pwaGreetingCandidates=()=>[{card:'day',params:{date:'today'},why:'Today'}];
+w.PwaHome.open();
+w.scheduleData.in_progress_drives=['leg'];
+w.localStorage.setItem('test-drive-resume',JSON.stringify({origin:'Home',destination:'School',legTitle:'School',legId:'leg',eventId:'event'}));
+w.maybeResumeDriveSheet();await settle();
+assert(d.querySelector('.ah-card-host #action-sheet-content'),'resume pushed drive over home');
+assert.equal(w.PwaNav.depth(),0);assert(w.driveLiveTimer&&w.driveWakeLock);
+""",
+    'final 2c map-only leg leaves home with Back history': LIVE_SETUP + r"""
+w.PwaHome.open();
+w.openActionSheet('Home','Park','Map',null,'map-leg');await settle();
+assert(!w.PwaHome.isOpen(),'no-event leg must leave home');assert.equal(w.PwaNav.depth(),1);
+assert(w.history.state.pwaDepth===1);
+const back=()=>new Promise(resolve=>{w.addEventListener('popstate',()=>setTimeout(resolve,0),{once:true});w.history.back();});
+await back();assert.equal(w.PwaNav.depth(),0);assert(w.history.state.pwaFullApp);
+await back();assert(w.history.state.pwaHome,'Back lost Argyle home root');assert(w.PwaHome.isOpen());
+""",
+    'final 2d stack covers and inerts home safety net': LIVE_SETUP + r"""
+w.PwaHome.open();await settle();
+const style=d.createElement('style');style.textContent=fs.readFileSync(process.argv[2]+'/pwa_shell.css','utf8');d.head.append(style);
+w.PwaNav.push({id:'test',title:'Test',render(){}});
+assert(d.getElementById('pwa-home').hasAttribute('inert'),'stack left home interactive');
+assert.equal(w.getComputedStyle(d.getElementById('pwa-stack')).bottom,'0px','stack exposes home dock');
+w.PwaNav.clear();assert(!d.getElementById('pwa-home').hasAttribute('inert'));
+""",
+    'final 5 dismiss target is at least 44px': DRIVE_SETUP + r"""
+w.PwaHome.open();
+const style=d.createElement('style');style.textContent=fs.readFileSync(process.argv[2]+'/pwa_shell.css','utf8');d.head.append(style);
+assert(parseFloat(w.getComputedStyle(d.querySelector('.ah-card-dismiss')).minHeight)>=44,'dismiss touch target below 44px');
+""",
+    'final 6 cold list-only helper chip fetches before fallback': r"""
+w.setView=view=>{w.currentView=view;};
+allowed=false;role='helper';w.houseLists=[];w.houseListsFetchedFor=null;
+let finish,reads=0;
+w.fetchHouseLists=()=>{reads++;return new Promise(r=>finish=()=>{w.houseLists=[{id:'granted'}];w.houseListsFetchedFor='member';r();});};
+w.pwaMountHouseScreen=(id,seg,body)=>{body.append(d.getElementById('house-lists'));return()=>d.getElementById('chores-container').append(d.getElementById('house-lists'));};
+const undo=w.PwaCards.mount('lists',host,{});
+assert.equal(typeof undo,'function','list-only chip fell back on cold cache');assert.equal(reads,1);
+finish();for(let i=0;i<8;i++)await Promise.resolve();
+assert(host.querySelector('#house-lists'),'granted list did not mount');undo();
+""",
     '3b drive after Plan, embedded and full app': r"""
 let painted = false;
 w.setView = view => { w.currentView = view; };

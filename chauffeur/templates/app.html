@@ -8816,6 +8816,13 @@
         }
 
         function openActionSheet(origin, destination, legTitle, eventId = null, legId = null, {embedded = false} = {}) {
+            if (!embedded && window.PwaHome?.isOpen()) {
+                if (eventId) {
+                    window.PwaHome.showCard('drive', {event_id: eventId});
+                    return;
+                }
+                window.PwaHome.openFullApp();
+            }
             if (pwaIsAdult() && window.PwaNav?.current()?.id === 'drive'
                 && legId && routeContext?.legId === legId) return;
             // Only restart this leg's lane. Another open is just a screen over
@@ -8863,6 +8870,16 @@
                 loadDriveSheet(legId);
                 if (!embedded) rememberDriveSheet();
                 if (!embedded && alreadyDriving && (!driveLiveContext || driveLiveContext.legId === legId)) startDriveLive();
+                if (embedded && alreadyDriving) {
+                    if (driveLiveContext?.legId === legId) {
+                        document.getElementById('drive-live')?.classList.remove('hidden');
+                        renderDriveLiveBanner();
+                    } else if (!driveLiveContext) {
+                        let saved = null;
+                        try { saved = JSON.parse(localStorage.getItem(DRIVE_RESUME_KEY) || 'null'); } catch (_) { }
+                        if (saved?.legId === legId) startDriveLive();
+                    }
+                }
             }
 
             if (embedded) {

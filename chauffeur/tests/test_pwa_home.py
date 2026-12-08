@@ -257,6 +257,33 @@ function touch(w, el, type, x, y) {
 }
 
 const RUN = {
+  async child_card_routes_keep_own_projects_and_day() {
+    const {w,ctx}=fresh({role:'child',memberId:'kid'});
+    let dates=0;w.PwaCardMounts={selectDate(){dates++;}};
+    w.PwaHome.openCardInApp('projects',{});
+    const projects=ctx.views.at(-1),houses=ctx.openHouses.length;
+    w.PwaHome.openCardInApp('day',{date:'tomorrow'});
+    return {projects,houses,dates,day:ctx.views.at(-1),errors:ctx.errors};
+  },
+  async greeting_ignores_dated_brief_until_today_paints() {
+    const {w,ctx}=fresh();
+    const source=w.document.getElementById('myday-content');
+    w.todayStr=()=> '2026-12-08';
+    source.innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-09"><div class="pwa-brief-day" data-label="Tomorrow"></div></section>';
+    w.pwaRowsFromDom=node=>[{kind:'event',title:node?.dataset.label||'Wrong fallback'}];
+    w.pwaNeedsYouInputs=node=>({label:node?.dataset.label||'Wrong needs fallback'});
+    w.pwaNeedsYou=inputs=>[{title:inputs.label}];
+    w.pwaBriefFacts=({rows,needs})=>({text:rows.map(r=>r.title).concat(needs.map(n=>n.title)).join('|')});
+    w.pwaBriefSentence=facts=>facts.text||'Waiting for today';
+    w.pwaGreetingCandidates=()=>[{card:'day',params:{date:'today'},why:'Today'}];
+    // The previous card viewed tomorrow; return to greeting before today's read completes.
+    w.PwaHome.showCard('day',{date:'tomorrow'});w.PwaHome.open();
+    const waiting=w.document.querySelector('.ah-greeting-line').textContent;
+    source.innerHTML+='<section class="pwa-brief-schedule" data-date="2026-12-08"><div class="pwa-brief-day" data-label="Today"></div></section>';
+    w.PwaHome.onBriefUpdated();
+    const today=w.document.querySelector('.ah-greeting-line').textContent;
+    return {waiting,today,errors:ctx.errors};
+  },
   async stale_tomorrow_needs_falls_back_after_today_paints() {
     const {w,ctx,vmc}=fresh({realHousehold:true});
     const source=w.document.getElementById('myday-content');
@@ -1120,6 +1147,8 @@ const RUN = {
 """
 
 CASES = [
+    'child_card_routes_keep_own_projects_and_day',
+    'greeting_ignores_dated_brief_until_today_paints',
     'stale_tomorrow_needs_falls_back_after_today_paints',
     'show_from_argyle_overlay_at_root',
     'adopted_day_and_pushed_show',
@@ -1428,6 +1457,22 @@ def scenario_greeting_why_rules():
           f"wrong next event why: {r['nextEvent']!r}")
     check(r['dayFallback'] == 'Why: your day',
           f"wrong day fallback why: {r['dayFallback']!r}")
+
+
+def scenario_child_card_routes_keep_own_projects_and_day():
+    r = _case('child_card_routes_keep_own_projects_and_day')
+    if r is None:
+        return
+    check(r['projects'] == 'projects' and r['houses'] == 0, f'child projects misrouted: {r}')
+    check(r['dates'] == 0 and r['day'] == 'myday', f'child date offset changed: {r}')
+
+
+def scenario_greeting_ignores_dated_brief_until_today_paints():
+    r = _case('greeting_ignores_dated_brief_until_today_paints')
+    if r is None:
+        return
+    check(r['waiting'] == 'Waiting for today', f'dated brief leaked into greeting: {r}')
+    check(r['today'] == 'Today|Today', f'greeting did not select today: {r}')
 
 
 def main():

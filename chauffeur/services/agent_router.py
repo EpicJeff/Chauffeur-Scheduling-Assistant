@@ -583,6 +583,9 @@ sending or claiming, and never pass from_member/member_name for them.
             "neither fits this step, say so plainly in your message; an "
             "honest 'I can't do this without acting' is a real answer.\n")
 
+    if (acting_member or {}).get('role') == 'child':
+        tools = [t for t in tools if t.get('name') != 'show_card']
+
     if source == 'voice':
         from services.voice_tools import TOOLS, MUTATIONS
         from services.voice_approval import tool_schema
@@ -1631,7 +1634,8 @@ sending or claiming, and never pass from_member/member_name for them.
                                                                  list_name=args.get("list_name", "") or "",
                                                                  acting_member=actor)
                     if res.get("message"): agent_message = res["message"]
-                elif func_name == "show_card" and source != 'voice':
+                elif (func_name == "show_card" and source != 'voice'
+                      and (acting_member or {}).get('role') != 'child'):
                     from services.agent_tools_v2 import handle_show_card
                     res = handle_show_card(args)
                     if res.get('status') == 'success':

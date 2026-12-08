@@ -152,7 +152,7 @@
         PwaCards.register(id, {mount: function mountHouse(host, params) {
             // A specific list cannot be judged from the empty cold-boot cache.
             // Keep this attempt cancellable, just like an async dated pane.
-            if (id === 'lists' && params.list_id && typeof fetchHouseLists === 'function'
+            if (id === 'lists' && (params.list_id || !allowed('chores')) && typeof fetchHouseLists === 'function'
                 && typeof houseListsFetchedFor !== 'undefined' && houseListsFetchedFor !== selectedMemberId
                 && pwaIsAdult() && currentMemberRole() !== 'child') {
                 const owner = selectedMemberId;

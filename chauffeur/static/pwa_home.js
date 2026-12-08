@@ -122,13 +122,18 @@
     }
 
     function collectBriefInputs() {
-        const briefDay = document.querySelector('#myday-content .pwa-brief-day, #pwa-home .pwa-brief-day');
-        const rows = typeof pwaRowsFromDom === 'function' ? pwaRowsFromDom(briefDay) : [];
+        const today = typeof todayStr === 'function' ? todayStr() : new Date().toLocaleDateString('en-CA');
+        const briefDay = Array.from(document.querySelectorAll('#myday-content .pwa-brief-day, #pwa-home .pwa-brief-day'))
+            .find(day => {
+                const date = day.closest('.pwa-brief-schedule')?.dataset.date;
+                return !date || date === today;
+            });
+        const rows = briefDay && typeof pwaRowsFromDom === 'function' ? pwaRowsFromDom(briefDay) : [];
         const clockOpts = { use24h: typeof use24h !== 'undefined' && !!use24h };
         let needs = [];
-        if (typeof pwaNeedsYou === 'function' && typeof pwaNeedsYouInputs === 'function') {
+        if (briefDay && typeof pwaNeedsYou === 'function' && typeof pwaNeedsYouInputs === 'function') {
             try { needs = pwaNeedsYou(pwaNeedsYouInputs(briefDay), new Date(), clockOpts); } catch (_) { needs = []; }
-        } else if (Array.isArray(window.pwaNeedCards)) {
+        } else if (briefDay && Array.isArray(window.pwaNeedCards)) {
             needs = window.pwaNeedCards;
         }
         return { rows, needs, clockOpts };
@@ -240,15 +245,16 @@
 
     function openCardInApp(card, params) {
         const meta = cardMeta(card);
-        openFullApp(meta.view);
-        if ((card === 'day' || card === 'plan_day') && window.PwaCardMounts) {
+        const adult = typeof pwaIsAdult === 'function' ? pwaIsAdult() : currentMemberRole() !== 'child';
+        openFullApp(!adult && card === 'projects' ? 'projects' : meta.view);
+        if (adult && (card === 'day' || card === 'plan_day') && window.PwaCardMounts) {
             window.PwaCardMounts.selectDate(params && params.date);
         }
         if (card === 'drive') window.PwaCardMounts?.openDrive(params);
         if (card === 'lists' && params && params.list_id && typeof window.houseSelectList === 'function') {
             window.houseSelectList(params.list_id);
         }
-        if (meta.screen && typeof window.pwaOpenHouseScreen === 'function') {
+        if (adult && meta.screen && typeof window.pwaOpenHouseScreen === 'function') {
             window.pwaOpenHouseScreen(meta.screen, houseSegmentFor(card, params));
         }
     }
@@ -425,7 +431,13 @@
         });
         dots.hidden = greetingCandidates.length < 2;
 
-        mountCatalogCard(q('.ah-greeting-card-host'), active.card, active.params, cardLabel(active.card, active.params), active.why);
+        const greetingHost = q('.ah-greeting-card-host');
+        const key = entry => typeof pwaCardKey === 'function'
+            ? pwaCardKey(entry.card, entry.params)
+            : `${entry.card}|${JSON.stringify(entry.params || {})}`;
+        if (!activeRestore || !greetingHost.hasChildNodes() || !activeCard || key(activeCard) !== key(active)) {
+            mountCatalogCard(greetingHost, active.card, active.params, cardLabel(active.card, active.params), active.why);
+        }
         activeCard = {
             card: active.card,
             params: active.params,

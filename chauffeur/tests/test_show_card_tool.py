@@ -94,6 +94,31 @@ class ShowCardTests(unittest.TestCase):
                 model.assert_called_once()
                 self.assertNotIn('show_card', [t['name'] for t in model.call_args.args[1]])
 
+    def test_child_toolset_has_no_show_card(self):
+        child = {'id': 'card-child', 'name': 'Test child', 'role': 'child'}
+        with patch.object(agent_router, 'call_gemma_with_fallback',
+                          return_value={'message': 'Your answer.'}) as model:
+            result = agent_router.process_agent_request('show tomorrow', source='family',
+                                                        acting_member=child)
+        self.assertEqual(result['status'], 'success')
+        model.assert_called_once()
+        self.assertNotIn('show_card', [t['name'] for t in model.call_args.args[1]])
+
+    def test_child_refuses_an_invented_show_card_call(self):
+        child = {'id': 'card-child', 'name': 'Test child', 'role': 'child'}
+        replies = [{'tool_calls': [{'name': 'show_card', 'arguments': ARGS}]},
+                   {'message': 'I can answer in words instead.'}]
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=replies) as model, \
+                patch.object(agent_tools_v2, 'handle_show_card', return_value={
+                    'status': 'success', 'message': LINE,
+                    'card': app_cards.message_card('day', {'date': 'tomorrow'})}) as handler:
+            result = agent_router.process_agent_request('show tomorrow', source='family',
+                                                        acting_member=child)
+        handler.assert_not_called()
+        self.assertEqual(model.call_count, 2)
+        self.assertIsNone(result['card'])
+        self.assertEqual(result['message'], 'I can answer in words instead.')
+
     def test_failed_router_card_allows_a_second_model_round(self):
         replies = [{'tool_calls': [{'name': 'show_card', 'arguments': {**ARGS, 'card': 'unknown'}}]},
                    {'message': 'I can answer in words instead.'}]
