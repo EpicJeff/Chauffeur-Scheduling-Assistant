@@ -1,0 +1,165 @@
+// Argyle home's card contract (docs/design/argyle-home.md). Pure functions
+// only at the top of this file: tests/test_pwa_cards.py runs them under node
+// with no document and no window. The mounting registry (PwaCards) is
+// declared at the bottom and is the only part that touches the page.
+
+// The catalog ids. Pinned equal to services/app_cards.py CARD_IDS.
+const PWA_CARD_IDS = ['next_thing', 'needs_you', 'day', 'plan_day', 'drive',
+    'chores', 'lists', 'tasks', 'projects', 'rewards'];
+
+// Need kinds that mean "waiting on you" for the greeting.
+const PWA_GREETING_YES_KINDS = ['request', 'review', 'proposal', 'needs_driver', 'status'];
+
+// A drive starting within this many minutes is the greeting.
+const PWA_GREETING_DRIVE_MINUTES = 180;
+
+// Instant questions: the normalised text (fillers stripped, see
+// pwaCardNormalise) maps to a card. A trailing "today" / "tomorrow" sets the
+// date of a card that takes one. Anything not listed goes to Argyle.
+const PWA_CARD_PHRASES = {
+    'day': ['day'], 'today': ['day'], 'schedule': ['day'], 'agenda': ['day'],
+    "what's on": ['day'], 'on': ['day'], 'tomorrow': ['day', 'tomorrow'],
+    'next': ['next_thing'], 'next thing': ['next_thing'], "what's next": ['next_thing'],
+    'next drive': ['next_thing'], 'next up': ['next_thing'],
+    "who's driving": ['plan_day'], 'who is driving': ['plan_day'], 'drives': ['plan_day'],
+    'plan': ['plan_day'], 'timeline': ['plan_day'],
+    'needs you': ['needs_you'], 'needs me': ['needs_you'], 'what needs me': ['needs_you'],
+    'what needs my yes': ['needs_you'], 'waiting on me': ['needs_you'], 'inbox': ['needs_you'],
+    'chores': ['chores'], 'chores to check': ['chores', null, 'check'],
+    'available chores': ['chores', null, 'available'],
+    'lists': ['lists'], 'list': ['lists'], 'shopping list': ['lists'], 'shopping': ['lists'],
+    'groceries': ['lists'], 'grocery list': ['lists'],
+    'tasks': ['tasks'], 'household tasks': ['tasks'], 'to dos': ['tasks'], 'todos': ['tasks'],
+    'projects': ['projects'], 'rewards': ['rewards'], 'points': ['rewards'],
+};
+
+const PWA_CARD_LEADING_FILLERS = ['show me ', 'show ', 'open ', 'can i see ', 'let me see ',
+    'what is ', 'what are ', 'whats ', "what's ", 'my ', 'the ', 'our '];
+
+function pwaCardKey(card, params) {
+    const p = params || {};
+    return card + '|' + Object.keys(p).sort().map(k => k + '=' + p[k]).join('&');
+}
+
+function pwaCardNormalise(text) {
+    let s = String(text || '').toLowerCase().replace(/[‘’]/g, "'")
+        .replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim();
+    s = s.replace(/ please$/, '').replace(/^please /, '');
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (const filler of PWA_CARD_LEADING_FILLERS) {
+            // "what's next" and "what's on" are phrases themselves; keep them.
+            if (s.startsWith(filler) && !PWA_CARD_PHRASES[s]) {
+                s = s.slice(filler.length).trim();
+                changed = true;
+            }
+        }
+    }
+    return s;
+}
+
+// -> {card, params} for an instant question, or null (ask Argyle).
+function pwaCardMatch(text) {
+    let s = pwaCardNormalise(text);
+    if (!s) return null;
+    let date = null;
+    const tail = / (today|tomorrow)$/.exec(s);
+    if (tail && !PWA_CARD_PHRASES[s]) {
+        date = tail[1];
+        s = s.slice(0, -tail[0].length).trim();
+    }
+    const hit = PWA_CARD_PHRASES[s];
+    if (!hit) return null;
+    const [card, fixedDate, segment] = hit;
+    const params = {};
+    if (card === 'day' || card === 'plan_day') params.date = date || fixedDate || 'today';
+    else if (date && date !== 'today') return null;  // "chores tomorrow" is a question for Argyle
+    if (card === 'chores') params.segment = segment || 'mine';
+    return {card, params};
+}
+
+function pwaGreetingMinutes(mins) {
+    if (mins < 60) return `${mins} min`;
+    const h = Math.floor(mins / 60), m = mins % 60;
+    return m ? `${h} h ${m} min` : `${h} h`;
+}
+
+// The greeting's ranked cards: [{card, params, why}], best first, never empty.
+// inputs: {needs: pwaNeedsYou(...) output, rows: pwaRowsFromDom(...) rows}.
+// Order: a drive underway; anything waiting on you; a drive within three
+// hours; the next timed thing today; the day. Duplicates drop out, so [1] is
+// the runner-up a swipe shows.
+function pwaGreetingCandidates(inputs, now) {
+    const clock = new Date(now).getTime();
+    const rows = Array.isArray(inputs && inputs.rows) ? inputs.rows : [];
+    const needs = Array.isArray(inputs && inputs.needs) ? inputs.needs : [];
+    const out = [], seen = new Set(), shown = new Set();
+    const add = (card, params, why) => {
+        const key = pwaCardKey(card, params);
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({card, params, why});
+    };
+    const timed = rows.filter(r => !r.allDay && Number.isFinite(new Date(r.start).getTime())
+        && Number.isFinite(new Date(r.end).getTime())
+        && !['completed', 'done', 'past'].includes(r.state));
+    const driveCard = r => r.eventId ? ['drive', {event_id: r.eventId}] : ['next_thing', {}];
+    const live = timed.filter(r => r.kind === 'drive' && new Date(r.start).getTime() <= clock
+        && clock <= new Date(r.end).getTime());
+    if (live.length) {
+        const [c, p] = driveCard(live[0]);
+        shown.add(live[0]);
+        add(c, p, `You're on the road to ${live[0].title}`);
+    }
+    const waiting = needs.filter(n => PWA_GREETING_YES_KINDS.includes(n.kind));
+    if (waiting.length) {
+        add('needs_you', {}, waiting.length === 1 ? waiting[0].title
+            : `${waiting.length} things are waiting on you`);
+    }
+    const soon = timed.filter(r => r.kind === 'drive' && new Date(r.start).getTime() > clock
+        && new Date(r.start).getTime() - clock <= PWA_GREETING_DRIVE_MINUTES * 60000)
+        .sort((a, b) => new Date(a.start) - new Date(b.start));
+    if (soon.length) {
+        const mins = Math.max(1, Math.ceil((new Date(soon[0].start).getTime() - clock) / 60000));
+        const [c, p] = driveCard(soon[0]);
+        shown.add(soon[0]);
+        add(c, p, `Leave in ${pwaGreetingMinutes(mins)} for ${soon[0].title}`);
+    }
+    const today = new Date(clock);
+    const sameDay = d => d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth()
+        && d.getDate() === today.getDate();
+    const next = timed.filter(r => new Date(r.end).getTime() >= clock && sameDay(new Date(r.start)))
+        .sort((a, b) => new Date(a.start) - new Date(b.start))[0];
+    // The next thing is not offered again when a drive card above already shows it.
+    if (next && !shown.has(next)) add('next_thing', {}, `Next: ${next.title}`);
+    add('day', {date: 'today'}, 'Your day');
+    return out;
+}
+
+// Recent cards, newest first, at most `max`; an entry already in the list
+// moves to the front. entry: {card, params, ...} or anything with a `key`.
+function pwaRecentPush(list, entry, max = 6) {
+    const keyOf = e => e.key || pwaCardKey(e.card, e.params);
+    const key = keyOf(entry);
+    return [entry, ...(Array.isArray(list) ? list : []).filter(e => keyOf(e) !== key)].slice(0, max);
+}
+
+// --- page side -------------------------------------------------------------
+// PwaCards.register(id, {mount(el, params) -> restore()}) is filled in by the
+// Argyle home build (one entry per PWA_CARD_IDS id). mount moves the
+// builder's own node into `el` and returns the function that puts it back;
+// it returns null when the card has nothing to show (the caller then shows
+// a bubble). Never clone a builder's node.
+var PwaCards = (typeof window !== 'undefined') ? (window.PwaCards = window.PwaCards || (function () {
+    const registry = {};
+    return {
+        register(id, entry) { registry[id] = entry; },
+        has(id) { return !!registry[id]; },
+        mount(id, el, params) {
+            const entry = registry[id];
+            return entry ? entry.mount(el, params || {}) : null;
+        },
+        ids() { return Object.keys(registry); },
+    };
+})()) : null;
