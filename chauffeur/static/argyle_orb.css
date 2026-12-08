@@ -1,22 +1,62 @@
-/* Shared Argyle orb appearance; each surface owns its placement. */
+/* Shared Argyle glass orb appearance; each surface owns its placement. */
 .argyle-orb {
+    position: relative;
     width: var(--argyle-orb-size, 3.25rem);
     height: var(--argyle-orb-size, 3.25rem);
     display: flex;
     align-items: center;
     justify-content: center;
-    border: 1px solid rgb(255 255 255 / 0.22);
+    padding: 0;
+    border: 0;
     border-radius: 999px;
     color: #fff;
-    background: radial-gradient(120% 120% at 30% 25%, #a78bfa 0%, #6366f1 45%, #2563eb 100%);
-    box-shadow: 0 6px 22px rgb(79 70 229 / .45), 0 0 0 6px rgb(99 102 241 / .12);
-    -webkit-backdrop-filter: blur(8px);
-    backdrop-filter: blur(8px);
+    background-color: transparent;
+    background-image: url('argyle_orb_still.png');
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: 170% 170%;
+    box-shadow: 0 4px 18px rgb(156 128 232 / .34), 0 0 0 4px rgb(172 146 242 / .12);
     cursor: pointer;
     transition: opacity .18s ease, transform .18s ease, visibility .18s;
 }
 
-.argyle-orb svg { width: 1.4rem; height: 1.4rem; }
+.argyle-orb.argyle-orb-live {
+    background-image: none;
+    box-shadow: 0 4px 16px rgb(156 128 232 / .20);
+}
+
+.argyle-orb-gl {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 170%;
+    height: 170%;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    z-index: 0;
+    visibility: hidden;
+}
+
+.argyle-orb.argyle-orb-live > .argyle-orb-gl,
+.ah-more-orb-tile.argyle-orb-live > .argyle-orb-gl {
+    visibility: visible;
+}
+
+.argyle-orb svg {
+    position: relative;
+    z-index: 1;
+    width: 1.4rem;
+    height: 1.4rem;
+    opacity: 0.6;
+    filter: drop-shadow(0 1px 3px rgb(30 20 80 / .45));
+    transition: opacity .35s ease;
+}
+
+.argyle-orb[data-orb-state="listening"] svg,
+.argyle-orb[data-orb-state="thinking"] svg,
+.argyle-orb[data-orb-state="speaking"] svg {
+    opacity: 0.25;
+}
 
 .argyle-orb-hidden {
     opacity: 0;
@@ -24,13 +64,13 @@
     transform: var(--argyle-orb-base-transform, translate(0)) scale(0.72);
 }
 
-/* A slow breath, so it reads as available rather than as a notification.
-   Anything faster is a thing demanding to be tapped. */
-@media (prefers-reduced-motion: no-preference) {
-    .argyle-orb { animation: argyle-orb-breathe 4.5s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+    .argyle-orb,
+    .argyle-orb svg {
+        transition: none;
+    }
 
-    @keyframes argyle-orb-breathe {
-        0%, 100% { box-shadow: 0 6px 22px rgb(79 70 229 / .40), 0 0 0 5px rgb(99 102 241 / .10); }
-        50%      { box-shadow: 0 6px 26px rgb(79 70 229 / .55), 0 0 0 9px rgb(99 102 241 / .05); }
+    .argyle-orb-gl {
+        display: none !important;
     }
 }

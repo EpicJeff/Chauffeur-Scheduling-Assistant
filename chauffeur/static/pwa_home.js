@@ -1311,6 +1311,14 @@
         syncTray();
     }
 
+    function syncOrbs(state, level) {
+        if (!root || !window.ArgyleOrb || typeof window.ArgyleOrb.setState !== 'function') return;
+        const orbs = [q('.ah-orb-hero'), q('.ah-orb-compact'), q('.ah-orb-listening')];
+        for (const orb of orbs) {
+            if (orb) window.ArgyleOrb.setState(orb, state, level);
+        }
+    }
+
     function setMode(next) {
         if (!root) return;
         const normalized = next === 'recent' ? 'greeting' : next;
@@ -1326,6 +1334,14 @@
         q('.ah-view-listening').hidden = normalized !== 'listening';
         q('.ah-listen-actions').hidden = normalized !== 'listening';
         q('.ah-dock').hidden = normalized === 'listening';
+        if (normalized === 'listening') {
+            syncOrbs(voiceState === 'thinking' ? 'thinking' : 'listening');
+        } else if (normalized === 'answer') {
+            syncOrbs(voiceState === 'speaking' ? 'speaking'
+                : (dmTurn !== null && replyId === null ? 'thinking' : 'idle'));
+        } else {
+            syncOrbs('idle');
+        }
         syncAboutLine();
         renderRecentStrips();
         syncOfferSuggestionLayout();
@@ -1770,6 +1786,7 @@
         });
         activeCard = null;
         delete root.dataset.activeCard;
+        syncOrbs(voiceState === 'speaking' ? 'speaking' : 'idle');
         renderRecentStrips();
     }
 
@@ -1827,8 +1844,10 @@
                 q('.ah-listen-status').textContent = text;
                 q('.ah-listen-send').disabled = true;
             }
+            syncOrbs('thinking');
         } else if (name === 'speaking') {
             if (mode === 'listening') setMode('answer');
+            syncOrbs('speaking');
         } else if (name === 'error') {
             if (preserveAnswer) {
                 if (mode === 'listening') setMode('answer');
@@ -1838,6 +1857,7 @@
                 clearSpeechStatus();
                 showBubbleAnswer({ prompt: q('.ah-caption').textContent || '', kicker: 'Argyle', body: text || OFFLINE_TEXT, showOpenLink: false });
             }
+            syncOrbs('idle');
         } else if (name === 'idle' && mode === 'listening') {
             if (preListenMode === 'answer' && (activeCard || !q('.ah-bubble').hidden)) {
                 setMode('answer');
@@ -1845,6 +1865,9 @@
                 setMode('greeting');
                 renderGreeting();
             }
+            syncOrbs('idle');
+        } else if (name === 'idle') {
+            syncOrbs('idle');
         }
     }
 
@@ -1911,10 +1934,11 @@
         replyId = null;
         replyCardJson = null;
         recordingReplySeen = false;
+        syncOrbs('thinking');
         const ch = channelId || await ensureChannel(reqTurn);
         if (!ch || !live(gen) || reqTurn !== turn) {
             if (activeSendTurn === reqTurn) activeSendTurn = null;
-            if (dmTurn === reqTurn) dmTurn = null;
+            if (dmTurn === reqTurn) { dmTurn = null; syncOrbs('idle'); }
             return;
         }
         try {
@@ -2134,6 +2158,10 @@
                 showBubbleAnswer({ prompt: q('.ah-caption').textContent || '', kicker: 'Argyle', body: text, showOpenLink: true });
                 pull({ voiceReply: true });
             },
+            level(lvl) {
+                if (!currentVoice()) return;
+                if (voiceState === 'listening') syncOrbs('listening', lvl);
+            },
             channelId: () => ch,
             context: currentAskContext,
             isOpen: currentVoice,
@@ -2178,6 +2206,7 @@
     function bindOrb(el) {
         if (!el) return;
         el.innerHTML = typeof ArgyleOrb !== 'undefined' ? ArgyleOrb.glyph() : '';
+        window.ArgyleOrb?.attach?.(el);
         if (typeof pwaArgyleBindOrb === 'function') {
             pwaArgyleBindOrb(el, {
                 holdMs: 350,
@@ -2307,6 +2336,7 @@
         bindOrb(q('.ah-orb-hero'));
         bindOrb(q('.ah-orb-compact'));
         q('.ah-orb-listening').innerHTML = typeof ArgyleOrb !== 'undefined' ? ArgyleOrb.glyph() : '';
+        window.ArgyleOrb?.attach?.(q('.ah-orb-listening'));
         q('.ah-orb-listening').addEventListener('click', finishTalk);
 
         q('.ah-avatar-btn').addEventListener('click', () => {
@@ -2679,6 +2709,7 @@
         if (voiceLive) window.ChauffeurPhoneVoice?.stop?.(false);
         voiceLive = false;
         voiceState = 'idle';
+        syncOrbs('idle');
         // Leaving home for a destination: a queued history.back() for the
         // sheet would race the destination's own push, so the sheet entry
         // becomes the full app's root entry instead (as openFullApp does).

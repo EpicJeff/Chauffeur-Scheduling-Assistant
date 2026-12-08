@@ -245,6 +245,7 @@
                     }
                     this.analyser.getFloatTimeDomainData(buf);
                     const rms = Math.sqrt(buf.reduce((sum, value) => sum + value * value, 0) / buf.length);
+                    if (this.host && typeof this.host.level === 'function') this.host.level(Math.min(1, rms * 8));
                     const now = performance.now();
                     if (rms > this.SPEECH_RMS) lastSpeech = now;
                     else if (lastSpeech !== null && now - lastSpeech >= this.PAUSE_MS) this.done();
