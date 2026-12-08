@@ -1428,7 +1428,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           line.matrixWorldNeedsUpdate = true;
         }
       }
-      if (!view.looping) render();
+      if (!view.looping || renderingPaused) render();
     },
     setSelection(value) {
       const sameMaterials = selectionStyle && JSON.stringify([selectionStyle.selected, selectionStyle.members, selectionStyle.room])
@@ -3300,7 +3300,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         pieceVisibility?.apply(scene);
         invalidateSelectionBounds();
         if (!grassOnly) { sun.shadow.needsUpdate = true; reflections.request(); }
-        if (selectionStyle) paintSelection(); else if (!view.looping) render();
+        if (selectionStyle) paintSelection(); else if (!view.looping || renderingPaused) render();
         el.dispatchEvent(new CustomEvent('twinyardrebuilt', { detail: view }));
       // A failed yard still owes exposure; readiness waits until a later retry succeeds.
       } catch (error) { if (current()) view.yardError = error; el.dispatchEvent(new CustomEvent('twinerror', { detail: error })); }
@@ -3632,7 +3632,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     let lastFrame = performance.now();
     renderer3.setAnimationLoop(() => {
       const now = performance.now(), run = probeRun;
-      timingState.busy = !!((compiling && now - holdSince < HOLD_MS) || rebuildWork || !view.ready || run || view.yardSettling || view.houseSettling);
+      timingState.busy = !!((compiling && now - holdSince < HOLD_MS) || rebuildWork || !view.ready || run || view.yardSettling || view.houseSettling || view.exposureSettling);
       timingState.visible = !document.hidden;
       for (const fn of frameTiming) fn(now, timingState);
       if (renderingPaused) { lastFrame = now; return; }

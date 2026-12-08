@@ -9,6 +9,33 @@ const {createSlowFrameDetector,lawnCostKey,estimateLawnDensity,rankCosts,mountSl
  await import(file('static/twin/editor/slow_frame_guard.js'));
 const flags={busy:false,visible:true};
 const slow=(d,start=0,end=3000)=>{let hits=0;for(let t=start;t<=end;t+=125)hits+=+d.frame(t,flags);return hits;};
+await test('slideshow_frames_count_but_suspend_gaps_reset',()=>{
+ const d=createSlowFrameDetector();assert.equal(d.frame(0,flags),false);
+ assert.equal(d.frame(1500,flags),false);assert.equal(d.frame(3000,flags),true);
+ d.reset();slow(d,0,2500);assert.equal(d.frame(12500,flags),false);
+ assert.equal(slow(d,12625,15375),0);assert.equal(d.frame(15500,flags),true);
+});
+await test('fast_to_slow_uses_one_short_smoothing_span',()=>{
+ const d=createSlowFrameDetector();
+ for(let t=0;t<=3000;t+=1000/60)assert.equal(d.frame(t,flags),false);
+ let hit=null;
+ for(let t=3125;t<=9000;t+=125)if(d.frame(t,flags)){hit=t-3000;break;}
+ assert.ok(hit>=3000&&hit<=3800,`drop triggered after ${hit} ms`);
+});
+await test('one_post_grace_hitch_then_eleven_fps_never_triggers',()=>{
+ const d=createSlowFrameDetector();d.frame(0,{...flags,busy:true});
+ d.frame(125,flags);d.frame(1125,flags);d.frame(1925,flags);
+ for(let i=1;i<=44;i++)assert.equal(d.frame(1925+i*1000/11,flags),false);
+});
+await test('fresh_nine_fps_triggers_at_about_three_seconds',()=>{
+ const d=createSlowFrameDetector();let hit=null;
+ for(let i=0;i<40;i++)if(d.frame(i*1000/9,flags)){hit=i*1000/9;break;}
+ assert.ok(hit>=3000&&hit<=3250,`fresh 9 fps triggered at ${hit} ms`);
+});
+await test('smoothing_span_is_required_before_judging',()=>{
+ const d=createSlowFrameDetector({windowMs:250});
+ for(let t=0;t<750;t+=125)assert.equal(d.frame(t,flags),false);
+});
 let d=createSlowFrameDetector();assert.equal(slow(d,0,2875),0);assert.equal(d.frame(3000,flags),true);
 assert.equal(d.frame(3125,flags),false);d.reset();assert.equal(slow(d),1);
 d=createSlowFrameDetector();for(let i=0;i<100;i++)assert.equal(d.frame(i*1000/11,flags),false);
@@ -17,8 +44,8 @@ for(const block of [{busy:true,visible:true},{busy:false,visible:false}]) {
  for(let t=2750;t<6750;t+=125)assert.equal(d.frame(t,flags),false,'reset and one second grace');
  assert.equal(d.frame(6750,flags),true);
 }
-d=createSlowFrameDetector();slow(d,0,2500);assert.equal(d.frame(3625,flags),false);
-assert.equal(slow(d,3750,6500),0);assert.equal(d.frame(6625,flags),true);
+d=createSlowFrameDetector();slow(d,0,2500);assert.equal(d.frame(12500,flags),false);
+assert.equal(slow(d,12625,15375),0);assert.equal(d.frame(15500,flags),true);
 // A short hitch followed by sustained fast drawing must not trigger.
 d=createSlowFrameDetector();d.frame(0,flags);d.frame(500,flags);
 for(let t=516;t<6000;t+=16)assert.equal(d.frame(t,flags),false);
@@ -34,26 +61,35 @@ for(const [key,value] of Object.entries({blades_per_sqft:700,width_mm:4,blades_n
  assert.notEqual(lawnCostKey({...look,[key]:value},'high'),lawnCostKey(look,'high'));
 assert.notEqual(lawnCostKey(look,'max'),lawnCostKey(look,'high'));
 assert.equal(lawnCostKey({},'high'),lawnCostKey(look,'high'),'effective Auto values');
+await test('cost_key_uses_canonical_species_even_with_explicit_width',()=>{
+ assert.notEqual(lawnCostKey({...look,type:'fine_fescue'},'high'),lawnCostKey({...look,type:'st_augustine'},'high'));
+ for(const [alias,type] of Object.entries({lawn:'kentucky_bluegrass',fine:'fine_fescue',thick:'st_augustine',meadow:'perennial_ryegrass',tall:'tall_fescue'}))
+  assert.equal(lawnCostKey({...look,type:alias},'high'),lawnCostKey({...look,type},'high'));
+ for(const type of [undefined,'invalid',null])assert.equal(lawnCostKey({...look,type},'high'),lawnCostKey({...look,type:'kentucky_bluegrass'},'high'));
+});
 const stats={drawCalls:412,triangles:3400000,fps:8},grass={drawnNow:2100000,triangles:3000000,tier:'high'};
 assert.deepEqual(rankCosts({grass,stats}),[{id:'lawn',label:'Lawn',detail:'2.1M blades in view'},
  {id:'scene',label:'Scene',detail:'412 draws, 3.4M triangles'}]);
 assert.deepEqual(rankCosts({grass:{...grass,triangles:1},stats}).map(x=>x.id),['scene']);
-function fixture(edit=true,g=grass) {
+function fixture(edit=true,g=grass,failure=null) {
  const host=document.createElement('div');document.body.append(host);let timing,pauses=0,resumes=0,opened=0;
+ const origin=document.createElement('button');document.body.append(origin);origin.focus();
  const plan={site:{look:{lawn:{...look}}}},ops=[];
  const view={tier:'high',renderer3:{domElement:{parentElement:host}},stats:()=>stats,grassStats:()=>g,
   pauseRendering(){this.renderingPaused=true;pauses++;},resumeRendering(){this.renderingPaused=false;resumes++;},
   onFrameTiming(fn){timing=fn;return ()=>{timing=null;};}};
- const guard=mountSlowFrameGuard({view,getPlan:()=>plan,canEdit:()=>edit,op:async o=>ops.push(o),openLawnCard:()=>opened++});
+ const guard=mountSlowFrameGuard({view,getPlan:()=>plan,canEdit:()=>edit,op:async o=>{if(failure)throw new Error(failure);ops.push(o);},openLawnCard:()=>opened++});
  const frames=(start,end)=>{for(let t=start;t<=end;t+=125)timing(t,flags);};
  const buttons=()=>[...host.querySelectorAll('button')];
  const click=async text=>{const button=buttons().find(b=>b.textContent.startsWith(text));assert.ok(button,text);
   const e=makeEvent('click');button.dispatchEvent(e);await Promise.all(e._promises);};
- return {host,plan,ops,view,guard,frames,buttons,click,counts:()=>({pauses,resumes,opened})};
+ return {host,origin,plan,ops,view,guard,frames,buttons,click,counts:()=>({pauses,resumes,opened})};
 }
 let m=fixture();m.frames(0,3000);assert.equal(m.view.renderingPaused,true);
+assert.equal(document.activeElement,m.buttons().find(b=>b.textContent==='Resume'),'opening focuses Resume');
 assert.match(m.host.textContent,/The picture dropped under 10 frames a second, so drawing is paused\./);
-await m.click('Resume');assert.equal(m.host.children.length,0);m.frames(3125,10000);assert.equal(m.counts().pauses,1);
+await m.click('Resume');assert.equal(document.activeElement,m.origin,'Resume restores focus');
+assert.equal(m.host.children.length,0);m.frames(3125,10000);assert.equal(m.counts().pauses,1);
 m.plan.site.look.lawn.width_mm=4;m.frames(10125,14000);assert.equal(m.counts().pauses,2);
 await m.click('Lower lawn density to');assert.equal(m.ops.length,1);
 assert.deepEqual(m.ops[0],{op:'set_yard_look',part:'lawn',values:{blades_per_sqft:100}});
@@ -63,11 +99,30 @@ assert.equal(m.view.renderingPaused,false);m.guard.dispose();m.host.remove();
 m=fixture(false);m.frames(0,3000);assert.deepEqual(m.buttons().map(b=>b.textContent),['Resume']);
 const escape=makeEvent('keydown',{key:'Escape'});document.dispatchEvent(escape);
 assert.equal(escape.defaultPrevented,true);assert.equal(m.view.renderingPaused,false);m.guard.dispose();m.host.remove();
-m=fixture(true,null);m.frames(0,3000);assert.deepEqual(m.buttons().map(b=>b.textContent),['Resume','Open lawn card']);
+assert.equal(document.activeElement,m.origin,'Escape restores focus');
+await test('scene_only_panel_offers_resume_only',()=>{
+ const m=fixture(true,null);try {m.frames(0,3000);assert.deepEqual(m.buttons().map(b=>b.textContent),['Resume']);}
+ finally {m.guard.dispose();m.host.remove();m.origin.remove();}
+});
+await test('qualifying_lawn_with_no_density_estimate_still_opens_card',async()=>{
+ const m=fixture();try {m.plan.site.look.lawn.blades_per_sqft=25;m.frames(0,3000);
+  assert.deepEqual(m.buttons().map(b=>b.textContent),['Resume','Open lawn card']);
+  await m.click('Open lawn card');assert.equal(m.counts().opened,1);
+ } finally {m.guard.dispose();m.host.remove();m.origin.remove();}
+});
+await test('rejected_density_op_keeps_panel_pause_and_error',async()=>{
+ const m=fixture(true,grass,'Density save refused');try {m.frames(0,3000);
+  await m.click('Lower lawn density to');assert.match(m.host.textContent,/Density save refused/);
+  assert.equal(m.host.children.length,1);assert.equal(m.view.renderingPaused,true);
+  assert.equal(m.buttons()[0].disabled,false);assert.equal(m.ops.length,0);
+ } finally {m.guard.dispose();m.host.remove();m.origin.remove();}
+});
+m=fixture(true,null);m.frames(0,3000);
 await m.click('Resume');m.frames(3125,10000);assert.equal(m.counts().pauses,1);
 stats.triangles*=2;m.frames(10125,14000);assert.equal(m.counts().pauses,2);m.guard.dispose();
 assert.equal(m.view.renderingPaused,false,'dispose releases the pause');m.host.remove();
 console.log('PASS guard detector, estimates, costs, keys, actions, suppression and cleanup');
+finish();
 """
 
 VIEW_DRIVER = BASE_DRIVER.replace('setAnimationLoop(fn){this.loop=fn;},',
@@ -108,18 +163,48 @@ await test('compile_hold_rebuild_and_probe_are_busy_at_timing_hook',async()=>{
   assert.equal(last.busy,true,'probe');frame(2500);await probing;
  } finally {delete globalThis.__slowCompile;remove();}
 });
+await test('paused_group_preview_draws_and_resolves_afterNextRender',async()=>{
+ let renders=0;const original=view.renderer3.render;view.renderer3.render=()=>renders++;
+ try {view.pauseRendering();assert.equal(view.looping,true);
+  let painted=false;view.afterNextRender().then(()=>painted=true);
+  view.previewSelectionGroup([]);tick();await Promise.resolve();
+  assert.ok(renders>0);assert.equal(painted,true);
+ } finally {view.resumeRendering();view.renderer3.render=original;}
+});
+await test('paused_deferred_yard_adoption_draws_and_resolves_afterNextRender',async()=>{
+ const el=new Element(),editorShell=new Element();editorShell.className='editor-shell';editorShell.append(el);
+ const savedClock=clock;clock=null;const v=await mountTwin(el,{plan:structuredClone(plan),kit,tier:'low',bake:false});clock=savedClock;
+ const changed=structuredClone(v.plan);changed.site={...changed.site,lot:[[-5,-5],[5,-5],[5,5],[-5,5]]};
+ let renders=0,painted=false;v.renderer3.render=()=>renders++;
+ try {v.pauseRendering();assert.equal(v.looping,true);await v.rebuild(changed,{yardLater:true});
+  assert.equal(v.yardSettling,true);renders=0;
+  v.afterNextRender().then(()=>painted=true);
+  for(let i=0;i<400&&v.yardSettling;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(v.yardSettling,false);assert.equal(v.yardError,null);
+  tick();await Promise.resolve();
+  assert.ok(renders>0,'adoption explicitly draws while loop is paused');assert.equal(painted,true);
+ } finally {v.dispose();}
+});
+await test('exposure_settling_reaches_timing_hook_as_busy',()=>{
+ const descriptor=Object.getOwnPropertyDescriptor(view,'exposureSettling');let last;
+ const remove=view.onFrameTiming((now,flags)=>last={...flags});
+ try {Object.defineProperty(view,'exposureSettling',{configurable:true,get:()=>true});
+  frame(125);assert.equal(last.busy,true,'exposure work is busy');
+  Object.defineProperty(view,'exposureSettling',{configurable:true,get:()=>false});
+  frame(125);assert.equal(last.busy,false);
+ } finally {Object.defineProperty(view,'exposureSettling',descriptor);remove();}
+});
 assert.equal(ops.length,0);abort.abort();view.dispose();finish();
 """
 
 if __name__ == '__main__':
     code, output = run_node(DRIVER, {'root': ROOT.as_posix()})
     print(output)
-    if code:
-        sys.exit(code)
+    guard_code = code
     from services.twin_model_bridge import assemble, flatten
     fixture = json.loads((ROOT / 'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf-8'))
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     kit['manifest'] = {}
     code, output = run_node(VIEW_DRIVER, {'root': ROOT.as_posix(), 'flat': flatten(assemble(fixture)[0]), 'kit': kit}, timeout=240)
     print(output)
-    sys.exit(code)
+    sys.exit(guard_code or code)

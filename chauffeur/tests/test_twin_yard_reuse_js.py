@@ -414,11 +414,11 @@ async function partEdit(change,expectRebuilt,label,{inPlace=[],check=null}={}){
  const plan=fixture();plan.site.planting=[{id:'oak',kind:'tree',preset:'oak',at:[2,2],height:12,seed:1}];
  const v=await mount(plan,true);
  try{
-  const before=parts(v),beforeLawn=check&&yard(v).userData.grass?.raster?.data?.slice();
+  const before=parts(v),beforeRaster=check&&yard(v).userData.grass?.raster;
   change(plan);
   const record=beginEdit({op:'edit'});await v.rebuild(plan,{timing:record});
   const after=parts(v);
-  if(check)check(beforeLawn,yard(v).userData.grass?.raster);
+  if(check)check(beforeRaster,yard(v).userData.grass?.raster);
   const rebuilt=YARD_PARTS.filter(n=>(before[n]||after[n])&&!same(after[n],before[n])).sort();
   // A refreshed plants part retains its matching objects, as does a part refreshed
   // in place (the lawn field re-rasters its texture). Other rebuilt parts replace
@@ -439,11 +439,12 @@ await test('pad_edit_rebuilds_terrain_and_what_sits_on_it',()=>partEdit(p=>{p.si
  ['terrain','plants','fences','hardscape','pool','fire_pits','retaining_walls','furniture','grass'],'pad'));
 // The camera-centred lawn keeps its field and re-rasters the lawn texture's cover channel.
 await test('pool_outline_rebuilds_pool_terrain_hardscape_and_rerasters_the_lawn_mask',()=>partEdit(p=>{p.site.pool.polygon[0][0]-=.5;},['terrain','hardscape','pool','grass'],'pool outline',
- {inPlace:['grass'],check:(beforeLawn,raster)=>{
-  assert.ok(beforeLawn&&raster?.data,'pool outline: the lawn field keeps a raster');
+ {inPlace:['grass'],check:(beforeRaster,raster)=>{
+  assert.ok(beforeRaster&&raster?.data,'pool outline: the lawn field keeps a raster');
   // The fixture pool sits inside the house footprint's cover, so the texels keep
   // their distance; the edit must still recompute the cover channel, not skip it.
-  assert.ok(raster.channels?.includes('r'),'pool outline: the lawn cover channel was re-rastered');
+  assert.notStrictEqual(raster,beforeRaster,'pool outline: the lawn raster was rebuilt');
+  assert.deepEqual(raster.channels,['r'],'pool outline: only the lawn cover channel was re-rastered');
  }}));
 await test('pool_depth_rebuilds_only_pool',()=>partEdit(p=>{p.site.pool.depth+=1;},['pool'],'pool depth'));
 await test('replaced_slot_material_is_released',async()=>{

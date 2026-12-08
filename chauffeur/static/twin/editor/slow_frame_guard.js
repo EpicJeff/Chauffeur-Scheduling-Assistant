@@ -1,10 +1,12 @@
 import { lawnDensity, lawnRadii, lawnWidthMm, migrateLawnLook } from '../grass_field.js';
+import { resolvedLook } from '../yard_look.js';
 
 // No DOM, timer or wall clock: animation frames own the detector's clock.
 export function createSlowFrameDetector({ fps = 10, windowMs = 3000 } = {}) {
+  const smoothingMs = 750;
   const times = new Float64Array(Math.max(1024, Math.ceil(fps * windowMs / 250) + 2));
-  let first, count, last, slowSince, fired, blocked, graceUntil, frameMs;
-  function clearWindow() { first = count = 0; last = slowSince = null; fired = false; frameMs = 0; }
+  let first, count, last, slowSince, fired, blocked, graceUntil, frameMs, smoothed;
+  function clearWindow() { first = count = 0; last = slowSince = null; fired = smoothed = false; frameMs = 0; }
   function reset() { clearWindow(); blocked = false; graceUntil = -Infinity; }
   reset();
   return {
@@ -14,17 +16,21 @@ export function createSlowFrameDetector({ fps = 10, windowMs = 3000 } = {}) {
       if (busy || !visible) { reset(); blocked = true; return false; }
       if (blocked) { blocked = false; graceUntil = now + 1000; }
       if (now < graceUntil) return false;
-      if (last !== null && (now - last > 1000 || now <= last)) clearWindow();
+      if (last !== null && (now - last > 5000 || now <= last)) clearWindow();
       const previous = last; last = now;
       if (count === times.length) { first = (first + 1) % times.length; --count; }
       times[(first + count++) % times.length] = now;
-      while (count > 2 && times[(first + 1) % times.length] <= now - windowMs) {
+      while (count > 2 && times[(first + 1) % times.length] <= now - smoothingMs) {
         first = (first + 1) % times.length; --count;
       }
-      if (count < 2) return false;
+      if (count < 2 || now - times[first] < smoothingMs) return false;
       frameMs = (now - times[first]) / (count - 1);
       if (1000 / frameMs >= fps) slowSince = null;
-      else if (slowSince === null) slowSince = previous;
+      // The first full span already supplies slow time from a fresh start.
+      // Later drops start at the newly observed slow interval, so old fast
+      // samples cannot count toward the continuous three-second hold.
+      else if (slowSince === null) slowSince = smoothed ? previous : times[first];
+      smoothed = true;
       if (!fired && slowSince !== null && now - slowSince >= windowMs) { fired = true; return true; }
       return false;
     },
@@ -34,7 +40,7 @@ export function createSlowFrameDetector({ fps = 10, windowMs = 3000 } = {}) {
 export function lawnCostKey(look, tier) {
   look = migrateLawnLook(look);
   const radii = lawnRadii(look, tier);
-  return `${tier}:${lawnDensity(look)}:${lawnWidthMm(look)}:${radii?.near ?? 0}:${radii?.far ?? 0}`;
+  return `${tier}:${resolvedLook('lawn', look).type}:${lawnDensity(look)}:${lawnWidthMm(look)}:${radii?.near ?? 0}:${radii?.far ?? 0}`;
 }
 
 export function estimateLawnDensity({ frameMs, lawnTriangles, totalTriangles, density, targetMs = 1000 / 30 }) {
@@ -111,7 +117,7 @@ export function mountSlowFrameGuard({ view, getPlan, op, openLawnCard, canEdit, 
       finally { saving = false; control.disabled = false; }
     });
     const resumeButton = button('Resume', () => resume(true));
-    if (canEdit()) button('Open lawn card', () => { resume(true); openLawnCard(); });
+    if (canEdit() && lawn) button('Open lawn card', () => { resume(true); openLawnCard(); });
     panel.append(text, list, actions, error);
     for (const name of ['pointerdown', 'pointerup', 'click']) panel.addEventListener(name, event => event.stopPropagation());
     returnFocus = document.activeElement; host.append(panel); view.pauseRendering(); resumeButton.focus();
