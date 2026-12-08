@@ -164,9 +164,11 @@ export function transformOperation(plan, ref, delta) {
       return same(host, p.host) && !by[2] ? null : deviceOp(host, (p.offset || 0) + by[2]);
     }
     if (by[0] || by[1]) {
-      if (r.building) ops.push({ op: 'move_hosted', building: r.building.id, id: p.id,
-        host: hosted(r, origin.slice(0, 2).map((v, i) => v + by[i]), { strict: true }) });
-      else ops.push(...transformOperations(group('move'), { by: world(by) }));
+      if (r.building) {
+        if (!p.host) throw new Error('Choose a host surface before moving this piece sideways.');
+        ops.push({ op: 'move_hosted', building: r.building.id, id: p.id,
+          host: hosted(r, origin.slice(0, 2).map((v, i) => v + by[i]), { strict: true }) });
+      } else ops.push(...transformOperations(group('move'), { by: world(by) }));
     }
     // Terrain pads hold an absolute height rather than an above-surface elevation.
     if (by[2]) ops.push(r.kind === 'terraces' ? { op: 'update_pad', id: p.id, height: (p.height || 0) + by[2] }

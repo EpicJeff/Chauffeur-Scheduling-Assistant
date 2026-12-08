@@ -560,6 +560,68 @@ plan.site.furniture=[];plan.buildings[0].items.pop();
   quatClose(gizmo.root.quaternion, qFreeWorld, 'tilted free item in rotated building World scale');
   gizmo.setSpace('world'); tool = 'rotate'; gizmo.draw();
   quatClose(gizmo.root.quaternion, qIdentity, 'tilted free item in rotated building World rotate stays identity');
+
+  // Task 8 fix 2 regression: Local Z move (and World X move) on a tilted hostless building item or anchor
+  // in a 30 deg rotated building refuses sideways motion with a plain sentence (never TypeError);
+  // World Z lift still commits elevation, and a hosted item move still produces move_hosted.
+  {
+    const statusEl = document.createElement('div');
+    statusEl.id = 'editor-status';
+    document.body.append(statusEl);
+    const freeAnchor = { id: 'free-tilted-anchor', kind: 'switch', position: [6, 6, 0], rotation: 25, pitch: 20, roll: -12 };
+    plan.buildings[0].anchors.push(freeAnchor);
+    try {
+      setPerspective([14, -8, 12], [2, 8, 0]);
+      for (const ref of [{ kind: 'item', id: 'free-tilted', building: 'b' }, { kind: 'anchor', id: 'free-tilted-anchor', building: 'b' }]) {
+        selected = ref;
+        tool = 'move';
+        // Local Z (2 ft) has a horizontal component because the piece is tilted.
+        gizmo.setSpace('local'); gizmo.draw();
+        statusEl.textContent = '';
+        const beforeLocalZ = ops.length;
+        const hLocalZ = handle('gizmo_move_z');
+        assert.ok(gizmo.begin(projectEvent(hLocalZ.at, plan.buildings[0]), hLocalZ), `begin Local Z move on ${ref.kind}`);
+        await gizmo.commit(2);
+        assert.equal(ops.length, beforeLocalZ, `tilted Local Z on hostless ${ref.kind} does not commit`);
+        assert.equal(statusEl.textContent, 'Choose a host surface before moving this piece sideways.',
+          `tilted Local Z on hostless ${ref.kind} reports plain sentence instead of TypeError`);
+
+        // World X (2 ft) on the same hostless piece also refuses with the plain sentence (never TypeError).
+        gizmo.setSpace('world'); gizmo.draw();
+        statusEl.textContent = '';
+        const beforeWorldX = ops.length;
+        const hWorldX = handle('gizmo_move_x');
+        assert.ok(gizmo.begin(projectEvent(hWorldX.at, plan.buildings[0]), hWorldX), `begin World X move on ${ref.kind}`);
+        await gizmo.commit(2);
+        assert.equal(ops.length, beforeWorldX, `World X on hostless ${ref.kind} does not commit`);
+        assert.equal(statusEl.textContent, 'Choose a host surface before moving this piece sideways.',
+          `World X on hostless ${ref.kind} reports plain sentence instead of TypeError`);
+
+        // World Z (2 ft) is purely vertical and still commits elevation.
+        statusEl.textContent = '';
+        const beforeWorldZ = ops.length;
+        const hWorldZ = handle('gizmo_move_z');
+        assert.ok(gizmo.begin(projectEvent(hWorldZ.at, plan.buildings[0]), hWorldZ), `begin World Z move on ${ref.kind}`);
+        await gizmo.commit(2);
+        assert.equal(ops.length, beforeWorldZ + 1, `World Z on hostless ${ref.kind} still commits`);
+        assert.deepEqual(ops.at(-1).operation, { op: 'set_object', building: 'b', id: ref.id, properties: { elevation: 2 } },
+          `World Z on hostless ${ref.kind} commits elevation`);
+      }
+
+      // Hosted item World X move in the same 30 deg rotated building still emits move_hosted.
+      selected = { kind: 'item', id: 'chair', building: 'b', level: 'L' };
+      gizmo.setSpace('world'); tool = 'move'; gizmo.draw();
+      const beforeHosted = ops.length;
+      const hChairX = handle('gizmo_move_x');
+      assert.ok(gizmo.begin(projectEvent(hChairX.at, plan.buildings[0]), hChairX), 'begin World X move on hosted item');
+      await gizmo.commit(2);
+      assert.equal(ops.length, beforeHosted + 1, 'hosted item World X move commits');
+      assert.equal(ops.at(-1).operation.op, 'move_hosted', 'hosted item move still produces move_hosted');
+    } finally {
+      plan.buildings[0].anchors.pop();
+      statusEl.remove();
+    }
+  }
   plan.buildings[0].rotation = 0;
 
   // Local Z drag on tilted bench turns it about its local up (pitch/roll change, model up unchanged, arc matches sign).

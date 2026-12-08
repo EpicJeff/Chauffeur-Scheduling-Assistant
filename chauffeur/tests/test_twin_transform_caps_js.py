@@ -276,6 +276,30 @@ assert.deepEqual(op.properties.scale_axes, [1, 2, 1]);
 op = transformOperation(plan, { kind: 'item', id: 'chair', building: 'b' }, { rotate: { axis: 'z', deg: 20 } });
 near(op.properties.rotation, 30, 'item yaw');
 
+// Hostless (free) building items and anchors refuse horizontal moves with a plain Error (never TypeError),
+// while pure vertical lift still updates elevation and hosted items still produce move_hosted.
+{
+  const rotated = structuredClone(plan);
+  rotated.buildings[0].rotation = 30;
+  rotated.buildings[0].items.push({ id: 'free-tilted', asset: 'chair', position: [6, 6, 0], rotation: 25, pitch: 20, roll: -12 });
+  rotated.buildings[0].anchors.push({ id: 'free-anchor', kind: 'switch', position: [6, 6, 0], rotation: 25, pitch: 20, roll: -12 });
+  for (const ref of [{ kind: 'item', id: 'free-tilted', building: 'b' }, { kind: 'anchor', id: 'free-anchor', building: 'b' }]) {
+    for (const delta of [{ move: [2, 0, 0] }, { move: [0.5, -0.3, 1.8] }]) {
+      assert.throws(() => transformOperation(rotated, ref, delta), err => {
+        assert.ok(err instanceof Error && !(err instanceof TypeError), `plain Error (not TypeError) for ${ref.kind} ${JSON.stringify(delta)}: ${err}`);
+        assert.match(err.message, /Choose a host surface before moving this piece sideways\./);
+        return true;
+      });
+    }
+    assert.deepEqual(transformOperation(rotated, ref, { move: [0, 0, 2] }),
+      { op: 'set_object', building: 'b', id: ref.id, properties: { elevation: 2 } },
+      `pure vertical lift commits elevation on free ${ref.kind}`);
+  }
+  const hostedMove = transformOperation(rotated, { kind: 'item', id: 'chair', building: 'b' }, { move: [2, 0, 0] });
+  assert.equal(hostedMove.op, 'move_hosted', 'hosted item move still produces move_hosted');
+  nearAll(hostedMove.host.at, [7, 5], 'hosted item horizontal move in rotated building');
+}
+
 op = transformOperation(plan, { kind: 'planting', id: 'tree' }, { move: [3, 0, 0] });
 assert.equal(op.op, 'move_site_item'); assert.deepEqual(op.at, [33, 30]);
 op = transformOperation(plan, { kind: 'planting', id: 'tree' }, { move: [0, 0, 2] });
