@@ -60,11 +60,15 @@ function makeHarness(opts) {
     drawImageCalls: 0,
     programsCreated: 0,
     texturesCreated: 0,
+    loseContextCalls: 0,
+    contextLostDispatched: 0,
     rafScheduled: 0,
     rafQueue: [],
     listeners: {},
     lastUniforms: {},
   };
+  const allEls = [];
+  const webglCanvases = [];
   let nowMs = opts.startMs || 1000;
   let nextRafId = 1;
 
@@ -107,6 +111,7 @@ function makeHarness(opts) {
       _listeners: {},
       setAttribute(k, v) { el.attrs[k] = String(v); },
       getAttribute(k) { return el.attrs[k]; },
+      removeAttribute(k) { delete el.attrs[k]; },
       addEventListener(ev, fn) { (el._listeners[ev] = el._listeners[ev] || []).push(fn); },
       removeEventListener(ev, fn) {
         el._listeners[ev] = (el._listeners[ev] || []).filter(f => f !== fn);
@@ -149,6 +154,7 @@ function makeHarness(opts) {
         if (kind === 'webgl' || kind === 'experimental-webgl') {
           if (opts.noWebGL) return null;
           stats.webglContexts++;
+          webglCanvases.push(el);
           return {
             VERTEX_SHADER: 35633,
             FRAGMENT_SHADER: 35632,
@@ -190,7 +196,25 @@ function makeHarness(opts) {
               if (opts.frameDelayMs) nowMs += opts.frameDelayMs;
             },
             createTexture: () => { stats.texturesCreated++; return {}; },
-            getExtension: () => null,
+            getExtension: (name) => {
+              if (name === 'WEBGL_lose_context') {
+                return {
+                  loseContext() {
+                    stats.loseContextCalls++;
+                    setTimeout(() => {
+                      stats.contextLostDispatched++;
+                      let prevented = false;
+                      const ev = {
+                        preventDefault() { prevented = true; },
+                        get defaultPrevented() { return prevented; },
+                      };
+                      for (const fn of (el._listeners['webglcontextlost'] || []).slice()) fn(ev);
+                    }, 0);
+                  },
+                };
+              }
+              return null;
+            },
             deleteShader: () => {},
             deleteProgram: () => {},
             deleteBuffer: () => {},
@@ -220,6 +244,7 @@ function makeHarness(opts) {
       },
       get() { return el._innerHTML; }
     });
+    allEls.push(el);
     return el;
   }
 
@@ -295,6 +320,24 @@ function makeHarness(opts) {
     visibilityState: 'visible',
     createElement: makeEl,
     addEventListener(ev, fn) { (stats.listeners['doc:' + ev] = stats.listeners['doc:' + ev] || []).push(fn); },
+    querySelectorAll(sel) {
+      const s = String(sel || '').trim();
+      const m = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(s);
+      if (m) {
+        const attr = m[1];
+        const val = m[2];
+        return allEls.filter(e => {
+          if (e.isConnected === false) return false;
+          if (!Object.prototype.hasOwnProperty.call(e.attrs, attr)) return false;
+          return val === undefined ? true : e.attrs[attr] === val;
+        });
+      }
+      if (s.startsWith('.')) {
+        const cls = s.slice(1);
+        return allEls.filter(e => e.isConnected !== false && (e.className || '').split(/\s+/).includes(cls));
+      }
+      return [];
+    },
   };
 
   function stepFrames(n, stepMs) {
@@ -328,9 +371,34 @@ function makeHarness(opts) {
     }
   }
 
-  function setReducedMotion(on) {
+  function setReducedMotion(on, silent) {
     reducedMql.matches = !!on;
-    for (const fn of reducedMql._listeners.slice()) fn({ matches: reducedMql.matches });
+    if (!silent) {
+      for (const fn of reducedMql._listeners.slice()) fn({ matches: reducedMql.matches });
+    }
+  }
+
+  function fireVisibility(hidden) {
+    global.document.hidden = !!hidden;
+    global.document.visibilityState = hidden ? 'hidden' : 'visible';
+    for (const fn of (stats.listeners['doc:visibilitychange'] || []).slice()) fn();
+  }
+
+  function dispatchContextLost(idx) {
+    const canvas = idx === undefined ? webglCanvases[webglCanvases.length - 1] : webglCanvases[idx];
+    if (!canvas) return false;
+    stats.contextLostDispatched++;
+    let prevented = false;
+    const ev = {
+      preventDefault() { prevented = true; },
+      get defaultPrevented() { return prevented; },
+    };
+    for (const fn of (canvas._listeners['webglcontextlost'] || []).slice()) fn(ev);
+    return true;
+  }
+
+  function flushAsync(ms) {
+    return new Promise(r => setTimeout(r, ms === undefined ? 15 : ms));
   }
 
   function fireIntersection(el, isIntersecting) {
@@ -348,7 +416,8 @@ function makeHarness(opts) {
 
   return {
     stats, makeEl, stepFrames, resizeEl, setDpr, setReducedMotion,
-    fireIntersection, observedCount,
+    fireIntersection, fireVisibility, dispatchContextLost, flushAsync, observedCount,
+    webglCanvases,
     setNow: v => { nowMs = v; }, getNow: () => nowMs,
   };
 }
@@ -901,6 +970,397 @@ console.log(JSON.stringify({
     got_f = run_node_script(NODE_DOM_HARNESS + '\n' + head_frame + js + '\n' + tail_frame)
     check(got_f['draws'] == 30 and got_f['rafQueueLen'] == 0 and not got_f['live'],
           f'median > 4 ms over first 30 frames did not fall back to still: {got_f}')
+
+
+def scenario_intentional_disposal_vs_spontaneous_context_loss():
+    """Intentional WebGL disposal on reduced-motion teardown must not trigger
+    permanent context-lost fallback even when WEBGL_lose_context.loseContext()
+    dispatches webglcontextlost asynchronously; spontaneous context loss still
+    enters permanent fallbackReason='context-lost'."""
+    js = read('static/argyle_orb.js')
+
+    # 1. live -> reduce (async webglcontextlost flushed) -> live recovers cleanly
+    tail_recover = """
+(async () => {
+  const orb = window.ArgyleOrb.create({ id: 'hero', label: 'Ask Argyle' });
+  h.stepFrames(2, 40);
+  const before = {
+    draws: h.stats.drawArraysCalls,
+    contexts: h.stats.webglContexts,
+    stats: window.ArgyleOrb._stats(),
+    live: orb.classList.contains('argyle-orb-live'),
+  };
+  h.setReducedMotion(true);
+  await h.flushAsync();
+  const whileReduced = {
+    loseCalls: h.stats.loseContextCalls,
+    lostEvents: h.stats.contextLostDispatched,
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+    live: orb.classList.contains('argyle-orb-live'),
+  };
+  h.setReducedMotion(false);
+  const drawsBeforeResume = h.stats.drawArraysCalls;
+  h.stepFrames(3, 40);
+  const afterResume = {
+    addedDraws: h.stats.drawArraysCalls - drawsBeforeResume,
+    webglContexts: h.stats.webglContexts,
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+    live: orb.classList.contains('argyle-orb-live'),
+  };
+  // Quick toggle: reduce -> live before async loseContext event lands
+  h.setReducedMotion(true);
+  h.setReducedMotion(false);
+  h.stepFrames(1, 40);
+  await h.flushAsync();
+  const drawsBeforeLate = h.stats.drawArraysCalls;
+  h.stepFrames(2, 40);
+  const afterRace = {
+    addedDraws: h.stats.drawArraysCalls - drawsBeforeLate,
+    stats: window.ArgyleOrb._stats(),
+    live: orb.classList.contains('argyle-orb-live'),
+  };
+  console.log(JSON.stringify({ before, whileReduced, afterResume, afterRace }));
+})();
+"""
+    got = run_node_script(
+        NODE_DOM_HARNESS + '\nconst h = makeHarness({ defaultSize: 76 });\n' + js + '\n' + tail_recover
+    )
+    if got is None:
+        print('  skip  node is not installed')
+        return
+    check(got['before']['draws'] >= 2 and got['before']['live'] and got['before']['stats']['fallbackReason'] is None,
+          f'initial live render failed: {got["before"]}')
+    check(got['whileReduced']['loseCalls'] == 1 and got['whileReduced']['lostEvents'] == 1,
+          f'expected loseContext() to run and dispatch async webglcontextlost: {got["whileReduced"]}')
+    check(got['whileReduced']['stats']['fallbackReason'] is None,
+          f'intentional teardown tripped fallbackReason: {got["whileReduced"]["stats"]}')
+    check(got['whileReduced']['stats']['attachedOrbs'] == 0
+          and got['whileReduced']['stats']['observedTargets'] == 0
+          and got['whileReduced']['obs']['io'] == 0 and got['whileReduced']['obs']['ro'] == 0
+          and not got['whileReduced']['live'],
+          f'reduced motion did not clear entries/observers/live: {got["whileReduced"]}')
+    check(got['afterResume']['addedDraws'] >= 2 and got['afterResume']['live']
+          and got['afterResume']['stats']['fallbackReason'] is None
+          and got['afterResume']['webglContexts'] == 2
+          and got['afterResume']['stats']['contexts'] == 1
+          and got['afterResume']['stats']['loopRunning'],
+          f'live -> reduce -> live did not recover with fresh shared context: {got["afterResume"]}')
+    check(got['afterRace']['addedDraws'] >= 2 and got['afterRace']['live']
+          and got['afterRace']['stats']['fallbackReason'] is None,
+          f'late webglcontextlost from retired canvas broke new live context: {got["afterRace"]}')
+
+    # 2. Spontaneous context loss on active shared canvas stays permanent still fallback
+    tail_spontaneous = """
+(async () => {
+  const orb = window.ArgyleOrb.create({ id: 'hero', label: 'Ask Argyle' });
+  h.stepFrames(2, 40);
+  const drawsBefore = h.stats.drawArraysCalls;
+  h.dispatchContextLost();
+  const afterLoss = {
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+    live: orb.classList.contains('argyle-orb-live'),
+  };
+  // Toggling reduced motion or re-attaching cannot undo unexpected context loss
+  h.setReducedMotion(true);
+  h.setReducedMotion(false);
+  window.ArgyleOrb.attach(orb);
+  window.ArgyleOrb.setState(orb, 'listening', 0.5);
+  h.stepFrames(3, 40);
+  const afterRetry = {
+    addedDraws: h.stats.drawArraysCalls - drawsBefore,
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+    live: orb.classList.contains('argyle-orb-live'),
+  };
+  console.log(JSON.stringify({ afterLoss, afterRetry }));
+})();
+"""
+    got_sp = run_node_script(
+        NODE_DOM_HARNESS + '\nconst h = makeHarness({ defaultSize: 76 });\n' + js + '\n' + tail_spontaneous
+    )
+    check(got_sp['afterLoss']['stats']['fallbackReason'] == 'context-lost'
+          and got_sp['afterLoss']['stats']['attachedOrbs'] == 0
+          and got_sp['afterLoss']['stats']['observedTargets'] == 0
+          and got_sp['afterLoss']['obs']['io'] == 0 and got_sp['afterLoss']['obs']['ro'] == 0
+          and not got_sp['afterLoss']['live'],
+          f'spontaneous context loss did not enter permanent fallback: {got_sp["afterLoss"]}')
+    check(got_sp['afterRetry']['addedDraws'] == 0
+          and got_sp['afterRetry']['stats']['fallbackReason'] == 'context-lost'
+          and not got_sp['afterRetry']['live']
+          and got_sp['afterRetry']['stats']['attachedOrbs'] == 0,
+          f'spontaneous context loss did not stay permanent: {got_sp["afterRetry"]}')
+
+
+def scenario_reduced_motion_recovery_restores_mounted_orbs():
+    """Leaving reduced motion rediscovers connected marked orbs and restores
+    their state/level in both live->reduce->live and initially-reduced->live
+    flows, while still mode retains zero entries and zero observed targets."""
+    js = read('static/argyle_orb.js')
+
+    # 1. live -> reduce -> live with hero (active + level), small idle, detached, disconnected
+    tail_lrl = """
+(async () => {
+  const hero = window.ArgyleOrb.create({ id: 'hero', label: 'Hero' });
+  hero._cssSize = 76;
+  const small = window.ArgyleOrb.create({ id: 'tab-argyle', label: 'Tab' });
+  small._cssSize = 44;
+  const detached = window.ArgyleOrb.create({ id: 'gone-detach', label: 'Detached' });
+  detached._cssSize = 76;
+  const disc = window.ArgyleOrb.create({ id: 'gone-disc', label: 'Disconnected' });
+  disc._cssSize = 76;
+  window.ArgyleOrb.detach(detached);
+  disc.isConnected = false;
+  window.ArgyleOrb.setState(hero, 'listening', 0.65);
+  h.stepFrames(2, 40);
+  const liveBefore = {
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+    heroState: window.ArgyleOrb.getState(hero),
+  };
+
+  h.setReducedMotion(true);
+  await h.flushAsync();
+  // Mutate state while reduced; must remain zero entries / zero observers
+  window.ArgyleOrb.setState(hero, 'speaking', 0.4);
+  const reduced = {
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+    heroLive: hero.classList.contains('argyle-orb-live'),
+    smallLive: small.classList.contains('argyle-orb-live'),
+    heroState: window.ArgyleOrb.getState(hero),
+  };
+
+  const drawsBefore = h.stats.drawArraysCalls;
+  h.setReducedMotion(false);
+  h.stepFrames(2, 40);
+  const resumed = {
+    addedDraws: h.stats.drawArraysCalls - drawsBefore,
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+    heroLive: hero.classList.contains('argyle-orb-live'),
+    smallLive: small.classList.contains('argyle-orb-live'),
+    detachedLive: detached.classList.contains('argyle-orb-live'),
+    discLive: disc.classList.contains('argyle-orb-live'),
+    heroState: window.ArgyleOrb.getState(hero),
+    smallState: window.ArgyleOrb.getState(small),
+  };
+  console.log(JSON.stringify({ liveBefore, reduced, resumed }));
+})();
+"""
+    got_lrl = run_node_script(
+        NODE_DOM_HARNESS + '\nconst h = makeHarness({ defaultSize: 76 });\n' + js + '\n' + tail_lrl
+    )
+    if got_lrl is None:
+        print('  skip  node is not installed')
+        return
+    check(got_lrl['liveBefore']['stats']['attachedOrbs'] == 2
+          and got_lrl['liveBefore']['obs']['io'] == 2 and got_lrl['liveBefore']['obs']['ro'] == 2,
+          f'liveBefore expected 2 mounted orbs observed: {got_lrl["liveBefore"]}')
+    check(got_lrl['reduced']['stats']['attachedOrbs'] == 0
+          and got_lrl['reduced']['stats']['observedTargets'] == 0
+          and got_lrl['reduced']['obs']['io'] == 0 and got_lrl['reduced']['obs']['ro'] == 0
+          and not got_lrl['reduced']['heroLive'] and not got_lrl['reduced']['smallLive']
+          and got_lrl['reduced']['heroState']['state'] == 'speaking'
+          and abs(got_lrl['reduced']['heroState']['level'] - 0.4) < 1e-6,
+          f'reduced state retained entries/observers or lost state: {got_lrl["reduced"]}')
+    check(got_lrl['resumed']['addedDraws'] >= 3
+          and got_lrl['resumed']['stats']['fallbackReason'] is None
+          and got_lrl['resumed']['stats']['attachedOrbs'] == 2
+          and got_lrl['resumed']['stats']['observedTargets'] == 2
+          and got_lrl['resumed']['obs']['io'] == 2 and got_lrl['resumed']['obs']['ro'] == 2
+          and got_lrl['resumed']['heroLive'] and got_lrl['resumed']['smallLive']
+          and not got_lrl['resumed']['detachedLive'] and not got_lrl['resumed']['discLive']
+          and got_lrl['resumed']['heroState']['state'] == 'speaking'
+          and abs(got_lrl['resumed']['heroState']['level'] - 0.4) < 1e-6
+          and got_lrl['resumed']['smallState']['state'] == 'idle',
+          f'live->reduce->live did not restore mounted orbs accurately: {got_lrl["resumed"]}')
+
+    # 2. Small idle orb alone: live -> reduce -> live draws once then loop stops
+    tail_small_lrl = """
+(async () => {
+  const small = window.ArgyleOrb.create({ id: 'tab-argyle', label: 'Tab' });
+  h.stepFrames(1, 16.67);
+  h.setReducedMotion(true);
+  await h.flushAsync();
+  const drawsBefore = h.stats.drawArraysCalls;
+  h.setReducedMotion(false);
+  h.stepFrames(1, 16.67);
+  const afterFirst = {
+    addedDraws: h.stats.drawArraysCalls - drawsBefore,
+    live: small.classList.contains('argyle-orb-live'),
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+  };
+  h.stepFrames(5, 34);
+  const afterWait = {
+    addedDraws: h.stats.drawArraysCalls - drawsBefore,
+    loop: window.ArgyleOrb._stats().loopRunning,
+  };
+  console.log(JSON.stringify({ afterFirst, afterWait }));
+})();
+"""
+    got_slrl = run_node_script(
+        NODE_DOM_HARNESS + '\nconst h = makeHarness({ defaultSize: 44 });\n' + js + '\n' + tail_small_lrl
+    )
+    check(got_slrl['afterFirst']['addedDraws'] == 1 and got_slrl['afterFirst']['live']
+          and not got_slrl['afterFirst']['stats']['loopRunning']
+          and got_slrl['afterFirst']['stats']['observedTargets'] == 1
+          and got_slrl['afterFirst']['obs']['io'] == 1 and got_slrl['afterFirst']['obs']['ro'] == 1,
+          f'small idle orb live->reduce->live should draw once and stop: {got_slrl["afterFirst"]}')
+    check(got_slrl['afterWait']['addedDraws'] == 1 and not got_slrl['afterWait']['loop'],
+          f'small idle orb kept drawing after recovery: {got_slrl["afterWait"]}')
+
+    # 3. Initially reduced -> live (via matchMedia change event): large active + small idle
+    tail_init = """
+(async () => {
+  const hero = window.ArgyleOrb.create({ id: 'hero', label: 'Hero' });
+  hero._cssSize = 76;
+  const small = window.ArgyleOrb.create({ id: 'tab-argyle', label: 'Tab' });
+  small._cssSize = 44;
+  const detached = window.ArgyleOrb.create({ id: 'gone', label: 'Gone' });
+  window.ArgyleOrb.detach(detached);
+  const disc = window.ArgyleOrb.create({ id: 'disc', label: 'Disc' });
+  disc.isConnected = false;
+  window.ArgyleOrb.setState(hero, 'thinking');
+  h.stepFrames(3, 40);
+  const whileInitReduced = {
+    webglContexts: h.stats.webglContexts,
+    draws: h.stats.drawArraysCalls,
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+  };
+  h.setReducedMotion(false);
+  h.stepFrames(2, 40);
+  const afterLive = {
+    webglContexts: h.stats.webglContexts,
+    draws: h.stats.drawArraysCalls,
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+    heroLive: hero.classList.contains('argyle-orb-live'),
+    smallLive: small.classList.contains('argyle-orb-live'),
+    detachedLive: detached.classList.contains('argyle-orb-live'),
+    discLive: disc.classList.contains('argyle-orb-live'),
+    heroState: window.ArgyleOrb.getState(hero),
+    heroFirstTag: hero.children[0] ? hero.children[0].tagName : null,
+  };
+  console.log(JSON.stringify({ whileInitReduced, afterLive }));
+})();
+"""
+    got_init = run_node_script(
+        NODE_DOM_HARNESS + '\nconst h = makeHarness({ reducedMotion: true, defaultSize: 76 });\n' + js + '\n' + tail_init
+    )
+    check(got_init['whileInitReduced']['webglContexts'] == 0
+          and got_init['whileInitReduced']['draws'] == 0
+          and got_init['whileInitReduced']['stats']['attachedOrbs'] == 0
+          and got_init['whileInitReduced']['stats']['observedTargets'] == 0
+          and got_init['whileInitReduced']['obs']['io'] == 0
+          and got_init['whileInitReduced']['obs']['ro'] == 0,
+          f'initially reduced leaked contexts/entries/observers: {got_init["whileInitReduced"]}')
+    check(got_init['afterLive']['webglContexts'] == 1
+          and got_init['afterLive']['draws'] >= 3
+          and got_init['afterLive']['stats']['attachedOrbs'] == 2
+          and got_init['afterLive']['stats']['observedTargets'] == 2
+          and got_init['afterLive']['obs']['io'] == 2 and got_init['afterLive']['obs']['ro'] == 2
+          and got_init['afterLive']['heroLive'] and got_init['afterLive']['smallLive']
+          and not got_init['afterLive']['detachedLive'] and not got_init['afterLive']['discLive']
+          and got_init['afterLive']['heroState']['state'] == 'thinking'
+          and got_init['afterLive']['heroFirstTag'] == 'CANVAS',
+          f'initially reduced -> live did not restore mounted orbs: {got_init["afterLive"]}')
+
+    # 4. Initially reduced -> live with small idle orb only (draws once then stops)
+    #    AND silent change discovered on first live opportunity (visibilitychange)
+    tail_init_small = """
+(async () => {
+  const small = window.ArgyleOrb.create({ id: 'tab-argyle', label: 'Tab' });
+  h.stepFrames(2, 16.67);
+  const reducedObs = h.observedCount();
+  const reducedAttached = window.ArgyleOrb._stats().attachedOrbs;
+  // Flip preference without firing matchMedia change, then return to visible tab
+  h.setReducedMotion(false, true);
+  h.fireVisibility(true);
+  h.fireVisibility(false);
+  h.stepFrames(1, 16.67);
+  const afterFirst = {
+    draws: h.stats.drawArraysCalls,
+    live: small.classList.contains('argyle-orb-live'),
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+  };
+  h.stepFrames(5, 34);
+  const afterWait = {
+    draws: h.stats.drawArraysCalls,
+    loop: window.ArgyleOrb._stats().loopRunning,
+  };
+  console.log(JSON.stringify({ reducedObs, reducedAttached, afterFirst, afterWait }));
+})();
+"""
+    got_is = run_node_script(
+        NODE_DOM_HARNESS + '\nconst h = makeHarness({ reducedMotion: true, defaultSize: 44 });\n' + js + '\n' + tail_init_small
+    )
+    check(got_is['reducedAttached'] == 0 and got_is['reducedObs']['io'] == 0 and got_is['reducedObs']['ro'] == 0,
+          f'initially reduced small orb retained entries/observers: {got_is}')
+    check(got_is['afterFirst']['draws'] == 1 and got_is['afterFirst']['live']
+          and not got_is['afterFirst']['stats']['loopRunning']
+          and got_is['afterFirst']['stats']['observedTargets'] == 1
+          and got_is['afterFirst']['obs']['io'] == 1 and got_is['afterFirst']['obs']['ro'] == 1,
+          f'initially reduced small orb -> first live opportunity should draw once and stop: {got_is["afterFirst"]}')
+    check(got_is['afterWait']['draws'] == 1 and not got_is['afterWait']['loop'],
+          f'initially reduced small orb kept drawing after first frame: {got_is["afterWait"]}')
+
+    # 5. Blink/Chromium race: rAF tick reads reducedMql.matches === true before
+    #    a matchMedia change event fires; tick must still run full teardown so
+    #    the still shows and recovery builds a fresh shared context cleanly.
+    tail_tick_race = """
+(async () => {
+  const hero = window.ArgyleOrb.create({ id: 'hero', label: 'Hero' });
+  h.stepFrames(2, 40);
+  // Flip reduced motion silently (simulating Blink reading .matches in tick before change event)
+  h.setReducedMotion(true, true);
+  h.stepFrames(1, 40);
+  await h.flushAsync();
+  const afterTickReduce = {
+    loseCalls: h.stats.loseContextCalls,
+    lostEvents: h.stats.contextLostDispatched,
+    live: hero.classList.contains('argyle-orb-live'),
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+  };
+  const drawsBefore = h.stats.drawArraysCalls;
+  h.setReducedMotion(false);
+  h.stepFrames(2, 40);
+  const afterRecover = {
+    addedDraws: h.stats.drawArraysCalls - drawsBefore,
+    webglContexts: h.stats.webglContexts,
+    live: hero.classList.contains('argyle-orb-live'),
+    stats: window.ArgyleOrb._stats(),
+    obs: h.observedCount(),
+  };
+  console.log(JSON.stringify({ afterTickReduce, afterRecover }));
+})();
+"""
+    got_tr = run_node_script(
+        NODE_DOM_HARNESS + '\nconst h = makeHarness({ defaultSize: 76 });\n' + js + '\n' + tail_tick_race
+    )
+    check(got_tr['afterTickReduce']['loseCalls'] == 1
+          and got_tr['afterTickReduce']['lostEvents'] == 1
+          and not got_tr['afterTickReduce']['live']
+          and got_tr['afterTickReduce']['stats']['fallbackReason'] is None
+          and got_tr['afterTickReduce']['stats']['attachedOrbs'] == 0
+          and got_tr['afterTickReduce']['stats']['contexts'] == 0
+          and got_tr['afterTickReduce']['obs']['io'] == 0
+          and got_tr['afterTickReduce']['obs']['ro'] == 0,
+          f'tick seeing reduced motion did not tear down cleanly: {got_tr["afterTickReduce"]}')
+    check(got_tr['afterRecover']['addedDraws'] >= 2
+          and got_tr['afterRecover']['webglContexts'] == 2
+          and got_tr['afterRecover']['live']
+          and got_tr['afterRecover']['stats']['fallbackReason'] is None
+          and got_tr['afterRecover']['stats']['contexts'] == 1
+          and got_tr['afterRecover']['obs']['io'] == 1
+          and got_tr['afterRecover']['obs']['ro'] == 1,
+          f'recovery after tick-driven teardown failed: {got_tr["afterRecover"]}')
 
 
 def scenario_the_phone_bar_ends_with_the_orb():

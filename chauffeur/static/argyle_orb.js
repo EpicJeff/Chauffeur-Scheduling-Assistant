@@ -122,6 +122,7 @@ void main(){
     const ioObserved = new Set();
     const roObserved = new Set();
     let sharedCanvas = null;
+    let sharedCanvasLossHandler = null;
     let gl = null;
     let program = null;
     let vsShader = null;
@@ -130,6 +131,7 @@ void main(){
     let parallelExt = null;
     let programReady = false;
     let fallbackReason = null;
+    let hadReducedOrbs = false;
     let rafId = null;
     let io = null;
     let ro = null;
@@ -161,11 +163,59 @@ void main(){
                 reducedMotionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
                 if (typeof reducedMotionMql.addEventListener === 'function') {
                     reducedMotionMql.addEventListener('change', onReducedMotionChange);
+                } else if (typeof reducedMotionMql.addListener === 'function') {
+                    reducedMotionMql.addListener(onReducedMotionChange);
                 }
                 return !!reducedMotionMql.matches;
             } catch (_) { return false; }
         }
         return false;
+    }
+
+    function markOrb(el) {
+        if (!el) return;
+        if (typeof el.setAttribute === 'function') el.setAttribute('data-argyle-orb', '1');
+        if (el.dataset) el.dataset.argyleOrb = '1';
+    }
+
+    function unmarkOrb(el) {
+        if (!el) return;
+        if (typeof el.removeAttribute === 'function') el.removeAttribute('data-argyle-orb');
+        if (el.dataset) delete el.dataset.argyleOrb;
+    }
+
+    function storeState(el, norm) {
+        if (!el) return;
+        if (el.dataset) el.dataset.orbState = norm;
+        if (typeof el.setAttribute === 'function') el.setAttribute('data-orb-state', norm);
+    }
+
+    function storeLevel(el, normLvl) {
+        if (!el) return;
+        if (normLvl === null) {
+            if (el.dataset) delete el.dataset.orbLevel;
+            if (typeof el.removeAttribute === 'function') el.removeAttribute('data-orb-level');
+        } else {
+            const s = String(normLvl);
+            if (el.dataset) el.dataset.orbLevel = s;
+            if (typeof el.setAttribute === 'function') el.setAttribute('data-orb-level', s);
+        }
+    }
+
+    function readStoredState(el) {
+        let rawState = el && el.dataset ? el.dataset.orbState : undefined;
+        if (rawState === undefined && el && typeof el.getAttribute === 'function') {
+            rawState = el.getAttribute('data-orb-state');
+        }
+        let rawLevel = el && el.dataset ? el.dataset.orbLevel : undefined;
+        if (rawLevel === undefined && el && typeof el.getAttribute === 'function') {
+            rawLevel = el.getAttribute('data-orb-level');
+        }
+        const state = normalizeState(rawState);
+        const parsed = (rawLevel !== undefined && rawLevel !== null && rawLevel !== '')
+            ? Number(rawLevel) : NaN;
+        const level = Number.isFinite(parsed) ? normalizeLevel(parsed) : null;
+        return { state, level };
     }
 
     function currentDpr() {
@@ -229,7 +279,11 @@ void main(){
 
     function onDprChange() {
         pruneDisconnected(true);
-        if (fallbackReason || isReducedMotion() || !entries.size) {
+        if (isReducedMotion()) {
+            enterReducedMotion();
+            return;
+        }
+        if (fallbackReason || !entries.size) {
             disarmDprWatcher();
             return;
         }
@@ -243,7 +297,11 @@ void main(){
 
     function onViewportResize() {
         pruneDisconnected(true);
-        if (fallbackReason || isReducedMotion() || !entries.size) return;
+        if (isReducedMotion()) {
+            enterReducedMotion();
+            return;
+        }
+        if (fallbackReason || !entries.size) return;
         let woke = false;
         for (const entry of entries.values()) {
             if (invalidateIfChanged(entry)) woke = true;
@@ -251,17 +309,43 @@ void main(){
         if (woke) schedule();
     }
 
-    function onReducedMotionChange() {
-        if (isReducedMotion()) {
+    function enterReducedMotion() {
+        hadReducedOrbs = true;
+        if (entries.size || gl || rafId !== null || dprMql || ioObserved.size || roObserved.size) {
             dropAllEntries(false);
-        } else if (!fallbackReason && entries.size) {
-            for (const entry of entries.values()) {
+        }
+    }
+
+    function restoreMountedOrbs() {
+        if (fallbackReason || isReducedMotion()) return;
+        hadReducedOrbs = false;
+        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+        let nodes;
+        try {
+            nodes = document.querySelectorAll('[data-argyle-orb="1"]');
+        } catch (_) { return; }
+        for (const el of nodes) {
+            if (!el || el.isConnected === false) continue;
+            if (entries.has(el)) {
+                const entry = entries.get(el);
                 entry.drawnIdleSmall = false;
                 entry.lastTick = 0;
                 entry.lastDraw = 0;
+            } else {
+                attach(el);
             }
+        }
+        if (entries.size) {
             armDprWatcher();
             schedule();
+        }
+    }
+
+    function onReducedMotionChange() {
+        if (isReducedMotion()) {
+            enterReducedMotion();
+        } else if (!fallbackReason) {
+            restoreMountedOrbs();
         }
     }
 
@@ -279,7 +363,16 @@ void main(){
                     stopLoop();
                 } else {
                     pruneDisconnected(true);
-                    if (fallbackReason || isReducedMotion() || !entries.size) return;
+                    if (isReducedMotion()) {
+                        enterReducedMotion();
+                        return;
+                    }
+                    if (fallbackReason) return;
+                    if (hadReducedOrbs) {
+                        restoreMountedOrbs();
+                        return;
+                    }
+                    if (!entries.size) return;
                     let needsWake = false;
                     for (const entry of entries.values()) {
                         entry.lastTick = 0;
@@ -348,7 +441,11 @@ void main(){
         if (ro || typeof ResizeObserver !== 'function') return ro;
         ro = new ResizeObserver(list => {
             pruneDisconnected(true);
-            if (fallbackReason || isReducedMotion()) return;
+            if (isReducedMotion()) {
+                enterReducedMotion();
+                return;
+            }
+            if (fallbackReason) return;
             let woke = false;
             for (const item of list) {
                 const el = item.target;
@@ -410,6 +507,8 @@ void main(){
         if (!el) return;
         const entry = entries.get(el);
         unobserveEl(el);
+        unmarkOrb(el);
+        storeLevel(el, null);
         if (entry) {
             if (entry.canvas) {
                 entry.canvas.width = 0;
@@ -444,17 +543,11 @@ void main(){
     }
 
     function releaseGL(keepContextLost) {
-        if (gl) {
-            try {
-                const lose = typeof gl.getExtension === 'function' ? gl.getExtension('WEBGL_lose_context') : null;
-                if (lose && !keepContextLost) lose.loseContext();
-            } catch (_) { /* ignore */ }
-        }
-        if (sharedCanvas) {
-            sharedCanvas.width = 0;
-            sharedCanvas.height = 0;
-        }
+        const retiredCanvas = sharedCanvas;
+        const retiredHandler = sharedCanvasLossHandler;
+        const retiredGl = gl;
         sharedCanvas = null;
+        sharedCanvasLossHandler = null;
         gl = null;
         program = null;
         vsShader = null;
@@ -462,6 +555,23 @@ void main(){
         uniforms = null;
         parallelExt = null;
         programReady = false;
+
+        if (retiredCanvas) {
+            retiredCanvas._argyleDisposed = true;
+            if (retiredHandler && typeof retiredCanvas.removeEventListener === 'function') {
+                try { retiredCanvas.removeEventListener('webglcontextlost', retiredHandler); } catch (_) { /* ignore */ }
+            }
+        }
+        if (retiredGl && !keepContextLost) {
+            try {
+                const lose = typeof retiredGl.getExtension === 'function' ? retiredGl.getExtension('WEBGL_lose_context') : null;
+                if (lose && typeof lose.loseContext === 'function') lose.loseContext();
+            } catch (_) { /* ignore */ }
+        }
+        if (retiredCanvas) {
+            retiredCanvas.width = 0;
+            retiredCanvas.height = 0;
+        }
     }
 
     function dropAllEntries(keepContextLost) {
@@ -480,6 +590,7 @@ void main(){
         entries.clear();
         for (const el of Array.from(ioObserved)) unobserveEl(el);
         for (const el of Array.from(roObserved)) unobserveEl(el);
+        stats.frameTimestamps.length = 0;
         releaseGL(keepContextLost);
     }
 
@@ -520,14 +631,18 @@ void main(){
             enterFallback('no-dom');
             return false;
         }
-        sharedCanvas = document.createElement('canvas');
+        const canvas = document.createElement('canvas');
+        sharedCanvas = canvas;
         sharedCanvas.width = 64;
         sharedCanvas.height = 64;
+        const onContextLost = e => {
+            if (e && typeof e.preventDefault === 'function') e.preventDefault();
+            if (canvas !== sharedCanvas || canvas._argyleDisposed) return;
+            enterFallback('context-lost');
+        };
+        sharedCanvasLossHandler = onContextLost;
         if (typeof sharedCanvas.addEventListener === 'function') {
-            sharedCanvas.addEventListener('webglcontextlost', e => {
-                if (e && typeof e.preventDefault === 'function') e.preventDefault();
-                enterFallback('context-lost');
-            });
+            sharedCanvas.addEventListener('webglcontextlost', onContextLost);
         }
         const attrs = {
             premultipliedAlpha: true,
@@ -679,7 +794,12 @@ void main(){
 
     function tick(now) {
         rafId = null;
-        if (fallbackReason || isReducedMotion() || isDocumentHidden() || !entries.size) return;
+        if (fallbackReason) return;
+        if (isReducedMotion()) {
+            enterReducedMotion();
+            return;
+        }
+        if (isDocumentHidden() || !entries.size) return;
 
         pruneDisconnected(true);
         if (!entries.size) return;
@@ -751,13 +871,21 @@ void main(){
             recordBudget(nowMs() - tickStart);
         }
 
-        if (needsLoop && !fallbackReason && !isReducedMotion() && !isDocumentHidden()) {
-            schedule();
+        if (needsLoop && !fallbackReason && !isDocumentHidden()) {
+            if (isReducedMotion()) {
+                enterReducedMotion();
+            } else {
+                schedule();
+            }
         }
     }
 
     function schedule() {
-        if (rafId !== null || fallbackReason || isReducedMotion() || isDocumentHidden()) return;
+        if (rafId !== null || fallbackReason || isDocumentHidden()) return;
+        if (isReducedMotion()) {
+            enterReducedMotion();
+            return;
+        }
         if (!entries.size) return;
         if (typeof requestAnimationFrame !== 'function') return;
         rafId = requestAnimationFrame(tick);
@@ -784,11 +912,16 @@ void main(){
         if (!el) return el;
         pruneDisconnected();
         bindGlobalListeners();
-        if (isReducedMotion() || fallbackReason) {
-            if (el.dataset && !el.dataset.orbState) el.dataset.orbState = 'idle';
+        markOrb(el);
+        const reduced = isReducedMotion();
+        if (reduced || fallbackReason) {
+            if (reduced) hadReducedOrbs = true;
+            const stored = readStoredState(el);
+            storeState(el, stored.state);
             el.classList?.remove?.('argyle-orb-live');
             return el;
         }
+        if (hadReducedOrbs) restoreMountedOrbs();
         const canMount = typeof el.insertBefore === 'function' || typeof el.appendChild === 'function';
         if (!canMount || typeof document === 'undefined' || typeof document.createElement !== 'function') {
             return el;
@@ -821,12 +954,13 @@ void main(){
             ctx2d = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
         } catch (_) { ctx2d = null; }
 
+        const stored = readStoredState(el);
         entry = {
             el,
             canvas,
             ctx2d,
-            state: 'idle',
-            targetLevel: null,
+            state: stored.state,
+            targetLevel: stored.level,
             stateStart: nowMs(),
             time: 1.5,
             level: 0,
@@ -841,7 +975,8 @@ void main(){
             pendingMount: el.isConnected === false,
             visible: typeof IntersectionObserver !== 'function',
         };
-        if (el.dataset) el.dataset.orbState = 'idle';
+        storeState(el, stored.state);
+        storeLevel(el, stored.level);
         entries.set(el, entry);
         observeEl(el);
         if (entry.pendingMount && typeof queueMicrotask === 'function') {
@@ -860,10 +995,18 @@ void main(){
     function setState(el, state, level) {
         if (!el) return;
         pruneDisconnected();
+        bindGlobalListeners();
+        markOrb(el);
         const norm = normalizeState(state);
         const normLvl = normalizeLevel(level);
-        if (el.dataset) el.dataset.orbState = norm;
-        if (isReducedMotion() || fallbackReason) return;
+        storeState(el, norm);
+        storeLevel(el, normLvl);
+        const reduced = isReducedMotion();
+        if (reduced || fallbackReason) {
+            if (reduced) hadReducedOrbs = true;
+            return;
+        }
+        if (hadReducedOrbs) restoreMountedOrbs();
         if (!entries.has(el)) attach(el);
         const entry = entries.get(el);
         if (!entry) return;
@@ -885,10 +1028,7 @@ void main(){
 
     function getState(el) {
         const entry = entries.get(el);
-        if (!entry) {
-            const st = el && el.dataset && el.dataset.orbState ? normalizeState(el.dataset.orbState) : 'idle';
-            return { state: st, level: null };
-        }
+        if (!entry) return readStoredState(el);
         return { state: entry.state, level: entry.targetLevel };
     }
 
@@ -920,8 +1060,9 @@ void main(){
         return {
             fallbackReason,
             reducedMotion: isReducedMotion(),
-            contexts: stats.contexts,
-            programs: stats.programs,
+            contexts: gl ? 1 : 0,
+            contextsCreated: stats.contexts,
+            programs: program ? 1 : 0,
             textures: stats.textures,
             compileMs: stats.compileMs,
             drawsTotal: stats.drawsTotal,
