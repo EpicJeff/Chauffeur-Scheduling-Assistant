@@ -67,6 +67,8 @@ RULES = [
     ('GET', '/api/usage/records', ANYONE, None),
     ('POST', '/api/usage', WALL, None),
     ('POST', '/api/me/argyle_home', SIGNED_IN, None),
+    ('POST', '/api/me/nav_app', SIGNED_IN, None),
+    ('GET', '/api/schedule/directions', WALL, None),
     ('GET', '/api/me/kept_cards', SIGNED_IN, 'chat.agent'),
     ('POST', '/api/me/kept_cards', SIGNED_IN, 'chat.agent'),
     ('DELETE', '/api/me/kept_cards/{card_id}', SIGNED_IN, 'chat.agent'),

@@ -1,0 +1,240 @@
+"""Phone handoffs use server-resolved destinations and the signed-in preference."""
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import quote
+
+from harness import check  # noqa: F401 (isolates storage under TEMP)
+from pwa_pure import pure_source, run_node
+from fastapi.testclient import TestClient
+from services import agent_router, agent_tools_v2, auth, ha_api, maps, phone_actions, storage
+import main
+
+PARENT = {'id': 'phone-self', 'name': 'Demo Parent', 'role': 'parent', 'status': 'active', 'driver_id': 'phone-driver'}
+
+
+class PhoneActionsTests(unittest.TestCase):
+    def setUp(self):
+        storage.members_table.truncate()
+        storage.drivers_table.truncate()
+        storage.assist_contacts_table.truncate()
+        storage.add_member(dict(PARENT))
+        storage.add_driver({'id': 'phone-driver', 'name': 'Demo Driver', 'phone_number': '+1 (555) 010-1234',
+                            'preferred_maps_provider': 'apple'})
+        storage.add_member({'id': 'phone-friend', 'name': 'Demo Friend', 'phone': '555-010-2222'})
+        storage.add_assist_contact({'id': 'phone-coach', 'name': 'Demo Coach', 'phone': '555-010-3333'})
+        for mod, name, value in (
+            (storage, 'get_settings', {'auth_enforce': True, 'calendar_ids': []}),
+            (storage, 'get_cached_schedule', {'events': [{'id': 'event-demo', 'location': 'Gym / West & Main'}]}),
+            (ha_api, 'get_states', []), (ha_api, 'get_entity_registry', []),
+            (ha_api, 'get_device_registry', []), (ha_api, 'get_area_map', []), (ha_api, 'get_exposed', {}),
+        ):
+            p = patch.object(mod, name, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_nav_app_precedence(self):
+        self.assertEqual(phone_actions.nav_app(None), 'google')
+        self.assertEqual(phone_actions.nav_app(PARENT), 'apple')
+        self.assertEqual(phone_actions.nav_app(dict(PARENT, nav_app='waze')), 'waze')
+        self.assertEqual(phone_actions.nav_app(dict(PARENT, nav_app='invalid')), 'apple')
+        self.assertEqual(phone_actions.nav_app({'driver_id': 'missing'}), 'google')
+
+    def test_route_event_and_place_for_every_app(self):
+        place = 'Gym / West & Main'
+        suffix = quote(place, safe='')
+        expected = {'google': 'https://www.google.com/maps/dir/?api=1&destination=' + suffix,
+                    'apple': 'https://maps.apple.com/?daddr=' + suffix,
+                    'waze': 'https://waze.com/ul?q=' + suffix + '&navigate=yes'}
+        for app, url in expected.items():
+            for target in ('event-demo', place):
+                action = phone_actions.build('route', target, dict(PARENT, nav_app=app))
+                self.assertEqual(action, {'kind': 'route', 'label': 'Directions to ' + place, 'url': url})
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': [{'id': 'event-demo', 'location': ''}]}):
+            self.assertNotIn('url', phone_actions.build('route', 'event-demo', PARENT))
+        with patch('services.scope.redact_schedule_blob', return_value={'events': []}):
+            self.assertNotIn('url', phone_actions.build('route', 'event-demo', PARENT))
+
+    def test_phone_resolution_and_text_encoding(self):
+        for target, digits in [('Demo Driver', '15550101234'), ('Demo Parent', '15550101234'),
+                               ('Demo Friend', '5550102222'), ('Demo Coach', '5550103333'),
+                               ('phone-coach', '5550103333'), ('+1 (555) 010-4444', '15550104444')]:
+            self.assertEqual(phone_actions.build('call', target, PARENT)['url'], 'tel:' + digits)
+            self.assertEqual(phone_actions.build('text', target, PARENT, 'Hi & see you / soon!')['url'],
+                             'sms:' + digits + '?&body=' + quote('Hi & see you / soon!', safe=''))
+        for target in ('Unknown Coach', 'Coach 123', ''):
+            result = phone_actions.build('call', target, PARENT)
+            self.assertEqual(result['status'], 'error')
+            self.assertNotIn('url', result)
+            self.assertIn(target or 'number', result['message'])
+
+    def test_links_and_invalid_inputs(self):
+        self.assertEqual(phone_actions.build('link', 'https://example.org/path?q=1', PARENT),
+                         {'kind': 'link', 'label': 'example.org', 'url': 'https://example.org/path?q=1'})
+        for target in ('javascript:alert(1)', 'tel:12345', 'https://', 'https://example.org\nX'):
+            self.assertNotIn('url', phone_actions.build('link', target, PARENT))
+        self.assertNotIn('url', phone_actions.build('route', '', PARENT))
+        self.assertNotIn('url', phone_actions.build('invalid', 'somewhere', PARENT))
+
+    def test_tool_and_router_handoff_is_terminal(self):
+        args = {'kind': 'route', 'target': 'event-demo'}
+        result = agent_tools_v2.handle_open_on_phone(args, actor=PARENT)
+        self.assertEqual(result['status'], 'success')
+        self.assertEqual(result['message'], result['device_action']['label'] + ' is ready.')
+        with patch.object(agent_router, 'call_gemma_with_fallback', return_value={
+                'tool_calls': [{'name': 'open_on_phone', 'arguments': args}], 'message': ''}) as model:
+            reply = agent_router.process_agent_request('Directions please', acting_member=PARENT, source='family')
+        self.assertEqual(reply['device_action'], result['device_action'], reply)
+        self.assertEqual(reply['message'], result['message'])
+        self.assertEqual(model.call_count, 1)
+        self.assertIn('open_on_phone', {t['name'] for t in model.call_args.args[1]})
+
+    def test_router_keeps_last_action_and_does_not_open_from_panel(self):
+        calls = [{'name': 'open_on_phone', 'arguments': {'kind': 'call', 'target': 'Demo Driver'}},
+                 {'name': 'open_on_phone', 'arguments': {'kind': 'text', 'target': 'Demo Coach', 'body': 'On my way'}}]
+        with patch.object(agent_router, 'call_gemma_with_fallback', return_value={'tool_calls': calls, 'message': ''}):
+            reply = agent_router.process_agent_request('Call then text', acting_member=PARENT, source='family')
+        self.assertEqual(reply['device_action']['kind'], 'text')
+        with patch.object(agent_router, 'call_gemma_with_fallback', return_value={
+                'tool_calls': calls[:1], 'message': ''}):
+            reply = agent_router.process_agent_request('Call please', acting_member=PARENT, source='family', at_panel=True)
+        self.assertFalse(reply.get('device_action'))
+
+    def test_map_wrappers_preserve_multistop_and_share_single_destination(self):
+        self.assertEqual(maps.get_google_maps_url(['Gym / West & Main']),
+                         phone_actions.build('route', 'Gym / West & Main', {'nav_app': 'google'})['url'])
+        self.assertEqual(maps.get_apple_maps_url(['Gym / West & Main']),
+                         phone_actions.build('route', 'Gym / West & Main', {'nav_app': 'apple'})['url'])
+        self.assertIn('&waypoints=Middle', maps.get_google_maps_url(['Start', 'Middle', 'End']))
+        self.assertIn('saddr=Start&daddr=End', maps.get_apple_maps_url(['Start', 'Middle', 'End']))
+
+    def test_driver_sensor_single_uses_member_app_and_waze_multistop_falls_back(self):
+        from fastapi import BackgroundTasks
+        storage.update_member(PARENT['id'], {'nav_app': 'waze'})
+        schedule = {'events': [
+            {'id': 'event-demo', 'title': 'Practice', 'location': 'Demo Gym', 'start': '2026-12-09T12:00:00-05:00'},
+            {'id': 'event-next', 'title': 'Music', 'location': 'Demo Studio', 'start': '2026-12-09T14:00:00-05:00'},
+        ], 'assignments': {'event-demo': 'phone-driver', 'event-next': 'phone-driver'}}
+        with patch.object(storage, 'get_cached_schedule', return_value=schedule):
+            result = main.get_ha_sensors(BackgroundTasks())
+        self.assertNotIn('error', result, result)
+        route = result['schedule_by_date'][0]['driver_routes'][0]
+        self.assertTrue(route['events'][0]['map_url'].startswith('https://waze.com/ul?'), route)
+        self.assertTrue(route['maps_url'].startswith('https://www.google.com/maps/dir/'), route)
+
+    def test_dm_request_persists_and_serves_each_action(self):
+        token = storage.create_member_token(PARENT['id'], proof='password', minted_on='personal')
+        client = TestClient(main.app, headers={'X-Member-Token': token,
+                                              'x-ingress-path': '/api/hassio_ingress/test',
+                                              'x-forwarded-for': '192.0.2.10'})
+        argyle = storage.ensure_argyle_member()
+        channel = storage.get_or_create_dm(PARENT['id'], argyle['id'])
+        for kind, target in [('route', 'event-demo'), ('call', 'Demo Driver'),
+                             ('text', 'Demo Coach'), ('link', 'https://example.org/')]:
+            args = {'kind': kind, 'target': target, 'body': 'See you soon'}
+            with patch.object(agent_router, 'call_gemma_with_fallback', return_value={
+                    'tool_calls': [{'name': 'open_on_phone', 'arguments': args}], 'message': ''}), \
+                    patch.object(main, '_fanout_message_notifications'):
+                response = client.post('/api/channels/' + channel['id'] + '/messages',
+                                       json={'sender_member_id': PARENT['id'], 'body': 'Please open ' + kind})
+            self.assertEqual(response.status_code, 200, response.text)
+            messages = client.get('/api/channels/' + channel['id'] + '/messages').json()
+            answer = [m for m in messages if m.get('sender_member_id') == 'argyle'][-1]
+            self.assertEqual(answer['device_action'], phone_actions.build(kind, target, PARENT, args['body']))
+
+    def test_event_directions_endpoint_uses_the_viewer(self):
+        storage.update_member(PARENT['id'], {'nav_app': 'waze'})
+        token = storage.create_member_token(PARENT['id'], proof='password', minted_on='personal')
+        client = TestClient(main.app, headers={'X-Member-Token': token,
+                                              'x-ingress-path': '/api/hassio_ingress/test',
+                                              'x-forwarded-for': '192.0.2.10'})
+        response = client.get('/api/schedule/directions', params={'event_id': 'event-demo'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['url'], 'https://waze.com/ul?q=Gym%20%2F%20West%20%26%20Main&navigate=yes')
+        response = client.get('/api/schedule/directions', params={'event_id': 'missing-event'})
+        self.assertEqual(response.status_code, 404, response.text)
+        with patch('services.scope.redact_schedule_blob', return_value={'events': []}):
+            response = client.get('/api/schedule/directions', params={'event_id': 'event-demo'})
+        self.assertEqual(response.status_code, 404, response.text)
+
+    def test_preference_endpoint_self_only(self):
+        token = storage.create_member_token(PARENT['id'], proof='password', minted_on='personal')
+        client = TestClient(main.app, headers={'x-ingress-path': '/api/hassio_ingress/test',
+                                              'x-forwarded-for': '192.0.2.10'})
+        headers = {'X-Member-Token': token}
+        self.assertEqual(auth.resolve('POST', '/api/me/nav_app'), auth.SIGNED_IN)
+        self.assertEqual(main._public_member(PARENT)['nav_app'], '')
+        for app in phone_actions.NAV_APPS:
+            response = client.post('/api/me/nav_app?member_id=phone-friend', json={'nav_app': app}, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), {'nav_app': app})
+            self.assertEqual(storage.get_member(PARENT['id'])['nav_app'], app)
+            self.assertNotIn('nav_app', storage.get_member('phone-friend'))
+        for value in ('', 'bing', None, 1):
+            self.assertEqual(client.post('/api/me/nav_app', json={'nav_app': value}, headers=headers).status_code, 422)
+        self.assertEqual(client.post('/api/me/nav_app', json={'nav_app': 'google'}).status_code, 401)
+        self.assertEqual(client.post('/api/me/nav_app', json={'nav_app': 'apple', 'member_id': 'phone-friend'}, headers=headers).status_code, 422)
+
+    def test_pwa_conversation_json_and_history_keep_action(self):
+        token = storage.create_member_token(PARENT['id'], proof='password', minted_on='personal')
+        client = TestClient(main.app, headers={'X-Member-Token': token,
+                                              'x-ingress-path': '/api/hassio_ingress/test',
+                                              'x-forwarded-for': '192.0.2.10'})
+        conv = client.get('/api/chat/conversation?surface=pwa').json()['conversation']
+        args = {'kind': 'text', 'target': 'Demo Coach', 'body': 'See you soon'}
+        with patch.object(agent_router, 'call_gemma_with_fallback', return_value={
+                'tool_calls': [{'name': 'open_on_phone', 'arguments': args}], 'message': ''}), \
+                patch('services.llm.auto_name_conversation'):
+            response = client.post('/api/chat', json={'message': 'Text the coach', 'source': 'pwa',
+                                                      'conversation_id': conv['id']})
+        self.assertEqual(response.status_code, 200, response.text)
+        action = phone_actions.build('text', 'Demo Coach', PARENT, args['body'])
+        self.assertEqual(response.json()['device_action'], action, response.text)
+        self.assertEqual(storage.get_conversation(conv['id'])['messages'][-1]['device_action'], action)
+
+    def test_phone_button_schemes_and_profile_chooser_run_in_node(self):
+        shell = Path('static/pwa_shell.js').read_text(encoding='utf-8')
+        chooser = shell[shell.index('function pwaNavApp('):shell.index('function pwaOpenProfile(')]
+        script = pure_source('pwa_shell.js', ['pwaDeviceActionHtml']) + '\n' + chooser + r'''
+const assert = require('assert/strict');
+const membersData = [{id:'demo',driver_id:'driver'}], driversData = [{id:'driver',preferred_maps_provider:'apple'}];
+let selectedMemberId = 'demo', choices, posted, opened = 0;
+const apiBase = 'ingress/';
+function pwaOpenProfile() { opened++; }
+function showGlobalAlert(message) { throw new Error(message); }
+async function promptChoice(title, message, options) { choices = options; return 'waze'; }
+async function fetch(url, options) { posted = {url,body:JSON.parse(options.body)}; return {ok:true,json:async()=>({nav_app:'waze'})}; }
+(async()=>{
+  assert.equal(pwaNavApp(membersData[0]),'apple');
+  await pwaChooseNavApp();
+  assert.equal(choices.find(c=>c.selected).value,'apple');
+  assert.equal(posted.url,'ingress/api/me/nav_app');
+  assert.deepEqual(posted.body,{nav_app:'waze'});
+  assert.equal(membersData[0].nav_app,'waze');
+  assert.equal(opened,1);
+  for (const [kind,url] of [['call','tel:5550103333'],['text','sms:5550103333?&body=Hi%20there'],
+                          ['route','https://maps.apple.com/?daddr=Gym'],['link','https://example.org/?a=1&b=2']]) {
+    const html = pwaDeviceActionHtml({kind,url,label:'Open <Demo> & go'});
+    assert.match(html,/class="pwa-btn-primary pwa-phone-action"/);
+    assert.match(html,/Open &lt;Demo&gt; &amp; go/);
+    assert.equal(html.includes('target="_blank"'),kind==='link');
+  }
+  assert.equal(pwaDeviceActionHtml({kind:'link',url:'javascript:alert(1)',label:'Bad'}),'');
+  console.log(JSON.stringify({ok:true}));
+})().catch(e=>{console.error(e);process.exit(1)});
+'''
+        result = run_node(script)
+        if result is None:
+            self.skipTest('Node is not installed')
+        self.assertEqual(result, {'ok': True})
+
+    def test_named_demo_uses_the_same_builder(self):
+        from tools import demo_seed
+        sample = demo_seed.argyle_phone_action_demo()
+        self.assertEqual(sample['reply']['device_action'],
+                         phone_actions.build('route', 'Pretend Meadow', {'nav_app': 'waze'}))
+        self.assertTrue(demo_seed.visible_strings(sample) <= demo_seed.INVENTED_TEXT)
+
+
+if __name__ == '__main__':
+    unittest.main()

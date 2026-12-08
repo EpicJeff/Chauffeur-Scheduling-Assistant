@@ -1,4 +1,17 @@
 /* Presentation adapter only. Existing views still own data and actions. */
+function pwaDeviceActionHtml(action) {
+    if (!action || typeof action.url !== 'string' || typeof action.label !== 'string') return '';
+    const icons = {route: '➤', call: '☎', text: '✉', link: '↗'};
+    if (!icons[action.kind]) return '';
+    const allowed = action.kind === 'call' ? /^tel:[0-9]+$/
+        : action.kind === 'text' ? /^sms:[0-9]+\?&body=/ : /^https?:\/\//;
+    if (!allowed.test(action.url)) return '';
+    const esc = value => value.replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
+    const external = action.kind === 'link' ? ' target="_blank" rel="noopener noreferrer"' : '';
+    return '<a class="pwa-btn-primary pwa-phone-action" href="' + esc(action.url) + '"' + external + '>'
+        + '<span aria-hidden="true">' + icons[action.kind] + '</span><span>' + esc(action.label) + '</span></a>';
+}
+
 let pwaChoresOwner = null, pwaRequestsOwner = null;
 let pwaDatesExpanded = false;
 let pwaArgyleOpening = false;
@@ -455,6 +468,33 @@ async function pwaChooseArgyleStyle() {
     }
 }
 
+function pwaNavApp(member) {
+    if (['google', 'apple', 'waze'].includes(member?.nav_app)) return member.nav_app;
+    const driver = typeof driversData !== 'undefined' ? driversData.find(d => d.id === member?.driver_id) : null;
+    return ['google', 'apple', 'waze'].includes(driver?.preferred_maps_provider) ? driver.preferred_maps_provider : 'google';
+}
+
+async function pwaChooseNavApp() {
+    const memberId = selectedMemberId;
+    const me = membersData.find(m => m.id === memberId);
+    const labels = {google: 'Google Maps', apple: 'Apple Maps', waze: 'Waze'};
+    const choice = await promptChoice('Navigation app', 'Use this app for directions.',
+        Object.entries(labels).map(([value, label]) => ({value, label, selected: value === pwaNavApp(me)})));
+    if (choice == null || selectedMemberId !== memberId) return;
+    try {
+        const response = await fetch(apiBase + 'api/me/nav_app', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({nav_app: choice}),
+        });
+        if (!response.ok) throw new Error('save failed');
+        const saved = await response.json();
+        if (selectedMemberId !== memberId) return;
+        if (me) me.nav_app = saved.nav_app;
+        pwaOpenProfile();
+    } catch (_) {
+        showGlobalAlert('Could not save your navigation app. Please try again.');
+    }
+}
+
 function pwaOpenProfile() {
     const dialog = document.getElementById('pwa-profile');
     document.getElementById('pwa-profile-title').textContent =
@@ -489,6 +529,9 @@ function pwaOpenProfile() {
             };
         })()] : []),
         action('style', 'How Argyle talks to you', 'Choose the household style or your own', () => pwaChooseArgyleStyle()),
+        action('navigation', 'Navigation app',
+            {google: 'Google Maps', apple: 'Apple Maps', waze: 'Waze'}[pwaNavApp(membersData.find(m => m.id === selectedMemberId))],
+            pwaChooseNavApp),
         action('theme', 'Appearance', `Theme: ${themePref()}. Change between device, light and dark.`, () => {
             cycleTheme();
             const button = dialog.querySelector('[data-feature="theme"] small');

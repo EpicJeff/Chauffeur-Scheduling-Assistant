@@ -647,7 +647,7 @@ sending or claiming, and never pass from_member/member_name for them.
     # duplicate override), so the extra round is both slow and harmful.
     # get_point_balances is a query, but its message is already the complete
     # spoken answer — treating it terminal saves a 40-80s concluding round.
-    TERMINAL_ACTION_TOOLS = {"show_card", "compose_card", "assign_driver_to_event_fuzzy", "remove_override_for_event_fuzzy",
+    TERMINAL_ACTION_TOOLS = {"open_on_phone", "show_card", "compose_card", "assign_driver_to_event_fuzzy", "remove_override_for_event_fuzzy",
                              # Front door §1: "Started a project" is the whole reply.
                              "start_project",
                              # Optional events: the write confirms itself out
@@ -745,6 +745,7 @@ sending or claiming, and never pass from_member/member_name for them.
         target_driver_id = None
         schedule_dirty = False
         card = None
+        device_action = None
         refused_tools = []
         house_design_summary = []
         agent_message = DEFAULT_AGENT_MESSAGE
@@ -1697,6 +1698,14 @@ sending or claiming, and never pass from_member/member_name for them.
                                                                      list_name=args.get("list_name", "") or "",
                                                                      acting_member=actor)
                         if res.get("message"): agent_message = res["message"]
+                    elif func_name == 'open_on_phone':
+                        if source == 'voice' or at_panel or not _may_show_card(acting_member):
+                            res = {'status': 'error', 'message': 'Ask me from your phone to open it.'}
+                        else:
+                            from services.agent_tools_v2 import handle_open_on_phone
+                            res = handle_open_on_phone(args, actor=acting_member)
+                        if res.get('message'):
+                            agent_message = res['message']
                     elif (func_name in ("show_card", "compose_card") and source != 'voice'
                           and (_is_admin_member(acting_member) if func_name == 'compose_card'
                                else _may_show_card(acting_member))):
@@ -1742,6 +1751,8 @@ sending or claiming, and never pass from_member/member_name for them.
                     _calendar_viewer.reset(calendar_token)
 
                 tool_status = res.get("status", "ok") if isinstance(res, dict) else "?"
+                if isinstance(res, dict) and res.get('device_action'):
+                    device_action = res['device_action']
                 if voice_actor and isinstance(res, dict) and res.get('card'):
                     card = res['card']
                 if isinstance(res, dict) and res.get('control_held'):
@@ -1787,6 +1798,7 @@ sending or claiming, and never pass from_member/member_name for them.
             "target_driver_id": target_driver_id,
             "schedule_dirty": schedule_dirty,
             "card": card,
+            "device_action": device_action,
             **({'control_held': control_held} if control_held else {}),
             **({'house_design_summary': house_design_summary} if source == 'house_editor' else {})
         }, completed=True)

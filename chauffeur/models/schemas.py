@@ -183,6 +183,7 @@ class FamilyMember(BaseModel):
     image: Optional[str] = None   # small data-URL photo (~128px); wins over avatar where surfaces have room
     bio: Optional[str] = ""
     argyle_home: bool = False
+    nav_app: str = ''  # Empty follows the linked driver, then Google Maps.
     can_drive: bool = False
     is_child: bool = False  # legacy display flag, kept in sync with role
     # parent: admin powers (verify chores, reset PINs). adult: full family
