@@ -19,6 +19,29 @@ def command(**fields):
 
 
 class Sides(unittest.TestCase):
+    def test_railing_defaults_non_rail_lowers_and_preserves_rail_lowers(self):
+        for prior in ({'screened': True}, {'sides': {'type': 'screened', 'lower': 'knee_wall'}},
+                      {'sides': {'type': 'screened', 'lower': 'screen'}},
+                      {'sides': {'type': 'screened', 'lower': 'cable'}}):
+            with self.subTest(prior=prior):
+                model = house()
+                detail(model).update(copy.deepcopy(prior))
+                before = copy.deepcopy(model)
+                updated, _ = ops.apply(model, command(type='railing'))
+                expected = {'type': 'railing'}
+                if prior.get('sides', {}).get('lower') == 'cable':
+                    expected['lower'] = 'cable'
+                self.assertEqual(detail(updated)['sides'], expected)
+                self.assertNotIn('screened', detail(updated))
+                self.assertEqual(model, before)
+                with self.assertRaisesRegex(ops.Refused, 'Choose pickets, cable or panel for the railing.'):
+                    ops.apply(model, command(type='railing', lower='knee_wall'))
+                self.assertEqual(model, before)
+
+    def test_skip_points_keep_first_per_edge(self):
+        updated, _ = ops.apply(house(), command(type='screened', skip=[[8, 0], [8.5, 0], [16, 6], [999, 999]]))
+        self.assertEqual(detail(updated)['sides']['skip'], [[8, 0], [16, 6]])
+
     def test_merge_defaults_legacy_and_lost_skips(self):
         model = house()
         detail(model)['screened'] = True
@@ -69,10 +92,13 @@ class Sides(unittest.TestCase):
         from services import agent_tools_v2 as agent, twin_store
         updated, _ = ops.apply(house(), dict(op='batch', ops=[command(type='screened'), command(rail_in=40)]))
         self.assertEqual(detail(updated)['sides'], dict(type='screened', rail_in=40))
-        with MemoryHouse(house(), persist=True):
-            result = agent.handle_house_design(dict(action='edit', edit=command(type='railing')), {'id': 'tester', 'role': 'parent'})
-            self.assertEqual(result['status'], 'ok', result)
-            self.assertEqual(detail(twin_store.current_model())['sides']['type'], 'railing')
+        for prior in ({}, {'screened': True}, {'sides': {'type': 'screened', 'lower': 'knee_wall'}}):
+            model = house()
+            detail(model).update(prior)
+            with self.subTest(prior=prior), MemoryHouse(model, persist=True):
+                result = agent.handle_house_design(dict(action='edit', edit=command(type='railing')), {'id': 'tester', 'role': 'parent'})
+                self.assertEqual(result['status'], 'ok', result)
+                self.assertEqual(detail(twin_store.current_model())['sides'], {'type': 'railing'})
 
     def test_room_only_roomless_and_atomic_batch_refusal(self):
         for roomless in (False, True):

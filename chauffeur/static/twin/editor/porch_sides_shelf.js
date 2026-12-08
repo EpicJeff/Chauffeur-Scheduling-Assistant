@@ -38,7 +38,11 @@ export function drawPorchSidesShelf(host, record, {getPlan, getKit, canEdit, que
     input.addEventListener('change', () => {
       const fresh = current();
       const skip = porchSides(fresh.porch).skip.filter(p => skipEdge(fresh.building, fresh.room, p) !== record.edge);
-      if (!input.checked) skip.push(skipPoint(fresh.room, record.edge));
+      if (!input.checked) {
+        const point = skipPoint(fresh.room, record.edge);
+        if (!point) { onSaved?.(); return; }
+        skip.push(point);
+      }
       change({skip});
     });
     label.append(input); section.append(label); return;
@@ -48,10 +52,7 @@ export function drawPorchSidesShelf(host, record, {getPlan, getKit, canEdit, que
   for (const type of PORCH_SIDES.types) {
     const button = document.createElement('button'); button.type = 'button'; button.textContent = type[0].toUpperCase() + type.slice(1);
     button.setAttribute('aria-label', button.textContent); button.setAttribute('aria-pressed', String(value.type === type)); button.disabled = !canEdit();
-    button.addEventListener('click', () => {
-      const lower = porchSides(current().porch).lower;
-      change({type, ...(type === 'railing' && !PORCH_SIDES.railLowers.includes(lower) ? {lower:'pickets'} : {})});
-    }); choices.append(button);
+    button.addEventListener('click', () => change({type})); choices.append(button);
   }
   if (value.type === 'open') return;
   const field = (text, input) => { const label = document.createElement('label'); label.textContent = text;
@@ -72,7 +73,7 @@ export function drawPorchSidesShelf(host, record, {getPlan, getKit, canEdit, que
     const option = document.createElement('option'); option.value = key; option.textContent = names[key]; lower.append(option);
   }
   lower.value = value.lower; field('Lower', lower); lower.addEventListener('change', () => change({lower:lower.value}));
-  for (const key of ['frame', 'lower', ...(value.type === 'screened' ? ['screen'] : []), ...(value.lower === 'knee_wall' ? ['knee'] : [])]) {
+  for (const key of ['frame', ...(PORCH_SIDES.railLowers.includes(value.lower) ? ['lower'] : []), ...(value.type === 'screened' ? ['screen'] : []), ...(value.lower === 'knee_wall' ? ['knee'] : [])]) {
     const label = {frame:'Frame', lower:'Lower', screen:'Screen', knee:'Knee wall'}[key];
     const role = {frame:'trim', lower:'black_metal', screen:'screen', knee:'siding'}[key];
     const patch = ref => ({materials:{...porchSides(current().porch).materials, [key]:ref}});

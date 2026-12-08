@@ -187,11 +187,19 @@ def apply_op(model, op, actor='person'):
     room = room or dict(candidate, kind='porch')
     value = porch_sides(candidate)
     value.update({k: deepcopy(op[k]) for k in FIELDS if k in op})
+    if op.get('type') == 'railing' and 'lower' not in op and value['lower'] not in RAIL_LOWERS:
+        value.pop('lower')
     error = record_error(value)
     if error:
         _fail(error)
     if 'skip' in value:
-        value['skip'] = [p for p in value['skip'] if skip_edge(building, room, p) is not None]
+        seen, skip = set(), []
+        for point in value['skip']:
+            edge = skip_edge(building, room, point)
+            if edge is not None and edge not in seen:
+                seen.add(edge)
+                skip.append(point)
+        value['skip'] = skip
         if not value['skip']:
             value.pop('skip')
     candidate = with_sides(candidate, value)

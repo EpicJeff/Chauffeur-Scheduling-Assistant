@@ -733,9 +733,15 @@ function applyOne(plan, operation, mutable = false) {
     const outline = room || {...detail, kind:'porch'};
     const value = structuredClone(porchSides(detail));
     for (const key of SIDES_FIELDS) if (key in operation) value[key] = structuredClone(operation[key]);
+    if (operation.type === 'railing' && !('lower' in operation) && !PORCH_SIDES.railLowers.includes(value.lower)) value.lower = 'pickets';
     if (!validSides(value)) return null;
     if (value.skip) {
-      value.skip = value.skip.filter(p => skipEdge(building, outline, p) !== null);
+      const seen = new Set();
+      value.skip = value.skip.filter(p => {
+        const edge = skipEdge(building, outline, p);
+        if (edge === null || seen.has(edge)) return false;
+        seen.add(edge); return true;
+      });
       if (!value.skip.length) delete value.skip;
     }
     const write = target => {

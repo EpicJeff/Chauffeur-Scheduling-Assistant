@@ -24,16 +24,26 @@ await test('porch Sides controls, lower choices and material slots send sides op
   assert.equal(card().querySelector('[aria-label="Screened"]').getAttribute('aria-pressed'),'true');
   assert.deepEqual([...card().querySelector('[aria-label="Lower"]').querySelectorAll('option')].map(o=>o.value),['pickets','cable','panel','knee_wall','screen']);
   await change('Mid rail (in)',40);assert.equal(h.ops.at(-1).rail_in,40);
+  for(const lower of ['pickets','cable','panel']) {
+   await change('Lower',lower);
+   assert.ok(card().querySelector('[data-material-slot="Lower"]'),lower);
+  }
+  await change('Lower override tint','#654321');
+  assert.deepEqual(h.ops.at(-1).materials.lower,{color:'#654321'});
+  await change('Lower','screen');assert.equal(card().querySelector('[data-material-slot="Lower"]'),null);
   await change('Lower','knee_wall');assert.equal(h.ops.at(-1).lower,'knee_wall');
-  for(const label of ['Frame','Lower','Screen','Knee wall'])assert.ok(card().querySelector(`[data-material-slot="${label}"]`),label);
-  for(const [slot,key] of [['Frame','frame'],['Lower','lower'],['Screen','screen'],['Knee wall','knee']]) {
+  assert.equal(card().querySelector('[data-material-slot="Lower"]'),null);
+  for(const label of ['Frame','Screen','Knee wall'])assert.ok(card().querySelector(`[data-material-slot="${label}"]`),label);
+  for(const [slot,key] of [['Frame','frame'],['Screen','screen'],['Knee wall','knee']]) {
    await change(`${slot} override tint`,'#123456');
    assert.deepEqual(h.ops.at(-1).materials[key],{color:'#123456'});
   }
   const count=h.ops.length;
   await change('Mid rail (in)',23);assert.equal(h.ops.length,count);
   assert.equal(card().querySelector('[aria-label="Mid rail (in)"]').getAttribute('aria-invalid'),'true');
-  await press('Railing');assert.equal(h.ops.at(-1).type,'railing');assert.equal(h.ops.at(-1).lower,'pickets');
+  await press('Railing');assert.deepEqual(h.ops.at(-1),{op:'update_porch_sides',building:bid,porch:'patio',type:'railing'});
+  assert.equal(porchSides(h.getPlan().buildings[0].porches[0]).lower,'pickets');
+  assert.ok(card().querySelector('[data-material-slot="Lower"]'));
   assert.deepEqual([...card().querySelector('[aria-label="Lower"]').querySelectorAll('option')].map(o=>o.value),['pickets','cable','panel']);
   assert.equal(card().querySelector('[data-material-slot="Knee wall"]'),null);
   assert.equal(card().querySelector('[data-material-slot="Screen"]'),null);
@@ -43,6 +53,35 @@ await test('porch Sides controls, lower choices and material slots send sides op
   h.setOnOp(async()=>{throw Error('Choose a settled porch.');});
   await press('Screened');assert.ok(card().textContent.includes('Choose a settled porch.'));
  } finally {h.dispose();}
+});
+await test('legacy screened porch omits the Lower material slot and switches to railing',async()=>{
+ const p=makePatioPlan(),b=p.buildings[0];b.porches[0].screened=true;
+ const h=await mountRealEditor(p);
+ try {
+  h.tools.select({pieceId:'patio',buildingId:b.id});
+  const card=()=>document.getElementById('piece-card');
+  assert.equal(card().querySelector('[aria-label="Lower"]').value,'screen');
+  assert.equal(card().querySelector('[data-material-slot="Lower"]'),null);
+  assert.ok(card().querySelector('[data-material-slot="Screen"]'));
+  const button=[...card().querySelectorAll('button')].find(b=>b.textContent==='Railing');
+  fire(button,'click');await flush();
+  assert.deepEqual(h.ops.at(-1),{op:'update_porch_sides',building:b.id,porch:'patio',type:'railing'});
+  assert.deepEqual(h.getPlan().buildings[0].porches[0].sides,{type:'railing'});
+ } finally {h.dispose();}
+});
+await test('side toggle redraws without sending when its edge vanished',async()=>{
+ const {drawPorchSidesShelf}=await import(file('static/twin/editor/porch_sides_shelf.js'));
+ const p=makePatioPlan(),b=p.buildings[0];b.porches[0].sides={type:'screened'};
+ const host=document.createElement('div'),sent=[];let redraws=0;
+ const record={kind:'porch_side',building:b,porchId:'patio',edge:0};
+ const options={getPlan:()=>p,canEdit:()=>true,queue:fn=>fn(),op:operation=>sent.push(operation),
+  report:error=>{throw error;},onSaved:()=>{redraws++;host.replaceChildren();drawPorchSidesShelf(host,record,options);}};
+ drawPorchSidesShelf(host,record,options);
+ const input=host.querySelector('[aria-label="Screen this side"]');assert.ok(input);
+ for(const room of [b.rooms.find(r=>r.id==='patio'),b.porches[0]])if(room)room.polygon=[];
+ input.checked=false;fire(input,'change');await flush();
+ assert.deepEqual(sent,[]);assert.equal(redraws,1);
+ assert.equal(host.querySelector('[aria-label="Screen this side"]'),null);
 });
 await test('side toggle skips and restores only its side, house and open sides omit it',async()=>{
  for(const type of ['screened','railing','open']) {

@@ -88,11 +88,12 @@ await test('porch_sides_screened_railing_skip_and_open_match_cold_builds',async(
  const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
  const p=fixture(),b=p.buildings[0];
  b.porches=[{id:'porch',level:'L1',polygon:[[0,-6],[12,-6],[12,0],[0,0]],floor:0,
-  columns:[{at:[0,-6],size:.5},{at:[12,-6],size:.5}]}];
+  columns:[{at:[0,-6],size:.5},{at:[12,-6],size:.5}],screened:true}];
  b.roof.sections.push({id:'porch-roof',kind:'shed',rect:[0,-6,12,0],plate:8,pitch:2,low_side:'y0',overhang:.5});
  const v=await mount(p);
  try {
-  for(const fields of [{type:'screened'},{type:'railing',lower:'cable'},{skip:[[6,-6]]},{type:'open',lower:'pickets',skip:[]}]) {
+  for(const fields of [{type:'railing'},{type:'screened',lower:'knee_wall'},{type:'railing'},
+   {type:'screened'},{type:'railing',lower:'cable'},{skip:[[6,-6],[6.5,-6]]},{type:'open',lower:'pickets',skip:[]}]) {
    const operation={op:'update_porch_sides',building:'a',porch:'porch',...fields};
    const local=applyLocal(v.plan,operation);assert.ok(local);
    const neighbor=v.groups.levels['b:L1'],level=v.groups.levels['a:L1'];
