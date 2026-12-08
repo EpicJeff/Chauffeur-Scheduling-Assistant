@@ -917,6 +917,11 @@ const RUN = {
       bubbleBody: f.w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
       speechHidden: f.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
     };
+    // A late channel event after the unanswered error must not bring the previous reply back.
+    f.w.PwaHome.onStream('dm_argyle');
+    await flush();
+    continuationRaceFail.bodyAfterStream =
+      f.w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '';
 
     return {
       fetchFail, playFail, noAnswerFail,
@@ -1290,7 +1295,8 @@ def scenario_voice_speech_failure_preserves_answer_and_card():
     rf = r['continuationRaceFail']
     check(rf['modeWhileListening'] == 'listening'
           and rf['bubbleHidden'] is False and rf['bubbleBody'] == 'Microphone unavailable.'
-          and rf['speechHidden'] is True,
+          and rf['speechHidden'] is True
+          and rf['bodyAfterStream'] == 'Microphone unavailable.',
           f"in-flight pull from prior reply leaked into continuation: {rf}")
 
 

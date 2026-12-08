@@ -821,7 +821,10 @@
                     setVoiceUi('idle');
                 } else if (name === 'error') {
                     voiceLive = false;
-                    setVoiceUi('error', label, { preserveAnswer: answered || recordingReplySeen });
+                    const heard = answered || recordingReplySeen;
+                    // No answer in this recording: retire the DM turn so a late stream cannot bring back an older reply.
+                    if (!heard && dmTurn === reqTurn) dmTurn = null;
+                    setVoiceUi('error', label, { preserveAnswer: heard });
                 } else {
                     if (name === 'starting') {
                         voiceRec++;
