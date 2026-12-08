@@ -56,7 +56,7 @@ def score(case, res, executed):
     """One outcome for one ask, from the reply and the tools that ran."""
     from services import argyle_gaps
     message = str((res or {}).get('message') or '')
-    if (res or {}).get('status') == 'error' and ('AI service' in message or 'try again' in message.lower()):
+    if (res or {}).get('status') == 'error' and ('AI service' in message or message.startswith('crash:')):
         return 'error'
     gap = any(sig.startswith('report_gap:') and '"kind": "cannot"' in sig for sig in executed) or any(
         sig.startswith('report_gap:') and '"kind"' not in sig for sig in executed)
