@@ -135,7 +135,7 @@ class PhoneActionsTests(unittest.TestCase):
         with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
             response = client.get('/api/schedule/directions', params={'event_id': 'private'})
             self.assertIn(response.status_code, (403, 404), response.text)
-            for target in ('private', 'Team Practice', 'Gym'):
+            for target in ('private', 'Team Practice'):
                 action = phone_actions.build('route', target, viewer)
                 self.assertEqual(action.get('status'), 'error', action)
                 self.assertNotIn('url', action)
@@ -185,6 +185,27 @@ class PhoneActionsTests(unittest.TestCase):
         with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
             for target in ('123 Jordan Blvd', 'Avery Place, Oak St', 'South Gym', 'Parkside Lane'):
                 self.assertEqual(phone_actions.build('route', target, PARENT)['label'], 'Directions to ' + target)
+
+    def test_address_targets_and_short_titles_route_literally_for_parent_and_guest(self):
+        guest = {'id': 'guest', 'name': 'Pip', 'role': 'guest'}
+        self.assertEqual(scope.reach(guest, 'calendar.events'), scope.NONE)
+        events = [{'id': 'park', 'title': 'Park', 'location': '100 Oak St'},
+                  {'id': 'gym', 'title': 'Gym', 'location': '200 Oak St'}]
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
+            for viewer in (PARENT, guest):
+                for target in ('123 Park Ave', 'Park Ave, Testville', 'Gym'):
+                    with self.subTest(viewer=viewer['role'], target=target):
+                        action = phone_actions.build('route', target, viewer)
+                        self.assertEqual(action, {'kind': 'route', 'label': 'Directions to ' + target,
+                            'url': phone_actions.route_url(target, phone_actions.nav_app(viewer))})
+
+    def test_digits_inside_title_still_match_events_and_exempt_first_names(self):
+        storage.add_member({'id': 'avery', 'name': 'Avery'})
+        events = [{'id': 'park', 'title': 'Park 2', 'location': '100 Oak St'}]
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
+            self.assertEqual(phone_actions.build('route', 'Park 2', PARENT)['label'], 'Directions to 100 Oak St')
+            self.assertEqual(phone_actions.build('route', 'Avery Place 2', PARENT)['label'],
+                             'Directions to Avery Place 2')
 
     def test_phone_tool_accepts_null_text_body(self):
         result = agent_tools_v2.handle_open_on_phone({'kind': 'text', 'target': '5550103333', 'body': None}, actor=PARENT)

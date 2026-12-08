@@ -288,6 +288,33 @@ class EscalateTests(unittest.TestCase):
         reply, seen = self.route([gap(), {'message': 'Cannot.'}], source='house_editor')
         self.assertTrue(all(r[0] == 'interactive' for r in seen))
 
+    def test_null_gap_arguments_allow_no_answer_retry(self):
+        reply, seen = self.route([{'tool_calls': [{'name': 'report_gap', 'arguments': None}]}, {}],
+                                [{'message': 'Found another way.'}])
+        self.assertEqual([r[0] for r in seen], ['interactive', 'interactive', 'heavy'])
+        self.assertEqual(reply['message'], 'Found another way.')
+
+    def test_non_dict_write_arguments_only_retry_failed_results(self):
+        for arguments in (None, [], 'invalid'):
+            for result in ({'status': 'success'}, {'status': 'error'},
+                           {'status': 'refused'}, {'error': 'Invalid list'}):
+                storage.argyle_gaps_table.truncate()
+                with self.subTest(arguments=arguments, result=result), patch.object(
+                        agent_router, 'execute_tool', return_value=result) as execute:
+                    reply, seen = self.route([{'tool_calls': [{'name': 'create_list',
+                        'arguments': arguments}]}, {}], [{'message': 'Try another name.'}])
+                    execute.assert_called_once_with('create_list', arguments, actor=PARENT)
+                    failed = result.get('status') in ('error', 'refused') or bool(result.get('error'))
+                    self.assertEqual(any(r[0] == 'heavy' for r in seen), failed)
+                    self.assertTrue(reply['message'])
+
+    def test_escalation_read_handles_non_dict_arguments(self):
+        for arguments in (None, [], 'invalid'):
+            with self.subTest(arguments=arguments):
+                self.assertTrue(agent_router._escalation_read('get_project', arguments))
+                for name in ('house', 'music', 'memory', 'style', 'create_list'):
+                    self.assertFalse(agent_router._escalation_read(name, arguments))
+
     def test_wrong_report_is_not_a_give_up(self):
         reply, seen = self.route([gap('wrong'), {'message': 'Corrected.'}])
         self.assertTrue(all(r[0] == 'interactive' for r in seen))

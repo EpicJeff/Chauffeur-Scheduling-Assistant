@@ -189,6 +189,7 @@ ESCALATION_SAFE_READS = frozenset((PROPOSE_ONLY_READS - {'research_question'}) |
 
 
 def _escalation_read(name, args):
+    args = args if isinstance(args, dict) else {}
     return name in ESCALATION_SAFE_READS or args.get('action') in {
         'house': ('find', 'read', 'history', 'locate'),
         'music': ('now',), 'memory': ('list',), 'style': ('show',),
@@ -1839,6 +1840,7 @@ sending or claiming, and never pass from_member/member_name for them.
         for signature, result in results.items():
             name, arguments = signature.split(':', 1)
             args = json.loads(arguments)
+            args = args if isinstance(args, dict) else {}
             if name == 'report_gap':
                 cannot |= _gap_kind(args.get('kind')) == 'cannot'
             elif not _escalation_read(name, args):

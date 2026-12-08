@@ -100,10 +100,10 @@ def build(kind: str, target: str, member: dict | None, body: str = '', *, schedu
             return _error('That event is not available for directions.')
         else:
             title_target = target.casefold()
-            if no_events and any((e.get('title') or '').strip().casefold() == title_target
-                                 or _title_matches(e, title_target) for e in blob.get('events', [])):
+            address = bool(re.match(r'\s*\d', target) or ',' in target)
+            if not address and no_events and any(_title_matches(e, title_target) for e in blob.get('events', [])):
                 return _error('That event is not available for directions.')
-            matches = [e for e in events if _title_matches(e, title_target)]
+            matches = [] if address else [e for e in events if _title_matches(e, title_target)]
             located = [e for e in matches if (e.get('location') or '').strip()]
             locations = {(e.get('location') or '').strip() for e in located}
             if len(locations) == 1:
@@ -113,8 +113,8 @@ def build(kind: str, target: str, member: dict | None, body: str = '', *, schedu
                 words = set(re.findall(r'\b\w+\b', re.sub(r"['\u2019]s\b", '', title_target)))
                 first_names = {m['name'].split()[0].casefold() for m in storage.get_all_members()
                                if (m.get('name') or '').strip()}
-                address = bool(re.search(r'\d|,', target))
-                if len(locations) > 1 or (not address and words & first_names):
+                # Digits anywhere still exempt a place from the first-name guard.
+                if len(locations) > 1 or (not address and not re.search(r'\d', target) and words & first_names):
                     return _error('Look the event up with get_calendar_events and pass its id as the target.')
                 place = target
         return {'kind': kind, 'label': f'Directions to {place}', 'url': route_url(place, nav_app(member))}
