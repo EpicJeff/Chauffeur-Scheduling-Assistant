@@ -136,6 +136,11 @@ function corpusFixture(){
  }
  // Main added porch-stair ops after the original corpus. Give those cases a
  // raised porch so both their settled and handle-preview paths draw real steps.
+ if(input.case?.includes('_porch_sides')){
+  b.porches[0].columns.forEach(c=>c.at[1]=-5);
+  b.roof.sections.push({id:'porch-roof',kind:'gable',rect:[0,-5,12,0],plate:8,pitch:4,ridge:'y',overhang:.5,gable_beam:true});
+  if(input.case.includes('_open') || input.case.includes('_skip') || input.case.includes('_railing'))b.porches[0].sides={type:'screened'};
+ }
  if(input.case?.includes('_porch_stair')){
   b.porches[0].floor=2;
   b.porches[0].stairs=[{id:'pstair:porch:0',at:[3,-5],width_ft:3,riser_in:7,tread_in:11,treads:true}];
@@ -243,6 +248,10 @@ const cases={
  resize_opening_lower_roof:{op:'resize_opening',building:'a',id:'upwin',width:4},
  update_porch_post_cancelled:{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4],size:.75},
  move_joint_auto_terrace:{op:'move_joint',building:'a',joint:'j2',to:[13,13]},
+ update_porch_sides_screened:{op:'update_porch_sides',building:'a',porch:'porch',type:'screened'},
+ update_porch_sides_railing:{op:'update_porch_sides',building:'a',porch:'porch',type:'railing',lower:'cable'},
+ update_porch_sides_skip:{op:'update_porch_sides',building:'a',porch:'porch',skip:[[6,-5]]},
+ update_porch_sides_open:{op:'update_porch_sides',building:'a',porch:'porch',type:'open'},
  add_porch_stair:{op:'add_porch_stair',building:'a',porch:'porch',id:'pstair:porch:1',at:[9,-5],width_ft:3,riser_in:7,tread_in:11,treads:true},
  update_porch_stair:{op:'update_porch_stair',building:'a',porch:'porch',stair:'pstair:porch:0',at:[4,-5]},
  delete_porch_stair:{op:'delete_porch_stair',building:'a',porch:'porch',stair:'pstair:porch:0'},
@@ -284,6 +293,10 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "update_porch_sides_screened": true,
+  "update_porch_sides_railing": true,
+  "update_porch_sides_skip": true,
+  "update_porch_sides_open": true,
   "batch_structure_site": true,
   "move_wall_stairwell": true,
   "move_wall_stairwell_kept": true,
@@ -424,7 +437,7 @@ function assertScreenedCoverage(scene){
   if(!o.isMesh || o.layers.isEnabled(31))return;
   const g=o.geometry,p=g.attributes.position;
   for(const r of o.userData.snapRanges || [{...o.userData,start:0,count:g.index?.count ?? p.count}]){
-   let label=r.part==='screen'?'screen':r.bakePart==='porch-beam'?'beam':r.kind==='porch_post'?'post':null;
+   let label=(r.part==='screen'||r.part==='porch_sides')?'screen':r.bakePart==='porch-beam'?'beam':r.kind==='porch_post'?'post':null;
    // The untagged gable beam is the wide box between plate-.65 and plate.
    if(r.pieceId==='porch-roof' && o.material.name==='trim'){
     const vertices=Array.from({length:r.count},(_,i)=>g.index?g.index.getX(r.start+i):r.start+i);
@@ -652,7 +665,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    if(id.includes('_site_planting')){assert.deepEqual(dirty,['plants']);assert.ok(['patch','installed'].includes(settled.path));assert.equal(v.hasPendingPreview(),false);}
    if(id.includes('_under_building')){assert.equal(settled.path,'patch');assert.equal(local.plan.site.terraces.find(p=>p.id==='under-b').height,2);}
   }
-  const porchScope=['add_porch_post','delete_porch_post','update_porch_post','add_porch_stair','update_porch_stair','delete_porch_stair','set_room_kind','batch'].includes(operation.op)
+  const porchScope=['add_porch_post','delete_porch_post','update_porch_post','add_porch_stair','update_porch_stair','delete_porch_stair','update_porch_sides','set_room_kind','batch'].includes(operation.op)
    || ['set_porch_beam','set_porch_beam_room','set_gable_ends','set_porch_beam_edge_band','set_gable_ends_edge_band'].includes(id);
   if(porchScope){
    assert.equal(settled.path,'patch',id+' uses the porch scope');
@@ -767,7 +780,7 @@ def run_case(case):
     started = time.perf_counter()
     payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
     structure_case = case.removesuffix('_kept') in {'move_building', 'rotate_building', 'move_roof', 'move_roof_with_dormer', 'update_stair', 'set_building_base', 'set_room_floor_offset', 'place_device', 'set_foundation'}
-    if structure_case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
+    if structure_case or '_porch_sides' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:
             return case, code, out, time.perf_counter() - started

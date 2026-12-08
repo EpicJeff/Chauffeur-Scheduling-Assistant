@@ -1,3 +1,5 @@
+import { allPorches } from '../gutter_presence.js';
+import { porchSides } from '../porch_sides.js';
 import { fingerprint } from './geometry_key.js';
 
 // Shared with the exact atlas/cache keys. Advance the generator stamp whenever
@@ -7,9 +9,10 @@ export const ATLAS_WORKER_VERSION = 'atlas-worker-reach-13';
 export const BAKE_GENERATOR_VERSION = 'porch-beams-1';
 
 // The freshness fast path can reuse a persisted bake before hashing geometry.
-// One stamp for every house: yard clip order changed every house's hardscape,
-// and porch beams changed porch houses.
-const generatorStamp = () => BAKE_GENERATOR_VERSION;
+// Keep the current stamp for open porches; only screened/railed houses
+// invalidate their persisted bake once for the new framed sides.
+const generatorStamp = plan => BAKE_GENERATOR_VERSION + ((plan?.buildings || []).some(b =>
+  [...allPorches(b), ...(b.porches_detail || [])].some(p => porchSides(p).type !== 'open')) ? '+porch-sides-1' : '');
 
 const hash = value => { const h = fingerprint(); h.add(JSON.stringify(value)); return h.key(); };
 export function keyInputs(view) {
@@ -21,7 +24,7 @@ export function keyInputs(view) {
       e.params?.opacity ?? null, e.params?.alpha_cutoff ?? null]);
   // Site (lat/lon/bearing) only drives sun and sky; it never feeds the atlas key.
   const stage = view.stage;
-  return { atlas: ATLAS_VERSION, worker: ATLAS_WORKER_VERSION, generator: generatorStamp(),
+  return { atlas: ATLAS_VERSION, worker: ATLAS_WORKER_VERSION, generator: generatorStamp(plan),
     planGenerator: plan?.generatorVersion ?? null, materials: hash(materials),
     stage: hash([stage?.centre ?? null, stage?.radius ?? null]) };
 }

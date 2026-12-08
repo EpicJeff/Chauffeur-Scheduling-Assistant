@@ -10,6 +10,7 @@ from services.twin_porch_stairs import (
     open_spans, porch_stair_frame, room_side, side_handle_edges)
 
 TYPES = ('open', 'railing', 'screened')
+OPS = ('update_porch_sides',)
 LOWERS = ('pickets', 'cable', 'panel', 'knee_wall', 'screen')
 RAIL_LOWERS = ('pickets', 'cable', 'panel')
 SLOTS = ('frame', 'screen', 'lower', 'knee')
@@ -153,3 +154,64 @@ def with_sides(porch, value):
     else:
         out['sides'] = value
     return out
+
+
+def validate_target(model, op):
+    from services.twin_porch_stairs import _fail
+    building = next((b for b in model['buildings'] if b['id'] == op.get('building')), None)
+    if building is None:
+        _fail('That building is missing.')
+    detail = next((p for p in building.get('porches_detail', [])
+                   if isinstance(p, dict) and p.get('id') == op.get('porch')), None)
+    room = next((r for r in building.get('rooms', [])
+                 if r['id'] == op.get('porch') and r.get('kind') == 'porch'), None)
+    if detail is None and room is None:
+        _fail('That porch is missing.')
+    if any(p and p.get('state') in ('ghost', 'proposal') for p in (detail, room)):
+        _fail('Choose a settled porch; ghost and proposal porches cannot edit sides.')
+    return building, detail, room
+
+
+def apply_op(model, op, actor='person'):
+    from services.twin_model_ops import _person
+    from services.twin_porch_stairs import _fail
+    from services.twin_plan import _polygon
+    building, detail, room = validate_target(model, op)
+    if not any(k in op for k in FIELDS):
+        _fail('Choose porch side settings to change.')
+    candidate = deepcopy(detail) if detail is not None else dict(
+        id=room['id'], level=room['level'], polygon=deepcopy(room['polygon']),
+        floor=next(l['elevation'] for l in building['levels'] if l['id'] == room['level']), columns=[])
+    if room is None and not _polygon(candidate.get('polygon')):
+        _fail('That porch is missing.')
+    room = room or dict(candidate, kind='porch')
+    value = porch_sides(candidate)
+    value.update({k: deepcopy(op[k]) for k in FIELDS if k in op})
+    error = record_error(value)
+    if error:
+        _fail(error)
+    if 'skip' in value:
+        value['skip'] = [p for p in value['skip'] if skip_edge(building, room, p) is not None]
+        if not value['skip']:
+            value.pop('skip')
+    candidate = with_sides(candidate, value)
+    _person(candidate)
+    if detail is None:
+        building.setdefault('porches_detail', []).append(candidate)
+    else:
+        detail.clear()
+        detail.update(candidate)
+    return 'Changed the porch sides.'
+
+
+def normalize(detail):
+    """Canonicalise a stored record without allowing bad data to break load."""
+    if not isinstance(detail, dict) or 'sides' not in detail:
+        return
+    value = deepcopy(detail['sides'])
+    if record_error(value):
+        detail.pop('sides')
+        return
+    canonical = with_sides(detail, value)
+    detail.clear()
+    detail.update(canonical)

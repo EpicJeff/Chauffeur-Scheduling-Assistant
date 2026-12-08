@@ -1,3 +1,4 @@
+import { porchSides } from '../porch_sides.js';
 import { isSceneSearchTarget } from './scene_search_target.js';
 import { roomInQuestion } from './room_context.js';
 import { slotDragTarget, sendSlotDrag } from './slot_row.js';
@@ -30,6 +31,11 @@ import { planes } from '../twin_roof.js';
 export { materialName } from './material_catalog.js';
 export const libraryMaterialHref = id => (window.chfBase ?? '../') + 'house/library?material=' + encodeURIComponent(id);
 export const libraryModelHref = id => (window.chfBase ?? '../') + 'house/library?model=' + encodeURIComponent(id);
+
+export function porchSidesLine(porch) {
+  const {type, lower, rail_in} = porchSides(porch);
+  return type === 'open' ? 'Open' : `${type === 'screened' ? 'Screened' : 'Railing'}, ${lower.replace('_', ' ')} ${type === 'screened' ? 'below' : 'at'} ${rail_in} in`;
+}
 
 export function contextPoint(plan, building, point) {
   const at = lotPoint(point);
@@ -170,7 +176,7 @@ export function materialLines(record, plan, kit) {
     : kind === 'porch' ? piece
       : kind === 'porch_post' ? record.porch || [...allPorches(building), ...(building.porches_detail || [])].find(p => p.id === record.porchId) || null : null;
   if (kind === 'porch_post') return porch ? [itemLine('column', porch, 'porch')] : [];
-  const porchLines = porch ? ITEM_PARTS.porch.filter(part => part !== 'screen' || porch.screened).map(part => itemLine(part, porch, 'porch')) : [];
+  const porchLines = porch ? ITEM_PARTS.porch.filter(part => part !== 'screen' || porchSides(porch).type === 'screened').map(part => itemLine(part, porch, 'porch')) : [];
   if (kind === 'porch') return porchLines;
   if (kind === 'wall') return ['left', 'right'].map(side => {
     const face = wallFace(building, piece, side);
