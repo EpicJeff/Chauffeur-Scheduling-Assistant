@@ -38,10 +38,17 @@ VIEWS = {
     'pool-house': ('pool-house', (-15.0, -50.0, 55.0), (18.0, 10.0, 8.0)),
     'patio-join-outside': ('pool-house', (37.0, -17.0, 25.0), (31.0, 6.0, 11.0)),
     'patio-join-under': ('pool-house', (37.5, 4.0, 4.5), (30.5, 14.0, 12.0)),
+    # The patio's front: main roof eave, closed end, beam and post together.
+    'patio-front': ('pool-house', (21.0, -16.0, 14.0), (32.0, 1.0, 9.5)),
+    'patio-beam-under': ('pool-house', (34.5, -3.0, 5.0), (31.5, 3.0, 10.0)),
     'front-porch-roofs': ('main-house', (27.0, -20.0, 38.0), (25.0, 13.0, 16.0)),
     'garage-valley': ('main-house', (82.0, -22.0, 58.0), (48.0, 22.0, 18.0)),
     'office-wall': ('main-house', (100.0, 48.0, 22.0), (59.0, 49.0, 17.0)),
     'front-bay': ('main-house', (78.0, -30.0, 30.0), (48.0, 1.0, 16.0)),
+    'front-bay-close': ('main-house', (40.0, -9.0, 19.0), (47.0, 0.8, 10.5)),
+    # The upper gable's dormer, from the street and from the room under it.
+    'dormer-outside': ('main-house', (25.7, -20.0, 40.0), (25.7, 18.0, 23.0)),
+    'dormer-inside': ('main-house', (25.7, 30.0, 23.5), (25.7, 18.0, 21.0)),
     # Upper-floor rooms whose flat ceilings step where the roof comes down.
     'upper-ceiling-east': ('main-house', (25.0, 17.0, 16.5), (39.0, 27.0, 19.5)),
     'upper-ceiling-north': ('main-house', (39.0, 17.0, 16.0), (39.5, 34.0, 19.5)),
