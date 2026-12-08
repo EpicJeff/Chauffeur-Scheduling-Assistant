@@ -296,6 +296,21 @@ def seed_flat_ceiling():
     twin_store.update_model(place, 'edit', note='demo flat ceiling switch')
 
 
+def porch_screened_demo_model():
+    """Invented cottage porch, pickets below the rail and the stair side open."""
+    from services import twin_model_bridge, twin_model_ops
+    model = twin_model_bridge.assemble(synthetic_plan(gutters_on=False))[0]
+    return twin_model_ops.apply(model, dict(op='update_porch_sides', building='synth-house',
+                                           porch='front-porch', type='screened', lower='pickets',
+                                           skip=[[14, -8]]))[0]
+
+
+def seed_porch_screened():
+    _require_demo_storage('demo screened porch seed')
+    from services import twin_store
+    twin_store.update_model(lambda before: porch_screened_demo_model(), 'edit', note='demo screened porch sides')
+
+
 def porch_ends_demo_model():
     """Invented porch gable with a pent, for the Ends and automatic beam shot."""
     from services import twin_model_bridge, twin_model_roofs

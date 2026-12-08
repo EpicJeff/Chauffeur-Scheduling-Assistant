@@ -438,10 +438,11 @@ export function structurePatch(before, after, stretched = null) {
       if (b.rooms?.includes(row.owner)) { rooms.add(row.owner.id); owners.add(row.owner.id); }
       if (row.wall) { walls.add(row.wall.id); owners.add(row.wall.id); }
     }
-  // Porch screens subtract exterior wall spans; posts sample roof/support
-  // heights. Slabs, footings and flights read the matched room's floor and
-  // outline (including legacy polygon matching). Read both plans so leaving
-  // a former match also replaces the porch's now independently drawn slab.
+  // Porch sides (screens and railings) subtract exterior wall spans and read
+  // porch beams/roof heights; posts sample roof/support heights. Slabs,
+  // footings and flights read the matched room's floor and outline (including
+  // legacy polygon matching). Read both plans so leaving a former match also
+  // replaces the porch's now independently drawn slab.
   for (const b of [before, after]) for (const po of endPorches(b)) {
     const id = porchId(b, po);
     const box = bounds([...(po.polygon || []), ...(po.columns || []).map(c => c.at)]);
@@ -557,7 +558,7 @@ export function structureRoofsCovered(before, after, scope) {
 // still belong to the explicit porch editing paths.
 export function structurePorchesCovered(before, after, scope) {
   const shape = p => p && Object.fromEntries(Object.entries(p).filter(([k]) =>
-    !['columns', 'stairs', 'screened', 'porch_beam', ...(scope.allowFollow !== false ? ['polygon', 'read_geometry'] : [])].includes(k)));
+    !['columns', 'stairs', 'screened', 'sides', 'porch_beam', ...(scope.allowFollow !== false ? ['polygon', 'read_geometry'] : [])].includes(k)));
   for (const name of ['porch', 'porches', 'porches_detail']) {
     const list = b => name === 'porch' ? b[name] ? [b[name]] : [] : b[name] || [];
     const old = list(before), fresh = list(after);

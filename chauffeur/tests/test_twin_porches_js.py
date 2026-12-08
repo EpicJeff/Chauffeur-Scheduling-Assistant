@@ -318,10 +318,10 @@ def test_screened_porch_draws_screens():
     p = plan(rear_screened=True, front_screened=False)
     rays = [
         # Rear side, between the posts at x 14.75 and 22.5, and 22.5 and 30.25.
-        {'o': [18.6, 70, 4], 'd': [0, -1, 0], 'far': 20, 'keep': 3},
-        {'o': [26.4, 70, 4], 'd': [0, -1, 0], 'far': 20, 'keep': 3},
+        {'o': [19.6, 70, 4], 'd': [0, -1, 0], 'far': 20, 'keep': 3},
+        {'o': [27.4, 70, 4], 'd': [0, -1, 0], 'far': 20, 'keep': 3},
         # Open left side, between the posts at y 56.5 and 65.58.
-        {'o': [11, 61, 4], 'd': [1, 0, 0], 'far': 10, 'keep': 3},
+        {'o': [11, 62, 4], 'd': [1, 0, 0], 'far': 10, 'keep': 3},
         # The open front porch, between its posts at x 14.75 and 23.08.
         {'o': [19, 3, 4], 'd': [0, 1, 0], 'far': 15, 'keep': 3},
     ]
@@ -369,9 +369,9 @@ def test_screened_side_closes_from_wall_to_one_corner_post():
                      'polygon': [[0, 0], [0, -8], [10, -8], [10, 0]],
                      'columns': [{'at': [0.4, -7.6], 'size': 0.8},
                                  {'at': [9.6, -7.6], 'size': 0.8}]}]
-    rays = [{'o': [-2, -4, 4], 'd': [1, 0, 0], 'far': 4},
-            {'o': [12, -4, 4], 'd': [-1, 0, 0], 'far': 4},
-            {'o': [5, -10, 4], 'd': [0, 1, 0], 'far': 4},
+    rays = [{'o': [-2, -3, 4], 'd': [1, 0, 0], 'far': 4},
+            {'o': [12, -3, 4], 'd': [-1, 0, 0], 'far': 4},
+            {'o': [6, -10, 4], 'd': [0, 1, 0], 'far': 4},
             {'o': [5, -4, 4], 'd': [0, 1, 0], 'far': 6}]
     info = run(p, rays=rays)
     screens = [hs[0] if hs else None for hs in info['hits'][:3]]
