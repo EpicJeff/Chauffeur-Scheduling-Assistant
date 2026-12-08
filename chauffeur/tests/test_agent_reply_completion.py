@@ -42,6 +42,16 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(calendar.call_count, 1)
         self.assertEqual(model.call_count, 2)
 
+    def test_terminal_read_answers_with_its_own_message(self):
+        chores = {'status': 'success', 'chores': [], 'message': 'Milo: feed the cat (open)'}
+        with patch.object(agent_router, 'call_gemma_with_fallback',
+                          return_value={'tool_calls': [{'name': 'list_chores', 'arguments': {}}]}) as model, \
+                patch('services.agent_tools_v2.list_chores', return_value=chores):
+            result = agent_router.process_agent_request('What chore is Milo on?', source='family')
+        self.assertEqual(result['status'], 'success')
+        self.assertEqual(result['message'], 'Milo: feed the cat (open)')
+        self.assertEqual(model.call_count, 1)
+
     def test_repeated_lookup_without_answer_is_never_reported_as_success(self):
         with patch.object(agent_router, 'call_gemma_with_fallback', return_value={'tool_calls': [CALL]}), \
                 patch.object(agent_router, 'get_calendar_events', return_value=EVENTS) as calendar:

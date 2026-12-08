@@ -1768,6 +1768,10 @@ sending or claiming, and never pass from_member/member_name for them.
                 executed_results[sig] = res
                 if not _is_terminal_success(func_name, res):
                     round_all_terminal = False
+                elif agent_message == DEFAULT_AGENT_MESSAGE:
+                    # A terminal read whose branch never copied its message (list_chores
+                    # did not) ended the turn with no answer; its message is the answer.
+                    agent_message = res['message']
 
             if round_all_terminal:
                 # Every tool call this round was a completed action with its own
