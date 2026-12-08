@@ -58,6 +58,7 @@ class Turn:
     response: dict | None = None
     deadline: float = 0
     had_safe_history: bool = False
+    message_id: str | None = None
 
     def check(self):
         from services import scope
@@ -170,17 +171,18 @@ def run(turn, worker):
         # was typed or private. Independent shared queries remain audible.
         turn.speech_safe = not turn.credential and not triage.get_focus('channel:' + turn.channel['id'])
         turn.had_safe_history = bool(history) and turn.speech_safe
+        message = None
         if not turn.credential:
             message = _post_chat_message(turn.channel, turn.member, turn.transcript, context=turn.context,
                                phone_request_id=turn.id, phone_speech_safe=False)
+        turn.message_id = message['id'] if message else None
     if turn.credential:
         result = {'message': 'Use the PIN control on your screen. Your spoken credential was withheld.'}
         _post_chat_message(turn.channel, storage.ensure_argyle_member(), result['message'])
     else:
         token = current.set(turn)
         try:
-            result = worker(turn.channel, turn.member, turn.transcript,
-                            message_id=message['id'] if message else None) or {}
+            result = worker(turn.channel, turn.member, turn.transcript) or {}
         finally:
             current.reset(token)
     reply = result.get('message') or 'I could not finish that request. Try again or use text.'

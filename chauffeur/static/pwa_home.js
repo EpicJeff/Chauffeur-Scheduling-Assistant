@@ -391,12 +391,14 @@
     }
 
     function heldMessageCards() {
-        return [activeCard, lastDismissed, ...recent].filter(entry => entry && entry.messageId != null);
+        return [activeCard, lastDismissed, ...recent].filter(entry =>
+            entry && entry.messageId != null && entry.offer && !entry.offer.outcome);
     }
 
     function reconcileOfferOutcomes(messages) {
         const entries = heldMessageCards();
         const byId = new Map(messages.map(msg => [String(msg.id), msg]));
+        let refresh = false;
         for (const id of new Set(entries.map(entry => String(entry.messageId)))) {
             const msg = byId.get(id);
             const offer = msg && msg.card && msg.card.offer;
@@ -404,7 +406,21 @@
             if (entries.some(entry => String(entry.messageId) === id
                 && JSON.stringify(entry.offer && entry.offer.outcome) !== JSON.stringify(offer.outcome))) {
                 applyOfferOutcome(id, { card: msg.card }, offer);
+                if (offer.outcome.status !== 'error') refresh = true;
             }
+        }
+        if (refresh) window.refreshTodaySurfaces?.(true);
+    }
+
+    function trackMessageOffer(offer, opts) {
+        if (!offer || opts.messageId == null) return;
+        if (opts.channelId && (channelId === null || channelId === opts.channelId)) {
+            channelId = opts.channelId;
+        } else if (channelId === null) {
+            const owner = currentId(), gen = epoch;
+            ensureDm(owner).then(ch => {
+                if (live(gen) && (channelId === null || channelId === ch.id)) channelId = ch.id;
+            }).catch(() => {}); // Showing a stored card must survive an unavailable DM.
         }
     }
 
@@ -421,6 +437,7 @@
             offer: opts.offer || null,
             messageId: opts.messageId || null,
         });
+        trackMessageOffer(opts.offer, opts);
     }
 
     function syncHeader() {
@@ -1192,6 +1209,7 @@
         if (!isEnabled()) return false;
         if ((!opened || window.PwaNav?.depth() > 0) && !open()) return false;
         selectBuiltCard(card, opts);
+        trackMessageOffer(card.offer, opts);
         return true;
     }
 
@@ -1456,12 +1474,12 @@
         const voicePending = () => !voiceReply && voiceLive && ['starting', 'listening', 'thinking'].includes(voiceState);
         const sendPending = activeSendTurn !== null;
         if (sendPending) streamPending = true;
+        if ((sendPending || dmTurn !== turn || voicePending()) && !heldMessageCards().length) return;
         const gen = epoch, reqTurn = turn, ch = channelId, reqRec = voiceRec;
         try {
-            // Retained cards can predate the newest reply window. One channel
-            // read updates all their offers, even after their DM turn retired.
-            const limit = heldMessageCards().length ? 0 : 20;
-            const res = await fetch(base() + 'api/channels/' + ch + '/messages?limit=' + limit);
+            // Reconcile retained offers within the reply window. Older offers
+            // keep their last known state without downloading lifetime history.
+            const res = await fetch(base() + 'api/channels/' + ch + '/messages?limit=20');
             if (!res.ok) throw new Error('read failed');
             const messages = await res.json();
             if (!live(gen) || ch !== channelId) return;

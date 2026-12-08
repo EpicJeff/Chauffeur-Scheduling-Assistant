@@ -104,6 +104,33 @@ class CardTalkServerTests(unittest.TestCase):
                 expected = card_talk.screen_context(raw)
                 self.assertEqual(self.voice_context(raw), (expected, expected))
 
+    def test_voice_three_argument_worker_gets_stored_message_id(self):
+        raw = {'kind': 'card', 'card': 'day', 'params': {'date': 'today'}}
+        token = self.headers['robin']['X-Member-Token']
+        turn = app_voice.begin(self.actor, token, uuid4().hex, self.dm['id'], context=raw)
+        self.addCleanup(app_voice._turns.clear)
+        turn.text('Move that to four')
+        seen = []
+
+        def worker(channel, sender, body):
+            self.assertIs(app_voice.current.get(), turn)
+            stored = storage.get_chat_message(turn.message_id)
+            self.assertEqual(stored['context'], card_talk.screen_context(raw))
+            self.assertEqual(stored['phone_request_id'], turn.id)
+            seen.append(stored['id'])
+            # The agent must read the stored transcript, rather than turn.context.
+            turn.context = None
+            return main._run_argyle_mention(channel, sender, body)
+
+        with patch.object(main, '_fanout_message_notifications'), patch.object(main, '_push_message_event'), \
+                patch.object(agent_router, 'process_agent_request', return_value={
+                    'status': 'success', 'message': 'Read the card'}) as agent:
+            result = app_voice.run(turn, worker)
+        self.assertEqual(seen, [turn.message_id])
+        self.assertEqual(result['reply'], 'Read the card')
+        self.assertEqual(agent.call_args.kwargs['screen_context'], card_talk.screen_context(raw))
+        self.assertIsNone(app_voice.current.get())
+
     def test_bad_voice_context_does_not_refuse_turn(self):
         storage.add_member({'id': 'disabled', 'name': 'Disabled', 'role': 'adult', 'status': 'disabled'})
         for raw in (None, [], {'kind': 'card', 'card': 'unknown'},

@@ -140,6 +140,7 @@ function makeFetch(ctx) {
         await new Promise(resolve => { ctx.dmWaiters.push(resolve); });
       }
       if (ctx.dmStatus === 500) return res(500, { detail: 'server down' });
+      if (ctx.dmStatus === 403) return res(403, { detail: 'Argyle is unavailable.' });
       return res(200, { id: 'dm_argyle', kind: 'dm', member_ids: ['parent', 'argyle'] });
     }
     if (method === 'POST' && call.url === 'ingress/api/channels/dm_argyle/messages') {
@@ -262,6 +263,7 @@ function fresh(opts = {}) {
     new vm.Script(
       `let activeChannelId = 'dm_argyle';
        let threadMessages = [];
+       let threadChannel = { id: 'dm_argyle', kind: 'dm', member_ids: ['parent', 'argyle'] };
        const uploadingBubbles = [];`,
       { filename: 'messages-globals.js' }
     ).runInContext(vmc);
@@ -341,61 +343,130 @@ const RUN = {
   async remote_offer_outcomes_survive_recent_reopen() {
     const results = [];
     for (const kind of ['app_card', 'built_card']) {
-      const { w, ctx } = fresh();
-      w.PwaHome.open(); await flush();
-      await w.PwaHome.ask('Can someone cover it?');
-      const offer = { label: 'Ask about covering it?', action_type: 'ask_deal',
-        summary: 'Ask about the ride', payload: { event_id: 'ev1' } };
-      const card = kind === 'app_card'
-        ? { kind, card: 'drive', params: { event_id: 'ev1' }, offer }
-        : { kind, header: { title: 'Ride notes' }, parts: [{ type: 'note', text: 'A ride today' }], offer };
-      ctx.messages = [{ id: 'u1', sender_member_id: 'parent', body: 'Can someone cover it?' },
-        { id: 'a1', sender_member_id: 'argyle', body: 'Here is the ride.', card }];
-      await w.PwaHome.onStream('dm_argyle'); await flush();
-      const reopen = () => w.document.querySelector('#pwa-home .ah-recent-tile[data-card="'
-        + (kind === 'app_card' ? 'drive' : 'built_card') + '"]').click();
-      const snapshot = () => ({
-        buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
-        outcome: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent || '',
-        active: w.document.getElementById('pwa-home').dataset.activeCard,
-      });
-      w.PwaHome.dismissCard(); reopen();
-      const initial = snapshot();
-      ctx.messages[1] = { ...ctx.messages[1], card: { ...card,
-        offer: { ...offer, outcome: { status: 'done', message: 'Accepted on another phone.' } } } };
-      // An old retained card must refresh even after many newer plain replies.
-      for (let i = 0; i < 25; i++) ctx.messages.push({ id: 'late' + i,
-        sender_member_id: 'argyle', body: 'A late plain reply.' });
-      const reads = () => ctx.calls.filter(c => c.method === 'GET' && /\/messages\?/.test(c.url)).length;
-      const before = reads();
-      await w.PwaHome.onStream('other_channel');
-      const unrelatedReads = reads() - before;
-      await w.PwaHome.onStream('dm_argyle'); await flush();
-      const refreshed = snapshot(), streamReads = reads() - before;
-      w.PwaHome.dismissCard(); reopen();
-      const reopened = snapshot();
-      // Dismissed and inactive Recent entries also receive later stored outcomes.
-      w.PwaHome.dismissCard();
-      w.PwaHome.showCard('lists', {});
-      ctx.messages[1].card.offer.outcome = { status: 'pending', message: 'Waiting on another phone.' };
-      await w.PwaHome.onStream('dm_argyle'); await flush();
-      const selected = w.document.getElementById('pwa-home').dataset.activeCard;
-      const recentOutcome = w.PwaHome.recent().find(e => e.messageId === 'a1')?.offer?.outcome;
-      w.PwaHome.dismissCard(); reopen();
-      const afterInactive = snapshot();
-      ctx.deferPost = true;
-      const sending = w.PwaHome.ask('Another question'); await flush();
-      ctx.messages[1].card.offer.outcome = { status: 'done', message: 'Updated while sending.' };
-      await w.PwaHome.onStream('dm_argyle');
-      const whileSending = w.PwaHome.recent().find(e => e.messageId === 'a1')?.offer?.outcome;
-      reopen(); // Retire the pending conversational turn before its POST returns.
-      ctx.deferPost = false;
-      while (ctx.postWaiters.length) ctx.postWaiters.shift().resolve();
-      await sending;
-      results.push({ kind, initial, unrelatedReads, streamReads, refreshed, reopened, selected,
-        recentOutcome, afterInactive, whileSending, afterPending: snapshot(),
-        offerPosts: ctx.calls.filter(c => /\/card_offer$/.test(c.url)).length,
-        errors: ctx.errors });
+      for (const stage of ['active', 'reopened', 'inactive', 'sending']) {
+        const { w, ctx } = fresh();
+        w.PwaHome.open(); await flush();
+        await w.PwaHome.ask('Can someone cover it?');
+        const offer = { label: 'Ask about covering it?', action_type: 'ask_deal',
+          summary: 'Ask about the ride', payload: { event_id: 'ev1' } };
+        const card = kind === 'app_card'
+          ? { kind, card: 'drive', params: { event_id: 'ev1' }, offer }
+          : { kind, header: { title: 'Ride notes' }, parts: [{ type: 'note', text: 'A ride today' }], offer };
+        ctx.messages = [{ id: 'u1', sender_member_id: 'parent', body: 'Can someone cover it?' },
+          { id: 'a1', sender_member_id: 'argyle', body: 'Here is the ride.', card }];
+        await w.PwaHome.onStream('dm_argyle'); await flush();
+        const reopen = () => w.document.querySelector('#pwa-home .ah-recent-tile[data-card="'
+          + (kind === 'app_card' ? 'drive' : 'built_card') + '"]').click();
+        const snapshot = () => ({
+          buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+          outcome: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent || '',
+          active: w.document.getElementById('pwa-home').dataset.activeCard,
+        });
+        if (stage !== 'active') { w.PwaHome.dismissCard(); reopen(); }
+        const initial = snapshot();
+        if (stage === 'inactive') { w.PwaHome.dismissCard(); w.PwaHome.showCard('lists', {}); }
+        let sending;
+        if (stage === 'sending') {
+          ctx.deferPost = true;
+          sending = w.PwaHome.ask('Another question'); await flush();
+        }
+        ctx.messages[1] = { ...ctx.messages[1], card: { ...card,
+          offer: { ...offer, outcome: { status: 'done', message: 'Accepted on another phone.' } } } };
+        const reads = () => ctx.calls.filter(c => c.method === 'GET' && /\/messages\?/.test(c.url)).length;
+        const before = reads(), refreshBefore = ctx.refreshes;
+        await w.PwaHome.onStream('other_channel');
+        const unrelatedReads = reads() - before;
+        await w.PwaHome.onStream('dm_argyle'); await flush();
+        const refreshed = snapshot(), streamReads = reads() - before;
+        const selected = refreshed.active;
+        const refreshDelta = ctx.refreshes - refreshBefore;
+        // A repeated event must neither re-refresh nor re-fetch a resolved held offer.
+        await w.PwaHome.onStream('dm_argyle'); await flush();
+        const repeatedRefreshDelta = ctx.refreshes - refreshBefore;
+        const repeatedReads = reads() - before - streamReads;
+        if (stage === 'sending') {
+          reopen(); // Retire the send before its POST returns.
+          ctx.deferPost = false;
+          while (ctx.postWaiters.length) ctx.postWaiters.shift().resolve();
+          await sending;
+        }
+        w.PwaHome.dismissCard(); reopen();
+        results.push({ kind, stage, initial, unrelatedReads, streamReads, refreshed, selected,
+          reopened: snapshot(), refreshDelta, repeatedRefreshDelta, repeatedReads,
+          limits: ctx.calls.filter(c => /\/messages\?/.test(c.url)).map(c =>
+            Number(new URL(c.url, 'http://localhost/').searchParams.get('limit'))),
+          offerPosts: ctx.calls.filter(c => /\/card_offer$/.test(c.url)).length,
+          errors: ctx.errors });
+      }
+    }
+    return { results, errors: results.flatMap(r => r.errors) };
+  },
+  async offer_pulls_are_bounded_and_only_when_needed() {
+    const { w, ctx } = fresh();
+    w.PwaHome.open(); await flush();
+    await w.PwaHome.ask('Show my ride');
+    ctx.messages = [{ id: 'u1', sender_member_id: 'parent', body: 'Show my ride' },
+      { id: 'a1', sender_member_id: 'argyle', card: { kind: 'app_card', card: 'drive', params: { event_id: 'ev1' } } }];
+    await w.PwaHome.onStream('dm_argyle'); await flush();
+    w.PwaHome.showCard('lists', {}); // Retain a message-backed card with no offer.
+    const reads = () => ctx.calls.filter(c => /\/messages\?/.test(c.url)).length;
+    const idleBefore = reads();
+    await w.PwaHome.onStream('dm_argyle'); await flush();
+    const idleReads = reads() - idleBefore;
+    const offer = { label: 'Cover it?', action_type: 'ask_deal', summary: 'Cover', payload: { event_id: 'ev1' } };
+    w.PwaHome.showCard('drive', { event_id: 'ev1' }, { offer, messageId: 'old-offer' });
+    ctx.messages = [{ id: 'old-offer', sender_member_id: 'argyle', card: { kind: 'app_card', card: 'drive',
+      offer: { ...offer, outcome: { status: 'done', message: 'Accepted outside window.' } } } }];
+    for (let i = 0; i < 25; i++) ctx.messages.push({ id: 'late' + i, sender_member_id: 'argyle', body: 'Later' });
+    const heldBefore = reads();
+    await w.PwaHome.onStream('dm_argyle'); await flush();
+    return { idleReads, heldReads: reads() - heldBefore,
+      buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+      limits: ctx.calls.filter(c => /\/messages\?/.test(c.url)).map(c =>
+        Number(new URL(c.url, 'http://localhost/').searchParams.get('limit'))), errors: ctx.errors };
+  },
+  async messages_show_receives_remote_offer_outcome() {
+    const results = [];
+    for (const kind of ['app_card', 'built_card']) {
+      for (const source of ['messages', 'fallback', 'refused', 'shared', 'conflicting']) {
+        const { w, ctx, vmc } = fresh({ realMessages: true, realScriptOrder: true });
+        const offer = { label: 'Cover it?', action_type: 'ask_deal', summary: 'Cover', payload: { event_id: 'ev1' } };
+        const card = kind === 'app_card'
+          ? { kind, card: 'drive', params: { event_id: 'ev1' }, offer }
+          : { kind, header: { title: 'Ride notes' }, parts: [{ type: 'note', text: 'Ride today' }], offer };
+        const msg = { id: 'remote-show', sender_member_id: 'argyle', body: 'Here is the ride.', card };
+        if (source === 'conflicting') {
+          w.PwaHome.open(); await flush();
+          await w.PwaHome.ask('A question'); // Establish the personal DM first.
+          new vm.Script("activeChannelId = 'wrong-dm'; threadChannel.id = 'wrong-dm';").runInContext(vmc);
+        }
+        if (source === 'shared') {
+          new vm.Script("threadChannel.member_ids.push('other-adult');").runInContext(vmc);
+        }
+        if (source === 'refused') ctx.dmStatus = 403;
+        if (['messages', 'shared', 'conflicting'].includes(source)) {
+          w.renderThread([msg]);
+          const button = w.document.querySelector(kind === 'app_card' ? '[data-app-card]' : '[data-built-card]');
+          if (kind === 'app_card') w.showAppCard(button); else w.showBuiltMessageCard(button);
+        } else if (kind === 'app_card') {
+          w.PwaHome.showCard(card.card, card.params, { offer, messageId: msg.id });
+        } else {
+          w.PwaHome.showBuiltCard(card, { messageId: msg.id });
+        }
+        await flush();
+        const initial = w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length;
+        const dmCalls = ctx.calls.filter(c => c.url === 'ingress/api/channels/dm').length;
+        ctx.messages = [{ ...msg, card: { ...card, offer: { ...offer,
+          outcome: { status: 'done', message: 'Accepted on another phone.' } } } }];
+        const before = ctx.refreshes;
+        await w.PwaHome.onStream('dm_argyle'); await flush();
+        await w.PwaHome.onStream('dm_argyle'); await flush();
+        results.push({ kind, source, initial, dmCalls, refreshDelta: ctx.refreshes - before,
+          buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+          outcome: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent || '',
+          beat: w.document.querySelector('#pwa-home .ah-beat-text').textContent,
+          errors: ctx.errors });
+      }
     }
     return { results, errors: results.flatMap(r => r.errors) };
   },
@@ -1838,6 +1909,8 @@ const RUN = {
 
 CASES = [
     'remote_offer_outcomes_survive_recent_reopen',
+    'offer_pulls_are_bounded_and_only_when_needed',
+    'messages_show_receives_remote_offer_outcome',
     'voice_screen_context_reaches_start_request',
     'child_card_routes_keep_own_projects_and_day',
     'greeting_ignores_dated_brief_until_today_paints',
@@ -2273,19 +2346,46 @@ def scenario_remote_offer_outcomes_survive_recent_reopen():
               f"DM change must fetch its messages exactly once: {row}")
         for stage in ('refreshed', 'reopened'):
             state = row[stage]
+            if row['stage'] in ('inactive', 'sending') and stage == 'refreshed':
+                continue
             check(state['buttons'] == 0 and state['outcome'] == 'Accepted on another phone.'
                   and state['active'] == row['initial']['active'],
                   f"remote outcome missing or late reply replaced selected card ({stage}): {row}")
-        check(row['selected'] == 'lists', f"reconciliation replaced the selected card: {row}")
-        check(row['recentOutcome'] == {'status': 'pending', 'message': 'Waiting on another phone.'}
-              and row['afterInactive']['buttons'] == 0
-              and row['afterInactive']['outcome'] == 'Waiting on another phone.',
-              f"inactive/dismissed offer missed stored outcome: {row}")
+        if row['stage'] == 'inactive':
+            check(row['selected'] == 'lists', f"reconciliation replaced the selected card: {row}")
+        check(row['refreshDelta'] == 1 and row['repeatedRefreshDelta'] == 1,
+              f"remote outcome must refresh surfaces exactly once: {row}")
+        if row['stage'] != 'active':
+            check(row['repeatedReads'] == 0, f"resolved held offer triggered another idle read: {row}")
         check(row['offerPosts'] == 0, f"refresh executed an offer: {row}")
-        check(row['whileSending'] == {'status': 'done', 'message': 'Updated while sending.'}
-              and row['afterPending']['outcome'] == 'Updated while sending.'
-              and row['afterPending']['buttons'] == 0,
-              f"pending send suppressed cached offer reconciliation: {row}")
+        check(all(0 < n <= 20 for n in row['limits']), f"unbounded offer pull: {row}")
+
+
+def scenario_offer_pulls_are_bounded_and_only_when_needed():
+    r = _case('offer_pulls_are_bounded_and_only_when_needed')
+    if r is None:
+        return
+    check(r['idleReads'] == 0, f"no-offer held card triggered an idle read: {r}")
+    check(r['heldReads'] == 1 and r['buttons'] == 1,
+          f"offer outside bounded window must keep its last known state: {r}")
+    check(all(0 < n <= 20 for n in r['limits']), f"unbounded offer pull: {r}")
+
+
+def scenario_messages_show_receives_remote_offer_outcome():
+    r = _case('messages_show_receives_remote_offer_outcome')
+    if r is None:
+        return
+    for row in r['results']:
+        check(row['initial'] == 1, f"Show did not display the offer: {row}")
+        if row['source'] == 'refused':
+            check(row['buttons'] == 1 and row['refreshDelta'] == 0 and not row['outcome'],
+                  f"background DM refusal must leave the card intact: {row}")
+        else:
+            check(row['buttons'] == 0 and row['outcome'] == 'Accepted on another phone.'
+                  and row['refreshDelta'] == 1,
+                  f"Show missed remote acceptance or refreshed more than once: {row}")
+        check(row['dmCalls'] == (0 if row['source'] == 'messages' else 1),
+              f"Show must use only a personal DM or quietly resolve it: {row}")
 
 
 def scenario_voice_screen_context_reaches_start_request():

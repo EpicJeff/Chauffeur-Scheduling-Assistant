@@ -5960,10 +5960,19 @@
             return !!(viewer && !viewer.system && ['parent', 'adult'].includes(viewer.role));
         }
 
+        function personalArgyleThreadId() {
+            const channel = typeof threadChannel !== 'undefined' ? threadChannel : null;
+            const ids = channel?.member_ids || [];
+            return channel?.kind === 'dm' && ids.length === 2
+                && ids.includes(selectedMemberId) && ids.includes('argyle')
+                && channel.id === activeChannelId ? activeChannelId : null;
+        }
+
         function showAppCard(button) {
             const {card, params, title, offer, message_id} = JSON.parse(button.dataset.appCard);
             if (window.PwaHome?.isEnabled()) {
-                window.PwaHome.showCard(card, params, { title, offer: offer || null, messageId: message_id || null });
+                window.PwaHome.showCard(card, params, { title, offer: offer || null,
+                    messageId: message_id || null, channelId: personalArgyleThreadId() });
             } else {
                 window.PwaHome?.openCardInApp(card, params);
             }
@@ -5983,7 +5992,7 @@
                     return (id && id !== 'undefined' && id !== 'null') ? id : '';
                 })();
             if (window.PwaHome?.isEnabled()) {
-                window.PwaHome.showBuiltCard(card, { messageId: msgKey || null });
+                window.PwaHome.showBuiltCard(card, { messageId: msgKey || null, channelId: personalArgyleThreadId() });
                 return;
             }
             if (!wrap || typeof pwaBuiltCardEl !== 'function') return;

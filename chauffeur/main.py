@@ -20843,6 +20843,8 @@ def _run_argyle_mention(channel: dict, sender: dict, body: str, message_id: str 
     from services.agent_tools_v2 import _post_chat_message
     from services import app_voice
     phone_turn = app_voice.current.get()
+    if phone_turn is not None:
+        message_id = phone_turn.message_id
     query = _ARGYLE_MENTION.sub('', body).strip()
     if not query:
         query = ("The user mentioned you in the family chat without asking anything. "
