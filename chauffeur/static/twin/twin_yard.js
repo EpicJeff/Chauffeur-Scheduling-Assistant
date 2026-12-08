@@ -944,7 +944,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         reused.set('grass:field', [prevField.mesh]);
         for (const tile of prevField.levels) mats.set('yard-blades:' + tile.material.uuid, tile.material);
         const stagedHiddenPads = prevField.hiddenPads;
-        const nextRaster = rasterLawn(plan, { cover: skyCover, hiddenPads: stagedHiddenPads, reachSpread: 1 });
+        const nextRaster = rasterLawn(plan, { cover: skyCover, hiddenPads: stagedHiddenPads, reachSpread: 1, previous: prevField.raster });
         const rebuildJoints = previous.userData.grassJointKey !== grassSubKeys.joint;
         if (rebuildJoints) {
           pendingJointMesh = prevField.buildJointMesh(plan, nextRaster);

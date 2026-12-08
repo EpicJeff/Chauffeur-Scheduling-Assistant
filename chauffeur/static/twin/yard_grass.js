@@ -1195,7 +1195,7 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
     if (!nextRaster) {
       nextRaster = rasterLawn(nextPlan, {
         cover: nextCover, hiddenPads: pads, reachSpread: 1,
-        previous: channels ? currentRaster : null, channels,
+        previous: currentRaster, channels,
       });
     }
     return applyRaster(nextPlan, nextRaster, nextCover, pads);
@@ -1205,7 +1205,7 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
     const pads = [...new Set(ids || [])].sort();
     const nextKey = pads.join('\0');
     if (nextKey === currentHiddenKey) return;
-    reraster(currentPlan, { cover: currentCover, hiddenPads: pads, channels: ['r'] });
+    reraster(currentPlan, { cover: currentCover, hiddenPads: pads });
   };
 
   const setSkyCover = nextCover => {

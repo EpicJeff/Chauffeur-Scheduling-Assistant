@@ -29,6 +29,7 @@ function toHalf(value) {
 }
 const HALF_ONE = toHalf(1), HALF_RANGE = toHalf(LAWN_SDF_RANGE_FT), HALF_NEG_RANGE = toHalf(-LAWN_SDF_RANGE_FT);
 const exactGround = new WeakMap();
+const inputs = new WeakMap();
 function fromHalf(h) {
   const sign = h & 0x8000 ? -1 : 1, e = (h >>> 10) & 31, m = h & 1023;
   return e === 0 ? sign * m * 2 ** -24 : e === 31 ? (m ? NaN : sign * Infinity) : sign * (1 + m / 1024) * 2 ** (e - 15);
@@ -86,6 +87,60 @@ function spatial(items, origin, width, height, texel) {
   };
 }
 
+// Row crossings fill the polygon interior; capsules around its segments fill
+// precisely contains()'s circular margin. Rectangles keep square corners.
+function fillMask(mask, p, width, height, origin, texel) {
+  const span = (j, lo, hi, strict = false) => {
+    const a = (lo - origin[0]) / texel - .5, b = (hi - origin[0]) / texel - .5;
+    const i0 = Math.max(0, strict ? Math.floor(a) + 1 : Math.ceil(a));
+    const i1 = Math.min(width, Math.ceil(b));
+    if (i1 > i0) mask.fill(1, j * width + i0, j * width + i1);
+  };
+  const rows = (lo, hi, fn) => {
+    const j0 = Math.max(0, Math.ceil((lo - origin[1]) / texel - .5));
+    const j1 = Math.min(height - 1, Math.floor((hi - origin[1]) / texel - .5));
+    for (let j = j0; j <= j1; j++) fn(j, origin[1] + (j + .5) * texel);
+  };
+  if (p.rectangle) {
+    const i0 = Math.max(0, Math.ceil((p.x0 - origin[0]) / texel - .5));
+    const i1 = Math.min(width, Math.floor((p.x1 - origin[0]) / texel - .5) + 1);
+    if (i1 > i0) rows(p.y0, p.y1, j => mask.fill(1, j * width + i0, j * width + i1));
+    return;
+  }
+  const crossings = [];
+  const polygonRow = (poly, j, y) => {
+    crossings.length = 0;
+    for (let i = 0, k = poly.length - 1; i < poly.length; k = i++) {
+      const a = poly[k], b = poly[i];
+      if ((a[1] > y) !== (b[1] > y)) crossings.push(a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]));
+    }
+    crossings.sort((a, b) => a - b);
+    for (let i = 0; i + 1 < crossings.length; i += 2) span(j, crossings[i], crossings[i + 1]);
+  };
+  rows(p.y0, p.y1, (j, y) => polygonRow(p.polygon, j, y));
+  if (p.margin <= 0) return;
+  for (let e = 0; e < p.len; e++) {
+    const ax = p.ax[e], ay = p.ay[e], bx = p.bx[e], by = p.by[e], m = p.margin;
+    const len = Math.hypot(bx - ax, by - ay), nx = len ? -(by - ay) * m / len : 0, ny = len ? (bx - ax) * m / len : 0;
+    const strip = [[ax + nx, ay + ny], [bx + nx, by + ny], [bx - nx, by - ny], [ax - nx, ay - ny]];
+    rows(Math.min(ay, by) - m, Math.max(ay, by) + m, (j, y) => {
+      // Capsules are convex, so their row intersection is one open span
+      // (contains uses a strict distance < margin at its outer boundary).
+      let lo = Infinity, hi = -Infinity;
+      for (const [x, cy] of [[ax, ay], [bx, by]]) if (Math.abs(y - cy) < m) {
+        const d = Math.sqrt(m * m - (y - cy) ** 2); lo = Math.min(lo, x - d); hi = Math.max(hi, x + d);
+      }
+      for (let i = 0, k = 3; i < 4; k = i++) {
+        const a = strip[k], b = strip[i];
+        if ((a[1] > y) !== (b[1] > y)) {
+          const x = a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]); lo = Math.min(lo, x); hi = Math.max(hi, x);
+        }
+      }
+      if (lo < hi) span(j, lo, hi, true);
+    });
+  }
+}
+
 function rasterDistance(covers, width, height, origin, texel) {
   const n = width * height, mask = new Uint8Array(n);
   if (!covers.length) return new Float32Array(n).fill(LAWN_SDF_RANGE_FT);
@@ -117,11 +172,8 @@ function rasterDistance(covers, width, height, origin, texel) {
   };
   const rectEdges = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
   for (const p of covers) {
-    let [i0, j0, i1, j1] = bounds(p.x0, p.y0, p.x1, p.y1);
-    for (let j = j0; j <= j1; j++) {
-      const y = origin[1] + (j + .5) * texel, row = j * width;
-      for (let i = i0; i <= i1; i++) if (contains(p, origin[0] + (i + .5) * texel, y)) mask[row + i] = 1;
-    }
+    fillMask(mask, p, width, height, origin, texel);
+    let i0, j0, i1, j1;
     const edgeCount = p.rectangle ? 4 : p.len;
     if (p.rectangle) {
       rectEdges[0][0] = p.x0; rectEdges[0][1] = p.y0; rectEdges[0][2] = p.x1; rectEdges[0][3] = p.y0;
@@ -224,9 +276,56 @@ function rasterDistance(covers, width, height, origin, texel) {
   return squared;
 }
 
+function rasterInputs(plan, cover, hiddenPads, reachSpread) {
+  const hidden = new Set(hiddenPads);
+  const raw = grassCovers(plan).concat((plan.site.terraces || [])
+    .filter(p => hidden.has(p.id) && p.polygon?.length >= 3).map(p => ({ polygon: p.polygon, margin: 0 })));
+  const covers = raw.map(p => {
+    const key = JSON.stringify([p.polygon, p.margin, !!p.paver, !!p.reach, p.reach ? reachSpread : 1]);
+    const c = prepared(p.polygon, p.margin + (p.paver ? PAVER_ROOT_MARGIN : p.reach ? .24 * (reachSpread - 1) : 0));
+    c.winding = Math.sign(p.polygon.reduce((sum, a, i) => {
+      const b = p.polygon[(i + 1) % p.polygon.length]; return sum + a[0] * b[1] - a[1] * b[0];
+    }, 0));
+    return { key, bounds: c, cover: c };
+  });
+  const pads = (plan.site.terraces || []).map(p => ({ key: JSON.stringify(p), bounds: prepared(p.polygon, Math.max(1e-6, p.blend ?? 6)) }));
+  return { covers, pads, lot: JSON.stringify(plan.site.lot), ground: JSON.stringify(pads.map(p => p.key)),
+    coverKey: cover?.key ?? cover, rKey: JSON.stringify(covers.map(p => p.key)) };
+}
+
+// Compare occurrences, not array indices: inserting a paver must not dirty
+// every subsequent cover. Bounds are numeric snapshots, safe for in-place edits.
+function changedBounds(before, after, ordered = false) {
+  if (ordered) {
+    const left = new Set(before.map(p => p.key)), right = new Set(after.map(p => p.key));
+    if (JSON.stringify(before.filter(p => right.has(p.key)).map(p => p.key)) !==
+        JSON.stringify(after.filter(p => left.has(p.key)).map(p => p.key))) return [...before, ...after].map(p => p.bounds);
+  }
+  const remaining = new Map(), changed = [];
+  for (const p of before) { const list = remaining.get(p.key) || []; list.push(p); remaining.set(p.key, list); }
+  for (const p of after) { const list = remaining.get(p.key); if (list?.length) list.pop(); else changed.push(p.bounds); }
+  for (const list of remaining.values()) for (const p of list) changed.push(p.bounds);
+  return changed;
+}
+function dirtyRect(boxes, grow, width, height, origin, texel) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const b of boxes) { x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0); x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1); }
+  const rect = { x0: Math.max(0, Math.ceil((x0 - grow - origin[0]) / texel - .5)),
+    y0: Math.max(0, Math.ceil((y0 - grow - origin[1]) / texel - .5)),
+    x1: Math.min(width, Math.floor((x1 + grow - origin[0]) / texel - .5) + 1),
+    y1: Math.min(height, Math.floor((y1 + grow - origin[1]) / texel - .5) + 1) };
+  if (rect.x1 <= rect.x0 || rect.y1 <= rect.y0) return { x0: 0, y0: 0, x1: 0, y1: 0 };
+  return (rect.x1 - rect.x0) * (rect.y1 - rect.y0) > width * height * .4 ? null : rect;
+}
+
 /** Plan feet, rows increasing north. Pure data; does not modify the plan.
  * Optional `previous` + `channels` (subset of ['r','g','b','a']) recomputes
- * only the named channels bit-for-bit identically to a full raster. */
+ * only the named channels bit-for-bit identically to a full raster.
+ * With `previous` alone, immutable input keys automatically gate channels and
+ * recompute changed cover/ground rectangles (exclusive texel bounds returned
+ * in `regions`). R includes an 8 ft range + seed-band halo and all union seeds;
+ * rectangles over 40%, lot edits and incompatible rasters take the full path.
+ * Unkeyed custom covers use object identity; replace them when inputs change. */
 export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 1, previous = null, channels = null } = {}) {
   const start = performance.now(), timings = { r: 0, g: 0, b: 0, a: 0, pack: 0 }, polygon = plan?.site?.lot;
   if (!polygon || polygon.length < 3) throw new TypeError('rasterLawn requires a lot polygon');
@@ -237,6 +336,14 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
   const width = Math.min(LAWN_TEXTURE_MAX, Math.ceil((lot.x1 - lot.x0 + 2 * SKIRT) / texel + 2));
   const height = Math.min(LAWN_TEXTURE_MAX, Math.ceil((lot.y1 - lot.y0 + 2 * SKIRT) / texel + 2));
   const n = width * height;
+  const state = rasterInputs(plan, cover, hiddenPads, reachSpread), before = inputs.get(previous);
+  const auto = channels === null && before;
+  const sameLot = before?.lot === state.lot;
+  if (auto) channels = sameLot ? [
+    ...(before.rKey !== state.rKey ? ['r'] : []),
+    ...(before.ground !== state.ground ? ['g'] : []),
+    ...(before.coverKey !== state.coverKey || before.ground !== state.ground ? ['b'] : []),
+  ] : ['r', 'g', 'b', 'a'];
   const canReuse = Boolean(
     Array.isArray(channels) && previous && previous.data instanceof Uint16Array
     && previous.width === width && previous.height === height
@@ -248,20 +355,33 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
   const wantG = !canReuse || channels.includes('g');
   const wantB = !canReuse || channels.includes('b');
   const wantA = !canReuse || channels.includes('a');
+  const regions = { r: null, g: null, b: null };
+  if (auto && canReuse && sameLot) {
+    if (wantR) regions.r = dirtyRect(changedBounds(before.covers, state.covers),
+      LAWN_SDF_RANGE_FT + (BAND_TEXELS + 1) * texel, width, height, origin, texel);
+    if (wantG) {
+      let boxes = changedBounds(before.pads, state.pads, true);
+      if (!boxes.length) boxes = [...before.pads, ...state.pads].map(p => p.bounds); // order changed
+      regions.g = dirtyRect(boxes, texel, width, height, origin, texel);
+    }
+    if (wantB && before.coverKey === state.coverKey) regions.b = regions.g;
+  }
+  // Unchanged union boundaries outside the write rectangle can still be its
+  // nearest seeds. Sweep a second range-sized halo, then discard that halo.
+  let rWork = regions.r;
+  if (rWork && rWork.x1 > rWork.x0) {
+    const halo = Math.ceil(LAWN_SDF_RANGE_FT / texel) + BAND_TEXELS + 1;
+    rWork = { x0: Math.max(0, rWork.x0 - halo), y0: Math.max(0, rWork.y0 - halo),
+      x1: Math.min(width, rWork.x1 + halo), y1: Math.min(height, rWork.y1 + halo) };
+    if ((rWork.x1 - rWork.x0) * (rWork.y1 - rWork.y0) > n * .4) rWork = regions.r = null;
+  }
 
   let r = null;
   if (wantR) {
     const tickR = performance.now();
-    const hidden = new Set(hiddenPads);
-    const raw = grassCovers(plan).concat((plan.site.terraces || []).filter(p => hidden.has(p.id) && p.polygon?.length >= 3).map(p => ({ polygon: p.polygon, margin: 0 })));
-    const covers = raw.map(p => {
-      const c = prepared(p.polygon, p.margin + (p.paver ? PAVER_ROOT_MARGIN : p.reach ? .24 * (reachSpread - 1) : 0));
-      c.winding = Math.sign(p.polygon.reduce((sum, a, i) => {
-        const b = p.polygon[(i + 1) % p.polygon.length]; return sum + a[0] * b[1] - a[1] * b[0];
-      }, 0));
-      return c;
-    });
-    r = rasterDistance(covers, width, height, origin, texel);
+    const covers = state.covers.map(p => p.cover), rect = rWork;
+    r = rect ? rasterDistance(covers, rect.x1 - rect.x0, rect.y1 - rect.y0,
+      [origin[0] + rect.x0 * texel, origin[1] + rect.y0 * texel], texel) : rasterDistance(covers, width, height, origin, texel);
     timings.r = performance.now() - tickR;
   }
 
@@ -269,7 +389,9 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
   let g = null;
   if (wantG) {
     const tickG = performance.now();
-    g = new Float32Array(n);
+    const rect = regions.g;
+    g = rect ? new Float32Array(exactGround.get(previous) || n) : new Float32Array(n);
+    if (rect) for (let j = rect.y0; j < rect.y1; j++) g.fill(0, j * width + rect.x0, j * width + rect.x1);
     if (terraces.length) {
       const pads = terraces.map(p => ({ ...prepared(p.polygon, Math.max(1e-6, p.blend ?? 6)),
         pad: p, plain: !p.edges?.some(e => e?.edge === 'sharp') }));
@@ -279,10 +401,10 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
       const groundPlans = new Map();
       const visited = pads.length > 1 ? new Uint8Array(n) : null;
       for (const bounds of pads) {
-        const i0 = Math.max(0, Math.ceil((bounds.x0 - origin[0]) / texel - .5));
-        const i1 = Math.min(width - 1, Math.floor((bounds.x1 - origin[0]) / texel - .5));
-        const j0 = Math.max(0, Math.ceil((bounds.y0 - origin[1]) / texel - .5));
-        const j1 = Math.min(height - 1, Math.floor((bounds.y1 - origin[1]) / texel - .5));
+        const i0 = Math.max(rect?.x0 ?? 0, Math.ceil((bounds.x0 - origin[0]) / texel - .5));
+        const i1 = Math.min((rect?.x1 ?? width) - 1, Math.floor((bounds.x1 - origin[0]) / texel - .5));
+        const j0 = Math.max(rect?.y0 ?? 0, Math.ceil((bounds.y0 - origin[1]) / texel - .5));
+        const j1 = Math.min((rect?.y1 ?? height) - 1, Math.floor((bounds.y1 - origin[1]) / texel - .5));
         for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
           const k = j * width + i;
           if (visited?.[k]) continue;
@@ -335,10 +457,25 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
       const groundArr = g || (terraces.length ? exactGround.get(previous) : null);
       const prevData = !groundArr && terraces.length && previous ? previous.data : null;
       const flatY = -.04 * FT;
+      if (regions.b) {
+        i0 = Math.max(i0, regions.b.x0); i1 = Math.min(i1, regions.b.x1 - 1);
+        j0 = Math.max(j0, regions.b.y0); j1 = Math.min(j1, regions.b.y1 - 1);
+      }
+      const closed = typeof cover.interiorSpans === 'function' ? new Uint8Array(n) : null;
       for (let j = j0; j <= j1; j++) {
         const y = origin[1] + (j + .5) * texel, wz = -y * FT, row = j * width;
+        if (closed) cover.interiorSpans(wz, (lo, hi, below) => {
+          const start = Math.max(i0, Math.ceil((lo / FT - origin[0]) / texel - .5));
+          const end = Math.min(i1, Math.floor((hi / FT - origin[0]) / texel - .5));
+          for (let i = start; i <= end; i++) {
+            const k = row + i;
+            const wy = groundArr ? (groundArr[k] - .04) * FT : prevData ? (fromHalf(prevData[k * 4 + 1]) - .04) * FT : flatY;
+            if (wy < below) { closed[k] = 1; if (bOnly) data[k * 4 + 2] = 0; else b[k] = 0; }
+          }
+        });
         for (let i = i0; i <= i1; i++) {
           const k = row + i, wx = (origin[0] + (i + .5) * texel) * FT;
+          if (closed?.[k]) continue;
           // writeWeatherOpen samples the instance root, .04 ft below ground, after
           // yard's feet-to-metres transform. open includes both roof and slab cover.
           const wy = groundArr ? (groundArr[k] - .04) * FT : prevData ? (fromHalf(prevData[k * 4 + 1]) - .04) * FT : flatY;
@@ -379,9 +516,11 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
       }
       for (let j = Math.max(0, aj1 + 1); j < height; j++) skirtRow(j, 0, width - 1);
     } else {
+      const interior = new Uint8Array(n);
+      fillMask(interior, lot, width, height, origin, texel);
       for (let j = 0; j < height; j++) for (let i = 0; i < width; i++) {
         const x = origin[0] + (i + .5) * texel, y = origin[1] + (j + .5) * texel, k = j * width + i;
-        if (contains(lot, x, y, false)) { a[k] = 1; continue; }
+        if (interior[k]) { a[k] = 1; continue; }
         contour(lot, x, y, scratch);
         const d = scratch[0];
         a[k] = d >= SKIRT ? 0 : .35 + .65 * smooth(1 - d / SKIRT);
@@ -395,9 +534,17 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
     // Already packed directly into data during B pass.
   } else if (canReuse) {
     data = new Uint16Array(previous.data);
-    if (wantR) for (let k = 0; k < n; k++) { const rv = r[k]; data[k * 4] = rv === LAWN_SDF_RANGE_FT ? HALF_RANGE : rv === -LAWN_SDF_RANGE_FT ? HALF_NEG_RANGE : toHalf(rv); }
-    if (wantG) for (let k = 0; k < n; k++) { const gv = g[k]; data[k * 4 + 1] = gv === 0 && 1 / gv > 0 ? 0 : toHalf(gv); }
-    if (wantB) for (let k = 0; k < n; k++) { const bv = b[k]; data[k * 4 + 2] = bv === 0 ? 0 : bv === 1 ? HALF_ONE : toHalf(bv); }
+    const each = (rect, fn) => {
+      if (!rect) { for (let k = 0; k < n; k++) fn(k, k); return; }
+      let local = 0;
+      for (let j = rect.y0; j < rect.y1; j++) for (let i = rect.x0; i < rect.x1; i++) fn(j * width + i, local++);
+    };
+    if (wantR) each(regions.r, k => {
+      const local = rWork ? (Math.floor(k / width) - rWork.y0) * (rWork.x1 - rWork.x0) + k % width - rWork.x0 : k;
+      const rv = r[local]; data[k * 4] = rv === LAWN_SDF_RANGE_FT ? HALF_RANGE : rv === -LAWN_SDF_RANGE_FT ? HALF_NEG_RANGE : toHalf(rv);
+    });
+    if (wantG) each(regions.g, k => { const gv = g[k]; data[k * 4 + 1] = gv === 0 && 1 / gv > 0 ? 0 : toHalf(gv); });
+    if (wantB) each(regions.b, k => { const bv = b[k]; data[k * 4 + 2] = bv === 0 ? 0 : bv === 1 ? HALF_ONE : toHalf(bv); });
     if (wantA) for (let k = 0; k < n; k++) { const av = a[k]; data[k * 4 + 3] = av === 0 ? 0 : av === 1 ? HALF_ONE : toHalf(av); }
   } else {
     data = new Uint16Array(n * 4);
@@ -410,7 +557,9 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
     }
   }
   timings.pack = performance.now() - tickPack;
-  const result = { width, height, origin, texel, data, ms: performance.now() - start, timings };
+  const result = { width, height, origin, texel, data, ms: performance.now() - start, timings,
+    channels: ['r', 'g', 'b', 'a'].filter((c, i) => [wantR, wantG, wantB, wantA][i]), regions };
+  inputs.set(result, state);
   if (wantG && terraces.length) exactGround.set(result, g);
   else if (!wantG && canReuse && exactGround.has(previous)) exactGround.set(result, exactGround.get(previous));
   return result;

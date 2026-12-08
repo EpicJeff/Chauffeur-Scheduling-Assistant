@@ -1,9 +1,12 @@
 """Execute the lawn raster, half-float wrapper and reference samplers in Node.
 
 All driver inputs and scratch are created by run_node in the system TEMP folder.
-The timing fixture is the synthetic 110 x 100 ft yard from test_twin_yard_grass_js.
+Timing includes the owner-house fixture with the twin's generated roof/slab cover.
 """
 import sys
+import json
+import os
+import tempfile
 from pathlib import Path
 
 from twin_editor_dom import PRELUDE, run_node
@@ -67,6 +70,111 @@ function covers(plan,spread=1) {return Y.grassCovers(plan).map(p=>Y.prepared(p.p
  p.margin+(p.paver?Y.PAVER_ROOT_MARGIN:p.reach?.24*(spread-1):0)));}
 let seed=73921;
 const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
+
+// Use the same generated roof/slab inputs as the twin, not its fallback roof.
+const {buildTwin}=await import(file('static/twin/twin_generator.js'));
+const owner=input.owner;
+const ownerHouse=buildTwin(owner,{...input.kit,manifest:{}},'high',{viewing:true});
+const ownerCover=createSkyCover(owner,ownerHouse.roofSurfaces);
+const ownerWithPad=structuredClone(owner);
+// The captured owner house has no terraces. Add one isolated 10 ft test pad
+// for move/delete/hide checks, leaving the real lot and house unchanged.
+if(!ownerWithPad.site.terraces?.length)ownerWithPad.site.terraces=[{id:'edit-pad',polygon:square(65,15,10),height:2,blend:4,
+ edges:[{edge:'sharp',wall:{material:'stone',thickness_in:8,above_in:2}}]}];
+function edits(p) {
+ const pad=p.site.terraces?.[0] || {id:'edit-pad',polygon:square(65,15,10),height:2,blend:4};
+ const next=fn=>{const q=structuredClone(p);fn(q);return q;};
+ return [
+  ['pad_move',next(q=>{if(!q.site.terraces?.length)q.site.terraces=[structuredClone(pad)];q.site.terraces[0].polygon=q.site.terraces[0].polygon.map(([x,y])=>[x+2,y]);}),{}],
+  ['pad_add',next(q=>(q.site.terraces??=[]).push({...structuredClone(pad),id:'added',polygon:square(45,70,6)})),{}],
+  ['pad_delete',next(q=>{q.site.terraces=(q.site.terraces||[]).slice(1);}),{}],
+  ['paver_add',next(q=>(q.site.hardscape??=[]).push({id:'edit-path',kind:'path',points:[[38,80],[48,80]],width:3,pavers:{...PAVER_DEFAULTS}})),{}],
+  ['non_grass',next(q=>{q.site.furniture=[{id:'light',at:[2,3]}];}),{}],
+  ['hidden_toggle',p,{hiddenPads:[pad.id]}],
+  ['lot_changed',next(q=>{q.site.lot[1][0]+=1;}),{}],
+  ['lot_shape_changed',next(q=>{q.site.lot.splice(1,0,[(q.site.lot[0][0]+q.site.lot[1][0])/2,q.site.lot[0][1]+2]);}),{}],
+  ['sky_changed',p,{cover:{key:'different-sky',open:()=>.375}}],
+ ];
+}
+function medianRuns(label,fn) {
+ for(let i=0;i<2;i++)fn();
+ const runs=Array.from({length:9},fn),median=xs=>xs.sort((a,b)=>a-b)[4];
+ const result={case:label,ms:median(runs.map(r=>r.ms)),timings:Object.fromEntries(
+  ['r','g','b','a','pack'].map(c=>[c,median(runs.map(r=>r.timings[c]))]))};
+ console.log('OWNER_RASTER '+JSON.stringify(result));return result;
+}
+lawnTest('owner_house_before_or_after_timings_nine_runs_two_warmups',()=>{
+ medianRuns('full',()=>L.rasterLawn(owner,{cover:ownerCover}));
+ const previous=L.rasterLawn(ownerWithPad,{cover:ownerCover});
+ for(const [label,p,opts] of edits(ownerWithPad).filter(([n])=>['pad_move','paver_add','non_grass','hidden_toggle'].includes(n)))
+  medianRuns(label,()=>L.rasterLawn(p,{cover:ownerCover,...opts,previous}));
+});
+lawnTest('automatic_incremental_matches_full_for_synthetic_and_owner_edits',()=>{
+ for(const [label,p,cover] of [['synthetic',fixture(),createSkyCover(fixture())],['owner',ownerWithPad,ownerCover]]) {
+  const base=L.rasterLawn(p,{cover}),saved=new Uint16Array(base.data);
+  for(const [name,next,opts] of edits(p)) {
+   const inc=L.rasterLawn(next,{cover,...opts,previous:base}),full=L.rasterLawn(next,{cover,...opts});
+   assert.deepEqual(base.data,saved,'staging an edit must not mutate the live raster');
+   assert.equal(inc.data.length,full.data.length);
+   for(let k=0;k<full.data.length;k++) {
+    const c=k%4,a=THREE.DataUtils.fromHalfFloat(inc.data[k]),b=THREE.DataUtils.fromHalfFloat(full.data[k]);
+    if(c===0) {assert.ok(Math.abs(a-b)<=full.texel,`${label}/${name} R at ${k/4%full.width},${Math.floor(k/4/full.width)}: ${a} vs ${b}; regions ${JSON.stringify(inc.regions)}`);if(Math.abs(b)>full.texel)assert.equal(Math.sign(a),Math.sign(b),`${label}/${name} sign at ${k}`);}
+    else if(c===2)near(a,b,1e-3);
+    else assert.equal(inc.data[k],full.data[k],`${label}/${name} channel ${c} at ${k}`);
+   }
+   if(name==='non_grass')assert.deepEqual(inc.channels,[],label+' non-grass edit reruns no channel');
+   if(name==='sky_changed')assert.deepEqual(inc.channels,['b']);
+   if(name.startsWith('lot_'))assert.deepEqual(inc.channels,['r','g','b','a']);
+  }
+ }
+});
+lawnTest('incremental_order_in_place_edits_and_compatibility_fallbacks',()=>{
+ const p=empty(100,100);p.site.terraces=[
+  {id:'a',polygon:square(10,10,8),height:3.001,blend:4},
+  {id:'b',polygon:square(14,12,8),height:-1.234,blend:4},
+  {id:'c',polygon:square(75,75,5),height:2,blend:2}];
+ p.site.beds=[{polygon:square(45,45,5)}];
+ const cover={key:'height-sensitive',open:(x,y,z)=>Math.max(0,Math.min(1,.5+y/3))};
+ const check=(q,previous,opts={})=>{
+  const inc=L.rasterLawn(q,{cover,previous,...opts}),full=L.rasterLawn(q,{cover,...opts});
+  for(let k=0;k<full.data.length;k++) {
+   if(k%4===0)near(THREE.DataUtils.fromHalfFloat(inc.data[k]),THREE.DataUtils.fromHalfFloat(full.data[k]),full.texel);
+   else assert.equal(inc.data[k],full.data[k],`exact channel at ${k}`);
+  }
+  return inc;
+ };
+ const base=L.rasterLawn(p,{cover});
+ const reordered=structuredClone(p);
+ reordered.site.terraces.reverse();reordered.site.terraces[0].height=4;
+ check(reordered,base); // reordering unchanged layers AND editing a distant one
+ p.site.beds[0].polygon.forEach(pt=>pt[0]+=2);
+ const moved=check(p,base);assert.deepEqual(moved.channels,['r']);
+ const duplicated=structuredClone(p);duplicated.site.beds.push(structuredClone(p.site.beds[0]));
+ check(duplicated,moved);
+ const noMetadata={...moved};assert.deepEqual(check(p,noMetadata).channels,['r','g','b','a']);
+ const incompatible={...moved,origin:[999,999]};
+ assert.deepEqual(check(p,incompatible).channels,['r','g','b','a']);
+ const broad=structuredClone(p);broad.site.beds.push({polygon:square(0,0,90)});
+ assert.equal(check(broad,moved).regions.r,null,'large dirty areas fall back to full R');
+});
+lawnTest('B_scanlines_equal_scalar_cover_at_every_texel_including_porch_and_high_ground',()=>{
+ const p=fixture();
+ p.buildings[0].levels[0].outline=[[0,0],[24,0],[24,10],[10,10],[10,24],[0,24]];
+ p.buildings[0].rooms=[{id:'porch',kind:'porch',level:'L',polygon:square(0,0,8)}];
+ p.site.terraces.push({id:'above-roof',polygon:square(12,12,8),height:20,blend:5});
+ for(const [q,cover] of [[p,createSkyCover(p)],[ownerWithPad,ownerCover]]) {
+  const r=L.rasterLawn(q,{cover});
+  for(let j=0;j<r.height;j++)for(let i=0;i<r.width;i++) {
+   const x=r.origin[0]+(i+.5)*r.texel,y=r.origin[1]+(j+.5)*r.texel;
+   const g=Math.fround(groundAt(q,x,y));
+   const expected=THREE.DataUtils.toHalfFloat(cover.open(x*.3048,(g-.04)*.3048,-y*.3048));
+   assert.equal(r.data[(j*r.width+i)*4+2],expected,`B scalar at ${i},${j}`);
+  }
+  const custom=L.rasterLawn(q,{cover:{...cover,open:()=>.375}});
+  const fallback=L.rasterLawn(q,{cover:{bounds:cover.bounds,open:()=>.375}});
+  assert.deepEqual(custom.data,fallback.data,'a replaced sampler must bypass the built-in interior proof');
+ }
+});
 
 lawnTest('extent_texel_transform_and_huge_lot_cap',()=>{
  const r=L.rasterLawn(empty());
@@ -320,12 +428,17 @@ console.log(JSON.stringify(lawnResults));
 
 
 if __name__ == '__main__':
-    import json
+    os.environ.pop('HA_BASE_URL', None)
+    os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='chauffeur_lawn_')
+    sys.path.insert(0, str(ROOT))
+    from services.twin_model_bridge import assemble, flatten
+    owner = flatten(assemble(json.loads((ROOT / 'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf-8')))[0])
+    kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     code, output = run_node(PURE_DRIVER, {'root': ROOT.as_posix()})
     print(output)
     if code is None or code:
         sys.exit(code or 1)
-    code, output = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=180)
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'owner': owner, 'kit': kit}, timeout=180)
     print(output)
     if code is None:
         sys.exit(1)

@@ -370,6 +370,9 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
       porches:(b.rooms||[]).filter(r=>r.kind==='porch').map(r=>r.polygon)});
     buildings.at(-1).porchBoxes=buildings.at(-1).porches.map(poly=>[
       Math.min(...poly.map(p=>p[0])),Math.min(...poly.map(p=>p[1])),Math.max(...poly.map(p=>p[0])),Math.max(...poly.map(p=>p[1]))]);
+    // Immutable world projections for exact below-all-roofs raster spans.
+    buildings.at(-1).worldFootprint=corners.map(p=>[p[0],p[2]]);
+    buildings.at(-1).worldPorches=buildings.at(-1).porches.map(poly=>poly.map(p=>{const q=point(...p,0);return [q[0],q[2]];}));
     corners.forEach(include);
     projectedPolygons.push([pos,angle,footprint,buildings.at(-1).porches]);
     part('interior',[corners,buildings.at(-1).porches,pos,angle,base],corners);
@@ -522,6 +525,43 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
     if(y<top-EPS)return true;
   }return false;};
   const lowRoofLimit=minimumRoof-EPS;
+  // Certified closed spans in world XZ, below lowLimit. The raster can fill
+  // these without repeating inPolygon for every texel. Porch holes are cut
+  // out; rows close to vertices and span boundaries defer to scalar open().
+  // No roof-edge ramp or corner sampling approximation is involved.
+  function interiorSpans(z,visit) {
+    if(this?.open!==open)return; // A custom sampler cannot use this proof.
+    const guard=1e-7;
+    const spans=poly=>{
+      const xs=[];
+      for(let i=0,j=poly.length-1;i<poly.length;j=i++){
+        const a=poly[j],b=poly[i];
+        if(Math.abs(z-a[1])<guard)return null;
+        if((a[1]>z)!==(b[1]>z))xs.push(a[0]+(b[0]-a[0])*(z-a[1])/(b[1]-a[1]));
+      }
+      xs.sort((a,b)=>a-b);return xs;
+    };
+    for(const b of buildings){
+      if(z<b.z0||z>b.z1)continue;
+      const inside=spans(b.worldFootprint);if(!inside)continue;
+      const holes=[];let safe=true;
+      for(const poly of b.worldPorches){
+        const xs=spans(poly);if(!xs){safe=false;break;}
+        for(let i=0;i+1<xs.length;i+=2)holes.push([xs[i]-guard,xs[i+1]+guard]);
+      }
+      if(!safe)continue;
+      holes.sort((a,b)=>a[0]-b[0]);
+      for(let i=0;i+1<inside.length;i+=2){
+        let lo=inside[i]+guard;const hi=inside[i+1]-guard;
+        for(const [a,d] of holes){
+          if(d<=lo)continue;if(a>=hi)break;
+          if(a>lo)visit(lo,Math.min(a,hi),b.lowLimit);
+          lo=Math.max(lo,d);if(lo>=hi)break;
+        }
+        if(lo<hi)visit(lo,hi,b.lowLimit);
+      }
+    }
+  }
   function open(x,y,z,roofFace=false,withSlabs=true) {
     record.lowInterior=false;
     if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(z))return 0;
@@ -858,7 +898,7 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
     return {distance:covered?-best:best,top:covered?top-EPS:(best<.9&&Number.isFinite(bestTop)?bestTop-EPS:HEIGHT_NONE)};
   }
   const staticKey=JSON.stringify(staticParts),key=staticKey+'|'+JSON.stringify(dynamicParts);
-  const cover={key,staticKey,bounds,open,slabOpen,staticOpen:(x,y,z,roofFace)=>open(x,y,z,roofFace,false),interior,roofHeight,coverTop,heightField,coverSignedDistance,clipEdges:buildCoverEdges,edgeSteps:buildCoverEdgeSteps,blocked:(x,y,z)=>open(x,y,z)===0};
+  const cover={key,staticKey,bounds,open,slabOpen,staticOpen:(x,y,z,roofFace)=>open(x,y,z,roofFace,false),interior,interiorSpans,roofHeight,coverTop,heightField,coverSignedDistance,clipEdges:buildCoverEdges,edgeSteps:buildCoverEdgeSteps,blocked:(x,y,z)=>open(x,y,z)===0};
   // minimumRoof is only a lower-bound shortcut: below it every roof ray is
   // above the receiver. Changing it cannot change interior's final answer.
   // bounds encloses triangle cover, interior tops and ramps. Exceptional
