@@ -251,6 +251,57 @@ Look check (offer, outcome, "About" line, notification landing; dark/light,
 360/390), review by a different maker, capabilities entry, version bump,
 final review, plain `em.py land`.
 
+## Piece 4 — Argyle and one thing (design `argyle-home-focus.md`)
+
+### Task 14 (Gemini): mockups — done, shown 2026-12-08
+Owner: shortcuts show along the bottom while typing or speaking, reusing
+today's chips row and recent/kept tile strip (no new sheet).
+
+### Task 15 (Gemini): the calm screen
+Phone only: `static/pwa_home.js`, `static/pwa_shell.css` (Argyle home rules),
+Tailwind rebuild if template classes change. No server change.
+- Resting screen = orb + line + one thing + ask field + app icon + avatar.
+  Hidden by default: date, beat label, why row, dots, carousel peek, "you"
+  bubble row, Dismiss pill (kept as a screen-reader-only button), About bar
+  (moved into the field), chips, recent/kept strips, the recent view.
+- Shortcuts tray: the existing `.ah-chips` row and one tile strip (kept tiles
+  first with their star, then the last dismissed card, then recent) along the
+  bottom above the dock, shown while the ask field has focus or the mode is
+  listening; hidden on blur (after a tap on a chip or tile has landed) and
+  when talk ends. Tapping a tile while listening cancels the talk, then opens
+  the card. Nothing else changes about chips or tiles.
+- About in the field: while a card is up, placeholder "Ask about <title>…"
+  and an in-field × that clears the context (today's `ah-about-clear`
+  behaviour, same class). Your question stays as faint text above the
+  placeholder after sending until you type again.
+- Dismiss: swipe down or sideways on the card; next greeting candidate takes
+  its place, else orb + line only (no recent view). `PwaHome.dismissCard`
+  unchanged as an API.
+- Summary cards: the card host shows the card clipped to its head plus about
+  three rows with a soft fade (generic, no per-card rewrite); tap on a
+  non-interactive part opens the same mounted card in a bottom sheet (×,
+  swipe down, Back close it and return the node). Cards shorter than the clip
+  show whole and open nothing. Offer button stays outside the clip.
+- Suggestion: when the reply carries an offer, the line plus the offer button
+  are the one thing; the card becomes the quiet "see <title> ›" link under the
+  line that opens the sheet.
+- Listening: orb, status, transcript; tray along the bottom; Cancel/Send now
+  stay but quiet (text buttons).
+- Tests first: update `tests/test_pwa_home.py` and
+  `tests/test_pwa_argyle_home_live.py` to the new visibility rules (tray on
+  focus/listening only; About via placeholder + ×; dismiss -> next candidate
+  or bare; summary clip + sheet open/close returns the node; tile during
+  listening cancels talk). Carried nits: `trackMessageOffer` returns early
+  when `!offer || offer.outcome || !opts.messageId`; a remote error outcome
+  does not refresh today.
+- Demo shots: refresh `argyle_home*` shots in `tools/demo_capture.py`.
+
+### Task 16 (Claude): land
+Look check 390/360, light/dark, every state incl. tray on focus and while
+listening; element count; open-to-greeting no slower than 383 ms median;
+Codex review; capabilities entry; version bump; final review; plain
+`em.py land`.
+
 ## Makers
 Codex: server and adoption wiring (Tasks 2, 4, 7, 10). Gemini: the screen and
 visual work (Tasks 3, 8, 11). Claude: contracts, reviews, browser checks,
