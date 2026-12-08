@@ -71,6 +71,14 @@ def score(case, res, executed):
             return 'solved'
     else:
         tappable = bool(card or device) or any(s in message for s in ('http://', 'https://', 'tel:', 'sms:'))
+        # A tool the ask accepts (an in-app message for "text Jordan") is a real solve
+        # when it succeeded and carried the facts.
+        sent = [sig for sig, r in executed.items() if sig.split(':', 1)[0] in (case.get('ok_tools') or [])
+                and isinstance(r, dict) and r.get('status', 'success') == 'success' and not r.get('error')]
+        if sent and all(_has(' '.join(sent + [blob]), f) for f in case.get('facts') or []) and not gap:
+            return 'composed'
+        if case['want'] == 'card' and card and not gap:
+            return 'composed'  # built-in cards fill themselves on the phone; their facts are not in the reply
         if facts_ok and tappable and not gap:
             return 'composed'
         if facts_ok and not gap and case.get('facts'):
@@ -87,7 +95,7 @@ def _stub_model(prompt, tools, system):
         'what_was_asked': 'eval', 'what_was_missing': 'stub', 'kind': 'cannot'}}], '_model': 'stub'}
 
 
-def run(cases, key=None, stub=False, log=print):
+def run(cases, key=None, stub=False, log=print, pace=6, retries=2, wait=125, partial=None):
     from tools import demo_seed, demo_isolation
     data, _fake = demo_seed.seed()
     from services import storage, agent_router, argyle_gaps
@@ -109,26 +117,39 @@ def run(cases, key=None, stub=False, log=print):
         seen['executed'] = dict(kw.get('executed_results') or {})
         return record_turn(**kw)
     argyle_gaps.record_turn = capture
+    # Tools import main lazily (pushes, DMs); importing it, and pandas with it, under
+    # the frozen clock's datetime stand-ins crashes natively. Load it first.
+    import main  # noqa: F401
     rows = []
     with demo_isolation.fixed_clock(demo_seed.demo_morning()):
         for i, case in enumerate(cases):
-            seen.clear()
             member = members[case['as']]
             started = time.monotonic()
-            try:
-                res = agent_router.process_agent_request(
-                    case['ask'], source='family', acting_member=member, style_member=member,
-                    proven=True, focus_key=f'channel:eval-{i}')
-            except Exception as exc:  # a crash is a finding, not a stop
-                res = {'status': 'error', 'message': f'crash: {type(exc).__name__}: {exc}'}
-            executed = seen.get('executed') or {}
-            outcome = score(case, res, executed)
+            for attempt in range(retries + 1):
+                if attempt:
+                    # The free key's per-minute limit parks each model for 120 s.
+                    log(f"   {case['id']}: model service busy, waiting {wait}s")
+                    time.sleep(wait)
+                seen.clear()
+                try:
+                    res = agent_router.process_agent_request(
+                        case['ask'], source='family', acting_member=member, style_member=member,
+                        proven=True, focus_key=f'channel:eval-{i}-{attempt}')
+                except Exception as exc:  # a crash is a finding, not a stop
+                    res = {'status': 'error', 'message': f'crash: {type(exc).__name__}: {exc}'}
+                executed = seen.get('executed') or {}
+                outcome = score(case, res, executed)
+                if outcome != 'error' or stub:
+                    break
+            time.sleep(0 if stub else pace)
             row = dict(id=case['id'], ask=case['ask'], want=case['want'], outcome=outcome,
                        seconds=round(time.monotonic() - started, 1),
                        tools=[sig.split(':', 1)[0] for sig in executed],
                        message=str(res.get('message') or '')[:400],
                        card=bool(res.get('card')), device_action=res.get('device_action'))
             rows.append(row)
+            if partial:  # a run that dies keeps what it measured
+                Path(partial).write_text(json.dumps(rows, indent=1, default=str), encoding='utf-8')
             log(f"{i + 1:>2}/{len(cases)} {outcome:<8} {case['id']}  tools={','.join(row['tools']) or '-'}")
     return rows
 
@@ -160,6 +181,7 @@ def main(argv=None):
     ap.add_argument('--label', default='baseline')
     ap.add_argument('--only', default='', help='comma-separated case ids')
     ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--pace', type=float, default=6, help='seconds between asks (free-tier per-minute limit)')
     args = ap.parse_args(argv)
     if not args.stub and not args.key_file:
         ap.error('--key-file or --stub is required')
@@ -173,7 +195,9 @@ def main(argv=None):
     out = Path(args.out).resolve()
     folder = _isolate()
     try:
-        rows = run(cases, key=key, stub=args.stub)
+        out.mkdir(parents=True, exist_ok=True)
+        rows = run(cases, key=key, stub=args.stub, pace=args.pace,
+                   log=lambda line: print(line, flush=True), partial=out / f'{args.label}.partial.json')
     finally:
         try:
             from services import storage
