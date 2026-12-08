@@ -551,7 +551,7 @@ await test('test_drains_to_runs_get_no_pour', async () => {
 await test('test_generator_version_bumped', async () => {
   // Yard clip order changes hardscape even on plain and stair-only houses.
   // Gutter preferences and inactive pieces do not control the universal stamp.
-  assert.equal(BAKE_GENERATOR_VERSION, 'porch-beams-1');
+  assert.equal(BAKE_GENERATOR_VERSION, 'gable-skin-contact-1');
   assert.equal(keyInputs({plan:house()}).generator,BAKE_GENERATOR_VERSION);
   const stamp = building => keyInputs({plan:{buildings:[building]}}).generator;
   assert.equal(stamp({stairs:[{}]}),BAKE_GENERATOR_VERSION);
@@ -562,11 +562,11 @@ await test('test_generator_version_bumped', async () => {
   }
   for (const building of [{porch:{}}, {porches:[{}]}, {porches_detail:[{}]},
     {rooms:[{kind:'porch'}]}, {roof:{sections:[{gable_ends:{x0:'closed'}}]}}]) {
-    assert.equal(stamp(building),'porch-beams-1');
-    assert.equal(stamp({...building,stairs:[{}]}),'porch-beams-1');
+    assert.equal(stamp(building),'gable-skin-contact-1');
+    assert.equal(stamp({...building,stairs:[{}]}),'gable-skin-contact-1');
   }
   assert.equal(stamp({roof:{sections:[{gable_ends:{}}]}}),BAKE_GENERATOR_VERSION);
-  assert.equal(keyInputs({plan:input.plan}).generator,'porch-beams-1');
+  assert.equal(keyInputs({plan:input.plan}).generator,'gable-skin-contact-1');
 });
 
 await test('test_two_building_garage_under_eave_pipe_and_pour_agree', async () => {

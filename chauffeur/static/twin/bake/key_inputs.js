@@ -4,11 +4,10 @@ import { fingerprint } from './geometry_key.js';
 // generated receiving geometry changes (including changes outside atlas.js).
 export const ATLAS_VERSION = 'reach-atlas-13';
 export const ATLAS_WORKER_VERSION = 'atlas-worker-reach-13';
-export const BAKE_GENERATOR_VERSION = 'porch-beams-1';
+export const BAKE_GENERATOR_VERSION = 'gable-skin-contact-1';
 
 // The freshness fast path can reuse a persisted bake before hashing geometry.
-// One stamp for every house: yard clip order changed every house's hardscape,
-// and porch beams changed porch houses.
+// Advance the shared stamp so carried gable contact geometry is rebaked.
 const generatorStamp = () => BAKE_GENERATOR_VERSION;
 
 const hash = value => { const h = fingerprint(); h.add(JSON.stringify(value)); return h.key(); };

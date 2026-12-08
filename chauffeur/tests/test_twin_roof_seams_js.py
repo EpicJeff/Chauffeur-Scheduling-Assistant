@@ -20,10 +20,11 @@ const house=ss=>({id:'b',base:0,position:[0,0],rotation:0,
  levels:[{id:'L1',elevation:0,ceiling:10,outline:rect(0,0,22,24)}],walls:[],rooms:[],openings:[],roofs:[],
  roof:{sections:ss,flags:[],extensions:[]},porches:[],stairs:[],fixtures:[],items:[],anchors:[],lights:[]});
 async function build(b){const out=G.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{viewing:true});await out.ready;return out;}
-function pieceTriangles(out,bid,id){
+function pieceTriangles(out,bid,id,domain=null){
  const result=[];
  for(const o of out.pieces.get(`${bid}:${id}`)||[]){
   if(!o.isMesh||o.layers.isEnabled(31))continue;
+  if(domain&&o.parent?.name!==`${bid}:${domain}`)continue;
   const g=o.geometry,p=g.attributes.position,ii=g.index?.array||Array.from({length:p.count},(_,i)=>i);
   const ranges=o.userData.snapRanges?.filter(r=>r.pieceId===id)||[{start:0,count:ii.length}];
   for(const r of ranges)for(let t=r.start;t<r.start+r.count;t+=3)
@@ -100,6 +101,55 @@ await test('bay hip overhang meets the gable across the open wall',async()=>{
  const b=bay(),out=await build(b),gaps=seamGaps(out,b).filter(g=>g.roof==='bay'&&g.against==='front:gable:0');
  if(input.noCarry)assert.ok(gaps.length,'negative control must find the missing carried siding');
  else assert.deepEqual(gaps,[]);
+});
+const shallowBay=()=>{
+ const b=house([roof('front',[.004,1,22,25],{plate:10+1/12}),
+  roof('bay',[6,0,16,7/6],{kind:'hip',ridge:'y',plate:10,pitch:6})]);
+ b.levels[0].outline=[[0,1],[6,1],[6,0],[16,0],[16,1],[22,1],[22,25],[0,25]];
+ return b;
+};
+await test('shallow bay stops under the gable overhang with no backing wall',async()=>{
+ const b=shallowBay();
+ const out=await build(b),gaps=seamGaps(out,b).filter(g=>g.roof==='bay'&&g.against==='front:gable:0');
+ console.log('SHALLOW_BAY_MISSES '+gaps.length);
+ if(input.noCarry)assert.ok(gaps.length,'negative control must detect the absent shallow-bay carry');
+ else assert.deepEqual(gaps,[]);
+ const bridge=pieceTriangles(out,b.id,'front').some(tri=>tri.every(p=>Math.abs(p[2]-10)<1e-5)&&triCovers2D(tri,11,.5));
+ assert.equal(bridge,!input.noCarry,'underside joins surviving skin at y=0 to carried siding at y=1');
+});
+await test('shallow bay carries on either axis and end, with world transforms',async()=>{
+ for(const rear of [false,true])for(const transpose of [false,true]){
+  const b=shallowBay(),move=([x,y])=>{if(rear)y=26-y;return transpose?[y,x]:[x,y];};
+  b.levels[0].outline=b.levels[0].outline.map(move);
+  for(const s of b.roof.sections){
+   const corners=[move(s.rect.slice(0,2)),move(s.rect.slice(2))];
+   s.rect=[...corners[0].map((v,i)=>Math.min(v,corners[1][i])),...corners[0].map((v,i)=>Math.max(v,corners[1][i]))];
+   if(transpose)s.ridge='x';
+  }
+  b.position=[37,-14];b.rotation=31;b.base=7;
+  const out=await build(b),gaps=seamGaps(out,b).filter(g=>g.roof==='bay'&&g.against===`front:gable:${rear?1:0}`);
+  if(input.noCarry)assert.ok(gaps.length);else assert.deepEqual(gaps,[]);
+ }
+});
+await test('shallow bay roof edits keep scoped gable triangles equal to cold builds',async()=>{
+ const {structurePatch}=await import(file('static/twin/structure_patch.js'));
+ const before=shallowBay(),b=structuredClone(before);b.roof.sections[1].plate=9.97;
+ const scope=structurePatch(before,b);
+ assert.equal(scope.fallback,null);
+ for(const id of ['front','bay'])assert.ok(scope.roofs.has(id),'scope includes '+id);
+ const cold=await build(b),warm=G.buildStructurePatch({buildings:[b],site:{},materials:{}},b,scope,{materials:{}},'low',{viewing:true});
+ await warm.ready;
+ for(const id of ['front','bay'])assert.deepEqual(pieceTriangles(warm,b.id,id),pieceTriangles(cold,b.id,id),'cold/patch '+id);
+});
+await test('shallow bay gable window patches retain the closing strip and underside',async()=>{
+ const b=shallowBay();b.openings=[{id:'window',section:'front',gable:'front',x:11,width:2,sill:3,head:5,kind:'window'}];
+ const p={buildings:[b],site:{},materials:{}},cold=await build(b);
+ for(const openingRoofContext of [null,cold.buildings.get(b.id).model.openingRoofContexts.get(b.id)]){
+  const warm=G.buildOpeningPatch(p,b,[],{materials:{}},'low',{viewing:true,gableSections:new Set(['front']),openingRoofContext});
+  await warm.ready;
+  for(const domain of ['gableFull','gableCut'])
+   assert.deepEqual(pieceTriangles(warm,b.id,'front',domain),pieceTriangles(cold,b.id,'front',domain),'cold/opening-patch '+domain);
+ }
 });
 await test('shed against a taller wall is closed',async()=>{
  const b=house([roof('shed',[0,0,8,12],{kind:'shed',low_side:'x1',pitch:3,plate:8,overhang:0,

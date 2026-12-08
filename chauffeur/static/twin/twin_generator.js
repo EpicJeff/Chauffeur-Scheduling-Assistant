@@ -1458,13 +1458,18 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const storeyPositions = new Map();
       if (openingRoofContext && openingRoofContext.key === ctxKey) {
         envelope = openingRoofContext.envelope;
+        roofLayers = openingRoofContext.roofLayers;
         for (const [lid, pos] of openingRoofContext.storeyPositions) storeyPositions.set(lid, pos);
       } else {
         floorCutters = roofFloorCutters(b);
         interior = roofInteriors(ordered, floorCutters);
         yield 'roof-envelope';
         envelope = roofEnvelope(sections, { materialKey: roofIdentity, interior }).walled;
+        const cuts = sections.map(s => ordered.filter(l => l.elevation >= s.plate)
+          .flatMap(l => floorCutters.get(l.id)));
+        roofLayers = roofEnvelope(sections, { retainLower: true, exclude: cuts, materialKey: roofIdentity, interior }).walled;
       }
+      allRoofLayers = roofLayers;
       for (const l of neededLevels) {
         const own = sections.filter(s => roofInStorey(s, l));
         let positions = storeyPositions.get(l.id);
@@ -1477,7 +1482,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           ceilingSections: sections.filter(s => s.plate > l.elevation + .5),
           positions, sectionPositions: new Map() });
       }
-      openingRoofContexts.set(b.id, { key: ctxKey, envelope, storeyPositions });
+      openingRoofContexts.set(b.id, { key: ctxKey, envelope, roofLayers, storeyPositions });
     } else if (!childrenOnly) {
     // Triangulate concave floor outlines into convex roof cutters. A floor at
     // the roof's plate also occupies the space above that roof (e.g. L2).
@@ -1549,7 +1554,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         positions: new Float32Array([...roofEnvelope(own).walled.positions, ...envelope.positions]),
         sectionPositions: new Map() });
     }
-    openingRoofContexts.set(b.id, { key: roofContextKey(), envelope,
+    openingRoofContexts.set(b.id, { key: roofContextKey(), envelope, roofLayers,
       storeyPositions: new Map([...storeyRoofs].map(([lid, entry]) => [lid, entry.positions])) });
     }
     let activePiece = null, activeSurface = null;
@@ -2161,7 +2166,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (endKind(section, `${section.ridge}${i}`) === 'hip' ||
             (w.from[axis] - end) * (w.to[axis] - end) >= -1e-8) return [];
         if (!gableContacts.has(section)) gableContacts.set(section,
-          gableEnds(sections, index, (roofLevel(section) || first).elevation + .5));
+          gableEnds(sections, index, (roofLevel(section) || first).elevation + .5, roofLayers));
         const positions = gableContacts.get(section), polygons = [];
         for (let j = 0; j < positions.length; j += 9) {
           if (![0, 3, 6].every(k => Math.abs(positions[j + k + axis] - end) < 1e-5)) continue;
@@ -2323,7 +2328,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             .filter(([low, high]) => high > low + 1e-8));
         }
         if (!released.length) continue;
-        carry ??= gableContacts.get(section) ?? gableEnds(sections, gable.section, (roofLevel(section) || first).elevation + .5);
+        carry ??= gableContacts.get(section) ?? gableEnds(sections, gable.section, (roofLevel(section) || first).elevation + .5, roofLayers);
         const endPositions = [];
         for (let i = 0; i < carry.length; i += 9) if (Math.abs(carry[i + axis] - end) < 1e-4) {
           for (const [low, high] of released) {

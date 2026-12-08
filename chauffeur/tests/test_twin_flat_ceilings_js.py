@@ -1135,7 +1135,7 @@ registerHooks({resolve(spec,ctx,next){
  if(!url.endsWith('?ceiling-probe'))return next(url,ctx);
  const result=next(url.slice(0,-14),ctx);
  let source=result.source.replace('if (!o.isMesh ||', "if (!o.isMesh || o.userData.part === 'ceiling' ||");
- const anchor="    const allEnvelope = combinedRoof('visibleRoof'), allRoofLayers = combinedRoof('roofLayers');";
+ const anchor="    allEnvelope = combinedRoof('visibleRoof'); allRoofLayers = combinedRoof('roofLayers');";
  assert.ok(source.includes(anchor));
  source=source.replace(anchor,anchor+'\n    globalThis.__ceilingRoofProbe(b, allRoofLayers, allSections);');
  source=source.replace('      use(piece, pieceKind, fallbackId);', '      globalThis.__ceilingInputProbe?.(b, piece, level, supports, flatZ, floorZ, cuts);\n      use(piece, pieceKind, fallbackId);');
