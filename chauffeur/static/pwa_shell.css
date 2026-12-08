@@ -265,7 +265,7 @@ html[data-audience="adult"] #pwa-more-container { padding: 12px 20px 28px; color
 html[data-audience="adult"] #pwa-more-title { font-size: 34px; font-weight: 700; letter-spacing: -.03em; color: var(--pwa-ink); }
 html[data-audience="adult"] .pwa-directory > .pwa-muted { font-size: 16px; line-height: 1.45; color: var(--pwa-msg-muted); }
 html[data-audience="adult"] .pwa-directory-search { margin: 18px 0 14px; }
-html[data-audience="adult"] .pwa-directory-search input { min-width: 0; min-height: 44px; margin: 0; padding: 10px 14px; border: 0; border-radius: 12px; background: var(--pwa-msg-soft); color: var(--pwa-ink); font-size: 15px; }
+html[data-audience="adult"] .pwa-directory-search input { min-width: 0; min-height: 44px; margin: 0; padding: 10px 14px; border: 0; border-radius: 12px; background: var(--pwa-msg-soft); color: var(--pwa-ink); font-size: 16px; }
 html[data-audience="adult"] .pwa-directory-search input::placeholder { color: var(--pwa-msg-muted); }
 html[data-audience="adult"] #pwa-search-empty { color: var(--pwa-msg-muted); }
 html[data-audience="adult"] .pwa-feature:has(> .pwa-feature-icon) { display: flex; flex-direction: row; align-items: center; gap: 14px; padding: 10px 0; min-height: 56px; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--pwa-ink); }
@@ -440,7 +440,7 @@ html[data-audience="adult"] .pwa-msg-title { font-size: 34px; font-weight: 700; 
 html[data-audience="adult"] #messages-container :is(#messages-add-moment, #messages-new-chat) { width: 36px; height: 36px; min-height: 36px; padding: 0; border: 0; border-radius: 50%; background: var(--pwa-msg-soft); color: var(--pwa-ink); align-items: center; justify-content: center; flex-shrink: 0; }
 html[data-audience="adult"] #messages-new-chat > span { display: none; }
 html[data-audience="adult"] .pwa-conversation-search { order: 1; margin: 8px 20px 14px; flex-shrink: 0; }
-html[data-audience="adult"] .pwa-conversation-search input { width: 100%; min-width: 0; border: 0; border-radius: 12px; background: var(--pwa-msg-soft); color: var(--pwa-ink); padding: 10px 14px; font-size: 15px; }
+html[data-audience="adult"] .pwa-conversation-search input { width: 100%; min-width: 0; border: 0; border-radius: 12px; background: var(--pwa-msg-soft); color: var(--pwa-ink); padding: 10px 14px; font-size: 16px; }
 html[data-audience="adult"] .pwa-conversation-search input::placeholder { color: var(--pwa-msg-faint); }
 html[data-audience="adult"] #channel-list { order: 3; padding: 0 0 16px; min-width: 0; }
 html[data-audience="adult"] #channel-list > * { margin: 0; }
@@ -1722,7 +1722,7 @@ html[data-audience="adult"] #pwa-home .ah-input {
   border: 0;
   background: transparent;
   color: var(--pwa-ink);
-  font-size: 15px;
+  font-size: 16px;
   padding: 8px 0;
   outline: none;
   white-space: nowrap;
@@ -1732,7 +1732,7 @@ html[data-audience="adult"] #pwa-home .ah-input {
 html[data-audience="adult"] #pwa-home .ah-composer.has-asked .ah-input {
   height: 50px;
   padding: 20px 0 4px;
-  font-size: 14.5px;
+  font-size: 16px;
 }
 html[data-audience="adult"] #pwa-home .ah-input::placeholder {
   color: var(--pwa-msg-muted);
@@ -2476,4 +2476,10 @@ html[data-audience="adult"] #pwa-home.ah-kb-open .ah-answer-card-frame {
 }
 html[data-audience="adult"] #pwa-home.ah-kb-open .ah-summary-host {
   max-height: 168px;
+}
+
+/* iOS zooms the page when a text field under 16px takes focus. Text fields stay
+   at 16px or more on iOS; pinch zoom is untouched. */
+@supports (-webkit-touch-callout: none) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), textarea, select { font-size: max(16px, 1em); }
 }

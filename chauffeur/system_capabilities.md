@@ -1,6 +1,14 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1068 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1069 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1069 (2026-12-08, browser-checked in Chromium on demo data, NOT device-verified on iOS): typing to Argyle no longer zooms the page on iPhone.**
+
+Design `docs/design/argyle-acts-and-orb.md` (piece 1 of 3; plan `docs/design/argyle-acts-and-orb-plan.md`).
+
+- **Cause.** iOS Safari zooms the page when a text field under 16px takes focus. The Argyle home ask field was 15px (14.5px with the asked line above it); the directory and conversation search fields were 15px.
+- **Fix.** Those fields are 16px, and an iOS-only guard (`@supports (-webkit-touch-callout: none)`) keeps every other PWA text field at `max(16px, 1em)`. No viewport lock: pinch zoom still works.
+- **Tests:** `test_pwa_input_zoom.py` (no PWA text-field rule under 16px, guard present), `test_pwa_argyle_home_live.py` (ask field computes to 16px).
 
 **v2.499.1068 (2026-12-08, browser-checked in Chromium on demo data at 390 and 360, light and dark, NOT device-verified): Argyle and one thing. Argyle home rests on the orb, Argyle's line, at most one card or suggestion, and the ask field; everything else comes up while typing or speaking.**
 
