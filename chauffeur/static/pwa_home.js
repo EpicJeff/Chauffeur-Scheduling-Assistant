@@ -41,8 +41,10 @@
     let replyId = null;
     let replyCardJson = null;
     let timer = null;
-    let sending = false;
+    let activeSendTurn = null;
+    let dmTurn = null;
     let streamPending = false;
+    let speechNote = '';
     let voiceLive = false;
     let talkPending = false;
     let voiceState = 'idle';
@@ -219,11 +221,17 @@
         return false;
     }
 
+    function houseSegmentFor(card, params) {
+        const seg = params && params.segment;
+        if (card === 'chores' && seg === 'available') return 'open';
+        return seg;
+    }
+
     function openCardInApp(card, params) {
         const meta = cardMeta(card);
         openFullApp(meta.view);
         if (meta.screen && typeof window.pwaOpenHouseScreen === 'function') {
-            window.pwaOpenHouseScreen(meta.screen, params && params.segment);
+            window.pwaOpenHouseScreen(meta.screen, houseSegmentFor(card, params));
         }
     }
 
@@ -291,7 +299,7 @@
             sub.textContent = cardTileMeta(entry);
             copy.append(name, sub);
             tile.append(ic, copy);
-            tile.addEventListener('click', () => showCatalogAnswer({
+            tile.addEventListener('click', () => selectCatalogCard({
                 card: entry.card,
                 params: entry.params,
                 title: entry.title,
@@ -331,6 +339,19 @@
         renderRecentStrips();
     }
 
+    function greetingWhyReason(candidate) {
+        if (!candidate) return 'your day';
+        const why = String(candidate.why || '');
+        if (why.startsWith("You're on the road to ")) return 'drive underway';
+        const soonMatch = /^Leave in (.+?) for /.exec(why);
+        if (soonMatch) return `drive in ${soonMatch[1]}`;
+        if (candidate.card === 'needs_you') return 'waiting on your yes';
+        if (candidate.card === 'drive') return 'drive coming up';
+        if (candidate.card === 'next_thing') return 'next up today';
+        if (candidate.card === 'day') return 'your day';
+        return cardMeta(candidate.card).title.toLowerCase();
+    }
+
     function renderGreeting() {
         if (!root) return;
         const { rows, needs, clockOpts } = collectBriefInputs();
@@ -352,7 +373,7 @@
             ? pwaGreeting(now.getHours(), me && me.name)
             : { word: 'Hello', first: (me && me.name ? me.name.split(/\s+/)[0] : 'there') };
         q('.ah-greeting-line').textContent = summary || active.why || `${greet.word}, ${greet.first}.`;
-        q('.ah-why-text').textContent = `Why this card: ${active.why}`;
+        q('.ah-why-text').textContent = `Why: ${greetingWhyReason(active)}`;
 
         const hint = q('.ah-runner-hint');
         const peek = q('.ah-carousel-peek');
@@ -402,6 +423,28 @@
         }
     }
 
+    function retireDmTurn() {
+        clearTimeout(timer);
+        timer = null;
+        activeSendTurn = null;
+        dmTurn = null;
+        streamPending = false;
+        replyId = null;
+        replyCardJson = null;
+    }
+
+    function syncSpeechStatus() {
+        const el = q('.ah-speech-status');
+        if (!el) return;
+        el.textContent = speechNote;
+        el.hidden = !speechNote;
+    }
+
+    function clearSpeechStatus() {
+        speechNote = '';
+        syncSpeechStatus();
+    }
+
     function clearAnswerArea() {
         unmountCard();
         q('.ah-you-row').hidden = true;
@@ -415,6 +458,17 @@
         q('.ah-bubble-kicker').textContent = '';
         q('.ah-bubble-body').textContent = '';
         q('.ah-bubble-link').hidden = true;
+        syncSpeechStatus();
+    }
+
+    function selectCatalogCard(opts) {
+        retireDmTurn();
+        turn++;
+        clearSpeechStatus();
+        if (voiceLive && window.ChauffeurPhoneVoice) window.ChauffeurPhoneVoice.stop(false);
+        voiceLive = false;
+        talkPending = false;
+        showCatalogAnswer(opts);
     }
 
     function showCatalogAnswer({ card, params, title, prompt, beatText }) {
@@ -481,6 +535,9 @@
 
     function dismissCurrentCard() {
         if (activeCard) lastDismissed = activeCard;
+        retireDmTurn();
+        turn++;
+        clearSpeechStatus();
         unmountCard();
         activeCard = null;
         delete root.dataset.activeCard;
@@ -492,7 +549,7 @@
         }
     }
 
-    function setVoiceUi(name, label) {
+    function setVoiceUi(name, label, { preserveAnswer = false } = {}) {
         if (!root) return;
         voiceState = name;
         root.dataset.voice = name;
@@ -519,7 +576,14 @@
         } else if (name === 'speaking') {
             if (mode === 'listening') setMode('answer');
         } else if (name === 'error') {
-            showBubbleAnswer({ prompt: q('.ah-caption').textContent || '', kicker: 'Argyle', body: text || OFFLINE_TEXT, showOpenLink: false });
+            if (preserveAnswer) {
+                if (mode === 'listening') setMode('answer');
+                speechNote = 'Speech is unavailable.';
+                syncSpeechStatus();
+            } else {
+                clearSpeechStatus();
+                showBubbleAnswer({ prompt: q('.ah-caption').textContent || '', kicker: 'Argyle', body: text || OFFLINE_TEXT, showOpenLink: false });
+            }
         } else if (name === 'idle' && mode === 'listening') {
             if (recent.length) setMode('recent');
             else { setMode('greeting'); renderGreeting(); }
@@ -551,14 +615,14 @@
         return channels.get(owner);
     }
 
-    async function ensureChannel() {
+    async function ensureChannel(reqTurn = null) {
         const owner = currentId(), gen = epoch;
         try {
             const ch = await ensureDm(owner);
             if (live(gen)) channelId = ch.id;
             return ch.id;
         } catch (err) {
-            if (live(gen)) {
+            if (live(gen) && (reqTurn === null || reqTurn === turn)) {
                 const text = err && err.refused ? err.message : OFFLINE_TEXT;
                 showBubbleAnswer({ prompt: q('.ah-you').textContent, kicker: 'Argyle', body: text, showOpenLink: false });
             }
@@ -568,11 +632,12 @@
 
     async function sendToArgyle(text) {
         const body = String(text || '').trim();
-        if (!opened || !body || sending) return;
+        if (!opened || !body || activeSendTurn !== null) return;
         const gen = epoch, reqTurn = ++turn;
         if (voiceLive && window.ChauffeurPhoneVoice) window.ChauffeurPhoneVoice.stop(false);
         voiceLive = false;
         talkPending = false;
+        clearSpeechStatus();
         clearAnswerArea();
         setMode('answer');
         q('.ah-you').textContent = body;
@@ -580,13 +645,17 @@
         q('.ah-beat').hidden = false;
         q('.ah-beat-label').textContent = 'Argyle';
         q('.ah-beat-text').textContent = 'Thinking…';
-        sending = true;
+        clearTimeout(timer);
+        timer = null;
+        activeSendTurn = reqTurn;
+        dmTurn = reqTurn;
+        streamPending = false;
         replyId = null;
         replyCardJson = null;
-        clearTimeout(timer);
-        const ch = channelId || await ensureChannel();
+        const ch = channelId || await ensureChannel(reqTurn);
         if (!ch || !live(gen) || reqTurn !== turn) {
-            if (live(gen) && reqTurn === turn) sending = false;
+            if (activeSendTurn === reqTurn) activeSendTurn = null;
+            if (dmTurn === reqTurn) dmTurn = null;
             return;
         }
         try {
@@ -605,7 +674,7 @@
             if (!live(gen) || reqTurn !== turn) return;
             afterId = msg.id;
             timer = setTimeout(() => {
-                if (live(gen) && reqTurn === turn && sending === false && replyId === null) {
+                if (live(gen) && reqTurn === turn && dmTurn === reqTurn && activeSendTurn === null && replyId === null) {
                     showBubbleAnswer({
                         prompt: body,
                         kicker: 'Argyle',
@@ -617,6 +686,7 @@
         } catch (err) {
             if (live(gen) && reqTurn === turn) {
                 streamPending = false;
+                if (dmTurn === reqTurn) dmTurn = null;
                 showBubbleAnswer({
                     prompt: body,
                     kicker: 'Argyle',
@@ -625,24 +695,24 @@
                 });
             }
         } finally {
+            if (activeSendTurn === reqTurn) activeSendTurn = null;
             if (live(gen) && reqTurn === turn) {
-                sending = false;
                 if (streamPending) { streamPending = false; pull(); }
             }
         }
     }
 
     async function pull({ voiceReply = false } = {}) {
-        if (!opened || !channelId) return;
+        if (!opened || !channelId || dmTurn === null || dmTurn !== turn) return;
         const voicePending = () => !voiceReply && voiceLive && ['starting', 'listening', 'thinking'].includes(voiceState);
         if (voicePending()) return;
-        if (sending) { streamPending = true; return; }
+        if (activeSendTurn !== null) { streamPending = true; return; }
         const gen = epoch, reqTurn = turn, ch = channelId;
         try {
             const res = await fetch(base() + 'api/channels/' + ch + '/messages?limit=20');
             if (!res.ok) throw new Error('read failed');
             const messages = await res.json();
-            if (!live(gen) || reqTurn !== turn || voicePending()) return;
+            if (!live(gen) || reqTurn !== turn || dmTurn !== reqTurn || voicePending()) return;
             const msg = newestReply(messages, afterId);
             if (!msg) return;
             const cardJson = JSON.stringify(msg.card || null);
@@ -671,7 +741,7 @@
                 window.refreshTodaySurfaces?.(true);
             }
         } catch (_) {
-            if (live(gen) && reqTurn === turn) {
+            if (live(gen) && reqTurn === turn && dmTurn === reqTurn) {
                 showBubbleAnswer({ prompt: q('.ah-you').textContent || '', kicker: 'Argyle', body: OFFLINE_TEXT, showOpenLink: false });
             }
         }
@@ -683,10 +753,7 @@
         if (root) q('.ah-input').value = '';
         const match = typeof pwaCardMatch === 'function' ? pwaCardMatch(clean) : null;
         if (match && match.card) {
-            clearTimeout(timer);
-            timer = null;
-            turn++;
-            showCatalogAnswer({
+            selectCatalogCard({
                 card: match.card,
                 params: match.params || {},
                 title: cardLabel(match.card, match.params),
@@ -699,16 +766,21 @@
     }
 
     async function startTalk() {
-        if (!opened || sending || !window.ChauffeurPhoneVoice) return;
+        if (!opened || activeSendTurn !== null || !window.ChauffeurPhoneVoice) return;
         q('.ah-input').blur();
+        retireDmTurn();
+        clearSpeechStatus();
         talkPending = true;
         q('.ah-caption').hidden = true;
         q('.ah-caption').textContent = '';
         setVoiceUi('starting');
         const gen = epoch, reqTurn = ++turn;
+        dmTurn = reqTurn;
+        let answered = false;
         const currentVoice = () => live(gen) && reqTurn === turn;
-        const ch = channelId || await ensureChannel();
+        const ch = channelId || await ensureChannel(reqTurn);
         if (!ch || !currentVoice() || !talkPending) {
+            if (dmTurn === reqTurn) dmTurn = null;
             if (currentVoice()) {
                 talkPending = false;
                 window.ChauffeurPhoneVoice?.releaseAudioContext?.();
@@ -729,7 +801,11 @@
             } catch (_) { /* continue voice turn */ }
         }
         await anchorVoice();
-        if (!currentVoice() || !talkPending) { voiceLive = false; return; }
+        if (!currentVoice() || !talkPending) {
+            voiceLive = false;
+            if (dmTurn === reqTurn) dmTurn = null;
+            return;
+        }
         talkPending = false;
         const host = {
             status(label, name) {
@@ -739,7 +815,7 @@
                     setVoiceUi('idle');
                 } else if (name === 'error') {
                     voiceLive = false;
-                    setVoiceUi('error', label);
+                    setVoiceUi('error', label, { preserveAnswer: answered || replyId !== null });
                 } else {
                     voiceLive = true;
                     setVoiceUi(name, label);
@@ -754,6 +830,7 @@
             },
             reply(text) {
                 if (!currentVoice()) return;
+                answered = true;
                 showBubbleAnswer({ prompt: q('.ah-caption').textContent || '', kicker: 'Argyle', body: text, showOpenLink: true });
                 pull({ voiceReply: true });
             },
@@ -768,6 +845,7 @@
         if (!opened) return;
         if (talkPending) {
             talkPending = false;
+            if (dmTurn === turn) dmTurn = null;
             setVoiceUi('idle');
             return;
         }
@@ -778,7 +856,9 @@
         if (!opened) return;
         talkPending = false;
         voiceLive = false;
+        retireDmTurn();
         turn++;
+        clearSpeechStatus();
         window.ChauffeurPhoneVoice?.stop?.(false);
         setVoiceUi('idle');
     }
@@ -851,6 +931,7 @@
             + '<p class="ah-bubble-body" role="status"></p>'
             + '<button type="button" class="ah-bubble-link" hidden><span>Open in the app</span><span aria-hidden="true">›</span></button>'
             + '</article>'
+            + '<p class="ah-speech-status" role="status" hidden></p>'
             + '<div class="ah-answer-recent" hidden>'
             + '<p class="ah-section-kicker"><span>Recent cards</span><span class="ah-recent-count"></span></p>'
             + '<div class="ah-recent-strip" role="list" aria-label="Recent cards"></div>'
@@ -981,7 +1062,7 @@
             if (!lastDismissed) return;
             const item = lastDismissed;
             lastDismissed = null;
-            showCatalogAnswer({
+            selectCatalogCard({
                 card: item.card,
                 params: item.params,
                 title: item.title,
@@ -1056,10 +1137,8 @@
         epoch++;
         turn++;
         greetingIdx = 0;
-        clearTimeout(timer);
-        timer = null;
-        sending = false;
-        streamPending = false;
+        retireDmTurn();
+        clearSpeechStatus();
         voiceLive = false;
         talkPending = false;
         voiceState = 'idle';
@@ -1086,10 +1165,8 @@
         opened = false;
         epoch++;
         turn++;
-        clearTimeout(timer);
-        timer = null;
-        sending = false;
-        streamPending = false;
+        retireDmTurn();
+        clearSpeechStatus();
         talkPending = false;
         if (voiceLive) window.ChauffeurPhoneVoice?.stop?.(false);
         voiceLive = false;
@@ -1151,6 +1228,6 @@
         isEnabled,
         recent: () => recent.slice(),
         pull,
-        onStream(ch) { if (opened && ch === channelId) return pull(); },
+        onStream(ch) { if (opened && ch === channelId && dmTurn !== null && dmTurn === turn) return pull(); },
     };
 })();

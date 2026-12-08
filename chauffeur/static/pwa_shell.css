@@ -1249,6 +1249,12 @@ html[data-audience="adult"] #pwa-home .ah-bubble-link {
   cursor: pointer;
 }
 html[data-audience="adult"] #pwa-home .ah-bubble-link span:last-child { font-size: 19px; line-height: 1; }
+html[data-audience="adult"] #pwa-home .ah-speech-status {
+  margin: 10px 4px 0;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--pwa-msg-muted);
+}
 html[data-audience="adult"] #pwa-home .ah-answer-recent { margin-top: 20px; }
 html[data-audience="adult"] #pwa-home .ah-section-kicker {
   display: flex;

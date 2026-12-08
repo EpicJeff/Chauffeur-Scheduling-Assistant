@@ -46,22 +46,27 @@ from pwa_pure import STATIC, check  # noqa: E402
 MODULE = os.path.join(STATIC, 'pwa_home.js')
 CARDS_MOD = os.path.join(STATIC, 'pwa_cards.js')
 SHELL_MOD = os.path.join(STATIC, 'pwa_shell.js')
+NAV_MOD = os.path.join(STATIC, 'pwa_nav.js')
+HOUSE_MOD = os.path.join(STATIC, 'pwa_household.js')
 SCRATCH = tempfile.mkdtemp(prefix='chauffeur_pwa_home_run_')
 
 HARNESS = r"""
 const fs = require('fs');
 const vm = require('vm');
 const { JSDOM, VirtualConsole } = require('jsdom');
-const [,, homePath, cardsPath, shellPath, casesPath] = process.argv;
+const [,, homePath, cardsPath, shellPath, navPath, housePath, casesPath] = process.argv;
 const cases = JSON.parse(fs.readFileSync(casesPath, 'utf8'));
 const homeSrc = fs.existsSync(homePath) ? fs.readFileSync(homePath, 'utf8') : null;
 const cardsSrc = fs.readFileSync(cardsPath, 'utf8');
 const shellSrc = fs.readFileSync(shellPath, 'utf8');
+const navSrc = fs.readFileSync(navPath, 'utf8');
+const houseSrc = fs.readFileSync(housePath, 'utf8');
 
 const HTML = '<!doctype html><html data-audience="adult" data-theme="light"><body>'
   + '<header><span id="pwa-header-date"></span><button id="pwa-identity"></button></header>'
   + '<div id="pwa-covered">'
   + '<div id="myday-container"><div id="myday-content"><div class="pwa-brief-day"></div></div></div>'
+  + '<div id="chores-container"><div id="house-cards"></div><div id="house-anchors"></div><div id="chores-content"></div></div>'
   + '<section id="pwa-more-container" hidden><h2 id="pwa-more-title">More</h2>'
   + '<input id="pwa-feature-search"><div id="pwa-feature-list"></div><p id="pwa-search-empty" hidden></p></section>'
   + '</div>'
@@ -109,13 +114,20 @@ function makeFetch(ctx) {
       return res(200, { argyle_home: !!(body && body.on) });
     }
     if (method === 'POST' && call.url === 'ingress/api/channels/dm') {
+      if (ctx.deferDm) {
+        await new Promise(resolve => { ctx.dmWaiters.push(resolve); });
+      }
       if (ctx.dmStatus === 500) return res(500, { detail: 'server down' });
       return res(200, { id: 'dm_argyle', kind: 'dm', member_ids: ['parent', 'argyle'] });
     }
     if (method === 'POST' && call.url === 'ingress/api/channels/dm_argyle/messages') {
-      if (ctx.postStatus === 503) return res(503, { detail: 'down' });
       ctx.msgSeq += 1;
-      return res(200, { id: 'u' + ctx.msgSeq, sender_member_id: body && body.sender_member_id, body: body && body.body });
+      const seq = ctx.msgSeq;
+      if (ctx.deferPost) {
+        await new Promise(resolve => { ctx.postWaiters.push({ seq, body: body && body.body, resolve }); });
+      }
+      if (ctx.postStatus === 503) return res(503, { detail: 'down' });
+      return res(200, { id: 'u' + seq, sender_member_id: body && body.sender_member_id, body: body && body.body });
     }
     if (method === 'GET' && call.url === 'ingress/api/channels/dm_argyle/messages?limit=20') {
       return res(200, ctx.messages);
@@ -130,6 +142,7 @@ function fresh(opts = {}) {
     mounts: [], restores: [], starts: [], stops: [], dones: 0, host: null,
     offline: false, dmStatus: 200, postStatus: 200, messages: [], msgSeq: 0,
     refreshes: 0, renderCards: [],
+    deferDm: false, dmWaiters: [], deferPost: false, postWaiters: [],
   };
   current = ctx;
   const vc = new VirtualConsole();
@@ -187,6 +200,33 @@ function fresh(opts = {}) {
 
   new vm.Script(cardsSrc, { filename: 'pwa_cards.js' }).runInContext(vmc);
   new vm.Script(shellSrc, { filename: 'pwa_shell.js' }).runInContext(vmc);
+  if (opts.realHousehold) {
+    w.pwaAllowed = () => true;
+    w.chfFeatureOn = () => true;
+    w.todayStr = () => '2026-12-08';
+    w.upcomingWindows = () => [];
+    w.pwaClock = () => '3:00 PM';
+    w.mfEscape = s => String(s || '');
+    w.presenceCircle = () => '<span></span>';
+    const chores = opts.chores || [];
+    w.choresMine = () => chores.filter(c => c.state === 'claimed' && c.claimed_by === (opts.memberId || 'parent'));
+    w.choresAvailable = () => chores.filter(c => c.state === 'open');
+    w.choresToCheck = () => chores.filter(c => c.state === 'done');
+    new vm.Script(
+      `pwaChoresOwner = ${JSON.stringify(opts.memberId || 'parent')};
+       let choresData = ${JSON.stringify(chores)};
+       let rewardsData = [];
+       let redemptionsData = [];
+       let householdTasksData = [];
+       let houseLists = [];
+       let houseActiveListId = null;
+       let houseRevealListsOnly = false;
+       let practiceWindows = [];`,
+      { filename: 'household-globals.js' }
+    ).runInContext(vmc);
+    new vm.Script(navSrc, { filename: 'pwa_nav.js' }).runInContext(vmc);
+    new vm.Script(houseSrc, { filename: 'pwa_household.js' }).runInContext(vmc);
+  }
   if (homeSrc === null) throw new Error('static/pwa_home.js is missing, window.PwaHome undefined');
   try { new vm.Script(homeSrc, { filename: 'pwa_home.js' }).runInContext(vmc); }
   catch (e) { throw new Error('static/pwa_home.js threw on load: ' + String(e && e.stack || e)); }
@@ -564,6 +604,313 @@ const RUN = {
     };
     return { offRes, kidRes, errors: off.ctx.errors.concat(kid.ctx.errors) };
   },
+
+  async instant_or_recent_card_during_pending_send() {
+    // 1A: Instant chip while DM is being established
+    const a = fresh();
+    a.ctx.deferDm = true;
+    a.w.PwaHome.open();
+    await flush();
+    const chipA = name => Array.from(a.w.document.querySelectorAll('#pwa-home .ah-chip'))
+      .find(b => b.textContent.trim() === name);
+    a.w.PwaHome.ask('Will it rain today?');
+    await flush();
+    const dmWaitersBeforeChip = a.ctx.dmWaiters.length;
+    chipA('My day').click();
+    await flush();
+    // Release old DM promise
+    a.ctx.deferDm = false;
+    while (a.ctx.dmWaiters.length) a.ctx.dmWaiters.shift()();
+    await flush();
+    // Subsequent unmatched ask must post; old ask must NOT have posted
+    a.w.PwaHome.ask('Did Pip bring cleats?');
+    await flush();
+    const postsA = a.ctx.calls.filter(c => c.method === 'POST' && /\/messages$/.test(c.url))
+      .map(c => c.body && c.body.body);
+    // Voice start must not be refused afterwards
+    a.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    const voiceStartsA = a.ctx.starts.length;
+
+    // 1B: Instant chip while message POST is pending (including overlapping new ask before old POST settles)
+    const b = fresh();
+    b.w.PwaHome.open();
+    await flush();
+    const chipB = name => Array.from(b.w.document.querySelectorAll('#pwa-home .ah-chip'))
+      .find(el => el.textContent.trim() === name);
+    b.ctx.deferPost = true;
+    b.w.PwaHome.ask('First question');
+    await flush();
+    const pendingBeforeChip = b.ctx.postWaiters.length;
+    chipB('My day').click();
+    await flush();
+    // Start a second unmatched ask BEFORE the first POST settles (tests request-owned cleanup)
+    b.w.PwaHome.ask('Second question');
+    await flush();
+    const pendingAfterSecond = b.ctx.postWaiters.length;
+    // Resolve the OLD first POST while the second is still pending
+    if (b.ctx.postWaiters.length) b.ctx.postWaiters.shift().resolve();
+    await flush();
+    // While second POST is still pending, a third ask should still be blocked until second finishes
+    b.w.PwaHome.ask('Should wait');
+    await flush();
+    const pendingWhileSecondActive = b.ctx.postWaiters.length;
+    // Now resolve the second POST; a third ask should succeed
+    b.ctx.deferPost = false;
+    while (b.ctx.postWaiters.length) b.ctx.postWaiters.shift().resolve();
+    await flush();
+    b.w.PwaHome.ask('Third question');
+    await flush();
+    const postsB = b.ctx.calls.filter(c => c.method === 'POST' && /\/messages$/.test(c.url))
+      .map(c => c.body && c.body.body);
+    b.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    const voiceStartsB = b.ctx.starts.length;
+
+    // 1C: Recent card tile clicked while message POST is pending
+    const c = fresh();
+    c.w.PwaHome.open();
+    await flush();
+    const chipC = name => Array.from(c.w.document.querySelectorAll('#pwa-home .ah-chip'))
+      .find(el => el.textContent.trim() === name);
+    chipC('Lists').click();
+    await flush();
+    c.ctx.deferPost = true;
+    c.w.PwaHome.ask('Where is the umbrella?');
+    await flush();
+    const recentTile = c.w.document.querySelector('#pwa-home .ah-recent-tile[data-card="lists"]');
+    if (recentTile) recentTile.click();
+    await flush();
+    c.ctx.deferPost = false;
+    while (c.ctx.postWaiters.length) c.ctx.postWaiters.shift().resolve();
+    await flush();
+    c.w.PwaHome.ask('What is for dinner?');
+    await flush();
+    const postsC = c.ctx.calls.filter(x => x.method === 'POST' && /\/messages$/.test(x.url))
+      .map(x => x.body && x.body.body);
+    c.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    const voiceStartsC = c.ctx.starts.length;
+
+    return {
+      caseA: { dmWaitersBeforeChip, posts: postsA, voiceStarts: voiceStartsA },
+      caseB: { pendingBeforeChip, pendingAfterSecond, pendingWhileSecondActive, posts: postsB, voiceStarts: voiceStartsB },
+      caseC: { posts: postsC, voiceStarts: voiceStartsC },
+      errors: a.ctx.errors.concat(b.ctx.errors, c.ctx.errors),
+    };
+  },
+
+  async late_reply_does_not_overwrite_instant_or_recent_card() {
+    const { w, ctx } = fresh();
+    w.PwaCards.register('lists', {
+      mount(el) {
+        const d = w.document.createElement('div');
+        d.className = 'stub-lists-card';
+        d.textContent = 'Household shopping lists';
+        el.append(d);
+        return () => { d.remove(); };
+      },
+    });
+    w.PwaHome.open();
+    await flush();
+    const chip = name => Array.from(w.document.querySelectorAll('#pwa-home .ah-chip'))
+      .find(el => el.textContent.trim() === name);
+
+    // 1. Post a question, then pick instant Lists chip, then deliver old reply via onStream
+    w.PwaHome.ask('Where are the keys?');
+    await flush();
+    chip('Lists').click();
+    await flush();
+    ctx.messages = [
+      { id: 'u1', sender_member_id: 'parent', body: 'Where are the keys?' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'On the table.' },
+    ];
+    w.PwaHome.onStream('dm_argyle');
+    await flush();
+    const afterInstant = {
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
+      hostText: w.document.querySelector('#pwa-home .ah-card-host')?.textContent?.trim() || '',
+      hostHidden: w.document.querySelector('#pwa-home .ah-card-host').hidden,
+      bubbleHidden: w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+    };
+
+    // 2. Post another question, pick Lists from recent strip, then deliver old reply via onStream
+    w.PwaHome.ask('Where is my jacket?');
+    await flush();
+    w.document.querySelector('#pwa-home .ah-recent-tile[data-card="lists"]').click();
+    await flush();
+    ctx.messages = ctx.messages.concat([
+      { id: 'u2', sender_member_id: 'parent', body: 'Where is my jacket?' },
+      { id: 'a2', sender_member_id: 'argyle', body: 'In the hall closet.' },
+    ]);
+    w.PwaHome.onStream('dm_argyle');
+    await flush();
+    const afterRecent = {
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
+      hostText: w.document.querySelector('#pwa-home .ah-card-host')?.textContent?.trim() || '',
+      hostHidden: w.document.querySelector('#pwa-home .ah-card-host').hidden,
+      bubbleHidden: w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+    };
+    return { afterInstant, afterRecent, errors: ctx.errors };
+  },
+
+  async voice_speech_failure_preserves_answer_and_card() {
+    // 3A: Speech-fetch failure after a plain-text reply
+    const a = fresh();
+    a.w.PwaHome.open();
+    await flush();
+    a.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    a.ctx.host.transcript('Where are the keys?');
+    a.ctx.host.reply('The keys are on the table.');
+    await flush();
+    a.ctx.host.status('Reply ready. Preparing speech…', 'thinking');
+    a.ctx.host.status('Your answer is on screen. Speech is unavailable.', 'error');
+    await flush();
+    const fetchFail = {
+      bubbleHidden: a.w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: a.w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+      speechHidden: a.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
+      speechText: a.w.document.querySelector('#pwa-home .ah-speech-status')?.textContent?.trim() || '',
+    };
+
+    // 3B: Audio playback failure after a mounted app_card reply
+    const b = fresh();
+    b.w.PwaCards.register('lists', {
+      mount(el) {
+        b.ctx.mounts.push('lists');
+        const d = b.w.document.createElement('div');
+        d.textContent = 'Mounted groceries';
+        el.append(d);
+        return () => { b.ctx.restores.push('lists'); d.remove(); };
+      },
+    });
+    b.w.PwaHome.open();
+    await flush();
+    b.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    b.ctx.host.transcript('Show groceries');
+    b.ctx.messages = [
+      { id: 'u1', sender_member_id: 'parent', body: 'Show groceries' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'Here is your shopping list.',
+        card: { kind: 'app_card', card: 'lists', params: {}, title: 'Lists' } },
+    ];
+    b.ctx.host.reply('Here is your shopping list.');
+    await flush();
+    b.ctx.host.status('Speaking…', 'speaking');
+    b.ctx.host.status('Audio playback failed. Your answer is on screen.', 'error');
+    await flush();
+    const playFail = {
+      hostHidden: b.w.document.querySelector('#pwa-home .ah-card-host').hidden,
+      hostText: b.w.document.querySelector('#pwa-home .ah-card-host')?.textContent?.trim() || '',
+      beatText: b.w.document.querySelector('#pwa-home .ah-beat-text')?.textContent?.trim() || '',
+      restores: b.ctx.restores.slice(),
+      bubbleHidden: b.w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      speechHidden: b.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
+      speechText: b.w.document.querySelector('#pwa-home .ah-speech-status')?.textContent?.trim() || '',
+    };
+
+    // 3C: Error before any answer arrived -> replacement bubble, no speech status line
+    const c = fresh();
+    c.w.PwaHome.open();
+    await flush();
+    c.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    c.ctx.host.status('Microphone unavailable.', 'error');
+    await flush();
+    const noAnswerFail = {
+      bubbleHidden: c.w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: c.w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+      speechHidden: c.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
+    };
+
+    return { fetchFail, playFail, noAnswerFail, errors: a.ctx.errors.concat(b.ctx.errors, c.ctx.errors) };
+  },
+
+  async available_chores_opens_household_open_segment() {
+    const chores = [
+      { id: 'c1', title: 'Dishes', state: 'claimed', claimed_by: 'parent', claimed_by_name: 'Avery' },
+      { id: 'c2', title: 'Take out trash', state: 'open' },
+      { id: 'c3', title: 'Sweep porch', state: 'done', claimed_by: 'kid', claimed_by_name: 'Pip' },
+    ];
+    const { w, ctx } = fresh({ realHousehold: true, chores });
+    w.PwaHome.open();
+    await flush();
+    w.PwaHome.ask('available chores');
+    await flush();
+    const openBtn = w.document.querySelector('#pwa-home .ah-card-host .ah-bubble-link');
+    openBtn.click();
+    await flush();
+    const activeBody = w.document.querySelector('#pwa-stack .pwa-screen-body');
+    const openSegBtn = activeBody?.querySelector('.pwa-seg-item[data-segment="open"]');
+    const mineSegBtn = activeBody?.querySelector('.pwa-seg-item[data-segment="mine"]');
+    const availableRes = {
+      screen: activeBody?.dataset.houseScreen || '',
+      segment: activeBody?.dataset.houseSegment || '',
+      openActive: !!(openSegBtn && openSegBtn.classList.contains('on') && openSegBtn.getAttribute('aria-pressed') === 'true'),
+      mineActive: !!(mineSegBtn && mineSegBtn.classList.contains('on')),
+    };
+
+    // Verify "chores" still opens "mine" and "chores to check" opens "check"
+    w.PwaHome.open();
+    await flush();
+    w.PwaHome.ask('chores');
+    await flush();
+    w.document.querySelector('#pwa-home .ah-card-host .ah-bubble-link').click();
+    await flush();
+    const mineSegment = w.document.querySelector('#pwa-stack .pwa-screen-body')?.dataset.houseSegment || '';
+
+    w.PwaHome.open();
+    await flush();
+    w.PwaHome.ask('chores to check');
+    await flush();
+    w.document.querySelector('#pwa-home .ah-card-host .ah-bubble-link').click();
+    await flush();
+    const checkSegment = w.document.querySelector('#pwa-stack .pwa-screen-body')?.dataset.houseSegment || '';
+
+    return { availableRes, mineSegment, checkSegment, errors: ctx.errors };
+  },
+
+  async greeting_why_rules() {
+    const now = new Date();
+    const rel = mins => new Date(now.getTime() + mins * 60000).toISOString();
+    const runWhy = async (opts) => {
+      const { w, ctx } = fresh(opts);
+      w.PwaHome.open();
+      await flush();
+      return {
+        why: w.document.querySelector('#pwa-home .ah-why-text')?.textContent?.trim() || '',
+        errors: ctx.errors,
+      };
+    };
+    const underway = await runWhy({
+      rows: [{ kind: 'drive', start: rel(-10), end: rel(20), title: 'Soccer drop-off', eventId: 'ev1', state: '', allDay: false }],
+    });
+    const waiting = await runWhy({
+      needs: [{ kind: 'review', title: 'Pip finished Dishes' }],
+    });
+    const soon = await runWhy({
+      rows: [{ kind: 'drive', start: rel(26), end: rel(56), title: 'Moonkite practice', eventId: 'ev2', state: '', allDay: false }],
+    });
+    const soonNoId = await runWhy({
+      rows: [{ kind: 'drive', start: rel(26), end: rel(56), title: 'Swim meet', eventId: '', state: '', allDay: false }],
+    });
+    const nextEvent = await runWhy({
+      rows: [{ kind: 'event', start: rel(40), end: rel(80), title: 'Dentist appointment', state: '', allDay: false }],
+    });
+    const dayFallback = await runWhy({});
+    return {
+      underway: underway.why,
+      waiting: waiting.why,
+      soon: soon.why,
+      soonNoId: soonNoId.why,
+      nextEvent: nextEvent.why,
+      dayFallback: dayFallback.why,
+      errors: underway.errors.concat(waiting.errors, soon.errors, soonNoId.errors, nextEvent.errors, dayFallback.errors),
+    };
+  },
 };
 
 (async () => {
@@ -588,6 +935,11 @@ CASES = [
     'offline_bubble_and_chips_still_work',
     'orb_tap_types_and_hold_talks',
     'switch_off_and_kid_keep_todays_app',
+    'instant_or_recent_card_during_pending_send',
+    'late_reply_does_not_overwrite_instant_or_recent_card',
+    'voice_speech_failure_preserves_answer_and_card',
+    'available_chores_opens_household_open_segment',
+    'greeting_why_rules',
 ]
 
 _RESULT = {}
@@ -622,7 +974,7 @@ def _run_once():
     with open(cases, 'w', encoding='utf-8') as f:
         json.dump(CASES, f)
     proc = subprocess.run(
-        [node, harness, MODULE, CARDS_MOD, SHELL_MOD, cases],
+        [node, harness, MODULE, CARDS_MOD, SHELL_MOD, NAV_MOD, HOUSE_MOD, cases],
         capture_output=True, text=True, encoding='utf-8', errors='replace',
         cwd=SCRATCH, timeout=120,
     )
@@ -696,10 +1048,15 @@ def scenario_greeting_why_and_swipe_runner_up():
     if r is None:
         return
     check(r['initial']['line'] != '', f"missing greeting line: {r['initial']}")
-    check('Pip finished Dishes' in r['initial']['why'], f"wrong initial why: {r['initial']}")
+    check(r['initial']['why'] == 'Why: waiting on your yes',
+          f"wrong initial why: {r['initial']}")
+    check('Pip finished Dishes' not in r['initial']['why'],
+          f"why repeated card text: {r['initial']}")
     check(r['initial']['dots'] >= 2 and r['initial']['runner'] != '', f"missing runner-up hint: {r['initial']}")
-    check(r['swiped']['activeDot'] == 1 and 'Moonkite practice' in r['swiped']['why'],
-          f"swipe did not advance to runner-up: {r['swiped']}")
+    check(r['swiped']['activeDot'] == 1
+          and r['swiped']['why'].startswith('Why: drive in ')
+          and 'Moonkite practice' not in r['swiped']['why'],
+          f"swipe did not advance to runner-up with short why: {r['swiped']}")
 
 
 def scenario_recent_strip_order_cap_and_dismiss():
@@ -755,6 +1112,103 @@ def scenario_switch_off_and_kid_keep_todays_app():
           f"switch off still mounted Argyle home: {r['offRes']}")
     check(r['kidRes'] == {'isOpen': False, 'homeEls': 0, 'tabBarHidden': False},
           f"kid role mounted Argyle home: {r['kidRes']}")
+
+
+def scenario_instant_or_recent_card_during_pending_send():
+    r = _case('instant_or_recent_card_during_pending_send')
+    if r is None:
+        return
+    a = r['caseA']
+    check(a['dmWaitersBeforeChip'] == 1, f"DM was not deferred: {a}")
+    check(a['posts'] == ['Did Pip bring cleats?'],
+          f"instant chip during DM establish blocked or leaked send: {a}")
+    check(a['voiceStarts'] == 1, f"voice start refused after instant chip during DM establish: {a}")
+
+    b = r['caseB']
+    check(b['pendingBeforeChip'] == 1 and b['pendingAfterSecond'] == 2,
+          f"instant chip during POST did not retire send for new ask: {b}")
+    check(b['pendingWhileSecondActive'] == 1,
+          f"old POST completion cleared newer request sending state: {b}")
+    check(b['posts'] == ['First question', 'Second question', 'Third question'],
+          f"instant chip during POST broke subsequent sends: {b}")
+    check(b['voiceStarts'] == 1, f"voice start refused after instant chip during POST: {b}")
+
+    c = r['caseC']
+    check(c['posts'] == ['Where is the umbrella?', 'What is for dinner?'],
+          f"recent card during POST blocked subsequent ask: {c}")
+    check(c['voiceStarts'] == 1, f"voice start refused after recent card during POST: {c}")
+
+
+def scenario_late_reply_does_not_overwrite_instant_or_recent_card():
+    r = _case('late_reply_does_not_overwrite_instant_or_recent_card')
+    if r is None:
+        return
+    ai = r['afterInstant']
+    check(ai['activeCard'] == 'lists' and 'Household shopping lists' in ai['hostText']
+          and ai['hostHidden'] is False and ai['bubbleHidden'] is True
+          and 'On the table.' not in ai['bubbleBody'],
+          f"late reply overwrote instant Lists card: {ai}")
+    ar = r['afterRecent']
+    check(ar['activeCard'] == 'lists' and 'Household shopping lists' in ar['hostText']
+          and ar['hostHidden'] is False and ar['bubbleHidden'] is True
+          and 'In the hall closet.' not in ar['bubbleBody'],
+          f"late reply overwrote recent Lists card: {ar}")
+
+
+def scenario_voice_speech_failure_preserves_answer_and_card():
+    r = _case('voice_speech_failure_preserves_answer_and_card')
+    if r is None:
+        return
+    ff = r['fetchFail']
+    check(ff['bubbleHidden'] is False and ff['bubbleBody'] == 'The keys are on the table.',
+          f"speech-fetch failure erased delivered bubble answer: {ff}")
+    check(ff['speechHidden'] is False and ff['speechText'] == 'Speech is unavailable.',
+          f"speech-fetch failure did not show separate status line: {ff}")
+
+    pf = r['playFail']
+    check(pf['hostHidden'] is False and 'Mounted groceries' in pf['hostText']
+          and pf['beatText'] == 'Here is your shopping list.' and pf['restores'] == []
+          and pf['bubbleHidden'] is True,
+          f"playback failure erased delivered card answer: {pf}")
+    check(pf['speechHidden'] is False and pf['speechText'] == 'Speech is unavailable.',
+          f"playback failure did not show separate status line: {pf}")
+
+    nf = r['noAnswerFail']
+    check(nf['bubbleHidden'] is False and nf['bubbleBody'] == 'Microphone unavailable.'
+          and nf['speechHidden'] is True,
+          f"error before answer should use replacement bubble: {nf}")
+
+
+def scenario_available_chores_opens_household_open_segment():
+    r = _case('available_chores_opens_household_open_segment')
+    if r is None:
+        return
+    av = r['availableRes']
+    check(av['screen'] == 'chores' and av['segment'] == 'open'
+          and av['openActive'] is True and av['mineActive'] is False,
+          f"available chores did not open household 'open' segment: {av}")
+    check(r['mineSegment'] == 'mine', f"chores did not open 'mine': {r['mineSegment']}")
+    check(r['checkSegment'] == 'check', f"chores to check did not open 'check': {r['checkSegment']}")
+
+
+def scenario_greeting_why_rules():
+    r = _case('greeting_why_rules')
+    if r is None:
+        return
+    check(r['underway'] == 'Why: drive underway' and 'Soccer drop-off' not in r['underway'],
+          f"wrong underway why: {r['underway']!r}")
+    check(r['waiting'] == 'Why: waiting on your yes' and 'Pip finished Dishes' not in r['waiting'],
+          f"wrong waiting why: {r['waiting']!r}")
+    check(r['soon'].startswith('Why: drive in ') and '26 min' in r['soon']
+          and 'Moonkite practice' not in r['soon'] and 'Leave in' not in r['soon'],
+          f"wrong soon drive why: {r['soon']!r}")
+    check(r['soonNoId'].startswith('Why: drive in ') and '26 min' in r['soonNoId']
+          and 'Swim meet' not in r['soonNoId'],
+          f"wrong no-id soon drive why: {r['soonNoId']!r}")
+    check(r['nextEvent'] == 'Why: next up today' and 'Dentist appointment' not in r['nextEvent'],
+          f"wrong next event why: {r['nextEvent']!r}")
+    check(r['dayFallback'] == 'Why: your day',
+          f"wrong day fallback why: {r['dayFallback']!r}")
 
 
 def main():

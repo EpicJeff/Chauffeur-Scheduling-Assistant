@@ -157,10 +157,13 @@ def run():
             assert not page.locator('#pwa-tab-bar').is_visible(), 'tab bar visible while Argyle home is open'
             assert storage.get_member('avery').get('argyle_home') is True, 'argyle_home did not persist'
 
-            # Greeting card visible with Argyle's line and "Why this card"
+            # Greeting card visible with Argyle's line and short "Why: ..." reason
             assert page.locator('#pwa-home .ah-greeting-line').is_visible()
             assert page.locator('#pwa-home .ah-why-text').is_visible()
-            assert 'Why this card' in page.locator('#pwa-home .ah-why-text').inner_text()
+            why_text = page.locator('#pwa-home .ah-why-text').inner_text().strip()
+            assert why_text.startswith('Why: '), f'unexpected why text: {why_text!r}'
+            greeting_line = page.locator('#pwa-home .ah-greeting-line').inner_text().strip()
+            assert greeting_line not in why_text, f'why repeated greeting line: {why_text!r} vs {greeting_line!r}'
             assert page.locator('#pwa-home .ah-carousel-active').is_visible()
             orb_box = page.locator('#pwa-home .ah-orb-hero').bounding_box()
             assert orb_box and round(orb_box['width']) == 84 and round(orb_box['height']) == 84, orb_box
