@@ -155,7 +155,7 @@ def _only(obj, allowed, what):
         raise ValueError(f'{what[0].upper() + what[1:]} must be an object.')
     extra = sorted(set(obj) - set(allowed))
     if extra:
-        raise ValueError(f"{what[0].upper() + what[1:]} takes no {', '.join(extra)}.")
+        raise ValueError(f"{what[0].upper() + what[1:]} takes no {', '.join(extra)}; it takes: {', '.join(sorted(allowed))}.")
     return obj
 
 
@@ -360,9 +360,20 @@ def validate(card, member_ids=None, now=None):
     a plain sentence the model can read and correct. Unknown keys are refused
     rather than dropped. `member_ids`, when given, is the set of family member
     ids a person reference must belong to."""
+    if isinstance(card, dict):
+        misplaced = sorted(set(card) & set(PART_TYPES))
+        if misplaced:
+            kind = misplaced[0]
+            raise ValueError(f'Put {kind} inside parts as {{type: "{kind}", ...}}; '
+                             'a built card takes: buttons, header, parts, sources.')
     card = _only(card, ('header', 'parts', 'buttons', 'sources'), 'a built card')
     header = _only(card.get('header') or {}, ('label', 'title', 'line'), 'the header')
-    clean_header = {'title': _text(header.get('title'), 'a title', 'title')}
+    try:
+        clean_header = {'title': _text(header.get('title'), 'a title', 'title')}
+    except ValueError as exc:
+        if str(exc) == 'The card needs a title.':
+            raise ValueError('The card needs a title. The card needs header: {title: "..."}.') from exc
+        raise
     for key in ('label', 'line'):
         value = _text(header.get(key), f'a header {key}', key, required=False)
         if value:
@@ -471,13 +482,18 @@ def resolve(card, results, now=None):
 def tool_description():
     """The parts and buttons, for the compose_card tool's description."""
     return (
-        'Parts: facts {rows:[{label,value,member?,bind?}]}, list {items:[{text,ref?:{kind:'
+        'card = {header: {title, label?, line?}, parts: [{type: "facts", rows: [...]}, '
+        '{type: "list", items: [...]}, ...], buttons?: [{kind, label, ...}], sources?: [{tool,args}]}. '
+        'Parts: {type: "facts", rows:[{label,value,member?,bind?}]}, '
+        '{type: "list", items:[{text,ref?:{kind:'
         + '|'.join(REF_KINDS) + ',id}}]} (a ref only for a real chore, task or list item), '
-        'number {value,caption?,bind?}, times {rows:[{time,title}]}, people {members:[member id]}, '
-        'image {source:' + '|'.join(IMAGE_SOURCES) + ',id}, note {text}. '
+        '{type: "number", value,caption?,bind?}, {type: "times", rows:[{time,title}]}, '
+        '{type: "people", members:[member id]}, '
+        '{type: "image", source:' + '|'.join(IMAGE_SOURCES) + ',id}, {type: "note", text}. '
         f'At most {MAX_PARTS} parts, {MAX_ROWS} rows, {MAX_ITEMS} items. '
-        'Buttons (at most ' + str(MAX_BUTTONS) + '): open_card {card,params}, open_screen {screen:'
-        + '|'.join(SCREENS) + '}, reply {text}, propose {action_type,summary,payload}. '
+        'Buttons (at most ' + str(MAX_BUTTONS) + '): {kind: "open_card", label,card,params}, '
+        '{kind: "open_screen", label,screen:' + '|'.join(SCREENS) + '}, '
+        '{kind: "reply", label,text}, {kind: "propose", label,action_type,summary,payload}. '
         'Plain text only: no links, no markup. '
         'To let the person keep the card fresh, list the read-only tools you read as sources '
         '[{tool,args}] (' + ', '.join(SOURCE_TOOLS) + ') and bind values to them: '

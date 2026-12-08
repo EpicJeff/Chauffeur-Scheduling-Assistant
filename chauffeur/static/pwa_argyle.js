@@ -348,10 +348,11 @@ function pwaArgyleNewestReply(messages, afterId, argyleId) {
             if (voicePending()) return;
             const message = pwaArgyleNewestReply(messages, pwaArgyleAfterId, ARGYLE_ID);
             if (!message) return;
-            const card = JSON.stringify(message.card || null);
+            const card = JSON.stringify([message.card || null, message.device_action || null]);
             if (message.id === replyId && card === replyCard) return;
             q('reply-body').textContent = message.body || '';
             q('reply-card').innerHTML = message.card && typeof renderCard === 'function' ? renderCard(message.card, message.id) : '';
+            if (message.device_action) q('reply-card').innerHTML += pwaDeviceActionHtml(message.device_action);
             q('reply').hidden = false;
             replyId = message.id;
             replyCard = card;

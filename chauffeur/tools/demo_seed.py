@@ -121,7 +121,8 @@ INVENTED_TEXT = frozenset((
     # Argyle home built card demo seed
     'This week', 'Before the moonkite trip', 'Open lists', 'Drive hours',
     # Argyle home offer demo seed
-    'Your day', 'Ask Jordan to cover it?', 'Ask Jordan to cover Moonkite team practice'))
+    'Your day', 'Ask Jordan to cover it?', 'Ask Jordan to cover Moonkite team practice',
+    'Directions to Pretend Meadow'))
 
 
 def visible_strings(value):
@@ -2634,6 +2635,19 @@ def seed_argyle_home_offer(today=None):
     sample = argyle_home_offer_demo(today)
     if not visible_strings(sample) <= INVENTED_TEXT:
         raise RuntimeError('argyle_home_offer demo seed text is outside the invented vocabulary')
+    return sample
+
+
+def argyle_phone_action_demo(today=None):
+    """Invented phone handoff built by the production URL builder."""
+    from services import phone_actions
+    action = phone_actions.build('route', 'Pretend Meadow', {'nav_app': 'waze'})
+    prompt = 'Navigate to Moonkite team practice'
+    sample = {'prompt': prompt, 'user': {'id': 'demo-phone-user', 'sender_member_id': 'avery', 'body': prompt},
+              'reply': {'id': 'demo-phone-reply', 'sender_member_id': 'argyle',
+                        'body': action['label'] + ' is ready.', 'device_action': action}}
+    if not visible_strings(sample) <= INVENTED_TEXT:
+        raise RuntimeError('phone action demo text is outside the invented vocabulary')
     return sample
 
 

@@ -744,6 +744,24 @@ const RUN = {
     return { afterMyDay, afterDriving, dinnerPosts, allPosts, voiceStarts: ctx.starts.length, errors: ctx.errors };
   },
 
+  async phone_action_reply_and_replacement() {
+    const {w,ctx} = fresh();
+    w.PwaHome.open(); await flush();
+    await w.PwaHome.ask('Navigate to practice');
+    ctx.messages = [{id:'u1',sender_member_id:'parent'},
+      {id:'a1',sender_member_id:'argyle',body:'Directions are ready.',device_action:{
+        kind:'route',label:'Directions to Pretend Meadow',url:'https://waze.com/ul?q=Pretend%20Meadow&navigate=yes'}}];
+    await w.PwaHome.onStream('dm_argyle'); await flush();
+    const first = w.document.querySelector('#pwa-home .pwa-phone-action');
+    const initial = {count:w.document.querySelectorAll('#pwa-home .pwa-phone-action').length,
+      href:first?.getAttribute('href'),target:first?.getAttribute('target'),text:first?.textContent,
+      otherLinkHidden:w.document.querySelector('.ah-bubble-link').hidden};
+    ctx.messages[1].device_action = {kind:'call',label:'Call Demo Coach',url:'tel:5550103333'};
+    await w.PwaHome.onStream('dm_argyle'); await flush();
+    const updated = w.document.querySelector('#pwa-home .pwa-phone-action')?.getAttribute('href');
+    w.PwaHome.showCard('day',{}); await flush();
+    return {initial,updated,cleared:w.document.querySelectorAll('#pwa-home .pwa-phone-action').length,errors:ctx.errors};
+  },
   async reply_app_card_mount_and_fallback_and_plain_bubble() {
     const { w, ctx } = fresh();
     w.PwaCards.register('lists', {
@@ -2926,6 +2944,7 @@ const RUN = {
 """
 
 CASES = [
+    'phone_action_reply_and_replacement',
     'remote_offer_outcomes_survive_recent_reopen',
     'offer_pulls_are_bounded_and_only_when_needed',
     'messages_show_receives_remote_offer_outcome',
@@ -3282,6 +3301,16 @@ def scenario_greeting_ignores_dated_brief_until_today_paints():
         return
     check(r['waiting'] == 'Waiting for today', f'dated brief leaked into greeting: {r}')
     check(r['today'] == 'Today|Today', f'greeting did not select today: {r}')
+
+
+def scenario_phone_action_reply_and_replacement():
+    r = _case('phone_action_reply_and_replacement')
+    if r is None:
+        return
+    check(r['initial']['count'] == 1 and r['initial']['target'] is None, str(r))
+    check(r['initial']['href'] == 'https://waze.com/ul?q=Pretend%20Meadow&navigate=yes', str(r))
+    check('Directions to Pretend Meadow' in r['initial']['text'] and r['initial']['otherLinkHidden'], str(r))
+    check(r['updated'] == 'tel:5550103333' and r['cleared'] == 0, str(r))
 
 
 def main():

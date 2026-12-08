@@ -226,6 +226,48 @@ class ArgyleGapsTests(unittest.TestCase):
                       'the prompt never tells the model to note a gap before saying it cannot')
         self.assertIn("report_gap(kind='wrong')", seen['systems'][0])
 
+    def test_a_cannot_gap_keeps_what_was_tried_and_the_export_shows_it(self):
+        """Solve-it rule (2026-12-08): a give-up says what the model tried, so the developer
+        sees whether the data was missing or the model never looked."""
+        res, seen = _route('navigate to the practice', [
+            {'tool_calls': [{'name': 'report_gap', 'arguments': {
+                'kind': 'cannot', 'what_was_missing': 'no way to open maps',
+                'tried': 'get_calendar_events  found the practice at the meadow'}}], 'message': ''},
+            {'tool_calls': [], 'message': 'I cannot open maps yet; it is noted.'}], acting_member=PARENT, source='pwa')
+        row = argyle_gaps.list_gaps()[0]
+        self.assertEqual(row['tried'], 'get_calendar_events found the practice at the meadow')
+        self.assertIn('tried: get_calendar_events', argyle_gaps.report_markdown())
+        again = argyle_gaps.report(kind='cannot', asked='navigate to the practice', what_was_missing='no way to open maps',
+                                   tried='read the schedule again')
+        self.assertEqual((again['gap']['count'], again['gap']['tried']), (2, 'read the schedule again'))
+        system = seen['systems'][0]
+        self.assertIn('SOLVE IT BEFORE YOU SAY NO', system)
+        self.assertNotIn('WHEN YOU CANNOT', system, 'the old give-up rule is gone')
+        self.assertIn('never ask for either', system)
+        schema = next(t for t in agent_tools_v2.get_available_tools() if t['name'] == 'report_gap')
+        self.assertIn('tried', schema['parameters']['properties'])
+
+    def test_a_message_from_the_chat_is_from_the_speaker_when_the_model_leaves_it_out(self):
+        """Eval 2026-12-08: the lite model sent no from_member and asked a signed-in parent
+        "who is this from?". The router knows; it fills it in."""
+        calls = []
+        orig = agent_tools_v2.send_direct_message
+        agent_tools_v2.send_direct_message = lambda *a, **kw: (calls.append(kw) or
+                                                               {'status': 'success', 'message': 'Sent.'})
+        try:
+            _route('text Jordan I am running late', [
+                {'tool_calls': [{'name': 'send_direct_message', 'arguments': {
+                    'recipient_name': 'Jordan', 'message_text': 'Running late'}}], 'message': ''},
+                {'tool_calls': [], 'message': 'Sent.'}], acting_member=PARENT, source='family')
+            _route('text Jordan I am running late', [
+                {'tool_calls': [{'name': 'send_direct_message', 'arguments': {
+                    'recipient_name': 'Jordan', 'message_text': 'Late', 'from_member': 'Avery'}}], 'message': ''},
+                {'tool_calls': [], 'message': 'Sent.'}], source='admin')
+        finally:
+            agent_tools_v2.send_direct_message = orig
+        self.assertEqual(calls[0]['from_member'], PARENT['name'])
+        self.assertEqual(calls[1]['from_member'], 'Avery', 'an explicit sender still passes through')
+
     def test_a_report_gap_turn_with_no_closing_line_never_shows_the_model_instruction(self):
         """Device 2026-11-28: the model called report_gap and wrote no closing line, so the
         router showed the tool's message, which was an instruction to the model."""

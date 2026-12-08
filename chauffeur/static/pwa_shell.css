@@ -262,6 +262,9 @@ html[data-audience="adult"] :is(#pwa-stack, #pwa-home) :is(#drive-next, #drive-l
 .pwa-directory[hidden] { display: none; }
 :is(.pwa-directory, .pwa-profile) h2 { font-size: 24px; font-weight: 650; margin-bottom: 8px; }
 .pwa-muted, .pwa-feature small { color: rgb(var(--c-gray-400)); }
+.pwa-phone-action { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 52px; margin-top: 12px; padding: 14px; border-radius: 14px; font-size: 16px; font-weight: 600; text-align: center; text-decoration: none; overflow-wrap: anywhere; background: rgb(var(--c-teal-600)); color: white; }
+.pwa-phone-action:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.ah-device-action { width: 100%; }
 .pwa-directory label { display: block; font-size: 14px; margin: 24px 0 8px; }
 .pwa-directory input { width: 100%; min-height: 48px; border: 1px solid rgb(var(--c-gray-700)); background: rgb(var(--c-gray-900)); color: rgb(var(--c-gray-100)); border-radius: 8px; padding: 12px; margin-bottom: 20px; }
 .pwa-feature { display: flex; gap: 12px; align-items: center; width: 100%; padding: 16px 0; text-align: left; border-bottom: 1px solid rgb(var(--c-gray-800)); min-height: 62px; }

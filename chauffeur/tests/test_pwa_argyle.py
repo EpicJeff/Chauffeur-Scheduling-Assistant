@@ -177,6 +177,7 @@ const { JSDOM, VirtualConsole } = require('jsdom');
 const [,, modPath, casesPath] = process.argv;
 const cases = JSON.parse(fs.readFileSync(casesPath, 'utf8'));
 const src = fs.existsSync(modPath) ? fs.readFileSync(modPath, 'utf8') : null;
+const deviceHelper = %(device_helper)s;
 const HTML = '<!doctype html><html><body>'
   + '<nav id="pwa-tab-bar"><button><span>My Day</span></button><button id="tab-argyle" class="argyle-orb"></button></nav>'
   + '<div id="pwa-stack" hidden></div>'
@@ -246,6 +247,7 @@ function fresh() {
   new vm.Script("const apiBase = '';\nlet selectedMemberId = 'parent';\nlet currentView = 'myday';",
                 { filename: 'app-globals.js' }).runInContext(vmc);
   if (src === null) throw new Error('static/pwa_argyle.js is missing, window.PwaArgyle undefined');
+  new vm.Script(deviceHelper, {filename:'phone-action-builder.js'}).runInContext(vmc);
   try { new vm.Script(src, { filename: 'pwa_argyle.js' }).runInContext(vmc); }
   catch (e) { throw new Error('static/pwa_argyle.js threw on load: ' + String(e && e.stack || e)); }
   if (!w.PwaArgyle) throw new Error('static/pwa_argyle.js loaded but window.PwaArgyle is undefined');
@@ -404,6 +406,24 @@ const RUN = {
     typeAndSubmit(w, ASK_TEXT);
     await flush();
     return { ...snap(w), calls: ctx.calls, errors: ctx.errors };
+  },
+  async phone_action_reply_and_replacement() {
+    const {w,ctx} = fresh();
+    w.PwaArgyle.open({mode:'type'}); await flush();
+    typeAndSubmit(w, 'Call the coach'); await flush();
+    ctx.messages = [{id:'m3',sender_member_id:'parent'},
+      {id:'m4',sender_member_id:'argyle',body:'Ready.',device_action:{kind:'call',label:'Call <Coach>',url:'tel:5550103333'}}];
+    await w.PwaArgyle.onStream('dm_argyle'); await flush();
+    const link = q(w,'.pwa-phone-action');
+    const first = {count:w.document.querySelectorAll('.pwa-phone-action').length,
+      href:link?.getAttribute('href'),target:link?.getAttribute('target'),label:link?.textContent,
+      nested:link?.querySelector('coach') !== null};
+    ctx.messages[1].device_action = {kind:'link',label:'example.org',url:'https://example.org/?a=1&b=2'};
+    await w.PwaArgyle.onStream('dm_argyle'); await flush();
+    const second = {count:w.document.querySelectorAll('.pwa-phone-action').length,
+      href:q(w,'.pwa-phone-action')?.getAttribute('href'),target:q(w,'.pwa-phone-action')?.getAttribute('target')};
+    typeAndSubmit(w,'Next question'); await flush();
+    return {first,second,cleared:w.document.querySelectorAll('.pwa-phone-action').length,errors:ctx.errors};
   },
   async pull_draws_the_reply_and_card() {
     const { w, ctx } = fresh();
@@ -726,7 +746,7 @@ CASES = ['orb_tap_long_press_and_keyboard', 'open_builds_chrome', 'send_posts_to
          'closed_overlay_ignores_events', 'dismissals', 'refusal_shows_detail', 'send_ignores_empty',
          'mic_and_type_controls', 'voice_turn_never_draws_an_old_reply', 'host_labels_are_the_overlays_own',
          'swipe_ignores_a_scrolling_reply', 'dismiss_control_closes_and_returns_focus',
-         'reply_refreshes_today_once']
+         'reply_refreshes_today_once', 'phone_action_reply_and_replacement']
 
 _RESULT = {}
 
@@ -755,7 +775,8 @@ def _run_once():
         return None
     harness = os.path.join(SCRATCH, 'harness.js')
     with open(harness, 'w', encoding='utf-8') as f:
-        f.write(HARNESS % {'ask': json.dumps(ASK_TEXT), 'reply': json.dumps(REPLY_TEXT)})
+        f.write(HARNESS % {'ask': json.dumps(ASK_TEXT), 'reply': json.dumps(REPLY_TEXT),
+                           'device_helper': json.dumps(pure_source('pwa_shell.js', ['pwaDeviceActionHtml']))})
     cases = os.path.join(SCRATCH, 'cases.json')
     with open(cases, 'w', encoding='utf-8') as f:
         json.dump(CASES, f)
@@ -839,6 +860,26 @@ def scenario_send_posts_to_the_dm():
           f"the message POST is {{sender_member_id: selectedMemberId, body}}, got {calls[msg[0]]['body']!r}")
     check((r['you'] or '').strip() == ASK_TEXT, f".pwa-argyle-you shows your words, got {r['you']!r}")
     check('Thinking' in (r['status'] or ''), f".pwa-argyle-status says Thinking…, got {r['status']!r}")
+
+
+def scenario_phone_action_reply_and_replacement():
+    rendered = run_node(pure_source('pwa_shell.js', ['pwaDeviceActionHtml']) + r'''
+const assert = require('assert/strict');
+for (const kind of ['toString', 'constructor', '__proto__']) {
+  assert.equal(pwaDeviceActionHtml({kind, url:'https://example.org', label:'Avery'}), '');
+}
+assert.match(pwaDeviceActionHtml({kind:'link', url:'HTTPS://EXAMPLE.ORG', label:'Avery'}), /href="HTTPS:\/\/EXAMPLE.ORG"/);
+console.log(JSON.stringify({ok:true}));
+''')
+    if rendered is not None:
+        check(rendered == {'ok': True}, str(rendered))
+    r = _case('phone_action_reply_and_replacement')
+    if r is None:
+        return
+    check(r['first']['count'] == 1 and r['first']['href'] == 'tel:5550103333', str(r))
+    check(r['first']['target'] is None and 'Call <Coach>' in r['first']['label'] and not r['first']['nested'], str(r))
+    check(r['second'] == {'count': 1, 'href': 'https://example.org/?a=1&b=2', 'target': '_blank'}, str(r))
+    check(r['cleared'] == 0, str(r))
 
 
 def scenario_pull_draws_the_reply_and_card():
@@ -1126,6 +1167,7 @@ SCENARIOS = [
     scenario_open_builds_chrome,
     scenario_send_posts_to_the_dm,
     scenario_pull_draws_the_reply_and_card,
+    scenario_phone_action_reply_and_replacement,
     scenario_closed_overlay_ignores_events,
     scenario_dismissals,
     scenario_refusal_shows_detail,

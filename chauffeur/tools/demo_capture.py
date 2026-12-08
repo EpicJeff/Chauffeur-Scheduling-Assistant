@@ -54,6 +54,7 @@ OPT_IN_SHOTS = (
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
     'twin-porch-screened', 'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard', 'argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer',
 )
+OPT_IN_SHOTS += ('argyle-phone-action',)
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -115,6 +116,7 @@ SURFACE_LABELS['argyle-home-day'] = 'Your day in Argyle home'
 SURFACE_LABELS['argyle-home-chores'] = 'Chores in Argyle home'
 SURFACE_LABELS['argyle_home_built'] = 'Built card in Argyle home'
 SURFACE_LABELS['argyle_home_offer'] = 'Reply card with offer in Argyle home'
+SURFACE_LABELS['argyle-phone-action'] = 'Directions from Argyle'
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -175,6 +177,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     && seen('#pwa-home .ah-greeting-line') && !seen('#pwa-tab-bar');
   if (shot === 'argyle-home-day') ready = seen('#pwa-home .ah-card-host .pwa-brief-schedule');
   if (shot === 'argyle-home-chores') ready = seen('#pwa-home .ah-card-host #chores-content');
+  if (shot === 'argyle-phone-action') ready = seen('#pwa-home .pwa-phone-action');
   if (shot === 'argyle_home_built') ready = seen('#pwa-home .ah-card-host .ah-built-card');
   if (shot === 'argyle_home_offer') ready = seen('#pwa-home .ah-beat-offer .ah-offer-btn')
     && seen('#pwa-home .ah-see-card-link') && seen('#pwa-home .ah-about-clear');
@@ -1242,7 +1245,7 @@ def _capture_pages(served, data, token, out, shots):
                 prepare(page)
                 navigate(page, 'my-day', 'app')
                 save(page, 'my-day')
-        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer') if name in shots]
+        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action') if name in shots]
         if home_shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
@@ -1255,7 +1258,16 @@ def _capture_pages(served, data, token, out, shots):
                 page.locator('#pwa-profile [data-feature="argyle-home"]').click()
                 _wait_surface(page, 'argyle-home')
                 for home_shot in home_shots:
-                    if home_shot == 'argyle_home_built':
+                    if home_shot == 'argyle-phone-action':
+                        sample = data['argyle-phone-action']
+                        page.route('**/api/channels/dm', lambda r: r.fulfill(json={'id': 'demo-phone-dm'}))
+                        page.route('**/api/channels/demo-phone-dm/messages?*',
+                                   lambda r: r.fulfill(json=[sample['user'], sample['reply']]))
+                        page.route('**/api/channels/demo-phone-dm/messages', lambda r: r.fulfill(json=sample['user']))
+                        page.evaluate('(s) => PwaHome.ask(s.prompt)', sample)
+                        page.evaluate('PwaHome.pull()')
+                        _wait_surface(page, home_shot)
+                    elif home_shot == 'argyle_home_built':
                         page.evaluate(
                             '(s) => { PwaHome.showBuiltCard(s.card, {prompt: s.prompt, beatText: s.beat});'
                             ' const bar = document.querySelector("#pwa-home .ah-chips");'
@@ -2360,6 +2372,9 @@ def _run_worker(out, shots, now, guard):
         if 'argyle_home_offer' in shots:
             from tools.demo_seed import seed_argyle_home_offer
             data['argyle_home_offer'] = seed_argyle_home_offer(now.date())
+        if 'argyle-phone-action' in shots:
+            from tools.demo_seed import argyle_phone_action_demo
+            data['argyle-phone-action'] = argyle_phone_action_demo(now.date())
         data['capture_time'] = now.isoformat()
         data['_isolation'] = guard
         data['_fake'] = fake
