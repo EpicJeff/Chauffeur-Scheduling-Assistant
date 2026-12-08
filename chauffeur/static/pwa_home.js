@@ -2673,6 +2673,18 @@
         if (voiceLive) window.ChauffeurPhoneVoice?.stop?.(false);
         voiceLive = false;
         voiceState = 'idle';
+        // Leaving home for a destination: a queued history.back() for the
+        // sheet would race the destination's own push, so the sheet entry
+        // becomes the full app's root entry instead (as openFullApp does).
+        if (sheetState) {
+            const hadSheetHistory = !!sheetState.pushedHistory;
+            closeCardSheet({ fromPop: true, skipHistory: true, restoreFocus: false });
+            try {
+                if (hadSheetHistory && history.state && history.state.pwaHomeSheet) {
+                    history.replaceState({ pwaFullApp: true, pwaDepth: 0 }, '');
+                }
+            } catch (_) { /* ignore */ }
+        }
         unmountCard();
         activeCard = null;
         contextCleared = false;

@@ -2863,6 +2863,54 @@ const RUN = {
 
     return { atRest, inGreetingSheet, afterGreetingClose, inAnswerSheet, errors: ctx.errors };
   },
+
+  async sheet_then_destination_back_matches_surface() {
+    // Expanded card -> a card action that leaves home (setView closes home,
+    // then the destination pushes through the real PwaNav) -> Back, Back.
+    const { w, ctx } = fresh({ realHousehold: true });
+    w.PwaCards.register('lists', {
+      mount(host) {
+        const wrap = w.document.createElement('div');
+        const h3 = w.document.createElement('h3');
+        h3.textContent = 'Groceries';
+        wrap.append(h3);
+        host.append(wrap);
+        return () => wrap.remove();
+      },
+    });
+    w.PwaHome.open();
+    await flush();
+    w.PwaHome.showCard('lists', {});
+    await flush();
+    const host = w.document.querySelector('#pwa-home .ah-card-host');
+    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => 240 });
+    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => 520 });
+    w.dispatchEvent(new w.Event('resize'));
+    await flush();
+    host.querySelector('h3').click();
+    await flush();
+    const overlay = w.document.querySelector('#pwa-home .ah-sheet-overlay');
+    const snap = () => {
+      const s = w.history.state || {};
+      return {
+        homeOpen: w.PwaHome.isOpen(), depth: w.PwaNav.depth(), sheetOpen: !overlay.hidden,
+        home: !!s.pwaHome, sheetMarker: !!s.pwaHomeSheet, fullApp: !!s.pwaFullApp,
+        screen: s.pwaScreen || null,
+      };
+    };
+    const sheetOpened = snap();
+    w.PwaHome.close('view');
+    w.PwaNav.push({ id: 'thread', title: 'Ride' });
+    await flush(50);
+    const afterDiscuss = snap();
+    w.history.back();
+    await flush(50);
+    const firstBack = snap();
+    w.history.back();
+    await flush(50);
+    const secondBack = snap();
+    return { sheetOpened, afterDiscuss, firstBack, secondBack, errors: ctx.errors };
+  },
 };
 
 (async () => {
@@ -2920,6 +2968,7 @@ CASES = [
     'sheet_keeps_live_brief_refresh_and_greeting_sheet_survives_update',
     'clipped_card_keyboard_expand_button_and_focus_return',
     'greeting_why_reachable_in_sheet_even_when_unclipped',
+    'sheet_then_destination_back_matches_surface',
 ]
 
 _RESULT = {}
@@ -3726,6 +3775,25 @@ def scenario_greeting_why_reachable_in_sheet_even_when_unclipped():
           f"closing greeting sheet did not hide why or restore focus: {r['afterGreetingClose']}")
     check(r['inAnswerSheet'] == {'sheetOpen': True, 'whyHidden': True, 'whyText': ''},
           f"answer card sheet wrongly showed greeting why line: {r['inAnswerSheet']}")
+
+
+def scenario_sheet_then_destination_back_matches_surface():
+    r = _case('sheet_then_destination_back_matches_surface')
+    if r is None:
+        return
+    check(r['sheetOpened']['homeOpen'] is True and r['sheetOpened']['sheetOpen'] is True
+          and r['sheetOpened']['sheetMarker'] is True, f"sheet did not open: {r['sheetOpened']}")
+    check(r['afterDiscuss'] == {
+        'homeOpen': False, 'depth': 1, 'sheetOpen': False, 'home': False,
+        'sheetMarker': False, 'fullApp': False, 'screen': 'thread',
+    }, f"destination push from an open sheet is wrong: {r['afterDiscuss']}")
+    check(r['firstBack'] == {
+        'homeOpen': False, 'depth': 0, 'sheetOpen': False, 'home': False,
+        'sheetMarker': False, 'fullApp': True, 'screen': None,
+    }, f"first Back left a stale sheet entry: {r['firstBack']}")
+    check(r['secondBack']['homeOpen'] is True and r['secondBack']['home'] is True
+          and r['secondBack']['sheetMarker'] is False and r['secondBack']['sheetOpen'] is False,
+          f"second Back did not return to Argyle home: {r['secondBack']}")
 
 
 if __name__ == '__main__':
