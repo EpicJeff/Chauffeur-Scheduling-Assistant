@@ -41,6 +41,7 @@
     let afterId = null;
     let replyId = null;
     let replyCardJson = null;
+    let replyDeviceActionJson = null;
     let recordingReplySeen = false;
     let voiceRec = 0;
     let timer = null;
@@ -1568,6 +1569,7 @@
         q('.ah-bubble').hidden = true;
         q('.ah-bubble-kicker').textContent = '';
         q('.ah-bubble-body').textContent = '';
+        q('.ah-device-action').innerHTML = '';
         q('.ah-bubble-link').hidden = true;
         syncAboutLine();
         syncSpeechStatus();
@@ -1981,10 +1983,12 @@
             const msg = newestReply(messages, afterId);
             if (!msg) return;
             const cardJson = JSON.stringify(msg.card || null);
+            const actionJson = JSON.stringify(msg.device_action || null);
             const sameReply = msg.id === replyId;
-            if (sameReply && cardJson === replyCardJson) return;
+            if (sameReply && cardJson === replyCardJson && actionJson === replyDeviceActionJson) return;
             replyId = msg.id;
             replyCardJson = cardJson;
+            replyDeviceActionJson = actionJson;
             recordingReplySeen = true;
             clearTimeout(timer);
             timer = null;
@@ -2011,8 +2015,9 @@
             } else if (msg.card) {
                 showChatCardAnswer({ prompt, body: msg.body || '', card: msg.card });
             } else {
-                showBubbleAnswer({ prompt, kicker: 'Argyle', body: msg.body || '', showOpenLink: true });
+                showBubbleAnswer({ prompt, kicker: 'Argyle', body: msg.body || '', showOpenLink: !msg.device_action });
             }
+            q('.ah-device-action').innerHTML = msg.device_action ? pwaDeviceActionHtml(msg.device_action) : '';
             const refreshKey = msg.id + '|' + cardJson;
             if (!refreshedReplies.has(refreshKey)) {
                 refreshedReplies.add(refreshKey);
@@ -2242,6 +2247,7 @@
             + '<button type="button" class="ah-bubble-link" hidden><span>Open in the app</span><span aria-hidden="true">›</span></button>'
             + '</article>'
             + '<p class="ah-speech-status" role="status" hidden></p>'
+            + '<div class="ah-device-action"></div>'
             + '</main>'
             + '<main class="ah-main ah-view-recent" hidden></main>'
             + '<main class="ah-listen-stage ah-view-listening" aria-live="polite" hidden>'

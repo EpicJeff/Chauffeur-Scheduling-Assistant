@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1069 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1070 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1070 (2026-12-08, browser-checked in Chromium on demo data, NOT device-verified): Argyle solves asks it has no tool for, and opens things on your phone.**
+
+Design `docs/design/argyle-acts-and-orb.md` (piece 2 of 3; plan `docs/design/argyle-acts-and-orb-plan.md`). Nothing a person could do before was removed.
+
+- **Solve it before saying no.** The chat rule "SOLVE IT BEFORE YOU SAY NO" replaces the old give-up rule: read the data, compose the answer (words, a built card, a message, a phone action), and only then report a gap. `report_gap` carries `tried` (what it attempted), kept in the gaps export. Messages Argyle sends default to the signed-in speaker as sender.
+- **One heavy retry.** A chat turn that gives up (`report_gap kind=cannot`, or ends with no answer) with no card, UI action or completed action reruns once on the heavy model tier with a planning prompt; the second reply replaces the first. Gap reports wait for the final outcome (a solved retry records none; an unresolved one records one). Never for voice, phone voice, the speaker, propose-only steps or the house editor; never twice. Logged as `[agent-escalate] outcome=solved|gave_up|error`. A model error in the retry keeps the first reply.
+- **Phone actions.** `open_on_phone(kind=route|call|text|link, target, body?)` builds one button server-side from stored data; the model never writes a URL. Route takes an event id (its location), an event title (one location only), or a plain place; a reference naming a family member with no matching event, or titles at different places, is refused. Call/text use the member, driver or assist-contact phone (ambiguous names refused); text bodies are URL-encoded. Links must be http(s). Panel and speaker turns are told to use the phone. The button (full width, 52 px) shows in Argyle home, the Argyle overlay and Messages, and is kept on the DM message and personal conversation history (`device_action`).
+- **Navigation app.** Profile → Navigation app: Google Maps, Apple Maps or Waze, per person (`POST /api/me/nav_app`, self only). Unset falls back to the driver's `preferred_maps_provider`, then Google. Driver sensor single-event links follow it; multi-stop Waze falls back to Google.
+- **Directions in event details.** The shared event details show a Directions button (`GET /api/schedule/directions?event_id=`, scoped to what the viewer may see).
+- **Card builder.** compose_card's description shows the card's exact shape (`header`, `parts: [{type: ...}]`, `buttons: [{kind, label}]`); errors name the accepted fields and say where a misplaced part goes. A turn ending on a terminal read whose message was never copied (list_chores) now answers with that message.
+- **Measured (real model, 40 demo-household asks with no purpose-built tool, `tools/argyle_eval.py`):** handled 16/40 before, 30/40 after; give-ups 7 to 1.
+- **Tests:** `test_argyle_escalate.py`, `test_phone_actions.py`, `test_argyle_gaps.py`, `test_compose_card_tool.py`, `test_built_cards.py`, `test_agent_reply_completion.py`, `test_agent_timeout_fallback.py`, `test_agent_llm_errors.py`, `test_argyle_chat.py`, `test_pwa_argyle.py`, `test_pwa_home.py`, `test_pwa_argyle_home_live.py`, `test_event_details_consistency.py`, `test_auth.py`, `test_demo_capture.py`.
 
 **v2.499.1069 (2026-12-08, browser-checked in Chromium on demo data, NOT device-verified on iOS): typing to Argyle no longer zooms the page on iPhone.**
 

@@ -5317,6 +5317,7 @@
                     ${!mine ? `<div class="pwa-who text-xs font-bold mb-0.5" style="color:${sender.color_code || '#9ca3af'}">${mfEscape(sender.name || '?')}</div>` : ''}
                     ${att}${bubble}
                     ${m.card ? renderCard(m.card, msgKey) : ''}
+                    ${typeof pwaDeviceActionHtml === 'function' ? pwaDeviceActionHtml(m.device_action) : ''}
                     <div class="flex items-center gap-1.5 mt-0.5 ${mine ? 'justify-end' : ''}">
                         ${renderReactions(m)}
                         <button onclick="toggleQuickReact('${m.id}')" type="button"

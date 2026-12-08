@@ -246,7 +246,7 @@ def dispatch(name, args, ctx: VoiceContext, focus_key=None):
     elif name == 'report_gap':
         # A gap is a gap whoever hit it; the voice need not be known.
         result = tools.report_gap(**{k: v for k, v in args.items() if k in (
-            'kind', 'what_was_asked', 'what_was_missing', 'asked', 'prior')},
+            'kind', 'what_was_asked', 'what_was_missing', 'asked', 'prior', 'tried')},
             acting_member=principal or ctx.member(), source='voice')
     elif name == 'memory':
         # Teaching uses the speaker's role; recognition does not supply PIN proof.

@@ -48,6 +48,9 @@ class FakeResponse:
     def read(self):
         return self._data
 
+    def close(self):  # llm._response closes what it opened
+        pass
+
     def __enter__(self):
         return self
 
@@ -143,6 +146,37 @@ def scenario_router_skips_quota_exhausted_model():
     model_pools.reset_cooldowns()
 
 
+def scenario_router_moves_past_paused_model():
+    """One model's pause (llm_budget.Deferred scope 'model') or a reply that is
+    not JSON must try the next pool model; only a workflow pause stops the
+    chain. The eval saw one 503 fail every later chat turn."""
+    from services import llm_budget
+    model_pools.reset_cooldowns()
+    calls = []
+
+    def fake_call(model, api_key, system_prompt, prompt, **kw):
+        calls.append(model)
+        if model == "gemini-3.5-flash-lite":
+            raise llm_budget.Deferred(f"{model} is paused after a provider failure", 0, 'model')
+        if model == "gemini-3.1-flash-lite":
+            raise RuntimeError("Failed to parse LLM JSON: Expecting value: line 1 column 1 (char 0)")
+        return {"message": "ok", "tool_calls": []}
+
+    with mock.patch.object(agent_router, "call_model", fake_call):
+        res = agent_router.call_gemma_with_fallback("one", [], "sys")
+    check(res.get("message") == "ok" and len(calls) == 3, f"third model answers, got {res} after {calls}")
+
+    calls.clear()
+    def workflow_paused(model, *a, **kw):
+        calls.append(model)
+        raise llm_budget.Deferred("AI requests paused after provider failure", 0, 'workflow')
+    with mock.patch.object(agent_router, "call_model", workflow_paused):
+        res = agent_router.call_gemma_with_fallback("two", [], "sys")
+    check(res.get("error") and res.get("transient") and len(calls) == 1,
+          f"a workflow pause stops the chain as transient, got {res} after {calls}")
+    model_pools.reset_cooldowns()
+
+
 def scenario_router_reports_transient_failure_honestly():
     def fake_call(*a, **kw):
         raise RuntimeError("Gemini API request failed: HTTP Error 503: Service Unavailable")
@@ -154,6 +188,22 @@ def scenario_router_reports_transient_failure_honestly():
           f"must not fake success, got: {res['message']}")
     check("overloaded" in res["message"].lower() and "try again" in res["message"].lower(),
           f"transient failure should say overloaded + try again, got: {res['message']}")
+
+
+def scenario_workflow_pause_never_triggers_paid_fallback():
+    from services import llm_budget, paid_fallback
+    model_pools.reset_cooldowns()
+    with mock.patch.object(model_pools, 'credentials', return_value=('gemini', 'offline')), \
+         mock.patch.object(model_pools, 'models_for', return_value=['gemini-3.5-flash-lite']), \
+         mock.patch.object(model_pools, 'api_key_for_pool', return_value='offline'), \
+         mock.patch.object(paid_fallback, 'status', return_value={
+             'active': False, 'configured': True, 'used_today': 0, 'cap': 100}), \
+         mock.patch.object(agent_router, 'call_model', side_effect=llm_budget.Deferred('Paused', 12345, 'workflow')) as call, \
+         mock.patch.object(paid_fallback, 'note_throttle') as throttle:
+        res = agent_router.call_gemma_with_fallback('Hello', [], 'sys')
+    check(res == {'error': 'Paused', 'deferred': True, 'retry_at': 12345, 'transient': True}, str(res))
+    check(call.call_count == 1, 'a workflow pause must stop the chain')
+    throttle.assert_not_called()
 
 
 def scenario_router_reports_hard_failure_honestly():
@@ -174,6 +224,8 @@ SCENARIOS = [
     scenario_429_no_retry,
     scenario_router_falls_back_on_503,
     scenario_router_skips_quota_exhausted_model,
+    scenario_router_moves_past_paused_model,
+    scenario_workflow_pause_never_triggers_paid_fallback,
     scenario_router_reports_transient_failure_honestly,
     scenario_router_reports_hard_failure_honestly,
 ]

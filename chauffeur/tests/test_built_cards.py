@@ -233,8 +233,32 @@ def test_resolve():
 
 def test_tool_description():
     text = built_cards.tool_description()
+    assert text.startswith('card = {header: {title, label?, line?}, parts: [{type:')
     for word in built_cards.PART_TYPES + built_cards.BUTTON_KINDS + built_cards.SOURCE_TOOLS:
         assert word in text, word
+    for kind in built_cards.PART_TYPES:
+        assert '{type: "' + kind + '"' in text, kind
+    for kind in built_cards.BUTTON_KINDS:
+        assert '{kind: "' + kind + '", label,' in text, kind
+
+
+def test_card_shape_and_repair_hints():
+    for kind in built_cards.PART_TYPES:
+        refused({kind: {}}, f'Put {kind} inside parts as {{type: "{kind}", ...}}; '
+                'a built card takes: buttons, header, parts, sources.')
+    for header in (None, {}, {'title': ''}, {'title': '  '}):
+        refused({'header': header, 'parts': [{'type': 'note', 'text': 'Details'}]},
+                'The card needs a title. The card needs header: {title: "..."}.')
+    clean = built_cards.validate({
+        'header': {'title': 'Schedule', 'label': 'Today', 'line': 'One event.'},
+        'parts': [{'type': 'facts', 'rows': [{'label': 'Place', 'value': 'Demo Gym'}]},
+                  {'type': 'list', 'items': [{'text': 'Pack a bag'}]}],
+        'buttons': [{'kind': 'reply', 'label': 'Tomorrow', 'text': 'Show tomorrow'}],
+        'sources': [{'tool': 'get_calendar_events', 'args': {}}],
+    }, now=NOW)
+    assert clean['header']['title'] == 'Schedule'
+    assert clean['parts'][0]['rows'][0]['value'] == 'Demo Gym'
+    assert clean['buttons'][0]['kind'] == 'reply'
 
 
 def test_resolve_item_ref_requires_string_or_integer_not_bool():
