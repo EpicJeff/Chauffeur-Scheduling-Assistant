@@ -5,12 +5,13 @@ from datetime import datetime
 import unittest
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 from harness import check  # noqa: F401 (storage lives under TEMP)
 from fastapi.testclient import TestClient
 import main
 from services import (agent_router, agent_tools_v2 as tools, auth, built_cards,
-                      card_talk, chat_actions, coverage_options, family_digest, storage)
+                      app_voice, card_talk, chat_actions, coverage_options, family_digest, storage)
 
 
 def offer():
@@ -77,6 +78,51 @@ class CardTalkServerTests(unittest.TestCase):
                 'header': {'title': 'People'}, 'parts': [{'type': 'people', 'members': [mid]}]}}
             ctx = self.post_context(raw).get('context')
             self.assertEqual(bool(ctx), mid == 'robin')
+
+    def voice_context(self, raw):
+        client = TestClient(main.app, headers=self.headers['robin'])
+        request_id = uuid4().hex
+        with patch.object(main, '_fanout_message_notifications'), patch.object(main, '_push_message_event'), \
+                patch.object(agent_router, 'process_agent_request', return_value={
+                    'status': 'success', 'message': 'Read the card'}) as agent:
+            started = client.post('/api/app-voice/start', json={
+                'request_id': request_id, 'channel_id': self.dm['id'], 'context': raw})
+            self.assertEqual(started.status_code, 200, started.text)
+            text = client.post(f'/api/app-voice/{request_id}/text', json={'text': 'Move that to four'})
+            self.assertEqual(text.status_code, 200, text.text)
+            result = client.post(f'/api/app-voice/{request_id}/run')
+            self.assertEqual(result.status_code, 200, result.text)
+        self.addCleanup(app_voice._turns.clear)
+        messages = storage.get_channel_messages(self.dm['id'])
+        transcript = next(m for m in messages if m.get('phone_request_id') == request_id)
+        return transcript.get('context'), agent.call_args.kwargs.get('screen_context')
+
+    def test_voice_context_is_stored_and_reaches_agent(self):
+        for raw in ({'kind': 'card', 'card': 'drive', 'params': {'event_id': 'ev1', 'leg_id': 'leg1'}},
+                    {'kind': 'built_card', 'card': built()}):
+            with self.subTest(raw=raw):
+                expected = card_talk.screen_context(raw)
+                self.assertEqual(self.voice_context(raw), (expected, expected))
+
+    def test_bad_voice_context_does_not_refuse_turn(self):
+        storage.add_member({'id': 'disabled', 'name': 'Disabled', 'role': 'adult', 'status': 'disabled'})
+        for raw in (None, [], {'kind': 'card', 'card': 'unknown'},
+                    {'kind': 'card', 'card': 'day', 'params': {'date': '<b>today</b>'}},
+                    {'kind': 'built_card', 'card': {'header': {'title': 'People'},
+                        'parts': [{'type': 'people', 'members': ['disabled']}]}},
+                    {'kind': 'drive', 'event_id': 'ev1'}):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.voice_context(raw), (None, None))
+
+    def test_voice_context_cannot_enable_shared_channel_turn(self):
+        client = TestClient(main.app, headers=self.headers['robin'])
+        shared = {**self.dm, 'id': 'shared-voice', 'member_ids': ['robin', 'ellis', 'argyle']}
+        storage.chat_channels_table.insert(shared)
+        for channel in ('family', shared['id']):
+            result = client.post('/api/app-voice/start', json={'request_id': uuid4().hex,
+                'channel_id': channel, 'context': {'kind': 'card', 'card': 'day'}})
+            self.assertEqual(result.status_code, 403, result.text)
+            self.assertEqual(storage.get_channel_messages(channel), [])
 
     def message(self, sender='argyle', card=None, mid='offer-msg', channel=None):
         msg = {'id': mid, 'channel_id': channel or self.dm['id'], 'sender_member_id': sender,

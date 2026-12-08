@@ -149,7 +149,9 @@
             try {
                 // Do not abort this request: a late start response must revoke
                 // the exact turn it created after local cancellation.
-                const turn = await this.json('start', {request_id: requestId, channel_id: ownChannel});
+                const payload = {request_id: requestId, channel_id: ownChannel};
+                if (opts.context) payload.context = opts.context;
+                const turn = await this.json('start', payload);
                 if (!this.valid(generation)) { this.cancelServer(turn, credential); return; }
                 this.turn = turn;
                 if (!this.host) {
@@ -406,7 +408,7 @@
         },
         continueConversation(generation) {
             if (!this.valid(generation) || !this.response?.continue_conversation) return false;
-            this.start({host: this.host, continuing: true});
+            this.start({host: this.host, context: this.host?.context?.(), continuing: true});
             return true;
         }
     };

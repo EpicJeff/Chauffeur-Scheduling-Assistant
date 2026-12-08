@@ -151,8 +151,9 @@ function makeFetch(ctx) {
       if (ctx.postStatus === 503) return res(503, { detail: 'down' });
       return res(200, { id: 'u' + seq, sender_member_id: body && body.sender_member_id, body: body && body.body });
     }
-    if (method === 'GET' && call.url === 'ingress/api/channels/dm_argyle/messages?limit=20') {
-      return res(200, ctx.messages);
+    if (method === 'GET' && /^ingress\/api\/channels\/dm_argyle\/messages\?limit=\d+$/.test(call.url)) {
+      const limit = Number(new URL(call.url, 'http://localhost/').searchParams.get('limit'));
+      return res(200, limit ? ctx.messages.slice(-limit) : ctx.messages);
     }
     if (method === 'GET' && call.url === 'ingress/api/me/kept_cards') {
       return res(200, { cards: [] });
@@ -337,6 +338,122 @@ function touch(w, el, type, x, y) {
 }
 
 const RUN = {
+  async remote_offer_outcomes_survive_recent_reopen() {
+    const results = [];
+    for (const kind of ['app_card', 'built_card']) {
+      const { w, ctx } = fresh();
+      w.PwaHome.open(); await flush();
+      await w.PwaHome.ask('Can someone cover it?');
+      const offer = { label: 'Ask about covering it?', action_type: 'ask_deal',
+        summary: 'Ask about the ride', payload: { event_id: 'ev1' } };
+      const card = kind === 'app_card'
+        ? { kind, card: 'drive', params: { event_id: 'ev1' }, offer }
+        : { kind, header: { title: 'Ride notes' }, parts: [{ type: 'note', text: 'A ride today' }], offer };
+      ctx.messages = [{ id: 'u1', sender_member_id: 'parent', body: 'Can someone cover it?' },
+        { id: 'a1', sender_member_id: 'argyle', body: 'Here is the ride.', card }];
+      await w.PwaHome.onStream('dm_argyle'); await flush();
+      const reopen = () => w.document.querySelector('#pwa-home .ah-recent-tile[data-card="'
+        + (kind === 'app_card' ? 'drive' : 'built_card') + '"]').click();
+      const snapshot = () => ({
+        buttons: w.document.querySelectorAll('#pwa-home .ah-beat-offer .ah-offer-btn').length,
+        outcome: w.document.querySelector('#pwa-home .ah-beat-offer .ah-offer-outcome')?.textContent || '',
+        active: w.document.getElementById('pwa-home').dataset.activeCard,
+      });
+      w.PwaHome.dismissCard(); reopen();
+      const initial = snapshot();
+      ctx.messages[1] = { ...ctx.messages[1], card: { ...card,
+        offer: { ...offer, outcome: { status: 'done', message: 'Accepted on another phone.' } } } };
+      // An old retained card must refresh even after many newer plain replies.
+      for (let i = 0; i < 25; i++) ctx.messages.push({ id: 'late' + i,
+        sender_member_id: 'argyle', body: 'A late plain reply.' });
+      const reads = () => ctx.calls.filter(c => c.method === 'GET' && /\/messages\?/.test(c.url)).length;
+      const before = reads();
+      await w.PwaHome.onStream('other_channel');
+      const unrelatedReads = reads() - before;
+      await w.PwaHome.onStream('dm_argyle'); await flush();
+      const refreshed = snapshot(), streamReads = reads() - before;
+      w.PwaHome.dismissCard(); reopen();
+      const reopened = snapshot();
+      // Dismissed and inactive Recent entries also receive later stored outcomes.
+      w.PwaHome.dismissCard();
+      w.PwaHome.showCard('lists', {});
+      ctx.messages[1].card.offer.outcome = { status: 'pending', message: 'Waiting on another phone.' };
+      await w.PwaHome.onStream('dm_argyle'); await flush();
+      const selected = w.document.getElementById('pwa-home').dataset.activeCard;
+      const recentOutcome = w.PwaHome.recent().find(e => e.messageId === 'a1')?.offer?.outcome;
+      w.PwaHome.dismissCard(); reopen();
+      const afterInactive = snapshot();
+      ctx.deferPost = true;
+      const sending = w.PwaHome.ask('Another question'); await flush();
+      ctx.messages[1].card.offer.outcome = { status: 'done', message: 'Updated while sending.' };
+      await w.PwaHome.onStream('dm_argyle');
+      const whileSending = w.PwaHome.recent().find(e => e.messageId === 'a1')?.offer?.outcome;
+      reopen(); // Retire the pending conversational turn before its POST returns.
+      ctx.deferPost = false;
+      while (ctx.postWaiters.length) ctx.postWaiters.shift().resolve();
+      await sending;
+      results.push({ kind, initial, unrelatedReads, streamReads, refreshed, reopened, selected,
+        recentOutcome, afterInactive, whileSending, afterPending: snapshot(),
+        offerPosts: ctx.calls.filter(c => /\/card_offer$/.test(c.url)).length,
+        errors: ctx.errors });
+    }
+    return { results, errors: results.flatMap(r => r.errors) };
+  },
+  async voice_screen_context_reaches_start_request() {
+    const { w, ctx, vmc } = fresh();
+    // Run the real voice client and its start-request serialization; only mic capture is stubbed.
+    w.memberToken = () => 'test-token';
+    Object.defineProperty(w, 'isSecureContext', { value: true });
+    Object.defineProperty(w.document, 'hidden', { value: false });
+    const fetch = w.fetch;
+    w.fetch = async (url, opts = {}) => {
+      if (String(url).includes('api/app-voice/')) {
+        ctx.calls.push({ url: String(url), method: opts.method, body: JSON.parse(opts.body || '{}') });
+        return { ok: true, json: async () => ({ request_id: 'voice-test-request', channel: { id: 'dm_argyle' } }) };
+      }
+      return fetch(url, opts);
+    };
+    new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js', 'app_voice.js'), 'utf8')).runInContext(vmc);
+    w.ChauffeurPhoneVoice.capture = async function () { this.status('Listening', 'listening'); };
+    const start = async () => {
+      w.document.querySelector('#pwa-home .ah-mic-btn').click(); await flush();
+      return ctx.calls.filter(c => c.url.endsWith('api/app-voice/start')).at(-1).body;
+    };
+    w.PwaHome.open(); await flush();
+    const greeting = await start();
+    w.ChauffeurPhoneVoice.stop(false);
+    w.PwaHome.showCard('drive', { event_id: 'ev1', leg_id: 'leg1' });
+    const catalog = await start();
+    w.ChauffeurPhoneVoice.stop(false);
+    w.PwaHome.showCard('drive', { event_id: 'ev1' });
+    w.document.querySelector('#pwa-home .ah-about-clear').click();
+    const cleared = await start();
+    w.ChauffeurPhoneVoice.stop(false);
+    const built = { kind: 'built_card', header: { title: 'Ride notes' },
+      parts: [{ type: 'note', text: 'A ride today' }] };
+    w.PwaHome.showBuiltCard(built);
+    const composed = await start();
+    ctx.offline = true;
+    await w.PwaHome.onStream('dm_argyle');
+    ctx.offline = false;
+    const modeAfterReadFailure = w.document.getElementById('pwa-home').dataset.mode;
+    const continueTurn = async () => {
+      w.ChauffeurPhoneVoice.response = { continue_conversation: true };
+      const continued = w.ChauffeurPhoneVoice.continueConversation(w.ChauffeurPhoneVoice.generation);
+      if (!continued) throw new Error('Voice continuation did not start');
+      await flush();
+      return ctx.calls.filter(c => c.url.endsWith('api/app-voice/start')).at(-1).body;
+    };
+    const continuing = await continueTurn();
+    w.document.querySelector('#pwa-home .ah-about-clear').click();
+    const continuingCleared = await continueTurn();
+    w.ChauffeurPhoneVoice.stop(false);
+    w.PwaHome.showBuiltCard(built); w.PwaHome.dismissCard();
+    const dismissed = await start();
+    w.ChauffeurPhoneVoice.stop(false);
+    return { greeting, catalog, cleared, composed, continuing, continuingCleared, dismissed,
+      modeAfterReadFailure, errors: ctx.errors };
+  },
   async child_card_routes_keep_own_projects_and_day() {
     const {w,ctx}=fresh({role:'child',memberId:'kid'});
     let dates=0;w.PwaCardMounts={selectDate(){dates++;}};
@@ -1720,6 +1837,8 @@ const RUN = {
 """
 
 CASES = [
+    'remote_offer_outcomes_survive_recent_reopen',
+    'voice_screen_context_reaches_start_request',
     'child_card_routes_keep_own_projects_and_day',
     'greeting_ignores_dated_brief_until_today_paints',
     'stale_tomorrow_needs_falls_back_after_today_paints',
@@ -2142,6 +2261,49 @@ def scenario_ask_context_and_about_line():
     check(bctx and bctx.get('kind') == 'built_card'
           and bctx.get('card', {}).get('header', {}).get('title') == 'Before the moonkite trip',
           f"built card ask context wrong: {r['builtPost']}")
+
+
+def scenario_remote_offer_outcomes_survive_recent_reopen():
+    r = _case('remote_offer_outcomes_survive_recent_reopen')
+    if r is None:
+        return
+    for row in r['results']:
+        check(row['initial']['buttons'] == 1, f"offer was not initially enabled: {row}")
+        check(row['unrelatedReads'] == 0 and row['streamReads'] == 1,
+              f"DM change must fetch its messages exactly once: {row}")
+        for stage in ('refreshed', 'reopened'):
+            state = row[stage]
+            check(state['buttons'] == 0 and state['outcome'] == 'Accepted on another phone.'
+                  and state['active'] == row['initial']['active'],
+                  f"remote outcome missing or late reply replaced selected card ({stage}): {row}")
+        check(row['selected'] == 'lists', f"reconciliation replaced the selected card: {row}")
+        check(row['recentOutcome'] == {'status': 'pending', 'message': 'Waiting on another phone.'}
+              and row['afterInactive']['buttons'] == 0
+              and row['afterInactive']['outcome'] == 'Waiting on another phone.',
+              f"inactive/dismissed offer missed stored outcome: {row}")
+        check(row['offerPosts'] == 0, f"refresh executed an offer: {row}")
+        check(row['whileSending'] == {'status': 'done', 'message': 'Updated while sending.'}
+              and row['afterPending']['outcome'] == 'Updated while sending.'
+              and row['afterPending']['buttons'] == 0,
+              f"pending send suppressed cached offer reconciliation: {row}")
+
+
+def scenario_voice_screen_context_reaches_start_request():
+    r = _case('voice_screen_context_reaches_start_request')
+    if r is None:
+        return
+    check(r['greeting'].get('context') == {'kind': 'card', 'card': 'day', 'params': {'date': 'today'}},
+          f"greeting voice context missing: {r}")
+    check(r['catalog'].get('context') == {'kind': 'card', 'card': 'drive',
+          'params': {'event_id': 'ev1', 'leg_id': 'leg1'}}, f"catalog voice context missing: {r}")
+    check(r['composed'].get('context', {}).get('kind') == 'built_card'
+          and r['composed']['context']['card']['header']['title'] == 'Ride notes',
+          f"built voice context missing: {r}")
+    check('context' not in r['cleared'] and 'context' not in r['dismissed'],
+          f"voice context survived clear or dismiss: {r}")
+    check(r['continuing'].get('context') == r['composed']['context']
+          and 'context' not in r['continuingCleared'], f"voice continuation used stale screen context: {r}")
+    check(r['modeAfterReadFailure'] == 'listening', f"offer refresh failure interrupted recording: {r}")
 
 
 def scenario_offer_button_busy_double_tap_outcome_and_redraw():

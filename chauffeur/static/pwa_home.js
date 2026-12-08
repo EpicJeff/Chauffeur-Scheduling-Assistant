@@ -351,39 +351,61 @@
         scheduleScrollFades();
     }
 
+    function applyOfferOutcome(msgId, data, resolvedOffer) {
+        const key = String(msgId);
+        const updatedCard = data && data.card && typeof data.card === 'object' ? data.card : null;
+        const patchEntry = entry => {
+            if (!entry || entry.messageId == null || String(entry.messageId) !== key) return;
+            const nextOffer = (updatedCard && updatedCard.offer)
+                || Object.assign({}, entry.offer || {}, resolvedOffer);
+            if (entry.card === 'built_card') {
+                if (updatedCard && updatedCard.kind === 'built_card') {
+                    entry.builtCard = updatedCard;
+                } else if (entry.builtCard) {
+                    entry.builtCard = Object.assign({}, entry.builtCard, { offer: nextOffer });
+                }
+                entry.offer = nextOffer;
+            } else {
+                entry.offer = nextOffer;
+            }
+        };
+        patchEntry(activeCard);
+        patchEntry(lastDismissed);
+        recent.forEach(patchEntry);
+        if (replyId != null && String(replyId) === key && updatedCard) {
+            replyCardJson = JSON.stringify(updatedCard);
+        }
+        if (opened && activeCard && activeCard.messageId != null && String(activeCard.messageId) === key) {
+            if (mode === 'answer') renderBeatOffer(activeCard.offer, key);
+            if (activeCard.card === 'built_card' && updatedCard && updatedCard.kind === 'built_card') {
+                redrawActiveBuiltCard();
+            }
+        }
+    }
+
     if (typeof pwaOnCardOfferOutcome === 'function') {
         pwaOnCardOfferOutcome((msgId, data, resolvedOffer) => {
-            const key = String(msgId);
-            const updatedCard = data && data.card && typeof data.card === 'object' ? data.card : null;
-            const patchEntry = entry => {
-                if (!entry || entry.messageId == null || String(entry.messageId) !== key) return;
-                const nextOffer = (updatedCard && updatedCard.offer)
-                    || Object.assign({}, entry.offer || {}, resolvedOffer);
-                if (entry.card === 'built_card') {
-                    if (updatedCard && updatedCard.kind === 'built_card') {
-                        entry.builtCard = updatedCard;
-                    } else if (entry.builtCard) {
-                        entry.builtCard = Object.assign({}, entry.builtCard, { offer: nextOffer });
-                    }
-                    entry.offer = nextOffer;
-                } else {
-                    entry.offer = nextOffer;
-                }
-            };
-            patchEntry(activeCard);
-            patchEntry(lastDismissed);
-            recent.forEach(patchEntry);
-            if (replyId != null && String(replyId) === key && updatedCard) {
-                replyCardJson = JSON.stringify(updatedCard);
-            }
-            if (opened && activeCard && activeCard.messageId != null && String(activeCard.messageId) === key) {
-                if (mode === 'answer') renderBeatOffer(activeCard.offer, key);
-                if (activeCard.card === 'built_card' && updatedCard && updatedCard.kind === 'built_card') {
-                    redrawActiveBuiltCard();
-                }
-            }
+            applyOfferOutcome(msgId, data, resolvedOffer);
             if (!(data && data.clientError)) window.refreshTodaySurfaces?.(true);
         });
+    }
+
+    function heldMessageCards() {
+        return [activeCard, lastDismissed, ...recent].filter(entry => entry && entry.messageId != null);
+    }
+
+    function reconcileOfferOutcomes(messages) {
+        const entries = heldMessageCards();
+        const byId = new Map(messages.map(msg => [String(msg.id), msg]));
+        for (const id of new Set(entries.map(entry => String(entry.messageId)))) {
+            const msg = byId.get(id);
+            const offer = msg && msg.card && msg.card.offer;
+            if (!offer || !offer.outcome) continue;
+            if (entries.some(entry => String(entry.messageId) === id
+                && JSON.stringify(entry.offer && entry.offer.outcome) !== JSON.stringify(offer.outcome))) {
+                applyOfferOutcome(id, { card: msg.card }, offer);
+            }
+        }
     }
 
     function showCard(card, params, opts = {}) {
@@ -1430,16 +1452,22 @@
     }
 
     async function pull({ voiceReply = false } = {}) {
-        if (!opened || !channelId || dmTurn === null || dmTurn !== turn) return;
+        if (!opened || !channelId) return;
         const voicePending = () => !voiceReply && voiceLive && ['starting', 'listening', 'thinking'].includes(voiceState);
-        if (voicePending()) return;
-        if (activeSendTurn !== null) { streamPending = true; return; }
+        const sendPending = activeSendTurn !== null;
+        if (sendPending) streamPending = true;
         const gen = epoch, reqTurn = turn, ch = channelId, reqRec = voiceRec;
         try {
-            const res = await fetch(base() + 'api/channels/' + ch + '/messages?limit=20');
+            // Retained cards can predate the newest reply window. One channel
+            // read updates all their offers, even after their DM turn retired.
+            const limit = heldMessageCards().length ? 0 : 20;
+            const res = await fetch(base() + 'api/channels/' + ch + '/messages?limit=' + limit);
             if (!res.ok) throw new Error('read failed');
             const messages = await res.json();
-            if (!live(gen) || reqTurn !== turn || dmTurn !== reqTurn || voiceRec !== reqRec || voicePending()) return;
+            if (!live(gen) || ch !== channelId) return;
+            reconcileOfferOutcomes(messages);
+            if (sendPending || activeSendTurn !== null || reqTurn !== turn || dmTurn !== reqTurn
+                || voiceRec !== reqRec || voicePending()) return;
             const msg = newestReply(messages, afterId);
             if (!msg) return;
             const cardJson = JSON.stringify(msg.card || null);
@@ -1481,7 +1509,8 @@
                 window.refreshTodaySurfaces?.(true);
             }
         } catch (_) {
-            if (live(gen) && reqTurn === turn && dmTurn === reqTurn && voiceRec === reqRec) {
+            if (live(gen) && reqTurn === turn && dmTurn === reqTurn && voiceRec === reqRec
+                && !sendPending && activeSendTurn === null && !voicePending()) {
                 showBubbleAnswer({ prompt: q('.ah-you').textContent || '', kicker: 'Argyle', body: OFFLINE_TEXT, showOpenLink: false });
             }
         }
@@ -1507,6 +1536,7 @@
 
     async function startTalk() {
         if (!opened || activeSendTurn !== null || !window.ChauffeurPhoneVoice) return;
+        const context = currentAskContext();
         q('.ah-input').blur();
         retireDmTurn();
         voiceRec++;
@@ -1587,9 +1617,10 @@
                 pull({ voiceReply: true });
             },
             channelId: () => ch,
+            context: currentAskContext,
             isOpen: currentVoice,
         };
-        await window.ChauffeurPhoneVoice.start({ host });
+        await window.ChauffeurPhoneVoice.start({ host, context });
         if (window.ChauffeurPhoneVoice.state === 'idle') voiceLive = false;
     }
 
@@ -2098,6 +2129,6 @@
         isEnabled,
         recent: () => recent.slice(),
         pull,
-        onStream(ch) { if (opened && ch === channelId && dmTurn !== null && dmTurn === turn) return pull(); },
+        onStream(ch) { if (opened && ch === channelId) return pull(); },
     };
 })();

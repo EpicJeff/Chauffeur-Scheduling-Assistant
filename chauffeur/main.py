@@ -4407,7 +4407,8 @@ def phone_voice_start(payload: Dict[str, Any], request: Request):
     from services import app_voice
     member, token = _phone_voice_actor(request)
     try:
-        turn = app_voice.begin(member, token, payload.get('request_id'), payload.get('channel_id'))
+        turn = app_voice.begin(member, token, payload.get('request_id'), payload.get('channel_id'),
+                               context=payload.get('context'))
         return {'request_id': turn.id, 'channel': turn.channel}
     except PermissionError as error:
         raise HTTPException(status_code=403, detail=str(error)) from None
