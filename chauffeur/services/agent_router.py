@@ -16,6 +16,7 @@ from services.agent_tools_v2 import (
     auto_schedule_trip_itinerary
 )
 from services.llm import call_model
+from services import llm_budget
 from services.twin_cost import CheckpointReached
 
 logger = logging.getLogger(__name__)
@@ -58,8 +59,9 @@ def call_gemma_with_fallback(prompt: str, tools: list, system_prompt: str) -> Di
                       "Do not repeat a tool call whose result is already provided.")
     
     def _is_transient(err_str: str) -> bool:
+        # A reply that is not JSON is one model's bad answer; a sibling may do better.
         return any(code in err_str.lower() for code in
-                   ("429", "500", "502", "503", "504", "timed out", "timeout"))
+                   ("429", "500", "502", "503", "504", "timed out", "timeout", "failed to parse llm json"))
 
     from services.app_voice import current as phone_voice, Stopped, MODEL_ATTEMPT_TIMEOUT
     phone_turn = phone_voice.get()
@@ -93,6 +95,15 @@ def call_gemma_with_fallback(prompt: str, tools: list, system_prompt: str) -> Di
                 res = call_model(model, api_key, system_prompt, prompt, tools=None, timeout_s=timeout_s, **options)
             except (Stopped, CheckpointReached):
                 raise
+            except llm_budget.Deferred as e:
+                # One model's pause or allowance is not the pool's (Deferred's own
+                # rule): the eval saw a single 503 fail every later chat turn.
+                last_err = str(e)
+                if e.scope == 'workflow':
+                    return {"error": last_err, "transient": True}
+                transient = True
+                logger.warning(f"{model} deferred ({e}), trying next pool model...")
+                continue
             except Exception as e:
                 last_err = str(e)
                 model_pools.note_failure(model, last_err, paid=paid)
