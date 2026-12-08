@@ -4,6 +4,7 @@
 
     const screens = [];
     const pendingPushes = [];
+    const clearWaiters = [];
     let pendingWalk = 0;
     let finishWalk = null;
     const depth = () => screens.length;
@@ -112,6 +113,7 @@
             for (const entry of pendingPushes.splice(0)) {
                 window.history.pushState(entry.state, '');
             }
+            for (const resolve of clearWaiters.splice(0)) resolve();
         };
         window.history.go(-count);
     }
@@ -133,6 +135,7 @@
     function clear({ extra = 0, restoreFocus = true } = {}) {
         walkBack(depth() - pendingPushes.length + extra);
         while (depth()) removeScreen({restore:restoreFocus});
+        if (pendingWalk) return new Promise(resolve => clearWaiters.push(resolve));
     }
 
     window.addEventListener('popstate', event => {

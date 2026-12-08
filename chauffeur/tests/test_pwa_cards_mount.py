@@ -12,6 +12,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class MountTests(unittest.TestCase):
+    def test_review_regressions(self):
+        template = (ROOT / 'templates/app.html').read_text(encoding='utf-8')
+        extra = '\n'.join(function_body(template, name) for name in (
+            'setView', 'closeActionSheet', 'openMaps', 'markCompleted', 'tapArrived'))
+        prefix = HARNESS[:HARNESS.index('assert.deepEqual')]
+        for name, body in REVIEW_CASES.items():
+            with self.subTest(finding=name), tempfile.TemporaryDirectory(prefix='card_review_') as scratch:
+                script = Path(scratch, 'probe.js')
+                script.write_text(prefix + '\nw.eval(inputs.extra);\n' + body + '\ndom.window.close();\n}\nrun().catch(e=>{console.error(e);process.exitCode=1;});', encoding='utf-8')
+                inputs = Path(scratch, 'inputs.json')
+                inputs.write_text(json.dumps(dict(extra=extra, builders='', functions='')), encoding='utf-8')
+                result = subprocess.run(['node', str(script), str(ROOT / 'static'), str(inputs)],
+                                        cwd=scratch, capture_output=True, text=True, encoding='utf-8', timeout=20)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_catalog_adoption_and_messages_show(self):
         template = (ROOT / 'templates/app.html').read_text(encoding='utf-8')
         functions = '\n'.join(function_body(template, name)
@@ -345,6 +360,136 @@ console.log('catalog mounts and Messages Show passed');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
 """
+
+
+REVIEW_CASES = {
+    '3b drive after Plan, embedded and full app': r"""
+let painted = false;
+w.setView = view => { w.currentView = view; };
+w.buildTimeline = () => { assert.equal(w.currentView,'myday'); painted = true; };
+w.pwaRowsFromDom = () => painted ? [{kind:'drive',eventId:'event',legId:'leg',primary:"openActionSheet('Home','School','School','event','leg')"}] : [];
+let undo = w.PwaCards.mount('drive',host,{event_id:'event'});
+assert.equal(typeof undo,'function','drive must rebuild My Day after Plan'); undo();
+painted = false; w.currentView = 'family';
+assert.equal(w.PwaCardMounts.openDrive({event_id:'event'}),true,'full-app drive must rebuild too');
+""",
+    '3a embedded Maps, completion, arrival and late timer': r"""
+host.append(d.getElementById('action-sheet-content'));
+w.routeContext = {eventId:'event',legId:'leg',destination:'School',legTitle:'School'};
+w.driveLiveContext = null; w.driveSheetData = {};
+let timers = [], dismissed = 0;
+w.setTimeout = fn => timers.push(fn);
+w.stopDriveLive = () => {}; w.forgetDriveSheet = () => {};
+w.PwaHome = {dismissCard:()=>{dismissed++;w.routeContext=null;}};
+d.addEventListener('click', e => { if(e.target.tagName==='A') e.preventDefault(); });
+w.openMaps('google');
+assert(w.routeContext,'Maps must preserve embedded context');
+assert.equal(timers.length,0,'Maps must not schedule legacy cleanup');
+w.handleArrivalCheck = async () => true; w.driveSheetLegOpen = () => 'leg';
+host.insertAdjacentHTML('beforeend','<button id="btn-arrived"></button><button id="btn-mark-completed"></button>');
+await w.tapArrived(); assert.equal(dismissed,1,'arrival must dismiss the embedded card');
+w.routeContext = {eventId:'event',legId:'leg',destination:'School',legTitle:'School'};
+w.currentDriverId='driver'; w.apiBase=''; w.fetch=async()=>({ok:true}); w.fetchSchedule=async()=>{};
+await w.markCompleted(); assert.equal(dismissed,2,'completion must dismiss the embedded card');
+w.routeContext = {legId:'later'};
+timers.forEach(fn=>fn()); assert.equal(w.routeContext.legId,'later','old close must not erase a later drive');
+""",
+    '4a dated day to next or needs': r"""
+w.setView = view => { w.currentView = view; };
+for (const [id,selector] of [['next_thing','.pwa-hero'],['needs_you','.pwa-brief-needs']]) {
+  d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-09"></section>';
+  let finish;
+  w.pwaBriefSelectDate = () => new Promise(resolve=>{finish=()=>{
+    w.PwaCardMounts.render('brief',()=>{d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-08"></section><article class="pwa-hero">Next</article><section class="pwa-brief-needs">Needs</section>';});resolve();};});
+  const undo=w.PwaCards.mount(id,host,{});
+  assert.equal(typeof undo,'function',id+' must wait for today');
+  finish(); await Promise.resolve(); await Promise.resolve();
+  assert(host.querySelector(selector),id+' must adopt today after read');undo();host.replaceChildren();
+}
+""",
+    '4a quiet today genuinely empty': r"""
+w.setView = view => { w.currentView = view; };
+d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-08"></section>';
+w.pwaBriefSelectDate=async()=>{};
+for(const id of ['next_thing','needs_you']) {
+  let empty=0;host.addEventListener('pwa-card-empty',()=>empty++,{once:true});
+  const undo=w.PwaCards.mount(id,host,{});
+  await Promise.resolve();await Promise.resolve();
+  assert(undo===null || empty===1,id+' must fall back when today has no surface');undo?.();
+}
+""",
+    '4a selection joins an already loading today read': r"""
+w.setView = view => { w.currentView = view; };
+d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-09"></section>';
+// The real reader returns early when today's fetch is already in flight.
+w.pwaBriefSelectDate=async()=>{};
+let empty=0;host.addEventListener('pwa-card-empty',()=>empty++);
+const undo=w.PwaCards.mount('next_thing',host,{});
+await Promise.resolve();await Promise.resolve();
+assert.equal(empty,0,'must not infer an empty today from yesterday/tomorrow while today loads');
+w.PwaCardMounts.render('brief',()=>{
+  d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-08"></section><article class="pwa-hero">Today</article>';
+});
+assert(host.querySelector('.pwa-hero'),'must adopt when the in-flight read paints');undo();host.replaceChildren();
+d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-09"></section>';
+const undoEmpty=w.PwaCards.mount('needs_you',host,{});
+await Promise.resolve();await Promise.resolve();assert.equal(empty,0);
+w.PwaCardMounts.render('brief',()=>{
+  d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-08"></section>';
+});
+await Promise.resolve();await Promise.resolve();
+assert.equal(empty,1,'genuinely empty today must fall back after the in-flight paint');undoEmpty();
+d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-09"></section>';
+const undoError=w.PwaCards.mount('next_thing',host,{});
+await Promise.resolve();await Promise.resolve();
+d.getElementById('myday-content').insertAdjacentHTML('beforeend','<div class="pwa-brief-error">Could not load</div>');
+await Promise.resolve();await Promise.resolve();assert.equal(empty,2,'an in-flight error must also fall back');undoError();
+d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-09"></section>';
+const undoCancelled=w.PwaCards.mount('next_thing',host,{});
+await Promise.resolve();await Promise.resolve();undoCancelled();
+d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-08"></section>';
+await Promise.resolve();await Promise.resolve();assert.equal(empty,2,'restored pending mount must stop observing');
+""",
+    '4b plan unreachable and async exhausted': r"""
+w.setView = view => { w.currentView = view; };
+w.pwaBriefSelectDate=async()=>{}; w.isKeepingUpAdult=()=>false;
+w.scheduleData=null;w.currentDates=[];
+assert.equal(w.PwaCards.mount('plan_day',host,{date:'tomorrow'}),null,'offline Plan must fall back');
+w.scheduleData={}; w.currentDates=['2026-12-08'];w.selectedDriverId=null;
+assert.equal(w.PwaCards.mount('plan_day',host,{date:'tomorrow'}),null,'unreachable date must fall back');
+w.selectedDriverId='driver';let finish;w.pwaBriefSelectDate=()=>new Promise(r=>finish=r);
+let empty=0;host.addEventListener('pwa-card-empty',()=>empty++);
+const undo=w.PwaCards.mount('plan_day',host,{date:'tomorrow'});
+assert.equal(typeof undo,'function');finish();await Promise.resolve();await Promise.resolve();
+assert.equal(empty,1,'exhausted date read must request fallback');undo();
+""",
+    '6 embedded navigation usage': r"""
+w.pwaChildStage=()=>null;w.pwaHouseActive=null;
+w.localStorage.setItem('chauffeur_view','myday');
+w.updateTabBar=()=>{};w.applyViewVisibility=()=>{};w.fetchChores=()=>{};w.fetchHouseLists=()=>{};
+w.pwaSyncShell=()=>{};w.fetchSchedule=()=>{};w.fetchProjects=()=>{};
+w.apiBase='';let usage=[];w.fetch=(url,opts)=>{usage.push(JSON.parse(opts.body));return Promise.resolve({ok:true});};
+// The telemetry block runs before later view-specific setup; isolate that
+// setup by making visibility terminate this real entry point.
+w.applyViewVisibility=()=>{throw new Error('view prepared');};
+try { w.setView('family',null,{keepHome:true}); } catch(e) { assert.equal(e.message,'view prepared'); }
+assert.equal(usage.length,0,'embedded mount must not log app_tab');
+w.currentView='myday';try{w.setView('family');}catch(e){}
+assert.equal(usage.length,1,'normal tab must retain usage');
+""",
+    '7 cold list id fetch before validation': r"""
+w.setView = view => { w.currentView = view; };
+w.houseLists=[];w.houseListsFetchedFor=null;
+let finish,reads=0;
+w.fetchHouseLists=()=>{reads++;return new Promise(r=>finish=()=>{w.houseLists=[{id:'real'}];w.houseListsFetchedFor='member';r();});};
+w.pwaMountHouseScreen=(id,seg,body)=>{body.append(d.getElementById('house-lists'));return ()=>d.getElementById('chores-container').append(d.getElementById('house-lists'));};
+const undo=w.PwaCards.mount('lists',host,{list_id:'real'});
+assert.equal(typeof undo,'function','cold real list must wait');assert.equal(reads,1);
+finish();for(let i=0;i<8;i++)await Promise.resolve();
+assert(host.querySelector('#house-lists'),'real list must mount after fetch');undo();host.replaceChildren();
+assert.equal(w.PwaCards.mount('lists',host,{list_id:'unknown'}),null,'fetched unknown list must fall back');
+""",
+}
 
 
 if __name__ == '__main__':

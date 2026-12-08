@@ -122,7 +122,7 @@
     }
 
     function collectBriefInputs() {
-        const briefDay = document.querySelector('#myday-content .pwa-brief-day');
+        const briefDay = document.querySelector('#myday-content .pwa-brief-day, #pwa-home .pwa-brief-day');
         const rows = typeof pwaRowsFromDom === 'function' ? pwaRowsFromDom(briefDay) : [];
         const clockOpts = { use24h: typeof use24h !== 'undefined' && !!use24h };
         let needs = [];
@@ -210,15 +210,24 @@
 
     function mountCatalogCard(host, card, params, explicitTitle, note) {
         unmountCard();
+        const empty = () => {
+            unmountCard();
+            renderFallbackCard(host, card, params, explicitTitle, note);
+        };
+        host.addEventListener('pwa-card-empty', empty);
         let restore = null;
         if (window.PwaCards && typeof window.PwaCards.mount === 'function') {
             try { restore = window.PwaCards.mount(card, host, params || {}); }
             catch (e) { console.error('PwaHome mount failed', e); restore = null; }
         }
         if (typeof restore === 'function') {
-            activeRestore = restore;
+            activeRestore = () => {
+                host.removeEventListener('pwa-card-empty', empty);
+                restore();
+            };
             return true;
         }
+        host.removeEventListener('pwa-card-empty', empty);
         renderFallbackCard(host, card, params, explicitTitle, note);
         return false;
     }
@@ -246,7 +255,7 @@
 
     function showCard(card, params) {
         if (!isEnabled()) return openCardInApp(card, params);
-        if (!opened && !open()) return;
+        if ((!opened || window.PwaNav?.depth() > 0) && !open()) return;
         selectCatalogCard({card, params:params || {}});
     }
 
@@ -1151,6 +1160,16 @@
     function open({ fromBack = false } = {}) {
         if (!isAdultAllowed()) return false;
         unmountCard();
+        const clearOverlay = window.PwaArgyle?.isOpen() && window.PwaNav?.depth() > 0;
+        window.PwaArgyle?.close?.('view', {keepHistory:clearOverlay});
+        if (typeof pwaHouseActive !== 'undefined' && pwaHouseActive) pwaHouseActive.clearing = true;
+        if (typeof pwaDriveOpen === 'function') pwaDriveOpen.clearing = true;
+        let cleared;
+        try {
+            cleared = window.PwaNav?.clear({extra:clearOverlay ? 1 : 0, restoreFocus:false});
+        } finally {
+            if (typeof pwaDriveOpen === 'function') pwaDriveOpen.clearing = false;
+        }
         build();
         bindPopstate();
         const owner = currentId();
@@ -1174,7 +1193,6 @@
         talkPending = false;
         voiceState = 'idle';
 
-        window.PwaArgyle?.close?.('view');
         document.documentElement.dataset.pwaHome = '1';
         const bar = document.getElementById('pwa-tab-bar');
         if (bar) bar.hidden = true;
@@ -1183,9 +1201,17 @@
         setMode('greeting');
         renderGreeting();
         if (!fromBack) {
-            try {
-                history.replaceState(Object.assign({}, history.state || {}, { pwaHome: true }), '');
-            } catch (_) { /* ignore */ }
+            const openedEpoch = epoch;
+            const stamp = () => {
+                if (!opened || epoch !== openedEpoch) return;
+                try {
+                    history.replaceState(Object.assign({}, history.state || {}, { pwaHome: true }), '');
+                } catch (_) { /* ignore */ }
+            };
+            // PwaNav removes screens now, but its history walk settles later.
+            // Stamp the root entry rather than the thread being walked past.
+            if (cleared?.then) cleared.then(stamp);
+            else stamp();
         }
         postUsage();
         return true;

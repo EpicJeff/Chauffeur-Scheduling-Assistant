@@ -1230,9 +1230,8 @@ def _capture_pages(served, data, token, out, shots):
                 prepare(page)
                 navigate(page, 'my-day', 'app')
                 save(page, 'my-day')
-        for home_shot in ('argyle-home', 'argyle-home-day', 'argyle-home-chores'):
-            if home_shot not in shots:
-                continue
+        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-chores') if name in shots]
+        if home_shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
                     reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
@@ -1243,11 +1242,16 @@ def _capture_pages(served, data, token, out, shots):
                 page.wait_for_selector('#pwa-profile [data-feature="argyle-home"]', state='visible', timeout=READY_TIMEOUT)
                 page.locator('#pwa-profile [data-feature="argyle-home"]').click()
                 _wait_surface(page, 'argyle-home')
-                if home_shot != 'argyle-home':
-                    page.evaluate('(card) => PwaHome.showCard(card.card, card.params)',
-                                  data['argyle_home_cards'][home_shot])
-                    _wait_surface(page, home_shot)
-                save(page, home_shot)
+                for home_shot in home_shots:
+                    if home_shot != 'argyle-home':
+                        page.evaluate('(card) => PwaHome.showCard(card.card, card.params)',
+                                      data['argyle_home_cards'][home_shot])
+                        _wait_surface(page, home_shot)
+                    save(page, home_shot)
+                page.locator('#pwa-home .ah-avatar-btn').click()
+                page.wait_for_selector('#pwa-profile [data-feature="argyle-home"]', state='visible', timeout=READY_TIMEOUT)
+                page.locator('#pwa-profile [data-feature="argyle-home"]').click()
+                page.wait_for_selector('#pwa-home', state='hidden', timeout=READY_TIMEOUT)
         prepare(desktop, 'family')
         if 'usage-privacy' in shots:
             navigate(desktop, 'usage-privacy', 'settings#privacy')

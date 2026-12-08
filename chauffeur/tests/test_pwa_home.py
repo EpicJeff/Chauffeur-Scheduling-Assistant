@@ -257,6 +257,49 @@ function touch(w, el, type, x, y) {
 }
 
 const RUN = {
+  async adopted_day_and_pushed_show() {
+    const {w,ctx} = fresh({realHousehold:true});
+    const brief = w.document.querySelector('.pwa-brief-day');
+    const now=Date.now();
+    w.pwaRowsFromDom = node => node === brief ? [{kind:'event',title:'Real day',start:new Date(now+3600000).toISOString(),end:new Date(now+7200000).toISOString()}] : [];
+    w.pwaBriefFacts = ({rows}) => ({count:rows.length});
+    w.pwaBriefSentence = facts => facts.count ? 'The real brief sentence.' : 'Missing rows.';
+    w.PwaCards.register('day',{mount(host){
+      const parent=brief.parentNode;host.append(brief);return()=>parent.append(brief);
+    }});
+    w.PwaHome.open();
+    const carousel=w.document.querySelector('.ah-carousel');
+    for(let i=0;i<2;i++) {touch(w,carousel,'touchstart',300,350);touch(w,carousel,'touchend',160,352);}
+    const swipeDots=w.document.querySelectorAll('.ah-dots i').length;
+    const swipeWhy=w.document.querySelector('.ah-why-text').textContent;
+    w.PwaHome.showCard('day',{});w.PwaHome.ask('my day');await flush();
+    const copy=w.document.querySelector('.ah-answer-beat')?.textContent || w.document.querySelector('.ah-view-answer')?.textContent;
+    w.PwaHome.close('test');
+    w.PwaNav.push({id:'messages',title:'Messages',render(){}});
+    let clearedBeforeMount=false;
+    w.PwaCards.register('drive',{mount(){clearedBeforeMount=w.PwaNav.depth()===0;return null;}});
+    w.PwaHome.showCard('drive',{event_id:'missing'});await flush(80);
+    const result={copy,swipeDots,swipeWhy,clearedBeforeMount,depth:w.PwaNav.depth(),hidden:w.document.getElementById('pwa-stack').hidden,
+      homeHistory:!!w.history.state?.pwaHome, fallback:!!w.document.querySelector('.ah-card-host .ah-fallback-card'),errors:ctx.errors};
+    return result;
+  },
+  async empty_async_mount_falls_back_and_stale_read_stays_retired() {
+    const {w,ctx,vmc}=fresh({realHousehold:true});
+    new vm.Script(`let scheduleData={},currentDates=['2026-12-08'];`).runInContext(vmc);
+    w.pwaRenderBrief=()=>{};w.pwaRefreshPlan=()=>{};w.isKeepingUpAdult=()=>false;
+    const pending=[];
+    w.pwaBriefSelectDate=()=>new Promise(resolve=>pending.push(resolve));
+    new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js','pwa_card_mounts.js'),'utf8')).runInContext(vmc);
+    w.PwaHome.showCard('plan_day',{date:'tomorrow'});
+    const waiting=!w.document.querySelector('.ah-card-host .ah-fallback-card');
+    pending.splice(0).forEach(resolve=>resolve());await flush();
+    const fallback=!!w.document.querySelector('.ah-card-host .ah-fallback-card .ah-bubble-link');
+    w.PwaHome.showCard('plan_day',{date:'tomorrow'});
+    w.PwaHome.showCard('tasks',{});
+    const before=w.document.querySelector('.ah-card-host').innerHTML;
+    pending.splice(0).forEach(resolve=>resolve());await flush();
+    return {waiting,fallback,staleSafe:before===w.document.querySelector('.ah-card-host').innerHTML,errors:ctx.errors};
+  },
   async show_card_api_restores_before_app_navigation() {
     const {w, ctx} = fresh();
     const parent = w.document.getElementById('myday-content');
@@ -1048,6 +1091,8 @@ const RUN = {
 """
 
 CASES = [
+    'adopted_day_and_pushed_show',
+    'empty_async_mount_falls_back_and_stale_read_stays_retired',
     'show_card_api_restores_before_app_navigation',
     'builds_once_no_tab_bar_and_usage',
     'chips_and_unmatched_text_routing',
@@ -1369,6 +1414,23 @@ def main():
             failed += 1
     shutil.rmtree(SCRATCH, ignore_errors=True)
     return 1 if failed else 0
+
+
+def scenario_adopted_day_and_pushed_show():
+    r = _case('adopted_day_and_pushed_show')
+    if r is None:
+        return
+    check('The real brief sentence.' in (r['copy'] or ''), f'adopted day lost brief copy: {r}')
+    check(r['swipeDots'] == 2 and r['swipeWhy'] == 'Why: next up today', f'adopted day shrank carousel: {r}')
+    check(r['clearedBeforeMount'] and r['depth'] == 0 and r['hidden'], f'Show left pushed thread over home: {r}')
+    check(r['homeHistory'] and r['fallback'], f'Show lost home history or fallback: {r}')
+
+
+def scenario_empty_async_mount_falls_back_and_stale_read_stays_retired():
+    r = _case('empty_async_mount_falls_back_and_stale_read_stays_retired')
+    if r is None:
+        return
+    check(r['waiting'] and r['fallback'] and r['staleSafe'], f'async card fallback failed: {r}')
 
 
 def scenario_show_card_api_restores_before_app_navigation():

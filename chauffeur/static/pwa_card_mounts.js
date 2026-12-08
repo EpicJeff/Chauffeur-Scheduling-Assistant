@@ -39,9 +39,33 @@
         return () => {
             if (restored) return;
             restored = true;
+            a.observer?.disconnect();
             release(a);
             if (adoption === a) adoption = null;
         };
+    }
+    function finishBorrow(host, result, repaint, ready = () => true) {
+        const a = adoption;
+        if (!result?.then) return;
+        const finish = () => {
+            if (adoption !== a || a.owner !== selectedMemberId || a.host !== host) return;
+            if (repaint) PwaCardMounts.render(a.group, repaint);
+            take(a);
+            if (!a.node && !ready()) {
+                // Date selection can join a read already in flight and return
+                // before it paints. Judge emptiness from that paint (or its
+                // error surface), never from the previous date's brief.
+                if (!a.observer) {
+                    a.observer = new MutationObserver(finish);
+                    a.observer.observe(document.getElementById('myday-content'), {childList:true, subtree:true});
+                }
+                return;
+            }
+            a.observer?.disconnect();
+            a.observer = null;
+            if (!a.node) host.dispatchEvent(new CustomEvent('pwa-card-empty'));
+        };
+        result.then(finish).catch(finish);
     }
     window.PwaCardMounts = {
         get preparing() { return preparing > 0; },
@@ -79,7 +103,7 @@
     }
     function mountBrief(id, host, params) {
         if (!allowed('myday') || typeof pwaRenderBrief !== 'function'
-            || typeof pwaBriefSelectDate !== 'function') return null;
+            || typeof pwaBriefSelectDate !== 'function' || !document.getElementById('myday-content')) return null;
         const date = id === 'day' ? dateOf(params.date) : todayStr();
         const selector = {next_thing:'.pwa-hero', needs_you:'.pwa-brief-needs', day:'.pwa-brief-schedule'}[id];
         const result = prepare('myday', () => pwaBriefSelectDate(date));
@@ -92,12 +116,12 @@
             // surface stays usable. The next paint borrows the day section.
             return id === 'day' && result?.then ? document.getElementById('myday-content') : null;
         };
-        const restore = borrow('brief', host, find, id === 'day' && !!result?.then);
+        const restore = borrow('brief', host, find, !!result?.then);
         // A dated read can complete after dismiss or a member switch. `take`
         // checks both ownership and mount identity before touching the host.
-        if (restore && result?.then) result.then(() => {
-            if (adoption?.host === host) take(adoption);
-        }).catch(() => {});
+        if (restore) finishBorrow(host, result, null, () => id === 'day'
+            || document.querySelector('#myday-content .pwa-brief-schedule')?.dataset.date === date
+            || !!document.querySelector('#myday-content .pwa-brief-error'));
         return restore;
     }
     for (const id of ['next_thing', 'needs_you', 'day']) {
@@ -105,8 +129,12 @@
     }
     PwaCards.register('plan_day', {mount(host, params) {
         if (!allowed('family') || typeof pwaRefreshPlan !== 'function'
-            || typeof pwaBriefSelectDate !== 'function') return null;
+            || typeof pwaBriefSelectDate !== 'function' || typeof scheduleData === 'undefined'
+            || !scheduleData || typeof currentDates === 'undefined' || !currentDates.length) return null;
         const date = dateOf(params.date);
+        const reachable = currentDates.includes(date) || !!selectedDriverId
+            || (typeof isKeepingUpAdult === 'function' && isKeepingUpAdult());
+        if (!reachable) return null;
         const result = prepare('family', () => {
             const selected = pwaBriefSelectDate(date);
             pwaRefreshPlan();
@@ -117,16 +145,29 @@
             return index < 0 ? null : document.querySelector(`#pane-${index} #pane-events`);
         };
         const restore = borrow('plan', host, find, !!result?.then);
-        if (restore && result?.then) result.then(() => {
-            if (adoption?.host === host) {
-                PwaCardMounts.render('plan', () => pwaRefreshPlan());
-                take(adoption);
-            }
-        }).catch(() => {});
+        if (restore) finishBorrow(host, result, () => pwaRefreshPlan());
         return restore;
     }});
     for (const id of ['chores', 'lists', 'tasks', 'projects', 'rewards']) {
-        PwaCards.register(id, {mount(host, params) {
+        PwaCards.register(id, {mount: function mountHouse(host, params) {
+            // A specific list cannot be judged from the empty cold-boot cache.
+            // Keep this attempt cancellable, just like an async dated pane.
+            if (id === 'lists' && params.list_id && typeof fetchHouseLists === 'function'
+                && typeof houseListsFetchedFor !== 'undefined' && houseListsFetchedFor !== selectedMemberId
+                && pwaIsAdult() && currentMemberRole() !== 'child') {
+                const owner = selectedMemberId;
+                let cancelled = false, restore = null;
+                const read = fetchHouseLists();
+                Promise.resolve(read).then(() => {
+                    if (cancelled || owner !== selectedMemberId) return;
+                    // A failed read is unavailable too; avoid retrying forever.
+                    if (houseListsFetchedFor === owner) restore = mountHouse(host, params);
+                    if (!restore) host.dispatchEvent(new CustomEvent('pwa-card-empty'));
+                }).catch(() => {
+                    if (!cancelled && owner === selectedMemberId) host.dispatchEvent(new CustomEvent('pwa-card-empty'));
+                });
+                return () => { cancelled = true; restore?.(); };
+            }
             const grantedList = id === 'lists' && typeof houseLists !== 'undefined' && houseLists.length > 0;
             if ((!allowed('chores') && !grantedList) || !pwaIsAdult() || currentMemberRole() === 'child'
                 || typeof pwaMountHouseScreen !== 'function' || typeof pwaHouseholdInputs !== 'function'
@@ -160,8 +201,14 @@
     }
     function driveRow(params) {
         if (!allowed('myday') || !params?.event_id || typeof pwaRowsFromDom !== 'function') return null;
-        return pwaRowsFromDom(document).find(r => r.kind === 'drive' && r.eventId === params.event_id
+        const find = () => pwaRowsFromDom(document).find(r => r.kind === 'drive' && r.eventId === params.event_id
             && r.legId && r.primary && r.state !== 'completed') || null;
+        let row = find();
+        if (!row && typeof scheduleData !== 'undefined' && scheduleData && typeof buildTimeline === 'function') {
+            prepare('myday', () => buildTimeline());
+            row = find();
+        }
+        return row;
     }
     PwaCards.register('drive', {mount(host, params) {
         if (!allowed('myday') || !params.event_id || typeof openActionSheet !== 'function'

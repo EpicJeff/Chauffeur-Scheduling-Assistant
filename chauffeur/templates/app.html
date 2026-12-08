@@ -923,7 +923,7 @@
             if (view === currentView && !focusMemberId) return;
             const usageViewChanged = currentView !== view;
             currentView = view;
-            if (usageViewChanged) {
+            if (usageViewChanged && !keepHome) {
                 try {
                     fetch(apiBase + 'api/usage', {
                         method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -7172,6 +7172,7 @@
         // arrives for the wrong member, because the fetch wrapper sends
         // X-Member-Token). The shell only draws what it was handed.
         let houseLists = [], houseItems = [], houseActiveListId = null;
+        let houseListsFetchedFor = null;
         // The signed-in member's own open threads (loops with somebody
         // outside the family — see threads.html for the full page), as
         // SITUATIONS: the server already grouped them by what they need
@@ -7184,6 +7185,7 @@
         let houseRevealListsOnly = false;
 
         async function fetchHouseLists() {
+            const owner = selectedMemberId;
             if (!selectedMemberId) {
                 houseLists = []; houseItems = []; houseActiveListId = null;
                 renderHouseAnchors(); renderHouseLists(); pwaRenderHousehold();
@@ -7191,8 +7193,12 @@
             }
             try {
                 const r = await fetch(`${apiBase}api/shopping/lists`);
-                houseLists = r.ok ? await r.json() : [];
-            } catch (e) { houseLists = []; }
+                if (owner !== selectedMemberId) return;
+                const lists = r.ok ? await r.json() : [];
+                if (owner !== selectedMemberId) return;
+                houseLists = lists;
+                if (r.ok) houseListsFetchedFor = owner;
+            } catch (e) { if (owner !== selectedMemberId) return; houseLists = []; }
             if (!houseLists.some(l => l.id === houseActiveListId)) {
                 const def = houseLists.find(l => l.is_default) || houseLists[0];
                 houseActiveListId = def ? def.id : null;
@@ -8880,7 +8886,11 @@
             content.classList.remove('translate-y-full');
         }
 
-        function closeActionSheet() {
+        function closeActionSheet({keepEmbedded = false} = {}) {
+            if (document.querySelector('#pwa-home #action-sheet-content')) {
+                if (!keepEmbedded) window.PwaHome?.dismissCard();
+                return;
+            }
             if (window.PwaNav?.current()?.id === 'drive') {
                 if (window.PwaArgyle?.isOpen()) {
                     window.PwaArgyle.close('view', {keepHistory:true});
@@ -8942,7 +8952,7 @@
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
-            closeActionSheet();
+            closeActionSheet({keepEmbedded:true});
         }
 
         async function startDrive() {

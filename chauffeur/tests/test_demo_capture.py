@@ -24,6 +24,29 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_argyle_home_multi_shot_uses_one_context_then_disables(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        data = dict(capture_time=demo_seed.demo_morning().isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock(),
+                    argyle_home_cards=demo_seed.household()['argyle_home_cards'])
+        desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        events, locators = [], {}
+        page.locator.side_effect = lambda selector: locators.setdefault(selector, Mock())
+        toggle = page.locator('#pwa-profile [data-feature="argyle-home"]')
+        toggle.click.side_effect = lambda: events.append('toggle')
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served.browser.return_value = nullcontext(desktop)
+        shots = ['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'plan']
+        with patch.object(demo, '_wait_surface'), patch.object(demo, '_save_still') as save:
+            save.side_effect = lambda page, name, *args, **kwargs: events.append(name)
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), shots)
+        self.assertEqual(desktop.context.browser.new_context.call_count, 1)
+        self.assertEqual([call.args[1] for call in save.call_args_list], shots)
+        self.assertEqual(toggle.click.call_count, 2)
+        self.assertEqual(events, ['toggle', *shots[:3], 'toggle', 'plan'])
+
     def test_argyle_home_catalog_shots_use_synthetic_card_params(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture, demo_seed

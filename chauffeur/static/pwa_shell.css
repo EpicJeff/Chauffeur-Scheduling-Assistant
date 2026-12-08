@@ -312,7 +312,8 @@ html[data-audience="adult"] .pwa-profile > form[method="dialog"]::before { color
 [data-audience="adult"] .pwa-weather-temp { font-size: 34px; font-weight: 600; letter-spacing: -.02em; }
 [data-audience="adult"] .pwa-weather-line { font-size: 12px; color: rgb(var(--c-gray-400)); overflow-wrap: anywhere; }
 [data-audience="adult"] .pwa-brief-sentence { color: rgb(var(--c-gray-400)); font-size: 17px; line-height: 1.4; max-width: 300px; margin: 22px 0 26px; }
-[data-audience="adult"] .pwa-brief h3 { font-size: 18px; font-weight: 600; margin: 22px 0 12px; }
+[data-audience="adult"] .pwa-brief h3,
+[data-audience="adult"] #pwa-home :is(.pwa-brief-schedule, .pwa-brief-needs) > h3 { font-size: 18px; font-weight: 600; margin: 22px 0 12px; }
 [data-audience="adult"] .pwa-brief-needs > h3 { display: flex; justify-content: space-between; align-items: baseline; }
 [data-audience="adult"] .pwa-count { font-size: 13px; color: var(--pwa-accent); }
 [data-audience="adult"] .pwa-need { display: flex; align-items: center; gap: 14px; width: 100%; background: var(--pwa-card); color: var(--pwa-ink); border: 0; border-radius: 22px; padding: 16px 18px; margin-bottom: 12px; text-align: left; }
@@ -557,7 +558,7 @@ html[data-audience="adult"] #pwa-stack #thread-form:is(.has-text, .has-attachmen
 [data-audience="adult"] .pwa-house-faces > * { width: 26px; height: 26px; border: 2px solid var(--pwa-card-raised); border-radius: 50%; margin-right: -6px; }
 [data-audience="adult"] .pwa-house-bar { display: block; height: 6px; border-radius: 3px; overflow: hidden; background: rgb(var(--c-gray-100) / .08); margin-top: 10px; }
 [data-audience="adult"] .pwa-house-bar > i { display: block; height: 100%; border-radius: 3px; background: var(--pwa-accent); }
-[data-audience="adult"] :is(.pwa-screen, .ah-house-surface)[data-screen^="house-"] { background: linear-gradient(180deg, var(--pwa-sky-top), var(--pwa-sky-mid) 42%, var(--pwa-sky-bottom)); padding-top: env(safe-area-inset-top, 0px); }
+[data-audience="adult"] .pwa-screen[data-screen^="house-"] { background: linear-gradient(180deg, var(--pwa-sky-top), var(--pwa-sky-mid) 42%, var(--pwa-sky-bottom)); padding-top: env(safe-area-inset-top, 0px); }
 [data-audience="adult"] .pwa-seg { display: flex; gap: 6px; padding: 4px; border-radius: 14px; background: rgb(var(--c-gray-100) / .05); margin-bottom: 16px; }
 [data-audience="adult"] .pwa-seg-item { flex: 1; min-width: 0; min-height: 44px; padding: 8px 0; border-radius: 11px; font-size: 14px; font-weight: 600; color: rgb(var(--c-gray-400)); }
 [data-audience="adult"] .pwa-seg-item.on { background: var(--pwa-card-raised); color: var(--pwa-ink); box-shadow: 0 1px 4px rgba(31,29,43,.08); }
@@ -1630,6 +1631,14 @@ html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host butt
   background: var(--pwa-ink); color: var(--pwa-card-raised);
 }
 html[data-audience="adult"] #pwa-home .ah-house-surface { min-width: 0; }
+html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host button.study-btn-secondary {
+  background: var(--pwa-card-raised); border: 1px solid var(--pwa-msg-line);
+}
+html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host .inline-block.uppercase.bg-violet-900\/40 {
+  display: block; padding: 0; margin: 0 0 8px; border: 0; border-radius: 0;
+  background: transparent; color: var(--pwa-msg-muted); font-size: 12px;
+  font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+}
 html[data-audience="adult"] #pwa-home #pane-events { min-width: 0; overflow: visible; }
 /* A real greeting surface can be taller than the original compact fallback. */
 html[data-audience="adult"] #pwa-home .ah-view-greeting { overflow-y: auto; justify-content: safe center; }
