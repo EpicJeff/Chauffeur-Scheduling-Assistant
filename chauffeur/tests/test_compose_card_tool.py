@@ -6,7 +6,7 @@ from harness import check  # noqa: F401
 import main
 from services import agent_router, agent_tools_v2 as tools, app_voice, built_cards, missions, storage, voice_tools
 from services.voice_identity import VoiceContext
-from test_built_cards import full_card
+from test_built_cards import FAMILY, full_card
 
 LINE = 'Here is the driving this week.'
 
@@ -14,9 +14,9 @@ LINE = 'Here is the driving this week.'
 class ComposeCardTests(unittest.TestCase):
     def setUp(self):
         storage.members_table.truncate()
-        for mid in ('m_alex', 'm_sam'):
+        for mid in sorted(FAMILY):
             storage.add_member({'id': mid, 'name': mid, 'role': 'adult'})
-        self.member = storage.get_member('m_alex')
+        self.member = storage.get_member(sorted(FAMILY)[0])
         self.args = {'card': full_card(), 'line': LINE}
 
     def test_full_card_and_schema(self):
@@ -51,7 +51,7 @@ class ComposeCardTests(unittest.TestCase):
             result = tools.handle_compose_card({**self.args, 'card': c})
             self.assertEqual(result['status'], 'error')
             self.assertIn(text, result['message'])
-        storage.update_member('m_sam', {'status': 'archived'})
+        storage.update_member(sorted(FAMILY)[-1], {'status': 'archived'})
         self.assertEqual(tools.handle_compose_card(self.args)['status'], 'error')
         malformed = {'header': {'title': 'Change'}, 'parts': [{'type': 'note', 'text': 'Details'}]}
         malformed['buttons'] = [{'kind': 'propose', 'label': 'Propose', 'action_type': [], 'summary': 'Change'}]
@@ -69,7 +69,7 @@ class ComposeCardTests(unittest.TestCase):
             self.assertEqual(result['message'], LINE)
             self.assertEqual(result['card']['kind'], 'built_card')
             llm.assert_called_once()
-        channel = {'id': 'built-dm', 'kind': 'dm', 'member_ids': ['m_alex', 'argyle']}
+        channel = {'id': 'built-dm', 'kind': 'dm', 'member_ids': [self.member['id'], 'argyle']}
         with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=model), \
                 patch.object(storage, 'get_channel_messages', return_value=[]), \
                 patch.object(tools, '_post_chat_message') as post:

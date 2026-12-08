@@ -104,7 +104,8 @@ function pwaGreetingCandidates(inputs, now) {
     const timed = rows.filter(r => !r.allDay && Number.isFinite(new Date(r.start).getTime())
         && Number.isFinite(new Date(r.end).getTime())
         && !['completed', 'done', 'past'].includes(r.state));
-    const driveCard = r => r.eventId ? ['drive', {event_id: r.eventId}] : ['next_thing', {}];
+    const driveCard = r => r.eventId ? ['drive', {event_id: r.eventId,
+        ...(r.legId ? {leg_id: r.legId} : {})}] : ['next_thing', {}];
     const live = timed.filter(r => r.kind === 'drive' && new Date(r.start).getTime() <= clock
         && clock <= new Date(r.end).getTime());
     if (live.length) {

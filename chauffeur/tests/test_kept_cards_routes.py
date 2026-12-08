@@ -18,12 +18,14 @@ class KeptCardsTests(unittest.TestCase):
     def setUp(self):
         for table in (storage.members_table, storage.kept_cards_table, storage.agent_action_proposals_table):
             table.truncate()
-        for mid, role in (('keeper', 'adult'), ('other', 'parent'), ('kid', 'child')):
+        members = (('keeper', 'adult'), ('other', 'parent'), ('kid', 'child'),
+                   ('helper', 'helper'), ('guest', 'guest'))
+        for mid, role in members:
             storage.add_member({'id': mid, 'name': mid, 'role': role})
         p = patch.object(storage, 'get_settings', return_value={'auth_enforce': True})
         p.start(); self.addCleanup(p.stop)
         self.headers = {mid: {'X-Member-Token': storage.create_member_token(
-            mid, proof='password', minted_on='personal')} for mid in ('keeper', 'other', 'kid')}
+            mid, proof='password', minted_on='personal')} for mid, _ in members}
         self.client = TestClient(main.app, headers={
             'x-ingress-path': '/api/hassio_ingress/test', 'x-forwarded-for': '192.0.2.10'})
 
@@ -51,7 +53,7 @@ class KeptCardsTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIsNone(storage.get_kept_card(first['id']))
 
-    def test_auth_and_children_on_every_route(self):
+    def test_auth_and_non_adults_on_every_route(self):
         cid = self.keep()['id']
         for method, route, body in (
             ('GET', '/api/me/kept_cards', None), ('POST', '/api/me/kept_cards', {'card': card()}),
@@ -60,12 +62,34 @@ class KeptCardsTests(unittest.TestCase):
             ('POST', '/api/me/card_proposal', {'action_type': 'drop_tables'})):
             template = route.replace(cid, '{card_id}')
             self.assertEqual(auth.resolve(method, template), auth.SIGNED_IN)
-            for headers, status in (({}, 401), (self.headers['kid'], 403)):
-                r = self.client.request(method, route, json=body, headers=headers)
-                self.assertEqual(r.status_code, status, r.text)
+            self.assertEqual(auth.resolve_facet(method, template), 'chat.agent')
+            for actor, status in ((None, 401), ('kid', 403), ('helper', 403), ('guest', 403)):
+                with self.subTest(method=method, route=route, actor=actor):
+                    r = self.client.request(method, route, json=body, headers=self.headers.get(actor, {}))
+                    self.assertEqual(r.status_code, status, r.text)
+            # The adult-only endpoint check also holds when facet enforcement is off.
+            with patch.object(auth, 'enforcing', return_value=False):
+                for actor in ('kid', 'helper', 'guest'):
+                    r = self.client.request(method, route, json=body, headers=self.headers[actor])
+                    self.assertEqual(r.status_code, 403, r.text)
+                    self.assertEqual(r.json()['detail'], 'Built cards are for adults.')
         with patch.object(auth, 'enforcing', return_value=False):
             r = self.client.get('/api/me/kept_cards')
         self.assertEqual(r.status_code, 401)
+
+    def test_parent_and_adult_can_use_every_route(self):
+        body = {'action_type': sorted(chat_actions.ADMIN_ACTIONS)[0], 'summary': 'Make the change'}
+        for actor in ('keeper', 'other'):
+            with self.subTest(actor=actor):
+                cid = self.keep(actor=actor)['id']
+                for method, route, payload in (
+                    ('GET', '/api/me/kept_cards', None),
+                    ('POST', f'/api/me/kept_cards/{cid}/refresh', None),
+                    ('POST', '/api/me/card_proposal', body),
+                    ('DELETE', f'/api/me/kept_cards/{cid}', None)):
+                    with patch.dict(tools.TOOL_HANDLERS, get_household_tasks=lambda args: {'count': 4}):
+                        r = self.client.request(method, route, json=payload, headers=self.headers[actor])
+                    self.assertEqual(r.status_code, 200, r.text)
 
     def test_validation_and_limit(self):
         for bad in ({'header': {'title': '<script>'}, 'parts': []},
@@ -122,7 +146,8 @@ class KeptCardsTests(unittest.TestCase):
         self.assertEqual(r.json()['card']['proposal_id'], proposal['id'])
         for bad in ({**body, 'action_type': 'drop_tables'}, {**body, 'summary': '<b>x</b>'},
                     {**body, 'action_type': []},
-                    {**body, 'payload': ['bad']}, {**body, 'payload': 'bad'}):
+                    {**body, 'payload': ['bad']}, {**body, 'payload': 'bad'},
+                    {**body, 'kind': 'propose'}, {**body, 'kind': 'reply'}, {**body, 'extra': True}):
             r = self.client.post('/api/me/card_proposal', json=bad, headers=self.headers['keeper'])
             self.assertEqual(r.status_code, 400, r.text)
 

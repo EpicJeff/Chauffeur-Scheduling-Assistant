@@ -5,7 +5,7 @@ from unittest.mock import patch
 from harness import check  # noqa: F401
 from fastapi.testclient import TestClient
 import main
-from services import built_cards, mind, storage
+from services import access, built_cards, mind, storage
 from test_kept_cards_routes import card
 
 
@@ -39,8 +39,11 @@ class MindBuiltCardTests(unittest.TestCase):
                 'x-forwarded-for': '192.0.2.10', 'X-Member-Token': token}).get('/api/mind/insights')
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(r.json()['insights'][0]['card'], row['card'])
-        for viewer in (None, {'id': 'child', 'role': 'child'}):
-            self.assertNotIn('card', mind.visible_insights(viewer)[0])
+        for viewer in (None, access.HOUSE, access.HOUSE_PARENT,
+                       {'id': 'child', 'role': 'child'},
+                       {'id': 'helper', 'role': 'helper'}, {'id': 'guest', 'role': 'guest'}):
+            with self.subTest(viewer=viewer):
+                self.assertNotIn('card', mind.visible_insights(viewer)[0])
         self.assertEqual(storage.get_mind_insight_by_slug('driving')['card'], row['card'])
 
     def test_invalid_card_dropped_and_insight_kept_including_on_update(self):

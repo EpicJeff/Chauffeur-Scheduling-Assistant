@@ -12818,7 +12818,7 @@ def _built_card_actor(request: Request):
     member = storage.get_member(member_id) if member_id else None
     if not member or member.get('system') or not storage.member_has_access(member):
         raise HTTPException(status_code=401, detail='Sign in to use your cards.')
-    if member.get('role') == 'child':
+    if member.get('role') not in ('parent', 'adult'):
         raise HTTPException(status_code=403, detail='Built cards are for adults.')
     return member
 
@@ -12907,7 +12907,7 @@ def built_card_proposal(body: dict, request: Request):
     from services import built_cards, chat_actions
     actor = _built_card_actor(request)
     try:
-        button = built_cards._button({**body, 'kind': 'propose', 'label': body.get('label') or 'Propose'})
+        button = built_cards.validate_proposal(body)
         result = chat_actions.create_action_proposal(
             button['action_type'], button['summary'], button['payload'], created_by_member_id=actor['id'])
         if result.get('status') != 'success':

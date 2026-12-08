@@ -136,6 +136,53 @@ def test_refusals():
     refused('not a card', 'must be an object')
 
 
+def test_validate_proposal():
+    from services import chat_actions
+    body = {'action_type': sorted(chat_actions.ADMIN_ACTIONS)[0],
+            'summary': 'Swap drivers', 'payload': {'a': 1}}
+    before = copy.deepcopy(body)
+    assert built_cards.validate_proposal(body) == {'label': 'Propose', **body}
+    assert body == before
+    assert built_cards.validate_proposal({**body, 'label': '  Do it  '}) == {'label': 'Do it', **body}
+    for extra in ({'extra': True}, {'kind': 'propose'}, {'kind': 'reply'}):
+        try:
+            built_cards.validate_proposal({**body, **extra})
+        except ValueError as e:
+            assert 'takes no ' + next(iter(extra)) in str(e)
+        else:
+            raise AssertionError(f'accepted unknown proposal fields: {extra}')
+
+
+def test_proposal_payload_and_source_args_require_objects():
+    from services import chat_actions
+    proposal = {'action_type': sorted(chat_actions.ADMIN_ACTIONS)[0], 'summary': 'Swap drivers'}
+    assert built_cards.validate_proposal(proposal)['payload'] == {}
+    for value in (None, {}, [], '', 0, False):
+        c = full_card()
+        c['sources'][0]['args'] = value
+        c['buttons'] = [{'kind': 'propose', 'label': 'Propose', **proposal, 'payload': value}]
+        if value is None or isinstance(value, dict):
+            clean = built_cards.validate(c, now=NOW)
+            assert clean['sources'][0]['args'] == {}
+            assert clean['buttons'][0]['payload'] == {}
+            assert built_cards.validate_proposal({**proposal, 'payload': value})['payload'] == {}
+        else:
+            c['sources'][0]['args'] = {}
+            refused(c, "A proposal's payload must be an object.")
+            try:
+                built_cards.validate_proposal({**proposal, 'payload': value})
+            except ValueError as e:
+                assert str(e) == "A proposal's payload must be an object."
+            else:
+                raise AssertionError(f'accepted non-object payload: {value!r}')
+            c['buttons'] = []
+            c['sources'][0]['args'] = value
+            refused(c, "A source's args must be an object.")
+    c = full_card()
+    c['sources'][0].pop('args')
+    assert built_cards.validate(c, now=NOW)['sources'][0]['args'] == {}
+
+
 def test_source_tools_are_real_reads():
     from services import agent_tools_v2
     for name in built_cards.SOURCE_TOOLS:
@@ -188,6 +235,17 @@ def test_tool_description():
     text = built_cards.tool_description()
     for word in built_cards.PART_TYPES + built_cards.BUTTON_KINDS + built_cards.SOURCE_TOOLS:
         assert word in text, word
+
+
+def test_resolve_item_ref_requires_string_or_integer_not_bool():
+    card = built_cards.validate(full_card(), now=NOW)
+    ids = [True, False, 0, 17, 'c1', None, 1.5, {}, [], '<bad id>']
+    fresh = built_cards.resolve(card, [{}, {'chores': [{'title': 'Task', 'id': rid} for rid in ids]}])
+    for rid, item in zip(ids, fresh['parts'][2]['items']):
+        if type(rid) in (str, int) and rid != '<bad id>':
+            assert item['ref'] == {'kind': 'chore', 'id': str(rid)}, rid
+        else:
+            assert 'ref' not in item, rid
 
 
 if __name__ == '__main__':

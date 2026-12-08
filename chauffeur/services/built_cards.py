@@ -287,16 +287,23 @@ def _button(raw):
         _only(raw, ('kind', 'label', 'text'), 'a reply button')
         return {'kind': kind, 'label': label, 'text': _text(raw.get('text'), 'reply text', 'reply')}
     _only(raw, ('kind', 'label', 'action_type', 'summary', 'payload'), 'a propose button')
+    return {'kind': kind, **validate_proposal({k: v for k, v in raw.items() if k != 'kind'})}
+
+
+def validate_proposal(body):
+    """Return a checked proposal's label, action type, summary and payload."""
+    raw = _only(body, ('label', 'action_type', 'summary', 'payload'), 'a proposal')
+    label = _text(raw.get('label', 'Propose'), 'a button label', 'button')
     from services import chat_actions
     action_type = raw.get('action_type')
     if not isinstance(action_type, str) or action_type not in chat_actions.ADMIN_ACTIONS:
         raise ValueError(f'The button names {action_type!r}, which is not a proposable action.')
-    payload = raw.get('payload') or {}
+    payload = {} if raw.get('payload') is None else raw['payload']
     if not isinstance(payload, dict):
         raise ValueError("A proposal's payload must be an object.")
     if len(json.dumps(payload, default=str)) > MAX_PAYLOAD_BYTES:
         raise ValueError(f"A proposal's payload is larger than {MAX_PAYLOAD_BYTES} bytes.")
-    return {'kind': kind, 'label': label, 'action_type': action_type,
+    return {'label': label, 'action_type': action_type,
             'summary': _text(raw.get('summary'), "a proposal's summary", 'summary'),
             'payload': payload}
 
@@ -305,7 +312,7 @@ def _source(raw):
     _only(raw, ('tool', 'args'), 'a source')
     if raw.get('tool') not in SOURCE_TOOLS:
         raise ValueError(f"A source is one of the read-only tools: {', '.join(SOURCE_TOOLS)}.")
-    args = raw.get('args') or {}
+    args = {} if raw.get('args') is None else raw['args']
     if not isinstance(args, dict):
         raise ValueError("A source's args must be an object.")
     if len(json.dumps(args, default=str)) > MAX_PAYLOAD_BYTES:
@@ -414,7 +421,7 @@ def resolve(card, results, now=None):
             for r in rows[:MAX_ITEMS]:
                 item = {'text': _scalar(r.get(each['text']), 'text')}
                 rid = r.get(each['ref_id']) if each.get('ref_id') else None
-                if rid is not None and _ID.match(str(rid)):
+                if not isinstance(rid, bool) and isinstance(rid, (str, int)) and _ID.match(str(rid)):
                     item['ref'] = {'kind': each['ref_kind'], 'id': str(rid)}
                 new.append(item)
             part['items'] = new
