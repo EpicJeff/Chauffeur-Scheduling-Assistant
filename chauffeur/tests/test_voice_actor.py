@@ -133,7 +133,7 @@ class VoiceActorTests(unittest.TestCase):
         return self.router_calls[-1]['voice_context']
 
     def family_tools(self, member_id):
-        """What this person's phone chat offers the model, less show_card: the
+        """What this person's phone chat offers the model, less screen cards: the
         reference set for a speaker (a speaker has no screen for a card)."""
         self.call = {'name': 'get_household_tasks', 'arguments': {}}
         self.offered.clear()
@@ -141,7 +141,7 @@ class VoiceActorTests(unittest.TestCase):
                                            acting_member=storage.get_member(member_id),
                                            focus_key='channel:test')
         self.call = None
-        return set(self.offered[-1]) - {'show_card'}
+        return set(self.offered[-1]) - {'show_card', 'compose_card'}
 
     # --- who acts ----------------------------------------------------------
     def test_actor_for_recognised(self):

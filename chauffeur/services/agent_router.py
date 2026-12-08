@@ -124,6 +124,14 @@ def _is_admin_member(member) -> bool:
     return bool((member or {}).get('id')) and not access.is_house(member) and member.get('role') in ('parent', 'adult')
 
 
+def _may_show_card(member) -> bool:
+    """show_card opens the asker's own app surfaces, so any personal member
+    but a child may get it (helpers and guests too); house and unresolved
+    identities may not. compose_card stays parents/adults only."""
+    from services import access
+    return bool((member or {}).get('id')) and not access.is_house(member) and member.get('role') != 'child'
+
+
 DEFAULT_AGENT_MESSAGE = "I have processed your request."
 
 # --- The proposal-only rail (the Mind's bind tap) ---------------------------
@@ -583,13 +591,15 @@ sending or claiming, and never pass from_member/member_name for them.
             "neither fits this step, say so plainly in your message; an "
             "honest 'I can't do this without acting' is a real answer.\n")
 
-    if (acting_member or {}).get('role') == 'child':
+    if not _is_admin_member(acting_member):
+        tools = [t for t in tools if t.get('name') != 'compose_card']
+    if not _may_show_card(acting_member):
         tools = [t for t in tools if t.get('name') != 'show_card']
 
     if source == 'voice':
         from services.voice_tools import TOOLS, MUTATIONS
         from services.voice_approval import tool_schema
-        tools = [t for t in tools if t.get('name') != 'show_card']
+        tools = [t for t in tools if t.get('name') not in ('show_card', 'compose_card')]
         if voice_actor:
             from services.agent_tools_v2 import _flat_tool
             declared = {tool['name'] for tool in tools}
@@ -612,7 +622,7 @@ sending or claiming, and never pass from_member/member_name for them.
     # duplicate override), so the extra round is both slow and harmful.
     # get_point_balances is a query, but its message is already the complete
     # spoken answer — treating it terminal saves a 40-80s concluding round.
-    TERMINAL_ACTION_TOOLS = {"show_card", "assign_driver_to_event_fuzzy", "remove_override_for_event_fuzzy",
+    TERMINAL_ACTION_TOOLS = {"show_card", "compose_card", "assign_driver_to_event_fuzzy", "remove_override_for_event_fuzzy",
                              # Front door §1: "Started a project" is the whole reply.
                              "start_project",
                              # Optional events: the write confirms itself out
@@ -1634,10 +1644,11 @@ sending or claiming, and never pass from_member/member_name for them.
                                                                  list_name=args.get("list_name", "") or "",
                                                                  acting_member=actor)
                     if res.get("message"): agent_message = res["message"]
-                elif (func_name == "show_card" and source != 'voice'
-                      and (acting_member or {}).get('role') != 'child'):
-                    from services.agent_tools_v2 import handle_show_card
-                    res = handle_show_card(args)
+                elif (func_name in ("show_card", "compose_card") and source != 'voice'
+                      and (_is_admin_member(acting_member) if func_name == 'compose_card'
+                           else _may_show_card(acting_member))):
+                    from services.agent_tools_v2 import handle_show_card, handle_compose_card
+                    res = (handle_compose_card if func_name == 'compose_card' else handle_show_card)(args)
                     if res.get('status') == 'success':
                         card = res['card']
                         agent_message = res['message']

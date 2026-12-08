@@ -44,6 +44,12 @@ const event = (h, m, h2, m2, title) => ({kind: 'event', start: at(h, m), end: at
     allDay: false});
 out.g = {
   empty: pwaGreetingCandidates({}, NOW),
+  live_leg: pwaGreetingCandidates({rows: [{...drive(14, 40, 15, 20, 'ev1', 'Practice'),
+      legId: 'leg-return'}]}, NOW),
+  soon_leg: pwaGreetingCandidates({rows: [{...drive(15, 40, 16, 0, 'ev2', 'Swim'),
+      legId: 'leg-outbound'}]}, NOW),
+  leg_no_event: pwaGreetingCandidates({rows: [{...drive(15, 40, 16, 0, '', 'Swim'),
+      legId: 'leg-orphan'}]}, NOW),
   live: pwaGreetingCandidates({rows: [drive(14, 40, 15, 20, 'ev1', 'Practice')],
       needs: [{kind: 'review', title: 'Sam finished Recycling'}]}, NOW),
   waiting_one: pwaGreetingCandidates({needs: [{kind: 'review', title: 'Sam finished Recycling'},
@@ -115,6 +121,9 @@ def main():
     eq('empty', g['empty'], [{'card': 'day', 'params': {'date': 'today'}, 'why': 'Your day'}])
     eq('live', cards('live')[:2], [['drive', {'event_id': 'ev1'}], ['needs_you', {}]])
     eq('live why', g['live'][0]['why'], "You're on the road to Practice")
+    eq('live leg', cards('live_leg')[0], ['drive', {'event_id': 'ev1', 'leg_id': 'leg-return'}])
+    eq('soon leg', cards('soon_leg')[0], ['drive', {'event_id': 'ev2', 'leg_id': 'leg-outbound'}])
+    eq('leg without event', cards('leg_no_event'), [['next_thing', {}], ['day', {'date': 'today'}]])
     eq('waiting_one', cards('waiting_one')[:3],
        [['needs_you', {}], ['drive', {'event_id': 'ev2'}], ['day', {'date': 'today'}]])
     eq('waiting_one why', g['waiting_one'][0]['why'], 'Sam finished Recycling')

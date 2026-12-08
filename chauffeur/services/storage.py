@@ -550,6 +550,7 @@ with db_lock:
     asks_table = db.table('asks')
     mind_noticings_table = db.table('mind_noticings')
     mind_insights_table = db.table('mind_insights')
+    kept_cards_table = db.table('kept_cards')
     lookups_table = db.table('lookups')
     finds_table = db.table('finds')
     page_checks_table = db.table('page_checks')
@@ -3154,6 +3155,50 @@ def prune_findings(before_ts: float) -> int:
             deletion.check()
             findings_table.remove(Query().id == fid)
     return len(doomed)
+
+# --- Kept built cards (personal, read-only refreshes) ---
+
+def add_kept_card(member_id: str, card: dict) -> str:
+    """Keep a validated card; the member's cap is checked under the write lock."""
+    with db_lock:
+        if len(list_kept_cards(member_id)) >= 12:
+            raise ValueError('You can keep up to 12 cards. Remove one first.')
+        row = {'id': uuid.uuid4().hex, 'member_id': member_id, 'card': card,
+               'created_at': time.time(), 'last_opened_at': None, 'open_count': 0}
+        deletion.check()
+        kept_cards_table.insert(row)
+        return row['id']
+
+
+def list_kept_cards(member_id: str) -> List[dict]:
+    with db_lock:
+        rows = [dict(r) for r in kept_cards_table.search(Query().member_id == member_id)]
+    return sorted(rows, key=lambda r: r['created_at'], reverse=True)
+
+
+def get_kept_card(card_id: str) -> Optional[dict]:
+    with db_lock:
+        rows = kept_cards_table.search(Query().id == card_id)
+        return dict(rows[0]) if rows else None
+
+
+def delete_kept_card(card_id: str, member_id: str) -> bool:
+    with db_lock:
+        deletion.check()
+        return bool(kept_cards_table.remove((Query().id == card_id) & (Query().member_id == member_id)))
+
+
+def touch_kept_card(card_id: str, member_id: str, card: dict) -> bool:
+    """Save the refreshed values and count this open without reviving a deleted card."""
+    with db_lock:
+        row = get_kept_card(card_id)
+        if not row or row['member_id'] != member_id:
+            return False
+        deletion.check()
+        return bool(kept_cards_table.update(
+            {'card': card, 'last_opened_at': time.time(), 'open_count': row['open_count'] + 1},
+            (Query().id == card_id) & (Query().member_id == member_id)))
+
 
 # --- Mind (noticings queue + insights lane) ---
 

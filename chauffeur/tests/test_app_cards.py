@@ -57,6 +57,8 @@ def test_validate_defaults():
     assert app_cards.validate('lists', {'list_id': 'abc123'}) == ('lists', {'list_id': 'abc123'})
     assert app_cards.validate(' needs_you ', None) == ('needs_you', {})
     assert app_cards.validate('drive', {'event_id': 'ev_1:pickup'}) == ('drive', {'event_id': 'ev_1:pickup'})
+    assert app_cards.validate('drive', {'event_id': 'ev_1', 'leg_id': 'leg_2'}) == (
+        'drive', {'event_id': 'ev_1', 'leg_id': 'leg_2'})
 
 
 def test_validate_refusals():
@@ -66,6 +68,7 @@ def test_validate_refusals():
     refused('day', {'date': 'next week'}, 'today, tomorrow or YYYY-MM-DD')
     refused('chores', {'segment': 'all'}, 'mine, available, check')
     refused('drive', {}, 'needs its event_id')
+    refused('drive', {'event_id': 'ev_1', 'leg_id': '<script>'}, 'not a valid id')
     refused('lists', {'list_id': '<script>'}, 'not a valid id')
     refused('day', ['today'], 'must be an object')
 
@@ -87,6 +90,7 @@ def test_tool_description():
         assert f'{cid}:' in text, cid
     assert 'segment (enum: mine|available|check)' in text
     assert 'event_id (id, required)' in text
+    assert 'leg_id (id)' in text
 
 
 if __name__ == '__main__':

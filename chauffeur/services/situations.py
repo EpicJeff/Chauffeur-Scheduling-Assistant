@@ -678,7 +678,7 @@ def view(kind: str, sid: str, viewer: Optional[dict] = None, *, mission: Optiona
         note = row.get('state') or ''
     title = {'finding': row.get('line'), 'insight': row.get('line'),
              'thread': row.get('title'), 'mission': row.get('goal')}[kind] or ''
-    return {
+    out = {
         'kind': kind, 'id': sid, 'title': title,
         'subject': None if keeper else subject_view(kind, row, viewer),
         'state': _state(kind, row), 'since': _since(kind, row),
@@ -696,6 +696,14 @@ def view(kind: str, sid: str, viewer: Optional[dict] = None, *, mission: Optiona
         'confidence': row.get('confidence') if kind == 'insight' else None,
         'rev': row.get('rev') or 0,
     }
+    if (kind == 'insight'
+            and viewer is not None
+            and not access.is_house(viewer)
+            and viewer.get('role') in ('parent', 'adult')
+            and isinstance(row.get('card'), dict)
+            and row['card'].get('kind') == 'built_card'):
+        out['card'] = row['card']
+    return out
 
 
 def _project_view(row: dict, viewer: Optional[dict]) -> dict:

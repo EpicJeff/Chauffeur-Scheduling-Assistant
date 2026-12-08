@@ -117,7 +117,9 @@ INVENTED_TEXT = frozenset((
     'Sunlight enters raindrops from behind you.',
     'What bends sunlight to make a rainbow?',
     'Raindrops', 'water drops',
-    'Falling raindrops bend and split white sunlight.'))
+    'Falling raindrops bend and split white sunlight.',
+    # Argyle home built card demo seed
+    'This week', 'Before the moonkite trip', 'Open lists', 'Drive hours'))
 
 
 def visible_strings(value):
@@ -2520,6 +2522,74 @@ def seed_study(today=None):
         'attempt_id': attempt['id'],
         'first_choice_index': questions[0]['answer']['correct_index'],
     }
+
+
+def argyle_home_built_demo(today=None):
+    """Invented built card and kept chip for the argyle_home_built demo shot."""
+    now = demo_morning()
+    if today is not None:
+        now = now.replace(year=today.year, month=today.month, day=today.day)
+    from services import built_cards
+    member_ids = {name.lower() for name in NAMES}
+    built = built_cards.validate({
+        'header': {
+            'label': 'This week',
+            'title': 'Before the moonkite trip',
+            'line': 'Three open items and two afternoon rides.',
+        },
+        'parts': [
+            {'type': 'number', 'value': '3', 'caption': 'open items left', 'bind': '0:open_count'},
+            {'type': 'facts', 'rows': [
+                {'label': 'Avery', 'value': '2 drives · 48 min', 'member': 'avery'},
+                {'label': 'Jordan', 'value': '1 drive · 24 min', 'member': 'jordan'},
+            ]},
+            {'type': 'list', 'items': [
+                {'text': 'Water the moonflowers', 'ref': {'kind': 'chore', 'id': 'demo-chore-0'}},
+                {'text': 'Oat clouds', 'ref': {'kind': 'list_item', 'id': 'demo-item-0'}},
+                {'text': 'Pack rain coats'},
+            ]},
+            {'type': 'times', 'rows': [
+                {'time': '2:00 PM', 'title': 'Cloud orchestra'},
+                {'time': '5:00 PM', 'title': 'Paper comet workshop'},
+            ]},
+        ],
+        'buttons': [
+            {'kind': 'open_card', 'label': 'Open lists', 'card': 'lists', 'params': {}},
+        ],
+        'sources': [{'tool': 'get_shopping_list_items', 'args': {'list_name': 'Demo pantry'}}],
+    }, member_ids=member_ids, now=now)
+    kept = built_cards.validate({
+        'header': {
+            'label': 'This week',
+            'title': 'Drive hours',
+            'line': 'Three family drives logged this week.',
+        },
+        'parts': [
+            {'type': 'number', 'value': '1 h 12 m', 'caption': 'driving this week', 'bind': '0:total'},
+            {'type': 'facts', 'rows': [
+                {'label': 'Avery', 'value': '48 min', 'member': 'avery'},
+                {'label': 'Jordan', 'value': '24 min', 'member': 'jordan'},
+            ]},
+        ],
+        'sources': [{'tool': 'get_drive_digest', 'args': {}}],
+    }, member_ids=member_ids, now=now)
+    return {
+        'card': built,
+        'kept': kept,
+        'prompt': 'What is left before the moonkite trip?',
+        'beat': 'Here is your check before the moonkite trip.',
+    }
+
+
+def seed_argyle_home_built(today=None):
+    """Seed one kept card for Avery and return the built card demo fixture."""
+    from services import storage
+    sample = argyle_home_built_demo(today)
+    if not visible_strings(sample) <= INVENTED_TEXT:
+        raise RuntimeError('argyle_home_built demo seed text is outside the invented vocabulary')
+    storage.add_kept_card('avery', sample['kept'])
+    return sample
+
 
 
 

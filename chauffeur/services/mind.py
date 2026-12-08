@@ -13,7 +13,7 @@ import time
 import uuid
 from typing import List, Optional
 
-from services import storage, access
+from services import storage, access, built_cards
 
 logger = logging.getLogger(__name__)
 
@@ -334,6 +334,8 @@ def visible_insights(viewer: Optional[dict],
         due = steps_due(r, now.date())
         if due:
             rows.append({**r, 'due_step_count': len(due)})
+    if not viewer or access.is_house(viewer) or viewer.get('role') not in ('parent', 'adult'):
+        rows = [{k: v for k, v in r.items() if k != 'card'} for r in rows]
     if viewer and not access.is_house(viewer) and viewer.get('role') in ('parent',):
         return rows
     return [r for r in rows if r.get('sensitivity') != 'sensitive']
@@ -941,7 +943,11 @@ def deep_think(now: datetime.datetime = None, force: bool = False) -> dict:
         return {'status': 'capped'}
 
     max_n = int(settings.get('mind_max_insights', MAX_INSIGHTS_DEFAULT))
-    res = _pool_call('mind', api_key, THINK_SYSTEM.format(max_n=max_n), text,
+    card_prompt = (
+        '\nAn insight MAY include a built card in `card` with '
+        '{header:{label?,title,line?},parts:[...],buttons:[...],sources:[{tool,args}]} '
+        'only when it helps a parent see it at a glance; ' + built_cards.tool_description())
+    res = _pool_call('mind', api_key, THINK_SYSTEM.format(max_n=max_n) + card_prompt, text,
                      timeout_s=90, background=not force,
                      workflow='mind.think.manual' if force else 'mind.think')
     if not isinstance(res, dict) or res.get('error'):
@@ -1013,7 +1019,13 @@ def deep_think(now: datetime.datetime = None, force: bool = False) -> dict:
                   'sensitivity': item.get('sensitivity') or 'normal',
                   'category': item.get('category') or 'other',
                   'confidence': item.get('confidence'),
-                  'approach': item.get('approach') or ''}
+                  'approach': item.get('approach') or '', 'card': None}
+        if item.get('card') is not None:
+            try:
+                fields['card'] = built_cards.validate(item['card'],
+                    member_ids={m['id'] for m in storage.get_all_members()})
+            except (ValueError, TypeError) as exc:
+                logger.info('[mind] Dropped invalid insight card: %s', exc)
         if existing and existing['state'] in ('active', 'in_hand'):
             storage.update_mind_insight(existing['id'], fields)
         elif item['identity'] in dismissed_ids \

@@ -1611,9 +1611,35 @@ html[data-audience="adult"] #pwa-home .ah-grabber {
 html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host {
   color: var(--pwa-ink); font-size: 15px; line-height: 1.45;
 }
-html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host > :is(.bg-gray-900, [data-study-eve]) {
+html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host > :is(.bg-gray-900, [data-study-eve]),
+html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host > .ah-built-proposal-slot > :is(.bg-gray-900, [data-study-eve]) {
   background: var(--pwa-card-raised); color: var(--pwa-ink); border: 0;
   border-radius: var(--pwa-radius); padding: 18px; overflow-wrap: anywhere;
+}
+html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host .ah-proposal-outcome {
+  margin: 0;
+  background: var(--pwa-card-raised);
+  color: var(--pwa-ink);
+  border-radius: var(--pwa-radius);
+  padding: 18px;
+  font-size: 15px;
+  line-height: 1.45;
+}
+html[data-audience="adult"] .ah-proposal-outcome {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--pwa-ink);
+}
+html[data-audience="adult"] .ah-proposal-error {
+  margin: 8px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--pwa-skin-danger, #a61b2b);
+}
+html[data-audience="adult"][data-theme="dark"] .ah-proposal-error {
+  color: var(--pwa-skin-danger, #ffb4b4);
 }
 html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host [class*="text-"] { color: var(--pwa-ink); }
 html[data-audience="adult"] #pwa-home:not([data-active-card]) .ah-card-host :is(.text-xs, .text-sm) { font-size: 15px; }
@@ -1644,3 +1670,331 @@ html[data-audience="adult"] #pwa-home #pane-events { min-width: 0; overflow: vis
 /* A real greeting surface can be taller than the original compact fallback. */
 html[data-audience="adult"] #pwa-home .ah-view-greeting { overflow-y: auto; justify-content: safe center; }
 html[data-audience="adult"] #pwa-home .ah-view-greeting > * { flex-shrink: 0; }
+
+/* Built cards (docs/design/argyle-home.md, piece 2) */
+html[data-audience="adult"] .ah-built-card {
+  background: var(--pwa-card-raised);
+  color: var(--pwa-ink);
+  border-radius: var(--pwa-radius);
+  padding: 18px 18px 14px;
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--pwa-accent) 10%, transparent);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+html[data-audience="adult"][data-theme="dark"] .ah-built-card {
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .32);
+}
+html[data-audience="adult"] .ah-bc-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+html[data-audience="adult"] .ah-bc-head-copy { min-width: 0; flex: 1; }
+html[data-audience="adult"] .ah-bc-kicker {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  color: var(--pwa-accent);
+}
+html[data-audience="adult"] .ah-bc-title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.24;
+  letter-spacing: -.015em;
+  color: var(--pwa-ink);
+}
+html[data-audience="adult"] .ah-bc-line {
+  margin: 5px 0 0;
+  font-size: 14px;
+  line-height: 1.42;
+  color: var(--pwa-msg-muted);
+}
+html[data-audience="adult"] .ah-bc-keep-btn {
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--pwa-msg-soft);
+  color: var(--pwa-ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+html[data-audience="adult"] .ah-bc-keep-btn.is-kept {
+  background: color-mix(in srgb, var(--pwa-accent) 14%, var(--pwa-card-raised));
+  color: var(--pwa-accent);
+  cursor: default;
+}
+html[data-audience="adult"] .ah-bc-parts {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+html[data-audience="adult"] .ah-bc-number {
+  padding: 4px 0 2px;
+}
+html[data-audience="adult"] .ah-bc-number-val {
+  font-size: 36px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -.025em;
+  font-variant-numeric: tabular-nums;
+  color: var(--pwa-ink);
+}
+html[data-audience="adult"] .ah-bc-number-cap {
+  margin: 4px 0 0;
+  font-size: 14px;
+  line-height: 1.35;
+  color: var(--pwa-msg-muted);
+}
+html[data-audience="adult"] .ah-bc-facts,
+html[data-audience="adult"] .ah-bc-list,
+html[data-audience="adult"] .ah-bc-times {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+html[data-audience="adult"] .ah-bc-fact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--pwa-msg-soft);
+}
+html[data-audience="adult"] .ah-bc-member-bar {
+  width: 4px;
+  align-self: stretch;
+  min-height: 20px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+html[data-audience="adult"] .ah-bc-fact-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--pwa-msg-muted);
+}
+html[data-audience="adult"] .ah-bc-fact-value {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--pwa-ink);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+html[data-audience="adult"] .ah-bc-list-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: var(--pwa-msg-soft);
+}
+html[data-audience="adult"] .ah-bc-list-row.has-ref { cursor: pointer; }
+html[data-audience="adult"] .ah-bc-tick {
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--pwa-accent);
+  cursor: pointer;
+}
+html[data-audience="adult"] .ah-bc-list-bullet {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pwa-accent);
+  flex-shrink: 0;
+  margin: 0 7px;
+}
+html[data-audience="adult"] .ah-bc-list-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--pwa-ink);
+}
+html[data-audience="adult"] .ah-bc-list-row.is-done .ah-bc-list-text {
+  text-decoration: line-through;
+  color: var(--pwa-msg-muted);
+}
+html[data-audience="adult"] .ah-bc-time-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--pwa-msg-soft);
+}
+html[data-audience="adult"] .ah-bc-time-col {
+  flex: 0 0 70px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--pwa-msg-muted);
+  white-space: nowrap;
+}
+html[data-audience="adult"] .ah-bc-time-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.32;
+  color: var(--pwa-ink);
+}
+html[data-audience="adult"] .ah-bc-people {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html[data-audience="adult"] .ah-bc-person-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 6px 6px;
+  border-radius: 999px;
+  background: var(--pwa-msg-soft);
+  color: var(--pwa-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+html[data-audience="adult"] .ah-bc-person-av,
+html[data-audience="adult"] .ah-bc-image-av {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  overflow: hidden;
+  font-weight: 700;
+  background: var(--pwa-accent);
+  color: #fff;
+  flex-shrink: 0;
+}
+html[data-audience="adult"] .ah-bc-person-av {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+}
+html[data-audience="adult"] .ah-bc-image-av {
+  width: 44px;
+  height: 44px;
+  font-size: 18px;
+}
+html[data-audience="adult"] .ah-bc-person-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+html[data-audience="adult"] .ah-bc-image.is-avatar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--pwa-msg-soft);
+}
+html[data-audience="adult"] .ah-bc-image-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--pwa-ink);
+}
+html[data-audience="adult"] .ah-bc-photo {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  object-fit: cover;
+  border-radius: 16px;
+  background: var(--pwa-msg-soft);
+}
+html[data-audience="adult"] .ah-bc-note-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.48;
+  color: var(--pwa-ink);
+}
+html[data-audience="adult"] .ah-bc-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+html[data-audience="adult"] .ah-bc-btn {
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--pwa-msg-soft);
+  color: var(--pwa-ink);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+html[data-audience="adult"] .ah-bc-btn.is-primary {
+  background: var(--pwa-ink);
+  color: var(--pwa-card-raised);
+}
+html[data-audience="adult"] .ah-bc-btn:disabled { opacity: .45; cursor: default; }
+html[data-audience="adult"] .ah-bc-footer {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--pwa-msg-line);
+}
+html[data-audience="adult"] .ah-bc-asof {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--pwa-msg-muted);
+}
+
+/* Kept chips and kept tiles in Argyle home */
+html[data-audience="adult"] #pwa-home .ah-chip-kept {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+html[data-audience="adult"] #pwa-home .ah-kept-mark {
+  font-size: 12px;
+  line-height: 1;
+  color: var(--pwa-accent);
+}
+html[data-audience="adult"] #pwa-home .ah-kept-section {
+  margin-bottom: 14px;
+}
+html[data-audience="adult"] #pwa-home .ah-kept-tile {
+  justify-content: flex-start;
+  gap: 8px;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+html[data-audience="adult"] #pwa-home .ah-kept-tile .ah-recent-name {
+  margin-top: 0;
+}
+html[data-audience="adult"] #pwa-home :is(.ah-kept-tile, .ah-recent-tile[data-card="built_card"]) > span:last-child {
+  width: 100%;
+  min-width: 0;
+}
+html[data-audience="adult"] #pwa-home :is(.ah-kept-tile, .ah-recent-tile[data-card="built_card"]) .ah-recent-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: break-word;
+  word-break: normal;
+  hyphens: manual;
+}
+html[data-audience="adult"] #pwa-home .ah-view-recent {
+  overflow-y: auto;
+}

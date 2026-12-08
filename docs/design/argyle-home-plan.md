@@ -106,13 +106,72 @@ Browser look (default, each card, dark and light, 360/390), open-to-greeting
 time vs My Day, review by a different maker, capabilities entry, version bump,
 `em.py land --piece "Argyle home on the phone"`.
 
-## Piece 2 — cards Argyle builds (outline)
-- Task 6 (Claude): `services/built_cards.py` parts schema + validator + tests.
-- Task 7 (Codex): `compose_card` tool, Keep/remove routes, kept cards' read-only
-  sources rerun on the server with no model, Mind attaches built cards.
-- Task 8 (Gemini): the built-card builder in the phone look, Keep, long-press
-  remove, kept cards in chips and recent.
-- Task 9 (Claude): review, land the piece.
+## Piece 2 — cards Argyle builds
+
+### Task 6 (Claude): contract, committed first
+- `chauffeur/services/built_cards.py`: `validate(card, member_ids=None, now=None)
+  -> clean card` (`kind` 'built_card', `header`, `parts`, `buttons`, `sources`,
+  server `as_of`; ValueError with a plain sentence), `message_card`,
+  `keepable(card)`, `resolve(card, results, now=None)` (pure refresh from one
+  tool result per source), `tool_description()`, `SOURCE_TOOLS` (read-only
+  tools a kept card may rerun), `SCREENS`, part and button kinds. The module
+  docstring is the shape reference.
+- `tests/test_built_cards.py`.
+
+### Task 7 (Codex): server
+- `compose_card` tool beside `show_card` in `services/agent_tools_v2.py`:
+  schema `{card: object, line: string required}`; handler validates through
+  `built_cards.message_card(card, member_ids=<active family ids>)` and returns
+  `{'status':'success','message': line,'card': <card>}` or the error sentence.
+  Exposed, gated and voice-guarded exactly like `show_card` (adults only, not
+  voice, not missions; `REGISTRY_EXCEPTIONS`); terminal like `show_card`. Its
+  description says to use `show_card` whenever a catalog card fits.
+- Kept cards: SQLite table `kept_cards` (id, member_id, card json, created_at,
+  last_opened_at, open_count), at most 12 per member. Routes for the acting
+  member only, rules in `services/auth.py`: `GET /api/me/kept_cards`;
+  `POST /api/me/kept_cards {card}` (revalidates, refuses a card that is not
+  `keepable`); `DELETE /api/me/kept_cards/<id>`; `POST
+  /api/me/kept_cards/<id>/refresh` (reruns each source through
+  `TOOL_HANDLERS` as the acting member, `built_cards.resolve`, bumps
+  open_count; no model call; a failing source reads as `{}`, never a 500).
+- `POST /api/me/card_proposal {action_type, summary, payload}`: adults only;
+  checks the shape as a built-card propose button and creates the proposal
+  through `chat_actions.create_action_proposal` as the acting member; returns
+  its card.
+- Mind: an insight from `deep_think` may carry `card` (a built card, validated
+  with the family's ids; an invalid one is dropped and logged, the insight
+  kept). Stored on the insight and exposed wherever the phone reads insights.
+  No new model calls.
+- Carry from piece 1: drive params gain optional `leg_id` (`app_cards`
+  CATALOG + tests; `pwa_card_mounts.js` driveRow prefers it; the Show from a
+  drive sheet passes its leg).
+- Tests first: `tests/test_compose_card_tool.py`, `tests/test_kept_cards_routes.py`,
+  `tests/test_mind_built_card.py`; `test_app_cards.py`, `test_pwa_cards_mount.py`
+  extended for leg_id.
+
+### Task 8 (Gemini): the built card on the phone
+- `static/pwa_built_card.js`: `pwaBuiltCardEl(card, opts)` draws every part in
+  the phone look with textContent only (never innerHTML from card text), "as
+  of 4:12", person colours and avatars from the family the phone has, a tick
+  only on items with a ref (through the existing chore/task/list tick paths).
+  Buttons: open_card mounts the catalog card, open_screen opens the full app
+  there, reply sends as a chip does, propose posts `/api/me/card_proposal` and
+  shows the returned proposal card.
+- Argyle home: a reply carrying a `built_card` draws it in the card host;
+  Keep (only when keepable) posts it; kept cards show in the chips row and
+  recent strip, open through refresh, and long-press removes (with the phone's
+  own confirm sheet, no browser dialogs). Messages: `renderCard` `built_card`
+  as a compact title + Show, like `app_card`. Greeting: an insight carrying a
+  card is offered as a runner-up (never first).
+- Tests first: `tests/test_pwa_built_card.py` (jsdom: every part, markup in
+  text stays text, buttons dispatch, Keep shown only when keepable, long-press
+  remove); live coverage in `test_pwa_argyle_home_live.py`; demo shot
+  `argyle_home_built`.
+
+### Task 9 (Claude): piece 2 land
+Look check (default, built card, kept chip, dark/light, 360/390), review by a
+different maker, capabilities entry, version bump, `em.py land --piece "Cards
+Argyle builds"`.
 
 ## Piece 3 — talking to the card (outline)
 - Task 10 (Codex): the card on screen rides the ask as context; beat offers

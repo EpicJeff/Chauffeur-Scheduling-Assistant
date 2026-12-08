@@ -4,6 +4,7 @@
 
     const ARGYLE_ID = 'argyle';
     const RECENT_MAX = 4;
+    const LONG_PRESS_MS = 500;
     const OFFLINE_TEXT = "I can't reach Argyle right now. The chips still work.";
 
     const CARD_META = {
@@ -56,6 +57,8 @@
     let greetingCandidates = [];
     let greetingIdx = 0;
     let recent = [];
+    let keptCards = [];
+    let confirmOpen = false;
     let popBound = false;
 
     const base = () => (typeof apiBase === 'string' ? apiBase : '');
@@ -92,6 +95,7 @@
     }
 
     function cardMeta(card) {
+        if (card === 'built_card') return { title: 'Card', icon: '✨', view: 'myday' };
         return CARD_META[card] || { title: String(card || 'Card'), icon: '✨', view: 'myday' };
     }
 
@@ -113,8 +117,19 @@
         return cardMeta(card).title;
     }
 
+    function builtAsOfMeta(card, fallback) {
+        if (card && card.as_of && typeof pwaBuiltFormatAsOf === 'function') {
+            const t = pwaBuiltFormatAsOf(card.as_of, typeof use24h !== 'undefined' && !!use24h);
+            if (t) return 'as of ' + t;
+        }
+        return fallback || 'Card';
+    }
+
     function cardTileMeta(entry) {
         if (entry.meta) return entry.meta;
+        if (entry.card === 'built_card') {
+            return entry.keptId ? 'Kept' : builtAsOfMeta(entry.builtCard, 'Card');
+        }
         const p = entry.params || {};
         if (entry.card === 'day' || entry.card === 'plan_day') return p.date === 'tomorrow' ? 'Schedule' : 'Today';
         if (entry.card === 'chores') return p.segment === 'check' ? 'To check' : p.segment === 'available' ? 'Available' : 'Mine';
@@ -293,50 +308,396 @@
         }
     }
 
+    function showRemoveConfirmSheet(title) {
+        if (typeof window.promptConfirm === 'function') {
+            return window.promptConfirm('Remove this card?', title || '', 'Remove', 'Cancel');
+        }
+        return new Promise(resolve => {
+            const overlay = document.createElement('div');
+            overlay.className = 'pwa-sheet-overlay pwa-prompt-overlay fixed inset-0 z-[400] bg-black/70 flex items-end sm:items-center justify-center p-4';
+            const sheet = document.createElement('div');
+            sheet.className = 'pwa-sheet w-full max-w-sm bg-gray-900 border border-gray-700 rounded-2xl shadow-2xl p-5';
+            const heading = document.createElement('div');
+            heading.className = 'text-gray-100 font-bold text-lg mb-1';
+            heading.textContent = 'Remove this card?';
+            sheet.append(heading);
+            if (title) {
+                const sub = document.createElement('div');
+                sub.className = 'text-gray-400 text-sm mb-4 leading-snug';
+                sub.textContent = title;
+                sheet.append(sub);
+            }
+            const actions = document.createElement('div');
+            actions.className = 'flex gap-2 justify-end';
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.dataset.no = '';
+            cancelBtn.className = 'px-4 py-2 rounded-xl bg-gray-800 border border-gray-700 text-gray-200 text-sm font-bold';
+            cancelBtn.textContent = 'Cancel';
+            const removeBtn = document.createElement('button');
+            removeBtn.type = 'button';
+            removeBtn.dataset.yes = '';
+            removeBtn.className = 'px-4 py-2 rounded-xl bg-red-600 text-white text-sm font-bold';
+            removeBtn.textContent = 'Remove';
+            actions.append(cancelBtn, removeBtn);
+            sheet.append(actions);
+            overlay.append(sheet);
+            document.body.append(overlay);
+            const done = ans => { overlay.remove(); resolve(ans); };
+            removeBtn.addEventListener('click', () => done(true));
+            cancelBtn.addEventListener('click', () => done(false));
+            overlay.addEventListener('click', e => { if (e.target === overlay) done(false); });
+        });
+    }
+
+    async function confirmRemoveKeptCard(keptId) {
+        if (confirmOpen) return;
+        const entry = keptCards.find(k => k.id === keptId);
+        if (!entry) return;
+        confirmOpen = true;
+        const title = (entry.card && entry.card.header && entry.card.header.title) || '';
+        let confirmed = false;
+        try {
+            confirmed = await showRemoveConfirmSheet(title);
+        } finally {
+            confirmOpen = false;
+        }
+        if (!confirmed) return;
+        const gen = epoch;
+        try {
+            const res = await fetch(base() + 'api/me/kept_cards/' + encodeURIComponent(keptId), {
+                method: 'DELETE',
+            });
+            if (!res.ok) return;
+            if (!live(gen)) return;
+            keptCards = keptCards.filter(k => k.id !== keptId);
+            recent = recent.filter(r => r.keptId !== keptId);
+            if (lastDismissed && lastDismissed.keptId === keptId) lastDismissed = null;
+            if (activeCard && activeCard.keptId === keptId) {
+                activeCard.keptId = null;
+                activeCard.key = `built_card|title=${activeCard.title || 'Card'}`;
+                activeCard.meta = builtAsOfMeta(activeCard.builtCard, 'Card');
+                redrawActiveBuiltCard();
+            }
+            renderChips();
+            renderRecentStrips();
+        } catch (_) { /* stay quiet offline */ }
+    }
+
+    function bindLongPress(el, keptId, onTap) {
+        let pressTimer = null;
+        let fired = false;
+        let startX = 0;
+        let startY = 0;
+        let lastTrigger = 0;
+
+        const cancel = () => {
+            if (pressTimer !== null) {
+                clearTimeout(pressTimer);
+                pressTimer = null;
+            }
+        };
+        const start = (x, y) => {
+            if (pressTimer !== null) return;
+            fired = false;
+            startX = x || 0;
+            startY = y || 0;
+            pressTimer = setTimeout(() => {
+                pressTimer = null;
+                fired = true;
+                lastTrigger = Date.now();
+                void confirmRemoveKeptCard(keptId);
+            }, LONG_PRESS_MS);
+        };
+        const move = (x, y) => {
+            if (pressTimer === null) return;
+            if (Math.hypot((x || 0) - startX, (y || 0) - startY) > 12) cancel();
+        };
+
+        el.addEventListener('touchstart', e => {
+            const t = e.touches && e.touches[0];
+            start(t ? t.clientX : 0, t ? t.clientY : 0);
+        }, { passive: true });
+        el.addEventListener('touchmove', e => {
+            const t = e.touches && e.touches[0];
+            if (t) move(t.clientX, t.clientY);
+        }, { passive: true });
+        el.addEventListener('touchend', cancel, { passive: true });
+        el.addEventListener('touchcancel', cancel, { passive: true });
+
+        el.addEventListener('mousedown', e => {
+            if (e.button !== 0) return;
+            start(e.clientX, e.clientY);
+        });
+        el.addEventListener('mousemove', e => move(e.clientX, e.clientY));
+        el.addEventListener('mouseup', cancel);
+        el.addEventListener('mouseleave', cancel);
+        el.addEventListener('contextmenu', e => e.preventDefault());
+
+        el.addEventListener('click', e => {
+            if (fired || (Date.now() - lastTrigger < 400)) {
+                e.preventDefault();
+                e.stopPropagation();
+                fired = false;
+                return;
+            }
+            cancel();
+            onTap();
+        });
+    }
+
+    function renderChips() {
+        if (!root) return;
+        const bar = q('.ah-chips');
+        if (!bar) return;
+        bar.replaceChildren();
+        for (const c of CHIPS) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ah-chip';
+            btn.dataset.ask = c.ask;
+            btn.textContent = c.label;
+            bar.append(btn);
+        }
+        for (const k of keptCards) {
+            const title = (k.card && k.card.header && k.card.header.title) || 'Card';
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ah-chip ah-chip-kept';
+            btn.dataset.keptId = k.id;
+            const mark = document.createElement('span');
+            mark.className = 'ah-kept-mark';
+            mark.setAttribute('aria-hidden', 'true');
+            mark.textContent = '★';
+            const lbl = document.createElement('span');
+            lbl.className = 'ah-chip-label';
+            lbl.textContent = title;
+            btn.append(mark, lbl);
+            bindLongPress(btn, k.id, () => { void openKeptCard(k.id); });
+            bar.append(btn);
+        }
+    }
+
+    async function loadKeptCards() {
+        if (!isAdultAllowed()) return [];
+        const gen = epoch, owner = currentId();
+        try {
+            const res = await fetch(base() + 'api/me/kept_cards');
+            if (!res.ok) return keptCards;
+            const data = await res.json();
+            if (!live(gen) || owner !== currentId()) return keptCards;
+            keptCards = Array.isArray(data && data.cards) ? data.cards : [];
+            renderChips();
+            renderRecentStrips();
+        } catch (_) { /* offline keeps existing list */ }
+        return keptCards;
+    }
+
+    function redrawActiveBuiltCard() {
+        if (!root || !activeCard || activeCard.card !== 'built_card' || !activeCard.builtCard) return;
+        if (typeof pwaBuiltCardEl !== 'function') return;
+        const host = mode === 'greeting' ? q('.ah-greeting-card-host')
+            : mode === 'answer' ? q('.ah-card-host')
+            : null;
+        if (!host) return;
+        host.replaceChildren(pwaBuiltCardEl(activeCard.builtCard, builtCardOpts(activeCard.builtCard, activeCard.keptId, activeCard)));
+    }
+
+    async function keepBuiltCard(card, entry) {
+        const gen = epoch, owner = currentId();
+        const targetEntry = entry || (activeCard && activeCard.card === 'built_card' && activeCard.builtCard === card ? activeCard : null);
+        const targetKey = targetEntry ? targetEntry.key : null;
+        try {
+            const res = await fetch(base() + 'api/me/kept_cards', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ card }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.id) {
+                const msg = (data && data.detail) || 'Could not keep that card.';
+                const stillSame = !!(activeCard && activeCard.card === 'built_card' && (
+                    (targetEntry && activeCard === targetEntry) || activeCard.builtCard === card
+                ));
+                if (stillSame && mode === 'answer' && root) {
+                    q('.ah-beat').hidden = false;
+                    q('.ah-beat-text').textContent = msg;
+                } else if (typeof window.showGlobalAlert === 'function') {
+                    window.showGlobalAlert(msg);
+                }
+                return false;
+            }
+            if (!live(gen) || owner !== currentId()) return true;
+            const saved = data.card || card;
+            const rec = { id: data.id, card: saved, open_count: 0, last_opened_at: null };
+            keptCards = [rec, ...keptCards.filter(k => k.id !== data.id)];
+            const savedTitle = (saved && saved.header && saved.header.title)
+                || (targetEntry && targetEntry.title) || 'Card';
+            const keptKey = `built_card|kept=${data.id}`;
+            const patch = {
+                key: keptKey,
+                keptId: data.id,
+                builtCard: saved,
+                title: savedTitle,
+                tileTitle: savedTitle,
+                meta: 'Kept',
+            };
+            if (targetEntry) {
+                Object.assign(targetEntry, patch);
+            }
+            recent = recent.map(r => (
+                (targetEntry && r === targetEntry)
+                || (targetKey && !r.keptId && r.key === targetKey && r.builtCard === card)
+                    ? Object.assign(r, patch)
+                    : r
+            ));
+            const stillActive = !!(activeCard && activeCard.card === 'built_card' && (
+                (targetEntry && activeCard === targetEntry)
+                || (!activeCard.keptId && activeCard.builtCard === card)
+            ));
+            if (stillActive) {
+                Object.assign(activeCard, patch);
+                redrawActiveBuiltCard();
+            }
+            renderChips();
+            renderRecentStrips();
+            return true;
+        } catch (_) {
+            const stillSame = !!(activeCard && activeCard.card === 'built_card' && (
+                (targetEntry && activeCard === targetEntry) || activeCard.builtCard === card
+            ));
+            if (stillSame && mode === 'answer' && root) {
+                q('.ah-beat').hidden = false;
+                q('.ah-beat-text').textContent = OFFLINE_TEXT;
+            }
+            return false;
+        }
+    }
+
+    function builtCardOpts(card, keptId, entry) {
+        const isKept = !!keptId && keptCards.some(k => k.id === keptId);
+        return {
+            kept: isKept,
+            onKeep: async (c) => keepBuiltCard(c, entry),
+            onOpenCard: (cardId, params) => showCard(cardId, params),
+            onOpenScreen: (screen) => openFullApp(screen),
+            onReply: (text) => ask(text),
+            onProposalCard: (propCard) => {
+                retireDmTurn();
+                turn++;
+                showChatCardAnswer({
+                    prompt: '',
+                    body: (propCard && propCard.title) || 'Review this proposal.',
+                    card: propCard,
+                    standaloneProposal: true,
+                });
+            },
+            onProposalRefusal: (msg) => {
+                if (!root) return;
+                q('.ah-beat').hidden = false;
+                q('.ah-beat-text').textContent = String(msg || 'Could not create that proposal.');
+            },
+        };
+    }
+
     function renderRecentStrips() {
         if (!root) return;
         const answerWrap = q('.ah-answer-recent');
         const answerStrip = q('.ah-view-answer .ah-recent-strip');
-        const recentStrip = q('.ah-view-recent .ah-recent-strip');
+        const recentStrip = q('.ah-view-recent > .ah-recent-strip');
+        const recentKicker = q('.ah-view-recent .ah-recent-kicker');
+        const keptSection = q('.ah-kept-section');
+        const keptStrip = q('.ah-kept-strip');
+        const keptCount = q('.ah-kept-count');
         const counts = root.querySelectorAll('.ah-recent-count');
         counts.forEach(el => { el.textContent = recent.length ? String(recent.length) : ''; });
+        if (keptCount) keptCount.textContent = keptCards.length ? String(keptCards.length) : '';
         answerStrip.replaceChildren();
         recentStrip.replaceChildren();
-        const target = mode === 'recent' ? recentStrip : mode === 'answer' ? answerStrip : null;
+        if (keptStrip) keptStrip.replaceChildren();
         if (answerWrap) answerWrap.hidden = !(mode === 'answer' && recent.length > 0);
-        if (!target || !recent.length) return;
-        for (const entry of recent) {
-            const meta = cardMeta(entry.card);
-            const tile = document.createElement('button');
-            tile.type = 'button';
-            tile.className = 'ah-recent-tile';
-            tile.setAttribute('role', 'listitem');
-            tile.dataset.card = entry.card;
-            if (lastDismissed && mode === 'recent' && lastDismissed.key === entry.key) {
-                tile.classList.add('is-pulling');
-                tile.setAttribute('aria-pressed', 'true');
+        if (recentKicker) recentKicker.hidden = !recent.length;
+        recentStrip.hidden = !recent.length;
+        if (keptSection) keptSection.hidden = !(mode === 'recent' && keptCards.length > 0);
+
+        if (mode === 'recent' && keptStrip && keptCards.length) {
+            for (const k of keptCards) {
+                const title = (k.card && k.card.header && k.card.header.title) || 'Card';
+                const tile = document.createElement('button');
+                tile.type = 'button';
+                tile.className = 'ah-recent-tile ah-kept-tile';
+                tile.setAttribute('role', 'listitem');
+                tile.dataset.card = 'built_card';
+                tile.dataset.keptId = k.id;
+                const ic = document.createElement('span');
+                ic.className = 'ah-recent-ic ah-kept-mark';
+                ic.setAttribute('aria-hidden', 'true');
+                ic.textContent = '★';
+                const copy = document.createElement('span');
+                const name = document.createElement('span');
+                name.className = 'ah-recent-name';
+                name.textContent = title;
+                const sub = document.createElement('span');
+                sub.className = 'ah-recent-meta';
+                sub.textContent = builtAsOfMeta(k.card, 'Kept');
+                copy.append(name, sub);
+                tile.append(ic, copy);
+                bindLongPress(tile, k.id, () => { void openKeptCard(k.id); });
+                keptStrip.append(tile);
             }
-            const ic = document.createElement('span');
-            ic.className = 'ah-recent-ic';
-            ic.setAttribute('aria-hidden', 'true');
-            ic.textContent = meta.icon;
-            const copy = document.createElement('span');
-            const name = document.createElement('span');
-            name.className = 'ah-recent-name';
-            name.textContent = entry.tileTitle || cardTileTitle(entry.card, entry.params);
-            const sub = document.createElement('span');
-            sub.className = 'ah-recent-meta';
-            sub.textContent = cardTileMeta(entry);
-            copy.append(name, sub);
-            tile.append(ic, copy);
-            tile.addEventListener('click', () => selectCatalogCard({
-                card: entry.card,
-                params: entry.params,
-                title: entry.title,
-                prompt: '',
-                beatText: entry.beatText || instantBeatText(entry.card, entry.params),
-            }));
-            target.append(tile);
+        }
+
+        const target = mode === 'recent' ? recentStrip : mode === 'answer' ? answerStrip : null;
+        if (target && recent.length) {
+            for (const entry of recent) {
+                const meta = cardMeta(entry.card);
+                const tile = document.createElement('button');
+                tile.type = 'button';
+                tile.className = 'ah-recent-tile';
+                tile.setAttribute('role', 'listitem');
+                tile.dataset.card = entry.card;
+                if (entry.keptId) tile.dataset.keptId = entry.keptId;
+                if (lastDismissed && mode === 'recent' && lastDismissed.key === entry.key) {
+                    tile.classList.add('is-pulling');
+                    tile.setAttribute('aria-pressed', 'true');
+                }
+                const ic = document.createElement('span');
+                ic.className = entry.keptId ? 'ah-recent-ic ah-kept-mark' : 'ah-recent-ic';
+                ic.setAttribute('aria-hidden', 'true');
+                ic.textContent = entry.keptId ? '★' : meta.icon;
+                const copy = document.createElement('span');
+                const name = document.createElement('span');
+                name.className = 'ah-recent-name';
+                name.textContent = entry.tileTitle || cardTileTitle(entry.card, entry.params);
+                const sub = document.createElement('span');
+                sub.className = 'ah-recent-meta';
+                sub.textContent = cardTileMeta(entry);
+                copy.append(name, sub);
+                tile.append(ic, copy);
+                const onTap = () => {
+                    if (entry.card === 'built_card') {
+                        if (entry.keptId && keptCards.some(k => k.id === entry.keptId)) {
+                            void openKeptCard(entry.keptId);
+                        } else if (entry.builtCard) {
+                            selectBuiltCard(entry.builtCard, { beatText: entry.beatText, keptId: entry.keptId });
+                        }
+                        return;
+                    }
+                    selectCatalogCard({
+                        card: entry.card,
+                        params: entry.params,
+                        title: entry.title,
+                        prompt: '',
+                        beatText: entry.beatText || instantBeatText(entry.card, entry.params),
+                    });
+                };
+                if (entry.keptId && keptCards.some(k => k.id === entry.keptId)) {
+                    bindLongPress(tile, entry.keptId, onTap);
+                } else {
+                    tile.addEventListener('click', onTap);
+                }
+                target.append(tile);
+            }
         }
         const stage = q('.ah-swipe-stage');
         if (stage) {
@@ -344,8 +705,9 @@
             stage.hidden = !showStage;
             if (showStage) {
                 const meta = cardMeta(lastDismissed.card);
-                q('.ah-swipe-cue-title').textContent = `← Bring ${cardTileTitle(lastDismissed.card, lastDismissed.params)} back`;
-                q('.ah-swiping-icon').textContent = meta.icon;
+                const stageTitle = lastDismissed.tileTitle || cardTileTitle(lastDismissed.card, lastDismissed.params);
+                q('.ah-swipe-cue-title').textContent = `← Bring ${stageTitle} back`;
+                q('.ah-swiping-icon').textContent = lastDismissed.keptId ? '★' : meta.icon;
                 q('.ah-swiping-title').textContent = lastDismissed.title || cardLabel(lastDismissed.card, lastDismissed.params);
                 q('.ah-swiping-meta').textContent = cardTileMeta(lastDismissed);
             }
@@ -371,6 +733,7 @@
 
     function greetingWhyReason(candidate) {
         if (!candidate) return 'your day';
+        if (candidate.card === 'built_card') return String(candidate.why || 'Argyle noticed something');
         const why = String(candidate.why || '');
         if (why.startsWith("You're on the road to ")) return 'drive underway';
         const soonMatch = /^Leave in (.+?) for /.exec(why);
@@ -380,6 +743,23 @@
         if (candidate.card === 'next_thing') return 'next up today';
         if (candidate.card === 'day') return 'your day';
         return cardMeta(candidate.card).title.toLowerCase();
+    }
+
+    function newestInsightCandidate() {
+        const list = typeof mindSituations !== 'undefined' && Array.isArray(mindSituations)
+            ? mindSituations : [];
+        const withCard = list.filter(s => s && s.kind === 'insight' && s.group !== 'done'
+            && s.card && typeof s.card === 'object' && s.card.kind === 'built_card');
+        if (!withCard.length) return null;
+        withCard.sort((a, b) => (Number(b.since) || 0) - (Number(a.since) || 0));
+        const newest = withCard[0];
+        const cardTitle = (newest.card.header && newest.card.header.title) || 'Insight';
+        return {
+            card: 'built_card',
+            params: { insight_id: newest.id || 'insight' },
+            why: newest.title || cardTitle,
+            builtCard: newest.card,
+        };
     }
 
     function renderGreeting() {
@@ -392,6 +772,8 @@
         if (!greetingCandidates.length) {
             greetingCandidates = [{ card: 'day', params: { date: 'today' }, why: 'Your day' }];
         }
+        const insightRunner = newestInsightCandidate();
+        if (insightRunner) greetingCandidates.push(insightRunner);
         if (greetingIdx >= greetingCandidates.length) greetingIdx = 0;
         const active = greetingCandidates[greetingIdx];
         const nextIdx = greetingCandidates.length > 1 ? (greetingIdx + 1) % greetingCandidates.length : -1;
@@ -410,12 +792,18 @@
         const carousel = q('.ah-carousel');
         carousel.classList.toggle('has-peek', !!runner);
         if (runner) {
-            const rMeta = cardMeta(runner.card);
+            const isBuiltRunner = runner.card === 'built_card';
+            const rMeta = isBuiltRunner
+                ? { title: (runner.builtCard && runner.builtCard.header && runner.builtCard.header.title) || 'Insight', icon: '✨' }
+                : cardMeta(runner.card);
+            const rKicker = isBuiltRunner
+                ? ((runner.builtCard && runner.builtCard.header && runner.builtCard.header.label) || 'Argyle noticed')
+                : rMeta.title;
             hint.hidden = false;
             hint.textContent = `${rMeta.title} ›`;
             peek.hidden = false;
             q('.ah-peek-icon').textContent = rMeta.icon;
-            q('.ah-peek-kicker').textContent = rMeta.title;
+            q('.ah-peek-kicker').textContent = rKicker;
             q('.ah-peek-title').textContent = runner.why;
         } else {
             hint.hidden = true;
@@ -432,26 +820,51 @@
         dots.hidden = greetingCandidates.length < 2;
 
         const greetingHost = q('.ah-greeting-card-host');
-        const key = entry => typeof pwaCardKey === 'function'
-            ? pwaCardKey(entry.card, entry.params)
-            : `${entry.card}|${JSON.stringify(entry.params || {})}`;
-        if (!activeRestore || !greetingHost.hasChildNodes() || !activeCard || key(activeCard) !== key(active)) {
-            mountCatalogCard(greetingHost, active.card, active.params, cardLabel(active.card, active.params), active.why);
-        }
-        activeCard = {
-            card: active.card,
-            params: active.params,
-            title: cardLabel(active.card, active.params),
-            why: active.why,
+        const key = entry => {
+            if (entry.card === 'built_card') {
+                return `built_card|insight=${(entry.params && entry.params.insight_id) || ''}|as_of=${(entry.builtCard && entry.builtCard.as_of) || ''}`;
+            }
+            return typeof pwaCardKey === 'function'
+                ? pwaCardKey(entry.card, entry.params)
+                : `${entry.card}|${JSON.stringify(entry.params || {})}`;
         };
+        if (active.card === 'built_card' && active.builtCard) {
+            if (!activeRestore || !greetingHost.hasChildNodes() || !activeCard || key(activeCard) !== key(active)) {
+                unmountCard();
+                const entry = {
+                    key: key(active),
+                    card: 'built_card',
+                    params: active.params || {},
+                    title: (active.builtCard.header && active.builtCard.header.title) || 'Insight',
+                    why: active.why,
+                    builtCard: active.builtCard,
+                    keptId: null,
+                };
+                activeCard = entry;
+                if (typeof pwaBuiltCardEl === 'function') {
+                    greetingHost.replaceChildren(pwaBuiltCardEl(active.builtCard, builtCardOpts(active.builtCard, null, entry)));
+                }
+                activeRestore = () => { greetingHost.replaceChildren(); };
+            }
+        } else {
+            if (!activeRestore || !greetingHost.hasChildNodes() || !activeCard || key(activeCard) !== key(active)) {
+                mountCatalogCard(greetingHost, active.card, active.params, cardLabel(active.card, active.params), active.why);
+            }
+            activeCard = {
+                card: active.card,
+                params: active.params,
+                title: cardLabel(active.card, active.params),
+                why: active.why,
+            };
+        }
         root.dataset.activeCard = active.card;
     }
 
     function pushRecent(entry) {
-        const key = typeof pwaCardKey === 'function'
+        const key = entry.key || (typeof pwaCardKey === 'function'
             ? pwaCardKey(entry.card, entry.params)
-            : `${entry.card}|${JSON.stringify(entry.params || {})}`;
-        const item = Object.assign({ key }, entry);
+            : `${entry.card}|${JSON.stringify(entry.params || {})}`);
+        const item = entry.key ? entry : Object.assign({ key }, entry);
         if (typeof pwaRecentPush === 'function') {
             recent = pwaRecentPush(recent, item, RECENT_MAX);
         } else {
@@ -529,7 +942,101 @@
         renderRecentStrips();
     }
 
-    function showChatCardAnswer({ prompt, body, card }) {
+    function showBuiltCardAnswer({ card, keptId = null, prompt = '', beatText = '' }) {
+        clearAnswerArea();
+        setMode('answer');
+        const header = (card && card.header) || {};
+        const title = header.title || 'Card';
+        if (prompt) {
+            q('.ah-you').textContent = prompt;
+            q('.ah-you-row').hidden = false;
+        }
+        q('.ah-beat').hidden = false;
+        q('.ah-beat-label').textContent = header.label || 'Argyle';
+        q('.ah-beat-text').textContent = beatText || header.line || '';
+        q('.ah-card-dismiss').hidden = false;
+        const host = q('.ah-card-host');
+        host.hidden = false;
+        const key = keptId ? `built_card|kept=${keptId}` : `built_card|title=${title}`;
+        const entry = {
+            key,
+            card: 'built_card',
+            params: {},
+            title,
+            tileTitle: title,
+            meta: keptId ? 'Kept' : builtAsOfMeta(card, 'Card'),
+            beatText: beatText || header.line || '',
+            builtCard: card,
+            keptId: keptId || null,
+        };
+        activeCard = entry;
+        root.dataset.activeCard = 'built_card';
+        pushRecent(entry);
+        if (typeof pwaBuiltCardEl === 'function') {
+            host.replaceChildren(pwaBuiltCardEl(card, builtCardOpts(card, keptId, entry)));
+        }
+        renderRecentStrips();
+    }
+
+    function selectBuiltCard(card, opts = {}) {
+        retireDmTurn();
+        turn++;
+        clearSpeechStatus();
+        if (voiceLive && window.ChauffeurPhoneVoice) window.ChauffeurPhoneVoice.stop(false);
+        voiceLive = false;
+        talkPending = false;
+        showBuiltCardAnswer({
+            card,
+            keptId: opts.keptId || null,
+            prompt: opts.prompt || '',
+            beatText: opts.beatText || '',
+        });
+    }
+
+    function showBuiltCard(card, opts = {}) {
+        if (!card || card.kind !== 'built_card') return false;
+        if (!isEnabled()) return false;
+        if ((!opened || window.PwaNav?.depth() > 0) && !open()) return false;
+        selectBuiltCard(card, opts);
+        return true;
+    }
+
+    async function openKeptCard(keptId) {
+        const entry = keptCards.find(k => k.id === keptId);
+        if (!entry || !entry.card) return;
+        selectBuiltCard(entry.card, {
+            keptId: entry.id,
+            beatText: (entry.card.header && entry.card.header.line) || '',
+        });
+        const gen = epoch, reqTurn = turn;
+        try {
+            const res = await fetch(base() + 'api/me/kept_cards/' + encodeURIComponent(entry.id) + '/refresh', {
+                method: 'POST',
+            });
+            if (!res.ok) return;
+            const data = await res.json();
+            if (!live(gen) || reqTurn !== turn) return;
+            if (!data || !data.card || data.card.kind !== 'built_card') return;
+            entry.card = data.card;
+            const newTitle = (data.card.header && data.card.header.title) || activeCard?.title || 'Card';
+            if (activeCard && activeCard.keptId === entry.id) {
+                activeCard.builtCard = data.card;
+                activeCard.title = newTitle;
+                activeCard.tileTitle = newTitle;
+            }
+            recent = recent.map(r => (r.keptId === entry.id
+                ? Object.assign({}, r, { builtCard: data.card, title: newTitle, tileTitle: newTitle })
+                : r));
+            const host = q('.ah-card-host');
+            if (host && typeof pwaBuiltCardEl === 'function') {
+                host.replaceChildren(pwaBuiltCardEl(data.card, builtCardOpts(data.card, entry.id, activeCard)));
+            }
+            renderChips();
+            renderRecentStrips();
+        } catch (_) { /* offline keeps the stored card */ }
+    }
+
+    function showChatCardAnswer({ prompt, body, card, standaloneProposal = false }) {
         clearAnswerArea();
         setMode('answer');
         if (prompt) {
@@ -542,7 +1049,11 @@
         q('.ah-card-dismiss').hidden = false;
         const host = q('.ah-card-host');
         host.hidden = false;
-        host.innerHTML = typeof window.renderCard === 'function' ? window.renderCard(card) : '';
+        if (standaloneProposal && typeof pwaBuiltProposalSlot === 'function') {
+            host.replaceChildren(pwaBuiltProposalSlot(card));
+        } else {
+            host.innerHTML = typeof window.renderCard === 'function' ? window.renderCard(card) : '';
+        }
         activeCard = null;
         delete root.dataset.activeCard;
         renderRecentStrips();
@@ -578,7 +1089,7 @@
         unmountCard();
         activeCard = null;
         delete root.dataset.activeCard;
-        if (recent.length) {
+        if (recent.length || keptCards.length) {
             setMode('recent');
         } else {
             setMode('greeting');
@@ -768,6 +1279,12 @@
                     title: msg.card.title || cardLabel(msg.card.card, msg.card.params),
                     prompt,
                     beatText: msg.body || instantBeatText(msg.card.card, msg.card.params),
+                });
+            } else if (msg.card && msg.card.kind === 'built_card') {
+                showBuiltCardAnswer({
+                    card: msg.card,
+                    prompt,
+                    beatText: msg.body || (msg.card.header && msg.card.header.line) || '',
                 });
             } else if (msg.card) {
                 showChatCardAnswer({ prompt, body: msg.body || '', card: msg.card });
@@ -989,7 +1506,11 @@
             + '</div>'
             + '</main>'
             + '<main class="ah-main ah-view-recent" hidden>'
-            + '<p class="ah-section-kicker"><span>Recent cards</span><span class="ah-recent-count"></span></p>'
+            + '<section class="ah-kept-section" aria-label="Kept cards" hidden>'
+            + '<p class="ah-section-kicker"><span>Kept cards</span><span class="ah-kept-count"></span></p>'
+            + '<div class="ah-recent-strip ah-kept-strip" role="list" aria-label="Kept cards"></div>'
+            + '</section>'
+            + '<p class="ah-section-kicker ah-recent-kicker"><span>Recent cards</span><span class="ah-recent-count"></span></p>'
             + '<div class="ah-recent-strip" role="list" aria-label="Recent cards"></div>'
             + '<section class="ah-swipe-stage" aria-label="Bring dismissed card back" hidden>'
             + '<div class="ah-swipe-cue"><span class="ah-swipe-cue-title"></span><span>Swipe or tap to bring back</span></div>'
@@ -1062,7 +1583,7 @@
 
         q('.ah-chips').addEventListener('click', event => {
             const chip = event.target.closest('.ah-chip');
-            if (!chip) return;
+            if (!chip || chip.dataset.keptId) return;
             ask(chip.dataset.ask || chip.textContent);
         });
 
@@ -1113,6 +1634,14 @@
             if (!lastDismissed) return;
             const item = lastDismissed;
             lastDismissed = null;
+            if (item.card === 'built_card') {
+                if (item.keptId && keptCards.some(k => k.id === item.keptId)) {
+                    void openKeptCard(item.keptId);
+                } else if (item.builtCard) {
+                    selectBuiltCard(item.builtCard, { beatText: item.beatText, keptId: item.keptId });
+                }
+                return;
+            }
             selectCatalogCard({
                 card: item.card,
                 params: item.params,
@@ -1189,6 +1718,7 @@
         const memberChanged = member !== owner;
         if (memberChanged) {
             recent = [];
+            keptCards = [];
             lastDismissed = null;
             channelId = null;
             afterId = null;
@@ -1211,8 +1741,10 @@
         if (bar) bar.hidden = true;
         root.hidden = false;
         syncHeader();
+        renderChips();
         setMode('greeting');
         renderGreeting();
+        void loadKeptCards();
         if (!fromBack) {
             const openedEpoch = epoch;
             const stamp = () => {
@@ -1250,6 +1782,7 @@
             member = null;
             channelId = null;
             recent = [];
+            keptCards = [];
             lastDismissed = null;
         }
     }
@@ -1294,6 +1827,10 @@
         openFullApp,
         openCardInApp,
         showCard,
+        showBuiltCard,
+        openKeptCard,
+        loadKeptCards,
+        keptCards: () => keptCards.slice(),
         dismissCard: dismissCurrentCard,
         syncHeader,
         onBriefUpdated,

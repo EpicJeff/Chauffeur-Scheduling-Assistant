@@ -12813,6 +12813,112 @@ def set_argyle_home(body: ArgyleHomeRequest, request: Request):
     return {'argyle_home': body.on}
 
 
+def _built_card_actor(request: Request):
+    member_id = _acting_id(request, None)
+    member = storage.get_member(member_id) if member_id else None
+    if not member or member.get('system') or not storage.member_has_access(member):
+        raise HTTPException(status_code=401, detail='Sign in to use your cards.')
+    if member.get('role') not in ('parent', 'adult'):
+        raise HTTPException(status_code=403, detail='Built cards are for adults.')
+    return member
+
+
+@app.get('/api/me/kept_cards')
+def list_kept_cards(request: Request):
+    actor = _built_card_actor(request)
+    return {'cards': [{key: row[key] for key in ('id', 'card', 'open_count', 'last_opened_at')}
+                      for row in storage.list_kept_cards(actor['id'])]}
+
+
+@app.post('/api/me/kept_cards')
+def keep_card(body: dict, request: Request):
+    from services import built_cards
+    actor = _built_card_actor(request)
+    raw = body.get('card')
+    # A reply's card has server-owned metadata. Revalidate its content without
+    # changing the strict model-input contract in built_cards.validate.
+    if isinstance(raw, dict) and raw.get('kind') == 'built_card':
+        raw = {k: v for k, v in raw.items() if k not in ('kind', 'as_of')}
+    try:
+        card = built_cards.validate(raw, member_ids={m['id'] for m in storage.get_all_members()})
+        if not built_cards.keepable(card):
+            raise ValueError('Only cards with sources and bound values can be kept fresh.')
+        card_id = storage.add_kept_card(actor['id'], card)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except TypeError as exc:
+        raise HTTPException(status_code=400, detail='The card has an invalid value type.') from exc
+    return {'id': card_id, 'card': card}
+
+
+def _own_kept_card(card_id, actor):
+    row = storage.get_kept_card(card_id)
+    if not row or row['member_id'] != actor['id']:
+        raise HTTPException(status_code=404, detail='Card not found.')
+    return row
+
+
+@app.delete('/api/me/kept_cards/{card_id}')
+def delete_kept_card(card_id: str, request: Request):
+    actor = _built_card_actor(request)
+    _own_kept_card(card_id, actor)
+    if not storage.delete_kept_card(card_id, actor['id']):
+        raise HTTPException(status_code=404, detail='Card not found.')
+    return {'status': 'ok'}
+
+
+@app.post('/api/me/kept_cards/{card_id}/refresh')
+def refresh_kept_card(card_id: str, request: Request):
+    import inspect
+    from services import agent_tools_v2 as tools, built_cards
+    actor = _built_card_actor(request)
+    row = _own_kept_card(card_id, actor)
+    results = []
+    calendar_token = tools._calendar_viewer.set(tools.calendar_viewer(actor))
+    try:
+        for source in row['card']['sources']:
+            try:
+                if source['tool'] not in built_cards.SOURCE_TOOLS:
+                    raise ValueError('A kept card may only rerun read-only sources.')
+                handler = tools.TOOL_HANDLERS[source['tool']]
+                # As in the router, identity is caller-owned, never supplied
+                # by card args. Some read adapters also take actor explicitly.
+                args = {k: v for k, v in source['args'].items() if k not in (
+                    'acting_member', 'actor', 'focus_key', 'mission_id', 'proven',
+                    'at_panel', 'device_id', 'source', 'voice_context')}
+                parameters = inspect.signature(handler).parameters
+                context = {'actor': actor} if 'actor' in parameters else {}
+                if 'focus_key' in parameters:
+                    context['focus_key'] = None
+                result = handler(args, **context)
+            except Exception:
+                result = {}
+            results.append(result if isinstance(result, dict) else {})
+    finally:
+        tools._calendar_viewer.reset(calendar_token)
+    card = built_cards.resolve(row['card'], results)
+    if not storage.touch_kept_card(card_id, actor['id'], card):
+        raise HTTPException(status_code=404, detail='Card not found.')
+    return {'card': card}
+
+
+@app.post('/api/me/card_proposal')
+def built_card_proposal(body: dict, request: Request):
+    from services import built_cards, chat_actions
+    actor = _built_card_actor(request)
+    try:
+        button = built_cards.validate_proposal(body)
+        result = chat_actions.create_action_proposal(
+            button['action_type'], button['summary'], button['payload'], created_by_member_id=actor['id'])
+        if result.get('status') != 'success':
+            raise ValueError(result.get('message') or 'The proposal could not be created.')
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except TypeError as exc:
+        raise HTTPException(status_code=400, detail='The proposal has an invalid value type.') from exc
+    return {'proposal_id': result['proposal_id'], 'card': result['card']}
+
+
 def require_parent_token(token: Optional[str]):
     """Guard for privileged actions (chore verification, rewards admin...).
     Returns the parent member or raises."""
@@ -20312,15 +20418,17 @@ def family_locations(viewer: Optional[str] = None, request: Request = None):
     return out
 
 @app.get("/api/channels")
-def list_channels(member_id: str):
-    from services import access
+def list_channels(member_id: str, request: Request = None):
+    from services import access, built_cards
+    viewer_id = _acting_id(request, None)
+    viewer = storage.get_member(viewer_id) if viewer_id else None
     channels = storage.get_channels_for_member(member_id)
     resolved = {}
     with access.batch():
         unread = storage.get_unread_counts(member_id, resolved=resolved)
         for c in channels:
             msgs = storage.get_channel_messages(c['id'], limit=1, resolved=resolved)
-            c['last_message'] = msgs[-1] if msgs else None
+            c['last_message'] = built_cards.message_for_viewer(msgs[-1], viewer) if msgs else None
             c['unread'] = unread.get(c['id'], 0)
     # Channels with no messages yet don't get listed (except the family hub):
     # Discuss/Message get-or-create a channel the moment the thread is opened,
@@ -20463,7 +20571,9 @@ def get_messages(channel_id: str, after_ts: Optional[float] = None, limit: int =
                                                       'chat.groups'),
                               instance_member_ids=channel.get('member_ids') or []):
             raise HTTPException(status_code=403, detail="Not yours to read")
-    return storage.get_channel_messages(channel_id, after_ts=after_ts, limit=limit)
+    from services.built_cards import message_for_viewer
+    return [message_for_viewer(m, viewer) for m in
+            storage.get_channel_messages(channel_id, after_ts=after_ts, limit=limit)]
 
 class ChannelMemberRequest(BaseModel):
     member_id: str
@@ -20868,7 +20978,8 @@ def react_to_message(message_id: str, req: ReactRequest, request: Request = None
     channel = storage.get_channel(msg['channel_id']) or {}
     recipients = channel.get('member_ids') if channel.get('kind') in ('dm', 'group') else None
     _push_message_event(msg['channel_id'], recipients)
-    return msg
+    from services.built_cards import message_for_viewer
+    return message_for_viewer(msg, storage.get_member(req.member_id))
 
 class MessageEditRequest(BaseModel):
     member_id: str
@@ -20961,7 +21072,8 @@ def edit_message(message_id: str, req: MessageEditRequest, request: Request = No
     channel = storage.get_channel(msg['channel_id']) or {}
     recipients = channel.get('member_ids') if channel.get('kind') in ('dm', 'group') else None
     _push_message_event(msg['channel_id'], recipients)
-    return updated
+    from services.built_cards import message_for_viewer
+    return message_for_viewer(updated, storage.get_member(req.member_id))
 
 @app.get("/api/presence/moments")
 def get_presence_moments(hours: float = 12, limit: int = 12):
