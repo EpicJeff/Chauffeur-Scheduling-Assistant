@@ -50,7 +50,7 @@ def seed():
     audio.transcribe = transcribe
     audio.speak = lambda text: (b'fixture-audio', 'audio/wav')
 
-    def worker(channel, member, text):
+    def worker(channel, member, text, **kwargs):
         CALLS['model'] += 1
         return {'message': ANSWERS.pop(0) if ANSWERS else 'Soccer is at four.'}
     main._run_argyle_mention = worker

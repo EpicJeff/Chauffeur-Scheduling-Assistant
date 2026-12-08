@@ -268,7 +268,8 @@ function pwaSyncShell() {
     });
     const orb = document.getElementById('tab-argyle');
     orb.hidden = !pwaOrbAllowed();
-    if (!orb.firstElementChild && window.ArgyleOrb) orb.innerHTML = ArgyleOrb.glyph();
+    if (!orb.querySelector('svg') && window.ArgyleOrb) orb.innerHTML = ArgyleOrb.glyph();
+    if (window.ArgyleOrb && window.ArgyleOrb.attach) ArgyleOrb.attach(orb);
     pwaArgyleBindOrb();
     // Keep keyboard/reading order aligned with the visual tab order.
     if (adult) pwaOrderTabs(['myday','drives','family','chores','messages','map','music','more']);
@@ -410,6 +411,7 @@ function pwaFeatureButton(item) {
     const copy = document.createElement('div'); copy.append(title, detail);
     const glyph = document.createElement('span'); glyph.className = 'pwa-feature-icon' + (item.orbIcon ? ' ah-more-orb-tile' : '');
     glyph.innerHTML = item.orbIcon && window.ArgyleOrb ? ArgyleOrb.glyph() : pwaIcon(item.id);
+    if (item.orbIcon && window.ArgyleOrb && window.ArgyleOrb.attach) ArgyleOrb.attach(glyph);
     button.append(glyph, copy);
     if (item.chevron !== false) {
         const chevron = document.createElement('span'); chevron.className = 'pwa-feature-chevron';
@@ -420,10 +422,17 @@ function pwaFeatureButton(item) {
     return button;
 }
 
+function pwaDetachTileOrbs(container) {
+    if (!container || !window.ArgyleOrb || typeof window.ArgyleOrb.detach !== 'function') return;
+    container.querySelectorAll('.ah-more-orb-tile').forEach(el => window.ArgyleOrb.detach(el));
+}
+
 function pwaRenderDirectory() {
     const query = document.getElementById('pwa-feature-search').value.trim().toLocaleLowerCase();
     const items = pwaFeatures().filter(item => `${item.title} ${item.description}`.toLocaleLowerCase().includes(query));
-    document.getElementById('pwa-feature-list').replaceChildren(...items.map(pwaFeatureButton));
+    const list = document.getElementById('pwa-feature-list');
+    pwaDetachTileOrbs(list);
+    list.replaceChildren(...items.map(pwaFeatureButton));
     document.getElementById('pwa-search-empty').hidden = items.length > 0;
 }
 
@@ -549,7 +558,9 @@ function pwaOpenProfile() {
         items.push(action('voice-delete', 'Delete my voice', 'Remove your voice template from every speaker', () => ChauffeurVoiceSetup.deleteVoice(), {chevron:false}));
     }
     items.push(action('switch', 'Switch person / sign out', 'Return to the family member picker', clearDriver, {chevron:false}));
-    document.getElementById('pwa-profile-actions').replaceChildren(...items.map(pwaFeatureButton));
+    const profileActions = document.getElementById('pwa-profile-actions');
+    pwaDetachTileOrbs(profileActions);
+    profileActions.replaceChildren(...items.map(pwaFeatureButton));
     if (!dialog.open) dialog.showModal();
 }
 

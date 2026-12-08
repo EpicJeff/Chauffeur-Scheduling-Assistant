@@ -1,6 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1070 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1071 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1071 (2026-12-08, browser-checked in Chromium on demo data, NOT device-verified): Argyle is a glass fluid orb that shows what it is doing.** Every Argyle orb (phone tab bar, Argyle home hero/compact/listening, conversation send button, More tile, wall panel) draws the lavender glass orb from one WebGL1 shader in `static/argyle_orb.js`: one shared context per page, one program, one draw per orb, no textures, the same look on light and dark pages. `ArgyleOrb.attach(el)` adds the canvas; `ArgyleOrb.setState(el, state, level)` takes idle (slow drift), listening (ripples, driven by the existing voice analyser level), thinking (swirl) and speaking (glow while reply audio plays). Draws only on screen in a visible tab: 60 fps active, 30 fps idle; idle orbs under 56 CSS px draw one frame and hold. Falls back to `static/argyle_orb_still.png` (the same orb, idle) with no WebGL, reduced motion, a lost context, a compile over 50 ms or a first-30-frame median over 4 ms. Measured on the dev PC at 192 px: about 4 ms compile (warm cache), 0.05 ms GPU per frame at 6x CPU throttle. Pi panel cost not yet measured on device.
 
 **v2.499.1070 (2026-12-08, browser-checked in Chromium on demo data, NOT device-verified): Argyle solves asks it has no tool for, and opens things on your phone.**
 
