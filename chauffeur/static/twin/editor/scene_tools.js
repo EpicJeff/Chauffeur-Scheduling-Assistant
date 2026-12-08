@@ -11,7 +11,7 @@ import { createSelection, createRoomSelection } from './selection.js';
 import { createMarquee } from './marquee.js';
 import { createDrag } from './drag.js';
 import { createDimensions } from './dimensions.js';
-import { createGizmo } from './gizmo.js';
+import { createGizmo3d } from './gizmo3d.js';
 import { createHandles } from './handles.js';
 import { contains } from '../twin_generator.js';
 import { createPicker, DRAG_THRESHOLD_PX } from './picking.js';
@@ -202,7 +202,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       cards.draw(selection);
       delegate?.selectionChanged?.(notification);
     }
-    handles?.refresh(); gizmo?.draw();
+    gizmo?.draw(); handles?.refresh();
     drawDimensions(getPlan(), state);
     if (!refreshingSelection || changed) sceneTree?.reveal(state.id, state.building);
   }
@@ -323,17 +323,64 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     dock, op, applyBatch, focusRoom: pick => roomSelection.focusRoom(pick), leaveRoom: () => roomSelection.leaveRoom(), selectionStore, visibility, view, chooseDestination, addDormer, canEdit, select, library, haLink, onDrawFeature, openHouseMaterials, removeSelection: () => selectionStore.members().length > 1 ? removeSelected() : null, splitWall: armSplit, loadMaterialNames: readMaterialNames, preview: plan => view.rebuild(plan, { preserveYard: true }), ask: item => panel.focusSelection(item, getLabel(item)) });
   signal?.addEventListener('abort', () => cards.dispose(), { once: true });
   const handleSelection = () => isPickable(roomSelection.current()) ? roomSelection.current() : {};
-  handles = createHandles({ view, getPlan, getSelection: () => selectionStore.members().length > 1 ? {} : handleSelection(), getTool: () => tool, canEdit, drag, onCommit: (operation, options) => op(operation, { ...options, drag: true, selection }),
+  function gizmoSelection() {
+    const cur = roomSelection.current();
+    if (cur?.id) return isPickable(cur) ? cur : {};
+    for (const source of delegate?.handleSources || []) {
+      const sel = source?.gizmoSelection?.();
+      if (sel?.id) return isPickable(sel) ? sel : {};
+    }
+    const vis = delegate?.visibilitySelection?.();
+    if (vis?.id) {
+      const ref = toSelectionRef(vis);
+      if (ref) {
+        const candidate = { ...ref, id: ref.pieceId, building: ref.buildingId ?? null };
+        return isPickable(candidate) ? candidate : {};
+      }
+    }
+    return {};
+  }
+  const SPACE_KEY = 'chf.editor.transformSpace';
+  let space = 'world';
+  try { space = globalThis.localStorage?.getItem(SPACE_KEY) === 'local' ? 'local' : 'world'; } catch { /* Private storage. */ }
+  function setSpace(next) {
+    space = next === 'local' ? 'local' : 'world';
+    const button = el('rail-space');
+    if (button) {
+      const local = space === 'local';
+      const label = local ? 'Axes: Local' : 'Axes: World';
+      button.setAttribute('aria-pressed', String(local));
+      button.dataset.editorSpace = space;
+      button.setAttribute('aria-label', label);
+      button.title = label;
+      const span = button.querySelector('span');
+      if (span) span.textContent = label;
+    }
+    try { globalThis.localStorage?.setItem(SPACE_KEY, space); } catch { /* Still usable without storage. */ }
+    gizmo?.setSpace?.(space);
+    return space;
+  }
+  handles = createHandles({ view, getPlan, getSelection: () => selectionStore.members().length > 1 ? {} : handleSelection(), getTool: () => tool, hasGizmo: (id, building) => !!gizmo?.attachedTo?.(id, building), canEdit, drag, onCommit: (operation, options) => op(operation, { ...options, drag: true, selection }),
     onPreview: drawDimensions, onClick: handle => {
       if (handle.kind === 'room_side') select({kind:'porch_side',pieceId:handle.id,buildingId:handle.building,porch:handle.id,edge:handle.edge});
       else cards.showRoofEdge(handle);
     }, signal });
   const gizmoLayer = document.createElement('div'); gizmoLayer.className = 'editor-handles'; canvas.parentElement.append(gizmoLayer);
-  gizmo = createGizmo({ view, layer: gizmoLayer, getPlan, getSelection: handleSelection, getMembers: () => selectionStore.members(), isPickable, getStructuralHandles: () => handles.handles(), getTool: () => tool, canEdit, applyBatch,
-    onPreview: plan => delegate?.preview?.(plan),
-    op: (operation, options) => op(operation, { ...options, selection: selection?.buildingId ? selection : { kind: selection?.kind, id: selection?.pieceId } }) });
+  gizmo = createGizmo3d({ view, layer: gizmoLayer, getPlan, getSelection: gizmoSelection, getMembers: () => selectionStore.members(), isPickable, getStructuralHandles: () => handles.handles(), getTool: () => tool, getSpace: () => space, canEdit, applyBatch,
+    onPreview: plan => {
+      delegate?.preview?.(plan);
+      for (const s of delegate?.handleSources || []) s?.preview?.(plan);
+    },
+    op: (operation, options) => {
+      const cur = gizmoSelection();
+      const sel = selection?.buildingId ? selection
+        : cur?.id ? { kind: cur.kind, id: cur.id, ...(cur.building ? { building: cur.building, buildingId: cur.building, pieceId: cur.id } : {}) }
+          : { kind: selection?.kind, id: selection?.pieceId };
+      return op(operation, { ...options, selection: sel });
+    } });
+  setSpace(space);
   view.controls.addEventListener('change', gizmo.draw);
-  canvas.parentElement.addEventListener('twinrebuilt', gizmo.draw, { signal });
+  canvas.parentElement.addEventListener('twinrebuilt', () => { gizmo.warm(); gizmo.draw(); }, { signal });
   window.addEventListener('resize', gizmo.draw, { signal });
   // The shell can resize the canvas without a window resize (generation
   // and status rows). Reproject every existing controls-change subscriber.
@@ -342,7 +389,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     resize.observe(canvas.parentElement);
     signal.addEventListener('abort', () => resize.disconnect(), { once: true });
   }
-  signal.addEventListener('abort', () => { gizmo.finish(true); gizmoLayer.remove(); view.controls.removeEventListener('change', gizmo.draw); }, { once: true });
+  signal.addEventListener('abort', () => { gizmo.dispose(); gizmoLayer.remove(); view.controls.removeEventListener('change', gizmo.draw); }, { once: true });
   const hasHandles = ({ kind, piece, building }) => piece.state !== 'ghost'
     && (['wall', 'joint', 'room', 'roof', 'dormer', 'solar_zone', 'stair', 'porch_post', 'porch_stair'].includes(kind)
       || kind === 'opening' && building.walls.some(w => w.id === piece.wall)
@@ -642,7 +689,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (name !== 'select') haLink.cancelPlacement();
     tool = name; onInteract?.();
     for (const id of ['select', 'move', 'rotate', 'scale', 'measure', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking']) el(`rail-${id}`)?.setAttribute('aria-pressed', String(id === name));
-    handles.refresh(); gizmo.draw();
+    gizmo.draw(); handles.refresh();
     for (const source of delegate?.handleSources || []) source.draw?.();
     canvas.style.cursor = name === 'move' ? 'grab' : name === 'select' ? '' : 'crosshair';
     if (name === 'measure') measure.arm();
@@ -934,7 +981,10 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     view.controls.enabled = false; canvas.setPointerCapture(event.pointerId); event.stopImmediatePropagation();
   }, { capture: true });
   listen(canvas, 'pointermove', event => {
-    if (!pointers.size && !event.buttons && tool === 'select' && canEdit()) roomSelection.hover(pick(event.clientX, event.clientY));
+    if (!pointers.size && !event.buttons && canEdit()) {
+      if (tool === 'select') roomSelection.hover(pick(event.clientX, event.clientY));
+      else if (['move', 'rotate', 'scale'].includes(tool)) gizmo.hover(event);
+    }
     if (event.pointerId !== pointerId) return;
     if (gesture?.altOrbit) {
       gesture.moved ||= Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) >= DRAG_THRESHOLD_PX;
@@ -1126,7 +1176,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   listen(document, 'pointerup', finish, { capture: true });
   listen(document, 'pointercancel', event => finish(event, true), { capture: true });
   listen(canvas, 'lostpointercapture', event => finish(event, true));
-  listen(canvas, 'pointerleave', () => { if (!pointers.size) roomSelection.hover(null); });
+  listen(canvas, 'pointerleave', () => { if (!pointers.size) { roomSelection.hover(null); gizmo.hover(null); } });
   listen(canvas.parentElement, 'twinerror', event => report(event.detail));
   listen(document, 'keydown', event => {
     clipboardKey(event, clipboard, { canEdit: canEdit(), dialogOpen: ownsGesture || dialogOpen() });
@@ -1265,6 +1315,10 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   for (const id of ['select', 'move', 'rotate', 'scale']) {
     el(`rail-${id}`).disabled = false; listen(el(`rail-${id}`), 'click', () => { delegate?.cancel?.(); setTool(id); });
   }
+  if (el('rail-space')) {
+    el('rail-space').disabled = false;
+    listen(el('rail-space'), 'click', () => { onInteract?.(); setSpace(space === 'local' ? 'world' : 'local'); });
+  }
   for (const name of ['copy', 'paste']) if (el(`rail-${name}`)) listen(el(`rail-${name}`), 'click', () => clipboard[name]());
   if (el('rail-measure')) {
     el('rail-measure').disabled = false;
@@ -1310,7 +1364,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   return {
     clipboard,
     visibility,
-    visibilityChanged() { picker.reset(); handles.refresh(); gizmo.draw(); drawDimensions(); delegate?.visibilityChanged?.(); },
+    visibilityChanged() { picker.reset(); gizmo.draw(); handles.refresh(); drawDimensions(); delegate?.visibilityChanged?.(); },
     revealSelection() { sceneTree?.reveal(delegate?.visibilitySelection?.()?.id || selection?.pieceId); },
     openContextMenu: (event, target) => contextMenu.open(event, target),
     pointerArmedDown,
@@ -1321,7 +1375,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     select, focusRoom: pick => roomSelection.focusRoom(pick), pick, selected: () => selection, selection: roomSelection.current,
     focusDownspout,
     selectionStore, selectedMembers: () => selectionStore.members(),
-    dragPiece, rotateBuilding: rotate, floor, chooseFloor, drawFloors, sheet, setTool,
+    dragPiece, rotateBuilding: rotate, floor, chooseFloor, drawFloors, sheet, setTool, space: () => space, setSpace,
     gizmo, handles: () => [...handles.handles(), ...gizmo.handles()],
     selectedRooms: () => roofRooms.size ? [...roofRooms] : null,
     // A press on the selected piece's handle belongs to the handle, never to a yard item behind it.

@@ -112,11 +112,11 @@ export function placedCopies(plan, records = {}) {
     if (fixture.shape !== 'model' || !fixture.model) continue;
     // The live root uses this exact metre transform, beneath cancelling
     // site-feet/model-metres scales. No loaded bounds enter placement identity.
-    const {position, quaternion} = fixtureModelTransform(resolveFixture(fixture, plan), fixture.model_frame);
+    const {position, quaternion, scale} = fixtureModelTransform(resolveFixture(fixture, plan), fixture.model_frame);
     const rotation = new Euler().setFromQuaternion(quaternion);
     copies.push({id: `fixture:${fixture.id}`, asset: fixture.model, at: position.toArray(),
       rot: [rotation.x, rotation.y, rotation.z].map(v => v * 180 / Math.PI),
-      scale: [1, 1, 1], castsShadow: fixture.casts_shadow !== false});
+      scale, castsShadow: fixture.casts_shadow !== false});
   }
   return copies;
 }

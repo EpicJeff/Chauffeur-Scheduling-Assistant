@@ -106,6 +106,7 @@
     <nav id="editor-rail" aria-label="House tools">
       <div data-toolbar-group="select" role="group" aria-label="Select and transform">
         {% for tool, label in [('select', 'Select'), ('move', 'Move'), ('rotate', 'Turn'), ('scale', 'Scale')] %}{{ tool_button(tool, label) }}{% endfor %}
+        <button id="rail-space" type="button" data-editor-icon="space" data-editor-space="world" title="Axes: World" aria-label="Axes: World" aria-pressed="false"><span class="editor-sr-only">Axes: World</span></button>
       </div>
       <div data-toolbar-group="structure" role="group" aria-label="Structure">
         {% for tool, label in [('draw-wall', 'Draw wall'), ('draw-room', 'Draw room'), ('add-porch', 'Add porch'), ('split-room', 'Split room'), ('add-door', 'Add door'), ('add-window', 'Add window'), ('add-stair', 'Add stair'), ('add-level', 'Add floor'), ('roof', 'Roof')] %}{{ tool_button(tool, label) }}{% endfor %}

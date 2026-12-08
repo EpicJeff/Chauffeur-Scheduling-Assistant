@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { EDITOR_LAYER } from './view_modes.js';
+import { EDITOR_LAYER, GIZMO_LAYER } from './view_modes.js';
 import { PICK_LAYER } from './twin_generator.js';
 import { SOURCE_LAYER } from './fixture_models.js';
 
@@ -50,6 +50,7 @@ export function shouldSkipModeObject(object) {
   if (!object?.isMesh || !object.material) return true;
   return object.layers.mask === (1 << EDITOR_LAYER)
     || object.layers.isEnabled(EDITOR_LAYER)
+    || object.layers.isEnabled(GIZMO_LAYER)
     || object.layers.isEnabled(PICK_LAYER)
     || object.layers.isEnabled(SOURCE_LAYER);
 }

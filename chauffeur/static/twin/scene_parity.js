@@ -3,7 +3,7 @@ import { Matrix3, Matrix4, Vector3 } from 'three';
 // Every normal and kept case for these operations passes test_twin_edit_parity_js.
 // "batch" is a corpus-only label; the editor checks each expanded member op.
 // `set` is proven per piece kind + field (e.g. "set:roof.plate").
-export const PARITY_PROVEN = new Set(["add_porch_post", "add_porch_stair", "batch", "delete_porch_post", "delete_porch_stair", "move_hosted", "move_joint", "move_joints", "move_room", "move_site_item", "move_wall", "resize_opening", "set:porch.porch_beam", "set:roof.gable_ends", "set:roof.kind", "set:roof.overhang", "set:roof.pitch", "set:roof.plate", "set:roof.ridge", "set:wall.thickness", "set_object", "set_room_kind", "set_yard_look", "split_wall", "update_effect_fixture", "update_light_fixture", "update_pad", "update_pool_feature", "update_porch_post", "update_porch_stair", "update_site_shape"]);
+export const PARITY_PROVEN = new Set(["add_porch_post", "add_porch_stair", "batch", "delete_porch_post", "delete_porch_stair", "move_hosted", "move_joint", "move_joints", "move_room", "move_site_item", "move_wall", "place_device", "resize_opening", "set:porch.porch_beam", "set:roof.gable_ends", "set:roof.kind", "set:roof.overhang", "set:roof.pitch", "set:roof.plate", "set:roof.ridge", "set:room.floor_offset_ft", "set:wall.thickness", "set_object", "set_room_kind", "set_yard_look", "split_wall", "update_effect_fixture", "update_light_fixture", "update_pad", "update_pool_feature", "update_porch_post", "update_porch_stair", "update_site_shape"]);
 
 export function setPieceKind(plan, operation) {
   const building = plan?.buildings?.find(b => b.id === operation?.building);

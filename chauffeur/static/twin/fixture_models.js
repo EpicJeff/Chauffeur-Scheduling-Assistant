@@ -444,6 +444,7 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
       const model = cloneModel(state.source, fixture, backing, owned);
       const transform = fixtureModelTransform(resolveFixture(fixture, plan), fixture.model_frame);
       model.position.copy(transform.position); model.quaternion.copy(transform.quaternion);
+      model.scale.multiplyScalar(fixture.scale ?? 1);
       entry.batched = canBatch(state.source);
       prepareSource(model, entry, entry.batched);
       const replaced = entry.model;

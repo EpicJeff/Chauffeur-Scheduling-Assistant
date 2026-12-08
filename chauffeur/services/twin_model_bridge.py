@@ -971,7 +971,7 @@ def flatten(model: dict) -> dict:
         for opening in building.get('openings', []):
             if opening.get('state') == 'proposal':
                 continue
-            wall = next((w for w in walls if w['id'] == opening.get('wall')), None)
+            wall = next((w for w in building['walls'] if w['id'] == opening.get('wall')), None)
             if wall is not None and twin_plan._number(opening.get('at')):
                 from services.twin_floors import opening_reference
                 reference, step = opening_reference(building, wall, opening['at'])

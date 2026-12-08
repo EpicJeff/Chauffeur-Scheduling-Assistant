@@ -9,6 +9,7 @@ import { shadowTransmittance } from './sky/cloud_shadow.js';
 import { createNoiseVolumeSampler } from './sky/cloud_noise.js';
 import { WetReflectionPass } from './wet_reflections.js';
 import { environmentFrame, frameObjects as environmentObjects } from './sky/stage_haze.js';
+import { GIZMO_LAYER } from './view_modes.js';
 
 const finiteClamp=(v,a=0,b=1)=>Number.isFinite(v)?Math.max(a,Math.min(b,v)):a;
 const smooth=(a,b,v)=>{const x=finiteClamp((v-a)/Math.max(b-a,1e-6));return x*x*(3-2*x);};
@@ -135,7 +136,7 @@ function excluded(object) {
   const d = object.userData;
   return d.noOcclusion || d.ghost || d.preview || d.aimHandle || d.fixtureId ||
     object.isSprite || object.isLine || object.isLine2 || object.isPoints || object.isHelper ||
-    object.layers.isEnabled(31) ||
+    object.layers.isEnabled(31) || object.layers.isEnabled(GIZMO_LAYER) ||
     [].concat(object.material || []).some(m => m.userData.noOcclusion || seeThrough(m) ||
       m.alphaTest > 0 || m.alphaHash || m.depthTest === false || m.isShaderMaterial);
 }
@@ -271,6 +272,7 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
     // Classify once before any pass changes masks, visibility or materials.
     // traverse (not traverseVisible) preserves children of hidden parents.
     for (const o of environmentObjects(scene)) {
+      if (o.layers.isEnabled(GIZMO_LAYER)) continue;
       if (o.material) objects[transparent(o) ? 'transparent' : 'opaque'].push(o);
       if (!o.visible) continue;
       if (excluded(o)) { objects.excluded.push(o); continue; }
