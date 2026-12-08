@@ -456,8 +456,9 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
           j1 = Math.min(height - 1, Math.floor((-(bounds.z0 - .6) / FT - origin[1]) / texel - .5));
         }
       }
-      const groundArr = g || (terraces.length ? exactGround.get(previous) : null);
-      const prevData = !groundArr && terraces.length && previous ? previous.data : null;
+      const hasGround = wantG ? terraces.length > 0 : !before || before.pads.length > 0;
+      const groundArr = g || (hasGround ? exactGround.get(previous) : null);
+      const prevData = !groundArr && hasGround && previous ? previous.data : null;
       const flatY = -.04 * FT;
       if (regions.b) {
         i0 = Math.max(i0, regions.b.x0); i1 = Math.min(i1, regions.b.x1 - 1);

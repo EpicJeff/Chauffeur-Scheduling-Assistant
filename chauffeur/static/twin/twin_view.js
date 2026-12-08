@@ -1111,7 +1111,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     render();
   }
   const observer = new ResizeObserver(resize); observer.observe(el);
+  let renderingPaused = false;
+  const frameTiming = new Set(), timingState = { busy: false, visible: true };
   const view = {
+    get renderingPaused() { return renderingPaused; },
+    pauseRendering() { if (editor) renderingPaused = true; },
+    resumeRendering() { renderingPaused = false; fpsFrames = 0; fpsSince = performance.now(); },
+    onFrameTiming(fn) { frameTiming.add(fn); return () => frameTiming.delete(fn); },
     ready: false, scene, post, clouds, cloudShadow, weatherSurface, roofWater, precipitation, eaves, seasonTouches, emitterGain: post ? EMITTER_GAIN : 1, renderer: rendererName(renderer3.getContext()), renderer3, camera, controls, state, tier,
     groups: null, roomLights: [], plan, round, frameSteps: new Set(),
     weather:neutralWeather(), season:seasonState(clockNow(),resolveSite(site,clockNow()).lat,{}, {neutral:editor}), seasons,
@@ -1422,7 +1428,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           line.matrixWorldNeedsUpdate = true;
         }
       }
-      if (!view.looping) render();
+      if (!view.looping || renderingPaused) render();
     },
     setSelection(value) {
       const sameMaterials = selectionStyle && JSON.stringify([selectionStyle.selected, selectionStyle.members, selectionStyle.room])
@@ -3197,7 +3203,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (probeRun) {
         probeRun.reject(new Error('The twin was disposed during the probe.')); probeRun = null;
       }
-      renderer3.setAnimationLoop(null); view.looping = false; view.frameSteps.clear(); observer.disconnect(); controls.dispose();
+      renderer3.setAnimationLoop(null); view.looping = false; view.frameSteps.clear(); frameTiming.clear(); observer.disconnect(); controls.dispose();
       view.editorCamera?.dispose();
       clearSheet(); sheetSpec = null;
       restoreSelection();
@@ -3294,7 +3300,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         pieceVisibility?.apply(scene);
         invalidateSelectionBounds();
         if (!grassOnly) { sun.shadow.needsUpdate = true; reflections.request(); }
-        if (selectionStyle) paintSelection(); else if (!view.looping) render();
+        if (selectionStyle) paintSelection(); else if (!view.looping || renderingPaused) render();
         el.dispatchEvent(new CustomEvent('twinyardrebuilt', { detail: view }));
       // A failed yard still owes exposure; readiness waits until a later retry succeeds.
       } catch (error) { if (current()) view.yardError = error; el.dispatchEvent(new CustomEvent('twinerror', { detail: error })); }
@@ -3626,6 +3632,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     let lastFrame = performance.now();
     renderer3.setAnimationLoop(() => {
       const now = performance.now(), run = probeRun;
+      timingState.busy = !!((compiling && now - holdSince < HOLD_MS) || rebuildWork || !view.ready || run || view.yardSettling || view.houseSettling || view.exposureSettling);
+      timingState.visible = !document.hidden;
+      for (const fn of frameTiming) fn(now, timingState);
+      if (renderingPaused) { lastFrame = now; return; }
       if(!compiling || now-holdSince>=HOLD_MS) {
         clouds.frame(now/1000);
         const skyRefresh=sky.frame(now/1000);

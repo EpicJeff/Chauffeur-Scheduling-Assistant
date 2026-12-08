@@ -1,5 +1,6 @@
 import { isSceneSearchTarget } from './scene_search_target.js';
 import { mountTwin } from '../twin_view.js';
+import { mountSlowFrameGuard } from './slow_frame_guard.js';
 import { mountViewMode } from './view_mode.js';
 import { mountLighting } from './lighting.js';
 import { mountGameView } from './game_view.js';
@@ -261,7 +262,7 @@ export async function boot() {
     disposeMaterialSlots(); host.replaceChildren(); materialBuilding = null;
     host.hidden = true; dock.properties.clear(host);
   }
-  function openHouseMaterials(id) {
+  function openHouseMaterials(id, { lawn = false } = {}) {
     const building = shownPlan()?.buildings?.find(b => b.id === id) || tools?.floor()?.building || shownPlan()?.buildings?.[0];
     if (!building) { steps.open('Your files'); return; }
     cancelPropertyTools();
@@ -279,6 +280,7 @@ export async function boot() {
     for (const row of materialSlots) row.refresh?.();
     dock.properties.render(host, { crumbs: [building.name || building.id, 'House materials'], back: () => dock.properties.clear(host),
       onLeave: closeHouseMaterials, reveal: !showing });
+    if (lawn) host.querySelector('[data-yard-look="lawn"]')?.scrollIntoView({ block: 'nearest' });
   }
   let houseKit = {};
   for (const id of ['properties-house-materials', 'menu-house-materials']) listen(el(id), 'click', () => openHouseMaterials());
@@ -1054,6 +1056,8 @@ export async function boot() {
         : view?.bakePlan && JSON.stringify(view.bakePlan) !== JSON.stringify(snapshot.plan || emptyPlan())
           ? 'Saving edits; bake when they land' : '' }, stage:snapshot.stage });
     view.isPiecePickable = isPickable;
+    mountSlowFrameGuard({ view, getPlan: shownPlan, op: applyOp, canEdit, signal: lifecycle.signal,
+      openLawnCard: () => openHouseMaterials(undefined, { lawn: true }) });
     view.isGestureActive = gestureActive;
     const hiddenState = visibility.snapshot(); view.setHiddenPieces?.(hiddenState.hidden, hiddenState.hiddenKinds);
     mountViewMode(view, el('editor-mode'), { signal: lifecycle.signal });
