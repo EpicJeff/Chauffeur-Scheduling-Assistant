@@ -261,12 +261,12 @@ class ArgyleGapsTests(unittest.TestCase):
                 {'tool_calls': [], 'message': 'Sent.'}], acting_member=PARENT, source='family')
             _route('text Jordan I am running late', [
                 {'tool_calls': [{'name': 'send_direct_message', 'arguments': {
-                    'recipient_name': 'Jordan', 'message_text': 'Late', 'from_member': 'Lorena'}}], 'message': ''},
+                    'recipient_name': 'Jordan', 'message_text': 'Late', 'from_member': 'Avery'}}], 'message': ''},
                 {'tool_calls': [], 'message': 'Sent.'}], source='admin')
         finally:
             agent_tools_v2.send_direct_message = orig
-        self.assertEqual(calls[0]['from_member'], 'Lorena')
-        self.assertEqual(calls[1]['from_member'], 'Lorena', 'an explicit sender still passes through')
+        self.assertEqual(calls[0]['from_member'], PARENT['name'])
+        self.assertEqual(calls[1]['from_member'], 'Avery', 'an explicit sender still passes through')
 
     def test_a_report_gap_turn_with_no_closing_line_never_shows_the_model_instruction(self):
         """Device 2026-11-28: the model called report_gap and wrote no closing line, so the
