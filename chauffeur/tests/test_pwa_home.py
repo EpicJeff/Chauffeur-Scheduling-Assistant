@@ -826,7 +826,103 @@ const RUN = {
       speechHidden: c.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
     };
 
-    return { fetchFail, playFail, noAnswerFail, errors: a.ctx.errors.concat(b.ctx.errors, c.ctx.errors) };
+    // 3D: Hosted continuation fails before its own answer -> shows error bubble, hides speech status
+    const d = fresh();
+    d.w.PwaHome.open();
+    await flush();
+    d.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    d.ctx.host.transcript('Add to groceries');
+    d.ctx.messages = [
+      { id: 'u1', sender_member_id: 'parent', body: 'Add to groceries' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'What should I add?' },
+    ];
+    d.ctx.host.reply('What should I add?');
+    await flush();
+    d.ctx.host.status('', 'idle');
+    d.ctx.host.status('Starting microphone…', 'starting');
+    const speechHiddenOnStart = d.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true;
+    d.ctx.host.status('Listening…', 'listening');
+    d.ctx.host.status('Microphone unavailable.', 'error');
+    await flush();
+    const continuationFail = {
+      speechHiddenOnStart,
+      bubbleHidden: d.w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: d.w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+      youHidden: d.w.document.querySelector('#pwa-home .ah-you-row').hidden,
+      speechHidden: d.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
+      speechText: d.w.document.querySelector('#pwa-home .ah-speech-status')?.textContent?.trim() || '',
+    };
+
+    // 3E: Hosted continuation gets a reply, then speech fails -> keeps continuation answer + speech status
+    const e = fresh();
+    e.w.PwaHome.open();
+    await flush();
+    e.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    e.ctx.host.transcript('Add to groceries');
+    e.ctx.messages = [
+      { id: 'u1', sender_member_id: 'parent', body: 'Add to groceries' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'What should I add?' },
+    ];
+    e.ctx.host.reply('What should I add?');
+    await flush();
+    e.ctx.host.status('', 'idle');
+    e.ctx.host.status('Starting microphone…', 'starting');
+    e.ctx.host.status('Listening…', 'listening');
+    e.ctx.host.transcript('Milk');
+    e.ctx.messages = e.ctx.messages.concat([
+      { id: 'u2', sender_member_id: 'parent', body: 'Milk' },
+      { id: 'a2', sender_member_id: 'argyle', body: 'Added milk to your shopping list.' },
+    ]);
+    e.ctx.host.reply('Added milk to your shopping list.');
+    await flush();
+    e.ctx.host.status('Reply ready. Preparing speech…', 'thinking');
+    e.ctx.host.status('Your answer is on screen. Speech is unavailable.', 'error');
+    await flush();
+    const continuationReplySpeechFail = {
+      bubbleHidden: e.w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: e.w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+      speechHidden: e.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
+      speechText: e.w.document.querySelector('#pwa-home .ah-speech-status')?.textContent?.trim() || '',
+    };
+    // Next continuation starting clears the prior speech status line
+    e.ctx.host.status('', 'idle');
+    e.ctx.host.status('Starting microphone…', 'starting');
+    continuationReplySpeechFail.clearedOnNextStart =
+      (e.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? false)
+      && (e.w.document.querySelector('#pwa-home .ah-speech-status')?.textContent?.trim() || '') === '';
+
+    // 3F: Continuation starting immediately after reply (before pull resolves) does not leak prior reply
+    const f = fresh();
+    f.w.PwaHome.open();
+    await flush();
+    f.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    f.ctx.messages = [
+      { id: 'u1', sender_member_id: 'parent', body: 'Add to groceries' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'What should I add?' },
+    ];
+    f.ctx.host.reply('What should I add?');
+    f.ctx.host.status('', 'idle');
+    f.ctx.host.status('Starting microphone…', 'starting');
+    f.ctx.host.status('Listening…', 'listening');
+    await flush();
+    const modeWhileListening = f.w.document.getElementById('pwa-home').dataset.mode;
+    f.ctx.host.status('Microphone unavailable.', 'error');
+    await flush();
+    const continuationRaceFail = {
+      modeWhileListening,
+      bubbleHidden: f.w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: f.w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+      speechHidden: f.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
+    };
+
+    return {
+      fetchFail, playFail, noAnswerFail,
+      continuationFail, continuationReplySpeechFail, continuationRaceFail,
+      errors: a.ctx.errors.concat(b.ctx.errors, c.ctx.errors, d.ctx.errors, e.ctx.errors, f.ctx.errors),
+    };
   },
 
   async available_chores_opens_household_open_segment() {
@@ -1177,6 +1273,25 @@ def scenario_voice_speech_failure_preserves_answer_and_card():
     check(nf['bubbleHidden'] is False and nf['bubbleBody'] == 'Microphone unavailable.'
           and nf['speechHidden'] is True,
           f"error before answer should use replacement bubble: {nf}")
+
+    cf = r['continuationFail']
+    check(cf['speechHiddenOnStart'] is True
+          and cf['bubbleHidden'] is False and cf['bubbleBody'] == 'Microphone unavailable.'
+          and cf['youHidden'] is True
+          and cf['speechHidden'] is True and cf['speechText'] == '',
+          f"continuation failure should show error bubble with speech status hidden: {cf}")
+
+    cr = r['continuationReplySpeechFail']
+    check(cr['bubbleHidden'] is False and cr['bubbleBody'] == 'Added milk to your shopping list.'
+          and cr['speechHidden'] is False and cr['speechText'] == 'Speech is unavailable.'
+          and cr['clearedOnNextStart'] is True,
+          f"continuation speech failure should preserve continuation answer and clear on next start: {cr}")
+
+    rf = r['continuationRaceFail']
+    check(rf['modeWhileListening'] == 'listening'
+          and rf['bubbleHidden'] is False and rf['bubbleBody'] == 'Microphone unavailable.'
+          and rf['speechHidden'] is True,
+          f"in-flight pull from prior reply leaked into continuation: {rf}")
 
 
 def scenario_available_chores_opens_household_open_segment():

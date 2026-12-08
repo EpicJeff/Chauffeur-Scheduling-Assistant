@@ -40,6 +40,8 @@
     let afterId = null;
     let replyId = null;
     let replyCardJson = null;
+    let recordingReplySeen = false;
+    let voiceRec = 0;
     let timer = null;
     let activeSendTurn = null;
     let dmTurn = null;
@@ -431,6 +433,7 @@
         streamPending = false;
         replyId = null;
         replyCardJson = null;
+        recordingReplySeen = false;
     }
 
     function syncSpeechStatus() {
@@ -652,6 +655,7 @@
         streamPending = false;
         replyId = null;
         replyCardJson = null;
+        recordingReplySeen = false;
         const ch = channelId || await ensureChannel(reqTurn);
         if (!ch || !live(gen) || reqTurn !== turn) {
             if (activeSendTurn === reqTurn) activeSendTurn = null;
@@ -707,18 +711,19 @@
         const voicePending = () => !voiceReply && voiceLive && ['starting', 'listening', 'thinking'].includes(voiceState);
         if (voicePending()) return;
         if (activeSendTurn !== null) { streamPending = true; return; }
-        const gen = epoch, reqTurn = turn, ch = channelId;
+        const gen = epoch, reqTurn = turn, ch = channelId, reqRec = voiceRec;
         try {
             const res = await fetch(base() + 'api/channels/' + ch + '/messages?limit=20');
             if (!res.ok) throw new Error('read failed');
             const messages = await res.json();
-            if (!live(gen) || reqTurn !== turn || dmTurn !== reqTurn || voicePending()) return;
+            if (!live(gen) || reqTurn !== turn || dmTurn !== reqTurn || voiceRec !== reqRec || voicePending()) return;
             const msg = newestReply(messages, afterId);
             if (!msg) return;
             const cardJson = JSON.stringify(msg.card || null);
             if (msg.id === replyId && cardJson === replyCardJson) return;
             replyId = msg.id;
             replyCardJson = cardJson;
+            recordingReplySeen = true;
             clearTimeout(timer);
             timer = null;
             const prompt = q('.ah-you').textContent || '';
@@ -741,7 +746,7 @@
                 window.refreshTodaySurfaces?.(true);
             }
         } catch (_) {
-            if (live(gen) && reqTurn === turn && dmTurn === reqTurn) {
+            if (live(gen) && reqTurn === turn && dmTurn === reqTurn && voiceRec === reqRec) {
                 showBubbleAnswer({ prompt: q('.ah-you').textContent || '', kicker: 'Argyle', body: OFFLINE_TEXT, showOpenLink: false });
             }
         }
@@ -769,6 +774,7 @@
         if (!opened || activeSendTurn !== null || !window.ChauffeurPhoneVoice) return;
         q('.ah-input').blur();
         retireDmTurn();
+        voiceRec++;
         clearSpeechStatus();
         talkPending = true;
         q('.ah-caption').hidden = true;
@@ -815,8 +821,16 @@
                     setVoiceUi('idle');
                 } else if (name === 'error') {
                     voiceLive = false;
-                    setVoiceUi('error', label, { preserveAnswer: answered || replyId !== null });
+                    setVoiceUi('error', label, { preserveAnswer: answered || recordingReplySeen });
                 } else {
+                    if (name === 'starting') {
+                        voiceRec++;
+                        answered = false;
+                        recordingReplySeen = false;
+                        clearSpeechStatus();
+                        q('.ah-caption').hidden = true;
+                        q('.ah-caption').textContent = '';
+                    }
                     voiceLive = true;
                     setVoiceUi(name, label);
                 }
