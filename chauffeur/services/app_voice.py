@@ -80,7 +80,7 @@ class Turn:
         self.check()  # immediately before dispatch; not only before the model call
         from services.voice_tools import TOOLS, row_checks_before
         self.tools.append(name)
-        if name == 'show_card':
+        if name in ('show_card', 'compose_card'):
             return  # Echoes the line; an earlier unsafe tool still keeps speech off.
         if name not in TOOLS or name == 'prepare_voice_approval':
             self.speech_safe = False

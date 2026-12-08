@@ -289,8 +289,8 @@ def _button(raw):
     _only(raw, ('kind', 'label', 'action_type', 'summary', 'payload'), 'a propose button')
     from services import chat_actions
     action_type = raw.get('action_type')
-    if action_type not in chat_actions.ADMIN_ACTIONS:
-        raise ValueError(f'{action_type!r} is not a proposable action.')
+    if not isinstance(action_type, str) or action_type not in chat_actions.ADMIN_ACTIONS:
+        raise ValueError(f'The button names {action_type!r}, which is not a proposable action.')
     payload = raw.get('payload') or {}
     if not isinstance(payload, dict):
         raise ValueError("A proposal's payload must be an object.")

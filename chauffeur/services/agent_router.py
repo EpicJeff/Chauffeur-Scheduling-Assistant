@@ -584,12 +584,12 @@ sending or claiming, and never pass from_member/member_name for them.
             "honest 'I can't do this without acting' is a real answer.\n")
 
     if (acting_member or {}).get('role') == 'child':
-        tools = [t for t in tools if t.get('name') != 'show_card']
+        tools = [t for t in tools if t.get('name') not in ('show_card', 'compose_card')]
 
     if source == 'voice':
         from services.voice_tools import TOOLS, MUTATIONS
         from services.voice_approval import tool_schema
-        tools = [t for t in tools if t.get('name') != 'show_card']
+        tools = [t for t in tools if t.get('name') not in ('show_card', 'compose_card')]
         if voice_actor:
             from services.agent_tools_v2 import _flat_tool
             declared = {tool['name'] for tool in tools}
@@ -612,7 +612,7 @@ sending or claiming, and never pass from_member/member_name for them.
     # duplicate override), so the extra round is both slow and harmful.
     # get_point_balances is a query, but its message is already the complete
     # spoken answer — treating it terminal saves a 40-80s concluding round.
-    TERMINAL_ACTION_TOOLS = {"show_card", "assign_driver_to_event_fuzzy", "remove_override_for_event_fuzzy",
+    TERMINAL_ACTION_TOOLS = {"show_card", "compose_card", "assign_driver_to_event_fuzzy", "remove_override_for_event_fuzzy",
                              # Front door §1: "Started a project" is the whole reply.
                              "start_project",
                              # Optional events: the write confirms itself out
@@ -1634,10 +1634,10 @@ sending or claiming, and never pass from_member/member_name for them.
                                                                  list_name=args.get("list_name", "") or "",
                                                                  acting_member=actor)
                     if res.get("message"): agent_message = res["message"]
-                elif (func_name == "show_card" and source != 'voice'
+                elif (func_name in ("show_card", "compose_card") and source != 'voice'
                       and (acting_member or {}).get('role') != 'child'):
-                    from services.agent_tools_v2 import handle_show_card
-                    res = handle_show_card(args)
+                    from services.agent_tools_v2 import handle_show_card, handle_compose_card
+                    res = (handle_compose_card if func_name == 'compose_card' else handle_show_card)(args)
                     if res.get('status') == 'success':
                         card = res['card']
                         agent_message = res['message']

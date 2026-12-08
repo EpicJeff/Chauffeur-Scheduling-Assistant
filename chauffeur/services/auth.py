@@ -67,6 +67,11 @@ RULES = [
     ('GET', '/api/usage/records', ANYONE, None),
     ('POST', '/api/usage', WALL, None),
     ('POST', '/api/me/argyle_home', SIGNED_IN, None),
+    ('GET', '/api/me/kept_cards', SIGNED_IN, None),
+    ('POST', '/api/me/kept_cards', SIGNED_IN, None),
+    ('DELETE', '/api/me/kept_cards/{card_id}', SIGNED_IN, None),
+    ('POST', '/api/me/kept_cards/{card_id}/refresh', SIGNED_IN, None),
+    ('POST', '/api/me/card_proposal', SIGNED_IN, None),
     # --- public: the things that must answer before anyone can sign in ------
     (ANY, '/health', ANYONE, None),
     (ANY, '/manifest.json', ANYONE, None),

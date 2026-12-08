@@ -1,0 +1,155 @@
+"""Self-only kept cards refresh from reads, with no model."""
+import unittest
+from unittest.mock import patch
+
+from harness import check  # noqa: F401
+from fastapi.testclient import TestClient
+import main
+from services import agent_router, agent_tools_v2 as tools, auth, built_cards, chat_actions, mind, storage
+
+
+def card():
+    return {'header': {'title': 'Tasks'},
+            'parts': [{'type': 'number', 'value': '3', 'bind': '0:count'}],
+            'sources': [{'tool': 'get_household_tasks', 'args': {}}]}
+
+
+class KeptCardsTests(unittest.TestCase):
+    def setUp(self):
+        for table in (storage.members_table, storage.kept_cards_table, storage.agent_action_proposals_table):
+            table.truncate()
+        for mid, role in (('keeper', 'adult'), ('other', 'parent'), ('kid', 'child')):
+            storage.add_member({'id': mid, 'name': mid, 'role': role})
+        p = patch.object(storage, 'get_settings', return_value={'auth_enforce': True})
+        p.start(); self.addCleanup(p.stop)
+        self.headers = {mid: {'X-Member-Token': storage.create_member_token(
+            mid, proof='password', minted_on='personal')} for mid in ('keeper', 'other', 'kid')}
+        self.client = TestClient(main.app, headers={
+            'x-ingress-path': '/api/hassio_ingress/test', 'x-forwarded-for': '192.0.2.10'})
+
+    def keep(self, value=None, actor='keeper'):
+        r = self.client.post('/api/me/kept_cards', json={'card': value or card()}, headers=self.headers[actor])
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def test_keep_list_delete_own_newest_first(self):
+        first = self.keep()
+        second = self.keep()
+        self.keep(actor='other')
+        r = self.client.get('/api/me/kept_cards?member_id=other', headers=self.headers['keeper'])
+        self.assertEqual(r.status_code, 200, r.text)
+        rows = r.json()['cards']
+        self.assertEqual([r['id'] for r in rows], [second['id'], first['id']])
+        self.assertEqual(set(rows[0]), {'id', 'card', 'open_count', 'last_opened_at'})
+        self.assertEqual(rows[0]['open_count'], 0)
+        self.assertIsNone(rows[0]['last_opened_at'])
+        url = '/api/me/kept_cards/' + first['id']
+        for suffix, method in (('', 'delete'), ('/refresh', 'post')):
+            r = getattr(self.client, method)(url + suffix, headers=self.headers['other'])
+            self.assertEqual(r.status_code, 404, r.text)
+        r = self.client.delete(url, headers=self.headers['keeper'])
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIsNone(storage.get_kept_card(first['id']))
+
+    def test_auth_and_children_on_every_route(self):
+        cid = self.keep()['id']
+        for method, route, body in (
+            ('GET', '/api/me/kept_cards', None), ('POST', '/api/me/kept_cards', {'card': card()}),
+            ('DELETE', '/api/me/kept_cards/' + cid, None),
+            ('POST', '/api/me/kept_cards/' + cid + '/refresh', None),
+            ('POST', '/api/me/card_proposal', {'action_type': 'drop_tables'})):
+            template = route.replace(cid, '{card_id}')
+            self.assertEqual(auth.resolve(method, template), auth.SIGNED_IN)
+            for headers, status in (({}, 401), (self.headers['kid'], 403)):
+                r = self.client.request(method, route, json=body, headers=headers)
+                self.assertEqual(r.status_code, status, r.text)
+        with patch.object(auth, 'enforcing', return_value=False):
+            r = self.client.get('/api/me/kept_cards')
+        self.assertEqual(r.status_code, 401)
+
+    def test_validation_and_limit(self):
+        for bad in ({'header': {'title': '<script>'}, 'parts': []},
+                    {'header': {'title': 'Note'}, 'parts': [{'type': 'note', 'text': 'Static'}]},
+                    {**card(), 'parts': [{'type': 'people', 'members': ['unknown']}]},
+                    {**card(), 'unexpected': True}):
+            r = self.client.post('/api/me/kept_cards', json={'card': bad}, headers=self.headers['keeper'])
+            self.assertEqual(r.status_code, 400, r.text)
+            self.assertIsInstance(r.json()['detail'], str)
+        # Real messages carry server-owned metadata; the endpoint revalidates their content.
+        self.keep(built_cards.validate(card()))
+        for _ in range(11):
+            self.keep()
+        r = self.client.post('/api/me/kept_cards', json={'card': card()}, headers=self.headers['keeper'])
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertEqual(r.json()['detail'], 'You can keep up to 12 cards. Remove one first.')
+        self.keep(actor='other')
+
+    def test_refresh_has_actor_and_no_model_and_updates_storage(self):
+        cid = self.keep()['id']
+        previous = tools._calendar_viewer.get()
+        def source(args, actor=None):
+            self.assertEqual(actor['id'], 'keeper')
+            self.assertEqual(tools._calendar_viewer.get()['id'], 'keeper')
+            return {'count': 8}
+        with patch.dict(tools.TOOL_HANDLERS, get_household_tasks=source), \
+                patch.object(agent_router, 'call_gemma_with_fallback', side_effect=AssertionError('model called')), \
+                patch.object(mind, '_pool_call', side_effect=AssertionError('model called')), \
+                patch('services.llm._call_llm_json', side_effect=AssertionError('model called')), \
+                patch('services.model_pools.call_pool_json', side_effect=AssertionError('model called')):
+            r = self.client.post(f'/api/me/kept_cards/{cid}/refresh', headers=self.headers['keeper'])
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()['card']['parts'][0]['value'], '8')
+        row = storage.get_kept_card(cid)
+        self.assertEqual(row['card'], r.json()['card'])
+        self.assertEqual(row['open_count'], 1)
+        self.assertIsNotNone(row['last_opened_at'])
+        self.assertEqual(tools._calendar_viewer.get(), previous)
+        for result in (RuntimeError('source unavailable'), [], None):
+            stub = (lambda args: (_ for _ in ()).throw(result)) if isinstance(result, Exception) else lambda args: result
+            with patch.dict(tools.TOOL_HANDLERS, get_household_tasks=stub):
+                r = self.client.post(f'/api/me/kept_cards/{cid}/refresh', headers=self.headers['keeper'])
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()['card']['parts'][0]['value'], built_cards.MISSING)
+        self.assertEqual(storage.get_kept_card(cid)['open_count'], 4)
+
+    def test_proposal_creates_as_actor_and_refuses_bad_button(self):
+        body = {'action_type': sorted(chat_actions.ADMIN_ACTIONS)[0], 'summary': 'Make the change', 'payload': {'a': 1}}
+        r = self.client.post('/api/me/card_proposal?member_id=other', json=body, headers=self.headers['keeper'])
+        self.assertEqual(r.status_code, 200, r.text)
+        proposal = storage.get_action_proposal(r.json()['proposal_id'])
+        self.assertEqual(proposal['created_by_member_id'], 'keeper')
+        self.assertEqual(proposal['payload'], {'a': 1})
+        self.assertEqual(r.json()['card']['proposal_id'], proposal['id'])
+        for bad in ({**body, 'action_type': 'drop_tables'}, {**body, 'summary': '<b>x</b>'},
+                    {**body, 'action_type': []},
+                    {**body, 'payload': ['bad']}, {**body, 'payload': 'bad'}):
+            r = self.client.post('/api/me/card_proposal', json=bad, headers=self.headers['keeper'])
+            self.assertEqual(r.status_code, 400, r.text)
+
+    def test_refresh_real_adapters_keep_private_reads_personal_and_source_order(self):
+        value = card()
+        value['sources'] = [
+            {'tool': 'get_calendar_events', 'args': {'actor': {'id': 'other'}, 'focus_key': 'voice:fake'}},
+            {'tool': 'get_shopping_list_items', 'args': {'list_name': 'My list', 'acting_member': {'id': 'other'}}}]
+        value['parts'].append({'type': 'number', 'value': '0', 'bind': '1:count'})
+        cid = self.keep(value)['id']
+        seen = []
+        def calendar(start, end):
+            self.assertEqual(tools._calendar_viewer.get()['id'], 'keeper')
+            seen.append('calendar')
+            return {'count': 2}
+        def shopping(name, acting_member=None):
+            self.assertEqual(acting_member['id'], 'keeper')
+            self.assertEqual(name, 'My list')
+            seen.append('shopping')
+            return {'count': 7}
+        with patch.object(tools, 'get_calendar_events', side_effect=calendar), \
+                patch.object(tools, 'get_shopping_list_items', side_effect=shopping):
+            r = self.client.post(f'/api/me/kept_cards/{cid}/refresh', headers=self.headers['keeper'])
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(seen, ['calendar', 'shopping'])
+        self.assertEqual([p['value'] for p in r.json()['card']['parts']], ['2', '7'])
+
+
+if __name__ == '__main__':
+    unittest.main()

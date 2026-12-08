@@ -28,7 +28,7 @@ SPEAKABLE = frozenset({
     'send_family_message', 'send_direct_message', 'announce_to_room',
     'create_list', 'create_trip', 'start_project', 'add_project_step', 'add_to_project',
     'set_project_state', 'set_step_state', 'make_request',
-    'propose_family_action', 'show_card', 'dismiss_insight',
+    'propose_family_action', 'show_card', 'compose_card', 'dismiss_insight',
     'add_errand', 'update_errand', 'delete_errand', 'add_errand_rule', 'delete_errand_rule',
     'set_errand_habits', 'forget_errand_preference', 'update_memory',
     'add_routing_rule', 'delete_routing_rule', 'add_priority_rule', 'delete_priority_rule',

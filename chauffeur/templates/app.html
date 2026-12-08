@@ -8818,7 +8818,7 @@
         function openActionSheet(origin, destination, legTitle, eventId = null, legId = null, {embedded = false} = {}) {
             if (!embedded && window.PwaHome?.isOpen()) {
                 if (eventId) {
-                    window.PwaHome.showCard('drive', {event_id: eventId});
+                    window.PwaHome.showCard('drive', {event_id: eventId, ...(legId ? {leg_id: legId} : {})});
                     return;
                 }
                 window.PwaHome.openFullApp();

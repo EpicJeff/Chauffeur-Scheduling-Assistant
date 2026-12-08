@@ -12813,6 +12813,112 @@ def set_argyle_home(body: ArgyleHomeRequest, request: Request):
     return {'argyle_home': body.on}
 
 
+def _built_card_actor(request: Request):
+    member_id = _acting_id(request, None)
+    member = storage.get_member(member_id) if member_id else None
+    if not member or member.get('system') or not storage.member_has_access(member):
+        raise HTTPException(status_code=401, detail='Sign in to use your cards.')
+    if member.get('role') == 'child':
+        raise HTTPException(status_code=403, detail='Built cards are for adults.')
+    return member
+
+
+@app.get('/api/me/kept_cards')
+def list_kept_cards(request: Request):
+    actor = _built_card_actor(request)
+    return {'cards': [{key: row[key] for key in ('id', 'card', 'open_count', 'last_opened_at')}
+                      for row in storage.list_kept_cards(actor['id'])]}
+
+
+@app.post('/api/me/kept_cards')
+def keep_card(body: dict, request: Request):
+    from services import built_cards
+    actor = _built_card_actor(request)
+    raw = body.get('card')
+    # A reply's card has server-owned metadata. Revalidate its content without
+    # changing the strict model-input contract in built_cards.validate.
+    if isinstance(raw, dict) and raw.get('kind') == 'built_card':
+        raw = {k: v for k, v in raw.items() if k not in ('kind', 'as_of')}
+    try:
+        card = built_cards.validate(raw, member_ids={m['id'] for m in storage.get_all_members()})
+        if not built_cards.keepable(card):
+            raise ValueError('Only cards with sources and bound values can be kept fresh.')
+        card_id = storage.add_kept_card(actor['id'], card)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except TypeError as exc:
+        raise HTTPException(status_code=400, detail='The card has an invalid value type.') from exc
+    return {'id': card_id, 'card': card}
+
+
+def _own_kept_card(card_id, actor):
+    row = storage.get_kept_card(card_id)
+    if not row or row['member_id'] != actor['id']:
+        raise HTTPException(status_code=404, detail='Card not found.')
+    return row
+
+
+@app.delete('/api/me/kept_cards/{card_id}')
+def delete_kept_card(card_id: str, request: Request):
+    actor = _built_card_actor(request)
+    _own_kept_card(card_id, actor)
+    if not storage.delete_kept_card(card_id, actor['id']):
+        raise HTTPException(status_code=404, detail='Card not found.')
+    return {'status': 'ok'}
+
+
+@app.post('/api/me/kept_cards/{card_id}/refresh')
+def refresh_kept_card(card_id: str, request: Request):
+    import inspect
+    from services import agent_tools_v2 as tools, built_cards
+    actor = _built_card_actor(request)
+    row = _own_kept_card(card_id, actor)
+    results = []
+    calendar_token = tools._calendar_viewer.set(tools.calendar_viewer(actor))
+    try:
+        for source in row['card']['sources']:
+            try:
+                if source['tool'] not in built_cards.SOURCE_TOOLS:
+                    raise ValueError('A kept card may only rerun read-only sources.')
+                handler = tools.TOOL_HANDLERS[source['tool']]
+                # As in the router, identity is caller-owned, never supplied
+                # by card args. Some read adapters also take actor explicitly.
+                args = {k: v for k, v in source['args'].items() if k not in (
+                    'acting_member', 'actor', 'focus_key', 'mission_id', 'proven',
+                    'at_panel', 'device_id', 'source', 'voice_context')}
+                parameters = inspect.signature(handler).parameters
+                context = {'actor': actor} if 'actor' in parameters else {}
+                if 'focus_key' in parameters:
+                    context['focus_key'] = None
+                result = handler(args, **context)
+            except Exception:
+                result = {}
+            results.append(result if isinstance(result, dict) else {})
+    finally:
+        tools._calendar_viewer.reset(calendar_token)
+    card = built_cards.resolve(row['card'], results)
+    if not storage.touch_kept_card(card_id, actor['id'], card):
+        raise HTTPException(status_code=404, detail='Card not found.')
+    return {'card': card}
+
+
+@app.post('/api/me/card_proposal')
+def built_card_proposal(body: dict, request: Request):
+    from services import built_cards, chat_actions
+    actor = _built_card_actor(request)
+    try:
+        button = built_cards._button({**body, 'kind': 'propose', 'label': body.get('label') or 'Propose'})
+        result = chat_actions.create_action_proposal(
+            button['action_type'], button['summary'], button['payload'], created_by_member_id=actor['id'])
+        if result.get('status') != 'success':
+            raise ValueError(result.get('message') or 'The proposal could not be created.')
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except TypeError as exc:
+        raise HTTPException(status_code=400, detail='The proposal has an invalid value type.') from exc
+    return {'proposal_id': result['proposal_id'], 'card': result['card']}
+
+
 def require_parent_token(token: Optional[str]):
     """Guard for privileged actions (chore verification, rewards admin...).
     Returns the parent member or raises."""

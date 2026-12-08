@@ -97,6 +97,8 @@ def test_propose_button():
     assert card['buttons'][0]['action_type'] == action
     c['buttons'][0]['action_type'] = 'drop_tables'
     refused(c, 'not a proposable action')
+    c['buttons'][0]['action_type'] = ['create_event']
+    refused(c, 'not a proposable action')
     c['buttons'][0]['action_type'] = action
     c['buttons'][0]['payload'] = {'x': 'y' * 5000}
     refused(c, 'larger than')

@@ -463,6 +463,7 @@ w.PwaHome.showCard('day',{date:'today'});
 const row=d.createElement('button');row.onclick=()=>w.openActionSheet('Home','School','School','event','leg');
 d.querySelector('.ah-card-host .pwa-brief-schedule').append(row);row.click();await settle();
 assert(d.querySelector('.ah-card-host #action-sheet-content'),'drive row did not adopt drive into home');
+assert.equal(w.PwaHome.recent()[0].params.leg_id,'leg','drive sheet must pass its leg into Show');
 assert.equal(w.PwaNav.depth(),0,'drive row pushed a navigation entry');assert(w.history.state.pwaHome);
 """,
     'final 2b resume while home open stays in home': LIVE_SETUP + r"""
@@ -516,6 +517,18 @@ let undo = w.PwaCards.mount('drive',host,{event_id:'event'});
 assert.equal(typeof undo,'function','drive must rebuild My Day after Plan'); undo();
 painted = false; w.currentView = 'family';
 assert.equal(w.PwaCardMounts.openDrive({event_id:'event'}),true,'full-app drive must rebuild too');
+""",
+    'requested drive leg selects the second row': r"""
+w.pwaRowsFromDom = () => [
+  {kind:'drive',eventId:'event',legId:'leg',state:'upcoming',primary:"openActionSheet('Home','School','School','event','leg')"},
+  {kind:'drive',eventId:'event',legId:'leg-2',state:'upcoming',primary:"openActionSheet('School','Home','Return','event','leg-2')"}
+];
+let undo = w.PwaCards.mount('drive',host,{event_id:'event',leg_id:'leg-2'});
+assert.equal(typeof undo,'function');
+assert.equal(w.driveArgs[4],'leg-2','explicit leg must override first event match');undo();
+undo=w.PwaCards.mount('drive',host,{event_id:'event'});
+assert.equal(w.driveArgs[4],'leg','omitting leg keeps the default rule');undo();
+assert.equal(w.PwaCards.mount('drive',host,{event_id:'event',leg_id:'unknown'}),null);
 """,
     '3a embedded Maps, completion, arrival and late timer': DRIVE_SETUP + r"""
 w.PwaHome.showCard('drive',{event_id:'event'});

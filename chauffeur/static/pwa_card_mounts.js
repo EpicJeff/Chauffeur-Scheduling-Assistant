@@ -202,6 +202,7 @@
     function driveRow(params) {
         if (!allowed('myday') || !params?.event_id || typeof pwaRowsFromDom !== 'function') return null;
         const find = () => pwaRowsFromDom(document).find(r => r.kind === 'drive' && r.eventId === params.event_id
+            && (!params.leg_id || r.legId === params.leg_id)
             && r.legId && r.primary && r.state !== 'completed') || null;
         let row = find();
         if (!row && typeof scheduleData !== 'undefined' && scheduleData && typeof buildTimeline === 'function') {

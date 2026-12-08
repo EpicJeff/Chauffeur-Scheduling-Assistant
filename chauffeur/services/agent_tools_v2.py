@@ -1,4 +1,4 @@
-from services import access, app_cards
+from services import access, app_cards, built_cards
 import json
 import uuid
 import datetime
@@ -5339,6 +5339,7 @@ def get_available_tools() -> List[Dict]:
         _flat_tool("get_travel_time"),
         _flat_tool("get_weather"),
         _flat_tool("show_card"),
+        _flat_tool("compose_card"),
         _flat_tool("find_in_chauffeur"),
         _flat_tool("list_projects"),
         _flat_tool("get_project"),
@@ -8086,6 +8087,13 @@ class ShowCardTool(BaseModel):
     line: str = Field(..., description="One or two plain sentences to say with the card.")
 
 
+class ComposeCardTool(BaseModel):
+    __doc__ = ('Build a card from fixed parts when no catalog card fits (use show_card whenever one does). '
+               + built_cards.tool_description() + ' Fill it from the tools you just ran.')
+    card: dict = Field(...)
+    line: str = Field(..., description="One or two plain sentences to say with the card.")
+
+
 class GetTravelTimeTool(BaseModel):
     """Looks up a typical drive without live traffic, for places not on the
     schedule. A scheduled drive's departure is the leave_label returned by
@@ -8262,6 +8270,7 @@ TOOL_SCHEMAS = {
     "get_travel_time": GetTravelTimeTool.model_json_schema(),
     "get_weather": GetWeatherTool.model_json_schema(),
     "show_card": ShowCardTool.model_json_schema(),
+    "compose_card": ComposeCardTool.model_json_schema(),
     "start_drive": StartDriveTool.model_json_schema(),
     "update_drive_status": UpdateDriveStatusTool.model_json_schema(),
     "get_current_state": GetCurrentStateTool.model_json_schema(),
@@ -9813,8 +9822,8 @@ def handle_add_shopping_items(args: dict, actor=None) -> dict:
                               list_name=args.get("list_name") or "",
                               list_id=args.get('list_id'), acting_member=actor)
 
-def handle_get_shopping_list_items(args: dict) -> dict:
-    return get_shopping_list_items(args.get("list_name") or "")
+def handle_get_shopping_list_items(args: dict, actor=None) -> dict:
+    return get_shopping_list_items(args.get("list_name") or "", acting_member=actor)
 
 def handle_check_off_shopping_item(args: dict) -> dict:
     return check_off_shopping_item(args.get("item_name") or "",
@@ -10141,6 +10150,22 @@ def handle_show_card(args: dict) -> dict:
     return {'status': 'success', 'message': line.strip(), 'card': card}
 
 
+def handle_compose_card(args: dict) -> dict:
+    from services import storage
+    args = args if isinstance(args, dict) else {}
+    line = args.get('line')
+    if not isinstance(line, str) or not line.strip():
+        return {'status': 'error', 'message': 'compose_card needs a line to say with the card.'}
+    try:
+        card = built_cards.message_card(args.get('card'),
+                                        member_ids={m['id'] for m in storage.get_all_members()})
+    except ValueError as exc:
+        return {'status': 'error', 'message': str(exc)}
+    except TypeError:
+        return {'status': 'error', 'message': 'The card has an invalid value type.'}
+    return {'status': 'success', 'message': line.strip(), 'card': card}
+
+
 def handle_get_travel_time(args: dict) -> dict:
     return get_travel_time(origin=args.get("origin") or '',
                            destination=args.get("destination") or '')
@@ -10149,6 +10174,7 @@ def handle_get_travel_time(args: dict) -> dict:
 # These chat-only doors intentionally have no mission registry handler.
 REGISTRY_EXCEPTIONS = {
     'show_card': "Cards are drawn on a person's phone; missions never show cards.",
+    'compose_card': "Cards are drawn on a person's phone; missions never show cards.",
     'house_design': 'The house editor never runs from a mission.',
     'house': 'Device control never runs from a mission.',
     'music': 'Music never runs from a mission.',
